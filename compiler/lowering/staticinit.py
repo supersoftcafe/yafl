@@ -33,8 +33,8 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
     stores are all fresh initialisation stores, every one of them constant —
     other constructions included, so a whole graph goes static, children
     first, in op order. Its emitter writes the statics: never a pinned
-    object, never a [pinnable] one a late write could still fill (an array is
-    trimmed to its length first, as compaction would)."""
+    object, never a [pinnable] one unless its class is [shareable] (an array
+    is trimmed to its length first, as compaction would)."""
     machine = ld.Machine(app)
     consts = ld.Constants(machine, list(fn.ops))
     known: dict[int, str] = {}

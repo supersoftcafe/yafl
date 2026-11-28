@@ -105,9 +105,12 @@ fun classGlobalCodegen(c, r0): ClassCodegenOut
         # abandoned. See docs/memoize-proposal.md.
         # [pinnable]: written only inside a late pin, so it DOES relocate and
         # its reads follow forwarding instead.
+        # [shareable]: no one can tell two constructions apart, late writes
+        # included, so a literal one may be a single static.
         CgObject(c.cName, extends, functions, fields.cofStruct, fields.cofLengthField,
                  c.cName, hasAttr(c.cAttrs, "foreign"), hasAttr(c.cAttrs, "mutable"), 0,
-                 hasAttr(c.cAttrs, "pinnable"), classCapacityField(c)),
+                 hasAttr(c.cAttrs, "pinnable"), classCapacityField(c),
+                 hasAttr(c.cAttrs, "shareable")),
         concat(genFunctions, thunks))
 
 fun classMemberFunctions(ms: List<PStmt>, r, acc: List<CgFunction>) =>
@@ -462,10 +465,8 @@ fun sgpEmitCtor(name, args: PeTuple, r, chasing: List<String>, hint)
       (o: PStmt)     => sgpNo()
     ()          => sgpNo()
 
-# A [pinnable] instance is never static: the runtime's late write assumes its
-# target is a heap object. Such a let goes lazy.
 fun sgpEmitInstance(cls: PsClass, args: PeTuple, r, chasing: List<String>, hint)
-  if cls.cIsInterface || hasAttr(cls.cAttrs, "pinnable") || isSomeLet(classArrayParam(flattenParams(cls.cParams)))
+  if cls.cIsInterface || isSomeLet(classArrayParam(flattenParams(cls.cParams)))
     ret sgpNo()
   let fields = flattenParams(cls.cParams)
   if !sameLen(args.exprs, fields)

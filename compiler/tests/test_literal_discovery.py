@@ -212,8 +212,11 @@ class TestLiteralDiscovery(TestCase):
         body = _body(code, "object_t* Test__main")
         self.assertNotIn("System__Containers__append", body, "an append survives")
         self.assertRegex(code, _elements(1, 2, 3), "the array is not static data")
-        self.assertIn("object_new(obj_System__Containers___ListNode", body,
-                      "the list is not built from its nodes")
+        # A list node is [shareable]: the literal list is static data too.
+        self.assertNotIn("object_new(obj_System__Containers___ListNode", body,
+                         "the list is still built at run time")
+        self.assertRegex(code, r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_\w*_ListNode",
+                         "the list's nodes are not static data")
 
     def test_a_literal_inlining_reveals_is_static_data(self):
         code = _c(_AFTER_INLINING, 3)

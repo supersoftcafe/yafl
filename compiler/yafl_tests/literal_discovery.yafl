@@ -207,3 +207,55 @@ fun program(): String
 
 fun [test("a list of four appends keeps all four")] check(): None|TestFailure
     ret assertEqStr(program(), "abcd", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::AppendsToAStaticList
+
+import System
+import System::Containers
+import System::Test
+
+# A list of constants is static data; appending to it links the first new
+# node into the static's own tail, under the pin, and every later append to
+# the static copies — as it would for any shared list.
+let base: List<Int> = List(1, 2, 3)
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+
+fun program(): Int
+  let n = sizeAtLeast(args(), 0) ? 4 : 0
+  let a = append(base, n)
+  let b = append(base, n + 1)
+  ret total(a) * 10000 + total(b) * 100 + total(base)
+
+fun [test("appends to a static list: one links, the next copies, the static reads as it was")] check(): None|TestFailure
+    ret assertEqInt(program(), 101106, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::FillsIntoAStaticCell
+
+import System
+import System::Containers
+import System::Test
+
+class [final, pinnable] Cell(next: Cell|None, value: Int)
+
+let first: Cell = Cell(None, 1)
+
+# None when this fill went in, else the value of the cell already there.
+fun fill(c: Cell, v: Int): Int => match(__builtin_pin_set__(c, c.next, Cell(None, v)))
+  (held: Cell) => held.value
+  ()           => 0
+
+fun next(c: Cell): Int => match(c.next)
+  (n: Cell) => n.value
+  ()        => -1
+
+fun program(): Int
+  let v = sizeAtLeast(args(), 0) ? 7 : 0
+  let a = fill(first, v)
+  let b = fill(first, v + 1 + a)      # after the first: it reads its answer
+  ret a * 100 + b * 10 + next(first)
+
+fun [test("a fill into a static cell lands once, and the next finds it taken")] check(): None|TestFailure
+    ret assertEqInt(program(), 77, "program()")

@@ -414,10 +414,23 @@ fun eqRParam(a: RParam, b: RParam) => match(a, b)
 # ── to_c ─────────────────────────────────────────────────────────────────────
 
 # Union slotting of closures (param.py FunField/MakeFun to_c, byte-exact).
-fun rpToCFunField(x: RpFunField, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+# A known function's words directly: constants, which a static initialiser
+# takes (a closure written into static data).
+fun rpToCFunField(x: RpFunField, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>) => match(x.ffFun)
+  (gf: RpGlobalFunction) => x.ffPart == "f" ? ("((intptr_t)" + rpFunCodeRef(gf) + ")", cache0)
+    : match(gf.object)
+      (o: RParam) => rpToC(o, cache0)
+      ()          => ("NULL", cache0)
+  (o: RParam)            => rpToCFunFieldOf(x, cache0)
+
+fun rpToCFunFieldOf(x: RpFunField, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
   let sub = rpToC(x.ffFun, cache0)
   ret (x.ffPart == "f" ? "((intptr_t)(" + sub.text + ").f)"
                        : "((" + sub.text + ").o)", sub.cache)
+
+fun rpFunCodeRef(x: RpGlobalFunction): String => match(x.cSymbol)
+  (s: String) => s
+  ()          => mangleName(x.name)
 
 fun rpToCNarrowInt(x: RpNarrowInt, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
   let declared = cgDeclare(x.niType, cache0)
@@ -623,9 +636,7 @@ fun rpToCTagTaskFieldStepZero(acc: (text: String, cache: List<CgCacheEntry>, fir
   ret (acc.first ? piece : acc.text + ", " + piece, sub.cache, false)
 
 fun rpToCGlobalFunction(x: RpGlobalFunction, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let fRef = match(x.cSymbol)
-    (s: String) => s
-    ()          => mangleName(x.name)
+  let fRef = rpFunCodeRef(x)
   ret match(x.object)
     (o: RParam) => rpToCGlobalFunctionWithObject(fRef, o, cache0)
     ()           => ("((fun_t){.f=" + fRef + ",.o=NULL})", cache0)

@@ -1,21 +1,17 @@
-"""A [pinnable] object always lives on the heap.
+"""Where a [pinnable] object lives.
 
-The runtime's late write (pin, store, unpin) assumes its target is a heap
-object, so the compiler never gives a [pinnable] instance any other home:
+A [pinnable] object's identity can be seen: a late write fills ITS slot, so
+two runs sharing one object would see each other's writes (a memo cache, a
+user's own cell). So:
 
-  * a global whose initialiser is a constant constructor tree is normally
-    emitted as a C static (test_static_globals.py) — a [pinnable] one goes
-    lazy instead, built on the heap at first use;
-  * a non-escaping object is normally dissolved into stack locals
-    (lowering/stack_promotion.py) — a [pinnable] one is allocated anyway;
+  * a global's value is one object anyway: a constant constructor tree is
+    emitted as a C static (test_static_globals.py), [pinnable] or not;
   * a construction from constants is normally hoisted into one shared static
     (lowering/staticinit.py) — a [pinnable] one is built afresh each time,
-    or every caller would share its write-once slots.
-
-One exception, and it is not a late write's target: a [pinnable] array FULL
-to its capacity (lowering/literal_discovery.py, `Emitter._full`). Its only
-late writes land in room past its length, and it has none, so nothing ever
-writes it; an append copies it.
+    unless its class is [shareable], saying no one can tell;
+  * a non-escaping object is normally dissolved into stack locals
+    (lowering/stack_promotion.py) — a [pinnable] one is allocated anyway,
+    since its late write needs an object.
 """
 from __future__ import annotations
 
@@ -62,13 +58,15 @@ fun main(): Int
   ret a.value + b.other == 3i32 ? 0 : 1
 """
 
+_SHAREABLE_CTOR = _CONSTANT_CTOR.replace("class [pinnable]", "class [pinnable, shareable]")
 
-class TestPinnableOnHeap(TestCase):
-    def test_constant_global_is_not_static(self):
+
+class TestPinnableHome(TestCase):
+    def test_constant_global_is_static(self):
         code = compile_c(_STATIC, optimization_level=1)
         self.assertTrue(code, "compilation failed")
-        self.assertNotIn("(object_t*)((char*)obj_Test__Cell", code,
-                         "a [pinnable] instance was emitted as a static")
+        self.assertIn("(object_t*)((char*)obj_Test__Cell", code,
+                      "a constant [pinnable] global was not emitted as a static")
 
     def test_constant_construction_is_not_a_shared_static(self):
         for level in (1, 3):
@@ -77,6 +75,12 @@ class TestPinnableOnHeap(TestCase):
                 self.assertTrue(code, "compilation failed")
                 self.assertIn("object_new(obj_Test__Cell", code,
                               "a [pinnable] construction from constants became one shared static")
+
+    def test_shareable_construction_is_a_shared_static(self):
+        code = compile_c(_SHAREABLE_CTOR, optimization_level=3)
+        self.assertTrue(code, "compilation failed")
+        self.assertNotIn("object_new(obj_Test__Cell", code,
+                         "a [shareable] construction from constants was built on the heap")
 
     def test_local_is_not_stack_promoted(self):
         code = compile_c(_LOCAL, optimization_level=3)

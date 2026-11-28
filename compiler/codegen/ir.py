@@ -270,6 +270,11 @@ class Object:
     # immutable object, so a pointer taken before a relocation reads stale
     # fields — reads therefore resolve first (lowering/pinnable_reads.py).
     is_pinnable: bool = False
+    # True for [shareable] objects: [pinnable] ones whose identity nobody
+    # can see, so one static may stand for every construction of a literal
+    # (lowering/literal_discovery.py). Without it a [pinnable] construction
+    # is built afresh by each run.
+    is_shareable: bool = False
     # Globally unique discriminator id (the union/variant registry). Enum
     # variants carry their own vtables, so match dispatch reads this — once
     # per TYPE — instead of a tag byte stored in every instance. 0 for

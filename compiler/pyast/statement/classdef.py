@@ -44,7 +44,7 @@ class ClassFunctionSlot:
 @dataclass
 class ClassStatement(TypeStatement):
     _KNOWN_ATTRIBUTES: ClassVar[frozenset[str]] = frozenset({
-        "final", "linear", "foreign", "pinnable", "hashed", "refeq", "mutable",
+        "final", "linear", "foreign", "pinnable", "shareable", "hashed", "refeq", "mutable",
     })
 
     parameters: DestructureStatement
@@ -472,7 +472,10 @@ class ClassStatement(TypeStatement):
             # into a write-once field. Unlike [mutable] the object still
             # relocates, so its READS must follow forwarding — a pointer taken
             # before a relocation would otherwise see the pre-write copy.
-            is_pinnable="pinnable" in self.attributes
+            is_pinnable="pinnable" in self.attributes,
+            # [shareable]: no one can tell two constructions apart, late
+            # writes included, so a literal one may be a single static.
+            is_shareable="shareable" in self.attributes,
         )
 
         return xobject, gen_functions+thunks

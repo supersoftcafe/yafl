@@ -54,6 +54,7 @@ enum LdVal
   enum LdRef(lrName: String)                        # an existing static object
   enum LdObj(loId: Int)                             # an object the run built
   enum LdFun(lfName: String|None, lfEnv: LdVal)     # a closure
+  enum LdCode(lcName: String|None)                  # a closure's code word, as an enum packs a closure into two words
   # A constant it cannot look inside, and the global that holds it, if one
   # does: a bigint or string literal is static data in an initialiser but a
   # compound literal — stack storage — in code, so code reads it from a global.
@@ -357,7 +358,17 @@ fun ldConstant(a: CgApp, p: RParam): LdVal|LdFail => match(p)
   (gf: RpGlobalFunction) => !gf.external && gf.cSymbol is None
     ? ldConstFun(a, gf)
     : LdFail(ldOpaque())
+  (ff: RpFunField)      => ldConstFunField(a, ff)
   (o: RParam)           => LdFail(ldOpaque())
+
+# A closure's word in a static: how ldEmit writes an LdCode.
+fun ldConstFunField(a: CgApp, ff: RpFunField): LdVal|LdFail => match(ff.ffFun)
+  (gf: RpGlobalFunction) => gf.external || !(gf.cSymbol is None) ? LdFail(ldOpaque())
+    : ff.ffPart == "f" ? LdCode(gf.name)
+    : match(gf.object)
+      (o: RParam) => ldConstant(a, o)
+      ()          => LdNull()
+  (o: RParam)            => LdFail(ldOpaque())
 
 fun ldConstFun(a: CgApp, gf: RpGlobalFunction): LdVal|LdFail => match(gf.object)
   (o: RParam) => ldConstant(a, o) ?> (env: LdVal) => LdFun(gf.name, env)
@@ -627,6 +638,14 @@ fun ldEval(a: CgApp, st: LdSt, env: LdEnv, p: RParam): LdVal|LdFail => match(p)
     (cls: String) => ldEval(a, st, env, ve.value) ?> (x: LdVal) => ldIsA(a, st, x, cls)
     ()            => LdFail(ldOpaque())
   (np: RpNullPattern)   => ldNullPattern(a, st, env, np.tests)
+  # One word of a closure, as an enum packs one into two.
+  (ff: RpFunField)      => ldEval(a, st, env, ff.ffFun) ?> (f: LdVal) => match(f)
+    (fv: LdFun) => ff.ffPart == "f" ? LdCode(fv.lfName) : fv.lfEnv
+    (o: LdVal)  => LdFail(ldOpaque())
+  (mf: RpMakeFun)       => ldEval(a, st, env, mf.mfCode) ?> (c: LdVal) => match(c)
+    (cv: LdCode) => ldEval(a, st, env, mf.mfEnv) ?> (e: LdVal) => LdFun(cv.lcName, e)
+    (i: LdInt)   => i.liV != 0 ? LdFail(ldOpaque()) : ldEval(a, st, env, mf.mfEnv) ?> (e: LdVal) => LdFun(None, e)
+    (o: LdVal)   => LdFail(ldOpaque())
   (o: RParam)           => ldConstant(a, p)
 
 fun ldEvalStruct(a: CgApp, st: LdSt, env: LdEnv, vs: List<RpNamedValue>): LdVal|LdFail =>
@@ -637,6 +656,7 @@ fun ldIsNullWord(w: LdVal): Bool => match(w)
   (n: LdNull) => true
   (i: LdInt)  => i.liV == 0
   (f: LdFun)  => f.lfName is None
+  (c: LdCode) => c.lcName is None
   (o: LdVal)  => false
 
 fun [tail] ldNullPattern(a: CgApp, st: LdSt, env: LdEnv, tests: List<RpNullTest>): LdVal|LdFail => match(head(tests))
@@ -1017,6 +1037,12 @@ fun ldEmit(a: CgApp, st: LdSt, em: LdEm, v: LdVal, ty: CgType, inStatic: Bool): 
       (e: LdVal)  => ldEmit(a, st, em, e, CgDataPointer(false), inStatic) ?> (out: LdEmitted) =>
         LdEmitted(out.edEm, RpGlobalFunction(n, out.edRp, false, None, false, false))
     ()          => LdEmitted(em, RpZeroOf(ty))
+  # The code word alone: an integer the C compiler takes as a constant, in a
+  # static initialiser too (rpToCFunField).
+  (c: LdCode)   => match(c.lcName)
+    (n: String) => ty is CgIntPtr ? LdEmitted(em, RpFunField(RpGlobalFunction(n, None, false, None, false, false), "f"))
+                                  : LdFail(ldOpaque())
+    ()          => LdEmitted(em, RpZeroOf(ty))
   (s2: LdStruct) => match(ldIsStructType(ty))
     (fs: List<CgField>) => ldSameNames(fs, s2) ? ldEmitStruct(a, st, em, s2, ty, fs, inStatic) : LdFail(ldOpaque())
     ()                  => LdFail(ldOpaque())
@@ -1097,23 +1123,25 @@ fun ldStaticField(a: CgApp, st: LdSt, em: LdEm, h: LdHeapObj, f: CgField): LdEmi
     : ldEmit(a, st, em, get(h.hoFields, f.fieldName) ?? ldZero(f.fieldType), f.fieldType, true)
 
 # An object's fields and items as a literal holds them. A [pinnable] object
-# with a capacity is late-written only into the room past its length, and the
-# runtime's compaction already trims that room away (capacity reset to the
-# length): so a literal has none, and nothing can ever write it. Any other
-# [pinnable] object has slots a late write may still fill: a fresh one per
-# run is fine, but one SHARED by every run is not.
+# has slots a late write may still fill: a fresh one per run is fine, but one
+# SHARED by every run only when its class is [shareable]. One with a capacity
+# is late-written only into the room past its length, and the runtime's
+# compaction already trims that room away (capacity reset to the length): so
+# a literal has none.
 fun ldShape(obj: CgObject, h: LdHeapObj, shared: Bool): LdHeapObj|LdFail
   if h.hoPinned
     ret LdFail(ldShared())                       # a construction still under way
   if !obj.objIsPinnable
     ret h
+  if shared && !obj.objIsShareable
+    ret LdFail(ldShared())
+  if !h.hoArray
+    ret h
   ret match(obj.objCapacityField)
     (cap: String) => match(obj.objLengthField)
-      (len: String) => h.hoArray ? ldTrim(h, cap, len) : ldUnshareable(h, shared)
-      ()            => ldUnshareable(h, shared)
-    ()            => ldUnshareable(h, shared)
-
-fun ldUnshareable(h: LdHeapObj, shared: Bool): LdHeapObj|LdFail => shared ? LdFail(ldShared()) : h
+      (len: String) => ldTrim(h, cap, len)
+      ()            => h
+    ()            => h
 
 fun ldTrim(h: LdHeapObj, cap: String, len: String): LdHeapObj|LdFail => match(get(h.hoFields, len) ?? LdInt(0))
   (n: LdInt) => n.liV >= 0 && n.liV <= h.hoLen

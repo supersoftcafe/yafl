@@ -28,14 +28,19 @@ Dict or Set keyed by strings is a literal too. The stdlib's pin and unpin are
 a lock the run needs no part of, and a late write under the pin
 (object_pin_set) fills an empty field as the runtime does. Values are Python
 ints, `Ref` (a static object), `Obj` (one the run built), `Fun` (a
-closure), `Struct`, `Atom` (a constant it carries whole: a bigint
+closure), `Code` (a closure's code word, as an enum packs a closure into
+two words), `Struct`, `Atom` (a constant it carries whole: a bigint
 or string literal, a float, a zero) and `NULL`.
 
-A [pinnable] object with a capacity (an array buffer) is trimmed to its
-length — exactly what the runtime's compaction does — so as a literal it has
-no room a late write could fill, and may be static. Any other [pinnable]
-object (a list node, whose `_next` an append may still link) is a literal in
-code but never a shared static.
+Promotion merges identity: one static stands for what every run built
+afresh. So a construction goes static only when its identity cannot be seen:
+an object that is neither [mutable] nor [pinnable], or a [pinnable] one whose
+class says, by [shareable], that a late write into a shared copy is fine (a
+list node, whose `_next` an append may still link; an array buffer). A
+[shareable] array buffer is trimmed to its length first — exactly what the
+runtime's compaction does — so it has no room a late write could fill, and an
+append copies it. Any other [pinnable] object (a memo cache, a user's own
+cell) is a literal in code, built afresh by each run, but never a static.
 """
 from __future__ import annotations
 
@@ -45,8 +50,8 @@ import re
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 from codegen.ops import Call, Jump, JumpIf, Label, Move, NewObject, Phi, Return
-from codegen.param import (ArrayElement, GlobalFunction, GlobalVar, InitArray,
-                           IntEqConst, Integer, NewStruct, NewStructTyped,
+from codegen.param import (ArrayElement, FunField, GlobalFunction, GlobalVar, InitArray,
+                           IntEqConst, Integer, MakeFun, NewStruct, NewStructTyped,
                            NullPattern, NullPointer, ObjectField, ObjVtableEq, RParam,
                            RuntimeInvoke, StackVar, StaticObjectRef, String, Float, StructField,
                            VirtualFunction, VtableDiscriminator, ZeroOf, FieldOffset)
@@ -108,6 +113,13 @@ class Fun:
     """A closure: code `name` over environment `env` (NULL for none)."""
     name: str | None
     env: object
+
+
+@dataclasses.dataclass(frozen=True)
+class Code:
+    """A closure's code word read on its own (FunField "f"): the code of
+    function `name`, or None for no closure."""
+    name: str | None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -310,6 +322,9 @@ class Machine:
                 return Struct_({n: self.constant(v) for n, v in vs})
             case GlobalFunction(name=n, object=o, external=False, c_symbol=None):
                 return Fun(n, NULL if o is None else self.constant(o))
+            case FunField(fun=GlobalFunction(name=n, object=o, external=False, c_symbol=None), part=part):
+                # A closure's word in a static: how Emitter writes a Code.
+                return Code(n) if part == "f" else (NULL if o is None else self.constant(o))
         raise Stop(OPAQUE)
 
     def global_value(self, name: str) -> object:
@@ -410,10 +425,23 @@ class Machine:
                     w = self.eval(word, env)
                     if isinstance(w, Atom):
                         raise Stop(OPAQUE)
-                    null = w is NULL or w == 0 or (isinstance(w, Fun) and w.name is None)
+                    null = w is NULL or w == 0 or (isinstance(w, (Fun, Code)) and w.name is None)
                     if null != is_null:
                         return 0
                 return 1
+            case FunField(fun=fp, part=part):
+                # One word of a closure, as an enum packs one into two.
+                f = self.eval(fp, env)
+                if not isinstance(f, Fun):
+                    raise Stop(OPAQUE)
+                return Code(f.name) if part == "f" else f.env
+            case MakeFun(code=cp, env=ep):
+                c = self.eval(cp, env)
+                if c == 0:
+                    c = Code(None)
+                if not isinstance(c, Code):
+                    raise Stop(OPAQUE)
+                return Fun(c.name, self.eval(ep, env))
         return self.constant(p)
 
     def runtime(self, name: str, params: object) -> object:
@@ -646,8 +674,14 @@ class Emitter:
                 return StaticObjectRef(n) if in_static else GlobalVar(DataPointer(), n)
             case Obj():
                 return self.object(v, in_static)
-            case Fun(name=None):
+            case Fun(name=None) | Code(name=None):
                 return ZeroOf(ty)
+            case Code(name=n):
+                # The code word alone: an integer the C compiler takes as a
+                # constant, in a static initialiser too (FunField.to_c).
+                if not isinstance(ty, IntPtr):
+                    raise Stop(OPAQUE)
+                return FunField(GlobalFunction(n), "f")
             case Fun(name=n, env=e):
                 if not isinstance(ty, FuncPointer):
                     raise Stop(OPAQUE)
@@ -701,19 +735,19 @@ class Emitter:
 def _shape(obj: Object, o: Obj, shared: bool) -> tuple[dict, list | None]:
     """An object's fields and items as a literal holds them.
 
-    A [pinnable] object with a capacity is late-written only into the room
-    past its length, and the runtime's compaction already trims that room away
-    (capacity reset to the length): so a literal has none, and nothing can ever
-    write it. Any other [pinnable] object has slots a late write may still
-    fill: a fresh one per run is fine, but one SHARED by every run is not."""
+    A [pinnable] object has slots a late write may still fill: a fresh one
+    per run is fine, but one SHARED by every run only when its class is
+    [shareable]. One with a capacity is late-written only into the room past
+    its length, and the runtime's compaction already trims that room away
+    (capacity reset to the length): so a literal has none."""
     if o.pinned:
         raise Stop(SHARED)                      # a construction still under way
     if not obj.is_pinnable:
         return o.fields, o.items
+    if shared and not obj.is_shareable:
+        raise Stop(SHARED)
     cap, ln = obj.capacity_field, obj.length_field
     if cap is None or ln is None or o.items is None:
-        if shared:
-            raise Stop(SHARED)
         return o.fields, o.items
     n = o.fields.get(ln, 0)
     if not isinstance(n, int) or not 0 <= n <= len(o.items):
