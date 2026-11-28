@@ -39,6 +39,7 @@ from tests.testutil import compile_c
 
 _TWO_INSTANTIATIONS = """namespace Test
 import System
+import System::Containers
 
 class [final] A2(aname: String)
 # A2 holds a pointer and B2 an Int32: the two instantiations must differ in
@@ -75,9 +76,12 @@ fun [tail] walkB(c: Chain<B2>, n: Int): Int
     (nil: ChainEnd) => n
     (x: ChainLink)  => walkB(x.next, n + 1)
 
+# The first link is known only at run time: from constants alone, literal
+# discovery would run addAll itself and leave no lambda to lift.
 fun main(): Int
-  let a = addAll(ChainLink<A2>(A2("p"), ChainEnd<A2>()), ChainLink<A2>(A2("q"), ChainEnd<A2>()))
-  let b = addAll(ChainLink<B2>(B2(1i32), ChainEnd<B2>()), ChainLink<B2>(B2(2i32), ChainEnd<B2>()))
+  let n = sizeAtLeast(args(), 2)
+  let a = addAll(ChainLink<A2>(A2(n ? "p" : "r"), ChainEnd<A2>()), ChainLink<A2>(A2("q"), ChainEnd<A2>()))
+  let b = addAll(ChainLink<B2>(B2(n ? 1i32 : 3i32), ChainEnd<B2>()), ChainLink<B2>(B2(2i32), ChainEnd<B2>()))
   print(String(countA(a)) + "|" + String(countB(b)) + "\\n")
   ret 0
 """

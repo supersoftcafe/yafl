@@ -40,9 +40,11 @@ def _is_mutable_of(emitted: str, class_name: str) -> bool | None:
 
 
 # A self-referential class: `simple_classes` cannot flatten it, so a vtable is
-# always emitted and the is_mutable bit is observable either way.
+# always emitted and the is_mutable bit is observable either way. Part of the
+# list is known only at run time, so literal discovery cannot compute `walk`.
 _LINKED = """\
 import System
+import System::Containers
 
 class [final{attrs}] Node(v: System::Int, next: Node|System::None)
 
@@ -52,7 +54,7 @@ fun walk(n: Node|System::None): System::Int
     ()        => 0
 
 fun main(): System::Int
-  ret walk(Node(1, Node(2, None)))
+  ret walk(Node(1, sizeAtLeast(args(), 2) ? None : Node(2, None)))
 """
 
 

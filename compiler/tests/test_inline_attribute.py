@@ -24,17 +24,19 @@ from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import compile_c, compile_errors
 
 
+# Each program's input is known only at run time: from a constant, literal
+# discovery would run the call itself and leave nothing to inline.
 def _big(mark: str, level: int) -> str:
     # `big` is over the inliner's size cutoff and carries `mark`; called once,
     # so if it inlines it is dead and trimmed and its symbol vanishes.
     src = (
-        "namespace Main\nimport System\n"
+        "namespace Main\nimport System\nimport System::Containers\n"
         f"fun {mark} big(x: System::Int): System::Int\n"
         "  ret x == 0 ? 1 : x == 1 ? 2 : x == 2 ? 3 : x == 3 ? 4 : x == 4 ? 5 : 6\n"
         "fun caller(x: System::Int): System::Int\n"
         "  ret big(x) + 1\n"
         "fun main(): System::Int\n"
-        "  ret caller(3)\n")
+        "  ret caller(sizeAtLeast(args(), 2) ? 3 : 4)\n")
     return compile_c(src, optimization_level=level)
 
 
@@ -42,11 +44,11 @@ def _small(mark: str, level: int) -> str:
     # `tiny` is well under every size cutoff, so unmarked it is inlined at
     # every level and trimmed.
     src = (
-        "namespace Main\nimport System\n"
+        "namespace Main\nimport System\nimport System::Containers\n"
         f"fun {mark} tiny(x: System::Int): System::Int\n"
         "  ret x + 1\n"
         "fun main(): System::Int\n"
-        "  ret tiny(3)\n")
+        "  ret tiny(sizeAtLeast(args(), 2) ? 3 : 4)\n")
     return compile_c(src, optimization_level=level)
 
 
