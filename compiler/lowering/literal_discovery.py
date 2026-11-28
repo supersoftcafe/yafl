@@ -24,7 +24,8 @@ nothing is ever run ahead of where the program runs it.
 The interpreter executes the pre-async IR as C would: fixed-width integers
 wrap; a failed bounds check or a division by zero aborts. Int (bigint) add, subtract, multiply, divide and compare are exact;
 String hashing and equality are the runtime's (yafllib str_hash, str_eq), so a
-Dict or Set keyed by strings is a literal too. The stdlib's pin and unpin are
+Dict or Set keyed by strings is a literal too, and joining two strings
+(str_append) makes a new string literal. The stdlib's pin and unpin are
 a lock the run needs no part of, and a late write under the pin
 (object_pin_set) fills an empty field as the runtime does. Values are Python
 ints, `Ref` (a static object), `Obj` (one the run built), `Fun` (a
@@ -473,6 +474,13 @@ class Machine:
             if a is None or b is None:
                 raise Stop(OPAQUE)
             return 1 if a == b else 0
+        if name == "str_append" and len(args) == 2:
+            a, b = _text(args[0]), _text(args[1])
+            if a is None or b is None:
+                raise Stop(OPAQUE)
+            if len((a + b).encode()) > DATA_LIMIT:
+                raise Stop(LARGE)
+            return Atom(String(a + b))
         if name == "array_index_check" and len(args) == 2:
             i, bound = args
             if not isinstance(i, int) or not isinstance(bound, int):

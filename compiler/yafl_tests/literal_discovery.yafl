@@ -209,6 +209,42 @@ fun [test("a list of four appends keeps all four")] check(): None|TestFailure
     ret assertEqStr(program(), "abcd", "program()")
 
 
+namespace CompilerTests::LiteralDiscovery::ListFromAFold
+
+import System
+import System::Containers
+import System::Test
+
+fun squares(n: Int): List<Int> => fold(Array<Int>(n, (i) => i), List<Int>(), (acc, i) => append(acc, i * i))
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+
+# A fold builds the list from a literal count. Appending to one result must
+# leave the other as it was.
+fun program(): Int
+  let a = squares(5)
+  let b = append(squares(5), 100)
+  ret total(a) * 1000 + total(b)
+
+fun [test("a list built by a fold from a literal count")] check(): None|TestFailure
+    ret assertEqInt(program(), 30130, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::RepeatedString
+
+import System
+import System::Containers
+import System::Test
+
+fun repeated(s: String, n: Int): String => fold(Array<Int>(n, (i) => i), "", (acc, i) => acc + s)
+
+fun program(): String
+  ret repeated("ab", 4) + "|" + repeated("xyz", 2)
+
+fun [test("a string repeated by a fold from literals")] check(): None|TestFailure
+    ret assertEqStr(program(), "abababab|xyzxyz", "program()")
+
+
 namespace CompilerTests::LiteralDiscovery::AppendsToAStaticList
 
 import System

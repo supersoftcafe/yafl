@@ -62,6 +62,12 @@ fun [inline(never)] build(): List<String> => append(append(append(List<String>()
 fun [inline(never)] use(l: List<String>, picked: Bool): Int => fold(l, picked ? 1 : 0, (acc, s) => acc + length(s)) - 3
 """, "_ListNode")
 
+    def test_list_from_a_fold(self):
+        self.check_static("""
+fun [inline(never)] build(): List<Int> => fold(Array<Int>(5, (i) => i), List<Int>(), (acc, i) => append(acc, i * i))
+fun [inline(never)] use(l: List<Int>, picked: Bool): Int => fold(l, picked ? 1 : 0, (acc, x) => acc + x) - 30
+""", "_ListNode")
+
     def test_array_of_appends(self):
         self.check_static("""
 fun [inline(never)] build(): Array<Int32> => append(append(arrayOf(1i32), 2i32), 3i32)

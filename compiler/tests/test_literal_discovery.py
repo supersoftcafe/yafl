@@ -46,7 +46,7 @@ fun main(): Int
   ret size(table) == 2 ? 0 : 1
 """
 
-# The interpreter does not build strings, so `shout("hi")` cannot be run at
+# The interpreter does not measure strings, so `shout("hi")` cannot be run at
 # compile time — and nothing is run ahead of where the program runs it, so it
 # stays a call.
 _UNFINISHED = """namespace Test
@@ -170,6 +170,35 @@ def _c(src: str, level: int, args: tuple[str, ...] = ()) -> str:
     return code
 
 
+# Calls with literal parameters, each kept a call by [inline(never)]: only
+# literal discovery can compute them.
+_LITERAL_PARAMETERS = """namespace Test
+import System
+
+fun [inline(never)] third(x: Int): Int
+  ret x / 3
+
+fun [inline(never)] scaled(n: Int): Int
+  ret n * third(36) + third(-7)
+
+fun main(): Int
+  ret scaled(2) == 22 ? 0 : 1
+"""
+
+# A fold over a literal count building a string. `pick` reads it with an
+# input known only at run time, so the string must survive to run time.
+_REPEATED = """namespace Test
+import System
+import System::Containers
+
+fun [inline(never)] repeated(s: String, n: Int): String => fold(Array<Int>(n, (i) => i), "", (acc, i) => acc + s)
+
+fun [inline(never)] pick(s: String, picked: Bool): Int => picked ? 1 : length(s) - 8
+
+fun main(): Int
+  ret pick(repeated("ab", 4), sizeAtLeast(args(), 2))
+"""
+
 class TestLiteralDiscovery(TestCase):
     def test_a_constant_array_in_a_function_is_static_data(self):
         for level in (1, 3):
@@ -217,6 +246,18 @@ class TestLiteralDiscovery(TestCase):
                          "the list is still built at run time")
         self.assertRegex(code, r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_\w*_ListNode",
                          "the list's nodes are not static data")
+
+    def test_calls_with_literal_parameters_are_computed(self):
+        body = _body(_c(_LITERAL_PARAMETERS, 1), "object_t* Test__main")
+        self.assertNotIn("Test__scaled", body, "scaled(2) was not computed")
+        self.assertNotIn("Test__third", body, "third(36) was not computed")
+
+    def test_a_fold_building_a_string_is_a_literal(self):
+        code = _c(_REPEATED, 3)
+        body = _body(code, "object_t* Test__main")
+        self.assertNotIn("Test__repeated", body, 'repeated("ab", 4) was not computed')
+        self.assertNotIn("str_append", body, "the string is built at run time")
+        self.assertIn('"abababab"', code, "the repeated string is not a literal")
 
     def test_a_literal_inlining_reveals_is_static_data(self):
         code = _c(_AFTER_INLINING, 3)

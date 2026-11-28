@@ -38,7 +38,7 @@ fun siResolveGlobal(g2, a: CgApp)
 # discovery's reading of it).
 fun siResolvedConstants(val: RParam, a: CgApp): RParam|LdFail => match(val)
   (gv: RpGlobalVar) => ldGlobalValue(a, gv.name) ?> (v: LdVal) =>
-    ldEmit(a, ldStEmpty(), ldEmNew(Dict(), 0, ldStaticPrefix(), Dict()), v, gv.fieldType, true)
+    ldEmit(a, ldStEmpty, ldEmNew(Dict(), 0, ldStaticPrefix, Dict()), v, gv.fieldType, true)
       ?> (out: LdEmitted) => out.edRp
   (ns: RpNewStruct) => fold<RpNamedValue, List<RpNamedValue>|LdFail>(ns.values, List<RpNamedValue>(),
                             (acc: List<RpNamedValue>|LdFail, nv) => acc ?> (got: List<RpNamedValue>) =>
@@ -46,7 +46,7 @@ fun siResolvedConstants(val: RParam, a: CgApp): RParam|LdFail => match(val)
     ?> (vs: List<RpNamedValue>) => RpNewStruct(vs)
   (i: RpInteger)    => val
   (s2: RpString)    => val
-  (o: RParam)       => LdFail(ldOpaque())
+  (o: RParam)       => LdFail(ldOpaque)
 
 # ── the -O1 half (promote_static_objects + inline_single_use_globals +
 # convert_static_objects_pass) ────────────────────────────────────────────────
@@ -72,7 +72,7 @@ class [final] SiPromoAcc(saKnown: Dict<Int, String>, saCounter: Int, saGlobals: 
 
 fun siPromoteOne(f: CgFunction, a: CgApp,
                  counter: Int): (fn: CgFunction, globals: List<CgGlobal>, counter: Int)
-  let made = ldConstsOf(a, ldStEmpty(), f.fnOps)
+  let made = ldConstsOf(a, ldStEmpty, f.fnOps)
   let conses = ldConstructions(f.fnOps, ldOnce(f.fnOps))
   let out = fold(conses, SiPromoAcc(Dict(), counter, List(), Dict()), (acc, cons) => match(get(made.coConsts.lcValues, cons.cnName))
     (v: LdVal) => siPromoteValue(a, made.coSt, acc, cons.cnName, v)

@@ -29,20 +29,20 @@ import Bootstrap::StdlibCandidates
 
 
 
-fun ldStepLimit() => 10000
-fun ldDepthLimit() => 200
-fun ldDataLimit() => 65536
+let ldStepLimit = 10000
+let ldDepthLimit = 200
+let ldDataLimit = 65536
 
-fun ldStaticPrefix() => "$literal$"
+let ldStaticPrefix = "$literal$"
 
 # ── why a run stopped ────────────────────────────────────────────────────────
 
-fun ldAbort() => "abort"
-fun ldEffect() => "effect"
-fun ldBudget() => "budget"
-fun ldShared() => "shared"
-fun ldOpaque() => "opaque"
-fun ldLarge() => "large"
+let ldAbort = "abort"
+let ldEffect = "effect"
+let ldBudget = "budget"
+let ldShared = "shared"
+let ldOpaque = "opaque"
+let ldLarge = "large"
 
 
 # ── values ───────────────────────────────────────────────────────────────────
@@ -74,11 +74,11 @@ class [final] LdStop(lsWhy: String, lsSt: LdSt)
 class [final] LdNext(nxFrame: LdFrame, nxSt: LdSt)
 class [final] LdTarget(tgName: String, tgThis: LdVal)
 
-fun ldStEmpty() => LdSt(Dict(), 0, 0, Set())
+let ldStEmpty = LdSt(Dict(), 0, 0, Set())
 
 fun ldStructGet(s2: LdStruct, n: String): LdVal|LdFail => match(get(s2.lsVals, n))
   (v: LdVal) => v
-  ()         => LdFail(ldOpaque())
+  ()         => LdFail(ldOpaque)
 
 fun ldStructValues(s2: LdStruct): List<LdVal> =>
   map(s2.lsNames, (n) => get(s2.lsVals, n) ?? LdNone())
@@ -139,7 +139,7 @@ fun ldTruncDiv(a: Int, b: Int): Int
 
 fun ldIntOp(bits: Int, op: String, args: List<LdVal>): LdVal|LdFail => match(ldInts(args))
   (xs: List<Int>) => ldIntOpOn(bits, op, head(xs) ?? 0, head(dropOne(xs)) ?? 0)
-  ()              => LdFail(ldOpaque())
+  ()              => LdFail(ldOpaque)
 
 fun ldBitwise(bits: Int, a: Int, b: Int, op: String): Int
   let ua = ldUnsigned(a, bits)
@@ -157,7 +157,7 @@ fun ldShr(a: Int, n: Int): Int => a >= 0 ? a >> n : -((-a - 1) >> n) - 1
 fun ldIntOpOn(bits: Int, op: String, a: Int, b: Int): LdVal|LdFail
   let sh = ldUnsigned(b, bits) & (bits - 1)
   if op == "div" || op == "rem"
-    ret b == 0 ? LdFail(ldAbort())                 # a trap in C
+    ret b == 0 ? LdFail(ldAbort)                 # a trap in C
       : b == -1 ? LdInt(op == "div" ? ldWrap(-a, bits) : 0)
       : LdInt(op == "div" ? ldWrap(ldTruncDiv(a, b), bits)
                           : ldWrap(a - ldTruncDiv(a, b) * b, bits))
@@ -173,7 +173,7 @@ fun ldIntOpOn(bits: Int, op: String, a: Int, b: Int): LdVal|LdFail
     : op == "test_eq" ? LdInt(a == b ? 1 : 0)
     : op == "test_gt" ? LdInt(a > b ? 1 : 0)
     : op == "max" ? LdInt(a > b ? a : b)
-    : LdFail(ldOpaque())
+    : LdFail(ldOpaque)
 
 # ── Int (bigint): exact add, sub, mul and compare; the rest is not modelled ──
 
@@ -190,13 +190,13 @@ fun ldBigOp(op: String, args: List<LdVal>): LdVal|LdFail
   ret match(xs)
     (ns: List<Int>) => sizeAtLeast(ns, 2) && sizeAtMost(ns, 2)
       ? ldBigOn(op, head(ns) ?? 0, head(dropOne(ns)) ?? 0)
-      : LdFail(ldOpaque())
-    ()              => LdFail(ldOpaque())
+      : LdFail(ldOpaque)
+    ()              => LdFail(ldOpaque)
 
 # As yafllib's integer.c: division truncates, and by zero aborts.
 fun ldBigOn(op: String, a: Int, b: Int): LdVal|LdFail
   if op == "div" || op == "rem"
-    ret b == 0 ? LdFail(ldAbort())
+    ret b == 0 ? LdFail(ldAbort)
       : op == "div" ? ldBigAtom(ldTruncDiv(a, b))
       : ldBigAtom(a - ldTruncDiv(a, b) * b)
   ret op == "add" ? ldBigAtom(a + b)
@@ -207,21 +207,21 @@ fun ldBigOn(op: String, a: Int, b: Int): LdVal|LdFail
     : op == "test_eq" ? LdInt(a == b ? 1 : 0)
     : op == "test_ge" ? LdInt(a >= b ? 1 : 0)
     : op == "test_gt" ? LdInt(a > b ? 1 : 0)
-    : LdFail(ldOpaque())
+    : LdFail(ldOpaque)
 
 fun ldIsBigOp(op: String): Bool => op == "add" || op == "sub" || op == "mul" || op == "div" || op == "rem" || op == "test_lt"
   || op == "test_le" || op == "test_eq" || op == "test_ge" || op == "test_gt"
 
-# ── String: yafllib's str_hash and str_eq ────────────────────────────────────
+# ── String: yafllib's str_hash, str_eq and str_append ────────────────────────
 # The UTF-8 bytes, 8 per multiply, the length mixed in, 31 bits, never 0. A
 # string of up to 15 bytes is an INLINE value, hashed as its two zero-padded
 # words; a longer one in 8-byte words, the last one partial. 64-bit unsigned
 # arithmetic, as masked Ints.
 
-fun ldM64() => (1 << 64) - 1
+let ldM64 = (1 << 64) - 1
 
 fun ldStrMix(h: Int, w: Int): Int
-  let m = ((h ^ w) * 11400714819323198485) & ldM64()
+  let m = ((h ^ w) * 11400714819323198485) & ldM64
   ret m ^ (m >> 32)
 
 # The little-endian word of `s`'s bytes [at, at + 8), zero past its end.
@@ -240,7 +240,7 @@ fun ldStrHash(s: String): Int
     ? ldStrMix(ldStrMix(h0, ldStrWord(s, n, 0, 0, 0)), ldStrWord(s, n, 8, 0, 0))
     : ldStrWords(s, n, 0, h0)
   let h2 = h1 ^ (h1 >> 29)
-  let h3 = (h2 * 13787848793156543929) & ldM64()
+  let h3 = (h2 * 13787848793156543929) & ldM64
   let h4 = h3 ^ (h3 >> 32)
   let m = h4 & 2147483647
   ret m == 0 ? 1 : m
@@ -256,13 +256,20 @@ fun ldRuntimeStr(name: String, args: List<LdVal>): LdVal|LdFail
     ret match(head(args))
       (v: LdVal) => match(ldText(v))
         (t: String) => LdInt(ldStrHash(t))
-        ()          => LdFail(ldOpaque())
-      ()         => LdFail(ldOpaque())
+        ()          => LdFail(ldOpaque)
+      ()         => LdFail(ldOpaque)
   ret match(mapAll(args, ldText))
     (ts: List<String>) => sizeAtLeast(ts, 2) && sizeAtMost(ts, 2)
       ? LdInt((head(ts) ?? "") == (head(dropOne(ts)) ?? "") ? 1 : 0)
-      : LdFail(ldOpaque())
-    ()                 => LdFail(ldOpaque())
+      : LdFail(ldOpaque)
+    ()                 => LdFail(ldOpaque)
+
+# Two strings joined: a new string literal.
+fun ldStrAppend(args: List<LdVal>): LdVal|LdFail => match(mapAll(args, ldText))
+  (ts: List<String>) => !(sizeAtLeast(ts, 2) && sizeAtMost(ts, 2)) ? LdFail(ldOpaque)
+    : length(head(ts) ?? "") + length(head(dropOne(ts)) ?? "") > ldDataLimit ? LdFail(ldLarge)
+    : LdAtom(RpString((head(ts) ?? "") + (head(dropOne(ts)) ?? "")), None)
+  ()                 => LdFail(ldOpaque)
 
 fun ldRuntime(name: String, params: LdVal): LdVal|LdFail
   let args = match(params)
@@ -272,23 +279,24 @@ fun ldRuntime(name: String, params: LdVal): LdVal|LdFail
     (bits: Int) => ldRuntimeInt(name, bits, args)
     ()          => startsWith(name, "integer_") ? ldRuntimeBig(slice(name, length("integer_"), length(name)), args)
       : name == "str_hash" || name == "str_eq" ? ldRuntimeStr(name, args)
+      : name == "str_append" ? ldStrAppend(args)
       : name == "array_index_check" ? ldIndexCheck(args)
-      : name == "object_same" ? ldObjectSame(args) : LdFail(ldOpaque())
+      : name == "object_same" ? ldObjectSame(args) : LdFail(ldOpaque)
 
 # Answers the index when 0 <= index < bound, and aborts otherwise.
 fun ldIndexCheck(args: List<LdVal>): LdVal|LdFail
   if !(sizeAtLeast(args, 2) && sizeAtMost(args, 2))
-    ret LdFail(ldOpaque())
+    ret LdFail(ldOpaque)
   ret match(ldInts(args))
     (xs: List<Int>) => (head(xs) ?? 0) >= 0 && (head(xs) ?? 0) < (head(dropOne(xs)) ?? 0)
       ? LdInt(head(xs) ?? 0)
-      : LdFail(ldAbort())
-    ()              => LdFail(ldOpaque())
+      : LdFail(ldAbort)
+    ()              => LdFail(ldOpaque)
 
 # One object, by identity.
 fun ldObjectSame(args: List<LdVal>): LdVal|LdFail
   if !(sizeAtLeast(args, 2) && sizeAtMost(args, 2))
-    ret LdFail(ldOpaque())
+    ret LdFail(ldOpaque)
   ret match(ldSame(head(args) ?? LdNone(), head(dropOne(args)) ?? LdNone()))
     (b: Bool)    => LdInt(b ? 1 : 0)
     (e: LdFail)  => e
@@ -301,15 +309,15 @@ fun ldSame(x: LdVal, y: LdVal): Bool|LdFail => match(x)
     (p: LdObj) => false
     (q: LdRef) => r.lrName == q.lrName
     (n: LdNull) => false
-    (q: LdVal) => LdFail(ldOpaque())
+    (q: LdVal) => LdFail(ldOpaque)
   (n: LdNull) => match(y)
     (p: LdObj) => false
     (q: LdRef) => false
     (m: LdNull) => true
-    (q: LdVal) => LdFail(ldOpaque())
+    (q: LdVal) => LdFail(ldOpaque)
   (o: LdVal) => match(y)
     (p: LdObj) => false
-    (q: LdVal) => LdFail(ldOpaque())
+    (q: LdVal) => LdFail(ldOpaque)
 
 fun ldRuntimeBig(rest: String, args: List<LdVal>): LdVal|LdFail
   if ldIsBigOp(rest)
@@ -317,8 +325,8 @@ fun ldRuntimeBig(rest: String, args: List<LdVal>): LdVal|LdFail
   ret match(ldConvSource(rest))
     (src: Int) => match(head(args))
       (i: LdInt) => ldBigAtom(i.liV)
-      ()         => LdFail(ldOpaque())
-    ()         => LdFail(ldOpaque())
+      ()         => LdFail(ldOpaque)
+    ()         => LdFail(ldOpaque)
 
 fun ldRuntimeInt(name: String, bits: Int, args: List<LdVal>): LdVal|LdFail
   let rest = slice(name, length("int") + length(String(bits)) + 1, length(name))
@@ -328,13 +336,13 @@ fun ldRuntimeInt(name: String, bits: Int, args: List<LdVal>): LdVal|LdFail
     ret match(head(args))
       (v: LdVal) => match(ldBig(v))
         (b: Int) => LdInt(ldWrap(b, bits))
-        ()       => LdFail(ldOpaque())
-      ()         => LdFail(ldOpaque())
+        ()       => LdFail(ldOpaque)
+      ()         => LdFail(ldOpaque)
   ret match(ldConvSource(rest))
     (src: Int) => match(head(args))
       (i: LdInt) => LdInt(ldWrap(i.liV, bits))
-      ()         => LdFail(ldOpaque())
-    ()         => LdFail(ldOpaque())
+      ()         => LdFail(ldOpaque)
+    ()         => LdFail(ldOpaque)
 
 # ── reading the program ──────────────────────────────────────────────────────
 
@@ -357,18 +365,18 @@ fun ldConstant(a: CgApp, p: RParam): LdVal|LdFail => match(p)
   (nt: RpNewStructTyped) => ldConstStruct(a, nt.values)
   (gf: RpGlobalFunction) => !gf.external && gf.cSymbol is None
     ? ldConstFun(a, gf)
-    : LdFail(ldOpaque())
+    : LdFail(ldOpaque)
   (ff: RpFunField)      => ldConstFunField(a, ff)
-  (o: RParam)           => LdFail(ldOpaque())
+  (o: RParam)           => LdFail(ldOpaque)
 
 # A closure's word in a static: how ldEmit writes an LdCode.
 fun ldConstFunField(a: CgApp, ff: RpFunField): LdVal|LdFail => match(ff.ffFun)
-  (gf: RpGlobalFunction) => gf.external || !(gf.cSymbol is None) ? LdFail(ldOpaque())
+  (gf: RpGlobalFunction) => gf.external || !(gf.cSymbol is None) ? LdFail(ldOpaque)
     : ff.ffPart == "f" ? LdCode(gf.name)
     : match(gf.object)
       (o: RParam) => ldConstant(a, o)
       ()          => LdNull()
-  (o: RParam)            => LdFail(ldOpaque())
+  (o: RParam)            => LdFail(ldOpaque)
 
 fun ldConstFun(a: CgApp, gf: RpGlobalFunction): LdVal|LdFail => match(gf.object)
   (o: RParam) => ldConstant(a, o) ?> (env: LdVal) => LdFun(gf.name, env)
@@ -382,7 +390,7 @@ fun ldConstStruct(a: CgApp, vs: List<RpNamedValue>): LdVal|LdFail =>
 fun ldStructStep(acc: LdVal|LdFail, name: String, value: (:String): LdVal|LdFail): LdVal|LdFail => match(acc)
   (s2: LdStruct) => value(name) ?> (v: LdVal) => ldStructWith(s2, name, v)
   (e: LdFail)    => e
-  (o: LdVal)     => LdFail(ldOpaque())
+  (o: LdVal)     => LdFail(ldOpaque)
 
 fun ldStructWith(s2: LdStruct, n: String, v: LdVal): LdVal =>
   LdStruct(contains(s2.lsVals, n) ? s2.lsNames : append(s2.lsNames, n), put(s2.lsVals, n, v))
@@ -396,12 +404,12 @@ fun ldHomed(init: RParam): Bool => match(init)
 fun ldGlobalValue(a: CgApp, name: String): LdVal|LdFail => match(appGlobal(a, name))
   (g2: CgGlobal) => match(g2.globalObjectName)
     (on: String) => ldIsStubName(on) || !isNoneStr(g2.globalLazyInitFunction) || g2.globalInit is None
-      ? LdFail(ldOpaque())
+      ? LdFail(ldOpaque)
       : LdRef(name)
-    ()           => !isNoneStr(g2.globalLazyInitFunction) ? LdFail(ldOpaque()) : match(g2.globalInit)
+    ()           => !isNoneStr(g2.globalLazyInitFunction) ? LdFail(ldOpaque) : match(g2.globalInit)
       (init: RParam) => ldHomed(init) ? LdAtom(init, name) : ldConstant(a, init)
-      ()             => LdFail(ldOpaque())
-  ()             => LdFail(ldOpaque())
+      ()             => LdFail(ldOpaque)
+  ()             => LdFail(ldOpaque)
 
 # An existing static's fields and array items, all decoded (any one that is
 # not a constant makes the static unreadable, as the Python decode does).
@@ -409,13 +417,13 @@ class [final] LdStatic(lsObj: CgObject, lsFields: Dict<String, LdVal>, lsItems: 
 
 fun ldStaticFields(a: CgApp, name: String): LdStatic|LdFail => match(appGlobal(a, name))
   (g2: CgGlobal) => match(appObject(a, g2.globalObjectName ?? ""))
-    (obj: CgObject) => obj.objIsMutable || obj.objIsForeign ? LdFail(ldOpaque()) : match(g2.globalInit)
+    (obj: CgObject) => obj.objIsMutable || obj.objIsForeign ? LdFail(ldOpaque) : match(g2.globalInit)
       (ns: RpNewStruct) => ldDecodeStatic(a, obj, dropOne(ldObjFields(obj)), ns.values,
                                           LdStatic(obj, Dict(), None))
-      (o: RParam)       => LdFail(ldOpaque())
-      ()                => LdFail(ldOpaque())
-    ()              => LdFail(ldOpaque())
-  ()             => LdFail(ldOpaque())
+      (o: RParam)       => LdFail(ldOpaque)
+      ()                => LdFail(ldOpaque)
+    ()              => LdFail(ldOpaque)
+  ()             => LdFail(ldOpaque)
 
 fun [tail] ldDecodeStatic(a: CgApp, obj: CgObject, fs: List<CgField>, vs: List<RpNamedValue>,
                           acc: LdStatic): LdStatic|LdFail => match(head(fs))
@@ -436,18 +444,18 @@ fun ldDecodeField(a: CgApp, f: CgField, v: RParam): LdDecoded|LdFail => match(f.
         (got: LdVal) => got
         (e: LdFail)  => None))
       (items: List<LdVal>) => LdDecoded(true, LdNone(), items)
-      ()                   => LdFail(ldOpaque())
+      ()                   => LdFail(ldOpaque)
     (o: RParam)       => LdDecoded(true, LdNone(), List())
   (o: CgType)    => ldConstant(a, v) ?> (x: LdVal) => LdDecoded(false, x, List())
 
 fun ldClassOf(a: CgApp, st: LdSt, v: LdVal): String|LdFail => match(v)
   (o: LdObj) => match(get(st.stHeap, o.loId))
     (h: LdHeapObj) => h.hoCls
-    ()             => LdFail(ldOpaque())
+    ()             => LdFail(ldOpaque)
   (r: LdRef) => match(appGlobal(a, r.lrName))
-    (g2: CgGlobal) => g2.globalObjectName ?? LdFail(ldOpaque())
-    ()             => LdFail(ldOpaque())
-  (o: LdVal) => LdFail(ldOpaque())
+    (g2: CgGlobal) => g2.globalObjectName ?? LdFail(ldOpaque)
+    ()             => LdFail(ldOpaque)
+  (o: LdVal) => LdFail(ldOpaque)
 
 fun ldFieldType(obj: CgObject, field: String): CgType|None =>
   fold<CgField, CgType|None>(ldObjFields(obj), None, (acc: CgType|None, f) => f.fieldName == field ? f.fieldType : acc)
@@ -456,11 +464,11 @@ fun ldRead(a: CgApp, st: LdSt, ptr: LdVal, field: String, index: LdVal|None): Ld
   (o: LdObj) => match(get(st.stHeap, o.loId))
     (h: LdHeapObj) => match(appObject(a, h.hoCls))
       (obj: CgObject) => ldReadIn(obj, h.hoFields, h.hoArray ? ldItemsList(h) : None, field, index)
-      ()              => LdFail(ldOpaque())
-    ()             => LdFail(ldOpaque())
+      ()              => LdFail(ldOpaque)
+    ()             => LdFail(ldOpaque)
   (r: LdRef) => ldStaticFields(a, r.lrName) ?> (s2: LdStatic) =>
     ldReadIn(s2.lsObj, s2.lsFields, s2.lsItems, field, index)
-  (o: LdVal) => LdFail(ldOpaque())
+  (o: LdVal) => LdFail(ldOpaque)
 
 fun ldItemsList(h: LdHeapObj): List<LdVal> =>
   ldItemsLoop(h, h.hoLen - 1, List())
@@ -474,21 +482,21 @@ fun ldReadIn(obj: CgObject, fields: Dict<String, LdVal>, items: List<LdVal>|None
   (iv: LdVal) => match(iv)
     (i: LdInt) => match(items)
       (xs: List<LdVal>) => i.liV < 0 || !sizeAtLeast(xs, i.liV + 1)
-        ? LdFail(ldAbort())
-        : (head(drop(xs, i.liV)) ?? LdFail(ldAbort()))
-      ()                => LdFail(ldOpaque())
-    (o: LdVal) => LdFail(ldOpaque())
+        ? LdFail(ldAbort)
+        : (head(drop(xs, i.liV)) ?? LdFail(ldAbort))
+      ()                => LdFail(ldOpaque)
+    (o: LdVal) => LdFail(ldOpaque)
   ()          => match(get(fields, field))
     (v: LdVal) => v
     ()         => match(ldFieldType(obj, field))
       (t2: CgType) => ldZero(t2)
-      ()           => LdFail(ldOpaque())
+      ()           => LdFail(ldOpaque)
 
 fun ldIsA(a: CgApp, st: LdSt, v: LdVal, cls: String): LdVal|LdFail => match(v)
   (n: LdNull) => LdInt(0)
   (o: LdVal)  => ldClassOf(a, st, v) ?> (c: String) => match(appObject(a, c))
     (obj: CgObject) => LdInt(c == cls || contains(obj.objExtends, cls) ? 1 : 0)
-    ()              => LdFail(ldOpaque())
+    ()              => LdFail(ldOpaque)
 
 # ── evaluation (pure: no op changes anything) ────────────────────────────────
 
@@ -565,15 +573,15 @@ fun ldAdopt(c: LdConsts, name: String, id: Int): LdConsts =>
 fun ldBuildCons(a: CgApp, st: LdSt, c: LdConsts, cons: LdCons): LdOk|LdFail
   let env = LdConstEnv(c, setEmpty())
   ret match(appObject(a, cons.cnNew.newObjName))
-    (obj: CgObject) => obj.objIsMutable || obj.objIsForeign ? LdFail(ldOpaque()) : match(cons.cnNew.newObjSize)
+    (obj: CgObject) => obj.objIsMutable || obj.objIsForeign ? LdFail(ldOpaque) : match(cons.cnNew.newObjSize)
       (sz: RParam) => match(ldEval(a, st, env, sz))
-        (n: LdInt)  => n.liV < 0 ? LdFail(ldOpaque())
+        (n: LdInt)  => n.liV < 0 ? LdFail(ldOpaque)
           : ldBuildFill(a, st, env, cons, LdHeapObj(cons.cnNew.newObjName, Dict(), true,
                                                    ldFill(Dict(), 0, n.liV, ldZero(ldElemType(obj))), n.liV, false))
         (e: LdFail) => e
-        (o: LdVal)  => LdFail(ldOpaque())
+        (o: LdVal)  => LdFail(ldOpaque)
       ()           => ldBuildFill(a, st, env, cons, LdHeapObj(cons.cnNew.newObjName, Dict(), false, Dict(), 0, false))
-    ()              => LdFail(ldOpaque())
+    ()              => LdFail(ldOpaque)
 
 fun ldBuildFill(a: CgApp, st: LdSt, env: LdEnv, cons: LdCons, h0: LdHeapObj): LdOk|LdFail
   let filled = fold<OpMove, LdHeapObj|LdFail>(cons.cnStores, h0, (acc: LdHeapObj|LdFail, m) => match(acc)
@@ -588,23 +596,23 @@ fun ldBuildStore(a: CgApp, st: LdSt, env: LdEnv, h: LdHeapObj, m: OpMove): LdHea
     (ix: RParam) => match(ldEval(a, st, env, ix))
       (i: LdInt)  => h.hoArray && i.liV >= 0 && i.liV < h.hoLen
         ? with h(hoItems = put(h.hoItems, i.liV, v))
-        : LdFail(ldOpaque())
+        : LdFail(ldOpaque)
       (e: LdFail) => e
-      (x: LdVal)  => LdFail(ldOpaque())
+      (x: LdVal)  => LdFail(ldOpaque)
     ()           => with h(hoFields = put(h.hoFields, of.field, v))
-  (o: RParam)         => LdFail(ldOpaque())
+  (o: RParam)         => LdFail(ldOpaque)
 
 fun ldDefine(c: LdConsts, target: RParam, source: RParam): LdConsts => match(target)
   (sv: RpStackVar) => setHas(c.lcOnce, sv.name) ? with c(lcSources = put(c.lcSources, sv.name, source)) : c
   (o: RParam)      => c
 
 fun ldLookup(a: CgApp, st: LdSt, env: LdEnv, n: String): LdVal|LdFail => match(env)
-  (l: LdLocals)   => get(l.llVars, n) ?? LdFail(ldOpaque())
+  (l: LdLocals)   => get(l.llVars, n) ?? LdFail(ldOpaque)
   (c: LdConstEnv) => match(get(c.ceConsts.lcValues, n))
     (v: LdVal) => v
-    ()         => setHas(c.ceActive, n) ? LdFail(ldOpaque()) : match(get(c.ceConsts.lcSources, n))
+    ()         => setHas(c.ceActive, n) ? LdFail(ldOpaque) : match(get(c.ceConsts.lcSources, n))
       (src: RParam) => ldEval(a, st, LdConstEnv(c.ceConsts, setAdd(c.ceActive, n)), src)
-      ()            => LdFail(ldOpaque())
+      ()            => LdFail(ldOpaque)
 
 fun ldEval(a: CgApp, st: LdSt, env: LdEnv, p: RParam): LdVal|LdFail => match(p)
   (sv: RpStackVar)      => ldLookup(a, st, env, sv.name)
@@ -615,37 +623,37 @@ fun ldEval(a: CgApp, st: LdSt, env: LdEnv, p: RParam): LdVal|LdFail => match(p)
     ldEval(a, st, env, ae.index) ?> (i: LdVal) => ldRead(a, st, ptr, ae.field, i)
   (sf: RpStructField)   => ldEval(a, st, env, sf.structVal) ?> (v: LdVal) => match(v)
     (s2: LdStruct) => ldStructGet(s2, sf.field)
-    (o: LdVal)     => LdFail(ldOpaque())
+    (o: LdVal)     => LdFail(ldOpaque)
   (ns: RpNewStruct)     => ldEvalStruct(a, st, env, ns.values)
   (nt: RpNewStructTyped) => ldEvalStruct(a, st, env, nt.values)
   (gf: RpGlobalFunction) => !gf.external && gf.cSymbol is None ? match(gf.object)
       (o: RParam) => ldEval(a, st, env, o) ?> (e: LdVal) => LdFun(gf.name, e)
       ()          => LdFun(gf.name, LdNull())
-    : LdFail(ldOpaque())
+    : LdFail(ldOpaque)
   (ri: RpRuntimeInvoke) => ldEval(a, st, env, ri.parameters) ?> (ps: LdVal) => ldRuntime(ri.function, ps)
   (ie: RpIntEqConst)    => ldEval(a, st, env, ie.value) ?> (x: LdVal) => match(x)
     (i: LdInt) => LdInt(i.liV == ie.constVal ? 1 : 0)
     # A pointer against NULL.
-    (n: LdNull) => ie.constVal == 0 ? LdInt(1) : LdFail(ldOpaque())
-    (o: LdObj)  => ie.constVal == 0 ? LdInt(0) : LdFail(ldOpaque())
-    (r: LdRef)  => ie.constVal == 0 ? LdInt(0) : LdFail(ldOpaque())
-    (o: LdVal)  => LdFail(ldOpaque())
+    (n: LdNull) => ie.constVal == 0 ? LdInt(1) : LdFail(ldOpaque)
+    (o: LdObj)  => ie.constVal == 0 ? LdInt(0) : LdFail(ldOpaque)
+    (r: LdRef)  => ie.constVal == 0 ? LdInt(0) : LdFail(ldOpaque)
+    (o: LdVal)  => LdFail(ldOpaque)
   (vd: RpVtableDiscriminator) => ldEval(a, st, env, vd.value) ?> (x: LdVal) =>
     ldClassOf(a, st, x) ?> (c: String) => match(appObject(a, c))
       (obj: CgObject) => LdInt(obj.objDiscriminator)
-      ()              => LdFail(ldOpaque())
+      ()              => LdFail(ldOpaque)
   (ve: RpObjVtableEq)   => match(ve.className)
     (cls: String) => ldEval(a, st, env, ve.value) ?> (x: LdVal) => ldIsA(a, st, x, cls)
-    ()            => LdFail(ldOpaque())
+    ()            => LdFail(ldOpaque)
   (np: RpNullPattern)   => ldNullPattern(a, st, env, np.tests)
   # One word of a closure, as an enum packs one into two.
   (ff: RpFunField)      => ldEval(a, st, env, ff.ffFun) ?> (f: LdVal) => match(f)
     (fv: LdFun) => ff.ffPart == "f" ? LdCode(fv.lfName) : fv.lfEnv
-    (o: LdVal)  => LdFail(ldOpaque())
+    (o: LdVal)  => LdFail(ldOpaque)
   (mf: RpMakeFun)       => ldEval(a, st, env, mf.mfCode) ?> (c: LdVal) => match(c)
     (cv: LdCode) => ldEval(a, st, env, mf.mfEnv) ?> (e: LdVal) => LdFun(cv.lcName, e)
-    (i: LdInt)   => i.liV != 0 ? LdFail(ldOpaque()) : ldEval(a, st, env, mf.mfEnv) ?> (e: LdVal) => LdFun(None, e)
-    (o: LdVal)   => LdFail(ldOpaque())
+    (i: LdInt)   => i.liV != 0 ? LdFail(ldOpaque) : ldEval(a, st, env, mf.mfEnv) ?> (e: LdVal) => LdFun(None, e)
+    (o: LdVal)   => LdFail(ldOpaque)
   (o: RParam)           => ldConstant(a, p)
 
 fun ldEvalStruct(a: CgApp, st: LdSt, env: LdEnv, vs: List<RpNamedValue>): LdVal|LdFail =>
@@ -661,7 +669,7 @@ fun ldIsNullWord(w: LdVal): Bool => match(w)
 
 fun [tail] ldNullPattern(a: CgApp, st: LdSt, env: LdEnv, tests: List<RpNullTest>): LdVal|LdFail => match(head(tests))
   (t: RpNullTest) => match(ldEval(a, st, env, t.word))
-    (w: LdAtom) => LdFail(ldOpaque())
+    (w: LdAtom) => LdFail(ldOpaque)
     (w: LdVal)  => ldIsNullWord(w) != t.isNull ? LdInt(0) : ldNullPattern(a, st, env, dropOne(tests))
     (e: LdFail) => e
   ()              => LdInt(1)
@@ -689,9 +697,9 @@ fun ldTarget(a: CgApp, st: LdSt, env: LdEnv, f: RParam): LdTarget|LdFail => matc
   (vf: RpVirtualFunction) => ldEval(a, st, env, vf.object) ?> (this: LdVal) =>
     ldClassOf(a, st, this) ?> (c: String) => match(ldSlot(a, c, vf.name))
       (impl: String) => LdTarget(impl, this)
-      ()             => LdFail(ldOpaque())
+      ()             => LdFail(ldOpaque)
   (gf: RpGlobalFunction) => gf.external || !(gf.cSymbol is None)
-    ? LdFail(gf.impure ? ldEffect() : ldOpaque())
+    ? LdFail(gf.impure ? ldEffect : ldOpaque)
     : ldTargetOf(a, st, env, f)
   (o: RParam) => ldTargetOf(a, st, env, f)
 
@@ -699,8 +707,8 @@ fun ldTargetOf(a: CgApp, st: LdSt, env: LdEnv, f: RParam): LdTarget|LdFail =>
   ldEval(a, st, env, f) ?> (v: LdVal) => match(v)
     (fv: LdFun) => match(fv.lfName)
       (n: String) => LdTarget(n, fv.lfEnv)
-      ()          => LdFail(ldOpaque())
-    (o: LdVal)  => LdFail(ldOpaque())
+      ()          => LdFail(ldOpaque)
+    (o: LdVal)  => LdFail(ldOpaque)
 
 # Python `dict(obj.functions).get(slot)`: the LAST pairing wins.
 fun ldSlot(a: CgApp, cls: String, slot: String): String|None => match(appObject(a, cls))
@@ -711,10 +719,10 @@ fun ldSlot(a: CgApp, cls: String, slot: String): String|None => match(appObject(
 fun ldCall(a: CgApp, st: LdSt, depth: Int, name: String, this: LdVal, args: List<LdVal>): LdOk|LdStop
   ret match(appFunction(a, name))
     (fn: CgFunction) => fn.fnFuture || fn.fnBypassAsync || !(fn.fnForeignSymbol is None)
-      ? LdStop(ldOpaque(), st)
-      : depth >= ldDepthLimit() ? LdStop(ldBudget(), st)
+      ? LdStop(ldOpaque, st)
+      : depth >= ldDepthLimit ? LdStop(ldBudget, st)
       : ldRun(a, st, depth + 1, fn, this, args)
-    ()               => LdStop(ldOpaque(), st)
+    ()               => LdStop(ldOpaque, st)
 
 fun ldLabels(ops: Array<Op>): Dict<String, Int> => ldLabelLoop(ops, 0, Dict())
 
@@ -729,10 +737,10 @@ fun [tail] ldLabelLoop(ops: Array<Op>, i: Int, acc: Dict<String, Int>): Dict<Str
 fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: List<LdVal>): LdOk|LdStop
   fun [tail] ldStep(fr: LdFrame, st1: LdSt): LdOk|LdStop
     let st = ldTick(st1)
-    if st.stSteps > ldStepLimit()
-      ret LdStop(ldBudget(), st)
+    if st.stSteps > ldStepLimit
+      ret LdStop(ldBudget, st)
     if fr.frPc >= size(fr.frOps)
-      ret LdStop(ldOpaque(), st)
+      ret LdStop(ldOpaque, st)
     ret match(ldExec(fr, st, LdLocals(fr.frVars), fr.frOps[fr.frPc], ldAt(fr, fr.frPc + 1)))
       (n: LdNext) => ldStep(n.nxFrame, n.nxSt)
       (ok: LdOk)  => ok
@@ -749,13 +757,13 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
       (j: OpJumpIf)   => match(ldEval(a, st, env, j.jumpIfCondition))
         (i: LdInt)  => LdNext((i.liV != 0) != j.jumpIfInvert ? ldJump(next, j.jumpIfLabel) : next, st)
         (e: LdFail) => ldStop(e, st)
-        (o: LdVal)  => LdStop(ldOpaque(), st)
+        (o: LdVal)  => LdStop(ldOpaque, st)
       (no: OpNewObject) => ldNewObject(next, st, env, no)
       (c: OpCall)     => ldCallOp(next, st, env, c)
       (r: OpReturn)   => match(ldEval(a, st, env, r.returnValue))
         (v: LdVal)  => LdOk(st, v)
         (e: LdFail) => ldStop(e, st)
-      (o: Op)         => LdStop(ldOpaque(), st)
+      (o: Op)         => LdStop(ldOpaque, st)
 
   # The joined values all read the edge just taken, together.
   fun [tail] ldPhis(fr: LdFrame, st: LdSt, phis: List<OpPhi>): LdNext|LdOk|LdStop
@@ -784,7 +792,7 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
         (src: OpPhiSource) => match(ldEval(a, st, env, src.sourceValue))
           (e: LdFail) => ldStop(e, st)
           (v: LdVal)  => None
-        ()                 => LdStop(ldOpaque(), st)) ?? LdStop(ldOpaque(), st)
+        ()                 => LdStop(ldOpaque, st)) ?? LdStop(ldOpaque, st)
 
   fun ldPhiAssign(fr: LdFrame, st: LdSt, phis: List<OpPhi>, vs: List<LdVal>): LdNext|LdOk|LdStop
     let targets = mapAll(phis, (p) => match(p.phiTarget)
@@ -792,7 +800,7 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
       (o: RParam)      => None)
     ret match(targets)
       (ns: List<String>) => LdNext(zipFold(ns, vs, fr, (f2, n, v) => ldSet(f2, n, v)), st)
-      ()                 => LdStop(ldOpaque(), st)
+      ()                 => LdStop(ldOpaque, st)
 
   fun ldMoveOp(fr: LdFrame, st: LdSt, env: LdEnv, m: OpMove): LdNext|LdOk|LdStop => match(m.moveSource)
     (ri: RpRuntimeInvoke) => ri.function == "object_unpin"
@@ -832,10 +840,10 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
       (s2: LdStruct) => match(head(ldStructValues(s2)))
         (o: LdObj) => match(get(st.stHeap, o.loId))
           (h: LdHeapObj) => ldStoreThen(fr, ldPutObj(st, o.loId, with h(hoPinned = false)), env, m.moveTarget, o)
-          ()             => LdStop(ldOpaque(), st)
-        ()         => LdStop(ldOpaque(), st)
+          ()             => LdStop(ldOpaque, st)
+        ()         => LdStop(ldOpaque, st)
       (e: LdFail)    => ldStop(e, st)
-      (o: LdVal)     => LdStop(ldOpaque(), st)
+      (o: LdVal)     => LdStop(ldOpaque, st)
 
   fun ldStoreThen(fr: LdFrame, st: LdSt, env: LdEnv, target: RParam, v: LdVal): LdNext|LdOk|LdStop =>
     match(ldStore(a, fr, st, env, target, v))
@@ -844,15 +852,15 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
 
   fun ldNewObject(fr: LdFrame, st: LdSt, env: LdEnv, no: OpNewObject): LdNext|LdOk|LdStop
     ret match(appObject(a, no.newObjName))
-      (obj: CgObject) => obj.objIsMutable || obj.objIsForeign ? LdStop(ldOpaque(), st) : match(no.newObjSize)
+      (obj: CgObject) => obj.objIsMutable || obj.objIsForeign ? LdStop(ldOpaque, st) : match(no.newObjSize)
         (sz: RParam) => match(ldEval(a, st, env, sz))
-          (n: LdInt)  => n.liV < 0 ? LdStop(ldOpaque(), st)
-            : n.liV * 8 > ldDataLimit() ? LdStop(ldLarge(), st)
+          (n: LdInt)  => n.liV < 0 ? LdStop(ldOpaque, st)
+            : n.liV * 8 > ldDataLimit ? LdStop(ldLarge, st)
             : ldAllocate(fr, st, env, no, true, n.liV, ldZero(ldElemType(obj)))
           (e: LdFail) => ldStop(e, st)
-          (o: LdVal)  => LdStop(ldOpaque(), st)
+          (o: LdVal)  => LdStop(ldOpaque, st)
         ()           => ldAllocate(fr, st, env, no, false, 0, LdNone())
-      ()              => LdStop(ldOpaque(), st)
+      ()              => LdStop(ldOpaque, st)
 
   fun ldAllocate(fr: LdFrame, st: LdSt, env: LdEnv, no: OpNewObject,
                  isArray: Bool, n: Int, zero: LdVal): LdNext|LdOk|LdStop
@@ -868,7 +876,7 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
 
   fun ldCallOpPlain(fr: LdFrame, st: LdSt, env: LdEnv, c: OpCall): LdNext|LdOk|LdStop
     if c.callImpure || ldImpureTarget(c.callFunction)
-      ret LdStop(ldEffect(), st)
+      ret LdStop(ldEffect, st)
     ret match(ldCallTarget(st, env, c))
       (ok: LdOk)   => match(c.callRegister)
         (reg: RParam) => ldStoreThen(fr, ok.okSt, env, reg, ok.okV)
@@ -880,10 +888,10 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
       (s2: LdStruct) => match(head(ldStructValues(s2)))
         (o: LdObj) => o
         (r: LdRef) => r
-        (x: LdVal) => LdFail(ldOpaque())
-        ()         => LdFail(ldOpaque())
+        (x: LdVal) => LdFail(ldOpaque)
+        ()         => LdFail(ldOpaque)
       (e: LdFail)    => e
-      (x: LdVal)     => LdFail(ldOpaque())
+      (x: LdVal)     => LdFail(ldOpaque)
     ret match(target)
       (v: LdVal)  => match(c.callRegister)
         (reg: RParam) => ldStoreThen(fr, st, env, reg, sym == "yafl_pin" ? v : LdStruct(List(), Dict()))
@@ -900,7 +908,7 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
 
   let params = cgFieldsOfOrEmpty(fn.fnParams)
   if !sizeAtLeast(params, 1) || !(sizeAtLeast(params, 1 + ldCount(args)) && sizeAtMost(params, 1 + ldCount(args)))
-    ret LdStop(ldOpaque(), st0)
+    ret LdStop(ldOpaque, st0)
   let first = head(params) ?? CgField("this", CgDataPointer(false))
   let vars = zipFold(dropOne(params), args, put(Dict<String, LdVal>(), first.fieldName, this),
                      (d, p, v) => put(d, p.fieldName, v))
@@ -937,8 +945,8 @@ fun ldStore(a: CgApp, fr: LdFrame, st: LdSt, env: LdEnv, target: RParam, v: LdVa
     (ix: RParam) => ldEval(a, st, env, ix) ?> (i: LdVal) => ldWrite(st, ptr, of.field, i, v)
       ?> (st2: LdSt) => LdStored(fr, st2, v)
     ()           => ldWrite(st, ptr, of.field, None, v) ?> (st2: LdSt) => LdStored(fr, st2, v)
-  (gv: RpGlobalVar)   => LdFail(ldEffect())
-  (o: RParam)         => LdFail(ldOpaque())
+  (gv: RpGlobalVar)   => LdFail(ldEffect)
+  (o: RParam)         => LdFail(ldOpaque)
 
 fun ldWrite(st: LdSt, ptr: LdVal, field: String, index: LdVal|None, v: LdVal): LdSt|LdFail => match(ptr)
   (o: LdObj) => match(get(st.stHeap, o.loId))
@@ -946,12 +954,12 @@ fun ldWrite(st: LdSt, ptr: LdVal, field: String, index: LdVal|None, v: LdVal): L
       (iv: LdVal) => match(iv)
         (i: LdInt) => h.hoArray && i.liV >= 0 && i.liV < h.hoLen
           ? ldPutObj(ldMarkWritten(st, o.loId), o.loId, with h(hoItems = put(h.hoItems, i.liV, v)))
-          : LdFail(ldAbort())
-        (x: LdVal) => LdFail(ldAbort())
+          : LdFail(ldAbort)
+        (x: LdVal) => LdFail(ldAbort)
       ()          => ldPutObj(ldMarkWritten(st, o.loId), o.loId, with h(hoFields = put(h.hoFields, field, v)))
-    ()             => LdFail(ldOpaque())
-  (r: LdRef) => LdFail(ldEffect())
-  (x: LdVal) => LdFail(ldOpaque())
+    ()             => LdFail(ldOpaque)
+  (r: LdRef) => LdFail(ldEffect)
+  (x: LdVal) => LdFail(ldOpaque)
 
 fun ldMarkWritten(st: LdSt, id: Int): LdSt => with st(stWritten = add(st.stWritten, id))
 
@@ -1021,7 +1029,7 @@ fun ldEmit(a: CgApp, st: LdSt, em: LdEm, v: LdVal, ty: CgType, inStatic: Bool): 
   (i: LdInt)    => match(ty)
     (t2: CgInt)    => LdEmitted(em, RpInteger(i.liV, t2.precision))
     (t2: CgIntPtr) => LdEmitted(em, i.liV != 0 ? RpInteger(i.liV, 64) : RpZeroOf(ty))
-    (o: CgType)    => LdFail(ldOpaque())
+    (o: CgType)    => LdFail(ldOpaque)
   (x: LdAtom)   => inStatic ? LdEmitted(em, x.laRp) : match(x.laHome)
     (h: String) => LdEmitted(em, RpGlobalVar((appGlobal(a, h) ?? CgGlobal("", CgVoid(), None, None, None, None)).globalType, h))
     ()          => ldNeedsHome(x.laRp) ? ldLiteral(em, x.laRp) : LdEmitted(em, x.laRp)
@@ -1032,7 +1040,7 @@ fun ldEmit(a: CgApp, st: LdSt, em: LdEm, v: LdVal, ty: CgType, inStatic: Bool): 
     ()           => ldStatic(a, st, em, o.loId) ?> (out: LdNamed) =>
       LdEmitted(out.em, ldRefOf(out.name, inStatic))
   (f: LdFun)    => match(f.lfName)
-    (n: String) => !(ty is CgFuncPointer) ? LdFail(ldOpaque()) : match(f.lfEnv)
+    (n: String) => !(ty is CgFuncPointer) ? LdFail(ldOpaque) : match(f.lfEnv)
       (e: LdNull) => LdEmitted(em, RpGlobalFunction(n, None, false, None, false, false))
       (e: LdVal)  => ldEmit(a, st, em, e, CgDataPointer(false), inStatic) ?> (out: LdEmitted) =>
         LdEmitted(out.edEm, RpGlobalFunction(n, out.edRp, false, None, false, false))
@@ -1041,12 +1049,12 @@ fun ldEmit(a: CgApp, st: LdSt, em: LdEm, v: LdVal, ty: CgType, inStatic: Bool): 
   # static initialiser too (rpToCFunField).
   (c: LdCode)   => match(c.lcName)
     (n: String) => ty is CgIntPtr ? LdEmitted(em, RpFunField(RpGlobalFunction(n, None, false, None, false, false), "f"))
-                                  : LdFail(ldOpaque())
+                                  : LdFail(ldOpaque)
     ()          => LdEmitted(em, RpZeroOf(ty))
   (s2: LdStruct) => match(ldIsStructType(ty))
-    (fs: List<CgField>) => ldSameNames(fs, s2) ? ldEmitStruct(a, st, em, s2, ty, fs, inStatic) : LdFail(ldOpaque())
-    ()                  => LdFail(ldOpaque())
-  (o: LdVal)    => LdFail(ldOpaque())
+    (fs: List<CgField>) => ldSameNames(fs, s2) ? ldEmitStruct(a, st, em, s2, ty, fs, inStatic) : LdFail(ldOpaque)
+    ()                  => LdFail(ldOpaque)
+  (o: LdVal)    => LdFail(ldOpaque)
 
 fun ldNeedsHome(rp: RParam): Bool => match(rp)
   (s2: RpString) => true
@@ -1096,8 +1104,8 @@ fun ldStatic(a: CgApp, st: LdSt, em: LdEm, id: Int): LdNamed|LdFail
   ret match(get(st.stHeap, id))
     (h: LdHeapObj) => match(appObject(a, h.hoCls))
       (obj: CgObject) => ldShape(obj, h, true) ?> (sh: LdHeapObj) => ldStaticOf(a, st, em, id, sh, obj)
-      ()              => LdFail(ldOpaque())
-    ()             => LdFail(ldOpaque())
+      ()              => LdFail(ldOpaque)
+    ()             => LdFail(ldOpaque)
 
 fun ldStaticOf(a: CgApp, st: LdSt, em0: LdEm, id: Int, h: LdHeapObj, obj: CgObject): LdNamed|LdFail
   let name = em0.emPrefix + String(em0.emCounter)
@@ -1130,11 +1138,11 @@ fun ldStaticField(a: CgApp, st: LdSt, em: LdEm, h: LdHeapObj, f: CgField): LdEmi
 # a literal has none.
 fun ldShape(obj: CgObject, h: LdHeapObj, shared: Bool): LdHeapObj|LdFail
   if h.hoPinned
-    ret LdFail(ldShared())                       # a construction still under way
+    ret LdFail(ldShared)                       # a construction still under way
   if !obj.objIsPinnable
     ret h
   if shared && !obj.objIsShareable
-    ret LdFail(ldShared())
+    ret LdFail(ldShared)
   if !h.hoArray
     ret h
   ret match(obj.objCapacityField)
@@ -1146,8 +1154,8 @@ fun ldShape(obj: CgObject, h: LdHeapObj, shared: Bool): LdHeapObj|LdFail
 fun ldTrim(h: LdHeapObj, cap: String, len: String): LdHeapObj|LdFail => match(get(h.hoFields, len) ?? LdInt(0))
   (n: LdInt) => n.liV >= 0 && n.liV <= h.hoLen
     ? with h(hoFields = put(h.hoFields, cap, LdInt(n.liV)), hoLen = n.liV)
-    : LdFail(ldOpaque())
-  (x: LdVal) => LdFail(ldOpaque())
+    : LdFail(ldOpaque)
+  (x: LdVal) => LdFail(ldOpaque)
 
 fun ldBuildObj(a: CgApp, st: LdSt, em: LdEm, b: LdBuild, id: Int): LdEmitted|LdFail
   if contains(b.bdBuilt, id)
@@ -1159,8 +1167,8 @@ fun ldBuildObj(a: CgApp, st: LdSt, em: LdEm, b: LdBuild, id: Int): LdEmitted|LdF
       (obj: CgObject) => ldShape(obj, h, false) ?> (sh: LdHeapObj) =>
         ldBuildShaped(a, st, ldWithBuild(em, with b(bdShaped = append(b.bdShaped, LdBuiltObj("", id)),
                                                     bdShapes = put(b.bdShapes, id, sh))), id, sh, obj)
-      ()              => LdFail(ldOpaque())
-    ()             => LdFail(ldOpaque())
+      ()              => LdFail(ldOpaque)
+    ()             => LdFail(ldOpaque)
 
 # The run wrote neither the object nor anything it reaches: the construction
 # that built it still builds this value. (A list node the run did not write
@@ -1221,8 +1229,8 @@ fun ldBuildOps(em: LdEm, id: Int, sh: LdHeapObj, values: List<LdFieldValue>, las
                            v.fvRp, false, Dict())))
   let allOps = ldItemOps(items, reg, sh.hoCls, last.fieldName, elem, 0, fieldOps)
   let stores = b.bdStores + ldCount(values) + n
-  if stores * 8 > ldDataLimit()
-    ret LdFail(ldLarge())
+  if stores * 8 > ldDataLimit
+    ret LdFail(ldLarge)
   let b2 = with b(bdOps = allOps,
                   bdVars = append(b.bdVars, CgField(reg.name, CgDataPointer(true))),
                   bdBuilt = put(b.bdBuilt, id, reg),
@@ -1251,7 +1259,7 @@ fun ldSkipped(name: String) => startsWith(name, egFetchPrefix()) || startsWith(n
 # back as constructions — a literal for the next call to consume.
 fun foldLiteralCalls(a: CgApp): CgApp
   let names = map(appFunctions(a), (f) => f.fnName)
-  let out = fold(names, (ps = LdPass(a, ldStEmpty(), 0, Dict()), i = 0),
+  let out = fold(names, (ps = LdPass(a, ldStEmpty, 0, Dict()), i = 0),
                  (acc, n) => (ps = ldSkipped(n) ? acc.ps : ldFoldFunction(acc.ps, n, acc.i), i = acc.i + 1))
   ret out.ps.lpApp
 
@@ -1309,7 +1317,7 @@ fun ldWriteBack(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int, ok: LdOk): 
   let ps = acc.faPass
   let b0 = LdBuild(acc.faConsts.lcRegs, acc.faAvail, ok.okSt.stWritten, "$lit" + String(index) + "$", ldCount(acc.faVars),
                    List(), List(), Dict(), List(), List(), Dict(), 0)
-  let em0 = with ldEmNew(Dict(), ps.lpCounter, ldStaticPrefix(), ps.lpLiterals)(emBuild = b0)
+  let em0 = with ldEmNew(Dict(), ps.lpCounter, ldStaticPrefix, ps.lpLiterals)(emBuild = b0)
   ret match(ldEmit(ps.lpApp, ok.okSt, em0, ok.okV, cand.callee.fnResult, false))
     (out: LdEmitted) => ldCommitBuild(acc, c, out)
     (e: LdFail)      => with acc(faOut = push(acc.faOut, c))
@@ -1421,10 +1429,10 @@ fun ldSettleFn(a: CgApp, fn: CgFunction): RParam|None
     (o: Op)       => None
 
 fun ldSettleValue(a: CgApp, fn: CgFunction, r: OpReturn): RParam|None
-  let made = ldConstsOf(a, ldStEmpty(), fn.fnOps)
+  let made = ldConstsOf(a, ldStEmpty, fn.fnOps)
   ret match(ldEval(a, made.coSt, LdConstEnv(made.coConsts, setEmpty()), r.returnValue))
     (v: LdVal)  => v is LdObj ? None
-      : match(ldEmit(a, made.coSt, ldEmNew(Dict(), 0, ldStaticPrefix(), Dict()), v, fn.fnResult, false))
+      : match(ldEmit(a, made.coSt, ldEmNew(Dict(), 0, ldStaticPrefix, Dict()), v, fn.fnResult, false))
           (out: LdEmitted) => isEmpty(out.edEm.emGlobals) && ldSettles(out.edRp) ? out.edRp : None
           (e: LdFail)      => None
     (e: LdFail) => None
