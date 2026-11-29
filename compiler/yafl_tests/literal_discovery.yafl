@@ -408,3 +408,54 @@ fun program(): Int
 
 fun [test("a read of a local cell sees the fill the program made at run time")] check(): None|TestFailure
     ret assertEqInt(program(), 505, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::UserChainKeepsItsPromise
+
+import System
+import System::Containers
+import System::Test
+
+# A [shareable] chain, kept to the promise as List is: a chain is its first
+# and last cell, every walk stops at its own last cell, and a link onto a
+# last cell already linked copies the chain. The chain built from constants
+# is one static shared by every holder; each link onto it sees only its own.
+class [final, pinnable, shareable] Cell(next: Cell|None, value: Int)
+class [final] Chain(first: Cell, last: Cell)
+
+fun single(v: Int): Chain
+  let c = Cell(None, v)
+  ret Chain(c, c)
+
+fun link(ch: Chain, value: Int): Chain
+  let end = ch.last
+  let cell = Cell(None, value)
+  ret match(__builtin_pin_set__(end, end.next, cell))
+    (taken: Cell) => link(copied(ch), value)
+    ()            => Chain(ch.first, cell)
+
+fun copied(ch: Chain): Chain => copyFrom(ch.first, ch.last, single(ch.first.value))
+
+fun [tail] copyFrom(c: Cell, last: Cell, acc: Chain): Chain
+  ret __builtin_op__<bool>("object_same", c, last) ? acc : match(c.next)
+    (n: Cell) => copyFrom(n, last, link(acc, n.value))
+    ()        => acc
+
+fun [tail] sumTo(c: Cell, last: Cell, acc: Int): Int
+  let total = acc + c.value
+  ret __builtin_op__<bool>("object_same", c, last) ? total : match(c.next)
+    (n: Cell) => sumTo(n, last, total)
+    ()        => total
+
+fun total(ch: Chain): Int => sumTo(ch.first, ch.last, 0)
+
+let base: Chain = link(link(single(1), 2), 3)
+
+fun program(): Int
+  let n = sizeAtLeast(args(), 0) ? 4 : 0
+  let a = link(base, n)
+  let b = link(base, n + 1)
+  ret total(a) * 10000 + total(b) * 100 + total(base)
+
+fun [test("a [shareable] user chain: each link onto the shared one sees only its own")] check(): None|TestFailure
+    ret assertEqInt(program(), 101106, "program()")
