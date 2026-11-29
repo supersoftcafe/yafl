@@ -404,15 +404,18 @@ fun [tail] rddOps(e: RddEnc, cx: RddCx, s: Array<Op>, i: Int): RddEnc
 
 fun rddObject(e: RddEnc, cx: RddCx, o: CgObject): RddEnc
   let pinned = o.objIsForeign ? rddPin(e, o.objName) : e
-  let head = rddBool(rddBool(rddBool(rddBool(rddBool(rddLitOpt(rddLitOpt(rddTy(rddS(pinned, "O;"), o.objFields),
-                                                                         o.objLengthField),
-                                                               o.objCapacityField),
-                                                     o.objIsForeign),
-                                             o.objIsMutable),
-                                     o.objIsPinnable),
-                             o.objIsShareable),
-                     o.objDiscriminator != 0)
-  ret rddSlots(rddExtends(rddS(head, "["), cx, o.objExtends), cx, o.objFunctions)
+  ret rddS(pinned, "O;")
+    |> (x) => rddTy(x, o.objFields)
+    |> (x) => rddLitOpt(x, o.objLengthField)
+    |> (x) => rddLitOpt(x, o.objCapacityField)
+    |> (x) => rddBool(x, o.objIsForeign)
+    |> (x) => rddBool(x, o.objIsMutable)
+    |> (x) => rddBool(x, o.objIsPinnable)
+    |> (x) => rddBool(x, o.objIsShareable)
+    |> (x) => rddBool(x, o.objDiscriminator != 0)
+    |> (x) => rddS(x, "[")
+    |> (x) => rddExtends(x, cx, o.objExtends)
+    |> (x) => rddSlots(x, cx, o.objFunctions)
 
 fun rddExtends(e: RddEnc, cx: RddCx, c: List<String>): RddEnc =>
   fold(c, e, (a, x) => rddName(a, cx, 0, x))
