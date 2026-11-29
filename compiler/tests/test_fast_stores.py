@@ -295,8 +295,10 @@ fun [impure] pick(n: System::Int): Box
   let [lazy] b: Box = Box(n + 1)
   ret n > 0 ? b : Box(0)
 
+# The count is known only at run time: from a constant, literal discovery
+# would build the array itself and leave no fill to store through.
 fun main(): System::Int
-  ret System::Containers::size(boxes(4)) > 0 && pick(3).v > 0 ? 0 : 1
+  ret System::Containers::size(boxes(sizeAtLeast(args(), 2) ? 4 : 5)) > 0 && pick(3).v > 0 ? 0 : 1
 """
 _BARRIER_PARTS = re.compile(r"\b(GC_WRITE_BARRIER_IN|GC_PUBLISH_IN|GC_MARK_SEEN"
                             r"|GC_PUBLISH_FENCE\w*|gc_root_overwrite)\(")

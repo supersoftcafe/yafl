@@ -29,15 +29,15 @@ import Bootstrap::StdlibCandidates
 
 
 
-fun egStartName() => "__start__"
+let egStartName = "__start__"
 
-fun egFetchPrefix() => "lazy_fetch$"
+let egFetchPrefix = "lazy_fetch$"
 
-fun egStubPrefix() => "Lazy$"
+let egStubPrefix = "Lazy$"
 
 # The mark a foreign object leaves on everything that reaches it. Not a legal
 # global name, so it cannot collide with a stub.
-fun egOpaqueMark() => "<foreign>"
+let egOpaqueMark = "<foreign>"
 
 fun makeGlobalsEager(a: CgApp): CgApp
   let order = eagerOrder(a)
@@ -46,7 +46,7 @@ fun makeGlobalsEager(a: CgApp): CgApp
 # ── which globals are eager ──────────────────────────────────────────────────
 
 fun egIsStub(g2: CgGlobal) => match(g2.globalObjectName)
-  (n: String) => startsWith(n, egStubPrefix())
+  (n: String) => startsWith(n, egStubPrefix)
   ()          => false
 
 fun egLazyStubs(a: CgApp): List<String> => appGlobals(a)
@@ -116,7 +116,7 @@ fun egAddGlobal(g: EgGraph, a: CgApp, stubs: StrSet, gl: CgGlobal) => setHas(stu
 fun egAddObject(g: EgGraph, a: CgApp, o: CgObject)
   let edges = put(g.egEdges, "o:" + o.objName, egTargets(a, scanObject(o)))
   ret EgGraph(edges, o.objIsForeign
-                       ? put(g.egOwn, "o:" + o.objName, set1(egOpaqueMark()))
+                       ? put(g.egOwn, "o:" + o.objName, set1(egOpaqueMark))
                        : g.egOwn)
 
 fun egGraph(a: CgApp, stubs: StrSet): EgGraph
@@ -147,7 +147,7 @@ fun egInitRoots(a: CgApp, stub: String): List<String> => match(appGlobal(a, stub
 # so it depends on every stub — itself included, which makes it a cycle.
 fun egStubReach(a: CgApp, stub: String, masks: Dict<String, StrSet>, stubs: List<String>): List<String>
   let m = fold(egInitRoots(a, stub), setEmpty(), (x, fn) => setUnion(x, egMaskOf(masks, "f:" + fn)))
-  ret setHas(m, egOpaqueMark()) ? stubs : filter(stubs, (n) => setHas(m, n))
+  ret setHas(m, egOpaqueMark) ? stubs : filter(stubs, (n) => setHas(m, n))
 
 fun egReach(a: CgApp, stubs: List<String>): Dict<String, List<String>>
   let g = egGraph(a, setOfList(stubs))
@@ -167,7 +167,7 @@ fun egSiteOfCall(c: OpCall): FetchSite|None
   if c.callMusttail
     ret None
   ret match(c.callFunction)
-    (gf: RpGlobalFunction) => startsWith(gf.name, egFetchPrefix()) ? egSiteOfFetch(c, gf) : None
+    (gf: RpGlobalFunction) => startsWith(gf.name, egFetchPrefix) ? egSiteOfFetch(c, gf) : None
     (o: RParam)            => None
 
 fun egSiteOfFetch(c: OpCall, gf: RpGlobalFunction): FetchSite|None => match(gf.object)
@@ -216,7 +216,7 @@ class [final] EgForce(efVar: String, efType: CgType, efCall: Op)
 
 fun egForceOf(a: CgApp, stub: String, i: Int): EgForce
   let cls = egStubClass(a, stub)
-  let fetchName = egFetchPrefix() + slice(cls, length(egStubPrefix()), length(cls))
+  let fetchName = egFetchPrefix + slice(cls, length(egStubPrefix), length(cls))
   let ty = egResultOf(a, fetchName)
   let var = RpStackVar(ty, "$init" + String(i))
   let fetch = RpGlobalFunction(fetchName, RpGlobalVar(CgDataPointer(false), stub), false, None, false, false)
@@ -236,7 +236,7 @@ fun egStartFunction(a: CgApp, order: List<String>, mainName: String): CgFunction
   let ops = push<Op>(push<Op>(calls, callMain), OpReturn(result, Dict()))
   let vars = concat(map(forced, (x) => CgField(x.efVar, x.efType)),
                     list1(CgField("$result", mainFn.fnResult)))
-  ret CgFunction(egStartName(),
+  ret CgFunction(egStartName,
                  CgStruct(list1(CgField("this", CgDataPointer(false)))),
                  mainFn.fnResult, CgStruct(vars), ops,
                  "initialise eager globals, then main",
@@ -251,7 +251,7 @@ fun egMainName(ops: Array<Op>): String => match(head(ops))
 
 # The entry point's first op calls main; it calls `__start__` instead.
 fun egRetarget(ops: Array<Op>): Array<Op> => match(head(ops))
-  (c: OpCall) => egReplaceFirst(ops, OpCall(RpGlobalFunction(egStartName(), None, false, None, false, false),
+  (c: OpCall) => egReplaceFirst(ops, OpCall(RpGlobalFunction(egStartName, None, false, None, false, false),
                                             c.callParameters, c.callRegister, c.callMusttail, c.callImpure,
                                             c.callResultType, c.callSavedVars))
   (o: Op)     => ops

@@ -38,6 +38,9 @@ class InitArray(RParam): # Only for static initialisation of array types
     member_type: t.Type
     values: tuple[RParam, ...]
 
+    def get_type(self) -> t.Type:
+        return t.Array(self.member_type, len(self.values))
+
     def flatten(self, is_reader:bool=True) -> list[RParam]:
         return [self] + [p for param in self.values for p in param.flatten()]
 
@@ -199,6 +202,12 @@ class FunField(RParam):
         return replacer(dataclasses.replace(self, fun=self.fun.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
+        if isinstance(self.fun, GlobalFunction):
+            # A known function's words directly: constants, which a static
+            # initialiser takes (a closure written into static data).
+            if self.part == "f":
+                return f"((intptr_t){self.fun.c_symbol or mangle_name(self.fun.name)})"
+            return self.fun.object.to_c(type_cache) if self.fun.object else "NULL"
         base = self.fun.to_c(type_cache)
         return f"((intptr_t)({base}).f)" if self.part == "f" else f"(({base}).o)"
 
