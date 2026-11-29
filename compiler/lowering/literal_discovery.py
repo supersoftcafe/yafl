@@ -824,20 +824,30 @@ def _construction_stores(ops: list, once: set[str]) -> dict[str, list[Move]]:
     """The constructions of a function: each object a NewObject makes, born
     unpinned, into a register assigned once, whose every store is a FRESH
     initialisation store — straight-line after the NewObject, before anything
-    can see the object. Such an object is its stores: nothing else writes it."""
+    can see the object. Such an object is its stores: nothing else writes it.
+
+    A later store through a register no NewObject assigns (a copy of one, a
+    merge of branches, a parameter once inlined) may reach any object of its
+    class, so no construction of that class is one."""
+    allocated = {op.register.name for op in ops
+                 if isinstance(op, NewObject) and isinstance(op.register, StackVar)}
     news = {op.register.name: op for op in ops
             if isinstance(op, NewObject) and isinstance(op.register, StackVar)
             and op.register.name in once and not op.pinned}
     stores: dict[str, list[Move]] = {n: [] for n in news}
+    elsewhere: set[str] = set()     # classes written later through another name
     for op in ops:
-        if isinstance(op, Move) and isinstance(op.target, ObjectField) \
-                and isinstance(op.target.pointer, StackVar) and op.target.pointer.name in stores:
-            name = op.target.pointer.name
-            if op.target.fresh and not op.target.fill:
-                stores[name].append(op)
+        if not (isinstance(op, Move) and isinstance(op.target, ObjectField)):
+            continue
+        ptr, later = op.target.pointer, not op.target.fresh or op.target.fill
+        if isinstance(ptr, StackVar) and ptr.name in stores:
+            if later:
+                news.pop(ptr.name, None)        # written later: not a literal
             else:
-                news.pop(name, None)            # written later: not a literal
-    return {n: stores[n] for n in news}
+                stores[ptr.name].append(op)
+        elif later and not (isinstance(ptr, StackVar) and ptr.name in allocated):
+            elsewhere.add(op.target.object_name)
+    return {n: stores[n] for n, new in news.items() if new.name not in elsewhere}
 
 
 class Constants:

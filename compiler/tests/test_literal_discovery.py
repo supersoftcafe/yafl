@@ -273,3 +273,31 @@ class TestLiteralDiscovery(TestCase):
         # --no-literal-discovery turns off running calls, not settling.
         code = _c(_CONSTANT_GLOBAL, 1, args=("--no-literal-discovery",))
         self.assertNotIn("lambda_Test__h", code, "the global still has a run-time initialiser")
+
+
+class TestConstructions(TestCase):
+    """What counts as a construction (`_construction_stores`): stage 1's
+    literals and stage 2's statics both start from it. No source program
+    reaches a write through another name today, so the IR is built by hand."""
+
+    @staticmethod
+    def _ops(write_through: str) -> list:
+        from codegen.ops import Move, NewObject
+        from codegen.param import Integer, ObjectField, StackVar
+        from codegen.typedecl import DataPointer, Int
+        ptr = DataPointer()
+        obj, other = StackVar(ptr, "obj"), StackVar(ptr, "other")
+        return [NewObject("Test__Box", obj),
+                Move(ObjectField(Int(32), obj, "Test__Box", "v", None, fresh=True), Integer(1, 32)),
+                Move(other, obj),
+                Move(ObjectField(Int(32), StackVar(ptr, write_through), "Test__Box", "v", None),
+                     Integer(2, 32))]
+
+    def test_a_later_write_through_its_register_is_not_a_construction(self):
+        from lowering.literal_discovery import _construction_stores
+        self.assertEqual({}, _construction_stores(self._ops("obj"), {"obj", "other"}))
+
+    def test_a_later_write_through_a_copy_is_not_a_construction(self):
+        # `other` is `obj` under another name: its write reaches the object.
+        from lowering.literal_discovery import _construction_stores
+        self.assertEqual({}, _construction_stores(self._ops("other"), {"obj", "other"}))

@@ -562,6 +562,9 @@ fun ldOnce(ops: Array<Op>): StrSet
     (o: RParam)      => d2))
   ret fold(keys(counts), setEmpty(), (s2, n) => (get(counts, n) ?? 0) == 1 ? setAdd(s2, n) : s2)
 
+# The constructions of a function: each object a NewObject makes, born
+# unpinned, into a register assigned once, whose every store is a FRESH
+# initialisation store. Such an object is its stores: nothing else writes it.
 fun ldConstructions(ops: Array<Op>, once: StrSet): List<LdCons>
   let news = fold(ops, List<LdCons>(), (acc, op) => match(op)
     (no: OpNewObject) => match(no.newObjRegister)
@@ -580,9 +583,27 @@ fun ldConstructions(ops: Array<Op>, once: StrSet): List<LdCons>
         (o: RParam)      => d
       (o: RParam)         => d
     (o: Op)     => d)
-  ret flatMap(news, (c) => match(get(stores, c.cnName))
+  let allocated = fold(ops, Set<String>(), (s2, op) => match(op)
+    (no: OpNewObject) => match(no.newObjRegister)
+      (sv: RpStackVar) => add(s2, sv.name)
+      (o: RParam)      => s2
+    (o: Op)           => s2)
+  let elsewhere = fold(ops, Set<String>(), (s2, op) => ldWrittenElsewhere(s2, op, index, allocated))
+  ret flatMap(news, (c) => contains(elsewhere, c.cnNew.newObjName) ? List<LdCons>() : match(get(stores, c.cnName))
     (got: LdCons) => got.cnOk ? list1(LdCons(c.cnName, c.cnNew, got.cnStores, true)) : List()
     ()            => list1(c))
+
+# A later store through a register no NewObject assigns (a copy of one, a
+# merge of branches, a parameter once inlined) may reach any object of its
+# class, so no construction of that class is one.
+fun ldWrittenElsewhere(s2: Set<String>, op: Op, index: Dict<String, Bool>, allocated: Set<String>): Set<String>
+  ret match(op)
+    (m: OpMove) => match(m.moveTarget)
+      (of: RpObjectField) => of.fresh && !of.fill ? s2 : match(of.pointer)
+        (sv: RpStackVar) => contains(index, sv.name) || contains(allocated, sv.name) ? s2 : add(s2, of.objectName)
+        (o: RParam)      => add(s2, of.objectName)
+      (o: RParam)         => s2
+    (o: Op)     => s2
 
 # One more store of a construction; a store that is not a fresh
 # initialisation store means something writes it later: not a literal.
