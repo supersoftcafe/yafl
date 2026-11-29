@@ -855,8 +855,9 @@ class Constants:
     once holds its value wherever it is read. One assigned by a Move whose
     source is constant is a constant; one a construction makes, whose stores
     are all constant, is a LITERAL object — the same object every time it is
-    asked for. A Move's value is evaluated on demand, in any order; the
-    constructions are built once, up front, in op order."""
+    asked for. A Move's value is evaluated on demand, in any order, and
+    afresh each time (a run may since have linked onto an object it reads);
+    the constructions are built once, up front, in op order."""
     def __init__(self, machine: "Machine", ops: list):
         self.machine = machine
         defs: dict[str, int] = {}
@@ -900,11 +901,9 @@ class Constants:
             raise Stop(OPAQUE)
         self.active.add(name)
         try:
-            value = self.machine.eval(self.sources[name], self)
+            return self.machine.eval(self.sources[name], self)
         finally:
             self.active.discard(name)
-        self.values[name] = value
-        return value
 
     def __build(self, name: str) -> "Obj":
         new = self.news[name]
@@ -967,20 +966,20 @@ class Builder(Emitter):
         self.objects: list[tuple[str, Obj]] = []
         self.shaped: list[tuple[Obj, dict, list | None]] = []
         self.stores = 0
-        self.unchanged: dict[int, bool] = {}
 
-    def __unchanged(self, o: Obj) -> bool:
+    def __unchanged(self, o: Obj, seen: frozenset[int] = frozenset()) -> bool:
         """The run wrote neither `o` nor anything it reaches: the construction
         that built it still builds this value. (A list node the run did not
-        write still reaches the one it did — its tail, newly linked.)"""
-        if id(o) in self.unchanged:
-            return self.unchanged[id(o)]
-        self.unchanged[id(o)] = True                # a cycle reaches nothing new
-        ok = id(o) not in self.m.written and all(
-            self.__unchanged(x) for v in list(o.fields.values()) + list(o.items or ())
-            for x in _objects_in(v))
-        self.unchanged[id(o)] = ok
-        return ok
+        write still reaches the one it did — its tail, newly linked.) `seen`
+        is the path here: a cycle back onto it reaches nothing new. Nothing is
+        remembered between queries, so no answer rests on a path's guess."""
+        if id(o) in seen:
+            return True
+        if id(o) in self.m.written:
+            return False
+        inner = seen | {id(o)}
+        return all(self.__unchanged(x, inner) for v in list(o.fields.values()) + list(o.items or ())
+                   for x in _objects_in(v))
 
     def object(self, o: Obj, in_static: bool) -> RParam:
         if id(o) in self.built:
