@@ -40,7 +40,7 @@ import Bootstrap::StdlibCandidates
 
 
 
-let ldStepLimit = 10000
+let ldStepLimit = 10000         # by default (--literal-step-budget)
 let ldDepthLimit = 200
 let ldDataLimit = 65536
 
@@ -78,9 +78,9 @@ class [final] LdHeapObj(hoCls: String, hoFields: Dict<String, LdVal>, hoArray: B
 
 # stWritten: the objects this run has written. stRunFirst: the first heap id
 # the current run built (every later one is the run's own too), -1 between
-# runs.
+# runs. stBudget: the most operations one run may take.
 class [final] LdSt(stHeap: Dict<Int, LdHeapObj>, stNext: Int, stSteps: Int,
-                   stWritten: Set<Int>, stRunFirst: Int)
+                   stWritten: Set<Int>, stRunFirst: Int, stBudget: Int)
 
 class [final] LdFail(lfWhy: String)
 class [final] LdOk(okSt: LdSt, okV: LdVal)
@@ -88,7 +88,7 @@ class [final] LdStop(lsWhy: String, lsSt: LdSt)
 class [final] LdNext(nxFrame: LdFrame, nxSt: LdSt)
 class [final] LdTarget(tgName: String, tgThis: LdVal)
 
-let ldStEmpty = LdSt(Dict(), 0, 0, Set(), -1)
+let ldStEmpty = LdSt(Dict(), 0, 0, Set(), -1, ldStepLimit)
 
 fun ldStructGet(s2: LdStruct, n: String): LdVal|LdFail => match(get(s2.lsVals, n))
   (v: LdVal) => v
@@ -226,7 +226,8 @@ fun ldBigOn(op: String, a: Int, b: Int): LdVal|LdFail
 fun ldIsBigOp(op: String): Bool => op == "add" || op == "sub" || op == "mul" || op == "div" || op == "rem" || op == "test_lt"
   || op == "test_le" || op == "test_eq" || op == "test_ge" || op == "test_gt"
 
-# ── String: yafllib's str_hash, str_eq and str_append ────────────────────────
+# ── String: yafllib's str_hash, str_eq, str_append, str_length_int, str_byte_at
+# and str_slice ─────────────────────────────────────────────────────────────
 # The UTF-8 bytes, 8 per multiply, the length mixed in, 31 bits, never 0. A
 # string of up to 15 bytes is an INLINE value, hashed as its two zero-padded
 # words; a longer one in 8-byte words, the last one partial. 64-bit unsigned
@@ -285,6 +286,40 @@ fun ldStrAppend(args: List<LdVal>): LdVal|LdFail => match(mapAll(args, ldText))
     : LdAtom(RpString((head(ts) ?? "") + (head(dropOne(ts)) ?? "")), None)
   ()                 => LdFail(ldOpaque)
 
+# A string's byte length, as an Int.
+fun ldStrLength(args: List<LdVal>): LdVal|LdFail => match(mapAll(args, ldText))
+  (ts: List<String>) => sizeAtMost(ts, 1) && sizeAtLeast(ts, 1) ? ldBigAtom(length(head(ts) ?? "")) : LdFail(ldOpaque)
+  ()                 => LdFail(ldOpaque)
+
+# The byte at an index, or -1 for one outside the string or beyond an Int32
+# (yafl.h str_byte_at, which this calls: not an abort).
+fun ldStrByteAt(args: List<LdVal>): LdVal|LdFail
+  if !(sizeAtLeast(args, 2) && sizeAtMost(args, 2))
+    ret LdFail(ldOpaque)
+  ret match(ldText(head(args) ?? LdNone()))
+    (t: String) => match(ldBig(head(dropOne(args)) ?? LdNone()))
+      (i: Int) => LdInt(Int(byteAt(t, i)))
+      ()       => LdFail(ldOpaque)
+    ()          => LdFail(ldOpaque)
+
+# The bytes [start, end), each bound clamped (str.c str_slice, which this
+# calls). A slice that splits a UTF-8 sequence has no text value in the
+# interpreter, so the run stops.
+fun ldStrSlice(args: List<LdVal>): LdVal|LdFail
+  if !(sizeAtLeast(args, 3) && sizeAtMost(args, 3))
+    ret LdFail(ldOpaque)
+  let bounds = mapAll(dropOne(args), ldBig)
+  ret match(ldText(head(args) ?? LdNone()))
+    (t: String) => match(bounds)
+      (bs: List<Int>) => all(bs, ldIsInt32)
+        ? (slice(t, head(bs) ?? 0, head(dropOne(bs)) ?? 0)
+          |> (piece) => isValidUtf8(piece) ? LdAtom(RpString(piece), None) : LdFail(ldOpaque))
+        : LdFail(ldOpaque)
+      ()              => LdFail(ldOpaque)
+    ()          => LdFail(ldOpaque)
+
+fun ldIsInt32(v: Int): Bool => v >= -2147483648 && v < 2147483648
+
 fun ldRuntime(name: String, params: LdVal): LdVal|LdFail
   let args = match(params)
     (s2: LdStruct) => ldStructValues(s2)
@@ -294,6 +329,9 @@ fun ldRuntime(name: String, params: LdVal): LdVal|LdFail
     ()          => startsWith(name, "integer_") ? ldRuntimeBig(slice(name, length("integer_"), length(name)), args)
       : name == "str_hash" || name == "str_eq" ? ldRuntimeStr(name, args)
       : name == "str_append" ? ldStrAppend(args)
+      : name == "str_length_int" ? ldStrLength(args)
+      : name == "str_byte_at" ? ldStrByteAt(args)
+      : name == "str_slice" ? ldStrSlice(args)
       : name == "array_index_check" ? ldIndexCheck(args)
       : name == "object_same" ? ldObjectSame(args) : LdFail(ldOpaque)
 
@@ -835,7 +873,7 @@ class [final] LdLeft(lfLabel: String, lfBlock: String, lfVars: Dict<String, LdVa
 fun ldDrive(a: CgApp, st0: LdSt, depth: Int, fr0: LdFrame): LdOk|LdStop|LdLeft
   fun [tail] ldStep(fr: LdFrame, st1: LdSt): LdOk|LdStop|LdLeft
     let st = ldTick(st1)
-    if st.stSteps > ldStepLimit
+    if st.stSteps > st.stBudget
       ret LdStop(ldBudget, st)
     if fr.frPc >= size(fr.frOps)
       ret fr.frConsts is None ? LdStop(ldOpaque, st) : LdLeft("", fr.frCur, fr.frVars, st)
@@ -1367,13 +1405,13 @@ fun ldSkipped(name: String) => startsWith(name, egFetchPrefix) || startsWith(nam
 # Stage 1: each call whose arguments are literals is run, and its value written
 # back as constructions — a literal for the next call to consume; and whether
 # a loop of a function's own code was run, so that another round may find
-# more.
-fun foldLiteralCalls(a: CgApp): (app: CgApp, looped: Bool)
+# more. A run of more than `budget` operations stops, and its call stays.
+fun foldLiteralCalls(a: CgApp, budget: Int): (app: CgApp, looped: Bool)
   let names = map(appFunctions(a), (f) => f.fnName)
   # Stage 1 runs in rounds (create_c_code): each numbers its statics, and each
   # function's new variables, on from the last round's.
   let first = ldNextIndex(map(appGlobals(a), (g2) => g2.globalName), ldStaticPrefix)
-  let out = fold(names, (ps = LdPass(a, ldStEmpty, first, Dict(), false), i = 0),
+  let out = fold(names, (ps = LdPass(a, with ldStEmpty(stBudget = budget), first, Dict(), false), i = 0),
                  (acc, n) => (ps = ldSkipped(n) ? acc.ps : ldFoldFunction(acc.ps, n, acc.i), i = acc.i + 1))
   ret (out.ps.lpApp, out.ps.lpLooped)
 

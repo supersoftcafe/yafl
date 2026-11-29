@@ -480,6 +480,86 @@ fun [test("a [shareable] user chain: each link onto the shared one sees only its
     ret assertEqInt(program(), 101106, "program()")
 
 
+namespace CompilerTests::LiteralDiscovery::RegexFromAConstantPattern
+
+import System
+import System::Test
+
+# A pattern from a constant is compiled by the compiler; matching with it at
+# run time must give what a pattern compiled at run time gives.
+fun program(): String
+  let r = Regex("([a-z]+)-([0-9]+)")
+  let s = "id: abc-123 x"
+  ret match(find(r, s))
+    (m: Match) => (group(m, s, 1) ?? "?") + "|" + (group(m, s, 2) ?? "?") + "|"
+      + String(m.start) + "|" + String(m.end) + "|" + (matches(r, "zz") ? "y" : "n")
+    ()         => "none"
+
+fun [test("a regex from a constant pattern matches, finds and groups")] check(): None|TestFailure
+    ret assertEqStr(program(), "abc|123|4|11|n", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::StringOperations
+
+import System
+import System::Test
+
+# Each operation as the runtime defines it (yafl.h, str.c): a byte out of range
+# is -1, not an abort; a length counts UTF-8 bytes; a slice clamps its bounds.
+fun program(): String
+  let bytes = String(byteAt("abc", -1)) + "," + String(byteAt("abc", 3)) + ","
+    + String(byteAt("abc", 10000000000)) + "," + String(byteAt("abc", 1))
+  let lengths = String(length("")) + "," + String(length("héllo"))
+  let slices = slice("hello", -2, 3) + "," + slice("hello", 3, 99) + "," + slice("hello", 4, 2) + "."
+  ret bytes + "|" + lengths + "|" + slices
+
+fun [test("byteAt, length and slice, as the runtime computes them")] check(): None|TestFailure
+    ret assertEqStr(program(), "-1,-1,-1,98|0,6|hel,lo,.", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::StringIndicesBeyondInt32
+
+import System
+import System::Containers
+import System::Test
+
+# An index or bound beyond an Int32 is out of range: not cut to 32 bits, as
+# 2^32 + 1 would be to 1. Each is computed twice, from constants (by the
+# compiler) and from a value known only at run time (by the runtime), and the
+# two must agree.
+fun [inline(never)] at(i: Int): Int => Int(byteAt("abc", i))
+fun [inline(never)] upTo(e: Int): String => slice("hello", 0, e)
+fun [inline(never)] from(b: Int): String => slice("hello", b, 5)
+
+fun program(): String
+  let big = 4294967297
+  let late = sizeAtLeast(args(), 0) ? big : 0
+  ret String(at(big)) + "," + String(at(late)) + "|" + upTo(big + 2) + "," + upTo(late + 2)
+    + "|" + from(0 - big) + "," + from(0 - late)
+
+fun [test("indices beyond an Int32 are out of range, folded or not")] check(): None|TestFailure
+    ret assertEqStr(program(), "-1,-1|hello,hello|hello,hello", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::SliceSplittingACharacter
+
+import System
+import System::Containers
+import System::Test
+
+# A slice through the middle of a UTF-8 sequence has no text value in the
+# compiler's interpreter: the call stays, and the runtime's bytes are the
+# answer, whether the bound is a constant or not.
+fun [inline(never)] firstBytes(n: Int): String => slice("héllo", 0, n)
+
+fun program(): Int
+  let late = sizeAtLeast(args(), 0) ? 2 : 0
+  ret length(firstBytes(2)) * 10 + length(firstBytes(late))
+
+fun [test("a slice that splits a character is the runtime's")] check(): None|TestFailure
+    ret assertEqInt(program(), 22, "program()")
+
+
 namespace CompilerTests::LiteralDiscovery::BranchOnAComputedConstant
 
 import System

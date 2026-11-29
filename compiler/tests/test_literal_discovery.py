@@ -46,7 +46,7 @@ fun main(): Int
   ret size(table) == 2 ? 0 : 1
 """
 
-# The interpreter does not measure strings, so `shout("hi")` cannot be run at
+# The interpreter does not count codepoints, so `shout("hi")` cannot be run at
 # compile time — and nothing is run ahead of where the program runs it, so it
 # stays a call.
 _UNFINISHED = """namespace Test
@@ -54,7 +54,7 @@ import System
 import System::Containers
 
 fun [inline(never)] shout(s: String): Int
-  ret length(s + "!")
+  ret codepointCount(s + "!")
 
 fun [inline(never)] scaled(n: Int): Int
   ret n * shout("hi")
@@ -254,6 +254,18 @@ fun main(): Int
   let d = count(c, 0)
   ret use(sumTo(4, 0) * 1000 + a + b + d, sizeAtLeast(args(), 2))
 """
+# A global regex from a constant pattern: compiled at compile time, so no
+# call to Regex, and no lazy global, is left.
+_REGEX_GLOBAL = """namespace Test
+import System
+import System::Containers
+
+let digits: Regex = Regex("[0-9]+")
+
+fun main(): Int
+  ret matches(digits, sizeAtLeast(args(), 2) ? "x" : "a42") ? 0 : 1
+"""
+_REGEX_CALL = re.compile(r"\bSystem__Regex_\w+\(")
 
 class TestLiteralDiscovery(TestCase):
     def test_a_constant_array_in_a_function_is_static_data(self):
@@ -336,6 +348,15 @@ class TestLiteralDiscovery(TestCase):
     def test_chained_nested_and_two_exit_loops_are_run(self):
         body = _body(_c(_LOOP_CHAIN, 3), "object_t* Test__main")
         self.assertNotIn("loophead", body, "a loop in main still runs at run time")
+    def test_a_global_regex_is_static_data(self):
+        code = _c(_REGEX_GLOBAL, 3)
+        self.assertNotRegex(code, _REGEX_CALL, "the pattern is compiled at run time")
+        self.assertNotIn("lazy_fetch", _body(code, "object_t* Test__main"), "the regex is a lazy global")
+
+    def test_the_step_budget_bounds_a_run(self):
+        # The same pattern, with too few steps to compile it: the call stays.
+        code = _c(_REGEX_GLOBAL, 3, args=("--literal-step-budget", "10"))
+        self.assertRegex(code, _REGEX_CALL, "a run finished beyond its step budget")
 
     def test_it_can_be_turned_off(self):
         # --no-literal-discovery: the array is built at run time again.

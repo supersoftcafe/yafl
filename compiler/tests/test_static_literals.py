@@ -36,16 +36,19 @@ def _program(decls: str) -> str:
 
 
 class TestStaticLiterals(TestCase):
-    def check_static(self, decls: str, cls: str) -> None:
+    def check_static(self, decls: str, cls: str, builder: str | None = None) -> None:
         """`build`'s structure is static: neither `build` (if it survives)
-        nor `main` builds at run time, and a static object of class `cls`
-        was emitted."""
+        nor `main` builds at run time — no allocation, no call that builds,
+        nor a call to `builder`, the C name of the function that makes it —
+        and a static object of class `cls` was emitted."""
         code = compile_c(_program(decls), optimization_level=3)
         self.assertTrue(code, "compilation failed")
+        building = _BUILDING if builder is None else re.compile(
+            _BUILDING.pattern + r"|\b" + builder + r"_\w+\(")
         for name in ("Test__build", "Test__main"):
             body = _body(code, name)
             if body is not None:
-                self.assertNotRegex(body, _BUILDING,
+                self.assertNotRegex(body, building,
                                     f"{name} still builds the structure at run time:\n{body}")
         self.assertRegex(code, r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_\w*" + cls,
                          f"no static {cls} was emitted")
@@ -160,6 +163,13 @@ fun [inline(never)] use(ops: List<Op>, picked: Bool): Int => fold(ops, picked ? 
   (u: Unary)   => u.f(acc)
   (n: Nullary) => acc) - 1
 """, "_ListNode")
+
+    def test_regex(self):
+        # A pattern compiled from a constant: its program is static data.
+        self.check_static("""
+fun [inline(never)] build(): Regex => Regex("(a|b)+[0-9]?\\\\.c*$")
+fun [inline(never)] use(r: Regex, picked: Bool): Int => matches(r, picked ? "x" : "abba7.cc") ? 0 : 1
+""", "_ArrayBuf", "System__Regex")
 
     def test_args_descriptor(self):
         # System::Args' descriptor, built the way the port's driver builds its

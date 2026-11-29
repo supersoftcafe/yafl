@@ -175,11 +175,13 @@ def __ensure_lazy_machinery(a: Application) -> None:
 class OptimiserOptions:
     """The optimiser's knobs, from the command line: the IR inliner's
     small-function cutoff, in ops (-O2 and up; main.py --inline-threshold),
-    and whether literal discovery runs constant calls at compile time (its
+    whether literal discovery runs constant calls at compile time (its
     stage 1, -O1 and up; --no-literal-discovery turns it off, to measure what
-    it costs and buys — stage 2's statics are made either way)."""
+    it costs and buys — stage 2's statics are made either way), and how many
+    operations one such run may take (--literal-step-budget)."""
     threshold: int = lowering.inlining.CUTOFF_COMPLEXITY
     literal_discovery: bool = True
+    step_budget: int = lowering.literal_discovery.STEP_LIMIT
 
 
 def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, just_testing = False, optimization_level: int = 0, union_discriminators: dict[str, int] | None = None, headers: tuple[str, ...] = ("yafl.h",), profile: bool = False,
@@ -280,7 +282,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # (bounded).
         if optimiser.literal_discovery:
             for _ in range(8):
-                a, looped = lowering.literal_discovery.fold_literal_calls(a)
+                a, looped = lowering.literal_discovery.fold_literal_calls(a, optimiser.step_budget)
                 a = lowering.trim.removed_unused_stuff(a)
                 a, decided = lowering.constant_branches.resolve_constant_branches(a)
                 if not decided and not looped:

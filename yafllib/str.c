@@ -403,10 +403,17 @@ EXPORT int32_t str_hash_heap(str_t s) {
 
 // ── Slicing and byte access ───────────────────────────────────────────────
 
+// A bound beyond an Int32 lies beyond one end, so it clamps to that end.
+static int32_t slice_bound(object_t* o, int32_t len) {
+    int overflow = 0;
+    int32_t v = int32_arg(o, &overflow);
+    return !overflow ? v : integer_test_lt(o, integer_from_int32(0)) ? 0 : len;
+}
+
 EXPORT str_t str_slice(str_t s, object_t* o_start, object_t* o_end) {
-    int32_t start = int32_from_integer(o_start), end = int32_from_integer(o_end);
     segs_t g = segs_of(&s);
     int32_t len = segs_len(g);
+    int32_t start = slice_bound(o_start, len), end = slice_bound(o_end, len);
     if (start < 0) start = 0; else if (start > len) start = len;
     if (end < 0) end = 0; else if (end > len) end = len;
     if (end <= start) return inline_value(0);
