@@ -15,6 +15,12 @@
 # the interpreter does not model, or makes too much data stays where it is:
 # nothing is run ahead of where the program runs it.
 #
+# A [pinnable] object that is not [shareable] and that the run did not build
+# belongs to the program: a static, or a construction in the code. The
+# program may late-write it at run time, before the call or after, so a run
+# that late-writes it, or reads an empty field of it, stops (an effect, or an
+# unknown value), and the call stays (ldPrograms).
+#
 # The interpreter is pure: the objects a run builds live in a heap threaded
 # through it (LdSt), and a stop carries that state out, so what a failed run
 # did on the way stays done — as the Python machine's does.
@@ -65,8 +71,11 @@ enum LdVal
 class [final] LdHeapObj(hoCls: String, hoFields: Dict<String, LdVal>, hoArray: Bool,
                         hoItems: Dict<Int, LdVal>, hoLen: Int, hoPinned: Bool)
 
+# stWritten: the objects this run has written. stRunFirst: the first heap id
+# the current run built (every later one is the run's own too), -1 between
+# runs.
 class [final] LdSt(stHeap: Dict<Int, LdHeapObj>, stNext: Int, stSteps: Int,
-                   stWritten: Set<Int>)      # the objects this run has written
+                   stWritten: Set<Int>, stRunFirst: Int)
 
 class [final] LdFail(lfWhy: String)
 class [final] LdOk(okSt: LdSt, okV: LdVal)
@@ -74,7 +83,7 @@ class [final] LdStop(lsWhy: String, lsSt: LdSt)
 class [final] LdNext(nxFrame: LdFrame, nxSt: LdSt)
 class [final] LdTarget(tgName: String, tgThis: LdVal)
 
-let ldStEmpty = LdSt(Dict(), 0, 0, Set())
+let ldStEmpty = LdSt(Dict(), 0, 0, Set(), -1)
 
 fun ldStructGet(s2: LdStruct, n: String): LdVal|LdFail => match(get(s2.lsVals, n))
   (v: LdVal) => v
@@ -347,7 +356,7 @@ fun ldRuntimeInt(name: String, bits: Int, args: List<LdVal>): LdVal|LdFail
 # ── reading the program ──────────────────────────────────────────────────────
 
 fun ldIsStubName(obj: String|None) => match(obj)
-  (n: String) => startsWith(n, egStubPrefix())
+  (n: String) => startsWith(n, egStubPrefix)
   ()          => false
 
 fun ldObjFields(o: CgObject): List<CgField> => cgFieldsOfOrEmpty(o.objFields)
@@ -464,11 +473,37 @@ fun ldRead(a: CgApp, st: LdSt, ptr: LdVal, field: String, index: LdVal|None): Ld
   (o: LdObj) => match(get(st.stHeap, o.loId))
     (h: LdHeapObj) => match(appObject(a, h.hoCls))
       (obj: CgObject) => ldReadIn(obj, h.hoFields, h.hoArray ? ldItemsList(h) : None, field, index)
+        ?> (v: LdVal) => ldTrusted(st, ptr, obj, index, v)
       ()              => LdFail(ldOpaque)
     ()             => LdFail(ldOpaque)
   (r: LdRef) => ldStaticFields(a, r.lrName) ?> (s2: LdStatic) =>
     ldReadIn(s2.lsObj, s2.lsFields, s2.lsItems, field, index)
+      ?> (v: LdVal) => ldTrusted(st, ptr, s2.lsObj, index, v)
   (o: LdVal) => LdFail(ldOpaque)
+
+# `ptr` is a [pinnable] object, not [shareable], that this run did not build:
+# the program's own, a static or a construction in the code. The program may
+# late-write it, before the run or after, so the run may neither write it nor
+# trust an empty field of it.
+fun ldPrograms(st: LdSt, ptr: LdVal, obj: CgObject): Bool
+  let own = match(ptr)
+    (o: LdObj) => st.stRunFirst >= 0 && o.loId >= st.stRunFirst
+    (x: LdVal) => false
+  ret obj.objIsPinnable && !obj.objIsShareable && !own
+
+# A field read: an empty field of the program's object may have been filled.
+fun ldTrusted(st: LdSt, ptr: LdVal, obj: CgObject, index: LdVal|None, v: LdVal): LdVal|LdFail => match(index)
+  (iv: LdVal) => v
+  ()          => match(v)
+    (n: LdNull) => ldPrograms(st, ptr, obj) ? LdFail(ldOpaque) : v
+    (x: LdVal)  => v
+
+# A late write into the program's object would be seen by the program: an
+# effect.
+fun ldMayPinSet(a: CgApp, st: LdSt, o: LdVal): LdVal|LdFail => ldClassOf(a, st, o) ?> (c: String) =>
+  match(appObject(a, c))
+    (obj: CgObject) => ldPrograms(st, o, obj) ? LdFail(ldEffect) : o
+    ()              => LdFail(ldOpaque)
 
 fun ldItemsList(h: LdHeapObj): List<LdVal> =>
   ldItemsLoop(h, h.hoLen - 1, List())
@@ -819,7 +854,8 @@ fun ldRun(a: CgApp, st0: LdSt, depth: Int, fn: CgFunction, this: LdVal, args: Li
       (o: RParam)       => ldMoveValue(fr, st, env, m)
 
   fun ldPinSet(fr: LdFrame, st: LdSt, env: LdEnv, m: OpMove, parts: LdPinSet): LdNext|LdOk|LdStop
-    let filled = ldEval(a, st, env, parts.psObj) ?> (o: LdVal) =>
+    let filled = ldEval(a, st, env, parts.psObj) ?> (o0: LdVal) =>
+      ldMayPinSet(a, st, o0) ?> (o: LdVal) =>
       ldEval(a, st, env, parts.psValue) ?> (v: LdVal) =>
         ldRead(a, st, o, parts.psField, None) ?> (held: LdVal) => match(held)
           (n: LdNull) => ldWrite(st, o, parts.psField, None, v) ?> (st2: LdSt) => LdStored(fr, st2, held)
@@ -984,7 +1020,7 @@ fun ldImpureTarget(f: RParam): Bool => match(f)
   (o: RParam)            => false
 
 fun ldFetchStub(f: RParam): String|None => match(f)
-  (gf: RpGlobalFunction) => startsWith(gf.name, egFetchPrefix()) ? match(gf.object)
+  (gf: RpGlobalFunction) => startsWith(gf.name, egFetchPrefix) ? match(gf.object)
       (o: RParam) => match(o)
         (gv: RpGlobalVar) => gv.name
         (x: RParam)       => None
@@ -1252,8 +1288,8 @@ class [final] LdPass(lpApp: CgApp, lpSt: LdSt, lpCounter: Int, lpLiterals: Dict<
 class [final] LdCand(callee: CgFunction, args: List<LdVal>)
 
 # Machinery whose calls are never candidates.
-fun ldSkipped(name: String) => startsWith(name, egFetchPrefix()) || startsWith(name, "future_run$")
-  || name == "__entrypoint__" || name == egStartName()
+fun ldSkipped(name: String) => startsWith(name, egFetchPrefix) || startsWith(name, "future_run$")
+  || name == "__entrypoint__" || name == egStartName
 
 # Stage 1: each call whose arguments are literals is run, and its value written
 # back as constructions — a literal for the next call to consume.
@@ -1308,10 +1344,10 @@ fun ldFoldCall(acc: LdFoldAcc, c: OpCall, index: Int): LdFoldAcc
 # the Move into the call's register.
 fun ldRunCall(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int): LdFoldAcc
   let ps = acc.faPass
-  let st0 = with ps.lpSt(stSteps = 0, stWritten = Set())
+  let st0 = with ps.lpSt(stSteps = 0, stWritten = Set(), stRunFirst = ps.lpSt.stNext)
   ret match(ldCall(ps.lpApp, st0, 0, cand.callee.fnName, LdNull(), cand.args))
-    (ok: LdOk)   => ldWriteBack(with acc(faPass = with ps(lpSt = ok.okSt)), c, cand, index, ok)
-    (s2: LdStop) => with acc(faPass = with ps(lpSt = s2.lsSt), faOut = push(acc.faOut, c))
+    (ok: LdOk)   => ldWriteBack(with acc(faPass = with ps(lpSt = with ok.okSt(stRunFirst = -1))), c, cand, index, ok)
+    (s2: LdStop) => with acc(faPass = with ps(lpSt = with s2.lsSt(stRunFirst = -1)), faOut = push(acc.faOut, c))
 
 fun ldWriteBack(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int, ok: LdOk): LdFoldAcc
   let ps = acc.faPass

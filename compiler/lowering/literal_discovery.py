@@ -33,6 +33,12 @@ closure), `Code` (a closure's code word, as an enum packs a closure into
 two words), `Struct`, `Atom` (a constant it carries whole: a bigint
 or string literal, a float, a zero) and `NULL`.
 
+A [pinnable] object that is not [shareable] and that the run did not build
+belongs to the program: a static, or a construction in the code. The program
+may late-write it at run time, before the call or after, so a run that
+late-writes it, or reads an empty field of it, stops (an effect, or an
+unknown value), and the call stays.
+
 Promotion merges identity: one static stands for what every run built
 afresh. So a construction goes static only when its identity cannot be seen:
 an object that is neither [mutable] nor [pinnable], or a [pinnable] one whose
@@ -101,12 +107,14 @@ class Ref:
 
 
 class Obj:
-    """An object the run built."""
-    def __init__(self, cls: str, items: list | None):
+    """An object the interpreter knows: one a run built (`born_in`, the
+    run's number), or a construction in the code (`born_in` None)."""
+    def __init__(self, cls: str, items: list | None, born_in: int | None = None):
         self.cls = cls
         self.fields: dict[str, object] = {}
         self.items = items
         self.pinned = False
+        self.born_in = born_in
 
 
 @dataclasses.dataclass(frozen=True)
@@ -284,6 +292,8 @@ class Machine:
         self.labels: dict[str, dict[str, int]] = {}
         self.statics: dict[str, dict] = {}
         self.written: set[int] = set()      # the objects this run has written
+        self.current_run: int | None = None # the current run's number, None between runs
+        self.runs = 0
 
     # The values of an existing static's fields, decoded once.
     def _static_fields(self, name: str) -> tuple[Object, dict, list | None]:
@@ -350,6 +360,14 @@ class Machine:
             return g.object_name
         raise Stop(OPAQUE)
 
+    def _programs(self, ptr: object, obj: Object) -> bool:
+        """`ptr` is a [pinnable] object, not [shareable], that this run did
+        not build: the program's own, a static or a construction in the code.
+        The program may late-write it, before the run or after, so the run
+        may neither write it nor trust an empty field of it."""
+        own = isinstance(ptr, Obj) and ptr.born_in is not None and ptr.born_in == self.current_run
+        return obj.is_pinnable and not obj.is_shareable and not own
+
     def read(self, ptr: object, field: str, index: object | None) -> object:
         if isinstance(ptr, Obj):
             fields, items = ptr.fields, ptr.items
@@ -360,11 +378,15 @@ class Machine:
             raise Stop(OPAQUE)
         if index is None:
             if field in fields:
-                return fields[field]
-            ftype = dict(obj.fields.fields).get(field)
-            if ftype is None:
-                raise Stop(OPAQUE)
-            return _zero(ftype)
+                value = fields[field]
+            else:
+                ftype = dict(obj.fields.fields).get(field)
+                if ftype is None:
+                    raise Stop(OPAQUE)
+                value = _zero(ftype)
+            if value is NULL and self._programs(ptr, obj):
+                raise Stop(OPAQUE)      # the program may have filled it
+            return value
         if not isinstance(index, int) or items is None:
             raise Stop(OPAQUE)
         if index < 0 or index >= len(items):
@@ -507,6 +529,16 @@ class Machine:
             raise Stop(OPAQUE)
         return v.name, v.env
 
+    def run_call(self, name: str, args: list) -> object:
+        """One run: the call `name(args)`, numbered so that the objects it
+        builds are known as its own."""
+        self.runs += 1
+        self.current_run = self.runs
+        try:
+            return self.call(name, NULL, args)
+        finally:
+            self.current_run = None
+
     def call(self, name: str, this: object, args: list) -> object:
         fn = self.app.functions.get(name)
         if fn is None or fn.future or fn.bypass_async:
@@ -568,6 +600,8 @@ class Machine:
                     # A late write under the pin: the field is filled only if
                     # still empty, and the answer is what it held.
                     o, v = self.eval(po, env), self.eval(pv, env)
+                    if self._programs(o, self.app.objects[self.class_of(o)]):
+                        raise Stop(EFFECT)      # a write the program would see
                     held = self.read(o, fname, None)
                     if held is NULL:
                         self.write(o, fname, None, v)
@@ -604,7 +638,7 @@ class Machine:
                             raise Stop(LARGE)
                         elem = obj.fields.fields[-1][1]
                         items = [_zero(elem.type if isinstance(elem, Array) else elem)] * n
-                    o = Obj(cls, items)
+                    o = Obj(cls, items, self.current_run)
                     o.pinned = pinned
                     self.store(reg, o, env)
                 case Call(function=GlobalFunction(c_symbol="yafl_pin" | "yafl_unpin" as sym), parameters=ps,
@@ -1039,7 +1073,7 @@ class _Stage1:
         builder = Builder(m, self.counter, consts, self.literals, f"$lit{fn_index}$", len(self.new_vars),
                           available)
         try:
-            value = m.call(f.name, NULL, args)
+            value = m.run_call(f.name, args)
             rp = builder.value(value, callee.result, False)
         except Stop:
             self.counter[0] = start

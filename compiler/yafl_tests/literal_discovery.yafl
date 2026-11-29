@@ -295,3 +295,116 @@ fun program(): Int
 
 fun [test("a fill into a static cell lands once, and the next finds it taken")] check(): None|TestFailure
     ret assertEqInt(program(), 77, "program()")
+
+
+# A [pinnable] object the program builds or holds is the program's: a call
+# that late-writes it, or reads a field a late write may have filled, has an
+# effect, and stays a call. `fill` and `peek` are [inline(never)], so only
+# literal discovery could run them.
+
+namespace CompilerTests::LiteralDiscovery::FoldedFillLandsAtRunTime
+
+import System
+import System::Containers
+import System::Test
+
+class [pinnable] Cell(value: Int, next: Cell|None)
+
+fun [inline(never)] fill(c: Cell, v: Int): Int
+  ret match(__builtin_pin_set__(c, c.next, Cell(v, None)))
+    (o: Cell) => o.value
+    ()        => v
+
+fun [inline(never)] peek(c: Cell, k: Int): Int
+  ret match(c.next)
+    (n: Cell) => n.value + k
+    ()        => k
+
+fun program(): Int
+  let r = sizeAtLeast(args(), 0) ? 0 : 1
+  let c = Cell(1, None)
+  let x = fill(c, 5)
+  ret peek(c, r) * 10 + x
+
+fun [test("a fill from constants into a cell the program holds lands at run time")] check(): None|TestFailure
+    ret assertEqInt(program(), 55, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::FillOnOneBranchStaysThere
+
+import System
+import System::Containers
+import System::Test
+
+class [pinnable] Cell(value: Int, next: Cell|None)
+
+fun [inline(never)] fill(c: Cell, v: Int): Int
+  ret match(__builtin_pin_set__(c, c.next, Cell(v, None)))
+    (o: Cell) => o.value
+    ()        => v
+
+fun program(): Int
+  let c = Cell(1, None)
+  if sizeAtLeast(args(), 1000)
+    ret fill(c, 2)
+  ret fill(c, 3)
+
+fun [test("a fill on a branch not taken does not reach the branch taken")] check(): None|TestFailure
+    ret assertEqInt(program(), 3, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::ReadAfterARunTimeFillOfAGlobal
+
+import System
+import System::Containers
+import System::Test
+
+class [pinnable] Cell(value: Int, next: Cell|None)
+
+let cell: Cell = Cell(1, None)
+
+fun [inline(never)] fill(c: Cell, v: Int): Int
+  ret match(__builtin_pin_set__(c, c.next, Cell(v, None)))
+    (o: Cell) => o.value
+    ()        => v
+
+fun [inline(never)] peek(c: Cell): Int
+  ret match(c.next)
+    (n: Cell) => n.value
+    ()        => 0
+
+fun program(): Int
+  let n = sizeAtLeast(args(), 0) ? 0 : 1
+  let x = fill(cell, n + 5)
+  ret peek(cell) * 100 + x
+
+fun [test("a read of a static cell sees the fill the program made at run time")] check(): None|TestFailure
+    ret assertEqInt(program(), 505, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::ReadAfterARunTimeFillOfALocal
+
+import System
+import System::Containers
+import System::Test
+
+class [pinnable] Cell(value: Int, next: Cell|None)
+
+fun [inline(never)] fill(c: Cell, v: Int): Int
+  ret match(__builtin_pin_set__(c, c.next, Cell(v, None)))
+    (o: Cell) => o.value
+    ()        => v
+
+fun [inline(never)] peek(c: Cell): Int
+  ret match(c.next)
+    (n: Cell) => n.value
+    ()        => 0
+
+fun program(): Int
+  let n = sizeAtLeast(args(), 0) ? 0 : 1
+  let c = Cell(1, None)
+  let x = fill(c, n + 5)
+  ret peek(c) * 100 + x
+
+fun [test("a read of a local cell sees the fill the program made at run time")] check(): None|TestFailure
+    ret assertEqInt(program(), 505, "program()")
