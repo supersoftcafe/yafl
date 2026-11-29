@@ -110,28 +110,41 @@ fun [inline(never)] use(t: Tree, picked: Bool): Int => leaves(t) - (picked ? 7 :
 """, "Test__Node")
 
     def test_user_pinnable_chain(self):
-        # A user's own late-linked chain, appended to under the pin exactly as
-        # the stdlib's List is: a copy when the last cell is already linked.
-        # [shareable] lets every run share the literal chain.
+        # A user's own late-linked chain, kept to the [shareable] promise as
+        # the stdlib's List is: a chain is its first and last cell, every walk
+        # stops at its own last cell, and a link onto a last cell already
+        # linked copies the chain. So no holder of the shared literal sees a
+        # cell another linked on, and every run may share it.
         self.check_static("""
 class [final, pinnable, shareable] Cell(next: Cell|None, value: Int32)
+class [final] Chain(first: Cell, last: Cell)
 
-fun [tail] last(c: Cell): Cell => match(c.next)
-  (n: Cell) => last(n)
-  ()        => c
+fun single(v: Int32): Chain
+  let c = Cell(None, v)
+  ret Chain(c, c)
 
-fun [tail] sum(c: Cell|None, acc: Int): Int => match(c)
-  (n: Cell) => sum(n.next, acc + Int(n.value))
-  ()        => acc
+fun link(ch: Chain, value: Int32): Chain
+  let end = ch.last
+  let cell = Cell(None, value)
+  ret match(__builtin_pin_set__(end, end.next, cell))
+    (taken: Cell) => link(copied(ch), value)
+    ()            => Chain(ch.first, cell)
 
-fun link(first: Cell, value: Int32): Cell
-  let end = last(first)
-  ret match(__builtin_pin_set__(end, end.next, Cell(None, value)))
-    (taken: Cell) => Cell(first, value)
-    ()            => first
+fun copied(ch: Chain): Chain => copyFrom(ch.first, ch.last, single(ch.first.value))
 
-fun [inline(never)] build(): Cell => link(link(Cell(None, 1i32), 2i32), 3i32)
-fun [inline(never)] use(c: Cell, picked: Bool): Int => sum(c, picked ? 1 : 0) - 6
+fun [tail] copyFrom(c: Cell, last: Cell, acc: Chain): Chain
+  ret __builtin_op__<bool>("object_same", c, last) ? acc : match(c.next)
+    (n: Cell) => copyFrom(n, last, link(acc, n.value))
+    ()        => acc
+
+fun [tail] sumTo(c: Cell, last: Cell, acc: Int): Int
+  let total = acc + Int(c.value)
+  ret __builtin_op__<bool>("object_same", c, last) ? total : match(c.next)
+    (n: Cell) => sumTo(n, last, total)
+    ()        => total
+
+fun [inline(never)] build(): Chain => link(link(single(1i32), 2i32), 3i32)
+fun [inline(never)] use(c: Chain, picked: Bool): Int => sumTo(c.first, c.last, picked ? 1 : 0) - 6
 """, "Test__Cell")
 
     def test_enum_of_closures(self):
