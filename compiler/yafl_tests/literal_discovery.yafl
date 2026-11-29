@@ -558,3 +558,74 @@ fun program(): Int
 
 fun [test("a slice that splits a character is the runtime's")] check(): None|TestFailure
     ret assertEqInt(program(), 22, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::BranchOnAComputedConstant
+
+import System
+import System::Containers
+import System::Test
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+
+# k is computed by the compiler, so it decides the branch; the list each arm
+# gives is then a constant for the appends after it.
+fun program(): Int
+  let k = size(arrayOf(1, 2))
+  let taken = k > 1 ? List(1, 2, 3) : List(9)
+  let other = k < 1 ? List(1, 2, 3) : List(9)
+  let a = append(append(taken, 4), 5)
+  let b = append(other, 7)
+  ret total(a) * 100 + total(b)
+
+fun [test("a branch on a constant the compiler computed takes the right arm")] check(): None|TestFailure
+    ret assertEqInt(program(), 1516, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::LoopInTheCaller
+
+import System
+import System::Containers
+import System::Test
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+
+# `count` is [inline(always)]: at -O3 its loop is the caller's own code, run
+# by the compiler from its constant starting values.
+fun [tail, inline(always)] count(n: Int, acc: Int): Int => n == 0 ? acc : count(n - 1, acc + 1)
+
+fun [tail, inline(always)] build(n: Int, acc: List<Int>): List<Int> => n == 0 ? acc : build(n - 1, append(acc, n))
+
+fun program(): Int
+  let k = count(3, 1)
+  let first = k > 3 ? List(1, 2, 3) : List(9)
+  let l = append(first, 4)
+  ret total(l) * 1000 + total(build(4, List<Int>()))
+
+fun [test("a loop inlined into the caller, run by the compiler")] check(): None|TestFailure
+    ret assertEqInt(program(), 10010, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::LoopsThatChainNestAndExitTwice
+
+import System
+import System::Test
+
+# Loops inlined into the caller: one that leaves by either of two exits, one
+# that feeds the next, and one inside another. Run by the compiler from
+# their constants, they must give what they give at run time.
+fun [tail, inline(always)] count(n: Int, acc: Int): Int => n == 0 ? acc : count(n - 1, acc + 1)
+
+fun [tail, inline(always)] find(n: Int, acc: Int): Int => n == 0 ? acc : (acc > 10 ? 100 + acc : find(n - 1, acc * 2))
+
+fun [tail, inline(always)] sumTo(n: Int, acc: Int): Int => n == 0 ? acc : sumTo(n - 1, acc + count(n, 0))
+
+fun program(): Int
+  let a = count(3, 0)
+  let b = count(a, 10)
+  let c = find(10, 1)
+  let d = count(c, 0)
+  ret sumTo(4, 0) * 1000 + a + b + d
+
+fun [test("loops that chain, nest and exit two ways, run by the compiler")] check(): None|TestFailure
+    ret assertEqInt(program(), 10132, "program()")

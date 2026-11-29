@@ -14,8 +14,12 @@ from __future__ import annotations
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import compile_c
 
+# `main` picks the chain by its command line: from `nodes` alone the compiler
+# would decide the match and compute the sum itself (literal discovery), and
+# the chain would never be read at run time.
 _CHAIN = """namespace Test
 import System
+import System::Containers
 
 class [final] Node(value: Int32, next: Node|None)
 
@@ -27,8 +31,9 @@ fun sum(n: Node|None): Int32
     (e: System::None) => 0i32
 
 fun main(): Int
-  ret match(nodes)
-    (x: Node)         => sum(nodes) == 6i32 ? 0 : 1
+  let picked = sizeAtLeast(args(), 9) ? None : nodes
+  ret match(picked)
+    (x: Node)         => sum(picked) == 6i32 ? 0 : 1
     (e: System::None) => 1
 """
 
