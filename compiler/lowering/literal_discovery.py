@@ -22,11 +22,14 @@ interpreter does not model, or makes too much data stays exactly where it is:
 nothing is ever run ahead of where the program runs it.
 
 The interpreter executes the pre-async IR as C would: fixed-width integers
-wrap; a failed bounds check or a division by zero aborts. Int (bigint) add, subtract, multiply, divide and compare are exact;
-String hashing and equality are the runtime's (yafllib str_hash, str_eq), so a
-Dict or Set keyed by strings is a literal too, and joining two strings
-(str_append) makes a new string literal. The stdlib's pin and unpin are
-a lock the run needs no part of, and a late write under the pin
+wrap; a failed bounds check or a division by zero aborts. Int (bigint) add,
+subtract, multiply, divide and compare are exact. String hashing and equality
+are the runtime's (yafllib str_hash, str_eq), so a Dict or Set keyed by
+strings is a literal too; joining two strings (str_append) or slicing one
+(str_slice) makes a new string literal, and a string's byte length and bytes
+(str_length_int, str_byte_at) are read as the runtime reads them — so a
+parser over a constant, a Regex among them, runs. The stdlib's pin and unpin
+are a lock the run needs no part of, and a late write under the pin
 (object_pin_set) fills an empty field as the runtime does. Values are Python
 ints, `Ref` (a static object), `Obj` (one the run built), `Fun` (a
 closure), `Code` (a closure's code word, as an enum packs a closure into
@@ -65,7 +68,7 @@ from codegen.param import (ArrayElement, FunField, GlobalFunction, GlobalVar, In
 from codegen.typedecl import Array, DataPointer, FuncPointer, Int, IntPtr, Struct, Type
 import lowering.eager_globals
 
-STEP_LIMIT = 10_000       # interpreted operations per evaluated call
+STEP_LIMIT = 10_000       # interpreted operations per evaluated call, by default (--literal-step-budget)
 DEPTH_LIMIT = 200         # nested calls per evaluated call
 DATA_LIMIT = 64 * 1024    # bytes of new static data per evaluated call
 
@@ -282,11 +285,39 @@ def _text(v: object) -> str | None:
     return None
 
 
+def _int32(v: int | None) -> bool:
+    return v is not None and -(1 << 31) <= v < (1 << 31)
+
+
+def _byte_at(text: str | None, i: int | None) -> int:
+    """yafl.h str_byte_at: the byte at `i`, or -1 for an index outside the
+    string or beyond an Int32 (not an abort)."""
+    if text is None or i is None:
+        raise Stop(OPAQUE)
+    data = text.encode()
+    return data[i] if _int32(i) and 0 <= i < len(data) else -1
+
+
+def _slice(text: str | None, start: int | None, end: int | None) -> Atom:
+    """str.c str_slice: the bytes [start, end), each bound clamped to
+    [0, length); empty when end <= start. A slice that splits a UTF-8
+    sequence has no text value here, so the run stops."""
+    if text is None or not _int32(start) or not _int32(end):
+        raise Stop(OPAQUE)
+    data = text.encode()
+    lo, hi = min(max(start, 0), len(data)), min(max(end, 0), len(data))
+    try:
+        return Atom(String(data[lo:hi].decode() if hi > lo else ""))
+    except UnicodeDecodeError:
+        raise Stop(OPAQUE) from None
+
+
 # ── The interpreter ──────────────────────────────────────────────────────────
 
 class Machine:
-    def __init__(self, app: Application):
+    def __init__(self, app: Application, step_budget: int = STEP_LIMIT):
         self.app = app
+        self.step_budget = step_budget
         self.steps = 0
         self.depth = 0
         self.labels: dict[str, dict[str, int]] = {}
@@ -496,6 +527,15 @@ class Machine:
             if a is None or b is None:
                 raise Stop(OPAQUE)
             return 1 if a == b else 0
+        if name == "str_length_int" and len(args) == 1:
+            text = _text(args[0])
+            if text is None:
+                raise Stop(OPAQUE)
+            return _big_atom(len(text.encode()))
+        if name == "str_byte_at" and len(args) == 2:
+            return _byte_at(_text(args[0]), _big(args[1]))
+        if name == "str_slice" and len(args) == 3:
+            return _slice(_text(args[0]), _big(args[1]), _big(args[2]))
         if name == "str_append" and len(args) == 2:
             a, b = _text(args[0]), _text(args[1])
             if a is None or b is None:
@@ -570,7 +610,7 @@ class Machine:
         pc, cur, prev = 0, None, None
         while True:
             self.steps += 1
-            if self.steps > STEP_LIMIT:
+            if self.steps > self.step_budget:
                 raise Stop(BUDGET)
             if pc >= len(ops):
                 raise Stop(OPAQUE)
@@ -1057,9 +1097,9 @@ def _drop_dead_constructions(ops: list) -> list:
 
 
 class _Stage1:
-    def __init__(self, app: Application):
+    def __init__(self, app: Application, step_budget: int):
         self.app = dataclasses.replace(app, functions=dict(app.functions), globals=dict(app.globals))
-        self.machine = Machine(self.app)
+        self.machine = Machine(self.app, step_budget)
         self.counter = [0]
         self.literals: dict[str, str] = {}
 
@@ -1133,10 +1173,11 @@ class _Stage1:
         return self.app
 
 
-def fold_literal_calls(app: Application) -> Application:
+def fold_literal_calls(app: Application, step_budget: int = STEP_LIMIT) -> Application:
     """Stage 1: each call whose arguments are literals is run, and its value
-    written back as constructions — a literal for the next call to consume."""
-    return _Stage1(app).run()
+    written back as constructions — a literal for the next call to consume.
+    A run of more than `step_budget` operations stops, and its call stays."""
+    return _Stage1(app, step_budget).run()
 
 
 # ── Stage 2 helper: a global whose initialiser is a literal ──────────────────

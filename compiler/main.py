@@ -81,6 +81,13 @@ def main():
         help="Do not run constant calls at compile time (literal discovery, -O1 and above)"
     )
 
+    # Literal discovery's bound on one run, for measuring and for patterns too
+    # big for the default.
+    parser.add_argument(
+        "--literal-step-budget", type=int, default=c.lowering.literal_discovery.STEP_LIMIT, metavar="STEPS",
+        help="Run a constant call at compile time for at most STEPS operations (literal discovery; default 10000)"
+    )
+
     # Input: one or more .yafl files, or a project directory (compiled whole).
     parser.add_argument(
         "files", nargs="+",
@@ -107,7 +114,8 @@ def main():
             profile=args.profile,
             test_mode=args.test,
             enabled_warnings=enabled_warnings,
-            optimiser=c.OptimiserOptions(args.inline_threshold, not args.no_literal_discovery))
+            optimiser=c.OptimiserOptions(args.inline_threshold, not args.no_literal_discovery,
+                                         args.literal_step_budget))
     except libraries.LibraryError as e:
         # Printed where compile_project prints its diagnostics, as the port does.
         print(f"error:{e}")

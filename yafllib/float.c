@@ -17,6 +17,9 @@
 // Convert bigint (object_t*) → double. Loses precision beyond 2^53 — that's
 // inherent to IEEE-754 binary64.
 EXPORT double float64_from_integer(object_t* i) {
+    // A tagged Int holds up to about 2^61: exact in its own word, and not a
+    // heap integer to walk.
+    if (PTR_IS_INTEGER(i)) return (double)((intptr_t)i >> 2);
     int overflow = 0;
     int32_t lo = int32_from_integer_with_overflow(i, &overflow);
     if (!overflow) return (double)lo;
