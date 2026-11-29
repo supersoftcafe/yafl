@@ -113,3 +113,20 @@ fun program(): System::Int
 
 fun [test("all conversions produce expected output", stdout = "Int_from_Int8=-5\nInt_from_Int16=-1234\nInt_from_Int32=2147483647\nInt_from_Int64=9223372036854775807\nInt16_from_Int8=-5\nInt32_from_Int8=-5\nInt32_from_Int16=32767\nInt64_from_Int8=-5\nInt64_from_Int16=32767\nInt64_from_Int32=2147483647\ntruncateToInt8_Int=44\ntruncateToInt8_Int16=-1\ntruncateToInt8_Int32=1\ntruncateToInt8_Int64=-1\ntruncateToInt8_Float=127\ntruncateToInt8_Float32=-128\ntruncateToInt16_Int=4464\ntruncateToInt16_Int32=1\ntruncateToInt16_Int64=-1\ntruncateToInt16_Float=32767\ntruncateToInt16_Float32=-32768\ntruncateToInt32_Int=-1\ntruncateToInt32_Int64=-1\ntruncateToInt32_Float=2147483647\ntruncateToInt32_Float32=2147483647\ntruncateToInt64_Int=0\ntruncateToInt64_Float=9223372036854775807\ntruncateToInt64_Float32=-9223372036854775808\ntruncateToInt_Float_pos=3\ntruncateToInt_Float_neg=-3\ntruncateToInt_Float32_pos=3\ntruncateToInt_Float32_neg=-3\nFloat_round_trip_Int=42\nFloat_round_trip_Int8=-5\nFloat_round_trip_Int16=32767\nFloat_round_trip_Int32=2147483647\nFloat32_round_trip_Int=42\nFloat32_round_trip_Int8=-5\nFloat32_round_trip_Int16=32767\nFloat32_then_Float_round_trip=3\nFloat_then_Float32_round_trip=3\n")] check(): None|TestFailure
     ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::Conversions::FloatOfAnIntBeyondInt32
+
+import System
+import System::Containers
+import System::Test
+
+# A small Int beyond an Int32 (here 2^32 + 1) converts exactly, from a value
+# known only at run time: not cut to its low 32 bits.
+fun [inline(never)] viaFloat(i: Int): Int => truncateToInt(Float(i))
+
+fun program(): Int
+  ret viaFloat(sizeAtLeast(args(), 0) ? 4294967297 : 0)
+
+fun [test("Float of an Int beyond an Int32 is exact")] check(): None|TestFailure
+    ret assertEqInt(program(), 4294967297, "program()")

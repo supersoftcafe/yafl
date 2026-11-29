@@ -84,7 +84,7 @@ def main():
     # Literal discovery's bound on one run, for measuring and for patterns too
     # big for the default.
     parser.add_argument(
-        "--literal-step-budget", type=int, default=10_000, metavar="STEPS",
+        "--literal-step-budget", type=int, default=c.lowering.literal_discovery.STEP_LIMIT, metavar="STEPS",
         help="Run a constant call at compile time for at most STEPS operations (literal discovery; default 10000)"
     )
 

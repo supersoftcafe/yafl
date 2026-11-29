@@ -515,3 +515,46 @@ fun program(): String
 
 fun [test("byteAt, length and slice, as the runtime computes them")] check(): None|TestFailure
     ret assertEqStr(program(), "-1,-1,-1,98|0,6|hel,lo,.", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::StringIndicesBeyondInt32
+
+import System
+import System::Containers
+import System::Test
+
+# An index or bound beyond an Int32 is out of range: not cut to 32 bits, as
+# 2^32 + 1 would be to 1. Each is computed twice, from constants (by the
+# compiler) and from a value known only at run time (by the runtime), and the
+# two must agree.
+fun [inline(never)] at(i: Int): Int => Int(byteAt("abc", i))
+fun [inline(never)] upTo(e: Int): String => slice("hello", 0, e)
+fun [inline(never)] from(b: Int): String => slice("hello", b, 5)
+
+fun program(): String
+  let big = 4294967297
+  let late = sizeAtLeast(args(), 0) ? big : 0
+  ret String(at(big)) + "," + String(at(late)) + "|" + upTo(big + 2) + "," + upTo(late + 2)
+    + "|" + from(0 - big) + "," + from(0 - late)
+
+fun [test("indices beyond an Int32 are out of range, folded or not")] check(): None|TestFailure
+    ret assertEqStr(program(), "-1,-1|hello,hello|hello,hello", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::SliceSplittingACharacter
+
+import System
+import System::Containers
+import System::Test
+
+# A slice through the middle of a UTF-8 sequence has no text value in the
+# compiler's interpreter: the call stays, and the runtime's bytes are the
+# answer, whether the bound is a constant or not.
+fun [inline(never)] firstBytes(n: Int): String => slice("héllo", 0, n)
+
+fun program(): Int
+  let late = sizeAtLeast(args(), 0) ? 2 : 0
+  ret length(firstBytes(2)) * 10 + length(firstBytes(late))
+
+fun [test("a slice that splits a character is the runtime's")] check(): None|TestFailure
+    ret assertEqInt(program(), 22, "program()")

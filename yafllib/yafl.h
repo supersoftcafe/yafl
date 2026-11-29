@@ -1714,7 +1714,9 @@ INLINE int32_t int32_from_integer_with_overflow(object_t* self, int* overflow) {
     intptr_t result;
     *overflow = 0;
     if (PTR_IS_INTEGER(self)) {
-        result = (int32_t)((intptr_t)self >> 2);
+        // The whole tagged value (up to about 2^61): cut to 32 bits here, the
+        // range check below could never see an overflow (#166).
+        result = (intptr_t)self >> 2;
     } else {
         integer_t* a = (integer_t*)self;
         result = a->array[0];

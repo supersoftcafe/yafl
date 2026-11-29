@@ -22,13 +22,14 @@ interpreter does not model, or makes too much data stays exactly where it is:
 nothing is ever run ahead of where the program runs it.
 
 The interpreter executes the pre-async IR as C would: fixed-width integers
-wrap; a failed bounds check or a division by zero aborts. Int (bigint) add, subtract, multiply, divide and compare are exact;
-String hashing and equality are the runtime's (yafllib str_hash, str_eq), so a
-Dict or Set keyed by strings is a literal too; joining two strings
-(str_append) or slicing one (str_slice) makes a new string literal, and a
-string's byte length and bytes (str_length_int, str_byte_at) are read as the
-runtime reads them — so a parser over a constant, a Regex among them, runs. The stdlib's pin and unpin are
-a lock the run needs no part of, and a late write under the pin
+wrap; a failed bounds check or a division by zero aborts. Int (bigint) add,
+subtract, multiply, divide and compare are exact. String hashing and equality
+are the runtime's (yafllib str_hash, str_eq), so a Dict or Set keyed by
+strings is a literal too; joining two strings (str_append) or slicing one
+(str_slice) makes a new string literal, and a string's byte length and bytes
+(str_length_int, str_byte_at) are read as the runtime reads them — so a
+parser over a constant, a Regex among them, runs. The stdlib's pin and unpin
+are a lock the run needs no part of, and a late write under the pin
 (object_pin_set) fills an empty field as the runtime does. Values are Python
 ints, `Ref` (a static object), `Obj` (one the run built), `Fun` (a
 closure), `Code` (a closure's code word, as an enum packs a closure into
