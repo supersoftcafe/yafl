@@ -158,8 +158,9 @@ fun main(): Int
 
 
 def _body(code: str, fn: str) -> str:
-    """The C body of the function whose definition starts `fn`."""
-    m = re.search(r"\n" + re.escape(fn) + r"\w*\([^;{]*\)\n\{\n", code)
+    """The C body of the function whose definition starts `fn` (its return
+    type may be left out: an anonymous struct's number is no part of it)."""
+    m = re.search(r"\n[\w* ]*?" + re.escape(fn) + r"\w*\([^;{]*\)\n\{\n", code)
     assert m, f"no definition of {fn}"
     return code[m.end():code.index("\n}\n", m.end())]
 
@@ -199,6 +200,39 @@ fun main(): Int
   ret pick(repeated("ab", 4), sizeAtLeast(args(), 2))
 """
 
+# A branch on a constant the compiler computed (k is 2): its arm is the one
+# taken, so the list it joins is a constant, and so are the appends to it.
+_BRANCH_ON_A_CONSTANT = """namespace Test
+import System
+import System::Containers
+
+fun [inline(never)] use(l: List<Int>, picked: Bool): Int => fold(l, picked ? 1 : 0, (acc, x) => acc + x) - 15
+
+fun main(): Int
+  let k = size(arrayOf(1, 2))
+  let first = k > 1 ? List(1, 2, 3) : List(9)
+  let l = append(append(first, 4), 5)
+  ret use(l, sizeAtLeast(args(), 2))
+"""
+
+# The same, through a loop inlining moved into main: `count` is
+# [inline(always)], so at -O3 its loop is main's own code, with constant
+# starting values. Run, it is the value it leaves (k is 4).
+_LOOP_IN_THE_CALLER = """namespace Test
+import System
+import System::Containers
+
+fun [inline(never)] use(l: List<Int>, picked: Bool): Int => fold(l, picked ? 1 : 0, (acc, x) => acc + x) - 10
+
+fun [tail, inline(always)] count(n: Int, acc: Int): Int => n == 0 ? acc : count(n - 1, acc + 1)
+
+fun main(): Int
+  let k = count(3, 1)
+  let first = k > 3 ? List(1, 2, 3) : List(9)
+  let l = append(first, 4)
+  ret use(l, sizeAtLeast(args(), 2))
+"""
+
 class TestLiteralDiscovery(TestCase):
     def test_a_constant_array_in_a_function_is_static_data(self):
         for level in (1, 3):
@@ -227,7 +261,7 @@ class TestLiteralDiscovery(TestCase):
 
     def test_a_call_that_aborts_is_left_alone(self):
         code = _c(_ABORTS, 1)
-        self.assertIn("X5bX5d", _body(code, "struct_anon_0_t Test__fifth"),
+        self.assertIn("X5bX5d", _body(code, "Test__fifth"),
                       "the aborting index was evaluated away")
 
     def test_a_big_int_value_is_read_from_a_global(self):
@@ -263,6 +297,19 @@ class TestLiteralDiscovery(TestCase):
         code = _c(_AFTER_INLINING, 3)
         self.assertNotIn(_ARRAY_OF, code, "the array is still built at run time")
         self.assertRegex(code, _elements(97, 98), "its elements are not static data")
+
+    def test_a_branch_on_a_computed_constant_is_decided(self):
+        code = _c(_BRANCH_ON_A_CONSTANT, 3)
+        body = _body(code, "object_t* Test__main")
+        self.assertNotIn("System__Containers__append", body, "an append after the branch survives")
+        self.assertNotIn("integer_test_gt", body, "the branch is still taken at run time")
+
+    def test_a_loop_in_the_caller_is_run(self):
+        code = _c(_LOOP_IN_THE_CALLER, 3)
+        body = _body(code, "object_t* Test__main")
+        self.assertNotIn("loophead", body, "the loop still runs at run time")
+        self.assertNotIn("integer_test", body, "a branch is still taken at run time")
+        self.assertNotIn("System__Containers__append", body, "the append after the loop survives")
 
     def test_it_can_be_turned_off(self):
         # --no-literal-discovery: the array is built at run time again.

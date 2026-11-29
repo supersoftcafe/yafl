@@ -478,3 +478,49 @@ fun program(): Int
 
 fun [test("a [shareable] user chain: each link onto the shared one sees only its own")] check(): None|TestFailure
     ret assertEqInt(program(), 101106, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::BranchOnAComputedConstant
+
+import System
+import System::Containers
+import System::Test
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+
+# k is computed by the compiler, so it decides the branch; the list each arm
+# gives is then a constant for the appends after it.
+fun program(): Int
+  let k = size(arrayOf(1, 2))
+  let taken = k > 1 ? List(1, 2, 3) : List(9)
+  let other = k < 1 ? List(1, 2, 3) : List(9)
+  let a = append(append(taken, 4), 5)
+  let b = append(other, 7)
+  ret total(a) * 100 + total(b)
+
+fun [test("a branch on a constant the compiler computed takes the right arm")] check(): None|TestFailure
+    ret assertEqInt(program(), 1516, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::LoopInTheCaller
+
+import System
+import System::Containers
+import System::Test
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+
+# `count` is [inline(always)]: at -O3 its loop is the caller's own code, run
+# by the compiler from its constant starting values.
+fun [tail, inline(always)] count(n: Int, acc: Int): Int => n == 0 ? acc : count(n - 1, acc + 1)
+
+fun [tail, inline(always)] build(n: Int, acc: List<Int>): List<Int> => n == 0 ? acc : build(n - 1, append(acc, n))
+
+fun program(): Int
+  let k = count(3, 1)
+  let first = k > 3 ? List(1, 2, 3) : List(9)
+  let l = append(first, 4)
+  ret total(l) * 1000 + total(build(4, List<Int>()))
+
+fun [test("a loop inlined into the caller, run by the compiler")] check(): None|TestFailure
+    ret assertEqInt(program(), 10010, "program()")

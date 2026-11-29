@@ -32,6 +32,7 @@ import lowering.lambdas
 import lowering.lazy_thunks
 import lowering.eager_globals
 import lowering.literal_discovery
+import lowering.constant_branches
 import lowering.lower_lazy_lets
 import lowering.regexes
 import lowering.generics
@@ -272,9 +273,16 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
 
         # Literal discovery (#159), stage 1: a call whose arguments are
         # literals is run and becomes the constructions of its value — after
-        # inlining, so the constants inlining carried into a body count.
+        # inlining, so the constants inlining carried into a body count. A
+        # branch on a constant it computed is then decided (#165), which can
+        # make a joined value a constant for another call: so again, until no
+        # branch is decided (bounded).
         if optimiser.literal_discovery:
-            a = lowering.trim.removed_unused_stuff(lowering.literal_discovery.fold_literal_calls(a))
+            for _ in range(8):
+                a = lowering.trim.removed_unused_stuff(lowering.literal_discovery.fold_literal_calls(a))
+                a, decided = lowering.constant_branches.resolve_constant_branches(a)
+                if not decided:
+                    break
 
         # Stage 2, static init: a construction of literals becomes a static
         # global, then single-use static globals fold into their lazy-init

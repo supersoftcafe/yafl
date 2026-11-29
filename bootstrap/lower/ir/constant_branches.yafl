@@ -1,0 +1,75 @@
+# bootstrap/lower/ir/constant_branches.yafl — ported from
+# lowering/constant_branches.py (#165): decide each branch on a constant
+# literal discovery can compute.
+#
+# Stage 1 of literal discovery runs calls, and takes a call's arguments from
+# the function's constants: its single-assignment Moves and its
+# constructions. A value joined by a Phi is not one of them, so a constant
+# that flows through a branch reaches no call. Here each JumpIf whose
+# condition the same constants decide becomes an unconditional Jump (taken)
+# or goes (never taken); the arm no longer reached is stripped, which leaves
+# its join a Phi of one edge. Such a Phi is a copy of that edge's value, and
+# becomes the Move it is, which stage 1 reads as a constant. So stage 1 runs
+# again after this, until nothing changes (create_c_code).
+#
+# A condition the constants cannot decide, because it reads something the
+# interpreter does not model or something only the program knows, stays as
+# it is: nothing is decided ahead of the program.
+namespace Bootstrap::Lower::Ir
+
+import System
+import System::Containers
+
+import Bootstrap::Ir
+
+
+
+# Each function's branches on constants decided; and whether any was.
+fun resolveConstantBranches(a: CgApp): (app: CgApp, decided: Bool)
+  let out = fold(appFunctions(a), (fns = List<CgFunction>(), decided = false), (acc, f) =>
+    cbFunction(a, f) |> (r) => (fns = append(acc.fns, r.fn), decided = acc.decided || r.decided))
+  ret out.decided ? (appWithFunctions(a, out.fns), true) : (a, false)
+
+fun cbFunction(a: CgApp, f: CgFunction): (fn: CgFunction, decided: Bool)
+  if !any(f.fnOps, (op) => op is OpJumpIf)
+    ret (f, false)
+  let made = ldConstsOf(a, ldStEmpty, f.fnOps)
+  let env = LdConstEnv(made.coConsts, setEmpty())
+  let walked = fold(f.fnOps, (ops = Array<Op>(), decided = false), (acc, op) => match(op)
+    (ji: OpJumpIf) => match(cbDecided(a, made.coSt, env, ji))
+      (holds: Bool) => (ops = holds != ji.jumpIfInvert ? push(acc.ops, OpJump(ji.jumpIfLabel, Dict())) : acc.ops,
+                        decided = true)
+      ()            => (ops = push(acc.ops, op), decided = acc.decided)
+    (o: Op)        => (ops = push(acc.ops, op), decided = acc.decided))
+  ret walked.decided
+    ? (cbCopies(cgFunctionStripUnusedOperations(cgFunctionWith(f, walked.ops, f.fnStackVars))), true)
+    : (f, false)
+
+# Whether the branch's condition holds, when the constants decide it.
+fun cbDecided(a: CgApp, st: LdSt, env: LdEnv, ji: OpJumpIf): Bool|None => match(ldEval(a, st, env, ji.jumpIfCondition))
+  (i: LdInt) => i.liV != 0
+  (o: LdVal) => None
+  (e: LdFail) => None
+
+# Each run of Phis of one edge (a block with one predecessor left) as the
+# Moves they are. Phis read their sources together, so a run is turned into
+# Moves only when none of its sources reads one of its targets.
+fun cbCopies(f: CgFunction): CgFunction
+  let out = fold(f.fnOps, (ops = Array<Op>(), run = List<OpPhi>()), (acc, op) => match(op)
+    (ph: OpPhi) => (ops = acc.ops, run = append(acc.run, ph))
+    (o: Op)     => (ops = push(cbFlush(acc.ops, acc.run), op), run = List<OpPhi>()))
+  ret cgFunctionWith(f, cbFlush(out.ops, out.run), f.fnStackVars)
+
+fun cbFlush(ops: Array<Op>, run: List<OpPhi>): Array<Op>
+  let targets = fold(run, Set<String>(), (s2, ph) => match(ph.phiTarget)
+    (sv: RpStackVar) => add(s2, sv.name)
+    (o: RParam)      => s2)
+  let reads = fold(run, Set<String>(), (s2, ph) => fold(ph.phiSources, s2, (s3, src) =>
+    fold(rpFlatten(src.sourceValue, true), s3, (s4, x) => match(x)
+      (sv: RpStackVar) => add(s4, sv.name)
+      (o: RParam)      => s4)))
+  let copies = all(run, (ph) => sizeAtLeast(ph.phiSources, 1) && sizeAtMost(ph.phiSources, 1))
+    && !any(targets, (t) => contains(reads, t))
+  ret fold(run, ops, (acc, ph) => copies
+    ? push(acc, OpMove(ph.phiTarget, (head(ph.phiSources) ?? OpPhiSource("", RpNullPointer())).sourceValue, false, Dict()))
+    : push(acc, ph))

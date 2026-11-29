@@ -265,9 +265,17 @@ fun ccO1Block(a0: CgApp, literals: Bool): CgApp
     # is run and becomes the constructions of its value — after inlining, so
     # the constants inlining carried into a body count. Stage 2 is the static
     # rounds.
-    |> (a1b) => (literals ? timed("o1", "literal_calls", () => removedUnusedStuff(foldLiteralCalls(a1b))) : a1b)
+    |> (a1b) => (literals ? timed("o1", "literal_calls", () => ccLiteralRounds(a1b, 0)) : a1b)
     |> (a2) => timed("o1", "static_rounds", () => ccStaticRounds(a2, 0, 0))
     |> (a3) => timed("o1", "deadstores.2", () => removedUnusedStuff(eliminateDeadStores(a3)))
+
+# Literal discovery's stage 1, then each branch on a constant it computed
+# decided (#165), which can make a joined value a constant for another call:
+# so again, until no branch is decided (eight rounds at most).
+fun [tail] ccLiteralRounds(a: CgApp, round: Int): CgApp
+  let r = removedUnusedStuff(foldLiteralCalls(a))
+    |> (folded) => resolveConstantBranches(folded)
+  ret r.decided && round < 7 ? ccLiteralRounds(r.app, round + 1) : r.app
 
 # Static init promotion runs FOUR rounds; the $si$N counter threads across
 # rounds AND functions (Python's module-level itertools.count).
