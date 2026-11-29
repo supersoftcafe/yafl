@@ -24,13 +24,16 @@ from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import _CLANG_BUILD_FLAGS, _RUN_ENV, static_link_for
 from tests.testutil import compile_c
 
+# The count is known only at run time (one more with an argument): from a
+# constant, literal discovery would build the string itself.
 _NAIVE_LOOP = (
     "namespace Main\n"
     "import System\n"
+    "import System::Containers\n"
     "fun [tail] go(n: System::Int, acc: System::String): System::String\n"
     "  ret n <= 0 ? acc : go(n - 1, acc + %s)\n"
     "fun main(): System::Int\n"
-    "  let s = go(%d, \"x\")\n"
+    "  let s = go(%d + (sizeAtLeast(args(), 2) ? 1 : 0), \"x\")\n"
     "  System::print(System::slice(s, 0, 5))\n"
     "  ret System::length(s) == %d ? 0 : 1\n")
 
