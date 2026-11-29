@@ -41,6 +41,18 @@ fun main(): System::Int
 
 # Something for each inline option to change: a mid-sized helper called
 # twice, and a function called once.
+_CONSTANT_REGEX = """\
+namespace Main
+
+import System
+import System::Containers
+
+let digits: Regex = Regex("[0-9]+")
+
+fun main(): Int
+  ret matches(digits, sizeAtLeast(args(), 2) ? "x" : "a42") ? 0 : 1
+"""
+
 _INLINED = """\
 namespace Main
 
@@ -288,11 +300,15 @@ class TestBootstrapCli(TimedTestCase):
         (["--inline-threshold=1.5", "a"], 2, "--inline-threshold"),
         (["--inline-threshold"], 2, "--inline-threshold"),
         (["--inline-threshold", " 1_0 ", "a"], 1, "a"), (["--nope", "a"], 2, "--nope"),
+        (["--literal-step-budget", "x", "a"], 2, "--literal-step-budget"),
+        (["--literal-step-budget=2.5", "a"], 2, "--literal-step-budget"),
+        (["--literal-step-budget"], 2, "--literal-step-budget"),
+        (["--literal-step-budget", "-3", "a"], 1, "a"),
         (["-h"], 0, None), (["--he"], 0, None), (["-hx"], 0, None), (["-hxyz"], 0, None),
         (["-hO3"], 0, None), (["-hO9"], 0, None), (["-hc", "x"], 0, None),
         (["-O3", "-h", "-O9"], 0, None), (["-o=x", "-hx"], 0, None),
         (["--", "a"], 1, "a"), (["-O1", "--", "a", "-x"], 1, "a"), (["-o", "-x y", "a"], 1, "a"),
-        (["--pro", "a"], 1, "a"), (["--li=d", "a"], 1, "a"), (["-"], 1, "-"), (["-.5"], 1, "-.5"),
+        (["--pro", "a"], 1, "a"), (["--lib=d", "a"], 1, "a"), (["--li=d", "a"], 2, "ambiguous"), (["-"], 1, "-"), (["-.5"], 1, "-.5"),
     )
 
     def _run_plain(self, argv: list[str], env: dict | None = None):
@@ -317,7 +333,7 @@ class TestBootstrapCli(TimedTestCase):
                         self.assertIn(named, err, f"{name}: the error names {word!r}")
 
     _OPTIONS = ("-h", "-O", "-a", "-c", "-o", "-L", "--lib-path", "--profile", "-W", "--test",
-                "--inline-threshold")
+                "--inline-threshold", "--literal-step-budget")
 
     def test_help_lists_every_option_at_any_width(self):
         # COLUMNS unset: not a terminal, so the help falls back to 80 columns.
@@ -481,6 +497,13 @@ class TestBootstrapCli(TimedTestCase):
         for opts in (("--inline-threshold", "0"), ("--inline-threshold=40",)):
             with self.subTest(opts=opts):
                 self.assertNotEqual(default, self._both_c("-O3", *opts, "inl.yafl"))
+
+    def test_literal_step_budget_c(self):
+        # A regex from a constant pattern: compiled by the compiler within the
+        # default budget, left to run time with too small a one.
+        self._write("rx.yafl", _CONSTANT_REGEX)
+        default = self._both_c("-O3", "rx.yafl")
+        self.assertNotEqual(default, self._both_c("-O3", "--literal-step-budget", "10", "rx.yafl"))
 
     def test_files_named_by_basename(self):
         self._write("sub/a.yafl", _TWO_A)
