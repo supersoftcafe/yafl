@@ -1354,7 +1354,9 @@ fun [tail] ldItemOps(items: List<RParam>, reg: RParam, cls: String, field: Strin
 
 # ── stage 1: a literal and a call make a new literal ────────────────────────
 
-class [final] LdPass(lpApp: CgApp, lpSt: LdSt, lpCounter: Int, lpLiterals: Dict<String, String>)
+# lpLooped: whether a loop of a function's own code was run, so that another
+# round may find more.
+class [final] LdPass(lpApp: CgApp, lpSt: LdSt, lpCounter: Int, lpLiterals: Dict<String, String>, lpLooped: Bool)
 
 class [final] LdCand(callee: CgFunction, args: List<LdVal>)
 
@@ -1363,21 +1365,46 @@ fun ldSkipped(name: String) => startsWith(name, egFetchPrefix) || startsWith(nam
   || name == "__entrypoint__" || name == egStartName
 
 # Stage 1: each call whose arguments are literals is run, and its value written
-# back as constructions — a literal for the next call to consume.
-fun foldLiteralCalls(a: CgApp): CgApp
+# back as constructions — a literal for the next call to consume; and whether
+# a loop of a function's own code was run, so that another round may find
+# more.
+fun foldLiteralCalls(a: CgApp): (app: CgApp, looped: Bool)
   let names = map(appFunctions(a), (f) => f.fnName)
   # Stage 1 runs in rounds (create_c_code): each numbers its statics, and each
   # function's new variables, on from the last round's.
   let first = ldNextIndex(map(appGlobals(a), (g2) => g2.globalName), ldStaticPrefix)
-  let out = fold(names, (ps = LdPass(a, ldStEmpty, first, Dict()), i = 0),
+  let out = fold(names, (ps = LdPass(a, ldStEmpty, first, Dict(), false), i = 0),
                  (acc, n) => (ps = ldSkipped(n) ? acc.ps : ldFoldFunction(acc.ps, n, acc.i), i = acc.i + 1))
-  ret out.ps.lpApp
+  ret (out.ps.lpApp, out.ps.lpLooped)
 
 # faAvail: the constructions built earlier in the current block — there, and
 # only there, their registers are certain to hold them. faVarBase: where this
 # round numbers the function's new variables from.
 class [final] LdFoldAcc(faPass: LdPass, faOut: Array<Op>, faConsts: LdConsts, faVars: List<CgField>,
                         faChanged: Bool, faAvail: StrSet, faVarBase: Int)
+
+# Each run of Phis of one edge (a block with one predecessor left) as the
+# Moves they are. Phis read their sources together, so a run is turned into
+# Moves only when none of its sources reads one of its targets.
+fun ldSingleEdgeCopies(f: CgFunction): CgFunction
+  let out = fold(f.fnOps, (ops = Array<Op>(), run = List<OpPhi>()), (acc, op) => match(op)
+    (ph: OpPhi) => (ops = acc.ops, run = append(acc.run, ph))
+    (o: Op)     => (ops = push(ldFlushPhis(acc.ops, acc.run), op), run = List<OpPhi>()))
+  ret cgFunctionWith(f, ldFlushPhis(out.ops, out.run), f.fnStackVars)
+
+fun ldFlushPhis(ops: Array<Op>, run: List<OpPhi>): Array<Op>
+  let targets = fold(run, Set<String>(), (s2, ph) => match(ph.phiTarget)
+    (sv: RpStackVar) => add(s2, sv.name)
+    (o: RParam)      => s2)
+  let reads = fold(run, Set<String>(), (s2, ph) => fold(ph.phiSources, s2, (s3, src) =>
+    fold(rpFlatten(src.sourceValue, true), s3, (s4, x) => match(x)
+      (sv: RpStackVar) => add(s4, sv.name)
+      (o: RParam)      => s4)))
+  let copies = all(run, (ph) => sizeAtLeast(ph.phiSources, 1) && sizeAtMost(ph.phiSources, 1))
+    && !any(targets, (t) => contains(reads, t))
+  ret fold(run, ops, (acc, ph) => copies
+    ? push(acc, OpMove(ph.phiTarget, (head(ph.phiSources) ?? OpPhiSource("", RpNullPointer())).sourceValue, false, Dict()))
+    : push(acc, ph))
 
 # One past the highest N among the names `prefix`N: where an earlier round's
 # numbering left off.
@@ -1394,14 +1421,26 @@ fun ldFoldFunction(ps: LdPass, name: String, index: Int): LdPass
   let made = ldConstsOf(ps.lpApp, ps.lpSt, fn.fnOps)
   let base = ldNextIndex(map(cgFieldsOfOrEmpty(fn.fnStackVars), (f) => f.fieldName), "$lit" + String(index) + "$")
   let acc0 = LdFoldAcc(with ps(lpSt = made.coSt), Array<Op>(), made.coConsts, List(), false, setEmpty(), base)
-  let folded = ldFoldOps(acc0, fn, 0, index, "", List())
+  let folded = ldFoldOps(acc0, fn, ldJumpsIn(fn.fnOps), 0, index, "", List())
   let out = folded.fdAcc
   if !out.faChanged
     ret out.faPass
   let stackVars = CgStruct(concat(cgFieldsOfOrEmpty(fn.fnStackVars), out.faVars))
-  ret with out.faPass(lpApp = appPutFunction(out.faPass.lpApp,
-                                             cgFunctionWith(fn, ldDropDead(ldRejoined(out.faOut, folded.fdExits)),
-                                                            stackVars)))
+  let ops = ldRejoined(out.faOut, folded.fdExits)
+    |> (o) => ldDropDead(o)
+  let fn2 = cgFunctionWith(fn, ops, stackVars)
+  if !sizeAtLeast(folded.fdExits, 1)
+    ret with out.faPass(lpApp = appPutFunction(out.faPass.lpApp, fn2))
+  # The exits the runs did not take are unreached now: strip them, and the
+  # joins they fed are copies for the next round.
+  let fn3 = cgFunctionStripUnusedOperations(fn2)
+    |> (f) => ldSingleEdgeCopies(f)
+  ret with out.faPass(lpApp = appPutFunction(out.faPass.lpApp, fn3), lpLooped = true)
+
+# Each label's branches in, by op index.
+fun ldJumpsIn(ops: Array<Op>): Dict<String, List<Int>> =>
+  fold(ldRange(0, size(ops)), Dict<String, List<Int>>(), (d, j) =>
+    fold(opBranchTargets(ops[j]), d, (d2, t) => put(d2, t, append(get(d2, t) ?? List<Int>(), j))))
 
 class [final] LdFolded(fdAcc: LdFoldAcc, fdExits: List<LdLoopExit>)
 
@@ -1413,21 +1452,21 @@ class [final] LdLooped(lpAcc: LdFoldAcc, lpNext: Int, lpExit: LdLoopExit)
 
 # The ops in order, `block` the current block's label: a loop of the
 # function's own code is run whole (ldFoldLoop), any other op as before.
-fun [tail] ldFoldOps(acc: LdFoldAcc, fn: CgFunction, i: Int, index: Int, block: String,
-                     exits: List<LdLoopExit>): LdFolded
+fun [tail] ldFoldOps(acc: LdFoldAcc, fn: CgFunction, jumps: Dict<String, List<Int>>, i: Int, index: Int,
+                     block: String, exits: List<LdLoopExit>): LdFolded
   if i >= size(fn.fnOps)
     ret LdFolded(acc, exits)
   let op = fn.fnOps[i]
   let loop = match(op)
-    (l: OpLabel) => ldFoldLoop(acc, fn, i, index, block)
+    (l: OpLabel) => ldFoldLoop(acc, fn, jumps, i, index, block)
     (o: Op)      => None
   ret match(loop)
     # The loop's head now labels its values.
-    (lp: LdLooped) => ldFoldOps(lp.lpAcc, fn, lp.lpNext, index, lp.lpExit.leHead, append(exits, lp.lpExit))
+    (lp: LdLooped) => ldFoldOps(lp.lpAcc, fn, jumps, lp.lpNext, index, lp.lpExit.leHead, append(exits, lp.lpExit))
     ()             => match(op)
-      (l: OpLabel) => ldFoldOps(with acc(faOut = push(acc.faOut, op), faAvail = setEmpty()), fn, i + 1, index,
+      (l: OpLabel) => ldFoldOps(with acc(faOut = push(acc.faOut, op), faAvail = setEmpty()), fn, jumps, i + 1, index,
                                 l.labelName, exits)
-      (o: Op)      => ldFoldOps(ldFoldOp(acc, op, index), fn, i + 1, index, block, exits)
+      (o: Op)      => ldFoldOps(ldFoldOp(acc, op, index), fn, jumps, i + 1, index, block, exits)
 
 fun ldFoldOp(acc: LdFoldAcc, op: Op, index: Int): LdFoldAcc => match(op)
   (c: OpCall)       => ldFoldCall(acc, c, index)
@@ -1443,12 +1482,13 @@ fun ldFoldOp(acc: LdFoldAcc, op: Op, index: Int): LdFoldAcc => match(op)
 # the code after it reads), then a jump to where it left — its own block, so
 # the block it was entered from keeps every edge it had; the index after the
 # loop; and what the Phis that named its blocks need rewritten. Else None.
-fun ldFoldLoop(acc: LdFoldAcc, fn: CgFunction, i: Int, index: Int, block: String): LdLooped|None
+fun ldFoldLoop(acc: LdFoldAcc, fn: CgFunction, jumps: Dict<String, List<Int>>, i: Int, index: Int,
+               block: String): LdLooped|None
   let ops = fn.fnOps
   let head = match(ops[i])
     (l: OpLabel) => l.labelName
     (o: Op)      => ""
-  let back = filter(ldRange(i + 1, size(ops)), (j) => contains(opBranchTargets(ops[j]), head))
+  let back = filter(get(jumps, head) ?? List<Int>(), (j) => j > i)
   if !sizeAtLeast(back, 1)
     ret None
   let end = fold(back, 0, (m, j) => j > m ? j : m) + 1
@@ -1456,9 +1496,8 @@ fun ldFoldLoop(acc: LdFoldAcc, fn: CgFunction, i: Int, index: Int, block: String
   let inside = fold(region, Set<String>(), (s2, op) => match(op)
     (l: OpLabel) => add(s2, l.labelName)
     (o: Op)      => s2)
-  let elsewhere = any(ldRange(0, size(ops)), (j) => j >= i && j < end ? false
-    : filter(opBranchTargets(ops[j]), (t) => contains(inside, t)) |> (entering) => sizeAtLeast(entering, 1)
-      && !(j == i - 1 && all(entering, (t) => t == head) && ops[j] is OpJump))
+  let elsewhere = any(inside, (label) => any(get(jumps, label) ?? List<Int>(), (j) =>
+    !(j >= i && j < end) && !(j == i - 1 && label == head && ops[j] is OpJump)))
   if elsewhere
     ret None
   let before = size(acc.faOut) > 0 ? acc.faOut[size(acc.faOut) - 1] : OpLabel("", Dict())
@@ -1467,7 +1506,9 @@ fun ldFoldLoop(acc: LdFoldAcc, fn: CgFunction, i: Int, index: Int, block: String
   let ps = acc.faPass
   let st0 = with ps.lpSt(stSteps = 0, stWritten = Set())
   ret match(ldRunRegion(ps.lpApp, st0, region, acc.faConsts, block))
-    (left: LdLeft) => ldLoopValues(acc, fn, i, end, index, head, inside, left)
+    # Off its end into the next block's code (no label to jump to): refused.
+    (left: LdLeft) => ldLoopTarget(ops, end, left) |> (target) => target == "" ? None
+      : ldLoopValues(acc, fn, i, end, index, head, inside, left, target)
     (s2: LdStop)   => None
 
 fun ldJumpsTo(op: Op, label: String): Bool => match(op)
@@ -1488,7 +1529,7 @@ fun ldStackNames(ps: List<RParam>): Set<String> => fold(ps, Set<String>(), (s2, 
 # What the run left, as the code after the loop reads it: written back as one
 # struct of its values, in name order, then a jump to where it left.
 fun ldLoopValues(acc: LdFoldAcc, fn: CgFunction, i: Int, end: Int, index: Int, head: String,
-                 inside: Set<String>, left: LdLeft): LdLooped|None
+                 inside: Set<String>, left: LdLeft, target: String): LdLooped|None
   let ops = fn.fnOps
   let outside = filter(ldRange(0, size(ops)), (j) => j < i || j >= end)
   let defined = fold(ldRange(i, end), Set<String>(), (s2, j) => fold(opTargets(ops[j]), s2, (s3, t) => match(t)
@@ -1496,10 +1537,10 @@ fun ldLoopValues(acc: LdFoldAcc, fn: CgFunction, i: Int, end: Int, index: Int, h
     (o: RParam)      => s3))
   let read = fold(outside, Set<String>(), (s2, j) => match(ops[j])
     (ph: OpPhi) => fold(ph.phiSources, s2, (s3, src) => !contains(inside, src.sourceLabel) || src.sourceLabel == left.lfBlock
-      ? fold(ldStackNames(rpFlatten(src.sourceValue, true)), s3, (s4, n) => add(s4, n))
+      ? (rpFlatten(src.sourceValue, true) |> (ps) => ldStackNames(ps) |> (ns) => fold(ns, s3, (s4, n) => add(s4, n)))
       : s3)
     (op: Op)    => ldStackNames(opTargets(op)) |> (own) =>
-      fold(ldStackNames(opAllParams(op)), s2, (s3, n) => contains(own, n) ? s3 : add(s3, n)))
+      (opAllParams(op) |> (ps) => ldStackNames(ps) |> (ns) => fold(ns, s2, (s3, n) => contains(own, n) ? s3 : add(s3, n))))
   let live = fold(defined, List<String>(), (l, n) => contains(read, n) ? append(l, n) : l)
     |> (l) => sort(l)
   if any(live, (n) => !contains(left.lfVars, n))
@@ -1516,7 +1557,7 @@ fun ldLoopValues(acc: LdFoldAcc, fn: CgFunction, i: Int, end: Int, index: Int, h
   ret match(ldEmit(ps.lpApp, left.lfSt, em0, packed, shape, false))
     (out: LdEmitted) => match(out.edRp)
       (ns: RpNewStructTyped) => ldCommitLoop(with acc(faPass = with ps(lpSt = left.lfSt)), out, ns.values, types,
-                                             ldLoopTarget(ops, end, left), head, inside, left, end)
+                                             target, head, inside, left, end)
       (o: RParam)            => None
     (e: LdFail)      => None
 
@@ -1544,9 +1585,9 @@ fun ldCommitLoop(acc: LdFoldAcc, out: LdEmitted, values: List<RpNamedValue>, typ
   let built = fold(b.bdOps, push(acc.faOut, OpLabel(head, Dict())), (arr, op) => push(arr, op))
   let moved: Array<Op> = zipFold(regs, values, built,
                                  (arr: Array<Op>, reg: RParam, nv: RpNamedValue) => push(arr, OpMove(reg, nv.value, false, Dict())))
-  let ops: Array<Op> = target == "" ? moved : push(moved, OpJump(target, Dict()))
+  let ops: Array<Op> = push(moved, OpJump(target, Dict()))
   let lits = fold(keys(em.emLits), ps.lpLiterals, (d, k) => put(d, k, get(em.emLits, k) ?? ""))
-  ret LdLooped(LdFoldAcc(LdPass(fold(em.emGlobals, ps.lpApp, appPutGlobal), st, em.emCounter, lits),
+  ret LdLooped(LdFoldAcc(LdPass(fold(em.emGlobals, ps.lpApp, appPutGlobal), st, em.emCounter, lits, ps.lpLooped),
                          ops, consts, concat(acc.faVars, b.bdVars), true,
                          fold(b.bdObjects, acc.faAvail, (s2, o) => setAdd(s2, o.boName)), acc.faVarBase),
                end, LdLoopExit(target, left.lfBlock, head, inside))
@@ -1618,7 +1659,7 @@ fun ldCommitBuild(acc: LdFoldAcc, c: OpCall, out: LdEmitted): LdFoldAcc
   let consts = ldDefine(fold(b.bdObjects, acc.faConsts, (c2, o) => ldAdopt(c2, o.boName, o.boId)), reg, out.edRp)
   let ops = push(fold(b.bdOps, acc.faOut, (arr, op) => push(arr, op)), OpMove(reg, out.edRp, false, Dict()))
   let lits = fold(keys(em.emLits), ps.lpLiterals, (d, k) => put(d, k, get(em.emLits, k) ?? ""))
-  ret LdFoldAcc(LdPass(fold(em.emGlobals, ps.lpApp, appPutGlobal), st, em.emCounter, lits),
+  ret LdFoldAcc(LdPass(fold(em.emGlobals, ps.lpApp, appPutGlobal), st, em.emCounter, lits, ps.lpLooped),
                 ops, consts, concat(acc.faVars, b.bdVars), true,
                 fold(b.bdObjects, acc.faAvail, (s2, o) => setAdd(s2, o.boName)), acc.faVarBase)
 

@@ -160,7 +160,7 @@ fun main(): Int
 def _body(code: str, fn: str) -> str:
     """The C body of the function whose definition starts `fn` (its return
     type may be left out: an anonymous struct's number is no part of it)."""
-    m = re.search(r"\n[\w* ]*?" + re.escape(fn) + r"\w*\([^;{]*\)\n\{\n", code)
+    m = re.search(r"\n[\w* ]*?(?<!\w)" + re.escape(fn) + r"\w*\([^;{]*\)\n\{\n", code)
     assert m, f"no definition of {fn}"
     return code[m.end():code.index("\n}\n", m.end())]
 
@@ -231,6 +231,28 @@ fun main(): Int
   let first = k > 3 ? List(1, 2, 3) : List(9)
   let l = append(first, 4)
   ret use(l, sizeAtLeast(args(), 2))
+"""
+
+# Loops in main that leave by one of two exits (find), feed one another, and
+# nest: each runs from constants, so main is left with no loop at all.
+_LOOP_CHAIN = """namespace Test
+import System
+import System::Containers
+
+fun [tail, inline(always)] count(n: Int, acc: Int): Int => n == 0 ? acc : count(n - 1, acc + 1)
+
+fun [tail, inline(always)] find(n: Int, acc: Int): Int => n == 0 ? acc : (acc > 10 ? 100 + acc : find(n - 1, acc * 2))
+
+fun [tail, inline(always)] sumTo(n: Int, acc: Int): Int => n == 0 ? acc : sumTo(n - 1, acc + count(n, 0))
+
+fun [inline(never)] use(x: Int, picked: Bool): Int => picked ? 1 : x - 10132
+
+fun main(): Int
+  let a = count(3, 0)
+  let b = count(a, 10)
+  let c = find(10, 1)
+  let d = count(c, 0)
+  ret use(sumTo(4, 0) * 1000 + a + b + d, sizeAtLeast(args(), 2))
 """
 
 class TestLiteralDiscovery(TestCase):
@@ -310,6 +332,10 @@ class TestLiteralDiscovery(TestCase):
         self.assertNotIn("loophead", body, "the loop still runs at run time")
         self.assertNotIn("integer_test", body, "a branch is still taken at run time")
         self.assertNotIn("System__Containers__append", body, "the append after the loop survives")
+
+    def test_chained_nested_and_two_exit_loops_are_run(self):
+        body = _body(_c(_LOOP_CHAIN, 3), "object_t* Test__main")
+        self.assertNotIn("loophead", body, "a loop in main still runs at run time")
 
     def test_it_can_be_turned_off(self):
         # --no-literal-discovery: the array is built at run time again.

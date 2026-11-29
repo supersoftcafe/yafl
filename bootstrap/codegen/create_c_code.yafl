@@ -270,12 +270,14 @@ fun ccO1Block(a0: CgApp, literals: Bool): CgApp
     |> (a3) => timed("o1", "deadstores.2", () => removedUnusedStuff(eliminateDeadStores(a3)))
 
 # Literal discovery's stage 1, then each branch on a constant it computed
-# decided (#165), which can make a joined value a constant for another call:
-# so again, until no branch is decided (eight rounds at most).
+# decided (#165); that, or a loop it ran leaving its other exits unreached,
+# can make a joined value a constant for another call: so again, until
+# neither happens (eight rounds at most).
 fun [tail] ccLiteralRounds(a: CgApp, round: Int): CgApp
-  let r = removedUnusedStuff(foldLiteralCalls(a))
-    |> (folded) => resolveConstantBranches(folded)
-  ret r.decided && round < 7 ? ccLiteralRounds(r.app, round + 1) : r.app
+  let folded = foldLiteralCalls(a)
+  let r = removedUnusedStuff(folded.app)
+    |> (trimmed) => resolveConstantBranches(trimmed)
+  ret (r.decided || folded.looped) && round < 7 ? ccLiteralRounds(r.app, round + 1) : r.app
 
 # Static init promotion runs FOUR rounds; the $si$N counter threads across
 # rounds AND functions (Python's module-level itertools.count).

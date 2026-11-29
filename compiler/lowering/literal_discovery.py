@@ -989,7 +989,7 @@ def _constant_args(machine: Machine, ps: RParam, consts: Constants) -> list | No
     return list(args.fields.values()) if isinstance(args, Struct_) else None
 
 
-def _skipped(name: str) -> bool:
+def skipped(name: str) -> bool:
     """Machinery whose calls are never candidates."""
     return (name.startswith(_FETCH_PREFIX) or name.startswith("future_run$")
             or name in ("__entrypoint__", lowering.eager_globals.START))
@@ -1060,11 +1060,42 @@ class Builder(Emitter):
         return reg
 
 
+def single_edge_copies(fn: Function) -> Function:
+    """Each run of Phis of one edge (a block with one predecessor left) as
+    the Moves they are. Phis read their sources together, so a run is turned
+    into Moves only when none of its sources reads one of its targets."""
+    ops = list(fn.ops)
+    out: list[Op] = []
+    i = 0
+    while i < len(ops):
+        if not isinstance(ops[i], Phi):
+            out.append(ops[i])
+            i += 1
+            continue
+        j = i
+        while j < len(ops) and isinstance(ops[j], Phi):
+            j += 1
+        run = ops[i:j]
+        targets = {p.target.name for p in run if isinstance(p.target, StackVar)}
+        reads = {x.name for p in run for _, v in p.sources for x in v.flatten() if isinstance(x, StackVar)}
+        if all(len(p.sources) == 1 for p in run) and not targets & reads:
+            out.extend(Move(p.target, p.sources[0][1]) for p in run)
+        else:
+            out.extend(run)
+        i = j
+    return dataclasses.replace(fn, ops=tuple(out))
+
 def _next_index(names, prefix: str) -> int:
     """One past the highest N among the names `prefix`N: where an earlier
     round's numbering left off."""
-    taken = [int(n[len(prefix):]) for n in names if n.startswith(prefix) and n[len(prefix):].isdigit()]
+    taken = [int(n[len(prefix):]) for n in names
+             if n.startswith(prefix) and str(_digits(n[len(prefix):])) == n[len(prefix):]]
     return max(taken) + 1 if taken else 0
+
+
+def _digits(rest: str) -> int | None:
+    """The number `rest` spells in ASCII digits alone, or None."""
+    return int(rest) if rest.isascii() and rest.isdigit() else None
 
 
 def _rejoined(ops: list, exits: list) -> list:
@@ -1147,7 +1178,7 @@ class _Stage1:
         if not isinstance(f, GlobalFunction) or f.object is not None or f.external or f.c_symbol:
             return None
         callee = self.app.functions.get(f.name)
-        if callee is None or _skipped(f.name) or op.register is None or op.musttail or op.impure:
+        if callee is None or skipped(f.name) or op.register is None or op.musttail or op.impure:
             return None
         args = _constant_args(self.machine, op.parameters, consts)
         if args is None:
@@ -1177,8 +1208,8 @@ class _Stage1:
         self.new_vars.extend(builder.vars)
         return builder.ops + [Move(op.register, rp)]
 
-    def fold_loop(self, fn: Function, ops: list, i: int, consts: Constants, fn_index: int,
-                  available: set[str], block: str | None, out: list):
+    def fold_loop(self, fn: Function, ops: list, jumps: dict[str, list[int]], i: int, consts: Constants,
+                  fn_index: int, available: set[str], block: str | None, out: list):
         """`ops[i]` is a Label; when it heads a loop of the function's own
         code — one entered only here, from `block` (falling in, or by the
         jump just before it), its starting values constants — run it. On
@@ -1188,18 +1219,16 @@ class _Stage1:
         from keeps every edge it had; the index after the loop; and what the
         Phis that named its blocks need rewritten. Else None."""
         head = ops[i].name
-        back = [j for j in range(i + 1, len(ops)) if head in ops[j].branch_targets()]
+        back = [j for j in jumps.get(head, ()) if j > i]
         if not back:
             return None
         end = max(back) + 1
         region = ops[i:end]
         inside = {op.name for op in region if isinstance(op, Label)}
-        for j, op in enumerate(ops):
-            if i <= j < end:
-                continue
-            entering = set(op.branch_targets()) & inside
-            if entering and not (j == i - 1 and entering == {head} and isinstance(op, Jump)):
-                return None                     # entered elsewhere
+        for label in inside:
+            for j in jumps.get(label, ()):
+                if not (i <= j < end) and not (j == i - 1 and label == head and isinstance(ops[j], Jump)):
+                    return None                 # entered elsewhere
         before = out[-1] if out else None
         if before is not None and not before.falls_through() and \
                 not (isinstance(before, Jump) and before.name == head):
@@ -1212,6 +1241,12 @@ class _Stage1:
             exit_ = m.run_region(region, env, block)
         except Stop:
             return None
+        target = exit_.label
+        if target is None:
+            after = ops[end] if end < len(ops) else None
+            if not isinstance(after, Label):
+                return None                     # off its end into the next block's code
+            target = after.name
         defined = {t.name for op in region for t in op.targets() if isinstance(t, StackVar)}
         read: set[str] = set()
         for j, op in enumerate(ops):
@@ -1253,12 +1288,7 @@ class _Stage1:
             consts.define(StackVar(ty, n), rp)
             moves.append(Move(StackVar(ty, n), rp))
         self.new_vars.extend(builder.vars)
-        target = exit_.label
-        if target is None:
-            after = ops[end] if end < len(ops) else None
-            target = after.name if isinstance(after, Label) else None
-        jump = [Jump(target)] if target is not None else []
-        return [ops[i]] + builder.ops + moves + jump, end, (target, exit_.block, head, inside)
+        return [ops[i]] + builder.ops + moves + [Jump(target)], end, (target, exit_.block, head, inside)
 
     def fold_function(self, name: str, fn_index: int) -> None:
         fn = self.app.functions[name]
@@ -1273,10 +1303,14 @@ class _Stage1:
         available: set[str] = set()
         block: str | None = None                # the current block's label
         exits: list[tuple[str, str | None, str | None, set[str]]] = []
+        jumps: dict[str, list[int]] = {}        # each label's branches in, by op index
+        for j, op in enumerate(ops):
+            for t in op.branch_targets():
+                jumps.setdefault(t, []).append(j)
         i = 0
         while i < len(ops):
             op = ops[i]
-            loop = self.fold_loop(fn, ops, i, consts, fn_index, available, block, out) \
+            loop = self.fold_loop(fn, ops, jumps, i, consts, fn_index, available, block, out) \
                 if isinstance(op, Label) else None
             if loop is not None:
                 replacement, i, exit_ = loop
@@ -1300,20 +1334,29 @@ class _Stage1:
         out = _rejoined(out, exits)
         if changed:
             stack_vars = dataclasses.replace(fn.stack_vars, fields=fn.stack_vars.fields + tuple(self.new_vars))
-            self.app.functions[name] = dataclasses.replace(
-                fn, ops=tuple(_drop_dead_constructions(out)), stack_vars=stack_vars)
+            fn = dataclasses.replace(fn, ops=tuple(_drop_dead_constructions(out)), stack_vars=stack_vars)
+            if exits:
+                # The exits the runs did not take are unreached now: strip
+                # them, and the joins they fed are copies for the next round.
+                fn = single_edge_copies(fn.strip_unused_operations())
+                self.ran_loops = True
+            self.app.functions[name] = fn
 
     def run(self) -> Application:
+        self.ran_loops = False
         for i, name in enumerate(list(self.app.functions)):
-            if not _skipped(name):
+            if not skipped(name):
                 self.fold_function(name, i)
         return self.app
 
 
-def fold_literal_calls(app: Application) -> Application:
+def fold_literal_calls(app: Application) -> tuple[Application, bool]:
     """Stage 1: each call whose arguments are literals is run, and its value
-    written back as constructions — a literal for the next call to consume."""
-    return _Stage1(app).run()
+    written back as constructions — a literal for the next call to consume;
+    and whether a loop of a function's own code was run, so that another
+    round may find more."""
+    stage = _Stage1(app)
+    return stage.run(), stage.ran_loops
 
 
 # ── Stage 2 helper: a global whose initialiser is a literal ──────────────────
