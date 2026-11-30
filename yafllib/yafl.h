@@ -1602,7 +1602,12 @@ EXTERN struct integer_vtable INTEGER_VTABLE;
 #define INTEGER_LITERAL_N_1(value1) ((intptr_t)(value1))
 #define INTEGER_LITERAL_N_2(value1, value2) (((intptr_t)(value1)&0xffffffffull)|((intptr_t)(value2)<<32))
 #define INTEGER_LITERAL_1(sign, value1) ((object_t*)((intptr_t)value1*(sign?-1:1)*4+PTR_TAG_INTEGER))
-#define INTEGER_LITERAL_2(sign, value1, value2) (((!sign)&&(value2>INT32_MAX/4))||(value2>INT32_MAX/4+1)?INTEGER_LITERAL_N(sign,2,{INTEGER_LITERAL_N_2(value1, value2)}):(object_t*)((((intptr_t)value2<<32)+value1)*(sign?-1:1)*4+PTR_TAG_INTEGER))
+// Tagged only inside the tagged range (integer.c): a magnitude up to 2^61 - 1
+// positive, up to 2^61 negative. value2 is the high 32 bits, so a negative
+// magnitude of exactly 2^61 has value2 == 2^29 and value1 == 0; any larger one
+// would overflow the tag shift.
+#define INTEGER_LITERAL_2(sign, value1, value2) ((sign) ? ((value2)>INT32_MAX/4+1||((value2)==INT32_MAX/4+1&&(value1)!=0)) : ((value2)>INT32_MAX/4)) \
+    ?INTEGER_LITERAL_N(sign,2,{INTEGER_LITERAL_N_2(value1, value2)}):(object_t*)((((intptr_t)value2<<32)+value1)*(sign?-1:1)*4+PTR_TAG_INTEGER)
 #else
 #define INTEGER_LITERAL_N(sign, count, array) ((object_t*)&(struct{vtable_t*v;uint32_t l;int32_t s;intptr_t a[count];}){VTABLE_TAG_CONST(&INTEGER_VTABLE),count,sign,array})
 #define INTEGER_LITERAL_N_1(value1) value1

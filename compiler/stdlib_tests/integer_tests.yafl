@@ -39,3 +39,15 @@ fun [test("Int results between 2^61 and 2^62 keep their value")] tagRangeEdge():
      ?? assertEqStr(String((4611686018427387904 * one) / 2), "2305843009213693952", "div")
      ?? assertEqStr(String((0 - p61) & (0 - one)), "-2305843009213693952", "negative edge")
      ?? assertEqStr(String((0 - p61 - 5) | one), "-2305843009213693957", "below the negative edge")
+
+# An Int literal at the edges of the tagged range is its value, whether the C
+# holds it tagged or on the heap (yafl.h INTEGER_LITERAL_2): |v| <= 2^61 - 1
+# positive, down to -2^61 negative. The literals are read with an operand from
+# the command line, so the runtime does the arithmetic.
+fun [test("Int literals at the edges of the tagged range keep their value")] literalTagEdges(): None|TestFailure
+    let zero = sizeAtLeast(args(), 0) ? 0 : 1
+    ret assertEqStr(String(2305843009213693951 + zero), "2305843009213693951", "largest tagged")
+     ?? assertEqStr(String(2305843009213693952 + zero), "2305843009213693952", "smallest positive heap")
+     ?? assertEqStr(String(-2305843009213693952 + zero), "-2305843009213693952", "smallest tagged")
+     ?? assertEqStr(String(-2305843009213693953 + zero), "-2305843009213693953", "largest negative heap")
+     ?? assertEqStr(String(-2305843009213693957 | zero), "-2305843009213693957", "a negative heap literal")
