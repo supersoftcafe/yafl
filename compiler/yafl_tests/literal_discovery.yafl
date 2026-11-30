@@ -629,3 +629,115 @@ fun program(): Int
 
 fun [test("loops that chain, nest and exit two ways, run by the compiler")] check(): None|TestFailure
     ret assertEqInt(program(), 10132, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::StringGlobals
+
+import System
+import System::Containers
+import System::Test
+
+# Globals that are constants, strings built from other constant globals among
+# them, are computed by the compiler; each must read as the program builds it.
+let NAME: String = "Bob"
+let SIZE: Int = 42
+let greeting: String = "Hello, " + NAME + "!"
+let sentence: String = $"Before {NAME} drives {SIZE} miles"
+let label: String = "n=" + String(12345) + "," + String(-7) + "," + String(0)
+
+fun numbers(lo: Int, hi: Int): String => fold(Array<Int>(hi - lo + 1, (i) => lo + i), "", (acc, i) => acc + String(i) + ",")
+let a: String = numbers(1, 20)
+let b: String = numbers(21, 40)
+let c: String = a + b
+
+let joined: String = join(List("x", "y", "z"), "-")
+
+fun program(): String
+  ret joined + "|" + greeting + "|" + sentence + "|" + label + "|" + String(length(a)) + "," + String(length(b)) + ","
+    + String(length(c)) + "|" + slice(c, 0, 8) + "|" + slice(c, 102, 111) + "|" + slice(a, 45, 51)
+
+fun [test("constant string globals, built from other constant globals")] check(): None|TestFailure
+    ret assertEqStr(program(), "x-y-z|Hello, Bob!|Before Bob drives 42 miles|n=12345,-7,0|51,60,111|1,2,3,4,|38,39,40,|19,20,", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::ListGlobalsShareNodes
+
+import System
+import System::Containers
+import System::Test
+
+# c links onto a's last node: c is a's nodes then b's. a must still read as
+# itself (it stops at its own last node), and an append onto a afterwards
+# copies rather than taking the slot c holds.
+fun upTo(lo: Int, hi: Int): List<Int> => fold(Array<Int>(hi - lo + 1, (i) => lo + i), List<Int>(), (acc, i) => append(acc, i))
+let a: List<Int> = upTo(1, 20)
+let b: List<Int> = upTo(21, 40)
+let c: List<Int> = concat(a, b)
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+fun count(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + 1)
+
+fun program(): Int
+  let d = append(a, 1000)
+  ret total(a) * 1000000 + total(b) * 1000 + total(c) + count(c) * 10000000000 + total(d) * 100000000000000
+
+fun [test("list globals built from constants share their nodes")] check(): None|TestFailure
+    ret assertEqInt(program(), 121000400210610820, "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::StringConversions
+
+import System
+import System::Containers
+import System::Test
+
+# Char, String(Int) and a single byte above 127 (not text on its own, so the
+# compiler leaves it to run time), computed from constants and from a value
+# known only at run time, must agree.
+fun [inline(never)] digits(n: Int): String => String(n)
+fun [inline(never)] glyph(cp: Int32): String => Char(cp)
+fun [inline(never)] byteString(b: Int32): String => asciiToString(b)
+
+fun program(): String
+  let late = sizeAtLeast(args(), 0) ? 1 : 0
+  let high = byteString(200i32)
+  let highLate = byteString(199i32 + truncateToInt32(late))
+  ret digits(1234567890123) + "," + digits(1234567890122 + late) + "|" + glyph(233i32) + glyph(128512i32)
+    + "," + glyph(232i32 + truncateToInt32(late)) + glyph(128511i32 + truncateToInt32(late))
+    + "|" + String(length(high)) + String(byteAt(high, 0)) + "," + String(length(highLate)) + String(byteAt(highLate, 0))
+
+fun [test("String(Int) and Char, folded or not")] check(): None|TestFailure
+    ret assertEqStr(program(), "1234567890123,1234567890123|é😀,é😀|1200,1200", "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::ConcatsOnSharedGlobals
+
+import System
+import System::Containers
+import System::Test
+
+# Several concatenations and an append onto the same globals. The first to
+# reach a's last node links there, and every later one finds it taken and
+# copies: which one links depends on the order the globals are evaluated, but
+# every list reads the same either way. The compiler evaluates them as the
+# program does, one after another, each seeing the links the earlier ones
+# made.
+fun upTo(lo: Int, hi: Int): List<Int> => fold(Array<Int>(hi - lo + 1, (i) => lo + i), List<Int>(), (acc, i) => append(acc, i))
+let a: List<Int> = upTo(1, 5)
+let b: List<Int> = upTo(6, 10)
+let c: List<Int> = concat(a, b)
+let d: List<Int> = concat(a, b)
+let e: List<Int> = concat(b, a)
+let f: List<Int> = append(a, 99)
+let g: List<Int> = concat(c, e)
+
+fun render(l: List<Int>): String => fold(l, "", (acc, x) => acc + String(x) + ".")
+
+fun program(): String
+  ret render(a) + "|" + render(b) + "|" + render(c) + "|" + render(d) + "|" + render(e) + "|" + render(f)
+    + "|" + render(g)
+
+fun [test("concatenations onto shared globals each read as themselves")] check(): None|TestFailure
+    ret assertEqStr(program(),
+                    "1.2.3.4.5.|6.7.8.9.10.|1.2.3.4.5.6.7.8.9.10.|1.2.3.4.5.6.7.8.9.10.|6.7.8.9.10.1.2.3.4.5.|1.2.3.4.5.99.|1.2.3.4.5.6.7.8.9.10.6.7.8.9.10.1.2.3.4.5.",
+                    "program()")

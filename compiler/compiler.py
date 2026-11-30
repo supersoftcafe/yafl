@@ -280,19 +280,26 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # it ran leaves its other exits unreached; either can make a joined
         # value a constant for another call: so again, until neither happens
         # (bounded).
-        if optimiser.literal_discovery:
-            for _ in range(8):
-                a, looped = lowering.literal_discovery.fold_literal_calls(a, optimiser.step_budget)
-                a = lowering.trim.removed_unused_stuff(a)
-                a, decided = lowering.constant_branches.resolve_constant_branches(a)
-                if not decided and not looped:
-                    break
-
+        #
         # Stage 2, static init: a construction of literals becomes a static
         # global, then single-use static globals fold into their lazy-init
-        # targets.
+        # targets, and a global whose initialiser is now a constant settles.
+        # A settled global is a constant for every initialiser and call that
+        # reads it (#169), so both stages run again while globals settle
+        # (bounded).
         for _ in range(4):
-            a = lowering.staticinit.convert_static_objects_pass(a)
+            lazy = lowering.literal_discovery.lazy_globals(a)
+            if optimiser.literal_discovery:
+                for _ in range(8):
+                    a, looped = lowering.literal_discovery.fold_literal_calls(a, optimiser.step_budget)
+                    a = lowering.trim.removed_unused_stuff(a)
+                    a, decided = lowering.constant_branches.resolve_constant_branches(a)
+                    if not decided and not looped:
+                        break
+            for _ in range(4):
+                a = lowering.staticinit.convert_static_objects_pass(a)
+            if not optimiser.literal_discovery or lowering.literal_discovery.lazy_globals(a) >= lazy:
+                break
 
         # Dead store elimination again: static-init may expose additional dead stores.
         a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))
