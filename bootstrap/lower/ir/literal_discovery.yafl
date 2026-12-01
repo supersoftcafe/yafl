@@ -93,6 +93,9 @@ class [final] LdTarget(tgName: String, tgThis: LdVal)
 
 let ldStEmpty = LdSt(Dict(), 0, 0, Set(), -1, ldStepLimit, Dict())
 
+# Ready for a new run: no steps taken, nothing written or filled.
+fun ldFresh(st: LdSt): LdSt => with st(stSteps = 0, stWritten = Set(), stFills = Dict())
+
 fun ldStructGet(s2: LdStruct, n: String): LdVal|LdFail => match(get(s2.lsVals, n))
   (v: LdVal) => v
   ()         => LdFail(ldOpaque)
@@ -307,13 +310,17 @@ fun ldStrAscii(args: List<LdVal>): LdVal|LdFail => match(head(args))
   (o: LdVal) => LdFail(ldOpaque)
   ()         => LdFail(ldOpaque)
 
+let ldMaxCodepoint = 0x10FFFF
+let ldFirstSurrogate = 0xD800
+let ldLastSurrogate = 0xDFFF
+
 # str.c str_wchar: the UTF-8 encoding of a codepoint; one below 0 or above
 # 0x10FFFF aborts. A surrogate encodes to bytes that are not text, so the run
 # stops there.
 fun ldStrWchar(args: List<LdVal>): LdVal|LdFail => match(head(args))
   (c: LdInt) => !sizeAtMost(args, 1) ? LdFail(ldOpaque)
-    : c.liV < 0 || c.liV > 1114111 ? LdFail(ldAbort)
-    : c.liV >= 55296 && c.liV <= 57343 ? LdFail(ldOpaque)
+    : c.liV < 0 || c.liV > ldMaxCodepoint ? LdFail(ldAbort)
+    : c.liV >= ldFirstSurrogate && c.liV <= ldLastSurrogate ? LdFail(ldOpaque)
     : LdAtom(RpString(Char(truncateToInt32(c.liV))), None)
   (o: LdVal) => LdFail(ldOpaque)
   ()         => LdFail(ldOpaque)
@@ -772,8 +779,8 @@ fun ldEval(a: CgApp, st: LdSt, env: LdEnv, p: RParam): LdVal|LdFail => match(p)
   (sf: RpStructField)   => ldEval(a, st, env, sf.structVal) ?> (v: LdVal) => match(v)
     (s2: LdStruct) => ldStructGet(s2, sf.field)
     # A String's word 0: the union's dispatch word.
-    (n: LdNull)    => sf.field == "head" ? v : LdFail(ldOpaque)
-    (o: LdVal)     => sf.field == "head" && !(ldStringWord(v) is None) ? v : LdFail(ldOpaque)
+    (n: LdNull)    => sf.field == ldStringHead ? v : LdFail(ldOpaque)
+    (o: LdVal)     => sf.field == ldStringHead && !(ldStringWord(v) is None) ? v : LdFail(ldOpaque)
   (ns: RpNewStruct)     => ldEvalStruct(a, st, env, ns.values)
   (nt: RpNewStructTyped) => ldEvalStruct(a, st, env, nt.values)
   (gf: RpGlobalFunction) => !gf.external && gf.cSymbol is None ? match(gf.object)
@@ -818,7 +825,13 @@ fun ldIsNullWord(w: LdVal): Bool => match(w)
   (i: LdInt)  => i.liV == 0
   (f: LdFun)  => f.lfName is None
   (c: LdCode) => c.lcName is None
-  (o: LdVal)  => (ldStringWord(w) ?? 1) == 0
+  (o: LdVal)  => match(ldStringWord(w))
+    (sw: Int) => sw == 0
+    ()        => false
+
+# The one word of a String the compiler names (codegen/param.py): a union of
+# String and None reads it to tell them apart.
+let ldStringHead = "head"
 
 # Word 0 of a String-shaped value, as a union of String and None tests it: 1
 # (not NULL) for a String, "" included; 0 for the zero value, None in such a
@@ -832,9 +845,8 @@ fun ldStringWord(v: LdVal): Int|None => match(v)
 
 fun [tail] ldNullPattern(a: CgApp, st: LdSt, env: LdEnv, tests: List<RpNullTest>): LdVal|LdFail => match(head(tests))
   (t: RpNullTest) => match(ldEval(a, st, env, t.word))
-    (w: LdAtom) => ldStringWord(w) is None ? LdFail(ldOpaque)
+    (w: LdVal)  => w is LdAtom && ldStringWord(w) is None ? LdFail(ldOpaque)
       : ldIsNullWord(w) != t.isNull ? LdInt(0) : ldNullPattern(a, st, env, dropOne(tests))
-    (w: LdVal)  => ldIsNullWord(w) != t.isNull ? LdInt(0) : ldNullPattern(a, st, env, dropOne(tests))
     (e: LdFail) => e
   ()              => LdInt(1)
 
@@ -1241,8 +1253,8 @@ fun ldEmit(a: CgApp, st: LdSt, em: LdEm, v: LdVal, ty: CgType, inStatic: Bool): 
     ()          => ldNeedsHome(x.laRp) ? ldLiteral(em, x.laRp) : LdEmitted(em, x.laRp)
   (n: LdNull)   => LdEmitted(em, ty is CgDataPointer ? RpNullPointer() : RpZeroOf(ty))
   (r: LdRef)    => LdEmitted(em, ldRefOf(r.lrName, inStatic))
-  # An object a static holds (a run's fill), or one made static for one, is
-  # static wherever it is read.
+  # An object already made static (a fill, or what a fill holds) is emitted
+  # as that static.
   (o: LdObj)    => match(inStatic || contains(em.emNames, o.loId) ? None : em.emBuild)
     (b: LdBuild) => ldBuildObj(a, st, em, b, o.loId)
     ()           => ldStatic(a, st, em, o.loId) ?> (out: LdNamed) =>
@@ -1588,7 +1600,7 @@ fun ldFoldInvoke(acc: LdFoldAcc, m: OpMove, index: Int): LdFoldAcc|None => match
 
 fun ldInvokeValue(acc: LdFoldAcc, m: OpMove, ri: RpRuntimeInvoke, index: Int): LdFoldAcc|None
   let ps = acc.faPass
-  let st0 = with ps.lpSt(stSteps = 0, stWritten = Set(), stFills = Dict())
+  let st0 = ldFresh(ps.lpSt)
   ret match(ldEval(ps.lpApp, st0, LdConstEnv(acc.faConsts, setEmpty()), ri))
     (v: LdAtom) => ldInvokeEmit(acc, m, v, index)
     (o: LdVal)  => None
@@ -1596,9 +1608,7 @@ fun ldInvokeValue(acc: LdFoldAcc, m: OpMove, ri: RpRuntimeInvoke, index: Int): L
 
 fun ldInvokeEmit(acc: LdFoldAcc, m: OpMove, v: LdAtom, index: Int): LdFoldAcc|None
   let ps = acc.faPass
-  let b0 = LdBuild(acc.faConsts.lcRegs, acc.faAvail, Set(), "$lit" + String(index) + "$", acc.faVarBase + ldCount(acc.faVars),
-                   List(), List(), Dict(), List(), List(), Dict(), 0)
-  let em0 = with ldEmNew(Dict(), ps.lpCounter, ldStaticPrefix, ps.lpLiterals)(emBuild = b0)
+  let em0 = ldBuilderFor(acc, Set(), index)
   ret match(ldEmit(ps.lpApp, ps.lpSt, em0, v, rpGetType(m.moveTarget), false))
     (out: LdEmitted) => ldCommitInto(acc, m.moveTarget, with m(moveSource = out.edRp), out)
     (e: LdFail)      => None
@@ -1632,7 +1642,7 @@ fun ldFoldLoop(acc: LdFoldAcc, fn: CgFunction, jumps: Dict<String, List<Int>>, i
   if size(acc.faOut) > 0 && !opFallsThrough(before) && !ldJumpsTo(before, head)
     ret None
   let ps = acc.faPass
-  let st0 = with ps.lpSt(stSteps = 0, stWritten = Set(), stFills = Dict())
+  let st0 = ldFresh(ps.lpSt)
   ret match(ldRunRegion(ps.lpApp, st0, region, acc.faConsts, block))
     # Off its end into the next block's code (no label to jump to): refused.
     (left: LdLeft) => ldLoopTarget(ops, end, left) |> (target) => target == "" ? None
@@ -1678,9 +1688,7 @@ fun ldLoopValues(acc: LdFoldAcc, fn: CgFunction, i: Int, end: Int, index: Int, h
     ret None
   let shape = CgStruct(map(live, (n) => CgField(n, get(types, n) ?? CgVoid())))
   let ps = acc.faPass
-  let b0 = LdBuild(acc.faConsts.lcRegs, acc.faAvail, left.lfSt.stWritten, "$lit" + String(index) + "$", acc.faVarBase + ldCount(acc.faVars),
-                   List(), List(), Dict(), List(), List(), Dict(), 0)
-  let em0 = with ldEmNew(Dict(), ps.lpCounter, ldStaticPrefix, ps.lpLiterals)(emBuild = b0)
+  let em0 = ldBuilderFor(acc, left.lfSt.stWritten, index)
   let packed = LdStruct(live, fold(live, Dict<String, LdVal>(), (d, n) => put(d, n, get(left.lfVars, n) ?? LdNone())))
   ret match(ldEmitFills(ps.lpApp, left.lfSt, em0) ?> (em1: LdEm) => ldEmit(ps.lpApp, left.lfSt, em1, packed, shape, false))
     (out: LdEmitted) => match(out.edRp)
@@ -1758,16 +1766,14 @@ fun ldFoldCall(acc: LdFoldAcc, c: OpCall, index: Int): LdFoldAcc
 # the Move into the call's register.
 fun ldRunCall(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int): LdFoldAcc
   let ps = acc.faPass
-  let st0 = with ps.lpSt(stSteps = 0, stWritten = Set(), stRunFirst = ps.lpSt.stNext, stFills = Dict())
+  let st0 = with ldFresh(ps.lpSt)(stRunFirst = ps.lpSt.stNext)
   ret match(ldCall(ps.lpApp, st0, 0, cand.callee.fnName, LdNull(), cand.args))
     (ok: LdOk)   => ldWriteBack(with acc(faPass = with ps(lpSt = with ok.okSt(stRunFirst = -1))), c, cand, index, ok)
     (s2: LdStop) => with acc(faPass = with ps(lpSt = with s2.lsSt(stRunFirst = -1)), faOut = push(acc.faOut, c))
 
 fun ldWriteBack(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int, ok: LdOk): LdFoldAcc
   let ps = acc.faPass
-  let b0 = LdBuild(acc.faConsts.lcRegs, acc.faAvail, ok.okSt.stWritten, "$lit" + String(index) + "$", acc.faVarBase + ldCount(acc.faVars),
-                   List(), List(), Dict(), List(), List(), Dict(), 0)
-  let em0 = with ldEmNew(Dict(), ps.lpCounter, ldStaticPrefix, ps.lpLiterals)(emBuild = b0)
+  let em0 = ldBuilderFor(acc, ok.okSt.stWritten, index)
   ret match(ldEmitFills(ps.lpApp, ok.okSt, em0) ?> (em1: LdEm) => ldEmit(ps.lpApp, ok.okSt, em1, ok.okV, cand.callee.fnResult, false))
     (out: LdEmitted) => ldCommitBuild(acc, c, out)
     (e: LdFail)      => with acc(faOut = push(acc.faOut, c))
@@ -1777,34 +1783,42 @@ fun ldWriteBack(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int, ok: LdOk): 
 # no code-built object), so that what the run returns shares them. In name,
 # then field, order.
 fun ldEmitFills(a: CgApp, st: LdSt, em: LdEm): LdEm|LdFail
-  let fills = fold(sort(keys(st.stFills)), List<(name: String, field: String, v: LdVal)>(), (l, n) =>
-    match(get(st.stFills, n))
-      (fs: Dict<String, LdVal>) => fold(sort(keys(fs)), l, (l2, f) => append(l2, (name = n, field = f, v = get(fs, f) ?? LdNone())))
-      ()                        => l)
-  let out = fold<(name: String, field: String, v: LdVal), (em: LdEm, gs: Dict<String, CgGlobal>, order: List<String>)|LdFail>(
-    fills, (em = em, gs = Dict<String, CgGlobal>(), order = List<String>()), (acc, fl) => acc ?> (got: (em: LdEm, gs: Dict<String, CgGlobal>, order: List<String>)) =>
-      ldFillOne(a, st, got.em, got.gs, got.order, fl.name, fl.field, fl.v))
-  ret out ?> (got: (em: LdEm, gs: Dict<String, CgGlobal>, order: List<String>)) =>
-    with got.em(emGlobals = fold(got.order, got.em.emGlobals, (l, n) => match(get(got.gs, n))
+  let fills = fold(sort(keys(st.stFills)), List<LdFill>(), (l, n) => match(get(st.stFills, n))
+    (fs: Dict<String, LdVal>) => fold(sort(keys(fs)), l, (l2, f) => append(l2, LdFill(n, f, get(fs, f) ?? LdNone())))
+    ()                        => l)
+  ret fold<LdFill, LdFilled|LdFail>(fills, LdFilled(em, Dict(), List()),
+                                    (acc, fl) => acc ?> (got: LdFilled) => ldFillOne(a, st, got, fl))
+    ?> (got: LdFilled) => with got.fdEm(emGlobals = fold(got.fdOrder, got.fdEm.emGlobals, (l, n) => match(get(got.fdGlobals, n))
       (g2: CgGlobal) => append(l, g2)
       ()             => l))
 
-fun ldFillOne(a: CgApp, st: LdSt, em: LdEm, gs: Dict<String, CgGlobal>, order: List<String>, name: String,
-              field: String, v: LdVal): (em: LdEm, gs: Dict<String, CgGlobal>, order: List<String>)|LdFail
-  let g0 = get(gs, name) ?? appGlobal(a, name)
-  ret match(g0)
-    (g2: CgGlobal) => match(appObject(a, g2.globalObjectName ?? ""))
-      (obj: CgObject) => match(ldFieldType(obj, field))
-        (ft: CgType) => ldEmit(a, st, em, v, ft, true) ?> (out: LdEmitted) => match(g2.globalInit)
-          (ns: RpNewStruct) => (em = out.edEm,
-                                gs = put(gs, name, with g2(globalInit = RpNewStruct(map(ns.values, (nv) =>
-                                  nv.name == field ? RpNamedValue(nv.name, out.edRp) : nv)))),
-                                order = contains(gs, name) ? order : append(order, name))
-          (o: RParam)       => LdFail(ldOpaque)
-          ()                => LdFail(ldOpaque)
-        ()           => LdFail(ldOpaque)
-      ()              => LdFail(ldOpaque)
-    ()             => LdFail(ldOpaque)
+# One late write: static `flName`'s field `flField` filled with `flValue`.
+class [final] LdFill(flName: String, flField: String, flValue: LdVal)
+
+# The fills emitted so far: the emitter, each filled static's global by name,
+# and the names in the order they were first filled.
+class [final] LdFilled(fdEm: LdEm, fdGlobals: Dict<String, CgGlobal>, fdOrder: List<String>)
+
+fun ldFillOne(a: CgApp, st: LdSt, got: LdFilled, fl: LdFill): LdFilled|LdFail
+  ret match(get(got.fdGlobals, fl.flName) ?? appGlobal(a, fl.flName))
+    (g: CgGlobal) => match(appObject(a, g.globalObjectName ?? "") ?> (obj: CgObject) => ldFieldType(obj, fl.flField))
+      (t: CgType) => ldEmit(a, st, got.fdEm, fl.flValue, t, true) ?> (out: LdEmitted) => match(g.globalInit)
+        (ns: RpNewStruct) => LdFilled(out.edEm,
+                                      put(got.fdGlobals, fl.flName, with g(globalInit = RpNewStruct(map(ns.values, (nv) =>
+                                        nv.name == fl.flField ? RpNamedValue(nv.name, out.edRp) : nv)))),
+                                      contains(got.fdGlobals, fl.flName) ? got.fdOrder : append(got.fdOrder, fl.flName))
+        (o: RParam)       => LdFail(ldOpaque)
+        ()                => LdFail(ldOpaque)
+      ()          => LdFail(ldOpaque)
+    ()            => LdFail(ldOpaque)
+
+# An emitter writing a value back into function `index` (Python's
+# _Stage1.builder), its variables numbered on from those already added;
+# `written`, the objects the run wrote.
+fun ldBuilderFor(acc: LdFoldAcc, written: Set<Int>, index: Int): LdEm
+  let b = LdBuild(acc.faConsts.lcRegs, acc.faAvail, written, "$lit" + String(index) + "$", acc.faVarBase + ldCount(acc.faVars),
+                  List(), List(), Dict(), List(), List(), Dict(), 0)
+  ret with ldEmNew(Dict(), acc.faPass.lpCounter, ldStaticPrefix, acc.faPass.lpLiterals)(emBuild = b)
 
 fun ldCommitBuild(acc: LdFoldAcc, c: OpCall, out: LdEmitted): LdFoldAcc
   let reg = c.callRegister ?? RpNullPointer()
@@ -1910,12 +1924,12 @@ fun ldDeadOp(op: Op, news: StrSet, read: StrSet): Bool
 
 # ── stage 2 helper: a global whose initialiser is a literal ─────────────────
 
-# Each lazy global whose initialiser just returns a constant is that constant:
-# every read of it becomes the constant, and its forcing at startup goes, so
-# the global and its initialiser fall away.
 # How many globals are still lazy: computed at run time on first read.
 fun ldLazyGlobals(a: CgApp): Int => fold(appGlobals(a), 0, (n, g2) => ldIsStubName(g2.globalObjectName) ? n + 1 : n)
 
+# Each lazy global whose initialiser just returns a constant is that constant:
+# every read of it becomes the constant, and its forcing at startup goes, so
+# the global and its initialiser fall away.
 fun settleGlobals(a: CgApp): CgApp
   let names = appGlobals(a)
     |> (gs) => filter(gs, (g2) => ldIsStubName(g2.globalObjectName))
