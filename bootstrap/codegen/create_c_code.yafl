@@ -261,13 +261,30 @@ fun [tail] ccO2Fixpoint(a0: CgApp, round2, prev: CgApp|None,
 fun ccO1Block(a0: CgApp, inl: OptimiserOpts): CgApp
   ret timed("o1", "bounds_elim", () => eliminateProvableBoundsChecks(a0))
     |> (a1) => timed("o1", "deadstores.1", () => removedUnusedStuff(eliminateDeadStores(a1)))
-    # Literal discovery (#159), stage 1: a call whose arguments are literals
-    # is run and becomes the constructions of its value — after inlining, so
-    # the constants inlining carried into a body count. Stage 2 is the static
-    # rounds.
-    |> (a1b) => (inl.opLiterals ? timed("o1", "literal_calls", () => ccLiteralRounds(a1b, inl.opStepBudget, 0)) : a1b)
-    |> (a2) => timed("o1", "static_rounds", () => ccStaticRounds(a2, 0, 0))
+    |> (a1b) => ccLiteralsAndStatics(a1b, inl, 0, 0)
     |> (a3) => timed("o1", "deadstores.2", () => removedUnusedStuff(eliminateDeadStores(a3)))
+
+# Literal discovery's bounds (#159, #165, #169): at most four passes of both
+# stages while globals settle; within each, at most eight rounds of stage 1
+# while branches are decided or loops run, then four of stage 2.
+let ccLiteralPassLimit = 4
+let ccLiteralRoundLimit = 8
+let ccStaticRoundLimit = 4
+
+# Literal discovery (#159), stage 1: a call whose arguments are literals is run
+# and becomes the constructions of its value — after inlining, so the
+# constants inlining carried into a body count. Stage 2 is the static rounds:
+# a construction of literals becomes a static global, and a global whose
+# initialiser is now a constant settles. A settled global is a constant for
+# every initialiser and call that reads it (#169), so both stages run again
+# while globals settle (at most ccLiteralPassLimit passes).
+fun [tail] ccLiteralsAndStatics(a: CgApp, inl: OptimiserOpts, counter: Int, pass: Int): CgApp
+  let lazy = ldLazyGlobals(a)
+  let a2 = inl.opLiterals ? timed("o1", "literal_calls." + String(pass), () => ccLiteralRounds(a, inl.opStepBudget, 0)) : a
+  let out = timed("o1", "static_rounds." + String(pass), () => ccStaticRounds(a2, 0, counter))
+  ret inl.opLiterals && pass + 1 < ccLiteralPassLimit && ldLazyGlobals(out.app) < lazy
+    ? ccLiteralsAndStatics(out.app, inl, out.counter, pass + 1)
+    : out.app
 
 # Literal discovery's stage 1, then each branch on a constant it computed
 # decided (#165); that, or a loop it ran leaving its other exits unreached,
@@ -277,13 +294,13 @@ fun [tail] ccLiteralRounds(a: CgApp, budget: Int, round: Int): CgApp
   let folded = foldLiteralCalls(a, budget)
   let r = removedUnusedStuff(folded.app)
     |> (trimmed) => resolveConstantBranches(trimmed)
-  ret (r.decided || folded.looped) && round < 7 ? ccLiteralRounds(r.app, budget, round + 1) : r.app
+  ret (r.decided || folded.looped) && round + 1 < ccLiteralRoundLimit ? ccLiteralRounds(r.app, budget, round + 1) : r.app
 
 # Static init promotion runs FOUR rounds; the $si$N counter threads across
 # rounds AND functions (Python's module-level itertools.count).
-fun [tail] ccStaticRounds(a: CgApp, round2, counter): CgApp
-  if round2 >= 4
-    ret a
+fun [tail] ccStaticRounds(a: CgApp, round2, counter): (app: CgApp, counter: Int)
+  if round2 >= ccStaticRoundLimit
+    ret (app = a, counter = counter)
   let out = timed("o1", "static_round", () => convertStaticObjectsPass(a, counter))
   ret ccStaticRounds(out.app, round2 + 1, out.counter)
 

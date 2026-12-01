@@ -184,6 +184,14 @@ class OptimiserOptions:
     step_budget: int = lowering.literal_discovery.STEP_LIMIT
 
 
+# Literal discovery's bounds (#159, #165, #169): at most four passes of both
+# stages while globals settle; within each, at most eight rounds of stage 1
+# while branches are decided or loops run, then four of stage 2.
+_LITERAL_PASS_LIMIT = 4
+_LITERAL_ROUND_LIMIT = 8
+_STATIC_ROUND_LIMIT = 4
+
+
 def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, just_testing = False, optimization_level: int = 0, union_discriminators: dict[str, int] | None = None, headers: tuple[str, ...] = ("yafl.h",), profile: bool = False,
                     optimiser: OptimiserOptions = OptimiserOptions()) -> list[str]:
     a = Application(headers=headers, profile=profile)
@@ -280,19 +288,26 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # it ran leaves its other exits unreached; either can make a joined
         # value a constant for another call: so again, until neither happens
         # (bounded).
-        if optimiser.literal_discovery:
-            for _ in range(8):
-                a, looped = lowering.literal_discovery.fold_literal_calls(a, optimiser.step_budget)
-                a = lowering.trim.removed_unused_stuff(a)
-                a, decided = lowering.constant_branches.resolve_constant_branches(a)
-                if not decided and not looped:
-                    break
-
+        #
         # Stage 2, static init: a construction of literals becomes a static
         # global, then single-use static globals fold into their lazy-init
-        # targets.
-        for _ in range(4):
-            a = lowering.staticinit.convert_static_objects_pass(a)
+        # targets, and a global whose initialiser is now a constant settles.
+        # A settled global is a constant for every initialiser and call that
+        # reads it (#169), so both stages run again while globals settle
+        # (bounded).
+        for _ in range(_LITERAL_PASS_LIMIT):
+            lazy = lowering.literal_discovery.lazy_globals(a)
+            if optimiser.literal_discovery:
+                for _ in range(_LITERAL_ROUND_LIMIT):
+                    a, looped = lowering.literal_discovery.fold_literal_calls(a, optimiser.step_budget)
+                    a = lowering.trim.removed_unused_stuff(a)
+                    a, decided = lowering.constant_branches.resolve_constant_branches(a)
+                    if not decided and not looped:
+                        break
+            for _ in range(_STATIC_ROUND_LIMIT):
+                a = lowering.staticinit.convert_static_objects_pass(a)
+            if not optimiser.literal_discovery or lowering.literal_discovery.lazy_globals(a) >= lazy:
+                break
 
         # Dead store elimination again: static-init may expose additional dead stores.
         a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))

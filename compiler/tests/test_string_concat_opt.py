@@ -15,13 +15,17 @@ from tests.testutil import compile_c
 
 class TestStringConcatFlattening(TestCase):
     def test_chain_is_flattened(self):
+        # The numbers are known only at run time: from constants, literal
+        # discovery would build the whole string itself and leave no chain.
         src = (
             "namespace Main\n"
             "import System\n"
+            "import System::Containers\n"
             "fun label(name: System::String, n: System::Int): System::String\n"
             "  ret \"[\" + name + \"=\" + System::String(n) + \"]\"\n"
             "fun main(): System::Int\n"
-            "  let s = label(\"alpha\", 42) + label(\"beta\", 7) + \"!\"\n"
+            "  let n = sizeAtLeast(args(), 2) ? 1 : 0\n"
+            "  let s = label(\"alpha\", 42 + n) + label(\"beta\", 7 + n) + \"!\"\n"
             "  System::print(s)\n"
             "  ret System::length(s)\n")
         c_code = compile_c(src, optimization_level=3)

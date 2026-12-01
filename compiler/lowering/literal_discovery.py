@@ -16,6 +16,27 @@ pairs, repeated:
     of literals becomes a static global; a lazy global whose initialiser is
     now just a constant is that constant.
 
+A settled global is a constant for every initialiser and call that reads it
+(#169), so both stages run again while globals settle (compiler.py): the
+program's globals are evaluated as a whole, each seeing what the earlier ones
+built. A runtime operation in the code itself on constants (str_concat_n for
+an interpolation, str_ascii and str_wchar for String(Int)) folds too, not
+only a call (`fold_invoke`).
+
+Fills: a run may late-write an empty field of a [shareable] static — an
+append linking onto a list global's last node — so lists built from list
+globals share their nodes. A fill's life, in order:
+
+  * the run records it (`Machine.fills`, set by the pin_set case of
+    `Machine._execute`) and reads it back (`Machine.read`); every run starts
+    with none (`Machine.fresh`), and a failed one's are dropped;
+  * a kept fold writes it into the static's initialiser, its value made
+    static too (`_Stage1.emit_fills`), and the value written back reads such
+    an object as the static (`Builder.object`);
+  * the constructions the code now builds hold that static, not the run's
+    object (`_Stage1.commit_into`, `_as_statics`), so a later run reaching it
+    through them fills the static, as at run time.
+
 A call that aborts, has an effect (an `[impure]` or foreign-impure call, a
 write to a global or a static), runs out of budget, reaches an operation the
 interpreter does not model, or makes too much data stays exactly where it is:
@@ -25,16 +46,17 @@ The interpreter executes the pre-async IR as C would: fixed-width integers
 wrap; a failed bounds check or a division by zero aborts. Int (bigint) add,
 subtract, multiply, divide and compare are exact. String hashing and equality
 are the runtime's (yafllib str_hash, str_eq), so a Dict or Set keyed by
-strings is a literal too; joining two strings (str_append) or slicing one
-(str_slice) makes a new string literal, and a string's byte length and bytes
-(str_length_int, str_byte_at) are read as the runtime reads them — so a
-parser over a constant, a Regex among them, runs. The stdlib's pin and unpin
-are a lock the run needs no part of, and a late write under the pin
-(object_pin_set) fills an empty field as the runtime does. Values are Python
-ints, `Ref` (a static object), `Obj` (one the run built), `Fun` (a
-closure), `Code` (a closure's code word, as an enum packs a closure into
-two words), `Struct`, `Atom` (a constant it carries whole: a bigint
-or string literal, a float, a zero) and `NULL`.
+strings is a literal too; joining strings (str_append, str_concat_n) or
+slicing one (str_slice) makes a new string literal, and so does one byte or
+codepoint made a string (str_ascii, str_wchar, so String(Int) folds); a
+string's byte length and bytes (str_length_int, str_byte_at) are read as the
+runtime reads them — so a parser over a constant, a Regex among them, runs.
+The stdlib's pin and unpin are a lock the run needs no part of, and a late
+write under the pin (object_pin_set) fills an empty field as the runtime
+does. Values are Python ints, `Ref` (a static object), `Obj` (one the run
+built), `Fun` (a closure), `Code` (a closure's code word, as an enum packs a
+closure into two words), `Struct`, `Atom` (a constant it carries whole: a
+bigint or string literal, a float, a zero) and `NULL`.
 
 A loop of a function's own code (one inlining moved there) is run the same
 way, when its starting values are constants: what it leaves, each variable
@@ -64,13 +86,13 @@ import re
 
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
-from codegen.ops import Call, Jump, JumpIf, Label, Move, NewObject, Phi, Return
+from codegen.ops import Call, Jump, JumpIf, Label, Move, NewObject, Op, Phi, Return
 from codegen.param import (ArrayElement, FunField, GlobalFunction, GlobalVar, InitArray,
                            IntEqConst, Integer, MakeFun, NewStruct, NewStructTyped,
                            NullPattern, NullPointer, ObjectField, ObjVtableEq, RParam,
                            RuntimeInvoke, StackVar, StaticObjectRef, String, Float, StructField,
                            VirtualFunction, VtableDiscriminator, ZeroOf, FieldOffset)
-from codegen.typedecl import Array, DataPointer, FuncPointer, Int, IntPtr, Struct, Type
+from codegen.typedecl import Array, DataPointer, FuncPointer, Int, IntPtr, Str, Struct, Type
 import lowering.eager_globals
 
 STEP_LIMIT = 10_000       # interpreted operations per evaluated call, by default (--literal-step-budget)
@@ -303,6 +325,30 @@ def _byte_at(text: str | None, i: int | None) -> int:
     return data[i] if _int32(i) and 0 <= i < len(data) else -1
 
 
+def _ascii(byte: object) -> Atom:
+    """str.c str_ascii: the one byte `(uint8_t)byte`. A byte above 127 is
+    not text on its own, and has no value here, so the run stops."""
+    if not isinstance(byte, int):
+        raise Stop(OPAQUE)
+    b = byte & 0xFF
+    if b > 0x7F:
+        raise Stop(OPAQUE)
+    return Atom(String(chr(b)))
+
+
+def _wchar(codepoint: object) -> Atom:
+    """str.c str_wchar: the UTF-8 encoding of `codepoint`; one below 0 or
+    above 0x10FFFF aborts. A surrogate encodes to bytes that are not text,
+    so the run stops there."""
+    if not isinstance(codepoint, int):
+        raise Stop(OPAQUE)
+    if codepoint < 0 or codepoint > 0x10FFFF:
+        raise Stop(ABORT)
+    if 0xD800 <= codepoint <= 0xDFFF:
+        raise Stop(OPAQUE)
+    return Atom(String(chr(codepoint)))
+
+
 def _slice(text: str | None, start: int | None, end: int | None) -> Atom:
     """str.c str_slice: the bytes [start, end), each bound clamped to
     [0, length); empty when end <= start. A slice that splits a UTF-8
@@ -318,6 +364,29 @@ def _slice(text: str | None, start: int | None, end: int | None) -> Atom:
 
 
 # ── The interpreter ──────────────────────────────────────────────────────────
+
+# The one word of a String the compiler names (codegen/param.py): a union of
+# String and None reads it to tell them apart.
+_STRING_HEAD = "head"
+
+
+def _string_word(v: object) -> int | None:
+    """Word 0 of a String-shaped value, as a union of String and None tests
+    it: 1 (not NULL) for a String, "" included; 0 for the zero value, None
+    in such a union. None for anything else."""
+    if isinstance(v, Atom) and isinstance(v.rparam, String):
+        return 1
+    if isinstance(v, Atom) and isinstance(v.rparam, ZeroOf) and isinstance(v.rparam.value_type, Str):
+        return 0
+    return None
+
+
+def _is_null_word(w: object) -> bool:
+    """Whether a union's dispatch word `w` is NULL."""
+    if isinstance(w, (Fun, Code)):
+        return w.name is None
+    return w is NULL or w == 0 or _string_word(w) == 0
+
 
 @dataclasses.dataclass(frozen=True)
 class _Exit:
@@ -350,7 +419,15 @@ class Machine:
         self.statics: dict[str, dict] = {}
         self.written: set[int] = set()      # the objects this run has written
         self.current_run: int | None = None # the current run's number, None between runs
+        # A run's late writes into [shareable] statics, by (static, field):
+        # read back by the run, and written into the statics if it succeeds.
+        self.fills: dict[tuple[str, str], object] = {}
         self.runs = 0
+
+    def fresh(self) -> None:
+        """Ready for a new run: no steps taken, nothing written or filled."""
+        self.steps, self.depth = 0, 0
+        self.written, self.fills = set(), {}
 
     # The values of an existing static's fields, decoded once.
     def _static_fields(self, name: str) -> tuple[Object, dict, list | None]:
@@ -431,6 +508,8 @@ class Machine:
             obj = self.app.objects[ptr.cls]
         elif isinstance(ptr, Ref):
             obj, fields, items = self._static_fields(ptr.name)
+            if index is None and (ptr.name, field) in self.fills:
+                return self.fills[(ptr.name, field)]
         else:
             raise Stop(OPAQUE)
         if index is None:
@@ -480,6 +559,8 @@ class Machine:
                 return self.read(self.eval(ptr, env), f, self.eval(idx, env))
             case StructField(struct=sp, field=f):
                 s = self.eval(sp, env)
+                if f == _STRING_HEAD and (s is NULL or _string_word(s) is not None):
+                    return s                    # a String's word 0: the union's dispatch word
                 if not isinstance(s, Struct_) or f not in s.fields:
                     raise Stop(OPAQUE)
                 return s.fields[f]
@@ -495,6 +576,8 @@ class Machine:
                     return 1 if x == c else 0
                 if c == 0 and (x is NULL or isinstance(x, (Obj, Ref))):
                     return 1 if x is NULL else 0           # a pointer against NULL
+                if c == 0 and (w := _string_word(x)) is not None:
+                    return 1 if w == 0 else 0                  # a String's word 0 against NULL
                 raise Stop(OPAQUE)
             case VtableDiscriminator(value=v):
                 return self.app.objects[self.class_of(self.eval(v, env))].discriminator
@@ -503,10 +586,9 @@ class Machine:
             case NullPattern(tests=tests):
                 for word, is_null in tests:
                     w = self.eval(word, env)
-                    if isinstance(w, Atom):
+                    if isinstance(w, Atom) and _string_word(w) is None:
                         raise Stop(OPAQUE)
-                    null = w is NULL or w == 0 or (isinstance(w, (Fun, Code)) and w.name is None)
-                    if null != is_null:
+                    if _is_null_word(w) != is_null:
                         return 0
                 return 1
             case FunField(fun=fp, part=part):
@@ -560,6 +642,18 @@ class Machine:
             return _big_atom(len(text.encode()))
         if name == "str_byte_at" and len(args) == 2:
             return _byte_at(_text(args[0]), _big(args[1]))
+        if name == "str_concat_n" and args and isinstance(args[0], int) and len(args) == args[0] + 1:
+            texts = [_text(x) for x in args[1:]]
+            if any(t is None for t in texts):
+                raise Stop(OPAQUE)
+            joined = "".join(texts)
+            if len(joined.encode()) > DATA_LIMIT:
+                raise Stop(LARGE)
+            return Atom(String(joined))
+        if name == "str_ascii" and len(args) == 1:
+            return _ascii(args[0])
+        if name == "str_wchar" and len(args) == 1:
+            return _wchar(args[0])
         if name == "str_slice" and len(args) == 3:
             return _slice(_text(args[0]), _big(args[1]), _big(args[2]))
         if name == "str_append" and len(args) == 2:
@@ -686,7 +780,9 @@ class Machine:
                     if self._programs(o, self.app.objects[self.class_of(o)]):
                         raise Stop(EFFECT)      # a write the program would see
                     held = self.read(o, fname, None)
-                    if held is NULL:
+                    if held is NULL and isinstance(o, Ref):
+                        self.fills[(o.name, fname)] = v     # a [shareable] static's empty field
+                    elif held is NULL:
                         self.write(o, fname, None, v)
                     self.store(t, held, env)
                 case Move(target=t, source=RuntimeInvoke(function="object_unpin", parameters=ps)):
@@ -1071,6 +1167,10 @@ class Builder(Emitter):
                    for x in _objects_in(v))
 
     def object(self, o: Obj, in_static: bool) -> RParam:
+        # An object already made static (a fill, or what a fill holds) is
+        # emitted as that static.
+        if in_static or id(o) in self.names:
+            return Emitter.object(self, o, in_static)
         if id(o) in self.built:
             return self.built[id(o)]
         reg_name = self.consts.registers.get(id(o))
@@ -1157,6 +1257,298 @@ def _rejoined(ops: list, exits: list) -> list:
     return ops
 
 
+def _as_statics(v: object, names: dict[int, str]) -> object:
+    """`v` with each object `names` made static read as that static: code
+    that holds one holds the static, so a later run reaches the static — and
+    a late write into it is a fill, as at run time."""
+    match v:
+        case Obj() if id(v) in names:
+            return Ref(names[id(v)])
+        case Struct_(fields=fs):
+            return Struct_({n: _as_statics(x, names) for n, x in fs.items()})
+        case Fun(env=e):
+            return dataclasses.replace(v, env=_as_statics(e, names))
+    return v
+
+
+class _Stage1:
+    def __init__(self, app: Application, step_budget: int):
+        self.app = dataclasses.replace(app, functions=dict(app.functions), globals=dict(app.globals))
+        self.machine = Machine(self.app, step_budget)
+        # Stage 1 runs in rounds (compiler.py): each numbers its statics, and
+        # each function's new variables, on from the last round's.
+        self.counter = [_next_index(app.globals, _STATIC_PREFIX)]
+        self.literals: dict[str, str] = {}
+
+    def run(self) -> Application:
+        self.ran_loops = False
+        for i, name in enumerate(list(self.app.functions)):
+            if not skipped(name):
+                self.fold_function(name, i)
+        return self.app
+
+    def fold_function(self, name: str, fn_index: int) -> None:
+        fn = self.app.functions[name]
+        ops = list(fn.ops)
+        consts = Constants(self.machine, ops)
+        self.new_vars: list[tuple[str, Type]] = []
+        self.var_base = _next_index(dict(fn.stack_vars.fields), f"$lit{fn_index}$")
+        out: list = []
+        changed = False
+        # The constructions built earlier in the current block: there, and
+        # only there, their registers are certain to hold them.
+        available: set[str] = set()
+        block: str | None = None                # the current block's label
+        exits: list[tuple[str, str | None, str | None, set[str]]] = []
+        jumps: dict[str, list[int]] = {}        # each label's branches in, by op index
+        for j, op in enumerate(ops):
+            for t in op.branch_targets():
+                jumps.setdefault(t, []).append(j)
+        i = 0
+        while i < len(ops):
+            op = ops[i]
+            loop = self.fold_loop(fn, ops, jumps, i, consts, fn_index, available, block, out) \
+                if isinstance(op, Label) else None
+            if loop is not None:
+                replacement, i, exit_ = loop
+                out.extend(replacement)
+                exits.append(exit_)
+                block = op.name                 # the loop's head now labels its values
+                changed = True
+                continue
+            if isinstance(op, Label):
+                available = set()
+                block = op.name
+            folded = self.fold_op(op, consts, fn_index, available)
+            if folded is None:
+                out.append(op)
+                if isinstance(op, NewObject) and isinstance(op.register, StackVar):
+                    available.add(op.register.name)
+            else:
+                out.extend(folded)
+                changed = True
+            i += 1
+        out = _rejoined(out, exits)
+        if changed:
+            stack_vars = dataclasses.replace(fn.stack_vars, fields=fn.stack_vars.fields + tuple(self.new_vars))
+            fn = dataclasses.replace(fn, ops=tuple(_drop_dead_constructions(out)), stack_vars=stack_vars)
+            if exits:
+                # The exits the runs did not take are unreached now: strip
+                # them, and the joins they fed are copies for the next round.
+                fn = single_edge_copies(fn.strip_unused_operations())
+                self.ran_loops = True
+            self.app.functions[name] = fn
+
+    def fold_op(self, op: Op, consts: Constants, fn_index: int, available: set[str]) -> list | None:
+        """The ops that replace `op` when it folds, or None (ldFoldOp)."""
+        match op:
+            case Call():
+                return self.fold_call(op, consts, fn_index, available)
+            case Move():
+                return self.fold_invoke(op, consts, fn_index, available)
+        return None
+
+    # ── Folding a call ───────────────────────────────────────────────────────
+
+    def fold_call(self, op: Call, consts: Constants, fn_index: int, available: set[str]) -> list | None:
+        """The ops that build the call's value, ending in the Move into its
+        register; or None when the call stays."""
+        f = op.function
+        if not isinstance(f, GlobalFunction) or f.object is not None or f.external or f.c_symbol:
+            return None
+        callee = self.app.functions.get(f.name)
+        if callee is None or skipped(f.name) or op.register is None or op.musttail or op.impure:
+            return None
+        args = _constant_args(self.machine, op.parameters, consts)
+        if args is None:
+            return None
+        m = self.machine
+        m.fresh()
+        start = self.counter[0]
+        builder = self.builder_for(consts, fn_index, available)
+        try:
+            value = m.run_call(f.name, args)
+            filled = self.emit_fills(builder)
+            rp = builder.value(value, callee.result, False)
+        except Stop:
+            self.counter[0] = start
+            return None
+        finally:
+            m.fills = {}                        # the run's, written or dropped
+        self.commit_into(builder, filled, consts, available)
+        consts.define(op.register, rp)
+        self.new_vars.extend(builder.vars)
+        return builder.ops + [Move(op.register, rp)]
+
+    # ── Folding a runtime operation in the code ──────────────────────────────
+
+    def fold_invoke(self, op: Move, consts: Constants, fn_index: int, available: set[str]) -> list | None:
+        """A runtime operation on constants in the code itself (joining
+        strings, an interpolation): its value, when it is a constant the
+        interpreter carries whole, becomes a literal."""
+        src = op.source
+        if not (isinstance(src, RuntimeInvoke) and isinstance(op.target, StackVar)) \
+                or src.function in ("object_pin_set", "object_unpin"):
+            return None
+        m = self.machine
+        m.fresh()
+        try:
+            value = m.eval(src, consts)
+        except Stop:
+            return None
+        if not isinstance(value, Atom):
+            return None
+        start = self.counter[0]
+        builder = self.builder_for(consts, fn_index, available)
+        try:
+            rp = builder.value(value, op.target.type, False)
+        except Stop:
+            self.counter[0] = start
+            return None
+        self.commit_into(builder, {}, consts, available)
+        consts.define(op.target, rp)
+        return builder.ops + [dataclasses.replace(op, source=rp)]
+
+    # ── Folding a loop of the function's own code ────────────────────────────
+
+    def fold_loop(self, fn: Function, ops: list, jumps: dict[str, list[int]], i: int, consts: Constants,
+                  fn_index: int, available: set[str], block: str | None, out: list):
+        """`ops[i]` is a Label; when it heads a loop of the function's own
+        code — one entered only here, from `block` (falling in, or by the
+        jump just before it), its starting values constants — run it. On
+        success: the loop's head label, then the ops that build what it
+        leaves (each variable it defines and the code after it reads), then
+        a jump to where it left — its own block, so the block it was entered
+        from keeps every edge it had; the index after the loop; and what the
+        Phis that named its blocks need rewritten. Else None."""
+        head = ops[i].name
+        back = [j for j in jumps.get(head, ()) if j > i]
+        if not back:
+            return None
+        end = max(back) + 1
+        region = ops[i:end]
+        inside = {op.name for op in region if isinstance(op, Label)}
+        for label in inside:
+            for j in jumps.get(label, ()):
+                if not (i <= j < end) and not (j == i - 1 and label == head and isinstance(ops[j], Jump)):
+                    return None                 # entered elsewhere
+        before = out[-1] if out else None
+        if before is not None and not before.falls_through() and \
+                not (isinstance(before, Jump) and before.name == head):
+            return None
+        m = self.machine
+        m.fresh()
+        env = _RegionEnv(consts)
+        try:
+            exit_ = m.run_region(region, env, block)
+            return self.loop_values(fn, ops, i, end, consts, fn_index, available, inside, exit_, env)
+        except Stop:
+            return None
+        finally:
+            m.fills = {}                        # the run's, written or dropped
+
+    def loop_values(self, fn: Function, ops: list, i: int, end: int, consts: Constants, fn_index: int,
+                    available: set[str], inside: set[str], exit_: "_Exit", env: "_RegionEnv"):
+        """What fold_loop gives for a loop that ran and left by `exit_`, or None."""
+        head = ops[i].name
+        target = exit_.label
+        if target is None:
+            after = ops[end] if end < len(ops) else None
+            if not isinstance(after, Label):
+                return None                     # off its end into the next block's code
+            target = after.name
+        defined = {t.name for op in ops[i:end] for t in op.targets() if isinstance(t, StackVar)}
+        read: set[str] = set()
+        for j, op in enumerate(ops):
+            if i <= j < end:
+                continue
+            if isinstance(op, Phi):
+                for label, v in op.sources:
+                    if label not in inside or label == exit_.block:
+                        read |= {x.name for x in v.flatten() if isinstance(x, StackVar)}
+            else:
+                own = {t.name for t in op.targets() if isinstance(t, StackVar)}
+                read |= {x.name for x in op.all_params() if isinstance(x, StackVar)} - own
+        live = sorted(defined & read)
+        if any(n not in env.local for n in live):
+            return None
+        types = dict(fn.stack_vars.fields)
+        if any(n not in types for n in live):
+            return None
+        # What it leaves, written back as one struct of its values, in name order.
+        shape = Struct(tuple((n, types[n]) for n in live))
+        start = self.counter[0]
+        builder = self.builder_for(consts, fn_index, available)
+        try:
+            filled = self.emit_fills(builder)
+            packed = builder.value(Struct_({n: env.local[n] for n in live}), shape, False)
+        except Stop:
+            self.counter[0] = start
+            return None
+        values = [(n, types[n], rp) for n, rp in packed.values]
+        self.commit_into(builder, filled, consts, available)
+        moves = []
+        for n, ty, rp in values:
+            consts.define(StackVar(ty, n), rp)
+            moves.append(Move(StackVar(ty, n), rp))
+        self.new_vars.extend(builder.vars)
+        return [ops[i]] + builder.ops + moves + [Jump(target)], end, (target, exit_.block, head, inside)
+
+    # ── The statics a run filled ─────────────────────────────────────────────
+
+    def emit_fills(self, builder: "Builder") -> dict[str, Global]:
+        """The statics the run late-wrote, each with its filled field: the
+        values written first, as statics too (a static holds no code-built
+        object), so that what the call returns shares them."""
+        m = self.machine
+        filled: dict[str, Global] = {}
+        for (name, field), v in sorted(m.fills.items(), key=lambda kv: kv[0]):
+            g = filled.get(name) or self.app.globals[name]
+            ftype = dict(self.app.objects[g.object_name].fields.fields)[field]
+            rp = builder.value(v, ftype, True)
+            filled[name] = dataclasses.replace(g, init=NewStruct(tuple(
+                (n, rp if n == field else x) for n, x in g.init.values)))
+        for name in filled:
+            m.statics.pop(name, None)           # decoded afresh, filled, from here on
+        return filled
+
+    # ── Keeping a fold ───────────────────────────────────────────────────────
+
+    def builder_for(self, consts: Constants, fn_index: int, available: set[str]) -> "Builder":
+        """A Builder writing a value back into function `fn_index`, its
+        variables numbered on from those already added."""
+        return Builder(self.machine, self.counter, consts, self.literals, f"$lit{fn_index}$",
+                       self.var_base + len(self.new_vars), available)
+
+    def commit_into(self, builder: "Builder", filled: dict[str, Global], consts: Constants,
+               available: set[str]) -> None:
+        """What a folded value needs, kept: the statics its run filled, its
+        statics and literals, and its constructions as the function's own."""
+        self.app.globals.update(filled)
+        # The literals ARE their shapes from here on: what the code builds is
+        # what a later run reads — an object made static, the static.
+        for o, fields, items in builder.shaped:
+            o.fields = {n: _as_statics(x, builder.names) for n, x in fields.items()}
+            o.items = None if items is None else [_as_statics(x, builder.names) for x in items]
+        self.literals.update(builder.literals)
+        self.app.globals.update(builder.globals)
+        for reg_name, o in builder.objects:
+            consts.adopt(reg_name, o)
+            available.add(reg_name)
+
+
+def fold_literal_calls(app: Application, step_budget: int = STEP_LIMIT) -> tuple[Application, bool]:
+    """Stage 1: each call whose arguments are literals is run, and its value
+    written back as constructions — a literal for the next call to consume;
+    and whether a loop of a function's own code was run, so that another
+    round may find more. A run of more than `step_budget` operations stops,
+    and its call stays."""
+    stage = _Stage1(app, step_budget)
+    return stage.run(), stage.ran_loops
+
+
+# ── Stage 1: dropping what folding left unread ──────────────────────────────
+
 def _drop_dead_constructions(ops: list) -> list:
     """Remove what folding left unread: each construction (a NewObject and its
     initialisation stores) whose object nothing else reads, and each plain
@@ -1202,212 +1594,23 @@ def _drop_dead_constructions(ops: list) -> list:
         ops = kept
 
 
-class _Stage1:
-    def __init__(self, app: Application, step_budget: int):
-        self.app = dataclasses.replace(app, functions=dict(app.functions), globals=dict(app.globals))
-        self.machine = Machine(self.app, step_budget)
-        # Stage 1 runs in rounds (compiler.py): each numbers its statics, and
-        # each function's new variables, on from the last round's.
-        self.counter = [_next_index(app.globals, _STATIC_PREFIX)]
-        self.literals: dict[str, str] = {}
-
-    def fold_call(self, op: Call, consts: Constants, fn_index: int, available: set[str]) -> list | None:
-        """The ops that build the call's value, ending in the Move into its
-        register; or None when the call stays."""
-        f = op.function
-        if not isinstance(f, GlobalFunction) or f.object is not None or f.external or f.c_symbol:
-            return None
-        callee = self.app.functions.get(f.name)
-        if callee is None or skipped(f.name) or op.register is None or op.musttail or op.impure:
-            return None
-        args = _constant_args(self.machine, op.parameters, consts)
-        if args is None:
-            return None
-        m = self.machine
-        m.steps, m.depth = 0, 0
-        m.written = set()
-        start = self.counter[0]
-        builder = Builder(m, self.counter, consts, self.literals, f"$lit{fn_index}$", self.var_base + len(self.new_vars),
-                          available)
-        try:
-            value = m.run_call(f.name, args)
-            rp = builder.value(value, callee.result, False)
-        except Stop:
-            self.counter[0] = start
-            return None
-        # The literals ARE their shapes from here on: what the code builds is
-        # what a later run reads.
-        for o, fields, items in builder.shaped:
-            o.fields, o.items = fields, items
-        self.literals.update(builder.literals)
-        self.app.globals.update(builder.globals)
-        for reg_name, o in builder.objects:
-            consts.adopt(reg_name, o)
-            available.add(reg_name)
-        consts.define(op.register, rp)
-        self.new_vars.extend(builder.vars)
-        return builder.ops + [Move(op.register, rp)]
-
-    def fold_loop(self, fn: Function, ops: list, jumps: dict[str, list[int]], i: int, consts: Constants,
-                  fn_index: int, available: set[str], block: str | None, out: list):
-        """`ops[i]` is a Label; when it heads a loop of the function's own
-        code — one entered only here, from `block` (falling in, or by the
-        jump just before it), its starting values constants — run it. On
-        success: the loop's head label, then the ops that build what it
-        leaves (each variable it defines and the code after it reads), then
-        a jump to where it left — its own block, so the block it was entered
-        from keeps every edge it had; the index after the loop; and what the
-        Phis that named its blocks need rewritten. Else None."""
-        head = ops[i].name
-        back = [j for j in jumps.get(head, ()) if j > i]
-        if not back:
-            return None
-        end = max(back) + 1
-        region = ops[i:end]
-        inside = {op.name for op in region if isinstance(op, Label)}
-        for label in inside:
-            for j in jumps.get(label, ()):
-                if not (i <= j < end) and not (j == i - 1 and label == head and isinstance(ops[j], Jump)):
-                    return None                 # entered elsewhere
-        before = out[-1] if out else None
-        if before is not None and not before.falls_through() and \
-                not (isinstance(before, Jump) and before.name == head):
-            return None
-        m = self.machine
-        m.steps, m.depth = 0, 0
-        m.written = set()
-        env = _RegionEnv(consts)
-        try:
-            exit_ = m.run_region(region, env, block)
-        except Stop:
-            return None
-        target = exit_.label
-        if target is None:
-            after = ops[end] if end < len(ops) else None
-            if not isinstance(after, Label):
-                return None                     # off its end into the next block's code
-            target = after.name
-        defined = {t.name for op in region for t in op.targets() if isinstance(t, StackVar)}
-        read: set[str] = set()
-        for j, op in enumerate(ops):
-            if i <= j < end:
-                continue
-            if isinstance(op, Phi):
-                for label, v in op.sources:
-                    if label not in inside or label == exit_.block:
-                        read |= {x.name for x in v.flatten() if isinstance(x, StackVar)}
-            else:
-                own = {t.name for t in op.targets() if isinstance(t, StackVar)}
-                read |= {x.name for x in op.all_params() if isinstance(x, StackVar)} - own
-        live = sorted(defined & read)
-        if any(n not in env.local for n in live):
-            return None
-        types = dict(fn.stack_vars.fields)
-        if any(n not in types for n in live):
-            return None
-        # What it leaves, written back as one struct of its values, in name order.
-        shape = Struct(tuple((n, types[n]) for n in live))
-        start = self.counter[0]
-        builder = Builder(m, self.counter, consts, self.literals, f"$lit{fn_index}$", self.var_base + len(self.new_vars),
-                          available)
-        try:
-            packed = builder.value(Struct_({n: env.local[n] for n in live}), shape, False)
-        except Stop:
-            self.counter[0] = start
-            return None
-        values = [(n, types[n], rp) for n, rp in packed.values]
-        for o, fields, items in builder.shaped:
-            o.fields, o.items = fields, items
-        self.literals.update(builder.literals)
-        self.app.globals.update(builder.globals)
-        for reg_name, o in builder.objects:
-            consts.adopt(reg_name, o)
-            available.add(reg_name)
-        moves = []
-        for n, ty, rp in values:
-            consts.define(StackVar(ty, n), rp)
-            moves.append(Move(StackVar(ty, n), rp))
-        self.new_vars.extend(builder.vars)
-        return [ops[i]] + builder.ops + moves + [Jump(target)], end, (target, exit_.block, head, inside)
-
-    def fold_function(self, name: str, fn_index: int) -> None:
-        fn = self.app.functions[name]
-        ops = list(fn.ops)
-        consts = Constants(self.machine, ops)
-        self.new_vars: list[tuple[str, Type]] = []
-        self.var_base = _next_index(dict(fn.stack_vars.fields), f"$lit{fn_index}$")
-        out: list = []
-        changed = False
-        # The constructions built earlier in the current block: there, and
-        # only there, their registers are certain to hold them.
-        available: set[str] = set()
-        block: str | None = None                # the current block's label
-        exits: list[tuple[str, str | None, str | None, set[str]]] = []
-        jumps: dict[str, list[int]] = {}        # each label's branches in, by op index
-        for j, op in enumerate(ops):
-            for t in op.branch_targets():
-                jumps.setdefault(t, []).append(j)
-        i = 0
-        while i < len(ops):
-            op = ops[i]
-            loop = self.fold_loop(fn, ops, jumps, i, consts, fn_index, available, block, out) \
-                if isinstance(op, Label) else None
-            if loop is not None:
-                replacement, i, exit_ = loop
-                out.extend(replacement)
-                exits.append(exit_)
-                block = op.name                 # the loop's head now labels its values
-                changed = True
-                continue
-            if isinstance(op, Label):
-                available = set()
-                block = op.name
-            folded = self.fold_call(op, consts, fn_index, available) if isinstance(op, Call) else None
-            if folded is None:
-                out.append(op)
-                if isinstance(op, NewObject) and isinstance(op.register, StackVar):
-                    available.add(op.register.name)
-            else:
-                out.extend(folded)
-                changed = True
-            i += 1
-        out = _rejoined(out, exits)
-        if changed:
-            stack_vars = dataclasses.replace(fn.stack_vars, fields=fn.stack_vars.fields + tuple(self.new_vars))
-            fn = dataclasses.replace(fn, ops=tuple(_drop_dead_constructions(out)), stack_vars=stack_vars)
-            if exits:
-                # The exits the runs did not take are unreached now: strip
-                # them, and the joins they fed are copies for the next round.
-                fn = single_edge_copies(fn.strip_unused_operations())
-                self.ran_loops = True
-            self.app.functions[name] = fn
-
-    def run(self) -> Application:
-        self.ran_loops = False
-        for i, name in enumerate(list(self.app.functions)):
-            if not skipped(name):
-                self.fold_function(name, i)
-        return self.app
-
-
-def fold_literal_calls(app: Application, step_budget: int = STEP_LIMIT) -> tuple[Application, bool]:
-    """Stage 1: each call whose arguments are literals is run, and its value
-    written back as constructions — a literal for the next call to consume;
-    and whether a loop of a function's own code was run, so that another
-    round may find more. A run of more than `step_budget` operations stops,
-    and its call stays."""
-    stage = _Stage1(app, step_budget)
-    return stage.run(), stage.ran_loops
-
-
 # ── Stage 2 helper: a global whose initialiser is a literal ──────────────────
+
+def lazy_globals(app: Application) -> int:
+    """How many globals are still lazy: computed at run time on first read."""
+    return sum(1 for g in app.globals.values() if g.object_name and g.object_name.startswith(_STUB_PREFIX))
+
 
 def settle_globals(app: Application) -> Application:
     """Each lazy global whose initialiser just returns a constant is that
     constant: every read of it becomes the constant, and its forcing at
-    startup goes, so the global and its initialiser fall away."""
+    startup goes, so the global and its initialiser fall away. A constant
+    that needs literal globals of its own (a computed string) brings them,
+    numbered on from the app's; an object stays for stage 2's statics."""
     machine = Machine(app)
     settled: dict[str, RParam] = {}
+    counter = [_next_index(app.globals, _STATIC_PREFIX)]
+    literals: dict[str, Global] = {}
     for name in sorted(app.globals):
         g = app.globals[name]
         if not (g.object_name and g.object_name.startswith(_STUB_PREFIX) and isinstance(g.init, NewStruct)):
@@ -1420,15 +1623,19 @@ def settle_globals(app: Application) -> Application:
         if not isinstance(ret, Return):
             continue
         consts = Constants(machine, list(fn.ops))
-        emitter = Emitter(machine, [0], {})
+        start = counter[0]
+        emitter = Emitter(machine, counter, {})
         try:
             value = machine.eval(ret.value, consts)
             rp = emitter.value(value, fn.result, False)
         except Stop:
+            counter[0] = start
             continue
-        if isinstance(value, Obj) or emitter.globals or not _settles(rp):
+        if isinstance(value, Obj) or not _settles(rp):
+            counter[0] = start
             continue
         settled[name] = rp
+        literals.update(emitter.globals)
     if not settled:
         return app
 
@@ -1457,7 +1664,7 @@ def settle_globals(app: Application) -> Application:
             else:
                 ops.append(op)
         functions[name] = dataclasses.replace(fn, ops=tuple(ops)) if ops != list(fn.ops) else fn
-    return dataclasses.replace(app, functions=functions)
+    return dataclasses.replace(app, functions=functions, globals={**app.globals, **literals})
 
 
 def _settles(rp: RParam) -> bool:

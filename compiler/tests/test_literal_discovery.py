@@ -267,6 +267,124 @@ fun main(): Int
 """
 _REGEX_CALL = re.compile(r"\bSystem__Regex_\w+\(")
 
+# Globals that are constants, strings among them, settle: no initialiser of
+# theirs is left to run at startup. One that reads the command line is not a
+# constant, and neither is one built from it.
+_STRING_GLOBALS = """namespace Test
+import System
+import System::Containers
+
+let NAME: String = "Bob"
+let SIZE: Int = 42
+let greeting: String = "Hello, " + NAME + "!"
+let sentence: String = $"Before {NAME} drives {SIZE} miles"
+let label: String = "n=" + String(12345)
+
+fun numbers(lo: Int, hi: Int): String => fold(Array<Int>(hi - lo + 1, (i) => lo + i), "", (acc, i) => acc + String(i) + ",")
+let a: String = numbers(1, 20)
+let b: String = numbers(21, 40)
+let c: String = a + b
+
+let joined: String = join(List("x", "y", "z"), "-")
+
+let late: String = sizeAtLeast(args(), 2) ? "x" : "y"
+let built: String = late + "!"
+
+fun [inline(never)] use(s: String, picked: Bool): Int => picked ? 1 : length(s)
+
+fun main(): Int
+  let p = sizeAtLeast(args(), 9)
+  ret use(greeting, p) + use(sentence, p) + use(label, p) + use(c, p) + use(joined, p) + use(built, p) - 162
+"""
+
+# The same strings as locals in main: each is a literal, built by nothing.
+_LOCAL_STRINGS = """namespace Test
+import System
+import System::Containers
+
+let NAME: String = "Bob"
+let SIZE: Int = 42
+
+fun [inline(never)] use(s: String, picked: Bool): Int => picked ? 1 : length(s) - 37
+
+fun main(): Int
+  let greeting = "Hello, " + NAME + "!"
+  let sentence = $"Before {NAME} drives {SIZE} miles"
+  ret use(greeting + sentence, sizeAtLeast(args(), 2))
+"""
+
+# The list version of a, b and c: c links onto a's last node, so c is a's
+# nodes then b's, and all of them are static once each.
+_LIST_GLOBALS = """namespace Test
+import System
+import System::Containers
+
+fun upTo(lo: Int, hi: Int): List<Int> => fold(Array<Int>(hi - lo + 1, (i) => lo + i), List<Int>(), (acc, i) => append(acc, i))
+let a: List<Int> = upTo(1, 20)
+let b: List<Int> = upTo(21, 40)
+let c: List<Int> = concat(a, b)
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+fun [inline(never)] use(x: List<Int>, y: List<Int>, z: List<Int>, picked: Bool): Int
+  ret picked ? 1 : total(x) * 1000000 + total(y) * 1000 + total(z) - 210610820
+
+fun main(): Int
+  ret use(a, b, c, sizeAtLeast(args(), 2))
+"""
+
+
+# Several concatenations and an append onto the same list globals: each is
+# evaluated seeing the links the earlier ones made, so all are static.
+_SHARED_CONCATS = """namespace Test
+import System
+import System::Containers
+
+fun upTo(lo: Int, hi: Int): List<Int> => fold(Array<Int>(hi - lo + 1, (i) => lo + i), List<Int>(), (acc, i) => append(acc, i))
+let a: List<Int> = upTo(1, 5)
+let b: List<Int> = upTo(6, 10)
+let c: List<Int> = concat(a, b)
+let d: List<Int> = concat(a, b)
+let e: List<Int> = concat(b, a)
+let f: List<Int> = append(a, 99)
+let g: List<Int> = concat(c, e)
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+fun [inline(never)] use(x: Int, picked: Bool): Int => picked ? 1 : x - 389
+
+fun main(): Int
+  ret use(total(c) + total(d) + total(e) + total(f) + total(g), sizeAtLeast(args(), 2))
+"""
+
+
+# A run links node 6 onto a's last node, a static's empty field: node 6 is a
+# static from then on, though the Box the code builds holds it. A later run,
+# reaching node 6 through the Box, links node 7 onto that static too.
+_FILL_THROUGH_A_CONSTRUCTION = """namespace Test
+import System
+import System::Containers
+
+fun upTo(lo: Int, hi: Int): List<Int> => fold(Array<Int>(hi - lo + 1, (i) => lo + i), List<Int>(), (acc, i) => append(acc, i))
+let a: List<Int> = upTo(1, 5)
+
+class Box(l: List<Int>, pad: Int, q: Int, r: Int, s: Int, t: Int, u: Int, v: Int, w: Int)
+
+fun [inline(never)] mk(n: Int): Box => Box(append(a, n), 1, 2, 3, 4, 5, 6, 7, 8)
+fun [inline(never)] more(b: Box, n: Int): List<Int> => append(b.l, n)
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+fun [inline(never)] use(x: List<Int>, y: List<Int>, picked: Bool): Int => picked ? 1 : total(x) + total(y) - 49
+
+fun main(): Int
+  let bx = mk(6)
+  let z = more(bx, 7)
+  ret use(bx.l, z, sizeAtLeast(args(), 2))
+"""
+
+
+def _initialiser(code: str, name: str) -> bool:
+    """Whether global `name` still has an initialiser to run at startup."""
+    return re.search(r"\n\S+ _lambdas__lambda_Test__" + name + r"_\w*\(object_t\* this\)\n\{", code) is not None
+
 class TestLiteralDiscovery(TestCase):
     def test_a_constant_array_in_a_function_is_static_data(self):
         for level in (1, 3):
@@ -357,6 +475,35 @@ class TestLiteralDiscovery(TestCase):
         # The same pattern, with too few steps to compile it: the call stays.
         code = _c(_REGEX_GLOBAL, 3, args=("--literal-step-budget", "10"))
         self.assertRegex(code, _REGEX_CALL, "a run finished beyond its step budget")
+
+    def test_constant_string_globals_settle(self):
+        code = _c(_STRING_GLOBALS, 3)
+        for name in ("greeting", "sentence", "label", "a", "b", "c", "joined"):
+            self.assertFalse(_initialiser(code, name), f"{name} is still built at startup")
+        for name in ("late", "built"):
+            self.assertTrue(_initialiser(code, name), f"{name} reads the command line, but was settled")
+
+    def test_concats_onto_shared_globals_are_static(self):
+        code = _c(_SHARED_CONCATS, 3)
+        for name in ("c", "d", "e", "f", "g"):
+            self.assertFalse(_initialiser(code, name), f"{name} is still built at startup")
+
+    def test_constant_local_strings_are_literals(self):
+        body = _body(_c(_LOCAL_STRINGS, 3), "object_t* Test__main")
+        self.assertNotRegex(body, r"\bstr_(append|concat_n|ascii)\w*\(", "a string in main is still built at run time")
+
+    def test_list_globals_share_their_nodes(self):
+        code = _c(_LIST_GLOBALS, 3)
+        self.assertFalse(_initialiser(code, "c"), "c is still built at startup")
+        nodes = len(re.findall(r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_System__Containers___ListNode", code))
+        self.assertEqual(40, nodes, "c's nodes are not a's and b's own")
+
+    def test_a_fill_reached_through_a_construction_is_the_static(self):
+        code = _c(_FILL_THROUGH_A_CONSTRUCTION, 3)
+        nodes = len(re.findall(r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_System__Containers___ListNode", code))
+        self.assertEqual(7, nodes, "nodes 1 to 7 are not all static")
+        self.assertNotRegex(code, r"\(\(object_t\*\)0\)\n  , INTEGER_LITERAL_1\(0, 6\)",
+                            "node 7 is not linked onto node 6's static")
 
     def test_it_can_be_turned_off(self):
         # --no-literal-discovery: the array is built at run time again.
