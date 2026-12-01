@@ -11,6 +11,25 @@
 #     literals becomes a static global; a lazy global whose initialiser is now
 #     a constant is that constant.
 #
+# A settled global is a constant for every initialiser and call that reads it
+# (#169), so both stages run again while globals settle (ccLiteralsAndStatics
+# in create_c_code.yafl): the program's globals are evaluated as a whole, each
+# seeing what the earlier ones built. A runtime operation in the code itself
+# on constants (str_concat_n for an interpolation, str_ascii and str_wchar for
+# String(Int)) folds too, not only a call (ldFoldInvoke).
+#
+# Fills: a run may late-write an empty field of a [shareable] static — an
+# append linking onto a list global's last node — so lists built from list
+# globals share their nodes. A fill's life, in order:
+#   * the run records it (LdSt.stFills, set in ldPinSet) and reads it back
+#     (ldRead); every run starts with none (ldFresh);
+#   * a kept fold writes it into the static's initialiser, its value made
+#     static too (ldEmitFills, ldFillOne), and the value written back reads
+#     such an object as the static (ldEmit's LdObj case);
+#   * the constructions the code now builds hold that static, not the run's
+#     object (ldApplyShapes, ldAsStatics), so a later run reaching it through
+#     them fills the static, as at run time.
+#
 # A call that aborts, has an effect, runs out of budget, reaches an operation
 # the interpreter does not model, or makes too much data stays where it is:
 # nothing is run ahead of where the program runs it.
@@ -1589,6 +1608,45 @@ fun ldFoldOp(acc: LdFoldAcc, op: Op, index: Int): LdFoldAcc => match(op)
     (x: RParam)      => acc.faAvail)
   (o: Op)           => with acc(faOut = push(acc.faOut, op))
 
+# ── stage 1: folding a call ──────────────────────────────────────────────────
+
+# The constant arguments of a candidate call, or None when it is not one.
+fun ldCandidateArgs(ps: LdPass, c: OpCall, consts: LdConsts): LdCand|None
+  ret match(c.callFunction)
+    (gf: RpGlobalFunction) => gf.object is None && !gf.external && gf.cSymbol is None
+        && !(c.callRegister is None) && !c.callMusttail && !c.callImpure && !ldSkipped(gf.name)
+      ? match(appFunction(ps.lpApp, gf.name))
+          (callee: CgFunction) => match(ldEval(ps.lpApp, ps.lpSt, LdConstEnv(consts, setEmpty()), c.callParameters))
+            (s2: LdStruct) => LdCand(callee, ldStructValues(s2))
+            (o: LdVal)     => None
+            (e: LdFail)    => None
+          ()                   => None
+      : None
+    (o: RParam)            => None
+
+fun ldFoldCall(acc: LdFoldAcc, c: OpCall, index: Int): LdFoldAcc
+  ret match(ldCandidateArgs(acc.faPass, c, acc.faConsts))
+    (cand: LdCand) => ldRunCall(acc, c, cand, index)
+    ()             => with acc(faOut = push(acc.faOut, c))
+
+# Run the call; on success write its value back as constructions, ending in
+# the Move into the call's register.
+fun ldRunCall(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int): LdFoldAcc
+  let ps = acc.faPass
+  let st0 = with ldFresh(ps.lpSt)(stRunFirst = ps.lpSt.stNext)
+  ret match(ldCall(ps.lpApp, st0, 0, cand.callee.fnName, LdNull(), cand.args))
+    (ok: LdOk)   => ldWriteBack(with acc(faPass = with ps(lpSt = with ok.okSt(stRunFirst = -1))), c, cand, index, ok)
+    (s2: LdStop) => with acc(faPass = with ps(lpSt = with s2.lsSt(stRunFirst = -1)), faOut = push(acc.faOut, c))
+
+fun ldWriteBack(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int, ok: LdOk): LdFoldAcc
+  let ps = acc.faPass
+  let em0 = ldBuilderFor(acc, ok.okSt.stWritten, index)
+  ret match(ldEmitFills(ps.lpApp, ok.okSt, em0) ?> (em1: LdEm) => ldEmit(ps.lpApp, ok.okSt, em1, ok.okV, cand.callee.fnResult, false))
+    (out: LdEmitted) => ldCommitBuild(acc, c, out)
+    (e: LdFail)      => with acc(faOut = push(acc.faOut, c))
+
+# ── stage 1: folding a runtime operation in the code ─────────────────────────
+
 # A runtime operation on constants in the code itself (joining strings, an
 # interpolation): its value, when it is a constant the interpreter carries
 # whole, becomes a literal.
@@ -1612,6 +1670,8 @@ fun ldInvokeEmit(acc: LdFoldAcc, m: OpMove, v: LdAtom, index: Int): LdFoldAcc|No
   ret match(ldEmit(ps.lpApp, ps.lpSt, em0, v, rpGetType(m.moveTarget), false))
     (out: LdEmitted) => ldCommitInto(acc, m.moveTarget, with m(moveSource = out.edRp), out)
     (e: LdFail)      => None
+
+# ── stage 1: folding a loop of the function's own code ───────────────────────
 
 # `ops[i]` is a Label; when it heads a loop of the function's own code — one
 # entered only here, from `block` (falling in, or by the jump just before
@@ -1743,40 +1803,7 @@ fun ldRejoinedPhi(ph: OpPhi, e: LdLoopExit, taken: Bool): OpPhi
   ret OpPhi(ph.phiTarget, map(kept, (s2) => taken && s2.sourceLabel == e.leLeft ? OpPhiSource(e.leHead, s2.sourceValue) : s2),
             ph.phiSavedVars)
 
-# The constant arguments of a candidate call, or None when it is not one.
-fun ldCandidateArgs(ps: LdPass, c: OpCall, consts: LdConsts): LdCand|None
-  ret match(c.callFunction)
-    (gf: RpGlobalFunction) => gf.object is None && !gf.external && gf.cSymbol is None
-        && !(c.callRegister is None) && !c.callMusttail && !c.callImpure && !ldSkipped(gf.name)
-      ? match(appFunction(ps.lpApp, gf.name))
-          (callee: CgFunction) => match(ldEval(ps.lpApp, ps.lpSt, LdConstEnv(consts, setEmpty()), c.callParameters))
-            (s2: LdStruct) => LdCand(callee, ldStructValues(s2))
-            (o: LdVal)     => None
-            (e: LdFail)    => None
-          ()                   => None
-      : None
-    (o: RParam)            => None
-
-fun ldFoldCall(acc: LdFoldAcc, c: OpCall, index: Int): LdFoldAcc
-  ret match(ldCandidateArgs(acc.faPass, c, acc.faConsts))
-    (cand: LdCand) => ldRunCall(acc, c, cand, index)
-    ()             => with acc(faOut = push(acc.faOut, c))
-
-# Run the call; on success write its value back as constructions, ending in
-# the Move into the call's register.
-fun ldRunCall(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int): LdFoldAcc
-  let ps = acc.faPass
-  let st0 = with ldFresh(ps.lpSt)(stRunFirst = ps.lpSt.stNext)
-  ret match(ldCall(ps.lpApp, st0, 0, cand.callee.fnName, LdNull(), cand.args))
-    (ok: LdOk)   => ldWriteBack(with acc(faPass = with ps(lpSt = with ok.okSt(stRunFirst = -1))), c, cand, index, ok)
-    (s2: LdStop) => with acc(faPass = with ps(lpSt = with s2.lsSt(stRunFirst = -1)), faOut = push(acc.faOut, c))
-
-fun ldWriteBack(acc: LdFoldAcc, c: OpCall, cand: LdCand, index: Int, ok: LdOk): LdFoldAcc
-  let ps = acc.faPass
-  let em0 = ldBuilderFor(acc, ok.okSt.stWritten, index)
-  ret match(ldEmitFills(ps.lpApp, ok.okSt, em0) ?> (em1: LdEm) => ldEmit(ps.lpApp, ok.okSt, em1, ok.okV, cand.callee.fnResult, false))
-    (out: LdEmitted) => ldCommitBuild(acc, c, out)
-    (e: LdFail)      => with acc(faOut = push(acc.faOut, c))
+# ── stage 1: the statics a run filled ────────────────────────────────────────
 
 # The statics the run late-wrote, each with its filled field, among the
 # emitter's globals: the values written first, as statics too (a static holds
@@ -1812,8 +1839,10 @@ fun ldFillOne(a: CgApp, st: LdSt, got: LdFilled, fl: LdFill): LdFilled|LdFail
       ()          => LdFail(ldOpaque)
     ()            => LdFail(ldOpaque)
 
+# ── stage 1: keeping a fold ──────────────────────────────────────────────────
+
 # An emitter writing a value back into function `index` (Python's
-# _Stage1.builder), its variables numbered on from those already added;
+# _Stage1.builder_for), its variables numbered on from those already added;
 # `written`, the objects the run wrote.
 fun ldBuilderFor(acc: LdFoldAcc, written: Set<Int>, index: Int): LdEm
   let b = LdBuild(acc.faConsts.lcRegs, acc.faAvail, written, "$lit" + String(index) + "$", acc.faVarBase + ldCount(acc.faVars),
@@ -1861,6 +1890,8 @@ fun ldAsStatics(v: LdVal, names: Dict<Int, String>): LdVal => match(v)
   (s2: LdStruct) => LdStruct(s2.lsNames, ldDictAsStatics(s2.lsVals, names))
   (f: LdFun)     => LdFun(f.lfName, ldAsStatics(f.lfEnv, names))
   (x: LdVal)     => x
+
+# ── stage 1: dropping what folding left unread ───────────────────────────────
 
 # Remove what folding left unread: each construction (a NewObject and its
 # initialisation stores) whose object nothing else reads, and each plain Move
