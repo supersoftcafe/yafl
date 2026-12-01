@@ -958,6 +958,20 @@ def _objects_in(v: object) -> list:
     return []
 
 
+def _as_statics(v: object, names: dict[int, str]) -> object:
+    """`v` with each object `names` made static read as that static: code
+    that holds one holds the static, so a later run reaches the static — and
+    a late write into it is a fill, as at run time."""
+    match v:
+        case Obj() if id(v) in names:
+            return Ref(names[id(v)])
+        case Struct_(fields=fs):
+            return Struct_({n: _as_statics(x, names) for n, x in fs.items()})
+        case Fun(env=e):
+            return dataclasses.replace(v, env=_as_statics(e, names))
+    return v
+
+
 def _same(a: object, b: object) -> bool:
     """`object_same`: one object, by identity."""
     if isinstance(a, Obj) or isinstance(b, Obj):
@@ -1275,6 +1289,20 @@ class _Stage1:
         self.counter = [_next_index(app.globals, _STATIC_PREFIX)]
         self.literals: dict[str, str] = {}
 
+    def commit(self, builder: "Builder", consts: Constants, available: set[str]) -> None:
+        """What a folded run's value needs, kept: its statics and literals, and
+        its constructions as the function's own."""
+        # The literals ARE their shapes from here on: what the code builds is
+        # what a later run reads — an object made static, the static.
+        for o, fields, items in builder.shaped:
+            o.fields = {n: _as_statics(x, builder.names) for n, x in fields.items()}
+            o.items = None if items is None else [_as_statics(x, builder.names) for x in items]
+        self.literals.update(builder.literals)
+        self.app.globals.update(builder.globals)
+        for reg_name, o in builder.objects:
+            consts.adopt(reg_name, o)
+            available.add(reg_name)
+
     def filled_statics(self, builder: "Builder") -> dict[str, Global]:
         """The statics the run late-wrote, each with its filled field: the
         values written first, as statics too (a static holds no code-built
@@ -1305,7 +1333,7 @@ class _Stage1:
             return None
         m = self.machine
         m.steps, m.depth = 0, 0
-        m.written, m.fills = set(), {}
+        m.written = set()
         start = self.counter[0]
         builder = Builder(m, self.counter, consts, self.literals, f"$lit{fn_index}$", self.var_base + len(self.new_vars),
                           available)
@@ -1316,16 +1344,10 @@ class _Stage1:
         except Stop:
             self.counter[0] = start
             return None
+        finally:
+            m.fills = {}                        # the run's, written or dropped
         self.app.globals.update(filled)
-        # The literals ARE their shapes from here on: what the code builds is
-        # what a later run reads.
-        for o, fields, items in builder.shaped:
-            o.fields, o.items = fields, items
-        self.literals.update(builder.literals)
-        self.app.globals.update(builder.globals)
-        for reg_name, o in builder.objects:
-            consts.adopt(reg_name, o)
-            available.add(reg_name)
+        self.commit(builder, consts, available)
         consts.define(op.register, rp)
         self.new_vars.extend(builder.vars)
         return builder.ops + [Move(op.register, rp)]
@@ -1340,7 +1362,7 @@ class _Stage1:
             return None
         m = self.machine
         m.steps, m.depth = 0, 0
-        m.written, m.fills = set(), {}
+        m.written = set()
         try:
             value = m.eval(src, consts)
         except Stop:
@@ -1387,19 +1409,28 @@ class _Stage1:
             return None
         m = self.machine
         m.steps, m.depth = 0, 0
-        m.written, m.fills = set(), {}
+        m.written = set()
         env = _RegionEnv(consts)
         try:
             exit_ = m.run_region(region, env, block)
+            return self.loop_values(fn, ops, i, end, consts, fn_index, available, inside, exit_, env)
         except Stop:
             return None
+        finally:
+            m.fills = {}                        # the run's, written or dropped
+
+    def loop_values(self, fn: Function, ops: list, i: int, end: int, consts: Constants, fn_index: int,
+                    available: set[str], inside: set[str], exit_: "_Exit", env: "_RegionEnv"):
+        """What fold_loop gives for a loop that ran and left by `exit_`, or None."""
+        m = self.machine
+        head = ops[i].name
         target = exit_.label
         if target is None:
             after = ops[end] if end < len(ops) else None
             if not isinstance(after, Label):
                 return None                     # off its end into the next block's code
             target = after.name
-        defined = {t.name for op in region for t in op.targets() if isinstance(t, StackVar)}
+        defined = {t.name for op in ops[i:end] for t in op.targets() if isinstance(t, StackVar)}
         read: set[str] = set()
         for j, op in enumerate(ops):
             if i <= j < end:
@@ -1430,13 +1461,7 @@ class _Stage1:
             return None
         self.app.globals.update(filled)
         values = [(n, types[n], rp) for n, rp in packed.values]
-        for o, fields, items in builder.shaped:
-            o.fields, o.items = fields, items
-        self.literals.update(builder.literals)
-        self.app.globals.update(builder.globals)
-        for reg_name, o in builder.objects:
-            consts.adopt(reg_name, o)
-            available.add(reg_name)
+        self.commit(builder, consts, available)
         moves = []
         for n, ty, rp in values:
             consts.define(StackVar(ty, n), rp)

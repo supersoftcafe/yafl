@@ -741,3 +741,31 @@ fun [test("concatenations onto shared globals each read as themselves")] check()
     ret assertEqStr(program(),
                     "1.2.3.4.5.|6.7.8.9.10.|1.2.3.4.5.6.7.8.9.10.|1.2.3.4.5.6.7.8.9.10.|6.7.8.9.10.1.2.3.4.5.|1.2.3.4.5.99.|1.2.3.4.5.6.7.8.9.10.6.7.8.9.10.1.2.3.4.5.",
                     "program()")
+
+
+namespace CompilerTests::LiteralDiscovery::FillReachedThroughAConstruction
+
+import System
+import System::Containers
+import System::Test
+
+# mk links node 6 onto a's last node, a static's empty field, so node 6 is a
+# static from then on; the Box the code builds holds it. more reaches node 6
+# through the Box and links node 7 onto it: onto the static.
+fun upTo(lo: Int, hi: Int): List<Int> => fold(Array<Int>(hi - lo + 1, (i) => lo + i), List<Int>(), (acc, i) => append(acc, i))
+let a: List<Int> = upTo(1, 5)
+
+class Box(l: List<Int>, pad: Int, q: Int, r: Int, s: Int, t: Int, u: Int, v: Int, w: Int)
+
+fun [inline(never)] mk(n: Int): Box => Box(append(a, n), 1, 2, 3, 4, 5, 6, 7, 8)
+fun [inline(never)] more(b: Box, n: Int): List<Int> => append(b.l, n)
+
+fun render(l: List<Int>): String => fold(l, "", (acc, x) => acc + String(x) + ".")
+
+fun program(): String
+  let bx = mk(6)
+  let z = more(bx, 7)
+  ret render(a) + "|" + render(bx.l) + "|" + render(z)
+
+fun [test("a fill reached through a construction is the static")] check(): None|TestFailure
+    ret assertEqStr(program(), "1.2.3.4.5.|1.2.3.4.5.6.|1.2.3.4.5.6.7.", "program()")

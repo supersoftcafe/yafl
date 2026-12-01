@@ -1704,9 +1704,7 @@ fun ldCommitLoop(acc: LdFoldAcc, out: LdEmitted, values: List<RpNamedValue>, typ
   let ps = acc.faPass
   let em = out.edEm
   let b = ldBuildOf(em)
-  let st = fold(keys(b.bdShapes), ps.lpSt, (s2, id) => match(get(b.bdShapes, id))
-    (h: LdHeapObj) => ldPutObj(s2, id, h)
-    ()             => s2)
+  let st = ldApplyShapes(ps.lpSt, b, em.emNames)
   let regs: List<RParam> = map(values, (nv) => RpStackVar(get(types, nv.name) ?? CgVoid(), nv.name))
   let adopted = fold(b.bdObjects, acc.faConsts, (c2, o) => ldAdopt(c2, o.boName, o.boId))
   let consts: LdConsts = zipFold(regs, values, adopted, (c2: LdConsts, reg: RParam, nv: RpNamedValue) => ldDefine(c2, reg, nv.value))
@@ -1818,17 +1816,37 @@ fun ldCommitInto(acc: LdFoldAcc, reg: RParam, last: Op, out: LdEmitted): LdFoldA
   let ps = acc.faPass
   let em = out.edEm
   let b = ldBuildOf(em)
-  # The literals ARE their shapes from here on: what the code builds is what a
-  # later run reads.
-  let st = fold(keys(b.bdShapes), ps.lpSt, (s2, id) => match(get(b.bdShapes, id))
-    (h: LdHeapObj) => ldPutObj(s2, id, h)
-    ()             => s2)
+  let st = ldApplyShapes(ps.lpSt, b, em.emNames)
   let consts = ldDefine(fold(b.bdObjects, acc.faConsts, (c2, o) => ldAdopt(c2, o.boName, o.boId)), reg, out.edRp)
   let ops = push(fold(b.bdOps, acc.faOut, (arr, op) => push(arr, op)), last)
   let lits = fold(keys(em.emLits), ps.lpLiterals, (d, k) => put(d, k, get(em.emLits, k) ?? ""))
   ret LdFoldAcc(LdPass(fold(em.emGlobals, ps.lpApp, appPutGlobal), st, em.emCounter, lits, ps.lpLooped),
                 ops, consts, concat(acc.faVars, b.bdVars), true,
                 fold(b.bdObjects, acc.faAvail, (s2, o) => setAdd(s2, o.boName)), acc.faVarBase)
+
+# The literals ARE their shapes from here on: what the code builds is what a
+# later run reads — an object made static (`names`), the static.
+fun ldApplyShapes(st: LdSt, b: LdBuild, names: Dict<Int, String>): LdSt =>
+  fold(keys(b.bdShapes), st, (s2, id) => match(get(b.bdShapes, id))
+    (h: LdHeapObj) => ldPutObj(s2, id, with h(hoFields = ldDictAsStatics(h.hoFields, names),
+                                              hoItems = ldDictAsStatics(h.hoItems, names)))
+    ()             => s2)
+
+fun ldDictAsStatics<K>(d: Dict<K, LdVal>, names: Dict<Int, String>): Dict<K, LdVal> where BasicEquality<K> =>
+  fold(keys(d), d, (d2, k) => match(get(d, k))
+    (v: LdVal) => put(d2, k, ldAsStatics(v, names))
+    ()         => d2)
+
+# `v` with each object `names` made static read as that static: code that
+# holds one holds the static, so a later run reaches the static — and a late
+# write into it is a fill, as at run time.
+fun ldAsStatics(v: LdVal, names: Dict<Int, String>): LdVal => match(v)
+  (o: LdObj)     => match(get(names, o.loId))
+    (n: String) => LdRef(n)
+    ()          => v
+  (s2: LdStruct) => LdStruct(s2.lsNames, ldDictAsStatics(s2.lsVals, names))
+  (f: LdFun)     => LdFun(f.lfName, ldAsStatics(f.lfEnv, names))
+  (x: LdVal)     => x
 
 # Remove what folding left unread: each construction (a NewObject and its
 # initialisation stores) whose object nothing else reads, and each plain Move

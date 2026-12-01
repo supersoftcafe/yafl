@@ -356,6 +356,31 @@ fun main(): Int
 """
 
 
+# A run links node 6 onto a's last node, a static's empty field: node 6 is a
+# static from then on, though the Box the code builds holds it. A later run,
+# reaching node 6 through the Box, links node 7 onto that static too.
+_FILL_THROUGH_A_CONSTRUCTION = """namespace Test
+import System
+import System::Containers
+
+fun upTo(lo: Int, hi: Int): List<Int> => fold(Array<Int>(hi - lo + 1, (i) => lo + i), List<Int>(), (acc, i) => append(acc, i))
+let a: List<Int> = upTo(1, 5)
+
+class Box(l: List<Int>, pad: Int, q: Int, r: Int, s: Int, t: Int, u: Int, v: Int, w: Int)
+
+fun [inline(never)] mk(n: Int): Box => Box(append(a, n), 1, 2, 3, 4, 5, 6, 7, 8)
+fun [inline(never)] more(b: Box, n: Int): List<Int> => append(b.l, n)
+
+fun total(l: List<Int>): Int => fold(l, 0, (acc, x) => acc + x)
+fun [inline(never)] use(x: List<Int>, y: List<Int>, picked: Bool): Int => picked ? 1 : total(x) + total(y) - 49
+
+fun main(): Int
+  let bx = mk(6)
+  let z = more(bx, 7)
+  ret use(bx.l, z, sizeAtLeast(args(), 2))
+"""
+
+
 def _initialiser(code: str, name: str) -> bool:
     """Whether global `name` still has an initialiser to run at startup."""
     return re.search(r"\n\S+ _lambdas__lambda_Test__" + name + r"_\w*\(object_t\* this\)\n\{", code) is not None
@@ -472,6 +497,13 @@ class TestLiteralDiscovery(TestCase):
         self.assertFalse(_initialiser(code, "c"), "c is still built at startup")
         nodes = len(re.findall(r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_System__Containers___ListNode", code))
         self.assertEqual(40, nodes, "c's nodes are not a's and b's own")
+
+    def test_a_fill_reached_through_a_construction_is_the_static(self):
+        code = _c(_FILL_THROUGH_A_CONSTRUCTION, 3)
+        nodes = len(re.findall(r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_System__Containers___ListNode", code))
+        self.assertEqual(7, nodes, "nodes 1 to 7 are not all static")
+        self.assertNotRegex(code, r"\(\(object_t\*\)0\)\n  , INTEGER_LITERAL_1\(0, 6\)",
+                            "node 7 is not linked onto node 6's static")
 
     def test_it_can_be_turned_off(self):
         # --no-literal-discovery: the array is built at run time again.
