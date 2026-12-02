@@ -39,7 +39,7 @@ import Bootstrap::Types
 # ── 1. unique naming (lambdas.py:22-31) ─────────────────────────────────────
 
 fun uniqueLambdaName(lm: PeLambda, path) => "$lambdas::lambda@" + lamPathPrefix(path)
-    + hash6(lm.pelLine.plFile, lm.pelLine.plLine, lm.pelLine.plCol)
+    + hash6(lm.peLine.plFile, lm.peLine.plLine, lm.peLine.plCol)
 
 fun lamPathPrefix(path) => isEmpty(path) ? "" : join(path, "$") + "$"
 
@@ -156,7 +156,7 @@ fun cpExpr(x, path, acc) => match(x)
   (o: PeLiteral) => acc
 
 fun cpLambdaExpr(lm: PeLambda, path, acc)
-  let acc1 = cpRecord(acc, lm.pelLine, path)
+  let acc1 = cpRecord(acc, lm.peLine, path)
   let acc2 = cpStmt(lm.lamParams, path, acc1)
   let acc3 = cpExpr(lm.lamBody, path, acc2)
   ret cpSpecOpt(lm.lamRet, path, acc3)
@@ -270,7 +270,7 @@ fun dcCheckLazy(outer, acc, lz: PeLazy) => match(soleItem(findData(outer, lz.stu
                 || contains(acc.ccMap, lz.stubName)
     ? acc
     : ClCaps(put<String, Spec|None>(acc.ccMap, lz.stubName,
-                 SLazyStub(lz.lzTarget, lz.pelzLine)))
+                 SLazyStub(lz.peLine, lz.lzTarget)))
   ()         => acc
 
 # The lambda's own parameters are not captures.
@@ -306,9 +306,9 @@ fun clRemoveNames(cc: ClCaps, remove: List<String>) => ccDrop(cc, remove)
 # every synthesised node carries: it is what names the captured-`this` field,
 # and that name has to be the one classOf and replacementExprFor mint from the
 # same lambda.
-fun redirectBody(body, cpt: ClCaps, selfNames: List<String>,
+fun redirectBody(body: PExpr, cpt: ClCaps, selfNames: List<String>,
                  methodName, clsName, lamLine: PLine)
-  let lr = exprLine(body)
+  let lr = body.peLine
   ret rwExpr(body, rwOnExpr((x) =>
       redirectOne(x, ccNames(cpt), selfNames, methodName, clsName, lr,
                   lamLine)))
@@ -317,25 +317,25 @@ fun redirectOne(x, captureNames: List<String>, selfNames: List<String>,
                 methodName, clsName, lr,
                 lamLine: PLine) => match(x)
   (nm: PeName) => contains(captureNames, nm.refName)
-    ? PeDot(PeName("this", List(), lr, None),
-            capturedFieldName(nm.refName, lamLine), lr)
+    ? PeDot(lr, PeName(lr, "this", List(), None),
+            capturedFieldName(nm.refName, lamLine))
     : redirectSelfRef(nm, selfNames, methodName, lr)
   (lz: PeLazy) => contains(captureNames, lz.stubName)
-    ? PeLazy(lz.stubName, lz.lzTarget, clsName, lz.lzStubOnly, lz.pelzLine)
+    ? with lz(lzCaptured = clsName)
     : None
   (o: PExpr)   => None
 
 fun redirectSelfRef(nm: PeName, selfNames: List<String>, methodName,
                     lr) => contains(selfNames, nm.refName)
-  ? PeDot(PeName("this", List(), lr, None), methodName, lr)
+  ? PeDot(lr, PeName(lr, "this", List(), None), methodName)
   : None
 
 # ── construction (lambdas.py:137-178) ────────────────────────────────────────
 
 fun buildFunctionFromLambda(lm: PeLambda, nme, body)
-  ret PsFun(nme, List(), List(), lm.lamParams,
-            PeBlock(List(), body, "", lm.pelLine),
-            lambdaResultType(lm.lamRet), List(), lm.pelLine, inventedAt(lm.pelLine), false, false,
+  ret PsFun(lm.peLine, nme, List(), List(), lm.lamParams,
+            PeBlock(lm.peLine, List(), body, ""),
+            lambdaResultType(lm.lamRet), List(), inventedAt(lm.peLine), false, false,
             List<PStmt>())
 
 fun lambdaResultType(lamRet: Spec|None) => match(lamRet)
@@ -343,36 +343,36 @@ fun lambdaResultType(lamRet: Spec|None) => match(lamRet)
   ()              => None
 
 fun classOf(lm: PeLambda, nme, cpt: ClCaps, fn)
-  let lr = lm.pelLine
+  let lr = lm.peLine
   let names = ccNames(cpt)
   let entries = clEntries(names, cpt, lr, List())
   let paramLets = clParamLets(names, cpt, lr, List())
-  ret PsClass(nme, prepend(PAttr("final", PeInt(1, 32, lr)), List()),
+  ret PsClass(lr, nme, prepend(PAttr("final", PeInt(lr, 1, 32)), List()),
              List(),
-             PsDestructure("_", List(), STuple(entries, lr), paramLets,
-                          None, lr, false),
-             List(), List(), prepend(fn, List()), false, lr, inventedAt(lr),
+             PsDestructure(lr, "_", List(), STuple(lr, entries), paramLets,
+                          None, false),
+             List(), List(), prepend(fn, List()), false, inventedAt(lr),
              List<Spec>(), List<Slot>(), List<PStmt>())
 
 fun clEntries(ns: List<String>, cpt: ClCaps, lr: PLine, acc: List<SEntry>) =>
   fold(ns, acc, (a, x) => append(a, SEntry(capturedFieldName(x, lr), ccTypeOf(cpt, x), None)))
 
 fun clParamLets(ns: List<String>, cpt: ClCaps, lr, acc: List<PStmt>) =>
-  fold(ns, acc, (a, x) => append(a, PsLet(capturedFieldName(x, lr), List(),
+  fold(ns, acc, (a, x) => append(a, PsLet(lr, capturedFieldName(x, lr), List(),
                 List(),
-                ccTypeOf(cpt, x), None, "", List(), lr, inventedAt(lr),
+                ccTypeOf(cpt, x), None, "", List(), inventedAt(lr),
                 false, List<PStmt>())))
 
 fun captureRead(name, xtype: Spec|None, lr) => match(xtype)
   (ls: SLazyStub) => clStubRead(name, ls, lr)
-  ()              => PeName(name, List(), lr, None)
+  ()              => PeName(lr, name, List(), None)
 
 # Python reads xtype.target_type directly (Spec|None); PeLazy.lzTarget is a
 # plain Spec in the port, so an absent target keeps the plain name read —
 # unreachable in practice (lower_lazy_lets always records the target).
 fun clStubRead(name, ls: SLazyStub, lr) => match(ls.slsTarget)
-  (t2: Spec) => PeLazy(name, t2, None, true, lr)
-  ()         => PeName(name, List(), lr, None)
+  (t2: Spec) => PeLazy(lr, name, t2, None, true)
+  ()         => PeName(lr, name, List(), None)
 
 # The entry NAME is the closure field; the value still reads the outer
 # binding under the name it has here.
@@ -381,11 +381,10 @@ fun captureArgs(ns: List<String>, cpt: ClCaps, lr, acc: List<PTupEnt>) =>
                                      captureRead(n, ccTypeOf(cpt, n), lr))))
 
 fun replacementExprFor(nme, cpt: ClCaps, lr)
-  ret PeDot(PeNew(SClass(nme, List(), lr),
-                 PeTuple(captureArgs(ccNames(cpt), cpt, lr,
-                                    List()), lr),
-                 lr),
-            nme, lr)
+  ret PeDot(lr, PeNew(lr, SClass(lr, nme, List()),
+                 PeTuple(lr, captureArgs(ccNames(cpt), cpt, lr,
+                                    List()))),
+            nme)
 
 # ── 2c. the bottom-up scan (lambdas.py:181-223) ──────────────────────────────
 # export_if_lambda: one callback over the statement. The walk is bottom-up, so
@@ -425,16 +424,16 @@ fun clExportName(st) => match(st)
 
 fun clExportLambda(lm: PeLambda, r, paths: ClPaths,
                    exports: List<PStmt>)
-  let nme = clDedupName(uniqueLambdaName(lm, cpPathFor(paths, lm.pelLine)), exports)
+  let nme = clDedupName(uniqueLambdaName(lm, cpPathFor(paths, lm.peLine)), exports)
   let cpt0 = discoverCaptures(r, lm)
   let selfNames = clSelfRefNames(cpt0, lm.lamRet)
   let cpt = clRemoveNames(cpt0, selfNames)
   let redirected = redirectBody(lm.lamBody, cpt, selfNames, nme, nme,
-                                lm.pelLine)
+                                lm.peLine)
   let fn = buildFunctionFromLambda(lm, nme, redirected)
   ret isEmpty(cpt.ccMap)
-    ? ClEx(PeName(nme, List(), lm.pelLine, None), clExport(exports, fn))
-    : ClEx(replacementExprFor(nme, cpt, lm.pelLine),
+    ? ClEx(PeName(lm.peLine, nme, List(), None), clExport(exports, fn))
+    : ClEx(replacementExprFor(nme, cpt, lm.peLine),
            clExport(exports, classOf(lm, nme, cpt, fn)))
 
 # One more lifted statement on the END of the exports. They are emitted in this

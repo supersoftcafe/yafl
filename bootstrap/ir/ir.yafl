@@ -77,7 +77,7 @@ class [final] CgGlobal(globalName: String, globalType: CgType, globalInit: RPara
 # ── small shared helpers ─────────────────────────────────────────────────────
 
 # The default is unreachable: only used at in-bounds indices.
-fun forceOp(x: Op|None): Op => x ?? OpAbort("", Dict())
+fun forceOp(x: Op|None): Op => x ?? OpAbort(Dict(), "")
 
 fun pyStrOpt(o: String|None)
   # Mirrors Python's f"{value}" on a str|None: None interpolates as "None".
@@ -141,9 +141,8 @@ fun arrayOf4<T>(a: T, b: T, c: T, d: T): Array<T> => push<T>(arrayOf<T>(a, b, c)
 fun arrayOf5<T>(a: T, b: T, c: T, d: T, e: T): Array<T> => pushAll<T>(arrayOf<T>(a, b, c), arrayOf<T>(d, e))
 
 fun cgFunctionWith(f: CgFunction, ops, stackVars)
-  ret CgFunction(f.fnName, f.fnParams, f.fnResult, stackVars, ops, f.fnComment, f.fnForeignSymbol,
-                 f.fnSync, f.fnTail, f.fnBypassAsync, f.fnInline,
-                 f.fnSourceFile, f.fnSourceLine, f.fnFuture)
+  ret with f(fnStackVars = stackVars,
+             fnOps = ops)
 
 # ── --profile instrumentation (ir.py instrument_profile) ─────────────────────
 # ProfEnter first, ProfLeave before every exit — Return, ReturnVoid, and
@@ -153,7 +152,7 @@ fun cgFunctionWith(f: CgFunction, ops, stackVars)
 # atexit dump, so there is nothing to keep balanced.
 
 fun cgFunctionInstrumentProfile(f: CgFunction, fnId)
-  let ops = fold(f.fnOps, push(Array<Op>(), OpProfEnter(fnId, Dict())), cgInstrumentOp)
+  let ops = fold(f.fnOps, push(Array<Op>(), OpProfEnter(Dict(), fnId)), cgInstrumentOp)
   ret cgFunctionWith(f, ops, f.fnStackVars)
 
 fun cgInstrumentOp(acc: Array<Op>, op: Op): Array<Op>
@@ -208,7 +207,7 @@ fun phiSourceForSources(sources: List<OpPhiSource>, predLabel) => match(firstWhe
   ()               => RpNullPointer()   # unreachable (Python raises AssertionError)
 
 fun cgPhiToMove(phi, predLabel) => match(phi)
-  (p: OpPhi) => OpMove(p.phiTarget, phiSourceFor(phi, predLabel), false, Dict())
+  (p: OpPhi) => OpMove(Dict(), p.phiTarget, phiSourceFor(phi, predLabel), false)
   (o: Op)    => o   # unreachable
 
 # The emitted op stream, plus the two facts the walk needs about what it has
@@ -223,11 +222,10 @@ fun cgPhiMoves(ps: List<Op>, predLabel, acc: Array<Op>) =>
 
 fun cgLowerPhisJump(acc: PhiAcc, j: OpJump,
                     phis: List<PhiAtEntry>)
-  ret PhiAcc(acc.paCur,
-             push(cgPhiMoves(phisAtLabel(phis, j.jumpName),
+  ret with acc(paOut = push(cgPhiMoves(phisAtLabel(phis, j.jumpName),
                              acc.paCur, acc.paOut),
-                  OpJump(j.jumpName, j.jumpSavedVars)),
-             false)
+                  j),
+               paFall = false)
 
 fun cgLowerPhisLabel(acc: PhiAcc, l: OpLabel,
                      phis: List<PhiAtEntry>)
@@ -244,10 +242,10 @@ fun cgLowerPhisStep(acc: PhiAcc, op,
   (p: OpPhi)     => acc   # already lowered into Moves on predecessor edges
   (j: OpJump)    => cgLowerPhisJump(acc, j, phis)
   # (Python asserts the label is not in phis_at; unenforced here too)
-  (ji: OpJumpIf) => PhiAcc(acc.paCur, push(acc.paOut, op), true)
+  (ji: OpJumpIf) => with acc(paOut = push(acc.paOut, op), paFall = true)
   (l: OpLabel)   => cgLowerPhisLabel(acc, l, phis)
-  (o: Op)        => PhiAcc(acc.paCur, push(acc.paOut, op),
-                           opFallsThrough(op))
+  (o: Op)        => with acc(paOut = push(acc.paOut, op),
+                             paFall = opFallsThrough(op))
 
 fun cgLowerPhisPass2(ops: Array<Op>, phis: List<PhiAtEntry>)
   ret fold(ops, PhiAcc("", Array<Op>(), false),
@@ -362,8 +360,7 @@ fun [tail] cgPrunePhisLoop(s: Array<Op>, i: Int, preds: List<PredEntry>, current
     : acc
 
 fun cgPrunePhi(op: Op, live: Set<String>): Op => match(op)
-  (ph: OpPhi) => OpPhi(ph.phiTarget, filter(ph.phiSources, (s2) => contains(live, s2.sourceLabel)),
-                       ph.phiSavedVars)
+  (ph: OpPhi) => with ph(phiSources = filter(ph.phiSources, (s2) => contains(live, s2.sourceLabel)))
   (o: Op)     => op
 
 # For each labelled block: the set of predecessor labels ("" = the implicit

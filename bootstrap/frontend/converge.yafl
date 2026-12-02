@@ -95,7 +95,7 @@ fun flipErrs(before: List<PStmt>, after: List<PStmt>, otherwise: String): Set<PE
 fun movedLine(as2: List<PStmt>, bs: List<PStmt>): PLine =>
   zipFold<PStmt, PStmt, PLine|None>(as2, bs, None, movedStep) ?? syntheticLine("none", 0, 0)
 
-fun movedStep(found: PLine|None, a: PStmt, b: PStmt) => found ?? (eqStmt(a, b) ? None : stmtLine(a))
+fun movedStep(found: PLine|None, a: PStmt, b: PStmt) => found ?? (eqStmt(a, b) ? None : a.psLine)
 
 fun flipStmts(as2: List<PStmt>, bs: List<PStmt>, acc: Set<PErr>): Set<PErr> =>
   zipFold(as2, bs, acc, (errs, a, b) => flipStmt(a, b, errs))
@@ -109,7 +109,7 @@ fun flipStmt(a: PStmt, b: PStmt, acc: Set<PErr>): Set<PErr>
 
 fun flipFun(a: PsFun, b: PsFun, acc: Set<PErr>): Set<PErr>
   let rets = a.fRetInferred && b.fRetInferred
-    ? flipSpec(a.psfLine, "Return type of '" + simpleName(a.fName) + "'",
+    ? flipSpec(a.psLine, "Return type of '" + simpleName(a.fName) + "'",
                a.fRet, b.fRet, acc)
     : acc
   let prms = flipParams(flattenParams(a.fParams), flattenParams(b.fParams),
@@ -121,7 +121,7 @@ fun flipParams(as2: List<PStmt>, bs: List<PStmt>, owner: String, acc: Set<PErr>)
 
 fun flipParam(a: PStmt, b: PStmt, owner: String, acc: Set<PErr>): Set<PErr> => match(a, b)
   (pa: PsLet, pb: PsLet) => pa.lTypeInferred && pb.lTypeInferred
-               ? flipSpec(pa.pslLine, "Parameter '" + simpleName(pa.lName) + "' of '" + owner + "'",
+               ? flipSpec(pa.psLine, "Parameter '" + simpleName(pa.lName) + "' of '" + owner + "'",
                           pa.lType, pb.lType, acc)
                : acc
   ()                     => acc

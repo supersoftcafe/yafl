@@ -24,23 +24,23 @@ import Bootstrap::Types
 # generate sizes from that type would otherwise meet an unconverted arm.
 # Conversion only: its own, still-settling type is no evidence about the arms.
 fun compileTernary(te: PeTernary, r, expected: Spec|None)
-  let cond = compileExpr(te.condition, r, SBuiltin("bool", te.pety))
+  let cond = compileExpr(te.condition, r, SBuiltin(te.peLine, "bool"))
   let own = match(expected)
     (e2: Spec) => None
     ()         => exprType(te, r)
   let t2 = convertedOut(compileExpr(te.trueResult, r, expected), own, r)
   let f = convertedOut(compileExpr(te.falseResult, r, expected), own, r)
-  ret ExprOut(PeTernary(cond.eoExpr, t2.eoExpr, f.eoExpr, te.pety),
+  ret ExprOut(with te(condition = cond.eoExpr, trueResult = t2.eoExpr, falseResult = f.eoExpr),
               concat(cond.eoGlobals, concat(t2.eoGlobals, f.eoGlobals)),
               mergeHints(cond.eoHints, mergeHints(t2.eoHints, f.eoHints)))
 
 fun checkTernary(te: PeTernary, r, expected: Spec|None)
-  let condErr = checkExpr(te.condition, r, SBuiltin("bool", syntheticLine("none", 0, 0)))
+  let condErr = checkExpr(te.condition, r, SBuiltin(syntheticLine("none", 0, 0), "bool"))
   let trueErr = checkExpr(te.trueResult, r, expected)
   let falseErr = checkExpr(te.falseResult, r, expected)
   let selfErr = match(exprType(te, r))
     (t2: Spec) => noErrs()
-    ()         => oneErr(te.pety, "Failed to resolve type of ternery expression")
+    ()         => oneErr(te.peLine, "Failed to resolve type of ternery expression")
   ret union(condErr, union(trueErr, union(falseErr, selfErr)))
 
 fun genTernaryTo(te, r, expected) => genTernary(te, r, expected)

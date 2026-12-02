@@ -89,7 +89,7 @@ fun inlStep(op, uniqueId, a: CgApp,
             shouldInline,
             acc: InlAcc) => match(inlCandidate(op, a, shouldInline))
   (t2: InlTarget) => inlSplice(t2, uniqueId, acc)
-  ()               => InlAcc(push<Op>(acc.inlOps, op), acc.inlVars)
+  ()               => with acc(inlOps = push<Op>(acc.inlOps, op))
 
 class [final] InlTarget(itCall: OpCall, itGf: RpGlobalFunction,
                         itArgs: RpNewStruct, itTarget: CgFunction)
@@ -136,7 +136,7 @@ fun inlSplice(t2: InlTarget, uniqueId,
           RpRename(f2.fieldName, "inl" + uniqueId + "$" + f2.fieldName)),
         inlLabelRenames(target.fnOps, uniqueId))
   let newVars = map(allFields, (f2) =>
-        CgField("inl" + uniqueId + "$" + f2.fieldName, f2.fieldType))
+        with f2(fieldName = "inl" + uniqueId + "$" + f2.fieldName))
   let endLabel = "inl" + uniqueId + "end"
   let firstReturn = inlFirstReturn(target.fnOps, 0)
   let fallsOut = match(firstReturn)
@@ -147,7 +147,7 @@ fun inlSplice(t2: InlTarget, uniqueId,
                             uniqueId, allFields, ops1)
   let ops3 = fold(target.fnOps, ops2,
                   (acc2: Array<Op>, op: Op) => inlBodyOp(op, t2.itCall, renames, endLabel, fallsOut, acc2))
-  let ops4 = firstReturn is None || fallsOut ? ops3 : push<Op>(ops3, OpLabel(endLabel, Dict()))
+  let ops4 = firstReturn is None || fallsOut ? ops3 : push<Op>(ops3, OpLabel(Dict(), endLabel))
   ret InlAcc(ops4, concat(acc.inlVars, newVars))
 
 # The index of the callee's first Return, if it has one.
@@ -173,8 +173,8 @@ fun inlThisCapture(t2: InlTarget, uniqueId, allFields: List<CgField>,
                    ops: Array<Op>): Array<Op> => match(t2.itGf.object)
   (obj: RParam) => match(head(cgFieldsOfOrEmpty(t2.itTarget.fnParams)))
     (f2: CgField) => push<Op>(ops,
-        OpMove(inlMappedVar(allFields, f2.fieldName, uniqueId), obj,
-               false, Dict()))
+        OpMove(Dict(), inlMappedVar(allFields, f2.fieldName, uniqueId), obj,
+               false))
     ()             => ops   # unreachable: object implies a this param
   ()             => ops
 
@@ -182,26 +182,24 @@ fun inlParamMovesB(args: List<RpNamedValue>, params: List<CgField>,
                   uniqueId, allFields: List<CgField>,
                   ops: Array<Op>): Array<Op> =>
   zipFold(args, params, ops, (out: Array<Op>, av, pf) =>
-    push<Op>(out, OpMove(inlMappedVar(allFields, pf.fieldName, uniqueId), av.value, false, Dict())))
+    push<Op>(out, OpMove(Dict(), inlMappedVar(allFields, pf.fieldName, uniqueId), av.value, false)))
 
 fun inlBodyOp(op, c: OpCall, renames: List<RpRename>, endLabel, fallsOut: Bool,
               acc: Array<Op>): Array<Op> => match(op)
   (r: OpReturn)  => fallsOut
     ? inlReturnMove(r, c, renames, acc)
-    : push<Op>(inlReturnMove(r, c, renames, acc), OpJump(endLabel, Dict()))
+    : push<Op>(inlReturnMove(r, c, renames, acc), OpJump(Dict(), endLabel))
   (cl: OpCall)   => cl.callMusttail
-    ? push<Op>(acc, opRenameVars(OpCall(cl.callFunction, cl.callParameters,
-                                      cl.callRegister, false, cl.callImpure,
-                                      cl.callResultType, cl.callSavedVars),
+    ? push<Op>(acc, opRenameVars(with cl(callMusttail = false),
                                renames))
     : push<Op>(acc, opRenameVars(op, renames))
   (o: Op)        => push<Op>(acc, opRenameVars(op, renames))
 
 fun inlReturnMove(r: OpReturn, c: OpCall, renames: List<RpRename>,
                   acc: Array<Op>): Array<Op> => match(c.callRegister)
-  (reg: RParam) => push<Op>(acc, OpMove(reg,
+  (reg: RParam) => push<Op>(acc, OpMove(Dict(), reg,
                                    rpRenameVars(r.returnValue, renames),
-                                   false, Dict()))
+                                   false))
   ()             => acc
 
 

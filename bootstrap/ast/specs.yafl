@@ -27,36 +27,24 @@ import Bootstrap::Types
 # hash slot by default, so the deep structural hash the memo keys need is
 # O(fanout) per node and computed once per object — see
 # lower/ast/complex_enums.yafl (CeKey) and plan §3b/§4.
-enum Spec
-  enum SBuiltin(sbName: String, sbLine: PLine)
-  enum SNamed(snName: String, snParams: List<Spec>, snLine: PLine)
-  enum SClass(scName: String, scParams: List<Spec>, scLine: PLine)
+enum Spec(spLine: PLine)
+  enum SBuiltin(sbName: String)
+  enum SNamed(snName: String, snParams: List<Spec>)
+  enum SClass(scName: String, scParams: List<Spec>)
   # sePath: the declaration this type IS — the variant names from the root
   # down to it (empty for the root). Part of identity; members are the fields
   # declared along it, and the value fits every prefix (a parent).
   enum SEnum(seRoot: String, seValidLeaves: List<String>, seAllLeaves: List<String>,
-             seParams: List<Spec>, seLine: PLine, sePath: List<String>)
-  enum SGeneric(sgName: String, sgLinear: Bool, sgLine: PLine)
-  enum SCallable(scParams2: Spec, scResult: Spec|None, sclLine: PLine)
-  enum SCombination(scTypes: List<Spec>, scmLine: PLine)
-  enum STuple(stEntries: List<SEntry>, stLine: PLine)
-  enum SArrayField(safElem: Spec, safLenField: String, safLine: PLine)
-  enum SLazyStub(slsTarget: Spec|None, slsLine: PLine)
+             seParams: List<Spec>, sePath: List<String>)
+  enum SGeneric(sgName: String, sgLinear: Bool)
+  enum SCallable(scParams2: Spec, scResult: Spec|None)
+  enum SCombination(scTypes: List<Spec>)
+  enum STuple(stEntries: List<SEntry>)
+  enum SArrayField(safElem: Spec, safLenField: String)
+  enum SLazyStub(slsTarget: Spec|None)
 
 class [final] SEntry(seName: String, seType: Spec|None, seDefault: PExpr|None)
 class [final] SField(sfName: String, sfType: Spec)
-
-fun specLine(sp) => match(sp)
-  (b: SBuiltin)     => b.sbLine
-  (n: SNamed)       => n.snLine
-  (c: SClass)       => c.scLine
-  (e: SEnum)        => e.seLine
-  (g: SGeneric)     => g.sgLine
-  (cl: SCallable)   => cl.sclLine
-  (cm: SCombination) => cm.scmLine
-  (t2: STuple)      => t2.stLine
-  (af: SArrayField) => af.safLine
-  (ls: SLazyStub)   => ls.slsLine
 
 # ── structural identity ─────────────────────────────────────────────────────
 # as_unique_id_str: None ("" here) while a spec is not yet ground. Every
@@ -184,14 +172,14 @@ fun isUnitSpec(sp) => match(sp)
 # the unit member, because desugaring against a type still in motion is how a
 # fixpoint stops converging.
 fun withoutNone(sp) => match(sp)
-  (cm: SCombination) => withoutNoneOf(reprMembers(cm), cm.scmLine)
+  (cm: SCombination) => withoutNoneOf(reprMembers(cm), cm.spLine)
   (o: Spec)          => None
 
 fun withoutNoneOf(members: List<Spec>, lr)
   let kept = filter(members, (m) => !isUnitSpec(m))
   ret sameLen(kept, members) || isEmpty(kept)
     ? None
-    : (exactly(kept, 1) ? head(kept) : SCombination(kept, lr))
+    : (exactly(kept, 1) ? head(kept) : SCombination(lr, kept))
 
 # Takes the MEMBERS, not the union: a variant constructor returns the root
 # enum type, so a caller that has just built an SCombination cannot pass it
@@ -388,13 +376,13 @@ fun parseSpecText(s): Spec|None
     ret None
   let k = byteAt(t2, 0)
   if k == 'i'
-    ret SBuiltin("bigint", noLine())
+    ret SBuiltin(noLine(), "bigint")
   if k == 'b'
-    ret SBuiltin("bool", noLine())
+    ret SBuiltin(noLine(), "bool")
   if k == 's'
-    ret SBuiltin("str", noLine())
+    ret SBuiltin(noLine(), "str")
   if k == 'G'
-    ret SGeneric(afterColon(t2), false, noLine())
+    ret SGeneric(noLine(), afterColon(t2), false)
   if k == 'C'
     ret parseClassText(afterColon(t2))
   if k == 'E'
@@ -426,11 +414,11 @@ fun parseEnumText(text)
   let root = c < 0 ? body : slice(body, 0, c)
   let tail2 = c < 0 ? "" : slice(body, c + 1, length(body))
   let leaves = tail2 == "" ? List<String>() : split(tail2, "|")
-  ret SEnum(root, leaves, leaves, parts.args, noLine(), List())
+  ret SEnum(noLine(), root, leaves, leaves, parts.args, List())
 
 fun parseClassText(text)
   let parts = withArgsText(text)
-  ret SClass(parts.head, parts.args, noLine())
+  ret SClass(noLine(), parts.head, parts.args)
 
 # A trailing `<a+b>`: the spelling before it, and its type arguments.
 fun withArgsText(body): (head: String, args: List<Spec>)
@@ -454,7 +442,7 @@ fun parseUnionText(body) => unionParts(topLevelParts(body))
 fun parseTupleText(body) => tupleParts(topLevelParts(body))
 
 fun tupleParts(ps: List<String>) => match(mapAll(filter(ps, (p) => trim(p) != ""), tupleEntryText))
-  (es: List<SEntry>) => STuple(es, noLine())
+  (es: List<SEntry>) => STuple(noLine(), es)
   ()                 => None
 
 fun tupleEntryText(part): SEntry|None
@@ -486,7 +474,7 @@ fun [tail] partLoopB(body, at, start, depth,
       : partLoopB(body, at + 1, start, depth, acc)
 
 fun unionParts(ps: List<String>): Spec|None => match(mapAll(ps, parseSpecText))
-  (ss: List<Spec>) => SCombination(ss, noLine())
+  (ss: List<Spec>) => SCombination(noLine(), ss)
   ()               => None
 
 # `name=spec;name=spec` — declared tuple entries (a trailing `!` marks a

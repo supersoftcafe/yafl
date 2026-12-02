@@ -27,12 +27,10 @@ fun compileTraitInstance(inst: PsTraitInstance, r0): StmtOut
   let members = compileStmts(withOwnerWheres(inst.tiMembers,
                                                    inst.tiWheres),
                              r, None, List(), List())
-  ret StmtOut(PsTraitInstance(inst.tiName, inst.tiAttrs, inst.tiAmbient,
-                              inst.tiGens,
-                              specOr(pat, inst.tiPattern), wheres.psSpecs,
-                              stripOwnerWheres(members.slStmts,
-                                               inst.tiWheres),
-                              inst.pstiLine, inst.tiImports),
+  ret StmtOut(with inst(tiPattern = specOr(pat, inst.tiPattern),
+                        tiWheres = wheres.psSpecs,
+                        tiMembers = stripOwnerWheres(members.slStmts,
+                                               inst.tiWheres)),
               concat(globalsOfSpec(pat),
                      concat(wheres.psGlobals, members.slGlobals)),
               noHints())
@@ -49,7 +47,7 @@ fun checkTraitInstance(inst: PsTraitInstance, r0): Set<PErr>
                         r, None, noErrs())
   ret union(e1, union(e2, union(e3,
       union(instancePatternErrs(inst, r),
-             attrErrs(inst.tiAttrs, isKnownInstanceAttr, inst.pstiLine,
+             attrErrs(inst.tiAttrs, isKnownInstanceAttr, inst.psLine,
                       "an instance")))))
 
 fun instancePatternErrs(inst: PsTraitInstance, r) => match(inst.tiPattern)
@@ -57,7 +55,7 @@ fun instancePatternErrs(inst: PsTraitInstance, r) => match(inst.tiPattern)
     (f: Found) => match(f.fStmt)
       (cls: PsClass) => cls.cIsInterface
         ? noErrs()
-        : oneErr(inst.pstiLine,
+        : oneErr(inst.psLine,
                  "an instance implements an interface, not a class")
       (o: PStmt)     => noErrs()
     ()         => noErrs()

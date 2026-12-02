@@ -155,13 +155,13 @@ fun fciExpr(x: PExpr, acc: GRefs): GRefs => match(x)
   (ne: PeNewEnum) => nameRef(ne.rootName, ne.neTypeParams, acc)
   (o: PExpr)      => acc
 
-fun nameRef(name, args, acc) => !isEmpty(args) && isConcreteTypeArgs(args)
-  ? GRefs(addRef(acc.gdData, mkGRef(name, args)), acc.gdTypes)
+fun nameRef(name, args, acc: GRefs) => !isEmpty(args) && isConcreteTypeArgs(args)
+  ? with acc(gdData = addRef(acc.gdData, mkGRef(name, args)))
   : acc
 
 fun fciSpec(sp: Spec, acc: GRefs): GRefs => match(sp)
   (c: SClass)  => !isEmpty(c.scParams) && isConcreteTypeArgs(c.scParams)
-    ? GRefs(acc.gdData, addRef(acc.gdTypes, mkGRef(c.scName, c.scParams)))
+    ? with acc(gdTypes = addRef(acc.gdTypes, mkGRef(c.scName, c.scParams)))
     : acc
   (e2: SEnum)  => nameRef(e2.seRoot, e2.seParams, acc)
   (n: SNamed)  => nameRef(n.snName, n.snParams, acc)
@@ -185,9 +185,8 @@ class [final] GSub(gsExact: List<Binding>, gsBare: List<Binding>,
 # change any lookup.
 fun gsubOf(gens: List<PGen>, args: List<Spec>, formals) =>
   zipFold(gens, args, GSub(List(), List(), formals, enumFormalNames(formals)),
-          (acc, g2, a) => GSub(prepend(Binding(g2.genName, a), acc.gsExact),
-                               prepend(Binding(bareGenName(g2.genName), a), acc.gsBare),
-                               acc.gsFormals, acc.gsEnumFormals))
+          (acc, g2, a) => with acc(gsExact = prepend(Binding(g2.genName, a), acc.gsExact),
+                                   gsBare = prepend(Binding(bareGenName(g2.genName), a), acc.gsBare)))
 
 # Every placeholder an enum template declares — the only ones the bare-name
 # match is for (see resolveGp).
@@ -235,8 +234,7 @@ fun gsubStmt(st: PStmt, sub: GSub): PStmt =>
 fun gsubEnumNode(e2: SEnum, params0: List<Spec>, sub: GSub,
                  visited: List<String>)
   let params2 = gsubInFieldList(params0, sub, visited)
-  ret SEnum(e2.seRoot, e2.seValidLeaves, e2.seAllLeaves,
-            gsubCompleted(e2, params2, sub), e2.seLine, e2.sePath)
+  ret with e2(seParams = gsubCompleted(e2, params2, sub))
 
 fun gsubCompleted(e2: SEnum, params2, sub: GSub): List<Spec>
   if !isEmpty(params2)
@@ -253,7 +251,7 @@ fun gsubFormalArgs(ns: List<String>, e2: SEnum, sub: GSub, acc: List<Spec>) =>
 
 fun gsubFormalArgsStep(a: List<Spec>, x: String, e2: SEnum, sub: GSub) => match(resolveGp(x, sub))
   (b: Spec) => append(a, b)
-  () => append(a, SGeneric(x, false, e2.seLine))
+  () => append(a, SGeneric(e2.spLine, x, false))
 
 fun gsubInField(ft, sub: GSub, visited: List<String>) => match(ft)
   (g2: SGeneric) => match(resolveGp(g2.sgName, sub))
@@ -268,13 +266,13 @@ fun gsubInField(ft, sub: GSub, visited: List<String>) => match(ft)
 # Python gates on `any(n is not o)`: an unchanged NamedSpec is returned as-is
 # — in particular the inline redirect does NOT fire on already-concrete
 # params that this substitution didn't touch.
-fun gsubNamedInField(n, sub: GSub, visited: List<String>)
+fun gsubNamedInField(n: SNamed, sub: GSub, visited: List<String>)
   let newTp = gsubInFieldList(n.snParams, sub, visited)
   if eqSpecs(newTp, n.snParams)
     ret n
   ret isConcreteTypeArgs(newTp)
-    ? SNamed(mangledName(n.snName, newTp), List(), n.snLine)
-    : SNamed(n.snName, newTp, n.snLine)
+    ? with n(snName = mangledName(n.snName, newTp), snParams = List())
+    : with n(snParams = newTp)
 
 fun gsubInFieldList(ts: List<Spec>, sub: GSub,
                     visited: List<String>) => gsubInFieldLoop(ts, sub, visited, List())
@@ -298,45 +296,37 @@ fun createSpecializedVersion(st, args: List<Spec>,
   ret renameSpecialized(gsubStmt(st, sub), newName, args)
 
 fun renameSpecialized(st, newName, args: List<Spec>) => match(st)
-  (f: PsFun)  => PsFun(newName, f.fAttrs, List(), f.fParams, f.fBody,
-                       f.fRet, f.fWheres, f.psfLine, f.fNameAt, f.fRetInferred,
-                       f.fNested, f.fImports, f.fGlobal)
-  (l: PsLet)  => PsLet(newName, l.lAttrs, List(), l.lType, l.lDefault,
-                       l.lArrayLen, l.lWheres, l.pslLine, l.lNameAt, l.lTypeInferred,
-                       l.lImports)
+  (f: PsFun)  => with f(fName = newName,
+                        fGens = List())
+  (l: PsLet)  => with l(lName = newName,
+                        lGens = List())
   (c: PsClass) => specializedClass(c, newName, args)
   # The VARIANT tree renames with the same $generic$ suffix — the redirect
   # mangles leaf names inside every EnumSpec it visits, and every enum-spec
   # rebuild collects the variant STATEMENT names, so the two must agree
   # (Python __rename_variant_tree; a stale root-mangled/leaves-original
   # spec silently skipped union boxing at emit).
-  (e2: PsEnum) => PsEnum(newName, e2.eAttrs, List(), e2.eParams,
-                         renameVariantTree(e2.eVariants, args),
-                         e2.eHasParams, e2.pseLine, e2.eNameAt, e2.eRootName, e2.eSpec,
-                         e2.eImports)
-  (ta: PsTypealias) => PsTypealias(newName, ta.taAttrs, List(),
-                                   ta.taType, ta.taWheres, ta.pstLine, ta.taNameAt,
-                                   ta.taImports)
+  (e2: PsEnum) => with e2(eName = newName,
+                          eGens = List(),
+                          eVariants = renameVariantTree(e2.eVariants, args))
+  (ta: PsTypealias) => with ta(taName = newName,
+                               taGens = List())
   (o: PStmt)  => st
 
 fun renameVariantTree(vs: List<PStmt>, args: List<Spec>) => map(vs, (v) => renameVariant(v, args))
 
 fun renameVariant(v, args: List<Spec>) => match(v)
-  (ve: PsEnum) => PsEnum(mangledName(ve.eName, args), ve.eAttrs, ve.eGens,
-                         ve.eParams,
-                         renameVariantTree(ve.eVariants, args),
-                         ve.eHasParams, ve.pseLine, ve.eNameAt, ve.eRootName, ve.eSpec,
-                         ve.eImports)
+  (ve: PsEnum) => with ve(eName = mangledName(ve.eName, args),
+                          eVariants = renameVariantTree(ve.eVariants, args))
   (o: PStmt)   => v
 
 fun specializedClass(c: PsClass, newName, args: List<Spec>)
   let sig = joinUids(args, "")
   let rn = methodRenames(c.cMembers, sig, List())
-  ret PsClass(newName, c.cAttrs, List(), c.cParams, c.cImplements,
-              c.cWheres,
-              renameMembers(c.cMembers, rn, List()),
-              c.cIsInterface, c.pscLine, c.cNameAt, c.cAllParents,
-              renameSlots(c.cAllSlots, rn), c.cImports)
+  ret with c(cName = newName,
+             cGens = List(),
+             cMembers = renameMembers(c.cMembers, rn, List()),
+             cAllSlots = renameSlots(c.cAllSlots, rn))
 
 class [final] Binding2(b2From: String, b2To: String)
 
@@ -359,10 +349,7 @@ fun renameMembers(ms: List<PStmt>, rn: List<Binding2>, acc: List<PStmt>) =>
 fun renameMembersStep(a: List<PStmt>, x: PStmt, rn: List<Binding2>) => match(x)
   (f: PsFun) => append(a, renamedTo(rn, f.fName) == f.fName
     ? x
-    : PsFun(renamedTo(rn, f.fName), f.fAttrs, f.fGens,
-            f.fParams, f.fBody, f.fRet, f.fWheres,
-            f.psfLine, f.fNameAt, f.fRetInferred, f.fNested,
-            f.fImports, f.fGlobal))
+    : with f(fName = renamedTo(rn, f.fName)))
   (o: PStmt) => append(a, x)
 
 fun renameSlots(ss, rn: List<Binding2>) => match(ss)
@@ -371,8 +358,8 @@ fun renameSlots(ss, rn: List<Binding2>) => match(ss)
   ()              => None
 
 fun renameSlotList(ss: List<Slot>, rn: List<Binding2>, acc): List<Slot> =>
-  fold(ss, acc, (a, x) => append(a, Slot(renamedTo(rn, x.slotName), x.slotType,
-                renameProvides(x.slotProvides, rn,
+  fold(ss, acc, (a, x) => append(a, with x(slotName = renamedTo(rn, x.slotName),
+                                           slotProvides = renameProvides(x.slotProvides, rn,
                                List()))))
 
 fun renameProvides(ps: List<String>, rn: List<Binding2>, acc: List<String>) =>
@@ -558,19 +545,20 @@ fun rcrExpr(x: PExpr, refs: GRefsIx): PExpr|None => match(x)
 
 fun rcrSpec(sp: Spec, refs: GRefsIx): Spec|None => match(sp)
   (c: SClass) => inRefs(refs.giTypes, c.scName, c.scParams)
-    ? SClass(mangledName(c.scName, c.scParams), List(), c.scLine)
+    ? with c(scName = mangledName(c.scName, c.scParams), scParams = List())
     : None
   # all_fields is not redirected — EnumSpec.search_and_replace never visits
   # it; __refresh_enum_spec_all_fields syncs the copies later.
   (e2: SEnum) => inRefs(refs.giData, e2.seRoot, e2.seParams)
-    ? SEnum(mangledName(e2.seRoot, e2.seParams),
-            mangleLeaves(e2.seValidLeaves, e2.seParams),
-            mangleLeaves(e2.seAllLeaves, e2.seParams),
-            List(), e2.seLine, mangleLeaves(e2.sePath, e2.seParams))
+    ? with e2(seRoot = mangledName(e2.seRoot, e2.seParams),
+              seValidLeaves = mangleLeaves(e2.seValidLeaves, e2.seParams),
+              seAllLeaves = mangleLeaves(e2.seAllLeaves, e2.seParams),
+              seParams = List(),
+              sePath = mangleLeaves(e2.sePath, e2.seParams))
     : None
   # NamedSpec is a traversal LEAF: the redirect applies to the node itself.
   (n: SNamed) => inRefs(refs.giData, n.snName, n.snParams)
-    ? SNamed(mangledName(n.snName, n.snParams), List(), n.snLine)
+    ? with n(snName = mangledName(n.snName, n.snParams), snParams = List())
     : None
   (o: Spec) => None
 
@@ -713,30 +701,30 @@ fun monoLookup(rs: List<GRef>, mangled) => firstWhere(rs, (x) => refKey(x) == ma
 fun specFromMangled(sp, mono: List<GRef>) => match(sp)
   (c: SClass) => isEmpty(c.scParams)
     ? sfmBare(c, mono)
-    : SClass(c.scName, sfmList(c.scParams, mono, List()),
-             c.scLine)
+    : with c(scParams = sfmList(c.scParams, mono, List()))
   # A mangled ENUM inner type (Sized<List$generic$bigint> demanded against
   # the pattern Sized<List<T>>): restore the root, the type params and the
   # leaves (ListFull$generic$bigint is the view's ListFull) — a merge
   # compares views.
   (e2: SEnum) => isEmpty(e2.seParams)
     ? sfmEnumBare(e2, mono)
-    : SEnum(e2.seRoot, e2.seValidLeaves, e2.seAllLeaves,
-            sfmList(e2.seParams, mono, List()), e2.seLine, e2.sePath)
+    : with e2(seParams = sfmList(e2.seParams, mono, List()))
   (o: Spec)   => sp
 
-fun sfmEnumBare(e2, mono: List<GRef>) => match(monoLookup(mono, e2.seRoot))
-  (g2: GRef) => SEnum(g2.grName, map(e2.seValidLeaves, sfmLeaf), map(e2.seAllLeaves, sfmLeaf),
-                      sfmList(g2.grArgs, mono, List()),
-                      e2.seLine, map(e2.sePath, sfmLeaf))
+fun sfmEnumBare(e2: SEnum, mono: List<GRef>) => match(monoLookup(mono, e2.seRoot))
+  (g2: GRef) => with e2(seRoot = g2.grName,
+                        seValidLeaves = map(e2.seValidLeaves, sfmLeaf),
+                        seAllLeaves = map(e2.seAllLeaves, sfmLeaf),
+                        seParams = sfmList(g2.grArgs, mono, List()),
+                        sePath = map(e2.sePath, sfmLeaf))
   ()         => e2
 
 fun sfmLeaf(name: String): String
   let at = indexOf(name, "$generic$", 0)
   ret at < 0 ? name : slice(name, 0, at)
 
-fun sfmBare(c, mono: List<GRef>) => match(monoLookup(mono, c.scName))
-  (g2: GRef) => SClass(g2.grName, sfmList(g2.grArgs, mono, List()), c.scLine)
+fun sfmBare(c: SClass, mono: List<GRef>) => match(monoLookup(mono, c.scName))
+  (g2: GRef) => with c(scName = g2.grName, scParams = sfmList(g2.grArgs, mono, List()))
   ()         => c
 
 fun sfmList(ss: List<Spec>, mono: List<GRef>, acc: List<Spec>) =>
@@ -746,9 +734,9 @@ fun sfmList(ss: List<Spec>, mono: List<GRef>, acc: List<Spec>) =>
 fun mangledFromSpec(sp) => match(sp)
   (c: SClass) => isEmpty(c.scParams)
     ? sp
-    : SClass(mangledName(c.scName,
+    : with c(scName = mangledName(c.scName,
                          mfsList(c.scParams, List())),
-             List(), c.scLine)
+             scParams = List())
   (o: Spec)   => sp
 
 fun mfsList(ss: List<Spec>, acc: List<Spec>) =>
@@ -942,13 +930,13 @@ fun [tail] monoRound(statements, round2,
     ret GIter(pruneUnusedGenerics(statements), Set())
   # Step 2: create specialized versions for matching NamedStatements.
   let specialized = createSpecializedStatements(statements,
-                                                GRefs(dataRefs, found.gdTypes))
+                                                with found(gdData = dataRefs))
   # Step 2b: newly-created specialized statements may carry extra concrete
   # refs that arose from substitution — include them, but only when their
   # specialized target already exists (created in a prior iteration).
   let refs = isEmpty(specialized)
-    ? GRefs(dataRefs, found.gdTypes)
-    : withExtraRefs(GRefs(dataRefs, found.gdTypes), specialized, statements)
+    ? with found(gdData = dataRefs)
+    : withExtraRefs(with found(gdData = dataRefs), specialized, statements)
   # Step 3: redirect over ALL statements, including the new ones — a
   # specialized statement from the PREVIOUS iteration may carry un-redirected
   # refs that only became concrete after substitution.
@@ -1028,7 +1016,7 @@ fun offenderMsg(name, count: Int)
 fun offenderLine(ss, name): PLine => offLineLoop(ss, name, syntheticLine("$generics", 1, 1))
 
 fun offLineLoop(ss: List<PStmt>, name, best: PLine) =>
-  fold(ss, best, (a, x) => stmtName(x) == name ? stmtLine(x) : a)
+  fold(ss, best, (a, x) => stmtName(x) == name ? x.psLine : a)
 
 # ── trait-reference resolution ───────────────────────────────────────────────
 # Python: __resolve_trait_references. After monomorphisation, a TRAIT-scope
@@ -1146,9 +1134,9 @@ fun redirectMethod(nm: PeName, ts: SClass, provider: PsLet, cls: PsClass,
   # checked during convergence, so that is a compiler bug (Python redirect).
   let mds = disambiguateMethods(mds0, nm, ts, r)
   ret match(soleFoundOf(mds))
-    (md: Found) => PeDot(PeName(provider.lName, List(), nm.penLine,
+    (md: Found) => PeDot(nm.peLine, PeName(nm.peLine, provider.lName, List(),
                                 None),
-                         md.fName, nm.penLine)
+                         md.fName)
     ()          => None
 
 # Disambiguate by comparing the concrete type of the interface method (looked
@@ -1239,8 +1227,7 @@ fun canonLookup(c: Canon, root: String) => get(c.cnMap, root)
 fun fieldsStale(fe: SEnum, spec: SEnum) => !eqStrs(fe.seAllLeaves, spec.seAllLeaves)
 
 fun canonRefreshed(fe: SEnum, spec: SEnum)
-  ret SEnum(fe.seRoot, fe.seValidLeaves, spec.seAllLeaves, fe.seParams,
-            fe.seLine, fe.sePath)
+  ret with fe(seAllLeaves = spec.seAllLeaves)
 
 # An embedded enum spec whose leaf list is stale against its root's
 # canonical spec takes the canonical leaves.
@@ -1297,7 +1284,7 @@ fun utCheck(a, nm: PeName, ts: SClass, r,
   if contains(a.utSeen, shown)
     ret a
   ret UtAcc(add(a.utSeen, shown),
-            add(a.utErrs, PErr(nm.penLine, utMessage(shown, nm, n))))
+            add(a.utErrs, PErr(nm.peLine, utMessage(shown, nm, n))))
 
 fun utMessage(shown, nm: PeName, n)
   let method = bareOfUnique(nm.refName)
@@ -1330,7 +1317,7 @@ fun rugExpr(x: PExpr, sc: Resolver, acc: Set<PErr>): Set<PErr> => match(x)
   (o: PExpr)   => acc
 
 fun rugName(nm: PeName, r, acc): Set<PErr> => rugUnresolved(nm, r)
-  ? add(acc, PErr(nm.penLine, rugMsg(bareOfUnique(nm.refName))))
+  ? add(acc, PErr(nm.peLine, rugMsg(bareOfUnique(nm.refName))))
   : acc
 
 fun rugMsg(name)
@@ -1363,6 +1350,6 @@ fun anyFreePlaceholders(ts: List<Spec>, r) => any(ts, (x) => hasFreePlaceholders
 fun convertGenericToConcrete(statements)
   let it = convertGenericsIterative(statements)
   if !isEmpty(it.giErrs)
-    ret GIter(statements, it.giErrs)
+    ret with it(giStmts = statements)
   ret GIter(resolveTraitReferences(refreshEnumSpecAllFields(it.giStmts)),
             Set())

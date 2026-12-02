@@ -41,7 +41,7 @@ fun literalArmErrs(mt: PeMatch, kind)
   let acc = litArms(mt.arms, kind, LitAcc(noErrs(), Set(), false))
   ret acc.laElse
     ? acc.laErrs
-    : add(acc.laErrs, PErr(mt.pemLine, "non-exhaustive match; a literal-pattern match on "
+    : add(acc.laErrs, PErr(mt.peLine, "non-exhaustive match; a literal-pattern match on "
                                        + kind + " requires an else arm"))
 
 fun litArms(as2: List<PArm>, kind, acc) =>
@@ -54,7 +54,7 @@ fun litArm(a: PArm, kind, acc)
     (t: Spec) => withLitErr(acc, PErr(a.parmLine, "type arms not allowed on a primitive ("
                                                   + kind + ") subject; use literal patterns"))
     ()        => isEmpty(a.armLiterals)
-      ? LitAcc(acc.laErrs, acc.laSeen, true)
+      ? with acc(laElse = true)
       : litLoop(a.armLiterals, a, kind, acc)
 
 fun withLitErr(acc: LitAcc, e) => LitAcc(add(acc.laErrs, e), acc.laSeen, acc.laElse)
@@ -83,7 +83,7 @@ fun oneLit(lit, a: PArm, kind, acc) => match(lit)
 
 fun seenOrDup(key, a: PArm, acc: LitAcc) => contains(acc.laSeen, key)
   ? withLitErr(acc, PErr(a.parmLine, "unreachable arm: literal value already matched"))
-  : LitAcc(acc.laErrs, add(acc.laSeen, key), acc.laElse)
+  : with acc(laSeen = add(acc.laSeen, key))
 
 fun rangeErr(rg: PlRange, kind)
   if kind == "str"
@@ -178,7 +178,7 @@ fun covErr(c: Cov, e) => Cov(add(c.cvErrs, e), c.cvLeft, c.cvElse)
 # the arms after it are judged as ordinary arms); otherwise it takes the rest.
 fun covElse(c: Cov, a: PArm) => isEmpty(c.cvLeft)
   ? covErr(c, PErr(a.parmLine, "unreachable else arm: all variants already covered"))
-  : Cov(c.cvErrs, List(), true)
+  : with c(cvLeft = List(), cvElse = true)
 
 # The arm-independent part of both walks: after an else arm nothing is
 # reachable; a guarded or literal arm covers nothing. Returns None when the
@@ -198,7 +198,7 @@ fun enumCoverage(mt: PeMatch, e: SEnum)
   let c = enumArms(mt.arms, Cov(noErrs(), e.seValidLeaves, false))
   ret c.cvElse || isEmpty(c.cvLeft)
     ? c.cvErrs
-    : add(c.cvErrs, PErr(mt.pemLine, "non-exhaustive match; missing: "
+    : add(c.cvErrs, PErr(mt.peLine, "non-exhaustive match; missing: "
                                      + join(sort(c.cvLeft), " | ")))
 
 fun enumArms(as2: List<PArm>, c) => fold(as2, c, (a, x) => enumArm(x, a))
@@ -212,7 +212,7 @@ fun enumArm(a: PArm, c) => match(covPrelude(c, a))
 
 fun enumCovers(c: Cov, a: PArm, covers: List<String>) => isEmpty(covers)
   ? covErr(c, PErr(a.parmLine, "unreachable arm: leaves already covered"))
-  : Cov(c.cvErrs, filter(c.cvLeft, (leaf) => !contains(covers, leaf)), c.cvElse)
+  : with c(cvLeft = filter(c.cvLeft, (leaf) => !contains(covers, leaf)))
 
 # Union subject: coverage is over the canonical members, keyed by their uid
 # read in scope (scopedUid — a template's own `T` is a real type), except that
@@ -272,7 +272,7 @@ fun unionCoverageOf(mt: PeMatch, members: List<Member>, r)
   let uncovered = filter(members, (m) => contains(c.cvLeft, m.mUid) && !isUninhabited(m.mSpec))
   ret c.cvElse || isEmpty(uncovered)
     ? c.cvErrs
-    : add(c.cvErrs, PErr(mt.pemLine, "non-exhaustive match; missing: "
+    : add(c.cvErrs, PErr(mt.peLine, "non-exhaustive match; missing: "
                                      + join(missingNames(members, map(uncovered, (m) => m.mUid)), " | ")))
 
 # The uncovered entries for an error message: a member none of whose
@@ -310,7 +310,7 @@ fun unionArm(a: PArm, members: List<Member>, r, c) => match(covPrelude(c, a))
 
 fun unionCovers(c: Cov, a: PArm, covers: List<String>) => isEmpty(covers)
   ? covErr(c, PErr(a.parmLine, "unreachable arm: variant not in match subject or already covered"))
-  : Cov(c.cvErrs, filter(c.cvLeft, (k) => !contains(covers, k)), c.cvElse)
+  : with c(cvLeft = filter(c.cvLeft, (k) => !contains(covers, k)))
 
 # The uids of the still-uncovered members this arm's type covers; a union arm
 # covers what any of its members covers.
@@ -378,7 +378,7 @@ fun multiCoverage(mt: PeMatch, tables: List<PosTable>, r)
   let n = fold(c.mcLeft, 0, (k, t) => k + 1)
   let shown = join(map(shownTuples, (tup) => tupleNames(tup, tables)), " | ")
   let more = n <= 4 ? "" : " (+" + String(n - 4) + " more)"
-  ret add(c.mcErrs, PErr(mt.pemLine, "non-exhaustive match; missing: " + shown + more))
+  ret add(c.mcErrs, PErr(mt.peLine, "non-exhaustive match; missing: " + shown + more))
 
 # Every combination of one key per position, in position order.
 fun productSpace(tables: List<PosTable>) => fold(tables, prepend(List(), List()),
@@ -387,10 +387,10 @@ fun productSpace(tables: List<PosTable>) => fold(tables, prepend(List(), List())
 fun flatMapKeys(space: List<List<String>>, keys: List<String>) => fold(space, List(),
                                                                        (acc, tup) => concat(acc, map(keys, (k) => concat(tup, prepend(k, List())))))
 
-fun multiCovArms(as2: List<PArm>, tables: List<PosTable>, r, c) =>
+fun multiCovArms(as2: List<PArm>, tables: List<PosTable>, r, c: MultiCov) =>
   fold(as2, c, (a, x) => multiCovArm(x, tables, r, a))
 
-fun multiCovArm(a: PArm, tables: List<PosTable>, r, c)
+fun multiCovArm(a: PArm, tables: List<PosTable>, r, c: MultiCov)
   if !(a.armGuard is None) || !isEmpty(a.armLiterals)
     ret c                                    # covers nothing / narrows only
   let pats = prepend(a.armType, map(a.armExtra, (p) => p.posType))
@@ -399,16 +399,15 @@ fun multiCovArm(a: PArm, tables: List<PosTable>, r, c)
       ? MultiCov(add(c.mcErrs, PErr(a.parmLine,
                                     "unreachable else arm: all combinations already covered")),
                  List())
-      : MultiCov(c.mcErrs, List())
+      : with c(mcLeft = List())
   # A mis-arity arm is reported by the arity check; it covers nothing.
   if !sameLen(pats, tables)
     ret c
   let perPos = zipMap(tables, pats, (t, p) => coveredKeys(t, p, r))
   let covered = filter(c.mcLeft, (tup) => tupleCovered(tup, perPos))
   ret isEmpty(covered)
-    ? MultiCov(add(c.mcErrs, PErr(a.parmLine, "unreachable arm: this combination is already covered")),
-               c.mcLeft)
-    : MultiCov(c.mcErrs, filter(c.mcLeft, (tup) => !tupleCovered(tup, perPos)))
+    ? with c(mcErrs = add(c.mcErrs, PErr(a.parmLine, "unreachable arm: this combination is already covered")))
+    : with c(mcLeft = filter(c.mcLeft, (tup) => !tupleCovered(tup, perPos)))
 
 # Which of a position's keys one arm pattern matches.
 fun coveredKeys(tab: PosTable, armType: Spec|None, r): List<String> => match(armType, tab.ptSpec)

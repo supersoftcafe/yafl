@@ -50,7 +50,7 @@ fun cuNames(acc: StrSet, names: List<String>): StrSet => fold(names, acc, setAdd
 fun cuOpLocals(acc: StrSet, op: Op): StrSet
   let reads = fold(opAllParams(op), acc,
                    (s2, q) => fold(rpFlatten(q, true), s2, cuAddLocal))
-  let saved = fold(values(opSavedVars(op)), reads, cuAddLocal)
+  let saved = fold(values(op.opSavedVars), reads, cuAddLocal)
   ret fold(opTargets(op), saved, cuAddLocal)
 
 fun cuAddLocal(acc: StrSet, r: RParam): StrSet => match(r)
@@ -99,8 +99,8 @@ fun cgInvertJumpIfWith(ji, nextOp: Op|None) => match(nextOp)
   (n: Op) => cgInvertJumpIfWithOp(ji, n)
   ()       => ji
 
-fun cgInvertJumpIfWithOp(ji, n) => match(n)
-  (j: OpJump) => OpJumpIf(j.jumpName, ji.jumpIfCondition, true, ji.jumpIfSavedVars)
+fun cgInvertJumpIfWithOp(ji: OpJumpIf, n) => match(n)
+  (j: OpJump) => with ji(jumpIfLabel = j.jumpName, jumpIfInvert = true)
   (o: Op)      => ji
 
 # ONE self-recursive stepper ([tail] accepts only direct self-recursion, so
@@ -323,17 +323,16 @@ fun cgCSEInvalidate(available: List<AvailEntry>)
   ret filter(available, (e) => !rpTest(e.cseExpr, cseIsHeapRead))
 
 fun cgCSEEliminate(acc: CseAcc, targetVarName, aliasTo)
-  ret CseAcc(prepend(RpRename(targetVarName, rpParamName(aliasTo)),
+  ret with acc(csRenames = prepend(RpRename(targetVarName, rpParamName(aliasTo)),
                      acc.csRenames),
-             acc.csAvailable,
-             add(acc.csEliminated, targetVarName), acc.csNewOps)
+               csEliminated = add(acc.csEliminated, targetVarName))
 
 fun cgCSENoEliminate(acc: CseAcc, m: OpMove, op, eligible, notMultiWrite)
   let newAvailable = (eligible && notMultiWrite)
     ? prepend(AvailEntry(m.moveSource, m.moveTarget), acc.csAvailable)
     : acc.csAvailable
-  ret CseAcc(acc.csRenames, newAvailable, acc.csEliminated,
-             push(acc.csNewOps, op))
+  ret with acc(csAvailable = newAvailable,
+               csNewOps = push(acc.csNewOps, op))
 
 fun cgCSEStepMoveStackVar(acc: CseAcc, m: OpMove, sv: RpStackVar, op, multiWrite: Set<String>)
   let eligible = cseIsEligible(m.moveSource, multiWrite)
@@ -348,23 +347,21 @@ fun cgCSEStepMoveStackVar(acc: CseAcc, m: OpMove, sv: RpStackVar, op, multiWrite
 fun cgCSEStepMove(acc: CseAcc, m: OpMove, op, multiWrite: Set<String>)
   ret match(m.moveTarget)
     (sv: RpStackVar) => cgCSEStepMoveStackVar(acc, m, sv, op, multiWrite)
-    (ofield: RpObjectField) => CseAcc(acc.csRenames, cgCSEInvalidate(acc.csAvailable), acc.csEliminated,
-                               push(acc.csNewOps, op))
-    (o: RParam) => CseAcc(acc.csRenames, acc.csAvailable, acc.csEliminated,
-                   push(acc.csNewOps, op))
+    (ofield: RpObjectField) => with acc(csAvailable = cgCSEInvalidate(acc.csAvailable),
+                                        csNewOps = push(acc.csNewOps, op))
+    (o: RParam) => with acc(csNewOps = push(acc.csNewOps, op))
 
 fun cgCSEStep(acc: CseAcc, op0, multiWrite: Set<String>)
   let op = opRenameVars(op0, acc.csRenames)
   ret match(op)
-    (l: OpLabel) => CseAcc(acc.csRenames, List(), acc.csEliminated,
-                    push(acc.csNewOps, op))
+    (l: OpLabel) => with acc(csAvailable = List(),
+                             csNewOps = push(acc.csNewOps, op))
     (m: OpMove) => cgCSEStepMove(acc, m, op, multiWrite)
-    (c: OpCall) => CseAcc(acc.csRenames, cgCSEInvalidate(acc.csAvailable), acc.csEliminated,
-                   push(acc.csNewOps, op))
-    (n: OpNewObject) => CseAcc(acc.csRenames, cgCSEInvalidate(acc.csAvailable), acc.csEliminated,
-                        push(acc.csNewOps, op))
-    (o: Op) => CseAcc(acc.csRenames, acc.csAvailable, acc.csEliminated,
-               push(acc.csNewOps, op))
+    (c: OpCall) => with acc(csAvailable = cgCSEInvalidate(acc.csAvailable),
+                            csNewOps = push(acc.csNewOps, op))
+    (n: OpNewObject) => with acc(csAvailable = cgCSEInvalidate(acc.csAvailable),
+                                 csNewOps = push(acc.csNewOps, op))
+    (o: Op) => with acc(csNewOps = push(acc.csNewOps, op))
 
 fun cgCSEFold(ops: Array<Op>, multiWrite: Set<String>): CseAcc
   ret fold(ops, CseAcc(List(), List(), Set(), Array<Op>()),

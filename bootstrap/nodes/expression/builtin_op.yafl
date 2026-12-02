@@ -27,11 +27,11 @@ fun compileBuiltinOp(op: PeBuiltinOp, r, expected: Spec|None)
   # the name resolves like any declared type. SBuiltins compile to
   # themselves, so the historical ops are untouched.
   let ty = compileSpec(op.opType, r)
-  let out = PeBuiltinOp(ty.soSpec, op.opName, ps.eoExpr, op.peboLine)
+  let out = with op(opType = ty.soSpec, opParams = ps.eoExpr)
   ret match(foldConstCompare(out))
-    (b: PExpr) => ExprOut(b, concat(ps.eoGlobals, ty.soGlobals), ps.eoHints)
-    ()         => ExprOut(converted(out, expected, r), concat(ps.eoGlobals, ty.soGlobals),
-                          ps.eoHints)
+    (b: PExpr) => with ps(eoExpr = b, eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
+    ()         => with ps(eoExpr = converted(out, expected, r),
+                          eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
 
 fun checkBuiltinOp(op: PeBuiltinOp, r) => union(checkExpr(op.opParams, r, None), concatErrs(op, r))
 
@@ -42,8 +42,8 @@ fun checkBuiltinOp(op: PeBuiltinOp, r) => union(checkExpr(op.opParams, r, None),
 fun concatErrs(op: PeBuiltinOp, r): Set<PErr> => match(op.opName, op.opParams)
   (n: PeStr, tp: PeTuple) => n.strValue != "str_concat_n" ? noErrs()
     : fold(dropOne(tp.exprs), noErrs(), (errs, en) => match(exprType(en.tupValue, r))
-        (ts: Spec) => triFalse(assignableEq(r, SBuiltin("str", op.peboLine), ts))
-          ? add(errs, PErr(exprLine(en.tupValue), concatOperandMsg(en.tupValue, ts)))
+        (ts: Spec) => triFalse(assignableEq(r, SBuiltin(op.peLine, "str"), ts))
+          ? add(errs, PErr(en.tupValue.peLine, concatOperandMsg(en.tupValue, ts)))
           : errs
         ()         => errs)
   ()                      => noErrs()
@@ -60,7 +60,7 @@ fun compilePinSet(ps: PePinSet, r, expected: Spec|None)
   let sb = compileExpr(ps.psSubject, r, None)
   let tg = compileExpr(ps.psTarget, r, None)
   let vl = compileExpr(ps.psValue, r, exprType(tg.eoExpr, r))
-  let out = PePinSet(sb.eoExpr, tg.eoExpr, vl.eoExpr, ps.pepsLine)
+  let out = with ps(psSubject = sb.eoExpr, psTarget = tg.eoExpr, psValue = vl.eoExpr)
   ret ExprOut(converted(out, expected, r),
               concat(sb.eoGlobals, concat(tg.eoGlobals, vl.eoGlobals)),
               mergeHints(sb.eoHints, mergeHints(tg.eoHints, vl.eoHints)))
@@ -86,7 +86,7 @@ fun foldWith(nm, op: PeBuiltinOp)
   if nm != "integer_test_eq" && nm != "integer_test_lt" && nm != "integer_test_gt"
     ret None
   ret match(twoBigints(op.opParams))
-    (p: IntPair) => PeBool(compareInts(nm, p.ipLeft, p.ipRight), op.peboLine)
+    (p: IntPair) => PeBool(op.peLine, compareInts(nm, p.ipLeft, p.ipRight))
     ()           => None
 
 class [final] IntPair(ipLeft: Int, ipRight: Int)
@@ -124,10 +124,10 @@ fun checkPinSet(ps: PePinSet, r) => union(
 
 fun pinSetErrors(ps: PePinSet, r) => match(pinSetField(ps))
   (d: PeDot) => match(writtenField(d, pinSetWhat(), r))
-    (cs: PsClass) => union(lateWriteErrors(ps.pepsLine, cs, pinSetWhat()),
+    (cs: PsClass) => union(lateWriteErrors(ps.peLine, cs, pinSetWhat()),
                            union(pinSetHeapErrors(ps, d, r), pinSetValueFits(ps, r)))
-    (msg: String) => oneErr(ps.pepsLine, msg)
-  ()         => oneErr(ps.pepsLine, pinSetWhat() + " takes (obj, obj.field, value): a name, then a field of it")
+    (msg: String) => oneErr(ps.peLine, msg)
+  ()         => oneErr(ps.peLine, pinSetWhat() + " takes (obj, obj.field, value): a name, then a field of it")
 
 # The field, when the subject is a name and the target a field of that name.
 fun pinSetField(ps: PePinSet): PeDot|None => match(ps.psSubject)
@@ -141,7 +141,7 @@ fun pinSetField(ps: PePinSet): PeDot|None => match(ps.psSubject)
 fun pinSetHeapErrors(ps: PePinSet, d: PeDot, r) => match(exprType(ps.psTarget, r))
   (ft: Spec) => heapOrNone(ft, r)
     ? noErrs()
-    : oneErr(ps.pepsLine, pinSetWhat() + " fills a field holding a heap object or None: '"
+    : oneErr(ps.peLine, pinSetWhat() + " fills a field holding a heap object or None: '"
              + d.member + "' must be 'C|None', C a class always kept on the heap "
              + "(an interface, or a class that is [pinnable], [mutable] or [foreign], "
              + "implements an interface, or has more than "
@@ -171,7 +171,7 @@ fun alwaysHeapClass(m: Spec, r) => match(m)
 fun pinSetValueFits(ps: PePinSet, r) => match(exprType(ps.psTarget, r))
   (ft: Spec) => match(exprType(ps.psValue, r))
     (vt: Spec) => triFalse(assignableEq(r, ft, vt))
-      ? oneErr(ps.pepsLine, "Incorrect type assigned to the field")
+      ? oneErr(ps.peLine, "Incorrect type assigned to the field")
       : noErrs()
     ()         => noErrs()
   ()         => noErrs()
@@ -249,11 +249,11 @@ fun genPinSetOn(ps: PePinSet, d: PeDot, cs: PsClass, r)
   let objB = withPrefix(genExpr(ps.psSubject, r), "psobj")
   let valB = withPrefix(genExprTo(ps.psValue, r, fieldType), "psval")
   let old = RpStackVar(specGenerateOpt(fieldType, r), "psold")
-  let call = OpMove(old, RpRuntimeInvoke("object_pin_set",
+  let call = OpMove(Dict(), old, RpRuntimeInvoke("object_pin_set",
                       RpNewStruct(prepend(RpNamedValue("o", mustResult(objB)),
                                     prepend(RpNamedValue("offset", RpFieldOffset(cs.cName, d.member)),
                                       prepend(RpNamedValue("v", mustResult(valB)), List())))),
-                      CgDataPointer(false)), true, Dict())
+                      CgDataPointer(false)), true)
   ret bundleJoin(bundleJoin(objB, valB),
                  GBundle(list1(old), arrayOf<Op>(call), old, List(), List()))
 

@@ -88,12 +88,12 @@ fun memberSpecializationSuffix(name: String): String
 # ── nested-fn → let(lambda) ──────────────────────────────────────────────────
 # Only for a capturing function: lambdas.py lifts it with closure capture.
 
-fun toLetLambda(f)
+fun toLetLambda(f: PsFun)
   let callableType = funType(f)
   ret match(f.fBody)
-    (b: PExpr) => PsLet(f.fName, List(), List(), callableType,
-                        PeLambda(f.fParams, b, f.psfLine, callableType),
-                        "", List(), f.psfLine, inventedAt(f.psfLine), false, f.fImports)
+    (b: PExpr) => PsLet(f.psLine, f.fName, List(), List(), callableType,
+                        PeLambda(f.psLine, f.fParams, b, callableType),
+                        "", List(), inventedAt(f.psLine), false, f.fImports)
     ()         => f
 
 # ── outer var types ──────────────────────────────────────────────────────────
@@ -150,7 +150,7 @@ fun rcmWalk(m: ThisMap): Walk<Bool> =>
 
 fun rcmName(x: PExpr, m: ThisMap): PExpr|None => match(x)
   (nm: PeName) => match(tmLookup(m, nm.refName))
-    (target: String) => PeDot(PeName("this", List(), nm.penLine, None), target, nm.penLine)
+    (target: String) => PeDot(nm.peLine, with nm(refName = "this", refTypeParams = List(), penTrait = None), target)
     ()               => None
   (o: PExpr)   => None
 
@@ -190,26 +190,24 @@ fun coalesceMutualScc(sccFns: List<PsFun>, outer: OuterTypes,
   let methods = coMethods(sccFns, renames, thisMap, List())
   let clsName = "$mutual::class@" + hash6(lr.plFile, lr.plLine, lr.plCol)
                 + specSuffix
-  let cls = PsClass(clsName, prepend(PAttr("final", PeInt(1, 32, lr)),
+  let cls = PsClass(lr, clsName, prepend(PAttr("final", PeInt(lr, 1, 32)),
                                      List()),
                     List(), coClassParam(caps, lr), List(),
-                    List(), methods, false, lr, inventedAt(lr), List<Spec>(),
+                    List(), methods, false, inventedAt(lr), List<Spec>(),
                     List<Slot>(), List<PStmt>())
   let sharedName = "$mutual::shared@" + hash6(lr.plFile, lr.plLine, lr.plCol)
                    + specSuffix
-  let clsType = SClass(clsName, List(), lr)
-  let sharedLet = PsLet(sharedName, List(), List(), clsType,
-                        PeNew(clsType,
-                              PeTuple(coCaptureArgs(capNames, lr,
-                                                    List()),
-                                      lr),
-                              lr),
-                        "", List(), lr, inventedAt(lr), false, List<PStmt>())
+  let clsType = SClass(lr, clsName, List())
+  let sharedLet = PsLet(lr, sharedName, List(), List(), clsType,
+                        PeNew(lr, clsType,
+                              PeTuple(lr, coCaptureArgs(capNames, lr,
+                                                    List()))),
+                        "", List(), inventedAt(lr), false, List<PStmt>())
   ret Coalesced(cls, coMethodLets(sccFns, renames, sharedName, lr,
                                   prepend(sharedLet, List())))
 
 fun coFirstLine(sccFns: List<PsFun>) => match(head(sccFns))
-  (f: PsFun) => f.psfLine
+  (f: PsFun) => f.psLine
   ()         => syntheticLine("$mutual", 1, 1)
 
 # Union captures: every outer var referenced by any member of the SCC.
@@ -266,16 +264,15 @@ fun coMethod(f: PsFun, renames: ThisMap, thisMap: ThisMap)
   let newName = match(tmLookup(renames, f.fName))
     (n: String) => n
     ()          => f.fName
-  ret PsFun(newName, f.fAttrs, f.fGens, f.fParams,
-            rcmOpt(f.fBody, thisMap), f.fRet, f.fWheres, f.psfLine, f.fNameAt,
-            f.fRetInferred, f.fNested, f.fImports, f.fGlobal)
+  ret with f(fName = newName,
+             fBody = rcmOpt(f.fBody, thisMap))
 
 fun coClassParam(caps: OuterTypes, lr)
   let ns = coCapNames(caps)
-  ret PsDestructure("_", List(),
-                    STuple(coEntries(ns, caps, lr, List()), lr),
+  ret PsDestructure(lr, "_", List(),
+                    STuple(lr, coEntries(ns, caps, lr, List())),
                     coParamLets(ns, caps, lr, List()),
-                    None, lr, false)
+                    None, false)
 
 # The name chain drives the walk and the type comes from the map, so the two
 # cannot fall out of step — which the old pair of chains walked in lockstep
@@ -292,24 +289,24 @@ fun coParamLets(ns: List<String>, caps: OuterTypes, lr, acc: List<PStmt>) =>
   fold(ns, acc, (a, x) => coParamLetsStep(a, x, caps, lr))
 
 fun coParamLetsStep(a: List<PStmt>, x: String, caps: OuterTypes, lr) => match(get(caps.otMap, x))
-  (sp: Spec) => append(a, PsLet(capturedFieldName(x, lr), List(),
+  (sp: Spec) => append(a, PsLet(lr, capturedFieldName(x, lr), List(),
     List(), sp,
-    None, "", List(), lr, inventedAt(lr), false,
+    None, "", List(), inventedAt(lr), false,
     List<PStmt>()))
   () => a
 
 # The entry NAME is the closure field; the value still reads the outer binding
 # under the name it has here.
 fun coCaptureArgs(ns: List<String>, lr, acc: List<PTupEnt>): List<PTupEnt> =>
-  concat(acc, map(ns, (n) => madeEntry(capturedFieldName(n, lr), false, PeName(n, List(), lr, None))))
+  concat(acc, map(ns, (n) => madeEntry(capturedFieldName(n, lr), false, PeName(lr, n, List(), None))))
 
 # One shared instance, then one let per method exposing it under the
 # original nested-fn name.
 fun coMethodLets(fs: List<PsFun>, renames: ThisMap, sharedName, lr, acc: List<PStmt>) =>
-  fold(fs, acc, (a, x) => append(a, PsLet(x.fName, List(), List(),
+  fold(fs, acc, (a, x) => append(a, PsLet(lr, x.fName, List(), List(),
                 funType(x),
-                PeDot(PeName(sharedName, List(), lr, None), coRenameOf(renames, x.fName), lr),
-                "", List(), lr, inventedAt(lr), false, List<PStmt>())))
+                PeDot(lr, PeName(lr, sharedName, List(), None), coRenameOf(renames, x.fName)),
+                "", List(), inventedAt(lr), false, List<PStmt>())))
 
 fun coRenameOf(renames: ThisMap, name) => match(tmLookup(renames, name))
   (n: String) => n
@@ -557,8 +554,7 @@ fun hoStep(st, f: PsFun, sccs: List<List<String>>,
 # This statement stays where it is: push it to the body and move on.
 fun hoKeep(st, processed, acc: HoAcc)
   ret HoStep(processed,
-             HoAcc(append(acc.haBody, st), acc.haRenames, acc.haOut,
-                   acc.haClass, acc.haToMember))
+             with acc(haBody = append(acc.haBody, st)))
 
 fun hoStepFn(fn: PsFun, f: PsFun, sccs: List<List<String>>,
              needy: Set<String>, needyThis: Set<String>, nested: List<PsFun>,
@@ -604,9 +600,7 @@ fun hoCoalesceAll(members: List<PsFun>, inner: HoInner, outerTypes: OuterTypes,
 # A lone member stays a lambda let in the body.
 fun hoInlineOne(one: PsFun, inner: HoInner, specSuffix, acc: HoAcc)
   let h = hoInsideOne(one, inner, specSuffix, acc)
-  ret HoAcc(append(h.hiAcc.haBody, toLetLambda(h.hiFn)),
-            h.hiAcc.haRenames, h.hiAcc.haOut, h.hiAcc.haClass,
-            h.hiAcc.haToMember)
+  ret with h.hiAcc(haBody = append(h.hiAcc.haBody, toLetLambda(h.hiFn)))
 
 # What a closure-bound helper's own nested functions see from its host: the
 # host's scope (`this` aside — a helper reaching it goes to class scope by the
@@ -637,8 +631,8 @@ class [final] HoInsideMany(hmFns: List<PsFun>, hmAcc: HoAcc)
 fun hoInsideOne(member: PsFun, inner: HoInner, specSuffix,
                 acc: HoAcc): HoInside
   let r = hoFnIn(member, inner.hiThis, inner.hiEnv, specSuffix)
-  ret HoInside(r.hfFn, HoAcc(acc.haBody, acc.haRenames, concat(acc.haOut, r.hfOuts),
-                             concat(acc.haClass, r.hfSibs), acc.haToMember))
+  ret HoInside(r.hfFn, with acc(haOut = concat(acc.haOut, r.hfOuts),
+                                haClass = concat(acc.haClass, r.hfSibs)))
 
 fun hoInsideAll(ms: List<PsFun>, inner: HoInner, specSuffix, done: List<PsFun>, acc: HoAcc): HoInsideMany =>
   fold(ms, (done = done, acc = acc), (st, x) => hoInsideAllStep(st, x, inner, specSuffix))
@@ -655,10 +649,8 @@ fun hoCoalesce(members: List<PsFun>, outerTypes: OuterTypes,
                siblingNames: List<String>, specSuffix,
                acc: HoAcc)
   let co = coalesceMutualScc(members, outerTypes, siblingNames, specSuffix)
-  ret HoAcc(concat(acc.haBody, co.coLets),
-            acc.haRenames,
-            append(acc.haOut, co.coClass),
-            acc.haClass, acc.haToMember)
+  ret with acc(haBody = concat(acc.haBody, co.coLets),
+               haOut = append(acc.haOut, co.coClass))
 
 # Every member of an SCC shares its neediness, so one member answers for all.
 fun hoSccIsNeedy(scc: List<String>, needy: Set<String>) => match(head(scc))
@@ -686,11 +678,9 @@ fun hoClassMembers(fs: List<PsFun>, acc: HoAcc) =>
   fold(fs, acc, (a, x) => hoClassMemberOne(x, a))
 
 fun hoClassMemberOne(member0: PsFun, acc: HoAcc)
-  ret HoAcc(acc.haBody, acc.haRenames, acc.haOut,
-            append(acc.haClass,
+  ret with acc(haClass = append(acc.haClass,
                    with member0(fName = hoMemberName(acc.haToMember, member0.fName),
-                                fWheres = List(), fNested = false)),
-            acc.haToMember)
+                                fWheres = List(), fNested = false)))
 
 fun hoMemberName(m: ThisMap, name) => match(tmLookup(m, name))
   (n: String) => n
@@ -707,17 +697,13 @@ fun hoGlobals(fs: List<PsFun>, f: PsFun, specSuffix, acc: HoAcc) =>
 fun hoGlobalOne(member0: PsFun, f: PsFun, specSuffix,
                 acc: HoAcc)
   if specSuffix != "" && !endsWith(member0.fName, specSuffix)
-    ret HoAcc(acc.haBody,
-              ThisMap(put(acc.haRenames.tmMap, member0.fName,
+    ret with acc(haRenames = ThisMap(put(acc.haRenames.tmMap, member0.fName,
                           member0.fName + specSuffix)),
-              append(acc.haOut,
+                 haOut = append(acc.haOut,
                      with member0(fName = member0.fName + specSuffix,
-                                  fWheres = f.fWheres, fNested = false)),
-              acc.haClass, acc.haToMember)
-  ret HoAcc(acc.haBody, acc.haRenames,
-            append(acc.haOut,
-                   with member0(fWheres = f.fWheres, fNested = false)),
-            acc.haClass, acc.haToMember)
+                                  fWheres = f.fWheres, fNested = false)))
+  ret with acc(haOut = append(acc.haOut,
+                   with member0(fWheres = f.fWheres, fNested = false)))
 
 # ── the recursive driver ─────────────────────────────────────────────────────
 # Applied recursively so nested-inside-nested functions are hoisted too.
@@ -846,17 +832,16 @@ fun hoFnStep(f: PsFun, body, value, outs: List<PStmt>,
 fun hoBlockValue(f: PsFun) => match(f.fBody)
   (bk: PeBlock) => bk.blockValue
   (o: PExpr)    => o
-  ()            => PeNothing(f.psfLine)
+  ()            => PeNothing(f.psLine)
 
 fun hoRebuiltBody(f: PsFun, body, value) => match(f.fBody)
   (b: PExpr) => match(b)
-    (bk: PeBlock) => PeBlock(body, value, bk.blockTag, bk.pebkLine)
+    (bk: PeBlock) => with bk(blockStmts = body, blockValue = value)
     (o: PExpr)    => b
-  ()         => PeNothing(f.psfLine)
+  ()         => PeNothing(f.psLine)
 
 fun hoWithBody(f: PsFun, body)
-  ret PsFun(f.fName, f.fAttrs, f.fGens, f.fParams, body, f.fRet, f.fWheres,
-            f.psfLine, f.fNameAt, f.fRetInferred, f.fNested, f.fImports, f.fGlobal)
+  ret with f(fBody = body)
 
 # ── rename application ───────────────────────────────────────────────────────
 
@@ -1000,8 +985,7 @@ fun aiRenameArmsExpr(x, suffix)
 
 fun aiArmRenCb(x, bound: List<String>, suffix): PExpr|None => match(x)
   (nm: PeName)  => contains(bound, nm.refName)
-    ? PeName(nm.refName + suffix, nm.refTypeParams, nm.penLine,
-             nm.penTrait)
+    ? with nm(refName = nm.refName + suffix)
     : None
   (mt: PeMatch) => with mt(subject = mt.subject,
                     arms    = aiArmRenLoop(mt.arms, bound, suffix,
@@ -1044,15 +1028,13 @@ fun aiTopLetsStep(a: ThisMap, x: PStmt, suffix) => match(x)
 
 fun aiLetRenExpr(x, m: ThisMap): PExpr|None => match(x)
   (nm: PeName) => match(tmLookup(m, nm.refName))
-    (t2: String) => PeName(t2, nm.refTypeParams, nm.penLine, nm.penTrait)
+    (t2: String) => with nm(refName = t2)
     ()           => None
   (o: PExpr)   => None
 
 fun aiLetRenStmt(st, m: ThisMap): PStmt|None => match(st)
   (let2: PsLet) => match(tmLookup(m, let2.lName))
-    (t2: String) => PsLet(t2, let2.lAttrs, let2.lGens, let2.lType,
-                          let2.lDefault, let2.lArrayLen, let2.lWheres,
-                          let2.pslLine, let2.lNameAt, let2.lTypeInferred, let2.lImports)
+    (t2: String) => with let2(lName = t2)
     ()           => None
   (o: PStmt)    => None
 
@@ -1229,7 +1211,7 @@ fun aiRenameAsSubst(m: ThisMap, lineRef)
                  Dict(),
                  (d, n) =>
                    put(d, n,
-                       PeName(aiRasTarget(m, n), List(), lineRef, None))))
+                       PeName(lineRef, aiRasTarget(m, n), List(), None))))
 
 fun aiRasTarget(m: ThisMap, n) => match(tmLookup(m, n))
   (t2: String) => t2
@@ -1239,8 +1221,8 @@ fun aiParamPrologue(ps: List<PStmt>, as2: List<PExpr>,
                     lineRef, suffix,
                     acc: List<PStmt>): List<PStmt> =>
   zipFold(ps, as2, acc,
-          (a, p, arg) => append(a, PsLet(stmtName(p) + suffix, List(), List(), aiLetTypeOf(p), arg,
-                                         "", List(), lineRef, inventedAt(lineRef), false, List<PStmt>())))
+          (a, p, arg) => append(a, PsLet(lineRef, stmtName(p) + suffix, List(), List(), aiLetTypeOf(p), arg,
+                                         "", List(), inventedAt(lineRef), false, List<PStmt>())))
 
 fun aiLetTypeOf(st) => match(st)
   (l: PsLet) => l.lType
@@ -1249,7 +1231,7 @@ fun aiLetTypeOf(st) => match(st)
 # A later parameter with a repeated name overwrites the earlier entry — the
 # substitution target is a pure function of the name, so either answer is the same.
 fun aiParamSubst(ps: List<PStmt>, lineRef, suffix, acc: SubMap) =>
-  fold(ps, acc, (a, p) => SubMap(put(a.smMap, stmtName(p), PeName(stmtName(p) + suffix, List(), lineRef, None))))
+  fold(ps, acc, (a, p) => SubMap(put(a.smMap, stmtName(p), PeName(lineRef, stmtName(p) + suffix, List(), None))))
 
 # Inline when stmt's top-level expression is a direct call to a catalog
 # function (not the function being rewritten). A deferred-init let ([lazy]/
@@ -1282,27 +1264,24 @@ fun aiTis2(x, st, catalog: Catalog, selfName, n,
     (o: PExpr)   => None
   (o2: PExpr) => None
 
-fun aiTis3(c: PeCall, targetName: String, st, catalog: Catalog,
+fun aiTis3(c: PeCall, targetName: String, st: PStmt, catalog: Catalog,
            n, kindSel: Int) => match(aiCatLookup(catalog, targetName))
-  (target: PsFun) => match(aiInlineFunctionCall(c, target, stmtLine(st),
+  (target: PsFun) => match(aiInlineFunctionCall(c, target, st.psLine,
                                                 n))
     (io: InlOut) => TisOut(io.ioN,
                            prepend(aiWrap(st, kindSel,
                                           isEmpty(io.ioStmts)
                                             ? io.ioValue
-                                            : PeBlock(io.ioStmts,
-                                                      io.ioValue, "",
-                                                      stmtLine(st))),
+                                            : PeBlock(st.psLine, io.ioStmts,
+                                                      io.ioValue, "")),
                                    List()))
     ()           => None
   ()              => None
 
 fun aiWrap(st, kindSel: Int, x) => match(st)
-  (rt: PsRet)   => PsRet(x, rt.psrLine)
-  (let2: PsLet) => PsLet(let2.lName, let2.lAttrs, let2.lGens, let2.lType,
-                         x, let2.lArrayLen, let2.lWheres, let2.pslLine, let2.lNameAt,
-                         let2.lTypeInferred, let2.lImports)
-  (a: PsAction) => PsAction(x, a.psaLine)
+  (rt: PsRet)   => with rt(retValue = x)
+  (let2: PsLet) => with let2(lDefault = x)
+  (a: PsAction) => with a(action = x)
   (o: PStmt)    => st
 
 # ── expression-position inlining (let-bound alpha-renamed body) ─────────────
@@ -1345,17 +1324,14 @@ fun aiBoundCb(acc, st): Set<String> => match(st)
 fun aiBoundRenExpr(x: PExpr, bound: Set<String>,
                    suffix: String): PExpr|None => match(x)
   (nm: PeName) => contains(bound, nm.refName)
-    ? PeName(nm.refName + suffix, nm.refTypeParams, nm.penLine,
-             nm.penTrait)
+    ? with nm(refName = nm.refName + suffix)
     : None
   (o: PExpr)   => None
 
 fun aiBoundRenStmt(st: PStmt, bound: Set<String>,
                    suffix: String): PStmt|None => match(st)
   (l: PsLet) => contains(bound, l.lName)
-    ? PsLet(l.lName + suffix, l.lAttrs, l.lGens, l.lType, l.lDefault,
-            l.lArrayLen, l.lWheres, l.pslLine, l.lNameAt, l.lTypeInferred,
-            l.lImports)
+    ? with l(lName = l.lName + suffix)
     : None
   (o: PStmt) => None
 
@@ -1371,19 +1347,18 @@ fun aiIlb2(renamed, params: List<PStmt>, args: List<PExpr>,
     (pl: List<PStmt>) => aiIlb3(renamed, pl, returnType, fresh)
     ()                => IlbOut(fresh.frN, None)
 
-fun aiIlb3(renamed, prologue, returnType: Spec|None,
+fun aiIlb3(renamed: PExpr, prologue, returnType: Spec|None,
            fresh: Fresh)
   let assembled = match(renamed)
     (bk: PeBlock) => aiIlbAssemble(concat(prologue, bk.blockStmts),
-                                   bk.blockValue, bk.pebkLine)
-    (o: PExpr)    => aiIlbAssemble(prologue, renamed, exprLine(renamed))
+                                   bk.blockValue, bk.peLine)
+    (o: PExpr)    => aiIlbAssemble(prologue, renamed, renamed.peLine)
   ret match(returnType)
     (cm: SCombination) => IlbOut(fresh.frN,
-                                 PeConvert(assembled, cm,
-                                           exprLine(assembled)))
+                                 PeConvert(assembled.peLine, assembled, cm))
     ()                 => IlbOut(fresh.frN, assembled)
 
-fun aiIlbAssemble(stmts, value, lr) => isEmpty(stmts) ? value : PeBlock(stmts, value, "", lr)
+fun aiIlbAssemble(stmts, value, lr) => isEmpty(stmts) ? value : PeBlock(lr, stmts, value, "")
 
 # The binding let takes the parameter's declared type; when the parameter is
 # untyped fall back to the ARGUMENT's type — and give up (None) when neither
@@ -1396,8 +1371,8 @@ fun [tail] aiIlbPrologue(ps: List<PStmt>, as2: List<PExpr>,
   (p: PStmt) => match(head(as2))
     (a: PExpr) => match(aiBindType(p, a, r))
       (bt: Spec) => aiIlbPrologue(dropOne(ps), dropOne(as2), r, suffix,
-                                  append(acc, PsLet(stmtName(p) + suffix, List(), List(), bt, a, "",
-                                                    List(), exprLine(a), inventedAt(exprLine(a)), false, None)))
+                                  append(acc, PsLet(a.peLine, stmtName(p) + suffix, List(), List(), bt, a, "",
+                                                    List(), inventedAt(a.peLine), false, None)))
       ()         => None
     ()         => acc
   ()         => acc
@@ -1531,7 +1506,7 @@ fun aiBetaCb(n, x, singles: Singles, catalog: Catalog,
 # end afterwards. Both of the passes that rewrite bodies start here.
 fun aiBlockAsStmts(bk: PeBlock) => append(
                                        bk.blockStmts,
-                                       PsRet(bk.blockValue, exprLine(bk.blockValue)))
+                                       PsRet(bk.blockValue.peLine, bk.blockValue))
 
 fun aiBetaBlock(bk: PeBlock, catalog: Catalog, r,
                 n): (n2: Int, rep: PExpr|None)
@@ -1539,8 +1514,8 @@ fun aiBetaBlock(bk: PeBlock, catalog: Catalog, r,
   let out = aiBetaReduceExpressions(inner, catalog, r, n)
   ret match(head(takeLastOne(out.rnssStmts)))
     (rt: PsRet) => aiRep(out.rnssN,
-                         PeBlock(dropLastOne(out.rnssStmts),
-                                 rt.retValue, bk.blockTag, bk.pebkLine))
+                         with bk(blockStmts = dropLastOne(out.rnssStmts),
+                                 blockValue = rt.retValue))
     ()          => aiNoRep(out.rnssN)
 
 fun aiBetaCall(c: PeCall, singles: Singles, catalog: Catalog,
@@ -1624,14 +1599,11 @@ fun [tail] aiFlattenLoop(bk: PeBlock, merged, value,
                                    ib.blockValue, true)
   (cv: PeConvert) => match(cv.convInner)
     (ib2: PeBlock) => aiFlattenLoop(bk, concat(merged, ib2.blockStmts),
-                                    PeConvert(ib2.blockValue,
-                                              cv.convTarget, cv.pecvLine),
+                                    with cv(convInner = ib2.blockValue),
                                     true)
-    (o: PExpr)     => changed ? PeBlock(merged, value, bk.blockTag,
-                                        bk.pebkLine)
+    (o: PExpr)     => changed ? with bk(blockStmts = merged, blockValue = value)
                               : None
-  (o2: PExpr)     => changed ? PeBlock(merged, value, bk.blockTag,
-                                       bk.pebkLine)
+  (o2: PExpr)     => changed ? with bk(blockStmts = merged, blockValue = value)
                              : None
 
 # ── per-function rewrite + the fixpoint driver ───────────────────────────────
@@ -1655,12 +1627,8 @@ fun aiRwf2(f: PsFun, bk: PeBlock, catalog: Catalog, r,
     ret RfOut(p2.rnssN, f, false)
   ret match(head(takeLastOne(p2.rnssStmts)))
     (rt: PsRet) => RfOut(p2.rnssN,
-                         PsFun(f.fName, f.fAttrs, f.fGens, f.fParams,
-                               PeBlock(dropLastOne(p2.rnssStmts),
-                                       rt.retValue, bk.blockTag,
-                                       bk.pebkLine),
-                               f.fRet, f.fWheres, f.psfLine, f.fNameAt,
-                               f.fRetInferred, f.fNested, f.fImports, f.fGlobal),
+                         with f(fBody = with bk(blockStmts = dropLastOne(p2.rnssStmts),
+                                       blockValue = rt.retValue)),
                          true)
     ()          => RfOut(p2.rnssN, f, false)
 

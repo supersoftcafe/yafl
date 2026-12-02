@@ -17,36 +17,37 @@ import Bootstrap::Types
 # keeps this tree visually distinct from RParam's "Rp" tree and typedecl's
 # "Cg" tree, and matches the Pe/Ps/Rp/Cg convention used throughout.
 #
-# FIELD PREFIXES: every field is uniquely prefixed per variant (matching
-# nodes.yafl's house style) — including `savedVars`, so there is no relied-on
-# "covering field" resolution; every read narrows via match first.
+# FIELD PREFIXES: every variant's own fields are uniquely prefixed (matching
+# nodes.yafl's house style).
 #
-# `saved_vars` (Python: a kw-only frozenset[StackVar] field on the shared Op
-# base, default empty) becomes an explicit `<prefix>SavedVars` field on every
-# variant, a Dict of the variables by name — constructor calls are not legal defaults in YAFL, so
-# every construction site must pass it explicitly (usually `Dict()`).
+# opSavedVars, the variables that persist across the op (Python: a kw-only
+# frozenset[StackVar] on the shared Op base, default empty), is the root's own
+# field, so every op has it and reads it directly; a Dict of the variables by
+# name. It comes first in every constructor, and constructor calls are not
+# legal defaults in YAFL, so every construction site passes it (usually
+# `Dict()`); `with op(opSavedVars = …)` replaces it on any op.
 #
 # LParam-typed Python fields (Move.target, IfTask.task_lhs/call_id_lhs,
 # NewObject.register, Call.register, Phi.target) are typed `RParam` here —
 # see the note at the top of param.yafl; callers must only ever install
 # RpStackVar/RpGlobalVar/RpObjectField there.
 
-enum Op
-  enum OpLabel(labelName: String, labelSavedVars: Dict<String, RParam>)
-  enum OpMove(moveTarget: RParam, moveSource: RParam, moveKeep: Bool, moveSavedVars: Dict<String, RParam>)
-  enum OpJump(jumpName: String, jumpSavedVars: Dict<String, RParam>)
-  enum OpJumpIf(jumpIfLabel: String, jumpIfCondition: RParam, jumpIfInvert: Bool, jumpIfSavedVars: Dict<String, RParam>)
-  enum OpIfTask(taskCondition: RParam, taskSource: RParam, taskLhs: RParam, callIdLhs: RParam, callId: Int, taskTarget: String, taskSavedVars: Dict<String, RParam>)
+enum Op(opSavedVars: Dict<String, RParam>)
+  enum OpLabel(labelName: String)
+  enum OpMove(moveTarget: RParam, moveSource: RParam, moveKeep: Bool)
+  enum OpJump(jumpName: String)
+  enum OpJumpIf(jumpIfLabel: String, jumpIfCondition: RParam, jumpIfInvert: Bool)
+  enum OpIfTask(taskCondition: RParam, taskSource: RParam, taskLhs: RParam, callIdLhs: RParam, callId: Int, taskTarget: String)
   # Follows a call proven sync: its result must not be a task. Aborts in a
   # debug build, compiled away in an optimised one (YAFL_ASSERT_NOT_TASK).
-  enum OpAssertNotTask(antCondition: RParam, antSavedVars: Dict<String, RParam>)
-  enum OpSwitchJump(switchCondition: RParam, switchCases: List<OpCase>, switchSavedVars: Dict<String, RParam>)
+  enum OpAssertNotTask(antCondition: RParam)
+  enum OpSwitchJump(switchCondition: RParam, switchCases: List<OpCase>)
   # newObjPinned: born pinned (codegen/ops.py NewObject.pinned).
-  enum OpNewObject(newObjName: String, newObjRegister: RParam, newObjSize: RParam|None, newObjPinned: Bool, newObjSavedVars: Dict<String, RParam>)
+  enum OpNewObject(newObjName: String, newObjRegister: RParam, newObjSize: RParam|None, newObjPinned: Bool)
   # callDeferred: its await is deferred (lower/ir/defer_awaits.yafl) — the
   # register holds the result in its task-carrying shape and an OpAwait
   # realises it later. Last, with a default, so fresh constructions are untouched.
-  enum OpCall(callFunction: RParam, callParameters: RParam, callRegister: RParam|None, callMusttail: Bool, callImpure: Bool, callResultType: CgType|None, callSavedVars: Dict<String, RParam>,
+  enum OpCall(callFunction: RParam, callParameters: RParam, callRegister: RParam|None, callMusttail: Bool, callImpure: Bool, callResultType: CgType|None,
               callDeferred: Bool = false)
   # Realises a deferred call's result: the suspension point the call no longer
   # is. awaitSource holds the result as returned (task-carrying shape), which
@@ -56,39 +57,20 @@ enum Op
   # awaitReturned: it realises for a Return of the whole value, so the hot path
   # hands awaitSource to the caller unawaited (the state machine, whose task
   # the caller already holds, parks as usual).
-  enum OpAwait(awaitRegister: RParam, awaitSource: RParam, awaitReturned: Bool,
-               awaitSavedVars: Dict<String, RParam>)
-  enum OpReturnVoid(retVoidSavedVars: Dict<String, RParam>)
-  enum OpAbort(abortReason: String, abortSavedVars: Dict<String, RParam>)
-  enum OpReturn(returnValue: RParam, returnSavedVars: Dict<String, RParam>)
-  enum OpPhi(phiTarget: RParam, phiSources: List<OpPhiSource>, phiSavedVars: Dict<String, RParam>)
+  enum OpAwait(awaitRegister: RParam, awaitSource: RParam, awaitReturned: Bool)
+  enum OpReturnVoid()
+  enum OpAbort(abortReason: String)
+  enum OpReturn(returnValue: RParam)
+  enum OpPhi(phiTarget: RParam, phiSources: List<OpPhiSource>)
   # --profile instrumentation (ops.py ProfEnter/ProfLeave). Injected by
   # cgFunctionInstrumentProfile AFTER the emission cleanup chain, so no
   # optimisation pass ever sees them — they exist only between injection
   # and opToC.
-  enum OpProfEnter(profEnterFnId: Int, profEnterSavedVars: Dict<String, RParam>)
-  enum OpProfLeave(profLeaveSavedVars: Dict<String, RParam>)
+  enum OpProfEnter(profEnterFnId: Int)
+  enum OpProfLeave()
 
 class [final] OpCase(caseValue: Int, caseLabel: String)
 class [final] OpPhiSource(sourceLabel: String, sourceValue: RParam)
-
-fun opSavedVars(op): Dict<String, RParam> => match(op)
-  (x: OpLabel) => x.labelSavedVars
-  (x: OpMove) => x.moveSavedVars
-  (x: OpJump) => x.jumpSavedVars
-  (x: OpJumpIf) => x.jumpIfSavedVars
-  (x: OpIfTask) => x.taskSavedVars
-  (x: OpAssertNotTask) => x.antSavedVars
-  (x: OpSwitchJump) => x.switchSavedVars
-  (x: OpNewObject) => x.newObjSavedVars
-  (x: OpCall) => x.callSavedVars
-  (x: OpAwait) => x.awaitSavedVars
-  (x: OpReturnVoid) => x.retVoidSavedVars
-  (x: OpAbort) => x.abortSavedVars
-  (x: OpReturn) => x.returnSavedVars
-  (x: OpPhi) => x.phiSavedVars
-  (x: OpProfEnter) => x.profEnterSavedVars
-  (x: OpProfLeave) => x.profLeaveSavedVars
 
 # ── test_params(predicate) ───────────────────────────────────────────────────
 
@@ -159,27 +141,30 @@ fun opAllParamsPhi(x: OpPhi)
 # ── rename_vars(renames) ─────────────────────────────────────────────────────
 
 fun opRenameVars(op, renames: List<RpRename>) => match(op)
-  (x: OpLabel) => OpLabel(renameLookup(renames, x.labelName), x.labelSavedVars)
-  (x: OpMove) => OpMove(rpRenameVars(x.moveTarget, renames), rpRenameVars(x.moveSource, renames), x.moveKeep, x.moveSavedVars)
-  (x: OpJump) => OpJump(renameLookup(renames, x.jumpName), x.jumpSavedVars)
-  (x: OpJumpIf) => OpJumpIf(renameLookup(renames, x.jumpIfLabel), rpRenameVars(x.jumpIfCondition, renames), x.jumpIfInvert, x.jumpIfSavedVars)
-  (x: OpIfTask) => OpIfTask(rpRenameVars(x.taskCondition, renames), rpRenameVars(x.taskSource, renames),
-                            rpRenameVars(x.taskLhs, renames), rpRenameVars(x.callIdLhs, renames), x.callId,
-                            renameLookup(renames, x.taskTarget), x.taskSavedVars)
-  (x: OpAssertNotTask) => OpAssertNotTask(rpRenameVars(x.antCondition, renames), x.antSavedVars)
-  (x: OpSwitchJump) => OpSwitchJump(rpRenameVars(x.switchCondition, renames),
-                                    map(x.switchCases, (c) => OpCase(c.caseValue, renameLookup(renames, c.caseLabel))),
-                                    x.switchSavedVars)
-  (x: OpNewObject) => OpNewObject(x.newObjName, rpRenameVars(x.newObjRegister, renames), rpRenameVarsOpt(x.newObjSize, renames), x.newObjPinned, x.newObjSavedVars)
+  (x: OpLabel) => with x(labelName = renameLookup(renames, x.labelName))
+  (x: OpMove) => with x(moveTarget = rpRenameVars(x.moveTarget, renames),
+                        moveSource = rpRenameVars(x.moveSource, renames))
+  (x: OpJump) => with x(jumpName = renameLookup(renames, x.jumpName))
+  (x: OpJumpIf) => with x(jumpIfLabel = renameLookup(renames, x.jumpIfLabel),
+                          jumpIfCondition = rpRenameVars(x.jumpIfCondition, renames))
+  (x: OpIfTask) => with x(taskCondition = rpRenameVars(x.taskCondition, renames),
+                          taskSource = rpRenameVars(x.taskSource, renames),
+                          taskLhs = rpRenameVars(x.taskLhs, renames),
+                          callIdLhs = rpRenameVars(x.callIdLhs, renames),
+                          taskTarget = renameLookup(renames, x.taskTarget))
+  (x: OpAssertNotTask) => with x(antCondition = rpRenameVars(x.antCondition, renames))
+  (x: OpSwitchJump) => with x(switchCondition = rpRenameVars(x.switchCondition, renames),
+                              switchCases = map(x.switchCases, (c) => with c(caseLabel = renameLookup(renames, c.caseLabel))))
+  (x: OpNewObject) => with x(newObjRegister = rpRenameVars(x.newObjRegister, renames),
+                             newObjSize = rpRenameVarsOpt(x.newObjSize, renames))
   (x: OpCall) => with x(callFunction = rpRenameVars(x.callFunction, renames),
                         callParameters = rpRenameVars(x.callParameters, renames),
                         callRegister = opRenameVarsOpt(x.callRegister, renames))
   (x: OpAwait) => with x(awaitRegister = rpRenameVars(x.awaitRegister, renames),
                          awaitSource   = rpRenameVars(x.awaitSource, renames))
-  (x: OpReturn) => OpReturn(rpRenameVars(x.returnValue, renames), x.returnSavedVars)
-  (x: OpPhi) => OpPhi(rpRenameVars(x.phiTarget, renames),
-                      map(x.phiSources, (s) => OpPhiSource(renameLookup(renames, s.sourceLabel), rpRenameVars(s.sourceValue, renames))),
-                      x.phiSavedVars)
+  (x: OpReturn) => with x(returnValue = rpRenameVars(x.returnValue, renames))
+  (x: OpPhi) => with x(phiTarget = rpRenameVars(x.phiTarget, renames),
+                       phiSources = map(x.phiSources, (s) => OpPhiSource(renameLookup(renames, s.sourceLabel), rpRenameVars(s.sourceValue, renames))))
   (x: OpReturnVoid) => op
   (x: OpAbort)      => op
   (x: OpProfEnter)  => op
@@ -603,26 +588,6 @@ fun vsSorted(s2: Dict<String, RParam>): List<RParam>
 fun vsGet(s2: Dict<String, RParam>, name: String): RParam => match(get(s2, name))
   (v: RParam) => v
   ()          => RpNullPointer()   # unreachable: the name came from the dict
-
-# ── saved_vars setter (async_lower's liveness fixpoint rewrites them) ────────
-
-fun opWithSavedVars(op, sv: Dict<String, RParam>) => match(op)
-  (x: OpLabel)        => OpLabel(x.labelName, sv)
-  (x: OpMove)         => OpMove(x.moveTarget, x.moveSource, x.moveKeep, sv)
-  (x: OpJump)         => OpJump(x.jumpName, sv)
-  (x: OpJumpIf)       => OpJumpIf(x.jumpIfLabel, x.jumpIfCondition, x.jumpIfInvert, sv)
-  (x: OpIfTask)       => OpIfTask(x.taskCondition, x.taskSource, x.taskLhs, x.callIdLhs, x.callId, x.taskTarget, sv)
-  (x: OpAssertNotTask) => OpAssertNotTask(x.antCondition, sv)
-  (x: OpSwitchJump)   => OpSwitchJump(x.switchCondition, x.switchCases, sv)
-  (x: OpNewObject)    => OpNewObject(x.newObjName, x.newObjRegister, x.newObjSize, x.newObjPinned, sv)
-  (x: OpCall)         => with x(callSavedVars = sv)
-  (x: OpAwait)        => with x(awaitSavedVars = sv)
-  (x: OpReturnVoid)   => OpReturnVoid(sv)
-  (x: OpAbort)        => OpAbort(x.abortReason, sv)
-  (x: OpReturn)       => OpReturn(x.returnValue, sv)
-  (x: OpPhi)          => OpPhi(x.phiTarget, x.phiSources, sv)
-  (x: OpProfEnter)    => OpProfEnter(x.profEnterFnId, sv)
-  (x: OpProfLeave)    => OpProfLeave(sv)
 
 # Reads as StackVar RPARAMS (types intact — the liveness sets feed state-field
 # layout); the names-only twin is opReadVarNames above.

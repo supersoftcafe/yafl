@@ -25,16 +25,15 @@ fun compileCall(c: PeCall, r, expected)
     ()           => partialCall(c, arg)
 
 fun partialCall(c: PeCall, arg: ExprOut)
-  ret ExprOut(PeCall(c.function, arg.eoExpr, c.pecLine, c.pecOrigin), arg.eoGlobals,
-              arg.eoHints)
+  ret with arg(eoExpr = with c(parameter = arg.eoExpr))
 
 fun callWithShape(c: PeCall, r, arg, tp,
                   expected, before: Spec|None)
-  let fn = compileExpr(c.function, r, SCallable(tp, expected, c.pecLine))
+  let fn = compileExpr(c.function, r, SCallable(c.peLine, tp, expected))
   let args = retriedArgs(arg, before,
                          paramShapeOf(calleeType(fn.eoExpr, arg.eoExpr, r)),
                          tp, r)
-  ret ExprOut(converted(PeCall(fn.eoExpr, args.eoExpr, c.pecLine, c.pecOrigin), expected, r),
+  ret ExprOut(converted(with c(function = fn.eoExpr, parameter = args.eoExpr), expected, r),
               concat(fn.eoGlobals, args.eoGlobals),
               mergeHints(fn.eoHints, args.eoHints))
 
@@ -47,15 +46,14 @@ fun retriedArgs(arg, before: Spec|None, pinned, tp,
   ()        => arg
 
 fun againOver(first: ExprOut, again: ExprOut)
-  ret ExprOut(again.eoExpr, concat(first.eoGlobals, again.eoGlobals),
-              again.eoHints)
+  ret with again(eoGlobals = concat(first.eoGlobals, again.eoGlobals))
 
 fun paramShapeOf(ft: Spec|None) => match(ft)
   (cl: SCallable) => cl.scParams2
   ()              => None
 
 fun checkCall(c: PeCall, r) => match(c.pecOrigin)
-  (o: POrigin) => originErrs(o, c.pecLine, checkCallPlain(c, r))
+  (o: POrigin) => originErrs(o, c.peLine, checkCallPlain(c, r))
   ()           => checkCallPlain(c, r)
 
 # A lowered call's OWN errors are about a call the user never wrote: say what
@@ -66,7 +64,7 @@ fun checkCall(c: PeCall, r) => match(c.pecOrigin)
 fun originErrs(o: POrigin, lr: PLine, errs: Set<PErr>): Set<PErr>
   let others = filter(errs, (e2) => !sameStart(e2.errLine, lr))
   ret !isEmpty(others) ? others
-    : map(errs, (e2) => PErr(lr, originReword(o, e2.errMsg), e2.errWarn, e2.errCategory))
+    : map(errs, (e2) => with e2(errLine = lr, errMsg = originReword(o, e2.errMsg)))
 
 fun checkCallPlain(c: PeCall, r)
   let calleeParams = paramShapeOf(exprType(c.function, r))
@@ -80,12 +78,12 @@ fun checkCallPlain(c: PeCall, r)
     ret sub
   ret match(exprType(c.parameter, r))
     (tp: STuple) => callShapeErrs(c, tp, r)
-    ()           => oneErr(c.pecLine, "parameter expression must be of TupleType")
+    ()           => oneErr(c.peLine, "parameter expression must be of TupleType")
 
 fun callShapeErrs(c: PeCall, ptype, r) => match(exprType(c.function, r))
   (ft: Spec) => match(ft)
     (cl: SCallable) => triFalse(assignableFrom(r, cl.scParams2, ptype))
-      ? oneErr(c.pecLine, "Parameters are not assignment compatible")
+      ? oneErr(c.peLine, "Parameters are not assignment compatible")
       : noErrs()
     (o: Spec)       => add(noErrs(), unresolvedCallError(c, ptype, ft, r))
   ()         => add(noErrs(), unresolvedCallError2(c, ptype, r))
@@ -97,7 +95,7 @@ fun entryTyped(e: SEntry): Bool => match(e.seType)
 # What this call tells its callee: a function of the argument tuple (None
 # while the arguments have no type to say).
 fun callShape(c: PeCall, r): Spec|None => match(exprType(c.parameter, r))
-  (tp: STuple) => SCallable(tp, None, c.pecLine)
+  (tp: STuple) => SCallable(c.peLine, tp, None)
   ()           => None
 
 # A load's candidates narrowed by the function type it is expected to have (a
@@ -166,21 +164,21 @@ fun nonCallableOf(ty: Spec|None): Spec|None => match(ty)
 # terms: the called name, the argument types, the candidate signatures.
 fun unresolvedCallError2(c: PeCall, ptype, r) => match(c.function)
   (nm: PeName) => namedCallError(c, nm, ptype, r)
-  (o: PExpr)   => PErr(c.pecLine,
+  (o: PExpr)   => PErr(c.peLine,
                        "the value being called is not a function (its type is unknown)")
 
 fun unresolvedCallError(c: PeCall, ptype, ft: Spec, r) => match(c.function)
   (nm: PeName) => namedCallError(c, nm, ptype, r)
-  (o: PExpr)   => PErr(c.pecLine,
+  (o: PExpr)   => PErr(c.peLine,
                        "the value being called is not a function (its type is "
                        + typeStr(ft) + ")")
 
 fun namedCallError(c: PeCall, nm: PeName, ptype, r)
   let cands = findData(r, nm.refName).bItems
   if isEmpty(cands)
-    ret PErr(c.pecLine, "no function named " + backTicked(bareOfUnique(nm.refName))
+    ret PErr(c.peLine, "no function named " + backTicked(bareOfUnique(nm.refName))
                         + " is in scope")
-  ret noOverloadError(c.pecLine, nm.refName, SCallable(ptype, None, c.pecLine),
+  ret noOverloadError(c.peLine, nm.refName, SCallable(c.peLine, ptype, None),
                       map(cands, candidateSignature))
 
 fun backTicked(raw) => startsWith(raw, "`") ? raw : "`" + raw + "`"
@@ -208,7 +206,7 @@ fun genCallOn(c: PeCall, cl: SCallable, r)
   let funRef = mustResult(funBundle)
   let resultType = specGenerateOpt(cl.scResult, r)
   let resultVar = RpStackVar(resultType, "result")
-  let callOp = OpCall(funRef, mustResult(prmBundle), resultVar, false, isImpureCall(funRef), None, Dict())
+  let callOp = OpCall(Dict(), funRef, mustResult(prmBundle), resultVar, false, isImpureCall(funRef), None)
   let callBundle = GBundle(list1(resultVar), arrayOf<Op>(callOp), resultVar, List(), List())
   ret bundleJoin(bundleJoin(funBundle, prmBundle), callBundle)
 

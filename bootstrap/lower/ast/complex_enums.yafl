@@ -186,9 +186,11 @@ fun tjRootsStep(a: Tj, x: String, work: EEdges) => match(get(a.tjIndex, x))
   () => tjVisit(x, work, a)
 
 fun tjVisit(v, work: EEdges, st0: Tj)
-  let st1 = Tj(put(st0.tjIndex, v, st0.tjN), put(st0.tjLow, v, st0.tjN),
-               prepend(v, st0.tjStack), add(st0.tjOn, v),
-               st0.tjSccs, st0.tjN + 1)
+  let st1 = with st0(tjIndex = put(st0.tjIndex, v, st0.tjN),
+                     tjLow = put(st0.tjLow, v, st0.tjN),
+                     tjStack = prepend(v, st0.tjStack),
+                     tjOn = add(st0.tjOn, v),
+                     tjN = st0.tjN + 1)
   let st2 = tjNeighbours(sort(ceChildrenOf(work, v)),
                          v, work, st1)
   ret tjIndexOf(st2, v) == tjLowOf(st2, v) ? tjPop(st2, v) : st2
@@ -211,8 +213,7 @@ fun tjLowOf(st: Tj, v: String) => match(get(st.tjLow, v))
   (i: Int) => i
   ()       => -1
 
-fun tjSetLow(st: Tj, v, x) => Tj(st.tjIndex, put(st.tjLow, v, x), st.tjStack, st.tjOn, st.tjSccs,
-                                 st.tjN)
+fun tjSetLow(st: Tj, v, x) => with st(tjLow = put(st.tjLow, v, x))
 
 fun minInt(a: Int, b: Int) => a < b ? a : b
 
@@ -237,15 +238,12 @@ fun tjPop(st: Tj, v: String)
   # The SCC list keeps its order: Tarjan emits SCCs in a deterministic order
   # (sorted roots, sorted neighbours) and the breaker search consumes them in
   # that order, removing nodes as it goes.
-  ret Tj(st.tjIndex, st.tjLow, drop(st.tjStack, at + 1),
-         # A named walk, not `fold`: fold is overloaded over List and Set with
-         # the same shape (container, init, fn), so a fold whose container is
-         # a List and whose accumulator is a Set can match either overload.
-         tjOnDrop(scc, st.tjOn),
-         append(
-             st.tjSccs,
-             scc),
-         st.tjN)
+  ret with st(tjStack = drop(st.tjStack, at + 1),
+              # A named walk, not `fold`: fold is overloaded over List and Set with
+              # the same shape (container, init, fn), so a fold whose container is
+              # a List and whose accumulator is a Set can match either overload.
+              tjOn = tjOnDrop(scc, st.tjOn),
+              tjSccs = append(st.tjSccs, scc))
 
 # The stack is newest-first, so the MOST RECENT v is the FIRST match.
 fun [tail] tjFirstIndex(ss: List<String>, v: String, at) => match(head(ss))
@@ -388,7 +386,7 @@ fun ceSpecAmbig(sp, map: NameMap, acc): Set<PErr> => match(sp)
   (o: Spec)          => acc
 
 fun ceReportAmbig(n: SNamed, ms: Set<String>, acc): Set<PErr> => isMoreThanOne(ms)
-  ? add(acc, PErr(n.snLine,
+  ? add(acc, PErr(n.spLine,
       "ambiguous enum reference '" + n.snName + "' — matches "
         + join(sort(ms), ", ") + "; qualify it"))
   : acc
@@ -639,12 +637,12 @@ fun bxCollapses(ctx: BoxCtx, members: List<Spec>)
   ret t2.ktNonUnit > 0 && t2.ktUnits <= 1 && t2.ktForeign <= 1 && !t2.ktDup
 
 fun bxKindStep(t2: BxKindTally, k) => k == "unit"
-  ? BxKindTally(t2.ktUnits + 1, t2.ktForeign, t2.ktNonUnit, t2.ktDup, t2.ktSeen)
+  ? with t2(ktUnits = t2.ktUnits + 1)
   : k == "foreign"
-    ? BxKindTally(t2.ktUnits, t2.ktForeign + 1, t2.ktNonUnit + 1, t2.ktDup, t2.ktSeen)
-    : BxKindTally(t2.ktUnits, t2.ktForeign, t2.ktNonUnit + 1,
-                  t2.ktDup || contains(t2.ktSeen, k),
-                  add(t2.ktSeen, k))
+    ? with t2(ktForeign = t2.ktForeign + 1, ktNonUnit = t2.ktNonUnit + 1)
+    : with t2(ktNonUnit = t2.ktNonUnit + 1,
+              ktDup = t2.ktDup || contains(t2.ktSeen, k),
+              ktSeen = add(t2.ktSeen, k))
 
 # ── widths ─────────────────────────────────────────────────────────────────
 
@@ -711,8 +709,7 @@ fun bxRootPool(ctx: BoxCtx, root, e2: PsEnum, sp: SEnum,
                        collectLeafFieldSets(e2, List()),
                        !bxHasInteriorFields(e2), concat(stack, list1(root)),
                        st, bxZero())
-  ret BxOut(out.bxP,
-            BoxState(put(out.bxSt.bsMemo, root, out.bxP), out.bxSt.bsBoxed))
+  ret with out(bxSt = with out.bxSt(bsMemo = put(out.bxSt.bsMemo, root, out.bxP)))
 
 # The widest variant + tag; leaf names and field sets zip 1:1.
 fun bxLeafLoop(ctx: BoxCtx, root, names: List<String>,
@@ -726,7 +723,7 @@ fun bxLeafStep(ctx: BoxCtx, root, s: (st: BoxState, pool: BxPrims), name: String
                set: List<PStmt>, boxable, stack)
   let o = bxFieldsPrims(ctx, set, stack, s.st, bxZero())
   if bxBytes(o.bxP) > maxValueStructBytes && boxable
-    ret (st = BoxState(o.bxSt.bsMemo, put(o.bxSt.bsBoxed, boxedLeafKey(root, name), true)),
+    ret (st = with o.bxSt(bsBoxed = put(o.bxSt.bsBoxed, boxedLeafKey(root, name), true)),
          pool = bxMax(s.pool, bxPtrOne()))
   ret (st = o.bxSt, pool = bxMax(s.pool, o.bxP))
 

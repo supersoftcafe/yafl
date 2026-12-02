@@ -46,12 +46,12 @@ fun noGlobals(x) => ExprOut(x, List(), noHints())
 # THE compile-side insertion point. Identity when the receiver expects nothing,
 # and when no representation change is needed.
 
-fun converted(x, expected: Spec|None, r) => match(expected)
-  (want: Spec) if needsConversion(r, exprType(x, r), want) => PeConvert(x, want, exprLine(x))
+fun converted(x: PExpr, expected: Spec|None, r) => match(expected)
+  (want: Spec) if needsConversion(r, exprType(x, r), want) => PeConvert(x.peLine, x, want)
   ()           => x
 
 fun convertedOut(out: ExprOut, expected: Spec|None, r)
-  ret ExprOut(converted(out.eoExpr, expected, r), out.eoGlobals, out.eoHints)
+  ret with out(eoExpr = converted(out.eoExpr, expected, r))
 
 # ── `??`: ending an option ───────────────────────────────────────────────────
 # PeCoalesce lives only until the subject's type is ground, then becomes the
@@ -111,13 +111,13 @@ fun mapEnumField(r, receiver: SEnum, ft) => match(soleItem(findType(r, receiver.
 # toward the field it BINDS (positionally, or by NAME — `f(5, bias = 7)`
 # converges its second entry toward `bias`, not toward index 1), and the whole
 # tuple then owns any box into a union.
-fun compileTuple(tp, r, expected: Spec|None)
+fun compileTuple(tp: PeTuple, r, expected: Spec|None)
   if any(tp.exprs, (en) => en.tupSpread)
     ret expandSpreads(tp, r, expected)
   let slots = entrySlots(tp, r, expected)
   let es = compileTupEnts(tp.exprs, r, slots, 0, List(),
                           List(), noHints())
-  let out = PeTuple(es.teEntries, tp.petLine)
+  let out = with tp(exprs = es.teEntries)
   ret ExprOut(converted(out, expected, r), es.teGlobals, es.teHints)
 
 # `*x` splices a tuple's fields in, positionally (names never travel through a
@@ -131,11 +131,11 @@ fun compileTuple(tp, r, expected: Spec|None)
 fun expandSpreads(tp: PeTuple, r, expected: Spec|None): ExprOut
   let es = compileTupEnts(tp.exprs, r, List(), 0, List(), List(), noHints())
   if any(es.teEntries, (en) => en.tupSpread && !isTupleSpec(exprType(en.tupValue, r)))
-    ret ExprOut(PeTuple(es.teEntries, tp.petLine), es.teGlobals, es.teHints)
+    ret ExprOut(with tp(exprs = es.teEntries), es.teGlobals, es.teHints)
   let sp = spreadParts(es.teEntries, r, 0, List(), List())
-  let block = PeBlock(sp.spBinders, PeTuple(sp.spEntries, tp.petLine), "", tp.petLine)
+  let block = PeBlock(tp.peLine, sp.spBinders, with tp(exprs = sp.spEntries), "")
   let out = compileExpr(block, r, expected)
-  ret ExprOut(out.eoExpr, concat(es.teGlobals, out.eoGlobals), out.eoHints)
+  ret with out(eoGlobals = concat(es.teGlobals, out.eoGlobals))
 
 # Two levels: a Spec VARIANT cannot be an arm of `Spec|None` directly.
 fun isTupleSpec(t2: Spec|None) => match(t2)
@@ -160,7 +160,7 @@ fun spreadPartsStep(st: (idx: Int, binders: List<PStmt>, entries: List<PTupEnt>)
 
 # `$spread<idx>$f<i>@<hash6 of the value's line>` — one per field.
 fun spreadNames(v: PExpr, r, idx: Int): List<String>
-  let lr = exprLine(v)
+  let lr = v.peLine
   # expandSpreads has checked every spread value is a tuple.
   let n = tupleArity(exprType(v, r))
   ret fieldNames("$spread" + String(idx) + "$f", "@" + hash6(lr.plFile, lr.plLine, lr.plCol),
@@ -171,11 +171,11 @@ fun [tail] fieldNames(prefix: String, suffix: String, i: Int, n: Int,
   ret i >= n ? acc : fieldNames(prefix, suffix, i + 1, n, append(acc, prefix + String(i) + suffix))
 
 fun spreadOne(v: PExpr, names: List<String>): (binder: PStmt, refs: List<PTupEnt>)
-  let lr = exprLine(v)
-  ret (PsDestructure("_", List(), None,
-                     map(names, (nm) => PsLet(nm, List(), List(), None, None, "", List(), lr, inventedAt(lr))),
-                     v, lr),
-       map(names, (nm) => madeEntry("", false, PeName(nm, List(), lr, None))))
+  let lr = v.peLine
+  ret (PsDestructure(lr, "_", List(), None,
+                     map(names, (nm) => PsLet(lr, nm, List(), List(), None, None, "", List(), inventedAt(lr))),
+                     v),
+       map(names, (nm) => madeEntry("", false, PeName(lr, nm, List(), None))))
 
 class [final] TupEntsOut(teEntries: List<PTupEnt>, teGlobals: List<PStmt>,
                          teHints: Dict<String, List<Hint>>)
@@ -189,7 +189,7 @@ fun compileTupEntsStep(st: (i: Int, acc: List<PTupEnt>, glb: List<PStmt>, hints:
                        x: PTupEnt, r, slots: List<SEntry>) =>
   compileExpr(x.tupValue, r, entryAt(slots, st.i))
   |> (v) => (i = st.i + 1,
-    acc = append(st.acc, PTupEnt(x.tupName, x.tupSpread, v.eoExpr, x.tupLine)),
+    acc = append(st.acc, with x(tupValue = v.eoExpr)),
     glb = concat(st.glb, v.eoGlobals),
     hints = mergeHints(st.hints, v.eoHints))
 
@@ -379,10 +379,9 @@ fun armBodyScope(a: PArm, r) => extraScope(a.armExtra, chain2(List<Spec|None>())
 fun posScope(p: PPos, subjTy, r): Resolver => p.posName == "" || p.posName == "_"
   ? r
   : match(posBindType(p, subjTy))
-    (t2: Spec) => RData(prepend(Found(posUniqueName(p), posBinderLet(p, t2),
+    (t2: Spec) => RData(r, prepend(Found(posUniqueName(p), posBinderLet(p, t2),
                                       ScLocal()),
-                                List()),
-                        r)
+                                List()))
     ()         => r
 
 fun renamePositions(ps: List<PPos>, tys: List<Spec|None>, r, acc: List<PPos>) =>
@@ -405,8 +404,8 @@ fun posUniqueName(p: PPos) => p.posName == "" || p.posName == "_" || contains(p.
   : p.posName + "@arm" + hash6(p.pposLine.plFile, p.pposLine.plLine,
                                p.pposLine.plCol)
 
-fun posBinderLet(p: PPos, ty) => PsLet(posUniqueName(p), List(), List(), ty, None, "",
-                                       List(), p.pposLine, p.posNameAt)
+fun posBinderLet(p: PPos, ty) => PsLet(p.pposLine, posUniqueName(p), List(), List(), ty, None, "",
+                                       List(), p.posNameAt)
 
 # The arm's bound name resolves to a LOCAL let of the arm's own type (a bound
 # else arm: of the subject's type) under a per-arm UNIQUE name — two arms may
@@ -454,14 +453,13 @@ fun bindingScope(a: PArm, ty: Spec|None, r): Resolver => a.armName == "" || a.ar
   ? r
   : match(ty)
     # One binder in a fresh scope.
-    (t2: Spec) => RData(prepend(Found(armUniqueName(a), armBinderLet(a, t2),
+    (t2: Spec) => RData(r, prepend(Found(armUniqueName(a), armBinderLet(a, t2),
                                       ScLocal()),
-                                List()),
-                        r)
+                                List()))
     ()         => r
 
-fun armBinderLet(a: PArm, ty) => PsLet(armUniqueName(a), List(), List(), ty, None, "",
-                                       List(), a.parmLine, a.armNameAt)
+fun armBinderLet(a: PArm, ty) => PsLet(a.parmLine, armUniqueName(a), List(), List(), ty, None, "",
+                                       List(), a.armNameAt)
 
 fun propagateSubjParams(a, subjTy: Spec|None, r): PArm => match(subjTy)
   (st: Spec) if resolvedParams(typeParamsOf(st), r) => withSubjParams(a, typeParamsOf(st))
@@ -473,11 +471,10 @@ fun withSubjParams(a, params): PArm => match(a.armType)
 
 fun withArmSpecParams(a, t2, params): PArm => match(t2)
   (n: SNamed) => isEmpty(n.snParams)
-    ? with a(armType = SNamed(n.snName, params, n.snLine))
+    ? with a(armType = with n(snParams = params))
     : a
   (e2: SEnum) => isEmpty(e2.seParams)
-    ? with a(armType = SEnum(e2.seRoot, e2.seValidLeaves, e2.seAllLeaves,
-                            params, e2.seLine, e2.sePath))
+    ? with a(armType = with e2(seParams = params))
     : a
   (o: Spec)   => a
 
@@ -520,7 +517,7 @@ fun compileLit(l, r) => match(l)
 fun litExprOut(o: ExprOut) => LitOut(PlExpr(o.eoExpr), o.eoGlobals, o.eoHints)
 
 fun litRangeOut(rg: PlRange, lo: ExprOut, hi: ExprOut)
-  ret LitOut(PlRange(lo.eoExpr, hi.eoExpr, rg.plrLine),
+  ret LitOut(with rg(rangeLo = lo.eoExpr, rangeHi = hi.eoExpr),
              concat(lo.eoGlobals, hi.eoGlobals),
              mergeHints(lo.eoHints, hi.eoHints))
 

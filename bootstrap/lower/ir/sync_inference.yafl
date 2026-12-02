@@ -113,14 +113,13 @@ fun siHasFun(t) => !isEmpty(siFunPaths(t))
 
 # `t` with each function-typed leaf flagged `isSync(path)`.
 fun siRetype(t, isSync: (:List<String>): Bool): CgType => match(t)
-  (fp: CgFuncPointer)      => CgFuncPointer(isSync(List()), fp.fpNonNull)
+  (fp: CgFuncPointer)      => with fp(fpSync = isSync(List()))
   (s: CgStruct)            => siHasFun(t) ? CgStruct(siRetypeFields(s.fields, isSync)) : t
   (m: CgImmediateStruct)   => siHasFun(t) ? CgImmediateStruct(siRetypeFields(m.fields, isSync)) : t
   (o: CgType)              => t
 
 fun siRetypeFields(fields: List<CgField>, isSync: (:List<String>): Bool)
-  ret map(fields, (f) => CgField(f.fieldName,
-        siRetype(f.fieldType, (p) => isSync(prepend(f.fieldName, p)))))
+  ret map(fields, (f) => with f(fieldType = siRetype(f.fieldType, (p) => isSync(prepend(f.fieldName, p)))))
 
 # ── the flow state ───────────────────────────────────────────────────────────
 
@@ -189,15 +188,14 @@ fun siLocation(flow: SiFlow, fnName: String, lp, path: List<String>): String|Non
 # ── edges ────────────────────────────────────────────────────────────────────
 
 fun siFall(flow: SiFlow, acc: SiAcc, node: String): SiAcc
-  ret contains(flow.sfPinned, node) ? acc : SiAcc(acc.saDeps, add(acc.saFallen, node))
+  ret contains(flow.sfPinned, node) ? acc : with acc(saFallen = add(acc.saFallen, node))
 
 fun siFallAll(flow: SiFlow, acc: SiAcc, t, nodeOf: (:List<String>): String): SiAcc
   ret fold(siFunPaths(t), acc, (a, p) => siFall(flow, a, nodeOf(p)))
 
 # `dst` falls if any of `srcs` falls; unknown sources fall it now.
 fun siEdge(flow: SiFlow, acc: SiAcc, srcs: List<String>|None, dst: String|None): SiAcc => match(dst, srcs)
-  (d: String, ss: List<String>) => SiAcc(fold(ss, acc.saDeps, (deps, s2) => siAddDep(deps, s2, d)),
-                                         acc.saFallen)
+  (d: String, ss: List<String>) => with acc(saDeps = fold(ss, acc.saDeps, (deps, s2) => siAddDep(deps, s2, d)))
   (d: String, _: None)          => siFall(flow, acc, d)
   ()                            => acc
 
@@ -412,8 +410,8 @@ fun siDefsOpaque(d: SiDefs, op: Op) => SiDefs(d.sdDefs, fold(opGetLiveVars(op).w
                                                          (acc, w) => add(acc, stackVarName(w))))
 
 fun siDefAdd(d: SiDefs, name: String, src: RParam) => match(get(d.sdDefs, name))
-  (prev: List<RParam>) => SiDefs(put(d.sdDefs, name, prepend(src, prev)), d.sdOpaque)
-  ()                   => SiDefs(put(d.sdDefs, name, list1(src)), d.sdOpaque)
+  (prev: List<RParam>) => with d(sdDefs = put(d.sdDefs, name, prepend(src, prev)))
+  ()                   => with d(sdDefs = put(d.sdDefs, name, list1(src)))
 
 fun siResultNodes(targets: List<String>|None, path: List<String>): List<String>|None => match(targets)
   (ts: List<String>) => map(ts, (t) => siResultNode(t, path))
@@ -501,13 +499,11 @@ fun siUnion(parent: Dict<String, String>, a: String, b: String)
 fun siMaterialise(solved: SiSolved, f: CgFunction)
   let name = f.fnName
   let varSync = (field: String, p: List<String>) => siIsSync(solved, siVarNode(name, field, p))
-  ret CgFunction(name, siRetypeStruct(f.fnParams, varSync), f.fnResult,
-                 siRetypeStruct(f.fnStackVars, varSync),
-                 map(f.fnOps, (op) => siMaterialiseOp(solved, name, op)),
-                 f.fnComment, f.fnForeignSymbol,
-                 siIsSync(solved, siFnNode(name)),
-                 f.fnTail, f.fnBypassAsync, f.fnInline,
-                 f.fnSourceFile, f.fnSourceLine, f.fnFuture)
+  ret with f(fnName = name,
+             fnParams = siRetypeStruct(f.fnParams, varSync),
+             fnStackVars = siRetypeStruct(f.fnStackVars, varSync),
+             fnOps = map(f.fnOps, (op) => siMaterialiseOp(solved, name, op)),
+             fnSync = siIsSync(solved, siFnNode(name)))
 
 # A direct or virtual callee answers for THIS call site: a maybe_async callee
 # handed only sync functions returns a value.
@@ -534,7 +530,7 @@ fun siRetypeStruct(t, isSync: (:String, :List<String>): Bool): CgType => match(t
   (o: CgType)            => t
 
 fun siRetypeNamed(fields: List<CgField>, isSync: (:String, :List<String>): Bool)
-  ret map(fields, (f) => CgField(f.fieldName, siRetype(f.fieldType, (p) => isSync(f.fieldName, p))))
+  ret map(fields, (f) => with f(fieldType = siRetype(f.fieldType, (p) => isSync(f.fieldName, p))))
 
 fun siMaterialiseParam(solved: SiSolved, fnName: String, p): RParam
   let flow = solved.ssFlow

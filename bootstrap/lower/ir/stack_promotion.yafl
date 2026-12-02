@@ -137,7 +137,7 @@ fun spZeroFills(acc: Array<Op>, cand: SpCand): Array<Op>
 
 fun spZeroFillsLoop(fs: List<CgField>, cand: SpCand, acc: Array<Op>): Array<Op> =>
   fold(fs, acc, (b, f) =>
-    push(b, OpMove(spFieldLocal(cand, f.fieldName), spZeroOf(f.fieldType), false, Dict())))
+    push(b, OpMove(Dict(), spFieldLocal(cand, f.fieldName), spZeroOf(f.fieldType), false)))
 
 fun spPromotedStore(m: OpMove, promoted: List<SpCand>) => match(m.moveTarget)
   (of: RpObjectField) => of.index is None
@@ -151,10 +151,10 @@ fun spStoreMove(m: OpMove, cand: SpCand, promoted: List<SpCand>)
   let field = match(m.moveTarget)
     (of: RpObjectField) => of.field
     (o: RParam)         => ""
-  ret OpMove(spFieldLocal(cand, field),
+  ret OpMove(Dict(), spFieldLocal(cand, field),
              rpReplaceParams(m.moveSource,
                              (p) => spRewrite(p, promoted)),
-             false, Dict())
+             false)
 
 # Declare the field locals; retire the promoted registers.
 fun spRestack(f: CgFunction, promoted: List<SpCand>)
@@ -168,4 +168,4 @@ fun spRestack(f: CgFunction, promoted: List<SpCand>)
 fun spCandsFields(cs: List<SpCand>, acc: List<CgField>) => fold(cs, acc, spCandFields)
 
 fun spCandFields(acc, cand: SpCand): List<CgField> =>
-  concat(acc, map(cand.spPayload, (f) => CgField(cand.spReg + "$" + f.fieldName, f.fieldType)))
+  concat(acc, map(cand.spPayload, (f) => with f(fieldName = cand.spReg + "$" + f.fieldName)))

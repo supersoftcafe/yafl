@@ -43,9 +43,9 @@ fun makeGateFunction(symbol: String, sync: Bool): CgFunction
                  sync, false, false, InlineAuto())
 
 fun gateCall(symbol: String, sync: Bool, flagAddr: RParam, register: RParam): Op
-  ret OpCall(RpGlobalFunction(symbol, None, false, symbol, true, sync),
+  ret OpCall(Dict(), RpGlobalFunction(symbol, None, false, symbol, true, sync),
              RpNewStruct(list1(RpNamedValue("flag", flagAddr))),
-             register, false, true, None, Dict())
+             register, false, true, None)
 
 # ── stub class ───────────────────────────────────────────────────────────────
 
@@ -73,17 +73,17 @@ fun makeFetchFunction(valueType): CgFunction
   let isComplete = RpRuntimeInvoke("lazy_global_init_complete",
                                    RpNewStruct(list1(RpNamedValue("p", flagF))), CgInt(32))
   let gate = arrayOf<Op>(
-      OpJumpIf("$done", isComplete, false, Dict()),
+      OpJumpIf(Dict(), "$done", isComplete, false),
       gateCall(lazyAcquire(), false, RpPointerTo(flagF), acquired),
       # Complete now: another caller held the gate, and this one waited.
-      OpJumpIf("$done", isComplete, false, Dict()))
+      OpJumpIf(Dict(), "$done", isComplete, false))
   let init = arrayOf5<Op>(
-      OpMove(closure, closureF, false, Dict()),
-      OpCall(closure, RpNewStruct(List()), value, false, false, None, Dict()),
-      OpMove(valueF, value, false, Dict()),
-      OpMove(closureF, RpZeroOf(CgFuncPointer(false, false)), false, Dict()),
+      OpMove(Dict(), closure, closureF, false),
+      OpCall(Dict(), closure, RpNewStruct(List()), value, false, false, None),
+      OpMove(Dict(), valueF, value, false),
+      OpMove(Dict(), closureF, RpZeroOf(CgFuncPointer(false, false)), false),
       gateCall(lazyRelease(), true, RpPointerTo(flagF), released))
-  let done = arrayOf<Op>(OpLabel("$done", Dict()), OpReturn(valueF, Dict()))
+  let done = arrayOf<Op>(OpLabel(Dict(), "$done"), OpReturn(Dict(), valueF))
   ret CgFunction(fetchFunctionName(valueType),
                  CgStruct(list1(CgField("this", CgDataPointer(false)))),
                  valueType,
@@ -110,9 +110,9 @@ fun makeFutureRunnerFunction(valueType)
                                 CgField("$task", CgDataPointer(false)))),
                  CgDataPointer(false),
                  CgStruct(list1(CgField("result_wrapped", wrapped))),
-                 arrayOf<Op>(OpCall(RpGlobalFunction(fetchFunctionName(valueType), this, false, None, false, false),
-                                    RpNewStruct(List()), rwrapped, false, false, None, Dict()),
-                             OpReturn(RpNullPointer(), Dict())),
+                 arrayOf<Op>(OpCall(Dict(), RpGlobalFunction(fetchFunctionName(valueType), this, false, None, false, false),
+                                    RpNewStruct(List()), rwrapped, false, false, None),
+                             OpReturn(Dict(), RpNullPointer())),
                  "[future] worker runner for " + irMangle(valueType),
                  None, false, false, true, InlineAuto())
 

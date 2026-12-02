@@ -1285,7 +1285,7 @@ fun genPointerLiteralArm(em, arm: PArm, gp: GPointer, value, r, resultType: Spec
     ()           => em
 
 fun genPointerLiteralArmKind(em, arm: PArm, gp: GPointer, value, r, resultType, tn): GEmit
-  ret match(pointerWordKindBuiltin(SBuiltin(tn, noLine())))
+  ret match(pointerWordKindBuiltin(SBuiltin(noLine(), tn)))
     (k: PtrKind) => match(ptrGuardOf(gp, k, ptrWord(gp, value), r))
       (kg: RParam) => genPointerLiteralArmGuarded(em, arm, literalCompared(gp, value, tn), r, resultType, tn, kg)
       ()           => em
@@ -1451,7 +1451,7 @@ fun pointerWidenFromTagged(gp: GPointer, src: GTagged, value, r): GBundle
   let result = RpStackVar(reprCtype(gp), "widen_result")
   ret GBundle(list1(result),
               pushAll<Op>(pushAll<Op>(acc.wtJumps, acc.wtBodies),
-                          arrayOf<Op>(OpLabel("widen_end", Dict()), OpPhi(result, acc.wtResults, Dict()))),
+                          arrayOf<Op>(OpLabel(Dict(), "widen_end"), OpPhi(Dict(), result, acc.wtResults))),
               result, List(), List())
 
 fun [tail] widenTLoop(gp: GPointer, src: GTagged, ms: List<Spec>, k, value,
@@ -1463,12 +1463,12 @@ fun [tail] widenTLoop(gp: GPointer, src: GTagged, ms: List<Spec>, k, value,
 fun widenTStep(gp: GPointer, src: GTagged, member, last: Bool, k, value,
                discs: Dict<String, Int>, r, acc: WidenTAcc): WidenTAcc
   let label = "widen_t" + String(k)
-  let jumpIf = OpJumpIf(label, RpIntEqConst(RpStructField(value, "$tag"), getOr0(discs, uid(member))), false, Dict())
+  let jumpIf = OpJumpIf(Dict(), label, RpIntEqConst(RpStructField(value, "$tag"), getOr0(discs, uid(member))), false)
   let leaf = leafFromSlots(member, forceNth(src.grtVariantMap, k), forceFields(src.grtContainer), value, r)
   let boxed = pointerBoxLeaf(gp, leaf, member, r)
-  ret WidenTAcc(pushAll<Op>(acc.wtJumps, last ? arrayOf<Op>(jumpIf, OpJump(label, Dict())) : arrayOf<Op>(jumpIf)),
-                pushAll<Op>(acc.wtBodies, last ? arrayOf<Op>(OpLabel(label, Dict()))
-                                               : arrayOf<Op>(OpLabel(label, Dict()), OpJump("widen_end", Dict()))),
+  ret WidenTAcc(pushAll<Op>(acc.wtJumps, last ? arrayOf<Op>(jumpIf, OpJump(Dict(), label)) : arrayOf<Op>(jumpIf)),
+                pushAll<Op>(acc.wtBodies, last ? arrayOf<Op>(OpLabel(Dict(), label))
+                                               : arrayOf<Op>(OpLabel(Dict(), label), OpJump(Dict(), "widen_end"))),
                 append(acc.wtResults, OpPhiSource(label, boxed)))
 
 fun taggedWidenFrom(gt: GTagged, srcRep, value, r)
@@ -1477,12 +1477,12 @@ fun taggedWidenFrom(gt: GTagged, srcRep, value, r)
     (gp: GPointer) => widenFromPointer(value, gp, gt, endLabel, r)
     (o: GRepr)      => widenFromTagged(value, forceTagged(srcRep), gt, endLabel, r)
   let resultVar = RpStackVar(gt.grtContainer, "wide_result")
-  let joinBundle = GBundle(list1(resultVar), arrayOf<Op>(OpLabel(endLabel, Dict()), OpPhi(resultVar, wo.woSources, Dict())), resultVar, List(), List())
+  let joinBundle = GBundle(list1(resultVar), arrayOf<Op>(OpLabel(Dict(), endLabel), OpPhi(Dict(), resultVar, wo.woSources)), resultVar, List(), List())
   ret bundleJoin(bundleJoinAll(wo.woBundles), joinBundle)
 
 fun forceTagged(rep) => match(rep)
   (gt: GTagged) => gt
-  (o: GRepr)    => GTagged(SBuiltin("bool", noLine()), CgVoid(), List(), None)   # unreachable
+  (o: GRepr)    => GTagged(SBuiltin(noLine(), "bool"), CgVoid(), List(), None)   # unreachable
 
 # Widen a pointer union (one dispatch word; wide ones carry a String payload or
 # a spare-coded scalar) to this tagged union: test each source member in turn
@@ -1523,11 +1523,11 @@ fun widenPStep(gp: GPointer, gt: GTagged, member: Spec, last: Bool, k: Int, sv, 
                                         forceFields(gt.grtContainer)),
                            (p) => RpNamedValue(p.svpName, p.svpValue))
     ()              => List()
-  let jump = last ? OpJump(label, Dict())
-                  : OpJumpIf(label, guardOrNever(ptrGuard(gp, member, word, r)), false, Dict())
+  let jump = last ? OpJump(Dict(), label)
+                  : OpJumpIf(Dict(), label, guardOrNever(ptrGuard(gp, member, word, r)), false)
   ret WidenPAcc(push<Op>(acc.wpJumps, jump),
-                pushAll<Op>(acc.wpBodies, last ? arrayOf<Op>(OpLabel(label, Dict()))
-                                               : arrayOf<Op>(OpLabel(label, Dict()), OpJump(endLabel, Dict()))),
+                pushAll<Op>(acc.wpBodies, last ? arrayOf<Op>(OpLabel(Dict(), label))
+                                               : arrayOf<Op>(OpLabel(Dict(), label), OpJump(Dict(), endLabel))),
                 append(acc.wpSources,
                            OpPhiSource(label, unionStruct(gt.grtContainer,
                                                           withTagField(slotValues, widenedTag(held, discs))))))
@@ -1552,7 +1552,7 @@ fun widenFromTagged(sv, srcRep: GTagged, gt: GTagged, endLabel, r)
   let step = fold(sourceMembers, (i = 0, acc = WidenAcc(List(), List())),
                   (st, m) => widenFromTaggedStep(st, m, sv, srcRep, gt, targetMembers, srcTagField, discs, endLabel, r)).acc
   ret WidenOut(append(step.waBundles,
-                   bundleOp1(OpAbort("container-widening fell through all source variants", Dict()))),
+                   bundleOp1(OpAbort(Dict(), "container-widening fell through all source variants"))),
                step.waSources)
 
 # One bundle group and one phi source per source variant, in variant order.
@@ -1586,9 +1586,9 @@ fun widenFromTaggedOne(srcVar: Spec, i: Int, sv, srcRep: GTagged, gt: GTagged, t
         tgtTag)
     ()          => list1(RpNamedValue("$tag", RpInteger(tgtTag, 32)))
   let bundles = list3(
-    bundleOps(arrayOf<Op>(OpJumpIf(armLabel, RpIntEqConst(srcTagField, varTag), false, Dict()), OpJump(nextLabel, Dict()), OpLabel(armLabel, Dict()))),
-    bundleOps(arrayOf<Op>(OpLabel(exitLabel, Dict()), OpJump(endLabel, Dict()))),
-    bundleOp1(OpLabel(nextLabel, Dict())))
+    bundleOps(arrayOf<Op>(OpJumpIf(Dict(), armLabel, RpIntEqConst(srcTagField, varTag), false), OpJump(Dict(), nextLabel), OpLabel(Dict(), armLabel))),
+    bundleOps(arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), endLabel))),
+    bundleOp1(OpLabel(Dict(), nextLabel)))
   ret OneWidenOut(bundles, OpPhiSource(exitLabel, unionStruct(gt.grtContainer, slotValues)))
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -1821,7 +1821,7 @@ fun taggedConstructBoxed(e2: SEnum, leafFields: List<PStmt>, leafName,
   let objName = enumLeafObjectName(e2.seRoot, leafName)
   let objVar = RpStackVar(CgDataPointer(false), "boxed")
   let step = bxConstructFields(leafFields, objName, objVar, fieldArgs, r,
-                               CcAcc(arrayOf<Op>(OpNewObject(objName, objVar, None, pinned, Dict())), List()))
+                               CcAcc(arrayOf<Op>(OpNewObject(Dict(), objName, objVar, None, pinned)), List()))
   let allocBundle = GBundle(list1(objVar), step.ccOps, objVar, List(), List())
   ret match(listAt(variantSlots2, 0))
     (se: CgSlotEntry) => bundleJoin(bundleJoinAll(step.ccBundles),
@@ -1848,20 +1848,18 @@ fun bxConstructField(let2: PsLet, rest, objName, resultVar,
     (pa: PunArg) => bxConstructFieldArg(pa, let2, fieldType, rest, objName,
                                         resultVar, fieldArgs, r, acc)
     ()            => bxConstructFields(rest, objName, resultVar, fieldArgs, r,
-                       CcAcc(push<Op>(acc.caOps,
-                                 OpMove(RpObjectField(fieldType, resultVar,
+                       with acc(caOps = push<Op>(acc.caOps,
+                                 OpMove(Dict(), RpObjectField(fieldType, resultVar,
                                             objName, let2.lName, None, true, false),
-                                        RpZeroOf(fieldType), false,
-                                        Dict())),
-                             acc.caBundles))
+                                        RpZeroOf(fieldType), false))))
 
 fun bxConstructFieldArg(pa: PunArg, let2: PsLet, fieldType, rest, objName,
                         resultVar, fieldArgs: List<PunArg>, r, acc: CcAcc)
   let argBundle = withPrefix(genExprTo(pa.paExpr, r, let2.lType), "arg_" + bareName(let2.lName))
   ret bxConstructFields(rest, objName, resultVar, fieldArgs, r,
           CcAcc(push<Op>(acc.caOps,
-                    OpMove(RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
-                           mustResult(argBundle), false, Dict())),
+                    OpMove(Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
+                           mustResult(argBundle), false)),
                 append(acc.caBundles, argBundle)))
 
 fun taggedConstructFieldsStep(st: (slots: List<RpNamedValue>, bundles: List<GBundle>), a: PunArg,
@@ -1893,7 +1891,7 @@ fun complexConstructEnumValueRoot(e2: SEnum, root: PsEnum, leafName, fieldArgs: 
   let resultVar = RpStackVar(CgDataPointer(false), "result")
   let step = complexConstructFields(leafFields, objName, resultVar,
                                     fieldArgs, r,
-                                    CcAcc(arrayOf<Op>(OpNewObject(objName, resultVar, None, pinned, Dict())), List()))
+                                    CcAcc(arrayOf<Op>(OpNewObject(Dict(), objName, resultVar, None, pinned)), List()))
   let ctorBundle = GBundle(list1(resultVar), step.ccOps, resultVar, List(), List())
   ret bundleJoin(bundleJoinAll(step.ccBundles), ctorBundle)
 
@@ -1919,20 +1917,18 @@ fun complexConstructField(let2: PsLet, rest, objName, resultVar, fieldArgs: List
                         objName, resultVar, fieldArgs, r, acc)
     # No argument for this field: it is zero-filled in place.
     ()            => complexConstructFields(rest, objName, resultVar, fieldArgs, r,
-                       CcAcc(push<Op>(acc.caOps,
-                                 OpMove(RpObjectField(fieldType, resultVar,
+                       with acc(caOps = push<Op>(acc.caOps,
+                                 OpMove(Dict(), RpObjectField(fieldType, resultVar,
                                             objName, let2.lName, None, true, false),
-                                        RpZeroOf(fieldType), false,
-                                        Dict())),
-                             acc.caBundles))
+                                        RpZeroOf(fieldType), false))))
 
 fun complexConstructFieldWithArg(pa: PunArg, let2: PsLet, fieldType, rest, objName,
                                  resultVar, fieldArgs: List<PunArg>, r, acc: CcAcc)
   let argBundle = withPrefix(genExpr(pa.paExpr, r), "arg_" + bareName(let2.lName))
   ret complexConstructFields(rest, objName, resultVar, fieldArgs, r,
           CcAcc(push<Op>(acc.caOps,
-                    OpMove(RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
-                           mustResult(argBundle), false, Dict())),
+                    OpMove(Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
+                           mustResult(argBundle), false)),
                 append(acc.caBundles, argBundle)))
 
 fun [tail] punArgNamed(args: List<PunArg>, name) => match(head(args))

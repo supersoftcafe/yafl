@@ -66,21 +66,19 @@ fun lhFun(f: PsFun, roots: List<String>,
           acc: LhAcc): LhAcc
   let params = flattenParams(f.fParams)
   if !exactly(params, 1) || !lhFirstParamHashed(params, roots)
-    ret LhAcc(append(acc.lhStmts, f),
-               add(acc.lhErrs, PErr(f.psfLine,
+    ret with acc(lhStmts = append(acc.lhStmts, f),
+                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
            "a [hashed] function must take exactly one parameter of an "
-           + "enum type — the cache lives in that value when it is boxed")),
-              acc.lhChanged)
+           + "enum type — the cache lives in that value when it is boxed")))
   if !lhReturnsInt32(f.fRet)
-    ret LhAcc(append(acc.lhStmts, f),
-               add(acc.lhErrs, PErr(f.psfLine,
+    ret with acc(lhStmts = append(acc.lhStmts, f),
+                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
            "a [hashed] function must return Int32 — the cache slot is "
-           + "one machine word")),
-              acc.lhChanged)
+           + "one machine word")))
   let split = lhSplit(f, lhFirstParamName(params))
   # The wrapper precedes the raw body it delegates to.
-  ret LhAcc(append(append(acc.lhStmts, split.wrap), split.raw),
-            acc.lhErrs, true)
+  ret with acc(lhStmts = append(append(acc.lhStmts, split.wrap), split.raw),
+               lhChanged = true)
 
 fun lhFirstParamHashed(params: List<PStmt>, roots: List<String>) => match(head(params))
   (p: PsLet) => lhIsHashedType(p.lType, roots)
@@ -95,32 +93,36 @@ fun lhReturnsInt32(sp: Spec|None) => match(sp)
   ()            => false
 
 fun lhSplit(f: PsFun, paramName): (wrap: PStmt, raw: PStmt)
-  let lr = f.psfLine
+  let lr = f.psLine
   let attrs2 = filter(f.fAttrs, (a) => a.attrName != "hashed")
   # Path-based, collision-free: reuse the original's namespace path and line
   # hash with a suffix nothing else generates.
   let rawName = hashName(simpleName(f.fName) + "$hraw", lr)
-  let raw = PsFun(rawName, attrs2, f.fGens, f.fParams, f.fBody, f.fRet,
-                  f.fWheres, lr, inventedAt(lr), f.fRetInferred, f.fNested, f.fImports, f.fGlobal)
-  let int32Spec = SBuiltin("int32", lr)
-  let vRef = PeName(paramName, List(), lr)
-  let peek = PeBuiltinOp(int32Spec, PeStr("yafl_hash_peek", lr),
-                         PeTuple(list1(madeEntry("", false, vRef)), lr), lr)
-  let rawCall = PeCall(PeName(bareOfUnique(f.fName) + "$hraw", List(), lr),
-                       PeTuple(list1(madeEntry("", false, vRef)), lr), lr, None)
-  let store = PeBuiltinOp(int32Spec, PeStr("yafl_hash_store", lr),
-                          PeTuple(list2(madeEntry("", false, vRef), madeEntry("", false, rawCall)), lr), lr)
-  let isEmptySlot = PeBuiltinOp(SBuiltin("bool", lr), PeStr("int32_test_eq", lr),
-                                PeTuple(list2(madeEntry("", false,
-                                                             PeName("$hcache", List(), lr)), madeEntry("", false, PeInt(0, 32, lr))), lr), lr)
-  let cacheLet = PsLet(hashName("$hcache", lr), List(), List(),
-                       int32Spec, peek, "", List(), lr, inventedAt(lr))
-  let body = PeBlock(list1(cacheLet),
-                     PeTernary(isEmptySlot, store,
-                               PeName("$hcache", List(), lr), lr),
-                     "", lr)
-  ret (PsFun(f.fName, attrs2, f.fGens, f.fParams, body, f.fRet,
-             f.fWheres, lr, inventedAt(lr), f.fRetInferred, f.fNested, f.fImports, f.fGlobal),
+  let raw = with f(psLine = lr,
+                   fName = rawName,
+                   fAttrs = attrs2,
+                   fNameAt = inventedAt(lr))
+  let int32Spec = SBuiltin(lr, "int32")
+  let vRef = PeName(lr, paramName, List())
+  let peek = PeBuiltinOp(lr, int32Spec, PeStr(lr, "yafl_hash_peek"),
+                         PeTuple(lr, list1(madeEntry("", false, vRef))))
+  let rawCall = PeCall(lr, PeName(lr, bareOfUnique(f.fName) + "$hraw", List()),
+                       PeTuple(lr, list1(madeEntry("", false, vRef))), None)
+  let store = PeBuiltinOp(lr, int32Spec, PeStr(lr, "yafl_hash_store"),
+                          PeTuple(lr, list2(madeEntry("", false, vRef), madeEntry("", false, rawCall))))
+  let isEmptySlot = PeBuiltinOp(lr, SBuiltin(lr, "bool"), PeStr(lr, "int32_test_eq"),
+                                PeTuple(lr, list2(madeEntry("", false,
+                                                             PeName(lr, "$hcache", List())), madeEntry("", false, PeInt(lr, 0, 32)))))
+  let cacheLet = PsLet(lr, hashName("$hcache", lr), List(), List(),
+                       int32Spec, peek, "", List(), inventedAt(lr))
+  let body = PeBlock(lr, list1(cacheLet),
+                     PeTernary(lr, isEmptySlot, store,
+                               PeName(lr, "$hcache", List())),
+                     "")
+  ret (with f(psLine = lr,
+              fAttrs = attrs2,
+              fBody = body,
+              fNameAt = inventedAt(lr)),
        raw)
 
 # ── [refeq] — plan §3c, the user's opt-in ruling ─────────────────────────────
@@ -134,22 +136,20 @@ fun lhRefeqFun(f: PsFun, roots: List<String>,
                acc: LhAcc): LhAcc
   let params = flattenParams(f.fParams)
   if !exactly(params, 2) || !lhRefeqParamsOk(params, roots)
-    ret LhAcc(append(acc.lhStmts, f),
-               add(acc.lhErrs, PErr(f.psfLine,
+    ret with acc(lhStmts = append(acc.lhStmts, f),
+                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
            "a [refeq] function must take two parameters of one enum "
            + "type — the shortcut is an identity compare, meaningful "
-           + "when the representation is boxed")),
-              acc.lhChanged)
+           + "when the representation is boxed")))
   if !lhReturnsBool(f.fRet)
-    ret LhAcc(append(acc.lhStmts, f),
-               add(acc.lhErrs, PErr(f.psfLine,
-           "a [refeq] function must return Bool")),
-              acc.lhChanged)
+    ret with acc(lhStmts = append(acc.lhStmts, f),
+                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
+           "a [refeq] function must return Bool")))
   let split = lhSplitRefeq(f, lhFirstParamName(params),
                            lhFirstParamName(dropOne(params)))
   # The wrapper precedes the raw body it delegates to.
-  ret LhAcc(append(append(acc.lhStmts, split.wrap), split.raw),
-            acc.lhErrs, true)
+  ret with acc(lhStmts = append(append(acc.lhStmts, split.wrap), split.raw),
+               lhChanged = true)
 
 fun lhRefeqParamsOk(params: List<PStmt>, roots: List<String>) => lhFirstParamHashed(params, roots)
     && lhFirstParamHashed(dropOne(params), roots)
@@ -169,19 +169,23 @@ fun lhReturnsBool(sp: Spec|None) => match(sp)
   ()            => false
 
 fun lhSplitRefeq(f: PsFun, lName, rName): (wrap: PStmt, raw: PStmt)
-  let lr = f.psfLine
+  let lr = f.psLine
   let attrs2 = filter(f.fAttrs, (a) => a.attrName != "refeq")
   let rawName = hashName(simpleName(f.fName) + "$reraw", lr)
-  let raw = PsFun(rawName, attrs2, f.fGens, f.fParams, f.fBody, f.fRet,
-                  f.fWheres, lr, inventedAt(lr), f.fRetInferred, f.fNested, f.fImports, f.fGlobal)
-  let lRef = PeName(lName, List(), lr)
-  let rRef = PeName(rName, List(), lr)
-  let same = PeBuiltinOp(SBuiltin("bool", lr), PeStr("yafl_ref_eq", lr),
-                         PeTuple(list2(madeEntry("", false, lRef), madeEntry("", false, rRef)), lr), lr)
-  let rawCall = PeCall(PeName(bareOfUnique(f.fName) + "$reraw", List(), lr),
-                       PeTuple(list2(madeEntry("", false, lRef), madeEntry("", false, rRef)), lr), lr, None)
-  let body = PeBlock(List(),
-                     PeTernary(same, PeBool(true, lr), rawCall, lr), "", lr)
-  ret (PsFun(f.fName, attrs2, f.fGens, f.fParams, body, f.fRet,
-             f.fWheres, lr, inventedAt(lr), f.fRetInferred, f.fNested, f.fImports, f.fGlobal),
+  let raw = with f(psLine = lr,
+                   fName = rawName,
+                   fAttrs = attrs2,
+                   fNameAt = inventedAt(lr))
+  let lRef = PeName(lr, lName, List())
+  let rRef = PeName(lr, rName, List())
+  let same = PeBuiltinOp(lr, SBuiltin(lr, "bool"), PeStr(lr, "yafl_ref_eq"),
+                         PeTuple(lr, list2(madeEntry("", false, lRef), madeEntry("", false, rRef))))
+  let rawCall = PeCall(lr, PeName(lr, bareOfUnique(f.fName) + "$reraw", List()),
+                       PeTuple(lr, list2(madeEntry("", false, lRef), madeEntry("", false, rRef))), None)
+  let body = PeBlock(lr, List(),
+                     PeTernary(lr, same, PeBool(lr, true), rawCall), "")
+  ret (with f(psLine = lr,
+              fAttrs = attrs2,
+              fBody = body,
+              fNameAt = inventedAt(lr)),
        raw)

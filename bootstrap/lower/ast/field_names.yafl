@@ -45,18 +45,18 @@ fun fnByPosition(x: PExpr, sc: Resolver): PExpr|None => match(x)
   (o: PExpr)      => None
 
 fun fnReadByPosition(d: PeDot, r): PExpr|None => match(d.pedIndex, exprType(d.base, r))
-  (n: None, t2: STuple) => PeDot(d.base, d.member, d.pedLine, fnPositionOf(d, t2.stEntries))
+  (n: None, t2: STuple) => with d(pedIndex = fnPositionOf(d, t2.stEntries))
   ()                    => None
 
 fun fnPositionOf(d: PeDot, es: List<SEntry>): Int => match(findIndex(es, (e) => e.seName == d.member))
   (i: Int) => i
-  ()       => abort<Int>("compiler bug: tuple field read `." + d.member + "` at " + d.pedLine.plFile
-                         + "[" + String(d.pedLine.plLine) + ":" + String(d.pedLine.plCol)
+  ()       => abort<Int>("compiler bug: tuple field read `." + d.member + "` at " + d.peLine.plFile
+                         + "[" + String(d.peLine.plLine) + ":" + String(d.peLine.plCol)
                          + "] names no field of its tuple")
 
 fun fnConvertByPosition(cv: PeConvert, r): PExpr|None => match(exprType(cv.convInner, r))
   (source: Spec) => match(fnBoundByPosition(cv.convInner, source, cv.convTarget, r, ""))
-    (rebuilt: PExpr) => PeConvert(rebuilt, cv.convTarget, cv.pecvLine)
+    (rebuilt: PExpr) => with cv(convInner = rebuilt)
     ()               => None
   ()             => None
 
@@ -107,8 +107,7 @@ fun fnRebuilt(x: PExpr, ss: List<SEntry>, ts: List<SEntry>, binding: List<Int>, 
 # they only move.
 fun fnMoved(tp: PeTuple, ts: List<SEntry>, binding: List<Int>): PExpr|None => isIdentityBinding(binding)
   ? None
-  : PeTuple(zipMap(ts, binding, (field, b) => madeEntry("", false, fnMovedValue(tp.exprs, field, b))),
-            tp.petLine)
+  : with tp(exprs = zipMap(ts, binding, (field, b) => madeEntry("", false, fnMovedValue(tp.exprs, field, b))))
 
 fun fnMovedValue(es: List<PTupEnt>, field: SEntry, b: Int): PExpr => match(b >= 0 ? head(drop(es, b)) : None)
   (en: PTupEnt) => en.tupValue
@@ -123,15 +122,15 @@ fun fnDefault(field: SEntry): PExpr => match(field.seDefault)
 # Any other value is held once and read field by field.
 fun fnHeld(x: PExpr, ss: List<SEntry>, ts: List<SEntry>, binding: List<Int>, r,
            path: String): PExpr|None
-  let lr = exprLine(x)
+  let lr = x.peLine
   let held = "$fn" + path
   let out = zipFold(ts, binding,
                     (i = 0, changed = !isIdentityBinding(binding), fields = List<PTupEnt>()),
                     (st, field, b) => fnHeldField(st, field, b, ss, held, lr, r, path))
   ret out.changed
-    ? PeBlock(List<PStmt>(PsLet(held + "@" + hash6(lr.plFile, lr.plLine, lr.plCol), List(), List(),
-                                None, x, "", List(), lr, inventedAt(lr))),
-              PeTuple(out.fields, lr), "", lr)
+    ? PeBlock(lr, List<PStmt>(PsLet(lr, held + "@" + hash6(lr.plFile, lr.plLine, lr.plCol), List(), List(),
+                                None, x, "", List(), inventedAt(lr))),
+              PeTuple(lr, out.fields), "")
     : None
 
 fun fnHeldField(st: (i: Int, changed: Bool, fields: List<PTupEnt>), field: SEntry, b: Int,
@@ -139,7 +138,7 @@ fun fnHeldField(st: (i: Int, changed: Bool, fields: List<PTupEnt>), field: SEntr
                 path: String): (i: Int, changed: Bool, fields: List<PTupEnt>) => b < 0
   ? (i = st.i + 1, changed = st.changed,
      fields = append(st.fields, madeEntry("", false, fnDefault(field))))
-  : fnHeldRead(st, field, PeDot(PeName(held, List(), lr), fnNameAt(ss, b), lr, b),
+  : fnHeldRead(st, field, PeDot(lr, PeName(lr, held, List()), fnNameAt(ss, b), b),
                entryAt(ss, b), r, path + "_" + String(st.i))
 
 fun fnHeldRead(st: (i: Int, changed: Bool, fields: List<PTupEnt>), field: SEntry, read: PExpr,
@@ -163,12 +162,12 @@ fun fnNameAt(ss: List<SEntry>, b: Int): String => match(head(drop(ss, b)))
 
 fun fnUnnamedType(sp: Spec): Spec|None => match(sp)
   (t2: STuple) => any(t2.stEntries, (en) => en.seName != "")
-    ? with t2(stEntries = map(t2.stEntries, (en) => SEntry("", en.seType, en.seDefault)))
+    ? with t2(stEntries = map(t2.stEntries, (en) => with en(seName = "")))
     : None
   (o: Spec)    => None
 
 fun fnUnnamedValue(x: PExpr): PExpr|None => match(x)
   (tp: PeTuple) => any(tp.exprs, (en) => en.tupName != "")
-    ? PeTuple(map(tp.exprs, (en) => PTupEnt("", en.tupSpread, en.tupValue, en.tupLine)), tp.petLine)
+    ? with tp(exprs = map(tp.exprs, (en) => with en(tupName = "")))
     : None
   (o: PExpr)    => None

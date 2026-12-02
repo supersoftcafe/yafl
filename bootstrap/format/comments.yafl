@@ -66,7 +66,7 @@ class [final] Place(plComments: List<Comment>, plStarted: Bool, plBlanks: Set<In
 
 fun walkDoc(d: Doc, p: Place): (d: Doc, p: Place) => match(d)
   (t: DText)    => (d = d, p = t.dText == "" ? p : with p(plStarted = true))
-  (n: DNest)    => walkDoc(n.dBody, p) |> (w) => (d = DNest(n.dIndent, w.d), p = w.p)
+  (n: DNest)    => walkDoc(n.dBody, p) |> (w) => (d = with n(dBody = w.d), p = w.p)
   (g: DGroup)   => walkDoc(g.dGroupBody, p) |> (w) => (d = DGroup(w.d), p = w.p)
   (k: DCat)     => walkDocs(k.dParts, p) |> (w) => (d = DCat(w.ds), p = w.p)
   (f: DFill)    => walkFill(f, p)
@@ -85,13 +85,14 @@ fun walkDocs(ds: List<Doc>, p: Place): (ds: List<Doc>, p: Place) =>
 # Both layouts hold the same anchors, so each gets the same comments; only one
 # is printed.
 fun walkChoice(ch: DChoice, p: Place): (d: Doc, p: Place) =>
-  walkDoc(ch.dFirst, p) |> (first) => walkDoc(ch.dAlt, p) |> (alt) => (d = DChoice(first.d, alt.d, ch.dMaxLines), p = alt.p)
+  walkDoc(ch.dFirst, p) |> (first) => walkDoc(ch.dAlt, p) |> (alt) => (d = with ch(dFirst = first.d,
+                                                                                   dAlt = alt.d), p = alt.p)
 
 fun walkDecls(ds: DDecls, p: Place): (d: Doc, p: Place) =>
   fold(ds.dDecls, (ds = List<Decl>(), p = p), (acc, d) =>
       walkDoc(d.declLead, acc.p) |> (lead) => walkDoc(d.declBody, lead.p) |> (body) =>
           (ds = append(acc.ds, Decl(lead.d, body.d)), p = body.p))
-    |> (acc) => (d = DDecls(acc.ds, ds.dPrevOneLine), p = acc.p)
+    |> (acc) => (d = with ds(dDecls = acc.ds), p = acc.p)
 
 # A list's items. A comment ahead of any item but the first ends the fill
 # there: the separator, the comments, and a new fill from that item on —

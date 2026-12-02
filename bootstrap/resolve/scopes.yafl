@@ -41,7 +41,7 @@ import Bootstrap::Types
 # own-namespace and the import coincide.)
 fun scopeResolver(st, r)
   let scopes = stmtScopes(st)
-  let scoped = isEmpty(scopes) ? r : RScopes(scopes, ownNamespace(stmtName2(st)), r)
+  let scoped = isEmpty(scopes) ? r : RScopes(r, scopes, ownNamespace(stmtName2(st)))
   # A TOP-LEVEL let's initialiser resolves like a function body (Python:
   # __stmt_scope_resolver calls _initialiser_resolver on a LetStatement): its
   # generic type params plus the trait/operator scope. A block-scoped let gets
@@ -110,16 +110,16 @@ fun typealiasScope(ta: PsTypealias, r) => genScope(ta.taGens, ta.taWheres, r)
 # through the ordinary type path to `SGeneric(TVal@hash)`.
 
 fun genScope(gens: List<PGen>, wheres: List<Spec>, r): Resolver
-  ret isEmpty(gens) && isEmpty(wheres) ? r : RTypes(genFounds(gens, List()), r, wheres)
+  ret isEmpty(gens) && isEmpty(wheres) ? r : RTypes(r, genFounds(gens, List()), wheres)
 
 fun genFounds(gs: List<PGen>, acc: List<Found>) =>
   fold(gs, acc, (a, x) => append(a, genFound(x)))
 
 fun genFound(g: PGen) => Found(g.genName, genAlias(g), ScLocal())
 
-fun genAlias(g: PGen) => PsTypealias(g.genName, List(), List(),
-                                     SGeneric(g.genName, isLinearGen(g), g.pgLine),
-                                     List(), g.pgLine, g.pgNameAt)
+fun genAlias(g: PGen) => PsTypealias(g.pgLine, g.genName, List(), List(),
+                                     SGeneric(g.pgLine, g.genName, isLinearGen(g)),
+                                     List(), g.pgNameAt)
 
 fun isLinearGen(g: PGen) => hasAttr(g.genAttrs, "linear")
 
@@ -128,7 +128,7 @@ fun isLinearGen(g: PGen) => hasAttr(g.genAttrs, "linear")
 
 fun localScope(lets: List<PStmt>, r): Resolver => isEmpty(lets)
   ? r
-  : RData(letFounds(lets, List()), r)
+  : RData(r, letFounds(lets, List()))
 
 fun letFounds(ls: List<PStmt>, acc: List<Found>) =>
   fold(ls, acc, addLetFound)
@@ -187,7 +187,7 @@ fun traitScope(wheres, r): Resolver
   # where entries first, ambient after, (spec, own) dedupe.
   let all = concat(plain, ambNotIn(amb.aeEntries, plain,
                                    List()))
-  ret RTraits(wheres, all, anyNamed(wheres) || amb.aeBlocked, r)
+  ret RTraits(r, wheres, all, anyNamed(wheres) || amb.aeBlocked)
 
 fun ambNotIn(es: List<TraitEntry>, plain: List<TraitEntry>, acc: List<TraitEntry>) =>
   fold(es, acc, (a, x) => entrySeen(plain, x) ? a : append(a, x))

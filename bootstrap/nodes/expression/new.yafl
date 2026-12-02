@@ -31,8 +31,7 @@ fun compileNewEnum(ne: PeNewEnum, r, expected: Spec|None): ExprOut
   let leafFields = cneLeafFields(ne, r)
   let out = cneArgs(ne.fieldArgs, leafFields, r, List(),
                     List(), noHints())
-  let e2 = PeNewEnum(ne.rootName, ne.leafName, out.cneFas, ne.neTypeParams,
-                     ne.penewLine)
+  let e2 = with ne(fieldArgs = out.cneFas)
   ret ExprOut(converted(e2, expected, r), out.cneGlobals, out.cneHints)
 
 fun cneLeafFields(ne: PeNewEnum, r): List<PStmt> => match(soleItem(findType(r, ne.rootName)))
@@ -59,16 +58,16 @@ fun cneArgsStep(st: (acc: List<PFieldArg>, globals2: List<PStmt>, hints: Dict<St
                 x: PFieldArg, leafFields: List<PStmt>, r) =>
   compileExpr(x.faValue, r, letTypeOf(letNamed(leafFields, x.faName)))
   |> (o) => (acc = append(st.acc,
-        PFieldArg(x.faName, o.eoExpr)),
+        with x(faValue = o.eoExpr)),
     globals2 = concat(st.globals2, o.eoGlobals),
     hints = mergeHints(st.hints, o.eoHints))
 
 fun compileNew(nw: PeNew, r, expected: Spec|None)
   let ty = compileSpec(nw.newType, r)
   let arg = compileExpr(nw.newParam, r, paramsTupleOfSpec(ty.soSpec))
-  let out = PeNew(ty.soSpec, arg.eoExpr, nw.penwLine)
-  ret ExprOut(converted(out, expected, r),
-              concat(ty.soGlobals, arg.eoGlobals), arg.eoHints)
+  let out = with nw(newType = ty.soSpec, newParam = arg.eoExpr)
+  ret with arg(eoExpr = converted(out, expected, r),
+               eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
 
 fun paramsTupleOfSpec(sp) => match(sp)
   (t2: STuple) => t2
@@ -81,8 +80,8 @@ fun checkNew(nw: PeNew, r)
   ret match(exprType(nw.newParam, r))
     (tp: STuple) => match(nw.newType)
       (c2: SClass) => noErrs()
-      (o: Spec)    => oneErr(nw.penwLine, "type must be ClassSpec")
-    ()           => oneErr(nw.penwLine, "parameter expression must be of TupleType")
+      (o: Spec)    => oneErr(nw.peLine, "type must be ClassSpec")
+    ()           => oneErr(nw.peLine, "parameter expression must be of TupleType")
 
 # A construction builds exactly one variant, so its type is the LEAF — the
 # leaf declaration's own spec (USER RULING 2026-08-24; NewEnumExpression.

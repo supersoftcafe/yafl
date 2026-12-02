@@ -55,8 +55,8 @@ fun sdGet(defs: SsaDefs, name: String) => match(get(defs.sdMap, name))
 # and dropping such a def segfaults at resumption.
 fun sdReadCounts(f: CgFunction) => fold(f.fnOps, Dict(), sdCountOp)
 
-fun sdCountOp(acc: Dict<String, Int>, op): Dict<String, Int>
-  ret fold(values(opSavedVars(op)),
+fun sdCountOp(acc: Dict<String, Int>, op: Op): Dict<String, Int>
+  ret fold(values(op.opSavedVars),
            fold(opGetLiveVars(op).reads, acc, sdCountVar), sdCountVar)
 
 fun sdCountVar(acc, rp): Dict<String, Int> => match(rp)
@@ -136,8 +136,8 @@ class [final] SdNullAcc(snFails: Bool, snAllKnown: Bool)
 
 fun sdNullStep(acc: SdNullAcc, t2: RpNullTest, defs: SsaDefs): SdNullAcc
   ret match(staticNull(t2.word, defs, sdMaxChase()))
-    (n: Bool) => SdNullAcc(acc.snFails || n != t2.isNull, acc.snAllKnown)
-    ()        => SdNullAcc(acc.snFails, false)
+    (n: Bool) => with acc(snFails = acc.snFails || n != t2.isNull)
+    ()        => with acc(snAllKnown = false)
 
 # Is the pointer word `word` statically NULL (true), never NULL (false), or
 # not known (None)? Never NULL is the word's type's refinement (dpNonNull) —

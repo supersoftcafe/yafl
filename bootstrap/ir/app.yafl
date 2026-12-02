@@ -90,25 +90,22 @@ fun emptyApp() => CgApp(Dict(), Dict(),
 # a genuinely new name consumes the next number.
 
 fun appPutFunction(a: CgApp, f) => match(get(a.appFnOrd, f.fnName))
-  (i: Int) => CgApp(put(a.appFnIx, f.fnName, f), a.appObjIx, a.appGlbIx,
-                    a.appFnOrd, a.appObjOrd, a.appGlbOrd, a.appNext)
-  ()       => CgApp(put(a.appFnIx, f.fnName, f), a.appObjIx, a.appGlbIx,
-                    put(a.appFnOrd, f.fnName, a.appNext), a.appObjOrd,
-                    a.appGlbOrd, a.appNext + 1)
+  (i: Int) => with a(appFnIx = put(a.appFnIx, f.fnName, f))
+  ()       => with a(appFnIx = put(a.appFnIx, f.fnName, f),
+                     appFnOrd = put(a.appFnOrd, f.fnName, a.appNext),
+                     appNext = a.appNext + 1)
 
 fun appPutObject(a: CgApp, o) => match(get(a.appObjOrd, o.objName))
-  (i: Int) => CgApp(a.appFnIx, put(a.appObjIx, o.objName, o), a.appGlbIx,
-                    a.appFnOrd, a.appObjOrd, a.appGlbOrd, a.appNext)
-  ()       => CgApp(a.appFnIx, put(a.appObjIx, o.objName, o), a.appGlbIx,
-                    a.appFnOrd, put(a.appObjOrd, o.objName, a.appNext),
-                    a.appGlbOrd, a.appNext + 1)
+  (i: Int) => with a(appObjIx = put(a.appObjIx, o.objName, o))
+  ()       => with a(appObjIx = put(a.appObjIx, o.objName, o),
+                     appObjOrd = put(a.appObjOrd, o.objName, a.appNext),
+                     appNext = a.appNext + 1)
 
 fun appPutGlobal(a: CgApp, g2) => match(get(a.appGlbOrd, g2.globalName))
-  (i: Int) => CgApp(a.appFnIx, a.appObjIx, put(a.appGlbIx, g2.globalName, g2),
-                    a.appFnOrd, a.appObjOrd, a.appGlbOrd, a.appNext)
-  ()       => CgApp(a.appFnIx, a.appObjIx, put(a.appGlbIx, g2.globalName, g2),
-                    a.appFnOrd, a.appObjOrd,
-                    put(a.appGlbOrd, g2.globalName, a.appNext), a.appNext + 1)
+  (i: Int) => with a(appGlbIx = put(a.appGlbIx, g2.globalName, g2))
+  ()       => with a(appGlbIx = put(a.appGlbIx, g2.globalName, g2),
+                     appGlbOrd = put(a.appGlbOrd, g2.globalName, a.appNext),
+                     appNext = a.appNext + 1)
 
 # ── name lookups ─────────────────────────────────────────────────────────────
 
@@ -125,16 +122,16 @@ fun appHasFunction(a: CgApp, name: String) => !(get(a.appFnIx, name) is None)
 # Wholesale replacement: the new list's order becomes the emission order, so
 # the sequence numbers are reassigned from it.
 fun appWithFunctions(a: CgApp, fns: List<CgFunction>)
-  ret fold(fns, CgApp(Dict(), a.appObjIx, a.appGlbIx,
-                      Dict(), a.appObjOrd, a.appGlbOrd, a.appNext),
+  ret fold(fns, with a(appFnIx = Dict(),
+                       appFnOrd = Dict()),
            appPutFunction)
 
 fun appWithObjects(a: CgApp, objs: List<CgObject>)
-  ret fold(objs, CgApp(a.appFnIx, Dict(), a.appGlbIx,
-                       a.appFnOrd, Dict(), a.appGlbOrd, a.appNext),
+  ret fold(objs, with a(appObjIx = Dict(),
+                        appObjOrd = Dict()),
            appPutObject)
 
 fun appWithGlobals(a: CgApp, globals: List<CgGlobal>)
-  ret fold(globals, CgApp(a.appFnIx, a.appObjIx, Dict(),
-                          a.appFnOrd, a.appObjOrd, Dict(), a.appNext),
+  ret fold(globals, with a(appGlbIx = Dict(),
+                           appGlbOrd = Dict()),
            appPutGlobal)

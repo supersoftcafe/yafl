@@ -49,10 +49,7 @@ fun prNames(os: List<CgObject>, acc) => fold(os, acc, (a, o) => o.objIsPinnable
 fun prFunction(f: CgFunction, names: StrSet)
   let ops = map(f.fnOps,
                 (op) => opReplaceParams(op, (p) => prRewrite(p, names)))
-  ret CgFunction(f.fnName, f.fnParams, f.fnResult, f.fnStackVars,
-                 ops, f.fnComment, f.fnForeignSymbol,
-                 f.fnSync, f.fnTail, f.fnBypassAsync, f.fnInline,
-                 f.fnSourceFile, f.fnSourceLine, f.fnFuture)
+  ret with f(fnOps = ops)
 
 fun prRewrite(p, names: StrSet) => match(p)
   (x: RpObjectField)  => prRewriteField(x, names)
@@ -62,16 +59,13 @@ fun prRewrite(p, names: StrSet) => match(p)
 # A [pinnable] ARRAY class's element read (`a[i]`): the base pointer resolves
 # for the same reason — the elements and the sealed length are late-pin
 # written, so a stale base reads pre-write slots (pinnable_reads.py).
-fun prRewriteElement(x, names: StrSet)
+fun prRewriteElement(x: RpArrayElement, names: StrSet)
   ret !setHas(names, x.objectName) || prAlreadyResolved(x.pointer)
     ? x
-    : RpArrayElement(x.elementType,
-                     RpRuntimeInvoke("object_resolve",
+    : with x(pointer = RpRuntimeInvoke("object_resolve",
                                      RpNewStruct(list1(
                                          RpNamedValue("o", x.pointer))),
-                                     CgDataPointer(false)),
-                     x.objectName, x.field, x.lengthField, x.index,
-                     x.checked)
+                                     CgDataPointer(false)))
 
 # A FRESH store needs no resolve: the object was allocated moments ago on a
 # thread-private page, straight-line before this store, so it cannot have been

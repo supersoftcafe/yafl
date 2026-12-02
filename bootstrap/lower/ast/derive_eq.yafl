@@ -315,15 +315,14 @@ fun deMemberHasEquality(sp: Spec, ok: List<String>, ps: List<DeProvider>, r: Res
 # ── synthesis ────────────────────────────────────────────────────────────────
 
 fun deSynthesise(e2: PsEnum, dl: DeLeaves)
-  let lr = e2.pseLine
+  let lr = e2.psLine
   let ns = deNamespaceOf(e2.eName)
   let iname = ns == "" ? "instance$eq" + deTag(lr) : ns + "::instance$eq" + deTag(lr)
-  let pattern = SNamed("System::BasicEquality",
-                       list1(SNamed(e2.eName, List(), lr)), lr)
-  ret PsTraitInstance(iname, List(), true, List(), pattern,
+  let pattern = SNamed(lr, "System::BasicEquality",
+                       list1(SNamed(lr, e2.eName, List())))
+  ret PsTraitInstance(lr, iname, List(), true, List(), pattern,
                       List(),
-                      list2(deEqMember(e2, dl), deHashMember(e2, dl)),
-                      lr, e2.eImports)
+                      list2(deEqMember(e2, dl), deHashMember(e2, dl)), e2.eImports)
 
 fun deTag(lr: PLine) => hash6(lr.plFile, lr.plLine, lr.plCol)
 
@@ -338,33 +337,33 @@ fun [tail] deLastIx(s2, needle, from, best): Int
   let ix = indexOf(s2, needle, from)
   ret ix < 0 ? best : deLastIx(s2, needle, ix + 1, ix)
 
-fun deRef(name, lr) => PeName(name, List(), lr)
+fun deRef(name, lr) => PeName(lr, name, List())
 
 fun deOp(rtype, name, args, lr)
-  ret PeBuiltinOp(SBuiltin(rtype, lr), PeStr(name, lr), PeTuple(args, lr), lr)
+  ret PeBuiltinOp(lr, SBuiltin(lr, rtype), PeStr(lr, name), PeTuple(lr, args))
 
 fun deEnt(x) => madeEntry("", false, x)
 
-fun deCall2(fn, a, b, lr) => PeCall(deRef(fn, lr), PeTuple(list2(deEnt(a), deEnt(b)), lr), lr, None)
+fun deCall2(fn, a, b, lr) => PeCall(lr, deRef(fn, lr), PeTuple(lr, list2(deEnt(a), deEnt(b))), None)
 
-fun deCall1(fn, a, lr) => PeCall(deRef(fn, lr), PeTuple(list1(deEnt(a)), lr), lr, None)
+fun deCall1(fn, a, lr) => PeCall(lr, deRef(fn, lr), PeTuple(lr, list1(deEnt(a))), None)
 
-fun deParam(name, typeName, lr) => PsLet(hashName(name, lr), List(), List(),
-                                         SNamed(typeName, List(), lr), None, "", List(), lr, inventedAt(lr))
+fun deParam(name, typeName, lr) => PsLet(lr, hashName(name, lr), List(), List(),
+                                         SNamed(lr, typeName, List()), None, "", List(), inventedAt(lr))
 
 fun deEqMember(e2: PsEnum, dl: DeLeaves)
-  let lr = e2.pseLine
+  let lr = e2.psLine
   let arms = deEqArms(dl.dlNames, dl.dlSets, 0,
                       sizeAtLeast(dl.dlNames, 2), e2, List())
-  let body = PeBlock(List(),
-                     PeTernary(deOp("bool", "yafl_ref_eq",
+  let body = PeBlock(lr, List(),
+                     PeTernary(lr, deOp("bool", "yafl_ref_eq",
                                     list2(deEnt(deRef("left", lr)), deEnt(deRef("right", lr))), lr),
-                               PeBool(true, lr),
-                               PeMatch(deRef("left", lr), arms, lr, List()), lr),
-                     "", lr)
-  ret PsFun(hashName("`==`", lr), List(), List(),
+                               PeBool(lr, true),
+                               PeMatch(lr, deRef("left", lr), arms, List())),
+                     "")
+  ret PsFun(lr, hashName("`==`", lr), List(), List(),
             funParamsStmt(list2(deParam("left", e2.eName, lr), deParam("right", e2.eName, lr)), lr),
-            body, SBuiltin("bool", lr), List(), lr, inventedAt(lr))
+            body, SBuiltin(lr, "bool"), List(), inventedAt(lr))
 
 fun deEqArms(ns: List<String>, sets: List<List<PStmt>>, i: Int,
              many: Bool, e2: PsEnum, acc: List<PArm>): List<PArm> =>
@@ -373,58 +372,58 @@ fun deEqArms(ns: List<String>, sets: List<List<PStmt>>, i: Int,
 
 fun deEqArm(leafName, fields: List<PStmt>, i: Int, many,
             e2: PsEnum)
-  let lr = e2.pseLine
+  let lr = e2.psLine
   let xn = "x" + String(i)
   let yn = "y" + String(i)
   let cmp = deFieldsCmp(fields, xn, yn, None, lr)
   let innerArms = many
-    ? list2(PArm(hashName(yn, lr), SNamed(leafName, List(), lr),
+    ? list2(PArm(hashName(yn, lr), SNamed(lr, leafName, List()),
                         cmp, List(), None, lr, List(), inventedAt(lr)), PArm(hashName("o" + String(i), lr),
-                  SNamed(e2.eName, List(), lr),
-                  PeBool(false, lr), List(), None, lr, List(), inventedAt(lr)))
-    : list1(PArm(hashName(yn, lr), SNamed(leafName, List(), lr),
+                  SNamed(lr, e2.eName, List()),
+                  PeBool(lr, false), List(), None, lr, List(), inventedAt(lr)))
+    : list1(PArm(hashName(yn, lr), SNamed(lr, leafName, List()),
                  cmp, List(), None, lr, List(), inventedAt(lr)))
-  ret PArm(hashName(xn, lr), SNamed(leafName, List(), lr),
-           PeMatch(deRef("right", lr), innerArms, lr, List()),
+  ret PArm(hashName(xn, lr), SNamed(lr, leafName, List()),
+           PeMatch(lr, deRef("right", lr), innerArms, List()),
            List(), None, lr, List(), inventedAt(lr))
 
 fun deFieldsCmp(fs: List<PStmt>, xn, yn, acc: PExpr|None, lr) =>
   fold(fs, acc, (a2, x) => deFieldsCmpStep(a2, x, xn, yn, lr))
-    |> (v) => v ?? PeBool(true, lr)
+    |> (v) => v ?? PeBool(lr, true)
 
 fun deFieldsCmpStep(a2: PExpr|None, x: PStmt, xn, yn, lr) => match(x)
   (p: PsLet) => deAnd(a2,
     deCall2("`==`",
-            PeDot(deRef(xn, lr), bareName(p.lName), lr),
-            PeDot(deRef(yn, lr), bareName(p.lName), lr),
+            PeDot(lr, deRef(xn, lr), bareName(p.lName)),
+            PeDot(lr, deRef(yn, lr), bareName(p.lName)),
             lr),
     lr)
   (o: PStmt) => a2
 
 fun deAnd(acc: PExpr|None, one, lr) => match(acc)
-  (a: PExpr) => PeTernary(a, one, PeBool(false, lr), lr)
+  (a: PExpr) => PeTernary(lr, a, one, PeBool(lr, false))
   ()         => one
 
 fun deHashMember(e2: PsEnum, dl: DeLeaves)
-  let lr = e2.pseLine
+  let lr = e2.psLine
   let arms = deHashArms(dl.dlNames, dl.dlSets, 0, e2,
                         List())
-  let cacheLet = PsLet(hashName("$dhc", lr), List(), List(),
-                       SBuiltin("int32", lr),
+  let cacheLet = PsLet(lr, hashName("$dhc", lr), List(), List(),
+                       SBuiltin(lr, "int32"),
                        deOp("int32", "yafl_hash_peek",
                             list1(deEnt(deRef("value", lr))), lr),
-                       "", List(), lr, inventedAt(lr))
-  let body = PeBlock(list1(cacheLet),
-                     PeTernary(deOp("bool", "int32_test_eq",
-                                    list2(deEnt(deRef("$dhc", lr)), deEnt(PeInt(0, 32, lr))), lr),
+                       "", List(), inventedAt(lr))
+  let body = PeBlock(lr, list1(cacheLet),
+                     PeTernary(lr, deOp("bool", "int32_test_eq",
+                                    list2(deEnt(deRef("$dhc", lr)), deEnt(PeInt(lr, 0, 32))), lr),
                                deOp("int32", "yafl_hash_store",
-                                    list2(deEnt(deRef("value", lr)), deEnt(PeMatch(deRef("value", lr),
-                                                         arms, lr, List()))), lr),
-                               deRef("$dhc", lr), lr),
-                     "", lr)
-  ret PsFun(hashName("hashOf", lr), List(), List(),
+                                    list2(deEnt(deRef("value", lr)), deEnt(PeMatch(lr, deRef("value", lr),
+                                                         arms, List()))), lr),
+                               deRef("$dhc", lr)),
+                     "")
+  ret PsFun(lr, hashName("hashOf", lr), List(), List(),
             funParamsStmt(list1(deParam("value", e2.eName, lr)), lr),
-            body, SBuiltin("int32", lr), List(), lr, inventedAt(lr))
+            body, SBuiltin(lr, "int32"), List(), inventedAt(lr))
 
 fun deHashArms(ns: List<String>, sets: List<List<PStmt>>, i: Int,
                e2: PsEnum, acc: List<PArm>): List<PArm> =>
@@ -433,10 +432,10 @@ fun deHashArms(ns: List<String>, sets: List<List<PStmt>>, i: Int,
 
 fun deHashArm(leafName, fields: List<PStmt>, i,
               e2: PsEnum)
-  let lr = e2.pseLine
+  let lr = e2.psLine
   let xn = "h" + String(i)
-  let acc0 = PeInt(i, 32, lr)
-  ret PArm(hashName(xn, lr), SNamed(leafName, List(), lr),
+  let acc0 = PeInt(lr, i, 32)
+  ret PArm(hashName(xn, lr), SNamed(lr, leafName, List()),
            deHashFold(fields, xn, acc0, lr),
            List(), None, lr, List(), inventedAt(lr))
 
@@ -444,13 +443,13 @@ fun deHashFold(fs: List<PStmt>, xn, acc, lr) =>
   fold(fs, acc, (a, x) => deHashFoldStep(a, x, xn, lr))
 
 fun deHashFoldStep(a: PExpr, x: PStmt, xn, lr) => match(x)
-  (p: PsLet) => deMix(a, deCall1("hashOf", PeDot(deRef(xn, lr), bareName(p.lName), lr), lr), lr)
+  (p: PsLet) => deMix(a, deCall1("hashOf", PeDot(lr, deRef(xn, lr), bareName(p.lName)), lr), lr)
   (o: PStmt) => a
 
 fun deMix(acc, h, lr) => deOp("int32", "int32_and",
                               list2(deEnt(deOp("int32", "int32_add",
                                                       list2(deEnt(deOp("int32", "int32_mul",
-                                                                              list2(deEnt(acc), deEnt(PeInt(31, 32, lr))),
+                                                                              list2(deEnt(acc), deEnt(PeInt(lr, 31, 32))),
                                                                               lr)), deEnt(h)),
-                                                      lr)), deEnt(PeInt(2147483647, 32, lr))),
+                                                      lr)), deEnt(PeInt(lr, 2147483647, 32))),
                               lr)

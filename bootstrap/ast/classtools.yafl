@@ -88,15 +88,14 @@ fun fceLoop(ts: List<Spec>, r, acc: List<FoundClass>) =>
   fold(ts, acc, (a, x) => append(a, findClassOrError(x, r)))
 
 fun findClassOrError(xtype, r) => match(xtype)
-  (n: SNamed) => resolveClassSpec(xtype, n.snName, n.snParams, n.snLine, r)
-  (c: SClass) => resolveClassSpec(xtype, c.scName, c.scParams, c.scLine, r)
+  (n: SNamed) => resolveClassSpec(xtype, n.snName, n.snParams, n.spLine, r)
+  (c: SClass) => resolveClassSpec(xtype, c.scName, c.scParams, c.spLine, r)
   (o: Spec)   => FoundClass(xtype, None)
 
 fun resolveClassSpec(xtype, name, params: List<Spec>,
                      lr, r) => match(soleItem(findType(r, name)))
   (f: Found) => match(f.fStmt)
-    (cs: PsClass) => FoundClass(SClass(cs.cName, compileSpecsPlain(params, r),
-                                       lr),
+    (cs: PsClass) => FoundClass(SClass(lr, cs.cName, compileSpecsPlain(params, r)),
                                 cs)
     (o: PStmt)    => FoundClass(xtype, None)
   ()         => FoundClass(xtype, None)
@@ -149,8 +148,7 @@ fun enhanceLoop(bs: List<Slot>, r, parents: List<Slot>, acc: List<Slot>) =>
   fold(bs, acc, (a, x) => append(a, absorbMatches(x, r, parents)))
 
 fun absorbMatches(slot: Slot, r, parents: List<Slot>)
-  ret Slot(slot.slotName, slot.slotType,
-           matchedNames(parents, slot, r, slot.slotProvides))
+  ret with slot(slotProvides = matchedNames(parents, slot, r, slot.slotProvides))
 
 fun matchedNames(ps: List<Slot>, slot: Slot, r, acc): List<String> =>
   fold(ps, acc, (a, x) => matchMemberName(slot.slotName, x.slotName)
@@ -282,14 +280,12 @@ fun thisFound(cs: PsClass, query) => query == "this"
   ? prepend(Found("this", thisLet(cs), ScLocal()), List())
   : List()
 
-fun thisLet(cs: PsClass) => PsLet("this", List(), List(), thisType(cs), None, "",
-                                  List(), cs.pscLine, inventedAt(cs.pscLine))
+fun thisLet(cs: PsClass) => PsLet(cs.psLine, "this", List(), List(), thisType(cs), None, "",
+                                  List(), inventedAt(cs.psLine))
 
 fun thisType(cs: PsClass)
-  ret SClass(cs.cName,
-             map(cs.cGens, (g2) => SGeneric(g2.genName, isLinearGen(g2),
-                                            g2.pgLine)),
-             cs.pscLine)
+  ret SClass(cs.psLine, cs.cName,
+             map(cs.cGens, (g2) => SGeneric(g2.pgLine, g2.genName, isLinearGen(g2))))
 
 
 # ── structural size probes ───────────────────────────────────────────────────

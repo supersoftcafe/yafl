@@ -56,14 +56,14 @@ fun compileNamed(n, r)
     (f: Found) => resolveNamedTo(n, f.fStmt, r)
     ()         => SpecOut(n, List())      # 0 = not yet, >1 = ambiguous
 
-fun resolveNamedTo(n, st, r) => match(st)
+fun resolveNamedTo(n: SNamed, st, r) => match(st)
   # An alias forwards only once its target is itself concrete; otherwise the
   # alias is still in flight and this name waits another pass.
   (ta: PsTypealias) => isConcrete(ta.taType)
     ? SpecOut(ta.taType, List())
     : SpecOut(n, List())
   (c: PsClass) => compileParams(n.snParams, r)
-    |> (ps) => SpecOut(SClass(c.cName, ps.psSpecs, n.snLine), ps.psGlobals)
+    |> (ps) => SpecOut(SClass(n.spLine, c.cName, ps.psSpecs), ps.psGlobals)
   # The enum's canonical spec lives on the declaration. Type arguments
   # (Dict<Int,Str>) are carried into it so the generics pass can later
   # redirect the concrete instantiation.
@@ -79,8 +79,7 @@ fun withTypeArgs(canon, n: SNamed, r)
     ret SpecOut(canon, List())
   let ps = compileParams(n.snParams, r)
   ret match(canon)
-    (ce: SEnum) => SpecOut(SEnum(ce.seRoot, ce.seValidLeaves, ce.seAllLeaves,
-                                 ps.psSpecs, ce.seLine, ce.sePath),
+    (ce: SEnum) => SpecOut(with ce(seParams = ps.psSpecs),
                            ps.psGlobals)
     (o: Spec)   => SpecOut(canon, ps.psGlobals)
 
@@ -92,7 +91,7 @@ fun compileClass(c: SClass, r)
   let bag = findType(r, c.scName)
   ret match(soleItem(bag))
     (f: Found) => compileParams(c.scParams, r)
-      |> (ps) => SpecOut(SClass(f.fName, ps.psSpecs, c.scLine), ps.psGlobals)
+      |> (ps) => SpecOut(with c(scName = f.fName, scParams = ps.psSpecs), ps.psGlobals)
     ()         => SpecOut(c, List())
 
 # An enum's type ARGUMENTS keep compiling, exactly as a class's do (Python
@@ -106,8 +105,7 @@ fun compileEnum(e: SEnum, r)
   if isEmpty(e.seParams)
     ret SpecOut(e, List())
   let ps = compileParams(e.seParams, r)
-  ret SpecOut(SEnum(e.seRoot, e.seValidLeaves, e.seAllLeaves,
-                    ps.psSpecs, e.seLine, e.sePath),
+  ret SpecOut(with e(seParams = ps.psSpecs),
               ps.psGlobals)
 
 # ── the structural types ────────────────────────────────────────────────────
@@ -115,24 +113,24 @@ fun compileEnum(e: SEnum, r)
 fun compileCallable(cl: SCallable, r)
   let ps = compileSpec(cl.scParams2, r)
   ret match(compileSpecOpt(cl.scResult, r))
-    (rs: SpecOut) => SpecOut(SCallable(ps.soSpec, rs.soSpec, cl.sclLine),
+    (rs: SpecOut) => SpecOut(with cl(scParams2 = ps.soSpec, scResult = rs.soSpec),
                              concat(ps.soGlobals, rs.soGlobals))
-    ()            => SpecOut(SCallable(ps.soSpec, None, cl.sclLine), ps.soGlobals)
+    ()            => with ps(soSpec = with cl(scParams2 = ps.soSpec, scResult = None))
 
 # A union re-canonicalises after its members compile: a member that resolved
 # into an enum may now be subsumed by another member (see reprMembers).
 fun compileUnion(cm: SCombination, r)
   let ps = compileParams(cm.scTypes, r)
   let flat = reprMembersOf(ps.psSpecs)
-  ret SpecOut(SCombination(flat, cm.scmLine), ps.psGlobals)
+  ret SpecOut(with cm(scTypes = flat), ps.psGlobals)
 
 fun compileArray(af: SArrayField, r)
   let el = compileSpec(af.safElem, r)
-  ret SpecOut(SArrayField(el.soSpec, af.safLenField, af.safLine), el.soGlobals)
+  ret with el(soSpec = with af(safElem = el.soSpec))
 
 fun compileTuple(t2: STuple, r)
   let es = compileEntries(t2.stEntries, r, List(), List())
-  ret SpecOut(STuple(es.esEntries, t2.stLine), es.esGlobals)
+  ret SpecOut(with t2(stEntries = es.esEntries), es.esGlobals)
 
 class [final] EntriesOut(esEntries: List<SEntry>, esGlobals: List<PStmt>)
 
@@ -151,9 +149,9 @@ class [final] EntryOut(eoEntry: SEntry, eoGlobals: List<PStmt>)
 fun compileEntry(en: SEntry, r)
   let ty = compileSpecOpt(en.seType, r)
   ret match(ty)
-    (t2: SpecOut) => EntryOut(SEntry(en.seName, t2.soSpec, en.seDefault),
+    (t2: SpecOut) => EntryOut(with en(seType = t2.soSpec),
                               t2.soGlobals)
-    ()            => EntryOut(SEntry(en.seName, None, en.seDefault),
+    ()            => EntryOut(with en(seType = None),
                               List())
 
 # ── lists of types ──────────────────────────────────────────────────────────

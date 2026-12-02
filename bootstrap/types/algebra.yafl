@@ -66,18 +66,15 @@ fun substitute(sp, mapping: List<Binding>)
     ret sp
   ret match(sp)
     (g: SGeneric)      => substGeneric(sp, mapping, g.sgName)
-    (c: SClass)        => SClass(c.scName, substList(c.scParams, mapping), c.scLine)
-    (e: SEnum)         => SEnum(e.seRoot, e.seValidLeaves, e.seAllLeaves,
-                                substList(e.seParams, mapping), e.seLine, e.sePath)
-    (n: SNamed)        => SNamed(n.snName, substList(n.snParams, mapping), n.snLine)
-    (cm: SCombination) => canonUnion(SCombination(substList(cm.scTypes, mapping),
-                                                  cm.scmLine))
-    (cl: SCallable)    => SCallable(substitute(cl.scParams2, mapping),
-                                    substOpt(cl.scResult, mapping), cl.sclLine)
-    (t2: STuple)       => STuple(substEntries(t2.stEntries, mapping), t2.stLine)
-    (af: SArrayField)  => SArrayField(substitute(af.safElem, mapping),
-                                      af.safLenField, af.safLine)
-    (ls: SLazyStub)    => SLazyStub(substOpt(ls.slsTarget, mapping), ls.slsLine)
+    (c: SClass)        => with c(scParams = substList(c.scParams, mapping))
+    (e: SEnum)         => with e(seParams = substList(e.seParams, mapping))
+    (n: SNamed)        => with n(snParams = substList(n.snParams, mapping))
+    (cm: SCombination) => canonUnion(with cm(scTypes = substList(cm.scTypes, mapping)))
+    (cl: SCallable)    => with cl(scParams2 = substitute(cl.scParams2, mapping),
+                                  scResult = substOpt(cl.scResult, mapping))
+    (t2: STuple)       => with t2(stEntries = substEntries(t2.stEntries, mapping))
+    (af: SArrayField)  => with af(safElem = substitute(af.safElem, mapping))
+    (ls: SLazyStub)    => with ls(slsTarget = substOpt(ls.slsTarget, mapping))
     (b: SBuiltin)      => sp
 
 fun substGeneric(sp, mapping: List<Binding>, name: String) => match(bindingOf(mapping, name))
@@ -97,7 +94,7 @@ fun substEntries(es: List<SEntry>, mapping: List<Binding>)
   ret substEntLoop(es, mapping, List())
 
 fun substEntLoop(es: List<SEntry>, mapping: List<Binding>, acc): List<SEntry> =>
-  fold(es, acc, (a, x) => append(a, SEntry(x.seName, substOpt(x.seType, mapping), x.seDefault)))
+  fold(es, acc, (a, x) => append(a, with x(seType = substOpt(x.seType, mapping))))
 
 fun bindingOf(ms: List<Binding>, name: String) => bindingLoop(ms, name)
 
@@ -107,11 +104,11 @@ fun bindingLoop(ms: List<Binding>, name: String) => match(firstWhere(ms, (x) => 
 
 # A union whose canonical members collapse to one IS that one type.
 fun canonUnion(sp) => match(sp)
-  (cm: SCombination) => canonMembers(reprMembers(cm), cm.scmLine, sp)
+  (cm: SCombination) => canonMembers(reprMembers(cm), cm.spLine, sp)
   (o)                => sp
 
 fun canonMembers(members, lr, orig) => match(head(members))
-  (only: Spec) => isEmpty(dropOne(members)) ? only : SCombination(members, lr)
+  (only: Spec) => isEmpty(dropOne(members)) ? only : SCombination(lr, members)
   ()           => orig
 
 # ── merge (docs/type-merge-design.md) ───────────────────────────────────────
@@ -197,14 +194,14 @@ fun mgIsHole(x: Spec|None, binds: List<MBind>, calleeSide: Bool, r): Bool => mat
   ()            => true
 
 fun mgLine(x: Spec|None) => match(x)
-  (s2: Spec) => specLine(s2)
+  (s2: Spec) => s2.spLine
   ()         => syntheticLine("", 0, 0)
 
 fun mgOk(sp: Spec|None, binds: List<MBind>) => MergeOut(sp, binds, noErrs())
 
 fun mgConflict(l: Spec|None, rr: Spec|None, binds: List<MBind>, why): MergeOut
   let at = match(rr)
-    (rs: Spec) => specLine(rs)
+    (rs: Spec) => rs.spLine
     ()         => mgLine(l)
   ret MergeOut(None, binds, oneErr(at, "cannot merge " + Bootstrap::Frontend::typeStr(l)
                                           + " with " + Bootstrap::Frontend::typeStr(rr) + ": " + why))
@@ -222,7 +219,7 @@ fun mgNamed(name, other: Spec|None, binds: List<MBind>, holderLeft: Bool, inv: B
   # Nothing to bind yet — a hole, or a type still holding a raw name that
   # only means something in its declaring scope.
   ()            => mgIsHole(other, binds, false, r) || mgHoldsRaw(other)
-    ? mgOk(SGeneric(name, false, mgLine(other)), binds)
+    ? mgOk(SGeneric(mgLine(other), name, false), binds)
     : mgOk(other, mgRebind(binds, name, other))
 
 # On the value side: the same type with its holes filled, or — outside
@@ -240,7 +237,7 @@ fun mgHoldsRaw(x: Spec|None) => match(x)
 
 fun mgAgree(name, binds: List<MBind>, m: MergeOut, rebind: Bool): MergeOut => isEmpty(m.moErrs)
   ? mgOk(m.moSpec, rebind ? mgRebind(binds, name, m.moSpec) : binds)
-  : MergeOut(None, binds, m.moErrs)
+  : with m(moSpec = None, moBinds = binds)
 
 fun mgGo(l: Spec|None, rr: Spec|None, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
   let ln = mgBindableName(l, binds, cl)
@@ -311,10 +308,10 @@ fun mgCallables(l: SCallable, rr: SCallable, binds: List<MBind>, inv: Bool, wv: 
   let p = mgGo(rr.scParams2, l.scParams2, binds, inv, false, !cl, r)
   let res = mgGo(l.scResult, rr.scResult, p.moBinds, inv, wv, cl, r)
   if !isEmpty(p.moErrs) || !isEmpty(res.moErrs)
-    ret MergeOut(None, res.moBinds, union(p.moErrs, res.moErrs))
+    ret with res(moSpec = None, moErrs = union(p.moErrs, res.moErrs))
   ret match(p.moSpec)
-    (ps: Spec) => mgOk(SCallable(ps, res.moSpec, l.sclLine), res.moBinds)
-    ()         => mgOk(SCallable(l.scParams2, res.moSpec, l.sclLine), res.moBinds)
+    (ps: Spec) => mgOk(with l(scParams2 = ps, scResult = res.moSpec), res.moBinds)
+    ()         => mgOk(with l(scResult = res.moSpec), res.moBinds)
 
 fun mgTuples(l: STuple, rr: STuple, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
   ret match(bindTupleEntries(l.stEntries, map(rr.stEntries, (e) => e.seName)))
@@ -333,12 +330,13 @@ fun mgEntryStep(st: (binds: List<MBind>, acc: List<SEntry>, errs: Set<PErr>), le
                 rs: List<SEntry>, inv: Bool, wv: Bool, cl: Bool, r) => match(b < 0 ? None : head(drop(rs, b)))
   (re2: SEntry) => mgGo(le.seType, re2.seType, st.binds, inv, wv, cl, r)
     |> (m) => (binds = m.moBinds,
-               acc = append(st.acc, SEntry(le.seName != "" ? le.seName : re2.seName, m.moSpec, le.seDefault)),
+               acc = append(st.acc, with le(seName = le.seName != "" ? le.seName : re2.seName,
+                                            seType = m.moSpec)),
                errs = union(st.errs, m.moErrs))
   ()            => (binds = st.binds, acc = append(st.acc, le), errs = st.errs)
 
 fun mgEntriesDone(es: List<SEntry>, binds: List<MBind>, errs: Set<PErr>, l: STuple) => isEmpty(errs)
-  ? mgOk(STuple(es, l.stLine), binds)
+  ? mgOk(with l(stEntries = es), binds)
   : MergeOut(None, binds, errs)
 
 fun mgEnums(l: SEnum, rr: SEnum, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
@@ -359,19 +357,18 @@ fun mgEnums(l: SEnum, rr: SEnum, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bo
 fun mgEnumArgs(l: SEnum, rr: SEnum, binds: List<MBind>, wv: Bool, cl: Bool, r): MergeOut
   let a = mgArgs(l.seParams, rr.seParams, binds, wv, cl, r)
   ret match(a.maSpecs)
-    (ps: List<Spec>) => mgOk(SEnum(l.seRoot, l.seValidLeaves, l.seAllLeaves, ps, l.seLine,
-                                   l.sePath), a.maBinds)
+    (ps: List<Spec>) => mgOk(with l(seParams = ps), a.maBinds)
     ()               => MergeOut(None, a.maBinds, a.maErrs)
 
 # enum_level: e's enum at the declaration `path` names, its leaves read from
 # that declaration; None while the root does not resolve.
 fun enumLevel(e: SEnum, path: List<String>, r): SEnum|None
   if isEmpty(path)
-    ret SEnum(e.seRoot, e.seAllLeaves, e.seAllLeaves, e.seParams, e.seLine, List())
+    ret with e(seValidLeaves = e.seAllLeaves, sePath = List())
   ret match(findEnum(r, e.seRoot))
     (root: PsEnum) => match(nodeAt(root, path))
-      (node: PsEnum) => SEnum(e.seRoot, collectLeafNames(node), e.seAllLeaves,
-                              e.seParams, e.seLine, path)
+      (node: PsEnum) => with e(seValidLeaves = collectLeafNames(node),
+                               sePath = path)
       ()             => None
     ()             => None
 
@@ -417,7 +414,7 @@ fun mgClasses(l: SClass, rr: SClass, binds: List<MBind>, inv: Bool, wv: Bool, cl
     ()         => mgConflict(l, rr, binds, "unrelated types")
 
 fun mgSameClass(l: SClass, a: MergeArgs) => match(a.maSpecs)
-  (ps: List<Spec>) => mgOk(SClass(l.scName, ps, l.scLine), a.maBinds)
+  (ps: List<Spec>) => mgOk(with l(scParams = ps), a.maBinds)
   ()               => MergeOut(None, a.maBinds, a.maErrs)
 
 fun mgNamesClass(p, name) => match(p)
@@ -508,7 +505,7 @@ fun [tail] mgAllInto(rs: List<Spec>, out: Spec|None, binds: List<MBind>, inv: Bo
   (rsp: Spec) => mgGo(out, rsp, binds, inv, wv, cl, r)
     |> (m) => match(m.moSpec)
       (sp: Spec) => mgAllInto(dropOne(rs), sp, m.moBinds, inv, wv, cl, r, union(errs, m.moErrs))
-      ()         => MergeOut(None, m.moBinds, union(errs, m.moErrs))
+      ()         => with m(moSpec = None, moErrs = union(errs, m.moErrs))
   ()          => isEmpty(errs) ? mgOk(out, binds) : MergeOut(None, binds, errs)
 
 # Each value member finds the receiver member that takes it; one no member
@@ -566,7 +563,7 @@ fun mgAbsorb(members: List<Spec>, absorbed: List<Spec>, binds: List<MBind>, cl: 
   : concat(filter(members, (m) => !mgLeftHole(m, binds, cl, r)), absorbed)
 
 fun mgAsType(ms: List<Spec>, l: Spec) => match(head(ms))
-  (only: Spec) => exactly(ms, 1) ? only : SCombination(ms, specLine(l))
+  (only: Spec) => exactly(ms, 1) ? only : SCombination(l.spLine, ms)
   ()           => l
 
 fun mgRestIndexes(ms: List<Spec>, i: Int, matched: List<Int>, binds: List<MBind>, cl: Bool, r,
@@ -625,7 +622,7 @@ fun mgUnionDone(members: List<Spec>, matched: List<Int>, absorbed: List<Spec>,
     ret mgOk(l, binds)
   let out = reprMembersOf(mgAbsorb(members, absorbed, binds, cl, r))
   ret match(head(out))
-    (only: Spec) => mgOk(exactly(out, 1) ? only : SCombination(out, specLine(l)), binds)
+    (only: Spec) => mgOk(exactly(out, 1) ? only : SCombination(l.spLine, out), binds)
     ()           => mgOk(l, binds)
 
 fun [tail] mgAnyUnmatched(ms: List<Spec>, i: Int, matched: List<Int>, binds: List<MBind>, cl: Bool,
@@ -742,8 +739,8 @@ fun hasFreePlaceholders(sp, r) => any(placeholderNames(sp), (n) => !resolvesInSc
 # `sp` read where its placeholders are in scope: each one stands as an opaque
 # ground type, named by its (globally unique) placeholder name and equal only
 # to itself — a template's own `T` is a real type there.
-fun withOpaquePlaceholders(sp) => substitute(sp, map(placeholderNames(sp),
-    (n) => Binding(n, SBuiltin("$" + n, specLine(sp)))))
+fun withOpaquePlaceholders(sp: Spec) => substitute(sp, map(placeholderNames(sp),
+    (n) => Binding(n, SBuiltin(sp.spLine, "$" + n))))
 
 # as_unique_id_str read INSIDE a scope: a placeholder that resolves there (a
 # template's own `T`, and so `List<T>`) is a real type with an identity; one
@@ -788,7 +785,7 @@ fun withoutCallableParams(sp: Spec): Spec => rwSpec(sp, rwOnSpec(blankParams))
 fun blankParams(sp): Spec|None => match(sp)
   (cb: SCallable) => match(cb.scParams2)
     (t2: STuple) => with cb(scParams2 = with t2(stEntries = map(t2.stEntries,
-                                                               (en) => SEntry(en.seName, None, en.seDefault))))
+                                                               (en) => with en(seType = None))))
     (o: Spec)    => None
   (o: Spec)       => None
 
@@ -880,7 +877,7 @@ fun nacPaintParams(d: Spec, supplied: Dict<String, List<String>>): Spec => match
 
 fun nacPaintEntries(t2: STuple, supplied: Dict<String, List<String>>): STuple =>
   with t2(stEntries = map(t2.stEntries,
-                          (en) => SEntry(en.seName, nacPaintOpt(en.seType, supplied), en.seDefault)))
+                          (en) => with en(seType = nacPaintOpt(en.seType, supplied))))
 
 fun nacNamed(d: STuple, supplied: Dict<String, List<String>>): Spec => match(get(supplied, uid(d)))
   (slot: List<String>) => nacWithNames(d, nacNames(d.stEntries, slot))
@@ -894,7 +891,7 @@ fun nacNames(es: List<SEntry>, slot: List<String>): List<String>
 fun nacWithNames(d: STuple, names: List<String>): Spec =>
   nacNamedBeforePositional(names)
     ? d
-    : with d(stEntries = zipMap(d.stEntries, names, (en, n) => SEntry(n, en.seType, en.seDefault)))
+    : with d(stEntries = zipMap(d.stEntries, names, (en, n) => with en(seName = n)))
 
 fun nacNamedBeforePositional(names: List<String>): Bool =>
   fold(names, (named = false, bad = false),
@@ -916,13 +913,13 @@ fun join(a: Spec|None, b): Spec|None => match(a, b)
   (x: Spec, _: None) => x
   ()                 => b
 
-fun joinBoth(x, y)
+fun joinBoth(x: Spec, y: Spec)
   if eqSpec(x, y)
     ret x
   let members = reprMembersOf(prepend(x, prepend(y, List())))
   ret exactly(members, 1)
     ? soleMember(members, x)
-    : SCombination(members, specLine(x))
+    : SCombination(x.spLine, members)
 
 fun soleMember(members: List<Spec>, fallback) => match(head(members))
   (m: Spec) => m

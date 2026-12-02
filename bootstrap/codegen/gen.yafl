@@ -65,14 +65,14 @@ fun genFunction(acc: GenAcc, f: CgFunction, profId: Int|None): GenAcc
     ()          => f
   let proto = cgFunctionToCPrototype(fi, acc.gaCache)
   let impl = cgFunctionToCImplement(fi, proto.cache)
-  ret GenAcc(impl.cache, acc.gaTypedefs,
-             append(acc.gaForwards, proto.text), acc.gaVariables,
-             append(acc.gaFunctions, impl.text), acc.gaGcRoots)
+  ret with acc(gaCache = impl.cache,
+               gaForwards = append(acc.gaForwards, proto.text),
+               gaFunctions = append(acc.gaFunctions, impl.text))
 
 fun genExtern(acc: GenAcc, f: CgFunction)
   let ext = cgFunctionToCExtern(f, acc.gaCache)
-  ret GenAcc(ext.cache, acc.gaTypedefs, append(acc.gaForwards, ext.text),
-             acc.gaVariables, acc.gaFunctions, acc.gaGcRoots)
+  ret with acc(gaCache = ext.cache,
+               gaForwards = append(acc.gaForwards, ext.text))
 
 # ── extends-order object walk (DFS, insertion tie-break, pre-marked) ─────────
 
@@ -87,23 +87,23 @@ fun objectsInExtendsOrder(a: CgApp)
                 ObjOrder(List(),
                          Set())).ooOrder
 
-fun objVisitAll(os: List<CgObject>, a: CgApp, acc) =>
+fun objVisitAll(os: List<CgObject>, a: CgApp, acc: ObjOrder) =>
   fold(os, acc, (o, x) => objVisit(o, x.objName, a))
 
-fun objVisit(acc, name, a: CgApp)
+fun objVisit(acc: ObjOrder, name: String, a: CgApp)
   if contains(acc.ooSeen, name)
     ret acc
   # Pre-mark: extends cycles terminate; foreign/extern parents not in the
   # registry are marked and skipped rather than emitted.
-  let marked = ObjOrder(acc.ooOrder, add(acc.ooSeen, name))
+  let marked = with acc(ooSeen = add(acc.ooSeen, name))
   ret match(appObject(a, name))
     (o: CgObject) => objVisitParents(marked, o, a)
     ()             => marked
 
-fun objVisitParents(acc, o, a: CgApp) => objVisitOne(o.objExtends, a, acc)
-  |> (afterParents) => ObjOrder(append(afterParents.ooOrder, o), afterParents.ooSeen)
+fun objVisitParents(acc: ObjOrder, o: CgObject, a: CgApp) => objVisitOne(o.objExtends, a, acc)
+  |> (afterParents) => with afterParents(ooOrder = append(afterParents.ooOrder, o))
 
-fun objVisitOne(ps: List<String>, a: CgApp, acc) =>
+fun objVisitOne(ps: List<String>, a: CgApp, acc: ObjOrder) =>
   fold(ps, acc, (o, p) => objVisit(o, p, a))
 
 # ── per-object: hashed vtable + typedef + VTABLE_DECLARE ─────────────────────
@@ -176,9 +176,10 @@ fun genObject(acc: GenAcc, o: CgObject, methodIds: Dict<String, Int>,
               + ", " + impl.text + "),\n"
               + "    .lookup = { " + vt.text + " },\n"
               + "};\n"))
-  ret GenAcc(arrPtrMask.cache, typedefs1,
-             append(acc.gaForwards, commentLine + "extern vtable_t* const obj_" + mangled + ";\n"),
-             variables1, acc.gaFunctions, acc.gaGcRoots)
+  ret with acc(gaCache = arrPtrMask.cache,
+               gaTypedefs = typedefs1,
+               gaForwards = append(acc.gaForwards, commentLine + "extern vtable_t* const obj_" + mangled + ";\n"),
+               gaVariables = variables1)
 
 # n copies of the catch-all row. Prepended, not appended: every element is the
 # same value, so which end they go on cannot be observed.
@@ -260,9 +261,10 @@ fun genGlobal(acc: GenAcc, g2: CgGlobal, a: CgApp): GenAcc
   let proto = cgGlobalToCPrototype(g2, acc.gaCache)
   let impl = cgGlobalToCImplement(g2, proto.cache)
   let roots = genGlobalRoots(g2, a)
-  ret GenAcc(impl.cache, acc.gaTypedefs, append(acc.gaForwards, proto.text),
-             append(acc.gaVariables, impl.text), acc.gaFunctions,
-             concat(acc.gaGcRoots, roots))
+  ret with acc(gaCache = impl.cache,
+               gaForwards = append(acc.gaForwards, proto.text),
+               gaVariables = append(acc.gaVariables, impl.text),
+               gaGcRoots = concat(acc.gaGcRoots, roots))
 
 fun genGlobalRoots(g2: CgGlobal, a: CgApp): List<String>
   # Old-style lazy global: the value lives directly in the slot.
@@ -377,9 +379,7 @@ fun genApplication(a: CgApp, headers: List<String>, profile: Bool)
   # the last element of the variables section).
   let prof: (text: String, n: Int) = profile ? genProfTable(a) : ("", 0)
   let acc3 = profile
-    ? GenAcc(acc0.gaCache, acc0.gaTypedefs, acc0.gaForwards,
-             append(acc0.gaVariables, prof.text),
-             acc0.gaFunctions, acc0.gaGcRoots)
+    ? with acc0(gaVariables = append(acc0.gaVariables, prof.text))
     : acc0
   # A flat list of modest fragments, never one giant string — the caller
   # streams them to stdout in order (Application.gen returns the same parts
