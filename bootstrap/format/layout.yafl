@@ -182,10 +182,10 @@ fun renderStep(width: Int, r: Render, c: Cmd, rest: List<Cmd>): Render => match(
   (t: DText)    => emitText(r, t.dText, rest)
   (l: DLine)    => c.cFlat ? emitText(r, l.dFlat, rest) : newline(r, c.cIndent, rest)
   (h: DHard)    => newline(r, c.cIndent, rest)
-  (n: DNest)    => with r(rCmds = prepend(Cmd(c.cIndent + n.dIndent, c.cFlat, n.dBody), rest))
+  (n: DNest)    => with r(rCmds = prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
   (k: DCat)     => with r(rCmds = pushAll(k.dParts, c.cIndent, c.cFlat, rest))
-  (g: DGroup)   => with r(rCmds = prepend(Cmd(c.cIndent, c.cFlat || fitsFlat(width, r.rCur, g.dGroupBody, c.cIndent, rest),
-                                              g.dGroupBody), rest))
+  (g: DGroup)   => with r(rCmds = prepend(with c(cFlat = c.cFlat || fitsFlat(width, r.rCur, g.dGroupBody, c.cIndent, rest),
+                                                 cDoc = g.dGroupBody), rest))
   (f: DFill)    => renderFill(width, r, c, f, rest)
   (ch: DChoice) => renderChoice(width, r, c, ch, rest)
   (ds: DDecls)  => renderDecls(width, r, c, ds, rest)
@@ -203,7 +203,7 @@ fun emitText(r: Render, s: String, rest: List<Cmd>): Render
   if s == ""
     ret with r(rCmds = rest)
   let lead = r.rCur.curFresh ? spaces(r.rCur.curCol) : ""
-  ret Render(Cursor(r.rCur.curCol + length(s), false), rest, append(r.rOut, lead + s), r.rLines)
+  ret with r(rCur = Cursor(r.rCur.curCol + length(s), false), rCmds = rest, rOut = append(r.rOut, lead + s))
 
 fun newline(r: Render, indent: Int, rest: List<Cmd>): Render =>
   Render(Cursor(indent, true), rest, append(r.rOut, "\n"), r.rLines + 1)
@@ -215,26 +215,26 @@ fun renderFill(width: Int, r: Render, c: Cmd, f: DFill, rest: List<Cmd>): Render
   ()          => with r(rCmds = rest)
 
 fun renderFillItem(width: Int, r: Render, c: Cmd, f: DFill, item: Doc, rest: List<Cmd>): Render
-  let later = prepend(Cmd(c.cIndent, c.cFlat, DFill(dropOne(f.dItems), f.dSep, f.dLead, true)), rest)
+  let later = prepend(with c(cDoc = with f(dItems = dropOne(f.dItems), dStarted = true)), rest)
   if !f.dStarted
-    ret with r(rCmds = prepend(Cmd(c.cIndent, c.cFlat, DGroup(item)), later))
+    ret with r(rCmds = prepend(with c(cDoc = DGroup(item)), later))
   let sameLine = joinedItem(f, item)
   # What must share the line with it: the next separator when that ends the
   # line, or, after the last item, whatever follows the list up to its next
   # break.
-  let after = isEmpty(dropOne(f.dItems)) ? rest : List(Cmd(c.cIndent, false, sepBeforeBreak(f)))
+  let after = isEmpty(dropOne(f.dItems)) ? rest : List(with c(cFlat = false, cDoc = sepBeforeBreak(f)))
   ret c.cFlat || fitsFlat(width, r.rCur, sameLine, c.cIndent, after)
-    ? with r(rCmds = prepend(Cmd(c.cIndent, true, sameLine), later))
+    ? with r(rCmds = prepend(with c(cFlat = true, cDoc = sameLine), later))
     : with r(rCmds = pushAll(append(List(sepBeforeBreak(f), hardLine(), sepAfterBreak(f)), DGroup(item)), c.cIndent,
                              false, later))
 
 # The first layout, tried where it starts with what follows it, kept when it
 # took at most `dMaxLines` lines; else the second.
 fun renderChoice(width: Int, r: Render, c: Cmd, ch: DChoice, rest: List<Cmd>): Render
-  let tried = renderLoop(width, with r(rCmds = prepend(Cmd(c.cIndent, c.cFlat, ch.dFirst), prepend(stopCmd(), rest))))
+  let tried = renderLoop(width, with r(rCmds = prepend(with c(cDoc = ch.dFirst), prepend(stopCmd(), rest))))
   ret tried.rLines - r.rLines < ch.dMaxLines
     ? tried
-    : with r(rCmds = prepend(Cmd(c.cIndent, c.cFlat, ch.dAlt), rest))
+    : with r(rCmds = prepend(with c(cDoc = ch.dAlt), rest))
 
 # The run's first declaration: its lead with the gap laid flat when the one
 # before took one line and, as it turns out, so does this one; then the rest
@@ -249,12 +249,12 @@ fun layDecl(width: Int, r: Render, c: Cmd, ds: DDecls, d: Decl, rest: List<Cmd>,
             packed: Bool): (r: Render, oneLine: Bool)
   # What follows, for the last line's fit: the next lead may open with a
   # trailing comment that shares it.
-  let later = prepend(Cmd(c.cIndent, c.cFlat, DDecls(dropOne(ds.dDecls), false)), rest)
-  let afterLead = renderLoop(width, with r(rCmds = prepend(Cmd(c.cIndent, packed, d.declLead),
-      concat(List(stopCmd(), Cmd(c.cIndent, false, d.declBody), stopCmd()), later))))
+  let later = prepend(with c(cDoc = DDecls(dropOne(ds.dDecls), false)), rest)
+  let afterLead = renderLoop(width, with r(rCmds = prepend(with c(cFlat = packed, cDoc = d.declLead),
+      concat(List(stopCmd(), with c(cFlat = false, cDoc = d.declBody), stopCmd()), later))))
   let afterBody = renderLoop(width, afterLead)
   let oneLine = afterBody.rLines == afterLead.rLines
-  ret (r = with afterBody(rCmds = prepend(Cmd(c.cIndent, c.cFlat, DDecls(dropOne(ds.dDecls), oneLine)), rest)),
+  ret (r = with afterBody(rCmds = prepend(with c(cDoc = DDecls(dropOne(ds.dDecls), oneLine)), rest)),
        oneLine = oneLine)
 
 fun stopCmd(): Cmd => Cmd(0, false, DStop())
@@ -290,24 +290,24 @@ fun fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool => match(c.cDoc)
   # A break the layout takes ends the line: what came before it fitted.
   (l: DLine)   => c.cFlat ? Fit(room - length(l.dFlat), rest) : true
   (h: DHard)   => !c.cFlat
-  (n: DNest)   => Fit(room, prepend(Cmd(c.cIndent + n.dIndent, c.cFlat, n.dBody), rest))
+  (n: DNest)   => Fit(room, prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
   (k: DCat)    => Fit(room, pushAll(k.dParts, c.cIndent, c.cFlat, rest))
-  (g: DGroup)  => Fit(room, prepend(Cmd(c.cIndent, c.cFlat, g.dGroupBody), rest))
+  (g: DGroup)  => Fit(room, prepend(with c(cDoc = g.dGroupBody), rest))
   # Broken, a fill may end the line after its first item — or, once started,
   # straight after the item before (and its separator, when that ends lines).
   (f: DFill)   => c.cFlat
-      ? Fit(room, prepend(Cmd(c.cIndent, true, flatFill(f)), rest))
+      ? Fit(room, prepend(with c(cFlat = true, cDoc = flatFill(f)), rest))
       : f.dStarted
       ? (isEmpty(f.dItems) ? Fit(room, rest) : Fit(room - (f.dLead ? 0 : length(f.dSep)), List()))
       : Fit(room, match(head(f.dItems))
-          (item: Doc) => List(Cmd(c.cIndent, false, item), Cmd(c.cIndent, false, hardLine()))
+          (item: Doc) => List(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))
           ()          => rest)
   (b: DBroken) => c.cFlat ? false : Fit(room, rest)
   (a: DAnchor) => Fit(room, rest)
-  (ch: DChoice) => Fit(room, prepend(Cmd(c.cIndent, c.cFlat, ch.dFirst), rest))
+  (ch: DChoice) => Fit(room, prepend(with c(cDoc = ch.dFirst), rest))
   (ds: DDecls) => Fit(room, match(head(ds.dDecls))
-      (d: Decl) => concat(List(Cmd(c.cIndent, false, d.declLead), Cmd(c.cIndent, false, d.declBody),
-                               Cmd(c.cIndent, false, DDecls(dropOne(ds.dDecls), false))), rest)
+      (d: Decl) => concat(List(with c(cFlat = false, cDoc = d.declLead), with c(cFlat = false, cDoc = d.declBody),
+                               with c(cFlat = false, cDoc = DDecls(dropOne(ds.dDecls), false))), rest)
       ()        => rest)
   (s: DStop)   => Fit(room, rest)
 

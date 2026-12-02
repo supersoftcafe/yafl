@@ -32,11 +32,11 @@ fun [tail] getBlockFrame(r): GenFrame|None => match(r)
 # type reaches every tail of the body.
 fun compileRet(rt: PsRet, r, retType)
   let v = compileExpr(rt.retValue, r, retType)
-  ret StmtOut(PsRet(rt.psLine, v.eoExpr), v.eoGlobals, v.eoHints)
+  ret StmtOut(with rt(retValue = v.eoExpr), v.eoGlobals, v.eoHints)
 
 fun compileAction(a: PsAction, r)
   let v = compileExpr(a.action, r, None)
-  ret StmtOut(PsAction(a.psLine, v.eoExpr), v.eoGlobals, v.eoHints)
+  ret StmtOut(with a(action = v.eoExpr), v.eoGlobals, v.eoHints)
 
 # The value is received by the FIELD's type, so a narrower value converts into a
 # wider slot (a Node into a `Node|None`, a bare None into the union's empty case).
@@ -56,19 +56,19 @@ fun compileElementTarget(fa: PsFieldAssign, et: ElementTarget, r)
       : elementCall(et, b.eoExpr, ix.eoExpr)
     ()            => elementCall(et, b.eoExpr, ix.eoExpr)
   let v = compileExpr(fa.faValue, r, exprType(target, r))
-  ret StmtOut(PsFieldAssign(fa.psLine, target, v.eoExpr),
+  ret StmtOut(with fa(faTarget = target, faValue = v.eoExpr),
               concat(concat(b.eoGlobals, ix.eoGlobals), v.eoGlobals),
               mergeHints(mergeHints(b.eoHints, ix.eoHints), v.eoHints))
 
 fun elementCall(et: ElementTarget, base: PExpr, index: PExpr): PExpr => match(et.etCall.parameter)
-  (t2: PeTuple) => PeCall(et.etCall.peLine, PeDot(et.etDot.peLine, base, et.etDot.member, et.etDot.pedIndex),
-                          PeTuple(t2.peLine, map(t2.exprs, (en) => with en(tupValue = index))), et.etCall.pecOrigin)
+  (t2: PeTuple) => with et.etCall(function = with et.etDot(base = base),
+                                   parameter = with t2(exprs = map(t2.exprs, (en) => with en(tupValue = index))))
   (o: PExpr)    => et.etCall   # unreachable: elementTarget matched a tuple
 
 fun compileFieldTarget(fa: PsFieldAssign, r)
   let t1 = compileExpr(fa.faTarget, r, None)
   let v = compileExpr(fa.faValue, r, exprType(t1.eoExpr, r))
-  ret StmtOut(PsFieldAssign(fa.psLine, t1.eoExpr, v.eoExpr),
+  ret StmtOut(with fa(faTarget = t1.eoExpr, faValue = v.eoExpr),
               concat(t1.eoGlobals, v.eoGlobals),
               mergeHints(t1.eoHints, v.eoHints))
 
@@ -82,7 +82,7 @@ fun compileIf(i: PsIf, r, retType): StmtOut
                         List(), List())
   let f = compileStmts(f0, blockScope(f0, r), retType,
                        List(), List())
-  ret StmtOut(PsIf(i.psLine, cond.eoExpr, t2.slStmts, f.slStmts),
+  ret StmtOut(with i(ifCond = cond.eoExpr, ifTrue = t2.slStmts, ifFalse = f.slStmts),
               concat(cond.eoGlobals, concat(t2.slGlobals, f.slGlobals)),
               mergeHints(cond.eoHints,
                          mergeHints(withoutLocals(t2.slHints, t2.slStmts),
@@ -285,7 +285,7 @@ fun genRetInFrame(rt: PsRet, r, frame)
   # return): no fall-through to jump from, and the block Phi must not receive
   # a source for this dead edge.
   ret bundleBottom(vb)
-    ? GBundle(vb.gbStackVars, vb.gbOps, None, vb.gbRecurSources, vb.gbExitSources)
+    ? with vb(gbResult = None)
     : genRetJump(rt, frame, vb)
 
 fun genRetJump(rt: PsRet, frame, vb: GBundle): GBundle
@@ -294,17 +294,17 @@ fun genRetJump(rt: PsRet, frame, vb: GBundle): GBundle
   ret match(vb.gbResult)
     (rv: RParam) => genRetValued(rt, frame, vb, exitLabel, tail, rv)
     # This exit edge is the LAST phi source added so far, matching the label.
-    ()            => GBundle(vb.gbStackVars, pushAll<Op>(vb.gbOps, tail), None,
-                             vb.gbRecurSources,
-                             append(vb.gbExitSources, ExitSource(exitLabel, None)))
+    ()            => with vb(gbOps = pushAll<Op>(vb.gbOps, tail),
+                             gbResult = None,
+                             gbExitSources = append(vb.gbExitSources, ExitSource(exitLabel, None)))
 
 fun genRetValued(rt: PsRet, frame: FrBlock, vb: GBundle, exitLabel,
                  tail: Array<Op>, rv)
   let valvar = RpStackVar(rpGetType(rv), "blockval$" + frame.fbTag + "$" + String(rt.retIndex))
-  ret GBundle(append(vb.gbStackVars, valvar),
-              pushAll<Op>(push<Op>(vb.gbOps, OpMove(Dict(), valvar, rv, false)), tail),
-              None, vb.gbRecurSources,
-              append(vb.gbExitSources, ExitSource(exitLabel, valvar)))
+  ret with vb(gbStackVars = append(vb.gbStackVars, valvar),
+              gbOps = pushAll<Op>(push<Op>(vb.gbOps, OpMove(Dict(), valvar, rv, false)), tail),
+              gbResult = None,
+              gbExitSources = append(vb.gbExitSources, ExitSource(exitLabel, valvar)))
 
 # Branches are pure scopes (branch-local lets + nested fns, mirrored by
 # localScope). Labels are prefix-relative names — with_prefix renames them per

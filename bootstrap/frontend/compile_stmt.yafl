@@ -129,11 +129,12 @@ fun compileClass(c: PsClass, r0): StmtOut
   let members = compileStmts(withOwnerWheres(c.cMembers, c.cWheres),
                              genScope(c.cGens, c.cWheres, RClassBody(r0, c)), None,
                              List(), List())
-  ret StmtOut(PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, stmtOr(params, c.cParams),
-                      resolvedImplements(inh, List()),
-                      wheres.psSpecs, stripOwnerWheres(members.slStmts, c.cWheres),
-                      c.cIsInterface, c.cNameAt, allParents, allSlots,
-                      c.cImports),
+  ret StmtOut(with c(cParams = stmtOr(params, c.cParams),
+                     cImplements = resolvedImplements(inh, List()),
+                     cWheres = wheres.psSpecs,
+                     cMembers = stripOwnerWheres(members.slStmts, c.cWheres),
+                     cAllParents = allParents,
+                     cAllSlots = allSlots),
               concat(params.soExtra,
                      concat(wheres.psGlobals, members.slGlobals)),
               noHints())
@@ -146,18 +147,15 @@ fun withOwnerWheres(ms: List<PStmt>, wheres: List<Spec>): List<PStmt>
   ret map(ms, (m) => ownerWhereFn(m, wheres))
 
 fun ownerWhereFn(m, wheres) => match(m)
-  (f: PsFun) => PsFun(f.psLine, f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
-                      f.fRet, isEmpty(wheres) ? f.fWheres : wheres, f.fNameAt, f.fRetInferred, f.fNested,
-                      f.fImports, false)
+  (f: PsFun) => with f(fWheres = isEmpty(wheres) ? f.fWheres : wheres,
+                       fGlobal = false)
   (o: PStmt) => m
 
 fun stripOwnerWheres(ms, wheres: List<Spec>): List<PStmt>
   ret isEmpty(wheres) ? ms : map(ms, strippedWhereFn)
 
 fun strippedWhereFn(m) => match(m)
-  (f: PsFun) => PsFun(f.psLine, f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
-                      f.fRet, List(), f.fNameAt, f.fRetInferred,
-                      f.fNested, f.fImports, f.fGlobal)
+  (f: PsFun) => with f(fWheres = List())
   (o: PStmt) => m
 
 fun resolvedImplements(fs: List<FoundClass>, acc): List<Spec> =>
@@ -221,10 +219,10 @@ fun compileEnum(e: PsEnum, r0): StmtOut
     : List<PStmt>()
   # The constructor returns the ROOT statement type — narrow back to the
   # variant to run the layout over the freshly compiled node.
-  ret StmtOut(layoutEnum(PsEnum(e.psLine, e.eName, e.eAttrs, e.eGens,
-                                stmtOr(params, e.eParams),
-                                variants.slStmts, e.eHasParams, e.eNameAt,
-                                None, None, e.eImports)),
+  ret StmtOut(layoutEnum(with e(eParams = stmtOr(params, e.eParams),
+                                eVariants = variants.slStmts,
+                                eRootName = None,
+                                eSpec = None)),
               concat(glb, derived), noHints())
 
 fun layoutEnum(t2: PsEnum)
@@ -323,12 +321,10 @@ fun hasFieldNamed(fs: List<SField>, name: String) => any(fs, (x) => x.sfName == 
 # recursively onto every variant. Fields are DERIVED — never assigned
 # (identity vs state).
 fun assignSpecs(e: PsEnum, root, allLeaves, path: List<String>)
-  ret PsEnum(e.psLine, e.eName, e.eAttrs, e.eGens, e.eParams,
-             assignAllSpecs(e.eVariants, root, allLeaves, path,
+  ret with e(eVariants = assignAllSpecs(e.eVariants, root, allLeaves, path,
                             List()),
-             e.eHasParams, e.eNameAt, root,
-             SEnum(e.psLine, root, collectLeafNames(e), allLeaves, List(), path),
-             e.eImports)
+             eRootName = root,
+             eSpec = SEnum(e.psLine, root, collectLeafNames(e), allLeaves, List(), path))
 
 fun assignAllSpecs(vs: List<PStmt>, root, allLeaves, parent: List<String>,
                    acc: List<PStmt>) =>
@@ -379,8 +375,7 @@ fun [tail] gatherArms(ss: List<PStmt>, arms: List<PStmt>, i) => match(head(ss))
 fun finishFold(i: PsIf, arms: List<PStmt>, elseBody: List<PStmt>|None,
                rest) => isEmpty(arms) && elseBody is None
   ? FoldedChain(i, rest)
-  : FoldedChain(PsIf(i.psLine, i.ifCond, i.ifTrue,
-                     nestArms(arms, elseTail(elseBody))),
+  : FoldedChain(with i(ifFalse = nestArms(arms, elseTail(elseBody))),
                 rest)
 
 fun elseTail(elseBody: List<PStmt>|None) => match(elseBody)

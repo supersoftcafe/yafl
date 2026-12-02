@@ -238,28 +238,28 @@ fun rpTestOpt(o: RParam|None, pred) => match(o)
 # ── rename_vars(renames) ─────────────────────────────────────────────────────
 
 fun rpRenameVars(r, renames: List<RpRename>) => match(r)
-  (x: RpInitArray) => RpInitArray(x.memberType, map(x.values, (v) => rpRenameVars(v, renames)))
-  (x: RpNewStruct) => RpNewStruct(map(x.values, (v) => RpNamedValue(v.name, rpRenameVars(v.value, renames))))
-  (x: RpRuntimeInvoke) => RpRuntimeInvoke(x.function, rpRenameVars(x.parameters, renames), x.resultType)
-  (x: RpStructField) => RpStructField(rpRenameVars(x.structVal, renames), x.field)
-  (x: RpIntEqConst) => RpIntEqConst(rpRenameVars(x.value, renames), x.constVal)
-  (x: RpNullPattern) => RpNullPattern(map(x.tests, (t2) => RpNullTest(rpRenameVars(t2.word, renames), t2.isNull)))
+  (x: RpInitArray) => with x(values = map(x.values, (v) => rpRenameVars(v, renames)))
+  (x: RpNewStruct) => RpNewStruct(map(x.values, (v) => with v(value = rpRenameVars(v.value, renames))))
+  (x: RpRuntimeInvoke) => with x(parameters = rpRenameVars(x.parameters, renames))
+  (x: RpStructField) => with x(structVal = rpRenameVars(x.structVal, renames))
+  (x: RpIntEqConst) => with x(value = rpRenameVars(x.value, renames))
+  (x: RpNullPattern) => RpNullPattern(map(x.tests, (t2) => with t2(word = rpRenameVars(t2.word, renames))))
   (x: RpVtableDiscriminator) => RpVtableDiscriminator(rpRenameVars(x.value, renames))
-  (x: RpObjVtableEq) => RpObjVtableEq(rpRenameVars(x.value, renames), x.className, x.externSymbol,
-                                      x.among)
-  (x: RpSyncWrap) => RpSyncWrap(rpRenameVars(x.value, renames), x.wrapperType)
-  (x: RpNewStructTyped) => RpNewStructTyped(x.structType, map(x.values, (v) => RpNamedValue(v.name, rpRenameVars(v.value, renames))))
-  (x: RpTagTask) => RpTagTask(rpRenameVars(x.task, renames), x.targetType)
-  (x: RpGlobalFunction) => RpGlobalFunction(x.name, rpRenameVarsOpt(x.object, renames), x.external, x.cSymbol, x.impure, x.sync)
-  (x: RpVirtualFunction) => RpVirtualFunction(x.name, rpRenameVars(x.object, renames), x.fastLookup, x.sync)
+  (x: RpObjVtableEq) => with x(value = rpRenameVars(x.value, renames))
+  (x: RpSyncWrap) => with x(value = rpRenameVars(x.value, renames))
+  (x: RpNewStructTyped) => with x(values = map(x.values, (v) => with v(value = rpRenameVars(v.value, renames))))
+  (x: RpTagTask) => with x(task = rpRenameVars(x.task, renames))
+  (x: RpGlobalFunction) => with x(object = rpRenameVarsOpt(x.object, renames))
+  (x: RpVirtualFunction) => with x(object = rpRenameVars(x.object, renames))
   (x: RpPointerTo) => RpPointerTo(rpRenameVars(x.value, renames))
-  (x: RpStackVar) => RpStackVar(x.fieldType, renameLookup(renames, x.name))
+  (x: RpStackVar) => with x(name = renameLookup(renames, x.name))
   (x: RpGlobalVar) => r   # GlobalVar.rename_vars is identity in Python
   (x: RpObjectField) => with x(pointer = rpRenameVars(x.pointer, renames), index = rpRenameVarsOpt(x.index, renames))
-  (x: RpArrayElement) => RpArrayElement(x.elementType, rpRenameVars(x.pointer, renames), x.objectName, x.field, x.lengthField, rpRenameVars(x.index, renames), x.checked)
-  (x: RpFunField) => RpFunField(rpRenameVars(x.ffFun, renames), x.ffPart)
+  (x: RpArrayElement) => with x(pointer = rpRenameVars(x.pointer, renames),
+                                index = rpRenameVars(x.index, renames))
+  (x: RpFunField) => with x(ffFun = rpRenameVars(x.ffFun, renames))
   (x: RpMakeFun) => RpMakeFun(rpRenameVars(x.mfCode, renames), rpRenameVars(x.mfEnv, renames))
-  (x: RpNarrowInt) => RpNarrowInt(rpRenameVars(x.niValue, renames), x.niType)
+  (x: RpNarrowInt) => with x(niValue = rpRenameVars(x.niValue, renames))
   (o: RParam) => r   # base default: self
 
 fun rpRenameVarsOpt(o: RParam|None, renames: List<RpRename>) => match(o)
@@ -481,7 +481,7 @@ fun rpToCInitArrayStep(acc: (text: String, cache: List<CgCacheEntry>, first: Boo
   ret (acc.first ? sub.text : acc.text + ", " + sub.text, sub.cache, false)
 
 fun rpToCNewStruct(x: RpNewStruct, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let xtype = rpGetType(RpNewStruct(x.values))
+  let xtype = rpGetType(x)
   let declared = cgDeclare(xtype, cache0)
   ret sizeAtMost(x.values, 2)
     ? rpToCNewStructShort(x.values, declared.text, declared.cache)
@@ -605,7 +605,7 @@ fun rpToCTagTask(x: RpTagTask, cache0: List<CgCacheEntry>): (text: String, cache
 
 fun rpToCTagTaskWrapper(w: CgTaskWrapper, taskC, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
   let innerZero = rpToC(RpZeroOf(w.inner), cache0)
-  let declared = cgDeclare(CgTaskWrapper(w.inner), innerZero.cache)
+  let declared = cgDeclare(w, innerZero.cache)
   ret ("((" + declared.text + "){.value=" + innerZero.text + ",.task=" + taskC + "})", declared.cache)
 
 fun rpToCTagTaskStruct(fields, taskC, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)

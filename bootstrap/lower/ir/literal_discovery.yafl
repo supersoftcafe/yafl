@@ -543,8 +543,8 @@ fun [tail] ldDecodeStatic(a: CgApp, obj: CgObject, fs: List<CgField>, vs: List<R
   (f: CgField) => match(head(vs))
     (nv: RpNamedValue) => match(ldDecodeField(a, f, nv.value))
       (got: LdDecoded) => ldDecodeStatic(a, obj, dropOne(fs), dropOne(vs), got.isItems
-        ? LdStatic(acc.lsObj, acc.lsFields, got.items)
-        : LdStatic(acc.lsObj, put(acc.lsFields, f.fieldName, got.value), acc.lsItems))
+        ? with acc(lsItems = got.items)
+        : with acc(lsFields = put(acc.lsFields, f.fieldName, got.value)))
       (e: LdFail)      => e
     ()                 => acc
   ()           => acc
@@ -703,7 +703,7 @@ fun ldConstructions(ops: Array<Op>, once: StrSet): List<LdCons>
     (o: Op)           => s2)
   let elsewhere = fold(ops, Set<String>(), (s2, op) => ldWrittenElsewhere(s2, op, index, allocated))
   ret flatMap(news, (c) => contains(elsewhere, c.cnNew.newObjName) ? List<LdCons>() : match(get(stores, c.cnName))
-    (got: LdCons) => got.cnOk ? list1(LdCons(c.cnName, c.cnNew, got.cnStores, true)) : List()
+    (got: LdCons) => got.cnOk ? list1(with c(cnStores = got.cnStores, cnOk = true)) : List()
     ()            => list1(c))
 
 # A later store through a register no NewObject assigns (a copy of one, a
@@ -785,7 +785,7 @@ fun ldLookup(a: CgApp, st: LdSt, env: LdEnv, n: String): LdVal|LdFail => match(e
   (c: LdConstEnv) => match(get(c.ceConsts.lcValues, n))
     (v: LdVal) => v
     ()         => setHas(c.ceActive, n) ? LdFail(ldOpaque) : match(get(c.ceConsts.lcSources, n))
-      (src: RParam) => ldEval(a, st, LdConstEnv(c.ceConsts, setAdd(c.ceActive, n)), src)
+      (src: RParam) => ldEval(a, st, with c(ceActive = setAdd(c.ceActive, n)), src)
       ()            => LdFail(ldOpaque)
 
 fun ldEval(a: CgApp, st: LdSt, env: LdEnv, p: RParam): LdVal|LdFail => match(p)
@@ -1282,7 +1282,7 @@ fun ldEmit(a: CgApp, st: LdSt, em: LdEm, v: LdVal, ty: CgType, inStatic: Bool): 
     (n: String) => !(ty is CgFuncPointer) ? LdFail(ldOpaque) : match(f.lfEnv)
       (e: LdNull) => LdEmitted(em, RpGlobalFunction(n, None, false, None, false, false))
       (e: LdVal)  => ldEmit(a, st, em, e, CgDataPointer(false), inStatic) ?> (out: LdEmitted) =>
-        LdEmitted(out.edEm, RpGlobalFunction(n, out.edRp, false, None, false, false))
+        with out(edRp = RpGlobalFunction(n, out.edRp, false, None, false, false))
     ()          => LdEmitted(em, RpZeroOf(ty))
   # The code word alone: an integer the C compiler takes as a constant, in a
   # static initialiser too (rpToCFunField).
@@ -1392,7 +1392,7 @@ fun ldShape(obj: CgObject, h: LdHeapObj, shared: Bool): LdHeapObj|LdFail
 
 fun ldTrim(h: LdHeapObj, cap: String, len: String): LdHeapObj|LdFail => match(get(h.hoFields, len) ?? LdInt(0))
   (n: LdInt) => n.liV >= 0 && n.liV <= h.hoLen
-    ? with h(hoFields = put(h.hoFields, cap, LdInt(n.liV)), hoLen = n.liV)
+    ? with h(hoFields = put(h.hoFields, cap, n), hoLen = n.liV)
     : LdFail(ldOpaque)
   (x: LdVal) => LdFail(ldOpaque)
 
@@ -1781,9 +1781,15 @@ fun ldCommitLoop(acc: LdFoldAcc, out: LdEmitted, values: List<RpNamedValue>, typ
                                  (arr: Array<Op>, reg: RParam, nv: RpNamedValue) => push(arr, OpMove(Dict(), reg, nv.value, false)))
   let ops: Array<Op> = push(moved, OpJump(Dict(), target))
   let lits = fold(keys(em.emLits), ps.lpLiterals, (d, k) => put(d, k, get(em.emLits, k) ?? ""))
-  ret LdLooped(LdFoldAcc(LdPass(fold(em.emGlobals, ps.lpApp, appPutGlobal), st, em.emCounter, lits, ps.lpLooped),
-                         ops, consts, concat(acc.faVars, b.bdVars), true,
-                         fold(b.bdObjects, acc.faAvail, (s2, o) => setAdd(s2, o.boName)), acc.faVarBase),
+  ret LdLooped(with acc(faPass = with ps(lpApp = fold(em.emGlobals, ps.lpApp, appPutGlobal),
+                                         lpSt = st,
+                                         lpCounter = em.emCounter,
+                                         lpLiterals = lits),
+                        faOut = ops,
+                        faConsts = consts,
+                        faVars = concat(acc.faVars, b.bdVars),
+                        faChanged = true,
+                        faAvail = fold(b.bdObjects, acc.faAvail, (s2, o) => setAdd(s2, o.boName))),
                end, LdLoopExit(target, left.lfBlock, head, inside))
 
 # Each run loop's blocks are one now, its head's: a Phi where the run left
@@ -1800,7 +1806,7 @@ fun ldRejoinedOne(ops: Array<Op>, e: LdLoopExit): Array<Op>
 
 fun ldRejoinedPhi(ph: OpPhi, e: LdLoopExit, taken: Bool): OpPhi
   let kept = filter(ph.phiSources, (s2) => !contains(e.leInside, s2.sourceLabel) || (taken && s2.sourceLabel == e.leLeft))
-  ret OpPhi(ph.opSavedVars, ph.phiTarget, map(kept, (s2) => taken && s2.sourceLabel == e.leLeft ? OpPhiSource(e.leHead, s2.sourceValue) : s2))
+  ret with ph(phiSources = map(kept, (s2) => taken && s2.sourceLabel == e.leLeft ? with s2(sourceLabel = e.leHead) : s2))
 
 # ── stage 1: the statics a run filled ────────────────────────────────────────
 
@@ -1831,7 +1837,7 @@ fun ldFillOne(a: CgApp, st: LdSt, got: LdFilled, fl: LdFill): LdFilled|LdFail
       (t: CgType) => ldEmit(a, st, got.fdEm, fl.flValue, t, true) ?> (out: LdEmitted) => match(g.globalInit)
         (ns: RpNewStruct) => LdFilled(out.edEm,
                                       put(got.fdGlobals, fl.flName, with g(globalInit = RpNewStruct(map(ns.values, (nv) =>
-                                        nv.name == fl.flField ? RpNamedValue(nv.name, out.edRp) : nv)))),
+                                        nv.name == fl.flField ? with nv(value = out.edRp) : nv)))),
                                       contains(got.fdGlobals, fl.flName) ? got.fdOrder : append(got.fdOrder, fl.flName))
         (o: RParam)       => LdFail(ldOpaque)
         ()                => LdFail(ldOpaque)
@@ -1862,9 +1868,15 @@ fun ldCommitInto(acc: LdFoldAcc, reg: RParam, last: Op, out: LdEmitted): LdFoldA
   let consts = ldDefine(fold(b.bdObjects, acc.faConsts, (c2, o) => ldAdopt(c2, o.boName, o.boId)), reg, out.edRp)
   let ops = push(fold(b.bdOps, acc.faOut, (arr, op) => push(arr, op)), last)
   let lits = fold(keys(em.emLits), ps.lpLiterals, (d, k) => put(d, k, get(em.emLits, k) ?? ""))
-  ret LdFoldAcc(LdPass(fold(em.emGlobals, ps.lpApp, appPutGlobal), st, em.emCounter, lits, ps.lpLooped),
-                ops, consts, concat(acc.faVars, b.bdVars), true,
-                fold(b.bdObjects, acc.faAvail, (s2, o) => setAdd(s2, o.boName)), acc.faVarBase)
+  ret with acc(faPass = with ps(lpApp = fold(em.emGlobals, ps.lpApp, appPutGlobal),
+                                lpSt = st,
+                                lpCounter = em.emCounter,
+                                lpLiterals = lits),
+               faOut = ops,
+               faConsts = consts,
+               faVars = concat(acc.faVars, b.bdVars),
+               faChanged = true,
+               faAvail = fold(b.bdObjects, acc.faAvail, (s2, o) => setAdd(s2, o.boName)))
 
 # The literals ARE their shapes from here on: what the code builds is what a
 # later run reads — an object made static (`names`), the static.
@@ -1886,8 +1898,8 @@ fun ldAsStatics(v: LdVal, names: Dict<Int, String>): LdVal => match(v)
   (o: LdObj)     => match(get(names, o.loId))
     (n: String) => LdRef(n)
     ()          => v
-  (s2: LdStruct) => LdStruct(s2.lsNames, ldDictAsStatics(s2.lsVals, names))
-  (f: LdFun)     => LdFun(f.lfName, ldAsStatics(f.lfEnv, names))
+  (s2: LdStruct) => with s2(lsVals = ldDictAsStatics(s2.lsVals, names))
+  (f: LdFun)     => with f(lfEnv = ldAsStatics(f.lfEnv, names))
   (x: LdVal)     => x
 
 # ── stage 1: dropping what folding left unread ───────────────────────────────

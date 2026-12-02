@@ -141,25 +141,30 @@ fun opAllParamsPhi(x: OpPhi)
 # ── rename_vars(renames) ─────────────────────────────────────────────────────
 
 fun opRenameVars(op, renames: List<RpRename>) => match(op)
-  (x: OpLabel) => OpLabel(x.opSavedVars, renameLookup(renames, x.labelName))
-  (x: OpMove) => OpMove(x.opSavedVars, rpRenameVars(x.moveTarget, renames), rpRenameVars(x.moveSource, renames), x.moveKeep)
-  (x: OpJump) => OpJump(x.opSavedVars, renameLookup(renames, x.jumpName))
-  (x: OpJumpIf) => OpJumpIf(x.opSavedVars, renameLookup(renames, x.jumpIfLabel), rpRenameVars(x.jumpIfCondition, renames), x.jumpIfInvert)
-  (x: OpIfTask) => OpIfTask(x.opSavedVars, rpRenameVars(x.taskCondition, renames), rpRenameVars(x.taskSource, renames),
-                            rpRenameVars(x.taskLhs, renames), rpRenameVars(x.callIdLhs, renames), x.callId,
-                            renameLookup(renames, x.taskTarget))
-  (x: OpAssertNotTask) => OpAssertNotTask(x.opSavedVars, rpRenameVars(x.antCondition, renames))
-  (x: OpSwitchJump) => OpSwitchJump(x.opSavedVars, rpRenameVars(x.switchCondition, renames),
-                                    map(x.switchCases, (c) => OpCase(c.caseValue, renameLookup(renames, c.caseLabel))))
-  (x: OpNewObject) => OpNewObject(x.opSavedVars, x.newObjName, rpRenameVars(x.newObjRegister, renames), rpRenameVarsOpt(x.newObjSize, renames), x.newObjPinned)
+  (x: OpLabel) => with x(labelName = renameLookup(renames, x.labelName))
+  (x: OpMove) => with x(moveTarget = rpRenameVars(x.moveTarget, renames),
+                        moveSource = rpRenameVars(x.moveSource, renames))
+  (x: OpJump) => with x(jumpName = renameLookup(renames, x.jumpName))
+  (x: OpJumpIf) => with x(jumpIfLabel = renameLookup(renames, x.jumpIfLabel),
+                          jumpIfCondition = rpRenameVars(x.jumpIfCondition, renames))
+  (x: OpIfTask) => with x(taskCondition = rpRenameVars(x.taskCondition, renames),
+                          taskSource = rpRenameVars(x.taskSource, renames),
+                          taskLhs = rpRenameVars(x.taskLhs, renames),
+                          callIdLhs = rpRenameVars(x.callIdLhs, renames),
+                          taskTarget = renameLookup(renames, x.taskTarget))
+  (x: OpAssertNotTask) => with x(antCondition = rpRenameVars(x.antCondition, renames))
+  (x: OpSwitchJump) => with x(switchCondition = rpRenameVars(x.switchCondition, renames),
+                              switchCases = map(x.switchCases, (c) => with c(caseLabel = renameLookup(renames, c.caseLabel))))
+  (x: OpNewObject) => with x(newObjRegister = rpRenameVars(x.newObjRegister, renames),
+                             newObjSize = rpRenameVarsOpt(x.newObjSize, renames))
   (x: OpCall) => with x(callFunction = rpRenameVars(x.callFunction, renames),
                         callParameters = rpRenameVars(x.callParameters, renames),
                         callRegister = opRenameVarsOpt(x.callRegister, renames))
   (x: OpAwait) => with x(awaitRegister = rpRenameVars(x.awaitRegister, renames),
                          awaitSource   = rpRenameVars(x.awaitSource, renames))
-  (x: OpReturn) => OpReturn(x.opSavedVars, rpRenameVars(x.returnValue, renames))
-  (x: OpPhi) => OpPhi(x.opSavedVars, rpRenameVars(x.phiTarget, renames),
-                      map(x.phiSources, (s) => OpPhiSource(renameLookup(renames, s.sourceLabel), rpRenameVars(s.sourceValue, renames))))
+  (x: OpReturn) => with x(returnValue = rpRenameVars(x.returnValue, renames))
+  (x: OpPhi) => with x(phiTarget = rpRenameVars(x.phiTarget, renames),
+                       phiSources = map(x.phiSources, (s) => OpPhiSource(renameLookup(renames, s.sourceLabel), rpRenameVars(s.sourceValue, renames))))
   (x: OpReturnVoid) => op
   (x: OpAbort)      => op
   (x: OpProfEnter)  => op

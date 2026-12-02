@@ -89,7 +89,7 @@ fun inlStep(op, uniqueId, a: CgApp,
             shouldInline,
             acc: InlAcc) => match(inlCandidate(op, a, shouldInline))
   (t2: InlTarget) => inlSplice(t2, uniqueId, acc)
-  ()               => InlAcc(push<Op>(acc.inlOps, op), acc.inlVars)
+  ()               => with acc(inlOps = push<Op>(acc.inlOps, op))
 
 class [final] InlTarget(itCall: OpCall, itGf: RpGlobalFunction,
                         itArgs: RpNewStruct, itTarget: CgFunction)
@@ -136,7 +136,7 @@ fun inlSplice(t2: InlTarget, uniqueId,
           RpRename(f2.fieldName, "inl" + uniqueId + "$" + f2.fieldName)),
         inlLabelRenames(target.fnOps, uniqueId))
   let newVars = map(allFields, (f2) =>
-        CgField("inl" + uniqueId + "$" + f2.fieldName, f2.fieldType))
+        with f2(fieldName = "inl" + uniqueId + "$" + f2.fieldName))
   let endLabel = "inl" + uniqueId + "end"
   let firstReturn = inlFirstReturn(target.fnOps, 0)
   let fallsOut = match(firstReturn)
@@ -190,9 +190,7 @@ fun inlBodyOp(op, c: OpCall, renames: List<RpRename>, endLabel, fallsOut: Bool,
     ? inlReturnMove(r, c, renames, acc)
     : push<Op>(inlReturnMove(r, c, renames, acc), OpJump(Dict(), endLabel))
   (cl: OpCall)   => cl.callMusttail
-    ? push<Op>(acc, opRenameVars(OpCall(cl.opSavedVars, cl.callFunction, cl.callParameters,
-                                      cl.callRegister, false, cl.callImpure,
-                                      cl.callResultType),
+    ? push<Op>(acc, opRenameVars(with cl(callMusttail = false),
                                renames))
     : push<Op>(acc, opRenameVars(op, renames))
   (o: Op)        => push<Op>(acc, opRenameVars(op, renames))

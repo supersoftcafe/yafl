@@ -55,7 +55,7 @@ fun failuresOf(f: PFail): List<PFail> => prepend(PFail(f.hard, f.msg, f.line, f.
 # Many failures as ONE: the first, carrying the rest. HARD — a block that
 # reported errors has committed, and must not be re-tried as an alternative.
 fun failureOf(fs: List<PFail>): PFail|None => match(head(fs))
-  (f: PFail) => PFail(true, f.msg, f.line, f.col, f.len, dropOne(fs))
+  (f: PFail) => with f(hard = true, later = dropOne(fs))
   ()         => None
 
 fun softFail(msg, ps: Ps)
@@ -115,13 +115,13 @@ fun depthAfter(t: Token, depth: System::Int) => isOpener(t) ? depth + 1 : isClos
 
 fun peek(ps: Ps) => match(head(ps.ts))
   (t: Token) => crossesFence(t, ps)
-    ? Token(KEof(), "", 0, t.line, t.col)
+    ? with t(kind = KEof(), text = "", indent = 0)
     : t
   ()         => Token(KEof(), "", 0, ps.fline, 1)
 
 fun bump(ps) => match(head(ps.ts))
   (t: Token) => crossesFence(t, ps) ? ps
-    : Ps(dropOne(ps.ts), ps.fline, ps.findent, ps.srcFile, depthAfter(t, ps.depth), ps.endsAtCloser)
+    : with ps(ts = dropOne(ps.ts), depth = depthAfter(t, ps.depth))
   ()         => ps
 
 fun isEof(t: Token) => match(t.kind)
@@ -153,9 +153,10 @@ fun closeAngle(ps): (ok: System::Bool, rest: Ps)
     ret (false, ps)
   if t.text == ">"
     ret (true, bump(ps))
-  let remainder = Token(KSymbol(), System::slice(t.text, 1, System::length(t.text)),
-                        t.indent, t.line, t.col + 1)
-  ret (true, Ps(prepend(remainder, bump(ps).ts), ps.fline, ps.findent, ps.srcFile, ps.depth, ps.endsAtCloser))
+  let remainder = with t(kind = KSymbol(),
+                         text = System::slice(t.text, 1, System::length(t.text)),
+                         col = t.col + 1)
+  ret (true, with ps(ts = prepend(remainder, bump(ps).ts)))
 
 fun lineAt(ps: Ps)
   let t = peek(ps)
@@ -304,7 +305,7 @@ fun [tail] typeNamedPath(path: System::String, lr: PLine, last: Token, ps: Ps): 
 fun [tail] parseTypeArgs(ps: Ps, acc: List<Spec>): (v: List<Spec>|PFail, rest: Ps)
   let t = parseType(ps)
   ret match(t.v)
-    (f: PFail) => (PFail(false, f.msg, f.line, f.col, f.len, f.later), t.rest)
+    (f: PFail) => (with f(hard = false), t.rest)
     (ty: Spec)   => atSym(t.rest, ",")
       ? parseTypeArgs(bump(t.rest), append(acc, ty))
       : typeArgsClose(append(acc, ty), t.rest)
@@ -671,8 +672,8 @@ fun parseUnary(ps): (v: PExpr|PFail, rest: Ps)
 fun unaryBuild(op, sub, lr): PExpr
   if op == "-"
     ret match(sub)
-      (i: PeInt)   => PeInt(i.peLine, 0 - i.value, i.precision, "-" + i.peiSpelling)
-      (f: PeFloat) => PeFloat(f.peLine, "-" + f.floatText, f.fPrecision, "-" + f.pefSpelling)
+      (i: PeInt)   => with i(value = 0 - i.value, peiSpelling = "-" + i.peiSpelling)
+      (f: PeFloat) => with f(floatText = "-" + f.floatText, pefSpelling = "-" + f.pefSpelling)
       (other)      => callNamed("`-`", oneEntryTuple(sub, lr), lr)
   ret callNamed("`" + op + "`", oneEntryTuple(sub, lr), lr)
 
@@ -905,8 +906,9 @@ fun [tail] specComma(slot: String, i: Int, depth: Int): Int
 # first character sits at, and every token moves there.
 fun parseSlot(sp: SplitCtx, text: String, at: Int): PExpr|PFail
   let col0 = bodyCol(sp, at)
-  let toks = map(tokenize(text), (tk) => Token(tk.kind, tk.text, sp.scTok.indent,
-                                               sp.scTok.line, col0 + tk.col - 1))
+  let toks = map(tokenize(text), (tk) => with tk(indent = sp.scTok.indent,
+                                                 line = sp.scTok.line,
+                                                 col = col0 + tk.col - 1))
   ret match(nestedInterp(toks))
     (n: Token) => PFail(true, "an interpolated string inside an interpolation slot — bind it with `let` first",
                         n.line, n.col, tokenLength(n), List())
@@ -922,7 +924,7 @@ fun parseSlotTokens(sp: SplitCtx, toks: List<Token>): PExpr|PFail
   let r = parseExpr(Ps(toks, sp.scTok.line, -1, sp.scFile, 0, false))
   ret match(r.v)
     (f: PFail) => f.hard ? f
-      : PFail(true, "could not parse the interpolation slot as one expression", f.line, f.col, f.len, List())
+      : with f(hard = true, msg = "could not parse the interpolation slot as one expression", later = List())
     (x: PExpr) => isEof(peek(r.rest)) ? x
       : PFail(true, "could not parse the interpolation slot as one expression",
               peek(r.rest).line, peek(r.rest).col, tokenLength(peek(r.rest)), List())
@@ -974,7 +976,7 @@ fun [tail] namedPath(path: String, lr: PLine, last: Token, ps: Ps): (v: PExpr|PF
     (list: List<Spec>) => (PeName(at, path, list), args.rest)
 
 fun pathSpan(first: PLine, last: Token): PLine => last.line == first.plLine
-  ? PLine(first.plFile, first.plLine, first.plCol, last.col + tokenLength(last) - first.plCol)
+  ? with first(plLen = last.col + tokenLength(last) - first.plCol)
   : first
 
 # `(` … — a lambda when `(targets) =>` parses, else a tuple expression.
@@ -1087,7 +1089,7 @@ fun builtinFromTuple(ty, tup: PExpr, lr,
   (t2: PeTuple) => match(head(t2.exprs))
     (first: PTupEnt) => match(first.tupValue)
       (op: PeStr) => (PeBuiltinOp(lr, ty, first.tupValue,
-                                  PeTuple(t2.peLine, dropOne(t2.exprs))), ps)
+                                  with t2(exprs = dropOne(t2.exprs))), ps)
       ()          => (failAt("__builtin_op__ first parameter must be a string",
                              first.tupValue.peLine), ps)
     ()               => (failAt("__builtin_op__ first parameter must be a string",
@@ -1162,7 +1164,7 @@ fun [tail] parseArms(subj: PExpr, extra: List<PExpr>, lr: PLine, ps: Ps,
   let t = peek(ps)
   if !isSymTok(t, "(")
     ret (PeMatch(lr, subj, acc, extra), ps)
-  let armPs = Ps(ps.ts, t.line, t.indent, ps.srcFile, 0, true)
+  let armPs = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = true)
   let a = parseArm(armPs)
   ret match(a.v)
     (f: PFail) => (f, a.rest)
@@ -1189,7 +1191,7 @@ fun parseLiteralArmHead(ps): (v: List<PLit>|PFail, rest: Ps)
 fun [tail] parseLiteralList(ps, acc: List<PLit>): (v: List<PLit>|PFail, rest: Ps)
   let l = parseMatchLiteral(ps)
   ret match(l.v)
-    (f: PFail) => (PFail(false, f.msg, f.line, f.col, f.len, f.later), l.rest)
+    (f: PFail) => (with f(hard = false), l.rest)
     # Any-of literals are separated by `|`, NOT `,`: a comma is POSITIONAL in
     # a match arm whatever the subject count, so `(0, 1)` means "position 0 is
     # 0 and position 1 is 1" and `('a' | 'b')` means "either, one subject".
@@ -1322,7 +1324,7 @@ fun [tail] stmtsLoop(ps: Ps, acc: List<PStmt>, errs: List<PFail>): (v: List<PStm
     ret match(failureOf(errs))
       (f: PFail) => (f, ps)
       ()         => (acc, ps)
-  let inner = Ps(ps.ts, t.line, t.indent, ps.srcFile, 0, false)
+  let inner = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = false)
   let s = parseStmt(inner)
   ret match(s.v)
     (f: PFail)  => stmtsLoop(blockExit(skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))
@@ -1499,8 +1501,8 @@ fun parseLetWhere(gen, target, lr: PLine,
   ?> (wl: List<Spec>, rest: Ps) => (letWith(gen, target, wl), rest)
 
 fun letWith(gen, target, wl): PStmt => match(target)
-  (l: PsLet) => PsLet(l.psLine, l.lName, l.lAttrs, gen, l.lType, l.lDefault,
-                      l.lArrayLen, wl, l.lNameAt)
+  (l: PsLet) => with l(lGens = gen,
+                       lWheres = wl)
   (other)    => target
 
 fun parseFun(lr, ps): (v: PStmt|PFail, rest: Ps) => parseMaybeAttributes(ps)
@@ -1675,7 +1677,7 @@ fun [tail] variantsLoop(ps: Ps, acc: List<PStmt>,
     ret match(failureOf(errs))
       (f: PFail) => (f, ps)
       ()         => (acc, ps)
-  let inner = Ps(ps.ts, t.line, t.indent, ps.srcFile, 0, false)
+  let inner = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = false)
   let v = parseEnum(lineAt(bump(inner)), bump(inner))
   ret match(v.v)
     (f: PFail)  => variantsLoop(blockExit(skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))

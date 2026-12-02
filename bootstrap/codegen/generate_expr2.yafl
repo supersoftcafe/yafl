@@ -60,7 +60,7 @@ fun emEmpty() => GEmit(emptyBundle(), List(), 0, None)
 fun matchEndLabel() => "match_end"
 
 fun emAdd(st: GEmit, b: GBundle)
-  ret GEmit(bundleJoin(st.geBundle, b), st.geArmResults, st.geCounter, st.geFallbackLabel)
+  ret with st(geBundle = bundleJoin(st.geBundle, b))
 
 fun emOps(st: GEmit, ops: Array<Op>) => emAdd(st, bundleOps(ops))
 
@@ -71,7 +71,7 @@ fun emStackVar(st: GEmit, sv) => emAdd(st, bundleFull(list1(sv), Array<Op>(), No
 class [final] NextIndexOut(niIdx: Int, niState: GEmit)
 
 fun emNextIndex(st: GEmit)
-  ret NextIndexOut(st.geCounter, GEmit(st.geBundle, st.geArmResults, st.geCounter + 1, st.geFallbackLabel))
+  ret NextIndexOut(st.geCounter, with st(geCounter = st.geCounter + 1))
 
 # ── arm(arm, stages, bind, pre) ─────────────────────────────────────────────
 # `stages`: a sequence of checks that must ALL pass to reach the body; each
@@ -207,8 +207,7 @@ fun emGuardToFallback(st, guard)
 
 fun emAssignFallbackLabel(st: GEmit)
   let ni = emNextIndex(st)
-  ret GEmit(ni.niState.geBundle, ni.niState.geArmResults, ni.niState.geCounter,
-           "match_fallback_" + String(ni.niIdx))
+  ret with ni.niState(geFallbackLabel = "match_fallback_" + String(ni.niIdx))
 
 # ── fallback(arm, bind, abort_reason) ───────────────────────────────────────
 # The unguarded tail: the else arm if present, else an explicit Abort.
@@ -247,9 +246,7 @@ fun emArmResult(st: GEmit, prefix, rv)
   let exitLabel = prefix + "_exit"
   let withLabel = emOp1(st, OpLabel(Dict(), exitLabel))
   # Arm order: these become the join Phi's sources, one per arm.
-  ret GEmit(withLabel.geBundle,
-            append(withLabel.geArmResults, ArmResult(exitLabel, rv)),
-            withLabel.geCounter, withLabel.geFallbackLabel)
+  ret with withLabel(geArmResults = append(withLabel.geArmResults, ArmResult(exitLabel, rv)))
 
 # ── binding constructors (used by union_repr's generate_match implementations) ──
 
@@ -551,7 +548,7 @@ fun scopeOf(acc: GBind|None, r) => match(acc)
 # Concatenate the binding BUNDLES and keep the LATEST scope, which is the one
 # holding every name bound so far.
 fun mergeInto(acc, b: GBind|None): GBind|None => match(b, acc)
-  (nb: GBind, ab: GBind) => GBind(bundleJoin(ab.gbdBundle, nb.gbdBundle), nb.gbdResolver)
+  (nb: GBind, ab: GBind) => with nb(gbdBundle = bundleJoin(ab.gbdBundle, nb.gbdBundle))
   (nb: GBind, _: None)   => nb
   ()                     => acc
 

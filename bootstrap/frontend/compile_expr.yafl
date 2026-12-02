@@ -51,7 +51,7 @@ fun converted(x: PExpr, expected: Spec|None, r) => match(expected)
   ()           => x
 
 fun convertedOut(out: ExprOut, expected: Spec|None, r)
-  ret ExprOut(converted(out.eoExpr, expected, r), out.eoGlobals, out.eoHints)
+  ret with out(eoExpr = converted(out.eoExpr, expected, r))
 
 # ── `??`: ending an option ───────────────────────────────────────────────────
 # PeCoalesce lives only until the subject's type is ground, then becomes the
@@ -117,7 +117,7 @@ fun compileTuple(tp: PeTuple, r, expected: Spec|None)
   let slots = entrySlots(tp, r, expected)
   let es = compileTupEnts(tp.exprs, r, slots, 0, List(),
                           List(), noHints())
-  let out = PeTuple(tp.peLine, es.teEntries)
+  let out = with tp(exprs = es.teEntries)
   ret ExprOut(converted(out, expected, r), es.teGlobals, es.teHints)
 
 # `*x` splices a tuple's fields in, positionally (names never travel through a
@@ -131,11 +131,11 @@ fun compileTuple(tp: PeTuple, r, expected: Spec|None)
 fun expandSpreads(tp: PeTuple, r, expected: Spec|None): ExprOut
   let es = compileTupEnts(tp.exprs, r, List(), 0, List(), List(), noHints())
   if any(es.teEntries, (en) => en.tupSpread && !isTupleSpec(exprType(en.tupValue, r)))
-    ret ExprOut(PeTuple(tp.peLine, es.teEntries), es.teGlobals, es.teHints)
+    ret ExprOut(with tp(exprs = es.teEntries), es.teGlobals, es.teHints)
   let sp = spreadParts(es.teEntries, r, 0, List(), List())
-  let block = PeBlock(tp.peLine, sp.spBinders, PeTuple(tp.peLine, sp.spEntries), "")
+  let block = PeBlock(tp.peLine, sp.spBinders, with tp(exprs = sp.spEntries), "")
   let out = compileExpr(block, r, expected)
-  ret ExprOut(out.eoExpr, concat(es.teGlobals, out.eoGlobals), out.eoHints)
+  ret with out(eoGlobals = concat(es.teGlobals, out.eoGlobals))
 
 # Two levels: a Spec VARIANT cannot be an arm of `Spec|None` directly.
 fun isTupleSpec(t2: Spec|None) => match(t2)
@@ -189,7 +189,7 @@ fun compileTupEntsStep(st: (i: Int, acc: List<PTupEnt>, glb: List<PStmt>, hints:
                        x: PTupEnt, r, slots: List<SEntry>) =>
   compileExpr(x.tupValue, r, entryAt(slots, st.i))
   |> (v) => (i = st.i + 1,
-    acc = append(st.acc, PTupEnt(x.tupName, x.tupSpread, v.eoExpr, x.tupLine)),
+    acc = append(st.acc, with x(tupValue = v.eoExpr)),
     glb = concat(st.glb, v.eoGlobals),
     hints = mergeHints(st.hints, v.eoHints))
 
@@ -471,11 +471,10 @@ fun withSubjParams(a, params): PArm => match(a.armType)
 
 fun withArmSpecParams(a, t2, params): PArm => match(t2)
   (n: SNamed) => isEmpty(n.snParams)
-    ? with a(armType = SNamed(n.spLine, n.snName, params))
+    ? with a(armType = with n(snParams = params))
     : a
   (e2: SEnum) => isEmpty(e2.seParams)
-    ? with a(armType = SEnum(e2.spLine, e2.seRoot, e2.seValidLeaves, e2.seAllLeaves,
-                            params, e2.sePath))
+    ? with a(armType = with e2(seParams = params))
     : a
   (o: Spec)   => a
 
@@ -518,7 +517,7 @@ fun compileLit(l, r) => match(l)
 fun litExprOut(o: ExprOut) => LitOut(PlExpr(o.eoExpr), o.eoGlobals, o.eoHints)
 
 fun litRangeOut(rg: PlRange, lo: ExprOut, hi: ExprOut)
-  ret LitOut(PlRange(lo.eoExpr, hi.eoExpr, rg.plrLine),
+  ret LitOut(with rg(rangeLo = lo.eoExpr, rangeHi = hi.eoExpr),
              concat(lo.eoGlobals, hi.eoGlobals),
              mergeHints(lo.eoHints, hi.eoHints))
 

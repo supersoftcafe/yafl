@@ -27,11 +27,11 @@ fun compileBuiltinOp(op: PeBuiltinOp, r, expected: Spec|None)
   # the name resolves like any declared type. SBuiltins compile to
   # themselves, so the historical ops are untouched.
   let ty = compileSpec(op.opType, r)
-  let out = PeBuiltinOp(op.peLine, ty.soSpec, op.opName, ps.eoExpr)
+  let out = with op(opType = ty.soSpec, opParams = ps.eoExpr)
   ret match(foldConstCompare(out))
-    (b: PExpr) => ExprOut(b, concat(ps.eoGlobals, ty.soGlobals), ps.eoHints)
-    ()         => ExprOut(converted(out, expected, r), concat(ps.eoGlobals, ty.soGlobals),
-                          ps.eoHints)
+    (b: PExpr) => with ps(eoExpr = b, eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
+    ()         => with ps(eoExpr = converted(out, expected, r),
+                          eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
 
 fun checkBuiltinOp(op: PeBuiltinOp, r) => union(checkExpr(op.opParams, r, None), concatErrs(op, r))
 
@@ -60,7 +60,7 @@ fun compilePinSet(ps: PePinSet, r, expected: Spec|None)
   let sb = compileExpr(ps.psSubject, r, None)
   let tg = compileExpr(ps.psTarget, r, None)
   let vl = compileExpr(ps.psValue, r, exprType(tg.eoExpr, r))
-  let out = PePinSet(ps.peLine, sb.eoExpr, tg.eoExpr, vl.eoExpr)
+  let out = with ps(psSubject = sb.eoExpr, psTarget = tg.eoExpr, psValue = vl.eoExpr)
   ret ExprOut(converted(out, expected, r),
               concat(sb.eoGlobals, concat(tg.eoGlobals, vl.eoGlobals)),
               mergeHints(sb.eoHints, mergeHints(tg.eoHints, vl.eoHints)))

@@ -45,7 +45,7 @@ fun fnByPosition(x: PExpr, sc: Resolver): PExpr|None => match(x)
   (o: PExpr)      => None
 
 fun fnReadByPosition(d: PeDot, r): PExpr|None => match(d.pedIndex, exprType(d.base, r))
-  (n: None, t2: STuple) => PeDot(d.peLine, d.base, d.member, fnPositionOf(d, t2.stEntries))
+  (n: None, t2: STuple) => with d(pedIndex = fnPositionOf(d, t2.stEntries))
   ()                    => None
 
 fun fnPositionOf(d: PeDot, es: List<SEntry>): Int => match(findIndex(es, (e) => e.seName == d.member))
@@ -56,7 +56,7 @@ fun fnPositionOf(d: PeDot, es: List<SEntry>): Int => match(findIndex(es, (e) => 
 
 fun fnConvertByPosition(cv: PeConvert, r): PExpr|None => match(exprType(cv.convInner, r))
   (source: Spec) => match(fnBoundByPosition(cv.convInner, source, cv.convTarget, r, ""))
-    (rebuilt: PExpr) => PeConvert(cv.peLine, rebuilt, cv.convTarget)
+    (rebuilt: PExpr) => with cv(convInner = rebuilt)
     ()               => None
   ()             => None
 
@@ -107,7 +107,7 @@ fun fnRebuilt(x: PExpr, ss: List<SEntry>, ts: List<SEntry>, binding: List<Int>, 
 # they only move.
 fun fnMoved(tp: PeTuple, ts: List<SEntry>, binding: List<Int>): PExpr|None => isIdentityBinding(binding)
   ? None
-  : PeTuple(tp.peLine, zipMap(ts, binding, (field, b) => madeEntry("", false, fnMovedValue(tp.exprs, field, b))))
+  : with tp(exprs = zipMap(ts, binding, (field, b) => madeEntry("", false, fnMovedValue(tp.exprs, field, b))))
 
 fun fnMovedValue(es: List<PTupEnt>, field: SEntry, b: Int): PExpr => match(b >= 0 ? head(drop(es, b)) : None)
   (en: PTupEnt) => en.tupValue
@@ -162,12 +162,12 @@ fun fnNameAt(ss: List<SEntry>, b: Int): String => match(head(drop(ss, b)))
 
 fun fnUnnamedType(sp: Spec): Spec|None => match(sp)
   (t2: STuple) => any(t2.stEntries, (en) => en.seName != "")
-    ? with t2(stEntries = map(t2.stEntries, (en) => SEntry("", en.seType, en.seDefault)))
+    ? with t2(stEntries = map(t2.stEntries, (en) => with en(seName = "")))
     : None
   (o: Spec)    => None
 
 fun fnUnnamedValue(x: PExpr): PExpr|None => match(x)
   (tp: PeTuple) => any(tp.exprs, (en) => en.tupName != "")
-    ? PeTuple(tp.peLine, map(tp.exprs, (en) => PTupEnt("", en.tupSpread, en.tupValue, en.tupLine)))
+    ? with tp(exprs = map(tp.exprs, (en) => with en(tupName = "")))
     : None
   (o: PExpr)    => None

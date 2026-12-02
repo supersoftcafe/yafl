@@ -22,14 +22,13 @@ fun resolveFlatStructGlobalInits(a: CgApp)
   ret appOf(appFunctions(a), appObjects(a),
             map(appGlobals(a), (g2) => siResolveGlobal(g2, a)))
 
-fun siResolveGlobal(g2, a: CgApp)
+fun siResolveGlobal(g2: CgGlobal, a: CgApp)
   if !isNoneStr(g2.globalObjectName) || !isNoneStr(g2.globalLazyInitFunction)
     ret g2
   ret match(g2.globalInit)
     (init: RParam) => match(init)
       (ns: RpNewStruct) => match(siResolvedConstants(init, a))
-        (r: RParam)  => CgGlobal(g2.globalName, g2.globalType, r, g2.globalObjectName,
-                                 g2.globalLazyInitFunction, g2.globalLazyInitFlag)
+        (r: RParam)  => with g2(globalInit = r)
         (e: LdFail)  => g2
       (o: RParam)       => g2
     ()              => g2
@@ -42,7 +41,7 @@ fun siResolvedConstants(val: RParam, a: CgApp): RParam|LdFail => match(val)
       ?> (out: LdEmitted) => out.edRp
   (ns: RpNewStruct) => fold<RpNamedValue, List<RpNamedValue>|LdFail>(ns.values, List<RpNamedValue>(),
                             (acc: List<RpNamedValue>|LdFail, nv) => acc ?> (got: List<RpNamedValue>) =>
-                              siResolvedConstants(nv.value, a) ?> (r: RParam) => append(got, RpNamedValue(nv.name, r)))
+                              siResolvedConstants(nv.value, a) ?> (r: RParam) => append(got, with nv(value = r)))
     ?> (vs: List<RpNamedValue>) => RpNewStruct(vs)
   (i: RpInteger)    => val
   (s2: RpString)    => val
@@ -162,8 +161,7 @@ fun siCountGlobalRefs(a: CgApp)
   let fromOps = fold(appFunctions(a),
                      SiRefs(Dict(), Dict()),
                      siCountFn)
-  ret SiRefs(fold(appGlobals(a), fromOps.srCounts, siCountGlobal),
-             fromOps.srFirstFn)
+  ret with fromOps(srCounts = fold(appGlobals(a), fromOps.srCounts, siCountGlobal))
 
 fun siCountFn(acc: SiRefs, f: CgFunction)
   ret fold(f.fnOps, acc, (a2, op) => siCountOp(a2, op, f.fnName))
@@ -287,9 +285,10 @@ fun siFoldAgainst(acc: List<SiFold>, si: CgGlobal, a: CgApp,
                                          target.globalName)
       # A fold list, scanned by name — order is not observed.
       ? prepend(SiFold(si.globalName, fnName, target.globalName,
-                       CgGlobal(target.globalName, target.globalType,
-                                si.globalInit, si.globalObjectName,
-                                None, None)),
+                       with target(globalInit = si.globalInit,
+                                   globalObjectName = si.globalObjectName,
+                                   globalLazyInitFunction = None,
+                                   globalLazyInitFlag = None)),
                 acc)
       : acc
     ()              => acc

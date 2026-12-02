@@ -38,10 +38,7 @@ fun tlTransform(st) => match(st)
   (f: PsFun)   => tlAfterNested(tlNested(f))
   (c: PsClass) => tlMembers(c.cMembers, List(),
                             Set())
-    |> (out) => TlStmt(PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, c.cParams,
-                               c.cImplements, c.cWheres, out.tlStmts,
-                               c.cIsInterface, c.cNameAt, c.cAllParents,
-                               c.cAllSlots, c.cImports),
+    |> (out) => TlStmt(with c(cMembers = out.tlStmts),
                        out.tlErrs)
   (o: PStmt)   => TlStmt(st, Set())
 
@@ -57,11 +54,7 @@ fun tlAfterNested(out) => match(out.tsStmt)
 fun tlNested(f: PsFun) => match(f.fBody)
   (bk: PeBlock) => tlMembers(bk.blockStmts, List(),
                              Set())
-    |> (out) => TlStmt(PsFun(f.psLine, f.fName, f.fAttrs, f.fGens, f.fParams,
-                             PeBlock(bk.peLine, out.tlStmts, bk.blockValue,
-                                     bk.blockTag),
-                             f.fRet, f.fWheres, f.fNameAt,
-                             f.fRetInferred, f.fNested, f.fImports, f.fGlobal),
+    |> (out) => TlStmt(with f(fBody = with bk(blockStmts = out.tlStmts)),
                        out.tlErrs)
   ()            => TlStmt(f, Set())
 
@@ -82,9 +75,8 @@ fun tlLowerBody(f: PsFun, body: PExpr, errs0): TlStmt
   let loop = PeLoop(bodyLine, rw2.rwExpr, tlParams(f))
   # Wrap in a block: later passes gate on the body being a block.
   let block = PeBlock(bodyLine, List(), loop, "")
-  ret TlStmt(PsFun(f.psLine, f.fName, tlStripTail(f.fAttrs, List()),
-                   f.fGens, f.fParams, block, f.fRet, f.fWheres, f.fNameAt,
-                   f.fRetInferred, f.fNested, f.fImports, f.fGlobal),
+  ret TlStmt(with f(fAttrs = tlStripTail(f.fAttrs, List()),
+                    fBody = block),
              errs0)
 
 # The loop-carried params: NamedExpression references at the FUNCTION's line.
@@ -147,12 +139,10 @@ fun tlRewriteTail(x, fName, n)
     (bk: PeBlock)  => tlStmtTails(bk.blockStmts, fName, n,
                                   List())
       |> (so) => (so, tlRewriteTail(bk.blockValue, fName, so.soN))
-      |> (so, vo) => TlRw(PeBlock(bk.peLine, so.soStmts, vo.rwExpr, bk.blockTag),
-                          vo.rwN)
+      |> (so, vo) => with vo(rwExpr = with bk(blockStmts = so.soStmts, blockValue = vo.rwExpr))
     (te: PeTernary) => tlRewriteTail(te.trueResult, fName, n)
       |> (t2) => (t2, tlRewriteTail(te.falseResult, fName, t2.rwN))
-      |> (t2, f2) => TlRw(PeTernary(te.peLine, te.condition, t2.rwExpr, f2.rwExpr),
-                          f2.rwN)
+      |> (t2, f2) => with f2(rwExpr = with te(trueResult = t2.rwExpr, falseResult = f2.rwExpr))
     (mt: PeMatch)  => tlArmTails(mt.arms, fName, n, List())
       |> (ao) => TlRw(with mt(arms = ao.aoArms), ao.aoN)
     (o: PExpr)     => TlRw(x, n)   # non-tail-bearing: a base-case value
@@ -180,11 +170,11 @@ fun tlStmtTails(ss: List<PStmt>, fName, n, acc) =>
 
 fun tlStmtTail(so: TlSo, st: PStmt, fName: String): TlSo => match(st)
   (rt: PsRet) => tlRewriteTail(rt.retValue, fName, so.soN)
-    |> (vo) => TlSo(append(so.soStmts, PsRet(rt.psLine, vo.rwExpr)), vo.rwN)
+    |> (vo) => TlSo(append(so.soStmts, with rt(retValue = vo.rwExpr)), vo.rwN)
   (i: PsIf)   => tlStmtTails(i.ifTrue, fName, so.soN, List())
     |> (to) => (to, tlStmtTails(i.ifFalse, fName, to.soN, List()))
-    |> (to, fo) => TlSo(append(so.soStmts, PsIf(i.psLine, i.ifCond, to.soStmts, fo.soStmts)), fo.soN)
-  (o: PStmt)  => TlSo(append(so.soStmts, st), so.soN)
+    |> (to, fo) => with fo(soStmts = append(so.soStmts, with i(ifTrue = to.soStmts, ifFalse = fo.soStmts)))
+  (o: PStmt)  => with so(soStmts = append(so.soStmts, st))
 
 fun tlArmTails(as2: List<PArm>, fName, n, acc) =>
   fold(as2, TlAo(acc, n), (ao, a) => tlRewriteTail(a.armBody, fName, ao.aoN)

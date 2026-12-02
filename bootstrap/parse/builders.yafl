@@ -165,15 +165,15 @@ fun pipePlaceholder(last: PExpr, stage: PExpr): PExpr
   let lr = stage.peLine
   let tmp = pipeTempPrefix() + hash6(lr.plFile, lr.plLine, lr.plCol)
   let filled = match(stage)
-    (c: PeCall) => PeCall(c.peLine, c.function, fillHole(c.parameter, tmp, lr), c.pecOrigin)
+    (c: PeCall) => with c(parameter = fillHole(c.parameter, tmp, lr))
     (other)     => stage
   let bind = PsLet(lr, tmp, List(), List(), None, last, "", List(), inventedAt(lr))
   ret PeBlock(lr, prepend(bind, List()), filled, "")
 
 fun fillHole(param, tmp, lr): PExpr => match(param)
-  (t2: PeTuple) => PeTuple(t2.peLine, map(t2.exprs, (en) =>
+  (t2: PeTuple) => with t2(exprs = map(t2.exprs, (en) =>
       isHole(en.tupValue)
-        ? PTupEnt(en.tupName, en.tupSpread, PeName(lr, tmp, List()), en.tupLine)
+        ? with en(tupValue = PeName(lr, tmp, List()))
         : en))
   (other)       => param
 
@@ -199,14 +199,13 @@ fun betaBinder(params, ref, lr: PLine) => match(params)
   (o: PStmt)         => o
 
 fun letWithValue(target, value) => match(target)
-  (l: PsLet) => PsLet(l.psLine, l.lName, l.lAttrs, l.lGens, l.lType, value, l.lArrayLen,
-                      l.lWheres, l.lNameAt)
+  (l: PsLet) => with l(lDefault = value)
   (o: PStmt) => o
 
 # A DestructureStatement WITH a default value: the holder binds the piped
 # intermediate and its targets destructure it.
 fun destructureWithValue(d: PsDestructure, value)
-  ret PsDestructure(d.psLine, d.dName, d.dAttrs, d.dType, d.dTargets, value)
+  ret with d(dDefault = value)
 
 # ── class constructors (pyast/utils.create_constructor) ────────────────────
 # Every non-interface class gets a constructor function of its own name whose
@@ -233,13 +232,11 @@ fun classConstructor(c: PsClass): PStmt
 fun ctorParam(f) => match(f)
   (l: PsLet) => match(arrayElem(l.lType))
     # The initialiser's signature: one Int32 index parameter, element result.
-    (el: Spec) => PsLet(l.psLine, l.lName, l.lAttrs, l.lGens,
-                        SCallable(l.psLine, STuple(l.psLine, prepend(SEntry("",
+    (el: Spec) => with l(lType = SCallable(l.psLine, STuple(l.psLine, prepend(SEntry("",
                                                         SBuiltin(l.psLine, "int32"),
                                                         None),
                                                  List())),
-                                  el),
-                        l.lDefault, l.lArrayLen, l.lWheres, l.lNameAt)
+                                  el))
 
     ()        => l
   (o: PStmt) => o
@@ -263,10 +260,7 @@ fun stmtNameAt(st) => match(st)
 # — a `(Int32): Elem` function reading the element via ArrayRead.
 
 fun withArrayAccessor(c: PsClass) => match(accessorFor(paramsOf(c.cParams)))
-  (acc: PStmt) => PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, c.cParams, c.cImplements,
-                          c.cWheres,
-                          append(c.cMembers, acc),
-                          c.cIsInterface, c.cNameAt, c.cAllParents, c.cAllSlots, c.cImports)
+  (acc: PStmt) => with c(cMembers = append(c.cMembers, acc))
   ()           => c
 
 # The accessor is built INSIDE the narrowed arm — a field read through a
@@ -429,8 +423,9 @@ fun fixupLoop(ss: List<PStmt>, start: Fixup): List<PStmt> => fold(ss, start, fix
 fun fixupStep(fx: Fixup, s: PStmt) => match(s)
   (im: PsImport)    => fx
   # Entering a namespace: its group is the next one.
-  (n2: PsNamespace) => Fixup(n2.nsPath + "::", dropOne(fx.fxGrps),
-                             head(fx.fxGrps) ?? List<PStmt>(), fx.fxOut)
+  (n2: PsNamespace) => with fx(fxNs = n2.nsPath + "::",
+                               fxGrps = dropOne(fx.fxGrps),
+                               fxGrp = head(fx.fxGrps) ?? List<PStmt>())
   (e: PsEnum)       => with fx(fxOut = concat(append(fx.fxOut, withImports(addNamespace(e, fx.fxNs), fx.fxGrp)),
                                               enumLeafConstructors(namespacedEnum(e, fx.fxNs), fx.fxGrp)))
   (c: PsClass)      => with fx(fxOut = classWithCtor(c, fx.fxNs, fx.fxGrp, fx.fxOut))
@@ -442,21 +437,11 @@ fun fixupStep(fx: Fixup, s: PStmt) => match(s)
 # Attach the ImportGroup to a NAMED statement (the kinds parse() attaches to).
 fun withImports(st, grp) => match(st)
   (f: PsFun)  => with f(fImports = grp)
-  (l: PsLet)  => PsLet(l.psLine, l.lName, l.lAttrs, l.lGens, l.lType, l.lDefault,
-                       l.lArrayLen, l.lWheres, l.lNameAt, l.lTypeInferred,
-                       grp)
-  (c: PsClass) => PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, c.cParams,
-                          c.cImplements, c.cWheres, c.cMembers,
-                          c.cIsInterface, c.cNameAt, c.cAllParents,
-                          c.cAllSlots, grp)
-  (ta: PsTypealias) => PsTypealias(ta.psLine, ta.taName, ta.taAttrs, ta.taGens,
-                                   ta.taType, ta.taWheres, ta.taNameAt, grp)
-  (ti: PsTraitInstance) => PsTraitInstance(ti.psLine, ti.tiName, ti.tiAttrs,
-                                           ti.tiAmbient,
-                                           ti.tiGens, ti.tiPattern,
-                                           ti.tiWheres, ti.tiMembers, grp)
-  (e: PsEnum) => PsEnum(e.psLine, e.eName, e.eAttrs, e.eGens, e.eParams, e.eVariants,
-                        e.eHasParams, e.eNameAt, e.eRootName, e.eSpec, grp)
+  (l: PsLet)  => with l(lImports = grp)
+  (c: PsClass) => with c(cImports = grp)
+  (ta: PsTypealias) => with ta(taImports = grp)
+  (ti: PsTraitInstance) => with ti(tiImports = grp)
+  (e: PsEnum) => with e(eImports = grp)
   (other)     => st
 
 # A class emits itself then its constructor (interfaces get neither).
@@ -481,20 +466,11 @@ fun namespacedEnum(e, ns) => match(addNamespace(e, ns))
   (other)      => e
 
 fun addNamespace(st, ns) => match(st)
-  (f: PsFun)  => PsFun(f.psLine, ns + f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
-                       f.fRet, f.fWheres, f.fNameAt)
-  (l: PsLet)  => PsLet(l.psLine, ns + l.lName, l.lAttrs, l.lGens, l.lType, l.lDefault,
-                       l.lArrayLen, l.lWheres, l.lNameAt)
-  (c: PsClass) => PsClass(c.psLine, ns + c.cName, c.cAttrs, c.cGens, c.cParams,
-                          c.cImplements, c.cWheres, c.cMembers,
-                          c.cIsInterface, c.cNameAt)
-  (ta: PsTypealias) => PsTypealias(ta.psLine, ns + ta.taName, ta.taAttrs, ta.taGens,
-                                   ta.taType, ta.taWheres, ta.taNameAt)
-  (ti: PsTraitInstance) => PsTraitInstance(ti.psLine, ns + ti.tiName, ti.tiAttrs,
-                                           ti.tiAmbient,
-                                           ti.tiGens, ti.tiPattern,
-                                           ti.tiWheres, ti.tiMembers, ti.tiImports)
-  (e: PsEnum) => PsEnum(e.psLine, ns + e.eName, e.eAttrs, e.eGens, e.eParams,
-                        map(e.eVariants, (v) => addNamespace(v, ns)),
-                        e.eHasParams, e.eNameAt)
+  (f: PsFun)  => with f(fName = ns + f.fName)
+  (l: PsLet)  => with l(lName = ns + l.lName)
+  (c: PsClass) => with c(cName = ns + c.cName)
+  (ta: PsTypealias) => with ta(taName = ns + ta.taName)
+  (ti: PsTraitInstance) => with ti(tiName = ns + ti.tiName)
+  (e: PsEnum) => with e(eName = ns + e.eName,
+                        eVariants = map(e.eVariants, (v) => addNamespace(v, ns)))
   (other)     => st

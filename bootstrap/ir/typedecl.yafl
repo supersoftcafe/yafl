@@ -543,7 +543,7 @@ fun cgUpdateSlotUsersLoop(slots: List<CgSlot>, idx, vi, i, acc: List<CgSlot>)
 # new user goes on the front.
 fun [tail] cgUpdateSlotUsersLoopB(slots: List<CgSlot>, idx, vi, i, acc): List<CgSlot>
   ret match(head(slots))
-    (s: CgSlot) => cgUpdateSlotUsersLoopB(dropOne(slots), idx, vi, i + 1, append(acc, i == idx ? CgSlot(s.slotType, prepend(vi, s.users), s.active, s.sIdx) : s))
+    (s: CgSlot) => cgUpdateSlotUsersLoopB(dropOne(slots), idx, vi, i + 1, append(acc, i == idx ? with s(users = prepend(vi, s.users)) : s))
     ()          => acc
 
 fun cgUpdateSlotUsers(slots: List<CgSlot>, idx, vi)
@@ -625,11 +625,11 @@ fun cgMergeApplyLoop(slots: List<CgSlot>, si, li, newL: CgSlot, i, acc: List<CgS
 fun [tail] cgMergeApplyLoopB(slots: List<CgSlot>, si, li, newL: CgSlot, i, acc): List<CgSlot>
   ret match(head(slots))
     (s: CgSlot) => cgMergeApplyLoopB(dropOne(slots), si, li, newL, i + 1,
-        append(acc, i == si ? CgSlot(s.slotType, s.users, false, s.sIdx) : i == li ? newL : s))
+        append(acc, i == si ? with s(active = false) : i == li ? newL : s))
     () => acc
 
 fun cgMergeApply(slots: List<CgSlot>, si, li, s: CgSlot, l: CgSlot)
-  ret cgMergeApplyLoop(slots, si, li, CgSlot(l.slotType, unionInt(l.users, s.users), true, l.sIdx), 0, List())
+  ret cgMergeApplyLoop(slots, si, li, with l(users = unionInt(l.users, s.users), active = true), 0, List())
 
 fun cgRewriteVmapEntry(e, si, li) => e.slotIndex == si ? CgSlotEntry(li, e.origType) : e
 
@@ -828,7 +828,7 @@ fun cgInsertTestBySlot(sorted: List<CgNullTest>, t: CgNullTest): List<CgNullTest
   () => prepend(t, List())
 
 fun cgRenumberVmapOne(vm: List<CgSlotEntry>, renumber: List<CgRenumberEntry>)
-  ret map(vm, (e) => CgSlotEntry(cgRenumberLookup(renumber, e.slotIndex), e.origType))
+  ret map(vm, (e) => with e(slotIndex = cgRenumberLookup(renumber, e.slotIndex)))
 
 fun orZero(x: Int|None) => match(x)
   (v: Int) => v

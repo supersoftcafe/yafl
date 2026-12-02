@@ -25,8 +25,7 @@ fun compileCall(c: PeCall, r, expected)
     ()           => partialCall(c, arg)
 
 fun partialCall(c: PeCall, arg: ExprOut)
-  ret ExprOut(PeCall(c.peLine, c.function, arg.eoExpr, c.pecOrigin), arg.eoGlobals,
-              arg.eoHints)
+  ret with arg(eoExpr = with c(parameter = arg.eoExpr))
 
 fun callWithShape(c: PeCall, r, arg, tp,
                   expected, before: Spec|None)
@@ -34,7 +33,7 @@ fun callWithShape(c: PeCall, r, arg, tp,
   let args = retriedArgs(arg, before,
                          paramShapeOf(calleeType(fn.eoExpr, arg.eoExpr, r)),
                          tp, r)
-  ret ExprOut(converted(PeCall(c.peLine, fn.eoExpr, args.eoExpr, c.pecOrigin), expected, r),
+  ret ExprOut(converted(with c(function = fn.eoExpr, parameter = args.eoExpr), expected, r),
               concat(fn.eoGlobals, args.eoGlobals),
               mergeHints(fn.eoHints, args.eoHints))
 
@@ -47,8 +46,7 @@ fun retriedArgs(arg, before: Spec|None, pinned, tp,
   ()        => arg
 
 fun againOver(first: ExprOut, again: ExprOut)
-  ret ExprOut(again.eoExpr, concat(first.eoGlobals, again.eoGlobals),
-              again.eoHints)
+  ret with again(eoGlobals = concat(first.eoGlobals, again.eoGlobals))
 
 fun paramShapeOf(ft: Spec|None) => match(ft)
   (cl: SCallable) => cl.scParams2
@@ -66,7 +64,7 @@ fun checkCall(c: PeCall, r) => match(c.pecOrigin)
 fun originErrs(o: POrigin, lr: PLine, errs: Set<PErr>): Set<PErr>
   let others = filter(errs, (e2) => !sameStart(e2.errLine, lr))
   ret !isEmpty(others) ? others
-    : map(errs, (e2) => PErr(lr, originReword(o, e2.errMsg), e2.errWarn, e2.errCategory))
+    : map(errs, (e2) => with e2(errLine = lr, errMsg = originReword(o, e2.errMsg)))
 
 fun checkCallPlain(c: PeCall, r)
   let calleeParams = paramShapeOf(exprType(c.function, r))

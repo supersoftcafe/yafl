@@ -89,7 +89,7 @@ fun traitCommitSolved(nm, f: Found, solved, r,
 # A MEMBER hit becomes `this.field`, returned BARE — the dot compiles in full
 # on the next visit.
 fun memberRewrite(nm: PeName, f: Found)
-  ret noGlobals(PeDot(nm.peLine, PeName(nm.peLine, "this", List()),
+  ret noGlobals(PeDot(nm.peLine, with nm(refName = "this", refTypeParams = List()),
                       f.fName))
 
 fun wonTraitScope(f: Found): Spec|None => match(f.fScope)
@@ -112,7 +112,7 @@ fun finishName(nm: PeName, f: Found, newName,
     ? nm.refTypeParams
     : useSiteTypeParams(f.fStmt, nm.refTypeParams, expected, r)
   let tps = compileParams(inferred, r)
-  let out = PeName(nm.peLine, newName, tps.psSpecs, traitScope)
+  let out = with nm(refName = newName, refTypeParams = tps.psSpecs, penTrait = traitScope)
   let hints = nameHint(f, newName, expected)
   ret ExprOut(converted(out, expected, r), tps.psGlobals,
               uncertain ? mergeHints(hints, unsettled()) : hints)
@@ -122,8 +122,8 @@ fun finishName(nm: PeName, f: Found, newName,
 # resolves a bare member through the enum's NARROWING (below).
 fun compileDot(d: PeDot, r, expected: Spec|None)
   let base = compileExpr(d.base, r, None)
-  let out = PeDot(d.peLine, base.eoExpr, dotMemberName(d, base.eoExpr, r, expected), d.pedIndex)
-  ret ExprOut(converted(out, expected, r), base.eoGlobals, base.eoHints)
+  let out = with d(base = base.eoExpr, member = dotMemberName(d, base.eoExpr, r, expected))
+  ret with base(eoExpr = converted(out, expected, r))
 
 fun dotMemberName(d: PeDot, base, r,
                   expected: Spec|None) => match(exprType(base, r))
@@ -156,7 +156,7 @@ fun narrowedName(n, fallback) => match(n)
 fun compileArrayRead(ar: PeArrayRead, r, expected: Spec|None)
   let obj = compileExpr(ar.arrObj, r, None)
   let idx = compileExpr(ar.arrIndex, r, SBuiltin(ar.peLine, "int32"))
-  let out = PeArrayRead(ar.peLine, obj.eoExpr, idx.eoExpr)
+  let out = with ar(arrObj = obj.eoExpr, arrIndex = idx.eoExpr)
   ret ExprOut(converted(out, expected, r),
               concat(obj.eoGlobals, idx.eoGlobals),
               mergeHints(obj.eoHints, idx.eoHints))

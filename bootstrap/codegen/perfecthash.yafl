@@ -152,8 +152,7 @@ fun bcgLoop(ps: List<CollisionPair>, acc): CgAcc =>
 fun cgAddEdge(acc: CgAcc, a, b) => cgAddDirected(cgAddDirected(acc, a, b), b, a)
 
 fun cgAddDirected(acc: CgAcc, from2, to) => match(get(acc.caEdges, from2))
-  (ns: List<String>) => CgAcc(acc.caOrder,
-      put(acc.caEdges, from2,
+  (ns: List<String>) => with acc(caEdges = put(acc.caEdges, from2,
         contains(ns, to) ? ns : prepend(to, ns)))
   ()                 => CgAcc(append(acc.caOrder, from2), put(acc.caEdges, from2, list1(to)))
 
@@ -183,16 +182,14 @@ fun pickMaxDegreeOne(best: String, bestNs: List<String>|None, m: String,
 fun pickMaxDegree(g: ConflictGraph) => pickMaxDegreeLoop(g.cgOrder, g, "", None)
 
 fun conflictGraphRemoveOne(g: ConflictGraph, from2, target)
-  ret ConflictGraph(g.cgOrder,
-        put(g.cgEdges, from2,
+  ret with g(cgEdges = put(g.cgEdges, from2,
           filter(cgNeighbors(g, from2), (x) => x != target)))
 
 fun removeFromNeighbors(g: ConflictGraph, neighbors: List<String>, method)
   ret fold(neighbors, g, (acc, n) => conflictGraphRemoveOne(acc, n, method))
 
 fun conflictGraphClearMethod(g: ConflictGraph, method)
-  ret ConflictGraph(g.cgOrder,
-        put(g.cgEdges, method, List()))
+  ret with g(cgEdges = put(g.cgEdges, method, List()))
 
 # `cover` is a Python set, sorted before its only use (phReassignCover), so
 # the order methods land in it is not observed.
@@ -209,7 +206,7 @@ fun greedyVertexCover(g: ConflictGraph, cover): List<String>
 # ── re-assign fresh ids to every method in the cover, then re-iterate ──────
 
 fun phReassignOne(acc: (methodIds: List<MethodId>, nextId: Int), m: String): (methodIds: List<MethodId>, nextId: Int)
-  ret (map(acc.methodIds, (e) => e.mName == m ? MethodId(e.mName, acc.nextId) : e), acc.nextId + 1)
+  ret (map(acc.methodIds, (e) => e.mName == m ? with e(mId = acc.nextId) : e), acc.nextId + 1)
 
 # Sorted to mirror Python's `for method in sorted(cover)` — see the
 # DETERMINISM note at the top of this file.

@@ -206,14 +206,13 @@ fun withKindIndexes(base: Statements)
   let ks = sort(keys(base.stIndex))
   let types2 = kindLoop(ks, base.stIndex, true, Dict())
   let data2 = kindLoop(ks, base.stIndex, false, Dict())
-  ret Statements(base.stOrdered, base.stIndex, base.stTraits,
-                 base.stInstances, base.stAmbient, base.stAmbientBlocked,
-                 types2, data2,
-                 bareView(ks, types2,
+  ret with base(stTypesIdx = types2,
+                stDataIdx = data2,
+                stBareTypes = bareView(ks, types2,
                           Dict()),
-                 bareView(ks, data2,
+                stBareData = bareView(ks, data2,
                           Dict()),
-                 memberIndex(base.stOrdered, Dict()))
+                stMembers = memberIndex(base.stOrdered, Dict()))
 
 fun bareView(ks: List<String>,
              kind: Dict<String, Findings>,
@@ -274,11 +273,8 @@ fun withAmbient(below: RRoot|None, base: Statements)
     ()         => AmbBuilt(List(), false)
   let amb = buildAmbient(base.stInstances,
                          List(), false)
-  ret Statements(base.stOrdered, base.stIndex, base.stTraits,
-                 base.stInstances,
-                 dedupeAmb(amb.abEntries, seed.abEntries),
-                 amb.abBlocked || seed.abBlocked, base.stTypesIdx, base.stDataIdx,
-                 base.stBareTypes, base.stBareData, base.stMembers)
+  ret with base(stAmbient = dedupeAmb(amb.abEntries, seed.abEntries),
+                stAmbientBlocked = amb.abBlocked || seed.abBlocked)
 
 # (spec, own) dedupe, once per pass — two identical instances collapse to
 # ONE search entry (Python's per-query `add` set), whichever namespaces they
@@ -294,7 +290,7 @@ fun mergeAmb(es: List<AmbEntry>, x: AmbEntry, out: List<AmbEntry>, merged) =>
   fold(es, (out = out, merged = merged),
        (st, e) =>
          eqSpec(e.amSpec, x.amSpec) && eqNameList(e.amOwn, x.amOwn)
-           ? (out = append(st.out, AmbEntry(mergeNames(e.amNs, x.amNs), e.amSpec, e.amOwn)), merged = true)
+           ? (out = append(st.out, with e(amNs = mergeNames(e.amNs, x.amNs))), merged = true)
            : (out = append(st.out, e), merged = st.merged))
     |> (st) => st.merged ? st.out : append(st.out, x)
 
@@ -310,13 +306,12 @@ fun buildAmbientStep(b: AmbBuilt, st: PStmt) => match(st)
 # First-class instances carry the pattern DIRECTLY — no witness lookup,
 # no parent substitution (TraitInstanceStatement, __build_ambient_patterns).
 fun buildAmbientOne(ti: PsTraitInstance, b: AmbBuilt) => match(ti.tiPattern)
-  (n: SNamed) => AmbBuilt(b.abEntries, true)
+  (n: SNamed) => with b(abBlocked = true)
   (c: SClass) => anyNamed(c.scParams)
-    ? AmbBuilt(b.abEntries, true)
-    : AmbBuilt(append(b.abEntries, AmbEntry(List<String>(namespacePart(ti.tiName)),
+    ? with b(abBlocked = true)
+    : with b(abEntries = append(b.abEntries, AmbEntry(List<String>(namespacePart(ti.tiName)),
                                            ti.tiPattern,
-                                           genNames(ti.tiGens, List()))),
-               b.abBlocked)
+                                           genNames(ti.tiGens, List()))))
   (o: Spec)   => b
 
 fun indexLoop(ss: List<PStmt>, acc) => fold(ss, acc, indexOne)
@@ -329,11 +324,7 @@ fun indexOne(acc, st)
   ret classify(withName, st, name)
 
 fun addPrefixes(acc: Statements, name, st)
-  ret Statements(acc.stOrdered,
-                 addKeys(acc.stIndex, namePrefixes(name), st),
-                 acc.stTraits, acc.stInstances, acc.stAmbient,
-                 acc.stAmbientBlocked, acc.stTypesIdx, acc.stDataIdx,
-                 acc.stBareTypes, acc.stBareData, acc.stMembers)
+  ret with acc(stIndex = addKeys(acc.stIndex, namePrefixes(name), st))
 
 fun addKeys(d: Dict<String, List<PStmt>>, ks: List<String>, st) =>
   fold(ks, d, (a, x) => putUnder(a, x, st))
@@ -350,19 +341,9 @@ fun putUnder(d: Dict<String, List<PStmt>>, key: String,
 fun classify(acc, st, name: String) => match(st)
   (e: PsEnum) => indexVariants(acc, e.eVariants)
   (l: PsLet)  => hasAttr(l.lAttrs, "trait")
-    ? Statements(acc.stOrdered, acc.stIndex,
-                 append(acc.stTraits, st),
-                 acc.stInstances, acc.stAmbient, acc.stAmbientBlocked,
-                 acc.stTypesIdx, acc.stDataIdx, acc.stBareTypes, acc.stBareData,
-                 acc.stMembers)
+    ? with acc(stTraits = append(acc.stTraits, st))
     : acc
-  (ti: PsTraitInstance) => Statements(acc.stOrdered, acc.stIndex,
-                                      acc.stTraits,
-                                      append(acc.stInstances, st),
-                                      acc.stAmbient, acc.stAmbientBlocked,
-                                      acc.stTypesIdx, acc.stDataIdx,
-                                      acc.stBareTypes, acc.stBareData,
-                                      acc.stMembers)
+  (ti: PsTraitInstance) => with acc(stInstances = append(acc.stInstances, st))
   (o: PStmt)  => acc
 
 fun indexVariants(acc: Statements, vs: List<PStmt>) =>
@@ -613,7 +594,7 @@ fun allScopedFindings(sc: RScopes, query: String, wantType: Bool): Findings
 fun visibleFindings(sc: RScopes, query: String, found: Findings): Findings
   if contains(query, "@") || all(found.bItems, (x) => scopeSees(sc, x))
     ret found
-  ret Findings(filter(found.bItems, (x) => scopeSees(sc, x)), found.bComplete)
+  ret with found(bItems = filter(found.bItems, (x) => scopeSees(sc, x)))
 
 fun scopeSees(sc: RScopes, x: Found): Bool => canSee(sc.rsViewer, namespaceOf(x.fName), x.fName)
 
@@ -841,14 +822,14 @@ fun mmMarkNonOwn(rows: Dict<String, MergedRow>, mi: MemberIdx)
                : mmMarkOne(acc, k))
 
 fun mmMarkOne(rows, k: String): Dict<String, MergedRow> => match(get(rows, k))
-  (row: MergedRow) => put(rows, k, MergedRow(row.mrEntries, false))
+  (row: MergedRow) => put(rows, k, with row(mrComplete = false))
   ()                => rows
 
 fun mmParent(s2, parent, mi: MemberIdx, st: MMSource,
              visiting: List<String>) => match(parent)
-  (n: SNamed) => MMState(s2.mmRows, s2.mmAbsent, true, s2.mmAcc)
+  (n: SNamed) => with s2(mmBroken = true)
   (c: SClass) => anyNamed(c.scParams)
-    ? MMState(s2.mmRows, s2.mmAbsent, true, s2.mmAcc)
+    ? with s2(mmBroken = true)
     : mmParentClass(s2, c, mi, st, visiting)
   (o: Spec)   => s2   # unreachable: implements entries are class or named
 
@@ -857,11 +838,11 @@ fun mmParentClass(s2: MMState, parent: SClass, mi: MemberIdx, st: MMSource,
   let acc2 = mmEnsure(parent.scName, st, visiting, s2.mmAcc)
   ret match(get(acc2, parent.scName))
     (ms: MTable)   => sameLen(parent.scParams, ms.mtoTable.mtGens)
-      ? mmMergeParent(MMState(s2.mmRows, s2.mmAbsent, s2.mmBroken, acc2),
+      ? mmMergeParent(with s2(mmAcc = acc2),
                       parent, ms.mtoTable, mi)
-      : MMState(s2.mmRows, s2.mmAbsent, s2.mmBroken, acc2)   # arity: EMPTY, complete
-    (mn: MMissing) => MMState(s2.mmRows, s2.mmAbsent, true, acc2)
-    ()             => MMState(s2.mmRows, s2.mmAbsent, true, acc2)   # unreachable
+      : with s2(mmAcc = acc2)   # arity: EMPTY, complete
+    (mn: MMissing) => with s2(mmBroken = true, mmAcc = acc2)
+    ()             => with s2(mmBroken = true, mmAcc = acc2)   # unreachable
 
 fun mmMergeParent(s2: MMState, parent: SClass, sub: MergedTable,
                   mi: MemberIdx)
@@ -871,13 +852,13 @@ fun mmMergeParent(s2: MMState, parent: SClass, sub: MergedTable,
                     contains(mi.miByKey, k)
                       ? acc   # own hit shadows this path
                       : mmMergeRow(acc, k, sub, parent, mapping))
-  ret MMState(rows, s2.mmAbsent || sub.mtAbsentInc, s2.mmBroken, s2.mmAcc)
+  ret with s2(mmRows = rows, mmAbsent = s2.mmAbsent || sub.mtAbsentInc)
 
 fun mmMergeRow(acc, k: String, sub: MergedTable,
                parent, mapping: List<Binding>) => match(get(sub.mtRows, k))
   (row: MergedRow) => mmAppendRow(acc, k,
       map(row.mrEntries, (e) =>
-        MergedEntry(e.meStmt, e.meOwner, mmCompose(e.mePattern, parent, mapping))),
+        with e(mePattern = mmCompose(e.mePattern, parent, mapping))),
       row.mrComplete)
   ()                => acc   # unreachable: k came from sub's keys
 

@@ -107,11 +107,10 @@ fun bundleFull(stackVars, ops: Array<Op>, result) => GBundle(stackVars, ops, res
 # `fold(xs, emptyBundle(), bundleJoin)` is the faithful port of Python's
 # `reduce(lambda a,b: a+b, xs)` whenever xs is non-empty.
 fun bundleJoin(a: GBundle, b: GBundle): GBundle
-  ret GBundle(concat(a.gbStackVars, b.gbStackVars),
-              pushAll<Op>(a.gbOps, b.gbOps),
-              b.gbResult,
-              concat(a.gbRecurSources, b.gbRecurSources),
-              concat(a.gbExitSources, b.gbExitSources))
+  ret with b(gbStackVars = concat(a.gbStackVars, b.gbStackVars),
+             gbOps = pushAll<Op>(a.gbOps, b.gbOps),
+             gbRecurSources = concat(a.gbRecurSources, b.gbRecurSources),
+             gbExitSources = concat(a.gbExitSources, b.gbExitSources))
 
 fun bundleJoinAll(bs: List<GBundle>) => fold(bs, emptyBundle(), bundleJoin)
 
@@ -129,17 +128,15 @@ fun mustResult(b: GBundle): RParam => match(b.gbResult)
 # recur_sources/exit_sources are carried through unchanged (path-immune).
 fun withPrefix(b, prefix): GBundle => length(prefix) == 0 ? b : withPrefixNonEmpty(b, prefix)
 
-fun withPrefixNonEmpty(b, prefix)
+fun withPrefixNonEmpty(b: GBundle, prefix)
   let varRenames = map(b.gbStackVars, (sv) => RpRename(stackVarName(sv), attachPrefix(prefix, stackVarName(sv))))
   let labelRenames = opLabelRenames(b.gbOps, prefix, List())
   let renames = concat(varRenames, labelRenames)
   ret isEmpty(renames)
     ? b
-    : GBundle(map(b.gbStackVars, (sv) => rpRenameVars(sv, renames)),
-              map(b.gbOps, (op) => opRenameVars(op, renames)),
-              renameResultOpt(b.gbResult, renames),
-              b.gbRecurSources,
-              b.gbExitSources)
+    : with b(gbStackVars = map(b.gbStackVars, (sv) => rpRenameVars(sv, renames)),
+             gbOps = map(b.gbOps, (op) => opRenameVars(op, renames)),
+             gbResult = renameResultOpt(b.gbResult, renames))
 
 fun renameResultOpt(v: RParam|None, renames: List<RpRename>) => match(v)
   (rv: RParam) => rpRenameVars(rv, renames)
@@ -827,7 +824,10 @@ fun genLoop(lp: PeLoop, r, expected: Spec|None): GBundle
   let phis = buildLoopPhis(lp.loopParams, paramCTypes, paramRefs, lv, entry, bodyBundle.gbRecurSources, 0,
                            arrayOf<Op>(OpLabel(Dict(), entry), OpLabel(Dict(), loopHead(frame))))
   let ops = pushAll<Op>(phis, bodyRenamed.gbOps)
-  ret GBundle(concat(lvStackVars, bodyRenamed.gbStackVars), ops, bodyRenamed.gbResult, List(), List())
+  ret with bodyRenamed(gbStackVars = concat(lvStackVars, bodyRenamed.gbStackVars),
+                       gbOps = ops,
+                       gbRecurSources = List(),
+                       gbExitSources = List())
 
 fun exprTypeForceSpec(p, r) => match(exprType(p, r))
   (sp: Spec) => sp

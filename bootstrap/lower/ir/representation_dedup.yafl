@@ -182,9 +182,8 @@ fun [tail] rddScratch(name: String, i: Int): String
 # The number of `name`, assigning the next one on first sight.
 fun rddVarSt(st: RddSt, name: String): (st: RddSt, n: Int) => match(get(st.stVars, name))
   (i: Int) => (st = st, n = i)
-  ()       => (st = RddSt(put(st.stVars, name, st.stVarN), st.stVarN + 1, st.stLabels,
-                         st.stLabelN, st.stRefs, st.stSets, st.stSetN, st.stPins,
-                         st.stStray),
+  ()       => (st = with st(stVars = put(st.stVars, name, st.stVarN),
+                            stVarN = st.stVarN + 1),
                n = st.stVarN)
 
 fun rddVarText(n: Int, name: String) => "v" + String(n) + "," + rddLitText(rddKind(name))
@@ -198,15 +197,13 @@ fun rddLabel(e: RddEnc, name: String): RddEnc
   ret match(get(st.stLabels, name))
     (i: Int) => RddEnc((e.eText + "l" + String(i) + ";"), st)
     ()       => RddEnc((e.eText + "l" + String(st.stLabelN) + ";"),
-                       RddSt(st.stVars, st.stVarN, put(st.stLabels, name, st.stLabelN),
-                             st.stLabelN + 1, st.stRefs, st.stSets, st.stSetN,
-                             st.stPins, st.stStray))
+                       with st(stLabels = put(st.stLabels, name, st.stLabelN),
+                               stLabelN = st.stLabelN + 1))
 
 fun rddRef(e: RddEnc, node: Int): RddEnc
   let st = e.eSt
   ret RddEnc((e.eText + "R"),
-             RddSt(st.stVars, st.stVarN, st.stLabels, st.stLabelN,
-                   append(st.stRefs, node), st.stSets, st.stSetN, st.stPins, st.stStray))
+             with st(stRefs = append(st.stRefs, node)))
 
 # A string in a reference role: the node it names, else as written.
 fun rddName(e: RddEnc, cx: RddCx, role: Int, name: String): RddEnc
@@ -221,30 +218,23 @@ fun rddNameOpt(e: RddEnc, cx: RddCx, role: Int, name: String|None): RddEnc
 
 fun rddPin(e: RddEnc, name: String): RddEnc
   let st = e.eSt
-  ret RddEnc(e.eText, RddSt(st.stVars, st.stVarN, st.stLabels, st.stLabelN, st.stRefs,
-                          st.stSets, st.stSetN,
-                          RddPins(append(st.stPins.pnNames, name), st.stPins.pnSeps),
-                          st.stStray))
+  ret with e(eSt = with st(stPins = with st.stPins(pnNames = append(st.stPins.pnNames, name))))
 
 fun rddSep(e: RddEnc, names: List<String>): RddEnc
   let st = e.eSt
-  ret RddEnc(e.eText, RddSt(st.stVars, st.stVarN, st.stLabels, st.stLabelN, st.stRefs,
-                          st.stSets, st.stSetN,
-                          RddPins(st.stPins.pnNames, prepend(names, st.stPins.pnSeps)),
-                          st.stStray))
+  ret with e(eSt = with st(stPins = with st.stPins(pnSeps = prepend(names, st.stPins.pnSeps))))
 
 fun rddStray(e: RddEnc): RddEnc
   let st = e.eSt
-  ret RddEnc(e.eText, RddSt(st.stVars, st.stVarN, st.stLabels, st.stLabelN, st.stRefs,
-                          st.stSets, st.stSetN, st.stPins, true))
+  ret with e(eSt = with st(stStray = true))
 
 # saved_vars is a SET in Python, so it may not number a local: it is recorded
 # here and encoded by rddCloseSets, once every local has its number.
 fun rddSaved(e: RddEnc, vs: Dict<String, RParam>): RddEnc
   let st = e.eSt
   ret RddEnc((e.eText + "S" + String(st.stSetN) + ";"),
-             RddSt(st.stVars, st.stVarN, st.stLabels, st.stLabelN, st.stRefs,
-                   append(st.stSets, vsSorted(vs)), st.stSetN + 1, st.stPins, st.stStray))
+             with st(stSets = append(st.stSets, vsSorted(vs)),
+                     stSetN = st.stSetN + 1))
 
 # ── values ───────────────────────────────────────────────────────────────────
 
@@ -455,7 +445,7 @@ fun rddDecls(e: RddEnc, c: List<CgField>): RddEnc =>
 
 # Assign numbers without encoding anything.
 fun rddNumber(e: RddEnc, c: List<String>): RddEnc =>
-  fold(c, e, (a, x) => RddEnc(a.eText, rddVarSt(a.eSt, x).st))
+  fold(c, e, (a, x) => with a(eSt = rddVarSt(a.eSt, x).st))
 
 # One local as (number, text), for the sorted set encodings.
 class [final] RddLocal(lcN: Int, lcText: String)
@@ -525,8 +515,10 @@ fun rddAdd(b: RddBuild, e: RddEnc): RddBuild
   let text = e.eText
   let refs = st.stRefs
   ret match(get(b.bIntern, text))
-    (id: Int) => RddBuild(b.bIntern, b.bNext, append(b.bShapes, id),
-                          append(b.bRefs, refs), st.stPins, st.stStray)
+    (id: Int) => with b(bShapes = append(b.bShapes, id),
+                        bRefs = append(b.bRefs, refs),
+                        bPins = st.stPins,
+                        bStray = st.stStray)
     ()        => RddBuild(put(b.bIntern, text, b.bNext), b.bNext + 1,
                           append(b.bShapes, b.bNext), append(b.bRefs, refs),
                           st.stPins, st.stStray)
@@ -710,9 +702,9 @@ fun [tail] rddRenameLoop(cx: RddCx, groups: RddGroups, first: Dict<Int, Int>, i:
   let to = cx.cxNames[s]
   let kind = cx.cxKinds[i]
   let ids = cx.cxDisc[i] != 0 ? put(rn.rnIds, cx.cxDisc[i], cx.cxDisc[s]) : rn.rnIds
-  let next = kind == 0 ? RddRenames(put(rn.rnObj, name, to), rn.rnFn, rn.rnGlb, ids, true)
-           : kind == 1 ? RddRenames(rn.rnObj, put(rn.rnFn, name, to), rn.rnGlb, ids, true)
-           : RddRenames(rn.rnObj, rn.rnFn, put(rn.rnGlb, name, to), ids, true)
+  let next = kind == 0 ? with rn(rnObj = put(rn.rnObj, name, to), rnIds = ids, rnAny = true)
+           : kind == 1 ? with rn(rnFn = put(rn.rnFn, name, to), rnIds = ids, rnAny = true)
+           : with rn(rnGlb = put(rn.rnGlb, name, to), rnIds = ids, rnAny = true)
   ret rddRenameLoop(cx, groups, first, i + 1, next)
 
 fun rddTo(d: Dict<String, String>, name: String): String => match(get(d, name))
@@ -724,12 +716,8 @@ fun rddToOpt(d: Dict<String, String>, name: String|None): String|None => match(n
   ()          => None
 
 fun rddRenameObject(rn: RddRenames, o: CgObject): CgObject
-  ret CgObject(o.objName, map(o.objExtends, (x) => rddTo(rn.rnObj, x)),
-               map(o.objFunctions, (sl) => CgFuncSlot(sl.slotVirtualName,
-                                                      rddTo(rn.rnFn, sl.slotGlobalName))),
-               o.objFields, o.objLengthField, o.objComment, o.objIsForeign,
-               o.objIsMutable, o.objDiscriminator, o.objIsPinnable, o.objCapacityField,
-               o.objIsShareable)
+  ret with o(objExtends = map(o.objExtends, (x) => rddTo(rn.rnObj, x)),
+             objFunctions = map(o.objFunctions, (sl) => with sl(slotGlobalName = rddTo(rn.rnFn, sl.slotGlobalName))))
 
 fun rddRenameFunction(rn: RddRenames, f: CgFunction): CgFunction
   ret cgFunctionWith(f, map(f.fnOps, (op) => rddRenameOp(rn, op)), f.fnStackVars)
@@ -737,15 +725,14 @@ fun rddRenameFunction(rn: RddRenames, f: CgFunction): CgFunction
 fun rddRenameOp(rn: RddRenames, op: Op): Op
   let renamed = opReplaceParams(op, (p) => rddRenameParam(rn, p))
   ret match(renamed)
-    (x: OpNewObject) => OpNewObject(x.opSavedVars, rddTo(rn.rnObj, x.newObjName), x.newObjRegister,
-                                    x.newObjSize, x.newObjPinned)
+    (x: OpNewObject) => with x(newObjName = rddTo(rn.rnObj, x.newObjName))
     (o: Op)          => renamed
 
 fun rddRenameGlobal(rn: RddRenames, g2: CgGlobal): CgGlobal
-  ret CgGlobal(g2.globalName, g2.globalType, rddRenameInit(rn, g2.globalInit),
-               rddToOpt(rn.rnObj, g2.globalObjectName),
-               rddToOpt(rn.rnFn, g2.globalLazyInitFunction),
-               rddToOpt(rn.rnGlb, g2.globalLazyInitFlag))
+  ret with g2(globalInit = rddRenameInit(rn, g2.globalInit),
+              globalObjectName = rddToOpt(rn.rnObj, g2.globalObjectName),
+              globalLazyInitFunction = rddToOpt(rn.rnFn, g2.globalLazyInitFunction),
+              globalLazyInitFlag = rddToOpt(rn.rnGlb, g2.globalLazyInitFlag))
 
 fun rddRenameInit(rn: RddRenames, init: RParam|None): RParam|None => match(init)
   (x: RParam) => rpReplaceParams(x, (p) => rddRenameParam(rn, p))
@@ -754,19 +741,16 @@ fun rddRenameInit(rn: RddRenames, init: RParam|None): RParam|None => match(init)
 # Applied bottom-up by rpReplaceParams: each node sees its children renamed.
 fun rddRenameParam(rn: RddRenames, p: RParam): RParam => match(p)
   (x: RpGlobalFunction)  => x.external ? p
-                              : RpGlobalFunction(rddTo(rn.rnFn, x.name), x.object, x.external,
-                                                 x.cSymbol, x.impure, x.sync)
-  (x: RpGlobalVar)       => RpGlobalVar(x.fieldType, rddTo(rn.rnGlb, x.name))
+                              : with x(name = rddTo(rn.rnFn, x.name))
+  (x: RpGlobalVar)       => with x(name = rddTo(rn.rnGlb, x.name))
   (x: RpStaticObjectRef) => RpStaticObjectRef(rddTo(rn.rnGlb, x.name))
-  (x: RpObjVtableEq)     => RpObjVtableEq(x.value, rddToOpt(rn.rnObj, x.className), x.externSymbol,
-                                           x.among)
+  (x: RpObjVtableEq)     => with x(className = rddToOpt(rn.rnObj, x.className))
   (x: RpObjectField)     => with x(objectName = rddTo(rn.rnObj, x.objectName))
-  (x: RpArrayElement)    => RpArrayElement(x.elementType, x.pointer, rddTo(rn.rnObj, x.objectName),
-                                           x.field, x.lengthField, x.index, x.checked)
+  (x: RpArrayElement)    => with x(objectName = rddTo(rn.rnObj, x.objectName))
   (x: RpFieldOffset)     => with x(objectName = rddTo(rn.rnObj, x.objectName))
   (x: RpIntEqConst)      => match(x.value)
     (vd: RpVtableDiscriminator) => match(get(rn.rnIds, x.constVal))
-      (id: Int) => RpIntEqConst(x.value, id)
+      (id: Int) => with x(constVal = id)
       ()        => p
     (o: RParam)                 => p
   (o: RParam)            => p

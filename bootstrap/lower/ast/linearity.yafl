@@ -415,7 +415,7 @@ fun countCall(c: PeCall, env, r, acc) => match(c.function)
 fun countNamedCall(nm: PeName, args, env: LinEnv, r, acc): LinOut
   if envIsFn(env, nm.refName)
     let o = linCount(args, env, r, acc)
-    ret LinOut(cntAdd(countPath(nm, env, r), o.loCnt), o.loErrs)
+    ret with o(loCnt = cntAdd(countPath(nm, env, r), o.loCnt))
   ret countArguments(nm, args, env, r, linCount(nm, env, r, acc))
 
 # A call's arguments. A lambda written directly as the argument of a [linear]
@@ -453,7 +453,7 @@ fun argEntry(value, linear: Bool, env: LinEnv, r, acc: LinOut): LinOut => match(
 
 fun argCount(value, env, r, acc: LinOut): LinOut
   let o = linCount(value, env, r, acc.loErrs)
-  ret LinOut(cntAdd(acc.loCnt, o.loCnt), o.loErrs)
+  ret with o(loCnt = cntAdd(acc.loCnt, o.loCnt))
 
 fun linearLambdaArg(lm: PeLambda, env: LinEnv, r, acc: LinOut): LinOut
   let captured = sort(capturedIn(lm.lamBody, env))
@@ -466,13 +466,13 @@ fun linPair(a, b, env, r,
             acc)
   let o1 = linCount(a, env, r, acc)
   let o2 = linCount(b, env, r, o1.loErrs)
-  ret LinOut(cntAdd(o1.loCnt, o2.loCnt), o2.loErrs)
+  ret with o2(loCnt = cntAdd(o1.loCnt, o2.loCnt))
 
 fun linTriple(a, b, c, env, r,
               acc)
   let o12 = linPair(a, b, env, r, acc)
   let o3 = linCount(c, env, r, o12.loErrs)
-  ret LinOut(cntAdd(o12.loCnt, o3.loCnt), o3.loErrs)
+  ret with o3(loCnt = cntAdd(o12.loCnt, o3.loCnt))
 
 # Field-arg value expressions count like any other reads (Python counts the
 # NamedExpressions inside field_args). Not [tail]: the counts sum on the way
@@ -494,14 +494,14 @@ fun linFieldArgs(fas: List<PFieldArg>, env, r, acc): LinOut => match(head(fas))
 fun linFaStep(fa: PFieldArg, rest: List<PFieldArg>, env, r, acc)
   let o1 = linCount(fa.faValue, env, r, acc)
   let o2 = linFieldArgs(rest, env, r, o1.loErrs)
-  ret LinOut(cntAdd(o1.loCnt, o2.loCnt), o2.loErrs)
+  ret with o2(loCnt = cntAdd(o1.loCnt, o2.loCnt))
 
 fun countEntries(es: List<PTupEnt>, env, r, acc): LinOut =>
   fold(es, acc, (a, x) => countEntriesStep(a, x, env, r))
 
 fun countEntriesStep(a: LinOut, x: PTupEnt, env, r) =>
   linCount(x.tupValue, env, r, a.loErrs)
-  |> (o) => LinOut(cntAdd(a.loCnt, o.loCnt), o.loErrs)
+  |> (o) => with o(loCnt = cntAdd(a.loCnt, o.loCnt))
 
 fun countTernary(te: PeTernary, env, r,
                  acc)
@@ -509,7 +509,7 @@ fun countTernary(te: PeTernary, env, r,
   let tb = linCount(te.trueResult, env, r, cond.loErrs)
   let fb = linCount(te.falseResult, env, r, tb.loErrs)
   let merged = cntMerge(tb.loCnt, fb.loCnt, te.peLine, fb.loErrs)
-  ret LinOut(cntAdd(cond.loCnt, merged.loCnt), merged.loErrs)
+  ret with merged(loCnt = cntAdd(cond.loCnt, merged.loCnt))
 
 # Match: subject + per-arm counts. An arm binder with a LINEAR type joins the
 # env for its body, is discharged per arm, then popped so it doesn't leak
@@ -518,20 +518,20 @@ fun countMatch(mt: PeMatch, env, r,
                acc): LinOut
   let subj = linCount(mt.subject, env, r, acc)
   ret armCounts(mt.arms, env, r,
-                LinOut(subj.loCnt, subj.loErrs), true, emptyCnt(),
+                subj, true, emptyCnt(),
                 mt.peLine)
 
 fun armCounts(as2: List<PArm>, env, r, subj: LinOut, first, merged, lr) =>
   fold(as2, (subj = subj, first = first, merged = merged),
        (st, x) => armCountsStep(st, x, env, r, lr))
-    |> (r2) => LinOut(cntAdd(r2.subj.loCnt, r2.merged), r2.subj.loErrs)
+    |> (r2) => with r2.subj(loCnt = cntAdd(r2.subj.loCnt, r2.merged))
 
 fun armCountsStep(st: (subj: LinOut, first: Bool, merged: LinCnt), x: PArm, env, r, lr) =>
   oneArmCount(x, env, r, st.subj.loErrs)
   |> (o) => st.first
-    ? (subj = LinOut(st.subj.loCnt, o.loErrs), first = false, merged = o.loCnt)
+    ? (subj = with o(loCnt = st.subj.loCnt), first = false, merged = o.loCnt)
     : cntMerge(st.merged, o.loCnt, lr, o.loErrs)
-      |> (m) => (subj = LinOut(st.subj.loCnt, m.loErrs), first = false, merged = m.loCnt)
+      |> (m) => (subj = with m(loCnt = st.subj.loCnt), first = false, merged = m.loCnt)
 
 fun oneArmCount(a: PArm, env, r, acc)
   let bound = armBindsLinear(a, r)
@@ -644,8 +644,7 @@ fun suffixDestructure(d: PsDestructure, stmts: List<PStmt>, i,
   let grown = growEnv(d.dTargets, r0, env, bindings)
   ret countSuffix(stmts, i + 1, grown.geEnv, r, r0, trailing,
                   grown.geBindings, o.loErrs)
-    |> (rest) => ScopeOut(cntAdd(o.loCnt, rest.soCnt), rest.soErrs,
-                          rest.soBindings)
+    |> (rest) => with rest(soCnt = cntAdd(o.loCnt, rest.soCnt))
 
 class [final] GrownEnv(geEnv: LinEnv, geBindings: List<PStmt>)
 
@@ -674,8 +673,7 @@ fun suffixLet(let2, stmts: List<PStmt>, i, env,
                   isLin ? append(bindings, narrowLet(let2))
                         : bindings,
                   o.loErrs)
-    |> (rest) => ScopeOut(cntAdd(o.loCnt, rest.soCnt), rest.soErrs,
-                          rest.soBindings)
+    |> (rest) => with rest(soCnt = cntAdd(o.loCnt, rest.soCnt))
 
 fun narrowLet(let2): PStmt => let2
 
@@ -712,8 +710,7 @@ fun suffixAction(a: PsAction, stmts: List<PStmt>, i, env,
                             "linear value is discarded; bind it and consume it"))
     : o.loErrs
   ret countSuffix(stmts, i + 1, env, r, r0, trailing, bindings, acc2)
-    |> (rest) => ScopeOut(cntAdd(o.loCnt, rest.soCnt), rest.soErrs,
-                          rest.soBindings)
+    |> (rest) => with rest(soCnt = cntAdd(o.loCnt, rest.soCnt))
 
 # The subject and the stored value are each evaluated once; storing a linear
 # value into a field moves it, exactly as passing it on. The SUBJECT (the base
@@ -723,8 +720,7 @@ fun suffixFieldAssign(fa: PsFieldAssign, stmts: List<PStmt>, i, env,
   let t = linCount(faSubject(fa), env, r, acc)
   let v = linCount(fa.faValue, env, r, t.loErrs)
   ret countSuffix(stmts, i + 1, env, r, r0, trailing, bindings, v.loErrs)
-    |> (rest) => ScopeOut(cntAdd(cntAdd(t.loCnt, v.loCnt), rest.soCnt), rest.soErrs,
-                          rest.soBindings)
+    |> (rest) => with rest(soCnt = cntAdd(cntAdd(t.loCnt, v.loCnt), rest.soCnt))
 
 fun faSubject(fa: PsFieldAssign) => match(fa.faTarget)
   (d: PeDot) => d.base

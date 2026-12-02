@@ -420,22 +420,14 @@ fun beRewriteOp(op, proven: List<BeProof>, defs: Dict<String, BeDefEntry>,
                 stores: Dict<(:BeVal, :String), BeStore>)
   fun flip(rp) => beFlip(rp, proven, defs, stores)
   ret match(op)
-    (m: OpMove)    => OpMove(m.opSavedVars, m.moveTarget,
-                             rpReplaceParams(m.moveSource, flip),
-                             m.moveKeep)
-    (c: OpCall)    => OpCall(c.opSavedVars, rpReplaceParams(c.callFunction, flip),
-                             rpReplaceParams(c.callParameters, flip),
-                             c.callRegister, c.callMusttail, c.callImpure,
-                             c.callResultType)
-    (r: OpReturn)  => OpReturn(r.opSavedVars, rpReplaceParams(r.returnValue, flip))
-    (ji: OpJumpIf) => OpJumpIf(ji.opSavedVars, ji.jumpIfLabel,
-                               rpReplaceParams(ji.jumpIfCondition, flip),
-                               ji.jumpIfInvert)
-    (ph: OpPhi)    => OpPhi(ph.opSavedVars, ph.phiTarget,
-                            map(ph.phiSources,
+    (m: OpMove)    => with m(moveSource = rpReplaceParams(m.moveSource, flip))
+    (c: OpCall)    => with c(callFunction = rpReplaceParams(c.callFunction, flip),
+                             callParameters = rpReplaceParams(c.callParameters, flip))
+    (r: OpReturn)  => with r(returnValue = rpReplaceParams(r.returnValue, flip))
+    (ji: OpJumpIf) => with ji(jumpIfCondition = rpReplaceParams(ji.jumpIfCondition, flip))
+    (ph: OpPhi)    => with ph(phiSources = map(ph.phiSources,
                                 (s2) =>
-                                  OpPhiSource(s2.sourceLabel,
-                                              rpReplaceParams(s2.sourceValue,
+                                  with s2(sourceValue = rpReplaceParams(s2.sourceValue,
                                                               flip))))
     (o: Op)        => op
 
@@ -446,7 +438,7 @@ fun beFlip(rp, proven: List<BeProof>, defs: Dict<String, BeDefEntry>,
     : rp
   (o: RParam)          => rp
 
-fun beFlipElement(ae, proven: List<BeProof>,
+fun beFlipElement(ae: RpArrayElement, proven: List<BeProof>,
                   defs: Dict<String, BeDefEntry>, stores: Dict<(:BeVal, :String), BeStore>)
   let idx = beResolve(ae.index, defs, List())
   let ptr = beResolve(ae.pointer, defs, List())
@@ -464,12 +456,11 @@ fun beWithStored(acc: List<BeVal>, stores: Dict<(:BeVal, :String), BeStore>, ptr
   (v: BeVal) => prepend(v, acc)
   ()         => acc
 
-fun beProofLoop(ps: List<BeProof>, ae, idx,
+fun beProofLoop(ps: List<BeProof>, ae: RpArrayElement, idx,
                 lengthIds: List<BeVal>,
                 stores: Dict<(:BeVal, :String), BeStore>) =>
   any(ps, (p) => beProofMatches(p, idx, lengthIds, stores))
-    ? RpArrayElement(ae.elementType, ae.pointer, ae.objectName, ae.field,
-                     ae.lengthField, ae.index, false)
+    ? with ae(checked = false)
     : ae
 
 fun beProofMatches(proof: BeProof, idx, lengthIds: List<BeVal>,

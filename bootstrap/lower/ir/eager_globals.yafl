@@ -106,12 +106,12 @@ fun egTargets(a: CgApp, r: ScanSets): List<String>
   ret concat(concat(fns, globals), objects)
 
 fun egAddFunction(g: EgGraph, a: CgApp, f: CgFunction)
-  ret EgGraph(put(g.egEdges, "f:" + f.fnName, egTargets(a, scanFunction(f))), g.egOwn)
+  ret with g(egEdges = put(g.egEdges, "f:" + f.fnName, egTargets(a, scanFunction(f))))
 
 fun egAddGlobal(g: EgGraph, a: CgApp, stubs: StrSet, gl: CgGlobal) => setHas(stubs, gl.globalName)
   ? EgGraph(put(g.egEdges, "g:" + gl.globalName, List()),
             put(g.egOwn, "g:" + gl.globalName, set1(gl.globalName)))
-  : EgGraph(put(g.egEdges, "g:" + gl.globalName, egTargets(a, scanGlobal(gl))), g.egOwn)
+  : with g(egEdges = put(g.egEdges, "g:" + gl.globalName, egTargets(a, scanGlobal(gl))))
 
 fun egAddObject(g: EgGraph, a: CgApp, o: CgObject)
   let edges = put(g.egEdges, "o:" + o.objName, egTargets(a, scanObject(o)))
@@ -251,9 +251,7 @@ fun egMainName(ops: Array<Op>): String => match(head(ops))
 
 # The entry point's first op calls main; it calls `__start__` instead.
 fun egRetarget(ops: Array<Op>): Array<Op> => match(head(ops))
-  (c: OpCall) => egReplaceFirst(ops, OpCall(c.opSavedVars, RpGlobalFunction(egStartName, None, false, None, false, false),
-                                            c.callParameters, c.callRegister, c.callMusttail, c.callImpure,
-                                            c.callResultType))
+  (c: OpCall) => egReplaceFirst(ops, with c(callFunction = RpGlobalFunction(egStartName, None, false, None, false, false)))
   (o: Op)     => ops
   ()          => ops
 

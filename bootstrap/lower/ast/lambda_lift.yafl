@@ -53,10 +53,7 @@ fun liftInFunction(f) => match(f.fBody)
 
 fun llInBlock(f0: PsFun, bk0: PeBlock)
   let bodyStmts = llDeepFirst(bk0.blockStmts, List())
-  let rebuilt = PsFun(f0.psLine, f0.fName, f0.fAttrs, f0.fGens, f0.fParams,
-                      PeBlock(bk0.peLine, bodyStmts, bk0.blockValue, bk0.blockTag),
-                      f0.fRet, f0.fWheres, f0.fNameAt, f0.fRetInferred,
-                      f0.fNested, f0.fImports, f0.fGlobal)
+  let rebuilt = with f0(fBody = with bk0(blockStmts = bodyStmts))
   let nested = hoNestedFns2(bodyStmts, List())
   if isEmpty(nested)
     ret rebuilt
@@ -259,14 +256,9 @@ fun llFnStmt(st: PStmt, ctx: LiftCtx, paramLets: List<PStmt>): PStmt|None => mat
 fun llWithParams(st, extras: List<String>,
                  paramLets: List<PStmt>) => match(st)
   (f: PsFun) => match(f.fParams)
-    (d: PsDestructure) => PsFun(f.psLine, f.fName, f.fAttrs, f.fGens,
-        PsDestructure(d.psLine, d.dName, d.dAttrs, d.dType,
-                      concat(d.dTargets,
+    (d: PsDestructure) => with f(fParams = with d(dTargets = concat(d.dTargets,
                              llParamCopies(extras, paramLets,
-                                           List())),
-                      d.dDefault, d.dTypeInferred),
-        f.fBody, f.fRet, f.fWheres, f.fNameAt, f.fRetInferred, f.fNested,
-        f.fImports, f.fGlobal)
+                                           List()))))
     (o: PStmt)         => f
   (o2: PStmt) => st
 

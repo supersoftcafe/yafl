@@ -44,13 +44,10 @@ fun cnRename(r: Dict<String, String>, name: String): String => match(get(r, name
   ()          => name
 
 fun cnObject(rn: Dict<String, Dict<String, String>>, o: CgObject): CgObject => match(get(rn, o.objName))
-  (r: Dict<String, String>) => CgObject(o.objName, o.objExtends, o.objFunctions,
-                                        CgImmediateStruct(map(cgFieldsOfOrEmpty(o.objFields),
-                                          (fd) => CgField(cnRename(r, fd.fieldName), fd.fieldType))),
-                                        cnRenameOpt(r, o.objLengthField), o.objComment,
-                                        o.objIsForeign, o.objIsMutable, o.objDiscriminator,
-                                        o.objIsPinnable, cnRenameOpt(r, o.objCapacityField),
-                                        o.objIsShareable)
+  (r: Dict<String, String>) => with o(objFields = CgImmediateStruct(map(cgFieldsOfOrEmpty(o.objFields),
+                                          (fd) => with fd(fieldName = cnRename(r, fd.fieldName)))),
+                                      objLengthField = cnRenameOpt(r, o.objLengthField),
+                                      objCapacityField = cnRenameOpt(r, o.objCapacityField))
   ()                        => o
 
 fun cnRenameOpt(r: Dict<String, String>, name: String|None): String|None => match(name)
@@ -61,17 +58,15 @@ fun cnFunctionFields(rn: Dict<String, Dict<String, String>>, f: CgFunction): CgF
   ret cgFunctionReplaceParams(f, (p) => cnAccess(rn, p))
 
 fun cnGlobal(rn: Dict<String, Dict<String, String>>, g2: CgGlobal): CgGlobal => match(g2.globalInit)
-  (init: RParam) => CgGlobal(g2.globalName, g2.globalType,
-                             cnStaticInit(rn, g2.globalObjectName,
-                                          rpReplaceParams(init, (p) => cnAccess(rn, p))),
-                             g2.globalObjectName, g2.globalLazyInitFunction, g2.globalLazyInitFlag)
+  (init: RParam) => with g2(globalInit = cnStaticInit(rn, g2.globalObjectName,
+                                          rpReplaceParams(init, (p) => cnAccess(rn, p))))
   ()             => g2
 
 # A static instance's initialiser names its object's fields.
 fun cnStaticInit(rn: Dict<String, Dict<String, String>>, objName: String|None, init: RParam): RParam
   ret match(objName, init)
     (n: String, ns: RpNewStruct) => match(get(rn, n))
-      (r: Dict<String, String>) => RpNewStruct(map(ns.values, (v) => RpNamedValue(cnRename(r, v.name), v.value)))
+      (r: Dict<String, String>) => RpNewStruct(map(ns.values, (v) => with v(name = cnRename(r, v.name))))
       ()                        => init
     ()                           => init
 
@@ -80,9 +75,8 @@ fun cnAccess(rn: Dict<String, Dict<String, String>>, p: RParam): RParam => match
     (r: Dict<String, String>) => with x(field = cnRename(r, x.field))
     ()                        => p
   (x: RpArrayElement) => match(get(rn, x.objectName))
-    (r: Dict<String, String>) => RpArrayElement(x.elementType, x.pointer, x.objectName,
-                                                cnRename(r, x.field), cnRename(r, x.lengthField),
-                                                x.index, x.checked)
+    (r: Dict<String, String>) => with x(field = cnRename(r, x.field),
+                                        lengthField = cnRename(r, x.lengthField))
     ()                        => p
   (x: RpFieldOffset)  => match(get(rn, x.objectName))
     (r: Dict<String, String>) => with x(field = cnRename(r, x.field))
