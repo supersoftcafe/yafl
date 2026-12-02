@@ -3,7 +3,7 @@
 This document explains the *ideas* the compiler is built on, for someone reading
 the code for the first time. `architecture.md` covers the runtime and the big
 external decisions (C backend, thread pool, task-based async); this covers how
-`compiler/` itself thinks. File-level orientation lives in `compiler/CLAUDE.md`.
+`compiler/` itself thinks. File-level orientation lives in `AGENTS.md` at the repository root.
 
 The pipeline:
 
