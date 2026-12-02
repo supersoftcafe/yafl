@@ -89,8 +89,8 @@ fun traitCommitSolved(nm, f: Found, solved, r,
 # A MEMBER hit becomes `this.field`, returned BARE — the dot compiles in full
 # on the next visit.
 fun memberRewrite(nm: PeName, f: Found)
-  ret noGlobals(PeDot(PeName("this", List(), nm.penLine),
-                      f.fName, nm.penLine))
+  ret noGlobals(PeDot(nm.peLine, PeName(nm.peLine, "this", List()),
+                      f.fName))
 
 fun wonTraitScope(f: Found): Spec|None => match(f.fScope)
   (t2: ScTrait) => classTraitScope(f.fTraitScope)
@@ -112,7 +112,7 @@ fun finishName(nm: PeName, f: Found, newName,
     ? nm.refTypeParams
     : useSiteTypeParams(f.fStmt, nm.refTypeParams, expected, r)
   let tps = compileParams(inferred, r)
-  let out = PeName(newName, tps.psSpecs, nm.penLine, traitScope)
+  let out = PeName(nm.peLine, newName, tps.psSpecs, traitScope)
   let hints = nameHint(f, newName, expected)
   ret ExprOut(converted(out, expected, r), tps.psGlobals,
               uncertain ? mergeHints(hints, unsettled()) : hints)
@@ -122,8 +122,7 @@ fun finishName(nm: PeName, f: Found, newName,
 # resolves a bare member through the enum's NARROWING (below).
 fun compileDot(d: PeDot, r, expected: Spec|None)
   let base = compileExpr(d.base, r, None)
-  let out = PeDot(base.eoExpr, dotMemberName(d, base.eoExpr, r, expected),
-                  d.pedLine, d.pedIndex)
+  let out = PeDot(d.peLine, base.eoExpr, dotMemberName(d, base.eoExpr, r, expected), d.pedIndex)
   ret ExprOut(converted(out, expected, r), base.eoGlobals, base.eoHints)
 
 fun dotMemberName(d: PeDot, base, r,
@@ -156,8 +155,8 @@ fun narrowedName(n, fallback) => match(n)
 
 fun compileArrayRead(ar: PeArrayRead, r, expected: Spec|None)
   let obj = compileExpr(ar.arrObj, r, None)
-  let idx = compileExpr(ar.arrIndex, r, SBuiltin("int32", ar.pearLine))
-  let out = PeArrayRead(obj.eoExpr, idx.eoExpr, ar.pearLine)
+  let idx = compileExpr(ar.arrIndex, r, SBuiltin(ar.peLine, "int32"))
+  let out = PeArrayRead(ar.peLine, obj.eoExpr, idx.eoExpr)
   ret ExprOut(converted(out, expected, r),
               concat(obj.eoGlobals, idx.eoGlobals),
               mergeHints(obj.eoHints, idx.eoHints))
@@ -165,8 +164,8 @@ fun compileArrayRead(ar: PeArrayRead, r, expected: Spec|None)
 # A written name that resolved to nothing: private to a namespace the code
 # cannot see (#17), or not there at all.
 fun unresolvedNameErr(nm: PeName, r: Resolver): Set<PErr> => match(head(findHiddenData(r, nm.refName)))
-  (f: Found) => oneErr(nm.penLine, privateMessage(nm.refName, namespaceOf(f.fName)))
-  ()         => oneErr(nm.penLine, "Failed to resolve " + nm.refName)
+  (f: Found) => oneErr(nm.peLine, privateMessage(nm.refName, namespaceOf(f.fName)))
+  ()         => oneErr(nm.peLine, "Failed to resolve " + nm.refName)
 
 fun checkName(nm: PeName, r, expected: Spec|None)
   let tpErrs = checkSpecs(nm.refTypeParams, r, noErrs())
@@ -176,20 +175,20 @@ fun checkName(nm: PeName, r, expected: Spec|None)
     ret union(unresolvedNameErr(nm, r), tpErrs)
   let datas = narrowedByCall(all, expected, r)
   if isEmpty(datas)
-    ret union(noMatchErrs(nm.penLine, nm.refName, expected, all), tpErrs)
+    ret union(noMatchErrs(nm.peLine, nm.refName, expected, all), tpErrs)
   ret match(soleOf(datas))
     # A generic AMBIENT instance member that never committed a solved scope:
     # the use site could not bind the instance's placeholders — ambience
     # applies to concrete types only, so a name-match alone is NOT a
     # resolution (without this the template dies later, deep in codegen).
     (f: Found) => unresolvedAmbient(nm, f)
-      ? union(oneErr(nm.penLine,
+      ? union(oneErr(nm.peLine,
                       "Failed to resolve " + bareOfUnique(nm.refName)
                       + ": the ambient instance applies to concrete types"
                       + " only — generic code needs its own `where` clause"),
                tpErrs)
       : union(callerTypeParamErrs(f.fStmt, nm.refTypeParams,
-                                   nm.penLine, r),
+                                   nm.peLine, r),
                tpErrs)
     ()         => union(severalNameErrs(nm, datas, expected), tpErrs)
 
@@ -200,7 +199,7 @@ fun checkName(nm: PeName, r, expected: Spec|None)
 # every candidate's fully-qualified name says which reading each one selects.
 fun severalNameErrs(nm: PeName, datas: Bag<Found>, expected: Spec|None): Set<PErr> =>
   !shapeKnown(expected) ? noErrs()
-    : oneErr(nm.penLine, "Ambiguous reference '" + nm.refName
+    : oneErr(nm.peLine, "Ambiguous reference '" + nm.refName
                          + "' — qualify it. Candidates: "
                          + join(dedupeStrs(sort(map(datas, (x) => x.fName))), ", "))
 
@@ -354,8 +353,8 @@ fun firstArrayElem(fs: List<PStmt>) =>
 # say which read and stop. Emitting the read as anything else — its base, as
 # these arms once did — turns a compiler bug into a wrong program (#108).
 fun genDotBug(d: PeDot, what: String): GBundle =>
-  abort<GBundle>("compiler bug: field read `." + d.member + "` at " + d.pedLine.plFile
-                 + "[" + String(d.pedLine.plLine) + ":" + String(d.pedLine.plCol) + "]: " + what)
+  abort<GBundle>("compiler bug: field read `." + d.member + "` at " + d.peLine.plFile
+                 + "[" + String(d.peLine.plLine) + ":" + String(d.peLine.plCol) + "]: " + what)
 
 fun genDot(d: PeDot, r)
   let baseBundle = genExpr(d.base, r)
@@ -437,8 +436,8 @@ fun genArrayReadOn(ar: PeArrayRead, info: (cname: String, elem: Spec, lenName: S
   let objVar = RpStackVar(CgDataPointer(false), "aobj")
   let idxVar = RpStackVar(CgInt(32), "aidx")
   let elem = RpArrayElement(specGenerate(info.elem, r), objVar, info.cname, "array", info.lenName, idxVar, true)
-  let moveOps = arrayOf<Op>(OpMove(objVar, mustResult(objB), false, Dict()),
-                      OpMove(idxVar, mustResult(idxB), false, Dict()))
+  let moveOps = arrayOf<Op>(OpMove(Dict(), objVar, mustResult(objB), false),
+                      OpMove(Dict(), idxVar, mustResult(idxB), false))
   ret bundleJoin(bundleJoin(objB, idxB), GBundle(list2(objVar, idxVar), moveOps, elem, List(), List()))
 
 fun genLazy(lz: PeLazy, r)
@@ -461,6 +460,6 @@ fun foundIsGlobalScope(f: Found|None) => match(f)
 
 fun genLazyForce(irT, stubRef)
   let svResult = RpStackVar(irT, "$force_result")
-  let call = OpCall(RpGlobalFunction(fetchFunctionName(irT), stubRef, false, None, false, false),
-                    RpNewStruct(List()), svResult, false, false, None, Dict())
+  let call = OpCall(Dict(), RpGlobalFunction(fetchFunctionName(irT), stubRef, false, None, false, false),
+                    RpNewStruct(List()), svResult, false, false, None)
   ret GBundle(list1(svResult), arrayOf<Op>(call), svResult, List(), List())

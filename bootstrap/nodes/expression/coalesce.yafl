@@ -48,7 +48,7 @@ fun coalesceOn(qq: PeCoalesce, subj: ExprOut, st, r,
 fun coalesceStay(qq: PeCoalesce, subj: ExprOut, r,
                  expected)
   let fb = compileExpr(qq.qqFallback, r, expected)
-  ret ExprOut(PeCoalesce(subj.eoExpr, fb.eoExpr, qq.peqqLine),
+  ret ExprOut(PeCoalesce(qq.peLine, subj.eoExpr, fb.eoExpr),
               concat(subj.eoGlobals, fb.eoGlobals),
               mergeHints(subj.eoHints, fb.eoHints))
 
@@ -69,10 +69,10 @@ fun coalesceDesugar(qq: PeCoalesce, narrowed, r,
                     expected: Spec|None): ExprOut
   let subject = qq.qqSubject
   let fallback = qq.qqFallback
-  let lr = qq.peqqLine
-  let fl = exprLine(fallback)
+  let lr = qq.peLine
+  let fl = fallback.peLine
   let binder = "$qq" + hash6(fl.plFile, fl.plLine, fl.plCol)
-  let hit = PArm(binder, narrowed, PeName(binder, List(), lr),
+  let hit = PArm(binder, narrowed, PeName(lr, binder, List()),
                  List(), None, lr, List(), inventedAt(lr))
   let els = PArm("", None, fallback, List(), None, lr, List(), inventedAt(lr))
   # The arms MUST be given a target. A match's arms converge on the RECEIVER's
@@ -83,7 +83,7 @@ fun coalesceDesugar(qq: PeCoalesce, narrowed, r,
   let target = match(expected)
     (e2: Spec) => e2
     ()         => join(narrowed, exprType(fallback, r))
-  ret compileMatch(PeMatch(subject, list2(hit, els), lr, List()), r, target)
+  ret compileMatch(PeMatch(lr, subject, list2(hit, els), List()), r, target)
 
 # `a ?? b` — the subject's non-None part and the fallback as the arms of a
 # branch, exactly the type of the match it becomes, so nothing shifts when the

@@ -191,10 +191,10 @@ fun egStubClass(a: CgApp, stub: String): String => match(appGlobal(a, stub))
 
 # The read of an eager global: a plain load of the stub's value.
 fun egLoad(a: CgApp, s2: FetchSite): Op
-  ret OpMove(s2.fsRegister,
+  ret OpMove(Dict(), s2.fsRegister,
              RpObjectField(egResultOf(a, s2.fsFetch), s2.fsObject, egStubClass(a, s2.fsStub),
                            "value", None, false, false),
-             false, Dict())
+             false)
 
 fun egIsEagerFetch(op: Op, eager: StrSet): Bool => match(egFetchSite(op))
   (s2: FetchSite) => setHas(eager, s2.fsStub)
@@ -220,7 +220,7 @@ fun egForceOf(a: CgApp, stub: String, i: Int): EgForce
   let ty = egResultOf(a, fetchName)
   let var = RpStackVar(ty, "$init" + String(i))
   let fetch = RpGlobalFunction(fetchName, RpGlobalVar(CgDataPointer(false), stub), false, None, false, false)
-  ret EgForce(var.name, ty, OpCall(fetch, RpNewStruct(List()), var, false, true, None, Dict()))
+  ret EgForce(var.name, ty, OpCall(Dict(), fetch, RpNewStruct(List()), var, false, true, None))
 
 fun [tail] egForced(a: CgApp, order: List<String>, i: Int, acc: List<EgForce>): List<EgForce> => match(head(order))
   (stub: String) => egForced(a, dropOne(order), i + 1, append(acc, egForceOf(a, stub, i)))
@@ -230,10 +230,10 @@ fun egStartFunction(a: CgApp, order: List<String>, mainName: String): CgFunction
   let mainFn = forceFn(appFunction(a, mainName))
   let forced = egForced(a, order, 0, List())
   let result = RpStackVar(mainFn.fnResult, "$result")
-  let callMain = OpCall(RpGlobalFunction(mainName, None, false, None, false, false),
-                        RpNewStruct(List()), result, false, false, None, Dict())
+  let callMain = OpCall(Dict(), RpGlobalFunction(mainName, None, false, None, false, false),
+                        RpNewStruct(List()), result, false, false, None)
   let calls = fold(forced, Array<Op>(), (acc: Array<Op>, x: EgForce) => push<Op>(acc, x.efCall))
-  let ops = push<Op>(push<Op>(calls, callMain), OpReturn(result, Dict()))
+  let ops = push<Op>(push<Op>(calls, callMain), OpReturn(Dict(), result))
   let vars = concat(map(forced, (x) => CgField(x.efVar, x.efType)),
                     list1(CgField("$result", mainFn.fnResult)))
   ret CgFunction(egStartName,
@@ -251,9 +251,9 @@ fun egMainName(ops: Array<Op>): String => match(head(ops))
 
 # The entry point's first op calls main; it calls `__start__` instead.
 fun egRetarget(ops: Array<Op>): Array<Op> => match(head(ops))
-  (c: OpCall) => egReplaceFirst(ops, OpCall(RpGlobalFunction(egStartName, None, false, None, false, false),
+  (c: OpCall) => egReplaceFirst(ops, OpCall(c.opSavedVars, RpGlobalFunction(egStartName, None, false, None, false, false),
                                             c.callParameters, c.callRegister, c.callMusttail, c.callImpure,
-                                            c.callResultType, c.callSavedVars))
+                                            c.callResultType))
   (o: Op)     => ops
   ()          => ops
 

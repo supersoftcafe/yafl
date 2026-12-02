@@ -97,7 +97,7 @@ fun emArm(st0: GEmit, resolver: Resolver, resultType: Spec|None, arm: PArm,
   # through to the next arm exactly like a failed stage.
   let st4 = emGuard(st3, armResolver, arm, idx, nextLabel)
   let st5 = emBody(st4, armResolver, resultType, arm, None, prefix)
-  ret emOp1(st5, OpLabel(nextLabel, Dict()))
+  ret emOp1(st5, OpLabel(Dict(), nextLabel))
 
 fun [tail] emStages(st, stages: List<List<RParam>>, stageNo: Int,
                     idx: Int, armLabel, nextLabel) => match(head(stages))
@@ -109,9 +109,9 @@ fun [tail] emStages(st, stages: List<List<RParam>>, stageNo: Int,
   ()                     => st
 
 fun emStage(st: GEmit, guards: List<RParam>, passLabel, nextLabel)
-  let withGuards = fold(guards, st, (acc, guard) => emOp1(acc, OpJumpIf(passLabel, guard, false, Dict())))
-  let withJump = emOp1(withGuards, OpJump(nextLabel, Dict()))
-  ret emOp1(withJump, OpLabel(passLabel, Dict()))
+  let withGuards = fold(guards, st, (acc, guard) => emOp1(acc, OpJumpIf(Dict(), passLabel, guard, false)))
+  let withJump = emOp1(withGuards, OpJump(Dict(), nextLabel))
+  ret emOp1(withJump, OpLabel(Dict(), passLabel))
 
 # ── multi_entry_arm(arm, entries, bound_ctype) ──────────────────────────────
 # One arm with several entry edges, each binding a DIFFERENT value — the
@@ -126,15 +126,15 @@ fun emMultiEntryArm(st0: GEmit, resolver, resultType: Spec|None,
   let nextLabel = "match_next_" + String(idx)
   let bodyLabel = "match_armbody_" + String(idx)
   let st1 = emEntryGuards(ni.niState, entries, idx, 0)
-  let st2 = emOp1(st1, OpJump(nextLabel, Dict()))
+  let st2 = emOp1(st1, OpJump(Dict(), nextLabel))
   let st3 = emEntryLabelJumps(st2, entries, idx, 0, bodyLabel)
   let armSv = RpStackVar(boundCtype, armUniqueName(arm))
-  let st4 = emOp1(emStackVar(st3, armSv), OpLabel(bodyLabel, Dict()))
-  let st5 = emOp1(st4, OpPhi(armSv, phiSourcesOf(entries, idx), Dict()))
+  let st4 = emOp1(emStackVar(st3, armSv), OpLabel(Dict(), bodyLabel))
+  let st5 = emOp1(st4, OpPhi(Dict(), armSv, phiSourcesOf(entries, idx)))
   let armResolver = bindingScope(arm, arm.armType, resolver)
   let st6 = emGuard(st5, armResolver, arm, idx, nextLabel)
   let st7 = emBody(st6, armResolver, resultType, arm, None, "arm" + String(idx))
-  ret emOp1(st7, OpLabel(nextLabel, Dict()))
+  ret emOp1(st7, OpLabel(Dict(), nextLabel))
 
 fun entryLabel(idx: Int, k: Int) => "match_arm_" + String(idx) + "_m" + String(k)
 
@@ -146,20 +146,20 @@ fun emEntryGuards(st, es: List<GEntry>, idx: Int, k): GEmit =>
 fun emEntry(st, e: GEntry, idx: Int, k: Int): GEmit
   let st1 = emEntryStages(st, e.geStages, idx, k, 0)
   ret sizeAtLeast(e.geStages, 2)
-    ? emOp1(emOp1(st1, OpJump(missLabel(idx, k), Dict())), OpLabel(missLabel(idx, k), Dict()))
+    ? emOp1(emOp1(st1, OpJump(Dict(), missLabel(idx, k))), OpLabel(Dict(), missLabel(idx, k)))
     : st1
 
 fun [tail] emEntryStages(st, ss: List<List<RParam>>, idx: Int, k: Int, stageNo: Int): GEmit => match(head(ss))
   (jumps: List<RParam>) => isEmpty(dropOne(ss))
     ? emJumpsTo(st, jumps, entryLabel(idx, k))
     : emEntryStages(emOp1(emOp1(emJumpsTo(st, jumps, entryStageLabel(idx, k, stageNo)),
-                                OpJump(missLabel(idx, k), Dict())),
-                          OpLabel(entryStageLabel(idx, k, stageNo), Dict())),
+                                OpJump(Dict(), missLabel(idx, k))),
+                          OpLabel(Dict(), entryStageLabel(idx, k, stageNo))),
                     dropOne(ss), idx, k, stageNo + 1)
   ()                    => st
 
 fun emJumpsTo(st, guards: List<RParam>, label: String): GEmit
-  ret fold(guards, st, (acc, guard) => emOp1(acc, OpJumpIf(label, guard, false, Dict())))
+  ret fold(guards, st, (acc, guard) => emOp1(acc, OpJumpIf(Dict(), label, guard, false)))
 
 fun missLabel(idx: Int, k: Int) => "match_miss_" + String(idx) + "_m" + String(k)
 
@@ -168,7 +168,7 @@ fun entryStageLabel(idx: Int, k: Int, stageNo: Int)
 
 fun emEntryLabelJumps(st: GEmit, es: List<GEntry>, idx: Int, k, bodyLabel): GEmit =>
   fold(es, (st = st, k = k),
-       (st2, x) => (st = emOp1(emOp1(st2.st, OpLabel(entryLabel(idx, st2.k), Dict())), OpJump(bodyLabel, Dict())), k = st2.k + 1)).st
+       (st2, x) => (st = emOp1(emOp1(st2.st, OpLabel(Dict(), entryLabel(idx, st2.k))), OpJump(Dict(), bodyLabel)), k = st2.k + 1)).st
 
 fun phiSourcesOf(es: List<GEntry>, idx: Int) => phiSourcesLoop(es, idx, 0, List())
 
@@ -188,9 +188,9 @@ fun emGuardOn(st: GEmit, armResolver, guard, idx: Int, nextLabel)
   let gb = withPrefix(genExpr(guard, armResolver), "arm" + String(idx) + "guard")
   let withG = emAdd(st, gb)
   let passLabel = "match_guardpass_" + String(idx)
-  let withJ = emOp1(withG, OpJumpIf(passLabel, mustResult(gb), false, Dict()))
-  let withN = emOp1(withJ, OpJump(nextLabel, Dict()))
-  ret emOp1(withN, OpLabel(passLabel, Dict()))
+  let withJ = emOp1(withG, OpJumpIf(Dict(), passLabel, mustResult(gb), false))
+  let withN = emOp1(withJ, OpJump(Dict(), nextLabel))
+  ret emOp1(withN, OpLabel(Dict(), passLabel))
 
 # `guard_to_fallback`: route a passing guard straight to the fallback body —
 # used when one arm handles both an early dispatch case (NULL) and the
@@ -203,7 +203,7 @@ fun emGuardToFallback(st, guard)
   let fl = match(st1.geFallbackLabel)
     (fl2: String) => fl2
     ()             => ""   # unreachable: emAssignFallbackLabel always sets one
-  ret emOp1(st1, OpJumpIf(fl, guard, false, Dict()))
+  ret emOp1(st1, OpJumpIf(Dict(), fl, guard, false))
 
 fun emAssignFallbackLabel(st: GEmit)
   let ni = emNextIndex(st)
@@ -216,11 +216,11 @@ fun emAssignFallbackLabel(st: GEmit)
 fun emFallback(st0, resolver, resultType,
               arm: PArm|None, bind: GBind|None, abortReason)
   let st1 = match(st0.geFallbackLabel)
-    (fl: String) => emOp1(st0, OpLabel(fl, Dict()))
+    (fl: String) => emOp1(st0, OpLabel(Dict(), fl))
     ()            => st0
   ret match(arm)
     (a: PArm) => emBody(st1, resolver, resultType, a, bind, "else")
-    ()         => emOp1(st1, OpAbort(abortReason, Dict()))
+    ()         => emOp1(st1, OpAbort(Dict(), abortReason))
 
 # ── internals: __body ───────────────────────────────────────────────────────
 # Binding bundle (if any), the arm body generated TO the shared slot type (so
@@ -241,11 +241,11 @@ fun emBody(st0: GEmit, resolver: Resolver, resultType: Spec|None, arm: PArm,
   let st3 = match(bodyBundle.gbResult)
     (rv: RParam) => emArmResult(st2, prefix, rv)
     ()            => st2
-  ret bundleBottom(bodyBundle) ? st3 : emOp1(st3, OpJump(matchEndLabel(), Dict()))
+  ret bundleBottom(bodyBundle) ? st3 : emOp1(st3, OpJump(Dict(), matchEndLabel()))
 
 fun emArmResult(st: GEmit, prefix, rv)
   let exitLabel = prefix + "_exit"
-  let withLabel = emOp1(st, OpLabel(exitLabel, Dict()))
+  let withLabel = emOp1(st, OpLabel(Dict(), exitLabel))
   # Arm order: these become the join Phi's sources, one per arm.
   ret GEmit(withLabel.geBundle,
             append(withLabel.geArmResults, ArmResult(exitLabel, rv)),
@@ -264,7 +264,7 @@ fun bindSubjectOn(resolver: Resolver, arm: PArm, boundType: Spec, value: RParam)
   let armCtype = specGenerate(boundType, resolver)
   let value2 = adjustBoundValue(armCtype, value)
   let armSv = RpStackVar(armCtype, armUniqueName(arm))
-  let bundle = GBundle(list1(armSv), arrayOf<Op>(OpMove(armSv, value2, false, Dict())), None, List(), List())
+  let bundle = GBundle(list1(armSv), arrayOf<Op>(OpMove(Dict(), armSv, value2, false)), None, List(), List())
   ret GBind(bundle, bindingScope(arm, boundType, resolver))
 
 # A unit-typed arm in a pointer union (the `None` of `Box|None`) carries no
@@ -294,7 +294,7 @@ fun bindFromSlotsOn(resolver, arm: PArm, armCtype,
                     slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv)
   let armValue = reconstructFromSlots(armCtype, slotAssignments, slotFields, sv, 0).rfValue
   let armSv = RpStackVar(armCtype, armUniqueName(arm))
-  let bundle = GBundle(list1(armSv), arrayOf<Op>(OpMove(armSv, armValue, false, Dict())), None, List(), List())
+  let bundle = GBundle(list1(armSv), arrayOf<Op>(OpMove(Dict(), armSv, armValue, false)), None, List(), List())
   ret match(arm.armType)
     (ty: Spec) => GBind(bundle, bindingScope(arm, ty, resolver))
     ()          => GBind(bundle, resolver)   # unreachable: a typed arm always carries armType
@@ -346,13 +346,13 @@ fun reconstructFieldsStep(st: (offset: Int, acc: List<RpNamedValue>), f: CgField
 
 fun emFinish(st: GEmit, resultVar: RParam|None) => match(resultVar)
   (rv: RParam) => isEmpty(st.geArmResults)
-    ? bundleJoin(st.geBundle, bundleOps(arrayOf<Op>(OpLabel(matchEndLabel(), Dict()),
-                                                    OpAbort("unreachable match join: every arm transferred control", Dict()))))
+    ? bundleJoin(st.geBundle, bundleOps(arrayOf<Op>(OpLabel(Dict(), matchEndLabel()),
+                                                    OpAbort(Dict(), "unreachable match join: every arm transferred control"))))
     : bundleJoin(st.geBundle, GBundle(list1(rv),
-                                     arrayOf<Op>(OpLabel(matchEndLabel(), Dict()),
-                                                 OpPhi(rv, armResultsToPhi(st.geArmResults), Dict())),
+                                     arrayOf<Op>(OpLabel(Dict(), matchEndLabel()),
+                                                 OpPhi(Dict(), rv, armResultsToPhi(st.geArmResults))),
                                      rv, List(), List()))
-  ()          => bundleJoin(st.geBundle, bundleOp1(OpLabel(matchEndLabel(), Dict())))
+  ()          => bundleJoin(st.geBundle, bundleOp1(OpLabel(Dict(), matchEndLabel())))
 
 fun armResultsToPhi(ars: List<ArmResult>) => map(ars, (a) => OpPhiSource(a.arLabel, a.arValue))
 
@@ -618,7 +618,7 @@ fun genPrimitiveMatch(em0, mt: PeMatch, subjBundle: GBundle, typeName,
   let em1 = genPrimitiveArms(em0, mt.arms, sv, typeName, resultType, r)
   let elseArm = elseArmOf(mt)
   let bind = match(elseArm)
-    (a: PArm) => bindSubject(r, a, SBuiltin(typeName, noLine()), sv)
+    (a: PArm) => bindSubject(r, a, SBuiltin(noLine(), typeName), sv)
     ()         => None
   ret emFallback(em1, r, resultType, elseArm, bind, "primitive match fell through all arms")
 

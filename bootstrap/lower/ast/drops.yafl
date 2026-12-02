@@ -54,9 +54,9 @@ fun drInstanceMembers(ti: PsTraitInstance, r,
                       insts: List<TraitInst>)
   let out = drMembers(ti.tiMembers, r, insts, List(), false)
   ret out.dmChanged
-    ? DrS(PsTraitInstance(ti.tiName, ti.tiAttrs, ti.tiAmbient, ti.tiGens,
+    ? DrS(PsTraitInstance(ti.psLine, ti.tiName, ti.tiAttrs, ti.tiAmbient, ti.tiGens,
                           ti.tiPattern,
-                          ti.tiWheres, out.dmStmts, ti.pstiLine,
+                          ti.tiWheres, out.dmStmts,
                           ti.tiImports),
           true)
     : DrS(ti, false)
@@ -68,9 +68,8 @@ class [final] DrMembers(dmStmts: List<PStmt>, dmChanged: Bool)
 fun drClassMembers(c: PsClass, r, insts: List<TraitInst>)
   let out = drMembers(c.cMembers, r, insts, List(), false)
   ret out.dmChanged
-    ? DrS(PsClass(c.cName, c.cAttrs, c.cGens, c.cParams, c.cImplements,
-                  c.cWheres, out.dmStmts, c.cIsInterface,
-                  c.pscLine, c.cNameAt, c.cAllParents, c.cAllSlots, c.cImports),
+    ? DrS(PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, c.cParams, c.cImplements,
+                  c.cWheres, out.dmStmts, c.cIsInterface, c.cNameAt, c.cAllParents, c.cAllSlots, c.cImports),
           true)
     : DrS(c, false)
 
@@ -304,8 +303,8 @@ fun puLoopStep(a: List<PStmt>, x: PStmt, referenced: List<String>, wheres: List<
 # `body` extended so each drop releases at scope exit: value computed FIRST
 # (a derived view of a dropped handle drains before the close), then the
 # drops, then the saved value is the result.
-fun withDrops(body, drops: List<PStmt>): PExpr
-  let lr = exprLine(body)
+fun withDrops(body: PExpr, drops: List<PStmt>): PExpr
+  let lr = body.peLine
   let keep = "$drop_keep@" + hash6(lr.plFile, lr.plLine, lr.plCol)
   let stmts0 = blockStmtsOf2(body)
   let value0 = blockValueOf(body)
@@ -313,10 +312,10 @@ fun withDrops(body, drops: List<PStmt>): PExpr
   # that saves its value, then the drop calls.
   let stmts = concat(
       append(stmts0,
-           PsLet(keep, List(), List(), None,
-                 value0, "", List(), lr, inventedAt(lr))),
+           PsLet(lr, keep, List(), List(), None,
+                 value0, "", List(), inventedAt(lr))),
       dropCalls(drops, List()))
-  ret PeBlock(stmts, PeName(keep, List(), lr), "", lr)
+  ret PeBlock(lr, stmts, PeName(lr, keep, List()), "")
 
 fun blockStmtsOf2(body) => match(body)
   (bk: PeBlock) => bk.blockStmts
@@ -357,7 +356,7 @@ fun drBalLoopStep(st: (body: PExpr, changed: Bool), x: PStmt) => match(x)
 # before it (an early `ret`) never held it, so the accounting starts after it
 # and the statements up to it pass through. A parameter has no declaring
 # statement — it is held from the top.
-fun drBalance(body, let2: PsLet)
+fun drBalance(body: PExpr, let2: PsLet)
   let stmts = blockStmtsOf2(body)
   let start = drBindingEnd(stmts, let2.lName, 1)
   let out = drEnsureStmts(drop(stmts, start), blockValueOf(body),
@@ -365,7 +364,7 @@ fun drBalance(body, let2: PsLet)
   if !out.bsOk || !out.bsDid
     ret DrE(body, false)
   ret match(out.bsValue)
-    (v: PExpr) => DrE(PeBlock(out.bsStmts, v, "", exprLine(body)), true)
+    (v: PExpr) => DrE(PeBlock(body.peLine, out.bsStmts, v, ""), true)
     ()         => DrE(body, false)
 
 fun drBail() => DrBs(List(), None, false, false)
@@ -429,7 +428,7 @@ fun drEnsureRet(rt: PsRet, rest, value,
     ret drBail()
   let nv = need == 1 ? withDrops(fx.bxExpr, oneDrop(let2)) : fx.bxExpr
   ret DrBs(drCopyRestB(rest, append(acc,
-                                PsRet(nv, rt.psrLine))),
+                                PsRet(rt.psLine, nv))),
            value, did || fx.bxDid || need == 1, true)
 
 fun drCopyRestB(ss: List<PStmt>, acc: List<PStmt>) =>
@@ -460,7 +459,7 @@ fun drEnsureIf(i2: PsIf, consumed, later, let2: PsLet)
   let fb = drEnsureBranch(i2.ifFalse, consumed, later, let2)
   if !fb.bsOk
     ret DrBi(i2, false, false)
-  ret DrBi(PsIf(i2.ifCond, tb.bsStmts, fb.bsStmts, i2.psifLine),
+  ret DrBi(PsIf(i2.psLine, i2.ifCond, tb.bsStmts, fb.bsStmts),
            tb.bsDid || fb.bsDid, true)
 
 # The condition consumed it; any branch re-use is the checker's error.
@@ -472,7 +471,7 @@ fun drEnsureIfCond(i2: PsIf, consumed, later, let2: PsLet)
   let fx = drFixExpr(i2.ifCond, let2)
   if !fx.bxOk
     ret DrBi(i2, false, false)
-  ret DrBi(PsIf(fx.bxExpr, i2.ifTrue, i2.ifFalse, i2.psifLine), fx.bxDid,
+  ret DrBi(PsIf(i2.psLine, fx.bxExpr, i2.ifTrue, i2.ifFalse), fx.bxDid,
            true)
 
 fun drEnsureBranch(blk, consumed, later,
@@ -576,10 +575,6 @@ fun drFixMatch(st: DrFix, mt: PeMatch, let2: PsLet): (s: DrFix, r: PExpr|None)
 # `instance [ambient]`; a `[linear] T` binding through the enclosing fn's
 # `where Drop<T>`.
 fun dropCall(let2: PsLet)
-  ret PsAction(PeCall(PeName("drop", List(), let2.pslLine),
-                      PeTuple(prepend(madeEntry("", false,
-                                             PeName(let2.lName, List(),
-                                                    let2.pslLine)), List()),
-                              let2.pslLine),
-                      let2.pslLine, None),
-               let2.pslLine)
+  ret PsAction(let2.psLine, PeCall(let2.psLine, PeName(let2.psLine, "drop", List()),
+                      PeTuple(let2.psLine, prepend(madeEntry("", false,
+                                             PeName(let2.psLine, let2.lName, List())), List())), None))

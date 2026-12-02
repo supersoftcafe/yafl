@@ -113,7 +113,7 @@ fun withoutLocals(hints: Dict<String, List<Hint>>,
 # Baz<Int>). Both tables ground one inheritance level per PASS — a parent's
 # own tables settled on an earlier pass — and both are program identity, so
 # the fixpoint is not done until they are.
-fun compileClass(c, r0): StmtOut
+fun compileClass(c: PsClass, r0): StmtOut
   let r = classScope(c, r0)
   let inh = findClassesOrError(c.cImplements, r)
   let allSlots = overrideInheritedSlots(r0, createSlotsFromMembers(c),
@@ -127,12 +127,12 @@ fun compileClass(c, r0): StmtOut
   # (a member declares no generics/wheres of its own — vtable slots have
   # fixed signatures); the stored statement keeps none.
   let members = compileStmts(withOwnerWheres(c.cMembers, c.cWheres),
-                             genScope(c.cGens, c.cWheres, RClassBody(c, r0)), None,
+                             genScope(c.cGens, c.cWheres, RClassBody(r0, c)), None,
                              List(), List())
-  ret StmtOut(PsClass(c.cName, c.cAttrs, c.cGens, stmtOr(params, c.cParams),
+  ret StmtOut(PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, stmtOr(params, c.cParams),
                       resolvedImplements(inh, List()),
                       wheres.psSpecs, stripOwnerWheres(members.slStmts, c.cWheres),
-                      c.cIsInterface, c.pscLine, c.cNameAt, allParents, allSlots,
+                      c.cIsInterface, c.cNameAt, allParents, allSlots,
                       c.cImports),
               concat(params.soExtra,
                      concat(wheres.psGlobals, members.slGlobals)),
@@ -146,9 +146,8 @@ fun withOwnerWheres(ms: List<PStmt>, wheres: List<Spec>): List<PStmt>
   ret map(ms, (m) => ownerWhereFn(m, wheres))
 
 fun ownerWhereFn(m, wheres) => match(m)
-  (f: PsFun) => PsFun(f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
-                      f.fRet, isEmpty(wheres) ? f.fWheres : wheres,
-                      f.psfLine, f.fNameAt, f.fRetInferred, f.fNested,
+  (f: PsFun) => PsFun(f.psLine, f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
+                      f.fRet, isEmpty(wheres) ? f.fWheres : wheres, f.fNameAt, f.fRetInferred, f.fNested,
                       f.fImports, false)
   (o: PStmt) => m
 
@@ -156,8 +155,8 @@ fun stripOwnerWheres(ms, wheres: List<Spec>): List<PStmt>
   ret isEmpty(wheres) ? ms : map(ms, strippedWhereFn)
 
 fun strippedWhereFn(m) => match(m)
-  (f: PsFun) => PsFun(f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
-                      f.fRet, List(), f.psfLine, f.fNameAt, f.fRetInferred,
+  (f: PsFun) => PsFun(f.psLine, f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
+                      f.fRet, List(), f.fNameAt, f.fRetInferred,
                       f.fNested, f.fImports, f.fGlobal)
   (o: PStmt) => m
 
@@ -222,9 +221,9 @@ fun compileEnum(e: PsEnum, r0): StmtOut
     : List<PStmt>()
   # The constructor returns the ROOT statement type — narrow back to the
   # variant to run the layout over the freshly compiled node.
-  ret StmtOut(layoutEnum(PsEnum(e.eName, e.eAttrs, e.eGens,
+  ret StmtOut(layoutEnum(PsEnum(e.psLine, e.eName, e.eAttrs, e.eGens,
                                 stmtOr(params, e.eParams),
-                                variants.slStmts, e.eHasParams, e.pseLine, e.eNameAt,
+                                variants.slStmts, e.eHasParams, e.eNameAt,
                                 None, None, e.eImports)),
               concat(glb, derived), noHints())
 
@@ -237,7 +236,7 @@ fun layoutEnum(t2: PsEnum)
 # never stored (identity vs state, user ruling 08-08): a reader that derives
 # from the CURRENT statement can never see a stale copy. Mirror of Python's
 # EnumStatement.derive_all_fields.
-fun deriveAllFields(e: PsEnum) => prepend(SField("$tag", SBuiltin("int32", e.pseLine)),
+fun deriveAllFields(e: PsEnum) => prepend(SField("$tag", SBuiltin(e.psLine, "int32")),
                                           collectDataFields(e))
 
 # The per-pass fields provider: root name -> derived fields, memoized for the
@@ -324,12 +323,11 @@ fun hasFieldNamed(fs: List<SField>, name: String) => any(fs, (x) => x.sfName == 
 # recursively onto every variant. Fields are DERIVED — never assigned
 # (identity vs state).
 fun assignSpecs(e: PsEnum, root, allLeaves, path: List<String>)
-  ret PsEnum(e.eName, e.eAttrs, e.eGens, e.eParams,
+  ret PsEnum(e.psLine, e.eName, e.eAttrs, e.eGens, e.eParams,
              assignAllSpecs(e.eVariants, root, allLeaves, path,
                             List()),
-             e.eHasParams, e.pseLine, e.eNameAt, root,
-             SEnum(root, collectLeafNames(e), allLeaves, List(),
-                   e.pseLine, path),
+             e.eHasParams, e.eNameAt, root,
+             SEnum(e.psLine, root, collectLeafNames(e), allLeaves, List(), path),
              e.eImports)
 
 fun assignAllSpecs(vs: List<PStmt>, root, allLeaves, parent: List<String>,
@@ -381,9 +379,8 @@ fun [tail] gatherArms(ss: List<PStmt>, arms: List<PStmt>, i) => match(head(ss))
 fun finishFold(i: PsIf, arms: List<PStmt>, elseBody: List<PStmt>|None,
                rest) => isEmpty(arms) && elseBody is None
   ? FoldedChain(i, rest)
-  : FoldedChain(PsIf(i.ifCond, i.ifTrue,
-                     nestArms(arms, elseTail(elseBody)),
-                     i.psifLine),
+  : FoldedChain(PsIf(i.psLine, i.ifCond, i.ifTrue,
+                     nestArms(arms, elseTail(elseBody))),
                 rest)
 
 fun elseTail(elseBody: List<PStmt>|None) => match(elseBody)
@@ -396,7 +393,7 @@ fun nestArms(armsRev: List<PStmt>, tail2) =>
   fold(armsRev, tail2, nestArmsStep)
 
 fun nestArmsStep(a: List<PStmt>, x: PStmt) => match(x)
-  (ei: PsElseIf) => List<PStmt>(PsIf(ei.eiCond, ei.eiStmts, a, ei.pseiLine))
+  (ei: PsElseIf) => List<PStmt>(PsIf(ei.psLine, ei.eiCond, ei.eiStmts, a))
   (o: PStmt)     => a
 
 # ── lists ───────────────────────────────────────────────────────────────────

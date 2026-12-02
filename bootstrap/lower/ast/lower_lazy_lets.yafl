@@ -62,7 +62,7 @@ fun pngStmt(st: PStmt, r: Resolver): PStmt => match(st)
   (let2: PsLet) => pngOne(let2, r)
   (o: PStmt)    => st
 
-fun pngOne(let2, r)
+fun pngOne(let2: PsLet, r)
   if isDeferredInit(let2)
     ret let2
   let promotable = match(let2.lDefault)
@@ -73,9 +73,9 @@ fun pngOne(let2, r)
   if !promotable
     ret let2
   # Attributes are asked only whether they are present, so order is free.
-  ret PsLet(let2.lName, prepend(PAttr("lazy", None), let2.lAttrs),
+  ret PsLet(let2.psLine, let2.lName, prepend(PAttr("lazy", None), let2.lAttrs),
             let2.lGens, let2.lType, let2.lDefault, let2.lArrayLen,
-            let2.lWheres, let2.pslLine, let2.lNameAt, let2.lTypeInferred, let2.lImports)
+            let2.lWheres, let2.lNameAt, let2.lTypeInferred, let2.lImports)
 
 # ── the forward-reference check ──────────────────────────────────────────────
 # A [lazy] body that forward-references a NON-lazy let in the SAME block would
@@ -142,7 +142,7 @@ fun clfRef(acc, x, let2: PsLet, i,
   # no-op in a Set. That replaced an O(n) walk doing a SUBSTRING match on
   # every accumulated error.
   (nm: PeName) => clfBad(nm.refName, i, decls)
-    ? add(acc, PErr(let2.pslLine,
+    ? add(acc, PErr(let2.psLine,
         "[lazy] let '" + let2.lName + "' forward-references non-lazy let '"
           + nm.refName + "'. Mark '" + nm.refName
           + "' as [lazy], or move its declaration before '" + let2.lName
@@ -193,7 +193,7 @@ fun lllAdd(acc, let2: PsLet) => match(let2.lType)
 
 fun lllRefCb(x, lazies: OuterTypes): PExpr|None => match(x)
   (nm: PeName) => match(get(lazies.otMap, nm.refName))
-    (t2: Spec) => PeLazy(nm.refName, t2, None, false, nm.penLine)
+    (t2: Spec) => PeLazy(nm.peLine, nm.refName, t2, None, false)
     ()         => None
   (o: PExpr)   => None
 
@@ -205,17 +205,15 @@ fun lllWrapCb(st): PStmt|None => match(st)
 
 fun lllWrapLet(let2: PsLet) => match(let2.lDefault)
   (dv: PExpr) => match(let2.lType)
-    (t2: Spec) => PsLet(let2.lName, let2.lAttrs, let2.lGens, let2.lType,
-                        PeLambda(lllEmptyParams(let2.pslLine), dv,
-                                 let2.pslLine,
-                                 SCallable(STuple(List(),
-                                                  let2.pslLine),
-                                           t2, let2.pslLine)),
-                        let2.lArrayLen, let2.lWheres, let2.pslLine, let2.lNameAt,
+    (t2: Spec) => PsLet(let2.psLine, let2.lName, let2.lAttrs, let2.lGens, let2.lType,
+                        PeLambda(let2.psLine, lllEmptyParams(let2.psLine), dv,
+                                 SCallable(let2.psLine, STuple(let2.psLine, List()),
+                                           t2)),
+                        let2.lArrayLen, let2.lWheres, let2.lNameAt,
                         let2.lTypeInferred, let2.lImports)
     ()         => None
   ()          => None
 
-fun lllEmptyParams(lr) => PsDestructure("_", List(),
-                                        STuple(List(), lr), List(), None, lr,
+fun lllEmptyParams(lr) => PsDestructure(lr, "_", List(),
+                                        STuple(lr, List()), List(), None,
                                         false)

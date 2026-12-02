@@ -57,7 +57,7 @@ fun checkExpr(x, r, expected: Spec|None): Set<PErr> => match(x)
   (f: PeFloat)    => noErrs()
   (b: PeBool)     => noErrs()
   (s2: PeStr)     => noErrs()
-  (rx: PeRegex)   => oneErr(rx.perLine, "internal: regex literal was not lowered (lowering/regexes.py)")
+  (rx: PeRegex)   => oneErr(rx.peLine, "internal: regex literal was not lowered (lowering/regexes.py)")
   (ng: PeNothing) => noErrs()
   (nm: PeName)    => checkName(nm, r, expected)
   (d: PeDot)      => union(checkExpr(d.base, r, None), checkDot(d, r, expected))
@@ -88,11 +88,11 @@ fun checkExpr(x, r, expected: Spec|None): Set<PErr> => match(x)
 
 fun exprType(x, r): Spec|None => match(x)
   (wx: PeWith)   => exprType(wx.withSubject, r)
-  (i: PeInt)       => SBuiltin(intBuiltin(i.precision), i.peiLine)
-  (f: PeFloat)     => SBuiltin(floatBuiltin(f.fPrecision), f.pefLine)
-  (bo: PeBool)     => SBuiltin("bool", bo.pebLine)
-  (st: PeStr)      => SBuiltin("str", st.pesLine)
-  (rx: PeRegex)    => SBuiltin("str", rx.perLine)
+  (i: PeInt)       => SBuiltin(i.peLine, intBuiltin(i.precision))
+  (f: PeFloat)     => SBuiltin(f.peLine, floatBuiltin(f.fPrecision))
+  (bo: PeBool)     => SBuiltin(bo.peLine, "bool")
+  (st: PeStr)      => SBuiltin(st.peLine, "str")
+  (rx: PeRegex)    => SBuiltin(rx.peLine, "str")
   (n: PeNothing)   => None
   # tail_loop lowering only: a loop types as its body; recur is bottom.
   (lp: PeLoop)     => exprType(lp.loopBody, r)
@@ -100,7 +100,7 @@ fun exprType(x, r): Spec|None => match(x)
   # lower_lazy_lets only: the forced value's type; the raw stub when
   # stubOnly.
   (lz: PeLazy)     => lz.lzStubOnly
-    ? SLazyStub(lz.lzTarget, lz.pelzLine)
+    ? SLazyStub(lz.peLine, lz.lzTarget)
     : lz.lzTarget
   (nm: PeName)     => typeOfName(nm, r)
   (d: PeDot)       => typeOfDot(d, r)

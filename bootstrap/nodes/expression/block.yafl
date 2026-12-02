@@ -33,7 +33,7 @@ fun compileBlock(bk: PeBlock, r0, expected): ExprOut
   let ss = compileStmts(stmts, r, expected, List(),
                         List())
   let v = compileExpr(bk.blockValue, r, expected)
-  ret ExprOut(PeBlock(ss.slStmts, v.eoExpr, bk.blockTag, bk.pebkLine),
+  ret ExprOut(PeBlock(bk.peLine, ss.slStmts, v.eoExpr, bk.blockTag),
               concat(ss.slGlobals, v.eoGlobals),
               withoutLocals(mergeHints(ss.slHints, v.eoHints), ss.slStmts))
 
@@ -45,8 +45,8 @@ fun markInnerB(ss: List<PStmt>, acc: List<PStmt>) =>
 fun markOne(st) => match(st)
   (f: PsFun) => f.fNested
     ? st
-    : PsFun(f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody, f.fRet,
-            f.fWheres, f.psfLine, f.fNameAt, f.fRetInferred, true, f.fImports, false)
+    : PsFun(f.psLine, f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody, f.fRet,
+            f.fWheres, f.fNameAt, f.fRetInferred, true, f.fImports, false)
   (o: PStmt) => st
 
 fun checkBlock(bk: PeBlock, r0, expected: Spec|None): Set<PErr>
@@ -66,7 +66,7 @@ fun blockTypeErr(bk: PeBlock, r, expected: Spec|None,
   ret match(expected)
     (want: Spec) => match(exprType(bk.blockValue, r))
       (xt: Spec) => triFalse(assignableEq(r, want, xt))
-        ? oneErr(exprLine(bk.blockValue), "Incorrect type")
+        ? oneErr(bk.blockValue.peLine, "Incorrect type")
         : noErrs()
       ()         => noErrs()
     ()           => noErrs()
@@ -90,7 +90,7 @@ fun unusedWarnsStep(a: Set<PErr>, x: PStmt, referenced: List<String>) => match(x
   (let2: PsLet) => startsWith(bareOfUnique(let2.lName), "_")
              || contains(referenced, let2.lName)
     ? a
-    : add(a, PErr(let2.pslLine,
+    : add(a, PErr(let2.psLine,
                              "'" + bareOfUnique(let2.lName)
                              + "' is never used", true, "unused-variable"))
   (o: PStmt) => a
@@ -106,9 +106,9 @@ fun genBlockTo(bk: PeBlock, r, expected: Spec|None): GBundle
   let slotType = match(expected)
     (e2: Spec) => expected
     ()          => exprType(bk, r)
-  let tag = length(bk.blockTag) == 0 ? "blk@" + hash6(bk.pebkLine.plFile, bk.pebkLine.plLine, bk.pebkLine.plCol) : bk.blockTag
+  let tag = length(bk.blockTag) == 0 ? "blk@" + hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol) : bk.blockTag
   let frame = FrBlock(tag, slotType)
-  let nested = localScope(bk.blockStmts, RGen(frame, r))
+  let nested = localScope(bk.blockStmts, RGen(r, frame))
   let stmtsBundle = genBlockStmts(bk.blockStmts, nested, 0)
   ret isEmpty(stmtsBundle.gbExitSources)
     ? bundleJoin(stmtsBundle, genExprTo(bk.blockValue, nested, slotType))
@@ -140,7 +140,7 @@ fun genBlockReturnsFallThrough(bk: PeBlock, stmtsBundle: GBundle, r, slotType,
 
 fun genBlockReturnsDead(stmtsBundle: GBundle, slotType, r, tag, endLabel, ftExit)
   let ops0 = push<Op>(stmtsBundle.gbOps,
-                   OpAbort("unreachable: every path through the block returned", Dict()))
+                   OpAbort(Dict(), "unreachable: every path through the block returned"))
   ret genBlockAssemble(slotType, r, tag, endLabel, ftExit, ops0, stmtsBundle.gbStackVars, stmtsBundle.gbRecurSources,
                       stmtsBundle.gbExitSources, None, false)
 
@@ -153,14 +153,14 @@ fun genBlockAssemble(slotType: Spec|None, r, tag, endLabel, ftExit,
 # The fall-through label, when the block can reach its end, then the end
 # label — both after everything the block emitted.
 fun genBlockFtLabel(b: Array<Op>, ftExit, reachesEnd: Bool): Array<Op>
-  ret reachesEnd ? push<Op>(b, OpLabel(ftExit, Dict())) : b
+  ret reachesEnd ? push<Op>(b, OpLabel(Dict(), ftExit)) : b
 
 fun genBlockAssembleUnit(ops0: Array<Op>, stackVars0, recur0,
                          endLabel, ftExit, reachesEnd)
   let ops1 = genBlockFtLabel(ops0,
                              ftExit, reachesEnd)
   ret GBundle(stackVars0,
-              push<Op>(ops1, OpLabel(endLabel, Dict())),
+              push<Op>(ops1, OpLabel(Dict(), endLabel)),
               None, recur0, List())
 
 fun genBlockAssembleValued(slotType, r, tag, ops0: Array<Op>, stackVars0,
@@ -179,9 +179,8 @@ fun genBlockAssembleValued(slotType, r, tag, ops0: Array<Op>, stackVars0,
           ExitSource(ftExit, fv))
     : sources0
   let ops2 = pushAll<Op>(ops1,
-                 arrayOf<Op>(OpLabel(endLabel, Dict()),
-                       OpPhi(resultVar, exitSourcesToPhi(sources1),
-                             Dict())))
+                 arrayOf<Op>(OpLabel(Dict(), endLabel),
+                       OpPhi(Dict(), resultVar, exitSourcesToPhi(sources1))))
   ret GBundle(append(
                   stackVars0,
                   resultVar),

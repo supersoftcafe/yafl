@@ -23,13 +23,9 @@ fun checkRecur(as2: List<PExpr>, r, acc: Set<PErr>) =>
 fun [tail] getLoopFrame(r): GenFrame|None => match(r)
   (rg: RGen) => match(rg.rgFrame)
     (fl: FrLoop)  => rg.rgFrame
-    (fb: FrBlock) => getLoopFrame(rg.rgParent)
+    (fb: FrBlock) => getLoopFrame(rg.rlParent)
   (root: RRoot)    => None
-  (d: RData)       => getLoopFrame(d.rdParent)
-  (t2: RTypes)     => getLoopFrame(t2.rtParent)
-  (sc: RScopes)    => getLoopFrame(sc.rsParent)
-  (tr: RTraits)    => getLoopFrame(tr.rtrParent)
-  (cb: RClassBody) => getLoopFrame(cb.rcbParent)
+  (l: RLayer)      => getLoopFrame(l.rlParent)
 
 fun asFrLoop(f: GenFrame|None) => match(f)
   (f2: GenFrame) => asFrLoopOf(f2)
@@ -61,7 +57,7 @@ fun genRecurOn(rc: PeRecur, fl: FrLoop, r): GBundle
   # ported exactly (flagged in the report as a candidate suspected bug,
   # not fixed).
   ret GBundle(step.grBundle.gbStackVars,
-             pushAll<Op>(step.grBundle.gbOps, arrayOf<Op>(OpLabel(exitLabel, Dict()), OpJump("loophead$" + tag, Dict()))),
+             pushAll<Op>(step.grBundle.gbOps, arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), "loophead$" + tag))),
              None,
              append(
                  step.grBundle.gbRecurSources,
@@ -82,5 +78,5 @@ fun genRecurArgsStep(st: (i: Int, bundle: GBundle, phiIns: List<RParam>), arg: P
   let i = st.i
   let ab = withPrefix(genExprTo(arg, r, forceNth<Spec>(specs, i)), "recur" + String(i))
   let phiin = RpStackVar(forceNth(ctypes, i), "phiin$" + tag + "$" + String(k) + "$" + String(i))
-  let withMove = bundleJoin(st.bundle, bundleJoin(ab, bundleFull(list1(phiin), arrayOf<Op>(OpMove(phiin, mustResult(ab), false, Dict())), None)))
+  let withMove = bundleJoin(st.bundle, bundleJoin(ab, bundleFull(list1(phiin), arrayOf<Op>(OpMove(Dict(), phiin, mustResult(ab), false)), None)))
   ret (i = i + 1, bundle = withMove, phiIns = append(st.phiIns, phiin))

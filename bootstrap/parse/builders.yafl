@@ -17,12 +17,12 @@ import Bootstrap::Types
 
 fun hashName(name, lr: PLine) => name + "@" + hash6(lr.plFile, lr.plLine, lr.plCol)
 
-fun oneEntryTuple(x, lr) => PeTuple(prepend(madeEntry("", false, x), List()), lr)
+fun oneEntryTuple(x, lr) => PeTuple(lr, prepend(madeEntry("", false, x), List()))
 
 fun twoEntryTuple(a, b, lr)
-  ret PeTuple(append(append(List(), madeEntry("", false, a)), madeEntry("", false, b)), lr)
+  ret PeTuple(lr, append(append(List(), madeEntry("", false, a)), madeEntry("", false, b)))
 
-fun callNamed(name, args, lr) => PeCall(PeName(name, List(), lr), args, lr, None)
+fun callNamed(name, args, lr) => PeCall(lr, PeName(lr, name, List()), args, None)
 
 # ── __to_call_operators / __fold_binary: `a op b` → `op`(a, b), andNot fold ──
 # The call is at `lr`, where the expression starts; the operator's name is at
@@ -38,7 +38,7 @@ fun foldBinary(op, opLr: PLine, lhs, rhs, lr)
         ()          => opCall(op, opLr, lhs, rhs, lr)
   ret opCall(op, opLr, lhs, rhs, lr)
 
-fun opCall(op, opLr: PLine, lhs, rhs, lr) => PeCall(PeName("`" + op + "`", List(), opLr), twoEntryTuple(lhs, rhs, lr), lr, None)
+fun opCall(op, opLr: PLine, lhs, rhs, lr) => PeCall(lr, PeName(opLr, "`" + op + "`", List()), twoEntryTuple(lhs, rhs, lr), None)
 
 fun andNot(a, b, opLr: PLine, lr) => opCall("&~", opLr, a, b, lr)
 
@@ -83,17 +83,17 @@ let concatCap = 16   # str_concat_n's fixed operand arrays (yafllib/str.c)
 fun lowerInterp(ip: PeInterp): PExpr
   # The operand count rides the walk that builds the operands (no-length ruling).
   let ops = fold(ip.interpParts, (xs = List<PExpr>(), n = 0),
-                 (acc, part) => (xs = append(acc.xs, interpOperand(part, ip.peipLine)), n = acc.n + 1))
-  ret concatOf(ops.xs, ops.n, ip.peipLine)
+                 (acc, part) => (xs = append(acc.xs, interpOperand(part, ip.peLine)), n = acc.n + 1))
+  ret concatOf(ops.xs, ops.n, ip.peLine)
 
 fun interpOperand(part: PInterpPart, lr: PLine): PExpr => match(part)
-  (t2: PipText) => PeStr(t2.ipText, lr, "")
-  (sl: PipSlot) => PeCall(PeName("show", List(), inventedAt(sl.ipLine)), slotArgs(sl), sl.ipLine,
+  (t2: PipText) => PeStr(lr, t2.ipText, "")
+  (sl: PipSlot) => PeCall(sl.ipLine, PeName(inventedAt(sl.ipLine), "show", List()), slotArgs(sl),
                           PoInterpolation(sl.ipText))
 
 # `show`'s arguments for a slot: its expression, and its spec when it has one.
 fun slotArgs(sl: PipSlot): PExpr => match(sl.ipSpec)
-  (sp: String) => twoEntryTuple(sl.ipExpr, PeStr(sp, sl.ipLine, ""), sl.ipLine)
+  (sp: String) => twoEntryTuple(sl.ipExpr, PeStr(sl.ipLine, sp, ""), sl.ipLine)
   ()           => oneEntryTuple(sl.ipExpr, sl.ipLine)
 
 # `n` operands joined: one of them is itself; past the runtime's cap, the
@@ -106,7 +106,7 @@ fun [tail] concatOf(ops: List<PExpr>, n: Int, lr: PLine): PExpr
   if n == 1
     ret match(head(ops))
       (only: PExpr) => only
-      ()            => PeStr("", lr, "")   # unreachable: n counts ops
+      ()            => PeStr(lr, "", "")   # unreachable: n counts ops
   ret joinOps(ops, n, lr)
 
 # The first `k` operands, and the rest.
@@ -119,19 +119,19 @@ fun [tail] splitOps(ops: List<PExpr>, k: Int, first: List<PExpr>): (first: List<
 
 # One str_concat_n over `n` operands.
 fun joinOps(ops: List<PExpr>, n: Int, lr: PLine): PExpr =>
-  PeBuiltinOp(SBuiltin("str", lr), PeStr("str_concat_n", lr, ""),
-              PeTuple(map(prepend(PeInt(n, 32, lr, ""), ops), (o) => madeEntry("", false, o)), lr), lr)
+  PeBuiltinOp(lr, SBuiltin(lr, "str"), PeStr(lr, "str_concat_n", ""),
+              PeTuple(lr, map(prepend(PeInt(lr, n, 32, ""), ops), (o) => madeEntry("", false, o))))
 
 # `l |> stage`: a lambda stage beta-reduces to a Block binding its params
 # from l; a call stage with one `_` placeholder binds l to $pipe@hash and
 # substitutes; any other stage becomes stage(l).
-fun lowerPipe(last, stage)
+fun lowerPipe(last: PExpr, stage: PExpr): PExpr
   let holes = placeholderCount(stage)
   if holes == 1
     ret pipePlaceholder(last, stage)
   ret match(stage)
     (lm: PeLambda) => pipeBeta(last, lm)
-    ()             => PeCall(stage, pipeArgs(last), exprLine(stage), None)
+    ()             => PeCall(stage.peLine, stage, pipeArgs(last), None)
 
 # Whether a stage lowers to blocks that bind the piped value (a lambda, or a
 # call with one `_` placeholder) rather than to a call of the stage.
@@ -140,9 +140,9 @@ fun pipeBindsSubject(stage: PExpr) => match(stage)
   ()             => placeholderCount(stage) == 1
 
 # `l |> f` wraps l in a tuple UNLESS it already is one (Python __to_pipeline).
-fun pipeArgs(last) => match(last)
+fun pipeArgs(last: PExpr): PExpr => match(last)
   (t2: PeTuple) => last
-  (o)           => oneEntryTuple(last, exprLine(last))
+  (o)           => oneEntryTuple(last, last.peLine)
 
 fun placeholderCount(stage: PExpr) => match(stage)
   (c: PeCall) => match(c.parameter)
@@ -161,20 +161,20 @@ fun isHole(x: PExpr) => match(x)
 # _PIPE_TEMP_PREFIX).
 fun pipeTempPrefix() => "$pipe@"
 
-fun pipePlaceholder(last, stage): PExpr
-  let lr = exprLine(stage)
+fun pipePlaceholder(last: PExpr, stage: PExpr): PExpr
+  let lr = stage.peLine
   let tmp = pipeTempPrefix() + hash6(lr.plFile, lr.plLine, lr.plCol)
   let filled = match(stage)
-    (c: PeCall) => PeCall(c.function, fillHole(c.parameter, tmp, lr), c.pecLine, c.pecOrigin)
+    (c: PeCall) => PeCall(c.peLine, c.function, fillHole(c.parameter, tmp, lr), c.pecOrigin)
     (other)     => stage
-  let bind = PsLet(tmp, List(), List(), None, last, "", List(), lr, inventedAt(lr))
-  ret PeBlock(prepend(bind, List()), filled, "", lr)
+  let bind = PsLet(lr, tmp, List(), List(), None, last, "", List(), inventedAt(lr))
+  ret PeBlock(lr, prepend(bind, List()), filled, "")
 
 fun fillHole(param, tmp, lr): PExpr => match(param)
-  (t2: PeTuple) => PeTuple(map(t2.exprs, (en) =>
+  (t2: PeTuple) => PeTuple(t2.peLine, map(t2.exprs, (en) =>
       isHole(en.tupValue)
-        ? PTupEnt(en.tupName, en.tupSpread, PeName(tmp, List(), lr), en.tupLine)
-        : en), t2.petLine)
+        ? PTupEnt(en.tupName, en.tupSpread, PeName(lr, tmp, List()), en.tupLine)
+        : en))
   (other)       => param
 
 # Beta-reduce `l |> (a, b) => body` — CAPTURE-AVOIDING, exactly as parser.py:
@@ -182,13 +182,13 @@ fun fillHole(param, tmp, lr): PExpr => match(param)
 # `l` can resolve to it), and an INNER block binds the lambda's parameters
 # from that name — one target binds it directly, several destructure it.
 fun pipeBeta(last, lm: PeLambda)
-  let lr = lm.pelLine
+  let lr = lm.peLine
   let tmp = pipeTempPrefix() + hash6(lr.plFile, lr.plLine, lr.plCol)
-  let ref = PeName(tmp, List(), lr)
+  let ref = PeName(lr, tmp, List())
   let binder = betaBinder(lm.lamParams, ref, lr)
-  let inner = PeBlock(prepend(binder, List()), lm.lamBody, "", lr)
-  let outer = PsLet(tmp, List(), List(), None, last, "", List(), lr, inventedAt(lr))
-  ret PeBlock(prepend(outer, List()), inner, "", lr)
+  let inner = PeBlock(lr, prepend(binder, List()), lm.lamBody, "")
+  let outer = PsLet(lr, tmp, List(), List(), None, last, "", List(), inventedAt(lr))
+  ret PeBlock(lr, prepend(outer, List()), inner, "")
 
 fun betaBinder(params, ref, lr: PLine) => match(params)
   (d: PsDestructure) => match(head(d.dTargets))
@@ -199,14 +199,14 @@ fun betaBinder(params, ref, lr: PLine) => match(params)
   (o: PStmt)         => o
 
 fun letWithValue(target, value) => match(target)
-  (l: PsLet) => PsLet(l.lName, l.lAttrs, l.lGens, l.lType, value, l.lArrayLen,
-                      l.lWheres, l.pslLine, l.lNameAt)
+  (l: PsLet) => PsLet(l.psLine, l.lName, l.lAttrs, l.lGens, l.lType, value, l.lArrayLen,
+                      l.lWheres, l.lNameAt)
   (o: PStmt) => o
 
 # A DestructureStatement WITH a default value: the holder binds the piped
 # intermediate and its targets destructure it.
 fun destructureWithValue(d: PsDestructure, value)
-  ret PsDestructure(d.dName, d.dAttrs, d.dType, d.dTargets, value, d.psdLine)
+  ret PsDestructure(d.psLine, d.dName, d.dAttrs, d.dType, d.dTargets, value)
 
 # ── class constructors (pyast/utils.create_constructor) ────────────────────
 # Every non-interface class gets a constructor function of its own name whose
@@ -217,55 +217,36 @@ fun classConstructorOf(st) => match(st)
   (o: PStmt)   => o
 
 fun classConstructor(c: PsClass): PStmt
-  let lr = c.pscLine
-  let tps = map<PGen, Spec>(c.cGens, (g2) => SGeneric(g2.genName, false, g2.pgLine))
-  let clsTy = SClass(c.cName, tps, lr)
+  let lr = c.psLine
+  let tps = map<PGen, Spec>(c.cGens, (g2) => SGeneric(g2.pgLine, g2.genName, false))
+  let clsTy = SClass(lr, c.cName, tps)
   let fields = paramsOf(c.cParams)
   let entries = map(fields, ctorEntry)
-  let body = PeBlock(List(), PeNew(clsTy, PeTuple(entries, lr), lr), "", lr)
-  let ctorParams = PsDestructure("_", List(), None,
-                                 map(fields, ctorParam), None, lr)
+  let body = PeBlock(lr, List(), PeNew(lr, clsTy, PeTuple(lr, entries)), "")
+  let ctorParams = PsDestructure(lr, "_", List(), None,
+                                 map(fields, ctorParam), None)
   # The constructor COPIES its class's ImportGroup (create_constructor).
-  ret PsFun(c.cName, List(), c.cGens, ctorParams, body, clsTy, c.cWheres,
-            lr, c.cNameAt, false, false, c.cImports)
+  ret PsFun(lr, c.cName, List(), c.cGens, ctorParams, body, clsTy, c.cWheres, c.cNameAt, false, false, c.cImports)
 
 # An array field is CONSTRUCTED from an initialiser function `(:Int32): Elem`
 # whose results are tabulated into the trailing storage (utils.__constructor_param).
 fun ctorParam(f) => match(f)
   (l: PsLet) => match(arrayElem(l.lType))
     # The initialiser's signature: one Int32 index parameter, element result.
-    (el: Spec) => PsLet(l.lName, l.lAttrs, l.lGens,
-                        SCallable(STuple(prepend(SEntry("",
-                                                        SBuiltin("int32", l.pslLine),
+    (el: Spec) => PsLet(l.psLine, l.lName, l.lAttrs, l.lGens,
+                        SCallable(l.psLine, STuple(l.psLine, prepend(SEntry("",
+                                                        SBuiltin(l.psLine, "int32"),
                                                         None),
-                                                 List()),
-                                         l.pslLine),
-                                  el, l.pslLine),
-                        l.lDefault, l.lArrayLen, l.lWheres, l.pslLine, l.lNameAt)
+                                                 List())),
+                                  el),
+                        l.lDefault, l.lArrayLen, l.lWheres, l.lNameAt)
 
     ()        => l
   (o: PStmt) => o
 
 fun ctorEntry(f) => match(f)
-  (l: PsLet) => madeEntry(l.lName, false, PeName(l.lName, List(), l.pslLine))
-  (o: PStmt) => madeEntry("", false, PeNothing(stmtLine(o)))
-
-fun stmtLine(st) => match(st)
-  (f: PsFun) => f.psfLine
-  (d: PsDestructure) => d.psdLine
-  (l: PsLet) => l.pslLine
-  (c: PsClass) => c.pscLine
-  (e: PsEnum) => e.pseLine
-  (ta: PsTypealias) => ta.pstLine
-  (im: PsImport) => im.psiLine
-  (ns: PsNamespace) => ns.psnLine
-  (r: PsRet) => r.psrLine
-  (i2: PsIf) => i2.psifLine
-  (ei: PsElseIf) => ei.pseiLine
-  (el: PsElse) => el.pselLine
-  (ac: PsAction) => ac.psaLine
-  (fa: PsFieldAssign) => fa.psfaLine
-  (inst: PsTraitInstance) => inst.pstiLine
+  (l: PsLet) => madeEntry(l.lName, false, PeName(l.psLine, l.lName, List()))
+  (o: PStmt) => madeEntry("", false, PeNothing(o.psLine))
 
 # Where a declaration's NAME is written: its token, at its own length. A
 # statement with no name of its own is at its line.
@@ -275,18 +256,17 @@ fun stmtNameAt(st) => match(st)
   (c: PsClass) => c.cNameAt
   (e: PsEnum) => e.eNameAt
   (ta: PsTypealias) => ta.taNameAt
-  (o: PStmt) => stmtLine(o)
+  (o: PStmt) => o.psLine
 
 # ── array accessor (pyast/utils.create_array_accessor) ─────────────────────
 # A class with a trailing array field gains an accessor member `field@hash6r`
 # — a `(Int32): Elem` function reading the element via ArrayRead.
 
-fun withArrayAccessor(c) => match(accessorFor(paramsOf(c.cParams)))
-  (acc: PStmt) => PsClass(c.cName, c.cAttrs, c.cGens, c.cParams, c.cImplements,
+fun withArrayAccessor(c: PsClass) => match(accessorFor(paramsOf(c.cParams)))
+  (acc: PStmt) => PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, c.cParams, c.cImplements,
                           c.cWheres,
                           append(c.cMembers, acc),
-                          c.cIsInterface,
-                          c.pscLine, c.cNameAt, c.cAllParents, c.cAllSlots, c.cImports)
+                          c.cIsInterface, c.cNameAt, c.cAllParents, c.cAllSlots, c.cImports)
   ()           => c
 
 # The accessor is built INSIDE the narrowed arm — a field read through a
@@ -297,7 +277,7 @@ fun accessorFor(ps: List<PStmt>) =>
 
 fun accessorOf(st: PStmt): PStmt|None => match(st)
   (let2: PsLet) => match(arrayElem(let2.lType))
-    (el: Spec) => arrayAccessor(bareName(let2.lName), el, let2.pslLine, let2.lNameAt)
+    (el: Spec) => arrayAccessor(bareName(let2.lName), el, let2.psLine, let2.lNameAt)
     ()         => None
   (o: PStmt)    => None
 
@@ -312,15 +292,15 @@ fun arrayElemOf(t2: Spec) => match(t2)
 # The accessor is named for the field, and is written where the field is.
 fun arrayAccessor(field, elem, lr, nameAt)
   let idxName = hashName("index", lr)
-  let idx = PsLet(idxName, List(), List(), SBuiltin("int32", lr),
-                  None, "", List(), lr, inventedAt(lr))
-  let body = PeBlock(List(),
-                     PeArrayRead(PeName("this", List(), lr),
-                                 PeName(idxName, List(), lr), lr), "", lr)
-  ret PsFun(field + "@" + hash6(lr.plFile, lr.plLine, lr.plCol) + "r",
+  let idx = PsLet(lr, idxName, List(), List(), SBuiltin(lr, "int32"),
+                  None, "", List(), inventedAt(lr))
+  let body = PeBlock(lr, List(),
+                     PeArrayRead(lr, PeName(lr, "this", List()),
+                                 PeName(lr, idxName, List())), "")
+  ret PsFun(lr, field + "@" + hash6(lr.plFile, lr.plLine, lr.plCol) + "r",
             List(), List(),
-            PsDestructure("_", List(), None, prepend(idx, List()), None, lr),
-            body, elem, List(), lr, nameAt)
+            PsDestructure(lr, "_", List(), None, prepend(idx, List()), None),
+            body, elem, List(), nameAt)
 
 fun bareName(name)
   let at = findByte(name, '@', 0)
@@ -357,23 +337,23 @@ fun paramsOf(d) => match(d)
 
 fun leafConstructor(root: PsEnum, leaf: PsEnum, params,
                     grp): PStmt
-  let lr = leaf.pseLine
-  let tps = map<PGen, Spec>(root.eGens, (g2) => SGeneric(g2.genName, false, g2.pgLine))
+  let lr = leaf.psLine
+  let tps = map<PGen, Spec>(root.eGens, (g2) => SGeneric(g2.pgLine, g2.genName, false))
   # A construction builds exactly one variant, so the constructor returns
   # the LEAF type (USER RULING 2026-08-24; parser.py mirror). The
   # representation is unchanged — a leaf-typed value carries the root's
   # struct — so this is a type-system fact only.
-  let retTy = SNamed(leaf.eName, tps, lr)
-  let body = PeBlock(List(),
-                     PeNewEnum(root.eName, leaf.eName,
+  let retTy = SNamed(lr, leaf.eName, tps)
+  let body = PeBlock(lr, List(),
+                     PeNewEnum(lr, root.eName, leaf.eName,
                                map(params, (p) =>
                                  PFieldArg(letName(p),
-                                           PeName(letName(p), List(), lr))),
-                               tps, lr), "", lr)
+                                           PeName(lr, letName(p), List()))),
+                               tps), "")
   # A leaf constructor carries the file's ImportGroup, like any top-level fun.
-  ret PsFun(leaf.eName, List(), root.eGens,
-            PsDestructure("_", List(), None, params, None, lr),
-            body, retTy, List(), lr, leaf.eNameAt, false, false, grp)
+  ret PsFun(lr, leaf.eName, List(), root.eGens,
+            PsDestructure(lr, "_", List(), None, params, None),
+            body, retTy, List(), leaf.eNameAt, false, false, grp)
 
 fun letName(p) => match(p)
   (l: PsLet) => l.lName
@@ -390,7 +370,7 @@ fun letName(p) => match(p)
 # group leads a binary expression — `(a) == b`: the combinators drop the `(`
 # — so Python now uses this rule instead.)
 fun startLine(x: PExpr): PLine => match(x)
-  (c: PeCall)     => earlier(startLine(c.function), c.pecLine)
+  (c: PeCall)     => earlier(startLine(c.function), c.peLine)
   (d: PeDot)      => startLine(d.base)
   (t3: PeTernary) => startLine(t3.condition)
   (pp: PePipe)    => startLine(pipeBindsSubject(pp.pipeStage) ? pp.pipeSubject : pp.pipeStage)
@@ -399,43 +379,14 @@ fun startLine(x: PExpr): PLine => match(x)
   # at `g2`, not at the match node's own line — which is the left's line,
   # a dot's MEMBER position).
   (m2: PeMatch)   => startLine(m2.subject)
-  (other)         => exprLine(x)
+  (other)         => x.peLine
 
 fun earlier(a: PLine, b: PLine): PLine
   ret b.plLine < a.plLine || (b.plLine == a.plLine && b.plCol < a.plCol) ? b : a
 
 # An entry the compiler makes up around `value`: it begins where the value
 # does and marks no source text of its own (Python TupleEntryExpression.invented).
-fun madeEntry(name: String, spread: Bool, value: PExpr): PTupEnt => PTupEnt(name, spread, value, inventedAt(exprLine(value)))
-
-fun exprLine(x) => match(x)
-  (i: PeInt) => i.peiLine
-  (f: PeFloat) => f.pefLine
-  (b: PeBool) => b.pebLine
-  (s2: PeStr) => s2.pesLine
-  (r: PeRegex) => r.perLine
-  (n: PeName) => n.penLine
-  (wx: PeWith) => wx.pewLine
-  (d: PeDot) => d.pedLine
-  (c: PeCall) => c.pecLine
-  (tu: PeTuple) => tu.petLine
-  (t3: PeTernary) => t3.pety
-  (ps: PePinSet) => ps.pepsLine
-  (lm: PeLambda) => lm.pelLine
-  (bk: PeBlock) => bk.pebkLine
-  (m: PeMatch) => m.pemLine
-  (lp: PeLoop) => lp.pelpLine
-  (rc: PeRecur) => rc.percLine
-  (lz: PeLazy) => lz.pelzLine
-  (bo: PeBuiltinOp) => bo.peboLine
-  (ng: PeNothing) => ng.pengLine
-  (ne: PeNewEnum) => ne.penewLine
-  (nw: PeNew) => nw.penwLine
-  (ar: PeArrayRead) => ar.pearLine
-  (cv: PeConvert) => cv.pecvLine
-  (qq: PeCoalesce) => qq.peqqLine
-  (pp: PePipe) => pp.pepiLine
-  (ip: PeInterp) => ip.peipLine
+fun madeEntry(name: String, spread: Bool, value: PExpr): PTupEnt => PTupEnt(name, spread, value, inventedAt(value.peLine))
 
 # ── parse() fixups: namespace qualification, import removal ─────────────────
 # Mirrors parser.py parse()'s tail: imports and namespaces vanish from the
@@ -465,7 +416,7 @@ fun bgLoop(ss: List<PStmt>, cur: List<PStmt>, done: List<List<PStmt>>) =>
 
 fun bgStep(st: (cur: List<PStmt>, done: List<List<PStmt>>), s: PStmt): (cur: List<PStmt>, done: List<List<PStmt>>) => match(s)
   (im: PsImport)    => (cur = append(st.cur, s), done = st.done)
-  (n2: PsNamespace) => (cur = list1(PsImport(n2.nsPath, n2.psnLine)), done = append(st.done, st.cur))
+  (n2: PsNamespace) => (cur = list1(PsImport(n2.psLine, n2.nsPath)), done = append(st.done, st.cur))
   (o: PStmt)        => st
 
 # The walk's state: the current namespace prefix, the import groups of the
@@ -491,22 +442,21 @@ fun fixupStep(fx: Fixup, s: PStmt) => match(s)
 # Attach the ImportGroup to a NAMED statement (the kinds parse() attaches to).
 fun withImports(st, grp) => match(st)
   (f: PsFun)  => with f(fImports = grp)
-  (l: PsLet)  => PsLet(l.lName, l.lAttrs, l.lGens, l.lType, l.lDefault,
-                       l.lArrayLen, l.lWheres, l.pslLine, l.lNameAt, l.lTypeInferred,
+  (l: PsLet)  => PsLet(l.psLine, l.lName, l.lAttrs, l.lGens, l.lType, l.lDefault,
+                       l.lArrayLen, l.lWheres, l.lNameAt, l.lTypeInferred,
                        grp)
-  (c: PsClass) => PsClass(c.cName, c.cAttrs, c.cGens, c.cParams,
+  (c: PsClass) => PsClass(c.psLine, c.cName, c.cAttrs, c.cGens, c.cParams,
                           c.cImplements, c.cWheres, c.cMembers,
-                          c.cIsInterface, c.pscLine, c.cNameAt, c.cAllParents,
+                          c.cIsInterface, c.cNameAt, c.cAllParents,
                           c.cAllSlots, grp)
-  (ta: PsTypealias) => PsTypealias(ta.taName, ta.taAttrs, ta.taGens,
-                                   ta.taType, ta.taWheres, ta.pstLine, ta.taNameAt, grp)
-  (ti: PsTraitInstance) => PsTraitInstance(ti.tiName, ti.tiAttrs,
+  (ta: PsTypealias) => PsTypealias(ta.psLine, ta.taName, ta.taAttrs, ta.taGens,
+                                   ta.taType, ta.taWheres, ta.taNameAt, grp)
+  (ti: PsTraitInstance) => PsTraitInstance(ti.psLine, ti.tiName, ti.tiAttrs,
                                            ti.tiAmbient,
                                            ti.tiGens, ti.tiPattern,
-                                           ti.tiWheres, ti.tiMembers,
-                                           ti.pstiLine, grp)
-  (e: PsEnum) => PsEnum(e.eName, e.eAttrs, e.eGens, e.eParams, e.eVariants,
-                        e.eHasParams, e.pseLine, e.eNameAt, e.eRootName, e.eSpec, grp)
+                                           ti.tiWheres, ti.tiMembers, grp)
+  (e: PsEnum) => PsEnum(e.psLine, e.eName, e.eAttrs, e.eGens, e.eParams, e.eVariants,
+                        e.eHasParams, e.eNameAt, e.eRootName, e.eSpec, grp)
   (other)     => st
 
 # A class emits itself then its constructor (interfaces get neither).
@@ -531,21 +481,20 @@ fun namespacedEnum(e, ns) => match(addNamespace(e, ns))
   (other)      => e
 
 fun addNamespace(st, ns) => match(st)
-  (f: PsFun)  => PsFun(ns + f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
-                       f.fRet, f.fWheres, f.psfLine, f.fNameAt)
-  (l: PsLet)  => PsLet(ns + l.lName, l.lAttrs, l.lGens, l.lType, l.lDefault,
-                       l.lArrayLen, l.lWheres, l.pslLine, l.lNameAt)
-  (c: PsClass) => PsClass(ns + c.cName, c.cAttrs, c.cGens, c.cParams,
+  (f: PsFun)  => PsFun(f.psLine, ns + f.fName, f.fAttrs, f.fGens, f.fParams, f.fBody,
+                       f.fRet, f.fWheres, f.fNameAt)
+  (l: PsLet)  => PsLet(l.psLine, ns + l.lName, l.lAttrs, l.lGens, l.lType, l.lDefault,
+                       l.lArrayLen, l.lWheres, l.lNameAt)
+  (c: PsClass) => PsClass(c.psLine, ns + c.cName, c.cAttrs, c.cGens, c.cParams,
                           c.cImplements, c.cWheres, c.cMembers,
-                          c.cIsInterface, c.pscLine, c.cNameAt)
-  (ta: PsTypealias) => PsTypealias(ns + ta.taName, ta.taAttrs, ta.taGens,
-                                   ta.taType, ta.taWheres, ta.pstLine, ta.taNameAt)
-  (ti: PsTraitInstance) => PsTraitInstance(ns + ti.tiName, ti.tiAttrs,
+                          c.cIsInterface, c.cNameAt)
+  (ta: PsTypealias) => PsTypealias(ta.psLine, ns + ta.taName, ta.taAttrs, ta.taGens,
+                                   ta.taType, ta.taWheres, ta.taNameAt)
+  (ti: PsTraitInstance) => PsTraitInstance(ti.psLine, ns + ti.tiName, ti.tiAttrs,
                                            ti.tiAmbient,
                                            ti.tiGens, ti.tiPattern,
-                                           ti.tiWheres, ti.tiMembers,
-                                           ti.pstiLine, ti.tiImports)
-  (e: PsEnum) => PsEnum(ns + e.eName, e.eAttrs, e.eGens, e.eParams,
+                                           ti.tiWheres, ti.tiMembers, ti.tiImports)
+  (e: PsEnum) => PsEnum(e.psLine, ns + e.eName, e.eAttrs, e.eGens, e.eParams,
                         map(e.eVariants, (v) => addNamespace(v, ns)),
-                        e.eHasParams, e.pseLine, e.eNameAt)
+                        e.eHasParams, e.eNameAt)
   (other)     => st

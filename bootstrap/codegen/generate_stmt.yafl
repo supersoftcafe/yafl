@@ -47,7 +47,7 @@ fun genExprToOpt(x: PExpr|None, r, expected) => match(x)
 
 fun gsStmtLazyAlloc(st, r) => match(st)
   (l: PsLet) => genLazyAlloc(l, r)
-  (o: PStmt) => bundleOp1(OpAbort("generate_lazy_alloc on a non-let", Dict()))
+  (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
 
 # Stub allocation half — at block entry, so forward references inside other
 # lazies see the stub slot pointing at a real heap object.
@@ -58,14 +58,14 @@ fun genLazyAlloc(l: PsLet, r)
   let flagF = RpObjectField(CgDataPointer(false), svStub, cls, "flag", None, true, false)
   let closureF = RpObjectField(CgFuncPointer(false, false), svStub, cls, "closure", None, true, false)
   ret GBundle(list1(svStub),
-              arrayOf<Op>(OpNewObject(cls, svStub, None, false, Dict()),
-                          OpMove(flagF, RpNullPointer(), false, Dict()),
-                          OpMove(closureF, RpZeroOf(CgFuncPointer(false, false)), false, Dict())),
+              arrayOf<Op>(OpNewObject(Dict(), cls, svStub, None, false),
+                          OpMove(Dict(), flagF, RpNullPointer(), false),
+                          OpMove(Dict(), closureF, RpZeroOf(CgFuncPointer(false, false)), false)),
               None, List(), List())
 
 fun gsStmtLazyPopulate(st, r) => match(st)
   (l: PsLet) => genLazyPopulate(l, r)
-  (o: PStmt) => bundleOp1(OpAbort("generate_lazy_populate on a non-let", Dict()))
+  (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
 
 # Closure-population half — at the let's original textual position. The
 # lambdas pass has already turned the RHS into a fun_t-valued expression and
@@ -76,7 +76,7 @@ fun genLazyPopulate(l: PsLet, r)
   let closureBundle = withPrefix(genExprToOpt(l.lDefault, r, None), "closure")
   let svStub = RpStackVar(CgDataPointer(false), l.lName)
   let closureF = RpObjectField(CgFuncPointer(false, false), svStub, cls, "closure", None, false, false)
-  let moveOp = OpMove(closureF, mustResult(closureBundle), false, Dict())
+  let moveOp = OpMove(Dict(), closureF, mustResult(closureBundle), false)
   ret hasAttr(l.lAttrs, "future")
     ? bundleJoin(closureBundle, genFuturePost(irT, svStub, moveOp))
     : bundleJoin(closureBundle,
@@ -90,7 +90,7 @@ fun genFuturePost(irT, svStub, moveOp)
                              RpNewStruct(list1(RpNamedValue("cb", RpGlobalFunction(futureRunnerName(irT), svStub, false, None, false, false)))),
                              CgDataPointer(false))
   ret GBundle(list1(svDiscard),
-              arrayOf<Op>(moveOp, OpMove(svDiscard, post, true, Dict())),
+              arrayOf<Op>(moveOp, OpMove(Dict(), svDiscard, post, true)),
               None, List(), List())
 
 fun stubClassName(t2) => "Lazy$" + irMangle(t2)
@@ -99,7 +99,7 @@ fun futureRunnerName(t2) => "future_run$" + irMangle(t2)
 
 # ── DestructureStatement (lets.py) ──────────────────────────────────────────
 
-fun dPureTupleType(d: PsDestructure) => STuple(map(d.dTargets, dTargetEntry), noLine())
+fun dPureTupleType(d: PsDestructure) => STuple(noLine(), map(d.dTargets, dTargetEntry))
 
 fun dTargetEntry(st) => match(st)
   (l: PsLet)         => SEntry(l.lName, l.lType, l.lDefault)
@@ -125,5 +125,5 @@ fun tcdTarget(st, root, r) => match(st)
 
 fun tcdLeaf(l: PsLet, root, r)
   let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
-  ret GBundle(list1(sv), arrayOf<Op>(OpMove(sv, root, false, Dict())),
+  ret GBundle(list1(sv), arrayOf<Op>(OpMove(Dict(), sv, root, false)),
               None, List(), List())

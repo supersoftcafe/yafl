@@ -78,17 +78,17 @@ fun alSmReturn(r: OpReturn, myTaskField, fnResult,
                subtype: String|None): Array<Op> => match(subtype)
   (st: String) => alIsVoid(fnResult)
     ? alSmComplete(myTaskField)
-    : pushAll<Op>(arrayOf<Op>(OpMove(RpObjectField(fnResult, myTaskField, st, "result", None, false, false),
-                                     r.returnValue, false, Dict())),
+    : pushAll<Op>(arrayOf<Op>(OpMove(Dict(), RpObjectField(fnResult, myTaskField, st, "result", None, false, false),
+                                     r.returnValue, false)),
                   alSmComplete(myTaskField))
   ()            => alSmComplete(myTaskField)
 
 fun alSmComplete(myTaskField): Array<Op>
-  ret arrayOf<Op>(OpMove(alSvDiscard(),
+  ret arrayOf<Op>(OpMove(Dict(), alSvDiscard(),
                    RpRuntimeInvoke("task_complete",
                                    RpNewStruct(list1(RpNamedValue("self", myTaskField))),
                                    CgDataPointer(false)),
-                   true, Dict()),
+                   true),
             OpReturnVoid(Dict()))
 
 fun alIsVoid(t2) => match(t2)
@@ -118,10 +118,10 @@ fun [tail] alPushRange(acc: Array<Op>, ops: Array<Op>, i: Int, n: Int, f: (:Op):
   ret i < n ? alPushRange(push<Op>(acc, f(ops[i])), ops, i + 1, n, f) : acc
 
 fun alHotReturnOne(op, wrapped) => match(op)
-  (r: OpReturn)        => OpReturn(wrapValue(r.returnValue, wrapped), r.returnSavedVars)
+  (r: OpReturn)        => OpReturn(r.opSavedVars, wrapValue(r.returnValue, wrapped))
   (c: OpCall)          => c.callMusttail
-    ? OpCall(c.callFunction, c.callParameters, c.callRegister, true, c.callImpure,
-             wrapped, c.callSavedVars)
+    ? OpCall(c.opSavedVars, c.callFunction, c.callParameters, c.callRegister, true, c.callImpure,
+             wrapped)
     : op
   (x: OpLabel)         => op
   (x: OpMove)          => op
@@ -141,31 +141,31 @@ fun alHotReturnOne(op, wrapped) => match(op)
 # ── per-pattern emit helpers ─────────────────────────────────────────────────
 
 fun alRuntimeDiscard(sv, name, args): Op
-  ret OpMove(sv, RpRuntimeInvoke(name, RpNewStruct(args), CgDataPointer(false)),
-             true, Dict())
+  ret OpMove(Dict(), sv, RpRuntimeInvoke(name, RpNewStruct(args), CgDataPointer(false)),
+             true)
 
 # Task alloc: None → base task_t via task_create; a runtime subtype (task_obj,
 # task_str) → its `<name>_create`; else NewObject + task_init.
 fun alEmitTaskAlloc(svTask, subtype: String|None): Array<Op> => match(subtype)
   (st: String) => isRuntimeTaskSubtype(st)
-    ? arrayOf<Op>(OpMove(svTask,
+    ? arrayOf<Op>(OpMove(Dict(), svTask,
                    RpRuntimeInvoke(st + "_create",
                                    RpNewStruct(list1(RpNamedValue("self", RpNullPointer()))),
-                                   CgDataPointer(false)), false, Dict()))
-    : arrayOf<Op>(OpNewObject(st, svTask, None, false, Dict()),
+                                   CgDataPointer(false)), false))
+    : arrayOf<Op>(OpNewObject(Dict(), st, svTask, None, false),
             alRuntimeDiscard(alSvDiscard(), "task_init",
                              list1(RpNamedValue("task", svTask))))
-  ()            => arrayOf<Op>(OpMove(svTask,
+  ()            => arrayOf<Op>(OpMove(Dict(), svTask,
                    RpRuntimeInvoke("task_create",
                                    RpNewStruct(list1(RpNamedValue("self", RpNullPointer()))),
-                                   CgDataPointer(false)), false, Dict()))
+                                   CgDataPointer(false)), false))
 
 # SM cold-block tail: write idx, register fn$async on the in-flight task
 # (already a clean task_t pointer), return.
 fun alEmitSuspendToAsync(idxField, idx, untaggedTask,
                          fnName): Array<Op>
   let callback = RpGlobalFunction(fnName + "$async", alStateParam(), false, None, false, false)
-  ret arrayOf<Op>(OpMove(idxField, RpInteger(idx, 32), false, Dict()),
+  ret arrayOf<Op>(OpMove(Dict(), idxField, RpInteger(idx, 32), false),
             alRuntimeDiscard(alSvDiscard(), "task_on_complete",
                              list2(RpNamedValue("task", untaggedTask),
                                    RpNamedValue("cb", callback))),
@@ -213,8 +213,8 @@ fun alTailPatternCall(c: OpCall, nxt, fnResult) => match(c.callRegister)
 fun alTailValued(c: OpCall, reg, nxt, fnResult) => match(nxt)
   (r: OpReturn) => match(r.returnValue)
     (sv: RpStackVar) => alRegNamed(reg, sv.name) && eqCgType(rpGetType(reg), fnResult)
-      ? OpCall(c.callFunction, c.callParameters, None, true, c.callImpure,
-               rpGetType(reg), c.callSavedVars)
+      ? OpCall(c.opSavedVars, c.callFunction, c.callParameters, None, true, c.callImpure,
+               rpGetType(reg))
       : None
     (o: RParam)       => None
   (o2: Op)       => None
@@ -227,8 +227,8 @@ fun alTailVoid(c: OpCall, nxt, fnResult)
   if !alResultTypeVoidish(c.callResultType) || !alIsVoid(fnResult)
     ret None
   ret match(nxt)
-    (rv: OpReturnVoid) => OpCall(c.callFunction, c.callParameters, None, true,
-                                 c.callImpure, c.callResultType, c.callSavedVars)
+    (rv: OpReturnVoid) => OpCall(c.opSavedVars, c.callFunction, c.callParameters, None, true,
+                                 c.callImpure, c.callResultType)
     (o: Op)             => None
 
 fun alResultTypeVoidish(t2: CgType|None) => match(t2)
@@ -282,7 +282,7 @@ fun alInitialSaved(os: Array<Op>, i, acc: Dict<Int, Dict<String, RParam>>): Dict
   fold(os, (i = i, acc = acc), alInitialSavedStep).acc
 
 fun alInitialSavedStep(st: (i: Int, acc: Dict<Int, Dict<String, RParam>>), x: Op) =>
-  (i = st.i + 1, acc = isEmpty(opSavedVars(x)) ? st.acc : put(st.acc, st.i, opSavedVars(x)))
+  (i = st.i + 1, acc = isEmpty(x.opSavedVars) ? st.acc : put(st.acc, st.i, x.opSavedVars))
 
 fun alSavedAt(saved: Dict<Int, Dict<String, RParam>>, i: Int): Dict<String, RParam> => match(get(saved, i))
   (s2: Dict<String, RParam>) => s2
@@ -372,7 +372,7 @@ fun [tail] alPhiSourcesLoop(st: AlLive, j: Int, pred: String,
 
 # Each op carries its own live set as the fixpoint left it.
 fun alWriteSaved(os: Array<Op>, saved: Dict<Int, Dict<String, RParam>>): Array<Op> =>
-  Array<Op>(size(os), (i: Int) => opWithSavedVars(os[i], alSavedAt(saved, i)))
+  Array<Op>(size(os), (i: Int) => os[i] |> (op) => with op(opSavedVars = alSavedAt(saved, i)))
 
 # Enclosing block label per op index (nearest preceding Label; "" before any).
 fun alBlockIndex(ops: Array<Op>): (d: Dict<Int, String>, n: Int)
@@ -457,7 +457,7 @@ fun alIsSplitter(op) => match(op)
   (x: OpProfLeave)         => false
 
 fun alMakeBlock(index: Int, ops: Array<Op>) => match(lastOp(ops))
-  (op: Op) => ABlock("cont$" + String(index), ops, opSavedVars(op), alBlockResult(op))
+  (op: Op) => ABlock("cont$" + String(index), ops, op.opSavedVars, alBlockResult(op))
   ()        => ABlock("cont$" + String(index), ops, Dict(), None)
 
 fun alBlockResult(op) => match(op)
@@ -582,9 +582,9 @@ fun alInFrame(frameIx: Dict<String, Bool>, n: String): Bool => !(get(frameIx, n)
 
 # The live sets are SETS of names: an edge set does not depend on the order
 # its pairs are linked in.
-fun alInterfereOp(st: IfAcc, op,
+fun alInterfereOp(st: IfAcc, op: Op,
                   frameIx: Dict<String, Bool>): IfAcc
-  let liveOut = filter(keys(opSavedVars(op)), (n) => alInFrame(frameIx, n))
+  let liveOut = filter(keys(op.opSavedVars), (n) => alInFrame(frameIx, n))
   let writes = Set(map(alWritesOf(op), stackVarName))
   let acc1 = alLinkAllPairs(st.ifGraph, liveOut, st.ifPrevOut)
   let acc2 = fold(writes, acc1, (a, w) =>
@@ -788,8 +788,8 @@ fun alStateField(name, t2, sp, stateName, layout: AFrame)
 fun alStoreVar(v: RParam, sp, stateName, layout: AFrame): Array<Op>
   ret match(get(layout.afDecomposed, stackVarName(v)))
     (base: Int) => alStoreDecomposed(v, sp, stateName, base)
-    ()           => arrayOf<Op>(OpMove(alStateField(stackVarName(v), rpGetType(v), sp, stateName, layout),
-                                 v, false, Dict()))
+    ()           => arrayOf<Op>(OpMove(Dict(), alStateField(stackVarName(v), rpGetType(v), sp, stateName, layout),
+                                 v, false))
 
 fun alStoreDecomposed(v, sp, stateName, base) => match(alPtrLeaves(rpGetType(v)))
   (paths: (ls: List<String>, n: Int)) => alSdLoop(paths.ls, v, sp, stateName, base, 0, Array<Op>())
@@ -800,8 +800,8 @@ fun alSdLoop(ps: List<String>, v: RParam, sp, stateName, base, i, acc: Array<Op>
 
 fun alSdLoopStep(st: (i: Int, acc: Array<Op>), x: String, v: RParam, sp, stateName, base) =>
   (i = st.i + 1,
-  acc = push<Op>(st.acc, OpMove(alArrayElem(sp, stateName, base + st.i),
-      alPathField(v, x), false, Dict())))
+  acc = push<Op>(st.acc, OpMove(Dict(), alArrayElem(sp, stateName, base + st.i),
+      alPathField(v, x), false)))
 
 fun alPathField(v: RParam, path): RParam
   ret fold(splitPath(path), v, (a, f) => RpStructField(a, f))
@@ -822,10 +822,10 @@ fun [tail] splitPathLoopB(path, start, i, acc: List<String>): List<String>
 # nested NewStructs (index walk in leaf order).
 fun alLoadVar(v, sp, stateName, layout: AFrame): Array<Op>
   ret match(get(layout.afDecomposed, stackVarName(v)))
-    (base: Int) => arrayOf<Op>(OpMove(v, alRebuild(rpGetType(v), sp, stateName, base).rbValue,
-                                      false, Dict()))
-    ()           => arrayOf<Op>(OpMove(v, alStateField(stackVarName(v), rpGetType(v), sp, stateName, layout),
-                                 false, Dict()))
+    (base: Int) => arrayOf<Op>(OpMove(Dict(), v, alRebuild(rpGetType(v), sp, stateName, base).rbValue,
+                                      false))
+    ()           => arrayOf<Op>(OpMove(Dict(), v, alStateField(stackVarName(v), rpGetType(v), sp, stateName, layout),
+                                 false))
 
 class [final] Rebuilt(rbValue: RParam, rbNext: Int)
 
@@ -879,8 +879,8 @@ fun alUmOne(op, counter) => match(op)
   (o: Op)     => None
 
 fun alUmCall(c: OpCall, n) => alResultTypeVoidish(c.callResultType)
-  ? UmOut(arrayOf<Op>(OpCall(c.callFunction, c.callParameters, None, false, c.callImpure,
-                             c.callResultType, c.callSavedVars),
+  ? UmOut(arrayOf<Op>(OpCall(c.opSavedVars, c.callFunction, c.callParameters, None, false, c.callImpure,
+                             c.callResultType),
                       OpReturnVoid(Dict())), n, List())
   : alUmValued(c, n)
 
@@ -888,13 +888,13 @@ fun alUmValued(c: OpCall, n)
   let tmpName = "$musttail$ret$" + String(n)
   let tmpType = alForceResultType(c.callResultType)
   let tmp = RpStackVar(tmpType, tmpName)
-  let call = OpCall(c.callFunction, c.callParameters, tmp, false, c.callImpure,
-                    c.callResultType, c.callSavedVars)
+  let call = OpCall(c.opSavedVars, c.callFunction, c.callParameters, tmp, false, c.callImpure,
+                    c.callResultType)
   if opCallIsSync(call)
     let se = alExpandSyncCall(call, "$syncwrap$" + tmpName)
-    ret UmOut(push<Op>(se.seOps, OpReturn(tmp, Dict())), n,
+    ret UmOut(push<Op>(se.seOps, OpReturn(Dict(), tmp)), n,
               prepend(CgField(tmpName, tmpType), se.seVars))
-  ret UmOut(arrayOf<Op>(call, OpReturn(tmp, Dict())), n, List())
+  ret UmOut(arrayOf<Op>(call, OpReturn(Dict(), tmp)), n, List())
 
 # ── deferred awaits (defer_awaits.yafl places them) ─────────────────────────
 # An OpAwait realises a deferred call's result where it is used: it parks only
@@ -922,7 +922,7 @@ fun alRuLoopStep(st: (skipping: Bool, acc: Array<Op>), x: Op) =>
   st.skipping
   ? (skipping = !(x is OpReturn), acc = st.acc)
   : match(x)
-    (aw: OpAwait) => (skipping = true, acc = push(st.acc, OpReturn(aw.awaitSource, Dict())))
+    (aw: OpAwait) => (skipping = true, acc = push(st.acc, OpReturn(Dict(), aw.awaitSource)))
     (o: Op) => (skipping = false, acc = push(st.acc, o))
 
 # A deferred await's test, and the value of one that did not park: from the
@@ -936,12 +936,12 @@ fun alTaskRunning(aw: OpAwait) => RpRuntimeInvoke("TASK_RUNNING",
 
 fun alAwaitValue(aw: OpAwait, label: String): Array<Op>
   let resultType = rpGetType(aw.awaitRegister)
-  ret pushAll<Op>(arrayOf<Op>(OpJumpIf(label + "$done", alAwaitTask(aw), false, Dict()),
-                       OpMove(aw.awaitRegister, unwrapValue(aw.awaitSource, resultType), false, Dict()),
-                       OpJump(label + "$end", Dict())),
-             arrayOf<Op>(OpLabel(label + "$done", Dict()),
-                       OpMove(aw.awaitRegister, alTaskResultOf(alAwaitTask(aw), resultType), false, Dict()),
-                       OpLabel(label + "$end", Dict())))
+  ret pushAll<Op>(arrayOf<Op>(OpJumpIf(Dict(), label + "$done", alAwaitTask(aw), false),
+                       OpMove(Dict(), aw.awaitRegister, unwrapValue(aw.awaitSource, resultType), false),
+                       OpJump(Dict(), label + "$end")),
+             arrayOf<Op>(OpLabel(Dict(), label + "$done"),
+                       OpMove(Dict(), aw.awaitRegister, alTaskResultOf(alAwaitTask(aw), resultType), false),
+                       OpLabel(Dict(), label + "$end")))
 
 # __extract_from_task: the result a completed task carries.
 fun alTaskResultOf(task: RParam, resultType: CgType): RParam
@@ -969,7 +969,7 @@ fun alExpandSyncValued(c: OpCall, reg: RParam, wrapName: String)
   let resultType = rpGetType(reg)
   let wrapped = wrapReturnType(resultType)
   ret eqCgType(wrapped, resultType)
-    ? SyncExp(arrayOf<Op>(c, OpAssertNotTask(isTaskParam(reg, wrapped), Dict())), List())
+    ? SyncExp(arrayOf<Op>(c, OpAssertNotTask(Dict(), isTaskParam(reg, wrapped))), List())
     : alExpandSyncReceived(c, reg, resultType, wrapName)
 
 # Receive into `wrapName` (the wrapped shape), check, and unwrap into the
@@ -977,11 +977,11 @@ fun alExpandSyncValued(c: OpCall, reg: RParam, wrapName: String)
 fun alExpandSyncReceived(c: OpCall, reg: RParam|None, resultType, wrapName: String)
   let wrapped = wrapReturnType(resultType)
   let received = RpStackVar(wrapped, wrapName)
-  let checked = arrayOf<Op>(OpCall(c.callFunction, c.callParameters, received, c.callMusttail,
-                             c.callImpure, c.callResultType, c.callSavedVars),
-                      OpAssertNotTask(isTaskParam(received, wrapped), Dict()))
+  let checked = arrayOf<Op>(OpCall(c.opSavedVars, c.callFunction, c.callParameters, received, c.callMusttail,
+                             c.callImpure, c.callResultType),
+                      OpAssertNotTask(Dict(), isTaskParam(received, wrapped)))
   let ops = match(reg)
-    (r: RParam) => push<Op>(checked, OpMove(r, unwrapValue(received, resultType), false, Dict()))
+    (r: RParam) => push<Op>(checked, OpMove(Dict(), r, unwrapValue(received, resultType), false))
     ()          => checked
   ret SyncExp(ops, list1(CgField(wrapName, wrapped)))
 
@@ -1094,9 +1094,9 @@ fun hotBuild(acc: HotAcc) => HotOut(acc.haOps, acc.haWrapFields)
 fun alHotPrologue(vs: List<RParam>, paramNames: List<String>, acc: Array<Op>) =>
   fold(vs, acc, (a: Array<Op>, x: RParam) => contains(paramNames, stackVarName(x))
     ? a
-    : push<Op>(a, OpMove(x,
+    : push<Op>(a, OpMove(Dict(), x,
                                      alZeroVal(rpGetType(x)),
-                                     false, Dict())))
+                                     false)))
 
 fun alCreateHotPathFunc(f: CgFunction, stateName, subtype: String|None,
                         bbs: List<ABlock>, layout: AFrame)
@@ -1151,9 +1151,9 @@ fun alHotAwait(bb: ABlock, aw: OpAwait, fnResult, i,
                acc: HotAcc)
   let ops1 = alHotBlockOps(acc.haOps, bb, false, fnResult)
   if aw.awaitReturned
-    ret HotAcc(push<Op>(ops1, OpReturn(aw.awaitSource, Dict())), acc.haWrapFields)
-  let ops2 = push<Op>(ops1, OpIfTask(alTaskRunning(aw), alAwaitTask(aw), alSvAsyncTask(), alSvCallId(),
-                                 i + 1, "$asynccommon", Dict()))
+    ret HotAcc(push<Op>(ops1, OpReturn(Dict(), aw.awaitSource)), acc.haWrapFields)
+  let ops2 = push<Op>(ops1, OpIfTask(Dict(), alTaskRunning(aw), alAwaitTask(aw), alSvAsyncTask(), alSvCallId(),
+                                 i + 1, "$asynccommon"))
   ret HotAcc(pushAll<Op>(ops2, alAwaitValue(aw, "$await$" + String(i))),
              acc.haWrapFields)
 
@@ -1175,15 +1175,15 @@ fun alHotDiscardedTyped(bb: ABlock, c: OpCall, dt, fnResult,
   let dw = wrapReturnType(dt)
   let svWrap = RpStackVar(dw, "$wrap$" + String(i))
   let ops1 = alHotBlockOps(acc.haOps, bb, false, fnResult)
-  let ops2 = push<Op>(ops1, OpCall(c.callFunction, c.callParameters, svWrap,
+  let ops2 = push<Op>(ops1, OpCall(c.opSavedVars, c.callFunction, c.callParameters, svWrap,
                                c.callMusttail, c.callImpure,
-                               c.callResultType, c.callSavedVars))
+                               c.callResultType))
   ret HotAcc(push<Op>(ops2, alIfTaskOp(svWrap, dw, i)),
              append(acc.haWrapFields,
                   CgField("$wrap$" + String(i), dw)))
 
-fun alIfTaskOp(sv, wrapped, i) => OpIfTask(isTaskParam(sv, wrapped), taskPtrFrom(sv, wrapped),
-                                           alSvAsyncTask(), alSvCallId(), i + 1, "$asynccommon", Dict())
+fun alIfTaskOp(sv, wrapped, i) => OpIfTask(Dict(), isTaskParam(sv, wrapped), taskPtrFrom(sv, wrapped),
+                                           alSvAsyncTask(), alSvCallId(), i + 1, "$asynccommon")
 
 # needs_temp: Python tests `wrapped is not result_type` — the wrap function
 # returns its input unchanged for pass-through shapes, so structural
@@ -1208,19 +1208,19 @@ fun alHotValuedTemp(bb: ABlock, c: OpCall, reg, wrappedType,
                     acc: HotAcc)
   let svWrap = RpStackVar(wrappedType, "$wrap$" + String(i))
   let ops1 = alHotBlockOps(acc.haOps, bb, false, fnResult)
-  let ops2 = push<Op>(ops1, OpCall(c.callFunction, c.callParameters, svWrap,
+  let ops2 = push<Op>(ops1, OpCall(c.opSavedVars, c.callFunction, c.callParameters, svWrap,
                                c.callMusttail, c.callImpure,
-                               c.callResultType, c.callSavedVars))
+                               c.callResultType))
   let ops3 = push<Op>(ops2, alIfTaskOp(svWrap, wrappedType, i))
-  ret HotAcc(push<Op>(ops3, OpMove(reg, unwrapValue(svWrap, rpGetType(reg)),
-                               false, Dict())),
+  ret HotAcc(push<Op>(ops3, OpMove(Dict(), reg, unwrapValue(svWrap, rpGetType(reg)),
+                               false)),
              append(acc.haWrapFields,
                   CgField("$wrap$" + String(i), wrappedType)))
 
 # sync: $asynccommon aborts (a proven-sync fn reached it = broken contract).
 fun alHotAssembleSync(f: CgFunction, wrappedResult, body: HotOut): CgFunction
-  let commonOps = arrayOf<Op>(OpLabel("$asynccommon", Dict()),
-                              OpAbort("sync function reached $asynccommon", Dict()))
+  let commonOps = arrayOf<Op>(OpLabel(Dict(), "$asynccommon"),
+                              OpAbort(Dict(), "sync function reached $asynccommon"))
   let extra = concat(list2(CgField("$sv_call_id", CgInt(32)),
                            CgField("$sv_async_task", CgDataPointer(false))),
                      body.hoWrapFields)
@@ -1238,33 +1238,32 @@ fun alHotAssembleAsync(f: CgFunction, stateName, subtype: String|None,
   # in emission order.
   let common0 = pushAll<Op>(
       body.hoOps,
-      arrayOf<Op>(OpLabel("$asynccommon", Dict()),
-            OpNewObject(stateName, alSvState(),
+      arrayOf<Op>(OpLabel(Dict(), "$asynccommon"),
+            OpNewObject(Dict(), stateName, alSvState(),
                         RpInteger(layout.afNArray, 32),
-                        false, Dict())))
+                        false)))
   # Save only the suspending site's live set — shared slots must not be
   # clobbered by dead locals — dispatched on the recorded call id (1-based).
   let common1 = push<Op>(common0,
-                       OpSwitchJump(alSvCallId(),
-                                    alSaveCases(nonTerminal, 0, List()),
-                                    Dict()))
-  let common2 = push<Op>(common1, OpJump("$save$done", Dict()))
+                       OpSwitchJump(Dict(), alSvCallId(),
+                                    alSaveCases(nonTerminal, 0, List())))
+  let common2 = push<Op>(common1, OpJump(Dict(), "$save$done"))
   let common3 = alSaveBlocks(nonTerminal, stateName, layout, 0, common2)
-  let common4 = push<Op>(common3, OpLabel("$save$done", Dict()))
+  let common4 = push<Op>(common3, OpLabel(Dict(), "$save$done"))
   let common5 = pushAll<Op>(common4, arrayOf<Op>(
-      OpMove(RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
-             RpNullPointer(), false, Dict()),
-      OpMove(RpObjectField(CgInt(32), alSvState(), stateName, "idx", None, false, false),
-             alSvCallId(), false, Dict())))
+      OpMove(Dict(), RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
+             RpNullPointer(), false),
+      OpMove(Dict(), RpObjectField(CgInt(32), alSvState(), stateName, "idx", None, false, false),
+             alSvCallId(), false)))
   let common6 = pushAll<Op>(common5, alEmitTaskAlloc(alSvTask(), subtype))
   let callback = RpGlobalFunction(f.fnName + "$async", alSvState(), false, None, false, false)
   let common7 = pushAll<Op>(common6, arrayOf<Op>(
-      OpMove(RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
-             alSvTask(), false, Dict()),
+      OpMove(Dict(), RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
+             alSvTask(), false),
       alRuntimeDiscard(alSvDiscard(), "task_on_complete",
                        list2(RpNamedValue("task", alSvAsyncTask()),
                              RpNamedValue("cb", callback))),
-      OpReturn(RpTagTask(alSvTask(), wrappedResult), Dict())))
+      OpReturn(Dict(), RpTagTask(alSvTask(), wrappedResult))))
   let extra = concat(list5(CgField("$sv_state", CgDataPointer(false)),
                            CgField("$sv_task", CgDataPointer(false)),
                            CgField("$sv_discard", CgDataPointer(false)),
@@ -1287,8 +1286,8 @@ fun alSaveBlocks(bs: List<ABlock>, stateName, layout: AFrame, i, acc: Array<Op>)
 fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: ABlock, stateName, layout: AFrame) =>
   (i = st.i + 1,
   acc = push<Op>(
-      alSaveStores(x, stateName, layout, push<Op>(st.acc, OpLabel("$save$" + String(st.i), Dict()))),
-      OpJump("$save$done", Dict())))
+      alSaveStores(x, stateName, layout, push<Op>(st.acc, OpLabel(Dict(), "$save$" + String(st.i)))),
+      OpJump(Dict(), "$save$done")))
 
 # Hot-path $asynccommon save: the base is the freshly-allocated $sv_state
 # (Python 948: __store_var(var, __sv_state, ...)).
@@ -1352,25 +1351,25 @@ fun alPlaced(acc: AFrame, name: String) => contains(acc.afPtrSlots, name)
 fun alCreateStubLaunchFunc(f: CgFunction, stateName, subtype: String|None,
                            layout: AFrame, entryIdx): CgFunction
   let wrappedResult = wrapReturnType(f.fnResult)
-  let ops0 = arrayOf<Op>(OpNewObject(stateName, alSvState(), RpInteger(layout.afNArray, 32), false, Dict()))
+  let ops0 = arrayOf<Op>(OpNewObject(Dict(), stateName, alSvState(), RpInteger(layout.afNArray, 32), false))
   # Stub launch stores into its own fresh $sv_state (Python 1053).
   let ops1 = fold(cgFieldsOfOrEmpty(f.fnParams), ops0, (acc: Array<Op>, p: CgField) =>
                pushAll<Op>(acc, alStoreVar(RpStackVar(p.fieldType, p.fieldName), alSvState(), stateName, layout)))
   let ops2 = pushAll<Op>(ops1, arrayOf<Op>(
-      OpMove(RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
-             RpNullPointer(), false, Dict()),
-      OpMove(RpObjectField(CgInt(32), alSvState(), stateName, "idx", None, false, false),
-             RpInteger(entryIdx, 32), false, Dict())))
+      OpMove(Dict(), RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
+             RpNullPointer(), false),
+      OpMove(Dict(), RpObjectField(CgInt(32), alSvState(), stateName, "idx", None, false, false),
+             RpInteger(entryIdx, 32), false)))
   let ops3 = pushAll<Op>(ops2, alEmitTaskAlloc(alSvTask(), subtype))
   let ops4 = pushAll<Op>(ops3, arrayOf<Op>(
-      OpMove(RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
-             alSvTask(), false, Dict()),
+      OpMove(Dict(), RpObjectField(CgDataPointer(false), alSvState(), stateName, "my_task", None, false, false),
+             alSvTask(), false),
       # The machine's C signature is ($state, $completed_task); the state
       # rides the callee-object slot.
-      OpCall(RpGlobalFunction(f.fnName + "$async", alSvState(), false, None, false, false),
+      OpCall(Dict(), RpGlobalFunction(f.fnName + "$async", alSvState(), false, None, false, false),
              RpNewStruct(list1(RpNamedValue("$completed_task", RpNullPointer()))),
-             None, false, false, None, Dict()),
-      OpReturn(RpTagTask(alSvTask(), wrappedResult), Dict())))
+             None, false, false, None),
+      OpReturn(Dict(), RpTagTask(alSvTask(), wrappedResult))))
   # Declare $sv_discard exactly when the ops write it (synthesised-subtype
   # task_init discards through it; the other alloc paths don't).
   let svFields = alOpsWriteDiscard(ops4)
@@ -1442,9 +1441,9 @@ fun alSmDispatchSwitch(n, withEntryCase: Bool, idxField): Array<Op>
     ? append(cases, OpCase(n + 1, "$case$entry"))
     : cases)
   ret withEntryCase
-    ? arrayOf<Op>(OpSwitchJump(idxField, cases2, Dict()),
-                  OpLabel("$sm$body", Dict()))
-    : arrayOf<Op>(OpSwitchJump(idxField, cases2, Dict()))
+    ? arrayOf<Op>(OpSwitchJump(Dict(), idxField, cases2),
+                  OpLabel(Dict(), "$sm$body"))
+    : arrayOf<Op>(OpSwitchJump(Dict(), idxField, cases2))
 
 fun [tail] alSmCases(n, i,
                      acc: List<OpCase>): List<OpCase>
@@ -1513,10 +1512,10 @@ fun alSmAwait(aw: OpAwait, f: CgFunction, idxField, i,
   let check = RpRuntimeInvoke("UNLIKELY",
                               RpNewStruct(list1(RpNamedValue("x", alTaskRunning(aw)))),
                               CgInt(32))
-  let ops1 = pushAll<Op>(push<Op>(acc.saOps, OpJumpIf(asyncLabel, check, false, Dict())),
+  let ops1 = pushAll<Op>(push<Op>(acc.saOps, OpJumpIf(Dict(), asyncLabel, check, false)),
                          alAwaitValue(aw, "$await_sm$" + String(i)))
-  let cold1 = pushAll<Op>(push<Op>(acc.saCold, OpLabel(asyncLabel, Dict())), saveStores)
-  ret SmAcc(push<Op>(ops1, OpLabel("$resume$" + String(i), Dict())),
+  let cold1 = pushAll<Op>(push<Op>(acc.saCold, OpLabel(Dict(), asyncLabel)), saveStores)
+  ret SmAcc(push<Op>(ops1, OpLabel(Dict(), "$resume$" + String(i))),
             pushAll<Op>(cold1, alEmitSuspendToAsync(idxField, i + 1, alAwaitTask(aw), f.fnName)),
             acc.saWrapFields)
 
@@ -1532,7 +1531,7 @@ fun alSmNoReg(c, f: CgFunction, idxField, i,
                               wrapReturnType(dt), None, true, f, idxField, i, acc, saveStores)
   # Pure void: no check; resume label directly after the call.
   ()            => SmAcc(push<Op>(push<Op>(acc.saOps, c),
-                                 OpLabel("$resume$" + String(i), Dict())),
+                                 OpLabel(Dict(), "$resume$" + String(i))),
                          acc.saCold, acc.saWrapFields)
 
 fun alSmValued(c, reg, f: CgFunction, idxField, i,
@@ -1542,8 +1541,8 @@ fun alSmValued(c, reg, f: CgFunction, idxField, i,
   ret eqCgType(wrappedType, resultType)
     ? alSmChecked(c, reg, wrappedType, None, false, f, idxField, i, acc, saveStores)
     : alSmChecked(c, RpStackVar(wrappedType, "$sm_wrap$" + String(i)), wrappedType,
-                  OpMove(reg, unwrapValue(RpStackVar(wrappedType, "$sm_wrap$" + String(i)), resultType),
-                         false, Dict()),
+                  OpMove(Dict(), reg, unwrapValue(RpStackVar(wrappedType, "$sm_wrap$" + String(i)), resultType),
+                         false),
                   true, f, idxField, i, acc, saveStores)
 
 # The IS_TASK check + unwrap sit BEFORE $resume$<i> (sync edge only); the
@@ -1552,23 +1551,23 @@ fun alSmChecked(c: OpCall, svCheck: RParam, checkType: CgType, unwrapOp: Op|None
                 retarget: Bool, f: CgFunction, idxField: RParam, i: Int,
                 acc: SmAcc, saveStores: Array<Op>): SmAcc
   let callOp = retarget
-    ? OpCall(c.callFunction, c.callParameters, svCheck, c.callMusttail, c.callImpure,
-             c.callResultType, c.callSavedVars)
+    ? OpCall(c.opSavedVars, c.callFunction, c.callParameters, svCheck, c.callMusttail, c.callImpure,
+             c.callResultType)
     : c
   let check = RpRuntimeInvoke("UNLIKELY",
                               RpNewStruct(list1(RpNamedValue("x", isTaskParam(svCheck, checkType)))),
                               CgInt(32))
   let asyncLabel = "$async_sm$" + String(i)
   let ops1 = push<Op>(push<Op>(acc.saOps, callOp),
-                      OpJumpIf(asyncLabel, check, false, Dict()))
+                      OpJumpIf(Dict(), asyncLabel, check, false))
   let ops2 = match(unwrapOp)
     (u: Op) => push<Op>(ops1, u)
     ()       => ops1
-  let ops3 = push<Op>(ops2, OpLabel("$resume$" + String(i), Dict()))
+  let ops3 = push<Op>(ops2, OpLabel(Dict(), "$resume$" + String(i)))
   let untagged = RpRuntimeInvoke("TASK_UNTAG",
                                  RpNewStruct(list1(RpNamedValue("p", taskPtrFrom(svCheck, checkType)))),
                                  CgDataPointer(false))
-  let cold1 = pushAll<Op>(push<Op>(acc.saCold, OpLabel(asyncLabel, Dict())),
+  let cold1 = pushAll<Op>(push<Op>(acc.saCold, OpLabel(Dict(), asyncLabel)),
                           saveStores)
   let cold2 = pushAll<Op>(cold1,
                   alEmitSuspendToAsync(idxField, i + 1, untagged,
@@ -1595,24 +1594,24 @@ fun alSmDtLoop(bs: List<ABlock>, f: CgFunction, stateName, layout: AFrame, i, ac
 fun alSmDtCase(bb: ABlock, f: CgFunction, stateName, layout: AFrame,
                i: Int, acc: Array<Op>): Array<Op>
   let ops1 = alSmDtLoads(vsSorted(bb.abLive), stateName, layout,
-                 push<Op>(acc, OpLabel("$case$" + String(i + 1), Dict())))
+                 push<Op>(acc, OpLabel(Dict(), "$case$" + String(i + 1))))
   let ops2 = alSmDtResult(ops1, bb)
-  ret push<Op>(ops2, OpJump("$resume$" + String(i), Dict()))
+  ret push<Op>(ops2, OpJump(Dict(), "$resume$" + String(i)))
 
 fun alSmDtLoads(vs: List<RParam>, stateName: String, layout: AFrame, acc: Array<Op>): Array<Op> =>
   fold(vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, alLoadVar(x, alStateParam(), stateName, layout)))
 
 fun alSmDtResult(acc: Array<Op>, bb: ABlock): Array<Op> => match(bb.abResult)
   (reg: RParam) => push<Op>(acc, isUnit(rpGetType(reg))
-    ? OpMove(reg, RpZeroOf(rpGetType(reg)), false, Dict())
+    ? OpMove(Dict(), reg, RpZeroOf(rpGetType(reg)), false)
     : alSmDtTaskResult(reg))
   ()             => acc
 
 fun alSmDtTaskResult(reg: RParam): Op => match(taskSubtypeName(rpGetType(reg)))
-  (st: String) => OpMove(reg,
+  (st: String) => OpMove(Dict(), reg,
                     RpObjectField(rpGetType(reg), alCompletedParam(), st, "result", None, false, false),
-                    false, Dict())
-  ()            => OpMove(reg, RpNullPointer(), false, Dict())
+                    false)
+  ()            => OpMove(Dict(), reg, RpNullPointer(), false)
 
 # Entry case (stub mode): load params, then every live var not yet loaded
 # (the zero-filled field equals the old field-addressed semantics).
@@ -1620,10 +1619,10 @@ fun alSmEntryCase(acc: Array<Op>, f: CgFunction, stateName, layout: AFrame,
                   nonTerminal: List<ABlock>)
   let afterParams = alSmEntryParams(cgFieldsOfOrEmpty(f.fnParams),
                         stateName, layout,
-                        EntryAcc(push<Op>(acc, OpLabel("$case$entry", Dict())), Set()))
+                        EntryAcc(push<Op>(acc, OpLabel(Dict(), "$case$entry")), Set()))
   let afterLive = alSmEntryBlocks(nonTerminal, stateName, layout,
                                   afterParams)
-  ret push<Op>(afterLive.eaOps, OpJump("$sm$body", Dict()))
+  ret push<Op>(afterLive.eaOps, OpJump(Dict(), "$sm$body"))
 
 # Every parameter, then every block's live set, each loaded ONCE — first
 # occurrence wins and the loads come out in that order. `seen` is asked only
@@ -1752,7 +1751,7 @@ fun alPpsPhi(acc: Array<Op>, ph: OpPhi, preds: Dict<String, Set<String>>, cur): 
   let kept = filter(ph.phiSources, (s2) => contains(blockPreds, s2.sourceLabel))
   ret sameLen(kept, ph.phiSources)
     ? push<Op>(acc, ph)
-    : (isEmpty(kept) ? acc : push<Op>(acc, OpPhi(ph.phiTarget, kept, ph.phiSavedVars)))
+    : (isEmpty(kept) ? acc : push<Op>(acc, OpPhi(ph.opSavedVars, ph.phiTarget, kept)))
 
 # ── per-function orchestrator ────────────────────────────────────────────────
 
@@ -1883,11 +1882,11 @@ fun alCtsInner(t2) => match(t2)
 # object, so the sets mean nothing further — and read as saves they made a
 # construction's first store publish its own object (fast_stores.yafl).
 fun alWithoutSavedVars(f: CgFunction): CgFunction
-  if !any(f.fnOps, (op) => !isEmpty(opSavedVars(op)))
+  if !any(f.fnOps, (op) => !isEmpty(op.opSavedVars))
     ret f
   ret cgFunctionWith(f, map(f.fnOps, alOpWithoutSavedVars), f.fnStackVars)
 
-fun alOpWithoutSavedVars(op: Op): Op => isEmpty(opSavedVars(op)) ? op : opWithSavedVars(op, Dict())
+fun alOpWithoutSavedVars(op: Op): Op => isEmpty(op.opSavedVars) ? op : with op(opSavedVars = Dict())
 
 # ── zero-init repair for state-saves ─────────────────────────────────────────
 
@@ -1906,7 +1905,7 @@ fun alZeroInitUnwrittenSaves(f: CgFunction): CgFunction
   if isEmpty(offenders)
     ret f
   let inits = fold(vsSorted(offenders), Array<Op>(), (a: Array<Op>, v: RParam) =>
-        push<Op>(a, OpMove(v, alZeroVal(rpGetType(v)), false, Dict())))
+        push<Op>(a, OpMove(Dict(), v, alZeroVal(rpGetType(v)), false)))
   ret cgFunctionWith(f, pushAll<Op>(inits, f.fnOps), f.fnStackVars)
 
 fun [tail] alZiusLoop(s: Array<Op>, i: Int, entry: Dict<Int, InitSet>,

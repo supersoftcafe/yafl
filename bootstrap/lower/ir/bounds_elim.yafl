@@ -420,25 +420,23 @@ fun beRewriteOp(op, proven: List<BeProof>, defs: Dict<String, BeDefEntry>,
                 stores: Dict<(:BeVal, :String), BeStore>)
   fun flip(rp) => beFlip(rp, proven, defs, stores)
   ret match(op)
-    (m: OpMove)    => OpMove(m.moveTarget,
+    (m: OpMove)    => OpMove(m.opSavedVars, m.moveTarget,
                              rpReplaceParams(m.moveSource, flip),
-                             m.moveKeep, m.moveSavedVars)
-    (c: OpCall)    => OpCall(rpReplaceParams(c.callFunction, flip),
+                             m.moveKeep)
+    (c: OpCall)    => OpCall(c.opSavedVars, rpReplaceParams(c.callFunction, flip),
                              rpReplaceParams(c.callParameters, flip),
                              c.callRegister, c.callMusttail, c.callImpure,
-                             c.callResultType, c.callSavedVars)
-    (r: OpReturn)  => OpReturn(rpReplaceParams(r.returnValue, flip),
-                               r.returnSavedVars)
-    (ji: OpJumpIf) => OpJumpIf(ji.jumpIfLabel,
+                             c.callResultType)
+    (r: OpReturn)  => OpReturn(r.opSavedVars, rpReplaceParams(r.returnValue, flip))
+    (ji: OpJumpIf) => OpJumpIf(ji.opSavedVars, ji.jumpIfLabel,
                                rpReplaceParams(ji.jumpIfCondition, flip),
-                               ji.jumpIfInvert, ji.jumpIfSavedVars)
-    (ph: OpPhi)    => OpPhi(ph.phiTarget,
+                               ji.jumpIfInvert)
+    (ph: OpPhi)    => OpPhi(ph.opSavedVars, ph.phiTarget,
                             map(ph.phiSources,
                                 (s2) =>
                                   OpPhiSource(s2.sourceLabel,
                                               rpReplaceParams(s2.sourceValue,
-                                                              flip))),
-                            ph.phiSavedVars)
+                                                              flip))))
     (o: Op)        => op
 
 fun beFlip(rp, proven: List<BeProof>, defs: Dict<String, BeDefEntry>,

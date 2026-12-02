@@ -74,7 +74,7 @@ fun rxErrorOf(acc: Set<PErr>, p: String, found: List<PeRegex>): Set<PErr> => mat
   ()            => acc
 
 fun firstLine(rs: List<PeRegex>, pattern: String): PLine => match(firstWhere(rs, (x) => x.pattern == pattern))
-  (x: PeRegex) => x.perLine
+  (x: PeRegex) => x.peLine
   ()           => syntheticLine("", 0, 0)   # unreachable: every pattern came from `found`
 
 fun regexLine(index: Int) => syntheticLine("$regexes", index + 1, 1)
@@ -86,16 +86,15 @@ fun rxGlobals(ps: List<String>, library: String|None, index: Int, acc: List<PStm
              (out = append(st.out, rxGlobal(p, library, st.i)), i = st.i + 1)).out
 
 fun rxGlobal(p: String, library: String|None, index: Int): PStmt
-  ret PsLet(rxName(library, index), List(), List(),
-            SNamed("System::Regex", List(), regexLine(index)),
-            PeCall(PeName("System::Regex", List(), regexLine(index), None),
-                   PeTuple(list1(PTupEnt("", false, PeStr(p, regexLine(index)), inventedAt(regexLine(index)))), regexLine(index)),
-                   regexLine(index), None),
-            "", List(), regexLine(index), inventedAt(regexLine(index)), false, List<PStmt>())
+  ret PsLet(regexLine(index), rxName(library, index), List(), List(),
+            SNamed(regexLine(index), "System::Regex", List()),
+            PeCall(regexLine(index), PeName(regexLine(index), "System::Regex", List(), None),
+                   PeTuple(regexLine(index), list1(PTupEnt("", false, PeStr(regexLine(index), p), inventedAt(regexLine(index))))), None),
+            "", List(), inventedAt(regexLine(index)), false, List<PStmt>())
 
 fun rxReplace(x, patterns: List<String>, library: String|None) => match(x)
-  (r: PeRegex) => PeName(rxName(library, rxIndexOf(patterns, r.pattern, 0)),
-                         List(), regexLine(rxIndexOf(patterns, r.pattern, 0)), None)
+  (r: PeRegex) => PeName(regexLine(rxIndexOf(patterns, r.pattern, 0)), rxName(library, rxIndexOf(patterns, r.pattern, 0)),
+                         List(), None)
   (o: PExpr)   => None
 
 fun rxIndexOf(ps: List<String>, p: String, i: Int): Int => match(findIndex(ps, (x) => x == p))

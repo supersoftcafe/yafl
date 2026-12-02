@@ -235,7 +235,7 @@ fun scPruneLoop(ns: List<String>, from2: ScCands, edges: EEdges, acc) =>
 # ── 4. buildTupleSpecs ───────────────────────────────────────────────────────
 
 fun scTupleSpecOf(cls: PsClass)
-  ret STuple(scEntriesOf(flattenParams(cls.cParams), List()), cls.pscLine)
+  ret STuple(cls.psLine, scEntriesOf(flattenParams(cls.cParams), List()))
 
 fun scEntriesOf(fs: List<PStmt>, acc: List<SEntry>) =>
   fold(fs, acc, scEntriesOfStep)
@@ -480,7 +480,7 @@ fun scOwnOne(name, clsName, acc) => match(get(acc.soMap, name))
 # ── 9. liftMethod ────────────────────────────────────────────────────────────
 
 fun scRenameThisCb(x): PExpr|None => match(x)
-  (nm: PeName) => nm.refName == "this" ? PeName("$this", nm.refTypeParams, nm.penLine, nm.penTrait)
+  (nm: PeName) => nm.refName == "this" ? PeName(nm.peLine, "$this", nm.refTypeParams, nm.penTrait)
                                        : None
   (o: PExpr)   => None
 
@@ -488,19 +488,19 @@ fun scRenameBody(body: PExpr|None): PExpr|None => match(body)
   (b: PExpr) => rwExpr(b, rwOnExpr(scRenameThisCb))
   ()         => None
 
-fun scThisLet(tupleSpec, lr) => PsLet("$this", List(), List(), tupleSpec, None, "",
-                                      List(), lr, inventedAt(lr), false, List<PStmt>())
+fun scThisLet(tupleSpec, lr) => PsLet(lr, "$this", List(), List(), tupleSpec, None, "",
+                                      List(), inventedAt(lr), false, List<PStmt>())
 
 fun scPrependThis(params, tupleSpec, lr) => match(params)
-  (d: PsDestructure) => PsDestructure(d.dName, d.dAttrs, d.dType,
+  (d: PsDestructure) => PsDestructure(d.psLine, d.dName, d.dAttrs, d.dType,
       concat(prepend(scThisLet(tupleSpec, lr), List()), d.dTargets),
-      d.dDefault, d.psdLine, d.dTypeInferred)
+      d.dDefault, d.dTypeInferred)
   (o: PStmt) => o
 
 fun scLiftMethod(clsName, tupleSpec, method: PsFun)
-  ret PsFun(clsName + "__" + method.fName, method.fAttrs, method.fGens,
-            scPrependThis(method.fParams, tupleSpec, method.psfLine),
-            scRenameBody(method.fBody), method.fRet, method.fWheres, method.psfLine, method.fNameAt,
+  ret PsFun(method.psLine, clsName + "__" + method.fName, method.fAttrs, method.fGens,
+            scPrependThis(method.fParams, tupleSpec, method.psLine),
+            scRenameBody(method.fBody), method.fRet, method.fWheres, method.fNameAt,
             method.fRetInferred, method.fNested, method.fImports, method.fGlobal)
 
 fun scLiftMembers(ms: List<PStmt>, clsName, tupleSpec, acc: List<PStmt>) =>
@@ -558,7 +558,7 @@ fun scPositioned(x: PExpr, cands: ScCands, sc: Resolver): PExpr|None => match(x)
   (o: PExpr) => None
 
 fun scPositionedRead(d: PeDot, at: Int|None): PExpr|None => match(at)
-  (i: Int) => PeDot(d.base, d.member, d.pedLine, i)
+  (i: Int) => PeDot(d.peLine, d.base, d.member, i)
   ()       => None
 
 fun scFieldPosition(bt: Spec|None, member: String, cands: ScCands): Int|None => match(bt)
@@ -622,12 +622,12 @@ fun scClassNameForDotBase(base, member: String, cands: ScCands,
   ()         => None
 
 fun scMakeLiftedCall(c: PeCall, d: PeDot, clsName)
-  let lr = c.pecLine
+  let lr = c.peLine
   let args = match(c.parameter)
     (tp: PeTuple) => tp.exprs
     (o: PExpr)    => List()
-  let newArgs = PeTuple(concat(prepend(madeEntry("", false, d.base), List()), args), lr)
-  ret PeCall(PeName(clsName + "__" + d.member, List(), lr), newArgs, lr, c.pecOrigin)
+  let newArgs = PeTuple(lr, concat(prepend(madeEntry("", false, d.base), List()), args))
+  ret PeCall(lr, PeName(lr, clsName + "__" + d.member, List()), newArgs, c.pecOrigin)
 
 fun scBuildMethodCall(c: PeCall, d: PeDot, clsName, cands: ScCands)
   ret match(scClassFor(cands, clsName))

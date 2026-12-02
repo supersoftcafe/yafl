@@ -111,7 +111,7 @@ fun linToplevel(st, r, acc): Set<PErr> => match(st)
   (ti: PsTraitInstance) => linInstMembers(ti.tiMembers, r, acc)
   (e2: PsEnum) => linEnum(e2, r, acc)
   (l: PsLet)   => carriesLinearity(l.lType, r)
-    ? add(acc, PErr(l.pslLine, "linear value not allowed in a global let"))
+    ? add(acc, PErr(l.psLine, "linear value not allowed in a global let"))
     : acc
   (o: PStmt)   => acc
 
@@ -231,7 +231,7 @@ fun entryPositions(es: List<SEntry>, lr, r, acc): Set<PErr> =>
 # ── declarations ────────────────────────────────────────────────────────────
 
 fun linEnum(e2: PsEnum, r, acc): Set<PErr>
-  ret enumFieldLin(collectDataFields(e2), e2.pseLine, r, acc)
+  ret enumFieldLin(collectDataFields(e2), e2.psLine, r, acc)
 
 fun enumFieldLin(fs: List<SField>, lr, r, acc): Set<PErr> =>
   fold(fs, acc, (a2, x) => checkTypePosition(x.sfType, lr, r,
@@ -251,9 +251,9 @@ fun classFieldLin(fs: List<PStmt>, c: PsClass, isLin, r, acc: Set<PErr>) =>
   fold(fs, acc, (a2, x) => classFieldLinStep(a2, x, c, isLin, r))
 
 fun classFieldLinStep(a2: Set<PErr>, x: PStmt, c: PsClass, isLin, r) => match(x)
-  (let2: PsLet) => checkTypePosition(let2.lType, let2.pslLine, r,
+  (let2: PsLet) => checkTypePosition(let2.lType, let2.psLine, r,
     !isLin && carriesLinearity(let2.lType, r)
-      ? add(a2, PErr(c.pscLine, "a class with a linear field must be declared [linear]"))
+      ? add(a2, PErr(c.psLine, "a class with a linear field must be declared [linear]"))
       : a2)
   (o: PStmt) => a2
 
@@ -269,11 +269,11 @@ fun classMethodLinStep(a: Set<PErr>, x: PStmt, thisTy: Spec|None, r) => match(x)
 fun linFunction(f: PsFun, thisTy: Spec|None, r0,
                 acc): Set<PErr>
   let params = flattenParams(f.fParams)
-  let acc2 = checkTypePosition(f.fRet, f.psfLine, r0,
+  let acc2 = checkTypePosition(f.fRet, f.psLine, r0,
                                paramPositions(params, r0, acc))
   if hasAttr(f.fAttrs, "foreign")
     ret anyLinearSignature(params, f.fRet, r0)
-      ? add(acc2, PErr(f.psfLine,
+      ? add(acc2, PErr(f.psLine,
                           "[foreign] functions may not name a linear type"))
       : acc2
   ret match(f.fBody)
@@ -284,7 +284,7 @@ fun paramPositions(ps: List<PStmt>, r, acc: Set<PErr>) =>
   fold(ps, acc, (a, x) => paramPositionsStep(a, x, r))
 
 fun paramPositionsStep(a: Set<PErr>, x: PStmt, r) => match(x)
-  (let2: PsLet) => checkTypePosition(let2.lType, let2.pslLine, r, a)
+  (let2: PsLet) => checkTypePosition(let2.lType, let2.psLine, r, a)
   (o: PStmt) => a
 
 fun anyLinearSignature(ps: List<PStmt>, retTy: Spec|None, r) =>
@@ -305,7 +305,7 @@ fun linBody(f: PsFun, b, params: List<PStmt>, thisTy: Spec|None,
     ()         => emptyEnv()
   let env = paramEnv(params, r0, env0)
   let bodyR = localScope(params, genScope(f.fGens, f.fWheres, r0))
-  ret analyzeScope(b, env, f.psfLine, bodyR, r0, acc)
+  ret analyzeScope(b, env, f.psLine, bodyR, r0, acc)
 
 fun paramEnv(ps: List<PStmt>, r, env) => fold(ps, env, (e, p) => paramEnvStep(e, p, r))
 
@@ -381,7 +381,7 @@ fun countOf(counts: Dict<String, Int>, key: String) => match(get(counts, key))
 fun [tail] linCount(x, env, r, acc): LinOut => match(x)
   (nm: PeName)   => LinOut(countPath(x, env, r), envIsFn(env, nm.refName)
     # Anything but calling it could run it zero or many times.
-    ? add(acc, PErr(nm.penLine, "[linear] function '" + bareOfUnique(nm.refName) + "' may only be called"))
+    ? add(acc, PErr(nm.peLine, "[linear] function '" + bareOfUnique(nm.refName) + "' may only be called"))
     : acc)
   (d: PeDot)     => LinOut(countPath(x, env, r), acc)
   (c: PeCall)    => countCall(c, env, r, acc)
@@ -508,7 +508,7 @@ fun countTernary(te: PeTernary, env, r,
   let cond = linCount(te.condition, env, r, acc)
   let tb = linCount(te.trueResult, env, r, cond.loErrs)
   let fb = linCount(te.falseResult, env, r, tb.loErrs)
-  let merged = cntMerge(tb.loCnt, fb.loCnt, te.pety, fb.loErrs)
+  let merged = cntMerge(tb.loCnt, fb.loCnt, te.peLine, fb.loErrs)
   ret LinOut(cntAdd(cond.loCnt, merged.loCnt), merged.loErrs)
 
 # Match: subject + per-arm counts. An arm binder with a LINEAR type joins the
@@ -519,7 +519,7 @@ fun countMatch(mt: PeMatch, env, r,
   let subj = linCount(mt.subject, env, r, acc)
   ret armCounts(mt.arms, env, r,
                 LinOut(subj.loCnt, subj.loErrs), true, emptyCnt(),
-                mt.pemLine)
+                mt.peLine)
 
 fun armCounts(as2: List<PArm>, env, r, subj: LinOut, first, merged, lr) =>
   fold(as2, (subj = subj, first = first, merged = merged),
@@ -553,7 +553,7 @@ fun armBindsLinear(a: PArm, r)
 
 fun armTypeOf(a: PArm) => match(a.armType)
   (t2: Spec) => t2
-  ()         => STuple(List(), a.parmLine)   # unreachable when bound
+  ()         => STuple(a.parmLine, List())   # unreachable when bound
 
 fun popObligations(ls: List<String>, name, c: LinCnt) =>
   fold(ls, c, (a, x) => cntDrop(a, oblKey(name, x)))
@@ -583,7 +583,7 @@ fun dischargeLocalsStep(a: LinOut, x: PStmt, r) => match(x)
   (let2: PsLet) => LinOut(popObligations(linLeaves(let2.lType, r), let2.lName,
                    a.loCnt),
     discharge(let2.lName, linLeaves(let2.lType, r),
-              a.loCnt.lcCounts, let2.pslLine, false, a.loErrs))
+              a.loCnt.lcCounts, let2.psLine, false, a.loErrs))
   (o2: PStmt) => a
 
 fun blockTerminates(stmts: List<PStmt>) => match(head(takeLastOne(stmts)))
@@ -629,7 +629,7 @@ fun suffixFun(f: PsFun, stmts: List<PStmt>, i, env, r,
               r0, trailing: PExpr|None, bindings,
               acc): ScopeOut
   let acc2 = match(f.fBody)
-    (b: PExpr) => checkCapture(b, env, f.psfLine, r0, acc)
+    (b: PExpr) => checkCapture(b, env, f.psLine, r0, acc)
     ()         => acc
   ret countSuffix(stmts, i + 1, env, r, r0, trailing, bindings,
                   linFunction(f, None, r0, acc2))
@@ -689,7 +689,7 @@ fun lazyLinearErrs(let2: PsLet, env: LinEnv, r,
     ret acc
   let payloadLinear = carriesLinearity(let2.lType, r)
   let acc2 = payloadLinear && !hasAttr(let2.lAttrs, "future")
-    ? add(acc, PErr(let2.pslLine,
+    ? add(acc, PErr(let2.psLine,
                        "[lazy] let '" + let2.lName + "' may not hold a "
                        + "linear value — the stub memoises across "
                        + "forces, so multiple reads would yield "
@@ -698,7 +698,7 @@ fun lazyLinearErrs(let2: PsLet, env: LinEnv, r,
   ret match(let2.lDefault)
     (x: PExpr) => hasAttr(let2.lAttrs, "future") && payloadLinear
       ? acc2
-      : checkCapture(x, env, let2.pslLine, r, acc2)
+      : checkCapture(x, env, let2.psLine, r, acc2)
     ()         => acc2
 
 # A statement-expression may consume a linear binding; a FRESH linear value
@@ -708,7 +708,7 @@ fun suffixAction(a: PsAction, stmts: List<PStmt>, i, env,
                  bindings, acc)
   let o = linCount(a.action, env, r, acc)
   let acc2 = exprIsLinear(a.action, r, r0)
-    ? add(o.loErrs, PErr(a.psaLine,
+    ? add(o.loErrs, PErr(a.psLine,
                             "linear value is discarded; bind it and consume it"))
     : o.loErrs
   ret countSuffix(stmts, i + 1, env, r, r0, trailing, bindings, acc2)
@@ -748,7 +748,7 @@ fun suffixIf(i2: PsIf, stmts: List<PStmt>, i, env, r,
                                          : cntAdd(tb.loCnt, cont.loCnt)
   let fPath = blockTerminates(i2.ifFalse) ? fb.loCnt
                                           : cntAdd(fb.loCnt, cont.loCnt)
-  let merged = cntMerge(tPath, fPath, i2.psifLine, cont.loErrs)
+  let merged = cntMerge(tPath, fPath, i2.psLine, cont.loErrs)
   ret ScopeOut(cntAdd(cond.loCnt, merged.loCnt), merged.loErrs, bindings)
 
 # ── paths, lambdas, captures ────────────────────────────────────────────────
@@ -779,7 +779,7 @@ fun isPathPrefix(prefix, full) => prefix == "" || prefix == full || startsWith(f
 # linear params are its own scope's obligations.
 fun countLambda(lm: PeLambda, env: LinEnv, r,
                 acc): LinOut
-  let acc2 = checkCapture(lm.lamBody, env, lm.pelLine, r, acc)
+  let acc2 = checkCapture(lm.lamBody, env, lm.peLine, r, acc)
   ret linZero(checkLambdaScope(lm, r, acc2))
 
 # A captured binding, carried from the enclosing env into the lambda's own.
@@ -795,7 +795,7 @@ fun checkLambdaScope(lm: PeLambda, r, acc) => checkLambdaScopeIn(lm, emptyEnv(),
 fun checkLambdaScopeIn(lm: PeLambda, captured: LinEnv, r, acc)
   let params = flattenParams(lm.lamParams)
   let env = paramEnv(params, r, captured)
-  ret analyzeScope(lm.lamBody, env, lm.pelLine,
+  ret analyzeScope(lm.lamBody, env, lm.peLine,
                    localScope(params, r), r, acc)
 
 # A blind name scan — sound because bindings carry path-unique names.
@@ -827,16 +827,16 @@ fun checkInstantiations(statements: List<PStmt>, r: Resolver, acc: Set<PErr>): S
 fun instExpr(x: PExpr, r: Resolver, acc: Set<PErr>): Set<PErr> => match(x)
   (nm: PeName) => isEmpty(nm.refTypeParams)
     ? acc
-    : instCheck(nm.refName, nm.refTypeParams, nm.penLine, false, r, acc)
+    : instCheck(nm.refName, nm.refTypeParams, nm.peLine, false, r, acc)
   (o: PExpr)   => acc
 
 fun instSpec(sp: Spec, r: Resolver, acc: Set<PErr>): Set<PErr> => match(sp)
   (c: SClass) => isEmpty(c.scParams)
     ? acc
-    : instCheck(c.scName, c.scParams, c.scLine, true, r, acc)
+    : instCheck(c.scName, c.scParams, c.spLine, true, r, acc)
   (e2: SEnum) => isEmpty(e2.seParams)
     ? acc
-    : instCheck(e2.seRoot, e2.seParams, e2.seLine, true, r, acc)
+    : instCheck(e2.seRoot, e2.seParams, e2.spLine, true, r, acc)
   (o: Spec)   => acc
 
 fun instCheck(name, args: List<Spec>, lr, isType,

@@ -26,7 +26,7 @@ fun checkTupleExpr(tp: PeTuple, r, expected: Spec|None)
 fun spreadErrs(tp: PeTuple, r): Set<PErr>
   ret any(tp.exprs, (en) => en.tupSpread && !isTupleSpec(exprType(en.tupValue, r)))
     ? Set(map(filter(tp.exprs, (en) => en.tupSpread && !isTupleSpec(exprType(en.tupValue, r))),
-              (en) => PErr(tp.petLine, "can only spread a tuple value: `*x` needs x to be a tuple")))
+              (en) => PErr(tp.peLine, "can only spread a tuple value: `*x` needs x to be a tuple")))
     : noErrs()
 
 # A WRITTEN entry name is a binding request against THIS receiver: a name that
@@ -35,7 +35,7 @@ fun unknownFieldErrs(tp: PeTuple, expected: Spec|None): Set<PErr> => match(expec
   (st: STuple) => Set(map(filter(tp.exprs, (en) => en.tupName != ""
                                     && !any(st.stEntries, (se) => se.seName != ""
                                               && bareOfUnique(se.seName) == en.tupName)),
-                          (en) => PErr(tp.petLine, "the target tuple has no field named '"
+                          (en) => PErr(tp.peLine, "the target tuple has no field named '"
                                                    + en.tupName + "'")))
   ()           => noErrs()
 
@@ -45,7 +45,7 @@ fun checkTupEnts2(es: List<PTupEnt>, r, acc): Set<PErr> =>
 # A spread contributes its value's fields, unnamed; until that value is known
 # to be a tuple the whole type is unknown (TupleExpression.get_type).
 fun typeOfTuple(tp: PeTuple, r): Spec|None => match(tupEntriesB(tp.exprs, r, List()))
-  (es: List<SEntry>) => STuple(es, tp.petLine)
+  (es: List<SEntry>) => STuple(tp.peLine, es)
   ()                 => None
 
 # A spread of something that is not a tuple ends the walk with None.
@@ -69,12 +69,7 @@ fun discardEntries(acc: List<SEntry>): List<SEntry>|None
 
 fun [tail] getOptLevel(r): Int => match(r)
   (root: RRoot)    => root.rrOptLevel
-  (rg: RGen)       => getOptLevel(rg.rgParent)
-  (d: RData)       => getOptLevel(d.rdParent)
-  (t2: RTypes)     => getOptLevel(t2.rtParent)
-  (sc: RScopes)    => getOptLevel(sc.rsParent)
-  (tr: RTraits)    => getOptLevel(tr.rtrParent)
-  (cb: RClassBody) => getOptLevel(cb.rcbParent)
+  (l: RLayer)      => getOptLevel(l.rlParent)
 
 fun genTuple(tp: PeTuple, r): GBundle
   let built = genTupleEntryBundles(tp.exprs, r, 0,
@@ -89,8 +84,8 @@ fun genTuple(tp: PeTuple, r): GBundle
   # Python's _location_shuffle (tuple_expr.py) runs the identical arithmetic.
   let evalBundles = getOptLevel(r) == 0 && sizeAtLeast(paramBundles, 2)
     ? locationShuffle(paramBundles, built.n,
-                      tp.petLine.plFile + ":" + String(tp.petLine.plLine)
-                      + ":" + String(tp.petLine.plCol))
+                      tp.peLine.plFile + ":" + String(tp.peLine.plLine)
+                      + ":" + String(tp.peLine.plCol))
     : paramBundles
   ret bundleJoin(bundleJoinAll(evalBundles), bundleValue(value))
 

@@ -38,8 +38,7 @@ fun resolveOverloads(r, expected: Spec|None,
   ret match(expected)
     (c: SCallable) => match(c.scResult)
       (res: Spec) => partitionByVerdict(candidates,
-                                        SCallable(c.scParams2, None,
-                                                  c.sclLine),
+                                        SCallable(c.spLine, c.scParams2, None),
                                         r)
       ()          => survivors
     ()             => survivors
@@ -91,12 +90,12 @@ fun candidateType(x: Found, r: Resolver) => match(candidateSignature(x))
 fun instanceWildcarded(ty, x: Found) => match(x.fInstanceParams)
   (ns: List<String>) => isEmpty(ns)
     ? ty
-    : substitute(ty, nameWildcards(ns, stmtLine(x.fStmt),
+    : substitute(ty, nameWildcards(ns, x.fStmt.psLine,
                                    List()))
   ()                 => ty
 
 fun nameWildcards(ns: List<String>, lr, acc: List<Binding>) =>
-  concat(acc, map(ns, (n) => Binding(n, SNamed("$overload$wildcard", List(), lr))))
+  concat(acc, map(ns, (n) => Binding(n, SNamed(lr, "$overload$wildcard", List()))))
 
 # _solve_instance_scope: bind a generic ambient instance's own placeholders
 # from the use site — the latch a generic FUNCTION candidate gets, applied to
@@ -143,11 +142,11 @@ fun wildcarded(ty, x: Found)
   let gens = stmtGens(x.fStmt)
   ret isEmpty(gens)
     ? ty
-    : substitute(ty, wildcardBindings(gens, stmtLine(x.fStmt),
+    : substitute(ty, wildcardBindings(gens, x.fStmt.psLine,
                                       List()))
 
 fun wildcardBindings(gs: List<PGen>, lr, acc): List<Binding> =>
-  concat(acc, map(gs, (g) => Binding(g.genName, SNamed("$overload$wildcard", List(), lr))))
+  concat(acc, map(gs, (g) => Binding(g.genName, SNamed(lr, "$overload$wildcard", List()))))
 
 fun stmtGens(st) => match(st)
   (f: PsFun)        => f.fGens

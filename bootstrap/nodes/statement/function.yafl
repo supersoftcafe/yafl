@@ -54,8 +54,8 @@ fun compileFun(f: PsFun, r0): StmtOut
       ? inferType(declaredRet, exprType(b.eoExpr, bodyR), declared, r)
       : declaredRet
     ()           => declaredRet
-  ret StmtOut(PsFun(f.fName, f.fAttrs, f.fGens, finalParams,
-                    exprOf(body), finalRet, wheres.psSpecs, f.psfLine, f.fNameAt,
+  ret StmtOut(PsFun(f.psLine, f.fName, f.fAttrs, f.fGens, finalParams,
+                    exprOf(body), finalRet, wheres.psSpecs, f.fNameAt,
                     inferredNow, f.fNested, f.fImports, f.fGlobal),
               concat(globalsOf(body),
                      concat(globalsOfSpec(ret2),
@@ -90,7 +90,7 @@ fun checkFun(f: PsFun, r0): Set<PErr>
       union(missingRetErrs(f, bodyR),
       # A top-level function's are reported before the check phase.
       union(f.fGlobal ? noErrs() : funUntypedErrors(f, bodyR, noErrs()),
-      union(attrErrs(f.fAttrs, isKnownFunAttr, f.psfLine, "a function"),
+      union(attrErrs(f.fAttrs, isKnownFunAttr, f.psLine, "a function"),
       union(parameterAttrErrs(f.fParams),
              unusedParamWarns(f)))))))))))
 
@@ -101,11 +101,11 @@ fun checkFun(f: PsFun, r0): Set<PErr>
 fun missingRetErrs(f: PsFun, bodyR): Set<PErr> => match(f.fBody)
   (b: PExpr) => hasDeclaredRet(f)
     ? (exprType(b, bodyR) is None
-        ? oneErr(f.psfLine, "function '" + bareOfUnique(f.fName)
+        ? oneErr(f.psLine, "function '" + bareOfUnique(f.fName)
                             + "' declares a result but its body never returns a value — missing `ret`?")
         : noErrs())
     : (f.fRet is None || exprType(b, bodyR) is None
-        ? oneErr(f.psfLine, "Return type of '" + bareOfUnique(f.fName)
+        ? oneErr(f.psLine, "Return type of '" + bareOfUnique(f.fName)
                             + "' could not be inferred — declare it")
         : noErrs())
   ()         => noErrs()
@@ -128,23 +128,23 @@ fun isKnownFunAttr(n) => n == "foreign" || n == "impure" || n == "sync" || n == 
 
 fun inlineErrs(f: PsFun) => match(funInlineMode(f))
   (m: InlineMode) => noErrs()
-  ()              => oneErr(f.psfLine, "[inline] takes `always` or `never`")
+  ()              => oneErr(f.psLine, "[inline] takes `always` or `never`")
 
 fun noArgAttr(f: PsFun, name: String, msg)
   if !hasAttr(f.fAttrs, name)
     ret noErrs()
   ret match(attrValueOf(f.fAttrs, name))
-    (v: PExpr) => oneErr(f.psfLine, msg)
+    (v: PExpr) => oneErr(f.psLine, msg)
     ()         => noErrs()
 
 fun foreignErrs(f: PsFun)
   if !hasAttr(f.fAttrs, "foreign")
     ret noErrs()
   if !isOneStringArg(attrValueOf(f.fAttrs, "foreign"))
-    ret oneErr(f.psfLine,
+    ret oneErr(f.psLine,
                "[foreign] requires exactly one string argument: [foreign(\"symbol\")]")
   ret match(f.fBody)
-    (b: PExpr) => oneErr(f.psfLine, "[foreign] functions must have no body")
+    (b: PExpr) => oneErr(f.psLine, "[foreign] functions must have no body")
     ()         => noErrs()
 
 # [test] — the unit-test annotation (docs/testing-proposal.md). The optional
@@ -158,16 +158,16 @@ fun testErrs(f: PsFun)
   let argErr = testArgErr(f)
   let bodyErr = match(f.fBody)
     (b: PExpr) => noErrs()
-    ()         => oneErr(f.psfLine,
+    ()         => oneErr(f.psLine,
                          "[test] cannot be applied to a foreign function")
   let paramErr = isEmpty(flattenParams(f.fParams))
     ? noErrs()
-    : oneErr(f.psfLine, "[test] functions take no parameters")
+    : oneErr(f.psLine, "[test] functions take no parameters")
   ret union(argErr, union(bodyErr, paramErr))
 
 fun testArgErr(f: PsFun) => match(testAttrParts(attrValueOf(f.fAttrs, "test")))
   (ok: TestAttr) => noErrs()
-  ()             => oneErr(f.psfLine, testAttributeShape())
+  ()             => oneErr(f.psLine, testAttributeShape())
 
 fun testAttributeShape() => "[test] takes an optional description and an optional expected stdout: "
   + "[test(\"description\", stdout = \"expected output\")]"
@@ -189,7 +189,7 @@ fun tailErrs(f: PsFun)
   ret match(f.fBody)
     (b: PExpr) => argErr
     ()         => union(argErr,
-                         oneErr(f.psfLine,
+                         oneErr(f.psLine,
                                 "[tail] cannot be applied to a foreign function"))
 
 # [linear] on a parameter: a promise to call it exactly once (checked by
@@ -198,7 +198,7 @@ fun linearParamErrs(f: PsFun) => fold(flattenParams(f.fParams), noErrs(), linear
 
 fun linearParamErr(acc: Set<PErr>, p: PStmt) => match(p)
   (let2: PsLet) => hasAttr(let2.lAttrs, "linear") && !isCallableSpec(let2.lType)
-    ? union(acc, oneErr(let2.pslLine, "[linear] applies only to a function-typed parameter"))
+    ? union(acc, oneErr(let2.psLine, "[linear] applies only to a function-typed parameter"))
     : acc
   (o: PStmt)    => acc
 
@@ -219,9 +219,9 @@ fun futureFunErrs(f: PsFun)
   let argErr = noArgAttr(f, "future", "[future] takes no arguments")
   let foreignErr = match(f.fBody)
     (b: PExpr) => noErrs()
-    ()         => oneErr(f.psfLine, "[future] cannot be applied to a foreign function")
+    ()         => oneErr(f.psLine, "[future] cannot be applied to a foreign function")
   let syncErr = hasAttr(f.fAttrs, "sync")
-    ? oneErr(f.psfLine, "[future] and [sync] contradict: a [future] function answers with a task")
+    ? oneErr(f.psLine, "[future] and [sync] contradict: a [future] function answers with a task")
     : noErrs()
   ret union(argErr, union(foreignErr, syncErr))
 
@@ -231,11 +231,11 @@ fun futureFunErrs(f: PsFun)
 # restated `<T>` resolves ambiguously, a fresh `<X>` is not in scope inside its
 # own body.
 fun innerWhereErrs(f: PsFun) => union(!f.fGlobal && !isEmpty(f.fGens)
-                                        ? oneErr(f.psfLine,
+                                        ? oneErr(f.psLine,
                                                  "only a global function declares type parameters — an inner function inherits the enclosing function's, a member function its class or instance's")
                                         : noErrs(),
                                       f.fNested && !isEmpty(f.fWheres)
-                                        ? oneErr(f.psfLine,
+                                        ? oneErr(f.psLine,
                                                  "`where` is not allowed on an inner function — move it to a top-level function")
                                         : noErrs())
 
@@ -243,7 +243,7 @@ fun paramDefaultErrs(ls: List<PStmt>, r, acc: Set<PErr>) =>
   fold(ls, acc, (a, x) => paramDefaultErrsStep(a, x, r))
 
 fun paramDefaultErrsStep(a: Set<PErr>, x: PStmt, r) => match(x)
-  (let2: PsLet) => union(a, defaultValueErrors(let2.lDefault, r, let2.pslLine, "parameter"))
+  (let2: PsLet) => union(a, defaultValueErrors(let2.lDefault, r, let2.psLine, "parameter"))
   (o: PStmt) => a
 
 # No value vanishes silently: a parameter the body never reads. `this` is
@@ -260,7 +260,7 @@ fun unusedParamLoop(ls: List<PStmt>, referenced: List<String>, acc: Set<PErr>) =
 fun unusedParamLoopStep(a: Set<PErr>, x: PStmt, referenced: List<String>) => match(x)
   (let2: PsLet) => skipParamWarn(let2, referenced)
     ? a
-    : add(a, PErr(let2.pslLine,
+    : add(a, PErr(let2.psLine,
                    "parameter '" + bareOfUnique(let2.lName)
                    + "' is never used", true, "unused-parameter"))
   (o: PStmt) => a

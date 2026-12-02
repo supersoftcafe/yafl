@@ -80,20 +80,22 @@ fun isNamespace(st: PStmt): Bool => match(st)
 
 fun printRun(run: List<PStmt>, first: Bool): List<Doc> => match(head(run))
   (i: PsImport)    => printImports(run, first)
-  (n: PsNamespace) => List(anchorTop(stmtLine(n), first ? 0 : 1), first ? nothing() : hardLine(), printStmt(n))
+  (n: PsNamespace) => List(anchorTop(n.psLine, first ? 0 : 1), first ? nothing() : hardLine(), printStmt(n))
   (st: PStmt)      => List(printDecls(run, first))
   ()               => List()
 
 fun printDecls(run: List<PStmt>, first: Bool): Doc =>
   decls(fold(run, (ds = List<Decl>(), first = first), (acc, st) =>
-      (ds = append(acc.ds, Decl(cat(anchorTopDecl(stmtLine(st)), acc.first ? nothing() : hardLine()), printStmt(st))),
+      (ds = append(acc.ds, Decl(cat(anchorTopDecl(st.psLine), acc.first ? nothing() : hardLine()), printStmt(st))),
        first = false)).ds)
 
 fun printImports(run: List<PStmt>, first: Bool): List<Doc>
   let paths = sort(dedupe(map(run, importPath)))
   let sys = filter(paths, isSystemPath)
   let rest = filter(paths, (p) => !isSystemPath(p))
-  let firstLine = stmtLine(head(run) ?? PsImport("", syntheticLine("", 0, 0)))
+  let firstLine = match(head(run))
+    (st: PStmt) => st.psLine
+    ()          => syntheticLine("", 0, 0)
   ret concat(importGroup(sys, firstLine, first, first ? 0 : 1),
              importGroup(rest, firstLine, first && isEmpty(sys), first && isEmpty(sys) ? 0 : 1))
 
@@ -136,7 +138,7 @@ fun printStmt(st: PStmt): Doc => match(st)
 # than the first keeps one blank line before it when the source had one there.
 fun blockDoc(ss: List<PStmt>): Doc =>
   nest(2, cat(fold(ss, (parts = List<Doc>(), first = true), (acc, st) =>
-      (parts = concat(acc.parts, List(anchorStmt(stmtLine(st), acc.first), hardLine(), printStmt(st))),
+      (parts = concat(acc.parts, List(anchorStmt(st.psLine, acc.first), hardLine(), printStmt(st))),
        first = false)).parts))
 
 # `fun [attrs] name<gens>(params): Ret where W` and its body.
@@ -169,8 +171,8 @@ fun whereDoc(sig: Doc, ws: List<Spec>): Doc => isEmpty(ws)
   : group(cat(sig, nest(4, cat(line(), text("where "), specDoc(unionOf(ws))))))
 
 fun unionOf(ws: List<Spec>): Spec => match(head(ws))
-  (only: Spec) => isEmpty(dropOne(ws)) ? only : SCombination(ws, syntheticLine("", 0, 0))
-  ()           => SCombination(ws, syntheticLine("", 0, 0))
+  (only: Spec) => isEmpty(dropOne(ws)) ? only : SCombination(syntheticLine("", 0, 0), ws)
+  ()           => SCombination(syntheticLine("", 0, 0), ws)
 
 fun bodyDoc(bk: PeBlock): Doc => isEmpty(bk.blockStmts)
   ? arrowDoc(bk.blockValue)
@@ -179,16 +181,16 @@ fun bodyDoc(bk: PeBlock): Doc => isEmpty(bk.blockStmts)
 # The block's statements and, unless it ends in nothing, its value as `ret`.
 fun withRet(bk: PeBlock): List<PStmt> => match(bk.blockValue)
   (n: PeNothing) => bk.blockStmts
-  (v: PExpr)     => append(bk.blockStmts, PsRet(v, startLine(v)))
+  (v: PExpr)     => append(bk.blockStmts, PsRet(startLine(v), v))
 
 fun printLet(l: PsLet): Doc =>
-  whereDoc(cat(text("let "), targetDoc(PsLet(l.lName, l.lAttrs, l.lGens, l.lType, None, l.lArrayLen,
-                                                     List(), l.pslLine, l.lNameAt)),
+  whereDoc(cat(text("let "), targetDoc(PsLet(l.psLine, l.lName, l.lAttrs, l.lGens, l.lType, None, l.lArrayLen,
+                                                     List(), l.lNameAt)),
                     defaultDoc(l.lDefault)),
            l.lWheres)
 
 fun printDestructureLet(d: PsDestructure): Doc =>
-  group(cat(text("let "), targetDoc(PsDestructure(d.dName, d.dAttrs, d.dType, d.dTargets, None, d.psdLine)),
+  group(cat(text("let "), targetDoc(PsDestructure(d.psLine, d.dName, d.dAttrs, d.dType, d.dTargets, None)),
                  defaultDoc(d.dDefault)))
 
 fun defaultDoc(x: PExpr|None): Doc => match(x)
@@ -220,7 +222,7 @@ fun printInstance(ti: PsTraitInstance): Doc
 # member on more than one line has a blank line on each side.
 fun membersDoc(ms: List<PStmt>): Doc =>
   nest(2, decls(fold(ms, (ds = List<Decl>(), first = true), (acc, m) =>
-      (ds = append(acc.ds, Decl(cat(anchorMember(stmtLine(m), !acc.first), hardLine()), memberDoc(m))),
+      (ds = append(acc.ds, Decl(cat(anchorMember(m.psLine, !acc.first), hardLine()), memberDoc(m))),
        first = false)).ds))
 
 fun memberDoc(m: PStmt): Doc => match(m)
@@ -244,7 +246,7 @@ fun paramsRetDoc(st: PStmt, r: Spec|None): Doc => paramsThen(st, retDoc(r))
 # the `)` and what follows it ride on the last, so it moves down with them
 # when they do not fit beside it.
 fun paramsThen(st: PStmt, after: Doc): Doc =>
-  map(targetsOf(st), (t) => anchored(stmtLine(t), targetDoc(t))) |> (items) => match(head(takeLastOne(items)))
+  map(targetsOf(st), (t) => anchored(t.psLine, targetDoc(t))) |> (items) => match(head(takeLastOne(items)))
     (last: Doc) => cat(text("("), nest(4, fill(append(dropLastOne(items), cat(last, text(")"), after)), ",")))
     ()          => cat(text("()"), after)
 
@@ -412,7 +414,7 @@ fun twoArgShape(op: String, a: PExpr, b: PExpr): Shape|None
   if op == "[]"
     ret ShIndex(a, b)
   if op == "&~"
-    ret ShBinary("&", a, PeCall(PeName("`~`", List(), exprLine(b)), oneEntryTuple(b, exprLine(b)), exprLine(b), None),
+    ret ShBinary("&", a, PeCall(b.peLine, PeName(b.peLine, "`~`", List()), oneEntryTuple(b, b.peLine), None),
                  pBitAnd())
   if op == "?>"
     ret None
@@ -612,11 +614,11 @@ fun nestIf(yes: Bool, d: Doc): Doc => yes ? nest(4, d) : d
 # The chain's first `cond ? result`, then each later `: cond ? result` (or the
 # final `: value`), as expressions to print with ternaryArm.
 fun ternaryLines(t: ShTernary): (first: PExpr, rest: List<PExpr>)
-  let first = PeTernary(t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0)), syntheticLine("", 0, 0))
+  let first = PeTernary(syntheticLine("", 0, 0), t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0)))
   ret (first = first, rest = elseLinks(t.tElse))
 
 fun elseLinks(x: PExpr): List<PExpr> => match(shapeOf(x))
-  (t: ShTernary) => prepend(PeTernary(t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0)), syntheticLine("", 0, 0)), elseLinks(t.tElse))
+  (t: ShTernary) => prepend(PeTernary(syntheticLine("", 0, 0), t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0))), elseLinks(t.tElse))
   ()             => List(x)
 
 # `cond ? result` for a link (a ternary whose else is the placeholder), or
@@ -669,8 +671,8 @@ fun builtinTypeText(sp: Spec): String => match(sp)
   ()            => render(specDoc(sp), lineWidth())
 
 fun prependArg(name: PExpr, args: PExpr): PExpr => match(args)
-  (t2: PeTuple) => PeTuple(prepend(madeEntry("", false, name), t2.exprs), t2.petLine)
-  ()            => PeTuple(List(madeEntry("", false, name), madeEntry("", false, args)), exprLine(args))
+  (t2: PeTuple) => PeTuple(t2.peLine, prepend(madeEntry("", false, name), t2.exprs))
+  ()            => PeTuple(args.peLine, List(madeEntry("", false, name), madeEntry("", false, args)))
 
 # `=> body`. A ternary chain starts a line of its own four in; anything else
 # stays on the arrow's line and wraps inside itself, or moves down when it

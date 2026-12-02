@@ -50,7 +50,7 @@ fun cuNames(acc: StrSet, names: List<String>): StrSet => fold(names, acc, setAdd
 fun cuOpLocals(acc: StrSet, op: Op): StrSet
   let reads = fold(opAllParams(op), acc,
                    (s2, q) => fold(rpFlatten(q, true), s2, cuAddLocal))
-  let saved = fold(values(opSavedVars(op)), reads, cuAddLocal)
+  let saved = fold(values(op.opSavedVars), reads, cuAddLocal)
   ret fold(opTargets(op), saved, cuAddLocal)
 
 fun cuAddLocal(acc: StrSet, r: RParam): StrSet => match(r)
@@ -99,8 +99,8 @@ fun cgInvertJumpIfWith(ji, nextOp: Op|None) => match(nextOp)
   (n: Op) => cgInvertJumpIfWithOp(ji, n)
   ()       => ji
 
-fun cgInvertJumpIfWithOp(ji, n) => match(n)
-  (j: OpJump) => OpJumpIf(j.jumpName, ji.jumpIfCondition, true, ji.jumpIfSavedVars)
+fun cgInvertJumpIfWithOp(ji: OpJumpIf, n) => match(n)
+  (j: OpJump) => OpJumpIf(ji.opSavedVars, j.jumpName, ji.jumpIfCondition, true)
   (o: Op)      => ji
 
 # ONE self-recursive stepper ([tail] accepts only direct self-recursion, so

@@ -77,7 +77,7 @@ class [final] CgGlobal(globalName: String, globalType: CgType, globalInit: RPara
 # ── small shared helpers ─────────────────────────────────────────────────────
 
 # The default is unreachable: only used at in-bounds indices.
-fun forceOp(x: Op|None): Op => x ?? OpAbort("", Dict())
+fun forceOp(x: Op|None): Op => x ?? OpAbort(Dict(), "")
 
 fun pyStrOpt(o: String|None)
   # Mirrors Python's f"{value}" on a str|None: None interpolates as "None".
@@ -153,7 +153,7 @@ fun cgFunctionWith(f: CgFunction, ops, stackVars)
 # atexit dump, so there is nothing to keep balanced.
 
 fun cgFunctionInstrumentProfile(f: CgFunction, fnId)
-  let ops = fold(f.fnOps, push(Array<Op>(), OpProfEnter(fnId, Dict())), cgInstrumentOp)
+  let ops = fold(f.fnOps, push(Array<Op>(), OpProfEnter(Dict(), fnId)), cgInstrumentOp)
   ret cgFunctionWith(f, ops, f.fnStackVars)
 
 fun cgInstrumentOp(acc: Array<Op>, op: Op): Array<Op>
@@ -208,7 +208,7 @@ fun phiSourceForSources(sources: List<OpPhiSource>, predLabel) => match(firstWhe
   ()               => RpNullPointer()   # unreachable (Python raises AssertionError)
 
 fun cgPhiToMove(phi, predLabel) => match(phi)
-  (p: OpPhi) => OpMove(p.phiTarget, phiSourceFor(phi, predLabel), false, Dict())
+  (p: OpPhi) => OpMove(Dict(), p.phiTarget, phiSourceFor(phi, predLabel), false)
   (o: Op)    => o   # unreachable
 
 # The emitted op stream, plus the two facts the walk needs about what it has
@@ -226,7 +226,7 @@ fun cgLowerPhisJump(acc: PhiAcc, j: OpJump,
   ret PhiAcc(acc.paCur,
              push(cgPhiMoves(phisAtLabel(phis, j.jumpName),
                              acc.paCur, acc.paOut),
-                  OpJump(j.jumpName, j.jumpSavedVars)),
+                  OpJump(j.opSavedVars, j.jumpName)),
              false)
 
 fun cgLowerPhisLabel(acc: PhiAcc, l: OpLabel,
@@ -362,8 +362,7 @@ fun [tail] cgPrunePhisLoop(s: Array<Op>, i: Int, preds: List<PredEntry>, current
     : acc
 
 fun cgPrunePhi(op: Op, live: Set<String>): Op => match(op)
-  (ph: OpPhi) => OpPhi(ph.phiTarget, filter(ph.phiSources, (s2) => contains(live, s2.sourceLabel)),
-                       ph.phiSavedVars)
+  (ph: OpPhi) => OpPhi(ph.opSavedVars, ph.phiTarget, filter(ph.phiSources, (s2) => contains(live, s2.sourceLabel)))
   (o: Op)     => op
 
 # For each labelled block: the set of predecessor labels ("" = the implicit

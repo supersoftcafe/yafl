@@ -53,10 +53,9 @@ fun liftInFunction(f) => match(f.fBody)
 
 fun llInBlock(f0: PsFun, bk0: PeBlock)
   let bodyStmts = llDeepFirst(bk0.blockStmts, List())
-  let rebuilt = PsFun(f0.fName, f0.fAttrs, f0.fGens, f0.fParams,
-                      PeBlock(bodyStmts, bk0.blockValue, bk0.blockTag,
-                              bk0.pebkLine),
-                      f0.fRet, f0.fWheres, f0.psfLine, f0.fNameAt, f0.fRetInferred,
+  let rebuilt = PsFun(f0.psLine, f0.fName, f0.fAttrs, f0.fGens, f0.fParams,
+                      PeBlock(bk0.peLine, bodyStmts, bk0.blockValue, bk0.blockTag),
+                      f0.fRet, f0.fWheres, f0.fNameAt, f0.fRetInferred,
                       f0.fNested, f0.fImports, f0.fGlobal)
   let nested = hoNestedFns2(bodyStmts, List())
   if isEmpty(nested)
@@ -260,13 +259,13 @@ fun llFnStmt(st: PStmt, ctx: LiftCtx, paramLets: List<PStmt>): PStmt|None => mat
 fun llWithParams(st, extras: List<String>,
                  paramLets: List<PStmt>) => match(st)
   (f: PsFun) => match(f.fParams)
-    (d: PsDestructure) => PsFun(f.fName, f.fAttrs, f.fGens,
-        PsDestructure(d.dName, d.dAttrs, d.dType,
+    (d: PsDestructure) => PsFun(f.psLine, f.fName, f.fAttrs, f.fGens,
+        PsDestructure(d.psLine, d.dName, d.dAttrs, d.dType,
                       concat(d.dTargets,
                              llParamCopies(extras, paramLets,
                                            List())),
-                      d.dDefault, d.psdLine, d.dTypeInferred),
-        f.fBody, f.fRet, f.fWheres, f.psfLine, f.fNameAt, f.fRetInferred, f.fNested,
+                      d.dDefault, d.dTypeInferred),
+        f.fBody, f.fRet, f.fWheres, f.fNameAt, f.fRetInferred, f.fNested,
         f.fImports, f.fGlobal)
     (o: PStmt)         => f
   (o2: PStmt) => st
@@ -284,11 +283,10 @@ fun llCallExpr(x: PExpr, ctx: LiftCtx): PExpr|None => match(x)
   (c: PeCall) => match(c.function)
     (nm: PeName) => isEmpty(llExtrasFor(ctx, nm.refName))
       ? None
-      : with c(parameter = PeTuple(concat(llCallArgs(c.parameter),
-                                          llExtraEnts(llExtrasFor(ctx, nm.refName), c.pecLine, List())),
-                                   c.pecLine))
+      : with c(parameter = PeTuple(c.peLine, concat(llCallArgs(c.parameter),
+                                          llExtraEnts(llExtrasFor(ctx, nm.refName), c.peLine, List()))))
     (o: PExpr)   => None
   (o: PExpr) => None
 
 fun llExtraEnts(ns: List<String>, lr, acc: List<PTupEnt>) =>
-  fold(ns, acc, (a, x) => append(a, madeEntry("", false, PeName(x, List(), lr, None))))
+  fold(ns, acc, (a, x) => append(a, madeEntry("", false, PeName(lr, x, List(), None))))
