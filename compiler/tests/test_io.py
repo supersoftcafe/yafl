@@ -49,7 +49,7 @@ fun doRead(h: IO): System::Int
   let r = h.read(5)
   ret match(r.v)
     (s: System::String) => match(s)
-      ("hello") => _done(r.io, 0)
+      (*"hello") => _done(r.io, 0)
       (x)       => _done(r.io, 11)
     (e: IOError) => _done(r.io, 12)
 
@@ -65,7 +65,7 @@ fun readPhase(): System::Int
 
 fun main(): System::Int
   ret match(writePhase())
-    (0) => readPhase()
+    (*0) => readPhase()
     (x) => 50
 """
             code = compile_and_run_stdlib(src)
@@ -151,7 +151,7 @@ import System::IO
 fun pickLine(h: IO): System::Int
   let r = readLine(h)
   ret match(r.v)
-    ("hello\\n") => _done(r.io, 0)
+    (*"hello\\n") => _done(r.io, 0)
     (s: System::String) => _done(r.io, 1)
     (e: IOError) => _done(r.io, 2)
 
@@ -177,7 +177,7 @@ import System::IO
 fun pickLine(h: IO): System::Int
   let r = readLine(h)
   ret match(r.v)
-    ("hi\\r\\n") => _done(r.io, 0)
+    (*"hi\\r\\n") => _done(r.io, 0)
     (s: System::String) => _done(r.io, 1)
     (e: IOError) => _done(r.io, 2)
 
@@ -245,9 +245,9 @@ fun check(h: IO): System::Int
   let closed = r.io.close()
   ret match(r.v)
     (t: Triple) => match(t.a)
-      ("one\\n") => match(t.b)
-        ("two\\n") => match(t.c)
-          ("three\\n") => 0
+      (*"one\\n") => match(t.b)
+        (*"two\\n") => match(t.c)
+          (*"three\\n") => 0
           (x) => 31
         (x) => 22
       (x) => 11
@@ -276,7 +276,7 @@ import System::IO
 fun pickLine(h: IO): System::Int
   let r = readLine(h)
   ret match(r.v)
-    ("abc") => _done(r.io, 0)
+    (*"abc") => _done(r.io, 0)
     (s: System::String) => _done(r.io, 1)
     (e: IOError) => _done(r.io, 2)
 

@@ -260,19 +260,15 @@ fun armHints(r: Resolver, subject: PExpr, arms: List<PArm>): Dict<String, List<H
     ()         => noHints()
   (o: PExpr)   => noHints()
 
-fun isBareElse(a: PArm): Bool => a.armPattern.patType is None && isEmpty(a.armPattern.patLiterals)
+fun isBareElse(a: PArm): Bool => a.armPattern.patType is None && isEmpty(a.armPattern.patValues)
 
-# Typed arms first, then every literal arm's literals.
+# Typed arms first, then every untyped arm's values.
 fun armLowerTypes(arms: List<PArm>, r: Resolver): List<Spec|None>
   let patterns = map(arms, (a) => a.armPattern)
   let typed = map(filter(patterns, (p) => !(p.patType is None)), (p) => p.patType)
-  let lits = fold(filter(patterns, (p) => p.patType is None), List<Spec|None>(),
-                  (acc, p) => concat(acc, map(p.patLiterals, (lit) => litType(lit, r))))
-  ret concat(typed, lits)
-
-fun litType(lit: PLit, r: Resolver): Spec|None => match(lit)
-  (e2: PlExpr)  => exprType(e2.litExpr, r)
-  (rg: PlRange) => exprType(rg.rangeLo, r)
+  let values = fold(filter(patterns, (p) => p.patType is None), List<Spec|None>(),
+                    (acc, p) => concat(acc, map(p.patValues, (v) => exprType(valueProbeOf(v), r))))
+  ret concat(typed, values)
 
 fun lowerHints(name: String, types: List<Spec|None>, r)
   let usable = map(types, (ty) => usableLower(r, ty))
@@ -428,22 +424,105 @@ fun withValueTypeParams(p: PPattern, r: Resolver): PPattern
 
 class [final] PatOut(poPattern: PPattern, poGlobals: List<PStmt>, poHints: Dict<String, List<Hint>>)
 
-# Compile a pattern: its type, its literals, its unique binding name — a hidden
-# one if it is looked inside and names none — then each field read and the
-# pattern it feeds, which takes the read's type as its value's.
+# Compile a pattern: its type, its values and the type they are compared at,
+# its unique binding name — a hidden one if it is looked inside or compared
+# through `==` and names none — then that comparison, and each field read and
+# the pattern it feeds, which takes the read's type as its value's.
 fun compilePattern(p0: PPattern, r: Resolver): PatOut
   let p1 = withValueTypeParams(p0, r)
   let ty = compileSpecOpt(p1.patType, r)
-  let lits = compileLits(p1.patLiterals, r, List(), List(), noHints())
-  let named = bindsName(p1.patName) || isEmpty(p1.patFields) ? p1 : with p1(patName = hiddenName(p1))
-  let p = with p1(patType = specOf(ty), patLiterals = lits.loLits, patName = patUniqueName(named))
-  let base = PatOut(p, concat(globalsOfSpec(ty), lits.loGlobals), lits.loHints)
+  let vals = compileValues(p1.patValues, r, List(), List(), noHints())
+  let p2 = with p1(patType = specOf(ty), patValues = vals.voValues)
+  let p3 = with p2(patCompareType = compareType(p2, r))
+  let tested = needsTest(p3)
+  let named = bindsName(p3.patName) || (isEmpty(p3.patFields) && !tested) ? p3 : with p3(patName = hiddenName(p3))
+  let p = with p3(patName = patUniqueName(named))
+  let holder = ownBinding(p, r)
+  let base = tested
+    ? compiledTest(p, holder, concat(globalsOfSpec(ty), vals.voGlobals), vals.voHints)
+    : PatOut(p, concat(globalsOfSpec(ty), vals.voGlobals), vals.voHints)
   if isEmpty(p.patFields)
     ret base
-  let holder = ownBinding(p, r)
   let fs = fold(p.patFields, (i = 0, acc = (fields = List<PField>(), globals = base.poGlobals, hints = base.poHints)),
-                (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, p, holder, r))).acc
-  ret PatOut(with p(patFields = fs.fields), fs.globals, fs.hints)
+                (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, base.poPattern, holder, r))).acc
+  ret PatOut(with base.poPattern(patFields = fs.fields), fs.globals, fs.hints)
+
+# The pattern with its comparison compiled over its binding: the one built
+# before, or a new one.
+fun compiledTest(p: PPattern, holder: Resolver, globals: List<PStmt>, hints: Dict<String, List<Hint>>): PatOut
+  let test = compileExpr(p.patTest ?? comparison(p), holder, None)
+  ret PatOut(with p(patTest = test.eoExpr), concat(globals, test.eoGlobals), mergeHints(hints, test.eoHints))
+
+# ── Values ──────────────────────────────────────────────────────────────────
+# `*v` compares the value with `v`, a literal or a name (a global, a constant,
+# a local or a parameter); `*lo .. hi` tests a range; `|` separates
+# alternatives. A primitive is compared directly; any other type through its
+# own `==` (and `<=`, for a range), in the comparison compile builds as the
+# pattern's test (match.py).
+
+# The type a pattern's values are compared at: the value's own (or its
+# type's), or the one member of a union value that the first value's type is —
+# a literal's primitive by name, a name's type by assignment. None without
+# values, while a type is unknown, or when no one member fits.
+fun compareType(p: PPattern, r: Resolver): Spec|None => match(baseType(p), valueProbe(head(p.patValues)))
+  (base: Spec, probe: PExpr) => isLiteral(probe) ? literalCompareType(base, probe, r) : namedCompareType(base, exprType(probe, r), r)
+  ()                         => None
+
+fun literalCompareType(base: Spec, probe: PExpr, r: Resolver): Spec|None => match(base)
+  (b: SBuiltin)      => isPrimitiveMatchType(b.sbName) ? b : None
+  (cm: SCombination) => match(exprType(probe, r))
+    (lb: SBuiltin) => firstBuiltinNamed(reprMembers(cm), lb.sbName)
+    ()             => None
+  (o: Spec)          => None
+
+# The member of a union that is the primitive `name`.
+fun firstBuiltinNamed(ms: List<Spec>, name: String): SBuiltin|None => match(firstWhere(ms, (m) => builtinNamed(m, name)))
+  (b: SBuiltin) => b
+  ()            => None
+
+fun builtinNamed(m: Spec, name: String): Bool => match(m)
+  (b: SBuiltin) => b.sbName == name
+  (o: Spec)     => false
+
+fun namedCompareType(base: Spec, ty: Spec|None, r: Resolver): Spec|None => match(base, ty)
+  (cm: SCombination, t2: Spec) => soleFit(filter(reprMembers(cm), (m) => triTrue(assignableFrom(r, m, t2))))
+  (b: Spec, t2: Spec)          => triTrue(assignableFrom(r, b, t2)) ? b : None
+  ()                           => None
+
+fun soleFit(fits: List<Spec>): Spec|None => exactly(fits, 1) ? head(fits) : None
+
+# Whether a pattern's values are compared through `==` (comparison).
+fun needsTest(p: PPattern): Bool => !isEmpty(p.patValues) && !(p.patCompareType is None) && !isPrimitiveCompare(p.patCompareType)
+
+# The test of a value with no primitive comparison, over the pattern's binding
+# `x`: `x == a ? true : (lo <= x ? x <= hi : false)`, one alternative after
+# another, through the type's own operators. What it adds is made up at each
+# value's place: it marks no source text.
+fun comparison(p: PPattern): PExpr => alternativesTest(p, p.patValues)
+
+fun alternativesTest(p: PPattern, vs: List<PValue>): PExpr => match(head(vs))
+  (v: PValue) => isEmpty(dropOne(vs))
+    ? oneComparison(p, v)
+    : PeTernary(inventedAt(valueLine(v)), oneComparison(p, v), PeBool(inventedAt(valueLine(v)), true),
+                alternativesTest(p, dropOne(vs)))
+  ()          => PeBool(p.patLine, false)   # unreachable: a test has values
+
+fun oneComparison(p: PPattern, v: PValue): PExpr
+  let lr = inventedAt(valueLine(v))
+  let held = PeName(lr, p.patName, List())
+  ret match(v)
+    (rg: PvRange) => PeTernary(lr, opCall("<=", lr, rg.rangeLo, held, lr), opCall("<=", lr, held, rg.rangeHi, lr),
+                               PeBool(lr, false))
+    (x: PvExpr)   => opCall("==", lr, held, x.valueExpr, lr)
+
+fun valueLine(v: PValue): PLine => match(v)
+  (rg: PvRange) => rg.pvrLine
+  (x: PvExpr)   => x.valueExpr.peLine
+
+# A value, or a range's lower bound: what says its type.
+fun valueProbeOf(v: PValue): PExpr => match(v)
+  (rg: PvRange) => rg.rangeLo
+  (x: PvExpr)   => x.valueExpr
 
 fun compileFieldStep(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>),
                      f: PField, position: Int, pattern: PPattern, holder: Resolver, r: Resolver) =>
@@ -512,32 +591,32 @@ fun isHoleParam(p: Spec, r) => match(p)
   (n: SNamed) => true
   (o: Spec)   => hasFreePlaceholders(p, r)
 
-class [final] LitsOut(loLits: List<PLit>, loGlobals: List<PStmt>,
-                      loHints: Dict<String, List<Hint>>)
+class [final] ValuesOut(voValues: List<PValue>, voGlobals: List<PStmt>,
+                        voHints: Dict<String, List<Hint>>)
 
-class [final] LitOut(l1Lit: PLit, l1Globals: List<PStmt>,
-                     l1Hints: Dict<String, List<Hint>>)
+class [final] ValueOut(v1Value: PValue, v1Globals: List<PStmt>,
+                       v1Hints: Dict<String, List<Hint>>)
 
-fun compileLits(ls: List<PLit>, r, acc, glb, hints) =>
-  fold(ls, (acc = acc, glb = glb, hints = hints), (st, x) => compileLitsStep(st, x, r))
-    |> (r2) => LitsOut(r2.acc, r2.glb, r2.hints)
+fun compileValues(vs: List<PValue>, r, acc, glb, hints) =>
+  fold(vs, (acc = acc, glb = glb, hints = hints), (st, x) => compileValuesStep(st, x, r))
+    |> (r2) => ValuesOut(r2.acc, r2.glb, r2.hints)
 
-fun compileLitsStep(st: (acc: List<PLit>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
-                    x: PLit, r) =>
-  compileLit(x, r)
-  |> (o) => (acc = append(st.acc, o.l1Lit), glb = concat(st.glb, o.l1Globals), hints = mergeHints(st.hints, o.l1Hints))
+fun compileValuesStep(st: (acc: List<PValue>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
+                      x: PValue, r) =>
+  compileValue(x, r)
+  |> (o) => (acc = append(st.acc, o.v1Value), glb = concat(st.glb, o.v1Globals), hints = mergeHints(st.hints, o.v1Hints))
 
-fun compileLit(l, r) => match(l)
-  (e2: PlExpr)  => litExprOut(compileExpr(e2.litExpr, r, None))
-  (rg: PlRange) => litRangeOut(rg, compileExpr(rg.rangeLo, r, None),
-                               compileExpr(rg.rangeHi, r, None))
+fun compileValue(v, r) => match(v)
+  (e2: PvExpr)  => valueExprOut(compileExpr(e2.valueExpr, r, None))
+  (rg: PvRange) => valueRangeOut(rg, compileExpr(rg.rangeLo, r, None),
+                                 compileExpr(rg.rangeHi, r, None))
 
-fun litExprOut(o: ExprOut) => LitOut(PlExpr(o.eoExpr), o.eoGlobals, o.eoHints)
+fun valueExprOut(o: ExprOut) => ValueOut(PvExpr(o.eoExpr), o.eoGlobals, o.eoHints)
 
-fun litRangeOut(rg: PlRange, lo: ExprOut, hi: ExprOut)
-  ret LitOut(with rg(rangeLo = lo.eoExpr, rangeHi = hi.eoExpr),
-             concat(lo.eoGlobals, hi.eoGlobals),
-             mergeHints(lo.eoHints, hi.eoHints))
+fun valueRangeOut(rg: PvRange, lo: ExprOut, hi: ExprOut)
+  ret ValueOut(with rg(rangeLo = lo.eoExpr, rangeHi = hi.eoExpr),
+               concat(lo.eoGlobals, hi.eoGlobals),
+               mergeHints(lo.eoHints, hi.eoHints))
 
 fun opName(x) => match(x)
   (s2: PeStr) => s2.strValue

@@ -72,8 +72,8 @@ def dump(statements) -> str:
     def line(depth: int, kind: str, node, extra: str):
         out.append(f"{'  ' * depth}{kind}|{_lr(node)}|{extra}")
 
-    def walk_literals(literals, depth: int):
-        for lit in (literals or ()):
+    def walk_values(values, depth: int):
+        for lit in (values or ()):
             if isinstance(lit, m.MatchRange):
                 line(depth, "Range", lit, "")
                 walk_expr(lit.lo, depth + 1)
@@ -83,7 +83,7 @@ def dump(statements) -> str:
 
     def walk_pattern(pos, depth: int):
         line(depth, "Pattern", pos, f"{pos.name or ''}|{_ty(pos.type_spec)}")
-        walk_literals(pos.literals, depth + 1)
+        walk_values(pos.values, depth + 1)
         walk_fields(pos.fields, depth + 1)
 
     def walk_fields(fields, depth: int):

@@ -1,27 +1,20 @@
-# bootstrap/frontend/match_coverage.yafl — match coverage: what a match's arms
-# leave unmatched, and which arms can never be reached (compiler/pyast/
-# match_coverage.py).
+# bootstrap/frontend/match_coverage.yafl — match coverage: the warnings a
+# simple match earns — the variants its arms leave unmatched, and the arms that
+# can never be reached (compiler/pyast/match_coverage.py).
 #
-# A value's SPACE is what the arms must cover between them:
-# - a tuple's is the product of its fields' spaces;
-# - a union's or an enum's is its variants (an enum member of a union stands
-#   for each of its variants, since an arm may name some of them);
-# - a primitive's is each literal the arms name at that place, and the rest;
-# - anything else is a single value.
+# Only a match the check can follow is checked: one over a union or an enum
+# whose arms are each unguarded and compare nothing, and are the else arm or a
+# type test whose field patterns cannot fail. Its value's SPACE is its variants
+# (an enum member of a union stands for each of its variants, since an arm may
+# name some of them); each arm takes the variants its type accepts from what is
+# left. An arm that takes nothing is unreachable, and what is left at the end
+# is missing.
 #
-# A pattern COVERS part of the space of the value it matches:
-# - a pattern that tests nothing covers all of it;
-# - a literal covers its own value (a range covers nothing: it is not
-#   enumerated);
-# - a type covers the variants it accepts, provided the patterns of its fields
-#   cannot fail, and nothing otherwise;
-# - a tuple pattern on a tuple covers the product of what its entries cover.
-#
-# A pattern may also MATCH more than it covers: a literal or a field pattern
-# can fail on a value its type admits. Each unguarded arm takes what it covers
-# from what is left; an arm none of whose possible matches is left is
-# unreachable, and what is left at the end is missing. The message texts are a
-# contract: the check contract diffs them byte for byte against Python.
+# Any other match — an arm that compares a value, tests a field's type or has a
+# guard — is not checked: whether it is complete cannot be told in general, and
+# a value no arm matches stops the program at the match's final abort. The
+# message texts are a contract: the check contract diffs them byte for byte
+# against Python.
 namespace Bootstrap::Frontend
 
 import System
@@ -35,174 +28,27 @@ import Bootstrap::Nodes
 
 # ── spaces ──────────────────────────────────────────────────────────────────
 
-# The keys of a value's space in canonical order, a printable label for each,
-# and those no value inhabits (an uncovered one is not missing). A product's
-# `spComponents` are its factors, one per tuple field, and `spParts` each of
-# its keys as one key per factor.
-class [final] Space(spKeys: List<String>, spLabels: Dict<String, String>, spUninhabited: Set<String>,
-                    spComponents: List<Space>, spParts: Dict<String, List<String>>)
+# The variants of a value, in canonical order, a printable label for each, and
+# those no value inhabits (an uncovered one is not missing).
+class [final] Space(spKeys: List<String>, spLabels: Dict<String, String>, spUninhabited: Set<String>)
 
-# The values of a primitive that no literal at that place names.
-let restKey = "$rest"
-
-fun isTuplePattern(p: PPattern): Bool => p.patType is None && isEmpty(p.patLiterals) && !isEmpty(p.patFields)
-
-# For a tuple pattern on a tuple, the pattern each field is matched against, in
-# field order; None for a field it does not list.
-fun entryPatterns(p: PPattern, tu: STuple): List<PPattern|None> =>
-  map(indicesOf(tu.stEntries), (i) => entryPatternAt(p, tu, i))
-
-fun entryPatternAt(p: PPattern, tu: STuple, i: Int): PPattern|None =>
-  match(firstWhere(p.patFields, (f) => readsEntry(f.fieldRead, tu.stEntries, i)))
-    (f: PField) => f.fieldPattern
-    ()          => None
-
-fun tupleEntryIndex(read: PExpr|None, entries: List<SEntry>): Int|None => match(read)
-  (d: PeDot) => dotTupleEntry(d, entries)
-  ()         => None
-
-fun readsEntry(read: PExpr|None, entries: List<SEntry>, i: Int): Bool => match(tupleEntryIndex(read, entries))
-  (j: Int) => j == i
-  ()       => false
-
-fun indicesOf(es: List<SEntry>): List<Int> =>
-  fold(es, (i = 0, acc = List<Int>()), (st, e) => (i = st.i + 1, acc = append(st.acc, st.i))).acc
-
-# A literal's key in a primitive's space; None for a range, and for a NaN
-# float, which equals nothing.
-fun literalKey(l: PLit): String|None => match(l)
-  (rg: PlRange) => None
-  (e2: PlExpr)  => match(e2.litExpr)
-    (s: PeStr)   => "str:" + s.strValue
-    (f: PeFloat) => match(floatKey(f.floatText))
-      (k: LvKey) => k.lvKey
-      ()         => None
-    (i: PeInt)   => "int:" + String(i.value)
-    (o: PExpr)   => None
-
-fun literalLabel(l: PLit): String => match(l)
-  (e2: PlExpr) => match(e2.litExpr)
-    (s: PeStr)   => "\"" + s.strValue + "\""
-    (f: PeFloat) => Bootstrap::Ir::floatRepr(floatOf(f.floatText))
-    (i: PeInt)   => String(i.value)
-    (o: PExpr)   => ""
-  (o: PLit)    => ""
-
-# The space of a value of `vt` that `patterns` are matched against, or None
-# while it cannot be enumerated yet.
-fun space(vt: Spec, patterns: List<PPattern>, r: Resolver): Space|None => match(vt)
-  (tu: STuple)       => tupleSpace(tu, patterns, r)
+# The variants of a union or enum value, or None while they cannot be
+# enumerated yet.
+fun space(vt: Spec, r: Resolver): Space|None => match(vt)
   (e2: SEnum)        => flatSpace(sort(e2.seValidLeaves), sort(e2.seValidLeaves), Set())
   (cm: SCombination) => match(unionVariants(cm, r))
     (members: List<Member>) => flatSpace(map(members, (m) => m.mUid), map(members, (m) => m.mName),
                                          Set(map(filter(members, (m) => isUninhabited(m.mSpec)), (m) => m.mUid)))
     ()                      => None
-  (o: Spec)          => primitiveSpace(patterns)
+  (o: Spec)          => None
 
 fun flatSpace(keys: List<String>, labels: List<String>, uninhabited: Set<String>): Space =>
-  Space(keys, zipFold(keys, labels, Dict<String, String>(), (d, k, l) => put(d, k, l)), uninhabited,
-        List(), Dict())
-
-fun primitiveSpace(patterns: List<PPattern>): Space
-  let lits = fold(patterns, List<PLit>(), (acc, p) => concat(acc, p.patLiterals))
-  let keyed = fold(lits, (keys = List<String>(), labels = Dict<String, String>()),
-                   (st, l) => match(literalKey(l))
-                     (k: String) => contains(st.keys, k) ? st : (keys = append(st.keys, k), labels = put(st.labels, k, literalLabel(l)))
-                     ()          => st)
-  ret Space(append(keyed.keys, restKey),
-            put(keyed.labels, restKey, isEmpty(keyed.keys) ? "any value" : "any other value"),
-            Set(), List(), Dict())
-
-fun tupleSpace(tu: STuple, patterns: List<PPattern>, r: Resolver): Space|None
-  let tuplePatterns = filter(patterns, isTuplePattern)
-  let components = mapAll(indicesOf(tu.stEntries), (i) => componentSpace(tu, tuplePatterns, i, r))
-  ret match(components)
-    (cs: List<Space>) => productSpace(cs)
-    ()                => None
-
-fun componentSpace(tu: STuple, tuplePatterns: List<PPattern>, i: Int, r: Resolver): Space|None =>
-  match(head(drop(tu.stEntries, i)))
-    (e: SEntry) => match(e.seType)
-      (ty: Spec) => space(ty, presentPatterns(map(tuplePatterns, (p) => entryPatternAt(p, tu, i))), r)
-      ()         => None
-    ()          => None
-
-fun presentPatterns(ps: List<PPattern|None>): List<PPattern> =>
-  fold(ps, List<PPattern>(), (acc, p) => match(p)
-    (q: PPattern) => append(acc, q)
-    ()            => acc)
-
-# Every combination of one key per factor, in factor order, each encoded as
-# one string (each part prefixed by its length, so none can run into the next).
-fun productSpace(cs: List<Space>): Space
-  let tuples = fold(cs, list1(List<String>()),
-                    (acc, c) => fold(acc, List<List<String>>(), (out, prefix) => concat(out, map(c.spKeys, (k) => append(prefix, k)))))
-  let keys = map(tuples, productKey)
-  ret Space(keys,
-            zipFold(keys, tuples, Dict<String, String>(), (d, k, parts) => put(d, k, join(zipMap(cs, parts, (c, part) => labelOf(c, part)), ", "))),
-            Set(map(filter(tuples, (parts) => any(zipMap(cs, parts, (c, part) => contains(c.spUninhabited, part)), (b) => b)), productKey)),
-            cs,
-            zipFold(keys, tuples, Dict<String, List<String>>(), (d, k, parts) => put(d, k, parts)))
-
-fun productKey(parts: List<String>): String => join(map(parts, (part) => String(length(part)) + ":" + part), "")
+  Space(keys, zipFold(keys, labels, Dict<String, String>(), (d, k, l) => put(d, k, l)), uninhabited)
 
 fun labelOf(sp: Space, key: String): String => get(sp.spLabels, key) ?? key
 
-fun partsOf(sp: Space, key: String): List<String> => get(sp.spParts, key) ?? List()
-
-# ── coverage ────────────────────────────────────────────────────────────────
-
-# The keys of `sp` — the space of `vt` — that `p` covers.
-fun covered(p: PPattern, vt: Spec, sp: Space, r: Resolver): Set<String>
-  if !isEmpty(p.patLiterals)
-    ret isEnumOrUnion(vt) ? Set<String>() : Set(filter(map(p.patLiterals, (l) => literalKey(l) ?? ""), (k) => contains(sp.spKeys, k)))
-  if isWildcard(p)
-    ret Set(sp.spKeys)
-  if isTuplePattern(p)
-    ret match(vt)
-      (tu: STuple) => productCovers(entryPatterns(p, tu), tu, sp, r, covered)
-      (o: Spec)    => fieldsIrrefutable(p, r) ? Set(sp.spKeys) : Set<String>()
-  if !fieldsIrrefutable(p, r)
-    ret Set<String>()
-  ret match(p.patType)
-    (pt: Spec) => typeCovers(pt, vt, sp, r)
-    ()         => Set(sp.spKeys)
-
-# The keys of `sp` that `p` may match: what it covers, and also what its
-# literals or field patterns may match without covering it.
-fun possible(p: PPattern, vt: Spec, sp: Space, r: Resolver): Set<String>
-  if !isEmpty(p.patLiterals)
-    ret isEnumOrUnion(vt)
-      ? (match(literalTarget(p, vt, r))
-           (target: SBuiltin) => typeCovers(target, vt, sp, r)
-           ()                 => Set<String>())
-      : (any(p.patLiterals, (l) => literalKey(l) is None) ? Set(sp.spKeys) : covered(p, vt, sp, r))
-  if isTuplePattern(p)
-    ret match(vt)
-      (tu: STuple) => productCovers(entryPatterns(p, tu), tu, sp, r, possible)
-      (o: Spec)    => Set(sp.spKeys)
-  ret match(p.patType)
-    (pt: Spec) => typeCovers(pt, vt, sp, r)
-    ()         => Set(sp.spKeys)
-
-# The product keys whose every part `measure` accepts for its entry's pattern
-# (an entry the pattern does not list accepts every part).
-fun productCovers(entries: List<PPattern|None>, tu: STuple, sp: Space, r: Resolver,
-                  measure: (:PPattern, :Spec, :Space, :Resolver): Set<String>): Set<String>
-  # The inner lambda's parameter types are written out: neither compiler can
-  # infer them yet (#172).
-  let per = zipMap(zipMap(entries, tu.stEntries, (p: PPattern|None, e: SEntry) => (p = p, e = e)), sp.spComponents,
-                   (pe: (p: PPattern|None, e: SEntry), c: Space) => partsAccepted(pe.p, pe.e, c, r, measure))
-  ret Set(filter(sp.spKeys, (k) => zipFold(partsOf(sp, k), per, true, (ok, part, got) => ok && contains(got, part))))
-
-fun partsAccepted(p: PPattern|None, e: SEntry, c: Space, r: Resolver,
-                  measure: (:PPattern, :Spec, :Space, :Resolver): Set<String>): Set<String> => match(p, e.seType)
-  (q: PPattern, ty: Spec) => measure(q, ty, c, r)
-  ()                      => Set(c.spKeys)
-
-# The keys of `sp` a pattern of `pt` accepts, by type alone: the variants it is
-# assignable from (an interface covers its implementors), or everything when
-# the value is not a union and the type accepts it.
+# The variants of `sp` — the space of `vt` — a pattern of `pt` accepts: those
+# it is assignable from (an interface covers its implementors).
 fun typeCovers(pt: Spec, vt: Spec, sp: Space, r: Resolver): Set<String> => match(pt)
   (cm: SCombination) => fold(reprMembers(cm), Set<String>(), (acc, m) => union(acc, typeCovers(m, vt, sp, r)))
   (o: Spec)          => match(vt)
@@ -213,7 +59,7 @@ fun typeCovers(pt: Spec, vt: Spec, sp: Space, r: Resolver): Set<String> => match
       (members: List<Member>) => Set(map(filter(members, (m) => contains(sp.spKeys, m.mUid) && triTrue(assignableFrom(r, pt, m.mSpec))),
                                          (m) => m.mUid))
       ()                      => Set<String>()
-    (x: Spec)           => triTrue(assignableFrom(r, pt, vt)) ? Set(sp.spKeys) : Set<String>()
+    (x: Spec)           => Set<String>()
 
 # Whether a pattern of `pt` can match some value of `vt`: it accepts one of a
 # union's variants (a parent level accepts each of its sibling members), or,
@@ -221,16 +67,16 @@ fun typeCovers(pt: Spec, vt: Spec, sp: Space, r: Resolver): Set<String> => match
 # either is unresolved, it can.
 fun canMatch(pt: Spec, vt: Spec, r: Resolver): Bool
   if isEnumOrUnion(vt)
-    ret match(space(vt, List(), r))
+    ret match(space(vt, r))
       (sp: Space) => !isEmpty(typeCovers(pt, vt, sp, r))
       ()          => true
   ret !triFalse(assignableFrom(r, vt, pt)) || !triFalse(assignableFrom(r, pt, vt))
 
-# Whether a pattern matches every value of its value's type: no literal (its
-# primitive always has values it does not name), no type narrower than the
-# value's, and every field's pattern irrefutable in turn.
+# Whether a pattern matches every value of its value's type: no values
+# compared, no type narrower than the value's, and every field's pattern
+# irrefutable in turn.
 fun irrefutable(p: PPattern, r: Resolver): Bool
-  if !isEmpty(p.patLiterals)
+  if !isEmpty(p.patValues)
     ret false
   let typeOk = match(p.patType, p.patValueType)
     (pt: Spec, vt: Spec)  => triTrue(assignableFrom(r, pt, vt))
@@ -243,127 +89,42 @@ fun fieldsIrrefutable(p: PPattern, r: Resolver): Bool =>
 
 # ── the walk ────────────────────────────────────────────────────────────────
 
-class [final] ArmStep(asArm: PArm, asReachable: Bool)
+# An arm the check can follow: unguarded, comparing nothing, and with field
+# patterns that cannot fail — the else arm or a plain type test.
+fun followed(a: PArm, r: Resolver): Bool =>
+  a.armGuard is None && isEmpty(a.armPattern.patValues) && fieldsIrrefutable(a.armPattern, r)
 
-class [final] ArmWalk(awSpace: Space, awSteps: List<ArmStep>, awLeft: Set<String>)
+# A warning for each unreachable arm, and one listing the variants no arm
+# takes — for a match the check can follow, and nothing otherwise.
+fun coverageWarnings(mt: PeMatch, vt: Spec, r: Resolver): Set<PErr>
+  if !all(mt.arms, (a) => followed(a, r))
+    ret noErrs()
+  ret match(space(vt, r))
+    (sp: Space) => walkArms(mt, vt, sp, r)
+    ()          => noErrs()
 
-# Each unguarded arm in turn taking what it covers from what is left; None
-# while the space cannot be enumerated.
-fun walkArms(arms: List<PArm>, vt: Spec, r: Resolver): ArmWalk|None =>
-  match(space(vt, map(arms, (a) => a.armPattern), r))
-    (sp: Space) => fold(arms, ArmWalk(sp, List(), Set(sp.spKeys)), (w, a) => walkArm(w, a, vt, r))
-    ()          => None
+fun walkArms(mt: PeMatch, vt: Spec, sp: Space, r: Resolver): Set<PErr>
+  let walked = fold(mt.arms, (left = Set(sp.spKeys), warnings = noErrs()), (st, a) => walkArm(st, a, vt, sp, r))
+  ret union(walked.warnings, missingWarnings(mt, sp, walked.left))
 
-fun walkArm(w: ArmWalk, a: PArm, vt: Spec, r: Resolver): ArmWalk
-  let reachable = any(toListOf(possible(a.armPattern, vt, w.awSpace, r)), (k) => contains(w.awLeft, k))
-  let taken = a.armGuard is None ? covered(a.armPattern, vt, w.awSpace, r) : Set<String>()
-  ret with w(awSteps = append(w.awSteps, ArmStep(a, reachable)), awLeft = filter(w.awLeft, (k) => !contains(taken, k)))
+fun walkArm(st: (left: Set<String>, warnings: Set<PErr>), a: PArm, vt: Spec, sp: Space, r: Resolver)
+  let taken = match(a.armPattern.patType)
+    (pt: Spec) => typeCovers(pt, vt, sp, r)
+    ()         => Set(sp.spKeys)
+  let reachable = any(sp.spKeys, (k) => contains(taken, k) && contains(st.left, k))
+  ret (left = filter(st.left, (k) => !contains(taken, k)),
+       warnings = reachable ? st.warnings
+                            : add(st.warnings, PErr(a.parmLine, "unreachable arm: everything it matches is matched before it",
+                                                    true, "unreachable-arm")))
 
-fun toListOf(s: Set<String>): List<String> => fold(s, List<String>(), (acc, k) => append(acc, k))
-
-# An error for each unreachable arm, and one listing what no arm covers.
-fun coverageErrs(mt: PeMatch, vt: Spec, r: Resolver): Set<PErr> => match(walkArms(mt.arms, vt, r))
-  (w: ArmWalk) => fold(filter(w.awSteps, (s) => !s.asReachable), missingErrs(mt, w),
-                       (acc, s) => add(acc, PErr(s.asArm.parmLine, "unreachable arm: everything it matches is matched before it")))
-  ()           => noErrs()
-
-fun missingErrs(mt: PeMatch, w: ArmWalk): Set<PErr>
-  let missing = filter(w.awSpace.spKeys, (k) => contains(w.awLeft, k) && !contains(w.awSpace.spUninhabited, k))
+fun missingWarnings(mt: PeMatch, sp: Space, left: Set<String>): Set<PErr>
+  let missing = filter(sp.spKeys, (k) => contains(left, k) && !contains(sp.spUninhabited, k))
   if isEmpty(missing)
     ret noErrs()
   let n = fold(missing, 0, (c, k) => c + 1)
-  let shown = join(map(take(missing, 4), (k) => labelOf(w.awSpace, k)), " | ")
-  ret add(noErrs(), PErr(mt.peLine, "non-exhaustive match; missing: " + shown + (n <= 4 ? "" : " (+" + String(n - 4) + " more)")))
-
-# ── literal kinds ───────────────────────────────────────────────────────────
-# What one literal says about the match: a type error, a duplicate-tracking
-# key, or nothing to track (a NaN float equals nothing, so never repeats).
-enum LitVerdict
-  enum LvErr(lvErr: PErr)
-  enum LvKey(lvKey: String)
-  enum LvNoKey()
-
-fun rangeErr(rg: PlRange, kind)
-  if kind == "str"
-    ret PErr(rg.plrLine, "a range arm needs an integer or float subject")
-  if isFloatKind(kind)
-    ret floatFits(rg.rangeLo, kind)
-      ? None
-      : PErr(rg.plrLine, "range bound type mismatch: subject is " + kind)
-  ret match(rg.rangeLo)
-    (i: PeInt) => i.precision != intPrecision(kind)
-      ? PErr(rg.plrLine, "range bound type mismatch: subject is " + kind)
-      : None
-    (o: PExpr) => None
-
-# Whether each literal (or range) of a pattern can match a primitive of
-# `kind` (match.py _literal_kind_errors).
-fun literalKindErrs(ls: List<PLit>, kind: String, line: PLine): Set<PErr> =>
-  fold(ls, noErrs(), (acc, l) => match(literalKindErr(l, kind, line))
-    (e: PErr) => add(acc, e)
-    ()        => acc)
-
-fun literalKindErr(l: PLit, kind: String, line: PLine): PErr|None => match(l)
-  (rg: PlRange) => rangeErr(rg, kind)
-  (pe: PlExpr)  => match(litVerdict(pe.litExpr, line, kind))
-    (le: LvErr) => le.lvErr
-    ()          => None
-
-fun litVerdict(x: PExpr, line: PLine, kind: String): LitVerdict
-  if kind == "str"
-    ret match(x)
-      (s: PeStr) => LvKey("str:" + s.strValue)
-      (o: PExpr) => LvErr(PErr(line, "literal arm type mismatch: expected string, got "
-                                     + pyLiteralClass(x)))
-  if isFloatKind(kind)
-    ret match(x)
-      (f: PeFloat) => floatFits(x, kind)
-        ? floatKey(f.floatText)
-        : LvErr(PErr(line, "literal arm type mismatch: subject is " + kind))
-      (o: PExpr)   => LvErr(PErr(line, "literal arm type mismatch: subject is " + kind))
-  # Integer-like: bigint or a fixed width. The literal's precision must match
-  # the subject's — there is no implicit Int/Int32 coercion; a char literal is
-  # int32, a bare `65` is bigint.
-  ret match(x)
-    (i: PeInt) => i.precision != intPrecision(kind)
-      ? LvErr(PErr(line, "literal arm type mismatch: subject is " + kind))
-      : LvKey("int:" + String(i.value))
-    (o: PExpr) => LvErr(PErr(line, "literal arm type mismatch: expected integer, got "
-                                   + pyLiteralClass(x)))
-
-# Python keys a float literal by its VALUE: `1.0` and `1.00` are one key,
-# `-0.0 == 0.0`, and NaN equals nothing.
-fun floatKey(text) => match(parseFloat(text))
-  (v: Float) => v != v
-    ? LvNoKey()
-    : LvKey("float:" + (v == 0.0 ? "0" : String(v)))
-  ()         => LvKey("float:" + text)
-
-# An unsuffixed float literal (precision 0) narrows to its subject's width; a
-# suffixed one must match exactly.
-fun floatFits(x, kind) => match(x)
-  (f: PeFloat) => f.fPrecision == 0 || f.fPrecision == floatWidth(kind)
-  (o: PExpr)   => false
-
-fun isFloatKind(kind) => kind == "float32" || kind == "float64"
-
-fun floatWidth(kind) => kind == "float32" ? 32 : 64
-
-# Expected integer-literal precision for an integer-like subject: 0 for
-# bigint, else the fixed width.
-fun intPrecision(kind) => kind == "int8" ? 8 : kind == "int16" ? 16 : kind == "int32" ? 32
-  : kind == "int64" ? 64 : 0
-
-# The Python node class a literal would be — the messages name it. The parser
-# only puts literal nodes in an arm's literal list.
-fun pyLiteralClass(x) => match(x)
-  (i: PeInt)     => "IntegerExpression"
-  (f: PeFloat)   => "FloatExpression"
-  (s: PeStr)     => "StringExpression"
-  (b: PeBool)    => "BoolExpression"
-  (rx: PeRegex)  => "RegexExpression"
-  (n: PeNothing) => "NothingExpression"
-  (o: PExpr)     => "Expression"
+  let shown = join(map(take(missing, 4), (k) => labelOf(sp, k)), " | ")
+  ret add(noErrs(), PErr(mt.peLine, "non-exhaustive match; missing: " + shown + (n <= 4 ? "" : " (+" + String(n - 4) + " more)"),
+                         true, "non-exhaustive-match"))
 
 
 # ── union variants ──────────────────────────────────────────────────────────

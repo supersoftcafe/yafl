@@ -9,7 +9,7 @@ compiler refuses, and where.
 from __future__ import annotations
 
 from tests.testutil import TimedTestCase as TestCase
-from tests.testutil import compile_errors
+from tests.testutil import compile_c_result, compile_errors
 
 
 _PRELUDE = """namespace Main
@@ -23,14 +23,25 @@ enum Node
 """
 
 
+def _program(body: str) -> str:
+    return _PRELUDE + body + "\nfun main(): Int\n  ret f(Empty())\n"
+
+
 def _errors(body: str) -> str:
-    return compile_errors(_PRELUDE + body + "\nfun main(): Int\n  ret f(Empty())\n")
+    return compile_errors(_program(body))
+
+
+def _warnings(body: str) -> str:
+    """What a program that compiles warns about (on stderr)."""
+    r = compile_c_result(_program(body))
+    assert r.c, r.stdout
+    return r.stderr
 
 
 class TestMatchPatternErrors(TestCase):
     def test_positional_entry_after_a_named_one(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
-                       "  (_: Chr(lo = 1, h)) => h\n"
+                       "  (_: Chr(lo = *1, h)) => h\n"
                        "  ()                  => 0\n")
         self.assertIn("a positional entry cannot follow a named one", errs)
 
@@ -63,7 +74,7 @@ class TestMatchPatternErrors(TestCase):
 
     def test_a_field_matched_twice(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
-                       "  (_: Chr(l, lo = 1)) => l\n"
+                       "  (_: Chr(l, lo = *1)) => l\n"
                        "  ()                  => 0\n")
         self.assertIn("this field is already matched in this pattern", errs)
 
@@ -75,28 +86,71 @@ class TestMatchPatternErrors(TestCase):
 
     def test_a_literal_against_a_field_without_a_primitive(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
-                       "  (_: Seq(a = 1)) => 1\n"
+                       "  (_: Seq(a = *1)) => 1\n"
                        "  ()              => 0\n")
         self.assertIn("a literal pattern needs a primitive of the literal's type here", errs)
 
     def test_a_literal_of_the_wrong_kind(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
-                       "  (_: Chr(lo = \"a\")) => 1\n"
+                       "  (_: Chr(lo = *\"a\")) => 1\n"
                        "  ()                  => 0\n")
         self.assertIn("literal arm type mismatch", errs)
 
-    def test_a_refutable_field_pattern_covers_nothing(self):
+    def test_a_value_written_without_a_star(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
                        "  (_: Chr(lo = 0)) => 1\n"
-                       "  (_: Seq)         => 2\n"
-                       "  (_: Empty)       => 3\n")
-        self.assertIn("non-exhaustive match; missing: Main::Chr", errs)
+                       "  ()               => 2\n")
+        self.assertIn("a value in a pattern is compared with `*`", errs)
+
+    def test_a_name_of_another_type(self):
+        errs = _errors("let LIMIT: String = \"x\"\n"
+                       "fun f(n: Node): Int => match(n)\n"
+                       "  (_: Chr(lo = *0 | LIMIT)) => 1\n"
+                       "  ()                        => 2\n")
+        self.assertIn("this value is not of the type it is compared with", errs)
+
+    def test_a_name_no_member_of_the_union_is(self):
+        errs = _errors("let LIMIT: String = \"x\"\n"
+                       "fun f(n: Node): Int => g(1)\n"
+                       "fun g(v: Int|None): Int => match(v)\n"
+                       "  (*LIMIT) => 1\n"
+                       "  ()       => 2\n")
+        self.assertIn("nothing here can be compared with a value of this type", errs)
+
+    def test_a_type_without_equality(self):
+        errs = _errors("class Box(v: Int)\n"
+                       "let EMPTY: Box = Box(0)\n"
+                       "fun f(n: Node): Int => g(Box(1))\n"
+                       "fun g(b: Box): Int => match(b)\n"
+                       "  (*EMPTY) => 1\n"
+                       "  ()       => 2\n")
+        self.assertIn("==", errs)
+
+    def test_a_missing_variant_warns(self):
+        errs = _warnings("fun f(n: Node): Int => match(n)\n"
+                       "  (_: Chr(l, h)) => l + h\n"
+                       "  (_: Seq)       => 2\n")
+        self.assertIn("warning: non-exhaustive match; missing: Main::Empty", errs)
+
+    def test_an_arm_after_the_else_arm_warns(self):
+        errs = _warnings("fun f(n: Node): Int => match(n)\n"
+                       "  ()       => 1\n"
+                       "  (_: Seq) => 2\n")
+        self.assertIn("warning: unreachable arm", errs)
+
+    def test_a_comparing_match_is_not_checked(self):
+        # An arm that compares a value: whether the match is complete cannot
+        # be told in general, so it is not checked; the final abort stops a
+        # value no arm matches.
+        self.assertNotIn("non-exhaustive", _warnings("fun f(n: Node): Int => match(n)\n"
+                                                     "  (_: Chr(lo = *0)) => 1\n"
+                                                     "  (_: Seq)          => 2\n"))
 
 
 class TestMatchPatternsAccepted(TestCase):
     def test_fields_that_test_nothing_cover_their_type(self):
         self.assertEqual("", _errors("fun f(n: Node): Int => match(n)\n"
-                                     "  (_: Chr(lo = 0)) => 1\n"
+                                     "  (_: Chr(lo = *0)) => 1\n"
                                      "  (_: Chr(l, h))   => l + h\n"
                                      "  (_: Seq(_: Empty, b)) => f(b)\n"
                                      "  (_: Seq)         => 2\n"

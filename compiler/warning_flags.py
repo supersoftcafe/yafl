@@ -11,6 +11,8 @@ KNOWN_WARNINGS: dict[str, bool] = {
     "unused-variable": True,
     "discarded-value": True,
     "fragile-base": True,
+    "non-exhaustive-match": True,
+    "unreachable-arm": True,
 }
 
 

@@ -34,6 +34,14 @@ def _compile_capturing_errors(source: str) -> tuple[str, str]:
         result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
     return result, buf.getvalue()
 
+def _compile_capturing_warnings(source: str) -> tuple[str, str]:
+    """Run compile() and capture stderr (where compile() prints warnings).
+    Returns (result, stderr_text)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    return result, buf.getvalue()
+
 
 def _compile_and_clang_check(source: str) -> None:
     """Compile yafl source to C and verify clang accepts it (no link or run).
@@ -172,8 +180,8 @@ fun classify(v: A|B|None): Int
 fun main(): Int
   ret 0
 """
-        result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
+        result, errors = _compile_capturing_warnings(src)
+        self.assertTrue(result, "a warning, not an error")
         self.assertIn("unreachable", errors,
             f"expected 'unreachable' in errors, got: {errors!r}")
 
@@ -310,8 +318,8 @@ fun `+`(l: Int, r: Int): Int
 class TestNestedUnionInTupleBinary(TestCase):
 
 
-    def test_non_exhaustive_errors(self):
-        """match that omits a variant and has no else arm is a compile error."""
+    def test_non_exhaustive_warns(self):
+        """A match that omits a variant and has no else arm is warned about."""
         src = _PREAMBLE_ADD + """\
 fun f(x: String|None): Int
     ret match(x)
@@ -320,12 +328,12 @@ fun f(x: String|None): Int
 fun main(): Int
     ret f(\"hi\")
 """
-        result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
+        result, errors = _compile_capturing_warnings(src)
+        self.assertTrue(result, "a warning, not an error")
         self.assertIn("non-exhaustive", errors,
             f"expected 'non-exhaustive' in errors, got: {errors!r}")
 
-    def test_unreachable_after_else_errors(self):
+    def test_unreachable_after_else_warns(self):
         """An arm that comes after an else arm is flagged unreachable."""
         src = _PREAMBLE_ADD + """\
 fun f(x: String|None): Int
@@ -336,14 +344,14 @@ fun f(x: String|None): Int
 fun main(): Int
     ret f(\"hi\")
 """
-        result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
+        result, errors = _compile_capturing_warnings(src)
+        self.assertTrue(result, "a warning, not an error")
         self.assertIn("unreachable", errors,
             f"expected 'unreachable' in errors, got: {errors!r}")
         self.assertIn("everything it matches is matched before it", errors,
             f"expected the unreachable reason, got: {errors!r}")
 
-    def test_duplicate_variant_arm_errors(self):
+    def test_duplicate_variant_arm_warns(self):
         """Covering the same variant twice is flagged unreachable."""
         src = _PREAMBLE_ADD + """\
 fun f(x: String|None): Int
@@ -355,8 +363,8 @@ fun f(x: String|None): Int
 fun main(): Int
     ret f(\"hi\")
 """
-        result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
+        result, errors = _compile_capturing_warnings(src)
+        self.assertTrue(result, "a warning, not an error")
         self.assertIn("unreachable", errors,
             f"expected 'unreachable' in errors, got: {errors!r}")
 
@@ -396,42 +404,38 @@ fun `+`(l: Int, r: Int): Int
 """
 
 
-    def test_missing_else_is_non_exhaustive_error(self):
-        """A literal-pattern match with no else arm is a compile error."""
+    def test_missing_else_is_not_checked(self):
+        """A literal-pattern match with no else arm is not checked: a value
+        no arm matches stops the program at the match's final abort."""
         src = self._PROLOGUE + """\
 fun classify(x: Int): Int
     ret match(x)
-        (0) => 10
-        (1) => 20
+        (*0) => 10
+        (*1) => 20
 
 fun main(): Int
     ret classify(0)
 """
         result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
-        self.assertIn("non-exhaustive", errors,
-            f"expected 'non-exhaustive' in errors, got: {errors!r}")
-        self.assertIn("missing: any other value", errors,
-            f"expected what is missing, got: {errors!r}")
+        self.assertTrue(result, errors)
+        self.assertNotIn("non-exhaustive", errors)
 
-    def test_duplicate_literal_is_unreachable_error(self):
-        """Two arms with the same literal value fail to compile."""
+    def test_duplicate_literal_is_not_checked(self):
+        """A match comparing values is not checked for coverage: whether a
+        later arm is reachable cannot be told in general."""
         src = self._PROLOGUE + """\
 fun classify(x: Int): Int
     ret match(x)
-        (0) => 10
-        (0) => 20
+        (*0) => 10
+        (*0) => 20
         (x) => 9
 
 fun main(): Int
     ret classify(0)
 """
         result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
-        self.assertIn("unreachable", errors,
-            f"expected 'unreachable' in errors, got: {errors!r}")
-        self.assertIn("everything it matches is matched before it", errors,
-            f"expected specific reason, got: {errors!r}")
+        self.assertTrue(result, errors)
+        self.assertNotIn("unreachable", errors)
 
 
     def test_literal_arm_on_union_without_primitive_variant_rejected(self):
@@ -439,7 +443,7 @@ fun main(): Int
         src = self._PROLOGUE + """\
 fun f(x: Int32|None): Int
     ret match(x)
-        ("hi") => 1
+        (*"hi") => 1
         ()     => 0
 
 fun main(): Int

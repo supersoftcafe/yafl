@@ -42,8 +42,9 @@ fun main(): System::Int
 """)
         self.assertIn("more positional entries than the type has fields", errs)
 
-    def test_non_exhaustive_over_the_product(self):
-        # (Dt, Dt) is uncovered: coverage is over the PRODUCT of the positions.
+    def test_a_tuple_subject_is_not_checked(self):
+        # (Dt, Dt) is uncovered, but a tuple's arms destructure it: coverage
+        # is not checked, and the final abort stops a value no arm matches.
         errs = _errors(_SHAPES + """
 fun p(a: Sh, b: Sh): System::Int
   ret match(a, b)
@@ -53,7 +54,7 @@ fun p(a: Sh, b: Sh): System::Int
 fun main(): System::Int
   ret p(Dt(), Dt())
 """)
-        self.assertIn("non-exhaustive", errs)
+        self.assertNotIn("non-exhaustive", errs)
 
     def test_an_unresolved_subject_type_is_reported_not_crashed_on(self):
         # #109: a subject whose type names something that does not exist has

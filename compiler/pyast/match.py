@@ -8,10 +8,12 @@ pattern, collapsing the way a tuple does: `(p)` is `p`, `()` matches anything.
 
 A pattern is the same at every depth (MatchPattern):
 - `name`, `_` — anything, bound to `name` or to nothing;
-- `name: Type` — a value of that type;
+- `name: Type`, `_: Type`, `:Type` — a value of that type;
 - `name: Type(entry, …)` — and the fields of that type;
 - `(entry, …)` — the fields of the value's own type (a tuple's, by position);
-- literals — `0`, `"s"`, `'a' .. 'z'`, several separated by `|`.
+- `*v` — a value equal to `v`, a literal or a name; `*lo .. hi` a range, and
+  several separated by `|`; after a binding or a type, as `c: Colour*RED`, the
+  value is bound and compared.
 An entry without `=` takes the next field in declaration order; `field =
 pattern` names one; positional entries come first, and a field not listed is
 not tested (MatchField).
@@ -113,14 +115,18 @@ def _binding_resolver(resolver: g.Resolver, pattern: "MatchPattern",
     return g.ResolverData(resolver, find)
 
 
-# ── Literals ─────────────────────────────────────────────────────────────────
+# ── Values ───────────────────────────────────────────────────────────────────
+# `*v` compares the value with `v`, a literal or a name (a global, a constant,
+# a local or a parameter); `*lo .. hi` tests a range; `|` separates
+# alternatives. A primitive is compared directly; any other type through its
+# own `==` (and `<=`, for a range), in the comparison compile builds as the
+# pattern's `test` (_comparison).
 
 @dataclass
 class MatchRange:
-    """An inclusive `lo .. hi` alternative among a pattern's literals —
-    integers (and chars, which ARE Int32s) or floats. `(0 | 5 .. 7)` is eq-0
-    OR in-[5,7]. Quacks like the slice of the Expression interface the
-    literal machinery uses; the generator emits a combined bounds test."""
+    """An inclusive `lo .. hi` alternative among a pattern's values — each
+    bound a literal or a name. `(*0 | 5 .. 7)` is eq-0 OR in-[5,7]. Quacks
+    like the slice of the Expression interface the value machinery uses."""
     line_ref: LineRef
     lo: e.Expression
     hi: e.Expression
@@ -134,6 +140,9 @@ class MatchRange:
         return dataclasses.replace(self, lo=lo, hi=hi), lo_stmts + hi_stmts, h.merge(lo_hints, hi_hints)
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list:
+        """The bounds' own checks; two literal bounds must also be of one kind
+        and width, and not empty. A named bound's type is checked against the
+        value compared (_value_fit_errors)."""
         errors = self.lo.check(resolver, None) + self.hi.check(resolver, None)
         if isinstance(self.lo, e.IntegerExpression) and isinstance(self.hi, e.IntegerExpression):
             if self.lo.precision != self.hi.precision:
@@ -150,8 +159,9 @@ class MatchRange:
                 errors.append(Error(self.line_ref,
                     f"empty range: {self.lo.value} .. {self.hi.value} matches nothing"))
             return errors
-        return errors + [Error(self.line_ref,
-            "range bounds must both be integers (or chars) or both floats")]
+        if _is_literal(self.lo) and _is_literal(self.hi):
+            errors.append(Error(self.line_ref, "range bounds must both be integers (or chars) or both floats"))
+        return errors
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> "MatchRange":
         return rw.rebuild(self,
@@ -159,21 +169,22 @@ class MatchRange:
             hi=self.hi.search_and_replace(resolver, replace))
 
 
-def _literal_probe(lit) -> e.Expression:
-    """A literal, or a range's lower bound: what says its kind and type."""
-    return lit.lo if isinstance(lit, MatchRange) else lit
+def _is_literal(x) -> bool:
+    return isinstance(x, (e.IntegerExpression, e.FloatExpression, e.StringExpression))
 
 
-def literal_kind(lit) -> str:
-    """A literal's kind — a range counts as its lower bound's."""
-    probe = _literal_probe(lit)
-    if isinstance(probe, e.StringExpression):
-        return "str"
-    return "float" if isinstance(probe, e.FloatExpression) else "int"
+def _value_probe(v) -> e.Expression:
+    """A value, or a range's lower bound: what says its type."""
+    return v.lo if isinstance(v, MatchRange) else v
+
+
+def _is_primitive_compare(spec: t.TypeSpec | None) -> bool:
+    """Whether values are compared with `spec` directly, not through `==`."""
+    return isinstance(spec, t.BuiltinSpec) and _is_primitive_match_type(spec.type_name)
 
 
 def _literal_kind_error(lit, type_name: str, line_ref: LineRef) -> Error | None:
-    """Whether one literal (or range) can match a primitive of `type_name`."""
+    """Whether one literal (or range of literals) can match a primitive of `type_name`."""
     is_float = type_name in _PRIMITIVE_MATCH_FLOAT_TYPES
     if isinstance(lit, MatchRange):
         if type_name == "str":
@@ -203,6 +214,88 @@ def _literal_kind_error(lit, type_name: str, line_ref: LineRef) -> Error | None:
     return None
 
 
+def _bound_fit_error(x: e.Expression, target: t.TypeSpec, resolver: g.Resolver, line_ref: LineRef) -> Error | None:
+    """Whether one literal or name can be compared with a value of `target`."""
+    if _is_literal(x):
+        if not _is_primitive_compare(target):
+            return Error(line_ref, "a literal is compared only with a primitive value")
+        return _literal_kind_error(x, target.type_name, line_ref)
+    ty = x.get_type(resolver)
+    if ty is not None and target.trivially_assignable_from(resolver, ty) is not True:
+        return Error(x.line_ref, "this value is not of the type it is compared with")
+    return None
+
+
+def _value_fit_errors(pattern: "MatchPattern", resolver: g.Resolver) -> list[Error]:
+    """Each value must be one the pattern's value can be compared with: a
+    literal of its primitive, or a name of its type."""
+    target = pattern.compare_type
+    if target is None:
+        if _is_literal(_value_probe(pattern.values[0])):
+            return [Error(pattern.line_ref, "a literal pattern needs a primitive of the literal's type here")]
+        return [Error(pattern.line_ref, "nothing here can be compared with a value of this type")]
+    errors = []
+    for v in pattern.values:
+        if isinstance(v, MatchRange) and _is_primitive_compare(target) and (
+                target.type_name == "str" or (_is_literal(v.lo) and _is_literal(v.hi))):
+            found = [_literal_kind_error(v, target.type_name, pattern.line_ref)]
+        elif isinstance(v, MatchRange):
+            found = [_bound_fit_error(b, target, resolver, pattern.line_ref) for b in (v.lo, v.hi)]
+        else:
+            found = [_bound_fit_error(v, target, resolver, pattern.line_ref)]
+        errors += [err for err in found if err is not None]
+    return errors
+
+
+def _compare_type(pattern: "MatchPattern", resolver: g.Resolver) -> t.TypeSpec | None:
+    """The type a pattern's values are compared at: the value's own (or its
+    type's), or the one member of a union value that the first value's type
+    is — a literal's primitive by name, a name's type by assignment. None
+    without values, while a type is unknown, or when no one member fits."""
+    base = pattern.type_spec or pattern.value_type
+    if not pattern.values or base is None:
+        return None
+    probe = _value_probe(pattern.values[0])
+    if _is_literal(probe):
+        if isinstance(base, t.BuiltinSpec):
+            return base if _is_primitive_match_type(base.type_name) else None
+        lit_type = probe.get_type(resolver)
+        if isinstance(base, t.CombinationSpec) and isinstance(lit_type, t.BuiltinSpec):
+            return next((m for m in base.repr_members()
+                         if isinstance(m, t.BuiltinSpec) and m.type_name == lit_type.type_name), None)
+        return None
+    ty = probe.get_type(resolver)
+    if ty is None:
+        return None
+    if isinstance(base, t.CombinationSpec):
+        fits = [m for m in base.repr_members() if m.trivially_assignable_from(resolver, ty) is True]
+        return fits[0] if len(fits) == 1 else None
+    return base if base.trivially_assignable_from(resolver, ty) is True else None
+
+
+def _comparison(pattern: "MatchPattern") -> e.Expression:
+    """The test of a value with no primitive comparison, over the pattern's
+    binding `x`: `x == a ? true : (lo <= x ? x <= hi : false)`, one
+    alternative after another, through the type's own operators. What it
+    adds is made up at each value's place: it marks no source text."""
+    def call(op: str, lr: LineRef, left: e.Expression, right: e.Expression) -> e.Expression:
+        return e.CallExpression(lr, e.NamedExpression(lr, f"`{op}`"), e.TupleExpression(lr, [
+            e.TupleEntryExpression.invented(None, left), e.TupleEntryExpression.invented(None, right)]))
+
+    def one(v) -> e.Expression:
+        lr = v.line_ref.invented()
+        held = e.NamedExpression(lr, pattern.name)
+        if isinstance(v, MatchRange):
+            return e.TernaryExpression(lr, call("<=", lr, v.lo, held), call("<=", lr, held, v.hi),
+                                       e.BoolExpression(lr, False))
+        return call("==", lr, held, v)
+
+    *rest, last = pattern.values
+    return reduce(lambda acc, v: e.TernaryExpression(v.line_ref.invented(), one(v),
+                                                     e.BoolExpression(v.line_ref.invented(), True), acc),
+                  reversed(rest), one(last))
+
+
 # ── Patterns ─────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -211,13 +304,18 @@ class MatchPattern:
 
     `value_type` is the type of the value it matches — the subject's, or a
     field's — inferred by compile as a let's type is: what an untyped pattern
-    binds at, and what its type, literals and fields are checked against."""
+    binds at, and what its type, values and fields are checked against.
+    `compare_type` is the type its values are compared at (_compare_type), and
+    `test` the comparison built for a type with no primitive one
+    (_comparison); both are compile's too."""
     line_ref: LineRef
     name: str | None
     type_spec: t.TypeSpec | None
-    literals: tuple = ()
+    values: tuple = ()
     fields: tuple["MatchField", ...] = ()
     value_type: t.TypeSpec | None = None
+    compare_type: t.TypeSpec | None = None
+    test: e.Expression | None = None
 
 
 @dataclass
@@ -236,13 +334,29 @@ class MatchField:
 
 
 def _is_wildcard(pattern: MatchPattern) -> bool:
-    """A pattern that tests nothing: no type, no literals, no fields."""
-    return pattern.type_spec is None and not pattern.literals and not pattern.fields
+    """A pattern that tests nothing: no type, no values, no fields."""
+    return pattern.type_spec is None and not pattern.values and not pattern.fields
+
+
+def _test_type(pattern: MatchPattern) -> t.TypeSpec | None:
+    """The type a pattern tests its value for: the member of a union its
+    values are compared at (`*5` on an `Int32|None` is an `Int32`), else its
+    own type."""
+    base = pattern.type_spec or pattern.value_type
+    if pattern.compare_type is not None and isinstance(base, t.CombinationSpec):
+        return pattern.compare_type
+    return pattern.type_spec
 
 
 def _own_type(pattern: MatchPattern) -> t.TypeSpec | None:
-    """The type a pattern binds, and reads fields, at: its own, or its value's."""
-    return pattern.type_spec or pattern.value_type
+    """The type a pattern binds, reads fields and compares at: the type it
+    tests for, or its value's."""
+    return _test_type(pattern) or pattern.value_type
+
+
+def _needs_test(pattern: MatchPattern) -> bool:
+    """Whether a pattern's values are compared through `==` (_comparison)."""
+    return bool(pattern.values) and pattern.compare_type is not None and not _is_primitive_compare(pattern.compare_type)
 
 
 def _field_order(own_type: t.TypeSpec | None, resolver: g.Resolver) -> list[tuple[str, int | None]] | None:
@@ -298,21 +412,30 @@ def _with_value_type_params(pattern: MatchPattern, resolver: g.Resolver) -> Matc
 
 
 def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[MatchPattern, list[s.Statement], h.Hints]:
-    """Compile a pattern: its type, its literals, its unique binding name — a
-    hidden one if it is looked inside and names none — then each field read
-    and the pattern it feeds, which takes the read's type as its value's."""
+    """Compile a pattern: its type, its values and the type they are compared
+    at, its unique binding name — a hidden one if it is looked inside or
+    compared through `==` and names none — then that comparison, and each
+    field read and the pattern it feeds, which takes the read's type as its
+    value's."""
     pattern = _with_value_type_params(pattern, resolver)
     type_spec, stmts = pattern.type_spec.compile(resolver) if pattern.type_spec else (None, [])
-    lit_results = [lit.compile(resolver, None) for lit in pattern.literals]
-    stmts = stmts + [st for _, sts, _ in lit_results for st in sts]
-    hints = h.merge(*(lh for _, _, lh in lit_results))
-    named = pattern if _bound(pattern.name) or not pattern.fields else dataclasses.replace(
+    value_results = [v.compile(resolver, None) for v in pattern.values]
+    stmts = stmts + [st for _, sts, _ in value_results for st in sts]
+    hints = h.merge(*(vh for _, _, vh in value_results))
+    pattern = dataclasses.replace(pattern, type_spec=type_spec, values=tuple(v for v, _, _ in value_results))
+    pattern = dataclasses.replace(pattern, compare_type=_compare_type(pattern, resolver))
+    tested = _needs_test(pattern)
+    named = pattern if _bound(pattern.name) or not (pattern.fields or tested) else dataclasses.replace(
         pattern, name=_hidden_name(pattern))
-    pattern = dataclasses.replace(pattern, type_spec=type_spec, name=_unique_name(named),
-                                  literals=tuple(lit for lit, _, _ in lit_results))
+    pattern = dataclasses.replace(pattern, name=_unique_name(named))
+    holder = _binding_resolver(resolver, pattern, _own_type(pattern))
+    if tested:
+        test, test_stmts, test_hints = (pattern.test or _comparison(pattern)).compile(holder, None)
+        pattern = dataclasses.replace(pattern, test=test)
+        stmts = stmts + test_stmts
+        hints = h.merge(hints, test_hints)
     if not pattern.fields:
         return pattern, stmts, hints
-    holder = _binding_resolver(resolver, pattern, _own_type(pattern))
     fields = []
     for position, f in enumerate(pattern.fields):
         read = f.read or _field_read(f, position, pattern.name, _own_type(pattern), resolver)
@@ -350,8 +473,8 @@ def _renamed_pattern(pattern: MatchPattern, renames: dict[str, str]) -> MatchPat
 def _rewritten_pattern(pattern: MatchPattern, resolver: g.Resolver,
                        replace: Callable[[g.Resolver, Any], Any]) -> Any:
     """`search_and_replace` over a pattern: each field read (under the binding
-    it reads) and field pattern, then its types and literals. UNCHANGED when
-    nothing moved, per the rw protocol."""
+    it reads) and field pattern, then its types, values and comparison.
+    UNCHANGED when nothing moved, per the rw protocol."""
     holder = _binding_resolver(resolver, pattern, _own_type(pattern))
     fields, moved = [], False
     for f in pattern.fields:
@@ -366,7 +489,9 @@ def _rewritten_pattern(pattern: MatchPattern, resolver: g.Resolver,
     return rw.rebuild(pattern,
         type_spec=rw.opt(pattern.type_spec, resolver, replace),
         value_type=rw.opt(pattern.value_type, resolver, replace),
-        literals=rw.seq(pattern.literals, resolver, replace),
+        compare_type=rw.opt(pattern.compare_type, resolver, replace),
+        values=rw.seq(pattern.values, resolver, replace),
+        test=rw.opt(pattern.test, holder, replace),
         fields=tuple(fields) if moved else rw.UNCHANGED)
 
 
@@ -374,8 +499,8 @@ def _rewritten_pattern(pattern: MatchPattern, resolver: g.Resolver,
 
 def _pattern_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
     """What is wrong with a pattern, at any depth: its type must be one its
-    value can hold, and one generated code can tell apart; its literals must
-    be of one kind, and of a primitive the value is or holds; and its fields
+    value can hold, and one generated code can tell apart; its values must be
+    ones the value, or one member of it, can be compared with; and its fields
     must be right."""
     errors = pattern.type_spec.check(resolver) if pattern.type_spec else []
     value_type = pattern.value_type
@@ -389,13 +514,12 @@ def _pattern_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
         elif _indistinguishable(pattern.type_spec, value_type, resolver):
             errors.append(Error(pattern.line_ref,
                 "a union holding two foreign classes cannot tell them apart"))
-    if pattern.literals:
-        errors += [err for lit in pattern.literals for err in lit.check(resolver, None)]
-        if len({literal_kind(lit) for lit in pattern.literals}) > 1:
-            errors.append(Error(pattern.line_ref,
-                "all literals in one arm must be the same kind (integers, floats or strings)"))
-        elif value_type is not None:
-            errors += _literal_fit_errors(pattern, value_type, resolver)
+    if pattern.values:
+        errors += [err for v in pattern.values for err in v.check(resolver, None)]
+        if (pattern.type_spec or value_type) is not None:
+            errors += _value_fit_errors(pattern, resolver)
+        if pattern.test is not None:
+            errors += pattern.test.check(_binding_resolver(resolver, pattern, _own_type(pattern)), None)
     return errors + _field_errors(pattern, resolver)
 
 
@@ -433,27 +557,6 @@ def _field_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
         seen.add(f.read.name)
         errors += _pattern_errors(f.pattern, holder)
     return errors
-
-
-def _literal_fit_errors(pattern: MatchPattern, value_type: t.TypeSpec, resolver: g.Resolver) -> list[Error]:
-    target = _literal_target(pattern, value_type, resolver)
-    if target is None:
-        return [Error(pattern.line_ref, "a literal pattern needs a primitive of the literal's type here")]
-    return [err for lit in pattern.literals
-            if (err := _literal_kind_error(lit, target.type_name, pattern.line_ref)) is not None]
-
-
-def _literal_target(pattern: MatchPattern, value_type: t.TypeSpec, resolver: g.Resolver) -> t.BuiltinSpec | None:
-    """The primitive a literal pattern compares against: the value itself, or
-    the member of a union value of the literals' own type."""
-    if isinstance(value_type, t.BuiltinSpec) and _is_primitive_match_type(value_type.type_name):
-        return value_type
-    if isinstance(value_type, t.CombinationSpec) and pattern.literals:
-        lit_type = _literal_probe(pattern.literals[0]).get_type(resolver)
-        return next((m for m in value_type.repr_members()
-                     if isinstance(m, t.BuiltinSpec) and isinstance(lit_type, t.BuiltinSpec)
-                     and m.type_name == lit_type.type_name), None)
-    return None
 
 
 # ── Arms ─────────────────────────────────────────────────────────────────────
@@ -586,22 +689,26 @@ def _pattern_steps(em: "_Emitter", pattern: MatchPattern, value: cg_p.RParam, va
     `pattern`, and the bindings it leaves for the arm body.
 
     A type is tested when the value is a union, through the union's
-    representation (union_repr.UnionRepr.entries). A literal compares the primitive: a union value's member
-    of the literals' type, tested first. A pattern with fields is bound
-    straight away, each field is read off that binding, and the field's
-    pattern is matched against the value read, recursively. A pattern that
-    tests nothing binds the value as it is."""
+    representation (union_repr.UnionRepr.entries): the pattern's own, or the
+    member its values are compared at. A primitive is compared directly; any
+    other value through the pattern's `test`, over its binding. A pattern
+    with fields or a test is bound straight away, each field is read off that
+    binding, and the field's pattern is matched against the value read,
+    recursively. A pattern that tests nothing binds the value as it is."""
     rep = (union_repr.classify(value_type, resolver)
            if isinstance(value_type, (t.EnumSpec, t.CombinationSpec)) else None)
+    test_type = _test_type(pattern)
     steps: list = []
     binding = None           # the move binding the value, and the scope it leaves
     branch_scope = None      # the scope a branch's Phi leaves, when it binds the value
-    if pattern.type_spec is not None and rep is not None:
-        entries = rep.entries(value, pattern.type_spec, resolver)
-        bound_type = rep.bound_type(value_type, pattern.type_spec, resolver)
+    held = value             # the value at the pattern's own type
+    if test_type is not None and rep is not None:
+        entries = rep.entries(value, test_type, resolver)
+        bound_type = rep.bound_type(value_type, test_type, resolver)
         if len(entries) == 1:
             steps += [TestStep((), tuple(guards)) for guards in entries[0].stages]
-            binding = em.bind_subject(pattern, bound_type, entries[0].value)
+            held = entries[0].value
+            binding = em.bind_subject(pattern, bound_type, held)
         else:
             target = (cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
                       if _bound(pattern.name) else None)
@@ -609,24 +716,22 @@ def _pattern_steps(em: "_Emitter", pattern: MatchPattern, value: cg_p.RParam, va
             branch_scope = _binding_resolver(resolver, pattern, bound_type)
     else:
         binding = em.bind_subject(pattern, _own_type(pattern), value)
-    if pattern.literals:
-        target = _literal_target(pattern, value_type, resolver)
-        compared = value
-        if rep is not None:
-            (stages, compared), = rep.entries(value, target, resolver)
-            steps += [TestStep((), tuple(guards)) for guards in stages]
-        bundles, tests = union_repr.literal_alternative_tests(
-            pattern.literals, target.type_name, compared, resolver, f"{prefix}lit")
+    if pattern.values and pattern.test is None:
+        bundles, tests = union_repr.primitive_alternative_tests(
+            pattern.values, pattern.compare_type.type_name, held, resolver, f"{prefix}lit")
         steps.append(TestStep(tuple(bundles), tuple(tests)))
-    if not pattern.fields:
+    if not pattern.fields and pattern.test is None:
         return steps, [binding] if binding is not None else []
-    # The fields are read off the pattern's own binding: bound here, ahead of
-    # the reads, or already by the branch.
+    # The test and the fields read the pattern's own binding: bound here,
+    # ahead of them, or already by the branch.
     if binding is not None:
         bundle, holder = binding
         steps.append(TestStep((bundle.with_prefix(prefix),), None))
     else:
         holder = branch_scope
+    if pattern.test is not None:
+        test = pattern.test.generate(holder).with_prefix(f"{prefix}cmp")
+        steps.append(TestStep((test,), (test.result_var,)))
     bindings = []
     for j, f in enumerate(pattern.fields):
         read = f.read.generate(holder).with_prefix(f"{prefix}f{j}")
@@ -759,10 +864,10 @@ def _arm_hints(resolver: g.Resolver, subject: e.Expression, arms: list[MatchArm]
     if len(datas) != 1 or not h.is_untyped_let(datas[0].statement):
         return {}
     patterns = [arm.pattern for arm in arms]
-    if any(p.type_spec is None and not p.literals for p in patterns):
+    if any(p.type_spec is None and not p.values for p in patterns):
         return {}
     types = [p.type_spec for p in patterns if p.type_spec is not None]
-    types += [lit.get_type(resolver) for p in patterns if p.type_spec is None for lit in p.literals]
+    types += [v.get_type(resolver) for p in patterns if p.type_spec is None for v in p.values]
     usable = [_usable_lower(resolver, ty) for ty in types]
     if any(u is None for u in usable):
         return h.unsettled()
@@ -826,7 +931,7 @@ class MatchExpression(e.Expression):
         for arm in self.arms:
             errors += arm.check(resolver, expected_type)
         if value_type.is_concrete():
-            errors += match_coverage.coverage_errors(self, value_type, resolver)
+            errors += match_coverage.coverage_warnings(self, value_type, resolver)
         return errors
 
     def generate_to(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> g.OperationBundle:

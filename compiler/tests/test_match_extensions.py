@@ -38,7 +38,7 @@ class TestMatchExtensionsErrors(TestCase):
         errs = _errors(_PRELUDE
             + "fun f(n: Int): Int\n"
             + "  ret match(n)\n"
-            + "    (5 .. 1) => 0\n"
+            + "    (*5 .. 1) => 0\n"
             + "    ()       => 1\n"
             + "fun main(): Int\n  ret f(3)\n")
         self.assertIn("range", errs.lower())
@@ -56,7 +56,7 @@ class TestMatchExtensionsErrors(TestCase):
         errs = _errors(_PRELUDE
             + "fun f(n: Int): Int\n"
             + "  ret match(n)\n"
-            + "    (0) => 0\n"
+            + "    (*0) => 0\n"
             + "    () if n > 0 => 1\n"
             + "  ret 2\n"
             + "fun main(): Int\n  ret f(1)\n")
@@ -71,7 +71,7 @@ class TestMatchExtensionsErrors(TestCase):
             + "fun main(): Int\n  ret f(1)\n")
         self.assertTrue(errs.strip(), "expected an error for mixed literal kinds")
 
-    def test_guarded_arms_do_not_satisfy_exhaustiveness(self):
+    def test_a_guarded_match_is_not_checked(self):
         errs = _errors(_PRELUDE
             + "class A(x: Int)\nclass B(y: Int)\n"
             + "fun f(v: A|B): Int\n"
@@ -79,4 +79,4 @@ class TestMatchExtensionsErrors(TestCase):
             + "    (a: A) if a.x > 0 => 0\n"
             + "    (b: B) => 1\n"
             + "fun main(): Int\n  ret f(B(1))\n")
-        self.assertIn("non-exhaustive", errs)
+        self.assertNotIn("non-exhaustive", errs)

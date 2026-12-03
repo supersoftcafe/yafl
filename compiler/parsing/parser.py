@@ -940,9 +940,26 @@ def __to_generic_let_statement(result: p.Result, tokens: list[p.Token]) -> p.Res
     return p.Result(statement, result.tokens, result.line_ref, errors)
 
 
-def __to_match_pattern_literals(value: tuple[e.Expression, list[e.Expression]], line_ref: p.LineRef) -> m.MatchPattern:
-    first, rest = value
-    return m.MatchPattern(line_ref, None, None, literals=(first, *rest))
+def __match_values(compared: list) -> tuple:
+    """A pattern's `*` values: none, or the first and the rest."""
+    if not compared:
+        return ()
+    first, rest = compared[0]
+    return (first, *rest)
+
+
+def __to_match_pattern_values(result: p.Result, tokens: list[p.Token]) -> p.Result[m.MatchPattern]:
+    """`*v | …`: the value compared, bound to nothing. The pattern is where its
+    `*` is, as every other pattern is where its first token is."""
+    pattern = m.MatchPattern(tokens[0].line_ref, None, None, values=__match_values([result.value]))
+    return p.Result(pattern, result.tokens, tokens[0].line_ref, result.errors)
+
+
+def __to_match_pattern_unmarked(result: p.Result, tokens: list[p.Token]) -> p.Result[m.MatchPattern]:
+    """A literal written without `*`: every comparison is marked."""
+    pattern = m.MatchPattern(result.line_ref, None, None, values=__match_values([result.value]))
+    return p.Result(pattern, result.tokens, result.line_ref, result.errors + [
+        p.Error(tokens[0].line_ref, "a value in a pattern is compared with `*`: write `*` before it")])
 
 
 def __to_match_pattern_entries(value: list[tuple[str | None, m.MatchPattern, p.LineRef]],
@@ -954,11 +971,20 @@ def __to_match_pattern_entries(value: list[tuple[str | None, m.MatchPattern, p.L
     return m.MatchPattern(line_ref, None, None, fields=__match_fields(value))
 
 
-def __to_match_pattern_binding(value: tuple[str, list], line_ref: p.LineRef) -> m.MatchPattern:
-    """`name`, `name: Type` or `name: Type(entry, …)`; `_` binds nothing."""
-    name, typed = value
+def __to_match_pattern_binding(value: tuple[str, list, list], line_ref: p.LineRef) -> m.MatchPattern:
+    """`name`, `name: Type` or `name: Type(entry, …)`, each perhaps followed by
+    `*` values; `_` binds nothing."""
+    name, typed, compared = value
     type_spec, entries = typed[0] if typed else (None, [])
-    return m.MatchPattern(line_ref, None if name == "_" else name, type_spec,
+    return m.MatchPattern(line_ref, None if name == "_" else name, type_spec, values=__match_values(compared),
+                          fields=__match_fields(p.first_or_none(entries) or []))
+
+
+def __to_match_pattern_typed(value: tuple[t.TypeSpec, list, list], line_ref: p.LineRef) -> m.MatchPattern:
+    """`:Type` or `:Type(entry, …)`, perhaps followed by `*` values: a type
+    test binding nothing."""
+    type_spec, entries, compared = value
+    return m.MatchPattern(line_ref, None, type_spec, values=__match_values(compared),
                           fields=__match_fields(p.first_or_none(entries) or []))
 
 
@@ -1245,8 +1271,8 @@ __parse_pin_set = p.requires(p.sym("__builtin_pin_set__"), __parse_expr_tuple, "
 __parse_named_fully_qualified = (__named() & p.many(p.discard_sym("::") & __named()) & __parse_maybe_type_params).map(__to_named_fully_qualified)
 
 # match arm: a pattern (see __parse_match_pattern below), optionally guarded
-# by `if cond`, then "=>" expr. A literal may be an
-# inclusive integer/char/float range `lo .. hi` (floats parse first, as in the
+# by `if cond`, then "=>" expr. A value compared may be an inclusive
+# integer/char/float range `lo .. hi` (floats parse first, as in the
 # expression grammar: `1.5` is a NUMBER token __integer would reject).
 __parse_signed_integer = ((p.discard_sym("-") & __integer()) >> __to_negate) | __integer()
 __parse_signed_float   = ((p.discard_sym("-") & __float())   >> __to_negate) | __float()
@@ -1257,23 +1283,30 @@ def __to_match_range(value: tuple[e.Expression, e.Expression], line_ref: p.LineR
     return m.MatchRange(line_ref, lo, hi)
 
 
-__parse_match_bound = __parse_signed_float | __parse_signed_integer | __char()
+__parse_match_bound = __parse_signed_float | __parse_signed_integer | __char() | __parse_named_fully_qualified
 __parse_match_range = (__parse_match_bound & p.discard_sym("..") & __parse_match_bound).build(__to_match_range)
-__parse_match_literal   = __parse_match_range | __parse_signed_float | __parse_signed_integer | __char() | __string()
+__parse_match_value = __parse_match_range | __parse_match_bound | __string()
+__parse_match_alternatives = __parse_match_value & p.many(p.discard_sym("|") & __parse_match_value)
+__parse_match_values = p.requires(p.sym("*"), __parse_match_alternatives, "expected a value to compare with after `*`")
 __parse_maybe_arm_guard = p.maybe_requires(
     p.discard_sym("if"), __parse_expression, "missing guard expression")
 
 # A match pattern, recursive all the way down:
-#   pattern := literal ("|" literal)*            any-of literals (or ranges)
+#   pattern := "*" values                        the value compared
 #            | entries                           the fields of the value's own type
-#            | name [":" type [entries]]         a binding (`_`: none), a type test,
-#                                                and the fields of that type
+#            | name [":" type [entries]] ["*" values]
+#                                                a binding (`_`: none), a type test,
+#                                                the fields of that type, and a comparison
+#            | ":" type [entries] ["*" values]   a type test binding nothing
+#   values  := value ("|" value)*                any of them
+#   value   := bound [".." bound] | string       a bound: a number, a char or a name
 #   entries := "(" [entry ("," entry)*] ")"
 #   entry   := [field "="] pattern               positional, then named, as in a call
-# Any-of literals are separated by `|`, NOT by commas: a comma is POSITIONAL
-# everywhere, so `(0, 1)` is "position 0 is 0 and position 1 is 1", and
-# `('a' | 'b')` is "either literal, one position". An arm is the entries of
-# the match's subjects.
+# Alternatives are separated by `|`, NOT by commas: a comma is POSITIONAL
+# everywhere, so `(*0, *1)` is "position 0 is 0 and position 1 is 1", and
+# `(*'a' | 'b')` is "either value, one position". A bare name is always a
+# binding; a comparison always starts with `*`. An arm is the entries of the
+# match's subjects.
 def parse_match_pattern(tokens: list[p.Token]) -> p.Result[m.MatchPattern]:
     return __parse_match_pattern_any(tokens) # Real function allows recursion
 __parse_match_pattern = p.Parser(parse_match_pattern)
@@ -1281,9 +1314,13 @@ __parse_match_pattern = p.Parser(parse_match_pattern)
 __parse_match_entry = (p.maybe(p.ident() & p.discard_sym("=")) & __parse_match_pattern).build(__to_match_entry)
 __parse_match_entries = (p.discard_sym("(") & p.delimited_list(__parse_match_entry, ",") & p.discard_sym(")")) >> __to_match_entries
 __parse_match_pattern_any = (
-    (__parse_match_literal & p.many(p.discard_sym("|") & __parse_match_literal)).build(__to_match_pattern_literals)
+    (__parse_match_values >> __to_match_pattern_values)
     | __parse_match_entries.build(__to_match_pattern_entries)
-    | (p.ident() & p.maybe(p.discard_sym(":") & __parse_type & p.maybe(__parse_match_entries))).build(__to_match_pattern_binding))
+    | (p.ident() & p.maybe(p.discard_sym(":") & __parse_type & p.maybe(__parse_match_entries))
+       & p.maybe(__parse_match_values)).build(__to_match_pattern_binding)
+    | (p.discard_sym(":") & __parse_type & p.maybe(__parse_match_entries)
+       & p.maybe(__parse_match_values)).build(__to_match_pattern_typed)
+    | (__parse_match_alternatives >> __to_match_pattern_unmarked))
 
 # An arm's entry list is a pattern like any other: the match's value is its
 # subject, or the tuple of its subjects.

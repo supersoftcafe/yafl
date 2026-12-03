@@ -351,22 +351,28 @@ right = b)`, and are then matched like any tuple with field names.
 An arm's parentheses hold its pattern the same way: `(p)` is the pattern `p`,
 and `(p, q)` matches a tuple's fields by position. A pattern is one of:
 
-- `name` — matches anything and binds it to `name`; `_` binds nothing.
+- `name` — matches anything and binds it to `name`; `_` binds nothing. A
+  bare name is always a binding, never a comparison.
 - `name: Type` — matches only that type and binds the matched value to `name`;
-  `_: Type` tests the type and discards the binding.
+  `_: Type` and `:Type` test the type and bind nothing.
 - `name: Type(<entry>, …)` — as `name: Type`, and also matches the fields of
   `Type` (see *Patterns inside patterns* below).
 - `(<entry>, …)` — matches the fields of the value's own type: a tuple's, by
   position or by name.
-- literals — `0`, `'a'`, `"s"`, `1.5`, an inclusive range `lo .. hi`, or
-  several of them separated by `|`.
+- `*<value>` — compares the value: `*v` matches a value equal to `v`, `*lo ..
+  hi` one in an inclusive range, and several are separated by `|`. Each `v`,
+  `lo` and `hi` is a literal (`0`, `'a'`, `"s"`, `1.5`) or a name — a global,
+  a constant, a local or a parameter — never an expression.
+- `name*<value>`, `name: Type*<value>`, `:Type*<value>` — binds or tests the
+  type, and also compares: `c: Colour*RED | BLUE`.
 
-`()` is the ELSE arm: it matches anything and binds nothing. It must come
-last, and it is what makes a match total.
+`()` is the ELSE arm: it matches anything and binds nothing. A bare binding,
+`(x)` or `(_)`, matches anything too.
 
 An arm may carry a guard, `if <expr>`, evaluated after the bindings. A false
-guard falls through to the NEXT arm, and a guarded arm covers nothing for
-exhaustiveness.
+guard falls through to the NEXT arm. To compare a value and also use it in a
+way a pattern cannot express, test its type and guard the arm:
+`(n: Int) if n % 2 == 0`.
 
 With a tuple subject, every entry of an arm's pattern must match for the arm
 to be taken; a failing one falls through to the next arm, so arms are tried in
@@ -385,16 +391,30 @@ match(left = a, right = b)
     ()                 => 1
 ```
 
-Literal patterns match a primitive value (Int, String, the fixed-width integers
-or the floats) by value, or the member of that type of a union value. Several
-alternatives are separated by `|`, and an inclusive range is written
-`lo .. hi`:
+A comparison is made at the value's type, or, on a union, at the one member
+of it the first value's type is: `*5` on an `Int32|None` tests for an `Int32`
+first, and `x*5` binds `x` as an `Int32`. A primitive (Int, String, the
+fixed-width integers or the floats) is compared directly; any other type
+through its own `==`, and `<=` for a range. Several alternatives are separated
+by `|`, and an inclusive range is written `lo .. hi`:
 
 ```yafl
 match(c)
-    ('0' .. '9' | 'a' .. 'f' | 'A' .. 'F') => true
-    ()                                     => false
+    (*'0' .. '9' | 'a' .. 'f' | 'A' .. 'F') => true
+    ()                                      => false
+
+match(colour)
+    (*RED | GREEN) => "warm"
+    (:Colour)      => "cool"
+    ()             => "none"
 ```
+
+**Coverage.** A match over a union or an enum whose arms are each the else
+arm or a plain type test — unguarded, comparing nothing, with field patterns
+that cannot fail — is checked: a variant no arm takes, and an arm that takes
+nothing new, are warnings. Any other match is not checked, since whether it is
+complete cannot be told in general. A value no arm matches stops the program
+with "match fell through all arms".
 
 ```yafl
 match(divide(10, 0))
@@ -425,15 +445,13 @@ enum Node
 fun simplify(n: Node): Node => match(n)
     (_: Seq(_: Empty, rest))     => simplify(rest)
     (_: Seq(first, b = _: Empty)) => simplify(first)
-    (_: Chr(lo = 'a' .. 'z'))    => n
+    (_: Chr(lo = *'a' .. 'z'))   => n
     (_: Chr(lo, hi)) if lo > hi  => Empty()
     (other)                      => other
 ```
 
 A field pattern reads only fields visible at the pattern's type: those declared
-at that level of an enum or a parent level. An arm whose field patterns test
-nothing — names and `_`, and types no narrower than their fields — covers its
-type for exhaustiveness; any other covers nothing, as a guarded arm does.
+at that level of an enum or a parent level.
 
 ### Field access
 

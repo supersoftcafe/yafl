@@ -24,7 +24,7 @@ import Bootstrap::Types
 fun checkMatch(mt: PeMatch, r: Resolver, expected: Spec|None): Set<PErr>
   let subjectErr = checkExpr(mt.subject, r, None)
   ret match(exprType(mt.subject, r))
-    (vt: Spec) => fold(mt.arms, isConcrete(vt) ? union(subjectErr, coverageErrs(mt, vt, r)) : subjectErr,
+    (vt: Spec) => fold(mt.arms, isConcrete(vt) ? union(subjectErr, coverageWarnings(mt, vt, r)) : subjectErr,
                        (acc, a) => union(acc, checkArm(a, r, expected)))
     ()         => subjectErr
 
@@ -36,12 +36,12 @@ fun checkArm(a: PArm, r: Resolver, expected: Spec|None): Set<PErr>
 
 # ── Pattern checks ───────────────────────────────────────────────────────────
 # What is wrong with a pattern, at any depth: its type must be one its value
-# can hold, and one generated code can tell apart; its literals must be of one
-# kind, and of a primitive the value is or holds; and its fields must be right
-# (match.py _pattern_errors).
+# can hold, and one generated code can tell apart; its values must be ones the
+# value, or one member of it, can be compared with; and its fields must be
+# right (match.py _pattern_errors).
 fun patternErrors(p: PPattern, r: Resolver): Set<PErr> =>
   union(union(checkSpecOpt(p.patType, r), typeErrors(p, r)),
-        union(literalErrors(p, r), fieldErrors(p, r)))
+        union(valueErrors(p, r), fieldErrors(p, r)))
 
 fun typeErrors(p: PPattern, r: Resolver): Set<PErr> => match(p.patType, p.patValueType)
   (pt: Spec, vt: Spec) => !canMatch(pt, vt, r)
@@ -70,38 +70,110 @@ fun isForeignClass(m: Spec, r: Resolver): Bool => match(m)
   (c: SClass) => Bootstrap::Codegen::classSpecIsForeign(c, r)
   (o: Spec)   => false
 
-fun literalErrors(p: PPattern, r: Resolver): Set<PErr>
-  if isEmpty(p.patLiterals)
+fun valueErrors(p: PPattern, r: Resolver): Set<PErr>
+  if isEmpty(p.patValues)
     ret noErrs()
-  let own = fold(p.patLiterals, noErrs(), (acc, l) => union(acc, checkLiteral(l, r)))
-  if sizeAtLeast(litKinds(p.patLiterals, List()), 2)
-    ret add(own, PErr(p.patLine, "all literals in one arm must be the same kind (integers, floats or strings)"))
-  ret match(p.patValueType)
-    (vt: Spec) => union(own, literalFitErrors(p, vt, r))
-    ()         => own
+  let own = fold(p.patValues, noErrs(), (acc, v) => union(acc, checkValue(v, r)))
+  let fits = baseType(p) is None ? own : union(own, valueFitErrors(p, r))
+  ret match(p.patTest)
+    (test: PExpr) => union(fits, checkExpr(test, ownBinding(p, r), None))
+    ()            => fits
 
-fun literalFitErrors(p: PPattern, vt: Spec, r: Resolver): Set<PErr> => match(literalTarget(p, vt, r))
-  (target: SBuiltin) => literalKindErrs(p.patLiterals, target.sbName, p.patLine)
-  ()                 => oneErr(p.patLine, "a literal pattern needs a primitive of the literal's type here")
+# Each value must be one the pattern's value can be compared with: a literal of
+# its primitive, or a name of its type (match.py _value_fit_errors).
+fun valueFitErrors(p: PPattern, r: Resolver): Set<PErr> => match(p.patCompareType)
+  (target: Spec) => fold(p.patValues, noErrs(), (acc, v) => union(acc, valueFitErrs(v, target, p.patLine, r)))
+  ()             => isLiteral(valueProbe(head(p.patValues)))
+    ? oneErr(p.patLine, "a literal pattern needs a primitive of the literal's type here")
+    : oneErr(p.patLine, "nothing here can be compared with a value of this type")
 
-# The primitive a literal pattern compares against: the value itself, or the
-# member of a union value of the literals' own type.
-fun literalTarget(p: PPattern, vt: Spec, r: Resolver): SBuiltin|None => match(vt)
-  (b: SBuiltin)      => isPrimitiveMatchType(b.sbName) ? b : None
-  (cm: SCombination) => match(head(p.patLiterals))
-    (l: PLit) => match(litType(l, r))
-      (lb: SBuiltin) => firstBuiltinNamed(reprMembers(cm), lb.sbName)
-      ()             => None
-    ()        => None
-  (o: Spec)          => None
+fun valueFitErrs(v: PValue, target: Spec, line: PLine, r: Resolver): Set<PErr> => match(v, target)
+  (rg: PvRange, b: SBuiltin) if isPrimitiveMatchType(b.sbName) && (b.sbName == "str" || (isLiteral(rg.rangeLo) && isLiteral(rg.rangeHi))) =>
+      errsOf(literalKindErr(v, b.sbName, line))
+  (rg: PvRange, _)          => union(errsOf(boundFitErr(rg.rangeLo, target, line, r)), errsOf(boundFitErr(rg.rangeHi, target, line, r)))
+  (x: PvExpr, _)            => errsOf(boundFitErr(x.valueExpr, target, line, r))
 
-fun firstBuiltinNamed(ms: List<Spec>, name: String): SBuiltin|None => match(firstWhere(ms, (m) => builtinNamed(m, name)))
-  (b: SBuiltin) => b
+fun errsOf(e: PErr|None): Set<PErr> => match(e)
+  (err: PErr) => add(noErrs(), err)
+  ()          => noErrs()
+
+# Whether one literal or name can be compared with a value of `target`.
+fun boundFitErr(x: PExpr, target: Spec, line: PLine, r: Resolver): PErr|None
+  if isLiteral(x)
+    ret match(target)
+      (b: SBuiltin) if isPrimitiveMatchType(b.sbName) => literalKindErr(PvExpr(x), b.sbName, line)
+      ()                                              => PErr(line, "a literal is compared only with a primitive value")
+  ret match(exprType(x, r))
+    (ty: Spec) => triTrue(assignableFrom(r, target, ty)) ? None : PErr(x.peLine, "this value is not of the type it is compared with")
+    ()         => None
+
+fun isLiteral(x: PExpr|None): Bool => match(x)
+  (i: PeInt)   => true
+  (f: PeFloat) => true
+  (s2: PeStr)  => true
+  ()           => false
+
+# A value, or a range's lower bound: what says its type.
+fun valueProbe(v: PValue|None): PExpr|None => match(v)
+  (rg: PvRange) => rg.rangeLo
+  (x: PvExpr)   => x.valueExpr
   ()            => None
 
-fun builtinNamed(m: Spec, name: String): Bool => match(m)
-  (b: SBuiltin) => b.sbName == name
-  (o: Spec)     => false
+# Whether values are compared with `sp` directly, not through `==`.
+fun isPrimitiveCompare(sp: Spec|None): Bool => match(sp)
+  (b: SBuiltin) => isPrimitiveMatchType(b.sbName)
+  ()            => false
+
+# Whether one literal (or range of literals) can match a primitive of `kind`
+# (match.py _literal_kind_error).
+fun literalKindErr(v: PValue, kind: String, line: PLine): PErr|None => match(v)
+  (rg: PvRange) => rangeKindErr(rg, kind)
+  (x: PvExpr)   => literalExprErr(x.valueExpr, kind, line)
+
+fun rangeKindErr(rg: PvRange, kind: String): PErr|None
+  if kind == "str"
+    ret PErr(rg.pvrLine, "a range arm needs an integer or float subject")
+  if isFloatKind(kind)
+    ret floatFits(rg.rangeLo, kind) ? None : PErr(rg.pvrLine, "range bound type mismatch: subject is " + kind)
+  ret match(rg.rangeLo)
+    (i: PeInt) => i.precision != intPrecision(kind) ? PErr(rg.pvrLine, "range bound type mismatch: subject is " + kind) : None
+    (o: PExpr) => None
+
+fun literalExprErr(x: PExpr, kind: String, line: PLine): PErr|None
+  if kind == "str"
+    ret match(x)
+      (s2: PeStr) => None
+      (o: PExpr)  => PErr(line, "literal arm type mismatch: expected string, got " + pyLiteralClass(x))
+  if isFloatKind(kind)
+    ret floatFits(x, kind) ? None : PErr(line, "literal arm type mismatch: subject is " + kind)
+  # Integer-like: bigint or a fixed width. The literal's precision must match
+  # the subject's — there is no implicit Int/Int32 coercion; a char literal is
+  # int32, a bare `65` is bigint.
+  ret match(x)
+    (i: PeInt) => i.precision != intPrecision(kind) ? PErr(line, "literal arm type mismatch: subject is " + kind) : None
+    (o: PExpr) => PErr(line, "literal arm type mismatch: expected integer, got " + pyLiteralClass(x))
+
+# An unsuffixed float literal (precision 0) narrows to its subject's width; a
+# suffixed one must match exactly.
+fun floatFits(x: PExpr, kind: String): Bool => match(x)
+  (f: PeFloat) => f.fPrecision == 0 || f.fPrecision == floatWidth(kind)
+  (o: PExpr)   => false
+
+fun isFloatKind(kind: String): Bool => kind == "float32" || kind == "float64"
+
+fun floatWidth(kind: String): Int => kind == "float32" ? 32 : 64
+
+# Expected integer-literal precision for an integer-like subject: 0 for
+# bigint, else the fixed width.
+fun intPrecision(kind: String): Int => kind == "int8" ? 8 : kind == "int16" ? 16 : kind == "int32" ? 32
+  : kind == "int64" ? 64 : 0
+
+# The Python node class a literal would be — the messages name it.
+fun pyLiteralClass(x: PExpr): String => match(x)
+  (i: PeInt)   => "IntegerExpression"
+  (f: PeFloat) => "FloatExpression"
+  (s2: PeStr)  => "StringExpression"
+  (o: PExpr)   => "Expression"
 
 # A pattern with fields needs one type with fields; each entry names a field
 # of it, once; and each field's pattern is checked in turn.
@@ -137,27 +209,28 @@ fun isEnumOrUnion(st: Spec): Bool => match(st)
   (cm: SCombination) => true
   (o: Spec)          => false
 
-# Each literal of a literal arm checks as an expression; a RANGE also checks
-# its bounds (MatchRange.check): same width, not empty, and numeric.
-fun checkLiteral(l: PLit, r): Set<PErr> => match(l)
-  (e2: PlExpr)  => checkExpr(e2.litExpr, r, None)
-  (rg: PlRange) => union(checkExpr(rg.rangeLo, r, None),
+# Each value checks as an expression; a RANGE of two literals also checks its
+# bounds (MatchRange.check): same width, not empty, and numeric. A named
+# bound's type is checked against the value compared (valueFitErrors).
+fun checkValue(l: PValue, r): Set<PErr> => match(l)
+  (e2: PvExpr)  => checkExpr(e2.valueExpr, r, None)
+  (rg: PvRange) => union(checkExpr(rg.rangeLo, r, None),
                    union(checkExpr(rg.rangeHi, r, None), rangeBoundErrs(rg)))
 
-fun rangeBoundErrs(rg: PlRange): Set<PErr> => match(rg.rangeLo)
+fun rangeBoundErrs(rg: PvRange): Set<PErr> => match(rg.rangeLo)
   (lo: PeInt)   => match(rg.rangeHi)
     (hi: PeInt) => lo.precision != hi.precision
-      ? oneErr(rg.plrLine, "range bounds must be the same integer type")
+      ? oneErr(rg.pvrLine, "range bounds must be the same integer type")
       : lo.value > hi.value
-        ? oneErr(rg.plrLine, emptyRange(String(lo.value), String(hi.value)))
+        ? oneErr(rg.pvrLine, emptyRange(String(lo.value), String(hi.value)))
         : noErrs()
     (o: PExpr)  => notNumericRange(rg)
   (lo: PeFloat) => match(rg.rangeHi)
     # Precision 0 is the unsuffixed literal — it narrows to context.
     (hi: PeFloat) => lo.fPrecision != 0 && hi.fPrecision != 0 && lo.fPrecision != hi.fPrecision
-      ? oneErr(rg.plrLine, "range bounds must be the same float type")
+      ? oneErr(rg.pvrLine, "range bounds must be the same float type")
       : floatOf(lo.floatText) > floatOf(hi.floatText)
-        ? oneErr(rg.plrLine, emptyRange(Bootstrap::Ir::floatRepr(floatOf(lo.floatText)),
+        ? oneErr(rg.pvrLine, emptyRange(Bootstrap::Ir::floatRepr(floatOf(lo.floatText)),
                                         Bootstrap::Ir::floatRepr(floatOf(hi.floatText))))
         : noErrs()
     (o: PExpr)    => notNumericRange(rg)
@@ -165,8 +238,9 @@ fun rangeBoundErrs(rg: PlRange): Set<PErr> => match(rg.rangeLo)
 
 fun emptyRange(lo: String, hi: String) => "empty range: " + lo + " .. " + hi + " matches nothing"
 
-fun notNumericRange(rg: PlRange) => oneErr(rg.plrLine,
-    "range bounds must both be integers (or chars) or both floats")
+fun notNumericRange(rg: PvRange): Set<PErr> => isLiteral(rg.rangeLo) && isLiteral(rg.rangeHi)
+  ? oneErr(rg.pvrLine, "range bounds must both be integers (or chars) or both floats")
+  : noErrs()
 
 # The literal's value as Python's `float(text)` reads it (`_` separators dropped).
 fun floatOf(text: String): Float => parseFloat(join(split(text, "_"), "")) ?? 0.0
@@ -177,18 +251,6 @@ fun elseGuardErr(a: PArm): Set<PErr> => hasGuard(a) && isWildcard(a.armPattern)
            "a guard is not allowed on the else arm — put the guarded case "
            + "in its own arm before it")
   : noErrs()
-
-fun litKinds(ls: List<PLit>, acc: List<String>): List<String> =>
-  fold(ls, acc, (a, x) => addNameOnce(a, litKind(x)))
-
-fun litKind(l: PLit): String => match(l)
-  (e2: PlExpr)  => exprKind(e2.litExpr)
-  (rg: PlRange) => exprKind(rg.rangeLo)
-
-fun exprKind(x: PExpr): String => match(x)
-  (s2: PeStr)   => "str"
-  (f: PeFloat)  => "float"
-  (o: PExpr)    => "int"
 
 fun armGuardErrs(a: PArm, bodyR, r: Resolver): Set<PErr> => match(a.armGuard)
   (g2: PExpr) => union(checkExpr(g2, bodyR, None),

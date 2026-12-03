@@ -188,7 +188,7 @@ fun argsClose(b: List<PTupEnt>, rest: Ps): (v: List<PTupEnt>|PFail, rest: Ps)
     ret (b, bump(rest))
   ret (hardFail("expected ',' or ')' in argument list", rest), rest)
 
-fun litsClose(b: List<PLit>, rest: Ps): (v: List<PLit>|PFail, rest: Ps)
+fun litsClose(b: List<PValue>, rest: Ps): (v: List<PValue>|PFail, rest: Ps)
   if atSym(rest, ")")
     ret (b, bump(rest))
   ret (softFail("expected ',' or ')' in literal arm", rest), rest)
@@ -333,7 +333,7 @@ fun attrNameText(t: Token)
   if isIdentTok(t)
     ret t.text
   ret match(t.text)
-    ("where" | "let" | "fun" | "class" | "interface" | "ret" | "import" | "namespace") if isSymTok(t, t.text) =>
+    (*"where" | "let" | "fun" | "class" | "interface" | "ret" | "import" | "namespace") if isSymTok(t, t.text) =>
         t.text
     () => ""
 
@@ -1167,47 +1167,70 @@ fun armBody(pattern: PPattern, guard: PExpr|None, lr: PLine, ps: Ps): (v: PArm|P
     ?> (a: PExpr, rest: Ps) => (PArm(pattern, a, guard, lr), rest)
 
 # A match pattern, recursive all the way down (parser.py __parse_match_pattern):
-#   pattern := literal ("|" literal)*            any-of literals (or ranges)
+#   pattern := "*" values                        the value compared
 #            | entries                           the fields of the value's own type
-#            | name [":" type [entries]]         a binding (`_`: none), a type test,
-#                                                and the fields of that type
+#            | name [":" type [entries]] ["*" values]
+#                                                a binding (`_`: none), a type test,
+#                                                the fields of that type, and a comparison
+#            | ":" type [entries] ["*" values]   a type test binding nothing
+#   values  := value ("|" value)*                any of them
+#   value   := bound [".." bound] | string       a bound: a number, a char or a name
 #   entries := "(" [entry ("," entry)*] ")"
 #   entry   := [field "="] pattern               positional, then named, as in a call
-# Any-of literals are separated by `|`, NOT `,`: a comma is POSITIONAL
-# everywhere, so `(0, 1)` means "field 0 is 0 and field 1 is 1" and
-# `('a' | 'b')` means "either".
+# Alternatives are separated by `|`, NOT `,`: a comma is POSITIONAL
+# everywhere, so `(*0, *1)` means "field 0 is 0 and field 1 is 1" and
+# `(*'a' | 'b')` means "either". A bare name is always a binding; a
+# comparison always starts with `*`.
 fun parsePattern(ps: Ps): (v: PPattern|PFail, rest: Ps)
   let lr = lineAt(ps)
-  let l = parseMatchLiteral(ps)
-  ret match(l.v)
-    (f: PFail) => f.hard ? (f, l.rest) : parseStructuralPattern(lr, ps)
-    (a: PLit)  => parseLiteralAlternatives(lr, l.rest, list1(a))
-
-fun [tail] parseLiteralAlternatives(lr: PLine, ps: Ps, acc: List<PLit>): (v: PPattern|PFail, rest: Ps)
-  if !atSym(ps, "|")
-    ret (PPattern("", None, lr, inventedAt(lr), acc, List(), None), ps)
-  let l = parseMatchLiteral(bump(ps))
-  ret match(l.v)
-    (f: PFail) => (harden(f, "expected a literal after `|`"), l.rest)
-    (a: PLit)  => parseLiteralAlternatives(lr, l.rest, append(acc, a))
-
-fun parseStructuralPattern(lr: PLine, ps: Ps): (v: PPattern|PFail, rest: Ps)
+  if atSym(ps, "*")
+    ret parseCompared(PPattern("", None, lr, inventedAt(lr), List(), List(), None), bump(ps))
   if atSym(ps, "(")
     ret parseEntries(bump(ps))
       ?> (es: List<PField>, rest: Ps) => (entriesPattern(es, lr), rest)
-  let t = peek(ps)
-  if !isIdentTok(t)
-    ret (softFail("expected a pattern", ps), ps)
-  let name = identText(t) == "_" ? "" : identText(t)
-  # `_` names nothing, so it declares nothing.
+  if isIdentTok(peek(ps))
+    ret parseBindingPattern(lr, ps)
+  if atSym(ps, ":")
+    ret parseTypedPattern("", lr, inventedAt(lr), bump(ps))
+  let l = parseMatchValue(ps)
+  ret match(l.v)
+    (f: PFail)  => f.hard ? (f, l.rest) : (softFail("expected a pattern", ps), ps)
+    (a: PValue) => (failAt("a value in a pattern is compared with `*`: write `*` before it", lr), l.rest)
+
+# `name`, then `: Type…` and a comparison, as any follow. `_` names nothing,
+# so it declares nothing.
+fun parseBindingPattern(lr: PLine, ps: Ps): (v: PPattern|PFail, rest: Ps)
+  let name = identText(peek(ps)) == "_" ? "" : identText(peek(ps))
   let nameAt = name == "" ? inventedAt(lr) : lr
   if !atSym(bump(ps), ":")
-    ret (PPattern(name, None, lr, nameAt, List(), List(), None), bump(ps))
-  ret hardened(parseType(bump(bump(ps))), "missing type")
+    ret parseMaybeCompared(PPattern(name, None, lr, nameAt, List(), List(), None), bump(ps))
+  ret parseTypedPattern(name, lr, nameAt, bump(bump(ps)))
+
+# `:` already consumed: the type, its fields, and a comparison, as any follow.
+fun parseTypedPattern(name: String, lr: PLine, nameAt: PLine, ps: Ps): (v: PPattern|PFail, rest: Ps) =>
+  hardened(parseType(ps), "missing type")
     ?> (ty: Spec, rest: Ps) => !atSym(rest, "(")
-         ? (PPattern(name, ty, lr, nameAt, List(), List(), None), rest)
+         ? parseMaybeCompared(PPattern(name, ty, lr, nameAt, List(), List(), None), rest)
          : (parseEntries(bump(rest))
-             ?> (es: List<PField>, rest2: Ps) => (PPattern(name, ty, lr, nameAt, List(), es, None), rest2))
+             ?> (es: List<PField>, rest2: Ps) => parseMaybeCompared(PPattern(name, ty, lr, nameAt, List(), es, None), rest2))
+
+fun parseMaybeCompared(p: PPattern, ps: Ps): (v: PPattern|PFail, rest: Ps) =>
+  atSym(ps, "*") ? parseCompared(p, bump(ps)) : (p, ps)
+
+# `*` already consumed: the values the pattern compares with.
+fun parseCompared(p: PPattern, ps: Ps): (v: PPattern|PFail, rest: Ps)
+  let l = parseMatchValue(ps)
+  ret match(l.v)
+    (f: PFail)  => (harden(f, "expected a value to compare with after `*`"), l.rest)
+    (a: PValue) => parseValueAlternatives(p, l.rest, list1(a))
+
+fun [tail] parseValueAlternatives(p: PPattern, ps: Ps, acc: List<PValue>): (v: PPattern|PFail, rest: Ps)
+  if !atSym(ps, "|")
+    ret (with p(patValues = acc), ps)
+  let l = parseMatchValue(bump(ps))
+  ret match(l.v)
+    (f: PFail)  => (harden(f, "expected a value after `|`"), l.rest)
+    (a: PValue) => parseValueAlternatives(p, l.rest, append(acc, a))
 
 # `(entry, …)`: the fields of the value's own type. A tuple of one unnamed
 # entry is that entry, as `(x)` is `x`; `()` tests nothing.
@@ -1250,7 +1273,7 @@ fun parseEntry(ps: Ps): (v: PField|PFail, rest: Ps)
   ret parsePattern(named ? bump(bump(ps)) : ps)
     ?> (pat: PPattern, rest: Ps) => (PField(field, pat, lr, None), rest)
 
-fun parseMatchLiteral(ps): (v: PLit|PFail, rest: Ps)
+fun parseMatchValue(ps): (v: PValue|PFail, rest: Ps)
   let t = peek(ps)
   let lr = lineAt(ps)
   let isStr = match(t.kind)
@@ -1260,19 +1283,22 @@ fun parseMatchLiteral(ps): (v: PLit|PFail, rest: Ps)
     let s = stringTerm(t.text, lr, ps)
     ret match(s.v)
       (f: PFail) => (f, s.rest)
-      (a: PExpr) => (PlExpr(a), s.rest)
+      (a: PExpr) => (PvExpr(a), s.rest)
   let lo = parseMatchBound(ps)
   ret match(lo.v)
     (f: PFail) => (f, lo.rest)
     (a: PExpr) => !atSym(lo.rest, "..")
-      ? (PlExpr(a), lo.rest)
+      ? (PvExpr(a), lo.rest)
       : parseRangeHi(a, lr, bump(lo.rest))
 
-fun parseRangeHi(lo, lr, ps): (v: PLit|PFail, rest: Ps)
+fun parseRangeHi(lo, lr, ps): (v: PValue|PFail, rest: Ps)
   ret hardened(parseMatchBound(ps), "missing range upper bound")
-    ?> (a: PExpr, rest: Ps) => (PlRange(lo, a, lr), rest)
+    ?> (a: PExpr, rest: Ps) => (PvRange(lo, a, lr), rest)
 
+# A number, a char or a name (parser.py __parse_match_bound).
 fun parseMatchBound(ps): (v: PExpr|PFail, rest: Ps)
+  if isIdentTok(peek(ps))
+    ret parseNamed(ps)
   let neg = atSym(ps, "-")
   let base = neg ? bump(ps) : ps
   let t = peek(base)

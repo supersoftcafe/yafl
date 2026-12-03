@@ -6,8 +6,9 @@
 # the value is built in); `field = pattern` names one. Positional entries come
 # first, named ones after, and a field not listed is not tested. Patterns nest
 # all the way down, and every position takes the same forms: a binding, `_`, a
-# type, literals with `|` and `..`, and fields. A tuple's fields are matched by
-# position, with no type: `(a, b)`.
+# type (`x: T`, `_: T` or `:T`), fields, and a comparison — `*v`, `*lo .. hi`,
+# several with `|`, each a literal or a name — alone or after a binding or a
+# type. A tuple's fields are matched by position, with no type: `(a, b)`.
 #
 # One namespace per test: each program as written, its `main` renamed
 # `program`, checked by the [test] beside it.
@@ -48,10 +49,10 @@ enum Shape
   enum Circle(r: Int)
 
 fun describe(s: Shape): String => match(s)
-  (_: Rect(h = 0))            => "flat"
-  (_: Rect(w, label = "sq"))  => "square " + String(w)
+  (_: Rect(h = *0))            => "flat"
+  (_: Rect(w, label = *"sq"))  => "square " + String(w)
   (r: Rect(w, h))             => r.label + " " + String(w * h)
-  (_: Circle(r = 0))          => "dot"
+  (_: Circle(r = *0))          => "dot"
   (_: Circle(r))              => "circle " + String(r)
 
 fun program(): Int
@@ -75,8 +76,8 @@ class Point(x: Int, y: Int)
 class Line(from: Point, to: Point, label: String|None)
 
 fun kind(v: Line|None): String => match(v)
-  (_: Line(_: Point(0, 0), to = p: Point(x = 1 | 2))) => "origin to x=" + String(p.x)
-  (_: Line(label = "main"))                           => "main"
+  (_: Line(_: Point(*0, *0), to = p: Point(x = *1 | 2))) => "origin to x=" + String(p.x)
+  (_: Line(label = *"main"))                           => "main"
   (_: Line(label = n: String))                        => "labelled " + n
   (_: Line(f, t))                                     => "plain " + String(f.x + t.y)
   (_: None)                                           => "none"
@@ -102,8 +103,8 @@ import System::Test
 class Entry(key: (:Int, :String), weight: Int)
 
 fun bucket(e: Entry|None): String => match(e)
-  (_: Entry((0 .. 9, s), 0))  => "small weightless " + s
-  (_: Entry((0 .. 9, s), _))  => "small " + s
+  (_: Entry((*0 .. 9, s), *0))  => "small weightless " + s
+  (_: Entry((*0 .. 9, s), _))  => "small " + s
   (_: Entry((n, _), w))       => String(n + w)
   (_: None)                   => "none"
 
@@ -128,7 +129,7 @@ enum Node
   enum Pair(l: Node, r: Node)
 
 fun both(a: Int, b: Node): String => match(a, b)
-  (0, _: Leaf(0))                    => "zeros"
+  (*0, _: Leaf(*0))                    => "zeros"
   (n, _: Pair(_: Leaf(x), _: Leaf(y))) => String(n + x + y)
   (_, _: Pair)                       => "deep pair"
   (n, _: Leaf(v))                    => String(n * v)
@@ -176,13 +177,13 @@ import System::Test
 # A tuple subject is matched field by field: `match(p)` is `match(left =
 # p.left, right = p.right)`, and an arm's entries are a pattern over it.
 fun span(p: (left: Int, right: Int)): String => match(p)
-  (left = 0, right = r)  => "from zero to " + String(r)
+  (left = *0, right = r)  => "from zero to " + String(r)
   (l, r) if l > r        => "backwards"
   (left = l)             => "from " + String(l)
 
 fun named(x: Int, y: Int): String => match(across = x, down = y)
-  (down = 0)   => "flat"
-  (across = 0) => "upright"
+  (down = *0)   => "flat"
+  (across = *0) => "upright"
   ()           => "slanted"
 
 fun program(): Int
@@ -202,7 +203,7 @@ import System::Test
 class Box(span: (left: Int, right: Int), tag: String)
 
 fun width(b: Box|None): Int => match(b)
-  (_: Box(span = (left = 0, right = r))) => r
+  (_: Box(span = (left = *0, right = r))) => r
   (_: Box((l, r)))                       => r - l
   (_: None)                              => -1
 
@@ -224,7 +225,7 @@ enum Thing(id: Int)
 
 # `Thing` over `Car|Boat` matches either member, at any position.
 fun pair(x: Car|Boat, n: Int): Int => match(x, n)
-  (t: Thing, 0) => t.id
+  (t: Thing, *0) => t.id
   (t: Thing, m) => t.id * m
 
 fun program(): Int
@@ -372,7 +373,7 @@ class Holder(shape: Shape, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(_: Circle(r = 3i32), n)) => 100 + n
+  (_: Holder(_: Circle(r = *3i32), n)) => 100 + n
   (_: Holder(c: Circle, n))           => Int(c.r) * 10 + n
   (_: Holder(_: Square(side), _))     => Int(side)
   (_: Holder(_: Dot, n))              => -n
@@ -406,7 +407,7 @@ class Holder(token: Token, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(_: Word(text = "x"), n)) => 100 + n
+  (_: Holder(_: Word(text = *"x"), n)) => 100 + n
   (_: Holder(w: Word, n))             => length(w.text) * 10 + n
   (_: Holder(_: Nums(items), _))      => fold(items, 0, (a, b) => a + b)
   (_: Holder(_: End, n))              => -n
@@ -441,7 +442,7 @@ class Holder(reading: Reading, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(_: Wide(a, i = 9i64), _)) => Int(a) * 100
+  (_: Holder(_: Wide(a, i = *9i64), _)) => Int(a) * 100
   (_: Holder(w: Wide, _))              => Int(w.i)
   (_: Holder(_: Narrow(v), n))         => Int(v) + n
   (_: Holder(_: Missing, n))           => -n
@@ -470,7 +471,7 @@ class Holder(v: Int32|Bool|None, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(v = 7i32))        => 70
+  (_: Holder(v = *7i32))        => 70
   (_: Holder(i: Int32, n))     => Int(i) + n
   (_: Holder(b: Bool, _))      => b ? 1 : 2
   (_: Holder(_: None, n))      => -n
@@ -501,9 +502,9 @@ class Holder(v: String|Int32|None, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(v = "x"))        => 100
+  (_: Holder(v = *"x"))        => 100
   (_: Holder(s: String, n))   => length(s) * 10 + n
-  (_: Holder(v = 7i32))       => 70
+  (_: Holder(v = *7i32))       => 70
   (_: Holder(i: Int32, n))    => Int(i) + n
   (_: Holder(_: None, n))     => -n
   (_: Holder)                 => 999
@@ -613,9 +614,9 @@ class Holder(token: Token, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(_: Word(text = "x"), n)) => 100 + n
+  (_: Holder(_: Word(text = *"x"), n)) => 100 + n
   (_: Holder(w: Word, n))             => length(w.text) * 10 + n
-  (_: Holder(_: Num(5), _))           => 55
+  (_: Holder(_: Num(*5), _))           => 55
   (_: Holder(_: Num(v), n))           => v + n
   (_: Holder)                         => 999
 
@@ -647,7 +648,7 @@ class Holder(reading: Reading, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(_: Wide(a, i = 9i64), _)) => Int(a) * 100
+  (_: Holder(_: Wide(a, i = *9i64), _)) => Int(a) * 100
   (_: Holder(w: Wide, _))              => Int(w.i)
   (_: Holder(_: Narrow(v), n))         => Int(v) + n
   (_: Holder)                          => 999
@@ -676,9 +677,9 @@ class Holder(v: Point|Label|None, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(_: Point(0, y), _))       => y
+  (_: Holder(_: Point(*0, y), _))       => y
   (_: Holder(p: Point, n))             => p.x + n
-  (_: Holder(_: Label(text = "x"), _)) => 100
+  (_: Holder(_: Label(text = *"x"), _)) => 100
   (_: Holder(_: Label(text), n))       => length(text) * 10 + n
   (_: Holder(_: None, n))              => -n
   (_: Holder)                          => 999
@@ -715,7 +716,7 @@ fun eval(e: Expr): Int => match(e)
   (a: Add)    => eval(a.l) + eval(a.r)
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(_: Add(_: Lit(0), r), _)) => eval(r)
+  (_: Holder(_: Add(_: Lit(*0), r), _)) => eval(r)
   (_: Holder(_: Lit(v), n))            => v + n
   (_: Holder(e: Expr, _))              => 100 + eval(e)
   (_: Holder(_: None, n))              => -n
@@ -763,4 +764,161 @@ fun program(): Int
   ret ok ? 0 : 1
 
 fun [test("a variant narrowed into a union pattern keeps its own tag")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::ComparedWithNamedValues
+
+import System
+import System::Containers
+import System::Test
+
+let SMALL: Int = 3
+let MAX_RADIUS: Int = 20
+
+# A name is looked up and compared with: a global, or a parameter.
+fun [inline(never)] size(r: Int, mine: Int): Int => match(r)
+  (*SMALL)              => 1
+  (*mine)               => 2
+  (*SMALL .. MAX_RADIUS) => 3
+  ()                    => 4
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = size(opaque(3), 9) == 1
+      && size(opaque(9), 9) == 2
+      && size(opaque(20), 9) == 3
+      && size(opaque(21), 9) == 4
+  ret ok ? 0 : 1
+
+fun [test("compared with named values")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::ComparedThroughEquality
+
+import System
+import System::Containers
+import System::Test
+
+enum Colour
+  enum Red()
+  enum Green()
+  enum Blue()
+
+let RED: Colour = Red()
+let BLUE: Colour = Blue()
+
+# A value with no primitive comparison is compared through its type's `==`:
+# here the member of a union it is, tested first.
+fun [inline(never)] warmth(c: Colour|None): Int => match(c)
+  (*RED)     => 1
+  (*BLUE)    => 2
+  (:Colour)  => 3
+  ()         => 0
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = warmth(opaque<Colour|None>(Red())) == 1
+      && warmth(opaque<Colour|None>(Blue())) == 2
+      && warmth(opaque<Colour|None>(Green())) == 3
+      && warmth(opaque<Colour|None>(None)) == 0
+  ret ok ? 0 : 1
+
+fun [test("compared through equality")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::ComparedWithBools
+
+import System
+import System::Containers
+import System::Test
+
+# `true` is a name like any other: compared with, not bound.
+fun [inline(never)] count(b: Bool, n: Int): Int => match(b, n)
+  (*true, *0) => 1
+  (*true, m)  => 2 + m
+  (*false, _) => 0
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = count(opaque(true), 0) == 1
+      && count(opaque(true), 5) == 7
+      && count(opaque(false), 5) == 0
+  ret ok ? 0 : 1
+
+fun [test("compared with true and false")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::BoundAndCompared
+
+import System
+import System::Containers
+import System::Test
+
+enum Colour
+  enum Red()
+  enum Green()
+  enum Blue()
+
+let RED: Colour = Red()
+let BLUE: Colour = Blue()
+
+class Paint(colour: Colour|None, coats: Int32|None)
+
+fun shade(c: Colour): Int => match(c)
+  (:Red)  => 10
+  (:Blue) => 20
+  ()      => 30
+
+# A binding, or a type, followed by a comparison: the value is bound at the
+# member it is compared at.
+fun [inline(never)] describe(p: Paint): Int => match(p)
+  (:Paint(colour = c: Colour*RED | BLUE)) => shade(c)
+  (:Paint(coats = n*1i32 .. 3i32))        => Int(n)
+  (_: Paint)                              => 0
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = describe(opaque(Paint(Red(), None))) == 10
+      && describe(opaque(Paint(Blue(), 7i32))) == 20
+      && describe(opaque(Paint(Green(), 2i32))) == 2
+      && describe(opaque(Paint(None, 9i32))) == 0
+  ret ok ? 0 : 1
+
+fun [test("bound and compared")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::TypeTestedWithoutAName
+
+import System
+import System::Containers
+import System::Test
+
+enum Thing
+  enum Colour(r: Int, g: Int, b: Int)
+  enum Square(edge: Int)
+  enum Dot()
+
+fun [inline(never)] describe(t: Thing): String => match(t)
+  (:Colour(r, g, b)) => "Colour(" + String(r) + ", " + String(g) + ", " + String(b) + ")"
+  (:Square(edge))    => "Square(" + String(edge) + ")"
+  ()                 => "other"
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = describe(opaque<Thing>(Colour(1, 2, 3))) == "Colour(1, 2, 3)"
+      && describe(opaque<Thing>(Square(4))) == "Square(4)"
+      && describe(opaque<Thing>(Dot())) == "other"
+  ret ok ? 0 : 1
+
+fun [test("a type tested without a name")] check(): None|TestFailure
     ret assertEqInt(program(), 0, "program()")

@@ -63,5 +63,5 @@ class TestInhabitedOnlyExhaustiveness(TestCase):
                 "    (i: System::Int) => i\n"
                 "fun main(): System::Int\n"
                 "  ret pick(1)\n")
-        self.assertFalse(r.c)
-        self.assertIn("non-exhaustive", r.stdout)
+        self.assertTrue(r.c, "a warning, not an error")
+        self.assertIn("warning: non-exhaustive", r.stderr)

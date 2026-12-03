@@ -147,7 +147,7 @@ let party: System::Int32 = '🎉'   # 127881 — non-ASCII works directly
 # Char literals double as match arms over an Int32 subject:
 fun isDigit(c: System::Int32): System::Bool
   ret match(c)
-    ('0') => true
+    (*'0') => true
     # … through '9'
     (other) => false
 ```

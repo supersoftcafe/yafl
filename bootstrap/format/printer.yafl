@@ -384,7 +384,7 @@ fun isShape(m: PeMatch): Shape|None
     ret None
   ret match(head(m.arms), head(dropOne(m.arms)))
     (a: PArm, b: PArm) => match(a.armPattern.patType)
-      (ty: Spec) if a.armPattern.patName == "" && isEmpty(a.armPattern.patLiterals) && isEmpty(a.armPattern.patFields)
+      (ty: Spec) if a.armPattern.patName == "" && isEmpty(a.armPattern.patValues) && isEmpty(a.armPattern.patFields)
           && isElseArm(b) && a.armGuard is None && b.armGuard is None
           && oppositeBools(a.armBody, b.armBody)
         => ShIs(m.subject, ty, isBoolLit(a.armBody, false))
@@ -431,13 +431,13 @@ fun operatorOf(name: String): String
 fun isUnaryOp(op: String): Bool => op == "-" || op == "!" || op == "~"
 
 fun binaryPrec(op: String): Int => match(op)
-  ("*" | "/" | "%")                          => pMul()
-  ("+" | "-")                                => pAdd()
-  ("<<" | ">>")                              => pShift()
-  ("&")                                      => pBitAnd()
-  ("^")                                      => pBitXor()
-  ("|")                                      => pBitOr()
-  ("<" | "==" | ">" | "!=" | "<=" | ">=")    => pCompare()
+  (*"*" | "/" | "%")                          => pMul()
+  (*"+" | "-")                                => pAdd()
+  (*"<<" | ">>")                              => pShift()
+  (*"&")                                      => pBitAnd()
+  (*"^")                                      => pBitXor()
+  (*"|")                                      => pBitOr()
+  (*"<" | "==" | ">" | "!=" | "<=" | ">=")    => pCompare()
   ()                                         => -1
 
 # The positional entries of an argument tuple, or nothing when any entry is
@@ -697,12 +697,12 @@ fun armDoc(a: PArm): Doc
 
 # An arm's pattern within its parentheses: `()` for the else arm that names
 # nothing; a tuple pattern's entries are the arm's own (`(a, b)`), and any
-# other pattern is the arm's sole entry. A literal arm's alternatives fill,
-# `|` leading each wrapped line.
+# other pattern is the arm's sole entry. A comparison's alternatives fill, `|`
+# leading each wrapped line.
 fun armHeadDoc(a: PArm): Doc
   let p = a.armPattern
-  ret !isEmpty(p.patLiterals)
-    ? bracketed("(", false, leadingFill(map(p.patLiterals, litDoc), "|"), ")", nothing())
+  ret isComparisonOnly(p)
+    ? bracketed("(", false, valuesDoc(p.patValues), ")", nothing())
     : isElseArm(a) ? text("()")
     : isTupleShaped(p) ? fieldsDoc(p.patFields)
     : cat(text("("), patternDoc(p), text(")"))
@@ -710,18 +710,29 @@ fun armHeadDoc(a: PArm): Doc
 fun isElseArm(a: PArm): Bool => isWildcard(a.armPattern) && a.armPattern.patName == ""
 
 # A pattern reading its value's own fields, with no name or type: `(a, b)`.
-fun isTupleShaped(p: PPattern): Bool => p.patName == "" && p.patType is None && isEmpty(p.patLiterals)
+fun isTupleShaped(p: PPattern): Bool => p.patName == "" && p.patType is None && isEmpty(p.patValues)
   && !isEmpty(p.patFields)
 
-# A pattern as written: literals, a binding and its type, the fields of that
-# type, or the fields of the value's own (`(a, b)`).
+# A pattern as written: a comparison alone, or a binding and its type, the
+# fields of that type, or the fields of the value's own (`(a, b)`), each
+# perhaps followed by a comparison.
 fun patternDoc(p: PPattern): Doc
-  if !isEmpty(p.patLiterals)
-    ret leadingFill(map(p.patLiterals, litDoc), "|")
+  if isComparisonOnly(p)
+    ret valuesDoc(p.patValues)
   let binder = binderDoc(p.patName, p.patType)
-  ret isEmpty(p.patFields) ? binder
+  let shaped = isEmpty(p.patFields) ? binder
     : isTupleShaped(p) ? fieldsDoc(p.patFields)
     : cat(binder, fieldsDoc(p.patFields))
+  ret isEmpty(p.patValues) ? shaped : cat(shaped, valuesDoc(p.patValues))
+
+# A pattern that only compares: `*v | …`.
+fun isComparisonOnly(p: PPattern): Bool =>
+  !isEmpty(p.patValues) && p.patName == "" && p.patType is None && isEmpty(p.patFields)
+
+# `*a | b | lo .. hi`: the `*` marks the comparison once, before the first.
+fun valuesDoc(vs: List<PValue>): Doc =>
+  leadingFill(fold(vs, (first = true, docs = List<Doc>()),
+                   (st, v) => (first = false, docs = append(st.docs, st.first ? cat(text("*"), valueDoc(v)) : valueDoc(v)))).docs, "|")
 
 fun fieldsDoc(fs: List<PField>): Doc => listDoc("(", map(fs, fieldDoc), ")")
 
@@ -729,13 +740,14 @@ fun fieldDoc(f: PField): Doc => f.fieldName == ""
   ? patternDoc(f.fieldPattern)
   : cat(text(f.fieldName + " = "), patternDoc(f.fieldPattern))
 
+# A binding and its type: `x: T`, or `:T` when it binds nothing.
 fun binderDoc(name: String, ty: Spec|None): Doc => match(ty)
-  (sp: Spec) => cat(text(name == "" ? "_" : name), text(": "), specDoc(sp))
+  (sp: Spec) => name == "" ? cat(text(":"), specDoc(sp)) : cat(text(name), text(": "), specDoc(sp))
   ()         => text(name == "" ? "_" : name)
 
-fun litDoc(l: PLit): Doc => match(l)
-  (e: PlExpr)  => exprDoc(e.litExpr)
-  (r: PlRange) => cat(exprDoc(r.rangeLo), text(" .. "), exprDoc(r.rangeHi))
+fun valueDoc(l: PValue): Doc => match(l)
+  (e: PvExpr)  => exprDoc(e.valueExpr)
+  (r: PvRange) => cat(exprDoc(r.rangeLo), text(" .. "), exprDoc(r.rangeHi))
 
 # A call's or tuple's entries: `name = v`, `*spread`, or a plain value.
 fun argsDoc(x: PExpr): Doc => match(x)
