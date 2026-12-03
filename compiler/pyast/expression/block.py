@@ -162,15 +162,18 @@ class BlockExpression(Expression):
         gen = getattr(self.value, "generate_pinned", None)
         if stmts_bundle.exit_sources or gen is None:
             raise AssertionError(f"new_pinned takes a construction, not {type(self.value).__name__}")
-        return stmts_bundle + gen(nested)
+        return stmts_bundle + gen(nested).with_prefix("value")
 
     def generate_to(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> g.OperationBundle:
         nested, stmts_bundle, frame, tag, slot_type = self._generate_statements(resolver, expected_type)
 
         # No `return` reached this block — generate exactly as a plain
         # statements-then-value sequence (the overwhelmingly common case).
+        # The value is named apart from the statements, as each statement is
+        # from the others: a block nested in it (an inlined call read by a
+        # field, say) numbers its own statements from s0 too.
         if not stmts_bundle.exit_sources:
-            return stmts_bundle + self.value.generate_to(nested, slot_type)
+            return stmts_bundle + self.value.generate_to(nested, slot_type).with_prefix("value")
         return self._generate_with_returns(resolver, nested, stmts_bundle, frame, tag, slot_type)
 
     def _generate_statements(self, resolver: g.Resolver, expected_type: t.TypeSpec | None):
@@ -230,7 +233,7 @@ class BlockExpression(Expression):
         ft_value: cg_p.RParam | None = None
         reaches_end = False
         if _stmts_fall_through(self.statements):
-            vbun = self.value.generate_to(nested, slot_type)
+            vbun = self.value.generate_to(nested, slot_type).with_prefix("value")
             ops += list(vbun.operations)
             stack_vars += list(vbun.stack_vars)
             recur = recur + vbun.recur_sources

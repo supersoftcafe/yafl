@@ -110,8 +110,11 @@ fun genBlockTo(bk: PeBlock, r, expected: Spec|None): GBundle
   let frame = FrBlock(tag, slotType)
   let nested = localScope(bk.blockStmts, RGen(r, frame))
   let stmtsBundle = genBlockStmts(bk.blockStmts, nested, 0)
+  # The value is named apart from the statements, as each statement is from
+  # the others: a block nested in it (an inlined call read by a field, say)
+  # numbers its own statements from s0 too.
   ret isEmpty(stmtsBundle.gbExitSources)
-    ? bundleJoin(stmtsBundle, genExprTo(bk.blockValue, nested, slotType))
+    ? bundleJoin(stmtsBundle, withPrefix(genExprTo(bk.blockValue, nested, slotType), "value"))
     : genBlockReturns(bk, stmtsBundle, nested, slotType, tag)
 
 # The `return`-bearing path. Python builds ITS OWN OperationBundle here (not
@@ -129,7 +132,7 @@ fun genBlockReturns(bk: PeBlock, stmtsBundle: GBundle, r, slotType: Spec|None, t
 
 fun genBlockReturnsFallThrough(bk: PeBlock, stmtsBundle: GBundle, r, slotType,
                                tag, endLabel, ftExit)
-  let vbun = genExprTo(bk.blockValue, r, slotType)
+  let vbun = withPrefix(genExprTo(bk.blockValue, r, slotType), "value")
   let ops0 = pushAll<Op>(stmtsBundle.gbOps, vbun.gbOps)
   let stackVars0 = concat(stmtsBundle.gbStackVars, vbun.gbStackVars)
   let recur0 = concat(stmtsBundle.gbRecurSources, vbun.gbRecurSources)
