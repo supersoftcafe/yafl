@@ -274,3 +274,493 @@ fun program(): Int
 
 fun [test("a generic member held by value, at a position")] check(): None|TestFailure
     ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::WiderThanTheMember
+
+import System
+import System::Test
+
+# Recursive, so complex: each variant is an object with a vtable of its own,
+# and `Lit|None` is one pointer.
+enum Expr
+  enum Lit(v: Int)
+  enum Add(l: Expr, r: Expr)
+
+fun eval(e: Expr): Int => match(e)
+  (n: Lit) => n.v
+  (a: Add) => eval(a.l) + eval(a.r)
+
+# The pattern is wider than the member it tests: no member of the union is an
+# Expr, a Lit is, so the pattern is tested as an Expr.
+fun [inline(never)] measure(x: Lit|None): Int => match(x)
+  (e: Expr) => eval(e)
+  ()        => 0
+
+fun program(): Int
+  ret measure(Lit(3)) + measure(None)
+
+fun [test("a pattern wider than the member it tests")] check(): None|TestFailure
+    ret assertEqInt(program(), 3, "program()")
+
+
+namespace CompilerTests::MatchPatterns::WiderThanAFlatMember
+
+import System
+import System::Test
+
+# Flat, with no pointer slots: `Circle|None` is a tagged struct.
+enum Shape
+  enum Circle(r: Int32)
+  enum Square(side: Int32)
+
+fun size(s: Shape): Int => match(s)
+  (c: Circle) => Int(c.r)
+  (q: Square) => Int(q.side)
+
+fun [inline(never)] measure(x: Circle|None): Int => match(x)
+  (s: Shape) => size(s)
+  ()         => 0
+
+fun program(): Int
+  ret measure(Circle(3i32)) + measure(None)
+
+fun [test("a pattern wider than a flat enum member")] check(): None|TestFailure
+    ret assertEqInt(program(), 3, "program()")
+
+
+namespace CompilerTests::MatchPatterns::WiderThanANullableFlatMember
+
+import System
+import System::Containers
+import System::Test
+
+# Flat, its variants told apart by which never-NULL slot is set, not by a tag.
+enum Shape
+  enum Circle(name: String)
+  enum Square(tags: List<String>)
+
+fun size(s: Shape): Int => match(s)
+  (c: Circle) => length(c.name)
+  (q: Square) => 100
+
+fun [inline(never)] measure(x: Circle|None): Int => match(x)
+  (s: Shape) => size(s)
+  ()         => 0
+
+fun program(): Int
+  ret measure(Circle("abc")) + measure(None)
+
+fun [test("a pattern wider than a flat enum member told apart by NULL slots")] check(): None|TestFailure
+    ret assertEqInt(program(), 3, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfATaggedFlatEnum
+
+import System
+import System::Containers
+import System::Test
+
+# Flat, with no pointer slots: a $tag tells the variants apart.
+enum Shape
+  enum Circle(r: Int32)
+  enum Square(side: Int32)
+  enum Dot()
+
+class Holder(shape: Shape, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Circle(r = 3i32), n)) => 100 + n
+  (_: Holder(c: Circle, n))           => Int(c.r) * 10 + n
+  (_: Holder(_: Square(side), _))     => Int(side)
+  (_: Holder(_: Dot, n))              => -n
+  (_: Holder)                         => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Circle(3i32), 1))) == 101
+      && score(opaque(Holder(Circle(4i32), 2))) == 42
+      && score(opaque(Holder(Square(5i32), 3))) == 5
+      && score(opaque(Holder(Dot(), 6))) == -6
+  ret ok ? 0 : 1
+
+fun [test("a field holding a flat enum told apart by its tag")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfANullSlotFlatEnum
+
+import System
+import System::Containers
+import System::Test
+
+# Flat, its variants told apart by which never-NULL slot is set: no $tag.
+enum Token
+  enum Word(text: String)
+  enum Nums(items: List<Int>)
+  enum End()
+
+class Holder(token: Token, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Word(text = "x"), n)) => 100 + n
+  (_: Holder(w: Word, n))             => length(w.text) * 10 + n
+  (_: Holder(_: Nums(items), _))      => fold(items, 0, (a, b) => a + b)
+  (_: Holder(_: End, n))              => -n
+  (_: Holder)                         => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Word("x"), 1))) == 101
+      && score(opaque(Holder(Word("abc"), 2))) == 32
+      && score(opaque(Holder(Nums(List<Int>(4, 5)), 3))) == 9
+      && score(opaque(Holder(End(), 6))) == -6
+  ret ok ? 0 : 1
+
+fun [test("a field holding a flat enum told apart by NULL slots")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfABoxedVariant
+
+import System
+import System::Containers
+import System::Test
+
+# One variant over the value-struct threshold: it is a heap object in a
+# never-NULL pointer slot, the other is held inline.
+enum Reading
+  enum Wide(a: Int64, b: Int64, c: Int64, d: Int64, e: Int64, f: Int64, g: Int64, h: Int64, i: Int64)
+  enum Narrow(v: Int32)
+  enum Missing()
+
+class Holder(reading: Reading, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Wide(a, i = 9i64), _)) => Int(a) * 100
+  (_: Holder(w: Wide, _))              => Int(w.i)
+  (_: Holder(_: Narrow(v), n))         => Int(v) + n
+  (_: Holder(_: Missing, n))           => -n
+  (_: Holder)                          => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Wide(2i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 9i64), 1))) == 200
+      && score(opaque(Holder(Wide(2i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 7i64), 1))) == 7
+      && score(opaque(Holder(Narrow(5i32), 3))) == 8
+      && score(opaque(Holder(Missing(), 6))) == -6
+  ret ok ? 0 : 1
+
+fun [test("a field holding an enum with a boxed variant")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfAScalarUnion
+
+import System
+import System::Containers
+import System::Test
+
+# Scalars and None, with no String member: a tagged struct.
+class Holder(v: Int32|Bool|None, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(v = 7i32))        => 70
+  (_: Holder(i: Int32, n))     => Int(i) + n
+  (_: Holder(b: Bool, _))      => b ? 1 : 2
+  (_: Holder(_: None, n))      => -n
+  (_: Holder)                  => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(7i32, 1))) == 70
+      && score(opaque(Holder(5i32, 1))) == 6
+      && score(opaque(Holder(true, 1))) == 1
+      && score(opaque(Holder(false, 1))) == 2
+      && score(opaque(Holder(None, 4))) == -4
+  ret ok ? 0 : 1
+
+fun [test("a field holding a union of scalars")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfAPackedWideUnion
+
+import System
+import System::Containers
+import System::Test
+
+# A String member makes the union wide: one String value, the scalars packed
+# into it as spare codes.
+class Holder(v: String|Int32|None, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(v = "x"))        => 100
+  (_: Holder(s: String, n))   => length(s) * 10 + n
+  (_: Holder(v = 7i32))       => 70
+  (_: Holder(i: Int32, n))    => Int(i) + n
+  (_: Holder(_: None, n))     => -n
+  (_: Holder)                 => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder("x", 1))) == 100
+      && score(opaque(Holder("abc", 1))) == 31
+      && score(opaque(Holder(7i32, 1))) == 70
+      && score(opaque(Holder(5i32, 1))) == 6
+      && score(opaque(Holder(None, 4))) == -4
+  ret ok ? 0 : 1
+
+fun [test("a field holding a wide union with packed scalars")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfAUnionOfEnums
+
+import System
+import System::Containers
+import System::Test
+
+# Two flat enums told apart by NULL slots, and None, in one union.
+enum Token
+  enum Word(text: String)
+  enum Nums(items: List<Int>)
+
+enum Mark(weight: Int)
+  enum Tick()
+  enum Cross()
+
+class Holder(v: Token|Mark|None, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Word(text), n))      => length(text) * 10 + n
+  (_: Holder(_: Token, _))           => 5
+  (_: Holder(_: Tick(weight), _))    => weight
+  (_: Holder(m: Mark, _))            => -m.weight
+  (_: Holder(_: None, n))            => -100 - n
+  (_: Holder)                        => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Word("ab"), 1))) == 21
+      && score(opaque(Holder(Nums(List<Int>(1)), 1))) == 5
+      && score(opaque(Holder(Tick(3), 1))) == 3
+      && score(opaque(Holder(Cross(4), 1))) == -4
+      && score(opaque(Holder(None, 2))) == -102
+  ret ok ? 0 : 1
+
+fun [test("a field holding a union of enums")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfAFieldThroughNone
+
+import System
+import System::Containers
+import System::Test
+
+enum Token
+  enum Word(text: String)
+  enum Nums(items: List<Int>)
+  enum End()
+
+class Inner(token: Token)
+class Outer(inner: Inner|None, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+# Two levels down, through a union with None at each level.
+fun score(o: Outer|None): Int => match(o)
+  (_: Outer(_: Inner(_: Word(text)), n)) => length(text) * 10 + n
+  (_: Outer(_: Inner(_: End), _))        => 1
+  (_: Outer(_: Inner, _))                => 2
+  (_: Outer(_: None, n))                 => -n
+  (_: Outer)                             => 999
+  (_: None)                              => -100
+
+fun program(): Int
+  let ok = score(opaque(Outer(Inner(Word("abc")), 1))) == 31
+      && score(opaque(Outer(Inner(End()), 1))) == 1
+      && score(opaque(Outer(Inner(Nums(List<Int>())), 1))) == 2
+      && score(opaque(Outer(None, 5))) == -5
+      && score(opaque(None)) == -100
+  ret ok ? 0 : 1
+
+fun [test("a field of a field, through None at each level")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfAFlatEnumByNullSlots
+
+import System
+import System::Containers
+import System::Test
+
+# Two variants, each with a never-NULL pointer of its own: the variant is
+# told by which slot is NULL, with no $tag.
+enum Token
+  enum Word(text: String)
+  enum Num(n: Int)
+
+class Holder(token: Token, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Word(text = "x"), n)) => 100 + n
+  (_: Holder(w: Word, n))             => length(w.text) * 10 + n
+  (_: Holder(_: Num(5), _))           => 55
+  (_: Holder(_: Num(v), n))           => v + n
+  (_: Holder)                         => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Word("x"), 1))) == 101
+      && score(opaque(Holder(Word("abc"), 2))) == 32
+      && score(opaque(Holder(Num(5), 3))) == 55
+      && score(opaque(Holder(Num(6), 3))) == 9
+  ret ok ? 0 : 1
+
+fun [test("a field holding a flat enum told apart by NULL slots alone")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfABoxedVariantByNullSlots
+
+import System
+import System::Containers
+import System::Test
+
+# The boxed variant is a never-NULL pointer; the other variant leaves that
+# slot NULL: no $tag.
+enum Reading
+  enum Wide(a: Int64, b: Int64, c: Int64, d: Int64, e: Int64, f: Int64, g: Int64, h: Int64, i: Int64)
+  enum Narrow(v: Int32)
+
+class Holder(reading: Reading, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Wide(a, i = 9i64), _)) => Int(a) * 100
+  (_: Holder(w: Wide, _))              => Int(w.i)
+  (_: Holder(_: Narrow(v), n))         => Int(v) + n
+  (_: Holder)                          => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Wide(2i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 9i64), 1))) == 200
+      && score(opaque(Holder(Wide(2i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 7i64), 1))) == 7
+      && score(opaque(Holder(Narrow(5i32), 3))) == 8
+  ret ok ? 0 : 1
+
+fun [test("a field holding a boxed variant told apart by NULL slots")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfAPointerUnionOfClasses
+
+import System
+import System::Containers
+import System::Test
+
+# Five fields each: heap objects, so `Point|Label|None` is one pointer.
+class Point(x: Int, y: Int, z: Int, w: Int, t: Int)
+class Label(text: String, a: Int, b: Int, c: Int, d: Int)
+class Holder(v: Point|Label|None, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Point(0, y), _))       => y
+  (_: Holder(p: Point, n))             => p.x + n
+  (_: Holder(_: Label(text = "x"), _)) => 100
+  (_: Holder(_: Label(text), n))       => length(text) * 10 + n
+  (_: Holder(_: None, n))              => -n
+  (_: Holder)                          => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Point(0, 4, 0, 0, 0), 1))) == 4
+      && score(opaque(Holder(Point(3, 4, 0, 0, 0), 1))) == 4
+      && score(opaque(Holder(Label("x", 0, 0, 0, 0), 1))) == 100
+      && score(opaque(Holder(Label("abc", 0, 0, 0, 0), 1))) == 31
+      && score(opaque(Holder(None, 6))) == -6
+  ret ok ? 0 : 1
+
+fun [test("a field holding a pointer union of classes")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldOfAComplexEnumOrNone
+
+import System
+import System::Containers
+import System::Test
+
+# Recursive, so complex: `Expr|None` is one pointer.
+enum Expr
+  enum Lit(v: Int)
+  enum Add(l: Expr, r: Expr)
+
+class Holder(e: Expr|None, n: Int)
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun eval(e: Expr): Int => match(e)
+  (_: Lit(v)) => v
+  (a: Add)    => eval(a.l) + eval(a.r)
+
+fun score(h: Holder): Int => match(h)
+  (_: Holder(_: Add(_: Lit(0), r), _)) => eval(r)
+  (_: Holder(_: Lit(v), n))            => v + n
+  (_: Holder(e: Expr, _))              => 100 + eval(e)
+  (_: Holder(_: None, n))              => -n
+  (_: Holder)                          => 999
+
+fun program(): Int
+  let ok = score(opaque(Holder(Add(Lit(0), Lit(7)), 1))) == 7
+      && score(opaque(Holder(Lit(4), 1))) == 5
+      && score(opaque(Holder(Add(Lit(1), Lit(2)), 1))) == 103
+      && score(opaque(Holder(None, 6))) == -6
+  ret ok ? 0 : 1
+
+fun [test("a field holding a complex enum or None")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::VariantNarrowedIntoAUnionPattern
+
+import System
+import System::Containers
+import System::Test
+
+enum Thing(id: Int32)
+  enum Car(seats: Int32)
+  enum Boat(hulls: Int32)
+
+fun [inline(never)] seats(y: Car|None): Int => match(y)
+  (c: Car) => Int(c.seats)
+  ()       => -1
+
+# `Car|None` is a union of its own: a Car taken out of `Thing|Int32|None`
+# carries the Car's tag in it, not the Thing's.
+fun [inline(never)] describe(x: Thing|Int32|None): Int => match(x)
+  (y: Car|None) => seats(y)
+  (_: Boat)     => 100
+  (_: Int32)    => 200
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = describe(opaque<Thing|Int32|None>(Car(7i32, 4i32))) == 4
+      && describe(opaque<Thing|Int32|None>(None)) == -1
+      && describe(opaque<Thing|Int32|None>(Boat(7i32, 2i32))) == 100
+      && describe(opaque<Thing|Int32|None>(3i32)) == 200
+  ret ok ? 0 : 1
+
+fun [test("a variant narrowed into a union pattern keeps its own tag")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")

@@ -93,7 +93,7 @@ def literal_alternative_tests(items, type_name: str, value: cg_p.RParam,
     return tuple(bundles), tests
 
 
-def _classspec_is_foreign(member: t.ClassSpec, resolver: g.Resolver) -> bool:
+def classspec_is_foreign(member: t.ClassSpec, resolver: g.Resolver) -> bool:
     """A `[foreign]` class's vtable symbol lives in an external library, so it
     can't be vtable-identity-tested from generated code (it acts as the at-most-
     one implicit fallback in a pointer-union dispatch)."""
@@ -171,7 +171,7 @@ def _pointer_word_kind(member: t.TypeSpec, resolver: g.Resolver) -> tuple | None
     if isinstance(member, t.ClassSpec):
         # A ClassSpec surviving to generate() is a non-simple class (simple ones
         # are already TupleSpec). All heap classes are a single pointer-word.
-        return ('FOREIGN',) if _classspec_is_foreign(member, resolver) else ('CLASS', member.name)
+        return ('FOREIGN',) if classspec_is_foreign(member, resolver) else ('CLASS', member.name)
     if isinstance(member, t.EnumSpec):
         # Complex enums use per-variant vtables (a pointer-word); flat enums are
         # a tagged struct, so not pointer-representable here. Ask the
@@ -437,9 +437,7 @@ class TaggedRepr(UnionRepr):
         # A tagged combination: the member's tag, then — for a pattern naming
         # only some of an enum member's variants — the variant; the value is
         # the member's own, reassembled from the slots.
-        return [Entry(self._selection_stages(sel, pattern, sv, resolver),
-                      value_from_slots(sel.holder.generate(resolver), self.variant_map[sel.index],
-                                       self.container.fields, sv))
+        return [Entry(self._selection_stages(sel, pattern, sv, resolver), self._held_value(sel, sv, resolver))
                 for sel in self._selections(pattern)]
 
     def bound_type(self, value_type, pattern, resolver):
@@ -456,34 +454,23 @@ class TaggedRepr(UnionRepr):
             stages.append(self._variant_guards(sel.holder, sel.index, pattern, sv, resolver))
         return stages
 
+    def _held_value(self, sel: Selection, sv, resolver):
+        """The value of the member `sel` names, reassembled from the slots."""
+        return value_from_slots(sel.holder.generate(resolver), self.variant_map[sel.index], self.container.fields, sv)
+
     def _narrowing_entries(self, sv, pattern: t.CombinationSpec, resolver) -> list[Entry]:
         """A union pattern, e.g. `(w: Word|None)` over Word|None|IOError: one
-        entry per subject member each of its members matches, the value
-        NARROWED into the pattern's own representation. Discriminator ids are
-        GLOBAL per leaf type, so each member keeps the tag it has in the wide
-        union."""
-        narrow_ctype = pattern.generate(resolver)
-        narrow_map = None
-        if isinstance(narrow_ctype, cg_t.Struct):
-            _, narrow_map = cg_t.compute_union_slots([m.generate(resolver) for m in pattern.repr_members()])
+        entry per subject member each of its members matches, the value the
+        member's own, boxed by the pattern's union as any value of that member
+        is (its own tag, its own slots)."""
+        narrow = classify(pattern, resolver)
         out = []
-        for k, member in enumerate(pattern.repr_members()):
+        for member in pattern.repr_members():
             for sel in self._selections(member):
-                if narrow_map is None:
-                    # Pointer narrow union: the member's LEAF, read out of its
-                    # wide slots and boxed by the narrow union itself (NULL for
-                    # the unit member, a spare code for a scalar, environment +
-                    # code for a function).
-                    value = classify(pattern, resolver).box_leaf(
-                        _leaf_from_slots(member, self.variant_map[sel.index], self.container.fields, sv, resolver),
-                        member, resolver)
-                else:
-                    member_tag = resolver.get_discriminators().get(sel.holder.as_unique_id_str(), 0)
-                    fields = {"$tag": cg_p.Integer(member_tag, 32)}
-                    for (nsi, _nt), (wsi, wt) in zip(narrow_map[k], self.variant_map[sel.index]):
-                        fields[narrow_ctype.fields[nsi][0]] = slot_read(sv, self.container.fields, wsi, wt)
-                    value = cg_p.union_struct(narrow_ctype, fields)
-                out.append(Entry(self._selection_stages(sel, member, sv, resolver), value))
+                boxed = narrow.box_value(self._held_value(sel, sv, resolver), member, resolver)
+                assert not boxed.operations and not boxed.stack_vars, \
+                    "narrowing into a union pattern must be a pure value"
+                out.append(Entry(self._selection_stages(sel, member, sv, resolver), boxed.result_var))
         return out
 
     def _selections(self, pattern) -> list[Selection]:
@@ -883,30 +870,21 @@ class PointerRepr(UnionRepr):
         leaf = value if (self.wide and _peeled_ctype(mctype) == cg_t.Str()) else self._word(value)
         return _wrap_leaf(mctype, leaf)
 
-    def _as(self, sv, arm_type: t.TypeSpec, resolver: g.Resolver):
-        """The subject seen at an arm's type, as a LEAF (bind_subject rebuilds
-        any newtype nesting): the whole value for a String, the unpacked
-        payload for a scalar, else the dispatch word."""
-        if not self.wide:
+    def _as_union(self, sv, pattern: t.CombinationSpec, resolver: g.Resolver):
+        """A value of this union seen at a union pattern that is a pointer
+        union too: the whole String value when the pattern is wide as well,
+        else the dispatch word."""
+        if not self.wide or _peeled_ctype(pattern.generate(resolver)) == cg_t.Str():
             return sv
-        arm_ctype = arm_type.generate(resolver)
-        if _peeled_ctype(arm_ctype) == cg_t.Str():
-            return sv
-        if not isinstance(arm_type, t.CombinationSpec):
-            kind = _pointer_word_kind(arm_type, resolver)
-            if kind is not None and kind[0] == 'SCALAR':
-                return self._unpack(sv, kind[1])
-            if kind == ('FUN',):
-                return self._to_fun(sv)
         return self._word(sv)
 
     def entries(self, sv, pattern, resolver):
         """NULL for the unit member, the member's guard for the rest — then,
         for a pattern naming only some of an enum member's variants, the
-        variant. The value is the dispatch word seen at the pattern's type."""
+        variant. The value is the member's own, at the pattern's type."""
         if isinstance(pattern, t.CombinationSpec):
             return self._union_entries(sv, pattern, resolver)
-        return [Entry(self._member_stages(pattern, sv, resolver), self._as(sv, pattern, resolver))]
+        return [Entry(self._member_stages(pattern, sv, resolver), self._member_value(pattern, sv, resolver))]
 
     def _union_entries(self, sv, pattern: t.CombinationSpec, resolver) -> list[Entry]:
         """A union pattern: one stage of every member's guard when each is one
@@ -925,7 +903,7 @@ class PointerRepr(UnionRepr):
                     "narrowing into a tagged pattern must be a pure value"
                 out.append(Entry(self._member_stages(member, sv, resolver), boxed.result_var))
             return out
-        seen = self._as(sv, pattern, resolver)
+        seen = self._as_union(sv, pattern, resolver)
         if any(narrowed_member(self.union_type, m) is not m or self._guard(m, word, resolver) is None
                for m in members):
             return [Entry(self._member_stages(m, sv, resolver), seen) for m in members]
@@ -934,19 +912,27 @@ class PointerRepr(UnionRepr):
     def _member_stages(self, pattern, value, resolver) -> list:
         """The stages testing that this union's `value` holds `pattern`: NULL
         for the unit member, else the member's guard — then, when `pattern`
-        names only some of an enum member's variants, the variant. A foreign
-        class carries no vtable of ours, so it is the member that none of the
-        others' tests claims: one stage per other member, each failing."""
+        names only some of an enum member's variants, the variant.
+
+        A member of the union is told by elimination, as the member that none
+        of the others' tests claims (one stage per other member, each
+        failing), when it has no test of its own — a foreign class carries no
+        vtable of ours — or when the only other member is the unit: then the
+        test is that the word is not NULL. A pattern wider than the member it
+        tests (`Expr` over `Lit|None`) is held by no member: it is always
+        tested by its own guard."""
         word = self._word(value)
         if pattern.generate(resolver) == cg_t.Struct(()):
             return [[cg_p.IntEqConst(word, 0)]]
         whole = narrowed_member(self.union_type, pattern)
         guard = self._guard(whole, word, resolver)
-        if guard is None:
-            held = self.union_type.member_holding(whole).index
-            return [[cg_p.IntEqConst(self._guard(other, word, resolver), 0)]
-                    for i, other in enumerate(self.union_type.repr_members()) if i != held]
-        stages = [[guard]]
+        held = self.union_type.member_holding(whole)
+        others = ([] if held is None else
+                  [m for i, m in enumerate(self.union_type.repr_members()) if i != held.index])
+        if held is not None and (guard is None or all(_pointer_word_kind(m, resolver) == ('UNIT',) for m in others)):
+            stages = [[cg_p.IntEqConst(self._guard(m, word, resolver), 0)] for m in others]
+        else:
+            stages = [[guard]]
         if whole is not pattern:
             stages.append(self._variant_guards(whole, value, pattern, resolver))
         return stages

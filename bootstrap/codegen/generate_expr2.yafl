@@ -140,6 +140,7 @@ fun emGuardOn(st: GEmit, armResolver: Resolver, guard: PExpr, idx: Int, nextLabe
 # Past every arm: unreachable in a checked, exhaustive match, and an explicit
 # Abort — control must not reach the join with the result slot uninitialised,
 # and the Abort keeps the path out of the Phi.
+# Catches compiler errors, costs little to nothing: never remove it.
 fun emFallback(st: GEmit): GEmit => emOp1(st, OpAbort(Dict(), "match fell through all arms"))
 
 # The arm body generated TO the shared slot type (so narrow arms widen before
@@ -167,21 +168,8 @@ fun bindSubject(resolver: Resolver, p: PPattern, boundType: Spec|None, value: RP
 fun bindSubjectOn(resolver: Resolver, p: PPattern, boundType: Spec, value: RParam): GBind
   let ctype = specGenerate(boundType, resolver)
   let var = RpStackVar(ctype, patUniqueName(p))
-  let bundle = GBundle(list1(var), arrayOf<Op>(OpMove(Dict(), var, adjustBoundValue(ctype, value), false)), None, List(), List())
+  let bundle = GBundle(list1(var), arrayOf<Op>(OpMove(Dict(), var, value, false)), None, List(), List())
   ret GBind(bundle, bindingScopeAt(p, boundType, resolver))
-
-# A unit-typed pattern in a pointer union (the `None` of `Box|None`) carries no
-# data: the value is object_t* and cannot assign to a struct{}, so synthesise
-# the empty value. A single-field newtype bound from a COLLAPSED union's LEAF
-# value (a pointer word, a String value, an unpacked scalar or function):
-# rebuild the nesting (the inverse of unwrapToPointerWord).
-fun adjustBoundValue(ctype: CgType, value: RParam): RParam => match(cgFieldsOf(ctype))
-  (fields: List<CgField>) => isEmpty(fields)
-    ? RpZeroOf(ctype)
-    : (eqCgType(peeledCtype(ctype), rpGetType(value)) && !eqCgType(rpGetType(value), ctype)
-        ? wrapLeaf(ctype, value)
-        : value)
-  ()                       => value
 
 class [final] ReconstructOut(rfValue: RParam, rfOffset: Int)
 

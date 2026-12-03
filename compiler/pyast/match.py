@@ -406,7 +406,7 @@ def _indistinguishable(type_spec: t.TypeSpec, value_type: t.TypeSpec, resolver: 
     of a union, not two."""
     def foreign(spec: t.TypeSpec) -> list:
         members = spec.repr_members() if isinstance(spec, t.CombinationSpec) else [spec]
-        return [m for m in members if isinstance(m, t.ClassSpec) and union_repr._classspec_is_foreign(m, resolver)]
+        return [m for m in members if isinstance(m, t.ClassSpec) and union_repr.classspec_is_foreign(m, resolver)]
     return bool(foreign(type_spec)) and len(foreign(value_type)) > 1
 
 
@@ -682,6 +682,7 @@ class _Emitter:
         """Past every arm: unreachable in a checked, exhaustive match, and an
         explicit Abort — control must not reach the join with the result slot
         uninitialised, and the Abort keeps the path out of the Phi."""
+        # Catches compiler errors, costs little to nothing: never remove it.
         self.ops(cg_o.Abort(reason="match fell through all arms"))
 
     def finish(self, result_var: cg_p.StackVar | None) -> g.OperationBundle:
@@ -710,16 +711,6 @@ class _Emitter:
         if not _bound(pattern.name) or bound_type is None:
             return None
         ctype = bound_type.generate(self.resolver)
-        # A unit-typed pattern in a pointer union (the `None` of `Box|None`)
-        # carries no data: the value is object_t* and cannot assign to a
-        # struct{}, so synthesise the empty value instead.
-        if isinstance(ctype, cg_t.Struct) and not ctype.fields:
-            value = cg_p.ZeroOf(ctype)
-        # A single-field newtype bound from a COLLAPSED union's LEAF value (a
-        # pointer word, a String value, an unpacked scalar or function):
-        # rebuild the nesting (the inverse of union_repr._unwrap_to_pointer_word).
-        elif union_repr._peeled_ctype(ctype) == value.get_type() != ctype:
-            value = union_repr._wrap_leaf(ctype, value)
         var = cg_p.StackVar(ctype, _unique_name(pattern))
         bundle = g.OperationBundle(stack_vars=(var,), operations=(cg_o.Move(var, value),))
         return bundle, _binding_resolver(self.resolver, pattern, bound_type)

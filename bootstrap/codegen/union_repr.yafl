@@ -386,20 +386,11 @@ fun ptrMemberLeaf(gp: GPointer, mctype, kind: PtrKind|None, value): RParam => ma
 fun ptrStrOrWord(gp: GPointer, mctype, value): RParam
   ret gp.grpWide && eqCgType(peeledCtype(mctype), CgStr(false)) ? value : ptrWord(gp, value)
 
-# The subject seen at an arm's type, as a LEAF (bindSubject rebuilds any
-# newtype nesting): the whole value for a String, the unpacked payload for a
-# scalar, else the dispatch word.
-fun ptrAs(gp: GPointer, sv, pattern, r): RParam
-  if !gp.grpWide
-    ret sv
-  if eqCgType(peeledCtype(specGenerate(pattern, r)), CgStr(false))
-    ret sv
-  ret match(pattern)
-    (cm: SCombination) => ptrWord(gp, sv)
-    (o: Spec)          => match(pointerWordKind(pattern, r))
-      (sc: PkScalar) => ptrUnpack(sv, sc.pkScalar)
-      (f: PkFun)     => ptrToFun(sv)
-      ()             => ptrWord(gp, sv)
+# A value of this union seen at a union pattern that is a pointer union too:
+# the whole String value when the pattern is wide as well, else the dispatch
+# word.
+fun ptrAsUnion(gp: GPointer, sv: RParam, pattern: SCombination, r: Resolver): RParam
+  ret !gp.grpWide || eqCgType(peeledCtype(specGenerate(pattern, r)), CgStr(false)) ? sv : ptrWord(gp, sv)
 
 class [final] SlotValuePair(svpName: String, svpValue: RParam)
 
@@ -578,56 +569,32 @@ fun patternMembers(pattern: Spec): List<Spec> => match(pattern)
 fun combinationEntries(gt: GTagged, sv: RParam, pattern: Spec, r: Resolver): List<Entry> => match(pattern)
   (cm: SCombination) => narrowingEntries(gt, sv, cm, r)
   (o: Spec)          => map(taggedSelections(reprMembersOf(unionMembers(gt.grtType)), pattern),
-                            (sel) => Entry(combinationMemberStages(gt, sv, sel, pattern, r),
-                                           reconstructFromSlots(specGenerate(sel.selHolder, r),
-                                                                forceNth(gt.grtVariantMap, sel.selIndex),
-                                                                forceFields(gt.grtContainer), sv, 0).rfValue))
+                            (sel) => Entry(combinationMemberStages(gt, sv, sel, pattern, r), heldValue(gt, sv, sel, r)))
+
+# The value of the member `sel` names, reassembled from the slots.
+fun heldValue(gt: GTagged, sv: RParam, sel: Selection, r: Resolver): RParam =>
+  reconstructFromSlots(specGenerate(sel.selHolder, r), forceNth(gt.grtVariantMap, sel.selIndex),
+                       forceFields(gt.grtContainer), sv, 0).rfValue
 
 # A union pattern, e.g. `(w: Word|None)` over Word|None|IOError: one entry per
-# subject member each of its members matches, the value NARROWED into the
-# pattern's own representation. Discriminator ids are GLOBAL per leaf type, so
-# each member keeps the tag it has in the wide union.
+# subject member each of its members matches, the value the member's own,
+# boxed by the pattern's union as any value of that member is (its own tag, its
+# own slots).
 fun narrowingEntries(gt: GTagged, sv: RParam, cm: SCombination, r: Resolver): List<Entry>
-  let narrowCtype = specGenerate(cm, r)
-  let narrowMembers = reprMembersOf(cm.scTypes)
-  let narrowMap = narrowSlotMap(narrowCtype, narrowMembers, r)
+  let narrow = classifyRepr(cm, r)
   let members = reprMembersOf(unionMembers(gt.grtType))
-  ret fold(narrowMembers, (k = 0, acc = List<Entry>()),
-           (st, m) => (k = st.k + 1,
-                       acc = concat(st.acc, memberNarrowingEntries(gt, sv, members, m, st.k, narrowCtype, narrowMap, cm, r)))).acc
-
-# Where each member of a narrow tagged union sits in its slots; nothing for a
-# narrow union that is no struct.
-fun narrowSlotMap(narrowCtype: CgType, narrowMembers: List<Spec>, r: Resolver): List<List<CgSlotEntry>> =>
-  match(cgFieldsOf(narrowCtype))
-    (fields: List<CgField>) => computeUnionSlots(map(narrowMembers, (m) => specGenerate(m, r)), None).variantMap
-    ()                      => List()
-
-# The entries of the pattern's `k`-th member: one per subject member it matches.
-fun memberNarrowingEntries(gt: GTagged, sv: RParam, members: List<Spec>, member: Spec, k: Int, narrowCtype: CgType,
-                           narrowMap: List<List<CgSlotEntry>>, cm: SCombination, r: Resolver): List<Entry> =>
-  map(taggedSelections(members, member), (sel) => narrowingEntry(gt, sv, sel, member, k, narrowCtype, narrowMap, cm, r))
-
-fun narrowingEntry(gt: GTagged, sv: RParam, sel: Selection, member: Spec, k: Int, narrowCtype: CgType,
-                   narrowMap: List<List<CgSlotEntry>>, cm: SCombination, r: Resolver): Entry
-  let slots = forceNth(gt.grtVariantMap, sel.selIndex)
-  let slotFields = forceFields(gt.grtContainer)
-  # Pointer narrow union: the member's LEAF, read out of its wide slots and
-  # boxed by the narrow union itself (NULL for the unit member, a spare code
-  # for a scalar, environment + code for a function).
-  let value = match(classifyRepr(cm, r))
-    (np: GPointer) => pointerBoxLeaf(np, leafFromSlots(member, slots, slotFields, sv, r), member, r)
-    (o: GRepr)     => combinationUnionValueTagged(narrowCtype, forceNth(narrowMap, k), slots, slotFields, sv,
-                                                  discOf(getDiscriminators(r), uid(sel.selHolder)))
-  ret Entry(combinationMemberStages(gt, sv, sel, member, r), value)
+  ret fold(reprMembersOf(cm.scTypes), List<Entry>(),
+           (acc, m) => concat(acc, map(taggedSelections(members, m),
+                                       (sel) => Entry(combinationMemberStages(gt, sv, sel, m, r),
+                                                      mustResult(reprBoxValue(narrow, heldValue(gt, sv, sel, r), m, r))))))
 
 # ── pointer union ───────────────────────────────────────────────────────────
 # NULL for the unit member, the member's guard for the rest — then, for a
 # pattern naming only some of an enum member's variants, the variant. The
-# value is the dispatch word seen at the pattern's type.
+# value is the member's own, at the pattern's type.
 fun pointerEntries(gp: GPointer, sv: RParam, pattern: Spec, r: Resolver): List<Entry> => match(pattern)
   (cm: SCombination) => pointerUnionEntries(gp, sv, cm, r)
-  (o: Spec)          => list1(Entry(ptrMemberStages(gp, pattern, sv, ptrWord(gp, sv), r), ptrAs(gp, sv, pattern, r)))
+  (o: Spec)          => list1(Entry(ptrMemberStages(gp, pattern, sv, ptrWord(gp, sv), r), ptrMemberValue(gp, pattern, sv, r)))
 
 # A union pattern: one stage of every member's guard when each is one test and
 # the value is the same word; one entry per member when a member takes several
@@ -638,32 +605,44 @@ fun pointerUnionEntries(gp: GPointer, sv: RParam, cm: SCombination, r: Resolver)
   let word = ptrWord(gp, sv)
   ret match(classifyRepr(cm, r))
     (np: GPointer) => any(members, (m) => narrowsUnionMember(gp.grpType, m) || ptrGuard(gp, m, word, r) is None)
-      ? map(members, (m) => Entry(ptrMemberStages(gp, m, sv, word, r), ptrAs(gp, sv, cm, r)))
-      : list1(Entry(list1(map(members, (m) => guardOrNever(ptrGuard(gp, m, word, r)))), ptrAs(gp, sv, cm, r)))
+      ? map(members, (m) => Entry(ptrMemberStages(gp, m, sv, word, r), ptrAsUnion(gp, sv, cm, r)))
+      : list1(Entry(list1(map(members, (m) => guardOrNever(ptrGuard(gp, m, word, r)))), ptrAsUnion(gp, sv, cm, r)))
     (nr: GRepr)    => map(members, (m) => Entry(ptrMemberStages(gp, m, sv, word, r),
                                                  mustResult(reprBoxValue(nr, ptrMemberValue(gp, m, sv, r), m, r))))
 
-# The stages testing that this union's `value` holds `pattern`: its member's
-# guard — then, when `pattern` names only some of an enum member's variants,
-# the variant. A foreign class carries no vtable of ours, so it is the member
-# that none of the others' tests claims: one stage per other member, each
-# failing.
+# The stages testing that this union's `value` holds `pattern`: NULL for the
+# unit member, else the member's guard — then, when `pattern` names only some
+# of an enum member's variants, the variant.
+#
+# A member of the union is told by elimination, as the member that none of the
+# others' tests claims (one stage per other member, each failing), when it has
+# no test of its own — a foreign class carries no vtable of ours — or when the
+# only other member is the unit: then the test is that the word is not NULL. A
+# pattern wider than the member it tests (`Expr` over `Lit|None`) is held by no
+# member: it is always tested by its own guard.
 fun ptrMemberStages(gp: GPointer, pattern: Spec, value: RParam, word: RParam, r: Resolver): List<List<RParam>>
+  fun isUnit(m: Spec): Bool => match(pointerWordKind(m, r))
+    (k: PtrKind) => isUnitKind(k)
+    ()           => false
   let whole = narrowedMember(gp.grpType, pattern)
-  ret match(ptrGuard(gp, whole, word, r))
-    (guard: RParam) => narrowsUnionMember(gp.grpType, pattern)
-      ? list2(list1(guard), ptrVariantGuards(gp, whole, value, pattern, r))
-      : list1(list1(guard))
-    ()              => map(otherMembers(gp, whole), (other) => list1(RpIntEqConst(guardOrNever(ptrGuard(gp, other, word, r)), 0)))
-
-# Every member of the union but the one holding `member`.
-fun otherMembers(gp: GPointer, member: Spec): List<Spec>
+  let guard = ptrGuard(gp, whole, word, r)
   let members = reprMembersOf(unionMembers(gp.grpType))
-  let held = match(memberHolding(members, member))
-    (h: HeldMember) => h.hmIndex
-    ()              => -1
-  ret fold(members, (i = 0, acc = List<Spec>()),
-           (st, m) => (i = st.i + 1, acc = st.i == held ? st.acc : append(st.acc, m))).acc
+  let stages: List<List<RParam>> = match(memberHolding(members, whole), guard)
+    (held: HeldMember, g: RParam) => all(othersThan(members, held), isUnit)
+      ? eliminatedBy(gp, othersThan(members, held), word, r)
+      : list1(list1(g))
+    (held: HeldMember, _)         => eliminatedBy(gp, othersThan(members, held), word, r)
+    ()                            => list1(list1(guardOrNever(guard)))
+  ret narrowsUnionMember(gp.grpType, pattern) ? append(stages, ptrVariantGuards(gp, whole, value, pattern, r)) : stages
+
+# Every member but the one held.
+fun othersThan(members: List<Spec>, held: HeldMember): List<Spec> =>
+  fold(members, (i = 0, acc = List<Spec>()),
+       (st, m) => (i = st.i + 1, acc = st.i == held.hmIndex ? st.acc : append(st.acc, m))).acc
+
+# One stage per member, each failing: the value is none of them.
+fun eliminatedBy(gp: GPointer, members: List<Spec>, word: RParam, r: Resolver): List<List<RParam>> =>
+  map(members, (m: Spec) => list1<RParam>(RpIntEqConst(guardOrNever(ptrGuard(gp, m, word, r)), 0)))
 
 # ── shared ──────────────────────────────────────────────────────────────────
 
@@ -823,13 +802,6 @@ fun insertByLeafId(sorted, lf, allLeafNames: List<String>) => match(head(sorted)
 # rather than the list operation that implements it.
 fun withTagField(values: List<RpNamedValue>, tag: Int): List<RpNamedValue> =>
   append(values, RpNamedValue("$tag", RpInteger(tag, 32)))
-
-fun combinationUnionValueTagged(narrowCtype, narrowSlots: List<CgSlotEntry>, wideSlots: List<CgSlotEntry>,
-                                slotFields: List<CgField>, sv, memberTag)
-  let namedValues = withTagField(zipSlotFields(narrowSlots, wideSlots,
-                                     forceFields(narrowCtype), slotFields, sv),
-                                 memberTag)
-  ret unionStruct(narrowCtype, namedValues)
 
 # The primitive of type `orig` held in slot `si` of the union value `sv`: the
 # slot itself, or — where a smaller integer was merged into a larger slot
