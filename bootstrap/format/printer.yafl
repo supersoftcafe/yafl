@@ -380,13 +380,13 @@ fun isBoolLit(x: PExpr, v: Bool): Bool => match(x)
 
 # `x is T` is the two-arm match the parser built: the typed arm, then the else.
 fun isShape(m: PeMatch): Shape|None
-  if !isEmpty(m.matchExtra) || itemCount(m.arms) != 2
+  if itemCount(m.arms) != 2
     ret None
   ret match(head(m.arms), head(dropOne(m.arms)))
-    (a: PArm, b: PArm) => match(a.armType)
-      (ty: Spec) if a.armName == "" && b.armName == "" && b.armType is None
-          && isEmpty(a.armLiterals) && isEmpty(b.armLiterals) && a.armGuard is None && b.armGuard is None
-          && isEmpty(a.armExtra) && isEmpty(b.armExtra) && oppositeBools(a.armBody, b.armBody)
+    (a: PArm, b: PArm) => match(a.armPattern.patType)
+      (ty: Spec) if a.armPattern.patName == "" && isEmpty(a.armPattern.patLiterals) && isEmpty(a.armPattern.patFields)
+          && isElseArm(b) && a.armGuard is None && b.armGuard is None
+          && oppositeBools(a.armBody, b.armBody)
         => ShIs(m.subject, ty, isBoolLit(a.armBody, false))
       () => None
     () => None
@@ -683,9 +683,10 @@ fun arrowDoc(body: PExpr): Doc => match(shapeOf(body))
   (b: ShBinary)  => group(cat(text(" =>"), nest(4, cat(anchorBreak(startLine(body)), line(), binaryDoc(b, false)))))
   ()             => cat(group(cat(text(" =>"), nest(4, cat(anchorBreak(startLine(body)), line())))), exprDoc(body))
 
-# `match(subjects)` and its arms, each on a line of its own.
+# `match(subject)` — a tuple's entries, or the one value — and its arms, each
+# on a line of its own.
 fun matchDoc(m: PeMatch): Doc =>
-  cat(text("match"), listDoc("(", map(prepend(m.subject, m.matchExtra), exprDoc), ")"),
+  cat(text("match"), argsDoc(m.subject),
            nest(2, cat(flatMap(m.arms, (a) => List(anchorBreak(a.parmLine), hardLine(), armDoc(a))))))
 
 fun armDoc(a: PArm): Doc
@@ -694,13 +695,43 @@ fun armDoc(a: PArm): Doc
     ()         => nothing()
   ret cat(armHeadDoc(a), guard, arrowDoc(a.armBody))
 
-fun armHeadDoc(a: PArm): Doc => !isEmpty(a.armLiterals)
-  ? bracketed("(", false, leadingFill(map(a.armLiterals, litDoc), "|"), ")", nothing())
-  : listDoc("(", prepend(binderDoc(a.armName, a.armType), map(a.armExtra, (p) => binderDoc(p.posName, p.posType))), ")")
+# An arm's pattern within its parentheses: `()` for the else arm that names
+# nothing; a tuple pattern's entries are the arm's own (`(a, b)`), and any
+# other pattern is the arm's sole entry. A literal arm's alternatives fill,
+# `|` leading each wrapped line.
+fun armHeadDoc(a: PArm): Doc
+  let p = a.armPattern
+  ret !isEmpty(p.patLiterals)
+    ? bracketed("(", false, leadingFill(map(p.patLiterals, litDoc), "|"), ")", nothing())
+    : isElseArm(a) ? text("()")
+    : isTupleShaped(p) ? fieldsDoc(p.patFields)
+    : cat(text("("), patternDoc(p), text(")"))
+
+fun isElseArm(a: PArm): Bool => isWildcard(a.armPattern) && a.armPattern.patName == ""
+
+# A pattern reading its value's own fields, with no name or type: `(a, b)`.
+fun isTupleShaped(p: PPattern): Bool => p.patName == "" && p.patType is None && isEmpty(p.patLiterals)
+  && !isEmpty(p.patFields)
+
+# A pattern as written: literals, a binding and its type, the fields of that
+# type, or the fields of the value's own (`(a, b)`).
+fun patternDoc(p: PPattern): Doc
+  if !isEmpty(p.patLiterals)
+    ret leadingFill(map(p.patLiterals, litDoc), "|")
+  let binder = binderDoc(p.patName, p.patType)
+  ret isEmpty(p.patFields) ? binder
+    : isTupleShaped(p) ? fieldsDoc(p.patFields)
+    : cat(binder, fieldsDoc(p.patFields))
+
+fun fieldsDoc(fs: List<PField>): Doc => listDoc("(", map(fs, fieldDoc), ")")
+
+fun fieldDoc(f: PField): Doc => f.fieldName == ""
+  ? patternDoc(f.fieldPattern)
+  : cat(text(f.fieldName + " = "), patternDoc(f.fieldPattern))
 
 fun binderDoc(name: String, ty: Spec|None): Doc => match(ty)
   (sp: Spec) => cat(text(name == "" ? "_" : name), text(": "), specDoc(sp))
-  ()         => text(name == "" ? "" : name)
+  ()         => text(name == "" ? "_" : name)
 
 fun litDoc(l: PLit): Doc => match(l)
   (e: PlExpr)  => exprDoc(e.litExpr)

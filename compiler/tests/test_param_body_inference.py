@@ -82,7 +82,7 @@ class TestParamBodyInference(TestCase):
                        "    (d: Dog) => d.legs()\n"
                        "    (k: Cat) => k.legs()\n"
                        "fun main(): System::Int\n  ret legsOf(Dog())\n")
-        self.assertIn("match subject must be a union type", errs)
+        self.assertIn("only a union's type can be tested", errs)
         self.assertNotIn("could not be inferred", errs)
 
     def test_two_classes_sharing_no_interface_are_ambiguous(self):

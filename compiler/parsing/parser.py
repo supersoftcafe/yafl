@@ -780,8 +780,8 @@ def __to_is(result: p.Result, tokens: list[p.Token]) -> p.Result[e.Expression]:
     neg = len(bang) > 0
     lr = left.line_ref
     arms = [
-        m.MatchArm(lr, None, rtype, e.BoolExpression(lr, not neg)),  # (_: R) => true / false
-        m.MatchArm(lr, None, None, e.BoolExpression(lr, neg)),       # ()     => false / true
+        m.MatchArm(lr, m.MatchPattern(lr, None, rtype), e.BoolExpression(lr, not neg)),  # (_: R) => true / false
+        m.MatchArm(lr, m.MatchPattern(lr, None, None), e.BoolExpression(lr, neg)),       # ()     => false / true
     ]
     return p.Result(m.MatchExpression(lr, left, arms), result.tokens, result.line_ref, result.errors)
 
@@ -940,41 +940,61 @@ def __to_generic_let_statement(result: p.Result, tokens: list[p.Token]) -> p.Res
     return p.Result(statement, result.tokens, result.line_ref, errors)
 
 
-def __to_match_arm(result: p.Result[tuple[list[s.LetStatement], list[e.Expression], e.Expression]], tokens: list[p.Token]) -> p.Result[m.MatchArm]:
-    params, guard, body = result.value
-    if len(params) == 0:
-        return p.Result(m.MatchArm(result.line_ref, None, None, body, guard=p.first_or_none(guard)),
-                        result.tokens, result.line_ref, result.errors)
-    # Position 0 lands on the arm itself; the rest become MatchPos entries, so
-    # a one-subject arm is exactly the node it always was. Arity is checked
-    # against the subject count in MatchExpression.check, where the count is
-    # known — the grammar cannot know it here.
-    def _named(param):
-        raw = param.name.split('@')[0]
-        return None if raw == '_' else raw
-    first = params[0]
-    extra = tuple(m.MatchPos(result.line_ref, _named(q), q.declared_type)
-                  for q in params[1:])
-    return p.Result(m.MatchArm(result.line_ref, _named(first), first.declared_type, body,
-                               guard=p.first_or_none(guard), extra=extra),
-                    result.tokens, result.line_ref, result.errors)
+def __to_match_pattern_literals(value: tuple[e.Expression, list[e.Expression]], line_ref: p.LineRef) -> m.MatchPattern:
+    first, rest = value
+    return m.MatchPattern(line_ref, None, None, literals=(first, *rest))
 
 
-def __to_match_arm_literal(result: p.Result[tuple[list[e.Expression], list[e.Expression], e.Expression]], tokens: list[p.Token]) -> p.Result[m.MatchArm]:
-    literals, guard, body = result.value
-    if not literals:
-        # `()` is the else arm, not an empty literal list — let the
-        # destructure form parse it.
-        return p.Result.none(tokens, result.line_ref)
-    return p.Result(m.MatchArm(result.line_ref, None, None, body,
-                               literals=tuple(literals), guard=p.first_or_none(guard)),
-                    result.tokens, result.line_ref, result.errors)
+def __to_match_pattern_entries(value: list[tuple[str | None, m.MatchPattern, p.LineRef]],
+                               line_ref: p.LineRef) -> m.MatchPattern:
+    """`(entry, …)`: the fields of the value's own type. A tuple of one unnamed
+    entry is that entry, as `(x)` is `x`; `()` tests nothing."""
+    if len(value) == 1 and value[0][0] is None:
+        return value[0][1]
+    return m.MatchPattern(line_ref, None, None, fields=__match_fields(value))
 
 
-def __to_match_expression(value: tuple[list[e.Expression], list[m.MatchArm]], line_ref: p.LineRef) -> m.MatchExpression:
-    subjects, arms = value
-    return m.MatchExpression(line_ref, subjects[0], arms,
-                             extra_subjects=tuple(subjects[1:]))
+def __to_match_pattern_binding(value: tuple[str, list], line_ref: p.LineRef) -> m.MatchPattern:
+    """`name`, `name: Type` or `name: Type(entry, …)`; `_` binds nothing."""
+    name, typed = value
+    type_spec, entries = typed[0] if typed else (None, [])
+    return m.MatchPattern(line_ref, None if name == "_" else name, type_spec,
+                          fields=__match_fields(p.first_or_none(entries) or []))
+
+
+def __match_fields(entries: list[tuple[str | None, m.MatchPattern, p.LineRef]]) -> tuple[m.MatchField, ...]:
+    return tuple(m.MatchField(line_ref, field, pattern) for field, pattern, line_ref in entries)
+
+
+def __to_match_entry(value: tuple[list[str], m.MatchPattern], line_ref: p.LineRef) -> tuple[str | None, m.MatchPattern, p.LineRef]:
+    field, pattern = value
+    return p.first_or_none(field), pattern, line_ref
+
+
+def __entry_order_errors(entries: list[tuple[str | None, m.MatchPattern, p.LineRef]]) -> list[p.Error]:
+    """Positional entries come first, named ones after, as in a call."""
+    named = False
+    for field, _pattern, line_ref in entries:
+        if field is not None:
+            named = True
+        elif named:
+            return [p.Error(line_ref, "a positional entry cannot follow a named one")]
+    return []
+
+
+def __to_match_entries(result: p.Result[list], tokens: list[p.Token]) -> p.Result[list]:
+    return p.Result(result.value, result.tokens, result.line_ref,
+                    result.errors + __entry_order_errors(result.value))
+
+
+def __to_match_arm(value: tuple[m.MatchPattern, list[e.Expression], e.Expression], line_ref: p.LineRef) -> m.MatchArm:
+    pattern, guard, body = value
+    return m.MatchArm(line_ref, pattern, body, guard=p.first_or_none(guard))
+
+
+def __to_match_expression(value: tuple[e.Expression, list[m.MatchArm]], line_ref: p.LineRef) -> m.MatchExpression:
+    subject, arms = value
+    return m.MatchExpression(line_ref, subject, arms)
 
 
 def __to_import_statement(value: list[str], line_ref: p.LineRef) -> s.ImportStatement:
@@ -1224,10 +1244,10 @@ __parse_builtin_op = p.requires(p.sym("__builtin_op__"), p.discard_sym("<") & __
 __parse_pin_set = p.requires(p.sym("__builtin_pin_set__"), __parse_expr_tuple, "invalid use of __builtin_pin_set__") >> __to_pin_set
 __parse_named_fully_qualified = (__named() & p.many(p.discard_sym("::") & __named()) & __parse_maybe_type_params).map(__to_named_fully_qualified)
 
-# match arm: "(" literal ("," literal)* ")" |  "(" name ":" type ")"  |  "()"
-# — each optionally guarded by `if cond` — then "=>" expr. A literal may be
-# an inclusive integer/char/float range `lo .. hi` (floats parse first, as in
-# the expression grammar: `1.5` is a NUMBER token __integer would reject).
+# match arm: a pattern (see __parse_match_pattern below), optionally guarded
+# by `if cond`, then "=>" expr. A literal may be an
+# inclusive integer/char/float range `lo .. hi` (floats parse first, as in the
+# expression grammar: `1.5` is a NUMBER token __integer would reject).
 __parse_signed_integer = ((p.discard_sym("-") & __integer()) >> __to_negate) | __integer()
 __parse_signed_float   = ((p.discard_sym("-") & __float())   >> __to_negate) | __float()
 
@@ -1242,17 +1262,36 @@ __parse_match_range = (__parse_match_bound & p.discard_sym("..") & __parse_match
 __parse_match_literal   = __parse_match_range | __parse_signed_float | __parse_signed_integer | __char() | __string()
 __parse_maybe_arm_guard = p.maybe_requires(
     p.discard_sym("if"), __parse_expression, "missing guard expression")
+
+# A match pattern, recursive all the way down:
+#   pattern := literal ("|" literal)*            any-of literals (or ranges)
+#            | entries                           the fields of the value's own type
+#            | name [":" type [entries]]         a binding (`_`: none), a type test,
+#                                                and the fields of that type
+#   entries := "(" [entry ("," entry)*] ")"
+#   entry   := [field "="] pattern               positional, then named, as in a call
 # Any-of literals are separated by `|`, NOT by commas: a comma is POSITIONAL
-# everywhere, so `(0, 1)` is "position 0 is 0 and position 1 is 1" whatever the
-# subject count, and `('a' | 'b')` is "either literal, one subject".
-__parse_match_arm_literal = p.block(
-    (p.discard_sym('(') & p.delimited_list(__parse_match_literal, "|") & p.discard_sym(')')
-     & __parse_maybe_arm_guard & p.discard_sym("=>") & __parse_expression) >> __to_match_arm_literal,
-    ends_at_closer=True)
-__parse_match_arm_destructure = p.block((__parse_destructure_parts & __parse_maybe_arm_guard & p.discard_sym("=>") & __parse_expression) >> __to_match_arm,
-                                         ends_at_closer=True)
-__parse_match_arm = __parse_match_arm_literal | __parse_match_arm_destructure
-__parse_match_subject = p.requires(p.sym("("), p.delimited_list(__parse_expression, ",") & p.discard_sym(")"), "invalid match subject")
+# everywhere, so `(0, 1)` is "position 0 is 0 and position 1 is 1", and
+# `('a' | 'b')` is "either literal, one position". An arm is the entries of
+# the match's subjects.
+def parse_match_pattern(tokens: list[p.Token]) -> p.Result[m.MatchPattern]:
+    return __parse_match_pattern_any(tokens) # Real function allows recursion
+__parse_match_pattern = p.Parser(parse_match_pattern)
+
+__parse_match_entry = (p.maybe(p.ident() & p.discard_sym("=")) & __parse_match_pattern).build(__to_match_entry)
+__parse_match_entries = (p.discard_sym("(") & p.delimited_list(__parse_match_entry, ",") & p.discard_sym(")")) >> __to_match_entries
+__parse_match_pattern_any = (
+    (__parse_match_literal & p.many(p.discard_sym("|") & __parse_match_literal)).build(__to_match_pattern_literals)
+    | __parse_match_entries.build(__to_match_pattern_entries)
+    | (p.ident() & p.maybe(p.discard_sym(":") & __parse_type & p.maybe(__parse_match_entries))).build(__to_match_pattern_binding))
+
+# An arm's entry list is a pattern like any other: the match's value is its
+# subject, or the tuple of its subjects.
+__parse_match_arm = p.block((__parse_match_entries.build(__to_match_pattern_entries) & __parse_maybe_arm_guard
+                             & p.discard_sym("=>") & __parse_expression).build(__to_match_arm),
+                            ends_at_closer=True)
+# The subjects are a tuple, collapsing like any other: `match(x)` matches x.
+__parse_match_subject = __parse_expr_tuple.map(__to_paren_expr)
 __parse_match = p.requires(p.discard_sym("match"), __parse_match_subject & p.many(__parse_match_arm), "invalid match expression").build(__to_match_expression)
 
 __parse_paren_expr = __parse_expr_tuple.map(__to_paren_expr)

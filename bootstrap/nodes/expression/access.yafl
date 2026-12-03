@@ -312,11 +312,17 @@ fun typeOfDot(d: PeDot, r): Spec|None => match(exprType(d.base, r))
   (bt: Spec)   => memberType(bt, d.member, r)
   ()           => None
 
-fun dotEntryType(d: PeDot, es: List<SEntry>): Spec|None => match(d.pedIndex)
+fun dotEntryType(d: PeDot, es: List<SEntry>): Spec|None => match(dotTupleEntry(d, es))
   (i: Int) => match(head(drop(es, i)))
     (e: SEntry) => e.seType
     ()          => None
-  ()       => entryNamed(es, d.member)
+  ()       => None
+
+# The position of the tuple entry a read names (access.py tuple_entry): by
+# position once names are erased, by name before; None when there is none.
+fun dotTupleEntry(d: PeDot, es: List<SEntry>): Int|None => match(d.pedIndex)
+  (i: Int) => i >= 0 && sizeAtLeast(es, i + 1) ? i : None
+  ()       => findIndex(es, (e) => e.seName == d.member)
 
 # An array read yields the ELEMENT type of the array field it indexes.
 # access.py's __array_info: the object's type is the array CLASS, so getting

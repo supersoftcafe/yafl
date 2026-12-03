@@ -239,37 +239,20 @@ fun setAt(es: List<SEntry>, i: Int, v: SEntry) =>
   fold(es, (acc = List<SEntry>(), at = 0),
     (st, x) => (acc = append(st.acc, st.at == i ? v : x), at = st.at + 1)).acc
 
-# The subject compiles first (no expectation). Its type is the bound ELSE
-# arm's binding type — only this level knows it — and, when its type arguments
-# are RESOLVED, they propagate onto each variant arm that didn't spell them
-# out. A concrete arg always qualifies; a placeholder arg qualifies when it
-# resolves in scope — the enclosing generic's own param passing through
-# (List<B> inside zipFold<A, B, U> stamps its arms _ListEmpty<B>/_ListFull<B>),
-# which monomorphisation then substitutes exactly. Leaving such an arm BARE is
-# not an option: mono's identity completion falls back to matching the enum
-# template's formal names against the host's params, so both of a two-param
-# host's matches latched the instantiation whose param happened to share the
-# enum formal's spelling — a silent runtime abort. An unresolved NamedSpec or
-# a FREE placeholder (another declaration's blank) stays deferred; the
-# fixpoint fires the propagation once it grounds.
-fun compileMatch(mt: PeMatch, r, expected): ExprOut
+# The subject compiles first (no expectation): one subject, or the tuple of
+# them. Every arm's pattern matches it, and only this level knows its type,
+# which an untyped pattern (the else arm's, say) binds at.
+fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
   let subj = compileExpr(mt.subject, r, None)
-  let subjTy = exprType(subj.eoExpr, r)
-  # Subjects after the first compile the same way; their arm patterns are
-  # plain type dispatch, so nothing threads down to them.
-  let ex = compileExprs(mt.matchExtra, r, List(), List())
-  let arms = compileArms(mt.arms, r, subjTy, expected,
-                         List(), List(), ex.ceTypes, noHints())
-  ret ExprOut(with mt(subject = subj.eoExpr, arms = arms.aoArms,
-                      matchExtra = ex.ceExprs),
-              concat(subj.eoGlobals, concat(ex.ceGlobals, arms.aoGlobals)),
-              mergeHints(mergeHints(subj.eoHints, ex.ceHints),
-                         mergeHints(arms.aoHints,
-                                    armHints(r, subj.eoExpr, arms.aoArms))))
+  let arms = compileArms(mt.arms, r, exprType(subj.eoExpr, r), expected)
+  ret ExprOut(with mt(subject = subj.eoExpr, arms = arms.aoArms),
+              concat(subj.eoGlobals, arms.aoGlobals),
+              mergeHints(subj.eoHints, mergeHints(arms.aoHints, armHints(r, subj.eoExpr, arms.aoArms))))
 
-# A match over an untyped name: each arm type is a LOWER hint for it. An else
-# arm, a bare generic arm, or an arm not resolved yet says nothing.
-fun armHints(r, subject, arms: List<PArm>): Dict<String, List<Hint>> => match(subject)
+# A match over an untyped name: each arm's type is a LOWER hint for it. An arm
+# that tests nothing, a bare generic arm, or an arm not resolved yet says
+# nothing: the arms alone would name the wrong type.
+fun armHints(r: Resolver, subject: PExpr, arms: List<PArm>): Dict<String, List<Hint>> => match(subject)
   (nm: PeName) => match(soleItem(findData(r, nm.refName)))
     (f: Found) => isUntypedLet(f.fStmt) && !any(arms, isBareElse)
       ? lowerHints(f.fName, armLowerTypes(arms, r), r)
@@ -277,19 +260,17 @@ fun armHints(r, subject, arms: List<PArm>): Dict<String, List<Hint>> => match(su
     ()         => noHints()
   (o: PExpr)   => noHints()
 
-fun isBareElse(a: PArm) => a.armType is None && isEmpty(a.armLiterals)
+fun isBareElse(a: PArm): Bool => a.armPattern.patType is None && isEmpty(a.armPattern.patLiterals)
 
 # Typed arms first, then every literal arm's literals.
-fun armLowerTypes(arms: List<PArm>, r)
-  let typed = map(filter(arms, (a) => !(a.armType is None)), (a) => a.armType)
-  let lits = flatMapLits(filter(arms, (a) => a.armType is None), r,
-                         List())
+fun armLowerTypes(arms: List<PArm>, r: Resolver): List<Spec|None>
+  let patterns = map(arms, (a) => a.armPattern)
+  let typed = map(filter(patterns, (p) => !(p.patType is None)), (p) => p.patType)
+  let lits = fold(filter(patterns, (p) => p.patType is None), List<Spec|None>(),
+                  (acc, p) => concat(acc, map(p.patLiterals, (lit) => litType(lit, r))))
   ret concat(typed, lits)
 
-fun flatMapLits(as2: List<PArm>, r, acc: List<Spec|None>) =>
-  fold(as2, acc, (a, x) => concat(a, map(x.armLiterals, (lit) => litType(lit, r))))
-
-fun litType(lit, r) => match(lit)
+fun litType(lit: PLit, r: Resolver): Spec|None => match(lit)
   (e2: PlExpr)  => exprType(e2.litExpr, r)
   (rg: PlRange) => exprType(rg.rangeLo, r)
 
@@ -347,142 +328,179 @@ fun appendSpecOpt(acc: List<Spec|None>, sp: Spec|None) => append(acc, sp)
 class [final] ArmsOut(aoArms: List<PArm>, aoGlobals: List<PStmt>,
                       aoHints: Dict<String, List<Hint>>)
 
-fun compileArms(as2: List<PArm>, r, subjTy: Spec|None, expected, acc, glb,
-                extraTys: List<Spec|None>, hints) =>
-  fold(as2, (acc = acc, glb = glb, hints = hints),
-       (st, x) => compileArmsStep(st, x, r, subjTy, expected, extraTys))
+fun compileArms(as2: List<PArm>, r: Resolver, valueType: Spec|None, expected: Spec|None): ArmsOut =>
+  fold(as2, (acc = List<PArm>(), glb = List<PStmt>(), hints = noHints()),
+       (st, x) => compileArmsStep(st, x, r, valueType, expected))
     |> (r2) => ArmsOut(r2.acc, r2.glb, r2.hints)
 
 fun compileArmsStep(st: (acc: List<PArm>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
-                    x: PArm, r, subjTy: Spec|None, expected, extraTys: List<Spec|None>) =>
-  compileArm(x, r, subjTy, expected, extraTys)
+                    x: PArm, r: Resolver, valueType: Spec|None, expected: Spec|None) =>
+  compileArm(with x(armPattern = with x.armPattern(patValueType = valueType)), r, expected)
   |> (a) => (acc = append(st.acc, a.a1Arm), glb = concat(st.glb, a.a1Globals), hints = mergeHints(st.hints, a.a1Hints))
 
 class [final] ArmOut(a1Arm: PArm, a1Globals: List<PStmt>,
                      a1Hints: Dict<String, List<Hint>>)
 
-# `chain` over a List<Spec|None> — a distinct name, since `chain` on a union
-# element type needs its own instantiation.
-fun chain2(l: List<Spec|None>) => l
+# The body and the guard compile in the scope the pattern had when this pass
+# began; the pattern compiles after them, and the fixpoint carries what it now
+# binds to the body on the next pass. (Compiling the pattern first hands the
+# body a generic variant's fields before the subject's type arguments reach
+# the arm, and an untyped subject then never settles.) Each name is renamed to
+# its unique form, in step with the body's references, which the binding scope
+# rewrote as the body compiled.
+fun compileArm(a0: PArm, r: Resolver, expected: Spec|None): ArmOut
+  let scope = armBodyScope(a0, r)
+  let body = compileExpr(a0.armBody, scope, expected)
+  let guard = compileExprOpt(a0.armGuard, scope, None)
+  let pattern = compilePattern(a0.armPattern, r)
+  let a = with a0(armPattern = pattern.poPattern, armBody = body.eoExpr, armGuard = exprOf(guard))
+  ret ArmOut(a,
+             concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard))),
+             hintsWithout(mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))),
+                          patternNames(a.armPattern), Set()))
 
-# One scope per extra position, over the arm's own. A position with no name or
-# no type binds nothing, exactly as position 0 does.
-fun extraScope(ps: List<PPos>, tys: List<Spec|None>, r) =>
-  fold(ps, (tys = tys, r = r),
-       (st, x) => (tys = dropOne(st.tys), r = posScope(x, head(st.tys), st.r))).r
+# ── Patterns ────────────────────────────────────────────────────────────────
+# A pattern with fields reads them off its own binding: `x: T(a = p)` binds x,
+# reads `x.a` and matches the value against `p`, recursively. A pattern looked
+# inside that names no binding (`_: T(…)`) is given a hidden one. Each field
+# read is an ordinary PeDot on that binding, built by compile once the type is
+# known, so every pass treats it as the expression it is: field names resolve,
+# erase and substitute exactly as `x.a` written by hand does (match.py).
 
-# What an arm's body and guard see: position 0's binding plus one for every
-# extra position, each at its declared type (match.py MatchArm.body_resolver).
-# Every pass that walks an arm body with a scope builds it here.
-fun armBodyScope(a: PArm, r) => extraScope(a.armExtra, chain2(List<Spec|None>()), bindingScope(a, a.armType, r))
+# The binding of a pattern looked inside that names none: a name no source can
+# spell, unique to the pattern.
+fun hiddenName(p: PPattern): String =>
+  "$pat@arm" + hash6(p.patLine.plFile, p.patLine.plLine, p.patLine.plCol)
 
-fun posScope(p: PPos, subjTy, r): Resolver => p.posName == "" || p.posName == "_"
-  ? r
-  : match(posBindType(p, subjTy))
-    (t2: Spec) => RData(r, prepend(Found(posUniqueName(p), posBinderLet(p, t2),
-                                      ScLocal()),
-                                List()))
-    ()         => r
+# The name a pattern binds under: its own, made unique to the pattern (two
+# arms can bind the same identifier at different types). Idempotent; a pattern
+# that binds nothing keeps its (empty) name.
+fun patUniqueName(p: PPattern): String => !bindsName(p.patName) || contains(p.patName, "@arm")
+  ? p.patName
+  : p.patName + "@arm" + hash6(p.patLine.plFile, p.patLine.plLine, p.patLine.plCol)
 
-fun renamePositions(ps: List<PPos>, tys: List<Spec|None>, r, acc: List<PPos>) =>
-  fold(ps, (tys = tys, acc = acc), (st, x) => renamePositionsStep(st, x, r)).acc
+class [final] FieldSlot(fsName: String, fsIndex: Int|None)
 
-fun renamePositionsStep(st: (tys: List<Spec|None>, acc: List<PPos>), x: PPos, r) =>
-  (tys = dropOne(st.tys),
-  acc = appendPosOut(st.acc,
-      with x(posName = posUniqueName(x),
-                   posType = specOf(compileSpecOpt(x.posType, r)))))
+# The fields a POSITIONAL entry walks, in declaration order — the order the
+# value is built in. None while the type is unresolved, or when it has no
+# fields.
+fun fieldOrder(own: Spec|None, r: Resolver): List<FieldSlot>|None => match(own)
+  (tu: STuple) => fold(tu.stEntries, (i = 0, acc = List<FieldSlot>()),
+                       (st, en) => (i = st.i + 1, acc = append(st.acc, FieldSlot(en.seName == "" ? String(st.i) : en.seName, st.i)))).acc
+  (c: SClass)  => match(soleItem(findType(r, c.scName)))
+    (f: Found) => match(f.fStmt)
+      (cl: PsClass) => map(flattenParams(cl.cParams), (p) => FieldSlot(stmtName(p), None))
+      (o: PStmt)    => None
+    ()         => None
+  (e2: SEnum)  => match(findEnum(r, e2.seRoot))
+    (en: PsEnum) => map(visibleFields(en, e2.sePath), (f) => FieldSlot(f.sfName, None))
+    ()           => None
+  ()           => None
 
-fun appendPosOut(acc: List<PPos>, p: PPos) => append(acc, p)
+# `holder.field` for entry `f`, the `position`-th positional entry when it
+# names no field; None until the fields are known.
+fun fieldRead(f: PField, position: Int, holder: String, own: Spec|None, r: Resolver): PExpr|None
+  let base = PeName(f.pfLine, holder, List())
+  if f.fieldName != ""
+    ret PeDot(f.pfLine, base, f.fieldName)
+  ret match(fieldOrder(own, r))
+    (order: List<FieldSlot>) => match(head(drop(order, position)))
+      (slot: FieldSlot) => PeDot(f.pfLine, base, slot.fsName, slot.fsIndex)
+      ()                => None
+    ()                       => None
 
-fun posBindType(p: PPos, subjTy): Spec|None => match(p.posType)
-  (t2: Spec) => p.posType
-  ()         => subjTy
+# A generic variant named without its type arguments (`(link: ChainLink)`
+# matching a `Chain<String>`) takes its value's, so its fields read at the
+# instantiation. Only RESOLVED arguments are taken: a concrete one, or a
+# placeholder in scope — the enclosing generic's own, passing through, which
+# monomorphisation substitutes. Leaving such a pattern bare is not an option:
+# mono's identity completion would match the enum template's formal names
+# against the host's params and latch the wrong instantiation. An unresolved
+# name or a FREE placeholder waits for a later pass.
+fun withValueTypeParams(p: PPattern, r: Resolver): PPattern
+  let params = typeParamsOf(p.patValueType)
+  if !resolvedParams(params, r)
+    ret p
+  ret match(p.patType)
+    (n: SNamed) => isEmpty(n.snParams) ? with p(patType = with n(snParams = params)) : p
+    (e2: SEnum) => isEmpty(e2.seParams) ? with p(patType = with e2(seParams = params)) : p
+    ()          => p
 
-fun posUniqueName(p: PPos) => p.posName == "" || p.posName == "_" || contains(p.posName, "@arm")
-  ? p.posName
-  : p.posName + "@arm" + hash6(p.pposLine.plFile, p.pposLine.plLine,
-                               p.pposLine.plCol)
+class [final] PatOut(poPattern: PPattern, poGlobals: List<PStmt>, poHints: Dict<String, List<Hint>>)
 
-fun posBinderLet(p: PPos, ty) => PsLet(p.pposLine, posUniqueName(p), List(), List(), ty, None, "",
-                                       List(), p.posNameAt)
+# Compile a pattern: its type, its literals, its unique binding name — a hidden
+# one if it is looked inside and names none — then each field read and the
+# pattern it feeds, which takes the read's type as its value's.
+fun compilePattern(p0: PPattern, r: Resolver): PatOut
+  let p1 = withValueTypeParams(p0, r)
+  let ty = compileSpecOpt(p1.patType, r)
+  let lits = compileLits(p1.patLiterals, r, List(), List(), noHints())
+  let named = bindsName(p1.patName) || isEmpty(p1.patFields) ? p1 : with p1(patName = hiddenName(p1))
+  let p = with p1(patType = specOf(ty), patLiterals = lits.loLits, patName = patUniqueName(named))
+  let base = PatOut(p, concat(globalsOfSpec(ty), lits.loGlobals), lits.loHints)
+  if isEmpty(p.patFields)
+    ret base
+  let holder = ownBinding(p, r)
+  let fs = fold(p.patFields, (i = 0, acc = (fields = List<PField>(), globals = base.poGlobals, hints = base.poHints)),
+                (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, p, holder, r))).acc
+  ret PatOut(with p(patFields = fs.fields), fs.globals, fs.hints)
 
-# The arm's bound name resolves to a LOCAL let of the arm's own type (a bound
-# else arm: of the subject's type) under a per-arm UNIQUE name — two arms may
-# bind the same identifier at different types. The body and the guard see the
-# binding; the arm is renamed in the same pass so it stays in sync with the
-# body's rewritten names.
-fun compileArm(a0, r, subjTy,
-               expected, extraTys: List<Spec|None>): ArmOut
-  let a = propagateSubjParams(a0, subjTy, r)
-  # Every position binds: position 0 through the arm, the rest through their
-  # own PPos. Positions are independent, so the chaining order is immaterial.
-  let bodyR = extraScope(a.armExtra, chain2(extraTys),
-                         bindingScope(a, armBindType(a, subjTy), r))
-  let body = compileExpr(a.armBody, bodyR, expected)
-  let ty = compileSpecOpt(a.armType, r)
-  let lits = compileLits(a.armLiterals, r, List(), List(), noHints())
-  let guard = compileExprOpt(a.armGuard, bodyR, None)
-  # Every position takes its UNIQUE name, not just position 0: the body was
-  # compiled against a scope registering the unique names, so leaving the
-  # extras bare desynchronises the binder from the body's references.
-  let extras = renamePositions(a.armExtra, chain2(extraTys), r, List())
-  let binders = add(Set(map(extras, (p) => p.posName)), armUniqueName(a))
-  ret ArmOut(with a(armName = armUniqueName(a), armType = specOf(ty), armBody = body.eoExpr, armLiterals = lits.loLits, armGuard = exprOf(guard), armExtra = extras),
-             concat(body.eoGlobals,
-                    concat(globalsOfSpec(ty),
-                           concat(lits.loGlobals, globalsOf(guard)))),
-             hintsWithout(mergeHints(body.eoHints,
-                                     mergeHints(lits.loHints, hintsOf(guard))),
-                          binders, Set()))
+fun compileFieldStep(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>),
+                     f: PField, position: Int, pattern: PPattern, holder: Resolver, r: Resolver) =>
+  match(fieldReadOf(f, position, pattern, r))
+    (read: PExpr) => compileField(acc, f, read, holder)
+    ()            => (fields = append(acc.fields, f), globals = acc.globals, hints = acc.hints)
 
-fun armBindType(a: PArm, subjTy): Spec|None => match(a.armType)
-  (t2: Spec) => a.armType
-  ()         => subjTy
+fun fieldReadOf(f: PField, position: Int, pattern: PPattern, r: Resolver): PExpr|None => match(f.fieldRead)
+  (read: PExpr) => read
+  ()            => fieldRead(f, position, pattern.patName, ownType(pattern), r)
 
-# _arm_unique_name: idempotent per-arm rename, derived from the line ref so it
-# is deterministic across runs and stable across passes. No name, `_`, or an
-# already-suffixed name returns verbatim.
-fun armUniqueName(a: PArm): String
-  ret a.armName == "" || a.armName == "_" || contains(a.armName, "@arm")
-    ? a.armName
-    : a.armName + "@arm" + hash6(a.parmLine.plFile, a.parmLine.plLine,
-                                 a.parmLine.plCol)
+fun compileField(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>),
+                 f: PField, read0: PExpr, holder: Resolver)
+  let read = compileExpr(read0, holder, None)
+  let inner = compilePattern(with f.fieldPattern(patValueType = exprType(read.eoExpr, holder)), holder)
+  ret (fields = append(acc.fields, with f(fieldRead = read.eoExpr, fieldPattern = inner.poPattern)),
+       globals = concat(acc.globals, concat(read.eoGlobals, inner.poGlobals)),
+       hints = mergeHints(acc.hints, mergeHints(read.eoHints, inner.poHints)))
 
-fun bindingScope(a: PArm, ty: Spec|None, r): Resolver => a.armName == "" || a.armName == "_"
+# `r` with every name the pattern binds: its own, at its type (or its
+# value's), and each field pattern's.
+fun patternScope(p: PPattern, r: Resolver): Resolver =>
+  fold(p.patFields, ownBinding(p, r), (acc, f) => patternScope(f.fieldPattern, acc))
+
+fun patternNames(p: PPattern): Set<String> =>
+  fold(p.patFields, bindsName(p.patName) ? add(Set<String>(), p.patName) : Set<String>(),
+       (acc, f) => union(acc, patternNames(f.fieldPattern)))
+
+fun renamedPattern(p: PPattern, renames: Dict<String, String>): PPattern =>
+  with p(patName = get(renames, p.patName) ?? p.patName,
+         patFields = map(p.patFields, (f) => with f(fieldPattern = renamedPattern(f.fieldPattern, renames))))
+
+# What an arm's body and guard see: every name its pattern binds (match.py
+# MatchArm.body_resolver). Every pass that walks an arm body with a scope
+# builds it here.
+fun armBodyScope(a: PArm, r: Resolver): Resolver => patternScope(a.armPattern, r)
+
+# The pattern's own binding, at its own type (or its value's).
+fun ownBinding(p: PPattern, r: Resolver): Resolver => bindingScopeAt(p, ownType(p), r)
+
+# One binder in a fresh scope: the pattern's name at `ty`, found by that name
+# or by the name as written (match.py _binding_resolver); nothing for no name,
+# `_`, or no type.
+fun bindingScopeAt(p: PPattern, ty: Spec|None, r: Resolver): Resolver => !bindsName(p.patName)
   ? r
   : match(ty)
-    # One binder in a fresh scope.
-    (t2: Spec) => RData(r, prepend(Found(armUniqueName(a), armBinderLet(a, t2),
-                                      ScLocal()),
-                                List()))
+    (t2: Spec) => RData(r, prepend(Found(patUniqueName(p), patternLet(p, t2), ScLocal()), List()))
     ()         => r
 
-fun armBinderLet(a: PArm, ty) => PsLet(a.parmLine, armUniqueName(a), List(), List(), ty, None, "",
-                                       List(), a.armNameAt)
+fun patternLet(p: PPattern, ty: Spec) => PsLet(p.patLine, patUniqueName(p), List(), List(), ty, None, "",
+                                               List(), p.patNameAt)
 
-fun propagateSubjParams(a, subjTy: Spec|None, r): PArm => match(subjTy)
-  (st: Spec) if resolvedParams(typeParamsOf(st), r) => withSubjParams(a, typeParamsOf(st))
-  ()         => a
-
-fun withSubjParams(a, params): PArm => match(a.armType)
-  (t2: Spec) => withArmSpecParams(a, t2, params)
-  ()         => a
-
-fun withArmSpecParams(a, t2, params): PArm => match(t2)
-  (n: SNamed) => isEmpty(n.snParams)
-    ? with a(armType = with n(snParams = params))
-    : a
-  (e2: SEnum) => isEmpty(e2.seParams)
-    ? with a(armType = with e2(seParams = params))
-    : a
-  (o: Spec)   => a
-
-fun typeParamsOf(sp) => match(sp)
+fun typeParamsOf(sp: Spec|None): List<Spec> => match(sp)
   (n: SNamed) => n.snParams
   (c: SClass) => c.scParams
   (e2: SEnum) => e2.seParams
-  (o: Spec)   => List()
+  ()          => List()
 
 # Resolved = non-empty, no unresolved NamedSpec arg, and no FREE placeholder —
 # a placeholder that resolves in scope is the host's own param and latches.

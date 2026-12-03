@@ -1,0 +1,276 @@
+# Nested patterns in match arms (#164).
+#
+# A pattern looks inside the value it matches: `name: Type(entry, …)` binds the
+# value, tests its type, and matches each listed field against a pattern of its
+# own. An entry without `=` takes the next field in declaration order (the order
+# the value is built in); `field = pattern` names one. Positional entries come
+# first, named ones after, and a field not listed is not tested. Patterns nest
+# all the way down, and every position takes the same forms: a binding, `_`, a
+# type, literals with `|` and `..`, and fields. A tuple's fields are matched by
+# position, with no type: `(a, b)`.
+#
+# One namespace per test: each program as written, its `main` renamed
+# `program`, checked by the [test] beside it.
+
+namespace CompilerTests::MatchPatterns::VariantFieldsByPosition
+
+import System
+import System::Test
+
+enum Node
+  enum Empty()
+  enum Seq(a: Node, b: Node)
+  enum Chr(lo: Int, hi: Int)
+
+fun size(n: Node): Int => match(n)
+  (_: Seq(_: Empty, rest)) => 100 + size(rest)
+  (_: Seq(x, y))           => size(x) + size(y)
+  (_: Chr(l, h)) if l == h => 1
+  (_: Chr)                 => 2
+  (_: Empty)               => 0
+
+fun program(): Int
+  let a = size(Seq(Empty(), Chr(3, 3)))
+  let b = size(Seq(Chr(1, 2), Seq(Empty(), Empty())))
+  ret a == 101 && b == 102 ? 0 : 1
+
+fun [test("variant fields by position")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::FieldsByNameAndMixed
+
+import System
+import System::Test
+
+enum Shape
+  enum Rect(w: Int, h: Int, label: String)
+  enum Circle(r: Int)
+
+fun describe(s: Shape): String => match(s)
+  (_: Rect(h = 0))            => "flat"
+  (_: Rect(w, label = "sq"))  => "square " + String(w)
+  (r: Rect(w, h))             => r.label + " " + String(w * h)
+  (_: Circle(r = 0))          => "dot"
+  (_: Circle(r))              => "circle " + String(r)
+
+fun program(): Int
+  let ok = describe(Rect(3, 0, "a")) == "flat"
+      && describe(Rect(4, 4, "sq")) == "square 4"
+      && describe(Rect(2, 5, "box")) == "box 10"
+      && describe(Circle(0)) == "dot"
+      && describe(Circle(7)) == "circle 7"
+  ret ok ? 0 : 1
+
+fun [test("fields by name, and positional then named")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::ClassFieldsLiteralsAndUnions
+
+import System
+import System::Test
+
+class Point(x: Int, y: Int)
+class Line(from: Point, to: Point, label: String|None)
+
+fun kind(v: Line|None): String => match(v)
+  (_: Line(_: Point(0, 0), to = p: Point(x = 1 | 2))) => "origin to x=" + String(p.x)
+  (_: Line(label = "main"))                           => "main"
+  (_: Line(label = n: String))                        => "labelled " + n
+  (_: Line(f, t))                                     => "plain " + String(f.x + t.y)
+  (_: None)                                           => "none"
+
+fun program(): Int
+  let ok = kind(Line(Point(0, 0), Point(2, 5), None)) == "origin to x=2"
+      && kind(Line(Point(0, 0), Point(3, 5), None)) == "plain 5"
+      && kind(Line(Point(1, 0), Point(2, 5), "main")) == "main"
+      && kind(Line(Point(1, 0), Point(2, 5), "aux")) == "labelled aux"
+      && kind(Line(Point(1, 3), Point(2, 5), None)) == "plain 6"
+      && kind(None) == "none"
+  ret ok ? 0 : 1
+
+fun [test("class fields, literals, and a union field")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::TupleFieldsAndRanges
+
+import System
+import System::Test
+
+class Entry(key: (:Int, :String), weight: Int)
+
+fun bucket(e: Entry|None): String => match(e)
+  (_: Entry((0 .. 9, s), 0))  => "small weightless " + s
+  (_: Entry((0 .. 9, s), _))  => "small " + s
+  (_: Entry((n, _), w))       => String(n + w)
+  (_: None)                   => "none"
+
+fun program(): Int
+  let ok = bucket(Entry((3, "a"), 0)) == "small weightless a"
+      && bucket(Entry((3, "b"), 2)) == "small b"
+      && bucket(Entry((30, "c"), 2)) == "32"
+      && bucket(None) == "none"
+  ret ok ? 0 : 1
+
+fun [test("tuple fields by position, and ranges")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::NestedAcrossSubjects
+
+import System
+import System::Test
+
+enum Node
+  enum Leaf(v: Int)
+  enum Pair(l: Node, r: Node)
+
+fun both(a: Int, b: Node): String => match(a, b)
+  (0, _: Leaf(0))                    => "zeros"
+  (n, _: Pair(_: Leaf(x), _: Leaf(y))) => String(n + x + y)
+  (_, _: Pair)                       => "deep pair"
+  (n, _: Leaf(v))                    => String(n * v)
+
+fun program(): Int
+  let ok = both(0, Leaf(0)) == "zeros"
+      && both(1, Pair(Leaf(2), Leaf(3))) == "6"
+      && both(1, Pair(Pair(Leaf(2), Leaf(3)), Leaf(4))) == "deep pair"
+      && both(3, Leaf(5)) == "15"
+  ret ok ? 0 : 1
+
+fun [test("patterns at every position of a multi-subject match")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::IrrefutableFieldsCover
+
+import System
+import System::Test
+
+enum Tree
+  enum Tip()
+  enum Fork(l: Tree, r: Tree)
+
+# `(_: Fork(l, r))` tests nothing beyond `Fork`, so it covers it: no else arm.
+fun depth(t: Tree): Int => match(t)
+  (_: Fork(_: Tip, _: Tip)) => 1
+  (_: Fork(l, r))           => 1 + deeper(depth(l), depth(r))
+  (_: Tip)                  => 0
+
+fun deeper(a: Int, b: Int): Int => a > b ? a : b
+
+fun program(): Int
+  ret depth(Fork(Fork(Tip(), Tip()), Tip())) == 2 ? 0 : 1
+
+fun [test("a pattern whose fields test nothing covers its type")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::TupleSubjectByNameAndPosition
+
+import System
+import System::Test
+
+# A tuple subject is matched field by field: `match(p)` is `match(left =
+# p.left, right = p.right)`, and an arm's entries are a pattern over it.
+fun span(p: (left: Int, right: Int)): String => match(p)
+  (left = 0, right = r)  => "from zero to " + String(r)
+  (l, r) if l > r        => "backwards"
+  (left = l)             => "from " + String(l)
+
+fun named(x: Int, y: Int): String => match(across = x, down = y)
+  (down = 0)   => "flat"
+  (across = 0) => "upright"
+  ()           => "slanted"
+
+fun program(): Int
+  let ok = span((0, 5)) == "from zero to 5" && span((7, 3)) == "backwards" && span((2, 9)) == "from 2"
+      && named(4, 0) == "flat" && named(0, 3) == "upright" && named(1, 1) == "slanted"
+  ret ok ? 0 : 1
+
+fun [test("a tuple subject, by name and by position")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::NamedTupleFields
+
+import System
+import System::Test
+
+class Box(span: (left: Int, right: Int), tag: String)
+
+fun width(b: Box|None): Int => match(b)
+  (_: Box(span = (left = 0, right = r))) => r
+  (_: Box((l, r)))                       => r - l
+  (_: None)                              => -1
+
+fun program(): Int
+  ret width(Box((0, 7), "a")) == 7 && width(Box((3, 7), "b")) == 4 && width(None) == -1 ? 0 : 1
+
+fun [test("named tuple fields inside a pattern")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::ParentLevelAcrossSubjects
+
+import System
+import System::Test
+
+enum Thing(id: Int)
+  enum Car(seats: Int)
+  enum Boat(hulls: Int)
+
+# `Thing` over `Car|Boat` matches either member, at any position.
+fun pair(x: Car|Boat, n: Int): Int => match(x, n)
+  (t: Thing, 0) => t.id
+  (t: Thing, m) => t.id * m
+
+fun program(): Int
+  ret pair(Car(3, 4), 0) == 3 && pair(Boat(5, 1), 2) == 10 ? 0 : 1
+
+fun [test("a parent level over sibling members, at a position")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::ParentLevelFields
+
+import System
+import System::Test
+
+enum Thing(id: Int)
+  enum Car(seats: Int)
+  enum Boat(hulls: Int)
+
+# A parent level over sibling members reads its own level's fields, whichever
+# member the value holds.
+fun idOf(x: Car|Boat|None): Int => match(x)
+  (_: Thing(id = i)) => i
+  (_: None)          => 0
+
+fun program(): Int
+  ret idOf(Car(3, 4)) + idOf(Boat(5, 1)) + idOf(None)
+
+fun [test("a parent level over sibling members reads its fields")] check(): None|TestFailure
+    ret assertEqInt(program(), 8, "program()")
+
+
+namespace CompilerTests::MatchPatterns::GenericValueAtAPosition
+
+import System
+import System::Test
+
+# A member held by value as a type parameter has its layout only after
+# monomorphisation, which is when every pattern is tested.
+fun pick<T>(a: Int|None, v: T|None): T|None => match(a, v)
+  (_: Int, x: T) => x
+  ()             => None
+
+fun program(): Int
+  ret match(pick<Int>(1, 7))
+    (i: Int) => i - 7
+    ()       => 1
+
+fun [test("a generic member held by value, at a position")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")

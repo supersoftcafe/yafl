@@ -342,10 +342,7 @@ fun wkExprKids<S>(x: PExpr, r: Resolver, s: S, w: Walk<S>): (s: S, x: PExpr, ch:
     |> (sb, rp) => (s = rp.s, x = with wx(withSubject = sb.x, withRepls = rp.x), ch = sb.ch || rp.ch)
   (mt: PeMatch) => wkExpr(mt.subject, r, s, w)
     |> (sj) => (sj, wkArms(mt.arms, r, sj.s, w))
-    |> (sj, as2) => (sj, as2, wkExprs(mt.matchExtra, r, as2.s, w))
-    |> (sj, as2, ex) => (s = ex.s,
-                         x = with mt(subject = sj.x, arms = as2.x, matchExtra = ex.x),
-                         ch = sj.ch || as2.ch || ex.ch)
+    |> (sj, as2) => (s = as2.s, x = with mt(subject = sj.x, arms = as2.x), ch = sj.ch || as2.ch)
   (o: PeLiteral) => (s = s, x = x, ch = false)
 
 # A trait-scope replacement that is not a class spec becomes None.
@@ -359,19 +356,17 @@ fun wkBlock<S>(bk: PeBlock, bs: Resolver, s: S, w: Walk<S>): (s: S, x: PExpr, ch
     |> (ss) => (ss, wkExpr(bk.blockValue, bs, ss.s, w))
     |> (ss, v) => (s = v.s, x = with bk(blockStmts = ss.x, blockValue = v.x), ch = ss.ch || v.ch)
 
-# MatchArm: its body and guard see its bindings; its type, literals and extra
-# positions see the match's scope.
+# MatchArm: its pattern sees the match's scope; its body and guard see every
+# name the pattern binds.
 fun wkArm<S>(s: S, a: PArm, r: Resolver, w: Walk<S>): (s: S, x: PArm, ch: Bool)
-  let ar = armBodyScope(a, r)
-  ret wkExpr(a.armBody, ar, s, w)
-    |> (b) => (b, wkSpecOpt(a.armType, r, b.s, w))
-    |> (b, t) => (b, t, wkLits(a.armLiterals, r, t.s, w))
-    |> (b, t, ls) => (b, t, ls, wkExprOpt(a.armGuard, ar, ls.s, w))
-    |> (b, t, ls, g) => (b, t, ls, g, wkPositions(a.armExtra, r, g.s, w))
-    |> (b, t, ls, g, ex) => (s = ex.s,
-                             x = with a(armBody = b.x, armType = t.x, armLiterals = ls.x,
-                                        armGuard = g.x, armExtra = ex.x),
-                             ch = b.ch || t.ch || ls.ch || g.ch || ex.ch)
+  let ps = wkPattern(s, a.armPattern, r, w)
+  let a1 = with a(armPattern = ps.x)
+  let ar = armBodyScope(a1, r)
+  ret wkExpr(a1.armBody, ar, ps.s, w)
+    |> (b) => (b, wkExprOpt(a1.armGuard, ar, b.s, w))
+    |> (b, g) => (s = g.s,
+                  x = with a1(armBody = b.x, armGuard = g.x),
+                  ch = ps.ch || b.ch || g.ch)
 
 fun wkLit<S>(s: S, lt: PLit, r: Resolver, w: Walk<S>): (s: S, x: PLit, ch: Bool) => match(lt)
   (le: PlExpr) => wkExpr(le.litExpr, r, s, w)
@@ -380,9 +375,22 @@ fun wkLit<S>(s: S, lt: PLit, r: Resolver, w: Walk<S>): (s: S, x: PLit, ch: Bool)
     |> (lo) => (lo, wkExpr(lr.rangeHi, r, lo.s, w))
     |> (lo, hi) => (s = hi.s, x = with lr(rangeLo = lo.x, rangeHi = hi.x), ch = lo.ch || hi.ch)
 
-fun wkPosition<S>(s: S, p: PPos, r: Resolver, w: Walk<S>): (s: S, x: PPos, ch: Bool) =>
-  wkSpecOpt(p.posType, r, s, w)
-    |> (t) => (s = t.s, x = with p(posType = t.x), ch = t.ch)
+# A pattern: each field read (under the binding it reads) and field pattern,
+# then its types and its literals (match.py _rewritten_pattern).
+fun wkPattern<S>(s: S, p: PPattern, r: Resolver, w: Walk<S>): (s: S, x: PPattern, ch: Bool)
+  let holder = ownBinding(p, r)
+  ret wkList(p.patFields, s, (s2, f) => wkPatternField(s2, f, holder, w))
+    |> (fs) => (fs, wkSpecOpt(p.patType, r, fs.s, w))
+    |> (fs, t) => (fs, t, wkSpecOpt(p.patValueType, r, t.s, w))
+    |> (fs, t, vt) => (fs, t, vt, wkLits(p.patLiterals, r, vt.s, w))
+    |> (fs, t, vt, ls) => (s = ls.s,
+                           x = with p(patFields = fs.x, patType = t.x, patValueType = vt.x, patLiterals = ls.x),
+                           ch = fs.ch || t.ch || vt.ch || ls.ch)
+
+fun wkPatternField<S>(s: S, f: PField, holder: Resolver, w: Walk<S>): (s: S, x: PField, ch: Bool) =>
+  wkExprOpt(f.fieldRead, holder, s, w)
+    |> (rd) => (rd, wkPattern(rd.s, f.fieldPattern, holder, w))
+    |> (rd, pt) => (s = pt.s, x = with f(fieldRead = rd.x, fieldPattern = pt.x), ch = rd.ch || pt.ch)
 
 fun wkTupEnt<S>(s: S, te: PTupEnt, r: Resolver, w: Walk<S>): (s: S, x: PTupEnt, ch: Bool) =>
   wkExpr(te.tupValue, r, s, w)
@@ -448,9 +456,6 @@ fun wkArms<S>(as2: List<PArm>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<PA
 
 fun wkLits<S>(ls: List<PLit>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<PLit>, ch: Bool) =>
   wkList(ls, s, (s2, x) => wkLit(s2, x, r, w))
-
-fun wkPositions<S>(ps: List<PPos>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<PPos>, ch: Bool) =>
-  wkList(ps, s, (s2, x) => wkPosition(s2, x, r, w))
 
 fun wkTupEnts<S>(es: List<PTupEnt>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<PTupEnt>, ch: Bool) =>
   wkList(es, s, (s2, x) => wkTupEnt(s2, x, r, w))

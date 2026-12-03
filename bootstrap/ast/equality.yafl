@@ -162,12 +162,24 @@ fun eqInterpPart(a: PInterpPart, b: PInterpPart) => match(a, b)
                               && x.ipText == y.ipText && eqLine(x.ipLine, y.ipLine)
   ()                       => false
 
-fun eqArm(a: PArm, b: PArm) => a.armName == b.armName
-    && eqSpecOpt(a.armType, b.armType)
-    && eqLits(a.armLiterals, b.armLiterals)
+# The pattern takes part at every depth (dataclass equality compares every
+# field of MatchArm, MatchPattern and MatchField).
+fun eqArm(a: PArm, b: PArm) => eqPattern(a.armPattern, b.armPattern)
     && eqExprOpt(a.armGuard, b.armGuard)
     && eqExpr(a.armBody, b.armBody)
     && eqLine(a.parmLine, b.parmLine)
+
+fun eqPattern(a: PPattern, b: PPattern): Bool => a.patName == b.patName
+    && eqSpecOpt(a.patType, b.patType)
+    && eqLits(a.patLiterals, b.patLiterals)
+    && eqBy(a.patFields, b.patFields, eqField)
+    && eqSpecOpt(a.patValueType, b.patValueType)
+    && eqLine(a.patLine, b.patLine)
+
+fun eqField(a: PField, b: PField): Bool => a.fieldName == b.fieldName
+    && eqPattern(a.fieldPattern, b.fieldPattern)
+    && eqExprOpt(a.fieldRead, b.fieldRead)
+    && eqLine(a.pfLine, b.pfLine)
 
 fun eqLit(a: PLit, b: PLit) => match(a, b)
   (x: PlExpr, y: PlExpr)   => eqExpr(x.litExpr, y.litExpr)

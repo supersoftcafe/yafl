@@ -26,9 +26,12 @@ from tests.testutil import _RUN_ENV, _CLANG_BUILD_FLAGS, _STATIC_LINK
 
 _REPO = Path(__file__).parent.parent.parent
 _BOOTSTRAP = _REPO / "bootstrap"
+# The nested match patterns (#164) appear in no shipped source yet, so their
+# [test] programs join the corpus: every pattern form, at every depth.
 _CORPUS = stdlib_files() \
         + sorted((_REPO / "examples").glob("*.yafl")) \
-        + sorted(_BOOTSTRAP.rglob("*.yafl"))
+        + sorted(_BOOTSTRAP.rglob("*.yafl")) \
+        + [_REPO / "compiler" / "yafl_tests" / "match_patterns.yafl"]
 
 
 class TestBootstrapAst(TestCase):

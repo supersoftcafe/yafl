@@ -944,16 +944,15 @@ fun aiArmNameLoop(as2, acc: List<String>): List<String>
                            acc,
                            Set(acc))
 
-# Every POSITION binds — position 0 on the arm, the rest on its PPos entries.
-# Miss the extras and each inlined copy redefines the same stack var, which is
-# an SSA single-definition violation.
+# Every pattern binds, at every position and depth. Miss one and each inlined
+# copy redefines the same stack var, which is an SSA single-definition
+# violation.
 fun aiArmNameLoopB(as2: List<PArm>, out, seen) =>
   fold(as2, (out = out, seen = seen), aiArmNameLoopStep).out
 
 fun aiArmNameLoopStep(st: (out: List<String>, seen: Set<String>), x: PArm) =>
-  aiOneName(x.armName, st.out, st.seen)
-  |> (o) => aiPosNames(x.armExtra, o.anOut, o.anSeen)
-    |> (p) => (out = p.anOut, seen = p.anSeen)
+  fold(sort(patternNames(x.armPattern)), (out = st.out, seen = st.seen),
+       (acc, n) => aiOneName(n, acc.out, acc.seen) |> (o) => (out = o.anOut, seen = o.anSeen))
 
 # Carries the builder THROUGH: it is linear, so the class holding it is
 # [linear] too, and each step consumes exactly one and yields the next.
@@ -962,14 +961,6 @@ class [final] AiNames(anOut: List<String>, anSeen: Set<String>)
 fun aiOneName(n, out, seen) => n != "" && n != "_" && !contains(seen, n)
   ? AiNames(append(out, n), add(seen, n))
   : AiNames(out, seen)
-
-fun aiPosNames(ps: List<PPos>, out, seen) =>
-  fold(ps, (out = out, seen = seen), aiPosNamesStep)
-    |> (r) => AiNames(r.out, r.seen)
-
-fun aiPosNamesStep(st: (out: List<String>, seen: Set<String>), x: PPos) =>
-  aiOneName(x.posName, st.out, st.seen)
-  |> (o) => (out = o.anOut, seen = o.anSeen)
 
 fun aiRenameArmsStmts(ss, suffix): List<PStmt>
   let bound = aiArmNamesStmts(ss)
@@ -993,19 +984,8 @@ fun aiArmRenCb(x, bound: List<String>, suffix): PExpr|None => match(x)
   (o: PExpr)    => None
 
 fun aiArmRenLoop(as2: List<PArm>, bound: List<String>, suffix: String, acc: List<PArm>) =>
-  fold(as2, acc, (a, x) => append(a,
-        with x(armName  = contains(bound, x.armName)
-                                  ? x.armName + suffix
-                                  : x.armName,
-                     armExtra = aiRenamePositions(x.armExtra,
-                                                  bound, suffix,
-                                                  List()))))
-
-fun aiRenamePositions(ps: List<PPos>, bound: List<String>, suffix: String, acc: List<PPos>) =>
-  fold(ps, acc, (a, x) => append(a,
-        contains(bound, x.posName)
-          ? with x(posName = x.posName + suffix)
-          : x))
+  fold(bound, Dict<String, String>(), (d, n) => put(d, n, n + suffix))
+    |> (renames) => fold(as2, acc, (a, x) => append(a, with x(armPattern = renamedPattern(x.armPattern, renames))))
 
 # Rename every let bound at the TOP of `stmts` (binding sites at any depth
 # with a matching name rename too, exactly like Python's walker).

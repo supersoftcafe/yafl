@@ -41,7 +41,7 @@ import pyast.expression as e
 import pyast.statement as s
 import pyast.typespec as t
 import pyast.resolver as g
-from pyast.match import MatchArm, MatchExpression
+from pyast.match import MatchArm, MatchExpression, MatchPattern
 from typing import NamedTuple
 
 
@@ -297,10 +297,10 @@ def __eq_member(st: s.EnumStatement, leaves: list, tag: str) -> s.FunctionStatem
                 cmp = one if cmp is None else e.TernaryExpression(lr, cmp, one, __false(lr))
         else:
             cmp = __true(lr)
-        inner_arms = [MatchArm(lr, f"{yn}@{tag}", t.NamedSpec(lr, leaf_name), cmp)]
+        inner_arms = [MatchArm(lr, MatchPattern(lr, f"{yn}@{tag}", t.NamedSpec(lr, leaf_name)), cmp)]
         if len(leaves) > 1:
-            inner_arms.append(MatchArm(lr, f"{on}@{tag}", t.NamedSpec(lr, st.name), __false(lr)))
-        arms.append(MatchArm(lr, f"{xn}@{tag}", t.NamedSpec(lr, leaf_name),
+            inner_arms.append(MatchArm(lr, MatchPattern(lr, f"{on}@{tag}", t.NamedSpec(lr, st.name)), __false(lr)))
+        arms.append(MatchArm(lr, MatchPattern(lr, f"{xn}@{tag}", t.NamedSpec(lr, leaf_name)),
                              MatchExpression(lr, right, arms=inner_arms)))
     body = e.BlockExpression(lr, [],
         e.TernaryExpression(lr, __op(lr, "bool", "yafl_ref_eq", left, right),
@@ -329,7 +329,7 @@ def __hash_member(st: s.EnumStatement, leaves: list, tag: str) -> s.FunctionStat
         for let in fields:
             acc = mix(acc, __call(lr, "hashOf",
                                   e.DotExpression(lr, __ref(lr, xn), __bare(let.name))))
-        arms.append(MatchArm(lr, f"{xn}@{tag}", t.NamedSpec(lr, leaf_name), acc))
+        arms.append(MatchArm(lr, MatchPattern(lr, f"{xn}@{tag}", t.NamedSpec(lr, leaf_name)), acc))
     value = __ref(lr, "value")
     cache = f"$dhc@{tag}"
     body = e.BlockExpression(lr,

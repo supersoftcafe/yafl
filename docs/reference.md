@@ -334,37 +334,61 @@ An anonymous function. The body is a single expression. Lambdas capture their en
 ### `match`
 
 ```
-match(<expr>(, <expr>)*)
-    (<pattern>(, <pattern>)*) [if <guard>] => <result>
+match(<subject>)
+    (<pattern>) [if <guard>] => <result>
     ...
-    ()                                     => <result>
+    ()                       => <result>
 ```
 
-Dispatches on the runtime type of one or more union values. Arms are indented
-beneath `match`. The first matching arm is taken.
+Dispatches on the runtime type, value and contents of a value. Arms are
+indented beneath `match`. The first matching arm is taken.
 
-- A pattern of the form `(name: Type)` matches only that type and binds the
-  matched value to `name`; `_` matches the type and discards the binding.
-- `()` is the ELSE arm: it matches anything and binds nothing. It must come
-  last, and it is what makes a match total.
-- An arm may carry a guard, `if <expr>`, evaluated after the bindings. A false
-  guard falls through to the NEXT arm, and a guarded arm covers nothing for
-  exhaustiveness.
+The subject is written as a tuple: `match(x)` matches `x`, and
+`match(a, b)` matches the tuple `(a, b)`. As everywhere, a tuple of one
+unnamed value is the value itself. Subjects may be named, `match(left = a,
+right = b)`, and are then matched like any tuple with field names.
 
-A comma is always POSITIONAL. With several subjects, an arm has one pattern per
-subject and all of them must match for the arm to be taken; a failing pattern
-falls through to the next arm, so arms are tried in order as written.
+An arm's parentheses hold its pattern the same way: `(p)` is the pattern `p`,
+and `(p, q)` matches a tuple's fields by position. A pattern is one of:
+
+- `name` — matches anything and binds it to `name`; `_` binds nothing.
+- `name: Type` — matches only that type and binds the matched value to `name`;
+  `_: Type` tests the type and discards the binding.
+- `name: Type(<entry>, …)` — as `name: Type`, and also matches the fields of
+  `Type` (see *Patterns inside patterns* below).
+- `(<entry>, …)` — matches the fields of the value's own type: a tuple's, by
+  position or by name.
+- literals — `0`, `'a'`, `"s"`, `1.5`, an inclusive range `lo .. hi`, or
+  several of them separated by `|`.
+
+`()` is the ELSE arm: it matches anything and binds nothing. It must come
+last, and it is what makes a match total.
+
+An arm may carry a guard, `if <expr>`, evaluated after the bindings. A false
+guard falls through to the NEXT arm, and a guarded arm covers nothing for
+exhaustiveness.
+
+With a tuple subject, every entry of an arm's pattern must match for the arm
+to be taken; a failing one falls through to the next arm, so arms are tried in
+order as written. The same rules apply at every level: the subject is just the
+outermost value.
 
 ```yafl
 match(a, b)
     (x: Spec, y: Spec) => eqSpec(x, y)
-    (x: Spec, y: None) => false
+    (x: Spec, _: None) => false
     ()                 => true
+
+match(left = a, right = b)
+    (left = _: None)   => 0
+    (right = n: Int)   => n
+    ()                 => 1
 ```
 
-Literal patterns match a primitive subject (Int, or String) by value. Several
-alternatives for ONE subject are separated by `|`, and an inclusive range is
-written `lo .. hi`:
+Literal patterns match a primitive value (Int, String, the fixed-width integers
+or the floats) by value, or the member of that type of a union value. Several
+alternatives are separated by `|`, and an inclusive range is written
+`lo .. hi`:
 
 ```yafl
 match(c)
@@ -374,9 +398,42 @@ match(c)
 
 ```yafl
 match(divide(10, 0))
-    (System::None) => System::print("error\n")
-    (result)       => System::print(result)
+    (_: None)      => System::print("error\n")
+    (result: Int)  => System::print(result)
 ```
+
+#### Patterns inside patterns
+
+A pattern looks inside the value it matches: `name: Type(<entry>, …)` binds
+the value, tests its type, and matches each listed field against a pattern of
+its own. Patterns nest to any depth, and every field takes every form above.
+
+- An entry without `=` takes the next field in declaration order — the order
+  the value is built in: `Pair(a, b)`.
+- `field = pattern` names one: `RChar(lo = l, hi = h)`.
+- Positional entries come first and named ones after, as in a call.
+- A field not listed is not tested.
+- A tuple's fields are matched with no type, by position or by name:
+  `(n, _)`, `(left = l)`.
+
+```yafl
+enum Node
+    enum Empty()
+    enum Seq(a: Node, b: Node)
+    enum Chr(lo: Int32, hi: Int32)
+
+fun simplify(n: Node): Node => match(n)
+    (_: Seq(_: Empty, rest))     => simplify(rest)
+    (_: Seq(first, b = _: Empty)) => simplify(first)
+    (_: Chr(lo = 'a' .. 'z'))    => n
+    (_: Chr(lo, hi)) if lo > hi  => Empty()
+    (other)                      => other
+```
+
+A field pattern reads only fields visible at the pattern's type: those declared
+at that level of an enum or a parent level. An arm whose field patterns test
+nothing — names and `_`, and types no narrower than their fields — covers its
+type for exhaustiveness; any other covers nothing, as a guarded arm does.
 
 ### Field access
 

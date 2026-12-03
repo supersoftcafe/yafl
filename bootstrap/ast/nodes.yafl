@@ -101,12 +101,9 @@ enum PExpr(peLine: PLine)
   enum PeLambda(lamParams: PStmt, lamBody: PExpr,
                 lamRet: Spec|None = None)
   enum PeBlock(blockStmts: List<PStmt>, blockValue: PExpr, blockTag: String)
-  # `subject` is position 0 and `matchExtra` the rest, mirroring PArm's split.
-  # Dispatch over several subjects is a SEQUENCE of checks per arm, not a
-  # decision tree: a failing check falls through to the next arm, which IS
-  # first-match-wins across positions.
-  enum PeMatch(subject: PExpr, arms: List<PArm>,
-               matchExtra: List<PExpr>)
+  # `subject` is the value matched: the one subject, or the tuple of them (a
+  # tuple of one value is the value). Each arm matches it against one pattern.
+  enum PeMatch(subject: PExpr, arms: List<PArm>)
   enum PeBuiltinOp(opType: Spec, opName: PExpr, opParams: PExpr)
   # `__builtin_pin_set__(subject, subject.field, value)`: pin, fill the field
   # only if it is empty, release; the field's old value, None when it stored.
@@ -190,15 +187,42 @@ enum PLit
   enum PlExpr(litExpr: PExpr)
   enum PlRange(rangeLo: PExpr, rangeHi: PExpr, plrLine: PLine)
 
-# One arm's pattern for a subject AFTER the first. Position 0 stays on PArm
-# itself, so a one-subject arm is byte-for-byte the node it always was and
-# every single-subject path is untouched by multi-subject support.
-class [final] PPos(posName: String, posType: Spec|None, pposLine: PLine, posNameAt: PLine)
+# A pattern, at any depth: an arm's, or a field's inside another (match.py
+# MatchPattern). `patName` is "" when it binds nothing. `patValueType` is the
+# type of the value it matches — the subject's, or a field's — inferred by
+# compile as a let's type is: what an untyped pattern binds at, and what its
+# type, literals and fields are checked against.
+class [final] PPattern(patName: String, patType: Spec|None, patLine: PLine, patNameAt: PLine,
+                       patLiterals: List<PLit>, patFields: List<PField>, patValueType: Spec|None)
 
-class [final] PArm(armName: String, armType: Spec|None,
-                   armBody: PExpr, armLiterals: List<PLit>,
-                   armGuard: PExpr|None, parmLine: PLine,
-                   armExtra: List<PPos>, armNameAt: PLine)
+# One entry of a pattern's field list (match.py MatchField): `field = pattern`
+# names the field; a bare pattern ("" field) takes the next field in
+# declaration order. `fieldRead` is the field read itself — `holder.field` on
+# the binding of the pattern it belongs to — built by compile once the type is
+# known, so every pass treats it as the expression it is.
+class [final] PField(fieldName: String, fieldPattern: PPattern, pfLine: PLine, fieldRead: PExpr|None)
+
+# One arm (match.py MatchArm): the pattern its match's value is matched
+# against, the body, and an optional guard — evaluated after the bindings; a
+# false guard falls through to the next arm, and a guarded arm covers nothing.
+class [final] PArm(armPattern: PPattern, armBody: PExpr, armGuard: PExpr|None, parmLine: PLine)
+
+# A pattern binding nothing, testing nothing: what `()` and `_` are.
+fun wildcard(lr: PLine): PPattern => PPattern("", None, lr, inventedAt(lr), List(), List(), None)
+
+# A pattern binding `name` (or nothing, for "") to a value of `ty`.
+fun typedPattern(name: String, ty: Spec|None, lr: PLine): PPattern =>
+  PPattern(name, ty, lr, inventedAt(lr), List(), List(), None)
+
+# The type a pattern binds, and reads fields, at: its own, or its value's.
+fun ownType(p: PPattern): Spec|None => match(p.patType)
+  (t2: Spec) => t2
+  ()         => p.patValueType
+
+fun bindsName(name: String): Bool => name != "" && name != "_"
+
+# A pattern that tests nothing: no type, no literals, no fields.
+fun isWildcard(p: PPattern): Bool => p.patType is None && isEmpty(p.patLiterals) && isEmpty(p.patFields)
 
 # ── statements ───────────────────────────────────────────────────────────────
 

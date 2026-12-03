@@ -236,5 +236,5 @@ def _leaves(st, inherited: list) -> list:
 
 
 def _arm(lr, binder: str, leaf_name: str, body):
-    from pyast.match import MatchArm
-    return MatchArm(lr, binder, t.NamedSpec(lr, leaf_name), body)
+    from pyast.match import MatchArm, MatchPattern
+    return MatchArm(lr, MatchPattern(lr, binder, t.NamedSpec(lr, leaf_name)), body)

@@ -340,8 +340,8 @@ fun main(): Int
         self.assertEqual("", result)
         self.assertIn("unreachable", errors,
             f"expected 'unreachable' in errors, got: {errors!r}")
-        self.assertIn("follows an else", errors,
-            f"expected specific unreachable reason, got: {errors!r}")
+        self.assertIn("everything it matches is matched before it", errors,
+            f"expected the unreachable reason, got: {errors!r}")
 
     def test_duplicate_variant_arm_errors(self):
         """Covering the same variant twice is flagged unreachable."""
@@ -411,8 +411,8 @@ fun main(): Int
         self.assertEqual("", result)
         self.assertIn("non-exhaustive", errors,
             f"expected 'non-exhaustive' in errors, got: {errors!r}")
-        self.assertIn("else arm", errors,
-            f"expected 'else arm' hint, got: {errors!r}")
+        self.assertIn("missing: any other value", errors,
+            f"expected what is missing, got: {errors!r}")
 
     def test_duplicate_literal_is_unreachable_error(self):
         """Two arms with the same literal value fail to compile."""
@@ -430,7 +430,7 @@ fun main(): Int
         self.assertEqual("", result)
         self.assertIn("unreachable", errors,
             f"expected 'unreachable' in errors, got: {errors!r}")
-        self.assertIn("literal value already matched", errors,
+        self.assertIn("everything it matches is matched before it", errors,
             f"expected specific reason, got: {errors!r}")
 
 

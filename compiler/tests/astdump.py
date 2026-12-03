@@ -72,6 +72,25 @@ def dump(statements) -> str:
     def line(depth: int, kind: str, node, extra: str):
         out.append(f"{'  ' * depth}{kind}|{_lr(node)}|{extra}")
 
+    def walk_literals(literals, depth: int):
+        for lit in (literals or ()):
+            if isinstance(lit, m.MatchRange):
+                line(depth, "Range", lit, "")
+                walk_expr(lit.lo, depth + 1)
+                walk_expr(lit.hi, depth + 1)
+            else:
+                walk_expr(lit, depth)
+
+    def walk_pattern(pos, depth: int):
+        line(depth, "Pattern", pos, f"{pos.name or ''}|{_ty(pos.type_spec)}")
+        walk_literals(pos.literals, depth + 1)
+        walk_fields(pos.fields, depth + 1)
+
+    def walk_fields(fields, depth: int):
+        for f in fields:
+            line(depth, "Field", f, f.field or "")
+            walk_pattern(f.pattern, depth + 1)
+
     def walk_expr(x, depth: int):
         if x is None:
             line(depth, "None", None, "")
@@ -124,15 +143,8 @@ def dump(statements) -> str:
             line(depth, "Match", x, "")
             walk_expr(x.subject, depth + 1)
             for arm in x.arms:
-                extra = f"{arm.name or ''}|{_ty(arm.type_spec)}"
-                line(depth + 1, "Arm", arm, extra)
-                for lit in (arm.literals or ()):
-                    if isinstance(lit, m.MatchRange):
-                        line(depth + 2, "Range", lit, "")
-                        walk_expr(lit.lo, depth + 3)
-                        walk_expr(lit.hi, depth + 3)
-                    else:
-                        walk_expr(lit, depth + 2)
+                line(depth + 1, "Arm", arm, "")
+                walk_pattern(arm.pattern, depth + 2)
                 if arm.guard is not None:
                     line(depth + 2, "Guard", arm, "")
                     walk_expr(arm.guard, depth + 3)

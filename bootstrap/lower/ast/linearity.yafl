@@ -533,27 +533,21 @@ fun armCountsStep(st: (subj: LinOut, first: Bool, merged: LinCnt), x: PArm, env,
     : cntMerge(st.merged, o.loCnt, lr, o.loErrs)
       |> (m) => (subj = with m(loCnt = st.subj.loCnt), first = false, merged = m.loCnt)
 
+# The arm's body sees every name its pattern binds; the pattern's own binding
+# takes on the obligations of a linear type.
 fun oneArmCount(a: PArm, env, r, acc)
-  let bound = armBindsLinear(a, r)
-  let armEnv = bound ? envPut(env, a.armName, armTypeOf(a)) : env
-  let armR = a.armName != "" && a.armName != "_"
-    ? bindingScope(a, a.armType, r)
-    : r
-  let o = linCount(a.armBody, armEnv, armR, acc)
-  if !bound
-    ret o
-  let errs = discharge(a.armName, linLeaves(a.armType, r), o.loCnt.lcCounts,
-                       a.parmLine, false, o.loErrs)
-  ret LinOut(popObligations(linLeaves(a.armType, r), a.armName,
-                            o.loCnt),
-             errs)
-
-fun armBindsLinear(a: PArm, r)
-  ret a.armName != "" && a.armName != "_" && carriesLinearity(a.armType, r)
-
-fun armTypeOf(a: PArm) => match(a.armType)
-  (t2: Spec) => t2
-  ()         => STuple(a.parmLine, List())   # unreachable when bound
+  let p = a.armPattern
+  let linear = match(p.patType)
+    (t2: Spec) => bindsName(p.patName) && carriesLinearity(t2, r) ? t2 : None
+    ()         => None
+  let armEnv = match(linear)
+    (t2: Spec) => envPut(env, p.patName, t2)
+    ()         => env
+  let o = linCount(a.armBody, armEnv, armBodyScope(a, r), acc)
+  ret match(linear)
+    (t2: Spec) => LinOut(popObligations(linLeaves(t2, r), p.patName, o.loCnt),
+                         discharge(p.patName, linLeaves(t2, r), o.loCnt.lcCounts, a.parmLine, false, o.loErrs))
+    ()         => o
 
 fun popObligations(ls: List<String>, name, c: LinCnt) =>
   fold(ls, c, (a, x) => cntDrop(a, oblKey(name, x)))

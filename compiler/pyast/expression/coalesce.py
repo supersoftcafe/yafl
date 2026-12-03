@@ -149,7 +149,7 @@ class CoalesceExpression(Expression):
         abort. So when the receiver supplies nothing, the node supplies its own
         type, which is that join by construction.
         """
-        from pyast.match import MatchArm, MatchExpression
+        from pyast.match import MatchArm, MatchExpression, MatchPattern
         from pyast.expression.access import NamedExpression
         lr = self.line_ref
         # The binder is keyed on the FALLBACK's position, not this node's.
@@ -168,8 +168,8 @@ class CoalesceExpression(Expression):
         # BASE being keyed on the fallback's position.
         uniq = self.fallback.line_ref.hash6()
         binder = f"$qq{uniq}"
-        hit = MatchArm(lr, binder, narrowed, NamedExpression(lr, binder))
-        els = MatchArm(lr, None, None, self.fallback)
+        hit = MatchArm(lr, MatchPattern(lr, binder, narrowed), NamedExpression(lr, binder))
+        els = MatchArm(lr, MatchPattern(lr, None, None), self.fallback)
         target = expected_type if expected_type is not None else self.get_type(resolver)
         return MatchExpression(lr, self.subject, [hit, els]).compile(resolver, target)
 
