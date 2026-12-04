@@ -11,6 +11,7 @@ import System::Log
 
 import Bootstrap::Ast
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::LiteralDiscovery
 import Bootstrap::Lower::Ast
 import Bootstrap::Lower::Ir
 import Bootstrap::Parse
@@ -279,10 +280,10 @@ let ccStaticRoundLimit = 4
 # every initialiser and call that reads it (#169), so both stages run again
 # while globals settle (at most ccLiteralPassLimit passes).
 fun [tail] ccLiteralsAndStatics(a: CgApp, inl: OptimiserOpts, counter: Int, pass: Int): CgApp
-  let lazy = ldLazyGlobals(a)
+  let lazy = lazyGlobals(a)
   let a2 = inl.opLiterals ? timed("o1", "literal_calls." + String(pass), () => ccLiteralRounds(a, inl.opStepBudget, 0)) : a
   let out = timed("o1", "static_rounds." + String(pass), () => ccStaticRounds(a2, 0, counter))
-  ret inl.opLiterals && pass + 1 < ccLiteralPassLimit && ldLazyGlobals(out.app) < lazy
+  ret inl.opLiterals && pass + 1 < ccLiteralPassLimit && lazyGlobals(out.app) < lazy
     ? ccLiteralsAndStatics(out.app, inl, out.counter, pass + 1)
     : out.app
 

@@ -13,6 +13,7 @@ import Bootstrap::Ast
 
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::LiteralDiscovery
 import Bootstrap::Parse
 import Bootstrap::StdlibCandidates
 
@@ -29,23 +30,23 @@ fun siResolveGlobal(g2: CgGlobal, a: CgApp)
     (init: RParam) => match(init)
       (ns: RpNewStruct) => match(siResolvedConstants(init, a))
         (r: RParam)  => with g2(globalInit = r)
-        (e: LdFail)  => g2
+        (e: Stop)  => g2
       (o: RParam)       => g2
     ()              => g2
 
 # `val` with each global it reads replaced by that global's constant (literal
 # discovery's reading of it).
-fun siResolvedConstants(val: RParam, a: CgApp): RParam|LdFail => match(val)
-  (gv: RpGlobalVar) => ldGlobalValue(a, gv.name) ?> (v: LdVal) =>
-    ldEmit(a, ldStEmpty, ldEmNew(Dict(), 0, ldStaticPrefix, Dict()), v, gv.fieldType, true)
-      ?> (out: LdEmitted) => out.edRp
-  (ns: RpNewStruct) => fold<RpNamedValue, List<RpNamedValue>|LdFail>(ns.values, List<RpNamedValue>(),
-                            (acc: List<RpNamedValue>|LdFail, nv) => acc ?> (got: List<RpNamedValue>) =>
+fun siResolvedConstants(val: RParam, a: CgApp): RParam|Stop => match(val)
+  (gv: RpGlobalVar) => globalValue(a, gv.name) ?> (v: Value) =>
+    emit(a, emptyState, newEmitter(Dict(), 0, staticPrefix, Dict()), v, gv.fieldType, true)
+      ?> (out: Emitted) => out.param
+  (ns: RpNewStruct) => fold<RpNamedValue, List<RpNamedValue>|Stop>(ns.values, List<RpNamedValue>(),
+                            (acc: List<RpNamedValue>|Stop, nv) => acc ?> (got: List<RpNamedValue>) =>
                               siResolvedConstants(nv.value, a) ?> (r: RParam) => append(got, with nv(value = r)))
     ?> (vs: List<RpNamedValue>) => RpNewStruct(vs)
   (i: RpInteger)    => val
   (s2: RpString)    => val
-  (o: RParam)       => LdFail(ldOpaque)
+  (o: RParam)       => Stop(opaque)
 
 # ── the -O1 half (promote_static_objects + inline_single_use_globals +
 # convert_static_objects_pass) ────────────────────────────────────────────────
@@ -71,24 +72,24 @@ class [final] SiPromoAcc(saKnown: Dict<Int, String>, saCounter: Int, saGlobals: 
 
 fun siPromoteOne(f: CgFunction, a: CgApp,
                  counter: Int): (fn: CgFunction, globals: List<CgGlobal>, counter: Int)
-  let made = ldConstsOf(a, ldStEmpty, f.fnOps)
-  let conses = ldConstructions(f.fnOps, ldOnce(f.fnOps))
-  let out = fold(conses, SiPromoAcc(Dict(), counter, List(), Dict()), (acc, cons) => match(get(made.coConsts.lcValues, cons.cnName))
-    (v: LdVal) => siPromoteValue(a, made.coSt, acc, cons.cnName, v)
+  let made = constantsOf(a, emptyState, f.fnOps)
+  let conses = constructions(f.fnOps, assignedOnce(f.fnOps))
+  let out = fold(conses, SiPromoAcc(Dict(), counter, List(), Dict()), (acc, cons) => match(get(made.constants.values, cons.register))
+    (v: Value) => siPromoteValue(a, made.state, acc, cons.register, v)
     ()         => acc)
   if isEmpty(out.saPromoted)
     ret (f, List(), counter)
   let ops = fold(f.fnOps, Array<Op>(), (arr, op) => siPromotedOp(arr, op, out.saPromoted))
   ret (cgFunctionWith(f, ops, f.fnStackVars), out.saGlobals, out.saCounter)
 
-fun siPromoteValue(a: CgApp, st: LdSt, acc: SiPromoAcc, name: String, v: LdVal): SiPromoAcc
-  ret match(ldEmit(a, st, ldEmNew(acc.saKnown, acc.saCounter, "$si$", Dict()), v, CgDataPointer(false), false))
-    (out: LdEmitted) => SiPromoAcc(fold(keys(out.edEm.emNames), acc.saKnown,
-                                   (d, k) => put(d, k, get(out.edEm.emNames, k) ?? "")),
-                              out.edEm.emCounter,
-                              concat(acc.saGlobals, out.edEm.emGlobals),
-                              put(acc.saPromoted, name, out.edRp))
-    (e: LdFail)      => acc
+fun siPromoteValue(a: CgApp, st: RunState, acc: SiPromoAcc, name: String, v: Value): SiPromoAcc
+  ret match(emit(a, st, newEmitter(acc.saKnown, acc.saCounter, "$si$", Dict()), v, CgDataPointer(false), false))
+    (out: Emitted) => SiPromoAcc(fold(keys(out.emitter.statics), acc.saKnown,
+                                   (d, k) => put(d, k, get(out.emitter.statics, k) ?? "")),
+                              out.emitter.counter,
+                              concat(acc.saGlobals, out.emitter.globals),
+                              put(acc.saPromoted, name, out.param))
+    (e: Stop)      => acc
 
 fun siPromotedOp(arr: Array<Op>, op: Op, promoted: Dict<String, RParam>): Array<Op> => match(op)
   (no: OpNewObject) => match(no.newObjRegister)
