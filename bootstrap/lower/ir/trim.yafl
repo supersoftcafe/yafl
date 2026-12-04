@@ -2,8 +2,9 @@
 # lowering/trim.py: drop functions/objects/globals not reachable from
 # __entrypoint__, via the reference model (ir/references.yafl), worklist to a
 # fixpoint; the survivors rebuild in SORTED name order, exactly like Python's
-# `sorted(to_app.*)` — C emission order depends on it).
-namespace Bootstrap::Lower::Ir
+# `sorted(to_app.*)` — C emission order depends on it). The same model
+# answers which functions are recursive and which have their address taken.
+namespace Bootstrap::Lower::Ir::Trim
 
 import System
 import System::Containers
@@ -13,107 +14,45 @@ import Bootstrap::Lower::Ast
 import Bootstrap::StdlibCandidates
 
 
-
 # ── the worklist fixpoint ────────────────────────────────────────────────────
 
-fun removedUnusedStuff(a: CgApp): CgApp => trimLoop(a, ssFunction1("__entrypoint__"), ssEmpty())
-
-fun [tail] trimLoop(a: CgApp, scanSets: ScanSets, toApp: ScanSets): CgApp
-  let fromGlobals = fold(setNames(scanSets.ssGlobals), ssEmpty(),
-                         (acc, n) => ssUnion(acc, scanAppGlobal(a, n)))
-  let fromObjects = fold(setNames(scanSets.ssObjects), fromGlobals,
-                         (acc, n) => ssUnion(acc, scanAppObject(a, n)))
-  let seenSets = ssUnion(scanSets, fold(setNames(scanSets.ssFunctions), fromObjects,
-                         (acc, n) => ssUnion(acc, scanAppFunction(a, n))))
+# What `scanSets` references, added to what is kept, until a round finds
+# nothing new; then the kept entities, in sorted name order (Python
+# `sorted(...)`): the deterministic emission order the C contract pins.
+fun [tail] _removedUnusedStuff(app: CgApp, scanSets: ScanSets, toApp: ScanSets): CgApp
+  let fromGlobals = fold(
+      setNames(scanSets.ssGlobals), ssEmpty(),
+      (acc, name) => match(appGlobal(app, name))
+        (global: CgGlobal) => ssUnion(acc, scanGlobal(global))
+        () => acc)
+  let fromObjects = fold(
+      setNames(scanSets.ssObjects), fromGlobals,
+      (acc, name) => match(appObject(app, name))
+        (object: CgObject) => ssUnion(acc, scanObject(object))
+        () => acc)
+  let fromFunctions = fold(
+      setNames(scanSets.ssFunctions), fromObjects,
+      (acc, name) => match(appFunction(app, name))
+        (function: CgFunction) => ssUnion(acc, scanFunction(function))
+        () => acc)
+  let seenSets = ssUnion(scanSets, fromFunctions)
   let newScanSets = ssSub(seenSets, toApp)
-  ret ssIsEmpty(newScanSets)
-    ? trimRebuild(a, toApp)
-    : trimLoop(a, newScanSets, ssUnion(seenSets, toApp))
+  if !ssIsEmpty(newScanSets)
+    ret _removedUnusedStuff(app, newScanSets, ssUnion(seenSets, toApp))
+  ret appOf(
+      fold(setNames(toApp.ssFunctions), List<CgFunction>(), (kept, name) => appendSome(kept, appFunction(app, name))),
+      fold(setNames(toApp.ssObjects), List<CgObject>(), (kept, name) => appendSome(kept, appObject(app, name))),
+      fold(setNames(toApp.ssGlobals), List<CgGlobal>(), (kept, name) => appendSome(kept, appGlobal(app, name))))
 
-fun scanAppGlobal(a: CgApp, name: String) => match(appGlobal(a, name))
-  (g2: CgGlobal) => scanGlobal(g2)
-  ()              => ssEmpty()
+fun removedUnusedStuff(app: CgApp): CgApp
+  ret _removedUnusedStuff(app, ssFunction1("__entrypoint__"), ssEmpty())
 
-fun scanAppObject(a: CgApp, name: String) => match(appObject(a, name))
-  (o: CgObject) => scanObject(o)
-  ()             => ssEmpty()
-
-fun scanAppFunction(a: CgApp, name: String) => match(appFunction(a, name))
-  (f: CgFunction) => scanFunction(f)
-  ()               => ssEmpty()
-
-# Survivors rebuild in SORTED name order (Python `sorted(...)`) — the
-# deterministic emission order the C contract pins.
-fun trimRebuild(a: CgApp, toApp: ScanSets) => appOf(
-    trimPick(setNames(toApp.ssFunctions), (n) => appFunction(a, n)),
-    trimPickObjects(setNames(toApp.ssObjects), a),
-    trimPickGlobals(setNames(toApp.ssGlobals), a))
-
-# The picked entities keep the (sorted) name order they were asked for — it
-# becomes their emission order.
-fun trimPick(names: List<String>, get: (:String): CgFunction|None)
-  ret trimPickLoop(names, get,
-                         List())
-
-fun trimPickLoop(ns: List<String>, get: (:String): CgFunction|None,
-                 acc: List<CgFunction>) => fold(ns, acc, (a, n) => appendSome(a, get(n)))
-
-
-
-fun trimPickObjects(names: List<String>, a: CgApp)
-  ret trimPickObjLoop(names, a, List())
-
-fun trimPickObjLoop(ns: List<String>, a: CgApp,
-                    acc: List<CgObject>) => fold(ns, acc, (out, n) => appendSome(out, appObject(a, n)))
-
-fun trimPickGlobals(names: List<String>, a: CgApp)
-  ret trimPickGlbLoop(names, a, List())
-
-fun trimPickGlbLoop(ns: List<String>, a: CgApp,
-                    acc: List<CgGlobal>) => fold(ns, acc, (out, n) => appendSome(out, appGlobal(a, n)))
-
-# ── addressTakenFunctions (trim.py address_taken_functions) ─────────────────
-# Internal functions whose ADDRESS escapes as a value: every reference except
-# the callee slot of a direct call and a vtable slot (the virtual call sites
-# enumerate those). Such a function can be called from a site the IR cannot
-# enumerate — through a closure, a union slot, the runtime — so nothing may
-# be assumed about the arguments it receives. Same scan model as the
-# dead-code pass.
-
-fun addressTakenFunctions(a: CgApp): StrSet
-  let fromOps = fold(appFunctions(a), setEmpty(), (acc, f) => fold(f.fnOps, acc, atfOp))
-  ret fold(appGlobals(a), fromOps, atfGlobal)
-
-fun atfOp(acc: StrSet, op) => match(op)
-  (c: OpCall) => match(c.callFunction)
-    (gf: RpGlobalFunction) => atfCallSite(acc, c, gf)
-    (o: RParam)            => setUnion(acc, scanOp(op).ssFunctions)
-  (o2: Op)    => setUnion(acc, scanOp(op).ssFunctions)
-
-fun atfCallSite(acc: StrSet, c: OpCall, gf: RpGlobalFunction)
-  let s1 = setUnion(acc, scanRParam(c.callParameters).ssFunctions)
-  let s2 = match(c.callRegister)
-    (reg: RParam) => setUnion(s1, scanRParam(reg).ssFunctions)
-    ()             => s1
-  ret match(gf.object)
-    (obj: RParam) => setUnion(s2, scanRParam(obj).ssFunctions)
-    ()             => s2
-
-fun atfGlobal(acc: StrSet, g2: CgGlobal)
-  let s1 = match(g2.globalLazyInitFunction)
-    (name: String) => setAdd(acc, name)
-    ()              => acc
-  ret match(g2.globalInit)
-    (init: RParam) => setUnion(s1, scanRParam(init).ssFunctions)
-    ()              => s1
 
 # ── recursiveFunctions (trim.py recursive_functions) ────────────────────────
 # Internal functions on a cycle of the reference graph: each reaches itself,
 # directly or through other functions, closures among them. Inlining one only
 # unrolls the recursion, a level per round, so no inlining policy takes them.
-# The graph changes between rounds, so each round recomputes this. Same scan
-# model as the dead-code pass above, so they can never disagree about what
-# references what.
+# The graph changes between rounds, so each round recomputes this.
 fun recursiveFunctions(app: CgApp): Set<String>
   # Named walks, not a lambda `fold`: a fold over a List into a Set can match
   # both the List and the Set overload.
@@ -128,3 +67,34 @@ fun recursiveFunctions(app: CgApp): Set<String>
           appFunctions(app), Dict<String, List<String>>(),
           (acc, function) => put(acc, function.fnName, setNames(scanFunction(function).ssFunctions))))
   ret components(ceCyclicSccs(ceSccs(edges), edges, List()), Set())
+
+
+# ── addressTakenFunctions (trim.py address_taken_functions) ─────────────────
+# Internal functions whose ADDRESS escapes as a value: every reference except
+# the callee slot of a direct call and a vtable slot (the virtual call sites
+# enumerate those). Such a function can be called from a site the IR cannot
+# enumerate — through a closure, a union slot, the runtime — so nothing may
+# be assumed about the arguments it receives.
+fun addressTakenFunctions(app: CgApp): StrSet
+  fun takenByOp(taken: StrSet, op: Op): StrSet
+    ret match(op)
+      (call: OpCall(callFunction = global: RpGlobalFunction)) => setUnion(
+          taken, scanRParam(call.callParameters).ssFunctions)
+          |> (withArgs) => referenced(withArgs, call.callRegister)
+          |> (withRegister) => referenced(withRegister, global.object)
+      () => setUnion(taken, scanOp(op).ssFunctions)
+
+  fun takenByGlobal(taken: StrSet, global: CgGlobal): StrSet
+    let withInitFunction = match(global.globalLazyInitFunction)
+      (name: String) => setAdd(taken, name)
+      () => taken
+    ret referenced(withInitFunction, global.globalInit)
+
+  # The functions an optional value references, added.
+  fun referenced(taken: StrSet, value: RParam|None): StrSet
+    ret match(value)
+      (present: RParam) => setUnion(taken, scanRParam(present).ssFunctions)
+      () => taken
+
+  let fromOps = fold(appFunctions(app), setEmpty(), (taken, function) => fold(function.fnOps, taken, takenByOp))
+  ret fold(appGlobals(app), fromOps, takenByGlobal)
