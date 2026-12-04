@@ -5,48 +5,39 @@
 # so trim keeps the function after the inliner has taken every direct call
 # of it. Dropping the entry lets trim remove it. Instance/`implements` checks
 # are untouched (they use implements_array, not the function table).
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::VtableTrim
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
-
 import Bootstrap::Ir
-import Bootstrap::Parse
+import Bootstrap::Lower::Ir
 
+fun trimUnusedVtableSlots(app: CgApp): CgApp
+  # The virtual slots a value names, added.
+  fun usedBy(used: StrSet, value: RParam): StrSet
+    ret fold(
+        rpFlatten(value, true), used,
+        (acc, param) => match(param)
+          (virtual: RpVirtualFunction) => setAdd(acc, virtual.name)
+          () => acc)
 
+  # Objects keep their app order — it is their emission order.
+  fun trimmed(acc: (objects: List<CgObject>, changed: Bool), object: CgObject,
+      used: StrSet): (objects: List<CgObject>, changed: Bool)
+    let kept = filter(object.objFunctions, (slot) => setHas(used, slot.slotVirtualName))
+    ret sameLen(kept, object.objFunctions) ? (append(acc.objects, object), acc.changed)
+        : (append(acc.objects, with object(objFunctions = kept)), true)
 
-fun trimUnusedVtableSlots(a): CgApp
-  let fromFns = fold(appFunctions(a), setEmpty(), vtuFunction)
-  let used = fold(appGlobals(a), fromFns, vtuGlobal)
-  let out = fold(appObjects(a),
-                 (List(), false),
-                 (acc, o) =>
-                   vtuObject(acc, o, used))
-  ret out.changed
-    ? appOf(appFunctions(a), out.objs, appGlobals(a))
-    : a
-
-fun vtuFunction(acc: StrSet, f: CgFunction)
-  ret fold(f.fnOps, acc, (a2, op) =>
-        fold(opAllParams(op), a2, (a3, p) =>
-          fold(rpFlatten(p, true), a3, vtuAddVirtual)))
-
-fun vtuGlobal(acc, g2: CgGlobal) => match(g2.globalInit)
-  (init: RParam) => fold(rpFlatten(init, true), acc, vtuAddVirtual)
-  ()              => acc
-
-fun vtuAddVirtual(acc, p) => match(p)
-  (vf: RpVirtualFunction) => setAdd(acc, vf.name)
-  (o: RParam)             => acc
-
-fun vtuObject(acc: (objs: List<CgObject>, changed: Bool), o: CgObject,
-              used: StrSet): (objs: List<CgObject>, changed: Bool)
-  let kept = filter(o.objFunctions,
-                    (s2) => setHas(used, s2.slotVirtualName))
-  ret !sameLen(kept, o.objFunctions)
-    # Objects keep their app order — it is their emission order.
-    ? (append(acc.objs, with o(objFunctions = kept)),
-       true)
-    : (append(acc.objs, o), acc.changed)
+  let fromFunctions = fold(
+      appFunctions(app), setEmpty(),
+      (used, function) => fold(function.fnOps, used, (acc, op) => fold(opAllParams(op), acc, usedBy)))
+  let used = fold(
+      appGlobals(app), fromFunctions,
+      (acc, global) => match(global.globalInit)
+        (init: RParam) => usedBy(acc, init)
+        () => acc)
+  let out = fold(
+      appObjects(app), (objects = List<CgObject>(), changed = false), (acc, object) => trimmed(acc, object, used))
+  ret out.changed ? appOf(appFunctions(app), out.objects, appGlobals(app)) : app
