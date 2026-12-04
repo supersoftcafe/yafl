@@ -9,42 +9,33 @@
 # strand its other edge as unreachable code — harmless, and a folded
 # function is re-stripped so the dropped arm stops pinning otherwise-dead
 # functions against the reachability prune.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::KnownTags
 
 import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir
 
+fun resolveKnownTags(app: CgApp): CgApp
+  fun resolveFunction(function: CgFunction): CgFunction
+    let defs = singleDefs(function)
+    let walked = fold(
+        function.fnOps, (ops = Array<Op>(), folded = false),
+        (acc, op) => match(op, staticCondition(op, defs))
+          # Taken: `Jump(label)`; never taken: the guard evaporates.
+          (jump: OpJumpIf, condition: Int) => (
+              ops = condition != 0 != jump.jumpIfInvert ? push(acc.ops, OpJump(Dict(), jump.jumpIfLabel)) : acc.ops,
+              folded = true)
+          () => (ops = push(acc.ops, op), folded = acc.folded))
+    if !walked.folded
+      ret function
+    ret cgFunctionStripUnusedOperations(cgFunctionWith(function, walked.ops, function.fnStackVars))
 
+  # A branch's condition, when SSA decides it statically.
+  fun staticCondition(op: Op, defs: SsaDefs): Int|None
+    ret match(op)
+      (jump: OpJumpIf) => staticInt(jump.jumpIfCondition, defs)
+      () => None
 
-fun resolveKnownTags(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(a), ktFunction))
-
-fun ktFunction(f)
-  let defs = singleDefs(f)
-  let walked = ktWalk(arrayStream(f.fnOps), defs,
-                        Array<Op>(), false)
-  if !walked.folded
-    ret f
-  ret cgFunctionStripUnusedOperations(cgFunctionWith(f, walked.ops,
-                                                     f.fnStackVars))
-
-# Stream-driven (storage-agnostic). Error arm unreachable: Never.
-fun [tail] ktWalk<S>(s: S, defs: SsaDefs,
-                     acc, folded: Bool): (ops: Array<Op>, folded: Bool) where Stream<S, Op, Never>
-  let r = streamNext<S, Op, Never>(s)
-  ret match(r.value)
-    (ok: Ok<Op | None, Never>) => match(ok.value)
-      (cur: Op) => match(cur)
-        (ji: OpJumpIf) => match(staticInt(ji.jumpIfCondition, defs))
-          (cond: Int) => ktWalk(r.stream, defs, ktHarden(acc, ji, cond), true)
-          ()          => ktWalk(r.stream, defs, push(acc, cur), folded)
-        (o: Op)        => ktWalk(r.stream, defs, push(acc, cur), folded)
-      (n: None) => (acc, folded)
-    (er: Error<Op | None, Never>) => (acc, folded)
-
-# Taken: `Jump(label)`; never taken: the guard evaporates.
-fun ktHarden(acc, ji: OpJumpIf,
-             cond: Int): Array<Op> => (cond != 0) != ji.jumpIfInvert
-  ? push(acc, OpJump(Dict(), ji.jumpIfLabel))
-  : acc
+  ret appWithFunctions(app, powerMap(appFunctions(app), resolveFunction))
