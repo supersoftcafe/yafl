@@ -32,187 +32,90 @@ fun checkMatch(mt: PeMatch, r: Resolver, expected: Spec|None): Set<PErr>
 fun checkArm(a: PArm, r: Resolver, expected: Spec|None): Set<PErr>
   let scope = armBodyScope(a, r)
   ret union(union(patternErrors(a.armPattern, r), checkExpr(a.armBody, scope, expected)),
-            union(armGuardErrs(a, scope, r), elseGuardErr(a)))
+            armGuardErrs(a, scope))
 
 # ── Pattern checks ───────────────────────────────────────────────────────────
 # What is wrong with a pattern, at any depth: its type must be one its value
-# can hold, and one generated code can tell apart; its values must be ones the
-# value, or one member of it, can be compared with; and its fields must be
-# right (match.py _pattern_errors).
-fun patternErrors(p: PPattern, r: Resolver): Set<PErr> =>
-  union(union(checkSpecOpt(p.patType, r), typeErrors(p, r)),
-        union(valueErrors(p, r), fieldErrors(p, r)))
+# can hold, and one generated code can tell apart; its comparison must be one
+# the value can make; and its fields must be right (match.py _pattern_errors).
+fun patternErrors(p: PPattern, r: Resolver): Set<PErr>
+  # A pattern with fields needs one type with fields; each entry names a field
+  # of it, once; and each field's pattern is checked in turn.
+  fun fieldErrors(p: PPattern, r: Resolver): Set<PErr>
+    if isEmpty(p.patFields)
+      ret noErrs()
+    ret match(ownType(p))
+      (cm: SCombination) => oneErr(p.patLine, needsOneType)
+      (own: Spec)        => fieldsErrors(p, own, r)
+      ()                 => oneErr(p.patLine, needsOneType)
 
-fun typeErrors(p: PPattern, r: Resolver): Set<PErr> => match(p.patType, p.patValueType)
-  (pt: Spec, vt: Spec) => !canMatch(pt, vt, r)
-    ? oneErr(p.patLine, "this pattern's type can never match the value here")
-    : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt))
-      ? oneErr(p.patLine, "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all")
-      : indistinguishable(pt, vt, r)
-        ? oneErr(p.patLine, "a union holding two foreign classes cannot tell them apart")
-        : noErrs()
-  ()                   => noErrs()
+  fun fieldsErrors(p: PPattern, own: Spec, r: Resolver): Set<PErr>
+    let holder = ownBinding(p, r)
+    let hasOrder = !(fieldOrder(own, r) is None)
+    ret fold(p.patFields, (seen = Set<String>(), errs = noErrs()),
+             (st, f) => fieldErrorsStep(st, f, holder, hasOrder)).errs
 
-# Whether a pattern names a foreign class its union value cannot tell apart. A
-# foreign class carries no vtable of ours: it is recognised as the member none
-# of the others' tests claims, which works for one such member of a union, not
-# two.
-fun indistinguishable(pt: Spec, vt: Spec, r: Resolver): Bool =>
-  !isEmpty(foreignMembers(pt, r)) && sizeAtLeast(foreignMembers(vt, r), 2)
+  fun fieldErrorsStep(st: (seen: Set<String>, errs: Set<PErr>), f: PField, holder: Resolver, hasOrder: Bool) => match(f.fieldRead)
+    (read: PeDot) => (seen = add(st.seen, read.member),
+                      errs = union(st.errs, union(union(checkExpr(read, holder, None),
+                                                        contains(st.seen, read.member)
+                                                          ? oneErr(f.pfLine, "this field is already matched in this pattern")
+                                                          : noErrs()),
+                                                  patternErrors(f.fieldPattern, holder))))
+    ()            => (seen = st.seen,
+                      errs = add(st.errs, PErr(f.pfLine, hasOrder ? "more positional entries than the type has fields"
+                                                                  : "this value has no fields to match")))
 
-fun foreignMembers(sp: Spec, r: Resolver): List<Spec> => filter(specMembers(sp), (m) => isForeignClass(m, r))
+  ret union(union(checkSpecOpt(p.patType, r), typeErrors(p, r)),
+            union(valueErrors(p, r), fieldErrors(p, r)))
 
-fun specMembers(sp: Spec): List<Spec> => match(sp)
-  (cm: SCombination) => reprMembers(cm)
-  (o: Spec)          => list1(sp)
+fun typeErrors(p: PPattern, r: Resolver): Set<PErr>
+  # Whether a pattern names a foreign class its union value cannot tell apart. A
+  # foreign class carries no vtable of ours: it is recognised as the member none
+  # of the others' tests claims, which works for one such member of a union, not
+  # two.
+  fun indistinguishable(pt: Spec, vt: Spec, r: Resolver): Bool =>
+    !isEmpty(foreignMembers(pt, r)) && sizeAtLeast(foreignMembers(vt, r), 2)
 
-fun isForeignClass(m: Spec, r: Resolver): Bool => match(m)
-  (c: SClass) => Bootstrap::Codegen::classSpecIsForeign(c, r)
-  (o: Spec)   => false
+  fun foreignMembers(sp: Spec, r: Resolver): List<Spec> => filter(specMembers(sp), (m) => isForeignClass(m, r))
+
+  fun specMembers(sp: Spec): List<Spec> => match(sp)
+    (cm: SCombination) => reprMembers(cm)
+    (o: Spec)          => list1(sp)
+
+  fun isForeignClass(m: Spec, r: Resolver): Bool => match(m)
+    (c: SClass) => Bootstrap::Codegen::classSpecIsForeign(c, r)
+    (o: Spec)   => false
+
+  ret match(p.patType, p.patValueType)
+    (pt: Spec, vt: Spec) => !canMatch(pt, vt, r)
+      ? oneErr(p.patLine, "this pattern's type can never match the value here")
+      : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt))
+        ? oneErr(p.patLine, "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all")
+        : indistinguishable(pt, vt, r)
+          ? oneErr(p.patLine, "a union holding two foreign classes cannot tell them apart")
+          : noErrs()
+    ()                   => noErrs()
 
 fun valueErrors(p: PPattern, r: Resolver): Set<PErr>
   if isEmpty(p.patValues)
     ret noErrs()
   let own = fold(p.patValues, noErrs(), (acc, v) => union(acc, checkValue(v, r)))
-  let fits = baseType(p) is None ? own : union(own, valueFitErrors(p, r))
   ret match(p.patTest)
-    (test: PExpr) => union(fits, checkExpr(test, ownBinding(p, r), None))
-    ()            => fits
-
-# Each value must be one the pattern's value can be compared with: a literal of
-# its primitive, or a name of its type (match.py _value_fit_errors).
-fun valueFitErrors(p: PPattern, r: Resolver): Set<PErr> => match(p.patCompareType)
-  (target: Spec) => fold(p.patValues, noErrs(), (acc, v) => union(acc, valueFitErrs(v, target, p.patLine, r)))
-  ()             => isLiteral(valueProbe(head(p.patValues)))
-    ? oneErr(p.patLine, "a literal pattern needs a primitive of the literal's type here")
-    : oneErr(p.patLine, "nothing here can be compared with a value of this type")
-
-fun valueFitErrs(v: PValue, target: Spec, line: PLine, r: Resolver): Set<PErr> => match(v, target)
-  (rg: PvRange, b: SBuiltin) if isPrimitiveMatchType(b.sbName) && (b.sbName == "str" || (isLiteral(rg.rangeLo) && isLiteral(rg.rangeHi))) =>
-      errsOf(literalKindErr(v, b.sbName, line))
-  (rg: PvRange, _)          => union(errsOf(boundFitErr(rg.rangeLo, target, line, r)), errsOf(boundFitErr(rg.rangeHi, target, line, r)))
-  (x: PvExpr, _)            => errsOf(boundFitErr(x.valueExpr, target, line, r))
-
-fun errsOf(e: PErr|None): Set<PErr> => match(e)
-  (err: PErr) => add(noErrs(), err)
-  ()          => noErrs()
-
-# Whether one literal or name can be compared with a value of `target`.
-fun boundFitErr(x: PExpr, target: Spec, line: PLine, r: Resolver): PErr|None
-  if isLiteral(x)
-    ret match(target)
-      (b: SBuiltin) if isPrimitiveMatchType(b.sbName) => literalKindErr(PvExpr(x), b.sbName, line)
-      ()                                              => PErr(line, "a literal is compared only with a primitive value")
-  ret match(exprType(x, r))
-    (ty: Spec) => triTrue(assignableFrom(r, target, ty)) ? None : PErr(x.peLine, "this value is not of the type it is compared with")
-    ()         => None
-
-fun isLiteral(x: PExpr|None): Bool => match(x)
-  (i: PeInt)   => true
-  (f: PeFloat) => true
-  (s2: PeStr)  => true
-  ()           => false
-
-# A value, or a range's lower bound: what says its type.
-fun valueProbe(v: PValue|None): PExpr|None => match(v)
-  (rg: PvRange) => rg.rangeLo
-  (x: PvExpr)   => x.valueExpr
-  ()            => None
-
-# Whether values are compared with `sp` directly, not through `==`.
-fun isPrimitiveCompare(sp: Spec|None): Bool => match(sp)
-  (b: SBuiltin) => isPrimitiveMatchType(b.sbName)
-  ()            => false
-
-# Whether one literal (or range of literals) can match a primitive of `kind`
-# (match.py _literal_kind_error).
-fun literalKindErr(v: PValue, kind: String, line: PLine): PErr|None => match(v)
-  (rg: PvRange) => rangeKindErr(rg, kind)
-  (x: PvExpr)   => literalExprErr(x.valueExpr, kind, line)
-
-fun rangeKindErr(rg: PvRange, kind: String): PErr|None
-  if kind == "str"
-    ret PErr(rg.pvrLine, "a range arm needs an integer or float subject")
-  if isFloatKind(kind)
-    ret floatFits(rg.rangeLo, kind) ? None : PErr(rg.pvrLine, "range bound type mismatch: subject is " + kind)
-  ret match(rg.rangeLo)
-    (i: PeInt) => i.precision != intPrecision(kind) ? PErr(rg.pvrLine, "range bound type mismatch: subject is " + kind) : None
-    (o: PExpr) => None
-
-fun literalExprErr(x: PExpr, kind: String, line: PLine): PErr|None
-  if kind == "str"
-    ret match(x)
-      (s2: PeStr) => None
-      (o: PExpr)  => PErr(line, "literal arm type mismatch: expected string, got " + pyLiteralClass(x))
-  if isFloatKind(kind)
-    ret floatFits(x, kind) ? None : PErr(line, "literal arm type mismatch: subject is " + kind)
-  # Integer-like: bigint or a fixed width. The literal's precision must match
-  # the subject's — there is no implicit Int/Int32 coercion; a char literal is
-  # int32, a bare `65` is bigint.
-  ret match(x)
-    (i: PeInt) => i.precision != intPrecision(kind) ? PErr(line, "literal arm type mismatch: subject is " + kind) : None
-    (o: PExpr) => PErr(line, "literal arm type mismatch: expected integer, got " + pyLiteralClass(x))
-
-# An unsuffixed float literal (precision 0) narrows to its subject's width; a
-# suffixed one must match exactly.
-fun floatFits(x: PExpr, kind: String): Bool => match(x)
-  (f: PeFloat) => f.fPrecision == 0 || f.fPrecision == floatWidth(kind)
-  (o: PExpr)   => false
-
-fun isFloatKind(kind: String): Bool => kind == "float32" || kind == "float64"
-
-fun floatWidth(kind: String): Int => kind == "float32" ? 32 : 64
-
-# Expected integer-literal precision for an integer-like subject: 0 for
-# bigint, else the fixed width.
-fun intPrecision(kind: String): Int => kind == "int8" ? 8 : kind == "int16" ? 16 : kind == "int32" ? 32
-  : kind == "int64" ? 64 : 0
-
-# The Python node class a literal would be — the messages name it.
-fun pyLiteralClass(x: PExpr): String => match(x)
-  (i: PeInt)   => "IntegerExpression"
-  (f: PeFloat) => "FloatExpression"
-  (s2: PeStr)  => "StringExpression"
-  (o: PExpr)   => "Expression"
-
-# A pattern with fields needs one type with fields; each entry names a field
-# of it, once; and each field's pattern is checked in turn.
-fun fieldErrors(p: PPattern, r: Resolver): Set<PErr>
-  if isEmpty(p.patFields)
-    ret noErrs()
-  ret match(ownType(p))
-    (cm: SCombination) => oneErr(p.patLine, needsOneType)
-    (own: Spec)        => fieldsErrors(p, own, r)
-    ()                 => oneErr(p.patLine, needsOneType)
+    (test: PExpr) => union(own, checkExpr(test, ownBinding(p, r), None))
+    ()            => own
 
 let needsOneType = "a pattern with fields needs one type: write `name: Type(…)`"
-
-fun fieldsErrors(p: PPattern, own: Spec, r: Resolver): Set<PErr>
-  let holder = ownBinding(p, r)
-  let hasOrder = !(fieldOrder(own, r) is None)
-  ret fold(p.patFields, (seen = Set<String>(), errs = noErrs()),
-           (st, f) => fieldErrorsStep(st, f, holder, hasOrder)).errs
-
-fun fieldErrorsStep(st: (seen: Set<String>, errs: Set<PErr>), f: PField, holder: Resolver, hasOrder: Bool) => match(f.fieldRead)
-  (read: PeDot) => (seen = add(st.seen, read.member),
-                    errs = union(st.errs, union(union(checkExpr(read, holder, None),
-                                                      contains(st.seen, read.member)
-                                                        ? oneErr(f.pfLine, "this field is already matched in this pattern")
-                                                        : noErrs()),
-                                                patternErrors(f.fieldPattern, holder))))
-  ()            => (seen = st.seen,
-                    errs = add(st.errs, PErr(f.pfLine, hasOrder ? "more positional entries than the type has fields"
-                                                                : "this value has no fields to match")))
 
 fun isEnumOrUnion(st: Spec): Bool => match(st)
   (e2: SEnum)        => true
   (cm: SCombination) => true
   (o: Spec)          => false
 
-# Each value checks as an expression; a RANGE of two literals also checks its
-# bounds (MatchRange.check): same width, not empty, and numeric. A named
-# bound's type is checked against the value compared (valueFitErrors).
-fun checkValue(l: PValue, r): Set<PErr> => match(l)
+# Each value checks as an expression; a RANGE of two numeric literals also
+# checks its bounds (MatchRange.check): one width, and not empty. Whether they
+# compare with the value is the comparison's own check.
+fun checkValue(l: PValue, r: Resolver): Set<PErr> => match(l)
   (e2: PvExpr)  => checkExpr(e2.valueExpr, r, None)
   (rg: PvRange) => union(checkExpr(rg.rangeLo, r, None),
                    union(checkExpr(rg.rangeHi, r, None), rangeBoundErrs(rg)))
@@ -224,7 +127,7 @@ fun rangeBoundErrs(rg: PvRange): Set<PErr> => match(rg.rangeLo)
       : lo.value > hi.value
         ? oneErr(rg.pvrLine, emptyRange(String(lo.value), String(hi.value)))
         : noErrs()
-    (o: PExpr)  => notNumericRange(rg)
+    (o: PExpr)  => noErrs()
   (lo: PeFloat) => match(rg.rangeHi)
     # Precision 0 is the unsuffixed literal — it narrows to context.
     (hi: PeFloat) => lo.fPrecision != 0 && hi.fPrecision != 0 && lo.fPrecision != hi.fPrecision
@@ -233,31 +136,20 @@ fun rangeBoundErrs(rg: PvRange): Set<PErr> => match(rg.rangeLo)
         ? oneErr(rg.pvrLine, emptyRange(Bootstrap::Ir::floatRepr(floatOf(lo.floatText)),
                                         Bootstrap::Ir::floatRepr(floatOf(hi.floatText))))
         : noErrs()
-    (o: PExpr)    => notNumericRange(rg)
-  (o: PExpr)    => notNumericRange(rg)
+    (o: PExpr)    => noErrs()
+  (o: PExpr)    => noErrs()
 
 fun emptyRange(lo: String, hi: String) => "empty range: " + lo + " .. " + hi + " matches nothing"
-
-fun notNumericRange(rg: PvRange): Set<PErr> => isLiteral(rg.rangeLo) && isLiteral(rg.rangeHi)
-  ? oneErr(rg.pvrLine, "range bounds must both be integers (or chars) or both floats")
-  : noErrs()
 
 # The literal's value as Python's `float(text)` reads it (`_` separators dropped).
 fun floatOf(text: String): Float => parseFloat(join(split(text, "_"), "")) ?? 0.0
 
-# The else arm must stay TOTAL — the match's coverage guarantee rests on it.
-fun elseGuardErr(a: PArm): Set<PErr> => hasGuard(a) && isWildcard(a.armPattern)
-  ? oneErr(a.parmLine,
-           "a guard is not allowed on the else arm — put the guarded case "
-           + "in its own arm before it")
-  : noErrs()
-
-fun armGuardErrs(a: PArm, bodyR, r: Resolver): Set<PErr> => match(a.armGuard)
+fun armGuardErrs(a: PArm, bodyR: Resolver): Set<PErr> => match(a.armGuard)
   (g2: PExpr) => union(checkExpr(g2, bodyR, None),
                         guardBoolErr(a, g2, bodyR))
   ()          => noErrs()
 
-fun guardBoolErr(a: PArm, g2, bodyR) => match(exprType(g2, bodyR))
+fun guardBoolErr(a: PArm, g2: PExpr, bodyR: Resolver): Set<PErr> => match(exprType(g2, bodyR))
   (b: SBuiltin) => b.sbName == "bool"
     ? noErrs()
     : oneErr(a.parmLine, "a match guard must be a Bool")

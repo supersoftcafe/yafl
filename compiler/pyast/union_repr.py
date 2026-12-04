@@ -38,61 +38,6 @@ import codegen.param as cg_p
 import codegen.ops as cg_o
 
 
-def primitive_eq_test(type_name: str, value: cg_p.RParam,
-                      other: cg_p.RParam) -> cg_p.RParam:
-    """Boolean IR expression comparing a primitive `value` with `other`."""
-    args = cg_p.NewStruct((("a", value), ("b", other)))
-    if type_name == "str":
-        return cg_p.RuntimeInvoke("str_eq", args, cg_t.Int(8))
-    if type_name == "bigint":
-        return cg_p.RuntimeInvoke("integer_test_eq", args, cg_t.Int(8))
-    if type_name in ("float32", "float64"):
-        return cg_p.RuntimeInvoke(f"{type_name}_eq", args, cg_t.Int(8))
-    return cg_p.RuntimeInvoke(f"{type_name}_test_eq", args, cg_t.Int(8))  # int8..int64
-
-
-def primitive_range_test(type_name: str, value: cg_p.RParam,
-                         lo: cg_p.RParam, hi: cg_p.RParam) -> cg_p.RParam:
-    """Boolean IR expression testing lo <= value <= hi, as ONE pure RParam so
-    a range slots into an arm's alternatives like any equality. bigint and
-    the floats have ge/le helpers — for floats they are REQUIRED, because the
-    fixed-width !(v < lo) & !(v > hi) composition would let NaN inside every
-    range (IEEE comparisons with NaN are all false)."""
-    lo_args = cg_p.NewStruct((("a", value), ("b", lo)))
-    hi_args = cg_p.NewStruct((("a", value), ("b", hi)))
-    if type_name == "bigint":
-        ge = cg_p.RuntimeInvoke("integer_test_ge", lo_args, cg_t.Int(8))
-        le = cg_p.RuntimeInvoke("integer_test_le", hi_args, cg_t.Int(8))
-    elif type_name in ("float32", "float64"):
-        ge = cg_p.RuntimeInvoke(f"{type_name}_ge", lo_args, cg_t.Int(8))
-        le = cg_p.RuntimeInvoke(f"{type_name}_le", hi_args, cg_t.Int(8))
-    else:  # int8..int64 (chars are int32)
-        ge = cg_p.IntEqConst(cg_p.RuntimeInvoke(f"{type_name}_test_lt", lo_args, cg_t.Int(8)), 0)
-        le = cg_p.IntEqConst(cg_p.RuntimeInvoke(f"{type_name}_test_gt", hi_args, cg_t.Int(8)), 0)
-    return cg_p.RuntimeInvoke("int8_and", cg_p.NewStruct((("a", ge), ("b", le))), cg_t.Int(8))
-
-
-def primitive_alternative_tests(items, type_name: str, value: cg_p.RParam,
-                                resolver, prefix: str):
-    """(pre-bundles, tests) for a pattern's values compared with a primitive
-    — a literal or a name becomes an equality test, a MatchRange a bounds
-    test."""
-    from pyast.match import MatchRange
-    bundles = []
-    tests = []
-    for k, item in enumerate(items):
-        if isinstance(item, MatchRange):
-            lo_b = item.lo.generate(resolver).with_prefix(f"{prefix}_{k}lo")
-            hi_b = item.hi.generate(resolver).with_prefix(f"{prefix}_{k}hi")
-            bundles += [lo_b, hi_b]
-            tests.append(primitive_range_test(type_name, value, lo_b.result_var, hi_b.result_var))
-        else:
-            b = item.generate(resolver).with_prefix(f"{prefix}_{k}")
-            bundles.append(b)
-            tests.append(primitive_eq_test(type_name, value, b.result_var))
-    return tuple(bundles), tests
-
-
 def classspec_is_foreign(member: t.ClassSpec, resolver: g.Resolver) -> bool:
     """A `[foreign]` class's vtable symbol lives in an external library, so it
     can't be vtable-identity-tested from generated code (it acts as the at-most-

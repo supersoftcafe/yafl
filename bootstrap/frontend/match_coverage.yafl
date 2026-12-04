@@ -28,9 +28,11 @@ import Bootstrap::Nodes
 
 # ── spaces ──────────────────────────────────────────────────────────────────
 
-# The variants of a value, in canonical order, a printable label for each, and
-# those no value inhabits (an uncovered one is not missing).
-class [final] Space(spKeys: List<String>, spLabels: Dict<String, String>, spUninhabited: Set<String>)
+# The variants of a value, in canonical order and as a set to look them up in,
+# a printable label for each, and those no value inhabits (an uncovered one is
+# not missing).
+class [final] Space(spKeys: List<String>, spKeySet: Set<String>, spLabels: Dict<String, String>,
+                    spUninhabited: Set<String>)
 
 # The variants of a union or enum value, or None while they cannot be
 # enumerated yet.
@@ -43,7 +45,7 @@ fun space(vt: Spec, r: Resolver): Space|None => match(vt)
   (o: Spec)          => None
 
 fun flatSpace(keys: List<String>, labels: List<String>, uninhabited: Set<String>): Space =>
-  Space(keys, zipFold(keys, labels, Dict<String, String>(), (d, k, l) => put(d, k, l)), uninhabited)
+  Space(keys, Set(keys), zipFold(keys, labels, Dict<String, String>(), (d, k, l) => put(d, k, l)), uninhabited)
 
 fun labelOf(sp: Space, key: String): String => get(sp.spLabels, key) ?? key
 
@@ -56,7 +58,7 @@ fun typeCovers(pt: Spec, vt: Spec, sp: Space, r: Resolver): Set<String> => match
       (pe: SEnum) => Set(filter(sp.spKeys, (k) => contains(pe.seValidLeaves, k)))
       (x: Spec)   => Set<String>()
     (cm2: SCombination) => match(unionVariants(cm2, r))
-      (members: List<Member>) => Set(map(filter(members, (m) => contains(sp.spKeys, m.mUid) && triTrue(assignableFrom(r, pt, m.mSpec))),
+      (members: List<Member>) => Set(map(filter(members, (m) => contains(sp.spKeySet, m.mUid) && triTrue(assignableFrom(r, pt, m.mSpec))),
                                          (m) => m.mUid))
       ()                      => Set<String>()
     (x: Spec)           => Set<String>()
@@ -89,14 +91,14 @@ fun fieldsIrrefutable(p: PPattern, r: Resolver): Bool =>
 
 # ── the walk ────────────────────────────────────────────────────────────────
 
-# An arm the check can follow: unguarded, comparing nothing, and with field
-# patterns that cannot fail — the else arm or a plain type test.
-fun followed(a: PArm, r: Resolver): Bool =>
-  a.armGuard is None && isEmpty(a.armPattern.patValues) && fieldsIrrefutable(a.armPattern, r)
-
 # A warning for each unreachable arm, and one listing the variants no arm
 # takes — for a match the check can follow, and nothing otherwise.
 fun coverageWarnings(mt: PeMatch, vt: Spec, r: Resolver): Set<PErr>
+  # An arm the check can follow: unguarded, comparing nothing, and with field
+  # patterns that cannot fail — the else arm or a plain type test.
+  fun followed(a: PArm, r: Resolver): Bool =>
+    a.armGuard is None && isEmpty(a.armPattern.patValues) && fieldsIrrefutable(a.armPattern, r)
+
   if !all(mt.arms, (a) => followed(a, r))
     ret noErrs()
   ret match(space(vt, r))
@@ -138,7 +140,7 @@ fun missingWarnings(mt: PeMatch, sp: Space, left: Set<String>): Set<PErr>
 # member's printable name.
 class [final] Member(mUid: String, mName: String, mSpec: Spec, mOf: String)
 
-fun unionVariants(cm: SCombination, r): List<Member>|None
+fun unionVariants(cm: SCombination, r: Resolver): List<Member>|None
   let members = reprMembers(cm)
   if any(members, (v) => scopedUid(v, r) == "")
     ret None
@@ -146,7 +148,7 @@ fun unionVariants(cm: SCombination, r): List<Member>|None
 
 # Every member's entries, or None while some member's variants do not
 # resolve yet.
-fun allVariants(ms: List<Spec>, r): List<Member>|None => match(head(ms))
+fun allVariants(ms: List<Spec>, r: Resolver): List<Member>|None => match(head(ms))
   (v: Spec) => match(memberVariants(v, r))
     (mine: List<Member>) => match(allVariants(dropOne(ms), r))
       (rest: List<Member>) => concat(mine, rest)
@@ -154,7 +156,7 @@ fun allVariants(ms: List<Spec>, r): List<Member>|None => match(head(ms))
     ()                   => None
   ()        => List<Member>()
 
-fun memberVariants(v, r): List<Member>|None
+fun memberVariants(v: Spec, r: Resolver): List<Member>|None
   let uid = scopedUid(v, r)
   let name = printableName(v, r)
   ret match(v)
@@ -165,7 +167,7 @@ fun memberVariants(v, r): List<Member>|None
 
 # One entry per leaf, each at that leaf's own level of the enum.
 fun leafMembers(leaves: List<String>, e: SEnum, uid: String, name: String,
-                r): List<Member>|None => match(head(leaves))
+                r: Resolver): List<Member>|None => match(head(leaves))
   (leaf: String) => match(enumVariant(e, leaf, r))
     (ls: SEnum) => match(leafMembers(dropOne(leaves), e, uid, name, r))
       (rest: List<Member>) => prepend(Member(uid + "/" + leaf, leaf, ls, name), rest)
@@ -173,13 +175,13 @@ fun leafMembers(leaves: List<String>, e: SEnum, uid: String, name: String,
     ()          => None
   ()             => List<Member>()
 
-fun isUninhabited(sp) => match(sp)
+fun isUninhabited(sp: Spec): Bool => match(sp)
   (e: SEnum) => isEmpty(e.seValidLeaves)
   (o: Spec)  => false
 
 # Python prints `getattr(v, "name", uid)`: the specs with a `name` field show
 # it, every other spec shows its (scoped) uid.
-fun printableName(v, r) => match(v)
+fun printableName(v: Spec, r: Resolver): String => match(v)
   (c: SClass)   => c.scName
   (n: SNamed)   => n.snName
   (g: SGeneric) => g.sgName

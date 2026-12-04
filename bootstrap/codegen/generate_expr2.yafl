@@ -226,67 +226,7 @@ fun emFinish(st: GEmit, resultVar: RParam|None): GBundle => match(resultVar)
   ()           => bundleJoin(st.geBundle, bundleOp1(OpLabel(Dict(), matchEndLabel)))
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 1: a pattern's values compared with a primitive (union_repr.py
-# primitive_eq_test / primitive_range_test / primitive_alternative_tests).
-# ══════════════════════════════════════════════════════════════════════════
-
-# Boolean IR expression comparing a primitive `value` with `other`.
-fun primitiveEqTest(typeName, value, other)
-  let args = RpNewStruct(list2(RpNamedValue("a", value), RpNamedValue("b", other)))
-  ret typeName == "str"
-    ? RpRuntimeInvoke("str_eq", args, CgInt(8))
-    : (typeName == "bigint"
-        ? RpRuntimeInvoke("integer_test_eq", args, CgInt(8))
-        : ((typeName == "float32" || typeName == "float64")
-            ? RpRuntimeInvoke(typeName + "_eq", args, CgInt(8))
-            : RpRuntimeInvoke(typeName + "_test_eq", args, CgInt(8))))
-
-# lo <= value <= hi, as ONE pure RParam. bigint/floats use ge/le helpers —
-# for floats this is REQUIRED, since NaN must fail every range (IEEE
-# comparisons with NaN are all false; a `!(v<lo) & !(v>hi)` composition would
-# let NaN inside every range).
-fun primitiveRangeTest(typeName, value, lo, hi)
-  let loArgs = RpNewStruct(list2(RpNamedValue("a", value), RpNamedValue("b", lo)))
-  let hiArgs = RpNewStruct(list2(RpNamedValue("a", value), RpNamedValue("b", hi)))
-  let ge = (typeName == "bigint") ? RpRuntimeInvoke("integer_test_ge", loArgs, CgInt(8))
-    : ((typeName == "float32" || typeName == "float64") ? RpRuntimeInvoke(typeName + "_ge", loArgs, CgInt(8))
-        : RpIntEqConst(RpRuntimeInvoke(typeName + "_test_lt", loArgs, CgInt(8)), 0))
-  let le = (typeName == "bigint") ? RpRuntimeInvoke("integer_test_le", hiArgs, CgInt(8))
-    : ((typeName == "float32" || typeName == "float64") ? RpRuntimeInvoke(typeName + "_le", hiArgs, CgInt(8))
-        : RpIntEqConst(RpRuntimeInvoke(typeName + "_test_gt", hiArgs, CgInt(8)), 0))
-  ret RpRuntimeInvoke("int8_and", RpNewStruct(list2(RpNamedValue("a", ge), RpNamedValue("b", le))), CgInt(8))
-
-class [final] AltTestsOut(atoBundles: List<GBundle>, atoTests: List<RParam>)
-
-# (pre-bundles, tests) for a pattern's values compared with a primitive — a
-# literal or a name becomes an equality test, a range a bounds test.
-fun primitiveAlternativeTests(items: List<PValue>, typeName, value, r, prefix)
-  let out = fold(items, (k = 0, bundles = List<GBundle>(), tests = List<RParam>()),
-                 (st, it) => altStep(st, it, typeName, value, r, prefix))
-  ret AltTestsOut(out.bundles, out.tests)
-
-fun altStep(st: (k: Int, bundles: List<GBundle>, tests: List<RParam>), it: PValue,
-            typeName, value, r, prefix) => match(it)
-  (rg: PvRange) => altRange(st, rg, typeName, value, r, prefix)
-  (x: PvExpr)   => altEq(st, x, typeName, value, r, prefix)
-
-fun altRange(st: (k: Int, bundles: List<GBundle>, tests: List<RParam>), rg: PvRange,
-             typeName, value, r, prefix)
-  let loB = withPrefix(genExpr(rg.rangeLo, r), prefix + "_" + String(st.k) + "lo")
-  let hiB = withPrefix(genExpr(rg.rangeHi, r), prefix + "_" + String(st.k) + "hi")
-  ret (k = st.k + 1,
-       bundles = concat(st.bundles, list2(loB, hiB)),
-       tests = append(st.tests, primitiveRangeTest(typeName, value, mustResult(loB), mustResult(hiB))))
-
-fun altEq(st: (k: Int, bundles: List<GBundle>, tests: List<RParam>), x: PvExpr,
-          typeName, value, r, prefix)
-  let b = withPrefix(genExpr(x.valueExpr, r), prefix + "_" + String(st.k))
-  ret (k = st.k + 1,
-       bundles = append(st.bundles, b),
-       tests = append(st.tests, primitiveEqTest(typeName, value, mustResult(b))))
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 2: MatchExpression.generate.
+# SECTION 1: MatchExpression.generate.
 # ══════════════════════════════════════════════════════════════════════════
 
 fun genMatch(mt: PeMatch, r: Resolver, expected: Spec|None): GBundle
@@ -322,20 +262,18 @@ class [final] PatSteps(psSteps: List<MatchStep>, psBinds: List<GBind>)
 # leaves for the arm body (match.py _pattern_steps).
 #
 # A type is tested when the value is a union, through the union's
-# representation (reprEntries): the pattern's own, or the member its values are
-# compared at. A primitive is compared directly; any other value through the
-# pattern's test, over its binding. A pattern with fields or a test is bound
-# straight away, each field is read off that binding, and the field's pattern
+# representation (reprEntries). Values are compared through the pattern's test,
+# over its binding. A pattern with fields or a test is bound straight away, each field is read off that binding, and the field's pattern
 # is matched against the value read, recursively. A pattern that tests nothing
 # binds the value as it is.
 fun patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, prefix: String): PatSteps
   let rep = isEnumOrUnion(valueType) ? classifyRepr(valueType, r) : None
   let typed = typeTest(p, value, valueType, rep, r)
-  let steps = concat(typed.ttSteps, primitiveSteps(p, typed.ttHeld, r, prefix))
+  let steps = typed.ttSteps
   if isEmpty(p.patFields) && p.patTest is None
     ret PatSteps(steps, bindsOf(typed.ttBind))
-  # The test and the fields read the pattern's own binding: bound here, ahead
-  # of them, or already by the branch.
+  # The comparison and the fields read the pattern's own binding: bound here,
+  # ahead of them, or already by the branch.
   ret match(typed.ttBind, typed.ttBranchScope)
     (b: GBind, _: None)       => fieldSteps(p, PatSteps(concat(append(steps, TestStep(list1(withPrefix(b.gbdBundle, prefix)), None)),
                                                                testSteps(p, b.gbdResolver, prefix)), List()),
@@ -343,43 +281,29 @@ fun patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, prefi
     (_: None, scope: Resolver) => fieldSteps(p, PatSteps(concat(steps, testSteps(p, scope, prefix)), List()), scope, prefix)
     ()                        => PatSteps(steps, List())   # unreachable: a pattern with fields or a test is always named
 
-# A pattern's type test: its steps, the value at the pattern's own type, and
-# either the move binding the value (and the scope it leaves) or, when a
-# branch's Phi binds it, that scope.
-class [final] TypeTest(ttSteps: List<MatchStep>, ttHeld: RParam, ttBind: GBind|None, ttBranchScope: Resolver|None)
+# A pattern's type test: its steps, and either the move binding the value (and
+# the scope it leaves) or, when a branch's Phi binds it, that scope.
+class [final] TypeTest(ttSteps: List<MatchStep>, ttBind: GBind|None, ttBranchScope: Resolver|None)
 
 # Through the union's representation — one entry tested and bound, several
 # joined by a branch — or, on any other value, the value itself, bound as it
 # is.
-fun typeTest(p: PPattern, value: RParam, valueType: Spec, rep: GRepr|None, r: Resolver): TypeTest => match(testType(p), rep)
-  (tt: Spec, rp: GRepr) => typeTestOn(p, value, reprEntries(rp, value, tt, r), reprBoundType(rp, valueType, tt, r), r)
-  ()                    => TypeTest(List(), value, bindSubject(r, p, ownType(p), value), None)
+fun typeTest(p: PPattern, value: RParam, valueType: Spec, rep: GRepr|None, r: Resolver): TypeTest => match(p.patType, rep)
+  (tt: Spec, rp: GRepr) => typeTestOn(p, reprEntries(rp, value, tt, r), reprBoundType(rp, valueType, tt, r), r)
+  ()                    => TypeTest(List(), bindSubject(r, p, ownType(p), value), None)
 
-fun typeTestOn(p: PPattern, value: RParam, entries: List<Entry>, boundType: Spec, r: Resolver): TypeTest => match(head(entries))
+fun typeTestOn(p: PPattern, entries: List<Entry>, boundType: Spec, r: Resolver): TypeTest => match(head(entries))
   (only: Entry) if isEmpty(dropOne(entries)) =>
-      TypeTest(map(only.enStages, (guards) => TestStep(List(), guards)), only.enValue, bindSubject(r, p, boundType, only.enValue), None)
+      TypeTest(map(only.enStages, (guards) => TestStep(List(), guards)), bindSubject(r, p, boundType, only.enValue), None)
   ()                                        =>
       TypeTest(list1(BranchStep(entries, bindsName(p.patName) ? RpStackVar(specGenerate(boundType, r), patUniqueName(p)) : None)),
-               value, None, bindingScopeAt(p, boundType, r))
+               None, bindingScopeAt(p, boundType, r))
 
 fun bindsOf(b: GBind|None): List<GBind> => match(b)
   (g: GBind) => list1(g)
   ()         => List()
 
-# A primitive's comparison with the pattern's values, on the value at the
-# pattern's own type; nothing without values, or with a test.
-fun primitiveSteps(p: PPattern, held: RParam, r: Resolver, prefix: String): List<MatchStep>
-  if isEmpty(p.patValues) || !(p.patTest is None)
-    ret List()
-  ret match(p.patCompareType)
-    (target: SBuiltin) => list1(primitiveTest(p, target, held, r, prefix))
-    ()                 => List()   # unreachable: check() requires a primitive target
-
-fun primitiveTest(p: PPattern, target: SBuiltin, compared: RParam, r: Resolver, prefix: String): MatchStep
-  let at = primitiveAlternativeTests(p.patValues, target.sbName, compared, r, prefix + "lit")
-  ret TestStep(at.atoBundles, at.atoTests)
-
-# The pattern's comparison through `==`, over its binding; nothing without one.
+# The pattern's comparison, over its binding; nothing without one.
 fun testSteps(p: PPattern, holder: Resolver, prefix: String): List<MatchStep> => match(p.patTest)
   (test: PExpr) => list1(testStep(withPrefix(genExpr(test, holder), prefix + "cmp")))
   ()            => List()

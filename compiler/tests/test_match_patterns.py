@@ -84,17 +84,19 @@ class TestMatchPatternErrors(TestCase):
                        "  ()                       => 0\n")
         self.assertIn("this pattern's type can never match the value here", errs)
 
-    def test_a_literal_against_a_field_without_a_primitive(self):
+    def test_a_literal_against_a_field_with_no_equality_for_it(self):
+        # `*1` is `x == 1`: no `==` takes a Node and an Int, and the call is
+        # refused as one written by hand would be.
         errs = _errors("fun f(n: Node): Int => match(n)\n"
                        "  (_: Seq(a = *1)) => 1\n"
                        "  ()              => 0\n")
-        self.assertIn("a literal pattern needs a primitive of the literal's type here", errs)
+        self.assertIn("test.yafl[10:16] - Parameters are not assignment compatible", errs)
 
     def test_a_literal_of_the_wrong_kind(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
                        "  (_: Chr(lo = *\"a\")) => 1\n"
                        "  ()                  => 0\n")
-        self.assertIn("literal arm type mismatch", errs)
+        self.assertIn("test.yafl[10:17] - Parameters are not assignment compatible", errs)
 
     def test_a_value_written_without_a_star(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
@@ -107,15 +109,15 @@ class TestMatchPatternErrors(TestCase):
                        "fun f(n: Node): Int => match(n)\n"
                        "  (_: Chr(lo = *0 | LIMIT)) => 1\n"
                        "  ()                        => 2\n")
-        self.assertIn("this value is not of the type it is compared with", errs)
+        self.assertIn("no `==` accepts arguments (Int, String)", errs)
 
-    def test_a_name_no_member_of_the_union_is(self):
-        errs = _errors("let LIMIT: String = \"x\"\n"
-                       "fun f(n: Node): Int => g(1)\n"
+    def test_a_union_is_not_narrowed_to_compare(self):
+        # `*5` is `x == 5` on the value as it is: a union, not its Int.
+        errs = _errors("fun f(n: Node): Int => g(1)\n"
                        "fun g(v: Int|None): Int => match(v)\n"
-                       "  (*LIMIT) => 1\n"
-                       "  ()       => 2\n")
-        self.assertIn("nothing here can be compared with a value of this type", errs)
+                       "  (*5) => 1\n"
+                       "  ()   => 2\n")
+        self.assertIn("no `==` accepts arguments (() | Int, Int)", errs)
 
     def test_a_type_without_equality(self):
         errs = _errors("class Box(v: Int)\n"
@@ -148,6 +150,19 @@ class TestMatchPatternErrors(TestCase):
 
 
 class TestMatchPatternsAccepted(TestCase):
+    def test_a_member_tested_then_compared(self):
+        self.assertEqual("", _errors("fun f(n: Node): Int => g(1)\n"
+                                     "fun g(v: Int|None): Int => match(v)\n"
+                                     "  (:Int*5)   => 1\n"
+                                     "  (n: Int*6) => n\n"
+                                     "  ()         => 2\n"))
+
+    def test_a_guard_on_a_catch_all(self):
+        self.assertEqual("", _errors("fun f(n: Node): Int => g(1)\n"
+                                     "fun g(v: Int): Int => match(v)\n"
+                                     "  (x) if x > 3 => 1\n"
+                                     "  ()           => 2\n"))
+
     def test_fields_that_test_nothing_cover_their_type(self):
         self.assertEqual("", _errors("fun f(n: Node): Int => match(n)\n"
                                      "  (_: Chr(lo = *0)) => 1\n"

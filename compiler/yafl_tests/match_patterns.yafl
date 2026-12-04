@@ -77,10 +77,10 @@ class Line(from: Point, to: Point, label: String|None)
 
 fun kind(v: Line|None): String => match(v)
   (_: Line(_: Point(*0, *0), to = p: Point(x = *1 | 2))) => "origin to x=" + String(p.x)
-  (_: Line(label = *"main"))                           => "main"
-  (_: Line(label = n: String))                        => "labelled " + n
-  (_: Line(f, t))                                     => "plain " + String(f.x + t.y)
-  (_: None)                                           => "none"
+  (_: Line(label = :String*"main"))                    => "main"
+  (_: Line(label = n: String))                         => "labelled " + n
+  (_: Line(f, t))                                      => "plain " + String(f.x + t.y)
+  (_: None)                                            => "none"
 
 fun program(): Int
   let ok = kind(Line(Point(0, 0), Point(2, 5), None)) == "origin to x=2"
@@ -471,7 +471,7 @@ class Holder(v: Int32|Bool|None, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(v = *7i32))        => 70
+  (_: Holder(v = :Int32*7i32)) => 70
   (_: Holder(i: Int32, n))     => Int(i) + n
   (_: Holder(b: Bool, _))      => b ? 1 : 2
   (_: Holder(_: None, n))      => -n
@@ -502,12 +502,12 @@ class Holder(v: String|Int32|None, n: Int)
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
 fun score(h: Holder): Int => match(h)
-  (_: Holder(v = *"x"))        => 100
-  (_: Holder(s: String, n))   => length(s) * 10 + n
-  (_: Holder(v = *7i32))       => 70
-  (_: Holder(i: Int32, n))    => Int(i) + n
-  (_: Holder(_: None, n))     => -n
-  (_: Holder)                 => 999
+  (_: Holder(v = :String*"x")) => 100
+  (_: Holder(s: String, n))    => length(s) * 10 + n
+  (_: Holder(v = :Int32*7i32)) => 70
+  (_: Holder(i: Int32, n))     => Int(i) + n
+  (_: Holder(_: None, n))      => -n
+  (_: Holder)                  => 999
 
 fun program(): Int
   let ok = score(opaque(Holder("x", 1))) == 100
@@ -810,13 +810,13 @@ enum Colour
 let RED: Colour = Red()
 let BLUE: Colour = Blue()
 
-# A value with no primitive comparison is compared through its type's `==`:
-# here the member of a union it is, tested first.
+# A comparison is `==` over the value at the type it has there: on a union,
+# the member is tested first, as `(c: Colour) if c == RED` would be.
 fun [inline(never)] warmth(c: Colour|None): Int => match(c)
-  (*RED)     => 1
-  (*BLUE)    => 2
-  (:Colour)  => 3
-  ()         => 0
+  (:Colour*RED)  => 1
+  (:Colour*BLUE) => 2
+  (:Colour)      => 3
+  ()             => 0
 
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
 
@@ -876,11 +876,11 @@ fun shade(c: Colour): Int => match(c)
   (:Blue) => 20
   ()      => 30
 
-# A binding, or a type, followed by a comparison: the value is bound at the
-# member it is compared at.
+# A binding, or a type, followed by a comparison: the value is tested for the
+# type, bound at it, and compared.
 fun [inline(never)] describe(p: Paint): Int => match(p)
   (:Paint(colour = c: Colour*RED | BLUE)) => shade(c)
-  (:Paint(coats = n*1i32 .. 3i32))        => Int(n)
+  (:Paint(coats = n: Int32*1i32 .. 3i32)) => Int(n)
   (_: Paint)                              => 0
 
 fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
@@ -921,4 +921,85 @@ fun program(): Int
   ret ok ? 0 : 1
 
 fun [test("a type tested without a name")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::RangeThroughItsTypesOwnOperator
+
+import System
+import System::Containers
+import System::Test
+
+class Money(pence: Int)
+
+instance [ambient] BasicCompare<Money>
+  fun `==`(left: Money, right: Money): Bool => left.pence == right.pence
+  fun hashOf(value: Money): Int32 => hashOf(value.pence)
+  fun `<`(left: Money, right: Money): Bool => left.pence < right.pence
+  fun `>`(left: Money, right: Money): Bool => left.pence > right.pence
+
+let CHEAP: Money = Money(100)
+let DEAR: Money = Money(1000)
+
+# A range over a type that has `<=` from its comparison trait: `lo <= x &&
+# x <= hi`.
+fun [inline(never)] band(m: Money): Int => match(m)
+  (*CHEAP .. DEAR) => 1
+  (*DEAR)          => 2
+  ()               => 0
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = band(opaque(Money(100))) == 1
+      && band(opaque(Money(500))) == 1
+      && band(opaque(Money(1000))) == 1
+      && band(opaque(Money(99))) == 0
+      && band(opaque(Money(1001))) == 0
+  ret ok ? 0 : 1
+
+fun [test("a range through its type's own operator")] check(): None|TestFailure
+    ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::MatchPatterns::ComparedAtALevelSplitAcrossAUnion
+
+import System
+import System::Containers
+import System::Test
+
+enum Shape
+  enum Round
+    enum Circle(r: Int)
+    enum Oval(a: Int, b: Int)
+  enum Square(s: Int)
+
+instance [ambient] BasicEquality<Shape>
+  fun `==`(left: Shape, right: Shape): Bool => size(left) == size(right)
+  fun hashOf(value: Shape): Int32 => hashOf(size(value))
+
+fun size(s: Shape): Int => match(s)
+  (c: Circle) => c.r
+  (o: Oval)   => o.a + o.b
+  (q: Square) => q.s
+
+let UNIT: Shape = Circle(1)
+
+# `Shape` is spread across the union's members: the type test joins them,
+# and the comparison runs on the value joined.
+fun [inline(never)] unit(v: Circle|Oval|Square|None): Int => match(v)
+  (s: Shape*UNIT) => 1 + size(s)
+  (:Shape)        => 3
+  ()              => 0
+
+fun [inline(never)] opaque<T>(v: T): T => sizeAtLeast(args(), 1000) ? v : v
+
+fun program(): Int
+  let ok = unit(opaque<Circle|Oval|Square|None>(Circle(1))) == 2
+      && unit(opaque<Circle|Oval|Square|None>(Square(1))) == 2
+      && unit(opaque<Circle|Oval|Square|None>(Oval(1, 2))) == 3
+      && unit(opaque<Circle|Oval|Square|None>(None)) == 0
+  ret ok ? 0 : 1
+
+fun [test("compared at a level split across a union")] check(): None|TestFailure
     ret assertEqInt(program(), 0, "program()")

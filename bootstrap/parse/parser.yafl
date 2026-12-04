@@ -1184,7 +1184,7 @@ fun armBody(pattern: PPattern, guard: PExpr|None, lr: PLine, ps: Ps): (v: PArm|P
 fun parsePattern(ps: Ps): (v: PPattern|PFail, rest: Ps)
   let lr = lineAt(ps)
   if atSym(ps, "*")
-    ret parseCompared(PPattern("", None, lr, inventedAt(lr), List(), List(), None), bump(ps))
+    ret parseCompared(wildcard(lr), bump(ps))
   if atSym(ps, "(")
     ret parseEntries(bump(ps))
       ?> (es: List<PField>, rest: Ps) => (entriesPattern(es, lr), rest)
@@ -1236,7 +1236,7 @@ fun [tail] parseValueAlternatives(p: PPattern, ps: Ps, acc: List<PValue>): (v: P
 # entry is that entry, as `(x)` is `x`; `()` tests nothing.
 fun entriesPattern(es: List<PField>, lr: PLine): PPattern => match(head(es))
   (only: PField) if only.fieldName == "" && isEmpty(dropOne(es)) => only.fieldPattern
-  ()                                                              => PPattern("", None, lr, inventedAt(lr), List(), es, None)
+  ()                                                             => with wildcard(lr)(patFields = es)
 
 # `entry, …)` — the `(` already consumed. Positional entries come first, named
 # ones after, as in a call.
@@ -1273,7 +1273,7 @@ fun parseEntry(ps: Ps): (v: PField|PFail, rest: Ps)
   ret parsePattern(named ? bump(bump(ps)) : ps)
     ?> (pat: PPattern, rest: Ps) => (PField(field, pat, lr, None), rest)
 
-fun parseMatchValue(ps): (v: PValue|PFail, rest: Ps)
+fun parseMatchValue(ps: Ps): (v: PValue|PFail, rest: Ps)
   let t = peek(ps)
   let lr = lineAt(ps)
   let isStr = match(t.kind)
@@ -1291,12 +1291,12 @@ fun parseMatchValue(ps): (v: PValue|PFail, rest: Ps)
       ? (PvExpr(a), lo.rest)
       : parseRangeHi(a, lr, bump(lo.rest))
 
-fun parseRangeHi(lo, lr, ps): (v: PValue|PFail, rest: Ps)
+fun parseRangeHi(lo: PExpr, lr: PLine, ps: Ps): (v: PValue|PFail, rest: Ps)
   ret hardened(parseMatchBound(ps), "missing range upper bound")
     ?> (a: PExpr, rest: Ps) => (PvRange(lo, a, lr), rest)
 
 # A number, a char or a name (parser.py __parse_match_bound).
-fun parseMatchBound(ps): (v: PExpr|PFail, rest: Ps)
+fun parseMatchBound(ps: Ps): (v: PExpr|PFail, rest: Ps)
   if isIdentTok(peek(ps))
     ret parseNamed(ps)
   let neg = atSym(ps, "-")

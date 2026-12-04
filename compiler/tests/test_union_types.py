@@ -398,8 +398,11 @@ fun main():Int
 class TestMatchLiteralPatterns(TestCase):
 
     _PROLOGUE = _PREAMBLE + """\
+typealias Bool : __builtin_type__<bool>
 fun `+`(l: Int, r: Int): Int
     ret __builtin_op__<bigint>("integer_add", l, r)
+fun `==`(l: Int, r: Int): Bool
+    ret __builtin_op__<bool>("integer_test_eq", l, r)
 
 """
 
@@ -438,8 +441,8 @@ fun main(): Int
         self.assertNotIn("unreachable", errors)
 
 
-    def test_literal_arm_on_union_without_primitive_variant_rejected(self):
-        """Literal arms require at least one primitive variant in the subject."""
+    def test_literal_arm_on_a_union_is_not_narrowed(self):
+        """`*v` is `x == v` on the value as it is: a union has no `==`."""
         src = self._PROLOGUE + """\
 fun f(x: Int32|None): Int
     ret match(x)
@@ -451,5 +454,4 @@ fun main(): Int
 """
         result, errors = _compile_capturing_errors(src)
         self.assertEqual("", result)
-        self.assertIn("primitive", errors,
-            f"expected 'primitive' hint, got: {errors!r}")
+        self.assertIn("test.yafl[14:11] - Parameters are not assignment compatible", errors)

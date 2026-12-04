@@ -370,9 +370,9 @@ and `(p, q)` matches a tuple's fields by position. A pattern is one of:
 `(x)` or `(_)`, matches anything too.
 
 An arm may carry a guard, `if <expr>`, evaluated after the bindings. A false
-guard falls through to the NEXT arm. To compare a value and also use it in a
-way a pattern cannot express, test its type and guard the arm:
-`(n: Int) if n % 2 == 0`.
+guard falls through to the NEXT arm. To test a value in a way a pattern cannot
+express, bind it and guard the arm: `(n: Int) if n % 2 == 0`, or `(x) if
+ready(x)`.
 
 With a tuple subject, every entry of an arm's pattern must match for the arm
 to be taken; a failing one falls through to the next arm, so arms are tried in
@@ -391,22 +391,23 @@ match(left = a, right = b)
     ()                 => 1
 ```
 
-A comparison is made at the value's type, or, on a union, at the one member
-of it the first value's type is: `*5` on an `Int32|None` tests for an `Int32`
-first, and `x*5` binds `x` as an `Int32`. A primitive (Int, String, the
-fixed-width integers or the floats) is compared directly; any other type
-through its own `==`, and `<=` for a range. Several alternatives are separated
-by `|`, and an inclusive range is written `lo .. hi`:
+A comparison is shorthand for a guard: `(x*v)` is `(x) if x == v`, and `(x*lo
+.. hi)` is `(x) if lo <= x && x <= hi`. The value is compared at the type it
+has there, through whatever `==` (or `<=`) takes that type and `v`'s — a type
+gets them from its comparison traits — and it is an error if none does.
+Nothing is narrowed: on a union, test the member first, `:Int*5` or `n:
+Int*5`. Several alternatives are separated by `|`, and an inclusive range is
+written `lo .. hi`:
 
 ```yafl
 match(c)
     (*'0' .. '9' | 'a' .. 'f' | 'A' .. 'F') => true
     ()                                      => false
 
-match(colour)
-    (*RED | GREEN) => "warm"
-    (:Colour)      => "cool"
-    ()             => "none"
+match(colour)                  # a Colour|None
+    (:Colour*RED | GREEN) => "warm"
+    (:Colour)             => "cool"
+    ()                    => "none"
 ```
 
 **Coverage.** A match over a union or an enum whose arms are each the else

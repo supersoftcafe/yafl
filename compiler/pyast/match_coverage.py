@@ -85,20 +85,19 @@ def irrefutable(pattern, resolver: g.Resolver) -> bool:
     return all(f.read is not None and irrefutable(f.pattern, resolver) for f in pattern.fields)
 
 
-def _followed(arm, resolver: g.Resolver) -> bool:
-    """An arm the check can follow: unguarded, comparing nothing, and with
-    field patterns that cannot fail — the else arm or a plain type test."""
-    pattern = arm.pattern
-    return (arm.guard is None and not pattern.values
-            and all(f.read is not None and irrefutable(f.pattern, resolver) for f in pattern.fields))
-
-
 def coverage_warnings(match, value_type: t.TypeSpec, resolver: g.Resolver) -> list[Error]:
     """A warning for each unreachable arm, and one listing the variants no
     arm takes — for a match the check can follow, and nothing otherwise."""
+    def followed(arm, resolver: g.Resolver) -> bool:
+        """An arm the check can follow: unguarded, comparing nothing, and with
+        field patterns that cannot fail — the else arm or a plain type test."""
+        pattern = arm.pattern
+        return (arm.guard is None and not pattern.values
+                and all(f.read is not None and irrefutable(f.pattern, resolver) for f in pattern.fields))
+
     if not isinstance(value_type, (t.EnumSpec, t.CombinationSpec)):
         return []
-    if not all(_followed(arm, resolver) for arm in match.arms):
+    if not all(followed(arm, resolver) for arm in match.arms):
         return []
     sp = space(value_type, resolver)
     if sp is None:

@@ -330,11 +330,11 @@ Union types are commonly used for:
 
 ```yafl
 match(divide(10, 2))
-    (System::None) => System::print("division by zero\n")
-    (result)       => System::print(result)
+    (:System::None) => System::print("division by zero\n")
+    (result)        => System::print(result)
 ```
 
-Arms are indented beneath `match`. Each arm is `(pattern) => expression`. The first matching arm is taken. A pattern that names a type matches only that type; a pattern that names only a variable matches any value and binds it.
+Arms are indented beneath `match`. Each arm is `(pattern) => expression`. The first matching arm is taken. A bare name always binds: `(result)` matches any value and binds it. A type follows a colon: `(n: Int)` matches only an `Int` and binds it, and `(:None)` tests the type and binds nothing. A comparison starts with `*`: `(*0)` matches a value equal to `0`.
 
 ## Interfaces
 
@@ -443,8 +443,8 @@ The caller handles both cases using `match`:
 
 ```yafl
 match(parseInt("42"))
-    (System::None) => System::print("not a number\n")
-    (n)            => System::print(n)
+    (:System::None) => System::print("not a number\n")
+    (n)             => System::print(n)
 ```
 
 Or use the bind operator `?>` to propagate `None` through a chain:

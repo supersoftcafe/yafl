@@ -117,6 +117,21 @@ class _Checker:
             return set()
         return set()
 
+    def _linear_bindings(self, pattern: m.MatchPattern) -> list[tuple[str, t.TypeSpec]]:
+        """Every name a pattern binds at a linear type, at any depth: each owes
+        its value exactly one use. A linear value is bound once — its parts,
+        or the whole, not both: a pattern that binds a linear value and also
+        binds a linear part of it is an error."""
+        parts = [b for f in pattern.fields for b in self._linear_bindings(f.pattern)]
+        spec = m.own_type(pattern)
+        if not (m.binds_by_name(pattern) and self.carries_linearity(spec)):
+            return parts
+        if parts:
+            self.errors.append(Error(pattern.line_ref,
+                "a linear value is bound with a linear part of it: bind the whole or the parts, not both"))
+            return parts
+        return [(pattern.name, spec)]
+
     def carries_linearity(self, spec: t.TypeSpec | None,
                           _seen: frozenset[str] = frozenset()) -> bool:
         return bool(self.leaves(spec, _seen))
@@ -317,11 +332,9 @@ class _Checker:
                 arm_env = dict(env)
                 arm_obls: list[tuple[str, set[Path]]] = []
                 arm_resolver = arm.body_resolver(resolver)
-                pattern = arm.pattern
-                if pattern.name and pattern.name != "_" and pattern.type_spec is not None \
-                        and self.carries_linearity(pattern.type_spec):
-                    arm_env[pattern.name] = pattern.type_spec
-                    arm_obls.append((pattern.name, self.leaves(pattern.type_spec)))
+                for name, spec in self._linear_bindings(arm.pattern):
+                    arm_env[name] = spec
+                    arm_obls.append((name, self.leaves(spec)))
                 c = self._count(arm.body, arm_env, arm_resolver)
                 for nm, leaves in arm_obls:
                     self._discharge(nm, leaves, c, arm.line_ref)

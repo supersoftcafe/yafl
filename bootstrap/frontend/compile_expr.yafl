@@ -243,66 +243,71 @@ fun setAt(es: List<SEntry>, i: Int, v: SEntry) =>
 # them. Every arm's pattern matches it, and only this level knows its type,
 # which an untyped pattern (the else arm's, say) binds at.
 fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
+  # A match over an untyped name: each arm's type is a LOWER hint for it. An arm
+  # that tests nothing, a bare generic arm, or an arm not resolved yet says
+  # nothing: the arms alone would name the wrong type.
+  fun armHints(r: Resolver, subject: PExpr, arms: List<PArm>): Dict<String, List<Hint>> => match(subject)
+    (nm: PeName) => match(soleItem(findData(r, nm.refName)))
+      (f: Found) => isUntypedLet(f.fStmt) && !any(arms, isBareElse)
+        ? lowerHints(f.fName, armLowerTypes(arms, r), r)
+        : noHints()
+      ()         => noHints()
+    (o: PExpr)   => noHints()
+
+  fun isBareElse(a: PArm): Bool => a.armPattern.patType is None && isEmpty(a.armPattern.patValues)
+
+  # Typed arms first, then every untyped arm's values.
+  fun armLowerTypes(arms: List<PArm>, r: Resolver): List<Spec|None>
+    let patterns = map(arms, (a) => a.armPattern)
+    let typed = map(filter(patterns, (p) => !(p.patType is None)), (p) => p.patType)
+    let values = fold(filter(patterns, (p) => p.patType is None), List<Spec|None>(),
+                      (acc, p) => concat(acc, map(p.patValues, (v) => exprType(valueProbeOf(v), r))))
+    ret concat(typed, values)
+
+  # A value, or a range's lower bound: what says its type.
+  fun valueProbeOf(v: PValue): PExpr => match(v)
+    (rg: PvRange) => rg.rangeLo
+    (x: PvExpr)   => x.valueExpr
+
+  fun lowerHints(name: String, types: List<Spec|None>, r)
+    let usable = map(types, (ty) => usableLower(r, ty))
+    if any(usable, (u) => u is None)
+      ret unsettled()
+    ret all(usable, isYes)
+      ? fold(types, noHints(), (acc, ty) => mergeHints(acc, lowerHint(name, ty)))
+      : noHints()
+
+  fun lowerHint(name: String, ty: Spec|None) => match(ty)
+    (t2: Spec) => hintOf(name, t2, true)
+    ()         => noHints()
+
+  fun isYes(u: Bool|None) => match(u)
+    (b: Bool) => b
+    ()        => false
+
+  # A resolved arm type that carries its type arguments; None while it has not
+  # resolved.
+  fun usableLower(r, ty: Spec|None) => match(ty)
+    (n: SNamed) => None
+    (e2: SEnum) => isEmpty(e2.seParams) ? nonGenericRoot(r, e2.seRoot) : true
+    (o: Spec)   => true
+    ()          => None
+
+  fun nonGenericRoot(r, root)
+    let found = findType(r, root)
+    if !found.bComplete
+      ret None
+    ret match(soleItem(found))
+      (f: Found) => match(f.fStmt)
+        (en: PsEnum) => isEmpty(en.eGens)
+        (o: PStmt)   => true
+      ()         => None
+
   let subj = compileExpr(mt.subject, r, None)
   let arms = compileArms(mt.arms, r, exprType(subj.eoExpr, r), expected)
   ret ExprOut(with mt(subject = subj.eoExpr, arms = arms.aoArms),
               concat(subj.eoGlobals, arms.aoGlobals),
               mergeHints(subj.eoHints, mergeHints(arms.aoHints, armHints(r, subj.eoExpr, arms.aoArms))))
-
-# A match over an untyped name: each arm's type is a LOWER hint for it. An arm
-# that tests nothing, a bare generic arm, or an arm not resolved yet says
-# nothing: the arms alone would name the wrong type.
-fun armHints(r: Resolver, subject: PExpr, arms: List<PArm>): Dict<String, List<Hint>> => match(subject)
-  (nm: PeName) => match(soleItem(findData(r, nm.refName)))
-    (f: Found) => isUntypedLet(f.fStmt) && !any(arms, isBareElse)
-      ? lowerHints(f.fName, armLowerTypes(arms, r), r)
-      : noHints()
-    ()         => noHints()
-  (o: PExpr)   => noHints()
-
-fun isBareElse(a: PArm): Bool => a.armPattern.patType is None && isEmpty(a.armPattern.patValues)
-
-# Typed arms first, then every untyped arm's values.
-fun armLowerTypes(arms: List<PArm>, r: Resolver): List<Spec|None>
-  let patterns = map(arms, (a) => a.armPattern)
-  let typed = map(filter(patterns, (p) => !(p.patType is None)), (p) => p.patType)
-  let values = fold(filter(patterns, (p) => p.patType is None), List<Spec|None>(),
-                    (acc, p) => concat(acc, map(p.patValues, (v) => exprType(valueProbeOf(v), r))))
-  ret concat(typed, values)
-
-fun lowerHints(name: String, types: List<Spec|None>, r)
-  let usable = map(types, (ty) => usableLower(r, ty))
-  if any(usable, (u) => u is None)
-    ret unsettled()
-  ret all(usable, isYes)
-    ? fold(types, noHints(), (acc, ty) => mergeHints(acc, lowerHint(name, ty)))
-    : noHints()
-
-fun lowerHint(name: String, ty: Spec|None) => match(ty)
-  (t2: Spec) => hintOf(name, t2, true)
-  ()         => noHints()
-
-fun isYes(u: Bool|None) => match(u)
-  (b: Bool) => b
-  ()        => false
-
-# A resolved arm type that carries its type arguments; None while it has not
-# resolved.
-fun usableLower(r, ty: Spec|None) => match(ty)
-  (n: SNamed) => None
-  (e2: SEnum) => isEmpty(e2.seParams) ? nonGenericRoot(r, e2.seRoot) : true
-  (o: Spec)   => true
-  ()          => None
-
-fun nonGenericRoot(r, root)
-  let found = findType(r, root)
-  if !found.bComplete
-    ret None
-  ret match(soleItem(found))
-    (f: Found) => match(f.fStmt)
-      (en: PsEnum) => isEmpty(en.eGens)
-      (o: PStmt)   => true
-    ()         => None
 
 class [final] CompiledExprs(ceExprs: List<PExpr>, ceGlobals: List<PStmt>,
                             ceTypes: List<Spec|None>,
@@ -363,10 +368,11 @@ fun compileArm(a0: PArm, r: Resolver, expected: Spec|None): ArmOut
 # known, so every pass treats it as the expression it is: field names resolve,
 # erase and substitute exactly as `x.a` written by hand does (match.py).
 
-# The binding of a pattern looked inside that names none: a name no source can
-# spell, unique to the pattern.
-fun hiddenName(p: PPattern): String =>
-  "$pat@arm" + hash6(p.patLine.plFile, p.patLine.plLine, p.patLine.plCol)
+let hiddenPrefix: String = "$pat@arm"
+
+# Whether a pattern binds a name its source wrote, not a hidden one
+# (match.py binds_by_name).
+fun bindsByName(p: PPattern): Bool => bindsName(p.patName) && !startsWith(p.patName, hiddenPrefix)
 
 # The name a pattern binds under: its own, made unique to the pattern (two
 # arms can bind the same identifier at different types). Idempotent; a pattern
@@ -393,50 +399,117 @@ fun fieldOrder(own: Spec|None, r: Resolver): List<FieldSlot>|None => match(own)
     ()           => None
   ()           => None
 
-# `holder.field` for entry `f`, the `position`-th positional entry when it
-# names no field; None until the fields are known.
-fun fieldRead(f: PField, position: Int, holder: String, own: Spec|None, r: Resolver): PExpr|None
-  let base = PeName(f.pfLine, holder, List())
-  if f.fieldName != ""
-    ret PeDot(f.pfLine, base, f.fieldName)
-  ret match(fieldOrder(own, r))
-    (order: List<FieldSlot>) => match(head(drop(order, position)))
-      (slot: FieldSlot) => PeDot(f.pfLine, base, slot.fsName, slot.fsIndex)
-      ()                => None
-    ()                       => None
-
-# A generic variant named without its type arguments (`(link: ChainLink)`
-# matching a `Chain<String>`) takes its value's, so its fields read at the
-# instantiation. Only RESOLVED arguments are taken: a concrete one, or a
-# placeholder in scope — the enclosing generic's own, passing through, which
-# monomorphisation substitutes. Leaving such a pattern bare is not an option:
-# mono's identity completion would match the enum template's formal names
-# against the host's params and latch the wrong instantiation. An unresolved
-# name or a FREE placeholder waits for a later pass.
-fun withValueTypeParams(p: PPattern, r: Resolver): PPattern
-  let params = typeParamsOf(p.patValueType)
-  if !resolvedParams(params, r)
-    ret p
-  ret match(p.patType)
-    (n: SNamed) => isEmpty(n.snParams) ? with p(patType = with n(snParams = params)) : p
-    (e2: SEnum) => isEmpty(e2.seParams) ? with p(patType = with e2(seParams = params)) : p
-    ()          => p
-
 class [final] PatOut(poPattern: PPattern, poGlobals: List<PStmt>, poHints: Dict<String, List<Hint>>)
 
-# Compile a pattern: its type, its values and the type they are compared at,
-# its unique binding name — a hidden one if it is looked inside or compared
-# through `==` and names none — then that comparison, and each field read and
-# the pattern it feeds, which takes the read's type as its value's.
+# Compile a pattern: its type, its values, its unique binding name — a hidden
+# one if it is looked inside or compared and names none — then the comparison,
+# and each field read and the pattern it feeds, which takes the read's type as
+# its value's (match.py _compile_pattern).
 fun compilePattern(p0: PPattern, r: Resolver): PatOut
+  fun typeParamsOf(sp: Spec|None): List<Spec> => match(sp)
+    (n: SNamed) => n.snParams
+    (c: SClass) => c.scParams
+    (e2: SEnum) => e2.seParams
+    ()          => List()
+
+  # Resolved = non-empty, no unresolved NamedSpec arg, and no FREE placeholder —
+  # a placeholder that resolves in scope is the host's own param and latches.
+  fun resolvedParams(ps: List<Spec>, r) => !isEmpty(ps) && !anyHoleParam(ps, r)
+
+  fun anyHoleParam(ps: List<Spec>, r) => any(ps, (p) => isHoleParam(p, r))
+
+  fun isHoleParam(p: Spec, r) => match(p)
+    (n: SNamed) => true
+    (o: Spec)   => hasFreePlaceholders(p, r)
+
+  # A generic variant named without its type arguments (`(link: ChainLink)`
+  # matching a `Chain<String>`) takes its value's, so its fields read at the
+  # instantiation. Only RESOLVED arguments are taken: a concrete one, or a
+  # placeholder in scope — the enclosing generic's own, passing through, which
+  # monomorphisation substitutes. Leaving such a pattern bare is not an option:
+  # mono's identity completion would match the enum template's formal names
+  # against the host's params and latch the wrong instantiation. An unresolved
+  # name or a FREE placeholder waits for a later pass.
+  fun withValueTypeParams(p: PPattern, r: Resolver): PPattern
+    let params = typeParamsOf(p.patValueType)
+    if !resolvedParams(params, r)
+      ret p
+    ret match(p.patType)
+      (n: SNamed) => isEmpty(n.snParams) ? with p(patType = with n(snParams = params)) : p
+      (e2: SEnum) => isEmpty(e2.seParams) ? with p(patType = with e2(seParams = params)) : p
+      ()          => p
+
+  # The binding of a pattern looked inside that names none: a name no source can
+  # spell, unique to the pattern.
+  fun hiddenName(p: PPattern): String => hiddenPrefix + hash6(p.patLine.plFile, p.patLine.plLine, p.patLine.plCol)
+
+  # The pattern with its comparison compiled over its binding: the one built
+  # before, or a new one.
+  fun compiledTest(p: PPattern, holder: Resolver, globals: List<PStmt>, hints: Dict<String, List<Hint>>): PatOut
+    let test = compileExpr(p.patTest ?? comparison(p), holder, None)
+    ret PatOut(with p(patTest = test.eoExpr), concat(globals, test.eoGlobals), mergeHints(hints, test.eoHints))
+
+  # The comparison over the pattern's binding `x`: `x == a ? true : (lo <= x ?
+  # x <= hi : false)`, one alternative after another. What it adds is made up at
+  # each value's place: it marks no source text.
+  fun comparison(p: PPattern): PExpr => alternativesTest(p, p.patValues)
+
+  fun alternativesTest(p: PPattern, vs: List<PValue>): PExpr => match(head(vs))
+    (v: PValue) => isEmpty(dropOne(vs))
+      ? oneComparison(p, v)
+      : PeTernary(inventedAt(valueLine(v)), oneComparison(p, v), PeBool(inventedAt(valueLine(v)), true),
+                  alternativesTest(p, dropOne(vs)))
+    ()          => PeBool(p.patLine, false)   # unreachable: a test has values
+
+  fun oneComparison(p: PPattern, v: PValue): PExpr
+    let lr = inventedAt(valueLine(v))
+    let held = PeName(lr, p.patName, List())
+    ret match(v)
+      (rg: PvRange) => PeTernary(lr, opCall("<=", lr, rg.rangeLo, held, lr), opCall("<=", lr, held, rg.rangeHi, lr),
+                                 PeBool(lr, false))
+      (x: PvExpr)   => opCall("==", lr, held, x.valueExpr, lr)
+
+  fun valueLine(v: PValue): PLine => match(v)
+    (rg: PvRange) => rg.pvrLine
+    (x: PvExpr)   => x.valueExpr.peLine
+
+  fun compileFieldStep(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>),
+                       f: PField, position: Int, pattern: PPattern, holder: Resolver, r: Resolver) =>
+    match(fieldReadOf(f, position, pattern, r))
+      (read: PExpr) => compileField(acc, f, read, holder)
+      ()            => (fields = append(acc.fields, f), globals = acc.globals, hints = acc.hints)
+
+  fun fieldReadOf(f: PField, position: Int, pattern: PPattern, r: Resolver): PExpr|None => match(f.fieldRead)
+    (read: PExpr) => read
+    ()            => fieldRead(f, position, pattern.patName, ownType(pattern), r)
+
+  # `holder.field` for entry `f`, the `position`-th positional entry when it
+  # names no field; None until the fields are known.
+  fun fieldRead(f: PField, position: Int, holder: String, own: Spec|None, r: Resolver): PExpr|None
+    let base = PeName(f.pfLine, holder, List())
+    if f.fieldName != ""
+      ret PeDot(f.pfLine, base, f.fieldName)
+    ret match(fieldOrder(own, r))
+      (order: List<FieldSlot>) => match(head(drop(order, position)))
+        (slot: FieldSlot) => PeDot(f.pfLine, base, slot.fsName, slot.fsIndex)
+        ()                => None
+      ()                       => None
+
+  fun compileField(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>),
+                   f: PField, read0: PExpr, holder: Resolver)
+    let read = compileExpr(read0, holder, None)
+    let inner = compilePattern(with f.fieldPattern(patValueType = exprType(read.eoExpr, holder)), holder)
+    ret (fields = append(acc.fields, with f(fieldRead = read.eoExpr, fieldPattern = inner.poPattern)),
+         globals = concat(acc.globals, concat(read.eoGlobals, inner.poGlobals)),
+         hints = mergeHints(acc.hints, mergeHints(read.eoHints, inner.poHints)))
+
   let p1 = withValueTypeParams(p0, r)
   let ty = compileSpecOpt(p1.patType, r)
   let vals = compileValues(p1.patValues, r, List(), List(), noHints())
   let p2 = with p1(patType = specOf(ty), patValues = vals.voValues)
-  let p3 = with p2(patCompareType = compareType(p2, r))
-  let tested = needsTest(p3)
-  let named = bindsName(p3.patName) || (isEmpty(p3.patFields) && !tested) ? p3 : with p3(patName = hiddenName(p3))
-  let p = with p3(patName = patUniqueName(named))
+  let tested = !isEmpty(p2.patValues)
+  let named = bindsName(p2.patName) || (isEmpty(p2.patFields) && !tested) ? p2 : with p2(patName = hiddenName(p2))
+  let p = with p2(patName = patUniqueName(named))
   let holder = ownBinding(p, r)
   let base = tested
     ? compiledTest(p, holder, concat(globalsOfSpec(ty), vals.voGlobals), vals.voHints)
@@ -446,101 +519,6 @@ fun compilePattern(p0: PPattern, r: Resolver): PatOut
   let fs = fold(p.patFields, (i = 0, acc = (fields = List<PField>(), globals = base.poGlobals, hints = base.poHints)),
                 (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, base.poPattern, holder, r))).acc
   ret PatOut(with base.poPattern(patFields = fs.fields), fs.globals, fs.hints)
-
-# The pattern with its comparison compiled over its binding: the one built
-# before, or a new one.
-fun compiledTest(p: PPattern, holder: Resolver, globals: List<PStmt>, hints: Dict<String, List<Hint>>): PatOut
-  let test = compileExpr(p.patTest ?? comparison(p), holder, None)
-  ret PatOut(with p(patTest = test.eoExpr), concat(globals, test.eoGlobals), mergeHints(hints, test.eoHints))
-
-# ── Values ──────────────────────────────────────────────────────────────────
-# `*v` compares the value with `v`, a literal or a name (a global, a constant,
-# a local or a parameter); `*lo .. hi` tests a range; `|` separates
-# alternatives. A primitive is compared directly; any other type through its
-# own `==` (and `<=`, for a range), in the comparison compile builds as the
-# pattern's test (match.py).
-
-# The type a pattern's values are compared at: the value's own (or its
-# type's), or the one member of a union value that the first value's type is —
-# a literal's primitive by name, a name's type by assignment. None without
-# values, while a type is unknown, or when no one member fits.
-fun compareType(p: PPattern, r: Resolver): Spec|None => match(baseType(p), valueProbe(head(p.patValues)))
-  (base: Spec, probe: PExpr) => isLiteral(probe) ? literalCompareType(base, probe, r) : namedCompareType(base, exprType(probe, r), r)
-  ()                         => None
-
-fun literalCompareType(base: Spec, probe: PExpr, r: Resolver): Spec|None => match(base)
-  (b: SBuiltin)      => isPrimitiveMatchType(b.sbName) ? b : None
-  (cm: SCombination) => match(exprType(probe, r))
-    (lb: SBuiltin) => firstBuiltinNamed(reprMembers(cm), lb.sbName)
-    ()             => None
-  (o: Spec)          => None
-
-# The member of a union that is the primitive `name`.
-fun firstBuiltinNamed(ms: List<Spec>, name: String): SBuiltin|None => match(firstWhere(ms, (m) => builtinNamed(m, name)))
-  (b: SBuiltin) => b
-  ()            => None
-
-fun builtinNamed(m: Spec, name: String): Bool => match(m)
-  (b: SBuiltin) => b.sbName == name
-  (o: Spec)     => false
-
-fun namedCompareType(base: Spec, ty: Spec|None, r: Resolver): Spec|None => match(base, ty)
-  (cm: SCombination, t2: Spec) => soleFit(filter(reprMembers(cm), (m) => triTrue(assignableFrom(r, m, t2))))
-  (b: Spec, t2: Spec)          => triTrue(assignableFrom(r, b, t2)) ? b : None
-  ()                           => None
-
-fun soleFit(fits: List<Spec>): Spec|None => exactly(fits, 1) ? head(fits) : None
-
-# Whether a pattern's values are compared through `==` (comparison).
-fun needsTest(p: PPattern): Bool => !isEmpty(p.patValues) && !(p.patCompareType is None) && !isPrimitiveCompare(p.patCompareType)
-
-# The test of a value with no primitive comparison, over the pattern's binding
-# `x`: `x == a ? true : (lo <= x ? x <= hi : false)`, one alternative after
-# another, through the type's own operators. What it adds is made up at each
-# value's place: it marks no source text.
-fun comparison(p: PPattern): PExpr => alternativesTest(p, p.patValues)
-
-fun alternativesTest(p: PPattern, vs: List<PValue>): PExpr => match(head(vs))
-  (v: PValue) => isEmpty(dropOne(vs))
-    ? oneComparison(p, v)
-    : PeTernary(inventedAt(valueLine(v)), oneComparison(p, v), PeBool(inventedAt(valueLine(v)), true),
-                alternativesTest(p, dropOne(vs)))
-  ()          => PeBool(p.patLine, false)   # unreachable: a test has values
-
-fun oneComparison(p: PPattern, v: PValue): PExpr
-  let lr = inventedAt(valueLine(v))
-  let held = PeName(lr, p.patName, List())
-  ret match(v)
-    (rg: PvRange) => PeTernary(lr, opCall("<=", lr, rg.rangeLo, held, lr), opCall("<=", lr, held, rg.rangeHi, lr),
-                               PeBool(lr, false))
-    (x: PvExpr)   => opCall("==", lr, held, x.valueExpr, lr)
-
-fun valueLine(v: PValue): PLine => match(v)
-  (rg: PvRange) => rg.pvrLine
-  (x: PvExpr)   => x.valueExpr.peLine
-
-# A value, or a range's lower bound: what says its type.
-fun valueProbeOf(v: PValue): PExpr => match(v)
-  (rg: PvRange) => rg.rangeLo
-  (x: PvExpr)   => x.valueExpr
-
-fun compileFieldStep(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>),
-                     f: PField, position: Int, pattern: PPattern, holder: Resolver, r: Resolver) =>
-  match(fieldReadOf(f, position, pattern, r))
-    (read: PExpr) => compileField(acc, f, read, holder)
-    ()            => (fields = append(acc.fields, f), globals = acc.globals, hints = acc.hints)
-
-fun fieldReadOf(f: PField, position: Int, pattern: PPattern, r: Resolver): PExpr|None => match(f.fieldRead)
-  (read: PExpr) => read
-  ()            => fieldRead(f, position, pattern.patName, ownType(pattern), r)
-
-fun compileField(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>),
-                 f: PField, read0: PExpr, holder: Resolver)
-  let read = compileExpr(read0, holder, None)
-  let inner = compilePattern(with f.fieldPattern(patValueType = exprType(read.eoExpr, holder)), holder)
-  ret (fields = append(acc.fields, with f(fieldRead = read.eoExpr, fieldPattern = inner.poPattern)),
-       globals = concat(acc.globals, concat(read.eoGlobals, inner.poGlobals)),
-       hints = mergeHints(acc.hints, mergeHints(read.eoHints, inner.poHints)))
 
 # `r` with every name the pattern binds: its own, at its type (or its
 # value's), and each field pattern's.
@@ -566,30 +544,23 @@ fun ownBinding(p: PPattern, r: Resolver): Resolver => bindingScopeAt(p, ownType(
 # One binder in a fresh scope: the pattern's name at `ty`, found by that name
 # or by the name as written (match.py _binding_resolver); nothing for no name,
 # `_`, or no type.
-fun bindingScopeAt(p: PPattern, ty: Spec|None, r: Resolver): Resolver => !bindsName(p.patName)
-  ? r
-  : match(ty)
-    (t2: Spec) => RData(r, prepend(Found(patUniqueName(p), patternLet(p, t2), ScLocal()), List()))
-    ()         => r
+fun bindingScopeAt(p: PPattern, ty: Spec|None, r: Resolver): Resolver
+  fun patternLet(p: PPattern, ty: Spec) => PsLet(p.patLine, patUniqueName(p), List(), List(), ty, None, "",
+                                                 List(), p.patNameAt)
 
-fun patternLet(p: PPattern, ty: Spec) => PsLet(p.patLine, patUniqueName(p), List(), List(), ty, None, "",
-                                               List(), p.patNameAt)
+  ret !bindsName(p.patName)
+    ? r
+    : match(ty)
+      (t2: Spec) => RData(r, prepend(Found(patUniqueName(p), patternLet(p, t2), ScLocal()), List()))
+      ()         => r
 
-fun typeParamsOf(sp: Spec|None): List<Spec> => match(sp)
-  (n: SNamed) => n.snParams
-  (c: SClass) => c.scParams
-  (e2: SEnum) => e2.seParams
-  ()          => List()
-
-# Resolved = non-empty, no unresolved NamedSpec arg, and no FREE placeholder —
-# a placeholder that resolves in scope is the host's own param and latches.
-fun resolvedParams(ps: List<Spec>, r) => !isEmpty(ps) && !anyHoleParam(ps, r)
-
-fun anyHoleParam(ps: List<Spec>, r) => any(ps, (p) => isHoleParam(p, r))
-
-fun isHoleParam(p: Spec, r) => match(p)
-  (n: SNamed) => true
-  (o: Spec)   => hasFreePlaceholders(p, r)
+# ── Values ──────────────────────────────────────────────────────────────────
+# `*v` compares the value with `v`, a literal or a name (a global, a constant,
+# a local or a parameter); `*lo .. hi` tests a range; `|` separates
+# alternatives. It is sugar for a guard over the pattern's binding, which
+# compile builds as the pattern's test (comparison): `x == v`, `lo <= x &&
+# x <= hi`, resolved as the same calls written by hand would be — the value
+# is compared at the type it has there, and nothing is narrowed (match.py).
 
 class [final] ValuesOut(voValues: List<PValue>, voGlobals: List<PStmt>,
                         voHints: Dict<String, List<Hint>>)
@@ -597,16 +568,16 @@ class [final] ValuesOut(voValues: List<PValue>, voGlobals: List<PStmt>,
 class [final] ValueOut(v1Value: PValue, v1Globals: List<PStmt>,
                        v1Hints: Dict<String, List<Hint>>)
 
-fun compileValues(vs: List<PValue>, r, acc, glb, hints) =>
+fun compileValues(vs: List<PValue>, r: Resolver, acc: List<PValue>, glb: List<PStmt>, hints: Dict<String, List<Hint>>): ValuesOut =>
   fold(vs, (acc = acc, glb = glb, hints = hints), (st, x) => compileValuesStep(st, x, r))
     |> (r2) => ValuesOut(r2.acc, r2.glb, r2.hints)
 
 fun compileValuesStep(st: (acc: List<PValue>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
-                      x: PValue, r) =>
+                      x: PValue, r: Resolver) =>
   compileValue(x, r)
   |> (o) => (acc = append(st.acc, o.v1Value), glb = concat(st.glb, o.v1Globals), hints = mergeHints(st.hints, o.v1Hints))
 
-fun compileValue(v, r) => match(v)
+fun compileValue(v: PValue, r: Resolver): ValueOut => match(v)
   (e2: PvExpr)  => valueExprOut(compileExpr(e2.valueExpr, r, None))
   (rg: PvRange) => valueRangeOut(rg, compileExpr(rg.rangeLo, r, None),
                                  compileExpr(rg.rangeHi, r, None))

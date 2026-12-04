@@ -138,6 +138,15 @@ fun main(): System::Int
 """)
         self.assertTrue(code, "a linear value bound by a destructure must be consumable")
 
+    def test_nested_binding_consumed(self):
+        code, errs = _compile("""
+class [linear,final] Pair(h: H, n: System::Int)
+fun main(): System::Int
+  ret match(Pair(mk(), 3))
+    (_: Pair(h, n)) => sink(h) + n
+""")
+        self.assertTrue(code, errs)
+
     def test_linear_in_union_consumed_by_match(self):
         code, _ = _compile("""
 fun wrap(h: H): H|System::Int
@@ -259,6 +268,32 @@ fun unwrap(u: H|System::Int): System::Int
 fun main(): System::Int
   ret 0
 """, "never used")
+
+    def test_tuple_subject_arm_leaks_linear(self):
+        # A binding at any position of a tuple subject owes its value a use.
+        self._reject("""
+fun main(): System::Int
+  ret match(mk(), 3)
+    (a: H, _) => 0
+""", "never used")
+
+    def test_nested_binding_leaks_linear(self):
+        # A binding inside a type's fields owes its value a use, as any other.
+        self._reject("""
+class [linear,final] Pair(h: H, n: System::Int)
+fun main(): System::Int
+  ret match(Pair(mk(), 3))
+    (_: Pair(h, n)) => n
+""", "never used")
+
+    def test_whole_and_part_both_bound(self):
+        # A linear value is bound once: the whole, or its parts.
+        self._reject("""
+class [linear,final] Pair(h: H, n: System::Int)
+fun main(): System::Int
+  ret match(Pair(mk(), 3))
+    (p: Pair(h, _)) => sink(h)
+""", "bind the whole or the parts")
 
     def test_linear_stored_in_enum_rejected(self):
         self._reject("""

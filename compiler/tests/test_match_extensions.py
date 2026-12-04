@@ -3,13 +3,10 @@
 `(a, b, c) => body` — one arm matching any of several literals (all the same
 kind: chars are Int32, so char classification lands here). `<arm> if cond =>
 body` — a guard evaluated after the arm's binding; a failing guard falls
-through to the NEXT arm. A guarded arm covers nothing for exhaustiveness, and
-the else arm may not carry a guard (it must stay total).
+through to the NEXT arm. Any arm may carry a guard, the else arm included.
 
 The runtime behaviour is checked by compiler/yafl_tests/match_extensions.yafl;
 these are the forms that must be rejected.
-
-Runtime behaviour is checked by compiler/yafl_tests/match_extensions.yafl.
 """
 from __future__ import annotations
 
@@ -25,15 +22,6 @@ _PRELUDE = "namespace Test\nimport System\n"
 
 
 class TestMatchExtensionsErrors(TestCase):
-    def test_range_on_string_subject_is_rejected(self):
-        errs = _errors(_PRELUDE
-            + "fun f(s: String): Int\n"
-            + "  ret match(s)\n"
-            + "    (\"a\" .. \"z\") => 0\n"
-            + "    ()             => 1\n"
-            + "fun main(): Int\n  ret f(\"q\")\n")
-        self.assertTrue(errs.strip(), "expected an error for a string range")
-
     def test_empty_range_is_rejected(self):
         errs = _errors(_PRELUDE
             + "fun f(n: Int): Int\n"
@@ -47,29 +35,20 @@ class TestMatchExtensionsErrors(TestCase):
         errs = _errors(_PRELUDE
             + "fun f(x: Float): Int\n"
             + "  ret match(x)\n"
-            + "    (1 .. 2.0) => 0\n"
-            + "    ()         => 1\n"
+            + "    (*1 .. 2.0) => 0\n"
+            + "    ()          => 1\n"
             + "fun main(): Int\n  ret f(1.5)\n")
-        self.assertTrue(errs.strip(), "expected an error for mixed int/float bounds")
-
-    def test_guard_on_else_arm_is_rejected(self):
-        errs = _errors(_PRELUDE
-            + "fun f(n: Int): Int\n"
-            + "  ret match(n)\n"
-            + "    (*0) => 0\n"
-            + "    () if n > 0 => 1\n"
-            + "  ret 2\n"
-            + "fun main(): Int\n  ret f(1)\n")
-        self.assertIn("guard", errs.lower())
+        # `1 <= x` on a Float is refused as the call written by hand would be.
+        self.assertIn("test.yafl[5:7]", errs)
 
     def test_mixed_literal_kinds_in_one_arm_are_rejected(self):
         errs = _errors(_PRELUDE
             + "fun f(n: Int): Int\n"
             + "  ret match(n)\n"
-            + "    (1 | \"a\") => 0\n"
-            + "    ()        => 1\n"
+            + "    (*1 | \"a\") => 0\n"
+            + "    ()         => 1\n"
             + "fun main(): Int\n  ret f(1)\n")
-        self.assertTrue(errs.strip(), "expected an error for mixed literal kinds")
+        self.assertIn("no `==` accepts arguments (Int, String)", errs)
 
     def test_a_guarded_match_is_not_checked(self):
         errs = _errors(_PRELUDE

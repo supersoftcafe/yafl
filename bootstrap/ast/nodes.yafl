@@ -193,12 +193,11 @@ enum PValue
 # MatchPattern). `patName` is "" when it binds nothing. `patValueType` is the
 # type of the value it matches — the subject's, or a field's — inferred by
 # compile as a let's type is: what an untyped pattern binds at, and what its
-# type, values and fields are checked against. `patCompareType` is the type
-# its values are compared at (compareType), and `patTest` the comparison built
-# for a type with no primitive one (comparison); both are compile's too.
+# type, values and fields are checked against. `patTest` is the comparison its
+# values make (comparison), compile's too.
 class [final] PPattern(patName: String, patType: Spec|None, patLine: PLine, patNameAt: PLine,
                        patValues: List<PValue>, patFields: List<PField>, patValueType: Spec|None,
-                       patCompareType: Spec|None = None, patTest: PExpr|None = None)
+                       patTest: PExpr|None = None)
 
 # One entry of a pattern's field list (match.py MatchField): `field = pattern`
 # names the field; a bare pattern ("" field) takes the next field in
@@ -219,19 +218,9 @@ fun wildcard(lr: PLine): PPattern => PPattern("", None, lr, inventedAt(lr), List
 fun typedPattern(name: String, ty: Spec|None, lr: PLine): PPattern =>
   PPattern(name, ty, lr, inventedAt(lr), List(), List(), None)
 
-# The type a pattern tests its value for: the member of a union its values are
-# compared at (`*5` on an `Int32|None` is an `Int32`), else its own type.
-fun testType(p: PPattern): Spec|None => match(p.patCompareType, baseType(p))
-  (ct: Spec, cm: SCombination) => ct
-  ()                           => p.patType
-
-fun baseType(p: PPattern): Spec|None => match(p.patType)
-  (t2: Spec) => t2
-  ()         => p.patValueType
-
 # The type a pattern binds, reads fields and compares at: the type it tests
 # for, or its value's.
-fun ownType(p: PPattern): Spec|None => match(testType(p))
+fun ownType(p: PPattern): Spec|None => match(p.patType)
   (t2: Spec) => t2
   ()         => p.patValueType
 

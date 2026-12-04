@@ -127,13 +127,7 @@ fun setNamedValueAt(vs: List<RpNamedValue>, name, v)
   ret map(vs, (nv) => nv.name == name ? RpNamedValue(name, v) : nv)
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 2: primitive_eq_test / primitive_range_test /
-# primitive_alternative_tests live in generate_expr2.yafl, alongside the match
-# generator that uses them.
-# ══════════════════════════════════════════════════════════════════════════
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 3: pointer-word kind (_pointer_word_kind / _classspec_is_foreign /
+# SECTION 2: pointer-word kind (_pointer_word_kind / _classspec_is_foreign /
 # _union_collapses_to_pointer / _unwrap_to_pointer_word / _variant_slots).
 # ══════════════════════════════════════════════════════════════════════════
 
@@ -439,7 +433,7 @@ fun collectVariantSlotsFieldsStep(st: (offset: Int, acc: List<SlotValuePair>), f
   ret (offset = sub.cvOffset, acc = concat(st.acc, sub.cvValues))
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 4: the GRepr sum type + classify.
+# SECTION 3: the GRepr sum type + classify.
 # ══════════════════════════════════════════════════════════════════════════
 
 enum GRepr
@@ -518,7 +512,7 @@ fun reprCtype(rep): CgType => match(rep)
   (gc: GComplexEnum) => CgDataPointer(true)   # every variant is an object
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 5: how a match tests a pattern (union_repr.py UnionRepr.entries) —
+# SECTION 4: how a match tests a pattern (union_repr.py UnionRepr.entries) —
 # TaggedRepr (flat enum + combination), PointerRepr, ComplexEnumRepr.
 # ══════════════════════════════════════════════════════════════════════════
 
@@ -678,22 +672,22 @@ fun ownSlot(gt: GTagged, sv): (:Int): RParam
 # variants of — `EOFError` within `String|IOError` — else `pattern` itself.
 # An arm whose pattern is narrower than the member it selects must test the
 # variant as well as the member.
-fun narrowedMemberIn(members: List<Spec>, pattern): Spec => match(pattern)
+fun narrowedMemberIn(members: List<Spec>, pattern: Spec): Spec => match(pattern)
   (ae: SEnum) => match(head(filter(members, (m) => strictlyHoldsMember(m, ae))))
     (m: Spec) => m
     ()        => pattern
   (o: Spec)   => pattern
 
-fun narrowedMember(unionType, pattern): Spec => match(unionType)
+fun narrowedMember(unionType: Spec, pattern: Spec): Spec => match(unionType)
   (cm: SCombination) => narrowedMemberIn(reprMembersOf(unionMembers(unionType)), pattern)
   (o: Spec)          => pattern
 
 # Whether `pattern` names only some of the variants of one of `members`.
-fun narrowsAnyMember(members: List<Spec>, pattern) => match(pattern)
+fun narrowsAnyMember(members: List<Spec>, pattern: Spec): Bool => match(pattern)
   (ae: SEnum) => any(members, (m) => strictlyHoldsMember(m, ae))
   (o: Spec)   => false
 
-fun narrowsUnionMember(unionType, pattern) => match(unionType)
+fun narrowsUnionMember(unionType: Spec, pattern: Spec): Bool => match(unionType)
   (cm: SCombination) => narrowsAnyMember(reprMembersOf(unionMembers(unionType)), pattern)
   (o: Spec)          => false
 
@@ -727,8 +721,8 @@ fun heldByPattern(m: Spec, pe: SEnum) => match(m)
   (me: SEnum) => holds(pe, me)
   (o: Spec)   => false
 
-fun complexLeafGuards(gc: GComplexEnum, sv, pattern: Spec,
-                          r): List<RParam>|None => match(asEnumVariant(gc.grcType))
+fun complexLeafGuards(gc: GComplexEnum, sv: RParam, pattern: Spec,
+                          r: Resolver): List<RParam>|None => match(asEnumVariant(gc.grcType))
   (subj: SEnum) => match(asEnumVariant(pattern))
     (at: SEnum) => map(sortLeavesByComplexId(at.seValidLeaves, subj.seRoot,
                                              getDiscriminators(r)),
@@ -739,7 +733,7 @@ fun complexLeafGuards(gc: GComplexEnum, sv, pattern: Spec,
     ()          => None
   ()            => None
 
-fun combinationMemberStages(gt: GTagged, sv, sel: Selection, pattern, r): List<List<RParam>>
+fun combinationMemberStages(gt: GTagged, sv: RParam, sel: Selection, pattern: Spec, r: Resolver): List<List<RParam>>
   let tagStage: List<RParam> = list1(RpIntEqConst(RpStructField(sv, "$tag"),
                                     discOf(getDiscriminators(r), uid(sel.selHolder))))
   ret sel.selNeedsVariantTest
@@ -775,7 +769,7 @@ fun guardsOrNever(guards: List<RParam>|None): List<RParam> => match(guards)
 
 # subject_at_arm: the subject's type at the arm's level of the enum, so the
 # arm body sees that level's fields. The value itself is unchanged.
-fun subjectAtArm(subjType: Spec, pattern: Spec, r): Spec => match(subjType, pattern)
+fun subjectAtArm(subjType: Spec, pattern: Spec, r: Resolver): Spec => match(subjType, pattern)
   (se: SEnum, ae: SEnum) => isEmpty(ae.sePath) ? subjType : (enumLevel(se, ae.sePath, r) ?? subjType)
   ()                     => subjType
 
@@ -827,7 +821,7 @@ fun zipSlotFieldsLoop(ns: List<CgSlotEntry>, ws: List<CgSlotEntry>, narrowFields
 # OR-alternatives testing that the enum `member` this union holds is one of
 # `pattern`'s variants. A pointer union's enum member is a complex enum, told
 # apart by its variant's vtable.
-fun ptrVariantGuards(gp: GPointer, member, value, pattern, r): List<RParam> => match(classifyRepr(member, r))
+fun ptrVariantGuards(gp: GPointer, member: Spec, value: RParam, pattern: Spec, r: Resolver): List<RParam> => match(classifyRepr(member, r))
   (gc: GComplexEnum) => guardsOrNever(complexLeafGuards(gc, ptrMemberValue(gp, member, value, r), pattern, r))
   (o: GRepr)         => guardsOrNever(None)   # unreachable: a flat enum is no pointer word
 
@@ -852,12 +846,12 @@ fun insertByComplexId(sorted, lf, rootName, discs: Dict<String, Int>) => match(h
     : prepend(h, insertByComplexId(dropOne(sorted), lf, rootName, discs))
   ()           => prepend(lf, List())
 
-fun isStructLike(t) => match(cgFieldsOf(t))
+fun isStructLike(t: CgType): Bool => match(cgFieldsOf(t))
   (fields: List<CgField>) => true
   ()                       => false
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 6: box_value (CombinationSpec targets only).
+# SECTION 5: box_value (CombinationSpec targets only).
 # ══════════════════════════════════════════════════════════════════════════
 
 fun reprBoxValue(rep, value, sourceType, r) => match(rep)
@@ -924,7 +918,7 @@ fun wideWord(gp: GPointer, innerCtype, word): RParam
   ret gp.grpWide && !eqCgType(peeledCtype(innerCtype), CgStr(false)) ? strWord(word) : word
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 7: widen_from (CombinationSpec targets only).
+# SECTION 6: widen_from (CombinationSpec targets only).
 # ══════════════════════════════════════════════════════════════════════════
 
 class [final] WidenOut(woBundles: List<GBundle>, woSources: List<OpPhiSource>)
@@ -1094,7 +1088,7 @@ fun widenFromTaggedOne(srcVar: Spec, i: Int, sv, srcRep: GTagged, gt: GTagged, t
   ret OneWidenOut(bundles, OpPhiSource(exitLabel, unionStruct(gt.grtContainer, slotValues)))
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 8: read_field (SEnum targets only).
+# SECTION 7: read_field (SEnum targets only).
 # ══════════════════════════════════════════════════════════════════════════
 
 fun reprReadField(rep, baseValue, fieldName, r) => match(rep)
@@ -1195,7 +1189,7 @@ fun isLetNamed(st: PStmt, name) => match(st)
   (o: PStmt)    => false
 
 # ══════════════════════════════════════════════════════════════════════════
-# SECTION 9: construct_enum_value (SEnum targets only).
+# SECTION 8: construct_enum_value (SEnum targets only).
 # ══════════════════════════════════════════════════════════════════════════
 
 # pinned: the variant's heap object is born pinned (`new_pinned`; only a
