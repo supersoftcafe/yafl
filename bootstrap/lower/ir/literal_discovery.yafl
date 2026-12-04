@@ -858,25 +858,24 @@ fun evaluate(app: CgApp, state: RunState, env: Environment, param: RParam): Valu
     (invoke: RpRuntimeInvoke) => evaluate(app, state, env, invoke.parameters)
         ?> (params: Value) => _runtime(invoke.function, params)
     (test: RpIntEqConst) => evaluate(app, state, env, test.value)
-        ?> (value: Value) => match(value)
-          (i: IntValue) => IntValue(i.value == test.constVal ? 1 : 0)
+        ?> (value: Value) => match(value, test.constVal)
+          (i: IntValue, constant: Int) => IntValue(i.value == constant ? 1 : 0)
           # A pointer against NULL.
-          (:NullValue) if test.constVal == 0 => IntValue(1)
-          (:HeapRef) if test.constVal == 0 => IntValue(0)
-          (:StaticRef) if test.constVal == 0 => IntValue(0)
+          (:NullValue, *0) => IntValue(1)
+          (:HeapRef|StaticRef, *0) => IntValue(0)
           # A String's word 0 against NULL.
-          () => match(test.constVal == 0 ? _stringWord(value) : None)
+          (_, *0) => match(_stringWord(value))
             (word: Int) => IntValue(word == 0 ? 1 : 0)
             () => Stop(opaque)
+          () => Stop(opaque)
     (discriminator: RpVtableDiscriminator) => evaluate(app, state, env, discriminator.value)
         ?> (value: Value) => _classOf(app, state, value)
         ?> (className: String) => match(appObject(app, className))
           (layout: CgObject) => IntValue(layout.objDiscriminator)
           () => Stop(opaque)
-    (test: RpObjVtableEq) => match(test.className)
-      (className: String) => evaluate(app, state, env, test.value)
-          ?> (value: Value) => _isA(app, state, value, className)
-      () => Stop(opaque)
+    (:RpObjVtableEq(className = className: String, value = tested)) => evaluate(app, state, env, tested)
+        ?> (value: Value) => _isA(app, state, value, className)
+    (:RpObjVtableEq) => Stop(opaque)
     (pattern: RpNullPattern) => _nullPattern(app, state, env, pattern.tests)
     # One word of a closure, as an enum packs one into two.
     (field: RpFunField) => evaluate(app, state, env, field.ffFun)
@@ -1192,11 +1191,10 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
   fun plainCall(frame: _Frame, state: RunState, env: Environment, call: OpCall): _Next|_Returned|_Stopped
     if call.callImpure || _impureTarget(call.callFunction)
       ret _Stopped(state, _effect)
-    ret match(callTarget(state, env, call))
-      (returned: _Returned) => match(call.callRegister)
-        (register: RParam) => storeThen(frame, returned.state, env, register, returned.value)
-        () => _Next(returned.state, frame)
-      (stopped: _Stopped) => stopped
+    ret match(callTarget(state, env, call), call.callRegister)
+      (returned: _Returned, register: RParam) => storeThen(frame, returned.state, env, register, returned.value)
+      (returned: _Returned, _) => _Next(returned.state, frame)
+      (stopped: _Stopped, _) => stopped
 
   fun pinOp(frame: _Frame, state: RunState, env: Environment, call: OpCall, symbol: String): _Next|_Returned|_Stopped
     let target = match(evaluate(app, state, env, call.callParameters))
