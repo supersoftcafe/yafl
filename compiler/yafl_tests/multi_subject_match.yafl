@@ -1,33 +1,26 @@
-# `match(a, b)` — dispatch on several subjects at once.
+# `match(a, b)` — the subjects are one value, the tuple `(a, b)`.
 #
-# An arm has one pattern per subject and ALL must match; a failing pattern falls
-# through to the next arm. That is a SEQUENCE of staged checks per arm, not a
-# decision tree: `_Emitter.arm` already ANDs stages and falls through on any
-# failure, which is first-match-wins across positions for free.
+# An arm's entry list is a pattern over that tuple, the same as a tuple pattern
+# anywhere: one entry per field, ALL must match, and a failing one falls
+# through to the next arm. An arm is a sequence of steps, not a decision tree,
+# so first match wins across the fields for free.
 #
 # What each test pins, and why:
 #
-#   * cross-position fall-through — an arm matching position 0 but FAILING
-#     position 1 must fall to a later arm whose position-0 pattern DIFFERS.
-#     Nesting on position 0 would enter the first arm's group and find nothing;
-#     this is the case that decides the whole design.
-#   * per-position bindings — every position binds its own name, and the
-#     INLINER must rename all of them: renaming only position 0 gave each
-#     inlined copy the same stack var ("y@arm…: defined 4 times").
+#   * fall-through across fields — an arm matching field 0 but FAILING field 1
+#     must fall to a later arm whose field-0 pattern DIFFERS. Nesting on field
+#     0 would enter the first arm's group and find nothing.
+#   * each field's binding — every field binds its own name, and the INLINER
+#     must rename all of them: renaming only the first gave each inlined copy
+#     the same stack var ("y@arm…: defined 4 times").
 #   * both option representations — `Sp|None` is a DataPointer union but
-#     `Int32|None` is a TAGGED STRUCT. Guards AND binds differ per repr (a
-#     pointer binds at the arm's type, a tagged combination REASSEMBLES the
-#     variant from union slots, the enum reprs bind at the subject type), so
-#     the repr decides, not the caller.
-#   * arity — the grammar cannot check it, since it does not know the subject
-#     count; the check phase does.
-#   * the else arm — an arm with no pattern at ANY position, `(n, r)` as much
-#     as `()`, is the fallback, generated once. Generating it as an arm too
-#     emitted its body twice, and a call inlined into it defined the same
-#     names twice.
-#     An arm that tests a LATER position, `(n, r: String)`, is not the else
-#     arm, however few patterns it has: taking it for one ran its body
-#     whenever every arm failed.
+#     `Int32|None` is a TAGGED STRUCT. Their tests and bindings differ (a
+#     pointer binds at the pattern's type, a tagged combination REASSEMBLES the
+#     member from union slots, the enum representations bind at the value's
+#     level), so the representation decides, not the caller.
+#   * the else arm — an arm that tests no field, `(n, r)` as much as `()`,
+#     matches everything; an arm that tests a LATER field, `(n, r: String)`,
+#     is not the else arm, however few patterns it has.
 #
 # One namespace per test: each program as written, its `main` renamed
 # `program`, checked by the [test] beside it.

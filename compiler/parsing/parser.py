@@ -992,7 +992,8 @@ def __match_fields(entries: list[tuple[str | None, m.MatchPattern, p.LineRef]]) 
     return tuple(m.MatchField(line_ref, field, pattern) for field, pattern, line_ref in entries)
 
 
-def __to_match_entry(value: tuple[list[str], m.MatchPattern], line_ref: p.LineRef) -> tuple[str | None, m.MatchPattern, p.LineRef]:
+def __to_match_entry(value: tuple[list[str], m.MatchPattern],
+                     line_ref: p.LineRef) -> tuple[str | None, m.MatchPattern, p.LineRef]:
     field, pattern = value
     return p.first_or_none(field), pattern, line_ref
 
@@ -1312,7 +1313,8 @@ def parse_match_pattern(tokens: list[p.Token]) -> p.Result[m.MatchPattern]:
 __parse_match_pattern = p.Parser(parse_match_pattern)
 
 __parse_match_entry = (p.maybe(p.ident() & p.discard_sym("=")) & __parse_match_pattern).build(__to_match_entry)
-__parse_match_entries = (p.discard_sym("(") & p.delimited_list(__parse_match_entry, ",") & p.discard_sym(")")) >> __to_match_entries
+__parse_match_entries = ((p.discard_sym("(") & p.delimited_list(__parse_match_entry, ",") & p.discard_sym(")"))
+                         >> __to_match_entries)
 __parse_match_pattern_any = (
     (__parse_match_values >> __to_match_pattern_values)
     | __parse_match_entries.build(__to_match_pattern_entries)

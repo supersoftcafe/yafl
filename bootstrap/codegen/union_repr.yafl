@@ -4,8 +4,8 @@
 # A "union" is either an ad-hoc SCombination (A|B|None) or a declared SEnum
 # (itself a union of variants). `classify` decides ONCE which of three
 # representations it uses; the returned GRepr owns every representation-
-# specific operation (ctype/generate_match/box_value/widen_from/read_field/
-# construct_enum_value) so callers never re-derive the decision:
+# specific operation (ctype/entries/bound_type/box_value/widen_from/
+# read_field/construct_enum_value) so callers never re-derive the decision:
 #
 #   GTagged      by-value {$s0.., $tag} struct. Non-collapsing SCombination
 #                and flat (non-complex) SEnum.
@@ -16,9 +16,9 @@
 #   GComplexEnum DataPointer + per-variant heap objects, dispatch by
 #                vtable.discriminator. Complex SEnum.
 #
-# Drives generate_expr2.yafl's GEmit (emArm/emMultiEntryArm/emFallback/
-# emGuardToFallback/bindSubject/bindFromSlots) for generate_match, exactly as
-# match.py's _Emitter does.
+# A match arm tests a value's type through `reprEntries` (the ways the value
+# matches a pattern) and binds it at `reprBoundType`; generate_expr2.yafl's
+# patternSteps builds its steps from them, as match.py's _pattern_steps does.
 namespace Bootstrap::Codegen
 
 import System
@@ -452,24 +452,6 @@ enum GRepr
 # vs state — no stamps to read, no canon lookup, no stale copies).
 fun isComplexEnum(sp: SEnum, r) => isComplexRoot(r, sp.seRoot)
 
-# Whether classifyRepr can answer for this union inside a generic body. A
-# member held BY VALUE as a type parameter — `T` itself, or a tuple holding one
-# — has no layout until monomorphisation binds it. A heap member (class, enum)
-# is a pointer whatever its type arguments, so `List<T>` is decided.
-# (union_repr.py layout_decided.)
-fun layoutDecided(sp: Spec): Bool => match(sp)
-  (cm: SCombination) => !any(reprMembers(cm), byValuePlaceholder)
-  (o: Spec)          => true
-
-fun byValuePlaceholder(sp: Spec): Bool => match(sp)
-  (g: SGeneric) => true
-  (t2: STuple)  => any(t2.stEntries, (e) => entryByValuePlaceholder(e.seType))
-  (o: Spec)     => false
-
-fun entryByValuePlaceholder(sp: Spec|None): Bool => match(sp)
-  (x: Spec) => byValuePlaceholder(x)
-  ()        => false
-
 fun classifyRepr(sp, r): GRepr => match(sp)
   (e2: SEnum) => classifyEnum(e2, r)
   (cm: SCombination) => classifyCombination(cm, r)
@@ -532,14 +514,16 @@ fun reprEntries(rep: GRepr, sv: RParam, pattern: Spec, r: Resolver): List<Entry>
     # A flat enum: the pattern's leaves, by tag; the value is the whole
     # struct, whatever level it is seen at.
     (e2: SEnum) => list1(Entry(list1(fold(patternMembers(pattern), List<RParam>(),
-                                          (acc, m) => concat(acc, guardsOrNever(flatLeafGuards(gt, ownSlot(gt, sv), m))))),
+                                          (acc, m) => concat(acc,
+                                                             guardsOrNever(flatLeafGuards(gt, ownSlot(gt, sv), m))))),
                                sv))
     (o: Spec)   => combinationEntries(gt, sv, pattern, r)
   (gp: GPointer)     => pointerEntries(gp, sv, pattern, r)
   # The pattern's leaves, by the discriminator each variant's vtable carries;
   # the value is the variant's object, at any level.
   (gc: GComplexEnum) => list1(Entry(list1(fold(patternMembers(pattern), List<RParam>(),
-                                               (acc, m) => concat(acc, guardsOrNever(complexLeafGuards(gc, sv, m, r))))),
+                                               (acc, m) => concat(acc,
+                                                                  guardsOrNever(complexLeafGuards(gc, sv, m, r))))),
                                     sv))
 
 # The type a pattern binds the value at: the pattern's own, except that the
@@ -552,6 +536,7 @@ fun reprBoundType(rep: GRepr, valueType: Spec, pattern: Spec, r: Resolver): Spec
   (gc: GComplexEnum) => subjectAtArm(valueType, pattern, r)
   (gp: GPointer)     => pattern
 
+# The types a pattern names: a union pattern's members, else itself.
 fun patternMembers(pattern: Spec): List<Spec> => match(pattern)
   (cm: SCombination) => reprMembersOf(cm.scTypes)
   (o: Spec)          => list1(pattern)
@@ -579,8 +564,8 @@ fun narrowingEntries(gt: GTagged, sv: RParam, cm: SCombination, r: Resolver): Li
   let members = reprMembersOf(unionMembers(gt.grtType))
   ret fold(reprMembersOf(cm.scTypes), List<Entry>(),
            (acc, m) => concat(acc, map(taggedSelections(members, m),
-                                       (sel) => Entry(combinationMemberStages(gt, sv, sel, m, r),
-                                                      mustResult(reprBoxValue(narrow, heldValue(gt, sv, sel, r), m, r))))))
+                                       (sel) => narrowedEntry(combinationMemberStages(gt, sv, sel, m, r),
+                                                              reprBoxValue(narrow, heldValue(gt, sv, sel, r), m, r)))))
 
 # ── pointer union ───────────────────────────────────────────────────────────
 # NULL for the unit member, the member's guard for the rest — then, for a
@@ -588,7 +573,8 @@ fun narrowingEntries(gt: GTagged, sv: RParam, cm: SCombination, r: Resolver): Li
 # value is the member's own, at the pattern's type.
 fun pointerEntries(gp: GPointer, sv: RParam, pattern: Spec, r: Resolver): List<Entry> => match(pattern)
   (cm: SCombination) => pointerUnionEntries(gp, sv, cm, r)
-  (o: Spec)          => list1(Entry(ptrMemberStages(gp, pattern, sv, ptrWord(gp, sv), r), ptrMemberValue(gp, pattern, sv, r)))
+  (o: Spec)          => list1(Entry(ptrMemberStages(gp, pattern, sv, ptrWord(gp, sv), r),
+                                    ptrMemberValue(gp, pattern, sv, r)))
 
 # A union pattern: one stage of every member's guard when each is one test and
 # the value is the same word; one entry per member when a member takes several
@@ -601,8 +587,8 @@ fun pointerUnionEntries(gp: GPointer, sv: RParam, cm: SCombination, r: Resolver)
     (np: GPointer) => any(members, (m) => narrowsUnionMember(gp.grpType, m) || ptrGuard(gp, m, word, r) is None)
       ? map(members, (m) => Entry(ptrMemberStages(gp, m, sv, word, r), ptrAsUnion(gp, sv, cm, r)))
       : list1(Entry(list1(map(members, (m) => guardOrNever(ptrGuard(gp, m, word, r)))), ptrAsUnion(gp, sv, cm, r)))
-    (nr: GRepr)    => map(members, (m) => Entry(ptrMemberStages(gp, m, sv, word, r),
-                                                 mustResult(reprBoxValue(nr, ptrMemberValue(gp, m, sv, r), m, r))))
+    (nr: GRepr)    => map(members, (m) => narrowedEntry(ptrMemberStages(gp, m, sv, word, r),
+                                                         reprBoxValue(nr, ptrMemberValue(gp, m, sv, r), m, r)))
 
 # The stages testing that this union's `value` holds `pattern`: NULL for the
 # unit member, else the member's guard — then, when `pattern` names only some
@@ -639,6 +625,14 @@ fun eliminatedBy(gp: GPointer, members: List<Spec>, word: RParam, r: Resolver): 
   map(members, (m: Spec) => list1<RParam>(RpIntEqConst(guardOrNever(ptrGuard(gp, m, word, r)), 0)))
 
 # ── shared ──────────────────────────────────────────────────────────────────
+
+# A member's value narrowed into a union pattern, boxed as that union boxes
+# it. Boxing is a pure value (Python asserts it); were it ever not, the entry
+# never matches, rather than read a value nothing computed.
+fun narrowedEntry(stages: List<List<RParam>>, boxed: GBundle): Entry =>
+  isEmpty(boxed.gbOps) && isEmpty(boxed.gbStackVars)
+    ? Entry(stages, mustResult(boxed))
+    : Entry(list1(list1(guardOrNever(None))), mustResult(boxed))
 
 # OR-alternatives testing that a value of the flat enum `gt` holds one of
 # `pattern`'s leaves, in leaf order. `readSlot(i)` reads the value's i-th
@@ -777,8 +771,6 @@ fun discOf(discs: Dict<String, Int>, u: String) => match(get(discs, u))
   (i: Int) => i
   ()       => 0
 
-# isNoneSpec is reused as-is from generate_expr2.yafl.
-
 fun leafId(allLeafNames: List<String>, leaf): Int
   ret findIndex(allLeafNames, (n) => baseName(n) == baseName(leaf)) ?? -1  # always a member
 
@@ -821,7 +813,8 @@ fun zipSlotFieldsLoop(ns: List<CgSlotEntry>, ws: List<CgSlotEntry>, narrowFields
 # OR-alternatives testing that the enum `member` this union holds is one of
 # `pattern`'s variants. A pointer union's enum member is a complex enum, told
 # apart by its variant's vtable.
-fun ptrVariantGuards(gp: GPointer, member: Spec, value: RParam, pattern: Spec, r: Resolver): List<RParam> => match(classifyRepr(member, r))
+fun ptrVariantGuards(gp: GPointer, member: Spec, value: RParam, pattern: Spec, r: Resolver): List<RParam> =>
+  match(classifyRepr(member, r))
   (gc: GComplexEnum) => guardsOrNever(complexLeafGuards(gc, ptrMemberValue(gp, member, value, r), pattern, r))
   (o: GRepr)         => guardsOrNever(None)   # unreachable: a flat enum is no pointer word
 
@@ -845,10 +838,6 @@ fun insertByComplexId(sorted, lf, rootName, discs: Dict<String, Int>) => match(h
     ? prepend(lf, sorted)
     : prepend(h, insertByComplexId(dropOne(sorted), lf, rootName, discs))
   ()           => prepend(lf, List())
-
-fun isStructLike(t: CgType): Bool => match(cgFieldsOf(t))
-  (fields: List<CgField>) => true
-  ()                       => false
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 5: box_value (CombinationSpec targets only).

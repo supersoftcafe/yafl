@@ -368,26 +368,18 @@ fun wkArm<S>(s: S, a: PArm, r: Resolver, w: Walk<S>): (s: S, x: PArm, ch: Bool)
                   x = with a1(armBody = b.x, armGuard = g.x),
                   ch = ps.ch || b.ch || g.ch)
 
-fun wkValue<S>(s: S, lt: PValue, r: Resolver, w: Walk<S>): (s: S, x: PValue, ch: Bool) => match(lt)
-  (le: PvExpr) => wkExpr(le.valueExpr, r, s, w)
-    |> (v) => (s = v.s, x = with le(valueExpr = v.x), ch = v.ch)
-  (lr: PvRange) => wkExpr(lr.rangeLo, r, s, w)
-    |> (lo) => (lo, wkExpr(lr.rangeHi, r, lo.s, w))
-    |> (lo, hi) => (s = hi.s, x = with lr(rangeLo = lo.x, rangeHi = hi.x), ch = lo.ch || hi.ch)
-
 # A pattern: each field read (under the binding it reads) and field pattern,
-# then its types, its values and its comparison (match.py _rewritten_pattern).
+# then its types and its comparison — its values are source only (PPattern)
+# (match.py _rewritten_pattern).
 fun wkPattern<S>(s: S, p: PPattern, r: Resolver, w: Walk<S>): (s: S, x: PPattern, ch: Bool)
   let holder = ownBinding(p, r)
   ret wkList(p.patFields, s, (s2, f) => wkPatternField(s2, f, holder, w))
     |> (fs) => (fs, wkSpecOpt(p.patType, r, fs.s, w))
     |> (fs, t) => (fs, t, wkSpecOpt(p.patValueType, r, t.s, w))
-    |> (fs, t, vt) => (fs, t, vt, wkValues(p.patValues, r, vt.s, w))
-    |> (fs, t, vt, vs) => (fs, t, vt, vs, wkExprOpt(p.patTest, holder, vs.s, w))
-    |> (fs, t, vt, vs, ts) => (s = ts.s,
-                               x = with p(patFields = fs.x, patType = t.x, patValueType = vt.x, patValues = vs.x,
-                                          patTest = ts.x),
-                               ch = fs.ch || t.ch || vt.ch || vs.ch || ts.ch)
+    |> (fs, t, vt) => (fs, t, vt, wkExprOpt(p.patTest, holder, vt.s, w))
+    |> (fs, t, vt, ts) => (s = ts.s,
+                           x = with p(patFields = fs.x, patType = t.x, patValueType = vt.x, patTest = ts.x),
+                           ch = fs.ch || t.ch || vt.ch || ts.ch)
 
 fun wkPatternField<S>(s: S, f: PField, holder: Resolver, w: Walk<S>): (s: S, x: PField, ch: Bool) =>
   wkExprOpt(f.fieldRead, holder, s, w)
@@ -455,9 +447,6 @@ fun wkSpecs<S>(ts: List<Spec>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<Sp
 
 fun wkArms<S>(as2: List<PArm>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<PArm>, ch: Bool) =>
   wkList(as2, s, (s2, x) => wkArm(s2, x, r, w))
-
-fun wkValues<S>(ls: List<PValue>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<PValue>, ch: Bool) =>
-  wkList(ls, s, (s2, x) => wkValue(s2, x, r, w))
 
 fun wkTupEnts<S>(es: List<PTupEnt>, r: Resolver, s: S, w: Walk<S>): (s: S, x: List<PTupEnt>, ch: Bool) =>
   wkList(es, s, (s2, x) => wkTupEnt(s2, x, r, w))

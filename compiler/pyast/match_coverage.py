@@ -33,6 +33,41 @@ class Space:
     uninhabited: set = field(default_factory=set)
 
 
+def coverage_warnings(match, value_type: t.TypeSpec, resolver: g.Resolver) -> list[Error]:
+    """A warning for each unreachable arm, and one listing the variants no
+    arm takes — for a match the check can follow, and nothing otherwise."""
+    def followed(arm, resolver: g.Resolver) -> bool:
+        """An arm the check can follow: unguarded, comparing nothing, and with
+        field patterns that cannot fail — the else arm or a plain type test."""
+        pattern = arm.pattern
+        return (arm.guard is None and not pattern.values
+                and fields_irrefutable(pattern, resolver))
+
+    if not isinstance(value_type, (t.EnumSpec, t.CombinationSpec)):
+        return []
+    if not all(followed(arm, resolver) for arm in match.arms):
+        return []
+    sp = space(value_type, resolver)
+    if sp is None:
+        return []
+    left = set(sp.keys)
+    warnings = []
+    for arm in match.arms:
+        pattern = arm.pattern
+        taken = set(sp.keys) if pattern.type_spec is None else type_covers(pattern.type_spec, value_type, sp, resolver)
+        if not taken & left:
+            warnings.append(Error.warning(arm.line_ref,
+                "unreachable arm: everything it matches is matched before it", "unreachable-arm"))
+        left -= taken
+    missing = [k for k in sp.keys if k in left and k not in sp.uninhabited]
+    if missing:
+        shown = " | ".join(sp.labels[k] for k in missing[:4])
+        more = "" if len(missing) <= 4 else f" (+{len(missing) - 4} more)"
+        warnings.append(Error.warning(match.line_ref, f"non-exhaustive match; missing: {shown}{more}",
+                                      "non-exhaustive-match"))
+    return warnings
+
+
 def space(value_type: t.TypeSpec, resolver: g.Resolver) -> Space | None:
     """The variants of a union or enum value, or None while they cannot be
     enumerated yet."""
@@ -42,8 +77,8 @@ def space(value_type: t.TypeSpec, resolver: g.Resolver) -> Space | None:
     variants = union_variants(value_type, resolver)
     if variants is None:
         return None
-    return Space(list(variants), {k: name for k, (name, _spec, _member) in variants.items()},
-                 {k for k, (_n, spec, _m) in variants.items()
+    return Space(list(variants), {k: name for k, (name, _spec) in variants.items()},
+                 {k for k, (_n, spec) in variants.items()
                   if isinstance(spec, t.EnumSpec) and not spec.valid_leaf_names})
 
 
@@ -82,42 +117,12 @@ def irrefutable(pattern, resolver: g.Resolver) -> bool:
             pattern.value_type is None
             or pattern.type_spec.trivially_assignable_from(resolver, pattern.value_type) is not True):
         return False
+    return fields_irrefutable(pattern, resolver)
+
+
+def fields_irrefutable(pattern, resolver: g.Resolver) -> bool:
+    """Whether every field's pattern is irrefutable, each field read."""
     return all(f.read is not None and irrefutable(f.pattern, resolver) for f in pattern.fields)
-
-
-def coverage_warnings(match, value_type: t.TypeSpec, resolver: g.Resolver) -> list[Error]:
-    """A warning for each unreachable arm, and one listing the variants no
-    arm takes — for a match the check can follow, and nothing otherwise."""
-    def followed(arm, resolver: g.Resolver) -> bool:
-        """An arm the check can follow: unguarded, comparing nothing, and with
-        field patterns that cannot fail — the else arm or a plain type test."""
-        pattern = arm.pattern
-        return (arm.guard is None and not pattern.values
-                and all(f.read is not None and irrefutable(f.pattern, resolver) for f in pattern.fields))
-
-    if not isinstance(value_type, (t.EnumSpec, t.CombinationSpec)):
-        return []
-    if not all(followed(arm, resolver) for arm in match.arms):
-        return []
-    sp = space(value_type, resolver)
-    if sp is None:
-        return []
-    left = set(sp.keys)
-    warnings = []
-    for arm in match.arms:
-        pattern = arm.pattern
-        taken = set(sp.keys) if pattern.type_spec is None else type_covers(pattern.type_spec, value_type, sp, resolver)
-        if not taken & left:
-            warnings.append(Error.warning(arm.line_ref,
-                "unreachable arm: everything it matches is matched before it", "unreachable-arm"))
-        left -= taken
-    missing = [k for k in sp.keys if k in left and k not in sp.uninhabited]
-    if missing:
-        shown = " | ".join(sp.labels[k] for k in missing[:4])
-        more = "" if len(missing) <= 4 else f" (+{len(missing) - 4} more)"
-        warnings.append(Error.warning(match.line_ref, f"non-exhaustive match; missing: {shown}{more}",
-                                      "non-exhaustive-match"))
-    return warnings
 
 
 def union_variants(subj_type: t.CombinationSpec, resolver: g.Resolver):
@@ -125,7 +130,7 @@ def union_variants(subj_type: t.CombinationSpec, resolver: g.Resolver):
     variants, one entry each — an arm may name some of them (`EOFError` within
     `String|IOError`). Keyed by the member's scoped id (and `/variant` for an
     enum's), in canonical member order; each entry is (printable name, the type
-    an arm must accept, the member's printable name). repr_members, not raw
+    an arm must accept). repr_members, not raw
     .types: the canonical member set folds nested unions and variants subsumed
     by their own enum. None until every member resolves."""
     out = {}
@@ -139,7 +144,7 @@ def union_variants(subj_type: t.CombinationSpec, resolver: g.Resolver):
                 leaf_spec = t.enum_variant(member, leaf, resolver)
                 if leaf_spec is None:
                     return None
-                out[f"{uid}/{leaf}"] = (leaf, leaf_spec, name)
+                out[f"{uid}/{leaf}"] = (leaf, leaf_spec)
         else:
-            out[uid] = (name, member, name)
+            out[uid] = (name, member)
     return out

@@ -124,7 +124,7 @@ class _Checker:
         binds a linear part of it is an error."""
         parts = [b for f in pattern.fields for b in self._linear_bindings(f.pattern)]
         spec = m.own_type(pattern)
-        if not (m.binds_by_name(pattern) and self.carries_linearity(spec)):
+        if not (m.binds_written_name(pattern) and self.carries_linearity(spec)):
             return parts
         if parts:
             self.errors.append(Error(pattern.line_ref,

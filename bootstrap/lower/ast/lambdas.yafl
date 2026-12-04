@@ -179,18 +179,11 @@ fun cpArmOne(a: PArm, path, acc): ClPaths
   let a2 = cpExpr(a.armBody, path, a1)
   ret cpExprOpt(a.armGuard, path, a2)
 
-# A pattern: its type, its values and comparison, and each field read and
-# field pattern.
+# A pattern: its type and comparison (its values are source only), and each
+# field read and field pattern.
 fun cpPattern(p: PPattern, path: List<String>, acc: ClPaths): ClPaths =>
-  fold(p.patFields, cpExprOpt(p.patTest, path, cpValues(p.patValues, path, cpSpecOpt(p.patType, path, acc))),
+  fold(p.patFields, cpExprOpt(p.patTest, path, cpSpecOpt(p.patType, path, acc)),
        (st, f) => cpPattern(f.fieldPattern, path, cpExprOpt(f.fieldRead, path, st)))
-
-fun cpValues(ls: List<PValue>, path: List<String>, acc: ClPaths): ClPaths =>
-  fold(ls, acc, (a, l) => cpValue(l, path, a))
-
-fun cpValue(l: PValue, path: List<String>, acc: ClPaths): ClPaths => match(l)
-  (le: PvExpr)   => cpExpr(le.valueExpr, path, acc)
-  (lr2: PvRange) => cpExpr(lr2.rangeHi, path, cpExpr(lr2.rangeLo, path, acc))
 
 # ── specs (reaches SEntry.seDefault inside STuple, per the port map) ──
 fun cpSpec(sp, path, acc): ClPaths => match(sp)

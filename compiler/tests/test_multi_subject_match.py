@@ -2,7 +2,8 @@
 
 An arm's entry list is a pattern over that tuple, the same as a tuple pattern
 anywhere: one entry per field, ALL must match, and a failing one falls through
-to the next arm. Coverage is over the product of the fields' spaces.
+to the next arm. A tuple subject is not checked for coverage: a value no arm
+matches stops the program at the match's final abort.
 
 The runtime cases are [test]s in compiler/yafl_tests/multi_subject_match.yafl
 and match_patterns.yafl; the errors are checked here.

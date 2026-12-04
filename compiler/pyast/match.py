@@ -71,7 +71,7 @@ def _unique_name(pattern: "MatchPattern") -> str | None:
 _HIDDEN = "$pat@arm"
 
 
-def binds_by_name(pattern: "MatchPattern") -> bool:
+def binds_written_name(pattern: "MatchPattern") -> bool:
     """Whether a pattern binds a name its source wrote, not a hidden one."""
     return _bound(pattern.name) and not pattern.name.startswith(_HIDDEN)
 
@@ -105,46 +105,27 @@ def _binding_resolver(resolver: g.Resolver, pattern: "MatchPattern",
 @dataclass
 class MatchRange:
     """An inclusive `lo .. hi` alternative among a pattern's values — each
-    bound a literal or a name. `(*0 | 5 .. 7)` is eq-0 OR in-[5,7]. Quacks
-    like the slice of the Expression interface the value machinery uses."""
+    bound a literal or a name. `(*0 | 5 .. 7)` is eq-0 OR in-[5,7]."""
     line_ref: LineRef
     lo: e.Expression
     hi: e.Expression
 
-    def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
-        return self.lo.get_type(resolver)
-
-    def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple["MatchRange", list[s.Statement], h.Hints]:
-        lo, lo_stmts, lo_hints = self.lo.compile(resolver, None)
-        hi, hi_stmts, hi_hints = self.hi.compile(resolver, None)
-        return dataclasses.replace(self, lo=lo, hi=hi), lo_stmts + hi_stmts, h.merge(lo_hints, hi_hints)
-
-    def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list:
-        """The bounds' own checks; two numeric literal bounds must also be of
-        one width, and not empty. Whether they compare with the value is the
-        comparison's own check."""
-        errors = self.lo.check(resolver, None) + self.hi.check(resolver, None)
-        if isinstance(self.lo, e.IntegerExpression) and isinstance(self.hi, e.IntegerExpression):
-            if self.lo.precision != self.hi.precision:
-                errors.append(Error(self.line_ref, "range bounds must be the same integer type"))
-            elif self.lo.value > self.hi.value:
-                errors.append(Error(self.line_ref,
-                    f"empty range: {self.lo.value} .. {self.hi.value} matches nothing"))
-            return errors
-        if isinstance(self.lo, e.FloatExpression) and isinstance(self.hi, e.FloatExpression):
+    def bound_errors(self) -> list[Error]:
+        """Two numeric literal bounds must be of one width, and not empty.
+        Everything else about them is the comparison's own check."""
+        lo, hi = self.lo, self.hi
+        if isinstance(lo, e.IntegerExpression) and isinstance(hi, e.IntegerExpression):
+            mixed, kind = lo.precision != hi.precision, "integer"
+        elif isinstance(lo, e.FloatExpression) and isinstance(hi, e.FloatExpression):
             # Precision 0 is the unsuffixed literal — it narrows to context.
-            if self.lo.precision and self.hi.precision and self.lo.precision != self.hi.precision:
-                errors.append(Error(self.line_ref, "range bounds must be the same float type"))
-            elif self.lo.value > self.hi.value:
-                errors.append(Error(self.line_ref,
-                    f"empty range: {self.lo.value} .. {self.hi.value} matches nothing"))
-            return errors
-        return errors
-
-    def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> "MatchRange":
-        return rw.rebuild(self,
-            lo=self.lo.search_and_replace(resolver, replace),
-            hi=self.hi.search_and_replace(resolver, replace))
+            mixed, kind = bool(lo.precision and hi.precision and lo.precision != hi.precision), "float"
+        else:
+            return []
+        if mixed:
+            return [Error(self.line_ref, f"range bounds must be the same {kind} type")]
+        if lo.value > hi.value:
+            return [Error(self.line_ref, f"empty range: {lo.value} .. {hi.value} matches nothing")]
+        return []
 
 
 # ── Patterns ─────────────────────────────────────────────────────────────────
@@ -156,7 +137,9 @@ class MatchPattern:
     `value_type` is the type of the value it matches — the subject's, or a
     field's — inferred by compile as a let's type is: what an untyped pattern
     binds at, and what its type, values and fields are checked against.
-    `test` is the comparison its values make (comparison), compile's too."""
+    `values` are the comparison as written: compile builds `test` from them
+    once (comparison), and from then on `test` is the only copy that has a
+    meaning — `values` stay as source, for the formatter and the range checks."""
     line_ref: LineRef
     name: str | None
     type_spec: t.TypeSpec | None
@@ -187,6 +170,11 @@ def own_type(pattern: MatchPattern) -> t.TypeSpec | None:
     return pattern.type_spec or pattern.value_type
 
 
+def _own_binding(pattern: MatchPattern, resolver: g.Resolver) -> g.Resolver:
+    """The pattern's own binding, at its own type (or its value's)."""
+    return _binding_resolver(resolver, pattern, own_type(pattern))
+
+
 def _field_order(own_type: t.TypeSpec | None, resolver: g.Resolver) -> list[tuple[str, int | None]] | None:
     """The fields a POSITIONAL entry walks, in declaration order — the order
     the value is built in: (field name, tuple index or None). None while the
@@ -206,9 +194,9 @@ def _field_order(own_type: t.TypeSpec | None, resolver: g.Resolver) -> list[tupl
 
 
 def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[MatchPattern, list[s.Statement], h.Hints]:
-    """Compile a pattern: its type, its values, its unique binding name — a
-    hidden one if it is looked inside or compared and names none — then the
-    comparison, and each field read and the pattern it feeds, which takes the
+    """Compile a pattern: its type, its unique binding name — a hidden one if
+    it is looked inside or compared and names none — then the comparison its
+    values make, and each field read and the pattern it feeds, which takes the
     read's type as its value's."""
     def with_value_type_params(pattern: MatchPattern, resolver: g.Resolver) -> MatchPattern:
         """A generic variant named without its type arguments (`(link: ChainLink)`
@@ -270,14 +258,12 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
 
     pattern = with_value_type_params(pattern, resolver)
     type_spec, stmts = pattern.type_spec.compile(resolver) if pattern.type_spec else (None, [])
-    value_results = [v.compile(resolver, None) for v in pattern.values]
-    stmts = stmts + [st for _, sts, _ in value_results for st in sts]
-    hints = h.merge(*(vh for _, _, vh in value_results))
-    pattern = dataclasses.replace(pattern, type_spec=type_spec, values=tuple(v for v, _, _ in value_results))
+    hints: h.Hints = {}
+    pattern = dataclasses.replace(pattern, type_spec=type_spec)
     named = pattern if _bound(pattern.name) or not (pattern.fields or pattern.values) else dataclasses.replace(
         pattern, name=hidden_name(pattern))
     pattern = dataclasses.replace(pattern, name=_unique_name(named))
-    holder = _binding_resolver(resolver, pattern, own_type(pattern))
+    holder = _own_binding(pattern, resolver)
     if pattern.values:
         test, test_stmts, test_hints = (pattern.test or comparison(pattern)).compile(holder, None)
         pattern = dataclasses.replace(pattern, test=test)
@@ -303,7 +289,7 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
 def _pattern_scope(pattern: MatchPattern, resolver: g.Resolver) -> g.Resolver:
     """`resolver` with every name the pattern binds: its own, at its type (or
     its value's), and each field pattern's."""
-    out = _binding_resolver(resolver, pattern, own_type(pattern))
+    out = _own_binding(pattern, resolver)
     for f in pattern.fields:
         out = _pattern_scope(f.pattern, out)
     return out
@@ -322,9 +308,10 @@ def _renamed_pattern(pattern: MatchPattern, renames: dict[str, str]) -> MatchPat
 def _rewritten_pattern(pattern: MatchPattern, resolver: g.Resolver,
                        replace: Callable[[g.Resolver, Any], Any]) -> Any:
     """`search_and_replace` over a pattern: each field read (under the binding
-    it reads) and field pattern, then its types, values and comparison.
-    UNCHANGED when nothing moved, per the rw protocol."""
-    holder = _binding_resolver(resolver, pattern, own_type(pattern))
+    it reads) and field pattern, then its types and comparison — its values
+    are source only (MatchPattern). UNCHANGED when nothing moved, per the rw
+    protocol."""
+    holder = _own_binding(pattern, resolver)
     fields, moved = [], False
     for f in pattern.fields:
         read = rw.opt(f.read, holder, replace)
@@ -338,7 +325,6 @@ def _rewritten_pattern(pattern: MatchPattern, resolver: g.Resolver,
     return rw.rebuild(pattern,
         type_spec=rw.opt(pattern.type_spec, resolver, replace),
         value_type=rw.opt(pattern.value_type, resolver, replace),
-        values=rw.seq(pattern.values, resolver, replace),
         test=rw.opt(pattern.test, holder, replace),
         fields=tuple(fields) if moved else rw.UNCHANGED)
 
@@ -357,7 +343,7 @@ def _pattern_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
         spec = own_type(pattern)
         if spec is None or isinstance(spec, t.CombinationSpec):
             return [Error(pattern.line_ref, "a pattern with fields needs one type: write `name: Type(…)`")]
-        holder = _binding_resolver(resolver, pattern, spec)
+        holder = _own_binding(pattern, resolver)
         order = _field_order(spec, resolver)
         errors: list[Error] = []
         seen: set[str] = set()
@@ -395,10 +381,9 @@ def _pattern_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
         elif indistinguishable(pattern.type_spec, value_type, resolver):
             errors.append(Error(pattern.line_ref,
                 "a union holding two foreign classes cannot tell them apart"))
-    if pattern.values:
-        errors += [err for v in pattern.values for err in v.check(resolver, None)]
-        if pattern.test is not None:
-            errors += pattern.test.check(_binding_resolver(resolver, pattern, own_type(pattern)), None)
+    errors += [err for v in pattern.values if isinstance(v, MatchRange) for err in v.bound_errors()]
+    if pattern.test is not None:
+        errors += pattern.test.check(_own_binding(pattern, resolver), None)
     return errors + field_errors(pattern, resolver)
 
 
@@ -472,8 +457,8 @@ class MatchArm:
 
 # ── Code generation ──────────────────────────────────────────────────────────
 # An arm is a sequence of steps, built from its pattern by _pattern_steps and
-# emitted by _Emitter.arm: each step computes what it needs (a literal, a field
-# read, a binding a field read needs) and tests it; any test failing falls
+# emitted by _Emitter.arm: each step computes what it needs (a comparison, a
+# field read, a binding a field read needs) and tests it; any test failing falls
 # through to the next arm. First match wins, with no decision tree and no
 # duplicated arm bodies.
 
@@ -521,7 +506,7 @@ class BranchStep:
             em.ops(cg_o.Phi(target=self.target, sources=tuple(sources)), stack_vars=(self.target,))
 
 
-def _pattern_steps(em: "_Emitter", pattern: MatchPattern, value: cg_p.RParam, value_type: t.TypeSpec,
+def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.TypeSpec,
                    resolver: g.Resolver, prefix: str):
     """(steps, bindings): the steps that test `value`, of `value_type`, against
     `pattern`, and the bindings it leaves for the arm body.
@@ -529,9 +514,19 @@ def _pattern_steps(em: "_Emitter", pattern: MatchPattern, value: cg_p.RParam, va
     A type is tested when the value is a union, through the union's
     representation (union_repr.UnionRepr.entries). Values are compared through
     the pattern's `test`, over its binding. A pattern with fields or a test is
-    bound straight away, each field is read off that
-    binding, and the field's pattern is matched against the value read,
-    recursively. A pattern that tests nothing binds the value as it is."""
+    bound straight away, each field is read off that binding, and the field's
+    pattern is matched against the value read, recursively. A pattern that
+    tests nothing binds the value as it is."""
+    def bind_subject(bound_type: t.TypeSpec | None, bound: cg_p.RParam):
+        """Bind the pattern's name to `bound` at `bound_type`, in `resolver` —
+        the scope the pattern sits in, with every enclosing pattern's names;
+        None when it binds nothing."""
+        if not _bound(pattern.name) or bound_type is None:
+            return None
+        var = cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
+        bundle = g.OperationBundle(stack_vars=(var,), operations=(cg_o.Move(var, bound),))
+        return bundle, _binding_resolver(resolver, pattern, bound_type)
+
     rep = (union_repr.classify(value_type, resolver)
            if isinstance(value_type, (t.EnumSpec, t.CombinationSpec)) else None)
     steps: list = []
@@ -542,14 +537,14 @@ def _pattern_steps(em: "_Emitter", pattern: MatchPattern, value: cg_p.RParam, va
         bound_type = rep.bound_type(value_type, pattern.type_spec, resolver)
         if len(entries) == 1:
             steps += [TestStep((), tuple(guards)) for guards in entries[0].stages]
-            binding = em.bind_subject(resolver, pattern, bound_type, entries[0].value)
+            binding = bind_subject(bound_type, entries[0].value)
         else:
             target = (cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
                       if _bound(pattern.name) else None)
             steps.append(BranchStep(tuple(entries), target))
             branch_scope = _binding_resolver(resolver, pattern, bound_type)
     else:
-        binding = em.bind_subject(resolver, pattern, own_type(pattern), value)
+        binding = bind_subject(own_type(pattern), value)
     if not pattern.fields and pattern.test is None:
         return steps, [binding] if binding is not None else []
     # The comparison and the fields read the pattern's own binding: bound
@@ -567,7 +562,7 @@ def _pattern_steps(em: "_Emitter", pattern: MatchPattern, value: cg_p.RParam, va
         read = f.read.generate(holder).with_prefix(f"{prefix}f{j}")
         steps.append(TestStep((read,), None))
         inner_steps, inner_bindings = _pattern_steps(
-            em, f.pattern, read.result_var, f.pattern.value_type, holder, f"{prefix}f{j}_")
+            f.pattern, read.result_var, f.pattern.value_type, holder, f"{prefix}f{j}_")
         steps += inner_steps
         bindings += inner_bindings
     return steps, bindings
@@ -583,8 +578,6 @@ class _Emitter:
         fallback: Abort (an exhaustive match never reaches it)
         join: Phi over every arm's exit edge
     """
-    owner: "MatchExpression"
-    resolver: g.Resolver
     result_type: t.TypeSpec | None
     bundles: list = field(default_factory=list)
     arm_results: list = field(default_factory=list)   # (exit_label, value) per arm
@@ -638,18 +631,6 @@ class _Emitter:
                             cg_o.Phi(target=result_var, sources=tuple(self.arm_results))),
                 result_var=result_var))
         return reduce(lambda a, b: a + b, self.bundles)
-
-    def bind_subject(self, resolver: g.Resolver, pattern: MatchPattern, bound_type: t.TypeSpec | None,
-                     value: cg_p.RParam) -> tuple[g.OperationBundle, g.Resolver] | None:
-        """Bind the pattern's name to `value` at `bound_type`, in `resolver` —
-        the scope the pattern sits in, with every enclosing pattern's names;
-        None when it binds nothing."""
-        if not _bound(pattern.name) or bound_type is None:
-            return None
-        ctype = bound_type.generate(resolver)
-        var = cg_p.StackVar(ctype, _unique_name(pattern))
-        bundle = g.OperationBundle(stack_vars=(var,), operations=(cg_o.Move(var, value),))
-        return bundle, _binding_resolver(resolver, pattern, bound_type)
 
     # -- internals ------------------------------------------------------------
 
@@ -705,8 +686,9 @@ class MatchExpression(e.Expression):
         def arm_hints(resolver: g.Resolver, subject: e.Expression, arms: list[MatchArm]) -> h.Hints:
             """A match over an untyped name: each arm's type is a LOWER hint for it.
 
-            An arm that tests nothing, a bare generic arm, or an arm not resolved yet
-            says nothing: the arms alone would name the wrong type."""
+            An arm with no type (the else arm, or one that only compares), a bare
+            generic arm, or an arm not resolved yet says nothing: the arms alone
+            would name the wrong type."""
             def usable_lower(resolver: g.Resolver, spec: t.TypeSpec | None) -> bool | None:
                 """A resolved arm type that carries its type arguments; None while it
                 has not resolved."""
@@ -725,10 +707,9 @@ class MatchExpression(e.Expression):
             if len(datas) != 1 or not h.is_untyped_let(datas[0].statement):
                 return {}
             patterns = [arm.pattern for arm in arms]
-            if any(p.type_spec is None and not p.values for p in patterns):
+            if any(p.type_spec is None for p in patterns):
                 return {}
-            types = [p.type_spec for p in patterns if p.type_spec is not None]
-            types += [v.get_type(resolver) for p in patterns if p.type_spec is None for v in p.values]
+            types = [p.type_spec for p in patterns]
             usable = [usable_lower(resolver, ty) for ty in types]
             if any(u is None for u in usable):
                 return h.unsettled()
@@ -775,10 +756,10 @@ class MatchExpression(e.Expression):
         # is exact. Each arm body is generated *to* this type.
         result_type = expected_type if expected_type is not None else self.get_type(resolver)
         result_var = cg_p.StackVar(result_type.generate(resolver), "result") if result_type else None
-        em = _Emitter(self, resolver, result_type)
+        em = _Emitter(result_type)
         em.add(subject)
         for k, arm in enumerate(self.arms):
-            steps, bindings = _pattern_steps(em, arm.pattern, subject.result_var, value_type, resolver, f"pat{k}")
+            steps, bindings = _pattern_steps(arm.pattern, subject.result_var, value_type, resolver, f"pat{k}")
             bundle = reduce(lambda a, b: a + b, [b for b, _ in bindings]) if bindings else None
             em.arm(arm, steps, bundle, arm.body_resolver(resolver))
         em.fallback()

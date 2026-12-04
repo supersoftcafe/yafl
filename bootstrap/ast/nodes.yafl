@@ -193,8 +193,14 @@ enum PValue
 # MatchPattern). `patName` is "" when it binds nothing. `patValueType` is the
 # type of the value it matches — the subject's, or a field's — inferred by
 # compile as a let's type is: what an untyped pattern binds at, and what its
-# type, values and fields are checked against. `patTest` is the comparison its
-# values make (comparison), compile's too.
+# type, test and fields are checked against. `patValues` are the comparison as
+# written: compile builds `patTest` from them once (comparison), and from then
+# on the test is the only copy that has a meaning — the values stay as source,
+# for the formatter and the range checks.
+#
+# Python defaults `values`, `fields` and `value_type`; a parameter default here
+# must be a literal or a [const] value, which an empty List is not, so
+# `wildcard` and `typedPattern` build the common cases.
 class [final] PPattern(patName: String, patType: Spec|None, patLine: PLine, patNameAt: PLine,
                        patValues: List<PValue>, patFields: List<PField>, patValueType: Spec|None,
                        patTest: PExpr|None = None)
@@ -212,7 +218,7 @@ class [final] PField(fieldName: String, fieldPattern: PPattern, pfLine: PLine, f
 class [final] PArm(armPattern: PPattern, armBody: PExpr, armGuard: PExpr|None, parmLine: PLine)
 
 # A pattern binding nothing, testing nothing: what `()` and `_` are.
-fun wildcard(lr: PLine): PPattern => PPattern("", None, lr, inventedAt(lr), List(), List(), None)
+fun wildcard(lr: PLine): PPattern => typedPattern("", None, lr)
 
 # A pattern binding `name` (or nothing, for "") to a value of `ty`.
 fun typedPattern(name: String, ty: Spec|None, lr: PLine): PPattern =>

@@ -30,6 +30,18 @@ fun checkMatch(mt: PeMatch, r: Resolver, expected: Spec|None): Set<PErr>
 
 # The body and guard see every name the pattern binds.
 fun checkArm(a: PArm, r: Resolver, expected: Spec|None): Set<PErr>
+  fun armGuardErrs(a: PArm, bodyR: Resolver): Set<PErr> => match(a.armGuard)
+    (g2: PExpr) => union(checkExpr(g2, bodyR, None),
+                          guardBoolErr(a, g2, bodyR))
+    ()          => noErrs()
+
+  fun guardBoolErr(a: PArm, g2: PExpr, bodyR: Resolver): Set<PErr> => match(exprType(g2, bodyR))
+    (b: SBuiltin) => b.sbName == "bool"
+      ? noErrs()
+      : oneErr(a.parmLine, "a match guard must be a Bool")
+    (o: Spec)     => oneErr(a.parmLine, "a match guard must be a Bool")
+    ()            => noErrs()
+
   let scope = armBodyScope(a, r)
   ret union(union(patternErrors(a.armPattern, r), checkExpr(a.armBody, scope, expected)),
             armGuardErrs(a, scope))
@@ -39,6 +51,43 @@ fun checkArm(a: PArm, r: Resolver, expected: Spec|None): Set<PErr>
 # can hold, and one generated code can tell apart; its comparison must be one
 # the value can make; and its fields must be right (match.py _pattern_errors).
 fun patternErrors(p: PPattern, r: Resolver): Set<PErr>
+  fun typeErrors(p: PPattern, r: Resolver): Set<PErr> => match(p.patType, p.patValueType)
+    (pt: Spec, vt: Spec) => !canMatch(pt, vt, r)
+      ? oneErr(p.patLine, "this pattern's type can never match the value here")
+      : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt))
+        ? oneErr(p.patLine, "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all")
+        : indistinguishable(pt, vt, r)
+          ? oneErr(p.patLine, "a union holding two foreign classes cannot tell them apart")
+          : noErrs()
+    ()                   => noErrs()
+
+  # Whether a pattern names a foreign class its union value cannot tell apart.
+  # A foreign class carries no vtable of ours: it is recognised as the member
+  # none of the others' tests claims, which works for one such member of a
+  # union, not two.
+  fun indistinguishable(pt: Spec, vt: Spec, r: Resolver): Bool =>
+    !isEmpty(foreignMembers(pt, r)) && sizeAtLeast(foreignMembers(vt, r), 2)
+
+  fun foreignMembers(sp: Spec, r: Resolver): List<Spec> => filter(specMembers(sp), (m) => isForeignClass(m, r))
+
+  fun specMembers(sp: Spec): List<Spec> => match(sp)
+    (cm: SCombination) => reprMembers(cm)
+    (o: Spec)          => list1(sp)
+
+  fun isForeignClass(m: Spec, r: Resolver): Bool => match(m)
+    (c: SClass) => Bootstrap::Codegen::classSpecIsForeign(c, r)
+    (o: Spec)   => false
+
+  # The comparison is checked as the expression it is; a range of two numeric
+  # literals is also checked for its bounds (rangeBoundErrs).
+  fun valueErrors(p: PPattern, r: Resolver): Set<PErr>
+    let bounds = fold(p.patValues, noErrs(), (acc, v) => match(v)
+      (rg: PvRange) => union(acc, rangeBoundErrs(rg))
+      (o: PValue)   => acc)
+    ret match(p.patTest)
+      (test: PExpr) => union(bounds, checkExpr(test, ownBinding(p, r), None))
+      ()            => bounds
+
   # A pattern with fields needs one type with fields; each entry names a field
   # of it, once; and each field's pattern is checked in turn.
   fun fieldErrors(p: PPattern, r: Resolver): Set<PErr>
@@ -55,55 +104,20 @@ fun patternErrors(p: PPattern, r: Resolver): Set<PErr>
     ret fold(p.patFields, (seen = Set<String>(), errs = noErrs()),
              (st, f) => fieldErrorsStep(st, f, holder, hasOrder)).errs
 
-  fun fieldErrorsStep(st: (seen: Set<String>, errs: Set<PErr>), f: PField, holder: Resolver, hasOrder: Bool) => match(f.fieldRead)
-    (read: PeDot) => (seen = add(st.seen, read.member),
-                      errs = union(st.errs, union(union(checkExpr(read, holder, None),
-                                                        contains(st.seen, read.member)
-                                                          ? oneErr(f.pfLine, "this field is already matched in this pattern")
-                                                          : noErrs()),
-                                                  patternErrors(f.fieldPattern, holder))))
-    ()            => (seen = st.seen,
-                      errs = add(st.errs, PErr(f.pfLine, hasOrder ? "more positional entries than the type has fields"
-                                                                  : "this value has no fields to match")))
+  fun fieldErrorsStep(st: (seen: Set<String>, errs: Set<PErr>), f: PField, holder: Resolver, hasOrder: Bool) =>
+    match(f.fieldRead)
+      (read: PeDot) => (seen = add(st.seen, read.member),
+                        errs = union(st.errs, union(union(checkExpr(read, holder, None),
+                                                          contains(st.seen, read.member)
+                                                            ? oneErr(f.pfLine, "this field is already matched in this pattern")
+                                                            : noErrs()),
+                                                    patternErrors(f.fieldPattern, holder))))
+      ()            => (seen = st.seen,
+                        errs = add(st.errs, PErr(f.pfLine, hasOrder ? "more positional entries than the type has fields"
+                                                                    : "this value has no fields to match")))
 
   ret union(union(checkSpecOpt(p.patType, r), typeErrors(p, r)),
             union(valueErrors(p, r), fieldErrors(p, r)))
-
-fun typeErrors(p: PPattern, r: Resolver): Set<PErr>
-  # Whether a pattern names a foreign class its union value cannot tell apart. A
-  # foreign class carries no vtable of ours: it is recognised as the member none
-  # of the others' tests claims, which works for one such member of a union, not
-  # two.
-  fun indistinguishable(pt: Spec, vt: Spec, r: Resolver): Bool =>
-    !isEmpty(foreignMembers(pt, r)) && sizeAtLeast(foreignMembers(vt, r), 2)
-
-  fun foreignMembers(sp: Spec, r: Resolver): List<Spec> => filter(specMembers(sp), (m) => isForeignClass(m, r))
-
-  fun specMembers(sp: Spec): List<Spec> => match(sp)
-    (cm: SCombination) => reprMembers(cm)
-    (o: Spec)          => list1(sp)
-
-  fun isForeignClass(m: Spec, r: Resolver): Bool => match(m)
-    (c: SClass) => Bootstrap::Codegen::classSpecIsForeign(c, r)
-    (o: Spec)   => false
-
-  ret match(p.patType, p.patValueType)
-    (pt: Spec, vt: Spec) => !canMatch(pt, vt, r)
-      ? oneErr(p.patLine, "this pattern's type can never match the value here")
-      : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt))
-        ? oneErr(p.patLine, "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all")
-        : indistinguishable(pt, vt, r)
-          ? oneErr(p.patLine, "a union holding two foreign classes cannot tell them apart")
-          : noErrs()
-    ()                   => noErrs()
-
-fun valueErrors(p: PPattern, r: Resolver): Set<PErr>
-  if isEmpty(p.patValues)
-    ret noErrs()
-  let own = fold(p.patValues, noErrs(), (acc, v) => union(acc, checkValue(v, r)))
-  ret match(p.patTest)
-    (test: PExpr) => union(own, checkExpr(test, ownBinding(p, r), None))
-    ()            => own
 
 let needsOneType = "a pattern with fields needs one type: write `name: Type(…)`"
 
@@ -112,14 +126,8 @@ fun isEnumOrUnion(st: Spec): Bool => match(st)
   (cm: SCombination) => true
   (o: Spec)          => false
 
-# Each value checks as an expression; a RANGE of two numeric literals also
-# checks its bounds (MatchRange.check): one width, and not empty. Whether they
-# compare with the value is the comparison's own check.
-fun checkValue(l: PValue, r: Resolver): Set<PErr> => match(l)
-  (e2: PvExpr)  => checkExpr(e2.valueExpr, r, None)
-  (rg: PvRange) => union(checkExpr(rg.rangeLo, r, None),
-                   union(checkExpr(rg.rangeHi, r, None), rangeBoundErrs(rg)))
-
+# Two numeric literal bounds must be of one width, and not empty. Everything
+# else about them is the comparison's own check (MatchRange.bound_errors).
 fun rangeBoundErrs(rg: PvRange): Set<PErr> => match(rg.rangeLo)
   (lo: PeInt)   => match(rg.rangeHi)
     (hi: PeInt) => lo.precision != hi.precision
@@ -144,16 +152,5 @@ fun emptyRange(lo: String, hi: String) => "empty range: " + lo + " .. " + hi + "
 # The literal's value as Python's `float(text)` reads it (`_` separators dropped).
 fun floatOf(text: String): Float => parseFloat(join(split(text, "_"), "")) ?? 0.0
 
-fun armGuardErrs(a: PArm, bodyR: Resolver): Set<PErr> => match(a.armGuard)
-  (g2: PExpr) => union(checkExpr(g2, bodyR, None),
-                        guardBoolErr(a, g2, bodyR))
-  ()          => noErrs()
-
-fun guardBoolErr(a: PArm, g2: PExpr, bodyR: Resolver): Set<PErr> => match(exprType(g2, bodyR))
-  (b: SBuiltin) => b.sbName == "bool"
-    ? noErrs()
-    : oneErr(a.parmLine, "a match guard must be a Bool")
-  (o: Spec)     => oneErr(a.parmLine, "a match guard must be a Bool")
-  ()            => noErrs()
-
-fun genMatchTo(mt: PeMatch, r, expected) => genMatch(mt, r, expected)
+# MatchExpression.generate_to: each arm's body is generated to `expected`.
+fun genMatchTo(mt: PeMatch, r: Resolver, expected: Spec|None): GBundle => genMatch(mt, r, expected)

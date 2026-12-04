@@ -2,9 +2,9 @@
 
 A pattern looks inside the value it matches — `name: Type(entry, …)`, each
 entry positional or `field = pattern`, recursively — and an arm's own entry
-list is a pattern like any other, over the subject or the tuple of subjects. What it does at run time is
-checked by compiler/yafl_tests/match_patterns.yafl; this file checks what the
-compiler refuses, and where.
+list is a pattern like any other, over the subject or the tuple of subjects.
+What it does at run time is checked by compiler/yafl_tests/match_patterns.yafl;
+this file checks what the compiler refuses or warns about, and where.
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ class TestMatchPatternErrors(TestCase):
                        "fun g(p: (left: Int, right: Int)): Int => match(p)\n"
                        "  (middle = m) => m\n"
                        "  ()           => 0\n")
-        self.assertIn("middle", errs)
+        self.assertIn("test.yafl[11:4] - Could not find field middle", errs)
 
     def test_fields_need_one_type(self):
         errs = _errors("fun f(n: Node): Int => g(n)\n"
@@ -126,7 +126,7 @@ class TestMatchPatternErrors(TestCase):
                        "fun g(b: Box): Int => match(b)\n"
                        "  (*EMPTY) => 1\n"
                        "  ()       => 2\n")
-        self.assertIn("==", errs)
+        self.assertIn("test.yafl[13:5] - no `==` accepts arguments (Box, Box)", errs)
 
     def test_a_missing_variant_warns(self):
         errs = _warnings("fun f(n: Node): Int => match(n)\n"
@@ -164,9 +164,9 @@ class TestMatchPatternsAccepted(TestCase):
                                      "  ()           => 2\n"))
 
     def test_fields_that_test_nothing_cover_their_type(self):
-        self.assertEqual("", _errors("fun f(n: Node): Int => match(n)\n"
-                                     "  (_: Chr(lo = *0)) => 1\n"
-                                     "  (_: Chr(l, h))   => l + h\n"
-                                     "  (_: Seq(_: Empty, b)) => f(b)\n"
-                                     "  (_: Seq)         => 2\n"
-                                     "  (_: Empty)       => 3\n"))
+        # Fields that only bind cannot fail: each arm covers its type, and the
+        # match is checked and found complete.
+        self.assertNotIn("warning", _warnings("fun f(n: Node): Int => match(n)\n"
+                                              "  (_: Chr(l, h))  => l + h\n"
+                                              "  (_: Seq(a, b))  => f(a) + f(b)\n"
+                                              "  (_: Empty)      => 3\n"))

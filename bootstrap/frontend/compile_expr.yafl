@@ -243,31 +243,28 @@ fun setAt(es: List<SEntry>, i: Int, v: SEntry) =>
 # them. Every arm's pattern matches it, and only this level knows its type,
 # which an untyped pattern (the else arm's, say) binds at.
 fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
+  fun compileArms(as2: List<PArm>, r: Resolver, valueType: Spec|None, expected: Spec|None): ArmsOut =>
+    fold(as2, (acc = List<PArm>(), glb = List<PStmt>(), hints = noHints()),
+         (st, x) => compileArmsStep(st, x, r, valueType, expected))
+      |> (r2) => ArmsOut(r2.acc, r2.glb, r2.hints)
+
+  fun compileArmsStep(st: (acc: List<PArm>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
+                      x: PArm, r: Resolver, valueType: Spec|None, expected: Spec|None) =>
+    compileArm(with x(armPattern = with x.armPattern(patValueType = valueType)), r, expected)
+    |> (a) => (acc = append(st.acc, a.a1Arm), glb = concat(st.glb, a.a1Globals),
+               hints = mergeHints(st.hints, a.a1Hints))
+
   # A match over an untyped name: each arm's type is a LOWER hint for it. An arm
-  # that tests nothing, a bare generic arm, or an arm not resolved yet says
-  # nothing: the arms alone would name the wrong type.
+  # with no type (the else arm, or one that only compares), a bare generic arm,
+  # or an arm not resolved yet says nothing: the arms alone would name the wrong
+  # type.
   fun armHints(r: Resolver, subject: PExpr, arms: List<PArm>): Dict<String, List<Hint>> => match(subject)
     (nm: PeName) => match(soleItem(findData(r, nm.refName)))
-      (f: Found) => isUntypedLet(f.fStmt) && !any(arms, isBareElse)
-        ? lowerHints(f.fName, armLowerTypes(arms, r), r)
+      (f: Found) => isUntypedLet(f.fStmt) && all(arms, (a) => !(a.armPattern.patType is None))
+        ? lowerHints(f.fName, map(arms, (a) => a.armPattern.patType), r)
         : noHints()
       ()         => noHints()
     (o: PExpr)   => noHints()
-
-  fun isBareElse(a: PArm): Bool => a.armPattern.patType is None && isEmpty(a.armPattern.patValues)
-
-  # Typed arms first, then every untyped arm's values.
-  fun armLowerTypes(arms: List<PArm>, r: Resolver): List<Spec|None>
-    let patterns = map(arms, (a) => a.armPattern)
-    let typed = map(filter(patterns, (p) => !(p.patType is None)), (p) => p.patType)
-    let values = fold(filter(patterns, (p) => p.patType is None), List<Spec|None>(),
-                      (acc, p) => concat(acc, map(p.patValues, (v) => exprType(valueProbeOf(v), r))))
-    ret concat(typed, values)
-
-  # A value, or a range's lower bound: what says its type.
-  fun valueProbeOf(v: PValue): PExpr => match(v)
-    (rg: PvRange) => rg.rangeLo
-    (x: PvExpr)   => x.valueExpr
 
   fun lowerHints(name: String, types: List<Spec|None>, r)
     let usable = map(types, (ty) => usableLower(r, ty))
@@ -329,16 +326,6 @@ fun appendSpecOpt(acc: List<Spec|None>, sp: Spec|None) => append(acc, sp)
 class [final] ArmsOut(aoArms: List<PArm>, aoGlobals: List<PStmt>,
                       aoHints: Dict<String, List<Hint>>)
 
-fun compileArms(as2: List<PArm>, r: Resolver, valueType: Spec|None, expected: Spec|None): ArmsOut =>
-  fold(as2, (acc = List<PArm>(), glb = List<PStmt>(), hints = noHints()),
-       (st, x) => compileArmsStep(st, x, r, valueType, expected))
-    |> (r2) => ArmsOut(r2.acc, r2.glb, r2.hints)
-
-fun compileArmsStep(st: (acc: List<PArm>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
-                    x: PArm, r: Resolver, valueType: Spec|None, expected: Spec|None) =>
-  compileArm(with x(armPattern = with x.armPattern(patValueType = valueType)), r, expected)
-  |> (a) => (acc = append(st.acc, a.a1Arm), glb = concat(st.glb, a.a1Globals), hints = mergeHints(st.hints, a.a1Hints))
-
 class [final] ArmOut(a1Arm: PArm, a1Globals: List<PStmt>,
                      a1Hints: Dict<String, List<Hint>>)
 
@@ -371,8 +358,8 @@ fun compileArm(a0: PArm, r: Resolver, expected: Spec|None): ArmOut
 let hiddenPrefix: String = "$pat@arm"
 
 # Whether a pattern binds a name its source wrote, not a hidden one
-# (match.py binds_by_name).
-fun bindsByName(p: PPattern): Bool => bindsName(p.patName) && !startsWith(p.patName, hiddenPrefix)
+# (match.py binds_written_name).
+fun bindsWrittenName(p: PPattern): Bool => bindsName(p.patName) && !startsWith(p.patName, hiddenPrefix)
 
 # The name a pattern binds under: its own, made unique to the pattern (two
 # arms can bind the same identifier at different types). Idempotent; a pattern
@@ -388,7 +375,8 @@ class [final] FieldSlot(fsName: String, fsIndex: Int|None)
 # fields.
 fun fieldOrder(own: Spec|None, r: Resolver): List<FieldSlot>|None => match(own)
   (tu: STuple) => fold(tu.stEntries, (i = 0, acc = List<FieldSlot>()),
-                       (st, en) => (i = st.i + 1, acc = append(st.acc, FieldSlot(en.seName == "" ? String(st.i) : en.seName, st.i)))).acc
+                       (st, en) => (i = st.i + 1,
+                                    acc = append(st.acc, FieldSlot(en.seName == "" ? String(st.i) : en.seName, st.i)))).acc
   (c: SClass)  => match(soleItem(findType(r, c.scName)))
     (f: Found) => match(f.fStmt)
       (cl: PsClass) => map(flattenParams(cl.cParams), (p) => FieldSlot(stmtName(p), None))
@@ -401,10 +389,17 @@ fun fieldOrder(own: Spec|None, r: Resolver): List<FieldSlot>|None => match(own)
 
 class [final] PatOut(poPattern: PPattern, poGlobals: List<PStmt>, poHints: Dict<String, List<Hint>>)
 
-# Compile a pattern: its type, its values, its unique binding name — a hidden
-# one if it is looked inside or compared and names none — then the comparison,
-# and each field read and the pattern it feeds, which takes the read's type as
-# its value's (match.py _compile_pattern).
+# `*v` compares the value with `v`, a literal or a name (a global, a constant,
+# a local or a parameter); `*lo .. hi` tests a range; `|` separates
+# alternatives. It is sugar for a guard over the pattern's binding, which
+# compile builds as the pattern's test (comparison): `x == v`, `lo <= x &&
+# x <= hi`, resolved as the same calls written by hand would be — the value
+# is compared at the type it has there, and nothing is narrowed (match.py).
+#
+# Compile a pattern: its type, its unique binding name — a hidden one if it is
+# looked inside or compared and names none — then the comparison its values
+# make, and each field read and the pattern it feeds, which takes the read's
+# type as its value's (match.py _compile_pattern).
 fun compilePattern(p0: PPattern, r: Resolver): PatOut
   fun typeParamsOf(sp: Spec|None): List<Spec> => match(sp)
     (n: SNamed) => n.snParams
@@ -445,9 +440,9 @@ fun compilePattern(p0: PPattern, r: Resolver): PatOut
 
   # The pattern with its comparison compiled over its binding: the one built
   # before, or a new one.
-  fun compiledTest(p: PPattern, holder: Resolver, globals: List<PStmt>, hints: Dict<String, List<Hint>>): PatOut
+  fun compiledTest(p: PPattern, holder: Resolver, globals: List<PStmt>): PatOut
     let test = compileExpr(p.patTest ?? comparison(p), holder, None)
-    ret PatOut(with p(patTest = test.eoExpr), concat(globals, test.eoGlobals), mergeHints(hints, test.eoHints))
+    ret PatOut(with p(patTest = test.eoExpr), concat(globals, test.eoGlobals), test.eoHints)
 
   # The comparison over the pattern's binding `x`: `x == a ? true : (lo <= x ?
   # x <= hi : false)`, one alternative after another. What it adds is made up at
@@ -505,15 +500,14 @@ fun compilePattern(p0: PPattern, r: Resolver): PatOut
 
   let p1 = withValueTypeParams(p0, r)
   let ty = compileSpecOpt(p1.patType, r)
-  let vals = compileValues(p1.patValues, r, List(), List(), noHints())
-  let p2 = with p1(patType = specOf(ty), patValues = vals.voValues)
+  let p2 = with p1(patType = specOf(ty))
   let tested = !isEmpty(p2.patValues)
   let named = bindsName(p2.patName) || (isEmpty(p2.patFields) && !tested) ? p2 : with p2(patName = hiddenName(p2))
   let p = with p2(patName = patUniqueName(named))
   let holder = ownBinding(p, r)
   let base = tested
-    ? compiledTest(p, holder, concat(globalsOfSpec(ty), vals.voGlobals), vals.voHints)
-    : PatOut(p, concat(globalsOfSpec(ty), vals.voGlobals), vals.voHints)
+    ? compiledTest(p, holder, globalsOfSpec(ty))
+    : PatOut(p, globalsOfSpec(ty), noHints())
   if isEmpty(p.patFields)
     ret base
   let fs = fold(p.patFields, (i = 0, acc = (fields = List<PField>(), globals = base.poGlobals, hints = base.poHints)),
@@ -554,40 +548,7 @@ fun bindingScopeAt(p: PPattern, ty: Spec|None, r: Resolver): Resolver
       (t2: Spec) => RData(r, prepend(Found(patUniqueName(p), patternLet(p, t2), ScLocal()), List()))
       ()         => r
 
-# ── Values ──────────────────────────────────────────────────────────────────
-# `*v` compares the value with `v`, a literal or a name (a global, a constant,
-# a local or a parameter); `*lo .. hi` tests a range; `|` separates
-# alternatives. It is sugar for a guard over the pattern's binding, which
-# compile builds as the pattern's test (comparison): `x == v`, `lo <= x &&
-# x <= hi`, resolved as the same calls written by hand would be — the value
-# is compared at the type it has there, and nothing is narrowed (match.py).
-
-class [final] ValuesOut(voValues: List<PValue>, voGlobals: List<PStmt>,
-                        voHints: Dict<String, List<Hint>>)
-
-class [final] ValueOut(v1Value: PValue, v1Globals: List<PStmt>,
-                       v1Hints: Dict<String, List<Hint>>)
-
-fun compileValues(vs: List<PValue>, r: Resolver, acc: List<PValue>, glb: List<PStmt>, hints: Dict<String, List<Hint>>): ValuesOut =>
-  fold(vs, (acc = acc, glb = glb, hints = hints), (st, x) => compileValuesStep(st, x, r))
-    |> (r2) => ValuesOut(r2.acc, r2.glb, r2.hints)
-
-fun compileValuesStep(st: (acc: List<PValue>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
-                      x: PValue, r: Resolver) =>
-  compileValue(x, r)
-  |> (o) => (acc = append(st.acc, o.v1Value), glb = concat(st.glb, o.v1Globals), hints = mergeHints(st.hints, o.v1Hints))
-
-fun compileValue(v: PValue, r: Resolver): ValueOut => match(v)
-  (e2: PvExpr)  => valueExprOut(compileExpr(e2.valueExpr, r, None))
-  (rg: PvRange) => valueRangeOut(rg, compileExpr(rg.rangeLo, r, None),
-                                 compileExpr(rg.rangeHi, r, None))
-
-fun valueExprOut(o: ExprOut) => ValueOut(PvExpr(o.eoExpr), o.eoGlobals, o.eoHints)
-
-fun valueRangeOut(rg: PvRange, lo: ExprOut, hi: ExprOut)
-  ret ValueOut(with rg(rangeLo = lo.eoExpr, rangeHi = hi.eoExpr),
-               concat(lo.eoGlobals, hi.eoGlobals),
-               mergeHints(lo.eoHints, hi.eoHints))
+# ── `__builtin_op__`: the operation's name ──────────────────────────────────
 
 fun opName(x) => match(x)
   (s2: PeStr) => s2.strValue
