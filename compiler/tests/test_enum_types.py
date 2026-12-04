@@ -20,6 +20,14 @@ def _compile_capturing_errors(source: str) -> tuple[str, str]:
         result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
     return result, buf.getvalue()
 
+def _compile_capturing_warnings(source: str) -> tuple[str, str]:
+    """Run compile() and capture stderr (where compile() prints warnings).
+    Returns (result, stderr_text)."""
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    return result, buf.getvalue()
+
 
 _PREAMBLE = """\
 namespace System
@@ -439,8 +447,8 @@ fun main(): Int
   ret f(c)
 """)
 
-    def test_missing_leaf_errors(self):
-        """Omitting one leaf with no else is a compile error."""
+    def test_missing_leaf_warns(self):
+        """Omitting one leaf with no else is warned about."""
         src = _PREAMBLE + """\
 enum Colour(code: Int)
   enum Red()
@@ -456,8 +464,8 @@ fun main(): Int
   let c: Colour = Red(0)
   ret f(c)
 """
-        result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
+        result, errors = _compile_capturing_warnings(src)
+        self.assertTrue(result, "a warning, not an error")
         self.assertIn("non-exhaustive", errors,
             f"expected 'non-exhaustive' in errors, got: {errors!r}")
         self.assertIn("Blue", errors,
@@ -501,7 +509,7 @@ fun main(): Int
   ret f(s)
 """)
 
-    def test_redundant_leaf_after_parent_errors(self):
+    def test_redundant_leaf_after_parent_warns(self):
         """A leaf arm after a parent that already covers it is unreachable."""
         src = _PREAMBLE + """\
 enum Shape(code: Int)
@@ -520,8 +528,8 @@ fun main(): Int
   let s: Shape = Circle(0)
   ret f(s)
 """
-        result, errors = _compile_capturing_errors(src)
-        self.assertEqual("", result)
+        result, errors = _compile_capturing_warnings(src)
+        self.assertTrue(result, "a warning, not an error")
         self.assertIn("unreachable", errors,
             f"expected 'unreachable' in errors, got: {errors!r}")
 

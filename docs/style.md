@@ -195,8 +195,8 @@ fun three(a: Int): Int
 
 ## Match
 
-Each arm is on a line of its own, two in, with one space before `=>`; arms are not aligned. Literal alternatives
-that do not fit wrap with `|` leading each line.
+Each arm is on a line of its own, two in, with one space before `=>`; arms are not aligned. A comparison's
+alternatives that do not fit wrap with `|` leading each line.
 
 ```yafl
 fun name(x: Int|String|None): String

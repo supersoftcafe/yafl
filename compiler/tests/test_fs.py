@@ -133,8 +133,8 @@ import System::Containers
 # Strip "." and ".." from a list — readdir includes them.
 fun keep(s: String): Bool
   ret match(s)
-    (".")  => 1 == 0
-    ("..") => 1 == 0
+    (*".")  => 1 == 0
+    (*"..") => 1 == 0
     ()     => 1 == 1
 
 fun main(): System::Int

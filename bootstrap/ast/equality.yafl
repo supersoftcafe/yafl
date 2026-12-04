@@ -162,18 +162,31 @@ fun eqInterpPart(a: PInterpPart, b: PInterpPart) => match(a, b)
                               && x.ipText == y.ipText && eqLine(x.ipLine, y.ipLine)
   ()                       => false
 
-fun eqArm(a: PArm, b: PArm) => a.armName == b.armName
-    && eqSpecOpt(a.armType, b.armType)
-    && eqLits(a.armLiterals, b.armLiterals)
+# The pattern takes part at every depth (dataclass equality compares every
+# field of MatchArm, MatchPattern and MatchField).
+fun eqArm(a: PArm, b: PArm) => eqPattern(a.armPattern, b.armPattern)
     && eqExprOpt(a.armGuard, b.armGuard)
     && eqExpr(a.armBody, b.armBody)
     && eqLine(a.parmLine, b.parmLine)
 
-fun eqLit(a: PLit, b: PLit) => match(a, b)
-  (x: PlExpr, y: PlExpr)   => eqExpr(x.litExpr, y.litExpr)
-  (x: PlRange, y: PlRange) => eqExpr(x.rangeLo, y.rangeLo)
+fun eqPattern(a: PPattern, b: PPattern): Bool => a.patName == b.patName
+    && eqSpecOpt(a.patType, b.patType)
+    && eqValues(a.patValues, b.patValues)
+    && eqBy(a.patFields, b.patFields, eqField)
+    && eqSpecOpt(a.patValueType, b.patValueType)
+    && eqExprOpt(a.patTest, b.patTest)
+    && eqLine(a.patLine, b.patLine)
+
+fun eqField(a: PField, b: PField): Bool => a.fieldName == b.fieldName
+    && eqPattern(a.fieldPattern, b.fieldPattern)
+    && eqExprOpt(a.fieldRead, b.fieldRead)
+    && eqLine(a.pfLine, b.pfLine)
+
+fun eqValue(a: PValue, b: PValue) => match(a, b)
+  (x: PvExpr, y: PvExpr)   => eqExpr(x.valueExpr, y.valueExpr)
+  (x: PvRange, y: PvRange) => eqExpr(x.rangeLo, y.rangeLo)
                               && eqExpr(x.rangeHi, y.rangeHi)
-                              && eqLine(x.plrLine, y.plrLine)
+                              && eqLine(x.pvrLine, y.pvrLine)
   ()                       => false
 
 fun eqAttr(a: PAttr, b: PAttr) => a.attrName == b.attrName && eqExprOpt(a.attrValue, b.attrValue)
@@ -303,7 +316,7 @@ fun eqTupEnts(a: List<PTupEnt>, b: List<PTupEnt>) => eqBy(a, b, eqTupEnt)
 
 fun eqArms(a: List<PArm>, b: List<PArm>) => eqBy(a, b, eqArm)
 
-fun eqLits(a: List<PLit>, b: List<PLit>) => eqBy(a, b, eqLit)
+fun eqValues(a: List<PValue>, b: List<PValue>) => eqBy(a, b, eqValue)
 
 fun eqAttrs(a: List<PAttr>, b: List<PAttr>) => eqBy(a, b, eqAttr)
 

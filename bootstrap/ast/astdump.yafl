@@ -215,20 +215,27 @@ fun dumpTupEnts(es: List<PTupEnt>, lr: PLine, depth, out) => fold(es, out, (o, e
 fun dumpArms(arms: List<PArm>, depth, out) => fold(arms, out, (o, a) => dumpArm(a, depth, o))
 
 fun dumpArm(a: PArm, depth, out)
-  let opened = dLine(out, depth, "Arm", a.parmLine, a.armName + "|" + tyStr(a.armType))
-  let lits = dumpLits(a.armLiterals, depth + 1, opened)
+  let lits = dumpPattern(a.armPattern, depth + 1, dLine(out, depth, "Arm", a.parmLine, ""))
   let guarded = match(a.armGuard)
     (g2: PExpr) => dumpExpr(g2, depth + 2, dLine(lits, depth + 1, "Guard", a.parmLine, ""))
     ()          => lits
   ret dumpExpr(a.armBody, depth + 1, guarded)
 
-fun dumpLits(ls: List<PLit>, depth, out) => fold(ls, out, (o, l) => dumpLit(l, depth, o))
+fun dumpValues(ls: List<PValue>, depth: Int, out: String): String => fold(ls, out, (o, l) => dumpValue(l, depth, o))
 
-fun dumpLit(l, depth, out) => match(l)
-  (x: PlExpr)  => dumpExpr(x.litExpr, depth, out)
-  (r: PlRange) => dumpExpr(r.rangeHi, depth + 1,
+fun dumpPattern(p: PPattern, depth: Int, out: String): String =>
+  dumpFields(p.patFields, depth + 1,
+             dumpValues(p.patValues, depth + 1,
+                      dLine(out, depth, "Pattern", p.patLine, p.patName + "|" + tyStr(p.patType))))
+
+fun dumpFields(fs: List<PField>, depth: Int, out: String): String =>
+  fold(fs, out, (o, f) => dumpPattern(f.fieldPattern, depth + 1, dLine(o, depth, "Field", f.pfLine, f.fieldName)))
+
+fun dumpValue(l: PValue, depth: Int, out: String): String => match(l)
+  (x: PvExpr)  => dumpExpr(x.valueExpr, depth, out)
+  (r: PvRange) => dumpExpr(r.rangeHi, depth + 1,
                     dumpExpr(r.rangeLo, depth + 1,
-                      dLine(out, depth, "Range", r.plrLine, "")))
+                      dLine(out, depth, "Range", r.pvrLine, "")))
 
 # ── statement walk ───────────────────────────────────────────────────────────
 

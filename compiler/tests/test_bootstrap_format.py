@@ -275,7 +275,7 @@ fun name(x: Int|String|None): String => match(x)
   ()             => "none"
 
 fun kind(c: Int32): String => match(c)
-  ('0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'A' | 'B' | 'C' | 'D') => "hex"
+  (*'0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'A' | 'B' | 'C' | 'D') => "hex"
   ()       => "other"
 """,
 """\
@@ -292,7 +292,7 @@ fun name(x: Int|String|None): String
 fun kind(c: Int32): String
   ret match(c)
     (
-        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'A' | 'B' | 'C'
+        *'0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'A' | 'B' | 'C'
         | 'D') => "hex"
     () => "other"
 """),
@@ -526,7 +526,7 @@ fun four()
 fun five(): Int => 5
 class Six(x: Int)
 fun seven(x: Int) => match(x)
-  (0) => 0
+  (*0) => 0
   ()  => 7
 fun eight() => 8
 """,
@@ -547,10 +547,36 @@ class Six(x: Int)
 
 fun seven(x: Int)
   ret match(x)
-    (0) => 0
+    (*0) => 0
     () => 7
 
 fun eight() => 8
+"""),
+
+    # A comparison is marked by `*` once, before its first value; a type
+    # test that binds nothing is `:T`, however it was written.
+    "comparisons": ("""\
+namespace Fmt
+
+import System
+
+fun shade(c: Int|None): Int => match(c)
+  (*0|1 .. LIMIT) => 0
+  (n*7) => n
+  (_: Int) => 2
+  () => 3
+""",
+"""\
+namespace Fmt
+
+import System
+
+fun shade(c: Int|None): Int
+  ret match(c)
+    (*0 | 1 .. LIMIT) => 0
+    (n*7) => n
+    (:Int) => 2
+    () => 3
 """),
 
     # The shortest spelling: `&&`, `||`, `is`, and brackets only where precedence needs them.

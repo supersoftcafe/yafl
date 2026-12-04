@@ -16,7 +16,7 @@ operations so callers stop re-deriving `isinstance(ctype, DataPointer)` /
                     vtable.discriminator. Complex EnumSpec.
 
 Every representation-specific operation lives on the repr it belongs to:
-`ctype()` (the C type), `generate_match` (match dispatch), `construct_enum_value`
+`ctype()` (the C type), `entries` (how a match tests a pattern), `construct_enum_value`
 / `box_value` (construction & boxing), `read_field`, and `widen_from` (union
 widening). The scattered call sites — `typespec.*.generate`, `match`, `coerce`,
 `access`, `new` — are thin delegators to `classify(...)`, which is the single
@@ -38,62 +38,7 @@ import codegen.param as cg_p
 import codegen.ops as cg_o
 
 
-def literal_eq_test(lit_type_name: str, value: cg_p.RParam,
-                     literal: cg_p.RParam) -> cg_p.RParam:
-    """Boolean IR expression comparing a primitive `value` to a `literal`."""
-    args = cg_p.NewStruct((("a", value), ("b", literal)))
-    if lit_type_name == "str":
-        return cg_p.RuntimeInvoke("str_eq", args, cg_t.Int(8))
-    if lit_type_name == "bigint":
-        return cg_p.RuntimeInvoke("integer_test_eq", args, cg_t.Int(8))
-    if lit_type_name in ("float32", "float64"):
-        return cg_p.RuntimeInvoke(f"{lit_type_name}_eq", args, cg_t.Int(8))
-    return cg_p.RuntimeInvoke(f"{lit_type_name}_test_eq", args, cg_t.Int(8))  # int8..int64
-
-
-def literal_range_test(lit_type_name: str, value: cg_p.RParam,
-                       lo: cg_p.RParam, hi: cg_p.RParam) -> cg_p.RParam:
-    """Boolean IR expression testing lo <= value <= hi, as ONE pure RParam so
-    a range slots into an arm's alternatives like any equality. bigint and
-    the floats have ge/le helpers — for floats they are REQUIRED, because the
-    fixed-width !(v < lo) & !(v > hi) composition would let NaN inside every
-    range (IEEE comparisons with NaN are all false)."""
-    lo_args = cg_p.NewStruct((("a", value), ("b", lo)))
-    hi_args = cg_p.NewStruct((("a", value), ("b", hi)))
-    if lit_type_name == "bigint":
-        ge = cg_p.RuntimeInvoke("integer_test_ge", lo_args, cg_t.Int(8))
-        le = cg_p.RuntimeInvoke("integer_test_le", hi_args, cg_t.Int(8))
-    elif lit_type_name in ("float32", "float64"):
-        ge = cg_p.RuntimeInvoke(f"{lit_type_name}_ge", lo_args, cg_t.Int(8))
-        le = cg_p.RuntimeInvoke(f"{lit_type_name}_le", hi_args, cg_t.Int(8))
-    else:  # int8..int64 (chars are int32)
-        ge = cg_p.IntEqConst(cg_p.RuntimeInvoke(f"{lit_type_name}_test_lt", lo_args, cg_t.Int(8)), 0)
-        le = cg_p.IntEqConst(cg_p.RuntimeInvoke(f"{lit_type_name}_test_gt", hi_args, cg_t.Int(8)), 0)
-    return cg_p.RuntimeInvoke("int8_and", cg_p.NewStruct((("a", ge), ("b", le))), cg_t.Int(8))
-
-
-def literal_alternative_tests(items, type_name: str, value: cg_p.RParam,
-                              resolver, prefix: str):
-    """(pre-bundles, tests) for one literal arm's alternatives — plain
-    literals become equality tests, MatchRange items become bounds tests.
-    Shared by all three match generators."""
-    from pyast.match import MatchRange
-    bundles = []
-    tests = []
-    for k, item in enumerate(items):
-        if isinstance(item, MatchRange):
-            lo_b = item.lo.generate(resolver).with_prefix(f"{prefix}_{k}lo")
-            hi_b = item.hi.generate(resolver).with_prefix(f"{prefix}_{k}hi")
-            bundles += [lo_b, hi_b]
-            tests.append(literal_range_test(type_name, value, lo_b.result_var, hi_b.result_var))
-        else:
-            b = item.generate(resolver).with_prefix(f"{prefix}_{k}")
-            bundles.append(b)
-            tests.append(literal_eq_test(type_name, value, b.result_var))
-    return tuple(bundles), tests
-
-
-def _classspec_is_foreign(member: t.ClassSpec, resolver: g.Resolver) -> bool:
+def classspec_is_foreign(member: t.ClassSpec, resolver: g.Resolver) -> bool:
     """A `[foreign]` class's vtable symbol lives in an external library, so it
     can't be vtable-identity-tested from generated code (it acts as the at-most-
     one implicit fallback in a pointer-union dispatch)."""
@@ -171,7 +116,7 @@ def _pointer_word_kind(member: t.TypeSpec, resolver: g.Resolver) -> tuple | None
     if isinstance(member, t.ClassSpec):
         # A ClassSpec surviving to generate() is a non-simple class (simple ones
         # are already TupleSpec). All heap classes are a single pointer-word.
-        return ('FOREIGN',) if _classspec_is_foreign(member, resolver) else ('CLASS', member.name)
+        return ('FOREIGN',) if classspec_is_foreign(member, resolver) else ('CLASS', member.name)
     if isinstance(member, t.EnumSpec):
         # Complex enums use per-variant vtables (a pointer-word); flat enums are
         # a tagged struct, so not pointer-representable here. Ask the
@@ -280,14 +225,14 @@ def _leaf_base(name: str) -> str:
     return name.split("$generic$", 1)[0]
 
 
-def subject_at_arm(subj_type: t.TypeSpec, arm_type: t.TypeSpec | None,
+def subject_at_arm(subj_type: t.TypeSpec, pattern: t.TypeSpec | None,
                    resolver: g.Resolver) -> t.TypeSpec:
     """The subject's type at the arm's level of the enum, so the arm body sees
     that level's fields. The value itself is unchanged."""
-    if not (isinstance(subj_type, t.EnumSpec) and isinstance(arm_type, t.EnumSpec)
-            and arm_type.path):
+    if not (isinstance(subj_type, t.EnumSpec) and isinstance(pattern, t.EnumSpec)
+            and pattern.path):
         return subj_type
-    return t.enum_level(subj_type, arm_type.path, resolver) or subj_type
+    return t.enum_level(subj_type, pattern.path, resolver) or subj_type
 
 
 class Selection(NamedTuple):
@@ -309,17 +254,30 @@ def _held_in(target: t.CombinationSpec, member: t.TypeSpec) -> t.HeldMember:
     return held
 
 
-def narrowed_member(union_type: t.TypeSpec, arm_type: t.TypeSpec) -> t.TypeSpec:
-    """The enum member of `union_type` that `arm_type` names only SOME of the
-    variants of — `EOFError` within `String|IOError` — else `arm_type`
+def narrowed_member(union_type: t.TypeSpec, pattern: t.TypeSpec) -> t.TypeSpec:
+    """The enum member of `union_type` that `pattern` names only SOME of the
+    variants of — `EOFError` within `String|IOError` — else `pattern`
     itself. An arm whose pattern is narrower than the member it selects must
     test the variant as well as the member."""
-    if isinstance(arm_type, t.EnumSpec) and isinstance(union_type, t.CombinationSpec):
-        held = union_type.member_holding(arm_type)
+    if isinstance(pattern, t.EnumSpec) and isinstance(union_type, t.CombinationSpec):
+        held = union_type.member_holding(pattern)
         if (held is not None and isinstance(held.member, t.EnumSpec)
-                and held.member.strictly_holds(arm_type)):
+                and held.member.strictly_holds(pattern)):
             return held.member
-    return arm_type
+    return pattern
+
+
+def pattern_members(pattern: t.TypeSpec) -> list:
+    """The types a pattern names: a union pattern's members, else itself."""
+    return pattern.repr_members() if isinstance(pattern, t.CombinationSpec) else [pattern]
+
+
+class Entry(NamedTuple):
+    """One way a union value matches a pattern's type: the stages that test
+    it — each a list of OR-alternatives, the stages ANDed in order — and the
+    value seen at the pattern's type once they pass."""
+    stages: list
+    value: cg_p.RParam
 
 
 class UnionRepr(ABC):
@@ -331,14 +289,21 @@ class UnionRepr(ABC):
         ...
 
     @abstractmethod
-    def generate_match(self, em, subj_bundle, arms, else_arm,
-                       resolver: g.Resolver) -> None:
-        """Emit the match dispatch for a subject of this union, driving the
-        shared match emitter `em`. `em` keeps all orchestration (arm bodies,
-        join Phi, binding) — the repr supplies the representation-specific
-        guards and bound values via `em.arm` / `em.fallback` /
-        `em.bind_subject` / `em.bind_from_slots` / `em.multi_entry_arm`."""
+    def entries(self, sv, pattern: t.TypeSpec, resolver: g.Resolver) -> list[Entry]:
+        """The ways a value `sv` of this union matches a pattern of type
+        `pattern`. Usually one; a pattern selecting several members whose
+        values differ — a union pattern over a tagged union, a parent level
+        over sibling members — takes one per member, and the match joins them
+        into one binding.
+
+        Built at code generation only: the stages read discriminators, which
+        do not exist before then."""
         ...
+
+    def bound_type(self, value_type: t.TypeSpec, pattern: t.TypeSpec, resolver: g.Resolver) -> t.TypeSpec:
+        """The type a pattern binds the value at: the pattern's own. The enum
+        representations override it (see subject_at_arm)."""
+        return pattern
 
     # The four operations below are representation-*partial* — they only make
     # sense for some union kinds, so they are not abstract. A repr that does not
@@ -352,45 +317,6 @@ class UnionRepr(ABC):
     # is enum-only. Callers route here via `classify`, whose return type already
     # matches the operation (CombinationSpec target -> box/widen; EnumSpec ->
     # read/construct), so these defaults guard against future miswiring.
-
-    def position_stages(self, sv, arm_type: t.TypeSpec, resolver: g.Resolver) -> list:
-        """The STAGES testing that `sv` matches `arm_type`, for ONE position of
-        a MULTI-SUBJECT match: each stage a list of OR-alternatives, the stages
-        ANDed in order.
-
-        `generate_match` above drives the whole dispatch for a single subject;
-        with several subjects each position contributes its stages to each arm
-        instead, and `_Emitter.arm` ANDs them and falls through to the next arm
-        when any fails — which is first-match-wins across positions, with no
-        decision tree. A position usually takes one stage; one that names some
-        variants of an enum member takes two: the member, then the variant.
-
-        Built at code generation only, for a pattern `tests_position`
-        accepts: the guards read discriminators, which do not exist before
-        then. A pattern it refuses was reported by MatchExpression.check, so
-        reaching here with one is a compiler bug."""
-        raise NotImplementedError(
-            "this pattern cannot serve a position of a multi-subject match")
-
-    def tests_position(self, arm_type: t.TypeSpec, resolver: g.Resolver) -> bool:
-        """Whether this repr can test `arm_type` at ONE position of a
-        multi-subject match. MatchExpression.check asks, and reports a
-        refusal; it is a question about types alone, so it can be asked
-        before any discriminator is assigned."""
-        return False
-
-    def position_bind(self, em, holder, sv, arm_type: t.TypeSpec,
-                      subj_type: t.TypeSpec, resolver: g.Resolver):
-        """Bind ONE position's name, or None when it binds nothing.
-
-        Each repr binds differently and the difference is not cosmetic: the
-        enum reprs bind at the SUBJECT type on purpose (an EnumSpec arm type
-        may be a pruned generic spec with stale fields — only leaf identity
-        matters for the guard); a pointer union binds at the ARM's type, since
-        the value IS the narrowed pointer; and a tagged combination has to
-        REASSEMBLE the variant out of the union's slots. Defaulting to the
-        subject seen at the arm's level serves both enum reprs."""
-        return em.bind_subject(holder, subject_at_arm(subj_type, arm_type, resolver), sv)
 
     def box_value(self, value, source_type: t.TypeSpec,
                   resolver: g.Resolver) -> g.OperationBundle:
@@ -431,15 +357,15 @@ class TaggedRepr(UnionRepr):
     def ctype(self) -> cg_t.Type:
         return self.container
 
-    def leaf_guards(self, read_slot, arm_type: t.EnumSpec) -> list:
+    def leaf_guards(self, read_slot, pattern: t.EnumSpec) -> list:
         """OR-alternatives testing that a value of this flat enum holds one of
-        `arm_type`'s leaves, in leaf order — set iteration is hash-seeded.
+        `pattern`'s leaves, in leaf order — set iteration is hash-seeded.
         `read_slot(i)` reads the value's i-th slot (its $tag is the last): the
         value is a subject of its own, or a member held in a combination's
         slots. A leaf is its position in the leaf list: the $tag's value, or
         the index of its null tests."""
         leaf_index = {_leaf_base(n): i for i, n in enumerate(self.union_type.all_leaf_names)}
-        leaves = sorted(leaf_index[_leaf_base(leaf)] for leaf in arm_type.valid_leaf_names)
+        leaves = sorted(leaf_index[_leaf_base(leaf)] for leaf in pattern.valid_leaf_names)
         if self.null_tests is None:
             tag = read_slot(len(self.container.fields) - 1)
             return [cg_p.IntEqConst(tag, li) for li in leaves]
@@ -450,36 +376,52 @@ class TaggedRepr(UnionRepr):
         """read_slot for a value of this union held as a subject of its own."""
         return lambda si: cg_p.StructField(sv, self.container.fields[si][0])
 
-    def generate_match(self, em, subj_bundle, arms, else_arm, resolver):
-        # Two tag-numbering flavours over the same {$s0..,$tag} layout: a flat
-        # enum tags by positional leaf index and binds the whole struct; a
-        # tagged combination tags by global discriminator and binds the value
-        # narrowed/reslotted for the matched member.
+    def entries(self, sv, pattern, resolver):
         if isinstance(self.union_type, t.EnumSpec):
-            self._generate_flat_enum_match(em, subj_bundle, arms, else_arm, resolver)
-        else:
-            self._generate_combination_match(em, subj_bundle, arms, else_arm, resolver)
+            # A flat enum: the pattern's leaves, by tag; the value is the
+            # whole struct, whatever level it is seen at.
+            members = pattern_members(pattern)
+            return [Entry([[guard for m in members for guard in self.leaf_guards(self._own_slot(sv), m)]], sv)]
+        if isinstance(pattern, t.CombinationSpec):
+            return self._narrowing_entries(sv, pattern, resolver)
+        # A tagged combination: the member's tag, then — for a pattern naming
+        # only some of an enum member's variants — the variant; the value is
+        # the member's own, reassembled from the slots.
+        return [Entry(self._selection_stages(sel, pattern, sv, resolver), self._held_value(sel, sv, resolver))
+                for sel in self._selections(pattern)]
 
-    def _generate_flat_enum_match(self, em, subj_bundle, arms, else_arm, resolver):
-        subj_type = self.union_type
-        sv = subj_bundle.result_var
-        # A leaf is its position in the subject's leaf list, matched by
-        # BASE identity (_leaf_base): when a generic enum is matched at a
-        # concrete instantiation, the subject's all_leaf_names and an arm's
-        # valid_leaf_names can be specialised through different passes and
-        # disagree only on the `$generic$` suffix.
-        for arm in (a for a in arms if a.type_spec is not None):
-            arm_type = arm.type_spec
-            assert isinstance(arm_type, t.EnumSpec)
-            guards = self.leaf_guards(self._own_slot(sv), arm_type)
-            # Bind at the subject's own spec (always concrete) seen at the arm's
-            # level: an EnumSpec arm_type may point at a pruned generic spec
-            # with stale all_fields, but its level is what the body may read.
-            em.arm(arm, [guards], bind=em.bind_subject(
-                arm, subject_at_arm(subj_type, arm_type, resolver), sv))
-        em.fallback(else_arm,
-                    em.bind_subject(else_arm, subj_type, sv) if else_arm else None,
-                    "enum match fell through all arms")
+    def bound_type(self, value_type, pattern, resolver):
+        if isinstance(self.union_type, t.EnumSpec):
+            return subject_at_arm(value_type, pattern, resolver)
+        return pattern
+
+    def _selection_stages(self, sel: Selection, pattern, sv, resolver) -> list:
+        """The member's tag; then, when the pattern is below the member's
+        level, the variant."""
+        tag = cg_p.StructField(sv, "$tag")
+        stages = [[cg_p.IntEqConst(tag, resolver.get_discriminators().get(sel.holder.as_unique_id_str(), 0))]]
+        if sel.needs_variant_test:
+            stages.append(self._variant_guards(sel.holder, sel.index, pattern, sv, resolver))
+        return stages
+
+    def _held_value(self, sel: Selection, sv, resolver):
+        """The value of the member `sel` names, reassembled from the slots."""
+        return value_from_slots(sel.holder.generate(resolver), self.variant_map[sel.index], self.container.fields, sv)
+
+    def _narrowing_entries(self, sv, pattern: t.CombinationSpec, resolver) -> list[Entry]:
+        """A union pattern, e.g. `(w: Word|None)` over Word|None|IOError: one
+        entry per subject member each of its members matches, the value the
+        member's own, boxed by the pattern's union as any value of that member
+        is (its own tag, its own slots)."""
+        narrow = classify(pattern, resolver)
+        out = []
+        for member in pattern.repr_members():
+            for sel in self._selections(member):
+                boxed = narrow.box_value(self._held_value(sel, sv, resolver), member, resolver)
+                assert not boxed.operations and not boxed.stack_vars, \
+                    "narrowing into a union pattern must be a pure value"
+                out.append(Entry(self._selection_stages(sel, member, sv, resolver), boxed.result_var))
+        return out
 
     def _selections(self, pattern) -> list[Selection]:
         """The members of this tagged combination that `pattern` matches.
@@ -496,42 +438,9 @@ class TaggedRepr(UnionRepr):
                     if isinstance(m, t.EnumSpec) and pattern.holds(m)]
         return []
 
-    def position_bind(self, em, holder, sv, arm_type, subj_type, resolver):
-        if isinstance(self.union_type, t.EnumSpec):
-            return em.bind_subject(holder, subject_at_arm(subj_type, arm_type, resolver), sv)
-        selected = self._selections(arm_type)
-        if len(selected) != 1:
-            return None
-        sel = selected[0]
-        return em.bind_from_slots(holder, sel.holder.generate(resolver),
-                                  self.variant_map[sel.index], self.container.fields, sv)
-
-    def tests_position(self, arm_type, resolver):
-        if isinstance(self.union_type, t.EnumSpec):
-            return isinstance(arm_type, t.EnumSpec)
-        # A pattern selecting several members (`(t: Thing)` over `Car|Boat`)
-        # would bind a different value per member, which one position cannot:
-        # refused, as a union pattern is.
-        return len(self._selections(arm_type)) == 1
-
-    def position_stages(self, sv, arm_type, resolver):
-        if not self.tests_position(arm_type, resolver):
-            return super().position_stages(sv, arm_type, resolver)
-        subj_type = self.union_type
-        if not isinstance(subj_type, t.EnumSpec):
-            # Tagged COMBINATION: the member's tag, then — for a pattern naming
-            # only some of an enum member's variants — the variant.
-            sel = self._selections(arm_type)[0]
-            tag_value = resolver.get_discriminators().get(sel.holder.as_unique_id_str(), 0)
-            stages = [[cg_p.IntEqConst(cg_p.StructField(sv, "$tag"), tag_value)]]
-            if sel.needs_variant_test:
-                stages.append(self._variant_guards(sel.holder, sel.index, arm_type, sv, resolver))
-            return stages
-        return [self.leaf_guards(self._own_slot(sv), arm_type)]
-
-    def _variant_guards(self, member, vi, arm_type, sv, resolver) -> list:
+    def _variant_guards(self, member, vi, pattern, sv, resolver) -> list:
         """OR-alternatives testing that the enum `member` held in this union's
-        slots is one of `arm_type`'s variants: a complex enum by its variant's
+        slots is one of `pattern`'s variants: a complex enum by its variant's
         vtable, a flat one by its own slots — each a primitive, so the
         member's i-th slot is its i-th primitive here."""
         member_repr = classify(member, resolver)
@@ -541,106 +450,8 @@ class TaggedRepr(UnionRepr):
             si, orig = slots[i]
             return slot_read(sv, self.container.fields, si, orig)
         if isinstance(member_repr, ComplexEnumRepr):
-            return member_repr.position_stages(read_slot(0), arm_type, resolver)[0]
-        return member_repr.leaf_guards(read_slot, arm_type)
-
-    def _generate_combination_match(self, em, subj_bundle, arms, else_arm, resolver):
-        subj_type = self.union_type
-        sv = subj_bundle.result_var
-        tag = cg_p.StructField(sv, "$tag")
-        discriminators = resolver.get_discriminators()
-        variant_map = self.variant_map
-        slot_fields = self.container.fields
-
-        for arm in arms:
-            if arm.type_spec is None and not arm.literals:
-                continue  # else arm: the fallback, handled at the end
-
-            if arm.literals:
-                lit_ast_type = arm.literals[0].get_type(resolver)
-                lit_type_name = lit_ast_type.type_name if isinstance(lit_ast_type, t.BuiltinSpec) else None
-                vi = next((i for i, v in enumerate(subj_type.repr_members())
-                           if isinstance(v, t.BuiltinSpec) and v.type_name == lit_type_name), None)
-                if vi is None:
-                    continue  # check() prevents this; skip to be safe
-                tag_value = discriminators.get(subj_type.repr_members()[vi].as_unique_id_str(), 0)
-                si, orig = variant_map[vi][0]
-                slot_val = slot_read(sv, slot_fields, si, orig)
-                bundles, tests = literal_alternative_tests(
-                    arm.literals, lit_type_name, slot_val, resolver, f"lit{em.counter}")
-                em.arm(arm,
-                       [[cg_p.IntEqConst(tag, tag_value)], tests],
-                       pre=bundles)
-
-            elif isinstance(arm.type_spec, t.CombinationSpec):
-                # Union-typed arm, e.g. `(w: Word|None)` over Word|None|IOError.
-                # Discriminator ids are GLOBAL per leaf type, so each member's
-                # tag test is the same constant it has in the wide union; the
-                # bound value is the NARROWED representation rebuilt from the
-                # wide slots (tags carry over unchanged for the same reason).
-                narrow_ctype = arm.type_spec.generate(resolver)
-                narrow_map = None
-                if isinstance(narrow_ctype, cg_t.Struct):
-                    _, narrow_map = cg_t.compute_union_slots(
-                        [m.generate(resolver) for m in arm.type_spec.repr_members()])
-
-                entries: list[tuple[list, cg_p.RParam]] = []
-                # Each member of the arm's union (a `pattern`) enters through
-                # every subject member it matches (its `holder`).
-                selections = [(k, pattern, sel)
-                              for k, pattern in enumerate(arm.type_spec.repr_members())
-                              for sel in self._selections(pattern)]
-                for k, pattern, sel in selections:
-                    uid = sel.holder.as_unique_id_str()
-                    if uid not in discriminators:
-                        continue  # check() validated coverage; skip defensively
-                    member_tag = discriminators[uid]
-                    stages = [[cg_p.IntEqConst(tag, member_tag)]]
-                    if sel.needs_variant_test:
-                        stages.append(self._variant_guards(sel.holder, sel.index, pattern, sv, resolver))
-                    if narrow_map is None:
-                        # Pointer narrow union: the member's LEAF, read out of
-                        # its wide slots and boxed by the narrow union itself
-                        # (NULL for the unit member, a spare code for a scalar,
-                        # environment + code for a function).
-                        narrow = classify(arm.type_spec, resolver)
-                        value = narrow.box_leaf(
-                            _leaf_from_slots(pattern, variant_map[sel.index], slot_fields, sv, resolver),
-                            pattern, resolver)
-                    else:
-                        fields = {"$tag": cg_p.Integer(member_tag, 32)}
-                        for (nsi, _nt), (wsi, wt) in zip(narrow_map[k], variant_map[sel.index]):
-                            fields[narrow_ctype.fields[nsi][0]] = slot_read(sv, slot_fields, wsi, wt)
-                        value = cg_p.union_struct(narrow_ctype, fields)
-                    entries.append((stages, value))
-                em.multi_entry_arm(arm, entries, narrow_ctype)
-
-            else:
-                # A pattern naming only some of an enum member's variants tests
-                # the member, then the variant; one holding several members
-                # enters once per member, each binding that member's value.
-                selected = self._selections(arm.type_spec)
-                if not selected:
-                    continue  # check() validated coverage; skip defensively
-                if len(selected) == 1:
-                    sel = selected[0]
-                    tag_value = discriminators.get(sel.holder.as_unique_id_str(), 0)
-                    bind = em.bind_from_slots(arm, sel.holder.generate(resolver),
-                                              variant_map[sel.index], slot_fields, sv)
-                    stages = [[cg_p.IntEqConst(tag, tag_value)]]
-                    if sel.needs_variant_test:
-                        stages.append(self._variant_guards(sel.holder, sel.index, arm.type_spec, sv, resolver))
-                    em.arm(arm, stages, bind=bind)
-                else:
-                    arm_ctype = arm.type_spec.generate(resolver)
-                    em.multi_entry_arm(arm, [
-                        ([[cg_p.IntEqConst(tag, discriminators.get(sel.holder.as_unique_id_str(), 0))]],
-                         value_from_slots(arm_ctype, variant_map[sel.index], slot_fields, sv))
-                        for sel in selected], arm_ctype)
-
-        em.fallback(else_arm,
-                    em.bind_subject(else_arm, subj_type, sv) if else_arm else None,
-                    "tagged-union match fell through all arms")
+            return member_repr.entries(read_slot(0), pattern, resolver)[0].stages[0]
+        return member_repr.leaf_guards(read_slot, pattern)
 
     def box_value(self, value, source_type, resolver):
         """Box an already-generated value of `source_type` (a variant of this
@@ -971,7 +782,7 @@ class PointerRepr(UnionRepr):
                                     among=self._class_members(resolver))
         if kind is not None and kind[0] == 'ENUM':
             return cg_p.ObjVtableEq(word, class_name=kind[1])
-        return None
+        return None                            # a foreign class: see _member_stages
 
     def _class_members(self, resolver: g.Resolver) -> tuple[str, ...] | None:
         """Every class this union's tests must tell apart — its class members —
@@ -1009,246 +820,77 @@ class PointerRepr(UnionRepr):
         leaf = value if (self.wide and _peeled_ctype(mctype) == cg_t.Str()) else self._word(value)
         return _wrap_leaf(mctype, leaf)
 
-    def _as(self, sv, arm_type: t.TypeSpec, resolver: g.Resolver):
-        """The subject seen at an arm's type, as a LEAF (bind_subject rebuilds
-        any newtype nesting): the whole value for a String, the unpacked
-        payload for a scalar, else the dispatch word."""
-        if not self.wide:
+    def _as_union(self, sv, pattern: t.CombinationSpec, resolver: g.Resolver):
+        """A value of this union seen at a union pattern that is a pointer
+        union too: the whole String value when the pattern is wide as well,
+        else the dispatch word."""
+        if not self.wide or _peeled_ctype(pattern.generate(resolver)) == cg_t.Str():
             return sv
-        arm_ctype = arm_type.generate(resolver)
-        if _peeled_ctype(arm_ctype) == cg_t.Str():
-            return sv
-        if not isinstance(arm_type, t.CombinationSpec):
-            kind = _pointer_word_kind(arm_type, resolver)
-            if kind is not None and kind[0] == 'SCALAR':
-                return self._unpack(sv, kind[1])
-            if kind == ('FUN',):
-                return self._to_fun(sv)
         return self._word(sv)
 
-    def position_bind(self, em, holder, sv, arm_type, subj_type, resolver):
-        bound = arm_type if arm_type is not None else subj_type
-        return em.bind_subject(holder, bound, self._as(sv, bound, resolver))
+    def entries(self, sv, pattern, resolver):
+        """NULL for the unit member, the member's guard for the rest — then,
+        for a pattern naming only some of an enum member's variants, the
+        variant. The value is the member's own, at the pattern's type."""
+        if isinstance(pattern, t.CombinationSpec):
+            return self._union_entries(sv, pattern, resolver)
+        return [Entry(self._member_stages(pattern, sv, resolver), self._member_value(pattern, sv, resolver))]
 
-    def _position_members(self, arm_type) -> tuple[t.TypeSpec, list]:
-        """The member of this union `arm_type` selects, and the members it
-        stands for (a union pattern stands for several)."""
-        member = narrowed_member(self.union_type, arm_type)
-        return member, (member.repr_members()
-                        if isinstance(member, t.CombinationSpec) else [member])
-
-    def _testable(self, member: t.TypeSpec, resolver: g.Resolver) -> bool:
-        """Whether `_guard` has a test for `member`: all but a foreign class."""
-        return (member.generate(resolver) == cg_t.Struct(())
-                or _pointer_word_kind(member, resolver) not in (None, ('FOREIGN',)))
-
-    def tests_position(self, arm_type, resolver):
-        """A FOREIGN class is untestable from generated code — in a
-        single-subject match it can be the implicit fallback, but a POSITION
-        has no fallback to be. And "variant and member, or another member" is
-        not one stage per position."""
-        _, members = self._position_members(arm_type)
-        return (not any(narrowed_member(self.union_type, m) is not m for m in members)
-                and all(self._testable(m, resolver) for m in members))
-
-    def position_stages(self, sv, arm_type, resolver):
-        """NULL for the unit member, vtable identity for the rest — then, for a
-        pattern naming only some of an enum member's variants, the variant."""
-        if not self.tests_position(arm_type, resolver):
-            return super().position_stages(sv, arm_type, resolver)
-        member, members = self._position_members(arm_type)
+    def _union_entries(self, sv, pattern: t.CombinationSpec, resolver) -> list[Entry]:
+        """A union pattern: one stage of every member's guard when each is one
+        test and the value is the same word; one entry per member when a
+        member takes several stages (some of an enum's variants, a foreign
+        class), or the pattern is a TAGGED sub-union, whose value each member
+        boxes differently."""
+        members = pattern.repr_members()
         word = self._word(sv)
-        guards = [self._guard(m, word, resolver) for m in members]
-        if member is not arm_type:
-            return [guards, self._variant_guards(member, sv, arm_type, resolver)]
-        return [guards]
+        narrow = classify(pattern, resolver)
+        if not isinstance(narrow, PointerRepr):
+            out = []
+            for member in members:
+                boxed = narrow.box_value(self._member_value(member, sv, resolver), member, resolver)
+                assert not boxed.operations and not boxed.stack_vars, \
+                    "narrowing into a tagged pattern must be a pure value"
+                out.append(Entry(self._member_stages(member, sv, resolver), boxed.result_var))
+            return out
+        seen = self._as_union(sv, pattern, resolver)
+        if any(narrowed_member(self.union_type, m) is not m or self._guard(m, word, resolver) is None
+               for m in members):
+            return [Entry(self._member_stages(m, sv, resolver), seen) for m in members]
+        return [Entry([[self._guard(m, word, resolver) for m in members]], seen)]
 
     def _member_stages(self, pattern, value, resolver) -> list:
-        """The stages testing that this union's `value` holds `pattern`, one
-        member of an arm's union pattern: NULL for the unit member, else the
-        member's guard — then, when `pattern` names only some of an enum
-        member's variants, the variant."""
+        """The stages testing that this union's `value` holds `pattern`: NULL
+        for the unit member, else the member's guard — then, when `pattern`
+        names only some of an enum member's variants, the variant.
+
+        A member of the union is told by elimination, as the member that none
+        of the others' tests claims (one stage per other member, each
+        failing), when it has no test of its own — a foreign class carries no
+        vtable of ours — or when the only other member is the unit: then the
+        test is that the word is not NULL. A pattern wider than the member it
+        tests (`Expr` over `Lit|None`) is held by no member: it is always
+        tested by its own guard."""
         word = self._word(value)
-        if pattern.generate(resolver) == cg_t.Struct(()):
-            return [[cg_p.IntEqConst(word, 0)]]
         whole = narrowed_member(self.union_type, pattern)
-        stages = [[self._guard(whole, word, resolver)]]
+        guard = self._guard(whole, word, resolver)
+        held = self.union_type.member_holding(whole)
+        others = ([] if held is None else
+                  [m for i, m in enumerate(self.union_type.repr_members()) if i != held.index])
+        if held is not None and (guard is None or all(_pointer_word_kind(m, resolver) == ('UNIT',) for m in others)):
+            stages = [[cg_p.IntEqConst(self._guard(m, word, resolver), 0)] for m in others]
+        else:
+            stages = [[guard]]
         if whole is not pattern:
             stages.append(self._variant_guards(whole, value, pattern, resolver))
         return stages
 
-    def _variant_guards(self, member, value, arm_type, resolver) -> list:
+    def _variant_guards(self, member, value, pattern, resolver) -> list:
         """OR-alternatives testing that the enum `member` this union holds is
-        one of `arm_type`'s variants. A pointer union's enum member is a
+        one of `pattern`'s variants. A pointer union's enum member is a
         complex enum, told apart by its variant's vtable."""
-        return classify(member, resolver).position_stages(
-            self._member_value(member, value, resolver), arm_type, resolver)[0]
-
-    def generate_match(self, em, subj_bundle, arms, else_arm, resolver):
-        """DataPointer union dispatch: sv==NULL → the None arm; typed arms test
-        vtable identity / pointer tag bits via ObjVtableEq (member_guard);
-        literal arms test kind then value; at most one foreign class acts as the
-        implicit fallback (untestable from generated code)."""
-        subj_type = self.union_type
-        unit_type = cg_t.Struct(())
-        value = subj_bundle.result_var
-        sv = self._word(value)          # the dispatch word every guard reads
-        subj_has_none = any(v.generate(resolver) == unit_type for v in subj_type.repr_members())
-
-        def bind(arm, bound_type):
-            return em.bind_subject(arm, bound_type, self._as(value, bound_type, resolver))
-
-        def member_guard(member: t.TypeSpec) -> cg_p.RParam | None:
-            if member.generate(resolver) == unit_type:
-                return None   # the NULL arm is routed separately below
-            return self._guard(member, sv, resolver)   # None: FOREIGN (fallback)
-
-        # Classify the arms, preserving source order for the guarded ones.
-        null_arm = None
-        foreign_fallback = None
-        guarded = []
-        union_arm_covers_none = False
-        for arm in arms:
-            if arm.literals:
-                guarded.append(arm)
-            elif arm.type_spec is None:
-                pass  # else arm: the fallback, handled at the end
-            elif arm.type_spec.generate(resolver) == unit_type:
-                null_arm = arm
-            elif isinstance(arm.type_spec, t.ClassSpec) and _classspec_is_foreign(arm.type_spec, resolver):
-                foreign_fallback = arm
-            else:
-                if isinstance(arm.type_spec, t.CombinationSpec) and any(
-                        m.generate(resolver) == unit_type for m in arm.type_spec.repr_members()):
-                    union_arm_covers_none = True
-                guarded.append(arm)
-
-        # NULL routes to: an explicit None arm; else a union arm covering None
-        # (its own null guard, in source order); else the else arm when the
-        # subject can be None at all.
-        null_target = (null_arm if null_arm is not None
-                       else (else_arm if subj_has_none and not union_arm_covers_none else None))
-        if null_target is not None:
-            if null_target is else_arm and foreign_fallback is None:
-                # The else arm is BOTH the null target and the final fallback:
-                # guard NULL straight to the shared fallback body (it must be
-                # tested before any vtable-dereferencing arm guard). Emitting
-                # the body here as its own arm would define its stack
-                # variables a second time — SSA single-definition violation.
-                em.guard_to_fallback(cg_p.IntEqConst(sv, 0))
-            else:
-                em.arm(null_target, [[cg_p.IntEqConst(sv, 0)]],
-                       bind=bind(null_target, null_target.type_spec or subj_type))
-
-        # The LAST arm needs no test when the earlier arms and the NULL route
-        # have taken every member but the ones it covers: the typing says the
-        # subject is a member, so whatever reaches it is one of those. That
-        # spares a test, and the abort behind it that could never run — and
-        # an arm that is not tested does not name its class at all, so code
-        # that differs only in which class it would have tested stays the same
-        # code (representation dedup can merge it).
-        implied = self._implied_last(guarded, null_target is not None and null_target is null_arm,
-                                     foreign_fallback is None and else_arm is None, resolver)
-        if implied is not None:
-            guarded = guarded[:-1]
-
-        for arm in guarded:
-            if arm.literals:
-                self._pointer_literal_arm(em, arm, value, resolver)
-            elif isinstance(arm.type_spec, t.CombinationSpec):
-                narrow = classify(arm.type_spec, resolver)
-                if not isinstance(narrow, PointerRepr):
-                    # A TAGGED sub-union (scalars without a String): one entry
-                    # per member, each narrowed into the arm's own repr.
-                    entries = []
-                    for member in arm.type_spec.repr_members():
-                        boxed = narrow.box_value(self._member_value(member, value, resolver),
-                                                 member, resolver)
-                        assert not boxed.operations and not boxed.stack_vars, \
-                            "narrowing into a tagged arm must be a pure value"
-                        entries.append((self._member_stages(member, value, resolver),
-                                        boxed.result_var))
-                    em.multi_entry_arm(arm, entries, arm.type_spec.generate(resolver))
-                    continue
-                if any(narrowed_member(subj_type, m) is not m for m in arm.type_spec.repr_members()):
-                    # A member named by some of its variants takes two stages,
-                    # so each member is its own entry; the value is the same.
-                    seen = self._as(value, arm.type_spec, resolver)
-                    em.multi_entry_arm(arm, [(self._member_stages(m, value, resolver), seen)
-                                             for m in arm.type_spec.repr_members()],
-                                       arm.type_spec.generate(resolver))
-                    continue
-                guards = []
-                for member in arm.type_spec.repr_members():
-                    if member.generate(resolver) == unit_type:
-                        guards.append(cg_p.IntEqConst(sv, 0))
-                    else:
-                        guard = member_guard(member)
-                        if guard is not None:
-                            guards.append(guard)
-                em.arm(arm, [guards], bind=bind(arm, arm.type_spec))
-            else:
-                # A pattern naming only some of an enum member's variants tests
-                # the member, then the variant.
-                member = narrowed_member(subj_type, arm.type_spec)
-                guard = member_guard(member)
-                if guard is None:
-                    continue  # untestable arm kind; check() rejects these
-                stages = [[guard]]
-                if member is not arm.type_spec:
-                    stages.append(self._variant_guards(member, value, arm.type_spec, resolver))
-                em.arm(arm, stages, bind=bind(arm, arm.type_spec))
-
-        final_fallback = (implied if implied is not None
-                          else foreign_fallback if foreign_fallback is not None else else_arm)
-        em.fallback(final_fallback,
-                    bind(final_fallback, final_fallback.type_spec or subj_type)
-                    if final_fallback else None,
-                    "pointer-union match fell through all arms")
-
-    def _implied_last(self, guarded, null_routed: bool, no_fallback: bool, resolver):
-        """The last guarded arm, when it covers every member the arms before
-        it (and the NULL route) leave — so it can be reached untested — else
-        None. Only plain typed arms qualify: a literal or guarded arm does not
-        cover its type, and a tagged sub-union arm narrows per member."""
-        if not no_fallback or not guarded:
-            return None
-        if any(a.literals or a.guard is not None for a in guarded):
-            return None
-        last = guarded[-1]
-        if (isinstance(last.type_spec, t.CombinationSpec)
-                and not isinstance(classify(last.type_spec, resolver), PointerRepr)):
-            return None
-
-        def kinds(spec: t.TypeSpec) -> set:
-            members = spec.repr_members() if isinstance(spec, t.CombinationSpec) else [spec]
-            return {_pointer_word_kind(m, resolver) for m in members}
-
-        remaining = kinds(self.union_type)
-        if None in remaining or ('FOREIGN',) in remaining:
-            return None
-        if null_routed:
-            remaining.discard(('UNIT',))
-        for arm in guarded[:-1]:
-            remaining -= kinds(arm.type_spec)
-        return last if remaining and remaining <= kinds(last.type_spec) else None
-
-    def _pointer_literal_arm(self, em, arm, value, resolver):
-        lit_ast_type = arm.literals[0].get_type(resolver)
-        if not isinstance(lit_ast_type, t.BuiltinSpec):
-            return  # unreachable — check() already validated
-        word = self._word(value)
-        tn = lit_ast_type.type_name
-        if tn in ("str", "bigint") or tn in _SCALAR_CODES:
-            kind_guard = self._guard(lit_ast_type, word, resolver)
-        else:
-            return  # unreachable — check() already validated
-        compared = (value if tn == "str"
-                    else self._unpack(value, tn) if tn in _SCALAR_CODES
-                    else word)
-        bundles, value_tests = literal_alternative_tests(
-            arm.literals, lit_ast_type.type_name, compared, resolver, f"lit{em.counter}")
-        em.arm(arm, [[kind_guard], value_tests], pre=bundles)
+        return classify(member, resolver).entries(
+            self._member_value(member, value, resolver), pattern, resolver)[0].stages[0]
 
     def box_value(self, value, source_type, resolver):
         """Box an already-generated value of `source_type` (a variant of this
@@ -1380,22 +1022,17 @@ class ComplexEnumRepr(UnionRepr):
     def ctype(self) -> cg_t.Type:
         return cg_t.DataPointer(nonnull=True)   # every variant is an object
 
-    def generate_match(self, em, subj_bundle, arms, else_arm, resolver):
-        # Each variant carries its own vtable; the guard compares
-        # vtable.discriminator against the leaf's global registry id.
-        subj_type = self.union_type
-        sv = subj_bundle.result_var
-        for arm in (a for a in arms if a.type_spec is not None):
-            arm_type = arm.type_spec
-            assert isinstance(arm_type, t.EnumSpec)
-            em.arm(arm, [self._leaf_guards(sv, arm_type, resolver)], bind=em.bind_subject(
-                arm, subject_at_arm(subj_type, arm_type, resolver), sv))
-        em.fallback(else_arm,
-                    em.bind_subject(else_arm, subj_type, sv) if else_arm else None,
-                    "enum match fell through all arms")
+    def entries(self, sv, pattern, resolver):
+        """The pattern's leaves, by the discriminator each variant's vtable
+        carries; the value is the variant's object, at any level."""
+        members = pattern_members(pattern)
+        return [Entry([[guard for m in members for guard in self._leaf_guards(sv, m, resolver)]], sv)]
 
-    def _leaf_guards(self, sv, arm_type: t.EnumSpec, resolver: g.Resolver) -> list:
-        """OR-alternatives testing that `sv` is one of `arm_type`'s variants,
+    def bound_type(self, value_type, pattern, resolver):
+        return subject_at_arm(value_type, pattern, resolver)
+
+    def _leaf_guards(self, sv, pattern: t.EnumSpec, resolver: g.Resolver) -> list:
+        """OR-alternatives testing that `sv` is one of `pattern`'s variants,
         by the discriminator its vtable carries. Every variant has one by code
         generation; a missing one is a compiler bug."""
         tag = cg_p.VtableDiscriminator(sv)
@@ -1405,15 +1042,7 @@ class ComplexEnumRepr(UnionRepr):
             assert key in discriminators, f"compiler bug: no discriminator for {key!r}"
             return discriminators[key]
         return [cg_p.IntEqConst(tag, leaf_id(leaf))
-                for leaf in sorted(arm_type.valid_leaf_names, key=leaf_id)]
-
-    def tests_position(self, arm_type, resolver):
-        return isinstance(arm_type, t.EnumSpec)
-
-    def position_stages(self, sv, arm_type, resolver):
-        if not self.tests_position(arm_type, resolver):
-            return super().position_stages(sv, arm_type, resolver)
-        return [self._leaf_guards(sv, arm_type, resolver)]
+                for leaf in sorted(pattern.valid_leaf_names, key=leaf_id)]
 
     def read_field(self, base_value, field_name, resolver):
         """Read a field off a complex-enum value. Field names are @hash-unique
@@ -1475,21 +1104,6 @@ def _global_max_tag(resolver: g.Resolver) -> int:
     globally-numbered discriminators regardless of the union's own arity."""
     discs = resolver.get_discriminators()
     return max(discs.values(), default=0)
-
-
-def layout_decided(union_type: t.TypeSpec) -> bool:
-    """Whether `classify` can answer for this union inside a generic body. A
-    member held BY VALUE as a type parameter — `T` itself, or a tuple holding
-    one — has no layout until monomorphisation binds it. A heap member (class,
-    enum) is a pointer whatever its type arguments, so `List<T>` is decided."""
-    def by_value_placeholder(spec: t.TypeSpec) -> bool:
-        if isinstance(spec, t.GenericPlaceholderSpec):
-            return True
-        if isinstance(spec, t.TupleSpec):
-            return any(e.type is not None and by_value_placeholder(e.type) for e in spec.entries)
-        return False
-    return not (isinstance(union_type, t.CombinationSpec)
-                and any(by_value_placeholder(m) for m in union_type.repr_members()))
 
 
 def classify(union_type: t.TypeSpec, resolver: g.Resolver) -> UnionRepr:

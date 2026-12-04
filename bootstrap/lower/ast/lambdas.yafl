@@ -175,17 +175,15 @@ fun cpArms(as2: List<PArm>, path, acc: ClPaths) =>
   fold(as2, acc, (a, x) => cpArmOne(x, path, a))
 
 fun cpArmOne(a: PArm, path, acc): ClPaths
-  let a1 = fold(a.armExtra, cpSpecOpt(a.armType, path, acc), (st, p) => cpSpecOpt(p.posType, path, st))
+  let a1 = cpPattern(a.armPattern, path, acc)
   let a2 = cpExpr(a.armBody, path, a1)
-  let a3 = cpLits(a.armLiterals, path, a2)
-  ret cpExprOpt(a.armGuard, path, a3)
+  ret cpExprOpt(a.armGuard, path, a2)
 
-fun cpLits(ls: List<PLit>, path, acc) =>
-  fold(ls, acc, (a, l) => cpLit(l, path, a))
-
-fun cpLit(l: PLit, path: List<String>, acc: ClPaths): ClPaths => match(l)
-  (le: PlExpr)   => cpExpr(le.litExpr, path, acc)
-  (lr2: PlRange) => cpExpr(lr2.rangeHi, path, cpExpr(lr2.rangeLo, path, acc))
+# A pattern: its type and comparison (its values are source only), and each
+# field read and field pattern.
+fun cpPattern(p: PPattern, path: List<String>, acc: ClPaths): ClPaths =>
+  fold(p.patFields, cpExprOpt(p.patTest, path, cpSpecOpt(p.patType, path, acc)),
+       (st, f) => cpPattern(f.fieldPattern, path, cpExprOpt(f.fieldRead, path, st)))
 
 # ── specs (reaches SEntry.seDefault inside STuple, per the port map) ──
 fun cpSpec(sp, path, acc): ClPaths => match(sp)

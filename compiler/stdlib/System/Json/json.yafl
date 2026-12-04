@@ -89,14 +89,14 @@ fun _parseNumber(st: ParseState): (state: ParseState, v: JsonValue|JsonParseErro
 # "" for an unknown escape (or none — a `\` at end of input).
 fun _escapeFrag(c: String): String
   ret match(c)
-    ("\"") => "\""
-    ("\\") => "\\"
-    ("/")  => "/"
-    ("n")  => "\n"
-    ("t")  => "\t"
-    ("r")  => "\r"
-    ("b")  => System::Char(8i32)
-    ("f")  => System::Char(12i32)
+    (*"\"") => "\""
+    (*"\\") => "\\"
+    (*"/")  => "/"
+    (*"n")  => "\n"
+    (*"t")  => "\t"
+    (*"r")  => "\r"
+    (*"b")  => System::Char(8i32)
+    (*"f")  => System::Char(12i32)
     (other) => ""
 
 # The string-body loop. Each iteration bulk-appends the run up to the next
@@ -163,7 +163,7 @@ fun _parseArray(st: ParseState): (state: ParseState, v: JsonValue|JsonParseError
   fun _parseArrayList(st: ParseState): (state: ParseState, list: List<JsonValue>|JsonParseError)
     let r = _peek(_skipWs(st))
     ret match(r.c)
-      ("]")   => (_advance(r.state), List<JsonValue>())
+      (*"]")  => (_advance(r.state), List<JsonValue>())
       (other) => _parseArrayHead(r.state)
   fun _parseArrayHead(st: ParseState): (state: ParseState, list: List<JsonValue>|JsonParseError)
     let h = parseValue(st)
@@ -173,8 +173,8 @@ fun _parseArray(st: ParseState): (state: ParseState, v: JsonValue|JsonParseError
   fun _parseArrayTail(st: ParseState, head: JsonValue): (state: ParseState, list: List<JsonValue>|JsonParseError)
     let r = _peek(_skipWs(st))
     ret match(r.c)
-      ("]")   => (_advance(r.state), prepend<JsonValue>(head, List<JsonValue>()))
-      (",")   => _parseArrayMore(_advance(r.state), head)
+      (*"]")  => (_advance(r.state), prepend<JsonValue>(head, List<JsonValue>()))
+      (*",")  => _parseArrayMore(_advance(r.state), head)
       (other) => (r.state, JsonParseError("expected , or ] in array", r.state.pos))
   fun _parseArrayMore(st: ParseState, head: JsonValue): (state: ParseState, list: List<JsonValue>|JsonParseError)
     let rest = _parseArrayHead(st)
@@ -193,12 +193,12 @@ fun _parseObject(st: ParseState): (state: ParseState, v: JsonValue|JsonParseErro
   fun _parseObjList(st: ParseState): (state: ParseState, list: List<JsonPair>|JsonParseError)
     let r = _peek(_skipWs(st))
     ret match(r.c)
-      ("}")   => (_advance(r.state), List<JsonPair>())
+      (*"}")  => (_advance(r.state), List<JsonPair>())
       (other) => _parseObjPair(r.state)
   fun _parseObjPair(st: ParseState): (state: ParseState, list: List<JsonPair>|JsonParseError)
     let r = _peek(_skipWs(st))
     ret match(r.c)
-      ("\"") => _parseObjAfterKey(_parseString(r.state))
+      (*"\"") => _parseObjAfterKey(_parseString(r.state))
       (other) => (r.state, JsonParseError("expected string key", r.state.pos))
   fun _parseObjAfterKey(k: (state: ParseState, v: JsonValue|JsonParseError)): (state: ParseState, list: List<JsonPair>|JsonParseError)
     ret match(k.v)
@@ -211,7 +211,7 @@ fun _parseObject(st: ParseState): (state: ParseState, v: JsonValue|JsonParseErro
   fun _parseObjAfterColon(st: ParseState, key: String): (state: ParseState, list: List<JsonPair>|JsonParseError)
     let r = _peek(_skipWs(st))
     ret match(r.c)
-      (":")   => _parseObjValue(_advance(r.state), key)
+      (*":")  => _parseObjValue(_advance(r.state), key)
       (other) => (r.state, JsonParseError("expected : after key", r.state.pos))
   fun _parseObjValue(st: ParseState, key: String): (state: ParseState, list: List<JsonPair>|JsonParseError)
     let v = parseValue(st)
@@ -221,8 +221,8 @@ fun _parseObject(st: ParseState): (state: ParseState, v: JsonValue|JsonParseErro
   fun _parseObjTail(st: ParseState, key: String, value: JsonValue): (state: ParseState, list: List<JsonPair>|JsonParseError)
     let r = _peek(_skipWs(st))
     ret match(r.c)
-      ("}")   => (_advance(r.state), prepend<JsonPair>(JsonPair(key, value), List<JsonPair>()))
-      (",")   => _parseObjMore(_advance(r.state), key, value)
+      (*"}")  => (_advance(r.state), prepend<JsonPair>(JsonPair(key, value), List<JsonPair>()))
+      (*",")  => _parseObjMore(_advance(r.state), key, value)
       (other) => (r.state, JsonParseError("expected , or } in object", r.state.pos))
   fun _parseObjMore(st: ParseState, key: String, value: JsonValue): (state: ParseState, list: List<JsonPair>|JsonParseError)
     let rest = _parseObjPair(st)
@@ -250,12 +250,12 @@ fun parseValue(st: ParseState): (state: ParseState, v: JsonValue|JsonParseError)
       : (r.state, JsonParseError("unexpected character in keyword", r.state.pos))
   let r = _peek(_skipWs(st))
   ret match(r.c)
-    ("t")  => _expectKeyword(r.state, "true",  JsonTrue())
-    ("f")  => _expectKeyword(r.state, "false", JsonFalse())
-    ("n")  => _expectKeyword(r.state, "null",  JsonNull())
-    ("\"") => _parseString(r.state)
-    ("[")  => _parseArray(r.state)
-    ("{")  => _parseObject(r.state)
+    (*"t")  => _expectKeyword(r.state, "true",  JsonTrue())
+    (*"f")  => _expectKeyword(r.state, "false", JsonFalse())
+    (*"n")  => _expectKeyword(r.state, "null",  JsonNull())
+    (*"\"") => _parseString(r.state)
+    (*"[")  => _parseArray(r.state)
+    (*"{")  => _parseObject(r.state)
     (other) => _parseNumber(r.state)
 
 
@@ -292,11 +292,11 @@ fun [tail] _controls(c: System::Int32, acc: List<String>): List<String>
 
 fun _printEscapeFor(c: String): String
   ret match(c)
-    ("\"") => "\\\""
-    ("\\") => "\\\\"
-    ("\n") => "\\n"
-    ("\r") => "\\r"
-    ("\t") => "\\t"
+    (*"\"") => "\\\""
+    (*"\\") => "\\\\"
+    (*"\n") => "\\n"
+    (*"\r") => "\\r"
+    (*"\t") => "\\t"
     (other) => "\\u00" + System::hexByte(System::byteAt(c, 0), false)
 
 # Quoted-string body: bulk-append each safe run, escape each special byte.

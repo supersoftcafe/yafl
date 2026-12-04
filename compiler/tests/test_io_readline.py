@@ -77,7 +77,7 @@ import System::IO
 fun check(io: IO): System::Int
   let r = readLine(io)
   ret match(r.v)
-    ("hi\\r\\n") => _done(r.io, 0)
+    (:System::String*"hi\\r\\n") => _done(r.io, 0)
     (s: System::String) => _done(r.io, 1)
     (e: IOError) => _done(r.io, 2)
 
@@ -102,7 +102,7 @@ import System::IO
 fun check(io: IO): System::Int
   let r = readLine(io, 3)
   ret match(r.v)
-    ("abc") => _done(r.io, 0)
+    (:System::String*"abc") => _done(r.io, 0)
     (s: System::String) => _done(r.io, 1)
     (e: IOError) => _done(r.io, 2)
 

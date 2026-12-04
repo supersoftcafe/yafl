@@ -117,6 +117,21 @@ class _Checker:
             return set()
         return set()
 
+    def _linear_bindings(self, pattern: m.MatchPattern) -> list[tuple[str, t.TypeSpec]]:
+        """Every name a pattern binds at a linear type, at any depth: each owes
+        its value exactly one use. A linear value is bound once — its parts,
+        or the whole, not both: a pattern that binds a linear value and also
+        binds a linear part of it is an error."""
+        parts = [b for f in pattern.fields for b in self._linear_bindings(f.pattern)]
+        spec = m.own_type(pattern)
+        if not (m.binds_written_name(pattern) and self.carries_linearity(spec)):
+            return parts
+        if parts:
+            self.errors.append(Error(pattern.line_ref,
+                "a linear value is bound with a linear part of it: bind the whole or the parts, not both"))
+            return parts
+        return [(pattern.name, spec)]
+
     def carries_linearity(self, spec: t.TypeSpec | None,
                           _seen: frozenset[str] = frozenset()) -> bool:
         return bool(self.leaves(spec, _seen))
@@ -316,13 +331,10 @@ class _Checker:
             for arm in expr.arms:
                 arm_env = dict(env)
                 arm_obls: list[tuple[str, set[Path]]] = []
-                arm_resolver = resolver
-                if arm.name and arm.name != "_":
-                    arm_resolver = g.ResolverData(resolver, self._arm_finder(arm))
-                if arm.name and arm.name != "_" and arm.type_spec is not None \
-                        and self.carries_linearity(arm.type_spec):
-                    arm_env[arm.name] = arm.type_spec
-                    arm_obls.append((arm.name, self.leaves(arm.type_spec)))
+                arm_resolver = arm.body_resolver(resolver)
+                for name, spec in self._linear_bindings(arm.pattern):
+                    arm_env[name] = spec
+                    arm_obls.append((name, self.leaves(spec)))
                 c = self._count(arm.body, arm_env, arm_resolver)
                 for nm, leaves in arm_obls:
                     self._discharge(nm, leaves, c, arm.line_ref)
@@ -598,16 +610,6 @@ class _Checker:
         def finder(query: str) -> list:
             return [g.Resolved(p.name, p, g.ResolvedScope.LOCAL)
                     for p in params if g.name_matches(p.name, query)]
-        return finder
-
-    def _arm_finder(self, arm: m.MatchArm):
-        """A resolver scope exposing a match arm's bound variable."""
-        def finder(query: str) -> list:
-            if arm.name and arm.name != "_" and g.name_matches(arm.name, query):
-                let = s.LetStatement(arm.line_ref, arm.name, None, {}, (),
-                                     None, arm.type_spec)
-                return [g.Resolved(arm.name, let, g.ResolvedScope.LOCAL)]
-            return []
         return finder
 
     def _check_capture(self, body: e.Expression, env: dict[str, t.TypeSpec],

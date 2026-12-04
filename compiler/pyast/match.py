@@ -1,4 +1,28 @@
-"""MatchArm and MatchExpression — pattern matching on union types."""
+"""MatchPattern, MatchArm and MatchExpression — pattern matching.
+
+A match matches ONE value: its subject, or, with several subjects, the tuple
+of them — a tuple of one value is the value itself, so `match(x)` matches `x`,
+and if `x` is a tuple, `match(x)` is `match(y = x.y, z = x.z)`. Each arm
+matches that value against ONE pattern. An arm's entry list is a tuple
+pattern, collapsing the way a tuple does: `(p)` is `p`, `()` matches anything.
+
+A pattern is the same at every depth (MatchPattern):
+- `name`, `_` — anything, bound to `name` or to nothing;
+- `name: Type`, `_: Type`, `:Type` — a value of that type;
+- `name: Type(entry, …)` — and the fields of that type;
+- `(entry, …)` — the fields of the value's own type (a tuple's, by position);
+- `*v` — a value equal to `v`, a literal or a name; `*lo .. hi` a range, and
+  several separated by `|`; after a binding or a type, as `c: Colour*RED`, the
+  value is bound and compared. A comparison is sugar for a guard: `*v` is
+  `(x) if x == v`, through whatever `==` (or `<=`) takes the two types.
+An entry without `=` takes the next field in declaration order; `field =
+pattern` names one; positional entries come first, and a field not listed is
+not tested (MatchField).
+
+One code path serves every pattern at every depth: compile (_compile_pattern),
+scope (_pattern_scope), check (_pattern_errors), coverage (match_coverage) and
+code generation (_pattern_steps), each recursing through the fields.
+"""
 from __future__ import annotations
 
 import dataclasses
@@ -7,355 +31,558 @@ from dataclasses import dataclass, field
 from functools import reduce
 from typing import Any, Callable
 
-from langtools import checked_cast
 from parsing.tokenizer import LineRef
 from parsing.parselib import Error
 
 import codegen.ops as cg_o
 import codegen.param as cg_p
-import codegen.typedecl as cg_t
 
 import pyast.expression as e
 import pyast.resolver as g
 import pyast.statement as s
 import pyast.typespec as t
 import pyast.hints as h
-from pyast import union_repr
+from pyast import enum_tree, match_coverage, union_repr
 
 
-# Primitive builtin types that support literal-pattern matching: arbitrary-
-# precision Int (bigint), String (str), the fixed-width integers (int8..
-# int64 — a char literal is an int32), and the floats. Float comparison is
-# allowed generally (as in expressions); NaN compares false to everything,
-# so it matches no literal and no range and lands in the else arm.
-_PRIMITIVE_MATCH_INT_TYPES = ("bigint", "int8", "int16", "int32", "int64")
-_PRIMITIVE_MATCH_FLOAT_TYPES = ("float32", "float64")
+# ── Bindings ─────────────────────────────────────────────────────────────────
 
-def _is_primitive_match_type(type_name: str) -> bool:
-    return (type_name == "str" or type_name in _PRIMITIVE_MATCH_INT_TYPES
-            or type_name in _PRIMITIVE_MATCH_FLOAT_TYPES)
-
-def _match_int_precision(type_name: str) -> int:
-    """Expected IntegerExpression.precision for an integer-like match subject:
-    0 for bigint, else the fixed width (int32 → 32)."""
-    return 0 if type_name == "bigint" else int(type_name[3:])
-
-def _float_precision_fits(lit: "e.FloatExpression", type_name: str) -> bool:
-    """An unsuffixed float literal (precision 0) narrows to its subject's
-    width; a suffixed one must match exactly."""
-    return lit.precision in (0, int(type_name[5:]))
+def _bound(name: str | None) -> bool:
+    return bool(name) and name != "_"
 
 
-def _arm_unique_name(arm: "MatchArm") -> str:
-    """Per-arm unique name for the bound variable.
+def _unique_name(pattern: "MatchPattern") -> str | None:
+    """The name a pattern binds under: its own, made unique to the pattern.
 
-    Two arms in the same source can use the same identifier (e.g. `Int a`
-    and `Str a`), each with its own type.  We rename the binding to a
-    name unique per source location so each arm gets its own typed local
-    and its own state-object field, eliminating the name-aliased-different-
-    type situation that downstream substitution previously had to paper
-    over.  hash6() is derived from line_ref so the result is deterministic
-    across runs and stable across compile passes.
+    Two arms can bind the same identifier at different types; renaming each
+    binding to a name unique to its source location gives each its own typed
+    local and its own state-object field. hash6() is derived from line_ref,
+    so the result is deterministic across runs and stable across passes.
 
-    Idempotent: once an arm carries the unique suffix, returning the same
-    arm yields the same name (so re-running compile is a no-op, and the
-    suffix that ast_inline appends to disambiguate inlined copies survives
-    a second look-up).  Returns the input verbatim when there is no name
-    to rename (else arm with no binding, or `_`).
-    """
-    if not arm.name or arm.name == "_":
-        return arm.name
-    if "@arm" in arm.name:
-        return arm.name
-    return f"{arm.name}@arm{arm.line_ref.hash6()}"
+    Idempotent: a name already carrying the suffix is returned as it is, so
+    re-running compile is a no-op and the suffix ast_inline appends to tell
+    inlined copies apart survives a second look-up. A pattern that binds
+    nothing keeps its (empty) name."""
+    if not _bound(pattern.name) or "@arm" in pattern.name:
+        return pattern.name
+    return f"{pattern.name}@arm{pattern.line_ref.hash6()}"
 
 
-def _rewritten_extra(extra: tuple, resolver: g.Resolver,
-                     replace: Callable[[g.Resolver, Any], Any]) -> Any:
-    """Rewrite each extra position's spec, honouring rw's UNCHANGED protocol.
-
-    `rw.rebuild` answers UNCHANGED when nothing moved, which is a sentinel and
-    not a node — so it cannot go straight into a tuple. Keep the original in
-    that case, and report UNCHANGED for the whole sequence only when no
-    position moved, so an unchanged arm is not needlessly rebuilt."""
-    out, changed = [], False
-    for pos in extra:
-        spec = rw.opt(pos.type_spec, resolver, replace)
-        if spec is rw.UNCHANGED:
-            out.append(pos)
-        else:
-            out.append(dataclasses.replace(pos, type_spec=spec))
-            changed = True
-    return tuple(out) if changed else rw.UNCHANGED
+_HIDDEN = "$pat@arm"
 
 
-def _binding_finder(arm: "MatchArm", bound_type: t.TypeSpec) -> Callable[[str], list]:
-    """The one way an arm's bound name resolves: a LetStatement of
-    `bound_type` under the arm's unique name. Matches either the user-typed
-    name (first compile pass on the body) or the already-rewritten unique
-    name (subsequent passes and generate-time lookups)."""
-    # `arm` is a MatchArm or a MatchPos: only .name and .line_ref are read,
-    # so one finder serves both position 0 and the extra positions.
-    uniq = _arm_unique_name(arm)
-    def find(query: str, a=arm, ty=bound_type, u=uniq) -> list:
-        if u == query or g.name_matches(a.name, query):
-            let = s.LetStatement(a.line_ref, u, None, {}, (), None, ty)
-            return [g.Resolved(u, let, g.ResolvedScope.LOCAL)]
-        return []
-    return find
+def binds_written_name(pattern: "MatchPattern") -> bool:
+    """Whether a pattern binds a name its source wrote, not a hidden one."""
+    return _bound(pattern.name) and not pattern.name.startswith(_HIDDEN)
 
 
-def _binding_resolver(resolver: g.Resolver, arm: "MatchArm",
+def _binding_resolver(resolver: g.Resolver, pattern: "MatchPattern",
                       bound_type: t.TypeSpec | None) -> g.Resolver:
-    """Extend `resolver` with the arm's bound name (no-op for unbound/`_`)."""
-    if not arm.name or arm.name == "_" or bound_type is None:
+    """`resolver` with the pattern's name bound at `bound_type`: a LOCAL let
+    under the pattern's unique name, found by that name or by the name as
+    written (the first compile pass on a body). No-op when the pattern binds
+    nothing or there is no type to bind at."""
+    if not _bound(pattern.name) or bound_type is None:
         return resolver
-    return g.ResolverData(resolver, _binding_finder(arm, bound_type))
+    unique = _unique_name(pattern)
 
-
-def _extra_binding_resolver(resolver: g.Resolver, arm: "MatchArm") -> g.Resolver:
-    """Chain a binding for every position AFTER the first.
-
-    Each extra position binds its own name at its own declared type, so
-    `(x: Spec, y: Spec) => eqSpec(x, y)` sees both. Positions are independent
-    — no position can refer to another's binding — so the order of chaining
-    does not matter; each is added only when it names something and has a
-    type to bind at."""
-    out = resolver
-    for pos in arm.extra:
-        if not pos.name or pos.name == "_" or pos.type_spec is None:
-            continue
-        out = g.ResolverData(out, _binding_finder(pos, pos.type_spec))
-    return out
-
-
-# A position whose repr cannot test its pattern is REPORTED, not left to raise
-# out of codegen. Each subject's repr is asked; the first arm it refuses is
-# reported. The guards themselves are built at code generation, where the
-# discriminators they read exist.
-#
-# A subject that is not concrete names something unresolved, reported where it
-# is named. One with a member held by value as a type parameter has no layout
-# until monomorphisation, so no repr can answer, and the position is refused
-# outright. (port: check_expr.yafl positionErrs and the helpers below it.)
-def _position_errors(mt: "MatchExpression", resolver: g.Resolver) -> list[Error]:
-    if not mt.extra_subjects:
+    def find(query: str) -> list:
+        if unique == query or g.name_matches(pattern.name, query):
+            let = s.LetStatement(pattern.line_ref, unique, None, {}, (), None, bound_type)
+            return [g.Resolved(unique, let, g.ResolvedScope.LOCAL)]
         return []
-    subs = [mt.subject] + list(mt.extra_subjects)
-    return [err for i, sub in enumerate(subs)
-            for err in _subject_position_errors(mt.arms, i, sub, resolver)]
+    return g.ResolverData(resolver, find)
 
 
-def _subject_position_errors(arms, i: int, sub: "e.Expression", resolver: g.Resolver) -> list[Error]:
-    sty = sub.get_type(resolver)
-    if not (isinstance(sty, (t.EnumSpec, t.CombinationSpec)) and sty.is_concrete()):
-        return []
-    return _position_refusals(arms, i, sty, resolver)
-
-
-def _position_refusals(arms, i: int, sty: t.TypeSpec, resolver: g.Resolver) -> list[Error]:
-    if union_repr.layout_decided(sty):
-        return _repr_refusals(arms, i, union_repr.classify(sty, resolver), resolver)
-    return _first_refused_arm(arms, lambda a: _position_pattern(a, i) is not None,
-                              "a position of a multi-subject match cannot test a union with a generic member")
-
-
-def _repr_refusals(arms, i: int, rep, resolver: g.Resolver) -> list[Error]:
-    return _first_refused_arm(arms, lambda a: _arm_refused_at(a, i, rep, resolver),
-                              "this pattern cannot serve a position of a multi-subject match")
-
-
-def _first_refused_arm(arms, refused: Callable[["MatchArm"], bool], message: str) -> list[Error]:
-    arm = next((a for a in arms if refused(a)), None)
-    return [] if arm is None else [Error(arm.line_ref, message)]
-
-
-def _arm_refused_at(arm: "MatchArm", i: int, rep, resolver: g.Resolver) -> bool:
-    pat = _position_pattern(arm, i)
-    return pat is not None and not rep.tests_position(pat, resolver)
-
-
-# The pattern an arm puts at position `i` (0 is the arm's own type).
-def _position_pattern(arm: "MatchArm", i: int) -> t.TypeSpec | None:
-    if i == 0:
-        return arm.type_spec
-    return arm.extra[i - 1].type_spec if len(arm.extra) >= i else None
-
+# ── Values ───────────────────────────────────────────────────────────────────
+# `*v` compares the value with `v`, a literal or a name (a global, a constant,
+# a local or a parameter); `*lo .. hi` tests a range; `|` separates
+# alternatives. It is sugar for a guard over the pattern's binding, which
+# compile builds as the pattern's `test` (comparison): `x == v`, `lo <= x &&
+# x <= hi`, resolved as the same calls written by hand would be — the value
+# is compared at the type it has there, and nothing is narrowed.
 
 @dataclass
 class MatchRange:
-    """An inclusive `lo .. hi` alternative in a literal arm — integers (and
-    chars, which ARE Int32s) only. Lives in MatchArm.literals alongside plain
-    literals: `(0, 5 .. 7)` is eq-0 OR in-[5,7]. Quacks like the slice of the
-    Expression interface the literal machinery uses; the match generators
-    special-case it to emit a combined bounds test."""
+    """An inclusive `lo .. hi` alternative among a pattern's values — each
+    bound a literal or a name. `(*0 | 5 .. 7)` is eq-0 OR in-[5,7]."""
     line_ref: LineRef
     lo: e.Expression
     hi: e.Expression
 
-    def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
-        return self.lo.get_type(resolver)
-
-    def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple["MatchRange", list[s.Statement], h.Hints]:
-        lo, lo_stmts, lo_hints = self.lo.compile(resolver, None)
-        hi, hi_stmts, hi_hints = self.hi.compile(resolver, None)
-        return dataclasses.replace(self, lo=lo, hi=hi), lo_stmts + hi_stmts, h.merge(lo_hints, hi_hints)
-
-    def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list:
-        errors = self.lo.check(resolver, None) + self.hi.check(resolver, None)
-        if isinstance(self.lo, e.IntegerExpression) and isinstance(self.hi, e.IntegerExpression):
-            if self.lo.precision != self.hi.precision:
-                errors.append(Error(self.line_ref, "range bounds must be the same integer type"))
-            elif self.lo.value > self.hi.value:
-                errors.append(Error(self.line_ref,
-                    f"empty range: {self.lo.value} .. {self.hi.value} matches nothing"))
-            return errors
-        if isinstance(self.lo, e.FloatExpression) and isinstance(self.hi, e.FloatExpression):
+    def bound_errors(self) -> list[Error]:
+        """Two numeric literal bounds must be of one width, and not empty.
+        Everything else about them is the comparison's own check."""
+        lo, hi = self.lo, self.hi
+        if isinstance(lo, e.IntegerExpression) and isinstance(hi, e.IntegerExpression):
+            mixed, kind = lo.precision != hi.precision, "integer"
+        elif isinstance(lo, e.FloatExpression) and isinstance(hi, e.FloatExpression):
             # Precision 0 is the unsuffixed literal — it narrows to context.
-            if self.lo.precision and self.hi.precision and self.lo.precision != self.hi.precision:
-                errors.append(Error(self.line_ref, "range bounds must be the same float type"))
-            elif self.lo.value > self.hi.value:
-                errors.append(Error(self.line_ref,
-                    f"empty range: {self.lo.value} .. {self.hi.value} matches nothing"))
-            return errors
-        return errors + [Error(self.line_ref,
-            "range bounds must both be integers (or chars) or both floats")]
+            mixed, kind = bool(lo.precision and hi.precision and lo.precision != hi.precision), "float"
+        else:
+            return []
+        if mixed:
+            return [Error(self.line_ref, f"range bounds must be the same {kind} type")]
+        if lo.value > hi.value:
+            return [Error(self.line_ref, f"empty range: {lo.value} .. {hi.value} matches nothing")]
+        return []
 
-    def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> "MatchRange":
-        return rw.rebuild(self,
-            lo=self.lo.search_and_replace(resolver, replace),
-            hi=self.hi.search_and_replace(resolver, replace))
 
+# ── Patterns ─────────────────────────────────────────────────────────────────
 
 @dataclass
-class MatchPos:
-    """One arm's pattern for a subject AFTER the first.
+class MatchPattern:
+    """A pattern, at any depth: an arm's, or a field's inside another.
 
-    Position 0 stays on MatchArm itself (`name`/`type_spec`/`literals`) so
-    every single-subject path — compile, exhaustiveness, all four union-repr
-    generators — is byte-for-byte untouched by multi-subject support. A
-    one-subject match has `extra == ()` and behaves exactly as before.
-    """
+    `value_type` is the type of the value it matches — the subject's, or a
+    field's — inferred by compile as a let's type is: what an untyped pattern
+    binds at, and what its type, values and fields are checked against.
+    `values` are the comparison as written: compile builds `test` from them
+    once (comparison), and from then on `test` is the only copy that has a
+    meaning — `values` stay as source, for the formatter and the range checks."""
     line_ref: LineRef
     name: str | None
     type_spec: t.TypeSpec | None
-    literals: tuple[e.Expression, ...] = ()
+    values: tuple = ()
+    fields: tuple["MatchField", ...] = ()
+    value_type: t.TypeSpec | None = None
+    test: e.Expression | None = None
 
 
 @dataclass
-class MatchArm:
-    """One arm of a match expression.
+class MatchField:
+    """One entry of a pattern's field list: `field = pattern` names the field;
+    a bare `pattern` (field None) takes the next field in declaration order.
 
-    Exactly one of the following holds:
-    - `literals` is non-empty (IntegerExpressions or StringExpressions, one
-      KIND per arm): literal arm — the arm matches ANY of its literals.
-    - `type_spec` is set (with optional `name`): type-dispatch arm.
-    - Neither: else arm (with optional `name` that binds the whole subject).
-
-    Any non-else arm may carry a `guard`: evaluated after the binding, a
-    False guard falls through to the NEXT arm. A guarded arm covers nothing
-    for exhaustiveness.
-    """
+    `read` is the field read itself — `holder.field` on the binding of the
+    pattern it belongs to — built by compile once the type is known, so every
+    pass treats it as the expression it is: field names resolve, erase and
+    substitute exactly as `x.a` written by hand does."""
     line_ref: LineRef
-    name: str | None         # Bound variable name; None for else arm, "_" to discard
-    type_spec: t.TypeSpec | None  # Variant type; None for else or literal arm
-    body: e.Expression
-    literals: tuple[e.Expression, ...] = ()  # Literal values to match against (any-of)
-    guard: e.Expression | None = None        # `if cond` — sees the arm's binding
-    extra: tuple[MatchPos, ...] = ()         # patterns for subjects 1..N-1
+    field: str | None
+    pattern: MatchPattern
+    read: e.DotExpression | None = None
 
-    def __body_resolver(self, resolver: g.Resolver) -> g.Resolver:
-        # The else arm's binding type (the whole subject) isn't knowable
-        # here; MatchExpression.compile supplies it. Typed arms bind their
-        # own type_spec.
-        return _extra_binding_resolver(
-            _binding_resolver(resolver, self, self.type_spec), self)
+
+def own_type(pattern: MatchPattern) -> t.TypeSpec | None:
+    """The type a pattern binds, reads fields and compares at: the type it
+    tests for, or its value's."""
+    return pattern.type_spec or pattern.value_type
+
+
+def _own_binding(pattern: MatchPattern, resolver: g.Resolver) -> g.Resolver:
+    """The pattern's own binding, at its own type (or its value's)."""
+    return _binding_resolver(resolver, pattern, own_type(pattern))
+
+
+def _field_order(own_type: t.TypeSpec | None, resolver: g.Resolver) -> list[tuple[str, int | None]] | None:
+    """The fields a POSITIONAL entry walks, in declaration order — the order
+    the value is built in: (field name, tuple index or None). None while the
+    type is unresolved, or when it has no fields."""
+    match own_type:
+        case t.TupleSpec(entries=entries):
+            return [(en.name or str(i), i) for i, en in enumerate(entries)]
+        case t.ClassSpec(_, cname):
+            found = resolver.find_type(cname)
+            if len(found) == 1 and isinstance(found[0].statement, s.ClassStatement):
+                return [(let.name, None) for let in found[0].statement.parameters.flatten()]
+        case t.EnumSpec() as espec:
+            root = resolver.find_enum(espec.root_name)
+            if root is not None:
+                return [(name, None) for name, _ in enum_tree.visible_fields(root, espec.path)]
+    return None
+
+
+def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[MatchPattern, list[s.Statement], h.Hints]:
+    """Compile a pattern: its type, its unique binding name — a hidden one if
+    it is looked inside or compared and names none — then the comparison its
+    values make, and each field read and the pattern it feeds, which takes the
+    read's type as its value's."""
+    def with_value_type_params(pattern: MatchPattern, resolver: g.Resolver) -> MatchPattern:
+        """A generic variant named without its type arguments (`(link: ChainLink)`
+        matching a `Chain<String>`) takes its value's, so its fields read at the
+        instantiation (`link.value` is a String, not the enum's T). Only RESOLVED
+        arguments are taken: a concrete one, or a placeholder in scope — the
+        enclosing generic's own, passing through (`Chain<U>` inside `f<T, U>`),
+        which monomorphisation substitutes. Leaving such a pattern bare is not an
+        option: mono's identity completion would match the enum template's formal
+        names against the host's params and latch the wrong instantiation. An
+        unresolved name or a FREE placeholder waits for a later pass."""
+        params = getattr(pattern.value_type, "type_params", ()) or ()
+        resolved = (bool(params)
+                    and not any(isinstance(p, t.NamedSpec) for p in params)
+                    and not any(t.has_free_placeholders(p, resolver) for p in params))
+        spec = pattern.type_spec
+        if resolved and isinstance(spec, (t.NamedSpec, t.EnumSpec)) and not spec.type_params:
+            return dataclasses.replace(pattern, type_spec=dataclasses.replace(spec, type_params=tuple(params)))
+        return pattern
+
+    def field_read(f: MatchField, position: int, holder: str, own_type: t.TypeSpec | None,
+                    resolver: g.Resolver) -> e.DotExpression | None:
+        """`holder.field` for entry `f`, the `position`-th positional entry when it
+        names no field; None until the fields are known."""
+        base = e.NamedExpression(f.line_ref, holder)
+        if f.field is not None:
+            return e.DotExpression(f.line_ref, base, f.field)
+        order = _field_order(own_type, resolver)
+        if order is None or position >= len(order):
+            return None
+        name, index = order[position]
+        return e.DotExpression(f.line_ref, base, name, index)
+
+    def comparison(pattern: "MatchPattern") -> e.Expression:
+        """The comparison over the pattern's binding `x`: `x == a ? true : (lo <=
+        x ? x <= hi : false)`, one alternative after another. What it adds is made
+        up at each value's place: it marks no source text."""
+        def call(op: str, lr: LineRef, left: e.Expression, right: e.Expression) -> e.Expression:
+            return e.CallExpression(lr, e.NamedExpression(lr, f"`{op}`"), e.TupleExpression(lr, [
+                e.TupleEntryExpression.invented(None, left), e.TupleEntryExpression.invented(None, right)]))
+
+        def one(v) -> e.Expression:
+            lr = v.line_ref.invented()
+            held = e.NamedExpression(lr, pattern.name)
+            if isinstance(v, MatchRange):
+                return e.TernaryExpression(lr, call("<=", lr, v.lo, held), call("<=", lr, held, v.hi),
+                                           e.BoolExpression(lr, False))
+            return call("==", lr, held, v)
+
+        *rest, last = pattern.values
+        return reduce(lambda acc, v: e.TernaryExpression(v.line_ref.invented(), one(v),
+                                                         e.BoolExpression(v.line_ref.invented(), True), acc),
+                      reversed(rest), one(last))
+
+    def hidden_name(pattern: "MatchPattern") -> str:
+        """The binding of a pattern looked inside that names none: a name no
+        source can spell, unique to the pattern."""
+        return f"{_HIDDEN}{pattern.line_ref.hash6()}"
+
+    pattern = with_value_type_params(pattern, resolver)
+    type_spec, stmts = pattern.type_spec.compile(resolver) if pattern.type_spec else (None, [])
+    hints: h.Hints = {}
+    pattern = dataclasses.replace(pattern, type_spec=type_spec)
+    named = pattern if _bound(pattern.name) or not (pattern.fields or pattern.values) else dataclasses.replace(
+        pattern, name=hidden_name(pattern))
+    pattern = dataclasses.replace(pattern, name=_unique_name(named))
+    holder = _own_binding(pattern, resolver)
+    if pattern.values:
+        test, test_stmts, test_hints = (pattern.test or comparison(pattern)).compile(holder, None)
+        pattern = dataclasses.replace(pattern, test=test)
+        stmts = stmts + test_stmts
+        hints = h.merge(hints, test_hints)
+    if not pattern.fields:
+        return pattern, stmts, hints
+    fields = []
+    for position, f in enumerate(pattern.fields):
+        read = f.read or field_read(f, position, pattern.name, own_type(pattern), resolver)
+        if read is None:
+            fields.append(f)
+            continue
+        read, read_stmts, read_hints = read.compile(holder, None)
+        inner = dataclasses.replace(f.pattern, value_type=read.get_type(holder))
+        inner, inner_stmts, inner_hints = _compile_pattern(inner, holder)
+        fields.append(dataclasses.replace(f, read=read, pattern=inner))
+        stmts = stmts + read_stmts + inner_stmts
+        hints = h.merge(hints, read_hints, inner_hints)
+    return dataclasses.replace(pattern, fields=tuple(fields)), stmts, hints
+
+
+def _pattern_scope(pattern: MatchPattern, resolver: g.Resolver) -> g.Resolver:
+    """`resolver` with every name the pattern binds: its own, at its type (or
+    its value's), and each field pattern's."""
+    out = _own_binding(pattern, resolver)
+    for f in pattern.fields:
+        out = _pattern_scope(f.pattern, out)
+    return out
+
+
+def _pattern_names(pattern: MatchPattern) -> set[str]:
+    own = {pattern.name} if _bound(pattern.name) else set()
+    return own.union(*(_pattern_names(f.pattern) for f in pattern.fields))
+
+
+def _renamed_pattern(pattern: MatchPattern, renames: dict[str, str]) -> MatchPattern:
+    fields = tuple(dataclasses.replace(f, pattern=_renamed_pattern(f.pattern, renames)) for f in pattern.fields)
+    return dataclasses.replace(pattern, name=renames.get(pattern.name, pattern.name), fields=fields)
+
+
+def _rewritten_pattern(pattern: MatchPattern, resolver: g.Resolver,
+                       replace: Callable[[g.Resolver, Any], Any]) -> Any:
+    """`search_and_replace` over a pattern: each field read (under the binding
+    it reads) and field pattern, then its types and comparison — its values
+    are source only (MatchPattern). UNCHANGED when nothing moved, per the rw
+    protocol."""
+    holder = _own_binding(pattern, resolver)
+    fields, moved = [], False
+    for f in pattern.fields:
+        read = rw.opt(f.read, holder, replace)
+        inner = _rewritten_pattern(f.pattern, holder, replace)
+        if read is rw.UNCHANGED and inner is rw.UNCHANGED:
+            fields.append(f)
+            continue
+        fields.append(dataclasses.replace(f, read=f.read if read is rw.UNCHANGED else read,
+                                          pattern=f.pattern if inner is rw.UNCHANGED else inner))
+        moved = True
+    return rw.rebuild(pattern,
+        type_spec=rw.opt(pattern.type_spec, resolver, replace),
+        value_type=rw.opt(pattern.value_type, resolver, replace),
+        test=rw.opt(pattern.test, holder, replace),
+        fields=tuple(fields) if moved else rw.UNCHANGED)
+
+
+# ── Pattern checks ───────────────────────────────────────────────────────────
+
+def _pattern_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
+    """What is wrong with a pattern, at any depth: its type must be one its
+    value can hold, and one generated code can tell apart; its comparison
+    must be one the value can make; and its fields must be right."""
+    def field_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
+        """A pattern with fields needs one type with fields; each entry names a
+        field of it, once; and each field's pattern is checked in turn."""
+        if not pattern.fields:
+            return []
+        spec = own_type(pattern)
+        if spec is None or isinstance(spec, t.CombinationSpec):
+            return [Error(pattern.line_ref, "a pattern with fields needs one type: write `name: Type(…)`")]
+        holder = _own_binding(pattern, resolver)
+        order = _field_order(spec, resolver)
+        errors: list[Error] = []
+        seen: set[str] = set()
+        for f in pattern.fields:
+            if f.read is None:
+                errors.append(Error(f.line_ref, "this value has no fields to match" if order is None
+                                    else "more positional entries than the type has fields"))
+                continue
+            errors += f.read.check(holder, None)
+            if f.read.name in seen:
+                errors.append(Error(f.line_ref, "this field is already matched in this pattern"))
+            seen.add(f.read.name)
+            errors += _pattern_errors(f.pattern, holder)
+        return errors
+
+    def indistinguishable(type_spec: t.TypeSpec, value_type: t.TypeSpec, resolver: g.Resolver) -> bool:
+        """Whether a pattern names a foreign class its union value cannot tell
+        apart. A foreign class carries no vtable of ours: it is recognised as the
+        member none of the others' tests claims, which works for one such member
+        of a union, not two."""
+        def foreign(spec: t.TypeSpec) -> list:
+            members = spec.repr_members() if isinstance(spec, t.CombinationSpec) else [spec]
+            return [m for m in members if isinstance(m, t.ClassSpec) and union_repr.classspec_is_foreign(m, resolver)]
+        return bool(foreign(type_spec)) and len(foreign(value_type)) > 1
+
+    errors = pattern.type_spec.check(resolver) if pattern.type_spec else []
+    value_type = pattern.value_type
+    if pattern.type_spec is not None and value_type is not None:
+        if not match_coverage.can_match(pattern.type_spec, value_type, resolver):
+            errors.append(Error(pattern.line_ref, "this pattern's type can never match the value here"))
+        elif (not isinstance(value_type, (t.EnumSpec, t.CombinationSpec))
+              and pattern.type_spec.trivially_assignable_from(resolver, value_type) is False):
+            errors.append(Error(pattern.line_ref,
+                "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all"))
+        elif indistinguishable(pattern.type_spec, value_type, resolver):
+            errors.append(Error(pattern.line_ref,
+                "a union holding two foreign classes cannot tell them apart"))
+    errors += [err for v in pattern.values if isinstance(v, MatchRange) for err in v.bound_errors()]
+    if pattern.test is not None:
+        errors += pattern.test.check(_own_binding(pattern, resolver), None)
+    return errors + field_errors(pattern, resolver)
+
+
+# ── Arms ─────────────────────────────────────────────────────────────────────
+
+@dataclass
+class MatchArm:
+    """One arm: the pattern its match's value is matched against, an optional
+    `guard` — evaluated after the bindings; a False guard falls through to the
+    NEXT arm, and a guarded arm covers nothing — and the body."""
+    line_ref: LineRef
+    pattern: MatchPattern
+    body: e.Expression
+    guard: e.Expression | None = None
+
+    def bound_names(self) -> set[str]:
+        """Every name the arm's pattern binds, at any depth."""
+        return _pattern_names(self.pattern)
+
+    def renamed(self, renames: dict[str, str]) -> "MatchArm":
+        """The arm with each bound name in `renames` renamed (the body is the
+        caller's: its references are ordinary NamedExpressions)."""
+        return dataclasses.replace(self, pattern=_renamed_pattern(self.pattern, renames))
 
     def body_resolver(self, resolver: g.Resolver) -> g.Resolver:
-        """Public view of the arm's body scope — position 0's binding plus one
-        for every extra position. The multi-subject emitter needs exactly this
-        resolver for the arm body, and building it here keeps one definition of
-        what an arm's body can see."""
-        return self.__body_resolver(resolver)
+        """What the arm's body and guard see: every name its pattern binds.
+        Every pass that walks an arm body with a scope builds it here."""
+        return _pattern_scope(self.pattern, resolver)
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> MatchArm:
-        return rw.rebuild(self,
-            body=self.body.search_and_replace(self.__body_resolver(resolver), replace),
-            type_spec=rw.opt(self.type_spec, resolver, replace),
-            literals=rw.seq(self.literals, resolver, replace),
-            guard=rw.opt(self.guard, self.__body_resolver(resolver), replace),
-            extra=_rewritten_extra(self.extra, resolver, replace))
+        pattern = _rewritten_pattern(self.pattern, resolver, replace)
+        arm = self if pattern is rw.UNCHANGED else dataclasses.replace(self, pattern=pattern)
+        rebuilt = rw.rebuild(arm,
+            body=arm.body.search_and_replace(arm.body_resolver(resolver), replace),
+            guard=rw.opt(arm.guard, arm.body_resolver(resolver), replace))
+        if rebuilt is rw.UNCHANGED:
+            return rw.UNCHANGED if pattern is rw.UNCHANGED else arm
+        return rebuilt
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[MatchArm, list[s.Statement], h.Hints]:
-        new_body, body_stmts, body_hints = self.body.compile(self.__body_resolver(resolver), func_ret_type)
-        new_type, type_stmts = self.type_spec.compile(resolver) if self.type_spec else (None, [])
-        lit_results = [lit.compile(resolver, None) for lit in self.literals]
-        new_literals = tuple(lit for lit, _, _ in lit_results)
-        lit_stmts = [st for _, sts, _ in lit_results for st in sts]
-        # The guard sees the arm's binding, exactly like the body.
-        new_guard, guard_stmts, guard_hints = (self.guard.compile(self.__body_resolver(resolver), None)
+        # The body and the guard compile in the scope the pattern had when
+        # this pass began; the pattern compiles after them, and the fixpoint
+        # carries what it now binds to the body on the next pass. (Compiling
+        # the pattern first hands the body a generic variant's fields before
+        # the subject's type arguments reach the arm, and an untyped subject
+        # then never settles.) Each name is renamed to its unique form, in
+        # step with the body's NamedExpressions, which the binding resolver
+        # rewrote as the body compiled.
+        scope = self.body_resolver(resolver)
+        new_body, body_stmts, body_hints = self.body.compile(scope, func_ret_type)
+        new_guard, guard_stmts, guard_hints = (self.guard.compile(scope, None)
                                                if self.guard else (None, [], {}))
-        # Rename arm.name to the unique form so it stays in sync with the
-        # body's NamedExpressions (which the binding finder rewrote during
-        # the body.compile() call above).  ast_inline then renames arm.name
-        # and the body together; without this, those two sides would desync.
-        # Each extra position compiles its own spec and takes its own unique
-        # name, exactly as position 0 does — the names must be rewritten in
-        # step with the body, which already resolved through them.
-        new_extra = []
-        for pos in self.extra:
-            pt, pstmts = pos.type_spec.compile(resolver) if pos.type_spec else (None, [])
-            type_stmts = type_stmts + pstmts
-            new_extra.append(dataclasses.replace(pos, name=_arm_unique_name(pos),
-                                                 type_spec=pt))
-        hints = h.merge(body_hints, *(lh for _, _, lh in lit_results), guard_hints)
-        binders = {_arm_unique_name(self)} | {pos.name for pos in new_extra}
-        return dataclasses.replace(self, name=_arm_unique_name(self),
-                                    type_spec=new_type, body=new_body, literals=new_literals,
-                                    guard=new_guard, extra=tuple(new_extra)), \
-               body_stmts + type_stmts + lit_stmts + guard_stmts, h.without(hints, binders)
+        pattern, pattern_stmts, pattern_hints = _compile_pattern(self.pattern, resolver)
+        arm = dataclasses.replace(self, pattern=pattern, body=new_body, guard=new_guard)
+        hints = h.merge(body_hints, pattern_hints, guard_hints)
+        return arm, body_stmts + pattern_stmts + guard_stmts, h.without(hints, arm.bound_names())
 
     def get_body_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
-        return self.body.get_type(self.__body_resolver(resolver))
+        return self.body.get_type(self.body_resolver(resolver))
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list:
-        type_err = self.type_spec.check(resolver) if self.type_spec else []
-        body_err = self.body.check(self.__body_resolver(resolver), func_ret_type)
-        literal_err = [err for lit in self.literals for err in lit.check(resolver, None)]
-        guard_err: list = []
+        scope = self.body_resolver(resolver)
+        errors = _pattern_errors(self.pattern, resolver) + self.body.check(scope, func_ret_type)
         if self.guard is not None:
-            guard_err += self.guard.check(self.__body_resolver(resolver), None)
-            gtype = self.guard.get_type(self.__body_resolver(resolver))
+            errors += self.guard.check(scope, None)
+            gtype = self.guard.get_type(scope)
             if gtype is not None and not (isinstance(gtype, t.BuiltinSpec) and gtype.type_name == "bool"):
-                guard_err.append(Error(self.line_ref, "a match guard must be a Bool"))
-        return type_err + body_err + literal_err + guard_err
+                errors.append(Error(self.line_ref, "a match guard must be a Bool"))
+        return errors
+
+
+# ── Code generation ──────────────────────────────────────────────────────────
+# An arm is a sequence of steps, built from its pattern by _pattern_steps and
+# emitted by _Emitter.arm: each step computes what it needs (a comparison, a
+# field read, a binding a field read needs) and tests it; any test failing falls
+# through to the next arm. First match wins, with no decision tree and no
+# duplicated arm bodies.
+
+@dataclass(frozen=True)
+class TestStep:
+    """Compute, then test: `guards` are OR-alternatives (an empty list never
+    passes), and none passing falls through to the next arm. `guards` None:
+    the step only computes."""
+    compute: tuple[g.OperationBundle, ...]
+    guards: tuple[cg_p.RParam, ...] | None
+
+    def emit(self, em: "_Emitter", label: str, next_label: str) -> None:
+        for bundle in self.compute:
+            em.add(bundle)
+        if self.guards is None:
+            return
+        for guard in self.guards:
+            em.ops(cg_o.JumpIf(label, guard))
+        em.ops(cg_o.Jump(next_label), cg_o.Label(label))
+
+
+@dataclass(frozen=True)
+class BranchStep:
+    """A pattern its value matches in several ways, each with a value of its
+    own (a union pattern over a tagged union, a parent level over sibling
+    members): each entry's stages in turn, the first to pass joining the
+    others, and `target`, if the pattern binds, defined once by a Phi over the
+    entries' values. None passing falls through to the next arm."""
+    entries: tuple[union_repr.Entry, ...]
+    target: cg_p.StackVar | None
+
+    def emit(self, em: "_Emitter", label: str, next_label: str) -> None:
+        sources = []
+        for k, entry in enumerate(self.entries):
+            hit, miss = f"{label}_hit{k}", f"{label}_miss{k}"
+            for n, guards in enumerate(entry.stages):
+                passed = hit if n == len(entry.stages) - 1 else f"{label}_{k}_{n}"
+                for guard in guards:
+                    em.ops(cg_o.JumpIf(passed, guard))
+                em.ops(cg_o.Jump(miss), cg_o.Label(passed))
+            em.ops(cg_o.Jump(f"{label}_join"), cg_o.Label(miss))
+            sources.append((hit, entry.value))
+        em.ops(cg_o.Jump(next_label), cg_o.Label(f"{label}_join"))
+        if self.target is not None:
+            em.ops(cg_o.Phi(target=self.target, sources=tuple(sources)), stack_vars=(self.target,))
+
+
+def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.TypeSpec,
+                   resolver: g.Resolver, prefix: str):
+    """(steps, bindings): the steps that test `value`, of `value_type`, against
+    `pattern`, and the bindings it leaves for the arm body.
+
+    A type is tested when the value is a union, through the union's
+    representation (union_repr.UnionRepr.entries). Values are compared through
+    the pattern's `test`, over its binding. A pattern with fields or a test is
+    bound straight away, each field is read off that binding, and the field's
+    pattern is matched against the value read, recursively. A pattern that
+    tests nothing binds the value as it is."""
+    def bind_subject(bound_type: t.TypeSpec | None, bound: cg_p.RParam):
+        """Bind the pattern's name to `bound` at `bound_type`, in `resolver` —
+        the scope the pattern sits in, with every enclosing pattern's names;
+        None when it binds nothing."""
+        if not _bound(pattern.name) or bound_type is None:
+            return None
+        var = cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
+        bundle = g.OperationBundle(stack_vars=(var,), operations=(cg_o.Move(var, bound),))
+        return bundle, _binding_resolver(resolver, pattern, bound_type)
+
+    rep = (union_repr.classify(value_type, resolver)
+           if isinstance(value_type, (t.EnumSpec, t.CombinationSpec)) else None)
+    steps: list = []
+    binding = None           # the move binding the value, and the scope it leaves
+    branch_scope = None      # the scope a branch's Phi leaves, when it binds the value
+    if pattern.type_spec is not None and rep is not None:
+        entries = rep.entries(value, pattern.type_spec, resolver)
+        bound_type = rep.bound_type(value_type, pattern.type_spec, resolver)
+        if len(entries) == 1:
+            steps += [TestStep((), tuple(guards)) for guards in entries[0].stages]
+            binding = bind_subject(bound_type, entries[0].value)
+        else:
+            target = (cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
+                      if _bound(pattern.name) else None)
+            steps.append(BranchStep(tuple(entries), target))
+            branch_scope = _binding_resolver(resolver, pattern, bound_type)
+    else:
+        binding = bind_subject(own_type(pattern), value)
+    if not pattern.fields and pattern.test is None:
+        return steps, [binding] if binding is not None else []
+    # The comparison and the fields read the pattern's own binding: bound
+    # here, ahead of them, or already by the branch.
+    if binding is not None:
+        bundle, holder = binding
+        steps.append(TestStep((bundle.with_prefix(prefix),), None))
+    else:
+        holder = branch_scope
+    if pattern.test is not None:
+        test = pattern.test.generate(holder).with_prefix(f"{prefix}cmp")
+        steps.append(TestStep((test,), (test.result_var,)))
+    bindings = []
+    for j, f in enumerate(pattern.fields):
+        read = f.read.generate(holder).with_prefix(f"{prefix}f{j}")
+        steps.append(TestStep((read,), None))
+        inner_steps, inner_bindings = _pattern_steps(
+            f.pattern, read.result_var, f.pattern.value_type, holder, f"{prefix}f{j}_")
+        steps += inner_steps
+        bindings += inner_bindings
+    return steps, bindings
 
 
 @dataclass
 class _Emitter:
-    """Control-flow scaffolding shared by every match flavour.
+    """Control-flow scaffolding for one match:
 
-    A match is a chain of guarded arms over one subject:
-
-        [guard stages] -> bind -> body -> jump to the shared join
-        (fail any stage -> next arm)        ...
-        fallback (else / abort)
+        arm: [steps] -> bindings -> guard -> body -> jump to the shared join
+             (a failing step or guard -> the next arm)
+        ...
+        fallback: Abort (an exhaustive match never reaches it)
         join: Phi over every arm's exit edge
-
-    The generators below differ only in how they TEST (vtable identity, $tag
-    compare, literal equality, null check) and how they BIND (the pointer
-    itself, slots reassembled into the arm's type, a narrowed sub-union).
-    Everything else — labels, jumps, the value join — lives here, once. See
-    arm() for how a guard is expressed.
     """
-    owner: "MatchExpression"
-    resolver: g.Resolver
     result_type: t.TypeSpec | None
     bundles: list = field(default_factory=list)
     arm_results: list = field(default_factory=list)   # (exit_label, value) per arm
     end_label: str = "match_end"
     counter: int = 0
-    fallback_label: str | None = None
 
     def ops(self, *operations: cg_o.Op, stack_vars: tuple = ()) -> None:
         self.bundles.append(g.OperationBundle(stack_vars=stack_vars, operations=operations))
@@ -363,116 +590,28 @@ class _Emitter:
     def add(self, bundle: g.OperationBundle) -> None:
         self.bundles.append(bundle)
 
-    def next_index(self) -> int:
+    def arm(self, arm: MatchArm, steps: list, bindings: g.OperationBundle | None,
+            arm_resolver: g.Resolver) -> None:
+        """One arm: its steps, then the bindings its body reads, its guard,
+        its body, and the label the next arm starts at."""
+        idx = self.counter
         self.counter += 1
-        return self.counter - 1
-
-    def arm(self, arm: MatchArm, stages: list[list[cg_p.RParam]],
-            bind: tuple[g.OperationBundle, g.Resolver] | None = None,
-            pre: tuple[g.OperationBundle, ...] = ()) -> None:
-        """One guarded arm. `stages` is a sequence of checks that must ALL
-        pass to reach the body; each check is a list of alternatives, and ANY
-        one of them passing clears that check. So:
-          - an ordinary typed arm:   [["tag == 24"]]
-          - a union arm (Word|None): [["is Word", "is None"]]
-          - a literal on a pointer:  [["is a string"], ["equals \"foo\""]]
-        Failing a check (no alternative hit) falls through to the next arm.
-        `bind` carries the optional binding bundle and the resolver exposing
-        the bound name to the body."""
-        idx = self.next_index()
-        arm_label, next_label = f"match_arm_{idx}", f"match_next_{idx}"
-        for b in pre:
-            self.add(b)
-        for stage_no, guards in enumerate(stages):
-            pass_label = arm_label if stage_no == len(stages) - 1 else f"match_stage_{idx}_{stage_no}"
-            for guard in guards:
-                self.ops(cg_o.JumpIf(pass_label, guard))
-            self.ops(cg_o.Jump(next_label))
-            self.ops(cg_o.Label(pass_label))
-        # Pattern passed: bind, then the arm's own guard — a failing guard
-        # falls through to the next arm exactly like a failed stage. The bind
-        # is emitted here (not in __body) because the guard reads the binding.
+        next_label = f"match_next_{idx}"
+        for n, step in enumerate(steps):
+            step.emit(self, f"match_step_{idx}_{n}", next_label)
         prefix = f"arm{idx}"
-        bind_bundle, arm_resolver = bind if bind is not None else (None, self.resolver)
-        if bind_bundle is not None:
-            self.add(bind_bundle.with_prefix(prefix))
+        if bindings is not None:
+            self.add(bindings.with_prefix(prefix))
         self.__guard(arm, arm_resolver, idx, next_label)
-        self.__body(arm, (None, arm_resolver), prefix)
+        self.__body(arm, arm_resolver, prefix)
         self.ops(cg_o.Label(next_label))
 
-    def multi_entry_arm(self, arm: MatchArm,
-                        entries: list[tuple[list[list[cg_p.RParam]], cg_p.RParam]],
-                        bound_ctype: cg_t.Type) -> None:
-        """One arm with several entry edges, each binding a DIFFERENT value —
-        the tagged-union narrow arm: per member, its stages (as for `arm`; a
-        member named by some of its variants has two, the member then the
-        variant) and the value narrowed for that member. A failed stage tries
-        the next member. The bound variable is defined once, by a Phi over the
-        entry edges (SSA single-definition)."""
-        idx = self.next_index()
-        next_label, body_label = f"match_next_{idx}", f"match_armbody_{idx}"
-        binds: list[tuple[str, cg_p.RParam]] = []
-        for k, (stages, value) in enumerate(entries):
-            entry_label = f"match_arm_{idx}_m{k}"
-            miss_label = f"match_miss_{idx}_m{k}"
-            for stage_no, guards in enumerate(stages):
-                last = stage_no == len(stages) - 1
-                pass_label = entry_label if last else f"match_stage_{idx}_m{k}_{stage_no}"
-                for guard in guards:
-                    self.ops(cg_o.JumpIf(pass_label, guard))
-                if not last:
-                    self.ops(cg_o.Jump(miss_label), cg_o.Label(pass_label))
-            if len(stages) > 1:
-                self.ops(cg_o.Jump(miss_label), cg_o.Label(miss_label))
-            binds.append((entry_label, value))
-        self.ops(cg_o.Jump(next_label))
-        for entry_label, _ in binds:
-            self.ops(cg_o.Label(entry_label), cg_o.Jump(body_label))
-        arm_sv = cg_p.StackVar(bound_ctype, _arm_unique_name(arm))
-        self.ops(cg_o.Label(body_label),
-                 cg_o.Phi(target=arm_sv, sources=tuple(binds)),
-                 stack_vars=(arm_sv,))
-        resolver = _binding_resolver(self.resolver, arm, arm.type_spec)
-        self.__guard(arm, resolver, idx, next_label)
-        self.__body(arm, (None, resolver), f"arm{idx}")
-        self.ops(cg_o.Label(next_label))
-
-    def __guard(self, arm: MatchArm, arm_resolver: g.Resolver, idx: int, next_label: str) -> None:
-        """The arm's `if` guard, evaluated after the binding: False falls
-        through to the next arm. No-op for unguarded arms; check() forbids a
-        guard on the else arm (fallback() therefore never needs one)."""
-        if arm.guard is None:
-            return
-        gb = arm.guard.generate(arm_resolver).with_prefix(f"arm{idx}guard")
-        self.add(gb)
-        pass_label = f"match_guardpass_{idx}"
-        self.ops(cg_o.JumpIf(pass_label, gb.result_var))
-        self.ops(cg_o.Jump(next_label))
-        self.ops(cg_o.Label(pass_label))
-
-    def guard_to_fallback(self, guard: cg_p.RParam) -> None:
-        """Route a passing guard straight to the fallback body. Used when one
-        arm handles both an early dispatch case (NULL, which must be tested
-        before any vtable-dereferencing guard) and the fall-through: the body
-        is emitted exactly once, in fallback(), so its stack variables keep
-        the SSA single-definition invariant."""
-        if self.fallback_label is None:
-            self.fallback_label = f"match_fallback_{self.next_index()}"
-        self.ops(cg_o.JumpIf(self.fallback_label, guard))
-
-    def fallback(self, arm: MatchArm | None,
-                 bind: tuple[g.OperationBundle, g.Resolver] | None,
-                 abort_reason: str) -> None:
-        """The unguarded tail: the else arm if present, else an explicit
-        Abort — control must not reach the join with the result slot
-        uninitialised, and the Abort keeps the unreachable path out of the
-        Phi."""
-        if self.fallback_label is not None:
-            self.ops(cg_o.Label(self.fallback_label))
-        if arm is not None:
-            self.__body(arm, bind, "else")
-        else:
-            self.ops(cg_o.Abort(reason=abort_reason))
+    def fallback(self) -> None:
+        """Past every arm: unreachable in a checked, exhaustive match, and an
+        explicit Abort — control must not reach the join with the result slot
+        uninitialised, and the Abort keeps the path out of the Phi."""
+        # Catches compiler errors, costs little to nothing: never remove it.
+        self.ops(cg_o.Abort(reason="match fell through all arms"))
 
     def finish(self, result_var: cg_p.StackVar | None) -> g.OperationBundle:
         """The join: a Phi collecting one source per arm — or a bare label if
@@ -495,15 +634,24 @@ class _Emitter:
 
     # -- internals ------------------------------------------------------------
 
-    def __body(self, arm: MatchArm, bind, prefix: str) -> None:
-        """Binding bundle (if any), the arm body generated TO the shared slot
-        type (so narrow arms widen before the join), an exit label naming
-        this arm's Phi edge, and the jump to the join — suppressed when the
-        body already ended in a control transfer, whose dead jump would give
-        the join a sourceless predecessor edge."""
-        bind_bundle, arm_resolver = bind if bind is not None else (None, self.resolver)
-        if bind_bundle is not None:
-            self.add(bind_bundle.with_prefix(prefix))
+    def __guard(self, arm: MatchArm, arm_resolver: g.Resolver, idx: int, next_label: str) -> None:
+        """The arm's `if` guard, evaluated after the bindings: False falls
+        through to the next arm. No-op for an unguarded arm."""
+        if arm.guard is None:
+            return
+        gb = arm.guard.generate(arm_resolver).with_prefix(f"arm{idx}guard")
+        self.add(gb)
+        pass_label = f"match_guardpass_{idx}"
+        self.ops(cg_o.JumpIf(pass_label, gb.result_var))
+        self.ops(cg_o.Jump(next_label))
+        self.ops(cg_o.Label(pass_label))
+
+    def __body(self, arm: MatchArm, arm_resolver: g.Resolver, prefix: str) -> None:
+        """The arm body generated TO the shared slot type (so narrow arms widen
+        before the join), an exit label naming this arm's Phi edge, and the
+        jump to the join — suppressed when the body already ended in a control
+        transfer, whose dead jump would give the join a sourceless predecessor
+        edge."""
         body_bundle = arm.body.generate_to(arm_resolver, self.result_type).with_prefix(prefix)
         self.add(body_bundle)
         if body_bundle.result_var is not None:
@@ -514,544 +662,84 @@ class _Emitter:
         if not (last and not last[-1].falls_through()):
             self.ops(cg_o.Jump(self.end_label))
 
-    # -- binding constructors (used by the generators) -------------------------
 
-    def bind_subject(self, arm: MatchArm, bound_type: t.TypeSpec,
-                     value: cg_p.RParam) -> tuple[g.OperationBundle, g.Resolver] | None:
-        """Bind the arm name to `value` at `bound_type` — the common case
-        where the subject (or the subject pointer) IS the arm's value."""
-        if not arm.name or arm.name == "_":
-            return None
-        arm_ctype = bound_type.generate(self.resolver)
-        # A unit-typed arm in a pointer union (the `None` of `Box|None`)
-        # carries no data: the subject is object_t* and cannot assign to a
-        # struct{}, so synthesise the empty value instead.
-        if isinstance(arm_ctype, cg_t.Struct) and not arm_ctype.fields:
-            value = cg_p.ZeroOf(arm_ctype)
-        # A single-field newtype arm bound from a COLLAPSED union's LEAF value
-        # (a pointer word, a String value, an unpacked scalar or function):
-        # rebuild the nesting (the inverse of union_repr._unwrap_to_pointer_word).
-        elif union_repr._peeled_ctype(arm_ctype) == value.get_type() != arm_ctype:
-            value = union_repr._wrap_leaf(arm_ctype, value)
-        arm_sv = cg_p.StackVar(arm_ctype, _arm_unique_name(arm))
-        bundle = g.OperationBundle(stack_vars=(arm_sv,), operations=(cg_o.Move(arm_sv, value),))
-        return bundle, _binding_resolver(self.resolver, arm, bound_type)
-
-    def bind_from_slots(self, arm: MatchArm, arm_ctype, slot_assignments,
-                        slot_fields, sv: cg_p.RParam) -> tuple[g.OperationBundle, g.Resolver] | None:
-        """Bind the arm name to the variant value reassembled from union
-        slots. `slot_assignments` is variant_map[var_idx]: one (slot_index,
-        orig_type) per primitive of this variant; a multi-primitive variant
-        is rebuilt field by field."""
-        if not arm.name or arm.name == "_":
-            return None
-
-        arm_value = union_repr.value_from_slots(arm_ctype, slot_assignments, slot_fields, sv)
-        arm_sv = cg_p.StackVar(arm_ctype, _arm_unique_name(arm))
-        bundle = g.OperationBundle(stack_vars=(arm_sv,), operations=(cg_o.Move(arm_sv, arm_value),))
-        return bundle, _binding_resolver(self.resolver, arm, arm.type_spec)
-
-
-def _arm_hints(resolver: g.Resolver, subject: e.Expression, arms) -> h.Hints:
-    """A match over an untyped name: each arm type is a LOWER hint for it.
-
-    An else arm, a bare generic arm, or an arm not resolved yet says nothing:
-    the arms alone would name the wrong type."""
-    if not isinstance(subject, e.NamedExpression):
-        return {}
-    datas = resolver.find_data(subject.name)
-    if len(datas) != 1 or not h.is_untyped_let(datas[0].statement):
-        return {}
-    if any(arm.type_spec is None and not arm.literals for arm in arms):
-        return {}
-    types = [arm.type_spec for arm in arms if arm.type_spec is not None]
-    types += [lit.get_type(resolver) for arm in arms if arm.type_spec is None for lit in arm.literals]
-    usable = [_usable_lower(resolver, ty) for ty in types]
-    if any(u is None for u in usable):
-        return h.unsettled()
-    if not all(usable):
-        return {}
-    return h.merge(*(h.of(datas[0].unique_name, ty, lower=True) for ty in types))
-
-
-def _usable_lower(resolver: g.Resolver, spec: t.TypeSpec | None) -> bool | None:
-    """A resolved arm type that carries its type arguments; None while it
-    has not resolved."""
-    if spec is None or isinstance(spec, t.NamedSpec):
-        return None
-    if not isinstance(spec, t.EnumSpec) or spec.type_params:
-        return True
-    found = resolver.find_type(spec.root_name)
-    if not found.complete or len(found) != 1:
-        return None
-    return not (getattr(found[0].statement, "type_params", ()) or ())
-
-
-def _union_variants(subj_type: t.CombinationSpec, resolver: g.Resolver):
-    """What a union subject's arms must cover: each member, except that an
-    ENUM member stands for its variants, one entry each — an arm may name
-    some of them (`EOFError` within `String|IOError`). Keyed by the member's
-    scoped id (and `/variant` for an enum's), in canonical member order; each
-    entry is (printable name, the type an arm must accept, the member's
-    printable name).
-    repr_members, not raw .types: the canonical member set folds nested unions
-    and variants subsumed by their own enum. None until every member resolves."""
-    out = {}
-    for member in subj_type.repr_members():
-        uid = t.scoped_unique_id(member, resolver)
-        if uid is None:
-            return None
-        name = getattr(member, "name", uid)
-        if isinstance(member, t.EnumSpec) and len(member.valid_leaf_names) > 1:
-            for leaf in sorted(member.valid_leaf_names):
-                leaf_spec = t.enum_variant(member, leaf, resolver)
-                if leaf_spec is None:
-                    return None
-                out[f"{uid}/{leaf}"] = (leaf, leaf_spec, name)
-        else:
-            out[uid] = (name, member, name)
-    return out
-
-
-def _missing_variants(variants: dict, keys) -> str:
-    """The uncovered `keys` for an error message: a member none of whose
-    variants is covered by its own name, otherwise each variant left."""
-    missing = set(keys)
-    names = []
-    for member in dict.fromkeys(m for _n, _s, m in variants.values()):
-        own = [k for k, (_n, _s, m) in variants.items() if m == member]
-        if all(k in missing for k in own):
-            names.append(member)
-        else:
-            names.extend(variants[k][0] for k in own if k in missing)
-    return " | ".join(names)
-
+# ── The match ────────────────────────────────────────────────────────────────
 
 @dataclass
 class MatchExpression(e.Expression):
-    """match subject(, subject)*\n    arm*
+    """match(subject, …)\n    arm*
 
-    `subject` is position 0 and `extra_subjects` the rest, mirroring MatchArm's
-    split: with no extras every path below is the original single-subject one.
-    Dispatch over several subjects is a SEQUENCE of checks per arm, not a
-    decision tree — _Emitter.arm already takes staged checks and falls through
-    to the next arm when any stage fails, which IS first-match-wins across
-    positions.
-    """
+    `subject` is the value matched: the one subject, or the tuple of them."""
     subject: e.Expression
     arms: list[MatchArm]
-    extra_subjects: tuple[e.Expression, ...] = ()
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> e.Expression:
         return rw.rewrite(self, replace, resolver,
             subject=self.subject.search_and_replace(resolver, replace),
-            arms=rw.seq(self.arms, resolver, replace),
-            extra_subjects=rw.seq(self.extra_subjects, resolver, replace))
+            arms=rw.seq(self.arms, resolver, replace))
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
         # Every arm is a branch: the same rule as a ternary.
         return t.branch_type([arm.get_body_type(resolver) for arm in self.arms], resolver)
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[e.Expression, list[s.Statement], h.Hints]:
-        new_subject, subj_stmts, hints = self.subject.compile(resolver, None)
-        # Subjects after the first compile the same way; their arm patterns are
-        # plain type dispatch, so nothing threads down to them.
-        extra_compiled = []
-        for x in self.extra_subjects:
-            cx, cstmts, xh = x.compile(resolver, None)
-            extra_compiled.append(cx)
-            subj_stmts = subj_stmts + cstmts
-            hints = h.merge(hints, xh)
-        subj_type = new_subject.get_type(resolver)
-        # When the subject is a concrete generic-enum instantiation (e.g.
-        # Chain<String>), its variant arms (e.g. `(link: ChainLink)`) bind the
-        # variant WITHOUT the type arguments, so a field like `link.value` keeps
-        # the enum placeholder T instead of String. Propagate the subject's type
-        # arguments onto each variant arm that didn't spell them out — the arms
-        # share the enum's placeholder list in declaration order, so the same
-        # type_params apply. Field substitution then happens in
-        # access._substitute_enum_type_params.
-        subj_tparams = getattr(subj_type, "type_params", ()) or ()
-        # Propagate RESOLVED type arguments only. A concrete arg always
-        # qualifies; a placeholder arg qualifies when it resolves in scope —
-        # the enclosing generic's own param passing through (`Chain<U>` inside
-        # `sameLen2<T, U>` stamps its arms ChainEnd<U>/ChainLink<U>), which
-        # monomorphisation then substitutes exactly. Leaving such an arm BARE
-        # is not an option: mono's identity completion falls back to matching
-        # the enum template's formal names against the host's params, so both
-        # of a two-param host's matches latched the instantiation whose param
-        # happened to share the enum formal's spelling — a silent runtime
-        # abort (test_two_generic_match). An unresolved NamedSpec or a FREE
-        # placeholder (another declaration's blank) stays deferred: the
-        # iterate-to-fixpoint compile loop fires this once the args resolve.
-        subj_tparams_resolved = (
-            bool(subj_tparams)
-            and not any(isinstance(tp, t.NamedSpec) for tp in subj_tparams)
-            and not any(t.has_free_placeholders(tp, resolver) for tp in subj_tparams))
-        arm_results = []
-        for arm in self.arms:
-            # A bound else arm receives the whole subject: its binding type
-            # is the subject type, which only this level knows.
-            if arm.type_spec is None and subj_type is not None:
-                arm_results.append(arm.compile(_binding_resolver(resolver, arm, subj_type), expected_type))
-            else:
-                if (subj_tparams_resolved and isinstance(arm.type_spec, (t.NamedSpec, t.EnumSpec))
-                        and not arm.type_spec.type_params):
-                    arm = dataclasses.replace(
-                        arm, type_spec=dataclasses.replace(arm.type_spec, type_params=tuple(subj_tparams)))
-                arm_results.append(arm.compile(resolver, expected_type))
-        new_arms = [arm for arm, _, _ in arm_results]
-        arm_stmts = [stmt for _, stmts, _ in arm_results for stmt in stmts]
-        hints = h.merge(hints, *(ah for _, _, ah in arm_results),
-                        _arm_hints(resolver, new_subject, new_arms))
-        return (dataclasses.replace(self, subject=new_subject, arms=new_arms,
-                                    extra_subjects=tuple(extra_compiled)),
-                subj_stmts + arm_stmts, hints)
+        def arm_hints(resolver: g.Resolver, subject: e.Expression, arms: list[MatchArm]) -> h.Hints:
+            """A match over an untyped name: each arm's type is a LOWER hint for it.
+
+            An arm with no type (the else arm, or one that only compares), a bare
+            generic arm, or an arm not resolved yet says nothing: the arms alone
+            would name the wrong type."""
+            def usable_lower(resolver: g.Resolver, spec: t.TypeSpec | None) -> bool | None:
+                """A resolved arm type that carries its type arguments; None while it
+                has not resolved."""
+                if spec is None or isinstance(spec, t.NamedSpec):
+                    return None
+                if not isinstance(spec, t.EnumSpec) or spec.type_params:
+                    return True
+                found = resolver.find_type(spec.root_name)
+                if not found.complete or len(found) != 1:
+                    return None
+                return not (getattr(found[0].statement, "type_params", ()) or ())
+
+            if not isinstance(subject, e.NamedExpression):
+                return {}
+            datas = resolver.find_data(subject.name)
+            if len(datas) != 1 or not h.is_untyped_let(datas[0].statement):
+                return {}
+            patterns = [arm.pattern for arm in arms]
+            if any(p.type_spec is None for p in patterns):
+                return {}
+            types = [p.type_spec for p in patterns]
+            usable = [usable_lower(resolver, ty) for ty in types]
+            if any(u is None for u in usable):
+                return h.unsettled()
+            if not all(usable):
+                return {}
+            return h.merge(*(h.of(datas[0].unique_name, ty, lower=True) for ty in types))
+
+        subject, subject_stmts, hints = self.subject.compile(resolver, None)
+        # Every arm's pattern matches the subject: only this level knows its
+        # type, which an untyped pattern (the else arm's, say) binds at.
+        value_type = subject.get_type(resolver)
+        results = [dataclasses.replace(arm, pattern=dataclasses.replace(arm.pattern, value_type=value_type))
+                   .compile(resolver, expected_type) for arm in self.arms]
+        arms = [arm for arm, _, _ in results]
+        hints = h.merge(hints, *(ah for _, _, ah in results), arm_hints(resolver, subject, arms))
+        return (dataclasses.replace(self, subject=subject, arms=arms),
+                subject_stmts + [st for _, sts, _ in results for st in sts], hints)
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list:
         # The subject is an ordinary expression: check it, so an unresolved
         # subject (e.g. a call to an undefined function) reports its own error
         # here rather than slipping past every check below into a codegen crash.
-        subject_err = self.subject.check(resolver, None)
-        subj_type = self.subject.get_type(resolver)
-        if subj_type is None:
-            return subject_err  # subject's type unknown — its own errors are all there is
-
-        has_literal = any(arm.literals for arm in self.arms)
-        is_primitive_subject = (isinstance(subj_type, t.BuiltinSpec)
-                                and _is_primitive_match_type(subj_type.type_name))
-
-        # Subjects with literal arms must contain at least one primitive
-        # variant (Int or String) that the literal values can match.
-        if has_literal and not (is_primitive_subject or self.__subject_has_primitive(subj_type)):
-            return subject_err + [Error(self.line_ref,
-                "literal match arms require a subject with a primitive (Int or String) variant")]
-
-        if not has_literal and not isinstance(subj_type, (t.EnumSpec, t.CombinationSpec)):
-            return subject_err + [Error(self.line_ref, "match subject must be a union type"
-                          + ", or use literal patterns on an Int/String subject")]
-
-        errors = list(subject_err) + _position_errors(self, resolver)
-        # Arity: an arm has one pattern per subject. The grammar cannot check
-        # this — it does not know the subject count — so it lands here, where
-        # both are in hand. An else arm `()` carries no patterns and is total
-        # at any arity.
-        want = 1 + len(self.extra_subjects)
+        errors = self.subject.check(resolver, None)
+        value_type = self.subject.get_type(resolver)
+        if value_type is None:
+            return errors  # the subject's type unknown — its own errors are all there is
         for arm in self.arms:
-            if arm.type_spec is None and not arm.literals and not arm.extra:
-                continue                                  # the else arm
-            got = 1 + len(arm.extra)
-            if got != want:
-                errors.append(Error(arm.line_ref,
-                    f"match arm has {got} pattern{'' if got == 1 else 's'} "
-                    f"but the match has {want} subject{'' if want == 1 else 's'}"))
-        for arm in self.arms:
-            # A bound else arm's binding is the whole subject, exactly as in
-            # compile — only this level knows its type.
-            arm_resolver = _binding_resolver(resolver, arm, subj_type) if arm.type_spec is None else resolver
-            errors += arm.check(arm_resolver, expected_type)
-            # The else arm must stay total — the match's coverage guarantee
-            # rests on it. Guard an ordinary arm before it instead.
-            if arm.guard is not None and arm.type_spec is None and not arm.literals:
-                errors.append(Error(arm.line_ref,
-                    "a guard is not allowed on the else arm — put the guarded case in its own arm before it"))
-            # One arm, one literal KIND: mixed kinds can never all match one
-            # subject variant, so a mix is always a mistake. (A range counts
-            # as an integer — `(0, 5 .. 7)` is one kind.)
-            if len(arm.literals) > 1:
-                def _kind(lit) -> str:
-                    probe = lit.lo if isinstance(lit, MatchRange) else lit
-                    if isinstance(probe, e.StringExpression):
-                        return "str"
-                    return "float" if isinstance(probe, e.FloatExpression) else "int"
-                kinds = {_kind(lit) for lit in arm.literals}
-                if len(kinds) > 1:
-                    errors.append(Error(arm.line_ref,
-                        "all literals in one arm must be the same kind (integers, floats or strings)"))
-        if is_primitive_subject and subj_type.is_concrete():
-            errors += self.__check_literal_arms(subj_type)
-        elif subj_type.is_concrete():
-            errors += self.__check_exhaustiveness(subj_type, resolver)
-        return errors
-
-    @staticmethod
-    def __subject_has_primitive(subj_type: t.TypeSpec) -> bool:
-        """True if subj_type is a union containing a primitive (bigint/str)."""
-        if isinstance(subj_type, t.CombinationSpec):
-            return any(isinstance(v, t.BuiltinSpec) and v.type_name in ("bigint", "str")
-                       for v in subj_type.types)
-        return False
-
-    def __check_literal_arms(self, subj_type: t.BuiltinSpec) -> list:
-        """Check literal arms: each literal's type matches subject; no duplicates;
-        else arm required (Int/String are not finite)."""
-        errors: list = []
-        expected_kind = subj_type.type_name  # "bigint" or "str"
-        seen_values: dict = {}
-        else_seen = False
-
-        for arm in self.arms:
-            if else_seen:
-                errors.append(Error(arm.line_ref, "unreachable arm: follows an else arm"))
-                continue
-
-            if arm.type_spec is not None:
-                errors.append(Error(arm.line_ref,
-                    f"type arms not allowed on a primitive ({expected_kind}) subject; use literal patterns"))
-                continue
-
-            if not arm.literals:
-                # else arm (with optional binding)
-                else_seen = True
-                continue
-
-            is_float_subject = expected_kind in _PRIMITIVE_MATCH_FLOAT_TYPES
-            for lit in arm.literals:
-                if isinstance(lit, MatchRange):
-                    if expected_kind == "str":
-                        errors.append(Error(lit.line_ref,
-                            "a range arm needs an integer or float subject"))
-                    elif is_float_subject:
-                        if not (isinstance(lit.lo, e.FloatExpression)
-                                and _float_precision_fits(lit.lo, expected_kind)):
-                            errors.append(Error(lit.line_ref,
-                                f"range bound type mismatch: subject is {expected_kind}"))
-                    elif (isinstance(lit.lo, e.IntegerExpression)
-                          and lit.lo.precision != _match_int_precision(expected_kind)):
-                        errors.append(Error(lit.line_ref,
-                            f"range bound type mismatch: subject is {expected_kind}"))
-                    continue  # ranges take no part in duplicate tracking
-                if expected_kind == "str":
-                    if not isinstance(lit, e.StringExpression):
-                        errors.append(Error(arm.line_ref,
-                            f"literal arm type mismatch: expected string, got {type(lit).__name__}"))
-                        continue
-                    key = ("str", lit.value)
-                elif is_float_subject:
-                    if not (isinstance(lit, e.FloatExpression)
-                            and _float_precision_fits(lit, expected_kind)):
-                        errors.append(Error(arm.line_ref,
-                            f"literal arm type mismatch: subject is {expected_kind}"))
-                        continue
-                    key = ("float", lit.value)
-                else:  # integer-like: bigint or a fixed-width int (int8..int64)
-                    if not isinstance(lit, e.IntegerExpression):
-                        errors.append(Error(arm.line_ref,
-                            f"literal arm type mismatch: expected integer, got {type(lit).__name__}"))
-                        continue
-                    # The literal's precision must match the subject's, since there
-                    # is no implicit Int/Int32 coercion. A char literal is int32, so
-                    # it matches an Int32 subject; a bare `65` is bigint.
-                    if lit.precision != _match_int_precision(expected_kind):
-                        errors.append(Error(arm.line_ref,
-                            f"literal arm type mismatch: subject is {expected_kind}"))
-                        continue
-                    key = ("int", lit.value)
-
-                # A guarded arm may repeat a value (its guard differentiates),
-                # and it blocks nothing for later arms.
-                if arm.guard is not None:
-                    continue
-                if key in seen_values:
-                    errors.append(Error(arm.line_ref,
-                        f"unreachable arm: literal value already matched"))
-                else:
-                    seen_values[key] = arm.line_ref
-
-        if not else_seen:
-            errors.append(Error(self.line_ref,
-                f"non-exhaustive match; a literal-pattern match on {expected_kind} requires an else arm"))
-
-        return errors
-
-    def __position_variants(self, subj_type: t.TypeSpec, resolver: g.Resolver):
-        """(key -> printable name) for one subject's variants, or None when the
-        subject is not yet resolved enough to enumerate."""
-        if isinstance(subj_type, t.EnumSpec):
-            return {n: n for n in subj_type.valid_leaf_names}
-        if not isinstance(subj_type, t.CombinationSpec):
-            return None
-        variants = _union_variants(subj_type, resolver)
-        return None if variants is None else {key: name for key, (name, _s, _m) in variants.items()}
-
-    def __covered_keys(self, subj_type, arm_type, keys, resolver) -> set:
-        """Which of `keys` an arm's pattern at one position matches."""
-        if arm_type is None:
-            return set(keys)                      # no pattern here: anything
-        if isinstance(subj_type, t.EnumSpec):
-            if not isinstance(arm_type, t.EnumSpec):
-                return set()
-            return set(arm_type.valid_leaf_names) & set(keys)
-        if isinstance(arm_type, t.CombinationSpec):
-            out = set()
-            for member in arm_type.repr_members():
-                out |= self.__covered_keys(subj_type, member, keys, resolver)
-            return out
-        variants = _union_variants(subj_type, resolver) or {}
-        return {key for key in keys
-                if key in variants
-                and arm_type.trivially_assignable_from(resolver, variants[key][1]) is True}
-
-    def __check_exhaustiveness_multi(self, resolver: g.Resolver) -> list:
-        """Coverage over the PRODUCT of the subjects' variants.
-
-        An arm covers the product of what each of its positions matches, and
-        the match is exhaustive when the arms' products cover the whole space.
-        For one subject this is exactly the single-subject rule, which is why
-        that path is left alone rather than generalised — its error text is a
-        contract (test_bootstrap_reject diffs refusal text between compilers).
-        """
-        subjects = [self.subject] + list(self.extra_subjects)
-        tables = []
-        for sub in subjects:
-            ty = sub.get_type(resolver)
-            if ty is None:
-                return []
-            tab = self.__position_variants(ty, resolver)
-            if tab is None:
-                return []                          # not resolved yet
-            tables.append((ty, tab))
-
-        space = {(): None}
-        for _ty, tab in tables:
-            space = {tup + (k,): None for tup in space for k in tab}
-        remaining = set(space)
-        errors: list = []
-        for arm in self.arms:
-            if arm.guard is not None or arm.literals:
-                continue                           # covers nothing / narrows only
-            pats = [arm.type_spec] + [pos.type_spec for pos in arm.extra]
-            if all(p is None for p in pats):
-                if not remaining:
-                    errors.append(Error(arm.line_ref,
-                        "unreachable else arm: all combinations already covered"))
-                remaining = set()
-                continue
-            if len(pats) != len(tables):
-                # A mis-arity arm is reported by check(); it covers nothing
-                # (indexing its missing positions used to crash the checker).
-                continue
-            per_pos = [self.__covered_keys(tables[i][0], pats[i], tables[i][1], resolver)
-                       for i in range(len(tables))]
-            covers = {tup for tup in remaining
-                      if all(tup[i] in per_pos[i] for i in range(len(tup)))}
-            if not covers:
-                errors.append(Error(arm.line_ref,
-                    "unreachable arm: this combination is already covered"))
-            remaining -= covers
-        if remaining:
-            shown = " | ".join(
-                ", ".join(tables[i][1][k] for i, k in enumerate(tup))
-                for tup in sorted(remaining)[:4])
-            more = "" if len(remaining) <= 4 else f" (+{len(remaining) - 4} more)"
-            errors.append(Error(self.line_ref,
-                f"non-exhaustive match; missing: {shown}{more}"))
-        return errors
-
-    def __check_exhaustiveness(self, subj_type: t.TypeSpec, resolver: g.Resolver) -> list:
-        if self.extra_subjects:
-            return self.__check_exhaustiveness_multi(resolver)
-        """Emit errors for non-exhaustive match and unreachable arms.
-
-        For CombinationSpec subjects, an arm's type T covers a subject
-        variant V when V is assignable to T (i.e. T is V or an ancestor of
-        V). This makes interface arms on a union of implementers behave
-        correctly, and flags later-arms-for-already-covered-variants as
-        unreachable regardless of whether the coverage came from an exact
-        match or a supertype match.
-        """
-        errors: list = []
-
-        if isinstance(subj_type, t.EnumSpec):
-            remaining = set(subj_type.valid_leaf_names)
-            missing_name = lambda names: " | ".join(sorted(names))
-        else:
-            assert isinstance(subj_type, t.CombinationSpec)
-            variants = _union_variants(subj_type, resolver)
-            if variants is None:
-                return []  # Subject not yet fully resolved
-            remaining = {key: (name, spec) for key, (name, spec, _member) in variants.items()}
-            missing_name = lambda keys: _missing_variants(variants, keys)
-
-        else_seen = False
-
-        def arm_covered_ids(arm_type: t.TypeSpec) -> set[str]:
-            """IDs of subject variants this arm covers (handles inheritance).
-
-            Iterates the remaining subject variants and keeps those
-            assignable to arm_type via trivially_assignable_from.
-            """
-            if isinstance(arm_type, t.CombinationSpec):
-                out: set[str] = set()
-                for member in arm_type.repr_members():
-                    out |= arm_covered_ids(member)
-                return out
-            out = set()
-            for uid, (_, v) in remaining.items():
-                if arm_type.trivially_assignable_from(resolver, v) is True:
-                    out.add(uid)
-            return out
-
-        for arm in self.arms:
-            if else_seen:
-                errors.append(Error(arm.line_ref, "unreachable arm: follows an else arm"))
-                continue
-
-            # A guarded arm covers nothing — its guard may fail at runtime —
-            # so it neither consumes variants nor counts as unreachable.
-            if arm.guard is not None:
-                continue
-
-            # Literal arms narrow a primitive variant but can't cover it —
-            # `remaining` is unchanged. Treat them as always reachable; a
-            # literal against a subject lacking that primitive variant is
-            # already rejected by check().
-            if arm.literals:
-                continue
-
-            if arm.type_spec is None:
-                # else arm
-                if not remaining:
-                    errors.append(Error(arm.line_ref,
-                        "unreachable else arm: all variants already covered"))
-                else:
-                    remaining = set() if isinstance(remaining, set) else {}
-                    else_seen = True
-                continue
-
-            if isinstance(subj_type, t.EnumSpec):
-                if not isinstance(arm.type_spec, t.EnumSpec):
-                    continue  # handled by other checks
-                covers = arm.type_spec.valid_leaf_names & remaining
-                if not covers:
-                    errors.append(Error(arm.line_ref,
-                        f"unreachable arm: leaves already covered"))
-                else:
-                    remaining -= covers
-            else:
-                covers = arm_covered_ids(arm.type_spec)
-                if not covers:
-                    errors.append(Error(arm.line_ref,
-                        f"unreachable arm: variant not in match subject or already covered"))
-                else:
-                    for k in covers:
-                        del remaining[k]
-
-        # Exhaustiveness counts INHABITED members only: an arm for a type with
-        # no values is dead code by construction, so an uncovered uninhabited
-        # member (`Never` in an error union) is covered by the laws of physics.
-        # An EXPLICIT arm for it stays legal (it sits in `remaining` until
-        # matched) — writing one documents intent, omitting one costs nothing.
-        # Union members are listed in canonical member order: a set here
-        # printed them in hash order, which no port can reproduce.
-        if not else_seen:
-            uncovered = (remaining if isinstance(remaining, set) else
-                         [key for key, (_, v) in remaining.items()
-                          if not (isinstance(v, t.EnumSpec) and not v.valid_leaf_names)])
-            if uncovered:
-                errors.append(Error(self.line_ref,
-                    f"non-exhaustive match; missing: {missing_name(uncovered)}"))
-
+            errors += arm.check(resolver, expected_type)
+        if value_type.is_concrete():
+            errors += match_coverage.coverage_warnings(self, value_type, resolver)
         return errors
 
     def generate_to(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> g.OperationBundle:
@@ -1060,99 +748,19 @@ class MatchExpression(e.Expression):
         # coerce afterwards.
         return self.generate(resolver, expected_type)
 
-    def __generate_multi(self, resolver, expected_type):
-        """Dispatch over several subjects: each arm is a SEQUENCE of stages,
-        one per position, and _Emitter.arm falls through to the next arm the
-        moment a stage fails — first-match-wins across positions, no decision
-        tree and no duplicated arm bodies."""
-        subjects = [self.subject] + list(self.extra_subjects)
-        bundles, reprs, types, svs = [], [], [], []
-        for i, sub in enumerate(subjects):
-            b = sub.generate(resolver).with_prefix(f"subj{i}")
-            ty = sub.get_type(resolver)
-            bundles.append(b); types.append(ty); svs.append(b.result_var)
-            reprs.append(union_repr.classify(ty, resolver))
-
-        result_type = expected_type if expected_type is not None else self.get_type(resolver)
-        result_var = cg_p.StackVar(result_type.generate(resolver), "result") if result_type else None
-        em = _Emitter(self, resolver, result_type)
-        for b in bundles:
-            em.add(b)
-
-        else_arm = self.__else_arm()
-        for arm in self.arms:
-            pats = [arm.type_spec] + [pos.type_spec for pos in arm.extra]
-            if all(pt is None for pt in pats):
-                continue                                   # the else arm
-            stages = [stage for i in range(len(subjects)) if pats[i] is not None
-                      for stage in reprs[i].position_stages(svs[i], pats[i], resolver)]
-            # Position 0 binds through the arm itself; the rest bind through
-            # their own MatchPos, and all the binding bundles are concatenated
-            # so every name is live in the body.
-            binds = []
-            if pats[0] is not None:
-                b0 = reprs[0].position_bind(em, arm, svs[0], pats[0], types[0], resolver)
-                if b0 is not None:
-                    binds.append(b0)
-            for i, pos in enumerate(arm.extra, start=1):
-                if pos.type_spec is None:
-                    continue
-                pb = reprs[i].position_bind(em, pos, svs[i], pos.type_spec, types[i], resolver)
-                if pb is not None:
-                    binds.append(pb)
-            bind = None
-            if binds:
-                # The bundles MOVE each position's value into its own stack var;
-                # the resolver is the arm's own body scope, which already names
-                # every position.
-                bundle = reduce(lambda x, y: x + y, [b for b, _ in binds])
-                bind = (bundle, arm.body_resolver(resolver))
-            em.arm(arm, stages, bind=bind)
-        em.fallback(else_arm, None, "multi-subject match fell through all arms")
-        return em.finish(result_var)
-
     def generate(self, resolver: g.Resolver, expected_type: t.TypeSpec | None = None) -> g.OperationBundle:
-        if self.extra_subjects:
-            return self.__generate_multi(resolver, expected_type)
-        subj_bundle = self.subject.generate(resolver).with_prefix("subj")
-        subj_type = self.subject.get_type(resolver)
+        subject = self.subject.generate(resolver).with_prefix("subj")
+        value_type = self.subject.get_type(resolver)
         # `result_type` is the shared slot type. A sink supplies it (the union
         # the arms widen into); otherwise the arms already agree and `get_type`
-        # is exact. Each arm body is generated *to* this type (the emitter's
-        # __body widens narrow arms before the join Phi).
+        # is exact. Each arm body is generated *to* this type.
         result_type = expected_type if expected_type is not None else self.get_type(resolver)
         result_var = cg_p.StackVar(result_type.generate(resolver), "result") if result_type else None
-
-        em = _Emitter(self, resolver, result_type)
-        em.add(subj_bundle)
-
-        if isinstance(subj_type, t.BuiltinSpec) and _is_primitive_match_type(subj_type.type_name):
-            self.__gen_primitive_match(em, subj_bundle, subj_type)
-        else:
-            # Enum or union subject: classify once, the repr emits its dispatch.
-            assert isinstance(subj_type, (t.EnumSpec, t.CombinationSpec))
-            union_repr.classify(subj_type, resolver).generate_match(
-                em, subj_bundle, self.arms, self.__else_arm(), resolver)
+        em = _Emitter(result_type)
+        em.add(subject)
+        for k, arm in enumerate(self.arms):
+            steps, bindings = _pattern_steps(arm.pattern, subject.result_var, value_type, resolver, f"pat{k}")
+            bundle = reduce(lambda a, b: a + b, [b for b, _ in bindings]) if bindings else None
+            em.arm(arm, steps, bundle, arm.body_resolver(resolver))
+        em.fallback()
         return em.finish(result_var)
-
-    def __else_arm(self) -> MatchArm | None:
-        """The arm with no pattern at ANY position. `(n, r: String)` is not
-        one: its second position still tests."""
-        return next((arm for arm in self.arms
-                     if arm.type_spec is None and not arm.literals
-                     and all(pos.type_spec is None for pos in arm.extra)), None)
-
-    def __gen_primitive_match(self, em: _Emitter, subj_bundle, subj_type) -> None:
-        """Literal-arm match on a primitive subject: Int (bigint), String (str),
-        or a fixed-width integer (int8..int64 — a char literal is int32).
-        An arm's literals are ALTERNATIVES of one stage: any equality passing
-        enters the arm."""
-        sv = subj_bundle.result_var
-        for arm in (a for a in self.arms if a.literals):
-            idx = em.counter  # peek for the literal bundle prefix only
-            bundles, tests = union_repr.literal_alternative_tests(
-                arm.literals, subj_type.type_name, sv, em.resolver, f"lit{idx}")
-            em.arm(arm, [tests], pre=bundles)
-        em.fallback(self.__else_arm(),
-                    em.bind_subject(self.__else_arm(), subj_type, sv) if self.__else_arm() else None,
-                    "primitive match fell through all arms")

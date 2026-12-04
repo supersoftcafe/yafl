@@ -4,9 +4,10 @@
 # function produces exactly that shape: the ctor body block gets wrapped in the
 # union conversion. _flatten_block_values used to look only through a bare
 # nested block, so the inner block survived to codegen as the outer block's
-# VALUE — which generates with no `s{i}` prefix, letting the inner block's
-# statement paths collide with the outer's (SSA: "body/s1/expr/result defined
-# 2 times"). Found compiling bootstrap/ast_inline.yafl at -O1.
+# VALUE — which then generated with no prefix of its own, letting the inner
+# block's statement paths collide with the outer's (SSA: "body/s1/expr/result
+# defined 2 times"). Found compiling bootstrap/ast_inline.yafl at -O1. A block
+# now names its value apart from its statements, whatever shape it has.
 #
 # One namespace per test: each program as written, its `main` renamed
 # `program`, checked by the [test] beside it.
@@ -41,3 +42,31 @@ fun program(): Int
 
 fun [test("ctor inline under union convert")] check(): None|TestFailure
     ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::InlineFlattenConvert::InlinedCallUnderFieldRead
+
+import System
+import System::Containers
+import System::Test
+
+# The same collision through any other shape: `fold(…).n` inlines fold's body
+# block as the BASE of a field read, which no flattening looks through. The
+# inlined `let accFunc` (a closure capturing `c`) is its s2, as `let c` is the
+# outer block's: the block's value must be named apart from its statements.
+fun make(r: Int): List<Int> => match(r)
+  (*0) => List<Int>()
+  ()   => List<Int>(r)
+
+fun countOf(c: List<Int>): Int => fold(c, 0, (n, x) => n + 1)
+
+fun entries(xs: List<Int>, r: Int): Int
+  let a = r + 1
+  let b = r + 2
+  let c = make(r)
+  ret fold(xs, (k = 0, n = a + b), (st, m) => (k = st.k + 1, n = st.n + m + countOf(c))).n
+
+fun program(): Int => entries(List<Int>(1, 2), 3)
+
+fun [test("an inlined call read by a field keeps its own names")] check(): None|TestFailure
+    ret assertEqInt(program(), 14, "program()")

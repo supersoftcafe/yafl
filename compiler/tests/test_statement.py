@@ -148,7 +148,7 @@ class TestMatchArmCompile(TestCase):
         side_stmt = _DummyStatement(lr)
         body_expr = _ExprWithSideEffect(lr, side_stmt)
         # Else arm (type_spec=None) so only the body path is exercised here.
-        arm = m.MatchArm(lr, None, None, body_expr)
+        arm = m.MatchArm(lr, m.MatchPattern(lr, None, None), body_expr)
         subject = e.IntegerExpression(lr, 0, precision=32)
         match_expr = m.MatchExpression(lr, subject, [arm])
 

@@ -359,7 +359,7 @@ fun deEqMember(e2: PsEnum, dl: DeLeaves)
                      PeTernary(lr, deOp("bool", "yafl_ref_eq",
                                     list2(deEnt(deRef("left", lr)), deEnt(deRef("right", lr))), lr),
                                PeBool(lr, true),
-                               PeMatch(lr, deRef("left", lr), arms, List())),
+                               PeMatch(lr, deRef("left", lr), arms)),
                      "")
   ret PsFun(lr, hashName("`==`", lr), List(), List(),
             funParamsStmt(list2(deParam("left", e2.eName, lr), deParam("right", e2.eName, lr)), lr),
@@ -377,15 +377,12 @@ fun deEqArm(leafName, fields: List<PStmt>, i: Int, many,
   let yn = "y" + String(i)
   let cmp = deFieldsCmp(fields, xn, yn, None, lr)
   let innerArms = many
-    ? list2(PArm(hashName(yn, lr), SNamed(lr, leafName, List()),
-                        cmp, List(), None, lr, List(), inventedAt(lr)), PArm(hashName("o" + String(i), lr),
-                  SNamed(lr, e2.eName, List()),
-                  PeBool(lr, false), List(), None, lr, List(), inventedAt(lr)))
-    : list1(PArm(hashName(yn, lr), SNamed(lr, leafName, List()),
-                 cmp, List(), None, lr, List(), inventedAt(lr)))
-  ret PArm(hashName(xn, lr), SNamed(lr, leafName, List()),
-           PeMatch(lr, deRef("right", lr), innerArms, List()),
-           List(), None, lr, List(), inventedAt(lr))
+    ? list2(PArm(typedPattern(hashName(yn, lr), SNamed(lr, leafName, List()), lr), cmp, None, lr),
+            PArm(typedPattern(hashName("o" + String(i), lr), SNamed(lr, e2.eName, List()), lr), PeBool(lr, false),
+                 None, lr))
+    : list1(PArm(typedPattern(hashName(yn, lr), SNamed(lr, leafName, List()), lr), cmp, None, lr))
+  ret PArm(typedPattern(hashName(xn, lr), SNamed(lr, leafName, List()), lr),
+           PeMatch(lr, deRef("right", lr), innerArms), None, lr)
 
 fun deFieldsCmp(fs: List<PStmt>, xn, yn, acc: PExpr|None, lr) =>
   fold(fs, acc, (a2, x) => deFieldsCmpStep(a2, x, xn, yn, lr))
@@ -417,8 +414,7 @@ fun deHashMember(e2: PsEnum, dl: DeLeaves)
                      PeTernary(lr, deOp("bool", "int32_test_eq",
                                     list2(deEnt(deRef("$dhc", lr)), deEnt(PeInt(lr, 0, 32))), lr),
                                deOp("int32", "yafl_hash_store",
-                                    list2(deEnt(deRef("value", lr)), deEnt(PeMatch(lr, deRef("value", lr),
-                                                         arms, List()))), lr),
+                                    list2(deEnt(deRef("value", lr)), deEnt(PeMatch(lr, deRef("value", lr), arms))), lr),
                                deRef("$dhc", lr)),
                      "")
   ret PsFun(lr, hashName("hashOf", lr), List(), List(),
@@ -435,9 +431,7 @@ fun deHashArm(leafName, fields: List<PStmt>, i,
   let lr = e2.psLine
   let xn = "h" + String(i)
   let acc0 = PeInt(lr, i, 32)
-  ret PArm(hashName(xn, lr), SNamed(lr, leafName, List()),
-           deHashFold(fields, xn, acc0, lr),
-           List(), None, lr, List(), inventedAt(lr))
+  ret PArm(typedPattern(hashName(xn, lr), SNamed(lr, leafName, List()), lr), deHashFold(fields, xn, acc0, lr), None, lr)
 
 fun deHashFold(fs: List<PStmt>, xn, acc, lr) =>
   fold(fs, acc, (a, x) => deHashFoldStep(a, x, xn, lr))

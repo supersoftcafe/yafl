@@ -533,27 +533,35 @@ fun armCountsStep(st: (subj: LinOut, first: Bool, merged: LinCnt), x: PArm, env,
     : cntMerge(st.merged, o.loCnt, lr, o.loErrs)
       |> (m) => (subj = with m(loCnt = st.subj.loCnt), first = false, merged = m.loCnt)
 
+# The arm's body sees every name its pattern binds; each name bound at a
+# linear type, at any depth, takes on the obligations of that type.
 fun oneArmCount(a: PArm, env, r, acc)
-  let bound = armBindsLinear(a, r)
-  let armEnv = bound ? envPut(env, a.armName, armTypeOf(a)) : env
-  let armR = a.armName != "" && a.armName != "_"
-    ? bindingScope(a, a.armType, r)
-    : r
-  let o = linCount(a.armBody, armEnv, armR, acc)
-  if !bound
-    ret o
-  let errs = discharge(a.armName, linLeaves(a.armType, r), o.loCnt.lcCounts,
-                       a.parmLine, false, o.loErrs)
-  ret LinOut(popObligations(linLeaves(a.armType, r), a.armName,
-                            o.loCnt),
-             errs)
+  let lb = linearBindings(a.armPattern, r)
+  let armEnv = fold(lb.lbsBinds, env, (e2, b) => envPut(e2, b.lbName, b.lbSpec))
+  let o = linCount(a.armBody, armEnv, armBodyScope(a, r), union(acc, lb.lbsErrs))
+  ret fold(lb.lbsBinds, o, (o2: LinOut, b: LinBinding) =>
+    LinOut(popObligations(linLeaves(b.lbSpec, r), b.lbName, o2.loCnt),
+           discharge(b.lbName, linLeaves(b.lbSpec, r), o2.loCnt.lcCounts, a.parmLine, false, o2.loErrs)))
 
-fun armBindsLinear(a: PArm, r)
-  ret a.armName != "" && a.armName != "_" && carriesLinearity(a.armType, r)
+# A name a pattern binds at a linear type, and every such name of a pattern
+# with the errors found on the way (linearity.py _linear_bindings).
+class [final] LinBinding(lbName: String, lbSpec: Spec)
+class [final] LinBindings(lbsBinds: List<LinBinding>, lbsErrs: Set<PErr>)
 
-fun armTypeOf(a: PArm) => match(a.armType)
-  (t2: Spec) => t2
-  ()         => STuple(a.parmLine, List())   # unreachable when bound
+# Every name a pattern binds at a linear type, at any depth: each owes its
+# value exactly one use. A linear value is bound once — its parts, or the
+# whole, not both: a pattern that binds a linear value and also binds a linear
+# part of it is an error.
+fun linearBindings(p: PPattern, r: Resolver): LinBindings
+  let parts = fold(p.patFields, LinBindings(List(), Set<PErr>()),
+                   (acc: LinBindings, f: PField) => linearBindings(f.fieldPattern, r)
+                     |> (inner) => LinBindings(concat(acc.lbsBinds, inner.lbsBinds), union(acc.lbsErrs, inner.lbsErrs)))
+  ret match(ownType(p))
+    (sp: Spec) if bindsWrittenName(p) && carriesLinearity(sp, r) => isEmpty(parts.lbsBinds)
+      ? with parts(lbsBinds = list1(LinBinding(p.patName, sp)))
+      : with parts(lbsErrs = add(parts.lbsErrs, PErr(p.patLine,
+          "a linear value is bound with a linear part of it: bind the whole or the parts, not both")))
+    ()                                                    => parts
 
 fun popObligations(ls: List<String>, name, c: LinCnt) =>
   fold(ls, c, (a, x) => cntDrop(a, oblKey(name, x)))

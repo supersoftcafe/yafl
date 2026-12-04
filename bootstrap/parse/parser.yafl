@@ -188,11 +188,6 @@ fun argsClose(b: List<PTupEnt>, rest: Ps): (v: List<PTupEnt>|PFail, rest: Ps)
     ret (b, bump(rest))
   ret (hardFail("expected ',' or ')' in argument list", rest), rest)
 
-fun litsClose(b: List<PLit>, rest: Ps): (v: List<PLit>|PFail, rest: Ps)
-  if atSym(rest, ")")
-    ret (b, bump(rest))
-  ret (softFail("expected ',' or ')' in literal arm", rest), rest)
-
 fun [tail] typeUnionLoop(first: Spec, acc: List<Spec>, lr: PLine, ps: Ps): (v: Spec|PFail, rest: Ps)
   if !atSym(ps, "|")
     let l = acc
@@ -333,7 +328,7 @@ fun attrNameText(t: Token)
   if isIdentTok(t)
     ret t.text
   ret match(t.text)
-    ("where" | "let" | "fun" | "class" | "interface" | "ret" | "import" | "namespace") if isSymTok(t, t.text) =>
+    (*"where" | "let" | "fun" | "class" | "interface" | "ret" | "import" | "namespace") if isSymTok(t, t.text) =>
         t.text
     () => ""
 
@@ -614,11 +609,9 @@ fun parseIsTail(lhs, ps): (v: PExpr|PFail, rest: Ps)
 fun isDesugar(lhs: PExpr, neg, ty)
   let lr = lhs.peLine
   # Two arms: the typed one, then the catch-all — match order is semantics.
-  let arms = prepend(PArm("", ty, PeBool(lr, !neg), List(), None, lr, List(), inventedAt(lr)),
-                     prepend(PArm("", None, PeBool(lr, neg), List(),
-                                  None, lr, List(), inventedAt(lr)),
-                             List()))
-  ret PeMatch(lr, lhs, arms, List())
+  let arms = list2(PArm(typedPattern("", ty, lr), PeBool(lr, !neg), None, lr),
+                   PArm(wildcard(lr), PeBool(lr, neg), None, lr))
+  ret PeMatch(lr, lhs, arms)
 
 # One left-associative binary level over an op set: builds the `` `op` ``
 # call (with the andNot fold) via builders.foldBinary.
@@ -1123,47 +1116,23 @@ fun pinSetArity(t2: PeTuple): PExpr|PFail
   ret failAt("__builtin_pin_set__ takes three arguments: (obj, obj.field, value)", t2.peLine)
 
 # ══ Match ════════════════════════════════════════════════════════════════════
-# Arms mirror MatchArm: a binder arm's name is the destructure target's bare
-# name (pre-@hash), '_' meaning unnamed; literal arms carry expression or
-# range literals; guards ride the arm.
+# A match matches one value: its subject, or the tuple of its subjects — the
+# subject list is a tuple, collapsing like any other (parser.py
+# __parse_match_subject). Each arm is a pattern, a guard and a body.
 
 # The match node's line is its SUBJECT's start (Python's requires-result line).
 fun parseMatch(kwLr: PLine, ps: Ps): (v: PExpr|PFail, rest: Ps)
   if !atSym(ps, "(")
     ret (hardFail("invalid match subject", ps), ps)
   let lr = lineAt(bump(ps))
-  ret hardened(parseSubjects(bump(ps), List()), "invalid match subject")
-    ?> (subs: List<PExpr>, rest: Ps) => !atSym(rest, ")")
-         ? (hardFail("expected ')' after match subject", rest), rest)
-         : matchWithSubjects(subs, lr, bump(rest))
+  ret hardened(parenTerm(ps), "invalid match subject")
+    ?> (subject: PExpr, rest: Ps) => parseArms(subject, lr, rest, List())
 
-# One or more comma-separated subjects. A comma is POSITIONAL everywhere.
-#
-# Written as a match, NOT `?>`: `acc` is a LINEAR builder and the bind's
-# lambda would capture it, which linearity forbids — the builder must be
-# consumed exactly once, on every path. That is why the other builder loops
-# here are matches too.
-fun [tail] parseSubjects(ps: Ps,
-                         acc: List<PExpr>): (v: List<PExpr>|PFail, rest: Ps)
-  let e = parseExpr(ps)
-  ret match(e.v)
-    (f: PFail) => subjectsFail(acc, f, e.rest)
-    (x: PExpr) => atSym(e.rest, ",")
-      ? parseSubjects(bump(e.rest), append(acc, x))
-      : (append(acc, x), e.rest)
-
-fun subjectsFail(b: List<PExpr>, f: PFail, rest: Ps): (v: List<PExpr>|PFail, rest: Ps)
-  ret (f, rest)
-
-fun matchWithSubjects(subs, lr, ps: Ps): (v: PExpr|PFail, rest: Ps) => match(head(subs))
-  (s0: PExpr) => parseArms(s0, dropOne(subs), lr, ps, List())
-  ()          => (hardFail("invalid match subject", ps), ps)
-
-fun [tail] parseArms(subj: PExpr, extra: List<PExpr>, lr: PLine, ps: Ps,
+fun [tail] parseArms(subj: PExpr, lr: PLine, ps: Ps,
               acc: List<PArm>): (v: PExpr|PFail, rest: Ps)
   let t = peek(ps)
   if !isSymTok(t, "(")
-    ret (PeMatch(lr, subj, acc, extra), ps)
+    ret (PeMatch(lr, subj, acc), ps)
   let armPs = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = true)
   let a = parseArm(armPs)
   ret match(a.v)
@@ -1172,34 +1141,135 @@ fun [tail] parseArms(subj: PExpr, extra: List<PExpr>, lr: PLine, ps: Ps,
     # an error, never the start of whatever encloses the match.
     (arm: PArm) => !isEof(peek(a.rest))
       ? (hardFail("extra unexpected characters", a.rest), a.rest)
-      : parseArms(subj, extra, lr, blockExit(a.rest, ps), append(acc, arm))
+      : parseArms(subj, lr, blockExit(a.rest, ps), append(acc, arm))
 
-fun parseArm(ps): (v: PArm|PFail, rest: Ps)
+# An arm's entry list is a pattern like any other, over the match's value.
+fun parseArm(ps: Ps): (v: PArm|PFail, rest: Ps)
   let lr = lineAt(ps)
-  let lits = parseLiteralArmHead(bump(ps))
-  ret match(lits.v)
-    (f: PFail)         => f.hard ? (f, lits.rest) : parseDestructureArm(lr, ps)
-    (list: List<PLit>) => isEmpty(list)
-      ? parseDestructureArm(lr, ps)
-      : parseArmTail("", inventedAt(lr), None, list, lr, lits.rest, List())
+  ret hardened(parseEntries(bump(ps)), "invalid match arm")
+    ?> (es: List<PField>, rest: Ps) => parseArmTail(entriesPattern(es, lr), lr, rest)
 
-fun parseLiteralArmHead(ps): (v: List<PLit>|PFail, rest: Ps)
-  if atSym(ps, ")")
-    ret (List<PLit>(), bump(ps))
-  ret parseLiteralList(ps, List())
+fun parseArmTail(pattern: PPattern, lr: PLine, ps: Ps): (v: PArm|PFail, rest: Ps)
+  if atSym(ps, "if")
+    ret hardened(parseExpr(bump(ps)), "missing guard expression")
+      ?> (guard: PExpr, rest: Ps) => armBody(pattern, guard, lr, rest)
+  ret armBody(pattern, None, lr, ps)
 
-fun [tail] parseLiteralList(ps, acc: List<PLit>): (v: List<PLit>|PFail, rest: Ps)
-  let l = parseMatchLiteral(ps)
+fun armBody(pattern: PPattern, guard: PExpr|None, lr: PLine, ps: Ps): (v: PArm|PFail, rest: Ps)
+  if !atSym(ps, "=>")
+    ret (hardFail("expected '=>' in match arm", ps), ps)
+  ret hardened(parseExpr(bump(ps)), "missing match arm body")
+    ?> (a: PExpr, rest: Ps) => (PArm(pattern, a, guard, lr), rest)
+
+# A match pattern, recursive all the way down (parser.py __parse_match_pattern):
+#   pattern := "*" values                        the value compared
+#            | entries                           the fields of the value's own type
+#            | name [":" type [entries]] ["*" values]
+#                                                a binding (`_`: none), a type test,
+#                                                the fields of that type, and a comparison
+#            | ":" type [entries] ["*" values]   a type test binding nothing
+#   values  := value ("|" value)*                any of them
+#   value   := bound [".." bound] | string       a bound: a number, a char or a name
+#   entries := "(" [entry ("," entry)*] ")"
+#   entry   := [field "="] pattern               positional, then named, as in a call
+# Alternatives are separated by `|`, NOT `,`: a comma is POSITIONAL
+# everywhere, so `(*0, *1)` means "field 0 is 0 and field 1 is 1" and
+# `(*'a' | 'b')` means "either". A bare name is always a binding; a
+# comparison always starts with `*`.
+fun parsePattern(ps: Ps): (v: PPattern|PFail, rest: Ps)
+  let lr = lineAt(ps)
+  if atSym(ps, "*")
+    ret parseCompared(wildcard(lr), bump(ps))
+  if atSym(ps, "(")
+    ret parseEntries(bump(ps))
+      ?> (es: List<PField>, rest: Ps) => (entriesPattern(es, lr), rest)
+  if isIdentTok(peek(ps))
+    ret parseBindingPattern(lr, ps)
+  if atSym(ps, ":")
+    ret parseTypedPattern("", lr, inventedAt(lr), bump(ps))
+  let l = parseMatchValue(ps)
   ret match(l.v)
-    (f: PFail) => (with f(hard = false), l.rest)
-    # Any-of literals are separated by `|`, NOT `,`: a comma is POSITIONAL in
-    # a match arm whatever the subject count, so `(0, 1)` means "position 0 is
-    # 0 and position 1 is 1" and `('a' | 'b')` means "either, one subject".
-    (a: PLit)  => atSym(l.rest, "|")
-      ? parseLiteralList(bump(l.rest), append(acc, a))
-      : litsClose(append(acc, a), l.rest)
+    (f: PFail)  => f.hard ? (f, l.rest) : (softFail("expected a pattern", ps), ps)
+    (a: PValue) => (failAt("a value in a pattern is compared with `*`: write `*` before it", lr), l.rest)
 
-fun parseMatchLiteral(ps): (v: PLit|PFail, rest: Ps)
+# `name`, then `: Type…` and a comparison, as any follow. `_` names nothing,
+# so it declares nothing.
+fun parseBindingPattern(lr: PLine, ps: Ps): (v: PPattern|PFail, rest: Ps)
+  let name = identText(peek(ps)) == "_" ? "" : identText(peek(ps))
+  let nameAt = name == "" ? inventedAt(lr) : lr
+  if !atSym(bump(ps), ":")
+    ret parseMaybeCompared(PPattern(name, None, lr, nameAt, List(), List(), None), bump(ps))
+  ret parseTypedPattern(name, lr, nameAt, bump(bump(ps)))
+
+# `:` already consumed: the type, its fields, and a comparison, as any follow.
+fun parseTypedPattern(name: String, lr: PLine, nameAt: PLine, ps: Ps): (v: PPattern|PFail, rest: Ps) =>
+  hardened(parseType(ps), "missing type")
+    ?> (ty: Spec, rest: Ps) => !atSym(rest, "(")
+         ? parseMaybeCompared(PPattern(name, ty, lr, nameAt, List(), List(), None), rest)
+         : (parseEntries(bump(rest))
+             ?> (es: List<PField>, rest2: Ps) =>
+                  parseMaybeCompared(PPattern(name, ty, lr, nameAt, List(), es, None), rest2))
+
+fun parseMaybeCompared(p: PPattern, ps: Ps): (v: PPattern|PFail, rest: Ps) =>
+  atSym(ps, "*") ? parseCompared(p, bump(ps)) : (p, ps)
+
+# `*` already consumed: the values the pattern compares with.
+fun parseCompared(p: PPattern, ps: Ps): (v: PPattern|PFail, rest: Ps)
+  let l = parseMatchValue(ps)
+  ret match(l.v)
+    (f: PFail)  => (harden(f, "expected a value to compare with after `*`"), l.rest)
+    (a: PValue) => parseValueAlternatives(p, l.rest, list1(a))
+
+fun [tail] parseValueAlternatives(p: PPattern, ps: Ps, acc: List<PValue>): (v: PPattern|PFail, rest: Ps)
+  if !atSym(ps, "|")
+    ret (with p(patValues = acc), ps)
+  let l = parseMatchValue(bump(ps))
+  ret match(l.v)
+    (f: PFail)  => (harden(f, "expected a value after `|`"), l.rest)
+    (a: PValue) => parseValueAlternatives(p, l.rest, append(acc, a))
+
+# `(entry, …)`: the fields of the value's own type. A tuple of one unnamed
+# entry is that entry, as `(x)` is `x`; `()` tests nothing.
+fun entriesPattern(es: List<PField>, lr: PLine): PPattern => match(head(es))
+  (only: PField) if only.fieldName == "" && isEmpty(dropOne(es)) => only.fieldPattern
+  ()                                                             => with wildcard(lr)(patFields = es)
+
+# `entry, …)` — the `(` already consumed. Positional entries come first, named
+# ones after, as in a call.
+fun parseEntries(ps: Ps): (v: List<PField>|PFail, rest: Ps)
+  if atSym(ps, ")")
+    ret (List<PField>(), bump(ps))
+  ret entriesLoop(ps, List())
+
+fun [tail] entriesLoop(ps: Ps, acc: List<PField>): (v: List<PField>|PFail, rest: Ps)
+  let en = parseEntry(ps)
+  ret match(en.v)
+    (f: PFail)  => (f, en.rest)
+    (x: PField) => atSym(en.rest, ",") && !atSym(bump(en.rest), ")")
+      ? entriesLoop(bump(en.rest), append(acc, x))
+      : entriesClose(append(acc, x), atSym(en.rest, ",") ? bump(en.rest) : en.rest)
+
+fun entriesClose(es: List<PField>, ps: Ps): (v: List<PField>|PFail, rest: Ps)
+  if !atSym(ps, ")")
+    ret (softFail("expected ',' or ')' in a pattern", ps), ps)
+  ret match(entryOrderFail(es, false))
+    (f: PFail) => (f, ps)
+    ()         => (es, bump(ps))
+
+fun [tail] entryOrderFail(es: List<PField>, named: Bool): PFail|None => match(head(es))
+  (e: PField) => named && e.fieldName == ""
+    ? failAt("a positional entry cannot follow a named one", e.pfLine)
+    : entryOrderFail(dropOne(es), named || e.fieldName != "")
+  ()          => None
+
+fun parseEntry(ps: Ps): (v: PField|PFail, rest: Ps)
+  let lr = lineAt(ps)
+  let named = isIdentTok(peek(ps)) && atSym(bump(ps), "=")
+  let field = named ? identText(peek(ps)) : ""
+  ret parsePattern(named ? bump(bump(ps)) : ps)
+    ?> (pat: PPattern, rest: Ps) => (PField(field, pat, lr, None), rest)
+
+fun parseMatchValue(ps: Ps): (v: PValue|PFail, rest: Ps)
   let t = peek(ps)
   let lr = lineAt(ps)
   let isStr = match(t.kind)
@@ -1209,19 +1279,22 @@ fun parseMatchLiteral(ps): (v: PLit|PFail, rest: Ps)
     let s = stringTerm(t.text, lr, ps)
     ret match(s.v)
       (f: PFail) => (f, s.rest)
-      (a: PExpr) => (PlExpr(a), s.rest)
+      (a: PExpr) => (PvExpr(a), s.rest)
   let lo = parseMatchBound(ps)
   ret match(lo.v)
     (f: PFail) => (f, lo.rest)
     (a: PExpr) => !atSym(lo.rest, "..")
-      ? (PlExpr(a), lo.rest)
+      ? (PvExpr(a), lo.rest)
       : parseRangeHi(a, lr, bump(lo.rest))
 
-fun parseRangeHi(lo, lr, ps): (v: PLit|PFail, rest: Ps)
+fun parseRangeHi(lo: PExpr, lr: PLine, ps: Ps): (v: PValue|PFail, rest: Ps)
   ret hardened(parseMatchBound(ps), "missing range upper bound")
-    ?> (a: PExpr, rest: Ps) => (PlRange(lo, a, lr), rest)
+    ?> (a: PExpr, rest: Ps) => (PvRange(lo, a, lr), rest)
 
-fun parseMatchBound(ps): (v: PExpr|PFail, rest: Ps)
+# A number, a char or a name (parser.py __parse_match_bound).
+fun parseMatchBound(ps: Ps): (v: PExpr|PFail, rest: Ps)
+  if isIdentTok(peek(ps))
+    ret parseNamed(ps)
   let neg = atSym(ps, "-")
   let base = neg ? bump(ps) : ps
   let t = peek(base)
@@ -1239,63 +1312,9 @@ fun parseMatchBound(ps): (v: PExpr|PFail, rest: Ps)
     (f: PFail) => (f, term.rest)
     (a: PExpr) => (neg ? unaryBuild("-", a, lr) : a, term.rest)
 
-fun parseDestructureArm(lr, ps): (v: PArm|PFail, rest: Ps)
-  ret hardened(parseParams(ps), "invalid match arm")
-    ?> (pl: List<PStmt>, rest: Ps) => armFromTargets(pl, lr, rest)
-
-# One binder at most: its bare name (pre-@) and declared type feed the arm;
-# `_` means unnamed. Zero binders is the else arm.
-# Position 0 lands on the arm; the rest become PPos entries. Arity is checked
-# against the subject count in the check phase, where the count is known — the
-# grammar cannot know it here.
-fun armFromTargets(pl: List<PStmt>, lr, ps): (v: PArm|PFail, rest: Ps) => match(head(pl))
-  (only: PStmt) => armFromBinder(only, posOf(dropOne(pl), lr, List()),
-                                 lr, ps)
-  ()            => parseArmTail("", inventedAt(lr), None, List(), lr, ps, List())
-
-fun posOf(bs: List<PStmt>, lr: PLine, acc: List<PPos>): List<PPos> =>
-  fold(bs, acc, (a, b) => appendPos(a, b, lr))
-
-# Every position carries the ARM's line ref, not the binder's own: the unique
-# name is `name@arm<hash of that line>`, and Python keys all positions of one
-# arm off the arm. Using the binder's line would mint a different hash and the
-# two compilers would emit different C identifiers for the same program.
-fun appendPos(acc: List<PPos>, binder: PStmt, lr: PLine): List<PPos> => match(binder)
-  (l: PsLet) => append(acc,
-                  PPos(bareOf(l.lName) == "_" ? "" : bareOf(l.lName),
-                       l.lType, lr, l.lNameAt))
-  (other)    => acc
-
-fun armFromBinder(binder: PStmt, extra, lr,
-                  ps): (v: PArm|PFail, rest: Ps) => match(binder)
-  (l: PsLet) => parseArmTail(bareOf(l.lName) == "_" ? "" : bareOf(l.lName), l.lNameAt,
-                             l.lType, List(), lr, ps, extra)
-  (other)    => (hardFail("invalid match arm", ps), ps)
-
 fun bareOf(name)
   let at = findByte(name, '@', 0)
   ret at < 0 ? name : slice(name, 0, at)
-
-fun parseArmTail(name, nameAt, ty, lits, lr,
-                 ps, extra): (v: PArm|PFail, rest: Ps)
-  if atSym(ps, "if")
-    ret hardened(parseExpr(bump(ps)), "missing guard expression")
-      ?> (guard: PExpr, rest: Ps) => armBody(name, nameAt, ty, lits, guard, lr, rest, extra)
-  ret armBodyNoGuard(name, nameAt, ty, lits, lr, ps, extra)
-
-fun armBody(name, nameAt, ty, lits, guard,
-            lr, ps, extra): (v: PArm|PFail, rest: Ps)
-  if !atSym(ps, "=>")
-    ret (hardFail("expected '=>' in match arm", ps), ps)
-  ret hardened(parseExpr(bump(ps)), "missing match arm body")
-    ?> (a: PExpr, rest: Ps) => (PArm(name, ty, a, lits, guard, lr, extra, nameAt), rest)
-
-fun armBodyNoGuard(name, nameAt, ty, lits, lr,
-                   ps, extra): (v: PArm|PFail, rest: Ps)
-  if !atSym(ps, "=>")
-    ret (hardFail("expected '=>' in match arm", ps), ps)
-  ret hardened(parseExpr(bump(ps)), "missing match arm body")
-    ?> (a: PExpr, rest: Ps) => (PArm(name, ty, a, lits, None, lr, extra, nameAt), rest)
 
 # ══ Statements ═══════════════════════════════════════════════════════════════
 # Each statement parses inside its own block fence (parselib.block). Named
