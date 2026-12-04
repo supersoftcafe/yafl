@@ -104,9 +104,17 @@ class [final] RunState(heap: Dict<Int, _HeapObject>, nextId: Int, steps: Int, wr
 
 # Why an evaluation stopped (Python's Stop).
 class [final] Stop(reason: String)
-class [final] _Returned(state: RunState, value: Value)
-class [final] _Stopped(reason: String, state: RunState)
-class [final] _Next(frame: _Frame, state: RunState)
+
+# Where one step of a run goes next, or how the run ended. Every outcome
+# carries the state it leaves.
+enum _Outcome(state: RunState)
+  enum _Next(frame: _Frame) # carry on at this frame
+  enum _Returned(value: Value) # the function returned
+  enum _Stopped(reason: String) # the run gave up (a Stop, with its state)
+  # A region's run left it: the label it jumped to ("" for off its end), from
+  # `block`, with its own variables then.
+  enum _Left(label: String, block: String, vars: Dict<String, Value>)
+
 class [final] _Target(function: String, this: Value)
 let emptyState = RunState(Dict(), 0, 0, Set(), -1, stepLimit, Dict())
 
@@ -923,7 +931,7 @@ fun [tail] _nullPattern(app: CgApp, state: RunState, env: Environment, tests: Li
 # ── running functions ────────────────────────────────────────────────────────
 
 fun _stopped(stop: Stop, state: RunState): _Stopped
-  ret _Stopped(stop.reason, state)
+  ret _Stopped(state, stop.reason)
 
 fun _tick(state: RunState): RunState
   ret with state(steps = state.steps + 1)
@@ -967,10 +975,10 @@ fun _slot(app: CgApp, className: String, slot: String): String|None
 fun _call(app: CgApp, state: RunState, depth: Int, name: String, this: Value, args: List<Value>): _Returned|_Stopped
   ret match(appFunction(app, name))
     (function: CgFunction) if function.fnFuture || function.fnBypassAsync || !(function.fnForeignSymbol is None) =>
-        _Stopped(opaque, state)
-    (:CgFunction) if depth >= _depthLimit => _Stopped(_budget, state)
+        _Stopped(state, opaque)
+    (:CgFunction) if depth >= _depthLimit => _Stopped(state, _budget)
     (function: CgFunction) => _run(app, state, depth + 1, function, this, args)
-    () => _Stopped(opaque, state)
+    () => _Stopped(state, opaque)
 
 fun _labels(ops: Array<Op>): Dict<String, Int>
   ret _labelLoop(ops, 0, Dict())
@@ -988,15 +996,14 @@ fun _run(app: CgApp, initial: RunState, depth: Int, function: CgFunction, this: 
     args: List<Value>): _Returned|_Stopped
   let params = cgFieldsOfOrEmpty(function.fnParams)
   if !_hasSize(params, 1 + _count(args))
-    ret _Stopped(opaque, initial)
+    ret _Stopped(initial, opaque)
   let first = head(params) ?? CgField("this", CgDataPointer(false))
   let vars = zipFold(
       dropOne(params), args, put(Dict<String, Value>(), first.fieldName, this),
       (acc, param, arg) => put(acc, param.fieldName, arg))
   ret match(_drive(app, initial, depth, _Frame(function.fnOps, _labels(function.fnOps), vars, 0, "", "", None)))
-    (returned: _Returned) => returned
-    (stopped: _Stopped) => stopped
-    (left: _Left) => _Stopped(opaque, left.state)
+    (left: _Left) => _Stopped(left.state, opaque)
+    (ended: _Returned|_Stopped) => ended
 
 # One run of a stretch of a function's own code (a loop) entered from block
 # `entry`, until it leaves: numbered as a call's run is, so the objects it
@@ -1006,11 +1013,7 @@ fun _runRegion(app: CgApp, initial: RunState, ops: Array<Op>, constants: Constan
   ret match(_drive(app, state, 0, _Frame(ops, _labels(ops), Dict(), 0, entry, "", constants)))
     (left: _Left) => with left(state = with left.state(runFirst = -1))
     (stopped: _Stopped) => with stopped(state = with stopped.state(runFirst = -1))
-    (returned: _Returned) => _Stopped(opaque, with returned.state(runFirst = -1))
-
-# Where a region's run left it: the label it jumped to ("" for off its end),
-# from `block`, with its own variables then.
-class [final] _Left(label: String, block: String, vars: Dict<String, Value>, state: RunState)
+    (returned: _Returned) => _Stopped(with returned.state(runFirst = -1), opaque)
 
 # Run from a frame: a function's to its Return; a region's (`constants` set)
 # to its first jump out of it or off its end. The step loop and the op
@@ -1020,41 +1023,39 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
   fun [tail] step(frame: _Frame, previous: RunState): _Returned|_Stopped|_Left
     let state = _tick(previous)
     if state.steps > state.budget
-      ret _Stopped(_budget, state)
+      ret _Stopped(state, _budget)
     if frame.pc >= size(frame.ops)
-      ret frame.constants is None ? _Stopped(opaque, state) : _Left("", frame.block, frame.vars, state)
+      ret frame.constants is None ? _Stopped(state, opaque) : _Left(state, "", frame.block, frame.vars)
     ret match(execute(frame, state, _envOf(frame), frame.ops[frame.pc], _at(frame, frame.pc + 1)))
       (next: _Next) => step(next.frame, next.state)
-      (returned: _Returned) => returned
-      (stopped: _Stopped) => stopped
-      (left: _Left) => left
+      (ended: _Returned|_Stopped|_Left) => ended
 
   # A jump: within the frame, or, from a region, out of it.
   fun go(frame: _Frame, state: RunState, label: String): _Next|_Left
-    ret !(frame.constants is None) && !contains(frame.labels, label) ? _Left(label, frame.block, frame.vars, state)
-        : _Next(_jump(frame, label), state)
+    ret !(frame.constants is None) && !contains(frame.labels, label) ? _Left(state, label, frame.block, frame.vars)
+        : _Next(state, _jump(frame, label))
 
   # One op: where execution goes next (_Next), or the run's end. Never calls
   # step itself, so a run of any length is a loop, not a recursion.
   fun execute(frame: _Frame, state: RunState, env: Environment, op: Op, next: _Frame): _Next|_Returned|_Stopped|_Left
     ret match(op)
-      (label: OpLabel) => _Next(with next(previousBlock = frame.block, block = label.labelName), state)
+      (label: OpLabel) => _Next(state, with next(previousBlock = frame.block, block = label.labelName))
       (phi: OpPhi) => joinPhis(next, state, list1(phi))
       (store: OpMove) => moveOp(next, state, env, store)
       (jump: OpJump) => go(next, state, jump.jumpName)
       (jump: OpJumpIf) => match(evaluate(app, state, env, jump.jumpIfCondition))
         (condition: IntValue) =>
-            condition.value != 0 != jump.jumpIfInvert ? go(next, state, jump.jumpIfLabel) : _Next(next, state)
+            condition.value != 0 != jump.jumpIfInvert ? go(next, state, jump.jumpIfLabel) : _Next(state, next)
         (stop: Stop) => _stopped(stop, state)
-        () => _Stopped(opaque, state)
+        () => _Stopped(state, opaque)
       (newObject: OpNewObject) => newObjectOp(next, state, env, newObject)
       (call: OpCall) => callOp(next, state, env, call)
       # A loop that returns from its function is not a region's to run.
-      (:OpReturn) if !(frame.constants is None) => _Stopped(opaque, state)
+      (:OpReturn) if !(frame.constants is None) => _Stopped(state, opaque)
       (returnOp: OpReturn) => match(evaluate(app, state, env, returnOp.returnValue))
         (value: Value) => _Returned(state, value)
         (stop: Stop) => _stopped(stop, state)
-      () => _Stopped(opaque, state)
+      () => _Stopped(state, opaque)
 
   # The joined values all read the edge just taken, together.
   fun [tail] joinPhis(frame: _Frame, state: RunState, phis: List<OpPhi>): _Next|_Returned|_Stopped
@@ -1087,8 +1088,8 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
             (source: OpPhiSource) => match(evaluate(app, state, env, source.sourceValue))
               (stop: Stop) => _stopped(stop, state)
               () => None
-            () => _Stopped(opaque, state))
-        ?? _Stopped(opaque, state)
+            () => _Stopped(state, opaque))
+        ?? _Stopped(state, opaque)
 
   fun phiAssign(frame: _Frame, state: RunState, phis: List<OpPhi>, values: List<Value>): _Next|_Returned|_Stopped
     let targets = mapAll(
@@ -1097,8 +1098,8 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
           (variable: RpStackVar) => variable.name
           () => None)
     ret match(targets)
-      (names: List<String>) => _Next(zipFold(names, values, frame, (acc, name, value) => _set(acc, name, value)), state)
-      () => _Stopped(opaque, state)
+      (names: List<String>) => _Next(state, zipFold(names, values, frame, (acc, name, value) => _set(acc, name, value)))
+      () => _Stopped(state, opaque)
 
   fun moveOp(frame: _Frame, state: RunState, env: Environment, store: OpMove): _Next|_Returned|_Stopped
     ret match(store.moveSource)
@@ -1151,29 +1152,29 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
         (ref: HeapRef) => match(get(state.heap, ref.id))
           (heapObject: _HeapObject) => storeThen(
               frame, _putObject(state, ref.id, with heapObject(pinned = false)), env, store.moveTarget, ref)
-          () => _Stopped(opaque, state)
-        () => _Stopped(opaque, state)
+          () => _Stopped(state, opaque)
+        () => _Stopped(state, opaque)
       (stop: Stop) => _stopped(stop, state)
-      () => _Stopped(opaque, state)
+      () => _Stopped(state, opaque)
 
   fun storeThen(frame: _Frame, state: RunState, env: Environment, target: RParam,
       value: Value): _Next|_Returned|_Stopped
     ret match(_store(app, frame, state, env, target, value))
-      (stored: _Stored) => _Next(stored.frame, stored.state)
+      (stored: _Stored) => _Next(stored.state, stored.frame)
       (stop: Stop) => _stopped(stop, state)
 
   fun newObjectOp(frame: _Frame, state: RunState, env: Environment, newObject: OpNewObject): _Next|_Returned|_Stopped
     ret match(appObject(app, newObject.newObjName))
-      (layout: CgObject) if layout.objIsMutable || layout.objIsForeign => _Stopped(opaque, state)
+      (layout: CgObject) if layout.objIsMutable || layout.objIsForeign => _Stopped(state, opaque)
       (layout: CgObject) => match(newObject.newObjSize)
         (count: RParam) => match(evaluate(app, state, env, count))
-          (n: IntValue) if n.value < 0 => _Stopped(opaque, state)
-          (n: IntValue) if n.value * 8 > _dataLimit => _Stopped(_large, state)
+          (n: IntValue) if n.value < 0 => _Stopped(state, opaque)
+          (n: IntValue) if n.value * 8 > _dataLimit => _Stopped(state, _large)
           (n: IntValue) => allocate(frame, state, env, newObject, true, n.value, _zero(_elementType(layout)))
           (stop: Stop) => _stopped(stop, state)
-          () => _Stopped(opaque, state)
+          () => _Stopped(state, opaque)
         () => allocate(frame, state, env, newObject, false, 0, NoValue())
-      () => _Stopped(opaque, state)
+      () => _Stopped(state, opaque)
 
   fun allocate(frame: _Frame, state: RunState, env: Environment, newObject: OpNewObject, isArray: Bool, n: Int,
       zero: Value): _Next|_Returned|_Stopped
@@ -1192,11 +1193,11 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
 
   fun plainCall(frame: _Frame, state: RunState, env: Environment, call: OpCall): _Next|_Returned|_Stopped
     if call.callImpure || _impureTarget(call.callFunction)
-      ret _Stopped(_effect, state)
+      ret _Stopped(state, _effect)
     ret match(callTarget(state, env, call))
       (returned: _Returned) => match(call.callRegister)
         (register: RParam) => storeThen(frame, returned.state, env, register, returned.value)
-        () => _Next(frame, returned.state)
+        () => _Next(returned.state, frame)
       (stopped: _Stopped) => stopped
 
   fun pinOp(frame: _Frame, state: RunState, env: Environment, call: OpCall, symbol: String): _Next|_Returned|_Stopped
@@ -1210,7 +1211,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
     ret match(target, call.callRegister)
       (object: Value, register: RParam) => storeThen(
           frame, state, env, register, symbol == "yafl_pin" ? object : StructValue(List(), Dict()))
-      (:Value, _) => _Next(frame, state)
+      (:Value, _) => _Next(state, frame)
       (stop: Stop, _) => _stopped(stop, state)
 
   fun callTarget(state: RunState, env: Environment, call: OpCall): _Returned|_Stopped
