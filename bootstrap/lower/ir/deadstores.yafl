@@ -7,82 +7,45 @@
 # in any op are pruned (cpPruneStackVars — Python's two passes share the same
 # reads-or-writes rule). Reads INCLUDE saved_vars — a var alive across a
 # suspension is read by the state machine even when no op reads it directly.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::DeadStores
 
 import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir
 import Bootstrap::StdlibCandidates
 
+# Remove dead StackVar assignments from all functions.
+fun eliminateDeadStores(app: CgApp): CgApp
+  # One function's dead stores, to a fixed point: dropping one store can
+  # orphan another.
+  fun [tail] eliminateFunction(function: CgFunction): CgFunction
+    let reads = collectReads(function.fnOps)
+    let walked = fold(
+        function.fnOps, (ops = Array<Op>(), changed = false),
+        (acc, op) => match(op)
+          # A Move to an unread local drops entirely, unless it is kept for
+          # its effect.
+          (:OpMove(moveTarget = variable: RpStackVar, moveKeep = *false)) if !setHas(reads, variable.name) => (
+              ops = acc.ops, changed = true)
+          # A Call keeps its effect but loses the unread register, recording
+          # the result type for emission.
+          (call: OpCall(callRegister = register: RpStackVar)) if !setHas(reads, register.name) => (
+              ops = push(acc.ops, with call(callRegister = None, callResultType = rpGetType(register))), changed = true)
+          () => (ops = push(acc.ops, op), changed = acc.changed))
+    ret walked.changed ? eliminateFunction(cpPruneStackVars(function, walked.ops)) : function
 
+  # Every local any op reads, its saved vars included: a var alive across a
+  # suspension is read by the state machine even when no op reads it.
+  fun collectReads(ops: Array<Op>): StrSet
+    ret fold(
+        ops, setEmpty(),
+        (reads, op) => fold(values(op.opSavedVars), fold(opGetLiveVars(op).reads, reads, addLocal), addLocal))
 
-fun eliminateDeadStores(a: CgApp): CgApp => appWithFunctions(a, powerMap(appFunctions(a), dsFunction))
+  fun addLocal(reads: StrSet, param: RParam): StrSet
+    ret match(param)
+      (variable: RpStackVar) => setAdd(reads, variable.name)
+      () => reads
 
-fun [tail] dsFunction(f): CgFunction
-  let out = dsOnce(f)
-  ret out.changed ? dsFunction(out.fn) : f
-
-# All StackVar names ever READ across all ops — the get_live_vars reads half,
-# plus every op's saved_vars. Dict-backed SET (Python's is a set; user ruling
-# 2026-07-22: lookups are dict-backed).
-fun dsCollectReads(ops: Array<Op>) => fold(ops, Dict(), dsOpReads)
-
-fun dsOpReads(acc: Dict<String, Bool>, op: Op): Dict<String, Bool>
-  ret fold(values(op.opSavedVars),
-           fold(opGetLiveVars(op).reads, acc, dsAddStackVarName),
-           dsAddStackVarName)
-
-fun dsAddStackVarName(acc, rp) => match(rp)
-  (sv: RpStackVar) => put(acc, sv.name, true)
-  (o: RParam)      => acc
-
-fun dsIsRead(reads: Dict<String, Bool>, name: String) => !(get(reads, name) is None)
-
-fun dsOnce(f: CgFunction): (fn: CgFunction, changed: Bool)
-  let reads = dsCollectReads(f.fnOps)
-  let walked = dsWalk(arrayStream(f.fnOps), reads,
-                        Array<Op>(), false)
-  ret walked.changed
-    ? (cpPruneStackVars(f, walked.ops), true)
-    : (f, false)
-
-# Stream-driven (storage-agnostic): swapping the container is one source
-# construction in dsOnce, not a walk rewrite. Error arm unreachable: Never.
-fun [tail] dsWalk<S>(s: S, reads: Dict<String, Bool>,
-                     acc: Array<Op>,
-                     changed): (ops: Array<Op>, changed: Bool) where Stream<S, Op, Never>
-  let r = streamNext<S, Op, Never>(s)
-  ret match(r.value)
-    (ok: Ok<Op | None, Never>) => match(ok.value)
-      (cur: Op) => dsStep(cur, reads)
-        |> (step) => match(step.op)
-          (kept: Op) => dsWalk(r.stream, reads, push(acc, kept),
-                               changed || step.changed)
-          ()         => dsWalk(r.stream, reads, acc, true)
-      (n: None) => (acc, changed)
-    (er: Error<Op | None, Never>) => (acc, changed)
-
-# The per-op decision: the op to keep (possibly rewritten) or None to drop,
-# plus whether anything changed.
-fun dsStep(op, reads: Dict<String, Bool>): (op: Op|None, changed: Bool) => match(op)
-  (m: OpMove)         => dsStepMove(m, reads)
-  (c: OpCall)         => dsStepCall(c, reads)
-  (o: Op)             => (op, false)
-
-fun dsStepMove(m: OpMove, reads: Dict<String, Bool>): (op: Op|None, changed: Bool)
-  ret match(m.moveTarget)
-    (sv: RpStackVar) => !dsIsRead(reads, sv.name) && !m.moveKeep
-      ? (None, true)
-      : (m, false)
-    (o: RParam)      => (m, false)
-
-fun dsStepCall(c: OpCall, reads: Dict<String, Bool>): (op: Op|None, changed: Bool)
-  ret match(c.callRegister)
-    (r0: RParam) => match(r0)
-      (sv: RpStackVar) => !dsIsRead(reads, sv.name)
-        ? (with c(callRegister = None,
-                  callResultType = rpGetType(r0)), true)
-        : (c, false)
-      (o: RParam)      => (c, false)
-    ()           => (c, false)
+  ret appWithFunctions(app, powerMap(appFunctions(app), eliminateFunction))
