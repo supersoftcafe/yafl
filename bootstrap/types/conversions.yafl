@@ -51,6 +51,8 @@ fun needsConv(r, source, target)
     ret tupleSingle(target)
   if isUnion(target)
     ret intoUnion(r, source, target, su, tu)
+  if isUnion(source) && levelsOf(source, target)
+    ret true
   # A genuine 1-tuple WRAPPER of the target: unwrap.
   ret isWrapperOf(source, tu)
 
@@ -149,6 +151,16 @@ fun intoUnion(r, source, target,
   # An ordinary value boxes in when a member holds it: the member it IS, or
   # the enum member its level descends from.
   ret memberHolding(reprMembersOf(unionMembers(target)), source) is HeldMember
+
+# True when `target` is an enum level and every member of the union `source` is
+# a level it holds (`Car|Boat` into `Thing`): the value is one of them, each
+# already in the enum's representation, but the union keeps them apart in its own.
+fun levelsOf(source: Spec, target: Spec): Bool
+  ret match(target)
+    (parent: SEnum) => all(reprMembersOf(unionMembers(source)), (member) => match(member)
+      (level: SEnum) => holds(parent, level)
+      () => false)
+    () => false
 
 # ── the union's matching tuple variant ──────────────────────────────────────
 # THE single home for this match: the decision (here), the emission (coerce)

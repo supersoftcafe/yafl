@@ -256,3 +256,95 @@ fun program(): Int
 
 fun [test("a declared union of levels is not widened to their parent")] check(): None|TestFailure
     ret assertEqInt(program(), 3, "program()")
+
+
+namespace CompilerTests::EnumMemberLevels::SiblingUnionReturnsAsTheParent
+
+import System
+import System::Test
+
+enum Thing(id: Int)
+  enum Automobile(wheels: Int)
+    enum Car(seats: Int)
+    enum Lorry(axles: Int)
+  enum Boat(hulls: Int)
+
+fun [inline(never)] pick(b: Bool): Car|Boat
+  ret b ? Car(1, 4, 5) : Boat(2, 3)
+
+fun [inline(never)] widen(b: Bool): Thing
+  ret pick(b)
+
+fun [inline(never)] count(x: Thing): Int
+  ret match(x)
+    (c: Car) => c.seats
+    (l: Lorry) => l.axles
+    (b: Boat) => b.hulls * 10
+
+fun program(): Int
+  ret widen(true).id * 100 + count(widen(true)) + count(widen(false)) * 1000
+
+fun [test("a union of sibling levels converts to their parent")] check(): None|TestFailure
+    ret assertEqInt(program(), 30105, "program()")
+
+
+namespace CompilerTests::EnumMemberLevels::SiblingUnionArmJoinsTheParent
+
+import System
+import System::Test
+
+enum Thing(id: Int)
+  enum Automobile(wheels: Int)
+    enum Car(seats: Int)
+    enum Lorry(axles: Int)
+  enum Boat(hulls: Int)
+
+fun [inline(never)] pick(b: Bool): Car|Boat
+  ret b ? Car(1, 4, 5) : Boat(2, 3)
+
+fun [inline(never)] choose(n: Int): Thing
+  ret match(n)
+    (*0) => Lorry(3, 6, 2)
+    () => pick(n > 1)
+
+fun [inline(never)] count(x: Thing): Int
+  ret match(x)
+    (c: Car) => c.seats
+    (l: Lorry) => l.axles
+    (b: Boat) => b.hulls * 10
+
+fun program(): Int
+  ret count(choose(0)) + count(choose(1)) * 100 + count(choose(2)) * 10000
+
+fun [test("a match arm of sibling levels joins an arm of their parent")] check(): None|TestFailure
+    ret assertEqInt(program(), 53002, "program()")
+
+
+namespace CompilerTests::EnumMemberLevels::HeapSiblingUnionReturnsAsTheParent
+
+import System
+import System::Test
+
+enum Thing(id: Int)
+  enum Automobile(wheels: Int)
+    enum Car(seats: Int, tow: Thing|None)
+    enum Lorry(axles: Int)
+  enum Boat(hulls: Int, tender: Thing|None)
+
+fun [inline(never)] pick(b: Bool): Car|Boat
+  ret b ? Car(1, 4, 5, None) : Boat(2, 3, None)
+
+fun [inline(never)] widen(b: Bool): Thing
+  ret pick(b)
+
+fun [inline(never)] count(x: Thing): Int
+  ret match(x)
+    (c: Car) => c.seats
+    (l: Lorry) => l.axles
+    (b: Boat) => b.hulls * 10
+
+fun program(): Int
+  ret widen(true).id * 100 + count(widen(true)) + count(widen(false)) * 1000
+
+fun [test("a union of heap sibling levels converts to their parent")] check(): None|TestFailure
+    ret assertEqInt(program(), 30105, "program()")

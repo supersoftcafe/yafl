@@ -393,11 +393,52 @@ fun emitTargetOther(value, source, target, r)
     ? bundleValue(value)
     : emitTargetOtherUnequal(value, source, target, r)
 
-fun emitTargetOtherUnequal(value, source, target, r) => isUnion(target)
-  ? emitIntoUnionTarget(value, source, target, r)
-  : ((isTuple(source) && tupleSingle(source))
-      ? emitConversionForField(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
-      : bundleValue(value))
+fun emitTargetOtherUnequal(value, source, target, r)
+  if isUnion(target)
+    ret emitIntoUnionTarget(value, source, target, r)
+  if isUnion(source) && levelsOf(source, target)
+    ret levelsIntoParent(value, source, target, r)
+  ret (isTuple(source) && tupleSingle(source))
+    ? emitConversionForField(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
+    : bundleValue(value)
+
+# A union of levels of one enum (`Car|Boat`) as their parent level (`Thing`):
+# the member the value holds, found as a parent-level arm over sibling members
+# finds it (reprEntries), each one's value joined by a Phi. Every member is a
+# level of the target, so one always matches.
+fun levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  # One entry: its stages in turn, the last passing reaching its hit label,
+  # which jumps to the join; any failing goes on to the next entry.
+  fun entryOps(ops: Array<Op>, entry: Entry, k: Int): Array<Op>
+    let miss = "level_miss" + String(k)
+    ret push<Op>(push<Op>(stageOps(ops, entry.enStages, k, 0, miss), OpJump(Dict(), "level_join")),
+                 OpLabel(Dict(), miss))
+
+  fun [tail] stageOps(ops: Array<Op>, stages: List<List<RParam>>, k: Int, n: Int, miss: String): Array<Op>
+    ret match(head(stages))
+      (guards: List<RParam>) => stageOps(
+          guardOps(ops, guards, isEmpty(dropOne(stages)) ? hitLabel(k) : "level_" + String(k) + "_" + String(n), miss),
+          dropOne(stages), k, n + 1, miss)
+      () => ops
+
+  fun guardOps(ops: Array<Op>, guards: List<RParam>, passed: String, miss: String): Array<Op>
+    ret fold(guards, ops, (acc, guard) => push<Op>(acc, OpJumpIf(Dict(), passed, guard, false)))
+        |> (tested) => push<Op>(push<Op>(tested, OpJump(Dict(), miss)), OpLabel(Dict(), passed))
+
+  fun hitLabel(k: Int): String => "level_hit" + String(k)
+
+  let entries = reprEntries(classifyRepr(source, r), value, target, r)
+  let result = RpStackVar(specGenerate(target, r), "level_result")
+  let entered = fold(
+      entries, (k = 0, ops = Array<Op>(), sources = List<OpPhiSource>()),
+      (acc, entry) => (k = acc.k + 1, ops = entryOps(acc.ops, entry, acc.k),
+          sources = append(acc.sources, OpPhiSource(hitLabel(acc.k), entry.enValue))))
+  let ops = pushAll<Op>(
+      entered.ops,
+      arrayOf<Op>(
+          OpAbort(Dict(), "a union of enum levels held none of them"), OpLabel(Dict(), "level_join"),
+          OpPhi(Dict(), result, entered.sources)))
+  ret GBundle(list1(result), ops, result, List(), List())
 
 fun emitIntoUnionTarget(value, source, target, r) => isTuple(source)
   ? emitTupleSourceIntoUnion(value, source, target, r)

@@ -13,8 +13,9 @@ story:
   needs_conversion(src, tgt)   THE decision predicate, shared by the insertion
                                and by Expression.generate_to's assertion
   emit_conversion(value, …)    the emission engine: tag-pack a variant into a
-                               union, widen union→union, rebuild a wider tuple,
-                               or materialise a zero of the target for the
+                               union, widen union→union, take a union of enum
+                               levels as their parent level, rebuild a wider
+                               tuple, or materialise a zero of the target for the
                                uninhabited `Never` (dead code, shape only)
   matching_tuple_variant(…)    the one spelling of "which union variant does
                                this tuple fit"
@@ -29,6 +30,7 @@ from dataclasses import dataclass
 from langtools import checked_cast
 from parsing.parselib import Error
 
+import codegen.ops as cg_o
 import codegen.param as cg_p
 
 import pyast.resolver as g
@@ -218,11 +220,20 @@ def needs_conversion(source: t.TypeSpec | None, target: t.TypeSpec | None,
             # reports that, not us (test_union_return_shape).
             return t.trivially_assignable_equals(resolver, target, source) is True
         return target.member_holding(source) is not None
+    if isinstance(target, t.EnumSpec) and isinstance(source, t.CombinationSpec):
+        return _levels_of(source, target)
     if (isinstance(source, t.TupleSpec) and len(source.entries) == 1
             and source.entries[0].type is not None
             and source.entries[0].type.as_unique_id_str() == tu):
         return True         # a genuine 1-tuple WRAPPER of the target: UNWRAP
     return False
+
+
+def _levels_of(source: t.CombinationSpec, target: t.EnumSpec) -> bool:
+    """True when every member of `source` is a level of the enum `target`
+    holds (`Car|Boat` into `Thing`): the value is one of them, each already in
+    the enum's representation, but the union keeps them apart in its own."""
+    return all(isinstance(m, t.EnumSpec) and target.holds(m) for m in source.repr_members())
 
 
 def _binds_by_name(source: t.TypeSpec, target: t.TypeSpec, resolver: g.Resolver) -> bool:
@@ -309,6 +320,9 @@ def emit_conversion(value, source: t.TypeSpec | None, target: t.TypeSpec | None,
                 union_repr.classify(source, resolver), value, resolver)
         return _pack_variant(value, source, target, resolver)
 
+    if isinstance(target, t.EnumSpec) and isinstance(source, t.CombinationSpec) and _levels_of(source, target):
+        return _levels_into_parent(value, source, target, resolver)
+
     if isinstance(source, t.TupleSpec) and len(source.entries) == 1:
         # 1-tuple into a bare element slot: read the single field and convert
         # the element the rest of the way.
@@ -316,6 +330,29 @@ def emit_conversion(value, source: t.TypeSpec | None, target: t.TypeSpec | None,
         return emit_conversion(inner, source.entries[0].type, target, resolver)
 
     return _passthrough(value)
+
+
+def _levels_into_parent(value, source: t.CombinationSpec, target: t.EnumSpec,
+                       resolver: g.Resolver) -> g.OperationBundle:
+    """A union of levels of one enum (`Car|Boat`) as their parent level
+    (`Thing`): the member the value holds, found as a parent-level arm over
+    sibling members finds it (UnionRepr.entries), each one's value joined by
+    a Phi. Every member is a level of the target, so one always matches."""
+    entries = union_repr.classify(source, resolver).entries(value, target, resolver)
+    result = cg_p.StackVar(target.generate(resolver), "level_result")
+    ops: list = []
+    sources = []
+    for k, entry in enumerate(entries):
+        hit, miss = f"level_hit{k}", f"level_miss{k}"
+        for n, guards in enumerate(entry.stages):
+            passed = hit if n == len(entry.stages) - 1 else f"level_{k}_{n}"
+            ops += [cg_o.JumpIf(passed, guard) for guard in guards]
+            ops += [cg_o.Jump(miss), cg_o.Label(passed)]
+        ops += [cg_o.Jump("level_join"), cg_o.Label(miss)]
+        sources.append((hit, entry.value))
+    ops += [cg_o.Abort(reason="a union of enum levels held none of them"),
+            cg_o.Label("level_join"), cg_o.Phi(target=result, sources=tuple(sources))]
+    return g.OperationBundle(stack_vars=(result,), operations=tuple(ops), result_var=result)
 
 
 # ---------------------------------------------------------------------------
