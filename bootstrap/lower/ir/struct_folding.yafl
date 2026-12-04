@@ -7,35 +7,32 @@
 # then falls to deadstores. Runs in the pre-async fixpoint at -O1+.
 # Phi-safe: substitution only at read positions, no labels touched; Phi/Call-
 # defined locals are unknown by construction.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::StructFolding
 
 import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir
 import Bootstrap::StdlibCandidates
 
+fun foldStructReads(app: CgApp): CgApp
+  # A field read off a local whose only definition packs a NewStruct: the
+  # packed field's value, when it is simple enough to duplicate.
+  fun replacer(param: RParam, defs: SsaDefs): RParam
+    ret match(param)
+      (read: RpStructField(structVal = local: RpStackVar)) => match(resolveValue(local, defs, sdMaxChase()))
+        (packed: RpNewStruct) => match(firstWhere(
+            packed.values, (named) => named.name == read.field && sdIsDuplicable(named.value)))
+          (field: RpNamedValue) => field.value
+          () => param
+        () => param
+      () => param
 
+  fun foldFunction(function: CgFunction): CgFunction
+    let defs = singleDefs(function)
+    ret cgFunctionWith(
+        function, map(function.fnOps, (op) => opReplaceParams(op, (param) => replacer(param, defs))),
+        function.fnStackVars)
 
-fun foldStructReads(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(a), sfoFunction))
-
-fun sfoFunction(f: CgFunction)
-  let defs = singleDefs(f)
-  ret cgFunctionWith(f, map(f.fnOps,
-                            (op) => opReplaceParams(op,
-                              (p) => sfoReplace(p, defs))),
-                     f.fnStackVars)
-
-fun sfoReplace(p, defs: SsaDefs) => match(p)
-  (sf: RpStructField) => match(sf.structVal)
-    (sv: RpStackVar) => sfoFold(sf, sv, defs)
-    (o: RParam)      => p
-  (o: RParam)         => p
-
-fun sfoFold(sf, sv, defs: SsaDefs): RParam => match(resolveValue(sv, defs, sdMaxChase()))
-  (ns: RpNewStruct) => sfoField(ns.values, sf)
-  ()                => sf
-
-fun sfoField(vs: List<RpNamedValue>, sf: RpStructField) => match(firstWhere(vs, (v) => v.name == sf.field && sdIsDuplicable(v.value)))
-  (v: RpNamedValue) => v.value
-  ()                => sf
+  ret appWithFunctions(app, powerMap(appFunctions(app), foldFunction))
