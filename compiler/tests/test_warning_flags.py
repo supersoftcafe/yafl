@@ -9,7 +9,7 @@ from tests.testutil import TimedTestCase as TestCase
 class TestResolveEnabledWarnings(TestCase):
     def test_default_set_is_everything_but_unused_parameter(self):
         self.assertEqual(
-            {"unused-variable", "discarded-value", "fragile-base"},
+            {"unused-variable", "discarded-value", "fragile-base", "non-exhaustive-match", "unreachable-arm"},
             set(wf.resolve_enabled_warnings([])))
 
     def test_wname_enables_one(self):
