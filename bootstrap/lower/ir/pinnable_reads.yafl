@@ -26,7 +26,7 @@
 #
 # Runs after async_lower, so every RpObjectField the pipeline can produce is
 # already in place.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::PinnableReads
 
 import System
 import System::Containers
@@ -34,49 +34,36 @@ import System::Containers
 import Bootstrap::Ir
 import Bootstrap::StdlibCandidates
 
+fun resolvePinnableReads(app: CgApp): CgApp
+  # A FRESH store needs no resolve: the object was allocated moments ago on a
+  # thread-private page, straight-line before this store, so it cannot have
+  # been relocated yet. The only other exemption is a pointer that is ALREADY
+  # an object_resolve wrap (idempotency): exempting any RuntimeInvoke would
+  # silently omit the barrier if a runtime call ever returned a pinnable
+  # pointer, and an extra resolve is merely redundant while a missing one is
+  # a stale read.
+  fun rewrite(param: RParam, pinnable: StrSet): RParam
+    ret match(param)
+      (:RpObjectField(fresh = *true)) => param
+      (:RpObjectField(pointer = :RpRuntimeInvoke(function = *"object_resolve"))) => param
+      (field: RpObjectField) if setHas(pinnable, field.objectName) => with field(pointer = wrap(field.pointer))
+      # A [pinnable] ARRAY class's element read (`a[i]`): the base pointer
+      # resolves for the same reason — the elements and the sealed length are
+      # late-pin written, so a stale base reads pre-write slots.
+      (:RpArrayElement(pointer = :RpRuntimeInvoke(function = *"object_resolve"))) => param
+      (element: RpArrayElement) if setHas(pinnable, element.objectName) => with element(pointer = wrap(element.pointer))
+      () => param
 
-fun resolvePinnableReads(a): CgApp
-  let names = prNames(appObjects(a), setEmpty())
-  ret setIsEmpty(names)
-    ? a
-    : appWithFunctions(a, powerMap(appFunctions(a),
-                              (f) => prFunction(f, names)))
+  fun wrap(pointer: RParam): RParam
+    ret RpRuntimeInvoke("object_resolve", RpNewStruct(list1(RpNamedValue("o", pointer))), CgDataPointer(false))
 
-fun prNames(os: List<CgObject>, acc) => fold(os, acc, (a, o) => o.objIsPinnable
-                                                    ? setAdd(a, o.objName)
-                                                    : a)
-
-fun prFunction(f: CgFunction, names: StrSet)
-  let ops = map(f.fnOps,
-                (op) => opReplaceParams(op, (p) => prRewrite(p, names)))
-  ret with f(fnOps = ops)
-
-fun prRewrite(p, names: StrSet) => match(p)
-  (x: RpObjectField)  => prRewriteField(x, names)
-  (x: RpArrayElement) => prRewriteElement(x, names)
-  (o: RParam)         => p
-
-# A [pinnable] ARRAY class's element read (`a[i]`): the base pointer resolves
-# for the same reason — the elements and the sealed length are late-pin
-# written, so a stale base reads pre-write slots (pinnable_reads.py).
-fun prRewriteElement(x: RpArrayElement, names: StrSet)
-  ret !setHas(names, x.objectName) || prAlreadyResolved(x.pointer)
-    ? x
-    : with x(pointer = RpRuntimeInvoke("object_resolve",
-                                     RpNewStruct(list1(
-                                         RpNamedValue("o", x.pointer))),
-                                     CgDataPointer(false)))
-
-# A FRESH store needs no resolve: the object was allocated moments ago on a
-# thread-private page, straight-line before this store, so it cannot have been
-# relocated yet.
-fun prRewriteField(x: RpObjectField, names: StrSet)
-  ret !setHas(names, x.objectName) || x.fresh || prAlreadyResolved(x.pointer)
-    ? x
-    : with x(pointer = RpRuntimeInvoke("object_resolve",
-                                       RpNewStruct(list1(RpNamedValue("o", x.pointer))),
-                                       CgDataPointer(false)))
-
-fun prAlreadyResolved(p) => match(p)
-  (x: RpRuntimeInvoke) => x.function == "object_resolve"
-  (o: RParam)          => false
+  let pinnable = fold(
+      appObjects(app), setEmpty(), (names, object) => object.objIsPinnable ? setAdd(names, object.objName) : names)
+  if setIsEmpty(pinnable)
+    ret app
+  ret appWithFunctions(
+      app,
+      powerMap(
+          appFunctions(app),
+          (function) => with function(
+              fnOps = map(function.fnOps, (op) => opReplaceParams(op, (param) => rewrite(param, pinnable))))))
