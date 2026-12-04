@@ -492,17 +492,17 @@ fun _constant(app: CgApp, param: RParam): Value|Stop
     (variable: RpGlobalVar) => globalValue(app, variable.name)
     (struct: RpNewStruct) => _constantStruct(app, struct.values)
     (struct: RpNewStructTyped) => _constantStruct(app, struct.values)
-    (function: RpGlobalFunction) if !function.external && function.cSymbol is None => _constantFunction(app, function)
+    (function: RpGlobalFunction(external = *false, cSymbol = :None)) => _constantFunction(app, function)
     (field: RpFunField) => _constantFunField(app, field)
     () => Stop(opaque)
 
 # A closure's word in a static: how emit writes a CodeWord.
 fun _constantFunField(app: CgApp, field: RpFunField): Value|Stop
   ret match(field.ffFun)
-    (function: RpGlobalFunction) if function.external || !(function.cSymbol is None) => Stop(opaque)
-    (function: RpGlobalFunction) if field.ffPart == "f" => CodeWord(function.name)
-    (:RpGlobalFunction(object = environment: RParam)) => _constant(app, environment)
-    (:RpGlobalFunction) => NullValue()
+    (function: RpGlobalFunction(external = *false, cSymbol = :None)) => match(field.ffPart, function.object)
+      (*"f", _) => CodeWord(function.name)
+      (_, environment: RParam) => _constant(app, environment)
+      () => NullValue()
     () => Stop(opaque)
 
 fun _constantFunction(app: CgApp, function: RpGlobalFunction): Value|Stop
@@ -538,7 +538,7 @@ fun _homed(init: RParam): Bool
 
 fun globalValue(app: CgApp, name: String): Value|Stop
   ret match(appGlobal(app, name))
-    (global: CgGlobal) if !isNoneStr(global.globalLazyInitFunction) => Stop(opaque)
+    (:CgGlobal(globalLazyInitFunction = :String)) => Stop(opaque)
     (:CgGlobal(globalObjectName = objectName: String, globalInit = :RParam)) if !_isStubName(objectName) => StaticRef(
         name)
     (:CgGlobal(globalObjectName = :String)) => Stop(opaque)
@@ -552,7 +552,7 @@ class [final] _Static(layout: CgObject, fields: Dict<String, Value>, items: List
 fun _staticFields(app: CgApp, name: String): _Static|Stop
   ret match(appGlobal(app, name))
     (global: CgGlobal) => match(appObject(app, global.globalObjectName ?? ""), global.globalInit)
-      (layout: CgObject, init: RpNewStruct) if !layout.objIsMutable && !layout.objIsForeign => _decodeStatic(
+      (layout: CgObject(objIsMutable = *false, objIsForeign = *false), init: RpNewStruct) => _decodeStatic(
           app, dropOne(_layoutFields(layout)), init.values, _Static(layout, Dict(), None))
       () => Stop(opaque)
     () => Stop(opaque)
@@ -738,7 +738,7 @@ fun constructions(ops: Array<Op>, once: StrSet): List<Construction>
 # class, so no construction of that class is one.
 fun _writtenElsewhere(names: Set<String>, op: Op, constructed: Dict<String, Bool>, allocated: Set<String>): Set<String>
   ret match(op)
-    (:OpMove(moveTarget = field: RpObjectField)) if field.fresh && !field.fill => names
+    (:OpMove(moveTarget = :RpObjectField(fresh = *true, fill = *false))) => names
     (:OpMove(moveTarget = :RpObjectField(pointer = register: RpStackVar))) if contains(constructed, register.name)
         || contains(allocated, register.name) => names
     (:OpMove(moveTarget = field: RpObjectField)) => add(names, field.objectName)
@@ -775,8 +775,7 @@ fun _buildConstruction(app: CgApp, state: RunState, constants: Constants, constr
   let env = ConstantsEnv(constants, setEmpty())
   let newObject = construction.newObject
   ret match(appObject(app, newObject.newObjName))
-    (layout: CgObject) if layout.objIsMutable || layout.objIsForeign => Stop(opaque)
-    (layout: CgObject) => match(newObject.newObjSize)
+    (layout: CgObject(objIsMutable = *false, objIsForeign = *false)) => match(newObject.newObjSize)
       (count: RParam) => match(evaluate(app, state, env, count))
         (n: IntValue) if n.value >= 0 => _buildStores(
             app, state, env, construction,
@@ -852,7 +851,7 @@ fun evaluate(app: CgApp, state: RunState, env: Environment, param: RParam): Valu
           () => Stop(opaque)
     (struct: RpNewStruct) => _evaluateStruct(app, state, env, struct.values)
     (struct: RpNewStructTyped) => _evaluateStruct(app, state, env, struct.values)
-    (function: RpGlobalFunction) if !function.external && function.cSymbol is None => match(function.object)
+    (function: RpGlobalFunction(external = *false, cSymbol = :None)) => match(function.object)
       (environment: RParam) => evaluate(app, state, env, environment) ?> (e: Value) => Closure(function.name, e)
       () => Closure(function.name, NullValue())
     (:RpGlobalFunction) => Stop(opaque)
@@ -944,7 +943,7 @@ fun _putObject(state: RunState, id: Int, heapObject: _HeapObject): RunState
 fun _closureOf(app: CgApp, stub: String): String|None
   ret match(appGlobal(app, stub))
     (:CgGlobal(globalInit = init: RpNewStruct)) => match(gfNamedValue(init.values, "closure"))
-      (function: RpGlobalFunction) if function.object is None => function.name
+      (function: RpGlobalFunction(object = :None)) => function.name
       () => None
     () => None
 
@@ -1165,8 +1164,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
 
   fun newObjectOp(frame: _Frame, state: RunState, env: Environment, newObject: OpNewObject): _Next|_Returned|_Stopped
     ret match(appObject(app, newObject.newObjName))
-      (layout: CgObject) if layout.objIsMutable || layout.objIsForeign => _Stopped(state, opaque)
-      (layout: CgObject) => match(newObject.newObjSize)
+      (layout: CgObject(objIsMutable = *false, objIsForeign = *false)) => match(newObject.newObjSize)
         (count: RParam) => match(evaluate(app, state, env, count))
           (n: IntValue) if n.value < 0 => _Stopped(state, opaque)
           (n: IntValue) if n.value * 8 > _dataLimit => _Stopped(state, _large)
@@ -1758,10 +1756,7 @@ fun _foldOp(acc: _FoldAcc, op: Op, index: Int): _FoldAcc
 # The constant arguments of a candidate call, or None when it is not one.
 fun _candidateArgs(pass: _Pass, call: OpCall, constants: Constants): _Candidate|None
   ret match(call.callFunction)
-    (function: RpGlobalFunction) if function.object is None
-        && !function.external
-        && function.cSymbol is None
-        && !(call.callRegister is None)
+    (function: RpGlobalFunction(object = :None, external = *false, cSymbol = :None)) if !(call.callRegister is None)
         && !call.callMusttail
         && !call.callImpure
         && !skipped(function.name) => match(appFunction(pass.app, function.name))
@@ -2122,7 +2117,7 @@ fun [tail] _dropDead(ops: Array<Op>): Array<Op>
 # The register an initialisation store writes through.
 fun _ownStore(op: Op): String|None
   ret match(op)
-    (:OpMove(moveTarget = field: RpObjectField(pointer = register: RpStackVar))) if field.fresh => register.name
+    (:OpMove(moveTarget = :RpObjectField(fresh = *true, pointer = register: RpStackVar))) => register.name
     () => None
 
 fun _addNames(names: StrSet, params: List<RParam>): StrSet
