@@ -9,6 +9,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Lower::Ast
 import Bootstrap::StdlibCandidates
 
 
@@ -105,3 +106,25 @@ fun atfGlobal(acc: StrSet, g2: CgGlobal)
   ret match(g2.globalInit)
     (init: RParam) => setUnion(s1, scanRParam(init).ssFunctions)
     ()              => s1
+
+# ── recursiveFunctions (trim.py recursive_functions) ────────────────────────
+# Internal functions on a cycle of the reference graph: each reaches itself,
+# directly or through other functions, closures among them. Inlining one only
+# unrolls the recursion, a level per round, so no inlining policy takes them.
+# The graph changes between rounds, so each round recomputes this. Same scan
+# model as the dead-code pass above, so they can never disagree about what
+# references what.
+fun recursiveFunctions(app: CgApp): Set<String>
+  # Named walks, not a lambda `fold`: a fold over a List into a Set can match
+  # both the List and the Set overload.
+  fun components(sccs: List<List<String>>, acc: Set<String>): Set<String>
+    ret fold(sccs, acc, (found, scc) => members(scc, found))
+
+  fun members(names: List<String>, acc: Set<String>): Set<String>
+    ret fold(names, acc, add)
+
+  let edges = EEdges(
+      fold(
+          appFunctions(app), Dict<String, List<String>>(),
+          (acc, function) => put(acc, function.fnName, setNames(scanFunction(function).ssFunctions))))
+  ret components(ceCyclicSccs(ceSccs(edges), edges, List()), Set())

@@ -12,6 +12,7 @@ import System::Log
 import Bootstrap::Ast
 import Bootstrap::Ir
 import Bootstrap::Lower::Ir::ConstantBranches
+import Bootstrap::Lower::Ir::Inlining
 import Bootstrap::Lower::Ir::LiteralDiscovery
 import Bootstrap::Lower::Ir::StaticInit
 import Bootstrap::Lower::Ast
@@ -146,10 +147,20 @@ fun ensureLazyOne(a, t2)
 
 # ── the driver ───────────────────────────────────────────────────────────────
 
+# The optimiser's knobs, from the command line (compiler.py's
+# OptimiserOptions): the IR inliner's small-function cutoff, in ops (-O2 and
+# up; --inline-threshold), whether literal discovery runs constant calls at
+# compile time (its stage 1, -O1 and up; --no-literal-discovery turns it off,
+# to measure what it costs and buys — stage 2's statics are made either way),
+# and how many operations one such run may take (--literal-step-budget).
+class [final] OptimiserOptions(threshold: Int, literalDiscovery: Bool, stepBudget: Int)
+
+let optimiserDefaults = OptimiserOptions(cutoffComplexity, true, stepLimit)
+
 class [final] CreateCOut(ccParts: List<String>, ccErrors: List<String>)
 
 fun createCCode(statements, mainName, optLevel,
-                profile, headers: List<String>, inl: OptimiserOpts): CreateCOut
+                profile, headers: List<String>, inl: OptimiserOptions): CreateCOut
   let discs = collectDiscriminatorIds(statements)
   let breakers: List<String> = computeBreakers(statements)
   # Per-leaf value-struct-threshold analysis (the enum-encoding principle):
@@ -176,7 +187,7 @@ fun createCCode(statements, mainName, optLevel,
   # declares. The AST inliner still runs — see compiler.py's comment.
   let a3t = optLevel > 0 ? trimUnusedVtableSlots(a3) : a3
   let a3a = optLevel >= 2 && !profile
-    ? ccO2Fixpoint(a3t, 0, None, optLevel >= 3, inl.opThreshold)
+    ? ccO2Fixpoint(a3t, 0, None, optLevel >= 3, inl.threshold)
     : a3t
   let a3b = optLevel > 0 ? ccO1Block(a3a, inl) : a3a
   let a7 = timed("codegen", "staticinit", () => resolveFlatStructGlobalInits(a3b))
@@ -261,7 +272,7 @@ fun [tail] ccO2Fixpoint(a0: CgApp, round2, prev: CgApp|None,
 # elimination, dead-store elimination, four rounds of static-object
 # promotion, dead stores again. (The >=2 inlining block is ccO2Fixpoint
 # above; at -O1 Python skips it too.)
-fun ccO1Block(a0: CgApp, inl: OptimiserOpts): CgApp
+fun ccO1Block(a0: CgApp, inl: OptimiserOptions): CgApp
   ret timed("o1", "bounds_elim", () => eliminateProvableBoundsChecks(a0))
     |> (a1) => timed("o1", "deadstores.1", () => removedUnusedStuff(eliminateDeadStores(a1)))
     |> (a1b) => ccLiteralsAndStatics(a1b, inl, 0, 0)
@@ -281,11 +292,11 @@ let ccStaticRoundLimit = 4
 # initialiser is now a constant settles. A settled global is a constant for
 # every initialiser and call that reads it (#169), so both stages run again
 # while globals settle (at most ccLiteralPassLimit passes).
-fun [tail] ccLiteralsAndStatics(a: CgApp, inl: OptimiserOpts, counter: Int, pass: Int): CgApp
+fun [tail] ccLiteralsAndStatics(a: CgApp, inl: OptimiserOptions, counter: Int, pass: Int): CgApp
   let lazy = lazyGlobals(a)
-  let a2 = inl.opLiterals ? timed("o1", "literal_calls." + String(pass), () => ccLiteralRounds(a, inl.opStepBudget, 0)) : a
+  let a2 = inl.literalDiscovery ? timed("o1", "literal_calls." + String(pass), () => ccLiteralRounds(a, inl.stepBudget, 0)) : a
   let out = timed("o1", "static_rounds." + String(pass), () => ccStaticRounds(a2, 0, counter))
-  ret inl.opLiterals && pass + 1 < ccLiteralPassLimit && lazyGlobals(out.app) < lazy
+  ret inl.literalDiscovery && pass + 1 < ccLiteralPassLimit && lazyGlobals(out.app) < lazy
     ? ccLiteralsAndStatics(out.app, inl, out.counter, pass + 1)
     : out.app
 
