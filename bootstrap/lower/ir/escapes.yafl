@@ -8,7 +8,7 @@
 # load, not published. The pointer TRAVELLING is what matters — stored into
 # another object, packed into a struct, captured, returned, handed to a
 # callee. Pure queries, either side of the SSA boundary.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::Escapes
 
 import System
 import System::Containers
@@ -16,33 +16,28 @@ import System::Containers
 import Bootstrap::Ir
 
 
-
 # ── the bare-pointer query ──────────────────────────────────────────────────
 
 # True if `name` occurs in `param`'s tree anywhere other than as the base of
 # a plain ObjectField read — i.e. the raw pointer is consumed.
-fun esBarePointerIn(param: RParam|None, name) => match(param)
-  (p: RParam) => esBareIn(p, name)
-  ()          => false
+fun barePointerIn(param: RParam|None, name: String): Bool
+  ret match(param)
+    (local: RpStackVar) => local.name == name
+    # A field read off the candidate: only its index can carry the pointer.
+    (field: RpObjectField(pointer = :RpStackVar(name = *name))) => barePointerIn(field.index, name)
+    (field: RpObjectField) => barePointerIn(field.pointer, name) || barePointerIn(field.index, name)
+    # Any other compound (NewStruct pack, RuntimeInvoke args, …): the node
+    # kinds above are the only ones with field-read structure to see through,
+    # so an occurrence anywhere in here is the pointer travelling. Conservative
+    # by construction.
+    (compound: RParam) => rpTest(compound, (inner) => isLocalNamed(inner, name))
+    () => false
 
-fun esBareIn(p, name) => match(p)
-  (sv: RpStackVar)    => sv.name == name
-  (of: RpObjectField) => esBaseIsName(of.pointer, name)
-    ? esBarePointerIn(of.index, name)
-    : esBareIn(of.pointer, name) || esBarePointerIn(of.index, name)
-  # Any other compound (NewStruct pack, RuntimeInvoke args, …): the node
-  # kinds above are the only ones with field-read structure to see through,
-  # so an occurrence anywhere in here is the pointer travelling. Conservative
-  # by construction.
-  (o: RParam)         => rpTest(p, (q) => esIsVarNamed(q, name))
+fun isLocalNamed(param: RParam, name: String): Bool
+  ret match(param)
+    (:RpStackVar(name = *name)) => true
+    () => false
 
-fun esBaseIsName(ptr, name) => match(ptr)
-  (sv: RpStackVar) => sv.name == name
-  (o: RParam)      => false
-
-fun esIsVarNamed(q, name) => match(q)
-  (sv: RpStackVar) => sv.name == name
-  (o: RParam)      => false
 
 # ── the per-op question ─────────────────────────────────────────────────────
 
@@ -50,26 +45,21 @@ fun esIsVarNamed(q, name) => match(q)
 # exclusively own: a callee, a heap field, a struct pack, a return value or a
 # Phi merge. (The async state saved across a suspension is a heap field: async
 # lowering emits the saves as stores.)
-fun esOpPublishes(op: Op, name) => match(op)
-  (c: OpCall)          => esReadsName(op, name)
-  (r: OpReturn)        => esReadsName(op, name)
-  (ph: OpPhi)          => esReadsName(op, name)
-  (m: OpMove)          => esMoveEscapes(m, name)
-  (ji: OpJumpIf)       => esBareIn(ji.jumpIfCondition, name)
-  (sw: OpSwitchJump)   => esBareIn(sw.switchCondition, name)
-  (no: OpNewObject)    => false
-  (o: Op)              => esReadsName(op, name)
-
-fun esReadsName(op: Op, name): Bool => any(opGetLiveVars(op).reads,
-                                       (sv) => esIsVarNamed(sv, name))
-
-fun esMoveEscapes(m: OpMove, name)
-  if esBareIn(m.moveSource, name)
-    ret true
-  ret match(m.moveTarget)
-    (of: RpObjectField) => esBaseIsName(of.pointer, name)
+fun opPublishes(op: Op, name: String): Bool
+  fun moveEscapes(move: OpMove): Bool
+    if barePointerIn(move.moveSource, name)
+      ret true
+    ret match(move.moveTarget)
       # Store INTO the candidate = constructor write; the pointer is the
       # base, not the value. An indexed store needs the index checked.
-      ? esBarePointerIn(of.index, name)
-      : esBareIn(of.pointer, name)
-    (o: RParam)         => false
+      (target: RpObjectField(pointer = :RpStackVar(name = *name))) => barePointerIn(target.index, name)
+      (target: RpObjectField) => barePointerIn(target.pointer, name)
+      () => false
+
+  ret match(op)
+    (move: OpMove) => moveEscapes(move)
+    (jump: OpJumpIf) => barePointerIn(jump.jumpIfCondition, name)
+    (jumpTable: OpSwitchJump) => barePointerIn(jumpTable.switchCondition, name)
+    (:OpNewObject) => false
+    # A Call, a Return, a Phi, and anything else: any read of it.
+    () => any(opGetLiveVars(op).reads, (read) => isLocalNamed(read, name))

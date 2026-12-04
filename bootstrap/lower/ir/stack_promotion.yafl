@@ -17,6 +17,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::Escapes
 import Bootstrap::Parse
 import Bootstrap::StdlibCandidates
 
@@ -56,7 +57,7 @@ fun spCandidates(f: CgFunction, a: CgApp)
   ret filter(news,
              (c) => spDefCount(f.fnOps, c.spReg) == 1
                             && !any(f.fnOps,
-                                    (op) => esOpPublishes(op, c.spReg)))
+                                    (op) => opPublishes(op, c.spReg)))
 
 fun spNewsOp(acc, op, a: CgApp): List<SpCand> => match(op)
   (no: OpNewObject) => no.newObjSize is None
@@ -73,7 +74,7 @@ fun spNewsRegister(acc, no: OpNewObject, a: CgApp): List<SpCand> => match(no.new
 fun spDefCount(ops: Array<Op>, name): Int
   ret fold(ops, 0,
            (n, op) => n + countIf(opGetLiveVars(op).writes,
-                                  (sv) => esIsVarNamed(sv,
+                                  (sv) => isLocalNamed(sv,
                                                        name)))
 
 fun countIf<T>(l: List<T>, pred: (:T): Bool) => fold(l, 0, (n, x) => pred(x) ? n + 1 : n)
