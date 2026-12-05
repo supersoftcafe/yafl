@@ -1,9 +1,20 @@
-# bootstrap/ast_inline.yafl — lowering/ast_inline.py's SHARED MACHINERY: free
-# references, Tarjan SCCs over sibling-call graphs, and the nested-function
-# hoist (closure-vs-global strategy). The INLINER half of ast_inline.py is a
-# later stage; hoist_nested.yafl and lambda_lift.yafl are the pipeline entry
-# points that consume these cores.
-namespace Bootstrap::Lower::Ast
+# lowering/ast_inline.py: AST-level inlining, run before lambda lifting, and
+# the hoist of nested functions that lowering/hoist_nested.py runs as a stage
+# of its own.
+#
+# The inliner runs two transformations to a fixpoint:
+#
+# 1. Function inlining. A direct call that is the whole value of a `ret`, a
+#    `let` or an action becomes the callee's body nested as a block: its
+#    parameters become fresh lets at the head of the block, its statements
+#    follow, and its value is the block's value. Nesting keeps a callee's
+#    early `ret` scoped to the inlined block. A function is inlinable when it
+#    is a free function, not foreign, on no call-graph cycle, and either
+#    marked `[inline]` or smaller than a threshold.
+# 2. Lambda beta-reduction at expression position: an applied lambda
+#    `(λ)(args)`, and `let f = λ; … f(args) …` where f is used exactly once,
+#    as the function of a call.
+namespace Bootstrap::Lower::Ast::AstInline
 
 import System
 import System::Containers
@@ -11,1652 +22,1022 @@ import System::Containers
 import Bootstrap::Ast
 import Bootstrap::Frontend
 import Bootstrap::Ir
+import Bootstrap::Nodes
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
-import Bootstrap::Nodes
+
+let _sizeThreshold = 10
+let _maxIterations = 10
+
+# Function inlining and lambda beta-reduction to a fixpoint, then block
+# values flattened. The suffix counter starts at zero for each run, so the
+# names the inlines mint ($inl1, $inl2, …) are the same in both compilers.
+fun inlineAst(statements: List<PStmt>): List<PStmt>
+  ret _flattenBlockValues(_inlineRounds(statements, 0, 0))
+
+# Statements rewritten so far, the suffix counter, and whether anything
+# changed.
+class [final] _Progress(counter: Int, statements: List<PStmt>, changed: Bool)
+
+# Rounds until nothing is inlinable or a round changes nothing.
+fun [tail] _inlineRounds(statements: List<PStmt>, round: Int, counter: Int): List<PStmt>
+  if round >= _maxIterations
+    ret statements
+  let catalog = _buildCatalog(statements)
+  if isEmpty(catalog)
+    ret statements
+  let resolver = rootResolver(statements)
+
+  fun rewritten(acc: _Progress, statement: PStmt): _Progress
+    ret match(statement)
+      (function: PsFun) => _rewriteFunction(function, catalog, resolver, acc.counter)
+          |> (out) => _Progress(out.counter, append(acc.statements, out.function), acc.changed || out.changed)
+      () => with acc(statements = append(acc.statements, statement))
+
+  let out = fold(statements, _Progress(counter, List(), false), rewritten)
+  ret out.changed ? _inlineRounds(out.statements, round + 1, out.counter) : out.statements
 
 
-# ── free references ──────────────────────────────────────────────────────────
-# Names referenced in fn's body that are not fn's own params/lets/nested-fns
-# or alsoExclude. Python returns a set; the port returns an ENCOUNTER-ordered
-# deduped list — consumers that need a canonical order sort it, exactly as the
-# (determinism-fixed) Python now does.
+# ══ node counting, references, substitution ═════════════════════════════════
 
-# A Set of names, not a list: the two consumers are set operations —
-# coAddCaps sorts it before use, hoIntersect intersects it — so the order the
-# walk happened to meet them in is not observable.
-fun freeRefs(f: PsFun, alsoExclude: List<String>)
-  let own = frOwnNames(f, alsoExclude)
-  ret match(f.fBody)
-    (b: PExpr) => match(b)
-      (bk: PeBlock) => walkExpr(b, emptyResolverGlobal, Set<String>(),
-                                Walk<Set<String>>((a, _r, x) => (s = frExpr(x, own, a), r = None),
-                                                  wkNoStmt<Set<String>>, wkNoSpec<Set<String>>)).s
-      (o: PExpr)    => Set()
-    ()         => Set()
+# A rough size: the statements and expressions in a body.
+fun _nodeCount(body: PExpr): Int
+  fun statement(count: Int, _node: PStmt): Int
+    ret count + 1
 
-fun frOwnNames(f: PsFun, alsoExclude: List<String>)
-  let params = concat(alsoExclude, map(flattenParams(f.fParams), stmtName))
-  ret match(f.fBody)
-    (bk: PeBlock) => frBlockNames(bk.blockStmts, params)
-    ()            => params
+  fun expression(count: Int, _node: PExpr): Int
+    ret count + 1
 
-fun frBlockNames(ss: List<PStmt>, acc: List<String>) =>
-  fold(ss, acc, frBlockNamesStep)
+  ret foldExpr(body, statement, expression, 0)
 
-fun frBlockNamesStep(a: List<String>, x: PStmt) => match(x)
-  (let2: PsLet) => append(a, let2.lName)
-  (f: PsFun) => append(a, f.fName)
-  (o: PStmt) => a
+# The names called anywhere in a function body — its statements AND its
+# value: `ret <expr>` leaves a block with no statements at all.
+fun _collectCalledNames(body: PExpr): Set<String>
+  fun statement(names: Set<String>, _node: PStmt): Set<String>
+    ret names
 
-# The free-reference accumulator is a SET: both consumers of freeRefs are set
-# operations (coAddCaps sorts it, hoIntersect intersects it), so there is no
-# order to keep. `add` is idempotent, so the "already present" test goes with
-# it — the O(n) scan per name becomes one O(log n) insert.
-fun frAdd(acc, exclude: List<String>, name: String): Set<String>
-  ret contains(exclude, name) ? acc : add(acc, name)
+  fun expression(names: Set<String>, node: PExpr): Set<String>
+    ret match(node)
+      (:PeCall(function = name: PeName)) => add(names, name.refName)
+      () => names
 
-fun frExpr(x: PExpr, exclude: List<String>, acc: Set<String>): Set<String> => match(x)
-  (nm: PeName) => frAdd(acc, exclude, nm.refName)
-  (o: PExpr)   => acc
+  ret foldExpr(body, statement, expression, Set<String>())
 
-# The '$generic$…' tail of a specialised parent's name, or "".
-fun specializationSuffix(name) => split(name, "$generic$")
-  |> (parts) => sizeAtLeast(parts, 2) ? "$generic$" + join(dropOne(parts), "$generic$") : ""
+# The references to `name` in a statement, in any position.
+fun _countNameRefs(statement: PStmt, name: String): Int
+  fun nested(count: Int, _node: PStmt): Int
+    ret count
+
+  fun expression(count: Int, node: PExpr): Int
+    ret match(node)
+      (reference: PeName) if reference.refName == name => count + 1
+      () => count
+
+  ret foldStmt(statement, nested, expression, 0)
+
+# Every name that is a key of `mapping` replaced by its expression.
+fun _substituteNames(statements: List<PStmt>, mapping: Dict<String, PExpr>): List<PStmt>
+  ret rwStmts(statements, rwOnExpr((node) => _substituted(node, mapping)))
+
+fun _substituteNames(expression: PExpr, mapping: Dict<String, PExpr>): PExpr
+  ret rwExpr(expression, rwOnExpr((node) => _substituted(node, mapping)))
+
+fun _substituted(node: PExpr, mapping: Dict<String, PExpr>): PExpr|None
+  ret match(node)
+    (name: PeName) => get(mapping, name.refName)
+    () => None
+
+# A name, or a let binding one, renamed by `renames`.
+fun _renamedName(node: PExpr, renames: Dict<String, String>): PExpr|None
+  ret match(node)
+    (name: PeName) => match(get(renames, name.refName))
+      (renamed: String) => with name(refName = renamed)
+      () => None
+    () => None
+
+fun _renamedLet(statement: PStmt, renames: Dict<String, String>): PStmt|None
+  ret match(statement)
+    (variable: PsLet) => match(get(renames, variable.lName))
+      (renamed: String) => with variable(lName = renamed)
+      () => None
+    () => None
+
+# Every match-arm pattern variable renamed by appending `suffix`, so a pattern
+# name (the `x` in `?>`) is never captured where the inlined body lands beside
+# a binding of the same name. Every pattern binds, at every position and
+# depth: miss one and each inlined copy defines the same stack variable again.
+fun _renameMatchPatterns(statements: List<PStmt>, suffix: String): List<PStmt>
+  let renames = _patternRenames(foldStmts(statements, _noNames, _patternNamesIn, Set<String>()), suffix)
+  ret isEmpty(renames) ? statements : rwStmts(statements, rwOnExpr((node) => _patternRenamed(node, renames)))
+
+fun _renameMatchPatterns(expression: PExpr, suffix: String): PExpr
+  let renames = _patternRenames(foldExpr(expression, _noNames, _patternNamesIn, Set<String>()), suffix)
+  ret isEmpty(renames) ? expression : rwExpr(expression, rwOnExpr((node) => _patternRenamed(node, renames)))
+
+fun _noNames(names: Set<String>, _node: PStmt): Set<String>
+  ret names
+
+fun _patternNamesIn(names: Set<String>, node: PExpr): Set<String>
+  ret match(node)
+    (matched: PeMatch) => fold(matched.arms, names, (bound, arm) => union(bound, patternNames(arm.armPattern)))
+    () => names
+
+fun _patternRenames(bound: Set<String>, suffix: String): Dict<String, String>
+  ret fold(bound, Dict<String, String>(), (renames, name) => put(renames, name, name + suffix))
+
+fun _patternRenamed(node: PExpr, renames: Dict<String, String>): PExpr|None
+  ret match(node)
+    (matched: PeMatch) => with matched(
+        arms = map(matched.arms, (arm) => with arm(armPattern = renamedPattern(arm.armPattern, renames))))
+    () => _renamedName(node, renames)
+
+# Every let at the top of `statements` renamed by appending `suffix` — its
+# binding and its uses at any depth — so inlining one function at two sites
+# defines no name twice.
+fun _renameLetVars(statements: List<PStmt>, suffix: String): (statements: List<PStmt>, renames: Dict<String, String>)
+  fun renaming(acc: Dict<String, String>, statement: PStmt): Dict<String, String>
+    ret match(statement)
+      (variable: PsLet) => put(acc, variable.lName, variable.lName + suffix)
+      () => acc
+
+  let renames = fold(statements, Dict<String, String>(), renaming)
+  if isEmpty(renames)
+    ret (statements = statements, renames = renames)
+  let renamed = rwStmts(
+      statements, Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+  ret (statements = renamed, renames = renames)
+
+
+# ══ inlinability ════════════════════════════════════════════════════════════
+
+# A trivial argument: a name, a literal, or a dotted name. Inlining a lambda
+# whose argument is a computed call would cascade into the recursive stdlib
+# combinators and blow up the fixpoint.
+fun [tail] _isCheap(expression: PExpr): Bool
+  ret match(expression)
+    (:PeName) => true
+    (:PeInt) => true
+    (:PeStr) => true
+    (:PeNothing) => true
+    (dotted: PeDot) => _isCheap(dotted.base)
+    () => false
+
+fun _isInlinableFunction(function: PsFun, classMembers: Set<String>): Bool
+  # A [future] body is the unit a worker runs (lower/ir/future_functions.yafl);
+  # a generic is still waiting for monomorphisation.
+  if contains(classMembers, function.fName)
+      || hasAttr(function.fAttrs, "foreign")
+      || hasAttr(function.fAttrs, "future")
+      || !isEmpty(function.fGens)
+    ret false
+  ret match(function.fBody)
+    (body: PeBlock) => match(funInlineMode(function))
+      (:InlineNever) => false
+      # Bare `[inline]`: a structural hint, taken at every level.
+      (:InlineEarly) => true
+      # `[inline(always)]` is the codegen inliner's, gated by -O3: here it is
+      # an unmarked function, inlined by size at every level.
+      () => _nodeCount(body) < _sizeThreshold
+    () => false
+
+fun _findClassMemberNames(statements: List<PStmt>): Set<String>
+  fun member(names: Set<String>, statement: PStmt): Set<String>
+    ret match(statement)
+      (function: PsFun) => add(names, function.fName)
+      () => names
+
+  fun declared(names: Set<String>, statement: PStmt): Set<String>
+    ret match(statement)
+      (declaration: PsClass) => fold(declaration.cMembers, names, member)
+      () => names
+
+  ret fold(statements, Set<String>(), declared)
+
+# The inlinable functions by name, less any on a call-graph cycle (self
+# recursion included).
+fun _buildCatalog(statements: List<PStmt>): Dict<String, PsFun>
+  let classMembers = _findClassMemberNames(statements)
+
+  fun candidate(acc: Dict<String, PsFun>, statement: PStmt): Dict<String, PsFun>
+    ret match(statement)
+      (function: PsFun) if _isInlinableFunction(function, classMembers) => put(acc, function.fName, function)
+      () => acc
+
+  let candidates = fold(statements, Dict<String, PsFun>(), candidate)
+  let names = keys(candidates)
+
+  fun callees(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
+    ret match(get(candidates, name))
+      (:PsFun(fBody = body: PeBlock)) => put(
+          acc, name, sort(filter(_collectCalledNames(body), (callee) => contains(names, callee))))
+      () => acc
+
+  let edges = fold(names, Dict<String, List<String>>(), callees)
+
+  fun acyclic(acc: Dict<String, PsFun>, name: String): Dict<String, PsFun>
+    ret match(get(candidates, name))
+      (function: PsFun) if !_reaches(get(edges, name) ?? List<String>(), name, edges, Set()) => put(acc, name, function)
+      () => acc
+
+  ret fold(names, Dict<String, PsFun>(), acyclic)
+
+# Does the search from `stack` reach `start`? Only the answer is observable,
+# so the order of the walk is free.
+fun [tail] _reaches(stack: List<String>, start: String, edges: Dict<String, List<String>>, seen: Set<String>): Bool
+  ret match(head(stack))
+    (next: String) if next == start => true
+    (next: String) if contains(seen, next) => _reaches(dropOne(stack), start, edges, seen)
+    (next: String) => _reaches(
+        concat(get(edges, next) ?? List<String>(), dropOne(stack)), start, edges, add(seen, next))
+    () => false
+
+
+# ══ function inlining at statement position ═════════════════════════════════
+
+# Python's module counter, reset by inline_ast: `$inl1`, `$inl2`, … minted in
+# operation order across the whole fixpoint, threaded here as an Int.
+fun _freshSuffix(counter: Int): (counter: Int, suffix: String)
+  ret (counter = counter + 1, suffix = "$inl" + String(counter + 1))
+
+# A parameter's declared type.
+fun _declaredType(parameter: PStmt): Spec|None
+  ret match(parameter)
+    (variable: PsLet) => variable.lType
+    () => None
+
+# A call to `target` expanded: the lets binding each parameter to its
+# argument, then the body's statements, and the body's value, which replaces
+# the call. None when the call cannot be inlined.
+class [final] _Expansion(counter: Int, statements: List<PStmt>, value: PExpr)
+
+fun _inlineFunctionCall(call: PeCall, target: PsFun, line: PLine, counter: Int): _Expansion|None
+  let parameters = flattenParams(target.fParams)
+
+  fun expanded(body: PeBlock, arguments: List<PTupEnt>): _Expansion
+    let fresh = _freshSuffix(counter)
+    # The body's lets and match patterns renamed; its value takes the same
+    # renames.
+    let renamed = _renameLetVars(body.blockStmts, fresh.suffix)
+    let letNames = fold(
+        keys(renamed.renames), Dict<String, PExpr>(),
+        (acc, old) => put(acc, old, PeName(line, get(renamed.renames, old) ?? old, List(), None)))
+    let value = isEmpty(renamed.renames) ? body.blockValue : _substituteNames(body.blockValue, letNames)
+    let parameterNames = fold(
+        parameters, Dict<String, PExpr>(),
+        (acc, parameter) => put(
+            acc, stmtName(parameter), PeName(line, stmtName(parameter) + fresh.suffix, List(), None)))
+    let prologue = zipFold(
+        parameters, arguments, List<PStmt>(),
+        (acc, parameter, argument) => append(
+            acc,
+            PsLet(
+                line, stmtName(parameter) + fresh.suffix, List(), List(), _declaredType(parameter), argument.tupValue,
+                "", List(), inventedAt(line), false, List<PStmt>())))
+    let statements = _substituteNames(_renameMatchPatterns(renamed.statements, fresh.suffix), parameterNames)
+    ret _Expansion(
+        fresh.counter, concat(prologue, statements),
+        _substituteNames(_renameMatchPatterns(value, fresh.suffix), parameterNames))
+
+  ret match(target.fBody, call.parameter)
+    (body: PeBlock, arguments: PeTuple) if sameLen(arguments.exprs, parameters) => expanded(body, arguments.exprs)
+    () => None
+
+# A statement list and the suffix counter after it.
+class [final] _Statements(counter: Int, statements: List<PStmt>)
+
+# The statement with its whole value — a direct call to a catalogue function
+# other than the one being rewritten — inlined, or None. The callee's body is
+# nested as a block rather than spliced into the caller, so a `ret` inside it
+# ends the inlined block, not the caller.
+fun _tryInlineCallAtStmt(statement: PStmt, catalog: Dict<String, PsFun>, currentlyInlining: String,
+    counter: Int): _Statements|None
+  let value = match(statement)
+    (returned: PsRet) => returned.retValue
+    # A deferred-init let's value becomes the body of a deferred closure:
+    # lifting an inlined call's arguments into outer lets would move them out
+    # of it, ahead of the let. Expression-position inlining still reaches it.
+    (variable: PsLet) if !isDeferredInit(variable) => variable.lDefault
+    (action: PsAction) => action.action
+    () => None
+
+  fun wrapped(inlined: PExpr): PStmt
+    ret match(statement)
+      (returned: PsRet) => with returned(retValue = inlined)
+      (variable: PsLet) => with variable(lDefault = inlined)
+      (action: PsAction) => with action(action = inlined)
+      () => statement
+
+  fun inlined(call: PeCall, target: PsFun): _Statements|None
+    ret match(_inlineFunctionCall(call, target, statement.psLine, counter))
+      (expansion: _Expansion) => _Statements(
+          expansion.counter,
+          List(
+              wrapped(
+                  isEmpty(expansion.statements) ? expansion.value
+                      : PeBlock(statement.psLine, expansion.statements, expansion.value, ""))))
+      () => None
+
+  ret match(value)
+    (call: PeCall(function = name: PeName)) if name.refName != currentlyInlining => match(get(catalog, name.refName))
+      (target: PsFun) => inlined(call, target)
+      () => None
+    () => None
+
+
+# ══ lambda beta-reduction ═══════════════════════════════════════════════════
+
+# An inline at expression position and the suffix counter after it. The
+# expression is None when the inline was abandoned AFTER its suffix was
+# minted: that suffix is spent, as in Python, so `$inl` numbering has gaps.
+class [final] _Bound(counter: Int, expression: PExpr|None)
+
+# A function or lambda inlined by binding each parameter to a let holding its
+# argument, then running the renamed body. One pass freshens every name the
+# body binds — its parameters and every let at any depth — so each parameter
+# let already has the name its uses carry. Parameters are never substituted
+# by their arguments: a loop-carried parameter, a union-typed one (its let
+# keeps the declared type for dispatch and conversion) and an argument used
+# many times or with effects all behave alike.
+fun _inlineLetBound(body: PExpr, parameters: List<PStmt>, arguments: List<PExpr>, returnType: Spec|None,
+    resolver: Resolver|None, counter: Int): _Bound|None
+  if !sameLen(parameters, arguments)
+    ret None
+  let fresh = _freshSuffix(counter)
+
+  fun boundLet(names: Set<String>, statement: PStmt): Set<String>
+    ret match(statement)
+      (variable: PsLet) => add(names, variable.lName)
+      () => names
+
+  fun noExpressions(names: Set<String>, _node: PExpr): Set<String>
+    ret names
+
+  let renames = foldExpr(body, boundLet, noExpressions, Set(map(parameters, stmtName)))
+      |> (bound) => fold(bound, Dict<String, String>(), (acc, name) => put(acc, name, name + fresh.suffix))
+  let renamed = rwExpr(
+      body, Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+      |> (expression) => _renameMatchPatterns(expression, fresh.suffix)
+
+  # The let takes the parameter's declared type — for a specialisation, the
+  # concrete one, where the argument's inferred type can still be the pruned
+  # generic — and the argument's type only when the parameter is untyped.
+  fun bindType(parameter: PStmt, argument: PExpr): Spec|None
+    ret match(_declaredType(parameter))
+      (declared: Spec) => declared
+      () => match(resolver)
+        (scope: Resolver) => exprType(argument, scope)
+        () => None
+
+  fun parameterLet(acc: List<PStmt>|None, parameter: PStmt, argument: PExpr): List<PStmt>|None
+    ret match(acc, bindType(parameter, argument))
+      (lets: List<PStmt>, bound: Spec) => append(
+          lets,
+          PsLet(
+              argument.peLine, stmtName(parameter) + fresh.suffix, List(), List(), bound, argument, "", List(),
+              inventedAt(argument.peLine), false, None))
+      () => None
+
+  fun converted(statements: List<PStmt>, value: PExpr, line: PLine): PExpr
+    let result = isEmpty(statements) ? value : PeBlock(line, statements, value, "")
+    ret match(returnType)
+      (union: SCombination) => PeConvert(line, result, union)
+      () => result
+
+  fun assembled(prologue: List<PStmt>): PExpr
+    ret match(renamed)
+      (block: PeBlock) => converted(concat(prologue, block.blockStmts), block.blockValue, block.peLine)
+      () => converted(prologue, renamed, renamed.peLine)
+
+  ret match(zipFold<PStmt, PExpr, List<PStmt>|None>(parameters, arguments, List<PStmt>(), parameterLet))
+    (prologue: List<PStmt>) => _Bound(fresh.counter, assembled(prologue))
+    () => _Bound(fresh.counter, None)
+
+# An applied lambda inlined (see _inlineLetBound). A lambda taking a callable,
+# tuple or union parameter is left alone — the recursive combinators, whose
+# unbounded inlining would not terminate — and so is one applied to an
+# argument that is not cheap.
+fun _betaReduceLambda(lambda: PeLambda, arguments: List<PExpr>, counter: Int): _Bound|None
+  let parameters = flattenParams(lambda.lamParams)
+
+  fun higherOrder(parameter: PStmt): Bool
+    ret match(_declaredType(parameter))
+      (:SCombination) => true
+      (:STuple) => true
+      (:SCallable) => true
+      () => false
+
+  if !sameLen(parameters, arguments) || any(parameters, higherOrder) || !all(arguments, _isCheap)
+    ret None
+  let result = match(lambda.lamRet)
+    (callable: SCallable) => callable.scResult
+    () => None
+  ret _inlineLetBound(lambda.lamBody, parameters, arguments, result, None, counter)
+
+# `target` inlined at expression position (see _inlineLetBound).
+fun _exprInlineFunction(target: PsFun, arguments: List<PExpr>, resolver: Resolver|None, counter: Int): _Bound|None
+  ret match(target.fBody)
+    (body: PeBlock) => _inlineLetBound(body, flattenParams(target.fParams), arguments, target.fRet, resolver, counter)
+    () => None
+
+# `let f = <lambda>`: the only binding _betaReduceExpressions acts on.
+fun _bindsLambda(statement: PStmt): Bool
+  ret match(statement)
+    (:PsLet(lDefault = :PeLambda)) => true
+    () => false
+
+# A block as a statement list: its value becomes a trailing `ret`, so the
+# whole body is rewritten as statements and the value read back off the end.
+fun _blockAsStatements(block: PeBlock): List<PStmt>
+  ret append(block.blockStmts, PsRet(block.blockValue.peLine, block.blockValue))
+
+# The inverse of _blockAsStatements; None when the trailing `ret` is gone.
+fun _blockFromStatements(block: PeBlock, statements: List<PStmt>): PExpr|None
+  ret match(head(takeLastOne(statements)))
+    (last: PsRet) => with block(blockStmts = dropLastOne(statements), blockValue = last.retValue)
+    () => None
+
+# Beta-reduction throughout `statements`: an applied lambda; a call through a
+# let-bound lambda used exactly once in the statements after it; and a call
+# of a catalogue function, inlined at expression position, which lets `?>`
+# collapse even inside a match arm. The walk is bottom-up, and `resolver` is
+# the pass's root resolver.
+fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>, resolver: Resolver,
+    counter: Int): _Statements
+  fun single(acc: (singles: Dict<String, PeLambda>, rest: List<PStmt>),
+      statement: PStmt): (singles: Dict<String, PeLambda>, rest: List<PStmt>)
+    let rest = dropOne(acc.rest)
+    let uses = fold(rest, 0, (count, other) => count + _countNameRefs(other, stmtName(statement)))
+    ret match(statement)
+      (variable: PsLet(lDefault = lambda: PeLambda)) if uses == 1 => (
+          singles = put(acc.singles, variable.lName, lambda), rest = rest)
+      () => (singles = acc.singles, rest = rest)
+
+  let singles = fold(statements, (singles = Dict<String, PeLambda>(), rest = statements), single).singles
+
+  fun applied(counter: Int, reduced: _Bound|None): (s: Int, r: PExpr|None)
+    ret match(reduced)
+      (bound: _Bound) => (s = bound.counter, r = bound.expression)
+      () => (s = counter, r = None)
+
+  fun named(counter: Int, name: String, arguments: List<PExpr>, scope: Resolver): (s: Int, r: PExpr|None)
+    let viaLambda = match(get(singles, name))
+      (lambda: PeLambda) => applied(counter, _betaReduceLambda(lambda, arguments, counter))
+      () => (s = counter, r = None)
+    ret match(viaLambda.r)
+      (:PExpr) => viaLambda
+      () => match(get(catalog, name))
+        (target: PsFun) => applied(viaLambda.s, _exprInlineFunction(target, arguments, scope, viaLambda.s))
+        () => viaLambda
+
+  # A nested block carries its own let-bound lambdas, which the scan above
+  # cannot see: it is re-reduced against its own statements so they reach
+  # call position — ONLY when it binds a lambda. One binding none has nothing
+  # of its own to reduce, and re-reducing it anyway walked every nested block
+  # once per enclosing block: exponential in nesting depth, which a `|>`
+  # pipeline makes one block per stage (#119).
+  fun reduced(counter: Int, scope: Resolver, node: PExpr): (s: Int, r: PExpr|None)
+    ret match(node)
+      (block: PeBlock) if any(block.blockStmts, _bindsLambda) => _betaReduceExpressions(
+          _blockAsStatements(block), catalog, resolver, counter)
+          |> (out) => (s = out.counter, r = _blockFromStatements(block, out.statements))
+      (:PeCall(function = lambda: PeLambda, parameter = arguments: PeTuple)) => applied(
+          counter, _betaReduceLambda(lambda, map(arguments.exprs, (entry) => entry.tupValue), counter))
+      (:PeCall(function = name: PeName, parameter = arguments: PeTuple)) => named(
+          counter, name.refName, map(arguments.exprs, (entry) => entry.tupValue), scope)
+      () => (s = counter, r = None)
+
+  let walked = walkStmts(statements, resolver, counter, Walk<Int>(reduced, wkNoStmt<Int>, wkNoSpec<Int>))
+
+  # A let whose lambda was inlined at its one use is dead: no other statement
+  # refers to it.
+  fun others(name: String, skip: Int): Int
+    ret fold(
+        walked.x, (index = 0, count = 0),
+        (acc, other) => (
+            index = acc.index + 1,
+            count = acc.index == skip ? acc.count : acc.count + _countNameRefs(other, name))).count
+
+  fun live(acc: (index: Int, kept: List<PStmt>), statement: PStmt): (index: Int, kept: List<PStmt>)
+    let dead = match(statement)
+      (variable: PsLet) => contains(singles, variable.lName) && others(variable.lName, acc.index) == 0
+      () => false
+    ret (index = acc.index + 1, kept = dead ? acc.kept : append(acc.kept, statement))
+
+  ret _Statements(walked.s, fold(walked.x, (index = 0, kept = List<PStmt>()), live).kept)
+
+# A block whose value is itself a block merged into one. Let-bound inlining
+# readily nests them (`length(show(v))` becomes `{let v=…; {let s=show(v);
+# length(s)}}`), and at code generation the inner block's statements would
+# share the outer block's `s{i}` prefixes — distinct stack variables then
+# collide on one name. A conversion between the two hides the same collision
+# (a union-returning constructor inlined at a `ret`): its block's statements
+# are hoisted and the conversion keeps converting the value. Every name is
+# already suffixed by inlining, so the merge captures nothing.
+fun _flattenBlockValues(statements: List<PStmt>): List<PStmt>
+  fun flattened(node: PExpr): PExpr|None
+    ret match(node)
+      (block: PeBlock) => _mergedBlock(block, block.blockStmts, block.blockValue, false)
+      () => None
+
+  ret rwStmts(statements, rwOnExpr(flattened))
+
+fun [tail] _mergedBlock(block: PeBlock, merged: List<PStmt>, value: PExpr, changed: Bool): PExpr|None
+  ret match(value)
+    (inner: PeBlock) => _mergedBlock(block, concat(merged, inner.blockStmts), inner.blockValue, true)
+    (conversion: PeConvert(convInner = inner: PeBlock)) => _mergedBlock(
+        block, concat(merged, inner.blockStmts), with conversion(convInner = inner.blockValue), true)
+    () if changed => with block(blockStmts = merged, blockValue = value)
+    () => None
+
+
+# ══ function-body rewriting ═════════════════════════════════════════════════
+
+class [final] _Rewritten(counter: Int, function: PsFun, changed: Bool)
+
+# Inlining within one function's body, held as statements ending in a `ret`
+# of its value so statement-position inlining reaches the value too.
+fun _rewriteFunction(function: PsFun, catalog: Dict<String, PsFun>, resolver: Resolver, counter: Int): _Rewritten
+  fun inlined(acc: _Progress, statement: PStmt): _Progress
+    ret match(_tryInlineCallAtStmt(statement, catalog, function.fName, acc.counter))
+      (replaced: _Statements) => _Progress(replaced.counter, concat(acc.statements, replaced.statements), true)
+      () => with acc(statements = append(acc.statements, statement))
+
+  fun rewritten(body: PeBlock): _Rewritten
+    # Pass 1: statement-level function inlining.
+    let first = fold(_blockAsStatements(body), _Progress(counter, List(), false), inlined)
+    # Pass 2: beta-reduction and expression-position inlining.
+    let second = _betaReduceExpressions(first.statements, catalog, resolver, first.counter)
+    if !first.changed && eqStmts(second.statements, first.statements)
+      ret _Rewritten(second.counter, function, false)
+    ret match(_blockFromStatements(body, second.statements))
+      (block: PeBlock) => _Rewritten(second.counter, with function(fBody = block), true)
+      () => _Rewritten(second.counter, function, false)
+
+  ret match(function.fBody)
+    (body: PeBlock) => rewritten(body)
+    () => _Rewritten(counter, function, false)
+
+
+# ══ hoisting nested functions ═══════════════════════════════════════════════
+
+# After the inlining fixpoint, every function still nested in a body — a free
+# function's or a class member's alike — is hoisted. One that captures its
+# host's parameters or lets becomes a let-bound lambda, for lambdas to lift
+# with closure capture; one that reaches the enclosing `this` but needs no
+# closure becomes a sibling member of the owning class; any other goes to
+# global scope. Applied again to what it hoists, so nested-inside-nested
+# functions are hoisted too.
+fun hoistNestedFnsToLambdas(statements: List<PStmt>): List<PStmt>
+  fun hoisted(acc: (result: List<PStmt>, extra: List<PStmt>),
+      statement: PStmt): (result: List<PStmt>, extra: List<PStmt>)
+    ret match(statement)
+      # A free function has no receiver, so nothing is class-hoisted out of it.
+      (function: PsFun(fBody = :PeBlock)) => _hoistOneFunction(function, None, Dict(), None)
+          |> (out) => (result = append(acc.result, out.function), extra = concat(acc.extra, out.hoisted))
+      (declaration: PsClass) => _hoistInClass(declaration)
+          |> (out) => (result = append(acc.result, out.declaration), extra = concat(acc.extra, out.hoisted))
+      () => (result = append(acc.result, statement), extra = acc.extra)
+
+  let out = fold(statements, (result = List<PStmt>(), extra = List<PStmt>()), hoisted)
+  ret isEmpty(out.extra) ? out.result : concat(out.result, hoistNestedFnsToLambdas(out.extra))
+
+# The names a function's body refers to that are not its own parameters,
+# lets or nested functions, nor in `alsoExclude`.
+fun freeRefs(function: PsFun, alsoExclude: Set<String>): Set<String>
+  fun own(names: Set<String>, statement: PStmt): Set<String>
+    ret match(statement)
+      (variable: PsLet) => add(names, variable.lName)
+      (nested: PsFun) => add(names, nested.fName)
+      () => names
+
+  fun free(body: PeBlock): Set<String>
+    let exclude = fold(body.blockStmts, union(alsoExclude, Set(map(flattenParams(function.fParams), stmtName))), own)
+
+    fun referenced(names: Set<String>, _scope: Resolver, node: PExpr): (s: Set<String>, r: PExpr|None)
+      ret match(node)
+        (name: PeName) if !contains(exclude, name.refName) => (s = add(names, name.refName), r = None)
+        () => (s = names, r = None)
+
+    ret walkExpr(
+        body, emptyResolverGlobal, Set<String>(),
+        Walk<Set<String>>(referenced, wkNoStmt<Set<String>>, wkNoSpec<Set<String>>)).s
+
+  ret match(function.fBody)
+    (body: PeBlock) => free(body)
+    () => Set()
+
+# Does any member of this class declare a nested function? A class with none
+# is passed through untouched rather than rebuilt to no effect. Only the top
+# of a member's body needs looking at: a deeper nested function can only live
+# inside a top-level one.
+fun classDeclaresNestedFns(declaration: PsClass): Bool
+  fun function(statement: PStmt): Bool
+    ret statement is PsFun
+
+  fun declaresNested(member: PStmt): Bool
+    ret match(member)
+      (:PsFun(fBody = body: PeBlock)) => any(body.blockStmts, function)
+      () => false
+
+  ret any(declaration.cMembers, declaresNested)
+
+# A capturing nested function as a let-bound lambda, for lambdas to lift with
+# closure capture.
+fun _toLetLambda(function: PsFun): PStmt
+  let callable = funType(function)
+  ret match(function.fBody)
+    (body: PExpr) => PsLet(
+        function.psLine, function.fName, List(), List(), callable,
+        PeLambda(function.psLine, function.fParams, body, callable), "", List(), inventedAt(function.psLine), false,
+        function.fImports)
+    () => function
+
+# The `$generic$…` tail of a specialisation's name, or "".
+fun _specializationSuffix(name: String): String
+  let at = indexOf(name, "$generic$", 0)
+  ret at < 0 ? "" : slice(name, at, length(name))
 
 # The `@type-signature` monomorphisation appends to a generic class's own
 # methods — everything from the member's SECOND '@' (the signature may itself
 # contain '@') — or "" for a member of a class that is not a specialisation.
-fun memberSpecializationSuffix(name: String): String
+fun _memberSpecializationSuffix(name: String): String
   let first = indexOf(name, "@", 0)
   let second = first < 0 ? -1 : indexOf(name, "@", first + 1)
   ret second < 0 ? "" : slice(name, second, length(name))
 
-# ── nested-fn → let(lambda) ──────────────────────────────────────────────────
-# Only for a capturing function: lambdas.py lifts it with closure capture.
+# Every name in `thisTarget` read through the implicit receiver as
+# `this.<target>`: how a coalesced method reaches its captures and sibling
+# methods, and how a body reaches a helper hoisted to its class.
+fun _rewriteForClassMethod(body: PExpr, thisTarget: Dict<String, String>): PExpr
+  ret walkExpr(body, emptyResolverGlobal, false, _throughThis(thisTarget)).x
 
-fun toLetLambda(f: PsFun)
-  let callableType = funType(f)
-  ret match(f.fBody)
-    (b: PExpr) => PsLet(f.psLine, f.fName, List(), List(), callableType,
-                        PeLambda(f.psLine, f.fParams, b, callableType),
-                        "", List(), inventedAt(f.psLine), false, f.fImports)
-    ()         => f
+fun _rewriteForClassMethod(statements: List<PStmt>, thisTarget: Dict<String, String>): List<PStmt>
+  ret walkStmts(statements, emptyResolverGlobal, false, _throughThis(thisTarget)).x
 
-# ── outer var types ──────────────────────────────────────────────────────────
-# name → declared type for fn's params and top-level lets (fields of a
-# synthesised closure class).
+fun _throughThis(thisTarget: Dict<String, String>): Walk<Bool>
+  fun redirected(state: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+    ret match(node)
+      (name: PeName) => match(get(thisTarget, name.refName))
+        (target: String) => (
+            s = state,
+            r = PeDot(name.peLine, with name(refName = "this", refTypeParams = List(), penTrait = None), target))
+        () => (s = state, r = None)
+      () => (s = state, r = None)
 
-# A name -> type map, held as a Dict rather than two parallel Lists. Lookup was
-# a linear walk of both chains in lockstep; it is now O(log n) and the pairing
-# cannot drift. The CAPTURE order that coClassParam turns into generated class
-# fields is recovered by sorting the names — which reproduces it exactly,
-# because captures are collected from sort<String>(freeRefs(...)) already.
-class [final] OuterTypes(otMap: Dict<String, Spec>)
+  ret Walk<Bool>(redirected, wkNoStmt<Bool>, wkNoSpec<Bool>)
 
-# Inside a class member `this` is an outer variable like any other — implicit
-# rather than declared, so its type comes from the owning class rather than from
-# a statement in the body. Seeded FIRST so the shadowing rule below (first
-# binding wins) treats it exactly as it treats a parameter.
-fun gatherOuterVarTypes(f: PsFun, thisType: Spec|None)
+# Every name in `renames` renamed.
+fun _withRenames(statements: List<PStmt>, renames: Dict<String, String>): List<PStmt>
+  ret isEmpty(renames) ? statements : rwStmts(statements, rwOnExpr((node) => _renamedName(node, renames)))
+
+fun _withRenames(expression: PExpr, renames: Dict<String, String>): PExpr
+  ret isEmpty(renames) ? expression : rwExpr(expression, rwOnExpr((node) => _renamedName(node, renames)))
+
+# The types of a function's parameters and top-level lets, by name: the
+# fields of a synthesised closure class. Inside a class member `this` is an
+# outer variable like any other, typed by its class.
+fun _gatherOuterVarTypes(function: PsFun, thisType: Spec|None): Dict<String, Spec>
+  fun typed(types: Dict<String, Spec>, statement: PStmt): Dict<String, Spec>
+    ret match(statement)
+      (variable: PsLet(lType = declared: Spec)) => put(types, variable.lName, declared)
+      () => types
+
   let seed = match(thisType)
-    (sp: Spec) => OuterTypes(put(Dict(), "this", sp))
-    ()         => OuterTypes(Dict())
-  let fromParams = otAdd(flattenParams(f.fParams), seed)
-  ret match(f.fBody)
-    (bk: PeBlock) => otAdd(bk.blockStmts, fromParams)
-    ()            => fromParams
+    (receiver: Spec) => put(Dict<String, Spec>(), "this", receiver)
+    () => Dict<String, Spec>()
+  let parameters = fold(flattenParams(function.fParams), seed, typed)
+  ret match(function.fBody)
+    (body: PeBlock) => fold(body.blockStmts, parameters, typed)
+    () => parameters
 
-fun otAdd(ss: List<PStmt>, acc: OuterTypes) => fold(ss, acc, otAddOne)
+# A strongly connected group of mutually recursive capturing nested functions
+# packed into one class with a method each. Separate closures cannot express
+# mutual recursion safely — each would capture the other's still-unbound let
+# at construction — so every cross-call routes through `this`, and the one
+# shared object owns all the captures. Returns the class and the lets that
+# expose each method under its original name.
+fun _coalesceMutualScc(members: List<PsFun>, outerVarTypes: Dict<String, Spec>, siblingNames: Set<String>,
+    specSuffix: String): (declaration: PStmt, lets: List<PStmt>)
+  let line = match(head(members))
+    (first: PsFun) => first.psLine
+    () => syntheticLine("$mutual", 1, 1)
+  let hash = hash6(line.plFile, line.plLine, line.plCol)
+  # Every outer variable any member reads, in CAPTURED-name order: it becomes
+  # the class's field order and its construction's argument order, so it must
+  # be a function of what is captured, not of the order members are visited.
+  let captures = sort(
+      fold(
+          members, Set<String>(),
+          (acc, member) => union(acc, filter(freeRefs(member, siblingNames), (name) => contains(outerVarTypes, name)))))
+  # Each method takes a class-unique name, so its symbol cannot collide with
+  # the let that keeps the original name in the host's body.
+  let methodRenames = fold(
+      members, Dict<String, String>(),
+      (acc, member) => put(acc, member.fName, "$mut::" + member.fName + "@" + hash + specSuffix))
+  # A captured `this` is a field like any other, but not one named `this`:
+  # that name is taken in every method of the class made here.
+  let thisTarget = fold(
+      keys(methodRenames),
+      fold(captures, Dict<String, String>(), (acc, name) => put(acc, name, capturedFieldName(name, line))),
+      (acc, name) => put(acc, name, get(methodRenames, name) ?? name))
 
-# FIRST binding of a name wins, not the last: parameters are gathered before
-# body lets, so a body let that shadows a parameter must NOT displace it. A
-# plain `put` would silently reverse that.
-fun otAddOne(acc: OuterTypes, st: PStmt) => match(st)
-  (let2: PsLet) => match(let2.lType)
-    (sp: Spec) => contains(acc.otMap, let2.lName) ? acc : OuterTypes(put(acc.otMap, let2.lName, sp))
-    ()         => acc
-  (o: PStmt)    => acc
+  fun method(member: PsFun): PStmt
+    let body = match(member.fBody)
+      (value: PExpr) => _rewriteForClassMethod(value, thisTarget)
+      () => None
+    ret with member(fName = get(methodRenames, member.fName) ?? member.fName, fBody = body)
 
-# ── this-redirect for coalesced class methods ────────────────────────────────
-# NamedExpression(name) → this.<target[name]> for any name in the map.
+  fun entry(acc: List<SEntry>, name: String): List<SEntry>
+    ret match(get(outerVarTypes, name))
+      (captured: Spec) => append(acc, SEntry(capturedFieldName(name, line), captured, None))
+      () => acc
 
-# A Dict, not two parallel Lists. The only thing anyone ever asks it is "what
-# does this name redirect to", and it is asked once per name node of every
-# rewritten body — the parallel-list version answered that by walking both
-# chains in lockstep, so rewriting a body cost the size of the map times the
-# size of the body. It also could not fall out of step, which two lists
-# appended to independently can.
-class [final] ThisMap(tmMap: Dict<String, String>)
+  fun field(acc: List<PStmt>, name: String): List<PStmt>
+    ret match(get(outerVarTypes, name))
+      (captured: Spec) => append(
+          acc,
+          PsLet(
+              line, capturedFieldName(name, line), List(), List(), captured, None, "", List(), inventedAt(line), false,
+              List<PStmt>()))
+      () => acc
 
-fun tmLookup(m: ThisMap, name: String) => get(m.tmMap, name)
+  let className = "$mutual::class@" + hash + specSuffix
+  let parameter = PsDestructure(
+      line, "_", List(), STuple(line, fold(captures, List<SEntry>(), entry)), fold(captures, List<PStmt>(), field),
+      None, false)
+  let declaration = PsClass(
+      line, className, List(PAttr("final", PeInt(line, 1, 32))), List(), parameter, List(), List(),
+      map(members, method), false, inventedAt(line), List<Spec>(), List<Slot>(), List<PStmt>())
+  # One shared instance, then one let per method: the closure object's
+  # identity is stable across cross-method calls, and it is one allocation.
+  let sharedName = "$mutual::shared@" + hash + specSuffix
+  let classType = SClass(line, className, List())
+  let arguments = map(
+      captures, (name) => madeEntry(capturedFieldName(name, line), false, PeName(line, name, List(), None)))
+  let shared = PsLet(
+      line, sharedName, List(), List(), classType, PeNew(line, classType, PeTuple(line, arguments)), "", List(),
+      inventedAt(line), false, List<PStmt>())
 
-# _rewrite_for_class_method: one callback over the body.
-fun rcmWalk(m: ThisMap): Walk<Bool> =>
-  Walk<Bool>((s, _r, x) => (s = s, r = rcmName(x, m)), wkNoStmt<Bool>, wkNoSpec<Bool>)
+  fun exposed(acc: List<PStmt>, member: PsFun): List<PStmt>
+    let read = PeDot(line, PeName(line, sharedName, List(), None), get(methodRenames, member.fName) ?? member.fName)
+    ret append(
+        acc,
+        PsLet(
+            line, member.fName, List(), List(), funType(member), read, "", List(), inventedAt(line), false,
+            List<PStmt>()))
 
-fun rcmName(x: PExpr, m: ThisMap): PExpr|None => match(x)
-  (nm: PeName) => match(tmLookup(m, nm.refName))
-    (target: String) => PeDot(nm.peLine, with nm(refName = "this", refTypeParams = List(), penTrait = None), target)
-    ()               => None
-  (o: PExpr)   => None
+  ret (declaration = declaration, lets = fold(members, append(List<PStmt>(), shared), exposed))
 
-fun rcmExpr(x: PExpr, m: ThisMap): PExpr => walkExpr(x, emptyResolverGlobal, false, rcmWalk(m)).x
+# What hoisting out of one function body yielded: the statements replacing
+# the block's own, and the declarations that left for global and for class
+# scope. `renames` swaps one name for another and `toMember` turns a bare
+# name into a read through the receiver; the caller applies both to the
+# block value the statements sit in front of.
+class [final] _HoistResult(body: List<PStmt>, hoisted: List<PStmt>, classHoisted: List<PStmt>,
+    renames: Dict<String, String>, toMember: Dict<String, String>)
 
-fun rcmOpt(x: PExpr|None, m: ThisMap): PExpr|None => match(x)
-  (e2: PExpr) => rcmExpr(e2, m)
-  ()          => None
+# The hoist's progress through a body: the result so far, and the members of
+# the groups already handled at an earlier member's position.
+class [final] _Hoisting(body: List<PStmt>, hoisted: List<PStmt>, classHoisted: List<PStmt>,
+    renames: Dict<String, String>, processed: Set<String>)
 
-fun rcmStmts(ss: List<PStmt>, m: ThisMap): List<PStmt> =>
-  walkStmts(ss, emptyResolverGlobal, false, rcmWalk(m)).x
-
-# ── coalesce a mutually-recursive capturing SCC into one class ──────────────
-
-class [final] Coalesced(coClass: PStmt, coLets: List<PStmt>)
-
-fun coalesceMutualScc(sccFns: List<PsFun>, outer: OuterTypes,
-                      siblingNames: List<String>,
-                      specSuffix)
-  let lr = coFirstLine(sccFns)
-  let caps = coUnionCaptures(sccFns, outer, siblingNames,
-                             OuterTypes(Dict()))
-  # Sorted once and shared by the three walks below: the class fields, the
-  # constructor arguments, and the this-map's identity entries all have to
-  # agree, and they agree because they are the same list.
-  let capNames = coCapNames(caps)
-  let renames = coRenames(sccFns, lr, specSuffix,
-                          ThisMap(Dict()))
-  # Captured names redirect to their field (themselves, bar a captured `this`);
-  # method names redirect to their class-unique targets. The capture entries are
-  # put in LAST so that they win a collision, which is what the old shape did by
-  # placing them first in a chain searched from the head.
-  let thisMap = ThisMap(fold(capNames,
-                            renames.tmMap,
-                            (d, n) =>
-                              put(d, n, capturedFieldName(n, lr))))
-  let methods = coMethods(sccFns, renames, thisMap, List())
-  let clsName = "$mutual::class@" + hash6(lr.plFile, lr.plLine, lr.plCol)
-                + specSuffix
-  let cls = PsClass(lr, clsName, prepend(PAttr("final", PeInt(lr, 1, 32)),
-                                     List()),
-                    List(), coClassParam(caps, lr), List(),
-                    List(), methods, false, inventedAt(lr), List<Spec>(),
-                    List<Slot>(), List<PStmt>())
-  let sharedName = "$mutual::shared@" + hash6(lr.plFile, lr.plLine, lr.plCol)
-                   + specSuffix
-  let clsType = SClass(lr, clsName, List())
-  let sharedLet = PsLet(lr, sharedName, List(), List(), clsType,
-                        PeNew(lr, clsType,
-                              PeTuple(lr, coCaptureArgs(capNames, lr,
-                                                    List()))),
-                        "", List(), inventedAt(lr), false, List<PStmt>())
-  ret Coalesced(cls, coMethodLets(sccFns, renames, sharedName, lr,
-                                  prepend(sharedLet, List())))
-
-fun coFirstLine(sccFns: List<PsFun>) => match(head(sccFns))
-  (f: PsFun) => f.psLine
-  ()         => syntheticLine("$mutual", 1, 1)
-
-# Union captures: every outer var referenced by any member of the SCC.
+# The nested functions of a body, and how each strongly connected group of
+# them is hoisted:
 #
-# The capture ORDER reaches generated code — it is the field order of the
-# shared class and the argument order of its construction — so it must be
-# stable, but it need not be the visit order. It is taken as SORTED BY NAME at
-# the point of use (coCapNames), which makes the generated class a function of
-# WHICH names are captured rather than of the order the members happened to be
-# walked in. The old shape was "sorted per member, first encounter wins across
-# members", which needed a per-member sort AND a dedupe scan to get a
-# deterministic answer; one sort at the end is both. The Python compiler makes
-# the same change, so the two stay byte-identical.
-fun coUnionCaptures(fs: List<PsFun>,
-                    outer: OuterTypes,
-                    siblingNames: List<String>,
-                    acc: OuterTypes) =>
-  fold(fs, acc, (a, x) => coAddCaps(freeRefs(x, siblingNames), outer, a))
-
-# A REDUCTION over an unordered Set, which is the one thing a Set fold may be
-# used for: every name is resolved against the SAME `outer` map, so two members
-# capturing one name contribute an identical entry and the order in which they
-# arrive cannot change the result. The "already captured" test that guarded the
-# old append is gone with it — `put` of an equal entry is idempotent.
-fun coAddCaps(ns: Set<String>, outer: OuterTypes, acc: OuterTypes)
-  ret fold(ns, acc,
-          (a, n) => coAddCap(a, n, outer))
-
-# A name that resolves to no outer type is not a capture — it is a reference to
-# something that is not in scope out here, and it is dropped, exactly as the
-# old lookup-then-append did by never appending.
-fun coAddCap(acc, n, outer: OuterTypes) => match(get(outer.otMap, n))
-  (sp: Spec) => OuterTypes(put(acc.otMap, n, sp))
-  ()         => acc
-
-# The captured names in their canonical order. Every consumer that walks the
-# captures — class fields, constructor arguments, parameter lets — goes through
-# this, so they cannot disagree.
-fun coCapNames(caps: OuterTypes) => sort(keys(caps.otMap))
-
-# Only the FIELD is renamed here — the constructor argument still reads the
-# outer binding under its own name.
-
-# A later member with the same name (an overload) overwrites the earlier entry —
-# the target is a pure function of the name, so either answer is the same.
-fun coRenames(fs: List<PsFun>, lr: PLine, specSuffix, acc: ThisMap): ThisMap =>
-  fold(fs, acc, (a, f) => ThisMap(put(a.tmMap, f.fName,
-                                      "$mut::" + f.fName + "@" + hash6(lr.plFile, lr.plLine, lr.plCol) + specSuffix)))
-
-fun coMethods(fs: List<PsFun>, renames: ThisMap, thisMap: ThisMap, acc: List<PStmt>) =>
-  fold(fs, acc, (a, x) => append(a, coMethod(x, renames, thisMap)))
-
-fun coMethod(f: PsFun, renames: ThisMap, thisMap: ThisMap)
-  let newName = match(tmLookup(renames, f.fName))
-    (n: String) => n
-    ()          => f.fName
-  ret with f(fName = newName,
-             fBody = rcmOpt(f.fBody, thisMap))
-
-fun coClassParam(caps: OuterTypes, lr)
-  let ns = coCapNames(caps)
-  ret PsDestructure(lr, "_", List(),
-                    STuple(lr, coEntries(ns, caps, lr, List())),
-                    coParamLets(ns, caps, lr, List()),
-                    None, false)
-
-# The name chain drives the walk and the type comes from the map, so the two
-# cannot fall out of step — which the old pair of chains walked in lockstep
-# could, silently, by ending at different lengths. Names come from the map's
-# own keys, so the None arm is unreachable; it is there to make the match total.
-fun coEntries(ns: List<String>, caps: OuterTypes, lr: PLine, acc: List<SEntry>) =>
-  fold(ns, acc, (a, x) => coEntriesStep(a, x, caps, lr))
-
-fun coEntriesStep(a: List<SEntry>, x: String, caps: OuterTypes, lr: PLine) => match(get(caps.otMap, x))
-  (sp: Spec) => append(a, SEntry(capturedFieldName(x, lr), sp, None))
-  () => a
-
-fun coParamLets(ns: List<String>, caps: OuterTypes, lr, acc: List<PStmt>) =>
-  fold(ns, acc, (a, x) => coParamLetsStep(a, x, caps, lr))
-
-fun coParamLetsStep(a: List<PStmt>, x: String, caps: OuterTypes, lr) => match(get(caps.otMap, x))
-  (sp: Spec) => append(a, PsLet(lr, capturedFieldName(x, lr), List(),
-    List(), sp,
-    None, "", List(), inventedAt(lr), false,
-    List<PStmt>()))
-  () => a
-
-# The entry NAME is the closure field; the value still reads the outer binding
-# under the name it has here.
-fun coCaptureArgs(ns: List<String>, lr, acc: List<PTupEnt>): List<PTupEnt> =>
-  concat(acc, map(ns, (n) => madeEntry(capturedFieldName(n, lr), false, PeName(lr, n, List(), None))))
-
-# One shared instance, then one let per method exposing it under the
-# original nested-fn name.
-fun coMethodLets(fs: List<PsFun>, renames: ThisMap, sharedName, lr, acc: List<PStmt>) =>
-  fold(fs, acc, (a, x) => append(a, PsLet(lr, x.fName, List(), List(),
-                funType(x),
-                PeDot(lr, PeName(lr, sharedName, List(), None), coRenameOf(renames, x.fName)),
-                "", List(), inventedAt(lr), false, List<PStmt>())))
-
-fun coRenameOf(renames: ThisMap, name) => match(tmLookup(renames, name))
-  (n: String) => n
-  ()          => name
-
-# ── the hoist ────────────────────────────────────────────────────────────────
-
-# What one function body yielded to the hoist. hoBody replaces the block's
-# statements; hoOut goes to global scope and hoClass to the enclosing class.
-# The two rewrites are separate because they are different rewrites: hoRenames
-# swaps one name for another, while hoToMember turns a bare name into a read
-# through the receiver. Both are applied by the caller, which owns the block
-# value the body statements sit in front of.
-class [final] Hoisted(hoBody: List<PStmt>, hoRenames: ThisMap,
-                      hoOut: List<PStmt>, hoClass: List<PStmt>,
-                      hoToMember: ThisMap)
-
-fun emptyHoisted() => Hoisted(List(), ThisMap(Dict()), List(),
-                              List(), ThisMap(Dict()))
-
-fun hoistFromBody(f: PsFun, thisType: Spec|None)
-  ret hoistFromBodyIn(f, thisType, OuterTypes(Dict()), None)
-
+# - a group that neither captures its host's variables nor calls a group that
+#   does goes to global scope (no closure; mutual references resolve as
+#   globals);
+# - the same, but reaching the enclosing `this` (only in a class member),
+#   goes to CLASS scope as sibling members, which keeps `this` in scope; calls
+#   to it route through `this`;
+# - a lone function that needs a closure becomes a let-bound lambda, for
+#   lambdas to lift;
+# - a group of several that needs a closure is coalesced into one class.
+#
+# A function hoisted out of a specialisation takes its suffix, so the
+# instantiations do not collide; `renames` maps the old names to the new.
+#
 # A helper that becomes a closure keeps its body — a lambda body — so the
-# functions nested inside IT are hoisted too, before it is converted: nothing
-# visits a lambda body for declarations afterwards. Inside it every enclosing
-# scope is still in scope, so `enclosing` carries those names and their types
-# (the host's variables and its closure-bound helpers) and a reference to one
-# is a capture, never a global. `suffix` is the host's specialisation suffix,
-# so a function hoisted from that deep still carries it. (ast_inline.py
-# _hoist_from_body.)
-fun hoistFromBodyIn(f: PsFun, thisType: Spec|None, enclosing: OuterTypes,
-                    suffix: String|None) => match(f.fBody)
-  (bk: PeBlock) => hoistFromBlock(f, bk, thisType, enclosing, suffix)
-  ()            => emptyHoisted()
-
-fun hoistFromBlock(f: PsFun, bk: PeBlock, thisType: Spec|None,
-                   enclosing: OuterTypes, suffix: String|None)
-  let outerVars = fold(keys(enclosing.otMap),
-                       frBlockNames(bk.blockStmts,
-                                    map(flattenParams(f.fParams), stmtName)),
-                       (acc, name) => prepend(name, acc))
-  let nested = hoNestedFns(bk.blockStmts, List())
+# functions nested inside IT are hoisted here too, before it is converted:
+# nothing visits a lambda body for declarations afterwards. Inside it every
+# enclosing scope is still in scope, so `enclosing` carries those names and
+# their types and a reference to one is a capture, never a global.
+# `specSuffix` is the host's, so a function hoisted from that deep still
+# carries it.
+fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosing: Dict<String, Spec>,
+    specSuffix: String|None): _HoistResult
+  let nested = _nestedFunctions(body.blockStmts)
   if isEmpty(nested)
-    ret Hoisted(bk.blockStmts, ThisMap(Dict()),
-                List(), List(),
-                ThisMap(Dict()))
-  let siblingNames = hoFnNames(nested, List())
+    ret _HoistResult(body.blockStmts, List(), List(), Dict(), Dict())
+
+  fun letName(names: Set<String>, statement: PStmt): Set<String>
+    ret match(statement)
+      (variable: PsLet) => add(names, variable.lName)
+      () => names
+
+  let outerVarNames = fold(
+      body.blockStmts, union(Set(map(flattenParams(function.fParams), stmtName)), keys(enclosing)), letName)
+  let siblingNames = Set(map(nested, (one) => one.fName))
   # A helper hoisted to CLASS scope becomes a new own method, so it takes the
   # suffix the class's own methods carry: without it every instantiation's
-  # helper has the same name, and where the class's fields do not mention T
-  # one instantiation's helper answered for all of them.
-  let specSuffix = match(suffix)
+  # helper has one name, and where the class's fields do not mention T one
+  # instantiation's helper answered for all of them.
+  let suffix = match(specSuffix)
     (given: String) => given
-    ()              => match(thisType)
-      (sp: Spec) => memberSpecializationSuffix(f.fName)
-      ()         => specializationSuffix(f.fName)
-  let callEdges = hoCallEdges(nested, siblingNames,
-                              Dict<String, List<String>>())
-  let directCaptures = hoDirectCaptures(nested, siblingNames,
-                                        hoOuterOnly(outerVars, siblingNames),
-                                        List())
-  # Inside a class member, a helper that needs no closure goes to CLASS scope —
-  # all of them, not just those naming `this`. A member has the class's TYPE
+    () => match(thisType)
+      (:Spec) => _memberSpecializationSuffix(function.fName)
+      () => _specializationSuffix(function.fName)
+  let siblingCalls = fold(
+      nested, Dict<String, List<String>>(),
+      (acc, one) => put(acc, one.fName, sort(filter(freeRefs(one, Set()), (name) => contains(siblingNames, name)))))
+  # Direct captures: a free reference to the host's parameters or lets.
+  let directCaptures = Set(
+      map(
+          filter(nested, (one) => any(freeRefs(one, siblingNames), (name) => contains(outerVarNames, name))),
+          (one) => one.fName))
+  # Inside a class member every helper that needs no closure goes to CLASS
+  # scope, not just those naming `this`: a member has the class's TYPE
   # PARAMETERS in scope as well as its receiver, and a helper using one would
-  # lose it at global scope: `fun outOfRange(): T` inside RRBTree's `at` names
-  # no receiver but is not a global function. Tracked apart from the captures
-  # above because it does not force a closure: a sibling member is handed the
-  # receiver by the class.
+  # lose it at global scope (`fun outOfRange(): T` inside RRBTree's `at`). It
+  # does not force a closure: a sibling member is handed the receiver.
   let directThis = match(thisType)
-    (sp: Spec) => siblingNames
-    ()         => List()
-  let sccs = stronglyConnectedComponents(siblingNames, callEdges)
-  let needsClosure = hoNeedsClosure(sccs, sccs, callEdges,
-                                    directCaptures, Set())
-  # Propagates over the same edges and in the same one reverse-topo pass: a
-  # caller of a sibling member must itself be a sibling member, or the call has
-  # no receiver to make.
-  let needsThis = hoNeedsClosure(sccs, sccs, callEdges,
-                                 directThis, Set())
-  let outerTypes = otUnder(gatherOuterVarTypes(f, thisType), enclosing)
-  # Settled BEFORE anything is built, because the redirect changes the bodies
-  # the other two strategies are handed: a closure-bound helper that calls a
-  # class-hoisted sibling reaches it through a captured `this`, and that capture
-  # only exists if the `this` reference is already in its body when the capture
-  # set is computed.
-  let toMember = hoToMemberMap(sccs, needsClosure, needsThis, specSuffix,
-                               ThisMap(Dict()))
-  let stmts = isEmpty(toMember.tmMap)
-    ? bk.blockStmts
-    : rcmStmts(bk.blockStmts, toMember)
-  let nested2 = isEmpty(toMember.tmMap)
-    ? nested
-    : hoNestedFns(stmts, List())
-  let inner = HoInner(thisType, hoInnerEnv(outerTypes, nested2, needsClosure))
-  ret hoBuild(hoWalkBody(stmts, f, sccs, needsClosure, needsThis,
-                         callEdges, nested2, outerTypes, siblingNames,
-                         specSuffix, inner, Set(),
-                         HoAcc(List(), ThisMap(Dict()),
-                               List(), List(), toMember)))
-
-# The class-scope SCCs and their post-suffix names, ahead of the walk.
-fun hoToMemberMap(ss: List<List<String>>,
-                  needy: Set<String>,
-                  needyThis: Set<String>,
-                  specSuffix,
-                  acc: ThisMap) =>
-  fold(ss, acc, (a, x) => hoSccIsNeedy(x, needy)
-                     || !hoSccIsNeedy(x, needyThis)
-    ? a
-    : hoToMemberNames(x, specSuffix, a))
-
-fun hoToMemberNames(ns: List<String>, specSuffix, acc: ThisMap) =>
-  fold(ns, acc, (a, x) => ThisMap(put(a.tmMap, x,
-          specSuffix != "" && !endsWith(x, specSuffix)
-            ? x + specSuffix
-            : x)))
-
-# `outer_var_names` excludes nothing in Python (params | lets, funs separate);
-# the frBlockNames above also collected nested FN names — drop those.
-fun hoOuterOnly(names: List<String>, siblingNames: List<String>)
-  ret filter(names, (name) => !contains(siblingNames, name))
-
-fun hoNestedFns(ss: List<PStmt>, acc: List<PsFun>) =>
-  fold(ss, acc, hoNestedFnsStep)
-
-fun hoNestedFnsStep(a: List<PsFun>, x: PStmt) => match(x)
-  (f: PsFun) => hoHasBlockBody(f)
-    ? append(a, f)
-    : a
-  (o: PStmt) => a
-
-fun hoHasBlockBody(f: PsFun) => match(f.fBody)
-  (bk: PeBlock) => true
-  ()            => false
-
-fun hoFnNames(fs: List<PsFun>, acc): List<String> =>
-  fold(fs, acc, (a, x) => append(a, x.fName))
-
-fun hoCallEdges(fs: List<PsFun>, siblingNames: List<String>, acc: Dict<String, List<String>>) =>
-  fold(fs, acc, (a, x) => put(a, x.fName,
-                 hoIntersect(sort(freeRefs(x,
-                                                 List())),
-                             siblingNames, List())))
-
-fun hoIntersect(ns: List<String>, keep: List<String>, acc: List<String>) =>
-  fold(ns, acc, (a, x) => contains(keep, x) ? append(a, x) : a)
-
-# Does a function reference ANY outer var? A question about membership, not
-# order — so it is asked of the set directly rather than by materialising the
-# intersection and measuring it.
-fun hoDirectCaptures(fs: List<PsFun>, siblingNames: List<String>,
-                     outerVars: List<String>,
-                     acc: List<String>) =>
-  concat(acc, map(filter(fs, (f) => any(freeRefs(f, siblingNames), (n) => contains(outerVars, n))),
-                  (f) => f.fName))
-
-# Reverse-topo order (callees first): one pass settles closure-need
-# propagation along sibling-call edges.
-#
-# The accumulator is a SET OF NAMES, not a list of SCCs. Every reader — here
-# and at hoSccIsNeedy — asks it the same single question, "does some settled
-# SCC contain this name", and answering that from a list of lists meant a scan
-# of every name settled so far, nested inside the per-callee loop which is
-# itself nested inside the per-member loop. The SCC grouping was never read
-# back, so it is not stored.
-fun hoNeedsClosure(ss: List<List<String>>,
-                   all: List<List<String>>,
-                   edges: Dict<String, List<String>>,
-                   directCaptures: List<String>,
-                   done: Set<String>) =>
-  fold(ss, done, (a, x) => hoSccNeeds(x, edges, directCaptures, a) ? fold(x, a, add) : a)
-
-# done = the names of the closure-needing SCCs settled so far (callees precede
-# callers).
-fun hoSccNeeds(scc: List<String>, edges: Dict<String, List<String>>, directCaptures: List<String>,
-               done): Bool
-  if hoAnyIn(scc, directCaptures)
-    ret true
-  ret hoCallsInto(scc, scc, edges, done)
-
-fun hoAnyIn(ns: List<String>, set2: List<String>) => any(ns, (x) => contains(set2, x))
-
-fun hoCallsInto(ns: List<String>, own: List<String>, edges: Dict<String, List<String>>, done: Set<String>) =>
-  any(ns, (x) => hoCalleeNeedy((get(edges, x) ?? List<String>()), own, done))
-
-fun hoCalleeNeedy(cs: List<String>, own: List<String>, done: Set<String>) =>
-  any(cs, (x) => !contains(own, x) && contains(done, x))
-
-fun hoSccOf(ss: List<List<String>>, name: String): List<String> => firstWhere(ss, (s) => contains(s, name)) ?? List()
-
-# Walk the body in declaration order; a whole SCC is handled at its first
-# member's position.
-#
-# The accumulator carries BUILDERS. Both of its lists are ordered — the
-# rewritten body is program order, and the statements hoisted out of it are
-# emitted in the order they were produced — so each step adds at the tail. That
-# is what makes the class [linear,final]: a ListBuilder's O(1) push is sound
-# only because linearity proves nothing else holds a reference to the cell it
-# mutates, and holding one in a field makes the holder linear too.
-#
-# The visible consequence is that `acc` must be consumed exactly ONCE on every
-# path. There is no longer a `keep` value prepared before the branch and
-# discarded by the branches that do not want it — hoKeep builds it where it is
-# used instead.
-class [final] HoAcc(haBody: List<PStmt>, haRenames: ThisMap,
-                            haOut: List<PStmt>,
-                            haClass: List<PStmt>,
-                            haToMember: ThisMap)
-
-# Out of the builders and into the plain result, once the walk is over. The
-# result is read many times by the caller, which a linear value could not be.
-fun hoBuild(acc: HoAcc) => Hoisted(acc.haBody, acc.haRenames,
-                                   acc.haOut, acc.haClass,
-                                   acc.haToMember)
-
-class [final] HoStep(wsProcessed: Set<String>, wsAcc: HoAcc)
-
-fun hoWalkBody(ss: List<PStmt>, f: PsFun, sccs: List<List<String>>, needy: Set<String>,
-               needyThis: Set<String>, edges: Dict<String, List<String>>, nested: List<PsFun>, outerTypes: OuterTypes,
-               siblingNames: List<String>, specSuffix: String, inner: HoInner, processed,
-               acc) =>
-  fold(ss, (processed = processed, acc = acc),
-       (st, x) => hoWalkBodyStep(st, x, f, sccs, needy, needyThis, edges, nested, outerTypes, siblingNames, specSuffix, inner)).acc
-
-fun hoWalkBodyStep(st: (processed: Set<String>, acc: HoAcc), x: PStmt, f: PsFun,
-                   sccs: List<List<String>>, needy: Set<String>, needyThis: Set<String>,
-                   edges: Dict<String, List<String>>, nested: List<PsFun>, outerTypes: OuterTypes,
-                   siblingNames: List<String>, specSuffix, inner: HoInner) =>
-  hoStep(x, f, sccs, needy, needyThis, nested,
-                      outerTypes, siblingNames, specSuffix, inner, st.processed,
-                      st.acc)
-  |> (st2) => (processed = st2.wsProcessed, acc = st2.wsAcc)
-
-fun hoStep(st, f: PsFun, sccs: List<List<String>>,
-           needy: Set<String>, needyThis: Set<String>, nested: List<PsFun>,
-           outerTypes: OuterTypes, siblingNames: List<String>,
-           specSuffix: String, inner: HoInner, processed,
-           acc) => match(st)
-  (fn: PsFun) => hoStepFn(fn, f, sccs, needy, needyThis, nested, outerTypes,
-                          siblingNames, specSuffix, inner, processed, acc)
-  (o: PStmt)  => hoKeep(st, processed, acc)
-
-# This statement stays where it is: push it to the body and move on.
-fun hoKeep(st, processed, acc: HoAcc)
-  ret HoStep(processed,
-             with acc(haBody = append(acc.haBody, st)))
-
-fun hoStepFn(fn: PsFun, f: PsFun, sccs: List<List<String>>,
-             needy: Set<String>, needyThis: Set<String>, nested: List<PsFun>,
-             outerTypes: OuterTypes, siblingNames: List<String>,
-             specSuffix: String, inner: HoInner, processed: Set<String>,
-             acc): HoStep
-  if !hoHasBlockBody(fn) || !contains(siblingNames, fn.fName)
-    ret hoKeep(fn, processed, acc)
-  # `processed` answers one question — has this SCC already been handled at an
-  # earlier member's position — so it is a set of names, and the SCC's members
-  # are folded into it rather than concatenated onto a list that is then
-  # scanned linearly on every subsequent statement.
-  if contains(processed, fn.fName)
-    ret HoStep(processed, acc)
-  let scc = hoSccOf(sccs, fn.fName)
-  ret HoStep(fold(scc, processed,
-                 add),
-             hoScc(scc, f, needy, needyThis, nested, outerTypes, siblingNames,
-                   specSuffix, inner, acc))
-
-fun hoScc(scc: List<String>, f: PsFun, needy,
-          needyThis,
-          nested: List<PsFun>, outerTypes: OuterTypes,
-          siblingNames: List<String>, specSuffix, inner: HoInner,
-          acc): HoAcc
-  let members = hoMembersOf(scc, nested, List())
-  if !hoSccIsNeedy(scc, needy)
-    ret hoSccIsNeedy(scc, needyThis)
-      ? hoClassMembers(members, acc)
-      : hoGlobals(members, f, specSuffix, acc)
-  ret match(head(members))
-    (one: PsFun) => sizeAtLeast(members, 2)
-      ? hoCoalesceAll(members, inner, outerTypes, siblingNames, specSuffix, acc)
-      : hoInlineOne(one, inner, specSuffix, acc)
-    ()           => acc
-
-# Several members coalesce into one mutual group.
-fun hoCoalesceAll(members: List<PsFun>, inner: HoInner, outerTypes: OuterTypes,
-                  siblingNames: List<String>, specSuffix, acc: HoAcc)
-  let h = hoInsideAll(members, inner, specSuffix, List(), acc)
-  ret hoCoalesce(h.hmFns, outerTypes, siblingNames, specSuffix, h.hmAcc)
-
-# A lone member stays a lambda let in the body.
-fun hoInlineOne(one: PsFun, inner: HoInner, specSuffix, acc: HoAcc)
-  let h = hoInsideOne(one, inner, specSuffix, acc)
-  ret with h.hiAcc(haBody = append(h.hiAcc.haBody, toLetLambda(h.hiFn)))
-
-# What a closure-bound helper's own nested functions see from its host: the
-# host's scope (`this` aside — a helper reaching it goes to class scope by the
-# existing route), and the helpers that become closures beside it.
-class [final] HoInner(hiThis: Spec|None, hiEnv: OuterTypes)
-
-fun hoInnerEnv(outerTypes: OuterTypes, nested: List<PsFun>, needy: Set<String>)
-  ret fold(nested, OuterTypes(remove(outerTypes.otMap, "this")),
-           (acc, nf) => contains(needy, nf.fName)
-             ? OuterTypes(put(acc.otMap, nf.fName, funType(nf)))
-             : acc)
-
-# Own names win over inherited ones, as Python's `{**enclosing, **own}`.
-fun otUnder(own: OuterTypes, enclosing: OuterTypes)
-  ret fold(keys(enclosing.otMap), own,
-           (acc, name) => otAddMissing(acc, name, get(enclosing.otMap, name)))
-
-fun otAddMissing(acc: OuterTypes, name: String, ty: Spec|None) => match(ty)
-  (sp: Spec) => contains(acc.otMap, name) ? acc : OuterTypes(put(acc.otMap, name, sp))
-  ()          => acc
-
-class [final] HoInside(hiFn: PsFun, hiAcc: HoAcc)
-
-class [final] HoInsideMany(hmFns: List<PsFun>, hmAcc: HoAcc)
-
-# Hoist inside one closure-bound helper; what it sends out joins this level's
-# lists, ahead of whatever this level adds for the helper itself.
-fun hoInsideOne(member: PsFun, inner: HoInner, specSuffix,
-                acc: HoAcc): HoInside
-  let r = hoFnIn(member, inner.hiThis, inner.hiEnv, specSuffix)
-  ret HoInside(r.hfFn, with acc(haOut = concat(acc.haOut, r.hfOuts),
-                                haClass = concat(acc.haClass, r.hfSibs)))
-
-fun hoInsideAll(ms: List<PsFun>, inner: HoInner, specSuffix, done: List<PsFun>, acc: HoAcc): HoInsideMany =>
-  fold(ms, (done = done, acc = acc), (st, x) => hoInsideAllStep(st, x, inner, specSuffix))
-    |> (r) => HoInsideMany(r.done, r.acc)
-
-fun hoInsideAllStep(st: (done: List<PsFun>, acc: HoAcc), x: PsFun, inner: HoInner, specSuffix) =>
-  hoInsideOne(x, inner, specSuffix, st.acc)
-  |> (h) => (done = append(st.done, h.hiFn), acc = h.hiAcc)
-
-# A mutually recursive group: the shared class is hoisted out, and the per-
-# method lets take the group's place in the body, in the order the coalescer
-# produced them.
-fun hoCoalesce(members: List<PsFun>, outerTypes: OuterTypes,
-               siblingNames: List<String>, specSuffix,
-               acc: HoAcc)
-  let co = coalesceMutualScc(members, outerTypes, siblingNames, specSuffix)
-  ret with acc(haBody = concat(acc.haBody, co.coLets),
-               haOut = append(acc.haOut, co.coClass))
-
-# Every member of an SCC shares its neediness, so one member answers for all.
-fun hoSccIsNeedy(scc: List<String>, needy: Set<String>) => match(head(scc))
-  (n: String) => contains(needy, n)
-  ()          => false
-
-fun hoMembersOf(ns: List<String>, nested: List<PsFun>, acc: List<PsFun>) =>
-  fold(ns, acc, (a, x) => hoMembersOfStep(a, x, nested))
-
-fun hoMembersOfStep(a: List<PsFun>, x: String, nested: List<PsFun>) => match(hoFnByName(nested, x))
-  (f: PsFun) => append(a, f)
-  () => a
-
-fun hoFnByName(fs: List<PsFun>, name: String) => firstWhere(fs, (x) => x.fName == name)
-
-# Hoist to CLASS scope: the helper reaches the enclosing `this`, so it becomes a
-# sibling member, which is what keeps that receiver in scope for it.
-#
-# A member declares no trait scope of its own — it compiles under the owner
-# class's `where`, which is the very clause the host member was resolved against
-# — so unlike the global case below there is nothing to make explicit here. The
-# name is not a haRenames entry either: the redirect done before the walk
-# already rewrote every reference, spec suffix and all.
-fun hoClassMembers(fs: List<PsFun>, acc: HoAcc) =>
-  fold(fs, acc, (a, x) => hoClassMemberOne(x, a))
-
-fun hoClassMemberOne(member0: PsFun, acc: HoAcc)
-  ret with acc(haClass = append(acc.haClass,
-                   with member0(fName = hoMemberName(acc.haToMember, member0.fName),
-                                fWheres = List(), fNested = false)))
-
-fun hoMemberName(m: ThisMap, name) => match(tmLookup(m, name))
-  (n: String) => n
-  ()          => name
-
-# Direct hoist to global: the member loses is_nested, takes the owner's
-# wheres, and — for a generic specialisation host — the spec suffix.
-fun hoGlobals(fs: List<PsFun>, f: PsFun, specSuffix, acc: HoAcc) =>
-  fold(fs, acc, (a, x) => hoGlobalOne(x, f, specSuffix, a))
-
-# Moving to top level: is_nested drops, the owner's wheres become explicit
-# (an inner function has none of its own); a specialisation host's suffix is
-# appended to prevent cross-instantiation collisions.
-fun hoGlobalOne(member0: PsFun, f: PsFun, specSuffix,
-                acc: HoAcc)
-  if specSuffix != "" && !endsWith(member0.fName, specSuffix)
-    ret with acc(haRenames = ThisMap(put(acc.haRenames.tmMap, member0.fName,
-                          member0.fName + specSuffix)),
-                 haOut = append(acc.haOut,
-                     with member0(fName = member0.fName + specSuffix,
-                                  fWheres = f.fWheres, fNested = false)))
-  ret with acc(haOut = append(acc.haOut,
-                   with member0(fWheres = f.fWheres, fNested = false)))
-
-# ── the recursive driver ─────────────────────────────────────────────────────
-# Applied recursively so nested-inside-nested functions are hoisted too.
-
-fun hoistNestedFnsToLambdas(statements: List<PStmt>)
-  let out = hoDrive(statements, List(), List())
-  ret out
-
-# `acc` is the rewritten statement list in program order; `extra` gathers the
-# hoisted functions, lowered to lambdas once at the end.
-fun hoDrive(ss: List<PStmt>, acc: List<PStmt>, extra: List<PStmt>) =>
-  fold(ss, (acc = acc, extra = extra), hoDriveStep)
-    |> (r) => isEmpty(r.extra) ? r.acc : concat(r.acc, hoistNestedFnsToLambdas(r.extra))
-
-fun hoDriveStep(st: (acc: List<PStmt>, extra: List<PStmt>), s: PStmt) => match(s)
-  (f: PsFun) => hoHasBlockBody(f)
-    # A free function has no receiver, so nothing can be class-hoisted out
-    # of it and hoClass comes back empty.
-    ? hoDriveFnStep(f, None) |> (d) =>
-        (acc = append(st.acc, d.stmt), extra = concat(st.extra, d.outs))
-    : (acc = append(st.acc, s), extra = st.extra)
-  (c: PsClass) => hoInClass(c) |> (cls, outs) =>
-      (acc = append(st.acc, cls), extra = concat(st.extra, outs))
-  (o: PStmt)   => (acc = append(st.acc, s), extra = st.extra)
-
-# Hoist out of every member body of one class.
-#
-# Members reaching `this` land back in this class as new siblings, and a new
-# sibling can itself hold nested declarations, so the walk repeats until a round
-# adds none. It terminates because each round strictly consumes the nested
-# declarations it walks over: the members it adds are one nesting level
-# shallower than the bodies they came out of.
-fun hoInClass(c: PsClass): (cls: PStmt, outs: List<PStmt>)
-  if !hoClassDeclaresNested(c)
-    ret (c, List())
-  let r = hoClassRounds(c.cMembers, thisType(c), List(),
-                        List())
-  ret (with c(cMembers = r.hcMembers), r.hcOut)
-
-# Does any member of this class hold a nested function declaration? A class with
-# none is passed through untouched, rather than rebuilt to no effect. Only the
-# top level of a member's body needs looking at: a deeper nested function can
-# only live inside a top-level one.
-fun hoClassDeclaresNested(c: PsClass) => any(c.cMembers, hoMemberDeclaresNested)
-
-fun hoMemberDeclaresNested(m) => match(m)
-  (f: PsFun) => match(f.fBody)
-    (bk: PeBlock) => any(bk.blockStmts, hoStmtIsFun)
-    ()            => false
-  (o: PStmt) => false
-
-fun hoStmtIsFun(st) => match(st)
-  (f: PsFun) => true
-  (o: PStmt) => false
-
-class [final] HoClass(hcMembers: List<PStmt>, hcOut: List<PStmt>,
-                      hcPending: List<PStmt>)
-
-# The three lists are all ordered and all built at the tail, so each round runs
-# on builders and materialises once — the HoAcc shape, for the same reason.
-class [final] HcAcc(hcMembers: List<PStmt>,
-                            hcOut: List<PStmt>,
-                            hcPending: List<PStmt>)
-
-fun hoClassRounds(pending, ths: Spec, members: List<PStmt>,
-                  outs)
-  let r = hoClassBuild(hoClassRound(pending, ths,
-              HcAcc(members,
-                    outs,
-                    List())))
-  ret isEmpty(r.hcPending)
-    ? r
-    : hoClassRounds(r.hcPending, ths, r.hcMembers, r.hcOut)
-
-fun hoClassBuild(acc: HcAcc) => HoClass(acc.hcMembers, acc.hcOut, acc.hcPending)
-
-fun hoClassRound(ss: List<PStmt>, ths, acc: HcAcc) =>
-  fold(ss, acc, (a, x) => hoClassRoundStep(a, x, ths))
-
-fun hoClassRoundStep(a: HcAcc, x: PStmt, ths) => match(x)
-  (f: PsFun) => hoHasBlockBody(f)
-    ? hoClassMemberStep(f, ths, a)
-    : hoClassKeep(x, a)
-  (o: PStmt) => hoClassKeep(x, a)
-
-fun hoClassKeep(st, acc: HcAcc) => HcAcc(append(acc.hcMembers, st), acc.hcOut, acc.hcPending)
-
-fun hoClassMemberStep(f, ths, acc: HcAcc) => hoDriveFnStep(f, ths) |> (st, outs, sibs) =>
-  HcAcc(append(acc.hcMembers, st),
-        concat(acc.hcOut, outs),
-        concat(acc.hcPending, sibs))
-
-fun hoDriveFnStep(f: PsFun, ths: Spec|None): (stmt: PStmt, outs: List<PStmt>,
-                                              sibs: List<PStmt>)
-  let r = hoFnIn(f, ths, OuterTypes(Dict()), None)
-  ret (r.hfFn, r.hfOuts, r.hfSibs)
-
-# Hoist out of one function body: the rewritten function, what it sent to
-# global scope, and what it sent to its owning class. `enclosing` and `suffix`
-# are given only for a helper nested inside another function's closure.
-fun hoFnIn(f: PsFun, ths: Spec|None, enclosing: OuterTypes, suffix: String|None
-           ): (hfFn: PsFun, hfOuts: List<PStmt>, hfSibs: List<PStmt>)
-  let ho = hoistFromBodyIn(f, ths, enclosing, suffix)
-  # hoistFromBlock redirected the body STATEMENTS before it decided anything,
-  # because the redirect changes what the closure strategies see. The block
-  # VALUE sits behind them and takes the same redirect here.
-  let value = isEmpty(ho.hoToMember.tmMap)
-    ? hoBlockValue(f)
-    : rcmExpr(hoBlockValue(f), ho.hoToMember)
-  # Then one rename over all four, exactly as Python applies it.
-  ret isEmpty(ho.hoRenames.tmMap)
-    ? hoFnStep(f, ho.hoBody, value, ho.hoOut, ho.hoClass)
-    : hoFnStep(f, rnmStmts(ho.hoBody, ho.hoRenames),
-               rnmExpr(value, ho.hoRenames),
-               rnmStmts(ho.hoOut, ho.hoRenames),
-               rnmStmts(ho.hoClass, ho.hoRenames))
-
-fun hoFnStep(f: PsFun, body, value, outs: List<PStmt>,
-             sibs: List<PStmt>): (hfFn: PsFun, hfOuts: List<PStmt>,
-                                  hfSibs: List<PStmt>)
-  ret (hoWithBody(f, hoRebuiltBody(f, body, value)), outs, sibs)
-
-# The block's value before any rewrite. A non-block body is returned as-is and a
-# missing one as PeNothing; hoistFromBody declines both, so neither rewrite has
-# anything to say about them.
-fun hoBlockValue(f: PsFun) => match(f.fBody)
-  (bk: PeBlock) => bk.blockValue
-  (o: PExpr)    => o
-  ()            => PeNothing(f.psLine)
-
-fun hoRebuiltBody(f: PsFun, body, value) => match(f.fBody)
-  (b: PExpr) => match(b)
-    (bk: PeBlock) => with bk(blockStmts = body, blockValue = value)
-    (o: PExpr)    => b
-  ()         => PeNothing(f.psLine)
-
-fun hoWithBody(f: PsFun, body)
-  ret with f(fBody = body)
-
-# ── rename application ───────────────────────────────────────────────────────
-
-# A name in the map takes its new name — one callback over the tree.
-fun rnmWalk(m: ThisMap): Walk<Bool> =>
-  Walk<Bool>((s, _r, x) => (s = s, r = rnmName(x, m)), wkNoStmt<Bool>, wkNoSpec<Bool>)
-
-fun rnmName(x: PExpr, m: ThisMap): PExpr|None => match(x)
-  (nm: PeName) => match(tmLookup(m, nm.refName))
-    (target: String) => with nm(refName = target)
-    ()               => None
-  (o: PExpr)   => None
-
-fun rnmExpr(x: PExpr, m: ThisMap): PExpr => walkExpr(x, emptyResolverGlobal, false, rnmWalk(m)).x
-
-fun rnmStmts(ss: List<PStmt>, m: ThisMap): List<PStmt> =>
-  walkStmts(ss, emptyResolverGlobal, false, rnmWalk(m)).x
-
-# ═════════════════════════════════════════════════════════════════════════════
-# The INLINER half (ast_inline.py:55-663): function inlining at statement
-# positions + lambda beta-reduction, run to fixpoint (≤10 rounds) before
-# lambda lifting. Uses rewrite.yafl: pure rewrites and folds for the
-# stateless pieces, a walk whose state is the suffix counter where fresh suffixes are
-# minted mid-traversal — the $inlN names must match Python's exactly.
-# ═════════════════════════════════════════════════════════════════════════════
-
-# ── small folds ──────────────────────────────────────────────────────────────
-# Node count = Expression + Statement instances (match arms and tuple entries
-# are rw.rebuild nodes — Python's callback never fires on them).
-
-fun aiCountStmt(n, st: PStmt) => n + 1
-
-fun aiCountExpr(n, x: PExpr) => n + 1
-
-fun aiNodeCount(x) => foldExpr(x, aiCountStmt, aiCountExpr, 0)
-
-# The names of the functions called anywhere in a function BODY — statements
-# and trailing value alike. A SET: its one consumer intersects it against the
-# candidate names to build call-graph edges, and the graph is walked in sorted
-# order. `ret <expr>` leaves the block with NO statements, so reading only the
-# statement list reported no calls for most functions and every call-graph
-# cycle survived the prune.
-fun aiCalledNames(f: PsFun): Set<String> => match(f.fBody)
-  (b: PExpr) => foldExpr(b, aiIdCalledName, aiCalledCb, Set())
-  ()         => Set()
-
-fun aiIdCalledName(acc, st: PStmt): Set<String> => acc
-
-fun aiIdStmtNames(acc, st: PStmt): List<String> => acc
-
-fun aiCalledCb(acc, x): Set<String> => match(x)
-  (c: PeCall) => match(c.function)
-    (nm: PeName) => add(acc, nm.refName)
-    (o: PExpr)   => acc
-  (o2: PExpr) => acc
-
-fun aiRefCountStmt(st, name) => foldStmt(st, aiCountNone, (n, x) =>
-                                           aiRefCb(n, x, name), 0)
-
-fun aiCountNone(n, st: PStmt): Int => n
-
-fun aiRefCb(n, x, name) => match(x)
-  (nm: PeName) => nm.refName == name ? n + 1 : n
-  (o: PExpr)   => n
-
-# ── name substitution + alpha renaming ───────────────────────────────────────
-
-# Name → replacement expression, consulted once per name node of every inlined
-# body. A Dict for the same reason as ThisMap: this is a lookup, and walking a
-# pair of chains to answer it made substitution cost the size of the map times
-# the size of the body.
-class [final] SubMap(smMap: Dict<String, PExpr>)
-
-fun aiSubLookup(m: SubMap, name: String) => get(m.smMap, name)
-
-fun aiSubstituteStmts(ss, m: SubMap) => rwStmts(ss, rwOnExpr((x) => aiSubCb(x, m)))
-
-fun aiSubstituteExpr(x, m: SubMap) => rwExpr(x, rwOnExpr((x2) => aiSubCb(x2, m)))
-
-fun aiSubCb(x, m: SubMap) => match(x)
-  (nm: PeName) => aiSubLookup(m, nm.refName)
-  (o: PExpr)   => None
-
-# Rename all match-arm pattern variables by appending suffix, so a pattern
-# name is never captured across inline sites. Port arm-name note: '_' parses
-# to "" — both mean "no binder".
-fun aiArmNamesStmts(ss: List<PStmt>) => foldStmts(ss, aiIdStmtNames, aiArmNameCb,
-                                                  List())
-
-fun aiArmNamesExpr(x) => foldExpr(x, aiIdStmtNames, aiArmNameCb, List())
-
-fun aiArmNameCb(acc, x) => match(x)
-  (mt: PeMatch) => aiArmNameLoop(mt.arms, acc)
-  (o: PExpr)    => acc
-
-# Set answers "seen this name" in O(log n) where scanning the accumulator was
-# O(n) per element; the list keeps the order the Set does not.
-fun aiArmNameLoop(as2, acc: List<String>): List<String>
-  ret aiArmNameLoopB(as2,
-                           acc,
-                           Set(acc))
-
-# Every pattern binds, at every position and depth. Miss one and each inlined
-# copy redefines the same stack var, which is an SSA single-definition
-# violation.
-fun aiArmNameLoopB(as2: List<PArm>, out, seen) =>
-  fold(as2, (out = out, seen = seen), aiArmNameLoopStep).out
-
-fun aiArmNameLoopStep(st: (out: List<String>, seen: Set<String>), x: PArm) =>
-  fold(sort(patternNames(x.armPattern)), (out = st.out, seen = st.seen),
-       (acc, n) => aiOneName(n, acc.out, acc.seen) |> (o) => (out = o.anOut, seen = o.anSeen))
-
-# Carries the builder THROUGH: it is linear, so the class holding it is
-# [linear] too, and each step consumes exactly one and yields the next.
-class [final] AiNames(anOut: List<String>, anSeen: Set<String>)
-
-fun aiOneName(n, out, seen) => n != "" && n != "_" && !contains(seen, n)
-  ? AiNames(append(out, n), add(seen, n))
-  : AiNames(out, seen)
-
-fun aiRenameArmsStmts(ss, suffix): List<PStmt>
-  let bound = aiArmNamesStmts(ss)
-  if isEmpty(bound)
-    ret ss
-  ret rwStmts(ss, rwOnExpr((x) => aiArmRenCb(x, bound, suffix)))
-
-fun aiRenameArmsExpr(x, suffix)
-  let bound = aiArmNamesExpr(x)
-  if isEmpty(bound)
-    ret x
-  ret rwExpr(x, rwOnExpr((x2) => aiArmRenCb(x2, bound, suffix)))
-
-fun aiArmRenCb(x, bound: List<String>, suffix): PExpr|None => match(x)
-  (nm: PeName)  => contains(bound, nm.refName)
-    ? with nm(refName = nm.refName + suffix)
-    : None
-  (mt: PeMatch) => with mt(subject = mt.subject,
-                    arms    = aiArmRenLoop(mt.arms, bound, suffix,
-                                        List()))
-  (o: PExpr)    => None
-
-fun aiArmRenLoop(as2: List<PArm>, bound: List<String>, suffix: String, acc: List<PArm>) =>
-  fold(bound, Dict<String, String>(), (d, n) => put(d, n, n + suffix))
-    |> (renames) => fold(as2, acc, (a, x) => append(a, with x(armPattern = renamedPattern(x.armPattern, renames))))
-
-# Rename every let bound at the TOP of `stmts` (binding sites at any depth
-# with a matching name rename too, exactly like Python's walker).
-class [final] Renamed(rnStmts: List<PStmt>, rnMap: ThisMap)
-
-fun aiRenameLetVars(ss, suffix): Renamed
-  let m = aiTopLets(ss, suffix, ThisMap(Dict()))
-  if isEmpty(m.tmMap)
-    ret Renamed(ss, m)
-  ret Renamed(rwStmts(ss, Rw((x) => aiLetRenExpr(x, m), rwNoSpec,
-                             (st) => aiLetRenStmt(st, m))),
-              m)
-
-fun aiTopLets(ss: List<PStmt>, suffix, acc: ThisMap): ThisMap =>
-  fold(ss, acc, (a, x) => aiTopLetsStep(a, x, suffix))
-
-fun aiTopLetsStep(a: ThisMap, x: PStmt, suffix) => match(x)
-  (let2: PsLet) => ThisMap(put(a.tmMap, let2.lName, let2.lName + suffix))
-  (o: PStmt) => a
-
-fun aiLetRenExpr(x, m: ThisMap): PExpr|None => match(x)
-  (nm: PeName) => match(tmLookup(m, nm.refName))
-    (t2: String) => with nm(refName = t2)
-    ()           => None
-  (o: PExpr)   => None
-
-fun aiLetRenStmt(st, m: ThisMap): PStmt|None => match(st)
-  (let2: PsLet) => match(tmLookup(m, let2.lName))
-    (t2: String) => with let2(lName = t2)
-    ()           => None
-  (o: PStmt)    => None
-
-# ── cheapness + inlinability + the catalog ───────────────────────────────────
-
-fun [tail] aiIsCheap(x) => match(x)
-  (nm: PeName)   => true
-  (i: PeInt)     => true
-  (s2: PeStr)    => true
-  (ng: PeNothing) => true
-  (d: PeDot)     => aiIsCheap(d.base)
-  (o: PExpr)     => false
-
-let aiSizeThreshold = 10
-
-fun aiIsInlinable(f: PsFun, classMembers: List<String>)
-  # A [future] body is the unit a worker runs (lower/ir/future_functions.yafl).
-  if contains(classMembers, f.fName) || hasAttr(f.fAttrs, "foreign") || hasAttr(f.fAttrs, "future")
-     || !hoHasBlockBody(f) || !isEmpty(f.fGens)
-    ret false
-  let mode = funInlineMode(f)
-  if mode is InlineNever
-    ret false
-  # Bare `[inline]`: a structural hint, taken at every level.
-  if mode is InlineEarly
-    ret true
-  # `[inline(always)]` is the codegen inliner's, gated by -O3: here it is
-  # treated like an unmarked function.
-  ret aiBodyCount(f) < aiSizeThreshold
-
-fun aiBodyCount(f: PsFun) => match(f.fBody)
-  (b: PExpr) => aiNodeCount(b)
-  ()         => 0
-
-fun aiClassMemberNames(statements: List<PStmt>) => aiCmnLoop(statements, List())
-
-fun aiCmnLoop(ss: List<PStmt>, acc: List<String>) =>
-  fold(ss, acc, aiCmnLoopStep)
-
-fun aiCmnLoopStep(a: List<String>, x: PStmt) => match(x)
-  (c: PsClass) => hoFnNames2(c.cMembers, a)
-  (o: PStmt) => a
-
-fun hoFnNames2(ss: List<PStmt>, acc: List<String>) =>
-  fold(ss, acc, hoFnNames2Step)
-
-fun hoFnNames2Step(a: List<String>, x: PStmt) => match(x)
-  (f: PsFun) => append(a, f.fName)
-  (o: PStmt) => a
-
-# Map of inlinable name → PsFun; functions on a call-graph cycle (incl.
-# self-recursion) are pruned.
-#
-# Just the Dict — this mirrors Python's `catalog: dict[str, FunctionStatement]`
-# exactly, and Python never observes that dict's ORDER: it is indexed by name,
-# tested for membership, and tested for emptiness, nothing more. The port used
-# to carry two parallel lists beside the Dict purely to iterate, which cost an
-# append per candidate to build an order nobody read. The two places that do
-# walk the catalogue take its names sorted, which is deterministic and is all
-# either of them needs.
-class [final] Catalog(caMap: Dict<String, PsFun>)
-
-fun caNames(c: Catalog) => sort(keys(c.caMap))
-
-# The callees of one catalogue entry that are themselves catalogue entries —
-# the call-graph edges out of it. A name that is not in the map has no edges;
-# it cannot happen here, since the names come from the map's own keys, but
-# saying so costs nothing and beats inventing a placeholder function.
-fun aiCatCallees(cat: Catalog, name: String,
-                 candNames: List<String>) => match(get(cat.caMap, name))
-  (f: PsFun) => sort(filter(aiCalledNames(f),
-                         (n) => contains(candNames, n)))
-  ()         => List()
-
-fun aiCatKeep(acc, cat: Catalog, name) => match(get(cat.caMap, name))
-  (f: PsFun) => Catalog(put(acc.caMap, name, f))
-  ()         => acc
-
-fun aiBuildCatalog(statements: List<PStmt>)
-  let classMembers = aiClassMemberNames(statements)
-  let cands = aiCandidates(statements, classMembers, Catalog(Dict()))
-  let names = caNames(cands)
-  let edges = aiCatEdges(names, cands, names, Dict<String, List<String>>())
-  ret aiPruneCycles(names, cands, edges, Catalog(Dict()))
-
-fun aiCandidates(ss: List<PStmt>, classMembers: List<String>, acc: Catalog) =>
-  fold(ss, acc, (a, x) => aiCandidatesStep(a, x, classMembers))
-
-fun aiCandidatesStep(a: Catalog, x: PStmt, classMembers: List<String>) => match(x)
-  (f: PsFun) => aiIsInlinable(f, classMembers)
-    ? Catalog(put(a.caMap, f.fName, f))
-    : a
-  (o: PStmt) => a
-
-fun aiCatEdges(ns: List<String>, cat: Catalog, candNames: List<String>, acc: Dict<String, List<String>>) =>
-  fold(ns, acc, (a, x) => put(a, x, aiCatCallees(cat, x, candNames)))
-
-fun aiPruneCycles(ns: List<String>, cat: Catalog, edges: Dict<String, List<String>>, acc) =>
-  fold(ns, acc, (a, x) => aiReachesSelf(x, edges) ? a : aiCatKeep(a, cat, x))
-
-fun aiReachesSelf(start: String, edges: Dict<String, List<String>>)
-  ret aiDfs((get(edges, start) ?? List<String>()), start, edges, List())
-
-# The stack's top is its FRONT. Python pops from the END (`stack.pop()`), and
-# mirroring that literally cost two O(n) reversals per step — one to reach the
-# last element, another to put the remainder back — making a reachability walk
-# quadratic. Only the ANSWER is observable here (does `start` reach itself),
-# and reachability is a set property: visiting the graph in a different order
-# finds the same cycle or the same absence of one. `seen` is read solely by
-# contains, so its order is not observable either.
-fun [tail] aiDfs(stack: List<String>, start: String, edges: Dict<String, List<String>>,
-                 seen: List<String>) => match(head(stack))
-  (v: String) => v == start
-    ? true
-    : contains(seen, v)
-      ? aiDfs(dropOne(stack), start, edges, seen)
-      : aiDfs(concat((get(edges, v) ?? List<String>()),
-                     dropOne(stack)),
-              start, edges, prepend(v, seen))
-  () => false
-
-fun aiCatLookup(c: Catalog, name: String) => get(c.caMap, name)
-
-# ── fresh suffixes ───────────────────────────────────────────────────────────
-# Python's module counter, reset by inline_ast: $inl1, $inl2, ... minted in
-# operation order across the whole fixpoint — threaded here as an Int.
-
-class [final] Fresh(frN: Int, frSuffix: String)
-
-fun aiFresh(n) => Fresh(n + 1, "$inl" + String(n + 1))
-
-# ── statement-position function inlining ─────────────────────────────────────
-
-class [final] InlOut(ioN: Int, ioStmts: List<PStmt>, ioValue: PExpr)
-
-fun aiInlineFunctionCall(c: PeCall, target: PsFun, lineRef,
-                         n) => match(target.fBody)
-  (bk: PeBlock) => match(c.parameter)
-    (tp: PeTuple) => aiInlineCall2(tp, target, bk, lineRef, n)
-    (o: PExpr)    => None
-  ()            => None
-
-fun aiInlineCall2(tp: PeTuple, target: PsFun, bk: PeBlock, lineRef,
-                  n): InlOut|None
-  let params = flattenParams(target.fParams)
-  let args = map(tp.exprs, (entry) => entry.tupValue)
-  if !sameLen(args, params)
-    ret None
-  let fresh = aiFresh(n)
-  # Clone body statements with renamed lets AND match arm patterns; the value
-  # gets the same treatment.
-  let renamed = aiRenameLetVars(bk.blockStmts, fresh.frSuffix)
-  let bodyStmts0 = aiRenameArmsStmts(renamed.rnStmts, fresh.frSuffix)
-  let letSubst = aiRenameAsSubst(renamed.rnMap, lineRef)
-  let subbedValue = isEmpty(renamed.rnMap.tmMap)
-    ? bk.blockValue
-    : aiSubstituteExpr(bk.blockValue, letSubst)
-  let bodyValue0 = aiRenameArmsExpr(subbedValue, fresh.frSuffix)
-  # Param → argument prologue + substitution map.
-  let prologue = aiParamPrologue(params, args, lineRef,
-                                 fresh.frSuffix, List())
-  let paramSubst = aiParamSubst(params, lineRef, fresh.frSuffix,
-                                SubMap(Dict()))
-  ret InlOut(fresh.frN,
-             concat(prologue, aiSubstituteStmts(bodyStmts0, paramSubst)),
-             aiSubstituteExpr(bodyValue0, paramSubst))
-
-# One map into another: every renamed name becomes a substitution to a
-# reference to its new name. A fold over the source map's keys, unordered —
-# the result is itself keyed by those names, so no order of insertion can
-# change it.
-fun aiRenameAsSubst(m: ThisMap, lineRef)
-  ret SubMap(fold(keys(m.tmMap),
-                 Dict(),
-                 (d, n) =>
-                   put(d, n,
-                       PeName(lineRef, aiRasTarget(m, n), List(), None))))
-
-fun aiRasTarget(m: ThisMap, n) => match(tmLookup(m, n))
-  (t2: String) => t2
-  ()           => n
-
-fun aiParamPrologue(ps: List<PStmt>, as2: List<PExpr>,
-                    lineRef, suffix,
-                    acc: List<PStmt>): List<PStmt> =>
-  zipFold(ps, as2, acc,
-          (a, p, arg) => append(a, PsLet(lineRef, stmtName(p) + suffix, List(), List(), aiLetTypeOf(p), arg,
-                                         "", List(), inventedAt(lineRef), false, List<PStmt>())))
-
-fun aiLetTypeOf(st) => match(st)
-  (l: PsLet) => l.lType
-  (o: PStmt) => None
-
-# A later parameter with a repeated name overwrites the earlier entry — the
-# substitution target is a pure function of the name, so either answer is the same.
-fun aiParamSubst(ps: List<PStmt>, lineRef, suffix, acc: SubMap) =>
-  fold(ps, acc, (a, p) => SubMap(put(a.smMap, stmtName(p), PeName(lineRef, stmtName(p) + suffix, List(), None))))
-
-# Inline when stmt's top-level expression is a direct call to a catalog
-# function (not the function being rewritten). A deferred-init let ([lazy]/
-# [future]) is skipped: lifting the call's args into outer lets would move
-# references before the let's textual position.
-class [final] TisOut(tiN: Int, tiStmts: List<PStmt>)
-
-fun aiTryInlineAtStmt(st, catalog: Catalog, selfName,
-                      n) => match(st)
-  (rt: PsRet)   => aiTis2(rt.retValue, st, catalog, selfName, n, 0)
-  (let2: PsLet) => aiTisLet(let2, catalog, selfName, n)
-  (a: PsAction) => aiTis2(a.action, st, catalog, selfName, n, 2)
-  (o: PStmt)    => None
-
-fun aiTisLet(let2: PsLet, catalog: Catalog, selfName,
-             n)
-  if hasAttr(let2.lAttrs, "lazy") || hasAttr(let2.lAttrs, "future")
-    ret None
-  ret match(let2.lDefault)
-    (dv: PExpr) => aiTis2(dv, let2, catalog, selfName, n, 1)
-    ()          => None
-
-# kindSel: 0 = ret, 1 = let default, 2 = action — how to re-wrap.
-fun aiTis2(x, st, catalog: Catalog, selfName, n,
-           kindSel: Int) => match(x)
-  (c: PeCall) => match(c.function)
-    (nm: PeName) => nm.refName == selfName
-      ? None
-      : aiTis3(c, nm.refName, st, catalog, n, kindSel)
-    (o: PExpr)   => None
-  (o2: PExpr) => None
-
-fun aiTis3(c: PeCall, targetName: String, st: PStmt, catalog: Catalog,
-           n, kindSel: Int) => match(aiCatLookup(catalog, targetName))
-  (target: PsFun) => match(aiInlineFunctionCall(c, target, st.psLine,
-                                                n))
-    (io: InlOut) => TisOut(io.ioN,
-                           prepend(aiWrap(st, kindSel,
-                                          isEmpty(io.ioStmts)
-                                            ? io.ioValue
-                                            : PeBlock(st.psLine, io.ioStmts,
-                                                      io.ioValue, "")),
-                                   List()))
-    ()           => None
-  ()              => None
-
-fun aiWrap(st, kindSel: Int, x) => match(st)
-  (rt: PsRet)   => with rt(retValue = x)
-  (let2: PsLet) => with let2(lDefault = x)
-  (a: PsAction) => with a(action = x)
-  (o: PStmt)    => st
-
-# ── expression-position inlining (let-bound alpha-renamed body) ─────────────
-
-# ilExpr is None when the inline was ABANDONED after the suffix was minted.
-# Python mints at the top of _inline_let_bound and only then discovers it
-# cannot type a parameter's binding let, so that suffix is consumed and never
-# appears in the tree ($inl numbering therefore has gaps). The counter must be
-# reported either way or the two compilers number inlines differently — same
-# output, different algorithm.
-class [final] IlbOut(ilN: Int, ilExpr: PExpr|None)
-
-fun aiInlineLetBound(body: PExpr, params: List<PStmt>, args: List<PExpr>,
-                     returnType: Spec|None, r: Resolver|None,
-                     n: Int): IlbOut|None
-  if !sameLen(params, args)
-    ret None
-  let fresh = aiFresh(n)
-  # Every name the body binds — params plus every let at ANY depth.
-  # The names bound inside this body — a SET: both readers ask only whether a
-  # name is in it, and the "already collected" test that guarded the append
-  # goes with it, since add is idempotent.
-  let bound = foldExpr(body, aiBoundCb, aiIdExprNames,
-                       Set(map(params, stmtName)))
-  let renamed0 = rwExpr(body, Rw((x) => aiBoundRenExpr(x, bound,
-                                                       fresh.frSuffix),
-                                 rwNoSpec,
-                                 (st) => aiBoundRenStmt(st, bound,
-                                                        fresh.frSuffix)))
-  let renamed = aiRenameArmsExpr(renamed0, fresh.frSuffix)
-  ret aiIlb2(renamed, params, args, returnType, r, fresh)
-
-fun aiIdExprNames(acc, x: PExpr): Set<String> => acc
-
-fun aiBoundCb(acc, st): Set<String> => match(st)
-  (l: PsLet) => add(acc, l.lName)
-  (o: PStmt) => acc
-
-fun aiBoundRenExpr(x: PExpr, bound: Set<String>,
-                   suffix: String): PExpr|None => match(x)
-  (nm: PeName) => contains(bound, nm.refName)
-    ? with nm(refName = nm.refName + suffix)
-    : None
-  (o: PExpr)   => None
-
-fun aiBoundRenStmt(st: PStmt, bound: Set<String>,
-                   suffix: String): PStmt|None => match(st)
-  (l: PsLet) => contains(bound, l.lName)
-    ? with l(lName = l.lName + suffix)
-    : None
-  (o: PStmt) => None
-
-# The suffix is already minted by the time we get here, so a prologue that
-# cannot be typed still CONSUMES it — Python's counter has moved on. Report
-# fresh.frN with no expression rather than None.
-fun aiIlb2(renamed, params: List<PStmt>, args: List<PExpr>,
-           returnType: Spec|None, r: Resolver|None,
-           fresh: Fresh)
-  let prologue = aiIlbPrologue(params, args, r,
-                               fresh.frSuffix, List())
-  ret match(prologue)
-    (pl: List<PStmt>) => aiIlb3(renamed, pl, returnType, fresh)
-    ()                => IlbOut(fresh.frN, None)
-
-fun aiIlb3(renamed: PExpr, prologue, returnType: Spec|None,
-           fresh: Fresh)
-  let assembled = match(renamed)
-    (bk: PeBlock) => aiIlbAssemble(concat(prologue, bk.blockStmts),
-                                   bk.blockValue, bk.peLine)
-    (o: PExpr)    => aiIlbAssemble(prologue, renamed, renamed.peLine)
-  ret match(returnType)
-    (cm: SCombination) => IlbOut(fresh.frN,
-                                 PeConvert(assembled.peLine, assembled, cm))
-    ()                 => IlbOut(fresh.frN, assembled)
-
-fun aiIlbAssemble(stmts, value, lr) => isEmpty(stmts) ? value : PeBlock(lr, stmts, value, "")
-
-# The binding let takes the parameter's declared type; when the parameter is
-# untyped fall back to the ARGUMENT's type — and give up (None) when neither
-# is known.
-# The lets come out in parameter order and bind in that order. The whole
-# prologue is abandoned when a parameter's type cannot be settled.
-fun [tail] aiIlbPrologue(ps: List<PStmt>, as2: List<PExpr>,
-                         r: Resolver|None, suffix: String,
-                         acc: List<PStmt>): List<PStmt>|None => match(head(ps))
-  (p: PStmt) => match(head(as2))
-    (a: PExpr) => match(aiBindType(p, a, r))
-      (bt: Spec) => aiIlbPrologue(dropOne(ps), dropOne(as2), r, suffix,
-                                  append(acc, PsLet(a.peLine, stmtName(p) + suffix, List(), List(), bt, a, "",
-                                                    List(), inventedAt(a.peLine), false, None)))
-      ()         => None
-    ()         => acc
-  ()         => acc
-
-fun aiBindType(param, arg, r: Resolver|None): Spec|None => match(aiLetTypeOf(param))
-  (t2: Spec) => t2
-  ()         => match(r)
-    (r2: Resolver) => exprType(arg, r2)
-    ()             => None
-
-# ── lambda beta-reduction ────────────────────────────────────────────────────
-# IIFE and let-bound single-use lambdas inline via aiInlineLetBound; a lambda
-# taking a callable/tuple/union parameter is left alone (the recursive
-# combinators — unbounded inlining would not terminate), and every argument
-# must be cheap.
-
-fun aiBetaReduceLambda(lam: PeLambda, args: List<PExpr>, n): IlbOut|None
-  let params = flattenParams(lam.lamParams)
-  if !sameLen(params, args)
-    ret None
-  if aiAnyHigherOrder(params) || aiAnyExpensive(args)
-    ret None
-  ret aiInlineLetBound(lam.lamBody, params, args, aiLamResult(lam), None, n)
-
-fun aiAnyHigherOrder(ps: List<PStmt>) => any(ps, (x) => aiIsHigherOrder(aiLetTypeOf(x)))
-
-fun aiIsHigherOrder(t2: Spec|None) => match(t2)
-  (cm: SCombination) => true
-  (tp: STuple)       => true
-  (cl: SCallable)    => true
-  ()                 => false
-
-fun aiAnyExpensive(as2: List<PExpr>) => any(as2, (a) => !aiIsCheap(a))
-
-fun aiLamResult(lam: PeLambda) => match(lam.lamRet)
-  (cl: SCallable) => cl.scResult
-  ()              => None
-
-fun aiExprInlineFunction(target: PsFun, args: List<PExpr>, r: Resolver|None,
-                         n) => match(target.fBody)
-  (b: PExpr) => match(b)
-    (bk: PeBlock) => aiInlineLetBound(b, flattenParams(target.fParams),
-                                      args, target.fRet, r, n)
-    (o: PExpr)    => None
-  ()         => None
-
-# ── beta-reduction over a statement sequence ─────────────────────────────────
-# The single-use scan sees only THIS sequence; nested blocks re-reduce against
-# their own statements inside the callback (bottom-up, like Python).
-
-# Just the Dict. It answered every lookup already, and the two lists beside it
-# were an append per single: sgNames duplicated the Dict's own key membership
-# for the dead-lambda test, and sgLams was written on every insert and never
-# read by anyone.
-class [final] Singles(sgMap: Dict<String, PExpr>)
-
-# A reduced statement sequence and the suffix counter after it.
-class [final] RwNSs(rnssN: Int, rnssStmts: List<PStmt>)
-
-fun aiBetaReduceExpressions(stmts: List<PStmt>, catalog: Catalog,
-                            r: Resolver, n): RwNSs
-  let singles = aiSingles(stmts, stmts, 0, Singles(Dict()))
-  let out = walkStmts(stmts, r, n,
-                      Walk<Int>((n2, sc, x) => aiBetaCb(n2, x, singles, catalog, r, sc)
-                                               |> (o) => (s = o.n2, r = o.rep),
-                                wkNoStmt<Int>, wkNoSpec<Int>))
-  ret RwNSs(out.s, aiDropDeadLams(out.x, singles))
-
-# let f = <lambda> used EXACTLY once across the remaining statements.
-fun aiSingles(ss: List<PStmt>, all: List<PStmt>, i, acc: Singles) =>
-  fold(ss, (acc = acc, i = i),
-       (st, x) => (acc = aiSingleAdd(x, all, st.i, st.acc), i = st.i + 1)).acc
-
-# `let f = <lambda>`: the only binding aiBetaReduceExpressions acts on
-# (ast_inline.py `_binds_lambda`).
-fun aiBindsLambda(st: PStmt): Bool => match(st)
-  (let2: PsLet) => match(let2.lDefault)
-    (lam: PeLambda) => true
-    (o: PExpr)      => false
-    ()              => false
-  (o2: PStmt)   => false
-
-fun aiSingleAdd(st, all: List<PStmt>, i, acc) => match(st)
-  (let2: PsLet) => match(let2.lDefault)
-    (dv: PExpr) => match(dv)
-      (lam: PeLambda) => aiUsesAfter(drop(all, i + 1), let2.lName,
-                                     0) == 1
-        ? Singles(put(acc.sgMap, let2.lName, dv))
-        : acc
-      (o: PExpr)      => acc
-    ()          => acc
-  (o2: PStmt)   => acc
-
-fun aiUsesAfter(ss: List<PStmt>, name, n) =>
-  fold(ss, n, (a, x) => a + aiRefCountStmt(x, name))
-
-fun aiSingleLam(singles: Singles, name: String) => match(get(singles.sgMap, name))
-  (lam: PeLambda) => lam
-  ()              => None
-
-# The bottom-up callback: nested block re-reduction, IIFE, let-bound
-# single-use lambda, catalog function at expression position — first hit
-# wins, exactly Python's order.
-
-# Arms must all carry the SAME declared tuple type — a bare `(n, None)`
-# literal would union-join with the typed results and make boxing ambiguous.
-fun aiNoRep(n: Int): (n2: Int, rep: PExpr|None) => (n, None)
-
-fun aiRep(n: Int, x: PExpr): (n2: Int, rep: PExpr|None) => (n, x)
-
-# r is the pass's ROOT resolver — Python's global_resolver — and a nested block
-# is re-reduced from it, exactly as Python's block callback does. sc is the
-# scope in effect at THIS node — Python's `_resolver` — which Python hands to
-# expression-position inlining: an untyped parameter's binding let is typed
-# from its argument, and an argument naming a match-arm binder has a type only
-# inside that arm.
-#
-# A nested block is re-reduced ONLY when it binds a lambda: one that binds none
-# has nothing of its own to reduce, and its contents were reduced on the way
-# up. Re-reducing it anyway walked every nested block again once per enclosing
-# block — exponential in nesting depth, which a `|>` pipeline makes one block
-# per stage (#119).
-fun aiBetaCb(n, x, singles: Singles, catalog: Catalog,
-             r, sc: Resolver|None): (n2: Int, rep: PExpr|None) => match(x)
-  (bk: PeBlock) => any(bk.blockStmts, aiBindsLambda) ? aiBetaBlock(bk, catalog, r, n) : aiNoRep(n)
-  (c: PeCall)   => aiBetaCall(c, singles, catalog, sc, n)
-  (o: PExpr)    => aiNoRep(n)
-
-# A block flattened to statements: its value becomes a trailing `ret`, so the
-# whole body can be walked as a statement list and the value read back off the
-# end afterwards. Both of the passes that rewrite bodies start here.
-fun aiBlockAsStmts(bk: PeBlock) => append(
-                                       bk.blockStmts,
-                                       PsRet(bk.blockValue.peLine, bk.blockValue))
-
-fun aiBetaBlock(bk: PeBlock, catalog: Catalog, r,
-                n): (n2: Int, rep: PExpr|None)
-  let inner = aiBlockAsStmts(bk)
-  let out = aiBetaReduceExpressions(inner, catalog, r, n)
-  ret match(head(takeLastOne(out.rnssStmts)))
-    (rt: PsRet) => aiRep(out.rnssN,
-                         with bk(blockStmts = dropLastOne(out.rnssStmts),
-                                 blockValue = rt.retValue))
-    ()          => aiNoRep(out.rnssN)
-
-fun aiBetaCall(c: PeCall, singles: Singles, catalog: Catalog,
-               r: Resolver|None, n): (n2: Int, rep: PExpr|None) => match(c.function)
-  (lam: PeLambda) => match(c.parameter)
-    (tp: PeTuple) => aiBetaApply(aiBetaReduceLambda(lam,
-                                   map(tp.exprs, (entry) => entry.tupValue),
-                                   n),
-                                 n)
-    (o: PExpr)    => aiNoRep(n)
-  (nm: PeName)    => match(c.parameter)
-    (tp: PeTuple) => aiBetaNamed(nm.refName,
-                                 map(tp.exprs, (entry) => entry.tupValue),
-                                 singles, catalog, r, n)
-    (o2: PExpr)   => aiNoRep(n)
-  (o3: PExpr)     => aiNoRep(n)
-
-# An IlbOut always reports the counter, even when the inline was abandoned
-# after minting (ilExpr None) — that suffix is spent, exactly as in Python. A
-# bare None is a PRE-mint refusal, where nothing was consumed.
-fun aiBetaApply(out: IlbOut|None, n: Int): (n2: Int, rep: PExpr|None) => match(out)
-  (io: IlbOut) => match(io.ilExpr)
-    (x: PExpr) => aiRep(io.ilN, x)
-    ()         => aiNoRep(io.ilN)
-  ()           => aiNoRep(n)
-
-fun aiBetaNamed(name: String, args: List<PExpr>, singles: Singles,
-                catalog: Catalog, r: Resolver|None,
-                n): (n2: Int, rep: PExpr|None)
-  let viaLam = match(aiSingleLam(singles, name))
-    (lam: PeLambda) => aiBetaApply(aiBetaReduceLambda(lam, args, n), n)
-    ()              => aiNoRep(n)
-  ret match(viaLam.rep)
-    (rep: PExpr) => viaLam
-    ()           => match(aiCatLookup(catalog, name))
-      (target: PsFun) => aiBetaApply(aiExprInlineFunction(target, args, r,
-                                                          viaLam.n2),
-                                     viaLam.n2)
-      ()              => viaLam
-
-# Drop lambda lets whose single use was inlined away (no remaining refs in
-# any OTHER statement of the sequence).
-fun aiDropDeadLams(ss: List<PStmt>, singles: Singles)
-  ret aiDdlLoop(ss, ss, 0, singles, List())
-
-fun aiDdlLoop(cs: List<PStmt>, all: List<PStmt>, i, singles: Singles, acc: List<PStmt>) =>
-  fold(cs, (i = i, acc = acc), (st, x) => aiDdlLoopStep(st, x, all, singles)).acc
-
-fun aiDdlLoopStep(st: (i: Int, acc: List<PStmt>), x: PStmt, all: List<PStmt>, singles: Singles) =>
-  aiDdlDead(x, all, st.i, singles)
-  ? (i = st.i + 1, acc = st.acc)
-  : (i = st.i + 1, acc = append(st.acc, x))
-
-fun aiDdlDead(st, all: List<PStmt>, i, singles: Singles) => match(st)
-  (let2: PsLet) => contains(singles.sgMap, let2.lName)
-                   && aiRefsExceptAt(all, let2.lName, i, 0, 0) == 0
-  (o: PStmt)    => false
-
-fun aiRefsExceptAt(ss: List<PStmt>, name, skip, i, n) =>
-  fold(ss, (i = i, n = n), (st, x) => aiRefsExceptAtStep(st, x, name, skip)).n
-
-fun aiRefsExceptAtStep(st: (i: Int, n: Int), x: PStmt, name, skip) =>
-  (i = st.i + 1, n = st.i == skip ? st.n : st.n + aiRefCountStmt(x, name))
-
-# ── block-value flattening ───────────────────────────────────────────────────
-# Merge value-of-block chains INCLUDING through a Convert (a union-returning
-# ctor inlined at a `ret` wraps its block in the union conversion) — the
-# same rule as the parity-fixed Python _flatten_block_values.
-
-fun aiFlattenBlockValues(statements): List<PStmt> => rwStmts(statements, rwOnExpr(aiFlattenCb))
-
-fun aiFlattenCb(x): PExpr|None => match(x)
-  (bk: PeBlock) => aiFlattenLoop(bk, bk.blockStmts, bk.blockValue, false)
-  (o: PExpr)    => None
-
-fun [tail] aiFlattenLoop(bk: PeBlock, merged, value,
-                  changed) => match(value)
-  (ib: PeBlock)   => aiFlattenLoop(bk, concat(merged, ib.blockStmts),
-                                   ib.blockValue, true)
-  (cv: PeConvert) => match(cv.convInner)
-    (ib2: PeBlock) => aiFlattenLoop(bk, concat(merged, ib2.blockStmts),
-                                    with cv(convInner = ib2.blockValue),
-                                    true)
-    (o: PExpr)     => changed ? with bk(blockStmts = merged, blockValue = value)
-                              : None
-  (o2: PExpr)     => changed ? with bk(blockStmts = merged, blockValue = value)
-                             : None
-
-# ── per-function rewrite + the fixpoint driver ───────────────────────────────
-
-class [final] RfOut(rfN: Int, rfStmt: PStmt, rfChanged: Bool)
-
-fun aiRewriteFunction(f: PsFun, catalog: Catalog, r,
-                      n) => match(f.fBody)
-  (bk: PeBlock) => aiRwf2(f, bk, catalog, r, n)
-  ()            => RfOut(n, f, false)
-
-fun aiRwf2(f: PsFun, bk: PeBlock, catalog: Catalog, r,
-           n)
-  let stmts0 = aiBlockAsStmts(bk)
-  # Pass 1: statement-level function inlining.
-  let p1 = aiPass1b(stmts0, catalog, f.fName, n, List(), 0)
-  # Pass 2: beta-reduction + expression-position inlining.
-  let p2 = aiBetaReduceExpressions(p1.tiStmts, catalog, r, p1.tiN)
-  let changed = aiPass1Changed(p1) || !eqStmts(p2.rnssStmts, p1.tiStmts)
-  if !changed
-    ret RfOut(p2.rnssN, f, false)
-  ret match(head(takeLastOne(p2.rnssStmts)))
-    (rt: PsRet) => RfOut(p2.rnssN,
-                         with f(fBody = with bk(blockStmts = dropLastOne(p2.rnssStmts),
-                                       blockValue = rt.retValue)),
-                         true)
-    ()          => RfOut(p2.rnssN, f, false)
-
-# Pass-1 threads (stmts, n, changed) — tiStmts reuses TisOut's list plus a
-# changed marker carried via the count of replacements.
-class [final] P1Out(tiN: Int, tiStmts: List<PStmt>, tiHits: Int)
-
-fun aiPass1Changed(p: P1Out) => p.tiHits != 0
-
-# Program order: a statement either stays or is replaced by the statements its
-# inlined call expanded to, and the result is the new body. Built at the tail,
-# with the inlined group pushed as a chain.
-fun aiPass1b(ss, catalog: Catalog, selfName,
-             n, acc, hits) => aiPass1c(ss, catalog, selfName, n,
-                                       acc, hits)
-  |> (out) => P1Out(out.tiN, out.tiStmts, out.tiHits)
-
-class [final] P1Acc(tiN: Int, tiStmts: List<PStmt>,
-                            tiHits: Int)
-
-fun aiPass1c(ss: List<PStmt>, catalog: Catalog, selfName, n, acc, hits) =>
-  fold(ss, (n = n, acc = acc, hits = hits), (st, x) => aiPass1cStep(st, x, catalog, selfName))
-    |> (r) => P1Acc(r.n, r.acc, r.hits)
-
-fun aiPass1cStep(st: (n: Int, acc: List<PStmt>, hits: Int), x: PStmt, catalog: Catalog, selfName) => match(aiTryInlineAtStmt(x, catalog, selfName,
-                                         st.n))
-  (t2: TisOut) => (n = t2.tiN, acc = concat(st.acc, t2.tiStmts), hits = st.hits + 1)
-  () => (n = st.n, acc = append(st.acc, x), hits = st.hits)
-
-# The fixpoint: counter reset per entry; catalog rebuilt per round; stop when
-# nothing is inlinable or a round changes nothing; then flatten.
-fun inlineAst(statements: List<PStmt>) => aiRounds(statements, 0, 0)
-
-fun [tail] aiRounds(current: List<PStmt>, round2, n): List<PStmt>
-  if round2 >= 10                       # _MAX_ITERATIONS
-    ret aiFlattenBlockValues(current)
-  let catalog = aiBuildCatalog(current)
-  if isEmpty(catalog.caMap)
-    ret aiFlattenBlockValues(current)
-  let r = rootResolver(current)
-  let out = aiRound(current, catalog, r, n, List(), false)
-  if !out.arChanged
-    ret aiFlattenBlockValues(out.arStmts)
-  ret aiRounds(out.arStmts, round2 + 1, out.arN)
-
-class [final] ArOut(arN: Int, arStmts: List<PStmt>, arChanged: Bool)
-
-class [final] ArAcc(araN: Int, araStmts: List<PStmt>,
-                            araChanged: Bool)
-
-# One round over the whole program: every statement comes out, in order, either
-# rewritten or as it was.
-fun aiRound(ss, catalog: Catalog, r: Resolver, n,
-            acc, changed) => aiRoundB(ss, catalog, r, n,
-                                      acc,
-                                      changed)
-  |> (out) => ArOut(out.araN, out.araStmts, out.araChanged)
-
-fun aiRoundB(ss: List<PStmt>, catalog: Catalog, r, n, acc, changed) =>
-  fold(ss, (n = n, acc = acc, changed = changed), (st, x) => aiRoundStep(st, x, catalog, r))
-    |> (r2) => ArAcc(r2.n, r2.acc, r2.changed)
-
-fun aiRoundStep(st: (n: Int, acc: List<PStmt>, changed: Bool), x: PStmt, catalog: Catalog, r) => match(x)
-  (f: PsFun) => aiRewriteFunction(f, catalog, r, st.n)
-    |> (out) => (n = out.rfN, acc = append(st.acc, out.rfStmt), changed = st.changed || out.rfChanged)
-  (o: PStmt) => (n = st.n, acc = append(st.acc, x), changed = st.changed)
+    (:Spec) => siblingNames
+    () => Set<String>()
+  # Callees first, so one pass settles each group's needs: a group needs a
+  # closure when a member captures directly or calls into a group that needs
+  # one, and reaching `this` propagates the same way — a caller of a sibling
+  # member must itself be one, or the call has no receiver to make.
+  let sccs = stronglyConnectedComponents(map(nested, (one) => one.fName), siblingCalls)
+
+  fun needing(direct: Set<String>): Set<String>
+    fun settled(needy: Set<String>, scc: List<String>): Set<String>
+      let own = Set(scc)
+      let needs = any(
+          scc,
+          (name) =>
+              contains(direct, name)
+              || any(
+                  get(siblingCalls, name) ?? List<String>(),
+                  (callee) => !contains(own, callee) && contains(needy, callee)))
+      ret needs ? union(needy, own) : needy
+
+    ret fold(sccs, Set<String>(), settled)
+
+  let needsClosure = needing(directCaptures)
+  let needsThis = needing(directThis)
+  # The host's own variables win over the enclosing scopes'.
+  fun merged(own: Dict<String, Spec>): Dict<String, Spec>
+    fun owned(acc: Dict<String, Spec>, name: String): Dict<String, Spec>
+      ret match(get(own, name))
+        (declared: Spec) => put(acc, name, declared)
+        () => acc
+
+    ret fold(keys(own), enclosing, owned)
+
+  let outerVarTypes = isEmpty(needsClosure) ? Dict<String, Spec>() : merged(_gatherOuterVarTypes(function, thisType))
+  # Settled BEFORE anything is built, because this redirect changes the bodies
+  # the other strategies are handed: a closure-bound helper calling a
+  # class-hoisted sibling reaches it through a captured `this`, which exists
+  # only if the `this` reference is in its body when its captures are taken.
+  fun member(acc: Dict<String, String>, scc: List<String>): Dict<String, String>
+    fun named(names: Dict<String, String>, name: String): Dict<String, String>
+      ret put(names, name, suffix != "" && !endsWith(name, suffix) ? name + suffix : name)
+
+    ret all(scc, (name) => !contains(needsClosure, name) && contains(needsThis, name)) ? fold(scc, acc, named) : acc
+
+  let toMember = fold(sccs, Dict<String, String>(), member)
+  let statements = isEmpty(toMember) ? body.blockStmts : _rewriteForClassMethod(body.blockStmts, toMember)
+  let nestedByName = fold(_nestedFunctions(statements), Dict<String, PsFun>(), (acc, one) => put(acc, one.fName, one))
+  let sccOf = fold(
+      sccs, Dict<String, List<String>>(), (acc, scc) => fold(scc, acc, (inner, name) => put(inner, name, scc)))
+  # What a closure-bound helper's own nested functions see from out here:
+  # every variable in scope at this level, and the helpers beside it that
+  # become closures. `this` is not passed down: a helper reaching it goes to
+  # class scope by the route above.
+  let innerEnv = fold(
+      _nestedFunctions(statements), remove(outerVarTypes, "this"),
+      (acc, one) => contains(needsClosure, one.fName) ? put(acc, one.fName, funType(one)) : acc)
+
+  fun hoistInside(acc: _Hoisting, one: PsFun): (acc: _Hoisting, function: PsFun)
+    let out = _hoistOneFunction(one, thisType, innerEnv, suffix)
+    ret (
+        acc = with acc(
+            hoisted = concat(acc.hoisted, out.hoisted), classHoisted = concat(acc.classHoisted, out.classHoisted)),
+        function = out.function)
+
+  fun toGlobal(acc: _Hoisting, one: PsFun): _Hoisting
+    # The function loses its host's lexical trait scope, so the host's
+    # `where` becomes explicit on it.
+    let moved = with one(fWheres = function.fWheres, fNested = false)
+    if suffix != "" && !endsWith(one.fName, suffix)
+      ret with acc(
+          renames = put(acc.renames, one.fName, one.fName + suffix),
+          hoisted = append(acc.hoisted, with moved(fName = one.fName + suffix)))
+    ret with acc(hoisted = append(acc.hoisted, moved))
+
+  # A member declares no trait scope of its own: it compiles under its class's
+  # `where`, the clause its host was resolved against. Nor is its name a
+  # rename: the redirect above already rewrote every reference.
+  fun toClass(acc: _Hoisting, one: PsFun): _Hoisting
+    ret with acc(
+        classHoisted = append(
+            acc.classHoisted,
+            with one(fName = get(toMember, one.fName) ?? one.fName, fWheres = List(), fNested = false)))
+
+  fun closures(acc: _Hoisting, members: List<PsFun>): _Hoisting
+    let inside = fold(
+        members, (acc = acc, functions = List<PsFun>()),
+        (state, one) => hoistInside(state.acc, one)
+            |> (out) => (acc = out.acc, functions = append(state.functions, out.function)))
+    ret match(head(inside.functions))
+      (only: PsFun) if !sizeAtLeast(inside.functions, 2) => with inside.acc(
+          body = append(inside.acc.body, _toLetLambda(only)))
+      () => _coalesceMutualScc(inside.functions, outerVarTypes, siblingNames, suffix)
+          |> (coalesced) => with inside.acc(
+              body = concat(inside.acc.body, coalesced.lets),
+              hoisted = append(inside.acc.hoisted, coalesced.declaration))
+
+  fun group(acc: _Hoisting, scc: List<String>): _Hoisting
+    fun known(found: List<PsFun>, name: String): List<PsFun>
+      ret match(get(nestedByName, name))
+        (one: PsFun) => append(found, one)
+        () => found
+
+    let members = fold(scc, List<PsFun>(), known)
+    let processed = with acc(processed = union(acc.processed, Set(scc)))
+    # A group shares its needs, so any member answers for all.
+    if any(scc, (name) => contains(needsClosure, name))
+      ret closures(processed, members)
+    if any(scc, (name) => contains(needsThis, name))
+      ret fold(members, processed, toClass)
+    ret fold(members, processed, toGlobal)
+
+  # Each group is handled at its first member's position.
+  fun step(acc: _Hoisting, statement: PStmt): _Hoisting
+    ret match(statement)
+      (one: PsFun(fBody = :PeBlock)) => match(get(sccOf, one.fName))
+        (scc: List<String>) => contains(acc.processed, one.fName) ? acc : group(acc, scc)
+        () => with acc(body = append(acc.body, statement))
+      () => with acc(body = append(acc.body, statement))
+
+  let done = fold(statements, _Hoisting(List(), List(), List(), Dict(), Set()), step)
+  ret _HoistResult(done.body, done.hoisted, done.classHoisted, done.renames, toMember)
+
+# The functions declared in a body that have block bodies.
+fun _nestedFunctions(statements: List<PStmt>): List<PsFun>
+  fun nested(acc: List<PsFun>, statement: PStmt): List<PsFun>
+    ret match(statement)
+      (one: PsFun(fBody = :PeBlock)) => append(acc, one)
+      () => acc
+
+  ret fold(statements, List<PsFun>(), nested)
+
+# Hoisting out of one function body: the rewritten function, what it sent to
+# global scope, and what it sent to its owning class. `enclosing` and
+# `specSuffix` are given only for a helper nested inside another function's
+# closure (see _hoistFromBody).
+fun _hoistOneFunction(function: PsFun, thisType: Spec|None, enclosing: Dict<String, Spec>,
+    specSuffix: String|None): (function: PsFun, hoisted: List<PStmt>, classHoisted: List<PStmt>)
+  fun hoisted(body: PeBlock): (function: PsFun, hoisted: List<PStmt>, classHoisted: List<PStmt>)
+    let result = _hoistFromBody(function, body, thisType, enclosing, specSuffix)
+    # _hoistFromBody redirected the body STATEMENTS before it decided
+    # anything; the block VALUE behind them takes the same redirect here.
+    let value = isEmpty(result.toMember) ? body.blockValue : _rewriteForClassMethod(body.blockValue, result.toMember)
+    let rebuilt = with body(
+        blockStmts = _withRenames(result.body, result.renames), blockValue = _withRenames(value, result.renames))
+    ret (
+        function = with function(fBody = rebuilt), hoisted = _withRenames(result.hoisted, result.renames),
+        classHoisted = _withRenames(result.classHoisted, result.renames))
+
+  ret match(function.fBody)
+    (body: PeBlock) => hoisted(body)
+    () => (function = function, hoisted = List<PStmt>(), classHoisted = List<PStmt>())
+
+# Hoisting out of every member body of one class. A member reaching `this`
+# lands back here as a new sibling, and that sibling may itself nest, so the
+# walk repeats until a round adds none. It ends because each round consumes
+# the declarations it walks over: what it adds is one level shallower than
+# the body it came out of.
+fun _hoistInClass(declaration: PsClass): (declaration: PStmt, hoisted: List<PStmt>)
+  if !classDeclaresNestedFns(declaration)
+    ret (declaration = declaration, hoisted = List<PStmt>())
+  let rounds = _classRounds(declaration.cMembers, thisType(declaration), List(), List())
+  ret (declaration = with declaration(cMembers = rounds.members), hoisted = rounds.hoisted)
+
+class [final] _ClassRound(members: List<PStmt>, hoisted: List<PStmt>, added: List<PStmt>)
+
+fun [tail] _classRounds(pending: List<PStmt>, receiver: Spec, members: List<PStmt>,
+    hoisted: List<PStmt>): (members: List<PStmt>, hoisted: List<PStmt>)
+  fun hoistedMember(acc: _ClassRound, member: PStmt): _ClassRound
+    ret match(member)
+      (function: PsFun(fBody = :PeBlock)) => _hoistOneFunction(function, receiver, Dict(), None)
+          |> (out) => _ClassRound(
+              append(acc.members, out.function), concat(acc.hoisted, out.hoisted), concat(acc.added, out.classHoisted))
+      () => with acc(members = append(acc.members, member))
+
+  let round = fold(pending, _ClassRound(members, hoisted, List()), hoistedMember)
+  if isEmpty(round.added)
+    ret (members = round.members, hoisted = round.hoisted)
+  ret _classRounds(round.added, receiver, round.members, round.hoisted)

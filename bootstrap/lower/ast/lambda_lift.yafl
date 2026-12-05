@@ -14,7 +14,7 @@ import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Frontend
-import Bootstrap::Lower::Ast
+import Bootstrap::Lower::Ast::AstInline
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
@@ -32,7 +32,7 @@ fun liftCapturedCalls(statements: List<PStmt>): List<PStmt>
   fun lifted(statement: PStmt): PStmt
     ret match(statement)
       (function: PsFun) => _liftInFunction(function)
-      (declaration: PsClass) if hoClassDeclaresNested(declaration) => with declaration(
+      (declaration: PsClass) if classDeclaresNestedFns(declaration) => with declaration(
           cMembers = map(declaration.cMembers, member))
       () => statement
 
@@ -75,8 +75,11 @@ fun _lifted(function: PsFun, body: List<PStmt>): PStmt
   let parameters = fold(flattenParams(function.fParams), Dict<String, PsLet>(), parameter)
   let captures = fold(
       nested, Dict<String, Set<String>>(),
-      (acc, helper) => put(acc, helper.fName, filter(freeRefs(helper, names), (name) => contains(parameters, name))))
-  let calls = hoCallEdges(nested, names, Dict<String, List<String>>())
+      (acc, helper) => put(acc, helper.fName, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
+  let calls = fold(
+      nested, Dict<String, List<String>>(),
+      (acc, helper) => put(
+          acc, helper.fName, sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
   let sccs = stronglyConnectedComponents(names, calls)
   let sccOf = fold(
       sccs, (sccOf = Dict<String, Int>(), index = 0),
