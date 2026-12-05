@@ -797,221 +797,183 @@ fun _createStateObject(function: CgFunction, stateName: String, layout: _FrameLa
   ret CgObject(stateName, List(), List(), CgImmediateStruct(fields), "$ptr_count", function.fnComment, false, true, 0)
 
 
-# ── hot-path function ────────────────────────────────────────────────────────
+# ══ hot-path function ═══════════════════════════════════════════════════════
+# The original signature, a primitive result wrapped. After each park comes
+# an UNLIKELY(IS_TASK) guard whose cold block writes only $sv_call_id and
+# $sv_async_task, then jumps to the shared $asynccommon: state allocation,
+# live-var saves, task creation and callback registration happen once there.
 
-# All state-resident vars over bbs[:-1]: sorted live per block + result reg,
-# first-seen dedup — the prologue zero-inits every NON-PARAM one (GC safety
-# for cold blocks firing before later sites' vars are assigned).
-# DISCOVERY ORDER IS OBSERVED HERE — this is the one place a StackVar set's
-# order reaches the output. The list becomes the hot path's zero-init
-# prologue, and Python builds it with all_state_vars.append(var) in exactly
-# this order (per block: live-sorted, then the block's result register). So it
-# is a builder with a separate membership set.
-class [final] AsvAcc(asOrder: List<RParam>, asSeen: Set<String>)
-fun alAllStateVars(bbs: List<_BasicBlock>) => asvBuild(alAsvLoop(_nonTerminal(bbs), AsvAcc(List(), Set())))
-fun asvBuild(acc: AsvAcc) => acc.asOrder
-fun alAsvLoop(bs: List<_BasicBlock>, acc) => fold(bs, acc, alAsvBlock)
+# The last block, which ends in the function's own terminator.
+fun _terminalBlock(blocks: List<_BasicBlock>): _BasicBlock
+  ret head(takeLastOne(blocks)) ?? _BasicBlock("", Array<Op>(), Dict(), None) # unreachable: there is always a block
 
-fun alAsvBlock(acc, bb: _BasicBlock)
-  ret match(bb.result)
-    (r: RParam) => asvAdd(alAsvLive(vsSorted(bb.live), acc), r)
-    () => alAsvLive(vsSorted(bb.live), acc)
+# The hot path being built: its ops, and the $wrap$<i> locals that receive a
+# call's result in its wrapped shape.
+class [final] _HotPath(ops: Array<Op>, wrapFields: List<CgField>)
 
-fun alAsvLive(vs: List<RParam>, acc) => fold(vs, acc, asvAdd)
+# Every local that ends up in the state object, each once, in Python's order:
+# per block, the live set sorted by name, then the result register. GC
+# safety: the prologue zero-inits each that is not a parameter, because a
+# cold block at site N may fire before a local live only at later sites is
+# assigned. The caller initialised the parameters.
+fun _allStateVars(blocks: List<_BasicBlock>): List<RParam>
+  fun noted(acc: (variables: List<RParam>, seen: Set<String>),
+      variable: RParam): (variables: List<RParam>, seen: Set<String>)
+    let name = stackVarName(variable)
+    ret contains(acc.seen, name) ? acc : (variables = append(acc.variables, variable), seen = add(acc.seen, name))
 
-fun asvAdd(acc, v) =>
-    contains(acc.asSeen, stackVarName(v)) ? acc : AsvAcc(append(acc.asOrder, v), add(acc.asSeen, stackVarName(v)))
+  fun blockNoted(acc: (variables: List<RParam>, seen: Set<String>),
+      block: _BasicBlock): (variables: List<RParam>, seen: Set<String>)
+    let live = fold(vsSorted(block.live), acc, noted)
+    ret match(block.result)
+      (result: RpStackVar) => noted(live, result)
+      () => live
 
-class [final] HotOut(hoOps: Array<Op>, hoWrapFields: List<CgField>)
-# The same two while they are being BUILT. Both are ordered — the ops are
-# instruction order, the wrap fields are frame-field order — and each hot site
-# appends to them. HotOut stays a plain record because the assembler reads it
-# several times.
-class [final] HotAcc(haOps: Array<Op>, haWrapFields: List<CgField>)
-fun hotBuild(acc: HotAcc) => HotOut(acc.haOps, acc.haWrapFields)
+  ret fold(_nonTerminal(blocks), (variables = List<RParam>(), seen = Set<String>()), blockNoted).variables
 
-# Zero-init every state-resident var that is not already a parameter, in the
-# order alAllStateVars settled on.
-fun alHotPrologue(vs: List<RParam>, paramNames: List<String>, acc: Array<Op>)
-  ret fold(
-      vs, acc,
-      (a: Array<Op>, x: RParam) =>
-          contains(paramNames, stackVarName(x)) ? a : push<Op>(a, OpMove(Dict(), x, _zeroVal(rpGetType(x)), false)))
+fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|None, blocks: List<_BasicBlock>,
+    layout: _FrameLayout): CgFunction
+  let result = function.fnResult
+  let wrappedResult = wrapReturnType(result)
+  let nonTerminal = _nonTerminal(blocks)
+  let parameters = Set(map(cgFieldsOfOrEmpty(function.fnParams), (field) => field.fieldName))
+  let prologue = fold(
+      _allStateVars(blocks), Array<Op>(),
+      (ops: Array<Op>, variable: RParam) =>
+          contains(parameters, stackVarName(variable)) ? ops
+          : push<Op>(ops, OpMove(Dict(), variable, _zeroVal(rpGetType(variable)), false)))
 
-fun alCreateHotPathFunc(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: _FrameLayout)
-  let wrappedResult = wrapReturnType(f.fnResult)
-  let paramNames = map(cgFieldsOfOrEmpty(f.fnParams), (fld) => fld.fieldName)
-  # The prologue's zero-inits open the op stream, so the builder starts with
-  # them and the hot sites push onto the same one; the terminal block's ops
-  # close it.
-  let prologue = alHotPrologue(alAllStateVars(bbs), paramNames, Array<Op>())
-  let body = alHotSites(_nonTerminal(bbs), f, f.fnResult, 0, HotAcc(prologue, List()))
-  let withTerminal = hotBuild(with body(haOps = _hotBlockOps(body.haOps, alLastBlock(bbs), true, f.fnResult)))
-  ret f.fnSync ? alHotAssembleSync(f, wrappedResult, withTerminal)
-      : alHotAssembleAsync(f, stateName, subtype, bbs, layout, wrappedResult, withTerminal)
+  # The IS_TASK guard after site `index`; call ids are 1-based, because a
+  # zero-filled state means uninitialised and must never reach the dispatch.
+  fun ifTask(value: RParam, wrapped: CgType, index: Int): Op
+    ret OpIfTask(
+        Dict(), isTaskParam(value, wrapped), taskPtrFrom(value, wrapped), _scratchAsyncTask, _scratchCallId, index + 1,
+        "$asynccommon")
 
-fun alLastBlock(bbs: List<_BasicBlock>) =>
-    head(takeLastOne(bbs)) ?? _BasicBlock("", Array<Op>(), Dict(), None) # unreachable: >=1 block always
+  # The deferred call ran earlier: park on its task if it is still running,
+  # else take the value, from the task or as returned. Returned whole, the
+  # caller takes the pending value as it stands.
+  fun awaitSite(acc: _HotPath, block: _BasicBlock, awaited: OpAwait, index: Int): _HotPath
+    let body = _hotBlockOps(acc.ops, block, false, result)
+    if awaited.awaitReturned
+      ret with acc(ops = push<Op>(body, OpReturn(Dict(), awaited.awaitSource)))
+    let ops = body
+        |> (built) => push<Op>(
+            built,
+            OpIfTask(
+                Dict(), _taskRunning(awaited), _awaitTask(awaited), _scratchAsyncTask, _scratchCallId, index + 1,
+                "$asynccommon"))
+        |> (built) => pushAll<Op>(built, _awaitValue(awaited, "$await$" + String(index)))
+    ret with acc(ops = ops)
 
-fun alHotSites(bs: List<_BasicBlock>, f: CgFunction, fnResult, i, acc: HotAcc) => fold(
-    bs, (acc = acc, i = i), (st, x) => (acc = alHotSite(x, f, fnResult, st.i, st.acc), i = st.i + 1)).acc
+  # A result in a pass-through shape is checked where it lands; a primitive
+  # one is received in $wrap$<index>, checked, and unwrapped on the sync path.
+  # Python tests `wrapped is not result_type`: the wrap returns its input for
+  # pass-through shapes, so structural inequality is the faithful port.
+  fun valuedSite(acc: _HotPath, block: _BasicBlock, call: OpCall, register: RParam, index: Int): _HotPath
+    let resultType = rpGetType(register)
+    let wrapped = wrapReturnType(resultType)
+    if eqCgType(wrapped, resultType)
+      ret with acc(ops = push<Op>(_hotBlockOps(acc.ops, block, true, result), ifTask(register, wrapped, index)))
+    let receiver = RpStackVar(wrapped, "$wrap$" + String(index))
+    let ops = _hotBlockOps(acc.ops, block, false, result)
+        |> (built) => push<Op>(built, with call(callRegister = receiver))
+        |> (built) => push<Op>(built, ifTask(receiver, wrapped, index))
+        |> (built) => push<Op>(built, OpMove(Dict(), register, unwrapValue(receiver, resultType), false))
+    ret with acc(ops = ops, wrapFields = append(acc.wrapFields, CgField(receiver.name, wrapped)))
 
-fun alHotSite(bb: _BasicBlock, f: CgFunction, fnResult, i, acc)
-  ret match(lastOp(bb.ops))
-    (op: Op) => match(op)
-      (c: OpCall) => alHotCall(bb, c, fnResult, i, acc)
-      (aw: OpAwait) => alHotAwait(bb, aw, fnResult, i, acc)
-      # The last block ends in its own terminator; every other ends in a splitter.
-      (x: OpLabel) => acc
-      (x: OpMove) => acc
-      (x: OpJump) => acc
-      (x: OpJumpIf) => acc
-      (x: OpIfTask) => acc
-      (x: OpAssertNotTask) => acc
-      (x: OpSwitchJump) => acc
-      (x: OpNewObject) => acc
-      (x: OpReturnVoid) => acc
-      (x: OpAbort) => acc
-      (x: OpReturn) => acc
-      (x: OpPhi) => acc
-      (x: OpProfEnter) => acc
-      (x: OpProfLeave) => acc
-    () => acc
+  # A discarded non-void result still needs the task check, received in its
+  # wrapped shape so the C cast uses the right return type (an sret ABI
+  # mismatch otherwise); no unwrap follows.
+  fun discardedSite(acc: _HotPath, block: _BasicBlock, call: OpCall, discarded: CgType, index: Int): _HotPath
+    let wrapped = wrapReturnType(discarded)
+    let receiver = RpStackVar(wrapped, "$wrap$" + String(index))
+    let ops = _hotBlockOps(acc.ops, block, false, result)
+        |> (built) => push<Op>(built, with call(callRegister = receiver))
+        |> (built) => push<Op>(built, ifTask(receiver, wrapped, index))
+    ret with acc(ops = ops, wrapFields = append(acc.wrapFields, CgField(receiver.name, wrapped)))
 
-# The deferred call ran earlier: park on its task if it is still running, else
-# take the value — from the task, or as returned. Returned whole, the caller
-# takes the pending value as it stands.
-fun alHotAwait(bb: _BasicBlock, aw: OpAwait, fnResult, i, acc: HotAcc)
-  let ops1 = _hotBlockOps(acc.haOps, bb, false, fnResult)
-  if aw.awaitReturned
-    ret with acc(haOps = push<Op>(ops1, OpReturn(Dict(), aw.awaitSource)))
-  let ops2 = push<Op>(
-      ops1,
-      OpIfTask(Dict(), _taskRunning(aw), _awaitTask(aw), _scratchAsyncTask, _scratchCallId, i + 1, "$asynccommon"))
-  ret with acc(haOps = pushAll<Op>(ops2, _awaitValue(aw, "$await$" + String(i))))
+  fun site(acc: _HotPath, block: _BasicBlock, index: Int): _HotPath
+    ret match(lastOp(block.ops))
+      (awaited: OpAwait) => awaitSite(acc, block, awaited, index)
+      (call: OpCall(callRegister = register: RParam)) => valuedSite(acc, block, call, register, index)
+      (call: OpCall(callResultType = discarded: CgType)) => discardedSite(acc, block, call, discarded, index)
+      # Truly void: it cannot be a task; only the Returns inside need converting.
+      (:OpCall) => with acc(ops = _hotBlockOps(acc.ops, block, true, result))
+      # Every block but the last ends in a park.
+      (:OpLabel|OpMove|OpJump|OpJumpIf|OpIfTask|OpAssertNotTask) => acc
+      (:OpSwitchJump|OpNewObject|OpReturnVoid|OpAbort|OpReturn) => acc
+      (:OpPhi|OpProfEnter|OpProfLeave) => acc
+      () => acc
 
-fun alHotCall(bb: _BasicBlock, c: OpCall, fnResult, i, acc: HotAcc)
-  ret match(c.callRegister)
-    (reg: RParam) => alHotValued(bb, c, reg, fnResult, i, acc)
-    () => alHotDiscarded(bb, c, fnResult, i, acc)
+  # A proven-sync function that reaches $asynccommon has had its contract
+  # broken by a callee: better to abort than corrupt state.
+  fun assembledSync(path: _HotPath): CgFunction
+    let extra = concat(
+        list2(CgField("$sv_call_id", CgInt(32)), CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
+    ret with function(
+        fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(function.fnStackVars), extra)),
+        fnOps = pushAll<Op>(
+            path.ops,
+            arrayOf<Op>(OpLabel(Dict(), "$asynccommon"), OpAbort(Dict(), "sync function reached $asynccommon"))))
 
-# register None + result_type None → pure void: emit unchanged. Non-void
-# discarded → $wrap$<i> temp + IfTask, no unwrap Move.
-fun alHotDiscarded(bb: _BasicBlock, c: OpCall, fnResult, i, acc: HotAcc)
-  ret match(c.callResultType)
-    (dt: CgType) => alHotDiscardedTyped(bb, c, dt, fnResult, i, acc)
-    () => with acc(haOps = _hotBlockOps(acc.haOps, bb, true, fnResult))
+  # Save only the suspending site's live set, dispatched on the recorded call
+  # id: inline slots are shared by locals with disjoint live ranges, so saving
+  # the whole union would let a dead local clobber a live one. The base is the
+  # freshly allocated $sv_state.
+  fun saved(acc: (ops: Array<Op>, index: Int), block: _BasicBlock): (ops: Array<Op>, index: Int)
+    let ops = push<Op>(acc.ops, OpLabel(Dict(), "$save$" + String(acc.index)))
+        |> (built) => fold(
+            vsSorted(block.live), built,
+            (stores: Array<Op>, variable: RParam) => pushAll<Op>(
+                stores, _storeVar(variable, _scratchState, stateName, layout)))
+        |> (built) => push<Op>(built, OpJump(Dict(), "$save$done"))
+    ret (ops = ops, index = acc.index + 1)
 
-fun alHotDiscardedTyped(bb: _BasicBlock, c: OpCall, dt, fnResult, i, acc: HotAcc)
-  let dw = wrapReturnType(dt)
-  let svWrap = RpStackVar(dw, "$wrap$" + String(i))
-  let ops1 = _hotBlockOps(acc.haOps, bb, false, fnResult)
-  let ops2 = push<Op>(ops1, with c(callRegister = svWrap))
-  ret HotAcc(push<Op>(ops2, alIfTaskOp(svWrap, dw, i)), append(acc.haWrapFields, CgField("$wrap$" + String(i), dw)))
+  # Allocate the state (array_create zero-fills, so a slot this site does not
+  # write stays a GC-safe NULL), save the live locals, create the task, and
+  # register fn$async on the in-flight one.
+  fun assembledAsync(path: _HotPath): CgFunction
+    let cases = fold(
+        nonTerminal, (cases = List<OpCase>(), index = 0),
+        (acc, block) => (
+            cases = append(acc.cases, OpCase(acc.index + 1, "$save$" + String(acc.index))),
+            index = acc.index + 1)).cases
+    let myTask = RpObjectField(CgDataPointer(false), _scratchState, stateName, "my_task", None, false, false)
+    let callIndex = RpObjectField(CgInt(32), _scratchState, stateName, "idx", None, false, false)
+    let callback = RpGlobalFunction(function.fnName + "$async", _scratchState, false, None, false, false)
+    let ops = path.ops
+        |> (built) => push<Op>(built, OpLabel(Dict(), "$asynccommon"))
+        |> (built) => push<Op>(
+            built, OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
+        |> (built) => push<Op>(built, OpSwitchJump(Dict(), _scratchCallId, cases))
+        |> (built) => push<Op>(built, OpJump(Dict(), "$save$done"))
+        |> (built) => fold(nonTerminal, (ops = built, index = 0), saved).ops
+        |> (built) => push<Op>(built, OpLabel(Dict(), "$save$done"))
+        |> (built) => push<Op>(built, OpMove(Dict(), myTask, RpNullPointer(), false))
+        |> (built) => push<Op>(built, OpMove(Dict(), callIndex, _scratchCallId, false))
+        |> (built) => pushAll<Op>(built, _emitTaskAlloc(_scratchTask, subtype))
+        |> (built) => push<Op>(built, OpMove(Dict(), myTask, _scratchTask, false))
+        |> (built) => push<Op>(
+            built,
+            _runtimeDiscard(
+                "task_on_complete", list2(RpNamedValue("task", _scratchAsyncTask), RpNamedValue("cb", callback))))
+        |> (built) => push<Op>(built, OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult)))
+    let extra = concat(
+        list5(
+            CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)),
+            CgField("$sv_discard", CgDataPointer(false)), CgField("$sv_call_id", CgInt(32)),
+            CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
+    ret with function(
+        fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(function.fnStackVars), extra)),
+        fnOps = ops)
 
-fun alIfTaskOp(sv, wrapped, i)
-  ret OpIfTask(
-      Dict(), isTaskParam(sv, wrapped), taskPtrFrom(sv, wrapped), _scratchAsyncTask, _scratchCallId, i + 1,
-      "$asynccommon")
-
-# needs_temp: Python tests `wrapped is not result_type` — the wrap function
-# returns its input unchanged for pass-through shapes, so structural
-# inequality is the faithful port.
-fun alHotValued(bb: _BasicBlock, c: OpCall, reg, fnResult, i, acc: HotAcc)
-  let resultType = rpGetType(reg)
-  let wrappedType = wrapReturnType(resultType)
-  ret eqCgType(wrappedType, resultType) ? alHotValuedDirect(bb, c, reg, wrappedType, fnResult, i, acc)
-      : alHotValuedTemp(bb, c, reg, wrappedType, fnResult, i, acc)
-
-fun alHotValuedDirect(bb: _BasicBlock, c: OpCall, reg, wrappedType, fnResult, i, acc: HotAcc)
-  let ops1 = _hotBlockOps(acc.haOps, bb, true, fnResult)
-  ret with acc(haOps = push<Op>(ops1, alIfTaskOp(reg, wrappedType, i)))
-
-fun alHotValuedTemp(bb: _BasicBlock, c: OpCall, reg, wrappedType, fnResult, i, acc: HotAcc)
-  let svWrap = RpStackVar(wrappedType, "$wrap$" + String(i))
-  let ops1 = _hotBlockOps(acc.haOps, bb, false, fnResult)
-  let ops2 = push<Op>(ops1, with c(callRegister = svWrap))
-  let ops3 = push<Op>(ops2, alIfTaskOp(svWrap, wrappedType, i))
-  ret HotAcc(
-      push<Op>(ops3, OpMove(Dict(), reg, unwrapValue(svWrap, rpGetType(reg)), false)),
-      append(acc.haWrapFields, CgField("$wrap$" + String(i), wrappedType)))
-
-# sync: $asynccommon aborts (a proven-sync fn reached it = broken contract).
-fun alHotAssembleSync(f: CgFunction, wrappedResult, body: HotOut): CgFunction
-  let commonOps = arrayOf<Op>(OpLabel(Dict(), "$asynccommon"), OpAbort(Dict(), "sync function reached $asynccommon"))
-  let extra = concat(
-      list2(CgField("$sv_call_id", CgInt(32)), CgField("$sv_async_task", CgDataPointer(false))), body.hoWrapFields)
-  ret with f(
-      fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), extra)),
-      fnOps = pushAll<Op>(body.hoOps, commonOps))
-
-fun alHotAssembleAsync(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: _FrameLayout,
-    wrappedResult, body: HotOut): CgFunction
-  let nonTerminal = _nonTerminal(bbs)
-  # The hot-path ops it was handed, then the async-common epilogue appended
-  # in emission order.
-  let common0 = pushAll<Op>(
-      body.hoOps,
-      arrayOf<Op>(
-          OpLabel(Dict(), "$asynccommon"),
-          OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false)))
-  # Save only the suspending site's live set — shared slots must not be
-  # clobbered by dead locals — dispatched on the recorded call id (1-based).
-  let common1 = push<Op>(common0, OpSwitchJump(Dict(), _scratchCallId, alSaveCases(nonTerminal, 0, List())))
-  let common2 = push<Op>(common1, OpJump(Dict(), "$save$done"))
-  let common3 = alSaveBlocks(nonTerminal, stateName, layout, 0, common2)
-  let common4 = push<Op>(common3, OpLabel(Dict(), "$save$done"))
-  let common5 = pushAll<Op>(
-      common4,
-      arrayOf<Op>(
-          OpMove(
-              Dict(), RpObjectField(CgDataPointer(false), _scratchState, stateName, "my_task", None, false, false),
-              RpNullPointer(), false),
-          OpMove(
-              Dict(), RpObjectField(CgInt(32), _scratchState, stateName, "idx", None, false, false), _scratchCallId,
-              false)))
-  let common6 = pushAll<Op>(common5, _emitTaskAlloc(_scratchTask, subtype))
-  let callback = RpGlobalFunction(f.fnName + "$async", _scratchState, false, None, false, false)
-  let common7 = pushAll<Op>(
-      common6,
-      arrayOf<Op>(
-          OpMove(
-              Dict(), RpObjectField(CgDataPointer(false), _scratchState, stateName, "my_task", None, false, false),
-              _scratchTask, false),
-          _runtimeDiscard(
-              "task_on_complete", list2(RpNamedValue("task", _scratchAsyncTask), RpNamedValue("cb", callback))),
-          OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult))))
-  let extra = concat(
-      list5(
-          CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)),
-          CgField("$sv_discard", CgDataPointer(false)), CgField("$sv_call_id", CgInt(32)),
-          CgField("$sv_async_task", CgDataPointer(false))), body.hoWrapFields)
-  ret with f(
-      fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), extra)),
-      fnOps = common7)
-
-fun alSaveCases(bs: List<_BasicBlock>, i: Int, acc: List<OpCase>): List<OpCase>
-  ret fold(
-      bs, (acc = acc, i = i),
-      (st, x) => (acc = append(st.acc, OpCase(st.i + 1, "$save$" + String(st.i))), i = st.i + 1)).acc
-
-fun alSaveBlocks(bs: List<_BasicBlock>, stateName, layout: _FrameLayout, i, acc: Array<Op>) => fold(
-    bs, (i = i, acc = acc), (st, x) => alSaveBlocksStep(st, x, stateName, layout)).acc
-
-fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: _BasicBlock, stateName, layout: _FrameLayout)
-  ret (
-      i = st.i + 1,
-      acc = push<Op>(
-          alSaveStores(x, stateName, layout, push<Op>(st.acc, OpLabel(Dict(), "$save$" + String(st.i)))),
-          OpJump(Dict(), "$save$done")))
-
-# Hot-path $asynccommon save: the base is the freshly-allocated $sv_state
-# (Python 948: __store_var(var, __sv_state, ...)).
-fun alSaveStores(bb: _BasicBlock, stateName, layout: _FrameLayout, acc: Array<Op>): Array<Op>
-  ret alSaveStoresLoop(vsSorted(bb.live), stateName, layout, acc)
-
-fun alSaveStoresLoop(vs: List<RParam>, stateName, layout: _FrameLayout, acc: Array<Op>) => fold(
-    vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, _storeVar(x, _scratchState, stateName, layout)))
+  let sites = fold(
+      nonTerminal, (path = _HotPath(prologue, List()), index = 0),
+      (acc, block) => (path = site(acc.path, block, acc.index), index = acc.index + 1)).path
+  # The terminal block's Returns and musttails converted like every other's.
+  let path = with sites(ops = _hotBlockOps(sites.ops, _terminalBlock(blocks), true, result))
+  ret function.fnSync ? assembledSync(path) : assembledAsync(path)
 
 
 # ── stub launch (oversized looping bodies) ───────────────────────────────────
@@ -1128,7 +1090,7 @@ fun alCreateStateMachineFunc(f: CgFunction, stateName: String, subtype: String|N
   let body = alSmSites(
       nonTerminal, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField, 0,
       SmAcc(dispatch0, Array<Op>(), List()))
-  let last = alLastBlock(bbs).ops
+  let last = _terminalBlock(bbs).ops
   let withTerminal = smBuild(
       with body(saOps = _convertReturnsForStateMachine(body.saOps, last, size(last), myTaskField, f.fnResult, subtype)))
   let allOps = pushAll<Op>(withTerminal.smOps, withTerminal.smCold)
@@ -1453,7 +1415,7 @@ fun alConvertMulti(f: CgFunction, afterTail: CgFunction, stateName, bbs: List<_B
   let useStub = !f.fnSync && sizeAtLeast(smFn.fnOps, alStubThresholdOps() + 1) && alHasParkingLoop(smFn.fnOps)
   let layout = useStub ? alAugmentLayoutWithParams(layout0, cgFieldsOfOrEmpty(f.fnParams)) : layout0
   let hotFn = useStub ? alCreateStubLaunchFunc(afterTail, stateName, subtype, layout, smBuilt.count)
-      : alCreateHotPathFunc(afterTail, stateName, subtype, bbs, layout)
+      : _createHotPathFunc(afterTail, stateName, subtype, bbs, layout)
   if f.fnSync
     ret AlOut(list1(hotFn), List())
   let stateObj = _createStateObject(smFn, stateName, layout)
