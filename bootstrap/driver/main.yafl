@@ -21,6 +21,7 @@ import Bootstrap::Lower::Ast::ComplexEnums
 import Bootstrap::Lower::Ast::Constants
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::FieldNames
+import Bootstrap::Lower::Ast::Generics
 import Bootstrap::Lower::Ast::Hashed
 import Bootstrap::Lower::Ast::HoistNested
 import Bootstrap::Lower::Ast::Integers
@@ -431,11 +432,11 @@ fun genericsDumpB(stmts0: List<PStmt>): (out: String, code: Int)
 
 fun genericsDump2(stmts): (out: String, code: Int)
   let it = convertGenericToConcrete(eraseFieldNames(stmts))
-  if !isEmpty(it.giErrs)
-    ret (printedDiagnostics(it.giErrs), 0)
-  let unresolved = reportUnresolvedGenericCalls(it.giStmts)
+  if !isEmpty(it.errors)
+    ret (printedDiagnostics(it.errors), 0)
+  let unresolved = reportUnresolvedGenericCalls(it.statements)
   ret isEmpty(unresolved)
-    ? (dumpProgram(it.giStmts), 0)
+    ? (dumpProgram(it.statements), 0)
     : (printedDiagnostics(unresolved), 0)
 
 # postmono mode: the generics pipeline, then the post-monomorphisation
@@ -496,18 +497,18 @@ fun postmonoRes3b(stmts0: List<PStmt>): PmRes
 
 fun postmonoRes4(stmts): PmRes
   let it = convertGenericToConcrete(eraseFieldNames(stmts))
-  if !isEmpty(it.giErrs)
-    ret PmText(printedDiagnostics(it.giErrs), 0)
-  let unresolved = reportUnresolvedGenericCalls(it.giStmts)
+  if !isEmpty(it.errors)
+    ret PmText(printedDiagnostics(it.errors), 0)
+  let unresolved = reportUnresolvedGenericCalls(it.statements)
   if !isEmpty(unresolved)
     ret PmText(printedDiagnostics(unresolved), 0)
   # Same guard for TRAIT scope, at the same point compiler.py has it: a
   # constraint that found no single provider is a compile error naming the
   # constraint, never a codegen crash naming one of its methods.
-  let undischarged = reportUndischargedTraits(it.giStmts)
+  let undischarged = reportUndischargedTraits(it.statements)
   if !isEmpty(undischarged)
     ret PmText(printedDiagnostics(undischarged), 0)
-  ret match(converge(it.giStmts))
+  ret match(converge(it.statements))
     (ok: CvOk)       => markComplexEnums(ok.cvStatements)
       |> (stmts, errs) => isEmpty(errs)
         ? PmOk(inlineConstants(stmts))

@@ -38,7 +38,7 @@ fun freeRefs(f: PsFun, alsoExclude: List<String>)
     ()         => Set()
 
 fun frOwnNames(f: PsFun, alsoExclude: List<String>)
-  let params = allStmtNames(flattenParams(f.fParams), alsoExclude)
+  let params = concat(alsoExclude, map(flattenParams(f.fParams), stmtName))
   ret match(f.fBody)
     (bk: PeBlock) => frBlockNames(bk.blockStmts, params)
     ()            => params
@@ -336,8 +336,7 @@ fun hoistFromBlock(f: PsFun, bk: PeBlock, thisType: Spec|None,
                    enclosing: OuterTypes, suffix: String|None)
   let outerVars = fold(keys(enclosing.otMap),
                        frBlockNames(bk.blockStmts,
-                                    allStmtNames(flattenParams(f.fParams),
-                                                 List())),
+                                    map(flattenParams(f.fParams), stmtName)),
                        (acc, name) => prepend(name, acc))
   let nested = hoNestedFns(bk.blockStmts, List())
   if isEmpty(nested)
@@ -1274,8 +1273,7 @@ fun aiInlineLetBound(body: PExpr, params: List<PStmt>, args: List<PExpr>,
   # name is in it, and the "already collected" test that guarded the append
   # goes with it, since add is idempotent.
   let bound = foldExpr(body, aiBoundCb, aiIdExprNames,
-                       Set(allStmtNames(params,
-                               List())))
+                       Set(map(params, stmtName)))
   let renamed0 = rwExpr(body, Rw((x) => aiBoundRenExpr(x, bound,
                                                        fresh.frSuffix),
                                  rwNoSpec,
