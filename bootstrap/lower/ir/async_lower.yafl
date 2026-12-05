@@ -1290,184 +1290,160 @@ fun _pruneUnreachablePhiSources(ops: Array<Op>): Array<Op>
   ret fold(ops, (block = "", ops = Array<Op>()), pruned).ops
 
 
-# ── per-function orchestrator ────────────────────────────────────────────────
+# ══ per-function orchestrator ═══════════════════════════════════════════════
 
-class [final] AlOut(aloFunctions: List<CgFunction>, aloObjects: List<CgObject>)
-# The same two lists while they are being ACCUMULATED across every function in
-# the program. Both are ordered — they become the app's emission order — and
-# merging used to concat the whole collection so far onto each function's small
-# contribution, once per function of the program.
-class [final] AlAcc(aaFunctions: List<CgFunction>, aaObjects: List<CgObject>)
-fun alAccEmpty() => AlAcc(List(), List())
-fun alAccBuild(acc: AlAcc) => AlOut(acc.aaFunctions, acc.aaObjects)
+# What one function becomes: its functions and its state objects.
+class [final] _Converted(functions: List<CgFunction>, objects: List<CgObject>)
 
-fun alMergeOne(acc: AlAcc, out: AlOut) => AlAcc(
-    concat(acc.aaFunctions, out.aloFunctions), concat(acc.aaObjects, out.aloObjects))
+# Python's has_parking_loop: a back edge (a branch to a label already seen)
+# whose span holds a park, exactly what _createBasicBlocks splits on. A back
+# edge alone is NOT enough: a compute-only loop (hash6's MD5 rounds after -O3
+# inlining) never parks at runtime, and stubbing it turns a zero-allocation
+# call into a heap state allocation per call — 2.9x page allocations and 2.3x
+# wall on the self-compile.
+fun _hasParkingLoop(ops: Array<Op>): Bool
+  # `labels` holds the parks seen before each label; `parks` those so far.
+  fun [tail] walk(index: Int, labels: Dict<String, Int>, parks: Int): Bool
+    if index >= size(ops)
+      ret false
+    let op = ops[index]
+    if any(opBranchTargets(op), (name) => (get(labels, name) ?? parks) < parks)
+      ret true
+    let marked = match(op)
+      (label: OpLabel) => put(labels, label.labelName, parks)
+      () => labels
+    ret walk(index + 1, marked, _isSplitter(op) ? parks + 1 : parks)
 
-fun alConvertFunction(f: CgFunction): AlOut
-  if f.fnName == "__entrypoint__" || f.fnBypassAsync
-    ret AlOut(list1(f), List())
-  let afterTail = f |> _discoverTailCalls |> _expandSyncCalls |> _returnUnparked
-  let stateName = f.fnName + "$state"
+  ret walk(0, Dict(), 0)
+
+# Sync calls are plain calls (_expandSyncCalls): only a may-suspend call
+# parks. A function with no park has only its return type wrapped. Otherwise
+# it becomes the hot path (with the cold $asynccommon block) and, unless it
+# is sync, the state machine and its state object. A sync function reuses
+# the hot path, whose cold block aborts instead of creating a task.
+fun _convertFunctionToTaskConvention(function: CgFunction): _Converted
+  fun isMusttail(op: Op): Bool
+    ret match(op)
+      (:OpCall(callMusttail = *true)) => true
+      () => false
+
+  # __entrypoint__ bridges thread_start to the task world, and a bypass_async
+  # function is hand-crafted, its ops already in final form.
+  if function.fnName == "__entrypoint__" || function.fnBypassAsync
+    ret _Converted(list1(function), List())
+  let afterTail = function |> _discoverTailCalls |> _expandSyncCalls |> _returnUnparked
+  let stateName = function.fnName + "$state"
   let built = _createBasicBlocks(afterTail)
-  if !sizeAtLeast(built.blocks, 2)
-    ret AlOut(list1(alSimpleWrap(afterTail)), List())
-  ret alConvertMulti(f, afterTail, stateName, built.blocks, built.count)
-
-# <2 blocks: only the return type adjusts (Returns brought into its shape).
-fun alSimpleWrap(f: CgFunction) => with f(
-    fnResult = wrapReturnType(f.fnResult), fnOps = _convertReturnsForHotPath(f.fnOps, f.fnResult))
-
-fun alConvertMulti(f: CgFunction, afterTail: CgFunction, stateName, bbs: List<_BasicBlock>, nBbs: Int): AlOut
-  let subtype = taskSubtypeName(f.fnResult)
-  # The SM view (musttail unrolled) defines the authoritative frame layout.
-  let smFn = any(afterTail.fnOps, alIsMusttailCall) ? _unrollMusttailForStateMachine(afterTail) : afterTail
-  let smBuilt = any(afterTail.fnOps, alIsMusttailCall) ? _createBasicBlocks(smFn) : (blocks = bbs, count = nBbs)
-  let smBbs = smBuilt.blocks
-  let layout0 = _computeFrameLayout(smBbs, bbs, _calculateSavedVars(smFn).fnOps)
-  let useStub = !f.fnSync && sizeAtLeast(smFn.fnOps, _stubThresholdOps + 1) && alHasParkingLoop(smFn.fnOps)
-  let layout = useStub ? _augmentLayoutWithParams(layout0, cgFieldsOfOrEmpty(f.fnParams)) : layout0
-  let hotFn = useStub ? _createStubLaunchFunc(afterTail, stateName, subtype, layout, smBuilt.count)
-      : _createHotPathFunc(afterTail, stateName, subtype, bbs, layout)
-  if f.fnSync
-    ret AlOut(list1(hotFn), List())
-  let stateObj = _createStateObject(smFn, stateName, layout)
-  let machineFn = _createStateMachineFunc(smFn, stateName, subtype, smBbs, layout, useStub)
-  ret AlOut(list2(hotFn, machineFn), list1(stateObj))
-
-fun alIsMusttailCall(op)
-  ret match(op)
-    (c: OpCall) => c.callMusttail
-    (o: Op) => false
-
-# Jump/JumpIf/Switch to an ALREADY-SEEN label = a loop.
-# Stub only when a PARK SITE lies inside a loop (Python has_parking_loop): a
-# back edge alone is not enough — a compute-only loop never parks at runtime,
-# and stubbing it turns a zero-allocation call into a heap state allocation
-# per call. Walk once, recording the park count at each label; a jump back to
-# a seen label with parks accrued since is a parking loop. Park ops = exactly
-# what the basic-block builder splits on (a may-suspend Call, Await).
-fun alHasParkingLoop(ops: Array<Op>) => alHplLoop(ops, 0, Dict(), 0)
-
-fun [tail] alHplLoop(s: Array<Op>, i: Int, labelParks, parks): Bool
-  ret sizeAtMost(s, i) ? false
-      : any(opBranchTargets(s[i]), (name) => alHplHit(labelParks, name, parks))
-          || alHplLoop(s, i + 1, alHplLabelParks(s[i], labelParks, parks), _isSplitter(s[i]) ? parks + 1 : parks)
-
-fun alHplLabelParks(op, labelParks: Dict<String, Int>, parks)
-  ret match(op)
-    (lb: OpLabel) => put(labelParks, lb.labelName, parks)
-    (o: Op) => labelParks
-
-fun alHplHit(labelParks: Dict<String, Int>, name: String, parks)
-  ret match(get(labelParks, name))
-    (atLabel: Int) => parks > atLabel
-    () => false
+  if built.count < 2
+    let wrapped = with afterTail(
+        fnResult = wrapReturnType(function.fnResult),
+        fnOps = _convertReturnsForHotPath(afterTail.fnOps, function.fnResult))
+    ret _Converted(list1(wrapped), List())
+  let subtype = taskSubtypeName(function.fnResult)
+  # The state machine's view (musttails unrolled) defines the authoritative
+  # frame layout: it may carry result temps the hot path never has. One
+  # layout serves the hot path, the state object and the machine, so every
+  # local lands in the same slot everywhere.
+  let unrolled = any(afterTail.fnOps, isMusttail)
+  let machineView = unrolled ? _unrollMusttailForStateMachine(afterTail) : afterTail
+  let machineBlocks = unrolled ? _createBasicBlocks(machineView) : built
+  let shared = _computeFrameLayout(machineBlocks.blocks, built.blocks, _calculateSavedVars(machineView).fnOps)
+  # A stub defers ALL work to the machine and the state object, so only a
+  # function that has them qualifies: large, a park inside a loop, and
+  # genuinely async.
+  let useStub = !function.fnSync && size(machineView.fnOps) > _stubThresholdOps && _hasParkingLoop(machineView.fnOps)
+  let layout = useStub ? _augmentLayoutWithParams(shared, cgFieldsOfOrEmpty(function.fnParams)) : shared
+  let hot = useStub ? _createStubLaunchFunc(afterTail, stateName, subtype, layout, machineBlocks.count)
+      : _createHotPathFunc(afterTail, stateName, subtype, built.blocks, layout)
+  if function.fnSync
+    ret _Converted(list1(hot), List())
+  let machine = _createStateMachineFunc(machineView, stateName, subtype, machineBlocks.blocks, layout, useStub)
+  ret _Converted(list2(hot, machine), list1(_createStateObject(machineView, stateName, layout)))
 
 
-# ── task-subtype collection ──────────────────────────────────────────────────
+# ══ task subtypes, collected across all functions ═══════════════════════════
 
-# One subtype per distinct non-Void return type + the foreign task object.
-# The DRIVER unions these with app objects LETTING APP WIN — lazy_thunks
-# pre-registers subtypes under the same names; never flip the union.
-# One subtype per distinct name, in first-seen order, with the foreign task
-# object last. The names are tracked in a Set: the old shape asked "have I
-# made this one already" by scanning every subtype collected so far, once per
-# function of the whole program.
-class [final] CtsAcc(ctObjs: List<CgObject>, ctSeen: Set<String>)
+# One subtype per distinct non-Void return type, first seen first, then the
+# foreign task object, so trim and codegen resolve every subtype's
+# extends("task").
+fun collectTaskSubtypes(app: CgApp): List<CgObject>
+  # The actual inner type of a TaskWrapper; the raw type otherwise.
+  fun inner(result: CgType): CgType
+    ret match(result)
+      (wrapper: CgTaskWrapper) => wrapper.inner
+      () => result
 
-fun collectTaskSubtypes(a: CgApp)
-  let subs = alCtsLoop(appFunctions(a), CtsAcc(List(), Set()))
-  ret append(subs.ctObjs, makeTaskForeignObject())
+  fun collected(acc: (objects: List<CgObject>, seen: Set<String>),
+      function: CgFunction): (objects: List<CgObject>, seen: Set<String>)
+    if function.fnResult is CgVoid
+      ret acc
+    ret match(taskSubtypeName(function.fnResult))
+      (name: String) if !contains(acc.seen, name) => (
+          objects = append(acc.objects, makeTaskSubtypeObject(name, inner(function.fnResult))),
+          seen = add(acc.seen, name))
+      () => acc
 
-fun alCtsLoop(fs: List<CgFunction>, acc) => fold(fs, acc, alCtsOne)
-
-fun alCtsOne(acc, f: CgFunction)
-  if f.fnResult is CgVoid
-    ret acc
-  ret match(taskSubtypeName(f.fnResult))
-    (name: String) =>
-        contains(acc.ctSeen, name) ? acc
-        : CtsAcc(append(acc.ctObjs, makeTaskSubtypeObject(name, alCtsInner(f.fnResult))), add(acc.ctSeen, name))
-    () => acc
-
-fun alCtsInner(t2)
-  ret match(t2)
-    (w: CgTaskWrapper) => w.inner
-    (o: CgType) => t2
+  ret fold(appFunctions(app), (objects = List<CgObject>(), seen = Set<String>()), collected).objects
+      |> (objects) => append(objects, makeTaskForeignObject())
 
 
-# ── saved_vars cleared on the way out ───────────────────────────────────────
-
-# `saved_vars` is this pass's liveness, a live-out on EVERY op, not a save.
-# Once lowered, what a suspension saves is an explicit store into the state
-# object, so the sets mean nothing further — and read as saves they made a
-# construction's first store publish its own object (fast_stores.yafl).
-fun alWithoutSavedVars(f: CgFunction): CgFunction
-  if !any(f.fnOps, (op) => !isEmpty(op.opSavedVars))
-    ret f
-  ret cgFunctionWith(f, map(f.fnOps, alOpWithoutSavedVars), f.fnStackVars)
-
-fun alOpWithoutSavedVars(op: Op): Op
-  ret isEmpty(op.opSavedVars) ? op : with op(opSavedVars = Dict())
-
-
-# ── zero-init repair for state-saves ─────────────────────────────────────────
+# ══ finishing each function ═════════════════════════════════════════════════
 
 # Aggressive IR inlining (-O3) can place a suspension inside a loop whose body
-# defines a live range crossing the back-edge: the state-save at the suspension
-# then reads the variable BEFORE any write on the first-iteration path (it
-# holds a real value only from iteration two). The value saved on that first
-# pass is never consumed — but saving indeterminate memory is still wrong, and
-# uninit_check rightly rejects it. Zero-init exactly those variables at entry
-# so every save stores a DEFINED value. Only STATE-SAVE Moves are repaired —
-# a general repair would mask the real read-before-write bugs the checker
-# exists for.
-fun alZeroInitUnwrittenSaves(f: CgFunction): CgFunction
-  let entry = computeEntrySets(f)
-  let offenders = alZiusLoop(f.fnOps, 0, entry, Dict())
+# defines a live range crossing the back edge: the state-save at the
+# suspension then reads the variable BEFORE any write on the first-iteration
+# path. The value saved on that pass is never consumed, but saving
+# indeterminate memory is still wrong, and uninit_check rightly rejects it.
+# Exactly those variables are zero-initialised at entry. Only STATE-SAVE Moves
+# are repaired: a general repair would mask the read-before-write bugs the
+# checker exists for.
+fun _zeroInitUnwrittenSaves(function: CgFunction): CgFunction
+  let entry = computeEntrySets(function)
+
+  # A Move of a local not yet written into a field of $state.
+  fun noted(acc: (offenders: Dict<String, RParam>, index: Int), op: Op): (offenders: Dict<String, RParam>, index: Int)
+    let offenders = match(get(entry, acc.index), op)
+      (
+          written: Set<String>,
+          :OpMove(
+              moveTarget = :RpObjectField(pointer = state: RpStackVar), moveSource = source: RpStackVar)) if state.name
+          == "$state"
+          && !contains(written, source.name) => put(acc.offenders, source.name, source)
+      () => acc.offenders
+    ret (offenders = offenders, index = acc.index + 1)
+
+  let offenders = fold(function.fnOps, (offenders = Dict<String, RParam>(), index = 0), noted).offenders
   if isEmpty(offenders)
-    ret f
+    ret function
   let inits = fold(
       vsSorted(offenders), Array<Op>(),
-      (a: Array<Op>, v: RParam) => push<Op>(a, OpMove(Dict(), v, _zeroVal(rpGetType(v)), false)))
-  ret cgFunctionWith(f, pushAll<Op>(inits, f.fnOps), f.fnStackVars)
+      (ops: Array<Op>, variable: RParam) => push<Op>(
+          ops, OpMove(Dict(), variable, _zeroVal(rpGetType(variable)), false)))
+  ret cgFunctionWith(function, pushAll<Op>(inits, function.fnOps), function.fnStackVars)
 
-fun [tail] alZiusLoop(s: Array<Op>, i: Int, entry: Dict<Int, Set<String>>, acc) =>
-    !sizeAtMost(s, i) ? alZiusLoop(s, i + 1, entry, alZiusStep(s[i], get(entry, i), acc)) : acc
-
-fun alZiusStep(op: Op, e: Set<String>|None, acc)
-  ret match(e, op)
-    (names: Set<String>, m: OpMove) => alZiusMove(m, names, acc)
-    () => acc
-
-# The Python guard chain: Move target is ObjectField on the `$state` StackVar,
-# source is a StackVar missing from the entry set.
-fun alZiusMove(m: OpMove, names: Set<String>, acc)
-  ret match(m.moveTarget)
-    (tf: RpObjectField) => alZiusStateField(tf) ? alZiusSource(m.moveSource, names, acc) : acc
-    (o: RParam) => acc
-
-fun alZiusStateField(tf: RpObjectField)
-  ret match(tf.pointer)
-    (p: RpStackVar) => p.name == "$state"
-    (o: RParam) => false
-
-# Entry sets key by name — membership must use the same key.
-fun alZiusSource(src, names: Set<String>, acc)
-  ret match(src)
-    (v: RpStackVar) => contains(names, v.name) ? acc : put(acc, v.name, src)
-    (o: RParam) => acc
+# saved_vars is this pass's liveness, a live-out on EVERY op, not a save. Once
+# lowered, what a suspension saves is an explicit store into the state object,
+# so the sets mean nothing further — and read as saves they made a
+# construction's first store publish its own object (fast_stores).
+fun _withoutSavedVars(function: CgFunction): CgFunction
+  if !any(function.fnOps, (op) => !isEmpty(op.opSavedVars))
+    ret function
+  ret cgFunctionWith(
+      function, map(function.fnOps, (op) => isEmpty(op.opSavedVars) ? op : with op(opSavedVars = Dict())),
+      function.fnStackVars)
 
 
-# ── the driver ───────────────────────────────────────────────────────────────
+# ══ the driver ══════════════════════════════════════════════════════════════
 
-fun lowerAsync(a: CgApp)
-  let converted = alAccBuild(alConvertAll(appFunctions(a), alAccEmpty()))
-  let repaired = map(converted.aloFunctions, (f) => alWithoutSavedVars(alZeroInitUnwrittenSaves(f)))
-  let withObjs = fold(converted.aloObjects, appOf(repaired, appObjects(a), appGlobals(a)), appPutObject)
-  # Subtypes union: APP WINS on collisions (lazy_thunks pre-registrations).
-  ret fold(collectTaskSubtypes(withObjs), withObjs, alPutIfAbsent)
+fun lowerAsync(app: CgApp): CgApp
+  fun converted(acc: _Converted, function: CgFunction): _Converted
+    let one = _convertFunctionToTaskConvention(function)
+    ret with acc(functions = concat(acc.functions, one.functions), objects = concat(acc.objects, one.objects))
 
-fun alConvertAll(fs: List<CgFunction>, acc: AlAcc) => fold(fs, acc, (a, x) => alMergeOne(a, alConvertFunction(x)))
-fun alPutIfAbsent(a, o) => appHasObject(a, o.objName) ? a : appPutObject(a, o)
+  let together = fold(appFunctions(app), _Converted(List(), List()), converted)
+  let functions = map(together.functions, (function) => function |> _zeroInitUnwrittenSaves |> _withoutSavedVars)
+  let lowered = fold(together.objects, appOf(functions, appObjects(app), appGlobals(app)), appPutObject)
+  # The subtypes are collected once the return types are final. Python's
+  # `task_subtypes | objects`: the app's own wins a name collision, as
+  # lazy_thunks pre-registers subtypes under the same names. Never flip it.
+  ret fold(collectTaskSubtypes(lowered), lowered, appPutObjectIfAbsent)
