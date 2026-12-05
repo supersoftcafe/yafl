@@ -11,371 +11,248 @@
 # cgFunctionLowerPhis and cgFunctionStripUnusedOperations stay in ir.yafl:
 # other stages use them too. The other four transforms belong to this stage
 # alone and live below. The CSE cache (`available: dict[RParam, StackVar]` in
-# Python) is an association list `List<AvailEntry>` keyed by `eqRParam` —
+# Python) is an association list `List<_Available>` keyed by `eqRParam` —
 # full structural equality, matching Python's frozen-dataclass hash/eq.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::Cleanup
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
 import Bootstrap::Ir
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
+fun cleanFunctions(app: CgApp): CgApp
+  ret appWithFunctions(app, powerMap(appFunctions(app), _cleaned))
 
+fun _cleaned(function: CgFunction): CgFunction
+  ret match(function)
+    (:CgFunction(fnForeignSymbol = :String)) => function
+    () if isEmpty(function.fnOps) => function
+    () => cgFunctionLowerPhis(function)
+        |> (lowered) => cgFunctionStripUnusedOperations(lowered)
+        |> (stripped) => _simplifyControlFlow(stripped)
+        |> (simplified) => _foldStructFields(simplified)
+        |> (folded) => _copyPropagate(folded)
+        |> (propagated) => _simplifyControlFlow(propagated)
+        |> (simplified) => _eliminateCommonSubexpressions(simplified)
+        |> (eliminated) => _withoutUnusedLocals(eliminated)
 
-fun cleanupApp(a: CgApp): CgApp => appWithFunctions(a, powerMap(appFunctions(a), cuCleaned))
+# Every local the body reads, writes or saves: what it reads (each flattened
+# param re-flattened as a read, as Python does), its saved set, and what it
+# writes — flattening leaves out a local being written.
+fun _withoutUnusedLocals(function: CgFunction): CgFunction
+  fun addLocal(names: Set<String>, param: RParam): Set<String>
+    ret match(param)
+      (local: RpStackVar) => add(names, local.name)
+      () => names
 
-fun cuCleaned(f: CgFunction): CgFunction
-  if !(f.fnForeignSymbol is None) || isEmpty(f.fnOps)
-    ret f
-  let c = cgFunctionEliminateCSE(cgFunctionSimplifyControlFlow(cgFunctionCopyPropagate(
-            cgFunctionFoldStructFields(cgFunctionSimplifyControlFlow(
-              cgFunctionStripUnusedOperations(cgFunctionLowerPhis(f)))))))
-  let used = fold(c.fnOps, cuNames(setEmpty(), map(cgFieldsOfOrEmpty(c.fnParams), (fd) => fd.fieldName)),
-                  cuOpLocals)
-  let decls = cgFieldsOfOrEmpty(c.fnStackVars)
-  ret any(decls, (fd) => !setHas(used, fd.fieldName))
-    ? cgFunctionWith(c, c.fnOps, CgStruct(filter(decls, (fd) => setHas(used, fd.fieldName))))
-    : c
+  fun mentioned(names: Set<String>, op: Op): Set<String>
+    ret fold(opAllParams(op), names, (acc, param) => fold(rpFlatten(param, true), acc, addLocal))
+        |> (reads) => fold(values(op.opSavedVars), reads, addLocal)
+        |> (saved) => fold(opTargets(op), saved, addLocal)
 
-fun cuNames(acc: StrSet, names: List<String>): StrSet => fold(names, acc, setAdd)
+  let used = fold(
+      function.fnOps,
+      fold(cgFieldsOfOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName)),
+      mentioned)
+  let declared = cgFieldsOfOrEmpty(function.fnStackVars)
+  ret all(declared, (field) => contains(used, field.fieldName)) ? function
+      : cgFunctionWith(function, function.fnOps, CgStruct(filter(declared, (field) => contains(used, field.fieldName))))
 
-# Every local an op mentions: what it reads (each flattened param re-flattened
-# as a read, as Python does), its saved set, and what it writes — a write is
-# not in the flattened params.
-fun cuOpLocals(acc: StrSet, op: Op): StrSet
-  let reads = fold(opAllParams(op), acc,
-                   (s2, q) => fold(rpFlatten(q, true), s2, cuAddLocal))
-  let saved = fold(values(op.opSavedVars), reads, cuAddLocal)
-  ret fold(opTargets(op), saved, cuAddLocal)
-
-fun cuAddLocal(acc: StrSet, r: RParam): StrSet => match(r)
-  (sv: RpStackVar) => setAdd(acc, sv.name)
-  (o: RParam)      => acc
 
 # ══ the chain's own transforms ══════════════════════════════════════════════
 
 # ── simplify_control_flow ────────────────────────────────────────────────────
-# (`listAt` is defined once, in typedecl.yafl, and reused here.)
 
-fun isJumpToImmediateLabel(op, nextOp: Op|None) => match(op)
-  (j: OpJump) => isLabelNamed(nextOp, j.jumpName)
-  (o: Op) => false
+fun _simplifyControlFlow(function: CgFunction): CgFunction
+  fun [tail] walk(ops: Array<Op>, index: Int, done: Array<Op>, changed: Bool): (ops: Array<Op>, changed: Bool)
+    if index >= size(ops)
+      ret (ops = done, changed = changed)
+    let next = index + 1 < size(ops) ? ops[index + 1] : None
+    let afterNext = index + 2 < size(ops) ? ops[index + 2] : None
+    ret match(ops[index], next, afterNext)
+      # goto L; L: → drop the goto
+      (jump: OpJump, label: OpLabel, _) if jump.jumpName == label.labelName => walk(ops, index + 1, done, true)
+      # if (c) goto L; L: → drop the conditional jump
+      (jump: OpJumpIf, label: OpLabel, _) if jump.jumpIfLabel == label.labelName => walk(ops, index + 1, done, true)
+      # if (c) goto L1; goto L2; L1: → if (!c) goto L2; L1:
+      (jump: OpJumpIf(jumpIfInvert = *false), other: OpJump, label: OpLabel) if jump.jumpIfLabel == label.labelName =>
+          walk(ops, index + 2, push<Op>(done, with jump(jumpIfLabel = other.jumpName, jumpIfInvert = true)), true)
+      () => walk(ops, index + 1, push(done, ops[index]), changed)
 
-fun isJumpIfToImmediateLabel(op, nextOp: Op|None) => match(op)
-  (ji: OpJumpIf) => isLabelNamed(nextOp, ji.jumpIfLabel)
-  (o: Op) => false
+  fun [tail] fixpoint(ops: Array<Op>): Array<Op>
+    let swept = walk(ops, 0, Array<Op>(), false)
+    ret swept.changed ? fixpoint(swept.ops) : swept.ops
 
-fun isLabelNamed(nextOp: Op|None, name) => match(nextOp)
-  (n: Op) => isLabelNamedOp(n, name)
-  ()       => false
+  # Remove labels that no jump targets any more.
+  let ops = fixpoint(function.fnOps)
+  let referenced = fold(ops, Set<String>(), (labels, op) => fold(opBranchTargets(op), labels, add))
+  ret cgFunctionWith(
+      function,
+      filter(
+          ops,
+          (op) => match(op)
+            (label: OpLabel) => contains(referenced, label.labelName)
+            () => true), function.fnStackVars)
 
-fun isLabelNamedOp(n, name) => match(n)
-  (l: OpLabel) => l.labelName == name
-  (o: Op)       => false
-
-fun isInvertibleJumpIfJumpLabel(op, nextOp: Op|None, next2Op: Op|None) => match(op)
-  (ji: OpJumpIf) => ji.jumpIfInvert ? false : isInvertibleJumpIfJumpLabelRest(ji, nextOp, next2Op)
-  (o: Op) => false
-
-fun isInvertibleJumpIfJumpLabelRest(ji: OpJumpIf, nextOp: Op|None, next2Op: Op|None)
-  ret match(nextOp)
-    (n: Op) => isInvertibleJumpIfJumpLabelRestOp(ji, n, next2Op)
-    ()       => false
-
-fun isInvertibleJumpIfJumpLabelRestOp(ji: OpJumpIf, n, next2Op: Op|None) => match(n)
-  (j: OpJump) => isLabelNamed(next2Op, ji.jumpIfLabel)
-  (o: Op) => false
-
-fun cgInvertJumpIf(op, nextOp: Op|None) => match(op)
-  (ji: OpJumpIf) => cgInvertJumpIfWith(ji, nextOp)
-  (o: Op) => op
-
-fun cgInvertJumpIfWith(ji, nextOp: Op|None) => match(nextOp)
-  (n: Op) => cgInvertJumpIfWithOp(ji, n)
-  ()       => ji
-
-fun cgInvertJumpIfWithOp(ji: OpJumpIf, n) => match(n)
-  (j: OpJump) => with ji(jumpIfLabel = j.jumpName, jumpIfInvert = true)
-  (o: Op)      => ji
-
-# ONE self-recursive stepper ([tail] accepts only direct self-recursion, so
-# the walk and its per-link body cannot be split into a mutual pair). Both
-# refills are pulled up front to keep every recursion direct; the one-shift
-# arms simply discard the second.
-fun [tail] cgSimplifyLoop(cur: Op|None, n1: Op|None, n2: Op|None, st: ArrayStream<Op>,
-                          acc: Array<Op>,
-                          changed: Bool): (ops: Array<Op>, changed: Bool)
-  if cur is None
-    ret (acc, changed)
-  let op = forceOp(cur)
-  let pA = cgPullOp(st)
-  let pB = cgPullOp(pA.stream)
-  ret (isJumpToImmediateLabel(op, n1) || isJumpIfToImmediateLabel(op, n1))
-    ? cgSimplifyLoop(n1, n2, pA.op, pA.stream, acc, true)
-    : isInvertibleJumpIfJumpLabel(op, n1, n2)
-      ? cgSimplifyLoop(n2, pA.op, pB.op, pB.stream,
-                       push(acc, cgInvertJumpIf(op, n1)), true)
-      : cgSimplifyLoop(n1, n2, pA.op, pA.stream, push(acc, op), changed)
-
-fun [tail] cgSimplifyControlFlowFixpoint(ops: Array<Op>): Array<Op>
-  let p0 = cgPullOp(arrayStream(ops))
-  let p1 = cgPullOp(p0.stream)
-  let p2 = cgPullOp(p1.stream)
-  let pass2 = cgSimplifyLoop(p0.op, p1.op, p2.op, p2.stream, Array<Op>(), false)
-  ret pass2.changed ? cgSimplifyControlFlowFixpoint(pass2.ops) : pass2.ops
-
-fun cgCollectReferencedLabelsStep(acc, op) => fold(opBranchTargets(op), acc, setAdd)
-
-fun cgCollectReferencedLabels(ops: Array<Op>)
-  ret fold(ops, setEmpty(), cgCollectReferencedLabelsStep)
-
-fun cgIsUnreferencedLabel(op, referenced: StrSet) => match(op)
-  (l: OpLabel) => !setHas(referenced, l.labelName)
-  (o: Op)       => false
-
-fun cgRemoveUnreferencedLabels(ops: Array<Op>, referenced: StrSet)
-  ret filter(ops, (op) => !cgIsUnreferencedLabel(op, referenced))
-
-fun cgFunctionSimplifyControlFlow(f: CgFunction)
-  let ops1 = cgSimplifyControlFlowFixpoint(f.fnOps)
-  let referenced = cgCollectReferencedLabels(ops1)
-  let ops2 = cgRemoveUnreferencedLabels(ops1, referenced)
-  ret cgFunctionWith(f, ops2, f.fnStackVars)
 
 # ── fold_struct_fields ───────────────────────────────────────────────────────
 
-fun rpFoldStructFieldLookup(values: List<RpNamedValue>, field, fallback)
-  ret match(firstWhere(values, (v) => v.name == field))
-    (v: RpNamedValue) => v.value
-    ()                => fallback
+# StructField(NewStruct/NewStructTyped, name) → the named value directly,
+# bottom-up across all ops: construct-then-immediately-access pairs go.
+fun _foldStructFields(function: CgFunction): CgFunction
+  fun named(values: List<RpNamedValue>, field: String, whole: RParam): RParam
+    ret match(firstWhere(values, (value) => value.name == field))
+      (found: RpNamedValue) => found.value
+      () => whole
 
-fun rpFoldStructFieldStruct(sf: RpStructField, whole) => match(sf.structVal)
-  (ns: RpNewStruct) => rpFoldStructFieldLookup(ns.values, sf.field, whole)
-  (nst: RpNewStructTyped) => rpFoldStructFieldLookup(nst.values, sf.field, whole)
-  (o: RParam) => whole
+  ret cgFunctionReplaceParams(
+      function,
+      (param) => match(param)
+        (read: RpStructField(structVal = struct: RpNewStruct)) => named(struct.values, read.field, param)
+        (read: RpStructField(structVal = struct: RpNewStructTyped)) => named(struct.values, read.field, param)
+        () => param)
 
-fun rpFoldStructField(rparam) => match(rparam)
-  (sf: RpStructField) => rpFoldStructFieldStruct(sf, rparam)
-  (o: RParam)          => rparam
-
-fun cgFunctionFoldStructFields(f: CgFunction) => cgFunctionReplaceParams(f, rpFoldStructField)
 
 # ── copy_propagate ───────────────────────────────────────────────────────────
 
-# The parameter names are only ever asked "is this one of them", by the
-# alias check — so a Set, and the field walk drops its order on the way in.
-fun cgParamNames(f: CgFunction) => fold(cgFieldsOfOrEmpty(f.fnParams), Set(),
-                                        (acc, fld) => add(acc, fld.fieldName))
+# Real writes per local, and the locals a ZeroOf Move null-inits.
+class [final] _Writes(real: Dict<String, Int>, zeroInit: Set<String>)
 
-fun cgCPWriteCountsMoveTarget(acc: (writes: Dict<String, Int>, zeroInit: Set<String>), sv: RpStackVar, source): (writes: Dict<String, Int>, zeroInit: Set<String>)
-  ret match(source)
-    (z: RpZeroOf) => (acc.writes, add(acc.zeroInit, sv.name))
-    (o: RParam)   => (bumpCount(acc.writes, sv.name), acc.zeroInit)
+# Eliminate variable-to-variable copy assignments a = b: every read of a
+# becomes b and the op goes. A simple alias has one write and no null-init; a
+# Phi-chain copy (ZeroOf null-init plus one real write) also needs b GC-safe
+# at the function entry (null-inited too, or a parameter). In both cases b is
+# written at most once, so substituting can never observe a later b.
+fun _copyPropagate(function: CgFunction): CgFunction
+  fun counted(writes: _Writes, written: RParam, op: Op): _Writes
+    ret match(op, written)
+      (:OpMove(moveSource = :RpZeroOf), local: RpStackVar) => with writes(zeroInit = add(writes.zeroInit, local.name))
+      (_, local: RpStackVar) => with writes(real = bumpCount(writes.real, local.name))
+      () => writes
 
-fun cgCPWriteCountsMove(acc, m: OpMove): (writes: Dict<String, Int>, zeroInit: Set<String>)
-  ret match(m.moveTarget)
-    (sv: RpStackVar) => cgCPWriteCountsMoveTarget(acc, sv, m.moveSource)
-    (o: RParam)       => acc
+  let parameters = fold(
+      cgFieldsOfOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName))
+  let writes = fold(
+      function.fnOps, _Writes(Dict(), Set()),
+      (acc, op) => fold(opGetLiveVars(op).writes, acc, (inner, written) => counted(inner, written, op)))
+  # GC-safe locals always hold a valid (possibly null) pointer at entry.
+  let gcSafe = union(parameters, writes.zeroInit)
 
-fun cgCPWriteCountsReq(acc, register): (writes: Dict<String, Int>, zeroInit: Set<String>)
-  ret match(register)
-    (sv: RpStackVar) => (bumpCount(acc.writes, sv.name), acc.zeroInit)
-    (o: RParam)       => acc
+  fun aliased(aliases: Dict<String, RpStackVar>, target: String, source: RpStackVar): Dict<String, RpStackVar>
+    if countOf(writes.real, target) != 1 || countOf(writes.real, source.name) > 1
+      ret aliases
+    if contains(writes.zeroInit, target) && !contains(gcSafe, source.name) && !contains(parameters, source.name)
+      ret aliases
+    ret put(aliases, target, source)
 
-fun cgCPWriteCountsStep(acc, op): (writes: Dict<String, Int>, zeroInit: Set<String>)
-  ret fold(opGetLiveVars(op).writes, acc, (a, w) => cgCPWriteCountsWritten(a, w, op))
+  # Eliminated local → the local it copies, unresolved.
+  let aliases = fold(
+      function.fnOps, Dict<String, RpStackVar>(),
+      (acc, op) => match(op)
+        (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) => aliased(acc, target.name, source)
+        () => acc)
 
-# A Move of ZeroOf is a null-init, not a real write.
-fun cgCPWriteCountsWritten(acc, w, op): (writes: Dict<String, Int>, zeroInit: Set<String>) => match(op)
-  (m: OpMove) => cgCPWriteCountsMove(acc, m)
-  (o: Op)     => cgCPWriteCountsReq(acc, w)
+  # Chains resolve to their end: a → b → c becomes a → c.
+  fun [tail] resolved(local: RpStackVar, seen: Set<String>): RpStackVar
+    if contains(seen, local.name)
+      ret local
+    ret match(get(aliases, local.name))
+      (next: RpStackVar) => resolved(next, add(seen, local.name))
+      () => local
 
-fun cgCollectWrites(ops: Array<Op>): (writes: Dict<String, Int>, zeroInit: Set<String>)
-  ret fold(ops, (Dict(), Set()), cgCPWriteCountsStep)
-
-fun cgWriteCount(writes: Dict<String, Int>, name: String): Int => get(writes, name) ?? 0
-
-# Eliminated var name -> the StackVar it copies.
-fun cgBuildAliasesCheck(acc: Dict<String, RParam>, ta: RpStackVar, sb: RpStackVar, writes: Dict<String, Int>, zeroInit: Set<String>, gcSafe: Set<String>, paramNames: Set<String>)
-  ret cgWriteCount(writes, ta.name) != 1
-    ? acc
-    : (cgWriteCount(writes, sb.name) > 1
-      ? acc
-      : ((contains(zeroInit, ta.name) && !contains(gcSafe, sb.name) && !contains(paramNames, sb.name))
-        ? acc
-        : put(acc, ta.name, sb)))
-
-fun cgBuildAliasesMove(acc, m: OpMove, writes: Dict<String, Int>, zeroInit, gcSafe, paramNames): Dict<String, RParam>
-  ret match(m.moveTarget)
-    (ta: RpStackVar) => cgBuildAliasesMoveSource(acc, ta, m.moveSource, writes, zeroInit, gcSafe, paramNames)
-    (o: RParam) => acc
-
-fun cgBuildAliasesMoveSource(acc, ta: RpStackVar, source, writes: Dict<String, Int>, zeroInit, gcSafe, paramNames): Dict<String, RParam>
-  ret match(source)
-    (sb: RpStackVar) => cgBuildAliasesCheck(acc, ta, sb, writes, zeroInit, gcSafe, paramNames)
-    (o: RParam) => acc
-
-fun cgBuildAliasesStep(acc, op, writes: Dict<String, Int>, zeroInit, gcSafe, paramNames): Dict<String, RParam>
-  ret match(op)
-    (m: OpMove) => cgBuildAliasesMove(acc, m, writes, zeroInit, gcSafe, paramNames)
-    (o: Op)      => acc
-
-fun cgBuildAliases(ops: Array<Op>, writes: Dict<String, Int>, zeroInit, gcSafe, paramNames): Dict<String, RParam>
-  ret fold(ops, Dict(), (acc, op) => cgBuildAliasesStep(acc, op, writes, zeroInit, gcSafe, paramNames))
-
-fun resolveAliasStackVar(aliases: Dict<String, RParam>, s: RpStackVar, seen: Set<String>)
-  ret contains(seen, s.name) ? s : resolveAliasStackVarNext(aliases, s, seen)
-
-fun resolveAliasStackVarNext(aliases: Dict<String, RParam>, s: RpStackVar, seen: Set<String>)
-  ret match(get(aliases, s.name))
-    (next: RParam) => resolveAlias(aliases, next, add(seen, s.name))
-    ()              => s
-
-fun resolveAlias(aliases: Dict<String, RParam>, sv, seen: Set<String>) => match(sv)
-  (s: RpStackVar) => resolveAliasStackVar(aliases, s, seen)
-  (o: RParam)      => sv
-
-fun rpParamName(r) => match(r)
-  (sv: RpStackVar) => sv.name
-  (o: RParam)       => ""   # unreachable: resolveAlias always returns a StackVar
-
-# Each eliminated var renamed to the end of its alias chain (a → b → c: a → c).
-fun cgAliasesToRenames(aliases: Dict<String, RParam>): List<RpRename>
-  ret fold(keys(aliases), List(), (acc, name) =>
-    prepend(RpRename(name, rpParamName(resolveAlias(aliases, get(aliases, name) ?? RpNullPointer(), Set()))), acc))
-
-fun cgIsEliminatedMove(op, eliminated: Set<String>) => match(op)
-  (m: OpMove) => cgIsEliminatedMoveTarget(m.moveTarget, eliminated)
-  (o: Op) => false
-
-fun cgIsEliminatedMoveTarget(target, eliminated: Set<String>) => match(target)
-  (sv: RpStackVar) => contains(eliminated, sv.name)
-  (o: RParam)       => false
-
-fun cgCopyPropagateFilterOp(acc: Array<Op>, op: Op, eliminated: Set<String>,
-                            renames: List<RpRename>): Array<Op>
-  ret cgIsEliminatedMove(op, eliminated) ? acc : push(acc, opRenameVars(op, renames))
-
-fun cgFunctionCopyPropagateApply(f: CgFunction, aliases: Dict<String, RParam>)
-  let renames = cgAliasesToRenames(aliases)
+  if isEmpty(aliases)
+    ret function
   let eliminated = keys(aliases)
-  let newOps = fold(f.fnOps, Array<Op>(),
-                    (acc: Array<Op>, op: Op) => cgCopyPropagateFilterOp(acc, op, eliminated, renames))
-  let newStackVars = filter(cgFieldsOfOrEmpty(f.fnStackVars), (fld) => !contains(eliminated, fld.fieldName))
-  ret cgFunctionWith(f, newOps, CgStruct(newStackVars))
+  let renames = fold(
+      eliminated, List<RpRename>(),
+      (acc, name) => match(get(aliases, name))
+        (source: RpStackVar) => prepend(RpRename(name, resolved(source, Set()).name), acc)
+        () => acc)
+  # The target is checked BEFORE renaming: a write to an eliminated local
+  # (null-init or the copy itself) drops entirely.
+  let ops = fold(
+      function.fnOps, Array<Op>(),
+      (acc, op) => match(op)
+        (:OpMove(moveTarget = target: RpStackVar)) if contains(eliminated, target.name) => acc
+        () => push(acc, opRenameVars(op, renames)))
+  ret cgFunctionWith(
+      function, ops,
+      CgStruct(filter(cgFieldsOfOrEmpty(function.fnStackVars), (field) => !contains(eliminated, field.fieldName))))
 
-fun cgFunctionCopyPropagate(f)
-  let paramNames = cgParamNames(f)
-  let collected = cgCollectWrites(f.fnOps)
-  let gcSafe = union(paramNames, collected.zeroInit)
-  let aliases = cgBuildAliases(f.fnOps, collected.writes, collected.zeroInit, gcSafe, paramNames)
-  ret isEmpty(aliases) ? f : cgFunctionCopyPropagateApply(f, aliases)
 
 # ── eliminate_common_subexpressions ─────────────────────────────────────────
 
-fun cgCSEWriteCountsTarget(acc, target): Dict<String, Int> => match(target)
-  (sv: RpStackVar) => bumpCount(acc, sv.name)
-  (o: RParam)       => acc
+# A pure expression and the local that already holds its value.
+class [final] _Available(expression: RParam, holder: RpStackVar)
+# The walk's accumulator. ops is the rewritten op stream — instruction order —
+# so it is an Array. renames is applied by name, eliminated is
+# membership-tested, and available is searched for a matching expression.
+class [final] _Cse(renames: List<RpRename>, available: List<_Available>, eliminated: Set<String>, ops: Array<Op>)
 
-fun cgCSEWriteCountsStep(acc, op): Dict<String, Int> => fold(opGetLiveVars(op).writes, acc, cgCSEWriteCountsTarget)
+fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
+  # Locals written more than once are not SSA-stable: aliasing another local
+  # to one would break when it is overwritten, and expressions that depend on
+  # one are not cached either.
+  let multiWrite = fold(
+      function.fnOps, Dict<String, Int>(),
+      (counts, op) => fold(
+          opGetLiveVars(op).writes, counts,
+          (acc, written) => match(written)
+            (local: RpStackVar) => bumpCount(acc, local.name)
+            () => acc))
+      |> (counts) => filter(keys(counts), (name) => countOf(counts, name) > 1)
 
-fun cgCSEWriteCounts(ops: Array<Op>): Dict<String, Int>
-  ret fold(ops, Dict(), cgCSEWriteCountsStep)
+  fun eligible(param: RParam): Bool
+    ret match(param)
+      (:RpStackVar|RpGlobalVar|RpGlobalFunction) => false
+      () => !rpTest(
+          param,
+          (inner) => match(inner)
+            (local: RpStackVar) => contains(multiWrite, local.name)
+            () => false)
 
-fun cseIsMultiWriteStackVar(x, multiWrite: Set<String>) => match(x)
-  (sv: RpStackVar) => contains(multiWrite, sv.name)
-  (o: RParam)       => false
+  # A call, heap allocation, or heap field write may mutate object state:
+  # every cached expression that READS memory goes — StructField as well as
+  # heap dereferences. Mutable heap slots (an async state object's coalesced
+  # array slots) are read AND written through ObjectField, so a cached read
+  # is stale the moment the slot is rewritten. Pure computations over plain
+  # values remain valid.
+  fun invalidated(available: List<_Available>): List<_Available>
+    ret filter(
+        available, (entry) => !rpTest(entry.expression, (inner) => inner is RpStructField|RpObjectField|RpArrayElement))
 
-fun cseIsEligible(rparam, multiWrite: Set<String>) => match(rparam)
-  (sv: RpStackVar) => false
-  (gv: RpGlobalVar) => false
-  (gf: RpGlobalFunction) => false
-  (o: RParam) => !rpTest(rparam, (x) => cseIsMultiWriteStackVar(x, multiWrite))
+  # A duplicate computation aliases this single-write local to the one that
+  # already holds the value, and is not emitted.
+  fun moved(acc: _Cse, move: OpMove, target: RpStackVar): _Cse
+    let cacheable = eligible(move.moveSource) && !contains(multiWrite, target.name)
+    let holder = cacheable ? firstWhere(acc.available, (entry) => eqRParam(entry.expression, move.moveSource)) : None
+    ret match(holder)
+      (found: _Available) => with acc(
+          renames = prepend(RpRename(target.name, found.holder.name), acc.renames),
+          eliminated = add(acc.eliminated, target.name))
+      () => with acc(
+          available = cacheable ? prepend(_Available(move.moveSource, target), acc.available) : acc.available,
+          ops = push<Op>(acc.ops, move))
 
-class [final] AvailEntry(cseExpr: RParam, cseTarget: RParam)
+  # A Label is a basic-block boundary: expressions valid above may not hold
+  # on every path to it. Renames stay valid: each eliminated local is
+  # single-write, so the alias holds for the rest of the function.
+  fun step(acc: _Cse, original: Op): _Cse
+    let op = opRenameVars(original, acc.renames)
+    ret match(op)
+      (:OpLabel) => with acc(available = List(), ops = push(acc.ops, op))
+      (move: OpMove(moveTarget = target: RpStackVar)) => moved(acc, move, target)
+      (:OpCall|OpNewObject) => with acc(available = invalidated(acc.available), ops = push(acc.ops, op))
+      (:OpMove(moveTarget = :RpObjectField)) => with acc(
+          available = invalidated(acc.available), ops = push(acc.ops, op))
+      () => with acc(ops = push(acc.ops, op))
 
-fun availableGet(available: List<AvailEntry>, key) => match(firstWhere(available, (e) => eqRParam(e.cseExpr, key)))
-  (e: AvailEntry) => e.cseTarget
-  ()              => None
-
-fun cseIsHeapRead(x) => match(x)
-  (sf: RpStructField) => true
-  (of: RpObjectField) => true
-  (ae: RpArrayElement) => true
-  (o: RParam) => false
-
-# The CSE walk's accumulator. newOps is the rewritten op stream — instruction
-# order — so it is an Array; appending to a List per op made the pass quadratic
-# in the function's own size. The other three are lookup tables whose order is not
-# observed: renames is applied by name, eliminated is membership-tested, and
-# available is searched for a matching expression.
-class [final] CseAcc(csRenames: List<RpRename>,
-                     csAvailable: List<AvailEntry>,
-                     csEliminated: Set<String>,
-                     csNewOps: Array<Op>)
-
-fun cgCSEInvalidate(available: List<AvailEntry>)
-  ret filter(available, (e) => !rpTest(e.cseExpr, cseIsHeapRead))
-
-fun cgCSEEliminate(acc: CseAcc, targetVarName, aliasTo)
-  ret with acc(csRenames = prepend(RpRename(targetVarName, rpParamName(aliasTo)),
-                     acc.csRenames),
-               csEliminated = add(acc.csEliminated, targetVarName))
-
-fun cgCSENoEliminate(acc: CseAcc, m: OpMove, op, eligible, notMultiWrite)
-  let newAvailable = (eligible && notMultiWrite)
-    ? prepend(AvailEntry(m.moveSource, m.moveTarget), acc.csAvailable)
-    : acc.csAvailable
-  ret with acc(csAvailable = newAvailable,
-               csNewOps = push(acc.csNewOps, op))
-
-fun cgCSEStepMoveStackVar(acc: CseAcc, m: OpMove, sv: RpStackVar, op, multiWrite: Set<String>)
-  let eligible = cseIsEligible(m.moveSource, multiWrite)
-  let notMultiWrite = !contains(multiWrite, sv.name)
-  let hit = (eligible && notMultiWrite)
-    ? availableGet(acc.csAvailable, m.moveSource)
-    : None
-  ret match(hit)
-    (targetOf: RParam) => cgCSEEliminate(acc, sv.name, targetOf)
-    ()                   => cgCSENoEliminate(acc, m, op, eligible, notMultiWrite)
-
-fun cgCSEStepMove(acc: CseAcc, m: OpMove, op, multiWrite: Set<String>)
-  ret match(m.moveTarget)
-    (sv: RpStackVar) => cgCSEStepMoveStackVar(acc, m, sv, op, multiWrite)
-    (ofield: RpObjectField) => with acc(csAvailable = cgCSEInvalidate(acc.csAvailable),
-                                        csNewOps = push(acc.csNewOps, op))
-    (o: RParam) => with acc(csNewOps = push(acc.csNewOps, op))
-
-fun cgCSEStep(acc: CseAcc, op0, multiWrite: Set<String>)
-  let op = opRenameVars(op0, acc.csRenames)
-  ret match(op)
-    (l: OpLabel) => with acc(csAvailable = List(),
-                             csNewOps = push(acc.csNewOps, op))
-    (m: OpMove) => cgCSEStepMove(acc, m, op, multiWrite)
-    (c: OpCall) => with acc(csAvailable = cgCSEInvalidate(acc.csAvailable),
-                            csNewOps = push(acc.csNewOps, op))
-    (n: OpNewObject) => with acc(csAvailable = cgCSEInvalidate(acc.csAvailable),
-                                 csNewOps = push(acc.csNewOps, op))
-    (o: Op) => with acc(csNewOps = push(acc.csNewOps, op))
-
-fun cgCSEFold(ops: Array<Op>, multiWrite: Set<String>): CseAcc
-  ret fold(ops, CseAcc(List(), List(), Set(), Array<Op>()),
-           (acc: CseAcc, op: Op) => cgCSEStep(acc, op, multiWrite))
-
-fun cgFunctionEliminateCSEApply(f: CgFunction, result: CseAcc)
-  let newStackVars = filter(cgFieldsOfOrEmpty(f.fnStackVars),
-                         (fld) => !contains(result.csEliminated, fld.fieldName))
-  ret cgFunctionWith(f, result.csNewOps, CgStruct(newStackVars))
-
-fun cgFunctionEliminateCSE(f)
-  let writeCounts = cgCSEWriteCounts(f.fnOps)
-  let multiWrite = filter(keys(writeCounts), (name) => cgWriteCount(writeCounts, name) > 1)
-  let result = cgCSEFold(f.fnOps, multiWrite)
-  ret isEmpty(result.csEliminated)
-    ? f
-    : cgFunctionEliminateCSEApply(f, result)
+  let result = fold(function.fnOps, _Cse(List(), List(), Set(), Array<Op>()), step)
+  if isEmpty(result.eliminated)
+    ret function
+  ret cgFunctionWith(
+      function, result.ops,
+      CgStruct(
+          filter(cgFieldsOfOrEmpty(function.fnStackVars), (field) => !contains(result.eliminated, field.fieldName))))
