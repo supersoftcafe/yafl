@@ -17,6 +17,7 @@ import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Frontend
 import Bootstrap::Ir
+import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -179,7 +180,7 @@ fun _discoverTailCalls(function: CgFunction): CgFunction
       (call: Op) => walk(index + 2, push(done, call))
       () => walk(index + 1, push(done, ops[index]))
 
-  ret size(ops) < 2 ? function : cgFunctionWith(function, walk(0, Array<Op>()), function.fnStackVars)
+  ret size(ops) < 2 ? function : with function(fnOps = walk(0, Array<Op>()))
 
 # No result type, or Void.
 fun _isVoidResult(type: CgType|None): Bool
@@ -305,9 +306,7 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
           index = acc.index + 1)).saved
   let saved = sweep(initial, count - 1, false)
   # Each op carries its own live set as the fixpoint left it.
-  ret cgFunctionWith(
-      function, Array<Op>(count, (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))),
-      function.fnStackVars)
+  ret with function(fnOps = Array<Op>(count, (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))))
 
 
 # ══ basic blocks ════════════════════════════════════════════════════════════
@@ -331,7 +330,7 @@ fun _isSplitter(op: Op): Bool
 # its last op's saved_vars, its result the last op's register.
 fun _createBasicBlocks(function: CgFunction): (blocks: List<_BasicBlock>, count: Int)
   fun made(index: Int, ops: Array<Op>): _BasicBlock
-    let last = lastOp(ops)
+    let last = lastOf(ops)
     let live = match(last)
       (op: Op) => op.opSavedVars
       () => Dict<String, RParam>()
@@ -674,7 +673,7 @@ fun _expandSyncCalls(function: CgFunction): CgFunction
 
   let done = fold(function.fnOps, _SyncExpanding(Array<Op>(), List(), 0), expanded)
   ret size(done.ops) == size(function.fnOps) ? function
-      : cgFunctionWith(function, done.ops, structAdd(function.fnStackVars, CgStruct(done.variables)))
+      : with function(fnOps = done.ops, fnStackVars = structAdd(function.fnStackVars, CgStruct(done.variables)))
 
 
 # ══ deferred awaits (defer_awaits places them) ══════════════════════════════
@@ -727,8 +726,7 @@ fun _returnUnparked(function: CgFunction): CgFunction
 
   if !any(function.fnOps, returnedAwait) || any(function.fnOps, parksUnreturned)
     ret function
-  ret cgFunctionWith(
-      function, fold(function.fnOps, (skipping = false, ops = Array<Op>()), replaced).ops, function.fnStackVars)
+  ret with function(fnOps = fold(function.fnOps, (skipping = false, ops = Array<Op>()), replaced).ops)
 
 
 # ══ musttail unroll for the state machine ═══════════════════════════════════
@@ -765,7 +763,7 @@ fun _unrollMusttailForStateMachine(function: CgFunction): CgFunction
       () => with acc(ops = push(acc.ops, op))
 
   let done = fold(function.fnOps, _Unrolling(Array<Op>(), List(), 0), unrolled)
-  ret cgFunctionWith(function, done.ops, structAdd(function.fnStackVars, CgStruct(done.variables)))
+  ret with function(fnOps = done.ops, fnStackVars = structAdd(function.fnStackVars, CgStruct(done.variables)))
 
 
 # ══ the state object ════════════════════════════════════════════════════════
@@ -898,7 +896,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
     ret with acc(ops = ops, wrapFields = append(acc.wrapFields, CgField(receiver.name, wrapped)))
 
   fun site(acc: _HotPath, block: _BasicBlock, index: Int): _HotPath
-    ret match(lastOp(block.ops))
+    ret match(lastOf(block.ops))
       (awaited: OpAwait) => awaitSite(acc, block, awaited, index)
       (call: OpCall(callRegister = register: RParam)) => valuedSite(acc, block, call, register, index)
       (call: OpCall(callResultType = discarded: CgType)) => discardedSite(acc, block, call, discarded, index)
@@ -1162,7 +1160,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
             contains(bodyDefs, stackVarName(variable))
             ? pushAll<Op>(stores, _storeVar(variable, _stateParam, stateName, layout))
             : stores)
-    ret match(lastOp(block.ops))
+    ret match(lastOf(block.ops))
       (awaited: OpAwait) => awaitSite(body, awaited, saves, index)
       (call: OpCall(callRegister = register: RParam)) => valuedSite(body, call, register, saves, index)
       (call: OpCall(callResultType = discarded: CgType)) => receivedSite(
@@ -1424,7 +1422,7 @@ fun _zeroInitUnwrittenSaves(function: CgFunction): CgFunction
       sortedStackVars(offenders), Array<Op>(),
       (ops: Array<Op>, variable: RParam) => push<Op>(
           ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
-  ret cgFunctionWith(function, pushAll<Op>(inits, function.fnOps), function.fnStackVars)
+  ret with function(fnOps = pushAll<Op>(inits, function.fnOps))
 
 # saved_vars is this pass's liveness, a live-out on EVERY op, not a save. Once
 # lowered, what a suspension saves is an explicit store into the state object,
@@ -1433,9 +1431,7 @@ fun _zeroInitUnwrittenSaves(function: CgFunction): CgFunction
 fun _withoutSavedVars(function: CgFunction): CgFunction
   if !any(function.fnOps, (op) => !isEmpty(op.opSavedVars))
     ret function
-  ret cgFunctionWith(
-      function, map(function.fnOps, (op) => isEmpty(op.opSavedVars) ? op : with op(opSavedVars = Dict())),
-      function.fnStackVars)
+  ret with function(fnOps = map(function.fnOps, (op) => isEmpty(op.opSavedVars) ? op : with op(opSavedVars = Dict())))
 
 
 # ══ the driver ══════════════════════════════════════════════════════════════

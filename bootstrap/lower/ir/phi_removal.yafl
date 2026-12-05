@@ -1,5 +1,5 @@
 # bootstrap/phi_removal.yafl — leave SSA before async lowering, ported from
-# lowering/phi_removal.py: (1) cgFunctionLowerPhis (ir.yafl) turns every Phi
+# lowering/phi_removal.py: (1) lowerPhis (ir.yafl) turns every Phi
 # into per-edge Moves; (2) copy coalescing folds a phi web's edge copy
 # Move(T, src) into src's defining op when src is defined once and read once
 # (by the copy) and nothing touches T between definition and copy within the
@@ -12,6 +12,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -19,7 +20,7 @@ import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 fun removePhis(app: CgApp): CgApp
-  ret appWithFunctions(app, powerMap(appFunctions(app), (function) => _coalesceCopies(cgFunctionLowerPhis(function))))
+  ret appWithFunctions(app, powerMap(appFunctions(app), (function) => _coalesceCopies(lowerPhis(function))))
 
 
 # ── the coalescer ────────────────────────────────────────────────────────────
@@ -116,9 +117,10 @@ fun _coalesceCopies(function: CgFunction): CgFunction
             ops = contains(coalesced.removed, acc.index) ? acc.ops : push(acc.ops, renamed(op, acc.index)),
             index = acc.index + 1)).ops
     let dead = fold(coalesced.removed, Set<String>(), deadSource)
-    ret cgFunctionWith(
-        function, kept,
-        CgStruct(filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(dead, field.fieldName))))
+    ret with function(
+        fnOps = kept,
+        fnStackVars = CgStruct(
+            filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(dead, field.fieldName))))
 
   let definitions = fold(ops, Dict<String, Int>(), (counts, op) => fold(opGetLiveVars(op).writes, counts, countLocal))
   let coalesced = fold(

@@ -24,6 +24,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::References
@@ -71,7 +72,7 @@ fun makeGlobalsEager(app: CgApp): CgApp
 
   fun rewritten(done: CgApp, function: CgFunction): CgApp
     ret any(function.fnOps, (op) => !(fetchOf(op) is None))
-        ? appPutFunction(done, cgFunctionWith(function, map(function.fnOps, loaded), function.fnStackVars))
+        ? appPutFunction(done, with function(fnOps = map(function.fnOps, loaded)))
         : done
 
   # `__start__`: force each eager global in order, then main.
@@ -106,7 +107,7 @@ fun makeGlobalsEager(app: CgApp): CgApp
     ret match(head(entry.fnOps))
       (call: OpCall) => with call(callFunction = RpGlobalFunction(startName, None, false, None, false, false))
           |> (first) => Array<Op>(size(entry.fnOps), (index: Int) => index == 0 ? first : entry.fnOps[index])
-          |> (ops) => cgFunctionWith(entry, ops, entry.fnStackVars)
+          |> (ops) => with entry(fnOps = ops)
       () => entry
 
   if isEmpty(order)

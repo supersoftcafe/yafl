@@ -10,6 +10,7 @@ import System::Containers
 import Bootstrap::Codegen::PerfectHash
 import Bootstrap::Codegen::Tools
 import Bootstrap::Ir
+import Bootstrap::Ir::Ir
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
@@ -135,16 +136,16 @@ class [final] _Sections(cache: TypeCache, typedefs: List<String>, forwards: List
 # leave pairing.
 fun _genFunction(sections: _Sections, function: CgFunction, profileId: Int|None): _Sections
   let instrumented = match(profileId)
-    (id: Int) => cgFunctionInstrumentProfile(function, id)
+    (id: Int) => instrumentProfile(function, id)
     () => function
-  let prototype = cgFunctionToCPrototype(instrumented, sections.cache)
-  let implementation = cgFunctionToCImplement(instrumented, prototype.cache)
+  let prototype = toCPrototype(instrumented, sections.cache)
+  let implementation = toCImplement(instrumented, prototype.cache)
   ret with sections(
       cache = implementation.cache, forwards = append(sections.forwards, prototype.text),
       functions = append(sections.functions, implementation.text))
 
 fun _genExtern(sections: _Sections, function: CgFunction): _Sections
-  let external = cgFunctionToCExtern(function, sections.cache)
+  let external = toCExtern(function, sections.cache)
   ret with sections(cache = external.cache, forwards = append(sections.forwards, external.text))
 
 
@@ -153,11 +154,6 @@ fun _genExtern(sections: _Sections, function: CgFunction): _Sections
 # A hashed vtable, its typedef and its VTABLE_DECLARE.
 fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, Int>,
     vtableSizes: Dict<String, Int>): _Sections
-  fun offsetOf(field: String|None): String
-    ret match(field)
-      (name: String) => "offsetof(" + mangleName(object.objName) + "_t, " + mangleName(name) + ")"
-      () => "0"
-
   # Each method at `id & (size - 1)`, or the first free slot after it; the
   # table grows when the probe runs off its end.
   let vtableSize = get(vtableSizes, object.objName) ?? 0
@@ -181,25 +177,25 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
       |> (rows) => join(rows, ",")
   let implements = map(object.objExtends, (parent) => "obj_" + mangleName(parent))
   let mangled = mangleName(object.objName)
-  let commentLine = cgObjectCommentLine(object)
+  let comment = commentLine(object)
   let typedef = declare(object.objFields, sections.cache)
-  let arrayElementSize = cgObjectGetArrayElSize(object, typedef.cache)
-  let arrayPointerMask = cgObjectGetArrayPointerMask(object, arrayElementSize.cache)
+  let arrayElementSize = getArrayElSize(object, typedef.cache)
+  let arrayPointerMask = getArrayPointerMask(object, arrayElementSize.cache)
   # Objects wider than 64 slots carry the rest of their pointer map in a
   # static window array next to the vtable; window 0 duplicates the inline
   # word.
-  let windows = cgObjectGetPointerMaskWindowCount(object)
+  let windows = getPointerMaskWindowCount(object)
   let masksName = "pmasks_" + mangled
   let masks = windows > 1
       ? (
           variables = list1(
-              commentLine
+              comment
                   + "static const ptr_mask_t "
                   + masksName
                   + "["
                   + String(windows)
                   + "] = {\n    "
-                  + join(map(range(0, windows), (window) => cgObjectGetPointerMaskWindow(object, window)), ",\n    ")
+                  + join(map(range(0, windows), (window) => getPointerMaskWindow(object, window)), ",\n    ")
                   + "\n};\n"),
           init = "    .object_pointer_masks = "
               + masksName
@@ -208,14 +204,14 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
               + String(windows)
               + ",\n")
       : (variables = List<String>(), init = "")
-  let declaration = commentLine
+  let declaration = comment
       + "vtable_t* const obj_"
       + mangled
       + " = VTABLE_DECLARE("
       + String(count)
       + "){\n"
       + "    .object_size = "
-      + cgObjectGetObjectSize(object)
+      + getObjectSize(object)
       + ",\n"
       + "    .array_el_size = "
       + arrayElementSize.text
@@ -224,17 +220,17 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
       + String(vtableSize - 1)
       + "),\n"
       + "    .object_pointer_locations = "
-      + cgObjectGetPointerMask(object)
+      + getPointerMask(object)
       + ",\n"
       + "    .array_el_pointer_locations = "
       + arrayPointerMask.text
       + ",\n"
       + masks.init
       + "    .array_len_offset = "
-      + offsetOf(object.objLengthField)
+      + getArrayLengthOffset(object)
       + ",\n"
       + "    .array_cap_offset = "
-      + offsetOf(object.objCapacityField)
+      + getArrayCapacityOffset(object)
       + ",\n"
       + "    .is_mutable = "
       + (object.objIsMutable ? "1" : "0")
@@ -256,8 +252,8 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
       + "};\n"
   ret with sections(
       cache = arrayPointerMask.cache,
-      typedefs = append(sections.typedefs, commentLine + "typedef " + typedef.text + " ALIGNED " + mangled + "_t;\n"),
-      forwards = append(sections.forwards, commentLine + "extern vtable_t* const obj_" + mangled + ";\n"),
+      typedefs = append(sections.typedefs, comment + "typedef " + typedef.text + " ALIGNED " + mangled + "_t;\n"),
+      forwards = append(sections.forwards, comment + "extern vtable_t* const obj_" + mangled + ";\n"),
       variables = append(concat(sections.variables, masks.variables), declaration))
 
 fun [tail] _freeSlot(rows: Dict<Int, String>, index: Int): Int
@@ -288,8 +284,8 @@ fun _visitObject(acc: (ordered: List<CgObject>, seen: Set<String>), name: String
 # ── Globals ──────────────────────────────────────────────────────────────────
 
 fun _genGlobal(sections: _Sections, global: CgGlobal, app: CgApp): _Sections
-  let prototype = cgGlobalToCPrototype(global, sections.cache)
-  let implementation = cgGlobalToCImplement(global, prototype.cache)
+  let prototype = toCPrototype(global, sections.cache)
+  let implementation = toCImplement(global, prototype.cache)
   ret with sections(
       cache = implementation.cache, forwards = append(sections.forwards, prototype.text),
       variables = append(sections.variables, implementation.text),
@@ -309,14 +305,13 @@ fun _globalRoots(global: CgGlobal, app: CgApp): List<String>
     ret match(appObject(app, objectName))
       (owner: CgObject) => structFieldsOrEmpty(owner.objFields)
           |> (fields) =>
-              sizeAtLeast(fields, 2) ? getPointerPaths(CgStruct(dropOne(fields)), cgGlobalToCName(global) + "_data")
-              : List()
+              sizeAtLeast(fields, 2) ? getPointerPaths(CgStruct(dropOne(fields)), toCName(global) + "_data") : List()
       () => List()
 
   ret match(global.globalObjectName)
     (objectName: String) => staticInstance(objectName)
     # An old-style lazy global: the value lives in the global's slot.
-    () => global.globalLazyInitFunction is None ? List() : getPointerPaths(global.globalType, cgGlobalToCName(global))
+    () => global.globalLazyInitFunction is None ? List() : getPointerPaths(global.globalType, toCName(global))
 
 
 # ── Roots, main and the profile table ────────────────────────────────────────

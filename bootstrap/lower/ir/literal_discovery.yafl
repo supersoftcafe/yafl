@@ -54,6 +54,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -1653,7 +1654,7 @@ fun singleEdgeCopies(function: CgFunction): CgFunction
       (acc, op) => match(op)
         (phi: OpPhi) => (ops = acc.ops, run = append(acc.run, phi))
         () => (ops = push(_flushPhis(acc.ops, acc.run), op), run = List<OpPhi>()))
-  ret cgFunctionWith(function, _flushPhis(out.ops, out.run), function.fnStackVars)
+  ret with function(fnOps = _flushPhis(out.ops, out.run))
 
 fun _flushPhis(ops: Array<Op>, run: List<OpPhi>): Array<Op>
   let targets = _stackNames(map(run, (phi) => phi.phiTarget))
@@ -1701,12 +1702,12 @@ fun _foldFunction(pass: _Pass, name: String, index: Int): _Pass
     ret result.pass
   let stackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), result.vars))
   let ops = _rejoined(result.ops, folded.exits) |> (rejoined) => _dropDead(rejoined)
-  let rewritten = cgFunctionWith(function, ops, stackVars)
+  let rewritten = with function(fnOps = ops, fnStackVars = stackVars)
   if !sizeAtLeast(folded.exits, 1)
     ret with result.pass(app = appPutFunction(result.pass.app, rewritten))
   # The exits the runs did not take are unreached now: strip them, and the
   # joins they fed are copies for the next round.
-  let stripped = cgFunctionStripUnusedOperations(rewritten) |> (f) => singleEdgeCopies(f)
+  let stripped = stripUnusedOperations(rewritten) |> (f) => singleEdgeCopies(f)
   ret with result.pass(app = appPutFunction(result.pass.app, stripped), looped = true)
 
 # Each label's branches in, by op index.
@@ -2233,7 +2234,7 @@ fun _readOf(param: RParam, settled: Dict<String, RParam>): RParam|None
 
 fun _settleIn(app: CgApp, function: CgFunction, settled: Dict<String, RParam>): CgApp
   let ops = fold(function.fnOps, Array<Op>(), (acc, op) => _settleOp(acc, op, settled))
-  ret appPutFunction(app, cgFunctionWith(function, ops, function.fnStackVars))
+  ret appPutFunction(app, with function(fnOps = ops))
 
 fun _settleOp(ops: Array<Op>, op: Op, settled: Dict<String, RParam>): Array<Op>
   ret match(op)

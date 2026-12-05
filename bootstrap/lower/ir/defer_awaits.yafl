@@ -31,6 +31,7 @@ import System::Containers
 
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
@@ -82,7 +83,7 @@ fun _defer(function: CgFunction): CgFunction
   let kept = filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(context.marked, field.fieldName))
   let pendings = map(marking.roots, (root) => CgField(stackVarName(root.pending), getType(root.pending)))
   let fresh = map(emitted.fresh, (variable) => CgField(stackVarName(variable), getType(variable)))
-  ret cgFunctionWith(function, filled, CgStruct(concat(concat(kept, pendings), fresh)))
+  ret with function(fnOps = filled, fnStackVars = CgStruct(concat(concat(kept, pendings), fresh)))
 
 
 # ── roots: may-suspend calls whose result is read, not in tail position ──────
@@ -273,7 +274,7 @@ fun _emitConstruction(op: Op, run: Array<Op>, context: _Context, acc: _Emitted):
       acc)
   let renamed = isEmpty(realised.renames) ? construction
       : map(construction, (each) => opRenameVars(each, realised.renames))
-  ret with realised.emitted(ops = pushAll(realised.emitted.ops, renamed), last = lastOp(renamed) ?? op)
+  ret with realised.emitted(ops = pushAll(realised.emitted.ops, renamed), last = lastOf(renamed) ?? op)
 
 fun _emitOne(op: Op, context: _Context, acc: _Emitted): _Emitted
   ret match(op)
@@ -301,7 +302,9 @@ fun _edge(join: String, context: _Context, acc: _Emitted): _Emitted
 
   fun edgeSource(acc: _Emitted, op: Op, index: Int): _Emitted
     ret match(op)
-      (phi: OpPhi) => edgeValue(acc, phi, phiSourceFor(op, acc.current), index)
+      (phi: OpPhi) => match(firstWhere(phi.phiSources, (source) => source.sourceLabel == acc.current))
+        (source: OpPhiSource) => edgeValue(acc, phi, source.sourceValue, index)
+        () => acc # unreachable: every predecessor has a source
       () => acc # unreachable: phisAt holds Phis
 
   ret fold(
