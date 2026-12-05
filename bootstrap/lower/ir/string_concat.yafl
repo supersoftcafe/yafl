@@ -22,8 +22,8 @@ import System
 import System::Containers
 
 import Bootstrap::Ast
-
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::Parse
 import Bootstrap::StdlibCandidates
 
@@ -37,7 +37,7 @@ fun flattenStringAppends(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(
 
 fun scFunction(f: CgFunction)
   let defs = singleDefs(f)
-  let reads = sdReadCounts(f)
+  let reads = readCounts(f)
   let anchored = fold(f.fnOps, List(), scAnchoredNames)
   let absorbed = fold(f.fnOps, Set(),
                       (acc, op) =>
@@ -124,7 +124,7 @@ fun scSpineVar(param, defs: SsaDefs, reads: Dict<String, Int>,
 
 fun scSpineChase(sv: RpStackVar, defs: SsaDefs, reads: Dict<String, Int>,
                  anchored: List<String>): (ops: List<RParam>, taking: List<String>)
-  ret match(sdGet(defs, sv.name))
+  ret match(definition(defs, sv.name))
     (src: RParam) => scAbsorbableDef(src)
       ? scSpine(src, defs, reads, anchored)
         |> (inner) => (inner.ops, prepend(sv.name, inner.taking))
@@ -141,7 +141,7 @@ fun scAbsorbableDef(src) => match(src)
                             || inv.function == scConcatName()
   (o: RParam)            => false
 
-fun scReadOnce(cs: Dict<String, Int>, name: String) => sdCountOf(cs, name) == 1
+fun scReadOnce(cs: Dict<String, Int>, name: String) => countOf(cs, name) == 1
 
 # A str_concat_n invoke over `operands`, grouped in runtime-cap-sized
 # chunks when the chain is longer than the C side's fixed arrays.

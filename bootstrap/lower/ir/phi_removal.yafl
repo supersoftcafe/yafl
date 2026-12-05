@@ -12,6 +12,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 
@@ -26,7 +27,7 @@ class [final] PrCounts(prDefs: Dict<String, Int>, prReads: Dict<String, Int>)
 fun prCountVars(ops: Array<Op>) => fold(ops, PrCounts(Dict(), Dict()), prCountOp)
 
 fun prCountOp(acc: PrCounts, op: Op)
-  let reads1 = fold(opReadVarNames(op), acc.prReads, sdBump)
+  let reads1 = fold(opReadVarNames(op), acc.prReads, bumpCount)
   let reads2 = fold(values(op.opSavedVars), reads1,
                     prIncrIfStackVar)
   let defs1 = fold(opGetLiveVars(op).writes, acc.prDefs,
@@ -36,7 +37,7 @@ fun prCountOp(acc: PrCounts, op: Op)
 fun prCount(counts: Dict<String, Int>, name: String): Int => get(counts, name) ?? 0
 
 fun prIncrIfStackVar(acc: Dict<String, Int>, sv): Dict<String, Int> => match(sv)
-  (s2: RpStackVar) => sdBump(acc, s2.name)
+  (s2: RpStackVar) => bumpCount(acc, s2.name)
   (o: RParam)       => acc
 
 # ── the coalescer ────────────────────────────────────────────────────────────
@@ -91,7 +92,7 @@ fun prTryCoalesce(ops: Array<Op>, i: Int, counts: PrCounts,
   ret match(prFindDef(ops, i - 1, c))
     (di: Int) => prScan(ops, i + 1, counts, prepend(i, removed),
                         prepend(PrRename(di, c.pcS, c.pcTVar), renames),
-                        sdBump(defs, c.pcT))
+                        bumpCount(defs, c.pcT))
     ()         => prScan(ops, i + 1, counts, removed, renames, defs)
 
 # Walk back within the block to src's definition; bail on a block boundary

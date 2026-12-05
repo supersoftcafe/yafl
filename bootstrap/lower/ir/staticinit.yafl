@@ -18,6 +18,7 @@ import Bootstrap::Codegen
 import Bootstrap::Ir
 import Bootstrap::Lower::Ir
 import Bootstrap::Lower::Ir::LiteralDiscovery
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::Lower::Ir::Trim
 import Bootstrap::Parse
 import Bootstrap::StdlibCandidates
@@ -127,10 +128,10 @@ fun _countGlobalRefs(app: CgApp): _References
 
   fun countGlobal(counts: Dict<String, Int>, global: CgGlobal): Dict<String, Int>
     let withInit = match(global.globalInit)
-      (init: RParam) => fold(_globalsReadByRParam(init), counts, sdBump)
+      (init: RParam) => fold(_globalsReadByRParam(init), counts, bumpCount)
       () => counts
     ret match(global.globalLazyInitFlag)
-      (flag: String) => sdBump(withInit, flag)
+      (flag: String) => bumpCount(withInit, flag)
       () => withInit
 
   let fromOps = fold(
@@ -140,7 +141,7 @@ fun _countGlobalRefs(app: CgApp): _References
           (opAcc, op) => fold(
               _globalsReadByOp(op), opAcc,
               (nameAcc, name) => _References(
-                  sdBump(nameAcc.counts, name), firstSeen(nameAcc.firstFunction, name, function.fnName)))))
+                  bumpCount(nameAcc.counts, name), firstSeen(nameAcc.firstFunction, name, function.fnName)))))
   ret with fromOps(counts = fold(appGlobals(app), fromOps.counts, countGlobal))
 
 class [final] _References(counts: Dict<String, Int>, firstFunction: Dict<String, String>)
@@ -187,7 +188,7 @@ fun inlineSingleUseGlobals(app: CgApp): CgApp
   # counts, not a fresh sweep per candidate.
   fun tryFold(folds: List<_Fold>, candidate: CgGlobal, references: _References,
       lazyTargets: Dict<String, CgGlobal>): List<_Fold>
-    if sdCountOf(references.counts, candidate.globalName) != 1
+    if countOf(references.counts, candidate.globalName) != 1
       ret folds
     # A fold list, scanned by name — order is not observed.
     ret match(candidate, get(references.firstFunction, candidate.globalName))

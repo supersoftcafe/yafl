@@ -19,10 +19,10 @@ import System
 import System::Containers
 
 import Bootstrap::Ast
-
 import Bootstrap::Codegen
 import Bootstrap::Frontend
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 
@@ -175,7 +175,7 @@ fun cgParamNames(f: CgFunction) => fold(cgFieldsOfOrEmpty(f.fnParams), Set(),
 fun cgCPWriteCountsMoveTarget(acc: (writes: Dict<String, Int>, zeroInit: Set<String>), sv: RpStackVar, source): (writes: Dict<String, Int>, zeroInit: Set<String>)
   ret match(source)
     (z: RpZeroOf) => (acc.writes, add(acc.zeroInit, sv.name))
-    (o: RParam)   => (sdBump(acc.writes, sv.name), acc.zeroInit)
+    (o: RParam)   => (bumpCount(acc.writes, sv.name), acc.zeroInit)
 
 fun cgCPWriteCountsMove(acc, m: OpMove): (writes: Dict<String, Int>, zeroInit: Set<String>)
   ret match(m.moveTarget)
@@ -184,7 +184,7 @@ fun cgCPWriteCountsMove(acc, m: OpMove): (writes: Dict<String, Int>, zeroInit: S
 
 fun cgCPWriteCountsReq(acc, register): (writes: Dict<String, Int>, zeroInit: Set<String>)
   ret match(register)
-    (sv: RpStackVar) => (sdBump(acc.writes, sv.name), acc.zeroInit)
+    (sv: RpStackVar) => (bumpCount(acc.writes, sv.name), acc.zeroInit)
     (o: RParam)       => acc
 
 fun cgCPWriteCountsStep(acc, op): (writes: Dict<String, Int>, zeroInit: Set<String>)
@@ -279,7 +279,7 @@ fun cgFunctionCopyPropagate(f)
 # ── eliminate_common_subexpressions ─────────────────────────────────────────
 
 fun cgCSEWriteCountsTarget(acc, target): Dict<String, Int> => match(target)
-  (sv: RpStackVar) => sdBump(acc, sv.name)
+  (sv: RpStackVar) => bumpCount(acc, sv.name)
   (o: RParam)       => acc
 
 fun cgCSEWriteCountsStep(acc, op): Dict<String, Int> => fold(opGetLiveVars(op).writes, acc, cgCSEWriteCountsTarget)

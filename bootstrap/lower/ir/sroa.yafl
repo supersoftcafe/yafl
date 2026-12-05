@@ -15,6 +15,7 @@ import System::Containers
 
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 
@@ -58,7 +59,7 @@ fun sroaSvReads(ops: Array<Op>): Dict<String, Int> => fold(ops, Dict(),
                                                (acc, op) => fold(opAllParams(op), acc, sroaSvRead1))
 
 fun sroaSvRead1(acc: Dict<String, Int>, p): Dict<String, Int> => match(p)
-  (sv: RpStackVar) => sdBump(acc, sv.name)
+  (sv: RpStackVar) => bumpCount(acc, sv.name)
   (o: RParam)       => acc
 
 # Projection reads, by var then field.
@@ -72,7 +73,7 @@ fun sroaProj1(acc, p) => match(p)
   (o2: RParam)         => acc
 
 fun pjIncr(acc: Dict<String, Dict<String, Int>>, v: String, f: String): Dict<String, Dict<String, Int>>
-  ret put(acc, v, sdBump(sroaProjOf(acc, v), f))
+  ret put(acc, v, bumpCount(sroaProjOf(acc, v), f))
 
 fun sroaProjTotal(projected: Dict<String, Int>): Int
   ret fold(keys(projected), 0, (n: Int, fld: String) => n + (get(projected, fld) ?? 0))

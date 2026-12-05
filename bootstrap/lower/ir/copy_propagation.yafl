@@ -13,6 +13,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 
@@ -41,7 +42,7 @@ fun cpAddName(acc: Set<String>, n: String) => add(acc, n)
 fun cpCountReads(ops: Array<Op>)
   ret fold(ops, Dict(),
            (acc, op) =>
-             fold(fold(opReadVarNames(op), Set(), cpAddName), acc, sdBump))
+             fold(fold(opReadVarNames(op), Set(), cpAddName), acc, bumpCount))
 
 class [final] CpWalkOut(cpwOps: Array<Op>, cpwChanged: Bool)
 
@@ -116,7 +117,7 @@ fun cpEmit(m, mt: RpStackVar, ms, nxt,
   let substituted = opReplaceParams(nxt, (p) => cpSubstVar(p, mt.name, ms))
   # M's only read was the one just substituted → drop the Move entirely;
   # other readers elsewhere keep it.
-  ret sdCountOf(readCounts, mt.name) == 1
+  ret countOf(readCounts, mt.name) == 1
     ? CpStep(arrayOf<Op>(substituted))
     : CpStep(arrayOf<Op>(m, substituted))
 

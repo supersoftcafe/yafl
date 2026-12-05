@@ -16,6 +16,7 @@ import System::Containers
 
 import Bootstrap::Ir
 import Bootstrap::Lower::Ir
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 fun resolveKnownDiscriminators(app: CgApp): CgApp
@@ -34,12 +35,12 @@ fun resolveKnownDiscriminators(app: CgApp): CgApp
     if depth <= 0
       ret None
     ret match(param)
-      (local: RpStackVar) => get(classes, local.name) ?? classOf(sdGet(defs, local.name), classes, defs, depth - 1)
+      (local: RpStackVar) => get(classes, local.name) ?? classOf(definition(defs, local.name), classes, defs, depth - 1)
       () => None
 
   fun replacer(param: RParam, classes: Dict<String, String>, defs: SsaDefs): RParam
     ret match(param)
-      (discriminator: RpVtableDiscriminator) => match(classOf(discriminator.value, classes, defs, sdMaxChase()))
+      (discriminator: RpVtableDiscriminator) => match(classOf(discriminator.value, classes, defs, maxChase))
         (className: String) => match(appObject(app, className))
           (:CgObject(objDiscriminator = *0)) => param
           (object: CgObject) => RpInteger(object.objDiscriminator, 32)

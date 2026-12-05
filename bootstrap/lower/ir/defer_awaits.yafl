@@ -31,6 +31,7 @@ import System::Containers
 
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 
@@ -44,7 +45,7 @@ class [final] DfMark(dmVar: RParam, dmRoot: RParam, dmPath: List<String>)
 fun dfDefer(f: CgFunction): CgFunction
   let ops = f.fnOps
   let reads = fold(ops, Dict(), (d, op) => fold(opGetLiveVars(op).reads, d,
-                                               (d2, v) => sdBump(d2, stackVarName(v))))
+                                               (d2, v) => bumpCount(d2, stackVarName(v))))
   let roots0 = dfRoots(ops, 0, reads, f.fnResult, List())
   if isEmpty(roots0)
     ret f
@@ -80,7 +81,7 @@ fun [tail] dfRoots(os: Array<Op>, k: Int, reads: Dict<String, Int>, fnResult: Cg
 
 fun dfRootOf(op, os: Array<Op>, next: Int, reads: Dict<String, Int>, fnResult: CgType): DfRoot|None => match(op)
   (c: OpCall) => match(c.callRegister)
-    (sv: RpStackVar) => opCallMaySuspend(c) && sdCountOf(reads, sv.name) > 0
+    (sv: RpStackVar) => opCallMaySuspend(c) && countOf(reads, sv.name) > 0
                         && !dfTailCalled(sv, os, next, fnResult)
       ? dfRootFor(sv)
       : None
@@ -145,7 +146,7 @@ fun dfPhiOne(op, reads: Dict<String, Int>, st: DfState): DfState => match(op)
 
 fun dfPhiTarget(p: OpPhi, t: RpStackVar, reads: Dict<String, Int>, st: DfState): DfState
   let marked = st.dsMarked
-  ret get(marked, t.name) is None && sdCountOf(reads, t.name) > 0
+  ret get(marked, t.name) is None && countOf(reads, t.name) > 0
       && any(p.phiSources, (s: OpPhiSource) => dfWhole(marked, s.sourceValue, t))
     ? with st(dsMarked = put(st.dsMarked, t.name, DfMark(t, t, List())),
               dsRoots = append(st.dsRoots, dfRootFor(t)),
