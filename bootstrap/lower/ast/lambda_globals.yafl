@@ -1,31 +1,27 @@
-# bootstrap/lambda_globals.yafl — ported from lowering/lambda_globals.py.
-# A global `let` whose value is a lambda IS a function: captureless (globals
-# see no locals), fully typed by convergence — repackage it as a plain fun so
-# it compiles with none of the closure or lazy-init machinery.
-namespace Bootstrap::Lower::Ast
+# lowering/lambda_globals.py: a global `let` whose value is a lambda IS a
+# function — captureless (globals see no locals) and fully typed by
+# convergence — so it is repackaged as a plain fun and compiles with none of
+# the closure or lazy-init machinery.
+namespace Bootstrap::Lower::Ast::LambdaGlobals
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
 
+fun lowerLambdaGlobals(statements: List<PStmt>): List<PStmt>
+  # A lambda is fully typed by now, so its return type is the whole
+  # `(params): result` callable; the function wants just the result.
+  fun resultOf(value: PeLambda): Spec|None
+    ret match(value.lamRet)
+      (callable: SCallable) => callable.scResult
+      () => None
 
+  fun converted(statement: PStmt): PStmt
+    ret match(statement)
+      (binding: PsLet(lDefault = value: PeLambda)) => PsFun(
+          binding.psLine, binding.lName, binding.lAttrs, binding.lGens, value.lamParams, value.lamBody, resultOf(value),
+          binding.lWheres, inventedAt(binding.psLine), false, false, binding.lImports)
+      () => statement
 
-fun lowerLambdaGlobals(statements: List<PStmt>) => map(statements, llgOne)
-
-fun llgOne(st) => match(st)
-  (l: PsLet) => match(l.lDefault)
-    (lm: PeLambda) => globalFunOf(l, lm)
-    ()             => st
-  (o: PStmt) => st
-
-# The lambda's return_type is the whole (params): result CallableSpec; the
-# function wants just the result.
-fun globalFunOf(l: PsLet, lm: PeLambda)
-  ret PsFun(l.psLine, l.lName, l.lAttrs, l.lGens, lm.lamParams, lm.lamBody,
-            lambdaRetResult(lm), l.lWheres, inventedAt(l.psLine), false, false,
-            l.lImports)
-
-fun lambdaRetResult(lm: PeLambda) => match(lm.lamRet)
-  (cl: SCallable) => cl.scResult
-  ()              => None
+  ret map(statements, converted)
