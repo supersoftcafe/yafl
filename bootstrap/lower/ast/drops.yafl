@@ -18,6 +18,7 @@ import System::Containers
 import Bootstrap::Ast
 import Bootstrap::Frontend
 import Bootstrap::Lower::Ast
+import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Nodes
 import Bootstrap::Parse
 import Bootstrap::Resolve
@@ -309,8 +310,8 @@ fun _ensureIfStatement(branch: PsIf, rest: List<PStmt>, value: PExpr|None, conti
   let later = _refersAny(rest, variable.lName) || _refersOption(value, variable.lName) || continues
   # Falling branches were made to consume exactly when nothing before or after
   # this `if` does; an `if` whose branches both terminate never falls through.
-  let terminates = blockTerminates(branch.ifTrue) && blockTerminates(branch.ifFalse)
-  let consumed = terminates ? path.consumed : path.consumed || !later
+  let returns = terminates(branch.ifTrue) && terminates(branch.ifFalse)
+  let consumed = returns ? path.consumed : path.consumed || !later
   ret _ensureIf(branch, path.consumed, later, variable)
       ?> (fixed: _FixedStatement) => _ensureStatements(
           rest, value, continues, variable, _Path(append(path.done, fixed.value), consumed, path.did || fixed.did))
@@ -320,7 +321,7 @@ fun _ensureIf(branch: PsIf, consumed: Bool, later: Bool, variable: PsLet): _Fixe
 
   # A terminating branch never reaches the continuation; a falling one does.
   fun ensured(block: List<PStmt>): _Balanced|None
-    let need = 1 - (consumed ? 1 : 0) - (blockTerminates(block) || !later ? 0 : 1)
+    let need = 1 - (consumed ? 1 : 0) - (terminates(block) || !later ? 0 : 1)
     if need < 0
       ret None
     if need == 0
