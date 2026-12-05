@@ -10,7 +10,7 @@
 # until nothing splits (merges cycles, which bottom-up cannot). A shape
 # compares locals and labels up to renaming, types by eqCgType, everything else
 # as written. Python walks the dataclasses generically; here every variant is
-# spelled out, in the same classification: a string field is a reference, a
+# written out, in the same classification: a string field is a reference, a
 # local, a label or a literal. Only the PARTITION must agree with Python — the
 # shape encoding is this file's own.
 #
@@ -21,736 +21,746 @@
 # `== id` blocks every leaf merge; the entry point is pinned. References are
 # exactly trim's (trim has just run). The first member of each group in app
 # order survives.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::RepresentationDedup
 
 import System
 import System::Containers
 
 import Bootstrap::Ir
 
-
-
-# ── API ──────────────────────────────────────────────────────────────────────
-
-fun mergeIdenticalRepresentations(a: CgApp, profile: Bool): CgApp
+fun mergeIdenticalRepresentations(app: CgApp, profile: Bool): CgApp
   if profile
-    ret a
-  let objs = appObjects(a)
-  let fns = appFunctions(a)
-  let glbs = appGlobals(a)
-  let cx = rddContext(objs, fns, glbs)
-  let g = rddGraph(cx, objs, fns, glbs)
-  ret rddRewrite(a, cx, objs, fns, glbs, rddRefine(cx, g))
+    ret app
+  let objects = appObjects(app)
+  let functions = appFunctions(app)
+  let globals = appGlobals(app)
+  let nodes = _nodes(objects, functions, globals)
+  let graph = _graph(nodes, objects, functions, globals)
+  ret _rewrite(app, nodes, objects, functions, globals, _refine(nodes, graph))
 
-# ── the node table ───────────────────────────────────────────────────────────
+
+# ══ the node table ══════════════════════════════════════════════════════════
 # Nodes are numbered objects, then functions, then globals, each in app order;
-# a node's number is its position. Kind 0 = object, 1 = function, 2 = global.
+# a node's number is its position.
 
-class [final] RddCx(cxObj: Dict<String, Int>, cxFn: Dict<String, Int>,
-                    cxGlb: Dict<String, Int>, cxLeafById: Dict<Int, Int>,
-                    cxNames: Array<String>, cxKinds: Array<Int>,
-                    cxParents: Array<String>, cxIsLeaf: Array<Bool>,
-                    cxDisc: Array<Int>, cxCount: Int)
+# What a node is, and so what a string naming one refers to.
+enum _Kind
+  enum _ObjectNode()
+  enum _FunctionNode()
+  enum _GlobalNode()
 
-fun rddContext(objs: List<CgObject>, fns: List<CgFunction>,
-               glbs: List<CgGlobal>): RddCx
-  let nO = rddIndex(map(objs, (o) => o.objName), 0, Dict())
-  let nF = rddIndex(map(fns, (f) => f.fnName), nO.next, Dict())
-  let nG = rddIndex(map(glbs, (g2) => g2.globalName), nF.next, Dict())
-  let n = nG.next
-  ret RddCx(nO.ix, nF.ix, nG.ix, rddLeaves(objs, 0, Dict()),
-            rddTable(map(objs, (o) => o.objName), map(fns, (f) => f.fnName),
-                     map(glbs, (g2) => g2.globalName), n),
-            rddTable(map(objs, (o) => 0), map(fns, (f) => 1), map(glbs, (g2) => 2), n),
-            rddTable(map(objs, (o) => rddStrList(o.objExtends)), map(fns, (f) => ""),
-                     map(glbs, (g2) => ""), n),
-            rddTable(map(objs, (o) => o.objDiscriminator != 0), map(fns, (f) => false),
-                     map(glbs, (g2) => false), n),
-            rddTable(map(objs, (o) => o.objDiscriminator), map(fns, (f) => 0),
-                     map(glbs, (g2) => 0), n),
-            n)
+class [final] _Nodes(objects: Dict<String, Int>, functions: Dict<String, Int>, globals: Dict<String, Int>,
+    functionsFrom: Int, globalsFrom: Int, count: Int, leafById: Dict<Int, Int>, names: Array<String>,
+    parents: Array<String>, discriminators: Array<Int>)
+
+fun _nodes(objects: List<CgObject>, functions: List<CgFunction>, globals: List<CgGlobal>): _Nodes
+  fun indexed(names: List<String>, first: Int): (index: Dict<String, Int>, next: Int)
+    ret fold(
+        names, (index = Dict<String, Int>(), next = first),
+        (acc, name) => (index = put(acc.index, name, acc.next), next = acc.next + 1))
+
+  let objectNames = map(objects, (object) => object.objName)
+  let functionNames = map(functions, (function) => function.fnName)
+  let globalNames = map(globals, (variable) => variable.globalName)
+  let objectIndex = indexed(objectNames, 0)
+  let functionIndex = indexed(functionNames, objectIndex.next)
+  let globalIndex = indexed(globalNames, functionIndex.next)
+  # A leaf's discriminator id → its node.
+  let leafById = fold(
+      objects, (leaves = Dict<Int, Int>(), index = 0),
+      (acc, object) => (
+          leaves = object.objDiscriminator != 0 ? put(acc.leaves, object.objDiscriminator, acc.index) : acc.leaves,
+          index = acc.index + 1)).leaves
+  ret _Nodes(
+      objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next, globalIndex.next,
+      leafById, _table(objectNames, functionNames, globalNames),
+      _table(
+          map(objects, (object) => fold(object.objExtends, "", (acc, name) => acc + _literalText(name)) + "]"),
+          map(functions, (function) => ""), map(globals, (variable) => "")),
+      _table(
+          map(objects, (object) => object.objDiscriminator), map(functions, (function) => 0),
+          map(globals, (variable) => 0)))
 
 # One value per node: objects', then functions', then globals'.
-fun rddTable<T>(os: List<T>, fs: List<T>, gs: List<T>, n: Int): Array<T>
-  ret rddPushAll(gs, rddPushAll(fs, rddPushAll(os, Array<T>())))
+fun _table<T>(objects: List<T>, functions: List<T>, globals: List<T>): Array<T>
+  ret fold(concat(concat(objects, functions), globals), Array<T>(), push)
 
-fun rddPushAll<T>(c: List<T>, b: Array<T>): Array<T> =>
-  fold(c, b, push)
+fun _array<T>(values: List<T>): Array<T>
+  ret fold(values, Array<T>(), push)
 
-fun rddArray<T>(c: List<T>, n: Int): Array<T> => rddPushAll(c, Array<T>())
+fun _indices(count: Int): Array<Int>
+  ret Array<Int>(count, (index: Int) => index)
 
-# A leaf's discriminator id → its node.
-fun rddLeaves(c: List<CgObject>, i: Int, d: Dict<Int, Int>): Dict<Int, Int> =>
-  fold(c, (d = d, i = i),
-       (st, x) => (d = x.objDiscriminator != 0 ? put(st.d, x.objDiscriminator, st.i) : st.d, i = st.i + 1)).d
+fun _kindOf(nodes: _Nodes, node: Int): _Kind
+  if node < nodes.functionsFrom
+    ret _ObjectNode()
+  ret node < nodes.globalsFrom ? _FunctionNode() : _GlobalNode()
 
-fun rddIndex(c: List<String>, next: Int, ix: Dict<String, Int>): (ix: Dict<String, Int>, next: Int) =>
-  fold(c, (next = next, ix = ix), (st, x) => (next = st.next + 1, ix = put(st.ix, x, st.next)))
-    |> (r) => (ix = r.ix, next = r.next)
+fun _isLeaf(nodes: _Nodes, node: Int): Bool
+  ret nodes.discriminators[node] != 0
 
-# The node a reference names, if it is one: role 0/1/2 = object/function/global.
-fun rddLookup(cx: RddCx, role: Int, name: String): Int|None
-  ret role == 0 ? get(cx.cxObj, name) : role == 1 ? get(cx.cxFn, name) : get(cx.cxGlb, name)
+# The node a reference of `kind` names, if it is one.
+fun _lookup(nodes: _Nodes, kind: _Kind, name: String): Int|None
+  ret match(kind)
+    (:_ObjectNode) => get(nodes.objects, name)
+    (:_FunctionNode) => get(nodes.functions, name)
+    (:_GlobalNode) => get(nodes.globals, name)
 
-# ── the shape encoder ────────────────────────────────────────────────────────
+
+# ══ the shape encoder ═══════════════════════════════════════════════════════
 # Every token is self-delimiting, so equal text means equal shape. The text
 # grows by `+` (a String extends its own buffer in place); everything the walk
-# learns lives in RddSt, rebuilt only when it changes.
+# learns lives in _State, rebuilt only when it changes.
 
-class [final] RddSt(stVars: Dict<String, Int>, stVarN: Int,
-                    stLabels: Dict<String, Int>, stLabelN: Int,
-                    stRefs: List<Int>, stSets: List<List<RParam>>, stSetN: Int,
-                    stPins: RddPins, stStray: Bool)
+class [final] _State(variables: Dict<String, Int>, variableCount: Int, labels: Dict<String, Int>, labelCount: Int,
+    references: List<Int>, sets: List<List<RParam>>, setCount: Int, pins: _Pins, stray: Bool)
 
 # What the whole program's instance tests ask of the partition: the objects
 # they pin, and the sets of objects each must keep apart.
-class [final] RddPins(pnNames: List<String>, pnSeps: List<List<String>>)
-
-class [final] RddEnc(eText: String, eSt: RddSt)
+class [final] _Pins(names: List<String>, separations: List<List<String>>)
+class [final] _Encoding(text: String, state: _State)
 
 # A fresh node: its own locals, labels and references; the pins and the
 # stray flag carry across the whole program.
-fun rddStart(pins: RddPins, stray: Bool) =>
-  RddEnc("", RddSt(Dict(), 0, Dict(), 0, List(), List(), 0, pins, stray))
+fun _start(pins: _Pins, stray: Bool): _Encoding
+  ret _Encoding("", _State(Dict(), 0, Dict(), 0, List(), List(), 0, pins, stray))
 
-fun rddS(e: RddEnc, s: String): RddEnc => RddEnc((e.eText + s), e.eSt)
+fun _text(encoding: _Encoding, text: String): _Encoding
+  ret with encoding(text = encoding.text + text)
 
-fun rddLitText(s: String) => "'" + String(length(s)) + ":" + s
+fun _literalText(text: String): String
+  ret "'" + String(length(text)) + ":" + text
 
-fun rddLit(e: RddEnc, s: String): RddEnc => rddS(e, rddLitText(s))
+fun _literal(encoding: _Encoding, text: String): _Encoding
+  ret _text(encoding, _literalText(text))
 
-fun rddLitOpt(e: RddEnc, s: String|None): RddEnc => match(s)
-  (x: String) => rddLit(e, x)
-  ()          => rddS(e, "N")
+fun _literalOrNone(encoding: _Encoding, text: String|None): _Encoding
+  ret match(text)
+    (found: String) => _literal(encoding, found)
+    () => _text(encoding, "N")
 
-fun rddInt(e: RddEnc, n: Int): RddEnc => rddS(e, "#" + String(n) + ";")
+fun _integer(encoding: _Encoding, value: Int): _Encoding
+  ret _text(encoding, "#" + String(value) + ";")
 
-fun rddBool(e: RddEnc, b: Bool): RddEnc => rddS(e, b ? "T" : "F")
+fun _boolean(encoding: _Encoding, value: Bool): _Encoding
+  ret _text(encoding, value ? "T" : "F")
 
-fun rddInline(e: RddEnc, m: InlineMode): RddEnc => rddS(e, rddInlineCode(m))
-
-fun rddInlineCode(m: InlineMode): String => match(m)
-  (a: InlineAuto)   => "Ia"
-  (e: InlineEarly)  => "IE"
-  (a: InlineAlways) => "IA"
-  (n: InlineNever)  => "IN"
-
-fun rddTy(e: RddEnc, t: CgType): RddEnc => rddS(e, "Y" + rddType(t))
-
-fun rddTyOpt(e: RddEnc, t: CgType|None): RddEnc => match(t)
-  (x: CgType) => rddTy(e, x)
-  ()          => rddS(e, "N")
+fun _typed(encoding: _Encoding, type: CgType): _Encoding
+  ret _text(encoding, "Y" + _typeText(type))
 
 # A type by eqCgType: fpSync is a refinement, not part of the text.
-fun rddType(t: CgType): String => match(t)
-  (x: CgInt)             => "i" + String(x.precision) + ";"
-  (x: CgFloat)           => "f" + String(x.precision) + ";"
-  (x: CgIntPtr)          => "p"
-  (x: CgDataPointer)     => "d"
-  (x: CgFuncPointer)     => "F"
-  (x: CgStruct)          => "s" + rddFieldsText(x.fields) + "]"
-  (x: CgImmediateStruct) => "S" + rddFieldsText(x.fields) + "]"
-  (x: CgVoid)            => "v"
-  (x: CgArray)           => "a" + rddType(x.elemType) + String(x.arrLength) + ";"
-  (x: CgTaskWrapper)     => "t" + rddType(x.inner)
-  (x: CgStr)             => "r"
+fun _typeText(type: CgType): String
+  fun fieldsText(fields: List<CgField>): String
+    ret fold(fields, "", (acc, field) => acc + _literalText(field.fieldName) + _typeText(field.fieldType))
 
-fun rddFieldsText(fs: List<CgField>): String
-  ret fold(fs, "", (acc, f) => acc + rddLitText(f.fieldName) + rddType(f.fieldType))
+  ret match(type)
+    (integer: CgInt) => "i" + String(integer.precision) + ";"
+    (float: CgFloat) => "f" + String(float.precision) + ";"
+    (:CgIntPtr) => "p"
+    (:CgDataPointer) => "d"
+    (:CgFuncPointer) => "F"
+    (struct: CgStruct) => "s" + fieldsText(struct.fields) + "]"
+    (struct: CgImmediateStruct) => "S" + fieldsText(struct.fields) + "]"
+    (:CgVoid) => "v"
+    (array: CgArray) => "a" + _typeText(array.elemType) + String(array.arrLength) + ";"
+    (wrapper: CgTaskWrapper) => "t" + _typeText(wrapper.inner)
+    (:CgStr) => "r"
 
-fun rddStrList(xs: List<String>): String
-  ret fold(xs, "", (acc, x) => acc + rddLitText(x)) + "]"
 
-# ── locals and labels ────────────────────────────────────────────────────────
-# Numbered by first use. A name whose spelling carries meaning to a later
-# stage (the receiver, async lowering's state, ssa_validate's scratch
-# prefixes) also carries that spelling, so it only merges with its own kind.
+# ── locals and references ────────────────────────────────────────────────────
+# Locals and labels are numbered by first use. A name whose text carries
+# meaning to a later stage (the receiver, async lowering's state,
+# ssa_validate's scratch prefixes) also carries that text, so it only merges
+# with its own kind.
 
-fun rddKind(name: String): String
-  if name == "this" || name == "$state" || name == "$completed_task" || name == "$continuation"
+let _fixedVariables = Set<String>()
+    |> (names) => add(names, "this")
+    |> (names) => add(names, "$state")
+    |> (names) => add(names, "$completed_task")
+    |> (names) => add(names, "$continuation")
+
+fun _variableKind(name: String): String
+  # `$` and lower-case letters, then the `_` or `$` that ends the prefix.
+  fun [tail] scratch(index: Int): String
+    if index >= length(name)
+      ret ""
+    let character = byteAt(name, index)
+    if character >= 'a' && character <= 'z'
+      ret scratch(index + 1)
+    ret index > 1 && (character == '_' || character == '$') ? slice(name, 0, index + 1) : ""
+
+  if contains(_fixedVariables, name)
     ret name
-  ret length(name) > 0 && byteAt(name, 0) == '$' ? rddScratch(name, 1) : ""
-
-fun [tail] rddScratch(name: String, i: Int): String
-  if i >= length(name)
-    ret ""
-  let b = byteAt(name, i)
-  if b >= 'a' && b <= 'z'
-    ret rddScratch(name, i + 1)
-  ret i > 1 && (b == '_' || b == '$') ? slice(name, 0, i + 1) : ""
+  ret length(name) > 0 && byteAt(name, 0) == '$' ? scratch(1) : ""
 
 # The number of `name`, assigning the next one on first sight.
-fun rddVarSt(st: RddSt, name: String): (st: RddSt, n: Int) => match(get(st.stVars, name))
-  (i: Int) => (st = st, n = i)
-  ()       => (st = with st(stVars = put(st.stVars, name, st.stVarN),
-                            stVarN = st.stVarN + 1),
-               n = st.stVarN)
+fun _variableNumber(state: _State, name: String): (state: _State, number: Int)
+  ret match(get(state.variables, name))
+    (number: Int) => (state = state, number = number)
+    () => (
+        state = with state(
+            variables = put(state.variables, name, state.variableCount), variableCount = state.variableCount + 1),
+        number = state.variableCount)
 
-fun rddVarText(n: Int, name: String) => "v" + String(n) + "," + rddLitText(rddKind(name))
+fun _variableText(number: Int, name: String): String
+  ret "v" + String(number) + "," + _literalText(_variableKind(name))
 
-fun rddVar(e: RddEnc, name: String): RddEnc
-  let v = rddVarSt(e.eSt, name)
-  ret RddEnc((e.eText + rddVarText(v.n, name)), v.st)
+fun _variable(encoding: _Encoding, name: String): _Encoding
+  let numbered = _variableNumber(encoding.state, name)
+  ret _Encoding(encoding.text + _variableText(numbered.number, name), numbered.state)
 
-fun rddLabel(e: RddEnc, name: String): RddEnc
-  let st = e.eSt
-  ret match(get(st.stLabels, name))
-    (i: Int) => RddEnc((e.eText + "l" + String(i) + ";"), st)
-    ()       => RddEnc((e.eText + "l" + String(st.stLabelN) + ";"),
-                       with st(stLabels = put(st.stLabels, name, st.stLabelN),
-                               stLabelN = st.stLabelN + 1))
+# Assign numbers without encoding anything.
+fun _numberAll(encoding: _Encoding, names: List<String>): _Encoding
+  ret fold(names, encoding, (acc, name) => with acc(state = _variableNumber(acc.state, name).state))
 
-fun rddRef(e: RddEnc, node: Int): RddEnc
-  let st = e.eSt
-  ret RddEnc((e.eText + "R"),
-             with st(stRefs = append(st.stRefs, node)))
+fun _reference(encoding: _Encoding, node: Int): _Encoding
+  ret _Encoding(encoding.text + "R", with encoding.state(references = append(encoding.state.references, node)))
 
 # A string in a reference role: the node it names, else as written.
-fun rddName(e: RddEnc, cx: RddCx, role: Int, name: String): RddEnc
-  ret match(rddLookup(cx, role, name))
-    (n: Int) => rddRef(e, n)
-    ()       => rddLit(e, name)
+fun _name(encoding: _Encoding, nodes: _Nodes, kind: _Kind, name: String): _Encoding
+  ret match(_lookup(nodes, kind, name))
+    (node: Int) => _reference(encoding, node)
+    () => _literal(encoding, name)
 
-fun rddNameOpt(e: RddEnc, cx: RddCx, role: Int, name: String|None): RddEnc
+fun _nameOrNone(encoding: _Encoding, nodes: _Nodes, kind: _Kind, name: String|None): _Encoding
   ret match(name)
-    (x: String) => rddName(e, cx, role, x)
-    ()          => rddS(e, "N")
+    (found: String) => _name(encoding, nodes, kind, found)
+    () => _text(encoding, "N")
 
-fun rddPin(e: RddEnc, name: String): RddEnc
-  let st = e.eSt
-  ret with e(eSt = with st(stPins = with st.stPins(pnNames = append(st.stPins.pnNames, name))))
+fun _pin(encoding: _Encoding, name: String): _Encoding
+  let state = encoding.state
+  ret with encoding(state = with state(pins = with state.pins(names = append(state.pins.names, name))))
 
-fun rddSep(e: RddEnc, names: List<String>): RddEnc
-  let st = e.eSt
-  ret with e(eSt = with st(stPins = with st.stPins(pnSeps = prepend(names, st.stPins.pnSeps))))
-
-fun rddStray(e: RddEnc): RddEnc
-  let st = e.eSt
-  ret with e(eSt = with st(stStray = true))
-
-# saved_vars is a SET in Python, so it may not number a local: it is recorded
-# here and encoded by rddCloseSets, once every local has its number.
-fun rddSaved(e: RddEnc, vs: Dict<String, RParam>): RddEnc
-  let st = e.eSt
-  ret RddEnc((e.eText + "S" + String(st.stSetN) + ";"),
-             with st(stSets = append(st.stSets, vsSorted(vs)),
-                     stSetN = st.stSetN + 1))
 
 # ── values ───────────────────────────────────────────────────────────────────
 
-fun rddParams(e: RddEnc, cx: RddCx, c: List<RParam>): RddEnc =>
-  fold(c, e, (a, x) => rddParam(a, cx, x))
-    |> (r) => rddS(r, "]")
+fun _paramOrNone(encoding: _Encoding, nodes: _Nodes, param: RParam|None): _Encoding
+  ret match(param)
+    (found: RParam) => _param(encoding, nodes, found)
+    () => _text(encoding, "N")
 
-fun rddParamList(e: RddEnc, cx: RddCx, xs: List<RParam>): RddEnc
-  ret rddParams(rddS(e, "["), cx, xs)
+fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
+  fun paramList(start: _Encoding, values: List<RParam>): _Encoding
+    ret fold(values, _text(start, "["), (acc, value) => _param(acc, nodes, value)) |> (encoded) => _text(encoded, "]")
 
-fun rddParamOpt(e: RddEnc, cx: RddCx, x: RParam|None): RddEnc => match(x)
-  (p: RParam) => rddParam(e, cx, p)
-  ()          => rddS(e, "N")
+  fun namedList(start: _Encoding, values: List<RpNamedValue>): _Encoding
+    ret fold(values, _text(start, "["), (acc, named) => _param(_literal(acc, named.name), nodes, named.value))
+        |> (encoded) => _text(encoded, "]")
 
-fun rddNamed(e: RddEnc, cx: RddCx, c: List<RpNamedValue>): RddEnc =>
-  fold(c, e, (a, x) => rddParam(rddLit(a, x.name), cx, x.value))
-    |> (r) => rddS(r, "]")
+  fun nullTests(start: _Encoding, tests: List<RpNullTest>): _Encoding
+    ret fold(tests, start, (acc, nullTest) => _boolean(_param(acc, nodes, nullTest.word), nullTest.isNull))
+        |> (encoded) => _text(encoded, "]")
 
-fun rddNamedList(e: RddEnc, cx: RddCx, xs: List<RpNamedValue>): RddEnc
-  ret rddNamed(rddS(e, "["), cx, xs)
+  # `v->vtable->discriminator == id`: the id names a leaf, so it is a
+  # reference to that object. Tagged apart from a plain `v == id`.
+  fun leafId(start: _Encoding, id: Int): _Encoding
+    ret match(get(nodes.leafById, id))
+      (node: Int) => _reference(start, node)
+      () => _integer(start, id)
 
-fun rddNullTests(e: RddEnc, cx: RddCx, c: List<RpNullTest>): RddEnc =>
-  fold(c, e, (a, x) => rddBool(rddParam(a, cx, x.word), x.isNull))
-    |> (r) => rddS(r, "]")
+  # An instance test observes identity only among the classes that can reach
+  # it: over a union of classes (`among`) its class must stay apart from the
+  # union's other class members, and is otherwise free to merge. A test whose
+  # set is open pins its class — the test would answer true for any
+  # merged-in type.
+  fun instanceTest(check: RpObjVtableEq): _Encoding
+    let pinned = match(check.className, check.among)
+      (name: String, among: List<String>) => with encoding(
+          state = with encoding.state(
+              pins = with encoding.state.pins(
+                  separations = prepend(prepend(name, among), encoding.state.pins.separations))))
+      (name: String, :None) => _pin(encoding, name)
+      () => encoding
+    ret _text(pinned, "OV;")
+        |> (encoded) => _param(encoded, nodes, check.value)
+        |> (encoded) => _nameOrNone(encoded, nodes, _ObjectNode(), check.className)
+        |> (encoded) => _literalOrNone(encoded, check.externSymbol)
 
-fun rddParam(e: RddEnc, cx: RddCx, r: RParam): RddEnc => match(r)
-  (x: RpInitArray)           => rddParamList(rddTy(rddS(e, "IA;"), x.memberType), cx, x.values)
-  (x: RpNewStruct)           => rddNamedList(rddS(e, "NS;"), cx, x.values)
-  (x: RpRuntimeInvoke)       => rddTy(rddParam(rddLit(rddS(e, "RI;"), x.function), cx, x.parameters),
-                                      x.resultType)
-  (x: RpStructField)         => rddLit(rddParam(rddS(e, "SF;"), cx, x.structVal), x.field)
-  (x: RpString)              => rddLit(rddS(e, "ST;"), x.value)
-  (x: RpInteger)             => rddInt(rddInt(rddS(e, "IN;"), x.value), x.precision)
-  (x: RpFloat)               => rddInt(rddLit(rddS(e, "FL;"), String(x.value)), x.precision)
-  (x: RpIntEqConst)          => rddIntEqConst(e, cx, x)
-  (x: RpNullPattern)         => rddNullTests(rddS(e, "NU;["), cx, x.tests)
-  (x: RpNullPointer)         => rddS(e, "NP;")
-  (x: RpStaticObjectRef)     => rddName(rddS(e, "SO;"), cx, 2, x.name)
-  (x: RpVtableDiscriminator) => rddParam(rddS(rddStray(e), "VD;"), cx, x.value)
-  (x: RpObjVtableEq)         => rddObjVtableEq(e, cx, x)
-  (x: RpSyncWrap)            => rddTy(rddParam(rddS(e, "SW;"), cx, x.value), x.wrapperType)
-  (x: RpZeroOf)              => rddTy(rddS(e, "ZO;"), x.valueType)
-  (x: RpFieldOffset)         => rddLit(rddName(rddS(e, "FO;"), cx, 0, x.objectName), x.field)
-  (x: RpNewStructTyped)      => rddNamedList(rddTy(rddS(e, "NT;"), x.structType), cx, x.values)
-  (x: RpTagTask)             => rddTy(rddParam(rddS(e, "TT;"), cx, x.task), x.targetType)
-  (x: RpGlobalFunction)      => rddGlobalFunction(e, cx, x)
-  (x: RpVirtualFunction)     => rddBool(rddBool(rddParam(rddLit(rddS(e, "VF;"), x.name), cx, x.object),
-                                                x.fastLookup), x.sync)
-  (x: RpPointerTo)           => rddParam(rddS(e, "PT;"), cx, x.value)
-  (x: RpStackVar)            => rddTy(rddVar(rddS(e, "V;"), x.name), x.fieldType)
-  (x: RpGlobalVar)           => rddName(rddTy(rddS(e, "GV;"), x.fieldType), cx, 2, x.name)
-  # `fresh` is a refinement (compare=False in Python), not part of the shape.
-  (x: RpObjectField)         => rddParamOpt(rddLit(rddName(rddParam(rddTy(rddS(e, "OF;"), x.fieldType),
-                                                                     cx, x.pointer),
-                                                           cx, 0, x.objectName),
-                                                   x.field),
-                                            cx, x.index)
-  (x: RpArrayElement)        => rddBool(rddParam(rddLit(rddLit(rddName(rddParam(rddTy(rddS(e, "AE;"),
-                                                                                       x.elementType),
-                                                                                cx, x.pointer),
-                                                                        cx, 0, x.objectName),
-                                                                x.field),
-                                                        x.lengthField),
-                                                cx, x.index),
-                                        x.checked)
-  (x: RpFunField)            => rddLit(rddParam(rddS(e, "FF;"), cx, x.ffFun), x.ffPart)
-  (x: RpMakeFun)             => rddParam(rddParam(rddS(e, "MF;"), cx, x.mfCode), cx, x.mfEnv)
-  (x: RpNarrowInt)           => rddTy(rddParam(rddS(e, "NI;"), cx, x.niValue), x.niType)
+  # An external function's name is a C symbol, not a reference (as in trim).
+  fun globalFunction(function: RpGlobalFunction): _Encoding
+    let named = function.external ? _literal(_text(encoding, "GF;"), function.name)
+        : _name(_text(encoding, "GF;"), nodes, _FunctionNode(), function.name)
+    ret _paramOrNone(named, nodes, function.object)
+        |> (encoded) => _boolean(encoded, function.external)
+        |> (encoded) => _literalOrNone(encoded, function.cSymbol)
+        |> (encoded) => _boolean(encoded, function.impure)
+        |> (encoded) => _boolean(encoded, function.sync)
 
-# `v->vtable->discriminator == id`: the id names a leaf, so it is a reference
-# to that object. Tagged apart from a plain `v == id`, which it is not.
-fun rddIntEqConst(e: RddEnc, cx: RddCx, x: RpIntEqConst): RddEnc
-  ret match(x.value)
-    (vd: RpVtableDiscriminator) => rddLeafId(rddParam(rddS(e, "IV;"), cx, vd.value), cx, x.constVal)
-    (o: RParam)                 => rddInt(rddParam(rddS(e, "IE;"), cx, o), x.constVal)
+  ret match(param)
+    (array: RpInitArray) => _text(encoding, "IA;")
+        |> (encoded) => _typed(encoded, array.memberType)
+        |> (encoded) => paramList(encoded, array.values)
+    (struct: RpNewStruct) => namedList(_text(encoding, "NS;"), struct.values)
+    (invoke: RpRuntimeInvoke) => _text(encoding, "RI;")
+        |> (encoded) => _literal(encoded, invoke.function)
+        |> (encoded) => _param(encoded, nodes, invoke.parameters)
+        |> (encoded) => _typed(encoded, invoke.resultType)
+    (read: RpStructField) => _param(_text(encoding, "SF;"), nodes, read.structVal)
+        |> (encoded) => _literal(encoded, read.field)
+    (string: RpString) => _literal(_text(encoding, "ST;"), string.value)
+    (integer: RpInteger) => _integer(_text(encoding, "IN;"), integer.value)
+        |> (encoded) => _integer(encoded, integer.precision)
+    (float: RpFloat) => _literal(_text(encoding, "FL;"), String(float.value))
+        |> (encoded) => _integer(encoded, float.precision)
+    (compare: RpIntEqConst(value = discriminator: RpVtableDiscriminator)) => _param(
+        _text(encoding, "IV;"), nodes, discriminator.value)
+        |> (encoded) => leafId(encoded, compare.constVal)
+    (compare: RpIntEqConst) => _param(_text(encoding, "IE;"), nodes, compare.value)
+        |> (encoded) => _integer(encoded, compare.constVal)
+    (pattern: RpNullPattern) => nullTests(_text(encoding, "NU;["), pattern.tests)
+    (:RpNullPointer) => _text(encoding, "NP;")
+    (reference: RpStaticObjectRef) => _name(_text(encoding, "SO;"), nodes, _GlobalNode(), reference.name)
+    # A discriminator read outside `== id` blocks every leaf merge.
+    (discriminator: RpVtableDiscriminator) => _param(
+        _text(with encoding(state = with encoding.state(stray = true)), "VD;"), nodes, discriminator.value)
+    (check: RpObjVtableEq) => instanceTest(check)
+    (wrap: RpSyncWrap) => _param(_text(encoding, "SW;"), nodes, wrap.value)
+        |> (encoded) => _typed(encoded, wrap.wrapperType)
+    (zero: RpZeroOf) => _typed(_text(encoding, "ZO;"), zero.valueType)
+    (offset: RpFieldOffset) => _name(_text(encoding, "FO;"), nodes, _ObjectNode(), offset.objectName)
+        |> (encoded) => _literal(encoded, offset.field)
+    (struct: RpNewStructTyped) => _typed(_text(encoding, "NT;"), struct.structType)
+        |> (encoded) => namedList(encoded, struct.values)
+    (tag: RpTagTask) => _param(_text(encoding, "TT;"), nodes, tag.task) |> (encoded) => _typed(encoded, tag.targetType)
+    (function: RpGlobalFunction) => globalFunction(function)
+    (function: RpVirtualFunction) => _literal(_text(encoding, "VF;"), function.name)
+        |> (encoded) => _param(encoded, nodes, function.object)
+        |> (encoded) => _boolean(encoded, function.fastLookup)
+        |> (encoded) => _boolean(encoded, function.sync)
+    (pointer: RpPointerTo) => _param(_text(encoding, "PT;"), nodes, pointer.value)
+    (local: RpStackVar) => _variable(_text(encoding, "V;"), local.name) |> (encoded) => _typed(encoded, local.fieldType)
+    (variable: RpGlobalVar) => _typed(_text(encoding, "GV;"), variable.fieldType)
+        |> (encoded) => _name(encoded, nodes, _GlobalNode(), variable.name)
+    # `fresh` is a refinement (compare=False in Python), not part of the shape.
+    (read: RpObjectField) => _typed(_text(encoding, "OF;"), read.fieldType)
+        |> (encoded) => _param(encoded, nodes, read.pointer)
+        |> (encoded) => _name(encoded, nodes, _ObjectNode(), read.objectName)
+        |> (encoded) => _literal(encoded, read.field)
+        |> (encoded) => _paramOrNone(encoded, nodes, read.index)
+    (element: RpArrayElement) => _typed(_text(encoding, "AE;"), element.elementType)
+        |> (encoded) => _param(encoded, nodes, element.pointer)
+        |> (encoded) => _name(encoded, nodes, _ObjectNode(), element.objectName)
+        |> (encoded) => _literal(encoded, element.field)
+        |> (encoded) => _literal(encoded, element.lengthField)
+        |> (encoded) => _param(encoded, nodes, element.index)
+        |> (encoded) => _boolean(encoded, element.checked)
+    (field: RpFunField) => _param(_text(encoding, "FF;"), nodes, field.ffFun)
+        |> (encoded) => _literal(encoded, field.ffPart)
+    (make: RpMakeFun) => _param(_text(encoding, "MF;"), nodes, make.mfCode)
+        |> (encoded) => _param(encoded, nodes, make.mfEnv)
+    (narrow: RpNarrowInt) => _param(_text(encoding, "NI;"), nodes, narrow.niValue)
+        |> (encoded) => _typed(encoded, narrow.niType)
 
-fun rddLeafId(e: RddEnc, cx: RddCx, id: Int): RddEnc => match(get(cx.cxLeafById, id))
-  (n: Int) => rddRef(e, n)
-  ()       => rddInt(e, id)
-
-# An instance test observes identity only among the classes that can reach it:
-# over a union of classes (`among`) its class must stay apart from the union's
-# other class members, and is otherwise free to merge. A test whose set is open
-# pins its class — the test would answer true for any merged-in type.
-fun rddObjVtableEq(e: RddEnc, cx: RddCx, x: RpObjVtableEq): RddEnc
-  let pinned = match(x.className)
-    (n: String) => match(x.among)
-      (am: List<String>) => rddSep(e, prepend(n, am))
-      ()                 => rddPin(e, n)
-    ()          => e
-  ret rddLitOpt(rddNameOpt(rddParam(rddS(pinned, "OV;"), cx, x.value), cx, 0, x.className),
-                x.externSymbol)
-
-# An external function's name is a C symbol, not a reference (as in trim).
-fun rddGlobalFunction(e: RddEnc, cx: RddCx, x: RpGlobalFunction): RddEnc
-  let named = x.external ? rddLit(rddS(e, "GF;"), x.name) : rddName(rddS(e, "GF;"), cx, 1, x.name)
-  ret rddBool(rddBool(rddLitOpt(rddBool(rddParamOpt(named, cx, x.object), x.external),
-                                x.cSymbol),
-                      x.impure),
-              x.sync)
 
 # ── ops ──────────────────────────────────────────────────────────────────────
 
-fun rddCases(e: RddEnc, c: List<OpCase>): RddEnc =>
-  fold(c, e, (a, x) => rddLabel(rddInt(a, x.caseValue), x.caseLabel))
-    |> (r) => rddS(r, "]")
+fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
+  fun label(start: _Encoding, name: String): _Encoding
+    let state = start.state
+    ret match(get(state.labels, name))
+      (number: Int) => _text(start, "l" + String(number) + ";")
+      () => _Encoding(
+          start.text + "l" + String(state.labelCount) + ";",
+          with state(labels = put(state.labels, name, state.labelCount), labelCount = state.labelCount + 1))
 
-fun rddSources(e: RddEnc, cx: RddCx, c: List<OpPhiSource>): RddEnc =>
-  fold(c, e, (a, x) => rddParam(rddLabel(a, x.sourceLabel), cx, x.sourceValue))
-    |> (r) => rddS(r, "]")
+  fun typedOrNone(start: _Encoding, type: CgType|None): _Encoding
+    ret match(type)
+      (found: CgType) => _typed(start, found)
+      () => _text(start, "N")
 
-fun rddOp(e: RddEnc, cx: RddCx, op: Op): RddEnc => match(op)
-  (x: OpLabel)         => rddLabel(rddSaved(rddS(e, "oL;"), x.opSavedVars), x.labelName)
-  (x: OpMove)          => rddBool(rddParam(rddParam(rddSaved(rddS(e, "oM;"), x.opSavedVars),
-                                                    cx, x.moveTarget),
-                                           cx, x.moveSource),
-                                  x.moveKeep)
-  (x: OpJump)          => rddLabel(rddSaved(rddS(e, "oJ;"), x.opSavedVars), x.jumpName)
-  (x: OpJumpIf)        => rddBool(rddParam(rddLabel(rddSaved(rddS(e, "oI;"), x.opSavedVars),
-                                                    x.jumpIfLabel),
-                                           cx, x.jumpIfCondition),
-                                  x.jumpIfInvert)
-  (x: OpIfTask)        => rddLabel(rddInt(rddParam(rddParam(rddParam(rddParam(
-                            rddSaved(rddS(e, "oT;"), x.opSavedVars),
-                            cx, x.taskCondition), cx, x.taskSource), cx, x.taskLhs),
-                            cx, x.callIdLhs), x.callId), x.taskTarget)
-  (x: OpAssertNotTask) => rddParam(rddSaved(rddS(e, "oA;"), x.opSavedVars), cx, x.antCondition)
-  (x: OpSwitchJump)    => rddCases(rddS(rddParam(rddSaved(rddS(e, "oS;"), x.opSavedVars),
-                                                 cx, x.switchCondition), "["),
-                                   x.switchCases)
-  (x: OpNewObject)     => rddBool(rddParamOpt(rddParam(rddName(rddSaved(rddS(e, "oN;"), x.opSavedVars),
-                                                               cx, 0, x.newObjName),
-                                                       cx, x.newObjRegister),
-                                              cx, x.newObjSize),
-                                  x.newObjPinned)
-  (x: OpCall)          => rddTyOpt(rddBool(rddBool(rddParamOpt(rddParam(rddParam(
-                            rddSaved(rddS(e, "oC;"), x.opSavedVars),
-                            cx, x.callFunction), cx, x.callParameters), cx, x.callRegister),
-                            x.callMusttail), x.callImpure), x.callResultType)
-  (x: OpReturnVoid)    => rddSaved(rddS(e, "oV;"), x.opSavedVars)
-  (x: OpAbort)         => rddLit(rddSaved(rddS(e, "oX;"), x.opSavedVars), x.abortReason)
-  (x: OpReturn)        => rddParam(rddSaved(rddS(e, "oR;"), x.opSavedVars), cx, x.returnValue)
-  (x: OpPhi)           => rddSources(rddS(rddParam(rddSaved(rddS(e, "oH;"), x.opSavedVars),
-                                                   cx, x.phiTarget), "["),
-                                     cx, x.phiSources)
-  (x: OpProfEnter)     => rddInt(rddSaved(rddS(e, "oE;"), x.opSavedVars), x.profEnterFnId)
-  (x: OpProfLeave)     => rddSaved(rddS(e, "oF;"), x.opSavedVars)
-  # Unreachable: an Await exists only inside async_lower, after dedup.
-  (x: OpAwait)         => rddParam(rddParam(rddSaved(rddS(e, "oW;"), x.opSavedVars),
-                                            cx, x.awaitRegister),
-                                   cx, x.awaitSource)
+  # saved_vars is a SET in Python, so it may not number a local: it is
+  # recorded here and encoded by the function's closeSets, once every local
+  # has its number.
+  fun saved(start: _Encoding, variables: Dict<String, RParam>): _Encoding
+    let state = start.state
+    ret _Encoding(
+        start.text + "S" + String(state.setCount) + ";",
+        with state(sets = append(state.sets, vsSorted(variables)), setCount = state.setCount + 1))
 
-fun [tail] rddOps(e: RddEnc, cx: RddCx, s: Array<Op>, i: Int): RddEnc
-  ret !sizeAtMost(s, i) ? rddOps(rddOp(e, cx, s[i]), cx, s, i + 1) : rddS(e, "]")
+  let code = match(op)
+    (:OpLabel) => "oL;"
+    (:OpMove) => "oM;"
+    (:OpJump) => "oJ;"
+    (:OpJumpIf) => "oI;"
+    (:OpIfTask) => "oT;"
+    (:OpAssertNotTask) => "oA;"
+    (:OpSwitchJump) => "oS;"
+    (:OpNewObject) => "oN;"
+    (:OpCall) => "oC;"
+    (:OpReturnVoid) => "oV;"
+    (:OpAbort) => "oX;"
+    (:OpReturn) => "oR;"
+    (:OpPhi) => "oH;"
+    (:OpProfEnter) => "oE;"
+    (:OpProfLeave) => "oF;"
+    (:OpAwait) => "oW;"
+  let opened = saved(_text(encoding, code), op.opSavedVars)
+  ret match(op)
+    (target: OpLabel) => label(opened, target.labelName)
+    (move: OpMove) => _param(opened, nodes, move.moveTarget)
+        |> (encoded) => _param(encoded, nodes, move.moveSource)
+        |> (encoded) => _boolean(encoded, move.moveKeep)
+    (jump: OpJump) => label(opened, jump.jumpName)
+    (jump: OpJumpIf) => label(opened, jump.jumpIfLabel)
+        |> (encoded) => _param(encoded, nodes, jump.jumpIfCondition)
+        |> (encoded) => _boolean(encoded, jump.jumpIfInvert)
+    (task: OpIfTask) => _param(opened, nodes, task.taskCondition)
+        |> (encoded) => _param(encoded, nodes, task.taskSource)
+        |> (encoded) => _param(encoded, nodes, task.taskLhs)
+        |> (encoded) => _param(encoded, nodes, task.callIdLhs)
+        |> (encoded) => _integer(encoded, task.callId)
+        |> (encoded) => label(encoded, task.taskTarget)
+    (assertion: OpAssertNotTask) => _param(opened, nodes, assertion.antCondition)
+    (table: OpSwitchJump) => _param(opened, nodes, table.switchCondition)
+        |> (encoded) => fold(
+            table.switchCases, _text(encoded, "["),
+            (acc, entry) => label(_integer(acc, entry.caseValue), entry.caseLabel))
+        |> (encoded) => _text(encoded, "]")
+    (allocation: OpNewObject) => _name(opened, nodes, _ObjectNode(), allocation.newObjName)
+        |> (encoded) => _param(encoded, nodes, allocation.newObjRegister)
+        |> (encoded) => _paramOrNone(encoded, nodes, allocation.newObjSize)
+        |> (encoded) => _boolean(encoded, allocation.newObjPinned)
+    (call: OpCall) => _param(opened, nodes, call.callFunction)
+        |> (encoded) => _param(encoded, nodes, call.callParameters)
+        |> (encoded) => _paramOrNone(encoded, nodes, call.callRegister)
+        |> (encoded) => _boolean(encoded, call.callMusttail)
+        |> (encoded) => _boolean(encoded, call.callImpure)
+        |> (encoded) => typedOrNone(encoded, call.callResultType)
+    (:OpReturnVoid) => opened
+    (abort: OpAbort) => _literal(opened, abort.abortReason)
+    (returned: OpReturn) => _param(opened, nodes, returned.returnValue)
+    (phi: OpPhi) => _param(opened, nodes, phi.phiTarget)
+        |> (encoded) => fold(
+            phi.phiSources, _text(encoded, "["),
+            (acc, source) => _param(label(acc, source.sourceLabel), nodes, source.sourceValue))
+        |> (encoded) => _text(encoded, "]")
+    (enter: OpProfEnter) => _integer(opened, enter.profEnterFnId)
+    (:OpProfLeave) => opened
+    # Unreachable: an Await exists only inside async_lower, after dedup.
+    (awaited: OpAwait) => _param(opened, nodes, awaited.awaitRegister)
+        |> (encoded) => _param(encoded, nodes, awaited.awaitSource)
+
 
 # ── nodes ────────────────────────────────────────────────────────────────────
 
-fun rddObject(e: RddEnc, cx: RddCx, o: CgObject): RddEnc
-  let pinned = o.objIsForeign ? rddPin(e, o.objName) : e
-  ret rddS(pinned, "O;")
-    |> (x) => rddTy(x, o.objFields)
-    |> (x) => rddLitOpt(x, o.objLengthField)
-    |> (x) => rddLitOpt(x, o.objCapacityField)
-    |> (x) => rddBool(x, o.objIsForeign)
-    |> (x) => rddBool(x, o.objIsMutable)
-    |> (x) => rddBool(x, o.objIsPinnable)
-    |> (x) => rddBool(x, o.objIsShareable)
-    |> (x) => rddBool(x, o.objDiscriminator != 0)
-    |> (x) => rddS(x, "[")
-    |> (x) => rddExtends(x, cx, o.objExtends)
-    |> (x) => rddSlots(x, cx, o.objFunctions)
+fun _object(encoding: _Encoding, nodes: _Nodes, object: CgObject): _Encoding
+  let pinned = object.objIsForeign ? _pin(encoding, object.objName) : encoding
+  ret _text(pinned, "O;")
+      |> (encoded) => _typed(encoded, object.objFields)
+      |> (encoded) => _literalOrNone(encoded, object.objLengthField)
+      |> (encoded) => _literalOrNone(encoded, object.objCapacityField)
+      |> (encoded) => _boolean(encoded, object.objIsForeign)
+      |> (encoded) => _boolean(encoded, object.objIsMutable)
+      |> (encoded) => _boolean(encoded, object.objIsPinnable)
+      |> (encoded) => _boolean(encoded, object.objIsShareable)
+      |> (encoded) => _boolean(encoded, object.objDiscriminator != 0)
+      |> (encoded) => fold(
+          object.objExtends, _text(encoded, "["), (acc, name) => _name(acc, nodes, _ObjectNode(), name))
+      |> (encoded) => fold(
+          object.objFunctions, _text(encoded, "]["),
+          (acc, slot) => _name(_literal(acc, slot.slotVirtualName), nodes, _FunctionNode(), slot.slotGlobalName))
+      |> (encoded) => _text(encoded, "]")
 
-fun rddExtends(e: RddEnc, cx: RddCx, c: List<String>): RddEnc =>
-  fold(c, e, (a, x) => rddName(a, cx, 0, x))
-    |> (r) => rddS(r, "][")
+# One local as its number and text, for the sorted set encodings.
+class [final] _Local(number: Int, text: String)
 
-fun rddSlots(e: RddEnc, cx: RddCx, c: List<CgFuncSlot>): RddEnc =>
-  fold(c, e, (a, x) => rddSlotsStep(a, x, cx))
-    |> (r) => rddS(r, "]")
+fun _local(state: _State, name: String, type: CgType): _Local
+  let number = get(state.variables, name) ?? -1
+  ret _Local(number, _variableText(number, name) + "Y" + _typeText(type))
 
-fun rddSlotsStep(a: RddEnc, x: CgFuncSlot, cx: RddCx) =>
-  rddName(rddLit(a, x.slotVirtualName), cx, 1, x.slotGlobalName)
+# A set of locals: sorted by number, duplicates dropped (a Python set).
+fun _localSet(locals: List<_Local>): String
+  ret fold(
+      sortBy(locals, (left, right) => left.number < right.number), (text = "{", last = -2),
+      (acc, local) => local.number == acc.last ? acc : (text = acc.text + local.text, last = local.number)).text
+      + "}"
 
 # Parameters are positional; locals are numbered by first use, then any
 # declared-but-unused in declaration order, then any seen only in a saved set
 # by name; declarations compare as a set.
-fun rddFunction(e: RddEnc, cx: RddCx, f: CgFunction): RddEnc
-  let withParams = rddDecls(rddS(e, "Fn;["), rddFields(f.fnParams))
-  let head = rddBool(rddInline(rddBool(rddBool(rddBool(rddTy(rddLitOpt(withParams, f.fnForeignSymbol),
-                                                           f.fnResult),
-                                                     f.fnSync),
-                                             f.fnTail),
-                                     f.fnBypassAsync),
-                             f.fnInline),
-                     f.fnFuture)
-  let body = rddOps(rddS(head, "["), cx, f.fnOps, 0)
-  let declared = rddNumber(body, map(rddFields(f.fnStackVars), (fd) => fd.fieldName))
-  ret rddLocals(rddCloseSets(declared), rddFields(f.fnStackVars))
+fun _function(encoding: _Encoding, nodes: _Nodes, function: CgFunction): _Encoding
+  fun inlineCode(mode: InlineMode): String
+    ret match(mode)
+      (:InlineAuto) => "Ia"
+      (:InlineEarly) => "IE"
+      (:InlineAlways) => "IA"
+      (:InlineNever) => "IN"
 
-fun rddFields(t: CgType): List<CgField> => match(t)
-  (s: CgStruct)          => s.fields
-  (s: CgImmediateStruct) => s.fields
-  (o: CgType)            => List()
+  fun declarations(start: _Encoding, fields: List<CgField>): _Encoding
+    ret fold(fields, start, (acc, field) => _typed(_variable(acc, field.fieldName), field.fieldType))
+        |> (encoded) => _text(encoded, "]")
 
-fun rddDecls(e: RddEnc, c: List<CgField>): RddEnc =>
-  fold(c, e, (a, x) => rddTy(rddVar(a, x.fieldName), x.fieldType))
-    |> (r) => rddS(r, "]")
+  fun savedNames(saved: List<RParam>): List<String>
+    ret fold(
+        saved, List<String>(),
+        (names, value) => match(value)
+          (local: RpStackVar) => prepend(local.name, names)
+          () => names)
+        |> (names) => sortBy(names, (left, right) => left < right)
 
-# Assign numbers without encoding anything.
-fun rddNumber(e: RddEnc, c: List<String>): RddEnc =>
-  fold(c, e, (a, x) => with a(eSt = rddVarSt(a.eSt, x).st))
+  fun savedLocals(state: _State, saved: List<RParam>): List<_Local>
+    ret fold(
+        saved, List<_Local>(),
+        (locals, value) => match(value)
+          (local: RpStackVar) => prepend(_local(state, local.name, local.fieldType), locals)
+          () => locals)
 
-# One local as (number, text), for the sorted set encodings.
-class [final] RddLocal(lcN: Int, lcText: String)
+  # The deferred saved sets, once every local has its number from an ordered
+  # position; one that appears nowhere else is numbered by name.
+  fun closeSets(start: _Encoding): _Encoding
+    let sets = start.state.sets
+    let numbered = fold(sets, start, (acc, saved) => _numberAll(acc, savedNames(saved)))
+    let state = numbered.state
+    ret _text(numbered, fold(sets, "<", (acc, saved) => acc + _localSet(savedLocals(state, saved))) + ">")
 
-fun rddLocalOf(st: RddSt, name: String, t: CgType): RddLocal
-  let n = match(get(st.stVars, name))
-    (i: Int) => i
-    ()       => -1
-  ret RddLocal(n, rddVarText(n, name) + "Y" + rddType(t))
+  let stackVars = cgFieldsOfOrEmpty(function.fnStackVars)
+  let closed = declarations(_text(encoding, "Fn;["), cgFieldsOfOrEmpty(function.fnParams))
+      |> (encoded) => _literalOrNone(encoded, function.fnForeignSymbol)
+      |> (encoded) => _typed(encoded, function.fnResult)
+      |> (encoded) => _boolean(encoded, function.fnSync)
+      |> (encoded) => _boolean(encoded, function.fnTail)
+      |> (encoded) => _boolean(encoded, function.fnBypassAsync)
+      |> (encoded) => _text(encoded, inlineCode(function.fnInline))
+      |> (encoded) => _boolean(encoded, function.fnFuture)
+      |> (encoded) => fold(function.fnOps, _text(encoded, "["), (acc, op) => _op(acc, nodes, op))
+      |> (encoded) => _text(encoded, "]")
+      |> (encoded) => _numberAll(encoded, map(stackVars, (field) => field.fieldName))
+      |> (encoded) => closeSets(encoded)
+  let state = closed.state
+  ret _text(closed, _localSet(map(stackVars, (field) => _local(state, field.fieldName, field.fieldType))))
 
-# A set of locals: sorted by number, duplicates dropped (a Python set).
-fun rddLocalSet(st: RddSt, ls: List<RddLocal>): String
-  let sorted = sortBy(ls, (a2, b2) => a2.lcN < b2.lcN)
-  ret fold(sorted, (text = "{", last = -2),
-           (acc, l) => l.lcN == acc.last ? acc
-                                          : (text = acc.text + l.lcText, last = l.lcN)).text + "}"
-
-fun rddSetNames(vs: List<RParam>): List<String>
-  ret sortBy(fold(vs, List(), rddAddName), (a2, b2) => a2 < b2)
-
-fun rddAddName(acc: List<String>, v: RParam): List<String> => match(v)
-  (sv: RpStackVar) => prepend(sv.name, acc)
-  (o: RParam)      => acc
-
-fun rddSetLocals(st: RddSt, vs: List<RParam>): List<RddLocal>
-  ret fold(vs, List(), (acc, v) => rddAddLocal(st, acc, v))
-
-fun rddAddLocal(st: RddSt, acc: List<RddLocal>, v: RParam): List<RddLocal> => match(v)
-  (sv: RpStackVar) => prepend(rddLocalOf(st, sv.name, sv.fieldType), acc)
-  (o: RParam)      => acc
-
-fun rddCloseSets(e: RddEnc): RddEnc
-  let sets = e.eSt.stSets
-  let numbered = rddNumberSets(e, sets)
-  let st = numbered.eSt
-  ret RddEnc((numbered.eText + fold(sets, "<",
-                                       (acc, vs) => acc + rddLocalSet(st, rddSetLocals(st, vs))) + ">"),
-             st)
-
-fun rddNumberSets(e: RddEnc, c: List<List<RParam>>): RddEnc =>
-  fold(c, e, (a, x) => rddNumber(a, rddSetNames(x)))
-
-fun rddLocals(e: RddEnc, decls: List<CgField>): RddEnc
-  let st = e.eSt
-  ret RddEnc((e.eText + rddLocalSet(st, map(decls, (d) => rddLocalOf(st, d.fieldName, d.fieldType)))),
-             st)
-
-fun rddGlobal(e: RddEnc, cx: RddCx, g2: CgGlobal): RddEnc
+fun _global(encoding: _Encoding, nodes: _Nodes, variable: CgGlobal): _Encoding
   # Interned string literals are left out of the GC root set by name.
-  let head = rddBool(rddTy(rddS(e, "G;"), g2.globalType), startsWith(g2.globalName, "$strings::"))
-  ret rddNameOpt(rddNameOpt(rddNameOpt(rddParamOpt(head, cx, g2.globalInit),
-                                       cx, 0, g2.globalObjectName),
-                            cx, 1, g2.globalLazyInitFunction),
-                 cx, 2, g2.globalLazyInitFlag)
+  ret _typed(_text(encoding, "G;"), variable.globalType)
+      |> (encoded) => _boolean(encoded, startsWith(variable.globalName, "$strings::"))
+      |> (encoded) => _paramOrNone(encoded, nodes, variable.globalInit)
+      |> (encoded) => _nameOrNone(encoded, nodes, _ObjectNode(), variable.globalObjectName)
+      |> (encoded) => _nameOrNone(encoded, nodes, _FunctionNode(), variable.globalLazyInitFunction)
+      |> (encoded) => _nameOrNone(encoded, nodes, _GlobalNode(), variable.globalLazyInitFlag)
 
-# ── the graph ────────────────────────────────────────────────────────────────
+
+# ══ the graph ═══════════════════════════════════════════════════════════════
 # Shapes are interned as they are made: equal text, equal id.
 
-class [final] RddGraph(gShape: Array<Int>, gRefs: Array<List<Int>>, gPinned: Array<Bool>,
-                       gConflicts: Dict<Int, List<Int>>)
+class [final] _Graph(shapes: Array<Int>, references: Array<List<Int>>, pinned: Array<Bool>,
+    conflicts: Dict<Int, Set<Int>>)
 
-class [final] RddBuild(bIntern: Dict<String, Int>, bNext: Int, bShapes: List<Int>,
-                       bRefs: List<List<Int>>, bPins: RddPins, bStray: Bool)
+class [final] _Build(interned: Dict<String, Int>, next: Int, shapes: List<Int>, references: List<List<Int>>,
+    pins: _Pins, stray: Bool)
 
-fun rddAdd(b: RddBuild, e: RddEnc): RddBuild
-  let st = e.eSt
-  let text = e.eText
-  let refs = st.stRefs
-  ret match(get(b.bIntern, text))
-    (id: Int) => with b(bShapes = append(b.bShapes, id),
-                        bRefs = append(b.bRefs, refs),
-                        bPins = st.stPins,
-                        bStray = st.stStray)
-    ()        => RddBuild(put(b.bIntern, text, b.bNext), b.bNext + 1,
-                          append(b.bShapes, b.bNext), append(b.bRefs, refs),
-                          st.stPins, st.stStray)
+fun _graph(nodes: _Nodes, objects: List<CgObject>, functions: List<CgFunction>, globals: List<CgGlobal>): _Graph
+  fun added(build: _Build, encoding: _Encoding): _Build
+    let state = encoding.state
+    ret match(get(build.interned, encoding.text))
+      (shape: Int) => with build(
+          shapes = append(build.shapes, shape), references = append(build.references, state.references),
+          pins = state.pins, stray = state.stray)
+      () => with build(
+          interned = put(build.interned, encoding.text, build.next), next = build.next + 1,
+          shapes = append(build.shapes, build.next), references = append(build.references, state.references),
+          pins = state.pins, stray = state.stray)
 
-fun rddGraph(cx: RddCx, objs: List<CgObject>, fns: List<CgFunction>,
-             glbs: List<CgGlobal>): RddGraph
-  let b0 = RddBuild(Dict(), 0, List(), List(), RddPins(List(), List()), false)
-  let b1 = fold(objs, b0, (b, o) => rddAdd(b, rddObject(rddStart(b.bPins, b.bStray), cx, o)))
-  let b2 = fold(fns, b1, (b, f) => rddAdd(b, rddFunction(rddStart(b.bPins, b.bStray), cx, f)))
-  let b3 = fold(glbs, b2, (b, g2) => rddAdd(b, rddGlobal(rddStart(b.bPins, b.bStray), cx, g2)))
-  let pinnedNames = fold(b3.bPins.pnNames, setEmpty(), setAdd)
-  ret RddGraph(rddArray(b3.bShapes, cx.cxCount),
-               rddArray(b3.bRefs, cx.cxCount),
-               rddPinned(cx, pinnedNames, b3.bStray, 0, Array<Bool>()),
-               rddConflicts(cx, b3.bPins.pnSeps))
+  # Every node of `group` conflicts with every other.
+  fun apart(conflicts: Dict<Int, Set<Int>>, group: List<Int>): Dict<Int, Set<Int>>
+    ret fold(
+        group, conflicts,
+        (acc, node) => put(
+            acc, node,
+            fold(group, get(acc, node) ?? Set<Int>(), (found, other) => other == node ? found : add(found, other))))
 
-# Which nodes each node must never share a group with: the other leaves of its
-# enum (a dispatch compares their ids), and the other classes of any union an
-# instance test separates it within.
-fun rddConflicts(cx: RddCx, seps: List<List<String>>): Dict<Int, List<Int>>
-  let byParent = rddLeavesByParent(cx, 0, Dict())
-  let withLeaves = fold(values(byParent), Dict(), rddApart)
-  ret fold(seps, withLeaves,
-           (acc, names) => rddApart(acc, rddObjectNodes(cx, sort(Set(names)))))
+  fun [tail] leavesByParent(node: Int, leaves: Dict<String, List<Int>>): Dict<String, List<Int>>
+    if node >= nodes.count
+      ret leaves
+    if !_isLeaf(nodes, node)
+      ret leavesByParent(node + 1, leaves)
+    let parent = nodes.parents[node]
+    ret leavesByParent(node + 1, put(leaves, parent, prepend(node, get(leaves, parent) ?? List<Int>())))
 
-fun [tail] rddLeavesByParent(cx: RddCx, i: Int, acc: Dict<String, List<Int>>
-                             ): Dict<String, List<Int>>
-  if i >= cx.cxCount
-    ret acc
-  if !cx.cxIsLeaf[i]
-    ret rddLeavesByParent(cx, i + 1, acc)
-  let parent = cx.cxParents[i]
-  let have = match(get(acc, parent))
-    (ns: List<Int>) => ns
-    ()              => List<Int>()
-  ret rddLeavesByParent(cx, i + 1, put(acc, parent, prepend(i, have)))
+  fun objectNodes(names: List<String>): List<Int>
+    ret fold(
+        sort(Set(names)), List<Int>(),
+        (found, name) => match(get(nodes.objects, name))
+          (node: Int) => prepend(node, found)
+          () => found)
 
-fun rddObjectNodes(cx: RddCx, names: List<String>): List<Int>
-  ret fold(names, List<Int>(), (acc, n) => rddAddNode(acc, get(cx.cxObj, n)))
+  # Which nodes each node must never share a group with: the other leaves of
+  # its enum (a dispatch compares their ids), and the other classes of any
+  # union an instance test separates it within.
+  fun conflicts(separations: List<List<String>>): Dict<Int, Set<Int>>
+    ret fold(
+        separations, fold(values(leavesByParent(0, Dict())), Dict<Int, Set<Int>>(), apart),
+        (acc, names) => apart(acc, objectNodes(names)))
 
-fun rddAddNode(acc: List<Int>, node: Int|None): List<Int> => match(node)
-  (i: Int) => prepend(i, acc)
-  ()       => acc
+  let built = fold(
+      objects, _Build(Dict(), 0, List(), List(), _Pins(List(), List()), false),
+      (build, object) => added(build, _object(_start(build.pins, build.stray), nodes, object)))
+      |> (build) => fold(
+          functions, build, (acc, function) => added(acc, _function(_start(acc.pins, acc.stray), nodes, function)))
+      |> (build) => fold(
+          globals, build, (acc, variable) => added(acc, _global(_start(acc.pins, acc.stray), nodes, variable)))
+  let pinnedNames = fold(built.pins.names, Set<String>(), (names, name) => add(names, name))
 
-# Every node of `ns` conflicts with every other.
-fun rddApart(acc: Dict<Int, List<Int>>, ns: List<Int>): Dict<Int, List<Int>>
-  ret fold(ns, acc, (acc2, a2) => put(acc2, a2,
-             fold(ns, rddConflictsOf(acc2, a2),
-                  (cs, b2) => b2 == a2 || contains(cs, b2) ? cs : prepend(b2, cs))))
+  # Pinned: an instance-test target or foreign object (by name, objects
+  # only), the entry point, and — after a stray discriminator read — every
+  # leaf.
+  fun isPinned(node: Int): Bool
+    ret match(_kindOf(nodes, node))
+      (:_ObjectNode) => contains(pinnedNames, nodes.names[node]) || built.stray && _isLeaf(nodes, node)
+      (:_FunctionNode) => nodes.names[node] == "__entrypoint__"
+      () => false
 
-fun rddConflictsOf(d: Dict<Int, List<Int>>, i: Int): List<Int> => match(get(d, i))
-  (cs: List<Int>) => cs
-  ()              => List<Int>()
+  ret _Graph(
+      _array(built.shapes), _array(built.references), Array<Bool>(nodes.count, isPinned),
+      conflicts(built.pins.separations))
 
-# Pinned: an instance-test target or foreign object (by name, objects only),
-# the entry point, and — after a stray discriminator read — every leaf.
-fun [tail] rddPinned(cx: RddCx, names: StrSet, stray: Bool, i: Int,
-                     acc: Array<Bool>): Array<Bool>
-  if i >= cx.cxCount
-    ret acc
-  let kind = cx.cxKinds[i]
-  let name = cx.cxNames[i]
-  let p = (kind == 0 && (setHas(names, name) || (stray && cx.cxIsLeaf[i])))
-       || (kind == 1 && name == "__entrypoint__")
-  ret rddPinned(cx, names, stray, i + 1, push(acc, p))
 
-# ── partition refinement ─────────────────────────────────────────────────────
+# ══ partition refinement ════════════════════════════════════════════════════
 
-class [final] RddGroups(grOf: Array<Int>, grCount: Int)
+# Each node's group, and how many groups there are.
+class [final] _Groups(of: Array<Int>, count: Int)
 
-fun rddRefine(cx: RddCx, g: RddGraph): RddGroups
-  let initial = rddNumbered(cx.cxCount,
-                            (i) => g.gPinned[i] ? "p" + String(i) : "s" + String(g.gShape[i]))
-  ret rddRefineLoop(cx, g, initial)
+fun _refine(nodes: _Nodes, graph: _Graph): _Groups
+  fun [tail] refined(groups: _Groups): _Groups
+    let stable = _stable(graph, groups, nodes.count)
+    ret match(_separate(graph, stable, nodes.count))
+      (split: _Groups) => refined(split)
+      () => stable
 
-fun [tail] rddRefineLoop(cx: RddCx, g: RddGraph, groups: RddGroups): RddGroups
-  let stable = rddStable(g, groups, cx.cxCount)
-  ret match(rddSeparate(cx, g, stable))
-    (split: RddGroups) => rddRefineLoop(cx, g, split)
-    ()                 => stable
+  ret refined(
+      _grouped(nodes.count, (node) => graph.pinned[node] ? "p" + String(node) : "s" + String(graph.shapes[node])))
 
-fun [tail] rddStable(g: RddGraph, groups: RddGroups, n: Int): RddGroups
-  let refined = rddNumbered(n,
-                            (i) => String(groups.grOf[i]) + ":"
-                                   + fold(g.gRefs[i], "", (acc, r) => acc + String(groups.grOf[r]) + ","))
-  ret refined.grCount == groups.grCount ? groups : rddStable(g, refined, n)
+# Split groups by the groups of their references until nothing splits.
+fun [tail] _stable(graph: _Graph, groups: _Groups, count: Int): _Groups
+  let refined = _grouped(
+      count,
+      (node) =>
+          String(groups.of[node])
+          + ":"
+          + fold(graph.references[node], "", (acc, reference) => acc + String(groups.of[reference]) + ","))
+  ret refined.count == groups.count ? groups : _stable(graph, refined, count)
 
-# Number nodes 0..n-1 by key, in node order.
-fun rddNumbered(n: Int, key: (:Int): String): RddGroups
-  let out = rddNumberLoop(n, key, 0, Dict(), 0, Array<Int>())
-  ret RddGroups(out.of, out.count)
+# Number nodes 0..count-1 by key, in node order: equal keys, equal group.
+fun _grouped(count: Int, key: (:Int): String): _Groups
+  fun [tail] numbered(node: Int, ids: Dict<String, Int>, next: Int, of: Array<Int>): _Groups
+    if node >= count
+      ret _Groups(of, next)
+    let keyed = key(node)
+    ret match(get(ids, keyed))
+      (id: Int) => numbered(node + 1, ids, next, push(of, id))
+      () => numbered(node + 1, put(ids, keyed, next), next + 1, push(of, next))
 
-fun [tail] rddNumberLoop(n: Int, key: (:Int): String, i: Int, ids: Dict<String, Int>,
-                         next: Int, acc: Array<Int>): (of: Array<Int>, count: Int)
-  if i >= n
-    ret (of = acc, count = next)
-  let k = key(i)
-  ret match(get(ids, k))
-    (id: Int) => rddNumberLoop(n, key, i + 1, ids, next, push(acc, id))
-    ()        => rddNumberLoop(n, key, i + 1, put(ids, k, next), next + 1, push(acc, next))
+  ret numbered(0, Dict(), 0, Array<Int>())
 
 # Split any group holding two nodes that must stay apart — two leaves of one
 # enum, or two classes an instance test tells apart. Each such node, in node
 # order, goes to the first sub-group holding none of its conflicts. None when
-# nothing splits. (The partition, not the walk, is what must agree with Python.)
-fun rddSeparate(cx: RddCx, g: RddGraph, groups: RddGroups): RddGroups|None
-  let placed = rddPlace(g, groups, 0, cx.cxCount, Dict(), false)
-  if !placed.split
+# nothing splits. (The partition, not the walk, is what must agree with
+# Python.)
+fun _separate(graph: _Graph, groups: _Groups, count: Int): _Groups|None
+  fun [tail] free(used: Set<Int>, bucket: Int): Int
+    ret contains(used, bucket) ? free(used, bucket + 1) : bucket
+
+  # A conflict already placed in this node's group holds its bucket.
+  fun taken(buckets: Dict<Int, Int>, node: Int, used: Set<Int>, other: Int): Set<Int>
+    if groups.of[other] != groups.of[node]
+      ret used
+    ret match(get(buckets, other))
+      (bucket: Int) => add(used, bucket)
+      () => used
+
+  fun placed(state: (buckets: Dict<Int, Int>, split: Bool), node: Int): (buckets: Dict<Int, Int>, split: Bool)
+    ret match(get(graph.conflicts, node))
+      (conflicts: Set<Int>) => free(
+          fold(conflicts, Set<Int>(), (used, other) => taken(state.buckets, node, used, other)), 0)
+          |> (bucket) => (buckets = put(state.buckets, node, bucket), split = state.split || bucket > 0)
+      () => state
+
+  let placement = fold(_indices(count), (buckets = Dict<Int, Int>(), split = false), placed)
+  if !placement.split
     ret None
-  ret rddNumbered(cx.cxCount,
-                  (i) => String(groups.grOf[i]) + "/" + String(rddBucketOf(placed.bucket, i)))
+  ret _grouped(count, (node) => String(groups.of[node]) + "/" + String(get(placement.buckets, node) ?? 0))
 
-fun rddBucketOf(bucket: Dict<Int, Int>, i: Int): Int => match(get(bucket, i))
-  (b: Int) => b
-  ()       => 0
 
-fun [tail] rddPlace(g: RddGraph, groups: RddGroups, i: Int, n: Int, bucket: Dict<Int, Int>,
-                    split: Bool): (bucket: Dict<Int, Int>, split: Bool)
-  if i >= n
-    ret (bucket = bucket, split = split)
-  ret match(get(g.gConflicts, i))
-    (cs: List<Int>) => rddPlaceOne(g, groups, i, n, bucket, split, cs)
-    ()              => rddPlace(g, groups, i + 1, n, bucket, split)
+# ══ rewrite: keep the first member of each group, redirect the rest to it ═══
 
-fun rddPlaceOne(g: RddGraph, groups: RddGroups, i: Int, n: Int, bucket: Dict<Int, Int>,
-                split: Bool, cs: List<Int>): (bucket: Dict<Int, Int>, split: Bool)
-  let used = fold(cs, Set<Int>(), (acc, m) => groups.grOf[m] == groups.grOf[i]
-                                                ? rddAddBucket(acc, get(bucket, m))
-                                                : acc)
-  let at = rddFirstFree(used, 0)
-  ret rddPlace(g, groups, i + 1, n, put(bucket, i, at), split || at > 0)
+class [final] _Renames(objects: Dict<String, String>, functions: Dict<String, String>, globals: Dict<String, String>,
+    ids: Dict<Int, Int>, changed: Bool)
 
-# A conflict already placed in this group holds its bucket.
-fun rddAddBucket(acc: Set<Int>, k: Int|None): Set<Int> => match(k)
-  (b: Int) => add(acc, b)
-  ()       => acc
+fun _rewrite(app: CgApp, nodes: _Nodes, objects: List<CgObject>, functions: List<CgFunction>, globals: List<CgGlobal>,
+    groups: _Groups): CgApp
+  fun renamedOrNone(names: Dict<String, String>, name: String|None): String|None
+    ret match(name)
+      (found: String) => get(names, found) ?? found
+      () => None
 
-fun [tail] rddFirstFree(used: Set<Int>, k: Int): Int
-  ret contains(used, k) ? rddFirstFree(used, k + 1) : k
+  # Survivor per group: its first node.
+  let first = fold(
+      groups.of, (first = Dict<Int, Int>(), node = 0),
+      (acc, group) => (
+          first = contains(acc.first, group) ? acc.first : put(acc.first, group, acc.node), node = acc.node + 1)).first
 
-# ── rewrite: keep the first member of each group, redirect the rest to it ────
+  # Every other node is renamed to its survivor; a merged leaf's
+  # discriminator id maps to the survivor's.
+  fun renamed(renames: _Renames, node: Int): _Renames
+    let survivor = get(first, groups.of[node]) ?? node
+    if survivor == node
+      ret renames
+    let name = nodes.names[node]
+    let to = nodes.names[survivor]
+    let ids = nodes.discriminators[node] != 0
+        ? put(renames.ids, nodes.discriminators[node], nodes.discriminators[survivor])
+        : renames.ids
+    ret match(_kindOf(nodes, node))
+      (:_ObjectNode) => with renames(objects = put(renames.objects, name, to), ids = ids, changed = true)
+      (:_FunctionNode) => with renames(functions = put(renames.functions, name, to), ids = ids, changed = true)
+      (:_GlobalNode) => with renames(globals = put(renames.globals, name, to), ids = ids, changed = true)
 
-class [final] RddRenames(rnObj: Dict<String, String>, rnFn: Dict<String, String>,
-                         rnGlb: Dict<String, String>, rnIds: Dict<Int, Int>,
-                         rnAny: Bool)
+  let renames = fold(_indices(nodes.count), _Renames(Dict(), Dict(), Dict(), Dict(), false), renamed)
+  if !renames.changed
+    ret app
 
-fun rddRewrite(a: CgApp, cx: RddCx, objs: List<CgObject>, fns: List<CgFunction>,
-               glbs: List<CgGlobal>, groups: RddGroups): CgApp
-  let rn = rddRenames(cx, groups)
-  if !rn.rnAny
-    ret a
-  ret appOf(map(filter(fns, (f) => get(rn.rnFn, f.fnName) is None),
-                (f) => rddRenameFunction(rn, f)),
-            map(filter(objs, (o) => get(rn.rnObj, o.objName) is None),
-                (o) => rddRenameObject(rn, o)),
-            map(filter(glbs, (g2) => get(rn.rnGlb, g2.globalName) is None),
-                (g2) => rddRenameGlobal(rn, g2)))
+  # Applied bottom-up by rpReplaceParams: each node sees its children renamed.
+  fun renamedParam(param: RParam): RParam
+    ret match(param)
+      (:RpGlobalFunction(external = *true)) => param
+      (function: RpGlobalFunction) => with function(name = get(renames.functions, function.name) ?? function.name)
+      (variable: RpGlobalVar) => with variable(name = get(renames.globals, variable.name) ?? variable.name)
+      (reference: RpStaticObjectRef) => with reference(name = get(renames.globals, reference.name) ?? reference.name)
+      (check: RpObjVtableEq) => with check(className = renamedOrNone(renames.objects, check.className))
+      (read: RpObjectField) => with read(objectName = get(renames.objects, read.objectName) ?? read.objectName)
+      (element: RpArrayElement) => with element(
+          objectName = get(renames.objects, element.objectName) ?? element.objectName)
+      (offset: RpFieldOffset) => with offset(objectName = get(renames.objects, offset.objectName) ?? offset.objectName)
+      (compare: RpIntEqConst(value = :RpVtableDiscriminator)) => match(get(renames.ids, compare.constVal))
+        (id: Int) => with compare(constVal = id)
+        () => param
+      () => param
 
-# Survivor per group: its first node. Every other node is renamed to it; a
-# merged leaf's discriminator id maps to the survivor's.
-fun rddRenames(cx: RddCx, groups: RddGroups): RddRenames
-  let first = rddFirsts(groups, cx.cxCount, 0, Dict())
-  ret rddRenameLoop(cx, groups, first, 0, RddRenames(Dict(), Dict(), Dict(), Dict(), false))
+  fun renamedOp(op: Op): Op
+    ret match(opReplaceParams(op, renamedParam))
+      (allocation: OpNewObject) => with allocation(
+          newObjName = get(renames.objects, allocation.newObjName) ?? allocation.newObjName)
+      (other: Op) => other
 
-fun [tail] rddFirsts(groups: RddGroups, n: Int, i: Int, first: Dict<Int, Int>): Dict<Int, Int>
-  if i >= n
-    ret first
-  let gr = groups.grOf[i]
-  ret rddFirsts(groups, n, i + 1, get(first, gr) is None ? put(first, gr, i) : first)
+  fun renamedObject(object: CgObject): CgObject
+    ret with object(
+        objExtends = map(object.objExtends, (name) => get(renames.objects, name) ?? name),
+        objFunctions = map(
+            object.objFunctions,
+            (slot) => with slot(slotGlobalName = get(renames.functions, slot.slotGlobalName) ?? slot.slotGlobalName)))
 
-fun [tail] rddRenameLoop(cx: RddCx, groups: RddGroups, first: Dict<Int, Int>, i: Int,
-                         rn: RddRenames): RddRenames
-  if i >= cx.cxCount
-    ret rn
-  let s = match(get(first, groups.grOf[i]))
-    (n: Int) => n
-    ()       => i
-  if s == i
-    ret rddRenameLoop(cx, groups, first, i + 1, rn)
-  let name = cx.cxNames[i]
-  let to = cx.cxNames[s]
-  let kind = cx.cxKinds[i]
-  let ids = cx.cxDisc[i] != 0 ? put(rn.rnIds, cx.cxDisc[i], cx.cxDisc[s]) : rn.rnIds
-  let next = kind == 0 ? with rn(rnObj = put(rn.rnObj, name, to), rnIds = ids, rnAny = true)
-           : kind == 1 ? with rn(rnFn = put(rn.rnFn, name, to), rnIds = ids, rnAny = true)
-           : with rn(rnGlb = put(rn.rnGlb, name, to), rnIds = ids, rnAny = true)
-  ret rddRenameLoop(cx, groups, first, i + 1, next)
+  fun renamedGlobal(variable: CgGlobal): CgGlobal
+    let init = match(variable.globalInit)
+      (value: RParam) => rpReplaceParams(value, renamedParam)
+      () => None
+    ret with variable(
+        globalInit = init, globalObjectName = renamedOrNone(renames.objects, variable.globalObjectName),
+        globalLazyInitFunction = renamedOrNone(renames.functions, variable.globalLazyInitFunction),
+        globalLazyInitFlag = renamedOrNone(renames.globals, variable.globalLazyInitFlag))
 
-fun rddTo(d: Dict<String, String>, name: String): String => match(get(d, name))
-  (x: String) => x
-  ()          => name
-
-fun rddToOpt(d: Dict<String, String>, name: String|None): String|None => match(name)
-  (x: String) => rddTo(d, x)
-  ()          => None
-
-fun rddRenameObject(rn: RddRenames, o: CgObject): CgObject
-  ret with o(objExtends = map(o.objExtends, (x) => rddTo(rn.rnObj, x)),
-             objFunctions = map(o.objFunctions, (sl) => with sl(slotGlobalName = rddTo(rn.rnFn, sl.slotGlobalName))))
-
-fun rddRenameFunction(rn: RddRenames, f: CgFunction): CgFunction
-  ret cgFunctionWith(f, map(f.fnOps, (op) => rddRenameOp(rn, op)), f.fnStackVars)
-
-fun rddRenameOp(rn: RddRenames, op: Op): Op
-  let renamed = opReplaceParams(op, (p) => rddRenameParam(rn, p))
-  ret match(renamed)
-    (x: OpNewObject) => with x(newObjName = rddTo(rn.rnObj, x.newObjName))
-    (o: Op)          => renamed
-
-fun rddRenameGlobal(rn: RddRenames, g2: CgGlobal): CgGlobal
-  ret with g2(globalInit = rddRenameInit(rn, g2.globalInit),
-              globalObjectName = rddToOpt(rn.rnObj, g2.globalObjectName),
-              globalLazyInitFunction = rddToOpt(rn.rnFn, g2.globalLazyInitFunction),
-              globalLazyInitFlag = rddToOpt(rn.rnGlb, g2.globalLazyInitFlag))
-
-fun rddRenameInit(rn: RddRenames, init: RParam|None): RParam|None => match(init)
-  (x: RParam) => rpReplaceParams(x, (p) => rddRenameParam(rn, p))
-  ()          => None
-
-# Applied bottom-up by rpReplaceParams: each node sees its children renamed.
-fun rddRenameParam(rn: RddRenames, p: RParam): RParam => match(p)
-  (x: RpGlobalFunction)  => x.external ? p
-                              : with x(name = rddTo(rn.rnFn, x.name))
-  (x: RpGlobalVar)       => with x(name = rddTo(rn.rnGlb, x.name))
-  (x: RpStaticObjectRef) => RpStaticObjectRef(rddTo(rn.rnGlb, x.name))
-  (x: RpObjVtableEq)     => with x(className = rddToOpt(rn.rnObj, x.className))
-  (x: RpObjectField)     => with x(objectName = rddTo(rn.rnObj, x.objectName))
-  (x: RpArrayElement)    => with x(objectName = rddTo(rn.rnObj, x.objectName))
-  (x: RpFieldOffset)     => with x(objectName = rddTo(rn.rnObj, x.objectName))
-  (x: RpIntEqConst)      => match(x.value)
-    (vd: RpVtableDiscriminator) => match(get(rn.rnIds, x.constVal))
-      (id: Int) => with x(constVal = id)
-      ()        => p
-    (o: RParam)                 => p
-  (o: RParam)            => p
+  ret appOf(
+      map(
+          filter(functions, (function) => !contains(renames.functions, function.fnName)),
+          (function) => cgFunctionWith(function, map(function.fnOps, renamedOp), function.fnStackVars)),
+      map(filter(objects, (object) => !contains(renames.objects, object.objName)), renamedObject),
+      map(filter(globals, (variable) => !contains(renames.globals, variable.globalName)), renamedGlobal))
