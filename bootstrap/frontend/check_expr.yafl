@@ -4,19 +4,20 @@
 # LAYOUT: each node kind's own check lives with the rest of that node in
 # bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
 # helpers several node kinds share.
-namespace Bootstrap::Frontend
+namespace Bootstrap::Frontend::CheckExpr
 
 import System
 import System::Containers
 
-import Bootstrap::Resolve::Resolver
-import Bootstrap::StdlibCandidates
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Narrowed
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Nodes
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 
@@ -25,52 +26,49 @@ import Bootstrap::Types::CheckTypes
 # Duplicate-route resolutions of one statement are ONE candidate here (only in
 # check — compile/get_type keep the raw multiplicity as an unresolved signal).
 
-fun dedupeStrs(ss: List<String>) => ddsLoop(ss, List())
+fun dedupeStrs(ss: List<String>) => _ddsLoop(ss, List())
+fun _ddsLoop(ss: List<String>, acc: List<String>) => fold(ss, acc, addNameOnce)
 
-fun ddsLoop(ss: List<String>, acc: List<String>) =>
-  fold(ss, acc, addNameOnce)
 
 # ── DotExpression ───────────────────────────────────────────────────────────
 
-fun checkDot(d: PeDot, r, expected: Spec|None) => match(exprType(d.base, r))
-  (t2: STuple) => match(dotTupleEntry(d, t2.stEntries))
-    (i: Int) => noErrs()
-    ()       => oneErr(d.peLine, "Could not find field " + d.member)
-  (c2: SClass) => checkClassDot(d, c2, r, expected)
-  (e2: SEnum)  => checkEnumDot(d, e2, r)
-  ()           => noErrs()
+fun checkDot(d: PeDot, r, expected: Spec|None)
+  ret match(exprType(d.base, r))
+    (t2: STuple) => match(dotTupleEntry(d, t2.stEntries))
+      (i: Int) => noErrs()
+      () => oneErr(d.peLine, "Could not find field " + d.member)
+    (c2: SClass) => _checkClassDot(d, c2, r, expected)
+    (e2: SEnum) => _checkEnumDot(d, e2, r)
+    () => noErrs()
 
-fun checkClassDot(d: PeDot, c2: SClass, r, expected: Spec|None) => match(soleItem(findType(r, c2.scName)))
-  (f: Found) => match(f.fStmt)
-    (cs: PsClass) => classDotErrs(d, classFindData(cs, r, d.member), c2.scName, r, expected)
-    (o: PStmt)    => noErrs()
-  ()         => noErrs()
+fun _checkClassDot(d: PeDot, c2: SClass, r, expected: Spec|None)
+  ret match(soleItem(findType(r, c2.scName)))
+    (f: Found) => match(f.fStmt)
+      (cs: PsClass) => _classDotErrs(d, classFindData(cs, r, d.member), c2.scName, r, expected)
+      (o: PStmt) => noErrs()
+    () => noErrs()
 
-fun classDotErrs(d: PeDot, datas: List<Found>, owner: String, r: Resolver,
-                 expected: Spec|None)
+fun _classDotErrs(d: PeDot, datas: List<Found>, owner: String, r: Resolver, expected: Spec|None)
   if isEmpty(datas)
     ret oneErr(d.peLine, "Could not find a field named " + d.member)
   let narrowed = narrowedByCall(datas, expected, r)
   if isEmpty(narrowed)
     ret noMatchErrs(d.peLine, d.member, expected, datas)
   if isMoreThanOne(narrowed)
-    ret shapeKnown(expected)
-      ? oneErr(d.peLine, "Ambiguous reference to field named " + d.member)
-      : noErrs()
-  ret memberPrivacy(d, owner, r)
+    ret shapeKnown(expected) ? oneErr(d.peLine, "Ambiguous reference to field named " + d.member) : noErrs()
+  ret _memberPrivacy(d, owner, r)
 
 # A member's namespace is its class's or enum's (#17).
-fun memberPrivacy(d: PeDot, owner: String, r: Resolver): Set<PErr>
+fun _memberPrivacy(d: PeDot, owner: String, r: Resolver): Set<PErr>
   let ownerNs = namespaceOf(owner)
-  ret canSee(viewerNamespace(r), ownerNs, d.member)
-    ? noErrs()
-    : oneErr(d.peLine, privateMessage(d.member, ownerNs))
+  ret canSee(viewerNamespace(r), ownerNs, d.member) ? noErrs() : oneErr(d.peLine, privateMessage(d.member, ownerNs))
 
-fun checkEnumDot(d: PeDot, e2: SEnum, r)
+fun _checkEnumDot(d: PeDot, e2: SEnum, r)
   ret match(enumMember(r, e2, d.member))
-    (h: NfHit)        => memberPrivacy(d, e2.seRoot, r)
+    (h: NfHit) => _memberPrivacy(d, e2.seRoot, r)
     (a2: NfAmbiguous) => oneErr(d.peLine, "Ambiguous reference to field named " + d.member)
-    (m: NfMiss)       => oneErr(d.peLine, "Could not find field " + d.member)
+    (m: NfMiss) => oneErr(d.peLine, "Could not find field " + d.member)
+
 
 # ── CallExpression ──────────────────────────────────────────────────────────
 # The argument tuple checks against the RESOLVED parameter shape; sub-errors
@@ -84,31 +82,34 @@ fun checkEnumDot(d: PeDot, e2: SEnum, r)
 
 # _type_str: a source-shaped rendering for diagnostics — never the internal
 # spec name.
-fun typeStr(ts: Spec|None) => match(ts)
-  (t2: Spec) => typeStrOf(t2)
-  ()         => "unknown"
+fun typeStr(ts: Spec|None)
+  ret match(ts)
+    (t2: Spec) => _typeStrOf(t2)
+    () => "unknown"
 
-fun typeStr2(ts) => typeStrOf(ts)
+fun typeStr2(ts) => _typeStrOf(ts)
 
-fun typeStrOf(t2) => match(t2)
-  (b: SBuiltin)      => builtinStr(b.sbName)
-  (n: SNamed)        => specName(n.snName, n.snParams)
-  (tp: STuple)       => "(" + joinTypeStrs(tp.stEntries, "") + ")"
-  (cm: SCombination) => joinMemberStrs(cm.scTypes, "")
-  (cl: SCallable)    => typeStr(cl.scParams2) + ": " + typeStr(cl.scResult)
-  (c: SClass)        => specName(c.scName, c.scParams)
-  (g2: SGeneric)     => bareOfUnique(g2.sgName)
-  # Without the root name an enum rendered as the literal "EnumSpec" — the
-  # internal class name these strings exist to avoid. List, Option and
-  # Result are all enums, so it was the common case. A level is named as
-  # itself: `Pay1`, never its root `Payload` — they are different types.
-  (e2: SEnum)        => specName(levelName(e2), e2.seParams)
-  (af: SArrayField)  => "ArrayFieldSpec"
-  (ls: SLazyStub)    => "LazyStubSpec"
+fun _typeStrOf(t2)
+  ret match(t2)
+    (b: SBuiltin) => _builtinStr(b.sbName)
+    (n: SNamed) => specName(n.snName, n.snParams)
+    (tp: STuple) => "(" + _joinTypeStrs(tp.stEntries, "") + ")"
+    (cm: SCombination) => _joinMemberStrs(cm.scTypes, "")
+    (cl: SCallable) => typeStr(cl.scParams2) + ": " + typeStr(cl.scResult)
+    (c: SClass) => specName(c.scName, c.scParams)
+    (g2: SGeneric) => bareOfUnique(g2.sgName)
+    # Without the root name an enum rendered as the literal "EnumSpec" — the
+    # internal class name these strings exist to avoid. List, Option and
+    # Result are all enums, so it was the common case. A level is named as
+    # itself: `Pay1`, never its root `Payload` — they are different types.
+    (e2: SEnum) => specName(_levelName(e2), e2.seParams)
+    (af: SArrayField) => "ArrayFieldSpec"
+    (ls: SLazyStub) => "LazyStubSpec"
 
-fun levelName(e2: SEnum): String => match(head(takeLastOne(e2.sePath)))
-  (n: String) => n
-  ()          => e2.seRoot
+fun _levelName(e2: SEnum): String
+  ret match(head(takeLastOne(e2.sePath)))
+    (n: String) => n
+    () => e2.seRoot
 
 # A declared type's name as the author would write it: no namespace, no
 # unique-name hash, and a monomorphised specialisation shown with its argument
@@ -116,69 +117,62 @@ fun levelName(e2: SEnum): String => match(head(takeLastOne(e2.sePath)))
 fun specName(name, params: List<Spec>)
   let bare = bareOfUnique(name)
   let gi = find(bare, "$generic$")
-  let head2 = beforeHash(gi < 0 ? bare : slice(bare, 0, gi))
-  let args = isEmpty(params)
-    ? (gi < 0 ? "" : joinMangledArgs(split(slice(bare, gi + 9,
-                                                       length(bare)), "_"), ""))
-    : joinArgStrs(params, "")
+  let head2 = _beforeHash(gi < 0 ? bare : slice(bare, 0, gi))
+  let args = isEmpty(params) ? (gi < 0 ? "" : _joinMangledArgs(split(slice(bare, gi + 9, length(bare)), "_"), ""))
+      : _joinArgStrs(params, "")
   ret args == "" ? head2 : head2 + "<" + args + ">"
 
-fun beforeHash(s2) => find(s2, "@") < 0 ? s2 : slice(s2, 0, find(s2, "@"))
+fun _beforeHash(s2) => find(s2, "@") < 0 ? s2 : slice(s2, 0, find(s2, "@"))
+fun _joinArgStrs(ps: List<Spec>, acc) => fold(ps, acc, (a, x) => a == "" ? _typeStrOf(x) : a + ", " + _typeStrOf(x))
 
-fun joinArgStrs(ps: List<Spec>, acc) =>
-  fold(ps, acc, (a, x) => a == "" ? typeStrOf(x) : a + ", " + typeStrOf(x))
+fun _joinMangledArgs(as2: List<String>, acc) => fold(
+    as2, acc, (a, x) => x == "" ? a : a == "" ? _builtinStr(_beforeHash(x)) : a + ", " + _builtinStr(_beforeHash(x)))
 
-fun joinMangledArgs(as2: List<String>, acc) =>
-  fold(as2, acc, (a, x) => x == ""
-    ? a
-    : (a == ""
-                        ? builtinStr(beforeHash(x))
-                        : a + ", " + builtinStr(beforeHash(x))))
+fun _builtinStr(name)
+  ret name == "bigint" ? "Int"
+      : name == "int8" ? "Int8"
+      : name == "int16" ? "Int16"
+      : name == "int32" ? "Int32"
+      : name == "int64" ? "Int64"
+      : name == "float32" ? "Float32"
+      : name == "float64" ? "Float64"
+      : name == "bool" ? "Bool"
+      : name == "str" ? "String"
+      : name
 
-fun builtinStr(name) => name == "bigint" ? "Int"
-  : name == "int8" ? "Int8"
-  : name == "int16" ? "Int16"
-  : name == "int32" ? "Int32"
-  : name == "int64" ? "Int64"
-  : name == "float32" ? "Float32"
-  : name == "float64" ? "Float64"
-  : name == "bool" ? "Bool"
-  : name == "str" ? "String"
-  : name
+fun _joinTypeStrs(es: List<SEntry>, acc) => fold(
+    es, acc, (a, x) => a == "" ? typeStr(x.seType) : a + ", " + typeStr(x.seType))
 
-fun joinTypeStrs(es: List<SEntry>, acc) =>
-  fold(es, acc, (a, x) => a == "" ? typeStr(x.seType) : a + ", " + typeStr(x.seType))
+fun _joinMemberStrs(ms: List<Spec>, acc) => fold(ms, acc, (a, x) => a == "" ? _typeStrOf(x) : a + " | " + _typeStrOf(x))
 
-fun joinMemberStrs(ms: List<Spec>, acc) =>
-  fold(ms, acc, (a, x) => a == "" ? typeStrOf(x) : a + " | " + typeStrOf(x))
 
 # ── the rest ────────────────────────────────────────────────────────────────
 
 # Declaration order, which is the order the shadowing check reports in.
-fun bindingLets(ss: List<PStmt>, acc: List<PStmt>) =>
-  fold(ss, acc, bindingLetsStep)
+fun bindingLets(ss: List<PStmt>, acc: List<PStmt>) => fold(ss, acc, _bindingLetsStep)
 
-fun bindingLetsStep(a: List<PStmt>, x: PStmt) => match(x)
-  (d: PsDestructure) => concat(a, flattenParams(x))
-  (let2: PsLet) => append(a, x)
-  (o: PStmt) => a
+fun _bindingLetsStep(a: List<PStmt>, x: PStmt)
+  ret match(x)
+    (d: PsDestructure) => concat(a, flattenParams(x))
+    (let2: PsLet) => append(a, x)
+    (o: PStmt) => a
 
 # Every name a NamedExpression references anywhere inside (referenced_names):
 # a structural scan, one callback. A name set, membership-tested by its reader.
-fun referencedNames(x: PExpr, acc: List<String>): List<String> =>
-  walkExpr(x, emptyResolver, acc, referencedNamesWalk()).s
+fun referencedNames(x: PExpr, acc: List<String>): List<String>
+  ret walkExpr(x, emptyResolver, acc, referencedNamesWalk()).s
 
-fun referencedInStmt(st: PStmt, acc: List<String>): List<String> =>
-  walkStmt(st, emptyResolver, acc, referencedNamesWalk()).s
+fun referencedInStmt(st: PStmt, acc: List<String>): List<String>
+  ret walkStmt(st, emptyResolver, acc, referencedNamesWalk()).s
 
-fun referencedNamesWalk(): Walk<List<String>> =>
-  Walk<List<String>>((a, _r, x) => (s = referencedName(x, a), r = None),
-                     wkNoStmt<List<String>>, wkNoSpec<List<String>>)
+fun referencedNamesWalk(): Walk<List<String>>
+  ret Walk<List<String>>(
+      (a, _r, x) => (s = _referencedName(x, a), r = None), wkNoStmt<List<String>>, wkNoSpec<List<String>>)
 
-fun referencedName(x: PExpr, acc: List<String>): List<String> => match(x)
-  (nm: PeName) => prepend(nm.refName, acc)
-  (o: PExpr)   => acc
-
+fun _referencedName(x: PExpr, acc: List<String>): List<String>
+  ret match(x)
+    (nm: PeName) => prepend(nm.refName, acc)
+    (o: PExpr) => acc
 # ── `with` — only reached when the frontend could not expand it ─────────────
 # Mirrors WithExpression.check byte for byte (parity of diagnostics).
 

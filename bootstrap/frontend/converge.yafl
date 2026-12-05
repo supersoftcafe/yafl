@@ -16,7 +16,7 @@
 # Failure to converge is a COMPILER BUG, not a program error — it means some
 # compile() is not idempotent, rewriting its node differently every time it is
 # asked. Saying so plainly beats looping forever.
-namespace Bootstrap::Frontend
+namespace Bootstrap::Frontend::Converge
 
 import System
 import System::Containers
@@ -25,6 +25,8 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes
 import Bootstrap::Resolve::Resolver
@@ -32,9 +34,7 @@ import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 
-
 let [const] MAX_COMPILE_ITERATIONS: Int = 100
-
 # Watch for a cycle only after this many passes. Convergence is linear in
 # chain depth and the whole port settles in 15, so anything still moving here
 # is not settling — and until here the loop pays no comparison for the watch.
@@ -45,11 +45,10 @@ enum Converged
   enum CvDiverged(cvLast: List<PStmt>, cvErrs: Set<PErr>)
 
 fun converge(statements) => converge(statements, None)
-
 # `base`, when given, is the root of the libraries beneath these statements,
 # converged already (#136): each pass's root sits on it, and only
 # `statements` compile and are compared.
-fun converge(statements, base: RRoot|None) => convergeLoop(statements, statements, statements, 1, 1, 0, base)
+fun converge(statements, base: RRoot|None) => _convergeLoop(statements, statements, statements, 1, 1, 0, base)
 
 # Inference can CYCLE: two parameters each narrow to what the other's previous
 # answer allows, then both widen when those answers disagree, for ever.
@@ -57,29 +56,30 @@ fun converge(statements, base: RRoot|None) => convergeLoop(statements, statement
 # tortoise, and once the hare has travelled `window` passes the tortoise jumps
 # to it and the window doubles — so a cycle of ANY period closes against it,
 # not merely the short ones. The two consecutive trees then name what flips.
-fun [tail] convergeLoop(statements, previous, snapshot, pass, window, distance, base: RRoot|None): Converged
+fun [tail] _convergeLoop(statements, previous, snapshot, pass, window, distance, base: RRoot|None): Converged
   if pass > MAX_COMPILE_ITERATIONS
-    ret CvDiverged(statements, flipErrs(previous, statements, limitClue()))
-  let next = compilePass(statements, base)
+    ret CvDiverged(statements, _flipErrs(previous, statements, _limitClue()))
+  let next = _compilePass(statements, base)
   if eqStmts(next, statements)
     ret CvOk(next, pass)
   # The watch costs a whole-tree comparison per pass, so it starts only once
   # settling has plainly failed: the tortoise trails the newest tree until
   # then, and a program that converges never pays for it at all.
   if pass < CYCLE_WATCH_FROM
-    ret convergeLoop(next, statements, next, pass + 1, 1, 0, base)
-  ret eqStmts(next, snapshot)
-    ? CvDiverged(next, flipErrs(statements, next, cycleClue()))
-    : distance + 1 == window
-      ? convergeLoop(next, statements, next, pass + 1, window * 2, 0, base)
-      : convergeLoop(next, statements, snapshot, pass + 1, window, distance + 1, base)
+    ret _convergeLoop(next, statements, next, pass + 1, 1, 0, base)
+  ret eqStmts(next, snapshot) ? CvDiverged(next, _flipErrs(statements, next, _cycleClue()))
+      : distance + 1 == window ? _convergeLoop(next, statements, next, pass + 1, window * 2, 0, base)
+      : _convergeLoop(next, statements, snapshot, pass + 1, window, distance + 1, base)
 
-fun cycleClue() => "Compile loop cycles without settling. This is a compiler bug — "
-                 + "a compile() pass is not idempotent."
+fun _cycleClue() =>
+    "Compile loop cycles without settling. This is a compiler bug — " + "a compile() pass is not idempotent."
 
-fun limitClue() => "Compile loop failed to converge after "
-                 + String(MAX_COMPILE_ITERATIONS) + " iterations. This is a compiler "
-                 + "bug — a compile() pass is not idempotent."
+fun _limitClue()
+  ret "Compile loop failed to converge after "
+      + String(MAX_COMPILE_ITERATIONS)
+      + " iterations. This is a compiler "
+      + "bug — a compile() pass is not idempotent."
+
 
 # ── what flips ───────────────────────────────────────────────────────────────
 # compiler.py::__flip_errors. Walk two trees of one cycle in lockstep and name
@@ -89,81 +89,80 @@ fun limitClue() => "Compile loop failed to converge after "
 # pruned. Nothing inferred flipping means a compile() that is not idempotent —
 # the compiler's own bug, reported as such.
 
-fun flipErrs(before: List<PStmt>, after: List<PStmt>, otherwise: String): Set<PErr>
-  let found = flipStmts(before, after, noErrs())
-  ret isEmpty(found)
-    ? oneErr(movedLine(before, after), otherwise)
-    : found
+fun _flipErrs(before: List<PStmt>, after: List<PStmt>, otherwise: String): Set<PErr>
+  let found = _flipStmts(before, after, noErrs())
+  ret isEmpty(found) ? oneErr(_movedLine(before, after), otherwise) : found
 
 # The line of the first statement that differs, walking the two in step.
-fun movedLine(as2: List<PStmt>, bs: List<PStmt>): PLine =>
-  zipFold<PStmt, PStmt, PLine|None>(as2, bs, None, movedStep) ?? syntheticLine("none", 0, 0)
+fun _movedLine(as2: List<PStmt>, bs: List<PStmt>): PLine
+  ret zipFold<PStmt, PStmt, PLine|None>(as2, bs, None, _movedStep) ?? syntheticLine("none", 0, 0)
 
-fun movedStep(found: PLine|None, a: PStmt, b: PStmt) => found ?? (eqStmt(a, b) ? None : a.psLine)
+fun _movedStep(found: PLine|None, a: PStmt, b: PStmt) => found ?? (eqStmt(a, b) ? None : a.psLine)
 
-fun flipStmts(as2: List<PStmt>, bs: List<PStmt>, acc: Set<PErr>): Set<PErr> =>
-  zipFold(as2, bs, acc, (errs, a, b) => flipStmt(a, b, errs))
+fun _flipStmts(as2: List<PStmt>, bs: List<PStmt>, acc: Set<PErr>): Set<PErr>
+  ret zipFold(as2, bs, acc, (errs, a, b) => _flipStmt(a, b, errs))
 
-fun flipStmt(a: PStmt, b: PStmt, acc: Set<PErr>): Set<PErr>
-  ret eqStmt(a, b) ? acc : match(a, b)
-    (fa: PsFun, fb: PsFun)                     => flipFun(fa, fb, acc)
-    (ca: PsClass, cb: PsClass)                 => flipStmts(ca.cMembers, cb.cMembers, acc)
-    (ia: PsTraitInstance, ib: PsTraitInstance) => flipStmts(ia.tiMembers, ib.tiMembers, acc)
-    ()                                         => acc
+fun _flipStmt(a: PStmt, b: PStmt, acc: Set<PErr>): Set<PErr>
+  ret eqStmt(a, b) ? acc
+      : match(a, b)
+        (fa: PsFun, fb: PsFun) => _flipFun(fa, fb, acc)
+        (ca: PsClass, cb: PsClass) => _flipStmts(ca.cMembers, cb.cMembers, acc)
+        (ia: PsTraitInstance, ib: PsTraitInstance) => _flipStmts(ia.tiMembers, ib.tiMembers, acc)
+        () => acc
 
-fun flipFun(a: PsFun, b: PsFun, acc: Set<PErr>): Set<PErr>
+fun _flipFun(a: PsFun, b: PsFun, acc: Set<PErr>): Set<PErr>
   let rets = a.fRetInferred && b.fRetInferred
-    ? flipSpec(a.psLine, "Return type of '" + simpleName(a.fName) + "'",
-               a.fRet, b.fRet, acc)
-    : acc
-  let prms = flipParams(flattenParams(a.fParams), flattenParams(b.fParams),
-                        simpleName(a.fName), rets)
-  ret flipStmts(bodyStmts(a), bodyStmts(b), prms)
+      ? _flipSpec(a.psLine, "Return type of '" + simpleName(a.fName) + "'", a.fRet, b.fRet, acc)
+      : acc
+  let prms = _flipParams(flattenParams(a.fParams), flattenParams(b.fParams), simpleName(a.fName), rets)
+  ret _flipStmts(_bodyStmts(a), _bodyStmts(b), prms)
 
-fun flipParams(as2: List<PStmt>, bs: List<PStmt>, owner: String, acc: Set<PErr>): Set<PErr> =>
-  zipFold(as2, bs, acc, (errs, a, b) => flipParam(a, b, owner, errs))
+fun _flipParams(as2: List<PStmt>, bs: List<PStmt>, owner: String, acc: Set<PErr>): Set<PErr>
+  ret zipFold(as2, bs, acc, (errs, a, b) => _flipParam(a, b, owner, errs))
 
-fun flipParam(a: PStmt, b: PStmt, owner: String, acc: Set<PErr>): Set<PErr> => match(a, b)
-  (pa: PsLet, pb: PsLet) => pa.lTypeInferred && pb.lTypeInferred
-               ? flipSpec(pa.psLine, "Parameter '" + simpleName(pa.lName) + "' of '" + owner + "'",
-                          pa.lType, pb.lType, acc)
-               : acc
-  ()                     => acc
+fun _flipParam(a: PStmt, b: PStmt, owner: String, acc: Set<PErr>): Set<PErr>
+  ret match(a, b)
+    (pa: PsLet, pb: PsLet) =>
+        pa.lTypeInferred && pb.lTypeInferred
+        ? _flipSpec(pa.psLine, "Parameter '" + simpleName(pa.lName) + "' of '" + owner + "'", pa.lType, pb.lType, acc)
+        : acc
+    () => acc
 
-fun flipSpec(lr: PLine, what: String, was: Spec|None, now: Spec|None,
-             acc: Set<PErr>): Set<PErr> => match(was, now)
-  (w: Spec, n: Spec) => eqSpec(w, n) ? acc : union(acc, flipErr(lr, what, typeView(w), typeView(n)))
-  ()                 => acc
+fun _flipSpec(lr: PLine, what: String, was: Spec|None, now: Spec|None, acc: Set<PErr>): Set<PErr>
+  ret match(was, now)
+    (w: Spec, n: Spec) => eqSpec(w, n) ? acc : union(acc, _flipErr(lr, what, _typeView(w), _typeView(n)))
+    () => acc
 
 # Sorted: which of the two the cycle happens to be caught on is an accident of
 # the detecting pass, and the message must not say so.
-fun flipErr(lr: PLine, what: String, a: String, b: String): Set<PErr>
+fun _flipErr(lr: PLine, what: String, a: String, b: String): Set<PErr>
   let one = a < b ? a : b
   let other = a < b ? b : a
-  ret oneErr(lr, what + " alternates between '" + one + "' and '" + other
-                 + "' across compile passes — declare it")
+  ret oneErr(lr, what + " alternates between '" + one + "' and '" + other + "' across compile passes — declare it")
 
 # Each level of an enum is a distinct type, and root-versus-variant is what
 # usually flips — `typeStr` names both by the root, so name the level.
-fun typeView(sp: Spec): String => match(sp)
-  (e2: SEnum) => match(head(takeLastOne(e2.sePath)))
-    (level: String) => specName(level, List())
-    ()              => typeStr2(sp)
-  (o: Spec)   => typeStr2(sp)
+fun _typeView(sp: Spec): String
+  ret match(sp)
+    (e2: SEnum) => match(head(takeLastOne(e2.sePath)))
+      (level: String) => specName(level, List())
+      () => typeStr2(sp)
+    (o: Spec) => typeStr2(sp)
 
-fun bodyStmts(f: PsFun): List<PStmt> => match(f.fBody)
-  (bk: PeBlock) => bk.blockStmts
-  ()            => List()
+fun _bodyStmts(f: PsFun): List<PStmt>
+  ret match(f.fBody)
+    (bk: PeBlock) => bk.blockStmts
+    () => List()
 
 # One pass: every statement compiles against a resolver over the CURRENT set,
 # and the extra statements it creates join the set for the next pass. No
 # statement sees another's output within a pass, so they compile in parallel.
-fun compilePass(statements, base: RRoot|None): List<PStmt>
+fun _compilePass(statements, base: RRoot|None): List<PStmt>
   let r = rootResolver(statements, base)
   ret powerMap(statements, (st: PStmt) => compileStmt(st, scopeResolver(st, r), None))
-    |> (outs) => passLoop(outs, List())
+      |> (outs) => _passLoop(outs, List())
 
 # Each statement's own output, then whatever it hoisted out beside itself:
 # this is the program's statement order, so a builder, not a set.
-fun passLoop(os: List<StmtOut>, acc: List<PStmt>): List<PStmt> =>
-  fold(os, acc, (out, o) => concat(addStmt(out, o.soStmt), o.soExtra))
+fun _passLoop(os: List<StmtOut>, acc: List<PStmt>): List<PStmt>
+  ret fold(os, acc, (out, o) => concat(addStmt(out, o.soStmt), o.soExtra))
