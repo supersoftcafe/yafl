@@ -17,6 +17,7 @@ import Bootstrap::Codegen
 import Bootstrap::Frontend
 import Bootstrap::Lower::Ast
 import Bootstrap::Lower::Ast::BlockExits
+import Bootstrap::Lower::Ast::ComplexEnums
 import Bootstrap::Lower::Ast::Constants
 import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::FieldNames
@@ -940,10 +941,10 @@ fun [tail] orderLayers(remaining: List<Loaded>, deps: Dict<String, List<String>>
 # The first cycle among the libraries left, its members named in sorted order.
 fun cycleError(remaining: List<Loaded>, deps: Dict<String, List<String>>): String
   let roots = Set(map(remaining, (x) => x.ldLib.libRoot))
-  let edges = EEdges(fold(remaining, Dict<String, List<String>>(),
-                          (d, x) => put(d, x.ldLib.libRoot,
-                                        filter(depsOf(deps, x), (r) => contains(roots, r)))))
-  let cycle = firstWhere(aiSccs(sort(roots), edges), (scc) => sizeAtLeast(scc, 2)) ?? List<String>()
+  let edges = fold(remaining, Dict<String, List<String>>(),
+                   (d, x) => put(d, x.ldLib.libRoot,
+                                 filter(depsOf(deps, x), (r) => contains(roots, r))))
+  let cycle = firstWhere(stronglyConnectedComponents(sort(roots), edges), (scc) => sizeAtLeast(scc, 2)) ?? List<String>()
   ret "libraries depend on each other: "
     + join(sort(map(cycle, (r) => nameOfRoot(remaining, r))), ", ")
 

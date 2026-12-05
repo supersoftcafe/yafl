@@ -15,6 +15,9 @@ import System
 import System::Containers
 
 import Bootstrap::Ast
+import Bootstrap::Frontend
+import Bootstrap::Lower::Ast::ComplexEnums
+import Bootstrap::Lower::Ast::DeriveEq
 import Bootstrap::Parse
 import Bootstrap::Types
 
@@ -396,7 +399,7 @@ enum Resolver
              rrStmts: Statements,
              rrDiscriminators: Dict<String, Int>|None = None, rrOptLevel: Int = 0,
              rrEnumFields: Dict<String, List<SField>>|None = None,
-             rrBoxedLeaves: Dict<String, Bool>|None = None,
+             rrBoxedLeaves: Set<String>|None = None,
              rrMerged: Dict<String, MergedOut>|None = None,
              rrBase: RRoot|None = None)
   # A layer over a parent resolver (Python DelegatingResolver): what a layer
@@ -457,6 +460,36 @@ fun emptyResolver() => RRoot((root) => false, (name) => false, buildStatements(L
 # The one empty root, built once: the scope every scope-free walk starts from.
 let emptyResolverGlobal: Resolver = emptyResolver()
 
+# The root resolver, carrying the DERIVED is_complex and derived-equality
+# queries: each analysis computes once per resolver from its own statements —
+# the same lifetime as every per-pass cache. Python's ResolverRoot.
+fun rootResolver(statements: List<PStmt>): RRoot
+  ret rootResolver(statements, None)
+
+# A root on a BASE root (#136; Python ResolverRoot(statements, base)): the
+# libraries beneath, converged already and never rebuilt. The per-statement
+# tables hold this layer's own and fall back to the base; the whole-program
+# analyses (breakers, derived equality) read every layer's statements, the
+# program a single root would see.
+fun rootResolver(statements: List<PStmt>, base: RRoot|None): RRoot
+  # Every root enum's derived fields, once per pass (the stAmbient pattern —
+  # resolver-path readers asked ~938k times per self-compile otherwise).
+  fun enumFields(acc: Dict<String, List<SField>>, statement: PStmt): Dict<String, List<SField>>
+    ret match(statement)
+      (enumeration: PsEnum) if efIsRoot(enumeration) => put(acc, enumeration.eName, deriveAllFields(enumeration))
+      () => acc
+
+  let indexed = buildStatements(statements, base)
+  # The derived-equality analysis reads only type lookups, so a plain root
+  # over the same index serves it (the full root cannot name itself here).
+  let plain = RRoot((root) => false, (name) => false, indexed, None, 0, None, None, None, base)
+  let program = allStatements(plain)
+  let breakers = computeBreakers(program)
+  let derivable = derivableEnums(program, plain)
+  ret RRoot(
+      (root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
+      fold(statements, Dict<String, List<SField>>(), enumFields), None, mergedMembersTable(indexed, base), base)
+
 fun findType(r, query): Findings => match(r)
   (root: RRoot) => rootFindings(root, query, true)
   (t2: RTypes)  => addFindings(matchingFound(t2.rtNames, query),
@@ -502,7 +535,7 @@ fun boxedLeafKey(root, leaf): String => root + "|" + leaf
 # Resolver.is_boxed_leaf; None (non-generate roots) boxes nothing.
 fun [tail] isBoxedLeaf(r, root2, leaf) => match(r)
   (root: RRoot)    => match(root.rrBoxedLeaves)
-    (d2: Dict<String, Bool>) => !(get(d2, boxedLeafKey(root2, leaf)) is None)
+    (boxed: Set<String>) => contains(boxed, boxedLeafKey(root2, leaf))
     ()                        => false
   (l: RLayer)      => isBoxedLeaf(l.rlParent, root2, leaf)
 

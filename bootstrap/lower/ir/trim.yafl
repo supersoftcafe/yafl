@@ -62,11 +62,14 @@ fun recursiveFunctions(app: CgApp): Set<String>
   fun members(names: List<String>, acc: Set<String>): Set<String>
     ret fold(names, acc, add)
 
-  let edges = EEdges(
-      fold(
-          appFunctions(app), Dict<String, List<String>>(),
-          (acc, function) => put(acc, function.fnName, setNames(scanFunction(function).ssFunctions))))
-  ret components(ceCyclicSccs(ceSccs(edges), edges, List()), Set())
+  let edges = fold(
+      appFunctions(app), Dict<String, List<String>>(),
+      (acc, function) => put(acc, function.fnName, setNames(scanFunction(function).ssFunctions)))
+
+  fun cyclic(scc: List<String>): Bool
+    ret sizeAtLeast(scc, 2) || any(scc, (name) => contains(get(edges, name) ?? List<String>(), name))
+
+  ret components(filter(stronglyConnectedComponents(sort(keys(edges)), edges), cyclic), Set())
 
 
 # ── addressTakenFunctions (trim.py address_taken_functions) ─────────────────

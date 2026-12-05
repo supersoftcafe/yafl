@@ -12,6 +12,7 @@ import System::Log
 import Bootstrap::Ast
 import Bootstrap::Ir
 import Bootstrap::Lower::Ast
+import Bootstrap::Lower::Ast::ComplexEnums
 import Bootstrap::Lower::Ast::LazyThunks
 import Bootstrap::Lower::Ir::AsyncLower
 import Bootstrap::Lower::Ir::BoundsElim
@@ -72,12 +73,12 @@ fun discAssign(acc, uid2)
     ()        => DiscAcc(put(acc.daIds, uid2, acc.daN + 1), acc.daN + 1)
 
 fun discEnumLeaves(acc, st,
-                   breakers: List<String>) => match(st)
+                   breakers: Set<String>) => match(st)
   (e2: PsEnum) => discEnumRoot(acc, e2, breakers)
   (o: PStmt)   => acc
 
 fun discEnumRoot(acc, e2: PsEnum,
-                 breakers: List<String>)
+                 breakers: Set<String>)
   if !enumIsRootStmt(e2)
     ret acc
   ret match(asEnumVariant(e2.eSpec))
@@ -189,7 +190,7 @@ class [final] CreateCOut(ccParts: List<String>, ccErrors: List<String>)
 fun createCCode(statements, mainName, optLevel,
                 profile, headers: List<String>, inl: OptimiserOptions): CreateCOut
   let discs = collectDiscriminatorIds(statements)
-  let breakers: List<String> = computeBreakers(statements)
+  let breakers: Set<String> = computeBreakers(statements)
   # Per-leaf value-struct-threshold analysis (the enum-encoding principle):
   # computed once for the codegen root, the only resolver that answers
   # isBoxedLeaf (mirrors Python ResolverRoot's lazy is_boxed_leaf).

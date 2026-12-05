@@ -76,8 +76,8 @@ fun _lifted(function: PsFun, body: List<PStmt>): PStmt
   let captures = fold(
       nested, Dict<String, Set<String>>(),
       (acc, helper) => put(acc, helper.fName, filter(freeRefs(helper, names), (name) => contains(parameters, name))))
-  let calls = hoCallEdges(nested, names, EEdges(Dict()))
-  let sccs = aiSccs(names, calls)
+  let calls = hoCallEdges(nested, names, Dict<String, List<String>>())
+  let sccs = stronglyConnectedComponents(names, calls)
   let sccOf = fold(
       sccs, (sccOf = Dict<String, Int>(), index = 0),
       (acc, scc) => (
@@ -116,7 +116,7 @@ fun _lifted(function: PsFun, body: List<PStmt>): PStmt
           () => found
         () => found
 
-    let callees = fold(scc, List<_Solution>(), (found, name) => fold(ceChildrenOf(calls, name), found, callee))
+    let callees = fold(scc, List<_Solution>(), (found, name) => fold(get(calls, name) ?? List<String>(), found, callee))
     let own = fold(scc, Set<String>(), (wanted, name) => union(wanted, get(captures, name) ?? Set<String>()))
     let threaded = fold(callees, own, (wanted, solution) => union(wanted, solution.threaded))
     # A member referenced other than as a callee travels as a value.

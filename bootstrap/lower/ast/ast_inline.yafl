@@ -62,17 +62,6 @@ fun frExpr(x: PExpr, exclude: List<String>, acc: Set<String>): Set<String> => ma
   (nm: PeName) => frAdd(acc, exclude, nm.refName)
   (o: PExpr)   => acc
 
-# ── Tarjan over the sibling-call graph ───────────────────────────────────────
-# Node INPUT order preserved (no sort — the input is declaration order);
-# neighbours sorted, matching the determinism-fixed Python. SCCs come out in
-# reverse topological order (callees before callers). Reuses the Tj machinery
-# from complex_enums.yafl.
-
-fun aiSccs(nodes: List<String>, work: EEdges)
-  ret tjRoots(nodes, work,
-              Tj(Dict(), Dict(), List(),
-                 Set(), List(), 0)).tjSccs
-
 # The '$generic$…' tail of a specialised parent's name, or "".
 fun specializationSuffix(name) => split(name, "$generic$")
   |> (parts) => sizeAtLeast(parts, 2) ? "$generic$" + join(dropOne(parts), "$generic$") : ""
@@ -366,7 +355,7 @@ fun hoistFromBlock(f: PsFun, bk: PeBlock, thisType: Spec|None,
       (sp: Spec) => memberSpecializationSuffix(f.fName)
       ()         => specializationSuffix(f.fName)
   let callEdges = hoCallEdges(nested, siblingNames,
-                              EEdges(Dict()))
+                              Dict<String, List<String>>())
   let directCaptures = hoDirectCaptures(nested, siblingNames,
                                         hoOuterOnly(outerVars, siblingNames),
                                         List())
@@ -380,7 +369,7 @@ fun hoistFromBlock(f: PsFun, bk: PeBlock, thisType: Spec|None,
   let directThis = match(thisType)
     (sp: Spec) => siblingNames
     ()         => List()
-  let sccs = aiSccs(siblingNames, callEdges)
+  let sccs = stronglyConnectedComponents(siblingNames, callEdges)
   let needsClosure = hoNeedsClosure(sccs, sccs, callEdges,
                                     directCaptures, Set())
   # Propagates over the same edges and in the same one reverse-topo pass: a
@@ -429,7 +418,7 @@ fun hoToMemberNames(ns: List<String>, specSuffix, acc: ThisMap) =>
 # `outer_var_names` excludes nothing in Python (params | lets, funs separate);
 # the frBlockNames above also collected nested FN names — drop those.
 fun hoOuterOnly(names: List<String>, siblingNames: List<String>)
-  ret tjRemoveAll(names, siblingNames, List())
+  ret filter(names, (name) => !contains(siblingNames, name))
 
 fun hoNestedFns(ss: List<PStmt>, acc: List<PsFun>) =>
   fold(ss, acc, hoNestedFnsStep)
@@ -447,11 +436,11 @@ fun hoHasBlockBody(f: PsFun) => match(f.fBody)
 fun hoFnNames(fs: List<PsFun>, acc): List<String> =>
   fold(fs, acc, (a, x) => append(a, x.fName))
 
-fun hoCallEdges(fs: List<PsFun>, siblingNames: List<String>, acc: EEdges) =>
-  fold(fs, acc, (a, x) => EEdges(put(a.eeMap, x.fName,
+fun hoCallEdges(fs: List<PsFun>, siblingNames: List<String>, acc: Dict<String, List<String>>) =>
+  fold(fs, acc, (a, x) => put(a, x.fName,
                  hoIntersect(sort(freeRefs(x,
                                                  List())),
-                             siblingNames, List()))))
+                             siblingNames, List())))
 
 fun hoIntersect(ns: List<String>, keep: List<String>, acc: List<String>) =>
   fold(ns, acc, (a, x) => contains(keep, x) ? append(a, x) : a)
@@ -476,14 +465,14 @@ fun hoDirectCaptures(fs: List<PsFun>, siblingNames: List<String>,
 # back, so it is not stored.
 fun hoNeedsClosure(ss: List<List<String>>,
                    all: List<List<String>>,
-                   edges: EEdges,
+                   edges: Dict<String, List<String>>,
                    directCaptures: List<String>,
                    done: Set<String>) =>
   fold(ss, done, (a, x) => hoSccNeeds(x, edges, directCaptures, a) ? fold(x, a, add) : a)
 
 # done = the names of the closure-needing SCCs settled so far (callees precede
 # callers).
-fun hoSccNeeds(scc: List<String>, edges: EEdges, directCaptures: List<String>,
+fun hoSccNeeds(scc: List<String>, edges: Dict<String, List<String>>, directCaptures: List<String>,
                done): Bool
   if hoAnyIn(scc, directCaptures)
     ret true
@@ -491,8 +480,8 @@ fun hoSccNeeds(scc: List<String>, edges: EEdges, directCaptures: List<String>,
 
 fun hoAnyIn(ns: List<String>, set2: List<String>) => any(ns, (x) => contains(set2, x))
 
-fun hoCallsInto(ns: List<String>, own: List<String>, edges: EEdges, done: Set<String>) =>
-  any(ns, (x) => hoCalleeNeedy(ceChildrenOf(edges, x), own, done))
+fun hoCallsInto(ns: List<String>, own: List<String>, edges: Dict<String, List<String>>, done: Set<String>) =>
+  any(ns, (x) => hoCalleeNeedy((get(edges, x) ?? List<String>()), own, done))
 
 fun hoCalleeNeedy(cs: List<String>, own: List<String>, done: Set<String>) =>
   any(cs, (x) => !contains(own, x) && contains(done, x))
@@ -527,7 +516,7 @@ fun hoBuild(acc: HoAcc) => Hoisted(acc.haBody, acc.haRenames,
 class [final] HoStep(wsProcessed: Set<String>, wsAcc: HoAcc)
 
 fun hoWalkBody(ss: List<PStmt>, f: PsFun, sccs: List<List<String>>, needy: Set<String>,
-               needyThis: Set<String>, edges: EEdges, nested: List<PsFun>, outerTypes: OuterTypes,
+               needyThis: Set<String>, edges: Dict<String, List<String>>, nested: List<PsFun>, outerTypes: OuterTypes,
                siblingNames: List<String>, specSuffix: String, inner: HoInner, processed,
                acc) =>
   fold(ss, (processed = processed, acc = acc),
@@ -535,7 +524,7 @@ fun hoWalkBody(ss: List<PStmt>, f: PsFun, sccs: List<List<String>>, needy: Set<S
 
 fun hoWalkBodyStep(st: (processed: Set<String>, acc: HoAcc), x: PStmt, f: PsFun,
                    sccs: List<List<String>>, needy: Set<String>, needyThis: Set<String>,
-                   edges: EEdges, nested: List<PsFun>, outerTypes: OuterTypes,
+                   edges: Dict<String, List<String>>, nested: List<PsFun>, outerTypes: OuterTypes,
                    siblingNames: List<String>, specSuffix, inner: HoInner) =>
   hoStep(x, f, sccs, needy, needyThis, nested,
                       outerTypes, siblingNames, specSuffix, inner, st.processed,
@@ -1097,7 +1086,7 @@ fun aiBuildCatalog(statements: List<PStmt>)
   let classMembers = aiClassMemberNames(statements)
   let cands = aiCandidates(statements, classMembers, Catalog(Dict()))
   let names = caNames(cands)
-  let edges = aiCatEdges(names, cands, names, EEdges(Dict()))
+  let edges = aiCatEdges(names, cands, names, Dict<String, List<String>>())
   ret aiPruneCycles(names, cands, edges, Catalog(Dict()))
 
 fun aiCandidates(ss: List<PStmt>, classMembers: List<String>, acc: Catalog) =>
@@ -1109,14 +1098,14 @@ fun aiCandidatesStep(a: Catalog, x: PStmt, classMembers: List<String>) => match(
     : a
   (o: PStmt) => a
 
-fun aiCatEdges(ns: List<String>, cat: Catalog, candNames: List<String>, acc: EEdges) =>
-  fold(ns, acc, (a, x) => EEdges(put(a.eeMap, x, aiCatCallees(cat, x, candNames))))
+fun aiCatEdges(ns: List<String>, cat: Catalog, candNames: List<String>, acc: Dict<String, List<String>>) =>
+  fold(ns, acc, (a, x) => put(a, x, aiCatCallees(cat, x, candNames)))
 
-fun aiPruneCycles(ns: List<String>, cat: Catalog, edges: EEdges, acc) =>
+fun aiPruneCycles(ns: List<String>, cat: Catalog, edges: Dict<String, List<String>>, acc) =>
   fold(ns, acc, (a, x) => aiReachesSelf(x, edges) ? a : aiCatKeep(a, cat, x))
 
-fun aiReachesSelf(start: String, edges: EEdges)
-  ret aiDfs(ceChildrenOf(edges, start), start, edges, List())
+fun aiReachesSelf(start: String, edges: Dict<String, List<String>>)
+  ret aiDfs((get(edges, start) ?? List<String>()), start, edges, List())
 
 # The stack's top is its FRONT. Python pops from the END (`stack.pop()`), and
 # mirroring that literally cost two O(n) reversals per step — one to reach the
@@ -1125,13 +1114,13 @@ fun aiReachesSelf(start: String, edges: EEdges)
 # and reachability is a set property: visiting the graph in a different order
 # finds the same cycle or the same absence of one. `seen` is read solely by
 # contains, so its order is not observable either.
-fun [tail] aiDfs(stack: List<String>, start: String, edges: EEdges,
+fun [tail] aiDfs(stack: List<String>, start: String, edges: Dict<String, List<String>>,
                  seen: List<String>) => match(head(stack))
   (v: String) => v == start
     ? true
     : contains(seen, v)
       ? aiDfs(dropOne(stack), start, edges, seen)
-      : aiDfs(concat(ceChildrenOf(edges, v),
+      : aiDfs(concat((get(edges, v) ?? List<String>()),
                      dropOne(stack)),
               start, edges, prepend(v, seen))
   () => false

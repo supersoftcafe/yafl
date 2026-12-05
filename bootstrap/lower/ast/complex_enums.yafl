@@ -1,739 +1,428 @@
-# bootstrap/complex_enums.yafl — lowering/complex_enums.py: detect complex
-# (recursive) enums and mark them.
+# lowering/complex_enums.py: detect complex (recursive) enums.
 #
 # An enum is "complex" when its all_fields graph contains a cycle through its
-# root_name — directly or via mutual recursion. Recursive enums must lower to
+# root_name — directly (`enum List: Cons(tail: List)`) or via mutual
+# recursion through other enums. Recursive enums must lower to
 # heap-allocated objects so the compiled struct has finite size. Exactly one
 # enum per cycle is marked; the breaker is chosen by: System:: enums first,
 # then self-loops, then fewest all_fields entries, then root_name. Class
 # boundaries break cycles (a class field is already a heap pointer), so the
 # reachability walk stops at SClass.
-namespace Bootstrap::Lower::Ast
+#
+# is_complex is DERIVED (identity vs state): every reader queries the
+# breaker analysis through its resolver (rootResolver) or computes it from its
+# statements (computeBreakers).
+namespace Bootstrap::Lower::Ast::ComplexEnums
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
-# Codegen: the per-leaf threshold analysis reuses collectLeafFieldSets /
-# filterDeclaredFields / asEnumVariant / enumIsRootStmt (Python's twins live
-# in pyast.typespec, which complex_enums.py imports the same way).
 import Bootstrap::Codegen
 import Bootstrap::Frontend
-import Bootstrap::Lower::Ast::DeriveEq
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
 
-
-
-# ── canonical roots + name map ───────────────────────────────────────────────
-# Just Dicts. The parallel lists beside them existed to preserve INSERTION
-# ORDER, because the suffix fallback used to take the first map hit — but
-# RULING A replaced that with "collect every match and error if more than one
-# survives", so insertion order no longer decides anything. The walks that
-# need an order take the keys SORTED.
-class [final] ERoots(erIndex: Dict<String, SEnum>)
-class [final] NameMap(nmIndex: Dict<String, String>)
-
-fun erNames(r: ERoots) => sort(keys(r.erIndex))
-
-fun nmNames(m: NameMap) => sort(keys(m.nmIndex))
-
-fun ceCollectRoots(statements: List<PStmt>): ERoots
-  ret ceRootsLoop(statements,
-                  ERoots(Dict()))
-
-fun ceRootsLoop(ss: List<PStmt>, acc) =>
-  fold(ss, acc, ceRootsLoopStep)
-
-fun ceRootsLoopStep(a: ERoots, x: PStmt) => match(x)
-  (e2: PsEnum) => ceRootAdd(a, e2)
-  (o: PStmt) => a
-
-fun ceRootAdd(acc, e2: PsEnum) => match(e2.eSpec)
-  (sp: Spec) => match(sp)
-    # FIRST declaration of a root wins.
-    (es: SEnum) => contains(acc.erIndex, es.seRoot)
-      ? acc
-      : ERoots(put(acc.erIndex, es.seRoot, es))
-    (o: Spec)   => acc
-  ()         => acc
-
-fun ceRootSpecOf(roots: ERoots, root: String) => get(roots.erIndex, root)
-
-# Every name form of an enum root maps to its canonical root_name: the
-# no-hash namespaced form and the bare name (Name@hash itself is NOT a key —
-# NamedSpec.name typically lacks the hash). First form wins (setdefault).
-fun ceNameMap(roots: ERoots): NameMap => ceMapLoop(erNames(roots), NameMap(Dict()))
-
-fun ceMapLoop(ns: List<String>, acc) =>
-  fold(ns, acc, (a, x) => ceMapAdd(ceMapAdd(a, simpleName(x), x), bareOfUnique(x), x))
-
-fun ceMapAdd(acc, key, root) => get(acc.nmIndex, key) is None
-  ? NameMap(put(acc.nmIndex, key, root))
-  : acc
-
-# Direct hit first (dict get), then the suffix fallback: "Foo::Bar" matches
-# "AnyNs::Foo::Bar" in either direction. EVERY match is collected and the
-# answer stands only if exactly one survives (RULING A), so the order the
-# keys are walked in cannot affect it.
-fun ceLookup2(map: NameMap, name) => match(get(map.nmIndex, name))
-  (hit: String) => hit
-  ()            => singleOrNone(ceSuffixMatches(nmNames(map),
-                                                map, name,
-                                                Set()))
-
-# EVERY candidate, not just the first. Stopping at the first made the answer
-# depend on NameMap INSERTION ORDER: two roots that both suffix-match resolved
-# to whichever was inserted earlier, and that choice decides which enum breaks
-# a cycle — i.e. which enum gets BOXED, which reaches the emitted C. The two
-# compilers agreed only because they insert in the same order; neither was
-# deciding anything. A Set collects the distinct matches, so singleOrNone above
-# yields the answer only when it is UNAMBIGUOUS, and ceAmbiguous below reports
-# the rest (USER RULING).
-fun ceSuffixMatches(ks: List<String>, map: NameMap, name, acc: Set<String>) =>
-  fold(ks, acc, (a, x) => endsWith(x, "::" + name) || endsWith(name, "::" + x)
-        ? add(a, ceRootFor(map, x))
-        : a)
-
-fun ceRootFor(map: NameMap, key) => match(get(map.nmIndex, key))
-  (r: String) => r
-  ()          => key
-
-# ── reachability ─────────────────────────────────────────────────────────────
-# Collect every enum root directly referenced in a spec, stopping at SEnum
-# (no all_fields descent — the SCC pass computes the transitive closure) and
-# at SClass (the class boundary IS the indirection). No SArrayField descent —
-# Python has no case for it.
-
-# The reached roots are a SET — the walk deduped by scanning what it had
-# already collected, and the one consumer sorts them into the edge list.
-fun ceReachOpt(sp: Spec|None, out,
-               map: NameMap) => match(sp)
-  (s2: Spec) => ceReach(s2, out, map)
-  ()         => out
-
-fun ceReach(sp, out, map: NameMap): Set<String> => match(sp)
-  # `add` is idempotent, so the "already reached" test went with the Set.
-  (e2: SEnum)        => add(out, e2.seRoot)
-  (t2: STuple)       => ceReachEntries(t2.stEntries, out, map)
-  (cm: SCombination) => ceReachList(cm.scTypes, out, map)
-  (cl: SCallable)    => ceReachOpt(cl.scResult,
-                                   ceReach(cl.scParams2, out, map), map)
-  (n: SNamed)        => match(ceLookup2(map, n.snName))
-    (root: String) => add(out, root)
-    ()             => out
-  (o: Spec)          => out
-
-fun ceReachEntries(es: List<SEntry>, out, map: NameMap) =>
-  fold(es, out, (a, x) => ceReachOpt(x.seType, a, map))
-
-fun ceReachList(ss: List<Spec>, out: Set<String>, map: NameMap) =>
-  fold(ss, out, (a, x) => ceReach(x, a, map))
-
-# The directed graph between root names: each name to the names it reaches.
-#
-# A Dict, not two parallel lists. Every consumer asks this graph exactly one
-# question — "what are v's children?" — and the parallel-list shape answered it
-# by walking both chains in lockstep, an O(V) scan. Tarjan's DFS asks it once
-# per node visit, so the SCC pass was quadratic in the number of roots; the
-# breaker search re-asks it inside its own loop, so that was worse. Nothing
-# about the graph is ordered: the node order Tarjan needs is imposed by sorting
-# the keys where it is needed, not carried around in the representation.
-class [final] EEdges(eeMap: Dict<String, List<String>>)
-
-# The nodes, in a deterministic order. Sorted, because the SCC decomposition
-# has to visit roots in the same order the Python compiler does.
-fun eeNodes(work: EEdges) => sort(keys(work.eeMap))
-
-fun ceEdges(roots: ERoots, map: NameMap,
-            fieldsOf: (:String): List<SField>): EEdges
-  ret ceEdgeLoop(erNames(roots), roots, map, fieldsOf,
-                 EEdges(Dict()))
-
-fun ceEdgeLoop(ns: List<String>,
-               roots: ERoots,
-               map: NameMap,
-               fieldsOf: (:String): List<SField>,
-               acc: EEdges) =>
-  fold(ns, acc, (a, x) => EEdges(put(a.eeMap, x, sort(ceFieldsReach(fieldsOf(x), Set(), map)))))
-
-fun ceFieldsReach(fs: List<SField>, out, map: NameMap) =>
-  fold(fs, out, (a, x) => ceReach(x.sfType, a, map))
-
-fun ceChildrenOf(work: EEdges, v: String) => match(get(work.eeMap, v))
-  (cs: List<String>) => cs
-  ()                 => List()
-
-# ── Tarjan's SCC algorithm ───────────────────────────────────────────────────
-# Deterministic: roots and neighbours visited in sorted order, like Python.
-
-class [final] Tj(tjIndex: Dict<String, Int>, tjLow: Dict<String, Int>,
-                 tjStack: List<String>, tjOn: Set<String>,
-                 tjSccs: List<List<String>>, tjN: Int)
-
-fun ceSccs(work: EEdges)
-  let order = eeNodes(work)
-  ret tjRoots(order, work,
-              Tj(Dict(), Dict(), List(),
-                 Set(), List(), 0)).tjSccs
-
-fun tjRoots(ns: List<String>, work: EEdges, st: Tj) =>
-  fold(ns, st, (a, x) => tjRootsStep(a, x, work))
-
-fun tjRootsStep(a: Tj, x: String, work: EEdges) => match(get(a.tjIndex, x))
-  (i: Int) => a
-  () => tjVisit(x, work, a)
-
-fun tjVisit(v, work: EEdges, st0: Tj)
-  let st1 = with st0(tjIndex = put(st0.tjIndex, v, st0.tjN),
-                     tjLow = put(st0.tjLow, v, st0.tjN),
-                     tjStack = prepend(v, st0.tjStack),
-                     tjOn = add(st0.tjOn, v),
-                     tjN = st0.tjN + 1)
-  let st2 = tjNeighbours(sort(ceChildrenOf(work, v)),
-                         v, work, st1)
-  ret tjIndexOf(st2, v) == tjLowOf(st2, v) ? tjPop(st2, v) : st2
-
-fun tjNeighbours(ws: List<String>, v, work: EEdges, st: Tj) =>
-  fold(ws, st, (a, x) => tjNeighboursStep(a, x, v, work))
-
-fun tjNeighboursStep(a: Tj, x: String, v, work: EEdges) => match(get(a.tjIndex, x))
-  (i: Int) => contains(a.tjOn, x)
-    ? tjSetLow(a, v, minInt(tjLowOf(a, v), i))
-    : a
-  () => tjVisit(x, work, a)
-    |> (st2) => tjSetLow(st2, v, minInt(tjLowOf(st2, v), tjLowOf(st2, x)))
-
-fun tjIndexOf(st: Tj, v: String) => match(get(st.tjIndex, v))
-  (i: Int) => i
-  ()       => -1
-
-fun tjLowOf(st: Tj, v: String) => match(get(st.tjLow, v))
-  (i: Int) => i
-  ()       => -1
-
-fun tjSetLow(st: Tj, v, x) => with st(tjLow = put(st.tjLow, v, x))
-
-fun minInt(a: Int, b: Int) => a < b ? a : b
-
-# Pop the stack down to v inclusive — that prefix is one SCC. Python pops ONE
-# AT A TIME, appending, so its member list runs [latest-discovered … v]. The
-# order is observable (hoisted-statement order in ast_inline's SCC hoisting),
-# so it must match exactly.
-#
-# The stack is stored NEWEST-FIRST, which is that order already: the SCC is
-# just the prefix, and what remains is the suffix. Storing it oldest-first
-# meant taking the tail and REVERSING it to get the same answer — the last
-# list reversal in the port, deleted by choosing the representation that
-# matches how the value is consumed.
-# Remove an SCC's members from the on-stack set.
-fun tjOnDrop(ns: List<String>, acc: Set<String>) =>
-  fold(ns, acc, remove)
-
-fun tjPop(st: Tj, v: String)
-  let at = tjFirstIndex(st.tjStack, v, 0)
-  let scc = take(st.tjStack, at + 1)
-  # tjOn is a membership set, so the SCC's members are simply removed from it.
-  # The SCC list keeps its order: Tarjan emits SCCs in a deterministic order
-  # (sorted roots, sorted neighbours) and the breaker search consumes them in
-  # that order, removing nodes as it goes.
-  ret with st(tjStack = drop(st.tjStack, at + 1),
-              # A named walk, not `fold`: fold is overloaded over List and Set with
-              # the same shape (container, init, fn), so a fold whose container is
-              # a List and whose accumulator is a Set can match either overload.
-              tjOn = tjOnDrop(scc, st.tjOn),
-              tjSccs = append(st.tjSccs, scc))
-
-# The stack is newest-first, so the MOST RECENT v is the FIRST match.
-fun [tail] tjFirstIndex(ss: List<String>, v: String, at) => match(head(ss))
-  (s: String) => s == v ? at : tjFirstIndex(dropOne(ss), v, at + 1)
-  ()          => at
-
-fun tjRemoveAll(ss: List<String>, gone: List<String>, acc: List<String>) =>
-  fold(ss, acc, (a, x) => contains(gone, x) ? a : append(a, x))
-
-# ── cycle breakers ───────────────────────────────────────────────────────────
-# Iterate until no cycles remain; per round, every cyclic SCC contributes its
-# minimum by (not System::, not self-loop, fewest all_fields, name) — the
-# self-loop test reads the CURRENT work graph, updated as breakers are
-# removed within the round, exactly like Python.
-
-fun cePickBreakers(edges, roots: ERoots,
-                   fieldsOf: (:String): List<SField>): List<String>
-  ret cePickLoop(edges, roots, fieldsOf, List())
-
-fun [tail] cePickLoop(work, roots: ERoots,
-                      fieldsOf: (:String): List<SField>,
-                      acc): List<String>
-  let cyclic = ceCyclicSccs(ceSccs(work), work, List())
-  if isEmpty(cyclic)
-    ret acc
-  ret ceBreakSccs(cyclic, work, roots, fieldsOf, acc)
-    |> (out) => cePickLoop(out.pbWork, roots, fieldsOf, out.pbChosen)
-
-fun ceCyclicSccs(ss: List<List<String>>, work: EEdges, acc: List<List<String>>) =>
-  fold(ss, acc, (a, x) => ceIsCyclic(x, work) ? append(a, x) : a)
-
-fun ceIsCyclic(scc: List<String>, work: EEdges)
-  if !isEmpty(drop(scc, 1))
-    ret true
-  ret ceAnySelfLoop(scc, work)
-
-fun ceAnySelfLoop(ss: List<String>, work: EEdges) => any(ss, (x) => contains(ceChildrenOf(work, x), x))
-
-class [final] PickOut(pbWork: EEdges, pbChosen: List<String>)
-
-fun ceBreakSccs(ss: List<List<String>>, work, roots: ERoots,
-                fieldsOf: (:String): List<SField>, acc) =>
-  fold(ss, (work = work, acc = acc), (st, x) => ceBreakSccsStep(st, x, roots, fieldsOf))
-    |> (r) => PickOut(r.work, r.acc)
-
-fun ceBreakSccsStep(st: (work: EEdges, acc: List<String>), x: List<String>, roots: ERoots,
-                    fieldsOf: (:String): List<SField>) =>
-  ceMinBy(x, st.work, roots, fieldsOf, "")
-  # The chosen breakers are a set of names to mark — order not observed.
-      |> (chosen) => (work = ceRemoveNode(st.work, chosen), acc = prepend(chosen, st.acc))
-
-fun ceMinBy(ss: List<String>,
-            work: EEdges,
-            roots: ERoots,
-            fieldsOf: (:String): List<SField>,
-            best) =>
-  fold(ss, best, (a, x) => a == "" || ceKeyLess(x, a, work, roots, fieldsOf) ? x : a)
-
-# The sort key tuple (not System::, not self-loop, len(all_fields), name),
-# compared lexicographically.
-fun ceKeyLess(a, b, work: EEdges, roots: ERoots,
-              fieldsOf: (:String): List<SField>)
-  let aSys = ceIsSystem(a)
-  let bSys = ceIsSystem(b)
-  if aSys != bSys
-    ret aSys                              # System:: sorts FIRST (False < True)
-  let aSelf = contains(ceChildrenOf(work, a), a)
-  let bSelf = contains(ceChildrenOf(work, b), b)
-  if aSelf != bSelf
-    ret aSelf
-  let aFields = fieldsOf(a)
-  let bFields = fieldsOf(b)
-  if !sameLen(aFields, bFields)
-    ret shorterThan(aFields, bFields)
-  ret a < b
-
-fun ceIsSystem(name) => startsWith(simpleName(name), "System::")
-
-# Drop the node AND every edge into it. The node itself goes with `remove`; the
-# incoming edges still have to be swept out of the remaining child lists, which
-# is a walk of the whole graph either way.
-fun ceRemoveNode(work: EEdges, v: String)
-  ret ceRemoveLoop(eeNodes(work), work, v, EEdges(Dict()))
-
-fun ceRemoveLoop(ns: List<String>, work: EEdges, v: String, acc: EEdges) =>
-  fold(ns, acc, (a, x) => x == v
-    ? a
-    : EEdges(put(a.eeMap, x,
-                              tjRemoveAll(ceChildrenOf(work, x),
-                                          prepend(v, List()),
-                                          List()))))
-
-# ── the rewrite ──────────────────────────────────────────────────────────────
-# Every EnumSpec anywhere: is_complex set by membership, and NamedSpec
-# children of all_fields resolved to their target EnumSpec (with the flag).
-# Pruned generic EnumSpecs (not in roots) are marked complex so generate()
-# never expands their placeholder fields.
-
-# With all_fields DERIVED (never stored), every nested spec position lives
-# in a statement and is visited DIRECTLY by the walk — the old resolve
-# machinery (recursion, visited sets, the CeKey memo) chased the stored-copy
-# graph and dies with it. Python's collapse is the mirror. The fields
-# provider (enumFieldsProvider — THE System::memoize parity site now) serves
-# the graph builders.
-# IDENTITY. is_complex is DERIVED (identity vs state): every reader queries
-# the breaker analysis through its resolver (rrComplex, built by
-# rootResolver) — there are no stamps to apply and no stale copies to
-# repair. The pipeline slot is kept for wiring stability.
-# The slot now earns its place: it VALIDATES the enum-name resolution the
-# breaker analysis depends on. The breaker computation itself is a lazy,
-# cached resolver query with nowhere to report, so the same walk runs here
-# purely to surface ambiguities (USER RULING: an ambiguous suffix match is an
-# error, not first-insertion-wins). Message text is VERBATIM with Python's.
-fun markComplexEnums(statements: List<PStmt>): (stmts: List<PStmt>, errs: Set<PErr>)
-  let roots = ceCollectRoots(statements)
-  ret (stmts = statements,
-       errs = isEmpty(roots.erIndex)
-         ? Set()
-         : ceAmbiguities(erNames(roots), ceNameMap(roots),
-                         enumFieldsProvider(statements), Set()))
-
-fun ceAmbiguities(ns: List<String>,
-                  map: NameMap,
-                  fieldsOf: (:String): List<SField>,
-                  acc: Set<PErr>) =>
-  fold(ns, acc, (a, x) => ceFieldAmbig(fieldsOf(x), map, a))
-
-fun ceFieldAmbig(fs: List<SField>, map: NameMap, acc): Set<PErr> =>
-  fold(fs, acc, (a, x) => ceSpecAmbig(x.sfType, map, a))
-
-# Only a NAMED spec can be ambiguous; the structural cases just descend.
-fun ceSpecAmbig(sp, map: NameMap, acc): Set<PErr> => match(sp)
-  (n: SNamed)        => get(map.nmIndex, n.snName) is None
-    ? ceReportAmbig(n, ceSuffixMatches(nmNames(map), map, n.snName,
-                                       Set()), acc)
-    : acc
-  (t2: STuple)       => ceEntryAmbig(t2.stEntries, map, acc)
-  (cm: SCombination) => ceListAmbig(cm.scTypes, map, acc)
-  (cl: SCallable)    => ceSpecAmbig(cl.scParams2, map, acc)
-  (o: Spec)          => acc
-
-fun ceReportAmbig(n: SNamed, ms: Set<String>, acc): Set<PErr> => isMoreThanOne(ms)
-  ? add(acc, PErr(n.spLine,
-      "ambiguous enum reference '" + n.snName + "' — matches "
-        + join(sort(ms), ", ") + "; qualify it"))
-  : acc
-
-fun ceEntryAmbig(es: List<SEntry>, map: NameMap, acc): Set<PErr> =>
-  fold(es, acc, (a, x) => ceSpecAmbigOpt(x.seType, map, a))
-
-# Optional-spec variant, mirroring ceReachOpt: a match cannot be spelled
-# inline as a call argument.
-fun ceSpecAmbigOpt(sp: Spec|None, map: NameMap, acc): Set<PErr> => match(sp)
-  (s2: Spec) => ceSpecAmbig(s2, map, acc)
-  ()         => acc
-
-fun ceListAmbig(ss: List<Spec>, map: NameMap, acc: Set<PErr>) =>
-  fold(ss, acc, (a, x) => ceSpecAmbig(x, map, a))
+# Codegen: the per-leaf threshold analysis reuses collectLeafFieldSets /
+# filterDeclaredFields / asEnumVariant / enumIsRootStmt (Python's twins live
+# in pyast.typespec, which complex_enums.py imports the same way).
+
+# The slot VALIDATES the enum-name resolution the breaker analysis depends on.
+# computeBreakers is a lazy, cached resolver query with nowhere to report a
+# diagnostic, so the same walk runs here purely to surface ambiguities (USER
+# RULING: an ambiguous suffix match is an error, not first-insertion-wins).
+fun markComplexEnums(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>)
+  let roots = _collectRoots(statements, (root) => contains(root, "@"))
+  if isEmpty(roots.order)
+    ret (statements = statements, errors = Set())
+  let fieldsOf = enumFieldsProvider(statements)
+  let nameToRoot = _buildNameToRoot(roots.order)
+
+  fun reached(acc: _Reached, field: SField): _Reached
+    ret _collectReachableRoots(field.sfType, acc, nameToRoot)
+
+  let found = fold(roots.order, _Reached(Set(), Set()), (acc, name) => fold(fieldsOf(name), acc, reached))
+  ret (statements = statements, errors = found.errors)
 
 # The breaker set — WHICH enum roots must lower complex — as a pure function
-# of the statements (mirror of Python's compute_breakers): collect roots,
-# build the reachability graph over DERIVED fields, pick one breaker per
-# cycle.
-# The root resolver, carrying the DERIVED is_complex query: the breaker
-# analysis computes lazily once per resolver from its own statements — the
-# same lifetime as every per-pass cache. Mirror of Python
-# ResolverRoot.is_complex_root. The breaker list is small; membership is a
-# linear scan.
-fun rootResolver(statements) => rootResolver(statements, None)
-
-# A root on a BASE root (#136; Python ResolverRoot(statements, base)): the
-# libraries beneath, converged already and never rebuilt. The per-statement
-# tables hold this layer's own and fall back to the base; the whole-program
-# analyses (breakers, derived equality) read every layer's statements, the
-# program a single root would see.
-fun rootResolver(statements, base: RRoot|None)
-  let st = buildStatements(statements, base)
-  # The derived-equality analysis reads only type lookups, so a plain root
-  # over the same index serves it (the full root cannot name itself here).
-  let plain = RRoot((root) => false, (name) => false, st,
-                    None, 0, None, None, None, base)
-  let program = allStatements(plain)
-  let breakers: List<String> = computeBreakers(program)
-  let derivable: Set<String> = derivableEnums(program, plain)
-  ret RRoot((root) => contains(breakers, root),
-            (name) => contains(derivable, name),
-            st, None, 0,
-            enumFieldsTable(statements), None,
-            mergedMembersTable(st, base), base)
-
-# Every root enum's derived fields, once per pass (the stAmbient pattern —
-# resolver-path readers asked ~938k times per self-compile otherwise).
-fun enumFieldsTable(statements: List<PStmt>) => eftLoop(statements, Dict())
-
-fun eftLoop(ss: List<PStmt>, acc) =>
-  fold(ss, acc, eftLoopStep)
-
-fun eftLoopStep(a: Dict<String, List<SField>>, x: PStmt) => match(x)
-  (e: PsEnum) => efIsRoot(e)
-    ? put(a, e.eName, deriveAllFields(e))
-    : a
-  (o: PStmt) => a
-
-fun computeBreakers(statements: List<PStmt>): List<String>
-  let roots = ceCollectRoots(statements)
-  if isEmpty(roots.erIndex)
-    ret List()
+# of the statements: collect roots, build the reachability graph over DERIVED
+# fields, pick one breaker per cycle.
+fun computeBreakers(statements: List<PStmt>): Set<String>
+  let roots = _collectRoots(statements, (root) => true)
+  if isEmpty(roots.order)
+    ret Set()
   let fieldsOf = enumFieldsProvider(statements)
-  let map = ceNameMap(roots)
-  ret cePickBreakers(ceEdges(roots, map, fieldsOf), roots, fieldsOf)
+  let nameToRoot = _buildNameToRoot(roots.order)
 
-# ══════════════════════════════════════════════════════════════════════════
-# Per-leaf value-struct threshold (the enum-encoding principle; Python
-# compute_boxed_leaves). A variant whose payload exceeds maxValueStructWords
-# words is a heap object EVERYWHERE it appears: one pointer slot in its
-# enum's pool, payload in the same per-leaf Object a complex enum would use.
-# The decision is a property of the variant TYPE, so widening between unions
-# holding it is always a straight slot copy.
+  fun reached(acc: _Reached, field: SField): _Reached
+    ret _collectReachableRoots(field.sfType, acc, nameToRoot)
+
+  fun edge(edges: Dict<String, List<String>>, name: String): Dict<String, List<String>>
+    ret put(edges, name, sort(fold(fieldsOf(name), _Reached(Set(), Set()), reached).roots))
+
+  ret _pickCycleBreakers(fold(roots.order, Dict<String, List<String>>(), edge), fieldsOf)
+
+
+# ══ roots and names ═════════════════════════════════════════════════════════
+
+# The enum roots in statement order, the first declaration of each, among
+# those `wanted` accepts.
+fun _collectRoots(statements: List<PStmt>, wanted: (:String): Bool): (order: List<String>, roots: Set<String>)
+  fun root(acc: (order: List<String>, roots: Set<String>), statement: PStmt): (order: List<String>, roots: Set<String>)
+    ret match(statement)
+      (:PsEnum(eSpec = spec: SEnum)) if wanted(spec.seRoot) && !contains(acc.roots, spec.seRoot) => (
+          order = append(acc.order, spec.seRoot), roots = add(acc.roots, spec.seRoot))
+      () => acc
+
+  ret fold(statements, (order = List<String>(), roots = Set<String>()), root)
+
+# Every name form (bare, namespaced) of an enum root to its canonical
+# root_name, the first root in statement order taking a form. The unique-id
+# form `Name@hash` is NOT a key: a NamedSpec's name typically lacks the hash.
+fun _buildNameToRoot(roots: List<String>): Dict<String, String>
+  fun claimed(names: Dict<String, String>, form: String, canonical: String): Dict<String, String>
+    ret contains(names, form) ? names : put(names, form, canonical)
+
+  ret fold(
+      roots, Dict<String, String>(),
+      (names, canonical) => claimed(
+          claimed(names, simpleName(canonical), canonical), bareOfUnique(canonical), canonical))
+
+
+# ══ reachability ════════════════════════════════════════════════════════════
+
+# The roots a spec reaches, and the ambiguous references met on the way.
+class [final] _Reached(roots: Set<String>, errors: Set<PErr>)
+
+# Every enum root directly referenced in `spec`, without crossing EnumSpec or
+# class boundaries: the SCC pass computes the transitive closure, and
+# recursing here would make false self-loops (JsonValue → List → _ListNode →
+# JsonValue) that choose the wrong breaker. A NamedSpec is resolved through
+# the name map; failing a direct hit, by suffix ("Foo::Bar" matches
+# "AnyNs::Foo::Bar" in either direction). EVERY suffix match is collected and
+# the answer stands only if it is unique: more than one is an ERROR naming
+# the candidates, sorted (USER RULING) — insertion order decides nothing.
+fun _collectReachableRoots(spec: Spec|None, acc: _Reached, nameToRoot: Dict<String, String>): _Reached
+  fun entry(inner: _Reached, one: SEntry): _Reached
+    ret _collectReachableRoots(one.seType, inner, nameToRoot)
+
+  fun member(inner: _Reached, one: Spec): _Reached
+    ret _collectReachableRoots(one, inner, nameToRoot)
+
+  fun named(reference: SNamed): _Reached
+    fun suffixed(matches: Set<String>, known: String): Set<String>
+      ret endsWith(known, "::" + reference.snName) || endsWith(reference.snName, "::" + known)
+          ? add(matches, get(nameToRoot, known) ?? known)
+          : matches
+
+    let matches = fold(sort(keys(nameToRoot)), Set<String>(), suffixed)
+    ret match(singleOrNone(matches))
+      (only: String) => with acc(roots = add(acc.roots, only))
+      () if isEmpty(matches) => acc
+      () => with acc(errors = add(acc.errors, PErr(reference.spLine, _ambiguity(reference.snName, matches))))
+
+  ret match(spec)
+    (enumeration: SEnum) => with acc(roots = add(acc.roots, enumeration.seRoot))
+    (tuple: STuple) => fold(tuple.stEntries, acc, entry)
+    (combination: SCombination) => fold(combination.scTypes, acc, member)
+    (callable: SCallable) => _collectReachableRoots(
+        callable.scResult, _collectReachableRoots(callable.scParams2, acc, nameToRoot), nameToRoot)
+    (reference: SNamed) => match(get(nameToRoot, reference.snName))
+      (root: String) => with acc(roots = add(acc.roots, root))
+      () => named(reference)
+    # SClass, SBuiltin, SGeneric: no descent.
+    () => acc
+
+fun _ambiguity(name: String, matches: Set<String>): String
+  ret "ambiguous enum reference '"
+      + name
+      + "' — matches "
+      + join(map(sort(matches), (one) => "'" + one + "'"), ", ")
+      + "; qualify it"
+
+
+# ══ cycle breakers ══════════════════════════════════════════════════════════
+
+# The minimal set of nodes to mark complex to break all cycles. Per round,
+# every cyclic SCC gives up its minimum by (not System::, not a self-loop,
+# fewest all_fields, name) — the self-loop test reading the graph as the round
+# has left it — and rounds repeat until no cycle remains (an SCC can hold
+# several independent sub-cycles).
+fun _pickCycleBreakers(work: Dict<String, List<String>>, fieldsOf: (:String): List<SField>): Set<String>
+  ret _breakerRounds(work, fieldsOf, Set())
+
+fun [tail] _breakerRounds(work: Dict<String, List<String>>, fieldsOf: (:String): List<SField>,
+    result: Set<String>): Set<String>
+  fun selfLoop(graph: Dict<String, List<String>>, name: String): Bool
+    ret contains(get(graph, name) ?? List<String>(), name)
+
+  fun cyclic(scc: List<String>): Bool
+    ret sizeAtLeast(scc, 2) || any(scc, (name) => selfLoop(work, name))
+
+  # Is `a` before `b` in the sort key?
+  fun before(graph: Dict<String, List<String>>, a: String, b: String): Bool
+    let aSystem = _isSystem(a)
+    let bSystem = _isSystem(b)
+    if aSystem != bSystem
+      ret aSystem
+    let aSelf = selfLoop(graph, a)
+    let bSelf = selfLoop(graph, b)
+    if aSelf != bSelf
+      ret aSelf
+    let aFields = fieldsOf(a)
+    let bFields = fieldsOf(b)
+    if !sameLen(aFields, bFields)
+      ret shorterThan(aFields, bFields)
+    ret a < b
+
+  fun broken(acc: (work: Dict<String, List<String>>, result: Set<String>),
+      scc: List<String>): (work: Dict<String, List<String>>, result: Set<String>)
+    let chosen = fold(scc, "", (best, name) => best == "" || before(acc.work, name, best) ? name : best)
+    ret (work = _withoutNode(acc.work, chosen), result = add(acc.result, chosen))
+
+  let cycles = filter(stronglyConnectedComponents(sort(keys(work)), work), cyclic)
+  if isEmpty(cycles)
+    ret result
+  let next = fold(cycles, (work = work, result = result), broken)
+  ret _breakerRounds(next.work, fieldsOf, next.result)
+
+fun _isSystem(name: String): Bool
+  ret startsWith(simpleName(name), "System::")
+
+# The graph less a node and every edge into it.
+fun _withoutNode(work: Dict<String, List<String>>, gone: String): Dict<String, List<String>>
+  fun kept(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
+    ret put(acc, name, filter(get(work, name) ?? List<String>(), (child) => child != gone))
+
+  ret fold(sort(keys(remove(work, gone))), Dict<String, List<String>>(), kept)
+
+
+# ══ per-leaf value-struct threshold ═════════════════════════════════════════
+# The enum-encoding principle. A variant whose payload exceeds
+# _maxValueStructWords words is a heap object EVERYWHERE it appears: one
+# pointer slot in its enum's pool, payload in the same per-leaf Object a
+# complex enum would use. The decision is a property of the variant TYPE, so
+# widening between unions holding it is always a straight slot copy.
 #
-# Widths are TRUE layout widths, mirrored from _flatten_primitives and the
-# slot merge via per-primitive-class counters: a leaf payload SUMS its
-# fields' primitives; a pool (or a tagged combination) takes per-class
-# MAXIMA over its variants — greedy same-type slot reuse yields exactly
-# that — plus a one-byte tag. Collapsed pointer unions (all members one
-# tagged pointer word, mutually distinguishable) count one word, via a
-# spec-level mirror of _pointer_word_kind / _union_collapses_to_pointer.
-# Classes are kept apart exactly where the layout keeps slots apart
-# (ptr, code, i64, f64, i32, f32, i16, i8). Tags count one byte: the global
-# discriminator maximum fits i8 today; outgrowing it lags the estimate a
-# byte per nesting — noise against a 64-byte threshold, layout unaffected.
-#
-# Children decide before parents (the value-containment graph is acyclic
-# once breakers are removed; an on-stack root answers as a pointer,
-# defensively). Roots with interior-node fields keep all leaves inline:
-# inherited fields are read positionally across sibling carriers, which
-# requires one shared representation. Recursion depths are bounded by
-# program shape, so these loops carry no [tail] markers.
-# ══════════════════════════════════════════════════════════════════════════
+# Widths are TRUE layout widths, computed at spec level (the analysis runs
+# resolver-free, like the breaker analysis) via per-primitive-class counters
+# mirroring _flatten_primitives and the slot merge: a leaf payload SUMS its
+# fields' primitives; a pool (or a tagged combination) takes per-class MAXIMA
+# over its variants — greedy same-type slot reuse yields exactly that — plus
+# a one-byte tag. Classes are kept apart exactly where the layout keeps slots
+# apart (ptr, code, i64, f64, i32, f32, i16, i8). Tags count one byte: the
+# global discriminator maximum fits i8 today; outgrowing it lags the
+# estimate a byte per nesting — noise against a 64-byte threshold, layout
+# unaffected. Children are decided before parents (the value-containment
+# graph is acyclic once breakers are removed), so a child whose wide leaf
+# boxes shrinks honestly before its parents are sized.
 
-let maxValueStructWords = 8
-let maxValueStructBytes = maxValueStructWords * 8
-
-class [final] BoxCtx(bxBreakers: List<String>, bxStmts: Dict<String, PsEnum>,
-                     bxMap: NameMap, bxForeign: Dict<String, Bool>)
-class [final] BxPrims(bpPtr: Int, bpCode: Int, bpI64: Int, bpF64: Int,
-                      bpI32: Int, bpF32: Int, bpI16: Int, bpI8: Int)
-class [final] BoxState(bsMemo: Dict<String, BxPrims>, bsBoxed: Dict<String, Bool>)
-class [final] BxOut(bxP: BxPrims, bxSt: BoxState)
-
-fun bxZero() => BxPrims(0, 0, 0, 0, 0, 0, 0, 0)
-
-fun bxPtrOne() => BxPrims(1, 0, 0, 0, 0, 0, 0, 0)
-
+let _maxValueStructWords = 8
+let _maxValueStructBytes = _maxValueStructWords * 8
+class [final] _Prims(ptr: Int, code: Int, i64: Int, f64: Int, i32: Int, f32: Int, i16: Int, i8: Int)
+let _zero = _Prims(0, 0, 0, 0, 0, 0, 0, 0)
+let _pointer = _Prims(1, 0, 0, 0, 0, 0, 0, 0)
 # fun_t: env pointer + code word.
-fun bxFunPrims() => BxPrims(1, 1, 0, 0, 0, 0, 0, 0)
-
+let _function = _Prims(1, 1, 0, 0, 0, 0, 0, 0)
 # str_t: head pointer + one payload word.
-fun bxStrPrims() => BxPrims(1, 1, 0, 0, 0, 0, 0, 0)
+let _string = _Prims(1, 1, 0, 0, 0, 0, 0, 0)
+let _tag = _Prims(0, 0, 0, 0, 0, 0, 0, 1)
 
-fun bxAddTag(a: BxPrims) => BxPrims(a.bpPtr, a.bpCode, a.bpI64, a.bpF64, a.bpI32, a.bpF32,
-                                    a.bpI16, a.bpI8 + 1)
+let _builtinPrims = Dict<String, _Prims>()
+    |> (prims) => put(prims, "bigint", _pointer)
+    |> (prims) => put(prims, "str", _string)
+    |> (prims) => put(prims, "int64", _Prims(0, 0, 1, 0, 0, 0, 0, 0))
+    |> (prims) => put(prims, "float64", _Prims(0, 0, 0, 1, 0, 0, 0, 0))
+    |> (prims) => put(prims, "int32", _Prims(0, 0, 0, 0, 1, 0, 0, 0))
+    |> (prims) => put(prims, "float32", _Prims(0, 0, 0, 0, 0, 1, 0, 0))
+    |> (prims) => put(prims, "int16", _Prims(0, 0, 0, 0, 0, 0, 1, 0))
+    |> (prims) => put(prims, "int8", _Prims(0, 0, 0, 0, 0, 0, 0, 1))
+    |> (prims) => put(prims, "bool", _Prims(0, 0, 0, 0, 0, 0, 0, 1))
 
-fun bxAdd(a: BxPrims, b: BxPrims)
-  ret BxPrims(a.bpPtr + b.bpPtr, a.bpCode + b.bpCode, a.bpI64 + b.bpI64,
-              a.bpF64 + b.bpF64, a.bpI32 + b.bpI32, a.bpF32 + b.bpF32,
-              a.bpI16 + b.bpI16, a.bpI8 + b.bpI8)
+fun _primsAdd(a: _Prims, b: _Prims): _Prims
+  ret _Prims(
+      a.ptr + b.ptr, a.code + b.code, a.i64 + b.i64, a.f64 + b.f64, a.i32 + b.i32, a.f32 + b.f32, a.i16 + b.i16,
+      a.i8 + b.i8)
 
-fun bxMaxI(a: Int, b: Int) => a > b ? a : b
+fun _primsMax(a: _Prims, b: _Prims): _Prims
+  ret _Prims(
+      max(a.ptr, b.ptr), max(a.code, b.code), max(a.i64, b.i64), max(a.f64, b.f64), max(a.i32, b.i32),
+      max(a.f32, b.f32), max(a.i16, b.i16), max(a.i8, b.i8))
 
-fun bxMax(a: BxPrims, b: BxPrims) => BxPrims(bxMaxI(a.bpPtr, b.bpPtr), bxMaxI(a.bpCode, b.bpCode),
-                                             bxMaxI(a.bpI64, b.bpI64), bxMaxI(a.bpF64, b.bpF64),
-                                             bxMaxI(a.bpI32, b.bpI32), bxMaxI(a.bpF32, b.bpF32),
-                                             bxMaxI(a.bpI16, b.bpI16), bxMaxI(a.bpI8, b.bpI8))
+fun _primsBytes(c: _Prims): Int
+  ret 8 * (c.ptr + c.code + c.i64 + c.f64) + 4 * (c.i32 + c.f32) + 2 * c.i16 + c.i8
 
-fun bxBytes(a: BxPrims) => 8 * (a.bpPtr + a.bpCode + a.bpI64 + a.bpF64) + 4 * (a.bpI32 + a.bpF32)
-  + 2 * a.bpI16 + a.bpI8
+# True when any non-leaf node of the variant tree declares fields. Inherited
+# fields are read positionally across sibling variants, which requires every
+# carrier to share one representation — so roots with interior-node fields
+# keep all leaves inline (no per-leaf boxing).
+fun _hasInteriorFields(statement: PsEnum): Bool
+  fun interior(variant: PStmt): Bool
+    ret match(variant)
+      (nested: PsEnum) => _hasInteriorFields(nested)
+      () => false
 
-fun bxBuiltinPrims(name) => name == "int64" ? BxPrims(0, 0, 1, 0, 0, 0, 0, 0)
-  : name == "float64" ? BxPrims(0, 0, 0, 1, 0, 0, 0, 0)
-  : name == "int32" ? BxPrims(0, 0, 0, 0, 1, 0, 0, 0)
-  : name == "float32" ? BxPrims(0, 0, 0, 0, 0, 1, 0, 0)
-  : name == "int16" ? BxPrims(0, 0, 0, 0, 0, 0, 1, 0)
-  : name == "int8" || name == "bool" ? BxPrims(0, 0, 0, 0, 0, 0, 0, 1)
-  : name == "str" ? bxStrPrims()
-  : bxPtrOne()   # bigint, unknown
+  ret !isEmpty(statement.eVariants)
+      && (!isEmpty(filterDeclaredFields(flattenParams(statement.eParams), List()))
+          || any(statement.eVariants, interior))
 
-fun computeBoxedLeaves(statements: List<PStmt>,
-                       breakers)
-  let roots = ceCollectRoots(statements)
-  let ctx = BoxCtx(breakers, bxRootStmts(statements), ceNameMap(roots),
-                   bxForeignClasses(statements))
-  let final = fold(sort(keys(ctx.bxStmts)),
-                   BoxState(Dict(), Dict()),
-                   (st, root) =>
-                     bxEnumValuePrims(ctx, root, List(), st).bxSt)
-  ret final.bsBoxed
+# The boxed-leaf set — WHICH variants of FLAT enums box their payload, each
+# as its boxedLeafKey(root, leaf) — as a pure function of the statements,
+# like computeBreakers. Complex roots are excluded: every leaf of a complex
+# root is already a heap object through its own machinery.
+fun computeBoxedLeaves(statements: List<PStmt>, breakers: Set<String>): Set<String>
+  fun rootStatement(acc: Dict<String, PsEnum>, statement: PStmt): Dict<String, PsEnum>
+    ret match(statement)
+      (enumeration: PsEnum) => match(asEnumVariant(enumeration.eSpec))
+        (spec: SEnum) if enumIsRootStmt(enumeration) && !contains(acc, spec.seRoot) => put(
+            acc, spec.seRoot, enumeration)
+        () => acc
+      () => acc
 
-# Root STATEMENTS by root name (first declaration wins): collectLeafFieldSets
-# needs the PsEnum, not just its spec.
-fun bxRootStmts(statements: List<PStmt>) => bxRootStmtsLoop(statements, Dict())
+  fun foreignClass(acc: Set<String>, statement: PStmt): Set<String>
+    ret match(statement)
+      (declaration: PsClass) if hasAttr(declaration.cAttrs, "foreign") => add(acc, declaration.cName)
+      () => acc
 
-fun bxRootStmtsLoop(ss: List<PStmt>, acc: Dict<String, PsEnum>) =>
-  fold(ss, acc, bxRootStmtsLoopStep)
+  let rootStatements = fold(statements, Dict<String, PsEnum>(), rootStatement)
+  if isEmpty(rootStatements)
+    ret Set()
+  let boxing = _Boxing(
+      breakers, rootStatements, _buildNameToRoot(_collectRoots(statements, (root) => true).order),
+      fold(statements, Set<String>(), foreignClass))
+  ret fold(
+      sort(keys(rootStatements)), _Sizing(Dict(), Set()),
+      (sizing, root) => _enumValuePrims(boxing, root, List(), sizing).sizing).boxed
 
-fun bxRootStmtsLoopStep(a: Dict<String, PsEnum>, x: PStmt) => match(x)
-  (e2: PsEnum) => bxRootStmtAdd(a, e2)
-  (o: PStmt) => a
+# What the width analysis reads: the breakers, the root statements, the name
+# map, and the [foreign] classes.
+class [final] _Boxing(breakers: Set<String>, rootStatements: Dict<String, PsEnum>, nameToRoot: Dict<String, String>,
+    foreignClasses: Set<String>)
 
-fun bxRootStmtAdd(acc: Dict<String, PsEnum>, e2: PsEnum) => match(asEnumVariant(e2.eSpec))
-  (sp: SEnum) => enumIsRootStmt(e2) && !contains(acc, sp.seRoot)
-    ? put(acc, sp.seRoot, e2)
-    : acc
-  ()           => acc
+# What it has settled: each root's pool, and the leaves it has boxed.
+class [final] _Sizing(poolMemo: Dict<String, _Prims>, boxed: Set<String>)
 
-# The [foreign] classes by canonical name (ClassSpec.name matches).
-fun bxForeignClasses(statements: List<PStmt>) => bxForeignLoop(statements, Dict())
-
-fun bxForeignLoop(ss: List<PStmt>, acc) =>
-  fold(ss, acc, bxForeignLoopStep)
-
-fun bxForeignLoopStep(a: Dict<String, Bool>, x: PStmt) => match(x)
-  (c: PsClass) => hasAttr(c.cAttrs, "foreign")
-    ? put(a, c.cName, true)
-    : a
-  (o: PStmt) => a
-
-# True when any non-leaf node of the variant tree declares fields.
-fun bxHasInteriorFields(e2: PsEnum) => isEmpty(e2.eVariants)
-  ? false
-  : !isEmpty(filterDeclaredFields(flattenParams(e2.eParams), List()))
-    || bxAnyInteriorVariant(e2.eVariants)
-
-fun bxAnyInteriorVariant(vs: List<PStmt>) => any(vs, bxAnyInteriorVariantStep)
-
-fun bxAnyInteriorVariantStep(x: PStmt) => match(x)
-  (v: PsEnum) => bxHasInteriorFields(v)
-  (o: PStmt) => false
 
 # ── the pointer-word mirror (union_repr._pointer_word_kind at spec level) ──
-# "" when the member is not representable as one tagged pointer word.
 
-fun bxPointerKind(ctx: BoxCtx, sp: Spec|None) => match(sp)
-  (s2: Spec) => bxPointerKindOn(ctx, s2)
-  ()          => ""
+# The runtime dispatch kind IF the member is one tagged pointer word, else "".
+fun _pointerKind(boxing: _Boxing, spec: Spec|None): String
+  fun enumKind(root: String): String
+    ret contains(boxing.breakers, root) ? "enum:" + root : ""
 
-fun bxPointerKindOn(ctx: BoxCtx, sp) => match(sp)
-  (t2: STuple)  => isEmpty(t2.stEntries) ? "unit" : bxNewtypeKind(ctx, t2.stEntries)
-  (b: SBuiltin) => b.sbName == "bigint" ? "int"
-                 : b.sbName == "str" ? "str"
-                 : bxIsScalarName(b.sbName) ? "scalar:" + b.sbName   # packable in a wide union
-                 : ""
-  (cl: SCallable) => "fun"
-  (cl: SClass)  => contains(ctx.bxForeign, cl.scName)
-    ? "foreign"
-    : "class:" + cl.scName
-  (e2: SEnum)   => contains(ctx.bxBreakers, e2.seRoot) ? "enum:" + e2.seRoot : ""
-  (n: SNamed)   => match(get(ctx.bxMap.nmIndex, n.snName))
-    (root: String) => contains(ctx.bxBreakers, root) ? "enum:" + root : ""
-    ()             => ""
-  (o: Spec)     => ""
+  ret match(spec)
+    (tuple: STuple) if isEmpty(tuple.stEntries) => "unit"
+    # A newtype wrapper: its one field's kind.
+    (tuple: STuple) if !sizeAtLeast(tuple.stEntries, 2) => match(head(tuple.stEntries))
+      (only: SEntry(seType = :Spec)) => _pointerKind(boxing, only.seType)
+      () => ""
+    (:SCallable) => "fun"
+    (:SBuiltin(sbName = *"bigint")) => "int"
+    (:SBuiltin(sbName = *"str")) => "str"
+    (builtin: SBuiltin) if _isScalar(builtin.sbName) => "scalar:" + builtin.sbName
+    (declaration: SClass) =>
+        contains(boxing.foreignClasses, declaration.scName) ? "foreign" : "class:" + declaration.scName
+    (enumeration: SEnum) => enumKind(enumeration.seRoot)
+    # Unresolved: conservatively not.
+    (reference: SNamed) => (get(boxing.nameToRoot, reference.snName) ?> (root: String) => enumKind(root)) ?? ""
+    () => ""
 
-fun bxIsScalarName(name) => name == "bool" || name == "int8" || name == "int16" || name == "int32"
-  || name == "int64" || name == "float32" || name == "float64"
+# Packable in a wide union.
+fun _isScalar(name: String): Bool
+  ret name == "bool"
+      || name == "int8"
+      || name == "int16"
+      || name == "int32"
+      || name == "int64"
+      || name == "float32"
+      || name == "float64"
 
-# A single-field tuple is a newtype wrapper: peel to the inner kind.
-fun bxNewtypeKind(ctx: BoxCtx, entries: List<SEntry>) => isEmpty(dropOne(entries))
-  ? match(head(entries))
-      (e2: SEntry) => bxPointerKind(ctx, e2.seType)
-      ()            => ""
-  : ""
-
-class [final] BxKindTally(ktUnits: Int, ktForeign: Int, ktNonUnit: Int,
-                          ktDup: Bool, ktSeen: Set<String>)
-
-# Mirror of _union_collapses_to_pointer: every member a pointer word, at
-# least one non-unit, at most one unit and one foreign, testable kinds
-# mutually distinct. A function's environment cannot share word 0 with a
-# class/enum/foreign member; a scalar packs only beside a String or
+# Spec-level mirror of _union_collapses_to_pointer: every member a pointer
+# word, at least one non-unit, at most one unit and one foreign, the testable
+# kinds mutually distinct. A function's environment cannot share word 0 with
+# a class/enum/foreign member; a scalar packs only beside a String or
 # function member, and never with a foreign one.
-fun bxCollapses(ctx: BoxCtx, members: List<Spec>)
-  let kinds = map(members, (m) => bxPointerKindOn(ctx, m))
-  let hasFun = contains(kinds, "fun")
+fun _collapsesToPointer(boxing: _Boxing, members: List<Spec>): Bool
+  let kinds = map(members, (member) => _pointerKind(boxing, member))
+  let hasFunction = contains(kinds, "fun")
   let hasForeign = contains(kinds, "foreign")
-  if hasFun && any(kinds, (k) => startsWith(k, "class:") || startsWith(k, "enum:") || k == "foreign")
+  if hasFunction && any(kinds, (kind) => startsWith(kind, "class:") || startsWith(kind, "enum:") || kind == "foreign")
     ret false
-  if any(kinds, (k) => startsWith(k, "scalar:")) && (!(contains(kinds, "str") || hasFun) || hasForeign)
+  if any(kinds, (kind) => startsWith(kind, "scalar:")) && (!(contains(kinds, "str") || hasFunction) || hasForeign)
     ret false
-  if contains(kinds, "")
+  if contains(kinds, "") || all(kinds, (kind) => kind == "unit")
     ret false
-  let t2 = fold(kinds, BxKindTally(0, 0, 0, false, Set()), bxKindStep)
-  ret t2.ktNonUnit > 0 && t2.ktUnits <= 1 && t2.ktForeign <= 1 && !t2.ktDup
+  let units = filter(kinds, (kind) => kind == "unit")
+  let foreign = filter(kinds, (kind) => kind == "foreign")
+  let testable = filter(kinds, (kind) => kind != "unit" && kind != "foreign")
+  ret !sizeAtLeast(units, 2) && !sizeAtLeast(foreign, 2) && sameLen(testable, sort(Set(testable)))
 
-fun bxKindStep(t2: BxKindTally, k) => k == "unit"
-  ? with t2(ktUnits = t2.ktUnits + 1)
-  : k == "foreign"
-    ? with t2(ktForeign = t2.ktForeign + 1, ktNonUnit = t2.ktNonUnit + 1)
-    : with t2(ktNonUnit = t2.ktNonUnit + 1,
-              ktDup = t2.ktDup || contains(t2.ktSeen, k),
-              ktSeen = add(t2.ktSeen, k))
 
 # ── widths ─────────────────────────────────────────────────────────────────
 
-fun bxSpecPrims(ctx: BoxCtx, sp: Spec|None, stack,
-                st) => match(sp)
-  (s2: Spec) => bxSpecPrimsOn(ctx, s2, stack, st)
-  ()          => BxOut(bxPtrOne(), st)
+fun _specPrims(boxing: _Boxing, spec: Spec|None, stack: List<String>, sizing: _Sizing): (prims: _Prims, sizing: _Sizing)
+  fun summed(acc: (prims: _Prims, sizing: _Sizing), entry: SEntry): (prims: _Prims, sizing: _Sizing)
+    ret _specPrims(boxing, entry.seType, stack, acc.sizing)
+        |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
 
-fun bxSpecPrimsOn(ctx: BoxCtx, sp, stack,
-                  st) => match(sp)
-  (b: SBuiltin)      => BxOut(bxBuiltinPrims(b.sbName), st)
-  (cl: SCallable)    => BxOut(bxFunPrims(), st)
-  (t2: STuple)       => bxEntriesPrims(ctx, t2.stEntries, stack, st, bxZero())
+  fun widest(acc: (prims: _Prims, sizing: _Sizing), member: Spec): (prims: _Prims, sizing: _Sizing)
+    ret _specPrims(boxing, member, stack, acc.sizing)
+        |> (one) => (prims = _primsMax(acc.prims, one.prims), sizing = one.sizing)
+
   # A String or function member widens the one word to 16 bytes.
-  (cm: SCombination) => bxCollapses(ctx, cm.scTypes)
-    ? BxOut(bxCollapsedPrims(ctx, cm.scTypes), st)
-    : bxCombPrims(ctx, cm.scTypes, stack, st, bxZero())
-  (e2: SEnum)        => bxEnumValuePrims(ctx, e2.seRoot, stack, st)
-  # Direct name-map hit only (no suffix fallback), as Python.
-  (n: SNamed)        => match(get(ctx.bxMap.nmIndex, n.snName))
-    (root: String) => bxEnumValuePrims(ctx, root, stack, st)
-    ()             => BxOut(bxPtrOne(), st)
-  (o: Spec)          => BxOut(bxPtrOne(), st)   # classes, placeholders
+  fun collapsed(members: List<Spec>): _Prims
+    ret any(members, (member) => _pointerKind(boxing, member) |> (kind) => kind == "str" || kind == "fun") ? _string
+        : _pointer
 
-fun bxCollapsedPrims(ctx: BoxCtx, members: List<Spec>)
-  let wide = any(members, (m) => bxPointerKindOn(ctx, m) |> (k) => k == "str" || k == "fun")
-  ret wide ? bxStrPrims() : bxPtrOne()
+  ret match(spec)
+    (builtin: SBuiltin) => (prims = get(_builtinPrims, builtin.sbName) ?? _pointer, sizing = sizing)
+    (:SCallable) => (prims = _function, sizing = sizing)
+    (tuple: STuple) => fold(tuple.stEntries, (prims = _zero, sizing = sizing), summed)
+    (combination: SCombination) if _collapsesToPointer(boxing, combination.scTypes) => (
+        prims = collapsed(combination.scTypes), sizing = sizing)
+    (combination: SCombination) => fold(combination.scTypes, (prims = _zero, sizing = sizing), widest)
+        |> (pool) => (prims = _primsAdd(pool.prims, _tag), sizing = pool.sizing)
+    (enumeration: SEnum) => _enumValuePrims(boxing, enumeration.seRoot, stack, sizing)
+    # A direct name-map hit only (no suffix fallback); a class or an
+    # unresolved name is a pointer.
+    (reference: SNamed) => match(get(boxing.nameToRoot, reference.snName))
+      (root: String) => _enumValuePrims(boxing, root, stack, sizing)
+      () => (prims = _pointer, sizing = sizing)
+    # SClass, placeholders, None.
+    () => (prims = _pointer, sizing = sizing)
 
-fun bxEntriesPrims(ctx: BoxCtx, es: List<SEntry>, stack, st, acc)
-  let out = fold(es, (st = st, acc = acc), (s, e) => bxEntriesStep(ctx, s, e, stack))
-  ret BxOut(out.acc, out.st)
+fun _enumValuePrims(boxing: _Boxing, root: String, stack: List<String>,
+    sizing: _Sizing): (prims: _Prims, sizing: _Sizing)
+  # A heap pointer: cycles all break.
+  if contains(boxing.breakers, root) || contains(stack, root)
+    ret (prims = _pointer, sizing = sizing)
+  ret match(get(sizing.poolMemo, root), get(boxing.rootStatements, root))
+    (pool: _Prims, :PsEnum) => (prims = pool, sizing = sizing)
+    (:None, statement: PsEnum(eSpec = spec: SEnum)) => _rootPool(boxing, root, statement, spec, stack, sizing)
+    () => (prims = _pointer, sizing = sizing)
 
-fun bxEntriesStep(ctx: BoxCtx, s: (st: BoxState, acc: BxPrims), e: SEntry, stack: List<String>)
-  let o = bxSpecPrims(ctx, e.seType, stack, s.st)
-  ret (st = o.bxSt, acc = bxAdd(s.acc, o.bxP))
+# The widest merged variant + tag, each leaf over the threshold boxed.
+fun _rootPool(boxing: _Boxing, root: String, statement: PsEnum, spec: SEnum, stack: List<String>,
+    sizing: _Sizing): (prims: _Prims, sizing: _Sizing)
+  let boxable = !_hasInteriorFields(statement)
+  let inner = append(stack, root)
 
-# Tagged combination: per-class maxima over the members, plus a byte tag.
-fun bxCombPrims(ctx: BoxCtx, ss: List<Spec>, stack, st, acc: BxPrims)
-  let out = fold(ss, (st = st, acc = acc), (s, sp) => bxCombStep(ctx, s, sp, stack))
-  ret BxOut(bxAddTag(out.acc), out.st)
+  fun field(acc: (prims: _Prims, sizing: _Sizing), variable: PStmt): (prims: _Prims, sizing: _Sizing)
+    ret match(variable)
+      (declared: PsLet) => _specPrims(boxing, declared.lType, inner, acc.sizing)
+          |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
+      () => acc
 
-fun bxCombStep(ctx: BoxCtx, s: (st: BoxState, acc: BxPrims), sp: Spec, stack: List<String>)
-  let o = bxSpecPrimsOn(ctx, sp, stack, s.st)
-  ret (st = o.bxSt, acc = bxMax(s.acc, o.bxP))
+  fun leaf(acc: (prims: _Prims, sizing: _Sizing), name: String, fields: List<PStmt>): (prims: _Prims, sizing: _Sizing)
+    let own = fold(fields, (prims = _zero, sizing = acc.sizing), field)
+    ret _primsBytes(own.prims) > _maxValueStructBytes && boxable
+        ? (
+            prims = _primsMax(acc.prims, _pointer),
+            sizing = with own.sizing(boxed = add(own.sizing.boxed, boxedLeafKey(root, name))))
+        : (prims = _primsMax(acc.prims, own.prims), sizing = own.sizing)
 
-fun bxEnumValuePrims(ctx: BoxCtx, root, stack,
-                     st)
-  if contains(ctx.bxBreakers, root) || contains(stack, root)
-    ret BxOut(bxPtrOne(), st)   # heap pointer: complex, or defensive on-stack
-  ret match(get(st.bsMemo, root))
-    (p: BxPrims) => BxOut(p, st)
-    ()            => bxComputeRoot(ctx, root, stack, st)
-
-fun bxComputeRoot(ctx: BoxCtx, root, stack,
-                  st) => match(get(ctx.bxStmts, root))
-  (e2: PsEnum) => match(asEnumVariant(e2.eSpec))
-    (sp: SEnum) => bxRootPool(ctx, root, e2, sp, stack, st)
-    ()           => BxOut(bxPtrOne(), st)   # unreachable: keyed by SEnum
-  ()            => BxOut(bxPtrOne(), st)    # no root statement: a pointer
-
-fun bxRootPool(ctx: BoxCtx, root, e2: PsEnum, sp: SEnum,
-               stack, st)
-  let out = bxLeafLoop(ctx, root, sp.seAllLeaves,
-                       collectLeafFieldSets(e2, List()),
-                       !bxHasInteriorFields(e2), concat(stack, list1(root)),
-                       st, bxZero())
-  ret with out(bxSt = with out.bxSt(bsMemo = put(out.bxSt.bsMemo, root, out.bxP)))
-
-# The widest variant + tag; leaf names and field sets zip 1:1.
-fun bxLeafLoop(ctx: BoxCtx, root, names: List<String>,
-               sets: List<List<PStmt>>, boxable, stack,
-               st, pool: BxPrims)
-  let out = zipFold(names, sets, (st = st, pool = pool),
-                    (s, name, set) => bxLeafStep(ctx, root, s, name, set, boxable, stack))
-  ret BxOut(bxAddTag(out.pool), out.st)
-
-fun bxLeafStep(ctx: BoxCtx, root, s: (st: BoxState, pool: BxPrims), name: String,
-               set: List<PStmt>, boxable, stack)
-  let o = bxFieldsPrims(ctx, set, stack, s.st, bxZero())
-  if bxBytes(o.bxP) > maxValueStructBytes && boxable
-    ret (st = with o.bxSt(bsBoxed = put(o.bxSt.bsBoxed, boxedLeafKey(root, name), true)),
-         pool = bxMax(s.pool, bxPtrOne()))
-  ret (st = o.bxSt, pool = bxMax(s.pool, o.bxP))
-
-fun bxFieldsPrims(ctx: BoxCtx, fs: List<PStmt>, stack, st, acc) => match(head(fs))
-  (let2: PsLet) => bxFieldLet(ctx, let2, dropOne(fs), stack, st, acc)
-  (o: PStmt)    => bxFieldsPrims(ctx, dropOne(fs), stack, st, acc)
-  ()            => BxOut(acc, st)
-
-fun bxFieldLet(ctx: BoxCtx, let2: PsLet, rest,
-               stack, st, acc: BxPrims)
-  let o = bxSpecPrims(ctx, let2.lType, stack, st)
-  ret bxFieldsPrims(ctx, rest, stack, o.bxSt, bxAdd(acc, o.bxP))
+  let pool = zipFold(spec.seAllLeaves, collectLeafFieldSets(statement, List()), (prims = _zero, sizing = sizing), leaf)
+  let tagged = _primsAdd(pool.prims, _tag)
+  ret (prims = tagged, sizing = with pool.sizing(poolMemo = put(pool.sizing.poolMemo, root, tagged)))
