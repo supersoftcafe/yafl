@@ -8,7 +8,7 @@
 # single definition by a non-keep Move or a Call (never a Phi), plain
 # non-empty struct type (never the async TaskWrapper ABI). Bounded 8 rounds —
 # nested aggregates peel one level per round.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::Sroa
 
 import System
 import System::Containers
@@ -18,162 +18,145 @@ import Bootstrap::Ir
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
+fun splitProjectedAggregates(app: CgApp): CgApp
+  # Bounded: nested aggregates peel one level per round.
+  fun [tail] fix(function: CgFunction, done: Set<String>, rounds: Int): CgFunction
+    if rounds == 0
+      ret function
+    let splittable = _findSplittable(function, done)
+    ret isEmpty(splittable) ? function
+        : fix(_apply(function, splittable), fold(keys(splittable), done, add), rounds - 1)
 
+  ret appWithFunctions(app, powerMap(appFunctions(app), (function) => fix(function, Set(), 8)))
 
-fun splitProjectedAggregates(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(a),
-                                            (f) => sroaFix(f, Set(), 8)))
+# The original aggregate local (carrying its type), the index of its single
+# defining op, and field name → replacement scalar local.
+class [final] _Split(variable: RParam, definedAt: Int, fieldLocals: Dict<String, RParam>)
 
-fun [tail] sroaFix(f, done: Set<String>, left): CgFunction
-  if left == 0
-    ret f
-  let sp = sroaFindSplittable(f, done)
-  ret isEmpty(sp)
-    ? f
-    : sroaFix(sroaApply(f, sp), fold(sp, done, (d, s2) => add(d, s2.srName)), left - 1)
-
-class [final] Sroa(srName: String, srVar: RParam, srDefIndex: Int,
-                   srFields: List<SroaField>)
-class [final] SroaField(sfField: String, sfLocal: RParam)
 
 # ── the predicate ────────────────────────────────────────────────────────────
 
-fun sroaFindSplittable(f: CgFunction, done: Set<String>)
-  let svReads = sroaSvReads(f.fnOps)
-  let projReads = sroaProjReads(f.fnOps)
-  let defs = sroaDefs(f.fnOps)
-  ret sroaConsiderAll(
-      sort(keys(defs.sdEntries)),
-      done, svReads, projReads, defs, List())
-
-# Candidates come out in the sorted name order they are considered in.
-fun sroaConsiderAll(ns: List<String>, done: Set<String>,
-                    svReads: Dict<String, Int>,
-                    projReads: Dict<String, Dict<String, Int>>, defs: SroaDefs,
-                    acc: List<Sroa>) =>
-  fold(ns, acc, (a, n) => sroaConsider(a, n, done, svReads, projReads, defs))
-
 # Read occurrences: a projection StructField(StackVar v, f) flattens to BOTH
-# nodes, so a var whose every read is a projection has sv_reads == proj_total;
-# any whole use is a bare StackVar with no enclosing StructField.
-fun sroaSvReads(ops: Array<Op>): Dict<String, Int> => fold(ops, Dict(),
-                                               (acc, op) => fold(opAllParams(op), acc, sroaSvRead1))
+# the StructField and the inner StackVar, so a var whose every read is a
+# projection has local reads == projection reads. Any whole use (call arg,
+# Phi source, return, heap store, …) is a bare StackVar with no enclosing
+# StructField, tipping the local reads above the projections.
+class [final] _Reads(locals: Dict<String, Int>, projections: Dict<String, Dict<String, Int>>)
+# The single definition site of each local (SSA → at most one; a local with
+# two writes is defensively skipped).
+class [final] _Definitions(sites: Dict<String, _Site>, multiple: Set<String>)
+class [final] _Site(variable: RParam, index: Int)
 
-fun sroaSvRead1(acc: Dict<String, Int>, p): Dict<String, Int> => match(p)
-  (sv: RpStackVar) => bumpCount(acc, sv.name)
-  (o: RParam)       => acc
+fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Split>
+  let reads = fold(function.fnOps, _Reads(Dict(), Dict()), (acc, op) => fold(opAllParams(op), acc, countRead))
+  let definitions = fold(
+      function.fnOps, (sites = _Definitions(Dict(), Set()), index = 0),
+      (acc, op) => (
+          sites = fold(opGetLiveVars(op).writes, acc.sites, (sites, written) => define(sites, written, acc.index)),
+          index = acc.index + 1)).sites
 
-# Projection reads, by var then field.
-fun sroaProjReads(ops: Array<Op>): Dict<String, Dict<String, Int>> => fold(ops, Dict(),
-                                                 (acc, op) => fold(opAllParams(op), acc, sroaProj1))
+  fun countRead(reads: _Reads, param: RParam): _Reads
+    ret match(param)
+      (local: RpStackVar) => with reads(locals = bumpCount(reads.locals, local.name))
+      (read: RpStructField(structVal = base: RpStackVar)) => with reads(
+          projections = put(
+              reads.projections, base.name, bumpCount(get(reads.projections, base.name) ?? Dict(), read.field)))
+      () => reads
 
-fun sroaProj1(acc, p) => match(p)
-  (sf: RpStructField) => match(sf.structVal)
-    (sv: RpStackVar) => pjIncr(acc, sv.name, sf.field)
-    (o: RParam)       => acc
-  (o2: RParam)         => acc
+  fun define(definitions: _Definitions, written: RParam, index: Int): _Definitions
+    ret match(written)
+      (local: RpStackVar) => _Definitions(
+          put(definitions.sites, local.name, _Site(written, index)),
+          contains(definitions.sites, local.name) ? add(definitions.multiple, local.name) : definitions.multiple)
+      () => definitions
 
-fun pjIncr(acc: Dict<String, Dict<String, Int>>, v: String, f: String): Dict<String, Dict<String, Int>>
-  ret put(acc, v, bumpCount(sroaProjOf(acc, v), f))
+  # Project after an ordinary single-result definition only; a Phi join
+  # (loop-carried / merged) and side-effect-anchoring keep-Moves stay whole.
+  fun definedPlainly(op: Op): Bool
+    ret match(op)
+      (:OpMove(moveKeep = *false)) => true
+      (:OpCall) => true
+      () => false
 
-fun sroaProjTotal(projected: Dict<String, Int>): Int
-  ret fold(keys(projected), 0, (n: Int, fld: String) => n + (get(projected, fld) ?? 0))
+  fun structFields(type: CgType): List<CgField>
+    ret match(type)
+      (struct: CgStruct) => struct.fields
+      (struct: CgImmediateStruct) => struct.fields
+      () => List()
 
-fun sroaProjOf(projReads: Dict<String, Dict<String, Int>>, v: String): Dict<String, Int> => get(projReads, v) ?? Dict()
+  fun considerSite(splittable: Dict<String, _Split>, name: String, site: _Site): Dict<String, _Split>
+    # Only plain non-empty structs — never the async TaskWrapper ABI, which
+    # async lowering owns and reshapes.
+    let fields = structFields(rpGetType(site.variable))
+    let projected = get(reads.projections, name) ?? Dict<String, Int>()
+    let projections = fold(keys(projected), 0, (total, field) => total + countOf(projected, field))
+    let count = countOf(reads.locals, name)
+    if isEmpty(fields) || count == 0 || count != projections || !definedPlainly(function.fnOps[site.index])
+      ret splittable
+    ret put(
+        splittable, name,
+        _Split(
+            site.variable, site.index,
+            fold(
+                keys(projected), Dict<String, RParam>(),
+                (locals, field) => put(
+                    locals, field, RpStackVar(rpStructFieldLookup(fields, field), name + "$" + field)))))
 
-# Single-definition sites (SSA — a name written twice is defensively skipped).
-# sdOp is the defining op itself — carried, so the eligibility test does not
-# have to index back into fnOps once per candidate.
-class [final] SroaDef(sdName: String, sdVar: RParam, sdIndex: Int, sdOp: Op)
-class [final] SroaDefs(sdEntries: Dict<String, SroaDef>, sdMulti: Set<String>)
+  fun consider(splittable: Dict<String, _Split>, name: String): Dict<String, _Split>
+    if contains(definitions.multiple, name) || contains(done, name)
+      ret splittable
+    ret match(get(definitions.sites, name))
+      (site: _Site) => considerSite(splittable, name, site)
+      () => splittable
 
-fun sroaDefs(ops: Array<Op>) => sroaDefsLoop(ops, 0, SroaDefs(Dict(), Set()))
+  ret fold(keys(definitions.sites), Dict<String, _Split>(), consider)
 
-fun [tail] sroaDefsLoop(s: Array<Op>, i: Int, acc: SroaDefs): SroaDefs
-  ret !sizeAtMost(s, i)
-    ? sroaDefsLoop(s, i + 1,
-        fold(opGetLiveVars(s[i]).writes, acc, (a, w) => sroaDef1(a, w, i, s[i])))
-    : acc
-
-fun sroaDef1(acc, w, i, op) => match(w)
-  (sv: RpStackVar) => SroaDefs(put(acc.sdEntries, sv.name, SroaDef(sv.name, w, i, op)),
-                               contains(acc.sdEntries, sv.name) ? add(acc.sdMulti, sv.name) : acc.sdMulti)
-  (o: RParam)       => acc
-
-fun sroaConsider(acc, name: String,
-                 done: Set<String>, svReads: Dict<String, Int>,
-                 projReads: Dict<String, Dict<String, Int>>, defs: SroaDefs)
-  if contains(defs.sdMulti, name) || contains(done, name)
-    ret acc
-  ret match(get(defs.sdEntries, name))
-    (d: SroaDef) => sroaConsiderDef(acc, name, d, svReads, projReads)
-    ()            => acc
-
-fun sroaConsiderDef(acc: List<Sroa>, name,
-                    d: SroaDef, svReads: Dict<String, Int>,
-                    projReads: Dict<String, Dict<String, Int>>)
-  # Only plain non-empty structs — never the async TaskWrapper ABI.
-  let fields = sroaStructFields(rpGetType(d.sdVar))
-  if isEmpty(fields)
-    ret acc
-  let projected = sroaProjOf(projReads, name)
-  let projTotal = sroaProjTotal(projected)
-  let reads = get(svReads, name) ?? 0
-  if reads == 0 || reads != projTotal
-    ret acc
-  if !sroaDefOpOk(d.sdOp)
-    ret acc
-  let used = sort(keys(projected))
-  ret append(acc, Sroa(name, d.sdVar, d.sdIndex,
-                map(used, (fld) => SroaField(fld,
-                      RpStackVar(rpStructFieldLookup(fields, fld), name + "$" + fld)))))
-
-fun sroaStructFields(t2) => match(t2)
-  (s2: CgStruct)          => s2.fields
-  (im: CgImmediateStruct) => im.fields
-  (o: CgType)             => List()
-
-# Project after an ordinary single-result definition only; a Phi join and
-# side-effect-anchoring keep-Moves stay whole.
-fun sroaDefOpOk(op) => match(op)
-  (m: OpMove) => !m.moveKeep
-  (c: OpCall) => true
-  (o: Op)     => false
 
 # ── the rewrite ──────────────────────────────────────────────────────────────
 
-fun sroaApply(f: CgFunction, sp: List<Sroa>)
-  let newOps = sroaApplyLoop(f.fnOps, 0, sp, Array<Op>())
-  let newFields = fold(sp, List(),
-        (acc, s2) => concat(acc,
-          map(s2.srFields, (fl) => CgField(stackVarName(fl.sfLocal), rpGetType(fl.sfLocal)))))
-  ret cgFunctionWith(f, newOps,
-        CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), newFields)))
+# Rewrite every projection v.f → v$f. The freshly inserted seeding Moves are
+# NOT routed through the replacer, so they keep reading the original v and
+# seed each field local exactly once, right after v is defined — before any
+# suspension can intervene.
+fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
+  let byDefinition = fold(
+      values(splittable), Dict<Int, _Split>(), (splits, split) => put(splits, split.definedAt, split))
 
-# Rewrite every projection v.f → v$f; the freshly inserted seeding Moves are
-# NOT routed through the replacer, so they read the original v exactly once,
-# right after its definition — before any suspension can intervene.
-fun [tail] sroaApplyLoop(s: Array<Op>, i: Int, sp: List<Sroa>,
-                         acc: Array<Op>): Array<Op>
-  ret !sizeAtMost(s, i)
-    ? sroaApplyLoop(s, i + 1, sp,
-        sroaSeedMoves(push(acc, opReplaceParams(s[i], (p) => sroaReplacer(p, sp))), sp, i))
-    : acc
+  fun replaced(param: RParam): RParam
+    ret match(param)
+      (read: RpStructField(structVal = base: RpStackVar)) => match(get(splittable, base.name))
+        (split: _Split) => get(split.fieldLocals, read.field) ?? param
+        () => param
+      () => param
 
-fun sroaReplacer(p, sp: List<Sroa>): RParam => match(p)
-  (sf: RpStructField) => match(sf.structVal)
-    (sv: RpStackVar) => sroaFieldLocal(sp, sv.name, sf.field, p)
-    (o: RParam)       => p
-  (o2: RParam)         => p
+  # A split's fields in name order, as Python inserts them.
+  fun fieldsOf(split: _Split): List<String>
+    ret sort(keys(split.fieldLocals))
 
-fun sroaFieldLocal(sp: List<Sroa>, v: String, f, orig): RParam
-  ret match(head(filter(sp, (s2) => s2.srName == v)))
-    (s2: Sroa) => match(head(filter(s2.srFields, (fl) => fl.sfField == f)))
-      (fl: SroaField) => fl.sfLocal
-      ()               => orig
-    ()          => orig
+  fun localOf(split: _Split, field: String): RParam
+    ret get(split.fieldLocals, field) ?? RpStructField(split.variable, field)
 
-fun sroaSeedMoves(acc: Array<Op>, sp: List<Sroa>, i: Int): Array<Op>
-  ret fold(sp, acc, (a: Array<Op>, s2: Sroa) => s2.srDefIndex == i
-             ? fold(s2.srFields, a, (a2: Array<Op>, fl: SroaField) =>
-                 push<Op>(a2, OpMove(Dict(), fl.sfLocal, RpStructField(s2.srVar, fl.sfField), false)))
-             : a)
+  fun seeded(ops: Array<Op>, split: _Split): Array<Op>
+    ret fold(
+        fieldsOf(split), ops,
+        (acc, field) => push(acc, OpMove(Dict(), localOf(split, field), RpStructField(split.variable, field), false)))
+
+  fun rewritten(ops: Array<Op>, op: Op, index: Int): Array<Op>
+    let pushed = push(ops, opReplaceParams(op, replaced))
+    ret match(get(byDefinition, index))
+      (split: _Split) => seeded(pushed, split)
+      () => pushed
+
+  let ops = fold(
+      function.fnOps, (ops = Array<Op>(), index = 0),
+      (acc, op) => (ops = rewritten(acc.ops, op, acc.index), index = acc.index + 1)).ops
+  let newFields = fold(
+      sort(keys(splittable)), List<CgField>(),
+      (fields, name) => match(get(splittable, name))
+        (split: _Split) => concat(
+            fields,
+            map(
+                fieldsOf(split),
+                (field) => localOf(split, field) |> (local) => CgField(stackVarName(local), rpGetType(local))))
+        () => fields)
+  ret cgFunctionWith(function, ops, CgStruct(concat(cgFieldsOfOrEmpty(function.fnStackVars), newFields)))
