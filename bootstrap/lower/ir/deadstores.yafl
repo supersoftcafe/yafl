@@ -4,7 +4,7 @@
 # unread register would otherwise force a store keeps the call but clears the
 # register (recording the result type for emission). Per-function fixpoint (dropping one
 # store can orphan another), then stack_var declarations no longer mentioned
-# in any op are pruned (cpPruneStackVars — Python's two passes share the same
+# in any op are pruned (pruneStackVars — Python's two passes share the same
 # reads-or-writes rule). Reads INCLUDE saved_vars — a var alive across a
 # suspension is read by the state machine even when no op reads it directly.
 namespace Bootstrap::Lower::Ir::DeadStores
@@ -13,7 +13,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
-import Bootstrap::Lower::Ir
+import Bootstrap::Lower::Ir::CopyPropagation
 import Bootstrap::StdlibCandidates
 
 # Remove dead StackVar assignments from all functions.
@@ -34,7 +34,7 @@ fun eliminateDeadStores(app: CgApp): CgApp
           (call: OpCall(callRegister = register: RpStackVar)) if !setHas(reads, register.name) => (
               ops = push(acc.ops, with call(callRegister = None, callResultType = rpGetType(register))), changed = true)
           () => (ops = push(acc.ops, op), changed = acc.changed))
-    ret walked.changed ? eliminateFunction(cpPruneStackVars(function, walked.ops)) : function
+    ret walked.changed ? eliminateFunction(pruneStackVars(function, walked.ops)) : function
 
   # Every local any op reads, its saved vars included: a var alive across a
   # suspension is read by the state machine even when no op reads it.

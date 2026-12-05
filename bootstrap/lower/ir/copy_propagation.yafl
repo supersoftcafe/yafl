@@ -7,7 +7,7 @@
 # longer referenced. The substitution swaps in the SOURCE INSTANCE (Python's
 # replace_params semantics) — never a name-only rename, which would keep the
 # old instance's TYPE and mint a same-name-different-type chimera.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::CopyPropagation
 
 import System
 import System::Containers
@@ -16,123 +16,65 @@ import Bootstrap::Ir
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
+# Apply copy propagation to every function in the application.
+fun propagateCopies(app: CgApp): CgApp
+  # One function, to a fixed point: chains collapse one hop at a time.
+  fun [tail] propagateFunction(function: CgFunction): CgFunction
+    let readCounts = countReads(function.fnOps)
+    let walked = walk(function.fnOps, readCounts, 0, Array<Op>(), false)
+    ret walked.changed ? propagateFunction(pruneStackVars(function, walked.ops)) : function
 
+  # How many ops read each local. Python's get_live_vars returns a frozenset
+  # PER OP: an op reading the same var twice (done.io, done.v in one call)
+  # counts ONCE. Counting occurrences instead keeps the Move on the
+  # multi-reader path where Python drops it.
+  fun countReads(ops: Array<Op>): Dict<String, Int>
+    ret fold(
+        ops, Dict<String, Int>(), (counts, op) => fold(fold(opReadVarNames(op), Set<String>(), add), counts, bumpCount))
 
-fun propagateCopies(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(a), cpFunction))
+  # When a pair propagates, both ops are consumed and the walk moves on two.
+  fun [tail] walk(ops: Array<Op>, readCounts: Dict<String, Int>, index: Int, done: Array<Op>,
+      changed: Bool): (ops: Array<Op>, changed: Bool)
+    if index >= size(ops)
+      ret (ops = done, changed = changed)
+    let next = index + 1 < size(ops) ? ops[index + 1] : None
+    ret match(propagated(ops[index], next, readCounts))
+      (emitted: Array<Op>) => walk(ops, readCounts, index + 2, pushAll(done, emitted), true)
+      () => walk(ops, readCounts, index + 1, push(done, ops[index]), changed)
 
-fun [tail] cpFunction(f)
-  let out = cpOnce(f)
-  ret out.cpChanged ? cpFunction(out.cpFn) : f
+  # The candidate shape: Move(M:StackVar, S:StackVar), then an op that is not
+  # a Label and reads M. That op gets S in place of M — the SOURCE INSTANCE,
+  # type included, as Python's replace_params swaps the whole StackVar node; a
+  # name-only rename would keep the target instance's type and mint a
+  # same-name-different-type chimera when the two declarations disagree (the
+  # $par_result|unsupported uninit ghost). The Move is dropped only when that
+  # was M's one read; other readers elsewhere keep it.
+  fun propagated(op: Op, next: Op|None, readCounts: Dict<String, Int>): Array<Op>|None
+    fun substituted(param: RParam, targetName: String, source: RpStackVar): RParam
+      ret match(param)
+        (:RpStackVar(name = *targetName)) => source
+        () => param
 
-class [final] CpOut(cpFn: CgFunction, cpChanged: Bool)
+    fun pair(move: OpMove, target: RpStackVar, source: RpStackVar, following: Op): Array<Op>|None
+      if !contains(opReadVarNames(following), target.name)
+        ret None
+      let rewritten = opReplaceParams(following, (param) => substituted(param, target.name, source))
+      ret countOf(readCounts, target.name) == 1 ? arrayOf<Op>(rewritten) : arrayOf<Op>(move, rewritten)
 
-fun cpOnce(f)
-  let readCounts = cpCountReads(f.fnOps)
-  let walked = cpWalk(arrayStream(f.fnOps),
-                        readCounts, Array<Op>(), false)
-  ret walked.cpwChanged
-    ? CpOut(cpPruneStackVars(f, walked.cpwOps), true)
-    : CpOut(f, false)
+    ret match(op, next)
+      (_, :OpLabel) => None
+      (move: OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar), following: Op) => pair(
+          move, target, source, following)
+      () => None
 
-# Python's get_live_vars returns a frozenset PER OP: an op reading the same
-# var twice (done.io, done.v in one call) counts ONCE. Counting occurrences
-# instead keeps the Move on the multi-reader path where Python drops it.
-fun cpAddName(acc: Set<String>, n: String) => add(acc, n)
-
-fun cpCountReads(ops: Array<Op>)
-  ret fold(ops, Dict(),
-           (acc, op) =>
-             fold(fold(opReadVarNames(op), Set(), cpAddName), acc, bumpCount))
-
-class [final] CpWalkOut(cpwOps: Array<Op>, cpwChanged: Bool)
-
-# PAIRED-CARRY stream walk: pull the first element, then the [tail] carry
-# loop holds the PREVIOUS op as a parameter and pulls the next — the pair
-# exists as two locals, no lookahead into the container. When a pair
-# propagates, BOTH are consumed: emit, pull afresh to re-establish the
-# carry, recurse. Storage-agnostic: the container appears only in cpOnce's
-# source construction.
-fun cpWalk<S>(s: S, readCounts: Dict<String, Int>,
-              acc, changed) where Stream<S, Op, Never>
-  let r = streamNext<S, Op, Never>(s)
-  ret match(r.value)
-    (ok: Ok<Op | None, Never>) => match(ok.value)
-      (first: Op) => cpCarry(first, r.stream, readCounts, acc, changed)
-      (n: None)   => CpWalkOut(acc, changed)
-    (er: Error<Op | None, Never>) => CpWalkOut(acc, changed)
-
-fun [tail] cpCarry<S>(cur, s: S, readCounts: Dict<String, Int>,
-                      acc, changed) where Stream<S, Op, Never>
-  let r = streamNext<S, Op, Never>(s)
-  ret match(r.value)
-    (ok: Ok<Op | None, Never>) => match(ok.value)
-      (nxt: Op) => match(cpTryPropagate(cur, nxt, readCounts))
-        # Both ops of the pair are consumed: emit, then pull one more IN
-        # PLACE to re-establish the carry ([tail] needs direct
-        # self-recursion, so the re-prime cannot be its own function).
-        (s2: CpStep) => streamNext<S, Op, Never>(r.stream)
-          |> (r2) => match(r2.value)
-            (ok2: Ok<Op | None, Never>) => match(ok2.value)
-              (nx2: Op)  => cpCarry(nx2, r2.stream, readCounts,
-                                    pushAll(acc, s2.cpsEmit), true)
-              (n2: None) => CpWalkOut(pushAll(acc, s2.cpsEmit), true)
-            (er2: Error<Op | None, Never>) =>
-              CpWalkOut(pushAll(acc, s2.cpsEmit), true)
-        ()            => cpCarry(nxt, r.stream, readCounts,
-                                 push(acc, cur), changed)
-      (n: None) => CpWalkOut(push(acc, cur), changed)
-    (er: Error<Op | None, Never>) => CpWalkOut(push(acc, cur), changed)
-
-class [final] CpStep(cpsEmit: Array<Op>)
-
-# The candidate shape: Move(M:StackVar, S:StackVar); next op not a Label and
-# reads M. Emits the substituted next op (keeping the Move when M has other
-# readers); the carry loop consumes both.
-fun cpTryPropagate(cur, nxt, readCounts: Dict<String, Int>) => match(cur)
-  (m: OpMove) => cpTryMove(m, nxt, readCounts)
-  (o: Op)     => None
-
-fun cpTryMove(m: OpMove, nxt, readCounts: Dict<String, Int>) => match(m.moveTarget)
-  (mt: RpStackVar) => match(m.moveSource)
-    (ms: RpStackVar) => cpTryNext(m, mt, ms, nxt, readCounts)
-    (o: RParam)       => None
-  (o2: RParam)      => None
-
-fun cpTryNext(m, mt: RpStackVar, ms, nxt,
-              readCounts: Dict<String, Int>) => match(nxt)
-  (lb: OpLabel) => None
-  (o: Op)       => contains(opReadVarNames(nxt), mt.name)
-    ? cpEmit(m, mt, ms, nxt, readCounts)
-    : None
-
-# `m` is the Move being (possibly) kept — but this helper only re-emits it,
-# so it takes the ROOT type: a narrowed variant type in a signature is for
-# helpers that read variant fields.
-fun cpEmit(m, mt: RpStackVar, ms, nxt,
-           readCounts: Dict<String, Int>)
-  # Python substitutes the SOURCE INSTANCE (replace_params swaps the whole
-  # StackVar node for `s`, TYPE INCLUDED) — a name-only rename would keep the
-  # target instance's type and mint a same-name-different-type chimera when
-  # the two declarations disagree (the $par_result|unsupported uninit ghost).
-  let substituted = opReplaceParams(nxt, (p) => cpSubstVar(p, mt.name, ms))
-  # M's only read was the one just substituted → drop the Move entirely;
-  # other readers elsewhere keep it.
-  ret countOf(readCounts, mt.name) == 1
-    ? CpStep(arrayOf<Op>(substituted))
-    : CpStep(arrayOf<Op>(m, substituted))
-
-fun cpSubstVar(p, m, s) => match(p)
-  (sv: RpStackVar) => sv.name == m ? s : p
-  (o: RParam)      => p
+  ret appWithFunctions(app, powerMap(appFunctions(app), propagateFunction))
 
 # Drop stack_var declarations no longer referenced anywhere (reads OR writes).
-fun cpPruneStackVars(f: CgFunction, newOps)
-  let mentioned = fold(newOps, Set(),
-                       (acc, op) =>
-                         fold(concat(opReadVarNames(op), cpWriteNames(op)), acc,
-                              add))
-  ret cgFunctionWith(f, newOps,
-        CgStruct(filter(cgFieldsOfOrEmpty(f.fnStackVars),
-                        (fld) => contains(mentioned, fld.fieldName))))
-
-fun cpWriteNames(op) => fold(opTargets(op), List(), rpTakeStackVarName)
+# Dead-store elimination shares it: Python's two passes apply the same rule.
+fun pruneStackVars(function: CgFunction, ops: Array<Op>): CgFunction
+  let mentioned = fold(
+      ops, Set<String>(),
+      (names, op) => fold(concat(opReadVarNames(op), fold(opTargets(op), List(), rpTakeStackVarName)), names, add))
+  ret cgFunctionWith(
+      function, ops,
+      CgStruct(filter(cgFieldsOfOrEmpty(function.fnStackVars), (field) => contains(mentioned, field.fieldName))))
