@@ -9,7 +9,7 @@
 #           is a terminal (_colorize.can_colorize): stdout for the help,
 #           stderr for an error.
 
-namespace Bootstrap::Driver
+namespace Bootstrap::Driver::CliFormat
 
 import System
 import System::Containers
@@ -20,7 +20,7 @@ import Bootstrap::StdlibCandidates
 # ── the terminal ─────────────────────────────────────────────────────────────
 
 fun [impure] terminalWidth(): Int
-  let fromEnv = pyIntOrZero(env("COLUMNS") ?? "")
+  let fromEnv = _pyIntOrZero(env("COLUMNS") ?? "")
   if fromEnv > 0
     ret fromEnv
   let fromTerminal = terminalColumns()
@@ -46,34 +46,34 @@ fun [impure] wantColour(toStderr: Bool): Bool
 
 # `int(s)` as Python reads it — surrounding whitespace, a sign, digits with
 # single underscores between them — or 0 when it is not an integer.
-fun pyIntOrZero(raw: String): Int => pyInt(raw) ?? 0
+fun _pyIntOrZero(raw: String): Int
+  ret pyInt(raw) ?? 0
 
 # `int(s)` as Python reads it, or None when it is not an integer.
 fun pyInt(raw: String): Int|None
-  let s = stripWs(raw)
+  let s = _stripWs(raw)
   let neg = startsWith(s, "-")
   let body = startsWith(s, "-") || startsWith(s, "+") ? slice(s, 1, length(s)) : s
-  ret match(pyDigits(body, 0, 0, false))
+  ret match(_pyDigits(body, 0, 0, false))
     (n: Int) => neg ? 0 - n : n
-    ()       => None
+    () => None
 
-fun [tail] pyDigits(s: String, at: Int, acc: Int, lastUnderscore: Bool): Int|None
+fun [tail] _pyDigits(s: String, at: Int, acc: Int, lastUnderscore: Bool): Int|None
   if at >= length(s)
     ret at == 0 || lastUnderscore ? None : acc
   let c = byteAt(s, at)
   if c == '_' && at > 0 && !lastUnderscore
-    ret pyDigits(s, at + 1, acc, true)
-  ret c >= '0' && c <= '9' ? pyDigits(s, at + 1, acc * 10 + Int(c - '0'), false) : None
+    ret _pyDigits(s, at + 1, acc, true)
+  ret c >= '0' && c <= '9' ? _pyDigits(s, at + 1, acc * 10 + Int(c - '0'), false) : None
 
-fun stripWs(s: String) => stripRight(s, stripLeft(s, 0))
+fun _stripWs(s: String) => _stripRight(s, _stripLeft(s, 0))
 
-fun [tail] stripLeft(s: String, at: Int): Int
-  ret at < length(s) && isWsByte(byteAt(s, at)) ? stripLeft(s, at + 1) : at
+fun [tail] _stripLeft(s: String, at: Int): Int
+  ret at < length(s) && _isWsByte(byteAt(s, at)) ? _stripLeft(s, at + 1) : at
 
-fun stripRight(s: String, from: Int) => slice(s, from, lastNonWs(s, length(s), from))
+fun _stripRight(s: String, from: Int) => slice(s, from, _lastNonWs(s, length(s), from))
 
-fun [tail] lastNonWs(s: String, end: Int, from: Int): Int
-  ret end > from && isWsByte(byteAt(s, end - 1)) ? lastNonWs(s, end - 1, from) : end
+fun [tail] _lastNonWs(s: String, end: Int, from: Int): Int
+  ret end > from && _isWsByte(byteAt(s, end - 1)) ? _lastNonWs(s, end - 1, from) : end
 
-fun isWsByte(c: Int32) => c == ' ' || c == '\t' || c == '\n' || c == '\r'
-  || c == 11i32 || c == 12i32
+fun _isWsByte(c: Int32) => c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11i32 || c == 12i32

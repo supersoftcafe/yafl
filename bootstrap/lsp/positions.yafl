@@ -3,19 +3,19 @@
 # units (#26). A character beyond U+FFFF is one column to the compiler and two
 # units to the client.
 
-namespace Bootstrap::Lsp
+namespace Bootstrap::Lsp::Positions
 
 import System
 import System::Containers
 import System::Json
 
-
-
 # The position of the compiler's (line, col) in `text`.
-fun lspPosition(text: String, line: Int, col: Int): JsonValue
+fun _lspPosition(text: String, line: Int, col: Int): JsonValue
   let row = line > 0 ? line - 1 : 0
-  ret JsonObj(List(JsonPair("line", JsonInt(row)),
-                   JsonPair("character", JsonInt(utf16Units(text, lineStart(text, row, 0), col - 1, 0)))))
+  ret JsonObj(
+      List(
+          JsonPair("line", JsonInt(row)),
+          JsonPair("character", JsonInt(_utf16Units(text, lineStart(text, row, 0), col - 1, 0)))))
 
 # The byte offset where line `row` (from 0) starts; the end of the text when
 # there are fewer lines.
@@ -23,36 +23,35 @@ fun [tail] lineStart(text: String, row: Int, off: Int): Int
   if row <= 0
     ret off
   let nl = findByte(text, '\n', off)
-  ret nl < 0 ? System::length(text) : lineStart(text, row - 1, nl + 1)
+  ret nl < 0 ? length(text) : lineStart(text, row - 1, nl + 1)
 
 # The UTF-16 units in the first `chars` characters from `off`, stopping at the
 # end of the line.
-fun [tail] utf16Units(text: String, off: Int, chars: Int, acc: Int): Int
+fun [tail] _utf16Units(text: String, off: Int, chars: Int, acc: Int): Int
   if chars <= 0
     ret acc
   ret match(decode(text, off))
-    (d: (cp: System::Int32, next: Int)) => d.cp == '\n'
-      ? acc
-      : utf16Units(text, d.next, chars - 1, acc + (d.cp >= 0x10000i32 ? 2 : 1))
-    ()                                  => acc
+    (d: (cp: Int32, next: Int)) =>
+        d.cp == '\n' ? acc : _utf16Units(text, d.next, chars - 1, acc + (d.cp >= 0x10000i32 ? 2 : 1))
+    () => acc
 
 # The range of `length` characters from the compiler's (line, col).
 fun lspRange(text: String, line: Int, col: Int, length: Int): JsonValue
-  ret JsonObj(List(JsonPair("start", lspPosition(text, line, col)),
-                   JsonPair("end", lspPosition(text, line, col + length))))
+  ret JsonObj(
+      List(JsonPair("start", _lspPosition(text, line, col)), JsonPair("end", _lspPosition(text, line, col + length))))
 
 # The compiler's column of the character `units` UTF-16 units into line `row`
 # (from 0): the inverse of lspPosition.
-fun compilerColumn(text: String, row: Int, units: Int): Int => charsIn(text, lineStart(text, row, 0), units, 1)
+fun compilerColumn(text: String, row: Int, units: Int): Int
+  ret _charsIn(text, lineStart(text, row, 0), units, 1)
 
-fun [tail] charsIn(text: String, off: Int, units: Int, col: Int): Int
+fun [tail] _charsIn(text: String, off: Int, units: Int, col: Int): Int
   if units <= 0
     ret col
   ret match(decode(text, off))
-    (d: (cp: System::Int32, next: Int)) => d.cp == '\n'
-      ? col
-      : charsIn(text, d.next, units - (d.cp >= 0x10000i32 ? 2 : 1), col + 1)
-    ()                                  => col
+    (d: (cp: Int32, next: Int)) =>
+        d.cp == '\n' ? col : _charsIn(text, d.next, units - (d.cp >= 0x10000i32 ? 2 : 1), col + 1)
+    () => col
 
 
 # ── characters in the text ───────────────────────────────────────────────────
@@ -63,5 +62,5 @@ fun [tail] charOffset(text: String, off: Int, chars: Int): Int
   if chars <= 0
     ret off
   ret match(decode(text, off))
-    (d: (cp: System::Int32, next: Int)) => d.cp == '\n' ? off : charOffset(text, d.next, chars - 1)
-    ()                                  => off
+    (d: (cp: Int32, next: Int)) => d.cp == '\n' ? off : charOffset(text, d.next, chars - 1)
+    () => off

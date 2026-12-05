@@ -19,7 +19,7 @@
 # A match arm tests a value's type through `reprEntries` (the ways the value
 # matches a pattern) and binds it at `reprBoundType`; generate_expr2.yafl's
 # patternSteps builds its steps from them, as match.py's _pattern_steps does.
-namespace Bootstrap::Codegen
+namespace Bootstrap::Codegen::UnionRepr
 
 import System
 import System::Containers
@@ -27,16 +27,18 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Nodes::Expression
-import Bootstrap::Parse::Builders
-import Bootstrap::Resolve::Hints
-import Bootstrap::Resolve::Resolver
-import Bootstrap::StdlibCandidates
+import Bootstrap::Codegen::GenerateExpr
+import Bootstrap::Codegen::GenerateExpr2
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
+import Bootstrap::Nodes::Expression
+import Bootstrap::Parse::Builders
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::Conversions
@@ -54,61 +56,63 @@ import Bootstrap::Types::Conversions
 fun collectLeafFieldSets(st: PsEnum, inherited: List<PStmt>): List<List<PStmt>>
   let own = filterDeclaredFields(flattenParams(st.eParams), List())
   let combined = concat(inherited, own)
-  ret isEmpty(st.eVariants)
-    ? (st.eHasParams ? list1(combined) : List())
-    : collectLeafFieldSetsVariants(st.eVariants, combined, List())
+  ret isEmpty(st.eVariants) ? (st.eHasParams ? list1(combined) : List())
+      : _collectLeafFieldSetsVariants(st.eVariants, combined, List())
 
-fun filterDeclaredFields(ps: List<PStmt>, acc: List<PStmt>): List<PStmt> =>
-  fold(ps, acc, filterDeclaredFieldsStep)
+fun filterDeclaredFields(ps: List<PStmt>, acc: List<PStmt>): List<PStmt>
+  ret fold(ps, acc, _filterDeclaredFieldsStep)
 
-fun filterDeclaredFieldsStep(a: List<PStmt>, x: PStmt): List<PStmt> => match(x)
-  (let2: PsLet) => isSome(let2.lType)
-    ? append(a, x)
-    : a
-  (o: PStmt) => a
+fun _filterDeclaredFieldsStep(a: List<PStmt>, x: PStmt): List<PStmt>
+  ret match(x)
+    (let2: PsLet) => isSome(let2.lType) ? append(a, x) : a
+    (o: PStmt) => a
 
-fun collectLeafFieldSetsVariants(vs: List<PStmt>, combined: List<PStmt>, acc: List<List<PStmt>>): List<List<PStmt>> =>
-  fold(vs, acc, (a, x) => collectLeafFieldSetsVariantsStep(a, x, combined))
+fun _collectLeafFieldSetsVariants(vs: List<PStmt>, combined: List<PStmt>, acc: List<List<PStmt>>): List<List<PStmt>>
+  ret fold(vs, acc, (a, x) => _collectLeafFieldSetsVariantsStep(a, x, combined))
 
-fun collectLeafFieldSetsVariantsStep(a: List<List<PStmt>>, x: PStmt, combined: List<PStmt>): List<List<PStmt>> => match(x)
-  (v: PsEnum) => concat(a, collectLeafFieldSets(v, combined))
-  (o: PStmt) => a
+fun _collectLeafFieldSetsVariantsStep(a: List<List<PStmt>>, x: PStmt, combined: List<PStmt>): List<List<PStmt>>
+  ret match(x)
+    (v: PsEnum) => concat(a, collectLeafFieldSets(v, combined))
+    (o: PStmt) => a
 
 # One type per leaf variant: the Struct of all fields accessible to that
 # leaf — or a bare DataPointer for a BOXED leaf (the enum-encoding
 # principle: a payload over the value-struct threshold is a heap object
 # everywhere it appears, so it occupies one pointer slot here).
-fun enumVariantTypes(st: PsEnum, r: Resolver): List<CgType> => match(asEnumVariant(st.eSpec))
-  (sp: SEnum) => evtLoop(sp.seAllLeaves,
-                         collectLeafFieldSets(st, List()),
-                         st.eName, r, List())
-  ()           => map(collectLeafFieldSets(st, List()),
-                      (fields) => CgStruct(letFieldsToCgFields(fields, r)))
+fun _enumVariantTypes(st: PsEnum, r: Resolver): List<CgType>
+  ret match(asEnumVariant(st.eSpec))
+    (sp: SEnum) => _evtLoop(sp.seAllLeaves, collectLeafFieldSets(st, List()), st.eName, r, List())
+    () => map(collectLeafFieldSets(st, List()), (fields) => CgStruct(_letFieldsToCgFields(fields, r)))
 
-fun evtLoop(names: List<String>, sets: List<List<PStmt>>, rootName: String, r: Resolver, acc: List<CgType>): List<CgType> =>
-  zipFold(names, sets, acc,
-          (a, name, set) => append(a, isBoxedLeaf(r, rootName, name)
-                                        ? CgDataPointer(true)
-                                        : CgStruct(letFieldsToCgFields(set, r))))
+fun _evtLoop(names: List<String>, sets: List<List<PStmt>>, rootName: String, r: Resolver,
+    acc: List<CgType>): List<CgType>
+  ret zipFold(
+      names, sets, acc,
+      (a, name, set) => append(
+          a, isBoxedLeaf(r, rootName, name) ? CgDataPointer(true) : CgStruct(_letFieldsToCgFields(set, r))))
 
-fun letFieldsToCgFields(fields: List<PStmt>, r: Resolver): List<CgField> => map(fields, (st) => letFieldToCgField(st, r))
+fun _letFieldsToCgFields(fields: List<PStmt>, r: Resolver): List<CgField>
+  ret map(fields, (st) => _letFieldToCgField(st, r))
 
-fun letFieldToCgField(st: PStmt, r: Resolver): CgField => match(st)
-  (l: PsLet) => CgField(l.lName, specGenerateOpt(l.lType, r))
-  (o: PStmt) => CgField("", CgVoid())   # unreachable: filterDeclaredFields only keeps PsLet
+fun _letFieldToCgField(st: PStmt, r: Resolver): CgField
+  ret match(st)
+    (l: PsLet) => CgField(l.lName, specGenerateOpt(l.lType, r))
+    (o: PStmt) => CgField("", CgVoid()) # unreachable: filterDeclaredFields only keeps PsLet
 
 # The per-variant Object/vtable name for a complex-enum leaf: qualify with the
 # root's `$generic$` suffix (already-suffixed names untouched).
 fun enumLeafObjectName(rootName: String, leafName: String): String
-  ret (contains(leafName, "$generic$") || !contains(rootName, "$generic$"))
-    ? leafName
-    : leafName + "$generic$" + suffixAfter(rootName, "$generic$")
+  ret contains(leafName, "$generic$") || !contains(rootName, "$generic$") ? leafName
+      : leafName + "$generic$" + _suffixAfter(rootName, "$generic$")
 
-fun suffixAfter(s: String, sep: String): String => join(dropOne(split(s, sep)), sep)
+fun _suffixAfter(s: String, sep: String): String
+  ret join(dropOne(split(s, sep)), sep)
 
-fun baseName(name: String): String => match(head(split(name, "$generic$")))
-  (first: String) => first
-  ()               => name
+fun baseName(name: String): String
+  ret match(head(split(name, "$generic$")))
+    (first: String) => first
+    () => name
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 1: small generic list helpers reused throughout this file.
@@ -117,22 +121,28 @@ fun baseName(name: String): String => match(head(split(name, "$generic$")))
 # forceNth<T> (generate_expr.yafl) and fieldNameAt (generate_expr2.yafl) are
 # reused as-is from those files (same one-namespace program).
 
-fun forceFields(t: CgType): List<CgField> => match(structFields(t))
-  (fields: List<CgField>) => fields
-  ()                       => List()   # unreachable: a TaggedRepr container is always a Struct
+fun _forceFields(t: CgType): List<CgField>
+  ret match(structFields(t))
+    (fields: List<CgField>) => fields
+    () => List() # unreachable: a TaggedRepr container is always a Struct
 
-fun getOr0(d: Dict<String, Int>, key: String): Int => match(get(d, key))
-  (v: Int) => v
-  ()        => 0
+fun getOr0(d: Dict<String, Int>, key: String): Int
+  ret match(get(d, key))
+    (v: Int) => v
+    () => 0
 
-fun globalMaxTag(r: Resolver): Int => maxOr(values(getDiscriminators(r)), 0)
+fun _globalMaxTag(r: Resolver): Int
+  ret maxOr(values(getDiscriminators(r)), 0)
 
-fun sliceList<T>(l: List<T>, start: Int, len2: Int): List<T> => take(drop(l, start), len2)
+fun _sliceList<T>(l: List<T>, start: Int, len2: Int): List<T>
+  ret take(drop(l, start), len2)
 
-fun variantIndexOf(members: List<Spec>, u: String): None|Int => findIndex(members, (m) => uid(m) == u)
+fun _variantIndexOf(members: List<Spec>, u: String): None|Int
+  ret findIndex(members, (m) => uid(m) == u)
 
-fun setNamedValueAt(vs: List<RpNamedValue>, name: String, v: RParam): List<RpNamedValue>
+fun _setNamedValueAt(vs: List<RpNamedValue>, name: String, v: RParam): List<RpNamedValue>
   ret map(vs, (nv) => nv.name == name ? RpNamedValue(name, v) : nv)
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 2: pointer-word kind (_pointer_word_kind / _classspec_is_foreign /
@@ -153,292 +163,338 @@ enum PtrKind
   enum PkEnum(pkRoot: String)
   enum PkForeign()
 
-fun eqPtrKind(a: PtrKind, b: PtrKind): Bool => match(a, b)
-  (x: PkUnit, y: PkUnit)       => true
-  (x: PkInt, y: PkInt)         => true
-  (x: PkStr, y: PkStr)         => true
-  (x: PkFun, y: PkFun)         => true
-  (x: PkForeign, y: PkForeign) => true
-  (x: PkScalar, y: PkScalar)   => x.pkScalar == y.pkScalar
-  (x: PkClass, y: PkClass)     => x.pkName == y.pkName
-  (x: PkEnum, y: PkEnum)       => x.pkRoot == y.pkRoot
-  ()                           => false
+fun _eqPtrKind(a: PtrKind, b: PtrKind): Bool
+  ret match(a, b)
+    (x: PkUnit, y: PkUnit) => true
+    (x: PkInt, y: PkInt) => true
+    (x: PkStr, y: PkStr) => true
+    (x: PkFun, y: PkFun) => true
+    (x: PkForeign, y: PkForeign) => true
+    (x: PkScalar, y: PkScalar) => x.pkScalar == y.pkScalar
+    (x: PkClass, y: PkClass) => x.pkName == y.pkName
+    (x: PkEnum, y: PkEnum) => x.pkRoot == y.pkRoot
+    () => false
 
-fun isUnitKind(k: PtrKind): Bool => match(k)
-  (u: PkUnit)  => true
-  (o: PtrKind) => false
+fun _isUnitKind(k: PtrKind): Bool
+  ret match(k)
+    (u: PkUnit) => true
+    (o: PtrKind) => false
 
-fun isIntKind(k: PtrKind): Bool => match(k)
-  (i: PkInt)   => true
-  (o: PtrKind) => false
+fun _isIntKind(k: PtrKind): Bool
+  ret match(k)
+    (i: PkInt) => true
+    (o: PtrKind) => false
 
-fun isStrKind(k: PtrKind): Bool => match(k)
-  (s2: PkStr)  => true
-  (o: PtrKind) => false
+fun _isStrKind(k: PtrKind): Bool
+  ret match(k)
+    (s2: PkStr) => true
+    (o: PtrKind) => false
 
-fun isForeignKind(k: PtrKind): Bool => match(k)
-  (f: PkForeign) => true
-  (o: PtrKind)   => false
+fun _isForeignKind(k: PtrKind): Bool
+  ret match(k)
+    (f: PkForeign) => true
+    (o: PtrKind) => false
 
-fun isFunKind(k: PtrKind): Bool => match(k)
-  (f: PkFun)   => true
-  (o: PtrKind) => false
+fun _isFunKind(k: PtrKind): Bool
+  ret match(k)
+    (f: PkFun) => true
+    (o: PtrKind) => false
 
-fun isScalarKind(k: PtrKind): Bool => match(k)
-  (sc: PkScalar) => true
-  (o: PtrKind)   => false
+fun _isScalarKind(k: PtrKind): Bool
+  ret match(k)
+    (sc: PkScalar) => true
+    (o: PtrKind) => false
 
 # A heap object in word 0: a function's environment cannot share it.
-fun isObjectKind(k: PtrKind): Bool => match(k)
-  (c: PkClass)   => true
-  (e2: PkEnum)   => true
-  (f: PkForeign) => true
-  (o: PtrKind)   => false
+fun _isObjectKind(k: PtrKind): Bool
+  ret match(k)
+    (c: PkClass) => true
+    (e2: PkEnum) => true
+    (f: PkForeign) => true
+    (o: PtrKind) => false
 
 # Spare word-0 codes for scalar members of a wide union (yafl.h
 # STR_SPARE_WORD): one per TYPE, the same in every union, so a value widens
 # between unions unchanged. The C helper suffix names the payload's C type.
-fun isScalarName(name: String): Bool => name == "bool" || name == "int8" || name == "int16" || name == "int32"
-  || name == "int64" || name == "float32" || name == "float64"
+fun _isScalarName(name: String): Bool
+  ret name == "bool"
+      || name == "int8"
+      || name == "int16"
+      || name == "int32"
+      || name == "int64"
+      || name == "float32"
+      || name == "float64"
 
-fun scalarCode(name: String): Int => name == "bool" ? 1 : name == "int8" ? 2 : name == "int16" ? 3
-  : name == "int32" ? 4 : name == "int64" ? 5 : name == "float32" ? 6 : 7
+fun _scalarCode(name: String): Int
+  ret name == "bool" ? 1
+      : name == "int8" ? 2
+      : name == "int16" ? 3
+      : name == "int32" ? 4
+      : name == "int64" ? 5
+      : name == "float32" ? 6
+      : 7
 
-fun scalarC(name: String): String => name == "bool" ? "int8" : name
+fun _scalarC(name: String): String
+  ret name == "bool" ? "int8" : name
 
-fun scalarCtype(name: String): CgType => name == "float32" ? CgFloat(32) : name == "float64" ? CgFloat(64)
-  : name == "int16" ? CgInt(16) : name == "int32" ? CgInt(32) : name == "int64" ? CgInt(64)
-  : CgInt(8)
+fun _scalarCtype(name: String): CgType
+  ret name == "float32" ? CgFloat(32)
+      : name == "float64" ? CgFloat(64)
+      : name == "int16" ? CgInt(16)
+      : name == "int32" ? CgInt(32)
+      : name == "int64" ? CgInt(64)
+      : CgInt(8)
 
-fun classSpecIsForeign(c: SClass, r: Resolver): Bool => anyFoundIsForeignClass(findType(r, c.scName).bItems)
+fun classSpecIsForeign(c: SClass, r: Resolver): Bool
+  ret _anyFoundIsForeignClass(findType(r, c.scName).bItems)
 
-fun anyFoundIsForeignClass(fs: List<Found>): Bool => any(fs, anyFoundIsForeignClassStep)
+fun _anyFoundIsForeignClass(fs: List<Found>): Bool
+  ret any(fs, _anyFoundIsForeignClassStep)
 
-fun anyFoundIsForeignClassStep(x: Found): Bool => match(x.fStmt)
-  (cs: PsClass) => hasAttr(cs.cAttrs, "foreign")
-  (o: PStmt) => false
+fun _anyFoundIsForeignClassStep(x: Found): Bool
+  ret match(x.fStmt)
+    (cs: PsClass) => hasAttr(cs.cAttrs, "foreign")
+    (o: PStmt) => false
 
-fun pointerWordKind(member: Spec, r: Resolver): PtrKind|None => match(specGenerate(member, r))
-  (fp: CgFuncPointer) => PkFun()
-  (o: CgType)         => eqCgType(o, CgStruct(List()))
-    ? PkUnit()
-    : pointerWordKindNonUnit(member, r)
+fun _pointerWordKind(member: Spec, r: Resolver): PtrKind|None
+  ret match(specGenerate(member, r))
+    (fp: CgFuncPointer) => PkFun()
+    (o: CgType) => eqCgType(o, CgStruct(List())) ? PkUnit() : _pointerWordKindNonUnit(member, r)
 
-fun pointerWordKindNonUnit(member: Spec, r: Resolver): None|PtrKind => match(member)
-  (t2: STuple) => pointerWordKindTuple(t2, r)
-  (b: SBuiltin) => pointerWordKindBuiltin(b)
-  (c: SClass)   => classSpecIsForeign(c, r) ? PkForeign() : PkClass(c.scName)
-  (e2: SEnum)   => isComplexEnum(e2, r) ? PkEnum(e2.seRoot) : None
-  (o: Spec)     => None
+fun _pointerWordKindNonUnit(member: Spec, r: Resolver): None|PtrKind
+  ret match(member)
+    (t2: STuple) => _pointerWordKindTuple(t2, r)
+    (b: SBuiltin) => _pointerWordKindBuiltin(b)
+    (c: SClass) => classSpecIsForeign(c, r) ? PkForeign() : PkClass(c.scName)
+    (e2: SEnum) => _isComplexEnum(e2, r) ? PkEnum(e2.seRoot) : None
+    (o: Spec) => None
 
-fun pointerWordKindTuple(t2: STuple, r: Resolver): None|PtrKind
-  ret exactly(t2.stEntries, 1) ? pointerWordKindTupleEntry(entryTypeAt(t2, 0), r) : None
+fun _pointerWordKindTuple(t2: STuple, r: Resolver): None|PtrKind
+  ret exactly(t2.stEntries, 1) ? _pointerWordKindTupleEntry(entryTypeAt(t2, 0), r) : None
 
-fun pointerWordKindTupleEntry(ety: Spec|None, r: Resolver): None|PtrKind => match(ety)
-  (e2: Spec) => pointerWordKind(e2, r)
-  ()          => None
+fun _pointerWordKindTupleEntry(ety: Spec|None, r: Resolver): None|PtrKind
+  ret match(ety)
+    (e2: Spec) => _pointerWordKind(e2, r)
+    () => None
 
-fun pointerWordKindBuiltin(b: SBuiltin): PtrKind|None
-  ret b.sbName == "bigint" ? PkInt()
-    : b.sbName == "str" ? PkStr()
-    : isScalarName(b.sbName) ? PkScalar(b.sbName)
-    : None
+fun _pointerWordKindBuiltin(b: SBuiltin): PtrKind|None
+  ret b.sbName == "bigint" ? PkInt() : b.sbName == "str" ? PkStr() : _isScalarName(b.sbName) ? PkScalar(b.sbName) : None
 
-fun unionCollapsesToPointer(members: List<Spec>, r: Resolver): Bool
-  let kinds = map(members, (m) => pointerWordKind(m, r))
-  ret any(kinds, isNoneKind) ? false : unionCollapsesToPointerOn(map(kinds, forceKindId))
+fun _unionCollapsesToPointer(members: List<Spec>, r: Resolver): Bool
+  let kinds = map(members, (m) => _pointerWordKind(m, r))
+  ret any(kinds, _isNoneKind) ? false : _unionCollapsesToPointerOn(map(kinds, _forceKindId))
 
-fun isNoneKind(k: PtrKind|None): Bool => match(k)
-  (kk: PtrKind) => false
-  ()             => true
+fun _isNoneKind(k: PtrKind|None): Bool
+  ret match(k)
+    (kk: PtrKind) => false
+    () => true
 
-fun forceKindId(k: PtrKind|None): PtrKind => match(k)
-  (kk: PtrKind) => kk
-  ()             => PkUnit()   # unreachable: caller already excluded None
+fun _forceKindId(k: PtrKind|None): PtrKind
+  ret match(k)
+    (kk: PtrKind) => kk
+    () => PkUnit() # unreachable: caller already excluded None
 
 # A bound method's environment IS a class instance: a class member and a
 # function member could not be told apart by word 0. Scalars ride in a WIDE
 # union's second word, so only a union that is wide anyway (a String or
 # function member) packs them; a foreign fallback cannot be told apart from
 # a spare code, so it keeps the tagged struct.
-fun unionCollapsesToPointerOn(ks: List<PtrKind>): Bool => (any(ks, isFunKind) && any(ks, isObjectKind))
-    || (any(ks, isScalarKind)
-        && (!(any(ks, isStrKind) || any(ks, isFunKind)) || any(ks, isForeignKind)))
-  ? false
-  : unionCollapsesToPointerRest(ks)
+fun _unionCollapsesToPointerOn(ks: List<PtrKind>): Bool
+  ret any(ks, _isFunKind) && any(ks, _isObjectKind)
+      || any(ks, _isScalarKind) && (!(any(ks, _isStrKind) || any(ks, _isFunKind)) || any(ks, _isForeignKind)) ? false
+      : _unionCollapsesToPointerRest(ks)
 
-fun unionCollapsesToPointerRest(ks: List<PtrKind>): Bool => !any(ks, (k) => !isUnitKind(k))
-  ? false
-  : (countKind(ks, isUnitKind) > 1 || countKind(ks, isForeignKind) > 1 ? false : allDistinctKinds(filterKinds(ks)))
+fun _unionCollapsesToPointerRest(ks: List<PtrKind>): Bool
+  ret !any(ks, (k) => !_isUnitKind(k)) ? false
+      : _countKind(ks, _isUnitKind) > 1 || _countKind(ks, _isForeignKind) > 1 ? false
+      : _allDistinctKinds(_filterKinds(ks))
 
-fun countKind(ks: List<PtrKind>, pred: (:PtrKind): Bool): Int
+fun _countKind(ks: List<PtrKind>, pred: (:PtrKind): Bool): Int
   ret fold(ks, 0, (acc, k) => pred(k) ? acc + 1 : acc)
 
-fun filterKinds(ks: List<PtrKind>): List<PtrKind> => filter(ks, (k) => !(isUnitKind(k) || isForeignKind(k)))
+fun _filterKinds(ks: List<PtrKind>): List<PtrKind>
+  ret filter(ks, (k) => !(_isUnitKind(k) || _isForeignKind(k)))
 
-fun allDistinctKinds(ks: List<PtrKind>): Bool =>
-  foldWhile(ks, (ok = true, seen = List<PtrKind>()),
-            (st, k) => any(st.seen, (s2) => eqPtrKind(s2, k))
-              ? (ok = false, seen = st.seen)
-              : (ok = true, seen = prepend(k, st.seen)),
-            (st) => st.ok).ok
+fun _allDistinctKinds(ks: List<PtrKind>): Bool
+  ret foldWhile(
+      ks, (ok = true, seen = List<PtrKind>()),
+      (st, k) =>
+          any(st.seen, (s2) => _eqPtrKind(s2, k)) ? (ok = false, seen = st.seen)
+          : (ok = true, seen = prepend(k, st.seen)), (st) => st.ok).ok
 
 # Rebuild a single-field newtype wrapper (a chain of one-field structs ending
 # in a DataPointer) from a bare pointer word.
-fun [tail] unwrapToPointerWord(value: RParam, ctype: CgType): RParam => match(structFields(ctype))
-  (fields: List<CgField>) => match(soleField(fields))
-    (f: CgField) => unwrapToPointerWord(RpStructField(value, f.fieldName), f.fieldType)
-    ()            => value
-  ()               => value
+fun [tail] _unwrapToPointerWord(value: RParam, ctype: CgType): RParam
+  ret match(structFields(ctype))
+    (fields: List<CgField>) => match(_soleField(fields))
+      (f: CgField) => _unwrapToPointerWord(RpStructField(value, f.fieldName), f.fieldType)
+      () => value
+    () => value
 
-fun soleField(fields: List<CgField>): None|CgField => exactly(fields, 1) ? head(fields) : None
+fun _soleField(fields: List<CgField>): None|CgField
+  ret exactly(fields, 1) ? head(fields) : None
 
 # The ctype `unwrapToPointerWord` peels down to.
-fun [tail] peeledCtype(ctype: CgType): CgType => match(structFields(ctype))
-  (fields: List<CgField>) => match(soleField(fields))
-    (f: CgField) => peeledCtype(f.fieldType)
-    ()            => ctype
-  ()               => ctype
+fun [tail] _peeledCtype(ctype: CgType): CgType
+  ret match(structFields(ctype))
+    (fields: List<CgField>) => match(_soleField(fields))
+      (f: CgField) => _peeledCtype(f.fieldType)
+      () => ctype
+    () => ctype
 
 # Rebuild single-field newtype nesting around a leaf value (the inverse of
 # unwrapToPointerWord).
-fun wrapLeaf(ctype: CgType, leaf: RParam): RParam => match(structFields(ctype))
-  (fields: List<CgField>) => match(soleField(fields))
-    (f: CgField) => RpNewStruct(list1(RpNamedValue(f.fieldName, wrapLeaf(f.fieldType, leaf))))
-    ()            => leaf
-  ()               => leaf
+fun _wrapLeaf(ctype: CgType, leaf: RParam): RParam
+  ret match(structFields(ctype))
+    (fields: List<CgField>) => match(_soleField(fields))
+      (f: CgField) => RpNewStruct(list1(RpNamedValue(f.fieldName, _wrapLeaf(f.fieldType, leaf))))
+      () => leaf
+    () => leaf
 
 # A one-word member value (NULL / tagged Int / object pointer) as a two-word
 # union value: word 0 carries it, the String payload is zero.
-fun strWord(word: RParam): RParam => RpRuntimeInvoke("str_word", RpNewStruct(list1(RpNamedValue("word", word))), CgStr(false))
+fun _strWord(word: RParam): RParam
+  ret RpRuntimeInvoke("str_word", RpNewStruct(list1(RpNamedValue("word", word))), CgStr(false))
 
 # The dispatch word of a value of this union.
-fun ptrWord(gp: GPointer, sv: RParam): RParam => gp.grpWide ? RpStructField(sv, "head") : sv
+fun _ptrWord(gp: GPointer, sv: RParam): RParam
+  ret gp.grpWide ? RpStructField(sv, "head") : sv
 
 # The test that `word` (a value's dispatch word) holds `member`, or None for
 # an untestable member (a foreign class: the fallback).
-fun ptrGuard(gp: GPointer, member: Spec, word: RParam, r: Resolver): RParam|None
-  ret eqCgType(specGenerate(member, r), CgStruct(List()))
-    ? RpIntEqConst(word, 0)
-    : match(pointerWordKind(member, r))
-        (k: PtrKind) => ptrGuardOf(gp, k, word, r)
-        ()           => None
+fun _ptrGuard(gp: GPointer, member: Spec, word: RParam, r: Resolver): RParam|None
+  ret eqCgType(specGenerate(member, r), CgStruct(List())) ? RpIntEqConst(word, 0)
+      : match(_pointerWordKind(member, r))
+        (k: PtrKind) => _ptrGuardOf(gp, k, word, r)
+        () => None
 
-fun ptrGuardOf(gp: GPointer, k: PtrKind, word: RParam, r: Resolver): RParam|None => match(k)
-  (i: PkInt)      => RpObjVtableEq(word, None, "INTEGER_VTABLE", None)
-  # A spare code is a tag-4 word too: check the length.
-  (s2: PkStr)     => gp.grpPacks
-    ? RpRuntimeInvoke("str_word_is_string", RpNewStruct(list1(RpNamedValue("w", word))), CgInt(8))
-    : RpObjVtableEq(word, None, "STR_HEAD_VTABLE", None)
-  (sc: PkScalar)  => RpIntEqConst(RpRuntimeInvoke("str_word_code", RpNewStruct(list1(RpNamedValue("w", word))), CgInt(32)),
-                                  scalarCode(sc.pkScalar))
-  (f: PkFun)      => RpRuntimeInvoke("str_word_is_fun", RpNewStruct(list1(RpNamedValue("w", word))), CgInt(8))
-  (c: PkClass)    => RpObjVtableEq(word, c.pkName, None, ptrClassMembers(gp, r))
-  (e2: PkEnum)    => RpObjVtableEq(word, e2.pkRoot, None, None)
-  (u: PkUnit)     => None
-  (fo: PkForeign) => None
+fun _ptrGuardOf(gp: GPointer, k: PtrKind, word: RParam, r: Resolver): RParam|None
+  ret match(k)
+    (i: PkInt) => RpObjVtableEq(word, None, "INTEGER_VTABLE", None)
+    # A spare code is a tag-4 word too: check the length.
+    (s2: PkStr) =>
+        gp.grpPacks ? RpRuntimeInvoke("str_word_is_string", RpNewStruct(list1(RpNamedValue("w", word))), CgInt(8))
+        : RpObjVtableEq(word, None, "STR_HEAD_VTABLE", None)
+    (sc: PkScalar) => RpIntEqConst(
+        RpRuntimeInvoke("str_word_code", RpNewStruct(list1(RpNamedValue("w", word))), CgInt(32)),
+        _scalarCode(sc.pkScalar))
+    (f: PkFun) => RpRuntimeInvoke("str_word_is_fun", RpNewStruct(list1(RpNamedValue("w", word))), CgInt(8))
+    (c: PkClass) => RpObjVtableEq(word, c.pkName, None, _ptrClassMembers(gp, r))
+    (e2: PkEnum) => RpObjVtableEq(word, e2.pkRoot, None, None)
+    (u: PkUnit) => None
+    (fo: PkForeign) => None
 
 # Every class this union's tests must tell apart — its class members — or None
 # when the set is open: an interface member admits any implementor, and an
 # enum member is tested through its root. (union_repr.py _class_members.)
-fun ptrClassMembers(gp: GPointer, r: Resolver): List<String>|None
-  ret ptrClassMembersLoop(reprMembersOf(unionMembers(gp.grpType)), r, Set<String>())
+fun _ptrClassMembers(gp: GPointer, r: Resolver): List<String>|None
+  ret _ptrClassMembersLoop(reprMembersOf(unionMembers(gp.grpType)), r, Set<String>())
 
-fun ptrClassMembersLoop(ms: List<Spec>, r: Resolver, acc: Set<String>): List<String>|None =>
-  match(foldWhile<Spec, Set<String>|None>(ms, acc, (a, m) => ptrClassMemberStep(a, m, r), (a) => a !is None))
+fun _ptrClassMembersLoop(ms: List<Spec>, r: Resolver, acc: Set<String>): List<String>|None
+  ret match(foldWhile<Spec, Set<String>|None>(ms, acc, (a, m) => _ptrClassMemberStep(a, m, r), (a) => a !is None))
     (s: Set<String>) => sort(s)
-    ()               => None
+    () => None
 
-fun ptrClassMemberStep(a: Set<String>|None, m: Spec, r: Resolver): None|Set<String> => match(a)
-  (s: Set<String>) => match(pointerWordKind(m, r))
-    (c: PkClass)    => specIsInterface(m, r) ? None : add(s, c.pkName)
-    (e2: PkEnum)    => None
-    (fo: PkForeign) => None
-    ()              => s
-  ()               => None
+fun _ptrClassMemberStep(a: Set<String>|None, m: Spec, r: Resolver): None|Set<String>
+  ret match(a)
+    (s: Set<String>) => match(_pointerWordKind(m, r))
+      (c: PkClass) => _specIsInterface(m, r) ? None : add(s, c.pkName)
+      (e2: PkEnum) => None
+      (fo: PkForeign) => None
+      () => s
+    () => None
 
-fun specIsInterface(m: Spec, r: Resolver): Bool => match(m)
-  (c: SClass) => soleFoundIsInterface(findType(r, c.scName).bItems)
-  (o: Spec)   => false
+fun _specIsInterface(m: Spec, r: Resolver): Bool
+  ret match(m)
+    (c: SClass) => _soleFoundIsInterface(findType(r, c.scName).bItems)
+    (o: Spec) => false
 
-fun soleFoundIsInterface(fs: List<Found>): Bool => exactly(fs, 1) && any(fs, foundIsInterface)
+fun _soleFoundIsInterface(fs: List<Found>): Bool
+  ret exactly(fs, 1) && any(fs, _foundIsInterface)
 
-fun foundIsInterface(f: Found): Bool => match(f.fStmt)
-  (cls: PsClass) => cls.cIsInterface
-  (o: PStmt)     => false
+fun _foundIsInterface(f: Found): Bool
+  ret match(f.fStmt)
+    (cls: PsClass) => cls.cIsInterface
+    (o: PStmt) => false
 
-fun ptrToFun(value: RParam): RpRuntimeInvoke => RpRuntimeInvoke("str_to_fun", RpNewStruct(list1(RpNamedValue("s", value))), CgFuncPointer(false, false))
+fun _ptrToFun(value: RParam): RpRuntimeInvoke
+  ret RpRuntimeInvoke("str_to_fun", RpNewStruct(list1(RpNamedValue("s", value))), CgFuncPointer(false, false))
 
-fun ptrUnpack(value: RParam, scalar: String): RpRuntimeInvoke => RpRuntimeInvoke("str_unpack_" + scalarC(scalar),
-                                                RpNewStruct(list1(RpNamedValue("s", value))), scalarCtype(scalar))
+fun _ptrUnpack(value: RParam, scalar: String): RpRuntimeInvoke
+  ret RpRuntimeInvoke(
+      "str_unpack_" + _scalarC(scalar), RpNewStruct(list1(RpNamedValue("s", value))), _scalarCtype(scalar))
 
 # A value of this union, known to hold `member`, as that member's own
 # representation (newtype nesting included).
-fun ptrMemberValue(gp: GPointer, member: Spec, value: RParam, r: Resolver): RParam
+fun _ptrMemberValue(gp: GPointer, member: Spec, value: RParam, r: Resolver): RParam
   let mctype = specGenerate(member, r)
-  ret eqCgType(mctype, CgStruct(List()))
-    ? RpZeroOf(mctype)
-    : wrapLeaf(mctype, ptrMemberLeaf(gp, mctype, pointerWordKind(member, r), value))
+  ret eqCgType(mctype, CgStruct(List())) ? RpZeroOf(mctype)
+      : _wrapLeaf(mctype, _ptrMemberLeaf(gp, mctype, _pointerWordKind(member, r), value))
 
-fun ptrMemberLeaf(gp: GPointer, mctype: CgType, kind: PtrKind|None, value: RParam): RParam => match(kind)
-  (sc: PkScalar) => ptrUnpack(value, sc.pkScalar)
-  (f: PkFun)     => ptrToFun(value)
-  ()             => ptrStrOrWord(gp, mctype, value)
+fun _ptrMemberLeaf(gp: GPointer, mctype: CgType, kind: PtrKind|None, value: RParam): RParam
+  ret match(kind)
+    (sc: PkScalar) => _ptrUnpack(value, sc.pkScalar)
+    (f: PkFun) => _ptrToFun(value)
+    () => _ptrStrOrWord(gp, mctype, value)
 
-fun ptrStrOrWord(gp: GPointer, mctype: CgType, value: RParam): RParam
-  ret gp.grpWide && eqCgType(peeledCtype(mctype), CgStr(false)) ? value : ptrWord(gp, value)
+fun _ptrStrOrWord(gp: GPointer, mctype: CgType, value: RParam): RParam
+  ret gp.grpWide && eqCgType(_peeledCtype(mctype), CgStr(false)) ? value : _ptrWord(gp, value)
 
 # A value of this union seen at a union pattern that is a pointer union too:
 # the whole String value when the pattern is wide as well, else the dispatch
 # word.
-fun ptrAsUnion(gp: GPointer, sv: RParam, pattern: SCombination, r: Resolver): RParam
-  ret !gp.grpWide || eqCgType(peeledCtype(specGenerate(pattern, r)), CgStr(false)) ? sv : ptrWord(gp, sv)
+fun _ptrAsUnion(gp: GPointer, sv: RParam, pattern: SCombination, r: Resolver): RParam
+  ret !gp.grpWide || eqCgType(_peeledCtype(specGenerate(pattern, r)), CgStr(false)) ? sv : _ptrWord(gp, sv)
 
 class [final] SlotValuePair(svpName: String, svpValue: RParam)
 
-fun variantSlots(value: RParam, innerCtype: CgType, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>): List<SlotValuePair>
-  ret isEmpty(flattenPrimitives(innerCtype)) ? List() : collectVariantSlots(value, innerCtype, slotAssignments, slotFields, 0).cvValues
+fun _variantSlots(value: RParam, innerCtype: CgType, slotAssignments: List<CgSlotEntry>,
+    slotFields: List<CgField>): List<SlotValuePair>
+  ret isEmpty(flattenPrimitives(innerCtype)) ? List()
+      : _collectVariantSlots(value, innerCtype, slotAssignments, slotFields, 0).cvValues
 
 class [final] CollectOut(cvValues: List<SlotValuePair>, cvOffset: Int)
 
-fun collectVariantSlots(param: RParam, ctype: CgType, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, offset: Int): CollectOut
+fun _collectVariantSlots(param: RParam, ctype: CgType, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>,
+    offset: Int): CollectOut
   ret match(ctype)
-    (fp: CgFuncPointer) => collectVariantSlotsFun(param, slotAssignments, slotFields, offset)
-    (o: CgType)          => match(structFields(ctype))
-      (fields: List<CgField>) => collectVariantSlotsFields(fields, param, slotAssignments, slotFields, offset, List())
-      ()                       => collectVariantSlotsLeaf(param, slotAssignments, slotFields, offset)
+    (fp: CgFuncPointer) => _collectVariantSlotsFun(param, slotAssignments, slotFields, offset)
+    (o: CgType) => match(structFields(ctype))
+      (fields: List<CgField>) => _collectVariantSlotsFields(fields, param, slotAssignments, slotFields, offset, List())
+      () => _collectVariantSlotsLeaf(param, slotAssignments, slotFields, offset)
 
 # A closure IS a struct (the enum-encoding principle): deconstructed into the
 # two primitives the layout allotted — the code word (non-GC), then the
 # environment pointer (GC). union_repr.py _variant_slots is the mirror.
-fun collectVariantSlotsFun(param: RParam, slotAssignments: List<CgSlotEntry>,
-                           slotFields: List<CgField>, offset: Int): CollectOut
+fun _collectVariantSlotsFun(param: RParam, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>,
+    offset: Int): CollectOut
   ret match(listAt(slotAssignments, offset))
     (ef: CgSlotEntry) => match(listAt(slotAssignments, offset + 1))
       (eo: CgSlotEntry) => CollectOut(
-          list2(SlotValuePair(fieldNameAt(slotFields, ef.slotIndex),
-                              RpFunField(param, "f")),
-                SlotValuePair(fieldNameAt(slotFields, eo.slotIndex),
-                              RpFunField(param, "o"))),
-          offset + 2)
-      ()                 => CollectOut(List(), offset + 2)   # unreachable
-    ()                 => CollectOut(List(), offset + 2)   # unreachable
+          list2(
+              SlotValuePair(fieldNameAt(slotFields, ef.slotIndex), RpFunField(param, "f")),
+              SlotValuePair(fieldNameAt(slotFields, eo.slotIndex), RpFunField(param, "o"))), offset + 2)
+      () => CollectOut(List(), offset + 2) # unreachable
+    () => CollectOut(List(), offset + 2) # unreachable
 
-fun collectVariantSlotsLeaf(param: RParam, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, offset: Int): CollectOut
+fun _collectVariantSlotsLeaf(param: RParam, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>,
+    offset: Int): CollectOut
   ret match(listAt(slotAssignments, offset))
     (e2: CgSlotEntry) => CollectOut(list1(SlotValuePair(fieldNameAt(slotFields, e2.slotIndex), param)), offset + 1)
-    ()                 => CollectOut(List(), offset + 1)   # unreachable
+    () => CollectOut(List(), offset + 1) # unreachable
 
-fun collectVariantSlotsFields(fs: List<CgField>, param: RParam, slotAssignments: List<CgSlotEntry>,
-                              slotFields: List<CgField>, offset: Int, acc: List<SlotValuePair>): CollectOut
-  let out = fold(fs, (offset = offset, acc = acc),
-                 (st, f) => collectVariantSlotsFieldsStep(st, f, param, slotAssignments, slotFields))
+fun _collectVariantSlotsFields(fs: List<CgField>, param: RParam, slotAssignments: List<CgSlotEntry>,
+    slotFields: List<CgField>, offset: Int, acc: List<SlotValuePair>): CollectOut
+  let out = fold(
+      fs, (offset = offset, acc = acc),
+      (st, f) => _collectVariantSlotsFieldsStep(st, f, param, slotAssignments, slotFields))
   ret CollectOut(out.acc, out.offset)
 
-fun collectVariantSlotsFieldsStep(st: (offset: Int, acc: List<SlotValuePair>), f: CgField, param: RParam,
-                                  slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>): (offset: Int, acc: List<SlotValuePair>)
-  let sub = collectVariantSlots(RpStructField(param, f.fieldName), f.fieldType, slotAssignments, slotFields, st.offset)
+fun _collectVariantSlotsFieldsStep(st: (offset: Int, acc: List<SlotValuePair>), f: CgField, param: RParam,
+    slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>): (offset: Int, acc: List<SlotValuePair>)
+  let sub = _collectVariantSlots(RpStructField(param, f.fieldName), f.fieldType, slotAssignments, slotFields, st.offset)
   ret (offset = sub.cvOffset, acc = concat(st.acc, sub.cvValues))
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 3: the GRepr sum type + classify.
@@ -449,7 +505,8 @@ enum GRepr
   # $tag — per variant, the tests that hold for it alone (computeEnumSlots).
   # None: the variant is the $tag.
   enum GTagged(grtType: Spec, grtContainer: CgType, grtVariantMap: List<List<CgSlotEntry>>,
-               grtNullTests: List<List<CgNullTest>>|None)
+      grtNullTests: List<List<CgNullTest>>|None)
+
   # grpWide: a String or function member — the value is a str_t whose head
   # is the dispatch word. grpPacks: scalar or function members ride as spare
   # codes (wide only). grpNonNull: no unit member — the word is never NULL.
@@ -458,48 +515,54 @@ enum GRepr
 
 # DERIVED is_complex: the resolver carries the breaker analysis (identity
 # vs state — no stamps to read, no canon lookup, no stale copies).
-fun isComplexEnum(sp: SEnum, r: Resolver): Bool => isComplexRoot(r, sp.seRoot)
+fun _isComplexEnum(sp: SEnum, r: Resolver): Bool
+  ret isComplexRoot(r, sp.seRoot)
 
-fun classifyRepr(sp: Spec, r: Resolver): GRepr => match(sp)
-  (e2: SEnum) => classifyEnum(e2, r)
-  (cm: SCombination) => classifyCombination(cm, r)
-  (o: Spec)   => GPointer(sp, false, false, false)   # unreachable (Python raises TypeError): not a union type
+fun classifyRepr(sp: Spec, r: Resolver): GRepr
+  ret match(sp)
+    (e2: SEnum) => _classifyEnum(e2, r)
+    (cm: SCombination) => _classifyCombination(cm, r)
+    (o: Spec) => GPointer(sp, false, false, false) # unreachable (Python raises TypeError): not a union type
 
-fun classifyEnum(e2: SEnum, r: Resolver): GRepr => isComplexEnum(e2, r) ? GComplexEnum(e2) : classifyFlatEnum(e2, r)
+fun _classifyEnum(e2: SEnum, r: Resolver): GRepr
+  ret _isComplexEnum(e2, r) ? GComplexEnum(e2) : _classifyFlatEnum(e2, r)
 
-fun classifyFlatEnum(e2: SEnum, r: Resolver): GTagged => match(soleItem(findType(r, e2.seRoot)))
-  (found: Found) => match(found.fStmt)
-    (stmt: PsEnum) => classifyFlatEnumStmt(e2, stmt, r)
-    (o: PStmt)     => classifyFlatEnumFallback(e2, r)
-  ()               => classifyFlatEnumFallback(e2, r)
+fun _classifyFlatEnum(e2: SEnum, r: Resolver): GTagged
+  ret match(soleItem(findType(r, e2.seRoot)))
+    (found: Found) => match(found.fStmt)
+      (stmt: PsEnum) => _classifyFlatEnumStmt(e2, stmt, r)
+      (o: PStmt) => _classifyFlatEnumFallback(e2, r)
+    () => _classifyFlatEnumFallback(e2, r)
 
-fun classifyFlatEnumStmt(e2: Spec, stmt: PsEnum, r: Resolver): GTagged
-  let layout = computeEnumSlots(enumVariantTypes(stmt, r), globalMaxTag(r))
+fun _classifyFlatEnumStmt(e2: Spec, stmt: PsEnum, r: Resolver): GTagged
+  let layout = computeEnumSlots(_enumVariantTypes(stmt, r), _globalMaxTag(r))
   ret GTagged(e2, layout.fieldsStruct, layout.variantMap, layout.nullTests)
 
-fun classifyFlatEnumFallback(e2: SEnum, r: Resolver): GTagged
-  ret GTagged(e2, CgStruct(map(enumFieldsVia(r, e2.seRoot),
-                               (f) => CgField(f.sfName, specGenerate(f.sfType, r)))),
-              List(), None)
+fun _classifyFlatEnumFallback(e2: SEnum, r: Resolver): GTagged
+  ret GTagged(
+      e2, CgStruct(map(enumFieldsVia(r, e2.seRoot), (f) => CgField(f.sfName, specGenerate(f.sfType, r)))), List(), None)
 
-fun classifyCombination(cm: SCombination, r: Resolver): GRepr
+fun _classifyCombination(cm: SCombination, r: Resolver): GRepr
   let members = reprMembersOf(cm.scTypes)
-  ret unionCollapsesToPointer(members, r) ? classifyPointer(cm, members, r) : classifyCombinationTagged(cm, members, r)
+  ret _unionCollapsesToPointer(members, r) ? _classifyPointer(cm, members, r)
+      : _classifyCombinationTagged(cm, members, r)
 
-fun classifyPointer(cm: Spec, members: List<Spec>, r: Resolver): GPointer
-  let kinds = map(members, (m) => forceKindId(pointerWordKind(m, r)))
-  ret GPointer(cm, any(kinds, (k) => isStrKind(k) || isFunKind(k)),
-               any(kinds, (k) => isScalarKind(k) || isFunKind(k)),
-               !any(kinds, isUnitKind))
+fun _classifyPointer(cm: Spec, members: List<Spec>, r: Resolver): GPointer
+  let kinds = map(members, (m) => _forceKindId(_pointerWordKind(m, r)))
+  ret GPointer(
+      cm, any(kinds, (k) => _isStrKind(k) || _isFunKind(k)), any(kinds, (k) => _isScalarKind(k) || _isFunKind(k)),
+      !any(kinds, _isUnitKind))
 
-fun classifyCombinationTagged(cm: Spec, members: List<Spec>, r: Resolver): GTagged
-  let layout = computeUnionSlots(map(members, (v) => specGenerate(v, r)), globalMaxTag(r))
+fun _classifyCombinationTagged(cm: Spec, members: List<Spec>, r: Resolver): GTagged
+  let layout = computeUnionSlots(map(members, (v) => specGenerate(v, r)), _globalMaxTag(r))
   ret GTagged(cm, layout.fieldsStruct, layout.variantMap, layout.nullTests)
 
-fun reprCtype(rep: GRepr): CgType => match(rep)
-  (gt: GTagged) => gt.grtContainer
-  (gp: GPointer) => gp.grpWide ? CgStr(gp.grpNonNull) : CgDataPointer(gp.grpNonNull)
-  (gc: GComplexEnum) => CgDataPointer(true)   # every variant is an object
+fun reprCtype(rep: GRepr): CgType
+  ret match(rep)
+    (gt: GTagged) => gt.grtContainer
+    (gp: GPointer) => gp.grpWide ? CgStr(gp.grpNonNull) : CgDataPointer(gp.grpNonNull)
+    (gc: GComplexEnum) => CgDataPointer(true) # every variant is an object
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 4: how a match tests a pattern (union_repr.py UnionRepr.entries) —
@@ -517,86 +580,107 @@ class [final] Entry(enStages: List<List<RParam>>, enValue: RParam)
 # takes one per member, and the match joins them into one binding. Built at
 # code generation only: the stages read discriminators, which do not exist
 # before then.
-fun reprEntries(rep: GRepr, sv: RParam, pattern: Spec, r: Resolver): List<Entry> => match(rep)
-  (gt: GTagged) => match(gt.grtType)
-    # A flat enum: the pattern's leaves, by tag; the value is the whole
-    # struct, whatever level it is seen at.
-    (e2: SEnum) => list1(Entry(list1(fold(patternMembers(pattern), List<RParam>(),
-                                          (acc, m) => concat(acc,
-                                                             guardsOrNever(flatLeafGuards(gt, ownSlot(gt, sv), m))))),
-                               sv))
-    (o: Spec)   => combinationEntries(gt, sv, pattern, r)
-  (gp: GPointer)     => pointerEntries(gp, sv, pattern, r)
-  # The pattern's leaves, by the discriminator each variant's vtable carries;
-  # the value is the variant's object, at any level.
-  (gc: GComplexEnum) => list1(Entry(list1(fold(patternMembers(pattern), List<RParam>(),
-                                               (acc, m) => concat(acc,
-                                                                  guardsOrNever(complexLeafGuards(gc, sv, m, r))))),
-                                    sv))
+fun reprEntries(rep: GRepr, sv: RParam, pattern: Spec, r: Resolver): List<Entry>
+  ret match(rep)
+    (gt: GTagged) => match(gt.grtType)
+      # A flat enum: the pattern's leaves, by tag; the value is the whole
+      # struct, whatever level it is seen at.
+      (e2: SEnum) => list1(
+          Entry(
+              list1(
+                  fold(
+                      _patternMembers(pattern), List<RParam>(),
+                      (acc, m) => concat(acc, _guardsOrNever(_flatLeafGuards(gt, _ownSlot(gt, sv), m))))), sv))
+      (o: Spec) => _combinationEntries(gt, sv, pattern, r)
+    (gp: GPointer) => _pointerEntries(gp, sv, pattern, r)
+    # The pattern's leaves, by the discriminator each variant's vtable carries;
+    # the value is the variant's object, at any level.
+    (gc: GComplexEnum) => list1(
+        Entry(
+            list1(
+                fold(
+                    _patternMembers(pattern), List<RParam>(),
+                    (acc, m) => concat(acc, _guardsOrNever(_complexLeafGuards(gc, sv, m, r))))), sv))
 
 # The type a pattern binds the value at: the pattern's own, except that the
 # enum representations bind the value seen at the pattern's level
 # (subjectAtArm).
-fun reprBoundType(rep: GRepr, valueType: Spec, pattern: Spec, r: Resolver): Spec => match(rep)
-  (gt: GTagged) => match(gt.grtType)
-    (e2: SEnum) => subjectAtArm(valueType, pattern, r)
-    (o: Spec)   => pattern
-  (gc: GComplexEnum) => subjectAtArm(valueType, pattern, r)
-  (gp: GPointer)     => pattern
+fun reprBoundType(rep: GRepr, valueType: Spec, pattern: Spec, r: Resolver): Spec
+  ret match(rep)
+    (gt: GTagged) => match(gt.grtType)
+      (e2: SEnum) => _subjectAtArm(valueType, pattern, r)
+      (o: Spec) => pattern
+    (gc: GComplexEnum) => _subjectAtArm(valueType, pattern, r)
+    (gp: GPointer) => pattern
 
 # The types a pattern names: a union pattern's members, else itself.
-fun patternMembers(pattern: Spec): List<Spec> => match(pattern)
-  (cm: SCombination) => reprMembersOf(cm.scTypes)
-  (o: Spec)          => list1(pattern)
+fun _patternMembers(pattern: Spec): List<Spec>
+  ret match(pattern)
+    (cm: SCombination) => reprMembersOf(cm.scTypes)
+    (o: Spec) => list1(pattern)
+
 
 # ── tagged combination ──────────────────────────────────────────────────────
 # The member's tag, then — for a pattern naming only some of an enum member's
 # variants — the variant; the value is the member's own, reassembled from the
 # slots. A union pattern narrows instead.
-fun combinationEntries(gt: GTagged, sv: RParam, pattern: Spec, r: Resolver): List<Entry> => match(pattern)
-  (cm: SCombination) => narrowingEntries(gt, sv, cm, r)
-  (o: Spec)          => map(taggedSelections(reprMembersOf(unionMembers(gt.grtType)), pattern),
-                            (sel) => Entry(combinationMemberStages(gt, sv, sel, pattern, r), heldValue(gt, sv, sel, r)))
+fun _combinationEntries(gt: GTagged, sv: RParam, pattern: Spec, r: Resolver): List<Entry>
+  ret match(pattern)
+    (cm: SCombination) => _narrowingEntries(gt, sv, cm, r)
+    (o: Spec) => map(
+        _taggedSelections(reprMembersOf(unionMembers(gt.grtType)), pattern),
+        (sel) => Entry(_combinationMemberStages(gt, sv, sel, pattern, r), _heldValue(gt, sv, sel, r)))
 
 # The value of the member `sel` names, reassembled from the slots.
-fun heldValue(gt: GTagged, sv: RParam, sel: Selection, r: Resolver): RParam =>
-  reconstructFromSlots(specGenerate(sel.selHolder, r), forceNth(gt.grtVariantMap, sel.selIndex),
-                       forceFields(gt.grtContainer), sv, 0).rfValue
+fun _heldValue(gt: GTagged, sv: RParam, sel: Selection, r: Resolver): RParam
+  ret reconstructFromSlots(
+      specGenerate(sel.selHolder, r), forceNth(gt.grtVariantMap, sel.selIndex), _forceFields(gt.grtContainer), sv,
+      0).rfValue
 
 # A union pattern, e.g. `(w: Word|None)` over Word|None|IOError: one entry per
 # subject member each of its members matches, the value the member's own,
 # boxed by the pattern's union as any value of that member is (its own tag, its
 # own slots).
-fun narrowingEntries(gt: GTagged, sv: RParam, cm: SCombination, r: Resolver): List<Entry>
+fun _narrowingEntries(gt: GTagged, sv: RParam, cm: SCombination, r: Resolver): List<Entry>
   let narrow = classifyRepr(cm, r)
   let members = reprMembersOf(unionMembers(gt.grtType))
-  ret fold(reprMembersOf(cm.scTypes), List<Entry>(),
-           (acc, m) => concat(acc, map(taggedSelections(members, m),
-                                       (sel) => narrowedEntry(combinationMemberStages(gt, sv, sel, m, r),
-                                                              reprBoxValue(narrow, heldValue(gt, sv, sel, r), m, r)))))
+  ret fold(
+      reprMembersOf(cm.scTypes), List<Entry>(),
+      (acc, m) => concat(
+          acc,
+          map(
+              _taggedSelections(members, m),
+              (sel) => _narrowedEntry(
+                  _combinationMemberStages(gt, sv, sel, m, r),
+                  reprBoxValue(narrow, _heldValue(gt, sv, sel, r), m, r)))))
+
 
 # ── pointer union ───────────────────────────────────────────────────────────
 # NULL for the unit member, the member's guard for the rest — then, for a
 # pattern naming only some of an enum member's variants, the variant. The
 # value is the member's own, at the pattern's type.
-fun pointerEntries(gp: GPointer, sv: RParam, pattern: Spec, r: Resolver): List<Entry> => match(pattern)
-  (cm: SCombination) => pointerUnionEntries(gp, sv, cm, r)
-  (o: Spec)          => list1(Entry(ptrMemberStages(gp, pattern, sv, ptrWord(gp, sv), r),
-                                    ptrMemberValue(gp, pattern, sv, r)))
+fun _pointerEntries(gp: GPointer, sv: RParam, pattern: Spec, r: Resolver): List<Entry>
+  ret match(pattern)
+    (cm: SCombination) => _pointerUnionEntries(gp, sv, cm, r)
+    (o: Spec) => list1(
+        Entry(_ptrMemberStages(gp, pattern, sv, _ptrWord(gp, sv), r), _ptrMemberValue(gp, pattern, sv, r)))
 
 # A union pattern: one stage of every member's guard when each is one test and
 # the value is the same word; one entry per member when a member takes several
 # stages (some of an enum's variants, a foreign class), or the pattern is a
 # TAGGED sub-union, whose value each member boxes differently.
-fun pointerUnionEntries(gp: GPointer, sv: RParam, cm: SCombination, r: Resolver): List<Entry>
+fun _pointerUnionEntries(gp: GPointer, sv: RParam, cm: SCombination, r: Resolver): List<Entry>
   let members = reprMembersOf(cm.scTypes)
-  let word = ptrWord(gp, sv)
+  let word = _ptrWord(gp, sv)
   ret match(classifyRepr(cm, r))
-    (np: GPointer) => any(members, (m) => narrowsUnionMember(gp.grpType, m) || ptrGuard(gp, m, word, r) is None)
-      ? map(members, (m) => Entry(ptrMemberStages(gp, m, sv, word, r), ptrAsUnion(gp, sv, cm, r)))
-      : list1(Entry(list1(map(members, (m) => guardOrNever(ptrGuard(gp, m, word, r)))), ptrAsUnion(gp, sv, cm, r)))
-    (nr: GRepr)    => map(members, (m) => narrowedEntry(ptrMemberStages(gp, m, sv, word, r),
-                                                         reprBoxValue(nr, ptrMemberValue(gp, m, sv, r), m, r)))
+    (np: GPointer) =>
+        any(members, (m) => _narrowsUnionMember(gp.grpType, m) || _ptrGuard(gp, m, word, r) is None)
+        ? map(members, (m) => Entry(_ptrMemberStages(gp, m, sv, word, r), _ptrAsUnion(gp, sv, cm, r)))
+        : list1(Entry(list1(map(members, (m) => _guardOrNever(_ptrGuard(gp, m, word, r)))), _ptrAsUnion(gp, sv, cm, r)))
+    (nr: GRepr) => map(
+        members,
+        (m) => _narrowedEntry(
+            _ptrMemberStages(gp, m, sv, word, r), reprBoxValue(nr, _ptrMemberValue(gp, m, sv, r), m, r)))
 
 # The stages testing that this union's `value` holds `pattern`: NULL for the
 # unit member, else the member's guard — then, when `pattern` names only some
@@ -608,90 +692,101 @@ fun pointerUnionEntries(gp: GPointer, sv: RParam, cm: SCombination, r: Resolver)
 # only other member is the unit: then the test is that the word is not NULL. A
 # pattern wider than the member it tests (`Expr` over `Lit|None`) is held by no
 # member: it is always tested by its own guard.
-fun ptrMemberStages(gp: GPointer, pattern: Spec, value: RParam, word: RParam, r: Resolver): List<List<RParam>>
-  fun isUnit(m: Spec): Bool => match(pointerWordKind(m, r))
-    (k: PtrKind) => isUnitKind(k)
-    ()           => false
-  let whole = narrowedMember(gp.grpType, pattern)
-  let guard = ptrGuard(gp, whole, word, r)
+fun _ptrMemberStages(gp: GPointer, pattern: Spec, value: RParam, word: RParam, r: Resolver): List<List<RParam>>
+  fun isUnit(m: Spec): Bool
+    ret match(_pointerWordKind(m, r))
+      (k: PtrKind) => _isUnitKind(k)
+      () => false
+  let whole = _narrowedMember(gp.grpType, pattern)
+  let guard = _ptrGuard(gp, whole, word, r)
   let members = reprMembersOf(unionMembers(gp.grpType))
   let stages: List<List<RParam>> = match(memberHolding(members, whole), guard)
-    (held: HeldMember, g: RParam) => all(othersThan(members, held), isUnit)
-      ? eliminatedBy(gp, othersThan(members, held), word, r)
-      : list1(list1(g))
-    (held: HeldMember, _)         => eliminatedBy(gp, othersThan(members, held), word, r)
-    ()                            => list1(list1(guardOrNever(guard)))
-  ret narrowsUnionMember(gp.grpType, pattern) ? append(stages, ptrVariantGuards(gp, whole, value, pattern, r)) : stages
+    (held: HeldMember, g: RParam) =>
+        all(_othersThan(members, held), isUnit) ? _eliminatedBy(gp, _othersThan(members, held), word, r)
+        : list1(list1(g))
+    (held: HeldMember, _) => _eliminatedBy(gp, _othersThan(members, held), word, r)
+    () => guard |> _guardOrNever |> list1 |> list1
+  ret _narrowsUnionMember(gp.grpType, pattern) ? append(stages, _ptrVariantGuards(gp, whole, value, pattern, r))
+      : stages
 
 # Every member but the one held.
-fun othersThan(members: List<Spec>, held: HeldMember): List<Spec> =>
-  fold(members, (i = 0, acc = List<Spec>()),
-       (st, m) => (i = st.i + 1, acc = st.i == held.hmIndex ? st.acc : append(st.acc, m))).acc
+fun _othersThan(members: List<Spec>, held: HeldMember): List<Spec>
+  ret fold(
+      members, (i = 0, acc = List<Spec>()),
+      (st, m) => (i = st.i + 1, acc = st.i == held.hmIndex ? st.acc : append(st.acc, m))).acc
 
 # One stage per member, each failing: the value is none of them.
-fun eliminatedBy(gp: GPointer, members: List<Spec>, word: RParam, r: Resolver): List<List<RParam>> =>
-  map(members, (m: Spec) => list1<RParam>(RpIntEqConst(guardOrNever(ptrGuard(gp, m, word, r)), 0)))
+fun _eliminatedBy(gp: GPointer, members: List<Spec>, word: RParam, r: Resolver): List<List<RParam>>
+  ret map(members, (m: Spec) => list1<RParam>(RpIntEqConst(_guardOrNever(_ptrGuard(gp, m, word, r)), 0)))
+
 
 # ── shared ──────────────────────────────────────────────────────────────────
 
 # A member's value narrowed into a union pattern, boxed as that union boxes
 # it. Boxing is a pure value (Python asserts it); were it ever not, the entry
 # never matches, rather than read a value nothing computed.
-fun narrowedEntry(stages: List<List<RParam>>, boxed: GBundle): Entry =>
-  isEmpty(boxed.gbOps) && isEmpty(boxed.gbStackVars)
-    ? Entry(stages, mustResult(boxed))
-    : Entry(list1(list1(guardOrNever(None))), mustResult(boxed))
+fun _narrowedEntry(stages: List<List<RParam>>, boxed: GBundle): Entry
+  ret isEmpty(boxed.gbOps) && isEmpty(boxed.gbStackVars) ? Entry(stages, mustResult(boxed))
+      : Entry(None |> _guardOrNever |> list1 |> list1, mustResult(boxed))
 
 # OR-alternatives testing that a value of the flat enum `gt` holds one of
 # `pattern`'s leaves, in leaf order. `readSlot(i)` reads the value's i-th
 # slot (its $tag is the last): the value is a subject of its own, or a member
 # held in a combination's slots. A leaf is its position in the leaf list: the
 # $tag's value, or the index of its null tests.
-fun flatLeafGuards(gt: GTagged, readSlot: (:Int): RParam, pattern: Spec): List<RParam>|None
+fun _flatLeafGuards(gt: GTagged, readSlot: (:Int): RParam, pattern: Spec): List<RParam>|None
   ret match(asEnumVariant(pattern))
-    (at: SEnum) => map(sortLeavesByGuardOrder(at.seValidLeaves, enumAllLeaves(gt.grtType)),
-                       (leaf) => flatLeafGuard(gt, readSlot, leafId(enumAllLeaves(gt.grtType), leaf)))
-    ()          => None
+    (at: SEnum) => map(
+        _sortLeavesByGuardOrder(at.seValidLeaves, _enumAllLeaves(gt.grtType)),
+        (leaf) => _flatLeafGuard(gt, readSlot, leafId(_enumAllLeaves(gt.grtType), leaf)))
+    () => None
 
-fun flatLeafGuard(gt: GTagged, readSlot: (:Int): RParam, leafIdx: Int): RParam => match(gt.grtNullTests)
-  (tests: List<List<CgNullTest>>) => RpNullPattern(map(forceNthTests(tests, leafIdx),
-      (t2) => RpNullTest(readSlot(t2.ntSlot), t2.ntIsNull)))
-  ()                              => RpIntEqConst(readSlot(fieldIndexNamed(forceFields(gt.grtContainer), "$tag")),
-                                                  leafIdx)
+fun _flatLeafGuard(gt: GTagged, readSlot: (:Int): RParam, leafIdx: Int): RParam
+  ret match(gt.grtNullTests)
+    (tests: List<List<CgNullTest>>) => RpNullPattern(
+        map(_forceNthTests(tests, leafIdx), (t2) => RpNullTest(readSlot(t2.ntSlot), t2.ntIsNull)))
+    () => RpIntEqConst(readSlot(_fieldIndexNamed(_forceFields(gt.grtContainer), "$tag")), leafIdx)
 
-fun forceNthTests(l: List<List<CgNullTest>>, i: Int): List<CgNullTest> => match(listAt(l, i))
-  (v: List<CgNullTest>) => v
-  ()                    => List()   # unreachable: one test list per leaf
+fun _forceNthTests(l: List<List<CgNullTest>>, i: Int): List<CgNullTest>
+  ret match(listAt(l, i))
+    (v: List<CgNullTest>) => v
+    () => List() # unreachable: one test list per leaf
 
-fun fieldIndexNamed(fields: List<CgField>, name: String): Int => findIndex(fields, (f) => f.fieldName == name) ?? -1  # always present
+fun _fieldIndexNamed(fields: List<CgField>, name: String): Int
+  ret findIndex(fields, (f) => f.fieldName == name) ?? -1 # always present
 
 # readSlot for a value of the union `gt` held as a subject of its own.
-fun ownSlot(gt: GTagged, sv: RParam): (:Int): RParam
-  let fields = forceFields(gt.grtContainer)
+fun _ownSlot(gt: GTagged, sv: RParam): (:Int): RParam
+  let fields = _forceFields(gt.grtContainer)
   ret (si: Int) => RpStructField(sv, fieldNameAt(fields, si))
 
 # The enum member among `members` that `pattern` names only SOME of the
 # variants of — `EOFError` within `String|IOError` — else `pattern` itself.
 # An arm whose pattern is narrower than the member it selects must test the
 # variant as well as the member.
-fun narrowedMemberIn(members: List<Spec>, pattern: Spec): Spec => match(pattern)
-  (ae: SEnum) => match(head(filter(members, (m) => strictlyHoldsMember(m, ae))))
-    (m: Spec) => m
-    ()        => pattern
-  (o: Spec)   => pattern
+fun _narrowedMemberIn(members: List<Spec>, pattern: Spec): Spec
+  ret match(pattern)
+    (ae: SEnum) => match(head(filter(members, (m) => strictlyHoldsMember(m, ae))))
+      (m: Spec) => m
+      () => pattern
+    (o: Spec) => pattern
 
-fun narrowedMember(unionType: Spec, pattern: Spec): Spec => match(unionType)
-  (cm: SCombination) => narrowedMemberIn(reprMembersOf(unionMembers(unionType)), pattern)
-  (o: Spec)          => pattern
+fun _narrowedMember(unionType: Spec, pattern: Spec): Spec
+  ret match(unionType)
+    (cm: SCombination) => _narrowedMemberIn(reprMembersOf(unionMembers(unionType)), pattern)
+    (o: Spec) => pattern
 
 # Whether `pattern` names only some of the variants of one of `members`.
-fun narrowsAnyMember(members: List<Spec>, pattern: Spec): Bool => match(pattern)
-  (ae: SEnum) => any(members, (m) => strictlyHoldsMember(m, ae))
-  (o: Spec)   => false
+fun _narrowsAnyMember(members: List<Spec>, pattern: Spec): Bool
+  ret match(pattern)
+    (ae: SEnum) => any(members, (m) => strictlyHoldsMember(m, ae))
+    (o: Spec) => false
 
-fun narrowsUnionMember(unionType: Spec, pattern: Spec): Bool => match(unionType)
-  (cm: SCombination) => narrowsAnyMember(reprMembersOf(unionMembers(unionType)), pattern)
-  (o: Spec)          => false
+fun _narrowsUnionMember(unionType: Spec, pattern: Spec): Bool
+  ret match(unionType)
+    (cm: SCombination) => _narrowsAnyMember(reprMembersOf(unionMembers(unionType)), pattern)
+    (o: Spec) => false
+
 
 # ── what a tagged-combination pattern selects ───────────────────────────────
 
@@ -704,215 +799,232 @@ class [final] Selection(selIndex: Int, selHolder: Spec, selNeedsVariantTest: Boo
 # the member that holds a value of `pattern`, which needs a variant test as
 # well when `pattern` is below its level. A parent-level pattern over sibling
 # members (`Thing` over `Car|Boat`) matches each member it holds.
-fun taggedSelections(members: List<Spec>, pattern: Spec): List<Selection> => match(memberHolding(members, pattern), pattern)
-  (held: HeldMember, _: Spec) => list1(Selection(held.hmIndex, held.hmMember, belowHolder(held.hmMember, pattern)))
-  (_: None, pe: SEnum)        => heldSelections(members, pe)
-  ()                          => List()
+fun _taggedSelections(members: List<Spec>, pattern: Spec): List<Selection>
+  ret match(memberHolding(members, pattern), pattern)
+    (held: HeldMember, :Spec) => list1(Selection(held.hmIndex, held.hmMember, _belowHolder(held.hmMember, pattern)))
+    (:None, pe: SEnum) => _heldSelections(members, pe)
+    () => List()
 
-fun belowHolder(holder: Spec, pattern: Spec): Bool => match(pattern)
-  (pe: SEnum) => strictlyHoldsMember(holder, pe)
-  (o: Spec)   => false
+fun _belowHolder(holder: Spec, pattern: Spec): Bool
+  ret match(pattern)
+    (pe: SEnum) => strictlyHoldsMember(holder, pe)
+    (o: Spec) => false
 
-fun heldSelections(members: List<Spec>, pe: SEnum): List<Selection> =>
-  fold(members, (i = 0, acc = List<Selection>()),
-       (st, m) => (i = st.i + 1,
-                   acc = heldByPattern(m, pe) ? append(st.acc, Selection(st.i, m, false)) : st.acc)).acc
+fun _heldSelections(members: List<Spec>, pe: SEnum): List<Selection>
+  ret fold(
+      members, (i = 0, acc = List<Selection>()),
+      (st, m) => (i = st.i + 1, acc = _heldByPattern(m, pe) ? append(st.acc, Selection(st.i, m, false)) : st.acc)).acc
 
 # Whether the subject member `m` is held by the pattern `pe`.
-fun heldByPattern(m: Spec, pe: SEnum): Bool => match(m)
-  (me: SEnum) => holds(pe, me)
-  (o: Spec)   => false
+fun _heldByPattern(m: Spec, pe: SEnum): Bool
+  ret match(m)
+    (me: SEnum) => holds(pe, me)
+    (o: Spec) => false
 
-fun complexLeafGuards(gc: GComplexEnum, sv: RParam, pattern: Spec,
-                          r: Resolver): List<RParam>|None => match(asEnumVariant(gc.grcType))
-  (subj: SEnum) => match(asEnumVariant(pattern))
-    (at: SEnum) => map(sortLeavesByComplexId(at.seValidLeaves, subj.seRoot,
-                                             getDiscriminators(r)),
-                       (leaf) =>
-                         RpIntEqConst(RpVtableDiscriminator(sv),
-                                      complexLeafId(subj.seRoot, leaf,
-                                                    getDiscriminators(r))))
-    ()          => None
-  ()            => None
+fun _complexLeafGuards(gc: GComplexEnum, sv: RParam, pattern: Spec, r: Resolver): List<RParam>|None
+  ret match(asEnumVariant(gc.grcType))
+    (subj: SEnum) => match(asEnumVariant(pattern))
+      (at: SEnum) => map(
+          _sortLeavesByComplexId(at.seValidLeaves, subj.seRoot, getDiscriminators(r)),
+          (leaf) => RpIntEqConst(RpVtableDiscriminator(sv), _complexLeafId(subj.seRoot, leaf, getDiscriminators(r))))
+      () => None
+    () => None
 
-fun combinationMemberStages(gt: GTagged, sv: RParam, sel: Selection, pattern: Spec, r: Resolver): List<List<RParam>>
-  let tagStage: List<RParam> = list1(RpIntEqConst(RpStructField(sv, "$tag"),
-                                    discOf(getDiscriminators(r), uid(sel.selHolder))))
+fun _combinationMemberStages(gt: GTagged, sv: RParam, sel: Selection, pattern: Spec, r: Resolver): List<List<RParam>>
+  let tagStage: List<RParam> = list1(
+      RpIntEqConst(RpStructField(sv, "$tag"), _discOf(getDiscriminators(r), uid(sel.selHolder))))
   ret sel.selNeedsVariantTest
-    ? list2(tagStage, taggedVariantGuards(sel.selHolder, forceNth(gt.grtVariantMap, sel.selIndex),
-                                          forceFields(gt.grtContainer), sv, pattern, r))
-    : list1(tagStage)
+      ? list2(
+          tagStage,
+          _taggedVariantGuards(
+              sel.selHolder, forceNth(gt.grtVariantMap, sel.selIndex), _forceFields(gt.grtContainer), sv, pattern, r))
+      : list1(tagStage)
 
 # OR-alternatives testing that the enum `member` held in a tagged union's
 # slots is one of `pattern`'s variants: a complex enum by its variant's
 # vtable, a flat one by its own slots — each a primitive, so the member's
 # i-th slot is its i-th primitive here.
-fun taggedVariantGuards(member: Spec, slots: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
-                        pattern: Spec, r: Resolver): List<RParam> => match(classifyRepr(member, r))
-  (gc: GComplexEnum) => guardsOrNever(complexLeafGuards(gc, slotValue(firstSlot(slots), slotFields, sv),
-                                                            pattern, r))
-  (gt: GTagged)      => guardsOrNever(flatLeafGuards(gt, (i: Int) => slotValue(listAt(slots, i), slotFields, sv),
-                                                     pattern))
-  (o: GRepr)         => guardsOrNever(None)   # unreachable: a flat enum member is tagged
+fun _taggedVariantGuards(member: Spec, slots: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam, pattern: Spec,
+    r: Resolver): List<RParam>
+  ret match(classifyRepr(member, r))
+    (gc: GComplexEnum) => _guardsOrNever(
+        _complexLeafGuards(gc, _slotValue(_firstSlot(slots), slotFields, sv), pattern, r))
+    (gt: GTagged) => _guardsOrNever(
+        _flatLeafGuards(gt, (i: Int) => _slotValue(listAt(slots, i), slotFields, sv), pattern))
+    (o: GRepr) => _guardsOrNever(None) # unreachable: a flat enum member is tagged
 
-fun slotValue(e2: CgSlotEntry|None, slotFields: List<CgField>, sv: RParam): RParam => match(e2)
-  (s2: CgSlotEntry) => slotRead(sv, slotFields, s2.slotIndex, s2.origType)
-  ()                 => RpNullPointer()   # unreachable: an enum member occupies a slot
+fun _slotValue(e2: CgSlotEntry|None, slotFields: List<CgField>, sv: RParam): RParam
+  ret match(e2)
+    (s2: CgSlotEntry) => slotRead(sv, slotFields, s2.slotIndex, s2.origType)
+    () => RpNullPointer() # unreachable: an enum member occupies a slot
 
-fun firstSlot(slots: List<CgSlotEntry>): CgSlotEntry|None => head(slots)
+fun _firstSlot(slots: List<CgSlotEntry>): CgSlotEntry|None
+  ret head(slots)
 
-fun enumAllLeaves(sp: Spec): List<String> => match(sp)
-  (e2: SEnum) => e2.seAllLeaves
-  (o: Spec)   => List()                # unreachable: only an enum member narrows
+fun _enumAllLeaves(sp: Spec): List<String>
+  ret match(sp)
+    (e2: SEnum) => e2.seAllLeaves
+    (o: Spec) => List() # unreachable: only an enum member narrows
 
-fun guardsOrNever(guards: List<RParam>|None): List<RParam> => match(guards)
-  (g: List<RParam>) => g
-  ()                => list1(RpIntEqConst(RpInteger(0, 32), 1))   # unreachable: the pattern is an enum
+fun _guardsOrNever(guards: List<RParam>|None): List<RParam>
+  ret match(guards)
+    (g: List<RParam>) => g
+    () => list1(RpIntEqConst(RpInteger(0, 32), 1)) # unreachable: the pattern is an enum
 
 # subject_at_arm: the subject's type at the arm's level of the enum, so the
 # arm body sees that level's fields. The value itself is unchanged.
-fun subjectAtArm(subjType: Spec, pattern: Spec, r: Resolver): Spec => match(subjType, pattern)
-  (se: SEnum, ae: SEnum) => isEmpty(ae.sePath) ? subjType : (enumLevel(se, ae.sePath, r) ?? subjType)
-  ()                     => subjType
+fun _subjectAtArm(subjType: Spec, pattern: Spec, r: Resolver): Spec
+  ret match(subjType, pattern)
+    (se: SEnum, ae: SEnum) => isEmpty(ae.sePath) ? subjType : enumLevel(se, ae.sePath, r) ?? subjType
+    () => subjType
 
-fun discOf(discs: Dict<String, Int>, u: String): Int => match(get(discs, u))
-  (i: Int) => i
-  ()       => 0
+fun _discOf(discs: Dict<String, Int>, u: String): Int
+  ret match(get(discs, u))
+    (i: Int) => i
+    () => 0
 
 fun leafId(allLeafNames: List<String>, leaf: String): Int
-  ret findIndex(allLeafNames, (n) => baseName(n) == baseName(leaf)) ?? -1  # always a member
+  ret findIndex(allLeafNames, (n) => baseName(n) == baseName(leaf)) ?? -1 # always a member
 
-fun sortLeavesByGuardOrder(leaves: List<String>, allLeafNames: List<String>): List<String>
-  ret fold(leaves, List(), (acc, lf) => insertByLeafId(acc, lf, allLeafNames))
+fun _sortLeavesByGuardOrder(leaves: List<String>, allLeafNames: List<String>): List<String>
+  ret fold(leaves, List(), (acc, lf) => _insertByLeafId(acc, lf, allLeafNames))
 
-fun insertByLeafId(sorted: List<String>, lf: String, allLeafNames: List<String>): List<String> => match(head(sorted))
-  (h: String) => leafId(allLeafNames, lf) < leafId(allLeafNames, h)
-    ? prepend(lf, sorted)
-    : prepend(h, insertByLeafId(dropOne(sorted), lf, allLeafNames))
-  ()           => prepend(lf, List())
+fun _insertByLeafId(sorted: List<String>, lf: String, allLeafNames: List<String>): List<String>
+  ret match(head(sorted))
+    (h: String) =>
+        leafId(allLeafNames, lf) < leafId(allLeafNames, h) ? prepend(lf, sorted)
+        : prepend(h, _insertByLeafId(dropOne(sorted), lf, allLeafNames))
+    () => prepend(lf, List())
 
 # The slot values with the discriminator LAST. Not a list utility: the tag's
 # position IS its position in the union struct, so this names the layout rule
 # rather than the list operation that implements it.
-fun withTagField(values: List<RpNamedValue>, tag: Int): List<RpNamedValue> =>
-  append(values, RpNamedValue("$tag", RpInteger(tag, 32)))
+fun _withTagField(values: List<RpNamedValue>, tag: Int): List<RpNamedValue>
+  ret append(values, RpNamedValue("$tag", RpInteger(tag, 32)))
 
 # The primitive of type `orig` held in slot `si` of the union value `sv`: the
 # slot itself, or — where a smaller integer was merged into a larger slot
 # (cgComputeUnionSlots) — the slot narrowed back to it (union_repr.py
 # slot_read). Every read of a union slot goes through here; only integers
 # merge, so any other primitive is always read from a slot of its own type.
-fun slotRead(sv: RParam, slotFields: List<CgField>, si: Int, orig: CgType): RParam => match(listAt(slotFields, si))
-  (f: CgField) => eqCgType(orig, f.fieldType)
-    ? RpStructField(sv, f.fieldName)
-    : RpNarrowInt(RpStructField(sv, f.fieldName), orig)
-  ()            => RpNullPointer()   # unreachable: every slot index names a slot
+fun slotRead(sv: RParam, slotFields: List<CgField>, si: Int, orig: CgType): RParam
+  ret match(listAt(slotFields, si))
+    (f: CgField) =>
+        eqCgType(orig, f.fieldType) ? RpStructField(sv, f.fieldName) : RpNarrowInt(RpStructField(sv, f.fieldName), orig)
+    () => RpNullPointer() # unreachable: every slot index names a slot
 
-fun zipSlotFields(narrowSlots: List<CgSlotEntry>, wideSlots: List<CgSlotEntry>, narrowFields: List<CgField>,
-                  wideSlotFields: List<CgField>, sv: RParam): List<RpNamedValue>
-  ret zipSlotFieldsLoop(narrowSlots, wideSlots, narrowFields, wideSlotFields, sv, List())
+fun _zipSlotFields(narrowSlots: List<CgSlotEntry>, wideSlots: List<CgSlotEntry>, narrowFields: List<CgField>,
+    wideSlotFields: List<CgField>, sv: RParam): List<RpNamedValue>
+  ret _zipSlotFieldsLoop(narrowSlots, wideSlots, narrowFields, wideSlotFields, sv, List())
 
-fun zipSlotFieldsLoop(ns: List<CgSlotEntry>, ws: List<CgSlotEntry>, narrowFields: List<CgField>,
-                             wideSlotFields: List<CgField>, sv: RParam, acc: List<RpNamedValue>): List<RpNamedValue> =>
-  zipFold(ns, ws, acc,
-          (a, n, w) => append(a, RpNamedValue(fieldNameAt(narrowFields, n.slotIndex),
-                                              slotRead(sv, wideSlotFields, w.slotIndex, w.origType))))
+fun _zipSlotFieldsLoop(ns: List<CgSlotEntry>, ws: List<CgSlotEntry>, narrowFields: List<CgField>,
+    wideSlotFields: List<CgField>, sv: RParam, acc: List<RpNamedValue>): List<RpNamedValue>
+  ret zipFold(
+      ns, ws, acc,
+      (a, n, w) => append(
+          a,
+          RpNamedValue(fieldNameAt(narrowFields, n.slotIndex), slotRead(sv, wideSlotFields, w.slotIndex, w.origType))))
 
 # OR-alternatives testing that the enum `member` this union holds is one of
 # `pattern`'s variants. A pointer union's enum member is a complex enum, told
 # apart by its variant's vtable.
-fun ptrVariantGuards(gp: GPointer, member: Spec, value: RParam, pattern: Spec, r: Resolver): List<RParam> =>
-  match(classifyRepr(member, r))
-  (gc: GComplexEnum) => guardsOrNever(complexLeafGuards(gc, ptrMemberValue(gp, member, value, r), pattern, r))
-  (o: GRepr)         => guardsOrNever(None)   # unreachable: a flat enum is no pointer word
+fun _ptrVariantGuards(gp: GPointer, member: Spec, value: RParam, pattern: Spec, r: Resolver): List<RParam>
+  ret match(classifyRepr(member, r))
+    (gc: GComplexEnum) => _guardsOrNever(_complexLeafGuards(gc, _ptrMemberValue(gp, member, value, r), pattern, r))
+    (o: GRepr) => _guardsOrNever(None) # unreachable: a flat enum is no pointer word
 
-fun guardOrNever(g2: RParam|None): RParam => match(g2)
-  (gg: RParam) => gg
-  ()           => RpIntEqConst(RpInteger(0, 32), 1)   # unreachable: collapse rules exclude it
+fun _guardOrNever(g2: RParam|None): RParam
+  ret match(g2)
+    (gg: RParam) => gg
+    () => RpIntEqConst(RpInteger(0, 32), 1) # unreachable: collapse rules exclude it
 
 # Every variant has a discriminator by code generation; a missing one is a
 # compiler bug.
-fun complexLeafId(rootName: String, leaf: String, discs: Dict<String, Int>): Int
+fun _complexLeafId(rootName: String, leaf: String, discs: Dict<String, Int>): Int
   let key = "enumleaf(" + enumLeafObjectName(rootName, leaf) + ")"
   ret match(get(discs, key))
     (id: Int) => id
-    ()        => abort<Int>("compiler bug: no discriminator for " + key)
+    () => abort<Int>("compiler bug: no discriminator for " + key)
 
-fun sortLeavesByComplexId(leaves: List<String>, rootName: String, discs: Dict<String, Int>): List<String>
-  ret fold(leaves, List(), (acc, lf) => insertByComplexId(acc, lf, rootName, discs))
+fun _sortLeavesByComplexId(leaves: List<String>, rootName: String, discs: Dict<String, Int>): List<String>
+  ret fold(leaves, List(), (acc, lf) => _insertByComplexId(acc, lf, rootName, discs))
 
-fun insertByComplexId(sorted: List<String>, lf: String, rootName: String, discs: Dict<String, Int>): List<String> => match(head(sorted))
-  (h: String) => complexLeafId(rootName, lf, discs) < complexLeafId(rootName, h, discs)
-    ? prepend(lf, sorted)
-    : prepend(h, insertByComplexId(dropOne(sorted), lf, rootName, discs))
-  ()           => prepend(lf, List())
+fun _insertByComplexId(sorted: List<String>, lf: String, rootName: String, discs: Dict<String, Int>): List<String>
+  ret match(head(sorted))
+    (h: String) =>
+        _complexLeafId(rootName, lf, discs) < _complexLeafId(rootName, h, discs) ? prepend(lf, sorted)
+        : prepend(h, _insertByComplexId(dropOne(sorted), lf, rootName, discs))
+    () => prepend(lf, List())
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 5: box_value (CombinationSpec targets only).
 # ══════════════════════════════════════════════════════════════════════════
 
-fun reprBoxValue(rep: GRepr, value: RParam, sourceType: Spec, r: Resolver): GBundle => match(rep)
-  (gt: GTagged) => taggedBoxValue(gt, value, sourceType, r)
-  (gp: GPointer) => pointerBoxValue(gp, value, sourceType, r)
-  (gc: GComplexEnum) => bundleValue(value)   # unreachable: Python raises NotImplementedError
+fun reprBoxValue(rep: GRepr, value: RParam, sourceType: Spec, r: Resolver): GBundle
+  ret match(rep)
+    (gt: GTagged) => _taggedBoxValue(gt, value, sourceType, r)
+    (gp: GPointer) => _pointerBoxValue(gp, value, sourceType, r)
+    (gc: GComplexEnum) => bundleValue(value) # unreachable: Python raises NotImplementedError
 
-fun taggedBoxValue(gt: GTagged, value: RParam, sourceType: Spec, r: Resolver): GBundle
+fun _taggedBoxValue(gt: GTagged, value: RParam, sourceType: Spec, r: Resolver): GBundle
   let innerCtype = specGenerate(sourceType, r)
-  ret eqCgType(innerCtype, gt.grtContainer) ? bundleValue(value) : taggedBoxValueDifferent(gt, value, sourceType, innerCtype, r)
+  ret eqCgType(innerCtype, gt.grtContainer) ? bundleValue(value)
+      : _taggedBoxValueDifferent(gt, value, sourceType, innerCtype, r)
 
-fun taggedBoxValueDifferent(gt: GTagged, value: RParam, sourceType: Spec, innerCtype: CgType, r: Resolver): GBundle
+fun _taggedBoxValueDifferent(gt: GTagged, value: RParam, sourceType: Spec, innerCtype: CgType, r: Resolver): GBundle
   let su = uid(sourceType)
-  ret match(variantIndexOf(reprMembersOf(unionMembers(gt.grtType)), su))
-    (vi: Int) => taggedBoxValueAt(gt, value, innerCtype, su, vi, r)
-    ()          => bundleValue(value)   # unreachable: caller only boxes an actual member
+  ret match(_variantIndexOf(reprMembersOf(unionMembers(gt.grtType)), su))
+    (vi: Int) => _taggedBoxValueAt(gt, value, innerCtype, su, vi, r)
+    () => bundleValue(value) # unreachable: caller only boxes an actual member
 
-fun taggedBoxValueAt(gt: GTagged, value: RParam, innerCtype: CgType, su: String, vi: Int, r: Resolver): GBundle
+fun _taggedBoxValueAt(gt: GTagged, value: RParam, innerCtype: CgType, su: String, vi: Int, r: Resolver): GBundle
   let tagValue = getOr0(getDiscriminators(r), su)
-  let slotFields = forceFields(gt.grtContainer)
-  let slotValues = variantSlots(value, innerCtype, forceNth(gt.grtVariantMap, vi), slotFields)
-  let namedValues = withTagField(
-      map(slotValues, (p) => RpNamedValue(p.svpName, p.svpValue)),
-      tagValue)
+  let slotFields = _forceFields(gt.grtContainer)
+  let slotValues = _variantSlots(value, innerCtype, forceNth(gt.grtVariantMap, vi), slotFields)
+  let namedValues = _withTagField(map(slotValues, (p) => RpNamedValue(p.svpName, p.svpValue)), tagValue)
   ret bundleValue(unionStruct(gt.grtContainer, namedValues))
 
 # Box a value of `sourceType` into the pointer union: None/unit -> NULL, a
 # scalar -> its spare code + payload, a function -> env + code, a single-
 # field newtype -> its bare word; a wide union carries a one-word member in
 # word 0 of a String value.
-fun pointerBoxValue(gp: GPointer, value: RParam, sourceType: Spec, r: Resolver): GBundle
-  ret bundleValue(pointerBoxLeaf(gp, unwrapToPointerWord(value, specGenerate(sourceType, r)), sourceType, r))
+fun _pointerBoxValue(gp: GPointer, value: RParam, sourceType: Spec, r: Resolver): GBundle
+  ret bundleValue(_pointerBoxLeaf(gp, _unwrapToPointerWord(value, specGenerate(sourceType, r)), sourceType, r))
 
 # A member's LEAF value (newtype nesting already peeled; ignored for the unit
 # member) as a value of this union.
-fun pointerBoxLeaf(gp: GPointer, leaf: RParam, sourceType: Spec, r: Resolver): RParam
+fun _pointerBoxLeaf(gp: GPointer, leaf: RParam, sourceType: Spec, r: Resolver): RParam
   let innerCtype = specGenerate(sourceType, r)
   if eqCgType(innerCtype, CgStruct(List()))
-    ret gp.grpWide ? strWord(RpNullPointer()) : RpNullPointer()
-  ret pointerBoxWord(gp, pointerWordKind(sourceType, r), innerCtype, leaf)
+    ret gp.grpWide ? _strWord(RpNullPointer()) : RpNullPointer()
+  ret _pointerBoxWord(gp, _pointerWordKind(sourceType, r), innerCtype, leaf)
 
 # A pointer-union member's LEAF (newtype nesting peeled) read out of a tagged
 # union's slots: a function from its two slots (code, environment), any other
 # leaf from its one. The unit member has none: NULL stands in, and
 # pointerBoxLeaf ignores it.
-fun leafFromSlots(member: Spec, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam, r: Resolver): RParam
-  let leafCtype = peeledCtype(specGenerate(member, r))
-  ret eqCgType(leafCtype, CgStruct(List()))
-    ? RpNullPointer()
-    : match(leafCtype)
+fun _leafFromSlots(member: Spec, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
+    r: Resolver): RParam
+  let leafCtype = _peeledCtype(specGenerate(member, r))
+  ret eqCgType(leafCtype, CgStruct(List())) ? RpNullPointer()
+      : match(leafCtype)
         (fp: CgFuncPointer) => reconstructFun(slotAssignments, slotFields, sv, 0).rfValue
-        (o: CgType)         => reconstructLeaf(slotAssignments, slotFields, sv, 0).rfValue
+        (o: CgType) => reconstructLeaf(slotAssignments, slotFields, sv, 0).rfValue
 
-fun pointerBoxWord(gp: GPointer, kind: PtrKind|None, innerCtype: CgType, word: RParam): RParam => match(kind)
-  (sc: PkScalar) => RpRuntimeInvoke("str_pack_" + scalarC(sc.pkScalar),
-                                    RpNewStruct(list2(RpNamedValue("code", RpInteger(scalarCode(sc.pkScalar), 32)),
-                                                      RpNamedValue("v", word))),
-                                    CgStr(false))
-  (f: PkFun)     => RpRuntimeInvoke("str_from_fun", RpNewStruct(list1(RpNamedValue("f", word))), CgStr(false))
-  ()             => wideWord(gp, innerCtype, word)
+fun _pointerBoxWord(gp: GPointer, kind: PtrKind|None, innerCtype: CgType, word: RParam): RParam
+  ret match(kind)
+    (sc: PkScalar) => RpRuntimeInvoke(
+        "str_pack_" + _scalarC(sc.pkScalar),
+        RpNewStruct(list2(RpNamedValue("code", RpInteger(_scalarCode(sc.pkScalar), 32)), RpNamedValue("v", word))),
+        CgStr(false))
+    (f: PkFun) => RpRuntimeInvoke("str_from_fun", RpNewStruct(list1(RpNamedValue("f", word))), CgStr(false))
+    () => _wideWord(gp, innerCtype, word)
 
 # A wide union carries a one-word member in word 0 of a String value.
-fun wideWord(gp: GPointer, innerCtype: CgType, word: RParam): RParam
-  ret gp.grpWide && !eqCgType(peeledCtype(innerCtype), CgStr(false)) ? strWord(word) : word
+fun _wideWord(gp: GPointer, innerCtype: CgType, word: RParam): RParam
+  ret gp.grpWide && !eqCgType(_peeledCtype(innerCtype), CgStr(false)) ? _strWord(word) : word
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 6: widen_from (CombinationSpec targets only).
@@ -920,62 +1032,74 @@ fun wideWord(gp: GPointer, innerCtype: CgType, word: RParam): RParam
 
 class [final] WidenOut(woBundles: List<GBundle>, woSources: List<OpPhiSource>)
 
-fun reprWidenFrom(targetRep: GRepr, srcRep: GRepr, value: RParam, r: Resolver): GBundle => match(targetRep)
-  (gt: GTagged) => taggedWidenFrom(gt, srcRep, value, r)
-  (gp: GPointer) => pointerWidenFrom(gp, srcRep, value, r)
-  (gc: GComplexEnum) => bundleValue(value)   # unreachable: Python raises NotImplementedError
+fun reprWidenFrom(targetRep: GRepr, srcRep: GRepr, value: RParam, r: Resolver): GBundle
+  ret match(targetRep)
+    (gt: GTagged) => _taggedWidenFrom(gt, srcRep, value, r)
+    (gp: GPointer) => _pointerWidenFrom(gp, srcRep, value, r)
+    (gc: GComplexEnum) => bundleValue(value) # unreachable: Python raises NotImplementedError
 
 # Both pointer unions share the tag-bit word encoding and every source member
 # is a target member, so the value passes through — wrapped in a String
 # value when only the target is wide.
-fun pointerWidenFrom(gp: GPointer, srcRep: GRepr, value: RParam, r: Resolver): GBundle => match(srcRep)
-  (sp: GPointer) => bundleValue(gp.grpWide && !sp.grpWide ? strWord(value) : value)
-  (gt: GTagged)  => pointerWidenFromTagged(gp, gt, value, r)
-  (o: GRepr)     => bundleValue(value)   # unreachable: Python asserts the source kind
+fun _pointerWidenFrom(gp: GPointer, srcRep: GRepr, value: RParam, r: Resolver): GBundle
+  ret match(srcRep)
+    (sp: GPointer) => bundleValue(gp.grpWide && !sp.grpWide ? _strWord(value) : value)
+    (gt: GTagged) => _pointerWidenFromTagged(gp, gt, value, r)
+    (o: GRepr) => bundleValue(value) # unreachable: Python asserts the source kind
 
 # Widen a tagged union (e.g. Int32|None) into this one: dispatch on the
 # source's $tag, read each member's leaf from its slots, box it here, and join the
 # boxed values with a Phi. The last exit falls through into the join.
 class [final] WidenTAcc(wtJumps: Array<Op>, wtBodies: Array<Op>, wtResults: List<OpPhiSource>)
 
-fun pointerWidenFromTagged(gp: GPointer, src: GTagged, value: RParam, r: Resolver): GBundle
-  let acc = widenTLoop(gp, src, reprMembersOf(unionMembers(src.grtType)), 0, value,
-                       getDiscriminators(r), r, WidenTAcc(Array<Op>(), Array<Op>(), List()))
+fun _pointerWidenFromTagged(gp: GPointer, src: GTagged, value: RParam, r: Resolver): GBundle
+  let acc = _widenTLoop(
+      gp, src, reprMembersOf(unionMembers(src.grtType)), 0, value, getDiscriminators(r), r,
+      WidenTAcc(Array<Op>(), Array<Op>(), List()))
   let result = RpStackVar(reprCtype(gp), "widen_result")
-  ret GBundle(list1(result),
-              pushAll<Op>(pushAll<Op>(acc.wtJumps, acc.wtBodies),
-                          arrayOf<Op>(OpLabel(Dict(), "widen_end"), OpPhi(Dict(), result, acc.wtResults))),
-              result, List(), List())
+  ret GBundle(
+      list1(result),
+      pushAll<Op>(
+          pushAll<Op>(acc.wtJumps, acc.wtBodies),
+          arrayOf<Op>(OpLabel(Dict(), "widen_end"), OpPhi(Dict(), result, acc.wtResults))), result, List(), List())
 
-fun [tail] widenTLoop(gp: GPointer, src: GTagged, ms: List<Spec>, k: Int, value: RParam,
-                      discs: Dict<String, Int>, r: Resolver, acc: WidenTAcc): WidenTAcc => match(head(ms))
-  (m: Spec) => widenTLoop(gp, src, dropOne(ms), k + 1, value, discs, r,
-                          widenTStep(gp, src, m, isEmpty(dropOne(ms)), k, value, discs, r, acc))
-  ()        => acc
+fun [tail] _widenTLoop(gp: GPointer, src: GTagged, ms: List<Spec>, k: Int, value: RParam, discs: Dict<String, Int>,
+    r: Resolver, acc: WidenTAcc): WidenTAcc
+  ret match(head(ms))
+    (m: Spec) => _widenTLoop(
+        gp, src, dropOne(ms), k + 1, value, discs, r,
+        _widenTStep(gp, src, m, isEmpty(dropOne(ms)), k, value, discs, r, acc))
+    () => acc
 
-fun widenTStep(gp: GPointer, src: GTagged, member: Spec, last: Bool, k: Int, value: RParam,
-               discs: Dict<String, Int>, r: Resolver, acc: WidenTAcc): WidenTAcc
+fun _widenTStep(gp: GPointer, src: GTagged, member: Spec, last: Bool, k: Int, value: RParam, discs: Dict<String, Int>,
+    r: Resolver, acc: WidenTAcc): WidenTAcc
   let label = "widen_t" + String(k)
   let jumpIf = OpJumpIf(Dict(), label, RpIntEqConst(RpStructField(value, "$tag"), getOr0(discs, uid(member))), false)
-  let leaf = leafFromSlots(member, forceNth(src.grtVariantMap, k), forceFields(src.grtContainer), value, r)
-  let boxed = pointerBoxLeaf(gp, leaf, member, r)
-  ret WidenTAcc(pushAll<Op>(acc.wtJumps, last ? arrayOf<Op>(jumpIf, OpJump(Dict(), label)) : arrayOf<Op>(jumpIf)),
-                pushAll<Op>(acc.wtBodies, last ? arrayOf<Op>(OpLabel(Dict(), label))
-                                               : arrayOf<Op>(OpLabel(Dict(), label), OpJump(Dict(), "widen_end"))),
-                append(acc.wtResults, OpPhiSource(label, boxed)))
+  let leaf = _leafFromSlots(member, forceNth(src.grtVariantMap, k), _forceFields(src.grtContainer), value, r)
+  let boxed = _pointerBoxLeaf(gp, leaf, member, r)
+  ret WidenTAcc(
+      pushAll<Op>(acc.wtJumps, last ? arrayOf<Op>(jumpIf, OpJump(Dict(), label)) : arrayOf<Op>(jumpIf)),
+      pushAll<Op>(
+          acc.wtBodies,
+          last ? arrayOf<Op>(OpLabel(Dict(), label))
+              : arrayOf<Op>(OpLabel(Dict(), label), OpJump(Dict(), "widen_end"))),
+      append(acc.wtResults, OpPhiSource(label, boxed)))
 
-fun taggedWidenFrom(gt: GTagged, srcRep: GRepr, value: RParam, r: Resolver): GBundle
+fun _taggedWidenFrom(gt: GTagged, srcRep: GRepr, value: RParam, r: Resolver): GBundle
   let endLabel = "wide_end"
   let wo = match(srcRep)
-    (gp: GPointer) => widenFromPointer(value, gp, gt, endLabel, r)
-    (o: GRepr)      => widenFromTagged(value, forceTagged(srcRep), gt, endLabel, r)
+    (gp: GPointer) => _widenFromPointer(value, gp, gt, endLabel, r)
+    (o: GRepr) => _widenFromTagged(value, _forceTagged(srcRep), gt, endLabel, r)
   let resultVar = RpStackVar(gt.grtContainer, "wide_result")
-  let joinBundle = GBundle(list1(resultVar), arrayOf<Op>(OpLabel(Dict(), endLabel), OpPhi(Dict(), resultVar, wo.woSources)), resultVar, List(), List())
+  let joinBundle = GBundle(
+      list1(resultVar), arrayOf<Op>(OpLabel(Dict(), endLabel), OpPhi(Dict(), resultVar, wo.woSources)), resultVar,
+      List(), List())
   ret bundleJoin(bundleJoinAll(wo.woBundles), joinBundle)
 
-fun forceTagged(rep: GRepr): GTagged => match(rep)
-  (gt: GTagged) => gt
-  (o: GRepr)    => GTagged(SBuiltin(noLine, "bool"), CgVoid(), List(), None)   # unreachable
+fun _forceTagged(rep: GRepr): GTagged
+  ret match(rep)
+    (gt: GTagged) => gt
+    (o: GRepr) => GTagged(SBuiltin(noLine, "bool"), CgVoid(), List(), None) # unreachable
 
 # Widen a pointer union (one dispatch word; wide ones carry a String payload or
 # a spare-coded scalar) to this tagged union: test each source member in turn
@@ -986,44 +1110,50 @@ fun forceTagged(rep: GRepr): GTagged => match(rep)
 # none untestable the last member is the fall-through.
 class [final] WidenPAcc(wpJumps: Array<Op>, wpBodies: Array<Op>, wpSources: List<OpPhiSource>)
 
-fun widenFromPointer(sv: RParam, gp: GPointer, gt: GTagged, endLabel: String, r: Resolver): WidenOut
-  let word = ptrWord(gp, sv)
+fun _widenFromPointer(sv: RParam, gp: GPointer, gt: GTagged, endLabel: String, r: Resolver): WidenOut
+  let word = _ptrWord(gp, sv)
   let members = reprMembersOf(unionMembers(gp.grpType))
-  let ordered = concat(filter(members, (m) => hasPtrGuard(gp, m, word, r)),
-                       filter(members, (m) => !hasPtrGuard(gp, m, word, r)))
-  let acc = widenPLoop(gp, gt, ordered, 0, sv, word, reprMembersOf(unionMembers(gt.grtType)),
-                       getDiscriminators(r), endLabel, r, WidenPAcc(Array<Op>(), Array<Op>(), List()))
+  let ordered = concat(
+      filter(members, (m) => _hasPtrGuard(gp, m, word, r)), filter(members, (m) => !_hasPtrGuard(gp, m, word, r)))
+  let acc = _widenPLoop(
+      gp, gt, ordered, 0, sv, word, reprMembersOf(unionMembers(gt.grtType)), getDiscriminators(r), endLabel, r,
+      WidenPAcc(Array<Op>(), Array<Op>(), List()))
   ret WidenOut(list1(bundleOps(pushAll<Op>(acc.wpJumps, acc.wpBodies))), acc.wpSources)
 
-fun hasPtrGuard(gp: GPointer, m: Spec, word: RParam, r: Resolver): Bool => match(ptrGuard(gp, m, word, r))
-  (g2: RParam) => true
-  ()           => false
+fun _hasPtrGuard(gp: GPointer, m: Spec, word: RParam, r: Resolver): Bool
+  ret match(_ptrGuard(gp, m, word, r))
+    (g2: RParam) => true
+    () => false
 
-fun [tail] widenPLoop(gp: GPointer, gt: GTagged, ms: List<Spec>, k: Int, sv: RParam, word: RParam, targetMembers: List<Spec>,
-                      discs: Dict<String, Int>, endLabel: String, r: Resolver, acc: WidenPAcc): WidenPAcc => match(head(ms))
-  (m: Spec) => widenPLoop(gp, gt, dropOne(ms), k + 1, sv, word, targetMembers, discs, endLabel, r,
-                          widenPStep(gp, gt, m, isEmpty(dropOne(ms)), k, sv, word, targetMembers,
-                                     discs, endLabel, r, acc))
-  ()        => acc
+fun [tail] _widenPLoop(gp: GPointer, gt: GTagged, ms: List<Spec>, k: Int, sv: RParam, word: RParam,
+    targetMembers: List<Spec>, discs: Dict<String, Int>, endLabel: String, r: Resolver, acc: WidenPAcc): WidenPAcc
+  ret match(head(ms))
+    (m: Spec) => _widenPLoop(
+        gp, gt, dropOne(ms), k + 1, sv, word, targetMembers, discs, endLabel, r,
+        _widenPStep(gp, gt, m, isEmpty(dropOne(ms)), k, sv, word, targetMembers, discs, endLabel, r, acc))
+    () => acc
 
-fun widenPStep(gp: GPointer, gt: GTagged, member: Spec, last: Bool, k: Int, sv: RParam, word: RParam, targetMembers: List<Spec>,
-               discs: Dict<String, Int>, endLabel: String, r: Resolver, acc: WidenPAcc): WidenPAcc
+fun _widenPStep(gp: GPointer, gt: GTagged, member: Spec, last: Bool, k: Int, sv: RParam, word: RParam,
+    targetMembers: List<Spec>, discs: Dict<String, Int>, endLabel: String, r: Resolver, acc: WidenPAcc): WidenPAcc
   let label = "wide_p" + String(k)
   let held = memberHolding(targetMembers, member)
-  let mv = ptrMemberValue(gp, member, sv, r)
+  let mv = _ptrMemberValue(gp, member, sv, r)
   let slotValues = match(held)
-    (h: HeldMember) => map(variantSlots(mv, specGenerate(member, r), forceNth(gt.grtVariantMap, h.hmIndex),
-                                        forceFields(gt.grtContainer)),
-                           (p) => RpNamedValue(p.svpName, p.svpValue))
-    ()              => List()
+    (h: HeldMember) => map(
+        _variantSlots(
+            mv, specGenerate(member, r), forceNth(gt.grtVariantMap, h.hmIndex), _forceFields(gt.grtContainer)),
+        (p) => RpNamedValue(p.svpName, p.svpValue))
+    () => List()
   let jump = last ? OpJump(Dict(), label)
-                  : OpJumpIf(Dict(), label, guardOrNever(ptrGuard(gp, member, word, r)), false)
-  ret WidenPAcc(push<Op>(acc.wpJumps, jump),
-                pushAll<Op>(acc.wpBodies, last ? arrayOf<Op>(OpLabel(Dict(), label))
-                                               : arrayOf<Op>(OpLabel(Dict(), label), OpJump(Dict(), endLabel))),
-                append(acc.wpSources,
-                           OpPhiSource(label, unionStruct(gt.grtContainer,
-                                                          withTagField(slotValues, widenedTag(held, discs))))))
+      : OpJumpIf(Dict(), label, _guardOrNever(_ptrGuard(gp, member, word, r)), false)
+  ret WidenPAcc(
+      push<Op>(acc.wpJumps, jump),
+      pushAll<Op>(
+          acc.wpBodies,
+          last ? arrayOf<Op>(OpLabel(Dict(), label)) : arrayOf<Op>(OpLabel(Dict(), label), OpJump(Dict(), endLabel))),
+      append(
+          acc.wpSources,
+          OpPhiSource(label, unionStruct(gt.grtContainer, _withTagField(slotValues, _widenedTag(held, discs))))))
 
 class [final] OneWidenOut(owBundles: List<GBundle>, owSource: OpPhiSource)
 
@@ -1031,159 +1161,173 @@ class [final] OneWidenOut(owBundles: List<GBundle>, owSource: OpPhiSource)
 # is emitted only after assignability, so there always is one (Python
 # asserts it); were there not, -1 is a tag no arm tests, so the value falls
 # through to a match's abort instead of dispatching as another member.
-fun widenedTag(held: HeldMember|None, discs: Dict<String, Int>): Int => match(held)
-  (h: HeldMember) => getOr0(discs, uid(h.hmMember))
-  ()              => -1
+fun _widenedTag(held: HeldMember|None, discs: Dict<String, Int>): Int
+  ret match(held)
+    (h: HeldMember) => getOr0(discs, uid(h.hmMember))
+    () => -1
 
-fun widenFromTagged(sv: RParam, srcRep: GTagged, gt: GTagged, endLabel: String, r: Resolver): WidenOut
+fun _widenFromTagged(sv: RParam, srcRep: GTagged, gt: GTagged, endLabel: String, r: Resolver): WidenOut
   let sourceMembers = reprMembersOf(unionMembers(srcRep.grtType))
   let targetMembers = reprMembersOf(unionMembers(gt.grtType))
   let srcTagField = RpStructField(sv, "$tag")
   let discs = getDiscriminators(r)
   # The abort is the LAST bundle: it is where control lands when no source
   # variant matched, so it is pushed after the per-variant walk.
-  let step = fold(sourceMembers, (i = 0, acc = WidenAcc(List(), List())),
-                  (st, m) => widenFromTaggedStep(st, m, sv, srcRep, gt, targetMembers, srcTagField, discs, endLabel, r)).acc
-  ret WidenOut(append(step.waBundles,
-                   bundleOp1(OpAbort(Dict(), "container-widening fell through all source variants"))),
-               step.waSources)
+  let step = fold(
+      sourceMembers, (i = 0, acc = WidenAcc(List(), List())),
+      (st, m) => _widenFromTaggedStep(st, m, sv, srcRep, gt, targetMembers, srcTagField, discs, endLabel, r)).acc
+  ret WidenOut(
+      append(step.waBundles, bundleOp1(OpAbort(Dict(), "container-widening fell through all source variants"))),
+      step.waSources)
 
 # One bundle group and one phi source per source variant, in variant order.
-class [final] WidenAcc(waBundles: List<GBundle>,
-                               waSources: List<OpPhiSource>)
+class [final] WidenAcc(waBundles: List<GBundle>, waSources: List<OpPhiSource>)
 
-fun widenFromTaggedStep(st: (i: Int, acc: WidenAcc), m: Spec, sv: RParam, srcRep: GTagged, gt: GTagged,
-                        targetMembers: List<Spec>, srcTagField: RParam, discs: Dict<String, Int>,
-                        endLabel: String, r: Resolver): (i: Int, acc: WidenAcc)
-  let one = widenFromTaggedOne(m, st.i, sv, srcRep, gt, targetMembers, srcTagField, discs, endLabel, r)
-  ret (i = st.i + 1,
-       acc = WidenAcc(concat(st.acc.waBundles, one.owBundles), append(st.acc.waSources, one.owSource)))
+fun _widenFromTaggedStep(st: (i: Int, acc: WidenAcc), m: Spec, sv: RParam, srcRep: GTagged, gt: GTagged,
+    targetMembers: List<Spec>, srcTagField: RParam, discs: Dict<String, Int>, endLabel: String,
+    r: Resolver): (i: Int, acc: WidenAcc)
+  let one = _widenFromTaggedOne(m, st.i, sv, srcRep, gt, targetMembers, srcTagField, discs, endLabel, r)
+  ret (i = st.i + 1, acc = WidenAcc(concat(st.acc.waBundles, one.owBundles), append(st.acc.waSources, one.owSource)))
 
-fun widenFromTaggedOne(srcVar: Spec, i: Int, sv: RParam, srcRep: GTagged, gt: GTagged, targetMembers: List<Spec>,
-                       srcTagField: RParam, discs: Dict<String, Int>, endLabel: String, r: Resolver): OneWidenOut
+fun _widenFromTaggedOne(srcVar: Spec, i: Int, sv: RParam, srcRep: GTagged, gt: GTagged, targetMembers: List<Spec>,
+    srcTagField: RParam, discs: Dict<String, Int>, endLabel: String, r: Resolver): OneWidenOut
   let varTag = getOr0(discs, uid(srcVar))
   # Stored in the target member that holds this variant, with that member's
   # tag, not the source's.
   let held = memberHolding(targetMembers, srcVar)
-  let tgtTag = widenedTag(held, discs)
+  let tgtTag = _widenedTag(held, discs)
   let armLabel = "wide_arm_" + String(i)
   let nextLabel = "wide_next_" + String(i)
   let exitLabel = "wide_exit_" + String(i)
-  let srcSlotFields = forceFields(srcRep.grtContainer)
-  let tgtSlotFields = forceFields(gt.grtContainer)
+  let srcSlotFields = _forceFields(srcRep.grtContainer)
+  let tgtSlotFields = _forceFields(gt.grtContainer)
   let slotValues = match(held)
-    (h: HeldMember) => withTagField(
-        zipSlotFields(forceNth(gt.grtVariantMap, h.hmIndex),
-                      forceNth(srcRep.grtVariantMap, i), tgtSlotFields,
-                      srcSlotFields, sv),
+    (h: HeldMember) => _withTagField(
+        _zipSlotFields(
+            forceNth(gt.grtVariantMap, h.hmIndex), forceNth(srcRep.grtVariantMap, i), tgtSlotFields, srcSlotFields, sv),
         tgtTag)
-    ()          => list1(RpNamedValue("$tag", RpInteger(tgtTag, 32)))
+    () => list1(RpNamedValue("$tag", RpInteger(tgtTag, 32)))
   let bundles = list3(
-    bundleOps(arrayOf<Op>(OpJumpIf(Dict(), armLabel, RpIntEqConst(srcTagField, varTag), false), OpJump(Dict(), nextLabel), OpLabel(Dict(), armLabel))),
-    bundleOps(arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), endLabel))),
-    bundleOp1(OpLabel(Dict(), nextLabel)))
+      bundleOps(
+          arrayOf<Op>(
+              OpJumpIf(Dict(), armLabel, RpIntEqConst(srcTagField, varTag), false), OpJump(Dict(), nextLabel),
+              OpLabel(Dict(), armLabel))), bundleOps(arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), endLabel))),
+      bundleOp1(OpLabel(Dict(), nextLabel)))
   ret OneWidenOut(bundles, OpPhiSource(exitLabel, unionStruct(gt.grtContainer, slotValues)))
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 7: read_field (SEnum targets only).
 # ══════════════════════════════════════════════════════════════════════════
 
-fun reprReadField(rep: GRepr, baseValue: RParam, fieldName: String, r: Resolver): RParam => match(rep)
-  (gt: GTagged) => taggedReadField(gt, baseValue, fieldName, r)
-  (gc: GComplexEnum) => complexReadField(gc, baseValue, fieldName, r)
-  (gp: GPointer) => RpNullPointer()   # unreachable: Python raises NotImplementedError (not an enum union)
+fun reprReadField(rep: GRepr, baseValue: RParam, fieldName: String, r: Resolver): RParam
+  ret match(rep)
+    (gt: GTagged) => _taggedReadField(gt, baseValue, fieldName, r)
+    (gc: GComplexEnum) => _complexReadField(gc, baseValue, fieldName, r)
+    (gp: GPointer) => RpNullPointer() # unreachable: Python raises NotImplementedError (not an enum union)
 
-fun taggedReadField(gt: GTagged, baseValue: RParam, fieldName: String, r: Resolver): RParam => match(gt.grtType)
-  (e2: SEnum) => match(soleItem(findType(r, e2.seRoot)))
-    (found: Found) => match(found.fStmt)
-      (root: PsEnum) => taggedReadFieldOn(gt, e2, root, baseValue, fieldName, r)
-      (o: PStmt)     => RpNullPointer()   # unreachable
-    ()               => RpNullPointer()   # unreachable
-  (o: Spec)   => RpNullPointer()   # unreachable: only ever classified from an SEnum
+fun _taggedReadField(gt: GTagged, baseValue: RParam, fieldName: String, r: Resolver): RParam
+  ret match(gt.grtType)
+    (e2: SEnum) => match(soleItem(findType(r, e2.seRoot)))
+      (found: Found) => match(found.fStmt)
+        (root: PsEnum) => _taggedReadFieldOn(gt, e2, root, baseValue, fieldName, r)
+        (o: PStmt) => RpNullPointer() # unreachable
+      () => RpNullPointer() # unreachable
+    (o: Spec) => RpNullPointer() # unreachable: only ever classified from an SEnum
 
-fun taggedReadFieldOn(gt: GTagged, e2: SEnum, root: PsEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
+fun _taggedReadFieldOn(gt: GTagged, e2: SEnum, root: PsEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
   let leafFieldSets = collectLeafFieldSets(root, List())
-  let slotFields = forceFields(gt.grtContainer)
-  ret taggedReadFieldLeaves(e2.seAllLeaves, leafFieldSets, 0, e2.seRoot,
-                            gt.grtVariantMap, slotFields, baseValue, fieldName, r)
+  let slotFields = _forceFields(gt.grtContainer)
+  ret _taggedReadFieldLeaves(
+      e2.seAllLeaves, leafFieldSets, 0, e2.seRoot, gt.grtVariantMap, slotFields, baseValue, fieldName, r)
 
-fun [tail] taggedReadFieldLeaves(names: List<String>, leaves: List<List<PStmt>>, leafIdx: Int, rootName: String,
-                                 variantMap: List<List<CgSlotEntry>>,
-                                 slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): RParam => match(head(names))
-  (n: String) => match(head(leaves))
-    (l: List<PStmt>) => match(isBoxedLeaf(r, rootName, n)
-                                ? taggedReadFieldBoxed(l, n, rootName, forceNth(variantMap, leafIdx), slotFields, baseValue, fieldName, r)
-                                : taggedReadFieldInLeaf(l, 0, forceNth(variantMap, leafIdx), slotFields, baseValue, fieldName, r))
-      (found: RParam) => found
-      ()               => taggedReadFieldLeaves(dropOne(names), dropOne(leaves), leafIdx + 1, rootName, variantMap, slotFields, baseValue, fieldName, r)
-    ()               => RpNullPointer()   # unreachable: leaf names and field sets zip 1:1
-  ()          => RpNullPointer()   # unreachable: check() guarantees the field exists on some leaf
+fun [tail] _taggedReadFieldLeaves(names: List<String>, leaves: List<List<PStmt>>, leafIdx: Int, rootName: String,
+    variantMap: List<List<CgSlotEntry>>, slotFields: List<CgField>, baseValue: RParam, fieldName: String,
+    r: Resolver): RParam
+  ret match(head(names))
+    (n: String) => match(head(leaves))
+      (l: List<PStmt>) => match(isBoxedLeaf(r, rootName, n)
+          ? _taggedReadFieldBoxed(l, n, rootName, forceNth(variantMap, leafIdx), slotFields, baseValue, fieldName, r)
+          : _taggedReadFieldInLeaf(l, 0, forceNth(variantMap, leafIdx), slotFields, baseValue, fieldName, r))
+        (found: RParam) => found
+        () => _taggedReadFieldLeaves(
+            dropOne(names), dropOne(leaves), leafIdx + 1, rootName, variantMap, slotFields, baseValue, fieldName, r)
+      () => RpNullPointer() # unreachable: leaf names and field sets zip 1:1
+    () => RpNullPointer() # unreachable: check() guarantees the field exists on some leaf
 
 # Boxed leaf: the pool holds one pointer to the per-leaf heap object; the
 # field lives there under its own name — the complex-leaf read, borrowed per
 # variant, with the object pointer read out of the leaf's single slot.
-fun taggedReadFieldBoxed(fields: List<PStmt>, leafName: String, rootName: String,
-                         leafSlots: List<CgSlotEntry>, slotFields: List<CgField>,
-                         baseValue: RParam, fieldName: String, r: Resolver): None|RpObjectField => match(listAt(leafSlots, 0))
-  (e2: CgSlotEntry) => complexReadFieldInLeaf(fields, leafName, rootName,
-                           RpStructField(baseValue, fieldNameAt(slotFields, e2.slotIndex)),
-                           fieldName, r)
-  ()                 => None   # unreachable: a boxed leaf has exactly one slot
+fun _taggedReadFieldBoxed(fields: List<PStmt>, leafName: String, rootName: String, leafSlots: List<CgSlotEntry>,
+    slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): None|RpObjectField
+  ret match(listAt(leafSlots, 0))
+    (e2: CgSlotEntry) => _complexReadFieldInLeaf(
+        fields, leafName, rootName, RpStructField(baseValue, fieldNameAt(slotFields, e2.slotIndex)), fieldName, r)
+    () => None # unreachable: a boxed leaf has exactly one slot
 
-fun taggedReadFieldInLeaf(fields: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>,
-                         slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): None|RParam
-  ret taggedReadFieldInLeafLoop(fields, offset, leafSlots, slotFields, baseValue, fieldName, r)
+fun _taggedReadFieldInLeaf(fields: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>, slotFields: List<CgField>,
+    baseValue: RParam, fieldName: String, r: Resolver): None|RParam
+  ret _taggedReadFieldInLeafLoop(fields, offset, leafSlots, slotFields, baseValue, fieldName, r)
 
-fun taggedReadFieldInLeafLoop(fields: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>,
-                                     slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): None|RParam => match(head(fields))
-  (f: PStmt) => taggedReadFieldStep(f, dropOne(fields), offset, leafSlots, slotFields, baseValue, fieldName, r)
-  ()         => None
+fun _taggedReadFieldInLeafLoop(fields: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>,
+    slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): None|RParam
+  ret match(head(fields))
+    (f: PStmt) => _taggedReadFieldStep(f, dropOne(fields), offset, leafSlots, slotFields, baseValue, fieldName, r)
+    () => None
 
-fun taggedReadFieldStep(field: PStmt, rest: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>,
-                        slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): None|RParam => match(field)
-  (l: PsLet) => taggedReadFieldLet(l, rest, offset, leafSlots, slotFields, baseValue, fieldName, r)
-  (o: PStmt) => taggedReadFieldInLeafLoop(rest, offset, leafSlots, slotFields, baseValue, fieldName, r)
+fun _taggedReadFieldStep(field: PStmt, rest: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>,
+    slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): None|RParam
+  ret match(field)
+    (l: PsLet) => _taggedReadFieldLet(l, rest, offset, leafSlots, slotFields, baseValue, fieldName, r)
+    (o: PStmt) => _taggedReadFieldInLeafLoop(rest, offset, leafSlots, slotFields, baseValue, fieldName, r)
 
-fun taggedReadFieldLet(l: PsLet, rest: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>,
-                       slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): RParam|None
+fun _taggedReadFieldLet(l: PsLet, rest: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>,
+    slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): RParam|None
   let fieldType = specGenerateOpt(l.lType, r)
   let nPrims = primitiveCount(fieldType)
   ret l.lName == fieldName
-    ? reconstructFromSlots(fieldType, sliceList(leafSlots, offset, nPrims), slotFields, baseValue, 0).rfValue
-    : taggedReadFieldInLeafLoop(rest, offset + nPrims, leafSlots, slotFields, baseValue, fieldName, r)
+      ? reconstructFromSlots(fieldType, _sliceList(leafSlots, offset, nPrims), slotFields, baseValue, 0).rfValue
+      : _taggedReadFieldInLeafLoop(rest, offset + nPrims, leafSlots, slotFields, baseValue, fieldName, r)
 
-fun complexReadField(gc: GComplexEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam => match(gc.grcType)
-  (e2: SEnum) => complexReadFieldSpec(e2, baseValue, fieldName, r)
-  (o: Spec)   => RpNullPointer()   # unreachable: only ever classified from an SEnum
+fun _complexReadField(gc: GComplexEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
+  ret match(gc.grcType)
+    (e2: SEnum) => _complexReadFieldSpec(e2, baseValue, fieldName, r)
+    (o: Spec) => RpNullPointer() # unreachable: only ever classified from an SEnum
 
-fun complexReadFieldSpec(e2: SEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
+fun _complexReadFieldSpec(e2: SEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
   ret match(soleItem(findType(r, e2.seRoot)))
     (found: Found) => match(found.fStmt)
-      (root: PsEnum) => complexReadFieldOn(e2, root, baseValue, fieldName, r)
-      (o: PStmt)     => RpNullPointer()   # unreachable
-    ()               => RpNullPointer()   # unreachable
+      (root: PsEnum) => _complexReadFieldOn(e2, root, baseValue, fieldName, r)
+      (o: PStmt) => RpNullPointer() # unreachable
+    () => RpNullPointer() # unreachable
 
-fun complexReadFieldOn(e2: SEnum, root: PsEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
+fun _complexReadFieldOn(e2: SEnum, root: PsEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
   let leafFieldSets = collectLeafFieldSets(root, List())
-  ret complexReadFieldLeaves(e2.seAllLeaves, leafFieldSets, e2.seRoot, baseValue, fieldName, r)
+  ret _complexReadFieldLeaves(e2.seAllLeaves, leafFieldSets, e2.seRoot, baseValue, fieldName, r)
 
-fun [tail] complexReadFieldLeaves(leafNames: List<String>, leafFieldSets: List<List<PStmt>>, rootName: String,
-                                  baseValue: RParam, fieldName: String, r: Resolver): RParam => match(head(leafNames))
-  (n: String) => match(head(leafFieldSets))
-    (fs: List<PStmt>) => match(complexReadFieldInLeaf(fs, n, rootName, baseValue, fieldName, r))
-      (found: RParam) => found
-      ()               => complexReadFieldLeaves(dropOne(leafNames), dropOne(leafFieldSets), rootName, baseValue, fieldName, r)
-    ()                => RpNullPointer()   # unreachable: same length as leafNames
-  ()          => RpNullPointer()   # unreachable: check() guarantees the field exists on some leaf
+fun [tail] _complexReadFieldLeaves(leafNames: List<String>, leafFieldSets: List<List<PStmt>>, rootName: String,
+    baseValue: RParam, fieldName: String, r: Resolver): RParam
+  ret match(head(leafNames))
+    (n: String) => match(head(leafFieldSets))
+      (fs: List<PStmt>) => match(_complexReadFieldInLeaf(fs, n, rootName, baseValue, fieldName, r))
+        (found: RParam) => found
+        () => _complexReadFieldLeaves(dropOne(leafNames), dropOne(leafFieldSets), rootName, baseValue, fieldName, r)
+      () => RpNullPointer() # unreachable: same length as leafNames
+    () => RpNullPointer() # unreachable: check() guarantees the field exists on some leaf
 
-fun complexReadFieldInLeaf(fields: List<PStmt>, leafName: String, rootName: String, baseValue: RParam,
-                           fieldName: String, r: Resolver): None|RpObjectField => match(firstWhere(fields, (f) => isLetNamed(f, fieldName)))
-  (let2: PsLet) => RpObjectField(specGenerateOpt(let2.lType, r), baseValue, enumLeafObjectName(rootName, leafName), let2.lName, None, false, false)
-  ()            => None
+fun _complexReadFieldInLeaf(fields: List<PStmt>, leafName: String, rootName: String, baseValue: RParam,
+    fieldName: String, r: Resolver): None|RpObjectField
+  ret match(firstWhere(fields, (f) => _isLetNamed(f, fieldName)))
+    (let2: PsLet) => RpObjectField(
+        specGenerateOpt(let2.lType, r), baseValue, enumLeafObjectName(rootName, leafName), let2.lName, None, false,
+        false)
+    () => None
 
-fun isLetNamed(st: PStmt, name: String): Bool => match(st)
-  (let2: PsLet) => let2.lName == name
-  (o: PStmt)    => false
+fun _isLetNamed(st: PStmt, name: String): Bool
+  ret match(st)
+    (let2: PsLet) => let2.lName == name
+    (o: PStmt) => false
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 8: construct_enum_value (SEnum targets only).
@@ -1191,114 +1335,130 @@ fun isLetNamed(st: PStmt, name: String): Bool => match(st)
 
 # pinned: the variant's heap object is born pinned (`new_pinned`; only a
 # heap-held variant has one to pin).
-fun reprConstructEnumValue(rep: GRepr, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle => match(rep)
-  (gt: GTagged) => taggedConstructEnumValue(gt, leafName, fieldArgs, r, pinned)
-  (gc: GComplexEnum) => complexConstructEnumValue(gc, leafName, fieldArgs, r, pinned)
-  (gp: GPointer) => emptyBundle()   # unreachable: Python raises NotImplementedError (not an enum union)
+fun reprConstructEnumValue(rep: GRepr, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle
+  ret match(rep)
+    (gt: GTagged) => _taggedConstructEnumValue(gt, leafName, fieldArgs, r, pinned)
+    (gc: GComplexEnum) => _complexConstructEnumValue(gc, leafName, fieldArgs, r, pinned)
+    (gp: GPointer) => emptyBundle() # unreachable: Python raises NotImplementedError (not an enum union)
 
-fun [tail] indexOfString(xs: List<String>, target: String, i: Int): Int => match(head(xs))
-  (x: String) => x == target ? i : indexOfString(dropOne(xs), target, i + 1)
-  ()           => 0   # unreachable: leafName is always a member (check() guarantees it)
+fun [tail] indexOfString(xs: List<String>, target: String, i: Int): Int
+  ret match(head(xs))
+    (x: String) => x == target ? i : indexOfString(dropOne(xs), target, i + 1)
+    () => 0 # unreachable: leafName is always a member (check() guarantees it)
 
-fun [tail] fieldTypeNamed(fields: List<CgField>, name: String): CgType => match(head(fields))
-  (f: CgField) => f.fieldName == name ? f.fieldType : fieldTypeNamed(dropOne(fields), name)
-  ()            => CgVoid()   # unreachable: every TaggedRepr container has a $tag field
+fun [tail] _fieldTypeNamed(fields: List<CgField>, name: String): CgType
+  ret match(head(fields))
+    (f: CgField) => f.fieldName == name ? f.fieldType : _fieldTypeNamed(dropOne(fields), name)
+    () => CgVoid() # unreachable: every TaggedRepr container has a $tag field
 
-fun tagPrecision(t: CgType): Int => match(t)
-  (i: CgInt)  => i.precision
-  (o: CgType) => 32   # unreachable: $tag is always a CgInt
+fun _tagPrecision(t: CgType): Int
+  ret match(t)
+    (i: CgInt) => i.precision
+    (o: CgType) => 32 # unreachable: $tag is always a CgInt
 
 class [final] PrimStart(psName: String, psOffset: Int)
 
-fun primStartsOf(fields: List<PStmt>, offset: Int, r: Resolver, acc: List<PrimStart>): List<PrimStart> =>
-  fold(fields, (offset = offset, acc = acc), (st, x) => primStartsOfStep(st, x, r)).acc
+fun _primStartsOf(fields: List<PStmt>, offset: Int, r: Resolver, acc: List<PrimStart>): List<PrimStart>
+  ret fold(fields, (offset = offset, acc = acc), (st, x) => _primStartsOfStep(st, x, r)).acc
 
-fun primStartsOfStep(st: (offset: Int, acc: List<PrimStart>), x: PStmt, r: Resolver): (offset: Int, acc: List<PrimStart>) => match(x)
-  (let2: PsLet) => (offset = st.offset + primitiveCount(specGenerateOpt(let2.lType, r)), acc = append(st.acc, PrimStart(let2.lName, st.offset)))
-  (o: PStmt) => (offset = st.offset, acc = st.acc)
+fun _primStartsOfStep(st: (offset: Int, acc: List<PrimStart>), x: PStmt,
+    r: Resolver): (offset: Int, acc: List<PrimStart>)
+  ret match(x)
+    (let2: PsLet) => (
+        offset = st.offset + primitiveCount(specGenerateOpt(let2.lType, r)),
+        acc = append(st.acc, PrimStart(let2.lName, st.offset)))
+    (o: PStmt) => (offset = st.offset, acc = st.acc)
 
-fun [tail] primStartFor(starts: List<PrimStart>, name: String): Int => match(head(starts))
-  (p: PrimStart) => p.psName == name ? p.psOffset : primStartFor(dropOne(starts), name)
-  ()              => 0   # unreachable: every field arg names a declared field
+fun [tail] _primStartFor(starts: List<PrimStart>, name: String): Int
+  ret match(head(starts))
+    (p: PrimStart) => p.psName == name ? p.psOffset : _primStartFor(dropOne(starts), name)
+    () => 0 # unreachable: every field arg names a declared field
 
-fun [tail] letNamed(fields: List<PStmt>, name: String): None|PStmt => match(head(fields))
-  (f: PStmt) => stmtName(f) == name ? f : letNamed(dropOne(fields), name)
-  ()          => None
+fun [tail] letNamed(fields: List<PStmt>, name: String): None|PStmt
+  ret match(head(fields))
+    (f: PStmt) => stmtName(f) == name ? f : letNamed(dropOne(fields), name)
+    () => None
 
-fun letTypeOf(st: PStmt|None): None|Spec => match(asPsLetVariant(st))
-  (l: PsLet) => l.lType
-  ()          => None
+fun letTypeOf(st: PStmt|None): None|Spec
+  ret match(asPsLetVariant(st))
+    (l: PsLet) => l.lType
+    () => None
 
 class [final] EmitFlatOut(efSlots: List<RpNamedValue>, efOffset: Int)
 
-fun emitFlat(param: RParam, ftype: CgType, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
-            offset: Int, slots: List<RpNamedValue>): EmitFlatOut => match(ftype)
-  (fp: CgFuncPointer) => emitFlatFun(param, variantSlots2, slotFields, offset, slots)
-  (o: CgType)          => match(structFields(ftype))
-    (fields: List<CgField>) => emitFlatStruct(param, fields, variantSlots2, slotFields, offset, slots)
-    ()                       => emitFlatLeaf(param, variantSlots2, slotFields, offset, slots)
+fun _emitFlat(param: RParam, ftype: CgType, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>, offset: Int,
+    slots: List<RpNamedValue>): EmitFlatOut
+  ret match(ftype)
+    (fp: CgFuncPointer) => _emitFlatFun(param, variantSlots2, slotFields, offset, slots)
+    (o: CgType) => match(structFields(ftype))
+      (fields: List<CgField>) => _emitFlatStruct(param, fields, variantSlots2, slotFields, offset, slots)
+      () => _emitFlatLeaf(param, variantSlots2, slotFields, offset, slots)
 
 # The closure deconstructs into its code word and environment pointer (the
 # enum-encoding principle; union_repr.py construct_enum_value.emit_flat).
-fun emitFlatFun(param: RParam, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
-                offset: Int, slots: List<RpNamedValue>): EmitFlatOut => match(listAt(variantSlots2, offset))
-  (ef: CgSlotEntry) => match(listAt(variantSlots2, offset + 1))
-    (eo: CgSlotEntry) => EmitFlatOut(
-        setNamedValueAt(setNamedValueAt(slots,
-                            fieldNameAt(slotFields, ef.slotIndex),
-                            RpFunField(param, "f")),
-                        fieldNameAt(slotFields, eo.slotIndex),
-                        RpFunField(param, "o")),
-        offset + 2)
-    ()                 => EmitFlatOut(slots, offset + 2)   # unreachable
-  ()                 => EmitFlatOut(slots, offset + 2)   # unreachable
+fun _emitFlatFun(param: RParam, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>, offset: Int,
+    slots: List<RpNamedValue>): EmitFlatOut
+  ret match(listAt(variantSlots2, offset))
+    (ef: CgSlotEntry) => match(listAt(variantSlots2, offset + 1))
+      (eo: CgSlotEntry) => EmitFlatOut(
+          _setNamedValueAt(
+              _setNamedValueAt(slots, fieldNameAt(slotFields, ef.slotIndex), RpFunField(param, "f")),
+              fieldNameAt(slotFields, eo.slotIndex), RpFunField(param, "o")), offset + 2)
+      () => EmitFlatOut(slots, offset + 2) # unreachable
+    () => EmitFlatOut(slots, offset + 2) # unreachable
 
-fun emitFlatLeaf(param: RParam, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
-                 offset: Int, slots: List<RpNamedValue>): EmitFlatOut => match(listAt(variantSlots2, offset))
-  (e2: CgSlotEntry) => EmitFlatOut(setNamedValueAt(slots, fieldNameAt(slotFields, e2.slotIndex), param), offset + 1)
-  ()                 => EmitFlatOut(slots, offset + 1)   # unreachable
+fun _emitFlatLeaf(param: RParam, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>, offset: Int,
+    slots: List<RpNamedValue>): EmitFlatOut
+  ret match(listAt(variantSlots2, offset))
+    (e2: CgSlotEntry) => EmitFlatOut(_setNamedValueAt(slots, fieldNameAt(slotFields, e2.slotIndex), param), offset + 1)
+    () => EmitFlatOut(slots, offset + 1) # unreachable
 
-fun emitFlatStruct(param: RParam, fields: List<CgField>, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
-                   offset: Int, slots: List<RpNamedValue>): EmitFlatOut
-  let out = fold(fields, (offset = offset, acc = slots),
-                 (st, f) => emitFlatStructStep(st, f, param, variantSlots2, slotFields))
+fun _emitFlatStruct(param: RParam, fields: List<CgField>, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
+    offset: Int, slots: List<RpNamedValue>): EmitFlatOut
+  let out = fold(
+      fields, (offset = offset, acc = slots), (st, f) => _emitFlatStructStep(st, f, param, variantSlots2, slotFields))
   ret EmitFlatOut(out.acc, out.offset)
 
-fun emitFlatStructStep(st: (offset: Int, acc: List<RpNamedValue>), f: CgField, param: RParam,
-                       variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>): (offset: Int, acc: List<RpNamedValue>)
-  let sub = emitFlat(RpStructField(param, f.fieldName), f.fieldType, variantSlots2, slotFields, st.offset, st.acc)
+fun _emitFlatStructStep(st: (offset: Int, acc: List<RpNamedValue>), f: CgField, param: RParam,
+    variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>): (offset: Int, acc: List<RpNamedValue>)
+  let sub = _emitFlat(RpStructField(param, f.fieldName), f.fieldType, variantSlots2, slotFields, st.offset, st.acc)
   ret (offset = sub.efOffset, acc = sub.efSlots)
 
-fun taggedConstructEnumValue(gt: GTagged, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle => match(gt.grtType)
-  (e2: SEnum) => taggedConstructEnumValueOn(gt, e2, leafName, fieldArgs, r, pinned)
-  (o: Spec)   => emptyBundle()   # unreachable: only ever classified from an SEnum
+fun _taggedConstructEnumValue(gt: GTagged, leafName: String, fieldArgs: List<PunArg>, r: Resolver,
+    pinned: Bool): GBundle
+  ret match(gt.grtType)
+    (e2: SEnum) => _taggedConstructEnumValueOn(gt, e2, leafName, fieldArgs, r, pinned)
+    (o: Spec) => emptyBundle() # unreachable: only ever classified from an SEnum
 
-fun taggedConstructEnumValueOn(gt: GTagged, e2: SEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle
+fun _taggedConstructEnumValueOn(gt: GTagged, e2: SEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver,
+    pinned: Bool): GBundle
   ret match(soleItem(findType(r, e2.seRoot)))
     (found: Found) => match(found.fStmt)
-      (root: PsEnum) => taggedConstructEnumValueRoot(gt, e2, root, leafName, fieldArgs, r, pinned)
-      (o: PStmt)     => emptyBundle()   # unreachable
-    ()                => emptyBundle()   # unreachable
+      (root: PsEnum) => _taggedConstructEnumValueRoot(gt, e2, root, leafName, fieldArgs, r, pinned)
+      (o: PStmt) => emptyBundle() # unreachable
+    () => emptyBundle() # unreachable
 
-fun taggedConstructEnumValueRoot(gt: GTagged, e2: SEnum, root: PsEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle
+fun _taggedConstructEnumValueRoot(gt: GTagged, e2: SEnum, root: PsEnum, leafName: String, fieldArgs: List<PunArg>,
+    r: Resolver, pinned: Bool): GBundle
   let leafIdx = indexOfString(e2.seAllLeaves, leafName, 0)
   let leafFields = forceNth(collectLeafFieldSets(root, List()), leafIdx)
   let container = gt.grtContainer
-  let slotFields = forceFields(container)
+  let slotFields = _forceFields(container)
   let zeroSlots = map(slotFields, (f) => RpNamedValue(f.fieldName, RpZeroOf(f.fieldType)))
   # Every slot the variant does not fill stays zero — NULL, which is what
   # names the variant when there is no $tag.
   let taggedSlots = gt.grtNullTests is None
-    ? setNamedValueAt(zeroSlots, "$tag", RpInteger(leafIdx, tagPrecision(fieldTypeNamed(slotFields, "$tag"))))
-    : zeroSlots
+      ? _setNamedValueAt(zeroSlots, "$tag", RpInteger(leafIdx, _tagPrecision(_fieldTypeNamed(slotFields, "$tag"))))
+      : zeroSlots
   if isBoxedLeaf(r, e2.seRoot, leafName)
-    ret taggedConstructBoxed(e2, leafFields, leafName, fieldArgs,
-                             forceNth(gt.grtVariantMap, leafIdx),
-                             slotFields, taggedSlots, container, r, pinned)
-  let primStarts = primStartsOf(leafFields, 0, r, List())
+    ret _taggedConstructBoxed(
+        e2, leafFields, leafName, fieldArgs, forceNth(gt.grtVariantMap, leafIdx), slotFields, taggedSlots, container, r,
+        pinned)
+  let primStarts = _primStartsOf(leafFields, 0, r, List())
   let variantSlots2 = forceNth(gt.grtVariantMap, leafIdx)
-  let step = fold(fieldArgs, (slots = taggedSlots, bundles = List<GBundle>()),
-                  (st, a) => taggedConstructFieldsStep(st, a, leafFields, primStarts, variantSlots2, slotFields, r))
+  let step = fold(
+      fieldArgs, (slots = taggedSlots, bundles = List<GBundle>()),
+      (st, a) => _taggedConstructFieldsStep(st, a, leafFields, primStarts, variantSlots2, slotFields, r))
   ret bundleJoin(bundleJoinAll(step.bundles), bundleValue(unionStruct(container, step.slots)))
 
 # Boxed leaf (payload over the value-struct threshold): allocate the
@@ -1307,123 +1467,136 @@ fun taggedConstructEnumValueRoot(gt: GTagged, e2: SEnum, root: PsEnum, leafName:
 # all-constant constructions — then the pool carries the pointer in the
 # leaf's single slot, tagged as usual. Field args coerce into their
 # declared types (genExprTo), exactly as the flat path does.
-fun taggedConstructBoxed(e2: SEnum, leafFields: List<PStmt>, leafName: String,
-                         fieldArgs: List<PunArg>, variantSlots2: List<CgSlotEntry>,
-                         slotFields: List<CgField>, taggedSlots: List<RpNamedValue>,
-                         container: CgType, r: Resolver, pinned: Bool): GBundle
+fun _taggedConstructBoxed(e2: SEnum, leafFields: List<PStmt>, leafName: String, fieldArgs: List<PunArg>,
+    variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>, taggedSlots: List<RpNamedValue>, container: CgType,
+    r: Resolver, pinned: Bool): GBundle
   let objName = enumLeafObjectName(e2.seRoot, leafName)
   let objVar = RpStackVar(CgDataPointer(false), "boxed")
-  let step = bxConstructFields(leafFields, objName, objVar, fieldArgs, r,
-                               CcAcc(arrayOf<Op>(OpNewObject(Dict(), objName, objVar, None, pinned)), List()))
+  let step = _bxConstructFields(
+      leafFields, objName, objVar, fieldArgs, r,
+      CcAcc(arrayOf<Op>(OpNewObject(Dict(), objName, objVar, None, pinned)), List()))
   let allocBundle = GBundle(list1(objVar), step.ccOps, objVar, List(), List())
   ret match(listAt(variantSlots2, 0))
-    (se: CgSlotEntry) => bundleJoin(bundleJoinAll(step.ccBundles),
-                             bundleJoin(allocBundle,
-                                 bundleValue(unionStruct(container,
-                                     setNamedValueAt(taggedSlots,
-                                                     fieldNameAt(slotFields, se.slotIndex),
-                                                     objVar)))))
-    ()                 => emptyBundle()   # unreachable: a boxed leaf has exactly one slot
+    (se: CgSlotEntry) => bundleJoin(
+        bundleJoinAll(step.ccBundles),
+        bundleJoin(
+            allocBundle,
+            bundleValue(
+                unionStruct(container, _setNamedValueAt(taggedSlots, fieldNameAt(slotFields, se.slotIndex), objVar)))))
+    () => emptyBundle() # unreachable: a boxed leaf has exactly one slot
 
 # complexConstructFields with genExprTo: the flat construct path coerces
 # each argument into the field's declared type, and the boxed borrow keeps
 # that behaviour (Python taggedConstruct's generate_to).
-fun [tail] bxConstructFields(fields: List<PStmt>, objName: String, resultVar: RParam,
-                             fieldArgs: List<PunArg>, r: Resolver, acc: CcAcc): ComplexConstructOut => match(head(fields))
-  (let2: PsLet) => bxConstructField(let2, dropOne(fields), objName, resultVar, fieldArgs, r, acc)
-  (o: PStmt)    => bxConstructFields(dropOne(fields), objName, resultVar, fieldArgs, r, acc)
-  ()            => ComplexConstructOut(acc.caOps, acc.caBundles)
+fun [tail] _bxConstructFields(fields: List<PStmt>, objName: String, resultVar: RParam, fieldArgs: List<PunArg>,
+    r: Resolver, acc: CcAcc): ComplexConstructOut
+  ret match(head(fields))
+    (let2: PsLet) => _bxConstructField(let2, dropOne(fields), objName, resultVar, fieldArgs, r, acc)
+    (o: PStmt) => _bxConstructFields(dropOne(fields), objName, resultVar, fieldArgs, r, acc)
+    () => ComplexConstructOut(acc.caOps, acc.caBundles)
 
-fun bxConstructField(let2: PsLet, rest: List<PStmt>, objName: String, resultVar: RParam,
-                     fieldArgs: List<PunArg>, r: Resolver, acc: CcAcc): ComplexConstructOut
+fun _bxConstructField(let2: PsLet, rest: List<PStmt>, objName: String, resultVar: RParam, fieldArgs: List<PunArg>,
+    r: Resolver, acc: CcAcc): ComplexConstructOut
   let fieldType = specGenerateOpt(let2.lType, r)
-  ret match(punArgNamed(fieldArgs, let2.lName))
-    (pa: PunArg) => bxConstructFieldArg(pa, let2, fieldType, rest, objName,
-                                        resultVar, fieldArgs, r, acc)
-    ()            => bxConstructFields(rest, objName, resultVar, fieldArgs, r,
-                       with acc(caOps = push<Op>(acc.caOps,
-                                 OpMove(Dict(), RpObjectField(fieldType, resultVar,
-                                            objName, let2.lName, None, true, false),
-                                        RpZeroOf(fieldType), false))))
+  ret match(_punArgNamed(fieldArgs, let2.lName))
+    (pa: PunArg) => _bxConstructFieldArg(pa, let2, fieldType, rest, objName, resultVar, fieldArgs, r, acc)
+    () => _bxConstructFields(
+        rest, objName, resultVar, fieldArgs, r,
+        with acc(
+            caOps = push<Op>(
+                acc.caOps,
+                OpMove(
+                    Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
+                    RpZeroOf(fieldType), false))))
 
-fun bxConstructFieldArg(pa: PunArg, let2: PsLet, fieldType: CgType, rest: List<PStmt>, objName: String,
-                        resultVar: RParam, fieldArgs: List<PunArg>, r: Resolver, acc: CcAcc): ComplexConstructOut
+fun _bxConstructFieldArg(pa: PunArg, let2: PsLet, fieldType: CgType, rest: List<PStmt>, objName: String,
+    resultVar: RParam, fieldArgs: List<PunArg>, r: Resolver, acc: CcAcc): ComplexConstructOut
   let argBundle = withPrefix(genExprTo(pa.paExpr, r, let2.lType), "arg_" + bareName(let2.lName))
-  ret bxConstructFields(rest, objName, resultVar, fieldArgs, r,
-          CcAcc(push<Op>(acc.caOps,
-                    OpMove(Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
-                           mustResult(argBundle), false)),
-                append(acc.caBundles, argBundle)))
+  ret _bxConstructFields(
+      rest, objName, resultVar, fieldArgs, r,
+      CcAcc(
+          push<Op>(
+              acc.caOps,
+              OpMove(
+                  Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
+                  mustResult(argBundle), false)), append(acc.caBundles, argBundle)))
 
-fun taggedConstructFieldsStep(st: (slots: List<RpNamedValue>, bundles: List<GBundle>), a: PunArg,
-                              leafFields: List<PStmt>, primStarts: List<PrimStart>,
-                              variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>, r: Resolver): (slots: List<RpNamedValue>, bundles: List<GBundle>)
+fun _taggedConstructFieldsStep(st: (slots: List<RpNamedValue>, bundles: List<GBundle>), a: PunArg,
+    leafFields: List<PStmt>, primStarts: List<PrimStart>, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
+    r: Resolver): (slots: List<RpNamedValue>, bundles: List<GBundle>)
   let fieldName = a.paName
   let fieldType = letTypeOf(letNamed(leafFields, fieldName))
   let argBundle = withPrefix(genExprTo(a.paExpr, r, fieldType), "arg_" + bareName(fieldName))
-  let pi = primStartFor(primStarts, fieldName)
-  let ef = emitFlat(mustResult(argBundle), specGenerateOpt(fieldType, r), variantSlots2, slotFields, pi, st.slots)
+  let pi = _primStartFor(primStarts, fieldName)
+  let ef = _emitFlat(mustResult(argBundle), specGenerateOpt(fieldType, r), variantSlots2, slotFields, pi, st.slots)
   ret (slots = ef.efSlots, bundles = append(st.bundles, argBundle))
 
-fun complexConstructEnumValue(gc: GComplexEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle
+fun _complexConstructEnumValue(gc: GComplexEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver,
+    pinned: Bool): GBundle
   ret match(gc.grcType)
-    (e2: SEnum) => complexConstructEnumValueOn(e2, leafName, fieldArgs, r, pinned)
-    (o: Spec)   => emptyBundle()   # unreachable
+    (e2: SEnum) => _complexConstructEnumValueOn(e2, leafName, fieldArgs, r, pinned)
+    (o: Spec) => emptyBundle() # unreachable
 
-fun complexConstructEnumValueOn(e2: SEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle
+fun _complexConstructEnumValueOn(e2: SEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver,
+    pinned: Bool): GBundle
   ret match(soleItem(findType(r, e2.seRoot)))
     (found: Found) => match(found.fStmt)
-      (root: PsEnum) => complexConstructEnumValueRoot(e2, root, leafName, fieldArgs, r, pinned)
-      (o: PStmt)     => emptyBundle()   # unreachable
-    ()                => emptyBundle()   # unreachable
+      (root: PsEnum) => _complexConstructEnumValueRoot(e2, root, leafName, fieldArgs, r, pinned)
+      (o: PStmt) => emptyBundle() # unreachable
+    () => emptyBundle() # unreachable
 
-fun complexConstructEnumValueRoot(e2: SEnum, root: PsEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver, pinned: Bool): GBundle
+fun _complexConstructEnumValueRoot(e2: SEnum, root: PsEnum, leafName: String, fieldArgs: List<PunArg>, r: Resolver,
+    pinned: Bool): GBundle
   let leafIdx = indexOfString(e2.seAllLeaves, leafName, 0)
   let leafFields = forceNth(collectLeafFieldSets(root, List()), leafIdx)
   let objName = enumLeafObjectName(e2.seRoot, leafName)
   let resultVar = RpStackVar(CgDataPointer(false), "result")
-  let step = complexConstructFields(leafFields, objName, resultVar,
-                                    fieldArgs, r,
-                                    CcAcc(arrayOf<Op>(OpNewObject(Dict(), objName, resultVar, None, pinned)), List()))
+  let step = _complexConstructFields(
+      leafFields, objName, resultVar, fieldArgs, r,
+      CcAcc(arrayOf<Op>(OpNewObject(Dict(), objName, resultVar, None, pinned)), List()))
   let ctorBundle = GBundle(list1(resultVar), step.ccOps, resultVar, List(), List())
   ret bundleJoin(bundleJoinAll(step.ccBundles), ctorBundle)
 
 class [final] ComplexConstructOut(ccOps: Array<Op>, ccBundles: List<GBundle>)
-
 # Both while they are being built: the allocation then the field stores in
 # program order, and the argument bundles in the order they are emitted.
-class [final] CcAcc(caOps: Array<Op>,
-                            caBundles: List<GBundle>)
+class [final] CcAcc(caOps: Array<Op>, caBundles: List<GBundle>)
 
-fun [tail] complexConstructFields(fields: List<PStmt>, objName: String, resultVar: RParam, fieldArgs: List<PunArg>,
-                                  r: Resolver, acc: CcAcc): ComplexConstructOut => match(head(fields))
-  (let2: PsLet) => complexConstructField(let2, dropOne(fields), objName, resultVar,
-                                        fieldArgs, r, acc)
-  (o: PStmt)    => complexConstructFields(dropOne(fields), objName, resultVar, fieldArgs, r, acc)
-  ()            => ComplexConstructOut(acc.caOps, acc.caBundles)
+fun [tail] _complexConstructFields(fields: List<PStmt>, objName: String, resultVar: RParam, fieldArgs: List<PunArg>,
+    r: Resolver, acc: CcAcc): ComplexConstructOut
+  ret match(head(fields))
+    (let2: PsLet) => _complexConstructField(let2, dropOne(fields), objName, resultVar, fieldArgs, r, acc)
+    (o: PStmt) => _complexConstructFields(dropOne(fields), objName, resultVar, fieldArgs, r, acc)
+    () => ComplexConstructOut(acc.caOps, acc.caBundles)
 
-fun complexConstructField(let2: PsLet, rest: List<PStmt>, objName: String, resultVar: RParam, fieldArgs: List<PunArg>,
-                          r: Resolver, acc: CcAcc): ComplexConstructOut
+fun _complexConstructField(let2: PsLet, rest: List<PStmt>, objName: String, resultVar: RParam, fieldArgs: List<PunArg>,
+    r: Resolver, acc: CcAcc): ComplexConstructOut
   let fieldType = specGenerateOpt(let2.lType, r)
-  ret match(punArgNamed(fieldArgs, let2.lName))
-    (pa: PunArg) => complexConstructFieldWithArg(pa, let2, fieldType, rest,
-                        objName, resultVar, fieldArgs, r, acc)
+  ret match(_punArgNamed(fieldArgs, let2.lName))
+    (pa: PunArg) => _complexConstructFieldWithArg(pa, let2, fieldType, rest, objName, resultVar, fieldArgs, r, acc)
     # No argument for this field: it is zero-filled in place.
-    ()            => complexConstructFields(rest, objName, resultVar, fieldArgs, r,
-                       with acc(caOps = push<Op>(acc.caOps,
-                                 OpMove(Dict(), RpObjectField(fieldType, resultVar,
-                                            objName, let2.lName, None, true, false),
-                                        RpZeroOf(fieldType), false))))
+    () => _complexConstructFields(
+        rest, objName, resultVar, fieldArgs, r,
+        with acc(
+            caOps = push<Op>(
+                acc.caOps,
+                OpMove(
+                    Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
+                    RpZeroOf(fieldType), false))))
 
-fun complexConstructFieldWithArg(pa: PunArg, let2: PsLet, fieldType: CgType, rest: List<PStmt>, objName: String,
-                                 resultVar: RParam, fieldArgs: List<PunArg>, r: Resolver, acc: CcAcc): ComplexConstructOut
+fun _complexConstructFieldWithArg(pa: PunArg, let2: PsLet, fieldType: CgType, rest: List<PStmt>, objName: String,
+    resultVar: RParam, fieldArgs: List<PunArg>, r: Resolver, acc: CcAcc): ComplexConstructOut
   let argBundle = withPrefix(genExpr(pa.paExpr, r), "arg_" + bareName(let2.lName))
-  ret complexConstructFields(rest, objName, resultVar, fieldArgs, r,
-          CcAcc(push<Op>(acc.caOps,
-                    OpMove(Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
-                           mustResult(argBundle), false)),
-                append(acc.caBundles, argBundle)))
+  ret _complexConstructFields(
+      rest, objName, resultVar, fieldArgs, r,
+      CcAcc(
+          push<Op>(
+              acc.caOps,
+              OpMove(
+                  Dict(), RpObjectField(fieldType, resultVar, objName, let2.lName, None, true, false),
+                  mustResult(argBundle), false)), append(acc.caBundles, argBundle)))
 
-fun [tail] punArgNamed(args: List<PunArg>, name: String): None|PunArg => match(head(args))
-  (a: PunArg) => a.paName == name ? a : punArgNamed(dropOne(args), name)
-  ()           => None
+fun [tail] _punArgNamed(args: List<PunArg>, name: String): None|PunArg
+  ret match(head(args))
+    (a: PunArg) => a.paName == name ? a : _punArgNamed(dropOne(args), name)
+    () => None

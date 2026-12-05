@@ -12,7 +12,7 @@
 # Python gets it from one `search_and_replace` over the tree, keeping names
 # with `::` that sit on a NamedExpression or a NamedSpec; this is that walk.
 
-namespace Bootstrap::Driver
+namespace Bootstrap::Driver::References
 
 import System
 import System::Containers
@@ -22,24 +22,27 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Resolve::Resolver
 
-
-fun qualifiedRefs(stmts: List<PStmt>): List<String> =>
-  walkStmts(stmts, emptyResolver, Set<String>(),
-            Walk<Set<String>>((a, _r, x) => (s = refsExpr(x, a), r = None),
-                              wkNoStmt<Set<String>>,
-                              (a, _r, sp) => (s = refsSpec(sp, a), r = None))).s
-  |> (refs) => sort(refs)
+fun qualifiedRefs(stmts: List<PStmt>): List<String>
+  ret walkStmts(
+      stmts, emptyResolver, Set<String>(),
+      Walk<Set<String>>(
+          (a, _r, x) => (s = _refsExpr(x, a), r = None), wkNoStmt<Set<String>>,
+          (a, _r, sp) => (s = _refsSpec(sp, a), r = None))).s
+      |> (refs) => sort(refs)
 
 # A name is a candidate only when it is qualified; `prefixesOf` splits it and
 # strips the `@unique` tags later.
-fun noteName(name: String, acc: Set<String>): Set<String> => contains(name, "::") ? add(acc, name) : acc
+fun _noteName(name: String, acc: Set<String>): Set<String>
+  ret contains(name, "::") ? add(acc, name) : acc
 
-fun refsExpr(x: PExpr, acc: Set<String>): Set<String> => match(x)
-  (n2: PeName) => noteName(n2.refName, acc)
-  (o: PExpr)   => acc
+fun _refsExpr(x: PExpr, acc: Set<String>): Set<String>
+  ret match(x)
+    (n2: PeName) => _noteName(n2.refName, acc)
+    (o: PExpr) => acc
 
 # Only SNamed carries a name here: SClass and SEnum are what compile() RESOLVES
 # a SNamed into, and by then the libraries are long loaded.
-fun refsSpec(sp: Spec, acc: Set<String>): Set<String> => match(sp)
-  (n2: SNamed) => noteName(n2.snName, acc)
-  (o: Spec)    => acc
+fun _refsSpec(sp: Spec, acc: Set<String>): Set<String>
+  ret match(sp)
+    (n2: SNamed) => _noteName(n2.snName, acc)
+    (o: Spec) => acc

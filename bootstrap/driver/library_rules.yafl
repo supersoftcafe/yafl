@@ -16,7 +16,7 @@
 #
 # The third rule, no cycles between libraries, is in the layer ordering
 # (main.yafl libraryLayers).
-namespace Bootstrap::Driver
+namespace Bootstrap::Driver::LibraryRules
 
 import System
 import System::Containers
@@ -27,53 +27,52 @@ import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
-
 # Who declares a layer. A library owns the namespaces its manifest lists; the
 # program (`owLibrary` None) owns every namespace that no library lists,
 # `owNamespaces` then holding the libraries' ones.
 class [final] Owner(owLibrary: String|None, owNamespaces: Set<String>)
 
-fun owns(o: Owner, ns: String): Bool => match(o.owLibrary)
-  (lib: String) => contains(o.owNamespaces, ns)
-  ()            => !contains(o.owNamespaces, ns)
+fun _owns(o: Owner, ns: String): Bool
+  ret match(o.owLibrary)
+    (lib: String) => contains(o.owNamespaces, ns)
+    () => !contains(o.owNamespaces, ns)
 
-fun described(o: Owner): String => match(o.owLibrary)
-  (lib: String) => "library '" + lib + "'"
-  ()            => "the program"
+fun _described(o: Owner): String
+  ret match(o.owLibrary)
+    (lib: String) => "library '" + lib + "'"
+    () => "the program"
 
 
 # ── rule 1: namespace ownership ──────────────────────────────────────────────
 
 # A library's statements outside its manifest's namespaces: one error per
 # namespace, at its first statement.
-fun libraryNamespaceErrors(library: String, namespaces: Set<String>,
-                           statements: List<PStmt>): Set<PErr>
-  ret firstPerNamespace(statements)
-    |> (firsts) => fold(firsts, Set<PErr>(), (acc, f) => contains(namespaces, f.fnNs)
-         ? acc
-         : add(acc, PErr(f.fnStmt.psLine, "'" + f.fnNs + "' is not a namespace of library '"
-                                             + library + "'")))
+fun libraryNamespaceErrors(library: String, namespaces: Set<String>, statements: List<PStmt>): Set<PErr>
+  ret _firstPerNamespace(statements)
+      |> (firsts) => fold(
+          firsts, Set<PErr>(),
+          (acc, f) =>
+              contains(namespaces, f.fnNs) ? acc
+              : add(acc, PErr(f.fnStmt.psLine, "'" + f.fnNs + "' is not a namespace of library '" + library + "'")))
 
 # The program's statements in a namespace a library lists (`listed`:
 # namespace -> library name): one error per namespace, at its first.
-fun programNamespaceErrors(listed: Dict<String, String>,
-                           statements: List<PStmt>): Set<PErr>
-  ret firstPerNamespace(statements)
-    |> (firsts) => fold(firsts, Set<PErr>(), (acc, f) => listedError(acc, f, get(listed, f.fnNs)))
+fun programNamespaceErrors(listed: Dict<String, String>, statements: List<PStmt>): Set<PErr>
+  ret _firstPerNamespace(statements)
+      |> (firsts) => fold(firsts, Set<PErr>(), (acc, f) => _listedError(acc, f, get(listed, f.fnNs)))
 
-fun listedError(acc: Set<PErr>, f: FirstInNs, library: String|None): Set<PErr> => match(library)
-  (lib: String) => add(acc, PErr(f.fnStmt.psLine, "namespace '" + f.fnNs + "' belongs to library '"
-                                                      + lib + "'"))
-  ()            => acc
+fun _listedError(acc: Set<PErr>, f: FirstInNs, library: String|None): Set<PErr>
+  ret match(library)
+    (lib: String) => add(acc, PErr(f.fnStmt.psLine, "namespace '" + f.fnNs + "' belongs to library '" + lib + "'"))
+    () => acc
 
 class [final] FirstInNs(fnNs: String, fnStmt: PStmt)
 
 # In statement order; a namespace's entry is its FIRST named statement.
-fun firstPerNamespace(statements: List<PStmt>): List<FirstInNs>
-  ret fold(statements, (seen = Set<String>(), out = List<FirstInNs>()),
-           (st, x) => firstStep(st, x, stmtName(x))).out
+fun _firstPerNamespace(statements: List<PStmt>): List<FirstInNs>
+  ret fold(statements, (seen = Set<String>(), out = List<FirstInNs>()), (st, x) => _firstStep(st, x, stmtName(x))).out
 
-fun firstStep(st: (seen: Set<String>, out: List<FirstInNs>), x: PStmt, name: String)
+fun _firstStep(st: (seen: Set<String>, out: List<FirstInNs>), x: PStmt, name: String)
   if name == "" || contains(st.seen, namespaceOf(name))
     ret st
   ret (seen = add(st.seen, namespaceOf(name)), out = append(st.out, FirstInNs(namespaceOf(name), x)))
@@ -84,34 +83,43 @@ fun firstStep(st: (seen: Set<String>, out: List<FirstInNs>), x: PStmt, name: Str
 # Every converged instance in a layer that owns neither its interface nor an
 # uncovered type argument. An interface still unresolved is check()'s to
 # report.
-fun orphanErrors(owner: Owner, statements: List<PStmt>): Set<PErr> =>
-  fold(statements, Set<PErr>(), (acc, x) => orphanStep(acc, owner, x))
+fun orphanErrors(owner: Owner, statements: List<PStmt>): Set<PErr>
+  ret fold(statements, Set<PErr>(), (acc, x) => _orphanStep(acc, owner, x))
 
-fun orphanStep(acc: Set<PErr>, owner: Owner, x: PStmt): Set<PErr> => match(x)
-  (ti: PsTraitInstance) => match(ti.tiPattern)
-    (c: SClass) => ownedInstance(owner, c)
-      ? acc
-      : add(acc, PErr(ti.psLine, "orphan instance of '" + simpleName(c.scName) + "': "
-                                   + described(owner)
-                                   + " owns neither the interface nor the type it is implemented for"))
-    (o: Spec)   => acc
-  (o: PStmt)            => acc
+fun _orphanStep(acc: Set<PErr>, owner: Owner, x: PStmt): Set<PErr>
+  ret match(x)
+    (ti: PsTraitInstance) => match(ti.tiPattern)
+      (c: SClass) =>
+          _ownedInstance(owner, c) ? acc
+          : add(
+              acc,
+              PErr(
+                  ti.psLine,
+                  "orphan instance of '"
+                      + simpleName(c.scName)
+                      + "': "
+                      + _described(owner)
+                      + " owns neither the interface nor the type it is implemented for"))
+      (o: Spec) => acc
+    (o: PStmt) => acc
 
-fun ownedInstance(owner: Owner, pattern: SClass): Bool
-  ret owns(owner, namespaceOf(pattern.scName)) || ownedArgument(owner, pattern.scParams)
+fun _ownedInstance(owner: Owner, pattern: SClass): Bool
+  ret _owns(owner, namespaceOf(pattern.scName)) || _ownedArgument(owner, pattern.scParams)
 
 # The first argument that decides: a bare type parameter is uncovered (anyone's
 # type could fill it), so it refuses; an owned outermost type accepts.
-fun ownedArgument(owner: Owner, args: List<Spec>): Bool => match(head(args))
-  (g: SGeneric) => false
-  (a: Spec)     => match(outermostName(a))
-    (n: String) => owns(owner, namespaceOf(n)) || ownedArgument(owner, dropOne(args))
-    ()          => ownedArgument(owner, dropOne(args))
-  ()            => false
+fun _ownedArgument(owner: Owner, args: List<Spec>): Bool
+  ret match(head(args))
+    (g: SGeneric) => false
+    (a: Spec) => match(_outermostName(a))
+      (n: String) => _owns(owner, namespaceOf(n)) || _ownedArgument(owner, dropOne(args))
+      () => _ownedArgument(owner, dropOne(args))
+    () => false
 
 # The declaration a type is, at its outermost: `List<Mine>` is `List`. A
 # builtin, tuple, union or function type is nobody's to own.
-fun outermostName(spec: Spec): String|None => match(spec)
-  (c: SClass) => c.scName
-  (e: SEnum)  => e.seRoot
-  (o: Spec)   => None
+fun _outermostName(spec: Spec): String|None
+  ret match(spec)
+    (c: SClass) => c.scName
+    (e: SEnum) => e.seRoot
+    (o: Spec) => None

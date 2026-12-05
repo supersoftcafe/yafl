@@ -15,19 +15,20 @@
 # LAYOUT: each node kind's own generate lives with the rest of that node in
 # bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
 # helpers several node kinds share.
-namespace Bootstrap::Codegen
+namespace Bootstrap::Codegen::GenerateStmt
 
 import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Nodes::Expression
-import Bootstrap::Resolve::Resolver
-import Bootstrap::StdlibCandidates
+import Bootstrap::Codegen::GenerateExpr
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
 
 
 # ── dispatch ────────────────────────────────────────────────────────────────
@@ -40,91 +41,99 @@ import Bootstrap::Ir::TypeDecl
 
 # ── LetStatement (lets.py) ──────────────────────────────────────────────────
 
-fun genExprToOpt(x: PExpr|None, r: Resolver, expected: None|Spec): GBundle => match(x)
-  (e2: PExpr) => genExprTo(e2, r, expected)
-  ()           => emptyBundle()
+fun genExprToOpt(x: PExpr|None, r: Resolver, expected: None|Spec): GBundle
+  ret match(x)
+    (e2: PExpr) => genExprTo(e2, r, expected)
+    () => emptyBundle()
+
 
 # ── [lazy] two-phase halves (lets.py) ───────────────────────────────────────
 
-fun gsStmtLazyAlloc(st: PStmt, r: Resolver): GBundle => match(st)
-  (l: PsLet) => genLazyAlloc(l, r)
-  (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
+fun gsStmtLazyAlloc(st: PStmt, r: Resolver): GBundle
+  ret match(st)
+    (l: PsLet) => _genLazyAlloc(l, r)
+    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
 
 # Stub allocation half — at block entry, so forward references inside other
 # lazies see the stub slot pointing at a real heap object.
-fun genLazyAlloc(l: PsLet, r: Resolver): GBundle
+fun _genLazyAlloc(l: PsLet, r: Resolver): GBundle
   let irT = specGenerateOpt(l.lType, r)
   let cls = stubClassName(irT)
   let svStub = RpStackVar(CgDataPointer(false), l.lName)
   let flagF = RpObjectField(CgDataPointer(false), svStub, cls, "flag", None, true, false)
   let closureF = RpObjectField(CgFuncPointer(false, false), svStub, cls, "closure", None, true, false)
-  ret GBundle(list1(svStub),
-              arrayOf<Op>(OpNewObject(Dict(), cls, svStub, None, false),
-                          OpMove(Dict(), flagF, RpNullPointer(), false),
-                          OpMove(Dict(), closureF, RpZeroOf(CgFuncPointer(false, false)), false)),
-              None, List(), List())
+  ret GBundle(
+      list1(svStub),
+      arrayOf<Op>(
+          OpNewObject(Dict(), cls, svStub, None, false), OpMove(Dict(), flagF, RpNullPointer(), false),
+          OpMove(Dict(), closureF, RpZeroOf(CgFuncPointer(false, false)), false)), None, List(), List())
 
-fun gsStmtLazyPopulate(st: PStmt, r: Resolver): GBundle => match(st)
-  (l: PsLet) => genLazyPopulate(l, r)
-  (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
+fun gsStmtLazyPopulate(st: PStmt, r: Resolver): GBundle
+  ret match(st)
+    (l: PsLet) => _genLazyPopulate(l, r)
+    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
 
 # Closure-population half — at the let's original textual position. The
 # lambdas pass has already turned the RHS into a fun_t-valued expression and
 # the stub slot is bound.
-fun genLazyPopulate(l: PsLet, r: Resolver): GBundle
+fun _genLazyPopulate(l: PsLet, r: Resolver): GBundle
   let irT = specGenerateOpt(l.lType, r)
   let cls = stubClassName(irT)
   let closureBundle = withPrefix(genExprToOpt(l.lDefault, r, None), "closure")
   let svStub = RpStackVar(CgDataPointer(false), l.lName)
   let closureF = RpObjectField(CgFuncPointer(false, false), svStub, cls, "closure", None, false, false)
   let moveOp = OpMove(Dict(), closureF, mustResult(closureBundle), false)
-  ret hasAttr(l.lAttrs, "future")
-    ? bundleJoin(closureBundle, genFuturePost(irT, svStub, moveOp))
-    : bundleJoin(closureBundle,
-                 GBundle(List(), arrayOf<Op>(moveOp), None, List(), List()))
+  ret hasAttr(l.lAttrs, "future") ? bundleJoin(closureBundle, _genFuturePost(irT, svStub, moveOp))
+      : bundleJoin(closureBundle, GBundle(List(), arrayOf<Op>(moveOp), None, List(), List()))
 
 # `[future]`: hand the populated stub to the worker pool. Must follow the
 # closure Move — a worker may fire immediately.
-fun genFuturePost(irT: CgType, svStub: None|RParam, moveOp: Op): GBundle
+fun _genFuturePost(irT: CgType, svStub: None|RParam, moveOp: Op): GBundle
   let svDiscard = RpStackVar(CgDataPointer(false), "$sv_future_discard")
-  let post = RpRuntimeInvoke("future_post",
-                             RpNewStruct(list1(RpNamedValue("cb", RpGlobalFunction(futureRunnerName(irT), svStub, false, None, false, false)))),
-                             CgDataPointer(false))
-  ret GBundle(list1(svDiscard),
-              arrayOf<Op>(moveOp, OpMove(Dict(), svDiscard, post, true)),
-              None, List(), List())
+  let post = RpRuntimeInvoke(
+      "future_post",
+      RpNewStruct(
+          list1(RpNamedValue("cb", RpGlobalFunction(futureRunnerName(irT), svStub, false, None, false, false)))),
+      CgDataPointer(false))
+  ret GBundle(list1(svDiscard), arrayOf<Op>(moveOp, OpMove(Dict(), svDiscard, post, true)), None, List(), List())
 
-fun stubClassName(t2: CgType): String => "Lazy$" + irMangle(t2)
+fun stubClassName(t2: CgType): String
+  ret "Lazy$" + irMangle(t2)
 
-fun futureRunnerName(t2: CgType): String => "future_run$" + irMangle(t2)
+fun futureRunnerName(t2: CgType): String
+  ret "future_run$" + irMangle(t2)
+
 
 # ── DestructureStatement (lets.py) ──────────────────────────────────────────
 
-fun dPureTupleType(d: PsDestructure): STuple => STuple(noLine, map(d.dTargets, dTargetEntry))
+fun dPureTupleType(d: PsDestructure): STuple
+  ret STuple(noLine, map(d.dTargets, dTargetEntry))
 
-fun dTargetEntry(st: PStmt): SEntry => match(st)
-  (l: PsLet)         => SEntry(l.lName, l.lType, l.lDefault)
-  (d2: PsDestructure) => SEntry(d2.dName, dPureTupleType(d2), d2.dDefault)
-  (o: PStmt)         => SEntry("", None, None)   # unreachable: targets are lets
+fun dTargetEntry(st: PStmt): SEntry
+  ret match(st)
+    (l: PsLet) => SEntry(l.lName, l.lType, l.lDefault)
+    (d2: PsDestructure) => SEntry(d2.dName, dPureTupleType(d2), d2.dDefault)
+    (o: PStmt) => SEntry("", None, None) # unreachable: targets are lets
 
 # to_c_destructure: leaf let → Move into a stack var named for the let;
 # destructure → per-target f{i} prefixed moves off `_i` struct fields.
 fun toCDestructureTargets(d: PsDestructure, root: RParam, r: Resolver): GBundle
-  ret tcdLoop(d.dTargets, root, r, 0, emptyBundle())
+  ret _tcdLoop(d.dTargets, root, r, 0, emptyBundle())
 
-fun tcdLoop(ts: List<PStmt>, root: RParam, r: Resolver, i: Int, acc: GBundle): GBundle
-  ret fold(ts, (acc = acc, i = i),
-           (st, t) =>
-             (acc = bundleJoin(st.acc, withPrefix(tcdTarget(t, RpStructField(root, "_" + String(st.i)), r),
-                                                  "f" + String(st.i))),
-              i = st.i + 1)).acc
+fun _tcdLoop(ts: List<PStmt>, root: RParam, r: Resolver, i: Int, acc: GBundle): GBundle
+  ret fold(
+      ts, (acc = acc, i = i),
+      (st, t) => (
+          acc = bundleJoin(
+              st.acc, withPrefix(_tcdTarget(t, RpStructField(root, "_" + String(st.i)), r), "f" + String(st.i))),
+          i = st.i + 1)).acc
 
-fun tcdTarget(st: PStmt, root: RParam, r: Resolver): GBundle => match(st)
-  (l: PsLet)          => tcdLeaf(l, root, r)
-  (d2: PsDestructure) => toCDestructureTargets(d2, root, r)
-  (o: PStmt)          => emptyBundle()
+fun _tcdTarget(st: PStmt, root: RParam, r: Resolver): GBundle
+  ret match(st)
+    (l: PsLet) => _tcdLeaf(l, root, r)
+    (d2: PsDestructure) => toCDestructureTargets(d2, root, r)
+    (o: PStmt) => emptyBundle()
 
-fun tcdLeaf(l: PsLet, root: RParam, r: Resolver): GBundle
+fun _tcdLeaf(l: PsLet, root: RParam, r: Resolver): GBundle
   let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
-  ret GBundle(list1(sv), arrayOf<Op>(OpMove(Dict(), sv, root, false)),
-              None, List(), List())
+  ret GBundle(list1(sv), arrayOf<Op>(OpMove(Dict(), sv, root, false)), None, List(), List())

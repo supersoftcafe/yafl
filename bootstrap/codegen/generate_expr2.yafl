@@ -15,22 +15,24 @@
 # ONE running GBundle as they're produced (rather than kept as a list reduced
 # at the very end, as Python does) — algebraically identical since GBundle's
 # `+`/bundleJoin only ever concatenates in order.
-namespace Bootstrap::Codegen
+namespace Bootstrap::Codegen::GenerateExpr2
 
 import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::GenerateExpr
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Match
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Frontend::CompileExpr
-import Bootstrap::Ir::Ops
-import Bootstrap::Ir::Param
-import Bootstrap::Ir::TypeDecl
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -38,23 +40,22 @@ import Bootstrap::Ir::TypeDecl
 # ══════════════════════════════════════════════════════════════════════════
 
 class [final] ArmResult(arLabel: String, arValue: RParam)
-
 # One binding: the OperationBundle that moves the matched value into the
 # pattern's bound StackVar, and the Resolver that exposes the bound name
 # (Python: `tuple[OperationBundle, Resolver]`).
 class [final] GBind(gbdBundle: GBundle, gbdResolver: Resolver)
-
 class [final] GEmit(geBundle: GBundle, geArmResults: List<ArmResult>, geCounter: Int)
-
 let emEmpty: GEmit = GEmit(emptyBundle(), List(), 0)
-
 let matchEndLabel = "match_end"
 
-fun emAdd(st: GEmit, b: GBundle): GEmit => with st(geBundle = bundleJoin(st.geBundle, b))
+fun _emAdd(st: GEmit, b: GBundle): GEmit
+  ret with st(geBundle = bundleJoin(st.geBundle, b))
 
-fun emOps(st: GEmit, ops: Array<Op>): GEmit => emAdd(st, bundleOps(ops))
+fun _emOps(st: GEmit, ops: Array<Op>): GEmit
+  ret _emAdd(st, bundleOps(ops))
 
-fun emOp1(st: GEmit, op: Op): GEmit => emOps(st, arrayOf<Op>(op))
+fun _emOp1(st: GEmit, op: Op): GEmit
+  ret _emOps(st, arrayOf<Op>(op))
 
 # One step of an arm (match.py TestStep / BranchStep).
 enum MatchStep
@@ -69,157 +70,183 @@ enum MatchStep
   # the entries' values. None passing falls through to the next arm.
   enum BranchStep(bsEntries: List<Entry>, bsTarget: RParam|None)
 
-fun emStep(st: GEmit, s: MatchStep, label: String, nextLabel: String): GEmit => match(s)
-  (ts: TestStep)   => emTest(fold(ts.tsCompute, st, emAdd), ts.tsGuards, label, nextLabel)
-  (bs: BranchStep) => emBranch(st, bs, label, nextLabel)
+fun _emStep(st: GEmit, s: MatchStep, label: String, nextLabel: String): GEmit
+  ret match(s)
+    (ts: TestStep) => _emTest(fold(ts.tsCompute, st, _emAdd), ts.tsGuards, label, nextLabel)
+    (bs: BranchStep) => _emBranch(st, bs, label, nextLabel)
 
-fun emTest(st: GEmit, guards: List<RParam>|None, label: String, nextLabel: String): GEmit => match(guards)
-  (gs: List<RParam>) => emOp1(emOp1(fold(gs, st, (acc, g) => emOp1(acc, OpJumpIf(Dict(), label, g, false))),
-                                    OpJump(Dict(), nextLabel)),
-                              OpLabel(Dict(), label))
-  ()                 => st
+fun _emTest(st: GEmit, guards: List<RParam>|None, label: String, nextLabel: String): GEmit
+  ret match(guards)
+    (gs: List<RParam>) => _emOp1(
+        _emOp1(fold(gs, st, (acc, g) => _emOp1(acc, OpJumpIf(Dict(), label, g, false))), OpJump(Dict(), nextLabel)),
+        OpLabel(Dict(), label))
+    () => st
 
-fun emBranch(st: GEmit, bs: BranchStep, label: String, nextLabel: String): GEmit
+fun _emBranch(st: GEmit, bs: BranchStep, label: String, nextLabel: String): GEmit
   # One entry: its stages in turn — the last passing reaches its hit label,
   # which jumps to the join; any failing goes on to the next entry.
   fun emEntry(st: GEmit, e: Entry, label: String, k: Int, joinLabel: String): GEmit
     let miss = label + "_miss" + String(k)
-    ret emOp1(emOp1(emEntryStages(st, e.enStages, 0, label, k, miss), OpJump(Dict(), joinLabel)), OpLabel(Dict(), miss))
+    ret _emOp1(
+        _emOp1(emEntryStages(st, e.enStages, 0, label, k, miss), OpJump(Dict(), joinLabel)), OpLabel(Dict(), miss))
 
-  fun [tail] emEntryStages(st: GEmit, stages: List<List<RParam>>, n: Int, label: String, k: Int, miss: String): GEmit =>
-    match(head(stages))
-      (guards: List<RParam>) => emEntryStages(emEntryStage(st, guards, isEmpty(dropOne(stages)) ? hitLabel(label, k)
-                                                                       : label + "_" + String(k) + "_" + String(n), miss),
-                                              dropOne(stages), n + 1, label, k, miss)
-      ()                     => st
+  fun [tail] emEntryStages(st: GEmit, stages: List<List<RParam>>, n: Int, label: String, k: Int, miss: String): GEmit
+    ret match(head(stages))
+      (guards: List<RParam>) => emEntryStages(
+          emEntryStage(
+              st, guards, isEmpty(dropOne(stages)) ? hitLabel(label, k) : label + "_" + String(k) + "_" + String(n),
+              miss), dropOne(stages), n + 1, label, k, miss)
+      () => st
 
-  fun emEntryStage(st: GEmit, guards: List<RParam>, passed: String, miss: String): GEmit =>
-    emOp1(emOp1(fold(guards, st, (acc, g) => emOp1(acc, OpJumpIf(Dict(), passed, g, false))), OpJump(Dict(), miss)),
-          OpLabel(Dict(), passed))
+  fun emEntryStage(st: GEmit, guards: List<RParam>, passed: String, miss: String): GEmit
+    ret _emOp1(
+        _emOp1(fold(guards, st, (acc, g) => _emOp1(acc, OpJumpIf(Dict(), passed, g, false))), OpJump(Dict(), miss)),
+        OpLabel(Dict(), passed))
 
-  fun entrySources(es: List<Entry>, label: String): List<OpPhiSource> =>
-    fold(es, (k = 0, acc = List<OpPhiSource>()),
-         (st, e) => (k = st.k + 1, acc = append(st.acc, OpPhiSource(hitLabel(label, st.k), e.enValue)))).acc
+  fun entrySources(es: List<Entry>, label: String): List<OpPhiSource>
+    ret fold(
+        es, (k = 0, acc = List<OpPhiSource>()),
+        (st, e) => (k = st.k + 1, acc = append(st.acc, OpPhiSource(hitLabel(label, st.k), e.enValue)))).acc
 
-  fun hitLabel(label: String, k: Int): String => label + "_hit" + String(k)
+  fun hitLabel(label: String, k: Int): String
+    ret label + "_hit" + String(k)
 
   let joinLabel = label + "_join"
-  let entered = fold(bs.bsEntries, (k = 0, st = st),
-                     (acc, e) => (k = acc.k + 1, st = emEntry(acc.st, e, label, acc.k, joinLabel))).st
-  let joined = emOp1(emOp1(entered, OpJump(Dict(), nextLabel)), OpLabel(Dict(), joinLabel))
+  let entered = fold(
+      bs.bsEntries, (k = 0, st = st), (acc, e) => (k = acc.k + 1, st = emEntry(acc.st, e, label, acc.k, joinLabel))).st
+  let joined = _emOp1(_emOp1(entered, OpJump(Dict(), nextLabel)), OpLabel(Dict(), joinLabel))
   ret match(bs.bsTarget)
-    (target: RParam) => emAdd(joined, GBundle(list1(target),
-                                              arrayOf<Op>(OpPhi(Dict(), target, entrySources(bs.bsEntries, label))),
-                                              None, List(), List()))
-    ()               => joined
+    (target: RParam) => _emAdd(
+        joined,
+        GBundle(
+            list1(target), arrayOf<Op>(OpPhi(Dict(), target, entrySources(bs.bsEntries, label))), None, List(), List()))
+    () => joined
 
 # One arm: its steps, then the bindings its body reads, its guard, its body,
 # and the label the next arm starts at.
-fun emArm(st0: GEmit, resultType: Spec|None, arm: PArm, steps: List<MatchStep>, bindings: GBundle|None,
-          armResolver: Resolver): GEmit
+fun _emArm(st0: GEmit, resultType: Spec|None, arm: PArm, steps: List<MatchStep>, bindings: GBundle|None,
+    armResolver: Resolver): GEmit
   let idx = st0.geCounter
   let nextLabel = "match_next_" + String(idx)
-  let stepped = fold(steps, (n = 0, st = with st0(geCounter = idx + 1)),
-                     (acc, s) => (n = acc.n + 1,
-                                  st = emStep(acc.st, s, "match_step_" + String(idx) + "_" + String(acc.n), nextLabel))).st
+  let stepped = fold(
+      steps, (n = 0, st = with st0(geCounter = idx + 1)),
+      (acc, s) => (
+          n = acc.n + 1, st = _emStep(acc.st, s, "match_step_" + String(idx) + "_" + String(acc.n), nextLabel))).st
   let prefix = "arm" + String(idx)
   let bound = match(bindings)
-    (b: GBundle) => emAdd(stepped, withPrefix(b, prefix))
-    ()           => stepped
-  ret emOp1(emBody(emGuard(bound, armResolver, arm, idx, nextLabel), armResolver, resultType, arm, prefix),
-            OpLabel(Dict(), nextLabel))
+    (b: GBundle) => _emAdd(stepped, withPrefix(b, prefix))
+    () => stepped
+  ret _emOp1(
+      _emBody(_emGuard(bound, armResolver, arm, idx, nextLabel), armResolver, resultType, arm, prefix),
+      OpLabel(Dict(), nextLabel))
 
 # The arm's own `if` guard, evaluated after the bindings: false falls through
 # to the next arm. No-op for an unguarded arm.
-fun emGuard(st: GEmit, armResolver: Resolver, arm: PArm, idx: Int, nextLabel: String): GEmit
+fun _emGuard(st: GEmit, armResolver: Resolver, arm: PArm, idx: Int, nextLabel: String): GEmit
   fun emGuardOn(st: GEmit, armResolver: Resolver, guard: PExpr, idx: Int, nextLabel: String): GEmit
     let gb = withPrefix(genExpr(guard, armResolver), "arm" + String(idx) + "guard")
     let passLabel = "match_guardpass_" + String(idx)
-    ret emOp1(emOp1(emOp1(emAdd(st, gb), OpJumpIf(Dict(), passLabel, mustResult(gb), false)),
-                    OpJump(Dict(), nextLabel)),
-              OpLabel(Dict(), passLabel))
+    ret _emOp1(
+        _emOp1(_emOp1(_emAdd(st, gb), OpJumpIf(Dict(), passLabel, mustResult(gb), false)), OpJump(Dict(), nextLabel)),
+        OpLabel(Dict(), passLabel))
 
   ret match(arm.armGuard)
     (guard: PExpr) => emGuardOn(st, armResolver, guard, idx, nextLabel)
-    ()             => st
+    () => st
 
 # Past every arm: unreachable in a checked, exhaustive match, and an explicit
 # Abort — control must not reach the join with the result slot uninitialised,
 # and the Abort keeps the path out of the Phi.
 # Catches compiler errors, costs little to nothing: never remove it.
-fun emFallback(st: GEmit): GEmit => emOp1(st, OpAbort(Dict(), "match fell through all arms"))
+fun _emFallback(st: GEmit): GEmit
+  ret _emOp1(st, OpAbort(Dict(), "match fell through all arms"))
 
 # The arm body generated TO the shared slot type (so narrow arms widen before
 # the join), an exit label naming this arm's Phi edge, and the jump to the
 # join — suppressed when the body already ended in a control transfer.
-fun emBody(st0: GEmit, armResolver: Resolver, resultType: Spec|None, arm: PArm, prefix: String): GEmit
+fun _emBody(st0: GEmit, armResolver: Resolver, resultType: Spec|None, arm: PArm, prefix: String): GEmit
   fun emArmResult(st: GEmit, prefix: String, rv: RParam): GEmit
     let exitLabel = prefix + "_exit"
-    let withLabel = emOp1(st, OpLabel(Dict(), exitLabel))
+    let withLabel = _emOp1(st, OpLabel(Dict(), exitLabel))
     # Arm order: these become the join Phi's sources, one per arm.
     ret with withLabel(geArmResults = append(withLabel.geArmResults, ArmResult(exitLabel, rv)))
 
   let bodyBundle = withPrefix(genExprTo(arm.armBody, armResolver, resultType), prefix)
-  let st1 = emAdd(st0, bodyBundle)
+  let st1 = _emAdd(st0, bodyBundle)
   let st2 = match(bodyBundle.gbResult)
     (rv: RParam) => emArmResult(st1, prefix, rv)
-    ()           => st1
-  ret bundleBottom(bodyBundle) ? st2 : emOp1(st2, OpJump(Dict(), matchEndLabel))
+    () => st1
+  ret bundleBottom(bodyBundle) ? st2 : _emOp1(st2, OpJump(Dict(), matchEndLabel))
 
 class [final] ReconstructOut(rfValue: RParam, rfOffset: Int)
 
-fun reconstructFromSlots(ctype: CgType, slotAssignments: List<CgSlotEntry>,
-                         slotFields: List<CgField>, sv: RParam, offset: Int): ReconstructOut => match(ctype)
-  (fp: CgFuncPointer) => reconstructFun(slotAssignments, slotFields, sv, offset)
-  (o: CgType)          => match(structFields(ctype))
-    (fields: List<CgField>) => reconstructStruct(ctype, fields, slotAssignments, slotFields, sv, offset)
-    ()                       => reconstructLeaf(slotAssignments, slotFields, sv, offset)
+fun reconstructFromSlots(ctype: CgType, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
+    offset: Int): ReconstructOut
+  ret match(ctype)
+    (fp: CgFuncPointer) => reconstructFun(slotAssignments, slotFields, sv, offset)
+    (o: CgType) => match(structFields(ctype))
+      (fields: List<CgField>) => _reconstructStruct(ctype, fields, slotAssignments, slotFields, sv, offset)
+      () => reconstructLeaf(slotAssignments, slotFields, sv, offset)
 
 # Reassemble the closure from its two slots (RpFunField's inverse; serves
 # both the match arm bind and read_field — match.py / union_repr.py mirrors).
-fun reconstructFun(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>,
-                   sv: RParam, offset: Int): ReconstructOut => match(listAt(slotAssignments, offset))
-  (ef: CgSlotEntry) => match(listAt(slotAssignments, offset + 1))
-    (eo: CgSlotEntry) => ReconstructOut(
-        RpMakeFun(slotRead(sv, slotFields, ef.slotIndex, ef.origType),
-                  slotRead(sv, slotFields, eo.slotIndex, eo.origType)),
-        offset + 2)
-    ()                 => ReconstructOut(RpNullPointer(), offset + 2)   # unreachable
-  ()                 => ReconstructOut(RpNullPointer(), offset + 2)   # unreachable
+fun reconstructFun(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
+    offset: Int): ReconstructOut
+  ret match(listAt(slotAssignments, offset))
+    (ef: CgSlotEntry) => match(listAt(slotAssignments, offset + 1))
+      (eo: CgSlotEntry) => ReconstructOut(
+          RpMakeFun(
+              slotRead(sv, slotFields, ef.slotIndex, ef.origType), slotRead(sv, slotFields, eo.slotIndex, eo.origType)),
+          offset + 2)
+      () => ReconstructOut(RpNullPointer(), offset + 2) # unreachable
+    () => ReconstructOut(RpNullPointer(), offset + 2) # unreachable
 
-fun reconstructLeaf(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam, offset: Int): ReconstructOut
+fun reconstructLeaf(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
+    offset: Int): ReconstructOut
   ret match(listAt(slotAssignments, offset))
     (e2: CgSlotEntry) => ReconstructOut(slotRead(sv, slotFields, e2.slotIndex, e2.origType), offset + 1)
-    ()                 => ReconstructOut(RpNullPointer(), offset + 1)   # unreachable
+    () => ReconstructOut(RpNullPointer(), offset + 1) # unreachable
 
-fun fieldNameAt(fields: List<CgField>, idx: Int): String => match(listAt(fields, idx))
-  (f: CgField) => f.fieldName
-  ()            => ""   # unreachable
+fun fieldNameAt(fields: List<CgField>, idx: Int): String
+  ret match(listAt(fields, idx))
+    (f: CgField) => f.fieldName
+    () => "" # unreachable
 
-fun reconstructStruct(ctype: CgType, fields: List<CgField>, slotAssignments: List<CgSlotEntry>,
-                      slotFields: List<CgField>, sv: RParam, offset0: Int): ReconstructOut
-  let r = fold(fields, (offset = offset0, acc = List<RpNamedValue>()),
-               (st, f) => reconstructFieldsStep(st, f, slotAssignments, slotFields, sv))
+fun _reconstructStruct(ctype: CgType, fields: List<CgField>, slotAssignments: List<CgSlotEntry>,
+    slotFields: List<CgField>, sv: RParam, offset0: Int): ReconstructOut
+  let r = fold(
+      fields, (offset = offset0, acc = List<RpNamedValue>()),
+      (st, f) => _reconstructFieldsStep(st, f, slotAssignments, slotFields, sv))
   ret ReconstructOut(unionStruct(ctype, r.acc), r.offset)
 
-fun reconstructFieldsStep(st: (offset: Int, acc: List<RpNamedValue>), f: CgField,
-                          slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam): (offset: Int, acc: List<RpNamedValue>)
+fun _reconstructFieldsStep(st: (offset: Int, acc: List<RpNamedValue>), f: CgField, slotAssignments: List<CgSlotEntry>,
+    slotFields: List<CgField>, sv: RParam): (offset: Int, acc: List<RpNamedValue>)
   let sub = reconstructFromSlots(f.fieldType, slotAssignments, slotFields, sv, st.offset)
   ret (offset = sub.rfOffset, acc = append(st.acc, RpNamedValue(f.fieldName, sub.rfValue)))
 
 # `finish(result_var)`: the join — a Phi collecting one source per arm, or a
 # bare label if the match has no value, or an Abort if it SHOULD have one but
 # every arm transferred control away.
-fun emFinish(st: GEmit, resultVar: RParam|None): GBundle => match(resultVar)
-  (rv: RParam) => isEmpty(st.geArmResults)
-    ? bundleJoin(st.geBundle, bundleOps(arrayOf<Op>(OpLabel(Dict(), matchEndLabel),
-                                                    OpAbort(Dict(), "unreachable match join: every arm transferred control"))))
-    : bundleJoin(st.geBundle, GBundle(list1(rv),
-                                     arrayOf<Op>(OpLabel(Dict(), matchEndLabel),
-                                                 OpPhi(Dict(), rv, map(st.geArmResults,
-                                                                       (a) => OpPhiSource(a.arLabel, a.arValue)))),
-                                     rv, List(), List()))
-  ()           => bundleJoin(st.geBundle, bundleOp1(OpLabel(Dict(), matchEndLabel)))
+fun _emFinish(st: GEmit, resultVar: RParam|None): GBundle
+  ret match(resultVar)
+    (rv: RParam) =>
+        isEmpty(st.geArmResults)
+        ? bundleJoin(
+            st.geBundle,
+            bundleOps(
+                arrayOf<Op>(
+                    OpLabel(Dict(), matchEndLabel),
+                    OpAbort(Dict(), "unreachable match join: every arm transferred control"))))
+        : bundleJoin(
+            st.geBundle,
+            GBundle(
+                list1(rv),
+                arrayOf<Op>(
+                    OpLabel(Dict(), matchEndLabel),
+                    OpPhi(Dict(), rv, map(st.geArmResults, (a) => OpPhiSource(a.arLabel, a.arValue)))), rv, List(),
+                List()))
+    () => bundleJoin(st.geBundle, bundleOp1(OpLabel(Dict(), matchEndLabel)))
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 1: MatchExpression.generate.
@@ -233,31 +260,30 @@ fun genMatch(mt: PeMatch, r: Resolver, expected: Spec|None): GBundle
   # Each arm body is generated *to* this type.
   let resultType = match(expected)
     (e2: Spec) => expected
-    ()         => typeOfMatch(mt, r)
+    () => typeOfMatch(mt, r)
   let resultVar = match(resultType)
     (rt: Spec) => RpStackVar(specGenerate(rt, r), "result")
-    ()         => None
-  let em = fold(mt.arms, (k = 0, em = emAdd(emEmpty, subject)),
-                (st: (k: Int, em: GEmit), a: PArm) => (k = st.k + 1,
-                    em = genArm(st.em, a, st.k, mustResult(subject), valueType, resultType, r))).em
-  ret emFinish(emFallback(em), resultVar)
+    () => None
+  let em = fold(
+      mt.arms, (k = 0, em = _emAdd(emEmpty, subject)),
+      (st: (k: Int, em: GEmit), a: PArm) => (
+          k = st.k + 1, em = _genArm(st.em, a, st.k, mustResult(subject), valueType, resultType, r))).em
+  ret _emFinish(_emFallback(em), resultVar)
 
-fun genArm(em: GEmit, a: PArm, k: Int, value: RParam, valueType: Spec|None, resultType: Spec|None, r: Resolver): GEmit
+fun _genArm(em: GEmit, a: PArm, k: Int, value: RParam, valueType: Spec|None, resultType: Spec|None, r: Resolver): GEmit
   let ps = match(valueType)
-    (vt: Spec) => patternSteps(a.armPattern, value, vt, r, "pat" + String(k))
-    ()         => PatSteps(list1(neverStep), List())   # unreachable: check() requires the subject's type
+    (vt: Spec) => _patternSteps(a.armPattern, value, vt, r, "pat" + String(k))
+    () => PatSteps(list1(neverStep), List()) # unreachable: check() requires the subject's type
   let bindings = match(head(ps.psBinds))
     (b: GBind) => fold(dropOne(ps.psBinds), b.gbdBundle, (acc, gb) => bundleJoin(acc, gb.gbdBundle))
-    ()         => None
-  ret emArm(em, resultType, a, ps.psSteps, bindings, armBodyScope(a, r))
+    () => None
+  ret _emArm(em, resultType, a, ps.psSteps, bindings, armBodyScope(a, r))
 
 # The steps that test a value against a pattern, and the bindings it leaves.
 class [final] PatSteps(psSteps: List<MatchStep>, psBinds: List<GBind>)
-
 # A pattern's type test: its steps, and either the move binding the value (and
 # the scope it leaves) or, when a branch's Phi binds it, that scope.
 class [final] TypeTest(ttSteps: List<MatchStep>, ttBind: GBind|None, ttBranchScope: Resolver|None)
-
 # A step that never passes: where an invariant check() guarantees fails, the
 # arm does not match, rather than match untested.
 let neverStep: MatchStep = TestStep(List(), List())
@@ -271,68 +297,78 @@ let neverStep: MatchStep = TestStep(List(), List())
 # each field is read off that binding, and the field's pattern is matched
 # against the value read, recursively. A pattern that tests nothing binds the
 # value as it is.
-fun patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, prefix: String): PatSteps
+fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, prefix: String): PatSteps
   # Bind the pattern's name to `bound` at `boundType`, in `r` — the scope the
   # pattern sits in, with every enclosing pattern's names; None when it binds
   # nothing.
-  fun bindSubject(boundType: Spec|None, bound: RParam): GBind|None => match(boundType)
-    (bt: Spec) if bindsName(p.patName) => patVar(bt)
-      |> (v) => GBind(GBundle(list1(v), arrayOf<Op>(OpMove(Dict(), v, bound, false)), None, List(), List()),
-                      bindingScopeAt(p, bt, r))
-    ()                                  => None
+  fun bindSubject(boundType: Spec|None, bound: RParam): GBind|None
+    ret match(boundType)
+      (bt: Spec) if bindsName(p.patName) => patVar(bt)
+          |> (v) => GBind(
+              GBundle(list1(v), arrayOf<Op>(OpMove(Dict(), v, bound, false)), None, List(), List()),
+              bindingScopeAt(p, bt, r))
+      () => None
 
-  fun patVar(bt: Spec): RParam => RpStackVar(specGenerate(bt, r), patUniqueName(p))
+  fun patVar(bt: Spec): RParam
+    ret RpStackVar(specGenerate(bt, r), patUniqueName(p))
 
   # Through the union's representation — one entry tested and bound, several
   # joined by a branch — or, on any other value, the value itself, bound as it
   # is.
-  fun typeTest(rep: GRepr|None): TypeTest => match(p.patType, rep)
-    (tt: Spec, rp: GRepr) => typeTestOn(reprEntries(rp, value, tt, r), reprBoundType(rp, valueType, tt, r))
-    ()                    => TypeTest(List(), bindSubject(ownType(p), value), None)
+  fun typeTest(rep: GRepr|None): TypeTest
+    ret match(p.patType, rep)
+      (tt: Spec, rp: GRepr) => typeTestOn(reprEntries(rp, value, tt, r), reprBoundType(rp, valueType, tt, r))
+      () => TypeTest(List(), bindSubject(ownType(p), value), None)
 
-  fun typeTestOn(entries: List<Entry>, boundType: Spec): TypeTest => match(head(entries))
-    (only: Entry) if isEmpty(dropOne(entries)) =>
-        TypeTest(map(only.enStages, (guards) => TestStep(List(), guards)), bindSubject(boundType, only.enValue), None)
-    ()                                        =>
-        TypeTest(list1(BranchStep(entries, bindsName(p.patName) ? patVar(boundType) : None)),
-                 None, bindingScopeAt(p, boundType, r))
+  fun typeTestOn(entries: List<Entry>, boundType: Spec): TypeTest
+    ret match(head(entries))
+      (only: Entry) if isEmpty(dropOne(entries)) => TypeTest(
+          map(only.enStages, (guards) => TestStep(List(), guards)), bindSubject(boundType, only.enValue), None)
+      () => TypeTest(
+          list1(BranchStep(entries, bindsName(p.patName) ? patVar(boundType) : None)), None,
+          bindingScopeAt(p, boundType, r))
 
   # The pattern's comparison, over its binding; nothing without one.
-  fun testSteps(holder: Resolver): List<MatchStep> => match(p.patTest)
-    (test: PExpr) => list1(testStep(withPrefix(genExpr(test, holder), prefix + "cmp")))
-    ()            => List()
+  fun testSteps(holder: Resolver): List<MatchStep>
+    ret match(p.patTest)
+      (test: PExpr) => list1(testStep(withPrefix(genExpr(test, holder), prefix + "cmp")))
+      () => List()
 
-  fun testStep(b: GBundle): MatchStep => TestStep(list1(b), list1(mustResult(b)))
+  fun testStep(b: GBundle): MatchStep
+    ret TestStep(list1(b), list1(mustResult(b)))
 
   # Each field read off the pattern's binding, then the field's own pattern
   # matched against the value read.
-  fun fieldSteps(acc0: PatSteps, holder: Resolver): PatSteps =>
-    fold(p.patFields, (j = 0, acc = acc0), (st, f) => (j = st.j + 1, acc = fieldStep(st.acc, f, st.j, holder))).acc
+  fun fieldSteps(acc0: PatSteps, holder: Resolver): PatSteps
+    ret fold(p.patFields, (j = 0, acc = acc0), (st, f) => (j = st.j + 1, acc = fieldStep(st.acc, f, st.j, holder))).acc
 
-  fun fieldStep(acc: PatSteps, f: PField, j: Int, holder: Resolver): PatSteps =>
-    match(f.fieldRead, f.fieldPattern.patValueType)
-      (read: PExpr, vt: Spec) => fieldStepOn(acc, f, withPrefix(genExpr(read, holder), prefix + "f" + String(j)), vt,
-                                             holder, prefix + "f" + String(j) + "_")
+  fun fieldStep(acc: PatSteps, f: PField, j: Int, holder: Resolver): PatSteps
+    ret match(f.fieldRead, f.fieldPattern.patValueType)
+      (read: PExpr, vt: Spec) => fieldStepOn(
+          acc, f, withPrefix(genExpr(read, holder), prefix + "f" + String(j)), vt, holder,
+          prefix + "f" + String(j) + "_")
       # unreachable: check() requires every field read
-      ()                      => with acc(psSteps = append(acc.psSteps, neverStep))
+      () => with acc(psSteps = append(acc.psSteps, neverStep))
 
   fun fieldStepOn(acc: PatSteps, f: PField, read: GBundle, vt: Spec, holder: Resolver, inner: String): PatSteps
-    let fs = patternSteps(f.fieldPattern, mustResult(read), vt, holder, inner)
+    let fs = _patternSteps(f.fieldPattern, mustResult(read), vt, holder, inner)
     ret PatSteps(concat(append(acc.psSteps, TestStep(list1(read), None)), fs.psSteps), concat(acc.psBinds, fs.psBinds))
 
   let typed = typeTest(isEnumOrUnion(valueType) ? classifyRepr(valueType, r) : None)
   let steps = typed.ttSteps
   if isEmpty(p.patFields) && p.patTest is None
-    ret PatSteps(steps, match(typed.ttBind)
-      (b: GBind) => list1(b)
-      ()         => List<GBind>())
+    ret PatSteps(
+        steps,
+        match(typed.ttBind)
+          (b: GBind) => list1(b)
+          () => List<GBind>())
   # The comparison and the fields read the pattern's own binding: bound here,
   # ahead of them, or already by the branch.
   ret match(typed.ttBind, typed.ttBranchScope)
-    (b: GBind, _: None)        =>
-        fieldSteps(PatSteps(concat(append(steps, TestStep(list1(withPrefix(b.gbdBundle, prefix)), None)),
-                                   testSteps(b.gbdResolver)), List()),
-                   b.gbdResolver)
-    (_: None, scope: Resolver) => fieldSteps(PatSteps(concat(steps, testSteps(scope)), List()), scope)
+    (b: GBind, :None) => fieldSteps(
+        PatSteps(
+            concat(append(steps, TestStep(list1(withPrefix(b.gbdBundle, prefix)), None)), testSteps(b.gbdResolver)),
+            List()), b.gbdResolver)
+    (:None, scope: Resolver) => fieldSteps(PatSteps(concat(steps, testSteps(scope)), List()), scope)
     # unreachable: a pattern with fields or a test is always named
-    ()                         => PatSteps(append(steps, neverStep), List())
+    () => PatSteps(append(steps, neverStep), List())
