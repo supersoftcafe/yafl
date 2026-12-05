@@ -31,194 +31,170 @@ import Bootstrap::Types::CheckTypes
 
 class [final] Diag(dFails: Set<PErr>, dWarns: Set<PErr>)
 
-# compiler.py's __collect_diagnostics, the main check included: a program
-# with no main (or two) fails here, with every other diagnostic beside it.
-# `wholeProgram`: false for statements that are not one program to build — a
-# library, or an editor's folder that may hold several (#26) — which are not
+# compiler.py's __collect_diagnostics, the main check included: a program with
+# no main (or two) fails here, with every other diagnostic beside it.
+# `wholeProgram`: false for statements that are not one program to build (a
+# library, or an editor's folder that may hold several, #26), which are not
 # counted for a main.
-fun collectDiagnostics(statements: List<PStmt>, r, enabledWarnings: Set<String>, wholeProgram: Bool): Diag
+fun collectDiagnostics(statements: List<PStmt>, r: Resolver, enabledWarnings: Set<String>, wholeProgram: Bool): Diag
+  fun checked(errs: Set<PErr>, statement: PStmt): Set<PErr>
+    ret union(errs, checkStmtKind(statement, scopeResolver(statement, r), None))
+
+  fun isMain(statement: PStmt): Bool
+    ret match(statement)
+      (function: PsFun(fRet = result: SBuiltin)) =>
+          result.sbName == "bigint" && contains(function.fName, "::main@") && isEmpty(paramLets(function.fParams))
+      () => false
+
+  fun withMainCount(errs: Set<PErr>): Set<PErr>
+    let mains = fold(statements, 0, (count, statement) => isMain(statement) ? count + 1 : count)
+    if mains == 0
+      ret add(errs, PErr(syntheticLine("none", 0, 0), "No main function found"))
+    if mains > 1
+      ret add(errs, PErr(syntheticLine("none", 0, 0), "Too many main functions defined"))
+    ret errs
+
   let untyped = _untypedParamErrors(statements, r)
   if !isEmpty(untyped)
     ret Diag(untyped, noErrs())
-  let future = _futureGlobalErrors(statements, noErrs())
+  let future = _futureGlobalErrors(statements)
   if !isEmpty(future)
     ret Diag(future, noErrs())
-  let checks0 = _stmtChecks(statements, r, noErrs())
-  # A disabled warning category (see warnings.yafl) never enters the
-  # diagnostic stream at all — not on success, not folded into a failure's
-  # combined error+warning printout either. Mirrors compiler.py's
-  # __collect_diagnostics, the single choke point every diagnostic passes
-  # through there too.
-  let checks = filter(checks0, (e2) => !e2.errWarn || contains(enabledWarnings, e2.errCategory))
-  let diagnostics = wholeProgram ? _withMainCount(statements, checks) : checks
-  let warnings = filter(diagnostics, (e2) => e2.errWarn)
-  # "not every diagnostic is a warning" — i.e. at least one real error. This
-  # used to build the warning subset and compare LENGTHS, which needed a walk
-  # of an unordered collection; asking the question directly says what it
-  # means and stops at the first counter-example.
-  if !all(diagnostics, (e2) => e2.errWarn)
+  # A disabled warning category (see warnings) never enters the diagnostic
+  # stream at all: not on success, not folded into a failure's combined
+  # printout either. Python's __collect_diagnostics is the same single choke
+  # point.
+  let checks = filter(
+      fold(statements, noErrs(), checked), (err) => !err.errWarn || contains(enabledWarnings, err.errCategory))
+  let diagnostics = wholeProgram ? withMainCount(checks) : checks
+  let warnings = filter(diagnostics, (err) => err.errWarn)
+  if !all(diagnostics, (err) => err.errWarn)
     ret Diag(diagnostics, warnings) # some real error: fail with all
   let named = _namedSpecErrors(statements, r)
   ret isEmpty(named) ? Diag(noErrs(), warnings) : Diag(named, warnings)
 
-fun _stmtChecks(ss: List<PStmt>, r: Resolver, acc: Set<PErr>): Set<PErr>
-  ret fold(ss, acc, (a, x) => union(a, checkStmt2(x, scopeResolver(x, r), None)))
 
-fun _withMainCount(statements: List<PStmt>, acc): Set<PErr>
-  let mains = _countMains(statements, 0)
-  if mains == 0
-    ret add(acc, PErr(syntheticLine("none", 0, 0), "No main function found"))
-  if mains > 1
-    ret add(acc, PErr(syntheticLine("none", 0, 0), "Too many main functions defined"))
-  ret acc
+# ── phase 1: uninferable untyped parameters ─────────────────────────────────
 
-fun _countMains(ss: List<PStmt>, n) => fold(ss, n, (a, x) => _isMainFunction(x) ? a + 1 : a)
+fun _hasUntypedTarget(targets: List<PStmt>): Bool
+  ret any(
+      targets,
+      (target) => match(target)
+        (binding: PsLet) => binding.lType is None
+        () => false)
 
-fun _isMainFunction(st)
-  ret match(st)
-    (f: PsFun) => contains(f.fName, "::main@") && _retIsBigint(f.fRet) && isEmpty(paramLets(f.fParams))
-    (o: PStmt) => false
+fun _untypedParamErrors(statements: List<PStmt>, r: Resolver): Set<PErr>
+  fun untyped(statement: PStmt): Bool
+    ret match(statement)
+      (function: PsFun) => _hasUntypedTarget(paramLets(function.fParams))
+      () => false
 
-fun _retIsBigint(sp: Spec|None)
-  ret match(sp)
-    (b: SBuiltin) => b.sbName == "bigint"
-    () => false
+  fun errors(errs: Set<PErr>, statement: PStmt): Set<PErr>
+    ret match(statement)
+      (function: PsFun) => funUntypedErrors(function, paramBodyScope(function, scopeResolver(function, r)), errs)
+      () => errs
 
-fun _untypedParamErrors(statements: List<PStmt>, r) =>
-    _hasAnyUntyped(statements) ? _untypedLoop(statements, r, noErrs()) : noErrs()
-
-fun _hasAnyUntyped(ss: List<PStmt>) => any(ss, _hasAnyUntypedStep)
-
-fun _hasAnyUntypedStep(x: PStmt)
-  ret match(x)
-    (f: PsFun) => _anyUntypedTarget(paramLets(f.fParams))
-    (o: PStmt) => false
-
-fun _anyUntypedTarget(ts: List<PStmt>) => any(ts, _anyUntypedTargetStep)
-
-fun _anyUntypedTargetStep(x: PStmt)
-  ret match(x)
-    (let2: PsLet) => match(let2.lType)
-      (t2: Spec) => false
-      () => true
-    (o: PStmt) => false
-
-fun _untypedLoop(ss: List<PStmt>, r: Resolver, acc: Set<PErr>): Set<PErr>
-  ret fold(ss, acc, (a, x) => _untypedLoopStep(a, x, r))
-
-fun _untypedLoopStep(a: Set<PErr>, x: PStmt, r: Resolver)
-  ret match(x)
-    (f: PsFun) => funUntypedErrors(f, paramBodyScope(f, scopeResolver(f, r)), a)
-    (o: PStmt) => a
+  ret any(statements, untyped) ? fold(statements, noErrs(), errors) : noErrs()
 
 # The clue comes from the BODY's hints: the converged body compiles once more.
-fun funUntypedErrors(f: PsFun, bodyR, acc: Set<PErr>)
-  if !_anyUntypedTarget(paramLets(f.fParams))
-    ret acc
-  let hints = hintsOf(compileExprOpt(f.fBody, bodyR, f.fRet))
-  ret _funUntyped(f, paramLets(f.fParams), bodyR, hints, acc)
+fun funUntypedErrors(function: PsFun, bodyScope: Resolver, errs: Set<PErr>): Set<PErr>
+  if !_hasUntypedTarget(paramLets(function.fParams))
+    ret errs
+  let hints = hintsOf(compileExprOpt(function.fBody, bodyScope, function.fRet))
 
-fun _funUntyped(f: PsFun, ts: List<PStmt>, bodyR, hints: Dict<String, List<Hint>>, acc: Set<PErr>) => fold(
-    ts, acc, (a, x) => _funUntypedStep(a, x, f, bodyR, hints))
+  fun untypedError(target: PsLet): PErr
+    let clue = isUnsettled(hints) ? unresolvedClue
+        : hintVerdict(hintsFor(hints, target.lName), bodyScope).vClue ?? "None"
+    ret PErr(
+        target.psLine,
+        "Parameter '"
+            + simpleName(target.lName)
+            + "' of '"
+            + simpleName(function.fName)
+            + "' has no type and could not be inferred — "
+            + clue)
 
-fun _funUntypedStep(a: Set<PErr>, x: PStmt, f: PsFun, bodyR, hints: Dict<String, List<Hint>>)
-  ret match(x)
-    (let2: PsLet) => match(let2.lType)
-      (t2: Spec) => a
-      () => add(a, _untypedError(f, let2, bodyR, hints))
-    (o: PStmt) => a
+  fun checked(acc: Set<PErr>, target: PStmt): Set<PErr>
+    ret match(target)
+      (binding: PsLet(lType = :None)) => match(target)
+        (untyped: PsLet) => add(acc, untypedError(untyped))
+        () => acc
+      () => acc
 
-fun _untypedError(f: PsFun, tgt: PsLet, bodyR, hints: Dict<String, List<Hint>>)
-  let clue = isUnsettled(hints) ? unresolvedClue
-      : match(hintVerdict(hintsFor(hints, tgt.lName), bodyR).vClue)
-        (c: String) => c
-        () => "None"
-  ret PErr(
-      tgt.psLine,
-      "Parameter '"
-          + simpleName(tgt.lName)
-          + "' of '"
-          + simpleName(f.fName)
-          + "' has no type and could not be inferred — "
-          + clue)
-
-fun nthOf<T>(l: List<T>, idx): T|None
-  ret head(drop(l, idx))
+  ret fold(paramLets(function.fParams), errs, checked)
 
 
 # ── phase 2: [future] on a global let ───────────────────────────────────────
 
-fun _futureGlobalErrors(ss: List<PStmt>, acc: Set<PErr>) => fold(ss, acc, _futureGlobalErrorsStep)
-
-fun _futureGlobalErrorsStep(a2: Set<PErr>, x: PStmt)
-  ret match(x)
-    (let2: PsLet) =>
-        hasAttr(let2.lAttrs, "future")
-        ? add(
-            a2,
-            PErr(
-                let2.psLine,
-                "[future] is not supported on a global let — " + "it initialises at startup; use [lazy]"))
-        : a2
-    (o: PStmt) => a2
+fun _futureGlobalErrors(statements: List<PStmt>): Set<PErr>
+  ret fold(
+      statements, noErrs(),
+      (errs, statement) => match(statement)
+        (binding: PsLet) =>
+            hasAttr(binding.lAttrs, "future")
+            ? add(
+                errs,
+                PErr(
+                    binding.psLine,
+                    "[future] is not supported on a global let — it initialises at startup; use [lazy]"))
+            : errs
+        () => errs)
 
 
 # ── phase 3 dispatch ────────────────────────────────────────────────────────
 
-fun checkStmt2(st, r, retTy: Spec|None): Set<PErr>
-  ret checkStmtKind(st, r, retTy)
-
-fun checkExprOpt(x: PExpr|None, r, expected: Spec|None)
+fun checkExprOpt(x: PExpr|None, r: Resolver, expected: Spec|None): Set<PErr>
   ret match(x)
-    (e2: PExpr) => checkExpr(e2, r, expected)
+    (present: PExpr) => checkExpr(present, r, expected)
     () => noErrs()
 
 
 # ── phase 5: the unresolved-NamedSpec scan ──────────────────────────────────
-# _find_named_specs: every SNamed the walk reaches is a type the compile loop
-# failed to resolve, its type arguments included. Each statement is walked
-# under its own scope, so a type that is there but private to another
-# namespace (#17) says so.
 
+# _find_named_specs: every SNamed the walk reaches is a type the compile loop
+# failed to resolve, its type arguments included. Each statement is walked under
+# its own scope, so a type that is there but private to another namespace (#17)
+# says so.
 fun _namedSpecErrors(statements: List<PStmt>, r: Resolver): Set<PErr>
+  fun message(named: SNamed, scope: Resolver): String
+    ret match(head(findHiddenType(scope, named.snName)))
+      (found: Found) => privateMessage(named.snName, namespaceOf(found.fName))
+      () => "Failed to resolve type '" + named.snName + "'"
+
+  fun scan(errs: Set<PErr>, scope: Resolver, sp: Spec): (s: Set<PErr>, r: Spec|None)
+    ret match(sp)
+      (named: SNamed) => (s = add(errs, PErr(named.spLine, message(named, scope))), r = None)
+      () => (s = errs, r = None)
+
   ret fold(
       statements, noErrs(),
-      (acc, st) => walkStmt(
-          st, scopeResolver(st, r), acc,
-          Walk<Set<PErr>>(
-              wkNoExpr<Set<PErr>>, wkNoStmt<Set<PErr>>, (a, r2, sp) => (s = _nsSpec(sp, a, r2), r = None))).s)
-
-fun _nsSpec(sp: Spec, acc: Set<PErr>, r: Resolver): Set<PErr>
-  ret match(sp)
-    (n: SNamed) => add(acc, PErr(n.spLine, _unresolvedTypeMessage(n, r)))
-    (o: Spec) => acc
-
-fun _unresolvedTypeMessage(n: SNamed, r: Resolver): String
-  ret match(head(findHiddenType(r, n.snName)))
-    (f: Found) => privateMessage(n.snName, namespaceOf(f.fName))
-    () => "Failed to resolve type '" + n.snName + "'"
+      (errs, statement) => walkStmt(
+          statement, scopeResolver(statement, r), errs,
+          Walk<Set<PErr>>(wkNoExpr<Set<PErr>>, wkNoStmt<Set<PErr>>, scan)).s)
 
 
 # ── printing: sorted(set(errors)) ───────────────────────────────────────────
 
-# A Set is deduped BY CONSTRUCTION, so there is no dedupe stage to run — the
-# only step left is naming an ordering, exactly as Python's
-# `sorted(set(errors))` does. errLess matches Python's dataclass field order
-# (file, line, col, message, severity).
-fun printedDiagnostics(es: Set<PErr>) => _printLoop(sortBy(es, errLess), "")
-fun _printLoop(es: List<PErr>, acc) => fold(es, acc, (a, x) => a + errStr(x) + "\n")
+# A Set is deduped BY CONSTRUCTION, so there is no dedupe stage to run, only an
+# ordering to name, exactly as Python's `sorted(set(errors))` does. errLess
+# matches Python's dataclass field order (file, line, col, message, severity).
+fun printedDiagnostics(errs: Set<PErr>): String
+  ret fold(sortBy(errs, errLess), "", (text, err) => text + errStr(err) + "\n")
 
-fun errStr(e2: PErr)
-  ret e2.errLine.plFile
+fun errStr(err: PErr): String
+  ret err.errLine.plFile
       + "["
-      + String(e2.errLine.plLine)
+      + String(err.errLine.plLine)
       + ":"
-      + String(e2.errLine.plCol)
+      + String(err.errLine.plCol)
       + "] - "
-      + (e2.errWarn ? "warning: " : "")
-      + e2.errMsg
+      + (err.errWarn ? "warning: " : "")
+      + err.errMsg
 
-fun errLess(a: PErr, b: PErr)
+fun errLess(a: PErr, b: PErr): Bool
+  fun severity(err: PErr): String
+    ret err.errWarn ? "warning" : "error"
+
   if a.errLine.plFile != b.errLine.plFile
     ret a.errLine.plFile < b.errLine.plFile
   if a.errLine.plLine != b.errLine.plLine
@@ -227,6 +203,4 @@ fun errLess(a: PErr, b: PErr)
     ret a.errLine.plCol < b.errLine.plCol
   if a.errMsg != b.errMsg
     ret a.errMsg < b.errMsg
-  ret _severityOf(a) < _severityOf(b)
-
-fun _severityOf(e2: PErr) => e2.errWarn ? "warning" : "error"
+  ret severity(a) < severity(b)
