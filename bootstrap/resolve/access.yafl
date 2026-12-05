@@ -3,21 +3,23 @@
 # receiver-side type-parameter substitutions. (The enum half —
 # enumMember and friends — currently lives with compileDot in
 # compile_expr.yafl.)
-namespace Bootstrap::Resolve
+namespace Bootstrap::Resolve::Access
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Codegen
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
-
-
 
 # The sole candidate, or None. This is exactly Bag.singleOrNone — kept as a
 # named function because the call sites read better with it.
 fun soleOf(datas: Bag<Found>) => singleOrNone(datas)
+
 
 # ── _resolve_overloads ───────────────────────────────────────────────────────
 # Partition by verdict against the expected type: definite matches (True) win
@@ -28,20 +30,17 @@ fun soleOf(datas: Bag<Found>) => singleOrNone(datas)
 # retry on the parameters alone: a call OWNS its result conversion, so a
 # candidate returning a MEMBER of the expected union is still the winner.
 
-fun resolveOverloads(r, expected: Spec|None,
-                     candidates)
+fun resolveOverloads(r, expected: Spec|None, candidates)
   if sizeAtMost(candidates, 1)
     ret Bag(candidates)
-  let survivors = partitionByVerdict(candidates, expected, r)
+  let survivors = _partitionByVerdict(candidates, expected, r)
   if !isEmpty(survivors)
     ret survivors
   ret match(expected)
     (c: SCallable) => match(c.scResult)
-      (res: Spec) => partitionByVerdict(candidates,
-                                        with c(scResult = None),
-                                        r)
-      ()          => survivors
-    ()             => survivors
+      (res: Spec) => _partitionByVerdict(candidates, with c(scResult = None), r)
+      () => survivors
+    () => survivors
 
 # Bags, not Lists: the survivors are either narrowed to a sole candidate or
 # rendered by check_expr's ambiguity message, which does
@@ -49,18 +48,17 @@ fun resolveOverloads(r, expected: Spec|None,
 # observable. add() is O(1) where append rebuilt the list every candidate.
 class [final] Verdicts(pvTrue: Bag<Found>, pvMaybe: Bag<Found>)
 
-fun partitionByVerdict(cands: List<Found>, expected: Spec|None,
-                       r)
-  let v = verdictLoop(cands, expected, r, Bag(), Bag())
+fun _partitionByVerdict(cands: List<Found>, expected: Spec|None, r)
+  let v = _verdictLoop(cands, expected, r, Bag(), Bag())
   ret isEmpty(v.pvTrue) ? v.pvMaybe : v.pvTrue
 
-fun verdictLoop(cs: List<Found>, expected: Spec|None, r, yes, maybe) =>
-  fold(cs, Verdicts(yes, maybe), (v, c) => verdictOne(v, c, expected, r))
+fun _verdictLoop(cs: List<Found>, expected: Spec|None, r, yes, maybe) => fold(
+    cs, Verdicts(yes, maybe), (v, c) => _verdictOne(v, c, expected, r))
 
-fun verdictOne(v: Verdicts, c: Found, expected: Spec|None, r): Verdicts =>
-  match(assignableEq(r, expected, candidateType(c, r)))
+fun _verdictOne(v: Verdicts, c: Found, expected: Spec|None, r): Verdicts
+  ret match(assignableEq(r, expected, _candidateType(c, r)))
     (b: Bool) => b ? with v(pvTrue = add(v.pvTrue, c)) : v
-    ()        => with v(pvMaybe = add(v.pvMaybe, c))
+    () => with v(pvMaybe = add(v.pvMaybe, c))
 
 # The candidate's EFFECTIVE type: its declaration's, with a TRAIT find's
 # interface instantiation substituted through (Plus<Int>.+ compares as
@@ -76,93 +74,93 @@ fun verdictOne(v: Verdicts, c: Found, expected: Spec|None, r): Verdicts =>
 # inference (param_inference.yafl) both read candidates through this: one asks
 # which candidate a call picks, the other what that candidate then TAKES, and
 # they must not disagree about what a candidate's signature is.
-fun candidateSignature(x: Found) => match(stmtType(x.fStmt))
-  (ty: Spec) => traitSubstituted(ty, x)
-  ()         => None
+fun candidateSignature(x: Found)
+  ret match(stmtType(x.fStmt))
+    (ty: Spec) => _traitSubstituted(ty, x)
+    () => None
 
-fun candidateType(x: Found, r: Resolver) => match(candidateSignature(x))
-  (ty: Spec) => instanceWildcarded(wildcarded(ty, x), x)
-  ()         => None
+fun _candidateType(x: Found, r: Resolver)
+  ret match(candidateSignature(x))
+    (ty: Spec) => _instanceWildcarded(_wildcarded(ty, x), x)
+    () => None
 
 # A GENERIC ambient instance's placeholders are equally the candidate's own:
 # the instance is a family, and instantiating this member can bind them to
 # whatever the use site holds.
-fun instanceWildcarded(ty, x: Found) => match(x.fInstanceParams)
-  (ns: List<String>) => isEmpty(ns)
-    ? ty
-    : substitute(ty, nameWildcards(ns, x.fStmt.psLine,
-                                   List()))
-  ()                 => ty
+fun _instanceWildcarded(ty, x: Found)
+  ret match(x.fInstanceParams)
+    (ns: List<String>) => isEmpty(ns) ? ty : substitute(ty, _nameWildcards(ns, x.fStmt.psLine, List()))
+    () => ty
 
-fun nameWildcards(ns: List<String>, lr, acc: List<Binding>) =>
-  concat(acc, map(ns, (n) => Binding(n, SNamed(lr, "$overload$wildcard", List()))))
+fun _nameWildcards(ns: List<String>, lr, acc: List<Binding>) => concat(
+    acc, map(ns, (n) => Binding(n, SNamed(lr, "$overload$wildcard", List()))))
 
 # _solve_instance_scope: bind a generic ambient instance's own placeholders
 # from the use site — the latch a generic FUNCTION candidate gets, applied to
 # the instance. The SOLVED interface scope (Sized<List<T>> ⇒
 # Sized<List<Int>>), or None while the use site can't bind every placeholder.
-fun solveInstanceScope(f: Found, own: List<String>, expected: Spec|None,
-                       r: Resolver) => match(expected)
-  (exp: Spec) => match(f.fTraitScope)
-    (ts: Spec) => match(stmtType(f.fStmt))
-      (eff: Spec) => solveAgainst(traitSubstituted(eff, f), exp, ts, own, r)
-      ()          => None
-    ()         => None
-  ()          => None
+fun solveInstanceScope(f: Found, own: List<String>, expected: Spec|None, r: Resolver)
+  ret match(expected)
+    (exp: Spec) => match(f.fTraitScope)
+      (ts: Spec) => match(stmtType(f.fStmt))
+        (eff: Spec) => _solveAgainst(_traitSubstituted(eff, f), exp, ts, own, r)
+        () => None
+      () => None
+    () => None
 
 # The use site's expected type RECEIVES the instance's member: a merge, the
 # instance's params its named holes, all of which must bind — and to concrete
 # types: ambience never serves a caller's own placeholder (USER RULING; generic
 # code states its own `where`).
-fun solveAgainst(effective, expected, ts, own: List<String>, r)
+fun _solveAgainst(effective, expected, ts, own: List<String>, r)
   let m = merge(expected, effective, map(own, (n) => MBind(n, None)), false, false, r)
   let bound = learnedBindings(m.moBinds, List())
-  ret isEmpty(m.moErrs) && bindsAll(own, bound)
-      && !any(bound, (b) => !isEmpty(placeholderNames(b.bSpec)))
-    ? substitute(ts, bound)
-    : None
+  ret isEmpty(m.moErrs) && bindsAll(own, bound) && !any(bound, (b) => !isEmpty(placeholderNames(b.bSpec)))
+      ? substitute(ts, bound)
+      : None
 
-fun bindsAll(ns: List<String>, bs: List<Binding>) => all(ns, (n) => hasBinding(bs, n))
+fun bindsAll(ns: List<String>, bs: List<Binding>) => all(ns, (n) => _hasBinding(bs, n))
+fun _hasBinding(bs: List<Binding>, name: String) => any(bs, (b) => b.bName == name)
 
-fun hasBinding(bs: List<Binding>, name: String) => any(bs, (b) => b.bName == name)
+fun _traitSubstituted(ty, x: Found)
+  ret match(traitMapping(x))
+    (m: List<Binding>) => substitute(ty, m)
+    () => ty
 
-fun traitSubstituted(ty, x: Found) => match(traitMapping(x))
-  (m: List<Binding>) => substitute(ty, m)
-  ()                 => ty
+fun traitMapping(x: Found)
+  ret match(x.fTraitScope)
+    (tsc: SClass) => ownerMapping(x.fOwner, tsc)
+    () => None
 
-fun traitMapping(x: Found) => match(x.fTraitScope)
-  (tsc: SClass) => ownerMapping(x.fOwner, tsc)
-  ()            => None
+fun ownerMapping(owner: PStmt|None, tsc: SClass)
+  ret match(owner)
+    (cls: PsClass) => paramMapping(cls.cGens, tsc.scParams)
+    () => None
 
-fun ownerMapping(owner: PStmt|None, tsc: SClass) => match(owner)
-  (cls: PsClass) => paramMapping(cls.cGens, tsc.scParams)
-  ()             => None
-
-fun wildcarded(ty, x: Found)
+fun _wildcarded(ty, x: Found)
   let gens = stmtGens(x.fStmt)
-  ret isEmpty(gens)
-    ? ty
-    : substitute(ty, wildcardBindings(gens, x.fStmt.psLine,
-                                      List()))
+  ret isEmpty(gens) ? ty : substitute(ty, _wildcardBindings(gens, x.fStmt.psLine, List()))
 
-fun wildcardBindings(gs: List<PGen>, lr, acc): List<Binding> =>
-  concat(acc, map(gs, (g) => Binding(g.genName, SNamed(lr, "$overload$wildcard", List()))))
+fun _wildcardBindings(gs: List<PGen>, lr, acc): List<Binding>
+  ret concat(acc, map(gs, (g) => Binding(g.genName, SNamed(lr, "$overload$wildcard", List()))))
 
-fun stmtGens(st) => match(st)
-  (f: PsFun)        => f.fGens
-  (l: PsLet)        => l.lGens
-  (c: PsClass)      => c.cGens
-  (e: PsEnum)       => e.eGens
-  (ta: PsTypealias) => ta.taGens
-  (o: PStmt)        => List()
+fun stmtGens(st)
+  ret match(st)
+    (f: PsFun) => f.fGens
+    (l: PsLet) => l.lGens
+    (c: PsClass) => c.cGens
+    (e: PsEnum) => e.eGens
+    (ta: PsTypealias) => ta.taGens
+    (o: PStmt) => List()
+
 
 # ── _substitute_class_type_params ────────────────────────────────────────────
 # Map the class's declared placeholders to the receiver's concrete type args
 # and rewrite them inside the field's declared type — `b: Box<Int>` reads
 # `b.value: Int`, not the bare T.
-fun substituteClassTypeParams(r: Resolver, receiver: SClass, cdecl: PsClass,
-                              fieldType) => match(fieldType)
-  (ft: Spec) => isEmpty(cdecl.cGens) || isEmpty(receiver.scParams)
-    ? fieldType
-    : substitute(ft, paramMapping(cdecl.cGens, receiver.scParams))
-  ()         => None
+fun substituteClassTypeParams(r: Resolver, receiver: SClass, cdecl: PsClass, fieldType)
+  ret match(fieldType)
+    (ft: Spec) =>
+        isEmpty(cdecl.cGens) || isEmpty(receiver.scParams) ? fieldType
+        : substitute(ft, paramMapping(cdecl.cGens, receiver.scParams))
+    () => None

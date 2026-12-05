@@ -9,7 +9,7 @@
 #    later pass. Combining bags unions the items and ANDs completeness.
 #  * A resolver is a CHAIN of scopes over one immutable statement index; each
 #    layer answers what it knows and delegates the rest outward.
-namespace Bootstrap::Resolve
+namespace Bootstrap::Resolve::Resolver
 
 import System
 import System::Containers
@@ -18,16 +18,16 @@ import Bootstrap::Ast
 import Bootstrap::Frontend
 import Bootstrap::Lower::Ast::ComplexEnums
 import Bootstrap::Lower::Ast::DeriveEq
+import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
-
 
 
 # ── names ───────────────────────────────────────────────────────────────────
 # A unique name is `path::name@hash`; queries are written without the hash.
 
 fun simpleName(name)
-  let at = lastIndexOf(name, '@')
+  let at = _lastIndexOf(name, '@')
   ret at < 0 ? name : slice(name, 0, at)
 
 # The unqualified simple name: hash suffix AND namespace path both stripped.
@@ -39,10 +39,10 @@ fun bareOfUnique(name)
 fun [tail] lastSep(s, at, best: Int): Int
   if at + 1 >= length(s)
     ret best
-  ret lastSep(s, at + 1,
-              byteAt(s, at) == ':' && byteAt(s, at + 1) == ':' ? at : best)
+  ret lastSep(s, at + 1, byteAt(s, at) == ':' && byteAt(s, at + 1) == ':' ? at : best)
 
 fun matchName(left, right) => simpleName(left) == simpleName(right)
+
 
 # ── private names (#17) ─────────────────────────────────────────────────────
 # A name that starts with `_` is private to its namespace: visible from that
@@ -55,29 +55,31 @@ fun namespaceOf(name: String): String
   let ix = lastSep(s, 0, -1)
   ret ix < 0 ? "" : slice(s, 0, ix)
 
-fun isPrivate(name: String): Bool => startsWith(bareOfUnique(name), "_")
+fun _isPrivate(name: String): Bool
+  ret startsWith(bareOfUnique(name), "_")
 
 # The same namespace, or one inside the other: `Lib` and `Lib::Inner`, never
 # `Lib` and `Library`.
-fun namespacesRelated(a: String, b: String): Bool
+fun _namespacesRelated(a: String, b: String): Bool
   ret a == b || startsWith(a, b + "::") || startsWith(b, a + "::")
 
 # Whether code in `viewer` may name `name`, declared in `ownerNs`. Every
 # statement has a namespace (`Main` by default); "" means no statement's scope
 # is in force — a lookup of already-resolved names — and sees everything.
 fun canSee(viewer: String, ownerNs: String, name: String): Bool
-  ret viewer == "" || !isPrivate(name) || namespacesRelated(viewer, ownerNs)
+  ret viewer == "" || !_isPrivate(name) || _namespacesRelated(viewer, ownerNs)
 
 fun privateMessage(name: String, ownerNs: String): String
   ret "'" + bareOfUnique(name) + "' is private to namespace " + ownerNs
 
 # The enum declaration `root` names, or None when it does not name exactly
 # one enum.
-fun findEnum(r, root: String): PsEnum|None => match(soleItem(findType(r, root)))
-  (f: Found) => match(f.fStmt)
-    (e: PsEnum) => e
-    (o: PStmt)  => None
-  ()         => None
+fun findEnum(r, root: String): PsEnum|None
+  ret match(soleItem(findType(r, root)))
+    (f: Found) => match(f.fStmt)
+      (e: PsEnum) => e
+      (o: PStmt) => None
+    () => None
 
 # A class member's DECLARED name: everything before its FIRST '@'. A member
 # is `name@hash`, and a generic class's specialised member gains a second
@@ -95,22 +97,24 @@ fun matchMemberName(left: String, right: String): Bool
 fun nameMatches(candidate: String, query: String): Bool
   ret candidate == query || startsWith(candidate, query + "@")
 
-fun lastIndexOf(s, c) => lastIndexLoop(s, 0, -1, c)
+fun _lastIndexOf(s, c) => _lastIndexLoop(s, 0, -1, c)
 
-fun [tail] lastIndexLoop(s, at, best, c): Int => at >= length(s)
-  ? best
-  : lastIndexLoop(s, at + 1, byteAt(s, at) == c ? at : best, c)
+fun [tail] _lastIndexLoop(s, at, best, c): Int
+  ret at >= length(s) ? best : _lastIndexLoop(s, at + 1, byteAt(s, at) == c ? at : best, c)
 
 # Every prefix of a name at its `@` boundaries — the index keys, so a
 # prefix-match lookup is a plain hit rather than a scan.
-fun namePrefixes(name): List<String> => prefixLoop(split(name, "@"), "", List())
+fun _namePrefixes(name): List<String>
+  ret _prefixLoop(split(name, "@"), "", List())
 
 # Every prefix of the path: the running prefix travels beside the output.
-fun prefixLoop(ps: List<String>, acc, out: List<String>) =>
-  fold(ps, (p = acc, out = out),
-       (st, s) => st.p == ""
-         ? (p = s, out = append(st.out, s))
-         : (p = st.p + "@" + s, out = append(st.out, st.p + "@" + s))).out
+fun _prefixLoop(ps: List<String>, acc, out: List<String>)
+  ret fold(
+      ps, (p = acc, out = out),
+      (st, s) =>
+          st.p == "" ? (p = s, out = append(st.out, s))
+          : (p = st.p + "@" + s, out = append(st.out, st.p + "@" + s))).out
+
 
 # ── bags ────────────────────────────────────────────────────────────────────
 
@@ -128,21 +132,20 @@ enum RScope
 # instance whose interface pattern produced this candidate — the use site may
 # bind them (the generic-function-candidate rule); empty for every other
 # provenance (Resolved.instance_params in Python).
-class [final] Found(fName: String, fStmt: PStmt, fScope: RScope,
-                    fTraitScope: Spec|None = None, fOwner: PStmt|None = None,
-                    fInstanceParams: List<String>|None = None)
+class [final] Found(fName: String, fStmt: PStmt, fScope: RScope, fTraitScope: Spec|None = None,
+    fOwner: PStmt|None = None, fInstanceParams: List<String>|None = None)
 
 class [final] Findings(bItems: List<Found>, bComplete: Bool)
-
 fun emptyFindings() => Findings(List(), true)
-
 # Nothing found YET: the search was blocked, so absence proves nothing.
 fun incompleteFindings() => Findings(List(), false)
 
 fun addFindings(a: Findings, b: Findings): Findings
   ret Findings(concat(a.bItems, b.bItems), a.bComplete && b.bComplete)
 
-fun soleItem(b: Findings): Found|None => exactly(b.bItems, 1) ? head(b.bItems) : None
+fun soleItem(b: Findings): Found|None
+  ret exactly(b.bItems, 1) ? head(b.bItems) : None
+
 
 # ── the statement index ─────────────────────────────────────────────────────
 # Built ONCE per statement set: name-prefix → statements, plus the two
@@ -155,7 +158,6 @@ fun soleItem(b: Findings): Found|None => exactly(b.bItems, 1) ? head(b.bItems) :
 # witness lookups per QUERY made resolution cost scale with the instance
 # count (self-compile 18→47 min before this memo).
 class [final] AmbEntry(amNs: List<String>, amSpec: Spec, amOwn: List<String>)
-
 # stTypesIdx/stDataIdx: the root's find answers PREBUILT once per index build
 # (Python Statements._types_index/_data_index) — the same bucket walk
 # globalFindings did per query, paid once instead of ~176M times per
@@ -172,20 +174,12 @@ class [final] AmbEntry(amNs: List<String>, amSpec: Spec, amOwn: List<String>)
 # Python ClassStatement.member_index() ("the by-name index is a dict hit",
 # base.py). Keys follow namePrefixes, so nameMatches semantics are a bucket
 # hit, exactly like the global index.
-class [final] MemberIdx(miClass: PsClass,
-                        miByKey: Dict<String, List<PStmt>>)
+class [final] MemberIdx(miClass: PsClass, miByKey: Dict<String, List<PStmt>>)
 
-class [final] Statements(stOrdered: List<PStmt>,
-                         stIndex: Dict<String, List<PStmt>>,
-                         stTraits: List<PStmt>,
-                         stInstances: List<PStmt>,
-                         stAmbient: List<AmbEntry>,
-                         stAmbientBlocked: Bool,
-                         stTypesIdx: Dict<String, Findings>,
-                         stDataIdx: Dict<String, Findings>,
-                         stBareTypes: Dict<String, Dict<String, Findings>>,
-                         stBareData: Dict<String, Dict<String, Findings>>,
-                         stMembers: Dict<String, MemberIdx>)
+class [final] Statements(stOrdered: List<PStmt>, stIndex: Dict<String, List<PStmt>>, stTraits: List<PStmt>,
+    stInstances: List<PStmt>, stAmbient: List<AmbEntry>, stAmbientBlocked: Bool, stTypesIdx: Dict<String, Findings>,
+    stDataIdx: Dict<String, Findings>, stBareTypes: Dict<String, Dict<String, Findings>>,
+    stBareData: Dict<String, Dict<String, Findings>>, stMembers: Dict<String, MemberIdx>)
 
 fun buildStatements(stmts) => buildStatements(stmts, None)
 
@@ -193,176 +187,158 @@ fun buildStatements(stmts) => buildStatements(stmts, None)
 # patterns, which continue the base's — the deduplicated list one index over
 # the combined statements would hold.
 fun buildStatements(stmts, base: RRoot|None)
-  ret withKindIndexes(withAmbient(base, indexLoop(stmts,
-                            Statements(stmts, Dict(),
-                                       List(), List(),
-                                       List(), false,
-                                       Dict(),
-                                       Dict(),
-                                       Dict(),
-                                       Dict(),
-                                       Dict()))))
+  ret _withKindIndexes(
+      _withAmbient(
+          base,
+          _indexLoop(
+              stmts, Statements(stmts, Dict(), List(), List(), List(), false, Dict(), Dict(), Dict(), Dict(), Dict()))))
 
-fun withKindIndexes(base: Statements)
+fun _withKindIndexes(base: Statements)
   # keys() answers a Set; sorted once into a walkable list (the walk order is
   # unobservable — the kind dicts are only ever queried by key).
   let ks = sort(keys(base.stIndex))
-  let types2 = kindLoop(ks, base.stIndex, true, Dict())
-  let data2 = kindLoop(ks, base.stIndex, false, Dict())
-  ret with base(stTypesIdx = types2,
-                stDataIdx = data2,
-                stBareTypes = bareView(ks, types2,
-                          Dict()),
-                stBareData = bareView(ks, data2,
-                          Dict()),
-                stMembers = memberIndex(base.stOrdered, Dict()))
+  let types2 = _kindLoop(ks, base.stIndex, true, Dict())
+  let data2 = _kindLoop(ks, base.stIndex, false, Dict())
+  ret with base(
+      stTypesIdx = types2, stDataIdx = data2, stBareTypes = _bareView(ks, types2, Dict()),
+      stBareData = _bareView(ks, data2, Dict()), stMembers = _memberIndex(base.stOrdered, Dict()))
 
-fun bareView(ks: List<String>,
-             kind: Dict<String, Findings>,
-             acc: Dict<String, Dict<String, Findings>>) =>
-  fold(ks, acc, (a, x) => contains(x, "@") ? a : bareViewAdd(a, kind, x))
+fun _bareView(ks: List<String>, kind: Dict<String, Findings>, acc: Dict<String, Dict<String, Findings>>) => fold(
+    ks, acc, (a, x) => contains(x, "@") ? a : _bareViewAdd(a, kind, x))
 
-fun bareViewAdd(acc,
-                kind: Dict<String, Findings>,
-                key): Dict<String, Dict<String, Findings>> => match(get(kind, key))
-  (f: Findings) => bareViewPut(acc, bareOfUnique(key), namespacePart(key), f)
-  ()            => acc
+fun _bareViewAdd(acc, kind: Dict<String, Findings>, key): Dict<String, Dict<String, Findings>>
+  ret match(get(kind, key))
+    (f: Findings) => _bareViewPut(acc, bareOfUnique(key), namespacePart(key), f)
+    () => acc
 
-fun bareViewPut(acc: Dict<String, Dict<String, Findings>>, bare: String,
-                ns, f) => match(get(acc, bare))
-  (inner: Dict<String, Findings>) => put(acc, bare, put(inner, ns, f))
-  ()                               => put(acc, bare,
-                                          put(Dict(), ns, f))
+fun _bareViewPut(acc: Dict<String, Dict<String, Findings>>, bare: String, ns, f)
+  ret match(get(acc, bare))
+    (inner: Dict<String, Findings>) => put(acc, bare, put(inner, ns, f))
+    () => put(acc, bare, put(Dict(), ns, f))
 
-fun memberIndex(ss: List<PStmt>, acc) =>
-  fold(ss, acc, memberIndexOne)
+fun _memberIndex(ss: List<PStmt>, acc) => fold(ss, acc, _memberIndexOne)
 
-fun memberIndexOne(acc: Dict<String, MemberIdx>, st: PStmt): Dict<String, MemberIdx> => match(st)
-  (cs: PsClass) => put(acc, cs.cName,
-                       MemberIdx(cs, memberKeys(concat(flattenParams(cs.cParams), cs.cMembers), Dict())))
-  (o: PStmt)    => acc
+fun _memberIndexOne(acc: Dict<String, MemberIdx>, st: PStmt): Dict<String, MemberIdx>
+  ret match(st)
+    (cs: PsClass) => put(
+        acc, cs.cName, MemberIdx(cs, _memberKeys(concat(flattenParams(cs.cParams), cs.cMembers), Dict())))
+    (o: PStmt) => acc
 
 # member_index: ctor params (flattened to leaf lets) PLUS body statements, in
 # declaration order — the order memberMatches walked. addKeys is the same
 # helper the global index uses, so bucket semantics match nameMatches.
-fun memberKeys(ms: List<PStmt>, acc: Dict<String, List<PStmt>>) =>
-  fold(ms, acc, (a, x) => stmtName(x) == "" ? a : addKeys(a, namePrefixes(stmtName(x)), x))
+fun _memberKeys(ms: List<PStmt>, acc: Dict<String, List<PStmt>>) => fold(
+    ms, acc, (a, x) => stmtName(x) == "" ? a : _addKeys(a, _namePrefixes(stmtName(x)), x))
 
 # The per-pass member index, when the root carries one; a miss (direct RRoot
 # builder, or a class spelling the canonical key does not cover) derives per
 # query as before.
-fun [tail] memberIdxHook(r, className) => match(r)
-  (root: RRoot)    => rootMemberIdx(root, className)
-  (l: RLayer)      => memberIdxHook(l.rlParent, className)
+fun [tail] memberIdxHook(r, className)
+  ret match(r)
+    (root: RRoot) => _rootMemberIdx(root, className)
+    (l: RLayer) => memberIdxHook(l.rlParent, className)
 
 # Per key, the kind walk REUSES globalLoop — the exact per-query filter — so
 # the prebuilt answers cannot diverge from what the query path produced.
-fun kindLoop(ks: List<String>,
-             index: Dict<String, List<PStmt>>,
-             wantType,
-             acc: Dict<String, Findings>) =>
-  fold(ks, acc, (a, x) => kindPut(a, x, get(index, x), wantType))
+fun _kindLoop(ks: List<String>, index: Dict<String, List<PStmt>>, wantType, acc: Dict<String, Findings>) => fold(
+    ks, acc, (a, x) => _kindPut(a, x, get(index, x), wantType))
 
-fun kindPut(acc, key: String,
-            bucket: List<PStmt>|None, wantType)
+fun _kindPut(acc, key: String, bucket: List<PStmt>|None, wantType)
   let found = match(bucket)
-    (b: List<PStmt>) => globalLoop(b, wantType, List())
-    ()               => List()
+    (b: List<PStmt>) => _globalLoop(b, wantType, List())
+    () => List()
   ret isEmpty(found) ? acc : put(acc, key, Findings(found, true))
 
-fun withAmbient(below: RRoot|None, base: Statements)
+fun _withAmbient(below: RRoot|None, base: Statements)
   let seed = match(below)
     (b: RRoot) => AmbBuilt(b.rrStmts.stAmbient, b.rrStmts.stAmbientBlocked)
-    ()         => AmbBuilt(List(), false)
-  let amb = buildAmbient(base.stInstances,
-                         List(), false)
-  ret with base(stAmbient = dedupeAmb(amb.abEntries, seed.abEntries),
-                stAmbientBlocked = amb.abBlocked || seed.abBlocked)
+    () => AmbBuilt(List(), false)
+  let amb = _buildAmbient(base.stInstances, List(), false)
+  ret with base(
+      stAmbient = _dedupeAmb(amb.abEntries, seed.abEntries), stAmbientBlocked = amb.abBlocked || seed.abBlocked)
 
 # (spec, own) dedupe, once per pass — two identical instances collapse to
 # ONE search entry (Python's per-query `add` set), whichever namespaces they
 # came from: the entry keeps the UNION of namespaces and is in scope when
 # any of them is imported.
-fun dedupeAmb(es: List<AmbEntry>, acc: List<AmbEntry>) =>
-  fold(es, acc, (a, x) => mergeAmb(a, x, List(), false))
+fun _dedupeAmb(es: List<AmbEntry>, acc: List<AmbEntry>) => fold(es, acc, (a, x) => _mergeAmb(a, x, List(), false))
 
 # Entries keep their order: it is the order the "Candidates:" message lists
 # them in. An unmerged entry goes on the end.
 # `x` merged into the entry with its (spec, own), or appended when none has.
-fun mergeAmb(es: List<AmbEntry>, x: AmbEntry, out: List<AmbEntry>, merged) =>
-  fold(es, (out = out, merged = merged),
-       (st, e) =>
-         eqSpec(e.amSpec, x.amSpec) && eqNameList(e.amOwn, x.amOwn)
-           ? (out = append(st.out, with e(amNs = mergeNames(e.amNs, x.amNs))), merged = true)
-           : (out = append(st.out, e), merged = st.merged))
-    |> (st) => st.merged ? st.out : append(st.out, x)
+fun _mergeAmb(es: List<AmbEntry>, x: AmbEntry, out: List<AmbEntry>, merged)
+  ret fold(
+      es, (out = out, merged = merged),
+      (st, e) =>
+          eqSpec(e.amSpec, x.amSpec) && eqNameList(e.amOwn, x.amOwn)
+          ? (out = append(st.out, with e(amNs = _mergeNames(e.amNs, x.amNs))), merged = true)
+          : (out = append(st.out, e), merged = st.merged))
+      |> (st) => st.merged ? st.out : append(st.out, x)
 
 class [final] AmbBuilt(abEntries: List<AmbEntry>, abBlocked: Bool)
+fun _buildAmbient(ts: List<PStmt>, acc, blocked) => fold(ts, AmbBuilt(acc, blocked), _buildAmbientStep)
 
-fun buildAmbient(ts: List<PStmt>, acc, blocked) =>
-  fold(ts, AmbBuilt(acc, blocked), buildAmbientStep)
-
-fun buildAmbientStep(b: AmbBuilt, st: PStmt) => match(st)
-  (ti: PsTraitInstance) => ti.tiAmbient ? buildAmbientOne(ti, b) : b
-  (o: PStmt)            => b
+fun _buildAmbientStep(b: AmbBuilt, st: PStmt)
+  ret match(st)
+    (ti: PsTraitInstance) => ti.tiAmbient ? _buildAmbientOne(ti, b) : b
+    (o: PStmt) => b
 
 # First-class instances carry the pattern DIRECTLY — no witness lookup,
 # no parent substitution (TraitInstanceStatement, __build_ambient_patterns).
-fun buildAmbientOne(ti: PsTraitInstance, b: AmbBuilt) => match(ti.tiPattern)
-  (n: SNamed) => with b(abBlocked = true)
-  (c: SClass) => anyNamed(c.scParams)
-    ? with b(abBlocked = true)
-    : with b(abEntries = append(b.abEntries, AmbEntry(List<String>(namespacePart(ti.tiName)),
-                                           ti.tiPattern,
-                                           genNames(ti.tiGens, List()))))
-  (o: Spec)   => b
+fun _buildAmbientOne(ti: PsTraitInstance, b: AmbBuilt)
+  ret match(ti.tiPattern)
+    (n: SNamed) => with b(abBlocked = true)
+    (c: SClass) =>
+        anyNamed(c.scParams) ? with b(abBlocked = true)
+        : with b(
+            abEntries = append(
+                b.abEntries,
+                AmbEntry(List<String>(namespacePart(ti.tiName)), ti.tiPattern, genNames(ti.tiGens, List()))))
+    (o: Spec) => b
 
-fun indexLoop(ss: List<PStmt>, acc) => fold(ss, acc, indexOne)
+fun _indexLoop(ss: List<PStmt>, acc) => fold(ss, acc, _indexOne)
 
-fun indexOne(acc, st)
+fun _indexOne(acc, st)
   let name = stmtName(st)
   if name == ""
-    ret acc                              # imports/namespaces carry no name
-  let withName = addPrefixes(acc, name, st)
-  ret classify(withName, st, name)
+    ret acc # imports/namespaces carry no name
+  let withName = _addPrefixes(acc, name, st)
+  ret _classify(withName, st, name)
 
-fun addPrefixes(acc: Statements, name, st)
-  ret with acc(stIndex = addKeys(acc.stIndex, namePrefixes(name), st))
+fun _addPrefixes(acc: Statements, name, st) => with acc(stIndex = _addKeys(acc.stIndex, _namePrefixes(name), st))
+fun _addKeys(d: Dict<String, List<PStmt>>, ks: List<String>, st) => fold(ks, d, (a, x) => _putUnder(a, x, st))
 
-fun addKeys(d: Dict<String, List<PStmt>>, ks: List<String>, st) =>
-  fold(ks, d, (a, x) => putUnder(a, x, st))
-
-fun putUnder(d: Dict<String, List<PStmt>>, key: String,
-             st) => match(get(d, key))
-  # Declaration order within a bucket: it is the candidate order overload
-  # resolution and the "Candidates:" message both see.
-  (prev: List<PStmt>) => put(d, key, append(prev, st))
-  ()                  => put(d, key, prepend(st, List()))
+fun _putUnder(d: Dict<String, List<PStmt>>, key: String, st)
+  ret match(get(d, key))
+    # Declaration order within a bucket: it is the candidate order overload
+    # resolution and the "Candidates:" message both see.
+    (prev: List<PStmt>) => put(d, key, append(prev, st))
+    () => put(d, key, prepend(st, List()))
 
 # Enum VARIANTS are indexed too (a variant name resolves) but are not part of
 # iteration; `[trait]` lets are precomputed.
-fun classify(acc, st, name: String) => match(st)
-  (e: PsEnum) => indexVariants(acc, e.eVariants)
-  (l: PsLet)  => hasAttr(l.lAttrs, "trait")
-    ? with acc(stTraits = append(acc.stTraits, st))
-    : acc
-  (ti: PsTraitInstance) => with acc(stInstances = append(acc.stInstances, st))
-  (o: PStmt)  => acc
+fun _classify(acc, st, name: String)
+  ret match(st)
+    (e: PsEnum) => _indexVariants(acc, e.eVariants)
+    (l: PsLet) => hasAttr(l.lAttrs, "trait") ? with acc(stTraits = append(acc.stTraits, st)) : acc
+    (ti: PsTraitInstance) => with acc(stInstances = append(acc.stInstances, st))
+    (o: PStmt) => acc
 
-fun indexVariants(acc: Statements, vs: List<PStmt>) =>
-  fold(vs, acc, indexVariant)
+fun _indexVariants(acc: Statements, vs: List<PStmt>) => fold(vs, acc, _indexVariant)
 
-fun indexVariant(acc, v): Statements => match(v)
-  (e: PsEnum) => indexVariants(addPrefixes(acc, e.eName, v), e.eVariants)
-  (o: PStmt)  => acc
+fun _indexVariant(acc, v): Statements
+  ret match(v)
+    (e: PsEnum) => _indexVariants(_addPrefixes(acc, e.eName, v), e.eVariants)
+    (o: PStmt) => acc
 
-fun hasAttr(attrs: List<PAttr>, name: String) => attrLoop(attrs, name)
+fun hasAttr(attrs: List<PAttr>, name: String) => _attrLoop(attrs, name)
+fun _attrLoop(as2: List<PAttr>, name: String) => any(as2, (x) => x.attrName == name)
 
-fun attrLoop(as2: List<PAttr>, name: String) => any(as2, (x) => x.attrName == name)
+fun lookup(idx: Statements, query: String): List<PStmt>
+  ret match(get(idx.stIndex, query))
+    (found: List<PStmt>) => found
+    () => List()
 
-fun lookup(idx: Statements, query: String): List<PStmt> => match(get(idx.stIndex, query))
-  (found: List<PStmt>) => found
-  ()                   => List()
 
 # ── the resolver chain ──────────────────────────────────────────────────────
 # Each layer answers what it knows and delegates outward. The root holds the
@@ -394,18 +370,15 @@ enum Resolver
   # ResolverRoot.derives_equality's lazy set) — which top-level enums bring a
   # derived BasicEquality instance on this pass. Like rrComplex, a closure over
   # a lazy value, so a pass that never compiles an enum never computes it.
-  enum RRoot(rrComplex: (:String): Bool,
-             rrDerivesEq: (:String): Bool,
-             rrStmts: Statements,
-             rrDiscriminators: Dict<String, Int>|None = None, rrOptLevel: Int = 0,
-             rrEnumFields: Dict<String, List<SField>>|None = None,
-             rrBoxedLeaves: Set<String>|None = None,
-             rrMerged: Dict<String, MergedOut>|None = None,
-             rrBase: RRoot|None = None)
+  enum RRoot(rrComplex: (:String): Bool, rrDerivesEq: (:String): Bool, rrStmts: Statements,
+      rrDiscriminators: Dict<String, Int>|None = None, rrOptLevel: Int = 0,
+      rrEnumFields: Dict<String, List<SField>>|None = None, rrBoxedLeaves: Set<String>|None = None,
+      rrMerged: Dict<String, MergedOut>|None = None, rrBase: RRoot|None = None)
+
   # A layer over a parent resolver (Python DelegatingResolver): what a layer
   # does not answer itself, its parent does.
   enum RLayer(rlParent: Resolver)
-    enum RData(rdNames: List<Found>)     # locals in scope
+    enum RData(rdNames: List<Found>) # locals in scope
     # A declaration's generic params, and the `where` constraints it states
     # over them: inside the declaration — its signature as much as its body —
     # a use may assume they hold.
@@ -423,8 +396,7 @@ enum Resolver
     # rtEntries/rtBlocked: the DEDUPLICATED trait-search entries (where-clause
     # specs + ambient patterns), built ONCE at traitScope construction — per
     # QUERY construction paid an O(entries²) structural dedupe on every name.
-    enum RTraits(rtWheres: List<Spec>, rtEntries: List<TraitEntry>,
-                 rtBlocked: Bool)
+    enum RTraits(rtWheres: List<Spec>, rtEntries: List<TraitEntry>, rtBlocked: Bool)
     # A class BODY's scope (ClassStatement.__find_locals): the class's own
     # members — fields and methods, MEMBER-scoped — plus `this`, SHADOWING the
     # enclosing scope like any local layer. No trait data here: each method
@@ -439,24 +411,22 @@ enum Resolver
     # versa) so this file need not carry two near-identical cases.
     enum RGen(rgFrame: GenFrame)
 
-fun findData(r, query): Findings => match(r)
-  (root: RRoot) => rootFindings(root, query, false)
-  # Lexical SHADOWING (ResolverData): a name bound at this scope hides the
-  # same name in every enclosing scope — the parent is consulted only on a
-  # miss. Merging instead would poison a complete local hit with an
-  # enclosing trait layer's INCOMPLETE, or read as ambiguity.
-  (d: RData)    => localsFirst(matchingFound(d.rdNames, query),
-                               d.rlParent, query)
-  (sc: RScopes) => scopedFindings(sc, query, false)
-  (tr: RTraits) => addFindings(traitFindings(tr, query, tr.rlParent),
-                           findData(tr.rlParent, query))
-  (cb: RClassBody) => classBodyFindings(cb, query)
-  (l: RLayer)      => findData(l.rlParent, query)
+fun findData(r, query): Findings
+  ret match(r)
+    (root: RRoot) => _rootFindings(root, query, false)
+    # Lexical SHADOWING (ResolverData): a name bound at this scope hides the
+    # same name in every enclosing scope — the parent is consulted only on a
+    # miss. Merging instead would poison a complete local hit with an
+    # enclosing trait layer's INCOMPLETE, or read as ambiguity.
+    (d: RData) => _localsFirst(_matchingFound(d.rdNames, query), d.rlParent, query)
+    (sc: RScopes) => _scopedFindings(sc, query, false)
+    (tr: RTraits) => addFindings(traitFindings(tr, query, tr.rlParent), findData(tr.rlParent, query))
+    (cb: RClassBody) => _classBodyFindings(cb, query)
+    (l: RLayer) => findData(l.rlParent, query)
 
 # A root over no statements: Python's `ResolverRoot([])`, for a lowering
 # stage that has no scope to offer.
 fun emptyResolver() => RRoot((root) => false, (name) => false, buildStatements(List<PStmt>()))
-
 # The one empty root, built once: the scope every scope-free walk starts from.
 let emptyResolverGlobal: Resolver = emptyResolver()
 
@@ -483,19 +453,20 @@ fun rootResolver(statements: List<PStmt>, base: RRoot|None): RRoot
   # The derived-equality analysis reads only type lookups, so a plain root
   # over the same index serves it (the full root cannot name itself here).
   let plain = RRoot((root) => false, (name) => false, indexed, None, 0, None, None, None, base)
-  let program = allStatements(plain)
+  let program = _allStatements(plain)
   let breakers = computeBreakers(program)
   let derivable = derivableEnums(program, plain)
   ret RRoot(
       (root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
       fold(statements, Dict<String, List<SField>>(), enumFields), None, mergedMembersTable(indexed, base), base)
 
-fun findType(r, query): Findings => match(r)
-  (root: RRoot) => rootFindings(root, query, true)
-  (t2: RTypes)  => addFindings(matchingFound(t2.rtNames, query),
-                           findType(t2.rlParent, query))
-  (sc: RScopes) => scopedFindings(sc, query, true)
-  (l: RLayer)   => findType(l.rlParent, query)
+fun findType(r, query): Findings
+  ret match(r)
+    (root: RRoot) => _rootFindings(root, query, true)
+    (t2: RTypes) => addFindings(_matchingFound(t2.rtNames, query), findType(t2.rlParent, query))
+    (sc: RScopes) => _scopedFindings(sc, query, true)
+    (l: RLayer) => findType(l.rlParent, query)
+
 
 # ── implicit [where] specs ──────────────────────────────────────────────────
 # get_implicit_where_specs: each namespace-scope layer MERGES its names on the
@@ -509,53 +480,55 @@ fun findType(r, query): Findings => match(r)
 # filtered per query site — the walk only collects the in-scope namespaces.
 # get_trait_instances: pre-lowering first-class instances (constraint
 # discharge and droppability read these before lower_instances runs).
-fun [tail] traitInstanceStmts(r) => match(r)
-  (root: RRoot)    => rootInstances(root)
-  (l: RLayer)      => traitInstanceStmts(l.rlParent)
+fun [tail] traitInstanceStmts(r)
+  ret match(r)
+    (root: RRoot) => _rootInstances(root)
+    (l: RLayer) => traitInstanceStmts(l.rlParent)
 
 # DERIVED is_complex: walk to the root resolver and ask its breaker
 # analysis (identity vs state — no stamps anywhere). Mirror of
 # Python Resolver.is_complex_root.
-fun [tail] isComplexRoot(r, root2) => match(r)
-  (root: RRoot)    => root.rrComplex(root2)
-  (l: RLayer)      => isComplexRoot(l.rlParent, root2)
+fun [tail] isComplexRoot(r, root2)
+  ret match(r)
+    (root: RRoot) => root.rrComplex(root2)
+    (l: RLayer) => isComplexRoot(l.rlParent, root2)
 
 # DERIVED equality: walk to the root resolver and ask its per-pass analysis.
 # Mirror of Python Resolver.derives_equality.
-fun [tail] derivesEquality(r, name) => match(r)
-  (root: RRoot)    => root.rrDerivesEq(name)
-  (l: RLayer)      => derivesEquality(l.rlParent, name)
+fun [tail] derivesEquality(r, name)
+  ret match(r)
+    (root: RRoot) => root.rrDerivesEq(name)
+    (l: RLayer) => derivesEquality(l.rlParent, name)
 
 # The one place the (root, leaf) pair becomes a Dict key (shared by the
 # analysis writer in complex_enums.yafl and the reader below).
-fun boxedLeafKey(root, leaf): String => root + "|" + leaf
+fun boxedLeafKey(root, leaf): String
+  ret root + "|" + leaf
 
 # DERIVED per-leaf boxing decision (the enum-encoding principle): walk to
 # the root resolver and ask its threshold analysis. Mirror of Python
 # Resolver.is_boxed_leaf; None (non-generate roots) boxes nothing.
-fun [tail] isBoxedLeaf(r, root2, leaf) => match(r)
-  (root: RRoot)    => match(root.rrBoxedLeaves)
-    (boxed: Set<String>) => contains(boxed, boxedLeafKey(root2, leaf))
-    ()                        => false
-  (l: RLayer)      => isBoxedLeaf(l.rlParent, root2, leaf)
+fun [tail] isBoxedLeaf(r, root2, leaf)
+  ret match(r)
+    (root: RRoot) => match(root.rrBoxedLeaves)
+      (boxed: Set<String>) => contains(boxed, boxedLeafKey(root2, leaf))
+      () => false
+    (l: RLayer) => isBoxedLeaf(l.rlParent, root2, leaf)
 
-fun ambientEntries(r) => ambEntryWalk(r, List())
+fun ambientEntries(r) => _ambEntryWalk(r, List())
 
-fun [tail] ambEntryWalk(r, scopes: List<String>) => match(r)
-  (root: RRoot) => isEmpty(scopes)
-    ? AmbEntries(List(), false)
-    : AmbEntries(ambFilter(root.rrStmts.stAmbient, scopes,
-                           List()),
-                 root.rrStmts.stAmbientBlocked)
-  (sc: RScopes)    => ambEntryWalk(sc.rlParent, mergeNames(scopes, sc.rsNames))
-  (l: RLayer)      => ambEntryWalk(l.rlParent, scopes)
+fun [tail] _ambEntryWalk(r, scopes: List<String>)
+  ret match(r)
+    (root: RRoot) =>
+        isEmpty(scopes) ? AmbEntries(List(), false)
+        : AmbEntries(_ambFilter(root.rrStmts.stAmbient, scopes, List()), root.rrStmts.stAmbientBlocked)
+    (sc: RScopes) => _ambEntryWalk(sc.rlParent, _mergeNames(scopes, sc.rsNames))
+    (l: RLayer) => _ambEntryWalk(l.rlParent, scopes)
 
-fun ambFilter(es: List<AmbEntry>, scopes: List<String>, acc: List<TraitEntry>) =>
-  fold(es, acc, (a, x) => anyInScopes(x.amNs, scopes)
-    ? append(a, TraitEntry(x.amSpec, x.amOwn))
-    : a)
+fun _ambFilter(es: List<AmbEntry>, scopes: List<String>, acc: List<TraitEntry>) => fold(
+    es, acc, (a, x) => _anyInScopes(x.amNs, scopes) ? append(a, TraitEntry(x.amSpec, x.amOwn)) : a)
 
-fun anyInScopes(ns: List<String>, scopes: List<String>) => any(ns, (x) => contains(scopes, x))
+fun _anyInScopes(ns: List<String>, scopes: List<String>) => any(ns, (x) => contains(scopes, x))
 
 # Everything before the LAST '::' (Python name.rpartition('::')[0]).
 fun namespacePart(name)
@@ -566,132 +539,134 @@ fun namespacePart(name)
 # supplies it, precomputed eagerly per pass — the stAmbient pattern). A root
 # built without one answers None and readers derive per query as before; a
 # table MISS is a pruned root, whose fields are empty either way.
-fun [tail] enumFieldsHook(r, root: String) => match(r)
-  (rt2: RRoot)     => match(rt2.rrEnumFields)
-    (d: Dict<String, List<SField>>) => enumFieldsAt(d, root, rt2.rrBase)
-    ()                                => None
-  (l: RLayer)      => enumFieldsHook(l.rlParent, root)
+fun [tail] enumFieldsHook(r, root: String)
+  ret match(r)
+    (rt2: RRoot) => match(rt2.rrEnumFields)
+      (d: Dict<String, List<SField>>) => _enumFieldsAt(d, root, rt2.rrBase)
+      () => None
+    (l: RLayer) => enumFieldsHook(l.rlParent, root)
 
 # A miss in this layer's table is the base's enum, or a pruned root (no
 # fields to resolve against).
-fun enumFieldsAt(d: Dict<String, List<SField>>, root: String,
-                 base: RRoot|None): List<SField> => match(get(d, root))
-  (fs: List<SField>) => fs
-  ()                 => match(base)
-    (b: RRoot) => enumFieldsHook(b, root) ?? List()
-    ()         => List()
+fun _enumFieldsAt(d: Dict<String, List<SField>>, root: String, base: RRoot|None): List<SField>
+  ret match(get(d, root))
+    (fs: List<SField>) => fs
+    () => match(base)
+      (b: RRoot) => enumFieldsHook(b, root) ?? List()
+      () => List()
 
 # get_traits: every `[trait]` let in the statement set (precomputed by the
 # index) — no scope filter, exactly like Python's root.
-fun [tail] traitLets(r) => match(r)
-  (root: RRoot)    => rootTraits(root)
-  (l: RLayer)      => traitLets(l.rlParent)
+fun [tail] traitLets(r)
+  ret match(r)
+    (root: RRoot) => _rootTraits(root)
+    (l: RLayer) => traitLets(l.rlParent)
 
 # get_where_clauses: the `where` constraints in scope — every enclosing
 # declaration's: what a use inside it may assume holds.
-fun whereClauses(r): List<Spec> => match(r)
-  (root: RRoot)    => List<Spec>()
-  (t2: RTypes)     => concat(t2.rtWheres, whereClauses(t2.rlParent))
-  (l: RLayer)      => whereClauses(l.rlParent)
+fun whereClauses(r): List<Spec>
+  ret match(r)
+    (root: RRoot) => List<Spec>()
+    (t2: RTypes) => concat(t2.rtWheres, whereClauses(t2.rlParent))
+    (l: RLayer) => whereClauses(l.rlParent)
 
 # Dedupe preserving FIRST-SEEN order: a Set answers "have I seen this" in
 # O(log n) where scanning the accumulator was O(n) per element, and the list
 # keeps the order the Set cannot.
-fun mergeNames(acc: List<String>, ns: List<String>)
-  ret mergeNamesB(acc, Set(acc), ns)
+fun _mergeNames(acc: List<String>, ns: List<String>) => _mergeNamesB(acc, Set(acc), ns)
 
-fun mergeNamesB(out: List<String>, seen: Set<String>, ns: List<String>) =>
-  fold(ns, (out = out, seen = seen),
-       (st, n) => contains(st.seen, n)
-         ? st
-         : (out = append(st.out, n), seen = add(st.seen, n))).out
+fun _mergeNamesB(out: List<String>, seen: Set<String>, ns: List<String>)
+  ret fold(
+      ns, (out = out, seen = seen),
+      (st, n) => contains(st.seen, n) ? st : (out = append(st.out, n), seen = add(st.seen, n))).out
 
 # The parent's answer, PLUS the answer under each in-scope namespace — but only
 # for a name that is still unqualified (no `::`) and unhashed (no `@`). The
 # per-namespace root round trips (one query-string build + one root query
 # each) are replaced by ONE filtered bare-index lookup at the root: same
 # bags, same namespace-then-declaration order (Python AddScopeResolution).
-fun scopedFindings(sc: RScopes, query: String, wantType: Bool): Findings
-  ret visibleFindings(sc, query, allScopedFindings(sc, query, wantType))
+fun _scopedFindings(sc: RScopes, query: String, wantType: Bool): Findings
+  ret _visibleFindings(sc, query, _allScopedFindings(sc, query, wantType))
 
-fun allScopedFindings(sc: RScopes, query: String, wantType: Bool): Findings
-  let direct = wantType ? findType(sc.rlParent, query)
-                        : findData(sc.rlParent, query)
-  ret contains(query, "::") || contains(query, "@")
-    ? direct
-    : joinFindings(direct,
-                   bareScoped(sc.rlParent, query, wantType, sc.rsNames))
+fun _allScopedFindings(sc: RScopes, query: String, wantType: Bool): Findings
+  let direct = wantType ? findType(sc.rlParent, query) : findData(sc.rlParent, query)
+  ret contains(query, "::") || contains(query, "@") ? direct
+      : _joinFindings(direct, _bareScoped(sc.rlParent, query, wantType, sc.rsNames))
 
 # Only a name AS WRITTEN is subject to privacy: a resolved unique name (it
 # carries `@`) is an identity already checked where it was written.
-fun visibleFindings(sc: RScopes, query: String, found: Findings): Findings
-  if contains(query, "@") || all(found.bItems, (x) => scopeSees(sc, x))
+fun _visibleFindings(sc: RScopes, query: String, found: Findings): Findings
+  if contains(query, "@") || all(found.bItems, (x) => _scopeSees(sc, x))
     ret found
-  ret with found(bItems = filter(found.bItems, (x) => scopeSees(sc, x)))
+  ret with found(bItems = filter(found.bItems, (x) => _scopeSees(sc, x)))
 
-fun scopeSees(sc: RScopes, x: Found): Bool => canSee(sc.rsViewer, namespaceOf(x.fName), x.fName)
+fun _scopeSees(sc: RScopes, x: Found): Bool
+  ret canSee(sc.rsViewer, namespaceOf(x.fName), x.fName)
 
 # The private candidates for a WRITTEN name that the viewer cannot see: what
 # findType/findData left out. Only a diagnostic reads these, to say why a name
 # did not resolve.
-fun findHiddenData(r: Resolver, query: String): List<Found> => hiddenFindings(r, query, false)
+fun findHiddenData(r: Resolver, query: String): List<Found>
+  ret _hiddenFindings(r, query, false)
 
-fun findHiddenType(r: Resolver, query: String): List<Found> => hiddenFindings(r, query, true)
+fun findHiddenType(r: Resolver, query: String): List<Found>
+  ret _hiddenFindings(r, query, true)
 
-fun [tail] hiddenFindings(r: Resolver, query: String, wantType: Bool): List<Found> => match(r)
-  (root: RRoot)    => List()
-  (sc: RScopes)    => contains(query, "@")
-    ? List()
-    : filter(allScopedFindings(sc, query, wantType).bItems, (x) => !scopeSees(sc, x))
-  (l: RLayer)      => hiddenFindings(l.rlParent, query, wantType)
+fun [tail] _hiddenFindings(r: Resolver, query: String, wantType: Bool): List<Found>
+  ret match(r)
+    (root: RRoot) => List()
+    (sc: RScopes) =>
+        contains(query, "@") ? List()
+        : filter(_allScopedFindings(sc, query, wantType).bItems, (x) => !_scopeSees(sc, x))
+    (l: RLayer) => _hiddenFindings(l.rlParent, query, wantType)
 
 # The namespace whose code is being resolved; "" where no statement's scope is
 # in force.
-fun [tail] viewerNamespace(r: Resolver): String => match(r)
-  (root: RRoot)    => ""
-  (sc: RScopes)    => sc.rsViewer
-  (l: RLayer)      => viewerNamespace(l.rlParent)
+fun [tail] viewerNamespace(r: Resolver): String
+  ret match(r)
+    (root: RRoot) => ""
+    (sc: RScopes) => sc.rsViewer
+    (l: RLayer) => viewerNamespace(l.rlParent)
 
 # addFindings without the allocation when either side is a complete empty —
 # the overwhelmingly common shapes here.
-fun joinFindings(a, b): Findings
+fun _joinFindings(a, b): Findings
   if isEmpty(a.bItems) && a.bComplete
     ret b
   if isEmpty(b.bItems) && b.bComplete
     ret a
   ret addFindings(a, b)
 
-fun [tail] bareScoped(r, bare: String, wantType,
-                      namespaces: List<String>): Findings => match(r)
-  (root: RRoot)    => bareAtRoot(root, bare, wantType, namespaces)
-  (l: RLayer)      => bareScoped(l.rlParent, bare, wantType, namespaces)
+fun [tail] _bareScoped(r, bare: String, wantType, namespaces: List<String>): Findings
+  ret match(r)
+    (root: RRoot) => _bareAtRoot(root, bare, wantType, namespaces)
+    (l: RLayer) => _bareScoped(l.rlParent, bare, wantType, namespaces)
 
-fun bareAtRoot(root: RRoot, bare: String, wantType,
-               namespaces: List<String>): Findings => match(root.rrBase)
-  (b: RRoot) => fold(namespaces, emptyFindingsGlobal,
-                     (a, n) => joinFindings(a, joinFindings(bareAtRoot(b, bare, wantType, List(n)),
-                                                            bareOwn(root, bare, wantType, List(n)))))
-  ()         => bareOwn(root, bare, wantType, namespaces)
+fun _bareAtRoot(root: RRoot, bare: String, wantType, namespaces: List<String>): Findings
+  ret match(root.rrBase)
+    (b: RRoot) => fold(
+        namespaces, emptyFindingsGlobal,
+        (a, n) => _joinFindings(
+            a, _joinFindings(_bareAtRoot(b, bare, wantType, List(n)), _bareOwn(root, bare, wantType, List(n)))))
+    () => _bareOwn(root, bare, wantType, namespaces)
 
 # Scope order outranks layer order (bareAtRoot): the merged answer lists
 # namespace by namespace, and within each the base's declarations precede
 # this layer's.
-fun bareOwn(root: RRoot, bare: String, wantType,
-            namespaces: List<String>)
-  ret match(get(wantType ? root.rrStmts.stBareTypes : root.rrStmts.stBareData,
-                bare))
-    (inner: Dict<String, Findings>) => underScopes(namespaces, inner,
-                                                   emptyFindingsGlobal)
-    ()                               => emptyFindingsGlobal
+fun _bareOwn(root: RRoot, bare: String, wantType, namespaces: List<String>)
+  ret match(get(wantType ? root.rrStmts.stBareTypes : root.rrStmts.stBareData, bare))
+    (inner: Dict<String, Findings>) => _underScopes(namespaces, inner, emptyFindingsGlobal)
+    () => emptyFindingsGlobal
 
 # Sum the per-namespace bags in scope order; the single-hit case returns the
 # shared bag (Python resolver._under).
-fun underScopes(ns: List<String>, inner: Dict<String, Findings>, acc) =>
-  fold(ns, acc, (a, n) => underAdd(a, get(inner, n)))
+fun _underScopes(ns: List<String>, inner: Dict<String, Findings>, acc) => fold(
+    ns, acc, (a, n) => _underAdd(a, get(inner, n)))
 
-fun underAdd(acc, hit: Findings|None) => match(hit)
-  (f: Findings) => joinFindings(acc, f)
-  ()            => acc
+fun _underAdd(acc, hit: Findings|None)
+  ret match(hit)
+    (f: Findings) => _joinFindings(acc, f)
+    () => acc
 
 # The shared miss answer (Python's module-level EMPTY): the query path must
 # not allocate.
@@ -701,50 +676,55 @@ let emptyFindingsGlobal = Findings(List(), true)
 # it declares a TYPE (class/interface/enum/typealias) or DATA (fun/let) —
 # PREBUILT per key at index build (withKindIndexes), so a query is one dict
 # hit returning a shared Findings.
-fun rootFindings(root: RRoot, query: String, wantType: Bool): Findings
-  let own = globalFindings(root.rrStmts, query, wantType)
+fun _rootFindings(root: RRoot, query: String, wantType: Bool): Findings
+  let own = _globalFindings(root.rrStmts, query, wantType)
   ret match(root.rrBase)
-    (b: RRoot) => joinFindings(rootFindings(b, query, wantType), own)
-    ()         => own
+    (b: RRoot) => _joinFindings(_rootFindings(b, query, wantType), own)
+    () => own
 
-fun [tail] rootMemberIdx(root: RRoot, className): MemberIdx|None => match(get(root.rrStmts.stMembers, className))
-  (mi: MemberIdx) => mi
-  ()              => match(root.rrBase)
-    (b: RRoot) => rootMemberIdx(b, className)
-    ()         => None
+fun [tail] _rootMemberIdx(root: RRoot, className): MemberIdx|None
+  ret match(get(root.rrStmts.stMembers, className))
+    (mi: MemberIdx) => mi
+    () => match(root.rrBase)
+      (b: RRoot) => _rootMemberIdx(b, className)
+      () => None
 
-fun rootInstances(root: RRoot): List<PStmt> => match(root.rrBase)
-  (b: RRoot) => concat(rootInstances(b), root.rrStmts.stInstances)
-  ()         => root.rrStmts.stInstances
+fun _rootInstances(root: RRoot): List<PStmt>
+  ret match(root.rrBase)
+    (b: RRoot) => concat(_rootInstances(b), root.rrStmts.stInstances)
+    () => root.rrStmts.stInstances
 
-fun rootTraits(root: RRoot): List<PStmt> => match(root.rrBase)
-  (b: RRoot) => concat(rootTraits(b), root.rrStmts.stTraits)
-  ()         => root.rrStmts.stTraits
+fun _rootTraits(root: RRoot): List<PStmt>
+  ret match(root.rrBase)
+    (b: RRoot) => concat(_rootTraits(b), root.rrStmts.stTraits)
+    () => root.rrStmts.stTraits
 
 # Every layer's statements, the base's first: the program a single root over
 # the whole would hold (Python ResolverRoot.all_statements).
-fun allStatements(root: RRoot): List<PStmt> => match(root.rrBase)
-  (b: RRoot) => concat(allStatements(b), root.rrStmts.stOrdered)
-  ()         => root.rrStmts.stOrdered
+fun _allStatements(root: RRoot): List<PStmt>
+  ret match(root.rrBase)
+    (b: RRoot) => concat(_allStatements(b), root.rrStmts.stOrdered)
+    () => root.rrStmts.stOrdered
 
-fun globalFindings(idx: Statements, query: String, wantType: Bool): Findings
+fun _globalFindings(idx: Statements, query: String, wantType: Bool): Findings
   ret match(get(wantType ? idx.stTypesIdx : idx.stDataIdx, query))
     (f: Findings) => f
-    ()            => emptyFindingsGlobal
+    () => emptyFindingsGlobal
 
-fun globalLoop(ss: List<PStmt>, wantType, acc: List<Found>) =>
-  fold(ss, acc, (a, x) => !isNeitherStmt(x)
-                     && wantsThis(isTypeStmt(x), wantType)
-    ? append(a, Found(stmtName(x), x, ScGlobal()))
-    : a)
+fun _globalLoop(ss: List<PStmt>, wantType, acc: List<Found>)
+  ret fold(
+      ss, acc,
+      (a, x) =>
+          !_isNeitherStmt(x) && _wantsThis(_isTypeStmt(x), wantType) ? append(a, Found(stmtName(x), x, ScGlobal())) : a)
 
-fun wantsThis(isType, wantType) => isType ? wantType : !wantType
+fun _wantsThis(isType, wantType) => isType ? wantType : !wantType
 
-fun isTypeStmt(st) => match(st)
-  (c: PsClass)      => true
-  (e: PsEnum)       => true
-  (ta: PsTypealias) => true
-  (o: PStmt)        => false
+fun _isTypeStmt(st)
+  ret match(st)
+    (c: PsClass) => true
+    (e: PsEnum) => true
+    (ta: PsTypealias) => true
+    (o: PStmt) => false
 
 # A trait `instance` is INDEXED (so its name is reachable) but is neither a
 # type nor data, so it belongs to NEITHER bag. Python's
@@ -753,32 +733,34 @@ fun isTypeStmt(st) => match(st)
 # in neither. Without this the port's "everything that isn't a type is data"
 # split leaks it into findData, and a lookup of the synthesised
 # `instance$<hash>` name resolves here while Python finds nothing.
-fun isNeitherStmt(st) => match(st)
-  (ti: PsTraitInstance) => true
-  (o: PStmt)            => false
+fun _isNeitherStmt(st)
+  ret match(st)
+    (ti: PsTraitInstance) => true
+    (o: PStmt) => false
 
-fun localsFirst(own, parent, query) => isEmpty(own.bItems) ? findData(parent, query) : own
+fun _localsFirst(own, parent, query) => isEmpty(own.bItems) ? findData(parent, query) : own
 
-fun classBodyFindings(cb: RClassBody, query)
-  let own = concat(classFindData(cb.rcbClass, cb.rlParent, query),
-                   thisFound(cb.rcbClass, query))
+fun _classBodyFindings(cb: RClassBody, query)
+  let own = concat(classFindData(cb.rcbClass, cb.rlParent, query), thisFound(cb.rcbClass, query))
   ret isEmpty(own) ? findData(cb.rlParent, query) : Findings(own, true)
 
-fun matchingFound(names: List<Found>, query: String): Findings
-  ret Findings(matchLoop(names, query, List()), true)
+fun _matchingFound(names: List<Found>, query: String): Findings
+  ret Findings(_matchLoop(names, query, List()), true)
 
-fun matchLoop(fs: List<Found>, query, acc: List<Found>) =>
-  fold(fs, acc, (a, x) => nameMatches(x.fName, query) ? append(a, x) : a)
+fun _matchLoop(fs: List<Found>, query, acc: List<Found>) => fold(
+    fs, acc, (a, x) => nameMatches(x.fName, query) ? append(a, x) : a)
 
-fun stmtName(st) => match(st)
-  (f: PsFun)        => f.fName
-  (l: PsLet)        => l.lName
-  (c: PsClass)      => c.cName
-  (e: PsEnum)       => e.eName
-  (ta: PsTypealias) => ta.taName
-  (ti: PsTraitInstance) => ti.tiName
-  (d: PsDestructure) => d.dName
-  (o: PStmt)        => ""
+fun stmtName(st)
+  ret match(st)
+    (f: PsFun) => f.fName
+    (l: PsLet) => l.lName
+    (c: PsClass) => c.cName
+    (e: PsEnum) => e.eName
+    (ta: PsTypealias) => ta.taName
+    (ti: PsTraitInstance) => ti.tiName
+    (d: PsDestructure) => d.dName
+    (o: PStmt) => ""
+
 
 # ══════════════════════════════════════════════════════════════════════════
 # Merged member tables (Python ResolverRoot.merged_members): the per-class
@@ -795,123 +777,104 @@ fun stmtName(st) => match(st)
 
 class [final] MergedEntry(meStmt: PStmt, meOwner: PsClass, mePattern: Spec|None)
 class [final] MergedRow(mrEntries: List<MergedEntry>, mrComplete: Bool)
-class [final] MergedTable(mtRows: Dict<String, MergedRow>, mtAbsentInc: Bool,
-                          mtGens: List<PGen>)
+class [final] MergedTable(mtRows: Dict<String, MergedRow>, mtAbsentInc: Bool, mtGens: List<PGen>)
 
 enum MergedOut
   enum MTable(mtoTable: MergedTable)
   enum MMissing()
 
 class [final] MMSource(msStmts: Statements, msBase: RRoot|None)
-
 fun mergedMembersTable(st: Statements) => mergedMembersTable(st, None)
 
 # A layer's table (#136): this layer's classes; a parent from beneath reuses
 # the base's row, built once when the base was.
 fun mergedMembersTable(st: Statements, base: RRoot|None): Dict<String, MergedOut>
   let src = MMSource(st, base)
-  ret fold(sort(keys(st.stMembers)), Dict(),
-           (acc, name) =>
-             mmEnsure(name, src, List(), acc))
+  ret fold(sort(keys(st.stMembers)), Dict(), (acc, name) => _mmEnsure(name, src, List(), acc))
 
-fun mmEnsure(name, st: MMSource, visiting: List<String>,
-             acc) => match(get(acc, name))
-  (done: MergedOut) => acc
-  ()                 => mmBuild(name, st, visiting, acc)
+fun _mmEnsure(name, st: MMSource, visiting: List<String>, acc)
+  ret match(get(acc, name))
+    (done: MergedOut) => acc
+    () => _mmBuild(name, st, visiting, acc)
 
-fun mmBuild(name, st: MMSource, visiting: List<String>,
-            acc)
+fun _mmBuild(name, st: MMSource, visiting: List<String>, acc)
   if contains(visiting, name)
-    ret put(acc, name, MMissing())   # defensive: cyclic implements
+    ret put(acc, name, MMissing()) # defensive: cyclic implements
   ret match(get(st.msStmts.stMembers, name))
-    (mi: MemberIdx) => mmBuildClass(name, mi, st, visiting, acc)
-    ()               => put(acc, name, baseMerged(st.msBase, name) ?? MMissing())
+    (mi: MemberIdx) => _mmBuildClass(name, mi, st, visiting, acc)
+    () => put(acc, name, _baseMerged(st.msBase, name) ?? MMissing())
 
-class [final] MMState(mmRows: Dict<String, MergedRow>, mmAbsent: Bool,
-                      mmBroken: Bool, mmAcc: Dict<String, MergedOut>)
+class [final] MMState(mmRows: Dict<String, MergedRow>, mmAbsent: Bool, mmBroken: Bool, mmAcc: Dict<String, MergedOut>)
 
-fun mmBuildClass(name: String, mi: MemberIdx, st: MMSource,
-                 visiting: List<String>, acc)
-  let ownRows = mmOwnRows(sort(keys(mi.miByKey)), mi, Dict())
-  let stt = fold(mi.miClass.cImplements,
-                 MMState(ownRows, false, false, acc),
-                 (s2, parent) =>
-                   mmParent(s2, parent, mi, st, prepend(name, visiting)))
-  let rows = stt.mmBroken ? mmMarkNonOwn(stt.mmRows, mi) : stt.mmRows
-  ret put(stt.mmAcc, name,
-          MTable(MergedTable(rows, stt.mmAbsent || stt.mmBroken,
-                            mi.miClass.cGens)))
+fun _mmBuildClass(name: String, mi: MemberIdx, st: MMSource, visiting: List<String>, acc)
+  let ownRows = _mmOwnRows(sort(keys(mi.miByKey)), mi, Dict())
+  let stt = fold(
+      mi.miClass.cImplements, MMState(ownRows, false, false, acc),
+      (s2, parent) => _mmParent(s2, parent, mi, st, prepend(name, visiting)))
+  let rows = stt.mmBroken ? _mmMarkNonOwn(stt.mmRows, mi) : stt.mmRows
+  ret put(stt.mmAcc, name, MTable(MergedTable(rows, stt.mmAbsent || stt.mmBroken, mi.miClass.cGens)))
 
-fun mmOwnRows(ks: List<String>, mi: MemberIdx, acc) =>
-  fold(ks, acc, (a, k) =>
-    put(a, k, MergedRow(map(memberBucket(mi, k), (m) => MergedEntry(m, mi.miClass, None)), true)))
+fun _mmOwnRows(ks: List<String>, mi: MemberIdx, acc) => fold(
+    ks, acc, (a, k) => put(a, k, MergedRow(map(memberBucket(mi, k), (m) => MergedEntry(m, mi.miClass, None)), true)))
 
 # A broken parent means every non-own answer may be missing candidates.
-fun mmMarkNonOwn(rows: Dict<String, MergedRow>, mi: MemberIdx)
-  ret fold(sort(keys(rows)), rows,
-           (acc, k) =>
-             contains(mi.miByKey, k)
-               ? acc
-               : mmMarkOne(acc, k))
+fun _mmMarkNonOwn(rows: Dict<String, MergedRow>, mi: MemberIdx) => fold(
+    sort(keys(rows)), rows, (acc, k) => contains(mi.miByKey, k) ? acc : _mmMarkOne(acc, k))
 
-fun mmMarkOne(rows, k: String): Dict<String, MergedRow> => match(get(rows, k))
-  (row: MergedRow) => put(rows, k, with row(mrComplete = false))
-  ()                => rows
+fun _mmMarkOne(rows, k: String): Dict<String, MergedRow>
+  ret match(get(rows, k))
+    (row: MergedRow) => put(rows, k, with row(mrComplete = false))
+    () => rows
 
-fun mmParent(s2, parent, mi: MemberIdx, st: MMSource,
-             visiting: List<String>) => match(parent)
-  (n: SNamed) => with s2(mmBroken = true)
-  (c: SClass) => anyNamed(c.scParams)
-    ? with s2(mmBroken = true)
-    : mmParentClass(s2, c, mi, st, visiting)
-  (o: Spec)   => s2   # unreachable: implements entries are class or named
+fun _mmParent(s2, parent, mi: MemberIdx, st: MMSource, visiting: List<String>)
+  ret match(parent)
+    (n: SNamed) => with s2(mmBroken = true)
+    (c: SClass) => anyNamed(c.scParams) ? with s2(mmBroken = true) : _mmParentClass(s2, c, mi, st, visiting)
+    (o: Spec) => s2 # unreachable: implements entries are class or named
 
-fun mmParentClass(s2: MMState, parent: SClass, mi: MemberIdx, st: MMSource,
-                  visiting: List<String>)
-  let acc2 = mmEnsure(parent.scName, st, visiting, s2.mmAcc)
+fun _mmParentClass(s2: MMState, parent: SClass, mi: MemberIdx, st: MMSource, visiting: List<String>)
+  let acc2 = _mmEnsure(parent.scName, st, visiting, s2.mmAcc)
   ret match(get(acc2, parent.scName))
-    (ms: MTable)   => sameLen(parent.scParams, ms.mtoTable.mtGens)
-      ? mmMergeParent(with s2(mmAcc = acc2),
-                      parent, ms.mtoTable, mi)
-      : with s2(mmAcc = acc2)   # arity: EMPTY, complete
+    (ms: MTable) =>
+        sameLen(parent.scParams, ms.mtoTable.mtGens) ? _mmMergeParent(with s2(mmAcc = acc2), parent, ms.mtoTable, mi)
+        : with s2(mmAcc = acc2) # arity: EMPTY, complete
     (mn: MMissing) => with s2(mmBroken = true, mmAcc = acc2)
-    ()             => with s2(mmBroken = true, mmAcc = acc2)   # unreachable
+    () => with s2(mmBroken = true, mmAcc = acc2) # unreachable
 
-fun mmMergeParent(s2: MMState, parent: SClass, sub: MergedTable,
-                  mi: MemberIdx)
+fun _mmMergeParent(s2: MMState, parent: SClass, sub: MergedTable, mi: MemberIdx)
   let mapping = paramMapping(sub.mtGens, parent.scParams)
-  let rows = fold(sort(keys(sub.mtRows)), s2.mmRows,
-                  (acc, k) =>
-                    contains(mi.miByKey, k)
-                      ? acc   # own hit shadows this path
-                      : mmMergeRow(acc, k, sub, parent, mapping))
+  let rows = fold(
+      sort(keys(sub.mtRows)), s2.mmRows,
+      (acc, k) =>
+          contains(mi.miByKey, k) ? acc # own hit shadows this path
+          : _mmMergeRow(acc, k, sub, parent, mapping))
   ret with s2(mmRows = rows, mmAbsent = s2.mmAbsent || sub.mtAbsentInc)
 
-fun mmMergeRow(acc, k: String, sub: MergedTable,
-               parent, mapping: List<Binding>) => match(get(sub.mtRows, k))
-  (row: MergedRow) => mmAppendRow(acc, k,
-      map(row.mrEntries, (e) =>
-        with e(mePattern = mmCompose(e.mePattern, parent, mapping))),
-      row.mrComplete)
-  ()                => acc   # unreachable: k came from sub's keys
+fun _mmMergeRow(acc, k: String, sub: MergedTable, parent, mapping: List<Binding>)
+  ret match(get(sub.mtRows, k))
+    (row: MergedRow) => _mmAppendRow(
+        acc, k, map(row.mrEntries, (e) => with e(mePattern = _mmCompose(e.mePattern, parent, mapping))), row.mrComplete)
+    () => acc # unreachable: k came from sub's keys
 
-fun mmCompose(pattern: Spec|None, parent, mapping: List<Binding>) => match(pattern)
-  (p: Spec) => substitute(p, mapping)
-  ()         => parent
+fun _mmCompose(pattern: Spec|None, parent, mapping: List<Binding>)
+  ret match(pattern)
+    (p: Spec) => substitute(p, mapping)
+    () => parent
 
-fun mmAppendRow(acc: Dict<String, MergedRow>, k: String,
-                entries, comp) => match(get(acc, k))
-  (prev: MergedRow) => put(acc, k, MergedRow(concat(prev.mrEntries, entries),
-                                             prev.mrComplete && comp))
-  ()                 => put(acc, k, MergedRow(entries, comp))
+fun _mmAppendRow(acc: Dict<String, MergedRow>, k: String, entries, comp)
+  ret match(get(acc, k))
+    (prev: MergedRow) => put(acc, k, MergedRow(concat(prev.mrEntries, entries), prev.mrComplete && comp))
+    () => put(acc, k, MergedRow(entries, comp))
 
-fun baseMerged(base: RRoot|None, className): MergedOut|None => match(base)
-  (b: RRoot) => mergedHook(b, className)
-  ()         => None
+fun _baseMerged(base: RRoot|None, className): MergedOut|None
+  ret match(base)
+    (b: RRoot) => mergedHook(b, className)
+    () => None
 
 # The per-pass merged table, when the root carries one.
-fun [tail] mergedHook(r, className) => match(r)
-  (root: RRoot)    => match(root.rrMerged)
-    (d2: Dict<String, MergedOut>) => get(d2, className) ?? baseMerged(root.rrBase, className)
-    ()                             => None
-  (l: RLayer)      => mergedHook(l.rlParent, className)
+fun [tail] mergedHook(r, className)
+  ret match(r)
+    (root: RRoot) => match(root.rrMerged)
+      (d2: Dict<String, MergedOut>) => get(d2, className) ?? _baseMerged(root.rrBase, className)
+      () => None
+    (l: RLayer) => mergedHook(l.rlParent, className)

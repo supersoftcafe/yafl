@@ -9,7 +9,7 @@
 # Results may be PARTIAL (an unbound param keeps its own placeholder for a
 # later pass) and are MONOTONE across passes (fresh bindings MEET stored ones
 # — inference refines, never forgets).
-namespace Bootstrap::Resolve
+namespace Bootstrap::Resolve::Inference
 
 import System
 import System::Containers
@@ -17,8 +17,11 @@ import System::Containers
 import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Ir::Ops
+import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
-
 
 
 # ── the entry point (NamedExpression.compile) ────────────────────────────────
@@ -29,16 +32,13 @@ import Bootstrap::Types::Algebra
 # LATCHES; one that does not — even buried inside a compound argument — is a
 # not-yet-bound leftover, and this use refreshes once the inner hole fills.
 
-fun useSiteTypeParams(stmt, supplied, expected: Spec|None,
-                      r)
+fun useSiteTypeParams(stmt, supplied, expected: Spec|None, r)
   let gens = stmtGens(stmt)
   if isEmpty(gens)
     ret supplied
   ret match(expected)
-    (want: SCallable) => suppliedComplete(supplied, gens, r)
-      ? supplied
-      : reinferred(stmt, gens, supplied, want, r)
-    ()                => supplied
+    (want: SCallable) => _suppliedComplete(supplied, gens, r) ? supplied : _reinferred(stmt, gens, supplied, want, r)
+    () => supplied
 
 # A binding to a NARROWED enum view (`T = Circle`, from a Circle-valued
 # argument) is provisional too: the context may expect the root — a list of
@@ -46,19 +46,17 @@ fun useSiteTypeParams(stmt, supplied, expected: Spec|None,
 # are invariant, so the use must widen rather than latch. The merge widens
 # views, so re-inferring against the expected type widens the binding exactly
 # as far as the context demands and no further.
-fun suppliedComplete(supplied: List<Spec>, gens: List<PGen>,
-                     r) => sameLen(supplied, gens) && !anyFree(supplied, r)
-    && !any(supplied, containsBelowRoot)
+fun _suppliedComplete(supplied: List<Spec>, gens: List<PGen>, r) =>
+    sameLen(supplied, gens) && !_anyFree(supplied, r) && !any(supplied, containsBelowRoot)
 
-fun anyFree(ts: List<Spec>, r) => any(ts, (x) => hasFreePlaceholders(x, r))
+fun _anyFree(ts: List<Spec>, r) => any(ts, (x) => hasFreePlaceholders(x, r))
 
-fun reinferred(stmt, gens: List<PGen>, supplied,
-               want: SCallable, r) => match(stmtType(stmt))
-  (declared: SCallable) => match(inferTypeParams(stmt, gens, declared,
-                                                 want, r))
-    (mapping: List<Binding>) => mergedParams(gens, supplied, mapping, declared, want, r)
-    ()                       => supplied
-  ()                    => supplied
+fun _reinferred(stmt, gens: List<PGen>, supplied, want: SCallable, r)
+  ret match(stmtType(stmt))
+    (declared: SCallable) => match(_inferTypeParams(stmt, gens, declared, want, r))
+      (mapping: List<Binding>) => _mergedParams(gens, supplied, mapping, declared, want, r)
+      () => supplied
+    () => supplied
 
 # MONOTONE re-inference: the stored binding RECEIVES this pass's — a merge
 # that widens a provisional view — so a fresh hole never overwrites a ground
@@ -74,36 +72,35 @@ fun reinferred(stmt, gens: List<PGen>, supplied,
 # argument is unknown that answer is a guess, so nothing is decided; once every
 # argument is known, a param they still leave unbound IS the caller's own —
 # recursion at the same type — and the placeholder is the answer.
-fun mergedParams(gens: List<PGen>, supplied: List<Spec>,
-                 mapping: List<Binding>, declared: SCallable, want: SCallable, r)
-  let prior = sameLen(supplied, gens)
-    ? priorBindings(gens, supplied, List())
-    : List()
-  if !argumentsKnown(declared, want, r)
-       && any(gens, (g2) => unboundReadsComplete(g2, prior, mapping, r))
+fun _mergedParams(gens: List<PGen>, supplied: List<Spec>, mapping: List<Binding>, declared: SCallable, want: SCallable,
+    r)
+  let prior = sameLen(supplied, gens) ? _priorBindings(gens, supplied, List()) : List()
+  if !_argumentsKnown(declared, want, r) && any(gens, (g2) => _unboundReadsComplete(g2, prior, mapping, r))
     ret supplied
-  ret mergeLoop(gens, prior, mapping, r, List())
+  ret _mergeLoop(gens, prior, mapping, r, List())
 
-fun unboundReadsComplete(g2: PGen, prior: List<Binding>, mapping: List<Binding>, r): Bool
-  ret bindingOf(mapping, g2.genName) is None && bindingOf(prior, g2.genName) is None
-    && !hasFreePlaceholders(ownPlaceholder(g2), r)
+fun _unboundReadsComplete(g2: PGen, prior: List<Binding>, mapping: List<Binding>, r): Bool
+  ret bindingOf(mapping, g2.genName) is None
+      && bindingOf(prior, g2.genName) is None
+      && !hasFreePlaceholders(_ownPlaceholder(g2), r)
 
-fun priorBindings(gs: List<PGen>, ss: List<Spec>, acc: List<Binding>) =>
-  concat(acc, zipMap(gs, ss, (g, s) => Binding(g.genName, s)))
+fun _priorBindings(gs: List<PGen>, ss: List<Spec>, acc: List<Binding>) => concat(
+    acc, zipMap(gs, ss, (g, s) => Binding(g.genName, s)))
 
-fun mergeLoop(gs: List<PGen>, prior: List<Binding>, mapping: List<Binding>, r, acc: List<Spec>) =>
-  fold(gs, acc, (a, x) => append(a, boundParam(x, prior, mapping, r)))
+fun _mergeLoop(gs: List<PGen>, prior: List<Binding>, mapping: List<Binding>, r, acc: List<Spec>) => fold(
+    gs, acc, (a, x) => append(a, _boundParam(x, prior, mapping, r)))
 
-fun boundParam(g2: PGen, prior: List<Binding>, mapping: List<Binding>, r): Spec
+fun _boundParam(g2: PGen, prior: List<Binding>, mapping: List<Binding>, r): Spec
   let fresh = match(bindingOf(mapping, g2.genName))
     (b: Spec) => b
-    ()        => ownPlaceholder(g2)
+    () => _ownPlaceholder(g2)
   let m = merge(bindingOf(prior, g2.genName), fresh, List(), true, true, r)
   ret match(m.moSpec)
     (sp: Spec) => isEmpty(m.moErrs) ? sp : fresh
-    ()         => fresh
+    () => fresh
 
-fun ownPlaceholder(g2: PGen) => SGeneric(g2.pgLine, g2.genName, isLinearGen(g2))
+fun _ownPlaceholder(g2: PGen) => SGeneric(g2.pgLine, g2.genName, isLinearGen(g2))
+
 
 # ── _infer_type_params ───────────────────────────────────────────────────────
 # Three sources, strongest first: argument types (declared parameter tuple vs
@@ -111,13 +108,11 @@ fun ownPlaceholder(g2: PGen) => SGeneric(g2.pgLine, g2.genName, isLinearGen(g2))
 # only in a `where` clause — the trait instances in scope. The mapping may be
 # PARTIAL; None means the arguments contradict the parameters.
 
-fun inferTypeParams(stmt, gens: List<PGen>, declared: SCallable,
-                    want: SCallable, r)
+fun _inferTypeParams(stmt, gens: List<PGen>, declared: SCallable, want: SCallable, r)
   let names = genNames(gens, List())
-  ret match(paramsMerged(declared, want, names, r))
-    (m: List<Binding>) => viaWhere(stmt, gens, resultUnified(declared, want, names, r, m),
-                                   r, declared.scParams2)
-    ()                 => None
+  ret match(_paramsMerged(declared, want, names, r))
+    (m: List<Binding>) => _viaWhere(stmt, gens, _resultUnified(declared, want, names, r, m), r, declared.scParams2)
+    () => None
 
 # The declared parameters RECEIVE the arguments: a merge, the callee's params
 # its named holes. Covariant positions first — a callable parameter's own
@@ -136,81 +131,85 @@ fun inferTypeParams(stmt, gens: List<PGen>, declared: SCallable,
 # callable parameter's type is only evidence to learn from — a lambda's is
 # derived from this very binding on an earlier pass — and the checker owns its
 # mismatches.
-fun paramsMerged(declared: SCallable, want: SCallable, names: List<String>, r): List<Binding>|None
+fun _paramsMerged(declared: SCallable, want: SCallable, names: List<String>, r): List<Binding>|None
   let covariant = withoutCallableParams(declared.scParams2)
-  let fuel = prepend("", names)   # one pass per name, and one more
-  let first = settledMerge(covariant, want.scParams2, map(names, (n) => MBind(n, None)), r, fuel)
+  let fuel = prepend("", names) # one pass per name, and one more
+  let first = _settledMerge(covariant, want.scParams2, map(names, (n) => MBind(n, None)), r, fuel)
   if !isEmpty(first.moErrs)
     ret None
-  let waiting = unknownArgNames(covariant, want.scParams2, r)
-  let open = filter(first.moBinds, (b) => isBound(b) || !contains(waiting, b.mbName))
-  let full = settledMerge(declared.scParams2, want.scParams2, open, r, fuel)
+  let waiting = _unknownArgNames(covariant, want.scParams2, r)
+  let open = filter(first.moBinds, (b) => _isBound(b) || !contains(waiting, b.mbName))
+  let full = _settledMerge(declared.scParams2, want.scParams2, open, r, fuel)
   ret learnedBindings(full.moBinds, List())
 
-fun [tail] settledMerge(declared: Spec, want: Spec, binds: List<MBind>, r, fuel: List<String>): MergeOut
+fun [tail] _settledMerge(declared: Spec, want: Spec, binds: List<MBind>, r, fuel: List<String>): MergeOut
   let m = merge(declared, want, binds, true, true, r)
-  ret isEmpty(fuel) || sameBinds(m.moBinds, binds)
-    ? m
-    : settledMerge(declared, want, m.moBinds, r, dropOne(fuel))
+  ret isEmpty(fuel) || _sameBinds(m.moBinds, binds) ? m : _settledMerge(declared, want, m.moBinds, r, dropOne(fuel))
 
-fun sameBinds(a: List<MBind>, b: List<MBind>) => eqBy(a, b, (x, y) => x.mbName == y.mbName && sameOpt(x.mbSpec, y.mbSpec))
+fun _sameBinds(a: List<MBind>, b: List<MBind>) => eqBy(
+    a, b, (x, y) => x.mbName == y.mbName && _sameOpt(x.mbSpec, y.mbSpec))
 
-fun sameOpt(a: Spec|None, b: Spec|None) => match(a, b)
-  (x: Spec, y: Spec) => eqSpec(x, y)
-  (_: None, _: None) => true
-  ()                 => false
+fun _sameOpt(a: Spec|None, b: Spec|None)
+  ret match(a, b)
+    (x: Spec, y: Spec) => eqSpec(x, y)
+    (:None, :None) => true
+    () => false
 
-fun isBound(b: MBind) => match(b.mbSpec)
-  (sp: Spec) => true
-  ()         => false
+fun _isBound(b: MBind)
+  ret match(b.mbSpec)
+    (sp: Spec) => true
+    () => false
 
 # _unknown_argument_names: the placeholders of every declared parameter whose
 # argument's type is not known yet (absent, unresolved, or holding a hole).
-fun unknownArgNames(covariant: Spec, actual: Spec, r): List<String> => match(covariant, actual)
-  (dt: STuple, at: STuple) => match(bindTupleEntries(dt.stEntries, map(at.stEntries, (e) => e.seName)))
-    (b: List<Int>) => unknownLoop(dt.stEntries, b, at.stEntries, r, List<String>())
-    ()             => List<String>()
-  ()                       => List<String>()
+fun _unknownArgNames(covariant: Spec, actual: Spec, r): List<String>
+  ret match(covariant, actual)
+    (dt: STuple, at: STuple) => match(bindTupleEntries(dt.stEntries, map(at.stEntries, (e) => e.seName)))
+      (b: List<Int>) => _unknownLoop(dt.stEntries, b, at.stEntries, r, List<String>())
+      () => List<String>()
+    () => List<String>()
 
-fun unknownLoop(ds: List<SEntry>, bs: List<Int>, actual: List<SEntry>, r,
-                acc: List<String>): List<String> =>
-  zipFold(ds, bs, acc, (a, d, b) => argKnown(b, actual, r) ? a : concat(a, entryNamesOf(d)))
+fun _unknownLoop(ds: List<SEntry>, bs: List<Int>, actual: List<SEntry>, r, acc: List<String>): List<String>
+  ret zipFold(ds, bs, acc, (a, d, b) => _argKnown(b, actual, r) ? a : concat(a, _entryNamesOf(d)))
 
-fun argKnown(ix: Int, actual: List<SEntry>, r): Bool
+fun _argKnown(ix: Int, actual: List<SEntry>, r): Bool
   if ix < 0
     ret false
   ret match(head(drop(actual, ix)))
     (e: SEntry) => match(e.seType)
       (sp: Spec) => isConcrete(sp) && !hasFreePlaceholders(sp, r) && !hasMissingArguments(sp, r)
-      ()         => false
-    ()          => false
+      () => false
+    () => false
 
 # _arguments_known: every argument whose type this call's binding does not
 # itself decide is known. A lambda argument's type is derived from the binding,
 # so it never counts; an argument left out (a default, or the checker's arity
 # error) has nothing to wait for.
-fun argumentsKnown(declared: SCallable, want: SCallable, r): Bool => match(declared.scParams2, want.scParams2)
-  (dt: STuple, at: STuple) => match(bindTupleEntries(dt.stEntries, map(at.stEntries, (e) => e.seName)))
-    (b: List<Int>) => zipFold(dt.stEntries, b, true,
-                              (a, d, ix) => a && (ix < 0 || declaresCallable(d) || argKnown(ix, at.stEntries, r)))
-    ()             => true
-  ()                       => true
+fun _argumentsKnown(declared: SCallable, want: SCallable, r): Bool
+  ret match(declared.scParams2, want.scParams2)
+    (dt: STuple, at: STuple) => match(bindTupleEntries(dt.stEntries, map(at.stEntries, (e) => e.seName)))
+      (b: List<Int>) => zipFold(
+          dt.stEntries, b, true, (a, d, ix) => a && (ix < 0 || _declaresCallable(d) || _argKnown(ix, at.stEntries, r)))
+      () => true
+    () => true
 
-fun declaresCallable(e: SEntry): Bool => match(e.seType)
-  (c: SCallable) => true
-  (o: Spec)      => false
-  ()             => false
+fun _declaresCallable(e: SEntry): Bool
+  ret match(e.seType)
+    (c: SCallable) => true
+    (o: Spec) => false
+    () => false
 
-fun entryNamesOf(e: SEntry): List<String> => match(e.seType)
-  (sp: Spec) => placeholderNames(sp)
-  ()         => List<String>()
+fun _entryNamesOf(e: SEntry): List<String>
+  ret match(e.seType)
+    (sp: Spec) => placeholderNames(sp)
+    () => List<String>()
 
-fun resultUnified(declared: SCallable, want: SCallable, names: List<String>,
-                  r: Resolver, mapping): List<Binding> => match(declared.scResult)
-  (dr: Spec) => match(want.scResult)
-    (wr: Spec) => resultMerged(wr, dr, names, mapping, r)
-    ()         => mapping
-  ()         => mapping
+fun _resultUnified(declared: SCallable, want: SCallable, names: List<String>, r: Resolver, mapping): List<Binding>
+  ret match(declared.scResult)
+    (dr: Spec) => match(want.scResult)
+      (wr: Spec) => _resultMerged(wr, dr, names, mapping, r)
+      () => mapping
+    () => mapping
 
 # The expected result RECEIVES the callee's result: a merge, with the callee's
 # params as named holes the arguments have already bound — so it fills only
@@ -218,10 +217,11 @@ fun resultUnified(declared: SCallable, want: SCallable, names: List<String>,
 # `List<Int>`). A contradiction is the receiver's to report and never erases
 # what the arguments proved. A binding to a narrowed view is provisional and
 # widens to the view the receiver expects.
-fun resultMerged(want, dr, names: List<String>, mapping: List<Binding>, r): List<Binding>
+fun _resultMerged(want, dr, names: List<String>, mapping: List<Binding>, r): List<Binding>
   let binds = map(names, (n) => MBind(n, bindingOf(mapping, n)))
   let m = merge(want, dr, binds, true, false, r)
   ret isEmpty(m.moErrs) ? learnedBindings(m.moBinds, List()) : mapping
+
 
 # ── _infer_type_params_via_where ─────────────────────────────────────────────
 # Bind type params argument inference CANNOT determine — those appearing in no
@@ -230,53 +230,45 @@ fun resultMerged(want, dr, names: List<String>, mapping: List<Binding>, r): List
 # come from the arguments; binding it from an arbitrary instance would pick
 # the wrong one. Additive: the mapping is untouched when nothing grounds.
 
-fun viaWhere(stmt, gens: List<PGen>, mapping,
-             r, declaredParams)
+fun _viaWhere(stmt, gens: List<PGen>, mapping, r, declaredParams)
   let argInferrable = placeholderNames(declaredParams)
-  let targets = whereTargets(gens, mapping, argInferrable,
-                             List())
+  let targets = _whereTargets(gens, mapping, argInferrable, List())
   if isEmpty(targets)
     ret mapping
-  ret whereLoop(stmtWheres(stmt), gens, mapping, argInferrable,
-                traitInstances(r), r)
+  ret _whereLoop(stmtWheres(stmt), gens, mapping, argInferrable, _traitInstances(r), r)
 
-fun whereTargets(gs: List<PGen>,
-                  mapping: List<Binding>,
-                  argInferrable: List<String>,
-                  acc): List<String> =>
-  fold(gs, acc, (a, x) => isWhereTarget(x.genName, mapping, argInferrable)
-    ? append(a, x.genName)
-    : a)
+fun _whereTargets(gs: List<PGen>, mapping: List<Binding>, argInferrable: List<String>, acc): List<String>
+  ret fold(gs, acc, (a, x) => _isWhereTarget(x.genName, mapping, argInferrable) ? append(a, x.genName) : a)
 
-fun isWhereTarget(name: String, mapping: List<Binding>,
-                  argInferrable: List<String>) => match(bindingOf(mapping, name))
-  (b: Spec) => false
-  ()        => !contains(argInferrable, name)
+fun _isWhereTarget(name: String, mapping: List<Binding>, argInferrable: List<String>)
+  ret match(bindingOf(mapping, name))
+    (b: Spec) => false
+    () => !contains(argInferrable, name)
 
-fun [tail] whereLoop(ws: List<Spec>, gens: List<PGen>,
-                     mapping, argInferrable: List<String>,
-                     instances: List<TraitInst>, r: Resolver)
-  let targets = whereTargets(gens, mapping, argInferrable, List())
+fun [tail] _whereLoop(ws: List<Spec>, gens: List<PGen>, mapping, argInferrable: List<String>,
+    instances: List<TraitInst>, r: Resolver)
+  let targets = _whereTargets(gens, mapping, argInferrable, List())
   if isEmpty(targets)
     ret mapping
   ret match(head(ws))
-    (w: Spec) => whereLoop(dropOne(ws), gens,
-                           dischargeOne(w, mapping, targets, instances, r),
-                           argInferrable, instances, r)
-    ()        => mapping
+    (w: Spec) => _whereLoop(
+        dropOne(ws), gens, _dischargeOne(w, mapping, targets, instances, r), argInferrable, instances, r)
+    () => mapping
 
-fun dischargeOne(wc, mapping, targets: List<String>,
-                 instances: List<TraitInst>, r: Resolver) => match(substitute(wc, mapping))
-  (sub: SClass) => match(solveTraitConstraint(sub, targets, instances, r))
-    (b: List<Binding>) => concat(mapping, b)
-    ()                 => mapping
-  (o: Spec)     => mapping
+fun _dischargeOne(wc, mapping, targets: List<String>, instances: List<TraitInst>, r: Resolver)
+  ret match(substitute(wc, mapping))
+    (sub: SClass) => match(solveTraitConstraint(sub, targets, instances, r))
+      (b: List<Binding>) => concat(mapping, b)
+      () => mapping
+    (o: Spec) => mapping
 
-fun stmtWheres(stmt) => match(stmt)
-  (f: PsFun)   => f.fWheres
-  (l: PsLet)   => l.lWheres
-  (c: PsClass) => c.cWheres
-  (o: PStmt)   => List()
+fun stmtWheres(stmt)
+  ret match(stmt)
+    (f: PsFun) => f.fWheres
+    (l: PsLet) => l.lWheres
+    (c: PsClass) => c.cWheres
+    (o: PStmt) => List()
+
 
 # ── _trait_instances ─────────────────────────────────────────────────────────
 # Every `[trait]` instance in scope, CONCRETE instances first. A non-generic
@@ -284,65 +276,54 @@ fun stmtWheres(stmt) => match(stmt)
 # params, matched from the constraint's own type args. An instance whose
 # witness class has not resolved its parents yet is skipped this pass.
 
-fun traitInstances(r) => sortByParamCount(
-                           tiStmtLoop(traitInstanceStmts(r),
-                                      instLoop(traitLets(r), r, List())))
-
+fun _traitInstances(r) => _sortByParamCount(_tiStmtLoop(traitInstanceStmts(r), _instLoop(traitLets(r), r, List())))
 # PRE-LOWERING first-class instances: the pattern IS the interface — no
 # witness lookup, no parent substitution (_trait_instances).
-fun tiStmtLoop(ts: List<PStmt>, acc: List<TraitInst>) =>
-  fold(ts, acc, tiStmtLoopStep)
+fun _tiStmtLoop(ts: List<PStmt>, acc: List<TraitInst>) => fold(ts, acc, _tiStmtLoopStep)
 
-fun tiStmtLoopStep(a: List<TraitInst>, x: PStmt) => match(x)
-  (ti: PsTraitInstance) => match(ti.tiPattern)
-    (c: SClass) => append(a, TraitInst(genNames(ti.tiGens, List()), c))
-    (o: Spec) => a
-  (o2: PStmt) => a
+fun _tiStmtLoopStep(a: List<TraitInst>, x: PStmt)
+  ret match(x)
+    (ti: PsTraitInstance) => match(ti.tiPattern)
+      (c: SClass) => append(a, TraitInst(genNames(ti.tiGens, List()), c))
+      (o: Spec) => a
+    (o2: PStmt) => a
 
-fun instLoop(ts: List<PStmt>, r, acc) =>
-  fold(ts, acc, (a, t) => instOne(a, t, r))
+fun _instLoop(ts: List<PStmt>, r, acc) => fold(ts, acc, (a, t) => _instOne(a, t, r))
 
-fun instOne(acc: List<TraitInst>, t: PStmt, r: Resolver): List<TraitInst> => match(t)
-  (let2: PsLet) => instancesOf(let2, r, acc)
-  (o: PStmt)    => acc
+fun _instOne(acc: List<TraitInst>, t: PStmt, r: Resolver): List<TraitInst>
+  ret match(t)
+    (let2: PsLet) => _instancesOf(let2, r, acc)
+    (o: PStmt) => acc
 
-fun instancesOf(let2: PsLet, r: Resolver, acc: List<TraitInst>): List<TraitInst> => match(let2.lType)
-  (dc: SClass) => match(soleItem(findType(r, dc.scName)))
-    (f: Found) => match(f.fStmt)
-      (cls: PsClass) => witnessParents(let2, dc, cls, acc)
-      (o: PStmt)     => acc
-    ()         => acc
-  ()           => acc
+fun _instancesOf(let2: PsLet, r: Resolver, acc: List<TraitInst>): List<TraitInst>
+  ret match(let2.lType)
+    (dc: SClass) => match(soleItem(findType(r, dc.scName)))
+      (f: Found) => match(f.fStmt)
+        (cls: PsClass) => _witnessParents(let2, dc, cls, acc)
+        (o: PStmt) => acc
+      () => acc
+    () => acc
 
-fun witnessParents(let2: PsLet, dc: SClass, cls: PsClass,
-                   acc: List<TraitInst>): List<TraitInst> => match(cls.cAllParents)
-  (parents: List<Spec>) => parentIfaces(parents,
-                                        witnessRemap(dc, cls),
-                                        genNames(let2.lGens,
-                                                 List()),
-                                        acc)
-  ()                    => acc     # parents not resolved yet this pass
+fun _witnessParents(let2: PsLet, dc: SClass, cls: PsClass, acc: List<TraitInst>): List<TraitInst>
+  ret match(cls.cAllParents)
+    (parents: List<Spec>) => _parentIfaces(parents, _witnessRemap(dc, cls), genNames(let2.lGens, List()), acc)
+    () => acc # parents not resolved yet this pass
 
-fun witnessRemap(dc: SClass, cls: PsClass) => !isEmpty(cls.cGens)
-    && sameLen(cls.cGens, dc.scParams)
-  ? paramMapping(cls.cGens, dc.scParams)
-  : List()
+fun _witnessRemap(dc: SClass, cls: PsClass) =>
+    !isEmpty(cls.cGens) && sameLen(cls.cGens, dc.scParams) ? paramMapping(cls.cGens, dc.scParams) : List()
 
-fun parentIfaces(ps: List<Spec>, remap: List<Binding>, paramNames: List<String>,
-                 acc: List<TraitInst>): List<TraitInst> =>
-  fold(ps, acc, (a, p) => p is SClass ? addIface(substitute(p, remap), paramNames, a) : a)
+fun _parentIfaces(ps: List<Spec>, remap: List<Binding>, paramNames: List<String>, acc: List<TraitInst>): List<TraitInst>
+  ret fold(ps, acc, (a, p) => p is SClass ? _addIface(substitute(p, remap), paramNames, a) : a)
 
-fun addIface(iface: Spec, paramNames: List<String>,
-             acc: List<TraitInst>): List<TraitInst> => match(iface)
-  # Declaration order is kept: the sort is STABLE, so this order decides
-  # ties between instances of equal param count.
-  (ic: SClass) => append(acc, TraitInst(paramNames, ic))
-  (o: Spec)    => acc
+fun _addIface(iface: Spec, paramNames: List<String>, acc: List<TraitInst>): List<TraitInst>
+  ret match(iface)
+    # Declaration order is kept: the sort is STABLE, so this order decides
+    # ties between instances of equal param count.
+    (ic: SClass) => append(acc, TraitInst(paramNames, ic))
+    (o: Spec) => acc
 
 # Sorted by param count, STABLY — concrete (zero-param) instances win ties in
 # declaration order, exactly like Python's stable sort. This was a hand-written
 # insertion sort: every instance walked the sorted prefix, rebuilding it as it
 # went. The stdlib sort is a stable mergesort and takes the same comparator.
-fun sortByParamCount(is2: List<TraitInst>) => sortBy(is2,
-                                                  (a, b) => shorterThan(a.tiParams,
-                                                                        b.tiParams))
+fun _sortByParamCount(is2: List<TraitInst>) => sortBy(is2, (a, b) => shorterThan(a.tiParams, b.tiParams))
