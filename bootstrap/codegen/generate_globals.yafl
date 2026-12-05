@@ -330,7 +330,7 @@ fun variantHasAttr(v, leafName, attr: String) => match(v)
 # initialiser becomes — nested constructors emitted first as anonymous static
 # instances, the let's own global last. None when any part needs runtime work
 # (the let is then [lazy]-promoted). This is BOTH the promotion predicate
-# (lower_lazy_lets' hasStaticGlobalPlan derives from it) and the emitter —
+# (lower_lazy_lets' promotion asks it) and the emitter —
 # ONE routine, so decision and emission cannot disagree (Python's own rule).
 class [final] LetCodegenOut(lcGlobals: List<CgGlobal>, lcFunctions: List<CgFunction>)
 
@@ -372,13 +372,26 @@ fun letLazyGlobal(l: PsLet, r)
 class [final] SgpOut(sgpRp: RParam|None, sgpGlobals: List<CgGlobal>)
 
 fun staticGlobalPlan(l: PsLet, r, chasing: List<String>)
+  # Does the type still hold an unresolved NAME anywhere?
+  fun hasNamed(spec: Spec|None): Bool
+    ret match(spec)
+      (:SNamed) => true
+      (named: SClass) => any(named.scParams, hasNamed)
+      (named: SEnum) => any(named.seParams, hasNamed)
+      (combination: SCombination) => any(combination.scTypes, hasNamed)
+      (tuple: STuple) => any(tuple.stEntries, (entry) => hasNamed(entry.seType))
+      (callable: SCallable) => hasNamed(callable.scParams2) || hasNamed(callable.scResult)
+      (array: SArrayField) => hasNamed(array.safElem)
+      (stub: SLazyStub) => hasNamed(stub.slsTarget)
+      () => false
+
   if contains(chasing, l.lName)
     ret None
   ret match(l.lDefault)
     (dv: PExpr) => match(l.lType)
       # A declared type still holding an unresolved NAME cannot be emitted as
       # a static (Python: get_type().generate raises; the plan falls to lazy).
-      (t2: Spec) => specHasNamed(t2)
+      (t2: Spec) => hasNamed(t2)
         ? None
         # `chasing` is the cycle guard — a membership set.
         : sgpFinish(l, r, sgpEmit(dv, r, prepend(l.lName, chasing),
