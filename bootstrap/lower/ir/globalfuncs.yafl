@@ -5,128 +5,107 @@
 # and known-struct fields) to one known function becomes direct too — which
 # is what lets the inliner absorb it (an indirect call inside a loop blocks
 # clang's vectoriser outright).
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::GlobalFuncs
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
-
 import Bootstrap::Ir
-import Bootstrap::Parse
 import Bootstrap::StdlibCandidates
 
+# Convert call sites to Call of GlobalFunction where possible:
+# - if the slot only ever has one implementing function;
+# - if an indirect fun_t call's value traces to a single known function.
+fun discoverGlobalFunctionCalls(app: CgApp): CgApp
+  fun optimiseFunctionCalls(function: CgFunction, slots: Dict<String, List<String>>): CgFunction
+    let values = _funValueMap(function)
+    ret cgFunctionWith(function, map(function.fnOps, (op) => optimiseCall(op, slots, values)), function.fnStackVars)
 
+  fun optimiseCall(op: Op, slots: Dict<String, List<String>>, values: Dict<String, _FunValue>): Op
+    fun devirtualised(call: OpCall, virtual: RpVirtualFunction): Op
+      ret match(get(slots, virtual.name))
+        (globals: List<String>) if exactly(globals, 1) => with call(
+            callFunction = RpGlobalFunction(head(globals) ?? "", virtual.object, false, None, false, false))
+        () => call
 
-fun discoverGlobalFunctionCalls(a: CgApp)
-  let slots = gfSlotFuncs(a)
-  ret appWithFunctions(a, powerMap(appFunctions(a),
-        (f) => gfOptimizeFunctionCalls(f, slots)))
+    # An indirect fun_t call whose value traces to one known function — e.g.
+    # the array fill loop calling its init closure — becomes a direct call,
+    # which the inliner can then absorb (an indirect call inside a loop
+    # blocks clang's vectoriser outright).
+    fun direct(call: OpCall, expression: RParam): Op
+      ret match(_resolveFun(expression, values, 16))
+        (global: RpGlobalFunction) => with call(callFunction = global)
+        () => call
 
-# slot name → implementing function names, across every object.
-class [final] SlotFuncs(sfSlot: String, sfFuncs: List<String>)
+    ret match(op)
+      (call: OpCall(callFunction = virtual: RpVirtualFunction)) => devirtualised(call, virtual)
+      (call: OpCall(callFunction = expression: RpStackVar|RpStructField)) => direct(call, expression)
+      () => op
 
-fun gfSlotFuncs(a: CgApp) => fold(appObjects(a), List(),
-                                  (acc, o) => fold(o.objFunctions, acc, gfSlotAdd))
+  # Slot name → implementing function names, across every object, each
+  # slot's functions in declaration order.
+  let slots = fold(
+      appObjects(app), Dict<String, List<String>>(),
+      (bySlot, object) => fold(
+          object.objFunctions, bySlot,
+          (acc, slot) => put(
+              acc, slot.slotVirtualName, append(get(acc, slot.slotVirtualName) ?? List(), slot.slotGlobalName))))
+  ret appWithFunctions(app, powerMap(appFunctions(app), (function) => optimiseFunctionCalls(function, slots)))
 
-fun gfSlotAdd(acc: List<SlotFuncs>, s2: CgFuncSlot) => any(acc, (e2) => e2.sfSlot == s2.slotVirtualName)
-  ? map(acc, (e2) => e2.sfSlot == s2.slotVirtualName
-               ? with e2(sfFuncs = append(e2.sfFuncs, s2.slotGlobalName))
-               : e2)
-  # A slot -> functions map, looked up by slot name: the entry order is not
-  # observed, but the functions WITHIN a slot keep theirs.
-  : prepend(SlotFuncs(s2.slotVirtualName, list1(s2.slotGlobalName)), acc)
-
-fun gfSlotLookup(slots: List<SlotFuncs>, name: String)
-  ret match(head(filter(slots, (e2) => e2.sfSlot == name)))
-    (e2: SlotFuncs) => e2.sfFuncs
-    ()               => List()
 
 # ── the single-assignment fun_t value map ────────────────────────────────────
 
-# StackVar name → source for names Moved exactly once; a Phi or Call write
-# makes the name opaque (counted twice).
-# DICT-backed (user ruling 2026-07-22): the map is lookup-only — no caller
-# iterates it — so it is a plain Dict keyed by StackVar name. fvCount > 1
-# marks a multiply-assigned (opaque) name; the singly-assigned entries are
-# the usable ones, exactly like the old filtered list.
-class [final] FunValue(fvName: String, fvValue: RParam, fvCount: Int)
-class [final] FunValues(fvMap: Dict<String, FunValue>)
+# A local's last Moved source and how often it is written: a Phi or Call
+# write counts twice (opaque), so only a count of one is a usable value.
+class [final] _FunValue(value: RParam, count: Int)
 
-fun gfFunValueMap(f: CgFunction) => fold(f.fnOps, FunValues(Dict()), gfFvStep)
+# Single-assigned StackVar name → source, for tracing an indirect call's fun_t
+# value back to the known function it holds.
+fun _funValueMap(function: CgFunction): Dict<String, _FunValue>
+  fun written(values: Dict<String, _FunValue>, target: RParam, op: Op): Dict<String, _FunValue>
+    ret match(target, op)
+      (local: RpStackVar, move: OpMove) => add(values, local.name, move.moveSource, 1)
+      (local: RpStackVar, _) => add(values, local.name, RpNullPointer(), 2)
+      () => values # unreachable: only locals are written
 
-fun gfFvStep(acc, op) => fold(opGetLiveVars(op).writes, acc, (a, w) => gfFvWritten(a, w, op))
+  fun add(values: Dict<String, _FunValue>, name: String, value: RParam, count: Int): Dict<String, _FunValue>
+    ret put(values, name, _FunValue(value, count + countOf(get(values, name))))
 
-# A Move's source is known; any other definition is opaque.
-fun gfFvWritten(acc, w: RParam, op: Op) => match(op, w)
-  (m: OpMove, sv: RpStackVar) => gfFvAdd(acc, sv.name, m.moveSource, 1)
-  (_: OpMove, _: RParam)      => acc   # unreachable: only locals are written
-  ()                          => gfFvOpaque(acc, w)
+  fun countOf(prior: _FunValue|None): Int
+    ret match(prior)
+      (known: _FunValue) => known.count
+      () => 0
 
-fun gfFvOpaque(acc, target) => match(target)
-  (sv: RpStackVar) => gfFvAdd(acc, sv.name, RpNullPointer(), 2)
-  (o: RParam)       => acc
+  ret fold(
+      function.fnOps, Dict<String, _FunValue>(),
+      (values, op) => fold(opGetLiveVars(op).writes, values, (acc, target) => written(acc, target, op)))
 
-fun gfFvAdd(acc: FunValues, name, value, n) => match(get(acc.fvMap, name))
-  (e2: FunValue) => FunValues(put(acc.fvMap, name,
-                                  FunValue(name, value, e2.fvCount + n)))
-  ()             => FunValues(put(acc.fvMap, name, FunValue(name, value, n)))
+# Chase an indirect call's fun_t expression through single-assignment copies
+# (and fields of known structs) to a GlobalFunction, or None.
+fun [tail] _resolveFun(param: RParam, values: Dict<String, _FunValue>, depth: Int): RpGlobalFunction|None
+  fun lookup(name: String): RParam|None
+    ret match(get(values, name))
+      (known: _FunValue(count = *1)) => known.value
+      () => None
 
-fun gfFvLookup(vmap: FunValues, name: String) => match(get(vmap.fvMap, name))
-  (e2: FunValue) => e2.fvCount == 1 ? e2.fvValue : None
-  ()             => None
-fun [tail] gfResolveFun(rp, vmap: FunValues, depth)
+  fun fieldValue(read: RpStructField): RParam|None
+    let base = match(read.structVal)
+      (local: RpStackVar) => lookup(local.name)
+      (other: RParam) => other
+    ret match(base)
+      (packed: RpNewStruct) => match(firstWhere(packed.values, (named) => named.name == read.field))
+        (field: RpNamedValue) => field.value
+        () => None
+      () => None
+
   if depth <= 0
     ret None
-  ret match(rp)
-    (gf: RpGlobalFunction) => gf
-    (sv: RpStackVar)       => match(gfFvLookup(vmap, sv.name))
-      (nxt: RParam) => gfResolveFun(nxt, vmap, depth - 1)
-      ()             => None
-    (sf: RpStructField)    => match(gfFieldValue(sf, vmap))
-      (val: RParam) => gfResolveFun(val, vmap, depth - 1)
-      ()             => None
-    (o: RParam)            => None
-
-fun gfFieldValue(sf: RpStructField, vmap: FunValues)
-  let base = match(sf.structVal)
-    (sv: RpStackVar) => gfFvLookup(vmap, sv.name)
-    (o: RParam)       => sf.structVal
-  ret match(base)
-    (ns: RpNewStruct) => gfNamedValue(ns.values, sf.field)
-    ()                => None
-
-fun gfNamedValue(vs: List<RpNamedValue>, field: String)
-  ret match(head(filter(vs, (nv) => nv.name == field)))
-    (nv: RpNamedValue) => nv.value
-    ()                  => None
-
-# ── the rewrite ──────────────────────────────────────────────────────────────
-
-fun gfOptimizeFunctionCalls(f: CgFunction, slots: List<SlotFuncs>)
-  let vmap = gfFunValueMap(f)
-  ret cgFunctionWith(f, map(f.fnOps, (op) => gfOptimizeOp(op, slots, vmap)), f.fnStackVars)
-
-fun gfOptimizeOp(op, slots: List<SlotFuncs>, vmap: FunValues) => match(op)
-  (c: OpCall) => gfOptimizeCall(c, slots, vmap)
-  (o: Op)     => op
-
-fun gfOptimizeCall(c, slots: List<SlotFuncs>, vmap: FunValues) => match(c.callFunction)
-  (vf: RpVirtualFunction) => gfDevirtualise(c, vf, slots)
-  (sv: RpStackVar)        => gfDirectify(c, sv, vmap)
-  (sf: RpStructField)     => gfDirectify(c, sf, vmap)
-  (o: RParam)             => c
-
-fun gfDevirtualise(c: OpCall, vf: RpVirtualFunction, slots: List<SlotFuncs>)
-  let globals2 = gfSlotLookup(slots, vf.name)
-  ret exactly(globals2, 1)
-    ? with c(callFunction = RpGlobalFunction(forceHead(globals2), vf.object, false, None, false, false))
-    : c
-
-fun gfDirectify(c: OpCall, expr, vmap: FunValues) => match(gfResolveFun(expr, vmap, 16))
-  (gf: RpGlobalFunction) => with c(callFunction = gf)
-  ()                      => c
-
-fun forceHead(ss: List<String>) => match(head(ss))
-  (s2: String) => s2
-  ()            => ""   # unreachable: caller checked length == 1
+  let next = match(param)
+    (local: RpStackVar) => lookup(local.name)
+    (read: RpStructField) => fieldValue(read)
+    () => None
+  ret match(param, next)
+    (global: RpGlobalFunction, _) => global
+    (_, chased: RParam) => _resolveFun(chased, values, depth - 1)
+    () => None

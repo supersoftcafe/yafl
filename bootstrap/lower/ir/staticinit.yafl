@@ -146,11 +146,23 @@ fun _countGlobalRefs(app: CgApp): _References
 
 class [final] _References(counts: Dict<String, Int>, firstFunction: Dict<String, String>)
 
+# Each singly-Moved local's source.
+fun _buildValueMap(ops: Array<Op>): Dict<String, RParam>
+  let moves = fold(
+      ops, (counts = Dict<String, Int>(), values = Dict<String, RParam>()),
+      (acc, op) => match(op)
+        (move: OpMove(moveTarget = target: RpStackVar)) => (
+            counts = bumpCount(acc.counts, target.name), values = put(acc.values, target.name, move.moveSource))
+        () => acc)
+  ret fold(
+      keys(moves.values), moves.values,
+      (values, name) => countOf(moves.counts, name) == 1 ? values : remove(values, name))
+
 # Trace `value` through StackVar copies to a GlobalVar name, or None.
-fun [tail] _traceToGlobal(value: RParam, values: FunValues): String|None
+fun [tail] _traceToGlobal(value: RParam, values: Dict<String, RParam>): String|None
   ret match(value)
     (global: RpGlobalVar) => global.name
-    (variable: RpStackVar) => match(gfFvLookup(values, variable.name))
+    (variable: RpStackVar) => match(get(values, variable.name))
       (source: RParam) => _traceToGlobal(source, values)
       () => None
     () => None
@@ -173,7 +185,7 @@ fun _isTrivialCopyFn(function: CgFunction, sourceName: String, targetName: Strin
     ret false
   let writes = filter(function.fnOps, writesTarget)
   ret match(exactly(writes, 1) ? nthOf(writes, 0) : None)
-    (write: OpMove) => match(_traceToGlobal(write.moveSource, gfFunValueMap(function)))
+    (write: OpMove) => match(_traceToGlobal(write.moveSource, _buildValueMap(function.fnOps)))
       (:String*sourceName) => true
       () => false
     () => false
