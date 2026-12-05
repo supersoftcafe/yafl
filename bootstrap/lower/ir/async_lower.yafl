@@ -91,15 +91,15 @@ fun _convertReturnsForHotPath(ops: Array<Op>, result: CgType): Array<Op>
 # A block's ops brought into the hot shape, appended to `acc`: all of them,
 # or all but the last when the caller emits the splitter itself (Python's
 # bb.ops[:-1]) — read in place rather than copied first.
-fun _hotBlockOps(acc: Array<Op>, block: ABlock, keepLast: Bool, result: CgType): Array<Op>
+fun _hotBlockOps(acc: Array<Op>, block: _BasicBlock, keepLast: Bool, result: CgType): Array<Op>
   let wrapped = wrapReturnType(result)
   let unchanged = eqCgType(wrapped, result)
-  let count = keepLast ? size(block.abOps) : size(block.abOps) - 1
+  let count = keepLast ? size(block.ops) : size(block.ops) - 1
 
   fun [tail] walk(index: Int, done: Array<Op>): Array<Op>
     if index >= count
       ret done
-    ret walk(index + 1, push<Op>(done, unchanged ? block.abOps[index] : _hotReturn(block.abOps[index], wrapped)))
+    ret walk(index + 1, push<Op>(done, unchanged ? block.ops[index] : _hotReturn(block.ops[index], wrapped)))
 
   ret walk(0, acc)
 
@@ -184,242 +184,170 @@ fun _isVoidResult(type: CgType|None): Bool
     () => true
 
 
-# ── liveness: __calculate_saved_vars ─────────────────────────────────────────
+# ══ liveness: Python's __calculate_saved_vars ═══════════════════════════════
 
-# Per-op reads/writes with the Phi rule: a Phi reads NOTHING unconditionally
-# (each source is consumed on its predecessor edge only — added per-edge via
-# alPhiSourcesInto) and writes its target.
-fun alReadsOf(op): List<RParam>
+# A Phi reads nothing unconditionally — each source is consumed only on the
+# edge from its labelled predecessor (added per edge by the liveness) — and
+# defines its target only.
+fun _opReads(op: Op): List<RParam>
   ret match(op)
-    (ph: OpPhi) => List()
-    (o: Op) => opReadStackVars(op)
+    (:OpPhi) => List()
+    () => opReadStackVars(op)
 
-fun alWritesOf(op) => fold(opTargets(op), List(), rpTakeStackVar)
+fun _opWrites(op: Op): List<RParam>
+  ret fold(opTargets(op), List(), rpTakeStackVar)
 
-fun alCalculateSavedVars(f: CgFunction)
-  let ops = f.fnOps
-  let st = alLiveState(ops)
-  let saved = alLivenessFix(st, alInitialSaved(ops, 0, Dict()))
-  ret cgFunctionWith(f, alWriteSaved(ops, saved), f.fnStackVars)
+# An op's reads (by name) and writes (names), which never change between
+# passes: Python's rw_cache.
+class [final] _ReadsWrites(reads: Dict<String, RParam>, writes: List<String>)
 
-# __calculate_saved_vars, structure for structure. Everything that does not
-# change between passes is built ONCE: the op index, the label index, the
-# enclosing block of each op, and each op's reads and writes (Python's
-# rw_cache). The fixpoint works on each op's live set — Python's frozenset,
-# here the variables by name — keyed by op index, and a pass reads the
-# freshest successor value, as Python's `cur` does. A set is derived from its
-# successor's by adding the few reads missing from it and removing the writes,
-# so neighbouring ops SHARE nearly all of their (persistent) structure, and
-# those exact sets are what the ops carry.
-class [final] AlRw(rwReads: Dict<String, RParam>, rwWrites: List<String>)
+# Each op's saved set: the locals live across it. Everything that does not
+# change between passes is built ONCE: the label index, the enclosing block of
+# each op, and each op's reads and writes. The fixpoint works on each op's
+# live set — Python's frozenset, here the locals by name — keyed by op index,
+# and a pass reads the freshest successor value, as Python's `cur` does. A set
+# is derived from its successor's by adding the few reads missing from it and
+# removing the writes, so neighbouring ops SHARE nearly all of their
+# (persistent) structure, and those exact sets are what the ops carry.
+fun _calculateSavedVars(function: CgFunction): CgFunction
+  let ops = function.fnOps
+  let count = size(ops)
+  let labels = labelIndex(ops)
+  # The enclosing block label of each op (the nearest preceding Label; ""
+  # before any), so a Phi source is attributed to the edge it arrives on.
+  let blockLabels = fold(
+      ops, (labels = Array<String>(), current = ""),
+      (acc, op) => match(op)
+        (label: OpLabel) => (labels = push(acc.labels, label.labelName), current = label.labelName)
+        () => (labels = push(acc.labels, acc.current), current = acc.current)).labels
+  let readsWrites = Array<_ReadsWrites>(
+      count, (index: Int) => _ReadsWrites(vsOf(_opReads(ops[index])), map(_opWrites(ops[index]), stackVarName)))
 
-class [final] AlLive(lsOps: Array<Op>, lsLabels: Dict<String, Int>, lsBlocks: Dict<Int, String>, lsRw: Dict<Int, AlRw>,
-    lsN: Int)
+  fun savedAt(saved: Dict<Int, Dict<String, RParam>>, index: Int): Dict<String, RParam>
+    ret get(saved, index) ?? Dict<String, RParam>()
 
-fun alLiveState(ops: Array<Op>): AlLive
-  let bi = alBlockIndex(ops)
-  ret alLiveIndex(ops, 0, AlLive(ops, labelIndex(ops), bi.d, Dict(), bi.n))
+  # `small`'s members not already in `big`, put into it: a member already
+  # there is skipped, so an unchanged set keeps its structure.
+  fun addAll(big: Dict<String, RParam>, small: Dict<String, RParam>): Dict<String, RParam>
+    ret isEmpty(small) ? big
+        : fold(
+            values(small), big,
+            (acc, variable) => contains(acc, stackVarName(variable)) ? acc : put(acc, stackVarName(variable), variable))
 
-fun alLiveIndex(os: Array<Op>, i, acc: AlLive): AlLive
-  ret fold(os, (acc = acc, i = i), (st, x) => (acc = alLiveIndexOne(st.acc, st.i, x), i = st.i + 1)).acc
+  # Equal sets: the same size, and every member of one in the other.
+  fun sameVars(left: Dict<String, RParam>, right: Dict<String, RParam>): Bool
+    ret size(left) == size(right) && all(values(right), (variable) => contains(left, stackVarName(variable)))
 
-fun alLiveIndexOne(acc: AlLive, i, op): AlLive
-  ret with acc(lsRw = put(acc.lsRw, i, AlRw(vsOf(alReadsOf(op)), map(alWritesOf(op), stackVarName))))
+  # Phi sources arriving on the edge from `predecessor`: the run of Phis at
+  # the target.
+  fun phiSourcesInto(target: Int, predecessor: String): Dict<String, RParam>
+    fun arriving(acc: Dict<String, RParam>, source: OpPhiSource): Dict<String, RParam>
+      ret source.sourceLabel == predecessor ? addAll(acc, vsOf(rpReadStackVars(source.sourceValue))) : acc
 
-fun alInitialSaved(os: Array<Op>, i, acc: Dict<Int, Dict<String, RParam>>): Dict<Int, Dict<String, RParam>>
-  ret fold(os, (i = i, acc = acc), alInitialSavedStep).acc
+    fun [tail] walk(index: Int, acc: Dict<String, RParam>): Dict<String, RParam>
+      if index >= count
+        ret acc
+      ret match(ops[index])
+        (phi: OpPhi) => walk(index + 1, fold(phi.phiSources, acc, arriving))
+        () => acc
 
-fun alInitialSavedStep(st: (i: Int, acc: Dict<Int, Dict<String, RParam>>), x: Op) => (
-    i = st.i + 1, acc = isEmpty(x.opSavedVars) ? st.acc : put(st.acc, st.i, x.opSavedVars))
+    ret walk(target + 1, Dict())
 
-fun alSavedAt(saved: Dict<Int, Dict<String, RParam>>, i: Int): Dict<String, RParam>
-  ret match(get(saved, i))
-    (s2: Dict<String, RParam>) => s2
-    () => Dict()
+  # Python's saved_set_at: the target's saved set ∪ its reads — the few reads
+  # go INTO the saved set.
+  fun savedSetAt(saved: Dict<Int, Dict<String, RParam>>, index: Int): Dict<String, RParam>
+    ret addAll(savedAt(saved, index), readsWrites[index].reads)
 
-fun alRwAt(st: AlLive, i: Int): AlRw
-  ret match(get(st.lsRw, i))
-    (rw: AlRw) => rw
-    () => AlRw(Dict(), List()) # unreachable: 0 <= i < lsN
+  fun edgeIn(saved: Dict<Int, Dict<String, RParam>>, source: Int, target: Int): Dict<String, RParam>
+    ret addAll(savedSetAt(saved, target), phiSourcesInto(target, blockLabels[source]))
 
-# Callers keep 0 <= i < lsN.
-fun alOpAt(st: AlLive, i: Int): Op
-  ret st.lsOps[i]
-
-fun alBlockAt(st: AlLive, i: Int)
-  ret match(get(st.lsBlocks, i))
-    (s2: String) => s2
-    () => ""
-
-# `small`'s members not already in `big`, put into it: a member already there
-# is skipped, so an unchanged set keeps its structure.
-fun alAddAll(big: Dict<String, RParam>, small: Dict<String, RParam>): Dict<String, RParam>
-  ret isEmpty(small) ? big
-      : fold(values(small), big, (d, v) => contains(d, stackVarName(v)) ? d : put(d, stackVarName(v), v))
-
-fun alRemoveAll(s2: Dict<String, RParam>, names: List<String>): Dict<String, RParam>
-  ret fold(names, s2, (d, n) => contains(d, n) ? remove(d, n) : d)
-
-# Python's `iterate`: passes until one changes nothing.
-fun alLivenessFix(st: AlLive, saved: Dict<Int, Dict<String, RParam>>): Dict<Int, Dict<String, RParam>>
-  let pass = alLivePass(st, saved, st.lsN - 1, false)
-  ret pass.changed ? alLivenessFix(st, pass.saved) : pass.saved
-
-# Liveness is a BACKWARD analysis, so the sweep runs BACKWARD: a successor's
-# set is the one this pass just computed. Sweeping forward moved information
-# back one op per pass, O(ops^2) op-visits. Same monotone transfer functions,
-# same least fixed point.
-fun [tail] alLivePass(st: AlLive, saved: Dict<Int, Dict<String, RParam>>, i,
-    changed: Bool): (saved: Dict<Int, Dict<String, RParam>>, changed: Bool)
-  if i < 0
-    ret (saved, changed)
-  let now = alCalc(st, saved, i)
-  let same = alSameVars(alSavedAt(saved, i), now)
-  ret alLivePass(st, same ? saved : put(saved, i, now), i - 1, changed || !same)
-
-# Equal sets: the same size, and every member of one in the other.
-fun alSameVars(a: Dict<String, RParam>, b: Dict<String, RParam>) =>
-    size(a) == size(b) && all(values(b), (v) => contains(a, stackVarName(v)))
-
-# saved(op) = (edge-in of the fall-through/Jump successor ∪ edge-in of the
-# JumpIf target) − op's own writes. A Jump's successor is its label WHEREVER
-# the op sits — testing last-op first severed the back edge of a loop whose
-# back-edge Jump is the function's final op (the array-ctor fill inlined into a
-# tail position), so nothing loop-carried was saved across a park inside it.
-fun alCalc(st: AlLive, saved: Dict<Int, Dict<String, RParam>>, i: Int): Dict<String, RParam>
-  let op = alOpAt(st, i)
-  let ss1 = match(op)
-    (j: OpJump) => match(get(st.lsLabels, j.jumpName))
-      (t2: Int) => alEdgeIn(st, saved, i, t2)
+  # saved(op) = (edge-in of the fall-through/Jump successor ∪ edge-in of the
+  # JumpIf target) − op's own writes. A Jump's successor is its label
+  # WHEREVER the op sits — testing last-op first severed the back edge of a
+  # loop whose back-edge Jump is the function's final op (the array-ctor fill
+  # inlined into a tail position), so nothing loop-carried was saved across a
+  # park inside it.
+  fun calc(saved: Dict<Int, Dict<String, RParam>>, index: Int): Dict<String, RParam>
+    let next = match(ops[index])
+      (jump: OpJump) => match(get(labels, jump.jumpName))
+        (target: Int) => edgeIn(saved, index, target)
+        () => Dict<String, RParam>()
+      () => index >= count - 1 ? Dict<String, RParam>() : edgeIn(saved, index, index + 1)
+    let taken = match(ops[index])
+      (jump: OpJumpIf) => match(get(labels, jump.jumpIfLabel))
+        (target: Int) => edgeIn(saved, index, target)
+        () => Dict<String, RParam>()
       () => Dict<String, RParam>()
-    (o: Op) => i >= st.lsN - 1 ? Dict<String, RParam>() : alEdgeIn(st, saved, i, i + 1)
-  let ss2 = match(op)
-    (ji: OpJumpIf) => match(get(st.lsLabels, ji.jumpIfLabel))
-      (t2: Int) => alEdgeIn(st, saved, i, t2)
-      () => Dict<String, RParam>()
-    (o: Op) => Dict<String, RParam>()
-  ret alRemoveAll(alAddAll(ss1, ss2), alRwAt(st, i).rwWrites)
+    ret fold(
+        readsWrites[index].writes, addAll(next, taken),
+        (live, name) => contains(live, name) ? remove(live, name) : live)
 
-fun alEdgeIn(st: AlLive, saved: Dict<Int, Dict<String, RParam>>, fromIdx: Int, targetIdx: Int): Dict<String, RParam>
-  ret alAddAll(alSavedSetAt(st, saved, targetIdx), alPhiSourcesInto(st, targetIdx, alBlockAt(st, fromIdx)))
+  # Liveness is a BACKWARD analysis, so the sweep runs BACKWARD: a successor's
+  # set is the one this sweep just computed. Sweeping forward moved
+  # information back one op per pass, O(ops^2) op-visits. Same monotone
+  # transfer functions, same least fixed point. Sweeps repeat until one
+  # changes nothing (Python's `iterate`).
+  fun [tail] sweep(saved: Dict<Int, Dict<String, RParam>>, index: Int, changed: Bool): Dict<Int, Dict<String, RParam>>
+    if index < 0
+      ret changed ? sweep(saved, count - 1, false) : saved
+    let now = calc(saved, index)
+    let same = sameVars(savedAt(saved, index), now)
+    ret sweep(same ? saved : put(saved, index, now), index - 1, changed || !same)
 
-# Python's saved_set_at: the target's saved set ∪ its reads — the few reads go
-# INTO the saved set.
-fun alSavedSetAt(st: AlLive, saved: Dict<Int, Dict<String, RParam>>, index: Int): Dict<String, RParam>
-  ret alAddAll(alSavedAt(saved, index), alRwAt(st, index).rwReads)
-
-# Phi sources arriving on the edge from `pred`: scan the run of Phis at the
-# target.
-fun alPhiSourcesInto(st: AlLive, j: Int, pred: String) => alPhiSourcesLoop(st, j + 1, pred, Dict())
-
-fun [tail] alPhiSourcesLoop(st: AlLive, j: Int, pred: String, acc: Dict<String, RParam>): Dict<String, RParam>
-  if j >= st.lsN
-    ret acc
-  ret match(alOpAt(st, j))
-    (ph: OpPhi) => alPhiSourcesLoop(
-        st, j + 1, pred,
-        fold(
-            ph.phiSources, acc,
-            (a, s2) => s2.sourceLabel == pred ? alAddAll(a, vsOf(rpReadStackVars(s2.sourceValue))) : a))
-    (o: Op) => acc
-
-# Each op carries its own live set as the fixpoint left it.
-fun alWriteSaved(os: Array<Op>, saved: Dict<Int, Dict<String, RParam>>): Array<Op>
-  ret Array<Op>(size(os), (i: Int) => os[i] |> (op) => with op(opSavedVars = alSavedAt(saved, i)))
-
-# Enclosing block label per op index (nearest preceding Label; "" before any).
-fun alBlockIndex(ops: Array<Op>): (d: Dict<Int, String>, n: Int)
-  ret (alBlockIndexLoop(ops, 0, "", Dict()), size(ops))
-
-fun [tail] alBlockIndexLoop(s: Array<Op>, i: Int, cur, acc: Dict<Int, String>): Dict<Int, String>
-  ret !sizeAtMost(s, i) ? (alLabelNameOr(s[i], cur) |> (nxt) => alBlockIndexLoop(s, i + 1, nxt, put(acc, i, nxt))) : acc
-
-fun alLabelNameOr(op, cur)
-  ret match(op)
-    (lb: OpLabel) => lb.labelName
-    (o: Op) => cur
+  let initial = fold(
+      ops, (saved = Dict<Int, Dict<String, RParam>>(), index = 0),
+      (acc, op) => (
+          saved = isEmpty(op.opSavedVars) ? acc.saved : put(acc.saved, acc.index, op.opSavedVars),
+          index = acc.index + 1)).saved
+  let saved = sweep(initial, count - 1, false)
+  # Each op carries its own live set as the fixpoint left it.
+  ret cgFunctionWith(
+      function, Array<Op>(count, (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))),
+      function.fnStackVars)
 
 
-# ── basic blocks ─────────────────────────────────────────────────────────────
+# ══ basic blocks ════════════════════════════════════════════════════════════
 
-class [final] ABlock(abName: String, abOps: Array<Op>, abLive: Dict<String, RParam>, abResult: RParam|None)
-
-# Partition liveness-annotated ops on may-suspend Call | Await (the
-# splitter is the LAST op of its block); block name cont$<i>; live = last
-# op's saved_vars; result = last op's register.
-fun alCreateBasicBlocks(f: CgFunction): List<ABlock>
-  ret alCreateBasicBlocksN(f).bs
-
-# The block count rides alPartition's existing carried counter.
-fun alCreateBasicBlocksN(f: CgFunction): (bs: List<ABlock>, n: Int)
-  let annotated = alCalculateSavedVars(f)
-  ret alPartition(arrayStream(annotated.fnOps), 0, Array<Op>(), List())
-
-# `n` is the count of blocks already in `acc` — carried, not re-measured;
-# the final tuple's n is the TOTAL block count (last block is n, so n+1).
-#
-# Two ordered accumulators, so they travel together in one linear record: the
-# ops of the block being filled, and the blocks finished so far. Both orders
-# are instruction order. The current block's builder is BUILT at each splitter
-# — that is what closes the block — and a fresh one starts the next.
-class [final] PartAcc(paCur: Array<Op>, paBlocks: List<ABlock>)
-
-fun alPartition(st: ArrayStream<Op>, n, cur, acc): (bs: List<ABlock>, n: Int)
-  ret alPartitionB(st, n, PartAcc(cur, acc))
-
-fun [tail] alPartitionB(st: ArrayStream<Op>, n, acc: PartAcc): (bs: List<ABlock>, n: Int)
-  let p = cgPullOp(st)
-  ret match(p.op)
-    (nil: None) => (append(acc.paBlocks, alMakeBlock(n, acc.paCur)), n + 1)
-    (op2: Op) =>
-        alIsSplitter(op2)
-        ? alPartitionB(
-            p.stream, n + 1, PartAcc(Array<Op>(), append(acc.paBlocks, alMakeBlock(n, push<Op>(acc.paCur, op2)))))
-        : alPartitionB(p.stream, n, with acc(paCur = push<Op>(acc.paCur, op2)))
+# A block: its name (the label placed after its terminal park), its ops (the
+# park last), the locals that must be saved across the park, and the
+# register that receives the park's result.
+class [final] _BasicBlock(name: String, ops: Array<Op>, live: Dict<String, RParam>, result: RParam|None)
 
 # Parks: a call that may suspend, or an Await.
-fun alIsSplitter(op)
+fun _isSplitter(op: Op): Bool
   ret match(op)
-    (c: OpCall) => opCallMaySuspend(c)
-    (aw: OpAwait) => true
-    (x: OpLabel) => false
-    (x: OpMove) => false
-    (x: OpJump) => false
-    (x: OpJumpIf) => false
-    (x: OpIfTask) => false
-    (x: OpAssertNotTask) => false
-    (x: OpSwitchJump) => false
-    (x: OpNewObject) => false
-    (x: OpReturnVoid) => false
-    (x: OpAbort) => false
-    (x: OpReturn) => false
-    (x: OpPhi) => false
-    (x: OpProfEnter) => false
-    (x: OpProfLeave) => false
+    (call: OpCall) => opCallMaySuspend(call)
+    (:OpAwait) => true
+    (:OpLabel|OpMove|OpJump|OpJumpIf|OpIfTask|OpAssertNotTask) => false
+    (:OpSwitchJump|OpNewObject|OpReturnVoid|OpAbort|OpReturn) => false
+    (:OpPhi|OpProfEnter|OpProfLeave) => false
 
-fun alMakeBlock(index: Int, ops: Array<Op>)
-  ret match(lastOp(ops))
-    (op: Op) => ABlock("cont$" + String(index), ops, op.opSavedVars, alBlockResult(op))
-    () => ABlock("cont$" + String(index), ops, Dict(), None)
+# The liveness-annotated ops partitioned after each park, and how many blocks
+# there are (Lists keep no length). Block i is named cont$i; its live set is
+# its last op's saved_vars, its result the last op's register.
+fun _createBasicBlocks(function: CgFunction): (blocks: List<_BasicBlock>, count: Int)
+  fun made(index: Int, ops: Array<Op>): _BasicBlock
+    let last = lastOp(ops)
+    let live = match(last)
+      (op: Op) => op.opSavedVars
+      () => Dict<String, RParam>()
+    let result = match(last)
+      (call: OpCall) => call.callRegister
+      (awaited: OpAwait) => awaited.awaitRegister
+      () => None
+    ret _BasicBlock("cont$" + String(index), ops, live, result)
 
-fun alBlockResult(op)
-  ret match(op)
-    (c: OpCall) => c.callRegister
-    (aw: OpAwait) => aw.awaitRegister
-    (x: OpLabel) => None
-    (x: OpMove) => None
-    (x: OpJump) => None
-    (x: OpJumpIf) => None
-    (x: OpIfTask) => None
-    (x: OpAssertNotTask) => None
-    (x: OpSwitchJump) => None
-    (x: OpNewObject) => None
-    (x: OpReturnVoid) => None
-    (x: OpAbort) => None
-    (x: OpReturn) => None
-    (x: OpPhi) => None
-    (x: OpProfEnter) => None
-    (x: OpProfLeave) => None
+  fun split(acc: (current: Array<Op>, blocks: List<_BasicBlock>, count: Int),
+      op: Op): (current: Array<Op>, blocks: List<_BasicBlock>, count: Int)
+    ret _isSplitter(op)
+        ? (
+            current = Array<Op>(), blocks = append(acc.blocks, made(acc.count, push<Op>(acc.current, op))),
+            count = acc.count + 1)
+        : (current = push<Op>(acc.current, op), blocks = acc.blocks, count = acc.count)
+
+  let partition = fold(
+      _calculateSavedVars(function).fnOps, (current = Array<Op>(), blocks = List<_BasicBlock>(), count = 0), split)
+  ret (blocks = append(partition.blocks, made(partition.count, partition.current)), count = partition.count + 1)
 
 
 # ── heap-frame layout ────────────────────────────────────────────────────────
@@ -435,12 +363,12 @@ class [final] NameIdx(niName: String, niIdx: Int)
 fun afEmpty() => AFrame(Dict(), Dict(), List(), 0, Dict())
 # Frame-resident locals: saved live vars (SORTED by name — reproducibility)
 # + call-result registers over bbs[:-1]; first-seen order, last-seen type.
-fun alFrameFieldTypes(bbs: List<ABlock>) => ffFields(alFftLoop(alNonTerminal(bbs), ffEmpty()))
-fun alNonTerminal(bbs: List<ABlock>) => dropLastOne(bbs)
+fun alFrameFieldTypes(bbs: List<_BasicBlock>) => ffFields(alFftLoop(alNonTerminal(bbs), ffEmpty()))
+fun alNonTerminal(bbs: List<_BasicBlock>) => dropLastOne(bbs)
 
 # Non-terminal blocks AND their count from one walk (no-length ruling).
-fun alNonTerminalN(bbs: List<ABlock>): (bs: List<ABlock>, n: Int)
-  ret fold(dropLastOne(bbs), (bs = List<ABlock>(), n = 0), (st, b) => (bs = append(st.bs, b), n = st.n + 1))
+fun alNonTerminalN(bbs: List<_BasicBlock>): (bs: List<_BasicBlock>, n: Int)
+  ret fold(dropLastOne(bbs), (bs = List<_BasicBlock>(), n = 0), (st, b) => (bs = append(st.bs, b), n = st.n + 1))
 
 # Everything but the last element, in order.
 # The frame's fields as Python builds them: a DICT, where assigning a key that
@@ -470,11 +398,11 @@ fun ffFields(acc: FrameFields)
       sortBy(keys(acc.ffTypes), (x, y) => _ffOrd(acc.ffOrder, x) < _ffOrd(acc.ffOrder, y)),
       (n) => CgField(n, _ffType(acc.ffTypes, n)))
 
-fun alFftLoop(bbs: List<ABlock>, acc: FrameFields) => fold(bbs, acc, (a, x) => alFftBlock(x, a))
+fun alFftLoop(bbs: List<_BasicBlock>, acc: FrameFields) => fold(bbs, acc, (a, x) => alFftBlock(x, a))
 
-fun alFftBlock(bb: ABlock, acc: FrameFields)
-  let withLive = fold(vsSorted(bb.abLive), acc, alFftPut)
-  ret match(bb.abResult)
+fun alFftBlock(bb: _BasicBlock, acc: FrameFields)
+  let withLive = fold(vsSorted(bb.live), acc, alFftPut)
+  ret match(bb.result)
     (r: RParam) => alFftPutR(withLive, r)
     () => withLive
 
@@ -518,11 +446,11 @@ fun alInFrame(frameIx: Dict<String, Bool>, n: String): Bool
 # its pairs are linked in.
 fun alInterfereOp(st: IfAcc, op: Op, frameIx: Dict<String, Bool>): IfAcc
   let liveOut = filter(keys(op.opSavedVars), (n) => alInFrame(frameIx, n))
-  let writes = Set(map(alWritesOf(op), stackVarName))
+  let writes = Set(map(_opWrites(op), stackVarName))
   let acc1 = alLinkAllPairs(st.ifGraph, liveOut, st.ifPrevOut)
   let acc2 = fold(writes, acc1, (a, w) => alInFrame(frameIx, w) ? fold(liveOut, a, (a2, n) => alLink(a2, w, n)) : a)
   let liveIn = union(
-      filter(Set(map(alReadsOf(op), stackVarName)), (n) => alInFrame(frameIx, n)),
+      filter(Set(map(_opReads(op), stackVarName)), (n) => alInFrame(frameIx, n)),
       filter(liveOut, (n) => !contains(writes, n)))
   ret IfAcc(alLinkAllPairs(acc2, liveIn, st.ifPrevIn), liveOut, liveIn)
 
@@ -609,7 +537,7 @@ fun alPlfNested(acc: PlfAcc, f2: CgField, inner: (ls: List<String>, n: Int)|None
 # order — type_index numbers from it), then route slots: strict DataPointer →
 # trailing GC array; all-pointer structs → decomposed array runs; else inline
 # $slot$<typeidx>$<colour> fields.
-fun alComputeFrameLayout(smBbs: List<ABlock>, hotBbs: List<ABlock>, livenessOps: Array<Op>)
+fun alComputeFrameLayout(smBbs: List<_BasicBlock>, hotBbs: List<_BasicBlock>, livenessOps: Array<Op>)
   let fieldTypes = alFrameFieldTypes(smBbs)
   let frameNames = map(fieldTypes, (f2) => f2.fieldName)
   let hotOps = alBlockOps(hotBbs, Array<Op>())
@@ -617,8 +545,8 @@ fun alComputeFrameLayout(smBbs: List<ABlock>, hotBbs: List<ABlock>, livenessOps:
   let byType = alGroupByType(fieldTypes)
   ret alLayoutLoop(byType, graph, 0, afEmpty())
 
-fun alBlockOps(bs: List<ABlock>, acc: Array<Op>): Array<Op>
-  ret fold(bs, acc, (a: Array<Op>, x: ABlock) => pushAll<Op>(a, x.abOps))
+fun alBlockOps(bs: List<_BasicBlock>, acc: Array<Op>): Array<Op>
+  ret fold(bs, acc, (a: Array<Op>, x: _BasicBlock) => pushAll<Op>(a, x.ops))
 
 class [final] TypeGroup(tgType: CgType, tgNames: List<String>)
 
@@ -834,7 +762,7 @@ fun alIsReturnedAwait(op)
     (aw: OpAwait) => aw.awaitReturned
     (o: Op) => false
 
-fun alParksUnreturned(op) => alIsSplitter(op) && !alIsReturnedAwait(op)
+fun alParksUnreturned(op) => _isSplitter(op) && !alIsReturnedAwait(op)
 
 fun alRuLoopStep(st: (skipping: Bool, acc: Array<Op>), x: Op)
   ret st.skipping ? (skipping = !(x is OpReturn), acc = st.acc)
@@ -974,14 +902,14 @@ fun alCreateStateObject(f: CgFunction, stateName, layout: AFrame)
 # this order (per block: live-sorted, then the block's result register). So it
 # is a builder with a separate membership set.
 class [final] AsvAcc(asOrder: List<RParam>, asSeen: Set<String>)
-fun alAllStateVars(bbs: List<ABlock>) => asvBuild(alAsvLoop(alNonTerminal(bbs), AsvAcc(List(), Set())))
+fun alAllStateVars(bbs: List<_BasicBlock>) => asvBuild(alAsvLoop(alNonTerminal(bbs), AsvAcc(List(), Set())))
 fun asvBuild(acc: AsvAcc) => acc.asOrder
-fun alAsvLoop(bs: List<ABlock>, acc) => fold(bs, acc, alAsvBlock)
+fun alAsvLoop(bs: List<_BasicBlock>, acc) => fold(bs, acc, alAsvBlock)
 
-fun alAsvBlock(acc, bb: ABlock)
-  ret match(bb.abResult)
-    (r: RParam) => asvAdd(alAsvLive(vsSorted(bb.abLive), acc), r)
-    () => alAsvLive(vsSorted(bb.abLive), acc)
+fun alAsvBlock(acc, bb: _BasicBlock)
+  ret match(bb.result)
+    (r: RParam) => asvAdd(alAsvLive(vsSorted(bb.live), acc), r)
+    () => alAsvLive(vsSorted(bb.live), acc)
 
 fun alAsvLive(vs: List<RParam>, acc) => fold(vs, acc, asvAdd)
 
@@ -1010,7 +938,7 @@ fun alHotPrologue(vs: List<RParam>, paramNames: List<String>, acc: Array<Op>)
       (a: Array<Op>, x: RParam) =>
           contains(paramNames, stackVarName(x)) ? a : push<Op>(a, OpMove(Dict(), x, alZeroVal(rpGetType(x)), false)))
 
-fun alCreateHotPathFunc(f: CgFunction, stateName, subtype: String|None, bbs: List<ABlock>, layout: AFrame)
+fun alCreateHotPathFunc(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: AFrame)
   let wrappedResult = wrapReturnType(f.fnResult)
   let paramNames = map(cgFieldsOfOrEmpty(f.fnParams), (fld) => fld.fieldName)
   # The prologue's zero-inits open the op stream, so the builder starts with
@@ -1022,14 +950,14 @@ fun alCreateHotPathFunc(f: CgFunction, stateName, subtype: String|None, bbs: Lis
   ret f.fnSync ? alHotAssembleSync(f, wrappedResult, withTerminal)
       : alHotAssembleAsync(f, stateName, subtype, bbs, layout, wrappedResult, withTerminal)
 
-fun alLastBlock(bbs: List<ABlock>) =>
-    head(takeLastOne(bbs)) ?? ABlock("", Array<Op>(), Dict(), None) # unreachable: >=1 block always
+fun alLastBlock(bbs: List<_BasicBlock>) =>
+    head(takeLastOne(bbs)) ?? _BasicBlock("", Array<Op>(), Dict(), None) # unreachable: >=1 block always
 
-fun alHotSites(bs: List<ABlock>, f: CgFunction, fnResult, i, acc: HotAcc) => fold(
+fun alHotSites(bs: List<_BasicBlock>, f: CgFunction, fnResult, i, acc: HotAcc) => fold(
     bs, (acc = acc, i = i), (st, x) => (acc = alHotSite(x, f, fnResult, st.i, st.acc), i = st.i + 1)).acc
 
-fun alHotSite(bb: ABlock, f: CgFunction, fnResult, i, acc)
-  ret match(lastOp(bb.abOps))
+fun alHotSite(bb: _BasicBlock, f: CgFunction, fnResult, i, acc)
+  ret match(lastOp(bb.ops))
     (op: Op) => match(op)
       (c: OpCall) => alHotCall(bb, c, fnResult, i, acc)
       (aw: OpAwait) => alHotAwait(bb, aw, fnResult, i, acc)
@@ -1053,7 +981,7 @@ fun alHotSite(bb: ABlock, f: CgFunction, fnResult, i, acc)
 # The deferred call ran earlier: park on its task if it is still running, else
 # take the value — from the task, or as returned. Returned whole, the caller
 # takes the pending value as it stands.
-fun alHotAwait(bb: ABlock, aw: OpAwait, fnResult, i, acc: HotAcc)
+fun alHotAwait(bb: _BasicBlock, aw: OpAwait, fnResult, i, acc: HotAcc)
   let ops1 = _hotBlockOps(acc.haOps, bb, false, fnResult)
   if aw.awaitReturned
     ret with acc(haOps = push<Op>(ops1, OpReturn(Dict(), aw.awaitSource)))
@@ -1062,19 +990,19 @@ fun alHotAwait(bb: ABlock, aw: OpAwait, fnResult, i, acc: HotAcc)
       OpIfTask(Dict(), alTaskRunning(aw), alAwaitTask(aw), _scratchAsyncTask, _scratchCallId, i + 1, "$asynccommon"))
   ret with acc(haOps = pushAll<Op>(ops2, alAwaitValue(aw, "$await$" + String(i))))
 
-fun alHotCall(bb: ABlock, c: OpCall, fnResult, i, acc: HotAcc)
+fun alHotCall(bb: _BasicBlock, c: OpCall, fnResult, i, acc: HotAcc)
   ret match(c.callRegister)
     (reg: RParam) => alHotValued(bb, c, reg, fnResult, i, acc)
     () => alHotDiscarded(bb, c, fnResult, i, acc)
 
 # register None + result_type None → pure void: emit unchanged. Non-void
 # discarded → $wrap$<i> temp + IfTask, no unwrap Move.
-fun alHotDiscarded(bb: ABlock, c: OpCall, fnResult, i, acc: HotAcc)
+fun alHotDiscarded(bb: _BasicBlock, c: OpCall, fnResult, i, acc: HotAcc)
   ret match(c.callResultType)
     (dt: CgType) => alHotDiscardedTyped(bb, c, dt, fnResult, i, acc)
     () => with acc(haOps = _hotBlockOps(acc.haOps, bb, true, fnResult))
 
-fun alHotDiscardedTyped(bb: ABlock, c: OpCall, dt, fnResult, i, acc: HotAcc)
+fun alHotDiscardedTyped(bb: _BasicBlock, c: OpCall, dt, fnResult, i, acc: HotAcc)
   let dw = wrapReturnType(dt)
   let svWrap = RpStackVar(dw, "$wrap$" + String(i))
   let ops1 = _hotBlockOps(acc.haOps, bb, false, fnResult)
@@ -1089,17 +1017,17 @@ fun alIfTaskOp(sv, wrapped, i)
 # needs_temp: Python tests `wrapped is not result_type` — the wrap function
 # returns its input unchanged for pass-through shapes, so structural
 # inequality is the faithful port.
-fun alHotValued(bb: ABlock, c: OpCall, reg, fnResult, i, acc: HotAcc)
+fun alHotValued(bb: _BasicBlock, c: OpCall, reg, fnResult, i, acc: HotAcc)
   let resultType = rpGetType(reg)
   let wrappedType = wrapReturnType(resultType)
   ret eqCgType(wrappedType, resultType) ? alHotValuedDirect(bb, c, reg, wrappedType, fnResult, i, acc)
       : alHotValuedTemp(bb, c, reg, wrappedType, fnResult, i, acc)
 
-fun alHotValuedDirect(bb: ABlock, c: OpCall, reg, wrappedType, fnResult, i, acc: HotAcc)
+fun alHotValuedDirect(bb: _BasicBlock, c: OpCall, reg, wrappedType, fnResult, i, acc: HotAcc)
   let ops1 = _hotBlockOps(acc.haOps, bb, true, fnResult)
   ret with acc(haOps = push<Op>(ops1, alIfTaskOp(reg, wrappedType, i)))
 
-fun alHotValuedTemp(bb: ABlock, c: OpCall, reg, wrappedType, fnResult, i, acc: HotAcc)
+fun alHotValuedTemp(bb: _BasicBlock, c: OpCall, reg, wrappedType, fnResult, i, acc: HotAcc)
   let svWrap = RpStackVar(wrappedType, "$wrap$" + String(i))
   let ops1 = _hotBlockOps(acc.haOps, bb, false, fnResult)
   let ops2 = push<Op>(ops1, with c(callRegister = svWrap))
@@ -1117,8 +1045,8 @@ fun alHotAssembleSync(f: CgFunction, wrappedResult, body: HotOut): CgFunction
       fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), extra)),
       fnOps = pushAll<Op>(body.hoOps, commonOps))
 
-fun alHotAssembleAsync(f: CgFunction, stateName, subtype: String|None, bbs: List<ABlock>, layout: AFrame, wrappedResult,
-    body: HotOut): CgFunction
+fun alHotAssembleAsync(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: AFrame,
+    wrappedResult, body: HotOut): CgFunction
   let nonTerminal = alNonTerminal(bbs)
   # The hot-path ops it was handed, then the async-common epilogue appended
   # in emission order.
@@ -1162,15 +1090,15 @@ fun alHotAssembleAsync(f: CgFunction, stateName, subtype: String|None, bbs: List
       fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), extra)),
       fnOps = common7)
 
-fun alSaveCases(bs: List<ABlock>, i: Int, acc: List<OpCase>): List<OpCase>
+fun alSaveCases(bs: List<_BasicBlock>, i: Int, acc: List<OpCase>): List<OpCase>
   ret fold(
       bs, (acc = acc, i = i),
       (st, x) => (acc = append(st.acc, OpCase(st.i + 1, "$save$" + String(st.i))), i = st.i + 1)).acc
 
-fun alSaveBlocks(bs: List<ABlock>, stateName, layout: AFrame, i, acc: Array<Op>) => fold(
+fun alSaveBlocks(bs: List<_BasicBlock>, stateName, layout: AFrame, i, acc: Array<Op>) => fold(
     bs, (i = i, acc = acc), (st, x) => alSaveBlocksStep(st, x, stateName, layout)).acc
 
-fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: ABlock, stateName, layout: AFrame)
+fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: _BasicBlock, stateName, layout: AFrame)
   ret (
       i = st.i + 1,
       acc = push<Op>(
@@ -1179,8 +1107,8 @@ fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: ABlock, stateName, layout:
 
 # Hot-path $asynccommon save: the base is the freshly-allocated $sv_state
 # (Python 948: __store_var(var, __sv_state, ...)).
-fun alSaveStores(bb: ABlock, stateName, layout: AFrame, acc: Array<Op>): Array<Op>
-  ret alSaveStoresLoop(vsSorted(bb.abLive), stateName, layout, acc)
+fun alSaveStores(bb: _BasicBlock, stateName, layout: AFrame, acc: Array<Op>): Array<Op>
+  ret alSaveStoresLoop(vsSorted(bb.live), stateName, layout, acc)
 
 fun alSaveStoresLoop(vs: List<RParam>, stateName, layout: AFrame, acc: Array<Op>) => fold(
     vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, alStoreVar(x, _scratchState, stateName, layout)))
@@ -1285,8 +1213,8 @@ fun alWritesDiscard(op)
 # body on ORDINARY LOCALS (fields touched only at boundaries), park via the
 # per-site cold blocks. Deliberately phi-lowered at the resume joins —
 # ssa_validate exempts $async multi-defs.
-fun alCreateStateMachineFunc(f: CgFunction, stateName: String, subtype: String|None, bbs: List<ABlock>, layout: AFrame,
-    withEntryCase: Bool): CgFunction
+fun alCreateStateMachineFunc(f: CgFunction, stateName: String, subtype: String|None, bbs: List<_BasicBlock>,
+    layout: AFrame, withEntryCase: Bool): CgFunction
   let nt = alNonTerminalN(bbs)
   let nonTerminal = nt.bs
   let n = nt.n
@@ -1294,14 +1222,14 @@ fun alCreateStateMachineFunc(f: CgFunction, stateName: String, subtype: String|N
   # already current; the only way in is a dispatch load).
   let bodyDefs = fold(
       bbs, Set(),
-      (acc, bb) => fold(bb.abOps, acc, (a, op) => fold(alWritesOf(op), a, (a2, w) => add(a2, stackVarName(w)))))
+      (acc, bb) => fold(bb.ops, acc, (a, op) => fold(_opWrites(op), a, (a2, w) => add(a2, stackVarName(w)))))
   let idxField = RpObjectField(CgInt(32), _stateParam, stateName, "idx", None, false, false)
   let myTaskField = RpObjectField(CgDataPointer(false), _stateParam, stateName, "my_task", None, false, false)
   let dispatch0 = alSmDispatchSwitch(n, withEntryCase, idxField)
   let body = alSmSites(
       nonTerminal, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField, 0,
       SmAcc(dispatch0, Array<Op>(), List()))
-  let last = alLastBlock(bbs).abOps
+  let last = alLastBlock(bbs).ops
   let withTerminal = smBuild(
       with body(saOps = _convertReturnsForStateMachine(body.saOps, last, size(last), myTaskField, f.fnResult, subtype)))
   let allOps = pushAll<Op>(withTerminal.smOps, withTerminal.smCold)
@@ -1330,14 +1258,14 @@ fun [tail] alSmCases(n, i, acc: List<OpCase>): List<OpCase>
     ret acc
   ret alSmCases(n, i + 1, append(acc, OpCase(i + 1, "$case$" + String(i + 1))))
 
-fun alSmSites(bs: List<ABlock>, f: CgFunction, stateName, subtype: String|None, layout: AFrame, bodyDefs: Set<String>,
-    idxField, myTaskField, i, acc)
+fun alSmSites(bs: List<_BasicBlock>, f: CgFunction, stateName, subtype: String|None, layout: AFrame,
+    bodyDefs: Set<String>, idxField, myTaskField, i, acc)
   ret fold(
       bs, (i = i, acc = acc),
       (st, x) => alSmSitesStep(st, x, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField)).acc
 
-fun alSmSitesStep(st: (i: Int, acc: SmAcc), x: ABlock, f: CgFunction, stateName, subtype: String|None, layout: AFrame,
-    bodyDefs: Set<String>, idxField, myTaskField)
+fun alSmSitesStep(st: (i: Int, acc: SmAcc), x: _BasicBlock, f: CgFunction, stateName, subtype: String|None,
+    layout: AFrame, bodyDefs: Set<String>, idxField, myTaskField)
   ret (i = st.i + 1, acc = alSmSite(x, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField, st.i, st.acc))
 
 # The state saves for one site, in live order: one builder, not a concat per
@@ -1348,13 +1276,13 @@ fun alSmSaves(vs: List<RParam>, bodyDefs: Set<String>, stateName, layout: AFrame
       (a: Array<Op>, x: RParam) =>
           contains(bodyDefs, stackVarName(x)) ? pushAll<Op>(a, alStoreVar(x, _stateParam, stateName, layout)) : a)
 
-fun alSmSite(bb: ABlock, f: CgFunction, stateName, subtype: String|None, layout: AFrame, bodyDefs: Set<String>,
+fun alSmSite(bb: _BasicBlock, f: CgFunction, stateName, subtype: String|None, layout: AFrame, bodyDefs: Set<String>,
     idxField, myTaskField, i, acc)
   # SM saves address the $state parameter (Python 1179).
-  let saveStores = alSmSaves(vsSorted(bb.abLive), bodyDefs, stateName, layout, Array<Op>())
+  let saveStores = alSmSaves(vsSorted(bb.live), bodyDefs, stateName, layout, Array<Op>())
   let withBody = (acc: SmAcc) => with acc(
-      saOps = _convertReturnsForStateMachine(acc.saOps, bb.abOps, size(bb.abOps) - 1, myTaskField, f.fnResult, subtype))
-  ret match(lastOp(bb.abOps))
+      saOps = _convertReturnsForStateMachine(acc.saOps, bb.ops, size(bb.ops) - 1, myTaskField, f.fnResult, subtype))
+  ret match(lastOp(bb.ops))
     (op: Op) => match(op)
       (c: OpCall) => alSmCall(c, f, idxField, i, withBody(acc), saveStores)
       (aw: OpAwait) => alSmAwait(aw, f, idxField, i, withBody(acc), saveStores)
@@ -1432,27 +1360,26 @@ fun alSmChecked(c: OpCall, svCheck: RParam, checkType: CgType, unwrapOp: Op|None
 
 # Dispatch cases at the tail: reload the site's live set, extract the
 # completed call's result, jump to the resume point.
-fun alSmDispatchTail(acc: Array<Op>, nonTerminal: List<ABlock>, f: CgFunction, stateName, layout: AFrame, withEntryCase,
-    bbs: List<ABlock>)
+fun alSmDispatchTail(acc: Array<Op>, nonTerminal: List<_BasicBlock>, f: CgFunction, stateName, layout: AFrame,
+    withEntryCase, bbs: List<_BasicBlock>)
   let cases = alSmDtLoop(nonTerminal, f, stateName, layout, 0, acc)
   ret withEntryCase ? alSmEntryCase(cases, f, stateName, layout, nonTerminal) : cases
 
-fun alSmDtLoop(bs: List<ABlock>, f: CgFunction, stateName, layout: AFrame, i, acc: Array<Op>) => fold(
+fun alSmDtLoop(bs: List<_BasicBlock>, f: CgFunction, stateName, layout: AFrame, i, acc: Array<Op>) => fold(
     bs, (acc = acc, i = i), (st, x) => (acc = alSmDtCase(x, f, stateName, layout, st.i, st.acc), i = st.i + 1)).acc
 
 # One dispatch case: its label, the site's live set reloaded, the completed
 # call's result extracted, then the jump to the resume point — in that order.
-fun alSmDtCase(bb: ABlock, f: CgFunction, stateName, layout: AFrame, i: Int, acc: Array<Op>): Array<Op>
-  let ops1 = alSmDtLoads(
-      vsSorted(bb.abLive), stateName, layout, push<Op>(acc, OpLabel(Dict(), "$case$" + String(i + 1))))
+fun alSmDtCase(bb: _BasicBlock, f: CgFunction, stateName, layout: AFrame, i: Int, acc: Array<Op>): Array<Op>
+  let ops1 = alSmDtLoads(vsSorted(bb.live), stateName, layout, push<Op>(acc, OpLabel(Dict(), "$case$" + String(i + 1))))
   let ops2 = alSmDtResult(ops1, bb)
   ret push<Op>(ops2, OpJump(Dict(), "$resume$" + String(i)))
 
 fun alSmDtLoads(vs: List<RParam>, stateName: String, layout: AFrame, acc: Array<Op>): Array<Op>
   ret fold(vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, alLoadVar(x, _stateParam, stateName, layout)))
 
-fun alSmDtResult(acc: Array<Op>, bb: ABlock): Array<Op>
-  ret match(bb.abResult)
+fun alSmDtResult(acc: Array<Op>, bb: _BasicBlock): Array<Op>
+  ret match(bb.result)
     (reg: RParam) => push<Op>(
         acc, isUnit(rpGetType(reg)) ? OpMove(Dict(), reg, RpZeroOf(rpGetType(reg)), false) : alSmDtTaskResult(reg))
     () => acc
@@ -1465,7 +1392,7 @@ fun alSmDtTaskResult(reg: RParam): Op
 
 # Entry case (stub mode): load params, then every live var not yet loaded
 # (the zero-filled field equals the old field-addressed semantics).
-fun alSmEntryCase(acc: Array<Op>, f: CgFunction, stateName, layout: AFrame, nonTerminal: List<ABlock>)
+fun alSmEntryCase(acc: Array<Op>, f: CgFunction, stateName, layout: AFrame, nonTerminal: List<_BasicBlock>)
   let afterParams = alSmEntryParams(
       cgFieldsOfOrEmpty(f.fnParams), stateName, layout, EntryAcc(push<Op>(acc, OpLabel(Dict(), "$case$entry")), Set()))
   let afterLive = alSmEntryBlocks(nonTerminal, stateName, layout, afterParams)
@@ -1484,8 +1411,8 @@ fun alSmEntryParams(ps: List<CgField>, stateName, layout: AFrame, acc): EntryAcc
           pushAll<Op>(a.eaOps, alLoadVar(RpStackVar(x.fieldType, x.fieldName), _stateParam, stateName, layout)),
           add(a.eaSeen, x.fieldName)))
 
-fun alSmEntryBlocks(bs: List<ABlock>, stateName, layout: AFrame, acc): EntryAcc
-  ret fold(bs, acc, (a, x) => alSmEntryLive(vsSorted(x.abLive), stateName, layout, a))
+fun alSmEntryBlocks(bs: List<_BasicBlock>, stateName, layout: AFrame, acc): EntryAcc
+  ret fold(bs, acc, (a, x) => alSmEntryLive(vsSorted(x.live), stateName, layout, a))
 
 fun alSmEntryLive(vs: List<RParam>, stateName: String, layout: AFrame, acc: EntryAcc): EntryAcc
   ret fold(
@@ -1495,7 +1422,7 @@ fun alSmEntryLive(vs: List<RParam>, stateName: String, layout: AFrame, acc: Entr
           : EntryAcc(
               pushAll<Op>(a.eaOps, alLoadVar(x, _stateParam, stateName, layout)), add(a.eaSeen, stackVarName(x))))
 
-fun alSmAssemble(f: CgFunction, allOps: Array<Op>, bbs: List<ABlock>, wrapFields)
+fun alSmAssemble(f: CgFunction, allOps: Array<Op>, bbs: List<_BasicBlock>, wrapFields)
   # Params become plain locals (the SM's own signature is $state/$completed);
   # block result registers not otherwise declared ($musttail$ret$N) too.
   # Parameters become locals, then any block result register not already
@@ -1521,10 +1448,10 @@ class [final] DeclAcc(daFields: List<CgField>, daSeen: Set<String>)
 fun alSmDeclareParams(ps: List<CgField>, acc: DeclAcc) => fold(
     ps, acc, (a, x) => contains(a.daSeen, x.fieldName) ? a : DeclAcc(append(a.daFields, x), add(a.daSeen, x.fieldName)))
 
-fun alSmDeclareResults(bs: List<ABlock>, acc) => fold(bs, acc, alSmDeclareResult)
+fun alSmDeclareResults(bs: List<_BasicBlock>, acc) => fold(bs, acc, alSmDeclareResult)
 
-fun alSmDeclareResult(acc, bb: ABlock)
-  ret match(bb.abResult)
+fun alSmDeclareResult(acc, bb: _BasicBlock)
+  ret match(bb.result)
     (reg: RParam) =>
         contains(acc.daSeen, stackVarName(reg)) ? acc
         : DeclAcc(append(acc.daFields, CgField(stackVarName(reg), rpGetType(reg))), add(acc.daSeen, stackVarName(reg)))
@@ -1609,25 +1536,25 @@ fun alConvertFunction(f: CgFunction): AlOut
     ret AlOut(list1(f), List())
   let afterTail = f |> _discoverTailCalls |> alExpandSyncCalls |> alReturnUnparked
   let stateName = f.fnName + "$state"
-  let built = alCreateBasicBlocksN(afterTail)
-  if !sizeAtLeast(built.bs, 2)
+  let built = _createBasicBlocks(afterTail)
+  if !sizeAtLeast(built.blocks, 2)
     ret AlOut(list1(alSimpleWrap(afterTail)), List())
-  ret alConvertMulti(f, afterTail, stateName, built.bs, built.n)
+  ret alConvertMulti(f, afterTail, stateName, built.blocks, built.count)
 
 # <2 blocks: only the return type adjusts (Returns brought into its shape).
 fun alSimpleWrap(f: CgFunction) => with f(
     fnResult = wrapReturnType(f.fnResult), fnOps = _convertReturnsForHotPath(f.fnOps, f.fnResult))
 
-fun alConvertMulti(f: CgFunction, afterTail: CgFunction, stateName, bbs: List<ABlock>, nBbs: Int): AlOut
+fun alConvertMulti(f: CgFunction, afterTail: CgFunction, stateName, bbs: List<_BasicBlock>, nBbs: Int): AlOut
   let subtype = taskSubtypeName(f.fnResult)
   # The SM view (musttail unrolled) defines the authoritative frame layout.
   let smFn = any(afterTail.fnOps, alIsMusttailCall) ? alUnrollMusttail(afterTail) : afterTail
-  let smBuilt = any(afterTail.fnOps, alIsMusttailCall) ? alCreateBasicBlocksN(smFn) : (bbs, nBbs)
-  let smBbs = smBuilt.bs
-  let layout0 = alComputeFrameLayout(smBbs, bbs, alCalculateSavedVars(smFn).fnOps)
+  let smBuilt = any(afterTail.fnOps, alIsMusttailCall) ? _createBasicBlocks(smFn) : (blocks = bbs, count = nBbs)
+  let smBbs = smBuilt.blocks
+  let layout0 = alComputeFrameLayout(smBbs, bbs, _calculateSavedVars(smFn).fnOps)
   let useStub = !f.fnSync && sizeAtLeast(smFn.fnOps, alStubThresholdOps() + 1) && alHasParkingLoop(smFn.fnOps)
   let layout = useStub ? alAugmentLayoutWithParams(layout0, cgFieldsOfOrEmpty(f.fnParams)) : layout0
-  let hotFn = useStub ? alCreateStubLaunchFunc(afterTail, stateName, subtype, layout, smBuilt.n)
+  let hotFn = useStub ? alCreateStubLaunchFunc(afterTail, stateName, subtype, layout, smBuilt.count)
       : alCreateHotPathFunc(afterTail, stateName, subtype, bbs, layout)
   if f.fnSync
     ret AlOut(list1(hotFn), List())
@@ -1652,7 +1579,7 @@ fun alHasParkingLoop(ops: Array<Op>) => alHplLoop(ops, 0, Dict(), 0)
 fun [tail] alHplLoop(s: Array<Op>, i: Int, labelParks, parks): Bool
   ret sizeAtMost(s, i) ? false
       : any(opBranchTargets(s[i]), (name) => alHplHit(labelParks, name, parks))
-          || alHplLoop(s, i + 1, alHplLabelParks(s[i], labelParks, parks), alIsSplitter(s[i]) ? parks + 1 : parks)
+          || alHplLoop(s, i + 1, alHplLabelParks(s[i], labelParks, parks), _isSplitter(s[i]) ? parks + 1 : parks)
 
 fun alHplLabelParks(op, labelParks: Dict<String, Int>, parks)
   ret match(op)
