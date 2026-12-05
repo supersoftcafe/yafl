@@ -1,468 +1,347 @@
-# bootstrap/gen.yafl — the Application C-emission assembly, ported from
-# codegen/gen.py: per-function cleanup + prototype/implement emission,
-# per-object hashed vtables (typedef + VTABLE_DECLARE with linear probing) in
-# extends order, per-global emission with GC-root path collection, the
-# _declare_roots chain and main(), all threaded through ONE type cache in
-# Python's exact sequence — anonymous-struct numbering depends on it.
-# gen() validation of __entrypoint__'s shape lives in the driver.
-namespace Bootstrap::Codegen
+# codegen/gen.py: the C text of a whole application. Functions, vtables and
+# globals are emitted into their sections through ONE type cache, in Python's
+# order: the anonymous struct numbering depends on it. The driver checks the
+# shape of __entrypoint__ before this runs.
+namespace Bootstrap::Codegen::Gen
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
 import Bootstrap::Codegen::PerfectHash
 import Bootstrap::Codegen::Tools
-
-import Bootstrap::Driver
 import Bootstrap::Ir
-import Bootstrap::Parse
-import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
 
+# Bytes of function bodies per chunk of the split-compile text.
+let _unitChunkBytes = 256 * 1024
 
+# Generated code is held to -Wall -Wextra -Werror, but two warning families
+# are inherent to the lowering and not defects: the async state machine
+# promotes live values to the heap, leaving function-scope locals unused, and
+# side-effecting calls are anchored through a discarded result (unused-*);
+# aggregates are zero-initialised with `{0}` (missing-braces).
+let _diagnostics = concat(
+    List("-Wunused-variable", "-Wunused-but-set-variable", "-Wunused-parameter"),
+    List("-Wunused-const-variable", "-Wmissing-braces"))
+    |> (warnings) => map(warnings, (warning) => "#pragma GCC diagnostic ignored \"" + warning + "\"")
+    |> (lines) => join(lines, "\n")
 
-# ── function-id enum ─────────────────────────────────────────────────────────
+# The C text as a flat list of modest parts, in order: the caller streams them
+# out. The text is ONE translation unit that also compiles as K (clang
+# -DYAFL_UNITS=K -DYAFL_UNIT=i): the header sections are shared, the data
+# belongs to unit 0, and the function bodies come in chunks dealt round robin.
+fun genApplication(app: CgApp, headers: List<String>, profile: Bool): List<String>
+  # A chunk of function bodies, in the units that compile it.
+  fun guarded(acc: (parts: List<String>, index: Int), chunk: List<String>): (parts: List<String>, index: Int)
+    let opening = "\n\n#if !defined(YAFL_UNITS) || " + String(acc.index) + " % YAFL_UNITS == YAFL_UNIT\n"
+    ret (parts = append(append(append(acc.parts, opening), join(chunk, "\n")), "\n#endif"), index = acc.index + 1)
 
-fun genFunctionIds(methodIds: Dict<String, Int>)
+  let vtables = appObjects(app)
+      |> (objects) => filter(objects, (object) => !object.objIsForeign)
+      |> (objects) => map(
+          objects, (object) => Vtable(object.objName, map(object.objFunctions, (slot) => slot.slotVirtualName)))
+  let lookups = createPerfectLookups(vtables)
+  # --profile numbers the non-foreign functions 0..N-1 in emission order.
+  let functions = fold(
+      appFunctions(app), (sections = _Sections(List(), List(), List(), List(), List(), List()), next = 0),
+      (acc, function) => match(function.fnForeignSymbol)
+        (:String) => (sections = _genExtern(acc.sections, function), next = acc.next)
+        () => (sections = _genFunction(acc.sections, function, profile ? acc.next : None), next = acc.next + 1))
+  let emitted = _objectsInExtendsOrder(app)
+      |> (objects) => filter(objects, (object) => !object.objIsForeign)
+      |> (objects) => fold(
+          objects, functions.sections,
+          (sections, object) => _genObject(sections, object, lookups.methodIds, lookups.vtableSizes))
+      |> (sections) => fold(appGlobals(app), sections, (acc, global) => _genGlobal(acc, global, app))
+  # The descriptor table is appended AFTER the emission loops: the struct
+  # numbering is settled by then, and the table uses only named C types.
+  let sections = profile
+      ? with emitted(variables = append(emitted.variables, _genProfTable(appFunctions(app), functions.next)))
+      : emitted
+  # Explicit separator parts: "\n" between the items of a section, "\n\n"
+  # between sections, so the parts join to the text.
+  let parts = concat(
+      concat(
+          concat(
+              List(
+                  map(headers, (header) => "#include <" + header + ">"), list1(_diagnostics),
+                  list1(_genFunctionIds(lookups.methodIds))),
+              List(map(sections.cache, (entry) => entry.entryTypedef), sections.typedefs, sections.forwards)),
+          List(list1("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), List<String>(), sections.variables)),
+      List(list1(_declareRoots(sections.gcRoots)), list1(_declareMain(profile, functions.next)), list1("#endif")))
+      |> (all) => fold(
+          all, (parts = List<String>(), first = true),
+          (acc, section) => (
+              parts = _joined(section, acc.first ? acc.parts : append(acc.parts, "\n\n")), first = false))
+  ret fold(_chunks(sections.functions, _unitChunkBytes), (parts = parts.parts, index = 0), guarded).parts
+
+# The items of a section appended to `parts`, a "\n" part between each two.
+fun _joined(items: List<String>, parts: List<String>): List<String>
+  ret fold(
+      items, (parts = parts, first = true),
+      (acc, item) => (parts = append(acc.first ? acc.parts : append(acc.parts, "\n"), item), first = false)).parts
+
+# Consecutive runs of `items`, each closed once it reaches `limit` bytes.
+fun _chunks(items: List<String>, limit: Int): List<List<String>>
+  let last = fold(
+      items, (out = List<List<String>>(), run = List<String>(), size = 0),
+      (acc, item) =>
+          acc.size + length(item) >= limit
+          ? (out = append(acc.out, append(acc.run, item)), run = List<String>(), size = 0)
+          : (out = acc.out, run = append(acc.run, item), size = acc.size + length(item)))
+  ret last.size == 0 ? last.out : append(last.out, last.run)
+
+fun _genFunctionIds(methodIds: Dict<String, Int>): String
   if isEmpty(methodIds)
     ret ""
-  ret "enum {" + join(map(sort(keys(methodIds)), (name) =>
-        "\n    __FUNCTION_ID__" + mangleName(name) + " = rotate_function_id(" + String(get(methodIds, name) ?? 0) + ")"), ",")
-      + "\n};\n"
+  let entries = sort(keys(methodIds))
+      |> (names) => map(
+          names,
+          (name) =>
+              "\n    __FUNCTION_ID__"
+              + mangleName(name)
+              + " = rotate_function_id("
+              + String(get(methodIds, name) ?? 0)
+              + ")")
+  ret "enum {" + join(entries, ",") + "\n};\n"
 
-# ── the emission accumulator (Python's per-Application string lists) ─────────
 
-# The five C sections as they are emitted. Every one of them is ORDERED — the
-# order is the order of the output file — so each is a builder: appending a
-# function's text to a section copied the whole section, once per function of
-# the program, and this runs over every function, object and global.
-#
-# [linear,final] because it holds builders; the cache rides along as a plain
-# value, threaded rather than accumulated.
-class [final] GenAcc(gaCache: List<CgCacheEntry>,
-                             gaTypedefs: List<String>,
-                             gaForwards: List<String>,
-                             gaVariables: List<String>,
-                             gaFunctions: List<String>,
-                             gaGcRoots: List<String>)
+# ── The sections ─────────────────────────────────────────────────────────────
 
-fun genAccEmpty() => GenAcc(List(), List(), List(), List(), List(), List())
+# Python's per-Application lists, each in output order, and the type cache
+# threaded through every emission.
+class [final] _Sections(cache: List<CgCacheEntry>, typedefs: List<String>, forwards: List<String>,
+    variables: List<String>, functions: List<String>, gcRoots: List<String>)
 
-# ── per-function: prototype + implement ──────────────────────────────────────
+# Functions arrive cleaned (lower/ir/cleanup.yafl). --profile instrumentation
+# goes in here, after it, so nothing can merge, move or delete the enter and
+# leave pairing.
+fun _genFunction(sections: _Sections, function: CgFunction, profileId: Int|None): _Sections
+  let instrumented = match(profileId)
+    (id: Int) => cgFunctionInstrumentProfile(function, id)
+    () => function
+  let prototype = cgFunctionToCPrototype(instrumented, sections.cache)
+  let implementation = cgFunctionToCImplement(instrumented, prototype.cache)
+  ret with sections(
+      cache = implementation.cache, forwards = append(sections.forwards, prototype.text),
+      functions = append(sections.functions, implementation.text))
 
-fun genFunction(acc: GenAcc, f: CgFunction, profId: Int|None): GenAcc
-  # Functions arrive cleaned (lower/ir/cleanup.yafl: Phis lowered, the
-  # cleanup chain applied). --profile instrumentation goes in here, after it,
-  # so nothing can merge, move or delete the enter/leave pairing (gen.py
-  # __gen_function's exact position).
-  let fi = match(profId)
-    (id2: Int) => cgFunctionInstrumentProfile(f, id2)
-    ()          => f
-  let proto = cgFunctionToCPrototype(fi, acc.gaCache)
-  let impl = cgFunctionToCImplement(fi, proto.cache)
-  ret with acc(gaCache = impl.cache,
-               gaForwards = append(acc.gaForwards, proto.text),
-               gaFunctions = append(acc.gaFunctions, impl.text))
+fun _genExtern(sections: _Sections, function: CgFunction): _Sections
+  let external = cgFunctionToCExtern(function, sections.cache)
+  ret with sections(cache = external.cache, forwards = append(sections.forwards, external.text))
 
-fun genExtern(acc: GenAcc, f: CgFunction)
-  let ext = cgFunctionToCExtern(f, acc.gaCache)
-  ret with acc(gaCache = ext.cache,
-               gaForwards = append(acc.gaForwards, ext.text))
 
-# ── extends-order object walk (DFS, insertion tie-break, pre-marked) ─────────
+# ── Objects ──────────────────────────────────────────────────────────────────
 
-# The emission order (parents before children) and the visited marks. The
-# order is a builder — it is the order objects reach the C file — and `seen`
-# is asked only whether a name has been visited, so it is a Set.
-class [final] ObjOrder(ooOrder: List<CgObject>,
-                               ooSeen: Set<String>)
+# A hashed vtable, its typedef and its VTABLE_DECLARE.
+fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, Int>,
+    vtableSizes: Dict<String, Int>): _Sections
+  fun offsetOf(field: String|None): String
+    ret match(field)
+      (name: String) => "offsetof(" + mangleName(object.objName) + "_t, " + mangleName(name) + ")"
+      () => "0"
 
-fun objectsInExtendsOrder(a: CgApp)
-  ret objVisitAll(appObjects(a), a,
-                ObjOrder(List(),
-                         Set())).ooOrder
-
-fun objVisitAll(os: List<CgObject>, a: CgApp, acc: ObjOrder) =>
-  fold(os, acc, (o, x) => objVisit(o, x.objName, a))
-
-fun objVisit(acc: ObjOrder, name: String, a: CgApp)
-  if contains(acc.ooSeen, name)
-    ret acc
-  # Pre-mark: extends cycles terminate; foreign/extern parents not in the
-  # registry are marked and skipped rather than emitted.
-  let marked = with acc(ooSeen = add(acc.ooSeen, name))
-  ret match(appObject(a, name))
-    (o: CgObject) => objVisitParents(marked, o, a)
-    ()             => marked
-
-fun objVisitParents(acc: ObjOrder, o: CgObject, a: CgApp) => objVisitOne(o.objExtends, a, acc)
-  |> (afterParents) => with afterParents(ooOrder = append(afterParents.ooOrder, o))
-
-fun objVisitOne(ps: List<String>, a: CgApp, acc: ObjOrder) =>
-  fold(ps, acc, (o, p) => objVisit(o, p, a))
-
-# ── per-object: hashed vtable + typedef + VTABLE_DECLARE ─────────────────────
-
-class [final] VtRow(vtI: String, vtF: String)
-
-# One walk each: the rendered C fragment AND the count the macro argument
-# needs (no-length ruling — counts ride existing walks, joins unchanged).
-fun vtRowsText(rs: List<VtRow>, n, acc): (n: Int, text: String) =>
-  fold(rs, (n = n, text = acc), (st, row) =>
-    (n = st.n + 1,
-     text = (st.text == "" ? "" : st.text + ",") + "\n        { .i = " + row.vtI + ", .f = " + row.vtF + " }"))
-
-fun vtImplText(es: List<String>, n, acc): (n: Int, text: String) =>
-  fold(es, (n = n, text = acc), (st, e) =>
-    (n = st.n + 1, text = (st.text == "" ? "" : st.text + ", ") + "obj_" + mangleName(e)))
-
-fun vtEntryOf(o: CgObject): Vtable
-  ret Vtable(o.objName, map(o.objFunctions, (f) => f.slotVirtualName))
-
-fun vtDefaultRow() => VtRow("-1", "(void*)&abort_on_vtable_lookup")
-
-fun vtIsDefault(r: VtRow) => r.vtI == "-1"
-
-fun genObject(acc: GenAcc, o: CgObject, methodIds: Dict<String, Int>,
-              sizes: Dict<String, Int>): GenAcc
-  let vtableSize = get(sizes, o.objName) ?? 0
-  let rows0 = vtRows(vtableSize, List())
-  let rows1 = fold(o.objFunctions, rows0, (rs, s2) => vtPlace(rs, s2, methodIds, vtableSize))
-  # Ensure the last entry is an empty catch-all.
-  # The catch-all must be LAST, so when it is missing it is pushed on the end.
-  let rows = vtLastIsDefault(rows1)
-    ? rows1
-    : append(rows1, vtDefaultRow())
-  let mangled = mangleName(o.objName)
-  # Counts ride the SAME walks that render the text (no-length ruling):
-  # one pass produces both the joined C fragment and the number the macro
-  # argument needs.
-  let impl = vtImplText(o.objExtends, 0, "")
-  let vt = vtRowsText(rows, 0, "")
-  let commentLine = cgObjectCommentLine(o)
-  let typedefDecl = cgDeclare(o.objFields, acc.gaCache)
-  let typedefs1 = append(acc.gaTypedefs,
-        commentLine + "typedef " + typedefDecl.text + " ALIGNED " + mangled + "_t;\n")
-  let arrElSize = cgObjectGetArrayElSize(o, typedefDecl.cache)
-  let arrPtrMask = cgObjectGetArrayPointerMask(o, arrElSize.cache)
-  let masks = genObjectMasks(o, commentLine, mangled)
-  let variables1 = append(concat(acc.gaVariables,
-                            masks.gmVarLines),
-        (commentLine + "vtable_t* const obj_" + mangled
-              + " = VTABLE_DECLARE(" + String(vt.n) + "){\n"
-              + "    .object_size = " + cgObjectGetObjectSize(o) + ",\n"
-              + "    .array_el_size = " + arrElSize.text + ",\n"
-              + "    .functions_mask = rotate_function_id(" + String(vtableSize - 1) + "),\n"
-              + "    .object_pointer_locations = " + cgObjectGetPointerMask(o) + ",\n"
-              + "    .array_el_pointer_locations = " + arrPtrMask.text + ",\n"
-              + masks.gmMasksInit
-              + "    .array_len_offset = " + genArrayLenOffset(o) + ",\n"
-              + "    .array_cap_offset = " + genArrayCapOffset(o) + ",\n"
-              + "    .is_mutable = " + (o.objIsMutable ? "1" : "0") + ",\n"
-              + "    .discriminator = " + String(o.objDiscriminator) + ",\n"
-              + "    .name = \"" + o.objName + "\",\n"
-              + "    .implements_array = VTABLE_IMPLEMENTS(" + String(impl.n)
-              + ", " + impl.text + "),\n"
-              + "    .lookup = { " + vt.text + " },\n"
-              + "};\n"))
-  ret with acc(gaCache = arrPtrMask.cache,
-               gaTypedefs = typedefs1,
-               gaForwards = append(acc.gaForwards, commentLine + "extern vtable_t* const obj_" + mangled + ";\n"),
-               gaVariables = variables1)
-
-# n copies of the catch-all row. Prepended, not appended: every element is the
-# same value, so which end they go on cannot be observed.
-fun [tail] vtRows(n, acc): List<VtRow>
-  if n <= 0
-    ret acc
-  ret vtRows(n - 1, prepend(vtDefaultRow(), acc))
-
-# Is the LAST row the catch-all? (An empty table has nothing to guard.)
-fun vtLastIsDefault(rows: List<VtRow>) => vtLastLoop(rows, true)
-
-fun vtLastLoop(rs: List<VtRow>, sofar: Bool) => fold(rs, sofar, (a, x) => vtIsDefault(x))
-
-# id & (size-1), linear probe past occupied rows, growing as needed.
-fun vtPlace(rows: List<VtRow>, s2: CgFuncSlot, methodIds: Dict<String, Int>, size)
-  let id = get(methodIds, s2.slotVirtualName) ?? 0
-  ret vtProbe(rows, id & (size - 1),
-              VtRow("__FUNCTION_ID__" + mangleName(s2.slotVirtualName),
-                    "(void*)&" + mangleName(s2.slotGlobalName)))
-
-# ONE walk places the row: skip to `index`, then probe forward to the first
-# default slot, splicing the new row in where it lands (or appending when the
-# probe runs off the end). The old form re-indexed and rebuilt the whole table
-# per probe step.
-fun vtProbe(rows: List<VtRow>, index, row: VtRow)
-  ret vtProbeLoop(rows, index, row, List())
-
-# The rows walked so far are re-emitted in place, so they go into a builder;
-# the table is index-addressed, so this order IS the table.
-# A cursor: the row lands in the first default slot at or after `index`, and
-# the rows after it are kept as they are.
-fun [tail] vtProbeLoop(rest: List<VtRow>, index, row: VtRow, seen: List<VtRow>) => match(head(rest))
-  (v: VtRow) => index > 0
-    ? vtProbeLoop(dropOne(rest), index - 1, row, append(seen, v))
-    : vtIsDefault(v)
-      ? concat(append(seen, row), dropOne(rest))
-      : vtProbeLoop(dropOne(rest), index, row, append(seen, v))
-  ()         => append(seen, row)
-
-fun genArrayLenOffset(o: CgObject) => match(o.objLengthField)
-  (l: String) => "offsetof(" + mangleName(o.objName) + "_t, " + mangleName(l) + ")"
-  ()           => "0"
-
-fun genArrayCapOffset(o: CgObject) => match(o.objCapacityField)
-  (c: String) => "offsetof(" + mangleName(o.objName) + "_t, " + mangleName(c) + ")"
-  ()           => "0"
-
-class [final] GenMasks(gmVarLines: List<String>, gmMasksInit: String)
-
-# Objects wider than 64 slots carry the rest of the pointer map in a static
-# window array; window 0 duplicates the inline word.
-fun genObjectMasks(o: CgObject, commentLine, mangled)
-  let nwindows = cgObjectGetPointerMaskWindowCount(o)
-  if nwindows <= 1
-    ret GenMasks(List(), "")
+  # Each method at `id & (size - 1)`, or the first free slot after it; the
+  # table grows when the probe runs off its end.
+  let vtableSize = get(vtableSizes, object.objName) ?? 0
+  let placed = fold(
+      object.objFunctions, (rows = Dict<Int, String>(), count = vtableSize),
+      (acc, slot) => _freeSlot(acc.rows, (get(methodIds, slot.slotVirtualName) ?? 0) & vtableSize - 1)
+          |> (index) => (
+              rows = put(
+                  acc.rows, index,
+                  "{ .i = __FUNCTION_ID__"
+                      + mangleName(slot.slotVirtualName)
+                      + ", .f = (void*)&"
+                      + mangleName(slot.slotGlobalName)
+                      + " }"), count = max(acc.count, index + 1)))
+  # The last entry must be the empty catch-all.
+  let count = contains(placed.rows, placed.count - 1) ? placed.count + 1 : placed.count
+  let vtable = range(0, count)
+      |> (indices) => map(
+          indices,
+          (index) => "\n        " + (get(placed.rows, index) ?? "{ .i = -1, .f = (void*)&abort_on_vtable_lookup }"))
+      |> (rows) => join(rows, ",")
+  let implements = map(object.objExtends, (parent) => "obj_" + mangleName(parent))
+  let mangled = mangleName(object.objName)
+  let commentLine = cgObjectCommentLine(object)
+  let typedef = cgDeclare(object.objFields, sections.cache)
+  let arrayElementSize = cgObjectGetArrayElSize(object, typedef.cache)
+  let arrayPointerMask = cgObjectGetArrayPointerMask(object, arrayElementSize.cache)
+  # Objects wider than 64 slots carry the rest of their pointer map in a
+  # static window array next to the vtable; window 0 duplicates the inline
+  # word.
+  let windows = cgObjectGetPointerMaskWindowCount(object)
   let masksName = "pmasks_" + mangled
-  let windows = join(genMaskWindows(o, nwindows, 0,
-                                         List()),
-                     ",\n    ")
-  ret GenMasks(list1(commentLine + "static const ptr_mask_t " + masksName + "[" + String(nwindows)
-                     + "] = {\n    " + windows + "\n};\n"),
-               "    .object_pointer_masks = " + masksName + ",\n"
-               + "    .object_pointer_mask_words = " + String(nwindows) + ",\n")
+  let masks = windows > 1
+      ? (
+          variables = list1(
+              commentLine
+                  + "static const ptr_mask_t "
+                  + masksName
+                  + "["
+                  + String(windows)
+                  + "] = {\n    "
+                  + join(map(range(0, windows), (window) => cgObjectGetPointerMaskWindow(object, window)), ",\n    ")
+                  + "\n};\n"),
+          init = "    .object_pointer_masks = "
+              + masksName
+              + ",\n"
+              + "    .object_pointer_mask_words = "
+              + String(windows)
+              + ",\n")
+      : (variables = List<String>(), init = "")
+  let declaration = commentLine
+      + "vtable_t* const obj_"
+      + mangled
+      + " = VTABLE_DECLARE("
+      + String(count)
+      + "){\n"
+      + "    .object_size = "
+      + cgObjectGetObjectSize(object)
+      + ",\n"
+      + "    .array_el_size = "
+      + arrayElementSize.text
+      + ",\n"
+      + "    .functions_mask = rotate_function_id("
+      + String(vtableSize - 1)
+      + "),\n"
+      + "    .object_pointer_locations = "
+      + cgObjectGetPointerMask(object)
+      + ",\n"
+      + "    .array_el_pointer_locations = "
+      + arrayPointerMask.text
+      + ",\n"
+      + masks.init
+      + "    .array_len_offset = "
+      + offsetOf(object.objLengthField)
+      + ",\n"
+      + "    .array_cap_offset = "
+      + offsetOf(object.objCapacityField)
+      + ",\n"
+      + "    .is_mutable = "
+      + (object.objIsMutable ? "1" : "0")
+      + ",\n"
+      + "    .discriminator = "
+      + String(object.objDiscriminator)
+      + ",\n"
+      + "    .name = \""
+      + object.objName
+      + "\",\n"
+      + "    .implements_array = VTABLE_IMPLEMENTS("
+      + String(fold(implements, 0, (n, _parent) => n + 1))
+      + ", "
+      + join(implements, ", ")
+      + "),\n"
+      + "    .lookup = { "
+      + vtable
+      + " },\n"
+      + "};\n"
+  ret with sections(
+      cache = arrayPointerMask.cache,
+      typedefs = append(sections.typedefs, commentLine + "typedef " + typedef.text + " ALIGNED " + mangled + "_t;\n"),
+      forwards = append(sections.forwards, commentLine + "extern vtable_t* const obj_" + mangled + ";\n"),
+      variables = append(concat(sections.variables, masks.variables), declaration))
 
-# Window w of the pointer mask, low word first — the order is the array's.
-fun [tail] genMaskWindows(o: CgObject, n, w,
-                          acc: List<String>): List<String>
-  if w >= n
+fun [tail] _freeSlot(rows: Dict<Int, String>, index: Int): Int
+  ret contains(rows, index) ? _freeSlot(rows, index + 1) : index
+
+# Objects ordered so that everything an object extends comes before it: a
+# vtable's `.implements_array` reads the parents' `obj_*` values in a static
+# initialiser, which clang accepts only after their definitions. Depth first
+# over `extends`, with insertion order breaking ties.
+fun _objectsInExtendsOrder(app: CgApp): List<CgObject>
+  ret fold(
+      appObjects(app), (ordered = List<CgObject>(), seen = Set<String>()),
+      (acc, object) => _visitObject(acc, object.objName, app)).ordered
+
+fun _visitObject(acc: (ordered: List<CgObject>, seen: Set<String>), name: String,
+    app: CgApp): (ordered: List<CgObject>, seen: Set<String>)
+  if contains(acc.seen, name)
     ret acc
-  ret genMaskWindows(o, n, w + 1,
-                     append(acc, cgObjectGetPointerMaskWindow(o, w)))
+  # Marked before its parents, so extends cycles end; a parent that is not
+  # in the application (foreign) is marked and skipped.
+  let marked = (ordered = acc.ordered, seen = add(acc.seen, name))
+  ret match(appObject(app, name))
+    (object: CgObject) => fold(object.objExtends, marked, (visited, parent) => _visitObject(visited, parent, app))
+        |> (visited) => (ordered = append(visited.ordered, object), seen = visited.seen)
+    () => marked
 
-# ── per-global: emission + GC roots ──────────────────────────────────────────
 
-fun genGlobal(acc: GenAcc, g2: CgGlobal, a: CgApp): GenAcc
-  # to_c_prototype: the FULL dispatch (static-object globals tentatively
-  # declare their `<name>_data` struct too) plus the ";\n" terminator —
-  # not the bare Plain form.
-  let proto = cgGlobalToCPrototype(g2, acc.gaCache)
-  let impl = cgGlobalToCImplement(g2, proto.cache)
-  let roots = genGlobalRoots(g2, a)
-  ret with acc(gaCache = impl.cache,
-               gaForwards = append(acc.gaForwards, proto.text),
-               gaVariables = append(acc.gaVariables, impl.text),
-               gaGcRoots = concat(acc.gaGcRoots, roots))
+# ── Globals ──────────────────────────────────────────────────────────────────
 
-fun genGlobalRoots(g2: CgGlobal, a: CgApp): List<String>
-  # Old-style lazy global: the value lives directly in the slot.
-  if (g2.globalObjectName is None) && !(g2.globalLazyInitFunction is None)
-    ret cgGetPointerPaths(g2.globalType, cgGlobalToCName(g2))
-  # Static class-instance global: register the <name>_data in-struct pointer
-  # field addresses (skip the leading vtable `type` field). INTERNED STRING
-  # LITERALS are not roots: compile-time constants, bytes in .data, never
-  # written after static initialisation — they alone put thousands of dead
-  # roots into every cycle's scan. (Pruning ALL frozen statics broke the
-  # runtime — a non-string static holds a heap pointer; tracked separately.)
-  if !(g2.globalObjectName is None) && !isNoneR2(g2.globalInit)
-     && !((g2.globalLazyInitFunction is None)
-          && startsWith(g2.globalName, "$strings::"))
-    ret genStaticInstanceRoots(g2, a)
-  ret List()
+fun _genGlobal(sections: _Sections, global: CgGlobal, app: CgApp): _Sections
+  let prototype = cgGlobalToCPrototype(global, sections.cache)
+  let implementation = cgGlobalToCImplement(global, prototype.cache)
+  ret with sections(
+      cache = implementation.cache, forwards = append(sections.forwards, prototype.text),
+      variables = append(sections.variables, implementation.text),
+      gcRoots = concat(sections.gcRoots, _globalRoots(global, app)))
 
-fun isNoneR2(r: RParam|None) => match(r)
-  (x: RParam) => false
-  ()           => true
+# The paths the GC must trace from a global.
+fun _globalRoots(global: CgGlobal, app: CgApp): List<String>
+  fun staticInstance(objectName: String): List<String>
+    # The storage is `<name>_data`, a static struct: register its pointer
+    # fields, skipping the leading vtable field. Interned string literals
+    # are not roots: constants never written after static initialisation,
+    # which alone put thousands of dead roots into every cycle's scan.
+    # (Pruning ALL frozen statics broke the runtime: some other static holds
+    # a heap pointer.)
+    if global.globalInit is None || global.globalLazyInitFunction is None && startsWith(global.globalName, "$strings::")
+      ret List()
+    ret match(appObject(app, objectName))
+      (owner: CgObject) => cgFieldsOfOrEmpty(owner.objFields)
+          |> (fields) =>
+              sizeAtLeast(fields, 2) ? cgStructPointerPaths(dropOne(fields), cgGlobalToCName(global) + "_data") : List()
+      () => List()
 
-fun genStaticInstanceRoots(g2: CgGlobal, a: CgApp) => match(g2.globalObjectName)
-  (objName: String) => match(appObject(a, objName))
-    (cls: CgObject) => genStaticRootsFields(cls, g2)
-    ()               => List()
-  ()                 => List()
+  ret match(global.globalObjectName)
+    (objectName: String) => staticInstance(objectName)
+    # An old-style lazy global: the value lives in the global's slot.
+    () => global.globalLazyInitFunction is None ? List() : cgGetPointerPaths(global.globalType, cgGlobalToCName(global))
 
-fun genStaticRootsFields(cls: CgObject, g2: CgGlobal)
-  let fields = cgFieldsOfOrEmpty(cls.objFields)
-  if sizeAtMost(fields, 1)
-    ret List()
-  ret cgStructPointerPaths(dropOne(fields), cgGlobalToCName(g2) + "_data")
 
-# ── roots + main ─────────────────────────────────────────────────────────────
+# ── Roots, main and the profile table ────────────────────────────────────────
 
-fun genDeclareRoots(roots: List<String>)
-  let declarations = join(map(roots, (r) => "declare((object_t**)&" + r + ")"), ";\n    ")
+# Each `&<path>` is cast to `(object_t**)`, so paths into fun_t's `.o`
+# (a `void*`) fit the declare signature too.
+fun _declareRoots(roots: List<String>): String
+  let declarations = join(map(roots, (root) => "declare((object_t**)&" + root + ")"), ";\n    ")
   ret "static roots_declaration_func_t _previous_declare_roots;\n"
       + "static void _declare_roots(void(*declare)(object_t**)) {\n"
       + "    _previous_declare_roots(declare);\n"
-      + "    " + declarations + ";\n"
+      + "    "
+      + declarations
+      + ";\n"
       + "}\n"
 
 # --profile: init BEFORE thread_start, so the profiler precedes every worker
-# registration and every instrumented call (gen.py __declare_main).
-fun genDeclareMain(profile, nProf: Int) => "int main(int argc, char** argv) {\n"
-    + "    _yafl_argc = argc;\n"
-    + "    _yafl_argv = argv;\n"
-    + (profile ? "    yafl_prof_init(yafl_prof_fns, " + String(nProf) + "u);\n" : "")
-    + "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
-    + "    thread_start(__entrypoint__);\n"
-    + "    return 0;\n"
-    + "}\n"
+# registration and every instrumented call.
+fun _declareMain(profile: Bool, profiled: Int): String
+  ret "int main(int argc, char** argv) {\n"
+      + "    _yafl_argc = argc;\n"
+      + "    _yafl_argv = argv;\n"
+      + (profile ? "    yafl_prof_init(yafl_prof_fns, " + String(profiled) + "u);\n" : "")
+      + "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
+      + "    thread_start(__entrypoint__);\n"
+      + "    return 0;\n"
+      + "}\n"
 
-# ── --profile descriptor table (gen.py __gen_prof_table) ─────────────────────
+# --profile: the id -> (name, file, line) table handed to yafl_prof_init, in
+# id order.
+fun _genProfTable(functions: List<CgFunction>, profiled: Int): String
+  fun cString(text: String): String
+    ret "\"" + join(split(join(split(text, "\\"), "\\\\"), "\""), "\\\"") + "\""
 
-# c_str: escape backslashes and quotes only — the exact twin of gen.py's local
-# escaper (names and paths never contain other C-special bytes).
-fun profCStr(s) => "\"" + profCStrBody(s, 0, "") + "\""
-
-fun [tail] profCStrBody(s, i,
-                        out: String): String
-  let bs = findByte(s, '\\', i)
-  let qt = findByte(s, '"', i)
-  let nxt = bs < 0 ? qt : qt < 0 ? bs : bs < qt ? bs : qt
-  if nxt < 0
-    ret out + slice(s, i, length(s))
-  ret profCStrBody(s, nxt + 1,
-                   out + slice(s, i, nxt) + "\\"
-                          + slice(s, nxt, nxt + 1))
-
-# Rows in id order — the same non-foreign walk order the numbering used; the
-# count rides the walk (no-length ruling).
-fun genProfTable(a: CgApp): (text: String, n: Int)
-  let rows = profTableRows(appFunctions(a), 0, "")
-  ret ("static const yafl_prof_fn_t yafl_prof_fns[" + String(rows.n) + "] = {\n"
-       + rows.out2 + "\n};\n", rows.n)
-
-fun profTableRows(fs: List<CgFunction>, n, out: String): (out2: String, n: Int) =>
-  fold(fs, (out2 = out, n = n), (st, f) => (f.fnForeignSymbol is None)
-    ? (out2 = (st.n == 0 ? st.out2 : st.out2 + ",\n")
-              + "    { " + profCStr(f.fnName) + ", " + profCStr(f.fnSourceFile) + ", "
-              + String(f.fnSourceLine) + " }",
-       n = st.n + 1)
-    : st)
-
-# ── the assembly ─────────────────────────────────────────────────────────────
-
-fun genDiagnostics()
-  ret join(map(append(append(append(append(List(), "-Wunused-variable"), "-Wunused-but-set-variable"), "-Wunused-parameter"), "-Wunused-const-variable"),
-        (w) => "#pragma GCC diagnostic ignored \"" + w + "\""), "\n")
-      + "\n#pragma GCC diagnostic ignored \"-Wmissing-braces\""
-
-fun vtEntries(os: List<CgObject>, acc: List<Vtable>) =>
-  fold(os, acc, (a, x) => x.objIsForeign ? a : append(a, vtEntryOf(x)))
-
-fun genApplication(a: CgApp, headers: List<String>, profile: Bool)
-  let vtables = vtEntries(appObjects(a),
-                                List())
-  let ph = createPerfectLookups(vtables)
-  # Explicit walks rather than folds: the accumulator is linear, so it is
-  # threaded through one call per element instead of riding a fold's lambda.
-  let acc1 = genFunctionsLoop(appFunctions(a), profile, 0, genAccEmpty())
-  let acc2 = genObjectsLoop(objectsInExtendsOrder(a),
-                            ph.methodIds,
-                            ph.vtableSizes,
-                            acc1)
-  let acc0 = genGlobalsLoop(appGlobals(a), a, acc2)
-  # The descriptor table is appended AFTER the emission loops: the lazy
-  # struct_anon numbering is settled by then, and the table itself uses only
-  # named C types so it can never touch the cache (gen.py's exact position —
-  # the last element of the variables section).
-  let prof: (text: String, n: Int) = profile ? genProfTable(a) : ("", 0)
-  let acc3 = profile
-    ? with acc0(gaVariables = append(acc0.gaVariables, prof.text))
-    : acc0
-  # A flat list of modest fragments, never one giant string — the caller
-  # streams them to stdout in order (Application.gen returns the same parts
-  # shape). Separators are explicit elements: "\n" between the items of a
-  # section, "\n\n" between sections (including empty ones — the vtables
-  # section is always empty here, matching Python's unused __vtables list).
-  # Assembling the joined text needed one ~83MB contiguous allocation at the
-  # end of a compiler-sized run.
-  # The sections in file order, pushed one at a time. The FIRST section is the
-  # #include block — it must stay first, and it is the reason `headers` is a
-  # parameter at all.
-  let sec = append(append(append(
-                append(append(append(
-                    append(append(append(
-                        append(append(
-                            List(),
-                            map(headers, (h) => "#include <" + h + ">")),
-                            prepend(genDiagnostics(), List())),
-                        prepend(genFunctionIds(ph.methodIds), List())),
-                        map(acc3.gaCache, (e2) => e2.entryTypedef)),
-                    acc3.gaTypedefs),
-                    acc3.gaForwards),
-                    list1(unitGuard0())),
-                    List()),
-                acc3.gaVariables),
-            prepend(genDeclareRoots(acc3.gaGcRoots),
-                    List())),
-            prepend(genDeclareMain(profile, prof.n), List()))
-  ret genChunkParts(genChunks(acc3.gaFunctions), 0,
-                          concat(List(), genFlatten(append(sec, list1("#endif")))))
-
-# The text is one translation unit that also compiles as K (gen.py): the
-# data section is unit 0's, the function bodies come in chunks of about
-# unitChunkBytes dealt round robin across the units.
-fun unitGuard0() => "#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"
-
-fun unitChunkBytes() => 256 * 1024
-
-# Consecutive runs of the bodies, each closed once it reaches the limit.
-fun genChunks(fs: List<String>): List<List<String>> => gcLoop(fs, unitChunkBytes(), List(), 0, List())
-
-# Functions fill a chunk until it reaches `limit` bytes; the open chunk is
-# flushed at the end.
-fun gcLoop(fs: List<String>, limit: Int, run: List<String>, size: Int,
-           acc: List<List<String>>): List<List<String>> =>
-  fold(fs, (run = run, size = size, out = acc),
-       (st, f) =>
-         st.size + length(f) >= limit
-           ? (run = List<String>(), size = 0, out = append(st.out, append(st.run, f)))
-           : (run = append(st.run, f), size = st.size + length(f), out = st.out))
-    |> (st) => st.size == 0 ? st.out : append(st.out, st.run)
-
-# The chunk index travels in the accumulator beside the parts.
-fun genChunkParts(cs: List<List<String>>, ci: Int, acc: List<String>): List<String> =>
-  fold(cs, (parts = acc, ci = ci), (st, c) =>
-    (parts = append(gfItems(c, true,
-                            append(st.parts, "\n\n#if !defined(YAFL_UNITS) || " + String(st.ci) + " % YAFL_UNITS == YAFL_UNIT\n")),
-                    "\n#endif"),
-     ci = st.ci + 1)).parts
-
-fun profIdOf(profile, id2): Int|None => profile ? id2 : None
-
-# --profile: non-foreign functions are numbered 0..N-1 in emission order —
-# the port's appFunctions order equals Python's sorted dict order by the
-# existing byte contract, so ids agree (gen.py's numbering comment).
-fun [tail] genFunctionsLoop(fs: List<CgFunction>, profile: Bool, nextId: Int,
-                            acc: GenAcc): GenAcc => match(head(fs))
-  (f: CgFunction) => (f.fnForeignSymbol is None)
-    ? genFunctionsLoop(dropOne(fs), profile, nextId + 1, genFunction(acc, f, profIdOf(profile, nextId)))
-    : genFunctionsLoop(dropOne(fs), profile, nextId, genExtern(acc, f))
-  ()              => acc
-
-fun genObjectsLoop(os: List<CgObject>,
-                   methodIds: Dict<String, Int>,
-                   sizes: Dict<String, Int>,
-                   acc: GenAcc) =>
-  fold(os, acc, (a, x) => x.objIsForeign ? a : genObject(a, x, methodIds, sizes))
-
-fun genGlobalsLoop(gs: List<CgGlobal>, a: CgApp, acc: GenAcc) =>
-  fold(gs, acc, (a2, x) => genGlobal(a2, x, a))
-
-# Flatten sections into the parts list with separator elements. Byte-exact
-# twin of the old nested join: "\n\n" precedes every section but the first,
-# "\n" precedes every item but its section's first.
-fun genFlatten(sections: List<List<String>>) => gfSections(sections, true, List())
-
-# Sections separated by a blank line.
-fun gfSections(ss: List<List<String>>, first, acc: List<String>) =>
-  fold(ss, (out = acc, first = first), (st, sec) =>
-    (out = gfItems(sec, true, st.first ? st.out : append(st.out, "\n\n")), first = false)).out
-
-# Items separated by a newline.
-fun gfItems(is2: List<String>, first, acc: List<String>) =>
-  fold(is2, (out = acc, first = first), (st, it) =>
-    (out = append(st.first ? st.out : append(st.out, "\n"), it), first = false)).out
+  let rows = filter(functions, (function) => function.fnForeignSymbol is None)
+      |> (profiledFunctions) => map(
+          profiledFunctions,
+          (function) =>
+              "    { "
+              + cString(function.fnName)
+              + ", "
+              + cString(function.fnSourceFile)
+              + ", "
+              + String(function.fnSourceLine)
+              + " }")
+  ret "static const yafl_prof_fn_t yafl_prof_fns[" + String(profiled) + "] = {\n" + join(rows, ",\n") + "\n};\n"
