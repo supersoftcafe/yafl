@@ -16,24 +16,24 @@ import Bootstrap::Types::Algebra
 fun _dLine(out: String, depth: Int, kind: String, lr: PLine, extra: String) =>
     $"{out}{_indentOf(depth)}{kind}|{lr.plLine}:{lr.plCol}:{lr.plLen}|{extra}\n"
 
-fun [tail] _indentLoop(n, acc) => n == 0 ? acc : _indentLoop(n - 1, acc + "  ")
-fun _indentOf(depth) => _indentLoop(depth, "")
+fun [tail] _indentLoop(n: Int, acc: String) => n == 0 ? acc : _indentLoop(n - 1, acc + "  ")
+fun _indentOf(depth: Int) => _indentLoop(depth, "")
 
 
 # ── Python str repr ─────────────────────────────────────────────────────────
 
-fun pyRepr(s)
+fun pyRepr(s: String)
   let useDouble = containsByte(s, '\'') && !containsByte(s, '"')
   let q = useDouble ? "\"" : "'"
   ret q + _reprBody(s, 0, useDouble ? '"' : '\'', "") + q
 
-fun [tail] _reprBody(s, at, quote, acc): String
+fun [tail] _reprBody(s: String, at: Int, quote: Int32, acc: String): String
   if at >= length(s)
     ret acc
   let c = byteAt(s, at)
   ret _reprBody(s, at + 1, quote, acc + _reprByte(c, quote))
 
-fun _reprByte(c, quote)
+fun _reprByte(c: Int32, quote: Int32)
   if c == '\\'
     ret "\\\\"
   if c == quote
@@ -48,7 +48,7 @@ fun _reprByte(c, quote)
     ret "\\x" + _hexByte(Int(c))
   ret asciiToString(c)
 
-fun _hexByte(v)
+fun _hexByte(v: Int)
   let hexd = "0123456789abcdef"
   ret slice(hexd, v / 16, v / 16 + 1) + slice(hexd, v % 16, v % 16 + 1)
 
@@ -60,7 +60,7 @@ fun _tyStr(o: Spec|None)
     (ty: Spec) => _tyOf(ty)
     () => "-"
 
-fun _tyOf(ty)
+fun _tyOf(ty: Spec)
   ret match(ty)
     (n: SNamed) => "N(" + n.snName + (isEmpty(n.snParams) ? "" : "<" + _tyList(n.snParams) + ">") + ")"
     (b: SBuiltin) => "B(" + b.sbName + ")"
@@ -102,12 +102,12 @@ fun _wheresStr(ws: List<Spec>) => join(map(ws, _tyOf), ",")
 
 # ── expression walk ──────────────────────────────────────────────────────────
 
-fun _dumpExprOpt(o: PExpr|None, depth, out)
+fun _dumpExprOpt(o: PExpr|None, depth: Int, out: String)
   ret match(o)
     (x: PExpr) => _dumpExpr(x, depth, out)
     () => out + _indentOf(depth) + "None|-|\n"
 
-fun _dumpExpr(x, depth, out)
+fun _dumpExpr(x: PExpr, depth: Int, out: String)
   ret match(x)
     (i: PeInt) => _dLine(
         out, depth, "Int", i.peLine, String(i.value) + ":" + String(i.precision) + ":" + pyRepr(i.peiSpelling))
@@ -196,17 +196,17 @@ fun loopParamName(acc: List<String>, p: PExpr): List<String>
     (nm: PeName) => append(acc, nm.refName)
     (o: PExpr) => acc
 
-fun _dumpExprs(es: List<PExpr>, depth, out) => fold(es, out, (o, x) => _dumpExpr(x, depth, o))
+fun _dumpExprs(es: List<PExpr>, depth: Int, out: String) => fold(es, out, (o, x) => _dumpExpr(x, depth, o))
 
-fun _dumpTupEnts(es: List<PTupEnt>, lr: PLine, depth, out)
+fun _dumpTupEnts(es: List<PTupEnt>, lr: PLine, depth: Int, out: String)
   ret fold(
       es, out,
       (o, en) => _dumpExpr(
           en.tupValue, depth + 1, _dLine(o, depth, "Entry", en.tupLine, en.tupName + "|" + (en.tupSpread ? "*" : ""))))
 
-fun _dumpArms(arms: List<PArm>, depth, out) => fold(arms, out, (o, a) => _dumpArm(a, depth, o))
+fun _dumpArms(arms: List<PArm>, depth: Int, out: String) => fold(arms, out, (o, a) => _dumpArm(a, depth, o))
 
-fun _dumpArm(a: PArm, depth, out)
+fun _dumpArm(a: PArm, depth: Int, out: String)
   let lits = _dumpPattern(a.armPattern, depth + 1, _dLine(out, depth, "Arm", a.parmLine, ""))
   let guarded = match(a.armGuard)
     (g2: PExpr) => _dumpExpr(g2, depth + 2, _dLine(lits, depth + 1, "Guard", a.parmLine, ""))
@@ -234,9 +234,9 @@ fun _dumpValue(l: PValue, depth: Int, out: String): String
 
 # ── statement walk ───────────────────────────────────────────────────────────
 
-fun _dumpStmts(ss: List<PStmt>, depth, out) => fold(ss, out, (o, st) => _dumpStmt(st, depth, o))
+fun _dumpStmts(ss: List<PStmt>, depth: Int, out: String) => fold(ss, out, (o, st) => _dumpStmt(st, depth, o))
 
-fun _dumpStmt(st, depth, out)
+fun _dumpStmt(st: PStmt, depth: Int, out: String)
   ret match(st)
     (f: PsFun) => _dLine(
         out, depth, "Fun", f.psLine,
