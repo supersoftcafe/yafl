@@ -29,7 +29,7 @@
 #
 # A newline writes no indent itself: the indent is written with the next
 # text, so a blank line never carries trailing spaces.
-namespace Bootstrap::Format
+namespace Bootstrap::Format::Layout
 
 import System
 import System::Containers
@@ -83,79 +83,107 @@ enum AnchorKind
   # comment placed there is a line of its own, ended.
   enum AkItem()
 
-fun text(s: String): Doc => DText(s)
+fun text(s: String): Doc
+  ret DText(s)
 
 # A break that is a space when flat.
-fun line(): Doc => DLine(" ")
+fun line(): Doc
+  ret DLine(" ")
 
 # A break that is nothing when flat.
-fun softLine(): Doc => DLine("")
+fun softLine(): Doc
+  ret DLine("")
 
-fun hardLine(): Doc => DHard()
+fun hardLine(): Doc
+  ret DHard()
 
-fun nest(indent: Int, d: Doc): Doc => DNest(indent, d)
+fun nest(indent: Int, d: Doc): Doc
+  ret DNest(indent, d)
 
-fun group(d: Doc): Doc => DGroup(d)
+fun group(d: Doc): Doc
+  ret DGroup(d)
 
-fun cat(ds: List<Doc>): Doc => DCat(ds)
+fun cat(ds: List<Doc>): Doc
+  ret DCat(ds)
 
 # Two to seven documents, one after another.
-fun cat(a: Doc, b: Doc): Doc => DCat(List(a, b))
-fun cat(a: Doc, b: Doc, c: Doc): Doc => DCat(List(a, b, c))
-fun cat(a: Doc, b: Doc, c: Doc, d: Doc): Doc => DCat(append(List(a, b, c), d))
-fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc): Doc => DCat(append(append(List(a, b, c), d), e))
-fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc, f: Doc): Doc => DCat(concat(List(a, b, c), List(d, e, f)))
-fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc, f: Doc, g: Doc): Doc =>
-  DCat(append(concat(List(a, b, c), List(d, e, f)), g))
+fun cat(a: Doc, b: Doc): Doc
+  ret DCat(List(a, b))
 
-fun fill(items: List<Doc>, sep: String): Doc => DFill(items, sep, false, false)
+fun cat(a: Doc, b: Doc, c: Doc): Doc
+  ret DCat(List(a, b, c))
+
+fun cat(a: Doc, b: Doc, c: Doc, d: Doc): Doc
+  ret DCat(append(List(a, b, c), d))
+
+fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc): Doc
+  ret DCat(append(append(List(a, b, c), d), e))
+
+fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc, f: Doc): Doc
+  ret DCat(concat(List(a, b, c), List(d, e, f)))
+
+fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc, f: Doc, g: Doc): Doc
+  ret DCat(append(concat(List(a, b, c), List(d, e, f)), g))
+
+fun fill(items: List<Doc>, sep: String): Doc
+  ret DFill(items, sep, false, false)
 
 # A fill whose separator starts the line an item wraps to.
-fun leadingFill(items: List<Doc>, sep: String): Doc => DFill(items, sep, true, false)
+fun leadingFill(items: List<Doc>, sep: String): Doc
+  ret DFill(items, sep, true, false)
 
 # A fill like `f` with `items` instead.
-fun refill(f: DFill, items: List<Doc>): Doc => DFill(items, f.dSep, f.dLead, false)
+fun refill(f: DFill, items: List<Doc>): Doc
+  ret DFill(items, f.dSep, f.dLead, false)
 
 # What a fill writes between two items: on one line, or around a newline —
 # the separator before it (`,`) or after it (`| `).
-fun joinedItem(f: DFill, item: Doc): Doc => f.dLead ? cat(text(" " + f.dSep + " "), item) : cat(text(f.dSep + " "), item)
+fun _joinedItem(f: DFill, item: Doc): Doc
+  ret f.dLead ? cat(text(" " + f.dSep + " "), item) : cat(text(f.dSep + " "), item)
 
-fun sepBeforeBreak(f: DFill): Doc => f.dLead ? nothing() : text(f.dSep)
+fun sepBeforeBreak(f: DFill): Doc
+  ret f.dLead ? nothing() : text(f.dSep)
 
-fun sepAfterBreak(f: DFill): Doc => f.dLead ? text(f.dSep + " ") : nothing()
+fun sepAfterBreak(f: DFill): Doc
+  ret f.dLead ? text(f.dSep + " ") : nothing()
 
-fun nothing(): Doc => DCat(List())
+fun nothing(): Doc
+  ret DCat(List())
 
 # Whether `d` holds a newline that is always taken: it can never print on one
 # line.
-fun hasHard(d: Doc): Bool => match(d)
-  (h: DHard)    => true
-  (n: DNest)    => hasHard(n.dBody)
-  (g: DGroup)   => hasHard(g.dGroupBody)
-  (k: DCat)     => any(k.dParts, hasHard)
-  (f: DFill)    => any(f.dItems, hasHard)
-  (ch: DChoice) => hasHard(ch.dFirst) && hasHard(ch.dAlt)
-  (ds: DDecls)  => any(ds.dDecls, (x) => hasHard(x.declLead) || hasHard(x.declBody))
-  (t: DText)    => false
-  (l: DLine)    => false
-  (b: DBroken)  => false
-  (a: DAnchor)  => false
-  (s: DStop)    => false
+fun hasHard(d: Doc): Bool
+  ret match(d)
+    (h: DHard) => true
+    (n: DNest) => hasHard(n.dBody)
+    (g: DGroup) => hasHard(g.dGroupBody)
+    (k: DCat) => any(k.dParts, hasHard)
+    (f: DFill) => any(f.dItems, hasHard)
+    (ch: DChoice) => hasHard(ch.dFirst) && hasHard(ch.dAlt)
+    (ds: DDecls) => any(ds.dDecls, (x) => hasHard(x.declLead) || hasHard(x.declBody))
+    (t: DText) => false
+    (l: DLine) => false
+    (b: DBroken) => false
+    (a: DAnchor) => false
+    (s: DStop) => false
 
 # `first` when it takes at most `maxLines` lines where it starts, else `alt`.
-fun choice(first: Doc, alt: Doc, maxLines: Int): Doc => DChoice(first, alt, maxLines)
+fun choice(first: Doc, alt: Doc, maxLines: Int): Doc
+  ret DChoice(first, alt, maxLines)
 
 # A run of declarations. Each lead ends in a line break, or is the very start
 # of the file: a declaration starts a line of its own.
-fun decls(ds: List<Decl>): Doc => DDecls(ds, false)
+fun decls(ds: List<Decl>): Doc
+  ret DDecls(ds, false)
 
 # The gap between two declarations of a run: a break laid flat (nothing) when
 # both took one line, else a newline — a blank line before the lead's own.
-fun gap(): Doc => DLine("")
+fun gap(): Doc
+  ret DLine("")
 
 # The document laid out in `width` columns.
-fun render(d: Doc, width: Int): String =>
-  join(renderLoop(width, Render(Cursor(0, true), List(Cmd(0, false, d)), List(), 0)).rOut, "")
+fun render(d: Doc, width: Int): String
+  ret join(_renderLoop(width, Render(Cursor(0, true), List(Cmd(0, false, d)), List(), 0)).rOut, "")
 
 
 # ── rendering ────────────────────────────────────────────────────────────────
@@ -163,104 +191,114 @@ fun render(d: Doc, width: Int): String =>
 # One unit of pending work: a document, the indent its newlines return to,
 # and whether its group was laid out flat.
 class [final] Cmd(cIndent: Int, cFlat: Bool, cDoc: Doc)
-
 # Where the output stands: its column, and whether nothing has been written on
 # this line yet (the indent is still owed).
 class [final] Cursor(curCol: Int, curFresh: Bool)
-
 # The renderer between steps: the cursor, the work still to do (next first),
 # the text written so far, and how many newlines that holds.
 class [final] Render(rCur: Cursor, rCmds: List<Cmd>, rOut: List<String>, rLines: Int)
 
 # Renders until the work runs out, or up to a stop, which it removes.
-fun [tail] renderLoop(width: Int, r: Render): Render => match(head(r.rCmds))
-  (c: Cmd) => isStop(c.cDoc) ? with r(rCmds = dropOne(r.rCmds)) : renderLoop(width, renderStep(width, r, c, dropOne(r.rCmds)))
-  ()       => r
+fun [tail] _renderLoop(width: Int, r: Render): Render
+  ret match(head(r.rCmds))
+    (c: Cmd) =>
+        _isStop(c.cDoc) ? with r(rCmds = dropOne(r.rCmds))
+        : _renderLoop(width, _renderStep(width, r, c, dropOne(r.rCmds)))
+    () => r
 
 # One piece of work done.
-fun renderStep(width: Int, r: Render, c: Cmd, rest: List<Cmd>): Render => match(c.cDoc)
-  (t: DText)    => emitText(r, t.dText, rest)
-  (l: DLine)    => c.cFlat ? emitText(r, l.dFlat, rest) : newline(r, c.cIndent, rest)
-  (h: DHard)    => newline(r, c.cIndent, rest)
-  (n: DNest)    => with r(rCmds = prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
-  (k: DCat)     => with r(rCmds = pushAll(k.dParts, c.cIndent, c.cFlat, rest))
-  (g: DGroup)   => with r(rCmds = prepend(with c(cFlat = c.cFlat || fitsFlat(width, r.rCur, g.dGroupBody, c.cIndent, rest),
-                                                 cDoc = g.dGroupBody), rest))
-  (f: DFill)    => renderFill(width, r, c, f, rest)
-  (ch: DChoice) => renderChoice(width, r, c, ch, rest)
-  (ds: DDecls)  => renderDecls(width, r, c, ds, rest)
-  (b: DBroken)  => with r(rCmds = rest)
-  (a: DAnchor)  => with r(rCmds = rest)
-  (s: DStop)    => with r(rCmds = rest)
+fun _renderStep(width: Int, r: Render, c: Cmd, rest: List<Cmd>): Render
+  ret match(c.cDoc)
+    (t: DText) => _emitText(r, t.dText, rest)
+    (l: DLine) => c.cFlat ? _emitText(r, l.dFlat, rest) : _newline(r, c.cIndent, rest)
+    (h: DHard) => _newline(r, c.cIndent, rest)
+    (n: DNest) => with r(rCmds = prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
+    (k: DCat) => with r(rCmds = pushAll(k.dParts, c.cIndent, c.cFlat, rest))
+    (g: DGroup) => with r(
+        rCmds = prepend(
+            with c(cFlat = c.cFlat || _fitsFlat(width, r.rCur, g.dGroupBody, c.cIndent, rest), cDoc = g.dGroupBody),
+            rest))
+    (f: DFill) => _renderFill(width, r, c, f, rest)
+    (ch: DChoice) => _renderChoice(width, r, c, ch, rest)
+    (ds: DDecls) => _renderDecls(width, r, c, ds, rest)
+    (b: DBroken) => with r(rCmds = rest)
+    (a: DAnchor) => with r(rCmds = rest)
+    (s: DStop) => with r(rCmds = rest)
 
-fun isStop(d: Doc): Bool => match(d)
-  (s: DStop) => true
-  ()         => false
+fun _isStop(d: Doc): Bool
+  ret match(d)
+    (s: DStop) => true
+    () => false
 
 # Text, preceded by the indent when it is the first on its line. Empty text
 # writes nothing, indent included.
-fun emitText(r: Render, s: String, rest: List<Cmd>): Render
+fun _emitText(r: Render, s: String, rest: List<Cmd>): Render
   if s == ""
     ret with r(rCmds = rest)
-  let lead = r.rCur.curFresh ? spaces(r.rCur.curCol) : ""
+  let lead = r.rCur.curFresh ? _spaces(r.rCur.curCol) : ""
   ret with r(rCur = Cursor(r.rCur.curCol + length(s), false), rCmds = rest, rOut = append(r.rOut, lead + s))
 
-fun newline(r: Render, indent: Int, rest: List<Cmd>): Render =>
-  Render(Cursor(indent, true), rest, append(r.rOut, "\n"), r.rLines + 1)
+fun _newline(r: Render, indent: Int, rest: List<Cmd>): Render
+  ret Render(Cursor(indent, true), rest, append(r.rOut, "\n"), r.rLines + 1)
 
 # A fill's first item goes where the cursor is; each later one goes on the
 # same line when its separator and it fit there, else on the next line.
-fun renderFill(width: Int, r: Render, c: Cmd, f: DFill, rest: List<Cmd>): Render => match(head(f.dItems))
-  (item: Doc) => renderFillItem(width, r, c, f, item, rest)
-  ()          => with r(rCmds = rest)
+fun _renderFill(width: Int, r: Render, c: Cmd, f: DFill, rest: List<Cmd>): Render
+  ret match(head(f.dItems))
+    (item: Doc) => _renderFillItem(width, r, c, f, item, rest)
+    () => with r(rCmds = rest)
 
-fun renderFillItem(width: Int, r: Render, c: Cmd, f: DFill, item: Doc, rest: List<Cmd>): Render
+fun _renderFillItem(width: Int, r: Render, c: Cmd, f: DFill, item: Doc, rest: List<Cmd>): Render
   let later = prepend(with c(cDoc = with f(dItems = dropOne(f.dItems), dStarted = true)), rest)
   if !f.dStarted
     ret with r(rCmds = prepend(with c(cDoc = DGroup(item)), later))
-  let sameLine = joinedItem(f, item)
+  let sameLine = _joinedItem(f, item)
   # What must share the line with it: the next separator when that ends the
   # line, or, after the last item, whatever follows the list up to its next
   # break.
   let after = isEmpty(dropOne(f.dItems)) ? rest : List(with c(cFlat = false, cDoc = sepBeforeBreak(f)))
-  ret c.cFlat || fitsFlat(width, r.rCur, sameLine, c.cIndent, after)
-    ? with r(rCmds = prepend(with c(cFlat = true, cDoc = sameLine), later))
-    : with r(rCmds = pushAll(append(List(sepBeforeBreak(f), hardLine(), sepAfterBreak(f)), DGroup(item)), c.cIndent,
-                             false, later))
+  ret c.cFlat || _fitsFlat(width, r.rCur, sameLine, c.cIndent, after)
+      ? with r(rCmds = prepend(with c(cFlat = true, cDoc = sameLine), later))
+      : with r(
+          rCmds = pushAll(
+              append(List(sepBeforeBreak(f), hardLine(), sepAfterBreak(f)), DGroup(item)), c.cIndent, false, later))
 
 # The first layout, tried where it starts with what follows it, kept when it
 # took at most `dMaxLines` lines; else the second.
-fun renderChoice(width: Int, r: Render, c: Cmd, ch: DChoice, rest: List<Cmd>): Render
-  let tried = renderLoop(width, with r(rCmds = prepend(with c(cDoc = ch.dFirst), prepend(stopCmd(), rest))))
-  ret tried.rLines - r.rLines < ch.dMaxLines
-    ? tried
-    : with r(rCmds = prepend(with c(cDoc = ch.dAlt), rest))
+fun _renderChoice(width: Int, r: Render, c: Cmd, ch: DChoice, rest: List<Cmd>): Render
+  let tried = _renderLoop(width, with r(rCmds = prepend(with c(cDoc = ch.dFirst), prepend(_stopCmd(), rest))))
+  ret tried.rLines - r.rLines < ch.dMaxLines ? tried : with r(rCmds = prepend(with c(cDoc = ch.dAlt), rest))
 
 # The run's first declaration: its lead with the gap laid flat when the one
 # before took one line and, as it turns out, so does this one; then the rest
 # of the run, knowing whether this one did. Packed is tried first, so only a
 # declaration on more than one line after a one-line one is laid out twice.
-fun renderDecls(width: Int, r: Render, c: Cmd, ds: DDecls, rest: List<Cmd>): Render => match(head(ds.dDecls))
-  (d: Decl) => layDecl(width, r, c, ds, d, rest, ds.dPrevOneLine) |> (tried) =>
-      !ds.dPrevOneLine || tried.oneLine ? tried.r : layDecl(width, r, c, ds, d, rest, false).r
-  ()        => with r(rCmds = rest)
+fun _renderDecls(width: Int, r: Render, c: Cmd, ds: DDecls, rest: List<Cmd>): Render
+  ret match(head(ds.dDecls))
+    (d: Decl) => _layDecl(width, r, c, ds, d, rest, ds.dPrevOneLine)
+        |> (tried) => !ds.dPrevOneLine || tried.oneLine ? tried.r : _layDecl(width, r, c, ds, d, rest, false).r
+    () => with r(rCmds = rest)
 
-fun layDecl(width: Int, r: Render, c: Cmd, ds: DDecls, d: Decl, rest: List<Cmd>,
-            packed: Bool): (r: Render, oneLine: Bool)
+fun _layDecl(width: Int, r: Render, c: Cmd, ds: DDecls, d: Decl, rest: List<Cmd>,
+    packed: Bool): (r: Render, oneLine: Bool)
   # What follows, for the last line's fit: the next lead may open with a
   # trailing comment that shares it.
   let later = prepend(with c(cDoc = DDecls(dropOne(ds.dDecls), false)), rest)
-  let afterLead = renderLoop(width, with r(rCmds = prepend(with c(cFlat = packed, cDoc = d.declLead),
-      concat(List(stopCmd(), with c(cFlat = false, cDoc = d.declBody), stopCmd()), later))))
-  let afterBody = renderLoop(width, afterLead)
+  let afterLead = _renderLoop(
+      width,
+      with r(
+          rCmds = prepend(
+              with c(cFlat = packed, cDoc = d.declLead),
+              concat(List(_stopCmd(), with c(cFlat = false, cDoc = d.declBody), _stopCmd()), later))))
+  let afterBody = _renderLoop(width, afterLead)
   let oneLine = afterBody.rLines == afterLead.rLines
-  ret (r = with afterBody(rCmds = prepend(with c(cDoc = DDecls(dropOne(ds.dDecls), oneLine)), rest)),
-       oneLine = oneLine)
+  ret (r = with afterBody(rCmds = prepend(with c(cDoc = DDecls(dropOne(ds.dDecls), oneLine)), rest)), oneLine = oneLine)
 
-fun stopCmd(): Cmd => Cmd(0, false, DStop())
+fun _stopCmd(): Cmd
+  ret Cmd(0, false, DStop())
 
-fun pushAll(ds: List<Doc>, indent: Int, flat: Bool, rest: List<Cmd>): List<Cmd> =>
-  concat(map(ds, (d) => Cmd(indent, flat, d)), rest)
+fun pushAll(ds: List<Doc>, indent: Int, flat: Bool, rest: List<Cmd>): List<Cmd>
+  ret concat(map(ds, (d) => Cmd(indent, flat, d)), rest)
 
 
 # ── fitting ──────────────────────────────────────────────────────────────────
@@ -269,57 +307,67 @@ fun pushAll(ds: List<Doc>, indent: Int, flat: Bool, rest: List<Cmd>): List<Cmd> 
 # possible break, fits in what is left of the line. What follows is measured
 # broken (Prettier's rule): a later group decides for itself, so its first
 # break may end the line.
-fun fitsFlat(width: Int, cur: Cursor, d: Doc, indent: Int, rest: List<Cmd>): Bool =>
-  fitsLoop(Fit(width - cur.curCol, prepend(Cmd(indent, true, d), rest)))
+fun _fitsFlat(width: Int, cur: Cursor, d: Doc, indent: Int, rest: List<Cmd>): Bool
+  ret _fitsLoop(Fit(width - cur.curCol, prepend(Cmd(indent, true, d), rest)))
 
 # The measurement between steps: the room left, and the work still to measure.
 class [final] Fit(fRoom: Int, fCmds: List<Cmd>)
 
-fun [tail] fitsLoop(f: Fit): Bool
+fun [tail] _fitsLoop(f: Fit): Bool
   if f.fRoom < 0
     ret false
   ret match(head(f.fCmds))
-    (c: Cmd) => match(fitStep(f.fRoom, c, dropOne(f.fCmds)))
-      (next: Fit)    => fitsLoop(next)
+    (c: Cmd) => match(_fitStep(f.fRoom, c, dropOne(f.fCmds)))
+      (next: Fit) => _fitsLoop(next)
       (verdict: Bool) => verdict
-    ()       => true
+    () => true
 
 # One piece measured: what is left to measure, or the answer.
-fun fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool => match(c.cDoc)
-  (t: DText)   => Fit(room - length(t.dText), rest)
-  # A break the layout takes ends the line: what came before it fitted.
-  (l: DLine)   => c.cFlat ? Fit(room - length(l.dFlat), rest) : true
-  (h: DHard)   => !c.cFlat
-  (n: DNest)   => Fit(room, prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
-  (k: DCat)    => Fit(room, pushAll(k.dParts, c.cIndent, c.cFlat, rest))
-  (g: DGroup)  => Fit(room, prepend(with c(cDoc = g.dGroupBody), rest))
-  # Broken, a fill may end the line after its first item — or, once started,
-  # straight after the item before (and its separator, when that ends lines).
-  (f: DFill)   => c.cFlat
-      ? Fit(room, prepend(with c(cFlat = true, cDoc = flatFill(f)), rest))
-      : f.dStarted
-      ? (isEmpty(f.dItems) ? Fit(room, rest) : Fit(room - (f.dLead ? 0 : length(f.dSep)), List()))
-      : Fit(room, match(head(f.dItems))
-          (item: Doc) => List(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))
-          ()          => rest)
-  (b: DBroken) => c.cFlat ? false : Fit(room, rest)
-  (a: DAnchor) => Fit(room, rest)
-  (ch: DChoice) => Fit(room, prepend(with c(cDoc = ch.dFirst), rest))
-  (ds: DDecls) => Fit(room, match(head(ds.dDecls))
-      (d: Decl) => concat(List(with c(cFlat = false, cDoc = d.declLead), with c(cFlat = false, cDoc = d.declBody),
-                               with c(cFlat = false, cDoc = DDecls(dropOne(ds.dDecls), false))), rest)
-      ()        => rest)
-  (s: DStop)   => Fit(room, rest)
+fun _fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool
+  ret match(c.cDoc)
+    (t: DText) => Fit(room - length(t.dText), rest)
+    # A break the layout takes ends the line: what came before it fitted.
+    (l: DLine) => c.cFlat ? Fit(room - length(l.dFlat), rest) : true
+    (h: DHard) => !c.cFlat
+    (n: DNest) => Fit(room, prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
+    (k: DCat) => Fit(room, pushAll(k.dParts, c.cIndent, c.cFlat, rest))
+    (g: DGroup) => Fit(room, prepend(with c(cDoc = g.dGroupBody), rest))
+    # Broken, a fill may end the line after its first item — or, once started,
+    # straight after the item before (and its separator, when that ends lines).
+    (f: DFill) =>
+        c.cFlat ? Fit(room, prepend(with c(cFlat = true, cDoc = _flatFill(f)), rest))
+        : f.dStarted ? (isEmpty(f.dItems) ? Fit(room, rest) : Fit(room - (f.dLead ? 0 : length(f.dSep)), List()))
+        : Fit(
+            room,
+            match(head(f.dItems))
+              (item: Doc) => List(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))
+              () => rest)
+    (b: DBroken) => c.cFlat ? false : Fit(room, rest)
+    (a: DAnchor) => Fit(room, rest)
+    (ch: DChoice) => Fit(room, prepend(with c(cDoc = ch.dFirst), rest))
+    (ds: DDecls) => Fit(
+        room,
+        match(head(ds.dDecls))
+          (d: Decl) => concat(
+              List(
+                  with c(cFlat = false, cDoc = d.declLead), with c(cFlat = false, cDoc = d.declBody),
+                  with c(cFlat = false, cDoc = DDecls(dropOne(ds.dDecls), false))), rest)
+          () => rest)
+    (s: DStop) => Fit(room, rest)
 
 # A fill laid out on one line.
-fun flatFill(f: DFill): Doc
+fun _flatFill(f: DFill): Doc
   let first = !f.dStarted
-  ret cat(fold(f.dItems, (parts = List<Doc>(), joined = !first), (acc, item) =>
-      (parts = append(acc.parts, acc.joined ? joinedItem(f, item) : item), joined = true)).parts)
+  ret cat(
+      fold(
+          f.dItems, (parts = List<Doc>(), joined = !first),
+          (acc, item) => (parts = append(acc.parts, acc.joined ? _joinedItem(f, item) : item), joined = true)).parts)
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
-fun spaces(n: Int): String => n <= 0 ? "" : spacesLoop(n, "")
+fun _spaces(n: Int): String
+  ret n <= 0 ? "" : _spacesLoop(n, "")
 
-fun [tail] spacesLoop(n: Int, acc: String): String => n <= 0 ? acc : spacesLoop(n - 1, acc + " ")
+fun [tail] _spacesLoop(n: Int, acc: String): String
+  ret n <= 0 ? acc : _spacesLoop(n - 1, acc + " ")
