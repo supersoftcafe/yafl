@@ -6,7 +6,7 @@
 # block — the definition is renamed to write T and the copy disappears.
 # saved_vars count as READS. From here the IR is deliberately NOT single-
 # assignment; the final ssa_validate runs with ssa=false.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::PhiRemoval
 
 import System
 import System::Containers
@@ -15,150 +15,109 @@ import Bootstrap::Ir
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
+fun removePhis(app: CgApp): CgApp
+  ret appWithFunctions(app, powerMap(appFunctions(app), (function) => _coalesceCopies(cgFunctionLowerPhis(function))))
 
-
-fun removePhis(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(a),
-                              (f) => prCoalesceCopies(cgFunctionLowerPhis(f))))
-
-# ── def/read counts (saved_vars are reads) ──────────────────────────────────
-
-class [final] PrCounts(prDefs: Dict<String, Int>, prReads: Dict<String, Int>)
-
-fun prCountVars(ops: Array<Op>) => fold(ops, PrCounts(Dict(), Dict()), prCountOp)
-
-fun prCountOp(acc: PrCounts, op: Op)
-  let reads1 = fold(opReadVarNames(op), acc.prReads, bumpCount)
-  let reads2 = fold(values(op.opSavedVars), reads1,
-                    prIncrIfStackVar)
-  let defs1 = fold(opGetLiveVars(op).writes, acc.prDefs,
-                   prIncrIfStackVar)
-  ret PrCounts(defs1, reads2)
-
-fun prCount(counts: Dict<String, Int>, name: String): Int => get(counts, name) ?? 0
-
-fun prIncrIfStackVar(acc: Dict<String, Int>, sv): Dict<String, Int> => match(sv)
-  (s2: RpStackVar) => bumpCount(acc, s2.name)
-  (o: RParam)       => acc
 
 # ── the coalescer ────────────────────────────────────────────────────────────
 
-fun prCoalesceCopies(f): CgFunction
-  let counts = prCountVars(f.fnOps)
-  let out = prScan(f.fnOps, 0, counts, List(), List(), counts.prDefs)
-  ret isEmpty(out.proRemoved)
-    ? f
-    : prRebuild(f, out)
+# A source to rename at a defining op: to the copy target's own StackVar,
+# name AND type, mirroring Python — a name-only rename kept the source's type
+# and minted the same name at two precisions, breaking the (type,name)-keyed
+# liveness kill in async_lower.
+class [final] _Rename(source: String, target: RParam)
+# The copies removed (by op index), the renames due at each defining op, and
+# the definition counts as coalescing bumps them.
+class [final] _Coalesced(removed: Set<Int>, renames: Dict<Int, List<_Rename>>, definitions: Dict<String, Int>)
 
-# proRemoved: op indices to drop. proRenames: (def-op index, s → T's own
-# StackVar spelling) substitutions — name AND type, mirroring Python: a
-# name-only rename kept the source's type and minted the same name at two
-# precisions, breaking the (type,name)-keyed liveness kill in async_lower.
-class [final] PrRename(prrIdx: Int, prrOld: String, prrNewVar: RParam)
-class [final] PrOut(proRemoved: List<Int>, proRenames: List<PrRename>)
+fun _coalesceCopies(function: CgFunction): CgFunction
+  let ops = function.fnOps
+  # Read counts; saved_vars count as reads.
+  let reads = fold(
+      ops, Dict<String, Int>(),
+      (counts, op) => fold(values(op.opSavedVars), fold(opReadVarNames(op), counts, bumpCount), countLocal))
 
-# The ops are walked by index, so prFindDef can read back from any of them.
-fun [tail] prScan(ops: Array<Op>, i: Int, counts: PrCounts,
-                  removed, renames,
-                  defs: Dict<String, Int>): PrOut
-  if sizeAtMost(ops, i)
-    ret PrOut(removed, renames)
-  ret match(prCandidate(ops[i]))
-    (c: PrCand) => c.pcSelf
-      # `removed` is turned into a Dict set by its consumer, and each rename
-      # is applied by matching its op index — neither order is observed.
-      ? prScan(ops, i + 1, counts, prepend(i, removed), renames, defs)
-      : prTryCoalesce(ops, i, counts, c, removed, renames, defs)
-    ()           => prScan(ops, i + 1, counts, removed, renames, defs)
+  fun named(param: RParam, name: String): Bool
+    ret match(param)
+      (:RpStackVar(name = *name)) => true
+      () => false
 
-# A coalescible copy: Move without keep, StackVar := StackVar. pcSelf marks
-# the degenerate T := T (dropped outright).
-class [final] PrCand(pcT: String, pcS: String, pcSelf: Bool, pcTVar: RParam)
+  fun countLocal(counts: Dict<String, Int>, param: RParam): Dict<String, Int>
+    ret match(param)
+      (local: RpStackVar) => bumpCount(counts, local.name)
+      () => counts
 
-fun prCandidate(op) => match(op)
-  (m: OpMove) => m.moveKeep ? None : prCandTargets(m)
-  (o: Op)     => None
+  fun writes(op: Op, name: String): Bool
+    ret any(opTargets(op), (target) => named(target, name))
 
-fun prCandTargets(m: OpMove) => match(m.moveTarget)
-  (t2: RpStackVar) => match(m.moveSource)
-    (s2: RpStackVar) => PrCand(t2.name, s2.name, t2.name == s2.name, m.moveTarget)
-    (o: RParam)       => None
-  (o2: RParam)      => None
+  fun touches(op: Op, name: String): Bool
+    ret contains(opReadVarNames(op), name) || writes(op, name)
 
-fun prTryCoalesce(ops: Array<Op>, i: Int, counts: PrCounts,
-                  c: PrCand, removed, renames,
-                  defs: Dict<String, Int>)
-  if prCount(defs, c.pcS) != 1 || prCount(counts.prReads, c.pcS) != 1
-    ret prScan(ops, i + 1, counts, removed, renames, defs)
-  ret match(prFindDef(ops, i - 1, c))
-    (di: Int) => prScan(ops, i + 1, counts, prepend(i, removed),
-                        prepend(PrRename(di, c.pcS, c.pcTVar), renames),
-                        bumpCount(defs, c.pcT))
-    ()         => prScan(ops, i + 1, counts, removed, renames, defs)
+  # A copy Move(T, S) without keep, local into local. T := T drops
+  # outright; otherwise S, defined once and read once (by the copy), has its
+  # definition renamed to write T, and the copy goes.
+  fun coalesce(done: _Coalesced, index: Int, op: Op): _Coalesced
+    ret match(op)
+      (:OpMove(moveKeep = *false, moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) => copy(
+          done, index, target, source.name)
+      () => done
 
-# Walk back within the block to src's definition; bail on a block boundary
-# (labels/jumps/returns — value flow beyond the block is invisible here) or
-# when T or S is touched in between.
-# The search stops at the first op, from j down, that is a block boundary,
-# writes `s`, or touches either name; only a write that is not a boundary is
-# a hit.
-fun [tail] prFindDef(ops: Array<Op>, j: Int, c: PrCand): Int|None
-  if j < 0
-    ret None
-  ret prStopsSearch(ops[j], c)
-    ? (!prBlockBoundary(ops[j]) && prWritesName(ops[j], c.pcS) ? j : None)
-    : prFindDef(ops, j - 1, c)
+  fun copy(done: _Coalesced, index: Int, target: RpStackVar, source: String): _Coalesced
+    if target.name == source
+      ret with done(removed = add(done.removed, index))
+    if countOf(done.definitions, source) != 1 || countOf(reads, source) != 1
+      ret done
+    ret match(definitionOf(source, target.name, index - 1))
+      (at: Int) => with done(
+          removed = add(done.removed, index),
+          renames = put(done.renames, at, prepend(_Rename(source, target), get(done.renames, at) ?? List())),
+          definitions = bumpCount(done.definitions, target.name))
+      () => done
 
-fun prStopsSearch(op: Op, c: PrCand): Bool =>
-  prBlockBoundary(op) || prWritesName(op, c.pcS) || prTouches(op, c.pcT) || prTouches(op, c.pcS)
+  # Walk back within the block to the source's definition; bail on a block
+  # boundary (labels/jumps/returns — value flow beyond the block is invisible
+  # here) or when either name is touched in between.
+  fun [tail] definitionOf(source: String, target: String, index: Int): Int|None
+    if index < 0 || isBoundary(ops[index])
+      ret None
+    if writes(ops[index], source)
+      ret index
+    if touches(ops[index], target) || touches(ops[index], source)
+      ret None
+    ret definitionOf(source, target, index - 1)
 
-fun prBlockBoundary(op) => op is OpLabel || !opFallsThrough(op) || !isEmpty(opBranchTargets(op))
+  fun isBoundary(op: Op): Bool
+    ret match(op)
+      (:OpLabel) => true
+      () => !opFallsThrough(op) || !isEmpty(opBranchTargets(op))
 
-fun prWritesName(op, name) => any(opTargets(op), (sv) => prIsNamed(sv, name))
+  # The kept ops with their renames applied, less each removed non-self
+  # copy's SOURCE local.
+  fun rebuilt(coalesced: _Coalesced): CgFunction
+    fun renamed(op: Op, index: Int): Op
+      ret fold(
+          get(coalesced.renames, index) ?? List(), op,
+          (renaming, rename) => opReplaceParams(
+              renaming, (param) => named(param, rename.source) ? rename.target : param))
 
-fun prIsNamed(sv, name) => match(sv)
-  (s2: RpStackVar) => s2.name == name
-  (o: RParam)       => false
+    fun deadSource(dead: Set<String>, index: Int): Set<String>
+      ret match(ops[index])
+        (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) if target.name != source.name =>
+            add(dead, source.name)
+        () => dead
 
-fun prTouches(op, name) => contains(opReadVarNames(op), name) || prWritesName(op, name)
+    let kept = fold(
+        ops, (ops = Array<Op>(), index = 0),
+        (acc, op) => (
+            ops = contains(coalesced.removed, acc.index) ? acc.ops : push(acc.ops, renamed(op, acc.index)),
+            index = acc.index + 1)).ops
+    let dead = fold(coalesced.removed, Set<String>(), deadSource)
+    ret cgFunctionWith(
+        function, kept,
+        CgStruct(filter(cgFieldsOfOrEmpty(function.fnStackVars), (field) => !contains(dead, field.fieldName))))
 
-# ── rebuild: apply renames, drop removed ops and dead source stackvars ──────
-
-fun prRebuild(f: CgFunction, out: PrOut)
-  let removedSet = prRemovedSet(out.proRemoved, Dict())
-  let newOps = prRebuildOps(f.fnOps, out, removedSet)
-  let dead = fold(out.proRemoved, Set<String>(), (acc: Set<String>, i: Int) => prDeadOne(acc, f.fnOps[i]))
-  ret cgFunctionWith(f, newOps,
-        CgStruct(filter(cgFieldsOfOrEmpty(f.fnStackVars),
-                        (fld) => !contains(dead, fld.fieldName))))
-
-fun prRebuildOps(ops: Array<Op>, out: PrOut, removedSet: Dict<Int, Bool>)
-  ret prRebuildLoopB(ops, out, removedSet, 0, Array<Op>())
-
-# Removed indices are a SET (Python's `removed: set[int]`) — the membership
-# test runs once per op, so a list scan made the rebuild quadratic.
-fun prRemovedSet(is2: List<Int>, acc: Dict<Int, Bool>) => fold(is2, acc, (a, i) => put(a, i, true))
-
-fun prIsRemoved(removedSet: Dict<Int, Bool>, i: Int) => match(get(removedSet, i))
-  (b: Bool) => b
-  ()        => false
-
-fun [tail] prRebuildLoopB(s: Array<Op>, out: PrOut,
-                          removedSet: Dict<Int, Bool>,
-                          i: Int, acc: Array<Op>): Array<Op>
-  ret !sizeAtMost(s, i)
-    ? prRebuildLoopB(s, out, removedSet, i + 1,
-        prIsRemoved(removedSet, i)
-          ? acc
-          : push(acc, prApplyRename(s[i], i, out.proRenames)))
-    : acc
-
-fun prApplyRename(op: Op, i: Int, renames: List<PrRename>)
-  ret fold(renames, op, (o, r) => r.prrIdx == i
-             ? opReplaceParams(o, (p) => prIsNamed(p, r.prrOld) ? r.prrNewVar : p)
-             : o)
-
-# Dead = each removed non-self copy's SOURCE name (prRebuild reads the
-# removed indices straight out of the op array).
-fun prDeadOne(acc, op): Set<String> => match(prCandidate(op))
-  (c: PrCand) => c.pcSelf ? acc : add(acc, c.pcS)
-  ()           => acc
+  let definitions = fold(ops, Dict<String, Int>(), (counts, op) => fold(opGetLiveVars(op).writes, counts, countLocal))
+  let coalesced = fold(
+      ops, (done = _Coalesced(Set(), Dict(), definitions), index = 0),
+      (acc, op) => (done = coalesce(acc.done, acc.index, op), index = acc.index + 1)).done
+  ret isEmpty(coalesced.removed) ? function : rebuilt(coalesced)
