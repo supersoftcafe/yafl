@@ -106,10 +106,10 @@ fun createCCode(statements: List<PStmt>, mainName: String, optimisationLevel: In
   # the functions the source declares.
   let optimised = optimisationLevel > 0
       ? (trimUnusedVtableSlots(devirtualised)
-          |> (app) =>
-              optimisationLevel >= 2 && !profile
+          |> (app) => (optimisationLevel >= 2 && !profile
               ? _inlineRounds(app, 0, None, optimisationLevel >= 3, optimiser.threshold)
-              : app |> (app) => _optimiseLevelOne(app, optimiser))
+              : app)
+          |> (app) => _optimiseLevelOne(app, optimiser))
       : devirtualised
   let folded = timed("codegen", "staticinit", () => resolveFlatStructGlobalInits(optimised))
       |> (app) => timed("codegen", "sync_inference", () => inferSync(app))
@@ -127,28 +127,26 @@ fun createCCode(statements: List<PStmt>, mainName: String, optimisationLevel: In
   if !isEmpty(beforePhis)
     ret (parts = List(), errors = beforePhis)
   let lowered = timed("codegen", "phi_removal", () => removePhis(folded))
-      |> (app) =>
-          optimisationLevel >= 1 ? promoteToStack(app)
-          : app
-              |> (app) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(app)))
-              # Reads of a [pinnable] object follow relocation first: it is immutable
-              # except inside a late pin, so a pointer taken before a relocation would
-              # see the pre-write copy. Last, so every RpObjectField the pipeline can
-              # produce is already in place.
-              |> (app) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(app))
-              # Barrier elision, last of all: a store into an object that no safe point
-              # has been able to reach since its own allocation owes neither SATB
-              # shading nor a relocation resolve. Here because async lowering emits the
-              # most such stores, and because every RpObjectField must already be in
-              # its final shape, the pinnable wraps above included.
-              |> (app) => timed("codegen", "fast_stores", () => markFastStores(app, optimisationLevel >= 1))
-              # Positional object field names, then the one per-function cleanup
-              # chain, so the merge below finds more equal code.
-              |> (app) => timed("codegen", "canonicalise", () => canonicalise(app, profile))
-              |> (app) => timed("codegen", "cleanup", () => cleanFunctions(app))
-              # Merge entities with identical representation (one instantiation's code
-              # under another's names). Last, so every function was optimised alone.
-              |> (app) => timed("codegen", "representation_dedup", () => mergeIdenticalRepresentations(app, profile))
+      |> (app) => (optimisationLevel >= 1 ? promoteToStack(app) : app)
+      |> (app) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(app)))
+      # Reads of a [pinnable] object follow relocation first: it is immutable
+      # except inside a late pin, so a pointer taken before a relocation would
+      # see the pre-write copy. Last, so every RpObjectField the pipeline can
+      # produce is already in place.
+      |> (app) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(app))
+      # Barrier elision, last of all: a store into an object that no safe point
+      # has been able to reach since its own allocation owes neither SATB
+      # shading nor a relocation resolve. Here because async lowering emits the
+      # most such stores, and because every RpObjectField must already be in
+      # its final shape, the pinnable wraps above included.
+      |> (app) => timed("codegen", "fast_stores", () => markFastStores(app, optimisationLevel >= 1))
+      # Positional object field names, then the one per-function cleanup
+      # chain, so the merge below finds more equal code.
+      |> (app) => timed("codegen", "canonicalise", () => canonicalise(app, profile))
+      |> (app) => timed("codegen", "cleanup", () => cleanFunctions(app))
+      # Merge entities with identical representation (one instantiation's code
+      # under another's names). Last, so every function was optimised alone.
+      |> (app) => timed("codegen", "representation_dedup", () => mergeIdenticalRepresentations(app, profile))
   let uninitialised = timed("codegen", "uninit_check", () => checkApplication(lowered))
   if !isEmpty(uninitialised)
     ret (parts = List(), errors = uninitialised)
