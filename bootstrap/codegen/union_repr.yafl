@@ -31,6 +31,7 @@ import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Nodes
 
@@ -110,7 +111,7 @@ fun baseName(name) => match(head(split(name, "$generic$")))
 # forceNth<T> (generate_expr.yafl) and fieldNameAt (generate_expr2.yafl) are
 # reused as-is from those files (same one-namespace program).
 
-fun forceFields(t) => match(cgFieldsOf(t))
+fun forceFields(t) => match(structFields(t))
   (fields: List<CgField>) => fields
   ()                       => List()   # unreachable: a TaggedRepr container is always a Struct
 
@@ -278,7 +279,7 @@ fun allDistinctKinds(ks: List<PtrKind>) =>
 
 # Rebuild a single-field newtype wrapper (a chain of one-field structs ending
 # in a DataPointer) from a bare pointer word.
-fun [tail] unwrapToPointerWord(value, ctype) => match(cgFieldsOf(ctype))
+fun [tail] unwrapToPointerWord(value, ctype) => match(structFields(ctype))
   (fields: List<CgField>) => match(soleField(fields))
     (f: CgField) => unwrapToPointerWord(RpStructField(value, f.fieldName), f.fieldType)
     ()            => value
@@ -287,7 +288,7 @@ fun [tail] unwrapToPointerWord(value, ctype) => match(cgFieldsOf(ctype))
 fun soleField(fields: List<CgField>) => exactly(fields, 1) ? head(fields) : None
 
 # The ctype `unwrapToPointerWord` peels down to.
-fun [tail] peeledCtype(ctype): CgType => match(cgFieldsOf(ctype))
+fun [tail] peeledCtype(ctype): CgType => match(structFields(ctype))
   (fields: List<CgField>) => match(soleField(fields))
     (f: CgField) => peeledCtype(f.fieldType)
     ()            => ctype
@@ -295,7 +296,7 @@ fun [tail] peeledCtype(ctype): CgType => match(cgFieldsOf(ctype))
 
 # Rebuild single-field newtype nesting around a leaf value (the inverse of
 # unwrapToPointerWord).
-fun wrapLeaf(ctype, leaf): RParam => match(cgFieldsOf(ctype))
+fun wrapLeaf(ctype, leaf): RParam => match(structFields(ctype))
   (fields: List<CgField>) => match(soleField(fields))
     (f: CgField) => RpNewStruct(list1(RpNamedValue(f.fieldName, wrapLeaf(f.fieldType, leaf))))
     ()            => leaf
@@ -390,14 +391,14 @@ fun ptrAsUnion(gp: GPointer, sv: RParam, pattern: SCombination, r: Resolver): RP
 class [final] SlotValuePair(svpName: String, svpValue: RParam)
 
 fun variantSlots(value, innerCtype, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>): List<SlotValuePair>
-  ret isEmpty(cgFlattenPrimitives(innerCtype)) ? List() : collectVariantSlots(value, innerCtype, slotAssignments, slotFields, 0).cvValues
+  ret isEmpty(flattenPrimitives(innerCtype)) ? List() : collectVariantSlots(value, innerCtype, slotAssignments, slotFields, 0).cvValues
 
 class [final] CollectOut(cvValues: List<SlotValuePair>, cvOffset: Int)
 
 fun collectVariantSlots(param, ctype, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, offset)
   ret match(ctype)
     (fp: CgFuncPointer) => collectVariantSlotsFun(param, slotAssignments, slotFields, offset)
-    (o: CgType)          => match(cgFieldsOf(ctype))
+    (o: CgType)          => match(structFields(ctype))
       (fields: List<CgField>) => collectVariantSlotsFields(fields, param, slotAssignments, slotFields, offset, List())
       ()                       => collectVariantSlotsLeaf(param, slotAssignments, slotFields, offset)
 
@@ -1140,7 +1141,7 @@ fun taggedReadFieldStep(field, rest, offset, leafSlots: List<CgSlotEntry>,
 fun taggedReadFieldLet(l: PsLet, rest, offset, leafSlots: List<CgSlotEntry>,
                        slotFields: List<CgField>, baseValue, fieldName: String, r): RParam|None
   let fieldType = specGenerateOpt(l.lType, r)
-  let nPrims = cgFlattenPrimitivesN(fieldType).n
+  let nPrims = primitiveCount(fieldType)
   ret l.lName == fieldName
     ? reconstructFromSlots(fieldType, sliceList(leafSlots, offset, nPrims), slotFields, baseValue, 0).rfValue
     : taggedReadFieldInLeafLoop(rest, offset + nPrims, leafSlots, slotFields, baseValue, fieldName, r)
@@ -1207,7 +1208,7 @@ fun primStartsOf(fields: List<PStmt>, offset: Int, r: Resolver, acc: List<PrimSt
   fold(fields, (offset = offset, acc = acc), (st, x) => primStartsOfStep(st, x, r)).acc
 
 fun primStartsOfStep(st: (offset: Int, acc: List<PrimStart>), x: PStmt, r: Resolver) => match(x)
-  (let2: PsLet) => (offset = st.offset + cgFlattenPrimitivesN(specGenerateOpt(let2.lType, r)).n, acc = append(st.acc, PrimStart(let2.lName, st.offset)))
+  (let2: PsLet) => (offset = st.offset + primitiveCount(specGenerateOpt(let2.lType, r)), acc = append(st.acc, PrimStart(let2.lName, st.offset)))
   (o: PStmt) => (offset = st.offset, acc = st.acc)
 
 fun [tail] primStartFor(starts: List<PrimStart>, name) => match(head(starts))
@@ -1227,7 +1228,7 @@ class [final] EmitFlatOut(efSlots: List<RpNamedValue>, efOffset: Int)
 fun emitFlat(param, ftype, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
             offset, slots) => match(ftype)
   (fp: CgFuncPointer) => emitFlatFun(param, variantSlots2, slotFields, offset, slots)
-  (o: CgType)          => match(cgFieldsOf(ftype))
+  (o: CgType)          => match(structFields(ftype))
     (fields: List<CgField>) => emitFlatStruct(param, fields, variantSlots2, slotFields, offset, slots)
     ()                       => emitFlatLeaf(param, variantSlots2, slotFields, offset, slots)
 

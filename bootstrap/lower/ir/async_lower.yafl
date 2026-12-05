@@ -17,6 +17,7 @@ import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Frontend
 import Bootstrap::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Lower::Ir::UninitCheck
 import Bootstrap::Parse
@@ -612,7 +613,7 @@ fun _rebuilt(structType: CgType, state: RParam, stateName: String, index: Int): 
           values = append(acc.values, RpNamedValue(field.fieldName, _arrayElement(state, stateName, acc.next))),
           next = acc.next + 1)
 
-  let done = fold(cgFieldsOfOrEmpty(structType), _Rebuilding(List(), index), added)
+  let done = fold(structFieldsOrEmpty(structType), _Rebuilding(List(), index), added)
   ret (value = RpNewStruct(done.values), next = done.next)
 
 
@@ -671,7 +672,7 @@ fun _expandSyncCalls(function: CgFunction): CgFunction
 
   let done = fold(function.fnOps, _SyncExpanding(Array<Op>(), List(), 0), expanded)
   ret size(done.ops) == size(function.fnOps) ? function
-      : cgFunctionWith(function, done.ops, cgStructAdd(function.fnStackVars, CgStruct(done.variables)))
+      : cgFunctionWith(function, done.ops, structAdd(function.fnStackVars, CgStruct(done.variables)))
 
 
 # ══ deferred awaits (defer_awaits places them) ══════════════════════════════
@@ -762,7 +763,7 @@ fun _unrollMusttailForStateMachine(function: CgFunction): CgFunction
       () => with acc(ops = push(acc.ops, op))
 
   let done = fold(function.fnOps, _Unrolling(Array<Op>(), List(), 0), unrolled)
-  ret cgFunctionWith(function, done.ops, cgStructAdd(function.fnStackVars, CgStruct(done.variables)))
+  ret cgFunctionWith(function, done.ops, structAdd(function.fnStackVars, CgStruct(done.variables)))
 
 
 # ══ the state object ════════════════════════════════════════════════════════
@@ -790,9 +791,9 @@ fun _zeroVal(fieldType: CgType): RParam
 # low however many primitive slots follow.
 fun _createStateObject(function: CgFunction, stateName: String, layout: _FrameLayout): CgObject
   let fields = list2(CgField("type", CgDataPointer(false)), CgField("my_task", CgDataPointer(false)))
-      |> (header) => concat(header, filter(layout.slotFields, (field) => cgHasPointers(field.fieldType)))
+      |> (header) => concat(header, filter(layout.slotFields, (field) => hasPointers(field.fieldType)))
       |> (pointers) => concat(pointers, list2(CgField("idx", CgInt(32)), CgField("$ptr_count", CgInt(32))))
-      |> (counted) => concat(counted, filter(layout.slotFields, (field) => !cgHasPointers(field.fieldType)))
+      |> (counted) => concat(counted, filter(layout.slotFields, (field) => !hasPointers(field.fieldType)))
       |> (inline) => append(inline, CgField("array", CgArray(CgDataPointer(false), 0)))
   # Mutable: idx and the live vars are rewritten at every suspension.
   ret CgObject(stateName, List(), List(), CgImmediateStruct(fields), "$ptr_count", function.fnComment, false, true, 0)
@@ -837,7 +838,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   let result = function.fnResult
   let wrappedResult = wrapReturnType(result)
   let nonTerminal = _nonTerminal(blocks)
-  let parameters = Set(map(cgFieldsOfOrEmpty(function.fnParams), (field) => field.fieldName))
+  let parameters = Set(map(structFieldsOrEmpty(function.fnParams), (field) => field.fieldName))
   let prologue = fold(
       _allStateVars(blocks), Array<Op>(),
       (ops: Array<Op>, variable: RParam) =>
@@ -913,7 +914,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
     let extra = concat(
         list2(CgField("$sv_call_id", CgInt(32)), CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
     ret with function(
-        fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(function.fnStackVars), extra)),
+        fnResult = wrappedResult, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), extra)),
         fnOps = pushAll<Op>(
             path.ops,
             arrayOf<Op>(OpLabel(Dict(), "$asynccommon"), OpAbort(Dict(), "sync function reached $asynccommon"))))
@@ -966,7 +967,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
             CgField("$sv_discard", CgDataPointer(false)), CgField("$sv_call_id", CgInt(32)),
             CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
     ret with function(
-        fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(function.fnStackVars), extra)),
+        fnResult = wrappedResult, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), extra)),
         fnOps = ops)
 
   let sites = fold(
@@ -1030,7 +1031,7 @@ fun _createStubLaunchFunc(function: CgFunction, stateName: String, subtype: Stri
   let machine = RpGlobalFunction(function.fnName + "$async", _scratchState, false, None, false, false)
   let ops = arrayOf<Op>(OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
       |> (built) => fold(
-          cgFieldsOfOrEmpty(function.fnParams), built,
+          structFieldsOrEmpty(function.fnParams), built,
           (stores: Array<Op>, parameter: CgField) => pushAll<Op>(
               stores,
               _storeVar(RpStackVar(parameter.fieldType, parameter.fieldName), _scratchState, stateName, layout)))
@@ -1200,7 +1201,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
               loaded = add(acc.loaded, name))
 
     let parameters = fold(
-        cgFieldsOfOrEmpty(function.fnParams),
+        structFieldsOrEmpty(function.fnParams),
         (ops = push<Op>(ops, OpLabel(Dict(), "$case$entry")), loaded = Set<String>()),
         (acc, field) => loadedOnce(acc, RpStackVar(field.fieldType, field.fieldName)))
     let live = fold(nonTerminal.blocks, parameters, (acc, block) => fold(vsSorted(block.live), acc, loadedOnce))
@@ -1229,11 +1230,12 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   let dispatched = fold(nonTerminal.blocks, (ops = pushAll<Op>(body, sites.cold), index = 0), dispatchCase).ops
   let ops = _pruneUnreachablePhiSources(withEntryCase ? entryCase(dispatched) : dispatched)
   let locals = fold(
-      cgFieldsOfOrEmpty(function.fnParams),
-      (fields = List<CgField>(), names = Set(map(cgFieldsOfOrEmpty(function.fnStackVars), (field) => field.fieldName))),
-      declared)
+      structFieldsOrEmpty(function.fnParams),
+      (
+          fields = List<CgField>(),
+          names = Set(map(structFieldsOrEmpty(function.fnStackVars), (field) => field.fieldName))), declared)
   let localsAndResults = fold(blocks, locals, resultDeclared)
-  let stackVars = cgFieldsOfOrEmpty(function.fnStackVars)
+  let stackVars = structFieldsOrEmpty(function.fnStackVars)
       |> (fields) => concat(fields, localsAndResults.fields)
       |> (fields) => append(fields, CgField("$sv_discard", CgDataPointer(false)))
       |> (fields) => concat(fields, sites.wrapFields)
@@ -1353,7 +1355,7 @@ fun _convertFunctionToTaskConvention(function: CgFunction): _Converted
   # function that has them qualifies: large, a park inside a loop, and
   # genuinely async.
   let useStub = !function.fnSync && size(machineView.fnOps) > _stubThresholdOps && _hasParkingLoop(machineView.fnOps)
-  let layout = useStub ? _augmentLayoutWithParams(shared, cgFieldsOfOrEmpty(function.fnParams)) : shared
+  let layout = useStub ? _augmentLayoutWithParams(shared, structFieldsOrEmpty(function.fnParams)) : shared
   let hot = useStub ? _createStubLaunchFunc(afterTail, stateName, subtype, layout, machineBlocks.count)
       : _createHotPathFunc(afterTail, stateName, subtype, built.blocks, layout)
   if function.fnSync

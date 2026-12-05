@@ -19,6 +19,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
@@ -54,9 +55,9 @@ fun _withoutUnusedLocals(function: CgFunction): CgFunction
 
   let used = fold(
       function.fnOps,
-      fold(cgFieldsOfOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName)),
+      fold(structFieldsOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName)),
       mentioned)
-  let declared = cgFieldsOfOrEmpty(function.fnStackVars)
+  let declared = structFieldsOrEmpty(function.fnStackVars)
   ret all(declared, (field) => contains(used, field.fieldName)) ? function
       : cgFunctionWith(function, function.fnOps, CgStruct(filter(declared, (field) => contains(used, field.fieldName))))
 
@@ -133,7 +134,7 @@ fun _copyPropagate(function: CgFunction): CgFunction
       () => writes
 
   let parameters = fold(
-      cgFieldsOfOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName))
+      structFieldsOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName))
   let writes = fold(
       function.fnOps, _Writes(Dict(), Set()),
       (acc, op) => fold(opGetLiveVars(op).writes, acc, (inner, written) => counted(inner, written, op)))
@@ -179,7 +180,7 @@ fun _copyPropagate(function: CgFunction): CgFunction
         () => push(acc, opRenameVars(op, renames)))
   ret cgFunctionWith(
       function, ops,
-      CgStruct(filter(cgFieldsOfOrEmpty(function.fnStackVars), (field) => !contains(eliminated, field.fieldName))))
+      CgStruct(filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(eliminated, field.fieldName))))
 
 
 # ── eliminate_common_subexpressions ─────────────────────────────────────────
@@ -255,4 +256,4 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
   ret cgFunctionWith(
       function, result.ops,
       CgStruct(
-          filter(cgFieldsOfOrEmpty(function.fnStackVars), (field) => !contains(result.eliminated, field.fieldName))))
+          filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(result.eliminated, field.fieldName))))

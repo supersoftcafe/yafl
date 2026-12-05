@@ -1,858 +1,707 @@
-namespace Bootstrap::Ir
+# codegen/typedecl.py: the C-level types behind every IR value, how each is
+# declared and initialised in C, where its GC pointers are, and the shared
+# slot layout of unions and flat enums.
+#
+# The types are `Cg`-prefixed: Python's bare names (Int, Float, String,
+# Array, ...) are System's.
+namespace Bootstrap::Ir::TypeDecl
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-
-import Bootstrap::Codegen
 import Bootstrap::Codegen::Tools
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
-
-
-
-# bootstrap/typedecl.yafl — port of compiler/codegen/typedecl.py: the C-level
-# type declarations that back every RParam/Op/Function/Object/Global in
-# param.yafl/ops.yafl/ir.yafl.
-#
-# NAMING: every top-level name here is "Cg"-prefixed (Codegen) rather than
-# Python's bare names (Int, Float, Array, String, Struct, Void, ...) — those
-# collide with System builtins in this single flat namespace (bootstrap/*.yafl
-# and stdlib/*.yafl compile together as one program: `fun Int(...)`,
-# `fun Float(...)`, `fun String(...)` all already exist). The porting brief
-# flagged "Struct" alone as risky; in practice the whole hierarchy collides,
-# so it is prefixed uniformly for consistency.
-#
-# CACHING CONTRACT (`declare`/`_declare` in Python): Python's `type_cache` is
-# ONE shared mutable dict threaded (by reference, in place) through the whole
-# codegen output — every anonymous CgStruct/CgTaskWrapper shape seen anywhere
-# in the program gets a single canonical `struct_anon_N_t` typedef, reused
-# everywhere it recurs. YAFL has no mutable containers, so the cache is an
-# ordinary immutable `List<CgCacheEntry>` threaded explicitly: every function
-# that can grow it takes the current cache and RETURNS the (possibly grown)
-# next one as part of its result tuple, exactly the way the output string
-# threads through astdump.yafl. Callers MUST feed the returned cache into
-# the next call in sequence — dropping it silently reintroduces Python's
-# by-reference sharing as accidental resets (duplicate/colliding anon names).
-#
-# `CgImmediateStruct` never grows the cache (dont_cache=True in Python) and
-# `CgArray` never even consults it (Python's Array overrides `_declare`
-# directly, always inlining its body) — only `CgStruct` and `CgTaskWrapper`
-# go through the generic caching path.
-
-let maxInt = 2147483647
-let minInt = -2147483648
-let maskInt = 4294967295
-
-# ── the type tree ────────────────────────────────────────────────────────────
 
 enum CgType
-  enum CgInt(precision: Int)                     # bit precision: 8 | 16 | 32 | 64 only
-  enum CgFloat(precision: Int)                   # 32 | 64
-  # ipNonNull: the word is never zero — a function's code pointer, flattened
+  # Bit precision: 8, 16, 32 or 64.
+  enum CgInt(precision: Int)
+  # 32 or 64.
+  enum CgFloat(precision: Int)
+  # ipNonNull: the word is never zero, a function's code pointer flattened
   # out of a never-NULL CgFuncPointer. A refinement, as dpNonNull is.
   enum CgIntPtr(ipNonNull: Bool)
-  # dpNonNull: every value is a real word, never NULL — a heap object, a
+  # dpNonNull: every value is a real word, never NULL: a heap object, a
   # tagged immediate (an Int), a complex enum, a union with no unit member.
   # A flat enum tells its variants apart by which slots are NULL when the
   # slots allow it (computeEnumSlots). A refinement, not a representation:
   # eqCgType ignores it, as Python's compare=False does.
   enum CgDataPointer(dpNonNull: Bool)
-  # A String value: yafllib's 16-byte `str_t`. OPAQUE except word 0, `head`
-  # — the only GC-visible word, and the dispatch word when a union containing
+  # A String value: yafllib's 16-byte `str_t`. OPAQUE except word 0, `head`,
+  # the only GC-visible word, and the dispatch word when a union containing
   # String shares this representation (yafl.h, "String values").
-  # strNonNull: `head` is never NULL — a String's is a tagged word ("" too)
-  # or its buffer. A union sharing the representation puts NULL there for
+  # strNonNull: `head` is never NULL. A String's is a tagged word ("" too)
+  # or its buffer; a union sharing the representation puts NULL there for
   # None, so only a String, or a union with no unit member, says so. A
   # refinement, as dpNonNull is.
   enum CgStr(strNonNull: Bool)
   # fpSync: every function the value can hold provably never suspends
-  # (sync_inference.yafl). A refinement, not a representation: eqCgType
-  # ignores it, as Python's compare=False does.
-  # fpNonNull: the code pointer `f` is never NULL — the value is a function
-  # (only a task in flight, never matched on, leaves it NULL); the
-  # environment may be. A refinement too.
+  # (sync_inference.yafl). fpNonNull: the code pointer `f` is never NULL (only
+  # a task in flight, never matched on, leaves it NULL); the environment may
+  # be. Both refinements: eqCgType ignores them.
   enum CgFuncPointer(fpSync: Bool, fpNonNull: Bool)
   enum CgStruct(fields: List<CgField>)
-  enum CgImmediateStruct(fields: List<CgField>)  # never dedupes into the shared anon-struct cache
+  # Never shares the anonymous-struct cache.
+  enum CgImmediateStruct(fields: List<CgField>)
   enum CgVoid()
   enum CgArray(elemType: CgType, arrLength: Int)
-  enum CgTaskWrapper(inner: CgType)              # struct { <inner> value; object_t* task; }
+  # struct { <inner> value; object_t* task; }
+  enum CgTaskWrapper(inner: CgType)
 
 class [final] CgField(fieldName: String, fieldType: CgType)
 
-# One entry in the shared anonymous-struct cache: the CgType it was declared
-# for, the generated `struct_anon_N_t` name, and the full `typedef ... ;\n`
-# text to emit once at the end (Python: `type_cache[self] = (name, text)`).
-# ceOrd is the entry's ordinal, CARRIED at construction (peek the previous
-# last entry) — the anon-struct name needs it; never counted (no-length ruling).
-class [final] CgCacheEntry(entryType: CgType, entryName: String, entryTypedef: String, ceOrd: Int)
-
-# ── literal payloads for `initialise`/`_initialise` ─────────────────────────
-# Python's `data: Any` accepts an int, a float, a {'f':.., 'o':..} mapping
-# (FuncPointer), a dict keyed by field name (Struct), or a list (Array) —
-# recursively. CgLit is that shape made explicit.
-
+# Python's `data: Any` for `initialise`: an int, a float, a {'f': .., 'o': ..}
+# mapping (CgFuncPointer), a dict keyed by field name (a struct), or a list
+# (an array), recursively. CgLit is that shape made explicit.
 enum CgLit
   enum CgLitInt(value: Int)
   enum CgLitFloat(value: Float)
-  enum CgLitStr(value: String)                # a bare non-mapping value (str(data) in Python)
+  # A bare non-mapping value, `str(data)` in Python.
+  enum CgLitStr(value: String)
   enum CgLitFun(f: String, o: String|None)
   enum CgLitFields(entries: List<CgLitField>)
   enum CgLitItems(items: List<CgLit>)
 
 class [final] CgLitField(fieldName: String, fieldValue: CgLit)
-
-# ── small helpers shared across this file ───────────────────────────────────
-
-fun listAt<T>(l: List<T>, i): T|None => head(drop(l, i))
-
-# ── isinstance(_, Struct) — matches CgStruct AND CgImmediateStruct, exactly
-# like Python's isinstance sees ImmediateStruct as a Struct subclass ─────────
-
-fun cgFieldsOf(t): List<CgField>|None => match(t)
-  (s: CgStruct)          => s.fields
-  (m: CgImmediateStruct) => m.fields
-  (o: CgType)            => None
-
-fun cgIsStructLike(t) => match(cgFieldsOf(t))
-  (fields: List<CgField>) => true
-  ()                      => false
-
-# ── equality (dict-key semantics: Python's frozen-dataclass structural eq) ──
-
-fun [tail] eqCgType(a: CgType, b: CgType): Bool => match(a, b)
-  (x: CgInt, y: CgInt)                         => x.precision == y.precision
-  (x: CgFloat, y: CgFloat)                     => x.precision == y.precision
-  (x: CgIntPtr, y: CgIntPtr)                   => true
-  (x: CgDataPointer, y: CgDataPointer)         => true
-  (x: CgStr, y: CgStr)                         => true
-  (x: CgFuncPointer, y: CgFuncPointer)         => true
-  (x: CgVoid, y: CgVoid)                       => true
-  (x: CgStruct, y: CgStruct)                   => eqCgFields(x.fields, y.fields)
-  (x: CgImmediateStruct, y: CgImmediateStruct) => eqCgFields(x.fields, y.fields)
-  (x: CgArray, y: CgArray)                     => x.arrLength == y.arrLength && eqCgType(x.elemType, y.elemType)
-  (x: CgTaskWrapper, y: CgTaskWrapper)         => eqCgType(x.inner, y.inner)
-  ()                                           => false
-
-fun [tail] eqCgFields(a: List<CgField>, b: List<CgField>): Bool => match(head(a))
-  (fa: CgField) => match(head(b))
-    (fb: CgField) => fa.fieldName == fb.fieldName && eqCgType(fa.fieldType, fb.fieldType)
-                     && eqCgFields(dropOne(a), dropOne(b))
-    ()            => false
-  () => isEmpty(b)
-
-# ── words_upper_bound / has_pointers / dont_cache / get_pointer_paths ───────
-
-fun cgWordsUpperBound(t) => match(t)
-  (i: CgInt)  => 1
-  (f: CgFloat) => 1
-  (p: CgIntPtr) => 1
-  (d: CgDataPointer) => 1
-  (st: CgStr) => 2           # 16 bytes
-  (fp: CgFuncPointer) => 2   # fun_t = { void* f; void* o; }
-  (s: CgStruct) => cgFieldsWordsUpperBound(s.fields)
-  (m: CgImmediateStruct) => cgFieldsWordsUpperBound(m.fields)
-  (v: CgVoid) => 0
-  (a: CgArray) => cgWordsUpperBound(a.elemType) * a.arrLength
-  (w: CgTaskWrapper) => cgWordsUpperBound(w.inner) + 1
-
-fun cgFieldsWordsUpperBound(fields: List<CgField>)
-  ret fold(fields, 0, (acc, fld) => acc + cgWordsUpperBound(fld.fieldType))
-
-fun [tail] cgHasPointers(t) => match(t)
-  (i: CgInt) => false
-  (f: CgFloat) => false
-  (p: CgIntPtr) => false
-  (d: CgDataPointer) => true
-  (st: CgStr) => true
-  (fp: CgFuncPointer) => true
-  (s: CgStruct) => any(s.fields, (fld) => cgHasPointers(fld.fieldType))
-  (m: CgImmediateStruct) => any(m.fields, (fld) => cgHasPointers(fld.fieldType))
-  (v: CgVoid) => false
-  (a: CgArray) => cgHasPointers(a.elemType)
-  (w: CgTaskWrapper) => true   # the task field is a GC pointer
-
-fun cgDontCache(t) => match(t)
-  (m: CgImmediateStruct) => true
-  (o: CgType)            => false
-
-fun cgGetPointerPaths(t, path): List<String> => match(t)
-  (i: CgInt) => List()
-  (f: CgFloat) => List()
-  (p: CgIntPtr) => List()
-  (d: CgDataPointer) => prepend(path, List())
-  (st: CgStr) => prepend(path + ".head", List())
-  (fp: CgFuncPointer) => prepend(path + ".o", List())
-  (v: CgVoid) => List()
-  (s: CgStruct) => cgStructPointerPaths(s.fields, path)
-  (m: CgImmediateStruct) => cgStructPointerPaths(m.fields, path)
-  (a: CgArray) => cgArrayPointerPaths(a.elemType, a.arrLength, path, 0)
-  # The value's own pointers, then the task: a result that completed
-  # synchronously is live in `value`, and is traced from there.
-  (w: CgTaskWrapper) => concat(cgGetPointerPaths(w.inner, path + ".value"), list1(path + ".task"))
-
-fun cgStructPointerPaths(fields: List<CgField>, path) => fold(fields, List(), (acc, fld) =>
-    concat(acc, cgGetPointerPaths(fld.fieldType, path + "." + mangleName(fld.fieldName))))
-
-fun cgArrayPointerPaths(elemType, len: Int, path, index: Int): List<String> => index >= len
-  ? List()
-  : concat(cgGetPointerPaths(elemType, path + ".a[" + String(index) + "]"),
-            cgArrayPointerPaths(elemType, len, path, index + 1))
-
-# `Struct.__add__` — always rebuilds a plain CgStruct (Python's `Struct(...)`
-# constructor call, regardless of self's actual subtype).
-fun cgStructAdd(a, b) => CgStruct(concat(cgFieldsOfOrEmpty(a), cgFieldsOfOrEmpty(b)))
-
-fun cgFieldsOfOrEmpty(t) => match(cgFieldsOf(t))
-  (f: List<CgField>) => f
-  ()                  => List()
-
-# `NewStruct.__add__` in param.yafl reuses this same shape for RParam values;
-# see param.yafl.
-
-# ── declare (`_declare`/`declare`) — threads the shared anon-struct cache ───
-
-fun cgDeclare(t, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  ret cgDeclareIndent(t, cache, "    ")
-
-fun cgDeclareIndent(t, cache: List<CgCacheEntry>, fieldIndent): (text: String, cache: List<CgCacheEntry>)
-  ret match(t)
-    (i: CgInt)  => ("int" + String(i.precision) + "_t", cache)
-    (f: CgFloat) => (cgDeclareFloatType(f), cache)
-    (p: CgIntPtr) => ("intptr_t", cache)
-    (d: CgDataPointer) => ("object_t*", cache)
-    (st: CgStr) => ("str_t", cache)
-    (fp: CgFuncPointer) => ("fun_t", cache)
-    (v: CgVoid) => ("void", cache)
-    (a: CgArray) => cgDeclareArrayInline(a, cache, fieldIndent)
-    (m: CgImmediateStruct) => cgDeclareStructBody(t, "    ", cache)
-    (s: CgStruct) => cgDeclareCached(t, cache)
-    (w: CgTaskWrapper) => cgDeclareCached(t, cache)
-
-fun cgDeclareFloatType(f: CgFloat) => f.precision == 32 ? "float" : "double"
-
-fun cgDeclareArrayInline(a: CgArray, cache0: List<CgCacheEntry>, fieldIndent): (text: String, cache: List<CgCacheEntry>)
-  let newIndent = fieldIndent + "    "
-  let sub = cgDeclareIndent(a.elemType, cache0, newIndent)
-  ret ("struct {\n" + fieldIndent + sub.text + " a[" + String(a.arrLength) + "];\n" + dedent4(fieldIndent) + "}",
-       sub.cache)
-
-fun cgDeclareCached(t, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  ret match(cgCacheLookup(cache0, t))
-    (name: String) => (name, cache0)
-    ()             => cgDeclareCachedMiss(t, cache0)
-
-fun cgDeclareCachedMiss(t, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let built = cgDeclareStructBody(t, "    ", cache0)
-  let ord = match(head(takeLastOne(built.cache)))
-    (e: CgCacheEntry) => e.ceOrd + 1
-    ()                => 0
-  let name = "struct_anon_" + String(ord) + "_t"
-  let typedefText = "typedef " + built.text + " " + name + ";\n"
-  # The newest entry goes LAST: the ordinal above is taken from the tail.
-  ret (name, append(
-                 built.cache,
-                 CgCacheEntry(t, name, typedefText, ord)))
-
-fun [tail] cgCacheLookup(cache: List<CgCacheEntry>, t) => match(head(cache))
-  (e: CgCacheEntry) => eqCgType(e.entryType, t) ? e.entryName : cgCacheLookup(dropOne(cache), t)
-  ()                => None
-
-# `_declare_struct` — only CgStruct/CgImmediateStruct/CgTaskWrapper define it;
-# it is only ever called (from `cgDeclareIndent`/`cgDeclareCached`) with
-# fieldIndent == "    ", exactly as in Python.
-fun cgDeclareStructBody(t, fieldIndent, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  ret match(t)
-    (s: CgStruct)          => cgDeclareStructFields(s.fields, fieldIndent, cache0)
-    (m: CgImmediateStruct) => cgDeclareStructFields(m.fields, fieldIndent, cache0)
-    (w: CgTaskWrapper)     => cgDeclareTaskWrapperBody(w, fieldIndent, cache0)
-    (o: CgType)            => ("", cache0)   # unreachable
-
-fun cgDeclareStructFields(fields: List<CgField>, fieldIndent, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let newIndent = fieldIndent + "    "
-  let result = fold(fields, ("", cache0), (acc, fld) =>
-    cgDeclareStructFieldStep(acc, fld, fieldIndent, newIndent))
-  ret ("struct { " + result.text + "\n" + dedent4(fieldIndent) + "}", result.cache)
-
-fun cgDeclareStructFieldStep(acc: (text: String, cache: List<CgCacheEntry>), fld: CgField, fieldIndent, newIndent): (text: String, cache: List<CgCacheEntry>)
-  let sub = cgDeclareIndent(fld.fieldType, acc.cache, newIndent)
-  ret (acc.text + "\n" + fieldIndent + sub.text + " " + mangleName(fld.fieldName) + ";", sub.cache)
-
-fun cgDeclareTaskWrapperBody(w: CgTaskWrapper, fieldIndent, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  # NOTE: unlike Struct, TaskWrapper passes fieldIndent UNCHANGED to its inner
-  # type's declare — no `+ "    "` — exactly matching Python.
-  let sub = cgDeclareIndent(w.inner, cache0, fieldIndent)
-  ret ("struct {\n" + fieldIndent + sub.text + " value;\n" + fieldIndent + "object_t* task;\n" + dedent4(fieldIndent) + "}",
-       sub.cache)
-
-# ── initialise (`_initialise`/`initialise`) ─────────────────────────────────
-
-fun cgInitialise(t, data, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  ret cgInitialiseIndent(t, data, "    ", cache)
-
-fun cgInitialiseIndent(t, data, fieldIndent, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  ret match(t)
-    (i: CgInt)  => (cgInitInt(i, data), cache)
-    (f: CgFloat) => (cgInitFloat(f, data), cache)
-    (p: CgIntPtr) => (cgLitToString(data), cache)          # base passthrough (unused in practice)
-    (d: CgDataPointer) => (cgLitToString(data), cache)     # base passthrough (unused in practice)
-    (st: CgStr) => (cgLitToString(data), cache)            # base passthrough (unused in practice)
-    (v: CgVoid) => (cgLitToString(data), cache)            # base passthrough (unused in practice)
-    (fp: CgFuncPointer) => (cgInitFuncPointer(data), cache)
-    (s: CgStruct) => cgInitStructFields(s.fields, data, fieldIndent, cache)
-    (m: CgImmediateStruct) => cgInitStructFields(m.fields, data, fieldIndent, cache)
-    (a: CgArray) => cgInitArray(a, data, fieldIndent, cache)
-    (w: CgTaskWrapper) => (cgLitToString(data), cache)     # base passthrough (unused in practice)
-
-fun cgLitToString(data) => match(data)
-  (li: CgLitInt) => String(li.value)
-  (lf: CgLitFloat) => String(lf.value)
-  (ls: CgLitStr) => ls.value
-  (lfn: CgLitFun) => "<fun>"       # Python's f"{dict}" — unreachable path, never exercised
-  (lfs: CgLitFields) => "<fields>" # ditto
-  (lit: CgLitItems) => "<items>"   # ditto
-
-fun cgInitInt(i: CgInt, data) => match(data)
-  (li: CgLitInt) => cgInitIntValue(i.precision, li.value)
-  (o: CgLit)     => "((int" + String(i.precision) + "_t)0)"   # unreachable (Python raises ValueError)
-
-fun cgInitIntValue(precision, data)
-  let suffix = precision == 64 ? "LL" : ""
-  let halfSpan = pow2(precision - 1)
-  let minVal = 0 - halfSpan
-  ret data == minVal
-    ? "((int" + String(precision) + "_t)(-" + String(halfSpan - 1) + suffix + " - 1))"
-    : "((int" + String(precision) + "_t)" + String(data) + suffix + ")"
-
-fun pow2(n) => n <= 0 ? 1 : 2 * pow2(n - 1)
-
-fun cgInitFloat(f: CgFloat, data)
-  let v = cgLitAsFloat(data)
-  ret f.precision == 32 ? "((float)" + floatRepr(v) + "f)" : "((double)" + floatRepr(v) + ")"
-
-fun cgLitAsFloat(data) => match(data)
-  (lf: CgLitFloat) => lf.value
-  (li: CgLitInt)   => Float(li.value)
-  (o: CgLit)       => 0.0
-
-# Python uses `repr(float(data))` — the shortest round-trippable decimal
-# text. Reuses the stdlib Float formatter; NOT verified byte-for-byte against
-# CPython's repr() for every edge case (exponent-notation thresholds, "inf"/
-# "nan" spelling, trailing ".0").
-# Python repr(float): an INTEGRAL value still prints its ".0" (255.0, not
-# 255). YAFL's String(Float) drops it; append when no '.', exponent or
-# nan/inf marker is present.
-fun floatRepr(v: Float)
-  let s2 = String(v)
-  ret contains(s2, ".") || contains(s2, "e") || contains(s2, "n")
-    ? s2
-    : s2 + ".0"
-
-fun cgInitFuncPointer(data) => match(data)
-  (lf: CgLitFun) => "(fun_t){ .f = " + lf.f + ", .o = " + orNullString(lf.o) + " }"
-  (ls: CgLitStr) => "(fun_t){ .f = " + ls.value + ", .o = NULL }"
-  (o: CgLit)     => "(fun_t){ .f = , .o = NULL }"   # unreachable
-
-fun orNullString(o: String|None) => match(o)
-  (s: String) => length(s) == 0 ? "NULL" : s
-  ()          => "NULL"
-
-fun cgInitStructFields(fields: List<CgField>, data, fieldIndent, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let newIndent = fieldIndent + "    "
-  let entries = cgLitFieldsEntries(data)
-  let result = fold(fields, ("", cache0, true), (acc, fld) =>
-    cgInitStructFieldStep(acc, fld, entries, newIndent))
-  ret ("{ " + result.text + " \n" + fieldIndent + "}", result.cache)
-
-fun cgInitStructFieldStep(acc, fld: CgField, entries: List<CgLitField>, newIndent): (text: String, cache: List<CgCacheEntry>, first: Bool)
-  ret match(cgLitFieldsGet(entries, fld.fieldName))
-    (v: CgLit) => cgInitStructFieldStepHit(acc, fld, v, newIndent)
-    ()          => acc
-
-fun cgInitStructFieldStepHit(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), fld: CgField, v, newIndent): (text: String, cache: List<CgCacheEntry>, first: Bool)
-  let sub = cgInitialiseIndent(fld.fieldType, v, newIndent, acc.cache)
-  let piece = "\n" + newIndent + "." + mangleName(fld.fieldName) + " = " + sub.text
-  ret (acc.first ? piece : acc.text + "," + piece, sub.cache, false)
-
-fun cgLitFieldsEntries(data) => match(data)
-  (lf: CgLitFields) => lf.entries
-  (o: CgLit)        => List()
-
-fun [tail] cgLitFieldsGet(entries: List<CgLitField>, name) => match(head(entries))
-  (f: CgLitField) => f.fieldName == name ? f.fieldValue : cgLitFieldsGet(dropOne(entries), name)
-  ()              => None
-
-fun cgInitArray(a: CgArray, data, fieldIndent, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let newIndent = fieldIndent + "    "
-  let items = cgLitItemsOf(data)
-  let result = cgInitArrayItems(a.elemType, items, 0, fieldIndent, newIndent, "", true, cache0)
-  ret ("{ " + result.text + " \n" + dedent4(fieldIndent) + "}", result.cache)
-
-fun cgLitItemsOf(data) => match(data)
-  (li: CgLitItems) => li.items
-  (o: CgLit)        => List()
-
-fun cgInitArrayItems(elemType, items: List<CgLit>, index, fieldIndent, newIndent, acc, first, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  ret match(head(items))
-    (item: CgLit) => cgInitArrayItemsHit(elemType, item, dropOne(items), index, fieldIndent, newIndent, acc, first, cache)
-    ()            => (acc, cache)
-
-fun cgInitArrayItemsHit(elemType, item, rest: List<CgLit>, index: Int, fieldIndent, newIndent, acc, first: Bool, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let sub = cgInitialiseIndent(elemType, item, newIndent, cache)
-  let piece = "\n" + fieldIndent + ".a[" + String(index) + "] = " + sub.text
-  ret cgInitArrayItems(elemType, rest, index + 1, fieldIndent, newIndent, first ? piece : acc + "," + piece, false, sub.cache)
-
-# ── string / bigint literal encoders (free functions in Python too) ────────
-
-# The runtime's literal forms (yafl.h): inline up to 15 UTF-8 bytes, a static
-# read-only head beyond — the canonical-by-length rule.
-fun cgStrLiteral(value)
-  let form = length(value) <= 15 ? "STR16_SHORT" : "STR16_LONG"
-  ret form + "(\"" + strLiteralBytes(value, 0, "") + "\")"
-
-fun [tail] strLiteralBytes(value, i, acc)
-  ret i >= length(value) ? acc : strLiteralBytes(value, i + 1, acc + strLiteralByte(byteAt(value, i)))
-
-fun strLiteralByte(b) => b == '\\' ? "\\\\"
-  : b == '"' ? "\\\""
-  : (b >= 32i32 && b < 127i32) ? asciiToString(b)
-  : "\\" + octByte(b)
-
-fun octByte(b: Int32)
-  let n = Int(b)
-  ret String(n / 64) + String((n / 8) % 8) + String(n % 8)
-
-# integer_t.sign is 0 (positive) or 1 (negative): the heap form stores it as
-# is, and the tagged form only tests it for truth.
-fun cgBigintLiteral(valueIn): String
-  let sign = valueIn < 0 ? 1 : 0
-  let value = valueIn < 0 ? (0 - valueIn) : valueIn
-  let array = bigintArray(value)
-  ret isEmpty(array)
-    ? "INTEGER_LITERAL_1(0, 0)"
-    : exactly(array, 1)
-      ? "INTEGER_LITERAL_1(" + String(sign) + ", " + String(forceInt(head(array))) + ")"
-      : exactly(array, 2)
-        ? "INTEGER_LITERAL_2(" + String(sign) + ", " + String(forceInt(head(array))) + ", " + String(forceInt(head(dropOne(array)))) + ")"
-        : bigintGroupsText(array, 0, "")
-          |> (g) => "INTEGER_LITERAL_N(" + String(sign) + ", " + String(g.n) + ", " + g.text + ")"
-
-fun forceInt(x: Int|None) => match(x)
-  (v: Int) => v
-  ()       => 0
-
-# The 32-bit words, LOW word first — the order is the array's.
-fun [tail] bigintArrayLoop(value,
-                           acc): List<Int> => value == 0
-  ? acc
-  : bigintArrayLoop(value >> 32, append(acc, value & maskInt))
-
-fun bigintArray(value) => bigintArrayLoop(value, List())
-
-# The 32-bit WORD count (2 per pair group, 1 for a trailing single) rides
-# the same walk that renders the groups (no-length ruling).
-fun [tail] bigintGroupsText(items: List<Int>, n, acc): (n: Int, text: String) => match(head(items))
-  (a: Int) => match(head(dropOne(items)))
-    (b: Int) => bigintGroupsText(dropOne(dropOne(items)), n + 2,
-                  (acc == "" ? "" : acc + " INTEGER_LITERAL_SEP ")
-                  + "INTEGER_LITERAL_N_2(" + String(a) + ", " + String(b) + ")")
-    ()       => (n + 1, (acc == "" ? "" : acc + " INTEGER_LITERAL_SEP ")
-                        + "INTEGER_LITERAL_N_1(" + String(a) + ")")
-  () => (n, acc)
-
-# ── first_pointer_field / is_task_check ─────────────────────────────────────
-
-fun cgFirstPointerField(t) => match(cgFieldsOf(t))
-  (fields: List<CgField>) => cgFirstPointerFieldLoop(fields)
-  ()                       => None
-
-fun [tail] cgFirstPointerFieldLoop(fields: List<CgField>) => match(head(fields))
-  (f: CgField) => match(f.fieldType)
-    (d: CgDataPointer) => f.fieldName
-    (o: CgType)        => cgFirstPointerFieldLoop(dropOne(fields))
-  () => None
-
-fun cgIsTaskCheck(expr, t) => match(t)
-  (d: CgDataPointer) => "PTR_IS_TASK(" + expr + ")"
-  (fp: CgFuncPointer) => "PTR_IS_TASK((" + expr + ").o)"
-  (st: CgStr) => "PTR_IS_TASK((" + expr + ").head)"
-  (w: CgTaskWrapper) => "(" + expr + ").task"
-  (o: CgType) => cgIsTaskCheckStruct(expr, o)
-
-fun cgIsTaskCheckStruct(expr, t) => match(cgFirstPointerField(t))
-  (name: String) => "PTR_IS_TASK((" + expr + ")." + mangleName(name) + ")"
-  ()             => ""   # unreachable (Python raises ValueError)
-
-# ── union-slot layout (`compute_union_slots` and its helpers) ──────────────
-
-fun cgFlattenPrimitives(t): List<CgType> => cgFlattenPrimitivesN(t).ps
-
-# Primitive slots AND their count, the count carried through the recursion
-# (no-length ruling) — layout arithmetic consumes the number as data.
-fun cgFlattenPrimitivesN(t): (ps: List<CgType>, n: Int) => match(cgFieldsOf(t), t)
-  (fields: List<CgField>, _: CgType) => fold(fields, (List(), 0),
-      (acc, fld) =>
-        cgFlattenPrimitivesN(fld.fieldType)
-          |> (sub) => (concat(acc.ps, sub.ps), acc.n + sub.n))
-  (_: None, fp: CgFuncPointer)       => (append(append(List(), CgIntPtr(fp.fpNonNull)), CgDataPointer(false)), 2)
-  (_: None, o: CgType)               => (prepend(o, List()), 1)
-
-# Rank for laying out union slots, largest first. An IR fact, not a byte
+# Python's `type_cache` dict: every anonymous struct shape gets one
+# `struct_anon_N_t` typedef, made the first time the shape is declared and
+# reused wherever it recurs. Python shares one mutable dict; here the cache
+# is a value threaded through every call that can grow it, and each caller
+# must pass the cache it got back to the next call.
+class [final] TypeCache(names: Dict<String, String>, typedefs: List<String>)
+let emptyTypeCache = TypeCache(Dict(), List())
+let _mask32 = 4294967295
+
+
+# ── Equality and the fields of a struct ──────────────────────────────────────
+
+# Python's dataclass equality: structural, and blind to the refinements.
+fun [tail] eqCgType(left: CgType, right: CgType): Bool
+  fun [tail] fieldsEqual(lefts: List<CgField>, rights: List<CgField>): Bool
+    ret match(head(lefts), head(rights))
+      (leftField: CgField, rightField: CgField) =>
+          leftField.fieldName == rightField.fieldName
+          && eqCgType(leftField.fieldType, rightField.fieldType)
+          && fieldsEqual(dropOne(lefts), dropOne(rights))
+      () => isEmpty(lefts) && isEmpty(rights)
+
+  ret match(left, right)
+    (leftInt: CgInt, rightInt: CgInt) => leftInt.precision == rightInt.precision
+    (leftFloat: CgFloat, rightFloat: CgFloat) => leftFloat.precision == rightFloat.precision
+    (:CgIntPtr, :CgIntPtr) => true
+    (:CgDataPointer, :CgDataPointer) => true
+    (:CgStr, :CgStr) => true
+    (:CgFuncPointer, :CgFuncPointer) => true
+    (:CgVoid, :CgVoid) => true
+    (leftStruct: CgStruct, rightStruct: CgStruct) => fieldsEqual(leftStruct.fields, rightStruct.fields)
+    (leftStruct: CgImmediateStruct, rightStruct: CgImmediateStruct) => fieldsEqual(
+        leftStruct.fields, rightStruct.fields)
+    (leftArray: CgArray, rightArray: CgArray) =>
+        leftArray.arrLength == rightArray.arrLength && eqCgType(leftArray.elemType, rightArray.elemType)
+    (leftWrapper: CgTaskWrapper, rightWrapper: CgTaskWrapper) => eqCgType(leftWrapper.inner, rightWrapper.inner)
+    () => false
+
+# Python's `isinstance(t, Struct)`, which an ImmediateStruct is too: the
+# fields, or None.
+fun structFields(irType: CgType): List<CgField>|None
+  ret match(irType)
+    (structType: CgStruct) => structType.fields
+    (immediate: CgImmediateStruct) => immediate.fields
+    (:CgType) => None
+
+fun structFieldsOrEmpty(irType: CgType): List<CgField>
+  ret structFields(irType) ?? List()
+
+# Python's `Struct.__add__`: always a plain CgStruct.
+fun structAdd(left: CgType, right: CgType): CgType
+  ret CgStruct(concat(structFieldsOrEmpty(left), structFieldsOrEmpty(right)))
+
+
+# ── Properties ───────────────────────────────────────────────────────────────
+
+# A conservative bound on the size in pointer words, for sizing the vtable's
+# pointer-mask windows. Every member rounds UP to whole words, so the bound
+# never undershoots the C layout; an overshoot only emits an all-zero window.
+fun wordsUpperBound(irType: CgType): Int
+  fun fieldsBound(fields: List<CgField>): Int
+    ret fold(fields, 0, (acc, field) => acc + wordsUpperBound(field.fieldType))
+
+  ret match(irType)
+    (:CgInt|CgFloat|CgIntPtr|CgDataPointer) => 1
+    # 16 bytes.
+    (:CgStr) => 2
+    # fun_t = { void* f; void* o; }
+    (:CgFuncPointer) => 2
+    (structType: CgStruct) => fieldsBound(structType.fields)
+    (immediate: CgImmediateStruct) => fieldsBound(immediate.fields)
+    (:CgVoid) => 0
+    (array: CgArray) => wordsUpperBound(array.elemType) * array.arrLength
+    (wrapper: CgTaskWrapper) => wordsUpperBound(wrapper.inner) + 1
+
+# The rank for laying out union slots, largest first. An IR fact, not a byte
 # count: a pointer's 6 places pointers between the 8-byte and 4-byte scalars
 # whatever the target's word size. Only primitive slot types have one.
-fun cgNominalSize(t) => match(t)
-  (i: CgInt) => i.precision / 8
-  (f: CgFloat) => f.precision / 8
-  (st: CgStr) => 16
-  (d: CgDataPointer) => 6   # between the 8-byte and 4-byte scalars
-  (p: CgIntPtr) => 5        # pointer-sized, after the GC pointers
-  (o: CgType) => 0          # unreachable: not a primitive slot (Python raises)
+fun nominalSize(irType: CgType): Int
+  ret match(irType)
+    (integer: CgInt) => integer.precision / 8
+    (floatType: CgFloat) => floatType.precision / 8
+    (:CgStr) => 16
+    # Between the 8-byte and 4-byte scalars.
+    (:CgDataPointer) => 6
+    # Pointer-sized, after the GC pointers.
+    (:CgIntPtr) => 5
+    # Unreachable: not a primitive slot (Python raises).
+    (:CgType) => 0
 
-fun canMergeInto(small: CgType, large: CgType) => match(small, large)
-  (si: CgInt, li: CgInt) => 0 < si.precision && si.precision < li.precision
-  ()                     => false
+fun [tail] hasPointers(irType: CgType): Bool
+  ret match(irType)
+    (:CgInt|CgFloat|CgIntPtr|CgVoid) => false
+    (:CgDataPointer|CgStr|CgFuncPointer) => true
+    (structType: CgStruct) => any(structType.fields, (field) => hasPointers(field.fieldType))
+    (immediate: CgImmediateStruct) => any(immediate.fields, (field) => hasPointers(field.fieldType))
+    (array: CgArray) => hasPointers(array.elemType)
+    # The task field is a GC pointer.
+    (:CgTaskWrapper) => true
 
-# Canonical slot type for union slot sharing: never-NULL and nullable words
-# of one kind share a slot. Whether the slot itself is never NULL is settled
-# once packing knows every variant's use of it (cgRefineSlot).
-fun cgSlotKey(t): CgType => match(t)
-  (d: CgDataPointer) => CgDataPointer(false)
-  (st: CgStr)        => CgStr(false)
-  (ip: CgIntPtr)     => CgIntPtr(false)
-  (o: CgType)        => t
+# Is this a word no value of the type leaves zero? Only a primitive slot type
+# can say yes: a flat enum tells its variants apart by such words.
+fun neverNull(irType: CgType): Bool
+  ret match(irType)
+    (pointer: CgDataPointer) => pointer.dpNonNull
+    (string: CgStr) => string.strNonNull
+    (pointer: CgIntPtr) => pointer.ipNonNull
+    (:CgType) => false
 
-fun cgTagType(n) => n <= 127 ? CgInt(8) : n <= 32767 ? CgInt(16) : CgInt(32)
+# The C paths of the GC pointers in a value of the type at `path`.
+fun getPointerPaths(irType: CgType, path: String): List<String>
+  fun fieldPaths(fields: List<CgField>): List<String>
+    ret fold(
+        fields, List<String>(),
+        (acc, field) => concat(acc, getPointerPaths(field.fieldType, path + "." + mangleName(field.fieldName))))
 
-# sIdx: the slot's position, CARRIED at construction (slots are append-only).
-class [final] CgSlot(slotType: CgType, users: List<Int>, active: Bool, sIdx: Int)
+  ret match(irType)
+    (:CgInt|CgFloat|CgIntPtr|CgVoid) => List()
+    (:CgDataPointer) => list1(path)
+    (:CgStr) => list1(path + ".head")
+    (:CgFuncPointer) => list1(path + ".o")
+    (structType: CgStruct) => fieldPaths(structType.fields)
+    (immediate: CgImmediateStruct) => fieldPaths(immediate.fields)
+    (array: CgArray) => fold(
+        range(0, array.arrLength), List<String>(),
+        (acc, index) => concat(acc, getPointerPaths(array.elemType, path + ".a[" + String(index) + "]")))
+    # The value's own pointers, then the task: a result that completed
+    # synchronously is live in `value`, and is traced from there.
+    (wrapper: CgTaskWrapper) => append(getPointerPaths(wrapper.inner, path + ".value"), path + ".task")
+
+# The name of the first CgDataPointer field of a struct, or None.
+fun firstPointerField(irType: CgType): String|None
+  fun [tail] first(fields: List<CgField>): String|None
+    ret match(head(fields))
+      (field: CgField(fieldType = :CgDataPointer)) => field.fieldName
+      (:CgField) => first(dropOne(fields))
+      () => None
+
+  ret match(structFields(irType))
+    (fields: List<CgField>) => first(fields)
+    () => None
+
+# A C expression, true when a result of the type is a task.
+fun isTaskCheck(expression: String, irType: CgType): String
+  ret match(irType)
+    (:CgDataPointer) => "PTR_IS_TASK(" + expression + ")"
+    (:CgFuncPointer) => "PTR_IS_TASK((" + expression + ").o)"
+    (:CgStr) => "PTR_IS_TASK((" + expression + ").head)"
+    (:CgTaskWrapper) => "(" + expression + ").task"
+    (:CgType) => match(firstPointerField(irType))
+      (name: String) => "PTR_IS_TASK((" + expression + ")." + mangleName(name) + ")"
+      # Unreachable: Python raises ValueError.
+      () => ""
+
+
+# ── Declaration ──────────────────────────────────────────────────────────────
+
+# The C type of the declaration, and the cache with any struct it made.
+fun declare(irType: CgType, cache: TypeCache): (text: String, cache: TypeCache)
+  ret _declare(irType, cache, "    ")
+
+fun _declare(irType: CgType, cache: TypeCache, fieldIndent: String): (text: String, cache: TypeCache)
+  # A struct shape is declared once, as `struct_anon_N_t`, numbered after
+  # every struct its own fields made.
+  fun cached(): (text: String, cache: TypeCache)
+    ret match(get(cache.names, _cacheKey(irType)))
+      (name: String) => (text = name, cache = cache)
+      () => _declareStruct(irType, cache, "    ")
+          |> (body) => "struct_anon_" + String(size(body.cache.names)) + "_t"
+          |> (name) => (
+              text = name,
+              cache = TypeCache(
+                  put(body.cache.names, _cacheKey(irType), name),
+                  append(body.cache.typedefs, "typedef " + body.text + " " + name + ";\n")))
+
+  ret match(irType)
+    (integer: CgInt) => (text = "int" + String(integer.precision) + "_t", cache = cache)
+    (floatType: CgFloat) => (text = floatType.precision == 32 ? "float" : "double", cache = cache)
+    (:CgIntPtr) => (text = "intptr_t", cache = cache)
+    (:CgDataPointer) => (text = "object_t*", cache = cache)
+    (:CgStr) => (text = "str_t", cache = cache)
+    (:CgFuncPointer) => (text = "fun_t", cache = cache)
+    (:CgVoid) => (text = "void", cache = cache)
+    # An array is never cached: its body is written where it is used.
+    (array: CgArray) => _declare(array.elemType, cache, fieldIndent + "    ")
+        |> (element) => (
+            text = "struct {\n"
+                + fieldIndent
+                + element.text
+                + " a["
+                + String(array.arrLength)
+                + "];\n"
+                + dedent4(fieldIndent)
+                + "}", cache = element.cache)
+    (:CgImmediateStruct) => _declareStruct(irType, cache, "    ")
+    (:CgStruct) => cached()
+    (:CgTaskWrapper) => cached()
+
+# The body of a struct-like type.
+fun _declareStruct(irType: CgType, cache: TypeCache, fieldIndent: String): (text: String, cache: TypeCache)
+  fun fieldsBody(fields: List<CgField>): (text: String, cache: TypeCache)
+    let declared = fold(
+        fields, (text = "", cache = cache),
+        (acc, field) => _declare(field.fieldType, acc.cache, fieldIndent + "    ")
+            |> (member) => (
+                text = acc.text + "\n" + fieldIndent + member.text + " " + mangleName(field.fieldName) + ";",
+                cache = member.cache))
+    ret (text = "struct { " + declared.text + "\n" + dedent4(fieldIndent) + "}", cache = declared.cache)
+
+  ret match(irType)
+    (structType: CgStruct) => fieldsBody(structType.fields)
+    (immediate: CgImmediateStruct) => fieldsBody(immediate.fields)
+    # Unlike a struct, the wrapper passes its own indent to the value's type.
+    (wrapper: CgTaskWrapper) => _declare(wrapper.inner, cache, fieldIndent)
+        |> (value) => (
+            text = "struct {\n"
+                + fieldIndent
+                + value.text
+                + " value;\n"
+                + fieldIndent
+                + "object_t* task;\n"
+                + dedent4(fieldIndent)
+                + "}", cache = value.cache)
+    # Unreachable: only these have a struct body.
+    (:CgType) => (text = "", cache = cache)
+
+# The cache's key: types with the same key are eqCgType-equal. Names are
+# length-prefixed, so no name can be read as structure.
+fun _cacheKey(irType: CgType): String
+  fun fieldsKey(fields: List<CgField>): String
+    ret join(
+        map(
+            fields,
+            (field) => String(length(field.fieldName)) + ":" + field.fieldName + "=" + _cacheKey(field.fieldType)), ",")
+
+  ret match(irType)
+    (integer: CgInt) => "i" + String(integer.precision)
+    (floatType: CgFloat) => "f" + String(floatType.precision)
+    (:CgIntPtr) => "ip"
+    (:CgDataPointer) => "p"
+    (:CgStr) => "s"
+    (:CgFuncPointer) => "fn"
+    (:CgVoid) => "v"
+    (structType: CgStruct) => "S{" + fieldsKey(structType.fields) + "}"
+    (immediate: CgImmediateStruct) => "I{" + fieldsKey(immediate.fields) + "}"
+    (array: CgArray) => "A" + String(array.arrLength) + "(" + _cacheKey(array.elemType) + ")"
+    (wrapper: CgTaskWrapper) => "T(" + _cacheKey(wrapper.inner) + ")"
+
+
+# ── Initialisation ───────────────────────────────────────────────────────────
+
+# A C initialiser of the type holding `data`.
+fun initialise(irType: CgType, data: CgLit, cache: TypeCache): (text: String, cache: TypeCache)
+  ret _initialise(irType, data, "    ", cache)
+
+fun _initialise(irType: CgType, data: CgLit, fieldIndent: String, cache: TypeCache): (text: String, cache: TypeCache)
+  # Python's f"{data}": the base class's initialiser.
+  fun plain(): String
+    ret match(data)
+      (integer: CgLitInt) => String(integer.value)
+      (number: CgLitFloat) => String(number.value)
+      (text: CgLitStr) => text.value
+      # Python formats the mapping or list; never reached.
+      (:CgLitFun) => "<fun>"
+      (:CgLitFields) => "<fields>"
+      (:CgLitItems) => "<items>"
+
+  fun fieldsInitialiser(fields: List<CgField>): (text: String, cache: TypeCache)
+    let entries = match(data)
+      (mapping: CgLitFields) => fold(
+          mapping.entries, Dict<String, CgLit>(), (acc, entry) => put(acc, entry.fieldName, entry.fieldValue))
+      (:CgLit) => Dict<String, CgLit>()
+    # A field the data does not name is left out.
+    fun member(acc: (text: String, cache: TypeCache, first: Bool),
+        field: CgField): (text: String, cache: TypeCache, first: Bool)
+      ret match(get(entries, field.fieldName))
+        (value: CgLit) => _initialise(field.fieldType, value, fieldIndent + "    ", acc.cache)
+            |> (initialised) => "\n" + fieldIndent + "    ." + mangleName(field.fieldName) + " = " + initialised.text
+            |> (piece) => (text = acc.first ? piece : acc.text + "," + piece, cache = initialised.cache, first = false)
+        () => acc
+
+    let initialised = fold(fields, (text = "", cache = cache, first = true), member)
+    ret (text = "{ " + initialised.text + " \n" + fieldIndent + "}", cache = initialised.cache)
+
+  ret match(irType)
+    (integer: CgInt) => (text = _initialiseInt(integer.precision, data), cache = cache)
+    (floatType: CgFloat) => (text = _initialiseFloat(floatType.precision, data), cache = cache)
+    (:CgFuncPointer) => match(data)
+      (function: CgLitFun) => (
+          text = "(fun_t){ .f = " + function.f + ", .o = " + _orNull(function.o) + " }", cache = cache)
+      (text: CgLitStr) => (text = "(fun_t){ .f = " + text.value + ", .o = NULL }", cache = cache)
+      # Unreachable.
+      (:CgLit) => (text = "(fun_t){ .f = , .o = NULL }", cache = cache)
+    (structType: CgStruct) => fieldsInitialiser(structType.fields)
+    (immediate: CgImmediateStruct) => fieldsInitialiser(immediate.fields)
+    (array: CgArray) => _initialiseArray(array, data, fieldIndent, cache)
+    (:CgIntPtr|CgDataPointer|CgStr|CgVoid|CgTaskWrapper) => (text = plain(), cache = cache)
+
+# 64-bit literals take an LL suffix, so a value near the top of the signed
+# range is not read as `int` or unsigned. The minimum cannot be written as
+# `-N` (N = 2^(p-1) overflows the signed type), so it is `-(MAX) - 1`.
+fun _initialiseInt(precision: Int, data: CgLit): String
+  let suffix = precision == 64 ? "LL" : ""
+  let halfSpan = 1 << precision - 1
+  ret match(data)
+    (integer: CgLitInt) if integer.value == 0 - halfSpan =>
+        "((int" + String(precision) + "_t)(-" + String(halfSpan - 1) + suffix + " - 1))"
+    (integer: CgLitInt) => "((int" + String(precision) + "_t)" + String(integer.value) + suffix + ")"
+    # Unreachable: Python raises ValueError.
+    (:CgLit) => "((int" + String(precision) + "_t)0)"
+
+fun _initialiseFloat(precision: Int, data: CgLit): String
+  let value = match(data)
+    (number: CgLitFloat) => number.value
+    (integer: CgLitInt) => Float(integer.value)
+    (:CgLit) => 0.0
+  ret precision == 32 ? "((float)" + floatRepr(value) + "f)" : "((double)" + floatRepr(value) + ")"
+
+fun _initialiseArray(array: CgArray, data: CgLit, fieldIndent: String,
+    cache: TypeCache): (text: String, cache: TypeCache)
+  let items = match(data)
+    (list: CgLitItems) => list.items
+    (:CgLit) => List<CgLit>()
+  let initialised = fold(
+      items, (text = "", cache = cache, index = 0),
+      (acc, item) => _initialise(array.elemType, item, fieldIndent + "    ", acc.cache)
+          |> (element) => "\n" + fieldIndent + ".a[" + String(acc.index) + "] = " + element.text
+          |> (piece) => (
+              text = acc.index == 0 ? piece : acc.text + "," + piece, cache = element.cache, index = acc.index + 1))
+  ret (text = "{ " + initialised.text + " \n" + dedent4(fieldIndent) + "}", cache = initialised.cache)
+
+fun _orNull(object: String|None): String
+  ret match(object)
+    (name: String) if length(name) > 0 => name
+    () => "NULL"
+    (:String) => "NULL"
+
+# Python formats a float as "%.17g", with a trailing ".0" on an integral
+# value; the two compilers must agree on the bytes.
+fun floatRepr(value: Float): String
+  let text = String(value)
+  ret contains(text, ".") || contains(text, "e") || contains(text, "n") ? text : text + ".0"
+
+
+# ── Literals ─────────────────────────────────────────────────────────────────
+
+# The literal's UTF-8 bytes in a C string. A byte outside printable ASCII is a
+# three-digit octal escape: octal takes at most three digits, so a following
+# digit is never swallowed into the escape. The runtime's literal forms
+# (yafl.h): inline up to 15 bytes, a static read-only head beyond.
+fun strLiteral(value: String): String
+  fun escaped(byte: Int32): String
+    if byte == '\\'
+      ret "\\\\"
+    if byte == '"'
+      ret "\\\""
+    if byte >= 32i32 && byte < 127i32
+      ret asciiToString(byte)
+    let code = Int(byte)
+    ret "\\" + String(code / 64) + String(code / 8 % 8) + String(code % 8)
+
+  let form = length(value) <= 15 ? "STR16_SHORT" : "STR16_LONG"
+  let bytes = fold(range(0, length(value)), "", (acc, index) => acc + escaped(byteAt(value, index)))
+  ret form + "(\"" + bytes + "\")"
+
+# integer_t.sign is 0 (positive) or 1 (negative): the heap form stores it as
+# is, and the tagged form only tests it for truth. The 32-bit words go low
+# word first, two to a group.
+fun bigintLiteral(value: Int): String
+  fun [tail] words(rest: Int, acc: List<Int>): List<Int>
+    ret rest == 0 ? acc : words(rest >> 32, append(acc, rest & _mask32))
+
+  # The groups, and the count of words in them.
+  fun [tail] groups(rest: List<Int>, count: Int, acc: List<String>): (count: Int, groups: List<String>)
+    ret match(head(rest))
+      (low: Int) => match(head(dropOne(rest)))
+        (high: Int) => groups(
+            dropOne(dropOne(rest)), count + 2,
+            append(acc, "INTEGER_LITERAL_N_2(" + String(low) + ", " + String(high) + ")"))
+        () => (count = count + 1, groups = append(acc, "INTEGER_LITERAL_N_1(" + String(low) + ")"))
+      () => (count = count, groups = acc)
+
+  let sign = value < 0 ? 1 : 0
+  let array = words(value < 0 ? 0 - value : value, List())
+  let grouped = groups(array, 0, List())
+  ret match(head(array))
+    (low: Int) => match(head(dropOne(array)))
+      (high: Int) =>
+          grouped.count == 2 ? "INTEGER_LITERAL_2(" + String(sign) + ", " + String(low) + ", " + String(high) + ")"
+          : "INTEGER_LITERAL_N("
+              + String(sign)
+              + ", "
+              + String(grouped.count)
+              + ", "
+              + join(grouped.groups, " INTEGER_LITERAL_SEP ")
+              + ")"
+      () => "INTEGER_LITERAL_1(" + String(sign) + ", " + String(low) + ")"
+    () => "INTEGER_LITERAL_1(0, 0)"
+
+
+# ── Union slots ──────────────────────────────────────────────────────────────
+
+# Where a variant's primitive lives: its slot, and the primitive's own type
+# (a smaller int merged into a larger slot is truncated on read and
+# zero-extended on write).
 class [final] CgSlotEntry(slotIndex: Int, origType: CgType)
-
-# Phase 1: assign each variant's flattened primitives to slots, reusing an
-# existing slot of the same type that the current variant doesn't already
-# occupy (so two primitives of the same variant never alias one slot).
-fun [tail] cgFindSlotIndex(slots: List<CgSlot>, idx, prim, vi) => match(head(slots))
-  (s: CgSlot) => (s.active && eqCgType(s.slotType, prim) && !contains(s.users, vi)) ? idx : cgFindSlotIndex(dropOne(slots), idx + 1, prim, vi)
-  ()          => -1
-
-fun cgUpdateSlotUsersLoop(slots: List<CgSlot>, idx, vi, i, acc: List<CgSlot>)
-  ret cgUpdateSlotUsersLoopB(slots, idx, vi, i, acc)
-
-# A slot's `users` is asked only for membership, disjointness and union, so a
-# new user goes on the front.
-fun [tail] cgUpdateSlotUsersLoopB(slots: List<CgSlot>, idx, vi, i, acc): List<CgSlot>
-  ret match(head(slots))
-    (s: CgSlot) => cgUpdateSlotUsersLoopB(dropOne(slots), idx, vi, i + 1, append(acc, i == idx ? with s(users = prepend(vi, s.users)) : s))
-    ()          => acc
-
-fun cgUpdateSlotUsers(slots: List<CgSlot>, idx, vi)
-  ret cgUpdateSlotUsersLoop(slots, idx, vi, 0, List())
-
-# A slot's POSITION in this list is its position in the union struct, and the
-# variant map's entries are positional too — so both grow at the end. The slot
-# list is also READ while it is being built (cgFindSlotIndex scans it, `last`
-# takes its tail), so it cannot be a builder: the copy below is the same O(n)
-# the old append did, written out so it is visible.
-fun cgAddPrimitive(slots, vi, prim, vmapVi): (slots: List<CgSlot>, vmapVi: List<CgSlotEntry>)
-  let found = cgFindSlotIndex(slots, 0, prim, vi)
-  ret found >= 0
-    ? (cgUpdateSlotUsers(slots, found, vi),
-       append(
-           vmapVi,
-           CgSlotEntry(found, prim)))
-    : match(head(takeLastOne(slots)))
-        (prev: CgSlot) => (append(
-                               slots,
-                               CgSlot(cgSlotKey(prim), prepend(vi, List()), true,
-                                      prev.sIdx + 1)),
-                           append(
-                               vmapVi,
-                               CgSlotEntry(prev.sIdx + 1, prim)))
-        ()             => (append(
-                               slots,
-                               CgSlot(cgSlotKey(prim), prepend(vi, List()), true, 0)),
-                           append(
-                               vmapVi,
-                               CgSlotEntry(0, prim)))
-
-fun cgAddPrimitivesForVariant(slots, vi, prims: List<CgType>, vmapVi): (slots: List<CgSlot>, vmapVi: List<CgSlotEntry>)
-  ret match(head(prims))
-    (p: CgType) => cgAddPrimitivesForVariantHit(slots, vi, p, dropOne(prims), vmapVi)
-    ()          => (slots, vmapVi)
-
-fun cgAddPrimitivesForVariantHit(slots: List<CgSlot>, vi, p, restPrims: List<CgType>, vmapVi: List<CgSlotEntry>): (slots: List<CgSlot>, vmapVi: List<CgSlotEntry>)
-  let step = cgAddPrimitive(slots, vi, p, vmapVi)
-  ret cgAddPrimitivesForVariant(step.slots, vi, restPrims, step.vmapVi)
-
-fun cgBuildInitialSlotsLoop(flatVariants: List<List<CgType>>, vi, slots, vmap: List<List<CgSlotEntry>>): (slots: List<CgSlot>, vmap: List<List<CgSlotEntry>>, nVariants: Int)
-  ret match(head(flatVariants))
-    (prims: List<CgType>) => cgBuildInitialSlotsLoopHit(prims, dropOne(flatVariants), vi, slots, vmap)
-    ()                     => (slots, vmap, vi)
-
-fun cgBuildInitialSlotsLoopHit(prims: List<CgType>, restVariants: List<List<CgType>>, vi, slots: List<CgSlot>, vmap: List<List<CgSlotEntry>>): (slots: List<CgSlot>, vmap: List<List<CgSlotEntry>>, nVariants: Int)
-  let step = cgAddPrimitivesForVariant(slots, vi, prims, List())
-  # One entry per variant, indexed by variant number.
-  ret cgBuildInitialSlotsLoop(restVariants, vi + 1, step.slots,
-          append(
-              vmap,
-              step.vmapVi))
-
-# Phase 2: repeatedly merge a smaller fixed-width int slot into a disjoint
-# larger int slot, restarting the scan from the beginning after every merge
-# (mirrors Python's `while changed: ... break` restart-from-top behaviour).
-# listAt None IS the end of the scan — no index-versus-length guard.
-fun cgFindMergeInner(slots: List<CgSlot>, si, s: CgSlot, li) => li == si
-  ? cgFindMergeInner(slots, si, s, li + 1)
-  : cgFindMergeInnerAt(slots, si, s, li)
-
-fun cgFindMergeInnerAt(slots: List<CgSlot>, si, s: CgSlot, li) => match(listAt(slots, li))
-  (l: CgSlot) => (l.active && canMergeInto(s.slotType, l.slotType) && disjointInt(s.users, l.users)) ? li : cgFindMergeInner(slots, si, s, li + 1)
-  ()          => None
-
-fun cgFindMergeOuter(slots: List<CgSlot>, si): (si: Int, li: Int)|None => match(listAt(slots, si))
-  (s: CgSlot) => s.active ? cgFindMergeOuterActive(slots, si, s) : cgFindMergeOuter(slots, si + 1)
-  ()          => None
-
-fun cgFindMergeOuterActive(slots: List<CgSlot>, si, s: CgSlot): (si: Int, li: Int)|None
-  ret match(cgFindMergeInner(slots, si, s, 0))
-    (li: Int) => (si, li)
-    ()        => cgFindMergeOuter(slots, si + 1)
-
-fun cgMergeApplyLoop(slots: List<CgSlot>, si, li, newL: CgSlot, i, acc: List<CgSlot>)
-  ret cgMergeApplyLoopB(slots, si, li, newL, i, acc)
-
-fun [tail] cgMergeApplyLoopB(slots: List<CgSlot>, si, li, newL: CgSlot, i, acc): List<CgSlot>
-  ret match(head(slots))
-    (s: CgSlot) => cgMergeApplyLoopB(dropOne(slots), si, li, newL, i + 1,
-        append(acc, i == si ? with s(active = false) : i == li ? newL : s))
-    () => acc
-
-fun cgMergeApply(slots: List<CgSlot>, si, li, s: CgSlot, l: CgSlot)
-  ret cgMergeApplyLoop(slots, si, li, with l(users = unionInt(l.users, s.users), active = true), 0, List())
-
-fun cgRewriteVmapEntry(e, si, li) => e.slotIndex == si ? CgSlotEntry(li, e.origType) : e
-
-fun cgRewriteVmapOne(vm: List<CgSlotEntry>, si, li) => map(vm, (e) => cgRewriteVmapEntry(e, si, li))
-
-fun cgRewriteVmap(vmap: List<List<CgSlotEntry>>, si, li)
-  ret map(vmap, (vm) => cgRewriteVmapOne(vm, si, li))
-
-fun cgMergeSlotsLoop(slots: List<CgSlot>, vmap: List<List<CgSlotEntry>>): (slots: List<CgSlot>, vmap: List<List<CgSlotEntry>>)
-  ret match(cgFindMergeOuter(slots, 0))
-    (pair: (si: Int, li: Int)) => cgMergeSlotsLoopHit(slots, vmap, pair.si, pair.li)
-    ()                          => (slots, vmap)
-
-fun cgMergeSlotsLoopHit(slots: List<CgSlot>, vmap: List<List<CgSlotEntry>>, si, li): (slots: List<CgSlot>, vmap: List<List<CgSlotEntry>>)
-  let s = forceSlot(listAt(slots, si))
-  let l = forceSlot(listAt(slots, li))
-  ret cgMergeSlotsLoop(cgMergeApply(slots, si, li, s, l), cgRewriteVmap(vmap, si, li))
-
-fun forceSlot(x: CgSlot|None) => match(x)
-  (s: CgSlot) => s
-  ()          => CgSlot(CgVoid(), List(), false, 0 - 1)   # unreachable
-
-# Phase 3: collect the surviving (active) slots WITH their original indices,
-# stable-sort by nominal size (largest first), and renumber positionally — this becomes the
-# `$s0`, `$s1`, ... fields, plus a trailing `$tag`. Positional, exactly like
-# Python's `renumber = {old_si: new_si for new_si, (old_si, _) in
-# enumerate(active)}` — never by slot VALUE, which would mis-map two active
-# slots that happen to share both type and user set (a variant carrying two
-# primitives of the same type produces exactly that).
-class [final] CgIdxSlot(isIndex: Int, isSlot: CgSlot)
-
-fun cgActiveWithIndicesLoop(slots: List<CgSlot>, i, acc: List<CgIdxSlot>) =>
-  fold(slots, (acc = acc, i = i),
-       (st, x) => (acc = x.active ? append(st.acc, CgIdxSlot(st.i, x)) : st.acc, i = st.i + 1)).acc
-
-fun cgActiveWithIndices(slots: List<CgSlot>)
-  ret cgActiveWithIndicesLoop(slots, 0,
-                                    List())
-
-# Stable insertion sort, largest nominal size first (Python's list.sort is
-# stable; the active-slot lists here are small, so O(n^2) is not a concern).
-fun cgSortIdxBySize(slots: List<CgIdxSlot>)
-  ret fold(slots, List(), cgInsertIdxBySize)
-
-fun cgInsertIdxBySize(sorted: List<CgIdxSlot>, s: CgIdxSlot) => match(head(sorted))
-  (h: CgIdxSlot) => cgNominalSize(s.isSlot.slotType) > cgNominalSize(h.isSlot.slotType)
-    ? prepend(s, sorted)
-    : prepend(h, cgInsertIdxBySize(dropOne(sorted), s))
-  () => prepend(s, List())
-
-# nullTests: a flat enum whose NULL slots name its variant (computeEnumSlots)
-# — per variant, the tests that hold for it alone; None when the struct ends
-# in $tag.
-class [final] CgUnionLayout(fieldsStruct: CgType, variantMap: List<List<CgSlotEntry>>,
-                            nullTests: List<List<CgNullTest>>|None)
-
 # One test of a slot's word: NULL (ntIsNull) or not.
 class [final] CgNullTest(ntSlot: Int, ntIsNull: Bool)
 
-# The union's shared slots, largest first, and each variant's primitive ->
-# slot assignment.
-class [final] CgPackedSlots(psActive: List<CgIdxSlot>, psVariantMap: List<List<CgSlotEntry>>,
-                            psNVariants: Int)
+# A union's struct, each variant's primitives' slots, and, for a flat enum
+# whose NULL slots name its variant, per variant the tests that hold for it
+# alone (None when the struct ends in $tag).
+class [final] CgUnionLayout(fieldsStruct: CgType, variantMap: List<List<CgSlotEntry>>,
+    nullTests: List<List<CgNullTest>>|None)
 
+# The shared-slot layout of a tagged union. The last field of the struct is
+# always the $tag.
 fun computeUnionSlots(variantTypes: List<CgType>, maxTag: Int|None): CgUnionLayout
-  let packed = cgPackSlots(variantTypes)
-  ret CgUnionLayout(cgTaggedStruct(packed, maxTag), packed.psVariantMap, None)
+  let packed = _packSlots(variantTypes)
+  ret CgUnionLayout(_taggedStruct(packed.slotTypes, packed.variants, maxTag), packed.variantMap, None)
 
 # The shared-slot layout of a flat enum: computeUnionSlots' slots, and no
 # $tag when the slots alone tell every variant apart (#75). A variant leaves
-# every slot it does not use NULL, and a never-NULL pointer (dpNonNull) in a
-# slot it does use is never NULL. So where, for every pair of variants, some
-# slot is never-NULL in one and unused by the other, the pattern of NULL
-# slots names the variant. Only the size-optimal slots are considered: a slot
-# added to spare the tag would cost the word the tag costs.
+# every slot it does not use NULL, and a never-NULL word in a slot it does
+# use is never NULL. So where, for every pair of variants, some slot is
+# never-NULL in one and unused by the other, the pattern of NULL slots names
+# the variant. Only the size-optimal slots are considered: a slot added to
+# spare the tag would cost the word the tag costs.
 fun computeEnumSlots(variantTypes: List<CgType>, maxTag: Int|None): CgUnionLayout
-  let packed = cgPackSlots(variantTypes)
-  ret match(cgNullPatternTests(packed))
-    (tests: List<List<CgNullTest>>) => CgUnionLayout(CgStruct(cgSlotFieldsOf(packed.psActive, 0)),
-                                                     packed.psVariantMap, tests)
-    ()                              => CgUnionLayout(cgTaggedStruct(packed, maxTag),
-                                                     packed.psVariantMap, None)
+  let packed = _packSlots(variantTypes)
+  ret match(_nullPatternTests(packed.variantMap, packed.variants, packed.slots))
+    (tests: List<List<CgNullTest>>) => CgUnionLayout(CgStruct(_slotFields(packed.slotTypes)), packed.variantMap, tests)
+    () => CgUnionLayout(_taggedStruct(packed.slotTypes, packed.variants, maxTag), packed.variantMap, None)
 
-fun cgPackSlots(variantTypes: List<CgType>): CgPackedSlots
-  let flat = map(variantTypes, cgFlattenPrimitives)
-  let built = cgBuildInitialSlotsLoop(flat, 0, List(), List())
-  let merged = cgMergeSlotsLoop(built.slots, built.vmap)
-  let active = cgSortIdxBySize(cgActiveWithIndices(merged.slots))
-  let renumber = cgBuildRenumber(active)
-  ret CgPackedSlots(map(active, (s) => cgRefineSlot(s, merged.vmap)),
-                    map(merged.vmap, (vm) => cgRenumberVmapOne(vm, renumber)), built.nVariants)
+# A type decomposed into its primitive slot types.
+fun flattenPrimitives(irType: CgType): List<CgType>
+  ret match(structFields(irType))
+    (fields: List<CgField>) => fold(
+        fields, List<CgType>(), (acc, field) => concat(acc, flattenPrimitives(field.fieldType)))
+    () => match(irType)
+      # The code pointer (not traced) and the environment (traced).
+      (function: CgFuncPointer) => list2(CgIntPtr(function.fpNonNull), CgDataPointer(false))
+      (:CgType) => list1(irType)
 
-# A slot every variant fills with a never-NULL word is never NULL; one a
-# variant leaves unused is NULL in that variant's values. Carried on the slot
-# type, so a union enclosing this one can name its own variants by it.
-fun cgRefineSlot(s: CgIdxSlot, vmap: List<List<CgSlotEntry>>): CgIdxSlot
-  let filled = all(vmap, (vm) => any(vm, (e) => e.slotIndex == s.isIndex && cgIsNeverNull(e.origType)))
-  ret filled ? with s(isSlot = with s.isSlot(slotType = cgNeverNullSlot(s.isSlot.slotType))) : s
+# Python's `len(_flatten_primitives(t))`.
+fun primitiveCount(irType: CgType): Int
+  ret match(structFields(irType))
+    (fields: List<CgField>) => fold(fields, 0, (acc, field) => acc + primitiveCount(field.fieldType))
+    () => match(irType)
+      (:CgFuncPointer) => 2
+      (:CgType) => 1
 
-fun cgNeverNullSlot(t): CgType => match(t)
-  (d: CgDataPointer) => CgDataPointer(true)
-  (st: CgStr)        => CgStr(true)
-  (ip: CgIntPtr)     => CgIntPtr(true)
-  (o: CgType)        => t
+# A slot of the union being packed: its type, and the variants using it.
+class [final] _Slot(slotType: CgType, users: Set<Int>)
 
-# The tag must hold the largest value actually STORED: a flat enum stores
-# positional indices (< nVariants), but a tagged combination stores GLOBAL
-# discriminators — the caller passes their maximum via maxTag. The tag is
-# the LAST field of the union struct.
-fun cgTaggedStruct(packed: CgPackedSlots, maxTag: Int|None): CgType
-  let tagBound = maxOf(packed.psNVariants, orZero(maxTag) + 1)
-  ret CgStruct(append(
-      cgSlotFieldsOf(packed.psActive, 0),
-      CgField("$tag", cgTagType(tagBound))))
+# The union's shared slots, largest first, each variant's primitive -> slot
+# assignment, and the counts of variants and slots.
+fun _packSlots(variantTypes: List<CgType>): (
+        slotTypes: List<CgType>, variantMap: List<List<CgSlotEntry>>, variants: Int, slots: Int)
+  # Each primitive takes the first slot of its type that its variant does not
+  # use yet, or a new slot.
+  fun assigned(acc: (slots: Dict<Int, _Slot>, count: Int, variantMap: List<List<CgSlotEntry>>, variant: Int),
+      variantType: CgType): (slots: Dict<Int, _Slot>, count: Int, variantMap: List<List<CgSlotEntry>>, variant: Int)
+    let variant = acc.variant
 
-# ── flat-enum null patterns ─────────────────────────────────────────────────
-# Per variant, the fewest tests that rule out every other variant — chosen
-# greedily, each test the one ruling out most of the variants still left
-# (ties to a non-NULL test, then to the lowest slot) — or None when some pair
-# of variants cannot be told apart. A single variant has nothing to tell
-# apart from: it keeps its tag.
+    fun placed(state: (slots: Dict<Int, _Slot>, count: Int, entries: List<CgSlotEntry>),
+        primitive: CgType): (slots: Dict<Int, _Slot>, count: Int, entries: List<CgSlotEntry>)
+      fun fits(index: Int): Bool
+        ret match(get(state.slots, index))
+          (slot: _Slot) => eqCgType(slot.slotType, primitive) && !contains(slot.users, variant)
+          () => false
 
-class [final] CgNullSets(nsUsed: Dict<Int, Set<Int>>, nsNeverNull: Dict<Int, Set<Int>>)
+      fun shared(index: Int): (slots: Dict<Int, _Slot>, count: Int, entries: List<CgSlotEntry>)
+        ret match(get(state.slots, index))
+          (slot: _Slot) => (
+              slots = put(state.slots, index, with slot(users = add(slot.users, variant))), count = state.count,
+              entries = append(state.entries, CgSlotEntry(index, primitive)))
+          # Unreachable: `fits` found it.
+          () => state
 
-fun cgNullPatternTests(packed: CgPackedSlots): List<List<CgNullTest>>|None
-  let variants = cgIndicesOf(packed.psVariantMap, 0, List())
-  let sets = cgNullSets(packed.psVariantMap)
-  ret packed.psNVariants < 2 ? None : cgNullTests(variants, packed.psActive, sets)
+      ret match(head(filter(range(0, state.count), fits)))
+        (index: Int) => shared(index)
+        () => (
+            slots = put(state.slots, state.count, _Slot(_slotKey(primitive), add(Set<Int>(), variant))),
+            count = state.count + 1, entries = append(state.entries, CgSlotEntry(state.count, primitive)))
 
-fun cgIndicesOf<T>(c: List<T>, i, acc: List<Int>): List<Int> =>
-  fold(c, (acc = acc, i = i), (st, x) => (acc = append(st.acc, st.i), i = st.i + 1)).acc
+    let filled = fold(
+        flattenPrimitives(variantType), (slots = acc.slots, count = acc.count, entries = List<CgSlotEntry>()), placed)
+    ret (
+        slots = filled.slots, count = filled.count, variantMap = append(acc.variantMap, filled.entries),
+        variant = variant + 1)
 
-fun cgNullSets(vms: List<List<CgSlotEntry>>): CgNullSets
-  let out = fold(vms, (vi = 0, used = Dict<Int, Set<Int>>(), neverNull = Dict<Int, Set<Int>>()),
-                 (st, vm) => (vi = st.vi + 1,
-                              used = put(st.used, st.vi, Set(map(vm, (e) => e.slotIndex))),
-                              neverNull = put(st.neverNull, st.vi,
-                                              Set(map(filter(vm, (e) => cgIsNeverNull(e.origType)), (e) => e.slotIndex)))))
-  ret CgNullSets(out.used, out.neverNull)
+  let initial = fold(
+      variantTypes, (slots = Dict<Int, _Slot>(), count = 0, variantMap = List<List<CgSlotEntry>>(), variant = 0),
+      assigned)
+  let merged = _mergeSlots(initial.slots, initial.count, initial.variantMap)
+  # The surviving slots, largest nominal size first; a stable sort, so equal
+  # sizes keep first-use order.
+  let active = fold(
+      sort(keys(merged.slots)), List<Int>(),
+      (sorted, index) => _insertBySize(
+          sorted, index, nominalSize((get(merged.slots, index) ?? _Slot(CgVoid(), Set())).slotType), merged.slots))
+  let renumber = fold(
+      active, (numbers = Dict<Int, Int>(), next = 0),
+      (acc, index) => (numbers = put(acc.numbers, index, acc.next), next = acc.next + 1))
+  # A slot every variant fills with a never-NULL word is never NULL; one a
+  # variant leaves unused is NULL in that variant's values. Carried on the
+  # slot type, so a union enclosing this one can name its own variants by it.
+  fun slotType(index: Int): CgType
+    let original = (get(merged.slots, index) ?? _Slot(CgVoid(), Set())).slotType
+    let filled = all(
+        merged.variantMap, (entries) => any(entries, (entry) => entry.slotIndex == index && neverNull(entry.origType)))
+    ret filled ? _neverNullSlot(original) : original
+  ret (
+      slotTypes = map(active, slotType),
+      variantMap = map(
+          merged.variantMap,
+          (entries) => map(entries, (entry) => with entry(slotIndex = get(renumber.numbers, entry.slotIndex) ?? -1))),
+      variants = initial.variant, slots = renumber.next)
 
-# Is this a word no value of the type leaves zero? Only a primitive slot
-# type can say yes.
-fun cgIsNeverNull(t) => match(t)
-  (d: CgDataPointer) => d.dpNonNull
-  (st: CgStr)        => st.strNonNull
-  (ip: CgIntPtr)     => ip.ipNonNull
-  (o: CgType)        => false
+# `index` placed after every slot at least as large.
+fun _insertBySize(sorted: List<Int>, index: Int, indexSize: Int, slots: Dict<Int, _Slot>): List<Int>
+  ret match(head(sorted))
+    (first: Int) if indexSize > nominalSize((get(slots, first) ?? _Slot(CgVoid(), Set())).slotType) => prepend(
+        index, sorted)
+    (first: Int) => prepend(first, _insertBySize(dropOne(sorted), index, indexSize, slots))
+    () => list1(index)
 
-fun cgSlotSet(d: Dict<Int, Set<Int>>, vi): Set<Int> => match(get(d, vi))
-  (s: Set<Int>) => s
-  ()            => Set()   # unreachable: every variant has its sets
+# A smaller int slot merged into a larger one when no variant uses both,
+# again from the start after every merge, until none can be.
+fun _mergeSlots(slots: Dict<Int, _Slot>, count: Int,
+    variantMap: List<List<CgSlotEntry>>): (slots: Dict<Int, _Slot>, variantMap: List<List<CgSlotEntry>>)
+  fun mergeable(small: Int, large: Int): Bool
+    ret match(get(slots, small), get(slots, large))
+      (smallSlot: _Slot, largeSlot: _Slot) =>
+          small != large
+          && _canMergeInto(smallSlot.slotType, largeSlot.slotType)
+          && !any(smallSlot.users, (variant) => contains(largeSlot.users, variant))
+      () => false
 
-fun cgNullTests(variants: List<Int>, active: List<CgIdxSlot>, sets: CgNullSets): List<List<CgNullTest>>|None =>
-  mapAll(variants, (v) => cgChooseTests(cgNullCandidates(active, v, sets),
-                                        Set(filter(variants, (wi) => wi != v)), sets, List()))
+  fun merged(small: Int, large: Int): (slots: Dict<Int, _Slot>, variantMap: List<List<CgSlotEntry>>)
+    ret match(get(slots, small), get(slots, large))
+      (smallSlot: _Slot, largeSlot: _Slot) => _mergeSlots(
+          remove(put(slots, large, with largeSlot(users = union(largeSlot.users, smallSlot.users))), small), count,
+          map(
+              variantMap,
+              (entries) => map(entries, (entry) => entry.slotIndex == small ? with entry(slotIndex = large) : entry)))
+      # Unreachable: both were found.
+      () => (slots = slots, variantMap = variantMap)
 
-# Variant vi's candidate tests, in tie-break order: its never-NULL slots
-# (non-NULL tests), then the slots it leaves unused (NULL tests), each
-# ascending.
-fun cgNullCandidates(active: List<CgIdxSlot>, vi, sets: CgNullSets): List<CgNullTest>
-  let never = cgSlotSet(sets.nsNeverNull, vi)
-  let used = cgSlotSet(sets.nsUsed, vi)
-  let slots = cgIndicesOf(active, 0, List())
-  ret concat(map(filter(slots, (si) => contains(never, si)), (si) => CgNullTest(si, false)),
-             map(filter(slots, (si) => !contains(used, si)), (si) => CgNullTest(si, true)))
+  # The first pair, in Python's scan order.
+  let indices = range(0, count)
+  ret match(firstWhere(indices, (small) => any(indices, (large) => mergeable(small, large))))
+    (small: Int) => match(firstWhere(indices, (large) => mergeable(small, large)))
+      (large: Int) => merged(small, large)
+      () => (slots = slots, variantMap = variantMap)
+    () => (slots = slots, variantMap = variantMap)
 
-fun cgRuledOut(test: CgNullTest, wi, sets: CgNullSets) => test.ntIsNull
-  ? contains(cgSlotSet(sets.nsNeverNull, wi), test.ntSlot)
-  : !contains(cgSlotSet(sets.nsUsed, wi), test.ntSlot)
+# A fixed-width int fits in a wider int's slot.
+fun _canMergeInto(small: CgType, large: CgType): Bool
+  ret match(small, large)
+    (smallInt: CgInt, largeInt: CgInt) => 0 < smallInt.precision && smallInt.precision < largeInt.precision
+    () => false
 
-fun [tail] cgChooseTests(candidates: List<CgNullTest>, left: Set<Int>, sets: CgNullSets,
-                         chosen: List<CgNullTest>): List<CgNullTest>|None
-  ret isEmpty(left) ? cgSortTestsBySlot(chosen) : match(cgBestTest(candidates, left, sets))
-    (best: CgNullTest) => cgChooseTests(candidates, filter(left, (wi) => !cgRuledOut(best, wi, sets)),
-                                        sets, prepend(best, chosen))
-    ()                 => None
+# The slot type a primitive shares: never-NULL and nullable words of one kind
+# share a slot. Whether the slot itself is never NULL is settled once packing
+# knows every variant's use of it.
+fun _slotKey(irType: CgType): CgType
+  ret match(irType)
+    (:CgDataPointer) => CgDataPointer(false)
+    (:CgStr) => CgStr(false)
+    (:CgIntPtr) => CgIntPtr(false)
+    (:CgType) => irType
 
-# The first candidate ruling out the most of `left`, or None when none rules
-# out any.
-class [final] CgBestTest(btTest: CgNullTest|None, btHits: Int)
+fun _neverNullSlot(irType: CgType): CgType
+  ret match(irType)
+    (:CgDataPointer) => CgDataPointer(true)
+    (:CgStr) => CgStr(true)
+    (:CgIntPtr) => CgIntPtr(true)
+    (:CgType) => irType
 
-fun cgBestTest(candidates: List<CgNullTest>, left: Set<Int>, sets: CgNullSets): CgNullTest|None
-  ret fold(candidates, CgBestTest(None, 0), (acc, c) => cgBetterTest(acc, c, left, sets)).btTest
+fun _slotFields(slotTypes: List<CgType>): List<CgField>
+  ret fold(
+      slotTypes, (fields = List<CgField>(), index = 0),
+      (acc, slotType) => (
+          fields = append(acc.fields, CgField("$s" + String(acc.index), slotType)), index = acc.index + 1)).fields
 
-fun cgBetterTest(acc: CgBestTest, c: CgNullTest, left: Set<Int>, sets: CgNullSets): CgBestTest
-  ret size(filter(left, (wi) => cgRuledOut(c, wi, sets)))
-    |> (n) => n > acc.btHits ? CgBestTest(c, n) : acc
+# The tag must hold the largest value STORED: a flat enum stores positional
+# indices (< variants), but a tagged combination stores GLOBAL
+# discriminators, whose maximum the caller passes as maxTag.
+fun _taggedStruct(slotTypes: List<CgType>, variants: Int, maxTag: Int|None): CgType
+  let bound = max(variants, (maxTag ?? 0) + 1)
+  let tag = bound <= 127 ? CgInt(8) : bound <= 32767 ? CgInt(16) : CgInt(32)
+  ret CgStruct(append(_slotFields(slotTypes), CgField("$tag", tag)))
 
-fun cgSortTestsBySlot(tests: List<CgNullTest>): List<CgNullTest>
-  ret fold(tests, List(), cgInsertTestBySlot)
+# Per variant, the fewest tests that rule out every other variant, chosen
+# greedily, each the one ruling out most of the variants still left (ties to
+# a non-NULL test, then to the lowest slot); or None when some pair of
+# variants cannot be told apart. A single variant has nothing to tell apart
+# from: it keeps its tag.
+fun _nullPatternTests(variantMap: List<List<CgSlotEntry>>, variants: Int, slots: Int): List<List<CgNullTest>>|None
+  let used = fold(
+      variantMap, (sets = Dict<Int, Set<Int>>(), variant = 0),
+      (acc, entries) => (
+          sets = put(acc.sets, acc.variant, Set(map(entries, (entry) => entry.slotIndex))),
+          variant = acc.variant + 1)).sets
+  let nonNull = fold(
+      variantMap, (sets = Dict<Int, Set<Int>>(), variant = 0),
+      (acc, entries) => (
+          sets = put(
+              acc.sets, acc.variant,
+              Set(map(filter(entries, (entry) => neverNull(entry.origType)), (entry) => entry.slotIndex))),
+          variant = acc.variant + 1)).sets
 
-fun cgInsertTestBySlot(sorted: List<CgNullTest>, t: CgNullTest): List<CgNullTest> => match(head(sorted))
-  (h: CgNullTest) => t.ntSlot < h.ntSlot
-    ? prepend(t, sorted)
-    : prepend(h, cgInsertTestBySlot(dropOne(sorted), t))
-  () => prepend(t, List())
+  fun ruledOut(test: CgNullTest, other: Int): Bool
+    ret test.ntIsNull ? contains(get(nonNull, other) ?? Set<Int>(), test.ntSlot)
+        : !contains(get(used, other) ?? Set<Int>(), test.ntSlot)
 
-fun cgRenumberVmapOne(vm: List<CgSlotEntry>, renumber: List<CgRenumberEntry>)
-  ret map(vm, (e) => with e(slotIndex = cgRenumberLookup(renumber, e.slotIndex)))
+  fun testsFor(variant: Int): List<CgNullTest>|None
+    let candidates = concat(
+        map(sort(get(nonNull, variant) ?? Set<Int>()), (slot) => CgNullTest(slot, false)),
+        map(
+            filter(range(0, slots), (slot) => !contains(get(used, variant) ?? Set<Int>(), slot)),
+            (slot) => CgNullTest(slot, true)))
+    ret _chosenTests(candidates, Set(filter(range(0, variants), (other) => other != variant)), ruledOut, List())
 
-fun orZero(x: Int|None) => match(x)
-  (v: Int) => v
-  ()       => 0
+  ret variants < 2 ? None : mapAll(range(0, variants), testsFor)
 
-fun maxOf(a: Int, b: Int) => a > b ? a : b
+fun [tail] _chosenTests(candidates: List<CgNullTest>, left: Set<Int>, ruledOut: (:CgNullTest, :Int): Bool,
+    chosen: List<CgNullTest>): List<CgNullTest>|None
+  if isEmpty(left)
+    ret sortBy(chosen, (first, second) => first.ntSlot < second.ntSlot)
+  # The first candidate ruling out the most of `left`.
+  fun better(acc: (test: CgNullTest|None, hits: Int), candidate: CgNullTest): (test: CgNullTest|None, hits: Int)
+    let hits = size(filter(left, (other) => ruledOut(candidate, other)))
+    ret hits > acc.hits ? (test = candidate, hits = hits) : acc
 
-fun cgSlotFieldsOf(active: List<CgIdxSlot>, i) => match(head(active))
-  (s: CgIdxSlot) => prepend(CgField("$s" + String(i), s.isSlot.slotType), cgSlotFieldsOf(dropOne(active), i + 1))
-  ()              => List()
-
-# renumber: old slot index (position in the ORIGINAL `slots` list) -> new
-# index (position in `active`, post sort).
-class [final] CgRenumberEntry(oldIndex: Int, newIndex: Int)
-
-fun cgBuildRenumberLoop(active: List<CgIdxSlot>, newIdx: Int,
-                        acc: List<CgRenumberEntry>): List<CgRenumberEntry> =>
-  fold(active, (acc = acc, newIdx = newIdx),
-       (st, x) => (acc = append(st.acc, CgRenumberEntry(x.isIndex, st.newIdx)), newIdx = st.newIdx + 1)).acc
-
-fun cgBuildRenumber(active: List<CgIdxSlot>)
-  ret cgBuildRenumberLoop(active, 0,
-                               List())
-
-fun [tail] cgRenumberLookup(renumber: List<CgRenumberEntry>, oldIndex) => match(head(renumber))
-  (e: CgRenumberEntry) => e.oldIndex == oldIndex ? e.newIndex : cgRenumberLookup(dropOne(renumber), oldIndex)
-  ()                    => -1
+  let none: CgNullTest|None = None
+  let best = fold(candidates, (test = none, hits = 0), better)
+  ret match(best.test)
+    (test: CgNullTest) => _chosenTests(
+        candidates, filter(left, (other) => !ruledOut(test, other)), ruledOut, append(chosen, test))
+    () => None

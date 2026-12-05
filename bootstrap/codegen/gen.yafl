@@ -10,6 +10,7 @@ import System::Containers
 import Bootstrap::Codegen::PerfectHash
 import Bootstrap::Codegen::Tools
 import Bootstrap::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
 # Bytes of function bodies per chunk of the split-compile text.
@@ -47,7 +48,7 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: Li
   let lookups = createPerfectLookups(vtables)
   # --profile numbers the non-foreign functions 0..N-1 in emission order.
   let functions = fold(
-      appFunctions(app), (sections = _Sections(List(), List(), List(), List(), List(), List()), next = 0),
+      appFunctions(app), (sections = _Sections(emptyTypeCache, List(), List(), List(), List(), List()), next = 0),
       (acc, function) => match(function.fnForeignSymbol)
         (:String) => (sections = _genExtern(acc.sections, function), next = acc.next)
         () => (sections = _genFunction(acc.sections, function, profile ? acc.next : None), next = acc.next + 1))
@@ -70,7 +71,7 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: Li
               List(
                   map(headers, (header) => "#include <" + header + ">"), list1(_diagnostics),
                   list1(_genFunctionIds(lookups.methodIds))),
-              List(map(sections.cache, (entry) => entry.entryTypedef), sections.typedefs, sections.forwards)),
+              List(sections.cache.typedefs, sections.typedefs, sections.forwards)),
           List(list1("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), List<String>(), sections.variables)),
       List(list1(_declareRoots(sections.gcRoots)), list1(_declareMain(profile, functions.next)), list1("#endif")))
       |> (all) => fold(
@@ -126,8 +127,8 @@ fun _genFunctionIds(methodIds: Dict<String, Int>): String
 
 # Python's per-Application lists, each in output order, and the type cache
 # threaded through every emission.
-class [final] _Sections(cache: List<CgCacheEntry>, typedefs: List<String>, forwards: List<String>,
-    variables: List<String>, functions: List<String>, gcRoots: List<String>)
+class [final] _Sections(cache: TypeCache, typedefs: List<String>, forwards: List<String>, variables: List<String>,
+    functions: List<String>, gcRoots: List<String>)
 
 # Functions arrive cleaned (lower/ir/cleanup.yafl). --profile instrumentation
 # goes in here, after it, so nothing can merge, move or delete the enter and
@@ -181,7 +182,7 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
   let implements = map(object.objExtends, (parent) => "obj_" + mangleName(parent))
   let mangled = mangleName(object.objName)
   let commentLine = cgObjectCommentLine(object)
-  let typedef = cgDeclare(object.objFields, sections.cache)
+  let typedef = declare(object.objFields, sections.cache)
   let arrayElementSize = cgObjectGetArrayElSize(object, typedef.cache)
   let arrayPointerMask = cgObjectGetArrayPointerMask(object, arrayElementSize.cache)
   # Objects wider than 64 slots carry the rest of their pointer map in a
@@ -306,15 +307,16 @@ fun _globalRoots(global: CgGlobal, app: CgApp): List<String>
     if global.globalInit is None || global.globalLazyInitFunction is None && startsWith(global.globalName, "$strings::")
       ret List()
     ret match(appObject(app, objectName))
-      (owner: CgObject) => cgFieldsOfOrEmpty(owner.objFields)
+      (owner: CgObject) => structFieldsOrEmpty(owner.objFields)
           |> (fields) =>
-              sizeAtLeast(fields, 2) ? cgStructPointerPaths(dropOne(fields), cgGlobalToCName(global) + "_data") : List()
+              sizeAtLeast(fields, 2) ? getPointerPaths(CgStruct(dropOne(fields)), cgGlobalToCName(global) + "_data")
+              : List()
       () => List()
 
   ret match(global.globalObjectName)
     (objectName: String) => staticInstance(objectName)
     # An old-style lazy global: the value lives in the global's slot.
-    () => global.globalLazyInitFunction is None ? List() : cgGetPointerPaths(global.globalType, cgGlobalToCName(global))
+    () => global.globalLazyInitFunction is None ? List() : getPointerPaths(global.globalType, cgGlobalToCName(global))
 
 
 # ── Roots, main and the profile table ────────────────────────────────────────

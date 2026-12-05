@@ -8,6 +8,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
 
@@ -31,7 +32,7 @@ let runtimeTaskSubtypes = Set(List("task_obj", "task_str"))
 
 # The empty value, YAFL's None. It carries nothing.
 fun isUnit(irType: CgType): Bool
-  ret match(cgFieldsOf(irType))
+  ret match(structFields(irType))
     (fields: List<CgField>) => isEmpty(fields)
     () => false
 
@@ -43,7 +44,7 @@ fun wrapReturnType(irType: CgType): CgType
   ret match(irType)
     (:CgVoid|CgDataPointer|CgFuncPointer|CgStr) => irType
     (:CgType) if isUnit(irType) => CgDataPointer(false)
-    (:CgType) => match(cgFirstPointerField(irType))
+    (:CgType) => match(firstPointerField(irType))
       (:String) => irType
       () => CgTaskWrapper(irType)
 
@@ -152,7 +153,7 @@ fun _taskPointerFrom(resultVar: RParam, wrappedType: CgType): RParam
     (:CgDataPointer) => resultVar
     (:CgFuncPointer) => RpStructField(resultVar, "o")
     (:CgStr) => RpStructField(resultVar, "head")
-    (:CgType) => match(cgFirstPointerField(wrappedType))
+    (:CgType) => match(firstPointerField(wrappedType))
       (name: String) => RpStructField(resultVar, name)
       # Unreachable: Python raises ValueError.
       () => RpNullPointer()

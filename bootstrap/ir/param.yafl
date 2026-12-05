@@ -7,6 +7,7 @@ import Bootstrap::Ast
 
 import Bootstrap::Codegen
 import Bootstrap::Codegen::Tools
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
@@ -144,7 +145,7 @@ fun rpGetType(r) => match(r)
   (x: RpMakeFun) => CgFuncPointer(false, false)
   (x: RpNarrowInt) => x.niType
 
-fun rpStructFieldType(x: RpStructField) => match(cgFieldsOf(rpGetType(x.structVal)))
+fun rpStructFieldType(x: RpStructField) => match(structFields(rpGetType(x.structVal)))
   (fields: List<CgField>) => rpStructFieldLookup(fields, x.field)
   () => rpStructFieldTypeSpecial(rpGetType(x.structVal), x.field)
 
@@ -417,14 +418,14 @@ fun eqRParam(a: RParam, b: RParam) => match(a, b)
 # Union slotting of closures (param.py FunField/MakeFun to_c, byte-exact).
 # A known function's words directly: constants, which a static initialiser
 # takes (a closure written into static data).
-fun rpToCFunField(x: RpFunField, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>) => match(x.ffFun)
+fun rpToCFunField(x: RpFunField, cache0: TypeCache): (text: String, cache: TypeCache) => match(x.ffFun)
   (gf: RpGlobalFunction) => x.ffPart == "f" ? ("((intptr_t)" + rpFunCodeRef(gf) + ")", cache0)
     : match(gf.object)
       (o: RParam) => rpToC(o, cache0)
       ()          => ("NULL", cache0)
   (o: RParam)            => rpToCFunFieldOf(x, cache0)
 
-fun rpToCFunFieldOf(x: RpFunField, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCFunFieldOf(x: RpFunField, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(x.ffFun, cache0)
   ret (x.ffPart == "f" ? "((intptr_t)(" + sub.text + ").f)"
                        : "((" + sub.text + ").o)", sub.cache)
@@ -433,24 +434,24 @@ fun rpFunCodeRef(x: RpGlobalFunction): String => match(x.cSymbol)
   (s: String) => s
   ()          => mangleName(x.name)
 
-fun rpToCNarrowInt(x: RpNarrowInt, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(x.niType, cache0)
+fun rpToCNarrowInt(x: RpNarrowInt, cache0: TypeCache): (text: String, cache: TypeCache)
+  let declared = declare(x.niType, cache0)
   let sub = rpToC(x.niValue, declared.cache)
   ret ("((" + declared.text + ")(" + sub.text + "))", sub.cache)
 
-fun rpToCMakeFun(x: RpMakeFun, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCMakeFun(x: RpMakeFun, cache0: TypeCache): (text: String, cache: TypeCache)
   let codeC = rpToC(x.mfCode, cache0)
   let envC = rpToC(x.mfEnv, codeC.cache)
   ret ("((fun_t){.f=(void*)(" + codeC.text + "),.o=" + envC.text + "})", envC.cache)
 
-fun rpToC(r, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>) => match(r)
+fun rpToC(r, cache: TypeCache): (text: String, cache: TypeCache) => match(r)
   (x: RpInitArray) => rpToCInitArray(x, cache)
   (x: RpNewStruct) => rpToCNewStruct(x, cache)
   (x: RpRuntimeInvoke) => rpToCRuntimeInvoke(x, cache)
   (x: RpStructField) => rpToCStructField(x, cache)
-  (x: RpString) => (cgStrLiteral(x.value), cache)
+  (x: RpString) => (strLiteral(x.value), cache)
   (x: RpInteger) => rpToCInteger(x, cache)
-  (x: RpFloat) => cgInitialise(CgFloat(x.precision), CgLitFloat(x.value), cache)
+  (x: RpFloat) => initialise(CgFloat(x.precision), CgLitFloat(x.value), cache)
   (x: RpIntEqConst) => rpToCIntEqConst(x, cache)
   (x: RpNullPattern) => rpToCNullPattern(x, cache)
   (x: RpNullPointer) => ("((object_t*)0)", cache)
@@ -473,73 +474,73 @@ fun rpToC(r, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry
   (x: RpObjectField) => rpToCObjectField(x, cache)
   (x: RpArrayElement) => rpToCArrayElement(x, cache)
 
-fun rpToCInitArray(x: RpInitArray, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCInitArray(x: RpInitArray, cache0: TypeCache): (text: String, cache: TypeCache)
   let result = fold(x.values, ("", cache0, true), rpToCInitArrayStep)
   ret ("{" + result.text + "}", result.cache)
 
-fun rpToCInitArrayStep(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), v): (text: String, cache: List<CgCacheEntry>, first: Bool)
+fun rpToCInitArrayStep(acc: (text: String, cache: TypeCache, first: Bool), v): (text: String, cache: TypeCache, first: Bool)
   let sub = rpToC(v, acc.cache)
   ret (acc.first ? sub.text : acc.text + ", " + sub.text, sub.cache, false)
 
-fun rpToCNewStruct(x: RpNewStruct, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCNewStruct(x: RpNewStruct, cache0: TypeCache): (text: String, cache: TypeCache)
   let xtype = rpGetType(x)
-  let declared = cgDeclare(xtype, cache0)
+  let declared = declare(xtype, cache0)
   ret sizeAtMost(x.values, 2)
     ? rpToCNewStructShort(x.values, declared.text, declared.cache)
     : rpToCNewStructLong(x.values, declared.text, declared.cache)
 
-fun rpToCNewStructShort(values: List<RpNamedValue>, typeName, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCNewStructShort(values: List<RpNamedValue>, typeName, cache0: TypeCache): (text: String, cache: TypeCache)
   let result = fold(values, ("", cache0, true), rpToCNewStructShortStep)
   ret ("(" + typeName + "){" + result.text + "}", result.cache)
 
-fun rpToCNewStructShortStep(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), v: RpNamedValue): (text: String, cache: List<CgCacheEntry>, first: Bool)
+fun rpToCNewStructShortStep(acc: (text: String, cache: TypeCache, first: Bool), v: RpNamedValue): (text: String, cache: TypeCache, first: Bool)
   let sub = rpToC(v.value, acc.cache)
   let piece = "." + mangleName(v.name) + " = " + sub.text
   ret (acc.first ? piece : acc.text + ", " + piece, sub.cache, false)
 
-fun rpToCNewStructLong(values: List<RpNamedValue>, typeName, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCNewStructLong(values: List<RpNamedValue>, typeName, cache0: TypeCache): (text: String, cache: TypeCache)
   let result = fold(values, ("", cache0), rpToCNewStructLongStep)
   ret ("(" + typeName + "){" + result.text + "\n    }", result.cache)
 
-fun rpToCNewStructLongStep(acc: (text: String, cache: List<CgCacheEntry>), v: RpNamedValue): (text: String, cache: List<CgCacheEntry>)
+fun rpToCNewStructLongStep(acc: (text: String, cache: TypeCache), v: RpNamedValue): (text: String, cache: TypeCache)
   let sub = rpToC(v.value, acc.cache)
   ret (acc.text + "\n        ." + mangleName(v.name) + " = " + sub.text + ",", sub.cache)
 
-fun rpToCRuntimeInvoke(x: RpRuntimeInvoke, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCRuntimeInvoke(x: RpRuntimeInvoke, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(x.parameters)
     (p: RpNewStruct) => rpToCRuntimeInvokeNewStruct(x.function, p.values, cache0)
     (p: RParam)      => rpToCRuntimeInvokeGeneric(x.function, p, cache0)
 
-fun rpToCRuntimeInvokeNewStruct(function, values: List<RpNamedValue>, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCRuntimeInvokeNewStruct(function, values: List<RpNamedValue>, cache0: TypeCache): (text: String, cache: TypeCache)
   let result = fold(values, ("", cache0, true), (acc, v) => rpToCArgStep(acc, v.value))
   ret (function + "(" + result.text + ")", result.cache)
 
-fun rpToCArgStep(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), v): (text: String, cache: List<CgCacheEntry>, first: Bool)
+fun rpToCArgStep(acc: (text: String, cache: TypeCache, first: Bool), v): (text: String, cache: TypeCache, first: Bool)
   let sub = rpToC(v, acc.cache)
   ret (acc.first ? sub.text : acc.text + ", " + sub.text, sub.cache, false)
 
-fun rpToCRuntimeInvokeGeneric(function, p, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCRuntimeInvokeGeneric(function, p, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(p, cache0)
   let ptype = rpGetType(p)
-  ret match(cgFieldsOf(ptype))
+  ret match(structFields(ptype))
     (fields: List<CgField>) => (function + "(" + join(map(fields, (f) => sub.text + "." + f.fieldName), ", ") + ")", sub.cache)
     ()                       => (function + "()", sub.cache)   # unreachable (Python raises ValueError earlier)
 
-fun rpToCStructField(x: RpStructField, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCStructField(x: RpStructField, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(x.structVal, cache0)
   ret ("(" + sub.text + "." + mangleName(x.field) + ")", sub.cache)
 
-fun rpToCInteger(x: RpInteger, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCInteger(x: RpInteger, cache: TypeCache): (text: String, cache: TypeCache)
   ret x.precision == 0
-    ? (cgBigintLiteral(x.value), cache)
-    : cgInitialise(CgInt(x.precision), CgLitInt(x.value), cache)
+    ? (bigintLiteral(x.value), cache)
+    : initialise(CgInt(x.precision), CgLitInt(x.value), cache)
 
-fun rpToCIntEqConst(x: RpIntEqConst, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCIntEqConst(x: RpIntEqConst, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(x.value, cache0)
   ret (sub.text + " == " + String(x.constVal), sub.cache)
 
 # No outer parens, as for RpIntEqConst: the consumer is a JumpIf.
-fun rpToCNullPattern(x: RpNullPattern, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCNullPattern(x: RpNullPattern, cache0: TypeCache): (text: String, cache: TypeCache)
   ret rpToCNullTests(x.tests, "", cache0)
 
 # A String slot is tested by its first word, `head`.
@@ -548,38 +549,38 @@ fun rpNullTestWord(word, text) => match(rpGetType(word))
   (o: CgType) => text
 
 fun rpToCNullTests(ts: List<RpNullTest>, text: String,
-                   cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>) =>
+                   cache0: TypeCache): (text: String, cache: TypeCache) =>
   fold(ts, (text = text, cache = cache0),
        (st, t) => rpToC(t.word, st.cache)
          |> (sub) => (text = st.text + (st.text == "" ? "" : " && ") + rpNullTestWord(t.word, sub.text)
                                + (t.isNull ? " == 0" : " != 0"),
                       cache = sub.cache))
 
-fun rpToCVtableDiscriminator(x: RpVtableDiscriminator, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCVtableDiscriminator(x: RpVtableDiscriminator, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(x.value, cache0)
   ret ("(object_get_vtable(" + sub.text + ")->discriminator)", sub.cache)
 
-fun rpToCObjVtableEq(x: RpObjVtableEq, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCObjVtableEq(x: RpObjVtableEq, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(x.value, cache0)
   let target = match(x.className)
     (cn: String) => "obj_" + mangleName(cn)
     ()           => "(vtable_t*)&" + orNullOpt(x.externSymbol)
   ret ("object_is_instance(" + sub.text + ", " + target + ")", sub.cache)
 
-fun rpToCSyncWrap(x: RpSyncWrap, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCSyncWrap(x: RpSyncWrap, cache0: TypeCache): (text: String, cache: TypeCache)
   let valueC = rpToC(x.value, cache0)
-  let declared = cgDeclare(x.wrapperType, valueC.cache)
+  let declared = declare(x.wrapperType, valueC.cache)
   ret ("((" + declared.text + "){.value=" + valueC.text + ",.task=((object_t*)0)})", declared.cache)
 
-fun rpToCZeroOf(x: RpZeroOf, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCZeroOf(x: RpZeroOf, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(x.valueType)
     (d: CgDataPointer) => ("((object_t*)0)", cache0)
     (i: CgInt) => ("0", cache0)
     (fp: CgFuncPointer) => ("((fun_t){0})", cache0)
     (o: CgType) => rpToCZeroOfCompound(o, cache0)
 
-fun rpToCZeroOfCompound(vt, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(vt, cache0)
+fun rpToCZeroOfCompound(vt, cache0: TypeCache): (text: String, cache: TypeCache)
+  let declared = declare(vt, cache0)
   let init = rpZeroOfInitText(vt)
   ret ("((" + declared.text + ")" + init + ")", declared.cache)
 
@@ -587,13 +588,13 @@ fun rpZeroOfInitText(vt) => match(vt)
   (s: CgStruct) => isEmpty(s.fields) ? "{}" : "{0}"
   (o: CgType)   => "{0}"
 
-fun rpToCNewStructTyped(x: RpNewStructTyped, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(x.structType, cache0)
+fun rpToCNewStructTyped(x: RpNewStructTyped, cache0: TypeCache): (text: String, cache: TypeCache)
+  let declared = declare(x.structType, cache0)
   ret sizeAtMost(x.values, 2)
     ? rpToCNewStructShort(x.values, declared.text, declared.cache)
     : rpToCNewStructLong(x.values, declared.text, declared.cache)
 
-fun rpToCTagTask(x: RpTagTask, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCTagTask(x: RpTagTask, cache0: TypeCache): (text: String, cache: TypeCache)
   let taskC = rpToC(x.task, cache0)
   ret match(x.targetType)
     (d: CgDataPointer) => ("((object_t*)((uintptr_t)" + taskC.text + " | PTR_TAG_TASK))", taskC.cache)
@@ -604,113 +605,113 @@ fun rpToCTagTask(x: RpTagTask, cache0: List<CgCacheEntry>): (text: String, cache
     (m: CgImmediateStruct) => rpToCTagTaskStruct(m.fields, taskC.text, taskC.cache)
     (o: CgType) => ("", taskC.cache)   # unreachable (Python raises ValueError)
 
-fun rpToCTagTaskWrapper(w: CgTaskWrapper, taskC, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCTagTaskWrapper(w: CgTaskWrapper, taskC, cache0: TypeCache): (text: String, cache: TypeCache)
   let innerZero = rpToC(RpZeroOf(w.inner), cache0)
-  let declared = cgDeclare(w, innerZero.cache)
+  let declared = declare(w, innerZero.cache)
   ret ("((" + declared.text + "){.value=" + innerZero.text + ",.task=" + taskC + "})", declared.cache)
 
-fun rpToCTagTaskStruct(fields, taskC, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCTagTaskStruct(fields, taskC, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(cgFirstPointerFieldOfFields(fields))
     (fname: String) => rpToCTagTaskStructBody(fields, fname, taskC, cache0)
     ()               => ("", cache0)   # unreachable (Python raises ValueError)
 
-# `cgFirstPointerField` takes a CgType; TagTask already has the field list.
-fun cgFirstPointerFieldOfFields(fields) => cgFirstPointerField(CgStruct(fields))
+# `firstPointerField` takes a CgType; TagTask already has the field list.
+fun cgFirstPointerFieldOfFields(fields) => firstPointerField(CgStruct(fields))
 
-fun rpToCTagTaskStructBody(fields, fname: String, taskC, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(CgStruct(fields), cache0)
+fun rpToCTagTaskStructBody(fields, fname: String, taskC, cache0: TypeCache): (text: String, cache: TypeCache)
+  let declared = declare(CgStruct(fields), cache0)
   let result = fold(fields, ("", declared.cache, true), (acc, f) => rpToCTagTaskFieldStep(acc, f, fname, taskC))
   ret ("((" + declared.text + "){" + result.text + "})", result.cache)
 
-fun rpToCTagTaskFieldStep(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), f: CgField, fname: String, taskC): (text: String, cache: List<CgCacheEntry>, first: Bool)
+fun rpToCTagTaskFieldStep(acc: (text: String, cache: TypeCache, first: Bool), f: CgField, fname: String, taskC): (text: String, cache: TypeCache, first: Bool)
   ret f.fieldName == fname
     ? rpToCTagTaskFieldStepTagged(acc, f, taskC)
     : rpToCTagTaskFieldStepZero(acc, f)
 
-fun rpToCTagTaskFieldStepTagged(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), f: CgField, taskC): (text: String, cache: List<CgCacheEntry>, first: Bool)
+fun rpToCTagTaskFieldStepTagged(acc: (text: String, cache: TypeCache, first: Bool), f: CgField, taskC): (text: String, cache: TypeCache, first: Bool)
   let piece = "." + mangleName(f.fieldName) + " = (object_t*)((uintptr_t)" + taskC + " | PTR_TAG_TASK)"
   ret (acc.first ? piece : acc.text + ", " + piece, acc.cache, false)
 
-fun rpToCTagTaskFieldStepZero(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), f: CgField): (text: String, cache: List<CgCacheEntry>, first: Bool)
+fun rpToCTagTaskFieldStepZero(acc: (text: String, cache: TypeCache, first: Bool), f: CgField): (text: String, cache: TypeCache, first: Bool)
   let sub = rpToC(RpZeroOf(f.fieldType), acc.cache)
   let piece = "." + mangleName(f.fieldName) + " = " + sub.text
   ret (acc.first ? piece : acc.text + ", " + piece, sub.cache, false)
 
-fun rpToCGlobalFunction(x: RpGlobalFunction, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCGlobalFunction(x: RpGlobalFunction, cache0: TypeCache): (text: String, cache: TypeCache)
   let fRef = rpFunCodeRef(x)
   ret match(x.object)
     (o: RParam) => rpToCGlobalFunctionWithObject(fRef, o, cache0)
     ()           => ("((fun_t){.f=" + fRef + ",.o=NULL})", cache0)
 
-fun rpToCGlobalFunctionWithObject(fRef, o, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCGlobalFunctionWithObject(fRef, o, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(o, cache0)
   ret ("((fun_t){.f=" + fRef + ",.o=" + sub.text + "})", sub.cache)
 
-fun rpToCVirtualFunction(x: RpVirtualFunction, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCVirtualFunction(x: RpVirtualFunction, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(x.object, cache0)
   ret ("(vtable_lookup(" + sub.text + ", __FUNCTION_ID__" + mangleName(x.name) + "))", sub.cache)
 
-fun rpToCPointerTo(x: RpPointerTo, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCPointerTo(x: RpPointerTo, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(x.value, cache0)
   ret ("(object_t*)&" + sub.text, sub.cache)
 
-fun rpToCObjectField(x: RpObjectField, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCObjectField(x: RpObjectField, cache0: TypeCache): (text: String, cache: TypeCache)
   let pointerC = rpToC(x.pointer, cache0)
   let base = "((" + mangleName(x.objectName) + "_t*)" + pointerC.text + ")->" + mangleName(x.field)
   ret match(x.index)
     (idx: RParam) => rpToCObjectFieldIndexed(base, idx, pointerC.cache)
     ()             => (base, pointerC.cache)
 
-fun rpToCObjectFieldIndexed(base, idx, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCObjectFieldIndexed(base, idx, cache0: TypeCache): (text: String, cache: TypeCache)
   let sub = rpToC(idx, cache0)
   ret (base + ".a[" + sub.text + "]", sub.cache)
 
-fun rpToCArrayElement(x: RpArrayElement, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCArrayElement(x: RpArrayElement, cache0: TypeCache): (text: String, cache: TypeCache)
   let pointerC = rpToC(x.pointer, cache0)
   let obj = "((" + mangleName(x.objectName) + "_t*)" + pointerC.text + ")"
   let idxC = rpToC(x.index, pointerC.cache)
   let base = obj + "->" + mangleName(x.field) + ".a"
-  let declared = cgDeclare(x.elementType, idxC.cache)
+  let declared = declare(x.elementType, idxC.cache)
   let elemPtr = declared.text + "*"
   ret x.checked
     ? rpToCArrayElementChecked(x, obj, idxC.text, base, elemPtr, declared.cache)
     : ("((" + elemPtr + ")" + base + ")[" + idxC.text + "]", declared.cache)
 
-fun rpToCArrayElementChecked(x: RpArrayElement, obj, idx, base, elemPtr, cache: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun rpToCArrayElementChecked(x: RpArrayElement, obj, idx, base, elemPtr, cache: TypeCache): (text: String, cache: TypeCache)
   let length2 = obj + "->" + mangleName(x.lengthField)
   ret ("((" + elemPtr + ")array_bounds_check(" + idx + ", " + length2 + ", " + base + "))[" + idx + "]", cache)
 
 # ── to_c_store — only meaningful for RpStackVar / RpGlobalVar / RpObjectField
 # (Python's LParam.to_c_store, overridden by ObjectField). ─────────────────
 
-fun rpToCStore(r, cache0: List<CgCacheEntry>, value): (text: String, cache: List<CgCacheEntry>)
+fun rpToCStore(r, cache0: TypeCache, value): (text: String, cache: TypeCache)
   ret match(r)
     (x: RpObjectField) => rpToCStoreObjectField(x, cache0, value)
     (o: RParam)         => rpToCStoreDefault(r, cache0, value)
 
-fun rpToCStoreDefault(r, cache0: List<CgCacheEntry>, value): (text: String, cache: List<CgCacheEntry>)
+fun rpToCStoreDefault(r, cache0: TypeCache, value): (text: String, cache: TypeCache)
   let sub = rpToC(r, cache0)
   ret ("    " + sub.text + " = " + value + ";\n", sub.cache)
 
-fun rpToCStoreObjectField(x: RpObjectField, cache0: List<CgCacheEntry>, value): (text: String, cache: List<CgCacheEntry>)
+fun rpToCStoreObjectField(x: RpObjectField, cache0: TypeCache, value): (text: String, cache: TypeCache)
   let pointerC = rpToC(x.pointer, cache0)
   let fieldRefBase = "((" + mangleName(x.objectName) + "_t*)" + pointerC.text + ")->" + mangleName(x.field)
   ret match(x.index)
     (idx: RParam) => rpToCStoreObjectFieldIndexed(x, pointerC.text, fieldRefBase, idx, pointerC.cache, value)
     ()             => rpToCStoreObjectFieldFinish(x, pointerC.text, fieldRefBase, pointerC.cache, value)
 
-fun rpToCStoreObjectFieldIndexed(x: RpObjectField, pointerText, fieldRefBase, idx, cache0: List<CgCacheEntry>, value): (text: String, cache: List<CgCacheEntry>)
+fun rpToCStoreObjectFieldIndexed(x: RpObjectField, pointerText, fieldRefBase, idx, cache0: TypeCache, value): (text: String, cache: TypeCache)
   let idxC = rpToC(idx, cache0)
   ret rpToCStoreObjectFieldFinish(x, pointerText, fieldRefBase + ".a[" + idxC.text + "]", idxC.cache, value)
 
-fun rpToCStoreObjectFieldFinish(x: RpObjectField, pointerText, fieldRef, cache0: List<CgCacheEntry>, value): (text: String, cache: List<CgCacheEntry>)
-  ret cgHasPointers(x.fieldType) && !x.fresh
+fun rpToCStoreObjectFieldFinish(x: RpObjectField, pointerText, fieldRef, cache0: TypeCache, value): (text: String, cache: TypeCache)
+  ret hasPointers(x.fieldType) && !x.fresh
     ? rpToCStoreObjectFieldBarrier(x, pointerText, fieldRef, cache0, value)
     : ("    " + fieldRef + " = " + value + ";\n", cache0)
 
 # The store macro does the store (yafl.h, "Pointer stores"; codegen/param.py).
-fun rpToCStoreObjectFieldBarrier(x: RpObjectField, pointerText, fieldRef, cache0: List<CgCacheEntry>, value): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(x.fieldType, cache0)
+fun rpToCStoreObjectFieldBarrier(x: RpObjectField, pointerText, fieldRef, cache0: TypeCache, value): (text: String, cache: TypeCache)
+  let declared = declare(x.fieldType, cache0)
   let mask = toPointerMask(x.fieldType, declared.text)
   ret ("    " + storeMacro(x) + "(" + pointerText + ", " + fieldRef + ", " + mask + ", " + value + ");\n", declared.cache)
 

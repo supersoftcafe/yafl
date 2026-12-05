@@ -56,6 +56,7 @@ import System::Containers
 import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::Trim
 import Bootstrap::StdlibCandidates
 
@@ -135,7 +136,7 @@ fun _isFun(type: CgType): Bool
 fun _funPaths(type: CgType): List<List<String>>
   ret match(type)
     (:CgFuncPointer) => list1(List<String>())
-    () => match(cgFieldsOf(type))
+    () => match(structFields(type))
       (fields: List<CgField>) => fold(
           fields, List<List<String>>(),
           (acc, field) => concat(acc, map(_funPaths(field.fieldType), (path) => prepend(field.fieldName, path))))
@@ -288,7 +289,7 @@ fun _callSources(flow: _SyncFlow, function: String, call: OpCall, isOwn: (:RPara
   # trusted [sync] callee, which no argument can make suspend.
   fun argumentGroups(callee: String): List<_Group>
     ret match(appFunction(flow.app, callee))
-      (target: CgFunction(fnSync = *false)) => target.fnParams |> cgFieldsOfOrEmpty |> dropOne |> handed
+      (target: CgFunction(fnSync = *false)) => target.fnParams |> structFieldsOrEmpty |> dropOne |> handed
       () => List<_Group>()
 
   ret match(_callees(flow, call.callFunction))
@@ -372,7 +373,7 @@ fun _paramAliases(function: CgFunction): Set<String>
 
   let definitions = fold(function.fnOps, _Definitions(Dict(), Set()), defined)
   let parameters = filter(
-      cgFieldsOfOrEmpty(function.fnParams),
+      structFieldsOrEmpty(function.fnParams),
       (parameter) =>
           _isFun(parameter.fieldType)
           && !contains(definitions.sources, parameter.fieldName)
@@ -404,7 +405,7 @@ fun [tail] _aliasFixpoint(sources: Dict<String, List<RParam>>, alias: Set<String
 fun _fieldClasses(objects: List<CgObject>): Dict<String, String>
   fun funFields(object: CgObject): Set<String>
     ret fold(
-        cgFieldsOfOrEmpty(object.objFields), Set<String>(),
+        structFieldsOrEmpty(object.objFields), Set<String>(),
         (names, field) => _hasFun(field.fieldType) ? add(names, field.fieldName) : names)
 
   fun [tail] find(parent: Dict<String, String>, key: String): String
@@ -458,7 +459,7 @@ fun _buildFlow(app: CgApp): _Solved
   # Arguments pair with parameters positionally (Python's zip: the shorter wins).
   fun feedParams(edges: _Edges, callee: String, arguments: RParam, caller: String): _Edges
     let parameters = match(appFunction(app, callee))
-      (target: CgFunction) => dropOne(cgFieldsOfOrEmpty(target.fnParams))
+      (target: CgFunction) => dropOne(structFieldsOrEmpty(target.fnParams))
       () => List<CgField>()
     ret match(arguments)
       (struct: RpNewStruct) => zipFold(
@@ -523,7 +524,7 @@ fun _buildFlow(app: CgApp): _Solved
     let results = foreign ? fallAll(fallen, function.fnResult, (path) => _resultNode(name, path)) : fallen
     let parameters = contains(addressTaken, name) || foreign || name == "__entrypoint__"
         ? fold(
-            cgFieldsOfOrEmpty(function.fnParams), results,
+            structFieldsOrEmpty(function.fnParams), results,
             (acc, parameter) => fallAll(
                 acc, parameter.fieldType, (path) => _variableNode(name, parameter.fieldName, path)))
         : results
@@ -533,7 +534,7 @@ fun _buildFlow(app: CgApp): _Solved
   fun foreignObject(edges: _Edges, object: CgObject): _Edges
     ret object.objIsForeign
         ? fold(
-            cgFieldsOfOrEmpty(object.objFields), edges,
+            structFieldsOrEmpty(object.objFields), edges,
             (acc, field) => fallAll(
                 acc, field.fieldType, (path) => _fieldNode(flow, object.objName, field.fieldName, path)))
         : edges

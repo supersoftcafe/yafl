@@ -54,6 +54,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::EagerGlobals
 import Bootstrap::StdlibCandidates
 
@@ -478,7 +479,7 @@ fun _isStubName(name: String|None): Bool
     () => false
 
 fun _layoutFields(layout: CgObject): List<CgField>
-  ret cgFieldsOfOrEmpty(layout.objFields)
+  ret structFieldsOrEmpty(layout.objFields)
 
 # The value of an RParam that holds no variable (a static's data).
 fun _constant(app: CgApp, param: RParam): Value|Stop
@@ -993,7 +994,7 @@ fun [tail] _labelLoop(ops: Array<Op>, i: Int, acc: Dict<String, Int>): Dict<Stri
 # Run `function` on `this` and `args`.
 fun _run(app: CgApp, initial: RunState, depth: Int, function: CgFunction, this: Value,
     args: List<Value>): _Returned|_Stopped
-  let params = cgFieldsOfOrEmpty(function.fnParams)
+  let params = structFieldsOrEmpty(function.fnParams)
   if !_hasSize(params, 1 + _count(args))
     ret _Stopped(initial, opaque)
   let first = head(params) ?? CgField("this", CgDataPointer(false))
@@ -1689,13 +1690,14 @@ fun _digitsMax(rest: String, highest: Int): Int
 fun _foldFunction(pass: _Pass, name: String, index: Int): _Pass
   let function = forceFn(appFunction(pass.app, name))
   let known = constantsOf(pass.app, pass.state, function.fnOps)
-  let base = _nextIndex(map(cgFieldsOfOrEmpty(function.fnStackVars), (f) => f.fieldName), "$lit" + String(index) + "$")
+  let base = _nextIndex(
+      map(structFieldsOrEmpty(function.fnStackVars), (f) => f.fieldName), "$lit" + String(index) + "$")
   let start = _FoldAcc(with pass(state = known.state), Array<Op>(), known.constants, List(), false, Set<String>(), base)
   let folded = _foldOps(start, function, _jumpsIn(function.fnOps), 0, index, "", List())
   let result = folded.acc
   if !result.changed
     ret result.pass
-  let stackVars = CgStruct(concat(cgFieldsOfOrEmpty(function.fnStackVars), result.vars))
+  let stackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), result.vars))
   let ops = _rejoined(result.ops, folded.exits) |> (rejoined) => _dropDead(rejoined)
   let rewritten = cgFunctionWith(function, ops, stackVars)
   if !sizeAtLeast(folded.exits, 1)
@@ -1904,7 +1906,7 @@ fun _loopValues(acc: _FoldAcc, function: CgFunction, i: Int, end: Int, index: In
   if any(live, (name) => !contains(left.vars, name))
     ret None
   let types = fold(
-      cgFieldsOfOrEmpty(function.fnStackVars), Dict<String, CgType>(), (d, f) => put(d, f.fieldName, f.fieldType))
+      structFieldsOrEmpty(function.fnStackVars), Dict<String, CgType>(), (d, f) => put(d, f.fieldName, f.fieldType))
   if any(live, (name) => !contains(types, name))
     ret None
   let shape = CgStruct(map(live, (name) => CgField(name, get(types, name) ?? CgVoid())))

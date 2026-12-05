@@ -8,6 +8,7 @@ import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Codegen::Tools
 import Bootstrap::Frontend
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
 
@@ -89,43 +90,43 @@ fun pyStrOpt(o: String|None)
 # Function
 # ══════════════════════════════════════════════════════════════════════════
 
-fun cgDeclareVars(cache0: List<CgCacheEntry>, sep, fields: List<CgField>, end): (text: String, cache: List<CgCacheEntry>)
+fun cgDeclareVars(cache0: TypeCache, sep, fields: List<CgField>, end): (text: String, cache: TypeCache)
   let result = fold(fields, ("", cache0, true), (acc, f) => cgDeclareVarsStep(acc, f, sep, end))
   ret (result.text, result.cache)
 
-fun cgDeclareVarsStep(acc: (text: String, cache: List<CgCacheEntry>, first: Bool), f: CgField, sep: String, end): (text: String, cache: List<CgCacheEntry>, first: Bool)
-  let sub = cgDeclare(f.fieldType, acc.cache)
+fun cgDeclareVarsStep(acc: (text: String, cache: TypeCache, first: Bool), f: CgField, sep: String, end): (text: String, cache: TypeCache, first: Bool)
+  let sub = declare(f.fieldType, acc.cache)
   let piece = sub.text + " " + mangleName(f.fieldName) + end
   ret (acc.first ? piece : acc.text + sep + piece, sub.cache, false)
 
-fun cgFunctionPrototype(f: CgFunction, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let resultC = cgDeclare(f.fnResult, cache0)
-  let paramsC = cgDeclareVars(resultC.cache, ", ", cgFieldsOfOrEmpty(f.fnParams), "")
+fun cgFunctionPrototype(f: CgFunction, cache0: TypeCache): (text: String, cache: TypeCache)
+  let resultC = declare(f.fnResult, cache0)
+  let paramsC = cgDeclareVars(resultC.cache, ", ", structFieldsOrEmpty(f.fnParams), "")
   ret ("NOINLINE\n" + resultC.text + " " + mangleName(f.fnName) + "(" + paramsC.text + ")", paramsC.cache)
 
 fun cgFunctionCommentLine(f: CgFunction)
   ret length(f.fnComment) == 0 ? "" : "// " + f.fnComment + "\n"
 
-fun cgFunctionToCExtern(f: CgFunction, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let resultC = cgDeclare(f.fnResult, cache0)
-  let paramsC = cgDeclareVars(resultC.cache, ", ", cgFieldsOfOrEmpty(f.fnParams), "")
+fun cgFunctionToCExtern(f: CgFunction, cache0: TypeCache): (text: String, cache: TypeCache)
+  let resultC = declare(f.fnResult, cache0)
+  let paramsC = cgDeclareVars(resultC.cache, ", ", structFieldsOrEmpty(f.fnParams), "")
   ret ("extern " + resultC.text + " " + pyStrOpt(f.fnForeignSymbol) + "(" + paramsC.text + ");\n", paramsC.cache)
 
-fun cgFunctionToCPrototype(f: CgFunction, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgFunctionToCPrototype(f: CgFunction, cache0: TypeCache): (text: String, cache: TypeCache)
   let proto = cgFunctionPrototype(f, cache0)
   ret (cgFunctionCommentLine(f) + proto.text + ";\n", proto.cache)
 
-fun cgFunctionToCImplement(f: CgFunction, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let varsC = cgDeclareVars(cache0, "    ", cgFieldsOfOrEmpty(f.fnStackVars), ";\n")
+fun cgFunctionToCImplement(f: CgFunction, cache0: TypeCache): (text: String, cache: TypeCache)
+  let varsC = cgDeclareVars(cache0, "    ", structFieldsOrEmpty(f.fnStackVars), ";\n")
   let varsSection = length(varsC.text) == 0 ? "" : "    " + varsC.text + "\n"
   let proto = cgFunctionPrototype(f, varsC.cache)
   let opsC = cgOpsToC(f.fnOps, proto.cache)
   ret (cgFunctionCommentLine(f) + proto.text + "\n{\n" + varsSection + opsC.text + "}\n", opsC.cache)
 
-fun cgOpsToC(ops: Array<Op>, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgOpsToC(ops: Array<Op>, cache0: TypeCache): (text: String, cache: TypeCache)
   ret fold(ops, ("", cache0), cgOpsToCStep)
 
-fun cgOpsToCStep(acc: (text: String, cache: List<CgCacheEntry>), op): (text: String, cache: List<CgCacheEntry>)
+fun cgOpsToCStep(acc: (text: String, cache: TypeCache), op): (text: String, cache: TypeCache)
   let sub = opToC(op, acc.cache)
   ret (acc.text + sub.text, sub.cache)
 
@@ -420,7 +421,7 @@ fun predsOf(acc: List<PredEntry>, label: String)
 # Object
 # ══════════════════════════════════════════════════════════════════════════
 
-fun cgObjectArrayType(o: CgObject) => match(head(takeLastOne(cgFieldsOfOrEmpty(o.objFields))))
+fun cgObjectArrayType(o: CgObject) => match(head(takeLastOne(structFieldsOrEmpty(o.objFields))))
   (f: CgField) => cgObjectArrayTypeField(f.fieldType)
   ()            => None
 
@@ -431,7 +432,7 @@ fun cgObjectArrayTypeField(ft) => match(ft)
 fun cgObjectCommentLine(o: CgObject) => length(o.objComment) == 0 ? "" : "// " + o.objComment + "\n"
 
 fun cgObjectMaskFields(o: CgObject)
-  let allFields = cgFieldsOfOrEmpty(o.objFields)
+  let allFields = structFieldsOrEmpty(o.objFields)
   let withoutFirst = dropOne(allFields)
   ret match(cgObjectArrayType(o))
     (a: CgType) => CgStruct(dropLastOne(withoutFirst))
@@ -441,21 +442,21 @@ fun cgObjectGetPointerMask(o: CgObject)
   ret toPointerMaskWindow(cgObjectMaskFields(o), mangleName(o.objName) + "_t", 0)
 
 fun cgObjectGetPointerMaskWindowCount(o: CgObject): Int
-  ret (1 + cgWordsUpperBound(cgObjectMaskFields(o)) + 63) / 64
+  ret (1 + wordsUpperBound(cgObjectMaskFields(o)) + 63) / 64
 
 fun cgObjectGetPointerMaskWindow(o: CgObject, window: Int)
   ret toPointerMaskWindow(cgObjectMaskFields(o), mangleName(o.objName) + "_t", window)
 
-fun cgObjectGetArrayPointerMaskSome(a, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(a, cache0)
+fun cgObjectGetArrayPointerMaskSome(a, cache0: TypeCache): (text: String, cache: TypeCache)
+  let declared = declare(a, cache0)
   ret (toPointerMask(a, declared.text), declared.cache)
 
-fun cgObjectGetArrayPointerMask(o: CgObject, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgObjectGetArrayPointerMask(o: CgObject, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(cgObjectArrayType(o))
     (a: CgType) => cgObjectGetArrayPointerMaskSome(a, cache0)
     ()           => ("0", cache0)
 
-fun cgLastFieldName(o: CgObject) => match(head(takeLastOne(cgFieldsOfOrEmpty(o.objFields))))
+fun cgLastFieldName(o: CgObject) => match(head(takeLastOne(structFieldsOrEmpty(o.objFields))))
   (f: CgField) => f.fieldName
   ()            => ""
 
@@ -465,11 +466,11 @@ fun cgObjectGetObjectSize(o: CgObject)
     (a: CgType) => "offsetof(" + typeStr + ", " + mangleName(cgLastFieldName(o)) + ")"
     ()           => "sizeof(" + typeStr + ")"
 
-fun cgObjectGetArrayElSizeSome(a, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(a, cache0)
+fun cgObjectGetArrayElSizeSome(a, cache0: TypeCache): (text: String, cache: TypeCache)
+  let declared = declare(a, cache0)
   ret ("sizeof(" + declared.text + ")", declared.cache)
 
-fun cgObjectGetArrayElSize(o: CgObject, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgObjectGetArrayElSize(o: CgObject, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(cgObjectArrayType(o))
     (a: CgType) => cgObjectGetArrayElSizeSome(a, cache0)
     ()           => ("0", cache0)
@@ -484,109 +485,109 @@ fun cgObjectGetArrayLengthOffset(o: CgObject) => match(o.objLengthField)
 
 fun cgGlobalToCName(g: CgGlobal) => mangleName(g.globalName)
 
-fun cgGlobalPrototypePlain(g: CgGlobal, cache0: List<CgCacheEntry>, storage: String): (text: String, cache: List<CgCacheEntry>)
-  let declared = cgDeclare(g.globalType, cache0)
+fun cgGlobalPrototypePlain(g: CgGlobal, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
+  let declared = declare(g.globalType, cache0)
   ret (storage + declared.text + " " + cgGlobalToCName(g), declared.cache)
 
 # An array instance: its own data type, the object's fields with the trailing
 # storage sized to the elements it holds. Declared once, with the prototype
 # (storage "extern "), so the definition and every `&<name>_data` read it the
 # same way.
-fun cgGlobalFieldDecl(acc: (text: String, cache: List<CgCacheEntry>), v: RpNamedValue): (text: String, cache: List<CgCacheEntry>) => match(v.value)
+fun cgGlobalFieldDecl(acc: (text: String, cache: TypeCache), v: RpNamedValue): (text: String, cache: TypeCache) => match(v.value)
   (ia: RpInitArray) =>
-    cgDeclare(ia.memberType, acc.cache)
+    declare(ia.memberType, acc.cache)
     |> (d) => (acc.text + "    struct { " + d.text + " a[" + String(fold(ia.values, 0, (n, x) => n + 1)) + "]; } "
                + mangleName(v.name) + ";\n", d.cache)
   (o: RParam) =>
-    cgDeclare(rpGetType(v.value), acc.cache)
+    declare(rpGetType(v.value), acc.cache)
     |> (d) => (acc.text + "    " + d.text + " " + mangleName(v.name) + ";\n", d.cache)
 
-fun cgGlobalPrototypeInitArrayForm(g: CgGlobal, values: List<RpNamedValue>, cache0: List<CgCacheEntry>, storage: String): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalPrototypeInitArrayForm(g: CgGlobal, values: List<RpNamedValue>, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
   let cname = cgGlobalToCName(g)
   let decls = cgGlobalInitArrayTypedef(cname, values, cache0, storage)
   ret (decls.text + storage + cname + "_data_t " + cname + "_data;\n" + storage + "object_t* " + cname, decls.cache)
 
-fun cgGlobalInitArrayTypedef(cname: String, values: List<RpNamedValue>, cache0: List<CgCacheEntry>,
-                             storage: String): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalInitArrayTypedef(cname: String, values: List<RpNamedValue>, cache0: TypeCache,
+                             storage: String): (text: String, cache: TypeCache)
   if storage == ""
     ret ("", cache0)
   let fields = fold(values, ("", cache0), cgGlobalFieldDecl)
   ret ("typedef struct {\n    object_t* type;\n" + fields.text + "} ALIGNED " + cname + "_data_t;\n", fields.cache)
 
-fun cgGlobalPrototypeDataForm(g: CgGlobal, objName, cache0: List<CgCacheEntry>, storage: String): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalPrototypeDataForm(g: CgGlobal, objName, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
   ret (storage + mangleName(objName) + "_t " + cgGlobalToCName(g) + "_data;\n"
        + storage + "object_t* " + cgGlobalToCName(g), cache0)
 
 fun cgGlobalPrototypeNewStructLastIsInitArray(lastVal: RpNamedValue) => lastVal.value is RpInitArray
 
-fun cgGlobalPrototypeNewStruct(g: CgGlobal, objName, ns: RpNewStruct, cache0: List<CgCacheEntry>, storage: String): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalPrototypeNewStruct(g: CgGlobal, objName, ns: RpNewStruct, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
   ret match(head(takeLastOne(ns.values)))
     (lastVal: RpNamedValue) if cgGlobalPrototypeNewStructLastIsInitArray(lastVal) =>
         cgGlobalPrototypeInitArrayForm(g, ns.values, cache0, storage)
     ()                        => cgGlobalPrototypeDataForm(g, objName, cache0, storage)
 
-fun cgGlobalPrototypeWithObject(g: CgGlobal, objName, init, cache0: List<CgCacheEntry>, storage: String): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalPrototypeWithObject(g: CgGlobal, objName, init, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
   ret match(init)
     (ns: RpNewStruct) => cgGlobalPrototypeNewStruct(g, objName, ns, cache0, storage)
     (o: RParam)         => ("", cache0)   # unreachable (Python raises ValueError)
 
-fun cgGlobalPrototype(g: CgGlobal, cache0: List<CgCacheEntry>, storage: String): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalPrototype(g: CgGlobal, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
   ret match(g.globalObjectName)
     (objName: String) => cgGlobalPrototypeMaybeInit(g, objName, cache0, storage)
     ()                  => cgGlobalPrototypePlain(g, cache0, storage)
 
-fun cgGlobalPrototypeMaybeInit(g: CgGlobal, objName, cache0: List<CgCacheEntry>, storage: String): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalPrototypeMaybeInit(g: CgGlobal, objName, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
   ret match(g.globalInit)
     (init: RParam) => cgGlobalPrototypeWithObject(g, objName, init, cache0, storage)
     ()              => cgGlobalPrototypePlain(g, cache0, storage)
 
-fun cgGlobalToCPrototype(g: CgGlobal, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCPrototype(g: CgGlobal, cache0: TypeCache): (text: String, cache: TypeCache)
   let proto = cgGlobalPrototype(g, cache0, "extern ")
   ret (proto.text + ";\n", proto.cache)
 
-fun cgGlobalToCImplementPlain(g: CgGlobal, init, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplementPlain(g: CgGlobal, init, cache0: TypeCache): (text: String, cache: TypeCache)
   let proto = cgGlobalPrototype(g, cache0, "")
   let initC = rpToC(init, proto.cache)
   ret (proto.text + " = " + initC.text + ";", initC.cache)
 
-fun cgGlobalImplementValueLine(acc: (text: String, cache: List<CgCacheEntry>), v): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalImplementValueLine(acc: (text: String, cache: TypeCache), v): (text: String, cache: TypeCache)
   let sub = rpToC(v, acc.cache)
   ret (acc.text + "  , " + sub.text + "\n", sub.cache)
 
-fun cgGlobalToCImplementInitArrayForm(g: CgGlobal, objName, values: List<RpNamedValue>, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplementInitArrayForm(g: CgGlobal, objName, values: List<RpNamedValue>, cache0: TypeCache): (text: String, cache: TypeCache)
   let dataName = cgGlobalToCName(g) + "_data"
   let result = fold(values, ("    (object_t*)((char*)obj_" + mangleName(objName) + " + VTABLE_TAG_BIT)\n", cache0), (acc, v) => cgGlobalImplementValueLine(acc, v.value))
   ret (dataName + "_t " + dataName + " = {\n" + result.text + "};\n"
        + "object_t* " + cgGlobalToCName(g) + " = (object_t*)&" + dataName + ";\n", result.cache)
 
-fun cgGlobalToCImplementDataForm(g: CgGlobal, objName, values: List<RpNamedValue>, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplementDataForm(g: CgGlobal, objName, values: List<RpNamedValue>, cache0: TypeCache): (text: String, cache: TypeCache)
   let dataName = cgGlobalToCName(g) + "_data"
   let result = fold(values, ("    (object_t*)((char*)obj_" + mangleName(objName) + " + VTABLE_TAG_BIT)\n", cache0), (acc, v) => cgGlobalImplementValueLine(acc, v.value))
   ret (mangleName(objName) + "_t " + dataName + " = {\n" + result.text + "};\n"
        + "object_t* " + cgGlobalToCName(g) + " = (object_t*)&" + dataName + ";\n", result.cache)
 
-fun cgGlobalToCImplementNewStruct(g: CgGlobal, objName, ns: RpNewStruct, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplementNewStruct(g: CgGlobal, objName, ns: RpNewStruct, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(head(takeLastOne(ns.values)))
     (lastVal: RpNamedValue) if cgGlobalPrototypeNewStructLastIsInitArray(lastVal) =>
         cgGlobalToCImplementInitArrayForm(g, objName, ns.values, cache0)
     ()                        => cgGlobalToCImplementDataForm(g, objName, ns.values, cache0)
 
-fun cgGlobalToCImplementObject(g: CgGlobal, objName, init, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplementObject(g: CgGlobal, objName, init, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(init)
     (ns: RpNewStruct) => cgGlobalToCImplementNewStruct(g, objName, ns, cache0)
     (o: RParam)         => ("", cache0)   # unreachable (Python raises ValueError)
 
-fun cgGlobalToCImplementSome(g: CgGlobal, init, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplementSome(g: CgGlobal, init, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(g.globalObjectName)
     (objName: String) => cgGlobalToCImplementObject(g, objName, init, cache0)
     ()                  => cgGlobalToCImplementPlain(g, init, cache0)
 
 # No initialiser: the data unit still has to DEFINE it (the header only declares).
-fun cgGlobalToCImplementUninit(g: CgGlobal, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplementUninit(g: CgGlobal, cache0: TypeCache): (text: String, cache: TypeCache)
   let proto = cgGlobalPrototype(g, cache0, "")
   ret (proto.text + ";\n", proto.cache)
 
-fun cgGlobalToCImplement(g: CgGlobal, cache0: List<CgCacheEntry>): (text: String, cache: List<CgCacheEntry>)
+fun cgGlobalToCImplement(g: CgGlobal, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(g.globalInit)
     (init: RParam) => cgGlobalToCImplementSome(g, init, cache0)
     ()              => cgGlobalToCImplementUninit(g, cache0)

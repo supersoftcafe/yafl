@@ -12,6 +12,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::Trim
 import Bootstrap::StdlibCandidates
 
@@ -51,8 +52,8 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
   # does the same.
   fun splice(found: _Candidate, uniqueId: String, acc: _Inlined): _Inlined
     let target = found.target
-    let params = cgFieldsOfOrEmpty(target.fnParams)
-    let fields = concat(params, cgFieldsOfOrEmpty(target.fnStackVars))
+    let params = structFieldsOrEmpty(target.fnParams)
+    let fields = concat(params, structFieldsOrEmpty(target.fnStackVars))
     let prefix = "inl" + uniqueId + "$"
     let renames = concat(
         map(fields, (field) => RpRename(field.fieldName, prefix + field.fieldName)), labelRenames(target.fnOps, prefix))
@@ -87,7 +88,7 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
 
   # A bound call's object is the callee's first param, `this`.
   fun thisCapture(found: _Candidate, prefix: String, fields: List<CgField>, ops: Array<Op>): Array<Op>
-    ret match(found.global.object, head(cgFieldsOfOrEmpty(found.target.fnParams)))
+    ret match(found.global.object, head(structFieldsOrEmpty(found.target.fnParams)))
       (object: RParam, this: CgField) => push<Op>(
           ops, OpMove(Dict(), mappedVar(fields, this.fieldName, prefix), object, false))
       () => ops
@@ -122,7 +123,7 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
             (found: _Candidate) => splice(found, tag + "$" + String(acc.index), acc.inlined)
             () => with acc.inlined(ops = push<Op>(acc.inlined.ops, op))))
   ret cgFunctionWith(
-      function, out.inlined.ops, CgStruct(concat(cgFieldsOfOrEmpty(function.fnStackVars), out.inlined.vars)))
+      function, out.inlined.ops, CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), out.inlined.vars)))
 
 # The rewritten op stream and the extra stack slots the inlined bodies need.
 # The ops are appended in place, and a splice never looks back at what was
