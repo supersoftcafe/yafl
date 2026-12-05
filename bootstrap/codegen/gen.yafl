@@ -268,7 +268,7 @@ fun genGlobal(acc: GenAcc, g2: CgGlobal, a: CgApp): GenAcc
 
 fun genGlobalRoots(g2: CgGlobal, a: CgApp): List<String>
   # Old-style lazy global: the value lives directly in the slot.
-  if isNoneStr(g2.globalObjectName) && !isNoneStr(g2.globalLazyInitFunction)
+  if (g2.globalObjectName is None) && !(g2.globalLazyInitFunction is None)
     ret cgGetPointerPaths(g2.globalType, cgGlobalToCName(g2))
   # Static class-instance global: register the <name>_data in-struct pointer
   # field addresses (skip the leading vtable `type` field). INTERNED STRING
@@ -276,8 +276,8 @@ fun genGlobalRoots(g2: CgGlobal, a: CgApp): List<String>
   # written after static initialisation — they alone put thousands of dead
   # roots into every cycle's scan. (Pruning ALL frozen statics broke the
   # runtime — a non-string static holds a heap pointer; tracked separately.)
-  if !isNoneStr(g2.globalObjectName) && !isNoneR2(g2.globalInit)
-     && !(isNoneStr(g2.globalLazyInitFunction)
+  if !(g2.globalObjectName is None) && !isNoneR2(g2.globalInit)
+     && !((g2.globalLazyInitFunction is None)
           && startsWith(g2.globalName, "$strings::"))
     ret genStaticInstanceRoots(g2, a)
   ret List()
@@ -344,7 +344,7 @@ fun genProfTable(a: CgApp): (text: String, n: Int)
        + rows.out2 + "\n};\n", rows.n)
 
 fun profTableRows(fs: List<CgFunction>, n, out: String): (out2: String, n: Int) =>
-  fold(fs, (out2 = out, n = n), (st, f) => isNoneStr(f.fnForeignSymbol)
+  fold(fs, (out2 = out, n = n), (st, f) => (f.fnForeignSymbol is None)
     ? (out2 = (st.n == 0 ? st.out2 : st.out2 + ",\n")
               + "    { " + profCStr(f.fnName) + ", " + profCStr(f.fnSourceFile) + ", "
               + String(f.fnSourceLine) + " }",
@@ -447,7 +447,7 @@ fun profIdOf(profile, id2): Int|None => profile ? id2 : None
 # existing byte contract, so ids agree (gen.py's numbering comment).
 fun [tail] genFunctionsLoop(fs: List<CgFunction>, profile: Bool, nextId: Int,
                             acc: GenAcc): GenAcc => match(head(fs))
-  (f: CgFunction) => isNoneStr(f.fnForeignSymbol)
+  (f: CgFunction) => (f.fnForeignSymbol is None)
     ? genFunctionsLoop(dropOne(fs), profile, nextId + 1, genFunction(acc, f, profIdOf(profile, nextId)))
     : genFunctionsLoop(dropOne(fs), profile, nextId, genExtern(acc, f))
   ()              => acc
