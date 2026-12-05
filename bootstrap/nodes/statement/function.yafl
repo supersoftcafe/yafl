@@ -29,284 +29,249 @@ import Bootstrap::Types::CompileTypes
 
 # The SIGNATURE (return type, parameters, wheres) resolves in the generic scope
 # WITHOUT the trait layer (Python compiles them against `resolver` before
-# __body_resolver runs); the BODY additionally sees the trait/operator scope —
-# for a TOP-LEVEL function only, an inner one inherits its owner's lexically —
+# __body_resolver runs); the BODY additionally sees the trait and operator scope
+# (for a TOP-LEVEL function only; an inner one inherits its owner's lexically)
 # and its parameters as locals.
-fun compileFun(f: PsFun, r0): StmtOut
-  let r = genScope(f.fGens, f.fWheres, r0)
-  let ret2 = compileSpecOpt(f.fRet, r)
-  let declaredRet = specOf(ret2)
-  let params = compileStmt(f.fParams, r, None)
-  let wheres = compileParams(f.fWheres, r)
+fun compileFun(function: PsFun, outer: Resolver): StmtOut
+  let r = genScope(function.fGens, function.fWheres, outer)
+  let result = compileSpecOpt(function.fRet, r)
+  let declaredResult = specOf(result)
+  let params = compileStmt(function.fParams, r, None)
+  let wheres = compileParams(function.fWheres, r)
   # The body scope reads the PASS-INPUT parameters (Python's __body_resolver
-  # closes over self.parameters) — a type the params resolved THIS pass only
-  # becomes visible to the body on the NEXT pass, and the fixpoint's pass
-  # count depends on it.
-  let bodyR = localScope(paramLets(f.fParams), f.fNested ? r : traitScope(f.fWheres, r))
+  # closes over self.parameters): a type the params resolved THIS pass only
+  # becomes visible to the body on the NEXT pass, and the fixpoint's pass count
+  # depends on it.
+  let bodyScope = _bodyScope(function, r)
   # The body converges on the PASS-INPUT return type (Python's self.return_type).
-  let body = compileExprOpt(f.fBody, bodyR, f.fRet)
+  let body = compileExprOpt(function.fBody, bodyScope, function.fRet)
+  let hints = hintsOf(body)
+  let hasBody = function.fBody is PExpr
   # An un-annotated parameter takes its type from the body's hints.
-  let compiledParams = stmtOr(params, f.fParams)
-  let finalParams = _hasBody(f) ? inferredParams(compiledParams, hintsOf(body), bodyR) : compiledParams
-  let declared = _hasDeclaredRet(f)
-  # As for the parameters: a body that cannot say all it will yet (a name in
-  # it did not resolve this pass) leaves the return as it is — its type now
-  # is only the part that resolved, and refinement only ever widens.
-  let settled = !isUnsettled(hintsOf(body))
-  let inferredNow = declared || !settled ? f.fRetInferred : _hasBody(f)
-  let finalRet = match(body)
-    # The body's own type is derived in the BODY's scope — its parameters must
+  let compiledParams = stmtOr(params, function.fParams)
+  let finalParams = hasBody ? inferredParams(compiledParams, hints, bodyScope) : compiledParams
+  let declared = _hasDeclaredResult(function)
+  # As for the parameters: a body that cannot say all it will yet (a name in it
+  # did not resolve this pass) leaves the return as it is: its type now is only
+  # the part that resolved, and refinement only ever widens.
+  let settled = !isUnsettled(hints)
+  let finalResult = match(body)
+    # The body's own type is derived in the BODY's scope: its parameters must
     # resolve there too, not just inside its compile.
-    (b: ExprOut) => settled ? inferType(declaredRet, exprType(b.eoExpr, bodyR), declared, r) : declaredRet
-    () => declaredRet
+    (compiled: ExprOut) if settled => inferType(declaredResult, exprType(compiled.eoExpr, bodyScope), declared, r)
+    () => declaredResult
   ret StmtOut(
-      with f(
-          fParams = finalParams, fBody = exprOf(body), fRet = finalRet, fWheres = wheres.psSpecs,
-          fRetInferred = inferredNow),
-      concat(globalsOf(body), concat(globalsOfSpec(ret2), concat(params.soExtra, wheres.psGlobals))),
-      hintsWithout(hintsOf(body), letNames(flattenParams(f.fParams)), Set(map(f.fGens, (g) => g.genName))))
+      with function(
+          fParams = finalParams, fBody = exprOf(body), fRet = finalResult, fWheres = wheres.psSpecs,
+          fRetInferred = declared || !settled ? function.fRetInferred : hasBody),
+      globalsOfSpec(result)
+          |> (globals) => concat(globalsOf(body), globals)
+          |> (globals) => concat(globals, params.soExtra)
+          |> (globals) => concat(globals, wheres.psGlobals),
+      hintsWithout(hints, letNames(flattenParams(function.fParams)), Set(map(function.fGens, (gen) => gen.genName))))
 
-fun _hasDeclaredRet(f: PsFun)
-  ret match(f.fRet)
-    (t2: Spec) => !f.fRetInferred
-    () => false
+fun _bodyScope(function: PsFun, r: Resolver): Resolver
+  ret localScope(paramLets(function.fParams), function.fNested ? r : traitScope(function.fWheres, r))
 
-fun _hasBody(f: PsFun)
-  ret match(f.fBody)
-    (b: PExpr) => true
-    () => false
+fun _hasDeclaredResult(function: PsFun): Bool
+  ret function.fRet is Spec && !function.fRetInferred
 
-fun checkFun(f: PsFun, r0): Set<PErr>
-  let r = genScope(f.fGens, f.fWheres, r0)
-  let bodyR = localScope(paramLets(f.fParams), f.fNested ? r : traitScope(f.fWheres, r))
-  let err1 = checkSpecOpt(f.fRet, r)
-  let err2 = checkStmtKind(f.fParams, r, None)
-  let err3 = match(f.fBody)
-    (b: PExpr) => checkExpr(b, bodyR, f.fRet)
-    () => noErrs()
-  let err4 = checkSpecs(f.fWheres, r, noErrs())
-  ret union(
-      err1,
-      union(
-          err2,
-          union(
-              err3,
-              union(
-                  err4,
-                  union(
-                      _funAttrErrs(f),
-                      union(
-                          _paramDefaultErrs(flattenParams(f.fParams), r, noErrs()),
-                          union(
-                              _missingRetErrs(f, bodyR),
-                              # A top-level function's are reported before the check phase.
-                              union(
-                                  f.fGlobal ? noErrs() : funUntypedErrors(f, bodyR, noErrs()),
-                                  union(
-                                      attrErrs(f.fAttrs, _isKnownFunAttr, f.psLine, "a function"),
-                                      union(parameterAttrErrs(f.fParams), _unusedParamWarns(f)))))))))))
+fun checkFun(function: PsFun, outer: Resolver): Set<PErr>
+  let r = genScope(function.fGens, function.fWheres, outer)
+  let bodyScope = _bodyScope(function, r)
+
+  fun body(): Set<PErr>
+    ret match(function.fBody)
+      (present: PExpr) => checkExpr(present, bodyScope, function.fRet)
+      () => noErrs()
+
+  fun parameterDefaults(errs: Set<PErr>): Set<PErr>
+    ret fold(
+        flattenParams(function.fParams), errs,
+        (acc, param) => match(param)
+          (binding: PsLet) => union(acc, defaultValueErrors(binding.lDefault, r, binding.psLine, "parameter"))
+          () => acc)
+
+  fun known(name: String): Bool
+    ret name == "foreign"
+        || name == "impure"
+        || name == "sync"
+        || name == "tail"
+        || name == "terminal"
+        || name == "inline"
+        || name == "hashed"
+        || name == "refeq"
+        || name == "linear"
+        || name == "lazy"
+        || name == "final"
+        || name == "future"
+        || name == "pinnable"
+        || name == "test"
+
+  ret checkSpecOpt(function.fRet, r)
+      |> (errs) => union(errs, checkStmtKind(function.fParams, r, None))
+      |> (errs) => union(errs, body())
+      |> (errs) => checkSpecs(function.fWheres, r, errs)
+      |> (errs) => union(errs, _attributeErrors(function))
+      |> (errs) => parameterDefaults(errs)
+      |> (errs) => union(errs, _missingResultErrors(function, bodyScope))
+      # A top-level function's are reported before the check phase.
+      |> (errs) => (function.fGlobal ? errs : funUntypedErrors(function, bodyScope, errs))
+      |> (errs) => union(errs, attrErrs(function.fAttrs, known, function.psLine, "a function"))
+      |> (errs) => union(errs, parameterAttrErrs(function.fParams))
+      |> (errs) => union(errs, _unusedParameterWarnings(function))
 
 # A declared result must actually be produced: a body that type-checks to no
 # value (no `ret` reaches the function block and no trailing value) would
-# generate `Return(None)` and crash codegen — a bare tail-call STATEMENT where
+# generate `Return(None)` and crash codegen: a bare tail-call STATEMENT where
 # `ret f(...)` was meant.
-fun _missingRetErrs(f: PsFun, bodyR): Set<PErr>
-  ret match(f.fBody)
-    (b: PExpr) =>
-        _hasDeclaredRet(f) ? (exprType(b, bodyR) is None
-            ? oneErr(
-                f.psLine,
-                "function '"
-                    + bareOfUnique(f.fName)
-                    + "' declares a result but its body never returns a value — missing `ret`?")
-            : noErrs())
-        : f.fRet is None || exprType(b, bodyR) is None ? oneErr(
-            f.psLine, "Return type of '" + bareOfUnique(f.fName) + "' could not be inferred — declare it")
-        : noErrs()
+fun _missingResultErrors(function: PsFun, bodyScope: Resolver): Set<PErr>
+  fun missing(body: PExpr): Set<PErr>
+    let produced = exprType(body, bodyScope) is Spec
+    if _hasDeclaredResult(function)
+      ret produced ? noErrs()
+          : oneErr(
+              function.psLine,
+              "function '"
+                  + bareOfUnique(function.fName)
+                  + "' declares a result but its body never returns a value — missing `ret`?")
+    ret function.fRet is Spec && produced ? noErrs()
+        : oneErr(
+            function.psLine,
+            "Return type of '" + bareOfUnique(function.fName) + "' could not be inferred — declare it")
+
+  ret match(function.fBody)
+    (body: PExpr) => missing(body)
     () => noErrs()
 
-fun _funAttrErrs(f: PsFun)
-  ret union(
-      _foreignErrs(f),
-      union(
-          _noArgAttr(f, "impure", "[impure] takes no arguments"),
-          union(
-              _noArgAttr(f, "sync", "[sync] takes no arguments"),
-              union(
-                  _tailErrs(f),
-                  union(
-                      _inlineErrs(f),
-                      union(
-                          _futureFunErrs(f),
-                          union(
-                              _linearParamErrs(f),
-                              union(
-                                  _noArgAttr(f, "terminal", "[terminal] takes no arguments"),
-                                  union(_testErrs(f), _innerWhereErrs(f))))))))))
 
-fun _isKnownFunAttr(n)
-  ret n == "foreign"
-      || n == "impure"
-      || n == "sync"
-      || n == "tail"
-      || n == "terminal"
-      || n == "inline"
-      || n == "hashed"
-      || n == "refeq"
-      || n == "linear"
-      || n == "lazy"
-      || n == "final"
-      || n == "future"
-      || n == "pinnable"
-      || n == "test"
+# ── attributes ──────────────────────────────────────────────────────────────
 
-fun _inlineErrs(f: PsFun)
-  ret match(funInlineMode(f))
-    (m: InlineMode) => noErrs()
-    () => oneErr(f.psLine, "[inline] takes `always` or `never`")
+# The error when attribute `name`, which takes no argument, is given one.
+fun _argumentErrors(function: PsFun, name: String, message: String): Set<PErr>
+  ret hasAttr(function.fAttrs, name) && attrValueOf(function.fAttrs, name) is PExpr ? oneErr(function.psLine, message)
+      : noErrs()
 
-fun _noArgAttr(f: PsFun, name: String, msg)
-  if !hasAttr(f.fAttrs, name)
+fun _attributeErrors(function: PsFun): Set<PErr>
+  fun inline(): Set<PErr>
+    ret funInlineMode(function) is None ? oneErr(function.psLine, "[inline] takes `always` or `never`") : noErrs()
+
+  ret _foreignErrors(function)
+      |> (errs) => union(errs, _argumentErrors(function, "impure", "[impure] takes no arguments"))
+      |> (errs) => union(errs, _argumentErrors(function, "sync", "[sync] takes no arguments"))
+      |> (errs) => union(errs, _tailErrors(function))
+      |> (errs) => union(errs, inline())
+      |> (errs) => union(errs, _futureErrors(function))
+      |> (errs) => _linearParameterErrors(function, errs)
+      |> (errs) => union(errs, _argumentErrors(function, "terminal", "[terminal] takes no arguments"))
+      |> (errs) => union(errs, _testErrors(function))
+      |> (errs) => union(errs, _innerFunctionErrors(function))
+
+fun _foreignErrors(function: PsFun): Set<PErr>
+  fun oneString(value: PExpr|None): Bool
+    ret match(value)
+      (tuple: PeTuple) if exactly(tuple.exprs, 1) => match(head(tuple.exprs))
+        (:PTupEnt(tupValue = :PeStr)) => true
+        () => false
+      () => false
+
+  if !hasAttr(function.fAttrs, "foreign")
     ret noErrs()
-  ret match(attrValueOf(f.fAttrs, name))
-    (v: PExpr) => oneErr(f.psLine, msg)
-    () => noErrs()
+  if !oneString(attrValueOf(function.fAttrs, "foreign"))
+    ret oneErr(function.psLine, "[foreign] requires exactly one string argument: [foreign(\"symbol\")]")
+  ret function.fBody is PExpr ? oneErr(function.psLine, "[foreign] functions must have no body") : noErrs()
 
-fun _foreignErrs(f: PsFun)
-  if !hasAttr(f.fAttrs, "foreign")
+# [test], the unit-test annotation (docs/testing-proposal.md). The optional
+# argument is the description. The RETURN TYPE is deliberately not checked here:
+# `--test` puts the function in a TestCase whose `body` field is typed
+# `(): None|TestFailure`, so a wrong return type is caught there by ordinary type
+# checking rather than by a rule restated in two compilers.
+fun _testErrors(function: PsFun): Set<PErr>
+  if !hasAttr(function.fAttrs, "test")
     ret noErrs()
-  if !_isOneStringArg(attrValueOf(f.fAttrs, "foreign"))
-    ret oneErr(f.psLine, "[foreign] requires exactly one string argument: [foreign(\"symbol\")]")
-  ret match(f.fBody)
-    (b: PExpr) => oneErr(f.psLine, "[foreign] functions must have no body")
-    () => noErrs()
+  let argument = testAttrParts(attrValueOf(function.fAttrs, "test")) is TestAttr ? noErrs()
+      : oneErr(
+          function.psLine,
+          "[test] takes an optional description and an optional expected stdout: "
+              + "[test(\"description\", stdout = \"expected output\")]")
+  ret (function.fBody is PExpr ? argument
+      : union(argument, oneErr(function.psLine, "[test] cannot be applied to a foreign function")))
+      |> (errs) =>
+          isEmpty(flattenParams(function.fParams)) ? errs
+          : union(errs, oneErr(function.psLine, "[test] functions take no parameters"))
 
-# [test] — the unit-test annotation (docs/testing-proposal.md). The optional
-# argument is the description. The RETURN TYPE is deliberately not checked
-# here: `--test` puts the function in a TestCase whose `body` field is typed
-# `(): None|TestFailure`, so a wrong return type is caught there by
-# ordinary type checking rather than by a rule restated in two compilers.
-fun _testErrs(f: PsFun)
-  if !hasAttr(f.fAttrs, "test")
+fun _tailErrors(function: PsFun): Set<PErr>
+  if !hasAttr(function.fAttrs, "tail")
     ret noErrs()
-  let argErr = _testArgErr(f)
-  let bodyErr = match(f.fBody)
-    (b: PExpr) => noErrs()
-    () => oneErr(f.psLine, "[test] cannot be applied to a foreign function")
-  let paramErr = isEmpty(flattenParams(f.fParams)) ? noErrs() : oneErr(f.psLine, "[test] functions take no parameters")
-  ret union(argErr, union(bodyErr, paramErr))
-
-fun _testArgErr(f: PsFun)
-  ret match(testAttrParts(attrValueOf(f.fAttrs, "test")))
-    (ok: TestAttr) => noErrs()
-    () => oneErr(f.psLine, _testAttributeShape())
-
-fun _testAttributeShape()
-  ret "[test] takes an optional description and an optional expected stdout: "
-      + "[test(\"description\", stdout = \"expected output\")]"
-
-fun _isOneStringArg(v: PExpr|None)
-  ret match(v)
-    (tp: PeTuple) => exactly(tp.exprs, 1) && _firstIsString(head(tp.exprs))
-    () => false
-
-fun _firstIsString(en: PTupEnt|None)
-  ret match(en)
-    (e2: PTupEnt) => match(e2.tupValue)
-      (s2: PeStr) => true
-      (o: PExpr) => false
-    () => false
-
-fun _tailErrs(f: PsFun)
-  if !hasAttr(f.fAttrs, "tail")
-    ret noErrs()
-  let argErr = _noArgAttr(f, "tail", "[tail] takes no arguments")
-  ret match(f.fBody)
-    (b: PExpr) => argErr
-    () => union(argErr, oneErr(f.psLine, "[tail] cannot be applied to a foreign function"))
+  let argument = _argumentErrors(function, "tail", "[tail] takes no arguments")
+  ret function.fBody is PExpr ? argument
+      : union(argument, oneErr(function.psLine, "[tail] cannot be applied to a foreign function"))
 
 # [linear] on a parameter: a promise to call it exactly once (checked by
-# lower/ast/linearity.yafl) — meaningful only for a function.
-fun _linearParamErrs(f: PsFun) => fold(flattenParams(f.fParams), noErrs(), _linearParamErr)
+# linearity), meaningful only for a function.
+fun _linearParameterErrors(function: PsFun, errs: Set<PErr>): Set<PErr>
+  ret fold(
+      flattenParams(function.fParams), errs,
+      (acc, param) => match(param)
+        (binding: PsLet) if hasAttr(binding.lAttrs, "linear") && !(binding.lType is SCallable) => union(
+            acc, oneErr(binding.psLine, "[linear] applies only to a function-typed parameter"))
+        () => acc)
 
-fun _linearParamErr(acc: Set<PErr>, p: PStmt)
-  ret match(p)
-    (let2: PsLet) =>
-        hasAttr(let2.lAttrs, "linear") && !_isCallableSpec(let2.lType)
-        ? union(acc, oneErr(let2.psLine, "[linear] applies only to a function-typed parameter"))
-        : acc
-    (o: PStmt) => acc
-
-fun _isCallableSpec(sp: Spec|None)
-  ret match(sp)
-    (s2: Spec) => _isCallableKind(s2)
-    () => false
-
-fun _isCallableKind(s2: Spec)
-  ret match(s2)
-    (c: SCallable) => true
-    (o: Spec) => false
-
-# [future]: a call hands the body to a worker and answers later, with a task —
-# so the function cannot also promise [sync], and a foreign one has no body to
-# hand over.
-fun _futureFunErrs(f: PsFun)
-  if !hasAttr(f.fAttrs, "future")
+# [future]: a call hands the body to a worker and answers later, with a task, so
+# the function cannot also promise [sync], and a foreign one has no body to hand
+# over.
+fun _futureErrors(function: PsFun): Set<PErr>
+  if !hasAttr(function.fAttrs, "future")
     ret noErrs()
-  let argErr = _noArgAttr(f, "future", "[future] takes no arguments")
-  let foreignErr = match(f.fBody)
-    (b: PExpr) => noErrs()
-    () => oneErr(f.psLine, "[future] cannot be applied to a foreign function")
-  let syncErr = hasAttr(f.fAttrs, "sync")
-      ? oneErr(f.psLine, "[future] and [sync] contradict: a [future] function answers with a task")
-      : noErrs()
-  ret union(argErr, union(foreignErr, syncErr))
+  let argument = _argumentErrors(function, "future", "[future] takes no arguments")
+  ret (function.fBody is PExpr ? argument
+      : union(argument, oneErr(function.psLine, "[future] cannot be applied to a foreign function")))
+      |> (errs) =>
+          hasAttr(function.fAttrs, "sync")
+          ? union(
+              errs, oneErr(function.psLine, "[future] and [sync] contradict: a [future] function answers with a task"))
+          : errs
 
 # An inner function declares neither a `where` nor type parameters: it has no
 # scope of its own but inherits its owner's, so a `where` here would silently do
-# nothing and a type parameter would rebind a name that is already bound — a
+# nothing and a type parameter would rebind a name that is already bound (a
 # restated `<T>` resolves ambiguously, a fresh `<X>` is not in scope inside its
-# own body.
-fun _innerWhereErrs(f: PsFun)
-  ret union(
-      !f.fGlobal && !isEmpty(f.fGens)
-          ? oneErr(
-              f.psLine,
-              "only a global function declares type parameters — an inner function inherits the enclosing function's, a member function its class or instance's")
-          : noErrs(),
-      f.fNested && !isEmpty(f.fWheres)
-          ? oneErr(f.psLine, "`where` is not allowed on an inner function — move it to a top-level function")
-          : noErrs())
-
-fun _paramDefaultErrs(ls: List<PStmt>, r, acc: Set<PErr>) => fold(ls, acc, (a, x) => _paramDefaultErrsStep(a, x, r))
-
-fun _paramDefaultErrsStep(a: Set<PErr>, x: PStmt, r)
-  ret match(x)
-    (let2: PsLet) => union(a, defaultValueErrors(let2.lDefault, r, let2.psLine, "parameter"))
-    (o: PStmt) => a
+# own body).
+fun _innerFunctionErrors(function: PsFun): Set<PErr>
+  let generics = !function.fGlobal && !isEmpty(function.fGens)
+      ? oneErr(
+          function.psLine,
+          "only a global function declares type parameters — an inner function inherits the enclosing function's, a member function its class or instance's")
+      : noErrs()
+  ret function.fNested && !isEmpty(function.fWheres)
+      ? union(
+          generics,
+          oneErr(function.psLine, "`where` is not allowed on an inner function — move it to a top-level function"))
+      : generics
 
 # No value vanishes silently: a parameter the body never reads. `this` is
 # implicit; a `_` prefix is the opt-out; [terminal] params are consumed on
 # arrival.
-fun _unusedParamWarns(f: PsFun): Set<PErr>
-  ret match(f.fBody)
-    (b: PExpr) => _unusedParamLoop(flattenParams(f.fParams), referencedNames(b, List()), noErrs())
+fun _unusedParameterWarnings(function: PsFun): Set<PErr>
+  fun unused(body: PExpr): Set<PErr>
+    let referenced = referencedNames(body, List())
+
+    fun used(binding: PsLet): Bool
+      ret startsWith(bareOfUnique(binding.lName), "_")
+          || bareOfUnique(binding.lName) == "this"
+          || hasAttr(binding.lAttrs, "terminal")
+          || contains(referenced, binding.lName)
+
+    ret fold(
+        flattenParams(function.fParams), noErrs(),
+        (errs, param) => match(param)
+          (binding: PsLet) if !used(binding) => add(
+              errs,
+              PErr(
+                  binding.psLine, "parameter '" + bareOfUnique(binding.lName) + "' is never used", true,
+                  "unused-parameter"))
+          () => errs)
+
+  ret match(function.fBody)
+    (body: PExpr) => unused(body)
     () => noErrs()
-
-fun _unusedParamLoop(ls: List<PStmt>, referenced: List<String>, acc: Set<PErr>) => fold(
-    ls, acc, (a, x) => _unusedParamLoopStep(a, x, referenced))
-
-fun _unusedParamLoopStep(a: Set<PErr>, x: PStmt, referenced: List<String>)
-  ret match(x)
-    (let2: PsLet) =>
-        _skipParamWarn(let2, referenced) ? a
-        : add(
-            a,
-            PErr(let2.psLine, "parameter '" + bareOfUnique(let2.lName) + "' is never used", true, "unused-parameter"))
-    (o: PStmt) => a
-
-fun _skipParamWarn(let2: PsLet, referenced: List<String>)
-  ret startsWith(bareOfUnique(let2.lName), "_")
-      || bareOfUnique(let2.lName) == "this"
-      || hasAttr(let2.lAttrs, "terminal")
-      || contains(referenced, let2.lName)

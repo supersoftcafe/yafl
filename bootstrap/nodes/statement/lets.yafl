@@ -23,234 +23,219 @@ import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-# A let: compile the initialiser against the declared type (so the RHS knows
-# what it is converging toward), compile the type, then EITHER refine a declared
-# type (holes only) OR widen an inferred one. The gen/trait scope of a TOP-LEVEL
-# let is supplied by the caller (scopeResolver — Python's _initialiser_resolver);
-# a block-scoped let adds none, exactly as LetStatement.compile adds none.
-fun compileLet(l: PsLet, r)
-  let ty = compileSpecOpt(l.lType, r)
-  let declaredTy = specOf(ty)
-  let init = compileExprOpt(l.lDefault, r, declaredTy)
-  let wheres = compileParams(l.lWheres, r)
-  let declared = hasDeclaredType(l)
-  # A value that cannot say all it will yet (a name in it did not resolve
-  # this pass) must not be stored: its type is only the part that did, and
-  # refinement only ever widens, so it would latch.
+# A let: compile the initialiser against the declared type (so the RHS knows what
+# it is converging toward), compile the type, then EITHER refine a declared type
+# (holes only) OR widen an inferred one. The generic and trait scope of a
+# TOP-LEVEL let is supplied by the caller (scopeResolver, Python's
+# _initialiser_resolver); a block-scoped let adds none, exactly as
+# LetStatement.compile adds none.
+fun compileLet(binding: PsLet, r: Resolver): StmtOut
+  let ty = compileSpecOpt(binding.lType, r)
+  let declaredType = specOf(ty)
+  let init = compileExprOpt(binding.lDefault, r, declaredType)
+  let wheres = compileParams(binding.lWheres, r)
+  let declared = hasDeclaredType(binding)
+  # A value that cannot say all it will yet (a name in it did not resolve this
+  # pass) must not be stored: its type is only the part that did, and refinement
+  # only ever widens, so it would latch.
   let settled = !isUnsettled(hintsOf(init))
-  let inferredNow = settled ? (declared ? l.lTypeInferred : true) : l.lTypeInferred
-  let finalTy = settled ? inferType(declaredTy, _initType(init, r), declared, r) : declaredTy
+  let finalType = settled ? inferType(declaredType, _initType(init, r), declared, r) : declaredType
   ret StmtOut(
-      with l(lType = finalTy, lDefault = exprOf(init), lWheres = wheres.psSpecs, lTypeInferred = inferredNow),
-      concat(globalsOf(init), concat(globalsOfSpec(ty), wheres.psGlobals)), hintsOf(init))
+      with binding(
+          lType = finalType, lDefault = exprOf(init), lWheres = wheres.psSpecs,
+          lTypeInferred = settled && !declared || binding.lTypeInferred),
+      globalsOfSpec(ty)
+          |> (globals) => concat(globalsOf(init), globals)
+          |> (globals) => concat(globals, wheres.psGlobals), hintsOf(init))
 
-fun _initType(init: ExprOut|None, r)
+fun _initType(init: ExprOut|None, r: Resolver): Spec|None
   ret match(init)
-    (i: ExprOut) => exprType(i.eoExpr, r)
+    (compiled: ExprOut) => exprType(compiled.eoExpr, r)
     () => None
 
 # A destructure propagates the parent tuple's entry types onto its targets: a
 # target with no annotation ADOPTS the entry's type and is thereafter inferred
 # (so it keeps tracking a late widening); one with its own annotation keeps it,
 # refined but never overwritten.
-fun compileDestructure(d: PsDestructure, r)
+fun compileDestructure(destructure: PsDestructure, r: Resolver): StmtOut
   # The inherited LetStatement.compile half first: the RHS's sink is the
-  # TARGETS' tuple type (_rhs_expected override — lets.py:50), and an untyped
-  # destructure converges on the RHS like any let (refine when declared,
-  # refine-widening when inferred).
-  let init = compileExprOpt(d.dDefault, r, destructureType(d))
-  let ty = compileSpecOpt(d.dType, r)
-  let declaredTy = specOf(ty)
-  let dDeclared = _destructureDeclared(d)
+  # TARGETS' tuple type (_rhs_expected override), and an untyped destructure
+  # converges on the RHS like any let (refine when declared, refine-widening
+  # when inferred).
+  let init = compileExprOpt(destructure.dDefault, r, destructureType(destructure))
+  let ty = compileSpecOpt(destructure.dType, r)
+  let declaredType = specOf(ty)
+  let declared = destructure.dType is Spec && !destructure.dTypeInferred
   # An initialiser that cannot say all it will yet is not stored (compileLet).
-  let hasInit2 = match(init)
-    (i: ExprOut) => !isUnsettled(i.eoHints)
+  let settled = match(init)
+    (compiled: ExprOut) => !isUnsettled(compiled.eoHints)
     () => false
-  let finalTy = hasInit2 ? inferType(declaredTy, _initType(init, r), dDeclared, r) : declaredTy
-  let inferredNow = hasInit2 ? (dDeclared ? d.dTypeInferred : true) : d.dTypeInferred
-  # THEN propagate the parent tuple's entry types onto the RAW targets, and
-  # only then compile them — Python refines first (lets.py:518-534).
-  let refined = _propagate(finalTy, d.dTargets, r)
-  let compiled = compileStmts(refined, r, None, List(), List())
+  let finalType = settled ? inferType(declaredType, _initType(init, r), declared, r) : declaredType
+
+  # A target without a type of its own adopts the entry's.
+  fun adopted(target: PStmt, entry: SEntry): PStmt
+    ret match(target)
+      (binding: PsLet) => with binding(
+          lType = inferType(binding.lType, entry.seType, hasDeclaredType(binding), r),
+          lTypeInferred = hasDeclaredType(binding) ? binding.lTypeInferred : true)
+      () => target
+
+  # THEN propagate the parent tuple's entry types onto the RAW targets, and only
+  # then compile them: Python refines first.
+  let refined = match(finalType)
+    (tuple: STuple) if sameLen(tuple.stEntries, destructure.dTargets) => zipMap(
+        destructure.dTargets, tuple.stEntries, adopted)
+    () => destructure.dTargets
+  let targets = compileStmts(refined, r, None, List(), List())
   ret StmtOut(
-      with d(dType = finalTy, dTargets = compiled.slStmts, dDefault = exprOf(init), dTypeInferred = inferredNow),
-      concat(globalsOf(init), concat(globalsOfSpec(ty), compiled.slGlobals)),
-      mergeHints(hintsOf(init), compiled.slHints))
+      with destructure(
+          dType = finalType, dTargets = targets.slStmts, dDefault = exprOf(init),
+          dTypeInferred = settled && !declared || destructure.dTypeInferred),
+      globalsOfSpec(ty)
+          |> (globals) => concat(globalsOf(init), globals)
+          |> (globals) => concat(globals, targets.slGlobals), mergeHints(hintsOf(init), targets.slHints))
 
-fun _destructureDeclared(d: PsDestructure)
-  ret match(d.dType)
-    (t2: Spec) => !d.dTypeInferred
-    () => false
 
-fun _propagate(parentTy: Spec|None, targets, r)
-  ret match(parentTy)
-    (st: STuple) => sameLen(st.stEntries, targets) ? _propagateLoop(targets, st.stEntries, r, List()) : targets
-    () => targets
+# ── check ───────────────────────────────────────────────────────────────────
 
-fun _propagateLoop(ts: List<PStmt>, es: List<SEntry>, r, acc: List<PStmt>): List<PStmt>
-  ret zipFold(ts, es, acc, (a, t, e) => append(a, _adopt(t, e.seType, r)))
+fun _isLetAttribute(name: String): Bool
+  ret name == "terminal"
+      || name == "const"
+      || name == "lazy"
+      || name == "trait"
+      || name == "future"
+      || name == "linear"
+      || name == "final"
+      || name == "mutable"
+      || name == "ambient"
+      || name == "pinnable"
+      || name == "capacity"
 
-fun _adopt(target, entryTy: Spec|None, r)
-  ret match(target)
-    (l: PsLet) => _adoptLet(l, entryTy, r)
-    (o: PStmt) => target
-
-fun _adoptLet(l: PsLet, entryTy: Spec|None, r)
-  let declared = hasDeclaredType(l)
-  let ty = inferType(l.lType, entryTy, declared, r)
-  ret with l(lType = ty, lTypeInferred = declared ? l.lTypeInferred : true)
-
-fun _isKnownLetAttr(n)
-  ret n == "terminal"
-      || n == "const"
-      || n == "lazy"
-      || n == "trait"
-      || n == "future"
-      || n == "linear"
-      || n == "final"
-      || n == "mutable"
-      || n == "ambient"
-      || n == "pinnable"
-      || n == "capacity"
-
-fun checkLet(l: PsLet, r)
-  let bad = _letTypeErr(l, r)
-  ret isEmpty(bad) ? _letSubErrs(l, r) : bad
-
-fun _letTypeErr(l: PsLet, r)
-  ret match(l.lDefault)
-    (d: PExpr) => match(l.lType)
-      (want: Spec) => match(exprType(d, r))
-        (xt: Spec) => triFalse(assignableEq(r, want, xt)) ? oneErr(l.psLine, "Incorrect type") : noErrs()
-        () => noErrs()
+# The error when the initialiser does not fit the written type.
+fun _mismatchErrors(init: PExpr|None, written: Spec|None, lr: PLine, r: Resolver): Set<PErr>
+  ret match(init, written)
+    (value: PExpr, want: Spec) => match(exprType(value, r))
+      (actual: Spec) if triFalse(assignableEq(r, want, actual)) => oneErr(lr, "Incorrect type")
       () => noErrs()
     () => noErrs()
 
-fun _letSubErrs(l: PsLet, r)
-  let err1 = match(l.lDefault)
-    (d: PExpr) => checkExpr(d, r, l.lType)
-    () => noErrs()
-  let err2 = checkSpecOpt(l.lType, r)
-  let whereErr = checkSpecs(l.lWheres, r, noErrs())
-  ret union(err1, union(err2, union(_letAttrErrs(l, r), whereErr)))
-
-fun _letAttrErrs(l: PsLet, r: Resolver) => _bindingAttrErrs(l.lAttrs, l.psLine, l.lDefault)
-
-# The attribute rules every binding shares — a let, and a destructure, which
-# Python's DestructureStatement inherits from LetStatement.check.
-fun _bindingAttrErrs(attrs: List<PAttr>, lr: PLine, init: PExpr|None)
-  ret union(
-      _constErrs(attrs, lr, init),
-      union(
-          _lazyErrs(attrs, lr, init),
-          union(_futureErrs(attrs, lr, init), attrErrs(attrs, _isKnownLetAttr, lr, "a let"))))
-
-# A parameter is a let, so it takes the attributes a let takes and no others —
-# on a function and on a class alike (base.py parameter_attribute_errors). The
-# parameters' own check never reaches them: they are the parameter list's
-# targets.
-fun parameterAttrErrs(params: PStmt): Set<PErr>
-  ret fold(flattenParams(params), noErrs(), (acc, p) => union(acc, _parameterAttrErrsOf(p)))
-
-fun _parameterAttrErrsOf(p: PStmt): Set<PErr>
-  ret match(p)
-    (l: PsLet) => attrErrs(l.lAttrs, _isKnownLetAttr, l.psLine, "a parameter")
-    (o: PStmt) => noErrs()
-
-fun _constErrs(attrs: List<PAttr>, lr: PLine, init: PExpr|None)
-  if !hasAttr(attrs, "const")
-    ret noErrs()
-  let argErr = _attrArgErr(attrs, lr, "const", "[const] takes no arguments")
-  ret _isConstLiteral(init) ? argErr : union(argErr, oneErr(lr, "[const] requires a literal value"))
-
-fun _attrArgErr(attrs: List<PAttr>, lr: PLine, name: String, msg)
-  ret match(attrValueOf(attrs, name))
-    (v: PExpr) => oneErr(lr, msg)
-    () => noErrs()
-
-fun _hasInit(init: PExpr|None)
+fun _valueErrors(init: PExpr|None, written: Spec|None, r: Resolver): Set<PErr>
   ret match(init)
-    (d: PExpr) => true
-    () => false
+    (value: PExpr) => checkExpr(value, r, written)
+    () => noErrs()
 
-fun _isConstLiteral(d: PExpr|None)
-  ret match(d)
-    (x: PExpr) => isLiteralValue(x)
-    () => false
-
-fun _lazyErrs(attrs: List<PAttr>, lr: PLine, init: PExpr|None)
-  if !hasAttr(attrs, "lazy")
-    ret noErrs()
-  let argErr = _attrArgErr(attrs, lr, "lazy", "[lazy] takes no arguments")
-  ret _hasInit(init) ? argErr : union(argErr, oneErr(lr, "[lazy] requires an initialiser"))
-
-fun _futureErrs(attrs: List<PAttr>, lr: PLine, init: PExpr|None)
-  if !hasAttr(attrs, "future")
-    ret noErrs()
-  let argErr = _attrArgErr(attrs, lr, "future", "[future] takes no arguments")
-  let initErr = _hasInit(init) ? noErrs() : oneErr(lr, "[future] requires an initialiser")
-  let bothErr = hasAttr(attrs, "lazy")
-      ? oneErr(
-          lr,
-          "[lazy] and [future] are mutually exclusive — a future IS " + "lazy when the worker pool is busy; pick one")
-      : noErrs()
-  ret union(argErr, union(initErr, bothErr))
+fun checkLet(binding: PsLet, r: Resolver): Set<PErr>
+  let mismatch = _mismatchErrors(binding.lDefault, binding.lType, binding.psLine, r)
+  if !isEmpty(mismatch)
+    ret mismatch
+  ret _valueErrors(binding.lDefault, binding.lType, r)
+      |> (errs) => union(errs, checkSpecOpt(binding.lType, r))
+      |> (errs) => union(errs, _bindingAttributeErrors(binding.lAttrs, binding.psLine, binding.lDefault))
+      |> (errs) => checkSpecs(binding.lWheres, r, errs)
 
 # A destructure inherits the let rules (Python: DestructureStatement extends
 # LetStatement and does not override check).
-fun checkDestructure(d: PsDestructure, r)
-  let typeErr = match(d.dDefault)
-    (x: PExpr) => match(d.dType)
-      (want: Spec) => match(exprType(x, r))
-        (xt: Spec) => triFalse(assignableEq(r, want, xt)) ? oneErr(d.psLine, "Incorrect type") : noErrs()
-        () => noErrs()
-      () => noErrs()
-    () => noErrs()
-  if !isEmpty(typeErr)
-    ret typeErr
-  let err1 = match(d.dDefault)
-    (x: PExpr) => checkExpr(x, r, d.dType)
-    () => noErrs()
-  let futureShape = hasAttr(d.dAttrs, "future")
-      ? oneErr(d.psLine, "[future] applies to a simple let, not a destructuring binding")
-      : noErrs()
-  ret union(err1, union(checkSpecOpt(d.dType, r), union(_bindingAttrErrs(d.dAttrs, d.psLine, d.dDefault), futureShape)))
+fun checkDestructure(destructure: PsDestructure, r: Resolver): Set<PErr>
+  let mismatch = _mismatchErrors(destructure.dDefault, destructure.dType, destructure.psLine, r)
+  if !isEmpty(mismatch)
+    ret mismatch
+
+  fun future(errs: Set<PErr>): Set<PErr>
+    ret hasAttr(destructure.dAttrs, "future")
+        ? union(errs, oneErr(destructure.psLine, "[future] applies to a simple let, not a destructuring binding"))
+        : errs
+
+  ret _valueErrors(destructure.dDefault, destructure.dType, r)
+      |> (errs) => union(errs, checkSpecOpt(destructure.dType, r))
+      |> (errs) => union(errs, _bindingAttributeErrors(destructure.dAttrs, destructure.psLine, destructure.dDefault))
+      |> (errs) => future(errs)
+
+# The attribute rules every binding shares: a let, and a destructure.
+fun _bindingAttributeErrors(attrs: List<PAttr>, lr: PLine, init: PExpr|None): Set<PErr>
+  fun argument(name: String, message: String): Set<PErr>
+    ret attrValueOf(attrs, name) is PExpr ? oneErr(lr, message) : noErrs()
+
+  fun constant(): Set<PErr>
+    if !hasAttr(attrs, "const")
+      ret noErrs()
+    let errs = argument("const", "[const] takes no arguments")
+    ret match(init)
+      (value: PExpr) if isLiteralValue(value) => errs
+      () => union(errs, oneErr(lr, "[const] requires a literal value"))
+
+  # An attribute that needs an initialiser to run later.
+  fun deferred(name: String): Set<PErr>
+    if !hasAttr(attrs, name)
+      ret noErrs()
+    let errs = argument(name, "[" + name + "] takes no arguments")
+    ret init is PExpr ? errs : union(errs, oneErr(lr, "[" + name + "] requires an initialiser"))
+
+  fun exclusive(errs: Set<PErr>): Set<PErr>
+    ret hasAttr(attrs, "future") && hasAttr(attrs, "lazy")
+        ? union(
+            errs,
+            oneErr(
+                lr,
+                "[lazy] and [future] are mutually exclusive — a future IS lazy when the worker pool is busy; pick one"))
+        : errs
+
+  ret constant()
+      |> (errs) => union(errs, deferred("lazy"))
+      |> (errs) => union(errs, deferred("future"))
+      |> (errs) => exclusive(errs)
+      |> (errs) => union(errs, attrErrs(attrs, _isLetAttribute, lr, "a let"))
+
+# A parameter is a let, so it takes the attributes a let takes and no others, on
+# a function and on a class alike (base.py parameter_attribute_errors). The
+# parameters' own check never reaches them: they are the parameter list's
+# targets.
+fun parameterAttrErrs(params: PStmt): Set<PErr>
+  ret fold(
+      flattenParams(params), noErrs(),
+      (errs, param) => match(param)
+        (binding: PsLet) => union(errs, attrErrs(binding.lAttrs, _isLetAttribute, binding.psLine, "a parameter"))
+        () => errs)
+
+
+# ── generate ────────────────────────────────────────────────────────────────
 
 # A [lazy] or [future] let: its initialiser runs on first use (a [future]'s is
 # also posted to the worker pool at bind time).
 fun isDeferredInit(variable: PsLet): Bool
   ret hasAttr(variable.lAttrs, "lazy") || hasAttr(variable.lAttrs, "future")
 
-# `[lazy]` lets are handled out-of-band by genBlockTo's two-phase emission;
-# any other call site is a bug (Python raises RuntimeError).
-fun genLet(l: PsLet, r)
-  if isDeferredInit(l)
+# `[lazy]` lets are handled out-of-band by genBlockTo's two-phase emission; any
+# other call site is a bug (Python raises RuntimeError).
+fun genLet(binding: PsLet, r: Resolver): GBundle
+  if isDeferredInit(binding)
     ret bundleOp1(
         OpAbort(
             Dict(),
             "[lazy] let reached LetStatement.generate directly — only genBlockTo's two-phase emission may generate it"))
-  let exprBundle = withPrefix(genExprToOpt(l.lDefault, r, l.lType), "expr")
-  let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
-  # Leaf to_c_destructure(None) is empty in Python — expr + init only.
+  let value = withPrefix(genExprToOpt(binding.lDefault, r, binding.lType), "expr")
+  let variable = RpStackVar(specGenerateOpt(binding.lType, r), binding.lName)
+  # Leaf to_c_destructure(None) is empty in Python: expr and init only.
   ret bundleJoin(
-      exprBundle,
-      GBundle(list1(sv), arrayOf<Op>(OpMove(Dict(), sv, mustResult(exprBundle), false)), None, List(), List()))
+      value,
+      GBundle(list1(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List()))
 
-# The slot is the TARGETS' tuple type, not the RHS's own (an annotated target
-# may be wider than its entry); the widening itself was inserted at compile.
-fun genDestructure(d: PsDestructure, r)
-  let slotType = _destructureSlotType(d)
-  let exprBundle = withPrefix(genExprToOpt(d.dDefault, r, slotType), "expr")
-  let sv = RpStackVar(specGenerateOpt(slotType, r), d.dName)
-  let initBundle = GBundle(
-      list1(sv), arrayOf<Op>(OpMove(Dict(), sv, mustResult(exprBundle), false)), None, List(), List())
-  # sv is at the un-prefixed root of initBundle; pass it directly as the
+# The slot is the TARGETS' tuple type, not the RHS's own (an annotated target may
+# be wider than its entry); the widening itself was inserted at compile.
+fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
+  # Any entry without a type falls back to the declared one. get_type itself
+  # never falls back: a NESTED destructure entry contributes its plain tuple
+  # type.
+  fun slotType(): Spec|None
+    let entries = map(destructure.dTargets, dTargetEntry)
+    ret any(entries, (entry) => entry.seType is None) ? destructure.dType : STuple(noLine, entries)
+
+  let slot = slotType()
+  let value = withPrefix(genExprToOpt(destructure.dDefault, r, slot), "expr")
+  let variable = RpStackVar(specGenerateOpt(slot, r), destructure.dName)
+  let initial = GBundle(
+      list1(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List())
+  # The variable is at the un-prefixed root of `initial`; pass it directly as the
   # destructure root rather than predicting a renamed name.
-  ret bundleJoin(exprBundle, bundleJoin(initBundle, withPrefix(toCDestructureTargets(d, sv, r), "unpack")))
-
-# Python: slot_type = self.get_type(); any entry with no type → fall back to
-# declared_type. get_type itself never falls back — a NESTED destructure entry
-# contributes its plain tuple type.
-fun _destructureSlotType(d: PsDestructure)
-  let entries = map(d.dTargets, dTargetEntry)
-  ret any(entries, (e2) => e2.seType is None) ? d.dType : STuple(noLine, entries)
+  ret withPrefix(toCDestructureTargets(destructure, variable, r), "unpack")
+      |> (unpacked) => bundleJoin(initial, unpacked)
+      |> (bound) => bundleJoin(value, bound)
