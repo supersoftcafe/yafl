@@ -56,6 +56,7 @@ import System::Containers
 import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::Trim
 import Bootstrap::StdlibCandidates
@@ -326,7 +327,7 @@ fun _edge(flow: _SyncFlow, edges: _Edges, sources: List<String>|None, destinatio
 # Every function-typed leaf of `target` reads the same leaf of `value`.
 fun _assign(flow: _SyncFlow, edges: _Edges, function: String, target: RParam, value: RParam): _Edges
   ret fold(
-      _funPaths(rpGetType(target)), edges,
+      _funPaths(getType(target)), edges,
       (acc, path) => _edge(flow, acc, _sources(flow, function, value, path), _location(flow, function, target, path)))
 
 # A worklist: each node taken pushes its dependents not yet fallen. Each node
@@ -494,7 +495,7 @@ fun _buildFlow(app: CgApp): _Solved
       () => grouped
     ret match(call.callRegister)
       (register: RParam) => fold(
-          _funPaths(rpGetType(register)), fed,
+          _funPaths(getType(register)), fed,
           (acc, path) => _edge(flow, acc, resultNodes(path), _location(flow, function, register, path)))
       () => fed
 
@@ -505,7 +506,7 @@ fun _buildFlow(app: CgApp): _Solved
       (phi: OpPhi) => fold(
           phi.phiSources, edges, (acc, source) => _assign(flow, acc, function, phi.phiTarget, source.sourceValue))
       (returned: OpReturn) => fold(
-          _funPaths(rpGetType(returned.returnValue)), edges,
+          _funPaths(getType(returned.returnValue)), edges,
           (acc, path) => _edge(
               flow, acc, _sources(flow, function, returned.returnValue, path), _resultNode(function, path)))
       # Any other op that defines a variable holding a function is not
@@ -513,7 +514,7 @@ fun _buildFlow(app: CgApp): _Solved
       () => fold(
           opGetLiveVars(op).writes, edges,
           (acc, written) => fallAll(
-              acc, rpGetType(written), (path) => _variableNode(function, stackVarName(written), path)))
+              acc, getType(written), (path) => _variableNode(function, stackVarName(written), path)))
 
   fun functionEdges(edges: _Edges, function: CgFunction): _Edges
     let name = function.fnName
@@ -545,7 +546,7 @@ fun _buildFlow(app: CgApp): _Solved
       (object: String, struct: RpNewStruct) => fold(
           struct.values, edges,
           (acc, field) => fold(
-              _funPaths(rpGetType(field.value)), acc,
+              _funPaths(getType(field.value)), acc,
               (inner, path) => _edge(
                   flow, inner, _sources(flow, "", field.value, path), _fieldNode(flow, object, field.name, path))))
       (_, init: RParam) => _assign(flow, edges, "", RpGlobalVar(variable.globalType, variable.globalName), init)

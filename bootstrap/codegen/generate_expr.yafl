@@ -54,6 +54,7 @@ import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes
 
@@ -118,7 +119,7 @@ fun bundleJoinAll(bs: List<GBundle>) => fold(bs, emptyBundle(), bundleJoin)
 # carries a value" as an invariant Python's static typing enforced (result_var
 # is read unconditionally). Matches the rest of this codebase's convention for
 # a Python invariant with no YAFL exception to express it: fall back to a
-# harmless placeholder rather than crash (see e.g. rpStructFieldTypeSpecial).
+# harmless placeholder rather than crash (see getType).
 fun mustResult(b: GBundle): RParam => match(b.gbResult)
   (v: RParam) => v
   ()          => RpNullPointer()   # unreachable given a converged AST
@@ -129,17 +130,18 @@ fun mustResult(b: GBundle): RParam => match(b.gbResult)
 fun withPrefix(b, prefix): GBundle => length(prefix) == 0 ? b : withPrefixNonEmpty(b, prefix)
 
 fun withPrefixNonEmpty(b: GBundle, prefix)
-  let varRenames = map(b.gbStackVars, (sv) => RpRename(stackVarName(sv), attachPrefix(prefix, stackVarName(sv))))
-  let labelRenames = opLabelRenames(b.gbOps, prefix, List())
-  let renames = concat(varRenames, labelRenames)
+  # A StackVar's new name wins over a Label's of the same name.
+  let renames = fold(
+      b.gbStackVars, opLabelRenames(b.gbOps, prefix, Dict()),
+      (acc, sv) => put(acc, stackVarName(sv), attachPrefix(prefix, stackVarName(sv))))
   ret isEmpty(renames)
     ? b
-    : with b(gbStackVars = map(b.gbStackVars, (sv) => rpRenameVars(sv, renames)),
+    : with b(gbStackVars = map(b.gbStackVars, (sv) => renameVars(sv, renames)),
              gbOps = map(b.gbOps, (op) => opRenameVars(op, renames)),
              gbResult = renameResultOpt(b.gbResult, renames))
 
-fun renameResultOpt(v: RParam|None, renames: List<RpRename>) => match(v)
-  (rv: RParam) => rpRenameVars(rv, renames)
+fun renameResultOpt(v: RParam|None, renames: Dict<String, String>) => match(v)
+  (rv: RParam) => renameVars(rv, renames)
   ()            => None
 
 fun attachPrefix(prefix, name) => contains(name, "@") || name == "this" ? name : prefix + "/" + name
@@ -148,11 +150,11 @@ fun stackVarName(sv): String => match(sv)
   (s2: RpStackVar) => s2.name
   (o: RParam)      => ""   # unreachable: gbStackVars only ever holds RpStackVar
 
-fun opLabelRenames(ops: Array<Op>, prefix, acc: List<RpRename>) =>
+fun opLabelRenames(ops: Array<Op>, prefix, acc: Dict<String, String>) =>
   fold(ops, acc, (a, x) => opLabelRenamesStep(a, x, prefix))
 
-fun opLabelRenamesStep(a: List<RpRename>, x: Op, prefix) => match(x)
-  (lb: OpLabel) => append(a, RpRename(lb.labelName, attachPrefix(prefix, lb.labelName)))
+fun opLabelRenamesStep(a: Dict<String, String>, x: Op, prefix) => match(x)
+  (lb: OpLabel) => put(a, lb.labelName, attachPrefix(prefix, lb.labelName))
   (o: Op) => a
 
 # Mirrors ternary.py/block.py's local `_bottom`/match.py's control-transfer
@@ -837,7 +839,7 @@ fun stmtDiverges(st) => match(st)
 
 fun genLoop(lp: PeLoop, r, expected: Spec|None): GBundle
   let paramRefs = map(lp.loopParams, (p) => mustResult(genExpr(p, r)))
-  let paramCTypes = map(paramRefs, rpGetType)
+  let paramCTypes = map(paramRefs, getType)
   let paramSpecs = map(lp.loopParams, (p) => exprTypeForceSpec(p, r))
   let tag = match(head(lp.loopParams))
     (p0: PExpr) => loopParamName(p0)
@@ -845,7 +847,7 @@ fun genLoop(lp: PeLoop, r, expected: Spec|None): GBundle
   let frame = FrLoop(tag, paramCTypes, paramSpecs)
   let bodyBundle = genExprTo(lp.loopBody, RGen(r, frame), expected)
   let lv = map(lp.loopParams, (p) => LoopRename(loopParamName(p), "loopvar$" + loopParamName(p)))
-  let renames = map(lv, (pr) => RpRename(pr.lrOld, pr.lrNew))
+  let renames = fold(lv, Dict<String, String>(), (acc, pr) => put(acc, pr.lrOld, pr.lrNew))
   # Python's `body_renamed`, and the bundle this function finally returns,
   # BOTH omit recur_sources/exit_sources (OperationBundle's defaults: empty) —
   # a [tail] loop consumes every recur back-edge into its head Phi here, and a
@@ -854,7 +856,7 @@ fun genLoop(lp: PeLoop, r, expected: Spec|None): GBundle
   # see genBlockAssemble{Unit,Valued}), so nothing legitimately survives to
   # this point in a well-formed program — matched exactly rather than
   # "helpfully" propagated.
-  let bodyRenamed = GBundle(map(bodyBundle.gbStackVars, (sv) => rpRenameVars(sv, renames)),
+  let bodyRenamed = GBundle(map(bodyBundle.gbStackVars, (sv) => renameVars(sv, renames)),
                             map(bodyBundle.gbOps, (op) => opRenameVars(op, renames)),
                             renameResultOpt(bodyBundle.gbResult, renames),
                             List(), List())
@@ -923,7 +925,7 @@ fun forceNthRename(l: List<LoopRename>, i) => match(listAt(l, i))
 # this port has no exception mechanism this deep and falls back to the
 # unconverted bundle instead, matching this codebase's existing convention
 # for "Python raises, the port needs a total function" (e.g.
-# rpStructFieldTypeSpecial) — a real violation surfaces as a C type mismatch
+# getType) — a real violation surfaces as a C type mismatch
 # downstream rather than a clean compiler-internal error message.
 fun genExprToDefault(x, r, expected: Spec|None) => genExpr(x, r)
 

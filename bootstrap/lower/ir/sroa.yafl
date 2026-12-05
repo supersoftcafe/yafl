@@ -15,6 +15,7 @@ import System::Containers
 
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
@@ -79,21 +80,17 @@ fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Spli
       (:OpCall) => true
       () => false
 
-  fun structFields(type: CgType): List<CgField>
-    ret match(type)
-      (struct: CgStruct) => struct.fields
-      (struct: CgImmediateStruct) => struct.fields
-      () => List()
-
   fun considerSite(splittable: Dict<String, _Split>, name: String, site: _Site): Dict<String, _Split>
     # Only plain non-empty structs — never the async TaskWrapper ABI, which
     # async lowering owns and reshapes.
-    let fields = structFields(rpGetType(site.variable))
+    let fields = structFieldsOrEmpty(getType(site.variable))
     let projected = get(reads.projections, name) ?? Dict<String, Int>()
     let projections = fold(keys(projected), 0, (total, field) => total + countOf(projected, field))
     let count = countOf(reads.locals, name)
     if isEmpty(fields) || count == 0 || count != projections || !definedPlainly(function.fnOps[site.index])
       ret splittable
+    let fieldTypes = fold(
+        fields, Dict<String, CgType>(), (types, field) => put(types, field.fieldName, field.fieldType))
     ret put(
         splittable, name,
         _Split(
@@ -101,7 +98,7 @@ fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Spli
             fold(
                 keys(projected), Dict<String, RParam>(),
                 (locals, field) => put(
-                    locals, field, RpStackVar(rpStructFieldLookup(fields, field), name + "$" + field)))))
+                    locals, field, RpStackVar(get(fieldTypes, field) ?? CgVoid(), name + "$" + field)))))
 
   fun consider(splittable: Dict<String, _Split>, name: String): Dict<String, _Split>
     if contains(definitions.multiple, name) || contains(done, name)
@@ -158,6 +155,6 @@ fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
             fields,
             map(
                 fieldsOf(split),
-                (field) => localOf(split, field) |> (local) => CgField(stackVarName(local), rpGetType(local))))
+                (field) => localOf(split, field) |> (local) => CgField(stackVarName(local), getType(local))))
         () => fields)
   ret cgFunctionWith(function, ops, CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), newFields)))

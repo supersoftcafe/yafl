@@ -19,6 +19,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
@@ -49,7 +50,7 @@ fun _withoutUnusedLocals(function: CgFunction): CgFunction
       () => names
 
   fun mentioned(names: Set<String>, op: Op): Set<String>
-    ret fold(opAllParams(op), names, (acc, param) => fold(rpFlatten(param, true), acc, addLocal))
+    ret fold(opAllParams(op), names, (acc, param) => fold(flatten(param, true), acc, addLocal))
         |> (reads) => fold(values(op.opSavedVars), reads, addLocal)
         |> (saved) => fold(opTargets(op), saved, addLocal)
 
@@ -167,9 +168,9 @@ fun _copyPropagate(function: CgFunction): CgFunction
     ret function
   let eliminated = keys(aliases)
   let renames = fold(
-      eliminated, List<RpRename>(),
+      eliminated, Dict<String, String>(),
       (acc, name) => match(get(aliases, name))
-        (source: RpStackVar) => prepend(RpRename(name, resolved(source, Set()).name), acc)
+        (source: RpStackVar) => put(acc, name, resolved(source, Set()).name)
         () => acc)
   # The target is checked BEFORE renaming: a write to an eliminated local
   # (null-init or the copy itself) drops entirely.
@@ -190,7 +191,7 @@ class [final] _Available(expression: RParam, holder: RpStackVar)
 # The walk's accumulator. ops is the rewritten op stream — instruction order —
 # so it is an Array. renames is applied by name, eliminated is
 # membership-tested, and available is searched for a matching expression.
-class [final] _Cse(renames: List<RpRename>, available: List<_Available>, eliminated: Set<String>, ops: Array<Op>)
+class [final] _Cse(renames: Dict<String, String>, available: List<_Available>, eliminated: Set<String>, ops: Array<Op>)
 
 fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
   # Locals written more than once are not SSA-stable: aliasing another local
@@ -208,7 +209,7 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
   fun eligible(param: RParam): Bool
     ret match(param)
       (:RpStackVar|RpGlobalVar|RpGlobalFunction) => false
-      () => !rpTest(
+      () => !test(
           param,
           (inner) => match(inner)
             (local: RpStackVar) => contains(multiWrite, local.name)
@@ -222,7 +223,7 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
   # values remain valid.
   fun invalidated(available: List<_Available>): List<_Available>
     ret filter(
-        available, (entry) => !rpTest(entry.expression, (inner) => inner is RpStructField|RpObjectField|RpArrayElement))
+        available, (entry) => !test(entry.expression, (inner) => inner is RpStructField|RpObjectField|RpArrayElement))
 
   # A duplicate computation aliases this single-write local to the one that
   # already holds the value, and is not emitted.
@@ -231,8 +232,7 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
     let holder = cacheable ? firstWhere(acc.available, (entry) => eqRParam(entry.expression, move.moveSource)) : None
     ret match(holder)
       (found: _Available) => with acc(
-          renames = prepend(RpRename(target.name, found.holder.name), acc.renames),
-          eliminated = add(acc.eliminated, target.name))
+          renames = put(acc.renames, target.name, found.holder.name), eliminated = add(acc.eliminated, target.name))
       () => with acc(
           available = cacheable ? prepend(_Available(move.moveSource, target), acc.available) : acc.available,
           ops = push<Op>(acc.ops, move))
@@ -250,7 +250,7 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
           available = invalidated(acc.available), ops = push(acc.ops, op))
       () => with acc(ops = push(acc.ops, op))
 
-  let result = fold(function.fnOps, _Cse(List(), List(), Set(), Array<Op>()), step)
+  let result = fold(function.fnOps, _Cse(Dict(), List(), Set(), Array<Op>()), step)
   if isEmpty(result.eliminated)
     ret function
   ret cgFunctionWith(

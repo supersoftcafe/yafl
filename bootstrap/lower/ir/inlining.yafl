@@ -12,6 +12,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::Trim
 import Bootstrap::StdlibCandidates
@@ -55,8 +56,9 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
     let params = structFieldsOrEmpty(target.fnParams)
     let fields = concat(params, structFieldsOrEmpty(target.fnStackVars))
     let prefix = "inl" + uniqueId + "$"
-    let renames = concat(
-        map(fields, (field) => RpRename(field.fieldName, prefix + field.fieldName)), labelRenames(target.fnOps, prefix))
+    # A local's new name wins over a Label's of the same name.
+    let renames = fold(
+        fields, labelRenames(target.fnOps, prefix), (acc, field) => put(acc, field.fieldName, prefix + field.fieldName))
     let endLabel = "inl" + uniqueId + "end"
     let firstReturn = firstReturnFrom(target.fnOps, 0)
     let fallsOut = match(firstReturn)
@@ -72,11 +74,11 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
   fun [tail] firstReturnFrom(ops: Array<Op>, index: Int): Int|None
     ret sizeAtMost(ops, index) ? None : ops[index] is OpReturn ? index : firstReturnFrom(ops, index + 1)
 
-  fun labelRenames(ops: Array<Op>, prefix: String): List<RpRename>
+  fun labelRenames(ops: Array<Op>, prefix: String): Dict<String, String>
     ret fold(
-        ops, List<RpRename>(),
+        ops, Dict<String, String>(),
         (renames, op) => match(op)
-          (label: OpLabel) => append(renames, RpRename(label.labelName, prefix + label.labelName))
+          (label: OpLabel) => put(renames, label.labelName, prefix + label.labelName)
           () => renames)
 
   # The renamed StackVar for a callee param or local: its declared type and
@@ -100,7 +102,8 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
         (out, arg, param) => push<Op>(
             out, OpMove(Dict(), mappedVar(fields, param.fieldName, prefix), arg.value, false)))
 
-  fun bodyOp(op: Op, call: OpCall, renames: List<RpRename>, endLabel: String, fallsOut: Bool, ops: Array<Op>): Array<Op>
+  fun bodyOp(op: Op, call: OpCall, renames: Dict<String, String>, endLabel: String, fallsOut: Bool,
+      ops: Array<Op>): Array<Op>
     ret match(op)
       (returned: OpReturn) => returnMove(returned, call, renames, ops)
           |> (moved) => fallsOut ? moved : push<Op>(moved, OpJump(Dict(), endLabel))
@@ -108,9 +111,9 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
           ops, opRenameVars(with tailCall(callMusttail = false), renames))
       () => push<Op>(ops, opRenameVars(op, renames))
 
-  fun returnMove(returned: OpReturn, call: OpCall, renames: List<RpRename>, ops: Array<Op>): Array<Op>
+  fun returnMove(returned: OpReturn, call: OpCall, renames: Dict<String, String>, ops: Array<Op>): Array<Op>
     ret match(call.callRegister)
-      (register: RParam) => push<Op>(ops, OpMove(Dict(), register, rpRenameVars(returned.returnValue, renames), false))
+      (register: RParam) => push<Op>(ops, OpMove(Dict(), register, renameVars(returned.returnValue, renames), false))
       () => ops
 
   if function.fnName == "__entrypoint__" || function.fnBypassAsync

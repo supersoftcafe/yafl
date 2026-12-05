@@ -5,6 +5,7 @@ import System::Containers
 
 import Bootstrap::Codegen
 import Bootstrap::Codegen::Tools
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
@@ -104,16 +105,16 @@ fun opTestParamsCallRegister(register: RParam|None, pred) => match(register)
 # ── all_params() ─────────────────────────────────────────────────────────────
 
 fun opAllParams(op) => match(op)
-  (x: OpMove) => concat(rpFlatten(x.moveTarget, false), rpFlatten(x.moveSource, true))
-  (x: OpJumpIf) => rpFlatten(x.jumpIfCondition, true)
+  (x: OpMove) => concat(flatten(x.moveTarget, false), flatten(x.moveSource, true))
+  (x: OpJumpIf) => flatten(x.jumpIfCondition, true)
   (x: OpIfTask) => opAllParamsIfTask(x)
-  (x: OpAssertNotTask) => rpFlatten(x.antCondition, true)
-  (x: OpSwitchJump) => rpFlatten(x.switchCondition, true)
+  (x: OpAssertNotTask) => flatten(x.antCondition, true)
+  (x: OpSwitchJump) => flatten(x.switchCondition, true)
   (x: OpNewObject) => opAllParamsNewObject(x)
   (x: OpCall) => opAllParamsCall(x)
-  (x: OpReturn) => rpFlatten(x.returnValue, true)
+  (x: OpReturn) => flatten(x.returnValue, true)
   (x: OpPhi) => opAllParamsPhi(x)
-  (x: OpAwait) => concat(rpFlatten(x.awaitRegister, false), rpFlatten(x.awaitSource, true))
+  (x: OpAwait) => concat(flatten(x.awaitRegister, false), flatten(x.awaitSource, true))
   (x: OpLabel)      => List()
   (x: OpJump)       => List()
   (x: OpReturnVoid) => List()
@@ -122,83 +123,83 @@ fun opAllParams(op) => match(op)
   (x: OpProfLeave)  => List()
 
 fun opAllParamsIfTask(x: OpIfTask)
-  ret concat(concat(rpFlatten(x.taskCondition, true), rpFlatten(x.taskSource, true)),
-              concat(rpFlatten(x.taskLhs, false), rpFlatten(x.callIdLhs, false)))
+  ret concat(concat(flatten(x.taskCondition, true), flatten(x.taskSource, true)),
+              concat(flatten(x.taskLhs, false), flatten(x.callIdLhs, false)))
 
 fun opAllParamsNewObject(x: OpNewObject)
-  ret concat(rpFlatten(x.newObjRegister, false), rpFlattenOpt(x.newObjSize, true))
+  ret concat(flatten(x.newObjRegister, false), flatMap(listOf(x.newObjSize), (size) => flatten(size, true)))
 
 fun opAllParamsCall(x: OpCall)
-  ret concat(concat(rpFlatten(x.callFunction, true), rpFlatten(x.callParameters, true)),
+  ret concat(concat(flatten(x.callFunction, true), flatten(x.callParameters, true)),
               opAllParamsCallRegister(x.callRegister))
 
 fun opAllParamsCallRegister(register: RParam|None) => match(register)
-  (r: RParam) => rpFlatten(r, false)
+  (r: RParam) => flatten(r, false)
   ()          => List()
 
 fun opAllParamsPhi(x: OpPhi)
-  let sourceParams = fold(x.phiSources, List(), (acc, s) => concat(acc, rpFlatten(s.sourceValue, true)))
-  ret concat(sourceParams, rpFlatten(x.phiTarget, false))
+  let sourceParams = fold(x.phiSources, List(), (acc, s) => concat(acc, flatten(s.sourceValue, true)))
+  ret concat(sourceParams, flatten(x.phiTarget, false))
 
 # ── rename_vars(renames) ─────────────────────────────────────────────────────
 
-fun opRenameVars(op, renames: List<RpRename>) => match(op)
-  (x: OpLabel) => with x(labelName = renameLookup(renames, x.labelName))
-  (x: OpMove) => with x(moveTarget = rpRenameVars(x.moveTarget, renames),
-                        moveSource = rpRenameVars(x.moveSource, renames))
-  (x: OpJump) => with x(jumpName = renameLookup(renames, x.jumpName))
-  (x: OpJumpIf) => with x(jumpIfLabel = renameLookup(renames, x.jumpIfLabel),
-                          jumpIfCondition = rpRenameVars(x.jumpIfCondition, renames))
-  (x: OpIfTask) => with x(taskCondition = rpRenameVars(x.taskCondition, renames),
-                          taskSource = rpRenameVars(x.taskSource, renames),
-                          taskLhs = rpRenameVars(x.taskLhs, renames),
-                          callIdLhs = rpRenameVars(x.callIdLhs, renames),
-                          taskTarget = renameLookup(renames, x.taskTarget))
-  (x: OpAssertNotTask) => with x(antCondition = rpRenameVars(x.antCondition, renames))
-  (x: OpSwitchJump) => with x(switchCondition = rpRenameVars(x.switchCondition, renames),
-                              switchCases = map(x.switchCases, (c) => with c(caseLabel = renameLookup(renames, c.caseLabel))))
-  (x: OpNewObject) => with x(newObjRegister = rpRenameVars(x.newObjRegister, renames),
-                             newObjSize = rpRenameVarsOpt(x.newObjSize, renames))
-  (x: OpCall) => with x(callFunction = rpRenameVars(x.callFunction, renames),
-                        callParameters = rpRenameVars(x.callParameters, renames),
+fun opRenameVars(op, renames: Dict<String, String>) => match(op)
+  (x: OpLabel) => with x(labelName = (get(renames, x.labelName) ?? x.labelName))
+  (x: OpMove) => with x(moveTarget = renameVars(x.moveTarget, renames),
+                        moveSource = renameVars(x.moveSource, renames))
+  (x: OpJump) => with x(jumpName = (get(renames, x.jumpName) ?? x.jumpName))
+  (x: OpJumpIf) => with x(jumpIfLabel = (get(renames, x.jumpIfLabel) ?? x.jumpIfLabel),
+                          jumpIfCondition = renameVars(x.jumpIfCondition, renames))
+  (x: OpIfTask) => with x(taskCondition = renameVars(x.taskCondition, renames),
+                          taskSource = renameVars(x.taskSource, renames),
+                          taskLhs = renameVars(x.taskLhs, renames),
+                          callIdLhs = renameVars(x.callIdLhs, renames),
+                          taskTarget = (get(renames, x.taskTarget) ?? x.taskTarget))
+  (x: OpAssertNotTask) => with x(antCondition = renameVars(x.antCondition, renames))
+  (x: OpSwitchJump) => with x(switchCondition = renameVars(x.switchCondition, renames),
+                              switchCases = map(x.switchCases, (c) => with c(caseLabel = (get(renames, c.caseLabel) ?? c.caseLabel))))
+  (x: OpNewObject) => with x(newObjRegister = renameVars(x.newObjRegister, renames),
+                             newObjSize = opRenameVarsOpt(x.newObjSize, renames))
+  (x: OpCall) => with x(callFunction = renameVars(x.callFunction, renames),
+                        callParameters = renameVars(x.callParameters, renames),
                         callRegister = opRenameVarsOpt(x.callRegister, renames))
-  (x: OpAwait) => with x(awaitRegister = rpRenameVars(x.awaitRegister, renames),
-                         awaitSource   = rpRenameVars(x.awaitSource, renames))
-  (x: OpReturn) => with x(returnValue = rpRenameVars(x.returnValue, renames))
-  (x: OpPhi) => with x(phiTarget = rpRenameVars(x.phiTarget, renames),
-                       phiSources = map(x.phiSources, (s) => OpPhiSource(renameLookup(renames, s.sourceLabel), rpRenameVars(s.sourceValue, renames))))
+  (x: OpAwait) => with x(awaitRegister = renameVars(x.awaitRegister, renames),
+                         awaitSource   = renameVars(x.awaitSource, renames))
+  (x: OpReturn) => with x(returnValue = renameVars(x.returnValue, renames))
+  (x: OpPhi) => with x(phiTarget = renameVars(x.phiTarget, renames),
+                       phiSources = map(x.phiSources, (s) => OpPhiSource((get(renames, s.sourceLabel) ?? s.sourceLabel), renameVars(s.sourceValue, renames))))
   (x: OpReturnVoid) => op
   (x: OpAbort)      => op
   (x: OpProfEnter)  => op
   (x: OpProfLeave)  => op
 
-fun opRenameVarsOpt(o: RParam|None, renames: List<RpRename>) => match(o)
-  (v: RParam) => rpRenameVars(v, renames)
+fun opRenameVarsOpt(o: RParam|None, renames: Dict<String, String>) => match(o)
+  (v: RParam) => renameVars(v, renames)
   ()          => None
 
 # ── replace_params(replacer) ─────────────────────────────────────────────────
 
 fun opReplaceParams(op: Op, replacer: (:RParam): RParam): Op => match(op)
-  (x: OpMove) => with x(moveTarget = rpReplaceParams(x.moveTarget, replacer),
-                        moveSource = rpReplaceParams(x.moveSource, replacer))
-  (x: OpJumpIf) => with x(jumpIfCondition = rpReplaceParams(x.jumpIfCondition, replacer))
-  (x: OpIfTask) => with x(taskCondition = rpReplaceParams(x.taskCondition, replacer),
-                          taskSource    = rpReplaceParams(x.taskSource, replacer),
-                          taskLhs       = rpReplaceParams(x.taskLhs, replacer),
-                          callIdLhs     = rpReplaceParams(x.callIdLhs, replacer))
-  (x: OpAssertNotTask) => with x(antCondition = rpReplaceParams(x.antCondition, replacer))
-  (x: OpSwitchJump) => with x(switchCondition = rpReplaceParams(x.switchCondition, replacer))
-  (x: OpNewObject) => with x(newObjRegister = rpReplaceParams(x.newObjRegister, replacer),
-                             newObjSize     = rpReplaceParamsOpt(x.newObjSize, replacer))
-  (x: OpCall) => with x(callFunction   = rpReplaceParams(x.callFunction, replacer),
-                        callParameters = rpReplaceParams(x.callParameters, replacer),
+  (x: OpMove) => with x(moveTarget = replaceParams(x.moveTarget, replacer),
+                        moveSource = replaceParams(x.moveSource, replacer))
+  (x: OpJumpIf) => with x(jumpIfCondition = replaceParams(x.jumpIfCondition, replacer))
+  (x: OpIfTask) => with x(taskCondition = replaceParams(x.taskCondition, replacer),
+                          taskSource    = replaceParams(x.taskSource, replacer),
+                          taskLhs       = replaceParams(x.taskLhs, replacer),
+                          callIdLhs     = replaceParams(x.callIdLhs, replacer))
+  (x: OpAssertNotTask) => with x(antCondition = replaceParams(x.antCondition, replacer))
+  (x: OpSwitchJump) => with x(switchCondition = replaceParams(x.switchCondition, replacer))
+  (x: OpNewObject) => with x(newObjRegister = replaceParams(x.newObjRegister, replacer),
+                             newObjSize     = opReplaceParamsOpt(x.newObjSize, replacer))
+  (x: OpCall) => with x(callFunction   = replaceParams(x.callFunction, replacer),
+                        callParameters = replaceParams(x.callParameters, replacer),
                         callRegister   = opReplaceParamsOpt(x.callRegister, replacer))
-  (x: OpReturn) => with x(returnValue = rpReplaceParams(x.returnValue, replacer))
-  (x: OpAwait) => with x(awaitRegister = rpReplaceParams(x.awaitRegister, replacer),
-                         awaitSource   = rpReplaceParams(x.awaitSource, replacer))
+  (x: OpReturn) => with x(returnValue = replaceParams(x.returnValue, replacer))
+  (x: OpAwait) => with x(awaitRegister = replaceParams(x.awaitRegister, replacer),
+                         awaitSource   = replaceParams(x.awaitSource, replacer))
   (x: OpPhi) => with x(phiTarget = replacer(x.phiTarget),
                        phiSources = map(x.phiSources,
-                                        (s) => with s(sourceValue = rpReplaceParams(s.sourceValue, replacer))))
+                                        (s) => with s(sourceValue = replaceParams(s.sourceValue, replacer))))
   (x: OpLabel)      => op
   (x: OpJump)       => op
   (x: OpReturnVoid) => op
@@ -207,20 +208,20 @@ fun opReplaceParams(op: Op, replacer: (:RParam): RParam): Op => match(op)
   (x: OpProfLeave)  => op
 
 fun opReplaceParamsOpt(o: RParam|None, replacer): RParam|None => match(o)
-  (v: RParam) => rpReplaceParams(v, replacer)
+  (v: RParam) => replaceParams(v, replacer)
   ()          => None
 
 # ── get_live_vars() -> (reads, writes) ──────────────────────────────────────
 
 fun opGetLiveVars(op): (reads: List<RParam>, writes: List<RParam>) => match(op)
   (x: OpMove) => opGetLiveVarsMove(x)
-  (x: OpJumpIf) => (rpGetLiveVars(x.jumpIfCondition), List())
-  (x: OpIfTask) => (rpStackVarUnion(rpGetLiveVars(x.taskCondition), rpGetLiveVars(x.taskSource)), List())
-  (x: OpAssertNotTask) => (rpGetLiveVars(x.antCondition), List())
-  (x: OpSwitchJump) => (rpGetLiveVars(x.switchCondition), List())
+  (x: OpJumpIf) => (getLiveVars(x.jumpIfCondition), List())
+  (x: OpIfTask) => (unionLiveVars(getLiveVars(x.taskCondition), getLiveVars(x.taskSource)), List())
+  (x: OpAssertNotTask) => (getLiveVars(x.antCondition), List())
+  (x: OpSwitchJump) => (getLiveVars(x.switchCondition), List())
   (x: OpNewObject) => opGetLiveVarsNewObject(x)
   (x: OpCall) => opGetLiveVarsCall(x)
-  (x: OpReturn) => (rpGetLiveVars(x.returnValue), List())
+  (x: OpReturn) => (getLiveVars(x.returnValue), List())
   (x: OpPhi) => opGetLiveVarsPhi(x)
   (x: OpAwait) => (list1(x.awaitSource), list1(x.awaitRegister))
   (x: OpLabel)      => (List(), List())
@@ -231,34 +232,34 @@ fun opGetLiveVars(op): (reads: List<RParam>, writes: List<RParam>) => match(op)
   (x: OpProfLeave)  => (List(), List())
 
 fun opGetLiveVarsMove(x: OpMove): (reads: List<RParam>, writes: List<RParam>)
-  let live = rpGetLiveVars(x.moveSource)
+  let live = getLiveVars(x.moveSource)
   ret match(x.moveTarget)
     (sv: RpStackVar) => (live, list1(x.moveTarget))
-    (o: RParam)      => (rpStackVarUnion(live, rpGetLiveVars(x.moveTarget)), List())
+    (o: RParam)      => (unionLiveVars(live, getLiveVars(x.moveTarget)), List())
 
 fun opGetLiveVarsNewObject(x: OpNewObject): (reads: List<RParam>, writes: List<RParam>)
-  let live = rpGetLiveVarsOpt(x.newObjSize)
+  let live = flatMap(listOf(x.newObjSize), getLiveVars)
   ret match(x.newObjRegister)
     (sv: RpStackVar) => (live, list1(x.newObjRegister))
-    (o: RParam)      => (rpStackVarUnion(live, rpGetLiveVars(x.newObjRegister)), List())
+    (o: RParam)      => (unionLiveVars(live, getLiveVars(x.newObjRegister)), List())
 
 fun opGetLiveVarsCall(x: OpCall): (reads: List<RParam>, writes: List<RParam>)
-  let live = rpStackVarUnion(rpGetLiveVars(x.callFunction), rpGetLiveVars(x.callParameters))
+  let live = unionLiveVars(getLiveVars(x.callFunction), getLiveVars(x.callParameters))
   ret match(x.callRegister)
     (r: RParam) => opGetLiveVarsCallRegister(live, r)
     ()           => (live, List())
 
 fun opGetLiveVarsCallRegister(live: List<RParam>, r): (reads: List<RParam>, writes: List<RParam>)
-  let dead = rpGetLiveVars(r)
+  let dead = getLiveVars(r)
   ret match(r)
     (sv: RpStackVar) => (live, dead)
-    (o: RParam)       => (rpStackVarUnion(live, dead), List())
+    (o: RParam)       => (unionLiveVars(live, dead), List())
 
 fun opGetLiveVarsPhi(x: OpPhi): (reads: List<RParam>, writes: List<RParam>)
-  let reads = fold(x.phiSources, List(), (acc, s) => rpStackVarUnion(acc, rpGetLiveVars(s.sourceValue)))
+  let reads = fold(x.phiSources, List(), (acc, s) => unionLiveVars(acc, getLiveVars(s.sourceValue)))
   ret match(x.phiTarget)
     (sv: RpStackVar) => (reads, list1(x.phiTarget))
-    (o: RParam)      => (rpStackVarUnion(reads, rpGetLiveVars(x.phiTarget)), List())
+    (o: RParam)      => (unionLiveVars(reads, getLiveVars(x.phiTarget)), List())
 
 # ── falls_through() / branch_targets() ──────────────────────────────────────
 
@@ -337,7 +338,7 @@ fun opIsDirectCall(x: OpCall) => match(x.callFunction)
 
 # Every function the called value can hold provably never suspends
 # (CgFuncPointer.fpSync, set by sync_inference.yafl).
-fun opCallIsSync(x: OpCall) => match(rpGetType(x.callFunction))
+fun opCallIsSync(x: OpCall) => match(getType(x.callFunction))
   (fp: CgFuncPointer) => fp.fpSync
   (o: CgType)         => false
 
@@ -366,20 +367,20 @@ fun opToC(op, cache: TypeCache): (text: String, cache: TypeCache) => match(op)
   (x: OpProfLeave) => ("    yafl_prof_leave();\n", cache)
 
 fun opToCMove(x: OpMove, cache0: TypeCache): (text: String, cache: TypeCache)
-  let sourceC = rpToC(x.moveSource, cache0)
-  ret rpToCStore(x.moveTarget, sourceC.cache, sourceC.text)
+  let sourceC = toC(x.moveSource, cache0)
+  ret toCStore(x.moveTarget, sourceC.cache, sourceC.text)
 
 fun opToCJumpIf(x: OpJumpIf, cache0: TypeCache): (text: String, cache: TypeCache)
-  let condC = rpToC(x.jumpIfCondition, cache0)
+  let condC = toC(x.jumpIfCondition, cache0)
   let test = x.jumpIfInvert ? "!(" + condC.text + ")" : condC.text
   ret ("    if (" + test + ") goto " + mangleName(x.jumpIfLabel) + ";\n", condC.cache)
 
 fun opToCIfTask(x: OpIfTask, cache0: TypeCache): (text: String, cache: TypeCache)
-  let condC = rpToC(x.taskCondition, cache0)
-  let dstC = rpToC(x.taskLhs, condC.cache)
-  let srcC = rpToC(x.taskSource, dstC.cache)
-  let cidC = rpToC(x.callIdLhs, srcC.cache)
-  let dstType = declare(rpGetType(x.taskLhs), cidC.cache)
+  let condC = toC(x.taskCondition, cache0)
+  let dstC = toC(x.taskLhs, condC.cache)
+  let srcC = toC(x.taskSource, dstC.cache)
+  let cidC = toC(x.callIdLhs, srcC.cache)
+  let dstType = declare(getType(x.taskLhs), cidC.cache)
   let text = "    if (UNLIKELY(" + condC.text + ")) {\n"
     + "        " + dstC.text + " = (" + dstType.text + ")TASK_UNTAG(" + srcC.text + ");\n"
     + "        " + cidC.text + " = ((int32_t)" + String(x.callId) + ");\n"
@@ -388,22 +389,22 @@ fun opToCIfTask(x: OpIfTask, cache0: TypeCache): (text: String, cache: TypeCache
   ret (text, dstType.cache)
 
 fun opToCAssertNotTask(x: OpAssertNotTask, cache0: TypeCache): (text: String, cache: TypeCache)
-  let condC = rpToC(x.antCondition, cache0)
+  let condC = toC(x.antCondition, cache0)
   ret ("    YAFL_ASSERT_NOT_TASK(" + condC.text + ");\n", condC.cache)
 
 fun opToCSwitchJump(x: OpSwitchJump, cache0: TypeCache): (text: String, cache: TypeCache)
-  let condC = rpToC(x.switchCondition, cache0)
+  let condC = toC(x.switchCondition, cache0)
   let cases = join(map(x.switchCases, (c) => "        case " + String(c.caseValue) + ": goto " + mangleName(c.caseLabel) + ";"), "\n")
   ret ("    switch (" + condC.text + ") {\n" + cases + "\n        default: abort();\n    }\n", condC.cache)
 
 fun opToCNewObject(x: OpNewObject, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(x.newObjSize)
     (sz: RParam) => opToCNewObjectSized(x, sz, cache0)
-    ()            => rpToCStore(x.newObjRegister, cache0, "object_new(obj_" + mangleName(x.newObjName) + ", " + opPinnedC(x) + ")")
+    ()            => toCStore(x.newObjRegister, cache0, "object_new(obj_" + mangleName(x.newObjName) + ", " + opPinnedC(x) + ")")
 
 fun opToCNewObjectSized(x: OpNewObject, sz, cache0: TypeCache): (text: String, cache: TypeCache)
-  let szC = rpToC(sz, cache0)
-  ret rpToCStore(x.newObjRegister, szC.cache, "array_create(obj_" + mangleName(x.newObjName) + ", " + szC.text + ", " + opPinnedC(x) + ")")
+  let szC = toC(sz, cache0)
+  ret toCStore(x.newObjRegister, szC.cache, "array_create(obj_" + mangleName(x.newObjName) + ", " + szC.text + ", " + opPinnedC(x) + ")")
 
 fun opPinnedC(x: OpNewObject): String => x.newObjPinned ? "true" : "false"
 
@@ -412,7 +413,7 @@ fun opToCAbort(x: OpAbort, cache: TypeCache): (text: String, cache: TypeCache)
   ret ("    abort();" + note + "\n", cache)
 
 fun opToCReturn(x: OpReturn, cache0: TypeCache): (text: String, cache: TypeCache)
-  let sub = rpToC(x.returnValue, cache0)
+  let sub = toC(x.returnValue, cache0)
   ret ("    return " + sub.text + ";\n", sub.cache)
 
 # `Call.to_c` — the most involved emission method in this file. Cache
@@ -424,14 +425,14 @@ fun opToCReturn(x: OpReturn, cache0: TypeCache): (text: String, cache: TypeCache
 fun opToCCall(x: OpCall, cache0: TypeCache): (text: String, cache: TypeCache)
   let rt = opToCCallReturnType(x, cache0)
   let tailreturn = x.callMusttail ? "return " : ""
-  let ptype = rpGetType(x.callParameters)
+  let ptype = getType(x.callParameters)
   ret match(structFields(ptype))
     (fields: List<CgField>) => opToCCallBody(x, rt.text, tailreturn, ptype, fields, rt.cache)
     ()                       => ("", rt.cache)   # unreachable (Python raises ValueError: "parameters must be a struct type")
 
 fun opToCCallReturnType(x: OpCall, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(x.callRegister)
-    (r: RParam) => declare(rpGetType(r), cache0)
+    (r: RParam) => declare(getType(r), cache0)
     ()           => opToCCallReturnTypeNoRegister(x, cache0)
 
 fun opToCCallReturnTypeNoRegister(x: OpCall, cache0: TypeCache): (text: String, cache: TypeCache)
@@ -456,14 +457,14 @@ fun opToCCallTypesFromValues(values: List<RpNamedValue>, cache0: TypeCache): (te
   ret fold(values, ("", cache0), opToCCallTypesStep)
 
 fun opToCCallTypesStep(acc: (text: String, cache: TypeCache), v: RpNamedValue): (text: String, cache: TypeCache)
-  let sub = declare(rpGetType(v.value), acc.cache)
+  let sub = declare(getType(v.value), acc.cache)
   ret (acc.text + ", " + sub.text, sub.cache)
 
 fun opToCCallParamsFromValues(values: List<RpNamedValue>, cache0: TypeCache): (text: String, cache: TypeCache)
   ret fold(values, ("", cache0), opToCCallParamsStep)
 
 fun opToCCallParamsStep(acc: (text: String, cache: TypeCache), v: RpNamedValue): (text: String, cache: TypeCache)
-  let sub = rpToC(v.value, acc.cache)
+  let sub = toC(v.value, acc.cache)
   ret (acc.text + ", " + sub.text, sub.cache)
 
 fun opToCCallNewStruct(x: OpCall, returnType, tailreturn, prms: RpNewStruct, cache0: TypeCache): (text: String, cache: TypeCache)
@@ -492,7 +493,7 @@ fun opToCCallGenericParams(x: OpCall, returnType, tailreturn, ptype, fields: Lis
 
 fun opToCCallGenericWithUnpack(x: OpCall, returnType, tailreturn, ptype, typesStr, paramsStr, prms, cache0: TypeCache): (text: String, cache: TypeCache)
   let declared = declare(ptype, cache0)
-  let prmsC = rpToC(prms, declared.cache)
+  let prmsC = toC(prms, declared.cache)
   let unpack = "        " + declared.text + " prm = " + prmsC.text + ";\n"
   ret opToCCallFinish(x, returnType, tailreturn, typesStr, paramsStr, unpack, prmsC.cache)
 
@@ -510,20 +511,20 @@ fun opToCCallDirect(x: OpCall, fn: RpGlobalFunction, returnType, tailreturn, typ
   let objR = opToCCallDirectObject(fn.object, cache0)
   let call = "((" + returnType + "(*)(object_t*" + typesStr + "))" + fRef + ")(" + objR.text + paramsStr + ")"
   ret match(x.callRegister)
-    (rg: RParam) => rpToCStore(rg, objR.cache, call)
+    (rg: RParam) => toCStore(rg, objR.cache, call)
     ()            => ("    " + tailreturn + call + ";\n", objR.cache)
 
 fun opToCCallDirectObject(o: RParam|None, cache0: TypeCache): (text: String, cache: TypeCache)
   ret match(o)
-    (v: RParam) => rpToC(v, cache0)
+    (v: RParam) => toC(v, cache0)
     ()           => ("NULL", cache0)
 
 fun opToCCallIndirect(x: OpCall, returnType, tailreturn, typesStr, paramsStr, unpack, cache0: TypeCache): (text: String, cache: TypeCache)
-  let fnC = rpToC(x.callFunction, cache0)
+  let fnC = toC(x.callFunction, cache0)
   let funDecl = "        fun_t fun = " + fnC.text + ";\n"
   let call = "((" + returnType + "(*)(object_t*" + typesStr + "))fun.f)(fun.o" + paramsStr + ")"
   ret match(x.callRegister)
-    (rg: RParam) => opToCCallIndirectFinish(funDecl, unpack, rpToCStore(rg, fnC.cache, call))
+    (rg: RParam) => opToCCallIndirectFinish(funDecl, unpack, toCStore(rg, fnC.cache, call))
     ()            => opToCCallIndirectFinish(funDecl, unpack, ("        " + tailreturn + call + ";\n", fnC.cache))
 
 fun opToCCallIndirectFinish(funDecl, unpack, assignR: (text: String, cache: TypeCache)): (text: String, cache: TypeCache)
@@ -533,7 +534,7 @@ fun opToCCallIndirectFinish(funDecl, unpack, assignR: (text: String, cache: Type
 # Python: reads = StackVars in read positions; a non-StackVar TARGET (an
 # ObjectField store) contributes its inner reads (the pointer) as reads.
 
-fun rpReadVarNames(r) => fold(rpFlatten(r, true), List(), rpTakeStackVarName)
+fun rpReadVarNames(r) => fold(flatten(r, true), List(), rpTakeStackVarName)
 
 # The stack-var names a param reads. Every consumer treats these as a set —
 # liveness unions and membership tests — so the order is not observed.
@@ -593,7 +594,7 @@ fun vsGet(s2: Dict<String, RParam>, name: String): RParam => match(get(s2, name)
 
 # Reads as StackVar RPARAMS (types intact — the liveness sets feed state-field
 # layout); the names-only twin is opReadVarNames above.
-fun rpReadStackVars(r) => fold(rpFlatten(r, true), List(), rpTakeStackVar)
+fun rpReadStackVars(r) => fold(flatten(r, true), List(), rpTakeStackVar)
 
 fun rpTakeStackVar(acc: List<RParam>, x) => match(x)
   (sv: RpStackVar) => prepend(x, acc)

@@ -17,6 +17,7 @@ import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Frontend
 import Bootstrap::Ir
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Lower::Ir::UninitCheck
@@ -578,23 +579,23 @@ fun _storeVar(variable: RParam, state: RParam, stateName: String, layout: _Frame
         index = acc.index + 1)
 
   ret match(get(layout.decomposed, stackVarName(variable)))
-    (base: Int) => match(_ptrLeaves(rpGetType(variable)))
+    (base: Int) => match(_ptrLeaves(getType(variable)))
       (leaves: (paths: List<List<String>>, count: Int)) => fold(
           leaves.paths, (ops = Array<Op>(), index = base), leafStored).ops
       () => Array<Op>() # unreachable: decomposed locals are all-pointer structs
     () => arrayOf<Op>(
         OpMove(
-            Dict(), _stateField(stackVarName(variable), rpGetType(variable), state, stateName, layout), variable,
+            Dict(), _stateField(stackVarName(variable), getType(variable), state, stateName, layout), variable,
             false))
 
 # state → local; a decomposed struct is rebuilt from its array elements.
 fun _loadVar(variable: RParam, state: RParam, stateName: String, layout: _FrameLayout): Array<Op>
   ret match(get(layout.decomposed, stackVarName(variable)))
     (base: Int) => arrayOf<Op>(
-        OpMove(Dict(), variable, _rebuilt(rpGetType(variable), state, stateName, base).value, false))
+        OpMove(Dict(), variable, _rebuilt(getType(variable), state, stateName, base).value, false))
     () => arrayOf<Op>(
         OpMove(
-            Dict(), variable, _stateField(stackVarName(variable), rpGetType(variable), state, stateName, layout),
+            Dict(), variable, _stateField(stackVarName(variable), getType(variable), state, stateName, layout),
             false))
 
 # The fields of a struct being rebuilt, and the array index of the next leaf.
@@ -640,7 +641,7 @@ fun _expandSyncCall(call: OpCall, wrapName: String): _Expansion
     ret _Expansion(ops, list1(CgField(wrapName, wrapped)))
 
   fun kept(register: RParam): _Expansion
-    let resultType = rpGetType(register)
+    let resultType = getType(register)
     ret eqCgType(wrapReturnType(resultType), resultType)
         ? _Expansion(arrayOf<Op>(call, OpAssertNotTask(Dict(), isTaskParam(register, resultType))), List())
         : received(resultType)
@@ -683,7 +684,7 @@ fun _expandSyncCalls(function: CgFunction): CgFunction
 
 # The task an OpAwait's pending value holds, untagged, or NULL.
 fun _awaitTask(awaited: OpAwait): RParam
-  ret pendingTaskOf(awaited.awaitSource, rpGetType(awaited.awaitSource))
+  ret pendingTaskOf(awaited.awaitSource, getType(awaited.awaitSource))
 
 fun _taskRunning(awaited: OpAwait): RParam
   ret RpRuntimeInvoke("TASK_RUNNING", RpNewStruct(list1(RpNamedValue("task", _awaitTask(awaited)))), CgInt(32))
@@ -691,7 +692,7 @@ fun _taskRunning(awaited: OpAwait): RParam
 # An OpAwait that did not park: the value from the completed task when there
 # was one, else as the call returned it.
 fun _awaitValue(awaited: OpAwait, label: String): Array<Op>
-  let resultType = rpGetType(awaited.awaitRegister)
+  let resultType = getType(awaited.awaitRegister)
   ret arrayOf<Op>(
       OpJumpIf(Dict(), label + "$done", _awaitTask(awaited), false),
       OpMove(Dict(), awaited.awaitRegister, unwrapValue(awaited.awaitSource, resultType), false),
@@ -843,7 +844,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
       _allStateVars(blocks), Array<Op>(),
       (ops: Array<Op>, variable: RParam) =>
           contains(parameters, stackVarName(variable)) ? ops
-          : push<Op>(ops, OpMove(Dict(), variable, _zeroVal(rpGetType(variable)), false)))
+          : push<Op>(ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
 
   # The IS_TASK guard after site `index`; call ids are 1-based, because a
   # zero-filled state means uninitialised and must never reach the dispatch.
@@ -873,7 +874,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   # Python tests `wrapped is not result_type`: the wrap returns its input for
   # pass-through shapes, so structural inequality is the faithful port.
   fun valuedSite(acc: _HotPath, block: _BasicBlock, call: OpCall, register: RParam, index: Int): _HotPath
-    let resultType = rpGetType(register)
+    let resultType = getType(register)
     let wrapped = wrapReturnType(resultType)
     if eqCgType(wrapped, resultType)
       ret with acc(ops = push<Op>(_hotBlockOps(acc.ops, block, true, result), ifTask(register, wrapped, index)))
@@ -1136,14 +1137,14 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
       index: Int): _Machine
     let receiver = RpStackVar(checkType, "$sm_wrap$" + String(index))
     let unwrap: Op|None = match(register)
-      (target: RParam) => OpMove(Dict(), target, unwrapValue(receiver, rpGetType(target)), false)
+      (target: RParam) => OpMove(Dict(), target, unwrapValue(receiver, getType(target)), false)
       () => None
     ret checkedSite(
         with acc(wrapFields = append(acc.wrapFields, CgField(receiver.name, checkType))),
         with call(callRegister = receiver), receiver, checkType, unwrap, saves, index)
 
   fun valuedSite(acc: _Machine, call: OpCall, register: RParam, saves: Array<Op>, index: Int): _Machine
-    let resultType = rpGetType(register)
+    let resultType = getType(register)
     let wrapped = wrapReturnType(resultType)
     ret eqCgType(wrapped, resultType) ? checkedSite(acc, call, register, wrapped, None, saves, index)
         : receivedSite(acc, call, wrapped, register, saves, index)
@@ -1421,7 +1422,7 @@ fun _zeroInitUnwrittenSaves(function: CgFunction): CgFunction
   let inits = fold(
       vsSorted(offenders), Array<Op>(),
       (ops: Array<Op>, variable: RParam) => push<Op>(
-          ops, OpMove(Dict(), variable, _zeroVal(rpGetType(variable)), false)))
+          ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
   ret cgFunctionWith(function, pushAll<Op>(inits, function.fnOps), function.fnStackVars)
 
 # saved_vars is this pass's liveness, a live-out on EVERY op, not a save. Once

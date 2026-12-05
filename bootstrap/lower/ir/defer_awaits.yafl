@@ -31,6 +31,7 @@ import System::Containers
 
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::Lower::Ir::TaskAbi
@@ -78,8 +79,8 @@ fun _defer(function: CgFunction): CgFunction
   # Every marked name is now unwritten and unread: each root became its
   # pending source and its awaited names, each virtual its projections.
   let kept = filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(context.marked, field.fieldName))
-  let pendings = map(marking.roots, (root) => CgField(stackVarName(root.pending), rpGetType(root.pending)))
-  let fresh = map(emitted.fresh, (variable) => CgField(stackVarName(variable), rpGetType(variable)))
+  let pendings = map(marking.roots, (root) => CgField(stackVarName(root.pending), getType(root.pending)))
+  let fresh = map(emitted.fresh, (variable) => CgField(stackVarName(variable), getType(variable)))
   ret cgFunctionWith(function, filled, CgStruct(concat(concat(kept, pendings), fresh)))
 
 
@@ -180,9 +181,7 @@ fun _whole(marked: Dict<String, _Mark>, value: RParam, of: RParam): Bool
   ret match(value)
     (local: RpStackVar) => match(get(marked, local.name))
       (mark: _Mark) =>
-          isEmpty(mark.path)
-          && eqCgType(local.fieldType, rpGetType(mark.root))
-          && eqCgType(local.fieldType, rpGetType(of))
+          isEmpty(mark.path) && eqCgType(local.fieldType, getType(mark.root)) && eqCgType(local.fieldType, getType(of))
       () => false
     () => false
 
@@ -289,7 +288,7 @@ fun _emitOne(op: Op, context: _Context, acc: _Emitted): _Emitted
 fun _edge(join: String, context: _Context, acc: _Emitted): _Emitted
   fun realised(acc: _Emitted, value: RParam, key: String, wrapped: CgType, pending: Bool): _Emitted
     let done = _realise(list1(value), false, context, acc)
-    let renamed = rpRenameVars(value, done.renames)
+    let renamed = renameVars(value, done.renames)
     ret with done.emitted(edges = put(done.emitted.edges, key, pending ? wrapValue(renamed, wrapped) : renamed))
 
   fun edgeValue(acc: _Emitted, phi: OpPhi, value: RParam, index: Int): _Emitted
@@ -297,8 +296,8 @@ fun _edge(join: String, context: _Context, acc: _Emitted): _Emitted
     ret match(_pendingTarget(phi, context))
       (root: _Root) if _whole(context.marked, value, phi.phiTarget) => with acc(
           edges = put(acc.edges, key, _pendingOf(context, value)))
-      (root: _Root) => realised(acc, value, key, rpGetType(root.pending), true)
-      () => realised(acc, value, key, rpGetType(value), false)
+      (root: _Root) => realised(acc, value, key, getType(root.pending), true)
+      () => realised(acc, value, key, getType(value), false)
 
   fun edgeSource(acc: _Emitted, op: Op, index: Int): _Emitted
     ret match(op)
@@ -325,8 +324,7 @@ fun _emitPlain(op: Op, context: _Context, acc: _Emitted, label: String): _Emitte
   # A Return of a whole marked value of the function's own result type is not
   # a use: its OpAwait is returned.
   let returned = match(op)
-    (:OpReturn(returnValue = value)) =>
-        _whole(context.marked, value, value) && eqCgType(rpGetType(value), context.result)
+    (:OpReturn(returnValue = value)) => _whole(context.marked, value, value) && eqCgType(getType(value), context.result)
     () => false
   let realised = _realise(opGetLiveVars(op).reads, returned, context, acc)
   let renamed = isEmpty(realised.renames) ? op : opRenameVars(op, realised.renames)
@@ -341,7 +339,7 @@ fun _emitPlain(op: Op, context: _Context, acc: _Emitted, label: String): _Emitte
 
 # The awaits and projections for the marked variables `params` read, and the
 # renaming that points the reads at them.
-class [final] _Realised(emitted: _Emitted, renames: List<RpRename>)
+class [final] _Realised(emitted: _Emitted, renames: Dict<String, String>)
 # A root's awaited variable and its number.
 class [final] _Awaited(variable: RParam, number: Int)
 
@@ -349,16 +347,16 @@ fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emit
   fun projected(state: _Realised, mark: _Mark, awaited: _Awaited): _Realised
     if stackVarName(mark.variable) == stackVarName(mark.root)
       ret state
-    let fresh = RpStackVar(rpGetType(mark.variable), stackVarName(mark.variable) + "$aw" + String(awaited.number))
+    let fresh = RpStackVar(getType(mark.variable), stackVarName(mark.variable) + "$aw" + String(awaited.number))
     ret _Realised(
         with state.emitted(
             ops = push(state.emitted.ops, OpMove(Dict(), fresh, _project(awaited.variable, mark.path), false)),
             fresh = append(state.emitted.fresh, fresh)),
-        append(state.renames, RpRename(stackVarName(mark.variable), stackVarName(fresh))))
+        put(state.renames, stackVarName(mark.variable), stackVarName(fresh)))
 
   fun awaitedRoot(realised: _Realised, mark: _Mark, rootName: String): _Awaited
     let number = realised.emitted.next
-    ret _Awaited(RpStackVar(rpGetType(mark.root), rootName + "$aw" + String(number)), number)
+    ret _Awaited(RpStackVar(getType(mark.root), rootName + "$aw" + String(number)), number)
 
   fun pendingOf(rootName: String, mark: _Mark): RParam
     ret match(get(context.rootIndex, rootName))
@@ -381,16 +379,16 @@ fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emit
                               OpAwait(Dict(), awaited.variable, pendingOf(rootName, mark), returned)),
                           fresh = append(state.realised.emitted.fresh, awaited.variable),
                           next = state.realised.emitted.next + 1),
-                      append(state.realised.renames, RpRename(rootName, stackVarName(awaited.variable)))), mark,
-                  awaited), awaited = put(state.awaited, rootName, awaited))
+                      put(state.realised.renames, rootName, stackVarName(awaited.variable))), mark, awaited),
+              awaited = put(state.awaited, rootName, awaited))
 
   let names = fold(
       params, Set<String>(),
       (found, param) => fold(
-          rpGetLiveVars(param), found,
+          getLiveVars(param), found,
           (acc, variable) => contains(context.marked, stackVarName(variable)) ? add(acc, stackVarName(variable)) : acc))
   ret fold(
-      sort(names), (realised = _Realised(acc, List()), awaited = Dict<String, _Awaited>()),
+      sort(names), (realised = _Realised(acc, Dict()), awaited = Dict<String, _Awaited>()),
       (state, name) => match(get(context.marked, name))
         (mark: _Mark) => used(state, mark)
         () => state).realised

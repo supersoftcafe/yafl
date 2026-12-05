@@ -54,6 +54,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::EagerGlobals
 import Bootstrap::StdlibCandidates
@@ -1370,7 +1371,7 @@ fun emit(app: CgApp, state: RunState, emitter: Emitter, value: Value, valueType:
     (:Closure(function = :String), _) => Stop(opaque)
     (:Closure, _) => Emitted(emitter, RpZeroOf(valueType))
     # The code word alone: an integer the C compiler takes as a constant, in a
-    # static initialiser too (rpToCFunField).
+    # static initialiser too (toC).
     (:CodeWord(function = name: String), :CgIntPtr) => Emitted(
         emitter, RpFunField(RpGlobalFunction(name, None, false, None, false, false), "f"))
     (:CodeWord(function = :String), _) => Stop(opaque)
@@ -1399,16 +1400,16 @@ fun _literalKey(param: RParam): String
 fun _literal(emitter: Emitter, param: RParam): Emitted
   let key = _literalKey(param)
   ret match(get(emitter.knownLiterals, key) ?? get(emitter.literals, key))
-    (name: String) => Emitted(emitter, RpGlobalVar(rpGetType(param), name))
+    (name: String) => Emitted(emitter, RpGlobalVar(getType(param), name))
     () => _newLiteral(emitter, param, key)
 
 fun _newLiteral(emitter: Emitter, param: RParam, key: String): Emitted
   let name = emitter.prefix + String(emitter.counter)
-  let global = CgGlobal(name, rpGetType(param), param, None, None, None)
+  let global = CgGlobal(name, getType(param), param, None, None, None)
   ret Emitted(
       with emitter(
           counter = emitter.counter + 1, literals = put(emitter.literals, key, name),
-          globals = append(emitter.globals, global)), RpGlobalVar(rpGetType(param), name))
+          globals = append(emitter.globals, global)), RpGlobalVar(getType(param), name))
 
 fun _refOf(name: String, inStatic: Bool): RParam
   ret inStatic ? RpStaticObjectRef(name) : RpGlobalVar(CgDataPointer(false), name)
@@ -1660,7 +1661,7 @@ fun _flushPhis(ops: Array<Op>, run: List<OpPhi>): Array<Op>
       (names, phi) => fold(
           phi.phiSources, names,
           (sourceNames, source) => fold(
-              _stackNames(rpFlatten(source.sourceValue, true)), sourceNames, (acc, name) => add(acc, name))))
+              _stackNames(flatten(source.sourceValue, true)), sourceNames, (acc, name) => add(acc, name))))
   let copies = all(run, (phi) => _hasSize(phi.phiSources, 1)) && !any(targets, (target) => contains(reads, target))
   ret fold(
       run, ops,
@@ -1811,7 +1812,7 @@ fun _invokeValue(acc: _FoldAcc, store: OpMove, invoke: RpRuntimeInvoke, index: I
 fun _invokeEmit(acc: _FoldAcc, store: OpMove, atom: Atom, index: Int): _FoldAcc|None
   let pass = acc.pass
   let emitter = _builderFor(acc, Set(), index)
-  ret match(emit(pass.app, pass.state, emitter, atom, rpGetType(store.moveTarget), false))
+  ret match(emit(pass.app, pass.state, emitter, atom, getType(store.moveTarget), false))
     (out: Emitted) => _commitInto(acc, store.moveTarget, with store(moveSource = out.param), out)
     () => None
 
@@ -1895,7 +1896,7 @@ fun _loopValues(acc: _FoldAcc, function: CgFunction, i: Int, end: Int, index: In
             phi.phiSources, names,
             (names2, source) =>
                 !contains(inside, source.sourceLabel) || source.sourceLabel == left.block
-                ? fold(_stackNames(rpFlatten(source.sourceValue, true)), names2, (names3, name) => add(names3, name))
+                ? fold(_stackNames(flatten(source.sourceValue, true)), names2, (names3, name) => add(names3, name))
                 : names2)
         (op: Op) => _stackNames(opTargets(op))
             |> (own) => fold(
@@ -2129,7 +2130,7 @@ fun _addNames(names: Set<String>, params: List<RParam>): Set<String>
 # the object it initialises.
 fun _readsOf(names: Set<String>, op: Op, news: Set<String>): Set<String>
   ret match(op)
-    (newObject: OpNewObject) => _addNames(names, rpGetLiveVarsOpt(newObject.newObjSize))
+    (newObject: OpNewObject) => _addNames(names, flatMap(listOf(newObject.newObjSize), getLiveVars))
     () => match(_ownStore(op))
       (own: String) if contains(news, own) => _ownStoreReads(names, op)
       () => fold(
@@ -2141,7 +2142,7 @@ fun _readsOf(names: Set<String>, op: Op, news: Set<String>): Set<String>
 fun _ownStoreReads(names: Set<String>, op: Op): Set<String>
   ret match(op)
     (store: OpMove(moveTarget = field: RpObjectField)) => _addNames(
-        _addNames(names, rpGetLiveVars(store.moveSource)), rpGetLiveVarsOpt(field.index))
+        _addNames(names, getLiveVars(store.moveSource)), flatMap(listOf(field.index), getLiveVars))
     () => names
 
 fun _deadOp(op: Op, news: Set<String>, read: Set<String>): Bool
@@ -2211,7 +2212,7 @@ fun _settleValue(app: CgApp, function: CgFunction, returnOp: OpReturn, counter: 
 # object or literal global named in place.
 fun _settles(param: RParam): Bool
   ret all(
-      rpFlatten(param, true),
+      flatten(param, true),
       (part) => match(part)
         (:RpInteger) => true
         (:RpString) => true

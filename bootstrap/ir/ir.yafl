@@ -8,6 +8,7 @@ import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Codegen::Tools
 import Bootstrap::Frontend
+import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
@@ -499,7 +500,7 @@ fun cgGlobalFieldDecl(acc: (text: String, cache: TypeCache), v: RpNamedValue): (
     |> (d) => (acc.text + "    struct { " + d.text + " a[" + String(fold(ia.values, 0, (n, x) => n + 1)) + "]; } "
                + mangleName(v.name) + ";\n", d.cache)
   (o: RParam) =>
-    declare(rpGetType(v.value), acc.cache)
+    declare(getType(v.value), acc.cache)
     |> (d) => (acc.text + "    " + d.text + " " + mangleName(v.name) + ";\n", d.cache)
 
 fun cgGlobalPrototypeInitArrayForm(g: CgGlobal, values: List<RpNamedValue>, cache0: TypeCache, storage: String): (text: String, cache: TypeCache)
@@ -547,11 +548,11 @@ fun cgGlobalToCPrototype(g: CgGlobal, cache0: TypeCache): (text: String, cache: 
 
 fun cgGlobalToCImplementPlain(g: CgGlobal, init, cache0: TypeCache): (text: String, cache: TypeCache)
   let proto = cgGlobalPrototype(g, cache0, "")
-  let initC = rpToC(init, proto.cache)
+  let initC = toC(init, proto.cache)
   ret (proto.text + " = " + initC.text + ";", initC.cache)
 
 fun cgGlobalImplementValueLine(acc: (text: String, cache: TypeCache), v): (text: String, cache: TypeCache)
-  let sub = rpToC(v, acc.cache)
+  let sub = toC(v, acc.cache)
   ret (acc.text + "  , " + sub.text + "\n", sub.cache)
 
 fun cgGlobalToCImplementInitArrayForm(g: CgGlobal, objName, values: List<RpNamedValue>, cache0: TypeCache): (text: String, cache: TypeCache)
