@@ -4,14 +4,14 @@
 # the fixpoint is ported). Optional strings use "" as the absent marker
 # (Python uses None; the dump prints them identically). The tree must
 # reproduce tests/astdump.py byte for byte (PORT 2 contract).
-namespace Bootstrap::Ast
+namespace Bootstrap::Ast::Nodes
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::Specs
 import Bootstrap::Codegen
 import Bootstrap::Frontend
-
 
 
 # ── LineRef ──────────────────────────────────────────────────────────────────
@@ -33,14 +33,17 @@ import Bootstrap::Frontend
 enum PLine(plFile: String, plLine: Int, plCol: Int, plLen: Int)
 
 # A position that marks no source text: a made-up name, a generated unit.
-fun syntheticLine(file: String, line: Int, col: Int): PLine => PLine(file, line, col, 0)
+fun syntheticLine(file: String, line: Int, col: Int): PLine
+  ret PLine(file, line, col, 0)
 
 # The same place, for a node the compiler makes up there.
-fun inventedAt(lr: PLine): PLine => PLine(lr.plFile, lr.plLine, lr.plCol, 0)
+fun inventedAt(lr: PLine): PLine
+  ret PLine(lr.plFile, lr.plLine, lr.plCol, 0)
 
 # Whether both begin at the same place, whatever their lengths: a made-up name
 # begins where the code it stands for does (Python LineRef.same_start).
-fun sameStart(a: PLine, b: PLine): Bool => a.plFile == b.plFile && a.plLine == b.plLine && a.plCol == b.plCol
+fun sameStart(a: PLine, b: PLine): Bool
+  ret a.plFile == b.plFile && a.plLine == b.plLine && a.plCol == b.plCol
 
 # One enum-constructor argument: the DECLARED field name and the argument
 # EXPRESSION (Python: NewEnumExpression.field_args dict entry). Never a bare
@@ -80,8 +83,8 @@ enum PExpr(peLine: PLine)
     enum PeStr(strValue: String, pesSpelling: String = "")
     enum PeRegex(pattern: String)
     enum PeNothing()
-  enum PeName(refName: String, refTypeParams: List<Spec>,
-             penTrait: Spec|None = None)
+
+  enum PeName(refName: String, refTypeParams: List<Spec>, penTrait: Spec|None = None)
   # pedIndex: a TUPLE field read by position. Field names are sugar for the
   # program as written: lower/ast/field_names.yafl turns every name into the
   # position it meant, once, before monomorphisation, and from there on the
@@ -97,8 +100,7 @@ enum PExpr(peLine: PLine)
   # lamRet: the lambda's own CallableSpec, computed by its compile each pass
   # (parameters as actually compiled; result preferring the call site's
   # expected). Program identity in Python (no compare=False).
-  enum PeLambda(lamParams: PStmt, lamBody: PExpr,
-                lamRet: Spec|None = None)
+  enum PeLambda(lamParams: PStmt, lamBody: PExpr, lamRet: Spec|None = None)
   enum PeBlock(blockStmts: List<PStmt>, blockValue: PExpr, blockTag: String)
   # `subject` is the value matched: the one subject, or the tuple of them (a
   # tuple of one value is the value). Each arm matches it against one pattern.
@@ -112,8 +114,7 @@ enum PExpr(peLine: PLine)
   # frontend expands it during compile once its subject type resolves
   # (compile_expr.yafl); post-converge trees never contain one.
   enum PeWith(withSubject: PExpr, withRepls: PExpr)
-  enum PeNewEnum(rootName: String, leafName: String, fieldArgs: List<PFieldArg>,
-                 neTypeParams: List<Spec>)
+  enum PeNewEnum(rootName: String, leafName: String, fieldArgs: List<PFieldArg>, neTypeParams: List<Spec>)
   enum PeNew(newType: Spec, newParam: PExpr)
   enum PeArrayRead(arrObj: PExpr, arrIndex: PExpr)
   # Represent `convInner`'s value as `convTarget`. The PRESENCE of this node in
@@ -143,6 +144,7 @@ enum PExpr(peLine: PLine)
   # str_concat_n; the formatter prints it before then. A literal with no slot
   # is a plain PeStr. peipSpelling is the literal as written.
   enum PeInterp(interpParts: List<PInterpPart>, peipSpelling: String)
+
   # ── PeLowered: introduced BY a lowering pass, absent from parsed trees ─────
   # Grouped for the same reason as PeLiteral: the passes that run before these
   # exist, or that have no business in them, pass them through untouched, and
@@ -159,8 +161,7 @@ enum PExpr(peLine: PLine)
     # capturedClass = the closure class holding the stub when the reference is
     # inside a lifted lambda body; stubOnly = the raw stub pointer (a lambda's
     # capture site), not the forced value.
-    enum PeLazy(stubName: String, lzTarget: Spec, lzCaptured: String|None,
-                lzStubOnly: Bool)
+    enum PeLazy(stubName: String, lzTarget: Spec, lzCaptured: String|None, lzStubOnly: Bool)
 
 # `tupLine` is where the entry is written: its first token, which for `x = 9`
 # is the name `x`. An entry the compiler makes up marks nothing, and is made
@@ -179,8 +180,9 @@ enum PInterpPart
 enum POrigin
   enum PoInterpolation(poText: String)
 
-fun originReword(o: POrigin, message: String): String => match(o)
-  (i: PoInterpolation) => "cannot interpolate `" + i.poText + "`: " + message
+fun originReword(o: POrigin, message: String): String
+  ret match(o)
+    (i: PoInterpolation) => "cannot interpolate `" + i.poText + "`: " + message
 
 # One alternative of a pattern's `*` values (match.py: an expression, or a
 # MatchRange): a literal or a name, or an inclusive range of them.
@@ -200,9 +202,8 @@ enum PValue
 # Python defaults `values`, `fields` and `value_type`; a parameter default here
 # must be a literal or a [const] value, which an empty List is not, so
 # `wildcard` and `typedPattern` build the common cases.
-class [final] PPattern(patName: String, patType: Spec|None, patLine: PLine, patNameAt: PLine,
-                       patValues: List<PValue>, patFields: List<PField>, patValueType: Spec|None,
-                       patTest: PExpr|None = None)
+class [final] PPattern(patName: String, patType: Spec|None, patLine: PLine, patNameAt: PLine, patValues: List<PValue>,
+    patFields: List<PField>, patValueType: Spec|None, patTest: PExpr|None = None)
 
 # One entry of a pattern's field list (match.py MatchField): `field = pattern`
 # names the field; a bare pattern ("" field) takes the next field in
@@ -210,29 +211,33 @@ class [final] PPattern(patName: String, patType: Spec|None, patLine: PLine, patN
 # the binding of the pattern it belongs to — built by compile once the type is
 # known, so every pass treats it as the expression it is.
 class [final] PField(fieldName: String, fieldPattern: PPattern, pfLine: PLine, fieldRead: PExpr|None)
-
 # One arm (match.py MatchArm): the pattern its match's value is matched
 # against, the body, and an optional guard — evaluated after the bindings; a
 # false guard falls through to the next arm, and a guarded arm covers nothing.
 class [final] PArm(armPattern: PPattern, armBody: PExpr, armGuard: PExpr|None, parmLine: PLine)
 
 # A pattern binding nothing, testing nothing: what `()` and `_` are.
-fun wildcard(lr: PLine): PPattern => typedPattern("", None, lr)
+fun wildcard(lr: PLine): PPattern
+  ret typedPattern("", None, lr)
 
 # A pattern binding `name` (or nothing, for "") to a value of `ty`.
-fun typedPattern(name: String, ty: Spec|None, lr: PLine): PPattern =>
-  PPattern(name, ty, lr, inventedAt(lr), List(), List(), None)
+fun typedPattern(name: String, ty: Spec|None, lr: PLine): PPattern
+  ret PPattern(name, ty, lr, inventedAt(lr), List(), List(), None)
 
 # The type a pattern binds, reads fields and compares at: the type it tests
 # for, or its value's.
-fun ownType(p: PPattern): Spec|None => match(p.patType)
-  (t2: Spec) => t2
-  ()         => p.patValueType
+fun ownType(p: PPattern): Spec|None
+  ret match(p.patType)
+    (t2: Spec) => t2
+    () => p.patValueType
 
-fun bindsName(name: String): Bool => name != "" && name != "_"
+fun bindsName(name: String): Bool
+  ret name != "" && name != "_"
 
 # A pattern that tests nothing: no type, no values, no fields.
-fun isWildcard(p: PPattern): Bool => p.patType is None && isEmpty(p.patValues) && isEmpty(p.patFields)
+fun isWildcard(p: PPattern): Bool
+  ret p.patType is None && isEmpty(p.patValues) && isEmpty(p.patFields)
+
 
 # ── statements ───────────────────────────────────────────────────────────────
 
@@ -245,13 +250,11 @@ class [final] PAttr(attrName: String, attrValue: PExpr|None)
 # where an editor points, not part of what the program means: structural
 # equality and the AST dump leave them out, and Python has no counterpart.
 class [final] PGen(genName: String, genAttrs: List<PAttr>, pgLine: PLine, pgNameAt: PLine)
-
 # One vtable slot (ClassFunctionSlot): a callable member, and the SET of slot
 # names it PROVIDES an implementation for — its own name when it can dispatch
 # (a fun with a body, a fun-typed field), plus every inherited slot it
 # overrides. slotProvides has SET semantics: deduplicated, compared order-free.
-class [final] Slot(slotName: String, slotType: Spec|None,
-                   slotProvides: List<String>)
+class [final] Slot(slotName: String, slotType: Spec|None, slotProvides: List<String>)
 
 enum PStmt(psLine: PLine)
   # fNested: a function declared inside a block is an INNER function — marked by
@@ -263,24 +266,23 @@ enum PStmt(psLine: PLine)
   # attached by parse()'s fixup to each TOP-LEVEL named statement (synthesised
   # constructors copy their class's / enum's). Program identity in Python (no
   # compare=False), so equality sees it; None on nested statements.
-  enum PsFun(fName: String, fAttrs: List<PAttr>, fGens: List<PGen>,
-             fParams: PStmt, fBody: PExpr|None, fRet: Spec|None,
-             fWheres: List<Spec>, fNameAt: PLine, fRetInferred: Bool = false,
-             fNested: Bool = false, fImports: List<PStmt>|None = None,
-             # fGlobal: false when declared anywhere other than top level — in
-             # a block, or as a class / instance member. Set by whoever
-             # declares it; only a global function may carry type parameters,
-             # and that is what checkStmt asks. NOT program identity (Python's
-             # is_global is compare=False), so equality does not see it.
-             fGlobal: Bool = true)
-  enum PsDestructure(dName: String, dAttrs: List<PAttr>,
-                     dType: Spec|None, dTargets: List<PStmt>,
-                     dDefault: PExpr|None,
-                     dTypeInferred: Bool = false)
-  enum PsLet(lName: String, lAttrs: List<PAttr>, lGens: List<PGen>,
-             lType: Spec|None, lDefault: PExpr|None,
-             lArrayLen: String, lWheres: List<Spec>, lNameAt: PLine,
-             lTypeInferred: Bool = false, lImports: List<PStmt>|None = None)
+  enum PsFun(fName: String, fAttrs: List<PAttr>, fGens: List<PGen>, fParams: PStmt, fBody: PExpr|None, fRet: Spec|None,
+      fWheres: List<Spec>, fNameAt: PLine, fRetInferred: Bool = false, fNested: Bool = false,
+      fImports: List<PStmt>|None = None,
+      # fGlobal: false when declared anywhere other than top level — in
+      # a block, or as a class / instance member. Set by whoever
+      # declares it; only a global function may carry type parameters,
+      # and that is what checkStmt asks. NOT program identity (Python's
+      # is_global is compare=False), so equality does not see it.
+      fGlobal: Bool = true)
+
+  enum PsDestructure(dName: String, dAttrs: List<PAttr>, dType: Spec|None, dTargets: List<PStmt>, dDefault: PExpr|None,
+      dTypeInferred: Bool = false)
+
+  enum PsLet(lName: String, lAttrs: List<PAttr>, lGens: List<PGen>, lType: Spec|None, lDefault: PExpr|None,
+      lArrayLen: String, lWheres: List<Spec>, lNameAt: PLine, lTypeInferred: Bool = false,
+      lImports: List<PStmt>|None = None)
+
   # cAllParents: the transitive interface closure, computed by the class's own
   # compile. ABSENT (None) means "not worked out yet" — assignability must
   # answer "undecided", never "no".
@@ -289,22 +291,20 @@ enum PStmt(psLine: PLine)
   # since a parent's own table grounded on an earlier pass. Both are program
   # identity in Python (no compare=False), so equality sees them and the
   # fixpoint is not settled until they are.
-  enum PsClass(cName: String, cAttrs: List<PAttr>, cGens: List<PGen>,
-               cParams: PStmt, cImplements: List<Spec>, cWheres: List<Spec>,
-               cMembers: List<PStmt>, cIsInterface: Bool, cNameAt: PLine,
-               cAllParents: List<Spec>|None = None,
-               cAllSlots: List<Slot>|None = None,
-               cImports: List<PStmt>|None = None)
-  enum PsEnum(eName: String, eAttrs: List<PAttr>, eGens: List<PGen>,
-              eParams: PStmt,
-              eVariants: List<PStmt>, eHasParams: Bool, eNameAt: PLine,
-              eRootName: String|None = None, eSpec: Spec|None = None,
-              eImports: List<PStmt>|None = None)
-  enum PsTypealias(taName: String, taAttrs: List<PAttr>, taGens: List<PGen>,
-                   taType: Spec, taWheres: List<Spec>, taNameAt: PLine,
-                   taImports: List<PStmt>|None = None)
+  enum PsClass(cName: String, cAttrs: List<PAttr>, cGens: List<PGen>, cParams: PStmt, cImplements: List<Spec>,
+      cWheres: List<Spec>, cMembers: List<PStmt>, cIsInterface: Bool, cNameAt: PLine,
+      cAllParents: List<Spec>|None = None, cAllSlots: List<Slot>|None = None, cImports: List<PStmt>|None = None)
+
+  enum PsEnum(eName: String, eAttrs: List<PAttr>, eGens: List<PGen>, eParams: PStmt, eVariants: List<PStmt>,
+      eHasParams: Bool, eNameAt: PLine, eRootName: String|None = None, eSpec: Spec|None = None,
+      eImports: List<PStmt>|None = None)
+
+  enum PsTypealias(taName: String, taAttrs: List<PAttr>, taGens: List<PGen>, taType: Spec, taWheres: List<Spec>,
+      taNameAt: PLine, taImports: List<PStmt>|None = None)
+
   enum PsImport(importPath: String)
   enum PsNamespace(nsPath: String)
+
   # The `instance` statement as a FIRST-CLASS node (TraitInstanceStatement):
   # survives convergence, checking, drops and linearity carrying its
   # identity — the interface PATTERN, own type params, wheres, ambient flag
@@ -317,11 +317,9 @@ enum PStmt(psLine: PLine)
   # compile. tiAmbient stays — it is the decoded `[ambient]`, not a substitute
   # for the list (keeping only the Bool is what left the port unable to see an
   # unknown attribute on an instance at all).
-  enum PsTraitInstance(tiName: String, tiAttrs: List<PAttr>, tiAmbient: Bool,
-                       tiGens: List<PGen>,
-                       tiPattern: Spec, tiWheres: List<Spec>,
-                       tiMembers: List<PStmt>,
-                       tiImports: List<PStmt>|None = None)
+  enum PsTraitInstance(tiName: String, tiAttrs: List<PAttr>, tiAmbient: Bool, tiGens: List<PGen>, tiPattern: Spec,
+      tiWheres: List<Spec>, tiMembers: List<PStmt>, tiImports: List<PStmt>|None = None)
+
   # retIndex = block_exits' per-return ordinal (0 until that stage runs).
   enum PsRet(retValue: PExpr, retIndex: Int = 0)
   enum PsIf(ifCond: PExpr, ifTrue: List<PStmt>, ifFalse: List<PStmt>)

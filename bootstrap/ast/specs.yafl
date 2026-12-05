@@ -7,16 +7,18 @@
 # for layout, mangling and union dedup), is_concrete, repr_members with the
 # union flattening/subsumption rules, and bind_tuple_entries (the one binding
 # shared by assignability, unification, conversion and calls).
-namespace Bootstrap::Ast
+namespace Bootstrap::Ast::Specs
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
 import Bootstrap::Driver
 import Bootstrap::Frontend
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
-
 
 
 # ── the spec tree ────────────────────────────────────────────────────────────
@@ -29,11 +31,13 @@ enum Spec(spLine: PLine)
   enum SBuiltin(sbName: String)
   enum SNamed(snName: String, snParams: List<Spec>)
   enum SClass(scName: String, scParams: List<Spec>)
+
   # sePath: the declaration this type IS — the variant names from the root
   # down to it (empty for the root). Part of identity; members are the fields
   # declared along it, and the value fits every prefix (a parent).
-  enum SEnum(seRoot: String, seValidLeaves: List<String>, seAllLeaves: List<String>,
-             seParams: List<Spec>, sePath: List<String>)
+  enum SEnum(seRoot: String, seValidLeaves: List<String>, seAllLeaves: List<String>, seParams: List<Spec>,
+      sePath: List<String>)
+
   enum SGeneric(sgName: String, sgLinear: Bool)
   enum SCallable(scParams2: Spec, scResult: Spec|None)
   enum SCombination(scTypes: List<Spec>)
@@ -44,109 +48,112 @@ enum Spec(spLine: PLine)
 class [final] SEntry(seName: String, seType: Spec|None, seDefault: PExpr|None)
 class [final] SField(sfName: String, sfType: Spec)
 
+
 # ── structural identity ─────────────────────────────────────────────────────
 # as_unique_id_str: None ("" here) while a spec is not yet ground. Every
 # layout, name mangle and union dedup reads identity through this.
 
-fun uid(sp) => match(sp)
-  (b: SBuiltin)      => b.sbName
-  (n: SNamed)        => ""                       # unresolved alias
-  (g: SGeneric)      => ""                       # unbound placeholder
-  (c: SClass)        => instantiationUid(c.scName, c.scParams)
-  (e: SEnum)         => contains(e.seRoot, "@") ? uidEnum(e) : ""
-  (cl: SCallable)    => uidCallable(cl)
-  (cm: SCombination) => uidUnion(cm)
-  (t2: STuple)       => uidTuple(t2)
-  (af: SArrayField)  => uidArray(af)
-  (ls: SLazyStub)    => uidLazy(ls)
+fun uid(sp)
+  ret match(sp)
+    (b: SBuiltin) => b.sbName
+    (n: SNamed) => "" # unresolved alias
+    (g: SGeneric) => "" # unbound placeholder
+    (c: SClass) => _instantiationUid(c.scName, c.scParams)
+    (e: SEnum) => contains(e.seRoot, "@") ? _uidEnum(e) : ""
+    (cl: SCallable) => _uidCallable(cl)
+    (cm: SCombination) => _uidUnion(cm)
+    (t2: STuple) => _uidTuple(t2)
+    (af: SArrayField) => _uidArray(af)
+    (ls: SLazyStub) => _uidLazy(ls)
 
 # An enum's identity is its root, the root's type arguments (a generic enum's
 # parameters belong to the whole tree), and its level: `Shape/Circle` and
 # `Shape` are two types, so two instantiations and two union members.
-fun uidEnum(e: SEnum) => uidAtLevel(instantiationUid("enum(" + e.seRoot + ")", e.seParams), e.sePath)
-
-fun uidAtLevel(base: String, path: List<String>) => base == ""
-  ? ""
-  : base + join(map(path, (n) => "/" + n), "")
+fun _uidEnum(e: SEnum) => _uidAtLevel(_instantiationUid("enum(" + e.seRoot + ")", e.seParams), e.sePath)
+fun _uidAtLevel(base: String, path: List<String>) => base == "" ? "" : base + join(map(path, (n) => "/" + n), "")
 
 # A generic instantiation is its root's id plus EVERY type argument's
 # (identity = name + all type args): `List<Int>` and `List<String>` are two
 # types. An argument not yet ground leaves the whole id "" (not ground).
 # Monomorphised specs carry no params, so their ids are the root's alone.
-fun instantiationUid(base, params: List<Spec>) => isEmpty(params)
-  ? base
-  : match(mapAll(params, uidSome))
-    (ids: List<String>) => base + "<" + join(ids, ",") + ">"
-    ()                  => ""
+fun _instantiationUid(base, params: List<Spec>)
+  ret isEmpty(params) ? base
+      : match(mapAll(params, _uidSome))
+        (ids: List<String>) => base + "<" + join(ids, ",") + ">"
+        () => ""
 
 # A ground spec's uid, or None when it is not ground ("").
-fun uidSome(sp: Spec) => uid(sp)
-  |> (u) => u == "" ? None : u
+fun _uidSome(sp: Spec) => uid(sp) |> (u) => u == "" ? None : u
 
-fun uidCallable(cl: SCallable)
+fun _uidCallable(cl: SCallable)
   let p = uid(cl.scParams2)
   ret p == "" ? "" : "f" + p
 
-fun uidTuple(t2: STuple) => match(mapAll(t2.stEntries, entryUid))
-  (ids: List<String>) => "(" + join(ids, ",") + ")"
-  ()                  => ""
+fun _uidTuple(t2: STuple)
+  ret match(mapAll(t2.stEntries, _entryUid))
+    (ids: List<String>) => "(" + join(ids, ",") + ")"
+    () => ""
 
 # POSITIONAL: a tuple's identity is its entry uids IN ORDER.
-fun entryUid(e: SEntry) => match(e.seType)
-  (t2: Spec) => uidSome(t2)
-  ()         => None
+fun _entryUid(e: SEntry)
+  ret match(e.seType)
+    (t2: Spec) => _uidSome(t2)
+    () => None
 
 # A union's identity is its SORTED member ids — set semantics, so `A|B` and
 # `B|A` are the same type.
-fun uidUnion(cm: SCombination): String
-  let ids = mapAll(reprMembers(cm), uidSome)
+fun _uidUnion(cm: SCombination): String
+  let ids = mapAll(reprMembers(cm), _uidSome)
   ret match(ids)
     (l: List<String>) => "union(" + join(sort(l), ",") + ")"
-    ()                => ""
+    () => ""
 
 # uidUnion SORTS these before joining them — set semantics — so the order they
 # are gathered in is not observable.
-fun uidArray(af: SArrayField)
+fun _uidArray(af: SArrayField)
   let inner = uid(af.safElem)
   ret inner == "" ? "" : "$array$" + af.safLenField + "$" + inner
 
 # NOTE: the arm binder must not feed a pipe stage here — see
 # tests/test_arm_binder_in_pipe.py (open compiler bug); use a let.
-fun uidLazy(ls: SLazyStub) => match(ls.slsTarget)
-  (t2: Spec) => lazyUid(uid(t2))
-  ()         => "$lazy$"
+fun _uidLazy(ls: SLazyStub)
+  ret match(ls.slsTarget)
+    (t2: Spec) => _lazyUid(uid(t2))
+    () => "$lazy$"
 
-fun lazyUid(u) => u == "" ? "" : "$lazy$" + u
-
-fun isGround(sp) => uid(sp) != ""
+fun _lazyUid(u) => u == "" ? "" : "$lazy$" + u
+fun _isGround(sp) => uid(sp) != ""
 
 # is_concrete: does this type still NAME something unresolved? Distinct from
 # isGround — a generic placeholder is concrete (it is a real type inside its
 # owner's scope) but not ground (it has no layout until it is bound).
-fun isConcrete(sp) => match(sp)
-  (b: SBuiltin)      => true
-  (g: SGeneric)      => true
-  (n: SNamed)        => false
-  (c: SClass)        => isEmpty(c.scParams) || allConcrete(c.scParams)
-  (e: SEnum)         => contains(e.seRoot, "@")
-  (cl: SCallable)    => isConcrete(cl.scParams2) && concreteOpt(cl.scResult)
-  (cm: SCombination) => allConcrete(cm.scTypes)
-  (t2: STuple)       => allEntriesConcrete(t2.stEntries)
-  (af: SArrayField)  => isConcrete(af.safElem)
-  (ls: SLazyStub)    => concreteOpt(ls.slsTarget)
+fun isConcrete(sp)
+  ret match(sp)
+    (b: SBuiltin) => true
+    (g: SGeneric) => true
+    (n: SNamed) => false
+    (c: SClass) => isEmpty(c.scParams) || _allConcrete(c.scParams)
+    (e: SEnum) => contains(e.seRoot, "@")
+    (cl: SCallable) => isConcrete(cl.scParams2) && _concreteOpt(cl.scResult)
+    (cm: SCombination) => _allConcrete(cm.scTypes)
+    (t2: STuple) => _allEntriesConcrete(t2.stEntries)
+    (af: SArrayField) => isConcrete(af.safElem)
+    (ls: SLazyStub) => _concreteOpt(ls.slsTarget)
 
-fun concreteOpt(sp: Spec|None) => match(sp)
-  (x: Spec) => isConcrete(x)
-  ()        => true
+fun _concreteOpt(sp: Spec|None)
+  ret match(sp)
+    (x: Spec) => isConcrete(x)
+    () => true
 
-fun allConcrete(ts: List<Spec>) => all(ts, isConcrete)
-
+fun _allConcrete(ts: List<Spec>) => all(ts, isConcrete)
 # A tuple entry with NO type is not concrete — an untyped field is unresolved.
-fun allEntriesConcrete(es: List<SEntry>) => all(es, allEntriesConcreteStep)
+fun _allEntriesConcrete(es: List<SEntry>) => all(es, _allEntriesConcreteStep)
 
-fun allEntriesConcreteStep(x: SEntry) => match(x.seType)
-  (t2: Spec) => isConcrete(t2)
-  () => false
+fun _allEntriesConcreteStep(x: SEntry)
+  ret match(x.seType)
+    (t2: Spec) => isConcrete(t2)
+    () => false
+
 
 # ── union canonical members ─────────────────────────────────────────────────
 # _flatten_union_members: associativity + set semantics — a member that is
@@ -154,13 +161,15 @@ fun allEntriesConcreteStep(x: SEntry) => match(x.seType)
 # an enum member SUBSUMED by another member of the same enum folds away
 # (`E3 | EU` where EU narrows E3 IS `E3`). Unresolved members are kept.
 
-fun reprMembers(cm: SCombination): List<Spec> => reprMembersOf(cm.scTypes)
+fun reprMembers(cm: SCombination): List<Spec>
+  ret reprMembersOf(cm.scTypes)
 
 # The unit type — `typealias None : ()`, the empty tuple. This is what `??`
 # eliminates and what a bare `()` match arm catches.
-fun isUnitSpec(sp) => match(sp)
-  (t2: STuple) => isEmpty(t2.stEntries)
-  (o: Spec)    => false
+fun _isUnitSpec(sp)
+  ret match(sp)
+    (t2: STuple) => isEmpty(t2.stEntries)
+    (o: Spec) => false
 
 # `sp` minus its None member, or None when that is not yet ANSWERABLE — the
 # subject is not a union, carries no None member, or is nothing but None.
@@ -169,22 +178,20 @@ fun isUnitSpec(sp) => match(sp)
 # Spelling-level on purpose: an unresolved SNamed("None") is not treated as
 # the unit member, because desugaring against a type still in motion is how a
 # fixpoint stops converging.
-fun withoutNone(sp) => match(sp)
-  (cm: SCombination) => withoutNoneOf(reprMembers(cm), cm.spLine)
-  (o: Spec)          => None
+fun withoutNone(sp)
+  ret match(sp)
+    (cm: SCombination) => _withoutNoneOf(reprMembers(cm), cm.spLine)
+    (o: Spec) => None
 
-fun withoutNoneOf(members: List<Spec>, lr)
-  let kept = filter(members, (m) => !isUnitSpec(m))
-  ret sameLen(kept, members) || isEmpty(kept)
-    ? None
-    : (exactly(kept, 1) ? head(kept) : SCombination(lr, kept))
+fun _withoutNoneOf(members: List<Spec>, lr)
+  let kept = filter(members, (m) => !_isUnitSpec(m))
+  ret sameLen(kept, members) || isEmpty(kept) ? None : exactly(kept, 1) ? head(kept) : SCombination(lr, kept)
 
 # Takes the MEMBERS, not the union: a variant constructor returns the root
 # enum type, so a caller that has just built an SCombination cannot pass it
 # where an SCombination is expected.
-fun reprMembersOf(types: List<Spec>): List<Spec> => flattenMembers(types, List())
-  |> dropStrictlyHeld
-  |> canonicalOrder
+fun reprMembersOf(types: List<Spec>): List<Spec>
+  ret _flattenMembers(types, List()) |> _dropStrictlyHeld |> _canonicalOrder
 
 # A union is a set, so it has ONE spelling: the members with an identity
 # sorted by it, then any whose identity is not ground yet (holes mid-fixpoint)
@@ -192,48 +199,51 @@ fun reprMembersOf(types: List<Spec>): List<Spec> => flattenMembers(types, List()
 # _canonical_order). Without this the spelling was whatever order inference
 # first met the members in, so the converged tree depended on which pass
 # settled what (#136).
-fun canonicalOrder(members: List<Spec>): List<Spec>
+fun _canonicalOrder(members: List<Spec>): List<Spec>
   let ground = sortBy(filter(members, (m) => uid(m) != ""), (a, b) => uid(a) < uid(b))
   ret concat(ground, filter(members, (m) => uid(m) == ""))
 
-fun flattenMembers(ts: List<Spec>, acc: List<Spec>): List<Spec> =>
-  fold(ts, acc, addMember)
+fun _flattenMembers(ts: List<Spec>, acc: List<Spec>): List<Spec>
+  ret fold(ts, acc, _addMember)
 
-fun addMember(acc, sp) => match(sp)
-  (cm: SCombination) => flattenMembers(cm.scTypes, acc)
-  # A member's POSITION is its variant index, so this grows at the end;
-  # `acc` is read just above for the dedup, so it cannot be a builder.
-  (o)                => uid(sp) != "" && hasUid(acc, uid(sp))
-    ? acc
-    : append(acc, sp)
+fun _addMember(acc, sp)
+  ret match(sp)
+    (cm: SCombination) => _flattenMembers(cm.scTypes, acc)
+    # A member's POSITION is its variant index, so this grows at the end;
+    # `acc` is read just above for the dedup, so it cannot be a builder.
+    (o) => uid(sp) != "" && _hasUid(acc, uid(sp)) ? acc : append(acc, sp)
 
-fun hasUid(ts: List<Spec>, u) => any(ts, (x) => uid(x) == u)
+fun _hasUid(ts: List<Spec>, u) => any(ts, (x) => uid(x) == u)
 
 # An enum member strictly held by another member adds no values: `Car |
 # Thing` IS `Thing`. Only ground enums fold; the parent member is kept.
-fun dropStrictlyHeld(flat: List<Spec>): List<Spec> =>
-  fold(flat, List<Spec>(), (a, x) => isStrictlyHeld(x, flat) ? a : append(a, x))
+fun _dropStrictlyHeld(flat: List<Spec>): List<Spec>
+  ret fold(flat, List<Spec>(), (a, x) => _isStrictlyHeld(x, flat) ? a : append(a, x))
 
-fun isStrictlyHeld(m: Spec, flat: List<Spec>) => match(m)
-  (e: SEnum) => contains(e.seRoot, "@") && any(flat, (o) => strictlyHoldsMember(o, e))
-  (o)        => false
+fun _isStrictlyHeld(m: Spec, flat: List<Spec>)
+  ret match(m)
+    (e: SEnum) => contains(e.seRoot, "@") && any(flat, (o) => strictlyHoldsMember(o, e))
+    (o) => false
 
 # holds: a value of `e` can be stored, unchanged, as `parent` — the same enum
 # and type arguments, at `parent`'s level or below.
-fun holds(parent: SEnum, e: SEnum) =>
-  descendsFrom(e, parent) && instantiationUid(parent.seRoot, parent.seParams) != ""
-    && instantiationUid(parent.seRoot, parent.seParams) == instantiationUid(e.seRoot, e.seParams)
+fun holds(parent: SEnum, e: SEnum)
+  ret descendsFrom(e, parent)
+      && _instantiationUid(parent.seRoot, parent.seParams) != ""
+      && _instantiationUid(parent.seRoot, parent.seParams) == _instantiationUid(e.seRoot, e.seParams)
 
 # strictly_holds: `holds`, with `e` strictly below `parent`'s level.
-fun strictlyHolds(parent: SEnum, e: SEnum) => holds(parent, e) && !eqStrs(e.sePath, parent.sePath)
+fun _strictlyHolds(parent: SEnum, e: SEnum) => holds(parent, e) && !eqStrs(e.sePath, parent.sePath)
 
-fun holdsMember(m: Spec, e: SEnum) => match(m)
-  (me: SEnum) => holds(me, e)
-  (o)         => false
+fun _holdsMember(m: Spec, e: SEnum)
+  ret match(m)
+    (me: SEnum) => holds(me, e)
+    (o) => false
 
-fun strictlyHoldsMember(m: Spec, e: SEnum) => match(m)
-  (me: SEnum) => strictlyHolds(me, e)
-  (o)         => false
+fun strictlyHoldsMember(m: Spec, e: SEnum)
+  ret match(m)
+    (me: SEnum) => _strictlyHolds(me, e)
+    (o) => false
 
 # A union member, and its index in the union's reprMembersOf.
 class [final] HeldMember(hmIndex: Int, hmMember: Spec)
@@ -247,26 +257,28 @@ fun memberHolding(members: List<Spec>, sp: Spec): HeldMember|None
   if u == ""
     ret None
   ret match(findIndex(members, (m) => uid(m) == u), sp)
-    (i: Int, _: Spec)   => heldAt(members, i)
-    (_: None, e: SEnum) => match(findIndex(members, (m) => holdsMember(m, e)))
-      (j: Int) => heldAt(members, j)
-      ()       => None
-    ()                  => None
+    (i: Int, :Spec) => _heldAt(members, i)
+    (:None, e: SEnum) => match(findIndex(members, (m) => _holdsMember(m, e)))
+      (j: Int) => _heldAt(members, j)
+      () => None
+    () => None
 
-fun heldAt(members: List<Spec>, i: Int): HeldMember|None => match(head(drop(members, i)))
-  (m: Spec) => HeldMember(i, m)
-  ()        => None
+fun _heldAt(members: List<Spec>, i: Int): HeldMember|None
+  ret match(head(drop(members, i)))
+    (m: Spec) => HeldMember(i, m)
+    () => None
 
 # descends_from: `e` is `parent`'s level or below it in the same enum — a
 # value of `e` is a value of `parent` without a match.
-fun descendsFrom(e: SEnum, parent: SEnum) =>
-  e.seRoot == parent.seRoot && isPrefix(parent.sePath, e.sePath)
+fun descendsFrom(e: SEnum, parent: SEnum) => e.seRoot == parent.seRoot && _isPrefix(parent.sePath, e.sePath)
 
-fun isPrefix(pre: List<String>, xs: List<String>): Bool => match(head(pre))
-  (p: String) => match(head(xs))
-    (x: String) => p == x && isPrefix(dropOne(pre), dropOne(xs))
-    ()          => false
-  ()          => true
+fun _isPrefix(pre: List<String>, xs: List<String>): Bool
+  ret match(head(pre))
+    (p: String) => match(head(xs))
+      (x: String) => p == x && _isPrefix(dropOne(pre), dropOne(xs))
+      () => false
+    () => true
+
 
 # ── tuple entry binding ─────────────────────────────────────────────────────
 # bind_tuple_entries: the ONE binding rule — positional first, then by NAME
@@ -286,80 +298,73 @@ fun isPrefix(pre: List<String>, xs: List<String>): Bool => match(head(pre))
 # length binds positionally, names ignored — so a `(dir, entries)` value still
 # pipes into `(d, acc)` parameters.
 
-fun bindTupleEntries(declared: List<SEntry>,
-                     supplied: List<String>)
+fun bindTupleEntries(declared: List<SEntry>, supplied: List<String>)
   if shorterThan(declared, supplied)
     ret None
-  let bare = bareNames(declared, List())
-  if sameLen(supplied, declared) && !anyOverlap(supplied, bare)
-    ret identityBinding(declared, 0, List())
-  ret bindLoop(supplied, 0, declared, bare,
-               blankSlots(declared, List()), false)
+  let bare = _bareNames(declared, List())
+  if sameLen(supplied, declared) && !_anyOverlap(supplied, bare)
+    ret _identityBinding(declared, 0, List())
+  ret _bindLoop(supplied, 0, declared, bare, _blankSlots(declared, List()), false)
 
-fun bareNames(ds: List<SEntry>, acc): List<String> =>
-  fold(ds, acc, (a, x) => append(a, bareOfName(x.seName)))
+fun _bareNames(ds: List<SEntry>, acc): List<String>
+  ret fold(ds, acc, (a, x) => append(a, _bareOfName(x.seName)))
 
-fun bareOfName(name)
+fun _bareOfName(name)
   let at = findByte(name, '@', 0)
   ret at < 0 ? name : slice(name, 0, at)
 
-fun anyOverlap(ss: List<String>, bare: List<String>) => any(ss, (x) => x != "" && contains(bare, x))
+fun _anyOverlap(ss: List<String>, bare: List<String>) => any(ss, (x) => x != "" && contains(bare, x))
 
 # One slot per declared entry, sized by the walk (no-length ruling).
-fun identityBinding(ds: List<SEntry>, i, acc: List<Int>): List<Int> =>
-  fold(ds, (acc = acc, i = i), (st, x) => (acc = append(st.acc, st.i), i = st.i + 1)).acc
+fun _identityBinding(ds: List<SEntry>, i, acc: List<Int>): List<Int>
+  ret fold(ds, (acc = acc, i = i), (st, x) => (acc = append(st.acc, st.i), i = st.i + 1)).acc
 
-fun blankSlots(ds: List<SEntry>, acc): List<Int> =>
-  fold(ds, acc, (a, x) => append(a, -1))
+fun _blankSlots(ds: List<SEntry>, acc): List<Int>
+  ret fold(ds, acc, (a, x) => append(a, -1))
 
 # `slots` carries -1 for "unbound so far"; a field bound by name or position
 # takes the supplied index. seenName tracks the "bare positional after a
 # name-bound entry" rejection.
-fun bindLoop(ss: List<String>, i, declared: List<SEntry>,
-             bare: List<String>, slots: List<Int>, seenName) => match(head(ss))
-  (s: String) => bindOne(s, dropOne(ss), i, declared, bare, slots, seenName)
-  ()          => fillDefaults(declared, slots, List())
+fun _bindLoop(ss: List<String>, i, declared: List<SEntry>, bare: List<String>, slots: List<Int>, seenName)
+  ret match(head(ss))
+    (s: String) => _bindOne(s, dropOne(ss), i, declared, bare, slots, seenName)
+    () => _fillDefaults(declared, slots, List())
 
-fun bindOne(s: String, rest: List<String>, i, declared: List<SEntry>,
-            bare: List<String>, slots: List<Int>, seenName)
-  let byName = s != "" ? indexOfName(bare, s) : -1
+fun _bindOne(s: String, rest: List<String>, i, declared: List<SEntry>, bare: List<String>, slots: List<Int>, seenName)
+  let byName = s != "" ? _indexOfName(bare, s) : -1
   if byName >= 0
-    ret nth(slots, byName) >= 0
-      ? None                                  # doubly-bound field
-      : bindLoop(rest, i + 1, declared, bare, setSlot(slots, byName, i), true)
+    ret _nth(slots, byName) >= 0 ? None # doubly-bound field
+        : _bindLoop(rest, i + 1, declared, bare, _setSlot(slots, byName, i), true)
   if s == "" && seenName
-    ret None                                  # bare positional after a name bind
+    ret None # bare positional after a name bind
   ret match(head(drop(slots, i)))
-    (v: Int) => v >= 0
-      ? None
-      : bindLoop(rest, i + 1, declared, bare, setSlot(slots, i, i), seenName)
-    ()       => None                           # positional index past declared
+    (v: Int) => v >= 0 ? None : _bindLoop(rest, i + 1, declared, bare, _setSlot(slots, i, i), seenName)
+    () => None # positional index past declared
 
 # An unbound field is filled by its default, or the binding fails.
-fun [tail] fillDefaults(ds: List<SEntry>, ss: List<Int>, acc: List<Int>) => match(head(ds))
-  (d: SEntry) => match(head(ss))
-    (s: Int) => s < 0 && !hasDefault(d)
-      ? None
-      : fillDefaults(dropOne(ds), dropOne(ss), append(acc, s))
-    ()       => None
-  ()          => acc
+fun [tail] _fillDefaults(ds: List<SEntry>, ss: List<Int>, acc: List<Int>)
+  ret match(head(ds))
+    (d: SEntry) => match(head(ss))
+      (s: Int) => s < 0 && !_hasDefault(d) ? None : _fillDefaults(dropOne(ds), dropOne(ss), append(acc, s))
+      () => None
+    () => acc
 
-fun hasDefault(e: SEntry) => match(e.seDefault)
-  (d: PExpr) => true
-  ()         => false
+fun _hasDefault(e: SEntry)
+  ret match(e.seDefault)
+    (d: PExpr) => true
+    () => false
 
-fun indexOfName(bare: List<String>, name)
+fun _indexOfName(bare: List<String>, name)
   if name == ""
     ret -1
   ret findIndex(bare, (n) => n == name) ?? -1
 
-
-fun nth(xs: List<Int>, i) => head(drop(xs, i)) ?? -1
+fun _nth(xs: List<Int>, i) => head(drop(xs, i)) ?? -1
 
 # `xs` with the element at `at` replaced by `v`.
-fun setSlot(xs: List<Int>, at: Int, v: Int) =>
-  fold(xs, (acc = List<Int>(), i = 0),
-    (st, x) => (acc = append(st.acc, st.i == at ? v : x), i = st.i + 1)).acc
+fun _setSlot(xs: List<Int>, at: Int, v: Int) => fold(
+    xs, (acc = List<Int>(), i = 0), (st, x) => (acc = append(st.acc, st.i == at ? v : x), i = st.i + 1)).acc
+
 
 # ══ spec text format (test harness only) ═════════════════════════════════════
 # A compact spelling so the Python side can drive both implementations over
@@ -380,24 +385,25 @@ fun parseSpecText(s): Spec|None
   if k == 's'
     ret SBuiltin(noLine(), "str")
   if k == 'G'
-    ret SGeneric(noLine(), afterColon(t2), false)
+    ret SGeneric(noLine(), _afterColon(t2), false)
   if k == 'C'
-    ret parseClassText(afterColon(t2))
+    ret _parseClassText(_afterColon(t2))
   if k == 'E'
-    ret parseEnumText(afterColon(t2))
+    ret _parseEnumText(_afterColon(t2))
   if k == 'U'
-    ret parseUnionText(inParens(t2))
+    ret _parseUnionText(_inParens(t2))
   if k == 'T'
-    ret parseTupleText(inParens(t2))
+    ret _parseTupleText(_inParens(t2))
   ret None
 
-fun noLine(): PLine => syntheticLine("x", 0, 0)
+fun noLine(): PLine
+  ret syntheticLine("x", 0, 0)
 
-fun afterColon(s)
+fun _afterColon(s)
   let c = findByte(s, ':', 0)
   ret c < 0 ? "" : slice(s, c + 1, length(s))
 
-fun inParens(s)
+fun _inParens(s)
   let o = findByte(s, '(', 0)
   ret o < 0 ? "" : slice(s, o + 1, length(s) - 1)
 
@@ -405,8 +411,8 @@ fun inParens(s)
 # NO leaves at all is the EMPTY type (Never), so the empty spelling must yield
 # an empty list — `split("", "|")` would hand back one empty name and make an
 # uninhabited enum look inhabited.
-fun parseEnumText(text)
-  let parts = withArgsText(text)
+fun _parseEnumText(text)
+  let parts = _withArgsText(text)
   let body = parts.head
   let c = findByte(body, ':', 0)
   let root = c < 0 ? body : slice(body, 0, c)
@@ -414,79 +420,71 @@ fun parseEnumText(text)
   let leaves = tail2 == "" ? List<String>() : split(tail2, "|")
   ret SEnum(noLine(), root, leaves, leaves, parts.args, List())
 
-fun parseClassText(text)
-  let parts = withArgsText(text)
+fun _parseClassText(text)
+  let parts = _withArgsText(text)
   ret SClass(noLine(), parts.head, parts.args)
 
 # A trailing `<a+b>`: the spelling before it, and its type arguments.
-fun withArgsText(body): (head: String, args: List<Spec>)
+fun _withArgsText(body): (head: String, args: List<Spec>)
   let o = findByte(body, '<', 0)
-  ret o < 0 || byteAt(body, length(body) - 1) != '>'
-    ? (head = body, args = List<Spec>())
-    : (head = slice(body, 0, o),
-       args = argSpecs(split(slice(body, o + 1, length(body) - 1), "+"),
-                       List()))
+  ret o < 0 || byteAt(body, length(body) - 1) != '>' ? (head = body, args = List<Spec>())
+      : (head = slice(body, 0, o), args = _argSpecs(split(slice(body, o + 1, length(body) - 1), "+"), List()))
 
-fun argSpecs(ps: List<String>, acc: List<Spec>): List<Spec> =>
-  fold(ps, acc, argSpecsStep)
+fun _argSpecs(ps: List<String>, acc: List<Spec>): List<Spec>
+  ret fold(ps, acc, _argSpecsStep)
 
-fun argSpecsStep(a: List<Spec>, x: String) => match(parseSpecText(x))
-  (s2: Spec) => append(a, s2)
-  () => a
+fun _argSpecsStep(a: List<Spec>, x: String)
+  ret match(parseSpecText(x))
+    (s2: Spec) => append(a, s2)
+    () => a
 
-fun parseUnionText(body) => unionParts(topLevelParts(body))
-
+fun _parseUnionText(body) => _unionParts(_topLevelParts(body))
 # `_=spec,name=spec` — a tuple spelling; `_` is an unnamed entry.
-fun parseTupleText(body) => tupleParts(topLevelParts(body))
+fun _parseTupleText(body) => _tupleParts(_topLevelParts(body))
 
-fun tupleParts(ps: List<String>) => match(mapAll(filter(ps, (p) => trim(p) != ""), tupleEntryText))
-  (es: List<SEntry>) => STuple(noLine(), es)
-  ()                 => None
+fun _tupleParts(ps: List<String>)
+  ret match(mapAll(filter(ps, (p) => trim(p) != ""), _tupleEntryText))
+    (es: List<SEntry>) => STuple(noLine(), es)
+    () => None
 
-fun tupleEntryText(part): SEntry|None
+fun _tupleEntryText(part): SEntry|None
   let eq = findByte(part, '=', 0)
   if eq < 0
     ret None
   let name = trim(slice(part, 0, eq))
   ret match(parseSpecText(slice(part, eq + 1, length(part))))
     (sp: Spec) => SEntry(name == "_" ? "" : name, sp, None)
-    ()         => None
+    () => None
 
 # Split on TOP-LEVEL commas only — a nested U(...)/T(...) carries its own.
-fun topLevelParts(body) => partLoop(body, 0, 0, 0, List())
+fun _topLevelParts(body) => _partLoop(body, 0, 0, 0, List())
 
-fun partLoop(body, at, start, depth,
-                    acc: List<String>): List<String>
-  ret partLoopB(body, at, start, depth, acc)
+fun _partLoop(body, at, start, depth, acc: List<String>): List<String>
+  ret _partLoopB(body, at, start, depth, acc)
 
-fun [tail] partLoopB(body, at, start, depth,
-                    acc: List<String>): List<String>
+fun [tail] _partLoopB(body, at, start, depth, acc: List<String>): List<String>
   if at >= length(body)
     ret append(acc, slice(body, start, length(body)))
   let c = byteAt(body, at)
-  ret c == '(' ? partLoopB(body, at + 1, start, depth + 1, acc)
-    : c == ')' ? partLoopB(body, at + 1, start, depth - 1, acc)
-    : c == ',' && depth == 0
-      ? partLoopB(body, at + 1, at + 1, depth,
-                 append(acc, slice(body, start, at)))
-      : partLoopB(body, at + 1, start, depth, acc)
+  ret c == '(' ? _partLoopB(body, at + 1, start, depth + 1, acc)
+      : c == ')' ? _partLoopB(body, at + 1, start, depth - 1, acc)
+      : c == ',' && depth == 0 ? _partLoopB(body, at + 1, at + 1, depth, append(acc, slice(body, start, at)))
+      : _partLoopB(body, at + 1, start, depth, acc)
 
-fun unionParts(ps: List<String>): Spec|None => match(mapAll(ps, parseSpecText))
-  (ss: List<Spec>) => SCombination(noLine(), ss)
-  ()               => None
+fun _unionParts(ps: List<String>): Spec|None
+  ret match(mapAll(ps, parseSpecText))
+    (ss: List<Spec>) => SCombination(noLine(), ss)
+    () => None
 
 # `name=spec;name=spec` — declared tuple entries (a trailing `!` marks a
 # default). Semicolons separate entries so commas stay free for unions.
-fun parseEntriesText(s) => entryParts(split(s, ";"), List())
+fun parseEntriesText(s) => _entryParts(split(s, ";"), List())
+fun _entryParts(ps: List<String>, acc: List<SEntry>) => fold(ps, acc, (a, x) => append(a, _oneEntry(trim(x))))
 
-fun entryParts(ps: List<String>, acc: List<SEntry>) =>
-  fold(ps, acc, (a, x) => append(a, oneEntry(trim(x))))
-
-fun oneEntry(part)
+fun _oneEntry(part)
   let hasDflt = endsWith(part, "!")
   let core = hasDflt ? slice(part, 0, length(part) - 1) : part
   let eq = findByte(core, '=', 0)
   let name = eq < 0 ? core : slice(core, 0, eq)
   let ty = eq < 0 ? "" : slice(core, eq + 1, length(core))
-  ret SEntry(name == "_" ? "" : name, parseSpecText(ty),
-             hasDflt ? PeNothing(noLine()) : None)
+  ret SEntry(name == "_" ? "" : name, parseSpecText(ty), hasDflt ? PeNothing(noLine()) : None)
