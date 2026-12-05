@@ -20,62 +20,50 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
 
-# ── TraitInstanceStatement ──────────────────────────────────────────────────
-# Pattern + wheres under the generic scope; members under the transient
-# owner-wheres copy; the pattern must name an INTERFACE.
+# ── attributes ──────────────────────────────────────────────────────────────
 
-# ── FunctionStatement ───────────────────────────────────────────────────────
-
-# ── unknown attributes ──────────────────────────────────────────────────────
 # Attributes parse as an OPEN `[name]` / `[name(expr)]` list, so without this
 # every kind silently ignored any attribute it did not happen to consult:
 # `[tset]` compiled clean and did nothing. Each kind declares the set it
 # honours; anything else is a CHECK error, not a no-op. Walked in SOURCE order
 # so a declaration carrying two unknown attributes reports them in the same
-# order as the Python side (base.py `unknown_attribute_errors`).
-
-fun _unknownAttrErrs(as2: List<PAttr>, known: (:String): Bool, lr, kind, acc): Set<PErr>
+# order as the Python side (base.py unknown_attribute_errors).
+fun attrErrs(attrs: List<PAttr>, known: (:String): Bool, lr: PLine, kind: String): Set<PErr>
   ret fold(
-      as2, acc, (a, x) => known(x.attrName) ? a : add(a, PErr(lr, "unknown attribute [" + x.attrName + "] on " + kind)))
+      attrs, noErrs(),
+      (errs, attr) =>
+          known(attr.attrName) ? errs : add(errs, PErr(lr, "unknown attribute [" + attr.attrName + "] on " + kind)))
 
-fun attrErrs(attrs: List<PAttr>, known: (:String): Bool, lr, kind): Set<PErr>
-  ret _unknownAttrErrs(attrs, known, lr, kind, noErrs())
-
-fun attrValueOf(attrs: List<PAttr>, name: String) => _avLoop(attrs, name)
-
-fun _avLoop(as2: List<PAttr>, name: String)
-  ret match(firstWhere(as2, (x) => x.attrName == name))
-    (x: PAttr) => x.attrValue
+fun attrValueOf(attrs: List<PAttr>, name: String): PExpr|None
+  ret match(firstWhere(attrs, (attr) => attr.attrName == name))
+    (found: PAttr) => found.attrValue
     () => None
 
 # The `[inline]` attribute (Python FunctionStatement.inline_mode): InlineAuto
 # unmarked, InlineEarly for `[inline]`, InlineAlways for `[inline(always)]`,
-# InlineNever for `[inline(never)]` — and None for any other argument, which
+# InlineNever for `[inline(never)]`, and None for any other argument, which
 # inlineErrs reports.
-fun funInlineMode(f: PsFun): InlineMode|None
-  if !hasAttr(f.fAttrs, "inline")
+fun funInlineMode(function: PsFun): InlineMode|None
+  fun word(entry: PTupEnt): InlineMode|None
+    if entry.tupName != "" || entry.tupSpread
+      ret None
+    ret match(entry.tupValue)
+      (name: PeName) if isEmpty(name.refTypeParams) && name.refName == "always" => InlineAlways()
+      (name: PeName) if isEmpty(name.refTypeParams) && name.refName == "never" => InlineNever()
+      () => None
+
+  fun argument(value: PExpr): InlineMode|None
+    ret match(value)
+      (tuple: PeTuple) if isEmpty(dropOne(tuple.exprs)) => match(head(tuple.exprs))
+        (only: PTupEnt) => word(only)
+        () => None
+      () => None
+
+  if !hasAttr(function.fAttrs, "inline")
     ret InlineAuto()
-  ret match(attrValueOf(f.fAttrs, "inline"))
-    (v: PExpr) => _inlineArgMode(v)
+  ret match(attrValueOf(function.fAttrs, "inline"))
+    (value: PExpr) => argument(value)
     () => InlineEarly()
-
-fun _inlineArgMode(v: PExpr): InlineMode|None
-  ret match(v)
-    (t2: PeTuple) => isEmpty(dropOne(t2.exprs)) ? _inlineWordMode(head(t2.exprs)) : None
-    (o: PExpr) => None
-
-fun _inlineWordMode(en: PTupEnt|None): InlineMode|None
-  ret match(en)
-    (e2: PTupEnt) =>
-        e2.tupName != "" || e2.tupSpread ? None
-        : match(e2.tupValue)
-          (n: PeName) =>
-              !isEmpty(n.refTypeParams) ? None
-              : n.refName == "always" ? InlineAlways()
-              : n.refName == "never" ? InlineNever()
-              : None
-          (o: PExpr) => None
-    () => None
 
 # `[test]`'s argument as its description and expected stdout, or None when it
 # is not one of `[test]`, `[test("d")]`, `[test("d", stdout = "s")]`,
@@ -83,131 +71,121 @@ fun _inlineWordMode(en: PTupEnt|None): InlineMode|None
 # string literal. Mirrors function.py's test_attribute_parts.
 class [final] TestAttr(taDescription: String, taStdout: String|None)
 
-fun testAttrParts(v: PExpr|None): TestAttr|None
-  ret match(v)
-    (tp: PeTuple) => _testAttrEntries(tp.exprs)
-    (o: PExpr) => None
+fun testAttrParts(value: PExpr|None): TestAttr|None
+  fun withStdout(description: String, rest: List<PTupEnt>): TestAttr|None
+    ret match(head(rest))
+      (entry: PTupEnt) =>
+          !isEmpty(dropOne(rest)) || entry.tupName != "stdout" || entry.tupSpread ? None
+          : match(entry.tupValue)
+            (expected: PeStr) => TestAttr(description, expected.strValue)
+            () => None
+      () => TestAttr(description, None)
+
+  fun entries(units: List<PTupEnt>): TestAttr|None
+    ret match(head(units))
+      (first: PTupEnt) =>
+          first.tupName != "" ? withStdout("", units)
+          : match(first.tupValue)
+            (description: PeStr) => withStdout(description.strValue, dropOne(units))
+            () => None
+      () => TestAttr("", None)
+
+  ret match(value)
+    (tuple: PeTuple) => entries(tuple.exprs)
+    (:PExpr) => None
     () => TestAttr("", None)
 
-fun _testAttrEntries(es: List<PTupEnt>): TestAttr|None
-  ret match(head(es))
-    (first: PTupEnt) =>
-        first.tupName == "" ? match(first.tupValue)
-          (d: PeStr) => _testAttrStdout(d.strValue, dropOne(es))
-          (o: PExpr) => None
-        : _testAttrStdout("", es)
-    () => TestAttr("", None)
 
-fun _testAttrStdout(description: String, rest: List<PTupEnt>): TestAttr|None
-  ret match(head(rest))
-    (en: PTupEnt) =>
-        !isEmpty(dropOne(rest)) || en.tupName != "stdout" || en.tupSpread ? None
-        : match(en.tupValue)
-          (s2: PeStr) => TestAttr(description, s2.strValue)
-          (o: PExpr) => None
-    () => TestAttr(description, None)
-
-
-# ── LetStatement / DestructureStatement ─────────────────────────────────────
-
-# ── control ─────────────────────────────────────────────────────────────────
+# ── writes after construction ───────────────────────────────────────────────
 
 # A [capacity] field (classdef capacity_field).
-fun isCapacityField(st: PStmt)
-  ret match(st)
-    (l: PsLet) => hasAttr(l.lAttrs, "capacity")
-    (o: PStmt) => false
+fun isCapacityField(statement: PStmt): Bool
+  ret match(statement)
+    (binding: PsLet) => hasAttr(binding.lAttrs, "capacity")
+    () => false
 
-# The class of the field `d` names, for a write after construction (`what` is
+# The class of the field `dot` names, for a write after construction (`what` is
 # the form, for the message), or the error (control.py written_field). Only a
 # field of a class-typed subject can be written.
-fun writtenField(d: PeDot, what: String, r): PsClass|String
-  ret match(exprType(d.base, r))
-    (c2: SClass) => match(soleItem(findType(r, c2.scName)))
-      (f: Found) => match(f.fStmt)
-        (cs: PsClass) => _writtenData(d, cs, classFindData(cs, r, d.member))
-        (o: PStmt) => what + " assigns a field of a class instance"
-      () => what + " assigns a field of a class instance"
-    (o: Spec) => what + " assigns a field of a class instance"
-    () => what + " assigns a field of a class instance"
+fun writtenField(dot: PeDot, what: String, r: Resolver): PsClass|String
+  let notAField = what + " assigns a field of a class instance"
 
-fun _writtenData(d: PeDot, cs: PsClass, datas: List<Found>): PsClass|String
-  if isEmpty(datas)
-    ret "Could not find a field named " + d.member
-  if sizeAtLeast(datas, 2)
-    ret "Ambiguous reference to field named " + d.member
-  ret match(head(datas))
-    (f: Found) => match(f.fStmt)
-      (fn: PsFun) => "'" + d.member + "' is a method, not a field"
-      (o: PStmt) => cs
-    () => cs
+  fun named(declared: PsClass, datas: List<Found>): PsClass|String
+    if isEmpty(datas)
+      ret "Could not find a field named " + dot.member
+    if sizeAtLeast(datas, 2)
+      ret "Ambiguous reference to field named " + dot.member
+    ret match(head(datas))
+      (:Found(fStmt = :PsFun)) => "'" + dot.member + "' is a method, not a field"
+      () => declared
+
+  ret match(exprType(dot.base, r))
+    (cls: SClass) => match(soleItem(findType(r, cls.scName)))
+      (:Found(fStmt = declared: PsClass)) => named(declared, classFindData(declared, r, dot.member))
+      () => notAField
+    () => notAField
 
 # A write after construction needs a class that admits one (control.py
 # late_write_errors).
-fun lateWriteErrors(lr: PLine, cs: PsClass, what: String)
-  ret hasAttr(cs.cAttrs, "pinnable") || hasAttr(cs.cAttrs, "mutable") ? noErrs()
+fun lateWriteErrors(lr: PLine, cls: PsClass, what: String): Set<PErr>
+  ret hasAttr(cls.cAttrs, "pinnable") || hasAttr(cls.cAttrs, "mutable") ? noErrs()
       : oneErr(
           lr,
           what
               + " writes a field after construction, so it needs a [pinnable] or "
               + "[mutable] class; '"
-              + bareOfUnique(cs.cName)
+              + bareOfUnique(cls.cName)
               + "' is neither")
 
-fun isUnitType(xt)
-  ret match(xt)
-    (tp: STuple) => isEmpty(tp.stEntries)
-    (o: Spec) => false
+fun isUnitType(sp: Spec): Bool
+  ret match(sp)
+    (tuple: STuple) => isEmpty(tuple.stEntries)
+    () => false
 
-fun branchChecks(ss: List<PStmt>, r: Resolver, retTy: Spec|None, acc: Set<PErr>): Set<PErr>
-  ret fold(ss, acc, (a, x) => union(a, checkStmtKind(x, r, retTy)))
+fun branchChecks(statements: List<PStmt>, r: Resolver, retTy: Spec|None, errs: Set<PErr>): Set<PErr>
+  ret fold(statements, errs, (acc, statement) => union(acc, checkStmtKind(statement, r, retTy)))
 
 
 # ── classes / enums / typealiases ───────────────────────────────────────────
 
-fun classFields(c: PsClass) => concat(flattenParams(c.cParams), _letMembers(c.cMembers, List()))
-fun _letMembers(ms: List<PStmt>, acc: List<PStmt>) => fold(ms, acc, _letMembersStep)
+fun classFields(cls: PsClass): List<PStmt>
+  ret concat(flattenParams(cls.cParams), filter(cls.cMembers, (member) => member is PsLet))
 
-fun _letMembersStep(a: List<PStmt>, x: PStmt)
-  ret match(x)
-    (let2: PsLet) => append(a, x)
-    (o: PStmt) => a
+fun arrayFieldsOf(fields: List<PStmt>, found: List<PStmt>): List<PStmt>
+  ret concat(found, filter(fields, isArrayField))
 
-fun arrayFieldsOf(fs: List<PStmt>, acc: List<PStmt>) => fold(fs, acc, (a, x) => isArrayField(x) ? append(a, x) : a)
+fun fieldNamed(fields: List<PStmt>, name: String): PsLet|None
+  ret firstSome(
+      fields,
+      (field) => match(field)
+        (binding: PsLet) if matchName(binding.lName, name) => binding
+        () => None)
 
-fun fieldNamed2(fs: List<PStmt>, name)
-  ret match(firstWhere(fs, (f) => _letMatchesName(f, name)))
-    (let2: PsLet) => let2
-    () => None
-
-fun _letMatchesName(st: PStmt, name)
-  ret match(st)
-    (let2: PsLet) => matchName(let2.lName, name)
-    (o: PStmt) => false
-
-# A field may not reuse the name of a field declared at a parent level: a
-# value would then carry two different fields of that name. `above` maps each
-# field name declared above this level to its level.
-fun redeclaredFieldErrs(node: PsEnum, above: Dict<String, String>, acc: Set<PErr>): Set<PErr>
+# A field may not reuse the name of a field declared at a parent level: a value
+# would then carry two different fields of that name. `above` maps each field
+# name declared above this level to its level.
+fun redeclaredFieldErrs(node: PsEnum, above: Dict<String, String>, errs: Set<PErr>): Set<PErr>
   let lets = flattenParams(node.eParams)
-  let errs = fold(lets, acc, (a, x) => _redeclaredFieldErr(a, x, above))
-  let here = fold(lets, above, (d, x) => _declareFieldAt(d, x, node.eName))
-  ret fold(node.eVariants, errs, (a, v) => _redeclaredInVariant(a, v, here))
 
-fun _redeclaredInVariant(acc: Set<PErr>, v: PStmt, above: Dict<String, String>): Set<PErr>
-  ret match(v)
-    (ve: PsEnum) => redeclaredFieldErrs(ve, above, acc)
-    (o: PStmt) => acc
-
-fun _redeclaredFieldErr(acc: Set<PErr>, x: PStmt, above: Dict<String, String>): Set<PErr>
-  ret match(x)
-    (l: PsLet) => match(get(above, simpleName(l.lName)))
-      (level: String) => add(
-          acc, PErr(l.psLine, "Field '" + bareOfUnique(l.lName) + "' is already declared on " + bareOfUnique(level)))
+  fun redeclared(acc: Set<PErr>, statement: PStmt): Set<PErr>
+    ret match(statement)
+      (binding: PsLet) => match(get(above, simpleName(binding.lName)))
+        (level: String) => add(
+            acc,
+            PErr(
+                binding.psLine,
+                "Field '" + bareOfUnique(binding.lName) + "' is already declared on " + bareOfUnique(level)))
+        () => acc
       () => acc
-    (o: PStmt) => acc
 
-fun _declareFieldAt(d: Dict<String, String>, x: PStmt, level: String): Dict<String, String>
-  ret match(x)
-    (l: PsLet) => put(d, simpleName(l.lName), level)
-    (o: PStmt) => d
+  fun declared(levels: Dict<String, String>, statement: PStmt): Dict<String, String>
+    ret match(statement)
+      (binding: PsLet) => put(levels, simpleName(binding.lName), node.eName)
+      () => levels
+
+  let here = fold(lets, above, declared)
+  ret fold(
+      node.eVariants, fold(lets, errs, redeclared),
+      (acc, variant) => match(variant)
+        (child: PsEnum) => redeclaredFieldErrs(child, here, acc)
+        () => acc)
