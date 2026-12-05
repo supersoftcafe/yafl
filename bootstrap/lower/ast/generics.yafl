@@ -171,8 +171,7 @@ fun _findConcreteInstantiations(statements: List<PStmt>): _Found
       () => found
     ret (s = next, r = None)
 
-  ret walkStmts(
-      statements, emptyResolverGlobal, _Found(Dict(), Dict()), Walk<_Found>(expression, wkNoStmt<_Found>, spec)).s
+  ret walkStmts(statements, emptyResolver, _Found(Dict(), Dict()), Walk<_Found>(expression, wkNoStmt<_Found>, spec)).s
 
 
 # ══ substitution ════════════════════════════════════════════════════════════
@@ -212,7 +211,7 @@ fun _substituteTypeParams(statement: PStmt, substitution: _Substitution): PStmt
       (enumeration: SEnum) => (s = state, r = _substituteEnum(enumeration, substitution))
       () => (s = state, r = None)
 
-  ret walkStmt(statement, emptyResolverGlobal, false, Walk<Bool>(wkNoExpr<Bool>, wkNoStmt<Bool>, substituted)).x
+  ret walkStmt(statement, emptyResolver, false, Walk<Bool>(wkNoExpr<Bool>, wkNoStmt<Bool>, substituted)).x
 
 # An enum spec's own type arguments substituted. Without this an enum spec
 # embedded as a type ARGUMENT of another generic (the _N<T> inside
@@ -443,14 +442,14 @@ fun _replaceConcreteReferences(statements: List<PStmt>, found: _Found): List<PSt
   fun slots(statement: PStmt): PStmt
     fun slot(one: Slot): Slot
       ret match(one.slotType)
-        (declared: Spec) => with one(slotType = walkSpec(declared, emptyResolverGlobal, false, walk).x)
+        (declared: Spec) => with one(slotType = walkSpec(declared, emptyResolver, false, walk).x)
         () => one
 
     ret match(statement)
       (declaration: PsClass(cAllSlots = table: List<Slot>)) => with declaration(cAllSlots = map(table, slot))
       () => statement
 
-  ret map(statements, (statement) => slots(walkStmt(statement, emptyResolverGlobal, false, walk).x))
+  ret map(statements, (statement) => slots(walkStmt(statement, emptyResolver, false, walk).x))
 
 # The templates never instantiated.
 fun _pruneUnusedGenerics(statements: List<PStmt>): List<PStmt>
@@ -537,7 +536,7 @@ fun _collectConcreteConstraints(statements: List<PStmt>): Dict<String, SClass>
       () => (s = acc, r = None)
 
   ret walkStmts(
-      statements, emptyResolverGlobal, Dict<String, SClass>(),
+      statements, emptyResolver, Dict<String, SClass>(),
       Walk<Dict<String, SClass>>(expression, statement, wkNoSpec<Dict<String, SClass>>)).s
 
 # A named statement's `where` clauses.
@@ -690,7 +689,7 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, S
       (constraint: SClass) if provider.pattern.scName == constraint.scName => match(_specFromMangled(
           constraint, monoMap))
         (inflated: SClass) => match(patternBinding(
-            provider.pattern, inflated, genNames(provider.witness.lGens, List()), emptyResolver()))
+            provider.pattern, inflated, genNames(provider.witness.lGens, List()), emptyResolver))
           (found: List<Binding>) => bound(acc, provider, found)
           () => acc
         () => acc

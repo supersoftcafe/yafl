@@ -211,10 +211,10 @@ fun traitFindings(traits: RTraits, query: String, r: Resolver): Findings
   fun members(entry: TraitEntry): Findings
     ret match(entry.teSpec)
       (cls: SClass) => membersOf(cls, entry.teOwn, query, r)
-      () => emptyFindings()
+      () => emptyFindings
 
   ret fold(
-      traits.rtEntries, traits.rtBlocked ? incompleteFindings() : emptyFindings(),
+      traits.rtEntries, traits.rtBlocked ? incompleteFindings : emptyFindings,
       (found, entry) => addFindings(found, members(entry)))
 
 fun eqNameList(a: List<String>, b: List<String>): Bool
@@ -241,7 +241,7 @@ fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findi
   # dict get.
   fun merged(table: MergedTable): Findings
     if !sameLen(table.mtGens, cls.scParams)
-      ret emptyFindings()
+      ret emptyFindings
     let mapping = paramMapping(table.mtGens, cls.scParams)
 
     fun instantiated(pattern: Spec|None): Spec
@@ -256,11 +256,11 @@ fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findi
               (entry) => Found(
                   stmtName(entry.meStmt), entry.meStmt, ScTrait(), instantiated(entry.mePattern), entry.meOwner, own)),
           row.mrComplete)
-      () => table.mtAbsentInc ? incompleteFindings() : emptyFindings()
+      () => table.mtAbsentInc ? incompleteFindings : emptyFindings
 
   fun indexed(index: MemberIdx): Findings
     if !sameLen(index.miClass.cGens, cls.scParams)
-      ret emptyFindings()
+      ret emptyFindings
     let direct = map(
         memberBucket(index, query), (member) => Found(stmtName(member), member, ScTrait(), cls, index.miClass, own))
     ret isEmpty(direct) ? _parentMembers(index.miClass, cls, own, query, r) : Findings(direct, true)
@@ -268,13 +268,13 @@ fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findi
   fun derived(): Findings
     ret match(soleItem(findType(r, cls.scName)))
       (:Found(fStmt = declared: PsClass)) =>
-          sameLen(declared.cGens, cls.scParams) ? classMembers(declared, cls, own, query, r) : emptyFindings()
-      (:Found) => emptyFindings()
-      () => incompleteFindings()
+          sameLen(declared.cGens, cls.scParams) ? classMembers(declared, cls, own, query, r) : emptyFindings
+      (:Found) => emptyFindings
+      () => incompleteFindings
 
   ret match(mergedHook(r, cls.scName))
     (hook: MTable) => merged(hook.mtoTable)
-    (:MMissing) => incompleteFindings() # class unresolved at build
+    (:MMissing) => incompleteFindings # class unresolved at build
     () => match(memberIdxHook(r, cls.scName))
       (index: MemberIdx) => indexed(index)
       () => derived()
@@ -304,12 +304,11 @@ fun _parentMembers(declared: PsClass, cls: SClass, own: List<String>, query: Str
 
   fun parent(sp: Spec): Findings
     ret match(sp)
-      (:SNamed) => incompleteFindings()
-      (inherited: SClass) => anyNamed(inherited.scParams) ? incompleteFindings() : membersOf(inherited, own, query, r)
-      () => emptyFindings()
+      (:SNamed) => incompleteFindings
+      (inherited: SClass) => anyNamed(inherited.scParams) ? incompleteFindings : membersOf(inherited, own, query, r)
+      () => emptyFindings
 
-  ret fold(
-      declared.cImplements, emptyFindings(), (found, each) => addFindings(found, parent(substitute(each, mapping))))
+  ret fold(declared.cImplements, emptyFindings, (found, each) => addFindings(found, parent(substitute(each, mapping))))
 
 fun paramMapping(gens: List<PGen>, arguments: List<Spec>): List<Binding>
   ret zipFold(gens, arguments, List<Binding>(), (mapping, gen, sp) => append(mapping, Binding(gen.genName, sp)))
