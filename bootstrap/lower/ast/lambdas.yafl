@@ -1,469 +1,348 @@
-# bootstrap/lambdas.yafl — lowering/lambdas.py: closure conversion. Every
-# LambdaExpression becomes a top-level function; a lambda that reads a
-# non-global name becomes a `[final]` closure class carrying those names as
-# fields, with the class's constructor call + method-pointer read as the
-# lambda's replacement expression. A lambda with NO free non-global names
-# becomes a bare function reference — no class at all.
+# lowering/lambdas.py: closure conversion. Every lambda becomes a top-level
+# function; a lambda that reads a non-global name becomes a `[final]` closure
+# class carrying those names as fields, with the class's constructor call and
+# method-pointer read as the lambda's replacement expression. A lambda with NO
+# free non-global names becomes a bare function reference — no class at all.
 #
-# Three sub-walks, run per top-level statement, in this order:
-#   1. collectLambdaPaths — a PRE-order, read-only walk over the ORIGINAL
-#      statement recording, for every LambdaExpression's source line, the
-#      path of enclosing NAMED statement names (used to disambiguate a
-#      lambda that generics.py has duplicated, unchanged line_ref and all,
-#      across several monomorphisations of the same generic body).
-#   2. The bottom-up scan (clScanTop) — Python's export_if_lambda: one
-#      callback over rewrite.yafl's walk, firing on every rebuilt PeLambda
-#      with the scope AS IT STOOD BEFORE that lambda's own scope was added
-#      (what rw.rewrite passes a LambdaExpression's callback), the exports
-#      threading across the walk as its state.
-#   3. discoverCaptures — walks the (already-scanned, so any nested lambdas
-#      are already replaced) lambda's parameters then body with the FIXED
-#      outer resolver from (2), recording every name/lazy-stub reference that
-#      resolves to a single non-global binding. This mirrors Python exactly:
-#      __discover_captures ignores the resolver search_and_replace threads
-#      internally and closes over the same outer `resolver` throughout.
-namespace Bootstrap::Lower::Ast
+# Per top-level statement:
+#   1. _collectLambdaPaths — a PRE-order, read-only walk over the ORIGINAL
+#      statement recording, for every lambda's source line, the path of
+#      enclosing NAMED statements (it tells apart a lambda that generics has
+#      duplicated, line and all, across several monomorphisations).
+#   2. The bottom-up scan — Python's export_if_lambda: one callback over the
+#      rewrite walk, firing on every rebuilt lambda with the scope AS IT STOOD
+#      BEFORE that lambda's own scope was added; the exports thread across
+#      the walk as its state.
+#   3. _discoverCaptures — walks the (already scanned, so nested lambdas are
+#      already replaced) lambda's parameters then body with the FIXED outer
+#      resolver from (2), recording every name or lazy-stub reference that
+#      resolves to a single non-global binding, as Python's
+#      __discover_captures does.
+namespace Bootstrap::Lower::Ast::Lambdas
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Frontend
+import Bootstrap::Lower::Ast
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
 
+fun convertLambdasToFunctions(statements: List<PStmt>): List<PStmt>
+  ret _convertLambdasToFunctions(statements, Set())
+
+# The exports so far, in order, and every class name minted so far.
+class [final] _Scan(exports: List<PStmt>, taken: Set<String>)
+
+# `taken` spans the nested-lambda recursion, so a later round can never
+# re-mint an earlier round's class name. The exports follow the rewritten
+# statements, converted in their turn.
+fun _convertLambdasToFunctions(statements: List<PStmt>, taken: Set<String>): List<PStmt>
+  let resolver = rootResolver(statements)
+
+  fun scanned(acc: (statements: List<PStmt>, scan: _Scan), statement: PStmt): (statements: List<PStmt>, scan: _Scan)
+    let one = _scanFunctionAndExportLambdas(statement, resolver, acc.scan)
+    ret (statements = append(acc.statements, one.statement), scan = one.scan)
+
+  let done = fold(statements, (statements = List<PStmt>(), scan = _Scan(List(), taken)), scanned)
+  if isEmpty(done.scan.exports)
+    ret done.statements
+  ret concat(done.statements, _convertLambdasToFunctions(done.scan.exports, done.scan.taken))
+
+fun _scanFunctionAndExportLambdas(statement: PStmt, resolver: Resolver, scan: _Scan): (statement: PStmt, scan: _Scan)
+  # Built BEFORE the rewrite: the walk rebuilds nodes but keeps their lines,
+  # so the map keyed by line still finds the rebuilt lambdas.
+  let paths = _collectLambdaPaths(statement)
+
+  fun exported(acc: _Scan, scope: Resolver, expression: PExpr): (s: _Scan, r: PExpr|None)
+    ret match(expression)
+      (literal: PeLambda) => _exportLambda(literal, scope, get(paths, literal.peLine) ?? List(), acc)
+      () => (s = acc, r = None)
+
+  let walked = walkStmt(statement, resolver, scan, Walk<_Scan>(exported, wkNoStmt<_Scan>, wkNoSpec<_Scan>))
+  ret (statement = walked.x, scan = walked.s)
+
+# One captured name and its type. A capture's type may be UNKNOWN (None):
+# Python stores get_type()'s answer as it is, and an untyped capture becomes
+# an untyped class field.
+class [final] _Capture(name: String, spec: Spec|None)
+
+fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>, scan: _Scan): (s: _Scan, r: PExpr|None)
+  let line = literal.peLine
+  # ast_inline can DUPLICATE a lambda within one host: the copies share a
+  # line, so the first-wins path map mints ONE name for both. Later
+  # occurrences take $dup2, $dup3… in traversal order.
+  let name = _unusedName(_createUniqueName(literal, path), scan.taken, 1)
+  let discovered = _discoverCaptures(resolver, literal)
+  # A capture whose type equals the lambda's own return type is the letrec
+  # binding this very lambda: capturing it would store null at construction.
+  # Self-calls go to `this.method` instead.
+  let selfNames = Set(
+      map(filter(discovered, (capture) => eqSpecOpt(capture.spec, literal.lamRet)), (capture) => capture.name))
+  let captures = filter(discovered, (capture) => !contains(selfNames, capture.name))
+  let body = _redirectReferencesToClass(literal.lamBody, captures, line, selfNames, name)
+  let function = _createFunctionFromLambda(literal, name, body)
+  let taken = add(scan.taken, name)
+  if isEmpty(captures)
+    ret (s = _Scan(append(scan.exports, function), taken), r = PeName(line, name, List(), None))
+  ret (
+      s = _Scan(append(scan.exports, _createClassFromLambda(literal, name, function, captures)), taken),
+      r = _createNewExpression(name, captures, line))
+
+# Path-based naming tells apart lambdas that share a line across different
+# monomorphisations: generics substitutes type params into a generic body
+# without changing its lines.
+fun _createUniqueName(literal: PeLambda, path: List<String>): String
+  let prefix = isEmpty(path) ? "" : join(path, "$") + "$"
+  ret "$lambdas::lambda@" + prefix + hash6(literal.peLine.plFile, literal.peLine.plLine, literal.peLine.plCol)
+
+fun [tail] _unusedName(base: String, taken: Set<String>, suffix: Int): String
+  let candidate = suffix < 2 ? base : base + "$dup" + String(suffix)
+  ret contains(taken, candidate) ? _unusedName(base, taken, suffix + 1) : candidate
+
+# Every name or lazy stub the lambda reads that resolves, in the FIXED outer
+# scope, to exactly one non-global binding, less the lambda's own
+# parameters, SORTED BY NAME: the order becomes the closure class's fields
+# and its construction arguments, and the order the walk meets references in
+# means nothing. GLOBAL references are reachable by name from wherever the
+# lambda is lifted to. A lazy stub is captured as the stub pointer.
+fun _discoverCaptures(resolver: Resolver, literal: PeLambda): List<_Capture>
+  fun unchanged(acc: Dict<String, Spec|None>, _statement: PStmt): Dict<String, Spec|None>
+    ret acc
+
+  fun checked(acc: Dict<String, Spec|None>, expression: PExpr): Dict<String, Spec|None>
+    ret match(expression)
+      (reference: PeName) => match(soleItem(findData(resolver, reference.refName)))
+        (:Found(fScope = :ScGlobal)) => acc
+        (found: Found) => put(acc, reference.refName, stmtType(found.fStmt))
+        () => acc
+      (stub: PeLazy) => match(soleItem(findData(resolver, stub.stubName)))
+        (:Found(fScope = :ScGlobal)) => acc
+        (:Found) => put<String, Spec|None>(acc, stub.stubName, SLazyStub(stub.peLine, stub.lzTarget))
+        () => acc
+      () => acc
+
+  let references = foldExpr(
+      literal.lamBody, unchanged, checked, foldStmt(literal.lamParams, unchanged, checked, Dict<String, Spec|None>()))
+  let parameters = Set(allStmtNames(flattenParams(literal.lamParams), List()))
+
+  fun captured(acc: List<_Capture>, name: String): List<_Capture>
+    ret match(get(references, name))
+      (spec: Spec) => append(acc, _Capture(name, spec))
+      () => append(acc, _Capture(name, None))
+
+  ret fold(filter(sort(keys(references)), (name) => !contains(parameters, name)), List<_Capture>(), captured)
+
+# Captured names read `this.<field>`, self-references `this.<method>`, and a
+# captured stub goes through the closure class. `line` is the LAMBDA's own: it
+# names the captured-`this` field, as the class and the construction do; the
+# rewritten nodes sit at the body's line.
+fun _redirectReferencesToClass(expression: PExpr, captures: List<_Capture>, line: PLine, selfNames: Set<String>,
+    name: String): PExpr
+  let at = expression.peLine
+  let receiver = PeName(at, "this", List(), None)
+  let captured = Set(map(captures, (capture) => capture.name))
+
+  fun redirected(node: PExpr): PExpr|None
+    ret match(node)
+      (reference: PeName) if contains(captured, reference.refName) => PeDot(
+          at, receiver, capturedFieldName(reference.refName, line))
+      (reference: PeName) if contains(selfNames, reference.refName) => PeDot(at, receiver, name)
+      (stub: PeLazy) if contains(captured, stub.stubName) => with stub(lzCaptured = name)
+      () => None
+
+  ret rwExpr(expression, rwOnExpr(redirected))
+
+fun _createFunctionFromLambda(literal: PeLambda, name: String, body: PExpr): PStmt
+  let line = literal.peLine
+  let returned = match(literal.lamRet)
+    (callable: SCallable) => callable.scResult
+    () => None
+  ret PsFun(
+      line, name, List(), List(), literal.lamParams, PeBlock(line, List(), body, ""), returned, List(),
+      inventedAt(line), false, false, List<PStmt>())
+
+fun _createClassFromLambda(literal: PeLambda, name: String, function: PStmt, captures: List<_Capture>): PStmt
+  let line = literal.peLine
+
+  fun parameter(acc: List<PStmt>, capture: _Capture): List<PStmt>
+    ret append(
+        acc,
+        PsLet(
+            line, capturedFieldName(capture.name, line), List(), List(), capture.spec, None, "", List(),
+            inventedAt(line), false, List<PStmt>()))
+
+  let entries = map(captures, (capture) => SEntry(capturedFieldName(capture.name, line), capture.spec, None))
+  let parameters = PsDestructure(
+      line, "_", List(), STuple(line, entries), fold(captures, List<PStmt>(), parameter), None, false)
+  ret PsClass(
+      line, name, List(PAttr("final", PeInt(line, 1, 32))), List(), parameters, List(), List(), List<PStmt>(function),
+      false, inventedAt(line), List<Spec>(), List<Slot>(), List<PStmt>())
+
+# The closure built from the captures, and its method read. An entry's name is
+# the closure's field; its value reads the outer binding under the name it
+# has out here. A captured [lazy] stub is read as the raw stub pointer, not
+# forced.
+fun _createNewExpression(name: String, captures: List<_Capture>, line: PLine): PExpr
+  fun read(capture: _Capture): PExpr
+    ret match(capture.spec)
+      (:SLazyStub(slsTarget = target: Spec)) => PeLazy(line, capture.name, target, None, true)
+      () => PeName(line, capture.name, List(), None)
+
+  let arguments = map(captures, (capture) => madeEntry(capturedFieldName(capture.name, line), false, read(capture)))
+  ret PeDot(line, PeNew(line, SClass(line, name, List()), PeTuple(line, arguments)), name)
 
 
-# ── 1. unique naming (lambdas.py:22-31) ─────────────────────────────────────
+# ══ lambda paths ════════════════════════════════════════════════════════════
+# Each lambda's line, mapped to the names of the NAMED statements around it;
+# the first occurrence of a line wins. Every child that can hold a lambda is
+# visited — call arguments, arms and tuple entries included: a lambda hidden
+# from its path gets the same name in every specialisation.
 
-fun uniqueLambdaName(lm: PeLambda, path) => "$lambdas::lambda@" + lamPathPrefix(path)
-    + hash6(lm.peLine.plFile, lm.peLine.plLine, lm.peLine.plCol)
+fun _collectLambdaPaths(statement: PStmt): Dict<PLine, List<String>>
+  ret _pathsInStatement(statement, List(), Dict())
 
-fun lamPathPrefix(path) => isEmpty(path) ? "" : join(path, "$") + "$"
+fun _extended(path: List<String>, name: String): List<String>
+  ret name == "" ? path : append(path, name)
 
-# ── 2a. collectLambdaPaths (lambdas.py:34-78) ────────────────────────────────
-# Parallel lists (List<PLine>, List<List<String>>) compared with eqLine — the
-# port's stand-in for Python's dict[LineRef, tuple[str,...]]. First occurrence
-# per line wins (cpRecord no-ops on a line already known).
+fun _pathsInStatement(statement: PStmt, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret match(statement)
+    (function: PsFun) => _extended(path, function.fName)
+        |> (inner) => acc
+        |> (paths) => _pathsInStatement(function.fParams, inner, paths)
+        |> (paths) => _pathsInSpecOption(function.fRet, inner, paths)
+        |> (paths) => _pathsInSpecs(function.fWheres, inner, paths)
+        |> (paths) => _pathsInExpressionOption(function.fBody, inner, paths)
+    (variable: PsLet) => _extended(path, variable.lName)
+        |> (inner) => acc
+        |> (paths) => _pathsInSpecOption(variable.lType, inner, paths)
+        |> (paths) => _pathsInExpressionOption(variable.lDefault, inner, paths)
+    (destructure: PsDestructure) => _extended(path, destructure.dName)
+        |> (inner) => acc
+        |> (paths) => _pathsInSpecOption(destructure.dType, inner, paths)
+        |> (paths) => _pathsInExpressionOption(destructure.dDefault, inner, paths)
+        |> (paths) => _pathsInStatements(destructure.dTargets, inner, paths)
+    (declaration: PsClass) => _extended(path, declaration.cName)
+        |> (inner) => acc
+        |> (paths) => _pathsInStatement(declaration.cParams, inner, paths)
+        |> (paths) => _pathsInSpecs(declaration.cImplements, inner, paths)
+        |> (paths) => _pathsInSpecs(declaration.cWheres, inner, paths)
+        |> (paths) => _pathsInStatements(declaration.cMembers, inner, paths)
+    (declaration: PsEnum) => _extended(path, declaration.eName)
+        |> (inner) => acc
+        |> (paths) => _pathsInStatement(declaration.eParams, inner, paths)
+        |> (paths) => _pathsInStatements(declaration.eVariants, inner, paths)
+    (alias: PsTypealias) => _pathsInSpec(alias.taType, _extended(path, alias.taName), acc)
+    (written: PsTraitInstance) => _extended(path, written.tiName)
+        |> (inner) => acc
+        |> (paths) => _pathsInSpec(written.tiPattern, inner, paths)
+        |> (paths) => _pathsInSpecs(written.tiWheres, inner, paths)
+        |> (paths) => _pathsInStatements(written.tiMembers, inner, paths)
+    (returned: PsRet) => _pathsInExpression(returned.retValue, path, acc)
+    (action: PsAction) => _pathsInExpression(action.action, path, acc)
+    (assignment: PsFieldAssign) => _pathsInExpression(
+        assignment.faValue, path, _pathsInExpression(assignment.faTarget, path, acc))
+    (branch: PsIf) => acc
+        |> (paths) => _pathsInExpression(branch.ifCond, path, paths)
+        |> (paths) => _pathsInStatements(branch.ifTrue, path, paths)
+        |> (paths) => _pathsInStatements(branch.ifFalse, path, paths)
+    (branch: PsElseIf) => _pathsInStatements(branch.eiStmts, path, _pathsInExpression(branch.eiCond, path, acc))
+    (branch: PsElse) => _pathsInStatements(branch.elStmts, path, acc)
+    (:PsImport|PsNamespace) => acc
 
-# Lambda line -> the structural path to it. A Dict, keyed by the line: PLine is
-# an enum with derived equality, so it is a usable key, and both operations
-# here — "have I recorded this line" and "what is its path" — were separate
-# walks of the same two parallel lists.
-class [final] ClPaths(cpMap: Dict<PLine, List<String>>)
+fun _pathsInStatements(statements: List<PStmt>, path: List<String>,
+    acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret fold(statements, acc, (paths, statement) => _pathsInStatement(statement, path, paths))
 
-fun emptyClPaths() => ClPaths(Dict())
+fun _pathsInExpression(expression: PExpr, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret match(expression)
+    (reference: PeName) => _pathsInSpecs(reference.refTypeParams, path, acc)
+    (dot: PeDot) => _pathsInExpression(dot.base, path, acc)
+    (call: PeCall) => _pathsInExpression(call.parameter, path, _pathsInExpression(call.function, path, acc))
+    (tuple: PeTuple) => fold(tuple.exprs, acc, (paths, entry) => _pathsInExpression(entry.tupValue, path, paths))
+    (ternary: PeTernary) => acc
+        |> (paths) => _pathsInExpression(ternary.condition, path, paths)
+        |> (paths) => _pathsInExpression(ternary.trueResult, path, paths)
+        |> (paths) => _pathsInExpression(ternary.falseResult, path, paths)
+    (literal: PeLambda) => (contains(acc, literal.peLine) ? acc : put(acc, literal.peLine, path))
+        |> (paths) => _pathsInStatement(literal.lamParams, path, paths)
+        |> (paths) => _pathsInExpression(literal.lamBody, path, paths)
+        |> (paths) => _pathsInSpecOption(literal.lamRet, path, paths)
+    (block: PeBlock) => _pathsInExpression(block.blockValue, path, _pathsInStatements(block.blockStmts, path, acc))
+    (matched: PeMatch) => fold(
+        matched.arms, _pathsInExpression(matched.subject, path, acc), (paths, arm) => _pathsInArm(arm, path, paths))
+    (operation: PeBuiltinOp) => _pathsInExpression(operation.opParams, path, _pathsInSpec(operation.opType, path, acc))
+    (pinned: PePinSet) => acc
+        |> (paths) => _pathsInExpression(pinned.psSubject, path, paths)
+        |> (paths) => _pathsInExpression(pinned.psTarget, path, paths)
+        |> (paths) => _pathsInExpression(pinned.psValue, path, paths)
+    (created: PeNew) => _pathsInExpression(created.newParam, path, _pathsInSpec(created.newType, path, acc))
+    (created: PeNewEnum) => fold(
+        created.fieldArgs, acc, (paths, argument) => _pathsInExpression(argument.faValue, path, paths))
+        |> (paths) => _pathsInSpecs(created.neTypeParams, path, paths)
+    (coalesce: PeCoalesce) => _pathsInExpression(
+        coalesce.qqFallback, path, _pathsInExpression(coalesce.qqSubject, path, acc))
+    (pipe: PePipe) => _pathsInExpression(pipe.pipeStage, path, _pathsInExpression(pipe.pipeSubject, path, acc))
+    (interpolation: PeInterp) => fold(interpolation.interpParts, acc, (paths, part) => _pathsInPart(part, path, paths))
+    (read: PeArrayRead) => _pathsInExpression(read.arrIndex, path, _pathsInExpression(read.arrObj, path, acc))
+    (conversion: PeConvert) => _pathsInSpec(
+        conversion.convTarget, path, _pathsInExpression(conversion.convInner, path, acc))
+    (rebuilt: PeWith) => _pathsInExpression(rebuilt.withRepls, path, _pathsInExpression(rebuilt.withSubject, path, acc))
+    (loop: PeLoop) => fold(
+        loop.loopParams, _pathsInExpression(loop.loopBody, path, acc),
+        (paths, parameter) => _pathsInExpression(parameter, path, paths))
+    (recur: PeRecur) => fold(recur.recArgs, acc, (paths, argument) => _pathsInExpression(argument, path, paths))
+    (stub: PeLazy) => _pathsInSpec(stub.lzTarget, path, acc)
+    (:PeLiteral) => acc
 
-# FIRST record for a line wins, as the scan-then-append did.
-fun cpRecord(acc, lr, path) => contains(acc.cpMap, lr)
-  ? acc
-  : ClPaths(put(acc.cpMap, lr, path))
+fun _pathsInPart(part: PInterpPart, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret match(part)
+    (slot: PipSlot) => _pathsInExpression(slot.ipExpr, path, acc)
+    (:PipText) => acc
 
-fun cpPathFor(acc: ClPaths, lr: PLine) => match(get(acc.cpMap, lr))
-  (p: List<String>) => p
-  ()                => List()
+fun _pathsInExpressionOption(expression: PExpr|None, path: List<String>,
+    acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret match(expression)
+    (present: PExpr) => _pathsInExpression(present, path, acc)
+    () => acc
 
-# One more step on the end of a structural path — the order IS the path.
-fun cpExtend(path: List<String>, name: String): List<String> => name == ""
-  ? path
-  : append(path,
-               name)
-
-fun collectLambdaPaths(st) => cpStmt(st, List(), emptyClPaths())
-
-# ── statements ──
-fun cpStmt(st, path, acc) => match(st)
-  (f: PsFun)         => cpFunStmt(f, cpExtend(path, f.fName), acc)
-  (l: PsLet)         => cpLetStmt(l, cpExtend(path, l.lName), acc)
-  (d: PsDestructure) => cpDestructureStmt(d, cpExtend(path, d.dName), acc)
-  (c: PsClass)       => cpClassStmt(c, cpExtend(path, c.cName), acc)
-  (e2: PsEnum)       => cpEnumStmt(e2, cpExtend(path, e2.eName), acc)
-  (ta: PsTypealias)  => cpSpec(ta.taType, cpExtend(path, ta.taName), acc)
-  (rt: PsRet)        => cpExpr(rt.retValue, path, acc)
-  (a: PsAction)      => cpExpr(a.action, path, acc)
-  (fa: PsFieldAssign) => cpExpr(fa.faValue, path, cpExpr(fa.faTarget, path, acc))
-  (i: PsIf)          => cpIfStmt(i, path, acc)
-  (o: PStmt)         => acc
-
-fun cpFunStmt(f: PsFun, newPath, acc)
-  let a1 = cpStmt(f.fParams, newPath, acc)
-  let a2 = cpSpecOpt(f.fRet, newPath, a1)
-  let a3 = cpSpecs(f.fWheres, newPath, a2)
-  ret cpExprOpt(f.fBody, newPath, a3)
-
-fun cpLetStmt(l: PsLet, newPath, acc): ClPaths
-  let a1 = cpSpecOpt(l.lType, newPath, acc)
-  ret cpExprOpt(l.lDefault, newPath, a1)
-
-fun cpDestructureStmt(d: PsDestructure, newPath,
-                      acc): ClPaths
-  let a1 = cpSpecOpt(d.dType, newPath, acc)
-  let a2 = cpExprOpt(d.dDefault, newPath, a1)
-  ret cpStmts(d.dTargets, newPath, a2)
-
-fun cpClassStmt(c: PsClass, newPath, acc)
-  let a1 = cpStmt(c.cParams, newPath, acc)
-  let a2 = cpSpecs(c.cImplements, newPath, a1)
-  let a3 = cpSpecs(c.cWheres, newPath, a2)
-  ret cpStmts(c.cMembers, newPath, a3)
-
-fun cpEnumStmt(e2: PsEnum, newPath, acc)
-  let a1 = cpStmt(e2.eParams, newPath, acc)
-  ret cpStmts(e2.eVariants, newPath, a1)
-
-fun cpIfStmt(i: PsIf, path, acc)
-  let a1 = cpExpr(i.ifCond, path, acc)
-  let a2 = cpStmts(i.ifTrue, path, a1)
-  ret cpStmts(i.ifFalse, path, a2)
-
-fun cpStmts(ss: List<PStmt>, path, acc) =>
-  fold(ss, acc, (a, st) => cpStmt(st, path, a))
-
-# ── expressions ──
-fun cpExpr(x, path, acc) => match(x)
-  (nm: PeName)      => cpSpecs(nm.refTypeParams, path, acc)
-  (d: PeDot)        => cpExpr(d.base, path, acc)
-  (c: PeCall)       => cpExpr(c.parameter, path, cpExpr(c.function, path, acc))
-  (tp: PeTuple)     => cpTupEnts(tp.exprs, path, acc)
-  (te: PeTernary)   => cpExpr(te.falseResult, path,
-                              cpExpr(te.trueResult, path,
-                                     cpExpr(te.condition, path, acc)))
-  (lm: PeLambda)    => cpLambdaExpr(lm, path, acc)
-  (bk: PeBlock)     => cpExpr(bk.blockValue, path, cpStmts(bk.blockStmts, path, acc))
-  (mt: PeMatch)     => cpArms(mt.arms, path, cpExpr(mt.subject, path, acc))
-  (op: PeBuiltinOp) => cpExpr(op.opParams, path, cpSpec(op.opType, path, acc))
-  (ps: PePinSet)    => cpExpr(ps.psValue, path,
-                              cpExpr(ps.psTarget, path,
-                                     cpExpr(ps.psSubject, path, acc)))
-  (nw: PeNew)       => cpExpr(nw.newParam, path, cpSpec(nw.newType, path, acc))
-  (ne: PeNewEnum)   => cpSpecs(ne.neTypeParams, path,
-                               fold(ne.fieldArgs, acc, (a2, fa) =>
-                                 cpExpr(fa.faValue, path, a2)))
-  (qq: PeCoalesce) => cpExpr(qq.qqFallback, path, cpExpr(qq.qqSubject, path, acc))
-  (pp: PePipe)     => cpExpr(pp.pipeStage, path, cpExpr(pp.pipeSubject, path, acc))
-  (ip: PeInterp)   => fold(ip.interpParts, acc, (a2, part) => match(part)
-                        (sl: PipSlot) => cpExpr(sl.ipExpr, path, a2)
-                        (t2: PipText) => a2)
-  (ar: PeArrayRead) => cpExpr(ar.arrIndex, path, cpExpr(ar.arrObj, path, acc))
-  (cv: PeConvert)   => cpSpec(cv.convTarget, path, cpExpr(cv.convInner, path, acc))
-  (wx: PeWith)      => cpExpr(wx.withRepls, path,
-                              cpExpr(wx.withSubject, path, acc))
-  (lp: PeLoop)      => cpExprs(lp.loopParams, path, cpExpr(lp.loopBody, path, acc))
-  (rc: PeRecur)     => cpExprs(rc.recArgs, path, acc)
-  (lz: PeLazy)      => cpSpec(lz.lzTarget, path, acc)
-  (o: PeLiteral) => acc
-
-fun cpLambdaExpr(lm: PeLambda, path, acc)
-  let acc1 = cpRecord(acc, lm.peLine, path)
-  let acc2 = cpStmt(lm.lamParams, path, acc1)
-  let acc3 = cpExpr(lm.lamBody, path, acc2)
-  ret cpSpecOpt(lm.lamRet, path, acc3)
-
-fun cpExprOpt(x: PExpr|None, path, acc) => match(x)
-  (e2: PExpr) => cpExpr(e2, path, acc)
-  ()          => acc
-
-fun cpExprs(es: List<PExpr>, path, acc) =>
-  fold(es, acc, (a, x) => cpExpr(x, path, a))
-
-fun cpTupEnts(es: List<PTupEnt>, path, acc) =>
-  fold(es, acc, (a, e) => cpExpr(e.tupValue, path, a))
-
-fun cpArms(as2: List<PArm>, path, acc: ClPaths) =>
-  fold(as2, acc, (a, x) => cpArmOne(x, path, a))
-
-fun cpArmOne(a: PArm, path, acc): ClPaths
-  let a1 = cpPattern(a.armPattern, path, acc)
-  let a2 = cpExpr(a.armBody, path, a1)
-  ret cpExprOpt(a.armGuard, path, a2)
+fun _pathsInArm(arm: PArm, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret acc
+      |> (paths) => _pathsInPattern(arm.armPattern, path, paths)
+      |> (paths) => _pathsInExpression(arm.armBody, path, paths)
+      |> (paths) => _pathsInExpressionOption(arm.armGuard, path, paths)
 
 # A pattern: its type and comparison (its values are source only), and each
 # field read and field pattern.
-fun cpPattern(p: PPattern, path: List<String>, acc: ClPaths): ClPaths =>
-  fold(p.patFields, cpExprOpt(p.patTest, path, cpSpecOpt(p.patType, path, acc)),
-       (st, f) => cpPattern(f.fieldPattern, path, cpExprOpt(f.fieldRead, path, st)))
+fun _pathsInPattern(pattern: PPattern, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  let own = _pathsInExpressionOption(pattern.patTest, path, _pathsInSpecOption(pattern.patType, path, acc))
+  ret fold(
+      pattern.patFields, own,
+      (paths, field) => _pathsInPattern(
+          field.fieldPattern, path, _pathsInExpressionOption(field.fieldRead, path, paths)))
 
-# ── specs (reaches SEntry.seDefault inside STuple, per the port map) ──
-fun cpSpec(sp, path, acc): ClPaths => match(sp)
-  (e2: SEnum)        => cpSpecs(e2.seParams, path, acc)
-  (cl2: SClass)      => cpSpecs(cl2.scParams, path, acc)
-  (n: SNamed)        => acc
-  (cm: SCombination) => cpSpecs(cm.scTypes, path, acc)
-  (t2: STuple)       => cpEntries(t2.stEntries, path, acc)
-  (cb: SCallable)    => cpSpecOpt(cb.scResult, path, cpSpec(cb.scParams2, path, acc))
-  (af: SArrayField)  => cpSpec(af.safElem, path, acc)
-  (ls: SLazyStub)    => cpSpecOpt(ls.slsTarget, path, acc)
-  (o: Spec)          => acc
+# Specs reach expressions through a tuple entry's default.
+fun _pathsInSpec(spec: Spec, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret match(spec)
+    (declared: SEnum) => _pathsInSpecs(declared.seParams, path, acc)
+    (declared: SClass) => _pathsInSpecs(declared.scParams, path, acc)
+    (combination: SCombination) => _pathsInSpecs(combination.scTypes, path, acc)
+    (tuple: STuple) => fold(
+        tuple.stEntries, acc,
+        (paths, entry) => _pathsInExpressionOption(
+            entry.seDefault, path, _pathsInSpecOption(entry.seType, path, paths)))
+    (callable: SCallable) => _pathsInSpecOption(callable.scResult, path, _pathsInSpec(callable.scParams2, path, acc))
+    (array: SArrayField) => _pathsInSpec(array.safElem, path, acc)
+    (stub: SLazyStub) => _pathsInSpecOption(stub.slsTarget, path, acc)
+    () => acc
 
-fun cpSpecOpt(sp: Spec|None, path, acc): ClPaths => match(sp)
-  (s2: Spec) => cpSpec(s2, path, acc)
-  ()         => acc
+fun _pathsInSpecOption(spec: Spec|None, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret match(spec)
+    (present: Spec) => _pathsInSpec(present, path, acc)
+    () => acc
 
-fun cpSpecs(ss: List<Spec>, path, acc): ClPaths => cpSpecLoop(ss, path, acc)
-
-fun cpSpecLoop(ss: List<Spec>, path, acc: ClPaths) =>
-  fold(ss, acc, (a, x) => cpSpec(x, path, a))
-
-fun cpEntries(es: List<SEntry>, path, acc): ClPaths =>
-  fold(es, acc, (a, x) => cpExprOpt(x.seDefault, path, cpSpecOpt(x.seType, path, a)))
-
-# ── 2b. discoverCaptures (lambdas.py:81-113) ─────────────────────────────────
-# Walks the WHOLE lambda (parameters, then body) with the FIXED outer
-# resolver, recording (name -> declared type) first-wins, then removes the
-# lambda's own parameter names. A capture's type may be UNKNOWN (None) —
-# Python stores get_type()'s answer verbatim, and an untyped capture becomes
-# an untyped class field, so the port carries Spec|None throughout.
-
-# Captured name -> its type. UNORDERED: the order captures are discovered in
-# carries no meaning, so it is not preserved — ccNames imposes one by sorting,
-# and that sorted order is what becomes the closure class's fields and its
-# construction arguments. The Python compiler sorts identically (USER RULING:
-# declaration order in YAFL is largely irrelevant).
-#
-# A Dict rather than a Bag because the discovery loop READS its own
-# accumulator — it must not capture the same name twice — and the dedup key is
-# exactly this map's key.
-class [final] ClCaps(ccMap: Dict<String, Spec|None>)
-
-fun emptyClCaps() => ClCaps(Dict())
-
-# The captured names in their canonical order. Every consumer that walks the
-# captures goes through this, so none of them can disagree about the order.
-fun ccNames(cc: ClCaps) => sort(keys(cc.ccMap))
-
-# A name with no recorded type and a name that is absent answer the same way,
-# which is what the parallel-list form did too.
-fun ccTypeOf(cc: ClCaps, name: String) => get(cc.ccMap, name)
-
-fun clIdStmt(acc, st: PStmt): ClCaps => acc
-
-fun discoverCaptures(outer, lam: PeLambda)
-  let afterParams = foldStmt(lam.lamParams, clIdStmt,
-      (acc, x) => dcCheck(outer, acc, x), emptyClCaps())
-  let afterBody = foldExpr(lam.lamBody, clIdStmt,
-      (acc, x) => dcCheck(outer, acc, x), afterParams)
-  let paramNames = allStmtNames(flattenParams(lam.lamParams), List())
-  ret dcRemoveParams(afterBody, paramNames)
-
-fun dcCheck(outer, acc, x) => match(x)
-  (nm: PeName) => dcCheckName(outer, acc, nm.refName)
-  (lz: PeLazy) => dcCheckLazy(outer, acc, lz)
-  (o: PExpr)   => acc
-
-fun isGlobalScope(sc) => match(sc)
-  (g2: ScGlobal) => true
-  (o: RScope)    => false
-
-fun dcCheckName(outer, acc, name) => match(soleItem(findData(outer, name)))
-  (f: Found) => isGlobalScope(f.fScope)
-                || contains(acc.ccMap, name)
-    ? acc
-    : ClCaps(put(acc.ccMap, name, stmtType(f.fStmt)))
-  ()         => acc
-
-fun dcCheckLazy(outer, acc, lz: PeLazy) => match(soleItem(findData(outer, lz.stubName)))
-  (f: Found) => isGlobalScope(f.fScope)
-                || contains(acc.ccMap, lz.stubName)
-    ? acc
-    : ClCaps(put<String, Spec|None>(acc.ccMap, lz.stubName,
-                 SLazyStub(lz.peLine, lz.lzTarget)))
-  ()         => acc
-
-# The lambda's own parameters are not captures.
-fun dcRemoveParams(cc: ClCaps, paramNames: List<String>) => ccDrop(cc, paramNames)
-
-# Everything but the named entries. A rebuild rather than a filter because
-# Dict has no filter; the walk is over the map's own keys, so the order it
-# happens in cannot affect the result.
-fun ccDrop(cc: ClCaps, remove: List<String>)
-  ret ClCaps(fold(ccNames(cc),
-                 Dict(),
-                 (d, n) =>
-                   contains(remove, n)
-                     ? d
-                     : put(d, n, ccTypeOf(cc, n))))
-
-# ── self-referential captures (lambdas.py:196-202) ──────────────────────────
-# A capture whose declared type equals the lambda's own return type is the
-# letrec binding this very lambda; redirect self-calls to `this.method`
-# instead of capturing (which would read null at construction time).
-
-fun clSelfRefNames(cpt: ClCaps, lamRet: Spec|None)
-  ret filter(ccNames(cpt),
-             (n) => eqSpecOpt(ccTypeOf(cpt, n), lamRet))
-
-fun clRemoveNames(cc: ClCaps, remove: List<String>) => ccDrop(cc, remove)
-
-# ── redirect (lambdas.py:116-134) ────────────────────────────────────────────
-# A pure, stateless rewrite (Python threads a dummy empty ResolverRoot([])
-# through it too — the callback never reads its resolver argument).
-
-# `lamLine` is the LAMBDA's own line, distinct from the body line `lr` that
-# every synthesised node carries: it is what names the captured-`this` field,
-# and that name has to be the one classOf and replacementExprFor mint from the
-# same lambda.
-fun redirectBody(body: PExpr, cpt: ClCaps, selfNames: List<String>,
-                 methodName, clsName, lamLine: PLine)
-  let lr = body.peLine
-  ret rwExpr(body, rwOnExpr((x) =>
-      redirectOne(x, ccNames(cpt), selfNames, methodName, clsName, lr,
-                  lamLine)))
-
-fun redirectOne(x, captureNames: List<String>, selfNames: List<String>,
-                methodName, clsName, lr,
-                lamLine: PLine) => match(x)
-  (nm: PeName) => contains(captureNames, nm.refName)
-    ? PeDot(lr, PeName(lr, "this", List(), None),
-            capturedFieldName(nm.refName, lamLine))
-    : redirectSelfRef(nm, selfNames, methodName, lr)
-  (lz: PeLazy) => contains(captureNames, lz.stubName)
-    ? with lz(lzCaptured = clsName)
-    : None
-  (o: PExpr)   => None
-
-fun redirectSelfRef(nm: PeName, selfNames: List<String>, methodName,
-                    lr) => contains(selfNames, nm.refName)
-  ? PeDot(lr, PeName(lr, "this", List(), None), methodName)
-  : None
-
-# ── construction (lambdas.py:137-178) ────────────────────────────────────────
-
-fun buildFunctionFromLambda(lm: PeLambda, nme, body)
-  ret PsFun(lm.peLine, nme, List(), List(), lm.lamParams,
-            PeBlock(lm.peLine, List(), body, ""),
-            lambdaResultType(lm.lamRet), List(), inventedAt(lm.peLine), false, false,
-            List<PStmt>())
-
-fun lambdaResultType(lamRet: Spec|None) => match(lamRet)
-  (cb: SCallable) => cb.scResult
-  ()              => None
-
-fun classOf(lm: PeLambda, nme, cpt: ClCaps, fn)
-  let lr = lm.peLine
-  let names = ccNames(cpt)
-  let entries = clEntries(names, cpt, lr, List())
-  let paramLets = clParamLets(names, cpt, lr, List())
-  ret PsClass(lr, nme, prepend(PAttr("final", PeInt(lr, 1, 32)), List()),
-             List(),
-             PsDestructure(lr, "_", List(), STuple(lr, entries), paramLets,
-                          None, false),
-             List(), List(), prepend(fn, List()), false, inventedAt(lr),
-             List<Spec>(), List<Slot>(), List<PStmt>())
-
-fun clEntries(ns: List<String>, cpt: ClCaps, lr: PLine, acc: List<SEntry>) =>
-  fold(ns, acc, (a, x) => append(a, SEntry(capturedFieldName(x, lr), ccTypeOf(cpt, x), None)))
-
-fun clParamLets(ns: List<String>, cpt: ClCaps, lr, acc: List<PStmt>) =>
-  fold(ns, acc, (a, x) => append(a, PsLet(lr, capturedFieldName(x, lr), List(),
-                List(),
-                ccTypeOf(cpt, x), None, "", List(), inventedAt(lr),
-                false, List<PStmt>())))
-
-fun captureRead(name, xtype: Spec|None, lr) => match(xtype)
-  (ls: SLazyStub) => clStubRead(name, ls, lr)
-  ()              => PeName(lr, name, List(), None)
-
-# Python reads xtype.target_type directly (Spec|None); PeLazy.lzTarget is a
-# plain Spec in the port, so an absent target keeps the plain name read —
-# unreachable in practice (lower_lazy_lets always records the target).
-fun clStubRead(name, ls: SLazyStub, lr) => match(ls.slsTarget)
-  (t2: Spec) => PeLazy(lr, name, t2, None, true)
-  ()         => PeName(lr, name, List(), None)
-
-# The entry NAME is the closure field; the value still reads the outer
-# binding under the name it has here.
-fun captureArgs(ns: List<String>, cpt: ClCaps, lr, acc: List<PTupEnt>) =>
-  concat(acc, map(ns, (n) => madeEntry(capturedFieldName(n, lr), false,
-                                     captureRead(n, ccTypeOf(cpt, n), lr))))
-
-fun replacementExprFor(nme, cpt: ClCaps, lr)
-  ret PeDot(lr, PeNew(lr, SClass(lr, nme, List()),
-                 PeTuple(lr, captureArgs(ccNames(cpt), cpt, lr,
-                                    List()))),
-            nme)
-
-# ── 2c. the bottom-up scan (lambdas.py:181-223) ──────────────────────────────
-# export_if_lambda: one callback over the statement. The walk is bottom-up, so
-# a lambda's own nested lambdas are exported before it is; the exports thread
-# across the walk as its state, and the scope at the lambda is the one its
-# captures are discovered in.
-
-class [final] ClSt(clStStmt: PStmt, clStExports: List<PStmt>)
-class [final] ClEx(clExExpr: PExpr, clExExports: List<PStmt>)
-
-fun clExportCb(x: PExpr, sc: Resolver, paths: ClPaths,
-               exports: List<PStmt>): (s: List<PStmt>, r: PExpr|None) => match(x)
-  (lm: PeLambda) => clExportLambda(lm, sc, paths, exports)
-    |> (o) => (s = o.clExExports, r = o.clExExpr)
-  (o: PExpr)     => (s = exports, r = None)
-
-# ast_inline can DUPLICATE a lambda within one host: the copies share a
-# line_ref (the path map's clone-stable key, first-occurrence-wins), so
-# both would mint ONE name — two classes register under it and codegen's
-# find_type sees 2. Suffix later occurrences $dup2, $dup3… in traversal
-# order, mirroring Python's taken_names set; a collision can only occur
-# within one host statement (paths differ across hosts), so the threaded
-# exports list IS the taken set.
-fun clDedupName(base, exports: List<PStmt>)
-  ret clNameTaken(base, exports) ? clDedupLoop(base, exports, 2) : base
-
-fun [tail] clDedupLoop(base, exports: List<PStmt>, k)
-  let cand = base + "$dup" + String(k)
-  ret clNameTaken(cand, exports) ? clDedupLoop(base, exports, k + 1) : cand
-
-fun clNameTaken(n, exports: List<PStmt>) => any(exports, (st) => clExportName(st) == n)
-
-fun clExportName(st) => match(st)
-  (f2: PsFun)   => f2.fName
-  (c2: PsClass) => c2.cName
-  (o: PStmt)    => ""
-
-fun clExportLambda(lm: PeLambda, r, paths: ClPaths,
-                   exports: List<PStmt>)
-  let nme = clDedupName(uniqueLambdaName(lm, cpPathFor(paths, lm.peLine)), exports)
-  let cpt0 = discoverCaptures(r, lm)
-  let selfNames = clSelfRefNames(cpt0, lm.lamRet)
-  let cpt = clRemoveNames(cpt0, selfNames)
-  let redirected = redirectBody(lm.lamBody, cpt, selfNames, nme, nme,
-                                lm.peLine)
-  let fn = buildFunctionFromLambda(lm, nme, redirected)
-  ret isEmpty(cpt.ccMap)
-    ? ClEx(PeName(lm.peLine, nme, List(), None), clExport(exports, fn))
-    : ClEx(replacementExprFor(nme, cpt, lm.peLine),
-           clExport(exports, classOf(lm, nme, cpt, fn)))
-
-# One more lifted statement on the END of the exports. They are emitted in this
-# order, and the list is read back by clDedupName, so it stays a List and this
-# stays a copy — once per lifted lambda, not once per expression walked.
-fun clExport(exports: List<PStmt>, st: PStmt)
-  ret append(exports,
-                 st)
-
-# ── 3. the entry point (lambdas.py:226-240) ──────────────────────────────────
-# r = rootResolver(statements) built ONCE per recursion level; every
-# top-level statement's own path table is computed fresh from ITS (original)
-# tree; exports collect and, when non-empty, recurse (appended AFTER).
-
-class [final] ClScanAll(csaStmts: List<PStmt>, csaExports: List<PStmt>)
-
-fun clScanTop(st: PStmt, r: Resolver): ClSt
-  let paths = collectLambdaPaths(st)
-  let o = walkStmt(st, r, List<PStmt>(),
-                   Walk<List<PStmt>>((ex, sc, x) => clExportCb(x, sc, paths, ex),
-                                     wkNoStmt<List<PStmt>>, wkNoSpec<List<PStmt>>))
-  ret ClSt(o.x, o.s)
-
-# Both outputs are ordered: the rewritten top-level statements and the lifted
-# ones that follow them.
-fun clScanAll(ss: List<PStmt>, r: Resolver, acc: ClScanAll): ClScanAll =>
-  fold(ss, acc, (o, st) => clScanTop(st, r)
-    |> (one) => ClScanAll(append(o.csaStmts, one.clStStmt), concat(o.csaExports, one.clStExports)))
-
-fun convertLambdasToFunctions(statements): List<PStmt>
-  let r = rootResolver(statements)
-  let scanned = clScanAll(statements, r, ClScanAll(List(), List()))
-  ret isEmpty(scanned.csaExports)
-    ? scanned.csaStmts
-    : concat(scanned.csaStmts, convertLambdasToFunctions(scanned.csaExports))
+fun _pathsInSpecs(specs: List<Spec>, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+  ret fold(specs, acc, (paths, spec) => _pathsInSpec(spec, path, paths))
