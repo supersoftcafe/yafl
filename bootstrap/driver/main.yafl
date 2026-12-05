@@ -14,6 +14,7 @@ import System::Log
 
 import Bootstrap::Ast
 import Bootstrap::Codegen
+import Bootstrap::Codegen::CreateCCode
 import Bootstrap::Frontend
 import Bootstrap::Lower::Ast::AstInline
 import Bootstrap::Lower::Ast::BlockExits
@@ -35,6 +36,7 @@ import Bootstrap::Lower::Ast::Regexes
 import Bootstrap::Lower::Ast::SimpleClasses
 import Bootstrap::Lower::Ast::Strings
 import Bootstrap::Lower::Ast::TailLoop
+import Bootstrap::Lower::Ast::Unions
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
@@ -631,7 +633,7 @@ fun baseHeaders() => prepend("yafl.h", List())
 # order and the program's own last (#136; __iterate_and_compile).
 fun cModeConverge(layers: List<List<PStmt>>, owners: List<Owner>, optLevel, profile,
                   headers: List<System::String>,
-                  enabledWarnings: Set<String>, inl: Bootstrap::Codegen::OptimiserOptions): (outs: List<String>, code: Int, warns: String)
+                  enabledWarnings: Set<String>, inl: OptimiserOptions): (outs: List<String>, code: Int, warns: String)
   let gr = timed("compile", "converge+mono", () => convergeToPostmono(layers, owners, enabledWarnings))
   let warnsText = printedDiagnostics(gr.grWarns)
   ret match(gr.grRes)
@@ -759,7 +761,7 @@ fun projectTestMode(text, optLevel, profile,
 
 fun projectCompile(user, optLevel, profile,
                    enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
-  ret projectBuild(user, List(), optLevel, profile, enabledWarnings, Bootstrap::Codegen::optimiserDefaults)
+  ret projectBuild(user, List(), optLevel, profile, enabledWarnings, optimiserDefaults)
     |> (b) => (b.pbOuts, b.pbCode, b.pbWarns)
 
 # compile_project's whole result: the C (or the printed diagnostics), the exit
@@ -770,7 +772,7 @@ class [final] ProjectBuild(pbOuts: List<String>, pbCode: Int, pbWarns: String,
 
 # `extra` is compile_project's `lib_paths`: searched BEFORE YAFL_PATH.
 fun projectBuild(user, extra: List<String>, optLevel, profile,
-                 enabledWarnings: Set<String>, inl: Bootstrap::Codegen::OptimiserOptions): ProjectBuild
+                 enabledWarnings: Set<String>, inl: OptimiserOptions): ProjectBuild
   ret match(timed("compile", "libraries", () => loadProject(user, extra)))
     (why: String)      => ProjectBuild(list1("error:" + why + "\n"), 1, "", None)
     (pe: LoadErrors)  => ProjectBuild(list1(printedDiagnostics(pe.peErrs)), 1, "", None)
@@ -1191,7 +1193,7 @@ fun partText(parts: Dict<String, String>, name: String) => match(get(parts, name
   ()           => ""   # unreachable: the name came from keys(parts)
 
 fun cStage(stmts: List<PStmt>, optLevel, profile,
-           headers: List<System::String>, inl: Bootstrap::Codegen::OptimiserOptions): (outs: List<String>, code: Int)
+           headers: List<System::String>, inl: OptimiserOptions): (outs: List<String>, code: Int)
   let tl = timed("lower", "lift+hoist+tail", () => stmts
     |> liftCapturedCalls
     |> hoistNestedFunctions
@@ -1237,11 +1239,12 @@ fun cIsBigintRet(ret2: Spec|None) => match(ret2)
 
 fun cEmit(stmts, mainName, optLevel,
           profile,
-          headers: List<System::String>, inl: Bootstrap::Codegen::OptimiserOptions): (outs: List<String>, code: Int)
-  let out = timed("codegen", "create_c_code", () => createCCode(stmts, mainName, optLevel, profile, headers, inl))
-  ret isEmpty(out.ccErrors)
-    ? (out.ccParts, 0)
-    : (prepend(join(out.ccErrors, "\n") + "\n", List()), 1)
+          headers: List<System::String>, inl: OptimiserOptions): (outs: List<String>, code: Int)
+  let discriminators = collectDiscriminatorIds(stmts)
+  let out = timed("codegen", "create_c_code", () => createCCode(stmts, mainName, optLevel, discriminators, headers, profile, inl))
+  ret isEmpty(out.errors)
+    ? (out.parts, 0)
+    : (prepend(join(out.errors, "\n") + "\n", List()), 1)
 
 fun astMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)

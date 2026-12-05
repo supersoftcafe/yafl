@@ -1,0 +1,37 @@
+# lowering/unions.py: a globally unique id for every type that is a variant
+# of a union, and for every leaf of a complex enum. A match compares the
+# runtime discriminator against these.
+namespace Bootstrap::Lower::Ast::Unions
+
+import System
+import System::Containers
+
+import Bootstrap::Ast
+import Bootstrap::Codegen
+import Bootstrap::Lower::Ast::ComplexEnums
+import Bootstrap::Types
+
+# Ids in encounter order, from 1: 0 is the vtable default, "never dispatched
+# on". The complex enums' leaves come first, keyed `enumleaf(<leaf object
+# name>)`, from the root enum statements in statement order; then each union
+# variant, keyed by its unique id, over the tree walk.
+fun collectDiscriminatorIds(statements: List<PStmt>): Dict<String, Int>
+  let breakers = computeBreakers(statements)
+
+  fun assign(ids: Dict<String, Int>, id: String): Dict<String, Int>
+    ret length(id) == 0 || contains(ids, id) ? ids : put(ids, id, size(ids) + 1)
+
+  fun leaves(ids: Dict<String, Int>, statement: PStmt): Dict<String, Int>
+    ret match(statement)
+      (root: PsEnum) if enumIsRootStmt(root) => match(asEnumVariant(root.eSpec))
+        (spec: SEnum) if contains(breakers, spec.seRoot) => fold(
+            spec.seAllLeaves, ids, (acc, leaf) => assign(acc, "enumleaf(" + enumLeafObjectName(root.eName, leaf) + ")"))
+        () => ids
+      (:PStmt) => ids
+
+  fun variants(ids: Dict<String, Int>, spec: Spec): Dict<String, Int>
+    ret match(spec)
+      (combination: SCombination) => fold(combination.scTypes, ids, (acc, variant) => assign(acc, uid(variant)))
+      (:Spec) => ids
+
+  ret fold(statements, Dict<String, Int>(), leaves) |> (ids) => foldAllSpecs(statements, variants, ids)

@@ -27,15 +27,19 @@ let _diagnostics = concat(
     |> (lines) => join(lines, "\n")
 
 # The C text as a flat list of modest parts, in order: the caller streams them
-# out. The text is ONE translation unit that also compiles as K (clang
+# out; or, when __entrypoint__ is missing or has the wrong shape, the error.
+# The text is ONE translation unit that also compiles as K (clang
 # -DYAFL_UNITS=K -DYAFL_UNIT=i): the header sections are shared, the data
 # belongs to unit 0, and the function bodies come in chunks dealt round robin.
-fun genApplication(app: CgApp, headers: List<String>, profile: Bool): List<String>
+fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: List<String>, errors: List<String>)
   # A chunk of function bodies, in the units that compile it.
   fun guarded(acc: (parts: List<String>, index: Int), chunk: List<String>): (parts: List<String>, index: Int)
     let opening = "\n\n#if !defined(YAFL_UNITS) || " + String(acc.index) + " % YAFL_UNITS == YAFL_UNIT\n"
     ret (parts = append(append(append(acc.parts, opening), join(chunk, "\n")), "\n#endif"), index = acc.index + 1)
 
+  let entryErrors = _entryPointErrors(app)
+  if !isEmpty(entryErrors)
+    ret (parts = List(), errors = entryErrors)
   let vtables = appObjects(app)
       |> (objects) => filter(objects, (object) => !object.objIsForeign)
       |> (objects) => map(
@@ -73,7 +77,19 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): List<Strin
           all, (parts = List<String>(), first = true),
           (acc, section) => (
               parts = _joined(section, acc.first ? acc.parts : append(acc.parts, "\n\n")), first = false))
-  ret fold(_chunks(sections.functions, _unitChunkBytes), (parts = parts.parts, index = 0), guarded).parts
+  ret (
+      parts = fold(_chunks(sections.functions, _unitChunkBytes), (parts = parts.parts, index = 0), guarded).parts,
+      errors = List())
+
+fun _entryPointErrors(app: CgApp): List<String>
+  let shape = CgStruct(
+      list2(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false))))
+  ret match(appFunction(app, "__entrypoint__"))
+    (entry: CgFunction) if !eqCgType(entry.fnParams, shape) => list1(
+        "Function '__entrypoint__' is required to take a single 'this' parameter only")
+    (entry: CgFunction(fnResult = :CgVoid)) => List()
+    (:CgFunction) => list1("Function '__entrypoint__' is required to return Void")
+    () => list1("A function called '__entrypoint__' is required")
 
 # The items of a section appended to `parts`, a "\n" part between each two.
 fun _joined(items: List<String>, parts: List<String>): List<String>
