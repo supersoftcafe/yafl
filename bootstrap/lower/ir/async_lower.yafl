@@ -196,10 +196,10 @@ fun _isVoidResult(type: CgType|None): Bool
 fun _opReads(op: Op): List<RParam>
   ret match(op)
     (:OpPhi) => List()
-    () => opReadStackVars(op)
+    () => opGetLiveVars(op).reads
 
 fun _opWrites(op: Op): List<RParam>
-  ret fold(targets(op), List(), rpTakeStackVar)
+  ret opGetLiveVars(op).writes
 
 # An op's reads (by name) and writes (names), which never change between
 # passes: Python's rw_cache.
@@ -225,7 +225,7 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
         (label: OpLabel) => (labels = push(acc.labels, label.labelName), current = label.labelName)
         () => (labels = push(acc.labels, acc.current), current = acc.current)).labels
   let readsWrites = Array<_ReadsWrites>(
-      count, (index: Int) => _ReadsWrites(vsOf(_opReads(ops[index])), map(_opWrites(ops[index]), stackVarName)))
+      count, (index: Int) => _ReadsWrites(stackVarSet(_opReads(ops[index])), map(_opWrites(ops[index]), stackVarName)))
 
   fun savedAt(saved: Dict<Int, Dict<String, RParam>>, index: Int): Dict<String, RParam>
     ret get(saved, index) ?? Dict<String, RParam>()
@@ -246,7 +246,7 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
   # the target.
   fun phiSourcesInto(target: Int, predecessor: String): Dict<String, RParam>
     fun arriving(acc: Dict<String, RParam>, source: OpPhiSource): Dict<String, RParam>
-      ret source.sourceLabel == predecessor ? addAll(acc, vsOf(rpReadStackVars(source.sourceValue))) : acc
+      ret source.sourceLabel == predecessor ? addAll(acc, stackVarSet(getLiveVars(source.sourceValue))) : acc
 
     fun [tail] walk(index: Int, acc: Dict<String, RParam>): Dict<String, RParam>
       if index >= count
@@ -396,7 +396,7 @@ fun _frameFieldTypes(blocks: List<_BasicBlock>): List<CgField>
       () => acc
 
   fun collected(acc: _FrameFields, block: _BasicBlock): _FrameFields
-    let live = fold(vsSorted(block.live), acc, assigned)
+    let live = fold(sortedStackVars(block.live), acc, assigned)
     ret match(block.result)
       (result: RParam) => assigned(live, result)
       () => live
@@ -828,7 +828,7 @@ fun _allStateVars(blocks: List<_BasicBlock>): List<RParam>
 
   fun blockNoted(acc: (variables: List<RParam>, seen: Set<String>),
       block: _BasicBlock): (variables: List<RParam>, seen: Set<String>)
-    let live = fold(vsSorted(block.live), acc, noted)
+    let live = fold(sortedStackVars(block.live), acc, noted)
     ret match(block.result)
       (result: RpStackVar) => noted(live, result)
       () => live
@@ -928,7 +928,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   fun saved(acc: (ops: Array<Op>, index: Int), block: _BasicBlock): (ops: Array<Op>, index: Int)
     let ops = push<Op>(acc.ops, OpLabel(Dict(), "$save$" + String(acc.index)))
         |> (built) => fold(
-            vsSorted(block.live), built,
+            sortedStackVars(block.live), built,
             (stores: Array<Op>, variable: RParam) => pushAll<Op>(
                 stores, _storeVar(variable, _scratchState, stateName, layout)))
         |> (built) => push<Op>(built, OpJump(Dict(), "$save$done"))
@@ -1157,7 +1157,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
     let body = with acc(
         ops = _convertReturnsForStateMachine(acc.ops, block.ops, size(block.ops) - 1, myTaskField, result, subtype))
     let saves = fold(
-        vsSorted(block.live), Array<Op>(),
+        sortedStackVars(block.live), Array<Op>(),
         (stores: Array<Op>, variable: RParam) =>
             contains(bodyDefs, stackVarName(variable))
             ? pushAll<Op>(stores, _storeVar(variable, _stateParam, stateName, layout))
@@ -1180,7 +1180,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   fun dispatchCase(acc: (ops: Array<Op>, index: Int), block: _BasicBlock): (ops: Array<Op>, index: Int)
     let loaded = push<Op>(acc.ops, OpLabel(Dict(), "$case$" + String(acc.index + 1)))
         |> (built) => fold(
-            vsSorted(block.live), built,
+            sortedStackVars(block.live), built,
             (loads: Array<Op>, variable: RParam) => pushAll<Op>(
                 loads, _loadVar(variable, _stateParam, stateName, layout)))
     let extracted = match(block.result)
@@ -1206,7 +1206,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
         structFieldsOrEmpty(function.fnParams),
         (ops = push<Op>(ops, OpLabel(Dict(), "$case$entry")), loaded = Set<String>()),
         (acc, field) => loadedOnce(acc, RpStackVar(field.fieldType, field.fieldName)))
-    let live = fold(nonTerminal.blocks, parameters, (acc, block) => fold(vsSorted(block.live), acc, loadedOnce))
+    let live = fold(nonTerminal.blocks, parameters, (acc, block) => fold(sortedStackVars(block.live), acc, loadedOnce))
     ret push<Op>(live.ops, OpJump(Dict(), "$sm$body"))
 
   # The original PARAMETERS become plain locals, as the machine's own
@@ -1421,7 +1421,7 @@ fun _zeroInitUnwrittenSaves(function: CgFunction): CgFunction
   if isEmpty(offenders)
     ret function
   let inits = fold(
-      vsSorted(offenders), Array<Op>(),
+      sortedStackVars(offenders), Array<Op>(),
       (ops: Array<Op>, variable: RParam) => push<Op>(
           ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
   ret cgFunctionWith(function, pushAll<Op>(inits, function.fnOps), function.fnStackVars)

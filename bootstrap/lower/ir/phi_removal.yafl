@@ -38,7 +38,8 @@ fun _coalesceCopies(function: CgFunction): CgFunction
   # Read counts; saved_vars count as reads.
   let reads = fold(
       ops, Dict<String, Int>(),
-      (counts, op) => fold(values(op.opSavedVars), fold(opReadVarNames(op), counts, bumpCount), countLocal))
+      (counts, op) => fold(
+          values(op.opSavedVars), fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount), countLocal))
 
   fun named(param: RParam, name: String): Bool
     ret match(param)
@@ -51,10 +52,10 @@ fun _coalesceCopies(function: CgFunction): CgFunction
       () => counts
 
   fun writes(op: Op, name: String): Bool
-    ret any(targets(op), (target) => named(target, name))
+    ret any(opGetLiveVars(op).writes, (written) => named(written, name))
 
   fun touches(op: Op, name: String): Bool
-    ret contains(opReadVarNames(op), name) || writes(op, name)
+    ret contains(stackVarNames(opGetLiveVars(op).reads), name) || writes(op, name)
 
   # A copy Move(T, S) without keep, local into local. T := T drops
   # outright; otherwise S, defined once and read once (by the copy), has its

@@ -453,118 +453,19 @@ fun maySuspend(call: OpCall): Bool
   ret !call.callMusttail && !isSync(call) && !call.callDeferred
 
 
-# ── get_live_vars: the READS half (writes live in ssa_validate's walker) ─────
-# Python: reads = StackVars in read positions; a non-StackVar TARGET (an
-# ObjectField store) contributes its inner reads (the pointer) as reads.
-
-fun rpReadVarNames(r) => fold(flatten(r, true), List(), rpTakeStackVarName)
-
-# The stack-var names a param reads. Every consumer treats these as a set —
-# liveness unions and membership tests — so the order is not observed.
-fun rpTakeStackVarName(acc: List<String>, x)
-  ret match(x)
-    (sv: RpStackVar) => prepend(sv.name, acc)
-    (o: RParam) => acc
-
-fun rpTargetReadNames(target): List<String>
-  ret match(target)
-    (sv: RpStackVar) => List()
-    (o: RParam) => rpReadVarNames(target)
-
-fun rpOptReadNames(r: RParam|None)
-  ret match(r)
-    (x: RParam) => rpReadVarNames(x)
-    () => List()
-
-fun opReadVarNames(op: Op)
-  ret match(op)
-    (m: OpMove) => concat(rpReadVarNames(m.moveSource), rpTargetReadNames(m.moveTarget))
-    (ji: OpJumpIf) => rpReadVarNames(ji.jumpIfCondition)
-    (t2: OpIfTask) => concat(rpReadVarNames(t2.taskCondition), rpReadVarNames(t2.taskSource))
-    (an: OpAssertNotTask) => rpReadVarNames(an.antCondition)
-    (sw: OpSwitchJump) => rpReadVarNames(sw.switchCondition)
-    (n: OpNewObject) => concat(rpOptReadNames(n.newObjSize), rpTargetReadNames(n.newObjRegister))
-    (c: OpCall) => concat(
-        concat(rpReadVarNames(c.callFunction), rpReadVarNames(c.callParameters)), rpOptTargetReadNames(c.callRegister))
-    (r: OpReturn) => rpReadVarNames(r.returnValue)
-    (ph: OpPhi) => fold(ph.phiSources, List(), (acc, s2) => concat(acc, rpReadVarNames(s2.sourceValue)))
-    (aw: OpAwait) => rpReadVarNames(aw.awaitSource)
-    (x: OpLabel) => List()
-    (x: OpJump) => List()
-    (x: OpReturnVoid) => List()
-    (x: OpAbort) => List()
-    (x: OpProfEnter) => List()
-    (x: OpProfLeave) => List()
-
-fun rpOptTargetReadNames(r: RParam|None): List<String>
-  ret match(r)
-    (x: RParam) => rpTargetReadNames(x)
-    () => List()
-
-
-# ── saved_vars: a set of stack variables ─────────────────────────────────────
+# ── saved vars ───────────────────────────────────────────────────────────────
 
 # Python's frozenset[StackVar], keyed by what identifies a stack variable in a
-# function: its NAME (SSA names are unique within one). Unordered: a consumer
-# that needs an order sorts by name (vsSorted).
-fun vsOf(vs: List<RParam>): Dict<String, RParam>
-  ret fold(vs, Dict(), (d, v) => put(d, vsKey(v), v))
+# function: its name (SSA names are unique within one). Unordered: a consumer
+# that needs an order sorts by name (sortedStackVars).
+fun stackVarSet(variables: List<RParam>): Dict<String, RParam>
+  fun added(set: Dict<String, RParam>, variable: RParam): Dict<String, RParam>
+    ret match(variable)
+      (local: RpStackVar) => put(set, local.name, variable)
+      () => set
 
-# Saved vars are stack variables; the name is the key.
-fun vsKey(v: RParam): String
-  ret match(v)
-    (sv: RpStackVar) => sv.name
-    (o: RParam) => ""
+  ret fold(variables, Dict<String, RParam>(), added)
 
-fun vsSorted(s2: Dict<String, RParam>): List<RParam>
-  ret map(sort(keys(s2)), (n) => vsGet(s2, n))
-
-fun vsGet(s2: Dict<String, RParam>, name: String): RParam
-  ret match(get(s2, name))
-    (v: RParam) => v
-    () => RpNullPointer() # unreachable: the name came from the dict
-
-# Reads as StackVar RPARAMS (types intact — the liveness sets feed state-field
-# layout); the names-only twin is opReadVarNames above.
-fun rpReadStackVars(r) => fold(flatten(r, true), List(), rpTakeStackVar)
-
-fun rpTakeStackVar(acc: List<RParam>, x)
-  ret match(x)
-    (sv: RpStackVar) => prepend(x, acc)
-    (o: RParam) => acc
-
-fun rpTargetReadStackVars(target): List<RParam>
-  ret match(target)
-    (sv: RpStackVar) => List()
-    (o: RParam) => rpReadStackVars(target)
-
-fun rpOptReadStackVars(r: RParam|None)
-  ret match(r)
-    (x: RParam) => rpReadStackVars(x)
-    () => List()
-
-fun rpOptTargetReadStackVars(r: RParam|None): List<RParam>
-  ret match(r)
-    (x: RParam) => rpTargetReadStackVars(x)
-    () => List()
-
-fun opReadStackVars(op: Op)
-  ret match(op)
-    (m: OpMove) => concat(rpReadStackVars(m.moveSource), rpTargetReadStackVars(m.moveTarget))
-    (ji: OpJumpIf) => rpReadStackVars(ji.jumpIfCondition)
-    (t2: OpIfTask) => concat(rpReadStackVars(t2.taskCondition), rpReadStackVars(t2.taskSource))
-    (an: OpAssertNotTask) => rpReadStackVars(an.antCondition)
-    (sw: OpSwitchJump) => rpReadStackVars(sw.switchCondition)
-    (n: OpNewObject) => concat(rpOptReadStackVars(n.newObjSize), rpTargetReadStackVars(n.newObjRegister))
-    (c: OpCall) => concat(
-        concat(rpReadStackVars(c.callFunction), rpReadStackVars(c.callParameters)),
-        rpOptTargetReadStackVars(c.callRegister))
-    (r: OpReturn) => rpReadStackVars(r.returnValue)
-    (ph: OpPhi) => fold(ph.phiSources, List(), (acc, s2) => concat(acc, rpReadStackVars(s2.sourceValue)))
-    (aw: OpAwait) => rpReadStackVars(aw.awaitSource)
-    (x: OpLabel) => List()
-    (x: OpJump) => List()
-    (x: OpReturnVoid) => List()
-    (x: OpAbort) => List()
-    (x: OpProfEnter) => List()
-    (x: OpProfLeave) => List()
+# The set's variables in name order.
+fun sortedStackVars(set: Dict<String, RParam>): List<RParam>
+  ret fold(sort(keys(set)), List<RParam>(), (sorted, name) => append(sorted, get(set, name) ?? RpNullPointer()))

@@ -32,8 +32,7 @@ fun propagateCopies(app: CgApp): CgApp
   # counts ONCE. Counting occurrences instead keeps the Move on the
   # multi-reader path where Python drops it.
   fun countReads(ops: Array<Op>): Dict<String, Int>
-    ret fold(
-        ops, Dict<String, Int>(), (counts, op) => fold(fold(opReadVarNames(op), Set<String>(), add), counts, bumpCount))
+    ret fold(ops, Dict<String, Int>(), (counts, op) => fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount))
 
   # When a pair propagates, both ops are consumed and the walk moves on two.
   fun [tail] walk(ops: Array<Op>, readCounts: Dict<String, Int>, index: Int, done: Array<Op>,
@@ -59,7 +58,7 @@ fun propagateCopies(app: CgApp): CgApp
         () => param
 
     fun pair(move: OpMove, target: RpStackVar, source: RpStackVar, following: Op): Array<Op>|None
-      if !contains(opReadVarNames(following), target.name)
+      if !contains(stackVarNames(opGetLiveVars(following).reads), target.name)
         ret None
       let rewritten = opReplaceParams(following, (param) => substituted(param, target.name, source))
       ret countOf(readCounts, target.name) == 1 ? arrayOf<Op>(rewritten) : arrayOf<Op>(move, rewritten)
@@ -75,9 +74,11 @@ fun propagateCopies(app: CgApp): CgApp
 # Drop stack_var declarations no longer referenced anywhere (reads OR writes).
 # Dead-store elimination shares it: Python's two passes apply the same rule.
 fun pruneStackVars(function: CgFunction, ops: Array<Op>): CgFunction
-  let mentioned = fold(
-      ops, Set<String>(),
-      (names, op) => fold(concat(opReadVarNames(op), fold(targets(op), List(), rpTakeStackVarName)), names, add))
+  fun mentions(names: Set<String>, op: Op): Set<String>
+    let live = opGetLiveVars(op)
+    ret fold(stackVarNames(concat(live.reads, live.writes)), names, add)
+
+  let mentioned = fold(ops, Set<String>(), mentions)
   ret cgFunctionWith(
       function, ops,
       CgStruct(filter(structFieldsOrEmpty(function.fnStackVars), (field) => contains(mentioned, field.fieldName))))

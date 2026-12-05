@@ -106,33 +106,27 @@ class [final] _Flow(entry: Dict<Int, Set<String>>, worklist: List<Int>)
 
 # ── per-op reads and writes ─────────────────────────────────────────────────
 
-# StackVars keyed by NAME: a variable's identity is its name — the same var
-# can be SPELLED with different types at different sites (an inlined
-# constructor's param struct adopts enum SLOT types, e.g. a Bool param
-# declared int16 by the slot but read back as its natural int8), and keying by
-# name+type reports the spellings as a false uninitialised read.
-fun _names(params: List<RParam>): List<String>
-  ret fold(
-      params, List<String>(),
-      (names, param) => match(param)
-        (local: RpStackVar) => prepend(local.name, names)
-        () => names)
+# Reads and writes are by NAME: a variable's identity is its name, as the
+# same var can be declared with different types at different sites (an
+# inlined constructor's param struct adopts enum SLOT types, e.g. a Bool param
+# declared int16 by the slot but read back as its natural int8), and keying
+# by name and type would report the two as a false uninitialised read.
 
 # Phi sources are conditional reads on their predecessor edges, not
 # unconditional reads at the Phi's location: the per-edge pass checks them.
 fun _reads(op: Op): List<String>
   ret match(op)
     (:OpPhi) => List()
-    () => _names(opReadStackVars(op))
+    () => stackVarNames(opGetLiveVars(op).reads)
 
 fun _writes(op: Op): List<String>
-  ret _names(targets(op))
+  ret stackVarNames(targets(op))
 
 # opGetLiveVars does not report IfTask's task_lhs / call_id_lhs: they land
 # only on the branch taken.
 fun _branchOnlyWrites(op: Op): List<String>
   ret match(op)
-    (task: OpIfTask) => _names(list2(task.taskLhs, task.callIdLhs))
+    (task: OpIfTask) => stackVarNames(list2(task.taskLhs, task.callIdLhs))
     () => List()
 
 
@@ -206,7 +200,7 @@ fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<
       () => edges
 
   fun checkedSource(errors: List<String>, edge: _PhiEdge, source: OpPhiSource): List<String>
-    let missing = filter(_names(rpReadStackVars(source.sourceValue)), (name) => !contains(edge.exit, name))
+    let missing = filter(stackVarNames(getLiveVars(source.sourceValue)), (name) => !contains(edge.exit, name))
     ret isEmpty(missing) ? errors
         : append(
             errors,
