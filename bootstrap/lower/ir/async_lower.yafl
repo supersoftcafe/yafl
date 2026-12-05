@@ -976,96 +976,78 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   ret function.fnSync ? assembledSync(path) : assembledAsync(path)
 
 
-# ── stub launch (oversized looping bodies) ───────────────────────────────────
+# ══ stub launch for oversized looping bodies ════════════════════════════════
+# A function this large does not get the duplicated linear launch body: the
+# hot path and the state machine are near-identical twins, and past this size
+# the twin costs more (binary size, clang's register allocator working the
+# same giant body twice) than the sync fast path is worth. A small STUB
+# allocates the heap frame at once, stores the parameters, and runs the state
+# machine's entry case, which runs on locals at hot-path speed anyway.
+let _stubThresholdOps = 256
 
-fun alStubThresholdOps() => 256
+# Stub mode: every parameter needs a state field — the stub stores them, the
+# entry case reloads them — not just those live across a suspension.
+fun _augmentLayoutWithParams(layout: _FrameLayout, parameters: List<CgField>): _FrameLayout
+  let placed = union(keys(layout.pointerSlots), keys(layout.inlineSlots))
+      |> (names) => union(names, keys(layout.decomposed))
+      |> (names) => fold(layout.slotFields, names, (acc, field) => add(acc, field.fieldName))
 
-# Stub mode: every UNPLACED param gains a state field (stub stores, entry
-# case reloads).
-# Of the four parts of a frame layout, only slotFields is ORDER-bearing — it
-# becomes struct fields. The other three are keyed by name. The slot fields are SELECTED from the parameters in
-# parameter order rather than appended one at a time.
-#
-# alPlaced is asked of the ORIGINAL layout throughout: parameter names are
-# distinct, and every entry added here is named after the parameter that added
-# it, so no parameter can be blocked by another parameter's entry.
-fun alAugmentLayoutWithParams(layout: _FrameLayout, params: List<CgField>)
-  let slotted = filter(params, (p) => alAugIsSlotField(layout, p))
-  ret fold(params, with layout(slotFields = concat(layout.slotFields, slotted)), (acc, p) => alAugOne(layout, acc, p))
+  fun added(acc: _FrameLayout, parameter: CgField): _FrameLayout
+    if contains(placed, parameter.fieldName)
+      ret acc
+    ret match(parameter.fieldType)
+      (:CgDataPointer) => with acc(
+          pointerSlots = put(acc.pointerSlots, parameter.fieldName, acc.arraySize), arraySize = acc.arraySize + 1)
+      () => match(_ptrLeaves(parameter.fieldType))
+        (leaves: (paths: List<List<String>>, count: Int)) => with acc(
+            decomposed = put(acc.decomposed, parameter.fieldName, acc.arraySize),
+            arraySize = acc.arraySize + leaves.count)
+        () => with acc(
+            inlineSlots = put(acc.inlineSlots, parameter.fieldName, parameter.fieldName),
+            slotFields = append(acc.slotFields, parameter))
 
-fun alAugIsSlotField(layout: _FrameLayout, p: CgField)
-  ret alPlaced(layout, p.fieldName) ? false
-      : match(p.fieldType)
-        (d: CgDataPointer) => false
-        (o: CgType) => _ptrLeaves(p.fieldType) is None
+  ret fold(parameters, layout, added)
 
-fun alAugOne(layout: _FrameLayout, acc, p: CgField)
-  if alPlaced(layout, p.fieldName)
-    ret acc
-  ret match(p.fieldType)
-    (d: CgDataPointer) => with acc(
-        pointerSlots = put(acc.pointerSlots, p.fieldName, acc.arraySize), arraySize = acc.arraySize + 1)
-    (o: CgType) => alAugNonPtr(acc, p)
+# The linear launch's replacement: allocate the state object, park the
+# parameters, allocate the task, and run the state machine's entry case on
+# this C stack. Sync completion still works: the caller receives a task that
+# is already complete, and task_on_complete fires at once on registration.
+fun _createStubLaunchFunc(function: CgFunction, stateName: String, subtype: String|None, layout: _FrameLayout,
+    entryIndex: Int): CgFunction
+  # _emitTaskAlloc's synthesised-subtype path discards task_init's result
+  # through $sv_discard; the other paths do not write it.
+  fun writesDiscard(op: Op): Bool
+    ret match(op)
+      (:OpMove(moveTarget = target: RpStackVar)) => target.name == "$sv_discard"
+      () => false
 
-fun alAugNonPtr(acc: _FrameLayout, p: CgField)
-  ret match(_ptrLeaves(p.fieldType))
-    (leaves: (paths: List<List<String>>, count: Int)) => with acc(
-        arraySize = acc.arraySize + leaves.count, decomposed = put(acc.decomposed, p.fieldName, acc.arraySize))
-    () => with acc(inlineSlots = put(acc.inlineSlots, p.fieldName, p.fieldName))
-
-fun alPlaced(acc: _FrameLayout, name: String)
-  ret contains(acc.pointerSlots, name)
-      || contains(acc.inlineSlots, name)
-      || contains(acc.decomposed, name)
-      || any(acc.slotFields, (f2) => f2.fieldName == name)
-
-fun alCreateStubLaunchFunc(f: CgFunction, stateName, subtype: String|None, layout: _FrameLayout, entryIdx): CgFunction
-  let wrappedResult = wrapReturnType(f.fnResult)
-  let ops0 = arrayOf<Op>(OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
-  # Stub launch stores into its own fresh $sv_state (Python 1053).
-  let ops1 = fold(
-      cgFieldsOfOrEmpty(f.fnParams), ops0,
-      (acc: Array<Op>, p: CgField) => pushAll<Op>(
-          acc, _storeVar(RpStackVar(p.fieldType, p.fieldName), _scratchState, stateName, layout)))
-  let ops2 = pushAll<Op>(
-      ops1,
-      arrayOf<Op>(
-          OpMove(
-              Dict(), RpObjectField(CgDataPointer(false), _scratchState, stateName, "my_task", None, false, false),
-              RpNullPointer(), false),
-          OpMove(
-              Dict(), RpObjectField(CgInt(32), _scratchState, stateName, "idx", None, false, false),
-              RpInteger(entryIdx, 32), false)))
-  let ops3 = pushAll<Op>(ops2, _emitTaskAlloc(_scratchTask, subtype))
-  let ops4 = pushAll<Op>(
-      ops3,
-      arrayOf<Op>(
-          OpMove(
-              Dict(), RpObjectField(CgDataPointer(false), _scratchState, stateName, "my_task", None, false, false),
-              _scratchTask, false),
-          # The machine's C signature is ($state, $completed_task); the state
-          # rides the callee-object slot.
+  let wrappedResult = wrapReturnType(function.fnResult)
+  let myTask = RpObjectField(CgDataPointer(false), _scratchState, stateName, "my_task", None, false, false)
+  let callIndex = RpObjectField(CgInt(32), _scratchState, stateName, "idx", None, false, false)
+  # The machine's C signature is ($state, $completed_task); a Call's first
+  # argument slot is the callee object, so the state rides there.
+  let machine = RpGlobalFunction(function.fnName + "$async", _scratchState, false, None, false, false)
+  let ops = arrayOf<Op>(OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
+      |> (built) => fold(
+          cgFieldsOfOrEmpty(function.fnParams), built,
+          (stores: Array<Op>, parameter: CgField) => pushAll<Op>(
+              stores,
+              _storeVar(RpStackVar(parameter.fieldType, parameter.fieldName), _scratchState, stateName, layout)))
+      |> (built) => push<Op>(built, OpMove(Dict(), myTask, RpNullPointer(), false))
+      |> (built) => push<Op>(built, OpMove(Dict(), callIndex, RpInteger(entryIndex, 32), false))
+      |> (built) => pushAll<Op>(built, _emitTaskAlloc(_scratchTask, subtype))
+      |> (built) => push<Op>(built, OpMove(Dict(), myTask, _scratchTask, false))
+      |> (built) => push<Op>(
+          built,
           OpCall(
-              Dict(), RpGlobalFunction(f.fnName + "$async", _scratchState, false, None, false, false),
-              RpNewStruct(list1(RpNamedValue("$completed_task", RpNullPointer()))), None, false, false, None),
-          OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult))))
-  # Declare $sv_discard exactly when the ops write it (synthesised-subtype
-  # task_init discards through it; the other alloc paths don't).
-  let svFields = alOpsWriteDiscard(ops4)
-      ? list3(
-          CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)),
-          CgField("$sv_discard", CgDataPointer(false)))
-      : list2(CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)))
-  ret with f(fnResult = wrappedResult, fnStackVars = CgStruct(svFields), fnOps = ops4)
-
-fun alOpsWriteDiscard(ops: Array<Op>) => any(ops, alWritesDiscard)
-
-fun alWritesDiscard(op)
-  ret match(op)
-    (m: OpMove) => match(m.moveTarget)
-      (sv: RpStackVar) => sv.name == "$sv_discard"
-      (o: RParam) => false
-    (o2: Op) => false
+              Dict(), machine, RpNewStruct(list1(RpNamedValue("$completed_task", RpNullPointer()))), None, false, false,
+              None))
+      |> (built) => push<Op>(built, OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult)))
+  # Declared exactly when written: clang neither meets an undeclared name nor
+  # warns of an unused local.
+  let scratch = list2(CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)))
+  let declared = any(ops, writesDiscard) ? append(scratch, CgField("$sv_discard", CgDataPointer(false))) : scratch
+  ret with function(fnResult = wrappedResult, fnStackVars = CgStruct(declared), fnOps = ops)
 
 
 # ── state-machine function ───────────────────────────────────────────────────
@@ -1412,9 +1394,9 @@ fun alConvertMulti(f: CgFunction, afterTail: CgFunction, stateName, bbs: List<_B
   let smBuilt = any(afterTail.fnOps, alIsMusttailCall) ? _createBasicBlocks(smFn) : (blocks = bbs, count = nBbs)
   let smBbs = smBuilt.blocks
   let layout0 = _computeFrameLayout(smBbs, bbs, _calculateSavedVars(smFn).fnOps)
-  let useStub = !f.fnSync && sizeAtLeast(smFn.fnOps, alStubThresholdOps() + 1) && alHasParkingLoop(smFn.fnOps)
-  let layout = useStub ? alAugmentLayoutWithParams(layout0, cgFieldsOfOrEmpty(f.fnParams)) : layout0
-  let hotFn = useStub ? alCreateStubLaunchFunc(afterTail, stateName, subtype, layout, smBuilt.count)
+  let useStub = !f.fnSync && sizeAtLeast(smFn.fnOps, _stubThresholdOps + 1) && alHasParkingLoop(smFn.fnOps)
+  let layout = useStub ? _augmentLayoutWithParams(layout0, cgFieldsOfOrEmpty(f.fnParams)) : layout0
+  let hotFn = useStub ? _createStubLaunchFunc(afterTail, stateName, subtype, layout, smBuilt.count)
       : _createHotPathFunc(afterTail, stateName, subtype, bbs, layout)
   if f.fnSync
     ret AlOut(list1(hotFn), List())
