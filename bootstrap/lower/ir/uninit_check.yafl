@@ -7,337 +7,233 @@
 # a per-edge pass verifies each Phi source against its predecessor's exit
 # set. IfTask writes task_lhs/call_id_lhs only on the TAKEN branch.
 # Python raises; the port returns violation strings for the driver.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::UninitCheck
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-
-import Bootstrap::Codegen
 import Bootstrap::Ir
-import Bootstrap::Parse
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
 
+# Validate every compiled function in the application.
+fun checkApplication(app: CgApp): List<String>
+  ret fold(
+      appFunctions(app), List<String>(),
+      (errors, function) => match(function)
+        (:CgFunction(fnForeignSymbol = :String)) => errors # extern declarations have no ops to check
+        () => concat(errors, _checkFunction(function)))
 
-
-fun checkApplication(a: CgApp) => fold(appFunctions(a), List(), ucCheckOne)
-
-fun ucCheckOne(acc, f: CgFunction): List<String>
-  ret isNoneStr(f.fnForeignSymbol) ? concat(acc, ucCheckFunction(f)) : acc
-
-# entry[i]: Unreached until the fixpoint first reaches ops[i].
-enum InitSet
-  enum IsUnreached()
-  enum IsSet(isNames: Set<String>)
-
-# The dataflow state is DICT-backed (user ruling 2026-07-22): entry[i]
-# updates were whole-list rebuilds and reads O(i) walks — quadratic per
-# worklist step at self-host scale. Absent key = Unreached; ops snapshot in
-# a Dict<Int, Op> for O(log n) random access at jump targets.
-class [final] UcIx(uiOps: Array<Op>, uiN: Int)
-
-fun ucIndexOps(ops: Array<Op>): UcIx => UcIx(ops, size(ops))
-
-# Callers keep 0 <= i < uiN.
-fun ucIxOp(ix: UcIx, i: Int): Op => ix.uiOps[i]
-
-fun ucEntryAt(entry: Dict<Int, InitSet>, i: Int) => match(get(entry, i))
-  (s2: InitSet) => s2
-  ()            => IsUnreached()
+# Label name → op index. Like a Python dict, a repeated label name keeps the
+# LAST index. async_lower's liveness walks the same mapping.
+fun labelIndex(ops: Array<Op>): Dict<String, Int>
+  ret fold(
+      ops, (labels = Dict<String, Int>(), index = 0),
+      (acc, op) => match(op)
+        (label: OpLabel) => (labels = put(acc.labels, label.labelName, acc.index), index = acc.index + 1)
+        () => (labels = acc.labels, index = acc.index + 1)).labels
 
 # entry[i] = names DEFINITELY initialised on entry to ops[i] (must-dataflow;
-# absent key = unreachable). Shared by the checker below and by async_lower's
-# zero-init repair, so both see identical semantics.
-fun ucComputeEntrySets(f: CgFunction): Dict<Int, InitSet>
-  if isEmpty(f.fnOps)
-    ret Dict()          # no op 0 to enter (uninit_check.py: n == 0)
-  let labels = ucLabelIndex(f.fnOps)
-  let params = map(cgFieldsOfOrEmpty(f.fnParams), ucKeyField)
-  let ix = ucIndexOps(f.fnOps)
-  let entry0 = put<Int, InitSet>(Dict(), 0,
-                   IsSet(fold(params, Set(), ucAddName)))
-  ret ucFixpoint(ix, labels, entry0, list1(0))
+# an absent index is unreachable). Shared by the checker below and by
+# async_lower's zero-init repair, so both see identical semantics.
+fun computeEntrySets(function: CgFunction): Dict<Int, Set<String>>
+  let ops = function.fnOps
+  let labels = labelIndex(ops)
 
-fun ucCheckFunction(f: CgFunction)
-  if isEmpty(f.fnOps)
-    ret List()
-  let labels = ucLabelIndex(f.fnOps)
-  let entry = ucComputeEntrySets(f)
-  ret concat(ucVerify(f, entry), ucCheckPhiSources(f, labels, entry))
+  # The branch targets first, then the fall-through.
+  fun successors(op: Op, index: Int): List<Int>
+    let targets = fold(
+        opBranchTargets(op), List<Int>(),
+        (found, target) => match(get(labels, target))
+          (at: Int) => append(found, at)
+          () => found)
+    ret opFallsThrough(op) && index + 1 < size(ops) ? append(targets, index + 1) : targets
 
-# Label name → op index. A Dict, not a scan list: ucLabelAt is consulted once
-# per CFG edge inside BOTH fixpoints (here and async_lower's liveness), so a
-# linear filter made every successor lookup O(labels). Python indexes the same
-# mapping as a dict (async_lower.py `labels`), and — like a dict — a repeated
-# label name keeps the LAST index.
-fun ucLabelIndex(ops: Array<Op>) => ucLabelLoop(ops, 0, Dict())
+  fun isBranchTarget(op: Op, successor: Int): Bool
+    ret any(
+        opBranchTargets(op),
+        (target) => match(get(labels, target))
+          (at: Int) => at == successor
+          () => false)
 
-fun [tail] ucLabelLoop(s: Array<Op>, i: Int, acc: Dict<String, Int>): Dict<String, Int>
-  ret !sizeAtMost(s, i) ? ucLabelLoop(s, i + 1, ucLabelPut(acc, s[i], i)) : acc
+  # meet = intersection; a change re-queues the successor. The worklist is a
+  # SET of blocks still to visit, not a queue: a block is only re-queued
+  # when its set SHRANK, so the analysis is monotone and reaches the same
+  # fixpoint whichever end blocks are taken from. The set only shrinks, so
+  # "unchanged" is "every old name is incoming" — asked directly, with
+  # nothing built.
+  fun joined(state: _Flow, successor: Int, incoming: Set<String>): _Flow
+    ret match(get(state.entry, successor))
+      (old: Set<String>) if all(old, (name) => contains(incoming, name)) => state
+      (old: Set<String>) => _Flow(
+          put(state.entry, successor, filter(old, (name) => contains(incoming, name))),
+          prepend(successor, state.worklist))
+      () => _Flow(put(state.entry, successor, incoming), prepend(successor, state.worklist))
 
-fun ucLabelPut(acc, op, i: Int): Dict<String, Int> => match(op)
-  (lb: OpLabel) => put(acc, lb.labelName, i)
-  (o: Op)       => acc
+  fun step(state: _Flow, index: Int, names: Set<String>): _Flow
+    let op = ops[index]
+    let writes = _writes(op)
+    let branchOnly = _branchOnlyWrites(op)
+    let exitFallthrough = fold(filter(writes, (written) => !contains(branchOnly, written)), names, add)
+    let exitBranch = fold(writes, names, add)
+    ret fold(
+        successors(op, index), state,
+        (acc, successor) => joined(acc, successor, isBranchTarget(op, successor) ? exitBranch : exitFallthrough))
 
-fun ucLabelAt(labels: Dict<String, Int>, name: String) => get(labels, name)
+  # ONE self-recursive stepper, so the loop is [tail] and runs in constant
+  # stack: an -O3 mega-function's worklist overflowed the standard 8MB stack
+  # when the step was a mutual recursion. IfTask writes task_lhs and
+  # call_id_lhs *only* on the jumped-to branch; the fall-through does not see
+  # them as initialised.
+  fun [tail] fixpoint(state: _Flow): Dict<Int, Set<String>>
+    ret match(head(state.worklist))
+      (index: Int) => match(get(state.entry, index))
+        (names: Set<String>) => fixpoint(step(with state(worklist = dropOne(state.worklist)), index, names))
+        () => fixpoint(with state(worklist = dropOne(state.worklist)))
+      () => state.entry
 
-# ── CFG successors ───────────────────────────────────────────────────────────
+  if isEmpty(ops)
+    ret Dict()
+  let parameters = fold(
+      cgFieldsOfOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName))
+  ret fixpoint(_Flow(put(Dict<Int, Set<String>>(), 0, parameters), list1(0)))
 
-# The branch targets first, then the fall-through.
-fun ucSuccessors(ix: UcIx, labels: Dict<String, Int>, i): List<Int>
-  let op = ucIxOp(ix, i)
-  ret concat(fold(opBranchTargets(op), List(),
-                  (acc, target) => concat(acc, ucLabelOnly(labels, target))),
-             opFallsThrough(op) ? ucFall(i, ix.uiN) : List())
+# The fixpoint's state: the entry sets so far and the blocks still to visit.
+class [final] _Flow(entry: Dict<Int, Set<String>>, worklist: List<Int>)
 
-fun ucFall(i, n) => i + 1 < n ? list1(i + 1) : List()
 
-fun ucLabelOnly(labels: Dict<String, Int>, name: String) => match(ucLabelAt(labels, name))
-  (x: Int) => list1(x)
-  ()        => List()
+# ── per-op reads and writes ─────────────────────────────────────────────────
 
-# ── per-op reads/writes for the dataflow ─────────────────────────────────────
+# StackVars keyed by NAME: a variable's identity is its name — the same var
+# can be SPELLED with different types at different sites (an inlined
+# constructor's param struct adopts enum SLOT types, e.g. a Bool param
+# declared int16 by the slot but read back as its natural int8), and keying by
+# name+type reports the spellings as a false uninitialised read.
+fun _names(params: List<RParam>): List<String>
+  ret fold(
+      params, List<String>(),
+      (names, param) => match(param)
+        (local: RpStackVar) => prepend(local.name, names)
+        () => names)
 
-# Phi: zero unconditional reads, target written on block entry (sources are
-# checked per-edge below). IfTask: get_live_vars omits task_lhs/call_id_lhs;
-# they land only on the taken branch.
-#
-# Sets key by NAME (ucKey), as Python's uninit_check does since 259d06d: a
-# variable's identity is its name, and one variable can be SPELLED with
-# different types at different sites (an inlined enum constructor's param
-# struct adopts the payload SLOT type — a Bool declared int16 by its slot —
-# while the body reads it at its natural int8). Keying by name+type reported
-# those spellings as a false uninitialised read.
-fun ucKey(sv) => stackVarName(sv)
+# Phi sources are conditional reads on their predecessor edges, not
+# unconditional reads at the Phi's location: the per-edge pass checks them.
+fun _reads(op: Op): List<String>
+  ret match(op)
+    (:OpPhi) => List()
+    () => _names(opReadStackVars(op))
 
-fun ucKeyField(fld: CgField) => fld.fieldName
+fun _writes(op: Op): List<String>
+  ret _names(opTargets(op))
 
-# A key set, asked only for membership.
-fun ucTakeKey(acc: List<String>, sv) => match(sv)
-  (s2: RpStackVar) => prepend(ucKey(sv), acc)
-  (o: RParam)       => acc
+# opGetLiveVars does not report IfTask's task_lhs / call_id_lhs: they land
+# only on the branch taken.
+fun _branchOnlyWrites(op: Op): List<String>
+  ret match(op)
+    (task: OpIfTask) => _names(list2(task.taskLhs, task.callIdLhs))
+    () => List()
 
-fun ucReads(op): List<String> => match(op)
-  (ph: OpPhi) => List()
-  (o: Op)     => fold(opReadStackVars(op), List(), ucTakeKey)
-
-fun ucWrites(op) => fold(opTargets(op), List(), ucTakeKey)
-
-fun ucBranchOnlyWrites(op) => match(op)
-  (t2: OpIfTask) => fold(list2(t2.taskLhs, t2.callIdLhs), List(), ucTakeKey)
-  (o: Op)        => List()
-
-# ── the fixpoint ─────────────────────────────────────────────────────────────
-
-# ONE self-recursive stepper — the fixpoint/step/flow trio was a mutual
-# recursion ([tail] refuses those), burning three C frames per worklist item:
-# an -O3 mega-function's worklist overflowed the standard 8MB stack. Fused,
-# the loop is [tail] and runs in constant stack.
-fun [tail] ucFixpoint(ix: UcIx, labels: Dict<String, Int>,
-                      entry: Dict<Int, InitSet>, worklist: List<Int>): Dict<Int, InitSet>
-  if isEmpty(worklist)
-    ret entry
-  let i = headIntOr(worklist, 0)
-  let rest = dropOne(worklist)
-  let cur = ucEntryAt(entry, i)
-  if cur is IsUnreached
-    ret ucFixpoint(ix, labels, entry, rest)
-  let e2 = ucNamesOf(cur)
-  let op = ucIxOp(ix, i)
-  let writes = ucWrites(op)
-  let branchOnly = ucBranchOnlyWrites(op)
-  let exitFall = fold(filter(writes,
-                             (w) => !contains(branchOnly, w)),
-                      e2, ucAddName)
-  let exitBranch = fold(writes, e2, ucAddName)
-  let out = fold(ucSuccessors(ix, labels, i), (entry, rest),
-                 (acc, succ) =>
-                   ucJoinInto(acc.e, acc.w, succ,
-                              ucIsBranchTarget(op, labels, succ) ? exitBranch : exitFall))
-  ret ucFixpoint(ix, labels, out.e, out.w)
-
-fun headIntOr(l: List<Int>, dflt) => match(head(l))
-  (i: Int) => i
-  ()        => dflt
-
-# An initialised-name set: every reader asks whether ONE name is in it, and
-# the fixpoint's join is an intersection. Nothing walks it in order.
-fun ucAddName(acc: Set<String>, n: String) => add(acc, n)
-
-fun ucNamesOf(s2) => match(s2)
-  (i: IsSet)       => i.isNames
-  (u: IsUnreached) => Set()   # unreachable: caller tested
-
-fun ucIsBranchTarget(op, labels: Dict<String, Int>, succ): Bool
-  ret any(opBranchTargets(op), (target) => ucLabelIs(labels, target, succ))
-
-fun ucLabelIs(labels: Dict<String, Int>, name: String, succ) => match(ucLabelAt(labels, name))
-  (x: Int) => x == succ
-  ()        => false
-
-# meet = intersection; a change re-queues the successor.
-fun ucJoinInto(entry: Dict<Int, InitSet>, worklist: List<Int>, succ: Int,
-               incoming: Set<String>): (e: Dict<Int, InitSet>, w: List<Int>)
-  ret match(ucEntryAt(entry, succ))
-    # The worklist is a SET of blocks still to visit, not a queue: the meet is
-    # intersection and a block is only re-queued when its set SHRANK, so the
-    # analysis is monotone and reaches the same fixpoint whichever end blocks
-    # are taken from. Only the number of iterations can differ.
-    (u: IsUnreached) => (put(entry, succ, IsSet(incoming)),
-                         prepend(succ, worklist))
-    (s2: IsSet)      => ucJoinExisting(entry, worklist, succ, s2.isNames, incoming)
-
-# The set only SHRINKS, so "unchanged" is "every old name is incoming" — asked
-# directly, with nothing built: comparing sizes walked both sets on every join.
-fun ucJoinExisting(entry: Dict<Int, InitSet>, worklist: List<Int>, succ: Int,
-                   old: Set<String>, incoming: Set<String>): (e: Dict<Int, InitSet>, w: List<Int>)
-  ret all(old, (n) => contains(incoming, n))
-    ? (entry, worklist)
-    : (put(entry, succ, IsSet(filter(old, (n) => contains(incoming, n)))),
-       prepend(succ, worklist))
 
 # ── verification ─────────────────────────────────────────────────────────────
 
-fun ucVerify(f: CgFunction, entry: Dict<Int, InitSet>)
-  ret ucVerifyLoop(f, f.fnOps, entry, 0, List())
+fun _checkFunction(function: CgFunction): List<String>
+  fun verified(errors: List<String>, op: Op, index: Int, entry: Set<String>|None): List<String>
+    let missing = match(entry)
+      (names: Set<String>) => filter(_reads(op), (name) => !contains(names, name))
+      () => List() # unreachable
+    ret isEmpty(missing) ? errors
+        : append(
+            errors,
+            function.fnName
+                + ": uninitialised StackVar read at op #"
+                + String(index)
+                + "; missing: ["
+                + join(sort(missing), ", ")
+                + "] — codegen bug: read-before-write, or the variable should be in the task-heap state object")
 
-fun [tail] ucVerifyLoop(f: CgFunction, s: Array<Op>,
-                        entry: Dict<Int, InitSet>,
-                        i: Int, acc: List<String>): List<String>
-  ret sizeAtMost(s, i)
-    ? acc
-    : ucVerifyLoop(f, s, entry, i + 1, ucVerifyAt(f, s[i], i, ucEntryAt(entry, i), acc))
+  if isEmpty(function.fnOps)
+    ret List()
+  let entry = computeEntrySets(function)
+  let errors = fold(
+      function.fnOps, (errors = List<String>(), index = 0),
+      (acc, op) => (errors = verified(acc.errors, op, acc.index, get(entry, acc.index)), index = acc.index + 1)).errors
+  ret concat(errors, _checkPhiSources(function, entry))
 
-fun ucVerifyAt(f: CgFunction, op: Op, i: Int, e: InitSet, acc: List<String>): List<String> => match(e)
-  (u: IsUnreached) => acc
-  (e2: IsSet)      => concat(acc, ucVerifyOp(f, op, i, e2.isNames))
-
-fun ucVerifyOp(f: CgFunction, op: Op, i: Int, e2: Set<String>): List<String>
-  let missing = filter(ucReads(op), (n) => !contains(e2, n))
-  ret isEmpty(missing)
-    ? List()
-    : list1(f.fnName + ": uninitialised StackVar read at op #" + String(i)
-            + "; missing: [" + join(sort(missing), ", ")
-            + "] — codegen bug: read-before-write, or the variable should be in the task-heap state object")
 
 # ── per-edge Phi verification ────────────────────────────────────────────────
 
-class [final] PhiEdge(pheFrom: String, pheTo: String, pheExit: Set<String>)
+# An edge from block `predecessor` into Phi block `block`, with the exit set
+# at the transfer point.
+class [final] _PhiEdge(predecessor: String, block: String, exit: Set<String>)
 
-fun ucCheckPhiSources(f: CgFunction, labels: Dict<String, Int>, entry: Dict<Int, InitSet>): List<String>
-  let phiBlocks = ucPhiBlocks(f.fnOps)
+# For each Phi source (P_label, source), its reads must be defined in the exit
+# set of every edge from block P_label into the Phi's block.
+fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<String>
+  let ops = function.fnOps
+
+  # Phi ops indexed by their enclosing block label (most recent Label). The
+  # phis WITHIN a block keep their order: their errors are reported in it.
+  let phiBlocks = fold(
+      ops, (current = "", blocks = Dict<String, Array<Op>>()),
+      (acc, op) => match(op)
+        (label: OpLabel) => (current = label.labelName, blocks = acc.blocks)
+        (:OpPhi) if length(acc.current) > 0 => (
+            current = acc.current,
+            blocks = put(acc.blocks, acc.current, push<Op>(get(acc.blocks, acc.current) ?? Array<Op>(), op)))
+        () => acc).blocks
+
+  # Fall-through edge to a new block: the previous op (if any) transferred
+  # control here if it wasn't a terminator, with exit set entry[i-1] |
+  # writes(prev).
+  fun fallEdge(edges: List<_PhiEdge>, current: String, label: OpLabel, index: Int): List<_PhiEdge>
+    if !contains(phiBlocks, label.labelName) || length(current) == 0 || index == 0 || !opFallsThrough(ops[index - 1])
+      ret edges
+    ret match(get(entry, index - 1))
+      (names: Set<String>) => append(
+          edges, _PhiEdge(current, label.labelName, fold(_writes(ops[index - 1]), names, add)))
+      () => edges
+
+  fun jumpEdges(edges: List<_PhiEdge>, current: String, op: Op, index: Int): List<_PhiEdge>
+    if length(current) == 0
+      ret edges
+    ret match(get(entry, index))
+      (names: Set<String>) => fold(_writes(op), names, add)
+          |> (exit) => fold(
+              opBranchTargets(op), edges,
+              (found, target) => contains(phiBlocks, target) ? append(found, _PhiEdge(current, target, exit)) : found)
+      () => edges
+
+  fun checkedSource(errors: List<String>, edge: _PhiEdge, source: OpPhiSource): List<String>
+    let missing = filter(_names(rpReadStackVars(source.sourceValue)), (name) => !contains(edge.exit, name))
+    ret isEmpty(missing) ? errors
+        : append(
+            errors,
+            function.fnName
+                + ": Phi at block "
+                + edge.block
+                + ", source from predecessor "
+                + edge.predecessor
+                + " reads uninitialised: ["
+                + join(sort(missing), ", ")
+                + "]")
+
+  fun checkedEdge(errors: List<String>, edge: _PhiEdge): List<String>
+    ret fold(
+        get(phiBlocks, edge.block) ?? Array<Op>(), errors,
+        (acc, op) => match(op)
+          (phi: OpPhi) => fold(
+              phi.phiSources, acc,
+              (found, source) => source.sourceLabel == edge.predecessor ? checkedSource(found, edge, source) : found)
+          () => acc)
+
   if isEmpty(phiBlocks)
     ret List()
-  let edges = ucPhiEdges(f.fnOps, entry, phiBlocks)
-  ret fold(edges, List(), (acc, ed) =>
-        concat(acc, ucCheckEdge(f, phiBlocks, ed)))
-
-# Phi ops indexed by their enclosing block label — Python's phi_ops_by_block.
-fun ucPhiBlocks(ops: Array<Op>): Dict<String, Array<Op>>
-  ret ucPhiBlocksLoop(ops, 0, "", Dict())
-
-# Walked by index, not a fold over a named-tuple state: such a fold shares its
-# instance with defer_awaits' (cur, at) fold and loses its field names (#108).
-fun [tail] ucPhiBlocksLoop(ops: Array<Op>, i: Int, current: String,
-                           acc: Dict<String, Array<Op>>): Dict<String, Array<Op>>
-  if sizeAtMost(ops, i)
-    ret acc
-  ret match(ops[i])
-    (lb: OpLabel) => ucPhiBlocksLoop(ops, i + 1, lb.labelName, acc)
-    (ph: OpPhi)   => ucPhiBlocksLoop(ops, i + 1, current,
-                       length(current) > 0 ? ucPhiBlockAdd(acc, current, ops[i]) : acc)
-    (o: Op)       => ucPhiBlocksLoop(ops, i + 1, current, acc)
-
-# The phis WITHIN a block keep their order, because the errors they raise are
-# reported in that order.
-fun ucPhiBlockAdd(acc: Dict<String, Array<Op>>, label: String, ph: Op) => match(get(acc, label))
-  (prev: Array<Op>) => put(acc, label, push<Op>(prev, ph))
-  ()                => put(acc, label, arrayOf<Op>(ph))
-
-fun ucIsPhiBlock(phiBlocks: Dict<String, Array<Op>>, name: String) => contains(phiBlocks, name)
-
-# Every edge from a labelled block into a Phi block, with the exit set at the
-# transfer point (fall-through edges use the PREVIOUS op's entry|writes).
-fun ucPhiEdges(ops: Array<Op>, entry: Dict<Int, InitSet>, phiBlocks: Dict<String, Array<Op>>): List<PhiEdge>
-  ret ucPhiEdgesLoop(ops, entry, phiBlocks, 0, "", None, List())
-
-fun [tail] ucPhiEdgesLoop(s: Array<Op>, entry: Dict<Int, InitSet>,
-                          phiBlocks: Dict<String, Array<Op>>,
-                          i: Int, current, prev: Op|None,
-                          acc: List<PhiEdge>): List<PhiEdge>
-  ret sizeAtMost(s, i)
-    ? acc
-    : match(s[i])
-        (lb: OpLabel) => ucPhiEdgesLoop(s, entry, phiBlocks, i + 1,
-                           lb.labelName, lb,
-                           ucFallEdge(entry, phiBlocks, i, current, prev, lb,
-                                      acc))
-        (o: Op)       => ucPhiEdgesLoop(s, entry, phiBlocks, i + 1,
-                           current, s[i],
-                           ucJumpEdges(s[i], entry, phiBlocks, i, current,
-                                       acc))
-
-fun ucFallEdge(entry: Dict<Int, InitSet>, phiBlocks: Dict<String, Array<Op>>,
-               i, current, prev0: Op|None, lb: OpLabel,
-               acc: List<PhiEdge>): List<PhiEdge>
-  if !ucIsPhiBlock(phiBlocks, lb.labelName) || length(current) == 0 || i == 0
-    ret acc
-  ret match(prev0)
-    (prev: Op) => !opFallsThrough(prev)
-      ? acc
-      : ucFallEdgeOn(entry, i, current, prev, lb, acc)
-    ()         => acc
-
-fun ucFallEdgeOn(entry: Dict<Int, InitSet>, i, current,
-                 prev, lb: OpLabel, acc: List<PhiEdge>): List<PhiEdge> => match(ucEntryAt(entry, i - 1))
-  (u: IsUnreached) => acc
-  # Edge order is message order.
-  (pe: IsSet)      => append(acc, PhiEdge(current, lb.labelName,
-                                        fold(ucWrites(prev), pe.isNames, ucAddName)))
-
-fun ucJumpEdges(op, entry: Dict<Int, InitSet>, phiBlocks: Dict<String, Array<Op>>,
-                i: Int, current, acc: List<PhiEdge>): List<PhiEdge>
-  if length(current) == 0
-    ret acc
-  ret match(ucEntryAt(entry, i))
-    (u: IsUnreached) => acc
-    (e2: IsSet)      => ucJumpEdgesOn(op, phiBlocks, current,
-                                      fold(ucWrites(op), e2.isNames, ucAddName), acc)
-
-fun ucJumpEdgesOn(op, phiBlocks: Dict<String, Array<Op>>, current,
-                  exitHere, acc: List<PhiEdge>): List<PhiEdge>
-  ret ucTargetEdges(opBranchTargets(op), acc, phiBlocks, current, exitHere)
-
-fun ucTargetEdges(ts: List<String>, acc: List<PhiEdge>,
-                  phiBlocks: Dict<String, Array<Op>>, current,
-                  exitHere): List<PhiEdge> =>
-  fold(ts, acc, (a, t) => ucAddEdgeIf(a, phiBlocks, current, t, exitHere))
-
-fun ucAddEdgeIf(acc: List<PhiEdge>, phiBlocks: Dict<String, Array<Op>>, current,
-                target, exitHere): List<PhiEdge> => ucIsPhiBlock(phiBlocks, target)
-  ? append(acc, PhiEdge(current, target, exitHere))
-  : acc
-
-fun ucCheckEdge(f: CgFunction, phiBlocks: Dict<String, Array<Op>>, ed: PhiEdge): List<String>
-  ret match(get(phiBlocks, ed.pheTo))
-    (phis: Array<Op>) => fold(phis, List(), (acc, ph) =>
-                          concat(acc, ucCheckPhiEdge(f, ph, ed)))
-    ()               => List()
-
-fun ucCheckPhiEdge(f: CgFunction, ph, ed: PhiEdge): List<String> => match(ph)
-  (p: OpPhi) => fold(p.phiSources, List(), (acc, s2) =>
-                  s2.sourceLabel == ed.pheFrom
-                    ? concat(acc, ucCheckSource(f, ed, s2))
-                    : acc)
-  (o: Op)     => List()
-
-fun ucCheckSource(f: CgFunction, ed: PhiEdge, s2: OpPhiSource): List<String>
-  let missing = filter(fold(rpReadStackVars(s2.sourceValue), List(), ucTakeKey),
-                       (n) => !contains(ed.pheExit, n))
-  ret isEmpty(missing)
-    ? List()
-    : list1(f.fnName + ": Phi at block " + ed.pheTo + ", source from predecessor "
-            + ed.pheFrom + " reads uninitialised: ["
-            + join(sort(missing), ", ") + "]")
+  let edges = fold(
+      ops, (current = "", index = 0, edges = List<_PhiEdge>()),
+      (acc, op) => match(op)
+        (label: OpLabel) => (
+            current = label.labelName, index = acc.index + 1,
+            edges = fallEdge(acc.edges, acc.current, label, acc.index))
+        () => (
+            current = acc.current, index = acc.index + 1,
+            edges = jumpEdges(acc.edges, acc.current, op, acc.index))).edges
+  ret fold(edges, List<String>(), checkedEdge)

@@ -14,10 +14,10 @@ import System
 import System::Containers
 
 import Bootstrap::Ast
-
 import Bootstrap::Codegen
 import Bootstrap::Frontend
 import Bootstrap::Ir
+import Bootstrap::Lower::Ir::UninitCheck
 import Bootstrap::Parse
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
@@ -269,7 +269,7 @@ class [final] AlLive(lsOps: Array<Op>, lsLabels: Dict<String, Int>,
 
 fun alLiveState(ops: Array<Op>): AlLive
   let bi = alBlockIndex(ops)
-  ret alLiveIndex(ops, 0, AlLive(ops, ucLabelIndex(ops), bi.d, Dict(), bi.n))
+  ret alLiveIndex(ops, 0, AlLive(ops, labelIndex(ops), bi.d, Dict(), bi.n))
 
 fun alLiveIndex(os: Array<Op>, i, acc: AlLive): AlLive =>
   fold(os, (acc = acc, i = i), (st, x) => (acc = alLiveIndexOne(st.acc, st.i, x), i = st.i + 1)).acc
@@ -336,12 +336,12 @@ fun alSameVars(a: Dict<String, RParam>, b: Dict<String, RParam>)
 fun alCalc(st: AlLive, saved: Dict<Int, Dict<String, RParam>>, i: Int): Dict<String, RParam>
   let op = alOpAt(st, i)
   let ss1 = match(op)
-    (j: OpJump) => match(ucLabelAt(st.lsLabels, j.jumpName))
+    (j: OpJump) => match(get(st.lsLabels, j.jumpName))
       (t2: Int) => alEdgeIn(st, saved, i, t2)
       ()         => Dict<String, RParam>()
     (o: Op)     => i >= st.lsN - 1 ? Dict<String, RParam>() : alEdgeIn(st, saved, i, i + 1)
   let ss2 = match(op)
-    (ji: OpJumpIf) => match(ucLabelAt(st.lsLabels, ji.jumpIfLabel))
+    (ji: OpJumpIf) => match(get(st.lsLabels, ji.jumpIfLabel))
       (t2: Int) => alEdgeIn(st, saved, i, t2)
       ()         => Dict<String, RParam>()
     (o: Op)        => Dict<String, RParam>()
@@ -1866,7 +1866,7 @@ fun alOpWithoutSavedVars(op: Op): Op => isEmpty(op.opSavedVars) ? op : with op(o
 # a general repair would mask the real read-before-write bugs the checker
 # exists for.
 fun alZeroInitUnwrittenSaves(f: CgFunction): CgFunction
-  let entry = ucComputeEntrySets(f)
+  let entry = computeEntrySets(f)
   let offenders = alZiusLoop(f.fnOps, 0, entry, Dict())
   if isEmpty(offenders)
     ret f
@@ -1874,13 +1874,13 @@ fun alZeroInitUnwrittenSaves(f: CgFunction): CgFunction
         push<Op>(a, OpMove(Dict(), v, alZeroVal(rpGetType(v)), false)))
   ret cgFunctionWith(f, pushAll<Op>(inits, f.fnOps), f.fnStackVars)
 
-fun [tail] alZiusLoop(s: Array<Op>, i: Int, entry: Dict<Int, InitSet>,
+fun [tail] alZiusLoop(s: Array<Op>, i: Int, entry: Dict<Int, Set<String>>,
                       acc) => !sizeAtMost(s, i)
-  ? alZiusLoop(s, i + 1, entry, alZiusStep(s[i], ucEntryAt(entry, i), acc))
+  ? alZiusLoop(s, i + 1, entry, alZiusStep(s[i], get(entry, i), acc))
   : acc
 
-fun alZiusStep(op: Op, e: InitSet, acc) => match(e, op)
-  (s2: IsSet, m: OpMove) => alZiusMove(m, s2.isNames, acc)
+fun alZiusStep(op: Op, e: Set<String>|None, acc) => match(e, op)
+  (names: Set<String>, m: OpMove) => alZiusMove(m, names, acc)
   ()                     => acc
 
 # The Python guard chain: Move target is ObjectField on the `$state` StackVar,
@@ -1893,9 +1893,9 @@ fun alZiusStateField(tf: RpObjectField) => match(tf.pointer)
   (p: RpStackVar) => p.name == "$state"
   (o: RParam)     => false
 
-# Entry sets key by name (ucKey) — membership must use the same key.
+# Entry sets key by name — membership must use the same key.
 fun alZiusSource(src, names: Set<String>, acc) => match(src)
-  (v: RpStackVar) => contains(names, ucKey(src)) ? acc : put(acc, v.name, src)
+  (v: RpStackVar) => contains(names, v.name) ? acc : put(acc, v.name, src)
   (o: RParam)     => acc
 
 # ── the driver ───────────────────────────────────────────────────────────────
