@@ -48,88 +48,127 @@ import Bootstrap::Types::Conversions
 # The result of compiling an expression: the rewritten node, the globals its
 # compilation created, and the hints it learned (hints.yafl).
 class [final] ExprOut(eoExpr: PExpr, eoGlobals: List<PStmt>, eoHints: Dict<String, List<Hint>>)
-fun noGlobals(x) => ExprOut(x, List(), noHints())
+
+fun noGlobals(x: PExpr): ExprOut
+  ret ExprOut(x, List(), noHints())
 
 
 # ── the conversion wrap ─────────────────────────────────────────────────────
+
 # THE compile-side insertion point. Identity when the receiver expects nothing,
 # and when no representation change is needed.
-
-fun converted(x: PExpr, expected: Spec|None, r)
+fun converted(x: PExpr, expected: Spec|None, r: Resolver): PExpr
   ret match(expected)
     (want: Spec) if needsConversion(r, exprType(x, r), want) => PeConvert(x.peLine, x, want)
     () => x
 
-fun convertedOut(out: ExprOut, expected: Spec|None, r) => with out(eoExpr = converted(out.eoExpr, expected, r))
+fun convertedOut(out: ExprOut, expected: Spec|None, r: Resolver): ExprOut
+  ret with out(eoExpr = converted(out.eoExpr, expected, r))
 
-
-# ── `??`: ending an option ───────────────────────────────────────────────────
-# PeCoalesce lives only until the subject's type is ground, then becomes the
-# match it means. Mirrors pyast/expression/coalesce.py; see nodes.yafl for why
-# this cannot be parse-time sugar.
 
 # ── the pass ────────────────────────────────────────────────────────────────
 
-fun nameHint(f: Found, name: String, expected: Spec|None)
+fun nameHint(found: Found, name: String, expected: Spec|None): Dict<String, List<Hint>>
   ret match(expected)
-    (e2: Spec) => registersHint(f, expected) ? hintOf(name, e2, false) : noHints()
+    (sp: Spec) => registersHint(found, expected) ? hintOf(name, sp, false) : noHints()
     () => noHints()
 
 
 # ── the enum member ─────────────────────────────────────────────────────────
-# _enum_member: resolve a bare field name against a value of enum type e2 —
-# only the fields declared at its level or a parent level are members; two
-# levels on the path declaring the same name is ambiguous.
-fun enumMember(r, e2: SEnum, bare)
-  let cands = _fieldsMatching(enumMembers(r, e2), bare, List())
-  if isEmpty(cands)
-    ret NfMiss()
-  ret exactly(cands, 1) ? _hitOf(cands) : NfAmbiguous()
 
-# _enum_members: the fields a value of type e2 has, DERIVED from the
-# statement; none while the root does not resolve.
-fun enumMembers(r, e2: SEnum)
-  ret match(soleItem(findType(r, e2.seRoot)))
-    (f: Found) => match(f.fStmt)
-      (en: PsEnum) => visibleFields(en, e2.sePath)
-      (o: PStmt) => List<SField>()
-    () => List<SField>()
-
-fun _fieldsMatching(fs: List<SField>, bare, acc: List<SField>) => fold(
-    fs, acc, (a, x) => matchName(x.sfName, bare) ? append(a, x) : a)
-
-fun _hitOf(cands: List<SField>)
-  ret match(head(cands))
-    (f: SField) => NfHit(f.sfName, f.sfType)
+# _enum_member: resolve a bare field name against a value of enum type
+# `enumeration`: only the fields declared at its level or a parent level are
+# members; two levels on the path declaring the same name is ambiguous.
+fun enumMember(r: Resolver, enumeration: SEnum, name: String): Narrowed
+  let candidates = filter(enumMembers(r, enumeration), (field) => matchName(field.sfName, name))
+  ret match(head(candidates))
+    (field: SField) => exactly(candidates, 1) ? NfHit(field.sfName, field.sfType) : NfAmbiguous()
     () => NfMiss()
+
+# _enum_members: the fields a value of the enum type has, DERIVED from the
+# statement; none while the root does not resolve.
+fun enumMembers(r: Resolver, enumeration: SEnum): List<SField>
+  ret match(soleItem(findType(r, enumeration.seRoot)))
+    (:Found(fStmt = declared: PsEnum)) => visibleFields(declared, enumeration.sePath)
+    () => List<SField>()
 
 # _substitute_enum_type_params: a generic enum's fields are stored against the
 # declaration's placeholders (`value: T`); a read off a concrete instantiation
 # (Chain<String>) maps them through the receiver's type arguments.
-fun substituteEnumTypeParams(r, receiver: SEnum, fieldType)
+fun substituteEnumTypeParams(r: Resolver, receiver: SEnum, fieldType: Spec|None): Spec|None
+  fun mapped(ty: Spec): Spec
+    ret match(soleItem(findType(r, receiver.seRoot)))
+      (:Found(fStmt = declared: PsEnum)) =>
+          sameLen(declared.eGens, receiver.seParams) ? substitute(ty, paramMapping(declared.eGens, receiver.seParams))
+          : ty
+      () => ty
+
   ret match(fieldType)
-    (ft: Spec) => isEmpty(receiver.seParams) ? fieldType : _mapEnumField(r, receiver, ft)
+    (ty: Spec) => isEmpty(receiver.seParams) ? ty : mapped(ty)
     () => None
 
-fun _mapEnumField(r, receiver: SEnum, ft)
-  ret match(soleItem(findType(r, receiver.seRoot)))
-    (f: Found) => match(f.fStmt)
-      (en: PsEnum) =>
-          sameLen(en.eGens, receiver.seParams) ? substitute(ft, paramMapping(en.eGens, receiver.seParams)) : ft
-      (o: PStmt) => ft
-    () => ft
+
+# ── tuples ──────────────────────────────────────────────────────────────────
+
+class [final] _Entries(entries: List<PTupEnt>, globals: List<PStmt>, hints: Dict<String, List<Hint>>)
+
+# Each entry compiled toward its slot's type.
+fun _compileEntries(units: List<PTupEnt>, r: Resolver, slots: List<SEntry>): _Entries
+  fun step(acc: (next: Int, out: _Entries), unit: PTupEnt): (next: Int, out: _Entries)
+    let value = compileExpr(unit.tupValue, r, entryAt(slots, acc.next))
+    ret (
+        next = acc.next + 1,
+        out = _Entries(
+            append(acc.out.entries, with unit(tupValue = value.eoExpr)), concat(acc.out.globals, value.eoGlobals),
+            mergeHints(acc.out.hints, value.eoHints)))
+
+  let walked = fold(units, (next = 0, out = _Entries(List(), List(), noHints())), step)
+  ret walked.out
 
 # A tuple converges FIELD-WISE against a tuple receiver: each entry compiles
-# toward the field it BINDS (positionally, or by NAME — `f(5, bias = 7)`
+# toward the field it BINDS (positionally, or by NAME: `f(5, bias = 7)`
 # converges its second entry toward `bias`, not toward index 1), and the whole
 # tuple then owns any box into a union.
-fun compileTuple(tp: PeTuple, r, expected: Spec|None)
-  if any(tp.exprs, (en) => en.tupSpread)
-    ret _expandSpreads(tp, r, expected)
-  let slots = _entrySlots(tp, r, expected)
-  let es = _compileTupEnts(tp.exprs, r, slots, 0, List(), List(), noHints())
-  let out = with tp(exprs = es.teEntries)
-  ret ExprOut(converted(out, expected, r), es.teGlobals, es.teHints)
+fun compileTuple(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
+  # The receiver's entries, ORDERED to match this tuple's entries via the
+  # shared binding. A union receiver first narrows to the tuple variant this
+  # value fits.
+  fun slots(): List<SEntry>
+    fun variant(want: Spec): Spec|None
+      ret match(exprType(tuple, r))
+        (actual: Spec) if isConcrete(actual) => matchingTupleVariant(r, actual, want)
+        () => None
+
+    # bindTupleEntries answers "which SUPPLIED entry fills declared slot i";
+    # this inverts it into "which declared slot does supplied entry j fill",
+    # which is what each entry needs to converge toward.
+    fun inverted(declared: List<SEntry>, binding: List<Int>): List<SEntry>
+      fun setAt(entries: List<SEntry>, index: Int, unit: SEntry): List<SEntry>
+        ret fold(
+            entries, (out = List<SEntry>(), next = 0),
+            (acc, old) => (out = append(acc.out, acc.next == index ? unit : old), next = acc.next + 1))
+            |> (walked) => walked.out
+
+      ret zipFold(
+          declared, binding, map(tuple.exprs, (unit) => SEntry("", None, None)),
+          (out, unit, index) => index >= 0 ? setAt(out, index, unit) : out)
+
+    fun bound(target: STuple): List<SEntry>
+      ret match(bindTupleEntries(target.stEntries, map(tuple.exprs, (unit) => unit.tupName)))
+        (binding: List<Int>) => inverted(target.stEntries, binding)
+        () => List()
+
+    let target = match(expected)
+      (want: Spec) => isUnion(want) ? variant(want) : want
+      () => None
+    ret match(target)
+      (wanted: STuple) => bound(wanted)
+      () => List()
+
+  if any(tuple.exprs, (unit) => unit.tupSpread)
+    ret _expandSpreads(tuple, r, expected)
+  let compiled = _compileEntries(tuple.exprs, r, slots())
+  ret ExprOut(converted(with tuple(exprs = compiled.entries), expected, r), compiled.globals, compiled.hints)
 
 # `*x` splices a tuple's fields in, positionally (names never travel through a
 # spread). Each spread value binds ONCE through a destructure, and the rebuilt
@@ -137,116 +176,49 @@ fun compileTuple(tp: PeTuple, r, expected: Spec|None)
 #
 #     (1, *pair)   =>   { let _ = pair -> ($spread1$f0, $spread1$f1); (1, $spread1$f0, $spread1$f1) }
 #
-# Deferred — returned with its entries compiled but the spread kept — until
-# every spread value's tuple arity is known; the fixpoint retries.
-fun _expandSpreads(tp: PeTuple, r, expected: Spec|None): ExprOut
-  let es = _compileTupEnts(tp.exprs, r, List(), 0, List(), List(), noHints())
-  if any(es.teEntries, (en) => en.tupSpread && !isTupleSpec(exprType(en.tupValue, r)))
-    ret ExprOut(with tp(exprs = es.teEntries), es.teGlobals, es.teHints)
-  let sp = _spreadParts(es.teEntries, r, 0, List(), List())
-  let block = PeBlock(tp.peLine, sp.spBinders, with tp(exprs = sp.spEntries), "")
-  let out = compileExpr(block, r, expected)
-  ret with out(eoGlobals = concat(es.teGlobals, out.eoGlobals))
+# Deferred (returned with its entries compiled but the spread kept) until every
+# spread value's tuple arity is known; the fixpoint retries.
+fun _expandSpreads(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
+  # `$spread<idx>$f<i>@<hash6 of the value's line>`, one per field.
+  fun names(value: PExpr, index: Int): List<String>
+    let lr = value.peLine
+    # Every spread value is a tuple by now.
+    let arity = match(exprType(value, r))
+      (ty: STuple) => fold(ty.stEntries, 0, (count, unit) => count + 1)
+      () => 0
+    ret fieldNames("$spread" + String(index) + "$f", "@" + hash6(lr.plFile, lr.plLine, lr.plCol), 0, arity, List())
 
-# Two levels: a Spec VARIANT cannot be an arm of `Spec|None` directly.
-fun isTupleSpec(t2: Spec|None)
-  ret match(t2)
-    (st: STuple) => true
-    () => false
+  fun spread(value: PExpr, index: Int): (binder: PStmt, refs: List<PTupEnt>)
+    let lr = value.peLine
+    let bound = names(value, index)
+    let targets = map<String, PStmt>(
+        bound, (name) => PsLet(lr, name, List(), List(), None, None, "", List(), inventedAt(lr)))
+    ret (
+        binder = PsDestructure(lr, "_", List(), None, targets, value),
+        refs = map<String, PTupEnt>(bound, (name) => madeEntry("", false, PeName(lr, name, List(), None))))
 
-fun _tupleArity(t2: Spec|None): Int
-  ret match(t2)
-    (st: STuple) => fold(st.stEntries, 0, (n, e) => n + 1)
-    () => 0
+  fun part(acc: (next: Int, binders: List<PStmt>, entries: List<PTupEnt>),
+      unit: PTupEnt): (next: Int, binders: List<PStmt>, entries: List<PTupEnt>)
+    if !unit.tupSpread
+      ret (next = acc.next + 1, binders = acc.binders, entries = append(acc.entries, unit))
+    let parts = spread(unit.tupValue, acc.next)
+    ret (next = acc.next + 1, binders = append(acc.binders, parts.binder), entries = concat(acc.entries, parts.refs))
 
-class [final] SpreadParts(spBinders: List<PStmt>, spEntries: List<PTupEnt>)
+  let compiled = _compileEntries(tuple.exprs, r, List())
+  if any(compiled.entries, (unit) => unit.tupSpread && !isTupleSpec(exprType(unit.tupValue, r)))
+    ret ExprOut(with tuple(exprs = compiled.entries), compiled.globals, compiled.hints)
+  let parts = fold(compiled.entries, (next = 0, binders = List<PStmt>(), entries = List<PTupEnt>()), part)
+  let out = compileExpr(PeBlock(tuple.peLine, parts.binders, with tuple(exprs = parts.entries), ""), r, expected)
+  ret with out(eoGlobals = concat(compiled.globals, out.eoGlobals))
 
-fun _spreadParts(es: List<PTupEnt>, r, idx: Int, binders: List<PStmt>, entries: List<PTupEnt>): SpreadParts
-  ret fold(es, (idx = idx, binders = binders, entries = entries), (st, x) => _spreadPartsStep(st, x, r))
-      |> (r2) => SpreadParts(r2.binders, r2.entries)
+fun isTupleSpec(sp: Spec|None): Bool
+  ret sp is STuple
 
-fun _spreadPartsStep(st: (idx: Int, binders: List<PStmt>, entries: List<PTupEnt>), x: PTupEnt, r)
-  ret !x.tupSpread ? (idx = st.idx + 1, binders = st.binders, entries = append(st.entries, x))
-      : _spreadOne(x.tupValue, _spreadNames(x.tupValue, r, st.idx))
-          |> (binder, refs) => (
-              idx = st.idx + 1, binders = append(st.binders, binder), entries = concat(st.entries, refs))
+fun [tail] fieldNames(prefix: String, suffix: String, i: Int, n: Int, names: List<String>): List<String>
+  ret i >= n ? names : fieldNames(prefix, suffix, i + 1, n, append(names, prefix + String(i) + suffix))
 
-# `$spread<idx>$f<i>@<hash6 of the value's line>` — one per field.
-fun _spreadNames(v: PExpr, r, idx: Int): List<String>
-  let lr = v.peLine
-  # expandSpreads has checked every spread value is a tuple.
-  let n = _tupleArity(exprType(v, r))
-  ret fieldNames("$spread" + String(idx) + "$f", "@" + hash6(lr.plFile, lr.plLine, lr.plCol), 0, n, List())
 
-fun [tail] fieldNames(prefix: String, suffix: String, i: Int, n: Int, acc: List<String>): List<String>
-  ret i >= n ? acc : fieldNames(prefix, suffix, i + 1, n, append(acc, prefix + String(i) + suffix))
-
-fun _spreadOne(v: PExpr, names: List<String>): (binder: PStmt, refs: List<PTupEnt>)
-  let lr = v.peLine
-  ret (
-      PsDestructure(
-          lr, "_", List(), None,
-          map(names, (nm) => PsLet(lr, nm, List(), List(), None, None, "", List(), inventedAt(lr))), v),
-      map(names, (nm) => madeEntry("", false, PeName(lr, nm, List(), None))))
-
-class [final] TupEntsOut(teEntries: List<PTupEnt>, teGlobals: List<PStmt>, teHints: Dict<String, List<Hint>>)
-
-fun _compileTupEnts(es: List<PTupEnt>, r, slots: List<SEntry>, i, acc, glb, hints)
-  ret fold(es, (i = i, acc = acc, glb = glb, hints = hints), (st, x) => _compileTupEntsStep(st, x, r, slots))
-      |> (r2) => TupEntsOut(r2.acc, r2.glb, r2.hints)
-
-fun _compileTupEntsStep(st: (i: Int, acc: List<PTupEnt>, glb: List<PStmt>, hints: Dict<String, List<Hint>>), x: PTupEnt,
-    r, slots: List<SEntry>)
-  ret compileExpr(x.tupValue, r, entryAt(slots, st.i))
-      |> (v) => (
-          i = st.i + 1, acc = append(st.acc, with x(tupValue = v.eoExpr)), glb = concat(st.glb, v.eoGlobals),
-          hints = mergeHints(st.hints, v.eoHints))
-
-# The receiver's entries, ORDERED to match this tuple's entries via the shared
-# binding. A union receiver first narrows to the tuple variant this value fits.
-fun _entrySlots(tp, r, expected: Spec|None)
-  ret match(_effectiveTarget(tp, r, expected))
-    (st: STuple) => _boundSlots(st, tp)
-    () => List()
-
-fun _effectiveTarget(tp, r, expected: Spec|None)
-  ret match(expected)
-    (want: Spec) => isUnion(want) ? _tupleVariantOf(tp, r, want) : want
-    () => None
-
-fun _tupleVariantOf(tp, r, want)
-  ret match(exprType(tp, r))
-    (actual: Spec) if isConcrete(actual) => matchingTupleVariant(r, actual, want)
-    () => None
-
-fun _boundSlots(st: STuple, tp: PeTuple)
-  ret match(bindTupleEntries(st.stEntries, _tupNames(tp)))
-    (b: List<Int>) => _slotsFor(st.stEntries, b, tp)
-    () => List()
-
-fun _tupNames(tp: PeTuple) => _nameOfEnts(tp.exprs, List())
-
-fun _nameOfEnts(es: List<PTupEnt>, acc): List<String>
-  ret fold(es, acc, (a, x) => append(a, x.tupName))
-
-# bindTupleEntries answers "which SUPPLIED entry fills declared slot i" — this
-# inverts it into "which declared slot does supplied entry j fill", which is
-# what each entry needs to converge toward.
-fun _slotsFor(declared: List<SEntry>, binding: List<Int>, tp: PeTuple) => _invertLoop(
-    declared, binding, _emptySlots(tp.exprs, List()))
-
-# One blank slot per supplied entry — sized by the walk, never by a count.
-fun _emptySlots(es: List<PTupEnt>, acc): List<SEntry>
-  ret fold(es, acc, (a, x) => append(a, SEntry("", None, None)))
-
-# setAt walks structurally, so an out-of-range index rebuilds unchanged —
-# the old `< n` guard is subsumed.
-fun _invertLoop(ds: List<SEntry>, bs: List<Int>, acc: List<SEntry>) => zipFold(
-    ds, bs, acc, (a, d, b) => b >= 0 ? _setAt(a, b, d) : a)
-
-# `es` with the entry at `i` replaced by `v`.
-fun _setAt(es: List<SEntry>, i: Int, v: SEntry) => fold(
-    es, (acc = List<SEntry>(), at = 0), (st, x) => (acc = append(st.acc, st.at == i ? v : x), at = st.at + 1)).acc
+# ── match ───────────────────────────────────────────────────────────────────
 
 # The subject compiles first (no expectation): one subject, or the tuple of
 # them. Every arm's pattern matches it, and only this level knows its type,
@@ -319,43 +291,26 @@ fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
       with mt(subject = subj.eoExpr, arms = arms.aoArms), concat(subj.eoGlobals, arms.aoGlobals),
       mergeHints(subj.eoHints, mergeHints(arms.aoHints, armHints(r, subj.eoExpr, arms.aoArms))))
 
-class [final] CompiledExprs(ceExprs: List<PExpr>, ceGlobals: List<PStmt>, ceTypes: List<Spec|None>,
-    ceHints: Dict<String, List<Hint>>)
-
-fun _compileExprs(es, r, acc: List<PExpr>, glb) => _compileExprsB(es, r, acc, glb, List(), noHints())
-
-fun _compileExprsB(es: List<PExpr>, r, acc, glb, tys, hints)
-  ret fold(es, (acc = acc, glb = glb, tys = tys, hints = hints), (st, x) => _compileExprsStep(st, x, r))
-      |> (r2) => CompiledExprs(r2.acc, r2.glb, r2.tys, r2.hints)
-
-fun _compileExprsStep(st: (acc: List<PExpr>, glb: List<PStmt>, tys: List<Spec|()>, hints: Dict<String, List<Hint>>),
-    x: PExpr, r)
-  ret compileExpr(x, r, None)
-      |> (o) => (
-          acc = append(st.acc, o.eoExpr), glb = concat(st.glb, o.eoGlobals),
-          tys = _appendSpecOpt(st.tys, exprType(o.eoExpr, r)), hints = mergeHints(st.hints, o.eoHints))
-
-fun _appendSpecOpt(acc: List<Spec|None>, sp: Spec|None) => append(acc, sp)
 class [final] ArmsOut(aoArms: List<PArm>, aoGlobals: List<PStmt>, aoHints: Dict<String, List<Hint>>)
 class [final] ArmOut(a1Arm: PArm, a1Globals: List<PStmt>, a1Hints: Dict<String, List<Hint>>)
 
 # The body and the guard compile in the scope the pattern had when this pass
 # began; the pattern compiles after them, and the fixpoint carries what it now
 # binds to the body on the next pass. (Compiling the pattern first hands the
-# body a generic variant's fields before the subject's type arguments reach
-# the arm, and an untyped subject then never settles.) Each name is renamed to
-# its unique form, in step with the body's references, which the binding scope
+# body a generic variant's fields before the subject's type arguments reach the
+# arm, and an untyped subject then never settles.) Each name is renamed to its
+# unique form, in step with the body's references, which the binding scope
 # rewrote as the body compiled.
-fun _compileArm(a0: PArm, r: Resolver, expected: Spec|None): ArmOut
-  let scope = armBodyScope(a0, r)
-  let body = compileExpr(a0.armBody, scope, expected)
-  let guard = compileExprOpt(a0.armGuard, scope, None)
-  let pattern = _compilePattern(a0.armPattern, r)
-  let a = with a0(armPattern = pattern.poPattern, armBody = body.eoExpr, armGuard = exprOf(guard))
+fun _compileArm(written: PArm, r: Resolver, expected: Spec|None): ArmOut
+  let scope = armBodyScope(written, r)
+  let body = compileExpr(written.armBody, scope, expected)
+  let guard = compileExprOpt(written.armGuard, scope, None)
+  let pattern = _compilePattern(written.armPattern, r)
+  let arm = with written(armPattern = pattern.poPattern, armBody = body.eoExpr, armGuard = exprOf(guard))
   ret ArmOut(
-      a, concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard))),
+      arm, concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard))),
       hintsWithout(
-          mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))), patternNames(a.armPattern), Set()))
+          mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))), patternNames(arm.armPattern), Set()))
 
 
 # ── Patterns ────────────────────────────────────────────────────────────────
@@ -537,11 +492,6 @@ fun _compilePattern(p0: PPattern, r: Resolver): PatOut
       (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, base.poPattern, holder, r))).acc
   ret PatOut(with base.poPattern(patFields = fs.fields), fs.globals, fs.hints)
 
-# `r` with every name the pattern binds: its own, at its type (or its
-# value's), and each field pattern's.
-fun _patternScope(p: PPattern, r: Resolver): Resolver
-  ret fold(p.patFields, ownBinding(p, r), (acc, f) => _patternScope(f.fieldPattern, acc))
-
 fun patternNames(p: PPattern): Set<String>
   ret fold(
       p.patFields, bindsName(p.patName) ? add(Set<String>(), p.patName) : Set<String>(),
@@ -555,8 +505,13 @@ fun renamedPattern(p: PPattern, renames: Dict<String, String>): PPattern
 # What an arm's body and guard see: every name its pattern binds (match.py
 # MatchArm.body_resolver). Every pass that walks an arm body with a scope
 # builds it here.
-fun armBodyScope(a: PArm, r: Resolver): Resolver
-  ret _patternScope(a.armPattern, r)
+fun armBodyScope(arm: PArm, r: Resolver): Resolver
+  ret _patternScope(arm.armPattern, r)
+
+# `r` with every name the pattern binds: its own, at its type (or its value's),
+# and each field pattern's.
+fun _patternScope(p: PPattern, r: Resolver): Resolver
+  ret fold(p.patFields, ownBinding(p, r), (scope, field) => _patternScope(field.fieldPattern, scope))
 
 # The pattern's own binding, at its own type (or its value's).
 fun ownBinding(p: PPattern, r: Resolver): Resolver
@@ -566,24 +521,22 @@ fun ownBinding(p: PPattern, r: Resolver): Resolver
 # or by the name as written (match.py _binding_resolver); nothing for no name,
 # `_`, or no type.
 fun bindingScopeAt(p: PPattern, ty: Spec|None, r: Resolver): Resolver
-  fun patternLet(p: PPattern, ty: Spec) => PsLet(
-      p.patLine, patUniqueName(p), List(), List(), ty, None, "", List(), p.patNameAt)
-
-  ret !bindsName(p.patName) ? r
-      : match(ty)
-        (t2: Spec) => RData(r, prepend(Found(patUniqueName(p), patternLet(p, t2), ScLocal()), List()))
-        () => r
+  ret match(ty)
+    (sp: Spec) if bindsName(p.patName) => PsLet(
+        p.patLine, patUniqueName(p), List(), List(), sp, None, "", List(), p.patNameAt)
+        |> (binding) => RData(r, list1(Found(patUniqueName(p), binding, ScLocal())))
+    () => r
 
 
 # ── `__builtin_op__`: the operation's name ──────────────────────────────────
 
-fun opName(x)
+fun opName(x: PExpr): String|None
   ret match(x)
-    (s2: PeStr) => s2.strValue
-    (o: PExpr) => None
+    (name: PeStr) => name.strValue
+    () => None
 
 
-# ── `with subject(name = value, …)` — EXPANDS here once types resolve ───────
+# ── `with subject(name = value, …)` ─────────────────────────────────────────
 # Mirror of WithExpression.__expand, name for name (tags from the with's own
 # line hash, so both compilers synthesise byte-identical trees):
 #
@@ -592,21 +545,18 @@ fun opName(x)
 #              $ws,
 #              match($ws) (x: Leaf) => Leaf(…) … )     [or a direct ctor]
 #
-# Shape/visibility problems leave the node UNEXPANDED; checkWith reports.
+# Shape or visibility problems leave the node UNEXPANDED; checkWith reports.
 
-# (leaf unique name, fields root-down), declaration order.
-fun withLeaves(st: PsEnum, inherited: List<PStmt>, acc): (names: List<String>, sets: List<List<PStmt>>)
-  let own = concat(inherited, flattenParams(st.eParams))
-  if isEmpty(st.eVariants)
-    # Leaf name and its field set, POSITIONALLY paired.
-    ret st.eHasParams ? (append(acc.names, st.eName), append(acc.sets, own)) : acc
-  ret _withLeavesLoop(st.eVariants, own, acc)
-
-fun _withLeavesLoop(vs: List<PStmt>, own: List<PStmt>,
-    acc: (names: List<String>, sets: List<List<PStmt>>)): (names: List<String>, sets: List<List<PStmt>>)
-  ret fold(vs, acc, (a, x) => _withLeavesLoopStep(a, x, own))
-
-fun _withLeavesLoopStep(a: (names: List<String>, sets: List<List<PStmt>>), x: PStmt, own: List<PStmt>)
-  ret match(x)
-    (v: PsEnum) => withLeaves(v, own, a)
-    (o: PStmt) => a
+# (leaf unique name, fields root-down), POSITIONALLY paired, in declaration
+# order.
+fun withLeaves(enumeration: PsEnum, inherited: List<PStmt>,
+    leaves: (names: List<String>, sets: List<List<PStmt>>)): (names: List<String>, sets: List<List<PStmt>>)
+  let own = concat(inherited, flattenParams(enumeration.eParams))
+  if isEmpty(enumeration.eVariants)
+    ret enumeration.eHasParams ? (names = append(leaves.names, enumeration.eName), sets = append(leaves.sets, own))
+        : leaves
+  ret fold(
+      enumeration.eVariants, leaves,
+      (acc, statement) => match(statement)
+        (variant: PsEnum) => withLeaves(variant, own, acc)
+        () => acc)
