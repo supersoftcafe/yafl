@@ -16,6 +16,7 @@ import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
@@ -27,7 +28,7 @@ import Bootstrap::Types::CheckTypes
 # compiled (only when fully ground — a placeholder mid-resolution keeps the
 # original), and the result preferring the call site's expected type so a
 # narrower body widens via boxing.
-fun compileLambda(lm: PeLambda, r0, expected: Spec|None): ExprOut
+fun compileLambda(lm: PeLambda, r0: Resolver, expected: Spec|None): ExprOut
   let r = localScope(paramLets(lm.lamParams), r0)
   let prm = compileStmt(lm.lamParams, r, None)
   let subExpected = _expectedResult(expected)
@@ -45,7 +46,7 @@ fun compileLambda(lm: PeLambda, r0, expected: Spec|None): ExprOut
           hintsWithout(body.eoHints, letNames(flattenParams(lm.lamParams)), Set())), expected, r0)
 
 # What the expected signature passes each parameter: a LOWER hint.
-fun _passedHints(params, expected: Spec|None)
+fun _passedHints(params: PStmt, expected: Spec|None): Dict<String, List<Hint>>
   ret match(expected)
     (c: SCallable) => match(c.scParams2)
       (tp: STuple) =>
@@ -53,22 +54,22 @@ fun _passedHints(params, expected: Spec|None)
       (o: Spec) => noHints()
     () => noHints()
 
-fun _passedLoop(ps: List<PStmt>, es: List<SEntry>, acc: Dict<String, List<Hint>>) => zipFold(
-    ps, es, acc, (a, p, e) => mergeHints(a, _passedHint(p, e.seType)))
+fun _passedLoop(ps: List<PStmt>, es: List<SEntry>, acc: Dict<String, List<Hint>>): Dict<String, List<Hint>>
+  ret zipFold(ps, es, acc, (a, p, e) => mergeHints(a, _passedHint(p, e.seType)))
 
-fun _passedHint(p: PStmt, ty: Spec|None)
+fun _passedHint(p: PStmt, ty: Spec|None): Dict<String, List<Hint>>
   ret match(ty, p)
     (t2: Spec, l: PsLet) => hintOf(l.lName, t2, true)
     () => noHints()
 
-fun _expectedResult(expected: Spec|None)
+fun _expectedResult(expected: Spec|None): None|Spec
   ret match(expected)
     (c: SCallable) => c.scResult
     () => None
 
 # Prefer the expected result when the body's type fits it — the lambda widens
 # via boxing and the call's parameter check sees matching types.
-fun _lambdaResult(subExpected, bodyTy, r): Spec|None
+fun _lambdaResult(subExpected: None|Spec, bodyTy: None|Spec, r: Resolver): Spec|None
   ret match(subExpected, bodyTy)
     (se: Spec, bt: Spec) => isConcrete(se) && triTrue(assignableFrom(r, se, bt)) ? subExpected : bodyTy
     () => bodyTy
@@ -76,11 +77,11 @@ fun _lambdaResult(subExpected, bodyTy, r): Spec|None
 # The parameter types the body was ACTUALLY compiled against — but only when
 # fully ground; otherwise the original spelling (avoids reporting an
 # unresolved generic mid-resolution).
-fun _reportedParams(compiled, original)
+fun _reportedParams(compiled: PStmt, original: PStmt): Spec
   let threaded = paramsTuple(compiled)
   ret uid(threaded) != "" ? threaded : paramsTuple(original)
 
-fun checkLambda(lm: PeLambda, r0, expected: Spec|None): Set<PErr>
+fun checkLambda(lm: PeLambda, r0: Resolver, expected: Spec|None): Set<PErr>
   let r = localScope(paramLets(lm.lamParams), r0)
   let sub = _expectedResult(expected)
   let prmErr = checkStmtKind(lm.lamParams, r, None)

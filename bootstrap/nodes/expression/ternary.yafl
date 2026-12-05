@@ -11,6 +11,7 @@ import Bootstrap::Codegen
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
@@ -20,7 +21,7 @@ import Bootstrap::Types::CheckTypes
 # in its branch type, so it owns their conversion into it — the result slot
 # generate sizes from that type would otherwise meet an unconverted arm.
 # Conversion only: its own, still-settling type is no evidence about the arms.
-fun compileTernary(te: PeTernary, r, expected: Spec|None)
+fun compileTernary(te: PeTernary, r: Resolver, expected: Spec|None): ExprOut
   let cond = compileExpr(te.condition, r, SBuiltin(te.peLine, "bool"))
   let own = match(expected)
     (e2: Spec) => None
@@ -32,7 +33,7 @@ fun compileTernary(te: PeTernary, r, expected: Spec|None)
       concat(cond.eoGlobals, concat(t2.eoGlobals, f.eoGlobals)),
       mergeHints(cond.eoHints, mergeHints(t2.eoHints, f.eoHints)))
 
-fun checkTernary(te: PeTernary, r, expected: Spec|None)
+fun checkTernary(te: PeTernary, r: Resolver, expected: Spec|None): Set<PErr>
   let condErr = checkExpr(te.condition, r, SBuiltin(syntheticLine("none", 0, 0), "bool"))
   let trueErr = checkExpr(te.trueResult, r, expected)
   let falseErr = checkExpr(te.falseResult, r, expected)
@@ -41,4 +42,5 @@ fun checkTernary(te: PeTernary, r, expected: Spec|None)
     () => oneErr(te.peLine, "Failed to resolve type of ternery expression")
   ret union(condErr, union(trueErr, union(falseErr, selfErr)))
 
-fun genTernaryTo(te, r, expected) => genTernary(te, r, expected)
+fun genTernaryTo(te: PeTernary, r: Resolver, expected: None|Spec): GBundle
+  ret genTernary(te, r, expected)

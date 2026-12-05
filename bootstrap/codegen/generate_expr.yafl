@@ -104,13 +104,13 @@ class [final] GBundle(gbStackVars: List<RParam>, gbOps: Array<Op>,
 
 fun emptyBundle(): GBundle => GBundle(List(), Array<Op>(), None, List(), List())
 
-fun bundleValue(v) => GBundle(List(), Array<Op>(), v, List(), List())
+fun bundleValue(v: None|RParam): GBundle => GBundle(List(), Array<Op>(), v, List(), List())
 
-fun bundleOps(ops: Array<Op>) => GBundle(List(), ops, None, List(), List())
+fun bundleOps(ops: Array<Op>): GBundle => GBundle(List(), ops, None, List(), List())
 
-fun bundleOp1(op: Op) => bundleOps(arrayOf<Op>(op))
+fun bundleOp1(op: Op): GBundle => bundleOps(arrayOf<Op>(op))
 
-fun bundleFull(stackVars, ops: Array<Op>, result) => GBundle(stackVars, ops, result, List(), List())
+fun bundleFull(stackVars: List<RParam>, ops: Array<Op>, result: None|RParam): GBundle => GBundle(stackVars, ops, result, List(), List())
 
 # The `+` combinator: concatenate in order, the RIGHT side's result_var wins.
 # `empty` is a LEFT identity (not a right one — Python's isn't either), so
@@ -122,7 +122,7 @@ fun bundleJoin(a: GBundle, b: GBundle): GBundle
              gbRecurSources = concat(a.gbRecurSources, b.gbRecurSources),
              gbExitSources = concat(a.gbExitSources, b.gbExitSources))
 
-fun bundleJoinAll(bs: List<GBundle>) => fold(bs, emptyBundle(), bundleJoin)
+fun bundleJoinAll(bs: List<GBundle>): GBundle => fold(bs, emptyBundle(), bundleJoin)
 
 # Every gen<X> function that reaches here treats "this bundle definitely
 # carries a value" as an invariant Python's static typing enforced (result_var
@@ -136,9 +136,9 @@ fun mustResult(b: GBundle): RParam => match(b.gbResult)
 # `with_prefix`: mark every internal StackVar/Label as living at structural
 # path `prefix` — externally-qualified names ('@') and `this` are spared.
 # recur_sources/exit_sources are carried through unchanged (path-immune).
-fun withPrefix(b, prefix): GBundle => length(prefix) == 0 ? b : withPrefixNonEmpty(b, prefix)
+fun withPrefix(b: GBundle, prefix: String): GBundle => length(prefix) == 0 ? b : withPrefixNonEmpty(b, prefix)
 
-fun withPrefixNonEmpty(b: GBundle, prefix)
+fun withPrefixNonEmpty(b: GBundle, prefix: String): GBundle
   # A StackVar's new name wins over a Label's of the same name.
   let renames = fold(
       b.gbStackVars, opLabelRenames(b.gbOps, prefix, Dict()),
@@ -149,29 +149,29 @@ fun withPrefixNonEmpty(b: GBundle, prefix)
              gbOps = map(b.gbOps, (op) => opRenameVars(op, renames)),
              gbResult = renameResultOpt(b.gbResult, renames))
 
-fun renameResultOpt(v: RParam|None, renames: Dict<String, String>) => match(v)
+fun renameResultOpt(v: RParam|None, renames: Dict<String, String>): None|RParam => match(v)
   (rv: RParam) => renameVars(rv, renames)
   ()            => None
 
-fun attachPrefix(prefix, name) => contains(name, "@") || name == "this" ? name : prefix + "/" + name
+fun attachPrefix(prefix: String, name: String): String => contains(name, "@") || name == "this" ? name : prefix + "/" + name
 
-fun stackVarName(sv): String => match(sv)
+fun stackVarName(sv: RParam): String => match(sv)
   (s2: RpStackVar) => s2.name
   (o: RParam)      => ""   # unreachable: gbStackVars only ever holds RpStackVar
 
-fun opLabelRenames(ops: Array<Op>, prefix, acc: Dict<String, String>) =>
+fun opLabelRenames(ops: Array<Op>, prefix: String, acc: Dict<String, String>): Dict<String, String> =>
   fold(ops, acc, (a, x) => opLabelRenamesStep(a, x, prefix))
 
-fun opLabelRenamesStep(a: Dict<String, String>, x: Op, prefix) => match(x)
+fun opLabelRenamesStep(a: Dict<String, String>, x: Op, prefix: String): Dict<String, String> => match(x)
   (lb: OpLabel) => put(a, lb.labelName, attachPrefix(prefix, lb.labelName))
   (o: Op) => a
 
 # Mirrors ternary.py/block.py's local `_bottom`/match.py's control-transfer
 # test: does this bundle's OWN op sequence end by transferring control
 # elsewhere (so it never falls through, contributing no Phi source)?
-fun bundleBottom(b: GBundle) => opsEndInTransfer(b.gbOps)
+fun bundleBottom(b: GBundle): Bool => opsEndInTransfer(b.gbOps)
 
-fun opsEndInTransfer(ops: Array<Op>) => match(lastOf(ops))
+fun opsEndInTransfer(ops: Array<Op>): Bool => match(lastOf(ops))
   (o: Op) => !fallsThrough(o)
   ()      => false
 
@@ -187,11 +187,11 @@ fun opsEndInTransfer(ops: Array<Op>) => match(lastOf(ops))
 # one new case: a loop frame leaves get_block_frame to fall through to the
 # parent, and vice versa (mirrors DelegatingResolver's default pass-through).
 
-fun loopHead(f) => match(f)
+fun loopHead(f: GenFrame): String => match(f)
   (fl: FrLoop) => "loophead$" + fl.flTag
   (fb: FrBlock) => ""   # unreachable: only called on a FrLoop
 
-fun [tail] getDiscriminators(r): Dict<String, Int> => match(r)
+fun [tail] getDiscriminators(r: Resolver): Dict<String, Int> => match(r)
   (root: RRoot) => match(root.rrDiscriminators)
     (d2: Dict<String, Int>) => d2
     ()                       => Dict()
@@ -203,7 +203,7 @@ fun [tail] getDiscriminators(r): Dict<String, Int> => match(r)
 # delegate to union_repr.classifyRepr(...).ctype() — the R1/R2/R3 decision.
 # ══════════════════════════════════════════════════════════════════════════
 
-fun [tail] specGenerate(sp, r): CgType => match(sp)
+fun [tail] specGenerate(sp: Spec, r: Resolver): CgType => match(sp)
   (b: SBuiltin)      => builtinCType(b.sbName)
   (cl: SCallable)    => CgFuncPointer(false, true)   # a function value always has code
   (ls: SLazyStub)    => CgDataPointer(false)
@@ -229,11 +229,11 @@ fun builtinCType(name: String): CgType => match(name)
   (*"float64") => CgFloat(64)
   ()           => CgVoid()   # unreachable: check() rejects an unknown builtin name earlier
 
-fun tupleFieldsOf(es: List<SEntry>, idx: Int, r, acc: List<CgField>): List<CgField> =>
+fun tupleFieldsOf(es: List<SEntry>, idx: Int, r: Resolver, acc: List<CgField>): List<CgField> =>
   fold(es, (idx = idx, acc = acc),
        (st, x) => (idx = st.idx + 1, acc = append(st.acc, CgField("_" + String(st.idx), specGenerateOpt(x.seType, r))))).acc
 
-fun specGenerateOpt(sp: Spec|None, r) => match(sp)
+fun specGenerateOpt(sp: Spec|None, r: Resolver): CgType => match(sp)
   (s2: Spec) => specGenerate(s2, r)
   ()          => CgVoid()   # unreachable: a tuple entry always carries a resolved type by generate time
 
@@ -248,11 +248,11 @@ fun specGenerateOpt(sp: Spec|None, r) => match(sp)
 # instead: unwrap to the whole type first, THEN narrow (matching a plain,
 # un-optional value against its own variant is always fine).
 
-fun asArrayFieldVariant(sp: Spec|None) => match(sp)
+fun asArrayFieldVariant(sp: Spec|None): None|SArrayField => match(sp)
   (s2: Spec) => asArrayFieldVariantOf(s2)
   ()          => None
 
-fun asArrayFieldVariantOf(s2) => match(s2)
+fun asArrayFieldVariantOf(s2: Spec): None|SArrayField => match(s2)
   (af: SArrayField) => af
   (o: Spec)          => None
 
@@ -260,31 +260,31 @@ fun asEnumVariant(sp: Spec|None): SEnum|None => match(sp)
   (s2: Spec) => asEnumVariantOf(s2)
   ()          => None
 
-fun asEnumVariantOf(s2): SEnum|None => match(s2)
+fun asEnumVariantOf(s2: Spec): SEnum|None => match(s2)
   (e2: SEnum) => e2
   (o: Spec)    => None
 
-fun asCombinationVariant(sp: Spec|None) => match(sp)
+fun asCombinationVariant(sp: Spec|None): None|SCombination => match(sp)
   (s2: Spec) => asCombinationVariantOf(s2)
   ()          => None
 
-fun asCombinationVariantOf(s2) => match(s2)
+fun asCombinationVariantOf(s2: Spec): None|SCombination => match(s2)
   (cm: SCombination) => cm
   (o: Spec)            => None
 
-fun asBuiltinVariant(sp: Spec|None) => match(sp)
+fun asBuiltinVariant(sp: Spec|None): None|SBuiltin => match(sp)
   (s2: Spec) => asBuiltinVariantOf(s2)
   ()          => None
 
-fun asBuiltinVariantOf(s2) => match(s2)
+fun asBuiltinVariantOf(s2: Spec): None|SBuiltin => match(s2)
   (b: SBuiltin) => b
   (o: Spec)      => None
 
-fun asPsLetVariant(st: PStmt|None) => match(st)
+fun asPsLetVariant(st: PStmt|None): None|PsLet => match(st)
   (s2: PStmt) => asPsLetVariantOf(s2)
   ()           => None
 
-fun asPsLetVariantOf(s2) => match(s2)
+fun asPsLetVariantOf(s2: PStmt): None|PsLet => match(s2)
   (l: PsLet) => l
   (o: PStmt) => None
 
@@ -296,115 +296,115 @@ fun asPsLetVariantOf(s2) => match(s2)
 # own tuple-rebuild/union-widen internals.
 # ══════════════════════════════════════════════════════════════════════════
 
-fun emitConversion(value: RParam|None, source: Spec|None, target: Spec|None, r) => match(value)
+fun emitConversion(value: RParam|None, source: Spec|None, target: Spec|None, r: Resolver): GBundle => match(value)
   (v: RParam) => emitConversionValue(v, source, target, r)
   ()           => emptyBundle()
 
-fun emitConversionValue(v, source: Spec|None, target: Spec|None, r) => match(source, target)
+fun emitConversionValue(v: RParam, source: Spec|None, target: Spec|None, r: Resolver): GBundle => match(source, target)
   (s2: Spec, t2: Spec) => emitConversionOn(v, s2, t2, r)
   ()                   => bundleValue(v)
 
-fun emitConversionOn(value, source, target, r) => isNeverUninhabited(source)
+fun emitConversionOn(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => isNeverUninhabited(source)
   ? bundleValue(RpZeroOf(specGenerate(target, r)))
   : (isTuple(target)
       ? emitTargetTuple(value, source, target, r)
       : emitTargetOther(value, source, target, r))
 
 # An uninhabited enum (Never): dead code, but the SHAPE must still change.
-fun isNeverUninhabited(sp) => match(sp)
+fun isNeverUninhabited(sp: Spec): Bool => match(sp)
   (e2: SEnum) => isEmpty(e2.seValidLeaves)
   (o: Spec)   => false
 
 # ── target is a tuple ───────────────────────────────────────────────────────
 
-fun emitTargetTuple(value, source, target, r) => isTuple(source)
+fun emitTargetTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => isTuple(source)
   ? emitTupleIntoTuple(value, source, target, r)
   : emitNonTupleIntoTupleTarget(value, source, target, r)
 
-fun emitTupleIntoTuple(value, source, target, r) => match(wholeWrapFit(source, target, r))
+fun emitTupleIntoTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => match(wholeWrapFit(source, target, r))
   (ety: Spec) => emitWholeWrap(value, source, ety, r)
   ()           => convertTuple(value, source, target, r)
 
-fun emitNonTupleIntoTupleTarget(value, source, target, r) => tupleSingle(target)
+fun emitNonTupleIntoTupleTarget(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => tupleSingle(target)
   ? emitWholeWrap(value, source, forceEntryType(target, 0), r)
   : bundleValue(value)
 
 # The target is a 1-entry tuple whose sole entry the SOURCE-AS-A-WHOLE fits —
 # a wrap(+box), not an entry-wise rebind. None when this special case doesn't apply.
-fun wholeWrapFit(source, target, r) => !tupleSingle(target)
+fun wholeWrapFit(source: Spec, target: Spec, r: Resolver): None|Spec => !tupleSingle(target)
   ? None
   : match(entryTypeAt(target, 0))
     (ety: Spec) => wholeWrapFitEntry(source, ety, r)
     ()           => None
 
-fun wholeWrapFitEntry(source, ety: Spec, r)
+fun wholeWrapFitEntry(source: Spec, ety: Spec, r: Resolver): None|Spec
   let eu = uid(ety)
   ret eu == ""
     ? None
     : (eu == uid(source) ? ety : (isUnion(ety) && hasMatchingVariant(r, source, ety) ? ety : None))
 
-fun emitWholeWrap(value, source, ety, r)
+fun emitWholeWrap(value: RParam, source: Spec, ety: Spec, r: Resolver): GBundle
   let inner = emitConversionOn(value, source, ety, r)
   ret bundleJoin(inner, bundleValue(RpNewStruct(list1(RpNamedValue("_0", mustResult(inner))))))
 
-fun forceEntryType(sp, i) => match(entryTypeAt(sp, i))
+fun forceEntryType(sp: Spec, i: Int): Spec => match(entryTypeAt(sp, i))
   (e2: Spec) => e2
   ()          => sp   # unreachable: caller already checked arity == 1 with a typed entry
 
 # `_convert_tuple`: rebuild a tuple value as the target tuple, field by field.
 
-fun convertTuple(value, source, target, r)
+fun convertTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
   ret match(bindTupleEntries(tupleEntries(target), entryNames(tupleEntries(source))))
     (binding: List<Int>) => convertTupleBound(value, source, target, binding, r)
     ()                    => bundleValue(value)   # not assignable — the receiver reports that
 
-fun convertTupleBound(value, source, target, binding: List<Int>, r)
+fun convertTupleBound(value: RParam, source: Spec, target: Spec, binding: List<Int>, r: Resolver): GBundle
   ret (isIdentityBinding(binding) && uid(source) == uid(target))
     ? bundleValue(value)
     : convertTupleFields(value, source, tupleEntries(target), binding, r)
 
 # The target's entries and the binding are the same length.
-fun convertTupleFields(value, source, tEntries: List<SEntry>, binding: List<Int>, r)
+fun convertTupleFields(value: RParam, source: Spec, tEntries: List<SEntry>, binding: List<Int>, r: Resolver): GBundle
   let out = zipFold(tEntries, binding, (i = 0, bundle = emptyBundle(), fields = List<RpNamedValue>()),
                     (st, e, b) => convertTupleFieldsStep(value, source, st, e, b, r))
   ret bundleJoin(out.bundle, bundleValue(RpNewStruct(out.fields)))
 
-fun convertTupleFieldsStep(value, source,
+fun convertTupleFieldsStep(value: RParam, source: Spec,
                            st: (i: Int, bundle: GBundle, fields: List<RpNamedValue>),
-                           e: SEntry, b: Int, r)
+                           e: SEntry, b: Int, r: Resolver): (i: Int, bundle: GBundle, fields: List<RpNamedValue>)
   let cb = withPrefix(convertTupleField(value, source, e, b, r), "f" + String(st.i))
   ret (i = st.i + 1, bundle = bundleJoin(st.bundle, cb),
        fields = append(st.fields, RpNamedValue("_" + String(st.i), mustResult(cb))))
 
-fun convertTupleField(value, source, tEntry: SEntry, b, r) => b >= 0
+fun convertTupleField(value: RParam, source: Spec, tEntry: SEntry, b: Int, r: Resolver): GBundle => b >= 0
   ? emitConversionForField(RpStructField(value, "_" + String(b)), entryTypeAt(source, b), tEntry.seType, r)
   : convertTupleFieldDefault(tEntry, r)
 
-fun emitConversionForField(value, sourceType: Spec|None, targetType: Spec|None, r)
+fun emitConversionForField(value: RParam, sourceType: Spec|None, targetType: Spec|None, r: Resolver): GBundle
   ret match(sourceType, targetType)
     (s2: Spec, t2: Spec) => emitConversionOn(value, s2, t2, r)
     ()                   => bundleValue(value)
 
 # A default is a literal or [const] reference (enforced at declaration), so
 # generating it here is pure and order-free.
-fun convertTupleFieldDefault(tEntry: SEntry, r) => match(tEntry.seDefault)
+fun convertTupleFieldDefault(tEntry: SEntry, r: Resolver): GBundle => match(tEntry.seDefault)
   (def2: PExpr) => convertTupleFieldDefaultOn(def2, tEntry.seType, r)
   ()             => bundleValue(RpNullPointer())   # unreachable: bindTupleEntries only leaves a field
                                                     # unbound when it has a default
 
-fun convertTupleFieldDefaultOn(def2, targetType: Spec|None, r)
+fun convertTupleFieldDefaultOn(def2: PExpr, targetType: Spec|None, r: Resolver): GBundle
   let db = genExpr(def2, r)
   ret bundleJoin(db, emitConversion(db.gbResult, exprType(def2, r), targetType, r))
 
 # ── target is not a tuple ───────────────────────────────────────────────────
 
-fun emitTargetOther(value, source, target, r)
+fun emitTargetOther(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
   let su = uid(source)
   ret (su != "" && su == uid(target))
     ? bundleValue(value)
     : emitTargetOtherUnequal(value, source, target, r)
 
-fun emitTargetOtherUnequal(value, source, target, r)
+fun emitTargetOtherUnequal(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
   if isUnion(target)
     ret emitIntoUnionTarget(value, source, target, r)
   if isUnion(source) && levelsOf(source, target)
@@ -451,40 +451,40 @@ fun levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): GB
           OpPhi(Dict(), result, entered.sources)))
   ret GBundle(list1(result), ops, result, List(), List())
 
-fun emitIntoUnionTarget(value, source, target, r) => isTuple(source)
+fun emitIntoUnionTarget(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => isTuple(source)
   ? emitTupleSourceIntoUnion(value, source, target, r)
   : (isUnion(source)
       ? reprWidenFrom(classifyRepr(target, r), classifyRepr(source, r), value, r)
       : packVariant(value, source, target, r))
 
-fun emitTupleSourceIntoUnion(value, source, target, r) => hasMatchingVariant(r, source, target)
+fun emitTupleSourceIntoUnion(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => hasMatchingVariant(r, source, target)
   ? tupleIntoUnion(value, source, target, r)
   : emitTupleSourceIntoUnionNoVariant(value, source, target, r)
 
-fun emitTupleSourceIntoUnionNoVariant(value, source, target, r)
+fun emitTupleSourceIntoUnionNoVariant(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
   ret (tupleSingle(source) && singleEntryMatchesUid(source, target))
     ? emitConversionForField(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
     : tupleIntoUnion(value, source, target, r)
 
-fun singleEntryMatchesUid(source, target) => match(entryTypeAt(source, 0))
+fun singleEntryMatchesUid(source: Spec, target: Spec): Bool => match(entryTypeAt(source, 0))
   (ety: Spec) => uid(ety) == uid(target)
   ()           => false
 
-fun tupleIntoUnion(value, source, target, r) => match(matchingTupleVariant(r, source, target))
+fun tupleIntoUnion(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => match(matchingTupleVariant(r, source, target))
   (variant: Spec) => tupleIntoUnionVariant(value, source, variant, target, r)
   ()               => bundleValue(value)
 
-fun tupleIntoUnionVariant(value, source, variant, target, r) => match(variant)
+fun tupleIntoUnionVariant(value: RParam, source: Spec, variant: Spec, target: Spec, r: Resolver): GBundle => match(variant)
   (c: SClass) => packVariant(value, variant, target, r)
   (o: Spec)   => tupleIntoUnionNonClass(value, source, variant, target, r)
 
-fun tupleIntoUnionNonClass(value, source, variant, target, r)
+fun tupleIntoUnionNonClass(value: RParam, source: Spec, variant: Spec, target: Spec, r: Resolver): GBundle
   let tupleBundle = emitConversionOn(value, source, variant, r)
   ret bundleJoin(tupleBundle, packVariant(mustResult(tupleBundle), variant, target, r))
 
 # The value is packed as the member that holds it — a `Car` as the `Thing`
 # member of `Thing|Int`, which shares its representation.
-fun packVariant(value, source, target, r) => match(memberHolding(reprMembersOf(unionMembers(target)), source))
+fun packVariant(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle => match(memberHolding(reprMembersOf(unionMembers(target)), source))
   (held: HeldMember) => reprBoxValue(classifyRepr(target, r), value, held.hmMember, r)
   ()                 => bundleValue(value)
 
@@ -492,7 +492,7 @@ fun packVariant(value, source, target, r) => match(memberHolding(reprMembersOf(u
 # SECTION 4: literal expressions (pyast/expression/literal.py).
 # ══════════════════════════════════════════════════════════════════════════
 
-fun genFloatValue(text) => match(parseFloat(text))
+fun genFloatValue(text: String): Float64 => match(parseFloat(text))
   (v: Float) => v
   ()          => 0.0   # unreachable: the parser only ever produces valid float literal text
 
@@ -503,51 +503,51 @@ fun genFloatValue(text) => match(parseFloat(text))
 
 # ── [foreign("sym")] / [impure] / [sync] on a PsFun member ─────────────────
 
-fun foreignSymbol(f: PsFun) => match(attrValueOf(f.fAttrs, "foreign"))
+fun foreignSymbol(f: PsFun): None|String => match(attrValueOf(f.fAttrs, "foreign"))
   (tp: PeTuple) => exactly(tp.exprs, 1) ? firstStringValue(head(tp.exprs)) : None
   ()            => None
 
-fun firstStringValue(en: PTupEnt|None) => match(en)
+fun firstStringValue(en: PTupEnt|None): None|String => match(en)
   (e2: PTupEnt) => match(e2.tupValue)
     (s2: PeStr) => s2.strValue
     (o: PExpr)  => None
   ()            => None
 
-fun isImpureFn(f: PsFun) => hasAttr(f.fAttrs, "impure")
+fun isImpureFn(f: PsFun): Bool => hasAttr(f.fAttrs, "impure")
 
-fun isSyncFn(f: PsFun) => hasAttr(f.fAttrs, "sync")
+fun isSyncFn(f: PsFun): Bool => hasAttr(f.fAttrs, "sync")
 
 # ── DotExpression ────────────────────────────────────────────────────────────
 
 # ── NamedExpression ──────────────────────────────────────────────────────────
 
-fun genName(nm: PeName, r) => match(head(findData(r, nm.refName).bItems))
+fun genName(nm: PeName, r: Resolver): GBundle => match(head(findData(r, nm.refName).bItems))
   (f: Found) => genNameFound(nm, f, r)
   ()          => emptyBundle()   # unreachable: compile already resolved this name
 
-fun genNameFound(nm: PeName, f: Found, r) => match(f.fScope)
+fun genNameFound(nm: PeName, f: Found, r: Resolver): GBundle => match(f.fScope)
   (sg: ScGlobal) => genNameGlobal(nm, f.fStmt, r)
   (sl: ScLocal)  => genNameLocal(nm, f.fStmt, r)
   (o: RScope)    => emptyBundle()   # unreachable: MEMBER/TRAIT never reach a bare
                                     # NamedExpression.generate — compile already
                                     # rewrote a MEMBER hit to `this.field` (DotExpression)
 
-fun genNameGlobal(nm: PeName, st, r) => match(st)
+fun genNameGlobal(nm: PeName, st: PStmt, r: Resolver): GBundle => match(st)
   (fn: PsFun) => bundleValue(RpGlobalFunction(nm.refName, None, false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
   (l: PsLet)  => bundleValue(RpGlobalVar(letStorageType(l, r), nm.refName))
   (o: PStmt)  => emptyBundle()   # unreachable
 
-fun genNameLocal(nm: PeName, st, r) => match(st)
+fun genNameLocal(nm: PeName, st: PStmt, r: Resolver): GBundle => match(st)
   (l: PsLet) => bundleValue(RpStackVar(letStorageType(l, r), nm.refName))
   (o: PStmt) => emptyBundle()   # unreachable
 
-fun letStorageType(l: PsLet, r) => isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.lType, r)
+fun letStorageType(l: PsLet, r: Resolver): CgType => isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.lType, r)
 
 # ── ArrayReadExpression ──────────────────────────────────────────────────────
 
-fun classArrayField(cs: PsClass) => head(arrayFieldsOf(classFields(cs), List()))
+fun classArrayField(cs: PsClass): None|PStmt => head(arrayFieldsOf(classFields(cs), List()))
 
-fun fieldNameMatching(fs: List<PStmt>, target) => match(firstWhere(fs, (x) => nameMatches(stmtName(x), target)))
+fun fieldNameMatching(fs: List<PStmt>, target: String): None|String => match(firstWhere(fs, (x) => nameMatches(stmtName(x), target)))
   (x: PStmt) => stmtName(x)
   ()  => None
 
@@ -558,7 +558,7 @@ fun fieldNameMatching(fs: List<PStmt>, target) => match(firstWhere(fs, (x) => na
 # can't fully execute end-to-end yet regardless). Scalar shapes (the common
 # case: Int/Float/DataPointer/FuncPointer) mangle identically to Python.
 
-fun irMangle(t) => match(t)
+fun irMangle(t: CgType): String => match(t)
   (d: CgDataPointer) => "ptr"
   (i: CgInt) => "i" + String(i.precision)
   (f: CgFloat) => "f" + String(f.precision)
@@ -572,13 +572,13 @@ fun irMangle(t) => match(t)
 fun structFieldSig(fields: List<CgField>): String
   ret join(map(fields, (f) => f.fieldName + ":" + irMangle(f.fieldType)), "|")
 
-fun fetchFunctionName(t) => "lazy_fetch$" + irMangle(t)
+fun fetchFunctionName(t: CgType): String => "lazy_fetch$" + irMangle(t)
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 6: BuiltinOpExpression (pyast/expression/builtin_op.py).
 # ══════════════════════════════════════════════════════════════════════════
 
-fun genPinned(e: PExpr, r): GBundle => match(e)
+fun genPinned(e: PExpr, r: Resolver): GBundle => match(e)
   (nw: PeNew)     => genNewP(nw, r, true)
   (ne: PeNewEnum) => genNewEnumP(ne, r, true)
   (bk: PeBlock)   => genBlockPinned(bk, r)
@@ -603,22 +603,22 @@ fun genPinned(e: PExpr, r): GBundle => match(e)
 # ══════════════════════════════════════════════════════════════════════════
 
 # pinned: the object is born pinned (`new_pinned`).
-fun genNewP(nw: PeNew, r, pinned: Bool) => match(exprType(nw.newParam, r))
+fun genNewP(nw: PeNew, r: Resolver, pinned: Bool): GBundle => match(exprType(nw.newParam, r))
   (xtypeSpec: Spec) => genNewOn(nw, xtypeSpec, r, pinned)
   ()                 => emptyBundle()   # unreachable: check() requires a tuple parameter
 
-fun genNewOn(nw: PeNew, xtypeSpec, r, pinned: Bool) => match(nw.newType)
+fun genNewOn(nw: PeNew, xtypeSpec: Spec, r: Resolver, pinned: Bool): GBundle => match(nw.newType)
   (ctype: SClass) => genNewFindClass(nw, xtypeSpec, ctype, r, pinned)
   (o: Spec)        => emptyBundle()   # unreachable: check() requires a ClassSpec
 
-fun genNewFindClass(nw: PeNew, xtypeSpec, ctype: SClass, r, pinned: Bool) => match(soleItem(findType(r, ctype.scName)))
+fun genNewFindClass(nw: PeNew, xtypeSpec: Spec, ctype: SClass, r: Resolver, pinned: Bool): GBundle => match(soleItem(findType(r, ctype.scName)))
   (found: Found) => match(found.fStmt)
     (cs: PsClass) => genNewClass(nw, xtypeSpec, ctype, cs, r, pinned)
     (o: PStmt)    => emptyBundle()   # unreachable
   ()               => emptyBundle()   # unreachable
 
 # An array class pins itself for its fill (Python rejects new_pinned on one).
-fun genNewClass(nw: PeNew, xtypeSpec, ctype: SClass, cs: PsClass, r, pinned: Bool)
+fun genNewClass(nw: PeNew, xtypeSpec: Spec, ctype: SClass, cs: PsClass, r: Resolver, pinned: Bool): GBundle
   let paramsBundle = withPrefix(genExpr(nw.newParam, r), "args")
   let paramsVar = RpStackVar(specGenerate(xtypeSpec, r), "params")
   let resultVar = RpStackVar(specGenerate(ctype, r), "result")
@@ -626,18 +626,18 @@ fun genNewClass(nw: PeNew, xtypeSpec, ctype: SClass, cs: PsClass, r, pinned: Boo
     (af: PsLet) => bundleJoin(paramsBundle, genNewArray(cs, af, ctype.scName, paramsVar, mustResult(paramsBundle), resultVar, r))
     ()           => genNewPlain(cs, ctype.scName, paramsBundle, paramsVar, resultVar, r, pinned)
 
-fun genNewPlain(cs: PsClass, cname, paramsBundle: GBundle, paramsVar, resultVar, r, pinned: Bool)
+fun genNewPlain(cs: PsClass, cname: String, paramsBundle: GBundle, paramsVar: RParam, resultVar: RParam, r: Resolver, pinned: Bool): GBundle
   let ops = fieldMoveOps(classFields(cs), cname, resultVar, paramsVar, 0, r,
                          arrayOf<Op>(OpMove(Dict(), paramsVar, mustResult(paramsBundle), false),
                                      OpNewObject(Dict(), cname, resultVar, None, pinned)))
   let ctorBundle = GBundle(list2(paramsVar, resultVar), ops, resultVar, List(), List())
   ret bundleJoin(paramsBundle, ctorBundle)
 
-fun fieldMoveOps(fs: List<PStmt>, cname, resultVar, paramsVar, index, r, acc: Array<Op>) =>
+fun fieldMoveOps(fs: List<PStmt>, cname: String, resultVar: RParam, paramsVar: RParam, index: Int, r: Resolver, acc: Array<Op>): Array<Op> =>
   fold(fs, (acc = acc, index = index),
        (st, x) => (acc = push<Op>(st.acc, fieldMoveOp(x, cname, resultVar, paramsVar, st.index, r)), index = st.index + 1)).acc
 
-fun fieldMoveOp(field, cname, resultVar, paramsVar, index: Int, r)
+fun fieldMoveOp(field: PStmt, cname: String, resultVar: RParam, paramsVar: RParam, index: Int, r: Resolver): OpMove
   let ftype = specGenerateOpt(stmtType(field), r)
   ret OpMove(Dict(), RpObjectField(ftype, resultVar, cname, stmtName(field), None, true, false),
              RpStructField(paramsVar, "_" + String(index)), false)
@@ -645,13 +645,13 @@ fun fieldMoveOp(field, cname, resultVar, paramsVar, index: Int, r)
 # ── array-class construction: allocate trailing storage then tabulate it via
 # an SSA counter loop (entry -> head Phi -> back-edge). ────────────────────
 
-fun genNewArray(cs: PsClass, af: PsLet, cname, paramsVar, paramsValue,
-               resultVar, r) => match(asArrayFieldVariant(af.lType))
+fun genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, paramsValue: RParam,
+               resultVar: RParam, r: Resolver): GBundle => match(asArrayFieldVariant(af.lType))
   (afSpec: SArrayField) => genNewArrayOn(flattenParams(cs.cParams), afSpec, cname, paramsVar, paramsValue, resultVar, r)
   ()                     => emptyBundle()   # unreachable
 
-fun genNewArrayOn(params: List<PStmt>, afSpec: SArrayField, cname, paramsVar,
-                  paramsValue, resultVar, r): GBundle
+fun genNewArrayOn(params: List<PStmt>, afSpec: SArrayField, cname: String, paramsVar: RParam,
+                  paramsValue: RParam, resultVar: RParam, r: Resolver): GBundle
   let elemCtype = specGenerate(afSpec.safElem, r)
   let arrIdx = findIndex(params, isArrayFieldParam) ?? -1  # classArrayField already found one
   let lenIdx = findIndex(params, (p) => nameMatches(stmtName(p), afSpec.safLenField)) ?? -1  # check() guarantees it
@@ -697,18 +697,18 @@ fun genNewArrayOn(params: List<PStmt>, afSpec: SArrayField, cname, paramsVar,
   ret GBundle(prepend(paramsVar, prepend(resultVar, prepend(sizeVar, list4(unpinVar, iVar, iNext, elemVar)))),
               ops, resultVar, List(), List())
 
-fun isArrayFieldParam(st) => match(st)
+fun isArrayFieldParam(st: PStmt): Bool => match(st)
   (l: PsLet) => match(asArrayFieldVariant(l.lType))
     (af: SArrayField) => true
     ()                 => false
   (o: PStmt) => false
 
-fun scalarFieldMoveOps(ps: List<PStmt>, cname, resultVar, paramsVar, arrIdx, i, r, acc: Array<Op>) =>
+fun scalarFieldMoveOps(ps: List<PStmt>, cname: String, resultVar: RParam, paramsVar: RParam, arrIdx: Int, i: Int, r: Resolver, acc: Array<Op>): Array<Op> =>
   fold(ps, (i = i, acc = acc),
        (st, x) => scalarFieldMoveOpsStep(st, x, cname, resultVar, paramsVar, arrIdx, r)).acc
 
-fun scalarFieldMoveOpsStep(st: (i: Int, acc: Array<Op>), x: PStmt, cname, resultVar, paramsVar,
-                           arrIdx, r) =>
+fun scalarFieldMoveOpsStep(st: (i: Int, acc: Array<Op>), x: PStmt, cname: String, resultVar: RParam, paramsVar: RParam,
+                           arrIdx: Int, r: Resolver): (i: Int, acc: Array<Op>) =>
   (i = st.i + 1,
   acc = st.i == arrIdx
       ? st.acc
@@ -721,13 +721,13 @@ fun scalarFieldMoveOpsStep(st: (i: Int, acc: Array<Op>), x: PStmt, cname, result
 # so the names alone are lossless) — reconstruct the (name, PeName) pairs the
 # repr's construct_enum_value expects.
 
-fun genNewEnumP(ne: PeNewEnum, r, pinned: Bool) => match(soleItem(findType(r, ne.rootName)))
+fun genNewEnumP(ne: PeNewEnum, r: Resolver, pinned: Bool): GBundle => match(soleItem(findType(r, ne.rootName)))
   (found: Found) => match(found.fStmt)
     (root: PsEnum) => genNewEnumOn(ne, root, r, pinned)
     (o: PStmt)     => emptyBundle()   # unreachable
   ()                => emptyBundle()   # unreachable
 
-fun genNewEnumOn(ne: PeNewEnum, root: PsEnum, r, pinned: Bool) => match(root.eSpec)
+fun genNewEnumOn(ne: PeNewEnum, root: PsEnum, r: Resolver, pinned: Bool): GBundle => match(root.eSpec)
   (rootSpec: Spec) => reprConstructEnumValue(classifyRepr(rootSpec, r), ne.leafName, punFieldArgs(ne.fieldArgs, ne.peLine), r, pinned)
   ()                => emptyBundle()   # unreachable: compile always fills eSpec before generate
 
@@ -736,13 +736,13 @@ class [final] PunArg(paName: String, paExpr: PExpr)
 # The carried field-arg expressions, as (declared field name, value expr)
 # pairs — no name punning (the value is a real expression, alpha-renamed by
 # the lowerings like any other).
-fun punFieldArgs(fas: List<PFieldArg>, lr: PLine) => map(fas, (fa) => PunArg(fa.faName, fa.faValue))
+fun punFieldArgs(fas: List<PFieldArg>, lr: PLine): List<PunArg> => map(fas, (fa) => PunArg(fa.faName, fa.faValue))
 
 # ══════════════════════════════════════════════════════════════════════════
 # SECTION 10: TernaryExpression (pyast/expression/ternary.py).
 # ══════════════════════════════════════════════════════════════════════════
 
-fun genTernary(te: PeTernary, r, expected)
+fun genTernary(te: PeTernary, r: Resolver, expected: None|Spec): GBundle
   let slotType = match(expected)
     (e2: Spec) => expected
     ()          => exprType(te, r)
@@ -755,7 +755,7 @@ fun genTernary(te: PeTernary, r, expected)
     ? genTernaryBottom(condBundle, falseBundle, trueBundle, fBottom, tBottom)
     : genTernaryJoin(condBundle, falseBundle, trueBundle, slotType, r)
 
-fun genTernaryBottom(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBundle, fBottom, tBottom: Bool)
+fun genTernaryBottom(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBundle, fBottom: Bool, tBottom: Bool): GBundle
   let head2 = bundleJoin(condBundle, bundleOps(arrayOf<Op>(
     OpJumpIf(Dict(), "T_branch", mustResult(condBundle), false),
     OpLabel(Dict(), "F_branch"))))
@@ -765,7 +765,7 @@ fun genTernaryBottom(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBun
                 bundleJoin(bundleOps(arrayOf<Op>(OpJump(Dict(), "join"), OpLabel(Dict(), "T_branch"))),
                           bundleJoin(trueBundle, bundleFull(List(), arrayOf<Op>(OpLabel(Dict(), "join")), falseBundle.gbResult))))
 
-fun genTernaryJoin(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBundle, slotType: Spec|None, r)
+fun genTernaryJoin(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBundle, slotType: Spec|None, r: Resolver): GBundle
   let resultVar = RpStackVar(specGenerateOpt(slotType, r), "result")
   let phi = OpPhi(Dict(), resultVar, list2(OpPhiSource("F_exit", mustResult(falseBundle)), OpPhiSource("T_exit", mustResult(trueBundle))))
   ret bundleJoin(
@@ -780,16 +780,16 @@ fun genTernaryJoin(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBundl
 # dispatch points into it.
 # ══════════════════════════════════════════════════════════════════════════
 
-fun genStmt(st, r, expected: Spec|None) => gsStmt(st, r, expected)
+fun genStmt(st, r, expected: Spec|None): GBundle => gsStmt(st, r, expected)
 
-fun genStmtLazyAlloc(st, r) => gsStmtLazyAlloc(st, r)
+fun genStmtLazyAlloc(st: PStmt, r: Resolver): GBundle => gsStmtLazyAlloc(st, r)
 
-fun genStmtLazyPopulate(st, r) => gsStmtLazyPopulate(st, r)
+fun genStmtLazyPopulate(st: PStmt, r: Resolver): GBundle => gsStmtLazyPopulate(st, r)
 
 # new_pinned through an inlined construction (block.py generate_pinned): the
 # statements, then the trailing construction born pinned — only the plain
 # statements-then-value shape.
-fun genBlockPinned(bk: PeBlock, r): GBundle
+fun genBlockPinned(bk: PeBlock, r: Resolver): GBundle
   let tag = length(bk.blockTag) == 0 ? "blk@" + hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol) : bk.blockTag
   let frame = FrBlock(tag, exprType(bk.blockValue, r))
   let nested = localScope(bk.blockStmts, RGen(r, frame))
@@ -798,36 +798,36 @@ fun genBlockPinned(bk: PeBlock, r): GBundle
     ? bundleJoin(stmtsBundle, withPrefix(genPinned(bk.blockValue, nested), "value"))
     : emptyBundle()   # unreachable: Python asserts
 
-fun genBlockStmts(ss, r, i: Int): GBundle
+fun genBlockStmts(ss: List<PStmt>, r: Resolver, i: Int): GBundle
   # Phase 1: hoist deferred-init stub allocations to block entry.
   let allocBundle = genBlockAllocs(ss, r, i, emptyBundle())
   # Phase 2: walk statements in order — deferred-init lets emit only the
   # closure-population Move (their allocation was hoisted above).
   ret bundleJoin(allocBundle, genBlockWalk(ss, r, i, emptyBundle()))
 
-fun genBlockAllocs(ss: List<PStmt>, r, i, acc: GBundle) =>
+fun genBlockAllocs(ss: List<PStmt>, r: Resolver, i: Int, acc: GBundle): GBundle =>
   fold(ss, (i = i, acc = acc), (st, x) => genBlockAllocsStep(st, x, r)).acc
 
-fun genBlockAllocsStep(st: (i: Int, acc: GBundle), x: PStmt, r) =>
+fun genBlockAllocsStep(st: (i: Int, acc: GBundle), x: PStmt, r: Resolver): (i: Int, acc: GBundle) =>
   (i = st.i + 1,
   acc = isDeferredInitLet(x)
       ? bundleJoin(st.acc, withPrefix(genStmtLazyAlloc(x, r), "alloc_s" + String(st.i)))
       : st.acc)
 
-fun genBlockWalk(ss: List<PStmt>, r, i, acc: GBundle) =>
+fun genBlockWalk(ss: List<PStmt>, r: Resolver, i: Int, acc: GBundle): GBundle =>
   fold(ss, (i = i, acc = acc), (st, x) => genBlockWalkStep(st, x, r)).acc
 
-fun genBlockWalkStep(st: (i: Int, acc: GBundle), x: PStmt, r) =>
+fun genBlockWalkStep(st: (i: Int, acc: GBundle), x: PStmt, r: Resolver): (i: Int, acc: GBundle) =>
   (i = st.i + 1,
   acc = bundleJoin(st.acc, isDeferredInitLet(x)
       ? withPrefix(genStmtLazyPopulate(x, r), "s" + String(st.i))
       : withPrefix(genStmt(x, r, None), "s" + String(st.i))))
 
-fun isDeferredInitLet(st) => match(st)
+fun isDeferredInitLet(st: PStmt): Bool => match(st)
   (l: PsLet) => isDeferredInit(l) && isSome(l.lType)
   (o: PStmt) => false
 
-fun isSome(sp: Spec|None) => match(sp)
+fun isSome(sp: Spec|None): Bool => match(sp)
   (s2: Spec) => true
   ()          => false
 
@@ -835,9 +835,9 @@ fun isSome(sp: Spec|None) => match(sp)
 # statement sequence, or does every path through it `return`/exhaustively
 # `if`-`else` diverge?
 
-fun stmtsFallThrough(statements: List<PStmt>) => !any(statements, stmtDiverges)
+fun stmtsFallThrough(statements: List<PStmt>): Bool => !any(statements, stmtDiverges)
 
-fun stmtDiverges(st) => match(st)
+fun stmtDiverges(st: PStmt): Bool => match(st)
   (rt: PsRet) => true
   (i: PsIf)   => !isEmpty(i.ifFalse) && !stmtsFallThrough(i.ifTrue) && !stmtsFallThrough(i.ifFalse)
   (o: PStmt)  => false
@@ -846,7 +846,7 @@ fun stmtDiverges(st) => match(st)
 # SECTION 12: LoopExpression / RecurExpression (pyast/expression/loop.py).
 # ══════════════════════════════════════════════════════════════════════════
 
-fun genLoop(lp: PeLoop, r, expected: Spec|None): GBundle
+fun genLoop(lp: PeLoop, r: Resolver, expected: Spec|None): GBundle
   let paramRefs = map(lp.loopParams, (p) => mustResult(genExpr(p, r)))
   let paramCTypes = map(paramRefs, getType)
   let paramSpecs = map(lp.loopParams, (p) => exprTypeForceSpec(p, r))
@@ -879,11 +879,11 @@ fun genLoop(lp: PeLoop, r, expected: Spec|None): GBundle
                        gbRecurSources = List(),
                        gbExitSources = List())
 
-fun exprTypeForceSpec(p, r) => match(exprType(p, r))
+fun exprTypeForceSpec(p: PExpr, r: Resolver): Spec => match(exprType(p, r))
   (sp: Spec) => sp
   ()          => SBuiltin(noLine, "bool")   # unreachable: a loop parameter's type is always resolved by generate time
 
-fun loopParamName(p) => match(p)
+fun loopParamName(p: PExpr): String => match(p)
   (nm: PeName) => nm.refName
   (o: PExpr)   => ""   # unreachable: LoopExpression.params are always NamedExpression references
 
@@ -893,26 +893,26 @@ fun map3<A, B, C, D>(as2: List<A>, bs: List<B>, cs: List<C>, f: (:A, :B, :C): D)
   zipMap(as2, zipMap(bs, cs, (b: B, c: C) => (b = b, c = c)), (a, bc) => f(a, bc.b, bc.c))
 
 fun buildLoopPhis(params: List<PExpr>, ctypes: List<CgType>, refs: List<RParam>,
-                         lv: List<LoopRename>, entry,
-                         recurSources: List<RecurSource>, i, acc: Array<Op>): Array<Op> =>
+                         lv: List<LoopRename>, entry: String,
+                         recurSources: List<RecurSource>, i: Int, acc: Array<Op>): Array<Op> =>
   fold(params, (i = i, acc = acc),
        (st, p) => (i = st.i + 1, acc = push<Op>(st.acc, buildLoopPhi(ctypes, refs, lv, entry, recurSources, st.i)))).acc
 
-fun buildLoopPhi(ctypes, refs, lv: List<LoopRename>,
-                 entry, recurSources: List<RecurSource>, i)
+fun buildLoopPhi(ctypes: List<CgType>, refs: List<RParam>, lv: List<LoopRename>,
+                 entry: String, recurSources: List<RecurSource>, i: Int): OpPhi
   let lvsv = RpStackVar(forceNth(ctypes, i), forceNthRename(lv, i).lrNew)
   let sources = concat(list1(OpPhiSource(entry, forceNth(refs, i))),
                        recurSourcesAt(recurSources, i))
   ret OpPhi(Dict(), lvsv, sources)
 
-fun recurSourcesAt(recurSources: List<RecurSource>, i)
+fun recurSourcesAt(recurSources: List<RecurSource>, i: Int): List<OpPhiSource>
   ret map(recurSources, (rs) => OpPhiSource(rs.rsLabel, forceNth(rs.rsPhiIns, i)))
 
-fun [tail] forceNth<T>(l: List<T>, i): T => match(listAt(l, i))
+fun [tail] forceNth<T>(l: List<T>, i: Int): T => match(listAt(l, i))
   (v: T) => v
   ()      => forceNth(l, 0)   # unreachable: caller always indexes in range
 
-fun forceNthRename(l: List<LoopRename>, i) => match(listAt(l, i))
+fun forceNthRename(l: List<LoopRename>, i: Int): LoopRename => match(listAt(l, i))
   (v: LoopRename) => v
   ()               => LoopRename("", "")   # unreachable: caller always indexes in range
 
@@ -936,6 +936,6 @@ fun forceNthRename(l: List<LoopRename>, i) => match(listAt(l, i))
 # for "Python raises, the port needs a total function" (e.g.
 # getType) — a real violation surfaces as a C type mismatch
 # downstream rather than a clean compiler-internal error message.
-fun genExprToDefault(x, r, expected: Spec|None) => genExpr(x, r)
+fun genExprToDefault(x: PExpr, r: Resolver, expected: Spec|None): GBundle => genExpr(x, r)
 
 # ── ConvertExpression (pyast/expression/conversion.py) ──────────────────────

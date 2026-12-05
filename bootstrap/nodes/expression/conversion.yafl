@@ -26,7 +26,7 @@ import Bootstrap::Types::Conversions
 # view wins: a ground expected that differs from our target means the receiver
 # WIDENED since this wrap was inserted — retarget to it. The wrap dissolves
 # when no conversion remains.
-fun compileConvert(cv: PeConvert, r, expected: Spec|None)
+fun compileConvert(cv: PeConvert, r: Resolver, expected: Spec|None): ExprOut
   let inner = compileExpr(cv.convInner, r, None)
   let spec = compileSpec(cv.convTarget, r)
   let target = retargeted(spec.soSpec, expected)
@@ -37,18 +37,18 @@ fun compileConvert(cv: PeConvert, r, expected: Spec|None)
       : with inner(eoGlobals = concat(inner.eoGlobals, spec.soGlobals), eoHints = hints)
 
 # The hint a load of `x` leaves when its receiver expects `expected`.
-fun _loadHint(r, x, expected: Spec)
+fun _loadHint(r: Resolver, x: PExpr, expected: Spec): Dict<String, List<Hint>>
   ret match(x)
     (nm: PeName) => match(soleItem(findData(r, nm.refName)))
       (f: Found) => nameHint(f, f.fName, expected)
       () => noHints()
     (o: PExpr) => noHints()
 
-fun retargeted(target, expected: Spec|None)
+fun retargeted(target: Spec, expected: Spec|None): Spec
   ret match(expected)
     (e2: Spec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(target) => e2
     () => target
 
-fun genConvert(cv: PeConvert, r)
+fun genConvert(cv: PeConvert, r: Resolver): GBundle
   let bundle = genExpr(cv.convInner, r)
   ret bundleJoin(bundle, emitConversion(bundle.gbResult, exprType(cv.convInner, r), cv.convTarget, r))

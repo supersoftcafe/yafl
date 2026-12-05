@@ -168,8 +168,8 @@ fun emBody(st0: GEmit, armResolver: Resolver, resultType: Spec|None, arm: PArm, 
 
 class [final] ReconstructOut(rfValue: RParam, rfOffset: Int)
 
-fun reconstructFromSlots(ctype, slotAssignments: List<CgSlotEntry>,
-                         slotFields: List<CgField>, sv, offset) => match(ctype)
+fun reconstructFromSlots(ctype: CgType, slotAssignments: List<CgSlotEntry>,
+                         slotFields: List<CgField>, sv: RParam, offset: Int): ReconstructOut => match(ctype)
   (fp: CgFuncPointer) => reconstructFun(slotAssignments, slotFields, sv, offset)
   (o: CgType)          => match(structFields(ctype))
     (fields: List<CgField>) => reconstructStruct(ctype, fields, slotAssignments, slotFields, sv, offset)
@@ -178,7 +178,7 @@ fun reconstructFromSlots(ctype, slotAssignments: List<CgSlotEntry>,
 # Reassemble the closure from its two slots (RpFunField's inverse; serves
 # both the match arm bind and read_field — match.py / union_repr.py mirrors).
 fun reconstructFun(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>,
-                   sv, offset) => match(listAt(slotAssignments, offset))
+                   sv: RParam, offset: Int): ReconstructOut => match(listAt(slotAssignments, offset))
   (ef: CgSlotEntry) => match(listAt(slotAssignments, offset + 1))
     (eo: CgSlotEntry) => ReconstructOut(
         RpMakeFun(slotRead(sv, slotFields, ef.slotIndex, ef.origType),
@@ -187,23 +187,23 @@ fun reconstructFun(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>
     ()                 => ReconstructOut(RpNullPointer(), offset + 2)   # unreachable
   ()                 => ReconstructOut(RpNullPointer(), offset + 2)   # unreachable
 
-fun reconstructLeaf(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv, offset)
+fun reconstructLeaf(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam, offset: Int): ReconstructOut
   ret match(listAt(slotAssignments, offset))
     (e2: CgSlotEntry) => ReconstructOut(slotRead(sv, slotFields, e2.slotIndex, e2.origType), offset + 1)
     ()                 => ReconstructOut(RpNullPointer(), offset + 1)   # unreachable
 
-fun fieldNameAt(fields: List<CgField>, idx) => match(listAt(fields, idx))
+fun fieldNameAt(fields: List<CgField>, idx: Int): String => match(listAt(fields, idx))
   (f: CgField) => f.fieldName
   ()            => ""   # unreachable
 
-fun reconstructStruct(ctype, fields: List<CgField>, slotAssignments: List<CgSlotEntry>,
-                      slotFields: List<CgField>, sv, offset0)
+fun reconstructStruct(ctype: CgType, fields: List<CgField>, slotAssignments: List<CgSlotEntry>,
+                      slotFields: List<CgField>, sv: RParam, offset0: Int): ReconstructOut
   let r = fold(fields, (offset = offset0, acc = List<RpNamedValue>()),
                (st, f) => reconstructFieldsStep(st, f, slotAssignments, slotFields, sv))
   ret ReconstructOut(unionStruct(ctype, r.acc), r.offset)
 
 fun reconstructFieldsStep(st: (offset: Int, acc: List<RpNamedValue>), f: CgField,
-                          slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv)
+                          slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam): (offset: Int, acc: List<RpNamedValue>)
   let sub = reconstructFromSlots(f.fieldType, slotAssignments, slotFields, sv, st.offset)
   ret (offset = sub.rfOffset, acc = append(st.acc, RpNamedValue(f.fieldName, sub.rfValue)))
 

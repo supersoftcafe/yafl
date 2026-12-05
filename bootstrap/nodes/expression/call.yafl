@@ -22,16 +22,17 @@ import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 
-fun compileCall(c: PeCall, r, expected)
+fun compileCall(c: PeCall, r: Resolver, expected: None|Spec): ExprOut
   let before = _paramShapeOf(_calleeType(c.function, c.parameter, r))
   let arg = compileExpr(c.parameter, r, before)
   ret match(exprType(arg.eoExpr, r))
     (tp: STuple) => _callWithShape(c, r, arg, tp, expected, before)
     () => _partialCall(c, arg)
 
-fun _partialCall(c: PeCall, arg: ExprOut) => with arg(eoExpr = with c(parameter = arg.eoExpr))
+fun _partialCall(c: PeCall, arg: ExprOut): ExprOut
+  ret with arg(eoExpr = with c(parameter = arg.eoExpr))
 
-fun _callWithShape(c: PeCall, r, arg, tp, expected, before: Spec|None)
+fun _callWithShape(c: PeCall, r: Resolver, arg: ExprOut, tp: Spec, expected: None|Spec, before: Spec|None): ExprOut
   let fn = compileExpr(c.function, r, SCallable(c.peLine, tp, expected))
   let args = _retriedArgs(arg, before, _paramShapeOf(_calleeType(fn.eoExpr, arg.eoExpr, r)), tp, r)
   ret ExprOut(
@@ -39,19 +40,20 @@ fun _callWithShape(c: PeCall, r, arg, tp, expected, before: Spec|None)
       concat(fn.eoGlobals, args.eoGlobals), mergeHints(fn.eoHints, args.eoHints))
 
 # The callee pinned just now: give the open arguments its parameter types.
-fun _retriedArgs(arg, before: Spec|None, pinned, tp, r)
+fun _retriedArgs(arg: ExprOut, before: Spec|None, pinned: None|Spec, tp: Spec, r: Resolver): ExprOut
   ret match(pinned)
     (p: Spec) => before is None && !isConcrete(tp) ? _againOver(arg, compileExpr(arg.eoExpr, r, pinned)) : arg
     () => arg
 
-fun _againOver(first: ExprOut, again: ExprOut) => with again(eoGlobals = concat(first.eoGlobals, again.eoGlobals))
+fun _againOver(first: ExprOut, again: ExprOut): ExprOut
+  ret with again(eoGlobals = concat(first.eoGlobals, again.eoGlobals))
 
-fun _paramShapeOf(ft: Spec|None)
+fun _paramShapeOf(ft: Spec|None): None|Spec
   ret match(ft)
     (cl: SCallable) => cl.scParams2
     () => None
 
-fun checkCall(c: PeCall, r)
+fun checkCall(c: PeCall, r: Resolver): Set<PErr>
   ret match(c.pecOrigin)
     (o: POrigin) => _originErrs(o, c.peLine, _checkCallPlain(c, r))
     () => _checkCallPlain(c, r)
@@ -65,7 +67,7 @@ fun _originErrs(o: POrigin, lr: PLine, errs: Set<PErr>): Set<PErr>
   let others = filter(errs, (e2) => !sameStart(e2.errLine, lr))
   ret !isEmpty(others) ? others : map(errs, (e2) => with e2(errLine = lr, errMsg = originReword(o, e2.errMsg)))
 
-fun _checkCallPlain(c: PeCall, r)
+fun _checkCallPlain(c: PeCall, r: Resolver): Set<PErr>
   let calleeParams = _paramShapeOf(exprType(c.function, r))
   # The callee is LOADED to be called, so its check gets everything this call
   # knows about it: a function taking these arguments. The load narrows its
@@ -79,7 +81,7 @@ fun _checkCallPlain(c: PeCall, r)
     (tp: STuple) => _callShapeErrs(c, tp, r)
     () => oneErr(c.peLine, "parameter expression must be of TupleType")
 
-fun _callShapeErrs(c: PeCall, ptype, r)
+fun _callShapeErrs(c: PeCall, ptype: Spec, r: Resolver): Set<PErr>
   ret match(exprType(c.function, r))
     (ft: Spec) => match(ft)
       (cl: SCallable) =>
@@ -96,7 +98,7 @@ fun _entryTyped(e: SEntry): Bool
 
 # What this call tells its callee: a function of the argument tuple (None
 # while the arguments have no type to say).
-fun _callShape(c: PeCall, r): Spec|None
+fun _callShape(c: PeCall, r: Resolver): Spec|None
   ret match(exprType(c.parameter, r))
     (tp: STuple) => SCallable(c.peLine, tp, None)
     () => None
@@ -104,7 +106,7 @@ fun _callShape(c: PeCall, r): Spec|None
 # A load's candidates narrowed by the function type it is expected to have (a
 # call's shape, or a function value's type). Any other expected type leaves
 # them alone (Python _narrowed_by_call).
-fun narrowedByCall(cands: List<Found>, expected: Spec|None, r): Bag<Found>
+fun narrowedByCall(cands: List<Found>, expected: Spec|None, r: Resolver): Bag<Found>
   ret match(expected)
     (c: SCallable) => resolveOverloads(r, c, cands)
     (o: Spec) => Bag(cands)
@@ -143,8 +145,8 @@ fun _noOverloadError(line: PLine, name: String, shape: SCallable, types: List<Sp
       () => _noneFitsError(line, shown, shape, sigs)
   ret _noneFitsError(line, shown, shape, sigs)
 
-fun _noneFitsError(line: PLine, shown: String, shape: SCallable, sigs: List<String>) => PErr(
-    line, "no " + shown + " " + _wantedOf(shape) + " — candidates: " + join(sigs, "; "))
+fun _noneFitsError(line: PLine, shown: String, shape: SCallable, sigs: List<String>): PErr
+  ret PErr(line, "no " + shown + " " + _wantedOf(shape) + " — candidates: " + join(sigs, "; "))
 
 # A call's shape leaves the result open; any other expected function type is a
 # whole type the value must have.
@@ -153,7 +155,7 @@ fun _wantedOf(shape: SCallable): String
     (res: Spec) => "has type " + typeStr(shape)
     () => "accepts arguments " + typeStr(shape.scParams2)
 
-fun _callableSigStep(a: List<String>, ty: Spec|None)
+fun _callableSigStep(a: List<String>, ty: Spec|None): List<String>
   ret match(ty)
     (sp: Spec) => match(sp)
       (cl: SCallable) => append(a, typeStr(ty))
@@ -169,44 +171,45 @@ fun _nonCallableOf(ty: Spec|None): Spec|None
 
 # The callee didn't resolve to a single callable. Say WHY in the author's
 # terms: the called name, the argument types, the candidate signatures.
-fun _unresolvedCallError2(c: PeCall, ptype, r)
+fun _unresolvedCallError2(c: PeCall, ptype: Spec, r: Resolver): PErr
   ret match(c.function)
     (nm: PeName) => _namedCallError(c, nm, ptype, r)
     (o: PExpr) => PErr(c.peLine, "the value being called is not a function (its type is unknown)")
 
-fun _unresolvedCallError(c: PeCall, ptype, ft: Spec, r)
+fun _unresolvedCallError(c: PeCall, ptype: Spec, ft: Spec, r: Resolver): PErr
   ret match(c.function)
     (nm: PeName) => _namedCallError(c, nm, ptype, r)
     (o: PExpr) => PErr(c.peLine, "the value being called is not a function (its type is " + typeStr(ft) + ")")
 
-fun _namedCallError(c: PeCall, nm: PeName, ptype, r)
+fun _namedCallError(c: PeCall, nm: PeName, ptype: Spec, r: Resolver): PErr
   let cands = findData(r, nm.refName).bItems
   if isEmpty(cands)
     ret PErr(c.peLine, "no function named " + _backTicked(bareOfUnique(nm.refName)) + " is in scope")
   ret _noOverloadError(c.peLine, nm.refName, SCallable(c.peLine, ptype, None), map(cands, candidateSignature))
 
-fun _backTicked(raw) => startsWith(raw, "`") ? raw : "`" + raw + "`"
+fun _backTicked(raw: String): String
+  ret startsWith(raw, "`") ? raw : "`" + raw + "`"
 
 # The callee's type as THIS call sees it: tuples its signature leaves unnamed
 # carry the field names the arguments supply (call.py __callee_type).
 # `function` and `parameter` are the call's parts as they now stand — compile
 # asks about the ones it has just compiled.
-fun _calleeType(function: PExpr, parameter: PExpr, r): Spec|None
+fun _calleeType(function: PExpr, parameter: PExpr, r: Resolver): Spec|None
   ret namedAtCallSite(exprType(function, r), exprType(parameter, r))
 
 # A call's type is its callee's RESULT — and nothing else. A callee that has
 # not resolved to a callable yet simply has no result yet.
-fun typeOfCall(c: PeCall, r)
+fun typeOfCall(c: PeCall, r: Resolver): None|Spec
   ret match(_calleeType(c.function, c.parameter, r))
     (cl: SCallable) => callResultType(c, cl.scResult, r)
     () => None
 
-fun genCall(c: PeCall, r)
+fun genCall(c: PeCall, r: Resolver): GBundle
   ret match(exprType(c.function, r))
     (cl: SCallable) => _genCallOn(c, cl, r)
     () => emptyBundle() # unreachable
 
-fun _genCallOn(c: PeCall, cl: SCallable, r)
+fun _genCallOn(c: PeCall, cl: SCallable, r: Resolver): GBundle
   let funBundle = withPrefix(genExpr(c.function, r), "fn")
   let prmBundle = withPrefix(genExprTo(c.parameter, r, cl.scParams2), "args")
   let funRef = mustResult(funBundle)
@@ -216,7 +219,7 @@ fun _genCallOn(c: PeCall, cl: SCallable, r)
   let callBundle = GBundle(list1(resultVar), arrayOf<Op>(callOp), resultVar, List(), List())
   ret bundleJoin(bundleJoin(funBundle, prmBundle), callBundle)
 
-fun _isImpureCall(funRef)
+fun _isImpureCall(funRef: RParam): Bool
   ret match(funRef)
     (gf: RpGlobalFunction) => gf.impure
     (o: RParam) => false

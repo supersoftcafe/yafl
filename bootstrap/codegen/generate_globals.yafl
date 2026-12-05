@@ -28,7 +28,7 @@ import Bootstrap::Ir::TypeDecl
 
 # ── FunctionStatement.global_codegen ────────────────────────────────────────
 
-fun funGlobalCodegen(f: PsFun, r0): CgFunction
+fun funGlobalCodegen(f: PsFun, r0: Resolver): CgFunction
   let r = genScope(f.fGens, f.fWheres, r0)
   let bodyR = localScope(paramLets(f.fParams), f.fNested ? r : traitScope(f.fWheres, r))
   let paramBundle = fgcParamBundles(paramTargets(f.fParams), bodyR, 0, emptyBundle())
@@ -46,7 +46,7 @@ fun funGlobalCodegen(f: PsFun, r0): CgFunction
 
 # A body with no result never finishes: a [tail] function whose every path
 # recurses is a loop with no exit (#97). Nothing returns.
-fun fgcBodyBundle(b, bodyR, fRet: Spec|None): GBundle
+fun fgcBodyBundle(b: PExpr, bodyR: Resolver, fRet: Spec|None): GBundle
   let bodyBundle = genExprTo(b, bodyR, fRet)
   ret match(bodyBundle.gbResult)
     (v: RParam) => bundleJoin(bodyBundle, bundleOp1(OpReturn(Dict(), v)))
@@ -56,28 +56,28 @@ fun fgcBodyBundle(b, bodyR, fRet: Spec|None): GBundle
 #   bundle += parameter.to_c_destructure(None).with_prefix(f"p{index}")`.
 # A LEAF target contributes nothing (to_c_destructure(None) is empty); a
 # DESTRUCTURE target declares its own tuple root and unpacks off it.
-fun fgcParamBundles(ts: List<PStmt>, r, i, acc: GBundle) =>
+fun fgcParamBundles(ts: List<PStmt>, r: Resolver, i: Int, acc: GBundle): GBundle =>
   fold(ts, (acc = acc, i = i),
        (st, x) => (acc = bundleJoin(st.acc, withPrefix(tcdRootless(x, r), "p" + String(st.i))), i = st.i + 1)).acc
 
-fun tcdRootless(st, r) => match(st)
+fun tcdRootless(st: PStmt, r: Resolver): GBundle => match(st)
   (d: PsDestructure) => toCDestructureTargets(d, RpStackVar(specGenerate(dPureTupleType(d), r), d.dName), r)
   (o: PStmt)         => emptyBundle()
 
-fun paramTargets(params) => match(params)
+fun paramTargets(params: PStmt): List<PStmt> => match(params)
   (d: PsDestructure) => d.dTargets
   (o: PStmt)         => List()   # unreachable: a fun's parameters node is a destructure
 
-fun targetType(st) => match(st)
+fun targetType(st: PStmt): None|Spec => match(st)
   (l: PsLet)         => l.lType
   (d: PsDestructure) => d.dType
   (o: PStmt)         => None
 
-fun foreignSymbolOf(f: PsFun) => match(attrValueOf(f.fAttrs, "foreign"))
+fun foreignSymbolOf(f: PsFun): None|String => match(attrValueOf(f.fAttrs, "foreign"))
   (tp: PeTuple) => exactly(tp.exprs, 1) ? tupleFirstString(tp) : None
   ()            => None
 
-fun tupleFirstString(tp: PeTuple) => match(head(tp.exprs))
+fun tupleFirstString(tp: PeTuple): None|String => match(head(tp.exprs))
   (en: PTupEnt) => match(en.tupValue)
     (s2: PeStr) => s2.strValue
     (o: PExpr)  => None
@@ -93,7 +93,7 @@ fun inlineModeOf(f: PsFun): InlineMode => match(funInlineMode(f))
 
 class [final] ClassCodegenOut(ccObject: CgObject, ccFunctions: List<CgFunction>)
 
-fun classGlobalCodegen(c, r0): ClassCodegenOut
+fun classGlobalCodegen(c: PsClass, r0: Resolver): ClassCodegenOut
   # Python: ResolverType(ResolverData(resolver, __find_locals)) — the class's
   # find_data (params + members + parents) PLUS `this`, no trait data.
   # RClassBody is that exact scope (classBodyFindings); params-only localScope
@@ -119,43 +119,43 @@ fun classGlobalCodegen(c, r0): ClassCodegenOut
                  hasAttr(c.cAttrs, "shareable")),
         concat(genFunctions, thunks))
 
-fun classMemberFunctions(ms: List<PStmt>, r, acc: List<CgFunction>) =>
+fun classMemberFunctions(ms: List<PStmt>, r: Resolver, acc: List<CgFunction>): List<CgFunction> =>
   fold(ms, acc, (a, x) => classMemberFunctionsStep(a, x, r))
 
-fun classMemberFunctionsStep(a: List<CgFunction>, x: PStmt, r) => match(x)
+fun classMemberFunctionsStep(a: List<CgFunction>, x: PStmt, r: Resolver): List<CgFunction> => match(x)
   (f2: PsFun) => append(a, funGlobalCodegen(f2, r))
   (o: PStmt) => a
 
 # extends: sorted unique-id strings of the transitive parent closure.
-fun classParentUids(c: PsClass) => match(c.cAllParents)
+fun classParentUids(c: PsClass): List<String> => match(c.cAllParents)
   (ps: List<Spec>) => filter(map(ps, uid), (s2) => length(s2) > 0)
   ()                => List()
 
 # functions: (virtual name, global name) per provided name per slot —
 # Python `tuple((y, x.name) for x in self._all_slots for y in sorted(x.provides))`.
-fun classSlotEntries(c: PsClass) => match(c.cAllSlots)
+fun classSlotEntries(c: PsClass): List<CgFuncSlot> => match(c.cAllSlots)
   (slots: List<Slot>) => cseLoop(slots, List())
   ()                   => List()
 
-fun cseLoop(ss: List<Slot>, acc) =>
+fun cseLoop(ss: List<Slot>, acc: List<CgFuncSlot>): List<CgFuncSlot> =>
   fold(ss, acc, (a, x) => concat(a, map(sort(x.slotProvides), (y) => CgFuncSlot(y, x.slotName))))
 
 # A fun-typed FIELD occupying a vtable slot needs a dispatch thunk: load the
 # field off `this`, call it with the packed params, return the result.
 fun classFieldThunks(ps: List<PStmt>,
-                      className,
+                      className: String,
                       functionNames: List<String>,
-                      r,
-                      acc: List<CgFunction>) =>
+                      r: Resolver,
+                      acc: List<CgFunction>): List<CgFunction> =>
   fold(ps, acc, (a, x) => classFieldThunksStep(a, x, className, functionNames, r))
 
-fun classFieldThunksStep(a: List<CgFunction>, x: PStmt, className, functionNames: List<String>, r) => match(x)
+fun classFieldThunksStep(a: List<CgFunction>, x: PStmt, className: String, functionNames: List<String>, r: Resolver): List<CgFunction> => match(x)
   (let2: PsLet) => contains(functionNames, let2.lName)
     ? append(a, createThunk(className, let2, r))
     : a
   (o: PStmt) => a
 
-fun createThunk(className, let2: PsLet, r)
+fun createThunk(className: String, let2: PsLet, r: Resolver): CgFunction
   let paramStruct = thunkParamStruct(let2.lType, r)
   let resultType = thunkResultType(let2.lType, r)
   let paramVars = map(cgStructFields(paramStruct), (f2) => RpStackVar(f2.fieldType, f2.fieldName))
@@ -170,15 +170,15 @@ fun createThunk(className, let2: PsLet, r)
                  arrayOf<Op>(opCall, OpReturn(Dict(), resultVar)),
                  "", None, false, false, false, InlineAuto())
 
-fun thunkParamStruct(sp: Spec|None, r) => match(sp)
+fun thunkParamStruct(sp: Spec|None, r: Resolver): CgType => match(sp)
   (cl: SCallable) => specGenerate(cl.scParams2, r)
   ()              => CgStruct(List())
 
-fun thunkResultType(sp: Spec|None, r) => match(sp)
+fun thunkResultType(sp: Spec|None, r: Resolver): CgType => match(sp)
   (cl: SCallable) => specGenerateOpt(cl.scResult, r)
   ()              => CgDataPointer(false)
 
-fun cgStructFields(t2) => match(t2)
+fun cgStructFields(t2: CgType): List<CgField> => match(t2)
   (s2: CgStruct) => s2.fields
   (o: CgType)    => List()
 
@@ -187,7 +187,7 @@ fun cgStructFields(t2) => match(t2)
 # "array" field.
 class [final] ClassObjFields(cofStruct: CgType, cofLengthField: String|None)
 
-fun classObjectFields(c: PsClass, r)
+fun classObjectFields(c: PsClass, r: Resolver): ClassObjFields
   let params = flattenParams(c.cParams)
   ret match(classArrayParam(params))
     (ap: PsLet) => classObjectFieldsArray(params, ap, r)
@@ -201,23 +201,23 @@ fun classCapacityField(c: PsClass): String|None => match(firstWhere(flattenParam
   (p: PStmt) => stmtName(p)
   ()         => None
 
-fun letCgField(p, r) => match(p)
+fun letCgField(p: PStmt, r: Resolver): CgField => match(p)
   (l: PsLet) => CgField(l.lName, specGenerateOpt(l.lType, r))
   (o: PStmt) => CgField("", CgDataPointer(false))
 
-fun classArrayParam(ps: List<PStmt>) => match(firstWhere(ps, isArrayFieldLet))
+fun classArrayParam(ps: List<PStmt>): None|PsLet => match(firstWhere(ps, isArrayFieldLet))
   (let2: PsLet) => let2
   ()            => None
 
-fun isArrayFieldLet(st: PStmt) => match(st)
+fun isArrayFieldLet(st: PStmt): Bool => match(st)
   (let2: PsLet) => isArrayField(let2.lType)
   (o: PStmt)    => false
 
-fun isArrayField(sp: Spec|None) => match(sp)
+fun isArrayField(sp: Spec|None): Bool => match(sp)
   (af: SArrayField) => true
   ()                => false
 
-fun classObjectFieldsArray(params: List<PStmt>, ap: PsLet, r)
+fun classObjectFieldsArray(params: List<PStmt>, ap: PsLet, r: Resolver): ClassObjFields
   let scalars = filter(params, (p) => !isSameLet(p, ap))
   let scalarFields = map(scalars, (p) => letCgField(p, r))
   let arrayField = CgField("array", CgArray(specGenerateOpt(arrayElem(ap.lType), r), 0))
@@ -227,7 +227,7 @@ fun classObjectFieldsArray(params: List<PStmt>, ap: PsLet, r)
                                  append(scalarFields, arrayField))),
         arrayLengthFieldName(scalars, ap))
 
-fun isSameLet(p, ap: PsLet) => match(p)
+fun isSameLet(p: PStmt, ap: PsLet): Bool => match(p)
   (l: PsLet) => l.lName == ap.lName
   (o: PStmt) => false
 
@@ -236,7 +236,7 @@ fun isSameLet(p, ap: PsLet) => match(p)
 # marker string is the field's bare spelling; the emitted offsetof needs the
 # struct member's name (fieldNameMatching, as the array-read path already
 # does), or the vtable points at a member that does not exist.
-fun arrayLengthFieldName(scalars: List<PStmt>, ap: PsLet)
+fun arrayLengthFieldName(scalars: List<PStmt>, ap: PsLet): None|String
   ret length(ap.lArrayLen) > 0 ? fieldNameMatching(scalars, ap.lArrayLen) : None
 
 # ── EnumStatement.global_codegen (types.py) ─────────────────────────────────
@@ -247,29 +247,29 @@ fun arrayLengthFieldName(scalars: List<PStmt>, ap: PsLet)
 # the enum-encoding principle) emits the marker plus one Object per boxed
 # leaf, borrowing the same machinery; its inline leaves stay in the pool.
 # Simple enums (and non-root statements) emit nothing.
-fun enumGlobalCodegen(st: PsEnum, r) => match(asEnumVariant(st.eSpec))
+fun enumGlobalCodegen(st: PsEnum, r: Resolver): List<CgObject> => match(asEnumVariant(st.eSpec))
   (sp: SEnum) if enumIsRootStmt(st) => enumRootObjects(st, sp, r)
   ()           => List()
 
-fun enumRootObjects(st: PsEnum, sp: SEnum, r)
+fun enumRootObjects(st: PsEnum, sp: SEnum, r: Resolver): List<CgObject>
   if isComplexRoot(r, sp.seRoot)
     ret enumComplexObjects(st, sp, r, true)
   ret enumAnyBoxedLeaf(sp.seAllLeaves, r, sp.seRoot)
     ? enumComplexObjects(st, sp, r, false)
     : List()
 
-fun enumAnyBoxedLeaf(names: List<String>, r, rootName) => any(names, (x) => isBoxedLeaf(r, rootName, x))
+fun enumAnyBoxedLeaf(names: List<String>, r: Resolver, rootName: String): Bool => any(names, (x) => isBoxedLeaf(r, rootName, x))
 
 # A variant-less enum is its own single leaf, and that leaf's object carries
 # the root's own name: it IS the root — no marker, nothing to extend.
-fun enumRootIsLeaf(names: List<String>, rootName) =>
+fun enumRootIsLeaf(names: List<String>, rootName: String): Bool =>
   any(names, (x) => enumLeafObjectName(rootName, x) == rootName)
 
-fun enumIsRootStmt(st: PsEnum) => match(st.eRootName)
+fun enumIsRootStmt(st: PsEnum): Bool => match(st.eRootName)
   (rn: String) => rn == st.eName
   ()            => true
 
-fun enumComplexObjects(st: PsEnum, sp: SEnum, r, isComplex: Bool)
+fun enumComplexObjects(st: PsEnum, sp: SEnum, r: Resolver, isComplex: Bool): List<CgObject>
   let discs = getDiscriminators(r)
   # NOTE: [mutable] on enums is still unimplemented (the ATTRIBUTE now parses;
   # honouring it here is separate work). Leaves are emitted immutable.
@@ -295,14 +295,14 @@ fun enumComplexObjects(st: PsEnum, sp: SEnum, r, isComplex: Bool)
     ? leaves
     : concat(list1(marker), leaves)
 
-fun enumLeafObjects(names: List<String>, sets: List<List<PStmt>>, rootName,
-                           discs: Dict<String, Int>, r,
+fun enumLeafObjects(names: List<String>, sets: List<List<PStmt>>, rootName: String,
+                           discs: Dict<String, Int>, r: Resolver,
                            prefix: List<CgField>, acc: List<CgObject>): List<CgObject>
   ret zipFold(names, sets, acc,
                (a, name, set) => append(a, enumLeafObject(name, set, rootName, discs, r, prefix)))
 
-fun enumLeafObject(leafName, leafFields: List<PStmt>, rootName,
-                   discs: Dict<String, Int>, r, prefix)
+fun enumLeafObject(leafName: String, leafFields: List<PStmt>, rootName: String,
+                   discs: Dict<String, Int>, r: Resolver, prefix: List<CgField>): CgObject
   let objName = enumLeafObjectName(rootName, leafName)
   let fields = concat(prefix,
                        map(leafFields, (p) => letCgField(p, r)))
@@ -315,16 +315,16 @@ fun enumLeafObject(leafName, leafFields: List<PStmt>, rootName,
                getOr0(discs, "enumleaf(" + objName + ")"),
                enumLeafIsPinnable(rootName, leafName, r))
 
-fun enumLeafIsPinnable(rootName, leafName, r) => match(soleItem(findType(r, rootName)))
+fun enumLeafIsPinnable(rootName: String, leafName: String, r: Resolver): Bool => match(soleItem(findType(r, rootName)))
   (f: Found) => match(f.fStmt)
     (e: PsEnum) => leafHasAttr(e, leafName, "pinnable")
     (o: PStmt)  => false
   ()          => false
 
-fun leafHasAttr(e: PsEnum, leafName, attr: String) => fold(e.eVariants, false, (found, v) =>
+fun leafHasAttr(e: PsEnum, leafName: String, attr: String): Bool => fold(e.eVariants, false, (found, v) =>
                                                         found || variantHasAttr(v, leafName, attr))
 
-fun variantHasAttr(v, leafName, attr: String) => match(v)
+fun variantHasAttr(v: PStmt, leafName: String, attr: String): Bool => match(v)
   (ve: PsEnum) => isEmpty(ve.eVariants)
     ? (ve.eName == leafName && hasAttr(ve.eAttrs, attr))
     : leafHasAttr(ve, leafName, attr)
@@ -340,7 +340,7 @@ fun variantHasAttr(v, leafName, attr: String) => match(v)
 # ONE routine, so decision and emission cannot disagree (Python's own rule).
 class [final] LetCodegenOut(lcGlobals: List<CgGlobal>, lcFunctions: List<CgFunction>)
 
-fun letGlobalCodegen(l: PsLet, r)
+fun letGlobalCodegen(l: PsLet, r: Resolver): LetCodegenOut
   if isDeferredInit(l)
     ret LetCodegenOut(letLazyGlobal(l, r), List())
   ret match(staticGlobalPlan(l, r, List()))
@@ -351,7 +351,7 @@ fun letGlobalCodegen(l: PsLet, r)
 # auto-promote — the init must be a single pure RParam (Python raises on a
 # non-trivial bundle; here the abort surfaces via an OpAbort-free contract
 # diff instead).
-fun letPlainGlobal(l: PsLet, r)
+fun letPlainGlobal(l: PsLet, r: Resolver): List<CgGlobal>
   let xtype = specGenerateOpt(l.lType, r)
   ret match(l.lDefault)
     (dv: PExpr) => list1(CgGlobal(l.lName, xtype, mustResult(genExprTo(dv, r, l.lType)), None, None, None))
@@ -360,7 +360,7 @@ fun letPlainGlobal(l: PsLet, r)
 # [lazy] global — a static Lazy$<irmangle> stub whose closure points at the
 # lifted captureless init function (the lambdas pass guarantees the RHS is a
 # single fun_t value by now).
-fun letLazyGlobal(l: PsLet, r)
+fun letLazyGlobal(l: PsLet, r: Resolver): List<CgGlobal>
   let xtype = specGenerateOpt(l.lType, r)
   let stubCls = stubClassName(xtype)
   let closureValue = match(l.lDefault)
@@ -377,7 +377,7 @@ fun letLazyGlobal(l: PsLet, r)
 # plus the anonymous statics emitted along the way, in emission order.
 class [final] SgpOut(sgpRp: RParam|None, sgpGlobals: List<CgGlobal>)
 
-fun staticGlobalPlan(l: PsLet, r, chasing: List<String>)
+fun staticGlobalPlan(l: PsLet, r: Resolver, chasing: List<String>): None|List<CgGlobal>
   # Does the type still hold an unresolved NAME anywhere?
   fun hasNamed(spec: Spec|None): Bool
     ret match(spec)
@@ -405,7 +405,7 @@ fun staticGlobalPlan(l: PsLet, r, chasing: List<String>)
       ()         => None
     ()          => None
 
-fun sgpFinish(l: PsLet, r, out: SgpOut) => match(out.sgpRp)
+fun sgpFinish(l: PsLet, r: Resolver, out: SgpOut): None|List<CgGlobal> => match(out.sgpRp)
   (rp: RParam) => sgpLeafOk(rp)
     # The let's own global comes after the ones its initialiser needed.
     ? append(out.sgpGlobals, CgGlobal(l.lName, specGenerateOpt(l.lType, r), rp, None, None, None))
@@ -414,7 +414,7 @@ fun sgpFinish(l: PsLet, r, out: SgpOut) => match(out.sgpRp)
 
 # Everything a C static initialiser can hold. A GlobalVar READ is not a
 # constant expression, so a reference surviving to a leaf disqualifies.
-fun sgpLeafOk(rp) => match(rp)
+fun sgpLeafOk(rp: RParam): Bool => match(rp)
   (ns: RpNewStruct)       => sgpLeavesOk(ns.values)
   (i: RpInteger)          => true
   (f: RpFloat)            => true
@@ -424,14 +424,14 @@ fun sgpLeafOk(rp) => match(rp)
   (so: RpStaticObjectRef) => true
   (o: RParam)             => false
 
-fun sgpLeavesOk(vs: List<RpNamedValue>) => all(vs, (x) => sgpLeafOk(x.value))
+fun sgpLeavesOk(vs: List<RpNamedValue>): Bool => all(vs, (x) => sgpLeafOk(x.value))
 
 # rec(): a constructor call (pre-inline) or NewExpression (post-inline) → an
 # anonymous static instance; a conversion → only a PURE emission stays static;
 # a reference to another global let → chase its plan and borrow a constant /
 # static address (strings stay a GlobalVar read and fail leaf_ok at the use
 # site); anything else must generate to a single pure RParam.
-fun sgpEmit(x, r, chasing: List<String>, hint) => match(x)
+fun sgpEmit(x: PExpr, r: Resolver, chasing: List<String>, hint: String): SgpOut => match(x)
   (c: PeCall)    => match(c.function)
     (nm: PeName) => match(c.parameter)
       (args: PeTuple) => sgpEmitCtor(nm.refName, args, r, chasing, hint)
@@ -449,15 +449,15 @@ fun sgpEmit(x, r, chasing: List<String>, hint) => match(x)
   (nm2: PeName)   => sgpOrFallback(sgpEmitChase(nm2.refName, r, chasing), x, r)
   (o: PExpr)      => sgpEmitFallback(x, r)
 
-fun sgpOrFallback(chased: SgpOut, x, r): SgpOut => match(chased.sgpRp)
+fun sgpOrFallback(chased: SgpOut, x: PExpr, r: Resolver): SgpOut => match(chased.sgpRp)
   (rp: RParam) => chased
   ()           => sgpEmitFallback(x, r)
 
-fun sgpNo() => SgpOut(None, List())
+fun sgpNo(): SgpOut => SgpOut(None, List())
 
 # Anything else: literals, tuples of constants, unit refs — must generate to
 # a single pure RParam (no ops, no stack vars). Validated by leaf_ok upstream.
-fun sgpEmitFallback(x, r)
+fun sgpEmitFallback(x: PExpr, r: Resolver): SgpOut
   let b = genExpr(x, r)
   ret isEmpty(b.gbOps) && isEmpty(b.gbStackVars)
     ? SgpOut(b.gbResult, List())
@@ -465,26 +465,26 @@ fun sgpEmitFallback(x, r)
 
 # A conversion (boxing into a union slot): convert the constant value; only a
 # PURE emission (no ops) stays static.
-fun sgpEmitConvert(cv: PeConvert, r, chasing: List<String>, hint)
+fun sgpEmitConvert(cv: PeConvert, r: Resolver, chasing: List<String>, hint: String): SgpOut
   let inner = sgpEmit(cv.convInner, r, chasing, hint)
   ret match(inner.sgpRp)
     (rp: RParam) => sgpEmitConvertOn(cv, r, inner, rp)
     ()            => sgpNo()
 
-fun sgpEmitConvertOn(cv: PeConvert, r, inner: SgpOut, rp: RParam)
+fun sgpEmitConvertOn(cv: PeConvert, r: Resolver, inner: SgpOut, rp: RParam): SgpOut
   let b = emitConversion(rp, exprType(cv.convInner, r), cv.convTarget, r)
   ret isEmpty(b.gbOps) && isEmpty(b.gbStackVars)
     ? with inner(sgpRp = b.gbResult)
     : sgpNo()
 
-fun sgpEmitCtor(name, args: PeTuple, r, chasing: List<String>, hint)
+fun sgpEmitCtor(name: String, args: PeTuple, r: Resolver, chasing: List<String>, hint: String): SgpOut
   ret match(soleItem(findType(r, name)))
     (f: Found) => match(f.fStmt)
       (cls: PsClass) => sgpEmitInstance(cls, args, r, chasing, hint)
       (o: PStmt)     => sgpNo()
     ()          => sgpNo()
 
-fun sgpEmitInstance(cls: PsClass, args: PeTuple, r, chasing: List<String>, hint)
+fun sgpEmitInstance(cls: PsClass, args: PeTuple, r: Resolver, chasing: List<String>, hint: String): SgpOut
   if cls.cIsInterface || isSomeLet(classArrayParam(flattenParams(cls.cParams)))
     ret sgpNo()
   let fields = flattenParams(cls.cParams)
@@ -493,21 +493,21 @@ fun sgpEmitInstance(cls: PsClass, args: PeTuple, r, chasing: List<String>, hint)
   ret sgpEmitFields(args.exprs, fields, cls, r, chasing, hint, 0,
                     List(), List())
 
-fun isSomeLet(l: PsLet|None) => match(l)
+fun isSomeLet(l: PsLet|None): Bool => match(l)
   (l2: PsLet) => true
   ()           => false
 
-fun sgpEmitFields(as2, fs, cls: PsClass, r,
-                         chasing: List<String>, hint, i,
-                         pairs, globals) => match(head(as2))
+fun sgpEmitFields(as2: List<PTupEnt>, fs: List<PStmt>, cls: PsClass, r: Resolver,
+                         chasing: List<String>, hint: String, i: Int,
+                         pairs: List<RpNamedValue>, globals: List<CgGlobal>): SgpOut => match(head(as2))
   (a: PTupEnt) => match(head(fs))
     (f: PStmt) => sgpEmitField(as2, fs, a, f, cls, r, chasing, hint, i, pairs, globals)
     ()         => sgpNo()   # unreachable: arity checked by caller
   ()           => sgpInstanceDone(cls, hint, pairs, globals)
 
 fun sgpEmitField(as2: List<PTupEnt>, fs: List<PStmt>, a: PTupEnt, f: PStmt,
-                 cls: PsClass, r, chasing: List<String>, hint, i,
-                 pairs, globals)
+                 cls: PsClass, r: Resolver, chasing: List<String>, hint: String, i: Int,
+                 pairs: List<RpNamedValue>, globals: List<CgGlobal>): SgpOut
   let sub = sgpEmit(a.tupValue, r, chasing, hint + "$f" + String(i))
   ret match(sub.sgpRp)
     (rp: RParam) if sgpLeafOk(rp) =>
@@ -516,14 +516,14 @@ fun sgpEmitField(as2: List<PTupEnt>, fs: List<PStmt>, a: PTupEnt, f: PStmt,
                       concat(globals, sub.sgpGlobals))
     ()            => sgpNo()
 
-fun sgpInstanceDone(cls: PsClass, hint, pairs,
-                    globals) => SgpOut(RpStaticObjectRef(hint),
+fun sgpInstanceDone(cls: PsClass, hint: String, pairs: List<RpNamedValue>,
+                    globals: List<CgGlobal>): SgpOut => SgpOut(RpStaticObjectRef(hint),
                                        append(globals, CgGlobal(hint, CgDataPointer(false), RpNewStruct(pairs), cls.cName, None, None)))
 
 # A reference to another global let: chase its own plan. An integer/float
 # constant inlines its constant; a static class instance is referenced by
 # address. Strings stay a GlobalVar read and fail leaf_ok at the use site.
-fun sgpEmitChase(name, r, chasing: List<String>) => match(soleItem(findData(r, name)))
+fun sgpEmitChase(name: String, r: Resolver, chasing: List<String>): SgpOut => match(soleItem(findData(r, name)))
   (f: Found) => match(f.fStmt)
     (let2: PsLet) => !isDeferredInit(let2) && !contains(chasing, let2.lName)
       ? sgpChasePlan(let2, r, chasing)
@@ -531,22 +531,22 @@ fun sgpEmitChase(name, r, chasing: List<String>) => match(soleItem(findData(r, n
     (o: PStmt)    => sgpNo()
   ()          => sgpNo()
 
-fun sgpChasePlan(let2: PsLet, r, chasing: List<String>) => match(staticGlobalPlan(let2, r, chasing))
+fun sgpChasePlan(let2: PsLet, r: Resolver, chasing: List<String>): SgpOut => match(staticGlobalPlan(let2, r, chasing))
   (sub: List<CgGlobal>) => sgpBorrowLast(sub)
   ()                     => sgpNo()
 
 # The referenced let emits its globals itself; we only borrow the constant /
 # the address of its LAST global.
-fun sgpBorrowLast(sub: List<CgGlobal>) => match(lastGlobal(sub))
+fun sgpBorrowLast(sub: List<CgGlobal>): SgpOut => match(lastGlobal(sub))
   (g2: CgGlobal) => match(g2.globalInit)
     (init: RParam) => sgpBorrowInit(init)
     ()              => sgpNo()
   ()              => sgpNo()
 
-fun sgpBorrowInit(init) => match(init)
+fun sgpBorrowInit(init: RParam): SgpOut => match(init)
   (i: RpInteger)          => SgpOut(init, List())
   (f: RpFloat)            => SgpOut(init, List())
   (so: RpStaticObjectRef) => SgpOut(init, List())
   (o: RParam)             => sgpNo()
 
-fun lastGlobal(gs: List<CgGlobal>) => head(takeLastOne(gs))
+fun lastGlobal(gs: List<CgGlobal>): None|CgGlobal => head(takeLastOne(gs))

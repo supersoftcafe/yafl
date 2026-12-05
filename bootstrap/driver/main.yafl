@@ -46,6 +46,7 @@ import Bootstrap::Lower::Ast::Strings
 import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Lower::Ast::Unions
 import Bootstrap::Parse::Parser
+import Bootstrap::Lower::Ir::LiteralDiscovery
 import Bootstrap::Parse::Literals
 import Bootstrap::Parse::Tokenizer
 import Bootstrap::Resolve::GetType
@@ -60,25 +61,25 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Conversions
 
 
-fun dumpTokens(ts: List<Token>, out) =>
+fun dumpTokens(ts: List<Token>, out: String): String =>
   fold(ts, out, (a, x) => a + kindName(x.kind) + "|"
         + String(x.indent) + "|"
         + String(x.line) + "|"
         + String(x.col) + "|"
         + x.text + "\n")
 
-fun tokensMode(text): (out: System::String, code: System::Int)
+fun tokensMode(text: String): (out: System::String, code: System::Int)
   ret (dumpTokens(tokenize(text), ""), 0)
 
 # hash6 mode: each stdin line `file|line|col` prints its hash6 — diffed
 # against the Python LineRef.hash6 by tests/test_bootstrap_hash6.py.
-fun hash6Mode(text): (out: System::String, code: System::Int)
+fun hash6Mode(text: String): (out: System::String, code: System::Int)
   ret (hash6Lines(splitLines(text), ""), 0)
 
-fun hash6Lines(lines: List<System::String>, out) =>
+fun hash6Lines(lines: List<System::String>, out: String): String =>
   fold(lines, out, (a, x) => hash6Line(x, a))
 
-fun hash6Line(line, out)
+fun hash6Line(line: String, out: String): String
   let p1 = System::findByte(line, '|', 0)
   let p2 = p1 < 0 ? -1 : System::findByte(line, '|', p1 + 1)
   if p2 < 0
@@ -92,22 +93,22 @@ fun hash6Line(line, out)
 
 # sha1 mode: each stdin line prints its sha1 hexdigest — diffed against
 # hashlib.sha1 by tests/test_bootstrap_sha1.py (irMangle's struct hashing).
-fun sha1Mode(text): (out: System::String, code: System::Int)
+fun sha1Mode(text: String): (out: System::String, code: System::Int)
   ret (sha1Lines(splitLines(text), ""), 0)
 
 # Empty segments are skipped: splitLines yields a trailing one after the
 # final newline, which must not hash.
-fun sha1Lines(lines: List<System::String>, out) =>
+fun sha1Lines(lines: List<System::String>, out: String): String =>
   fold(lines, out, (a, x) => length(x) == 0 ? a : a + sha1Hex(x) + "\n")
 
 # toml mode: parse a manifest on stdin and print one normalised line per
 # entry — `key=v1,v2` — for diffing against Python's tomllib
 # (tests/test_bootstrap_toml.py). Errors print `error:<line>:<message>`.
-fun tomlMode(text): (out: String, code: Int) => match(parseToml(text))
+fun tomlMode(text: String): (out: String, code: Int) => match(parseToml(text))
   (ok: TomlOk)   => (tomlDump(ok.entries, ""), 0)
   (e: TomlErr)   => ("error:" + String(e.tomlLine) + ":" + e.tomlMessage + "\n", 1)
 
-fun tomlDump(es: List<TomlEntry>, out: String) =>
+fun tomlDump(es: List<TomlEntry>, out: String): String =>
   fold(es, out, (a, x) => a + x.key + "=" + join(x.values, ",") + "\n")
 
 # libs mode: print every library discoverable on YAFL_PATH, one per line as
@@ -122,10 +123,10 @@ fun libsMode(): (out: String, code: Int) => match(discoverLibraries(searchPaths(
   (e: LibsErr) => ("error:" + e.libsWhy + "\n", 1)
   (ok: LibsOk) => (libsDump(sortLibs(ok.libsFound), ""), 0)
 
-fun sortLibs(ls: List<Library>) => sortBy(ls, (a, b) =>
+fun sortLibs(ls: List<Library>): List<Library> => sortBy(ls, (a, b) =>
                                      a.libManifest.libName < b.libManifest.libName)
 
-fun libsDump(ls: List<Library>, out: String) =>
+fun libsDump(ls: List<Library>, out: String): String =>
   fold(ls, out, (a, x) => a
       + x.libManifest.libName + "|"
       + join(x.libManifest.libNamespaces, ",") + "|"
@@ -135,7 +136,7 @@ fun libsDump(ls: List<Library>, out: String) =>
 # libsfor mode: parse the source on stdin and print which libraries its
 # imports would pull in, one name per line. This is the end-to-end check that
 # `import System::Test` RESOLVES — the capability the port lacked entirely.
-fun libsForMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
+fun libsForMode(text: String): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
                            + ": " + f.msg + "\n", 1)
   (stmts: List<PStmt>) => libsForStmts(stmts)
@@ -181,18 +182,18 @@ fun libsFrontier(frontier: List<PStmt>, idx: List<NsEntry>,
 # block, so a scan of the top-level list finds none. `stmtImports` is the
 # accessor, and reading it here is what compiler.py's `_candidate_namespaces`
 # does with `st.imports.imports`.
-fun declaredImports(stmts: List<PStmt>) => importsOfStmts(stmts, List())
+fun declaredImports(stmts: List<PStmt>): List<String> => importsOfStmts(stmts, List())
 
-fun importsOfStmts(ss: List<PStmt>, acc: List<String>) =>
+fun importsOfStmts(ss: List<PStmt>, acc: List<String>): List<String> =>
   fold(ss, acc, (a, x) => importPaths(stmtImports(x), a))
 
-fun unescMode(text): (out: String, code: Int)
+fun unescMode(text: String): (out: String, code: Int)
   ret (unescDump(splitLines(text), ""), 0)
 
-fun unescDump(lines: List<String>, out) =>
+fun unescDump(lines: List<String>, out: String): String =>
   fold(lines, out, (a, x) => unescLine(x, a))
 
-fun unescLine(line, out)
+fun unescLine(line: String, out: String): String
   let u = unescapeString(line)
   ret out + "in=" + String(length(line))
               + " out=" + String(length(u.uText)) + " err=" + u.uErr + " val=" + u.uText + "\n"
@@ -202,13 +203,13 @@ fun unescLine(line, out)
 #   uid <spec>
 #   merge <spec> ;; <spec>
 #   bind <declared-entries> <supplied-names>
-fun specsMode(text): (out: String, code: Int)
+fun specsMode(text: String): (out: String, code: Int)
   ret (specLines(splitLines(text), ""), 0)
 
-fun specLines(lines: List<String>, out) =>
+fun specLines(lines: List<String>, out: String): String =>
   fold(lines, out, (a, x) => specLine(x, a))
 
-fun specLine(line, out)
+fun specLine(line: String, out: String): String
   if line == ""
     ret out
   let sp = findByte(line, ' ', 0)
@@ -218,7 +219,7 @@ fun specLine(line, out)
   let rest = slice(line, sp + 1, length(line))
   ret out + evalCase(op, rest) + "\n"
 
-fun evalCase(op, rest)
+fun evalCase(op: String, rest: String): String
   if op == "uid"
     ret parseSpecText(rest) |> uidOf
   if op == "bind"
@@ -227,14 +228,14 @@ fun evalCase(op, rest)
     ret mergeCase(rest)
   ret "?"
 
-fun uidOf(r: Spec|None) => match(r)
+fun uidOf(r: Spec|None): String => match(r)
   (s2: Spec) => uid(s2) == "" ? "-" : uid(s2)
   ()         => "!"
 
 # merge L ;; R — the result's uid ("NONE" when nothing merges) and whether
 # any contradiction came back. No program, so no placeholder is in scope and
 # nothing is bindable.
-fun mergeCase(rest)
+fun mergeCase(rest: String): String
   let bar = indexOf(rest, " ;; ", 0)
   if bar < 0
     ret "!"
@@ -246,7 +247,7 @@ fun mergeCase(rest)
     ()         => "NONE"
   ret res + (isEmpty(m.moErrs) ? "|ok" : "|err")
 
-fun bindCase(rest)
+fun bindCase(rest: String): String
   let bar = indexOf(rest, " ;; ", 0)
   if bar < 0
     ret "!"
@@ -256,16 +257,16 @@ fun bindCase(rest)
     (b2: List<Int>) => joinInts(b2, "")
     ()              => "NONE"
 
-fun joinInts(is: List<Int>, acc) =>
+fun joinInts(is: List<Int>, acc: String): String =>
   fold(is, acc, (a, x) => a + (a == "" ? "" : ",") + String(x))
     |> (r) => r == "" ? "()" : r
 
-fun splitNames(s) => map(split(s, ","), (n) => n == "_" ? "" : n)
+fun splitNames(s: String): List<String> => map(split(s, ","), (n) => n == "_" ? "" : n)
 
 # resolve mode: parse the source on stdin, build the statement index, then
 # answer the queries that follow a "?" line — `data <name>` / `type <name>` —
 # printing `count|scope|uniquename,...` for diffing against pyast/resolver.py.
-fun resolveMode(text): (out: String, code: Int)
+fun resolveMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
   if cut < 0
     ret ("no query section\n", 1)
@@ -276,12 +277,12 @@ fun resolveMode(text): (out: String, code: Int)
     (stmts: List<PStmt>) => (answerAll(buildStatements(stmts),
                                        splitLines(queries)), 0)
 
-fun answerAll(idx, qs): String => answerLoop(idx, qs, "")
+fun answerAll(idx: Statements, qs: List<String>): String => answerLoop(idx, qs, "")
 
-fun answerLoop(idx, qs: List<String>, out) =>
+fun answerLoop(idx: Statements, qs: List<String>, out: String): String =>
   fold(qs, out, (a, x) => answerOne(idx, x, a))
 
-fun answerOne(idx, q, out)
+fun answerOne(idx: Statements, q: String, out: String): String
   if q == ""
     ret out
   let sp = findByte(q, ' ', 0)
@@ -297,12 +298,12 @@ fun answerOne(idx, q, out)
 
 # Count and names from ONE walk (the no-length ruling: the count rides the
 # traversal that already exists for the names).
-fun foundLine(fs: List<Found>, n, acc) =>
+fun foundLine(fs: List<Found>, n: Int, acc: String): String =>
   fold(fs, (n = n, acc = acc),
        (st, x) => (n = st.n + 1, acc = st.acc + (st.acc == "" ? "" : ",") + x.fName))
     |> (r) => String(r.n) + "|" + r.acc
 
-fun convertMode(text): (out: String, code: Int)
+fun convertMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
   if cut < 0
     ret ("no query section\n", 1)
@@ -313,14 +314,14 @@ fun convertMode(text): (out: String, code: Int)
     (stmts: List<PStmt>) => (convertAll(rootResolver(stmts),
                                         splitLines(cases)), 0)
 
-fun convertAll(r, cs): String => convertLoop(r, cs, "")
+fun convertAll(r: Resolver, cs: List<String>): String => convertLoop(r, cs, "")
 
-fun convertLoop(r, cs: List<String>, out) =>
+fun convertLoop(r: Resolver, cs: List<String>, out: String): String =>
   fold(cs, out, (a, x) => convertOne(r, x, a))
 
 # `SOURCE ;; TARGET` → Y when representing the source value as the target needs
 # a representation change, N when it does not.
-fun convertOne(r, c, out)
+fun convertOne(r: Resolver, c: String, out: String): String
   if c == ""
     ret out
   let bar = indexOf(c, " ;; ", 0)
@@ -330,7 +331,7 @@ fun convertOne(r, c, out)
   let b = parseSpecText(slice(c, bar + 4, length(c)))
   ret out + (needsConversion(r, a, b) ? "Y" : "N") + "\n"
 
-fun assignMode(text): (out: String, code: Int)
+fun assignMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
   if cut < 0
     ret ("no query section\n", 1)
@@ -341,12 +342,12 @@ fun assignMode(text): (out: String, code: Int)
     (stmts: List<PStmt>) => (assignAll(rootResolver(stmts),
                                        splitLines(cases)), 0)
 
-fun assignAll(r, cs): String => assignLoop(r, cs, "")
+fun assignAll(r: Resolver, cs: List<String>): String => assignLoop(r, cs, "")
 
-fun assignLoop(r, cs: List<String>, out) =>
+fun assignLoop(r: Resolver, cs: List<String>, out: String): String =>
   fold(cs, out, (a, x) => assignOne(r, x, a))
 
-fun assignOne(r, c, out)
+fun assignOne(r: Resolver, c: String, out: String): String
   if c == ""
     ret out
   let bar = indexOf(c, " ;; ", 0)
@@ -358,29 +359,29 @@ fun assignOne(r, c, out)
 
 # The three-valued answer, spelled T / F / ? — `?` is UNDECIDED, and the
 # contract cares about it as much as about T and F.
-fun assignAnswer(r, a: Spec|None, b: Spec|None) => match(a, b)
+fun assignAnswer(r: Resolver, a: Spec|None, b: Spec|None): String => match(a, b)
   (sa: Spec, sb2: Spec) => triStr(assignableEq(r, sa, sb2))
   ()                    => "!"
 
-fun triStr(x: Tri) => match(x)
+fun triStr(x: Tri): String => match(x)
   (b: Bool) => b ? "T" : "F"
   ()        => "?"
 
 # converge mode: run the compile fixpoint, then dump the CONVERGED tree. The
 # same dump the `ast` mode emits, so the contract is a straight diff against the
 # Python compiler's converged AST — the whole of inference, checked at once.
-fun convergeMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
+fun convergeMode(text: String): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
                            + ": " + f.msg + "\n", 1)
   (stmts: List<PStmt>) => convergeDump(converge(stmts))
 
-fun convergeDump(c): (out: String, code: Int) => match(c)
+fun convergeDump(c: Converged): (out: String, code: Int) => match(c)
   (ok: CvOk)       => (dumpProgram(ok.cvStatements), 0)
   (d: CvDiverged)  => (printedDiagnostics(d.cvErrs), 2)
 
 # passes mode: just the pass COUNT, so the contract can pin that the port takes
 # the same number of iterations to settle as Python does.
-fun passesMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
+fun passesMode(text: String): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error\n", 1)
   (stmts: List<PStmt>) => match(converge(stmts))
     (ok: CvOk)      => (String(ok.cvPasses) + "\n", 0)
@@ -388,7 +389,7 @@ fun passesMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
 
 # check mode: parse, converge, run the post-convergence diagnostic phases and
 # print sorted(set(errors)) — the check contract diffs this byte for byte.
-fun checkMode(text, enabledWarnings: Set<String>): (out: String, code: Int) => match(parseProgram(text, "x"))
+fun checkMode(text: String, enabledWarnings: Set<String>): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error\n", 1)
   (stmts: List<PStmt>) => match(converge(stmts))
     (ok: CvOk)      => (checkOutput(ok.cvStatements, enabledWarnings), 0)
@@ -403,7 +404,7 @@ fun checkOutput(stmts0: List<PStmt>, enabledWarnings: Set<String>): String
     (ok: CvOk)      => checkedOutput(ok.cvStatements, enabledWarnings)
     (dv: CvDiverged) => printedDiagnostics(dv.cvErrs)
 
-fun checkedOutput(stmts, enabledWarnings: Set<String>): String
+fun checkedOutput(stmts: List<PStmt>, enabledWarnings: Set<String>): String
   let r = rootResolver(stmts)
   let d = collectDiagnostics(stmts, r, enabledWarnings, true)
   if !isEmpty(d.dFails)
@@ -418,7 +419,7 @@ fun checkedOutput(stmts, enabledWarnings: Set<String>): String
 # unresolved-generic-call guard — then dumps the monomorphised tree. Errors
 # from either generics phase print as sorted(set(errors)) instead, so the
 # polymorphic-recursion messages are pinned by the same contract.
-fun genericsMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
+fun genericsMode(text: String): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error\n", 1)
   (stmts: List<PStmt>) => match(converge(stmts))
     (ok: CvOk)      => genericsOutput(ok.cvStatements)
@@ -447,7 +448,7 @@ fun genericsDumpB(stmts0: List<PStmt>): (out: String, code: Int)
     (ok: CvOk)       => genericsDump2(ok.cvStatements)
     (dv: CvDiverged) => (printedDiagnostics(dv.cvErrs), 2)
 
-fun genericsDump2(stmts): (out: String, code: Int)
+fun genericsDump2(stmts: List<PStmt>): (out: String, code: Int)
   let it = convertGenericToConcrete(eraseFieldNames(stmts))
   if !isEmpty(it.errors)
     ret (printedDiagnostics(it.errors), 0)
@@ -480,7 +481,7 @@ class [final] GatedResult(grRes: PmRes, grWarns: Set<PErr>)
 # parseMulti, not parseProgram: a `#FILE#`-marked stream parses per part in
 # canonical (name-sorted) order, as compiler.py's __tokenize_and_parse does. A
 # plain single file is unchanged (parseMulti falls back to one-part parse).
-fun postmonoRes(text): PmRes => match(parseMulti(text))
+fun postmonoRes(text: String): PmRes => match(parseMulti(text))
   (stmts: List<PStmt>) => match(converge(stmts))
     (ok: CvOk)      => postmonoRes2(ok.cvStatements)
     (d: CvDiverged) => PmText(printedDiagnostics(d.cvErrs), 2)
@@ -512,7 +513,7 @@ fun postmonoRes3b(stmts0: List<PStmt>): PmRes
     (ok: CvOk)       => postmonoRes4(ok.cvStatements)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
-fun postmonoRes4(stmts): PmRes
+fun postmonoRes4(stmts: List<PStmt>): PmRes
   let it = convertGenericToConcrete(eraseFieldNames(stmts))
   if !isEmpty(it.errors)
     ret PmText(printedDiagnostics(it.errors), 0)
@@ -532,14 +533,14 @@ fun postmonoRes4(stmts): PmRes
         : PmText(printedDiagnostics(errs), 1)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
-fun postmonoMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun postmonoMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => (dumpProgram(ok.pmStmts), 0)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
 # tail mode: postmono, then lambda_lift → hoist_nested → tail_loop — the
 # driver's exact order (compiler.py:602-611). Tail errors print as
 # sorted(set(errors)).
-fun tailMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun tailMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => tailStageDump(ok.pmStmts)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
@@ -552,7 +553,7 @@ fun tailStageDump(stmts: List<PStmt>): (out: String, code: Int)
 # inline mode: the tail pipeline, then the AST inliner to fixpoint — the
 # driver's compiler.py:612 (optimisation level does not affect this pass;
 # the contract pins -O1, the bootstrap's own build level).
-fun inlineMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun inlineMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => inlineStageDump(ok.pmStmts)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
@@ -564,7 +565,7 @@ fun inlineStageDump(stmts: List<PStmt>): (out: String, code: Int)
 
 # literals mode: inline, then string and bigint literal hoisting — the
 # driver's compiler.py:613-614.
-fun literalsMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun literalsMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => literalsStageDump(ok.pmStmts)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
@@ -577,7 +578,7 @@ fun literalsStageDump(stmts: List<PStmt>): (out: String, code: Int)
 
 # lazy mode: literals, then the [lazy] forward-ref check (errors print
 # sorted) and the deferred-init lowering — driver compiler.py:618-624.
-fun lazyMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun lazyMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => lazyStageDump(ok.pmStmts)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
@@ -594,7 +595,7 @@ fun lazyStageDump(stmts: List<PStmt>): (out: String, code: Int)
 # lambdas mode: lazy, then closure conversion — every LambdaExpression
 # becomes a top-level function (or a [final] closure class + constructor call
 # when it captures) — driver compiler.py:625.
-fun lambdasMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun lambdasMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => lambdasStageDump(ok.pmStmts)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
@@ -610,7 +611,7 @@ fun lambdasStageDump(stmts: List<PStmt>): (out: String, code: Int)
 
 # simple mode: lambdas, then flat-struct lowering — qualifying classes become
 # bare tuples + free functions — driver compiler.py:626.
-fun simpleMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun simpleMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => simpleStageDump(ok.pmStmts)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
@@ -624,7 +625,7 @@ fun simpleStageDump(stmts: List<PStmt>): (out: String, code: Int)
     ? (dumpProgram(lowerSimpleClasses(convertLambdasToFunctions(lowerLazyLets(lowered)))), 0)
     : (printedDiagnostics(fwd), 0)
 
-fun exitsMode(text): (out: String, code: Int) => match(postmonoRes(text))
+fun exitsMode(text: String): (out: String, code: Int) => match(postmonoRes(text))
   (ok: PmOk)   => exitsStageDump(ok.pmStmts)
   (tx: PmText) => (tx.pmOut, tx.pmCode)
 
@@ -640,13 +641,13 @@ fun exitsStageDump(stmts: List<PStmt>): (out: String, code: Int)
 
 # yafl.h is the runtime ABI baseline — the entrypoint references it — so it is
 # always included and loaded libraries append their own.
-fun baseHeaders() => prepend("yafl.h", List())
+fun baseHeaders(): List<String> => prepend("yafl.h", List())
 
 # The pipeline over an assembled statement set — compile_project's
 # __iterate_and_compile — to C text, or the printed diagnostics.
 # `layers`: the program's statements, one list per library in dependency
 # order and the program's own last (#136; __iterate_and_compile).
-fun cModeConverge(layers: List<List<PStmt>>, owners: List<Owner>, optLevel, profile,
+fun cModeConverge(layers: List<List<PStmt>>, owners: List<Owner>, optLevel: Int, profile: Bool,
                   headers: List<System::String>,
                   enabledWarnings: Set<String>, inl: OptimiserOptions): (outs: List<String>, code: Int, warns: String)
   let gr = timed("compile", "converge+mono", () => convergeToPostmono(layers, owners, enabledWarnings))
@@ -671,7 +672,7 @@ fun [tail] convergeLayers(layers: List<List<PStmt>>, base: RRoot|None,
 # code the stage dumps give the same text: they compare it with compiler.py's
 # stage helpers, which return diagnostics as the dump. main.py exits 1 for any
 # compile error.
-fun noProgramCode(code: Int) => code == 0 ? 1 : code
+fun noProgramCode(code: Int): Int => code == 0 ? 1 : code
 
 # ── analysis ─────────────────────────────────────────────────────────────────
 # The front end on a program's layers, as data (#26): the converged program
@@ -754,7 +755,7 @@ fun convergeToPostmono(layers: List<List<PStmt>>, owners: List<Owner>,
 # imposes the identical order (compiler.py __tokenize_and_parse); statement
 # order IS emission order, so without this the two compilers agree only by the
 # caller's good manners. Names are unique within a stream.
-fun parseMulti(text)
+fun parseMulti(text: String): None|List<PStmt>
   if !startsWith(text, "#FILE# ")
     ret parseSingle(text)
   ret parseSorted(collectParts(text, 0, Dict()))
@@ -764,17 +765,17 @@ fun parseMulti(text)
 # library it references discovered on the search path, loaded and pruned to
 # the namespaces it reaches.
 
-fun projectMode(text, optLevel, profile,
+fun projectMode(text: String, optLevel: Int, profile: Bool,
                 enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String) => match(parseMulti(text))
   (stmts: List<PStmt>) => projectCompile(stmts, optLevel, profile, enabledWarnings)
   ()                   => (prepend("parse error\n", List()), 1, "")
 
-fun projectTestMode(text, optLevel, profile,
+fun projectTestMode(text: String, optLevel: Int, profile: Bool,
                     enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String) => match(parseMulti(text))
   (stmts: List<PStmt>) => testCompile(stmts, optLevel, profile, enabledWarnings)
   ()                   => (prepend("parse error\n", List()), 1, "")
 
-fun projectCompile(user, optLevel, profile,
+fun projectCompile(user: List<PStmt>, optLevel: Int, profile: Bool,
                    enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
   ret projectBuild(user, List(), optLevel, profile, enabledWarnings, optimiserDefaults)
     |> (b) => (b.pbOuts, b.pbCode, b.pbWarns)
@@ -786,7 +787,7 @@ class [final] ProjectBuild(pbOuts: List<String>, pbCode: Int, pbWarns: String,
                            pbSpec: LinkSpec|None)
 
 # `extra` is compile_project's `lib_paths`: searched BEFORE YAFL_PATH.
-fun projectBuild(user, extra: List<String>, optLevel, profile,
+fun projectBuild(user: List<PStmt>, extra: List<String>, optLevel: Int, profile: Bool,
                  enabledWarnings: Set<String>, inl: OptimiserOptions): ProjectBuild
   ret match(timed("compile", "libraries", () => loadProject(user, extra)))
     (why: String)      => ProjectBuild(list1("error:" + why + "\n"), 1, "", None)
@@ -804,7 +805,7 @@ fun projectBuild(user, extra: List<String>, optLevel, profile,
 # ("yafl.h",) + tuple(h for h in link_spec.headers if h != "yafl.h") — yafl.h is
 # the ABI baseline and must lead, and must not appear twice if a manifest also
 # declares it (the shipped System library does).
-fun projectHeaders(spec: LinkSpec) => concat(baseHeaders(),
+fun projectHeaders(spec: LinkSpec): List<String> => concat(baseHeaders(),
                                              filter(spec.specHeaders, (h) => h != "yafl.h"))
 
 # compile_project RETURNS the LinkSpec alongside the C — the caller needs the
@@ -812,7 +813,7 @@ fun projectHeaders(spec: LinkSpec) => concat(baseHeaders(),
 # once its native artefacts have been extracted. `project` writes C to stdout,
 # so the spec gets its own mode over the same input rather than being computed
 # and thrown away.
-fun linkSpecMode(text): (out: String, code: Int) => match(parseMulti(text))
+fun linkSpecMode(text: String): (out: String, code: Int) => match(parseMulti(text))
   (stmts: List<PStmt>) => linkSpecFor2(stmts)
   ()                   => ("parse error\n", 1)
 
@@ -880,7 +881,7 @@ fun placedProject(pr: ProjectLoad, user: List<PStmt>,
 fun listedNamespaces(idx: List<NsEntry>): Dict<String, String> =>
   fold(idx, Dict<String, String>(), (d, e) => put(d, e.nsName, e.nsLib.libManifest.libName))
 
-fun libraryOwner(l: Library) => Owner(l.libManifest.libName, Set(l.libManifest.libNamespaces))
+fun libraryOwner(l: Library): Owner => Owner(l.libManifest.libName, Set(l.libManifest.libNamespaces))
 
 # ── namespace pruning ────────────────────────────────────────────────────────
 # Ported from compiler.py `_referenced_namespaces_only`: the library statements
@@ -901,11 +902,11 @@ fun referencedNamespacesOnly(libs: List<List<PStmt>>, user: List<PStmt>,
   let reached = reachNamespaces(concat(user, homeless), homed, Set(owned), Set())
   ret map(libs, (lib) => filter(lib, (st) => isReachedHome(homeOf(stmtName(st), owned), reached)))
 
-fun isReachedHome(ns: String, reached: Set<String>) => ns == "" || contains(reached, ns)
+fun isReachedHome(ns: String, reached: Set<String>): Bool => ns == "" || contains(reached, ns)
 
 # Of two owned namespaces both prefixing a name, one prefixes the other: the
 # longer is the one that starts with the shorter.
-fun homeOf(name, owned: List<String>) => fold(owned, "", (best, ns) =>
+fun homeOf(name: String, owned: List<String>): String => fold(owned, "", (best, ns) =>
   startsWith(name, ns + "::") && (best == "" || startsWith(ns, best + "::")) ? ns : best)
 
 # NOT [tail]: the recursion sits under a ternary, and the depth is a chain of
@@ -942,11 +943,11 @@ fun libDeps(x: Loaded, idx: List<NsEntry>): List<String>
     |> (ns) => fold(ns, Set<String>(), (acc, n) => libDepAdd(acc, nsLookup(idx, n), x.ldLib))
     |> (roots) => sort(roots)
 
-fun libDepAdd(acc: Set<String>, owner: Library|None, self: Library) => match(owner)
+fun libDepAdd(acc: Set<String>, owner: Library|None, self: Library): Set<String> => match(owner)
   (lib: Library) => lib.libRoot == self.libRoot ? acc : add(acc, lib.libRoot)
   ()             => acc
 
-fun depsOf(deps: Dict<String, List<String>>, x: Loaded) => get(deps, x.ldLib.libRoot) ?? List()
+fun depsOf(deps: Dict<String, List<String>>, x: Loaded): List<String> => get(deps, x.ldLib.libRoot) ?? List()
 
 fun [tail] orderLayers(remaining: List<Loaded>, deps: Dict<String, List<String>>,
                        placed: Set<String>, out: List<Loaded>): List<Loaded>|String
@@ -997,7 +998,7 @@ fun projectRounds(frontier: List<PStmt>, idx: List<NsEntry>,
 fun parseLibraries(ls: List<Library>, acc: List<List<PStmt>>): List<List<PStmt>>|LoadErrors =>
   foldWhile<Library, List<List<PStmt>>|LoadErrors>(ls, acc, parseLibrary, (a) => a !is LoadErrors)
 
-fun parseLibrary(acc: List<List<PStmt>>|LoadErrors, l: Library) => match(acc)
+fun parseLibrary(acc: List<List<PStmt>>|LoadErrors, l: Library): LoadErrors|List<List<PStmt>> => match(acc)
   (done: List<List<PStmt>>) => match(parseUnits(l.libSources))
     (pe: LoadErrors)    => pe
     (stmts: List<PStmt>) => append(done, stmts)
@@ -1020,7 +1021,7 @@ fun unitsLoop(ss: List<LibSource>, acc: List<PStmt>, errs: Set<PErr>): List<PStm
   fold(ss, (acc = acc, errs = errs), unitsLoopStep)
     |> (r) => isEmpty(r.errs) ? r.acc : LoadErrors(r.errs)
 
-fun unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource) => match(parseProgram(x.libText, x.libFileName))
+fun unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource): (acc: List<PStmt>, errs: Set<PErr>) => match(parseProgram(x.libText, x.libFileName))
   (f: PFail) => (acc = st.acc,
     errs = union(st.errs, Set(map(failuresOf(f),
         (e) => PErr(PLine(x.libFileName, e.line, e.col, e.len), e.msg)))))
@@ -1037,7 +1038,7 @@ fun unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource) => matc
 # referencing `System::Test::run` is itself what pulls the System::Test library
 # in through the namespace worklist, exactly as it does in Python.
 
-fun testCompile(stmts: List<PStmt>, optLevel, profile,
+fun testCompile(stmts: List<PStmt>, optLevel: Int, profile: Bool,
                 enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
   ret match(testProgram(stmts))
     (why: String)        => (list1(why), 1, "")
@@ -1066,10 +1067,10 @@ fun testRegistered(stmts: List<PStmt>, tests: List<PsFun>): List<PStmt>|String
     (f: PFail)         => printedDiagnostics(Set(list1(PErr(
         syntheticLine("$test_main.yafl", f.line, f.col), f.msg))))
 
-fun testFunsOf(sts: List<PStmt>, b: List<PsFun>) =>
+fun testFunsOf(sts: List<PStmt>, b: List<PsFun>): List<PsFun> =>
   fold(sts, b, testFunsOfStep)
 
-fun testFunsOfStep(a: List<PsFun>, x: PStmt) => match(x)
+fun testFunsOfStep(a: List<PsFun>, x: PStmt): List<PsFun> => match(x)
   (f: PsFun) => hasAttr(f.fAttrs, "test")
     ? append(a, f)
     : a
@@ -1077,10 +1078,10 @@ fun testFunsOfStep(a: List<PsFun>, x: PStmt) => match(x)
 
 # The user's own main is IGNORED under --test, not an error: you want to test a
 # program that has one. Matched as WRITTEN, before types resolve.
-fun dropSourceMains(sts: List<PStmt>, b: List<PStmt>) =>
+fun dropSourceMains(sts: List<PStmt>, b: List<PStmt>): List<PStmt> =>
   fold(sts, b, (a, x) => isSourceMain(x) ? a : append(a, x))
 
-fun isSourceMain(st) => match(st)
+fun isSourceMain(st: PStmt): Bool => match(st)
   (f: PsFun) => bareOfUnique(f.fName) == "main"
                 && isEmpty(flattenParams(f.fParams))
   (o: PStmt) => false
@@ -1092,9 +1093,9 @@ fun isSourceMain(st) => match(st)
 # loop's iteration limit at roughly ninety tests. Chunk size and the BALANCED
 # concat must match the Python side exactly or the two compilers emit
 # different C for the same input.
-fun testRegistryChunk() => 16
+fun testRegistryChunk(): Int => 16
 
-fun testRegistrySource(tests: List<PsFun>)
+fun testRegistrySource(tests: List<PsFun>): String
   let chunks = emitChunks(tests, 0, "namespace Yafl::TestMain\n\n")
   ret (chunks.out
         + "fun main(): System::Int\n  ret System::Test::run("
@@ -1103,13 +1104,13 @@ fun testRegistrySource(tests: List<PsFun>)
 # take/drop the list a chunk at a time — the same shape as the Python side's
 # slice loop, rather than a hand-rolled index/wrap state machine (whose first
 # version never closed a chunk that filled exactly).
-fun [tail] emitChunks(ts: List<PsFun>, k,
+fun [tail] emitChunks(ts: List<PsFun>, k: Int,
                       out: String): (out: String, n: Int) => isEmpty(ts) && k > 0
   ? (out = out, n = k)
   : emitChunks(drop(ts, testRegistryChunk()), k + 1,
                out + emitOneChunk(take(ts, testRegistryChunk()), k))
 
-fun emitOneChunk(chunk: List<PsFun>, k: Int)
+fun emitOneChunk(chunk: List<PsFun>, k: Int): String
   let rows = chunkRows(chunk)
   ret "fun _cases" + String(k) + "(): System::Containers::List<System::Test::TestCase>\n"
     + "  let b0 = System::Containers::List<System::Test::TestCase>()\n"
@@ -1117,12 +1118,12 @@ fun emitOneChunk(chunk: List<PsFun>, k: Int)
     + "  ret b" + String(rows.i) + "\n\n"
 
 # The chunk's rows, and how many there are — the last binding is b<count>.
-fun chunkRows(ts: List<PsFun>) =>
+fun chunkRows(ts: List<PsFun>): (out: String, i: Int) =>
   fold(ts, (out = "", i = 0), (st, x) => (out = st.out + testRegistryRow(x, st.i), i = st.i + 1))
 
 # BALANCED, not right-nested: a linear nest would reintroduce the same
 # one-link-per-pass dependency at chunk granularity.
-fun joinChunks(lo, hi) => hi - lo == 1
+fun joinChunks(lo: Int, hi: Int): String => hi - lo == 1
   ? "_cases" + String(lo) + "()"
   : "System::Containers::concat<System::Test::TestCase>("
     + joinChunks(lo, lo + (hi - lo) / 2) + ", "
@@ -1131,7 +1132,7 @@ fun joinChunks(lo, hi) => hi - lo == 1
 # The file column is the unit's BASENAME, as Python's
 # `Path(fn.line_ref.filename).name` — the unit name is the path relative to the
 # project root, so in a sub-directory the two differ.
-fun testRegistryRow(f: PsFun, i)
+fun testRegistryRow(f: PsFun, i: Int): String
   let q = simpleName(f.fName)
   ret "  let b" + String(i + 1)
     + " = System::Containers::append<System::Test::TestCase>(b" + String(i)
@@ -1144,14 +1145,14 @@ fun testRegistryRow(f: PsFun, i)
 # backslash and quote; newline, which would otherwise end the literal; and
 # every other control byte as \u{x}, since an expected stdout may hold tabs
 # or carriage returns. Mirrors compiler.py's esc.
-fun escapeForSource(s): String => escLoop(s, 0, "")
+fun escapeForSource(s: String): String => escLoop(s, 0, "")
 
-fun [tail] escLoop(s, at, acc): String
+fun [tail] escLoop(s: String, at: Int, acc: String): String
   if at >= length(s)
     ret acc
   ret escLoop(s, at + 1, acc + escByte(byteAt(s, at)))
 
-fun escByte(c)
+fun escByte(c: Int32): String
   if c == '\\'
     ret "\\\\"
   if c == '"'
@@ -1163,7 +1164,7 @@ fun escByte(c)
   ret asciiToString(c)
 
 # A shape of `[test]` check() will reject still gets a row; its error is reported.
-fun testDescriptionOf(f: PsFun) => match(testAttrParts(attrValueOf(f.fAttrs, "test")))
+fun testDescriptionOf(f: PsFun): String => match(testAttrParts(attrValueOf(f.fAttrs, "test")))
   (ta: TestAttr) => ta.taDescription
   ()             => ""
 
@@ -1174,15 +1175,15 @@ fun expectedStdoutSource(f: PsFun): String => match(testAttrParts(attrValueOf(f.
     ()            => "System::None"
   ()             => "System::None"
 
-fun parseSingle(text): List<PStmt>|None => match(parseProgram(text, "x"))
+fun parseSingle(text: String): List<PStmt>|None => match(parseProgram(text, "x"))
   (fp: PFail)          => None
   (stmts: List<PStmt>) => stmts
 
 # Each part: `#FILE# <name>\n` then content up to the next marker (markers
 # sit at line starts — search for `\n#FILE# `). Collected first, parsed after,
 # so the parse can run in name order rather than stream order.
-fun [tail] collectParts(text, at,
-                        acc)
+fun [tail] collectParts(text: String, at: Int,
+                        acc: Dict<String, String>): Dict<String, String>
   let nameEnd = findByte(text, '\n', at + 7)
   if nameEnd < 0
     ret acc
@@ -1192,22 +1193,22 @@ fun [tail] collectParts(text, at,
   let acc2 = put(acc, name, slice(text, nameEnd + 1, contentEnd))
   ret nextMark < 0 ? acc2 : collectParts(text, nextMark + 1, acc2)
 
-fun parseSorted(parts: Dict<String, String>)
+fun parseSorted(parts: Dict<String, String>): None|List<PStmt>
   ret parseInOrder(sort(keys(parts)), parts, List())
 
 fun parseInOrder(ns: List<String>, parts: Dict<String, String>,
                  acc: List<PStmt>): List<PStmt>|None =>
   foldSome(ns, acc, (a, n) => parsePart(a, n, parts))
 
-fun parsePart(acc: List<PStmt>, n: String, parts: Dict<String, String>) => match(parseProgram(partText(parts, n), n))
+fun parsePart(acc: List<PStmt>, n: String, parts: Dict<String, String>): None|List<PStmt> => match(parseProgram(partText(parts, n), n))
   (fp: PFail)          => None
   (stmts: List<PStmt>) => concat(acc, stmts)
 
-fun partText(parts: Dict<String, String>, name: String) => match(get(parts, name))
+fun partText(parts: Dict<String, String>, name: String): String => match(get(parts, name))
   (t2: String) => t2
   ()           => ""   # unreachable: the name came from keys(parts)
 
-fun cStage(stmts: List<PStmt>, optLevel, profile,
+fun cStage(stmts: List<PStmt>, optLevel: Int, profile: Bool,
            headers: List<System::String>, inl: OptimiserOptions): (outs: List<String>, code: Int)
   let tl = timed("lower", "lift+hoist+tail", () => stmts
     |> liftCapturedCalls
@@ -1233,9 +1234,9 @@ fun cStage(stmts: List<PStmt>, optLevel, profile,
 # __is_main_function: the name must contain a NAMESPACED "::main@" (a bare
 # `main` in no namespace is not a main), the return type must be the bigint
 # builtin, and the parameter tuple must be empty.
-fun cFindMain(ss: List<PStmt>) => firstSome(ss, mainNameOf)
+fun cFindMain(ss: List<PStmt>): None|String => firstSome(ss, mainNameOf)
 
-fun mainNameOf(st: PStmt) => match(st)
+fun mainNameOf(st: PStmt): None|String => match(st)
   (f: PsFun) => cIsMainFunction(f) ? f.fName : None
   (o: PStmt) => None
 
@@ -1248,12 +1249,12 @@ fun cIsMainFunction(f: PsFun): Bool
     (tp: STuple) => isEmpty(tp.stEntries)
     (o: Spec)    => false
 
-fun cIsBigintRet(ret2: Spec|None) => match(ret2)
+fun cIsBigintRet(ret2: Spec|None): Bool => match(ret2)
   (b: SBuiltin) => b.sbName == "bigint"
   ()            => false
 
-fun cEmit(stmts, mainName, optLevel,
-          profile,
+fun cEmit(stmts: List<PStmt>, mainName: String, optLevel: Int,
+          profile: Bool,
           headers: List<System::String>, inl: OptimiserOptions): (outs: List<String>, code: Int)
   let discriminators = collectDiscriminatorIds(stmts)
   let out = timed("codegen", "create_c_code", () => createCCode(stmts, mainName, optLevel, discriminators, headers, profile, inl))
@@ -1261,7 +1262,7 @@ fun cEmit(stmts, mainName, optLevel,
     ? (out.parts, 0)
     : (prepend(join(out.errors, "\n") + "\n", List()), 1)
 
-fun astMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
+fun astMode(text: String): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
                            + ": " + f.msg + "\n", 1)
   (stmts: List<PStmt>) => (dumpProgram(stmts), 0)
@@ -1270,32 +1271,32 @@ fun astMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
 # statements, one row per line. Python's dataclass `__eq__` must produce the
 # same matrix — a field the port forgot to compare shows up as a 1 where
 # Python says 0.
-fun eqMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
+fun eqMode(text: String): (out: String, code: Int) => match(parseProgram(text, "x"))
   (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
                            + ": " + f.msg + "\n", 1)
   (stmts: List<PStmt>) => (eqMatrix(stmts), 0)
 
-fun eqMatrix(stmts: List<PStmt>) => eqRows(stmts, stmts, "")
+fun eqMatrix(stmts: List<PStmt>): String => eqRows(stmts, stmts, "")
 
-fun eqRows(all: List<PStmt>, rows: List<PStmt>, out) =>
+fun eqRows(all: List<PStmt>, rows: List<PStmt>, out: String): String =>
   fold(rows, out, (a, x) => eqRow(x, all, a) + "\n")
 
-fun eqRow(row, cols: List<PStmt>, out) =>
+fun eqRow(row: PStmt, cols: List<PStmt>, out: String): String =>
   fold(cols, out, (a, x) => a + (eqStmt(row, x) ? "1" : "0"))
 
 # -1 for "not this family", so one lookup answers both "is it?" and "which
 # level?" without a second mode-string table to keep in step.
-fun projectLevel(mode) => mode == "project" ? 0 : mode == "project1" ? 1 : mode == "project2" ? 2
+fun projectLevel(mode: String): Int => mode == "project" ? 0 : mode == "project1" ? 1 : mode == "project2" ? 2
   : mode == "project3" ? 3 : -1
 
-fun projectTestLevel(mode) => mode == "projecttest" ? 0 : mode == "project1test" ? 1
+fun projectTestLevel(mode: String): Int => mode == "projecttest" ? 0 : mode == "project1test" ? 1
   : mode == "project2test" ? 2 : mode == "project3test" ? 3 : -1
 
-fun modeOf(argv: List<System::String>) => match(head(argv))
+fun modeOf(argv: List<System::String>): String => match(head(argv))
   (m: System::String) => m
   ()                  => "census"
 
-fun runStage(text, argv: List<System::String>): System::Int|IOError
+fun runStage(text: String, argv: List<System::String>): System::Int|IOError
   let mode = modeOf(argv)
   # Everything after the mode word is this CLI's whole flag surface — -W
   # only, for now (see warnings.yafl). Validated up front, for every mode,
@@ -1304,7 +1305,7 @@ fun runStage(text, argv: List<System::String>): System::Int|IOError
     (err: WrErr) => exitWithErr(err.wrMessage + "\n", 2)
     (ok: WrOk)   => runMode(mode, text, ok.wrEnabled)
 
-fun runMode(mode, text, enabledWarnings: Set<String>): System::Int|IOError
+fun runMode(mode: String, text: String, enabledWarnings: Set<String>): System::Int|IOError
   # compile_project: libraries are DISCOVERED from the search path. The --test
   # twins collect the [test] functions into a registry and synthesise a main.
   if projectLevel(mode) >= 0
@@ -1345,12 +1346,12 @@ fun runMode(mode, text, enabledWarnings: Set<String>): System::Int|IOError
 # to STDERR, same channel and same point (after compilation, before any
 # other output) as main.py's own `for w in sorted(set(warnings)): print(w,
 # file=sys.stderr)` — this driver used to drop them (see GatedResult).
-fun runProject(text, optLevel, profile,
+fun runProject(text: String, optLevel: Int, profile: Bool,
                enabledWarnings: Set<String>): System::Int|IOError
   let r = projectMode(text, optLevel, profile, enabledWarnings)
   ret emitted(r.warns, r.outs, r.code)
 
-fun runProjectTest(text, optLevel, enabledWarnings: Set<String>): System::Int|IOError
+fun runProjectTest(text: String, optLevel: Int, enabledWarnings: Set<String>): System::Int|IOError
   let r = projectTestMode(text, optLevel, false, enabledWarnings)
   ret emitted(r.warns, r.outs, r.code)
 

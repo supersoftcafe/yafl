@@ -28,12 +28,13 @@ import Bootstrap::Nodes::Expression::WithExpr
 import Bootstrap::Nodes::Match
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-fun compileExpr(x, r, expected): ExprOut
+fun compileExpr(x: PExpr, r: Resolver, expected: None|Spec): ExprOut
   ret match(x)
     # A literal's ONLY conversion is boxing into a union slot.
     (i: PeInt) => noGlobals(converted(x, expected, r))
@@ -67,7 +68,7 @@ fun compileExpr(x, r, expected): ExprOut
     (pp: PePipe) => noGlobals(x)
     (ip: PeInterp) => noGlobals(x) # unreachable: lowered by fixupProgram
 
-fun checkExpr(x, r, expected: Spec|None): Set<PErr>
+fun checkExpr(x: PExpr, r: Resolver, expected: Spec|None): Set<PErr>
   ret match(x)
     (i: PeInt) => noErrs()
     (f: PeFloat) => noErrs()
@@ -99,7 +100,7 @@ fun checkExpr(x, r, expected: Spec|None): Set<PErr>
     (rc: PeRecur) => checkRecur(rc.recArgs, r, noErrs())
     (lz: PeLazy) => noErrs()
 
-fun exprType(x, r): Spec|None
+fun exprType(x: PExpr, r: Resolver): Spec|None
   ret match(x)
     (wx: PeWith) => exprType(wx.withSubject, r)
     (i: PeInt) => SBuiltin(i.peLine, intBuiltin(i.precision))
@@ -135,7 +136,7 @@ fun exprType(x, r): Spec|None
     (pp: PePipe) => None # unreachable: lowered by fixupProgram
     (ip: PeInterp) => None # unreachable: lowered by fixupProgram
 
-fun genExpr(x, r)
+fun genExpr(x: PExpr, r: Resolver): GBundle
   ret match(x)
     (i: PeInt) => bundleValue(RpInteger(i.value, i.precision))
     (f: PeFloat) => bundleValue(RpFloat(genFloatValue(f.floatText), f.fPrecision == 0 ? 64 : f.fPrecision))
@@ -174,7 +175,7 @@ fun genExpr(x, r)
 # Kinds that override generate_to (thread `expected` down instead of the
 # generic post-hoc assertion below) route here first; everything else goes
 # through `genExprToDefault`.
-fun genExprTo(x, r, expected: Spec|None): GBundle
+fun genExprTo(x: PExpr, r: Resolver, expected: Spec|None): GBundle
   ret match(x)
     (bk: PeBlock) => genBlockTo(bk, r, expected)
     (te: PeTernary) => genTernaryTo(te, r, expected)

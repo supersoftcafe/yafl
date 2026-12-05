@@ -20,7 +20,7 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
-fun compileWith(wx: PeWith, r, expected: Spec|None)
+fun compileWith(wx: PeWith, r: Resolver, expected: Spec|None): ExprOut
   let subj = compileExpr(wx.withSubject, r, None)
   let reps = compileExpr(wx.withRepls, r, None)
   let node: PExpr = with wx(withSubject = subj.eoExpr, withRepls = reps.eoExpr)
@@ -34,22 +34,23 @@ fun compileWith(wx: PeWith, r, expected: Spec|None)
           () => ExprOut(node, glb, hints)
     (o: PExpr) => ExprOut(node, glb, hints) # unreachable: node is built above
 
-fun _withExpand(wx: PeWith, r)
+fun _withExpand(wx: PeWith, r: Resolver): None|PExpr
   ret match(exprType(wx.withSubject, r))
     (c: SClass) => _withExpandClass(wx, c, r)
     (e2: SEnum) => _withExpandEnum(wx, e2, r)
     () => None
 
-fun _withTag(lr: PLine) => hash6(lr.plFile, lr.plLine, lr.plCol)
+fun _withTag(lr: PLine): String
+  ret hash6(lr.plFile, lr.plLine, lr.plCol)
 
-fun _withEntryList(wx: PeWith)
+fun _withEntryList(wx: PeWith): List<PTupEnt>
   ret match(wx.withRepls)
     (tp: PeTuple) => tp.exprs
     (o: PExpr) => List()
 
 # The subject and each replacement bind ONCE; replacements are referred to by
 # their $w{i} names thereafter.
-fun _withLets(wx: PeWith, tag, uniques: List<String>, r): List<PStmt>
+fun _withLets(wx: PeWith, tag: String, uniques: List<String>, r: Resolver): List<PStmt>
   let lr = wx.peLine
   # The subject let comes first and the per-entry lets follow in tuple order:
   # these are STATEMENTS, so the order is the program.
@@ -58,10 +59,12 @@ fun _withLets(wx: PeWith, tag, uniques: List<String>, r): List<PStmt>
   ret _withReplLets(_withEntryList(wx), 0, tag, lr, exprType(wx.withSubject, r), uniques, r, base)
 
 # Each replacement is typed as its FIELD, so the SAME guard compares like with like.
-fun _withReplLets(es: List<PTupEnt>, i, tag, lr, subjTy: Spec|None, uniques: List<String>, r, acc): List<PStmt>
+fun _withReplLets(es: List<PTupEnt>, i: Int, tag: String, lr: PLine, subjTy: Spec|None, uniques: List<String>,
+    r: Resolver, acc: List<PStmt>): List<PStmt>
   ret fold(es, (i = i, acc = acc), (st, x) => _withReplLetsStep(st, x, tag, lr, subjTy, uniques, r)).acc
 
-fun _withReplLetsStep(st: (i: Int, acc: List<PStmt>), x: PTupEnt, tag, lr, subjTy: Spec|None, uniques: List<String>, r)
+fun _withReplLetsStep(st: (i: Int, acc: List<PStmt>), x: PTupEnt, tag: String, lr: PLine, subjTy: Spec|None,
+    uniques: List<String>, r: Resolver): (i: Int, acc: List<PStmt>)
   ret (
       i = st.i + 1,
       acc = append(
@@ -70,25 +73,26 @@ fun _withReplLetsStep(st: (i: Int, acc: List<PStmt>), x: PTupEnt, tag, lr, subjT
               lr, "$w" + String(st.i) + "@" + tag, List(), List(), _withFieldType(subjTy, x.tupName, uniques, r),
               x.tupValue, "", List(), inventedAt(lr))))
 
-fun _withFieldType(subjTy: Spec|None, bare: String, uniques: List<String>, r)
+fun _withFieldType(subjTy: Spec|None, bare: String, uniques: List<String>, r: Resolver): None|Spec
   ret match(subjTy)
     (st: Spec) => match(head(filter(uniques, (u) => bareName(u) == bare)))
       (u: String) => memberType(st, u, r)
       () => None
     () => None
 
-fun _withReplRef(name: String, es: List<PTupEnt>, lr)
+fun _withReplRef(name: String, es: List<PTupEnt>, lr: PLine): None|PeName
   ret match(findIndex(es, (e) => e.tupName == name))
     (i: Int) => PeName(lr, "$w" + String(i), List())
     () => None
 
 # SAME guard: every replacement bit-identical to the current field.
-fun _withGuard(wx: PeWith, lr) => _withGuardLoop(_withEntryList(wx), 0, None, lr)
+fun _withGuard(wx: PeWith, lr: PLine): PExpr
+  ret _withGuardLoop(_withEntryList(wx), 0, None, lr)
 
-fun _withGuardLoop(es: List<PTupEnt>, i, acc: PExpr|None, lr)
+fun _withGuardLoop(es: List<PTupEnt>, i: Int, acc: PExpr|None, lr: PLine): PExpr
   ret fold(es, (i = i, acc = acc), (st, x) => _withGuardLoopStep(st, x, lr)) |> (r) => r.acc ?? PeBool(lr, true)
 
-fun _withGuardLoopStep(st: (i: Int, acc: PExpr|None), x: PTupEnt, lr)
+fun _withGuardLoopStep(st: (i: Int, acc: PExpr|None), x: PTupEnt, lr: PLine): (i: Int, acc: PExpr)
   ret (
       i = st.i + 1,
       acc = _withAnd(
@@ -101,29 +105,29 @@ fun _withGuardLoopStep(st: (i: Int, acc: PExpr|None), x: PTupEnt, lr)
                       madeEntry("", false, PeName(lr, "$w" + String(st.i), List())),
                       madeEntry("", false, PeDot(x.tupLine, PeName(lr, "$ws", List()), x.tupName))))), lr))
 
-fun _withAnd(acc: PExpr|None, one, lr)
+fun _withAnd(acc: PExpr|None, one: PExpr, lr: PLine): PExpr
   ret match(acc)
     (a: PExpr) => PeTernary(lr, a, one, PeBool(lr, false))
     () => one
 
 # Constructor call mixing carried fields with replacements.
-fun _withConstruct(ctorName, fields: List<PStmt>, repls: List<PTupEnt>, carrier, lr) => PeCall(
-    lr, PeName(lr, ctorName, List()), PeTuple(lr, _withCtorArgs(fields, repls, carrier, lr, List())), None)
+fun _withConstruct(ctorName: String, fields: List<PStmt>, repls: List<PTupEnt>, carrier: String, lr: PLine): PeCall
+  ret PeCall(lr, PeName(lr, ctorName, List()), PeTuple(lr, _withCtorArgs(fields, repls, carrier, lr, List())), None)
 
-fun _withCtorArgs(fs: List<PStmt>, repls: List<PTupEnt>, carrier, lr, acc: List<PTupEnt>) => fold(
-    fs, acc, (a, x) => _withCtorArgsStep(a, x, repls, carrier, lr))
+fun _withCtorArgs(fs: List<PStmt>, repls: List<PTupEnt>, carrier: String, lr: PLine, acc: List<PTupEnt>): List<PTupEnt>
+  ret fold(fs, acc, (a, x) => _withCtorArgsStep(a, x, repls, carrier, lr))
 
-fun _withCtorArgsStep(a: List<PTupEnt>, x: PStmt, repls: List<PTupEnt>, carrier, lr)
+fun _withCtorArgsStep(a: List<PTupEnt>, x: PStmt, repls: List<PTupEnt>, carrier: String, lr: PLine): List<PTupEnt>
   ret match(x)
     (p: PsLet) => append(a, madeEntry("", false, _withCtorArg(bareName(p.lName), repls, carrier, lr)))
     (o: PStmt) => a
 
-fun _withCtorArg(bare, repls: List<PTupEnt>, carrier, lr)
+fun _withCtorArg(bare: String, repls: List<PTupEnt>, carrier: String, lr: PLine): PExpr
   ret match(_withReplRef(bare, repls, lr))
     (rr: PExpr) => rr
     () => PeDot(lr, PeName(lr, carrier, List()), bare)
 
-fun _withExpandClass(wx: PeWith, c: SClass, r)
+fun _withExpandClass(wx: PeWith, c: SClass, r: Resolver): None|PeBlock
   ret match(soleItem(findType(r, c.scName)))
     (f: Found) => match(f.fStmt)
       (cls: PsClass) =>
@@ -135,17 +139,21 @@ fun _withExpandClass(wx: PeWith, c: SClass, r)
       (o: PStmt) => None
     () => None
 
-fun _withLetNames(ls: List<PStmt>) => map(ls, _withLetName)
+fun _withLetNames(ls: List<PStmt>): List<String>
+  ret map(ls, _withLetName)
 
-fun _withLetName(p)
+fun _withLetName(p: PStmt): String
   ret match(p)
     (l: PsLet) => l.lName
     (o: PStmt) => ""
 
-fun _withNamesOk(wx: PeWith, visible: List<String>) => _withNamesOkLoop(_withEntryList(wx), visible)
-fun _withNamesOkLoop(es: List<PTupEnt>, visible: List<String>) => all(es, (x) => contains(visible, x.tupName))
+fun _withNamesOk(wx: PeWith, visible: List<String>): Bool
+  ret _withNamesOkLoop(_withEntryList(wx), visible)
 
-fun _withExpandEnum(wx: PeWith, e2: SEnum, r)
+fun _withNamesOkLoop(es: List<PTupEnt>, visible: List<String>): Bool
+  ret all(es, (x) => contains(visible, x.tupName))
+
+fun _withExpandEnum(wx: PeWith, e2: SEnum, r: Resolver): None|PExpr
   ret match(soleItem(findType(r, e2.seRoot)))
     (f: Found) => match(f.fStmt)
       (en: PsEnum) =>
@@ -155,7 +163,7 @@ fun _withExpandEnum(wx: PeWith, e2: SEnum, r)
       (o: PStmt) => None
     () => None
 
-fun _withEnumCopy(wx: PeWith, en: PsEnum, e2: SEnum, uniques: List<String>, r): PExpr|None
+fun _withEnumCopy(wx: PeWith, en: PsEnum, e2: SEnum, uniques: List<String>, r: Resolver): PExpr|None
   let lr = wx.peLine
   let tag = _withTag(lr)
   let leaves = withLeaves(en, List(), (List(), List()))
@@ -172,18 +180,18 @@ fun _withEnumCopy(wx: PeWith, en: PsEnum, e2: SEnum, uniques: List<String>, r): 
       r)
 
 # The subject's own level is the (sole) leaf in `valid`.
-fun _isLevelOf(e2: SEnum, valid: List<String>)
+fun _isLevelOf(e2: SEnum, valid: List<String>): Bool
   ret match(head(takeLastOne(e2.sePath)))
     (level: String) => eqStrs(list1(level), valid)
     () => false
 
-fun _withValidLeaves(ns, valid: List<String>): List<String>
+fun _withValidLeaves(ns: List<String>, valid: List<String>): List<String>
   ret _withValidLoop(ns, valid, List())
 
-fun _withValidLoop(ns: List<String>, valid: List<String>, acc: List<String>) => fold(
-    ns, acc, (a, x) => contains(valid, x) ? append(a, x) : a)
+fun _withValidLoop(ns: List<String>, valid: List<String>, acc: List<String>): List<String>
+  ret fold(ns, acc, (a, x) => contains(valid, x) ? append(a, x) : a)
 
-fun [tail] _withSingleLeaf(ns: List<String>, sets: List<List<PStmt>>, wx: PeWith, e2: SEnum, lr)
+fun [tail] _withSingleLeaf(ns: List<String>, sets: List<List<PStmt>>, wx: PeWith, e2: SEnum, lr: PLine): PExpr
   ret match(head(ns))
     (n: String) => match(head(sets))
       (s: List<PStmt>) =>
@@ -192,10 +200,12 @@ fun [tail] _withSingleLeaf(ns: List<String>, sets: List<List<PStmt>>, wx: PeWith
       () => PeName(lr, "$ws", List()) # unreachable
     () => PeName(lr, "$ws", List()) # unreachable
 
-fun _withArms(ns: List<String>, sets: List<List<PStmt>>, i: Int, tag, wx: PeWith, e2: SEnum, acc: List<PArm>) =>
-    zipFold(ns, sets, (i = i, acc = acc), (st, x, set) => _withArmsStep(st, x, set, tag, wx, e2)).acc
+fun _withArms(ns: List<String>, sets: List<List<PStmt>>, i: Int, tag: String, wx: PeWith, e2: SEnum,
+    acc: List<PArm>): List<PArm>
+  ret zipFold(ns, sets, (i = i, acc = acc), (st, x, set) => _withArmsStep(st, x, set, tag, wx, e2)).acc
 
-fun _withArmsStep(st: (i: Int, acc: List<PArm>), x: String, set: List<PStmt>, tag, wx: PeWith, e2: SEnum)
+fun _withArmsStep(st: (i: Int, acc: List<PArm>), x: String, set: List<PStmt>, tag: String, wx: PeWith,
+    e2: SEnum): (i: Int, acc: List<PArm>)
   ret (
       i = st.i + 1,
       acc = contains(e2.seValidLeaves, x)
@@ -206,13 +216,13 @@ fun _withArmsStep(st: (i: Int, acc: List<PArm>), x: String, set: List<PStmt>, ta
                   _withConstruct(x, set, _withEntryList(wx), "$wx" + String(st.i), wx.peLine), None, wx.peLine))
           : st.acc)
 
-fun _withAssemble(wx: PeWith, copy, uniques: List<String>, r)
+fun _withAssemble(wx: PeWith, copy: PExpr, uniques: List<String>, r: Resolver): PeBlock
   let lr = wx.peLine
   ret PeBlock(
       lr, _withLets(wx, _withTag(lr), uniques, r), PeTernary(lr, _withGuard(wx, lr), PeName(lr, "$ws", List()), copy),
       "")
 
-fun checkWith(wx: PeWith, r)
+fun checkWith(wx: PeWith, r: Resolver): Set<PErr>
   let sub = checkExpr(wx.withSubject, r, None)
   if !isEmpty(sub)
     ret sub
@@ -228,7 +238,7 @@ fun checkWith(wx: PeWith, r)
     (o: Spec) => add(Set(), PErr(wx.peLine, "the subject of `with` must be a class- or enum-typed expression"))
     () => add(Set(), PErr(wx.peLine, "the subject type of `with` did not resolve"))
 
-fun _withShapeError(wx: PeWith)
+fun _withShapeError(wx: PeWith): String
   ret match(wx.withRepls)
     (tp: PeTuple) =>
         isEmpty(tp.exprs)
@@ -236,19 +246,19 @@ fun _withShapeError(wx: PeWith)
         : foldWhile(tp.exprs, (err = "", seen = List<String>()), _withEntryStep, (st) => st.err == "").err
     (o: PExpr) => "a `with` expression needs at least one replacement — `with x()` copies nothing and means nothing"
 
-fun _withEntryStep(st: (err: String, seen: List<String>), e: PTupEnt)
+fun _withEntryStep(st: (err: String, seen: List<String>), e: PTupEnt): (err: String, seen: List<String>)
   ret e.tupSpread ? (err = "a `with` replacement cannot be a spread", seen = st.seen)
       : e.tupName == "" ? (err = "`with` replacements must be named — `with x(field = value)`", seen = st.seen)
       : contains(st.seen, e.tupName) ? (err = "a `with` expression replaces each field at most once", seen = st.seen)
       : (err = "", seen = prepend(e.tupName, st.seen))
 
-fun _checkWithFields(wx: PeWith, r): Set<PErr>
+fun _checkWithFields(wx: PeWith, r: Resolver): Set<PErr>
   let visible = _withVisibleFields(wx, r)
   ret match(wx.withRepls)
     (tp: PeTuple) => _withNamesKnown(tp.exprs, visible, wx.peLine)
     (o: PExpr) => Set()
 
-fun _withNamesKnown(es: List<PTupEnt>, visible: List<String>, lr): Set<PErr>
+fun _withNamesKnown(es: List<PTupEnt>, visible: List<String>, lr: PLine): Set<PErr>
   ret match(firstWhere(es, (e) => !contains(visible, e.tupName)))
     (e: PTupEnt) => add(
         Set(),
@@ -260,7 +270,7 @@ fun _withNamesKnown(es: List<PTupEnt>, visible: List<String>, lr): Set<PErr>
                 + " is not a field visible on the subject's type — `with` can only replace fields the static type guarantees"))
     () => Set()
 
-fun _withVisibleFields(wx: PeWith, r)
+fun _withVisibleFields(wx: PeWith, r: Resolver): List<String>
   ret match(exprType(wx.withSubject, r))
     (c: SClass) => match(soleItem(findType(r, c.scName)))
       (f: Found) => match(f.fStmt)
@@ -274,12 +284,13 @@ fun _withVisibleFields(wx: PeWith, r)
       () => List()
     () => List()
 
-fun _withBareNames(fs: List<PStmt>, acc: List<String>) => fold(fs, acc, _withBareNamesStep)
+fun _withBareNames(fs: List<PStmt>, acc: List<String>): List<String>
+  ret fold(fs, acc, _withBareNamesStep)
 
-fun _withBareNamesStep(a: List<String>, x: PStmt)
+fun _withBareNamesStep(a: List<String>, x: PStmt): List<String>
   ret match(x)
     (p: PsLet) => append(a, bareName(p.lName))
     (o: PStmt) => a
 
-fun _withCoverBares(fs: List<SField>, acc): List<String>
+fun _withCoverBares(fs: List<SField>, acc: List<String>): List<String>
   ret fold(fs, acc, (a, x) => append(a, bareName(x.sfName)))

@@ -27,7 +27,7 @@ import Bootstrap::Types::CompileTypes
 # EXCEPT when it folds: an integer comparison of two bigint literals (the body
 # of Int's ==/</>) collapses to a Bool literal. The language has no true/false
 # token, so this fold is what lets a constant Bool become a literal and inline.
-fun compileBuiltinOp(op: PeBuiltinOp, r, expected: Spec|None)
+fun compileBuiltinOp(op: PeBuiltinOp, r: Resolver, expected: Spec|None): ExprOut
   let ps = compileExpr(op.opParams, r, None)
   # The declared type may be a full spec (new_pinned's T): compile it so
   # the name resolves like any declared type. SBuiltins compile to
@@ -38,13 +38,14 @@ fun compileBuiltinOp(op: PeBuiltinOp, r, expected: Spec|None)
     (b: PExpr) => with ps(eoExpr = b, eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
     () => with ps(eoExpr = converted(out, expected, r), eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
 
-fun checkBuiltinOp(op: PeBuiltinOp, r) => union(checkExpr(op.opParams, r, None), _concatErrs(op, r))
+fun checkBuiltinOp(op: PeBuiltinOp, r: Resolver): Set<PErr>
+  ret union(checkExpr(op.opParams, r, None), _concatErrs(op, r))
 
 # str_concat_n joins Strings: every operand after the count must be one. An
 # interpolated string lowers straight to it, so this is what type-checks each
 # slot's `show`; a lowered call speaks through its origin, as the slot the user
 # wrote (Python BuiltinOpExpression.__concat_errors).
-fun _concatErrs(op: PeBuiltinOp, r): Set<PErr>
+fun _concatErrs(op: PeBuiltinOp, r: Resolver): Set<PErr>
   ret match(op.opName, op.opParams)
     (n: PeStr, tp: PeTuple) =>
         n.strValue != "str_concat_n" ? noErrs()
@@ -67,7 +68,7 @@ fun _concatOperandMsg(x: PExpr, ts: Spec): String
 
 # The value is received by the FIELD's type, as `:=` receives it (a Node into a
 # `Node|None`); the answer converts to what the caller expects.
-fun compilePinSet(ps: PePinSet, r, expected: Spec|None)
+fun compilePinSet(ps: PePinSet, r: Resolver, expected: Spec|None): ExprOut
   let sb = compileExpr(ps.psSubject, r, None)
   let tg = compileExpr(ps.psTarget, r, None)
   let vl = compileExpr(ps.psValue, r, exprType(tg.eoExpr, r))
@@ -78,24 +79,24 @@ fun compilePinSet(ps: PePinSet, r, expected: Spec|None)
 
 # Takes the ROOT type: an enum-variant constructor yields the root, so a caller
 # that has just built a PeBuiltinOp cannot pass it as one.
-fun _foldConstCompare(x)
+fun _foldConstCompare(x: PExpr): None|PeBool
   ret match(x)
     (op: PeBuiltinOp) => _foldOp(op)
     (o: PExpr) => None
 
-fun _foldOp(op: PeBuiltinOp)
+fun _foldOp(op: PeBuiltinOp): None|PeBool
   if !_isBoolBuiltin(op.opType)
     ret None
   ret match(opName(op.opName))
     (nm: String) => _foldWith(nm, op)
     () => None
 
-fun _isBoolBuiltin(sp)
+fun _isBoolBuiltin(sp: Spec): Bool
   ret match(sp)
     (b: SBuiltin) => b.sbName == "bool"
     (o: Spec) => false
 
-fun _foldWith(nm, op: PeBuiltinOp)
+fun _foldWith(nm: String, op: PeBuiltinOp): None|PeBool
   if nm != "integer_test_eq" && nm != "integer_test_lt" && nm != "integer_test_gt"
     ret None
   ret match(_twoBigints(op.opParams))
@@ -106,37 +107,40 @@ class [final] IntPair(ipLeft: Int, ipRight: Int)
 
 # Both operands must be UNSUFFIXED (precision 0) integer literals — a sized
 # literal is a different type and does not fold here.
-fun _twoBigints(params)
+fun _twoBigints(params: PExpr): None|IntPair
   ret match(params)
     (tp: PeTuple) => exactly(tp.exprs, 2) ? _pairOf(tp) : None
     (o: PExpr) => None
 
-fun _pairOf(tp: PeTuple)
+fun _pairOf(tp: PeTuple): None|IntPair
   ret match(_bigintAt(tp.exprs, 0))
     (a: Int) => match(_bigintAt(tp.exprs, 1))
       (b: Int) => IntPair(a, b)
       () => None
     () => None
 
-fun _bigintAt(es: List<PTupEnt>, i)
+fun _bigintAt(es: List<PTupEnt>, i: Int): None|Int
   ret match(head(drop(es, i)))
     (en: PTupEnt) => _bigintOf(en.tupValue)
     () => None
 
-fun _bigintOf(x)
+fun _bigintOf(x: PExpr): None|Int
   ret match(x)
     (i: PeInt) => i.precision == 0 ? i.value : None
     (o: PExpr) => None
 
-fun _compareInts(nm, a: Int, b: Int) => nm == "integer_test_eq" ? a == b : nm == "integer_test_lt" ? a < b : a > b
-fun _pinSetWhat() => "'__builtin_pin_set__'"
+fun _compareInts(nm: String, a: Int, b: Int): Bool
+  ret nm == "integer_test_eq" ? a == b : nm == "integer_test_lt" ? a < b : a > b
 
-fun checkPinSet(ps: PePinSet, r)
+fun _pinSetWhat(): String
+  ret "'__builtin_pin_set__'"
+
+fun checkPinSet(ps: PePinSet, r: Resolver): Set<PErr>
   ret union(
       union(checkExpr(ps.psSubject, r, None), union(checkExpr(ps.psTarget, r, None), checkExpr(ps.psValue, r, None))),
       _pinSetErrors(ps, r))
 
-fun _pinSetErrors(ps: PePinSet, r)
+fun _pinSetErrors(ps: PePinSet, r: Resolver): Set<PErr>
   ret match(_pinSetField(ps))
     (d: PeDot) => match(writtenField(d, _pinSetWhat(), r))
       (cs: PsClass) => union(
@@ -154,7 +158,7 @@ fun _pinSetField(ps: PePinSet): PeDot|None
       (o: PExpr) => None
     (o: PExpr) => None
 
-fun _pinSetHeapErrors(ps: PePinSet, d: PeDot, r)
+fun _pinSetHeapErrors(ps: PePinSet, d: PeDot, r: Resolver): Set<PErr>
   ret match(exprType(ps.psTarget, r))
     (ft: Spec) =>
         _heapOrNone(ft, r) ? noErrs()
@@ -172,12 +176,12 @@ fun _pinSetHeapErrors(ps: PePinSet, d: PeDot, r)
 
 # `C|None`, C a class that stays a heap object whatever the rest of the program
 # does (classNeverFlattens): its None is NULL.
-fun _heapOrNone(ft: Spec, r)
+fun _heapOrNone(ft: Spec, r: Resolver): Bool
   ret match(ft)
     (cm: SCombination) => _heapOrNonePair(reprMembers(cm), r)
     (o: Spec) => false
 
-fun _heapOrNonePair(ms: List<Spec>, r)
+fun _heapOrNonePair(ms: List<Spec>, r: Resolver): Bool
   ret !exactly(ms, 2) ? false
       : match(head(ms))
         (m0: Spec) => match(head(dropOne(ms)))
@@ -185,7 +189,7 @@ fun _heapOrNonePair(ms: List<Spec>, r)
           () => false
         () => false
 
-fun _alwaysHeapClass(m: Spec, r)
+fun _alwaysHeapClass(m: Spec, r: Resolver): Bool
   ret match(m)
     (c2: SClass) => match(soleItem(findType(r, c2.scName)))
       (f: Found) => match(f.fStmt)
@@ -194,7 +198,7 @@ fun _alwaysHeapClass(m: Spec, r)
       () => false
     (o: Spec) => false
 
-fun _pinSetValueFits(ps: PePinSet, r)
+fun _pinSetValueFits(ps: PePinSet, r: Resolver): Set<PErr>
   ret match(exprType(ps.psTarget, r))
     (ft: Spec) => match(exprType(ps.psValue, r))
       (vt: Spec) =>
@@ -202,7 +206,7 @@ fun _pinSetValueFits(ps: PePinSet, r)
       () => noErrs()
     () => noErrs()
 
-fun genBuiltinOp(op: PeBuiltinOp, r)
+fun genBuiltinOp(op: PeBuiltinOp, r: Resolver): GBundle
   let nm = _builtinOpName(op.opName)
   if _isReprAwareOp(nm) && !_builtinSubjectBoxed(op, r)
     ret _genBuiltinValueRepr(op, nm, r)
@@ -213,12 +217,12 @@ fun genBuiltinOp(op: PeBuiltinOp, r)
 # `__builtin_op__<T>("new_pinned", C(...))`: the construction C, its heap
 # object born PINNED (builtin_op.py __new_pinned). The argument may arrive
 # wrapped in an inlined block (statements, then the construction).
-fun _genNewPinned(op: PeBuiltinOp, r)
+fun _genNewPinned(op: PeBuiltinOp, r: Resolver): GBundle
   ret match(_firstBuiltinArg(op.opParams))
     (e: PExpr) => genPinned(e, r)
     () => emptyBundle() # unreachable: stdlib-only op
 
-fun _genBuiltinOpGeneric(op: PeBuiltinOp, r)
+fun _genBuiltinOpGeneric(op: PeBuiltinOp, r: Resolver): GBundle
   let paramsBundle = genExpr(op.opParams, r)
   ret bundleJoin(
       paramsBundle,
@@ -231,9 +235,10 @@ fun _genBuiltinOpGeneric(op: PeBuiltinOp, r)
 # 0-is-reserved contract holds either way). This is what lets derived and
 # wrapped code contain the shortcut UNCONDITIONALLY while the boxing decision
 # stays the compiler's.
-fun _isReprAwareOp(n) => n == "yafl_hash_peek" || n == "yafl_hash_store" || n == "yafl_ref_eq"
+fun _isReprAwareOp(n: String): Bool
+  ret n == "yafl_hash_peek" || n == "yafl_hash_store" || n == "yafl_ref_eq"
 
-fun _builtinSubjectBoxed(op: PeBuiltinOp, r)
+fun _builtinSubjectBoxed(op: PeBuiltinOp, r: Resolver): Bool
   ret match(op.opParams)
     (tp: PeTuple) => match(head(tp.exprs))
       (e2: PTupEnt) => match(exprType(e2.tupValue, r))
@@ -242,7 +247,7 @@ fun _builtinSubjectBoxed(op: PeBuiltinOp, r)
       () => false
     (o: PExpr) => false
 
-fun _genBuiltinValueRepr(op: PeBuiltinOp, name, r)
+fun _genBuiltinValueRepr(op: PeBuiltinOp, name: String, r: Resolver): GBundle
   if name == "yafl_hash_peek"
     ret bundleValue(RpInteger(0, 32))
   if name == "yafl_ref_eq"
@@ -260,7 +265,7 @@ fun _genBuiltinValueRepr(op: PeBuiltinOp, name, r)
       () => emptyBundle() # unreachable: store always has two args
     (o: PExpr) => emptyBundle() # unreachable
 
-fun _builtinOpName(nameExpr)
+fun _builtinOpName(nameExpr: PExpr): String
   ret match(nameExpr)
     (s2: PeStr) => s2.strValue
     (o: PExpr) => "" # unreachable: op.opName is always a string literal
@@ -269,14 +274,14 @@ fun _builtinOpName(nameExpr)
 # PinSetExpression.generate): one runtime call, kept when the answer goes
 # unread — the call is the store. The field is found by its offset in
 # whichever copy the pin takes.
-fun genPinSet(ps: PePinSet, r)
+fun genPinSet(ps: PePinSet, r: Resolver): GBundle
   ret match(_pinSetField(ps))
     (d: PeDot) => match(writtenField(d, _pinSetWhat(), r))
       (cs: PsClass) => _genPinSetOn(ps, d, cs, r)
       (msg: String) => emptyBundle() # unreachable: check()
     () => emptyBundle() # unreachable: check()
 
-fun _genPinSetOn(ps: PePinSet, d: PeDot, cs: PsClass, r)
+fun _genPinSetOn(ps: PePinSet, d: PeDot, cs: PsClass, r: Resolver): GBundle
   let fieldType = exprType(ps.psTarget, r)
   let objB = withPrefix(genExpr(ps.psSubject, r), "psobj")
   let valB = withPrefix(genExprTo(ps.psValue, r, fieldType), "psval")
@@ -293,7 +298,7 @@ fun _genPinSetOn(ps: PePinSet, d: PeDot, cs: PsClass, r)
                       prepend(RpNamedValue("v", mustResult(valB)), List())))), CgDataPointer(false)), true)
   ret bundleJoin(bundleJoin(objB, valB), GBundle(list1(old), arrayOf<Op>(call), old, List(), List()))
 
-fun _firstBuiltinArg(params)
+fun _firstBuiltinArg(params: PExpr): None|PExpr
   ret match(params)
     (tp: PeTuple) => match(head(tp.exprs))
       (e0: PTupEnt) => e0.tupValue
