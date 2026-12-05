@@ -56,6 +56,7 @@ import System::Containers
 import Bootstrap::Ir
 import Bootstrap::Lower::Ast
 import Bootstrap::Lower::Ir
+import Bootstrap::Lower::Ir::EagerGlobals
 import Bootstrap::StdlibCandidates
 
 let stepLimit = 10000 # by default (--literal-step-budget)
@@ -72,6 +73,8 @@ let _budget = "budget"
 let _shared = "shared"
 let opaque = "opaque"
 let _large = "large"
+let _stubPrefix = "Lazy$"
+let _fetchPrefix = "lazy_fetch$"
 
 
 # ── values ───────────────────────────────────────────────────────────────────
@@ -473,7 +476,7 @@ fun _runtimeInt(name: String, bits: Int, args: List<Value>): Value|Stop
 
 fun _isStubName(name: String|None): Bool
   ret match(name)
-    (n: String) => startsWith(n, egStubPrefix)
+    (n: String) => startsWith(n, _stubPrefix)
     () => false
 
 fun _layoutFields(layout: CgObject): List<CgField>
@@ -1304,8 +1307,7 @@ fun _impureTarget(function: RParam): Bool
 # The lazy global a fetch reads.
 fun _fetchStub(function: RParam): String|None
   ret match(function)
-    (global: RpGlobalFunction(object = variable: RpGlobalVar)) if startsWith(global.name, egFetchPrefix) =>
-        variable.name
+    (global: RpGlobalFunction(object = variable: RpGlobalVar)) if startsWith(global.name, _fetchPrefix) => variable.name
     () => None
 
 
@@ -1617,10 +1619,7 @@ class [final] _Candidate(callee: CgFunction, args: List<Value>)
 
 # Machinery whose calls are never candidates.
 fun skipped(name: String): Bool
-  ret startsWith(name, egFetchPrefix)
-      || startsWith(name, "future_run$")
-      || name == "__entrypoint__"
-      || name == egStartName
+  ret startsWith(name, _fetchPrefix) || startsWith(name, "future_run$") || name == "__entrypoint__" || name == startName
 
 # Stage 1: each call whose arguments are literals is run, and its value written
 # back as constructions — a literal for the next call to consume; and whether
