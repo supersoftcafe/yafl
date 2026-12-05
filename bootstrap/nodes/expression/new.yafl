@@ -1,6 +1,6 @@
 # bootstrap/nodes/expression/new.yafl — PeNew, PeNewEnum: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/new.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::New
 
 import System
 import System::Containers
@@ -10,13 +10,12 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
-
-
 
 # A call compiles its ARGUMENT first: the argument may itself be a generic
 # call whose result type only grounds once compiled — inferring the callee's
@@ -29,50 +28,48 @@ import Bootstrap::Types::CompileTypes
 # argument's declared FIELD type down — the argument node owns any boxing
 # toward it; the constructed value owns its conversion to the receiver.
 fun compileNewEnum(ne: PeNewEnum, r, expected: Spec|None): ExprOut
-  let leafFields = cneLeafFields(ne, r)
-  let out = cneArgs(ne.fieldArgs, leafFields, r, List(),
-                    List(), noHints())
+  let leafFields = _cneLeafFields(ne, r)
+  let out = _cneArgs(ne.fieldArgs, leafFields, r, List(), List(), noHints())
   let e2 = with ne(fieldArgs = out.cneFas)
   ret ExprOut(converted(e2, expected, r), out.cneGlobals, out.cneHints)
 
-fun cneLeafFields(ne: PeNewEnum, r): List<PStmt> => match(soleItem(findType(r, ne.rootName)))
-  (f: Found) => match(f.fStmt)
-    (root: PsEnum) => cneLeafFieldsOf(ne, root)
-    (o: PStmt)     => List()
-  ()          => List()
+fun _cneLeafFields(ne: PeNewEnum, r): List<PStmt>
+  ret match(soleItem(findType(r, ne.rootName)))
+    (f: Found) => match(f.fStmt)
+      (root: PsEnum) => _cneLeafFieldsOf(ne, root)
+      (o: PStmt) => List()
+    () => List()
 
-fun cneLeafFieldsOf(ne: PeNewEnum, root: PsEnum): List<PStmt> => match(asEnumVariant(root.eSpec))
-  (sp: SEnum) if contains(sp.seAllLeaves, ne.leafName) =>
-      forceNth(collectLeafFieldSets(root, List()), indexOfString(sp.seAllLeaves, ne.leafName, 0))
-  ()           => List()
+fun _cneLeafFieldsOf(ne: PeNewEnum, root: PsEnum): List<PStmt>
+  ret match(asEnumVariant(root.eSpec))
+    (sp: SEnum) if contains(sp.seAllLeaves, ne.leafName) => forceNth(
+        collectLeafFieldSets(root, List()), indexOfString(sp.seAllLeaves, ne.leafName, 0))
+    () => List()
 
-class [final] CneOut(cneFas: List<PFieldArg>, cneGlobals: List<PStmt>,
-                     cneHints: Dict<String, List<Hint>>)
+class [final] CneOut(cneFas: List<PFieldArg>, cneGlobals: List<PStmt>, cneHints: Dict<String, List<Hint>>)
 
-fun cneArgs(fas: List<PFieldArg>, leafFields: List<PStmt>, r, acc: List<PFieldArg>,
-            globals2, hints: Dict<String, List<Hint>>): CneOut =>
-  fold(fas, (acc = acc, globals2 = globals2, hints = hints),
-       (st, x) => cneArgsStep(st, x, leafFields, r))
-    |> (r2) => CneOut(r2.acc, r2.globals2, r2.hints)
+fun _cneArgs(fas: List<PFieldArg>, leafFields: List<PStmt>, r, acc: List<PFieldArg>, globals2,
+    hints: Dict<String, List<Hint>>): CneOut
+  ret fold(fas, (acc = acc, globals2 = globals2, hints = hints), (st, x) => _cneArgsStep(st, x, leafFields, r))
+      |> (r2) => CneOut(r2.acc, r2.globals2, r2.hints)
 
-fun cneArgsStep(st: (acc: List<PFieldArg>, globals2: List<PStmt>, hints: Dict<String, List<Hint>>),
-                x: PFieldArg, leafFields: List<PStmt>, r) =>
-  compileExpr(x.faValue, r, letTypeOf(letNamed(leafFields, x.faName)))
-  |> (o) => (acc = append(st.acc,
-        with x(faValue = o.eoExpr)),
-    globals2 = concat(st.globals2, o.eoGlobals),
-    hints = mergeHints(st.hints, o.eoHints))
+fun _cneArgsStep(st: (acc: List<PFieldArg>, globals2: List<PStmt>, hints: Dict<String, List<Hint>>), x: PFieldArg,
+    leafFields: List<PStmt>, r)
+  ret compileExpr(x.faValue, r, letTypeOf(letNamed(leafFields, x.faName)))
+      |> (o) => (
+          acc = append(st.acc, with x(faValue = o.eoExpr)), globals2 = concat(st.globals2, o.eoGlobals),
+          hints = mergeHints(st.hints, o.eoHints))
 
 fun compileNew(nw: PeNew, r, expected: Spec|None)
   let ty = compileSpec(nw.newType, r)
-  let arg = compileExpr(nw.newParam, r, paramsTupleOfSpec(ty.soSpec))
+  let arg = compileExpr(nw.newParam, r, _paramsTupleOfSpec(ty.soSpec))
   let out = with nw(newType = ty.soSpec, newParam = arg.eoExpr)
-  ret with arg(eoExpr = converted(out, expected, r),
-               eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
+  ret with arg(eoExpr = converted(out, expected, r), eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
 
-fun paramsTupleOfSpec(sp) => match(sp)
-  (t2: STuple) => t2
-  (o: Spec)    => None
+fun _paramsTupleOfSpec(sp)
+  ret match(sp)
+    (t2: STuple) => t2
+    (o: Spec) => None
 
 fun checkNew(nw: PeNew, r)
   let sub = union(checkSpec(nw.newType, r), checkExpr(nw.newParam, r, None))
@@ -81,20 +78,20 @@ fun checkNew(nw: PeNew, r)
   ret match(exprType(nw.newParam, r))
     (tp: STuple) => match(nw.newType)
       (c2: SClass) => noErrs()
-      (o: Spec)    => oneErr(nw.peLine, "type must be ClassSpec")
-    ()           => oneErr(nw.peLine, "parameter expression must be of TupleType")
+      (o: Spec) => oneErr(nw.peLine, "type must be ClassSpec")
+    () => oneErr(nw.peLine, "parameter expression must be of TupleType")
 
 # A construction builds exactly one variant, so its type is the LEAF — the
 # leaf declaration's own spec (USER RULING 2026-08-24; NewEnumExpression.
 # get_type mirror). Read from the declaration, never from a spec instance in
 # hand (which may be a stale copy).
 # A construction builds exactly one variant, so its TYPE is the leaf's.
-fun typeOfNewEnum(ne: PeNewEnum, r) => match(findEnum(r, ne.rootName))
-  (root: PsEnum) => match(findVariant(root, ne.leafName))
-    (found: VariantAt) => found.vaNode.eSpec
-    ()                 => root.eSpec
-  ()             => None
+fun typeOfNewEnum(ne: PeNewEnum, r)
+  ret match(findEnum(r, ne.rootName))
+    (root: PsEnum) => match(findVariant(root, ne.leafName))
+      (found: VariantAt) => found.vaNode.eSpec
+      () => root.eSpec
+    () => None
 
 fun genNew(nw: PeNew, r) => genNewP(nw, r, false)
-
 fun genNewEnum(ne: PeNewEnum, r) => genNewEnumP(ne, r, false)

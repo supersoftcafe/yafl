@@ -1,6 +1,6 @@
 # bootstrap/nodes/expression/conversion.yafl — PeConvert: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/conversion.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::Conversion
 
 import System
 import System::Containers
@@ -9,13 +9,12 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Conversions
-
-
 
 # A Convert node RE-COMPILES its inner every pass (Python conversion.py:56):
 # the inner compiles with NO expected type — this node is the adapter to the
@@ -32,22 +31,23 @@ fun compileConvert(cv: PeConvert, r, expected: Spec|None)
   let spec = compileSpec(cv.convTarget, r)
   let target = retargeted(spec.soSpec, expected)
   # The wrapped load still expects the receiver's type.
-  let hints = mergeHints(inner.eoHints, loadHint(r, inner.eoExpr, target))
+  let hints = mergeHints(inner.eoHints, _loadHint(r, inner.eoExpr, target))
   ret needsConversion(r, exprType(inner.eoExpr, r), target)
-    ? ExprOut(with cv(convInner = inner.eoExpr, convTarget = target),
-              concat(inner.eoGlobals, spec.soGlobals), hints)
-    : with inner(eoGlobals = concat(inner.eoGlobals, spec.soGlobals), eoHints = hints)
+      ? ExprOut(with cv(convInner = inner.eoExpr, convTarget = target), concat(inner.eoGlobals, spec.soGlobals), hints)
+      : with inner(eoGlobals = concat(inner.eoGlobals, spec.soGlobals), eoHints = hints)
 
 # The hint a load of `x` leaves when its receiver expects `expected`.
-fun loadHint(r, x, expected: Spec) => match(x)
-  (nm: PeName) => match(soleItem(findData(r, nm.refName)))
-    (f: Found) => nameHint(f, f.fName, expected)
-    ()         => noHints()
-  (o: PExpr)   => noHints()
+fun _loadHint(r, x, expected: Spec)
+  ret match(x)
+    (nm: PeName) => match(soleItem(findData(r, nm.refName)))
+      (f: Found) => nameHint(f, f.fName, expected)
+      () => noHints()
+    (o: PExpr) => noHints()
 
-fun retargeted(target, expected: Spec|None) => match(expected)
-  (e2: Spec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(target) => e2
-  ()         => target
+fun retargeted(target, expected: Spec|None)
+  ret match(expected)
+    (e2: Spec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(target) => e2
+    () => target
 
 fun genConvert(cv: PeConvert, r)
   let bundle = genExpr(cv.convInner, r)

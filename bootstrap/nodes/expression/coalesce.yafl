@@ -1,6 +1,6 @@
 # bootstrap/nodes/expression/coalesce.yafl — PeCoalesce: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/coalesce.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::Coalesce
 
 import System
 import System::Containers
@@ -9,11 +9,10 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Expression
 import Bootstrap::Resolve::Hints
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
-
-
 
 fun compileCoalesce(qq: PeCoalesce, r, expected)
   # The subject compiles with NO expected type: pushing the receiver's type
@@ -28,27 +27,28 @@ fun compileCoalesce(qq: PeCoalesce, r, expected)
     # desugar, and only then — a join taken while the fallback is still
     # untyped is the hit arm alone, and the fallback arm, an option once it
     # settles, is never converted into it.
-    (st: Spec) => isConcrete(st) && !hasFreePlaceholders(st, r) && coalesceSettled(exprType(qq.qqFallback, r), r)
-      ? coalesceOn(qq, subj, st, r, expected)
-      : coalesceStay(qq, subj, r, expected)
-    ()         => coalesceStay(qq, subj, r, expected)
+    (st: Spec) =>
+        isConcrete(st) && !hasFreePlaceholders(st, r) && _coalesceSettled(exprType(qq.qqFallback, r), r)
+        ? _coalesceOn(qq, subj, st, r, expected)
+        : _coalesceStay(qq, subj, r, expected)
+    () => _coalesceStay(qq, subj, r, expected)
 
-fun coalesceSettled(ft: Spec|None, r): Bool => match(ft)
-  (f: Spec) => isConcrete(f) && !hasFreePlaceholders(f, r)
-  ()        => false
+fun _coalesceSettled(ft: Spec|None, r): Bool
+  ret match(ft)
+    (f: Spec) => isConcrete(f) && !hasFreePlaceholders(f, r)
+    () => false
 
-fun coalesceOn(qq: PeCoalesce, subj: ExprOut, st, r,
-               expected) => match(withoutNone(st))
-  (nr: Spec) => coalesceDesugar(qq, nr, r, expected)
-  ()         => coalesceStay(qq, subj, r, expected)
+fun _coalesceOn(qq: PeCoalesce, subj: ExprOut, st, r, expected)
+  ret match(withoutNone(st))
+    (nr: Spec) => _coalesceDesugar(qq, nr, r, expected)
+    () => _coalesceStay(qq, subj, r, expected)
 
 # Not ground yet: keep the node, with both children advanced one pass.
-fun coalesceStay(qq: PeCoalesce, subj: ExprOut, r,
-                 expected)
+fun _coalesceStay(qq: PeCoalesce, subj: ExprOut, r, expected)
   let fb = compileExpr(qq.qqFallback, r, expected)
-  ret ExprOut(with qq(qqSubject = subj.eoExpr, qqFallback = fb.eoExpr),
-              concat(subj.eoGlobals, fb.eoGlobals),
-              mergeHints(subj.eoHints, fb.eoHints))
+  ret ExprOut(
+      with qq(qqSubject = subj.eoExpr, qqFallback = fb.eoExpr), concat(subj.eoGlobals, fb.eoGlobals),
+      mergeHints(subj.eoHints, fb.eoHints))
 
 # `match(subject) (v: narrowed) => v ; () => fallback`.
 #
@@ -63,8 +63,7 @@ fun coalesceStay(qq: PeCoalesce, subj: ExprOut, r,
 # anything that LIFTS: a lambda in the subject became two
 # `$lambdas::lambda@...` globals and the two compilers disagreed about which
 # survived. Recompiling from the original is deterministic and yields one.
-fun coalesceDesugar(qq: PeCoalesce, narrowed, r,
-                    expected: Spec|None): ExprOut
+fun _coalesceDesugar(qq: PeCoalesce, narrowed, r, expected: Spec|None): ExprOut
   let subject = qq.qqSubject
   let fallback = qq.qqFallback
   let lr = qq.peLine
@@ -79,17 +78,19 @@ fun coalesceDesugar(qq: PeCoalesce, narrowed, r,
   # the match's own type is their join, and codegen aborts on the mismatch.
   let target = match(expected)
     (e2: Spec) => e2
-    ()         => join(narrowed, exprType(fallback, r))
+    () => join(narrowed, exprType(fallback, r))
   ret compileMatch(PeMatch(lr, subject, list2(hit, els)), r, target)
 
 # `a ?? b` — the subject's non-None part and the fallback as the arms of a
 # branch, exactly the type of the match it becomes, so nothing shifts when the
 # node dissolves. Undecided (None) while the subject has no answerable non-None
 # part: the fixpoint asks again next pass.
-fun typeOfCoalesce(qq: PeCoalesce, r): Spec|None => match(exprType(qq.qqSubject, r))
-  (st: Spec) => match(withoutNone(st))
-    (nr: Spec) => branchType(coalesceArms(nr, exprType(qq.qqFallback, r)), r)
-    ()         => None
-  ()         => exprType(qq.qqFallback, r)
+fun typeOfCoalesce(qq: PeCoalesce, r): Spec|None
+  ret match(exprType(qq.qqSubject, r))
+    (st: Spec) => match(withoutNone(st))
+      (nr: Spec) => branchType(_coalesceArms(nr, exprType(qq.qqFallback, r)), r)
+      () => None
+    () => exprType(qq.qqFallback, r)
 
-fun coalesceArms(nr: Spec|None, fb: Spec|None): List<Spec|None> => prepend(nr, prepend(fb, List()))
+fun _coalesceArms(nr: Spec|None, fb: Spec|None): List<Spec|None>
+  ret prepend(nr, prepend(fb, List()))
