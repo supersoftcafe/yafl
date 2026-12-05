@@ -29,6 +29,7 @@ import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Parse
+import Bootstrap::Parse::Builders
 
 
 # ── API ──────────────────────────────────────────────────────────────────────
@@ -181,7 +182,7 @@ fun bodyDoc(bk: PeBlock): Doc => isEmpty(bk.blockStmts)
 # The block's statements and, unless it ends in nothing, its value as `ret`.
 fun withRet(bk: PeBlock): List<PStmt> => match(bk.blockValue)
   (n: PeNothing) => bk.blockStmts
-  (v: PExpr)     => append(bk.blockStmts, PsRet(startLine(v), v))
+  (v: PExpr)     => append(bk.blockStmts, PsRet(expressionStart(v), v))
 
 fun printLet(l: PsLet): Doc =>
   whereDoc(cat(text("let "), targetDoc(with l(lDefault = None,
@@ -521,7 +522,7 @@ fun lastStageDocs(s: Stage): List<Doc> => match(s.stFn)
     ()           => List(stageDoc(s, operandDoc(s.stFn, pIs(), false)))
   ()             => List(stageDoc(s, operandDoc(s.stFn, pIs(), false)))
 
-fun stageDoc(s: Stage, fn: Doc): Doc => cat(anchorBreak(startLine(s.stFn)), line(), text(s.stOp + " "), fn)
+fun stageDoc(s: Stage, fn: Doc): Doc => cat(anchorBreak(expressionStart(s.stFn)), line(), text(s.stOp + " "), fn)
 
 
 # ── shapes to documents ──────────────────────────────────────────────────────
@@ -575,7 +576,7 @@ fun binaryDoc(b: ShBinary, ownNest: Bool): Doc
   let run = binaryRun(b)
   let n = itemCount(run.links)
   let rest = cat(zipMap(run.links, indices(run.links), (lk, i) =>
-      cat(anchorBreak(startLine(lk.lkOperand)), line(), text(lk.lkOp + " "),
+      cat(anchorBreak(expressionStart(lk.lkOperand)), line(), text(lk.lkOp + " "),
           operandDoc(lk.lkOperand, b.bPrec + 1, i < n - 1))))
   ret group(cat(operandDoc(run.first, b.bPrec, true), ownNest ? nest(4, rest) : rest))
 
@@ -602,10 +603,10 @@ fun ternaryDoc(t: ShTernary, ownNest: Bool): Doc
   let lines = ternaryLines(t)
   let cond = operandDoc(t.tCond, pOr(), true)
   let result = operandDoc(t.tThen, pOr(), true)
-  let links = map(lines.rest, (l) => cat(anchorBreak(startLine(l)), line(), text(": "), ternaryArm(l)))
+  let links = map(lines.rest, (l) => cat(anchorBreak(expressionStart(l)), line(), text(": "), ternaryArm(l)))
   ret match(head(links))
     (only: Doc) if isEmpty(dropOne(links)) && !hasHard(cond) && !hasHard(result) =>
-        cat(cond, group(nestIf(ownNest, cat(group(cat(anchorBreak(startLine(t.tThen)), line(), text("? "), result)),
+        cat(cond, group(nestIf(ownNest, cat(group(cat(anchorBreak(expressionStart(t.tThen)), line(), text("? "), result)),
                                             only))))
     () => group(nestIf(ownNest, cat(ternaryArm(lines.first), cat(links))))
 
@@ -679,9 +680,9 @@ fun prependArg(name: PExpr, args: PExpr): PExpr => match(args)
 # cannot (a plain operator expression).
 # A comment above the body moves the body to a line of its own.
 fun arrowDoc(body: PExpr): Doc => match(shapeOf(body))
-  (t: ShTernary) => group(cat(text(" =>"), nest(4, cat(anchorBreak(startLine(body)), line(), ternaryDoc(t, false)))))
-  (b: ShBinary)  => group(cat(text(" =>"), nest(4, cat(anchorBreak(startLine(body)), line(), binaryDoc(b, false)))))
-  ()             => cat(group(cat(text(" =>"), nest(4, cat(anchorBreak(startLine(body)), line())))), exprDoc(body))
+  (t: ShTernary) => group(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), ternaryDoc(t, false)))))
+  (b: ShBinary)  => group(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), binaryDoc(b, false)))))
+  ()             => cat(group(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line())))), exprDoc(body))
 
 # `match(subject)` — a tuple's entries, or the one value — and its arms, each
 # on a line of its own.
@@ -759,7 +760,7 @@ fun argsDoc(x: PExpr): Doc => match(x)
 fun entryDoc(e: PTupEnt): Doc
   let v = exprDoc(e.tupValue)
   let body = e.tupSpread ? cat(text("*"), v) : e.tupName == "" ? v : cat(text(e.tupName + " = "), v)
-  ret anchored(startLine(e.tupValue), body)
+  ret anchored(expressionStart(e.tupValue), body)
 
 # `open items close`: flat when it fits, else broken after `open` with the
 # items filled four in (USER RULING #91: hanging +4, filled).
