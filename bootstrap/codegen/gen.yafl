@@ -11,6 +11,8 @@ import System
 import System::Containers
 
 import Bootstrap::Ast
+import Bootstrap::Codegen::PerfectHash
+import Bootstrap::Codegen::Tools
 
 import Bootstrap::Driver
 import Bootstrap::Ir
@@ -23,16 +25,12 @@ import Bootstrap::Types
 
 # ── function-id enum ─────────────────────────────────────────────────────────
 
-fun genFunctionIds(methodIds: List<MethodId>)
+fun genFunctionIds(methodIds: Dict<String, Int>)
   if isEmpty(methodIds)
     ret ""
-  ret "enum {" + join(map(methodIds, (m) =>
-        "\n    __FUNCTION_ID__" + mangleName(m.mName) + " = rotate_function_id(" + String(m.mId) + ")"), ",")
+  ret "enum {" + join(map(sort(keys(methodIds)), (name) =>
+        "\n    __FUNCTION_ID__" + mangleName(name) + " = rotate_function_id(" + String(get(methodIds, name) ?? 0) + ")"), ",")
       + "\n};\n"
-
-# Slot-id and vtable-size lookups go through perfecthash's dict views
-# (methodIdGet/vtableSizeGet) — the linear miIdOf/vsSizeOf scans they replace
-# ran once per emitted slot and once per object.
 
 # ── the emission accumulator (Python's per-Application string lists) ─────────
 
@@ -120,14 +118,8 @@ fun vtImplText(es: List<String>, n, acc): (n: Int, text: String) =>
   fold(es, (n = n, text = acc), (st, e) =>
     (n = st.n + 1, text = (st.text == "" ? "" : st.text + ", ") + "obj_" + mangleName(e)))
 
-# Method names AND their count from one walk (no-length ruling).
-fun vtEntryOf(o: CgObject): VtableEntry
-  let ms = vtMethodsOf(o.objFunctions, 0, List())
-  ret VtableEntry(o.objName, ms.names, ms.n)
-
-fun vtMethodsOf(fs: List<CgFuncSlot>, n, acc: List<String>): (names: List<String>, n: Int) =>
-  fold(fs, (names = acc, n = n), (st, f) =>
-    (names = append(st.names, f.slotVirtualName), n = st.n + 1))
+fun vtEntryOf(o: CgObject): Vtable
+  ret Vtable(o.objName, map(o.objFunctions, (f) => f.slotVirtualName))
 
 fun vtDefaultRow() => VtRow("-1", "(void*)&abort_on_vtable_lookup")
 
@@ -135,7 +127,7 @@ fun vtIsDefault(r: VtRow) => r.vtI == "-1"
 
 fun genObject(acc: GenAcc, o: CgObject, methodIds: Dict<String, Int>,
               sizes: Dict<String, Int>): GenAcc
-  let vtableSize = vtableSizeGet(sizes, o.objName)
+  let vtableSize = get(sizes, o.objName) ?? 0
   let rows0 = vtRows(vtableSize, List())
   let rows1 = fold(o.objFunctions, rows0, (rs, s2) => vtPlace(rs, s2, methodIds, vtableSize))
   # Ensure the last entry is an empty catch-all.
@@ -194,7 +186,7 @@ fun vtLastLoop(rs: List<VtRow>, sofar: Bool) => fold(rs, sofar, (a, x) => vtIsDe
 
 # id & (size-1), linear probe past occupied rows, growing as needed.
 fun vtPlace(rows: List<VtRow>, s2: CgFuncSlot, methodIds: Dict<String, Int>, size)
-  let id = methodIdGet(methodIds, s2.slotVirtualName)
+  let id = get(methodIds, s2.slotVirtualName) ?? 0
   ret vtProbe(rows, id & (size - 1),
               VtRow("__FUNCTION_ID__" + mangleName(s2.slotVirtualName),
                     "(void*)&" + mangleName(s2.slotGlobalName)))
@@ -357,7 +349,7 @@ fun genDiagnostics()
         (w) => "#pragma GCC diagnostic ignored \"" + w + "\""), "\n")
       + "\n#pragma GCC diagnostic ignored \"-Wmissing-braces\""
 
-fun vtEntries(os: List<CgObject>, acc: List<VtableEntry>) =>
+fun vtEntries(os: List<CgObject>, acc: List<Vtable>) =>
   fold(os, acc, (a, x) => x.objIsForeign ? a : append(a, vtEntryOf(x)))
 
 fun genApplication(a: CgApp, headers: List<String>, profile: Bool)
@@ -368,8 +360,8 @@ fun genApplication(a: CgApp, headers: List<String>, profile: Bool)
   # threaded through one call per element instead of riding a fold's lambda.
   let acc1 = genFunctionsLoop(appFunctions(a), profile, 0, genAccEmpty())
   let acc2 = genObjectsLoop(objectsInExtendsOrder(a),
-                            methodIdDict(ph.methodIds, Dict()),
-                            vtableSizeDict(ph.vtableSizes, Dict()),
+                            ph.methodIds,
+                            ph.vtableSizes,
                             acc1)
   let acc0 = genGlobalsLoop(appGlobals(a), a, acc2)
   # The descriptor table is appended AFTER the emission loops: the lazy
