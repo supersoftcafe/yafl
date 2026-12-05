@@ -19,44 +19,42 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-fun compileTypealias(ta: PsTypealias, r0)
-  let r = typealiasScope(ta, r0)
-  let ty = compileSpec(ta.taType, r)
-  let wheres = compileParams(ta.taWheres, r)
-  ret StmtOut(with ta(taType = ty.soSpec, taWheres = wheres.psSpecs), concat(ty.soGlobals, wheres.psGlobals), noHints())
+fun compileTypealias(alias: PsTypealias, outer: Resolver): StmtOut
+  let r = typealiasScope(alias, outer)
+  let target = compileSpec(alias.taType, r)
+  let wheres = compileParams(alias.taWheres, r)
+  ret StmtOut(
+      with alias(taType = target.soSpec, taWheres = wheres.psSpecs), concat(target.soGlobals, wheres.psGlobals),
+      noHints())
 
-fun _isKnownEnumAttr(n) => n == "hashed" || n == "refeq" || n == "linear" || n == "final"
-fun _isKnownTypealiasAttr(n) => n == "linear"
+fun checkEnum(enumeration: PsEnum, r: Resolver): Set<PErr>
+  fun linearGenerics(errs: Set<PErr>): Set<PErr>
+    ret fold(
+        enumeration.eGens, errs,
+        (acc, gen) =>
+            hasAttr(gen.genAttrs, "linear")
+            ? add(acc, PErr(enumeration.psLine, "[linear] type parameters are only supported on functions"))
+            : acc)
 
-fun checkEnum(e2: PsEnum, r)
-  ret match(e2.eSpec)
-    (sp: Spec) => union(
-        checkStmtKind(e2.eParams, r, None),
-        union(
-            branchChecks(e2.eVariants, r, None, noErrs()),
-            union(
-                _linearGenErrs(e2, e2.eGens, noErrs()),
-                union(
-                    _isEnumRoot(sp) ? redeclaredFieldErrs(e2, Dict(), noErrs()) : noErrs(),
-                    attrErrs(e2.eAttrs, _isKnownEnumAttr, e2.psLine, "an enum")))))
-    () => oneErr(e2.psLine, "Missed compile step")
+  # Redeclared fields are reported once, from the root.
+  fun redeclared(declared: Spec, errs: Set<PErr>): Set<PErr>
+    ret match(declared)
+      (level: SEnum) if isEmpty(level.sePath) => redeclaredFieldErrs(enumeration, Dict(), errs)
+      () => errs
 
-fun _isEnumRoot(sp: Spec)
-  ret match(sp)
-    (e: SEnum) => isEmpty(e.sePath)
-    (o: Spec) => false
+  fun known(name: String): Bool
+    ret name == "hashed" || name == "refeq" || name == "linear" || name == "final"
 
-fun _linearGenErrs(e2: PsEnum, gs: List<PGen>, acc): Set<PErr>
-  ret fold(
-      gs, acc,
-      (a, x) =>
-          hasAttr(x.genAttrs, "linear")
-          ? add(a, PErr(e2.psLine, "[linear] type parameters are only supported on functions"))
-          : a)
+  ret match(enumeration.eSpec)
+    (declared: Spec) => checkStmtKind(enumeration.eParams, r, None)
+        |> (errs) => branchChecks(enumeration.eVariants, r, None, errs)
+        |> (errs) => linearGenerics(errs)
+        |> (errs) => redeclared(declared, errs)
+        |> (errs) => union(errs, attrErrs(enumeration.eAttrs, known, enumeration.psLine, "an enum"))
+    () => oneErr(enumeration.psLine, "Missed compile step")
 
-fun checkTypealias(ta: PsTypealias, r0): Set<PErr>
-  let r = isEmpty(ta.taGens) && isEmpty(ta.taWheres) ? r0 : genScope(ta.taGens, ta.taWheres, r0)
-  ret union(
-      checkSpec(ta.taType, r),
-      union(
-          checkSpecs(ta.taWheres, r, noErrs()), attrErrs(ta.taAttrs, _isKnownTypealiasAttr, ta.psLine, "a typealias")))
+fun checkTypealias(alias: PsTypealias, outer: Resolver): Set<PErr>
+  let r = isEmpty(alias.taGens) && isEmpty(alias.taWheres) ? outer : genScope(alias.taGens, alias.taWheres, outer)
+  ret checkSpec(alias.taType, r)
+      |> (errs) => checkSpecs(alias.taWheres, r, errs)
+      |> (errs) => union(errs, attrErrs(alias.taAttrs, (name) => name == "linear", alias.psLine, "a typealias"))

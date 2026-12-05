@@ -20,59 +20,57 @@ import Bootstrap::Nodes::Statement::Instances
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Nodes::Statement::Types
 import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-fun compileStmt(st, r, retType): StmtOut
-  ret match(st)
-    (l: PsLet) => compileLet(l, r)
-    (d: PsDestructure) => compileDestructure(d, r)
-    (f: PsFun) => compileFun(f, r)
-    (ta: PsTypealias) => compileTypealias(ta, r)
-    (c: PsClass) => compileClass(c, r)
-    (e: PsEnum) => compileEnum(e, r)
-    (rt: PsRet) => compileRet(rt, r, retType)
-    (a: PsAction) => compileAction(a, r)
-    (fa: PsFieldAssign) => compileFieldAssign(fa, r)
-    (i: PsIf) => compileIf(i, r, retType)
-    # An else-if / else reaching here is an ORPHAN (collapseElseIf folds the
+fun compileStmt(statement: PStmt, r: Resolver, retType: Spec|None): StmtOut
+  ret match(statement)
+    (binding: PsLet) => compileLet(binding, r)
+    (destructure: PsDestructure) => compileDestructure(destructure, r)
+    (function: PsFun) => compileFun(function, r)
+    (alias: PsTypealias) => compileTypealias(alias, r)
+    (cls: PsClass) => compileClass(cls, r)
+    (enumeration: PsEnum) => compileEnum(enumeration, r)
+    (returned: PsRet) => compileRet(returned, r, retType)
+    (action: PsAction) => compileAction(action, r)
+    (assign: PsFieldAssign) => compileFieldAssign(assign, r)
+    (conditional: PsIf) => compileIf(conditional, r, retType)
+    (declared: PsTraitInstance) => compileTraitInstance(declared, r)
+    # An else-if or else reaching here is an ORPHAN (collapseElseIf folds the
     # proper ones into their if at both fold sites); it passes through
     # unchanged and check reports it. Imports and namespaces carry no
     # behaviour of their own.
-    (ei: PsElseIf) => StmtOut(st, List(), noHints())
-    (el: PsElse) => StmtOut(st, List(), noHints())
-    (im: PsImport) => StmtOut(st, List(), noHints())
-    (ns: PsNamespace) => StmtOut(st, List(), noHints())
-    (inst: PsTraitInstance) => compileTraitInstance(inst, r)
+    (:PsElseIf|PsElse|PsImport|PsNamespace) => StmtOut(statement, List(), noHints())
 
-fun checkStmtKind(st, r, retTy: Spec|None)
-  ret match(st)
-    (f: PsFun) => checkFun(f, r)
-    (l: PsLet) => checkLet(l, r)
-    (d: PsDestructure) => checkDestructure(d, r)
-    (c: PsClass) => checkClass(c, r)
-    (e2: PsEnum) => checkEnum(e2, r)
-    (ta: PsTypealias) => checkTypealias(ta, r)
-    (rt: PsRet) => checkRet(rt, r, retTy)
-    (a: PsAction) => checkAction(a, r)
-    (fa: PsFieldAssign) => checkFieldAssign(fa, r)
-    (i: PsIf) => checkIf(i, r, retTy)
-    (ei: PsElseIf) => oneErr(ei.eiKeyword, "`else if` without a matching preceding `if`")
-    (el: PsElse) => oneErr(el.psLine, "`else` without a matching preceding `if`")
-    (im: PsImport) => noErrs()
-    (ns: PsNamespace) => noErrs()
-    (inst: PsTraitInstance) => checkTraitInstance(inst, r)
+fun checkStmtKind(statement: PStmt, r: Resolver, retType: Spec|None): Set<PErr>
+  ret match(statement)
+    (function: PsFun) => checkFun(function, r)
+    (binding: PsLet) => checkLet(binding, r)
+    (destructure: PsDestructure) => checkDestructure(destructure, r)
+    (cls: PsClass) => checkClass(cls, r)
+    (enumeration: PsEnum) => checkEnum(enumeration, r)
+    (alias: PsTypealias) => checkTypealias(alias, r)
+    (returned: PsRet) => checkRet(returned, r, retType)
+    (action: PsAction) => checkAction(action, r)
+    (assign: PsFieldAssign) => checkFieldAssign(assign, r)
+    (conditional: PsIf) => checkIf(conditional, r, retType)
+    (orphan: PsElseIf) => oneErr(orphan.eiKeyword, "`else if` without a matching preceding `if`")
+    (orphan: PsElse) => oneErr(orphan.psLine, "`else` without a matching preceding `if`")
+    (declared: PsTraitInstance) => checkTraitInstance(declared, r)
+    (:PsImport|PsNamespace) => noErrs()
 
 # Python: each Statement subclass's generate(resolver, func_ret_type). A block
-# post-lowering holds only lets/destructures/actions/ifs/returns; anything
-# else reaching generate is a miswiring — loud, like Python's AttributeError.
-fun gsStmt(st, r, expected: Spec|None)
-  ret match(st)
-    (rt: PsRet) => genRet(rt, r)
-    (a: PsAction) => genExpr(a.action, r)
-    (fa: PsFieldAssign) => genFieldAssign(fa, r)
-    (f2: PsIf) => genIf(f2, r, expected)
-    (d: PsDestructure) => genDestructure(d, r)
-    (l: PsLet) => genLet(l, r)
-    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate: statement kind cannot appear in a lowered block"))
+# post-lowering holds only lets, destructures, actions, ifs and returns;
+# anything else reaching generate is a miswiring: loud, like Python's
+# AttributeError.
+fun gsStmt(statement: PStmt, r: Resolver, expected: Spec|None): GBundle
+  ret match(statement)
+    (returned: PsRet) => genRet(returned, r)
+    (action: PsAction) => genExpr(action.action, r)
+    (assign: PsFieldAssign) => genFieldAssign(assign, r)
+    (conditional: PsIf) => genIf(conditional, r, expected)
+    (destructure: PsDestructure) => genDestructure(destructure, r)
+    (binding: PsLet) => genLet(binding, r)
+    () => bundleOp1(OpAbort(Dict(), "generate: statement kind cannot appear in a lowered block"))

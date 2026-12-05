@@ -20,279 +20,243 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 
-fun _isKnownClassAttr(n)
-  ret n == "final"
-      || n == "linear"
-      || n == "foreign"
-      || n == "pinnable"
-      || n == "shareable"
-      || n == "hashed"
-      || n == "refeq"
-      || n == "mutable"
+fun checkClass(cls: PsClass, r: Resolver): Set<PErr>
+  ret match(cls.cAllParents)
+    (:List<Spec>) => _classChecks(cls, r)
+    () => oneErr(cls.psLine, "Missed compile step")
 
-fun checkClass(c: PsClass, r0)
-  ret match(c.cAllParents)
-    (ps: List<Spec>) => _classChecks(c, r0)
-    () => oneErr(c.psLine, "Missed compile step")
+fun _classChecks(cls: PsClass, r: Resolver): Set<PErr>
+  let inherited = findClassesOrError(cls.cImplements, r)
+  let scope = genScope(cls.cGens, cls.cWheres, r)
 
-fun _classChecks(c: PsClass, r0): Set<PErr>
-  let inh = findClassesOrError(c.cImplements, r0)
-  let implErr = _implErrors(c.cImplements, r0, noErrs())
-  let pureErr = _allPureInterfaces(inh) ? noErrs() : oneErr(c.psLine, "Must only inherit from pure interfaces")
-  let finalErr = _finalParentErrs(c, inh, noErrs())
-  let fragile = _fragileWarns(c, inh, r0)
-  let prmErr = checkStmtKind(c.cParams, genScope(c.cGens, c.cWheres, r0), None)
-  # Member fns CHECK under the same transient owner-wheres copy they
-  # compiled under (compile_stmt withOwnerWheres).
-  let stmErr = branchChecks(
-      withOwnerWheres(c.cMembers, c.cWheres), genScope(c.cGens, c.cWheres, RClassBody(r0, c)), None, noErrs())
-  ret union(
-      implErr,
-      union(
-          pureErr,
-          union(
-              finalErr,
-              union(
-                  fragile,
-                  union(
-                      prmErr,
-                      union(
-                          stmErr,
-                          union(
-                              union(_arrayFieldErrs(c, r0), _capacityFieldErrs(c)),
-                              union(
-                                  _foreignClassErrs(c),
-                                  union(
-                                      _linearClassErrs(c),
-                                      union(
-                                          _linearClassGenErrs(c, c.cGens, noErrs()),
-                                          union(
-                                              _slotOverrideErrs(c),
-                                              union(
-                                                  attrErrs(
-                                                      c.cAttrs, _isKnownClassAttr, c.psLine,
-                                                      c.cIsInterface ? "an interface" : "a class"),
-                                                  parameterAttrErrs(c.cParams)))))))))))))
+  fun pureParents(errs: Set<PErr>): Set<PErr>
+    fun pure(found: FoundClass): Bool
+      ret match(found.fcClass)
+        (parent: PsClass) => parent.cIsInterface
+        () => true
+
+    ret all(inherited, pure) ? errs : union(errs, oneErr(cls.psLine, "Must only inherit from pure interfaces"))
+
+  fun finalParents(errs: Set<PErr>): Set<PErr>
+    ret fold(
+        inherited, errs,
+        (acc, found) => match(found.fcClass)
+          (parent: PsClass) if hasAttr(parent.cAttrs, "final") => add(
+              acc, PErr(cls.psLine, "Cannot inherit from final class '" + parent.cName + "'"))
+          () => acc)
+
+  # `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be
+  # instantiated with a linear type) but not on a concrete class: flow analysis
+  # cannot trace a linear value stored in a generic class field.
+  fun linearGenerics(errs: Set<PErr>): Set<PErr>
+    ret fold(
+        cls.cGens, errs,
+        (acc, gen) =>
+            !cls.cIsInterface && hasAttr(gen.genAttrs, "linear")
+            ? add(acc, PErr(cls.psLine, "[linear] type parameters are only supported on functions"))
+            : acc)
+
+  fun known(name: String): Bool
+    ret name == "final"
+        || name == "linear"
+        || name == "foreign"
+        || name == "pinnable"
+        || name == "shareable"
+        || name == "hashed"
+        || name == "refeq"
+        || name == "mutable"
+
+  # Member fns CHECK under the same transient owner-wheres copy they compiled
+  # under (withOwnerWheres).
+  ret _inheritanceErrors(cls.cImplements, r)
+      |> (errs) => pureParents(errs)
+      |> (errs) => finalParents(errs)
+      |> (errs) => union(errs, _fragileWarnings(cls, inherited, r))
+      |> (errs) => union(errs, checkStmtKind(cls.cParams, scope, None))
+      |> (errs) => branchChecks(
+          withOwnerWheres(cls.cMembers, cls.cWheres), genScope(cls.cGens, cls.cWheres, RClassBody(r, cls)), None, errs)
+      |> (errs) => union(errs, _arrayFieldErrors(cls))
+      |> (errs) => union(errs, _capacityFieldErrors(cls))
+      |> (errs) => union(errs, _foreignClassErrors(cls))
+      |> (errs) => union(errs, _linearClassErrors(cls))
+      |> (errs) => linearGenerics(errs)
+      |> (errs) => union(errs, _slotOverrideErrors(cls))
+      |> (errs) => union(errs, attrErrs(cls.cAttrs, known, cls.psLine, cls.cIsInterface ? "an interface" : "a class"))
+      |> (errs) => union(errs, parameterAttrErrs(cls.cParams))
+
+# find_classes_or_error's ERROR half, reconstructed with the same messages.
+fun _inheritanceErrors(parents: List<Spec>, r: Resolver): Set<PErr>
+  fun named(name: String, lr: PLine): Set<PErr>
+    let found = findType(r, name)
+    if isEmpty(found.bItems)
+      ret oneErr(lr, "Could not find class named \"" + name + "\"")
+    if sizeAtLeast(found.bItems, 2)
+      ret oneErr(lr, "Found too many classes named \"" + name + "\"")
+    ret match(soleItem(found))
+      (:Found(fStmt = :PsClass)) => noErrs()
+      (:Found) => oneErr(lr, "Found non-class named \"" + name + "\"")
+      () => noErrs()
+
+  fun one(parent: Spec): Set<PErr>
+    ret match(parent)
+      (spec: SNamed) => named(spec.snName, spec.spLine)
+      (spec: SClass) => named(spec.scName, spec.spLine)
+      () => oneErr(parent.spLine, "Class cannot inherit from this type \"<class 't'>\"")
+
+  ret fold(parents, noErrs(), (errs, parent) => union(errs, one(parent)))
 
 # A [foreign] class is an opaque handle the runtime hands out: no argument, no
 # subclasses, no constructor parameters, and nothing but [foreign] methods.
-fun _foreignClassErrs(c: PsClass): Set<PErr>
-  if !hasAttr(c.cAttrs, "foreign")
-    ret noErrs()
-  ret match(attrValueOf(c.cAttrs, "foreign"))
-    (v: PExpr) => oneErr(
-        c.psLine, "[foreign] on a class takes no argument — instances are returned by foreign functions")
-    () =>
-        !hasAttr(c.cAttrs, "final") ? oneErr(c.psLine, "[foreign] classes must also be [final]")
-        : !isEmpty(flattenParams(c.cParams)) ? oneErr(
-            c.psLine,
-            "[foreign] classes must have no parameters — instances are returned by foreign functions, not constructed directly")
-        : !all(c.cMembers, _isForeignFun) ? oneErr(c.psLine, "[foreign] classes may only contain [foreign] methods")
-        : noErrs()
+fun _foreignClassErrors(cls: PsClass): Set<PErr>
+  fun foreign(member: PStmt): Bool
+    ret match(member)
+      (function: PsFun) => hasAttr(function.fAttrs, "foreign")
+      () => false
 
-fun _isForeignFun(m: PStmt)
-  ret match(m)
-    (f: PsFun) => hasAttr(f.fAttrs, "foreign")
-    (o: PStmt) => false
+  if !hasAttr(cls.cAttrs, "foreign")
+    ret noErrs()
+  if attrValueOf(cls.cAttrs, "foreign") is PExpr
+    ret oneErr(cls.psLine, "[foreign] on a class takes no argument — instances are returned by foreign functions")
+  if !hasAttr(cls.cAttrs, "final")
+    ret oneErr(cls.psLine, "[foreign] classes must also be [final]")
+  if !isEmpty(flattenParams(cls.cParams))
+    ret oneErr(
+        cls.psLine,
+        "[foreign] classes must have no parameters — instances are returned by foreign functions, not constructed directly")
+  ret all(cls.cMembers, foreign) ? noErrs() : oneErr(cls.psLine, "[foreign] classes may only contain [foreign] methods")
 
 # Flow analysis follows a linear value through locals, not through an object
 # graph that may be subclassed: a [linear] class is [final], and takes no
 # argument.
-fun _linearClassErrs(c: PsClass): Set<PErr>
-  if !hasAttr(c.cAttrs, "linear")
+fun _linearClassErrors(cls: PsClass): Set<PErr>
+  if !hasAttr(cls.cAttrs, "linear")
     ret noErrs()
-  ret match(attrValueOf(c.cAttrs, "linear"))
-    (v: PExpr) => oneErr(c.psLine, "[linear] takes no arguments")
-    () => hasAttr(c.cAttrs, "final") ? noErrs() : oneErr(c.psLine, "[linear] classes must also be [final]")
-
-# `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be instantiated
-# with a linear type) but not on a concrete class: flow analysis cannot trace a
-# linear value stored in a generic class field.
-fun _linearClassGenErrs(c: PsClass, gs: List<PGen>, acc): Set<PErr>
-  ret fold(
-      gs, acc,
-      (a, x) =>
-          !c.cIsInterface && hasAttr(x.genAttrs, "linear")
-          ? add(a, PErr(c.psLine, "[linear] type parameters are only supported on functions"))
-          : a)
+  if attrValueOf(cls.cAttrs, "linear") is PExpr
+    ret oneErr(cls.psLine, "[linear] takes no arguments")
+  ret hasAttr(cls.cAttrs, "final") ? noErrs() : oneErr(cls.psLine, "[linear] classes must also be [final]")
 
 # invert_and_merge_slots: a member name provided by more than one slot is
 # overridden ambiguously. (Python also reports a slot with "no implementation",
 # but its inversion only ever builds non-empty sets, so that rule cannot fire.)
-fun _slotOverrideErrs(c: PsClass): Set<PErr>
-  ret match(c.cAllSlots)
+fun _slotOverrideErrors(cls: PsClass): Set<PErr>
+  # The owner map with the slot recorded as provider of each of its names, or
+  # None the moment a name already has a DIFFERENT provider. A slot listing a
+  # name twice is still one provider (slotProvides has set semantics).
+  fun claimed(owners: Dict<String, String>|None, slot: Slot): Dict<String, String>|None
+    fun claim(acc: Dict<String, String>|None, name: String): Dict<String, String>|None
+      ret match(acc)
+        (map: Dict<String, String>) => match(get(map, name))
+          (provider: String) => provider == slot.slotName ? map : None
+          () => put(map, name, slot.slotName)
+        () => None
+
+    ret fold(slot.slotProvides, owners, claim)
+
+  let empty: Dict<String, String>|None = Dict<String, String>()
+  ret match(cls.cAllSlots)
     (slots: List<Slot>) =>
-        _hasSharedProvide(slots, Dict()) ? oneErr(c.psLine, "One or more slots have multiple overrides") : noErrs()
+        fold(slots, empty, claimed) is None ? oneErr(cls.psLine, "One or more slots have multiple overrides") : noErrs()
     () => noErrs()
-
-fun _hasSharedProvide(ss: List<Slot>, owner: Dict<String, String>): Bool
-  ret foldWhile<Slot, Dict<String, String>|Bool>(ss, owner, _claimSlot, (o) => o !is Bool) is Bool
-
-fun _claimSlot(o: Dict<String, String>|Bool, s: Slot)
-  ret match(o)
-    (d: Dict<String, String>) => _claimProvides(s.slotProvides, s.slotName, d)
-    (b: Bool) => b
-
-# Record `slot` as the provider of each name; `true` the moment a name already
-# has a DIFFERENT provider. A slot listing a name twice is still one provider
-# (slotProvides has set semantics).
-# The owner map with every name claimed by `slot`, or true when one is already
-# owned by another slot.
-fun _claimProvides(ns: List<String>, slot: String, owner: Dict<String, String>): Dict<String, String>|Bool
-  ret foldWhile<String, Dict<String, String>|Bool>(ns, owner, (o, n) => _claimOne(o, n, slot), (o) => o !is Bool)
-
-fun _claimOne(o: Dict<String, String>|Bool, n: String, slot: String)
-  ret match(o)
-    (d: Dict<String, String>) => match(get(d, n))
-      (prev: String) => prev != slot || d
-      () => put(d, n, slot)
-    (b: Bool) => b
 
 # The trailing array field: at most one, the class [final], and its length
 # field an Int32 sibling.
-fun _arrayFieldErrs(c: PsClass, r: Resolver)
-  let fields = classFields(c)
+fun _arrayFieldErrors(cls: PsClass): Set<PErr>
+  let fields = classFields(cls)
   let arrays = arrayFieldsOf(fields, List())
+
+  fun lengthField(errs: Set<PErr>, field: PStmt): Set<PErr>
+    ret match(field)
+      (array: PsLet) => union(errs, _lengthFieldErrors(array, fields))
+      () => errs
+
   if isEmpty(arrays)
     ret noErrs()
-  let countErr = sizeAtLeast(arrays, 2) ? oneErr(c.psLine, "a class may have at most one array field") : noErrs()
-  let finalErr2 = hasAttr(c.cAttrs, "final") ? noErrs()
-      : oneErr(c.psLine, "a class with an array field must be [final]")
-  ret union(countErr, union(finalErr2, _lenFieldErrs(arrays, fields, noErrs())))
+  let counted = sizeAtLeast(arrays, 2) ? oneErr(cls.psLine, "a class may have at most one array field") : noErrs()
+  ret (hasAttr(cls.cAttrs, "final") ? counted
+      : union(counted, oneErr(cls.psLine, "a class with an array field must be [final]")))
+      |> (errs) => fold(arrays, errs, lengthField)
 
-# A [capacity] field sizes the array's storage past its length: one per
-# class, an Int32, in an array class, and not the length field itself.
-fun _capacityFieldErrs(c: PsClass)
-  let fields = classFields(c)
-  let caps = fold(fields, List<PsLet>(), _capacityStep)
-  ret match(head(caps))
-    (first: PsLet) => union(fold(dropOne(caps), noErrs(), _extraCapacityStep), _oneCapacityErrs(first, fields))
+fun _lengthFieldErrors(array: PsLet, fields: List<PStmt>): Set<PErr>
+  let name = _arrayLengthName(array.lType)
+  ret match(fieldNamed(fields, name))
+    (length: PsLet) =>
+        _isInt32Field(length) ? noErrs()
+        : oneErr(array.psLine, "array length field '" + name + "' must be of type Int32")
+    () => oneErr(array.psLine, "array length field '" + name + "' is not a field of this class")
+
+# A [capacity] field sizes the array's storage past its length: one per class,
+# an Int32, in an array class, and not the length field itself.
+fun _capacityFieldErrors(cls: PsClass): Set<PErr>
+  let fields = classFields(cls)
+  let arrays = arrayFieldsOf(fields, List())
+  let capacities = fold(
+      fields, List<PsLet>(),
+      (found, field) => match(field)
+        (binding: PsLet) if isCapacityField(binding) => append(found, binding)
+        () => found)
+
+  fun sizesLength(capacity: PsLet, array: PStmt): Bool
+    ret match(array)
+      (binding: PsLet) => nameMatches(capacity.lName, _arrayLengthName(binding.lType))
+      () => false
+
+  fun first(capacity: PsLet): Set<PErr>
+    let shape = isEmpty(arrays) ? oneErr(capacity.psLine, "a [capacity] field needs an array field to size")
+        : any(arrays, (array) => sizesLength(capacity, array)) ? oneErr(
+            capacity.psLine, "the array's length field cannot be its [capacity] field")
+        : noErrs()
+    ret _isInt32Field(capacity) ? shape
+        : union(shape, oneErr(capacity.psLine, "a [capacity] field must be of type Int32"))
+
+  ret match(head(capacities))
+    (capacity: PsLet) => fold(
+        dropOne(capacities), first(capacity),
+        (errs, extra) => union(errs, oneErr(extra.psLine, "a class may have at most one [capacity] field")))
     () => noErrs()
 
-fun _capacityStep(a: List<PsLet>, x: PStmt): List<PsLet>
-  ret match(x)
-    (l: PsLet) => isCapacityField(l) ? append(a, l) : a
-    (o: PStmt) => a
-
-fun _extraCapacityStep(a: Set<PErr>, l: PsLet): Set<PErr>
-  ret union(a, oneErr(l.psLine, "a class may have at most one [capacity] field"))
-
-fun _oneCapacityErrs(cf: PsLet, fields: List<PStmt>)
-  let arrays = arrayFieldsOf(fields, List())
-  let shapeErr = isEmpty(arrays) ? oneErr(cf.psLine, "a [capacity] field needs an array field to size")
-      : any(arrays, (af) => _isLengthFieldOf(cf, af)) ? oneErr(
-          cf.psLine, "the array's length field cannot be its [capacity] field")
-      : noErrs()
-  let typeErr = _isInt32Field(cf) ? noErrs() : oneErr(cf.psLine, "a [capacity] field must be of type Int32")
-  ret union(shapeErr, typeErr)
-
-fun _isLengthFieldOf(cf: PsLet, af: PStmt)
-  ret match(af)
-    (l: PsLet) => nameMatches(cf.lName, _arrayLenName(l.lType))
-    (o: PStmt) => false
-
-fun _lenFieldErrs(as2: List<PStmt>, fields: List<PStmt>, acc: Set<PErr>) => fold(
-    as2, acc, (a, x) => _lenFieldErrsStep(a, x, fields))
-
-fun _lenFieldErrsStep(a: Set<PErr>, x: PStmt, fields: List<PStmt>)
-  ret match(x)
-    (af: PsLet) => union(a, _oneLenErr(af, fields))
-    (o: PStmt) => a
-
-fun _oneLenErr(af: PsLet, fields: List<PStmt>)
-  let lenName = _arrayLenName(af.lType)
-  ret match(fieldNamed(fields, lenName))
-    (m: PsLet) =>
-        _isInt32Field(m) ? noErrs() : oneErr(af.psLine, "array length field '" + lenName + "' must be of type Int32")
-    () => oneErr(af.psLine, "array length field '" + lenName + "' is not a field of this class")
-
-fun _arrayLenName(ty: Spec|None)
-  ret match(ty)
-    (af: SArrayField) => af.safLenField
+fun _arrayLengthName(fieldType: Spec|None): String
+  ret match(fieldType)
+    (array: SArrayField) => array.safLenField
     () => ""
 
-fun _isInt32Field(m: PsLet)
-  ret match(m.lType)
-    (b: SBuiltin) => b.sbName == "int32"
+fun _isInt32Field(binding: PsLet): Bool
+  ret match(binding.lType)
+    (builtin: SBuiltin) => builtin.sbName == "int32"
     () => false
-
-# find_classes_or_error's ERROR half, reconstructed with the same messages.
-fun _implErrors(ts: List<Spec>, r, acc) => fold(ts, acc, (a, x) => union(a, _implError(x, r)))
-
-fun _implError(xtype: Spec, r)
-  ret match(xtype)
-    (n: SNamed) => _implNameError(n.snName, xtype.spLine, r)
-    (c: SClass) => _implNameError(c.scName, xtype.spLine, r)
-    (o: Spec) => oneErr(xtype.spLine, "Class cannot inherit from this type \"<class 't'>\"")
-
-fun _implNameError(name, lr, r)
-  let found = findType(r, name)
-  if isEmpty(found.bItems)
-    ret oneErr(lr, "Could not find class named \"" + name + "\"")
-  if sizeAtLeast(found.bItems, 2)
-    ret oneErr(lr, "Found too many classes named \"" + name + "\"")
-  ret match(soleItem(found))
-    (f: Found) => match(f.fStmt)
-      (cs: PsClass) => noErrs()
-      (o: PStmt) => oneErr(lr, "Found non-class named \"" + name + "\"")
-    () => noErrs()
-
-fun _allPureInterfaces(fs: List<FoundClass>) => all(fs, _allPureInterfacesStep)
-
-fun _allPureInterfacesStep(x: FoundClass)
-  ret match(x.fcClass)
-    (cs: PsClass) => cs.cIsInterface
-    () => true
-
-fun _finalParentErrs(c: PsClass, fs: List<FoundClass>, acc): Set<PErr>
-  ret fold(fs, acc, (a, x) => _finalParentErrsStep(a, x, c))
-
-fun _finalParentErrsStep(a: Set<PErr>, x: FoundClass, c: PsClass)
-  ret match(x.fcClass)
-    (cs: PsClass) =>
-        hasAttr(cs.cAttrs, "final") ? add(a, PErr(c.psLine, "Cannot inherit from final class '" + cs.cName + "'")) : a
-    () => a
 
 # Fragile-base warning: one method overriding several similar methods of a
 # SINGLE immediate parent.
-fun _fragileWarns(c: PsClass, inh: List<FoundClass>, r) => _fbLoop(createSlotsFromMembers(c), c, inh, r, noErrs())
+fun _fragileWarnings(cls: PsClass, inherited: List<FoundClass>, r: Resolver): Set<PErr>
+  fun against(errs: Set<PErr>, slot: Slot, parent: PsClass): Set<PErr>
+    # The deduped capture count, taken on the SAME walk that dedups.
+    fun captured(acc: (seen: List<String>, count: Int), other: Slot): (seen: List<String>, count: Int)
+      ret matchMemberName(slot.slotName, other.slotName)
+          && triTrue(assignableEq(r, other.slotType, slot.slotType))
+          && !contains(acc.seen, other.slotName) ? (seen = prepend(other.slotName, acc.seen), count = acc.count + 1)
+          : acc
 
-fun _fbLoop(bs: List<Slot>, c: PsClass, inh: List<FoundClass>, r, acc: Set<PErr>) => fold(
-    bs, acc, (a, x) => _fbParents(x, inh, c, r, a))
+    let walked = fold(createSlotsFromMembers(parent), (seen = List<String>(), count = 0), captured)
+    if walked.count <= 1
+      ret errs
+    ret add(
+        errs,
+        PErr(
+            cls.psLine,
+            "`"
+                + bareOfUnique(slot.slotName)
+                + "` overrides "
+                + String(walked.count)
+                + " similar methods of `"
+                + bareOfUnique(parent.cName)
+                + "` at once — a broad override silently captures "
+                + "them; give it a narrower signature or override "
+                + "each explicitly", true, "fragile-base"))
 
-fun _fbParents(slot: Slot, fs: List<FoundClass>, c: PsClass, r, acc): Set<PErr>
-  ret fold(fs, acc, (a, x) => _fbParentsStep(a, x, slot, c, r))
+  fun slotErrors(errs: Set<PErr>, slot: Slot): Set<PErr>
+    ret fold(
+        inherited, errs,
+        (acc, found) => match(found.fcClass)
+          (parent: PsClass) => against(acc, slot, parent)
+          () => acc)
 
-fun _fbParentsStep(a: Set<PErr>, x: FoundClass, slot: Slot, c: PsClass, r)
-  ret match(x.fcClass)
-    (p: PsClass) => _fbOne(slot, p, c, r, a)
-    () => a
-
-fun _fbOne(slot: Slot, p: PsClass, c: PsClass, r, acc): Set<PErr>
-  let nCaptured = _capturedCount(createSlotsFromMembers(p), slot, r, List(), 0)
-  ret nCaptured > 1
-      ? add(
-          acc,
-          PErr(
-              c.psLine,
-              "`"
-                  + bareOfUnique(slot.slotName)
-                  + "` overrides "
-                  + String(nCaptured)
-                  + " similar methods of `"
-                  + bareOfUnique(p.cName)
-                  + "` at once — a broad override silently captures "
-                  + "them; give it a narrower signature or override "
-                  + "each explicitly", true, "fragile-base"))
-      : acc
-
-# The deduped capture count, taken on the SAME walk that dedups — the names
-# exist only to dedup; the diagnostic needs the count (no-length ruling).
-fun _capturedCount(ps: List<Slot>, slot: Slot, r, seen: List<String>, n) => fold(
-    ps, (seen = seen, n = n), (st, x) => _capturedCountStep(st, x, slot, r)).n
-
-fun _capturedCountStep(st: (seen: List<String>, n: Int), x: Slot, slot: Slot, r)
-  ret matchMemberName(slot.slotName, x.slotName)
-      && triTrue(assignableEq(r, x.slotType, slot.slotType))
-      && !contains(st.seen, x.slotName) ? (seen = prepend(x.slotName, st.seen), n = st.n + 1)
-      : (seen = st.seen, n = st.n)
+  ret fold(createSlotsFromMembers(cls), noErrs(), slotErrors)
