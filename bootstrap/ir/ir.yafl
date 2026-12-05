@@ -8,6 +8,7 @@ import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Codegen::Tools
 import Bootstrap::Frontend
+import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
@@ -127,7 +128,7 @@ fun cgFunctionToCImplement(f: CgFunction, cache0: TypeCache): (text: String, cac
 fun cgOpsToC(ops: Array<Op>, cache0: TypeCache): (text: String, cache: TypeCache)
   ret fold(ops, ("", cache0), cgOpsToCStep)
 
-fun cgOpsToCStep(acc: (text: String, cache: TypeCache), op): (text: String, cache: TypeCache)
+fun cgOpsToCStep(acc: (text: String, cache: TypeCache), op: Op): (text: String, cache: TypeCache)
   let sub = opToC(op, acc.cache)
   ret (acc.text + sub.text, sub.cache)
 
@@ -247,7 +248,7 @@ fun cgLowerPhisStep(acc: PhiAcc, op,
   (ji: OpJumpIf) => with acc(paOut = push(acc.paOut, op), paFall = true)
   (l: OpLabel)   => cgLowerPhisLabel(acc, l, phis)
   (o: Op)        => with acc(paOut = push(acc.paOut, op),
-                             paFall = opFallsThrough(op))
+                             paFall = fallsThrough(op))
 
 fun cgLowerPhisPass2(ops: Array<Op>, phis: List<PhiAtEntry>)
   ret fold(ops, PhiAcc("", Array<Op>(), false),
@@ -311,8 +312,8 @@ fun cgSuccessors(ix: StripIx, index): List<Int>
   ret cgSuccessorsOf(op, ix, fallthrough)
 
 fun cgSuccessorsOf(op, ix: StripIx, fallthrough)
-  ret concat(map(opBranchTargets(op), (name) => labelIndexLookup(ix, name)),
-             opFallsThrough(op) ? fallthrough : List())
+  ret concat(map(branchTargets(op), (name) => labelIndexLookup(ix, name)),
+             fallsThrough(op) ? fallthrough : List())
 
 fun cgAddOneSuccessor(acc,
                       s: Int): (seen: Dict<Int, Bool>, worklist: List<Int>)
@@ -387,7 +388,7 @@ fun cgPredNextCurrent(op, current) => match(op)
   (o: Op)       => current
 
 fun cgPredStep(op, prev: Op|None, current, acc: List<PredEntry>)
-  ret fold(opBranchTargets(op), cgPredLabelStep(op, prev, current, acc),
+  ret fold(branchTargets(op), cgPredLabelStep(op, prev, current, acc),
            (a, target) => predAdd(a, target, current))
 
 fun cgPredLabelStep(op, prev: Op|None, current, acc: List<PredEntry>) => match(op)
@@ -397,7 +398,7 @@ fun cgPredLabelStep(op, prev: Op|None, current, acc: List<PredEntry>) => match(o
 # Fall-through edge from the previous block, if control falls out of it.
 fun cgPredFallThroughEdge(lb: OpLabel, prev: Op|None, current,
                         acc: List<PredEntry>) => match(prev)
-  (p: Op) => opFallsThrough(p) ? predAdd(acc, lb.labelName, current) : acc
+  (p: Op) => fallsThrough(p) ? predAdd(acc, lb.labelName, current) : acc
   ()       => acc
 
 fun predEnsure(acc: List<PredEntry>, label) => any(acc, (e2) => e2.peLabel == label)
@@ -546,12 +547,12 @@ fun cgGlobalToCPrototype(g: CgGlobal, cache0: TypeCache): (text: String, cache: 
   let proto = cgGlobalPrototype(g, cache0, "extern ")
   ret (proto.text + ";\n", proto.cache)
 
-fun cgGlobalToCImplementPlain(g: CgGlobal, init, cache0: TypeCache): (text: String, cache: TypeCache)
+fun cgGlobalToCImplementPlain(g: CgGlobal, init: RParam, cache0: TypeCache): (text: String, cache: TypeCache)
   let proto = cgGlobalPrototype(g, cache0, "")
   let initC = toC(init, proto.cache)
   ret (proto.text + " = " + initC.text + ";", initC.cache)
 
-fun cgGlobalImplementValueLine(acc: (text: String, cache: TypeCache), v): (text: String, cache: TypeCache)
+fun cgGlobalImplementValueLine(acc: (text: String, cache: TypeCache), v: RParam): (text: String, cache: TypeCache)
   let sub = toC(v, acc.cache)
   ret (acc.text + "  , " + sub.text + "\n", sub.cache)
 

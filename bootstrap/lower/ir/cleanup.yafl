@@ -19,6 +19,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::SsaDefs
@@ -50,9 +51,9 @@ fun _withoutUnusedLocals(function: CgFunction): CgFunction
       () => names
 
   fun mentioned(names: Set<String>, op: Op): Set<String>
-    ret fold(opAllParams(op), names, (acc, param) => fold(flatten(param, true), acc, addLocal))
+    ret fold(allParams(op), names, (acc, param) => fold(flatten(param, true), acc, addLocal))
         |> (reads) => fold(values(op.opSavedVars), reads, addLocal)
-        |> (saved) => fold(opTargets(op), saved, addLocal)
+        |> (saved) => fold(targets(op), saved, addLocal)
 
   let used = fold(
       function.fnOps,
@@ -89,7 +90,7 @@ fun _simplifyControlFlow(function: CgFunction): CgFunction
 
   # Remove labels that no jump targets any more.
   let ops = fixpoint(function.fnOps)
-  let referenced = fold(ops, Set<String>(), (labels, op) => fold(opBranchTargets(op), labels, add))
+  let referenced = fold(ops, Set<String>(), (labels, op) => fold(branchTargets(op), labels, add))
   ret cgFunctionWith(
       function,
       filter(

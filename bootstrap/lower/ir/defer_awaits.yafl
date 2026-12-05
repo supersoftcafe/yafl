@@ -31,6 +31,7 @@ import System::Containers
 
 import Bootstrap::Codegen
 import Bootstrap::Ir
+import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::SsaDefs
@@ -97,7 +98,7 @@ fun _roots(ops: Array<Op>, reads: Dict<String, Int>, result: CgType): List<_Root
 
   fun rootAt(op: Op, index: Int): _Root|None
     ret match(op)
-      (call: OpCall(callRegister = register: RpStackVar)) if opCallMaySuspend(call)
+      (call: OpCall(callRegister = register: RpStackVar)) if maySuspend(call)
           && countOf(reads, register.name) > 0
           && !tailCalled(register, index) => _rootFor(register)
       () => None
@@ -278,8 +279,7 @@ fun _emitOne(op: Op, context: _Context, acc: _Emitted): _Emitted
   ret match(op)
     (:OpPhi) => with acc(ops = push(acc.ops, op))
     (label: OpLabel) => match(acc.last)
-      (last: Op) if opFallsThrough(last) => _emitPlain(
-          op, context, _edge(label.labelName, context, acc), label.labelName)
+      (last: Op) if fallsThrough(last) => _emitPlain(op, context, _edge(label.labelName, context, acc), label.labelName)
       () => _emitPlain(op, context, acc, label.labelName)
     (jump: OpJump) => _emitPlain(op, context, _edge(jump.jumpName, context, acc), "")
     () => _emitPlain(op, context, acc, "")

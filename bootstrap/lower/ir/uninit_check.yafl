@@ -13,6 +13,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
@@ -44,15 +45,15 @@ fun computeEntrySets(function: CgFunction): Dict<Int, Set<String>>
   # The branch targets first, then the fall-through.
   fun successors(op: Op, index: Int): List<Int>
     let targets = fold(
-        opBranchTargets(op), List<Int>(),
+        branchTargets(op), List<Int>(),
         (found, target) => match(get(labels, target))
           (at: Int) => append(found, at)
           () => found)
-    ret opFallsThrough(op) && index + 1 < size(ops) ? append(targets, index + 1) : targets
+    ret fallsThrough(op) && index + 1 < size(ops) ? append(targets, index + 1) : targets
 
   fun isBranchTarget(op: Op, successor: Int): Bool
     ret any(
-        opBranchTargets(op),
+        branchTargets(op),
         (target) => match(get(labels, target))
           (at: Int) => at == successor
           () => false)
@@ -125,7 +126,7 @@ fun _reads(op: Op): List<String>
     () => _names(opReadStackVars(op))
 
 fun _writes(op: Op): List<String>
-  ret _names(opTargets(op))
+  ret _names(targets(op))
 
 # opGetLiveVars does not report IfTask's task_lhs / call_id_lhs: they land
 # only on the branch taken.
@@ -187,7 +188,7 @@ fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<
   # control here if it wasn't a terminator, with exit set entry[i-1] |
   # writes(prev).
   fun fallEdge(edges: List<_PhiEdge>, current: String, label: OpLabel, index: Int): List<_PhiEdge>
-    if !contains(phiBlocks, label.labelName) || length(current) == 0 || index == 0 || !opFallsThrough(ops[index - 1])
+    if !contains(phiBlocks, label.labelName) || length(current) == 0 || index == 0 || !fallsThrough(ops[index - 1])
       ret edges
     ret match(get(entry, index - 1))
       (names: Set<String>) => append(
@@ -200,7 +201,7 @@ fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<
     ret match(get(entry, index))
       (names: Set<String>) => fold(_writes(op), names, add)
           |> (exit) => fold(
-              opBranchTargets(op), edges,
+              branchTargets(op), edges,
               (found, target) => contains(phiBlocks, target) ? append(found, _PhiEdge(current, target, exit)) : found)
       () => edges
 

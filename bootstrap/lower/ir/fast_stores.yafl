@@ -42,6 +42,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ir::Escapes
 import Bootstrap::StdlibCandidates
@@ -65,7 +66,7 @@ fun markFastStores(app: CgApp, addProven: Bool): CgApp
 fun _killsEverything(op: Op): Bool
   ret match(op)
     (:OpCall|OpNewObject) => true
-    () if any(opAllParams(op), (param) => param is RpRuntimeInvoke) => true
+    () if any(allParams(op), (param) => param is RpRuntimeInvoke) => true
     (:OpMove|OpLabel|OpJump|OpJumpIf|OpIfTask|OpAssertNotTask) => false
     (:OpSwitchJump|OpReturn|OpReturnVoid|OpAbort|OpPhi) => false
     () => true
@@ -129,8 +130,8 @@ fun _arriving(ops: Array<Op>, universe: Set<String>): Dict<String, Set<String>>
       entered: Set<String>): (fact: Set<String>, arriving: Dict<String, Set<String>>)
     let after = _step(op, entered)
     ret (
-        fact = opFallsThrough(op) ? after : universe, # unreachable until the next Label
-        arriving = fold(opBranchTargets(op), arriving, (known, target) => narrowed(known, target, after)))
+        fact = fallsThrough(op) ? after : universe, # unreachable until the next Label
+        arriving = fold(branchTargets(op), arriving, (known, target) => narrowed(known, target, after)))
 
   fun sweep(arriving: Dict<String, Set<String>>): Dict<String, Set<String>>
     ret fold(
@@ -193,5 +194,5 @@ fun _rewrite(function: CgFunction, addProven: Bool): CgFunction
       ops, (ops = Array<Op>(), fact = Set<String>()),
       (acc, op) => _entered(op, acc.fact, arriving)
           |> (entered) => (
-              ops = push(acc.ops, decided(op, entered)), fact = opFallsThrough(op) ? _step(op, entered) : universe))
+              ops = push(acc.ops, decided(op, entered)), fact = fallsThrough(op) ? _step(op, entered) : universe))
   ret cgFunctionWith(function, rewritten.ops, function.fnStackVars)

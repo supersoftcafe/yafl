@@ -54,6 +54,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::EagerGlobals
@@ -698,7 +699,7 @@ fun assignedOnce(ops: Array<Op>): Set<String>
   let counts = fold(
       ops, Dict<String, Int>(),
       (acc, op) => fold(
-          opTargets(op), acc,
+          targets(op), acc,
           (counts, target) => match(target)
             (variable: RpStackVar) => put(counts, variable.name, (get(counts, variable.name) ?? 0) + 1)
             () => counts))
@@ -1713,8 +1714,7 @@ fun _jumpsIn(ops: Array<Op>): Dict<String, List<Int>>
   ret fold(
       _range(0, size(ops)), Dict<String, List<Int>>(),
       (jumps, j) => fold(
-          opBranchTargets(ops[j]), jumps,
-          (acc, target) => put(acc, target, append(get(acc, target) ?? List<Int>(), j))))
+          branchTargets(ops[j]), jumps, (acc, target) => put(acc, target, append(get(acc, target) ?? List<Int>(), j))))
 
 class [final] _Folded(acc: _FoldAcc, exits: List<_LoopExit>)
 # A run loop's exit: the label it jumped to, the block it left from, its head
@@ -1850,7 +1850,7 @@ fun _foldLoop(acc: _FoldAcc, function: CgFunction, jumps: Dict<String, List<Int>
   if elsewhere
     ret None
   let before = size(acc.ops) > 0 ? acc.ops[size(acc.ops) - 1] : OpLabel(Dict(), "")
-  if size(acc.ops) > 0 && !opFallsThrough(before) && !_jumpsTo(before, headLabel)
+  if size(acc.ops) > 0 && !fallsThrough(before) && !_jumpsTo(before, headLabel)
     ret None
   let pass = acc.pass
   ret match(_runRegion(pass.app, _freshRun(pass.state), region, acc.constants, block))
@@ -1888,7 +1888,7 @@ fun _loopValues(acc: _FoldAcc, function: CgFunction, i: Int, end: Int, index: In
   let outside = filter(_range(0, size(ops)), (j) => j < i || j >= end)
   let defined = fold(
       _range(i, end), Set<String>(),
-      (names, j) => fold(_stackNames(opTargets(ops[j])), names, (names2, name) => add(names2, name)))
+      (names, j) => fold(_stackNames(targets(ops[j])), names, (names2, name) => add(names2, name)))
   let read = fold(
       outside, Set<String>(),
       (names, j) => match(ops[j])
@@ -1898,10 +1898,9 @@ fun _loopValues(acc: _FoldAcc, function: CgFunction, i: Int, end: Int, index: In
                 !contains(inside, source.sourceLabel) || source.sourceLabel == left.block
                 ? fold(_stackNames(flatten(source.sourceValue, true)), names2, (names3, name) => add(names3, name))
                 : names2)
-        (op: Op) => _stackNames(opTargets(op))
+        (op: Op) => _stackNames(targets(op))
             |> (own) => fold(
-                _stackNames(opAllParams(op)), names,
-                (names2, name) => contains(own, name) ? names2 : add(names2, name)))
+                _stackNames(allParams(op)), names, (names2, name) => contains(own, name) ? names2 : add(names2, name)))
   let live = fold(defined, List<String>(), (names, name) => contains(read, name) ? append(names, name) : names)
       |> (names) => sort(names)
   if any(live, (name) => !contains(left.vars, name))

@@ -17,6 +17,7 @@ import Bootstrap::Ast
 import Bootstrap::Codegen
 import Bootstrap::Frontend
 import Bootstrap::Ir
+import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
@@ -198,7 +199,7 @@ fun _opReads(op: Op): List<RParam>
     () => opReadStackVars(op)
 
 fun _opWrites(op: Op): List<RParam>
-  ret fold(opTargets(op), List(), rpTakeStackVar)
+  ret fold(targets(op), List(), rpTakeStackVar)
 
 # An op's reads (by name) and writes (names), which never change between
 # passes: Python's rw_cache.
@@ -319,7 +320,7 @@ class [final] _BasicBlock(name: String, ops: Array<Op>, live: Dict<String, RPara
 # Parks: a call that may suspend, or an Await.
 fun _isSplitter(op: Op): Bool
   ret match(op)
-    (call: OpCall) => opCallMaySuspend(call)
+    (call: OpCall) => maySuspend(call)
     (:OpAwait) => true
     (:OpLabel|OpMove|OpJump|OpJumpIf|OpIfTask|OpAssertNotTask) => false
     (:OpSwitchJump|OpNewObject|OpReturnVoid|OpAbort|OpReturn) => false
@@ -665,7 +666,7 @@ fun _expandSyncCalls(function: CgFunction): CgFunction
 
   fun expanded(acc: _SyncExpanding, op: Op): _SyncExpanding
     ret match(op)
-      (call: OpCall(callMusttail = *false)) if opCallIsSync(call) => _expandSyncCall(call, wrapName(call, acc.index))
+      (call: OpCall(callMusttail = *false)) if isSync(call) => _expandSyncCall(call, wrapName(call, acc.index))
           |> (expansion) => with acc(
               ops = pushAll<Op>(acc.ops, expansion.ops), variables = concat(acc.variables, expansion.variables),
               index = acc.index + 1)
@@ -746,7 +747,7 @@ fun _unrollMusttailForStateMachine(function: CgFunction): CgFunction
     let temporary = RpStackVar(resultType, "$musttail$ret$" + String(acc.counter))
     let plain = with call(callRegister = temporary, callMusttail = false)
     let returned = OpReturn(Dict(), temporary)
-    if opCallIsSync(plain)
+    if isSync(plain)
       let expansion = _expandSyncCall(plain, "$syncwrap$" + temporary.name)
       ret with acc(
           ops = push<Op>(pushAll<Op>(acc.ops, expansion.ops), returned),
@@ -1262,14 +1263,14 @@ fun _pruneUnreachablePhiSources(ops: Array<Op>): Array<Op>
     if length(acc.current) == 0
       ret acc.predecessors
     ret match(acc.previous)
-      (previous: Op) if opFallsThrough(previous) => added(acc.predecessors, label, acc.current)
+      (previous: Op) if fallsThrough(previous) => added(acc.predecessors, label, acc.current)
       () => acc.predecessors
 
   # The branch edges out of the current block.
   fun branched(acc: _Edges, op: Op): Dict<String, Set<String>>
     if length(acc.current) == 0
       ret acc.predecessors
-    ret fold(opBranchTargets(op), acc.predecessors, (edges, target) => added(edges, target, acc.current))
+    ret fold(branchTargets(op), acc.predecessors, (edges, target) => added(edges, target, acc.current))
 
   fun edged(acc: _Edges, op: Op): _Edges
     ret match(op)
@@ -1311,7 +1312,7 @@ fun _hasParkingLoop(ops: Array<Op>): Bool
     if index >= size(ops)
       ret false
     let op = ops[index]
-    if any(opBranchTargets(op), (name) => (get(labels, name) ?? parks) < parks)
+    if any(branchTargets(op), (name) => (get(labels, name) ?? parks) < parks)
       ret true
     let marked = match(op)
       (label: OpLabel) => put(labels, label.labelName, parks)
