@@ -20,6 +20,7 @@ import Bootstrap::Ast
 import Bootstrap::Driver
 import Bootstrap::Frontend
 import Bootstrap::Lower::Ast
+import Bootstrap::Lower::Ast::Regexes
 import Bootstrap::Resolve
 import Bootstrap::Types
 
@@ -62,9 +63,9 @@ fun convergedLibraries(ordered: List<Loaded>, idx: List<NsEntry>,
                        folders: Dict<String, String>): Libraries|LibraryFailure
   let rx = fixGlobalRegexes(map(ordered, (x) => x.ldStmts),
                             map(ordered, (x) => libraryName(x.ldLib)))
-  if !isEmpty(rx.rlErrs)
-    ret LibraryFailure("an installed library has an invalid regex", rx.rlErrs)
-  ret match(convergeLayers(rx.rlLayers, None, List()))
+  if !isEmpty(rx.errors)
+    ret LibraryFailure("an installed library has an invalid regex", rx.errors)
+  ret match(convergeLayers(rx.layers, None, List()))
     (converged: List<List<PStmt>>) => checkedLibraries(ordered, converged, idx, folders)
     (d: CvDiverged)                => LibraryFailure("the installed libraries do not converge", d.cvErrs)
 
@@ -163,9 +164,9 @@ fun programExamined(libs: Libraries, root: String, stmts: List<PStmt>, enabled: 
   if !isEmpty(misplaced)
     ret examined(misplaced)
   let rx = fixGlobalRegexes(List(stmts), List<String|None>(None))
-  if !isEmpty(rx.rlErrs)
-    ret examined(rx.rlErrs)
-  ret match(converge(head(rx.rlLayers) ?? List(), libs.lbBase))
+  if !isEmpty(rx.errors)
+    ret examined(rx.errors)
+  ret match(converge(head(rx.layers) ?? List(), libs.lbBase))
     (ok: CvOk)      => indexed(libs, root, stmts, ok.cvStatements, programDiagnostics(libs, ok.cvStatements, enabled))
     (d: CvDiverged) => indexed(libs, root, stmts, d.cvLast, d.cvErrs)
 

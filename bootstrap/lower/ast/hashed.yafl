@@ -1,5 +1,4 @@
-# bootstrap/lower/ast/hashed.yafl — lowering/hashed.py: the `[hashed]`
-# function split.
+# lowering/hashed.py: the `[hashed]` function split.
 #
 # `[hashed]` on an ENUM gives every leaf a hidden `$hash: Int32` directly
 # after the vtable pointer (layout half in codegen/generate_globals.yafl,
@@ -17,7 +16,7 @@
 # their caches — the point of the feature. The builtins appear only in code
 # this pass emits, so nothing else can observe the empty-versus-filled
 # nondeterminism.
-namespace Bootstrap::Lower::Ast
+namespace Bootstrap::Lower::Ast::Hashed
 
 import System
 import System::Containers
@@ -28,164 +27,119 @@ import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
 
+# The statements in program order, the errors as a set, and whether anything
+# changed.
+class [final] _Lowering(statements: List<PStmt>, errors: Set<PErr>, changed: Bool)
 
-# The rewritten statements in program order, the errors as a set, and whether
-# anything changed. The statements are built: every statement that passes
-# through untouched used to copy the whole program so far.
-class [final] LhAcc(lhStmts: List<PStmt>, lhErrs: Set<PErr>,
-                            lhChanged: Bool)
+fun lowerHashed(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>, changed: Bool)
+  # ANY enum type: every boxed enum carries the slot by default, and the three
+  # internals are representation-aware at codegen, so a value-repr enum simply
+  # never caches (peek is constant 0) and never identity-matches (ref_eq is
+  # constant false). The parameter may name the root or any variant.
+  fun isHashedType(spec: Spec|None): Bool
+    ret spec is SEnum
 
-fun lhKeep(acc: LhAcc, st) => LhAcc(append(acc.lhStmts, st), acc.lhErrs, acc.lhChanged)
+  fun declaredType(parameter: PStmt|None): Spec|None
+    ret match(parameter)
+      (binding: PsLet) => binding.lType
+      () => None
 
-fun lowerHashed(statements: List<PStmt>): (lhStmts: List<PStmt>, lhErrs: Set<PErr>, lhChanged: Bool)
-  let out = lhStmtsLoop(statements, List(),
-                        LhAcc(List(), Set(), false))
-  ret (out.lhStmts, out.lhErrs, out.lhChanged)
+  fun nameOf(parameter: PStmt|None): String
+    ret match(parameter)
+      (binding: PsLet) => binding.lName
+      () => ""
 
-# ANY enum type: every boxed enum now carries the slot by default, and the
-# three internals are representation-aware at codegen, so a value-repr enum
-# simply never caches (peek is constant 0) and never identity-matches
-# (ref_eq is constant false). The parameter may name the root or any variant.
-fun lhIsHashedType(sp: Spec|None, roots: List<String>) => match(sp)
-  (e2: SEnum) => true
-  ()          => false
+  fun returns(spec: Spec|None, builtin: String): Bool
+    ret match(spec)
+      (returned: SBuiltin) => returned.sbName == builtin
+      () => false
 
-fun lhStmtsLoop(ss: List<PStmt>, roots: List<String>, acc: LhAcc) =>
-  fold(ss, acc, (a, st) => lhOne(st, roots, a))
+  # Two parameters of one enum.
+  fun oneEnum(parameters: List<PStmt>): Bool
+    ret match(declaredType(head(parameters)), parameters |> dropOne |> head |> declaredType)
+      (left: SEnum, right: SEnum) => exactly(parameters, 2) && left.seRoot == right.seRoot
+      () => false
 
-fun lhOne(st, roots: List<String>,
-          acc: LhAcc) => match(st)
-  (f: PsFun) => hasAttr(f.fAttrs, "refeq")
-    ? lhRefeqFun(f, roots, acc)
-    : hasAttr(f.fAttrs, "hashed")
-      ? lhFun(f, roots, acc)
-      : lhKeep(acc, st)
-  (o: PStmt) => lhKeep(acc, st)
+  # The function kept as it was, with an error.
+  fun rejected(acc: _Lowering, function: PsFun, message: String): _Lowering
+    ret with acc(
+        statements = append(acc.statements, function), errors = add(acc.errors, PErr(function.psLine, message)))
 
-fun lhFun(f: PsFun, roots: List<String>,
-          acc: LhAcc): LhAcc
-  let params = flattenParams(f.fParams)
-  if !exactly(params, 1) || !lhFirstParamHashed(params, roots)
-    ret with acc(lhStmts = append(acc.lhStmts, f),
-                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
-           "a [hashed] function must take exactly one parameter of an "
-           + "enum type — the cache lives in that value when it is boxed")))
-  if !lhReturnsInt32(f.fRet)
-    ret with acc(lhStmts = append(acc.lhStmts, f),
-                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
-           "a [hashed] function must return Int32 — the cache slot is "
-           + "one machine word")))
-  let split = lhSplit(f, lhFirstParamName(params))
   # The wrapper precedes the raw body it delegates to.
-  ret with acc(lhStmts = append(append(acc.lhStmts, split.wrap), split.raw),
-               lhChanged = true)
+  fun split(acc: _Lowering, halves: (wrap: PStmt, raw: PStmt)): _Lowering
+    ret with acc(statements = append(append(acc.statements, halves.wrap), halves.raw), changed = true)
 
-fun lhFirstParamHashed(params: List<PStmt>, roots: List<String>) => match(head(params))
-  (p: PsLet) => lhIsHashedType(p.lType, roots)
-  ()         => false
+  fun refeq(acc: _Lowering, function: PsFun): _Lowering
+    let parameters = flattenParams(function.fParams)
+    if !oneEnum(parameters)
+      ret rejected(
+          acc, function,
+          "a [refeq] function must take two parameters of one enum type — the shortcut is an identity compare, meaningful when the representation is boxed")
+    if !returns(function.fRet, "bool")
+      ret rejected(acc, function, "a [refeq] function must return Bool")
+    ret split(acc, _splitRefeq(function, nameOf(head(parameters)), parameters |> dropOne |> head |> nameOf))
 
-fun lhFirstParamName(params: List<PStmt>) => match(head(params))
-  (p: PsLet) => p.lName
-  ()         => ""
+  fun hashed(acc: _Lowering, function: PsFun): _Lowering
+    let parameters = flattenParams(function.fParams)
+    if !exactly(parameters, 1) || !(parameters |> head |> declaredType |> isHashedType)
+      ret rejected(
+          acc, function,
+          "a [hashed] function must take exactly one parameter of an enum type — the cache lives in that value when it is boxed")
+    if !returns(function.fRet, "int32")
+      ret rejected(acc, function, "a [hashed] function must return Int32 — the cache slot is one machine word")
+    ret split(acc, _split(function, nameOf(head(parameters))))
 
-fun lhReturnsInt32(sp: Spec|None) => match(sp)
-  (b: SBuiltin) => b.sbName == "int32"
-  ()            => false
+  fun lowered(acc: _Lowering, statement: PStmt): _Lowering
+    ret match(statement)
+      (function: PsFun) if hasAttr(function.fAttrs, "refeq") => refeq(acc, function)
+      (function: PsFun) if hasAttr(function.fAttrs, "hashed") => hashed(acc, function)
+      () => with acc(statements = append(acc.statements, statement))
 
-fun lhSplit(f: PsFun, paramName): (wrap: PStmt, raw: PStmt)
-  let lr = f.psLine
-  let attrs2 = filter(f.fAttrs, (a) => a.attrName != "hashed")
-  # Path-based, collision-free: reuse the original's namespace path and line
-  # hash with a suffix nothing else generates.
-  let rawName = hashName(simpleName(f.fName) + "$hraw", lr)
-  let raw = with f(psLine = lr,
-                   fName = rawName,
-                   fAttrs = attrs2,
-                   fNameAt = inventedAt(lr))
-  let int32Spec = SBuiltin(lr, "int32")
-  let vRef = PeName(lr, paramName, List())
-  let peek = PeBuiltinOp(lr, int32Spec, PeStr(lr, "yafl_hash_peek"),
-                         PeTuple(lr, list1(madeEntry("", false, vRef))))
-  let rawCall = PeCall(lr, PeName(lr, bareOfUnique(f.fName) + "$hraw", List()),
-                       PeTuple(lr, list1(madeEntry("", false, vRef))), None)
-  let store = PeBuiltinOp(lr, int32Spec, PeStr(lr, "yafl_hash_store"),
-                          PeTuple(lr, list2(madeEntry("", false, vRef), madeEntry("", false, rawCall))))
-  let isEmptySlot = PeBuiltinOp(lr, SBuiltin(lr, "bool"), PeStr(lr, "int32_test_eq"),
-                                PeTuple(lr, list2(madeEntry("", false,
-                                                             PeName(lr, "$hcache", List())), madeEntry("", false, PeInt(lr, 0, 32)))))
-  let cacheLet = PsLet(lr, hashName("$hcache", lr), List(), List(),
-                       int32Spec, peek, "", List(), inventedAt(lr))
-  let body = PeBlock(lr, list1(cacheLet),
-                     PeTernary(lr, isEmptySlot, store,
-                               PeName(lr, "$hcache", List())),
-                     "")
-  ret (with f(psLine = lr,
-              fAttrs = attrs2,
-              fBody = body,
-              fNameAt = inventedAt(lr)),
-       raw)
+  let done = fold(statements, _Lowering(List(), Set(), false), lowered)
+  ret (statements = done.statements, errors = done.errors, changed = done.changed)
 
-# ── [refeq] — plan §3c, the user's opt-in ruling ─────────────────────────────
-# Same object means equal WITHOUT running the compare — sound because [hashed]
-# values are boxed and immutable, so reference equality implies value
-# equality. Opt-in is the whole NaN answer: a non-reflexive equality does not
-# opt in. Self-calls in the moved body still name the wrap, so a recursive
-# deep compare short-circuits at SHARED SUBSTRUCTURE.
+# [hashed]: the wrap keeps the original name and consults the cache; the
+# original body moves to f$hraw.
+fun _split(function: PsFun, parameter: String): (wrap: PStmt, raw: PStmt)
+  let line = function.psLine
+  let attributes = filter(function.fAttrs, (attribute) => attribute.attrName != "hashed")
+  # Path-based, collision-free: the original's namespace path and line hash,
+  # with a suffix nothing else generates.
+  let raw = with function(
+      fName = hashName(simpleName(function.fName) + "$hraw", line), fAttrs = attributes, fNameAt = inventedAt(line))
+  let hashType = SBuiltin(line, "int32")
+  let value = PeName(line, parameter, List())
+  let cache = PeName(line, "$hcache", List())
+  let peek = PeBuiltinOp(
+      line, hashType, PeStr(line, "yafl_hash_peek"), PeTuple(line, List(madeEntry("", false, value))))
+  let rawCall = PeCall(
+      line, PeName(line, bareOfUnique(function.fName) + "$hraw", List()),
+      PeTuple(line, List(madeEntry("", false, value))), None)
+  let store = PeBuiltinOp(
+      line, hashType, PeStr(line, "yafl_hash_store"),
+      PeTuple(line, List(madeEntry("", false, value), madeEntry("", false, rawCall))))
+  let isEmptySlot = PeBuiltinOp(
+      line, SBuiltin(line, "bool"), PeStr(line, "int32_test_eq"),
+      PeTuple(line, List(madeEntry("", false, cache), madeEntry("", false, PeInt(line, 0, 32)))))
+  let cached = PsLet(line, hashName("$hcache", line), List(), List(), hashType, peek, "", List(), inventedAt(line))
+  let body = PeBlock(line, List<PStmt>(cached), PeTernary(line, isEmptySlot, store, cache), "")
+  ret (wrap = with function(fAttrs = attributes, fBody = body, fNameAt = inventedAt(line)), raw = raw)
 
-fun lhRefeqFun(f: PsFun, roots: List<String>,
-               acc: LhAcc): LhAcc
-  let params = flattenParams(f.fParams)
-  if !exactly(params, 2) || !lhRefeqParamsOk(params, roots)
-    ret with acc(lhStmts = append(acc.lhStmts, f),
-                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
-           "a [refeq] function must take two parameters of one enum "
-           + "type — the shortcut is an identity compare, meaningful "
-           + "when the representation is boxed")))
-  if !lhReturnsBool(f.fRet)
-    ret with acc(lhStmts = append(acc.lhStmts, f),
-                 lhErrs = add(acc.lhErrs, PErr(f.psLine,
-           "a [refeq] function must return Bool")))
-  let split = lhSplitRefeq(f, lhFirstParamName(params),
-                           lhFirstParamName(dropOne(params)))
-  # The wrapper precedes the raw body it delegates to.
-  ret with acc(lhStmts = append(append(acc.lhStmts, split.wrap), split.raw),
-               lhChanged = true)
-
-fun lhRefeqParamsOk(params: List<PStmt>, roots: List<String>) => lhFirstParamHashed(params, roots)
-    && lhFirstParamHashed(dropOne(params), roots)
-    && lhSameRoot(lhFirstParamType(params),
-                  lhFirstParamType(dropOne(params)))
-
-fun lhFirstParamType(params: List<PStmt>) => match(head(params))
-  (p: PsLet) => p.lType
-  ()         => None
-
-fun lhSameRoot(x: Spec|None, y: Spec|None) => match(x, y)
-  (xe: SEnum, ye: SEnum) => xe.seRoot == ye.seRoot
-  ()                     => false
-
-fun lhReturnsBool(sp: Spec|None) => match(sp)
-  (b: SBuiltin) => b.sbName == "bool"
-  ()            => false
-
-fun lhSplitRefeq(f: PsFun, lName, rName): (wrap: PStmt, raw: PStmt)
-  let lr = f.psLine
-  let attrs2 = filter(f.fAttrs, (a) => a.attrName != "refeq")
-  let rawName = hashName(simpleName(f.fName) + "$reraw", lr)
-  let raw = with f(psLine = lr,
-                   fName = rawName,
-                   fAttrs = attrs2,
-                   fNameAt = inventedAt(lr))
-  let lRef = PeName(lr, lName, List())
-  let rRef = PeName(lr, rName, List())
-  let same = PeBuiltinOp(lr, SBuiltin(lr, "bool"), PeStr(lr, "yafl_ref_eq"),
-                         PeTuple(lr, list2(madeEntry("", false, lRef), madeEntry("", false, rRef))))
-  let rawCall = PeCall(lr, PeName(lr, bareOfUnique(f.fName) + "$reraw", List()),
-                       PeTuple(lr, list2(madeEntry("", false, lRef), madeEntry("", false, rRef))), None)
-  let body = PeBlock(lr, List(),
-                     PeTernary(lr, same, PeBool(lr, true), rawCall), "")
-  ret (with f(psLine = lr,
-              fAttrs = attrs2,
-              fBody = body,
-              fNameAt = inventedAt(lr)),
-       raw)
+# [refeq], the user's opt-in ruling: the same object means equal WITHOUT
+# running the compare — sound because [hashed] values are boxed and
+# immutable, so reference equality implies value equality. Opt-in is the
+# whole NaN answer: a non-reflexive equality does not opt in. Self-calls in
+# the moved body still name the wrap, so a recursive deep compare
+# short-circuits at SHARED SUBSTRUCTURE.
+fun _splitRefeq(function: PsFun, leftName: String, rightName: String): (wrap: PStmt, raw: PStmt)
+  let line = function.psLine
+  let attributes = filter(function.fAttrs, (attribute) => attribute.attrName != "refeq")
+  let raw = with function(
+      fName = hashName(simpleName(function.fName) + "$reraw", line), fAttrs = attributes, fNameAt = inventedAt(line))
+  let arguments = PeTuple(
+      line,
+      List(madeEntry("", false, PeName(line, leftName, List())), madeEntry("", false, PeName(line, rightName, List()))))
+  let same = PeBuiltinOp(line, SBuiltin(line, "bool"), PeStr(line, "yafl_ref_eq"), arguments)
+  let rawCall = PeCall(line, PeName(line, bareOfUnique(function.fName) + "$reraw", List()), arguments, None)
+  let body = PeBlock(line, List(), PeTernary(line, same, PeBool(line, true), rawCall), "")
+  ret (wrap = with function(fAttrs = attributes, fBody = body, fNameAt = inventedAt(line)), raw = raw)

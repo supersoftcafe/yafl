@@ -19,10 +19,12 @@ import Bootstrap::Lower::Ast
 import Bootstrap::Lower::Ast::BlockExits
 import Bootstrap::Lower::Ast::Constants
 import Bootstrap::Lower::Ast::FieldNames
+import Bootstrap::Lower::Ast::Hashed
 import Bootstrap::Lower::Ast::HoistNested
 import Bootstrap::Lower::Ast::Integers
 import Bootstrap::Lower::Ast::LambdaGlobals
 import Bootstrap::Lower::Ast::LowerInstances
+import Bootstrap::Lower::Ast::Regexes
 import Bootstrap::Lower::Ast::Strings
 import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Parse
@@ -408,9 +410,9 @@ fun genericsDump(stmts0: List<PStmt>): (out: String, code: Int)
   # [hashed] split, mirroring compiler.py's order — this chain is SEPARATE
   # from postmonoRes3 and must mirror it.
   let lh = lowerHashed(stmts0)
-  if !isEmpty(lh.lhErrs)
-    ret (printedDiagnostics(lh.lhErrs), 0)
-  ret match(lh.lhChanged ? converge(lh.lhStmts) : CvOk(lh.lhStmts, 0))
+  if !isEmpty(lh.errors)
+    ret (printedDiagnostics(lh.errors), 0)
+  ret match(lh.changed ? converge(lh.statements) : CvOk(lh.statements, 0))
     (ok: CvOk)       => genericsDumpB(ok.cvStatements)
     (dv: CvDiverged) => (printedDiagnostics(dv.cvErrs), 2)
 
@@ -473,9 +475,9 @@ fun postmonoRes3(stmts0: List<PStmt>): PmRes
   # [hashed] split — needs converged types, and precedes monomorphisation so
   # generic callers monomorphise against the WRAPPER (compiler.py's order).
   let lh = lowerHashed(stmts0)
-  if !isEmpty(lh.lhErrs)
-    ret PmText(printedDiagnostics(lh.lhErrs), 0)
-  ret match(lh.lhChanged ? converge(lh.lhStmts) : CvOk(lh.lhStmts, 0))
+  if !isEmpty(lh.errors)
+    ret PmText(printedDiagnostics(lh.errors), 0)
+  ret match(lh.changed ? converge(lh.statements) : CvOk(lh.statements, 0))
     (ok: CvOk)       => postmonoRes3b(ok.cvStatements)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
@@ -662,9 +664,9 @@ enum Analysis
 fun analyse(layers: List<List<PStmt>>, owners: List<Owner>,
             enabledWarnings: Set<String>): Analysis
   let rx = fixGlobalRegexes(layers, map(owners, (o) => o.owLibrary))
-  if !isEmpty(rx.rlErrs)
-    ret AnFailed(rx.rlErrs, noErrs(), 1)
-  ret match(convergeLayers(rx.rlLayers, None, List()))
+  if !isEmpty(rx.errors)
+    ret AnFailed(rx.errors, noErrs(), 1)
+  ret match(convergeLayers(rx.layers, None, List()))
     (converged: List<List<PStmt>>) => checkConverged(converged, owners, enabledWarnings)
     (d: CvDiverged)                => AnFailed(d.cvErrs, noErrs(), 2)
 
