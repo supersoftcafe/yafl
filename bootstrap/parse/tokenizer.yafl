@@ -1,25 +1,21 @@
-# bootstrap/tokenizer.yafl — stage 1 of the self-hosted YAFL compiler.
+# parsing/tokenizer.py: source text into tokens, with the same token kinds,
+# the same rule order and the same lexemes, byte for byte, without regular
+# expressions.
 #
-# A faithful reimplementation of compiler/parsing/tokenizer.py: the same token
-# kinds, the same rule order, the same lexemes, byte for byte — verified by
-# tests/test_bootstrap_tokenizer.py, which diffs this tokenizer's dump against
-# the Python one across every stdlib and example source file.
-#
-#   yafl-tokenize < source.yafl        one `KIND|indent|line|col|text` per token
-#
-# Rule order at each position (first match wins, exactly as the Python rule
-# list): whitespace, `#` comment, re"regex", "string", 'char', identifier
-# (plain or `backtick`), symbols (two-char before one-char), number, CRAP.
-# Keywords tokenise as SYMBOLS. Offsets are 1-based byte columns; every token
-# on a line carries the line's indent (its leading whitespace length).
-namespace Bootstrap::Parse
+# Rule order at each position (first match wins, as Python's rule list):
+# whitespace, `#` comment, re"regex", "string", 'char', identifier (plain or
+# `backtick`), symbols (two-byte before one-byte), number, CRAP. Keywords
+# tokenise as SYMBOLS. Columns are 1-based character columns; every token on
+# a line carries the line's indent (its leading whitespace length).
+namespace Bootstrap::Parse::Tokenizer
 
 import System
 import System::Containers
 
+
 # ══ Tokens ═══════════════════════════════════════════════════════════════════
 
-enum TokKind
+enum TokenKind
   enum KString()
   enum KIdent()
   enum KSymbol()
@@ -30,269 +26,270 @@ enum TokKind
   enum KRegex()
   enum KInterp()
 
-class [final] Token(kind: TokKind, text: System::String,
-                    indent: System::Int, line: System::Int, col: System::Int)
-
+class [final] Token(kind: TokenKind, text: String, indent: Int, line: Int, col: Int)
 # A `#` comment, which the parser never sees: the formatter puts it back by
 # position. `cmText` runs from the `#` to the end of the line; `cmTrailing`
 # says code precedes it on its line.
-class [final] Comment(cmLine: System::Int, cmCol: System::Int, cmText: System::String,
-                      cmTrailing: System::Bool)
-
-fun kindName(k) => match(k)
-  (a: KString) => "STRING"
-  (b: KIdent)  => "IDENTIFIER"
-  (c: KSymbol) => "SYMBOLS"
-  (d: KNumber) => "NUMBER"
-  (e: KCrap)   => "CRAP"
-  (f: KEof)    => "EOF"
-  (g: KChar)   => "CHAR"
-  (h: KRegex)  => "REGEX"
-  (i: KInterp) => "INTERP"
-
-fun isKeyword(s: System::String) => match(s)
-  (*"ret" | "let" | "fun" | "typealias" | "where" | "class" | "interface"
-   | "instance" | "import" | "namespace" | "__builtin_type__"
-   | "__builtin_op__" | "__builtin_pin_set__" | "match" | "enum" | "if" | "else"
-   | "with") => true
-  ()                                              => false
-
-# ══ Character classes ════════════════════════════════════════════════════════
-# Bytes >= 128 (UTF-8 continuation/lead bytes) count as identifier characters,
-# mirroring Python's unicode-aware \w on multi-byte letters.
-
-fun isWs(c) => c == ' ' || c == '\t' || c == 11i32     # [\t\v ], the Python __ws class
-
-fun isDigit(c: System::Int32) => match(c)
-  (*'0' .. '9') => true
-  ()            => false
-
-fun isAlpha(c: System::Int32) => match(c)
-  (*'a' .. 'z' | 'A' .. 'Z') => true
-  ()                       => false
-
-fun isIdentStart(c) => isAlpha(c) || c == '_' || c >= 128i32
-
-fun isWordChar(c) => isIdentStart(c) || isDigit(c)
-
-fun isHexDigit(c: System::Int32) => match(c)
-  (*'0' .. '9' | 'a' .. 'f' | 'A' .. 'F' | '_') => true
-  ()                                        => false
-
-fun isBinDigit(c: System::Int32) => match(c)
-  (*'0' | '1' | '_') => true
-  ()              => false
-
-fun isOctDigit(c: System::Int32) => match(c)
-  (*'0' .. '7' | '_') => true
-  ()                => false
-
-# ══ Lexeme scanners ══════════════════════════════════════════════════════════
-# Each returns the END (exclusive byte offset) of the lexeme starting at `pos`,
-# scanning one line `ln` (no newlines inside).
-
-# `"body"` / `'body'` / the quoted tail of re"body": an escape consumes two
-# bytes; the closing quote is included when present; a lone trailing backslash
-# ends the lexeme BEFORE it (the Python `(\\.|[^\\"])*` cannot extend past it).
-fun quotedEnd(ln, pos, quote)
-  fun [tail] body(i): System::Int
-    if i >= System::length(ln)
-      ret i
-    let c = System::byteAt(ln, i)
-    if c == '\\'
-      ret i + 2 <= System::length(ln) ? body(i + 2) : i
-    ret c == quote ? i + 1 : body(i + 1)
-  ret body(pos + 1)
-
-# `$"…"` from the first byte after its quote: the end of the lexeme, closing
-# quote included when present — the Python INTERP pattern, greedily. Text is an
-# escape (two bytes), or any byte but backslash, quote and `{`; a slot is `{`,
-# then plain string / char literals (each needing its closing quote) or any
-# byte but quote, apostrophe and braces, then an optional `}`. A lone
-# trailing backslash ends the lexeme before it.
-fun [tail] interpEnd(ln, i): System::Int
-  if i >= System::length(ln)
-    ret i
-  let c = System::byteAt(ln, i)
-  if c == '\\'
-    ret i + 2 <= System::length(ln) ? interpEnd(ln, i + 2) : i
-  if c == '"'
-    ret i + 1
-  ret c == '{' ? interpEnd(ln, slotEnd(ln, i + 1)) : interpEnd(ln, i + 1)
-
-# Past a slot's body from `j`: its `}` included when present.
-fun [tail] slotEnd(ln, j): System::Int
-  if j >= System::length(ln)
-    ret j
-  let c = System::byteAt(ln, j)
-  if c == '}'
-    ret j + 1
-  if c == '{'
-    ret j
-  if c == '"' || c == '\''
-    let close = closedQuoteEnd(ln, j + 1, c)
-    ret close < 0 ? j : slotEnd(ln, close)
-  ret slotEnd(ln, j + 1)
-
-# A literal's end past its closing `quote`, scanning from `i`; -1 when it has
-# none on this line (the Python `"(?:\\.|[^\\"])*"` cannot match).
-fun [tail] closedQuoteEnd(ln, i, quote): System::Int
-  if i >= System::length(ln)
-    ret -1
-  let c = System::byteAt(ln, i)
-  if c == '\\'
-    ret i + 2 <= System::length(ln) ? closedQuoteEnd(ln, i + 2, quote) : -1
-  ret c == quote ? i + 1 : closedQuoteEnd(ln, i + 1, quote)
-
-# A `backtick quoted` identifier, or -1 when the closing backtick is missing
-# on this line (the Python rule then fails and the backtick byte falls through
-# to CRAP).
-fun backtickEnd(ln, pos)
-  let close = System::findByte(ln, '`', pos + 1)
-  ret close < 0 ? -1 : close + 1
-
-fun [tail] wordEnd(ln, pos) => pos < System::length(ln) && isWordChar(System::byteAt(ln, pos))
-  ? wordEnd(ln, pos + 1) : pos
-
-# Numeric literal end. Mirrors the Python alternation: hex/bin/oct prefix
-# forms (falling back to plain decimal when the prefix has no digits), or
-# decimal with optional fraction (a dot NOT followed by another dot), optional
-# exponent (which requires a digit), and an optional alpha suffix.
-fun numberEnd(ln, pos)
-  fun at(i): System::Int32 => i < System::length(ln) ? System::byteAt(ln, i) : -1i32
-  fun [tail] spanOf(i, ok)
-    ret i < System::length(ln) && ok(System::byteAt(ln, i)) ? spanOf(i + 1, ok) : i
-  fun suffix(i): System::Int => isAlpha(at(i)) ? wordEnd(ln, i + 1) : i
-  fun prefixed(digitsFrom, ok)
-    let stop = spanOf(digitsFrom, ok)
-    ret stop == digitsFrom ? -1 : suffix(stop)
-  fun decimal()
-    let ints = spanOf(pos, isDigitOrUnderscore)
-    let frac = at(ints) == '.' && at(ints + 1) != '.' ? spanOf(ints + 1, isDigitOrUnderscore) : ints
-    let esign = at(frac) == 'e' || at(frac) == 'E'
-      ? (at(frac + 1) == '+' || at(frac + 1) == '-' ? frac + 2 : frac + 1)
-      : -1
-    let expo = esign >= 0 && isDigit(at(esign)) ? spanOf(esign + 1, isDigitOrUnderscore) : frac
-    ret suffix(expo)
-  if at(pos) == '0'
-    let p = at(pos + 1)
-    if p == 'x' || p == 'X'
-      let h = prefixed(pos + 2, isHexDigit)
-      if h >= 0
-        ret h
-    if p == 'b' || p == 'B'
-      let b = prefixed(pos + 2, isBinDigit)
-      if b >= 0
-        ret b
-    if p == 'o' || p == 'O'
-      let o = prefixed(pos + 2, isOctDigit)
-      if o >= 0
-        ret o
-  ret decimal()
-
-fun isDigitOrUnderscore(c) => isDigit(c) || c == '_'
-
-# Two-byte operator at `pos`, else one byte when it is a symbol byte, else 0.
-fun symbolLen(ln, pos)
-  let two = pos + 2 <= System::length(ln) ? System::slice(ln, pos, pos + 2) : ""
-  ret match(two)
-    (*"&&" | "||" | "==" | "|>" | "?>" | "??" | "<<" | ">>"
-     | "!=" | "<=" | ">=" | "=>" | ":=" | "::" | "..") => 2
-    () => System::containsByte("=%*+?-/&|^!~()[]<>.;:,", System::byteAt(ln, pos)) ? 1 : 0
-
-# Python's LineRef offsets are CHARACTER columns, and hash6 hashes them — so
-# the port counts codepoints, not bytes. A continuation byte (10xxxxxx)
-# continues the current character; every other byte starts a new one.
-fun charCol(ln, byteOff) => 1 + countChars(ln, 0, byteOff, 0)
-
-fun [tail] countChars(ln, at, stop: System::Int,
-                      acc): System::Int
-  if at >= stop
-    ret acc
-  let c = System::byteAt(ln, at)
-  ret countChars(ln, at + 1, stop, acc + (isContinuation(c) ? 0 : 1))
-
-fun isContinuation(c): System::Bool => (c & 192i32) == 128i32
-
-# ══ Line scanning ════════════════════════════════════════════════════════════
-
-fun [tail] wsEnd(ln, pos) => pos < System::length(ln) && isWs(System::byteAt(ln, pos))
-  ? wsEnd(ln, pos + 1) : pos
-
-# One token starting at `pos` (not whitespace, not a comment):
-# (kind, end offset).
-fun nextToken(ln, pos): (kind: TokKind, stop: System::Int)
-  let c = System::byteAt(ln, pos)
-  if c == '"'
-    ret (KString(), quotedEnd(ln, pos, '"'))
-  if c == '\''
-    ret (KChar(), quotedEnd(ln, pos, '\''))
-  if c == '$' && pos + 1 < System::length(ln) && System::byteAt(ln, pos + 1) == '"'
-    ret (KInterp(), interpEnd(ln, pos + 2))
-  if isIdentStart(c)
-    let stop = wordEnd(ln, pos + 1)
-    # re"..." — only when the identifier scan stopped exactly at `re` and a
-    # quote follows (the REGEX rule precedes IDENTIFIER in the Python order).
-    if stop == pos + 2 && System::slice(ln, pos, stop) == "re"
-       && stop < System::length(ln) && System::byteAt(ln, stop) == '"'
-      ret (KRegex(), quotedEnd(ln, stop, '"'))
-    ret (KIdent(), stop)
-  if c == '`'
-    let bt = backtickEnd(ln, pos)
-    if bt >= 0
-      ret (KIdent(), bt)
-    ret (KCrap(), pos + 1)
-  let sym = symbolLen(ln, pos)
-  if sym > 0
-    ret (KSymbol(), pos + sym)
-  if isDigit(c)
-    ret (KNumber(), numberEnd(ln, pos))
-  ret (KCrap(), pos + 1)
-
+class [final] Comment(cmLine: Int, cmCol: Int, cmText: String, cmTrailing: Bool)
 # What the scan has produced: the tokens, and the comments beside them.
 class [final] Scanned(scToks: List<Token>, scComments: List<Comment>)
 
-# `coded`: a token has been taken from this line already.
-fun [tail] scanLine(ln, lineNo, indent,
-                    pos, coded: System::Bool, acc: Scanned): Scanned
-  let at = wsEnd(ln, pos)
-  if at >= System::length(ln)
-    ret acc
-  if System::byteAt(ln, at) == '#'
-    let c = Comment(lineNo, charCol(ln, at), System::slice(ln, at, System::length(ln)), coded)
-    ret with acc(scComments = append(acc.scComments, c))
-  let t = nextToken(ln, at)
-  let text = System::slice(ln, at, t.stop)
-  let kind = match(t.kind)
-    (i: KIdent) => isKeyword(text) ? KSymbol() : t.kind
-    (other)     => t.kind
-  ret scanLine(ln, lineNo, indent, t.stop, true,
-               with acc(scToks = append(acc.scToks, Token(kind, text, indent, lineNo, charCol(ln, at)))))
+# Python's TokenKind names.
+fun kindName(kind: TokenKind): String
+  ret match(kind)
+    (:KString) => "STRING"
+    (:KIdent) => "IDENTIFIER"
+    (:KSymbol) => "SYMBOLS"
+    (:KNumber) => "NUMBER"
+    (:KCrap) => "CRAP"
+    (:KEof) => "EOF"
+    (:KChar) => "CHAR"
+    (:KRegex) => "REGEX"
+    (:KInterp) => "INTERP"
 
-# The line number travels in the accumulator beside the tokens.
-fun scanLines(lines: List<System::String>, lineNo, acc: Scanned): Scanned
-  ret fold(lines, (sc = acc, n = lineNo),
-           (st, line) =>
-             (sc = scanLine(line, st.n, wsEnd(line, 0), 0, false, st.sc), n = st.n + 1)).sc
+let _keywords = List("ret", "let", "fun")
+    |> (words) => append(append(append(words, "typealias"), "where"), "class")
+    |> (words) => append(append(append(words, "interface"), "instance"), "import")
+    |> (words) => append(append(append(words, "namespace"), "__builtin_type__"), "__builtin_op__")
+    |> (words) => append(append(append(words, "__builtin_pin_set__"), "match"), "enum")
+    |> (words) => append(append(append(words, "if"), "else"), "with")
+    |> (words) => Set(words)
+
+fun tokenize(content: String): List<Token>
+  ret tokenizeWithComments(content).scToks
+
+# The tokens, ending in EOF, and every comment in source order.
+fun tokenizeWithComments(content: String): Scanned
+  # The end of the file: the place the next character would be, one wide.
+  fun eof(tokens: List<Token>): Token
+    ret match(head(takeLastOne(tokens)))
+      (last: Token) => with last(kind = KEof(), text = "", indent = 0, col = last.col + tokenLength(last))
+      () => Token(KEof(), "", 0, 1, 1)
+
+  let lines = fold(
+      splitLines(content), (scanned = Scanned(List(), List()), line = 1),
+      (acc, text) => (scanned = _scanLine(text, acc.line, _wsEnd(text, 0), 0, false, acc.scanned), line = acc.line + 1))
+  let scanned = lines.scanned
+  ret with scanned(scToks = append(scanned.scToks, eof(scanned.scToks)))
 
 # How many characters a token is written with, at least 1. The end-of-file
 # token has no text; it is the place the next character would be, one wide.
-fun tokenLength(t: Token): System::Int => match(t.kind)
-  (k: KEof) => 1
-  ()        => countChars(t.text, 0, System::length(t.text), 0)
+fun tokenLength(token: Token): Int
+  ret match(token.kind)
+    (:KEof) => 1
+    () => countChars(token.text, 0, length(token.text), 0)
 
-fun eofToken(toks: List<Token>) => match(head(takeLastOne(toks)))
-  (t: Token) => with t(kind = KEof(),
-                       text = "",
-                       indent = 0,
-                       col = t.col + tokenLength(t))
-  ()         => Token(KEof(), "", 0, 1, 1)
+# Python's columns are CHARACTER columns, and hash6 hashes them, so the port
+# counts codepoints, not bytes. A continuation byte (10xxxxxx) continues the
+# current character; every other byte starts a new one.
+fun [tail] countChars(text: String, at: Int, stop: Int, acc: Int): Int
+  if at >= stop
+    ret acc
+  let continuation = byteAt(text, at) & 192i32 == 128i32
+  ret countChars(text, at + 1, stop, acc + (continuation ? 0 : 1))
 
-fun tokenize(src) => tokenizeWithComments(src).scToks
 
-# The tokens, EOF-terminated, and every comment in source order.
-fun tokenizeWithComments(src): Scanned
-  # The EOF token is derived from the LAST real token, so the stream is built
-  # first and the terminator pushed onto a builder seeded from it.
-  let sc = scanLines(splitLines(src), 1, Scanned(List(), List()))
-  ret with sc(scToks = append(sc.scToks, eofToken(sc.scToks)))
+# ══ Character classes ════════════════════════════════════════════════════════
+# Bytes >= 128 (UTF-8 continuation and lead bytes) count as identifier
+# characters, as Python's unicode-aware \w does for multi-byte letters.
+
+fun isDigit(c: Int32): Bool
+  ret match(c)
+    (*'0' .. '9') => true
+    () => false
+
+fun isDigitOrUnderscore(c: Int32): Bool
+  ret isDigit(c) || c == '_'
+
+fun _isAlpha(c: Int32): Bool
+  ret match(c)
+    (*'a' .. 'z' | 'A' .. 'Z') => true
+    () => false
+
+fun _isIdentStart(c: Int32): Bool
+  ret _isAlpha(c) || c == '_' || c >= 128i32
+
+
+# ══ Line scanning ════════════════════════════════════════════════════════════
+
+# `coded`: a token has been taken from this line already.
+fun [tail] _scanLine(line: String, lineNo: Int, indent: Int, pos: Int, coded: Bool, acc: Scanned): Scanned
+  # A column: the characters before `byteOffset`, plus one.
+  fun column(byteOffset: Int): Int
+    ret 1 + countChars(line, 0, byteOffset, 0)
+
+  let at = _wsEnd(line, pos)
+  if at >= length(line)
+    ret acc
+  if byteAt(line, at) == '#'
+    ret with acc(scComments = append(acc.scComments, Comment(lineNo, column(at), slice(line, at, length(line)), coded)))
+  let next = _nextToken(line, at)
+  let text = slice(line, at, next.stop)
+  let kind = next.kind is KIdent && contains(_keywords, text) ? KSymbol() : next.kind
+  ret _scanLine(
+      line, lineNo, indent, next.stop, true,
+      with acc(scToks = append(acc.scToks, Token(kind, text, indent, lineNo, column(at)))))
+
+# Past the whitespace from `pos`: Python's `[\t\v ]+`.
+fun [tail] _wsEnd(line: String, pos: Int): Int
+  if pos >= length(line)
+    ret pos
+  let c = byteAt(line, pos)
+  ret c == ' ' || c == '\t' || c == 11i32 ? _wsEnd(line, pos + 1) : pos
+
+# One token starting at `pos` (not whitespace, not a comment): its kind and
+# end offset.
+fun _nextToken(line: String, pos: Int): (kind: TokenKind, stop: Int)
+  # A `backtick quoted` identifier, or -1 when the closing backtick is
+  # missing on this line (Python's rule then fails and the backtick byte
+  # falls through to CRAP).
+  fun backtickEnd(): Int
+    let close = findByte(line, '`', pos + 1)
+    ret close < 0 ? -1 : close + 1
+
+  # A two-byte operator, else one byte when it is a symbol byte, else 0.
+  fun symbolLength(): Int
+    let two = pos + 2 <= length(line) ? slice(line, pos, pos + 2) : ""
+    ret match(two)
+      (*"&&" | "||" | "==" | "|>" | "?>" | "??" | "<<" | ">>" | "!=" | "<=" | ">=" | "=>" | ":=" | "::" | "..") => 2
+      () => containsByte("=%*+?-/&|^!~()[]<>.;:,", byteAt(line, pos)) ? 1 : 0
+
+  let c = byteAt(line, pos)
+  if c == '"'
+    ret (kind = KString(), stop = _quotedEnd(line, pos, '"'))
+  if c == '\''
+    ret (kind = KChar(), stop = _quotedEnd(line, pos, '\''))
+  if c == '$' && pos + 1 < length(line) && byteAt(line, pos + 1) == '"'
+    ret (kind = KInterp(), stop = _interpEnd(line, pos + 2))
+  if _isIdentStart(c)
+    let stop = _wordEnd(line, pos + 1)
+    # re"...": only when the identifier scan stopped exactly at `re` and a
+    # quote follows (REGEX precedes IDENTIFIER in Python's order).
+    if stop == pos + 2 && slice(line, pos, stop) == "re" && stop < length(line) && byteAt(line, stop) == '"'
+      ret (kind = KRegex(), stop = _quotedEnd(line, stop, '"'))
+    ret (kind = KIdent(), stop = stop)
+  if c == '`'
+    let backtick = backtickEnd()
+    ret backtick >= 0 ? (kind = KIdent(), stop = backtick) : (kind = KCrap(), stop = pos + 1)
+  let symbol = symbolLength()
+  if symbol > 0
+    ret (kind = KSymbol(), stop = pos + symbol)
+  if isDigit(c)
+    ret (kind = KNumber(), stop = _numberEnd(line, pos))
+  ret (kind = KCrap(), stop = pos + 1)
+
+
+# ══ Lexeme scanners ══════════════════════════════════════════════════════════
+# Each gives the END (exclusive byte offset) of the lexeme starting at `pos`,
+# scanning one line (no newlines inside).
+
+# `"body"`, `'body'` or the quoted tail of re"body": an escape takes two
+# bytes; the closing quote is included when present; a lone trailing
+# backslash ends the lexeme BEFORE it (Python's `(\\.|[^\\"])*` cannot extend
+# past it).
+fun _quotedEnd(line: String, pos: Int, quote: Int32): Int
+  ret _bodyEnd(line, pos + 1, quote)
+
+fun [tail] _bodyEnd(line: String, at: Int, quote: Int32): Int
+  if at >= length(line)
+    ret at
+  let c = byteAt(line, at)
+  if c == '\\'
+    ret at + 2 <= length(line) ? _bodyEnd(line, at + 2, quote) : at
+  ret c == quote ? at + 1 : _bodyEnd(line, at + 1, quote)
+
+# `$"…"` from the first byte after its quote: the end of the lexeme, closing
+# quote included when present, as Python's INTERP pattern, greedily. Text is
+# an escape (two bytes), or any byte but backslash, quote and `{`; a slot is
+# `{`, then plain string or char literals (each needing its closing quote) or
+# any byte but quote, apostrophe and braces, then an optional `}`. A lone
+# trailing backslash ends the lexeme before it.
+fun [tail] _interpEnd(line: String, at: Int): Int
+  if at >= length(line)
+    ret at
+  let c = byteAt(line, at)
+  if c == '\\'
+    ret at + 2 <= length(line) ? _interpEnd(line, at + 2) : at
+  if c == '"'
+    ret at + 1
+  ret c == '{' ? _interpEnd(line, _slotEnd(line, at + 1)) : _interpEnd(line, at + 1)
+
+# Past a slot's body from `at`: its `}` included when present.
+fun [tail] _slotEnd(line: String, at: Int): Int
+  if at >= length(line)
+    ret at
+  let c = byteAt(line, at)
+  if c == '}'
+    ret at + 1
+  if c == '{'
+    ret at
+  if c == '"' || c == '\''
+    let close = _closedQuoteEnd(line, at + 1, c)
+    ret close < 0 ? at : _slotEnd(line, close)
+  ret _slotEnd(line, at + 1)
+
+# A literal's end past its closing `quote`, scanning from `at`; -1 when it has
+# none on this line (Python's `"(?:\\.|[^\\"])*"` cannot match).
+fun [tail] _closedQuoteEnd(line: String, at: Int, quote: Int32): Int
+  if at >= length(line)
+    ret -1
+  let c = byteAt(line, at)
+  if c == '\\'
+    ret at + 2 <= length(line) ? _closedQuoteEnd(line, at + 2, quote) : -1
+  ret c == quote ? at + 1 : _closedQuoteEnd(line, at + 1, quote)
+
+fun [tail] _wordEnd(line: String, pos: Int): Int
+  ret pos < length(line) && (_isIdentStart(byteAt(line, pos)) || isDigit(byteAt(line, pos))) ? _wordEnd(line, pos + 1)
+      : pos
+
+# A numeric literal's end, as Python's alternation: a hex, binary or octal
+# prefix form (falling back to plain decimal when the prefix has no digits),
+# or decimal with an optional fraction (a dot NOT followed by another dot),
+# an optional exponent (which needs a digit), and an optional alpha suffix.
+fun _numberEnd(line: String, pos: Int): Int
+  fun at(index: Int): Int32
+    ret index < length(line) ? byteAt(line, index) : -1i32
+
+  fun [tail] spanOf(index: Int, accepts: (:Int32): Bool): Int
+    ret index < length(line) && accepts(byteAt(line, index)) ? spanOf(index + 1, accepts) : index
+
+  fun suffix(index: Int): Int
+    ret _isAlpha(at(index)) ? _wordEnd(line, index + 1) : index
+
+  # The prefix form's end, or -1 when no digit follows the prefix.
+  fun prefixed(digitsFrom: Int, accepts: (:Int32): Bool): Int
+    let stop = spanOf(digitsFrom, accepts)
+    ret stop == digitsFrom ? -1 : suffix(stop)
+
+  fun decimal(): Int
+    let integer = spanOf(pos, isDigitOrUnderscore)
+    let fraction = at(integer) == '.' && at(integer + 1) != '.' ? spanOf(integer + 1, isDigitOrUnderscore) : integer
+    let exponentSign = at(fraction) == 'e' || at(fraction) == 'E'
+        ? (at(fraction + 1) == '+' || at(fraction + 1) == '-' ? fraction + 2 : fraction + 1)
+        : -1
+    let exponent = exponentSign >= 0 && isDigit(at(exponentSign)) ? spanOf(exponentSign + 1, isDigitOrUnderscore)
+        : fraction
+    ret suffix(exponent)
+
+  fun hexDigit(c: Int32): Bool
+    ret match(c)
+      (*'0' .. '9' | 'a' .. 'f' | 'A' .. 'F' | '_') => true
+      () => false
+
+  fun binaryDigit(c: Int32): Bool
+    ret match(c)
+      (*'0' | '1' | '_') => true
+      () => false
+
+  fun octalDigit(c: Int32): Bool
+    ret match(c)
+      (*'0' .. '7' | '_') => true
+      () => false
+
+  let prefix = at(pos) == '0' ? at(pos + 1) : -1i32
+  let digits = match(prefix)
+    (*'x' | 'X') => prefixed(pos + 2, hexDigit)
+    (*'b' | 'B') => prefixed(pos + 2, binaryDigit)
+    (*'o' | 'O') => prefixed(pos + 2, octalDigit)
+    () => -1
+  ret digits >= 0 ? digits : decimal()
