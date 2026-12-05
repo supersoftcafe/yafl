@@ -48,38 +48,37 @@ enum TypeId
 
 # ── building ─────────────────────────────────────────────────────────────────
 
-fun spellingOf(sp)
+fun spellingOf(sp: Spec): TypeId
+  fun optional(each: Spec|None): TypeId
+    ret match(each)
+      (present: Spec) => spellingOf(present)
+      () => TiNone()
+
+  # Union members are stored in spelling order, so structurally equal unions
+  # are EQUAL VALUES (set semantics by construction), as Python's
+  # sorted(..., key=serialise).
+  fun sorted(ids: List<TypeId>): List<TypeId>
+    ret sortBy(ids, (a, b) => tiSerialise(a) < tiSerialise(b))
+
   ret match(sp)
     (bi: SBuiltin) => TiBuiltin(bi.sbName)
     (n: SNamed) => TiNamed(n.snName, spellList(n.snParams))
     (c: SClass) => TiClass(c.scName, spellList(c.scParams))
     (e2: SEnum) => TiEnum(e2.seRoot, spellList(e2.seParams), e2.sePath)
-    (t2: STuple) => TiTuple(map(t2.stEntries, (en) => _spellingOfOpt(en.seType)))
-    (cl: SCallable) => TiCallable(spellingOf(cl.scParams2), _spellingOfOpt(cl.scResult))
-    (cm: SCombination) => TiUnion(_tiSortBySpelling(map(cm.scTypes, spellingOf)))
+    (t2: STuple) => TiTuple(map(t2.stEntries, (entry) => optional(entry.seType)))
+    (cl: SCallable) => TiCallable(spellingOf(cl.scParams2), optional(cl.scResult))
+    (cm: SCombination) => TiUnion(sorted(map(cm.scTypes, spellingOf)))
     (g2: SGeneric) => TiPlaceholder(g2.sgName)
-    (ls: SLazyStub) => TiLazy(_spellingOfOpt(ls.slsTarget))
+    (ls: SLazyStub) => TiLazy(optional(ls.slsTarget))
     (af: SArrayField) => TiArray(spellingOf(af.safElem), af.safLenField)
 
-fun _spellingOfOpt(sp: Spec|None)
-  ret match(sp)
-    (s2: Spec) => spellingOf(s2)
-    () => TiNone()
-
-fun spellList(ps: List<Spec>) => map(ps, spellingOf)
-
-# Union members are stored in spelling order, so structurally equal unions
-# are EQUAL VALUES (set semantics by construction). Stable insertion sort,
-# mirroring Python's sorted(..., key=serialise).
-fun _tiSortBySpelling(ids: List<TypeId>)
-  # By serialised form. This was an INSERTION SORT — every id walking the
-  # sorted prefix and rebuilding it as it went.
-  ret sortBy(ids, (a, b) => tiSerialise(a) < tiSerialise(b))
+fun spellList(specs: List<Spec>): List<TypeId>
+  ret map(specs, spellingOf)
 
 
 # ── the canonical spelling ───────────────────────────────────────────────────
 
-fun tiSerialise(t2)
+fun tiSerialise(t2: TypeId): String
   ret match(t2)
     (x: TiNone) => "_"
     (b: TiBuiltin) => "B(" + b.tibName + ")"
@@ -93,47 +92,52 @@ fun tiSerialise(t2)
     (lz: TiLazy) => "L(" + tiSerialise(lz.tilTarget) + ")"
     (ar: TiArray) => "A(" + tiSerialise(ar.tiaElem) + ";" + ar.tiaLenField + ")"
 
-fun tiJoin(ids: List<TypeId>) => join(map(ids, tiSerialise), ",")
+fun tiJoin(ids: List<TypeId>): String
+  ret join(map(ids, tiSerialise), ",")
 
 
 # ── equality and hashing ─────────────────────────────────────────────────────
 
-fun _eqTypeId(a: TypeId, b: TypeId)
+fun _eqTypeId(a: TypeId, b: TypeId): Bool
+  fun all(left: List<TypeId>, right: List<TypeId>): Bool
+    ret eqBy(left, right, _eqTypeId)
+
   ret match(a, b)
-    (x: TiNone, y: TiNone) => true
+    (:TiNone, :TiNone) => true
     (x: TiBuiltin, y: TiBuiltin) => x.tibName == y.tibName
-    (x: TiNamed, y: TiNamed) => x.tinName == y.tinName && _eqTypeIds(x.tinArgs, y.tinArgs)
-    (x: TiClass, y: TiClass) => x.ticName == y.ticName && _eqTypeIds(x.ticArgs, y.ticArgs)
-    (x: TiEnum, y: TiEnum) => x.tieRoot == y.tieRoot && _eqTypeIds(x.tieArgs, y.tieArgs) && eqStrs(x.tiePath, y.tiePath)
-    (x: TiTuple, y: TiTuple) => _eqTypeIds(x.titEntries, y.titEntries)
+    (x: TiNamed, y: TiNamed) => x.tinName == y.tinName && all(x.tinArgs, y.tinArgs)
+    (x: TiClass, y: TiClass) => x.ticName == y.ticName && all(x.ticArgs, y.ticArgs)
+    (x: TiEnum, y: TiEnum) => x.tieRoot == y.tieRoot && all(x.tieArgs, y.tieArgs) && eqStrs(x.tiePath, y.tiePath)
+    (x: TiTuple, y: TiTuple) => all(x.titEntries, y.titEntries)
     (x: TiCallable, y: TiCallable) => _eqTypeId(x.tcbParams, y.tcbParams) && _eqTypeId(x.tcbResult, y.tcbResult)
-    (x: TiUnion, y: TiUnion) => _eqTypeIds(x.tiuMembers, y.tiuMembers)
+    (x: TiUnion, y: TiUnion) => all(x.tiuMembers, y.tiuMembers)
     (x: TiPlaceholder, y: TiPlaceholder) => x.tipName == y.tipName
     (x: TiLazy, y: TiLazy) => _eqTypeId(x.tilTarget, y.tilTarget)
     (x: TiArray, y: TiArray) => x.tiaLenField == y.tiaLenField && _eqTypeId(x.tiaElem, y.tiaElem)
     () => false
 
-fun _eqTypeIds(a: List<TypeId>, b: List<TypeId>) => eqBy(a, b, _eqTypeId)
-fun _tiMix(acc, h) => acc * 31i32 + h & 2147483647i32
+fun _mix(acc: Int32, hash: Int32): Int32
+  ret acc * 31i32 + hash & 2147483647i32
 
-# Structural hash, cached per node through the hidden $hash slot — self-calls
+# Structural hash, cached per node through the hidden $hash slot: self-calls
 # reach child nodes through THEIR caches, so a deep identity hashes O(fanout).
-fun [hashed] _hashTypeId(v)
-  ret match(v)
-    (x: TiNone) => 11i32
-    (b: TiBuiltin) => _tiMix(13i32, hashOf(b.tibName))
-    (n: TiNamed) => _hashTiList(n.tinArgs, _tiMix(17i32, hashOf(n.tinName)))
-    (c: TiClass) => _hashTiList(c.ticArgs, _tiMix(19i32, hashOf(c.ticName)))
-    (e2: TiEnum) => _hashTiList(
-        e2.tieArgs, fold(e2.tiePath, _tiMix(23i32, hashOf(e2.tieRoot)), (a, n) => _tiMix(a, hashOf(n))))
-    (tp: TiTuple) => _hashTiList(tp.titEntries, 29i32)
-    (cb: TiCallable) => _tiMix(_tiMix(31i32, _hashTypeId(cb.tcbParams)), _hashTypeId(cb.tcbResult))
-    (u: TiUnion) => _hashTiList(u.tiuMembers, 37i32)
-    (g2: TiPlaceholder) => _tiMix(41i32, hashOf(g2.tipName))
-    (lz: TiLazy) => _tiMix(43i32, _hashTypeId(lz.tilTarget))
-    (ar: TiArray) => _tiMix(_tiMix(47i32, _hashTypeId(ar.tiaElem)), hashOf(ar.tiaLenField))
+fun [hashed] _hashTypeId(v: TypeId): Int32
+  fun all(ids: List<TypeId>, from: Int32): Int32
+    ret fold(ids, from, (acc, id) => _mix(acc, _hashTypeId(id)))
 
-fun _hashTiList(ids: List<TypeId>, acc) => fold(ids, acc, (a, id) => _tiMix(a, _hashTypeId(id)))
+  ret match(v)
+    (:TiNone) => 11i32
+    (b: TiBuiltin) => _mix(13i32, hashOf(b.tibName))
+    (n: TiNamed) => all(n.tinArgs, _mix(17i32, hashOf(n.tinName)))
+    (c: TiClass) => all(c.ticArgs, _mix(19i32, hashOf(c.ticName)))
+    (e2: TiEnum) => all(
+        e2.tieArgs, fold(e2.tiePath, _mix(23i32, hashOf(e2.tieRoot)), (acc, name) => _mix(acc, hashOf(name))))
+    (tp: TiTuple) => all(tp.titEntries, 29i32)
+    (cb: TiCallable) => _mix(_mix(31i32, _hashTypeId(cb.tcbParams)), _hashTypeId(cb.tcbResult))
+    (u: TiUnion) => all(u.tiuMembers, 37i32)
+    (g2: TiPlaceholder) => _mix(41i32, hashOf(g2.tipName))
+    (lz: TiLazy) => _mix(43i32, _hashTypeId(lz.tilTarget))
+    (ar: TiArray) => _mix(_mix(47i32, _hashTypeId(ar.tiaElem)), hashOf(ar.tiaLenField))
 
 instance [ambient] BasicEquality<TypeId>
   fun `==`(left: TypeId, right: TypeId): Bool

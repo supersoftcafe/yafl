@@ -21,70 +21,71 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::StdlibCandidates
 
 # The declaration at `path` below `root`, or None if there is none.
 fun nodeAt(root: PsEnum, path: List<String>): PsEnum|None
   ret match(head(path))
     (name: String) => match(_variantNamed(root.eVariants, name))
-      (v: PsEnum) => nodeAt(v, dropOne(path))
+      (variant: PsEnum) => nodeAt(variant, dropOne(path))
       () => None
     () => root
 
-fun _variantNamed(vs: List<PStmt>, name: String): PsEnum|None
-  ret match(head(vs))
-    (v: PsEnum) => v.eName == name ? v : _variantNamed(dropOne(vs), name)
-    (o: PStmt) => _variantNamed(dropOne(vs), name)
-    () => None
+fun _variantNamed(variants: List<PStmt>, name: String): PsEnum|None
+  ret firstSome(
+      variants,
+      (statement) => match(statement)
+        (variant: PsEnum) if variant.eName == name => variant
+        () => None)
 
 # A variant found below a root: its path and its declaration.
 class [final] VariantAt(vaPath: List<String>, vaNode: PsEnum)
 
-# The variant named `name` at any depth below `root` — the empty path and
-# `root` itself when `name` is the root — or None.
+# The variant named `name` at any depth below `root` (the empty path and `root`
+# itself when `name` is the root), or None.
 fun findVariant(root: PsEnum, name: String): VariantAt|None
   if root.eName == name
     ret VariantAt(List<String>(), root)
   ret _findVariantIn(root.eVariants, name)
 
-fun _findVariantIn(vs: List<PStmt>, name: String): VariantAt|None
-  ret match(head(vs))
-    (v: PsEnum) => match(findVariant(v, name))
-      (below: VariantAt) => with below(vaPath = prepend(v.eName, below.vaPath))
-      () => _findVariantIn(dropOne(vs), name)
-    (o: PStmt) => _findVariantIn(dropOne(vs), name)
+fun _findVariantIn(variants: List<PStmt>, name: String): VariantAt|None
+  ret match(head(variants))
+    (variant: PsEnum) => match(findVariant(variant, name))
+      (below: VariantAt) => with below(vaPath = prepend(variant.eName, below.vaPath))
+      () => _findVariantIn(dropOne(variants), name)
+    (:PStmt) => _findVariantIn(dropOne(variants), name)
     () => None
 
 # The leaves at or below `node`. A declaration without variants is a leaf,
 # unless it has no parameter list at all (an uninhabited enum).
 fun collectLeafNames(node: PsEnum): List<String>
-  ret isEmpty(node.eVariants) ? (node.eHasParams ? prepend(node.eName, List()) : List())
-      : fold(node.eVariants, List<String>(), _leafNamesStep)
+  fun below(names: List<String>, statement: PStmt): List<String>
+    ret match(statement)
+      (variant: PsEnum) => concat(names, collectLeafNames(variant))
+      () => names
 
-fun _leafNamesStep(acc: List<String>, x: PStmt)
-  ret match(x)
-    (v: PsEnum) => concat(acc, collectLeafNames(v))
-    (o: PStmt) => acc
+  if isEmpty(node.eVariants)
+    ret node.eHasParams ? list1(node.eName) : List()
+  ret fold(node.eVariants, List<String>(), below)
 
-# The typed fields of a value typed at `path`: those declared at that level
-# or a parent level. A field declared lower down belongs to a sub-type; a
-# same-named field on another variant is a different field.
+# The typed fields of a value typed at `path`: those declared at that level or a
+# parent level. A field declared lower down belongs to a sub-type; a same-named
+# field on another variant is a different field.
 fun visibleFields(root: PsEnum, path: List<String>): List<SField>
   ret _visibleFrom(root, path, List())
 
-fun _visibleFrom(node: PsEnum, path: List<String>, acc: List<SField>): List<SField>
-  let here = _typedFieldsOf(flattenParams(node.eParams), acc)
+fun _visibleFrom(node: PsEnum, path: List<String>, fields: List<SField>): List<SField>
+  # The typed lets among the node's params.
+  fun typed(acc: List<SField>, statement: PStmt): List<SField>
+    ret match(statement)
+      (:PsLet(lType = ty: Spec)) => match(statement)
+        (binding: PsLet) => append(acc, SField(binding.lName, ty))
+        () => acc
+      () => acc
+
+  let here = fold(flattenParams(node.eParams), fields, typed)
   ret match(head(path))
     (name: String) => match(_variantNamed(node.eVariants, name))
-      (v: PsEnum) => _visibleFrom(v, dropOne(path), here)
+      (variant: PsEnum) => _visibleFrom(variant, dropOne(path), here)
       () => List<SField>()
     () => here
-
-# The typed lets among `ls`, as fields, appended to `acc`.
-fun _typedFieldsOf(ls: List<PStmt>, acc: List<SField>) => fold(ls, acc, _typedFieldsOfStep)
-
-fun _typedFieldsOfStep(a: List<SField>, x: PStmt)
-  ret match(x)
-    (let2: PsLet) => match(let2.lType)
-      (ty: Spec) => append(a, SField(let2.lName, ty))
-      () => a
-    (o: PStmt) => a
