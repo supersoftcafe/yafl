@@ -1,686 +1,419 @@
-# bootstrap/simple_classes.yafl — lowering/simple_classes.py: lower "simple"
-# classes to flat structs + free functions.
+# lowering/simple_classes.py: lower "simple" classes to flat structs and free
+# functions.
 #
 # A class qualifies as simple if it: is not an interface, has no inheritance,
 # has at most 4 fields (none a trailing variable-length array), is not used
 # as a base class by anyone, is not self-recursive (directly or through
-# other candidates), has no method reference used standalone (every
-# DotExpression naming one of its methods is immediately called), and does
-# not collide with another union member once flattened.
+# other candidates), has no method reference used standalone (every dot
+# naming one of its methods is immediately called), and does not collide
+# with another union member once flattened.
 #
 # Qualifying classes are replaced throughout the AST:
-#   ClassSpec(name)                          -> TupleSpec(fields)
-#   NewExpression(TupleSpec, params)         -> params
-#   CallExpression(NamedExpression(cls), a)  -> a           (ctor -> flat tuple)
-#   b.method(args)                           -> ClassName__method(b, args)
+#   SClass(name)                     -> STuple(fields)
+#   PeNew(STuple, params)            -> params
+#   PeCall(PeName(class), arguments) -> arguments   (constructor -> flat tuple)
+#   b.method(arguments)              -> Class__method(b, arguments)
 #
 # Each method is lifted to a top-level PsFun whose first parameter is
-# "$this: TupleSpec(fields)". The PsClass itself is dropped.
-namespace Bootstrap::Lower::Ast
+# "$this: STuple(fields)". The PsClass itself is dropped.
+namespace Bootstrap::Lower::Ast::SimpleClasses
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Frontend
+import Bootstrap::Lower::Ast
+import Bootstrap::Nodes
 import Bootstrap::Parse
 import Bootstrap::Resolve
-import Bootstrap::Nodes
 
+# The simple classes by name, and the flat tuple each becomes.
+class [final] _Simple(classes: Dict<String, PsClass>, specs: Dict<String, Spec>)
 
-# ── candidate / spec bookkeeping (parallel lists — Dict has no keys()) ──────
-
-# Lists carry ITERATION ORDER; the Dict carries LOOKUP (user ruling
-# 2026-07-22: port Python dicts as Dict for lookups — lists only where
-# the code iterates the map as a list). scCandsAdd/scSpecsAdd keep both
-# in step; add-if-absent preserves the old first-hit-wins lookup.
-# Candidate class name -> its declaration, and candidate name -> its tuple
-# spec. Just the Dicts: the two parallel Lists beside each existed only to be
-# iterated, and cost an append per candidate to build an order that is not
-# meaningful (USER RULING: declaration order in YAFL is largely irrelevant).
-# The walks that do need an order take the names SORTED.
-class [final] ScCands(scIndex: Dict<String, PsClass>)
-
-class [final] ScSpecs(ssIndex: Dict<String, Spec>)
-
-fun scNames(c: ScCands) => sort(keys(c.scIndex))
-
-# The candidate classes in sorted-name order. A name that is not in the map
-# contributes nothing — it cannot happen, since the names come from the map's
-# own keys, but saying so beats inventing a placeholder class.
-fun scClassesOf(c: ScCands)
-  ret scClassesLoop(scNames(c), c,
-                          List())
-
-fun scClassesLoop(ns: List<String>, c: ScCands, acc: List<PsClass>) =>
-  fold(ns, acc, (a, x) => scClassesLoopStep(a, x, c))
-
-fun scClassesLoopStep(a: List<PsClass>, x: String, c: ScCands) => match(get(c.scIndex, x))
-  (cls: PsClass) => append(a, cls)
-  () => a
-
-fun scBeEdge(acc, from2: ScCands, name,
-             candNames: List<String>) => match(get(from2.scIndex, name))
-  (cls: PsClass) => EEdges(put(acc.eeMap, name,
-                               scReferencedNames(cls, candNames)))
-  ()             => acc
-
-fun scBtsOne(acc, from2: ScCands, name) => match(get(from2.scIndex, name))
-  (cls: PsClass) => scSpecsAdd(acc, name, scTupleSpecOf(cls))
-  ()             => acc
-
-fun scLiftOne(name, from2: ScCands, specs: ScSpecs,
-              acc): List<PStmt> => match(get(from2.scIndex, name))
-  (cls: PsClass) => scLiftClassMethods(name, cls, specs, acc)
-  ()             => acc
-
-fun scHasCand(c: ScCands, name: String) => contains(c.scIndex, name)
-
-fun ssNames(s2: ScSpecs) => sort(keys(s2.ssIndex))
-
-class [final] ScFiltered(sfCands: ScCands, sfSpecs: ScSpecs)
-
-# ── generic name -> Int lookup/bump (shared by method-ref and uid counts) ───
-
-fun scCountLoop(ns: List<String>, vs: List<Int>, name: String) => match(findIndex(ns, (n) => n == name))
-  (i: Int) => head(drop(vs, i)) ?? 0
-  ()       => 0
-
-# ── generic candidate/spec filtering by predicate on name ───────────────────
-
-fun scKeepCandsWhere(cands: ScCands, pred: (:String): Bool)
-  ret scKcLoop(scNames(cands), cands, pred, scCandsEmpty())
-
-fun scKcLoop(ns: List<String>, from2: ScCands, pred: (:String): Bool, acc) =>
-  fold(ns, acc, (a, x) => pred(x) ? scCandsAddOpt(a, x, get(from2.scIndex, x)) : a)
-
-fun scCandsAddOpt(acc, name, cls: PsClass|None) => match(cls)
-  (c: PsClass) => scCandsAdd(acc, name, c)
-  ()           => acc
-
-fun scKeepSpecsWhere(specs: ScSpecs, pred: (:String): Bool)
-  ret scKsLoop(ssNames(specs), specs, pred, scSpecsEmpty())
-
-fun scKsLoop(ns: List<String>, from2: ScSpecs, pred: (:String): Bool, acc) =>
-  fold(ns, acc, (a, x) => pred(x) ? scSpecsAddOpt(a, x, get(from2.ssIndex, x)) : a)
-
-fun scSpecsAddOpt(acc, name, sp: Spec|None) => match(sp)
-  (s3: Spec) => scSpecsAdd(acc, name, s3)
-  ()         => acc
-
-fun scCandsEmpty() => ScCands(Dict())
-
-fun scSpecsEmpty() => ScSpecs(Dict())
-
-# FIRST declaration of a name wins, as the index did before.
-fun scCandsAdd(acc: ScCands, name, cls)
-  ret ScCands(get(acc.scIndex, name) is None
-                ? put(acc.scIndex, name, cls)
-                : acc.scIndex)
-
-fun scSpecsAdd(acc: ScSpecs, name, spec)
-  ret ScSpecs(get(acc.ssIndex, name) is None
-                ? put(acc.ssIndex, name, spec)
-                : acc.ssIndex)
-
-fun scLookupSpec(specs: ScSpecs, name: String) => get(specs.ssIndex, name)
-
-fun scClassFor(cands: ScCands, name: String) => get(cands.scIndex, name)
-
-fun scMethodNames(cls: PsClass) => scMnLoop(cls.cMembers, List())
-
-fun scMnLoop(ms: List<PStmt>, acc: List<String>) =>
-  fold(ms, acc, scMnLoopStep)
-
-fun scMnLoopStep(a: List<String>, x: PStmt) => match(x)
-  (f: PsFun) => append(a, f.fName)
-  (o: PStmt) => a
-
-fun scHasMethod(cands: ScCands, clsName: String, methodName: String)
-  ret match(scClassFor(cands, clsName))
-    (cls: PsClass) => contains(scMethodNames(cls), methodName)
-    ()             => false
-
-# ── 1. isSimpleClass ─────────────────────────────────────────────────────────
-
-# The declaration's own half first (classNeverFlattens), then the program's.
-fun scIsSimple(cls: PsClass, baseNames: List<String>)
-  ret !classNeverFlattens(cls) && !contains(baseNames, cls.cName)
-
-# ── 2. findSimpleClasses ─────────────────────────────────────────────────────
-
-fun scAllClasses(statements: List<PStmt>) => scAcLoop(statements, scCandsEmpty())
-
-fun scAcLoop(ss: List<PStmt>, acc: ScCands) =>
-  fold(ss, acc, scAcLoopStep)
-
-fun scAcLoopStep(a: ScCands, x: PStmt) => match(x)
-  (c: PsClass) => scCandsAdd(a, c.cName, c)
-  (o: PStmt) => a
-
-fun scBaseClassNames(all2: ScCands) => scBcnLoop(scClassesOf(all2), List())
-
-fun scBcnLoop(cs: List<PsClass>, acc): List<String> =>
-  fold(cs, acc, (a, x) => scBcnParents(x.cAllParents, a))
-
-fun scBcnParents(parents: List<Spec>|None, acc): List<String> => match(parents)
-  (ps: List<Spec>) => scBcnList(ps, acc)
-  ()               => acc
-
-fun scBcnList(ps: List<Spec>, acc: List<String>) =>
-  fold(ps, acc, scBcnListStep)
-
-fun scBcnListStep(a: List<String>, x: Spec) => match(x)
-  (c: SClass) => addNameOnce(a, c.scName)
-  (o: Spec) => a
-
-fun scFilterSimple(ns: List<String>, from2: ScCands, baseNames: List<String>, acc: ScCands) =>
-  fold(ns, acc, (a, x) => scFilterSimpleStep(a, x, from2, baseNames))
-
-fun scFilterSimpleStep(a: ScCands, x: String, from2: ScCands, baseNames: List<String>) => match(get(from2.scIndex, x))
-  (cls: PsClass) => scIsSimple(cls, baseNames)
-    ? scCandsAdd(a, x, cls)
-    : a
-  () => a
-
-fun scFindSimpleClasses(statements: List<PStmt>)
-  let all2 = scAllClasses(statements)
-  let baseNames = scBaseClassNames(all2)
-  let simple = scFilterSimple(scNames(all2), all2, baseNames,
-                              scCandsEmpty())
-  ret scPruneRecursive(simple)
-
-# ── 3. pruneRecursive (reuses EEdges / aiReachesSelf from complex_enums.yafl
-#      and ast_inline.yafl) ──────────────────────────────────────────────────
-
-# referenced: the candidate classes a field type names, one callback over it.
-fun scCollectRefs(sp: Spec, candNames: List<String>, acc: List<String>): List<String> =>
-  walkSpec(sp, emptyResolverGlobal, acc,
-           Walk<List<String>>(wkNoExpr<List<String>>, wkNoStmt<List<String>>,
-                              (a, _r, s2) => (s = scRefOne(s2, candNames, a), r = None))).s
-
-fun scRefOne(sp: Spec, candNames: List<String>, acc: List<String>): List<String> => match(sp)
-  (c: SClass) => scAddIfCand(c.scName, candNames, acc)
-  (n: SNamed) => scAddIfCand(n.snName, candNames, acc)
-  (o: Spec)   => acc
-
-fun scAddIfCand(name: String, candNames: List<String>, acc): List<String>
-  ret contains(candNames, name) ? addNameOnce(acc, name) : acc
-
-fun scReferencedNames(cls: PsClass, candNames: List<String>)
-  ret scRefFields(flattenParams(cls.cParams), candNames, List())
-
-fun scRefFields(fs: List<PStmt>, candNames: List<String>, acc: List<String>) =>
-  fold(fs, acc, (a, x) => scRefFieldsStep(a, x, candNames))
-
-fun scRefFieldsStep(a: List<String>, x: PStmt, candNames: List<String>) => match(x)
-  (let2: PsLet) => match(let2.lType)
-    (ty: Spec) => scCollectRefs(ty, candNames, a)
-    () => a
-  (o: PStmt) => a
-
-fun scBuildEdges(cands: ScCands) => scBeLoop(scNames(cands), cands, scNames(cands), EEdges(Dict()))
-
-fun scBeLoop(ns: List<String>, from2: ScCands, candNames: List<String>, acc) =>
-  fold(ns, acc, (a, x) => scBeEdge(a, from2, x, candNames))
-
-fun scPruneRecursive(cands: ScCands)
-  let edges = scBuildEdges(cands)
-  ret scPruneLoop(scNames(cands), cands, edges,
-                  scCandsEmpty())
-
-fun scPruneLoop(ns: List<String>, from2: ScCands, edges: EEdges, acc) =>
-  fold(ns, acc, (a, x) => aiReachesSelf(x, edges) ? a : scCandsAddOpt(a, x, get(from2.scIndex, x)))
-
-# ── 4. buildTupleSpecs ───────────────────────────────────────────────────────
-
-fun scTupleSpecOf(cls: PsClass)
-  ret STuple(cls.psLine, scEntriesOf(flattenParams(cls.cParams), List()))
-
-fun scEntriesOf(fs: List<PStmt>, acc: List<SEntry>) =>
-  fold(fs, acc, scEntriesOfStep)
-
-fun scEntriesOfStep(a: List<SEntry>, x: PStmt) => match(x)
-  (let2: PsLet) => append(a, SEntry("", let2.lType, None))
-  (o: PStmt) => a
-
-fun scBuildTupleSpecs(cands: ScCands) => scBtsLoop(scNames(cands), cands, scSpecsEmpty())
-
-fun scBtsLoop(ns: List<String>, from2: ScCands, acc) =>
-  fold(ns, acc, (a, x) => scBtsOne(a, from2, x))
-
-# ── 5. lowerNestedFieldTypes fixpoint ────────────────────────────────────────
-# `specsFixed` is the ORIGINAL, never-mutated map the rule substitutes from
-# (mirrors Python's closure over the untouched `simple_tuple_specs`); `specs`
-# is the working copy re-derived to a fixpoint each round.
-
-class [final] ScLnftOut(lrSpecs: ScSpecs, lrChanged: Bool)
-
-fun scLnftRule(sp, cands: List<String>, specsFixed: ScSpecs) => match(sp)
-  (c: SClass) => contains(cands, c.scName) ? scLookupSpec(specsFixed, c.scName) : None
-  (o: Spec)   => None
-
-fun scLnftStep(nrest, from2: ScSpecs, cands: List<String>,
-              specsFixed: ScSpecs, acc: ScSpecs, changed, name,
-              spec)
-  let newSpec = rwSpec(spec, rwOnSpec((sp) => scLnftRule(sp, cands, specsFixed)))
-  ret eqSpec(newSpec, spec)
-    ? scLnftRound(nrest, from2, cands, specsFixed,
-                 scSpecsAdd(acc, name, spec), changed)
-    : scLnftRound(nrest, from2, cands, specsFixed,
-                 scSpecsAdd(acc, name, newSpec), true)
-
-fun scLnftRound(ns: List<String>, from2: ScSpecs, cands: List<String>,
-                specsFixed: ScSpecs, acc, changed) => match(head(ns))
-  (v: String) => match(get(from2.ssIndex, v))
-    (sp: Spec) => scLnftStep(dropOne(ns), from2, cands, specsFixed, acc, changed, v, sp)
-    ()         => scLnftRound(dropOne(ns), from2, cands, specsFixed, acc, changed)
-  () => ScLnftOut(acc, changed)
-
-fun [tail] scLnftFix(cands: List<String>, specsFixed: ScSpecs, specs: ScSpecs)
-  let out = scLnftRound(ssNames(specs), specs, cands, specsFixed,
-                        scSpecsEmpty(), false)
-  ret out.lrChanged ? scLnftFix(cands, specsFixed, out.lrSpecs) : out.lrSpecs
-
-fun scLowerNestedFieldTypes(cands: List<String>, specs0: ScSpecs)
-  ret scLnftFix(cands, specs0, specs0)
-
-# ── 6. excludeStandaloneMethodRefs ───────────────────────────────────────────
-
-# Two counter tables keyed by class name. Dicts: bumping one entry used to
-# REBUILD the whole counter list to change a single number, once per reference
-# to a candidate class anywhere in the program, and finding a count was a
-# second lockstep walk of the names beside it. A name that has never been seen
-# counts zero, which is what the separate first-sighting branch encoded.
-class [final] ScCounts(cnAll: Dict<String, Int>, cnCalled: Dict<String, Int>)
-
-fun scEmptyCounts() => ScCounts(Dict(), Dict())
-
-fun scCountOf(d: Dict<String, Int>, name: String) => match(get(d, name))
-  (n: Int) => n
-  ()       => 0
-
-fun scBumpAll(cc: ScCounts, name) => ScCounts(put(cc.cnAll, name, scCountOf(cc.cnAll, name) + 1),
-                                              cc.cnCalled)
-
-fun scBumpCalled(cc: ScCounts, name)
-  ret with cc(cnCalled = put(cc.cnCalled, name,
-                   scCountOf(cc.cnCalled, name) + 1))
-
-fun scCountAll(cc: ScCounts, name: String) => scCountOf(cc.cnAll, name)
-
-fun scCountCalled(cc: ScCounts, name: String) => scCountOf(cc.cnCalled, name)
-
-fun scClassNameOf(base, cands: ScCands, r) => match(exprType(base, r))
-  (cs2: SClass) => scHasCand(cands, cs2.scName) ? cs2.scName : None
-  ()            => None
-
-fun scDotHit(acc, d: PeDot, cands: ScCands, r) => match(scClassNameOf(d.base, cands, r))
-  (clsName: String) => scHasMethod(cands, clsName, d.member) ? scBumpAll(acc, clsName) : acc
-  ()                => acc
-
-fun scCalledHit(acc, d: PeDot, cands: ScCands, r) => match(scClassNameOf(d.base, cands, r))
-  (clsName: String) => scHasMethod(cands, clsName, d.member) ? scBumpCalled(acc, clsName) : acc
-  ()                => acc
-
-# NOTE: a called dot bumps BOTH counters — the fold fires fx on the PeCall
-# node (bumping "called"), then separately descends into its PeDot child
-# (bumping "all"), exactly mirroring Python's search_and_replace traversal.
-# Each receiver is typed with the resolver of its own scope: a receiver that
-# is a local types as nothing against the global resolver, and an escaping
-# reference through it would go uncounted.
-fun scDotFold(acc, x, cands: ScCands, r) => match(x)
-  (d: PeDot)  => scDotHit(acc, d, cands, r)
-  (c: PeCall) => match(c.function)
-    (d2: PeDot) => scCalledHit(acc, d2, cands, r)
-    (o: PExpr)  => acc
-  (o: PExpr)  => acc
-
-fun scExcludeStandalone(cands: ScCands, specs: ScSpecs, statements: List<PStmt>,
-                        r): ScFiltered
-  let counts = foldExprsScoped(statements, r, (acc, x, xr) => scDotFold(acc, x, cands, xr),
-                               scEmptyCounts())
-  ret ScFiltered(
-      scKeepCandsWhere(cands, (n) => scCountAll(counts, n) <= scCountCalled(counts, n)),
-      scKeepSpecsWhere(specs, (n) => scCountAll(counts, n) <= scCountCalled(counts, n)))
-
-# ── 7. excludeUnionCollisions ────────────────────────────────────────────────
-# _collect: every union anywhere in the statement tree, one callback.
-# On the FRONT: the unions collected here are walked once, each checked for
-# name collisions independently of the others, and the names that come out are
-# only ever tested for membership — no step can see the order.
-
-fun scCollectUnions(statements: List<PStmt>): List<Spec> =>
-  walkStmts(statements, emptyResolverGlobal, List<Spec>(),
-            Walk<List<Spec>>(wkNoExpr<List<Spec>>, wkNoStmt<List<Spec>>,
-                             (a, _r, sp) => (s = scCuSpec(sp, a), r = None))).s
-
-fun scCuSpec(sp: Spec, acc: List<Spec>): List<Spec> => match(sp)
-  (cm: SCombination) => prepend(sp, acc)
-  (o: Spec)          => acc
-
-# Map each union's repr_members() to (name, uid) pairs — name is "" ("None")
-# for a non-candidate member; uid is "" for an ungrounded spec.
-
-# One entry per union member, POSITIONALLY paired: name (empty when the member
-# is not a candidate) beside the uid it maps to. scCollectColliding walks the
-# two in lockstep, so both are built in member order.
-class [final] ScMapped(mnNames: List<String>,
-                               mnUids: List<String>)
-
-class [final] ScMappedOut(moNames: List<String>, moUids: List<String>)
-
-fun scMappedBuild(m: ScMapped) => ScMappedOut(m.mnNames, m.mnUids)
-
-fun scUidOrEmpty(specs: ScSpecs, name: String) => match(scLookupSpec(specs, name))
-  (sp: Spec) => uid(sp)
-  ()         => ""
-
-fun scMapOne(m, cands: ScCands, specs: ScSpecs,
-             acc: ScMapped) => match(m)
-  (c: SClass) => scHasCand(cands, c.scName)
-    ? ScMapped(append(acc.mnNames, c.scName),
-               append(acc.mnUids, scUidOrEmpty(specs, c.scName)))
-    : ScMapped(append(acc.mnNames, ""),
-               append(acc.mnUids, uid(m)))
-  (n: SNamed) => scHasCand(cands, n.snName)
-    ? ScMapped(append(acc.mnNames, n.snName),
-               append(acc.mnUids, scUidOrEmpty(specs, n.snName)))
-    : ScMapped(append(acc.mnNames, ""),
-               append(acc.mnUids, uid(m)))
-  (o: Spec)   => ScMapped(append(acc.mnNames, ""),
-                          append(acc.mnUids, uid(m)))
-
-fun scMapMembers(ms: List<Spec>, cands: ScCands, specs: ScSpecs, acc: ScMapped) =>
-  fold(ms, acc, (a, x) => scMapOne(x, cands, specs, a))
-
-# How many members share each uid. Same shape as ScCounts, same reason.
-class [final] ScUidCounts(ucCounts: Dict<String, Int>)
-
-fun scBumpUid(acc: ScUidCounts, u)
-  ret ScUidCounts(put(acc.ucCounts, u,
-                      scCountOf(acc.ucCounts, u) + 1))
-
-fun scCountUids(us: List<String>, acc: ScUidCounts) =>
-  fold(us, acc, (a, x) => x == "" ? a : scBumpUid(a, x))
-
-fun scCollectColliding(ns: List<String>, us: List<String>, counts: ScUidCounts, acc: List<String>) =>
-  zipFold(ns, us, acc,
-          (a, x, u) => x != "" && u != "" && scCountOf(counts.ucCounts, u) > 1 ? addNameOnce(a, x) : a)
-
-fun scCollideUnion(cm: SCombination, cands: ScCands, specs: ScSpecs, acc): List<String>
-  let mapped = scMappedBuild(scMapMembers(reprMembers(cm), cands, specs,
-                                 ScMapped(List(),
-                                          List())))
-  let counts = scCountUids(mapped.moUids, ScUidCounts(Dict()))
-  ret scCollectColliding(mapped.moNames, mapped.moUids, counts,
-                         acc)
-
-fun scCollideOne(sp, cands: ScCands, specs: ScSpecs, acc): List<String> => match(sp)
-  (cm: SCombination) => scCollideUnion(cm, cands, specs, acc)
-  (o: Spec)           => acc
-
-fun scCollidingNames(us: List<Spec>, cands: ScCands, specs: ScSpecs, acc: List<String>) =>
-  fold(us, acc, (a, x) => scCollideOne(x, cands, specs, a))
-
-fun [tail] scExcludeUnions(unions: List<Spec>, cands, specs): ScFiltered
-  let colliding = scCollidingNames(unions, cands, specs, List())
-  if isEmpty(colliding)
-    ret ScFiltered(cands, specs)
-  let newCands = scKeepCandsWhere(cands, (n) => !contains(colliding, n))
-  let newSpecs = scLowerNestedFieldTypes(scNames(newCands), scBuildTupleSpecs(newCands))
-  ret scExcludeUnions(unions, newCands, newSpecs)
-
-# ── 8. tupleIdToClass ────────────────────────────────────────────────────────
-
-fun scTupleIdToClass(specs: ScSpecs) => scT2cLoop(ssNames(specs), specs, Dict())
-
-fun scT2cLoop(ns: List<String>, from2: ScSpecs, acc: Dict<String, String>) =>
-  fold(ns, acc, (a, x) => scT2cPut(a, x, get(from2.ssIndex, x)))
-
-fun scT2cPut(acc, name: String,
-             sp: Spec|None) => match(sp)
-  (s2: Spec) => uid(s2) == "" ? acc : put(acc, uid(s2), name)
-  ()         => acc
-
-fun scClassForUid(t2c: Dict<String, String>, u) => u == "" ? None : get(t2c, u)
-
-# ── 8b. methodOwners ─────────────────────────────────────────────────────────
-# Method name -> the simple class that declares it. Names are unique: each is
-# minted as `name@<hash6>` from its own source position, so two classes spelling
-# a method the same way still hold distinct names. A name that somehow IS shared
-# is dropped rather than guessed at.
-
-class [final] ScOwners(soMap: Dict<String, String>, soShared: List<String>)
-
-fun scMethodOwners(cands: ScCands)
-  ret scOwnersDrop(scOwnLoop(scNames(cands), cands,
-                             ScOwners(Dict(), List())))
-
-fun scOwnersDrop(o: ScOwners) => fold(o.soShared, o.soMap,
-                                     remove)
-
-fun scOwnLoop(ns: List<String>, cands: ScCands, acc) =>
-  fold(ns, acc, (a, x) => scOwnLoopStep(a, x, cands))
-
-fun scOwnLoopStep(a: ScOwners, x: String, cands: ScCands) => match(scClassFor(cands, x))
-  (cls: PsClass) => scOwnMembers(scMethodNames(cls), x, a)
-  () => a
-
-fun scOwnMembers(ms: List<String>, clsName, acc: ScOwners) =>
-  fold(ms, acc, (a, x) => scOwnOne(x, clsName, a))
-
-fun scOwnOne(name: String, clsName, acc: ScOwners) => match(get(acc.soMap, name))
-  (prev: String) => prev == clsName
-    ? acc
-    : with acc(soShared = prepend(name, acc.soShared))
-  ()             => with acc(soMap = put(acc.soMap, name, clsName))
-
-# ── 9. liftMethod ────────────────────────────────────────────────────────────
-
-fun scRenameThisCb(x): PExpr|None => match(x)
-  (nm: PeName) => nm.refName == "this" ? with nm(refName = "$this")
-                                       : None
-  (o: PExpr)   => None
-
-fun scRenameBody(body: PExpr|None): PExpr|None => match(body)
-  (b: PExpr) => rwExpr(b, rwOnExpr(scRenameThisCb))
-  ()         => None
-
-fun scThisLet(tupleSpec, lr) => PsLet(lr, "$this", List(), List(), tupleSpec, None, "",
-                                      List(), inventedAt(lr), false, List<PStmt>())
-
-fun scPrependThis(params, tupleSpec, lr) => match(params)
-  (d: PsDestructure) => with d(dTargets = concat(prepend(scThisLet(tupleSpec, lr), List()), d.dTargets))
-  (o: PStmt) => o
-
-fun scLiftMethod(clsName, tupleSpec, method: PsFun)
-  ret with method(fName = clsName + "__" + method.fName,
-                  fParams = scPrependThis(method.fParams, tupleSpec, method.psLine),
-                  fBody = scRenameBody(method.fBody))
-
-fun scLiftMembers(ms: List<PStmt>, clsName, tupleSpec, acc: List<PStmt>) =>
-  fold(ms, acc, (a, x) => scLiftMembersStep(a, x, clsName, tupleSpec))
-
-fun scLiftMembersStep(a: List<PStmt>, x: PStmt, clsName, tupleSpec) => match(x)
-  (f: PsFun) => append(a, scLiftMethod(clsName, tupleSpec, f))
-  (o: PStmt) => a
-
-fun scLiftClassMethods(clsName, cls: PsClass, specs: ScSpecs, acc): List<PStmt>
-  ret match(scLookupSpec(specs, clsName))
-    (tupleSpec: Spec) => scLiftMembers(cls.cMembers, clsName, tupleSpec, acc)
-    ()                => acc
-
-fun scLiftAllLoop(ns: List<String>, from2: ScCands, specs: ScSpecs, acc: List<PStmt>) =>
-  fold(ns, acc, (a, x) => scLiftOne(x, from2, specs, a))
-
-# The lifted methods are EMITTED in this order, so it must match Python's
-# `simple_classes.items()` — declaration order, as __find_simple_classes walked
-# the statement list. Sorting the names instead put a later class's methods
-# first whenever source and alphabetical order disagreed, which the two
-# AST-comparison gates read straight out. Taken from the statement list because
-# that is what defines it; no second copy to fall out of step.
-fun scLiftAll(statements: List<PStmt>, cands: ScCands,
-              specs: ScSpecs) => scLiftAllLoop(scDeclOrder(statements, cands), cands, specs,
-                                               List())
-
-# Candidate class names in declaration order.
-fun scDeclOrder(statements: List<PStmt>, cands: ScCands)
-  ret scDeclOrderB(statements, cands, List())
-
-fun scDeclOrderB(ss: List<PStmt>, cands: ScCands, acc: List<String>) =>
-  fold(ss, acc, (a, x) => scDeclOrderStep(a, x, cands))
-
-fun scDeclOrderStep(a: List<String>, x: PStmt, cands: ScCands) => match(x)
-  (c: PsClass) => scHasCand(cands, c.cName)
-    ? append(a, c.cName)
-    : a
-  (o: PStmt) => a
-
-# ── 10. field positions ──────────────────────────────────────────────────────
-
-# Every read of a candidate's field takes the field's POSITION in the struct
-# the class becomes — the struct has no field names, and code generation
-# reads a field of it by position alone. A walk of its own, BEFORE anything
-# is flattened: the read's base still has its class type, whatever expression
-# it is.
-fun scFieldsByPosition(statements: List<PStmt>, cands: ScCands, r): List<PStmt> =>
-  walkStmts(statements, r, false,
-            Walk<Bool>((s, sc, x) => (s = s, r = scPositioned(x, cands, sc)), wkNoStmt<Bool>, wkNoSpec<Bool>)).x
-
-fun scPositioned(x: PExpr, cands: ScCands, sc: Resolver): PExpr|None => match(x)
-  (d: PeDot) if d.pedIndex is None =>
-    scPositionedRead(d, scFieldPosition(exprType(d.base, sc), d.member, cands))
-  (o: PExpr) => None
-
-fun scPositionedRead(d: PeDot, at: Int|None): PExpr|None => match(at)
-  (i: Int) => with d(pedIndex = i)
-  ()       => None
-
-fun scFieldPosition(bt: Spec|None, member: String, cands: ScCands): Int|None => match(bt)
-  (c: SClass) => match(scClassFor(cands, c.scName))
-    (cls: PsClass) => findIndex(flattenParams(cls.cParams), (p) => scIsField(p, member))
-    ()             => None
-  (o: Spec)   => None
-  ()          => None
-
-fun scIsField(p: PStmt, member: String): Bool => match(p)
-  (let2: PsLet) => let2.lName == member
-  (o: PStmt)    => false
-
-# The candidates as the positioned statements now declare them.
-fun scCandsIn(statements: List<PStmt>, cands: ScCands): ScCands =>
-  ScCands(fold(statements, cands.scIndex, scCandsInStep))
-
-fun scCandsInStep(index: Dict<String, PsClass>, st: PStmt): Dict<String, PsClass> => match(st)
-  (c: PsClass) => get(index, c.cName) is None ? index : put(index, c.cName, c)
-  (o: PStmt)   => index
-
-# ── 11. the main replace callback ────────────────────────────────────────────
-
-fun scFlattenOne(sp, cands: ScCands, specs: ScSpecs) => match(sp)
-  (c: SClass) => scHasCand(cands, c.scName) ? scLookupSpec(specs, c.scName) : None
-  (o: Spec)   => None
-
-fun scMainSpecOne(sp, cands: ScCands, specs: ScSpecs): Spec|None => match(sp)
-  (c: SClass) => scHasCand(cands, c.scName) ? scLookupSpec(specs, c.scName) : None
-  # SEnum: nothing to do — fields are DERIVED from statements, and every
-  # nested spec position in a statement is visited directly by this walk.
-  (o: Spec)   => None
-
-fun scReplaceNew(nw: PeNew) => match(nw.newType)
-  (t2: STuple) => nw.newParam
-  (o: Spec)    => None
-
-fun scReplaceCtorCall(c: PeCall, nm: PeName, cands: ScCands, specs: ScSpecs)
-  ret scHasCand(cands, nm.refName) ? scCtorReplacement(c, nm, specs) : None
-
-fun scCtorReplacement(c: PeCall, nm: PeName, specs: ScSpecs)
-  ret match(scLookupSpec(specs, nm.refName))
-    (sp: Spec) => c.parameter
-    ()         => None
-
-fun scClassNameForDotBase(base, member: String, cands: ScCands,
-                          t2c: Dict<String, String>,
-                          owners: Dict<String, String>,
-                          r) => match(exprType(base, r))
-  (bt: Spec) => match(bt)
-    (cs2: SClass) => scHasCand(cands, cs2.scName) ? cs2.scName : None
-    # The receiver is already flattened, so recover its class from the
-    # METHOD, not the shape: a tuple's unique id is built from field TYPES
-    # alone, so `Alpha(a: Int)` and `Beta(b: Int)` share one and the shape map
-    # holds only whichever came last. The shape map still answers if a method
-    # name is somehow shared.
-    (t2: STuple)  => match(get(owners, member))
-      (n: String) => n
-      ()          => scClassForUid(t2c, uid(t2))
-    (o: Spec)     => None
-  ()         => None
-
-fun scMakeLiftedCall(c: PeCall, d: PeDot, clsName)
-  let lr = c.peLine
-  let args = match(c.parameter)
-    (tp: PeTuple) => tp.exprs
-    (o: PExpr)    => List()
-  let newArgs = PeTuple(lr, concat(prepend(madeEntry("", false, d.base), List()), args))
-  ret with c(peLine = lr, function = PeName(lr, clsName + "__" + d.member, List()), parameter = newArgs)
-
-fun scBuildMethodCall(c: PeCall, d: PeDot, clsName, cands: ScCands)
-  ret match(scClassFor(cands, clsName))
-    (cls: PsClass) => contains(scMethodNames(cls), d.member) ? scMakeLiftedCall(c, d, clsName) : None
-    ()             => None
-
-fun scReplaceMethodCall(c: PeCall, d: PeDot, cands: ScCands,
-                        t2c: Dict<String, String>,
-                        owners: Dict<String, String>, r)
-  ret match(scClassNameForDotBase(d.base, d.member, cands, t2c, owners, r))
-    (clsName: String) => scBuildMethodCall(c, d, clsName, cands)
-    ()                => None
-
-fun scReplaceCall(c: PeCall, cands: ScCands, specs: ScSpecs, t2c: Dict<String, String>,
-                  owners: Dict<String, String>, r) => match(c.function)
-  (nm: PeName) => scReplaceCtorCall(c, nm, cands, specs)
-  (d: PeDot)   => scReplaceMethodCall(c, d, cands, t2c, owners, r)
-  (o: PExpr)   => None
-
-fun scReplaceExpr(x, cands: ScCands, specs: ScSpecs, t2c: Dict<String, String>,
-                  owners: Dict<String, String>, r): PExpr|None => match(x)
-  (nw: PeNew) => scReplaceNew(nw)
-  (c: PeCall) => scReplaceCall(c, cands, specs, t2c, owners, r)
-  (o: PExpr)  => None
-
-# ── 13. the driver ───────────────────────────────────────────────────────────
-
-fun scIsDroppedClass(st, cands: ScCands) => match(st)
-  (c: PsClass) => scHasCand(cands, c.cName)
-  (o: PStmt)   => false
-
-fun lowerSimpleClasses(statements): List<PStmt>
-  let r = rootResolver(statements)
-  let cands0 = scFindSimpleClasses(statements)
-  if isEmpty(cands0.scIndex)
+fun lowerSimpleClasses(statements: List<PStmt>): List<PStmt>
+  let resolver = rootResolver(statements)
+  let found = _findSimpleClasses(statements)
+  if isEmpty(found)
     ret statements
-  let specs0 = scLowerNestedFieldTypes(scNames(cands0), scBuildTupleSpecs(cands0))
-  let filtered1 = scExcludeStandalone(cands0, specs0, statements, r)
-  if isEmpty(filtered1.sfCands.scIndex)
+  let candidates = _Simple(found, _lowerNestedFieldTypes(found, _buildTupleSpecs(found)))
+  let called = _excludeStandaloneMethodRefs(candidates, statements, resolver)
+  if isEmpty(called.classes)
     ret statements
-  let unions = scCollectUnions(statements)
-  let filtered2 = scExcludeUnions(unions, filtered1.sfCands, filtered1.sfSpecs)
-  if isEmpty(filtered2.sfCands.scIndex)
+  let settled = _excludeUnionCollisions(called, statements)
+  if isEmpty(settled.classes)
     ret statements
-  let positioned = scFieldsByPosition(statements, filtered2.sfCands, r)
-  ret scFlatten(positioned, scCandsIn(positioned, filtered2.sfCands), filtered2.sfSpecs)
+  let positioned = _fieldsByPosition(statements, settled.classes, resolver)
 
-fun scFlatten(statements: List<PStmt>, cands: ScCands, specs: ScSpecs): List<PStmt>
-  let t2c = scTupleIdToClass(specs)
-  let owners = scMethodOwners(cands)
-  let liftedPre = scLiftAll(statements, cands, specs)
-  let rewriteResolver = rootResolver(concat(statements, liftedPre))
-  # replace_fn: Python's callback sees the scope in effect at each node — a
-  # receiver that is a param or local must resolve.
-  let w = Walk<Bool>((s, sc, x) => (s = s, r = scReplaceExpr(x, cands, specs, t2c, owners, sc)),
-                     wkNoStmt<Bool>,
-                     (s, _sc, sp) => (s = s, r = scMainSpecOne(sp, cands, specs)))
-  let kept = filter(statements, (st) => !scIsDroppedClass(st, cands))
-  ret concat(walkStmts(kept, rewriteResolver, false, w).x,
-             walkStmts(liftedPre, rewriteResolver, false, w).x)
+  # The candidates as the positioned statements now declare them, in
+  # declaration order: the lifted methods are EMITTED in that order, as
+  # Python's dict holds them.
+  fun declared(acc: (order: List<String>, classes: Dict<String, PsClass>),
+      statement: PStmt): (order: List<String>, classes: Dict<String, PsClass>)
+    ret match(statement)
+      (declaration: PsClass) if contains(settled.classes, declaration.cName) => (
+          order = append(acc.order, declaration.cName), classes = put(acc.classes, declaration.cName, declaration))
+      () => acc
+
+  let byName = fold(positioned, (order = List<String>(), classes = settled.classes), declared)
+  let simple = with settled(classes = byName.classes)
+
+  # A tuple's unique id to the class it came from; the last in declaration
+  # order wins, as Python's dict comprehension.
+  fun shaped(acc: Dict<String, String>, name: String): Dict<String, String>
+    let unique = _uniqueOf(get(simple.specs, name))
+    ret unique == "" ? acc : put(acc, unique, name)
+
+  fun liftedMembers(acc: List<PStmt>, name: String, declaration: PsClass, tupleSpec: Spec): List<PStmt>
+    fun one(methods: List<PStmt>, member: PStmt): List<PStmt>
+      ret match(member)
+        (method: PsFun) => append(methods, _liftMethod(name, tupleSpec, method))
+        () => methods
+
+    ret fold(declaration.cMembers, acc, one)
+
+  fun lifted(acc: List<PStmt>, name: String): List<PStmt>
+    ret match(get(simple.classes, name), get(simple.specs, name))
+      (declaration: PsClass, tupleSpec: Spec) => liftedMembers(acc, name, declaration, tupleSpec)
+      () => acc
+
+  let replacing = _replacing(simple, fold(byName.order, Dict<String, String>(), shaped), _methodOwners(simple.classes))
+  let liftedMethods = fold(byName.order, List<PStmt>(), lifted)
+  # The rewrite must resolve the type of a receiver that is ITSELF a lifted
+  # method call — the chained `a.m().n()` — so its resolver knows the lifted
+  # functions, still carrying their class return types.
+  let rewriteResolver = rootResolver(concat(positioned, liftedMethods))
+  let kept = filter(positioned, (statement) => !_isSimpleDeclaration(statement, simple.classes))
+  ret concat(
+      walkStmts(kept, rewriteResolver, false, replacing).x,
+      walkStmts(liftedMethods, rewriteResolver, false, replacing).x)
+
+fun _isSimpleDeclaration(statement: PStmt, classes: Dict<String, PsClass>): Bool
+  ret match(statement)
+    (declaration: PsClass) => contains(classes, declaration.cName)
+    () => false
+
+fun _uniqueOf(spec: Spec|None): String
+  ret match(spec)
+    (present: Spec) => uid(present)
+    () => ""
+
+fun _methodNames(declaration: PsClass): Set<String>
+  fun named(names: Set<String>, member: PStmt): Set<String>
+    ret match(member)
+      (method: PsFun) => add(names, method.fName)
+      () => names
+
+  ret fold(declaration.cMembers, Set<String>(), named)
+
+# Each class's method names.
+fun _methodsOf(classes: Dict<String, PsClass>): Dict<String, Set<String>>
+  fun methods(acc: Dict<String, Set<String>>, name: String): Dict<String, Set<String>>
+    ret match(get(classes, name))
+      (declaration: PsClass) => put(acc, name, _methodNames(declaration))
+      () => acc
+
+  ret fold(sort(keys(classes)), Dict<String, Set<String>>(), methods)
+
+# The free function for one method: named `Class__method`, a "$this:
+# tupleSpec" parameter first, and every `this` in the body renamed `$this`.
+fun _liftMethod(className: String, tupleSpec: Spec, method: PsFun): PStmt
+  let line = method.psLine
+
+  fun renamed(node: PExpr): PExpr|None
+    ret match(node)
+      (reference: PeName(refName = *"this")) => with reference(refName = "$this")
+      () => None
+
+  let receiver = PsLet(
+      line, "$this", List(), List(), tupleSpec, None, "", List(), inventedAt(line), false, List<PStmt>())
+  let parameters = match(method.fParams)
+    (targets: PsDestructure) => with targets(dTargets = concat(List<PStmt>(receiver), targets.dTargets))
+    () => method.fParams
+  let body = method.fBody ?> (present: PExpr) => rwExpr(present, rwOnExpr(renamed))
+  ret with method(fName = className + "__" + method.fName, fParams = parameters, fBody = body)
+
+
+# ══ the candidates ══════════════════════════════════════════════════════════
+
+# The classes whose own declaration allows flattening and that nobody
+# inherits from, less the recursive ones.
+fun _findSimpleClasses(statements: List<PStmt>): Dict<String, PsClass>
+  fun declared(acc: Dict<String, PsClass>, statement: PStmt): Dict<String, PsClass>
+    ret match(statement)
+      (declaration: PsClass) => put(acc, declaration.cName, declaration)
+      () => acc
+
+  let declaredClasses = fold(statements, Dict<String, PsClass>(), declared)
+
+  fun parent(names: Set<String>, spec: Spec): Set<String>
+    ret match(spec)
+      (named: SClass) => add(names, named.scName)
+      () => names
+
+  fun parentNames(names: Set<String>, name: String): Set<String>
+    ret match(get(declaredClasses, name))
+      (declaration: PsClass) => fold(declaration.cAllParents ?? List(), names, parent)
+      () => names
+
+  let baseClassNames = fold(sort(keys(declaredClasses)), Set<String>(), parentNames)
+
+  # The declaration's own half first (classNeverFlattens), then the program's.
+  fun simpleOnly(kept: Dict<String, PsClass>, name: String): Dict<String, PsClass>
+    ret match(get(declaredClasses, name))
+      (declaration: PsClass) if !classNeverFlattens(declaration) && !contains(baseClassNames, name) => kept
+      () => remove(kept, name)
+
+  ret _pruneRecursive(fold(sort(keys(declaredClasses)), declaredClasses, simpleOnly))
+
+# Drops candidates that reach themselves through candidate field types: a
+# recursive class (directly, `class W(next: W|None)`, or through other
+# candidates) cannot collapse to a finite flat struct, so it stays an ordinary
+# heap class. Removing nodes cannot create new cycles, so one pass suffices.
+fun _pruneRecursive(classes: Dict<String, PsClass>): Dict<String, PsClass>
+  fun named(acc: Set<String>, _scope: Resolver, spec: Spec): (s: Set<String>, r: Spec|None)
+    ret match(spec)
+      (reference: SClass) if contains(classes, reference.scName) => (s = add(acc, reference.scName), r = None)
+      (reference: SNamed) if contains(classes, reference.snName) => (s = add(acc, reference.snName), r = None)
+      () => (s = acc, r = None)
+
+  fun referenced(acc: Set<String>, field: PStmt): Set<String>
+    ret match(field)
+      (:PsLet(lType = declared: Spec)) => walkSpec(
+          declared, emptyResolverGlobal, acc, Walk<Set<String>>(wkNoExpr<Set<String>>, wkNoStmt<Set<String>>, named)).s
+      () => acc
+
+  fun edge(acc: Dict<String, Set<String>>, name: String): Dict<String, Set<String>>
+    ret match(get(classes, name))
+      (declaration: PsClass) => put(acc, name, fold(flattenParams(declaration.cParams), Set<String>(), referenced))
+      () => acc
+
+  let edges = fold(sort(keys(classes)), Dict<String, Set<String>>(), edge)
+
+  ret fold(
+      sort(keys(classes)), classes,
+      (kept, name) => _reaches(name, sort(get(edges, name) ?? Set<String>()), Set(), edges) ? remove(kept, name) : kept)
+
+# Does a walk from `stack` along `edges` reach `start`?
+fun [tail] _reaches(start: String, stack: List<String>, seen: Set<String>, edges: Dict<String, Set<String>>): Bool
+  ret match(head(stack))
+    (next: String) if next == start => true
+    (next: String) if contains(seen, next) => _reaches(start, dropOne(stack), seen, edges)
+    (next: String) => _reaches(
+        start, concat(dropOne(stack), sort(get(edges, next) ?? Set<String>())), add(seen, next), edges)
+    () => false
+
+# The flat tuple of each class's fields.
+fun _buildTupleSpecs(classes: Dict<String, PsClass>): Dict<String, Spec>
+  fun entry(acc: List<SEntry>, field: PStmt): List<SEntry>
+    ret match(field)
+      (variable: PsLet) => append(acc, SEntry("", variable.lType, None))
+      () => acc
+
+  fun tuple(acc: Dict<String, Spec>, name: String): Dict<String, Spec>
+    ret match(get(classes, name))
+      (declaration: PsClass) => put(
+          acc, name, STuple(declaration.psLine, fold(flattenParams(declaration.cParams), List<SEntry>(), entry)))
+      () => acc
+
+  ret fold(sort(keys(classes)), Dict<String, Spec>(), tuple)
+
+# Fixpoint: SClass(A) becomes A's tuple inside each tuple's field types, so a
+# nested simple class is a flat struct rather than a heap-pointer field. The
+# substitution reads the ORIGINAL tuples, as Python's closure does.
+fun _lowerNestedFieldTypes(classes: Dict<String, PsClass>, original: Dict<String, Spec>): Dict<String, Spec>
+  ret _settledFieldTypes(classes, original, original)
+
+fun [tail] _settledFieldTypes(classes: Dict<String, PsClass>, original: Dict<String, Spec>,
+    specs: Dict<String, Spec>): Dict<String, Spec>
+  fun flattened(spec: Spec): Spec|None
+    ret match(spec)
+      (named: SClass) if contains(classes, named.scName) => get(original, named.scName)
+      () => None
+
+  fun round(acc: (specs: Dict<String, Spec>, changed: Bool), name: String): (specs: Dict<String, Spec>, changed: Bool)
+    ret match(get(acc.specs, name))
+      (spec: Spec) => rwSpec(spec, rwOnSpec(flattened))
+          |> (rewritten) => eqSpec(rewritten, spec) ? acc : (specs = put(acc.specs, name, rewritten), changed = true)
+      () => acc
+
+  let next = fold(sort(keys(specs)), (specs = specs, changed = false), round)
+  ret next.changed ? _settledFieldTypes(classes, original, next.specs) : next.specs
+
+# A class any of whose methods is referenced other than as a call's callee —
+# a method value escaping as a function pointer — cannot be lowered. A called
+# dot is counted twice, as the call and as its own dot, as Python's walk
+# visits both. Each receiver is typed in its own scope.
+fun _excludeStandaloneMethodRefs(candidates: _Simple, statements: List<PStmt>, resolver: Resolver): _Simple
+  let methods = _methodsOf(candidates.classes)
+
+  fun ownerOf(dot: PeDot, scope: Resolver): String|None
+    ret match(exprType(dot.base, scope))
+      (base: SClass) if contains(get(methods, base.scName) ?? Set<String>(), dot.member) => base.scName
+      () => None
+
+  fun bumped(counts: Dict<String, Int>, name: String|None): Dict<String, Int>
+    ret match(name)
+      (owner: String) => put(counts, owner, (get(counts, owner) ?? 0) + 1)
+      () => counts
+
+  fun counted(acc: (total: Dict<String, Int>, called: Dict<String, Int>), node: PExpr,
+      scope: Resolver): (total: Dict<String, Int>, called: Dict<String, Int>)
+    ret match(node)
+      (dot: PeDot) => (total = bumped(acc.total, ownerOf(dot, scope)), called = acc.called)
+      (:PeCall(function = dot: PeDot)) => (total = acc.total, called = bumped(acc.called, ownerOf(dot, scope)))
+      () => acc
+
+  let counts = foldExprsScoped(
+      statements, resolver, counted, (total = Dict<String, Int>(), called = Dict<String, Int>()))
+  let escaping = filter(
+      sort(keys(candidates.classes)), (name) => (get(counts.total, name) ?? 0) > (get(counts.called, name) ?? 0))
+  ret _Simple(fold(escaping, candidates.classes, remove), fold(escaping, candidates.specs, remove))
+
+# A simple class flattens to its field tuple — a purely structural spec — so
+# two nominally distinct classes of one shape (`Cat(name: String)`,
+# `Dog(name: String)`) flatten to the SAME spec. Met in one union, match and
+# conversion could no longer tell them apart: any class whose flattened spec
+# equals another member of a union it appears in stays a heap class.
+# Exclusion changes the tuples of classes whose fields name the excluded
+# class, which can expose further collisions — so iterate to a fixpoint.
+# Exclusions only grow, so this terminates.
+fun _excludeUnionCollisions(candidates: _Simple, statements: List<PStmt>): _Simple
+  fun collected(acc: List<SCombination>, _scope: Resolver, spec: Spec): (s: List<SCombination>, r: Spec|None)
+    ret match(spec)
+      (combination: SCombination) => (s = append(acc, combination), r = None)
+      () => (s = acc, r = None)
+
+  let unions = walkStmts(
+      statements, emptyResolverGlobal, List<SCombination>(),
+      Walk<List<SCombination>>(wkNoExpr<List<SCombination>>, wkNoStmt<List<SCombination>>, collected)).s
+
+  ret _withoutCollisions(unions, candidates)
+
+fun [tail] _withoutCollisions(unions: List<SCombination>, simple: _Simple): _Simple
+  # A member's class name ("" when it is not a candidate) and unique id
+  # ("" when ungrounded).
+  fun member(spec: Spec): (name: String, unique: String)
+    ret match(spec)
+      (named: SClass) if contains(simple.classes, named.scName) => (
+          name = named.scName, unique = _uniqueOf(get(simple.specs, named.scName)))
+      (named: SNamed) if contains(simple.classes, named.snName) => (
+          name = named.snName, unique = _uniqueOf(get(simple.specs, named.snName)))
+      () => (name = "", unique = uid(spec))
+
+  fun tallied(counts: Dict<String, Int>, unique: String): Dict<String, Int>
+    ret unique == "" ? counts : put(counts, unique, (get(counts, unique) ?? 0) + 1)
+
+  fun colliding(acc: Set<String>, combination: SCombination): Set<String>
+    let members = map(reprMembers(combination), member)
+    let counts = fold(map(members, (one) => one.unique), Dict<String, Int>(), tallied)
+    ret fold(
+        members, acc,
+        (names, one) =>
+            one.name != "" && one.unique != "" && (get(counts, one.unique) ?? 0) > 1 ? add(names, one.name) : names)
+
+  let excluded = sort(fold(unions, Set<String>(), colliding))
+  if isEmpty(excluded)
+    ret simple
+  let classes = fold(excluded, simple.classes, remove)
+  ret _withoutCollisions(unions, _Simple(classes, _lowerNestedFieldTypes(classes, _buildTupleSpecs(classes))))
+
+
+# ══ the rewrite ═════════════════════════════════════════════════════════════
+
+# Method name to the simple class that declares it. Names are unique: each is
+# minted as `name@<hash6>` from its own source position, so two classes
+# writing a method the same way still hold distinct names. A name that somehow
+# IS shared is dropped rather than guessed at.
+fun _methodOwners(classes: Dict<String, PsClass>): Dict<String, String>
+  fun owned(acc: (owners: Dict<String, String>, shared: Set<String>),
+      className: String): (owners: Dict<String, String>, shared: Set<String>)
+    let names = match(get(classes, className))
+      (declaration: PsClass) => sort(_methodNames(declaration))
+      () => List<String>()
+    ret fold(
+        names, acc,
+        (inner, method) => (
+            owners = put(inner.owners, method, className),
+            shared = (get(inner.owners, method) ?? className) == className ? inner.shared : add(inner.shared, method)))
+
+  let found = fold(sort(keys(classes)), (owners = Dict<String, String>(), shared = Set<String>()), owned)
+  ret fold(sort(found.shared), found.owners, remove)
+
+# Every read of a simple class's field takes the field's POSITION in the
+# struct the class becomes — the struct has no field names, and code
+# generation reads a field of it by position alone. A walk of its own, BEFORE
+# anything is flattened: the read's base still has its class type, whatever
+# expression it is.
+fun _fieldsByPosition(statements: List<PStmt>, classes: Dict<String, PsClass>, resolver: Resolver): List<PStmt>
+  fun positionsOf(declaration: PsClass): Dict<String, Int>
+    ret fold(
+        flattenParams(declaration.cParams), (positions = Dict<String, Int>(), index = 0),
+        (acc, field) => (positions = put(acc.positions, stmtName(field), acc.index), index = acc.index + 1)).positions
+
+  fun position(acc: Dict<String, Dict<String, Int>>, name: String): Dict<String, Dict<String, Int>>
+    ret match(get(classes, name))
+      (declaration: PsClass) => put(acc, name, positionsOf(declaration))
+      () => acc
+
+  let positions = fold(sort(keys(classes)), Dict<String, Dict<String, Int>>(), position)
+
+  fun positioned(dot: PeDot, scope: Resolver): PExpr|None
+    let index = match(exprType(dot.base, scope))
+      (base: SClass) => get(positions, base.scName) ?> (fields: Dict<String, Int>) => get(fields, dot.member)
+      () => None
+    ret index ?> (at: Int) => with dot(pedIndex = at)
+
+  fun reads(state: Bool, scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+    ret match(node)
+      (dot: PeDot(pedIndex = :None)) => (s = state, r = positioned(dot, scope))
+      () => (s = state, r = None)
+
+  ret walkStmts(statements, resolver, false, Walk<Bool>(reads, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
+
+# The walk that rewrites every simple-class reference: its spec becomes its
+# tuple, its construction the bare tuple, and a method call a call of the
+# lifted function. Each receiver is typed in the scope in effect at it.
+fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<String, String>): Walk<Bool>
+  let methods = _methodsOf(simple.classes)
+
+  # A receiver already flattened is recognised by its METHOD, not its shape:
+  # a tuple's unique id is built from field TYPES alone, so `Alpha(a: Int)` and
+  # `Beta(b: Int)` share one and the shape map holds only the last. The shape
+  # map still answers if a method name is somehow shared.
+  fun receiverClass(dot: PeDot, scope: Resolver): String|None
+    ret match(exprType(dot.base, scope))
+      (base: SClass) if contains(simple.classes, base.scName) => base.scName
+      (base: STuple) => get(owners, dot.member) ?? (uid(base) == "" ? None : get(byShape, uid(base)))
+      () => None
+
+  fun methodCall(call: PeCall, dot: PeDot, scope: Resolver): PExpr|None
+    ret match(receiverClass(dot, scope))
+      (owner: String) if contains(get(methods, owner) ?? Set<String>(), dot.member) => _liftedCall(call, dot, owner)
+      () => None
+
+  fun expressions(state: Bool, scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+    ret match(node)
+      (created: PeNew(newType = :STuple)) => (s = state, r = created.newParam)
+      (call: PeCall(function = constructor: PeName)) if contains(simple.classes, constructor.refName) => (
+          s = state, r = call.parameter)
+      (call: PeCall(function = dot: PeDot)) => (s = state, r = methodCall(call, dot, scope))
+      () => (s = state, r = None)
+
+  # An enum needs nothing: its fields are DERIVED from statements, and every
+  # spec position in a statement is visited directly by this walk.
+  fun specs(state: Bool, _scope: Resolver, spec: Spec): (s: Bool, r: Spec|None)
+    ret match(spec)
+      (named: SClass) if contains(simple.classes, named.scName) => (s = state, r = get(simple.specs, named.scName))
+      () => (s = state, r = None)
+
+  ret Walk<Bool>(expressions, wkNoStmt<Bool>, specs)
+
+# `receiver.method(arguments)` as `Class__method(receiver, arguments)`.
+fun _liftedCall(call: PeCall, dot: PeDot, owner: String): PExpr
+  let line = call.peLine
+  let arguments = match(call.parameter)
+    (tuple: PeTuple) => tuple.exprs
+    () => List()
+  let parameter = PeTuple(line, concat(List(madeEntry("", false, dot.base)), arguments))
+  ret with call(function = PeName(line, owner + "__" + dot.member, List()), parameter = parameter)
