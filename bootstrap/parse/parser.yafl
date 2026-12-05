@@ -24,6 +24,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast
+import Bootstrap::Parse::Literals
 import Bootstrap::Parse::Tokenizer
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
@@ -360,7 +361,7 @@ fun parseAttrValue(name, ps): (v: PAttr|PFail, rest: Ps)
 fun attrString(name, lexeme, lr,
                ps: Ps): (v: PAttr|PFail, rest: Ps)
   let body = slice(lexeme, 1, length(lexeme) - 1)
-  let u = unescape(body)
+  let u = unescapeString(body)
   ret u.uErr == ""
     ? (PAttr(name, PeStr(lr, u.uText, lexeme)), ps)
     : (hardFail(u.uErr, ps), ps)
@@ -744,7 +745,7 @@ fun numberTerm(lexeme, lr, ps): (v: PExpr|PFail, rest: Ps)
 fun stringTerm(lexeme, lr, ps): (v: PExpr|PFail, rest: Ps)
   if !endsWith(lexeme, "\"") || length(lexeme) < 2
     ret (hardFail("string missing quote", ps), bump(ps))
-  let u = unescape(slice(lexeme, 1, length(lexeme) - 1))
+  let u = unescapeString(slice(lexeme, 1, length(lexeme) - 1))
   ret u.uErr == ""
     ? (PeStr(lr, u.uText, lexeme), bump(ps))
     : (hardFail(u.uErr, ps), bump(ps))
@@ -804,7 +805,7 @@ fun [tail] splitLoop(sp: SplitCtx, i: Int, parts: List<PInterpPart>, raw: String
 fun flushText(sp: SplitCtx, parts: List<PInterpPart>, raw: String): List<PInterpPart>|PFail
   if raw == ""
     ret parts
-  let u = unescape(raw)
+  let u = unescapeString(raw)
   if u.uErr != ""
     ret PFail(true, u.uErr, sp.scTok.line, sp.scTok.col, tokenLength(sp.scTok), List())
   if u.uText == ""
@@ -865,7 +866,7 @@ fun readSlot(sp: SplitCtx, i: Int, close: Int): SlotRead|PFail
   let raw = comma < 0 ? "" : trim(slice(slot, comma + 1, length(slot)))
   if comma >= 0 && raw == ""
     ret failAtBody(sp, i + 1 + comma, 1, "empty format spec after `,`")
-  let specU = unescape(raw)
+  let specU = unescapeString(raw)
   if specU.uErr != ""
     ret failAtBody(sp, i + 1 + comma + 1, countChars(slot, comma + 1, length(slot), 0), specU.uErr)
   if trim(text) == ""
@@ -927,7 +928,7 @@ fun parseSlotTokens(sp: SplitCtx, toks: List<Token>): PExpr|PFail
 fun charTerm(lexeme, lr, ps): (v: PExpr|PFail, rest: Ps)
   if length(lexeme) < 2 || !endsWith(lexeme, "'")
     ret (hardFail("char literal missing closing quote", ps), bump(ps))
-  let u = unescape(slice(lexeme, 1, length(lexeme) - 1))
+  let u = unescapeString(slice(lexeme, 1, length(lexeme) - 1))
   if u.uErr != ""
     ret (hardFail(u.uErr, ps), bump(ps))
   ret match(decode(u.uText, 0))
