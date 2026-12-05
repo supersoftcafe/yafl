@@ -349,358 +349,270 @@ fun _createBasicBlocks(function: CgFunction): (blocks: List<_BasicBlock>, count:
       _calculateSavedVars(function).fnOps, (current = Array<Op>(), blocks = List<_BasicBlock>(), count = 0), split)
   ret (blocks = append(partition.blocks, made(partition.count, partition.current)), count = partition.count + 1)
 
+# Every block but the last: the ones that end in a park.
+fun _nonTerminal(blocks: List<_BasicBlock>): List<_BasicBlock>
+  ret dropLastOne(blocks)
 
-# ── heap-frame layout ────────────────────────────────────────────────────────
-
-# Python's FrameLayout: the frame locals by NAME — strict object_t* locals to
-# their array index, other locals to their shared inline field, all-pointer
-# structs to their decomposed base — and the slot fields, the one ORDERED part
-# (they become struct fields).
-class [final] AFrame(afPtrSlots: Dict<String, Int>, afInlineSlots: Dict<String, String>, afSlotFields: List<CgField>,
-    afNArray: Int, afDecomposed: Dict<String, Int>)
-
-class [final] NameIdx(niName: String, niIdx: Int)
-fun afEmpty() => AFrame(Dict(), Dict(), List(), 0, Dict())
-# Frame-resident locals: saved live vars (SORTED by name — reproducibility)
-# + call-result registers over bbs[:-1]; first-seen order, last-seen type.
-fun alFrameFieldTypes(bbs: List<_BasicBlock>) => ffFields(alFftLoop(alNonTerminal(bbs), ffEmpty()))
-fun alNonTerminal(bbs: List<_BasicBlock>) => dropLastOne(bbs)
-
-# Non-terminal blocks AND their count from one walk (no-length ruling).
-fun alNonTerminalN(bbs: List<_BasicBlock>): (bs: List<_BasicBlock>, n: Int)
-  ret fold(dropLastOne(bbs), (bs = List<_BasicBlock>(), n = 0), (st, b) => (bs = append(st.bs, b), n = st.n + 1))
-
-# Everything but the last element, in order.
-# The frame's fields as Python builds them: a DICT, where assigning a key that
-# is already present replaces its value and leaves it in its original position.
-# The port modelled that with a List, an `any` scan to find a repeat and a
-# `map` rewrite to update it — two passes over every field already collected,
-# for every variable of every block. Frames here run to hundreds of variables.
-#
-# The position is recorded instead of maintained: a name takes the next
-# sequence number the first time it is seen, and ffFields recovers the order
-# with one sort at the end.
-class [final] FrameFields(ffTypes: Dict<String, CgType>, ffOrder: Dict<String, Int>, ffNext: Int)
-fun ffEmpty() => FrameFields(Dict(), Dict(), 0)
-
-fun _ffOrd(d: Dict<String, Int>, n: String)
-  ret match(get(d, n))
-    (i: Int) => i
-    () => 0
-
-fun _ffType(d: Dict<String, CgType>, n: String)
-  ret match(get(d, n))
-    (t2: CgType) => t2
-    () => CgVoid()
-
-fun ffFields(acc: FrameFields)
-  ret map(
-      sortBy(keys(acc.ffTypes), (x, y) => _ffOrd(acc.ffOrder, x) < _ffOrd(acc.ffOrder, y)),
-      (n) => CgField(n, _ffType(acc.ffTypes, n)))
-
-fun alFftLoop(bbs: List<_BasicBlock>, acc: FrameFields) => fold(bbs, acc, (a, x) => alFftBlock(x, a))
-
-fun alFftBlock(bb: _BasicBlock, acc: FrameFields)
-  let withLive = fold(vsSorted(bb.live), acc, alFftPut)
-  ret match(bb.result)
-    (r: RParam) => alFftPutR(withLive, r)
-    () => withLive
-
-fun alFftPut(acc, v) => alFftPutR(acc, v)
-
-# first-seen ORDER, last-seen TYPE (Python dict assignment semantics).
-fun alFftPutR(acc, v)
-  ret match(v)
-    (sv: RpStackVar) => match(get(acc.ffOrder, sv.name))
-      (i: Int) => with acc(ffTypes = put(acc.ffTypes, sv.name, rpGetType(v)))
-      () => FrameFields(put(acc.ffTypes, sv.name, rpGetType(v)), put(acc.ffOrder, sv.name, acc.ffNext), acc.ffNext + 1)
-    (o: RParam) => acc
-
-# Interference: pairs simultaneously live over BOTH op sequences (SM view is
-# authoritative; hot view keeps coalescing safe there too). live-out pairs;
-# writes × live-out; live-IN pairs (reads + live-out survivors not redefined)
-# — reads do NOT interfere with the op's own write (slot = f(slot) is sound).
-# The graph is DICT-backed (user ruling 2026-07-22): the old edge LIST paid
-# a full scan per insertion and per neighbour query — cubic at self-host
-# scale, where big state machines have hundreds of frame vars (async ran
-# 79+ min without completing). Both directed keys are stored so presence is
-# one get; adjacency lists keep first-seen order, which is the edge-list
-# order alNeighbours used to produce per node.
-class [final] IGraph(igAdj: Dict<String, Set<String>>)
-fun alEmptyGraph() => IGraph(Dict())
-
-fun alBuildInterference(opSeqs: List<Array<Op>>, frameNames: List<String>)
-  let frameIx = fold(frameNames, Dict(), (ix, n) => put(ix, n, true))
+# The non-terminal blocks and how many there are, from one walk (Lists keep no
+# length).
+fun _nonTerminalWithCount(blocks: List<_BasicBlock>): (blocks: List<_BasicBlock>, count: Int)
   ret fold(
-      opSeqs, alEmptyGraph(),
-      (acc, ops) => fold(ops, IfAcc(acc, Set(), Set()), (a, op) => alInterfereOp(a, op, frameIx)).ifGraph)
+      dropLastOne(blocks), (blocks = List<_BasicBlock>(), count = 0),
+      (acc, block) => (blocks = append(acc.blocks, block), count = acc.count + 1))
+
+
+# ══ heap-frame layout ═══════════════════════════════════════════════════════
+# A heap state frame keeps every local that is strictly an object pointer in a
+# trailing object_t* array, scanned by the GC, so the count is unbounded.
+# Every other frame local becomes an inline field. Inline locals of one type
+# whose live ranges never overlap SHARE a slot: an interference graph over the
+# liveness drives a greedy colouring, and each colour is one slot.
+
+# Python's FrameLayout, the frame locals by name: strict object_t* locals to
+# their array index, other locals to their shared inline field, all-pointer
+# structs to the array index of their first leaf (they live DECOMPOSED in the
+# maskless array, one element per leaf). The slot fields are the one ordered
+# part: they become struct fields.
+class [final] _FrameLayout(pointerSlots: Dict<String, Int>, inlineSlots: Dict<String, String>,
+    slotFields: List<CgField>, arraySize: Int, decomposed: Dict<String, Int>)
+
+# The frame fields as Python's dict collects them: a name keeps the position
+# it was first seen at and takes the type it was last seen with.
+class [final] _FrameFields(types: Dict<String, CgType>, order: Dict<String, Int>)
+
+# Every frame-resident local — the saved live vars, sorted by name so the
+# order is reproducible, and the park result registers — over every block
+# but the last.
+fun _frameFieldTypes(blocks: List<_BasicBlock>): List<CgField>
+  fun assigned(acc: _FrameFields, variable: RParam): _FrameFields
+    ret match(variable)
+      (local: RpStackVar) => with acc(
+          types = put(acc.types, local.name, local.fieldType),
+          order = contains(acc.order, local.name) ? acc.order : put(acc.order, local.name, size(acc.order)))
+      () => acc
+
+  fun collected(acc: _FrameFields, block: _BasicBlock): _FrameFields
+    let live = fold(vsSorted(block.live), acc, assigned)
+    ret match(block.result)
+      (result: RParam) => assigned(live, result)
+      () => live
+
+  let fields = fold(_nonTerminal(blocks), _FrameFields(Dict(), Dict()), collected)
+  ret keys(fields.types)
+      |> (names) => sortBy(names, (left, right) => (get(fields.order, left) ?? 0) < (get(fields.order, right) ?? 0))
+      |> (names) => map(names, (name) => CgField(name, get(fields.types, name) ?? CgVoid()))
 
 # The graph so far, and the previous op's live-out and live-in names: every
-# pair within those is already linked (alLinkAllPairs).
-class [final] IfAcc(ifGraph: IGraph, ifPrevOut: Set<String>, ifPrevIn: Set<String>)
+# pair within those is already linked.
+class [final] _Interference(graph: Dict<String, Set<String>>, previousOut: Set<String>, previousIn: Set<String>)
 
-fun alInFrame(frameIx: Dict<String, Bool>, n: String): Bool
-  ret !(get(frameIx, n) is None)
+# Two frame locals interfere if they are ever simultaneously live, over EVERY
+# given op sequence: the state-machine view (the authoritative layout) and the
+# hot-path view, since a shared slot must be safe in both. With each op's
+# saved_vars as its live-out, a pair is simultaneously live when both are
+# live-out; when one is written while the other is live-out; or when both are
+# live INTO the op — its reads plus the live-out survivors it does not write,
+# which catches operands that both die at the op (`concat(left, right)`). A
+# read does NOT interfere with the op's own write: `slot = f(slot)` is sound.
+# The graph holds every frame name from the start, so membership is "is a
+# frame local".
+fun _buildInterference(sequences: List<Array<Op>>, frameNames: List<String>): Dict<String, Set<String>>
+  fun link(graph: Dict<String, Set<String>>, left: String, right: String): Dict<String, Set<String>>
+    if left == right
+      ret graph
+    ret match(get(graph, left), get(graph, right))
+      (leftNeighbours: Set<String>, rightNeighbours: Set<String>) => put(graph, left, add(leftNeighbours, right))
+          |> (linked) => put(linked, right, add(rightNeighbours, left))
+      () => graph
 
-# The live sets are SETS of names: an edge set does not depend on the order
-# its pairs are linked in.
-fun alInterfereOp(st: IfAcc, op: Op, frameIx: Dict<String, Bool>): IfAcc
-  let liveOut = filter(keys(op.opSavedVars), (n) => alInFrame(frameIx, n))
-  let writes = Set(map(_opWrites(op), stackVarName))
-  let acc1 = alLinkAllPairs(st.ifGraph, liveOut, st.ifPrevOut)
-  let acc2 = fold(writes, acc1, (a, w) => alInFrame(frameIx, w) ? fold(liveOut, a, (a2, n) => alLink(a2, w, n)) : a)
-  let liveIn = union(
-      filter(Set(map(_opReads(op), stackVarName)), (n) => alInFrame(frameIx, n)),
-      filter(liveOut, (n) => !contains(writes, n)))
-  ret IfAcc(alLinkAllPairs(acc2, liveIn, st.ifPrevIn), liveOut, liveIn)
+  # Every pair in `names`, given that every pair in `previous` is already
+  # linked: only the names new since `previous` need linking, against the
+  # whole set. Neighbouring ops' live sets are nearly equal, so this is
+  # O(new·L), not O(L²), per op, and the edge set is exactly the all-pairs one.
+  fun linkAllPairs(graph: Dict<String, Set<String>>, names: Set<String>,
+      previous: Set<String>): Dict<String, Set<String>>
+    ret fold(
+        names, graph,
+        (acc, name) => contains(previous, name) ? acc : fold(names, acc, (linked, other) => link(linked, name, other)))
 
-# Python's link: both directions into each node's neighbour SET.
-fun alLink(acc: IGraph, a: String, b: String): IGraph
-  if a == b || contains(alNeighbours(acc, a), b)
-    ret acc
-  ret IGraph(alAdjAdd(alAdjAdd(acc.igAdj, a, b), b, a))
+  fun interfered(acc: _Interference, op: Op): _Interference
+    let liveOut = filter(keys(op.opSavedVars), (name) => contains(acc.graph, name))
+    let writes = Set(map(_opWrites(op), stackVarName))
+    let liveIn = union(
+        filter(Set(map(_opReads(op), stackVarName)), (name) => contains(acc.graph, name)),
+        filter(liveOut, (name) => !contains(writes, name)))
+    let graph = linkAllPairs(acc.graph, liveOut, acc.previousOut)
+        |> (linked) => fold(
+            writes, linked, (outer, written) => fold(liveOut, outer, (inner, name) => link(inner, written, name)))
+        |> (linked) => linkAllPairs(linked, liveIn, acc.previousIn)
+    ret _Interference(graph, liveOut, liveIn)
 
-fun alAdjAdd(adj: Dict<String, Set<String>>, from2: String, to2: String)
-  ret match(get(adj, from2))
-    (prev: Set<String>) => put(adj, from2, add(prev, to2))
-    () => put(adj, from2, add(Set(), to2))
+  let empty = fold(frameNames, Dict<String, Set<String>>(), (graph, name) => put(graph, name, Set<String>()))
+  ret fold(sequences, empty, (graph, ops) => fold(ops, _Interference(graph, Set(), Set()), interfered).graph)
 
-# Every pair in `names`, given that every pair in `prev` is already linked: a
-# pair of two names both in `prev` is, so only the names new since `prev` need
-# linking — against the whole set. Neighbouring ops' live sets are nearly
-# equal, so this is O(new·L), not O(L²), per op, and the edge set is exactly
-# the all-pairs one.
-fun alLinkAllPairs(acc: IGraph, names: Set<String>, prev: Set<String>): IGraph
-  ret fold(names, acc, (a, x) => contains(prev, x) ? a : fold(names, a, (a2, y) => alLink(a2, x, y)))
+# Greedy interference colouring, in the given name order: non-overlapping
+# same-typed frame locals share a slot.
+fun _colour(names: List<String>, graph: Dict<String, Set<String>>): Dict<String, Int>
+  fun [tail] firstFree(used: Set<Int>, colour: Int): Int
+    ret contains(used, colour) ? firstFree(used, colour + 1) : colour
 
-fun alNeighbours(graph: IGraph, name: String): Set<String>
-  ret match(get(graph.igAdj, name))
-    (ns: Set<String>) => ns
-    () => Set()
+  fun coloured(colours: Dict<String, Int>, name: String): Dict<String, Int>
+    fun used(acc: Set<Int>, neighbour: String): Set<Int>
+      ret match(get(colours, neighbour))
+        (colour: Int) => add(acc, colour)
+        () => acc
 
-# Greedy colouring in the given name order — Python's __colour, a name → colour
-# map. The colours already taken by a name's neighbours form a SET: alFirstFree
-# asks nothing of it but membership.
-fun alColour(names: List<String>, graph: IGraph): List<NameIdx>
-  let colours = fold(names, Dict(), (acc, n) => alColourOne(acc, n, graph))
-  ret map(names, (n) => NameIdx(n, alColourOf(colours, n)))
+    ret put(colours, name, firstFree(fold(get(graph, name) ?? Set<String>(), Set<Int>(), used), 0))
 
-fun alColourOne(acc: Dict<String, Int>, name: String, graph: IGraph): Dict<String, Int>
-  let used = fold(alNeighbours(graph, name), Set(), (u, nb) => alUsedColour(u, acc, nb))
-  ret put(acc, name, alFirstFree(used, 0))
+  ret fold(names, Dict(), coloured)
 
-fun alUsedColour(u: Set<Int>, acc: Dict<String, Int>, nb: String): Set<Int>
-  ret match(get(acc, nb))
-    (c: Int) => add(u, c)
-    () => u
+# The partly-collected leaves of a struct, until a field turns out to be
+# neither a pointer nor an all-pointer struct.
+class [final] _Leaves(paths: List<List<String>>, count: Int, allPointers: Bool)
 
-fun alColourOf(colours: Dict<String, Int>, name: String)
-  ret match(get(colours, name))
-    (c: Int) => c
-    () => 0 # unreachable: every name was coloured
+# The leaf field paths (root first) when every leaf of `leafType` is a strict
+# pointer, and how many; None otherwise, or when it is not a struct.
+fun _ptrLeaves(leafType: CgType): (paths: List<List<String>>, count: Int)|None
+  ret match(leafType)
+    (structure: CgStruct) => _ptrLeavesOfFields(structure.fields)
+    (structure: CgImmediateStruct) => _ptrLeavesOfFields(structure.fields)
+    () => None
 
-fun [tail] alFirstFree(used: Set<Int>, c) => contains(used, c) ? alFirstFree(used, c + 1) : c
+fun _ptrLeavesOfFields(fields: List<CgField>): (paths: List<List<String>>, count: Int)|None
+  fun leavesOf(field: CgField): (paths: List<List<String>>, count: Int)|None
+    ret match(field.fieldType)
+      (:CgDataPointer) => (paths = list1(List<String>()), count = 1)
+      (structure: CgStruct) => _ptrLeavesOfFields(structure.fields)
+      (structure: CgImmediateStruct) => _ptrLeavesOfFields(structure.fields)
+      () => None
 
-# All-pointer struct leaf paths (nested), None otherwise.
-fun alPtrLeaves(t2): (ls: List<String>, n: Int)|None
-  ret match(t2)
-    (s2: CgStruct) => alPtrLeavesFields(s2.fields)
-    (im: CgImmediateStruct) => alPtrLeavesFields(im.fields)
-    (o: CgType) => None
+  fun added(acc: _Leaves, field: CgField): _Leaves
+    ret match(leavesOf(field))
+      (leaves: (paths: List<List<String>>, count: Int)) => with acc(
+          paths = concat(acc.paths, map(leaves.paths, (path) => prepend(field.fieldName, path))),
+          count = acc.count + leaves.count)
+      () => with acc(allPointers = false)
 
-# Paths encoded as "/"-joined field names (root-first); the leaf count
-# rides the same fold (no-length ruling).
-# The paths come out in FIELD order and are indexed positionally by the
-# decomposed layout, so they are built at the tail. `ok` clears as soon as a
-# field is neither a pointer nor an all-pointer struct, and the part-built list
-# is then dropped unbuilt.
-class [final] PlfAcc(plPaths: List<String>, plN: Int, plOk: Bool)
+  let leaves = foldWhile(fields, _Leaves(List(), 0, true), added, (acc) => acc.allPointers)
+  ret leaves.allPointers && leaves.count > 0 ? (paths = leaves.paths, count = leaves.count) : None
 
-fun alPtrLeavesFields(fields: List<CgField>): (ls: List<String>, n: Int)|None
-  let acc = foldWhile(fields, PlfAcc(List(), 0, true), alPlfOne, (a) => a.plOk)
-  ret acc.plOk && acc.plN > 0 ? (acc.plPaths, acc.plN) : None
+# Coalesce FIRST, over every frame local: group by exact type (the groups in
+# first-seen type order, which numbers the inline slots) and colour each group
+# against the interference graph. THEN route the slots by type: strictly
+# object_t* to the GC-scanned array, all-pointer structs decomposed into it,
+# everything else an inline $slot$<type index>$<colour> field.
+fun _computeFrameLayout(smBlocks: List<_BasicBlock>, hotBlocks: List<_BasicBlock>, livenessOps: Array<Op>): _FrameLayout
+  let fieldTypes = _frameFieldTypes(smBlocks)
+  let hotOps = fold(hotBlocks, Array<Op>(), (acc: Array<Op>, block: _BasicBlock) => pushAll<Op>(acc, block.ops))
+  let graph = _buildInterference(list2(livenessOps, hotOps), map(fieldTypes, (field) => field.fieldName))
+  let types = fold(
+      fieldTypes, List<CgType>(),
+      (acc, field) => any(acc, (seen) => eqCgType(seen, field.fieldType)) ? acc : append(acc, field.fieldType))
 
-fun alPlfOne(acc: PlfAcc, f2: CgField)
-  ret match(f2.fieldType)
-    (d: CgDataPointer) => PlfAcc(append(acc.plPaths, f2.fieldName), acc.plN + 1, true)
-    (s2: CgStruct) => alPlfNested(acc, f2, alPtrLeavesFields(s2.fields))
-    (im: CgImmediateStruct) => alPlfNested(acc, f2, alPtrLeavesFields(im.fields))
-    (o: CgType) => with acc(plOk = false)
+  fun placed(layout: _FrameLayout, slotType: CgType, typeIndex: Int): _FrameLayout
+    let names = fieldTypes
+        |> (fields) => filter(fields, (field) => eqCgType(field.fieldType, slotType))
+        |> (fields) => map(fields, (field) => field.fieldName)
+    let colours = _colour(names, graph)
+    let distinct = fold(names, Set<Int>(), (acc, name) => add(acc, get(colours, name) ?? 0))
 
-fun alPlfNested(acc: PlfAcc, f2: CgField, inner: (ls: List<String>, n: Int)|None)
-  ret match(inner)
-    (ps: (ls: List<String>, n: Int)) => PlfAcc(
-        concat(acc.plPaths, map(ps.ls, (p) => f2.fieldName + "/" + p)), acc.plN + ps.n, true)
-    () => with acc(plOk = false)
+    fun colourOf(name: String): Int
+      ret get(colours, name) ?? 0
 
-# Frame layout: coalesce per exact-type class (by_type in FIRST-SEEN type
-# order — type_index numbers from it), then route slots: strict DataPointer →
-# trailing GC array; all-pointer structs → decomposed array runs; else inline
-# $slot$<typeidx>$<colour> fields.
-fun alComputeFrameLayout(smBbs: List<_BasicBlock>, hotBbs: List<_BasicBlock>, livenessOps: Array<Op>)
-  let fieldTypes = alFrameFieldTypes(smBbs)
-  let frameNames = map(fieldTypes, (f2) => f2.fieldName)
-  let hotOps = alBlockOps(hotBbs, Array<Op>())
-  let graph = alBuildInterference(list2(livenessOps, hotOps), frameNames)
-  let byType = alGroupByType(fieldTypes)
-  ret alLayoutLoop(byType, graph, 0, afEmpty())
+    fun slotName(colour: Int): String
+      ret "$slot$" + String(typeIndex) + "$" + String(colour)
 
-fun alBlockOps(bs: List<_BasicBlock>, acc: Array<Op>): Array<Op>
-  ret fold(bs, acc, (a: Array<Op>, x: _BasicBlock) => pushAll<Op>(a, x.ops))
+    # The colours, ascending, each to the array index of its first leaf.
+    fun decomposedInto(width: Int): _FrameLayout
+      let bases = fold(
+          sort(distinct), Dict<Int, Int>(), (acc, colour) => put(acc, colour, layout.arraySize + size(acc) * width))
+      ret with layout(
+          decomposed = fold(names, layout.decomposed, (acc, name) => put(acc, name, get(bases, colourOf(name)) ?? 0)),
+          arraySize = layout.arraySize + width * size(distinct))
 
-class [final] TypeGroup(tgType: CgType, tgNames: List<String>)
+    fun inlined(): _FrameLayout
+      ret with layout(
+          inlineSlots = fold(names, layout.inlineSlots, (acc, name) => put(acc, name, slotName(colourOf(name)))),
+          slotFields = concat(layout.slotFields, map(sort(distinct), (colour) => CgField(slotName(colour), slotType))))
 
-# Fields grouped by exact type: the groups in FIRST-SEEN type order, because
-# the type index numbers from it, and the names within a group in field order,
-# because the colouring walks them in that order.
-#
-# Each group SELECTS its fields rather than being accumulated into. The old
-# shape appended the name to the matching group for every field, and since a
-# group's names live inside the group list, that meant rebuilding the entire
-# list of groups once per field of the frame.
-fun alGroupByType(fieldTypes: List<CgField>)
-  ret map(
-      alDistinctTypes(fieldTypes, List(), List()),
-      (t2) => TypeGroup(t2, map(filter(fieldTypes, (f2) => eqCgType(f2.fieldType, t2)), (f2) => f2.fieldName)))
+    ret match(slotType)
+      (:CgDataPointer) => with layout(
+          pointerSlots = fold(
+              names, layout.pointerSlots, (acc, name) => put(acc, name, layout.arraySize + colourOf(name))),
+          arraySize = layout.arraySize + size(distinct))
+      () => match(_ptrLeaves(slotType))
+        (leaves: (paths: List<List<String>>, count: Int)) => decomposedInto(leaves.count)
+        () => inlined()
 
-# The distinct field types in first-seen order. `seen` answers only "have I
-# had this type before", so its own order is free; the builder carries the
-# order that matters.
-fun alDistinctTypes(fs: List<CgField>, seen: List<CgType>, out): List<CgType>
-  ret fold(fs, (seen = seen, out = out), alDistinctTypesStep).out
-
-fun alDistinctTypesStep(st: (seen: List<CgType>, out: List<CgType>), x: CgField)
-  ret any(st.seen, (t2) => eqCgType(t2, x.fieldType)) ? (seen = st.seen, out = st.out)
-      : (seen = prepend(x.fieldType, st.seen), out = append(st.out, x.fieldType))
-
-fun alLayoutLoop(gs: List<TypeGroup>, graph: IGraph, ti, acc: AFrame) => fold(
-    gs, (acc = acc, ti = ti), (st, x) => (acc = alLayoutGroup(x, graph, st.ti, st.acc), ti = st.ti + 1)).acc
-
-fun alLayoutGroup(g2: TypeGroup, graph: IGraph, ti: Int, acc: AFrame)
-  let colour = alColour(g2.tgNames, graph)
-  let nColours = alDistinctColourCount(colour)
-  ret match(g2.tgType)
-    (d: CgDataPointer) => with acc(
-        afPtrSlots = fold(colour, acc.afPtrSlots, (d2, e2) => put(d2, e2.niName, acc.afNArray + e2.niIdx)),
-        afNArray = acc.afNArray + nColours)
-    (o: CgType) => alLayoutNonPtr(g2, colour, nColours, ti, acc)
-
-fun alLayoutNonPtr(g2: TypeGroup, colour: List<NameIdx>, nColours: Int, ti: Int, acc: AFrame)
-  ret match(alPtrLeaves(g2.tgType))
-    (leaves: (ls: List<String>, n: Int)) => alLayoutDecomposed(colour, leaves.n, acc)
-    () => alLayoutInline(g2, colour, ti, acc)
-
-# colour_base maps each distinct colour (sorted) to array base indices.
-fun alLayoutDecomposed(colour: List<NameIdx>, width, acc: AFrame): AFrame
-  let sorted2 = alSortedColours(colour)
-  ret with acc(
-      afNArray = acc.afNArray + width * sorted2.n,
-      afDecomposed = fold(
-          colour, acc.afDecomposed,
-          (d2, e2) => put(d2, e2.niName, acc.afNArray + alIndexOfInt(sorted2.cs, e2.niIdx) * width)))
-
-fun alLayoutInline(g2: TypeGroup, colour: List<NameIdx>, ti: Int, acc: AFrame): AFrame
-  let sortedColours = alSortedColours(colour).cs
-  let newFields = map(sortedColours, (c) => CgField("$slot$" + String(ti) + "$" + String(c), g2.tgType))
-  ret with acc(
-      afInlineSlots = fold(
-          colour, acc.afInlineSlots, (d2, e2) => put(d2, e2.niName, "$slot$" + String(ti) + "$" + String(e2.niIdx))),
-      afSlotFields = concat(acc.afSlotFields, newFields))
-
-fun alDistinctColourCount(colour: List<NameIdx>): Int
-  ret alSortedColours(colour).n
-
-# The distinct colours in use, ascending, and how many there are.
-#
-# A Set says both things directly. What this replaces collected the distinct
-# values by scanning everything collected so far for each one, then sorted them
-# with a hand-written selection sort — a full scan of the remainder to find
-# each next smallest, and an append to put it at the end.
-fun alSortedColours(colour: List<NameIdx>): (cs: List<Int>, n: Int)
-  let distinct = fold(colour, Set(), (acc, e2) => add(acc, e2.niIdx))
-  ret (sort(distinct), size(distinct))
-
-fun alIndexOfInt(l: List<Int>, x: Int) => findIndex(l, (y) => y == x) ?? 0 # unreachable: x came from the list
+  ret fold(
+      types, (layout = _FrameLayout(Dict(), Dict(), List(), 0, Dict()), index = 0),
+      (acc, slotType) => (layout = placed(acc.layout, slotType, acc.index), index = acc.index + 1)).layout
 
 
-# ── store/load between locals and the state object ───────────────────────────
+# ══ store/load between locals and the state object ══════════════════════════
+# `state` is the state-object base (Python's state_param): the hot path and
+# stub launch address the freshly allocated $sv_state, the state machine its
+# $state parameter. Hardcoding one base read a never-written $state in the hot
+# path's save block (uninit_check caught it).
 
-# `sp` = the state-object base (Python's state_param argument): the HOT PATH
-# and stub launch address the freshly-allocated $sv_state; the STATE MACHINE
-# addresses its $state parameter. Hardcoding one base here read a never-
-# written $state in the hot path's save block (uninit_check caught it).
-fun alArrayElem(sp, stateName, index): RParam
-  ret RpObjectField(CgDataPointer(false), sp, stateName, "array", RpInteger(index, 32), false, false)
+fun _arrayElement(state: RParam, stateName: String, index: Int): RParam
+  ret RpObjectField(CgDataPointer(false), state, stateName, "array", RpInteger(index, 32), false, false)
 
-# Frame local reference: trailing-array slot | shared inline slot | named field.
-fun alStateField(name, t2, sp, stateName, layout: AFrame)
-  ret match(get(layout.afPtrSlots, name))
-    (i: Int) => alArrayElem(sp, stateName, i)
-    () => match(get(layout.afInlineSlots, name))
-      (slot: String) => RpObjectField(t2, sp, stateName, slot, None, false, false)
-      () => RpObjectField(t2, sp, stateName, name, None, false, false)
+# A frame local: its slot in the trailing pointer array, its shared inline
+# slot, or else a plain named field.
+fun _stateField(name: String, fieldType: CgType, state: RParam, stateName: String, layout: _FrameLayout): RParam
+  ret match(get(layout.pointerSlots, name))
+    (index: Int) => _arrayElement(state, stateName, index)
+    () => match(get(layout.inlineSlots, name))
+      (slot: String) => RpObjectField(fieldType, state, stateName, slot, None, false, false)
+      () => RpObjectField(fieldType, state, stateName, name, None, false, false)
 
 # local → state; a decomposed struct stores one leaf per array element.
-fun alStoreVar(v: RParam, sp, stateName, layout: AFrame): Array<Op>
-  ret match(get(layout.afDecomposed, stackVarName(v)))
-    (base: Int) => alStoreDecomposed(v, sp, stateName, base)
-    () => arrayOf<Op>(OpMove(Dict(), alStateField(stackVarName(v), rpGetType(v), sp, stateName, layout), v, false))
+fun _storeVar(variable: RParam, state: RParam, stateName: String, layout: _FrameLayout): Array<Op>
+  fun leafStored(acc: (ops: Array<Op>, index: Int), path: List<String>): (ops: Array<Op>, index: Int)
+    let leaf = fold(path, variable, (value, field) => RpStructField(value, field))
+    ret (
+        ops = push<Op>(acc.ops, OpMove(Dict(), _arrayElement(state, stateName, acc.index), leaf, false)),
+        index = acc.index + 1)
 
-fun alStoreDecomposed(v, sp, stateName, base)
-  ret match(alPtrLeaves(rpGetType(v)))
-    (paths: (ls: List<String>, n: Int)) => alSdLoop(paths.ls, v, sp, stateName, base, 0, Array<Op>())
-    () => Array<Op>() # unreachable: decomposed entries are all-ptr structs
+  ret match(get(layout.decomposed, stackVarName(variable)))
+    (base: Int) => match(_ptrLeaves(rpGetType(variable)))
+      (leaves: (paths: List<List<String>>, count: Int)) => fold(
+          leaves.paths, (ops = Array<Op>(), index = base), leafStored).ops
+      () => Array<Op>() # unreachable: decomposed locals are all-pointer structs
+    () => arrayOf<Op>(
+        OpMove(
+            Dict(), _stateField(stackVarName(variable), rpGetType(variable), state, stateName, layout), variable,
+            false))
 
-fun alSdLoop(ps: List<String>, v: RParam, sp, stateName, base, i, acc: Array<Op>) => fold(
-    ps, (i = i, acc = acc), (st, x) => alSdLoopStep(st, x, v, sp, stateName, base)).acc
+# state → local; a decomposed struct is rebuilt from its array elements.
+fun _loadVar(variable: RParam, state: RParam, stateName: String, layout: _FrameLayout): Array<Op>
+  ret match(get(layout.decomposed, stackVarName(variable)))
+    (base: Int) => arrayOf<Op>(
+        OpMove(Dict(), variable, _rebuilt(rpGetType(variable), state, stateName, base).value, false))
+    () => arrayOf<Op>(
+        OpMove(
+            Dict(), variable, _stateField(stackVarName(variable), rpGetType(variable), state, stateName, layout),
+            false))
 
-fun alSdLoopStep(st: (i: Int, acc: Array<Op>), x: String, v: RParam, sp, stateName, base)
-  ret (
-      i = st.i + 1,
-      acc = push<Op>(st.acc, OpMove(Dict(), alArrayElem(sp, stateName, base + st.i), alPathField(v, x), false)))
+# The fields of a struct being rebuilt, and the array index of the next leaf.
+class [final] _Rebuilding(values: List<RpNamedValue>, next: Int)
 
-fun alPathField(v: RParam, path): RParam
-  ret fold(splitPath(path), v, (a, f) => RpStructField(a, f))
+# A decomposed struct rebuilt by nested NewStructs from the array elements
+# from `index` on, in field order (the order _ptrLeaves walks), and the index
+# after its last leaf.
+fun _rebuilt(structType: CgType, state: RParam, stateName: String, index: Int): (value: RParam, next: Int)
+  fun added(acc: _Rebuilding, field: CgField): _Rebuilding
+    ret match(field.fieldType)
+      (:CgStruct|CgImmediateStruct) => _rebuilt(field.fieldType, state, stateName, acc.next)
+          |> (inner) => with acc(
+              values = append(acc.values, RpNamedValue(field.fieldName, inner.value)), next = inner.next)
+      () => with acc(
+          values = append(acc.values, RpNamedValue(field.fieldName, _arrayElement(state, stateName, acc.next))),
+          next = acc.next + 1)
 
-fun splitPath(path) => splitPathLoop(path, 0, 0, List())
-
-fun splitPathLoop(path, start, i, acc: List<String>): List<String>
-  ret splitPathLoopB(path, start, i, acc)
-
-fun [tail] splitPathLoopB(path, start, i, acc: List<String>): List<String>
-  if i >= length(path)
-    ret append(acc, slice(path, start, i))
-  ret byteAt(path, i) == '/' ? splitPathLoopB(path, i + 1, i + 1, append(acc, slice(path, start, i)))
-      : splitPathLoopB(path, start, i + 1, acc)
-
-# state → local; a decomposed struct is rebuilt from its array elements via
-# nested NewStructs (index walk in leaf order).
-fun alLoadVar(v, sp, stateName, layout: AFrame): Array<Op>
-  ret match(get(layout.afDecomposed, stackVarName(v)))
-    (base: Int) => arrayOf<Op>(OpMove(Dict(), v, alRebuild(rpGetType(v), sp, stateName, base).rbValue, false))
-    () => arrayOf<Op>(OpMove(Dict(), v, alStateField(stackVarName(v), rpGetType(v), sp, stateName, layout), false))
-
-class [final] Rebuilt(rbValue: RParam, rbNext: Int)
-
-# The values go into the struct in FIELD order, matching the index walk that
-# reads them out of the array, so they are built at the tail.
-fun alRebuild(t2, sp, stateName, idx): Rebuilt
-  ret alRebuildFields(cgFieldsOfOrEmpty(t2), sp, stateName, idx, List())
-
-fun [tail] alRebuildFields(fields: List<CgField>, sp, stateName, idx, acc): Rebuilt
-  if isEmpty(fields)
-    ret Rebuilt(RpNewStruct(acc), idx)
-  let f2 = forceNth(fields, 0)
-  let rest = dropOne(fields)
-  ret match(f2.fieldType)
-    (s2: CgStruct) => alRebuildNested(f2, rest, sp, stateName, idx, acc)
-    (im: CgImmediateStruct) => alRebuildNested(f2, rest, sp, stateName, idx, acc)
-    (o: CgType) => alRebuildFields(
-        rest, sp, stateName, idx + 1, append(acc, RpNamedValue(f2.fieldName, alArrayElem(sp, stateName, idx))))
-
-fun alRebuildNested(f2: CgField, rest: List<CgField>, sp, stateName, idx, acc): Rebuilt
-  let inner = alRebuild(f2.fieldType, sp, stateName, idx)
-  ret alRebuildFields(rest, sp, stateName, inner.rbNext, append(acc, RpNamedValue(f2.fieldName, inner.rbValue)))
+  let done = fold(cgFieldsOfOrEmpty(structType), _Rebuilding(List(), index), added)
+  ret (value = RpNewStruct(done.values), next = done.next)
 
 
 # ── musttail unroll (SM view) + state object ────────────────────────────────
@@ -875,9 +787,9 @@ fun alForceResultType(t2: CgType|None)
 
 # State object: type, my_task, <inline PTR-BEARING slots>, idx, $ptr_count,
 # <non-ptr slots>, array[0] — pointer slots kept LOW for the location mask.
-fun alCreateStateObject(f: CgFunction, stateName, layout: AFrame)
-  let inlinePtr = filter(layout.afSlotFields, (f2) => cgHasPointers(f2.fieldType))
-  let nonPtr = filter(layout.afSlotFields, (f2) => !cgHasPointers(f2.fieldType))
+fun alCreateStateObject(f: CgFunction, stateName, layout: _FrameLayout)
+  let inlinePtr = filter(layout.slotFields, (f2) => cgHasPointers(f2.fieldType))
+  let nonPtr = filter(layout.slotFields, (f2) => !cgHasPointers(f2.fieldType))
   # The layout is fixed: header, pointer-bearing inline slots, index and
   # pointer count, non-pointer slots, and the GC array LAST — it is a trailing
   # flexible array, so nothing may follow it. One builder, in that order.
@@ -902,7 +814,7 @@ fun alCreateStateObject(f: CgFunction, stateName, layout: AFrame)
 # this order (per block: live-sorted, then the block's result register). So it
 # is a builder with a separate membership set.
 class [final] AsvAcc(asOrder: List<RParam>, asSeen: Set<String>)
-fun alAllStateVars(bbs: List<_BasicBlock>) => asvBuild(alAsvLoop(alNonTerminal(bbs), AsvAcc(List(), Set())))
+fun alAllStateVars(bbs: List<_BasicBlock>) => asvBuild(alAsvLoop(_nonTerminal(bbs), AsvAcc(List(), Set())))
 fun asvBuild(acc: AsvAcc) => acc.asOrder
 fun alAsvLoop(bs: List<_BasicBlock>, acc) => fold(bs, acc, alAsvBlock)
 
@@ -938,14 +850,14 @@ fun alHotPrologue(vs: List<RParam>, paramNames: List<String>, acc: Array<Op>)
       (a: Array<Op>, x: RParam) =>
           contains(paramNames, stackVarName(x)) ? a : push<Op>(a, OpMove(Dict(), x, alZeroVal(rpGetType(x)), false)))
 
-fun alCreateHotPathFunc(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: AFrame)
+fun alCreateHotPathFunc(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: _FrameLayout)
   let wrappedResult = wrapReturnType(f.fnResult)
   let paramNames = map(cgFieldsOfOrEmpty(f.fnParams), (fld) => fld.fieldName)
   # The prologue's zero-inits open the op stream, so the builder starts with
   # them and the hot sites push onto the same one; the terminal block's ops
   # close it.
   let prologue = alHotPrologue(alAllStateVars(bbs), paramNames, Array<Op>())
-  let body = alHotSites(alNonTerminal(bbs), f, f.fnResult, 0, HotAcc(prologue, List()))
+  let body = alHotSites(_nonTerminal(bbs), f, f.fnResult, 0, HotAcc(prologue, List()))
   let withTerminal = hotBuild(with body(haOps = _hotBlockOps(body.haOps, alLastBlock(bbs), true, f.fnResult)))
   ret f.fnSync ? alHotAssembleSync(f, wrappedResult, withTerminal)
       : alHotAssembleAsync(f, stateName, subtype, bbs, layout, wrappedResult, withTerminal)
@@ -1045,16 +957,16 @@ fun alHotAssembleSync(f: CgFunction, wrappedResult, body: HotOut): CgFunction
       fnResult = wrappedResult, fnStackVars = CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), extra)),
       fnOps = pushAll<Op>(body.hoOps, commonOps))
 
-fun alHotAssembleAsync(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: AFrame,
+fun alHotAssembleAsync(f: CgFunction, stateName, subtype: String|None, bbs: List<_BasicBlock>, layout: _FrameLayout,
     wrappedResult, body: HotOut): CgFunction
-  let nonTerminal = alNonTerminal(bbs)
+  let nonTerminal = _nonTerminal(bbs)
   # The hot-path ops it was handed, then the async-common epilogue appended
   # in emission order.
   let common0 = pushAll<Op>(
       body.hoOps,
       arrayOf<Op>(
           OpLabel(Dict(), "$asynccommon"),
-          OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.afNArray, 32), false)))
+          OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false)))
   # Save only the suspending site's live set — shared slots must not be
   # clobbered by dead locals — dispatched on the recorded call id (1-based).
   let common1 = push<Op>(common0, OpSwitchJump(Dict(), _scratchCallId, alSaveCases(nonTerminal, 0, List())))
@@ -1095,10 +1007,10 @@ fun alSaveCases(bs: List<_BasicBlock>, i: Int, acc: List<OpCase>): List<OpCase>
       bs, (acc = acc, i = i),
       (st, x) => (acc = append(st.acc, OpCase(st.i + 1, "$save$" + String(st.i))), i = st.i + 1)).acc
 
-fun alSaveBlocks(bs: List<_BasicBlock>, stateName, layout: AFrame, i, acc: Array<Op>) => fold(
+fun alSaveBlocks(bs: List<_BasicBlock>, stateName, layout: _FrameLayout, i, acc: Array<Op>) => fold(
     bs, (i = i, acc = acc), (st, x) => alSaveBlocksStep(st, x, stateName, layout)).acc
 
-fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: _BasicBlock, stateName, layout: AFrame)
+fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: _BasicBlock, stateName, layout: _FrameLayout)
   ret (
       i = st.i + 1,
       acc = push<Op>(
@@ -1107,11 +1019,11 @@ fun alSaveBlocksStep(st: (i: Int, acc: Array<Op>), x: _BasicBlock, stateName, la
 
 # Hot-path $asynccommon save: the base is the freshly-allocated $sv_state
 # (Python 948: __store_var(var, __sv_state, ...)).
-fun alSaveStores(bb: _BasicBlock, stateName, layout: AFrame, acc: Array<Op>): Array<Op>
+fun alSaveStores(bb: _BasicBlock, stateName, layout: _FrameLayout, acc: Array<Op>): Array<Op>
   ret alSaveStoresLoop(vsSorted(bb.live), stateName, layout, acc)
 
-fun alSaveStoresLoop(vs: List<RParam>, stateName, layout: AFrame, acc: Array<Op>) => fold(
-    vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, alStoreVar(x, _scratchState, stateName, layout)))
+fun alSaveStoresLoop(vs: List<RParam>, stateName, layout: _FrameLayout, acc: Array<Op>) => fold(
+    vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, _storeVar(x, _scratchState, stateName, layout)))
 
 
 # ── stub launch (oversized looping bodies) ───────────────────────────────────
@@ -1120,52 +1032,51 @@ fun alStubThresholdOps() => 256
 
 # Stub mode: every UNPLACED param gains a state field (stub stores, entry
 # case reloads).
-# Of the four parts of a frame layout, only afSlotFields is ORDER-bearing — it
+# Of the four parts of a frame layout, only slotFields is ORDER-bearing — it
 # becomes struct fields. The other three are keyed by name. The slot fields are SELECTED from the parameters in
 # parameter order rather than appended one at a time.
 #
 # alPlaced is asked of the ORIGINAL layout throughout: parameter names are
 # distinct, and every entry added here is named after the parameter that added
 # it, so no parameter can be blocked by another parameter's entry.
-fun alAugmentLayoutWithParams(layout: AFrame, params: List<CgField>)
+fun alAugmentLayoutWithParams(layout: _FrameLayout, params: List<CgField>)
   let slotted = filter(params, (p) => alAugIsSlotField(layout, p))
-  ret fold(
-      params, with layout(afSlotFields = concat(layout.afSlotFields, slotted)), (acc, p) => alAugOne(layout, acc, p))
+  ret fold(params, with layout(slotFields = concat(layout.slotFields, slotted)), (acc, p) => alAugOne(layout, acc, p))
 
-fun alAugIsSlotField(layout: AFrame, p: CgField)
+fun alAugIsSlotField(layout: _FrameLayout, p: CgField)
   ret alPlaced(layout, p.fieldName) ? false
       : match(p.fieldType)
         (d: CgDataPointer) => false
-        (o: CgType) => alPtrLeaves(p.fieldType) is None
+        (o: CgType) => _ptrLeaves(p.fieldType) is None
 
-fun alAugOne(layout: AFrame, acc, p: CgField)
+fun alAugOne(layout: _FrameLayout, acc, p: CgField)
   if alPlaced(layout, p.fieldName)
     ret acc
   ret match(p.fieldType)
     (d: CgDataPointer) => with acc(
-        afPtrSlots = put(acc.afPtrSlots, p.fieldName, acc.afNArray), afNArray = acc.afNArray + 1)
+        pointerSlots = put(acc.pointerSlots, p.fieldName, acc.arraySize), arraySize = acc.arraySize + 1)
     (o: CgType) => alAugNonPtr(acc, p)
 
-fun alAugNonPtr(acc: AFrame, p: CgField)
-  ret match(alPtrLeaves(p.fieldType))
-    (leaves: (ls: List<String>, n: Int)) => with acc(
-        afNArray = acc.afNArray + leaves.n, afDecomposed = put(acc.afDecomposed, p.fieldName, acc.afNArray))
-    () => with acc(afInlineSlots = put(acc.afInlineSlots, p.fieldName, p.fieldName))
+fun alAugNonPtr(acc: _FrameLayout, p: CgField)
+  ret match(_ptrLeaves(p.fieldType))
+    (leaves: (paths: List<List<String>>, count: Int)) => with acc(
+        arraySize = acc.arraySize + leaves.count, decomposed = put(acc.decomposed, p.fieldName, acc.arraySize))
+    () => with acc(inlineSlots = put(acc.inlineSlots, p.fieldName, p.fieldName))
 
-fun alPlaced(acc: AFrame, name: String)
-  ret contains(acc.afPtrSlots, name)
-      || contains(acc.afInlineSlots, name)
-      || contains(acc.afDecomposed, name)
-      || any(acc.afSlotFields, (f2) => f2.fieldName == name)
+fun alPlaced(acc: _FrameLayout, name: String)
+  ret contains(acc.pointerSlots, name)
+      || contains(acc.inlineSlots, name)
+      || contains(acc.decomposed, name)
+      || any(acc.slotFields, (f2) => f2.fieldName == name)
 
-fun alCreateStubLaunchFunc(f: CgFunction, stateName, subtype: String|None, layout: AFrame, entryIdx): CgFunction
+fun alCreateStubLaunchFunc(f: CgFunction, stateName, subtype: String|None, layout: _FrameLayout, entryIdx): CgFunction
   let wrappedResult = wrapReturnType(f.fnResult)
-  let ops0 = arrayOf<Op>(OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.afNArray, 32), false))
+  let ops0 = arrayOf<Op>(OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
   # Stub launch stores into its own fresh $sv_state (Python 1053).
   let ops1 = fold(
       cgFieldsOfOrEmpty(f.fnParams), ops0,
       (acc: Array<Op>, p: CgField) => pushAll<Op>(
-          acc, alStoreVar(RpStackVar(p.fieldType, p.fieldName), _scratchState, stateName, layout)))
+          acc, _storeVar(RpStackVar(p.fieldType, p.fieldName), _scratchState, stateName, layout)))
   let ops2 = pushAll<Op>(
       ops1,
       arrayOf<Op>(
@@ -1214,10 +1125,10 @@ fun alWritesDiscard(op)
 # per-site cold blocks. Deliberately phi-lowered at the resume joins —
 # ssa_validate exempts $async multi-defs.
 fun alCreateStateMachineFunc(f: CgFunction, stateName: String, subtype: String|None, bbs: List<_BasicBlock>,
-    layout: AFrame, withEntryCase: Bool): CgFunction
-  let nt = alNonTerminalN(bbs)
-  let nonTerminal = nt.bs
-  let n = nt.n
+    layout: _FrameLayout, withEntryCase: Bool): CgFunction
+  let nt = _nonTerminalWithCount(bbs)
+  let nonTerminal = nt.blocks
+  let n = nt.count
   # Park stores skip loaded-only vars (loop invariants — their field is
   # already current; the only way in is a dispatch load).
   let bodyDefs = fold(
@@ -1258,26 +1169,26 @@ fun [tail] alSmCases(n, i, acc: List<OpCase>): List<OpCase>
     ret acc
   ret alSmCases(n, i + 1, append(acc, OpCase(i + 1, "$case$" + String(i + 1))))
 
-fun alSmSites(bs: List<_BasicBlock>, f: CgFunction, stateName, subtype: String|None, layout: AFrame,
+fun alSmSites(bs: List<_BasicBlock>, f: CgFunction, stateName, subtype: String|None, layout: _FrameLayout,
     bodyDefs: Set<String>, idxField, myTaskField, i, acc)
   ret fold(
       bs, (i = i, acc = acc),
       (st, x) => alSmSitesStep(st, x, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField)).acc
 
 fun alSmSitesStep(st: (i: Int, acc: SmAcc), x: _BasicBlock, f: CgFunction, stateName, subtype: String|None,
-    layout: AFrame, bodyDefs: Set<String>, idxField, myTaskField)
+    layout: _FrameLayout, bodyDefs: Set<String>, idxField, myTaskField)
   ret (i = st.i + 1, acc = alSmSite(x, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField, st.i, st.acc))
 
 # The state saves for one site, in live order: one builder, not a concat per
 # variable.
-fun alSmSaves(vs: List<RParam>, bodyDefs: Set<String>, stateName, layout: AFrame, acc: Array<Op>): Array<Op>
+fun alSmSaves(vs: List<RParam>, bodyDefs: Set<String>, stateName, layout: _FrameLayout, acc: Array<Op>): Array<Op>
   ret fold(
       vs, acc,
       (a: Array<Op>, x: RParam) =>
-          contains(bodyDefs, stackVarName(x)) ? pushAll<Op>(a, alStoreVar(x, _stateParam, stateName, layout)) : a)
+          contains(bodyDefs, stackVarName(x)) ? pushAll<Op>(a, _storeVar(x, _stateParam, stateName, layout)) : a)
 
-fun alSmSite(bb: _BasicBlock, f: CgFunction, stateName, subtype: String|None, layout: AFrame, bodyDefs: Set<String>,
-    idxField, myTaskField, i, acc)
+fun alSmSite(bb: _BasicBlock, f: CgFunction, stateName, subtype: String|None, layout: _FrameLayout,
+    bodyDefs: Set<String>, idxField, myTaskField, i, acc)
   # SM saves address the $state parameter (Python 1179).
   let saveStores = alSmSaves(vsSorted(bb.live), bodyDefs, stateName, layout, Array<Op>())
   let withBody = (acc: SmAcc) => with acc(
@@ -1360,23 +1271,23 @@ fun alSmChecked(c: OpCall, svCheck: RParam, checkType: CgType, unwrapOp: Op|None
 
 # Dispatch cases at the tail: reload the site's live set, extract the
 # completed call's result, jump to the resume point.
-fun alSmDispatchTail(acc: Array<Op>, nonTerminal: List<_BasicBlock>, f: CgFunction, stateName, layout: AFrame,
+fun alSmDispatchTail(acc: Array<Op>, nonTerminal: List<_BasicBlock>, f: CgFunction, stateName, layout: _FrameLayout,
     withEntryCase, bbs: List<_BasicBlock>)
   let cases = alSmDtLoop(nonTerminal, f, stateName, layout, 0, acc)
   ret withEntryCase ? alSmEntryCase(cases, f, stateName, layout, nonTerminal) : cases
 
-fun alSmDtLoop(bs: List<_BasicBlock>, f: CgFunction, stateName, layout: AFrame, i, acc: Array<Op>) => fold(
+fun alSmDtLoop(bs: List<_BasicBlock>, f: CgFunction, stateName, layout: _FrameLayout, i, acc: Array<Op>) => fold(
     bs, (acc = acc, i = i), (st, x) => (acc = alSmDtCase(x, f, stateName, layout, st.i, st.acc), i = st.i + 1)).acc
 
 # One dispatch case: its label, the site's live set reloaded, the completed
 # call's result extracted, then the jump to the resume point — in that order.
-fun alSmDtCase(bb: _BasicBlock, f: CgFunction, stateName, layout: AFrame, i: Int, acc: Array<Op>): Array<Op>
+fun alSmDtCase(bb: _BasicBlock, f: CgFunction, stateName, layout: _FrameLayout, i: Int, acc: Array<Op>): Array<Op>
   let ops1 = alSmDtLoads(vsSorted(bb.live), stateName, layout, push<Op>(acc, OpLabel(Dict(), "$case$" + String(i + 1))))
   let ops2 = alSmDtResult(ops1, bb)
   ret push<Op>(ops2, OpJump(Dict(), "$resume$" + String(i)))
 
-fun alSmDtLoads(vs: List<RParam>, stateName: String, layout: AFrame, acc: Array<Op>): Array<Op>
-  ret fold(vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, alLoadVar(x, _stateParam, stateName, layout)))
+fun alSmDtLoads(vs: List<RParam>, stateName: String, layout: _FrameLayout, acc: Array<Op>): Array<Op>
+  ret fold(vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, _loadVar(x, _stateParam, stateName, layout)))
 
 fun alSmDtResult(acc: Array<Op>, bb: _BasicBlock): Array<Op>
   ret match(bb.result)
@@ -1392,7 +1303,7 @@ fun alSmDtTaskResult(reg: RParam): Op
 
 # Entry case (stub mode): load params, then every live var not yet loaded
 # (the zero-filled field equals the old field-addressed semantics).
-fun alSmEntryCase(acc: Array<Op>, f: CgFunction, stateName, layout: AFrame, nonTerminal: List<_BasicBlock>)
+fun alSmEntryCase(acc: Array<Op>, f: CgFunction, stateName, layout: _FrameLayout, nonTerminal: List<_BasicBlock>)
   let afterParams = alSmEntryParams(
       cgFieldsOfOrEmpty(f.fnParams), stateName, layout, EntryAcc(push<Op>(acc, OpLabel(Dict(), "$case$entry")), Set()))
   let afterLive = alSmEntryBlocks(nonTerminal, stateName, layout, afterParams)
@@ -1404,23 +1315,22 @@ fun alSmEntryCase(acc: Array<Op>, f: CgFunction, stateName, layout: AFrame, nonT
 # they go into a builder, and the two travel together.
 class [final] EntryAcc(eaOps: Array<Op>, eaSeen: Set<String>)
 
-fun alSmEntryParams(ps: List<CgField>, stateName, layout: AFrame, acc): EntryAcc
+fun alSmEntryParams(ps: List<CgField>, stateName, layout: _FrameLayout, acc): EntryAcc
   ret fold(
       ps, acc,
       (a, x) => EntryAcc(
-          pushAll<Op>(a.eaOps, alLoadVar(RpStackVar(x.fieldType, x.fieldName), _stateParam, stateName, layout)),
+          pushAll<Op>(a.eaOps, _loadVar(RpStackVar(x.fieldType, x.fieldName), _stateParam, stateName, layout)),
           add(a.eaSeen, x.fieldName)))
 
-fun alSmEntryBlocks(bs: List<_BasicBlock>, stateName, layout: AFrame, acc): EntryAcc
+fun alSmEntryBlocks(bs: List<_BasicBlock>, stateName, layout: _FrameLayout, acc): EntryAcc
   ret fold(bs, acc, (a, x) => alSmEntryLive(vsSorted(x.live), stateName, layout, a))
 
-fun alSmEntryLive(vs: List<RParam>, stateName: String, layout: AFrame, acc: EntryAcc): EntryAcc
+fun alSmEntryLive(vs: List<RParam>, stateName: String, layout: _FrameLayout, acc: EntryAcc): EntryAcc
   ret fold(
       vs, acc,
       (a, x) =>
           contains(a.eaSeen, stackVarName(x)) ? a
-          : EntryAcc(
-              pushAll<Op>(a.eaOps, alLoadVar(x, _stateParam, stateName, layout)), add(a.eaSeen, stackVarName(x))))
+          : EntryAcc(pushAll<Op>(a.eaOps, _loadVar(x, _stateParam, stateName, layout)), add(a.eaSeen, stackVarName(x))))
 
 fun alSmAssemble(f: CgFunction, allOps: Array<Op>, bbs: List<_BasicBlock>, wrapFields)
   # Params become plain locals (the SM's own signature is $state/$completed);
@@ -1551,7 +1461,7 @@ fun alConvertMulti(f: CgFunction, afterTail: CgFunction, stateName, bbs: List<_B
   let smFn = any(afterTail.fnOps, alIsMusttailCall) ? alUnrollMusttail(afterTail) : afterTail
   let smBuilt = any(afterTail.fnOps, alIsMusttailCall) ? _createBasicBlocks(smFn) : (blocks = bbs, count = nBbs)
   let smBbs = smBuilt.blocks
-  let layout0 = alComputeFrameLayout(smBbs, bbs, _calculateSavedVars(smFn).fnOps)
+  let layout0 = _computeFrameLayout(smBbs, bbs, _calculateSavedVars(smFn).fnOps)
   let useStub = !f.fnSync && sizeAtLeast(smFn.fnOps, alStubThresholdOps() + 1) && alHasParkingLoop(smFn.fnOps)
   let layout = useStub ? alAugmentLayoutWithParams(layout0, cgFieldsOfOrEmpty(f.fnParams)) : layout0
   let hotFn = useStub ? alCreateStubLaunchFunc(afterTail, stateName, subtype, layout, smBuilt.count)
