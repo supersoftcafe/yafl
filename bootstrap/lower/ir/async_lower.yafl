@@ -1050,313 +1050,244 @@ fun _createStubLaunchFunc(function: CgFunction, stateName: String, subtype: Stri
   ret with function(fnResult = wrappedResult, fnStackVars = CgStruct(declared), fnOps = ops)
 
 
-# ── state-machine function ───────────────────────────────────────────────────
+# ══ state-machine function ══════════════════════════════════════════════════
+# void fn$async($state, $completed_task) dispatches on $state->idx, then runs
+# the rest of the function as a state machine. The body runs on ORDINARY C
+# LOCALS, as the hot path does: each dispatch case loads its site's live set
+# and jumps to the resume point, and each park stores it back first. The sync
+# fall-through pays nothing, so the heap traffic, and every GC write barrier
+# it implies, is proportional to suspensions taken, not to ops executed. A
+# resume label joins two edges that deliver the same variables by NAME without
+# a Phi: the function is deliberately phi-lowered there, and ssa_validate
+# exempts $async functions from the single-definition check.
 
-# void fn$async($state, $completed_task): dispatch on $state->idx, run the
-# body on ORDINARY LOCALS (fields touched only at boundaries), park via the
-# per-site cold blocks. Deliberately phi-lowered at the resume joins —
-# ssa_validate exempts $async multi-defs.
-fun alCreateStateMachineFunc(f: CgFunction, stateName: String, subtype: String|None, bbs: List<_BasicBlock>,
+# The machine being built: its body ops, the cold park blocks, and the
+# $sm_wrap$<i> locals that receive a call's result in its wrapped shape.
+class [final] _Machine(ops: Array<Op>, cold: Array<Op>, wrapFields: List<CgField>)
+
+fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: String|None, blocks: List<_BasicBlock>,
     layout: _FrameLayout, withEntryCase: Bool): CgFunction
-  let nt = _nonTerminalWithCount(bbs)
-  let nonTerminal = nt.blocks
-  let n = nt.count
-  # Park stores skip loaded-only vars (loop invariants — their field is
-  # already current; the only way in is a dispatch load).
+  let nonTerminal = _nonTerminalWithCount(blocks)
+  let result = function.fnResult
+  # Park stores skip values the machine can only have LOADED: a local defined
+  # nowhere in the body (a loop invariant such as a stream handle) reaches the
+  # park holding exactly what its field holds, since the only way in is a
+  # dispatch load. Loads stay unfiltered: the local exists only after one.
   let bodyDefs = fold(
-      bbs, Set(),
-      (acc, bb) => fold(bb.ops, acc, (a, op) => fold(_opWrites(op), a, (a2, w) => add(a2, stackVarName(w)))))
+      blocks, Set<String>(),
+      (acc, block) => fold(
+          block.ops, acc,
+          (defined, op) => fold(_opWrites(op), defined, (names, written) => add(names, stackVarName(written)))))
   let idxField = RpObjectField(CgInt(32), _stateParam, stateName, "idx", None, false, false)
   let myTaskField = RpObjectField(CgDataPointer(false), _stateParam, stateName, "my_task", None, false, false)
-  let dispatch0 = alSmDispatchSwitch(n, withEntryCase, idxField)
-  let body = alSmSites(
-      nonTerminal, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField, 0,
-      SmAcc(dispatch0, Array<Op>(), List()))
-  let last = _terminalBlock(bbs).ops
-  let withTerminal = smBuild(
-      with body(saOps = _convertReturnsForStateMachine(body.saOps, last, size(last), myTaskField, f.fnResult, subtype)))
-  let allOps = pushAll<Op>(withTerminal.smOps, withTerminal.smCold)
-      |> (o) => alSmDispatchTail(o, nonTerminal, f, stateName, layout, withEntryCase, bbs)
-      |> alPrunePhiSources
-  ret alSmAssemble(f, allOps, bbs, withTerminal.smWrapFields)
 
-class [final] SmOut(smOps: Array<Op>, smCold: Array<Op>, smWrapFields: List<CgField>)
-# The same three while they are being BUILT. All three are ordered — the body
-# ops, the cold park blocks and the frame's wrap fields — and each suspension
-# site appends to them. SmOut stays plain because the assembler reads it
-# repeatedly.
-class [final] SmAcc(saOps: Array<Op>, saCold: Array<Op>, saWrapFields: List<CgField>)
-fun smBuild(acc: SmAcc) => SmOut(acc.saOps, acc.saCold, acc.saWrapFields)
+  # A switch on idx: 1-based, so idx 0 (an uninitialised state) and anything
+  # out of range hit the default abort. Stub mode adds the entry case after
+  # the sites, and the body's own label.
+  let cases = fold(
+      nonTerminal.blocks, (cases = List<OpCase>(), index = 0),
+      (acc, block) => (
+          cases = append(acc.cases, OpCase(acc.index + 1, "$case$" + String(acc.index + 1))),
+          index = acc.index + 1)).cases
+      |> (built) => withEntryCase ? append(built, OpCase(nonTerminal.count + 1, "$case$entry")) : built
+  let dispatch = arrayOf<Op>(OpSwitchJump(Dict(), idxField, cases))
+      |> (built) => withEntryCase ? push<Op>(built, OpLabel(Dict(), "$sm$body")) : built
 
-# Case 0 is unused; cases 1..n are the suspension sites in index order, and
-# the entry case — when there is one — comes after them.
-fun alSmDispatchSwitch(n, withEntryCase: Bool, idxField): Array<Op>
-  let cases = alSmCases(n, 0, List())
-  let cases2 = withEntryCase ? append(cases, OpCase(n + 1, "$case$entry")) : cases
-  ret withEntryCase ? arrayOf<Op>(OpSwitchJump(Dict(), idxField, cases2), OpLabel(Dict(), "$sm$body"))
-      : arrayOf<Op>(OpSwitchJump(Dict(), idxField, cases2))
+  # The park path, the ONLY place block `index`'s locals reach the state
+  # object: the sync fall-through never does.
+  fun parked(acc: _Machine, asyncLabel: String, saves: Array<Op>, task: RParam, index: Int): Array<Op>
+    ret push<Op>(acc.cold, OpLabel(Dict(), asyncLabel))
+        |> (built) => pushAll<Op>(built, saves)
+        |> (built) => pushAll<Op>(built, _emitSuspendToAsync(idxField, index + 1, task, function.fnName))
 
-fun [tail] alSmCases(n, i, acc: List<OpCase>): List<OpCase>
-  if i >= n
-    ret acc
-  ret alSmCases(n, i + 1, append(acc, OpCase(i + 1, "$case$" + String(i + 1))))
+  # The deferred call ran earlier: park on its task if still running; on the
+  # sync edge, take the value.
+  fun awaitSite(acc: _Machine, awaited: OpAwait, saves: Array<Op>, index: Int): _Machine
+    let asyncLabel = "$async_sm$" + String(index)
+    let check = RpRuntimeInvoke("UNLIKELY", RpNewStruct(list1(RpNamedValue("x", _taskRunning(awaited)))), CgInt(32))
+    let ops = push<Op>(acc.ops, OpJumpIf(Dict(), asyncLabel, check, false))
+        |> (built) => pushAll<Op>(built, _awaitValue(awaited, "$await_sm$" + String(index)))
+        |> (built) => push<Op>(built, OpLabel(Dict(), "$resume$" + String(index)))
+    ret with acc(ops = ops, cold = parked(acc, asyncLabel, saves, _awaitTask(awaited), index))
 
-fun alSmSites(bs: List<_BasicBlock>, f: CgFunction, stateName, subtype: String|None, layout: _FrameLayout,
-    bodyDefs: Set<String>, idxField, myTaskField, i, acc)
-  ret fold(
-      bs, (i = i, acc = acc),
-      (st, x) => alSmSitesStep(st, x, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField)).acc
+  # The IS_TASK check, and any unwrap, sit BEFORE $resume$<index>, on the sync
+  # edge only: the dispatch reaches the label without having run the call.
+  fun checkedSite(acc: _Machine, call: Op, checked: RParam, checkType: CgType, unwrap: Op|None, saves: Array<Op>,
+      index: Int): _Machine
+    let asyncLabel = "$async_sm$" + String(index)
+    let check = RpRuntimeInvoke(
+        "UNLIKELY", RpNewStruct(list1(RpNamedValue("x", isTaskParam(checked, checkType)))), CgInt(32))
+    let untagged = RpRuntimeInvoke(
+        "TASK_UNTAG", RpNewStruct(list1(RpNamedValue("p", taskPtrFrom(checked, checkType)))), CgDataPointer(false))
+    let called = push<Op>(acc.ops, call) |> (built) => push<Op>(built, OpJumpIf(Dict(), asyncLabel, check, false))
+    let unwrapped = match(unwrap)
+      (move: Op) => push<Op>(called, move)
+      () => called
+    ret with acc(
+        ops = push<Op>(unwrapped, OpLabel(Dict(), "$resume$" + String(index))),
+        cold = parked(acc, asyncLabel, saves, untagged, index))
 
-fun alSmSitesStep(st: (i: Int, acc: SmAcc), x: _BasicBlock, f: CgFunction, stateName, subtype: String|None,
-    layout: _FrameLayout, bodyDefs: Set<String>, idxField, myTaskField)
-  ret (i = st.i + 1, acc = alSmSite(x, f, stateName, subtype, layout, bodyDefs, idxField, myTaskField, st.i, st.acc))
+  # Received in $sm_wrap$<index> in its wrapped shape (a discarded result
+  # still needs the check, and the right C cast for the sret ABI); unwrapped
+  # into `register` on the sync edge when there is one.
+  fun receivedSite(acc: _Machine, call: OpCall, checkType: CgType, register: RParam|None, saves: Array<Op>,
+      index: Int): _Machine
+    let receiver = RpStackVar(checkType, "$sm_wrap$" + String(index))
+    let unwrap: Op|None = match(register)
+      (target: RParam) => OpMove(Dict(), target, unwrapValue(receiver, rpGetType(target)), false)
+      () => None
+    ret checkedSite(
+        with acc(wrapFields = append(acc.wrapFields, CgField(receiver.name, checkType))),
+        with call(callRegister = receiver), receiver, checkType, unwrap, saves, index)
 
-# The state saves for one site, in live order: one builder, not a concat per
-# variable.
-fun alSmSaves(vs: List<RParam>, bodyDefs: Set<String>, stateName, layout: _FrameLayout, acc: Array<Op>): Array<Op>
-  ret fold(
-      vs, acc,
-      (a: Array<Op>, x: RParam) =>
-          contains(bodyDefs, stackVarName(x)) ? pushAll<Op>(a, _storeVar(x, _stateParam, stateName, layout)) : a)
+  fun valuedSite(acc: _Machine, call: OpCall, register: RParam, saves: Array<Op>, index: Int): _Machine
+    let resultType = rpGetType(register)
+    let wrapped = wrapReturnType(resultType)
+    ret eqCgType(wrapped, resultType) ? checkedSite(acc, call, register, wrapped, None, saves, index)
+        : receivedSite(acc, call, wrapped, register, saves, index)
 
-fun alSmSite(bb: _BasicBlock, f: CgFunction, stateName, subtype: String|None, layout: _FrameLayout,
-    bodyDefs: Set<String>, idxField, myTaskField, i, acc)
-  # SM saves address the $state parameter (Python 1179).
-  let saveStores = alSmSaves(vsSorted(bb.live), bodyDefs, stateName, layout, Array<Op>())
-  let withBody = (acc: SmAcc) => with acc(
-      saOps = _convertReturnsForStateMachine(acc.saOps, bb.ops, size(bb.ops) - 1, myTaskField, f.fnResult, subtype))
-  ret match(lastOp(bb.ops))
-    (op: Op) => match(op)
-      (c: OpCall) => alSmCall(c, f, idxField, i, withBody(acc), saveStores)
-      (aw: OpAwait) => alSmAwait(aw, f, idxField, i, withBody(acc), saveStores)
-      # The last block ends in its own terminator; every other ends in a splitter.
-      (x: OpLabel) => acc
-      (x: OpMove) => acc
-      (x: OpJump) => acc
-      (x: OpJumpIf) => acc
-      (x: OpIfTask) => acc
-      (x: OpAssertNotTask) => acc
-      (x: OpSwitchJump) => acc
-      (x: OpNewObject) => acc
-      (x: OpReturnVoid) => acc
-      (x: OpAbort) => acc
-      (x: OpReturn) => acc
-      (x: OpPhi) => acc
-      (x: OpProfEnter) => acc
-      (x: OpProfLeave) => acc
-    () => acc
+  # Body ops run on their own locals, early Returns still driving
+  # task_complete; the park stores the site's live set in the hot path's
+  # $save$<i> order.
+  fun site(acc: _Machine, block: _BasicBlock, index: Int): _Machine
+    let body = with acc(
+        ops = _convertReturnsForStateMachine(acc.ops, block.ops, size(block.ops) - 1, myTaskField, result, subtype))
+    let saves = fold(
+        vsSorted(block.live), Array<Op>(),
+        (stores: Array<Op>, variable: RParam) =>
+            contains(bodyDefs, stackVarName(variable))
+            ? pushAll<Op>(stores, _storeVar(variable, _stateParam, stateName, layout))
+            : stores)
+    ret match(lastOp(block.ops))
+      (awaited: OpAwait) => awaitSite(body, awaited, saves, index)
+      (call: OpCall(callRegister = register: RParam)) => valuedSite(body, call, register, saves, index)
+      (call: OpCall(callResultType = discarded: CgType)) => receivedSite(
+          body, call, wrapReturnType(discarded), None, saves, index)
+      # Void: nothing to test; the resume point follows the call.
+      (call: OpCall) => with body(ops = push<Op>(push<Op>(body.ops, call), OpLabel(Dict(), "$resume$" + String(index))))
+      # Every block but the last ends in a park.
+      (:OpLabel|OpMove|OpJump|OpJumpIf|OpIfTask|OpAssertNotTask) => acc
+      (:OpSwitchJump|OpNewObject|OpReturnVoid|OpAbort|OpReturn) => acc
+      (:OpPhi|OpProfEnter|OpProfLeave) => acc
+      () => acc
 
-# The deferred call ran earlier: park on its task if still running; on the
-# sync edge, take the value.
-fun alSmAwait(aw: OpAwait, f: CgFunction, idxField, i, acc: SmAcc, saveStores: Array<Op>): SmAcc
-  let asyncLabel = "$async_sm$" + String(i)
-  let check = RpRuntimeInvoke("UNLIKELY", RpNewStruct(list1(RpNamedValue("x", _taskRunning(aw)))), CgInt(32))
-  let ops1 = pushAll<Op>(
-      push<Op>(acc.saOps, OpJumpIf(Dict(), asyncLabel, check, false)), _awaitValue(aw, "$await_sm$" + String(i)))
-  let cold1 = pushAll<Op>(push<Op>(acc.saCold, OpLabel(Dict(), asyncLabel)), saveStores)
-  ret with acc(
-      saOps = push<Op>(ops1, OpLabel(Dict(), "$resume$" + String(i))),
-      saCold = pushAll<Op>(cold1, _emitSuspendToAsync(idxField, i + 1, _awaitTask(aw), f.fnName)))
+  # Case index+1 completes block index's park: reload the site's live set,
+  # extract the call's result from the completed task, resume.
+  fun dispatchCase(acc: (ops: Array<Op>, index: Int), block: _BasicBlock): (ops: Array<Op>, index: Int)
+    let loaded = push<Op>(acc.ops, OpLabel(Dict(), "$case$" + String(acc.index + 1)))
+        |> (built) => fold(
+            vsSorted(block.live), built,
+            (loads: Array<Op>, variable: RParam) => pushAll<Op>(
+                loads, _loadVar(variable, _stateParam, stateName, layout)))
+    let extracted = match(block.result)
+      (register: RpStackVar) => push<Op>(
+          loaded, OpMove(Dict(), register, _extractFromTask(_completedParam, register.fieldType), false))
+      () => loaded
+    ret (ops = push<Op>(extracted, OpJump(Dict(), "$resume$" + String(acc.index))), index = acc.index + 1)
 
-fun alSmCall(c, f: CgFunction, idxField, i, acc: SmAcc, saveStores: Array<Op>)
-  ret match(c.callRegister)
-    (reg: RParam) => alSmValued(c, reg, f, idxField, i, acc, saveStores)
-    () => alSmNoReg(c, f, idxField, i, acc, saveStores)
+  # Stub mode: the entry case defines the parameters (parked by the stub) AND
+  # every park-stored local from its zero-filled field, since a
+  # first-iteration park may store a local defined on a later iteration's
+  # path. Each is loaded once, first occurrence first; it runs once per
+  # activation.
+  fun entryCase(ops: Array<Op>): Array<Op>
+    fun loadedOnce(acc: (ops: Array<Op>, loaded: Set<String>), variable: RParam): (ops: Array<Op>, loaded: Set<String>)
+      let name = stackVarName(variable)
+      ret contains(acc.loaded, name) ? acc
+          : (
+              ops = pushAll<Op>(acc.ops, _loadVar(variable, _stateParam, stateName, layout)),
+              loaded = add(acc.loaded, name))
 
-fun alSmNoReg(c, f: CgFunction, idxField, i, acc: SmAcc, saveStores: Array<Op>)
-  ret match(c.callResultType)
-    # Discarded non-void: $sm_wrap$<i> register, IS_TASK, no unwrap.
-    (dt: CgType) => alSmChecked(
-        c, RpStackVar(wrapReturnType(dt), "$sm_wrap$" + String(i)), wrapReturnType(dt), None, true, f, idxField, i, acc,
-        saveStores)
-    # Pure void: no check; resume label directly after the call.
-    () => with acc(saOps = push<Op>(push<Op>(acc.saOps, c), OpLabel(Dict(), "$resume$" + String(i))))
+    let parameters = fold(
+        cgFieldsOfOrEmpty(function.fnParams),
+        (ops = push<Op>(ops, OpLabel(Dict(), "$case$entry")), loaded = Set<String>()),
+        (acc, field) => loadedOnce(acc, RpStackVar(field.fieldType, field.fieldName)))
+    let live = fold(nonTerminal.blocks, parameters, (acc, block) => fold(vsSorted(block.live), acc, loadedOnce))
+    ret push<Op>(live.ops, OpJump(Dict(), "$sm$body"))
 
-fun alSmValued(c, reg, f: CgFunction, idxField, i, acc: SmAcc, saveStores: Array<Op>)
-  let resultType = rpGetType(reg)
-  let wrappedType = wrapReturnType(resultType)
-  ret eqCgType(wrappedType, resultType) ? alSmChecked(c, reg, wrappedType, None, false, f, idxField, i, acc, saveStores)
-      : alSmChecked(
-          c, RpStackVar(wrappedType, "$sm_wrap$" + String(i)), wrappedType,
-          OpMove(Dict(), reg, unwrapValue(RpStackVar(wrappedType, "$sm_wrap$" + String(i)), resultType), false), true,
-          f, idxField, i, acc, saveStores)
+  # The original PARAMETERS become plain locals, as the machine's own
+  # signature is $state/$completed_task: a parameter live across a park is
+  # reloaded like any other local. So do block result registers declared
+  # nowhere else, such as the unroll's $musttail$ret$N.
+  fun declared(acc: (fields: List<CgField>, names: Set<String>),
+      field: CgField): (fields: List<CgField>, names: Set<String>)
+    ret contains(acc.names, field.fieldName) ? acc
+        : (fields = append(acc.fields, field), names = add(acc.names, field.fieldName))
 
-# The IS_TASK check + unwrap sit BEFORE $resume$<i> (sync edge only); the
-# park path is the ONLY place block i's locals reach the state object.
-fun alSmChecked(c: OpCall, svCheck: RParam, checkType: CgType, unwrapOp: Op|None, retarget: Bool, f: CgFunction,
-    idxField: RParam, i: Int, acc: SmAcc, saveStores: Array<Op>): SmAcc
-  let callOp = retarget ? with c(callRegister = svCheck) : c
-  let check = RpRuntimeInvoke(
-      "UNLIKELY", RpNewStruct(list1(RpNamedValue("x", isTaskParam(svCheck, checkType)))), CgInt(32))
-  let asyncLabel = "$async_sm$" + String(i)
-  let ops1 = push<Op>(push<Op>(acc.saOps, callOp), OpJumpIf(Dict(), asyncLabel, check, false))
-  let ops2 = match(unwrapOp)
-    (u: Op) => push<Op>(ops1, u)
-    () => ops1
-  let ops3 = push<Op>(ops2, OpLabel(Dict(), "$resume$" + String(i)))
-  let untagged = RpRuntimeInvoke(
-      "TASK_UNTAG", RpNewStruct(list1(RpNamedValue("p", taskPtrFrom(svCheck, checkType)))), CgDataPointer(false))
-  let cold1 = pushAll<Op>(push<Op>(acc.saCold, OpLabel(Dict(), asyncLabel)), saveStores)
-  let cold2 = pushAll<Op>(cold1, _emitSuspendToAsync(idxField, i + 1, untagged, f.fnName))
-  let wraps = retarget ? append(acc.saWrapFields, CgField(stackVarName(svCheck), checkType)) : acc.saWrapFields
-  ret SmAcc(ops3, cold2, wraps)
+  fun resultDeclared(acc: (fields: List<CgField>, names: Set<String>),
+      block: _BasicBlock): (fields: List<CgField>, names: Set<String>)
+    ret match(block.result)
+      (register: RpStackVar) => declared(acc, CgField(register.name, register.fieldType))
+      () => acc
 
-# Dispatch cases at the tail: reload the site's live set, extract the
-# completed call's result, jump to the resume point.
-fun alSmDispatchTail(acc: Array<Op>, nonTerminal: List<_BasicBlock>, f: CgFunction, stateName, layout: _FrameLayout,
-    withEntryCase, bbs: List<_BasicBlock>)
-  let cases = alSmDtLoop(nonTerminal, f, stateName, layout, 0, acc)
-  ret withEntryCase ? alSmEntryCase(cases, f, stateName, layout, nonTerminal) : cases
-
-fun alSmDtLoop(bs: List<_BasicBlock>, f: CgFunction, stateName, layout: _FrameLayout, i, acc: Array<Op>) => fold(
-    bs, (acc = acc, i = i), (st, x) => (acc = alSmDtCase(x, f, stateName, layout, st.i, st.acc), i = st.i + 1)).acc
-
-# One dispatch case: its label, the site's live set reloaded, the completed
-# call's result extracted, then the jump to the resume point — in that order.
-fun alSmDtCase(bb: _BasicBlock, f: CgFunction, stateName, layout: _FrameLayout, i: Int, acc: Array<Op>): Array<Op>
-  let ops1 = alSmDtLoads(vsSorted(bb.live), stateName, layout, push<Op>(acc, OpLabel(Dict(), "$case$" + String(i + 1))))
-  let ops2 = alSmDtResult(ops1, bb)
-  ret push<Op>(ops2, OpJump(Dict(), "$resume$" + String(i)))
-
-fun alSmDtLoads(vs: List<RParam>, stateName: String, layout: _FrameLayout, acc: Array<Op>): Array<Op>
-  ret fold(vs, acc, (a: Array<Op>, x: RParam) => pushAll<Op>(a, _loadVar(x, _stateParam, stateName, layout)))
-
-fun alSmDtResult(acc: Array<Op>, bb: _BasicBlock): Array<Op>
-  ret match(bb.result)
-    (reg: RParam) => push<Op>(
-        acc, isUnit(rpGetType(reg)) ? OpMove(Dict(), reg, RpZeroOf(rpGetType(reg)), false) : alSmDtTaskResult(reg))
-    () => acc
-
-fun alSmDtTaskResult(reg: RParam): Op
-  ret match(taskSubtypeName(rpGetType(reg)))
-    (st: String) => OpMove(
-        Dict(), reg, RpObjectField(rpGetType(reg), _completedParam, st, "result", None, false, false), false)
-    () => OpMove(Dict(), reg, RpNullPointer(), false)
-
-# Entry case (stub mode): load params, then every live var not yet loaded
-# (the zero-filled field equals the old field-addressed semantics).
-fun alSmEntryCase(acc: Array<Op>, f: CgFunction, stateName, layout: _FrameLayout, nonTerminal: List<_BasicBlock>)
-  let afterParams = alSmEntryParams(
-      cgFieldsOfOrEmpty(f.fnParams), stateName, layout, EntryAcc(push<Op>(acc, OpLabel(Dict(), "$case$entry")), Set()))
-  let afterLive = alSmEntryBlocks(nonTerminal, stateName, layout, afterParams)
-  ret push<Op>(afterLive.eaOps, OpJump(Dict(), "$sm$body"))
-
-# Every parameter, then every block's live set, each loaded ONCE — first
-# occurrence wins and the loads come out in that order. `seen` is asked only
-# whether a name has been loaded, so it is a Set; the loads are ordered, so
-# they go into a builder, and the two travel together.
-class [final] EntryAcc(eaOps: Array<Op>, eaSeen: Set<String>)
-
-fun alSmEntryParams(ps: List<CgField>, stateName, layout: _FrameLayout, acc): EntryAcc
-  ret fold(
-      ps, acc,
-      (a, x) => EntryAcc(
-          pushAll<Op>(a.eaOps, _loadVar(RpStackVar(x.fieldType, x.fieldName), _stateParam, stateName, layout)),
-          add(a.eaSeen, x.fieldName)))
-
-fun alSmEntryBlocks(bs: List<_BasicBlock>, stateName, layout: _FrameLayout, acc): EntryAcc
-  ret fold(bs, acc, (a, x) => alSmEntryLive(vsSorted(x.live), stateName, layout, a))
-
-fun alSmEntryLive(vs: List<RParam>, stateName: String, layout: _FrameLayout, acc: EntryAcc): EntryAcc
-  ret fold(
-      vs, acc,
-      (a, x) =>
-          contains(a.eaSeen, stackVarName(x)) ? a
-          : EntryAcc(pushAll<Op>(a.eaOps, _loadVar(x, _stateParam, stateName, layout)), add(a.eaSeen, stackVarName(x))))
-
-fun alSmAssemble(f: CgFunction, allOps: Array<Op>, bbs: List<_BasicBlock>, wrapFields)
-  # Params become plain locals (the SM's own signature is $state/$completed);
-  # block result registers not otherwise declared ($musttail$ret$N) too.
-  # Parameters become locals, then any block result register not already
-  # declared. Both are ordered — these are struct fields — and `seen` answers
-  # only membership, so the pair travels as a builder and a Set.
-  let declared = Set(map(cgFieldsOfOrEmpty(f.fnStackVars), (fld) => fld.fieldName))
-  let withParams = alSmDeclareParams(cgFieldsOfOrEmpty(f.fnParams), DeclAcc(List(), declared))
-  let withResults = alSmDeclareResults(bbs, withParams)
+  let sites = fold(
+      nonTerminal.blocks, (machine = _Machine(dispatch, Array<Op>(), List()), index = 0),
+      (acc, block) => (machine = site(acc.machine, block, acc.index), index = acc.index + 1)).machine
+  let terminal = _terminalBlock(blocks).ops
+  let body = _convertReturnsForStateMachine(sites.ops, terminal, size(terminal), myTaskField, result, subtype)
+  let dispatched = fold(nonTerminal.blocks, (ops = pushAll<Op>(body, sites.cold), index = 0), dispatchCase).ops
+  let ops = _pruneUnreachablePhiSources(withEntryCase ? entryCase(dispatched) : dispatched)
+  let locals = fold(
+      cgFieldsOfOrEmpty(function.fnParams),
+      (fields = List<CgField>(), names = Set(map(cgFieldsOfOrEmpty(function.fnStackVars), (field) => field.fieldName))),
+      declared)
+  let localsAndResults = fold(blocks, locals, resultDeclared)
+  let stackVars = cgFieldsOfOrEmpty(function.fnStackVars)
+      |> (fields) => concat(fields, localsAndResults.fields)
+      |> (fields) => append(fields, CgField("$sv_discard", CgDataPointer(false)))
+      |> (fields) => concat(fields, sites.wrapFields)
   ret CgFunction(
-      f.fnName + "$async",
+      function.fnName + "$async",
       CgStruct(list2(CgField("$state", CgDataPointer(false)), CgField("$completed_task", CgDataPointer(false)))),
-      CgVoid(),
-      # extra_stack = ($sv_discard,) + sm_wrap_fields — discard FIRST
-      # (Python async_lower.py:1343; declaration order is C order).
-      CgStruct(
-          concat(
-              concat(cgFieldsOfOrEmpty(f.fnStackVars), withResults.daFields),
-              prepend(CgField("$sv_discard", CgDataPointer(false)), wrapFields))), allOps, f.fnComment, None, false,
-      false, false, InlineAuto())
+      CgVoid(), CgStruct(stackVars), ops, function.fnComment, None, false, false, false, InlineAuto())
 
-class [final] DeclAcc(daFields: List<CgField>, daSeen: Set<String>)
+# The previous op, the label of the block it sits in ("" before any), and each
+# label's predecessors so far.
+class [final] _Edges(previous: Op|None, current: String, predecessors: Dict<String, Set<String>>)
 
-fun alSmDeclareParams(ps: List<CgField>, acc: DeclAcc) => fold(
-    ps, acc, (a, x) => contains(a.daSeen, x.fieldName) ? a : DeclAcc(append(a.daFields, x), add(a.daSeen, x.fieldName)))
+# Block splitting across the hot path / state machine boundary leaves Phis
+# whose source labels name predecessors now living in the other function.
+# Each Phi keeps only the sources from its block's actual predecessors here;
+# one left with none disappears (its target is written elsewhere).
+fun _pruneUnreachablePhiSources(ops: Array<Op>): Array<Op>
+  fun added(predecessors: Dict<String, Set<String>>, label: String, predecessor: String): Dict<String, Set<String>>
+    ret put(predecessors, label, add(get(predecessors, label) ?? Set<String>(), predecessor))
 
-fun alSmDeclareResults(bs: List<_BasicBlock>, acc) => fold(bs, acc, alSmDeclareResult)
+  # The fall-through edge into `label` from the previous op's block.
+  fun fellThrough(acc: _Edges, label: String): Dict<String, Set<String>>
+    if length(acc.current) == 0
+      ret acc.predecessors
+    ret match(acc.previous)
+      (previous: Op) if opFallsThrough(previous) => added(acc.predecessors, label, acc.current)
+      () => acc.predecessors
 
-fun alSmDeclareResult(acc, bb: _BasicBlock)
-  ret match(bb.result)
-    (reg: RParam) =>
-        contains(acc.daSeen, stackVarName(reg)) ? acc
-        : DeclAcc(append(acc.daFields, CgField(stackVarName(reg), rpGetType(reg))), add(acc.daSeen, stackVarName(reg)))
-    () => acc
+  # The branch edges out of the current block.
+  fun branched(acc: _Edges, op: Op): Dict<String, Set<String>>
+    if length(acc.current) == 0
+      ret acc.predecessors
+    ret fold(opBranchTargets(op), acc.predecessors, (edges, target) => added(edges, target, acc.current))
 
-# Drop Phi sources whose predecessor labels now live in the OTHER function;
-# an all-pruned Phi disappears (its target is written elsewhere).
-fun alPrunePhiSources(ops: Array<Op>): Array<Op>
-  let preds = ucPhiEdgesPreds(ops)
-  ret alPpsLoop(ops, preds, "", Array<Op>())
+  fun edged(acc: _Edges, op: Op): _Edges
+    ret match(op)
+      (label: OpLabel) => _Edges(op, label.labelName, fellThrough(acc, label.labelName))
+      () => with acc(previous = op, predecessors = branched(acc, op))
 
-# Label → the labels that can reach it. A Dict of Sets: the only question ever
-# asked of it is "is this phi source one of this block's predecessors", which
-# is membership on both levels. The list-of-pairs it replaces answered a lookup
-# by allocating a filtered copy of itself, and inserting rebuilt the entire
-# list once per edge.
-fun ucPhiEdgesPreds(ops: Array<Op>) => alBpLoop(ops, None, "", Dict())
+  let predecessors = fold(ops, _Edges(None, "", Dict()), edged).predecessors
 
-# The preceding op is CARRIED rather than re-indexed: alBpFall only ever needs
-# ops[i-1], and `prev` is None exactly where the index form tested i == 0.
-fun alBpLoop(os: Array<Op>, prev: Op|None, cur, acc: Dict<String, Set<String>>) => fold(
-    os, (prev = prev, cur = cur, acc = acc), alBpLoopStep).acc
+  fun phiKept(kept: Array<Op>, phi: OpPhi, block: String): Array<Op>
+    let blockPredecessors = get(predecessors, block) ?? Set<String>()
+    let sources = filter(phi.phiSources, (source) => contains(blockPredecessors, source.sourceLabel))
+    if sameLen(sources, phi.phiSources)
+      ret push<Op>(kept, phi)
+    ret isEmpty(sources) ? kept : push<Op>(kept, with phi(phiSources = sources))
 
-fun alBpLoopStep(st: (prev: Op|None, cur: String, acc: Dict<String, Set<String>>),
-    x: Op): (prev: Op|None, cur: String, acc: Dict<String, Set<String>>)
-  ret match(x)
-    (lb: OpLabel) => (prev = lb, cur = lb.labelName, acc = alBpFall(st.prev, st.cur, lb.labelName, st.acc))
-    (o: Op) => (prev = o, cur = st.cur, acc = alBpJumps(o, st.cur, st.acc))
+  fun pruned(acc: (block: String, ops: Array<Op>), op: Op): (block: String, ops: Array<Op>)
+    ret match(op)
+      (label: OpLabel) => (block = label.labelName, ops = push<Op>(acc.ops, op))
+      (phi: OpPhi) if length(acc.block) > 0 => (block = acc.block, ops = phiKept(acc.ops, phi, acc.block))
+      () => (block = acc.block, ops = push<Op>(acc.ops, op))
 
-fun alBpFall(prev: Op|None, cur, label: String, acc): Dict<String, Set<String>>
-  if length(cur) == 0
-    ret acc
-  ret match(prev)
-    (p: Op) => opFallsThrough(p) ? alBpAdd(acc, label, cur) : acc
-    () => acc
-
-fun alBpJumps(op, cur, acc): Dict<String, Set<String>>
-  if length(cur) == 0
-    ret acc
-  ret fold(opBranchTargets(op), acc, (a, target) => alBpAdd(a, target, cur))
-
-fun alBpAdd(acc: Dict<String, Set<String>>, label: String, pred) => put(acc, label, add(alBpOf(acc, label), pred))
-
-fun alBpOf(acc: Dict<String, Set<String>>, label: String)
-  ret match(get(acc, label))
-    (ps: Set<String>) => ps
-    () => Set()
-
-fun alPpsLoop(os: Array<Op>, preds: Dict<String, Set<String>>, cur, acc: Array<Op>) => fold(
-    os, (cur = cur, acc = acc), (st, x) => alPpsLoopStep(st, x, preds)).acc
-
-fun alPpsLoopStep(st: (cur: String, acc: Array<Op>), x: Op, preds: Dict<String, Set<String>>)
-  ret match(x)
-    (lb: OpLabel) => (cur = lb.labelName, acc = push<Op>(st.acc, x))
-    (ph: OpPhi) => (cur = st.cur, acc = alPpsPhi(st.acc, ph, preds, st.cur))
-    (o: Op) => (cur = st.cur, acc = push<Op>(st.acc, o))
-
-fun alPpsPhi(acc: Array<Op>, ph: OpPhi, preds: Dict<String, Set<String>>, cur): Array<Op>
-  if length(cur) == 0
-    ret push<Op>(acc, ph)
-  let blockPreds = alBpOf(preds, cur)
-  let kept = filter(ph.phiSources, (s2) => contains(blockPreds, s2.sourceLabel))
-  ret sameLen(kept, ph.phiSources) ? push<Op>(acc, ph) : isEmpty(kept) ? acc : push<Op>(acc, with ph(phiSources = kept))
+  ret fold(ops, (block = "", ops = Array<Op>()), pruned).ops
 
 
 # ── per-function orchestrator ────────────────────────────────────────────────
@@ -1401,7 +1332,7 @@ fun alConvertMulti(f: CgFunction, afterTail: CgFunction, stateName, bbs: List<_B
   if f.fnSync
     ret AlOut(list1(hotFn), List())
   let stateObj = _createStateObject(smFn, stateName, layout)
-  let machineFn = alCreateStateMachineFunc(smFn, stateName, subtype, smBbs, layout, useStub)
+  let machineFn = _createStateMachineFunc(smFn, stateName, subtype, smBbs, layout, useStub)
   ret AlOut(list2(hotFn, machineFn), list1(stateObj))
 
 fun alIsMusttailCall(op)
