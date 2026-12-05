@@ -1,576 +1,434 @@
-# bootstrap/drops.yafl — affine drop insertion, ported from lowering/drops.py.
-# An unused `[linear]` binding whose type has a Drop instance in scope is
-# consumed BY POLICY at scope exit: the scope's value binds to a temporary,
-# a drop(x) call is appended per binding, the temporary is the result.
-# The rewritten calls then resolve through an ordinary RE-CONVERGENCE, and the
-# linearity checker sees plain consumption. Two granularities, WHOLE bindings
-# only: (1) scope level — referenced NOWHERE, batched drop at scope exit;
-# (2) path level — consumed on some control paths, drop inserted on each
-# abandoning path (the non-consuming ternary/match branch, the value of an
-# early `ret` that skips the consumption), mirroring the linearity checker's
-# per-path exactly-once merge. Shapes outside that rule (double use, a
-# reference under a lambda, nested fn or match guard) bail out unchanged and
-# keep the checker's error.
-namespace Bootstrap::Lower::Ast
+# lowering/drops.py: affine drop insertion. An unused `[linear]` binding
+# whose type has a Drop instance in scope is consumed BY POLICY at scope exit:
+# the scope's value binds to a temporary, a drop(x) call is appended per
+# binding, the temporary is the result. The rewritten calls then resolve
+# through an ordinary RE-CONVERGENCE, and the linearity checker sees plain
+# consumption. Two granularities, WHOLE bindings only: (1) scope level —
+# referenced NOWHERE, batched drop at scope exit; (2) path level — consumed on
+# some control paths, a drop on each abandoning path (the non-consuming
+# ternary or match branch, the value of an early `ret` that skips the
+# consumption), mirroring the linearity checker's per-path exactly-once merge.
+# Shapes outside that rule (double use, a reference under a lambda, nested
+# function or match guard) are left unchanged and keep the checker's error.
+namespace Bootstrap::Lower::Ast::Drops
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Frontend
+import Bootstrap::Lower::Ast
+import Bootstrap::Nodes
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
 
+# The pass's context, Python's _Inserter: the resolver, the Drop interface's
+# name (None when the program has none, without the stdlib: nothing is
+# droppable and every unused linear binding keeps its error), and every Drop
+# instance.
+class [final] _Inserter(resolver: Resolver, dropName: String|None, instances: List<TraitInst>)
+# A rewritten expression or statement, and whether it changed.
+class [final] _Expression(value: PExpr, changed: Bool)
+class [final] _Statement(value: PStmt, changed: Bool)
+class [final] _Statements(statements: List<PStmt>, changed: Bool)
+
+fun insertDrops(statements: List<PStmt>, resolver: Resolver): (statements: List<PStmt>, changed: Bool)
+  let dropName = match(soleItem(findType(resolver, "System::Drop")))
+    (found: Found) => stmtName(found.fStmt)
+    () => None
+  let inserter = _Inserter(resolver, dropName, _dropInstances(resolver, dropName))
+
+  fun kept(acc: _Statements, rewritten: _Statement): _Statements
+    ret _Statements(append(acc.statements, rewritten.value), acc.changed || rewritten.changed)
+
+  fun member(acc: _Statements, statement: PStmt): _Statements
+    ret match(statement)
+      (function: PsFun) => kept(acc, _rewriteFunction(inserter, function))
+      () => kept(acc, _Statement(statement, false))
+
+  fun members(statements: List<PStmt>): _Statements
+    ret fold(statements, _Statements(List(), false), member)
+
+  fun rewritten(acc: _Statements, statement: PStmt): _Statements
+    ret match(statement)
+      (declaration: PsClass) => members(declaration.cMembers)
+          |> (inner) => kept(acc, _Statement(with declaration(cMembers = inner.statements), inner.changed))
+      (written: PsTraitInstance) => members(written.tiMembers)
+          |> (inner) => kept(acc, _Statement(with written(tiMembers = inner.statements), inner.changed))
+      () => member(acc, statement)
+
+  let done = fold(statements, _Statements(List(), false), rewritten)
+  ret (statements = done.statements, changed = done.changed)
 
 
-class [final] DropsOut(dsStmts: List<PStmt>, dsChanged: Bool)
-class [final] DrE(deExpr: PExpr, deChanged: Bool)
-class [final] DrS(dsStmt: PStmt, dsChanged2: Bool)
+# ══ droppability ════════════════════════════════════════════════════════════
 
-fun insertDrops(statements: List<PStmt>, r)
-  let insts = dropInstances(r)
-  ret drTop(statements, r, insts, List(), false)
-
-# Program order throughout this pass: statements come out where they went in,
-# with drop calls spliced in. The `changed` flag rides alongside as a plain
-# value — only the statement list is accumulated.
-fun drTop(ss: List<PStmt>, r, insts: List<TraitInst>, acc, changed) =>
-  fold(ss, (acc = acc, changed = changed), (st, x) => drTopStep(st, x, r, insts))
-    |> (r2) => DropsOut(r2.acc, r2.changed)
-
-fun drTopStep(st: (acc: List<PStmt>, changed: Bool), x: PStmt, r, insts: List<TraitInst>) =>
-  drToplevel(x, r, insts)
-  |> (o) => (acc = append(st.acc, o.dsStmt), changed = st.changed || o.dsChanged2)
-
-fun drToplevel(st, r, insts: List<TraitInst>) => match(st)
-  (f: PsFun)   => drFn(f, r, insts)
-  (c: PsClass) => drClassMembers(c, r, insts)
-  (ti: PsTraitInstance) => drInstanceMembers(ti, r, insts)
-  (o: PStmt)   => DrS(st, false)
-
-fun drInstanceMembers(ti: PsTraitInstance, r,
-                      insts: List<TraitInst>)
-  let out = drMembers(ti.tiMembers, r, insts, List(), false)
-  ret out.dmChanged
-    ? DrS(with ti(tiMembers = out.dmStmts),
-          true)
-    : DrS(ti, false)
-
-# Only member FUNCTIONS are rewritten (Python: __rewrite_fn on
-# FunctionStatements, everything else passes through).
-class [final] DrMembers(dmStmts: List<PStmt>, dmChanged: Bool)
-
-fun drClassMembers(c: PsClass, r, insts: List<TraitInst>)
-  let out = drMembers(c.cMembers, r, insts, List(), false)
-  ret out.dmChanged
-    ? DrS(with c(cMembers = out.dmStmts),
-          true)
-    : DrS(c, false)
-
-fun drMembers(ms: List<PStmt>, r, insts: List<TraitInst>, acc, changed) =>
-  fold(ms, (acc = acc, changed = changed), (st, x) => drMembersStep(st, x, r, insts))
-    |> (r2) => DrMembers(r2.acc, r2.changed)
-
-fun drMembersStep(st: (acc: List<PStmt>, changed: Bool), x: PStmt, r, insts: List<TraitInst>) => match(x)
-  (f: PsFun) => drFn(f, r, insts)
-    |> (o) => (acc = append(st.acc, o.dsStmt), changed = st.changed || o.dsChanged2)
-  (o2: PStmt) => (acc = append(st.acc, x), changed = st.changed)
-
-fun drFn(f: PsFun, r, insts: List<TraitInst>)
-  if hasAttr(f.fAttrs, "foreign")
-    ret DrS(f, false)
-  ret match(f.fBody)
-    (b: PExpr) => drFnBody(f, b, r, insts)
-    ()         => DrS(f, false)
-
-fun drFnBody(f: PsFun, b, r, insts: List<TraitInst>): DrS
-  let rewritten = drExpr(b, f.fWheres, r, insts)
-  let own = drParamsOwn(f.fParams, rewritten.deExpr, f.fWheres, r, insts)
-  let changed = rewritten.deChanged || own.deChanged
-  ret changed
-    ? DrS(with f(fBody = own.deExpr), true)
-    : DrS(f, false)
-
-# Unused droppable parameters drop at the body's exit; partly used ones are
-# balanced path by path. The body's own scopes are already rewritten.
-fun drParamsOwn(ps: PStmt, body: PExpr, wheres: List<Spec>, r, insts: List<TraitInst>): DrE
-  let params = flattenParams(ps)
-  let referenced = referencedNames(body, List())
-  let drops = unusedDroppable(params, referenced, wheres, r, insts)
-  let body2 = isEmpty(drops) ? body : withDrops(body, drops)
-  let bal = drBalLoop(partiallyUsedDroppable(params, referenced, wheres, r, insts),
-                      body2, false)
-  ret with bal(deChanged = !isEmpty(drops) || bal.deChanged)
-
-# ── droppability ────────────────────────────────────────────────────────────
 # Every [trait] instance whose witness implements System::Drop<T>, as its
 # interface over the instance's own type-parameter names: a generic instance
 # (`<T> Drop<ListBuilder<T>>`) covers every instantiation of its `T`, a ground
 # one exactly its type.
+fun _dropInstances(resolver: Resolver, dropName: String|None): List<TraitInst>
+  fun added(acc: List<TraitInst>, names: List<String>, implemented: Spec): List<TraitInst>
+    ret match(implemented)
+      (dropInterface: SClass) if dropInterface.scName == (dropName ?? "") && exactly(dropInterface.scParams, 1) =>
+          append(acc, TraitInst(names, dropInterface))
+      () => acc
 
-fun dropInterfaceName(r) => match(soleItem(findType(r, "System::Drop")))
-  (f: Found) => stmtName(f.fStmt)
-  ()         => None
+  # PRE-LOWERING first-class instances: the pattern is the interface.
+  fun written(acc: List<TraitInst>, statement: PStmt): List<TraitInst>
+    ret match(statement)
+      (declared: PsTraitInstance) => added(acc, genNames(declared.tiGens, List()), declared.tiPattern)
+      () => acc
 
-fun dropInstances(r) => match(dropInterfaceName(r))
-  (dn: String) => tiDropsLoop(traitInstanceStmts(r), dn,
-                              dLetsLoop(traitLets(r), dn, r, List()))
-  ()           => List<TraitInst>()
+  fun witness(acc: List<TraitInst>, statement: PStmt): List<TraitInst>
+    ret match(statement)
+      (:PsLet(lType = declared: SClass)) => match(soleItem(findType(resolver, declared.scName)))
+        (:Found(fStmt = declaration: PsClass)) => fold(
+            declaration.cAllParents ?? List(), acc,
+            (inner, parent) => added(inner, genNames(declaration.cGens, List()), parent))
+        () => acc
+      () => acc
 
-fun isDropOf(c: SClass, dn) => c.scName == dn && exactly(c.scParams, 1)
-
-# PRE-LOWERING first-class instances: the pattern is the interface.
-fun tiDropsLoop(ts: List<PStmt>, dn, acc: List<TraitInst>) =>
-  fold(ts, acc, (a, x) => tiDropsLoopStep(a, x, dn))
-
-fun tiDropsLoopStep(a: List<TraitInst>, x: PStmt, dn) => match(x)
-  (ti: PsTraitInstance) => match(ti.tiPattern)
-    (c: SClass) => isDropOf(c, dn)
-      ? prepend(TraitInst(genNames(ti.tiGens, List()), c), a)
-      : a
-    (o: Spec) => a
-  (o2: PStmt) => a
-
-fun dLetsLoop(ts: List<PStmt>, dn, r, acc: List<TraitInst>) =>
-  fold(ts, acc, (a, x) => dLetsLoopStep(a, x, dn, r))
-
-fun dLetsLoopStep(a: List<TraitInst>, x: PStmt, dn, r) => match(x)
-  (let2: PsLet) => witnessDrops(let2, dn, r, a)
-  (o: PStmt) => a
-
-fun witnessDrops(let2: PsLet, dn, r,
-                 acc: List<TraitInst>): List<TraitInst> => match(let2.lType)
-  (dc: SClass) => match(soleItem(findType(r, dc.scName)))
-    (f: Found) => match(f.fStmt)
-      (cls: PsClass) => match(cls.cAllParents)
-        (ps: List<Spec>) => parentDrops(ps, dn,
-                                        genNames(cls.cGens, List()), acc)
-        ()               => acc
-      (o: PStmt)     => acc
-    ()         => acc
-  ()           => acc
-
-fun parentDrops(ps: List<Spec>, dn, names: List<String>, acc: List<TraitInst>) =>
-  fold(ps, acc, (a, x) => parentDropsStep(a, x, dn, names))
-
-fun parentDropsStep(a: List<TraitInst>, x: Spec, dn, names: List<String>) => match(x)
-  (pc: SClass) => isDropOf(pc, dn)
-    ? prepend(TraitInst(names, pc), a)
-    : a
-  (o: Spec) => a
-
-fun droppable(sp: Spec|None, wheres: List<Spec>, r,
-              insts: List<TraitInst>) => match(sp)
-  (s2: Spec) => carriesLinearity(s2, r) && droppableSpec(s2, wheres, r, insts)
-  ()         => false
+  ret fold(traitLets(resolver), fold(traitInstanceStmts(resolver), List<TraitInst>(), written), witness)
 
 # A placeholder is droppable iff the enclosing function itself declares
 # `where Drop<T>` for it. Any other type must instantiate some instance's
 # `T` — read with its own placeholders (an enclosing generic's `T` in a
 # `ListBuilder<T>`) as the real types they are where it is declared.
-fun droppableSpec(s2, wheres: List<Spec>, r,
-                  insts: List<TraitInst>) => match(s2)
-  (g2: SGeneric) => match(dropInterfaceName(r))
-    (dn: String) => whereDropsPlaceholder(wheres, dn, g2.sgName)
-    ()           => false
-  (o: Spec)      => instantiatesADrop(withOpaquePlaceholders(s2), insts, r)
+fun _droppable(inserter: _Inserter, spec: Spec|None, wheres: List<Spec>): Bool
+  fun dropsPlaceholder(placeholder: SGeneric, constraint: Spec): Bool
+    ret match(constraint)
+      (dropInterface: SClass) if dropInterface.scName == (inserter.dropName ?? "")
+          && exactly(dropInterface.scParams, 1) => match(head(dropInterface.scParams))
+        (named: SGeneric) => named.sgName == placeholder.sgName
+        () => false
+      () => false
 
-fun instantiatesADrop(wanted, insts: List<TraitInst>, r)
-  let u = uid(wanted)
-  ret u != "" && any(insts, (ti) => instantiatesDrop(ti, wanted, u, r))
+  fun instantiates(wanted: Spec, unique: String, known: TraitInst): Bool
+    ret match(head(known.tiIface.scParams))
+      (pattern: Spec) => match(patternBinding(pattern, wanted, known.tiParams, inserter.resolver))
+        (mapping: List<Binding>) => uid(substitute(pattern, mapping)) == unique
+        () => false
+      () => false
 
-fun instantiatesDrop(ti: TraitInst, wanted, u, r) => match(head(ti.tiIface.scParams))
-  (pattern: Spec) => match(patternBinding(pattern, wanted, ti.tiParams, r))
-    (m: List<Binding>) => uid(substitute(pattern, m)) == u
-    ()                 => false
-  ()              => false
+  fun dropsInstance(declared: Spec): Bool
+    let wanted = withOpaquePlaceholders(declared)
+    let unique = uid(wanted)
+    ret unique != "" && any(inserter.instances, (known) => instantiates(wanted, unique, known))
 
-fun whereDropsPlaceholder(ws: List<Spec>, dn,
-                                 name) => any(ws, (x) => whereDropsPlaceholderStep(x, dn, name))
+  ret match(spec)
+    (declared: Spec) if !carriesLinearity(declared, inserter.resolver) => false
+    (placeholder: SGeneric) => any(wheres, (constraint) => dropsPlaceholder(placeholder, constraint))
+    (declared: Spec) => dropsInstance(declared)
+    () => false
 
-fun whereDropsPlaceholderStep(x: Spec, dn, name) => match(x)
-  (wc: SClass) => wc.scName == dn && exactly(wc.scParams, 1)
-            && firstIsPlaceholder(wc.scParams, name)
-  (o: Spec) => false
+fun _eligible(inserter: _Inserter, variable: PsLet, wheres: List<Spec>): Bool
+  let bare = bareOfUnique(variable.lName)
+  ret !startsWith(bare, "_")
+      && bare != "this"
+      && !hasAttr(variable.lAttrs, "terminal")
+      && !isDeferredInit(variable)
+      && _droppable(inserter, variable.lType, wheres)
 
-fun firstIsPlaceholder(as2: List<Spec>, name) => match(head(as2))
-  (g2: SGeneric) => g2.sgName == name
-  ()             => false
 
-# ── the bottom-up rewrite ───────────────────────────────────────────────────
-# __rewrite_expr: children first (the walk is bottom-up), then a BLOCK appends
-# drops for its own unused droppable lets and a LAMBDA for its unused
-# droppable params. A nested FUNCTION does the same for its params — the port
-# drops there and Python's visit does not (a divergence kept, not levelled).
-# Every scope reads the enclosing function's `where` (an inner function has
-# none of its own; it inherits its owner's lexically).
+# ══ the bottom-up rewrite ═══════════════════════════════════════════════════
+# Children first (the walk is bottom-up), then a BLOCK drops its own unused
+# droppable lets, and a LAMBDA or nested FUNCTION its unused droppable
+# parameters. Every scope reads the enclosing function's `where`: an inner
+# function has none of its own; it inherits its owner's lexically.
 
-fun drExpr(x: PExpr, wheres: List<Spec>, r, insts: List<TraitInst>): DrE =>
-  walkExpr(x, emptyResolverGlobal, false,
-           Walk<Bool>((ch, _sc, e2) => drOwnExpr(e2, wheres, r, insts) |> (o) => (s = ch || o.deChanged, r = drIfChanged(o)),
-                      (ch, _sc, st) => drOwnStmt(st, wheres, r, insts) |> (o) => (s = ch || o.dsChanged2, r = drStmtIfChanged(o)),
-                      wkNoSpec<Bool>))
-  |> (o) => DrE(o.x, o.s)
+fun _rewriteFunction(inserter: _Inserter, function: PsFun): _Statement
+  if hasAttr(function.fAttrs, "foreign")
+    ret _Statement(function, false)
+  ret match(function.fBody)
+    (body: PExpr) => _withOwnParameters(
+        inserter, function, _rewriteExpression(inserter, body, function.fWheres), function.fWheres)
+    () => _Statement(function, false)
 
-fun drIfChanged(o: DrE): PExpr|None => o.deChanged ? o.deExpr : None
+# `body`, already rewritten, with the function's own parameters dropped or
+# balanced.
+fun _withOwnParameters(inserter: _Inserter, function: PsFun, body: _Expression, wheres: List<Spec>): _Statement
+  let own = _rewriteScope(inserter, flattenParams(function.fParams), body.value, wheres)
+  ret body.changed || own.changed ? _Statement(with function(fBody = own.value), true) : _Statement(function, false)
 
-fun drStmtIfChanged(o: DrS): PStmt|None => o.dsChanged2 ? o.dsStmt : None
+fun _rewriteExpression(inserter: _Inserter, expression: PExpr, wheres: List<Spec>): _Expression
+  fun replaced(changed: Bool, rewritten: _Expression): (s: Bool, r: PExpr|None)
+    ret (s = changed || rewritten.changed, r = rewritten.changed ? rewritten.value : None)
 
-fun drOwnExpr(x: PExpr, wheres: List<Spec>, r, insts: List<TraitInst>): DrE => match(x)
-  (bk: PeBlock)  => drBlockOwn(bk, wheres, r, insts)
-  (lm: PeLambda) => drParamsOwn(lm.lamParams, lm.lamBody, wheres, r, insts)
-    |> (o) => with o(deExpr = o.deChanged ? with lm(lamBody = o.deExpr) : lm)
-  (o: PExpr)     => DrE(x, false)
+  fun lambdaScope(literal: PeLambda): _Expression
+    let scope = _rewriteScope(inserter, flattenParams(literal.lamParams), literal.lamBody, wheres)
+    ret _Expression(with literal(lamBody = scope.value), scope.changed)
 
-fun drOwnStmt(st: PStmt, wheres: List<Spec>, r, insts: List<TraitInst>): DrS => match(st)
-  (f: PsFun) => match(f.fBody)
-    (b: PExpr) => hasAttr(f.fAttrs, "foreign")
-      ? DrS(st, false)
-      : drParamsOwn(f.fParams, b, wheres, r, insts)
-          |> (o) => DrS(o.deChanged ? with f(fBody = o.deExpr) : f, o.deChanged)
-    ()         => DrS(st, false)
-  (o: PStmt) => DrS(st, false)
+  fun expressions(changed: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+    ret match(node)
+      (block: PeBlock) => replaced(
+          changed, _rewriteScope(inserter, bindingLets(block.blockStmts, List()), block, wheres))
+      (literal: PeLambda) => replaced(changed, lambdaScope(literal))
+      () => (s = changed, r = None)
 
-# __rewrite_block: the block's OWN unused droppable lets drop at its exit.
-fun drBlockOwn(bk: PeBlock, wheres: List<Spec>, r, insts: List<TraitInst>): DrE
-  let lets = bindingLets(bk.blockStmts, List())
-  let referenced = referencedNames(bk, List())
-  let drops = unusedDroppable(lets, referenced, wheres, r, insts)
-  let dropped = isEmpty(drops) ? bk : withDrops(bk, drops)
-  let bal = drBalLoop(partiallyUsedDroppable(lets, referenced, wheres, r, insts),
-                      dropped, false)
-  ret with bal(deChanged = !isEmpty(drops) || bal.deChanged)
+  # A nested function is a function, so its parameters drop as a top-level
+  # one's do; its body is already rewritten.
+  fun statements(changed: Bool, _scope: Resolver, node: PStmt): (s: Bool, r: PStmt|None)
+    ret match(node)
+      (function: PsFun(fBody = body: PExpr)) if !hasAttr(function.fAttrs, "foreign") => _withOwnParameters(
+          inserter, function, _Expression(body, false), wheres)
+          |> (rewritten) => (s = changed || rewritten.changed, r = rewritten.changed ? rewritten.value : None)
+      () => (s = changed, r = None)
 
-# ── the drop candidates and the rewrite shape ───────────────────────────────
+  let walked = walkExpr(expression, emptyResolverGlobal, false, Walk<Bool>(expressions, statements, wkNoSpec<Bool>))
+  ret _Expression(walked.x, walked.s)
 
-fun unusedDroppable(lets: List<PStmt>, referenced: List<String>,
-                    wheres: List<Spec>, r,
-                    insts: List<TraitInst>) => udLoop(lets, referenced, wheres, r, insts, List())
+# The scope's own unused droppable bindings drop at its exit; partly used ones
+# are balanced path by path.
+fun _rewriteScope(inserter: _Inserter, bindings: List<PStmt>, body: PExpr, wheres: List<Spec>): _Expression
+  let referenced = Set(referencedNames(body, List()))
 
-fun udLoop(ls: List<PStmt>,
-            referenced: List<String>,
-            wheres: List<Spec>,
-            r,
-            insts: List<TraitInst>,
-            acc: List<PStmt>) =>
-  fold(ls, acc, (a, x) => udLoopStep(a, x, referenced, wheres, r, insts))
+  fun eligible(acc: List<PsLet>, binding: PStmt): List<PsLet>
+    ret match(binding)
+      (variable: PsLet) if _eligible(inserter, variable, wheres) => append(acc, variable)
+      () => acc
 
-fun udLoopStep(a: List<PStmt>, x: PStmt, referenced: List<String>, wheres: List<Spec>, r, insts: List<TraitInst>) => match(x)
-  (let2: PsLet) => isUnusedDroppable(let2, referenced, wheres, r, insts)
-    ? append(a, x)
-    : a
-  (o: PStmt) => a
+  let candidates = fold(bindings, List<PsLet>(), eligible)
+  let unused = filter(candidates, (variable) => !contains(referenced, variable.lName))
+  let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.lName))
+  let dropped = isEmpty(unused) ? _Expression(body, false) : _Expression(_withDrops(body, unused), true)
+  ret fold(partlyUsed, dropped, _balance)
 
-fun isUnusedDroppable(let2: PsLet, referenced: List<String>,
-                      wheres: List<Spec>, r,
-                      insts: List<TraitInst>) => !contains(referenced, let2.lName)
-    && eligibleDroppable(let2, wheres, r, insts)
+# A block's statements and value; any other expression is a value alone.
+fun _blockParts(body: PExpr): (statements: List<PStmt>, value: PExpr)
+  ret match(body)
+    (block: PeBlock) => (statements = block.blockStmts, value = block.blockValue)
+    () => (statements = List<PStmt>(), value = body)
 
-fun eligibleDroppable(let2: PsLet, wheres: List<Spec>, r,
-                      insts: List<TraitInst>) => !startsWith(bareOfUnique(let2.lName), "_")
-    && bareOfUnique(let2.lName) != "this"
-    && !hasAttr(let2.lAttrs, "terminal")
-    && !hasAttr(let2.lAttrs, "lazy")
-    && !hasAttr(let2.lAttrs, "future")
-    && droppable(let2.lType, wheres, r, insts)
-
-fun partiallyUsedDroppable(lets: List<PStmt>, referenced: List<String>,
-                           wheres: List<Spec>, r,
-                           insts: List<TraitInst>)
-  ret puLoop(lets, referenced, wheres, r, insts, List())
-
-fun puLoop(ls: List<PStmt>,
-            referenced: List<String>,
-            wheres: List<Spec>,
-            r,
-            insts: List<TraitInst>,
-            acc: List<PStmt>) =>
-  fold(ls, acc, (a, x) => puLoopStep(a, x, referenced, wheres, r, insts))
-
-fun puLoopStep(a: List<PStmt>, x: PStmt, referenced: List<String>, wheres: List<Spec>, r, insts: List<TraitInst>) => match(x)
-  (let2: PsLet) => contains(referenced, let2.lName)
-             && eligibleDroppable(let2, wheres, r, insts)
-    ? append(a, x)
-    : a
-  (o: PStmt) => a
-
-# `body` extended so each drop releases at scope exit: value computed FIRST
-# (a derived view of a dropped handle drains before the close), then the
-# drops, then the saved value is the result.
-fun withDrops(body: PExpr, drops: List<PStmt>): PExpr
-  let lr = body.peLine
-  let keep = "$drop_keep@" + hash6(lr.plFile, lr.plLine, lr.plCol)
-  let stmts0 = blockStmtsOf2(body)
-  let value0 = blockValueOf(body)
-  # Order is the whole point here: the body's own statements, then the let
-  # that saves its value, then the drop calls.
-  let stmts = concat(
-      append(stmts0,
-           PsLet(lr, keep, List(), List(), None,
-                 value0, "", List(), inventedAt(lr))),
-      dropCalls(drops, List()))
-  ret PeBlock(lr, stmts, PeName(lr, keep, List()), "")
-
-fun blockStmtsOf2(body) => match(body)
-  (bk: PeBlock) => bk.blockStmts
-  (o: PExpr)    => List()
-
-fun blockValueOf(body) => match(body)
-  (bk: PeBlock) => bk.blockValue
-  (o: PExpr)    => body
-
-fun dropCalls(ds: List<PStmt>, acc: List<PStmt>) =>
-  fold(ds, acc, dropCallsStep)
-
-fun dropCallsStep(a: List<PStmt>, x: PStmt) => match(x)
-  (let2: PsLet) => append(a, dropCall(let2))
-  (o: PStmt) => a
-
-# ── path-level balancing ────────────────────────────────────────────────────
-# A droppable binding referenced on SOME paths gets a drop on each abandoning
-# path, so every path consumes it exactly once (the linearity checker's merge
-# rule). Anything outside that shape — double use, a reference under a lambda,
-# nested fn or match guard — bails out (ok=false), keeping the checker's error.
-
-class [final] DrBx(bxExpr: PExpr, bxDid: Bool, bxOk: Bool)
-class [final] DrBi(biStmt: PStmt, biDid: Bool, biOk: Bool)
-class [final] DrBs(bsStmts: List<PStmt>, bsValue: PExpr|None, bsDid: Bool,
-                   bsOk: Bool)
-
-fun drBalLoop(ls: List<PStmt>, body, changed) =>
-  fold(ls, (body = body, changed = changed), drBalLoopStep)
-    |> (r) => DrE(r.body, r.changed)
-
-fun drBalLoopStep(st: (body: PExpr, changed: Bool), x: PStmt) => match(x)
-  (let2: PsLet) => drBalance(st.body, let2)
-    |> (o) => (body = o.deExpr, changed = st.changed || o.deChanged)
-  (o: PStmt) => (body = st.body, changed = st.changed)
-
-# A block binding exists from its declaring statement on: a path that leaves
-# before it (an early `ret`) never held it, so the accounting starts after it
-# and the statements up to it pass through. A parameter has no declaring
-# statement — it is held from the top.
-fun drBalance(body: PExpr, let2: PsLet)
-  let stmts = blockStmtsOf2(body)
-  let start = drBindingEnd(stmts, let2.lName, 1)
-  let out = drEnsureStmts(drop(stmts, start), blockValueOf(body),
-                          false, false, let2, take(stmts, start), false)
-  if !out.bsOk || !out.bsDid
-    ret DrE(body, false)
-  ret match(out.bsValue)
-    (v: PExpr) => DrE(PeBlock(body.peLine, out.bsStmts, v, ""), true)
-    ()         => DrE(body, false)
-
-fun drBail() => DrBs(List(), None, false, false)
-
-# One past the index of the statement that binds `name`, or 0 when none does.
-fun drBindingEnd(ss: List<PStmt>, name: String, at: Int): Int =>
-  match(findIndex(ss, (s) => any(bindingLets(list1(s), List()), (b) => drLetName(b) == name)))
-    (k: Int) => at + k
-    ()       => 0
-
-fun drLetName(st: PStmt) => match(st)
-  (let2: PsLet) => let2.lName
-  (o: PStmt)    => ""
-
-fun drRefs(x, name: String): Bool => contains(referencedNames(x, List()), name)
-
-fun drRefsOpt(x: PExpr|None, name: String) => match(x)
-  (e2: PExpr) => drRefs(e2, name)
-  ()          => false
-
-fun drRefsStmt(st, name: String): Bool => contains(referencedInStmt(st, List()), name)
-
-fun drRefsAny(ss: List<PStmt>, name: String) => any(ss, (x) => drRefsStmt(x, name))
-
-fun oneDrop(let2: PsLet): List<PStmt> => prepend(let2, List())
-
-# Path accounting through a statement list. `tail2` says the caller's
-# continuation consumes on fall-through; every path must total exactly one.
-fun drEnsureStmts(ss: List<PStmt>, value, tail2, consumed, let2: PsLet, acc, did) => match(head(ss))
-  (v: PStmt) => match(v)
-    (rt: PsRet) => drEnsureRet(rt, dropOne(ss), value, consumed, let2, acc, did)
-    (i2: PsIf)  => drEnsureIfStep(i2, dropOne(ss), value, tail2, consumed, let2, acc, did)
-    (o: PStmt)  => drEnsurePlain(v, dropOne(ss), value, tail2, consumed, let2, acc, did)
-  () => drEnsureEnd(value, tail2, consumed, let2, acc, did)
-
-fun drEnsurePlain(st, rest, value,
-                  tail2: Bool, consumed: Bool, let2: PsLet,
-                  acc: List<PStmt>, did): DrBs
-  if !drRefsStmt(st, let2.lName)
-    ret drEnsureStmts(rest, value, tail2, consumed, let2,
-                      append(acc, st), did)
-  if consumed
-    ret drBail()
-  let fs = drFixStmt(st, let2)
-  if !fs.biOk
-    ret drBail()
-  ret drEnsureStmts(rest, value, tail2, true, let2,
-                    append(acc, fs.biStmt), did || fs.biDid)
-
-# This path exits the function here; the tail never runs. Anything after the
-# `ret` is unreachable and kept as-is.
-fun drEnsureRet(rt: PsRet, rest, value,
-                consumed: Bool, let2: PsLet,
-                acc: List<PStmt>, did: Bool): DrBs
-  let r2 = drRefs(rt.retValue, let2.lName)
-  let need = 1 - (consumed ? 1 : 0) - (r2 ? 1 : 0)
-  if need < 0
-    ret drBail()
-  let fx = r2 ? drFixExpr(rt.retValue, let2) : DrBx(rt.retValue, false, true)
-  if !fx.bxOk
-    ret drBail()
-  let nv = need == 1 ? withDrops(fx.bxExpr, oneDrop(let2)) : fx.bxExpr
-  ret DrBs(drCopyRestB(rest, append(acc,
-                                with rt(retValue = nv))),
-           value, did || fx.bxDid || need == 1, true)
-
-fun drCopyRestB(ss: List<PStmt>, acc: List<PStmt>) =>
-  fold(ss, acc, append)
-
-fun drEnsureIfStep(i2: PsIf, rest, value,
-                   tail2: Bool, consumed: Bool, let2: PsLet,
-                   acc: List<PStmt>, did: Bool): DrBs
-  let later = drRefsAny(rest, let2.lName) || drRefsOpt(value, let2.lName)
-              || tail2
-  let fi = drEnsureIf(i2, consumed, later, let2)
-  if !fi.biOk
-    ret drBail()
-  # Falling branches were made to consume exactly when nothing before or
-  # after this `if` does; a both-terminating `if` never falls through.
-  let bothTerm = blockTerminates(i2.ifTrue) && blockTerminates(i2.ifFalse)
-  let consumed2 = bothTerm ? consumed : (consumed || !later)
-  ret drEnsureStmts(rest, value, tail2, consumed2, let2,
-                    append(acc, fi.biStmt), did || fi.biDid)
-
-fun drEnsureIf(i2: PsIf, consumed, later, let2: PsLet)
-  let name = let2.lName
-  if drRefs(i2.ifCond, name)
-    ret drEnsureIfCond(i2, consumed, later, let2)
-  let tb = drEnsureBranch(i2.ifTrue, consumed, later, let2)
-  if !tb.bsOk
-    ret DrBi(i2, false, false)
-  let fb = drEnsureBranch(i2.ifFalse, consumed, later, let2)
-  if !fb.bsOk
-    ret DrBi(i2, false, false)
-  ret DrBi(with i2(ifTrue = tb.bsStmts, ifFalse = fb.bsStmts),
-           tb.bsDid || fb.bsDid, true)
-
-# The condition consumed it; any branch re-use is the checker's error.
-fun drEnsureIfCond(i2: PsIf, consumed, later, let2: PsLet)
-  let name = let2.lName
-  if consumed || later || drRefsAny(i2.ifTrue, name)
-     || drRefsAny(i2.ifFalse, name)
-    ret DrBi(i2, false, false)
-  let fx = drFixExpr(i2.ifCond, let2)
-  if !fx.bxOk
-    ret DrBi(i2, false, false)
-  ret DrBi(with i2(ifCond = fx.bxExpr), fx.bxDid,
-           true)
-
-fun drEnsureBranch(blk, consumed, later,
-                   let2: PsLet)
-  let term = blockTerminates(blk)
-  # A terminating branch never reaches the tail; a falling one does.
-  let need = 1 - (consumed ? 1 : 0) - (term || !later ? 0 : 1)
-  if need < 0
-    ret drBail()
-  if need == 0
-    ret drRefsAny(blk, let2.lName)
-      ? drBail()
-      : DrBs(blk, None, false, true)
-  ret drEnsureStmts(blk, None, false, false, let2, List(),
-                    false)
-
-fun drEnsureEnd(value: PExpr|None, tail2, consumed, let2: PsLet,
-                acc, did)
-  let vr = drRefsOpt(value, let2.lName)
-  let need = 1 - (consumed ? 1 : 0) - (vr ? 1 : 0) - (tail2 ? 1 : 0)
-  if need < 0
-    ret drBail()
-  ret match(value)
-    (v: PExpr) => drEnsureEndValue(v, vr, need, let2, acc, did)
-    ()         => need == 1
-      ? DrBs(append(acc, dropCall(let2)), None, true, true)
-      : DrBs(acc, None, did, true)
-
-fun drEnsureEndValue(v, vr: Bool, need, let2: PsLet,
-                     acc: List<PStmt>, did: Bool): DrBs
-  let fx = vr ? drFixExpr(v, let2) : DrBx(v, false, true)
-  if !fx.bxOk
-    ret drBail()
-  # Scope-exit timing: the value is computed FIRST, then the drop.
-  let nv = need == 1 ? withDrops(fx.bxExpr, oneDrop(let2)) : fx.bxExpr
-  ret DrBs(acc, nv, did || fx.bxDid || need == 1, true)
-
-# ── divergence inside an expression ─────────────────────────────────────────
-# fix_expr / fix_stmt: one callback over the subtree. Bottom-up, so a fixed
-# inner branch counts as consumption for its parent. A shape outside the rule
-# — a reference under a lambda or nested function (a capture), a guard, a
-# branch re-using what its condition consumed — bails (ok = false), and the
-# caller keeps the checker's error.
-
-class [final] DrFix(fxDid: Bool, fxOk: Bool)
-
-fun drFixWalk(let2: PsLet): Walk<DrFix> =>
-  Walk<DrFix>((st, _sc, x) => st.fxOk ? drFixOne(st, x, let2) : (s = st, r = None),
-              (st, _sc, s2) => st.fxOk ? drFixCapture(st, s2, let2) : (s = st, r = None),
-              wkNoSpec<DrFix>)
-
-fun drFixExpr(x: PExpr, let2: PsLet): DrBx =>
-  walkExpr(x, emptyResolverGlobal, DrFix(false, true), drFixWalk(let2))
-  |> (o) => DrBx(o.x, o.s.fxDid, o.s.fxOk)
-
-fun drFixStmt(st: PStmt, let2: PsLet): DrBi =>
-  walkStmt(st, emptyResolverGlobal, DrFix(false, true), drFixWalk(let2))
-  |> (o) => DrBi(o.x, o.s.fxDid, o.s.fxOk)
-
-fun drFixCapture(st: DrFix, s2: PStmt, let2: PsLet): (s: DrFix, r: PStmt|None) => match(s2)
-  (f: PsFun) => (s = drRefsStmt(f, let2.lName) ? DrFix(false, false) : st, r = None)
-  (o: PStmt) => (s = st, r = None)
-
-fun drFixOne(st: DrFix, x: PExpr, let2: PsLet): (s: DrFix, r: PExpr|None) => match(x)
-  (lm: PeLambda)  => (s = drRefs(lm, let2.lName) ? DrFix(false, false) : st, r = None)
-  (te: PeTernary) => drFixTernary(st, te, let2)
-  (mt: PeMatch)   => drFixMatch(st, mt, let2)
-  (o: PExpr)      => (s = st, r = None)
-
-fun drFixBail(): (s: DrFix, r: PExpr|None) => (s = DrFix(false, false), r = None)
-
-fun drFixDid(st: DrFix, x: PExpr): (s: DrFix, r: PExpr|None) => (s = DrFix(true, st.fxOk), r = x)
-
-fun drFixTernary(st: DrFix, te: PeTernary, let2: PsLet): (s: DrFix, r: PExpr|None)
-  let name = let2.lName
-  let tr = drRefs(te.trueResult, name)
-  let fr = drRefs(te.falseResult, name)
-  # The condition consumed it; branch re-use is the checker's error.
-  if drRefs(te.condition, name)
-    ret tr || fr ? drFixBail() : (s = st, r = None)
-  if tr == fr
-    ret (s = st, r = None)
-  ret tr
-    ? drFixDid(st, with te(falseResult = withDrops(te.falseResult, oneDrop(let2))))
-    : drFixDid(st, with te(trueResult = withDrops(te.trueResult, oneDrop(let2))))
-
-fun drFixMatch(st: DrFix, mt: PeMatch, let2: PsLet): (s: DrFix, r: PExpr|None)
-  let name = let2.lName
-  # A guard runs on fall-through paths too; keep the checker's error.
-  if any(mt.arms, (a) => drRefsOpt(a.armGuard, name))
-    ret drFixBail()
-  if drRefs(mt.subject, name)
-    ret any(mt.arms, (a) => drRefs(a.armBody, name)) ? drFixBail() : (s = st, r = None)
-  if all(mt.arms, (a) => drRefs(a.armBody, name)) || !any(mt.arms, (a) => drRefs(a.armBody, name))
-    ret (s = st, r = None)
-  ret drFixDid(st, with mt(arms = map(mt.arms, (a) => drRefs(a.armBody, name)
-                                        ? a
-                                        : with a(armBody = withDrops(a.armBody, oneDrop(let2))))))
+# `body` extended so each drop releases at scope exit: the value computed
+# FIRST (a derived view of a dropped handle drains before the close), then
+# the drops, then the saved value is the result.
+fun _withDrops(body: PExpr, drops: List<PsLet>): PExpr
+  let line = body.peLine
+  let keep = "$drop_keep@" + hash6(line.plFile, line.plLine, line.plCol)
+  let parts = _blockParts(body)
+  let saved = PsLet(line, keep, List(), List(), None, parts.value, "", List(), inventedAt(line))
+  ret PeBlock(line, concat(append(parts.statements, saved), map(drops, _dropCall)), PeName(line, keep, List()), "")
 
 # A plain `drop(x)`: a concrete binding resolves through the type's
-# `instance [ambient]`; a `[linear] T` binding through the enclosing fn's
-# `where Drop<T>`.
-fun dropCall(let2: PsLet)
-  ret PsAction(let2.psLine, PeCall(let2.psLine, PeName(let2.psLine, "drop", List()),
-                      PeTuple(let2.psLine, prepend(madeEntry("", false,
-                                             PeName(let2.psLine, let2.lName, List())), List())), None))
+# `instance [ambient]`; a `[linear] T` binding through the enclosing
+# function's `where Drop<T>`.
+fun _dropCall(variable: PsLet): PStmt
+  let line = variable.psLine
+  let argument = madeEntry("", false, PeName(line, variable.lName, List()))
+  ret PsAction(line, PeCall(line, PeName(line, "drop", List()), PeTuple(line, List(argument)), None))
+
+
+# ══ path-level balancing ════════════════════════════════════════════════════
+# A droppable binding referenced on SOME paths gets a drop on each abandoning
+# path, so every path consumes it exactly once (the linearity checker's merge
+# rule). A shape outside that rule answers None (Python raises _Bail) and the
+# body is kept, with the checker's error.
+
+fun _refers(node: PExpr, name: String): Bool
+  ret contains(referencedNames(node, List()), name)
+
+fun _refersOption(node: PExpr|None, name: String): Bool
+  ret match(node)
+    (present: PExpr) => _refers(present, name)
+    () => false
+
+fun _refersStatement(node: PStmt, name: String): Bool
+  ret contains(referencedInStmt(node, List()), name)
+
+fun _refersAny(statements: List<PStmt>, name: String): Bool
+  ret any(statements, (statement) => _refersStatement(statement, name))
+
+# One path's statements so far, whether it has consumed the binding, and
+# whether any drop went in.
+class [final] _Path(done: List<PStmt>, consumed: Bool, did: Bool)
+# A balanced statement list and its value.
+class [final] _Balanced(statements: List<PStmt>, value: PExpr|None, did: Bool)
+
+fun _balance(body: _Expression, variable: PsLet): _Expression
+  let parts = _blockParts(body.value)
+
+  fun declares(statement: PStmt): Bool
+    ret any(bindingLets(List(statement), List()), (binding) => stmtName(binding) == variable.lName)
+
+  # A block binding exists from its declaring statement on: a path that
+  # leaves before it (an early `ret`) never held it, so the accounting starts
+  # after it. A parameter has no declaring statement — it is held from the
+  # top.
+  let start = match(findIndex(parts.statements, declares))
+    (index: Int) => index + 1
+    () => 0
+  let path = _Path(take(parts.statements, start), false, false)
+  ret match(_ensureStatements(drop(parts.statements, start), parts.value, false, variable, path))
+    (balanced: _Balanced(did = *true, value = result: PExpr)) => _Expression(
+        PeBlock(body.value.peLine, balanced.statements, result, ""), true)
+    () => body
+
+# Path accounting through a statement list. `continues` says the caller's
+# continuation consumes on fall-through; every path must total exactly one.
+fun _ensureStatements(statements: List<PStmt>, value: PExpr|None, continues: Bool, variable: PsLet,
+    path: _Path): _Balanced|None
+  let rest = dropOne(statements)
+  ret match(head(statements))
+    (returned: PsRet) => _ensureReturn(returned, rest, value, variable, path)
+    (branch: PsIf) => _ensureIfStatement(branch, rest, value, continues, variable, path)
+    (statement: PStmt) => _ensurePlain(statement, rest, value, continues, variable, path)
+    () => _ensureEnd(value, continues, variable, path)
+
+fun _ensurePlain(statement: PStmt, rest: List<PStmt>, value: PExpr|None, continues: Bool, variable: PsLet,
+    path: _Path): _Balanced|None
+  if !_refersStatement(statement, variable.lName)
+    ret _ensureStatements(rest, value, continues, variable, with path(done = append(path.done, statement)))
+  if path.consumed
+    ret None
+  ret _fixStatement(statement, variable)
+      ?> (fixed: _FixedStatement) => _ensureStatements(
+          rest, value, continues, variable, _Path(append(path.done, fixed.value), true, path.did || fixed.did))
+
+# This path exits the function here; the continuation never runs. Anything
+# after the `ret` is unreachable and kept as it is.
+fun _ensureReturn(returned: PsRet, rest: List<PStmt>, value: PExpr|None, variable: PsLet, path: _Path): _Balanced|None
+  let refers = _refers(returned.retValue, variable.lName)
+  let need = 1 - (path.consumed ? 1 : 0) - (refers ? 1 : 0)
+  if need < 0
+    ret None
+
+  fun ended(fixed: _FixedExpression): _Balanced
+    let result = need == 1 ? _withDrops(fixed.value, List(variable)) : fixed.value
+    ret _Balanced(
+        concat(append(path.done, with returned(retValue = result)), rest), value, path.did || fixed.did || need == 1)
+
+  if !refers
+    ret ended(_FixedExpression(returned.retValue, false))
+  ret _fixExpression(returned.retValue, variable) ?> (fixed: _FixedExpression) => ended(fixed)
+
+fun _ensureIfStatement(branch: PsIf, rest: List<PStmt>, value: PExpr|None, continues: Bool, variable: PsLet,
+    path: _Path): _Balanced|None
+  let later = _refersAny(rest, variable.lName) || _refersOption(value, variable.lName) || continues
+  # Falling branches were made to consume exactly when nothing before or after
+  # this `if` does; an `if` whose branches both terminate never falls through.
+  let terminates = blockTerminates(branch.ifTrue) && blockTerminates(branch.ifFalse)
+  let consumed = terminates ? path.consumed : path.consumed || !later
+  ret _ensureIf(branch, path.consumed, later, variable)
+      ?> (fixed: _FixedStatement) => _ensureStatements(
+          rest, value, continues, variable, _Path(append(path.done, fixed.value), consumed, path.did || fixed.did))
+
+fun _ensureIf(branch: PsIf, consumed: Bool, later: Bool, variable: PsLet): _FixedStatement|None
+  let name = variable.lName
+
+  # A terminating branch never reaches the continuation; a falling one does.
+  fun ensured(block: List<PStmt>): _Balanced|None
+    let need = 1 - (consumed ? 1 : 0) - (blockTerminates(block) || !later ? 0 : 1)
+    if need < 0
+      ret None
+    if need == 0
+      ret _refersAny(block, name) ? None : _Balanced(block, None, false)
+    ret _ensureStatements(block, None, false, variable, _Path(List(), false, false))
+
+  # The condition consumed it; any branch re-use is the checker's error.
+  if _refers(branch.ifCond, name)
+    if consumed || later || _refersAny(branch.ifTrue, name) || _refersAny(branch.ifFalse, name)
+      ret None
+    ret _fixExpression(branch.ifCond, variable)
+        ?> (fixed: _FixedExpression) => _FixedStatement(with branch(ifCond = fixed.value), fixed.did)
+  ret match(ensured(branch.ifTrue), ensured(branch.ifFalse))
+    (whenTrue: _Balanced, whenFalse: _Balanced) => _FixedStatement(
+        with branch(ifTrue = whenTrue.statements, ifFalse = whenFalse.statements), whenTrue.did || whenFalse.did)
+    () => None
+
+fun _ensureEnd(value: PExpr|None, continues: Bool, variable: PsLet, path: _Path): _Balanced|None
+  let refers = _refersOption(value, variable.lName)
+  let need = 1 - (path.consumed ? 1 : 0) - (refers ? 1 : 0) - (continues ? 1 : 0)
+  if need < 0
+    ret None
+
+  # Scope-exit timing: the value is computed FIRST, then the drop.
+  fun ended(fixed: _FixedExpression): _Balanced
+    ret _Balanced(
+        path.done, need == 1 ? _withDrops(fixed.value, List(variable)) : fixed.value,
+        path.did || fixed.did || need == 1)
+
+  ret match(value)
+    (present: PExpr) if refers => _fixExpression(present, variable) ?> (fixed: _FixedExpression) => ended(fixed)
+    (present: PExpr) => ended(_FixedExpression(present, false))
+    () =>
+        need == 1 ? _Balanced(append(path.done, _dropCall(variable)), None, true) : _Balanced(path.done, None, path.did)
+
+
+# ── divergence inside an expression ─────────────────────────────────────────
+# Python's fix_expr and fix_stmt: one callback over the subtree. Bottom-up, so
+# a fixed inner branch counts as consumption for its parent. A reference
+# under a lambda or nested function (a capture), a guard, or a branch re-using
+# what its condition consumed does not fit.
+
+class [final] _FixedExpression(value: PExpr, did: Bool)
+class [final] _FixedStatement(value: PStmt, did: Bool)
+# The walk's state: whether a drop went in, and whether the shape still fits.
+class [final] _Fixing(did: Bool, fits: Bool)
+
+fun _fixExpression(expression: PExpr, variable: PsLet): _FixedExpression|None
+  let walked = walkExpr(expression, emptyResolverGlobal, _Fixing(false, true), _fixing(variable))
+  ret walked.s.fits ? _FixedExpression(walked.x, walked.s.did) : None
+
+fun _fixStatement(statement: PStmt, variable: PsLet): _FixedStatement|None
+  let walked = walkStmt(statement, emptyResolverGlobal, _Fixing(false, true), _fixing(variable))
+  ret walked.s.fits ? _FixedStatement(walked.x, walked.s.did) : None
+
+fun _fixing(variable: PsLet): Walk<_Fixing>
+  let name = variable.lName
+
+  fun unchanged(state: _Fixing): (s: _Fixing, r: PExpr|None)
+    ret (s = state, r = None)
+
+  fun misfit(): (s: _Fixing, r: PExpr|None)
+    ret (s = _Fixing(false, false), r = None)
+
+  fun dropped(state: _Fixing, node: PExpr): (s: _Fixing, r: PExpr|None)
+    ret (s = with state(did = true), r = node)
+
+  fun withDrop(node: PExpr): PExpr
+    ret _withDrops(node, List(variable))
+
+  fun ternary(state: _Fixing, choice: PeTernary): (s: _Fixing, r: PExpr|None)
+    let whenTrue = _refers(choice.trueResult, name)
+    let whenFalse = _refers(choice.falseResult, name)
+    # The condition consumed it; branch re-use is the checker's error.
+    if _refers(choice.condition, name)
+      ret whenTrue || whenFalse ? misfit() : unchanged(state)
+    if whenTrue == whenFalse
+      ret unchanged(state)
+    ret whenTrue ? dropped(state, with choice(falseResult = withDrop(choice.falseResult)))
+        : dropped(state, with choice(trueResult = withDrop(choice.trueResult)))
+
+  fun consuming(arm: PArm): Bool
+    ret _refers(arm.armBody, name)
+
+  fun matched(state: _Fixing, choice: PeMatch): (s: _Fixing, r: PExpr|None)
+    # A guard runs on fall-through paths too; keep the checker's error.
+    if any(choice.arms, (arm) => _refersOption(arm.armGuard, name))
+      ret misfit()
+    if _refers(choice.subject, name)
+      ret any(choice.arms, consuming) ? misfit() : unchanged(state)
+    if all(choice.arms, consuming) || !any(choice.arms, consuming)
+      ret unchanged(state)
+    ret dropped(
+        state,
+        with choice(arms = map(choice.arms, (arm) => consuming(arm) ? arm : with arm(armBody = withDrop(arm.armBody)))))
+
+  fun expressions(state: _Fixing, _scope: Resolver, node: PExpr): (s: _Fixing, r: PExpr|None)
+    if !state.fits
+      ret unchanged(state)
+    ret match(node)
+      (literal: PeLambda) if _refers(literal, name) => misfit()
+      (choice: PeTernary) => ternary(state, choice)
+      (choice: PeMatch) => matched(state, choice)
+      () => unchanged(state)
+
+  fun statements(state: _Fixing, _scope: Resolver, node: PStmt): (s: _Fixing, r: PStmt|None)
+    ret match(node)
+      (function: PsFun) if state.fits && _refersStatement(function, name) => (s = _Fixing(false, false), r = None)
+      () => (s = state, r = None)
+
+  ret Walk<_Fixing>(expressions, statements, wkNoSpec<_Fixing>)

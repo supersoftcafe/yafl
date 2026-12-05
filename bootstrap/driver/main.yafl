@@ -18,6 +18,7 @@ import Bootstrap::Frontend
 import Bootstrap::Lower::Ast
 import Bootstrap::Lower::Ast::BlockExits
 import Bootstrap::Lower::Ast::Constants
+import Bootstrap::Lower::Ast::Drops
 import Bootstrap::Lower::Ast::FieldNames
 import Bootstrap::Lower::Ast::Hashed
 import Bootstrap::Lower::Ast::HoistNested
@@ -377,7 +378,7 @@ fun checkMode(text, enabledWarnings: Set<String>): (out: String, code: Int) => m
 fun checkOutput(stmts0: List<PStmt>, enabledWarnings: Set<String>): String
   let lowered = lowerLambdaGlobals(stmts0)
   let d0 = insertDrops(lowered, rootResolver(lowered))
-  ret match(d0.dsChanged ? converge(d0.dsStmts) : CvOk(d0.dsStmts, 0))
+  ret match(d0.changed ? converge(d0.statements) : CvOk(d0.statements, 0))
     (ok: CvOk)      => checkedOutput(ok.cvStatements, enabledWarnings)
     (dv: CvDiverged) => printedDiagnostics(dv.cvErrs)
 
@@ -405,7 +406,7 @@ fun genericsMode(text): (out: String, code: Int) => match(parseProgram(text, "x"
 fun genericsOutput(stmts0: List<PStmt>): (out: String, code: Int)
   let lowered = lowerLambdaGlobals(stmts0)
   let d0 = insertDrops(lowered, rootResolver(lowered))
-  ret match(d0.dsChanged ? converge(d0.dsStmts) : CvOk(d0.dsStmts, 0))
+  ret match(d0.changed ? converge(d0.statements) : CvOk(d0.statements, 0))
     (ok: CvOk)       => genericsDump(ok.cvStatements)
     (dv: CvDiverged) => (printedDiagnostics(dv.cvErrs), 2)
 
@@ -470,7 +471,7 @@ fun postmonoRes(text): PmRes => match(parseMulti(text))
 fun postmonoRes2(stmts0: List<PStmt>): PmRes
   let lowered = lowerLambdaGlobals(stmts0)
   let d0 = insertDrops(lowered, rootResolver(lowered))
-  ret match(d0.dsChanged ? converge(d0.dsStmts) : CvOk(d0.dsStmts, 0))
+  ret match(d0.changed ? converge(d0.statements) : CvOk(d0.statements, 0))
     (ok: CvOk)       => postmonoRes3(ok.cvStatements)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
@@ -693,7 +694,7 @@ fun checkedLayer(stmts: List<PStmt>, base: RRoot|None, enabledWarnings: Set<Stri
                  wholeProgram: Bool): Analysis
   let lowered = lowerLambdaGlobals(stmts)
   let d0 = insertDrops(lowered, rootResolver(lowered, base))
-  ret match(d0.dsChanged ? converge(d0.dsStmts, base) : CvOk(d0.dsStmts, 0))
+  ret match(d0.changed ? converge(d0.statements, base) : CvOk(d0.statements, 0))
     (ok: CvOk)       => checkedProgram(ok.cvStatements, base, enabledWarnings, wholeProgram)
     (dv: CvDiverged) => AnFailed(dv.cvErrs, noErrs(), 2)
 
