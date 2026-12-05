@@ -14,36 +14,39 @@
 # resolution discard the candidate that was going to win, one pass before its
 # types resolved. Every rule below returns None the moment it meets something
 # unresolved, and the combinators propagate it.
-namespace Bootstrap::Types
+namespace Bootstrap::Types::Assignability
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Resolve
-
-
+import Bootstrap::Types::CompileTypes
 
 # `Bool|None` IS the three-valued answer — None means undecided.
-typealias Tri : Bool|None
+typealias Tri: Bool|None
 
-fun triTrue(x: Tri) => match(x)
-  (b: Bool) => b
-  ()        => false
+fun triTrue(x: Tri)
+  ret match(x)
+    (b: Bool) => b
+    () => false
 
-fun triFalse(x: Tri) => match(x)
-  (b: Bool) => !b
-  ()        => false
+fun triFalse(x: Tri)
+  ret match(x)
+    (b: Bool) => !b
+    () => false
+
 
 # ── the entry point ─────────────────────────────────────────────────────────
 # trivially_assignable_equals: the 1-tuple unwrap and the union-on-the-right
 # decomposition happen HERE, before the left type's own rule sees anything.
 
-fun assignableEq(r, left: Spec|None, right: Spec|None) => match(left, right)
-  (l: Spec, rt: Spec) => assignableEqBoth(r, l, rt)
-  ()                  => None
+fun assignableEq(r, left: Spec|None, right: Spec|None)
+  ret match(left, right)
+    (l: Spec, rt: Spec) => _assignableEqBoth(r, l, rt)
+    () => None
 
-fun assignableEqBoth(r, left, right)
+fun _assignableEqBoth(r, left, right)
   # The empty type (a leafless enum — Never) is the BOTTOM type: it has no
   # values, so a Never-typed expression fits anywhere.
   if isNever(right)
@@ -57,78 +60,77 @@ fun assignableEqBoth(r, left, right)
   # A 1-tuple IS its element (recursively). The unwrap must be SYMMETRIC: if
   # either side is a 1-tuple whose entry type is unknown, the comparison is
   # undecided — unwrapping only the known side yields a spurious mismatch.
-  let lu = unwrapOne(left)
-  let ru = unwrapOne(right)
+  let lu = _unwrapOne(left)
+  let ru = _unwrapOne(right)
   ret match(lu, ru)
-    (l: Spec, rt: Spec) => assignableUnwrapped(r, l, rt)
-    ()                  => None
+    (l: Spec, rt: Spec) => _assignableUnwrapped(r, l, rt)
+    () => None
 
-fun assignableUnwrapped(r, left, right)
+fun _assignableUnwrapped(r, left, right)
   # Set semantics of a union VALUE: it is ONE of its members, so a union on the
   # right is assignable iff EVERY member is. (A union on the LEFT keeps its own
   # memberwise rule, below.)
-  ret isUnion(right) && !isUnion(left)
-    ? allMembersAssignable(r, left, unionMembers(right))
-    : assignableFrom(r, left, right)
+  ret isUnion(right) && !isUnion(left) ? _allMembersAssignable(r, left, unionMembers(right))
+      : assignableFrom(r, left, right)
 
-fun allMembersAssignable(r, left: Spec, members: List<Spec>)
-  ret memberLoop(members, r, left, false)
+fun _allMembersAssignable(r, left: Spec, members: List<Spec>) => _memberLoop(members, r, left, false)
 
-fun [tail] memberLoop(ms: List<Spec>, r, left: Spec, sawUnknown) => match(head(ms))
-  (m: Spec) => assignableEq(r, left, m)
-    |> (res) => triFalse(res)
-      ? false
-      : memberLoop(dropOne(ms), r, left, sawUnknown || !triTrue(res))
-  ()        => sawUnknown ? None : true
+fun [tail] _memberLoop(ms: List<Spec>, r, left: Spec, sawUnknown)
+  ret match(head(ms))
+    (m: Spec) => assignableEq(r, left, m)
+        |> (res) => triFalse(res) ? false : _memberLoop(dropOne(ms), r, left, sawUnknown || !triTrue(res))
+    () => sawUnknown ? None : true
+
 
 # ── the per-type rules ──────────────────────────────────────────────────────
 
 fun assignableFrom(r, left, right)
   # An unresolved RIGHT tells us nothing yet, whatever the left is.
-  if isNamed(right)
+  if _isNamed(right)
     ret None
   ret match(left)
-    (b: SBuiltin)      => builtinFrom(b, right)
-    (c: SClass)        => classFrom(r, c, right)
-    (e: SEnum)         => enumFrom(r, e, right)
-    (t2: STuple)       => tupleFrom(r, t2, right)
-    (cm: SCombination) => unionFrom(r, cm, right)
-    (af: SArrayField)  => arrayFrom(r, af, right)
-    (cl: SCallable)    => callableFrom(r, cl, right)
-    (ls: SLazyStub)    => isLazy(right)
+    (b: SBuiltin) => _builtinFrom(b, right)
+    (c: SClass) => _classFrom(r, c, right)
+    (e: SEnum) => _enumFrom(r, e, right)
+    (t2: STuple) => _tupleFrom(r, t2, right)
+    (cm: SCombination) => _unionFrom(r, cm, right)
+    (af: SArrayField) => _arrayFrom(r, af, right)
+    (cl: SCallable) => _callableFrom(r, cl, right)
+    (ls: SLazyStub) => _isLazy(right)
     # A candidate-side placeholder has not been bound yet: it MIGHT accept this
     # right after substitution. Undecided, never a blanket false — a false here
     # would prematurely filter a valid generic candidate out of overload
     # resolution.
-    (g: SGeneric)      => genericFrom(g, right)
+    (g: SGeneric) => _genericFrom(g, right)
     # A left that names a type resolves its own name and delegates to the
     # resolved kind's rule (Python NamedSpec.trivially_assignable_from): a
     # candidate whose parameter is the name `Int`, or `Set<..>`, can never
     # accept a `Bool` — no need to wait for the declaration to be compiled.
-    (n: SNamed)        => namedFrom(r, n, right)
+    (n: SNamed) => _namedFrom(r, n, right)
 
-fun namedFrom(r, n: SNamed, right) => match(compileNamed(n, r).soSpec)
-  (still: SNamed) => None                         # not resolvable yet
-  (sp: Spec)      => assignableFrom(r, sp, right)
+fun _namedFrom(r, n: SNamed, right)
+  ret match(compileNamed(n, r).soSpec)
+    (still: SNamed) => None # not resolvable yet
+    (sp: Spec) => assignableFrom(r, sp, right)
 
-fun builtinFrom(b: SBuiltin, right) => match(right)
-  (rb: SBuiltin) => b.sbName == rb.sbName
-  (o: Spec)      => false
+fun _builtinFrom(b: SBuiltin, right)
+  ret match(right)
+    (rb: SBuiltin) => b.sbName == rb.sbName
+    (o: Spec) => false
 
-fun genericFrom(g: SGeneric, right) => match(right)
-  (rg: SGeneric) => g.sgName == rg.sgName ? true : None
-  (o: Spec)      => None
+fun _genericFrom(g: SGeneric, right)
+  ret match(right)
+    (rg: SGeneric) => g.sgName == rg.sgName || None
+    (o: Spec) => None
 
 # A class accepts itself and its descendants. `_all_parents` is computed by the
 # class's own compile; while it is absent the hierarchy is not known yet.
-fun classFrom(r, c: SClass, right)
+fun _classFrom(r, c: SClass, right)
   if !contains(c.scName, "@")
-    ret None                                      # left not resolved yet
+    ret None # left not resolved yet
   ret match(right)
-    (rc: SClass) => c.scName == rc.scName
-      ? argsInvariant(r, c.scParams, rc.scParams)
-      : inheritsFrom(r, c, rc)
-    (o: Spec)    => false
+    (rc: SClass) => c.scName == rc.scName ? _argsInvariant(r, c.scParams, rc.scParams) : _inheritsFrom(r, c, rc)
+    (o: Spec) => false
 
 # Same class or enum root — but generic type arguments are INVARIANT, and
 # enum EQUALITY deliberately excludes type_params (convergence metadata), so
@@ -136,25 +138,23 @@ fun classFrom(r, c: SClass, right)
 # List<B> share root and leaves and differ ONLY here. Three-valued:
 # placeholders and unresolved arguments are Unknown, never a rejection —
 # template bodies are checked before monomorphisation grounds them.
-fun [tail] argsInvariant(r, ls: List<Spec>, rs: List<Spec>) => match(head(ls))
-  (lv: Spec) => match(head(rs))
-    (rv: Spec) => argPairSame(r, lv, rv) == 1
-      ? argsInvariant(r, dropOne(ls), dropOne(rs))
-      : argPairSame(r, lv, rv) == 0
-        ? argsRestUnknown(r, dropOne(ls), dropOne(rs))
-        : false
-    ()         => None
-  ()         => isEmpty(rs) ? true : None   # arity mismatch here is convergence noise
+fun [tail] _argsInvariant(r, ls: List<Spec>, rs: List<Spec>)
+  ret match(head(ls))
+    (lv: Spec) => match(head(rs))
+      (rv: Spec) =>
+          _argPairSame(r, lv, rv) == 1 ? _argsInvariant(r, dropOne(ls), dropOne(rs))
+          : _argPairSame(r, lv, rv) == 0 && _argsRestUnknown(r, dropOne(ls), dropOne(rs))
+      () => None
+    () => isEmpty(rs) || None # arity mismatch here is convergence noise
 
 # Once one pair is Unknown the answer can never be `true` again — walk the
 # rest only to find a definite `false`.
-fun [tail] argsRestUnknown(r, ls: List<Spec>, rs: List<Spec>) => match(head(ls))
-  (lv: Spec) => match(head(rs))
-    (rv: Spec) => argPairSame(r, lv, rv) != -1
-      ? argsRestUnknown(r, dropOne(ls), dropOne(rs))
-      : false
-    ()         => None
-  ()         => None
+fun [tail] _argsRestUnknown(r, ls: List<Spec>, rs: List<Spec>)
+  ret match(head(ls))
+    (lv: Spec) => match(head(rs))
+      (rv: Spec) => _argPairSame(r, lv, rv) != -1 && _argsRestUnknown(r, dropOne(ls), dropOne(rs))
+      () => None
+    () => None
 
 # 1 = equivalent, 0 = unknown, -1 = definitely different. Not spec-EQUAL is
 # not the end: invariance means type EQUIVALENCE, which the existing rules
@@ -166,76 +166,78 @@ fun [tail] argsRestUnknown(r, ls: List<Spec>, rs: List<Spec>) => match(head(ls))
 # instance they might share — sharing code is an optimisation question, never
 # a typing rule. A narrower view is assignable to the root but not the other
 # way, so the mutual check rejects the pair.
-fun argPairSame(r, a, b)
+fun _argPairSame(r, a, b)
   if eqSpec(a, b)
     ret 1
-  ret argPairMutual(r, a, b)
+  ret _argPairMutual(r, a, b)
 
-fun argPairMutual(r, a, b)
-  if argOneUnknown(a, b)
+fun _argPairMutual(r, a, b)
+  if _argOneUnknown(a, b)
     ret 0
   ret match(assignableFrom(r, a, b))
-    (fwd: Bool) => !fwd
-      ? -1
-      : match(assignableFrom(r, b, a))
-        (bwd: Bool) => bwd ? 1 : -1
-        ()          => 0
-    ()          => 0
+    (fwd: Bool) =>
+        !fwd ? -1
+        : match(assignableFrom(r, b, a))
+          (bwd: Bool) => bwd ? 1 : -1
+          () => 0
+    () => 0
 
-fun argOneUnknown(a, b) => specUnresolved(a) || specUnresolved(b)
+fun _argOneUnknown(a, b) => _specUnresolved(a) || _specUnresolved(b)
 
-fun specUnresolved(sp) => match(sp)
-  (g2: SGeneric)     => true
-  (n: SNamed)        => true
-  (c: SClass)        => anyUnresolved(c.scParams)
-  (e2: SEnum)        => anyUnresolved(e2.seParams)
-  (cm: SCombination) => anyUnresolved(cm.scTypes)
-  (t2: STuple)       => anyEntryUnresolved(t2.stEntries)
-  (o: Spec)          => false
+fun _specUnresolved(sp)
+  ret match(sp)
+    (g2: SGeneric) => true
+    (n: SNamed) => true
+    (c: SClass) => _anyUnresolved(c.scParams)
+    (e2: SEnum) => _anyUnresolved(e2.seParams)
+    (cm: SCombination) => _anyUnresolved(cm.scTypes)
+    (t2: STuple) => _anyEntryUnresolved(t2.stEntries)
+    (o: Spec) => false
 
-fun anyUnresolved(ss: List<Spec>) => any(ss, specUnresolved)
+fun _anyUnresolved(ss: List<Spec>) => any(ss, _specUnresolved)
+fun _anyEntryUnresolved(es: List<SEntry>) => any(es, _anyEntryUnresolvedStep)
 
-fun anyEntryUnresolved(es: List<SEntry>) => any(es, anyEntryUnresolvedStep)
+fun _anyEntryUnresolvedStep(x: SEntry)
+  ret match(x.seType)
+    (sp: Spec) => _specUnresolved(sp)
+    () => false
 
-fun anyEntryUnresolvedStep(x: SEntry) => match(x.seType)
-  (sp: Spec) => specUnresolved(sp)
-  () => false
+fun _inheritsFrom(r, c: SClass, rc: SClass)
+  ret match(soleItem(findType(r, rc.scName)))
+    (f: Found) => parentsOf(f.fStmt)
+        |> (v) => match(v)
+          (list: List<Spec>) => anyNamed(list, c.scName)
+          () => None # parents not resolved yet
+    () => None
 
-fun inheritsFrom(r, c: SClass, rc: SClass) => match(soleItem(findType(r, rc.scName)))
-  (f: Found) => parentsOf(f.fStmt)
-    |> (v) => match(v)
-      (list: List<Spec>) => anyNamed(list, c.scName)
-      ()                 => None                # parents not resolved yet
-  ()         => None
-
-fun parentsOf(st) => match(st)
-  (cs: PsClass) => cs.cAllParents
-  (o: PStmt)    => None
+fun parentsOf(st)
+  ret match(st)
+    (cs: PsClass) => cs.cAllParents
+    (o: PStmt) => None
 
 fun anyNamed(ps: List<Spec>, name) => any(ps, (x) => specName(x) == name)
 
-fun specName(sp) => match(sp)
-  (c: SClass) => c.scName
-  (n: SNamed) => n.snName
-  (o: Spec)   => ""
+fun specName(sp)
+  ret match(sp)
+    (c: SClass) => c.scName
+    (n: SNamed) => n.snName
+    (o: Spec) => ""
 
 # An enum accepts its own level and every level below it: same root, and our
 # path a prefix of the right's.
-fun enumFrom(r, e: SEnum, right) => match(right)
-  (re: SEnum) => !contains(e.seRoot, "@") || !contains(re.seRoot, "@")
-    ? None
-    : (re.seRoot != e.seRoot
-        ? false
-        : !descendsFrom(re, e)
-          ? false
-          : argsInvariant(r, e.seParams, re.seParams))
-  (o: Spec)   => false
+fun _enumFrom(r, e: SEnum, right)
+  ret match(right)
+    (re: SEnum) =>
+        !contains(e.seRoot, "@") || !contains(re.seRoot, "@") ? None
+        : re.seRoot != e.seRoot ? false
+        : !descendsFrom(re, e) ? false
+        : _argsInvariant(r, e.seParams, re.seParams)
+    (o: Spec) => false
 
-fun arrayFrom(r, af: SArrayField, right) => match(right)
-  (ra: SArrayField) => af.safLenField != ra.safLenField
-    ? false
-    : assignableFrom(r, af.safElem, ra.safElem)
-  (o: Spec)         => false
+fun _arrayFrom(r, af: SArrayField, right)
+  ret match(right)
+    (ra: SArrayField) => af.safLenField != ra.safLenField ? false : assignableFrom(r, af.safElem, ra.safElem)
+    (o: Spec) => false
 
 # Callables do not auto-widen their result: the return types must be
 # equivalent in BOTH directions, and an undecided direction defers the verdict.
@@ -246,147 +248,145 @@ fun arrayFrom(r, af: SArrayField, right) => match(right)
 # — never via the 1-tuple unwrap: a parameter list's ARITY is significant, so
 # an N-vs-1 mismatch rejects on the arguments alone even while the lone
 # parameter's type is unresolved.
-fun callableFrom(r, cl: SCallable, right) => match(right)
-  (rn: SNamed)    => None                       # not resolved yet
-  (rc: SCallable) => callableVerdict(resultEquiv(r, cl.scResult, rc.scResult),
-                                     assignableFrom(r, rc.scParams2,
-                                                    cl.scParams2))
-  (o: Spec)       => false
+fun _callableFrom(r, cl: SCallable, right)
+  ret match(right)
+    (rn: SNamed) => None # not resolved yet
+    (rc: SCallable) => _callableVerdict(
+        _resultEquiv(r, cl.scResult, rc.scResult), assignableFrom(r, rc.scParams2, cl.scParams2))
+    (o: Spec) => false
 
-fun resultEquiv(r, a: Spec|None, b: Spec|None)
+fun _resultEquiv(r, a: Spec|None, b: Spec|None)
   let fwd = assignableEq(r, a, b)
   let rev = assignableEq(r, b, a)
-  ret fwd is None || rev is None
-    ? None
-    : (triTrue(fwd) && triTrue(rev) ? true : false)
+  ret fwd is None || rev is None ? None : triTrue(fwd) && triTrue(rev) || false
 
-fun callableVerdict(res: Tri, params: Tri) => triFalse(res) || triFalse(params)
-  ? false
-  : (triTrue(res) && triTrue(params) ? true : None)
+fun _callableVerdict(res: Tri, params: Tri) =>
+    triFalse(res) || triFalse(params) ? false : triTrue(res) && triTrue(params) || None
+
 
 # ── the tuple rule ──────────────────────────────────────────────────────────
 # Fields correspond via the SHARED binding (positional, then by name, unbound
 # fields covered by their defaults). Only the BOUND pairs are type-compared —
 # a default's type was already checked at its declaration.
 
-fun tupleFrom(r, left: STuple, right) => match(right)
-  (rt: STuple) => tupleFromTuple(r, left, rt)
-  (o: Spec)    => false
+fun _tupleFrom(r, left: STuple, right)
+  ret match(right)
+    (rt: STuple) => _tupleFromTuple(r, left, rt)
+    (o: Spec) => false
 
-fun tupleFromTuple(r, left: STuple, right: STuple)
+fun _tupleFromTuple(r, left: STuple, right: STuple)
   ret match(bindTupleEntries(left.stEntries, entryNames(right.stEntries)))
-    (b: List<Int>) => comparePairs(r, left, right, b)
-    ()             => false                       # does not bind at all
+    (b: List<Int>) => _comparePairs(r, left, right, b)
+    () => false # does not bind at all
 
-fun entryNames(es: List<SEntry>) => nameLoop(es, List())
+fun entryNames(es: List<SEntry>) => _nameLoop(es, List())
 
-fun nameLoop(es: List<SEntry>, acc): List<String> =>
-  fold(es, acc, (a, x) => append(a, x.seName))
+fun _nameLoop(es: List<SEntry>, acc): List<String>
+  ret fold(es, acc, (a, x) => append(a, x.seName))
 
 # The subtlety, transcribed rather than paraphrased: a false from a
 # PLACEHOLDER left is not structural — it may fit once bound — so it is
 # promoted to undecided. But if EVERY pair failed, nothing offered structural
 # grounding and the answer is false.
-class [final] PairTally(ptStructFalse: Bool, ptAnyFalse: Bool,
-                        ptAllFalse: Bool, ptUnknown: Bool, ptCount: Int)
+class [final] PairTally(ptStructFalse: Bool, ptAnyFalse: Bool, ptAllFalse: Bool, ptUnknown: Bool, ptCount: Int)
 
-fun comparePairs(r, left: STuple, right: STuple,
-                 binding: List<Int>)
-  let t2 = pairLoop(zipBinding(left.stEntries, binding), r,
-                    right.stEntries,
-                    PairTally(false, false, true, false, 0))
-  ret t2.ptStructFalse ? false
-    : (t2.ptCount > 0 && t2.ptAllFalse ? false
-      : (t2.ptUnknown ? None : true))
+fun _comparePairs(r, left: STuple, right: STuple, binding: List<Int>)
+  let t2 = _pairLoop(_zipBinding(left.stEntries, binding), r, right.stEntries, PairTally(false, false, true, false, 0))
+  ret t2.ptStructFalse ? false : t2.ptCount > 0 && t2.ptAllFalse ? false : t2.ptUnknown ? None : true
 
 class [final] Pair(prLeft: SEntry, prSlot: Int)
 
-fun zipBinding(es: List<SEntry>, binding: List<Int>)
-  ret zipFold(es, binding, List<Pair>(), (acc, e, b) => b < 0 ? acc : append(acc, Pair(e, b)))   # < 0: filled by default
+fun _zipBinding(es: List<SEntry>, binding: List<Int>) => zipFold(
+    es, binding, List<Pair>(), (acc, e, b) => b < 0 ? acc : append(acc, Pair(e, b))) # < 0: filled by default
 
 # Pairs an entry with the binding index it fills. Positional data — the pair
 # order mirrors the tuple's — so a threaded builder, O(1) per pair.
-fun pairLoop(ps: List<Pair>, r, rights: List<SEntry>, acc: PairTally) =>
-  fold(ps, acc, (a, x) => tally(a, r, x, rights))
+fun _pairLoop(ps: List<Pair>, r, rights: List<SEntry>, acc: PairTally) => fold(
+    ps, acc, (a, x) => _tally(a, r, x, rights))
 
-fun tally(acc: PairTally, r, p: Pair, rights: List<SEntry>)
+fun _tally(acc: PairTally, r, p: Pair, rights: List<SEntry>)
   let res = assignableEq(r, p.prLeft.seType, entryAt(rights, p.prSlot))
   let isFalse = triFalse(res)
-  let placeholder = isGenericSpec(p.prLeft.seType)
-  ret PairTally(acc.ptStructFalse || (isFalse && !placeholder),
-                acc.ptAnyFalse || isFalse,
-                acc.ptAllFalse && isFalse,
-                # a placeholder-false is promoted to UNDECIDED, not false
-                acc.ptUnknown || (!triTrue(res) && !(isFalse && !placeholder)),
-                acc.ptCount + 1)
+  let placeholder = _isGenericSpec(p.prLeft.seType)
+  ret PairTally(
+      acc.ptStructFalse || isFalse && !placeholder, acc.ptAnyFalse || isFalse, acc.ptAllFalse && isFalse,
+      # a placeholder-false is promoted to UNDECIDED, not false
+      acc.ptUnknown || !triTrue(res) && !(isFalse && !placeholder), acc.ptCount + 1)
 
-fun entryAt(es: List<SEntry>, i) => match(head(drop(es, i)))
-  (e: SEntry) => e.seType
-  ()          => None
+fun entryAt(es: List<SEntry>, i)
+  ret match(head(drop(es, i)))
+    (e: SEntry) => e.seType
+    () => None
 
-fun isGenericSpec(sp: Spec|None) => match(sp)
-  (x: SGeneric) => true
-  ()            => false
+fun _isGenericSpec(sp: Spec|None)
+  ret match(sp)
+    (x: SGeneric) => true
+    () => false
+
 
 # ── the union rule (union on the LEFT) ──────────────────────────────────────
 # Every member of the right must be assignable to SOME member of the left.
 
-fun unionFrom(r, cm: SCombination, right)
-  ret outerLoop(unionMembers(right), r, cm.scTypes, true)
+fun _unionFrom(r, cm: SCombination, right) => _outerLoop(unionMembers(right), r, cm.scTypes, true)
 
-fun [tail] outerLoop(rs: List<Spec>, r, lefts: List<Spec>, allTrue) => match(head(rs))
-  (rv: Spec) => fitsAny(r, lefts, rv)
-    |> (res) => triFalse(res)
-      ? false
-      : outerLoop(dropOne(rs), r, lefts, allTrue && triTrue(res))
-  ()         => allTrue ? true : None
+fun [tail] _outerLoop(rs: List<Spec>, r, lefts: List<Spec>, allTrue)
+  ret match(head(rs))
+    (rv: Spec) => _fitsAny(r, lefts, rv)
+        |> (res) => triFalse(res) ? false : _outerLoop(dropOne(rs), r, lefts, allTrue && triTrue(res))
+    () => allTrue || None
 
 # Fits SOME left member: one true wins; all false loses; otherwise undecided.
-fun fitsAny(r, lefts: List<Spec>, right: Spec) => innerLoop(lefts, r, right, true)
+fun _fitsAny(r, lefts: List<Spec>, right: Spec) => _innerLoop(lefts, r, right, true)
 
-fun [tail] innerLoop(ls: List<Spec>, r, right: Spec, allFalse) => match(head(ls))
-  (lv: Spec) => assignableEq(r, lv, right)
-    |> (res) => triTrue(res)
-      ? true
-      : innerLoop(dropOne(ls), r, right, allFalse && triFalse(res))
-  ()         => allFalse ? false : None
+fun [tail] _innerLoop(ls: List<Spec>, r, right: Spec, allFalse)
+  ret match(head(ls))
+    (lv: Spec) => assignableEq(r, lv, right)
+        |> (res) => triTrue(res) || _innerLoop(dropOne(ls), r, right, allFalse && triFalse(res))
+    () => allFalse ? false : None
+
 
 # ── shape helpers ───────────────────────────────────────────────────────────
 
-fun isNever(sp) => match(sp)
-  (e: SEnum) => isEmpty(e.seValidLeaves)
-  (o: Spec)  => false
+fun isNever(sp)
+  ret match(sp)
+    (e: SEnum) => isEmpty(e.seValidLeaves)
+    (o: Spec) => false
 
-fun isTuple(sp) => match(sp)
-  (t2: STuple) => true
-  (o: Spec)    => false
+fun isTuple(sp)
+  ret match(sp)
+    (t2: STuple) => true
+    (o: Spec) => false
 
-fun isUnion(sp) => match(sp)
-  (cm: SCombination) => true
-  (o: Spec)          => false
+fun isUnion(sp)
+  ret match(sp)
+    (cm: SCombination) => true
+    (o: Spec) => false
 
-fun isNamed(sp) => match(sp)
-  (n: SNamed) => true
-  (o: Spec)   => false
+fun _isNamed(sp)
+  ret match(sp)
+    (n: SNamed) => true
+    (o: Spec) => false
 
-fun isLazy(sp) => match(sp)
-  (ls: SLazyStub) => true
-  (o: Spec)       => false
+fun _isLazy(sp)
+  ret match(sp)
+    (ls: SLazyStub) => true
+    (o: Spec) => false
 
-fun unionMembers(sp): List<Spec> => match(sp)
-  (cm: SCombination) => cm.scTypes
-  (o: Spec)          => prepend(sp, List())
+fun unionMembers(sp): List<Spec>
+  ret match(sp)
+    (cm: SCombination) => cm.scTypes
+    (o: Spec) => prepend(sp, List())
 
 # Unwrap a 1-tuple to its element, repeatedly. None = an entry type is unknown,
 # so the caller must treat the comparison as undecided.
-fun unwrapOne(sp) => match(sp)
-  (t2: STuple) => exactly(t2.stEntries, 1)
-    ? unwrapEntry(head(t2.stEntries))
-    : sp
-  (o: Spec)    => sp
+fun _unwrapOne(sp)
+  ret match(sp)
+    (t2: STuple) => exactly(t2.stEntries, 1) ? _unwrapEntry(head(t2.stEntries)) : sp
+    (o: Spec) => sp
 
-fun unwrapEntry(en: SEntry|None) => match(en)
-  (e: SEntry) => match(e.seType)
-    (t2: Spec) => unwrapOne(t2)
-    ()         => None
-  ()          => None
+fun _unwrapEntry(en: SEntry|None)
+  ret match(en)
+    (e: SEntry) => match(e.seType)
+      (t2: Spec) => _unwrapOne(t2)
+      () => None
+    () => None

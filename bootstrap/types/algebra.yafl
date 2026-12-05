@@ -3,7 +3,7 @@
 # one directional type merge (docs/type-merge-design.md) and the refinement
 # rules the compile fixpoint builds on it. Pure functions of specs (+ a
 # read-only scope for resolution questions); nothing here mutates.
-namespace Bootstrap::Types
+namespace Bootstrap::Types::Algebra
 
 import System
 import System::Containers
@@ -13,7 +13,8 @@ import Bootstrap::Driver
 import Bootstrap::Ir::Ops
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
-
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
 
 
 # ── placeholders ────────────────────────────────────────────────────────────
@@ -27,31 +28,34 @@ import Bootstrap::StdlibCandidates
 # the cons cells plus a three-element scan. Dedupe still happens (a
 # placeholder in several positions is one placeholder); it just happens
 # against the short list.
-fun placeholderNames(sp) => phNames(sp, List())
+fun placeholderNames(sp) => _phNames(sp, List())
 
-fun phAdd(acc, n): List<String> => any(acc, (y) => y == n) ? acc : prepend(n, acc)
+fun _phAdd(acc, n): List<String>
+  ret any(acc, (y) => y == n) ? acc : prepend(n, acc)
 
-fun phNames(sp, acc): List<String> => match(sp)
-  (g: SGeneric)      => phAdd(acc, g.sgName)
-  (c: SClass)        => phList(c.scParams, acc)
-  (e: SEnum)         => phList(e.seParams, acc)
-  (n: SNamed)        => phList(n.snParams, acc)
-  (cm: SCombination) => phList(cm.scTypes, acc)
-  (cl: SCallable)    => phOpt(cl.scResult, phNames(cl.scParams2, acc))
-  (t2: STuple)       => phEntries(t2.stEntries, acc)
-  (af: SArrayField)  => phNames(af.safElem, acc)
-  (ls: SLazyStub)    => phOpt(ls.slsTarget, acc)
-  (b: SBuiltin)      => acc
+fun _phNames(sp, acc): List<String>
+  ret match(sp)
+    (g: SGeneric) => _phAdd(acc, g.sgName)
+    (c: SClass) => _phList(c.scParams, acc)
+    (e: SEnum) => _phList(e.seParams, acc)
+    (n: SNamed) => _phList(n.snParams, acc)
+    (cm: SCombination) => _phList(cm.scTypes, acc)
+    (cl: SCallable) => _phOpt(cl.scResult, _phNames(cl.scParams2, acc))
+    (t2: STuple) => _phEntries(t2.stEntries, acc)
+    (af: SArrayField) => _phNames(af.safElem, acc)
+    (ls: SLazyStub) => _phOpt(ls.slsTarget, acc)
+    (b: SBuiltin) => acc
 
-fun phList(ts: List<Spec>, acc: List<String>) =>
-  fold(ts, acc, (a, x) => phNames(x, a))
+fun _phList(ts: List<Spec>, acc: List<String>) => fold(ts, acc, (a, x) => _phNames(x, a))
 
-fun phEntries(es: List<SEntry>, acc): List<String> =>
-  fold(es, acc, (a, x) => phOpt(x.seType, a))
+fun _phEntries(es: List<SEntry>, acc): List<String>
+  ret fold(es, acc, (a, x) => _phOpt(x.seType, a))
 
-fun phOpt(sp: Spec|None, acc): List<String> => match(sp)
-  (s2: Spec) => phNames(s2, acc)
-  ()         => acc
+fun _phOpt(sp: Spec|None, acc): List<String>
+  ret match(sp)
+    (s2: Spec) => _phNames(s2, acc)
+    () => acc
+
 
 # ── substitution ────────────────────────────────────────────────────────────
 # substitute_placeholders: replace every placeholder named in `mapping` with
@@ -65,51 +69,55 @@ fun substitute(sp, mapping: List<Binding>)
   if isEmpty(mapping)
     ret sp
   ret match(sp)
-    (g: SGeneric)      => substGeneric(sp, mapping, g.sgName)
-    (c: SClass)        => with c(scParams = substList(c.scParams, mapping))
-    (e: SEnum)         => with e(seParams = substList(e.seParams, mapping))
-    (n: SNamed)        => with n(snParams = substList(n.snParams, mapping))
-    (cm: SCombination) => canonUnion(with cm(scTypes = substList(cm.scTypes, mapping)))
-    (cl: SCallable)    => with cl(scParams2 = substitute(cl.scParams2, mapping),
-                                  scResult = substOpt(cl.scResult, mapping))
-    (t2: STuple)       => with t2(stEntries = substEntries(t2.stEntries, mapping))
-    (af: SArrayField)  => with af(safElem = substitute(af.safElem, mapping))
-    (ls: SLazyStub)    => with ls(slsTarget = substOpt(ls.slsTarget, mapping))
-    (b: SBuiltin)      => sp
+    (g: SGeneric) => _substGeneric(sp, mapping, g.sgName)
+    (c: SClass) => with c(scParams = substList(c.scParams, mapping))
+    (e: SEnum) => with e(seParams = substList(e.seParams, mapping))
+    (n: SNamed) => with n(snParams = substList(n.snParams, mapping))
+    (cm: SCombination) => _canonUnion(with cm(scTypes = substList(cm.scTypes, mapping)))
+    (cl: SCallable) => with cl(scParams2 = substitute(cl.scParams2, mapping), scResult = substOpt(cl.scResult, mapping))
+    (t2: STuple) => with t2(stEntries = _substEntries(t2.stEntries, mapping))
+    (af: SArrayField) => with af(safElem = substitute(af.safElem, mapping))
+    (ls: SLazyStub) => with ls(slsTarget = substOpt(ls.slsTarget, mapping))
+    (b: SBuiltin) => sp
 
-fun substGeneric(sp, mapping: List<Binding>, name: String) => match(bindingOf(mapping, name))
-  (b: Spec) => b
-  ()        => sp
+fun _substGeneric(sp, mapping: List<Binding>, name: String)
+  ret match(bindingOf(mapping, name))
+    (b: Spec) => b
+    () => sp
 
-fun substList(ts: List<Spec>, mapping: List<Binding>) => substLoop(ts, mapping, List())
+fun substList(ts: List<Spec>, mapping: List<Binding>) => _substLoop(ts, mapping, List())
 
-fun substLoop(ts: List<Spec>, mapping: List<Binding>, acc: List<Spec>) =>
-  fold(ts, acc, (a, x) => append(a, substitute(x, mapping)))
+fun _substLoop(ts: List<Spec>, mapping: List<Binding>, acc: List<Spec>) => fold(
+    ts, acc, (a, x) => append(a, substitute(x, mapping)))
 
-fun substOpt(sp: Spec|None, mapping: List<Binding>) => match(sp)
-  (s2: Spec) => substitute(s2, mapping)
-  ()         => None
+fun substOpt(sp: Spec|None, mapping: List<Binding>)
+  ret match(sp)
+    (s2: Spec) => substitute(s2, mapping)
+    () => None
 
-fun substEntries(es: List<SEntry>, mapping: List<Binding>)
-  ret substEntLoop(es, mapping, List())
+fun _substEntries(es: List<SEntry>, mapping: List<Binding>) => _substEntLoop(es, mapping, List())
 
-fun substEntLoop(es: List<SEntry>, mapping: List<Binding>, acc): List<SEntry> =>
-  fold(es, acc, (a, x) => append(a, with x(seType = substOpt(x.seType, mapping))))
+fun _substEntLoop(es: List<SEntry>, mapping: List<Binding>, acc): List<SEntry>
+  ret fold(es, acc, (a, x) => append(a, with x(seType = substOpt(x.seType, mapping))))
 
-fun bindingOf(ms: List<Binding>, name: String) => bindingLoop(ms, name)
+fun bindingOf(ms: List<Binding>, name: String) => _bindingLoop(ms, name)
 
-fun bindingLoop(ms: List<Binding>, name: String) => match(firstWhere(ms, (x) => x.bName == name))
-  (x: Binding) => x.bSpec
-  ()  => None
+fun _bindingLoop(ms: List<Binding>, name: String)
+  ret match(firstWhere(ms, (x) => x.bName == name))
+    (x: Binding) => x.bSpec
+    () => None
 
 # A union whose canonical members collapse to one IS that one type.
-fun canonUnion(sp) => match(sp)
-  (cm: SCombination) => canonMembers(reprMembers(cm), cm.spLine, sp)
-  (o)                => sp
+fun _canonUnion(sp)
+  ret match(sp)
+    (cm: SCombination) => _canonMembers(reprMembers(cm), cm.spLine, sp)
+    (o) => sp
 
-fun canonMembers(members, lr, orig) => match(head(members))
-  (only: Spec) => isEmpty(dropOne(members)) ? only : SCombination(lr, members)
-  ()           => orig
+fun _canonMembers(members, lr, orig)
+  ret match(head(members))
+    (only: Spec) => isEmpty(dropOne(members)) ? only : SCombination(lr, members)
+    () => orig
+
 
 # ── merge (docs/type-merge-design.md) ───────────────────────────────────────
 # The one type merge. LEFT is the receiver, RIGHT the value: left must be
@@ -145,8 +153,7 @@ fun mergeSpecs(left: Spec|None, right: Spec|None, binds: List<MBind>, r): MergeO
 # side the same name is the reference site's: its own type in scope, else a
 # leaked unbound placeholder — an anonymous hole (a nested call to the same
 # generic sees the outer call's unbound V under the name of its own V).
-fun mergeSpecsWidening(left: Spec|None, right: Spec|None, binds: List<MBind>,
-                       calleeLeft: Bool, r): MergeOut
+fun mergeSpecsWidening(left: Spec|None, right: Spec|None, binds: List<MBind>, calleeLeft: Bool, r): MergeOut
   ret mgGo(left, right, binds, false, true, calleeLeft, r)
 
 # pattern_binding: does `concrete` fit `pattern`, whose own params `names` are
@@ -159,149 +166,162 @@ fun mergeSpecsWidening(left: Spec|None, right: Spec|None, binds: List<MBind>,
 # (nothing for the merge to fill on either side: a bare `List` shape is no
 # `List<Int>`), and a merge that contradicts nothing?
 fun receives(receiver: Spec, value: Spec, r): Bool
-  ret specComplete(receiver, r) && specComplete(value, r)
+  ret _specComplete(receiver, r)
+      && _specComplete(value, r)
       && isEmpty(mergeSpecs(receiver, value, List<MBind>(), r).moErrs)
 
-fun specComplete(sp: Spec, r) => isConcrete(sp) && !hasFreePlaceholders(sp, r) && !hasMissingArguments(sp, r)
+fun _specComplete(sp: Spec, r) => isConcrete(sp) && !hasFreePlaceholders(sp, r) && !hasMissingArguments(sp, r)
 
 fun patternBinding(pattern: Spec, concrete: Spec, names: List<String>, r): List<Binding>|None
   let m = mergeSpecs(pattern, concrete, map(names, (n) => MBind(n, None)), r)
   ret isEmpty(m.moErrs) ? learnedBindings(m.moBinds, List()) : None
 
-fun learnedBindings(bs: List<MBind>, acc: List<Binding>): List<Binding> =>
-  fold(bs, acc, learnedBindingsStep)
+fun learnedBindings(bs: List<MBind>, acc: List<Binding>): List<Binding>
+  ret fold(bs, acc, _learnedBindingsStep)
 
-fun learnedBindingsStep(a: List<Binding>, x: MBind) => match(x.mbSpec)
-  (sp: Spec) => prepend(Binding(x.mbName, sp), a)
-  () => a
+fun _learnedBindingsStep(a: List<Binding>, x: MBind)
+  ret match(x.mbSpec)
+    (sp: Spec) => prepend(Binding(x.mbName, sp), a)
+    () => a
 
-fun mgBindable(binds: List<MBind>, name) => any(binds, (b) => b.mbName == name)
+fun _mgBindable(binds: List<MBind>, name) => any(binds, (b) => b.mbName == name)
 
-fun mgBoundSpec(binds: List<MBind>, name): Spec|None => match(head(filter(binds, (b) => b.mbName == name)))
-  (b: MBind) => b.mbSpec
-  ()         => None
+fun _mgBoundSpec(binds: List<MBind>, name): Spec|None
+  ret match(head(filter(binds, (b) => b.mbName == name)))
+    (b: MBind) => b.mbSpec
+    () => None
 
-fun mgRebind(binds: List<MBind>, name, sp: Spec|None) => map(binds, (b) => b.mbName == name ? MBind(name, sp) : b)
+fun _mgRebind(binds: List<MBind>, name, sp: Spec|None) => map(binds, (b) => b.mbName == name ? MBind(name, sp) : b)
 
-fun mgBindableName(x: Spec|None, binds: List<MBind>, calleeSide: Bool): String => match(x)
-  (g: SGeneric) => calleeSide && mgBindable(binds, g.sgName) ? g.sgName : ""
-  ()            => ""
+fun _mgBindableName(x: Spec|None, binds: List<MBind>, calleeSide: Bool): String
+  ret match(x)
+    (g: SGeneric) => calleeSide && _mgBindable(binds, g.sgName) ? g.sgName : ""
+    () => ""
 
-fun mgIsHole(x: Spec|None, binds: List<MBind>, calleeSide: Bool, r): Bool => match(x)
-  (n: SNamed)   => true
-  (g: SGeneric) => !(calleeSide && mgBindable(binds, g.sgName)) && !resolvesInScope(g.sgName, r)
-  (o: Spec)     => false
-  ()            => true
+fun _mgIsHole(x: Spec|None, binds: List<MBind>, calleeSide: Bool, r): Bool
+  ret match(x)
+    (n: SNamed) => true
+    (g: SGeneric) => !(calleeSide && _mgBindable(binds, g.sgName)) && !resolvesInScope(g.sgName, r)
+    (o: Spec) => false
+    () => true
 
-fun mgLine(x: Spec|None) => match(x)
-  (s2: Spec) => s2.spLine
-  ()         => syntheticLine("", 0, 0)
+fun _mgLine(x: Spec|None)
+  ret match(x)
+    (s2: Spec) => s2.spLine
+    () => syntheticLine("", 0, 0)
 
-fun mgOk(sp: Spec|None, binds: List<MBind>) => MergeOut(sp, binds, noErrs())
+fun _mgOk(sp: Spec|None, binds: List<MBind>) => MergeOut(sp, binds, noErrs())
 
-fun mgConflict(l: Spec|None, rr: Spec|None, binds: List<MBind>, why): MergeOut
+fun _mgConflict(l: Spec|None, rr: Spec|None, binds: List<MBind>, why): MergeOut
   let at = match(rr)
     (rs: Spec) => rs.spLine
-    ()         => mgLine(l)
-  ret MergeOut(None, binds, oneErr(at, "cannot merge " + Bootstrap::Frontend::typeStr(l)
-                                          + " with " + Bootstrap::Frontend::typeStr(rr) + ": " + why))
+    () => _mgLine(l)
+  ret MergeOut(
+      None, binds,
+      oneErr(
+          at,
+          "cannot merge " + Bootstrap::Frontend::typeStr(l) + " with " + Bootstrap::Frontend::typeStr(rr) + ": " + why))
 
 # A named hole meeting `other`; `holderLeft` says which side it is on.
 # Bound: agree with it — holes inside the binding fill, nothing widens it.
 # Both sides are the reference site's types now, so no name in them is a named
 # hole (`S@drain = S@drain` in a self-recursive call is the caller's own S).
 # Bound: agree with it — holes inside the binding fill, nothing widens it.
-fun mgNamed(name, other: Spec|None, binds: List<MBind>, holderLeft: Bool, inv: Bool, wv: Bool, cl: Bool,
-            r): MergeOut => match(mgBoundSpec(binds, name))
-  (bound: Spec) => holderLeft
-    ? mgAgree(name, binds, mgGo(bound, other, List<MBind>(), inv, wv, true, r), true)
-    : mgValueSideAgree(name, bound, other, binds, inv, wv, r)
-  # Nothing to bind yet — a hole, or a type still holding a raw name that
-  # only means something in its declaring scope.
-  ()            => mgIsHole(other, binds, false, r) || mgHoldsRaw(other)
-    ? mgOk(SGeneric(mgLine(other), name, false), binds)
-    : mgOk(other, mgRebind(binds, name, other))
+fun _mgNamed(name, other: Spec|None, binds: List<MBind>, holderLeft: Bool, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+  ret match(_mgBoundSpec(binds, name))
+    (bound: Spec) =>
+        holderLeft ? _mgAgree(name, binds, mgGo(bound, other, List<MBind>(), inv, wv, true, r), true)
+        : _mgValueSideAgree(name, bound, other, binds, inv, wv, r)
+    # Nothing to bind yet — a hole, or a type still holding a raw name that
+    # only means something in its declaring scope.
+    () =>
+        _mgIsHole(other, binds, false, r) || _mgHoldsRaw(other) ? _mgOk(SGeneric(_mgLine(other), name, false), binds)
+        : _mgOk(other, _mgRebind(binds, name, other))
 
 # On the value side: the same type with its holes filled, or — outside
 # generic arguments — a binding that fits a wider receiver as it is (a lambda
 # over `String | ()` takes T = String; T stays String).
-fun mgValueSideAgree(name, bound: Spec, other: Spec|None, binds: List<MBind>, inv: Bool, wv: Bool, r): MergeOut
+fun _mgValueSideAgree(name, bound: Spec, other: Spec|None, binds: List<MBind>, inv: Bool, wv: Bool, r): MergeOut
   let filled = mgGo(bound, other, List<MBind>(), true, wv, true, r)
   if isEmpty(filled.moErrs) || inv
-    ret mgAgree(name, binds, filled, true)
-  ret mgAgree(name, binds, mgGo(other, bound, List<MBind>(), false, wv, true, r), false)
+    ret _mgAgree(name, binds, filled, true)
+  ret _mgAgree(name, binds, mgGo(other, bound, List<MBind>(), false, wv, true, r), false)
 
-fun mgHoldsRaw(x: Spec|None) => match(x)
-  (s2: Spec) => containsNamedSpec(s2)
-  ()         => false
+fun _mgHoldsRaw(x: Spec|None)
+  ret match(x)
+    (s2: Spec) => containsNamedSpec(s2)
+    () => false
 
-fun mgAgree(name, binds: List<MBind>, m: MergeOut, rebind: Bool): MergeOut => isEmpty(m.moErrs)
-  ? mgOk(m.moSpec, rebind ? mgRebind(binds, name, m.moSpec) : binds)
-  : with m(moSpec = None, moBinds = binds)
+fun _mgAgree(name, binds: List<MBind>, m: MergeOut, rebind: Bool): MergeOut
+  ret isEmpty(m.moErrs) ? _mgOk(m.moSpec, rebind ? _mgRebind(binds, name, m.moSpec) : binds)
+      : with m(moSpec = None, moBinds = binds)
 
 fun mgGo(l: Spec|None, rr: Spec|None, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
-  let ln = mgBindableName(l, binds, cl)
+  let ln = _mgBindableName(l, binds, cl)
   if ln != ""
-    ret mgNamed(ln, rr, binds, true, inv, wv, cl, r)
-  let rn = mgBindableName(rr, binds, !cl)
+    ret _mgNamed(ln, rr, binds, true, inv, wv, cl, r)
+  let rn = _mgBindableName(rr, binds, !cl)
   if rn != ""
-    ret mgNamed(rn, l, binds, false, inv, wv, cl, r)
-  if mgIsHole(l, binds, cl, r)
-    ret mgOk(rr, binds)
-  if mgIsHole(rr, binds, !cl, r)
-    ret mgOk(l, binds)
+    ret _mgNamed(rn, l, binds, false, inv, wv, cl, r)
+  if _mgIsHole(l, binds, cl, r)
+    ret _mgOk(rr, binds)
+  if _mgIsHole(rr, binds, !cl, r)
+    ret _mgOk(l, binds)
   ret match(l, rr)
-    (ls: Spec, rs: Spec) => mgShapes(ls, rs, binds, inv, wv, cl, r)
-    (ls: Spec, _: None)  => mgOk(l, binds)
-    ()                   => mgOk(rr, binds)
+    (ls: Spec, rs: Spec) => _mgShapes(ls, rs, binds, inv, wv, cl, r)
+    (ls: Spec, :None) => _mgOk(l, binds)
+    () => _mgOk(rr, binds)
 
-fun mgIsUnion(x) => match(x)
-  (cm: SCombination) => true
-  (o: Spec)          => false
+fun _mgIsUnion(x)
+  ret match(x)
+    (cm: SCombination) => true
+    (o: Spec) => false
 
-fun mgIsTuple(x) => match(x)
-  (t2: STuple) => true
-  (o: Spec)    => false
+fun _mgIsTuple(x)
+  ret match(x)
+    (t2: STuple) => true
+    (o: Spec) => false
 
-fun mgIsGeneric(x) => match(x)
-  (g: SGeneric) => true
-  (o: Spec)     => false
+fun _mgIsGeneric(x)
+  ret match(x)
+    (g: SGeneric) => true
+    (o: Spec) => false
 
 # A 1-tuple's element, or None when `x` is not a 1-tuple.
-fun mgSingle(x): SEntry|None => match(x)
-  (t2: STuple) => exactly(t2.stEntries, 1) ? head(t2.stEntries) : None
-  (o: Spec)    => None
+fun _mgSingle(x): SEntry|None
+  ret match(x)
+    (t2: STuple) => exactly(t2.stEntries, 1) ? head(t2.stEntries) : None
+    (o: Spec) => None
 
-fun mgShapes(l: Spec, rr: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
-  if mgIsUnion(l) || mgIsUnion(rr)
-    ret mgUnions(l, rr, binds, inv, wv, cl, r)
+fun _mgShapes(l: Spec, rr: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+  if _mgIsUnion(l) || _mgIsUnion(rr)
+    ret _mgUnions(l, rr, binds, inv, wv, cl, r)
   # A 1-tuple is its element.
-  if !mgIsTuple(rr)
-    ret match(mgSingle(l))
+  if !_mgIsTuple(rr)
+    ret match(_mgSingle(l))
       (e: SEntry) => mgGo(e.seType, rr, binds, inv, wv, cl, r)
-      ()          => mgShapes2(l, rr, binds, inv, wv, cl, r)
-  if !mgIsTuple(l)
-    ret match(mgSingle(rr))
+      () => _mgShapes2(l, rr, binds, inv, wv, cl, r)
+  if !_mgIsTuple(l)
+    ret match(_mgSingle(rr))
       (e: SEntry) => mgGo(l, e.seType, binds, inv, wv, cl, r)
-      ()          => mgShapes2(l, rr, binds, inv, wv, cl, r)
-  ret mgShapes2(l, rr, binds, inv, wv, cl, r)
+      () => _mgShapes2(l, rr, binds, inv, wv, cl, r)
+  ret _mgShapes2(l, rr, binds, inv, wv, cl, r)
 
-fun mgShapes2(l: Spec, rr: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+fun _mgShapes2(l: Spec, rr: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
   # In scope on both sides: a real type, equal only to itself.
-  if mgIsGeneric(l) || mgIsGeneric(rr)
-    ret mgSameOrConflict(l, rr, binds)
+  if _mgIsGeneric(l) || _mgIsGeneric(rr)
+    ret _mgSameOrConflict(l, rr, binds)
   ret match(l, rr)
-    (lt: STuple, rt: STuple)       => mgTuples(lt, rt, binds, inv, wv, cl, r)
-    (le: SEnum, re2: SEnum)        => mgEnums(le, re2, binds, inv, wv, cl, r)
-    (lc: SClass, rc: SClass)       => mgClasses(lc, rc, binds, inv, wv, cl, r)
-    (lf: SCallable, rf: SCallable) => mgCallables(lf, rf, binds, inv, wv, cl, r)
-    ()                             => mgSameOrConflict(l, rr, binds)
+    (lt: STuple, rt: STuple) => _mgTuples(lt, rt, binds, inv, wv, cl, r)
+    (le: SEnum, re2: SEnum) => _mgEnums(le, re2, binds, inv, wv, cl, r)
+    (lc: SClass, rc: SClass) => _mgClasses(lc, rc, binds, inv, wv, cl, r)
+    (lf: SCallable, rf: SCallable) => _mgCallables(lf, rf, binds, inv, wv, cl, r)
+    () => _mgSameOrConflict(l, rr, binds)
 
-fun mgSameOrConflict(l, rr, binds: List<MBind>) => eqSpec(l, rr)
-  ? mgOk(l, binds)
-  : mgConflict(l, rr, binds, "different types")
+fun _mgSameOrConflict(l, rr, binds: List<MBind>) =>
+    eqSpec(l, rr) ? _mgOk(l, binds) : _mgConflict(l, rr, binds, "different types")
 
-fun mgCallables(l: SCallable, rr: SCallable, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+fun _mgCallables(l: SCallable, rr: SCallable, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
   # Reversed, and never widening: a callable parameter only fills a
   # provisional view (`map(circles, named)` keeps T = Circle though
   # the lambda takes a Shape).
@@ -310,55 +330,53 @@ fun mgCallables(l: SCallable, rr: SCallable, binds: List<MBind>, inv: Bool, wv: 
   if !isEmpty(p.moErrs) || !isEmpty(res.moErrs)
     ret with res(moSpec = None, moErrs = union(p.moErrs, res.moErrs))
   ret match(p.moSpec)
-    (ps: Spec) => mgOk(with l(scParams2 = ps, scResult = res.moSpec), res.moBinds)
-    ()         => mgOk(with l(scResult = res.moSpec), res.moBinds)
+    (ps: Spec) => _mgOk(with l(scParams2 = ps, scResult = res.moSpec), res.moBinds)
+    () => _mgOk(with l(scResult = res.moSpec), res.moBinds)
 
-fun mgTuples(l: STuple, rr: STuple, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+fun _mgTuples(l: STuple, rr: STuple, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
   ret match(bindTupleEntries(l.stEntries, map(rr.stEntries, (e) => e.seName)))
-    (b: List<Int>) => mgEntries(l.stEntries, b, rr.stEntries, binds, inv, wv, cl, r,
-                                List(), noErrs(), l)
-    ()             => mgConflict(l, rr, binds, "tuple shapes differ")
+    (b: List<Int>) => _mgEntries(l.stEntries, b, rr.stEntries, binds, inv, wv, cl, r, List(), noErrs(), l)
+    () => _mgConflict(l, rr, binds, "tuple shapes differ")
 
-fun mgEntries(ls: List<SEntry>, bs: List<Int>, rs: List<SEntry>, binds: List<MBind>,
-              inv: Bool, wv: Bool, cl: Bool, r, acc: List<SEntry>, errs: Set<PErr>,
-              l: STuple): MergeOut
-  let out = zipFold(ls, bs, (binds = binds, acc = acc, errs = errs),
-                    (st, le, b) => mgEntryStep(st, le, b, rs, inv, wv, cl, r))
-  ret mgEntriesDone(out.acc, out.binds, out.errs, l)
+fun _mgEntries(ls: List<SEntry>, bs: List<Int>, rs: List<SEntry>, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r,
+    acc: List<SEntry>, errs: Set<PErr>, l: STuple): MergeOut
+  let out = zipFold(
+      ls, bs, (binds = binds, acc = acc, errs = errs), (st, le, b) => _mgEntryStep(st, le, b, rs, inv, wv, cl, r))
+  ret _mgEntriesDone(out.acc, out.binds, out.errs, l)
 
-fun mgEntryStep(st: (binds: List<MBind>, acc: List<SEntry>, errs: Set<PErr>), le: SEntry, b: Int,
-                rs: List<SEntry>, inv: Bool, wv: Bool, cl: Bool, r) => match(b < 0 ? None : head(drop(rs, b)))
-  (re2: SEntry) => mgGo(le.seType, re2.seType, st.binds, inv, wv, cl, r)
-    |> (m) => (binds = m.moBinds,
-               acc = append(st.acc, with le(seName = le.seName != "" ? le.seName : re2.seName,
-                                            seType = m.moSpec)),
-               errs = union(st.errs, m.moErrs))
-  ()            => (binds = st.binds, acc = append(st.acc, le), errs = st.errs)
+fun _mgEntryStep(st: (binds: List<MBind>, acc: List<SEntry>, errs: Set<PErr>), le: SEntry, b: Int, rs: List<SEntry>,
+    inv: Bool, wv: Bool, cl: Bool, r)
+  ret match(b < 0 ? None : head(drop(rs, b)))
+    (re2: SEntry) => mgGo(le.seType, re2.seType, st.binds, inv, wv, cl, r)
+        |> (m) => (
+            binds = m.moBinds,
+            acc = append(st.acc, with le(seName = le.seName != "" ? le.seName : re2.seName, seType = m.moSpec)),
+            errs = union(st.errs, m.moErrs))
+    () => (binds = st.binds, acc = append(st.acc, le), errs = st.errs)
 
-fun mgEntriesDone(es: List<SEntry>, binds: List<MBind>, errs: Set<PErr>, l: STuple) => isEmpty(errs)
-  ? mgOk(with l(stEntries = es), binds)
-  : MergeOut(None, binds, errs)
+fun _mgEntriesDone(es: List<SEntry>, binds: List<MBind>, errs: Set<PErr>, l: STuple) =>
+    isEmpty(errs) ? _mgOk(with l(stEntries = es), binds) : MergeOut(None, binds, errs)
 
-fun mgEnums(l: SEnum, rr: SEnum, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+fun _mgEnums(l: SEnum, rr: SEnum, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
   if l.seRoot != rr.seRoot
-    ret mgConflict(l, rr, binds, "different enums")
+    ret _mgConflict(l, rr, binds, "different enums")
   if wv
     if descendsFrom(rr, l)
-      ret mgEnumArgs(l, rr, binds, wv, cl, r)
+      ret _mgEnumArgs(l, rr, binds, wv, cl, r)
     ret match(commonParent(List(l, rr), r))
-      (p: SEnum) => mgEnumArgs(p, rr, binds, wv, cl, r)
-      ()         => mgConflict(l, rr, binds, "the enum's declaration does not resolve")
+      (p: SEnum) => _mgEnumArgs(p, rr, binds, wv, cl, r)
+      () => _mgConflict(l, rr, binds, "the enum's declaration does not resolve")
   if inv && !eqStrs(l.sePath, rr.sePath)
-    ret mgConflict(l, rr, binds, "different levels of one enum are different types")
+    ret _mgConflict(l, rr, binds, "different levels of one enum are different types")
   if !descendsFrom(rr, l)
-    ret mgConflict(l, rr, binds, "the value is not the receiver's type or below it")
-  ret mgEnumArgs(l, rr, binds, wv, cl, r)
+    ret _mgConflict(l, rr, binds, "the value is not the receiver's type or below it")
+  ret _mgEnumArgs(l, rr, binds, wv, cl, r)
 
-fun mgEnumArgs(l: SEnum, rr: SEnum, binds: List<MBind>, wv: Bool, cl: Bool, r): MergeOut
-  let a = mgArgs(l.seParams, rr.seParams, binds, wv, cl, r)
+fun _mgEnumArgs(l: SEnum, rr: SEnum, binds: List<MBind>, wv: Bool, cl: Bool, r): MergeOut
+  let a = _mgArgs(l.seParams, rr.seParams, binds, wv, cl, r)
   ret match(a.maSpecs)
-    (ps: List<Spec>) => mgOk(with l(seParams = ps), a.maBinds)
-    ()               => MergeOut(None, a.maBinds, a.maErrs)
+    (ps: List<Spec>) => _mgOk(with l(seParams = ps), a.maBinds)
+    () => MergeOut(None, a.maBinds, a.maErrs)
 
 # enum_level: e's enum at the declaration `path` names, its leaves read from
 # that declaration; None while the root does not resolve.
@@ -367,87 +385,88 @@ fun enumLevel(e: SEnum, path: List<String>, r): SEnum|None
     ret with e(seValidLeaves = e.seAllLeaves, sePath = List())
   ret match(findEnum(r, e.seRoot))
     (root: PsEnum) => match(nodeAt(root, path))
-      (node: PsEnum) => with e(seValidLeaves = collectLeafNames(node),
-                               sePath = path)
-      ()             => None
-    ()             => None
+      (node: PsEnum) => with e(seValidLeaves = collectLeafNames(node), sePath = path)
+      () => None
+    () => None
 
 # enum_variant: e's enum at the declaration named `name` (a variant at any
 # depth); None while the root does not resolve or names no such variant.
-fun enumVariant(e: SEnum, name: String, r): SEnum|None => match(findEnum(r, e.seRoot))
-  (root: PsEnum) => match(findVariant(root, name))
-    (found: VariantAt) => enumLevel(e, found.vaPath, r)
-    ()                 => None
-  ()             => None
+fun enumVariant(e: SEnum, name: String, r): SEnum|None
+  ret match(findEnum(r, e.seRoot))
+    (root: PsEnum) => match(findVariant(root, name))
+      (found: VariantAt) => enumLevel(e, found.vaPath, r)
+      () => None
+    () => None
 
 # common_parent: the nearest level of one enum that every spec in `es` is or
 # descends from — the longest shared prefix of their paths.
-fun commonParent(es: List<SEnum>, r): SEnum|None => match(head(es))
-  (first: SEnum) => enumLevel(first,
-                              fold(dropOne(es), first.sePath,
-                                   (acc, x) => sharedPrefix(acc, x.sePath)),
-                              r)
-  ()             => None
+fun commonParent(es: List<SEnum>, r): SEnum|None
+  ret match(head(es))
+    (first: SEnum) => enumLevel(first, fold(dropOne(es), first.sePath, (acc, x) => _sharedPrefix(acc, x.sePath)), r)
+    () => None
 
-fun sharedPrefix(a: List<String>, b: List<String>): List<String> => match(head(a))
-  (x: String) => match(head(b))
-    (y: String) => x == y ? prepend(x, sharedPrefix(dropOne(a), dropOne(b))) : List<String>()
-    ()          => List<String>()
-  ()          => List<String>()
+fun _sharedPrefix(a: List<String>, b: List<String>): List<String>
+  ret match(head(a))
+    (x: String) => match(head(b))
+      (y: String) => x == y ? prepend(x, _sharedPrefix(dropOne(a), dropOne(b))) : List<String>()
+      () => List<String>()
+    () => List<String>()
 
-fun mgClasses(l: SClass, rr: SClass, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+fun _mgClasses(l: SClass, rr: SClass, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
   if l.scName == rr.scName
-    ret mgSameClass(l, mgArgs(l.scParams, rr.scParams, binds, wv, cl, r))
+    ret _mgSameClass(l, _mgArgs(l.scParams, rr.scParams, binds, wv, cl, r))
   if inv
-    ret mgConflict(l, rr, binds, "different types")
+    ret _mgConflict(l, rr, binds, "different types")
   # Lift the value to the receiver's head along its recorded ancestry.
   ret match(soleItem(findType(r, rr.scName)))
     (f: Found) => match(f.fStmt)
       (cls: PsClass) => match(cls.cAllParents)
-        (ps: List<Spec>) => match(head(filter(ps, (p) => mgNamesClass(p, l.scName))))
-          (anc: Spec) => mgGo(l, substitute(anc, mgOwn(cls.cGens, rr.scParams, List())),
-                              binds, false, wv, cl, r)
-          ()          => mgConflict(l, rr, binds, "the value's class does not implement the receiver")
+        (ps: List<Spec>) => match(head(filter(ps, (p) => _mgNamesClass(p, l.scName))))
+          (anc: Spec) => mgGo(l, substitute(anc, _mgOwn(cls.cGens, rr.scParams, List())), binds, false, wv, cl, r)
+          () => _mgConflict(l, rr, binds, "the value's class does not implement the receiver")
         # Not known yet is not a fit: the fixpoint asks again once it is.
-        ()               => mgConflict(l, rr, binds, "the value's ancestry is not known yet")
-      (o: PStmt)     => mgConflict(l, rr, binds, "unrelated types")
-    ()         => mgConflict(l, rr, binds, "unrelated types")
+        () => _mgConflict(l, rr, binds, "the value's ancestry is not known yet")
+      (o: PStmt) => _mgConflict(l, rr, binds, "unrelated types")
+    () => _mgConflict(l, rr, binds, "unrelated types")
 
-fun mgSameClass(l: SClass, a: MergeArgs) => match(a.maSpecs)
-  (ps: List<Spec>) => mgOk(with l(scParams = ps), a.maBinds)
-  ()               => MergeOut(None, a.maBinds, a.maErrs)
+fun _mgSameClass(l: SClass, a: MergeArgs)
+  ret match(a.maSpecs)
+    (ps: List<Spec>) => _mgOk(with l(scParams = ps), a.maBinds)
+    () => MergeOut(None, a.maBinds, a.maErrs)
 
-fun mgNamesClass(p, name) => match(p)
-  (c: SClass) => c.scName == name
-  (o: Spec)   => false
+fun _mgNamesClass(p, name)
+  ret match(p)
+    (c: SClass) => c.scName == name
+    (o: Spec) => false
 
-fun mgOwn(gs: List<PGen>, as2: List<Spec>, acc: List<Binding>): List<Binding> =>
-  zipFold(gs, as2, acc, (a, g, sp) => prepend(Binding(g.genName, sp), a))
+fun _mgOwn(gs: List<PGen>, as2: List<Spec>, acc: List<Binding>): List<Binding>
+  ret zipFold(gs, as2, acc, (a, g, sp) => prepend(Binding(g.genName, sp), a))
 
 # Invariant generic arguments; an argument list left unspelled is all holes.
-fun mgArgs(la: List<Spec>, ra: List<Spec>, binds: List<MBind>, wv: Bool, cl: Bool, r): MergeArgs
+fun _mgArgs(la: List<Spec>, ra: List<Spec>, binds: List<MBind>, wv: Bool, cl: Bool, r): MergeArgs
   if isEmpty(la)
     ret MergeArgs(ra, binds, noErrs())
   if isEmpty(ra)
     ret MergeArgs(la, binds, noErrs())
   if !sameLen(la, ra)
-    ret MergeArgs(None, binds, oneErr(mgLine(head(la)), "cannot merge: generic argument counts differ"))
-  ret mgArgLoop(la, ra, binds, wv, cl, r, List(), noErrs())
+    ret MergeArgs(None, binds, oneErr(_mgLine(head(la)), "cannot merge: generic argument counts differ"))
+  ret _mgArgLoop(la, ra, binds, wv, cl, r, List(), noErrs())
 
-fun mgArgLoop(ls: List<Spec>, rs: List<Spec>, binds: List<MBind>, wv: Bool, cl: Bool, r,
-              acc: List<Spec>, errs: Set<PErr>): MergeArgs
-  let out = zipFold(ls, rs, (binds = binds, acc = acc, errs = errs),
-                    (st, x, y) => mgGo(x, y, st.binds, true, wv, cl, r)
-                      |> (m) => (binds = m.moBinds, acc = mgPushOpt(st.acc, m.moSpec), errs = union(st.errs, m.moErrs)))
-  ret mgArgsDone(out.acc, out.binds, out.errs)
+fun _mgArgLoop(ls: List<Spec>, rs: List<Spec>, binds: List<MBind>, wv: Bool, cl: Bool, r, acc: List<Spec>,
+    errs: Set<PErr>): MergeArgs
+  let out = zipFold(
+      ls, rs, (binds = binds, acc = acc, errs = errs),
+      (st, x, y) => mgGo(x, y, st.binds, true, wv, cl, r)
+          |> (m) => (binds = m.moBinds, acc = _mgPushOpt(st.acc, m.moSpec), errs = union(st.errs, m.moErrs)))
+  ret _mgArgsDone(out.acc, out.binds, out.errs)
 
-fun mgPushOpt(acc: List<Spec>, sp: Spec|None): List<Spec> => match(sp)
-  (s2: Spec) => append(acc, s2)
-  ()         => acc
+fun _mgPushOpt(acc: List<Spec>, sp: Spec|None): List<Spec>
+  ret match(sp)
+    (s2: Spec) => append(acc, s2)
+    () => acc
 
-fun mgArgsDone(ps: List<Spec>, binds: List<MBind>, errs: Set<PErr>) => isEmpty(errs)
-  ? MergeArgs(ps, binds, errs)
-  : MergeArgs(None, binds, errs)
+fun _mgArgsDone(ps: List<Spec>, binds: List<MBind>, errs: Set<PErr>) =>
+    isEmpty(errs) ? MergeArgs(ps, binds, errs) : MergeArgs(None, binds, errs)
 
 # A union is a SET. Value members pair with receiver members first; then a
 # single callee-side named hole takes what is left by set difference — on the
@@ -458,179 +477,191 @@ fun mgArgsDone(ps: List<Spec>, binds: List<MBind>, errs: Set<PErr>) => isEmpty(e
 # A BOUND name is no hole: it is its binding's members, on either side
 # (`TIn | E` with TIn = Int, against `Int | Oops`, leaves E the Oops;
 # `E | ParseError` with E = `Never | ParseError` is `Never | ParseError`).
-fun mgUnions(l: Spec, rr: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
-  let lMembers = mgExpanded(mgMembers(l), binds, cl)
-  let rMembers = mgExpanded(mgMembers(rr), binds, !cl)
-  if !mgIsUnion(l)
+fun _mgUnions(l: Spec, rr: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MergeOut
+  let lMembers = _mgExpanded(_mgMembers(l), binds, cl)
+  let rMembers = _mgExpanded(_mgMembers(rr), binds, !cl)
+  if !_mgIsUnion(l)
     # Every member of the value must fit the one receiver.
-    ret mgAllInto(rMembers, l, binds, inv, wv, cl, r, noErrs())
-  let rHoles = filter(rMembers, (m) => mgBindableName(m, binds, !cl) != "")
+    ret _mgAllInto(rMembers, l, binds, inv, wv, cl, r, noErrs())
+  let rHoles = filter(rMembers, (m) => _mgBindableName(m, binds, !cl) != "")
   # A value member not known yet (an unresolved name) pairs with nothing,
   # and leaves the partition open (mgValueUnknown).
-  let rGround = filter(rMembers, (m) => mgBindableName(m, binds, !cl) == "" && !mgIsHole(m, binds, !cl, r))
-  ret mgEachFinds(rGround, lMembers, List<Int>(), List<Spec>(), binds, inv, wv, cl, r,
-                  noErrs(), l, rr, rHoles)
+  let rGround = filter(rMembers, (m) => _mgBindableName(m, binds, !cl) == "" && !_mgIsHole(m, binds, !cl, r))
+  ret _mgEachFinds(rGround, lMembers, List<Int>(), List<Spec>(), binds, inv, wv, cl, r, noErrs(), l, rr, rHoles)
 
-fun mgExpanded(ms: List<Spec>, binds: List<MBind>, side: Bool): List<Spec>
-  ret fold(ms, List<Spec>(), (acc, m) => mgAddNew(acc, mgSpelt(m, binds, side)))
+fun _mgExpanded(ms: List<Spec>, binds: List<MBind>, side: Bool): List<Spec>
+  ret fold(ms, List<Spec>(), (acc, m) => _mgAddNew(acc, _mgSpelt(m, binds, side)))
 
-fun mgSpelt(m: Spec, binds: List<MBind>, side: Bool): List<Spec>
-  let name = mgBindableName(m, binds, side)
+fun _mgSpelt(m: Spec, binds: List<MBind>, side: Bool): List<Spec>
+  let name = _mgBindableName(m, binds, side)
   if name == ""
     ret prepend(m, List<Spec>())
-  ret match(mgBoundSpec(binds, name))
-    (b: Spec) => mgMembers(b)
-    ()        => prepend(m, List<Spec>())
+  ret match(_mgBoundSpec(binds, name))
+    (b: Spec) => _mgMembers(b)
+    () => prepend(m, List<Spec>())
 
-fun mgAddNew(acc: List<Spec>, xs: List<Spec>): List<Spec>
+fun _mgAddNew(acc: List<Spec>, xs: List<Spec>): List<Spec>
   ret fold(xs, acc, (a, x) => any(a, (o) => eqSpec(o, x)) ? a : append(a, x))
 
 # The value union holds a member not known yet: no set difference binds and
 # nothing is judged unmatched until it resolves.
-fun mgValueUnknown(rr: Spec, binds: List<MBind>, cl: Bool, r): Bool
-  ret any(mgExpanded(mgMembers(rr), binds, !cl), (m) => mgIsHole(m, binds, !cl, r))
+fun _mgValueUnknown(rr: Spec, binds: List<MBind>, cl: Bool, r): Bool
+  ret any(_mgExpanded(_mgMembers(rr), binds, !cl), (m) => _mgIsHole(m, binds, !cl, r))
 
-fun mgUnboundNamed(m, binds: List<MBind>, cl: Bool): Bool
-  let name = mgBindableName(m, binds, cl)
-  ret name != "" && mgBoundSpec(binds, name) is None
+fun _mgUnboundNamed(m, binds: List<MBind>, cl: Bool): Bool
+  let name = _mgBindableName(m, binds, cl)
+  ret name != "" && _mgBoundSpec(binds, name) is None
 
-fun mgLeftHole(m, binds: List<MBind>, cl: Bool, r) => mgIsHole(m, binds, cl, r) || mgUnboundNamed(m, binds, cl)
+fun _mgLeftHole(m, binds: List<MBind>, cl: Bool, r) => _mgIsHole(m, binds, cl, r) || _mgUnboundNamed(m, binds, cl)
 
-fun mgMembers(x) => match(x)
-  (cm: SCombination) => reprMembers(cm)
-  (o: Spec)          => prepend(x, List<Spec>())
+fun _mgMembers(x)
+  ret match(x)
+    (cm: SCombination) => reprMembers(cm)
+    (o: Spec) => prepend(x, List<Spec>())
 
-fun [tail] mgAllInto(rs: List<Spec>, out: Spec|None, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r,
-                     errs: Set<PErr>): MergeOut => match(head(rs))
-  (rsp: Spec) => mgGo(out, rsp, binds, inv, wv, cl, r)
-    |> (m) => match(m.moSpec)
-      (sp: Spec) => mgAllInto(dropOne(rs), sp, m.moBinds, inv, wv, cl, r, union(errs, m.moErrs))
-      ()         => with m(moSpec = None, moErrs = union(errs, m.moErrs))
-  ()          => isEmpty(errs) ? mgOk(out, binds) : MergeOut(None, binds, errs)
+fun [tail] _mgAllInto(rs: List<Spec>, out: Spec|None, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r,
+    errs: Set<PErr>): MergeOut
+  ret match(head(rs))
+    (rsp: Spec) => mgGo(out, rsp, binds, inv, wv, cl, r)
+        |> (m) => match(m.moSpec)
+          (sp: Spec) => _mgAllInto(dropOne(rs), sp, m.moBinds, inv, wv, cl, r, union(errs, m.moErrs))
+          () => with m(moSpec = None, moErrs = union(errs, m.moErrs))
+    () => isEmpty(errs) ? _mgOk(out, binds) : MergeOut(None, binds, errs)
 
 # Each value member finds the receiver member that takes it; one no member
 # takes lands in a receiver HOLE.
-fun mgEachFinds(rs: List<Spec>, members: List<Spec>, matched: List<Int>, absorbed: List<Spec>,
-                binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r, errs: Set<PErr>, l: Spec,
-                rr: Spec, rHoles: List<Spec>): MergeOut =>
-  fold(rs, (members = members, matched = matched, absorbed = absorbed, binds = binds, errs = errs),
-       (st, x2) => mgEachFindsStep(st, x2, inv, wv, cl, r, l, rr, rHoles))
-    |> (r2) => mgValueHole(r2.members, r2.matched, r2.absorbed, r2.binds, inv, wv, cl, r, r2.errs, l, rr, rHoles)
+fun _mgEachFinds(rs: List<Spec>, members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>,
+    inv: Bool, wv: Bool, cl: Bool, r, errs: Set<PErr>, l: Spec, rr: Spec, rHoles: List<Spec>): MergeOut
+  ret fold(
+      rs, (members = members, matched = matched, absorbed = absorbed, binds = binds, errs = errs),
+      (st, x2) => _mgEachFindsStep(st, x2, inv, wv, cl, r, l, rr, rHoles))
+      |> (r2) => _mgValueHole(r2.members, r2.matched, r2.absorbed, r2.binds, inv, wv, cl, r, r2.errs, l, rr, rHoles)
 
-fun mgEachFindsStep(st: (members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>, errs: Set<PErr>), x2: Spec, inv: Bool, wv: Bool, cl: Bool, r, l: Spec, rr: Spec, rHoles: List<Spec>) => match(mgPlace(st.members, x2, st.binds, inv, wv, cl, r))
-  (fm: MgFound) => (members = mgSetAt(st.members, fm.mfIndex, fm.mfSpec), matched = prepend(fm.mfIndex, st.matched), absorbed = st.absorbed, binds = fm.mfBinds, errs = st.errs)
-  () => any(st.members, (m) => mgLeftHole(m, st.binds, cl, r))
-    ? (members = st.members, matched = st.matched, absorbed = append(st.absorbed, x2), binds = st.binds, errs = st.errs)
-    : (members = st.members,
-      matched = st.matched,
-      absorbed = st.absorbed,
-      binds = st.binds,
-      errs = union(st.errs, mgConflict(l, x2, st.binds,
-          "the receiver has no member for it").moErrs))
+fun _mgEachFindsStep(st: (
+        members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>, errs: Set<PErr>), x2: Spec,
+    inv: Bool, wv: Bool, cl: Bool, r, l: Spec, rr: Spec, rHoles: List<Spec>)
+  ret match(_mgPlace(st.members, x2, st.binds, inv, wv, cl, r))
+    (fm: MgFound) => (
+        members = _mgSetAt(st.members, fm.mfIndex, fm.mfSpec), matched = prepend(fm.mfIndex, st.matched),
+        absorbed = st.absorbed, binds = fm.mfBinds, errs = st.errs)
+    () =>
+        any(st.members, (m) => _mgLeftHole(m, st.binds, cl, r))
+        ? (
+            members = st.members, matched = st.matched, absorbed = append(st.absorbed, x2), binds = st.binds,
+            errs = st.errs)
+        : (
+            members = st.members, matched = st.matched, absorbed = st.absorbed, binds = st.binds,
+            errs = union(st.errs, _mgConflict(l, x2, st.binds, "the receiver has no member for it").moErrs))
 
 # A value-side named hole: the receiver members nobody matched.
-fun mgValueHole(members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>,
-                inv: Bool, wv: Bool, cl: Bool, r, errs: Set<PErr>, l: Spec, rr: Spec,
-                rHoles: List<Spec>): MergeOut
-  let restIx = mgRestIndexes(members, 0, matched, binds, cl, r, List<Int>())
+fun _mgValueHole(members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>, inv: Bool, wv: Bool,
+    cl: Bool, r, errs: Set<PErr>, l: Spec, rr: Spec, rHoles: List<Spec>): MergeOut
+  let restIx = _mgRestIndexes(members, 0, matched, binds, cl, r, List<Int>())
   if !exactly(rHoles, 1) || isEmpty(restIx)
-    ret mgReceiverHole(members, matched, absorbed, binds, inv, wv, cl, r, errs, l, rr)
-  let m = mgNamed(mgBindableName(head(rHoles), binds, !cl), mgAsType(mgAtIndexes(members, restIx), l),
-                  binds, false, inv, wv, cl, r)
-  ret mgReceiverHole(members, concat(matched, restIx), absorbed, m.moBinds, inv, wv, cl, r,
-                     union(errs, m.moErrs), l, rr)
+    ret _mgReceiverHole(members, matched, absorbed, binds, inv, wv, cl, r, errs, l, rr)
+  let m = _mgNamed(
+      _mgBindableName(head(rHoles), binds, !cl), _mgAsType(_mgAtIndexes(members, restIx), l), binds, false, inv, wv, cl,
+      r)
+  ret _mgReceiverHole(
+      members, concat(matched, restIx), absorbed, m.moBinds, inv, wv, cl, r, union(errs, m.moErrs), l, rr)
 
 # A receiver-side named hole: the value members nobody placed.
-fun mgReceiverHole(members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>,
-                   inv: Bool, wv: Bool, cl: Bool, r, errs: Set<PErr>, l: Spec, rr: Spec): MergeOut
-  let lNamed = filter(members, (m) => mgUnboundNamed(m, binds, cl))
-  if isEmpty(absorbed) || !exactly(lNamed, 1) || mgValueUnknown(rr, binds, cl, r)
-     || any(members, (m) => mgIsHole(m, binds, cl, r))
-    ret mgUnionDone(members, matched, absorbed, binds, inv, wv, cl, r, errs, l, rr)
-  let name = mgBindableName(head(lNamed), binds, cl)
-  let m = mgNamed(name, mgAsType(absorbed, l), binds, true, inv, wv, cl, r)
-  ret mgUnionDone(members, concat(matched, mgNamedAt(members, 0, name, binds, cl, List<Int>())),
-                  absorbed, m.moBinds, inv, wv, cl, r, union(errs, m.moErrs), l, rr)
+fun _mgReceiverHole(members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>, inv: Bool,
+    wv: Bool, cl: Bool, r, errs: Set<PErr>, l: Spec, rr: Spec): MergeOut
+  let lNamed = filter(members, (m) => _mgUnboundNamed(m, binds, cl))
+  if isEmpty(absorbed)
+      || !exactly(lNamed, 1)
+      || _mgValueUnknown(rr, binds, cl, r)
+      || any(members, (m) => _mgIsHole(m, binds, cl, r))
+    ret _mgUnionDone(members, matched, absorbed, binds, inv, wv, cl, r, errs, l, rr)
+  let name = _mgBindableName(head(lNamed), binds, cl)
+  let m = _mgNamed(name, _mgAsType(absorbed, l), binds, true, inv, wv, cl, r)
+  ret _mgUnionDone(
+      members, concat(matched, _mgNamedAt(members, 0, name, binds, cl, List<Int>())), absorbed, m.moBinds, inv, wv, cl,
+      r, union(errs, m.moErrs), l, rr)
 
 # The index of the member spelled as the named hole `name` — it took the rest.
-fun mgNamedAt(ms: List<Spec>, i: Int, name: String, binds: List<MBind>, cl: Bool,
-              acc: List<Int>): List<Int> => match(findIndex(ms, (m) => mgBindableName(m, binds, cl) == name))
-  (k: Int) => prepend(i + k, acc)
-  ()       => acc
+fun _mgNamedAt(ms: List<Spec>, i: Int, name: String, binds: List<MBind>, cl: Bool, acc: List<Int>): List<Int>
+  ret match(findIndex(ms, (m) => _mgBindableName(m, binds, cl) == name))
+    (k: Int) => prepend(i + k, acc)
+    () => acc
 
-fun mgAbsorb(members: List<Spec>, absorbed: List<Spec>, binds: List<MBind>, cl: Bool, r) => isEmpty(absorbed)
-  ? members
-  : concat(filter(members, (m) => !mgLeftHole(m, binds, cl, r)), absorbed)
+fun _mgAbsorb(members: List<Spec>, absorbed: List<Spec>, binds: List<MBind>, cl: Bool, r) =>
+    isEmpty(absorbed) ? members : concat(filter(members, (m) => !_mgLeftHole(m, binds, cl, r)), absorbed)
 
-fun mgAsType(ms: List<Spec>, l: Spec) => match(head(ms))
-  (only: Spec) => exactly(ms, 1) ? only : SCombination(l.spLine, ms)
-  ()           => l
+fun _mgAsType(ms: List<Spec>, l: Spec)
+  ret match(head(ms))
+    (only: Spec) => exactly(ms, 1) ? only : SCombination(l.spLine, ms)
+    () => l
 
-fun mgRestIndexes(ms: List<Spec>, i: Int, matched: List<Int>, binds: List<MBind>, cl: Bool, r,
-                  acc: List<Int>): List<Int> =>
-  fold(ms, (i = i, acc = acc), (st, x2) => mgRestIndexesStep(st, x2, matched, binds, cl, r)).acc
+fun _mgRestIndexes(ms: List<Spec>, i: Int, matched: List<Int>, binds: List<MBind>, cl: Bool, r,
+    acc: List<Int>): List<Int>
+  ret fold(ms, (i = i, acc = acc), (st, x2) => _mgRestIndexesStep(st, x2, matched, binds, cl, r)).acc
 
-fun mgRestIndexesStep(st: (i: Int, acc: List<Int>), x2: Spec, matched: List<Int>,
-                      binds: List<MBind>, cl: Bool, r) =>
-  !any(matched, (j) => j == st.i) && !mgLeftHole(x2, binds, cl, r)
-  ? (i = st.i + 1, acc = append(st.acc, st.i))
-  : (i = st.i + 1, acc = st.acc)
+fun _mgRestIndexesStep(st: (i: Int, acc: List<Int>), x2: Spec, matched: List<Int>, binds: List<MBind>, cl: Bool, r)
+  ret !any(matched, (j) => j == st.i) && !_mgLeftHole(x2, binds, cl, r) ? (i = st.i + 1, acc = append(st.acc, st.i))
+      : (i = st.i + 1, acc = st.acc)
 
-fun mgAtIndexes(ms: List<Spec>, ixs: List<Int>): List<Spec> => fold(ixs, List<Spec>(), (acc, i) => mgPushAt(acc, ms, i))
+fun _mgAtIndexes(ms: List<Spec>, ixs: List<Int>): List<Spec>
+  ret fold(ixs, List<Spec>(), (acc, i) => _mgPushAt(acc, ms, i))
 
-fun mgPushAt(acc: List<Spec>, ms: List<Spec>, i: Int): List<Spec> => match(head(drop(ms, i)))
-  (sp: Spec) => append(acc, sp)
-  ()         => acc
+fun _mgPushAt(acc: List<Spec>, ms: List<Spec>, i: Int): List<Spec>
+  ret match(head(drop(ms, i)))
+    (sp: Spec) => append(acc, sp)
+    () => acc
 
 class [final] MgFound(mfIndex: Int, mfSpec: Spec|None, mfBinds: List<MBind>)
 
 # A member that already takes the value as it is wins; only when none does
 # may a view widen (`Boat` into `Car|Boat` is the Boat member, never Car
 # widened to their common parent).
-fun mgPlace(ms: List<Spec>, v: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MgFound|None =>
-  match(mgFindMember(ms, 0, v, binds, inv, false, cl, r))
+fun _mgPlace(ms: List<Spec>, v: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r): MgFound|None
+  ret match(_mgFindMember(ms, 0, v, binds, inv, false, cl, r))
     (fm: MgFound) => fm
-    ()            => wv ? mgFindMember(ms, 0, v, binds, inv, true, cl, r) : None
+    () => wv ? _mgFindMember(ms, 0, v, binds, inv, true, cl, r) : None
 
-fun [tail] mgFindMember(ms: List<Spec>, i: Int, v: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool,
-                        r): MgFound|None => match(head(ms))
-  (m0: Spec) => mgLeftHole(m0, binds, cl, r)
-    ? mgFindMember(dropOne(ms), i + 1, v, binds, inv, wv, cl, r)
-    : mgGo(m0, v, binds, inv, wv, cl, r)
-      |> (m) => isEmpty(m.moErrs)
-        ? MgFound(i, m.moSpec, m.moBinds)
-        : mgFindMember(dropOne(ms), i + 1, v, binds, inv, wv, cl, r)
-  ()         => None
+fun [tail] _mgFindMember(ms: List<Spec>, i: Int, v: Spec, binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool,
+    r): MgFound|None
+  ret match(head(ms))
+    (m0: Spec) =>
+        _mgLeftHole(m0, binds, cl, r) ? _mgFindMember(dropOne(ms), i + 1, v, binds, inv, wv, cl, r)
+        : mgGo(m0, v, binds, inv, wv, cl, r)
+            |> (m) =>
+                isEmpty(m.moErrs) ? MgFound(i, m.moSpec, m.moBinds)
+                : _mgFindMember(dropOne(ms), i + 1, v, binds, inv, wv, cl, r)
+    () => None
 
-fun mgSetAt(ms: List<Spec>, i: Int, v: Spec|None): List<Spec> => match(v)
-  (sp: Spec) => mgSetLoop(ms, 0, i, sp, List())
-  ()         => ms
+fun _mgSetAt(ms: List<Spec>, i: Int, v: Spec|None): List<Spec>
+  ret match(v)
+    (sp: Spec) => _mgSetLoop(ms, 0, i, sp, List())
+    () => ms
 
-fun mgSetLoop(ms: List<Spec>, j: Int, i: Int, v: Spec, acc: List<Spec>): List<Spec> =>
-  fold(ms, (acc = acc, j = j),
-       (st, x) => (acc = append(st.acc, st.j == i ? v : x), j = st.j + 1)).acc
+fun _mgSetLoop(ms: List<Spec>, j: Int, i: Int, v: Spec, acc: List<Spec>): List<Spec>
+  ret fold(ms, (acc = acc, j = j), (st, x) => (acc = append(st.acc, st.j == i ? v : x), j = st.j + 1)).acc
 
-fun mgUnionDone(members: List<Spec>, matched: List<Int>, absorbed: List<Spec>,
-                binds: List<MBind>, inv: Bool, wv: Bool, cl: Bool, r, errs: Set<PErr>, l: Spec, rr: Spec): MergeOut
-  let unmatched = inv && isEmpty(errs) && !mgValueUnknown(rr, binds, cl, r)
-                  && mgAnyUnmatched(members, 0, matched, binds, cl, r)
-  let all = unmatched ? union(errs, mgConflict(l, rr, binds, "different unions").moErrs) : errs
+fun _mgUnionDone(members: List<Spec>, matched: List<Int>, absorbed: List<Spec>, binds: List<MBind>, inv: Bool, wv: Bool,
+    cl: Bool, r, errs: Set<PErr>, l: Spec, rr: Spec): MergeOut
+  let unmatched = inv
+      && isEmpty(errs)
+      && !_mgValueUnknown(rr, binds, cl, r)
+      && _mgAnyUnmatched(members, 0, matched, binds, cl, r)
+  let all = unmatched ? union(errs, _mgConflict(l, rr, binds, "different unions").moErrs) : errs
   if !isEmpty(all)
     ret MergeOut(None, binds, all)
   # Nothing filled: the receiver as spelt.
-  if isEmpty(absorbed) && eqSpecs(members, mgMembers(l))
-    ret mgOk(l, binds)
-  let out = reprMembersOf(mgAbsorb(members, absorbed, binds, cl, r))
+  if isEmpty(absorbed) && eqSpecs(members, _mgMembers(l))
+    ret _mgOk(l, binds)
+  let out = reprMembersOf(_mgAbsorb(members, absorbed, binds, cl, r))
   ret match(head(out))
-    (only: Spec) => mgOk(exactly(out, 1) ? only : SCombination(l.spLine, out), binds)
-    ()           => mgOk(l, binds)
+    (only: Spec) => _mgOk(exactly(out, 1) ? only : SCombination(l.spLine, out), binds)
+    () => _mgOk(l, binds)
 
-fun [tail] mgAnyUnmatched(ms: List<Spec>, i: Int, matched: List<Int>, binds: List<MBind>, cl: Bool,
-                          r): Bool => match(head(ms))
-  (m0: Spec) => !any(matched, (k) => k == i) && !mgLeftHole(m0, binds, cl, r)
-    ? true
-    : mgAnyUnmatched(dropOne(ms), i + 1, matched, binds, cl, r)
-  ()         => false
+fun [tail] _mgAnyUnmatched(ms: List<Spec>, i: Int, matched: List<Int>, binds: List<MBind>, cl: Bool, r): Bool
+  ret match(head(ms))
+    (m0: Spec) =>
+        !any(matched, (k) => k == i) && !_mgLeftHole(m0, binds, cl, r)
+        || _mgAnyUnmatched(dropOne(ms), i + 1, matched, binds, cl, r)
+    () => false
 
 # refine: the ONE rule for a stored inferred type (an untyped let's declared
 # type, an undeclared function's return type). Refinable only while `current`
@@ -654,79 +685,84 @@ fun [tail] mgAnyUnmatched(ms: List<Spec>, i: Int, matched: List<Int>, binds: Lis
 # `ListFull`, or a type stored from one) is a shape — every argument a hole —
 # so it stays refinable too; filling holes is a merge (the stored type
 # RECEIVES the inference), and a contradiction leaves it unchanged.
-fun refine(current: Spec|None, r, inferred: Spec|None) => match(current)
-  (c: Spec) => hasFreePlaceholders(c, r) || hasMissingArguments(c, r)
-    ? receive(current, inferred, false, r)
-    : current
-  ()        => receive(current, inferred, false, r)
+fun refine(current: Spec|None, r, inferred: Spec|None)
+  ret match(current)
+    (c: Spec) =>
+        hasFreePlaceholders(c, r) || hasMissingArguments(c, r) ? _receive(current, inferred, false, r) : current
+    () => _receive(current, inferred, false, r)
 
 # The stored type RECEIVES a concrete inference (docs/type-merge-design.md),
 # its narrowed views widened when `widenLevels`; a contradiction, or an
 # inference not yet concrete, leaves it unchanged.
-fun receive(current: Spec|None, inferred: Spec|None, widenLevels: Bool, r) => match(inferred)
-  (i2: Spec) => !isConcrete(i2)
-    ? current
-    : (widenLevels ? mergeSpecsWidening(current, i2, List<MBind>(), true, r)
-                  : mergeSpecs(current, i2, List<MBind>(), r))
-      |> (m) => isEmpty(m.moErrs) ? mergedOr(m.moSpec, current) : current
-  ()         => current
+fun _receive(current: Spec|None, inferred: Spec|None, widenLevels: Bool, r)
+  ret match(inferred)
+    (i2: Spec) =>
+        !isConcrete(i2) ? current
+        : (widenLevels ? mergeSpecsWidening(current, i2, List<MBind>(), true, r)
+            : mergeSpecs(current, i2, List<MBind>(), r))
+            |> (m) => isEmpty(m.moErrs) ? _mergedOr(m.moSpec, current) : current
+    () => current
 
-fun mergedOr(sp: Spec|None, current: Spec|None) => match(sp)
-  (s2: Spec) => s2
-  ()         => current
+fun _mergedOr(sp: Spec|None, current: Spec|None)
+  ret match(sp)
+    (s2: Spec) => s2
+    () => current
 
 # A GENERIC class or enum named without its type arguments anywhere inside —
 # a leaf pattern `ListFull`, or a type stored from one: a shape whose every
 # argument is a hole, not a settled type. A monomorphised instantiation
 # carries its arguments in its name and is complete.
-fun hasMissingArguments(sp, r): Bool => match(sp)
-  (c: SClass)        => isEmpty(c.scParams)
-    ? isGenericDecl(c.scName, r)
-    : any(c.scParams, (p) => hasMissingArguments(p, r))
-  (e: SEnum)         => isEmpty(e.seParams)
-    ? isGenericDecl(e.seRoot, r)
-    : any(e.seParams, (p) => hasMissingArguments(p, r))
-  (n: SNamed)        => any(n.snParams, (p) => hasMissingArguments(p, r))
-  (cm: SCombination) => any(cm.scTypes, (m) => hasMissingArguments(m, r))
-  (t2: STuple)       => any(t2.stEntries, (en) => optMissingArguments(en.seType, r))
-  (cl: SCallable)    => hasMissingArguments(cl.scParams2, r) || optMissingArguments(cl.scResult, r)
-  (af: SArrayField)  => hasMissingArguments(af.safElem, r)
-  (ls: SLazyStub)    => optMissingArguments(ls.slsTarget, r)
-  (o: Spec)          => false
+fun hasMissingArguments(sp, r): Bool
+  ret match(sp)
+    (c: SClass) => isEmpty(c.scParams) ? _isGenericDecl(c.scName, r) : any(c.scParams, (p) => hasMissingArguments(p, r))
+    (e: SEnum) => isEmpty(e.seParams) ? _isGenericDecl(e.seRoot, r) : any(e.seParams, (p) => hasMissingArguments(p, r))
+    (n: SNamed) => any(n.snParams, (p) => hasMissingArguments(p, r))
+    (cm: SCombination) => any(cm.scTypes, (m) => hasMissingArguments(m, r))
+    (t2: STuple) => any(t2.stEntries, (en) => _optMissingArguments(en.seType, r))
+    (cl: SCallable) => hasMissingArguments(cl.scParams2, r) || _optMissingArguments(cl.scResult, r)
+    (af: SArrayField) => hasMissingArguments(af.safElem, r)
+    (ls: SLazyStub) => _optMissingArguments(ls.slsTarget, r)
+    (o: Spec) => false
 
-fun optMissingArguments(sp: Spec|None, r) => match(sp)
-  (s2: Spec) => hasMissingArguments(s2, r)
-  ()         => false
+fun _optMissingArguments(sp: Spec|None, r)
+  ret match(sp)
+    (s2: Spec) => hasMissingArguments(s2, r)
+    () => false
 
-fun isGenericDecl(name, r) => !contains(name, "$generic$") && match(soleItem(findType(r, name)))
-  (f: Found) => match(f.fStmt)
-    (e: PsEnum)  => !isEmpty(e.eGens)
-    (c: PsClass) => !isEmpty(c.cGens)
-    (o: PStmt)   => false
-  ()         => false
+fun _isGenericDecl(name, r)
+  ret !contains(name, "$generic$")
+      && match(soleItem(findType(r, name)))
+        (f: Found) => match(f.fStmt)
+          (e: PsEnum) => !isEmpty(e.eGens)
+          (c: PsClass) => !isEmpty(c.cGens)
+          (o: PStmt) => false
+        () => false
 
 # An enum type below its root — `Circle` of `Shape`. A type inferred from such
 # a value is provisional: the context may ask for the root (or a level in
 # between), and a widening merge moves up to the common parent.
-fun isBelowRoot(sp) => match(sp)
-  (e: SEnum) => !isEmpty(e.sePath)
-  (o: Spec)  => false
+fun _isBelowRoot(sp)
+  ret match(sp)
+    (e: SEnum) => !isEmpty(e.sePath)
+    (o: Spec) => false
 
 # An enum type below its root anywhere in `sp` — `Circle` itself, or inside a
 # stored `List<Circle>`. Such an inferred type is provisional: a use-site
 # binding re-infers against its expected type, and a stored let/return type
 # keeps refining, so the merge widens it exactly as far as the context demands.
-fun containsBelowRoot(sp) => match(sp)
-  (e: SEnum)         => isBelowRoot(sp) || any(e.seParams, containsBelowRoot)
-  (c: SClass)        => any(c.scParams, containsBelowRoot)
-  (t2: STuple)       => any(t2.stEntries, (en) => optBelowRoot(en.seType))
-  (cm: SCombination) => any(cm.scTypes, containsBelowRoot)
-  (cl: SCallable)    => containsBelowRoot(cl.scParams2) || optBelowRoot(cl.scResult)
-  (o: Spec)          => false
+fun containsBelowRoot(sp)
+  ret match(sp)
+    (e: SEnum) => _isBelowRoot(sp) || any(e.seParams, containsBelowRoot)
+    (c: SClass) => any(c.scParams, containsBelowRoot)
+    (t2: STuple) => any(t2.stEntries, (en) => _optBelowRoot(en.seType))
+    (cm: SCombination) => any(cm.scTypes, containsBelowRoot)
+    (cl: SCallable) => containsBelowRoot(cl.scParams2) || _optBelowRoot(cl.scResult)
+    (o: Spec) => false
 
-fun optBelowRoot(sp: Spec|None) => match(sp)
-  (s2: Spec) => containsBelowRoot(s2)
-  ()         => false
+fun _optBelowRoot(sp: Spec|None)
+  ret match(sp)
+    (s2: Spec) => containsBelowRoot(s2)
+    () => false
 
 # has_free_placeholders: `sp` contains a generic placeholder that does NOT
 # resolve in the current scope — a blank that leaked out of another
@@ -739,14 +775,13 @@ fun hasFreePlaceholders(sp, r) => any(placeholderNames(sp), (n) => !resolvesInSc
 # `sp` read where its placeholders are in scope: each one stands as an opaque
 # ground type, named by its (globally unique) placeholder name and equal only
 # to itself — a template's own `T` is a real type there.
-fun withOpaquePlaceholders(sp: Spec) => substitute(sp, map(placeholderNames(sp),
-    (n) => Binding(n, SBuiltin(sp.spLine, "$" + n))))
+fun withOpaquePlaceholders(sp: Spec) => substitute(
+    sp, map(placeholderNames(sp), (n) => Binding(n, SBuiltin(sp.spLine, "$" + n))))
 
 # as_unique_id_str read INSIDE a scope: a placeholder that resolves there (a
 # template's own `T`, and so `List<T>`) is a real type with an identity; one
 # that does not is still a hole ("").
 fun scopedUid(sp, r) => hasFreePlaceholders(sp, r) ? "" : uid(withOpaquePlaceholders(sp))
-
 # The scope test for a placeholder NAME: it resolves when the use sits inside
 # its declaring generic (an enclosing function's own `T`), where the
 # placeholder is a real type; anywhere else it is a hole.
@@ -757,37 +792,40 @@ fun resolvesInScope(name, r) => !isEmpty(findType(r, name).bItems)
 # scope, so it must never escape into a type-param binding that outlives that
 # scope (compiled at a use site, the `T` inside a latched `List<T>` can never
 # resolve and survives to the post-converge scan).
-fun containsNamedSpec(sp) => match(sp)
-  (n: SNamed)        => true
-  (c: SClass)        => cnsList(c.scParams)
-  (e: SEnum)         => cnsList(e.seParams)
-  (cm: SCombination) => cnsList(cm.scTypes)
-  (cl: SCallable)    => containsNamedSpec(cl.scParams2) || cnsOpt(cl.scResult)
-  (t2: STuple)       => cnsEntries(t2.stEntries)
-  (af: SArrayField)  => containsNamedSpec(af.safElem)
-  (ls: SLazyStub)    => cnsOpt(ls.slsTarget)
-  (g: SGeneric)      => false
-  (b: SBuiltin)      => false
+fun containsNamedSpec(sp)
+  ret match(sp)
+    (n: SNamed) => true
+    (c: SClass) => _cnsList(c.scParams)
+    (e: SEnum) => _cnsList(e.seParams)
+    (cm: SCombination) => _cnsList(cm.scTypes)
+    (cl: SCallable) => containsNamedSpec(cl.scParams2) || _cnsOpt(cl.scResult)
+    (t2: STuple) => _cnsEntries(t2.stEntries)
+    (af: SArrayField) => containsNamedSpec(af.safElem)
+    (ls: SLazyStub) => _cnsOpt(ls.slsTarget)
+    (g: SGeneric) => false
+    (b: SBuiltin) => false
 
-fun cnsList(ts: List<Spec>) => any(ts, containsNamedSpec)
+fun _cnsList(ts: List<Spec>) => any(ts, containsNamedSpec)
+fun _cnsEntries(es: List<SEntry>) => any(es, (x) => _cnsOpt(x.seType))
 
-fun cnsEntries(es: List<SEntry>) => any(es, (x) => cnsOpt(x.seType))
-
-fun cnsOpt(sp: Spec|None) => match(sp)
-  (s2: Spec) => containsNamedSpec(s2)
-  ()         => false
+fun _cnsOpt(sp: Spec|None)
+  ret match(sp)
+    (s2: Spec) => containsNamedSpec(s2)
+    () => false
 
 
 # ── callable parameters ──────────────────────────────────────────────────────
 
-fun withoutCallableParams(sp: Spec): Spec => rwSpec(sp, rwOnSpec(blankParams))
+fun withoutCallableParams(sp: Spec): Spec
+  ret rwSpec(sp, rwOnSpec(_blankParams))
 
-fun blankParams(sp): Spec|None => match(sp)
-  (cb: SCallable) => match(cb.scParams2)
-    (t2: STuple) => with cb(scParams2 = with t2(stEntries = map(t2.stEntries,
-                                                               (en) => with en(seType = None))))
-    (o: Spec)    => None
-  (o: Spec)       => None
+fun _blankParams(sp): Spec|None
+  ret match(sp)
+    (cb: SCallable) => match(cb.scParams2)
+      (t2: STuple) => with cb(scParams2 = with t2(stEntries = map(t2.stEntries, (en) => with en(seType = None))))
+      (o: Spec) => None
+    (o: Spec) => None
+
 
 # ── tuple field names ────────────────────────────────────────────────────────
 # Tuple field names are sugar: a tuple is positional, and a name is a
@@ -803,99 +841,104 @@ fun blankParams(sp): Spec|None => match(sp)
 # the function's own. Nothing here is generic: a type parameter has already
 # been bound to the argument's named tuple by inference, so no unnamed tuple
 # is left for it (algebra.py named_at_call_site).
-fun namedAtCallSite(declared: Spec|None, argument: Spec|None): Spec|None => match(declared, argument)
-  (cb: SCallable, at: STuple) => nacPainted(cb, nacParams(cb.scParams2, at, Dict<String, List<String>>()))
-  ()                          => declared
+fun namedAtCallSite(declared: Spec|None, argument: Spec|None): Spec|None
+  ret match(declared, argument)
+    (cb: SCallable, at: STuple) => _nacPainted(cb, _nacParams(cb.scParams2, at, Dict<String, List<String>>()))
+    () => declared
 
-fun nacPainted(cb: SCallable, supplied: Dict<String, List<String>>): Spec =>
-  isEmpty(supplied) ? cb : nacPaintCallable(cb, supplied)
+fun _nacPainted(cb: SCallable, supplied: Dict<String, List<String>>): Spec
+  ret isEmpty(supplied) ? cb : _nacPaintCallable(cb, supplied)
 
 # What the arguments supply: per unnamed-tuple shape (its uid), one name per
 # field, "" where no argument has named it yet.
-fun nacParams(d: Spec, a: Spec, acc: Dict<String, List<String>>): Dict<String, List<String>> => match(d, a)
-  (dt: STuple, at: STuple) => nacBound(dt, at, acc)
-  ()                       => acc
+fun _nacParams(d: Spec, a: Spec, acc: Dict<String, List<String>>): Dict<String, List<String>>
+  ret match(d, a)
+    (dt: STuple, at: STuple) => _nacBound(dt, at, acc)
+    () => acc
 
-fun nacBound(dt: STuple, at: STuple, acc: Dict<String, List<String>>): Dict<String, List<String>> =>
-  match(bindTupleEntries(dt.stEntries, map(at.stEntries, (e) => e.seName)))
-    (b: List<Int>) => zipFold(dt.stEntries, b, acc,
-                              (st, de, i) => nacCollectOpt(de.seType, nacEntryType(at.stEntries, i), st))
-    ()             => acc
+fun _nacBound(dt: STuple, at: STuple, acc: Dict<String, List<String>>): Dict<String, List<String>>
+  ret match(bindTupleEntries(dt.stEntries, map(at.stEntries, (e) => e.seName)))
+    (b: List<Int>) => zipFold(
+        dt.stEntries, b, acc, (st, de, i) => _nacCollectOpt(de.seType, _nacEntryType(at.stEntries, i), st))
+    () => acc
 
-fun nacEntryType(es: List<SEntry>, i: Int): Spec|None => match(i < 0 ? None : head(drop(es, i)))
-  (e: SEntry) => e.seType
-  ()          => None
+fun _nacEntryType(es: List<SEntry>, i: Int): Spec|None
+  ret match(i < 0 ? None : head(drop(es, i)))
+    (e: SEntry) => e.seType
+    () => None
 
-fun nacCollectOpt(d: Spec|None, a: Spec|None, acc: Dict<String, List<String>>): Dict<String, List<String>> => match(d, a)
-  (ds: Spec, as2: Spec) => nacCollect(ds, as2, acc)
-  ()                    => acc
+fun _nacCollectOpt(d: Spec|None, a: Spec|None, acc: Dict<String, List<String>>): Dict<String, List<String>>
+  ret match(d, a)
+    (ds: Spec, as2: Spec) => _nacCollect(ds, as2, acc)
+    () => acc
 
-fun nacCollect(d: Spec, a: Spec, acc: Dict<String, List<String>>): Dict<String, List<String>> => match(d, a)
-  (dt: STuple, at: STuple) if sameLen(dt.stEntries, at.stEntries) =>
-    zipFold(dt.stEntries, at.stEntries, nacOffer(dt, at, acc),
-            (st, de, ae) => nacCollectOpt(de.seType, ae.seType, st))
-  (dc: SClass, ac: SClass) if dc.scName == ac.scName =>
-    nacPairwise(dc.scParams, ac.scParams, acc)
-  (de2: SEnum, ae2: SEnum) if de2.seRoot == ae2.seRoot =>
-    nacPairwise(de2.seParams, ae2.seParams, acc)
-  (db: SCallable, ab: SCallable) =>
-    nacCollectOpt(db.scResult, ab.scResult, nacParams(db.scParams2, ab.scParams2, acc))
-  () => acc
+fun _nacCollect(d: Spec, a: Spec, acc: Dict<String, List<String>>): Dict<String, List<String>>
+  ret match(d, a)
+    (dt: STuple, at: STuple) if sameLen(dt.stEntries, at.stEntries) => zipFold(
+        dt.stEntries, at.stEntries, _nacOffer(dt, at, acc), (st, de, ae) => _nacCollectOpt(de.seType, ae.seType, st))
+    (dc: SClass, ac: SClass) if dc.scName == ac.scName => _nacPairwise(dc.scParams, ac.scParams, acc)
+    (de2: SEnum, ae2: SEnum) if de2.seRoot == ae2.seRoot => _nacPairwise(de2.seParams, ae2.seParams, acc)
+    (db: SCallable, ab: SCallable) => _nacCollectOpt(
+        db.scResult, ab.scResult, _nacParams(db.scParams2, ab.scParams2, acc))
+    () => acc
 
-fun nacPairwise(ds: List<Spec>, as2: List<Spec>, acc: Dict<String, List<String>>): Dict<String, List<String>> =>
-  sameLen(ds, as2) ? zipFold(ds, as2, acc, (st, d, a) => nacCollect(d, a, st)) : acc
+fun _nacPairwise(ds: List<Spec>, as2: List<Spec>, acc: Dict<String, List<String>>): Dict<String, List<String>>
+  ret sameLen(ds, as2) ? zipFold(ds, as2, acc, (st, d, a) => _nacCollect(d, a, st)) : acc
 
-fun nacOffer(dt: STuple, at: STuple, acc: Dict<String, List<String>>): Dict<String, List<String>>
+fun _nacOffer(dt: STuple, at: STuple, acc: Dict<String, List<String>>): Dict<String, List<String>>
   let key = uid(dt)
   if key == "" || all(dt.stEntries, (e) => e.seName != "")
     ret acc
   let offered = zipMap(dt.stEntries, at.stEntries, (de, ae) => de.seName == "" ? ae.seName : "")
   let slot = match(get(acc, key))
     (s: List<String>) => zipMap(s, offered, (had, now) => had != "" ? had : now)
-    ()                => offered
+    () => offered
   ret any(slot, (n) => n != "") ? put(acc, key, slot) : acc
 
-fun nacPaintOpt(d: Spec|None, supplied: Dict<String, List<String>>): Spec|None => match(d)
-  (s2: Spec) => nacPaint(s2, supplied)
-  ()         => None
+fun _nacPaintOpt(d: Spec|None, supplied: Dict<String, List<String>>): Spec|None
+  ret match(d)
+    (s2: Spec) => _nacPaint(s2, supplied)
+    () => None
 
-fun nacPaint(d: Spec, supplied: Dict<String, List<String>>): Spec => match(d)
-  (t2: STuple)       => nacNamed(nacPaintEntries(t2, supplied), supplied)
-  (c: SClass)        => with c(scParams = map(c.scParams, (p) => nacPaint(p, supplied)))
-  (e2: SEnum)        => with e2(seParams = map(e2.seParams, (p) => nacPaint(p, supplied)))
-  (cb: SCallable)    => nacPaintCallable(cb, supplied)
-  (cm: SCombination) => with cm(scTypes = map(cm.scTypes, (m) => nacPaint(m, supplied)))
-  (o: Spec)          => d
+fun _nacPaint(d: Spec, supplied: Dict<String, List<String>>): Spec
+  ret match(d)
+    (t2: STuple) => _nacNamed(_nacPaintEntries(t2, supplied), supplied)
+    (c: SClass) => with c(scParams = map(c.scParams, (p) => _nacPaint(p, supplied)))
+    (e2: SEnum) => with e2(seParams = map(e2.seParams, (p) => _nacPaint(p, supplied)))
+    (cb: SCallable) => _nacPaintCallable(cb, supplied)
+    (cm: SCombination) => with cm(scTypes = map(cm.scTypes, (m) => _nacPaint(m, supplied)))
+    (o: Spec) => d
 
-fun nacPaintCallable(cb: SCallable, supplied: Dict<String, List<String>>): Spec =>
-  with cb(scParams2 = nacPaintParams(cb.scParams2, supplied),
-          scResult  = nacPaintOpt(cb.scResult, supplied))
+fun _nacPaintCallable(cb: SCallable, supplied: Dict<String, List<String>>): Spec
+  ret with cb(scParams2 = _nacPaintParams(cb.scParams2, supplied), scResult = _nacPaintOpt(cb.scResult, supplied))
 
-fun nacPaintParams(d: Spec, supplied: Dict<String, List<String>>): Spec => match(d)
-  (t2: STuple) => nacPaintEntries(t2, supplied)
-  (o: Spec)    => d
+fun _nacPaintParams(d: Spec, supplied: Dict<String, List<String>>): Spec
+  ret match(d)
+    (t2: STuple) => _nacPaintEntries(t2, supplied)
+    (o: Spec) => d
 
-fun nacPaintEntries(t2: STuple, supplied: Dict<String, List<String>>): STuple =>
-  with t2(stEntries = map(t2.stEntries,
-                          (en) => with en(seType = nacPaintOpt(en.seType, supplied))))
+fun _nacPaintEntries(t2: STuple, supplied: Dict<String, List<String>>): STuple
+  ret with t2(stEntries = map(t2.stEntries, (en) => with en(seType = _nacPaintOpt(en.seType, supplied))))
 
-fun nacNamed(d: STuple, supplied: Dict<String, List<String>>): Spec => match(get(supplied, uid(d)))
-  (slot: List<String>) => nacWithNames(d, nacNames(d.stEntries, slot))
-  ()                   => d
+fun _nacNamed(d: STuple, supplied: Dict<String, List<String>>): Spec
+  ret match(get(supplied, uid(d)))
+    (slot: List<String>) => _nacWithNames(d, _nacNames(d.stEntries, slot))
+    () => d
 
-fun nacNames(es: List<SEntry>, slot: List<String>): List<String>
+fun _nacNames(es: List<SEntry>, slot: List<String>): List<String>
   let taken = map(es, (e) => e.seName)
-  ret zipMap(es, slot, (en, n) => en.seName != "" ? en.seName : (contains(taken, n) ? "" : n))
+  ret zipMap(es, slot, (en, n) => en.seName != "" ? en.seName : contains(taken, n) ? "" : n)
 
 # Named fields follow positional ones, here as everywhere.
-fun nacWithNames(d: STuple, names: List<String>): Spec =>
-  nacNamedBeforePositional(names)
-    ? d
-    : with d(stEntries = zipMap(d.stEntries, names, (en, n) => with en(seName = n)))
+fun _nacWithNames(d: STuple, names: List<String>): Spec
+  ret _nacNamedBeforePositional(names) ? d
+      : with d(stEntries = zipMap(d.stEntries, names, (en, n) => with en(seName = n)))
 
-fun nacNamedBeforePositional(names: List<String>): Bool =>
-  fold(names, (named = false, bad = false),
-       (st, n) => (named = st.named || n != "", bad = st.bad || (st.named && n == ""))).bad
+fun _nacNamedBeforePositional(names: List<String>): Bool
+  ret fold(
+      names, (named = false, bad = false),
+      (st, n) => (named = st.named || n != "", bad = st.bad || st.named && n == "")).bad
+
 
 # ── join ────────────────────────────────────────────────────────────────────
 # The type of a BRANCH (a match, a ternary) whose sides yield `a` and `b`: the
@@ -908,22 +951,23 @@ fun nacNamedBeforePositional(names: List<String>): Bool =>
 # merge, no assignability absorption. The one collapse is the set's own —
 # flatten + dedupe via reprMembers — so `A ⊔ (A|None)` is `A|None`, and
 # `A ⊔ A` is `A`.
-fun join(a: Spec|None, b): Spec|None => match(a, b)
-  (x: Spec, y: Spec) => joinBoth(x, y)
-  (x: Spec, _: None) => x
-  ()                 => b
+fun join(a: Spec|None, b): Spec|None
+  ret match(a, b)
+    (x: Spec, y: Spec) => _joinBoth(x, y)
+    (x: Spec, :None) => x
+    () => b
 
-fun joinBoth(x: Spec, y: Spec)
+fun _joinBoth(x: Spec, y: Spec)
   if eqSpec(x, y)
     ret x
   let members = reprMembersOf(prepend(x, prepend(y, List())))
-  ret exactly(members, 1)
-    ? soleMember(members, x)
-    : SCombination(x.spLine, members)
+  ret exactly(members, 1) ? _soleMember(members, x) : SCombination(x.spLine, members)
 
-fun soleMember(members: List<Spec>, fallback) => match(head(members))
-  (m: Spec) => m
-  ()        => fallback
+fun _soleMember(members: List<Spec>, fallback)
+  ret match(head(members))
+    (m: Spec) => m
+    () => fallback
+
 
 # ── refine_widening ─────────────────────────────────────────────────────────
 # `refine` for a type inferred from a source that can WIDEN across passes.
@@ -948,26 +992,30 @@ fun soleMember(members: List<Spec>, fallback) => match(head(members))
 # the fresh view with its views widened. Only an INFERRED type is provisional
 # — a declared view is the declaration (refine).
 fun refineWidening(current: Spec|None, fresh: Spec|None, r)
-  let refined = refine(provisionalViews(current, fresh, r), r, fresh)
+  let refined = refine(_provisionalViews(current, fresh, r), r, fresh)
   ret match(refined)
-    (rf: Spec) if isConcrete(rf) => widenTo(rf, fresh, r)
-    ()         => refined
+    (rf: Spec) if isConcrete(rf) => _widenTo(rf, fresh, r)
+    () => refined
 
-fun provisionalViews(current: Spec|None, fresh: Spec|None, r) => match(current)
-  (c: Spec) => containsBelowRoot(c) ? receive(current, fresh, true, r) : current
-  ()        => current
+fun _provisionalViews(current: Spec|None, fresh: Spec|None, r)
+  ret match(current)
+    (c: Spec) => containsBelowRoot(c) ? _receive(current, fresh, true, r) : current
+    () => current
 
 # A fresh type still holding a hole is not wider, only less finished:
 # adopted, the hole would outlive every later, complete answer.
-fun widenTo(refined, fresh: Spec|None, r) => match(fresh)
-  (f: Spec) if isConcrete(f) && !hasFreePlaceholders(f, r) && !hasMissingArguments(f, r)
-               && strictlyWider(f, refined, r) => f
-  ()        => refined
+fun _widenTo(refined, fresh: Spec|None, r)
+  ret match(fresh)
+    (f: Spec) if isConcrete(f)
+        && !hasFreePlaceholders(f, r)
+        && !hasMissingArguments(f, r)
+        && _strictlyWider(f, refined, r) => f
+    () => refined
 
 # `f` is a STRICT superset of `refined`: it accepts everything refined does,
 # and refined does not accept everything it does.
-fun strictlyWider(f, refined, r) => triTrue(assignableFrom(r, f, refined))
-    && !triTrue(assignableFrom(r, refined, f))
+fun _strictlyWider(f, refined, r) => triTrue(assignableFrom(r, f, refined)) && !triTrue(assignableFrom(r, refined, f))
+
 
 # ── trait-constraint solving ─────────────────────────────────────────────────
 # The call-site (pre-monomorphisation) where-discharge: ground a constraint's
@@ -986,75 +1034,69 @@ class [final] TraitInst(tiParams: List<String>, tiIface: SClass)
 # that cannot resolve it); a concrete anchor must equal the instance's
 # EXACTLY; anything else rejects the whole match. A lenient match would bind
 # a target from an unrelated instance and cascade into runaway instantiation.
-fun bindFromConstraintMatch(constraint: SClass, iface: SClass,
-                            targets: List<String>): List<Binding>|None
-  if constraint.scName != iface.scName
-     || !sameLen(constraint.scParams, iface.scParams)
+fun bindFromConstraintMatch(constraint: SClass, iface: SClass, targets: List<String>): List<Binding>|None
+  if constraint.scName != iface.scName || !sameLen(constraint.scParams, iface.scParams)
     ret None
-  ret match(bfcLoop(constraint.scParams, iface.scParams,
-                    targets, List()))
+  ret match(_bfcLoop(constraint.scParams, iface.scParams, targets, List()))
     (b: List<Binding>) => isEmpty(b) ? None : b
-    ()                 => None
+    () => None
 
-fun [tail] bfcLoop(cs: List<Spec>, is2: List<Spec>, targets: List<String>,
-                   acc: List<Binding>) => match(head(cs))
-  (c: Spec) => match(head(is2))
-    (i: Spec) => match(bfcOne(c, i, targets, acc))
-      (next2: List<Binding>) => bfcLoop(dropOne(cs), dropOne(is2), targets, next2)
-      ()                     => None
-    ()        => acc
-  ()        => acc
+fun [tail] _bfcLoop(cs: List<Spec>, is2: List<Spec>, targets: List<String>, acc: List<Binding>)
+  ret match(head(cs))
+    (c: Spec) => match(head(is2))
+      (i: Spec) => match(_bfcOne(c, i, targets, acc))
+        (next2: List<Binding>) => _bfcLoop(dropOne(cs), dropOne(is2), targets, next2)
+        () => None
+      () => acc
+    () => acc
 
-fun bfcOne(cArg: Spec, iArg: Spec, targets: List<String>,
-           acc: List<Binding>) => match(cArg)
-  (g2: SGeneric) => contains(targets, g2.sgName)
-    ? (isConcrete(iArg) ? append(acc, Binding(g2.sgName, iArg)) : None)
-    : anchorsEqual(cArg, iArg, acc)
-  (o: Spec)      => anchorsEqual(cArg, iArg, acc)
+fun _bfcOne(cArg: Spec, iArg: Spec, targets: List<String>, acc: List<Binding>)
+  ret match(cArg)
+    (g2: SGeneric) =>
+        contains(targets, g2.sgName) ? (isConcrete(iArg) ? append(acc, Binding(g2.sgName, iArg)) : None)
+        : _anchorsEqual(cArg, iArg, acc)
+    (o: Spec) => _anchorsEqual(cArg, iArg, acc)
 
 # Threads the builder through untouched when the two anchors agree, and fails
 # the whole match otherwise — it adds no binding of its own.
-fun anchorsEqual(cArg, iArg,
-                 acc): List<Binding>|None
+fun _anchorsEqual(cArg, iArg, acc): List<Binding>|None
   ret uid(cArg) != "" && uid(cArg) == uid(iArg) ? acc : None
 
 # Ground the `targets` placeholders of a trait constraint by matching it
 # against the instances (concrete first); the first whose grounded interface
 # binds the targets wins. A constraint whose SUBJECT is still a bare
 # placeholder cannot be matched — wait for the fixpoint to make it concrete.
-fun solveTraitConstraint(constraint, targets: List<String>,
-                         instances: List<TraitInst>,
-                         r: Resolver)
-  if subjectIsPlaceholder(constraint)
+fun solveTraitConstraint(constraint, targets: List<String>, instances: List<TraitInst>, r: Resolver)
+  if _subjectIsPlaceholder(constraint)
     ret None
-  ret firstSome(instances, (i) => tryInstance(i, constraint, targets, r))
+  ret firstSome(instances, (i) => _tryInstance(i, constraint, targets, r))
 
-fun subjectIsPlaceholder(constraint: SClass) => match(head(constraint.scParams))
-  (g2: SGeneric) => true
-  ()             => false
+fun _subjectIsPlaceholder(constraint: SClass)
+  ret match(head(constraint.scParams))
+    (g2: SGeneric) => true
+    () => false
 
-fun tryInstance(inst: TraitInst, constraint, targets: List<String>,
-                r: Resolver)
-  ret match(instanceMapping(inst, constraint, r))
-    (m: List<Binding>) => groundedBinding(inst, m, constraint, targets)
-    ()                 => None
+fun _tryInstance(inst: TraitInst, constraint, targets: List<String>, r: Resolver)
+  ret match(_instanceMapping(inst, constraint, r))
+    (m: List<Binding>) => _groundedBinding(inst, m, constraint, targets)
+    () => None
 
 # The instance's OWN params must all be fixed by the constraint.
-fun instanceMapping(inst: TraitInst, constraint, r)
+fun _instanceMapping(inst: TraitInst, constraint, r)
   ret match(patternBinding(inst.tiIface, constraint, inst.tiParams, r))
-    (m: List<Binding>) => allParamsBound(inst.tiParams, m) ? m : None
-    ()                 => None
+    (m: List<Binding>) => _allParamsBound(inst.tiParams, m) ? m : None
+    () => None
 
-fun allParamsBound(ps: List<String>, m: List<Binding>) => all(ps, (x) => allParamsBoundStep(x, m))
+fun _allParamsBound(ps: List<String>, m: List<Binding>) => all(ps, (x) => _allParamsBoundStep(x, m))
 
-fun allParamsBoundStep(x: String, m: List<Binding>) => match(bindingOf(m, x))
-  (b: Spec) => true
-  () => false
+fun _allParamsBoundStep(x: String, m: List<Binding>)
+  ret match(bindingOf(m, x))
+    (b: Spec) => true
+    () => false
 
-fun groundedBinding(inst: TraitInst, m: List<Binding>, constraint: SClass,
-                    targets: List<String>)
+fun _groundedBinding(inst: TraitInst, m: List<Binding>, constraint: SClass, targets: List<String>)
   if isEmpty(m)
     ret bindFromConstraintMatch(constraint, inst.tiIface, targets)
   ret match(substitute(inst.tiIface, m))
     (g2: SClass) => bindFromConstraintMatch(constraint, g2, targets)
-    (o: Spec)    => None
+    (o: Spec) => None
