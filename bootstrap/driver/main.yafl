@@ -18,11 +18,13 @@ import Bootstrap::Frontend
 import Bootstrap::Lower::Ast
 import Bootstrap::Lower::Ast::BlockExits
 import Bootstrap::Lower::Ast::Constants
+import Bootstrap::Lower::Ast::FieldNames
 import Bootstrap::Lower::Ast::HoistNested
 import Bootstrap::Lower::Ast::Integers
 import Bootstrap::Lower::Ast::LambdaGlobals
 import Bootstrap::Lower::Ast::LowerInstances
 import Bootstrap::Lower::Ast::Strings
+import Bootstrap::Lower::Ast::TailLoop
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
@@ -516,9 +518,9 @@ fun tailMode(text): (out: String, code: Int) => match(postmonoRes(text))
 
 fun tailStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  ret isEmpty(tl.tlErrs)
-    ? (dumpProgram(tl.tlStmts), 0)
-    : (printedDiagnostics(tl.tlErrs), 0)
+  ret isEmpty(tl.errors)
+    ? (dumpProgram(tl.statements), 0)
+    : (printedDiagnostics(tl.errors), 0)
 
 # inline mode: the tail pipeline, then the AST inliner to fixpoint — the
 # driver's compiler.py:612 (optimisation level does not affect this pass;
@@ -529,9 +531,9 @@ fun inlineMode(text): (out: String, code: Int) => match(postmonoRes(text))
 
 fun inlineStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  ret isEmpty(tl.tlErrs)
-    ? (dumpProgram(inlineAst(tl.tlStmts)), 0)
-    : (printedDiagnostics(tl.tlErrs), 0)
+  ret isEmpty(tl.errors)
+    ? (dumpProgram(inlineAst(tl.statements)), 0)
+    : (printedDiagnostics(tl.errors), 0)
 
 # literals mode: inline, then string and bigint literal hoisting — the
 # driver's compiler.py:613-614.
@@ -541,10 +543,10 @@ fun literalsMode(text): (out: String, code: Int) => match(postmonoRes(text))
 
 fun literalsStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  ret isEmpty(tl.tlErrs)
+  ret isEmpty(tl.errors)
     ? (dumpProgram(fixGlobalIntegers(fixGlobalStrings(
-                     inlineAst(tl.tlStmts)))), 0)
-    : (printedDiagnostics(tl.tlErrs), 0)
+                     inlineAst(tl.statements)))), 0)
+    : (printedDiagnostics(tl.errors), 0)
 
 # lazy mode: literals, then the [lazy] forward-ref check (errors print
 # sorted) and the deferred-init lowering — driver compiler.py:618-624.
@@ -554,9 +556,9 @@ fun lazyMode(text): (out: String, code: Int) => match(postmonoRes(text))
 
 fun lazyStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.statements)))
   let fwd = checkLazyForwardRefs(lowered)
   ret isEmpty(fwd)
     ? (dumpProgram(lowerLazyLets(lowered)), 0)
@@ -571,9 +573,9 @@ fun lambdasMode(text): (out: String, code: Int) => match(postmonoRes(text))
 
 fun lambdasStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.statements)))
   let fwd = checkLazyForwardRefs(lowered)
   ret isEmpty(fwd)
     ? (dumpProgram(convertLambdasToFunctions(lowerLazyLets(lowered))), 0)
@@ -587,9 +589,9 @@ fun simpleMode(text): (out: String, code: Int) => match(postmonoRes(text))
 
 fun simpleStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.statements)))
   let fwd = checkLazyForwardRefs(lowered)
   ret isEmpty(fwd)
     ? (dumpProgram(lowerSimpleClasses(convertLambdasToFunctions(lowerLazyLets(lowered)))), 0)
@@ -601,9 +603,9 @@ fun exitsMode(text): (out: String, code: Int) => match(postmonoRes(text))
 
 fun exitsStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.statements)))
   let fwd = checkLazyForwardRefs(lowered)
   ret isEmpty(fwd)
     ? (dumpProgram(assignBlockExits(lowerSimpleClasses(convertLambdasToFunctions(lowerLazyLets(lowered))))), 0)
@@ -1184,9 +1186,9 @@ fun cStage(stmts: List<PStmt>, optLevel, profile,
     |> liftCapturedCalls
     |> hoistNestedFunctions
     |> lowerTailLoops)
-  if !isEmpty(tl.tlErrs)
-    ret (prepend(printedDiagnostics(tl.tlErrs), List()), 1)
-  let lowered = timed("lower", "ast_inline+literals", () => tl.tlStmts
+  if !isEmpty(tl.errors)
+    ret (prepend(printedDiagnostics(tl.errors), List()), 1)
+  let lowered = timed("lower", "ast_inline+literals", () => tl.statements
     |> inlineAst
     |> fixGlobalStrings
     |> fixGlobalIntegers)

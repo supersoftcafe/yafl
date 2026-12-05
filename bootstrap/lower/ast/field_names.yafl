@@ -1,5 +1,5 @@
-# bootstrap/field_names.yafl — ported from lowering/field_names.py.
-# Erase tuple field names: every name becomes the position it meant.
+# lowering/field_names.py: erase tuple field names: every name becomes the
+# position it meant.
 #
 # A tuple is positional. A field name is sugar for the program as written — it
 # picks a field in a read (`st.acc`) and directs a binding (`(acc = 1, cur = 2)`
@@ -18,156 +18,150 @@
 # by call sites that named their tuples differently, and it no longer matters.
 # What stays named is a PARAMETER LIST — a function's or constructor's — whose
 # names are the declaration's own.
-namespace Bootstrap::Lower::Ast
+namespace Bootstrap::Lower::Ast::FieldNames
 
 import System
 import System::Containers
 
 import Bootstrap::Ast
 import Bootstrap::Frontend
+import Bootstrap::Lower::Ast
+import Bootstrap::Nodes
 import Bootstrap::Parse
 import Bootstrap::Resolve
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types
-import Bootstrap::Nodes
 
+fun eraseFieldNames(statements: List<PStmt>): List<PStmt>
+  # A tuple field read takes its position.
+  fun positionOf(dot: PeDot, entries: List<SEntry>): Int
+    ret match(findIndex(entries, (entry) => entry.seName == dot.member))
+      (index: Int) => index
+      () => abort<Int>(
+          "compiler bug: tuple field read `."
+              + dot.member
+              + "` at "
+              + dot.peLine.plFile
+              + "["
+              + String(dot.peLine.plLine)
+              + ":"
+              + String(dot.peLine.plCol)
+              + "] names no field of its tuple")
 
-fun eraseFieldNames(statements: List<PStmt>): List<PStmt> =>
-  walkStmts(statements, rootResolver(statements), false,
-            Walk<Bool>((s, sc, x) => (s = s, r = fnByPosition(x, sc)), wkNoStmt<Bool>, wkNoSpec<Bool>)).x
-  |> (positioned) => rwStmts(positioned, Rw(fnUnnamedValue, fnUnnamedType, rwNoStmt))
+  # 1 and 2: names become positions, while the names can still be read.
+  fun byPosition(state: Bool, resolver: Resolver, expression: PExpr): (s: Bool, r: PExpr|None)
+    let rewritten: PExpr|None = match(expression)
+      (dot: PeDot(pedIndex = :None)) => match(exprType(dot.base, resolver))
+        (tuple: STuple) => with dot(pedIndex = positionOf(dot, tuple.stEntries))
+        () => None
+      (convert: PeConvert) => match(exprType(convert.convInner, resolver))
+        (source: Spec) => match(_boundByPosition(convert.convInner, source, convert.convTarget, resolver, ""))
+          (rebuilt: PExpr) => with convert(convInner = rebuilt)
+          () => None
+        () => None
+      () => None
+    ret (s = state, r = rewritten)
 
-# ── 1 and 2: names become positions, while the names can still be read ───────
+  # 3: the names go.
+  fun unnamedType(spec: Spec): Spec|None
+    ret match(spec)
+      (tuple: STuple) if any(tuple.stEntries, (entry) => entry.seName != "") => with tuple(
+          stEntries = map(tuple.stEntries, (entry) => with entry(seName = "")))
+      () => None
 
-fun fnByPosition(x: PExpr, sc: Resolver): PExpr|None => match(x)
-  (d: PeDot)      => fnReadByPosition(d, sc)
-  (cv: PeConvert) => fnConvertByPosition(cv, sc)
-  (o: PExpr)      => None
+  fun unnamedValue(expression: PExpr): PExpr|None
+    ret match(expression)
+      (tuple: PeTuple) if any(tuple.exprs, (entry) => entry.tupName != "") => with tuple(
+          exprs = map(tuple.exprs, (entry) => with entry(tupName = "")))
+      () => None
 
-fun fnReadByPosition(d: PeDot, r): PExpr|None => match(d.pedIndex, exprType(d.base, r))
-  (n: None, t2: STuple) => with d(pedIndex = fnPositionOf(d, t2.stEntries))
-  ()                    => None
-
-fun fnPositionOf(d: PeDot, es: List<SEntry>): Int => match(findIndex(es, (e) => e.seName == d.member))
-  (i: Int) => i
-  ()       => abort<Int>("compiler bug: tuple field read `." + d.member + "` at " + d.peLine.plFile
-                         + "[" + String(d.peLine.plLine) + ":" + String(d.peLine.plCol)
-                         + "] names no field of its tuple")
-
-fun fnConvertByPosition(cv: PeConvert, r): PExpr|None => match(exprType(cv.convInner, r))
-  (source: Spec) => match(fnBoundByPosition(cv.convInner, source, cv.convTarget, r, ""))
-    (rebuilt: PExpr) => with cv(convInner = rebuilt)
-    ()               => None
-  ()             => None
+  ret walkStmts(statements, rootResolver(statements), false, Walk<Bool>(byPosition, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
+      |> (positioned) => rwStmts(positioned, Rw(unnamedValue, unnamedType, rwNoStmt))
 
 # The tuple inside `target` that a `source` tuple's fields bind to, the way
 # the conversion engine finds it: the target itself, the tuple variant of a
 # union target, or either of those inside a one-field wrapper.
-fun fnBoundTuple(source: Spec, target: Spec, r): STuple|None => match(source, target)
-  (s2: STuple, u: SCombination) => fnTupleOnly(matchingTupleVariant(r, source, target))
-  (s2: STuple, t2: STuple)      => fnBoundInTuple(source, t2, fnWrappedType(t2), r)
-  ()                            => None
+fun _boundTuple(source: Spec, target: Spec, resolver: Resolver): STuple|None
+  fun wrappedBound(wrapper: STuple): STuple|None
+    let wrapped = tupleSingle(wrapper) ? entryTypeAt(wrapper, 0) : None
+    ret match(wrapped)
+      # The whole source IS the one field.
+      (inner: Spec) if uid(source) != "" && uid(source) == uid(inner) => None
+      (inner: Spec) if isUnion(inner) => _boundTuple(source, inner, resolver) ?? wrapper
+      () => wrapper
 
-fun fnTupleOnly(v: Spec|None): STuple|None => match(v)
-  (t2: STuple) => t2
-  (o: Spec)    => None
-  ()           => None
+  ret match(source, target)
+    (:STuple, combined: SCombination) => match(matchingTupleVariant(resolver, source, combined))
+      (variant: STuple) => variant
+      () => None
+    (:STuple, wrapper: STuple) => wrappedBound(wrapper)
+    () => None
 
-fun fnWrappedType(target: STuple): Spec|None =>
-  tupleSingle(target) ? entryTypeAt(target, 0) : None
+# `expression` rebuilt as the tuple its fields bind to in `target`, each field
+# in the position it binds — or None when the fields already sit there, all
+# the way down. `path` names the temporaries of a rebuild inside a rebuild.
+fun _boundByPosition(expression: PExpr, source: Spec, target: Spec, resolver: Resolver, path: String): PExpr|None
+  let sourceEntries = tupleEntries(source)
 
-fun fnBoundInTuple(source: Spec, target: STuple, wrapped: Spec|None, r): STuple|None => match(wrapped)
-  (w: Spec) => uid(source) != "" && uid(source) == uid(w)
-    ? None                                      # the whole source IS the one field
-    : fnInsideOr(isUnion(w) ? fnBoundTuple(source, w, r) : None, target)
-  ()        => target
+  # bindTupleEntries leaves a field unbound only when it has a default.
+  fun defaultOf(field: SEntry): PExpr
+    ret match(field.seDefault)
+      (value: PExpr) => value
+      () => abort<PExpr>("compiler bug: tuple field `" + field.seName + "` is bound to nothing and has no default")
 
-fun fnInsideOr(inside: STuple|None, target: STuple): STuple => match(inside)
-  (t2: STuple) => t2
-  ()           => target
+  # A tuple literal's entries already converged toward the fields they bind:
+  # they only move.
+  fun moved(literal: PeTuple, fields: List<SEntry>, binding: List<Int>): PExpr|None
+    fun value(field: SEntry, bound: Int): PExpr
+      ret match(bound >= 0 ? head(drop(literal.exprs, bound)) : None)
+        (entry: PTupEnt) => entry.tupValue
+        () => defaultOf(field)
 
-# `x` rebuilt as the tuple its fields bind to in `target`, each field in the
-# position it binds — or None when the fields already sit there, all the way
-# down. `path` names the temporaries of a rebuild inside a rebuild.
-fun fnBoundByPosition(x: PExpr, source: Spec, target: Spec, r, path: String): PExpr|None =>
-  match(fnBoundTuple(source, target, r))
-    (bound: STuple) => match(bindTupleEntries(bound.stEntries, entryNames(tupleEntries(source))))
-      (binding: List<Int>) => fnRebuilt(x, tupleEntries(source), bound.stEntries, binding, r, path)
-      ()                   => None
-    ()              => None
+    ret isIdentityBinding(binding) ? None
+        : with literal(exprs = zipMap(fields, binding, (field, bound) => madeEntry("", false, value(field, bound))))
 
-fun fnRebuilt(x: PExpr, ss: List<SEntry>, ts: List<SEntry>, binding: List<Int>, r,
-              path: String): PExpr|None => match(x)
-  (tp: PeTuple) => any(tp.exprs, (en) => en.tupSpread)
-    ? fnHeld(x, ss, ts, binding, r, path)
-    : fnMoved(tp, ts, binding)
-  (o: PExpr)    => fnHeld(x, ss, ts, binding, r, path)
+  # Any other value is held once and read field by field.
+  fun held(fields: List<SEntry>, binding: List<Int>): PExpr|None
+    let line = expression.peLine
+    let name = "$fn" + path
 
-# A tuple literal's entries already converged toward the fields they bind:
-# they only move.
-fun fnMoved(tp: PeTuple, ts: List<SEntry>, binding: List<Int>): PExpr|None => isIdentityBinding(binding)
-  ? None
-  : with tp(exprs = zipMap(ts, binding, (field, b) => madeEntry("", false, fnMovedValue(tp.exprs, field, b))))
+    fun nameAt(bound: Int): String
+      ret match(head(drop(sourceEntries, bound)))
+        (entry: SEntry) => entry.seName
+        () => ""
 
-fun fnMovedValue(es: List<PTupEnt>, field: SEntry, b: Int): PExpr => match(b >= 0 ? head(drop(es, b)) : None)
-  (en: PTupEnt) => en.tupValue
-  ()            => fnDefault(field)
+    fun heldField(acc: (index: Int, changed: Bool, entries: List<PTupEnt>), field: SEntry,
+        bound: Int): (index: Int, changed: Bool, entries: List<PTupEnt>)
+      if bound < 0
+        ret (
+            index = acc.index + 1, changed = acc.changed,
+            entries = append(acc.entries, madeEntry("", false, defaultOf(field))))
+      let read = PeDot(line, PeName(line, name, List()), nameAt(bound), bound)
+      let inner: PExpr|None = match(entryAt(sourceEntries, bound), field.seType)
+        (sourceType: Spec, targetType: Spec) => _boundByPosition(
+            read, sourceType, targetType, resolver, path + "_" + String(acc.index))
+        () => None
+      ret match(inner)
+        (rebuilt: PExpr) => (
+            index = acc.index + 1, changed = true, entries = append(acc.entries, madeEntry("", false, rebuilt)))
+        () => (index = acc.index + 1, changed = acc.changed, entries = append(acc.entries, madeEntry("", false, read)))
 
-# bindTupleEntries leaves a field unbound only when it has a default.
-fun fnDefault(field: SEntry): PExpr => match(field.seDefault)
-  (def2: PExpr) => def2
-  ()            => abort<PExpr>("compiler bug: tuple field `" + field.seName
-                                + "` is bound to nothing and has no default")
+    let out = zipFold(
+        fields, binding, (index = 0, changed = !isIdentityBinding(binding), entries = List<PTupEnt>()), heldField)
+    if !out.changed
+      ret None
+    let hold = PsLet(
+        line, name + "@" + hash6(line.plFile, line.plLine, line.plCol), List(), List(), None, expression, "", List(),
+        inventedAt(line))
+    ret PeBlock(line, List<PStmt>(hold), PeTuple(line, out.entries), "")
 
-# Any other value is held once and read field by field.
-fun fnHeld(x: PExpr, ss: List<SEntry>, ts: List<SEntry>, binding: List<Int>, r,
-           path: String): PExpr|None
-  let lr = x.peLine
-  let held = "$fn" + path
-  let out = zipFold(ts, binding,
-                    (i = 0, changed = !isIdentityBinding(binding), fields = List<PTupEnt>()),
-                    (st, field, b) => fnHeldField(st, field, b, ss, held, lr, r, path))
-  ret out.changed
-    ? PeBlock(lr, List<PStmt>(PsLet(lr, held + "@" + hash6(lr.plFile, lr.plLine, lr.plCol), List(), List(),
-                                None, x, "", List(), inventedAt(lr))),
-              PeTuple(lr, out.fields), "")
-    : None
+  fun rebuilt(bound: STuple, binding: List<Int>): PExpr|None
+    ret match(expression)
+      (literal: PeTuple) if !any(literal.exprs, (entry) => entry.tupSpread) => moved(literal, bound.stEntries, binding)
+      () => held(bound.stEntries, binding)
 
-fun fnHeldField(st: (i: Int, changed: Bool, fields: List<PTupEnt>), field: SEntry, b: Int,
-                ss: List<SEntry>, held: String, lr: PLine, r,
-                path: String): (i: Int, changed: Bool, fields: List<PTupEnt>) => b < 0
-  ? (i = st.i + 1, changed = st.changed,
-     fields = append(st.fields, madeEntry("", false, fnDefault(field))))
-  : fnHeldRead(st, field, PeDot(lr, PeName(lr, held, List()), fnNameAt(ss, b), b),
-               entryAt(ss, b), r, path + "_" + String(st.i))
-
-fun fnHeldRead(st: (i: Int, changed: Bool, fields: List<PTupEnt>), field: SEntry, read: PExpr,
-               source: Spec|None, r,
-               path: String): (i: Int, changed: Bool, fields: List<PTupEnt>) =>
-  match(fnBoundField(read, source, field.seType, r, path))
-    (inner: PExpr) => (i = st.i + 1, changed = true,
-                       fields = append(st.fields, madeEntry("", false, inner)))
-    ()             => (i = st.i + 1, changed = st.changed,
-                       fields = append(st.fields, madeEntry("", false, read)))
-
-fun fnBoundField(read: PExpr, source: Spec|None, target: Spec|None, r, path: String): PExpr|None => match(source, target)
-  (s2: Spec, t2: Spec) => fnBoundByPosition(read, s2, t2, r, path)
-  ()                   => None
-
-fun fnNameAt(ss: List<SEntry>, b: Int): String => match(head(drop(ss, b)))
-  (en: SEntry) => en.seName
-  ()           => ""
-
-# ── 3: the names go ──────────────────────────────────────────────────────────
-
-fun fnUnnamedType(sp: Spec): Spec|None => match(sp)
-  (t2: STuple) => any(t2.stEntries, (en) => en.seName != "")
-    ? with t2(stEntries = map(t2.stEntries, (en) => with en(seName = "")))
-    : None
-  (o: Spec)    => None
-
-fun fnUnnamedValue(x: PExpr): PExpr|None => match(x)
-  (tp: PeTuple) => any(tp.exprs, (en) => en.tupName != "")
-    ? with tp(exprs = map(tp.exprs, (en) => with en(tupName = "")))
-    : None
-  (o: PExpr)    => None
+  ret match(_boundTuple(source, target, resolver))
+    (bound: STuple) => match(bindTupleEntries(bound.stEntries, entryNames(sourceEntries)))
+      (binding: List<Int>) => rebuilt(bound, binding)
+      () => None
+    () => None
