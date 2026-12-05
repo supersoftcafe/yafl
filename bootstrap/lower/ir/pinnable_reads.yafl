@@ -42,24 +42,25 @@ fun resolvePinnableReads(app: CgApp): CgApp
   # silently omit the barrier if a runtime call ever returned a pinnable
   # pointer, and an extra resolve is merely redundant while a missing one is
   # a stale read.
-  fun rewrite(param: RParam, pinnable: StrSet): RParam
+  fun rewrite(param: RParam, pinnable: Set<String>): RParam
     ret match(param)
       (:RpObjectField(fresh = *true)) => param
       (:RpObjectField(pointer = :RpRuntimeInvoke(function = *"object_resolve"))) => param
-      (field: RpObjectField) if setHas(pinnable, field.objectName) => with field(pointer = wrap(field.pointer))
+      (field: RpObjectField) if contains(pinnable, field.objectName) => with field(pointer = wrap(field.pointer))
       # A [pinnable] ARRAY class's element read (`a[i]`): the base pointer
       # resolves for the same reason — the elements and the sealed length are
       # late-pin written, so a stale base reads pre-write slots.
       (:RpArrayElement(pointer = :RpRuntimeInvoke(function = *"object_resolve"))) => param
-      (element: RpArrayElement) if setHas(pinnable, element.objectName) => with element(pointer = wrap(element.pointer))
+      (element: RpArrayElement) if contains(pinnable, element.objectName) => with element(
+          pointer = wrap(element.pointer))
       () => param
 
   fun wrap(pointer: RParam): RParam
     ret RpRuntimeInvoke("object_resolve", RpNewStruct(list1(RpNamedValue("o", pointer))), CgDataPointer(false))
 
   let pinnable = fold(
-      appObjects(app), setEmpty(), (names, object) => object.objIsPinnable ? setAdd(names, object.objName) : names)
-  if setIsEmpty(pinnable)
+      appObjects(app), Set<String>(), (names, object) => object.objIsPinnable ? add(names, object.objName) : names)
+  if isEmpty(pinnable)
     ret app
   ret appWithFunctions(
       app,

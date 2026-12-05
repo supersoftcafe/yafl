@@ -15,22 +15,22 @@ import Bootstrap::Ir
 
 fun trimUnusedVtableSlots(app: CgApp): CgApp
   # The virtual slots a value names, added.
-  fun usedBy(used: StrSet, value: RParam): StrSet
+  fun usedBy(used: Set<String>, value: RParam): Set<String>
     ret fold(
         rpFlatten(value, true), used,
         (acc, param) => match(param)
-          (virtual: RpVirtualFunction) => setAdd(acc, virtual.name)
+          (virtual: RpVirtualFunction) => add(acc, virtual.name)
           () => acc)
 
   # Objects keep their app order — it is their emission order.
   fun trimmed(acc: (objects: List<CgObject>, changed: Bool), object: CgObject,
-      used: StrSet): (objects: List<CgObject>, changed: Bool)
-    let kept = filter(object.objFunctions, (slot) => setHas(used, slot.slotVirtualName))
+      used: Set<String>): (objects: List<CgObject>, changed: Bool)
+    let kept = filter(object.objFunctions, (slot) => contains(used, slot.slotVirtualName))
     ret sameLen(kept, object.objFunctions) ? (append(acc.objects, object), acc.changed)
         : (append(acc.objects, with object(objFunctions = kept)), true)
 
   let fromFunctions = fold(
-      appFunctions(app), setEmpty(),
+      appFunctions(app), Set<String>(),
       (used, function) => fold(function.fnOps, used, (acc, op) => fold(opAllParams(op), acc, usedBy)))
   let used = fold(
       appGlobals(app), fromFunctions,

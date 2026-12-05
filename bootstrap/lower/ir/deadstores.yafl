@@ -27,25 +27,25 @@ fun eliminateDeadStores(app: CgApp): CgApp
         (acc, op) => match(op)
           # A Move to an unread local drops entirely, unless it is kept for
           # its effect.
-          (:OpMove(moveTarget = variable: RpStackVar, moveKeep = *false)) if !setHas(reads, variable.name) => (
+          (:OpMove(moveTarget = variable: RpStackVar, moveKeep = *false)) if !contains(reads, variable.name) => (
               ops = acc.ops, changed = true)
           # A Call keeps its effect but loses the unread register, recording
           # the result type for emission.
-          (call: OpCall(callRegister = register: RpStackVar)) if !setHas(reads, register.name) => (
+          (call: OpCall(callRegister = register: RpStackVar)) if !contains(reads, register.name) => (
               ops = push(acc.ops, with call(callRegister = None, callResultType = rpGetType(register))), changed = true)
           () => (ops = push(acc.ops, op), changed = acc.changed))
     ret walked.changed ? eliminateFunction(pruneStackVars(function, walked.ops)) : function
 
   # Every local any op reads, its saved vars included: a var alive across a
   # suspension is read by the state machine even when no op reads it.
-  fun collectReads(ops: Array<Op>): StrSet
+  fun collectReads(ops: Array<Op>): Set<String>
     ret fold(
-        ops, setEmpty(),
+        ops, Set<String>(),
         (reads, op) => fold(values(op.opSavedVars), fold(opGetLiveVars(op).reads, reads, addLocal), addLocal))
 
-  fun addLocal(reads: StrSet, param: RParam): StrSet
+  fun addLocal(reads: Set<String>, param: RParam): Set<String>
     ret match(param)
-      (variable: RpStackVar) => setAdd(reads, variable.name)
+      (variable: RpStackVar) => add(reads, variable.name)
       () => reads
 
   ret appWithFunctions(app, powerMap(appFunctions(app), eliminateFunction))

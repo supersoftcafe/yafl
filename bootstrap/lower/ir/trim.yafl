@@ -10,6 +10,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::References
 import Bootstrap::StdlibCandidates
 
 
@@ -18,33 +19,33 @@ import Bootstrap::StdlibCandidates
 # What `scanSets` references, added to what is kept, until a round finds
 # nothing new; then the kept entities, in sorted name order (Python
 # `sorted(...)`): the deterministic emission order the C contract pins.
-fun [tail] _removedUnusedStuff(app: CgApp, scanSets: ScanSets, toApp: ScanSets): CgApp
+fun [tail] _removedUnusedStuff(app: CgApp, scanSets: References, toApp: References): CgApp
   let fromGlobals = fold(
-      setNames(scanSets.ssGlobals), ssEmpty(),
+      sort(scanSets.globals), noReferences,
       (acc, name) => match(appGlobal(app, name))
-        (global: CgGlobal) => ssUnion(acc, scanGlobal(global))
+        (global: CgGlobal) => union(acc, globalReferences(global))
         () => acc)
   let fromObjects = fold(
-      setNames(scanSets.ssObjects), fromGlobals,
+      sort(scanSets.objects), fromGlobals,
       (acc, name) => match(appObject(app, name))
-        (object: CgObject) => ssUnion(acc, scanObject(object))
+        (object: CgObject) => union(acc, objectReferences(object))
         () => acc)
   let fromFunctions = fold(
-      setNames(scanSets.ssFunctions), fromObjects,
+      sort(scanSets.functions), fromObjects,
       (acc, name) => match(appFunction(app, name))
-        (function: CgFunction) => ssUnion(acc, scanFunction(function))
+        (function: CgFunction) => union(acc, functionReferences(function))
         () => acc)
-  let seenSets = ssUnion(scanSets, fromFunctions)
-  let newScanSets = ssSub(seenSets, toApp)
-  if !ssIsEmpty(newScanSets)
-    ret _removedUnusedStuff(app, newScanSets, ssUnion(seenSets, toApp))
+  let seenSets = union(scanSets, fromFunctions)
+  let newScanSets = difference(seenSets, toApp)
+  if !isEmpty(newScanSets)
+    ret _removedUnusedStuff(app, newScanSets, union(seenSets, toApp))
   ret appOf(
-      fold(setNames(toApp.ssFunctions), List<CgFunction>(), (kept, name) => appendSome(kept, appFunction(app, name))),
-      fold(setNames(toApp.ssObjects), List<CgObject>(), (kept, name) => appendSome(kept, appObject(app, name))),
-      fold(setNames(toApp.ssGlobals), List<CgGlobal>(), (kept, name) => appendSome(kept, appGlobal(app, name))))
+      fold(sort(toApp.functions), List<CgFunction>(), (kept, name) => appendSome(kept, appFunction(app, name))),
+      fold(sort(toApp.objects), List<CgObject>(), (kept, name) => appendSome(kept, appObject(app, name))),
+      fold(sort(toApp.globals), List<CgGlobal>(), (kept, name) => appendSome(kept, appGlobal(app, name))))
 
 fun removedUnusedStuff(app: CgApp): CgApp
-  ret _removedUnusedStuff(app, ssFunction1("__entrypoint__"), ssEmpty())
+  ret _removedUnusedStuff(app, References(Set(), Set(), add(Set<String>(), "__entrypoint__")), noReferences)
 
 
 # ── recursiveFunctions (trim.py recursive_functions) ────────────────────────
@@ -63,7 +64,7 @@ fun recursiveFunctions(app: CgApp): Set<String>
 
   let edges = fold(
       appFunctions(app), Dict<String, List<String>>(),
-      (acc, function) => put(acc, function.fnName, setNames(scanFunction(function).ssFunctions)))
+      (acc, function) => put(acc, function.fnName, sort(functionReferences(function).functions)))
 
   fun cyclic(scc: List<String>): Bool
     ret sizeAtLeast(scc, 2) || any(scc, (name) => contains(get(edges, name) ?? List<String>(), name))
@@ -77,26 +78,26 @@ fun recursiveFunctions(app: CgApp): Set<String>
 # enumerate those). Such a function can be called from a site the IR cannot
 # enumerate — through a closure, a union slot, the runtime — so nothing may
 # be assumed about the arguments it receives.
-fun addressTakenFunctions(app: CgApp): StrSet
-  fun takenByOp(taken: StrSet, op: Op): StrSet
+fun addressTakenFunctions(app: CgApp): Set<String>
+  fun takenByOp(taken: Set<String>, op: Op): Set<String>
     ret match(op)
-      (call: OpCall(callFunction = global: RpGlobalFunction)) => setUnion(
-          taken, scanRParam(call.callParameters).ssFunctions)
+      (call: OpCall(callFunction = global: RpGlobalFunction)) => union(
+          taken, rparamReferences(call.callParameters).functions)
           |> (withArgs) => referenced(withArgs, call.callRegister)
           |> (withRegister) => referenced(withRegister, global.object)
-      () => setUnion(taken, scanOp(op).ssFunctions)
+      () => union(taken, opReferences(op).functions)
 
-  fun takenByGlobal(taken: StrSet, global: CgGlobal): StrSet
+  fun takenByGlobal(taken: Set<String>, global: CgGlobal): Set<String>
     let withInitFunction = match(global.globalLazyInitFunction)
-      (name: String) => setAdd(taken, name)
+      (name: String) => add(taken, name)
       () => taken
     ret referenced(withInitFunction, global.globalInit)
 
   # The functions an optional value references, added.
-  fun referenced(taken: StrSet, value: RParam|None): StrSet
+  fun referenced(taken: Set<String>, value: RParam|None): Set<String>
     ret match(value)
-      (present: RParam) => setUnion(taken, scanRParam(present).ssFunctions)
+      (present: RParam) => union(taken, rparamReferences(present).functions)
       () => taken
 
-  let fromOps = fold(appFunctions(app), setEmpty(), (taken, function) => fold(function.fnOps, taken, takenByOp))
+  let fromOps = fold(appFunctions(app), Set<String>(), (taken, function) => fold(function.fnOps, taken, takenByOp))
   ret fold(appGlobals(app), fromOps, takenByGlobal)

@@ -24,6 +24,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir
+import Bootstrap::Ir::References
 import Bootstrap::StdlibCandidates
 
 let startName = "__start__"
@@ -35,14 +36,14 @@ let _opaqueMark = "<foreign>"
 
 fun makeGlobalsEager(app: CgApp): CgApp
   let order = _eagerOrder(app)
-  let eager = setOfList(order)
+  let eager = Set(order)
 
   # A non-tail `lazy_fetch$T(stub)` of an eager global, with its register.
   fun fetchOf(op: Op): _Fetch|None
     ret match(op)
       (:OpCall(
           callMusttail = *false, callFunction = function: RpGlobalFunction(object = stub: RpGlobalVar),
-          callRegister = register: RParam)) if startsWith(function.name, _fetchPrefix) && setHas(eager, stub.name) =>
+          callRegister = register: RParam)) if startsWith(function.name, _fetchPrefix) && contains(eager, stub.name) =>
           _Fetch(stub, function.name, register)
       () => None
 
@@ -154,66 +155,68 @@ fun _eagerOrder(app: CgApp): List<String>
 # marks whatever reaches it. Every component's reach is the union of its
 # members' marks and its successors'.
 
-class [final] _Graph(edges: Dict<String, List<String>>, own: Dict<String, StrSet>)
+class [final] _Graph(edges: Dict<String, List<String>>, own: Dict<String, Set<String>>)
 
 # For each stub, the stubs its initialiser can reach, itself included if it
 # can reach itself.
 fun _reachableStubs(app: CgApp, stubs: List<String>): Dict<String, List<String>>
-  fun targets(scanned: ScanSets): List<String>
-    let functions = setNames(scanned.ssFunctions)
+  fun targets(scanned: References): List<String>
+    let functions = sort(scanned.functions)
         |> (names) => filter(names, (name) => appHasFunction(app, name))
         |> (names) => map(names, (name) => "f:" + name)
-    let globals = setNames(scanned.ssGlobals)
+    let globals = sort(scanned.globals)
         |> (names) => filter(names, (name) => !(appGlobal(app, name) is None))
         |> (names) => map(names, (name) => "g:" + name)
-    let objects = setNames(scanned.ssObjects)
+    let objects = sort(scanned.objects)
         |> (names) => filter(names, (name) => appHasObject(app, name))
         |> (names) => map(names, (name) => "o:" + name)
     ret concat(concat(functions, globals), objects)
 
-  let stubSet = setOfList(stubs)
+  let stubSet = Set(stubs)
 
   fun addGlobal(built: _Graph, global: CgGlobal): _Graph
     let node = "g:" + global.globalName
-    ret setHas(stubSet, global.globalName)
-        ? _Graph(put(built.edges, node, List()), put(built.own, node, set1(global.globalName)))
-        : with built(edges = put(built.edges, node, targets(scanGlobal(global))))
+    ret contains(stubSet, global.globalName)
+        ? _Graph(put(built.edges, node, List()), put(built.own, node, add(Set<String>(), global.globalName)))
+        : with built(edges = put(built.edges, node, targets(globalReferences(global))))
 
   fun addObject(built: _Graph, object: CgObject): _Graph
     let node = "o:" + object.objName
-    let edges = put(built.edges, node, targets(scanObject(object)))
-    ret object.objIsForeign ? _Graph(edges, put(built.own, node, set1(_opaqueMark))) : with built(edges = edges)
+    let edges = put(built.edges, node, targets(objectReferences(object)))
+    ret object.objIsForeign ? _Graph(edges, put(built.own, node, add(Set<String>(), _opaqueMark)))
+        : with built(edges = edges)
 
   let graph = _Graph(Dict(), Dict())
       |> (empty) => fold(
           appFunctions(app), empty,
-          (acc, function) => with acc(edges = put(acc.edges, "f:" + function.fnName, targets(scanFunction(function)))))
+          (acc, function) => with acc(
+              edges = put(acc.edges, "f:" + function.fnName, targets(functionReferences(function)))))
       |> (functions) => fold(appGlobals(app), functions, addGlobal)
       |> (globals) => fold(appObjects(app), globals, addObject)
 
-  fun maskOf(masks: Dict<String, StrSet>, node: String): StrSet
-    ret get(masks, node) ?? setEmpty()
+  fun maskOf(masks: Dict<String, Set<String>>, node: String): Set<String>
+    ret get(masks, node) ?? Set<String>()
 
   # A component's mask: its members' own marks and every successor's mask.
-  fun componentMask(masks: Dict<String, StrSet>, component: List<String>): Dict<String, StrSet>
-    let members = setOfList(component)
+  fun componentMask(masks: Dict<String, Set<String>>, component: List<String>): Dict<String, Set<String>>
+    let members = Set(component)
     let mask = fold(
-        component, setEmpty(),
+        component, Set<String>(),
         (acc, node) => fold(
-            get(graph.edges, node) ?? List(), setUnion(acc, get(graph.own, node) ?? setEmpty()),
-            (within, successor) => setHas(members, successor) ? within : setUnion(within, maskOf(masks, successor))))
+            get(graph.edges, node) ?? List(), union(acc, get(graph.own, node) ?? Set<String>()),
+            (within, successor) => contains(members, successor) ? within : union(within, maskOf(masks, successor))))
     ret fold(component, masks, (done, node) => put(done, node, mask))
 
   # A global that reaches a foreign object cannot have its dependencies
   # proven, so it depends on every stub — itself included, which makes it a
   # cycle.
-  fun stubReach(stub: String, masks: Dict<String, StrSet>): List<String>
+  fun stubReach(stub: String, masks: Dict<String, Set<String>>): List<String>
     let roots = match(appGlobal(app, stub))
-      (global: CgGlobal) => setNames(scanGlobal(global).ssFunctions)
+      (global: CgGlobal) => sort(globalReferences(global).functions)
       () => List()
-    let mask = fold(roots, setEmpty(), (acc, root) => setUnion(acc, maskOf(masks, "f:" + root)))
-    ret setHas(mask, _opaqueMark) ? stubs : filter(stubs, (other) => setHas(mask, other))
+    let mask = fold(roots, Set<String>(), (acc, root) => union(acc, maskOf(masks, "f:" + root)))
+    ret contains(mask, _opaqueMark) ? stubs : filter(stubs, (other) => contains(mask, other))
 
   let masks = fold(
-      stronglyConnectedComponents(sort(keys(graph.edges)), graph.edges), Dict<String, StrSet>(), componentMask)
+      stronglyConnectedComponents(sort(keys(graph.edges)), graph.edges), Dict<String, Set<String>>(), componentMask)
   ret fold(stubs, Dict<String, List<String>>(), (reach, stub) => put(reach, stub, stubReach(stub, masks)))
