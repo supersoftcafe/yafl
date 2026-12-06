@@ -114,6 +114,18 @@ class TestUnion(TestCase):
     def test_two_ground_unions_different_set_conflict(self):
         self.assertTrue(contradicts(union(i32, boolt), union(i32, strt)))
 
+    def test_a_hole_left_with_nothing_to_take_goes(self):
+        # A stored `T | Shape | None` receiving a complete `Shape | None`: every
+        # value member is placed, so the anonymous hole stands for nothing and
+        # goes. Kept, it would outlive every later, complete answer (#190).
+        got = merged(union(i32, boolt, hole()), union(boolt, i32))
+        self.assertEqual({i32, boolt}, set(got.repr_members()))
+
+    def test_a_hole_stays_while_the_value_is_not_complete(self):
+        # The value's own hole may yet be the member the receiver's stands for.
+        got = merged(union(i32, hole()), union(i32, hole("F@h")))
+        self.assertTrue(any(isinstance(m, t.GenericPlaceholderSpec) for m in got.repr_members()))
+
     def test_identical_holey_union_merges_with_itself(self):
         # merge(x, x) = x. A union whose members hold a template's own
         # placeholder (`Leaf<T> | Branch<T>`) has no ground id; a type param
