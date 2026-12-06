@@ -93,8 +93,7 @@ fun toCImplement(function: CgFunction, cache: TypeCache): (text: String, cache: 
 
   let body = fold(function.fnOps, (text = "", cache = prototype.cache), emitted)
   let declarations = length(variables.text) == 0 ? "" : $"    {variables.text}\n"
-  ret (
-      text = $"{_commentLine(function.fnComment)}{prototype.text}\n\{\n{declarations}{body.text}}\n",
+  ret (text = $"{_commentLine(function.fnComment)}{prototype.text}\n\{\n{declarations}{body.text}}\n",
       cache = body.cache)
 
 # Each field declared as `type name<end>`, joined by `separator`.
@@ -145,8 +144,7 @@ fun lowerPhis(function: CgFunction): CgFunction
       op: Op): (current: String, phis: Dict<String, List<OpPhi>>)
     ret match(op)
       (label: OpLabel) => (current = label.labelName, phis = acc.phis)
-      (phi: OpPhi) => (
-          current = acc.current,
+      (phi: OpPhi) => (current = acc.current,
           phis = put(acc.phis, acc.current, append(get(acc.phis, acc.current) ?? List<OpPhi>(), phi)))
       () => acc
 
@@ -162,8 +160,7 @@ fun lowerPhis(function: CgFunction): CgFunction
         # Unreachable: Python raises AssertionError, a missing source.
         () => RpNullPointer()
 
-    ret fold(
-        get(phisAt, label) ?? List(), ops,
+    ret fold(get(phisAt, label) ?? List(), ops,
         (moved, phi) => push(moved, OpMove(Dict(), phi.phiTarget, sourceFrom(phi), false)))
 
   fun lowered(acc: _Lowered, op: Op): _Lowered
@@ -171,8 +168,8 @@ fun lowerPhis(function: CgFunction): CgFunction
       # Already lowered into Moves on the predecessor edges.
       (:OpPhi) => acc
       (jump: OpJump) => with acc(ops = push(moves(acc.ops, jump.jumpName, acc.current), op), fallsIn = false)
-      (label: OpLabel) => _Lowered(
-          push(acc.fallsIn ? moves(acc.ops, label.labelName, acc.current) : acc.ops, op), label.labelName, true)
+      (label: OpLabel) => _Lowered(push(acc.fallsIn ? moves(acc.ops, label.labelName, acc.current) : acc.ops, op),
+          label.labelName, true)
       () => with acc(ops = push(acc.ops, op), fallsIn = fallsThrough(op))
 
   ret with function(fnOps = fold(function.fnOps, _Lowered(Array<Op>(), "", false), lowered).ops)
@@ -196,9 +193,8 @@ fun stripUnusedOperations(function: CgFunction): CgFunction
   let count = size(ops)
   let labels = fold(range(0, count), Dict<String, Int>(), labelled)
   let seen = _reachable(ops, labels, listOf(0), setOf(0))
-  let stripped = with function(
-      fnOps = fold(
-          range(0, count), Array<Op>(), (kept, index) => contains(seen, index) ? push(kept, ops[index]) : kept))
+  let stripped = with function(fnOps = fold(range(0, count), Array<Op>(),
+      (kept, index) => contains(seen, index) ? push(kept, ops[index]) : kept))
   ret _withoutStalePhiSources(stripped)
 
 # The indices reachable from the worklist's.
@@ -224,10 +220,8 @@ fun _withoutStalePhiSources(function: CgFunction): CgFunction
     ret match(op)
       (label: OpLabel) => (current = label.labelName, ops = push(acc.ops, op))
       (phi: OpPhi) => (get(predecessors, acc.current) ?? Set<String>())
-          |> (live) => (
-              current = acc.current,
-              ops = push(
-                  acc.ops,
+          |> (live) => (current = acc.current,
+              ops = push(acc.ops,
                   with phi(phiSources = filter(phi.phiSources, (source) => contains(live, source.sourceLabel)))))
       () => (current = acc.current, ops = push(acc.ops, op))
 
@@ -250,8 +244,7 @@ fun blockPredecessors(function: CgFunction): Dict<String, Set<String>>
     let labelled = match(op)
       (label: OpLabel) => put(entered, label.labelName, get(entered, label.labelName) ?? Set<String>())
       () => entered
-    ret (
-        current = current, previous = op,
+    ret (current = current, previous = op,
         preds = fold(branchTargets(op), labelled, (preds, target) => added(preds, target, current)))
 
   let none: Op|None = None
@@ -342,12 +335,11 @@ fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: Type
   fun objectData(objectName: String, values: List<RpNamedValue>): (text: String, cache: TypeCache)
     let dataName = $"{toCName(global)}_data"
     let typeName = _endsInArray(values) ? dataName : mangleName(objectName)
-    let body = fold(
-        values, (text = $"    (object_t*)((char*)obj_{mangleName(objectName)} + VTABLE_TAG_BIT)\n", cache = cache),
+    let body = fold(values,
+        (text = $"    (object_t*)((char*)obj_{mangleName(objectName)} + VTABLE_TAG_BIT)\n", cache = cache),
         (acc, named) => toC(named.value, acc.cache)
             |> (value) => (text = $"{acc.text}  , {value.text}\n", cache = value.cache))
-    ret (
-        text = $"{typeName}_t {dataName} = \{\n{body.text}};\nobject_t* {toCName(global)} = (object_t*)&{dataName};\n",
+    ret (text = $"{typeName}_t {dataName} = \{\n{body.text}};\nobject_t* {toCName(global)} = (object_t*)&{dataName};\n",
         cache = body.cache)
 
   ret match(global.globalInit, global.globalObjectName)
@@ -377,9 +369,9 @@ fun _prototype(global: CgGlobal, cache: TypeCache, storage: String): (text: Stri
       ret fold(array.values, 0, (count, value) => count + 1)
     ret match(named.value)
       (array: RpInitArray) => declare(array.memberType, acc.cache)
-          |> (member) => (
-              text = $"{acc.text}    struct \{ {member.text} a[{elementCount(array)}]; } {mangleName(named.name)};\n",
-              cache = member.cache)
+          |> (member) =>
+              (text = $"{acc.text}    struct \{ {member.text} a[{elementCount(array)}]; } {mangleName(named.name)};\n",
+                  cache = member.cache)
       (value: RParam) => declare(getType(value), acc.cache)
           |> (declared) => (text = $"{acc.text}    {declared.text} {mangleName(named.name)};\n", cache = declared.cache)
 
@@ -390,15 +382,14 @@ fun _prototype(global: CgGlobal, cache: TypeCache, storage: String): (text: Stri
     if storage == ""
       ret (text = declarations, cache = cache)
     let fields = fold(values, (text = "", cache = cache), field)
-    ret (
-        text = $"typedef struct \{\n    object_t* type;\n{fields.text}} ALIGNED {name}_data_t;\n{declarations}",
+    ret (text = $"typedef struct \{\n    object_t* type;\n{fields.text}} ALIGNED {name}_data_t;\n{declarations}",
         cache = fields.cache)
 
   ret match(global.globalObjectName, global.globalInit)
     (:String, init: RpNewStruct) if _endsInArray(init.values) => arrayInstance(init.values)
-    (objectName: String, :RpNewStruct) => (
-        text = $"{storage}{mangleName(objectName)}_t {toCName(global)}_data;\n{storage}object_t* {toCName(global)}",
-        cache = cache)
+    (objectName: String, :RpNewStruct) =>
+        (text = $"{storage}{mangleName(objectName)}_t {toCName(global)}_data;\n{storage}object_t* {toCName(global)}",
+            cache = cache)
     # Unreachable: Python raises ValueError, "init must be NewStruct".
     (:String, :RParam) => (text = "", cache = cache)
     () => declare(global.globalType, cache)

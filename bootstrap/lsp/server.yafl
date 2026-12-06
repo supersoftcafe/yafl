@@ -89,8 +89,7 @@ fun _repliesOf(reply: String|None): List<String>
 fun request(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>)
   ret match(sv.svPhase)
     (w: Waiting) => rq.rqMethod == "initialize"
-        ? _replying(
-            with sv(svPhase = Running(), svRoot = _workspaceRoot(rq.rqParams)),
+        ? _replying(with sv(svPhase = Running(), svRoot = _workspaceRoot(rq.rqParams)),
             listOf(resultReply(rq.rqId, _initializeResult())))
         : _replying(sv, listOf(errorReply(rq.rqId, serverNotInitializedCode(), "the server is not initialized")))
     (r: Running) => _running(sv, cp, rq)
@@ -139,25 +138,15 @@ fun _rootUriOf(params: JsonValue): String|None
 # 1). Diagnostics are pulled, and an edit in one file can change another's.
 # Names lead to their declarations, and declarations to their uses.
 fun _initializeResult(): JsonValue
-  ret JsonObj(
-      listOf(
-          JsonPair(
-              "capabilities",
-              JsonObj(
-                  concat(
-                      listOf(
-                          JsonPair("positionEncoding", JsonStr("utf-16")),
-                          JsonPair(
-                              "textDocumentSync",
-                              JsonObj(listOf(JsonPair("openClose", JsonTrue()), JsonPair("change", JsonInt(1))))),
-                          JsonPair(
-                              "diagnosticProvider",
-                              JsonObj(
-                                  listOf(
-                                      JsonPair("interFileDependencies", JsonTrue()),
-                                      JsonPair("workspaceDiagnostics", JsonFalse()))))),
-                      listOf(JsonPair("definitionProvider", JsonTrue()), JsonPair("referencesProvider", JsonTrue()))))),
-          JsonPair("serverInfo", JsonObj(listOf(JsonPair("name", JsonStr("yaflc")))))))
+  ret JsonObj(listOf(JsonPair("capabilities",
+      JsonObj(concat(listOf(JsonPair("positionEncoding", JsonStr("utf-16")),
+          JsonPair("textDocumentSync",
+              JsonObj(listOf(JsonPair("openClose", JsonTrue()), JsonPair("change", JsonInt(1))))),
+          JsonPair("diagnosticProvider",
+              JsonObj(listOf(JsonPair("interFileDependencies", JsonTrue()),
+                  JsonPair("workspaceDiagnostics", JsonFalse()))))),
+          listOf(JsonPair("definitionProvider", JsonTrue()), JsonPair("referencesProvider", JsonTrue()))))),
+      JsonPair("serverInfo", JsonObj(listOf(JsonPair("name", JsonStr("yaflc")))))))
 
 
 # ── analysis, on demand ──────────────────────────────────────────────────────
@@ -192,8 +181,8 @@ fun captured(sv: Server, m: Message): Captured
 fun _analysed(sv: Server, cp: Captured): Server
   ret match(cp.cpSrcs)
     (srcs: List<LibSource>) => _reanalysed(_withLibraries(sv, cp), srcs)
-    (why: String) => with sv(
-        svReport = Report(sv.svEdits, setOf(PErr(syntheticLine("", 1, 1), why)), Dict(), noUses(), Dict()))
+    (why: String) => with sv(svReport = Report(sv.svEdits, setOf(PErr(syntheticLine("", 1, 1), why)), Dict(), noUses(),
+        Dict()))
     () => sv
 
 fun _withLibraries(sv: Server, cp: Captured): Server

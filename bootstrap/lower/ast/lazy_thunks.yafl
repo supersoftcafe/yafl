@@ -35,13 +35,11 @@ let _release = "lazy_release"
 let _none = CgStruct(List<CgField>())
 
 fun makeGateFunction(symbol: String, sync: Bool): CgFunction
-  ret CgFunction(
-      symbol, CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("flag", CgDataPointer(false)))), _none,
-      CgStruct(List()), Array<Op>(), symbol, symbol, sync, false, false, InlineAuto())
+  ret CgFunction(symbol, CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("flag", CgDataPointer(false)))),
+      _none, CgStruct(List()), Array<Op>(), symbol, symbol, sync, false, false, InlineAuto())
 
 fun _gateCall(symbol: String, sync: Bool, flagAddress: RParam, register: RParam): Op
-  ret OpCall(
-      Dict(), RpGlobalFunction(symbol, None, false, symbol, true, sync),
+  ret OpCall(Dict(), RpGlobalFunction(symbol, None, false, symbol, true, sync),
       RpNewStruct(listOf(RpNamedValue("flag", flagAddress))), register, false, true, None)
 
 
@@ -50,12 +48,10 @@ fun _gateCall(symbol: String, sync: Bool, flagAddress: RParam, register: RParam)
 # Mutable: the flag and the value are memoised after construction, so it is
 # not compactable.
 fun makeStubObject(valueType: CgType): CgObject
-  let fields = listOf(
-      CgField("type", CgDataPointer(false)), CgField("flag", CgDataPointer(false)),
+  let fields = listOf(CgField("type", CgDataPointer(false)), CgField("flag", CgDataPointer(false)),
       CgField("closure", CgFuncPointer(false, false)), CgField("value", valueType))
-  ret CgObject(
-      stubClassName(valueType), List(), List(), CgImmediateStruct(fields), None, $"lazy stub for {irMangle(valueType)}",
-      false, true, 0)
+  ret CgObject(stubClassName(valueType), List(), List(), CgImmediateStruct(fields), None,
+      $"lazy stub for {irMangle(valueType)}", false, true, 0)
 
 
 # ══ the fetch: ordinary pre-async code around the gate ══════════════════════
@@ -70,24 +66,21 @@ fun makeFetchFunction(valueType: CgType): CgFunction
   let flagField = RpObjectField(CgDataPointer(false), this, stub, "flag", None, false, false)
   let closureField = RpObjectField(CgFuncPointer(false, false), this, stub, "closure", None, false, false)
   let valueField = RpObjectField(valueType, this, stub, "value", None, false, false)
-  let isComplete = RpRuntimeInvoke(
-      "lazy_global_init_complete", RpNewStruct(listOf(RpNamedValue("p", flagField))), CgInt(32))
-  let gate = arrayOf<Op>(
-      OpJumpIf(Dict(), "$done", isComplete, false), _gateCall(_acquire, false, RpPointerTo(flagField), acquired),
+  let isComplete = RpRuntimeInvoke("lazy_global_init_complete", RpNewStruct(listOf(RpNamedValue("p", flagField))),
+      CgInt(32))
+  let gate = arrayOf<Op>(OpJumpIf(Dict(), "$done", isComplete, false),
+      _gateCall(_acquire, false, RpPointerTo(flagField), acquired),
       # Complete now: another caller held the gate, and this one waited.
       OpJumpIf(Dict(), "$done", isComplete, false))
-  let initialised = arrayOf<Op>(
-      OpMove(Dict(), closure, closureField, false),
+  let initialised = arrayOf<Op>(OpMove(Dict(), closure, closureField, false),
       OpCall(Dict(), closure, RpNewStruct(List()), value, false, false, None), OpMove(Dict(), valueField, value, false),
       OpMove(Dict(), closureField, RpZeroOf(CgFuncPointer(false, false)), false),
       _gateCall(_release, true, RpPointerTo(flagField), released))
   let done = arrayOf<Op>(OpLabel(Dict(), "$done"), OpReturn(Dict(), valueField))
-  let locals = listOf(
-      CgField("closure", CgFuncPointer(false, false)), CgField("value", valueType), CgField("acquired", _none),
-      CgField("released", _none))
+  let locals = listOf(CgField("closure", CgFuncPointer(false, false)), CgField("value", valueType),
+      CgField("acquired", _none), CgField("released", _none))
   let ops = gate |> (built) => pushAll<Op>(built, initialised) |> (built) => pushAll<Op>(built, done)
-  ret CgFunction(
-      fetchFunctionName(valueType), CgStruct(listOf(CgField("this", CgDataPointer(false)))), valueType,
+  ret CgFunction(fetchFunctionName(valueType), CgStruct(listOf(CgField("this", CgDataPointer(false)))), valueType,
       CgStruct(locals), ops, $"lazy fetch for {irMangle(valueType)}", None, false, false, false, InlineAuto())
 
 
@@ -103,10 +96,9 @@ fun makeFutureRunnerFunction(valueType: CgType): CgFunction
   let this = RpStackVar(CgDataPointer(false), "this")
   let received = RpStackVar(wrapped, "result_wrapped")
   let fetch = RpGlobalFunction(fetchFunctionName(valueType), this, false, None, false, false)
-  let ops = arrayOf<Op>(
-      OpCall(Dict(), fetch, RpNewStruct(List()), received, false, false, None), OpReturn(Dict(), RpNullPointer()))
-  ret CgFunction(
-      futureRunnerName(valueType),
+  let ops = arrayOf<Op>(OpCall(Dict(), fetch, RpNewStruct(List()), received, false, false, None),
+      OpReturn(Dict(), RpNullPointer()))
+  ret CgFunction(futureRunnerName(valueType),
       CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("$task", CgDataPointer(false)))),
       CgDataPointer(false), CgStruct(listOf(CgField("result_wrapped", wrapped))), ops,
       $"[future] worker runner for {irMangle(valueType)}", None, false, false, true, InlineAuto())
@@ -117,7 +109,6 @@ fun makeFutureRunnerFunction(valueType: CgType): CgFunction
 # The stub class and, in Python's registration order, the gate functions, the
 # fetch and the runner for one value type. The driver adds each one absent.
 fun lazyMachinery(valueType: CgType): (objects: List<CgObject>, functions: List<CgFunction>)
-  let functions = listOf(
-      makeGateFunction(_acquire, false), makeGateFunction(_release, true), makeFetchFunction(valueType),
-      makeFutureRunnerFunction(valueType))
+  let functions = listOf(makeGateFunction(_acquire, false), makeGateFunction(_release, true),
+      makeFetchFunction(valueType), makeFutureRunnerFunction(valueType))
   ret (objects = listOf(makeStubObject(valueType)), functions = functions)

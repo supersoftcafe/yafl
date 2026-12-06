@@ -93,8 +93,8 @@ fun [tail] eqCgType(left: CgType, right: CgType): Bool
     (:CgFuncPointer, :CgFuncPointer) => true
     (:CgVoid, :CgVoid) => true
     (leftStruct: CgStruct, rightStruct: CgStruct) => fieldsEqual(leftStruct.fields, rightStruct.fields)
-    (leftStruct: CgImmediateStruct, rightStruct: CgImmediateStruct) => fieldsEqual(
-        leftStruct.fields, rightStruct.fields)
+    (leftStruct: CgImmediateStruct, rightStruct: CgImmediateStruct) => fieldsEqual(leftStruct.fields,
+        rightStruct.fields)
     (leftArray: CgArray, rightArray: CgArray) =>
         leftArray.arrLength == rightArray.arrLength && eqCgType(leftArray.elemType, rightArray.elemType)
     (leftWrapper: CgTaskWrapper, rightWrapper: CgTaskWrapper) => eqCgType(leftWrapper.inner, rightWrapper.inner)
@@ -174,8 +174,7 @@ fun neverNull(irType: CgType): Bool
 # The C paths of the GC pointers in a value of the type at `path`.
 fun getPointerPaths(irType: CgType, path: String): List<String>
   fun fieldPaths(fields: List<CgField>): List<String>
-    ret fold(
-        fields, List<String>(),
+    ret fold(fields, List<String>(),
         (acc, field) => concat(acc, getPointerPaths(field.fieldType, $"{path}.{mangleName(field.fieldName)}")))
 
   ret match(irType)
@@ -185,8 +184,7 @@ fun getPointerPaths(irType: CgType, path: String): List<String>
     (:CgFuncPointer) => listOf($"{path}.o")
     (structType: CgStruct) => fieldPaths(structType.fields)
     (immediate: CgImmediateStruct) => fieldPaths(immediate.fields)
-    (array: CgArray) => fold(
-        range(0, array.arrLength), List<String>(),
+    (array: CgArray) => fold(range(0, array.arrLength), List<String>(),
         (acc, index) => concat(acc, getPointerPaths(array.elemType, $"{path}.a[{index}]")))
     # The value's own pointers, then the task: a result that completed
     # synchronously is live in `value`, and is traced from there.
@@ -231,10 +229,8 @@ fun _declare(irType: CgType, cache: TypeCache, fieldIndent: String): (text: Stri
       (name: String) => (text = name, cache = cache)
       () => _declareStruct(irType, cache, "    ")
           |> (body) => $"struct_anon_{size(body.cache.names)}_t"
-          |> (name) => (
-              text = name,
-              cache = TypeCache(
-                  put(body.cache.names, _cacheKey(irType), name),
+          |> (name) => (text = name,
+              cache = TypeCache(put(body.cache.names, _cacheKey(irType), name),
                   append(body.cache.typedefs, $"typedef {body.text} {name};\n")))
 
   ret match(irType)
@@ -247,9 +243,9 @@ fun _declare(irType: CgType, cache: TypeCache, fieldIndent: String): (text: Stri
     (:CgVoid) => (text = "void", cache = cache)
     # An array is never cached: its body is written where it is used.
     (array: CgArray) => _declare(array.elemType, cache, $"{fieldIndent}    ")
-        |> (element) => (
-            text = $"struct \{\n{fieldIndent}{element.text} a[{array.arrLength}];\n{dedent4(fieldIndent)}}",
-            cache = element.cache)
+        |> (element) =>
+            (text = $"struct \{\n{fieldIndent}{element.text} a[{array.arrLength}];\n{dedent4(fieldIndent)}}",
+                cache = element.cache)
     (:CgImmediateStruct) => _declareStruct(irType, cache, "    ")
     (:CgStruct) => cached()
     (:CgTaskWrapper) => cached()
@@ -257,11 +253,10 @@ fun _declare(irType: CgType, cache: TypeCache, fieldIndent: String): (text: Stri
 # The body of a struct-like type.
 fun _declareStruct(irType: CgType, cache: TypeCache, fieldIndent: String): (text: String, cache: TypeCache)
   fun fieldsBody(fields: List<CgField>): (text: String, cache: TypeCache)
-    let declared = fold(
-        fields, (text = "", cache = cache),
+    let declared = fold(fields, (text = "", cache = cache),
         (acc, field) => _declare(field.fieldType, acc.cache, $"{fieldIndent}    ")
-            |> (member) => (
-                text = $"{acc.text}\n{fieldIndent}{member.text} {mangleName(field.fieldName)};", cache = member.cache))
+            |> (member) => (text = $"{acc.text}\n{fieldIndent}{member.text} {mangleName(field.fieldName)};",
+                cache = member.cache))
     ret (text = $"struct \{ {declared.text}\n{dedent4(fieldIndent)}}", cache = declared.cache)
 
   ret match(irType)
@@ -269,9 +264,9 @@ fun _declareStruct(irType: CgType, cache: TypeCache, fieldIndent: String): (text
     (immediate: CgImmediateStruct) => fieldsBody(immediate.fields)
     # Unlike a struct, the wrapper passes its own indent to the value's type.
     (wrapper: CgTaskWrapper) => _declare(wrapper.inner, cache, fieldIndent)
-        |> (value) => (
-            text = $"struct \{\n{fieldIndent}{value.text} value;\n{fieldIndent}object_t* task;\n{dedent4(fieldIndent)}}",
-            cache = value.cache)
+        |> (value) =>
+            (text = $"struct \{\n{fieldIndent}{value.text} value;\n{fieldIndent}object_t* task;\n{dedent4(fieldIndent)}}",
+                cache = value.cache)
     # Unreachable: only these have a struct body.
     (:CgType) => (text = "", cache = cache)
 
@@ -315,8 +310,8 @@ fun _initialise(irType: CgType, data: CgLit, fieldIndent: String, cache: TypeCac
 
   fun fieldsInitialiser(fields: List<CgField>): (text: String, cache: TypeCache)
     let entries = match(data)
-      (mapping: CgLitFields) => fold(
-          mapping.entries, Dict<String, CgLit>(), (acc, entry) => put(acc, entry.fieldName, entry.fieldValue))
+      (mapping: CgLitFields) => fold(mapping.entries, Dict<String, CgLit>(),
+          (acc, entry) => put(acc, entry.fieldName, entry.fieldValue))
       (:CgLit) => Dict<String, CgLit>()
     # A field the data does not name is left out.
     fun member(acc: (text: String, cache: TypeCache, first: Bool),
@@ -367,12 +362,11 @@ fun _initialiseArray(array: CgArray, data: CgLit, fieldIndent: String,
   let items = match(data)
     (list: CgLitItems) => list.items
     (:CgLit) => List<CgLit>()
-  let initialised = fold(
-      items, (text = "", cache = cache, index = 0),
+  let initialised = fold(items, (text = "", cache = cache, index = 0),
       (acc, item) => _initialise(array.elemType, item, $"{fieldIndent}    ", acc.cache)
           |> (element) => $"\n{fieldIndent}.a[{acc.index}] = {element.text}"
-          |> (piece) => (
-              text = acc.index == 0 ? piece : $"{acc.text},{piece}", cache = element.cache, index = acc.index + 1))
+          |> (piece) => (text = acc.index == 0 ? piece : $"{acc.text},{piece}", cache = element.cache,
+              index = acc.index + 1))
   ret (text = $"\{ {initialised.text} \n{dedent4(fieldIndent)}}", cache = initialised.cache)
 
 fun _orNull(object: String|None): String
@@ -472,8 +466,8 @@ fun computeEnumSlots(variantTypes: List<CgType>, maxTag: Int|None): CgUnionLayou
 # A type decomposed into its primitive slot types.
 fun flattenPrimitives(irType: CgType): List<CgType>
   ret match(structFields(irType))
-    (fields: List<CgField>) => fold(
-        fields, List<CgType>(), (acc, field) => concat(acc, flattenPrimitives(field.fieldType)))
+    (fields: List<CgField>) => fold(fields, List<CgType>(),
+        (acc, field) => concat(acc, flattenPrimitives(field.fieldType)))
     () => match(irType)
       # The code pointer (not traced) and the environment (traced).
       (function: CgFuncPointer) => listOf(CgIntPtr(function.fpNonNull), CgDataPointer(false))
@@ -492,8 +486,8 @@ class [final] _Slot(slotType: CgType, users: Set<Int>)
 
 # The union's shared slots, largest first, each variant's primitive -> slot
 # assignment, and the counts of variants and slots.
-fun _packSlots(variantTypes: List<CgType>): (
-        slotTypes: List<CgType>, variantMap: List<List<CgSlotEntry>>, variants: Int, slots: Int)
+fun _packSlots(variantTypes: List<CgType>): (slotTypes: List<CgType>, variantMap: List<List<CgSlotEntry>>,
+    variants: Int, slots: Int)
   # Each primitive takes the first slot of its type that its variant does not
   # use yet, or a new slot.
   fun assigned(acc: (slots: Dict<Int, _Slot>, count: Int, variantMap: List<List<CgSlotEntry>>, variant: Int),
@@ -509,57 +503,49 @@ fun _packSlots(variantTypes: List<CgType>): (
 
       fun shared(index: Int): (slots: Dict<Int, _Slot>, count: Int, entries: List<CgSlotEntry>)
         ret match(get(state.slots, index))
-          (slot: _Slot) => (
-              slots = put(state.slots, index, with slot(users = add(slot.users, variant))), count = state.count,
-              entries = append(state.entries, CgSlotEntry(index, primitive)))
+          (slot: _Slot) => (slots = put(state.slots, index, with slot(users = add(slot.users, variant))),
+              count = state.count, entries = append(state.entries, CgSlotEntry(index, primitive)))
           # Unreachable: `fits` found it.
           () => state
 
       ret match(head(filter(range(0, state.count), fits)))
         (index: Int) => shared(index)
-        () => (
-            slots = put(state.slots, state.count, _Slot(_slotKey(primitive), add(Set<Int>(), variant))),
+        () => (slots = put(state.slots, state.count, _Slot(_slotKey(primitive), add(Set<Int>(), variant))),
             count = state.count + 1, entries = append(state.entries, CgSlotEntry(state.count, primitive)))
 
-    let filled = fold(
-        flattenPrimitives(variantType), (slots = acc.slots, count = acc.count, entries = List<CgSlotEntry>()), placed)
-    ret (
-        slots = filled.slots, count = filled.count, variantMap = append(acc.variantMap, filled.entries),
+    let filled = fold(flattenPrimitives(variantType),
+        (slots = acc.slots, count = acc.count, entries = List<CgSlotEntry>()), placed)
+    ret (slots = filled.slots, count = filled.count, variantMap = append(acc.variantMap, filled.entries),
         variant = variant + 1)
 
-  let initial = fold(
-      variantTypes, (slots = Dict<Int, _Slot>(), count = 0, variantMap = List<List<CgSlotEntry>>(), variant = 0),
-      assigned)
+  let initial = fold(variantTypes,
+      (slots = Dict<Int, _Slot>(), count = 0, variantMap = List<List<CgSlotEntry>>(), variant = 0), assigned)
   let merged = _mergeSlots(initial.slots, initial.count, initial.variantMap)
   # The surviving slots, largest nominal size first; a stable sort, so equal
   # sizes keep first-use order.
-  let active = fold(
-      sort(keys(merged.slots)), List<Int>(),
-      (sorted, index) => _insertBySize(
-          sorted, index, nominalSize((get(merged.slots, index) ?? _Slot(CgVoid(), Set())).slotType), merged.slots))
-  let renumber = fold(
-      active, (numbers = Dict<Int, Int>(), next = 0),
+  let active = fold(sort(keys(merged.slots)), List<Int>(),
+      (sorted, index) => _insertBySize(sorted, index,
+          nominalSize((get(merged.slots, index) ?? _Slot(CgVoid(), Set())).slotType), merged.slots))
+  let renumber = fold(active, (numbers = Dict<Int, Int>(), next = 0),
       (acc, index) => (numbers = put(acc.numbers, index, acc.next), next = acc.next + 1))
   # A slot every variant fills with a never-NULL word is never NULL; one a
   # variant leaves unused is NULL in that variant's values. Carried on the
   # slot type, so a union enclosing this one can name its own variants by it.
   fun slotType(index: Int): CgType
     let original = (get(merged.slots, index) ?? _Slot(CgVoid(), Set())).slotType
-    let filled = all(
-        merged.variantMap, (entries) => any(entries, (entry) => entry.slotIndex == index && neverNull(entry.origType)))
+    let filled = all(merged.variantMap,
+        (entries) => any(entries, (entry) => entry.slotIndex == index && neverNull(entry.origType)))
     ret filled ? _neverNullSlot(original) : original
-  ret (
-      slotTypes = map(active, slotType),
-      variantMap = map(
-          merged.variantMap,
+  ret (slotTypes = map(active, slotType),
+      variantMap = map(merged.variantMap,
           (entries) => map(entries, (entry) => with entry(slotIndex = get(renumber.numbers, entry.slotIndex) ?? -1))),
       variants = initial.variant, slots = renumber.next)
 
 # `index` placed after every slot at least as large.
 fun _insertBySize(sorted: List<Int>, index: Int, indexSize: Int, slots: Dict<Int, _Slot>): List<Int>
   ret match(head(sorted))
-    (first: Int) if indexSize > nominalSize((get(slots, first) ?? _Slot(CgVoid(), Set())).slotType) => prepend(
-        index, sorted)
+    (first: Int) if indexSize > nominalSize((get(slots, first) ?? _Slot(CgVoid(), Set())).slotType) => prepend(index,
+        sorted)
     (first: Int) => prepend(first, _insertBySize(dropOne(sorted), index, indexSize, slots))
     () => listOf(index)
 
@@ -576,10 +562,9 @@ fun _mergeSlots(slots: Dict<Int, _Slot>, count: Int,
 
   fun merged(small: Int, large: Int): (slots: Dict<Int, _Slot>, variantMap: List<List<CgSlotEntry>>)
     ret match(get(slots, small), get(slots, large))
-      (smallSlot: _Slot, largeSlot: _Slot) => _mergeSlots(
-          remove(put(slots, large, with largeSlot(users = union(largeSlot.users, smallSlot.users))), small), count,
-          map(
-              variantMap,
+      (smallSlot: _Slot, largeSlot: _Slot) => _mergeSlots(remove(put(slots, large,
+          with largeSlot(users = union(largeSlot.users, smallSlot.users))), small), count,
+          map(variantMap,
               (entries) => map(entries, (entry) => entry.slotIndex == small ? with entry(slotIndex = large) : entry)))
       # Unreachable: both were found.
       () => (slots = slots, variantMap = variantMap)
@@ -616,10 +601,9 @@ fun _neverNullSlot(irType: CgType): CgType
     (:CgType) => irType
 
 fun _slotFields(slotTypes: List<CgType>): List<CgField>
-  ret fold(
-      slotTypes, (fields = List<CgField>(), index = 0),
-      (acc, slotType) => (
-          fields = append(acc.fields, CgField($"$s{acc.index}", slotType)), index = acc.index + 1)).fields
+  ret fold(slotTypes, (fields = List<CgField>(), index = 0),
+      (acc, slotType) => (fields = append(acc.fields, CgField($"$s{acc.index}", slotType)),
+          index = acc.index + 1)).fields
 
 # The tag must hold the largest value STORED: a flat enum stores positional
 # indices (< variants), but a tagged combination stores GLOBAL
@@ -635,17 +619,12 @@ fun _taggedStruct(slotTypes: List<CgType>, variants: Int, maxTag: Int|None): CgT
 # variants cannot be told apart. A single variant has nothing to tell apart
 # from: it keeps its tag.
 fun _nullPatternTests(variantMap: List<List<CgSlotEntry>>, variants: Int, slots: Int): List<List<CgNullTest>>|None
-  let used = fold(
-      variantMap, (sets = Dict<Int, Set<Int>>(), variant = 0),
-      (acc, entries) => (
-          sets = put(acc.sets, acc.variant, Set(map(entries, (entry) => entry.slotIndex))),
+  let used = fold(variantMap, (sets = Dict<Int, Set<Int>>(), variant = 0),
+      (acc, entries) => (sets = put(acc.sets, acc.variant, Set(map(entries, (entry) => entry.slotIndex))),
           variant = acc.variant + 1)).sets
-  let nonNull = fold(
-      variantMap, (sets = Dict<Int, Set<Int>>(), variant = 0),
-      (acc, entries) => (
-          sets = put(
-              acc.sets, acc.variant,
-              Set(map(filter(entries, (entry) => neverNull(entry.origType)), (entry) => entry.slotIndex))),
+  let nonNull = fold(variantMap, (sets = Dict<Int, Set<Int>>(), variant = 0),
+      (acc, entries) => (sets = put(acc.sets, acc.variant,
+          Set(map(filter(entries, (entry) => neverNull(entry.origType)), (entry) => entry.slotIndex))),
           variant = acc.variant + 1)).sets
 
   fun ruledOut(test: CgNullTest, other: Int): Bool
@@ -653,10 +632,8 @@ fun _nullPatternTests(variantMap: List<List<CgSlotEntry>>, variants: Int, slots:
         : !contains(get(used, other) ?? Set<Int>(), test.ntSlot)
 
   fun testsFor(variant: Int): List<CgNullTest>|None
-    let candidates = concat(
-        map(sort(get(nonNull, variant) ?? Set<Int>()), (slot) => CgNullTest(slot, false)),
-        map(
-            filter(range(0, slots), (slot) => !contains(get(used, variant) ?? Set<Int>(), slot)),
+    let candidates = concat(map(sort(get(nonNull, variant) ?? Set<Int>()), (slot) => CgNullTest(slot, false)),
+        map(filter(range(0, slots), (slot) => !contains(get(used, variant) ?? Set<Int>(), slot)),
             (slot) => CgNullTest(slot, true)))
     ret _chosenTests(candidates, Set(filter(range(0, variants), (other) => other != variant)), ruledOut, List())
 
@@ -674,6 +651,6 @@ fun [tail] _chosenTests(candidates: List<CgNullTest>, left: Set<Int>, ruledOut: 
   let none: CgNullTest|None = None
   let best = fold(candidates, (test = none, hits = 0), better)
   ret match(best.test)
-    (test: CgNullTest) => _chosenTests(
-        candidates, filter(left, (other) => !ruledOut(test, other)), ruledOut, append(chosen, test))
+    (test: CgNullTest) => _chosenTests(candidates, filter(left, (other) => !ruledOut(test, other)), ruledOut,
+        append(chosen, test))
     () => None

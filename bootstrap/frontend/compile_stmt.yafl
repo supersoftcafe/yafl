@@ -138,8 +138,7 @@ fun compileClass(cls: PsClass, outer: Resolver): StmtOut
     fun transitive(parent: PsClass, acc: List<Spec>): List<Spec>
       ret match(parent.cAllParents)
         (further: List<Spec>) => isEmpty(parent.cGens) || isEmpty(arguments(found.fcSpec)) ? addSpecsOnce(acc, further)
-            : fold(
-                further, acc,
+            : fold(further, acc,
                 (out, sp) => addSpecOnce(out, substitute(sp, paramMapping(parent.cGens, arguments(found.fcSpec)))))
         () => acc
 
@@ -156,14 +155,11 @@ fun compileClass(cls: PsClass, outer: Resolver): StmtOut
   # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
   # member declares no generics or wheres of its own: vtable slots have fixed
   # signatures); the stored statement keeps none.
-  let members = compileStmts(
-      withOwnerWheres(cls.cMembers, cls.cWheres), genScope(cls.cGens, cls.cWheres, RClassBody(outer, cls)), None,
-      List(), List())
-  ret StmtOut(
-      with cls(
-          cParams = stmtOr(params, cls.cParams),
-          cImplements = map<FoundClass, Spec>(inherited, (found) => found.fcSpec), cWheres = wheres.psSpecs,
-          cMembers = stripOwnerWheres(members.slStmts, cls.cWheres), cAllParents = allParents, cAllSlots = slots),
+  let members = compileStmts(withOwnerWheres(cls.cMembers, cls.cWheres),
+      genScope(cls.cGens, cls.cWheres, RClassBody(outer, cls)), None, List(), List())
+  ret StmtOut(with cls(cParams = stmtOr(params, cls.cParams),
+      cImplements = map<FoundClass, Spec>(inherited, (found) => found.fcSpec), cWheres = wheres.psSpecs,
+      cMembers = stripOwnerWheres(members.slStmts, cls.cWheres), cAllParents = allParents, cAllSlots = slots),
       concat(params.soExtra, concat(wheres.psGlobals, members.slGlobals)), noHints())
 
 # Every member is marked NOT GLOBAL; the owner's clause is grafted on as well
@@ -200,8 +196,8 @@ fun compileEnum(enumeration: PsEnum, outer: Resolver): StmtOut
   let derived = derivesEquality(r, enumeration.eName)
       ? listOf(Bootstrap::Lower::Ast::DeriveEq::derivedInstance(enumeration))
       : List<PStmt>()
-  let compiled = with enumeration(
-      eParams = stmtOr(params, enumeration.eParams), eVariants = variants.slStmts, eRootName = None, eSpec = None)
+  let compiled = with enumeration(eParams = stmtOr(params, enumeration.eParams), eVariants = variants.slStmts,
+      eRootName = None, eSpec = None)
   ret StmtOut(layoutEnum(compiled), concat(concat(params.soExtra, variants.slGlobals), derived), noHints())
 
 # _assign_specs: the root name, the SHARED all-leaves, each node's OWN
@@ -216,8 +212,7 @@ fun _assignSpecs(node: PsEnum, root: String, allLeaves: List<String>, path: List
       (child: PsEnum) => _assignSpecs(child, root, allLeaves, append(path, child.eName))
       () => statement
 
-  ret with node(
-      eVariants = map<PStmt, PStmt>(node.eVariants, variant), eRootName = root,
+  ret with node(eVariants = map<PStmt, PStmt>(node.eVariants, variant), eRootName = root,
       eSpec = SEnum(node.psLine, root, collectLeafNames(node), allLeaves, List(), path))
 
 # The enum's all_fields, DERIVED from the statement as it currently stands: the
@@ -332,8 +327,8 @@ fun compileStmts(statements: List<PStmt>, r: Resolver, retType: Spec|None, out: 
     globals: List<PStmt>): StmtsOut
   fun step(acc: StmtsOut, statement: PStmt): StmtsOut
     let one = compileStmt(statement, r, retType)
-    ret StmtsOut(
-        addStmt(acc.slStmts, one.soStmt), concat(acc.slGlobals, one.soExtra), mergeHints(acc.slHints, one.soHints))
+    ret StmtsOut(addStmt(acc.slStmts, one.soStmt), concat(acc.slGlobals, one.soExtra),
+        mergeHints(acc.slHints, one.soHints))
 
   ret fold(statements, StmtsOut(out, globals, noHints()), step)
 

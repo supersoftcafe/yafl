@@ -60,8 +60,7 @@ fun computeEntrySets(function: CgFunction): Dict<Int, Set<String>>
   fun joined(state: _Flow, successor: Int, incoming: Set<String>): _Flow
     ret match(get(state.entry, successor))
       (old: Set<String>) if all(old, (name) => contains(incoming, name)) => state
-      (old: Set<String>) => _Flow(
-          put(state.entry, successor, filter(old, (name) => contains(incoming, name))),
+      (old: Set<String>) => _Flow(put(state.entry, successor, filter(old, (name) => contains(incoming, name))),
           prepend(successor, state.worklist))
       () => _Flow(put(state.entry, successor, incoming), prepend(successor, state.worklist))
 
@@ -71,8 +70,7 @@ fun computeEntrySets(function: CgFunction): Dict<Int, Set<String>>
     let branchOnly = _branchOnlyWrites(op)
     let exitFallthrough = fold(filter(writes, (written) => !contains(branchOnly, written)), names, add)
     let exitBranch = fold(writes, names, add)
-    ret fold(
-        successors(op, index), state,
+    ret fold(successors(op, index), state,
         (acc, successor) => joined(acc, successor, isBranchTarget(op, successor) ? exitBranch : exitFallthrough))
 
   # ONE self-recursive stepper, so the loop is [tail] and runs in constant
@@ -89,8 +87,8 @@ fun computeEntrySets(function: CgFunction): Dict<Int, Set<String>>
 
   if isEmpty(ops)
     ret Dict()
-  let parameters = fold(
-      structFieldsOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName))
+  let parameters = fold(structFieldsOrEmpty(function.fnParams), Set<String>(),
+      (names, field) => add(names, field.fieldName))
   ret fixpoint(_Flow(put(Dict<Int, Set<String>>(), 0, parameters), listOf(0)))
 
 # The fixpoint's state: the entry sets so far and the blocks still to visit.
@@ -131,15 +129,13 @@ fun _checkFunction(function: CgFunction): List<String>
       (names: Set<String>) => filter(_reads(op), (name) => !contains(names, name))
       () => List() # unreachable
     ret isEmpty(missing) ? errors
-        : append(
-            errors,
+        : append(errors,
             $"{function.fnName}: uninitialised StackVar read at op #{index}; missing: [{join(sort(missing), ", ")}] — codegen bug: read-before-write, or the variable should be in the task-heap state object")
 
   if isEmpty(function.fnOps)
     ret List()
   let entry = computeEntrySets(function)
-  let errors = fold(
-      function.fnOps, (errors = List<String>(), index = 0),
+  let errors = fold(function.fnOps, (errors = List<String>(), index = 0),
       (acc, op) => (errors = verified(acc.errors, op, acc.index, get(entry, acc.index)), index = acc.index + 1)).errors
   ret concat(errors, _checkPhiSources(function, entry))
 
@@ -159,8 +155,7 @@ fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<
   # phis WITHIN a block keep their order: their errors are reported in it.
   let phiBlocks = fold(ops, (current = "", blocks = Dict<String, Array<Op>>()), (acc, op) => match(op)
     (label: OpLabel) => (current = label.labelName, blocks = acc.blocks)
-    (:OpPhi) if length(acc.current) > 0 => (
-        current = acc.current,
+    (:OpPhi) if length(acc.current) > 0 => (current = acc.current,
         blocks = put(acc.blocks, acc.current, push<Op>(get(acc.blocks, acc.current) ?? Array<Op>(), op)))
     () => acc).blocks
 
@@ -171,8 +166,8 @@ fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<
     if !contains(phiBlocks, label.labelName) || length(current) == 0 || index == 0 || !fallsThrough(ops[index - 1])
       ret edges
     ret match(get(entry, index - 1))
-      (names: Set<String>) => append(
-          edges, _PhiEdge(current, label.labelName, fold(_writes(ops[index - 1]), names, add)))
+      (names: Set<String>) => append(edges,
+          _PhiEdge(current, label.labelName, fold(_writes(ops[index - 1]), names, add)))
       () => edges
 
   fun jumpEdges(edges: List<_PhiEdge>, current: String, op: Op, index: Int): List<_PhiEdge>
@@ -180,30 +175,27 @@ fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<
       ret edges
     ret match(get(entry, index))
       (names: Set<String>) => fold(_writes(op), names, add)
-          |> (exit) => fold(
-              branchTargets(op), edges,
+          |> (exit) => fold(branchTargets(op), edges,
               (found, target) => contains(phiBlocks, target) ? append(found, _PhiEdge(current, target, exit)) : found)
       () => edges
 
   fun checkedSource(errors: List<String>, edge: _PhiEdge, source: OpPhiSource): List<String>
     let missing = filter(stackVarNames(getLiveVars(source.sourceValue)), (name) => !contains(edge.exit, name))
     ret isEmpty(missing) ? errors
-        : append(
-            errors,
+        : append(errors,
             $"{function.fnName}: Phi at block {edge.block}, source from predecessor {edge.predecessor} reads uninitialised: [{join(sort(missing), ", ")}]")
 
   fun checkedEdge(errors: List<String>, edge: _PhiEdge): List<String>
     ret fold(get(phiBlocks, edge.block) ?? Array<Op>(), errors, (acc, op) => match(op)
-      (phi: OpPhi) => fold(
-          phi.phiSources, acc,
+      (phi: OpPhi) => fold(phi.phiSources, acc,
           (found, source) => source.sourceLabel == edge.predecessor ? checkedSource(found, edge, source) : found)
       () => acc)
 
   if isEmpty(phiBlocks)
     ret List()
   let edges = fold(ops, (current = "", index = 0, edges = List<_PhiEdge>()), (acc, op) => match(op)
-    (label: OpLabel) => (
-        current = label.labelName, index = acc.index + 1, edges = fallEdge(acc.edges, acc.current, label, acc.index))
-    () => (
-        current = acc.current, index = acc.index + 1, edges = jumpEdges(acc.edges, acc.current, op, acc.index))).edges
+    (label: OpLabel) => (current = label.labelName, index = acc.index + 1,
+        edges = fallEdge(acc.edges, acc.current, label, acc.index))
+    () => (current = acc.current, index = acc.index + 1,
+        edges = jumpEdges(acc.edges, acc.current, op, acc.index))).edges
   ret fold(edges, List<String>(), checkedEdge)

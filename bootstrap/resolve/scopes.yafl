@@ -106,8 +106,8 @@ fun typealiasScope(alias: PsTypealias, r: Resolver): Resolver
 fun genScope(gens: List<PGen>, wheres: List<Spec>, r: Resolver): Resolver
   fun found(gen: PGen): Found
     let placeholder = SGeneric(gen.pgLine, gen.genName, isLinearGen(gen))
-    ret Found(
-        gen.genName, PsTypealias(gen.pgLine, gen.genName, List(), List(), placeholder, List(), gen.pgNameAt), ScLocal())
+    ret Found(gen.genName, PsTypealias(gen.pgLine, gen.genName, List(), List(), placeholder, List(), gen.pgNameAt),
+        ScLocal())
 
   ret isEmpty(gens) && isEmpty(wheres) ? r : RTypes(r, map<PGen, Found>(gens, found), wheres)
 
@@ -212,8 +212,7 @@ fun traitFindings(traits: RTraits, query: String, r: Resolver): Findings
       (cls: SClass) => membersOf(cls, entry.teOwn, query, r)
       () => emptyFindings
 
-  ret fold(
-      traits.rtEntries, traits.rtBlocked ? incompleteFindings : emptyFindings,
+  ret fold(traits.rtEntries, traits.rtBlocked ? incompleteFindings : emptyFindings,
       (found, entry) => addFindings(found, members(entry)))
 
 fun eqNameList(a: List<String>, b: List<String>): Bool
@@ -249,19 +248,16 @@ fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findi
         () => cls
 
     ret match(get(table.mtRows, query))
-      (row: MergedRow) => Findings(
-          map(
-              row.mrEntries,
-              (entry) => Found(
-                  stmtName(entry.meStmt), entry.meStmt, ScTrait(), instantiated(entry.mePattern), entry.meOwner, own)),
-          row.mrComplete)
+      (row: MergedRow) => Findings(map(row.mrEntries,
+          (entry) => Found(stmtName(entry.meStmt), entry.meStmt, ScTrait(), instantiated(entry.mePattern),
+              entry.meOwner, own)), row.mrComplete)
       () => table.mtAbsentInc ? incompleteFindings : emptyFindings
 
   fun indexed(index: MemberIdx): Findings
     if !sameLen(index.miClass.cGens, cls.scParams)
       ret emptyFindings
-    let direct = map(
-        memberBucket(index, query), (member) => Found(stmtName(member), member, ScTrait(), cls, index.miClass, own))
+    let direct = map(memberBucket(index, query),
+        (member) => Found(stmtName(member), member, ScTrait(), cls, index.miClass, own))
     ret isEmpty(direct) ? _parentMembers(index.miClass, cls, own, query, r) : Findings(direct, true)
 
   fun derived(): Findings

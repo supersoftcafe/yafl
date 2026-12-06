@@ -72,8 +72,7 @@ fun derivedInstance(declaration: PsEnum): PStmt
   let name = owner == "" ? $"instance$eq{tag}" : $"{owner}::instance$eq{tag}"
   let pattern = SNamed(line, "System::BasicEquality", listOf(SNamed(line, declaration.eName, List())))
   let leaves = _leaves(declaration, List()) ?? List()
-  ret PsTraitInstance(
-      line, name, List(), true, List(), pattern, List(),
+  ret PsTraitInstance(line, name, List(), true, List(), pattern, List(),
       listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)), declaration.eImports)
 
 # A constructible leaf: its unique name, and all its fields root-down.
@@ -210,8 +209,8 @@ fun _providers(statements: List<PStmt>, resolver: Resolver): List<_Provider>|Non
       (written: PsTraitInstance) => added(acc, written.tiPattern, genNames(written.tiGens, List()), written.tiWheres)
       (witness: PsLet(lType = declared: SClass)) if hasAttr(witness.lAttrs, "trait") && isEmpty(witness.lGens) =>
           parentsOf(declared.scName)
-              ?> (parents: List<Spec>) => foldSome(
-                  parents, acc, (inner, parent) => added(inner, parent, List(), List()))
+              ?> (parents: List<Spec>) => foldSome(parents, acc,
+                  (inner, parent) => added(inner, parent, List(), List()))
       (witness: PsLet) if hasAttr(witness.lAttrs, "trait") && isEmpty(witness.lGens) => None
       () => acc
 
@@ -265,18 +264,16 @@ fun _reference(name: String, line: PLine): PExpr
   ret PeName(line, name, List())
 
 fun _operation(returned: String, name: String, arguments: List<PExpr>, line: PLine): PExpr
-  ret PeBuiltinOp(
-      line, SBuiltin(line, returned), PeStr(line, name),
+  ret PeBuiltinOp(line, SBuiltin(line, returned), PeStr(line, name),
       PeTuple(line, map(arguments, (argument) => madeEntry("", false, argument))))
 
 fun _call(function: String, arguments: List<PExpr>, line: PLine): PExpr
-  ret PeCall(
-      line, _reference(function, line), PeTuple(line, map(arguments, (argument) => madeEntry("", false, argument))),
-      None)
+  ret PeCall(line, _reference(function, line),
+      PeTuple(line, map(arguments, (argument) => madeEntry("", false, argument))), None)
 
 fun _parameter(name: String, typeName: String, line: PLine): PStmt
-  ret PsLet(
-      line, hashName(name, line), List(), List(), SNamed(line, typeName, List()), None, "", List(), inventedAt(line))
+  ret PsLet(line, hashName(name, line), List(), List(), SNamed(line, typeName, List()), None, "", List(),
+      inventedAt(line))
 
 fun _field(binder: String, field: PStmt, line: PLine): PExpr
   ret PeDot(line, _reference(binder, line), bareName(stmtName(field)))
@@ -300,25 +297,21 @@ fun _equalsMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
     let none: PExpr|None = None
     let comparison = fold(leaf.fields, none, (acc, field) => compared(acc, field, x, y)) ?? PeBool(line, true)
     let same = PArm(typedPattern(hashName(y, line), SNamed(line, leaf.name, List()), line), comparison, None, line)
-    let other = PArm(
-        typedPattern(hashName($"o{index}", line), SNamed(line, declaration.eName, List()), line), PeBool(line, false),
-        None, line)
+    let other = PArm(typedPattern(hashName($"o{index}", line), SNamed(line, declaration.eName, List()), line),
+        PeBool(line, false), None, line)
     let inner = sizeAtLeast(leaves, 2) ? listOf(same, other) : listOf(same)
-    ret PArm(
-        typedPattern(hashName(x, line), SNamed(line, leaf.name, List()), line), PeMatch(line, right, inner), None, line)
+    ret PArm(typedPattern(hashName(x, line), SNamed(line, leaf.name, List()), line), PeMatch(line, right, inner), None,
+        line)
 
-  let arms = fold(
-      leaves, (arms = List<PArm>(), index = 0),
+  let arms = fold(leaves, (arms = List<PArm>(), index = 0),
       (acc, leaf) => (arms = append(acc.arms, arm(leaf, acc.index)), index = acc.index + 1)).arms
-  let body = PeBlock(
-      line, List(),
-      PeTernary(
-          line, _operation("bool", "yafl_ref_eq", listOf(left, right), line), PeBool(line, true),
+  let body = PeBlock(line, List(),
+      PeTernary(line, _operation("bool", "yafl_ref_eq", listOf(left, right), line), PeBool(line, true),
           PeMatch(line, left, arms)), "")
-  let parameters = funParamsStmt(
-      listOf(_parameter("left", declaration.eName, line), _parameter("right", declaration.eName, line)), line)
-  ret PsFun(
-      line, hashName("`==`", line), List(), List(), parameters, body, SBuiltin(line, "bool"), List(), inventedAt(line))
+  let parameters = funParamsStmt(listOf(_parameter("left", declaration.eName, line),
+      _parameter("right", declaration.eName, line)), line)
+  ret PsFun(line, hashName("`==`", line), List(), List(), parameters, body, SBuiltin(line, "bool"), List(),
+      inventedAt(line))
 
 # hashOf: a peek/store cache around a variant-wise mix.
 fun _hashMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
@@ -333,21 +326,17 @@ fun _hashMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
 
   fun arm(leaf: _Leaf, index: Int): PArm
     let binder = $"h{index}"
-    let hash = fold(
-        leaf.fields, PeInt(line, index, 32),
+    let hash = fold(leaf.fields, PeInt(line, index, 32),
         (acc, field) => mixed(acc, _call("hashOf", listOf(_field(binder, field, line)), line)))
     ret PArm(typedPattern(hashName(binder, line), SNamed(line, leaf.name, List()), line), hash, None, line)
 
-  let arms = fold(
-      leaves, (arms = List<PArm>(), index = 0),
+  let arms = fold(leaves, (arms = List<PArm>(), index = 0),
       (acc, leaf) => (arms = append(acc.arms, arm(leaf, acc.index)), index = acc.index + 1)).arms
-  let cached = PsLet(
-      line, hashName("$dhc", line), List(), List(), SBuiltin(line, "int32"),
+  let cached = PsLet(line, hashName("$dhc", line), List(), List(), SBuiltin(line, "int32"),
       _operation("int32", "yafl_hash_peek", listOf(value), line), "", List(), inventedAt(line))
   let stored = _operation("int32", "yafl_hash_store", listOf(value, PeMatch(line, value, arms)), line)
   let isEmptySlot = _operation("bool", "int32_test_eq", listOf(cache, PeInt(line, 0, 32)), line)
   let body = PeBlock(line, listOf<PStmt>(cached), PeTernary(line, isEmptySlot, stored, cache), "")
   let parameters = funParamsStmt(listOf(_parameter("value", declaration.eName, line)), line)
-  ret PsFun(
-      line, hashName("hashOf", line), List(), List(), parameters, body, SBuiltin(line, "int32"), List(),
+  ret PsFun(line, hashName("hashOf", line), List(), List(), parameters, body, SBuiltin(line, "int32"), List(),
       inventedAt(line))

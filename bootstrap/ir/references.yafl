@@ -16,16 +16,15 @@ let noReferences = References(Set(), Set(), Set())
 
 # Python's `|`.
 fun union(left: References, right: References): References
-  ret References(
-      union(left.globals, right.globals), union(left.objects, right.objects), union(left.functions, right.functions))
+  ret References(union(left.globals, right.globals), union(left.objects, right.objects),
+      union(left.functions, right.functions))
 
 # Python's `-`.
 fun difference(left: References, right: References): References
   fun without(names: Set<String>, removed: Set<String>): Set<String>
     ret filter(names, (name) => !contains(removed, name))
 
-  ret References(
-      without(left.globals, right.globals), without(left.objects, right.objects),
+  ret References(without(left.globals, right.globals), without(left.objects, right.objects),
       without(left.functions, right.functions))
 
 # Python's `not references`.
@@ -50,8 +49,8 @@ fun rparamReferences(param: RParam): References
         |> (references) => union(references, _object(element.objectName))
     (offset: RpFieldOffset) => _object(offset.objectName)
     (:RpGlobalFunction(external = *true)) => noReferences
-    (function: RpGlobalFunction) => union(
-        References(Set(), Set(), add(Set<String>(), function.name)), _optional(function.object))
+    (function: RpGlobalFunction) => union(References(Set(), Set(), add(Set<String>(), function.name)),
+        _optional(function.object))
     (global: RpGlobalVar) => References(add(Set<String>(), global.name), Set(), Set())
     # Keeps the referenced static instance alive.
     (staticObject: RpStaticObjectRef) => References(add(Set<String>(), staticObject.name), Set(), Set())
@@ -82,8 +81,7 @@ fun opReferences(op: Op): References
     (test: OpIfTask) => union(rparamReferences(test.taskCondition), rparamReferences(test.taskSource))
     (assertion: OpAssertNotTask) => rparamReferences(assertion.antCondition)
     (jumpTable: OpSwitchJump) => rparamReferences(jumpTable.switchCondition)
-    (phi: OpPhi) => fold(
-        phi.phiSources, rparamReferences(phi.phiTarget),
+    (phi: OpPhi) => fold(phi.phiSources, rparamReferences(phi.phiTarget),
         (acc, source) => union(acc, rparamReferences(source.sourceValue)))
     (awaited: OpAwait) => union(rparamReferences(awaited.awaitRegister), rparamReferences(awaited.awaitSource))
 

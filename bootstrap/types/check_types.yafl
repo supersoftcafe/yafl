@@ -60,8 +60,7 @@ fun checkSpec(sp: Spec, r: Resolver): Set<PErr>
   fun tuple(spec: STuple): Set<PErr>
     # Does an unnamed entry follow a named one? One flag-carrying walk.
     fun namedBeforePositional(): Bool
-      ret foldWhile(
-          spec.stEntries, (seen = false, hit = false),
+      ret foldWhile(spec.stEntries, (seen = false, hit = false),
           (state, entry) => entry.seName == "" ? (seen = state.seen, hit = state.seen) : (seen = true, hit = false),
           (state) => !state.hit).hit
 
@@ -69,10 +68,9 @@ fun checkSpec(sp: Spec, r: Resolver): Set<PErr>
       let line = match(unit.seType)
         (ty: Spec) => ty.spLine
         () => syntheticLine("", 0, 0)
-      ret union(
-          checkSpecOpt(unit.seType, r),
-          union(
-              checkExprOpt(unit.seDefault, r, unit.seType), defaultValueErrors(unit.seDefault, r, line, "tuple field")))
+      ret union(checkSpecOpt(unit.seType, r),
+          union(checkExprOpt(unit.seDefault, r, unit.seType),
+              defaultValueErrors(unit.seDefault, r, line, "tuple field")))
 
     if namedBeforePositional()
       ret oneErr(spec.spLine, "Named parameters are not allowed before positional parameters")
@@ -153,12 +151,11 @@ fun callerTypeParamErrs(statement: PStmt, callerParams: List<Spec>, lr: PLine, r
     ret oneErr(lr, "Not enough type parameters")
   # The constraint compiles to the declaration's own placeholders; this use
   # instantiates them (`BasicCompare<TVal>` at `>=`<Int> is BasicCompare<Int>).
-  let instantiation = zipFold(
-      gens, callerParams, List<Binding>(), (bound, gen, param) => prepend(Binding(gen.genName, param), bound))
-  let founds = zipMap(
-      gens, callerParams,
-      (gen, param) => Found(
-          gen.genName, PsTypealias(gen.pgLine, gen.genName, List(), List(), param, List(), gen.pgNameAt), ScLocal()))
+  let instantiation = zipFold(gens, callerParams, List<Binding>(),
+      (bound, gen, param) => prepend(Binding(gen.genName, param), bound))
+  let founds = zipMap(gens, callerParams,
+      (gen, param) => Found(gen.genName,
+          PsTypealias(gen.pgLine, gen.genName, List(), List(), param, List(), gen.pgNameAt), ScLocal()))
   let scope = RTypes(r, founds, List())
 
   fun constraintName(sp: Spec): String
@@ -170,8 +167,7 @@ fun callerTypeParamErrs(statement: PStmt, callerParams: List<Spec>, lr: PLine, r
   fun check(constraint: Spec): Set<PErr>
     let compiled = compileSpec(constraint, scope)
     if !isEmpty(compiled.soGlobals)
-      ret oneErr(
-          lr,
+      ret oneErr(lr,
           $"Compile steps incomplete for '{constraintName(constraint)}'. Seeing this message indicates a compiler error.")
     let wanted = substitute(compiled.soSpec, instantiation)
 
@@ -198,6 +194,6 @@ fun callerTypeParamErrs(statement: PStmt, callerParams: List<Spec>, lr: PLine, r
     ret any(whereClauses(scope), (clause) => satisfies(clause, List()))
         || any(traitLets(scope), letSatisfies)
         || any(traitInstanceStmts(scope), instanceSatisfies) ? noErrs()
-        : oneErr(lr, $"Trait parameter '{constraintName(constraint)}' does not match any trait")
+            : oneErr(lr, $"Trait parameter '{constraintName(constraint)}' does not match any trait")
 
   ret foldWhile(stmtWheres(statement), noErrs(), (errs, constraint) => check(constraint), isEmpty)

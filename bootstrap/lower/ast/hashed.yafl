@@ -63,8 +63,8 @@ fun lowerHashed(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<
 
   # The function kept as it was, with an error.
   fun rejected(acc: _Lowering, function: PsFun, message: String): _Lowering
-    ret with acc(
-        statements = append(acc.statements, function), errors = add(acc.errors, PErr(function.psLine, message)))
+    ret with acc(statements = append(acc.statements, function),
+        errors = add(acc.errors, PErr(function.psLine, message)))
 
   # The wrapper precedes the raw body it delegates to.
   fun split(acc: _Lowering, halves: (wrap: PStmt, raw: PStmt)): _Lowering
@@ -73,8 +73,7 @@ fun lowerHashed(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<
   fun refeq(acc: _Lowering, function: PsFun): _Lowering
     let parameters = flattenParams(function.fParams)
     if !oneEnum(parameters)
-      ret rejected(
-          acc, function,
+      ret rejected(acc, function,
           "a [refeq] function must take two parameters of one enum type — the shortcut is an identity compare, meaningful when the representation is boxed")
     if !returns(function.fRet, "bool")
       ret rejected(acc, function, "a [refeq] function must return Bool")
@@ -83,8 +82,7 @@ fun lowerHashed(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<
   fun hashed(acc: _Lowering, function: PsFun): _Lowering
     let parameters = flattenParams(function.fParams)
     if !exactly(parameters, 1) || !(parameters |> head |> declaredType |> isHashedType)
-      ret rejected(
-          acc, function,
+      ret rejected(acc, function,
           "a [hashed] function must take exactly one parameter of an enum type — the cache lives in that value when it is boxed")
     if !returns(function.fRet, "int32")
       ret rejected(acc, function, "a [hashed] function must return Int32 — the cache slot is one machine word")
@@ -106,21 +104,18 @@ fun _split(function: PsFun, parameter: String): (wrap: PStmt, raw: PStmt)
   let attributes = filter(function.fAttrs, (attribute) => attribute.attrName != "hashed")
   # Path-based, collision-free: the original's namespace path and line hash,
   # with a suffix nothing else generates.
-  let raw = with function(
-      fName = hashName($"{simpleName(function.fName)}$hraw", line), fAttrs = attributes, fNameAt = inventedAt(line))
+  let raw = with function(fName = hashName($"{simpleName(function.fName)}$hraw", line), fAttrs = attributes,
+      fNameAt = inventedAt(line))
   let hashType = SBuiltin(line, "int32")
   let value = PeName(line, parameter, List())
   let cache = PeName(line, "$hcache", List())
-  let peek = PeBuiltinOp(
-      line, hashType, PeStr(line, "yafl_hash_peek"), PeTuple(line, listOf(madeEntry("", false, value))))
-  let rawCall = PeCall(
-      line, PeName(line, $"{bareOfUnique(function.fName)}$hraw", List()),
+  let peek = PeBuiltinOp(line, hashType, PeStr(line, "yafl_hash_peek"),
+      PeTuple(line, listOf(madeEntry("", false, value))))
+  let rawCall = PeCall(line, PeName(line, $"{bareOfUnique(function.fName)}$hraw", List()),
       PeTuple(line, listOf(madeEntry("", false, value))), None)
-  let store = PeBuiltinOp(
-      line, hashType, PeStr(line, "yafl_hash_store"),
+  let store = PeBuiltinOp(line, hashType, PeStr(line, "yafl_hash_store"),
       PeTuple(line, listOf(madeEntry("", false, value), madeEntry("", false, rawCall))))
-  let isEmptySlot = PeBuiltinOp(
-      line, SBuiltin(line, "bool"), PeStr(line, "int32_test_eq"),
+  let isEmptySlot = PeBuiltinOp(line, SBuiltin(line, "bool"), PeStr(line, "int32_test_eq"),
       PeTuple(line, listOf(madeEntry("", false, cache), madeEntry("", false, PeInt(line, 0, 32)))))
   let cached = PsLet(line, hashName("$hcache", line), List(), List(), hashType, peek, "", List(), inventedAt(line))
   let body = PeBlock(line, listOf<PStmt>(cached), PeTernary(line, isEmptySlot, store, cache), "")
@@ -135,12 +130,11 @@ fun _split(function: PsFun, parameter: String): (wrap: PStmt, raw: PStmt)
 fun _splitRefeq(function: PsFun, leftName: String, rightName: String): (wrap: PStmt, raw: PStmt)
   let line = function.psLine
   let attributes = filter(function.fAttrs, (attribute) => attribute.attrName != "refeq")
-  let raw = with function(
-      fName = hashName($"{simpleName(function.fName)}$reraw", line), fAttrs = attributes, fNameAt = inventedAt(line))
-  let arguments = PeTuple(
-      line,
-      listOf(
-          madeEntry("", false, PeName(line, leftName, List())), madeEntry("", false, PeName(line, rightName, List()))))
+  let raw = with function(fName = hashName($"{simpleName(function.fName)}$reraw", line), fAttrs = attributes,
+      fNameAt = inventedAt(line))
+  let arguments = PeTuple(line,
+      listOf(madeEntry("", false, PeName(line, leftName, List())),
+          madeEntry("", false, PeName(line, rightName, List()))))
   let same = PeBuiltinOp(line, SBuiltin(line, "bool"), PeStr(line, "yafl_ref_eq"), arguments)
   let rawCall = PeCall(line, PeName(line, $"{bareOfUnique(function.fName)}$reraw", List()), arguments, None)
   let body = PeBlock(line, List(), PeTernary(line, same, PeBool(line, true), rawCall), "")

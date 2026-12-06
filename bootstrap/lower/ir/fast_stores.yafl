@@ -99,8 +99,8 @@ fun _step(op: Op, fresh: Set<String>): Set<String>
     () if _killsEverything(op) => Set<String>()
     # `Move(StackVar t, StackVar s)` with `s` fresh is a second NAME for the
     # one object, not a publication.
-    (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) if contains(fresh, source.name) => add(
-        fresh, target.name)
+    (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) if contains(fresh, source.name) =>
+        add(fresh, target.name)
     () => fold(written(), filter(fresh, (name) => !opPublishes(op, name)), removeLocal)
 
 # The fact on entering `op`: a Label meets what arrives on its jump edges.
@@ -130,13 +130,11 @@ fun _arriving(ops: Array<Op>, universe: Set<String>): Dict<String, Set<String>>
   fun sweepOp(arriving: Dict<String, Set<String>>, op: Op,
       entered: Set<String>): (fact: Set<String>, arriving: Dict<String, Set<String>>)
     let after = _step(op, entered)
-    ret (
-        fact = fallsThrough(op) ? after : universe, # unreachable until the next Label
+    ret (fact = fallsThrough(op) ? after : universe, # unreachable until the next Label
         arriving = fold(branchTargets(op), arriving, (known, target) => narrowed(known, target, after)))
 
   fun sweep(arriving: Dict<String, Set<String>>): Dict<String, Set<String>>
-    ret fold(
-        ops, (fact = Set<String>(), arriving = arriving), # function entry owns nothing
+    ret fold(ops, (fact = Set<String>(), arriving = arriving), # function entry owns nothing
         (acc, op) => sweepOp(acc.arriving, op, _entered(op, acc.fact, acc.arriving))).arriving
 
   # The sets only shrink, so equal sizes are equal sets.
@@ -187,9 +185,8 @@ fun _rewrite(function: CgFunction, addProven: Bool): CgFunction
   if isEmpty(universe) && !any(ops, isFreshStore)
     ret function # nothing to prove, nothing to clear
   let arriving = _arriving(ops, universe)
-  let rewritten = fold(
-      ops, (ops = Array<Op>(), fact = Set<String>()),
+  let rewritten = fold(ops, (ops = Array<Op>(), fact = Set<String>()),
       (acc, op) => _entered(op, acc.fact, arriving)
-          |> (entered) => (
-              ops = push(acc.ops, decided(op, entered)), fact = fallsThrough(op) ? _step(op, entered) : universe))
+          |> (entered) => (ops = push(acc.ops, decided(op, entered)),
+              fact = fallsThrough(op) ? _step(op, entered) : universe))
   ret with function(fnOps = rewritten.ops)

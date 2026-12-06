@@ -53,24 +53,20 @@ class [final] _Site(variable: RParam, index: Int)
 
 fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Split>
   let reads = fold(function.fnOps, _Reads(Dict(), Dict()), (acc, op) => fold(allParams(op), acc, countRead))
-  let definitions = fold(
-      function.fnOps, (sites = _Definitions(Dict(), Set()), index = 0),
-      (acc, op) => (
-          sites = fold(opGetLiveVars(op).writes, acc.sites, (sites, written) => define(sites, written, acc.index)),
-          index = acc.index + 1)).sites
+  let definitions = fold(function.fnOps, (sites = _Definitions(Dict(), Set()), index = 0),
+      (acc, op) => (sites = fold(opGetLiveVars(op).writes, acc.sites,
+          (sites, written) => define(sites, written, acc.index)), index = acc.index + 1)).sites
 
   fun countRead(reads: _Reads, param: RParam): _Reads
     ret match(param)
       (local: RpStackVar) => with reads(locals = bumpCount(reads.locals, local.name))
-      (read: RpStructField(structVal = base: RpStackVar)) => with reads(
-          projections = put(
-              reads.projections, base.name, bumpCount(get(reads.projections, base.name) ?? Dict(), read.field)))
+      (read: RpStructField(structVal = base: RpStackVar)) => with reads(projections = put(reads.projections, base.name,
+          bumpCount(get(reads.projections, base.name) ?? Dict(), read.field)))
       () => reads
 
   fun define(definitions: _Definitions, written: RParam, index: Int): _Definitions
     ret match(written)
-      (local: RpStackVar) => _Definitions(
-          put(definitions.sites, local.name, _Site(written, index)),
+      (local: RpStackVar) => _Definitions(put(definitions.sites, local.name, _Site(written, index)),
           contains(definitions.sites, local.name) ? add(definitions.multiple, local.name) : definitions.multiple)
       () => definitions
 
@@ -91,16 +87,13 @@ fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Spli
     let count = countOf(reads.locals, name)
     if isEmpty(fields) || count == 0 || count != projections || !definedPlainly(function.fnOps[site.index])
       ret splittable
-    let fieldTypes = fold(
-        fields, Dict<String, CgType>(), (types, field) => put(types, field.fieldName, field.fieldType))
-    ret put(
-        splittable, name,
-        _Split(
-            site.variable, site.index,
-            fold(
-                keys(projected), Dict<String, RParam>(),
-                (locals, field) => put(
-                    locals, field, RpStackVar(get(fieldTypes, field) ?? CgVoid(), $"{name}${field}")))))
+    let fieldTypes = fold(fields, Dict<String, CgType>(),
+        (types, field) => put(types, field.fieldName, field.fieldType))
+    ret put(splittable, name,
+        _Split(site.variable, site.index,
+            fold(keys(projected), Dict<String, RParam>(),
+                (locals, field) => put(locals, field,
+                    RpStackVar(get(fieldTypes, field) ?? CgVoid(), $"{name}${field}")))))
 
   fun consider(splittable: Dict<String, _Split>, name: String): Dict<String, _Split>
     if contains(definitions.multiple, name) || contains(done, name)
@@ -119,8 +112,8 @@ fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Spli
 # seed each field local exactly once, right after v is defined — before any
 # suspension can intervene.
 fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
-  let byDefinition = fold(
-      values(splittable), Dict<Int, _Split>(), (splits, split) => put(splits, split.definedAt, split))
+  let byDefinition = fold(values(splittable), Dict<Int, _Split>(),
+      (splits, split) => put(splits, split.definedAt, split))
 
   fun replaced(param: RParam): RParam
     ret match(param)
@@ -137,8 +130,7 @@ fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
     ret get(split.fieldLocals, field) ?? RpStructField(split.variable, field)
 
   fun seeded(ops: Array<Op>, split: _Split): Array<Op>
-    ret fold(
-        fieldsOf(split), ops,
+    ret fold(fieldsOf(split), ops,
         (acc, field) => push(acc, OpMove(Dict(), localOf(split, field), RpStructField(split.variable, field), false)))
 
   fun rewritten(ops: Array<Op>, op: Op, index: Int): Array<Op>
@@ -147,14 +139,11 @@ fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
       (split: _Split) => seeded(pushed, split)
       () => pushed
 
-  let ops = fold(
-      function.fnOps, (ops = Array<Op>(), index = 0),
+  let ops = fold(function.fnOps, (ops = Array<Op>(), index = 0),
       (acc, op) => (ops = rewritten(acc.ops, op, acc.index), index = acc.index + 1)).ops
   let newFields = fold(sort(keys(splittable)), List<CgField>(), (fields, name) => match(get(splittable, name))
-    (split: _Split) => concat(
-        fields,
-        map(
-            fieldsOf(split),
+    (split: _Split) => concat(fields,
+        map(fieldsOf(split),
             (field) => localOf(split, field) |> (local) => CgField(stackVarName(local), getType(local))))
     () => fields)
   ret with function(fnOps = ops, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), newFields)))

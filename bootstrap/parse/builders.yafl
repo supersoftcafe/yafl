@@ -99,8 +99,8 @@ fun lowerInterpolation(interpolated: PeInterp): PExpr
   fun operand(part: PInterpPart): PExpr
     ret match(part)
       (text: PipText) => PeStr(interpolated.peLine, text.ipText, "")
-      (slot: PipSlot) => PeCall(
-          slot.ipLine, PeName(inventedAt(slot.ipLine), "show", List()), slotArgs(slot), PoInterpolation(slot.ipText))
+      (slot: PipSlot) => PeCall(slot.ipLine, PeName(inventedAt(slot.ipLine), "show", List()), slotArgs(slot),
+          PoInterpolation(slot.ipText))
 
   # `show`'s arguments for a slot: its expression, and its spec when it has
   # one.
@@ -110,8 +110,7 @@ fun lowerInterpolation(interpolated: PeInterp): PExpr
       () => oneEntryTuple(slot.ipExpr, slot.ipLine)
 
   # The operand count rides the walk that builds the operands.
-  let operands = fold(
-      interpolated.interpParts, (operands = List<PExpr>(), count = 0),
+  let operands = fold(interpolated.interpParts, (operands = List<PExpr>(), count = 0),
       (acc, part) => (operands = append(acc.operands, operand(part)), count = acc.count + 1))
   ret _concatOf(operands.operands, operands.count, interpolated.peLine)
 
@@ -131,8 +130,7 @@ fun [tail] _concatOf(operands: List<PExpr>, count: Int, lr: PLine): PExpr
 
 # One str_concat_n over `count` operands.
 fun _joined(operands: List<PExpr>, count: Int, lr: PLine): PExpr
-  ret PeBuiltinOp(
-      lr, SBuiltin(lr, "str"), PeStr(lr, "str_concat_n", ""),
+  ret PeBuiltinOp(lr, SBuiltin(lr, "str"), PeStr(lr, "str_concat_n", ""),
       PeTuple(lr, map(prepend(PeInt(lr, count, 32, ""), operands), (operand) => madeEntry("", false, operand))))
 
 
@@ -189,8 +187,8 @@ fun pipeBindsSubject(stage: PExpr): Bool
 # How many `_` placeholders a call stage's arguments hold.
 fun placeholderCount(stage: PExpr): Int
   ret match(stage)
-    (:PeCall(parameter = tuple: PeTuple)) => fold(
-        tuple.exprs, 0, (count, entry) => count + (_isHole(entry.tupValue) ? 1 : 0))
+    (:PeCall(parameter = tuple: PeTuple)) => fold(tuple.exprs, 0,
+        (count, entry) => count + (_isHole(entry.tupValue) ? 1 : 0))
     () => 0
 
 fun _isHole(expression: PExpr): Bool
@@ -230,10 +228,8 @@ fun createConstructor(statement: PStmt): PStmt
   fun parameter(field: PStmt): PStmt
     ret match(field)
       (binding: PsLet) => match(arrayElem(binding.lType))
-        (element: Spec) => with binding(
-            lType = SCallable(
-                binding.psLine, STuple(binding.psLine, listOf(SEntry("", SBuiltin(binding.psLine, "int32"), None))),
-                element))
+        (element: Spec) => with binding(lType = SCallable(binding.psLine,
+            STuple(binding.psLine, listOf(SEntry("", SBuiltin(binding.psLine, "int32"), None))), element))
         () => binding
       () => field
 
@@ -245,13 +241,13 @@ fun createConstructor(statement: PStmt): PStmt
 
   fun constructor(cls: PsClass): PStmt
     let lr = cls.psLine
-    let classType = SClass(
-        lr, cls.cName, map<PGen, Spec>(cls.cGens, (generic) => SGeneric(generic.pgLine, generic.genName, false)))
+    let classType = SClass(lr, cls.cName,
+        map<PGen, Spec>(cls.cGens, (generic) => SGeneric(generic.pgLine, generic.genName, false)))
     let fields = _paramsOf(cls.cParams)
     let params = PsDestructure(lr, "_", List(), None, map(fields, parameter), None)
     let body = PeBlock(lr, List(), PeNew(lr, classType, PeTuple(lr, map(fields, entry))), "")
-    ret PsFun(
-        lr, cls.cName, List(), cls.cGens, params, body, classType, cls.cWheres, cls.cNameAt, false, false, cls.cImports)
+    ret PsFun(lr, cls.cName, List(), cls.cGens, params, body, classType, cls.cWheres, cls.cNameAt, false, false,
+        cls.cImports)
 
   ret match(statement)
     (cls: PsClass) => constructor(cls)
@@ -266,8 +262,7 @@ fun createArrayAccessor(cls: PsClass): PsClass
     let index = hashName("index", lr)
     let parameter = PsLet(lr, index, List(), List(), SBuiltin(lr, "int32"), None, "", List(), inventedAt(lr))
     let body = PeBlock(lr, List(), PeArrayRead(lr, PeName(lr, "this", List()), PeName(lr, index, List())), "")
-    ret PsFun(
-        lr, $"{bareName(field.lName)}@{hash6(lr.plFile, lr.plLine, lr.plCol)}r", List(), List(),
+    ret PsFun(lr, $"{bareName(field.lName)}@{hash6(lr.plFile, lr.plLine, lr.plCol)}r", List(), List(),
         PsDestructure(lr, "_", List(), None, listOf(parameter), None), body, element, List(), field.lNameAt)
 
   # The accessor for the first array-typed field, if there is one.
@@ -325,8 +320,7 @@ fun createEnumLeafConstructors(root: PsEnum, imports: List<PStmt>): List<PStmt>
     let generics = map<PGen, Spec>(root.eGens, (generic) => SGeneric(generic.pgLine, generic.genName, false))
     let fields = map(params, (param) => PFieldArg(letName(param), PeName(lr, letName(param), List())))
     let body = PeBlock(lr, List(), PeNewEnum(lr, root.eName, leaf.eName, fields, generics), "")
-    ret PsFun(
-        lr, leaf.eName, List(), root.eGens, PsDestructure(lr, "_", List(), None, params, None), body,
+    ret PsFun(lr, leaf.eName, List(), root.eGens, PsDestructure(lr, "_", List(), None, params, None), body,
         SNamed(lr, leaf.eName, generics), List(), leaf.eNameAt, false, false, imports)
 
   ret _leaves(root, root, List(), List(), leafConstructor)
@@ -367,8 +361,8 @@ fun fixupProgram(statements: List<PStmt>): List<PStmt>
       statement: PStmt): (current: List<PStmt>, done: List<List<PStmt>>)
     ret match(statement)
       (:PsImport) => (current = append(acc.current, statement), done = acc.done)
-      (space: PsNamespace) => (
-          current = listOf(PsImport(space.psLine, space.nsPath)), done = append(acc.done, acc.current))
+      (space: PsNamespace) => (current = listOf(PsImport(space.psLine, space.nsPath)),
+          done = append(acc.done, acc.current))
       () => acc
 
   fun withImports(statement: PStmt, group: List<PStmt>): PStmt
@@ -385,15 +379,13 @@ fun fixupProgram(statements: List<PStmt>): List<PStmt>
     ret match(statement)
       (:PsImport) => fixup
       # Entering a namespace: its group is the next one.
-      (space: PsNamespace) => with fixup(
-          prefix = $"{space.nsPath}::", groups = dropOne(fixup.groups), group = head(fixup.groups) ?? List<PStmt>())
+      (space: PsNamespace) => with fixup(prefix = $"{space.nsPath}::", groups = dropOne(fixup.groups),
+          group = head(fixup.groups) ?? List<PStmt>())
       (enumeration: PsEnum) => _namespacedEnum(enumeration, fixup.prefix)
-          |> (named) => with fixup(
-              out = concat(
-                  append(fixup.out, with named(eImports = fixup.group)),
-                  createEnumLeafConstructors(named, fixup.group)))
-      (cls: PsClass(cIsInterface = *false)) => createArrayAccessor(
-          with cls(cName = fixup.prefix + cls.cName, cImports = fixup.group))
+          |> (named) => with fixup(out = concat(append(fixup.out, with named(eImports = fixup.group)),
+              createEnumLeafConstructors(named, fixup.group)))
+      (cls: PsClass(cIsInterface = *false)) => createArrayAccessor(with cls(cName = fixup.prefix + cls.cName,
+          cImports = fixup.group))
           |> (full) => with fixup(out = append(append(fixup.out, full), createConstructor(full)))
       # A first-class TraitInstanceStatement rides the ordinary named handling
       # (namespacing, import attachment); lower_instances lowers it after
@@ -403,8 +395,8 @@ fun fixupProgram(statements: List<PStmt>): List<PStmt>
   let blocks = fold(statements, (current = List<PStmt>(), done = List<List<PStmt>>()), grouped)
   let groups = append(blocks.done, blocks.current)
   ret match(head(groups))
-    (first: List<PStmt>) => lowerParseForms(
-        fold(statements, _Fixup("Main::", dropOne(groups), first, List()), step).out)
+    (first: List<PStmt>) => lowerParseForms(fold(statements, _Fixup("Main::", dropOne(groups), first, List()),
+        step).out)
     # Unreachable: the default block always exists.
     () => List()
 
@@ -420,6 +412,5 @@ fun _namespaced(statement: PStmt, prefix: String): PStmt
     () => statement
 
 fun _namespacedEnum(enumeration: PsEnum, prefix: String): PsEnum
-  ret with enumeration(
-      eName = prefix + enumeration.eName,
+  ret with enumeration(eName = prefix + enumeration.eName,
       eVariants = map(enumeration.eVariants, (variant) => _namespaced(variant, prefix)))

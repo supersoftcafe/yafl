@@ -72,7 +72,7 @@ def _tree(dump: str) -> str:
 # Each: the source as written, and its one layout.
 
 _RULES = {
-    # Wrapped arguments: broken after `(`, four in, filled.
+    # Wrapped arguments flow as parameters do: from the `(`, filled, wrapping four in (#182).
     "args_fill": ("""\
 namespace Fmt
 
@@ -88,12 +88,12 @@ namespace Fmt
 import System
 
 fun use(): Int
-  let total = combine(
-      1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008, 1000000009)
+  let total = combine(1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008,
+      1000000009)
   ret total
 """),
 
-    # A `=>` body stays on its line when wrapping its call's arguments is enough.
+    # A `=>` body stays on its line when its first line fits there; else it moves down whole.
     "arrow_body": ("""\
 namespace Fmt
 
@@ -109,8 +109,8 @@ import System
 
 fun describeTheThingWithAVeryLongNameIndeed(first: String, second: String, third: String) => first + second
 
-fun wrapped(first: String, second: String, third: String, fourth: String) => describeTheThingWithAVeryLongNameIndeed(
-    first, second, third)
+fun wrapped(first: String, second: String, third: String, fourth: String) =>
+    describeTheThingWithAVeryLongNameIndeed(first, second, third)
 """),
 
     # A ternary chain: each `:` link leads its line, four in.
@@ -185,8 +185,7 @@ import System::Containers
 
 fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
   let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) =>
-      pushAll<Op>(
-          storesSoFarInThisFunction,
+      pushAll<Op>(storesSoFarInThisFunction,
           storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
   ret fold(fields, built, store)
 """),

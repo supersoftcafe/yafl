@@ -58,10 +58,8 @@ fun _singleDefinition(function: CgFunction): List<String>
 
   # Each parameter is defined once, on entry; each op defines what it writes.
   fun writeCounts(): Dict<String, Int>
-    ret fold(
-        function.fnOps,
-        fold(
-            structFieldsOrEmpty(function.fnParams), Dict<String, Int>(),
+    ret fold(function.fnOps,
+        fold(structFieldsOrEmpty(function.fnParams), Dict<String, Int>(),
             (counts, param) => put(counts, param.fieldName, 1)),
         (counts, op) => isZeroInit(op) ? counts : fold(opGetLiveVars(op).writes, counts, countLocal))
 
@@ -81,14 +79,11 @@ fun _singleDefinition(function: CgFunction): List<String>
         (local: RpStackVar) => first(at, local.name, position)
         () => at
 
-    let fromParams = fold(
-        structFieldsOrEmpty(function.fnParams), (at = Dict<String, Int>(), position = 0),
+    let fromParams = fold(structFieldsOrEmpty(function.fnParams), (at = Dict<String, Int>(), position = 0),
         (acc, param) => (at = first(acc.at, param.fieldName, acc.position), position = acc.position + 1))
-    ret fold(
-        function.fnOps, fromParams,
-        (acc, op) => (
-            at = fold(opGetLiveVars(op).writes, acc.at, (at, written) => firstLocal(at, written, acc.position)),
-            position = acc.position + 1)).at
+    ret fold(function.fnOps, fromParams,
+        (acc, op) => (at = fold(opGetLiveVars(op).writes, acc.at,
+            (at, written) => firstLocal(at, written, acc.position)), position = acc.position + 1)).at
 
   let counts = writeCounts()
   let multiple = filter(keys(counts), (name) => countOf(counts, name) > 1 && !isScratchSlot(name))
@@ -107,8 +102,8 @@ fun _singleDefinition(function: CgFunction): List<String>
 # through. A function with no ops is an extern declaration.
 fun _allPathsReturn(function: CgFunction): List<String>
   ret match(lastOf(function.fnOps))
-    (last: Op) if fallsThrough(last) => listOf(
-        $"{function.fnName}: function does not end in a terminator op — control would fall off the end")
+    (last: Op) if fallsThrough(last) =>
+        listOf($"{function.fnName}: function does not end in a terminator op — control would fall off the end")
     () => List()
 
 
@@ -127,12 +122,10 @@ fun _phiWellFormed(function: CgFunction): List<String>
     let missing = filter(expected, (label) => !contains(sources, label))
     let extra = filter(sources, (label) => !contains(expected, label))
     ret isEmpty(missing) && isEmpty(extra) ? List()
-        : listOf(
-            $"{function.fnName}: Phi @ {current} has mismatched sources; missing: [{join(sort(missing), ", ")}]; extra: [{join(sort(extra), ", ")}]")
+        : listOf($"{function.fnName}: Phi @ {current} has mismatched sources; missing: [{join(sort(missing), ", ")}]; extra: [{join(sort(extra), ", ")}]")
 
   ret fold(function.fnOps, (current = "", inRegion = false, errors = List<String>()), (acc, op) => match(op)
     (label: OpLabel) => (current = label.labelName, inRegion = true, errors = acc.errors)
-    (phi: OpPhi) => (
-        current = acc.current, inRegion = acc.inRegion,
+    (phi: OpPhi) => (current = acc.current, inRegion = acc.inRegion,
         errors = concat(acc.errors, check(phi, acc.current, acc.inRegion)))
     () => (current = acc.current, inRegion = false, errors = acc.errors)).errors

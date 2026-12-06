@@ -101,8 +101,8 @@ fun _compilePass(statements: List<PStmt>, base: RRoot|None): List<PStmt>
 fun _flipErrs(before: List<PStmt>, after: List<PStmt>, otherwise: String): Set<PErr>
   # The line of the first statement that differs, walking the two in step.
   fun moved(): PLine
-    ret zipFold<PStmt, PStmt, PLine|None>(
-        before, after, None, (found, a, b) => found ?? (eqStmt(a, b) ? None : a.psLine))
+    ret zipFold<PStmt, PStmt, PLine|None>(before, after, None,
+        (found, a, b) => found ?? (eqStmt(a, b) ? None : a.psLine))
         ?? syntheticLine("none", 0, 0)
 
   let found = _flipStmts(before, after, noErrs())
@@ -112,11 +112,12 @@ fun _flipStmts(before: List<PStmt>, after: List<PStmt>, errs: Set<PErr>): Set<PE
   ret zipFold(before, after, errs, (acc, a, b) => _flipStmt(a, b, acc))
 
 fun _flipStmt(a: PStmt, b: PStmt, errs: Set<PErr>): Set<PErr>
-  ret eqStmt(a, b) ? errs : match(a, b)
-    (old: PsFun, new: PsFun) => _flipFun(old, new, errs)
-    (old: PsClass, new: PsClass) => _flipStmts(old.cMembers, new.cMembers, errs)
-    (old: PsTraitInstance, new: PsTraitInstance) => _flipStmts(old.tiMembers, new.tiMembers, errs)
-    () => errs
+  ret eqStmt(a, b) ? errs
+      : match(a, b)
+        (old: PsFun, new: PsFun) => _flipFun(old, new, errs)
+        (old: PsClass, new: PsClass) => _flipStmts(old.cMembers, new.cMembers, errs)
+        (old: PsTraitInstance, new: PsTraitInstance) => _flipStmts(old.tiMembers, new.tiMembers, errs)
+        () => errs
 
 fun _flipFun(a: PsFun, b: PsFun, errs: Set<PErr>): Set<PErr>
   fun flipped(acc: Set<PErr>, lr: PLine, what: String, was: Spec|None, now: Spec|None): Set<PErr>
@@ -143,8 +144,8 @@ fun _flipFun(a: PsFun, b: PsFun, errs: Set<PErr>): Set<PErr>
   fun parameter(acc: Set<PErr>, old: PStmt, new: PStmt): Set<PErr>
     ret match(old, new)
       (pa: PsLet, pb: PsLet) => pa.lTypeInferred && pb.lTypeInferred
-          ? flipped(
-              acc, pa.psLine, $"Parameter '{simpleName(pa.lName)}' of '{simpleName(a.fName)}'", pa.lType, pb.lType)
+          ? flipped(acc, pa.psLine, $"Parameter '{simpleName(pa.lName)}' of '{simpleName(a.fName)}'", pa.lType,
+              pb.lType)
           : acc
       () => acc
 

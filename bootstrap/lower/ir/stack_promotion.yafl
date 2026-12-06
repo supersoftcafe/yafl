@@ -39,39 +39,37 @@ fun promoteToStack(app: CgApp): CgApp
 
     fun rewrite(param: RParam): RParam
       ret match(param)
-        (read: RpObjectField(pointer = base: RpStackVar, index = :None)) if contains(promoted, base.name) => fieldLocal(
-            base.name, read.field)
+        (read: RpObjectField(pointer = base: RpStackVar, index = :None)) if contains(promoted, base.name) =>
+            fieldLocal(base.name, read.field)
         () => param
 
     fun rewriteOp(done: Array<Op>, op: Op): Array<Op>
       ret match(op)
         # NewObject zero-fills; the field locals must match so a
         # partially-initialised read stays defined.
-        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => fold(
-            get(promoted, register.name) ?? List(), done,
-            (acc, field) => push(
-                acc, OpMove(Dict(), fieldLocal(register.name, field.fieldName), _zeroOf(field.fieldType), false)))
-        (move: OpMove(moveTarget = store: RpObjectField(pointer = base: RpStackVar, index = :None))) if contains(
-            promoted, base.name) => push(
-            done, OpMove(Dict(), fieldLocal(base.name, store.field), replaceParams(move.moveSource, rewrite), false))
+        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => fold(get(promoted,
+            register.name)
+            ?? List(), done,
+            (acc, field) => push(acc,
+                OpMove(Dict(), fieldLocal(register.name, field.fieldName), _zeroOf(field.fieldType), false)))
+        (move: OpMove(moveTarget = store: RpObjectField(pointer = base: RpStackVar,
+            index = :None))) if contains(promoted, base.name) => push(done,
+                OpMove(Dict(), fieldLocal(base.name, store.field), replaceParams(move.moveSource, rewrite), false))
         () => push(done, opReplaceParams(op, rewrite))
 
     # Declaration order: the locals that survive, then each promoted
     # object's payload, in the order the objects are made.
     fun fieldsOf(fields: List<CgField>, op: Op): List<CgField>
       ret match(op)
-        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => concat(
-            fields,
-            map(
-                get(promoted, register.name) ?? List(),
+        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => concat(fields,
+            map(get(promoted, register.name) ?? List(),
                 (field) => with field(fieldName = $"{register.name}${field.fieldName}")))
         () => fields
 
     if isEmpty(promoted)
       ret function
     let kept = filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(promoted, field.fieldName))
-    ret with function(
-        fnOps = fold(function.fnOps, Array<Op>(), rewriteOp),
+    ret with function(fnOps = fold(function.fnOps, Array<Op>(), rewriteOp),
         fnStackVars = CgStruct(fold(function.fnOps, kept, fieldsOf)))
 
   ret appWithFunctions(app, powerMap(appFunctions(app), promoteFunction))
@@ -81,10 +79,10 @@ fun promoteToStack(app: CgApp): CgApp
 # late write assumes its target is a heap object.
 fun _payloadFields(object: CgObject|None): List<CgField>|None
   ret match(object)
-    (promotable: CgObject(
-        objLengthField = :None, objIsMutable = *false, objIsForeign = *false, objIsPinnable = *false)) => filter(
-        structFieldsOrEmpty(promotable.objFields), (field) => field.fieldName != "type")
-        |> (fields) => any(fields, (field) => field.fieldType is CgArray) ? None : fields
+    (promotable: CgObject(objLengthField = :None, objIsMutable = *false, objIsForeign = *false,
+        objIsPinnable = *false)) => filter(structFieldsOrEmpty(promotable.objFields),
+            (field) => field.fieldName != "type")
+            |> (fields) => any(fields, (field) => field.fieldType is CgArray) ? None : fields
     () => None
 
 fun _zeroOf(type: CgType): RParam
@@ -103,16 +101,15 @@ fun _candidates(function: CgFunction, app: CgApp): Dict<String, List<CgField>>
 
   fun newObject(news: Dict<String, List<CgField>>, op: Op): Dict<String, List<CgField>>
     ret match(op)
-      (allocation: OpNewObject(newObjRegister = register: RpStackVar, newObjSize = :None)) => match(_payloadFields(
-          appObject(app, allocation.newObjName)))
-        (payload: List<CgField>) => put(news, register.name, payload)
-        () => news
+      (allocation: OpNewObject(newObjRegister = register: RpStackVar, newObjSize = :None)) =>
+          match(_payloadFields(appObject(app, allocation.newObjName)))
+            (payload: List<CgField>) => put(news, register.name, payload)
+            () => news
       () => news
 
   let ops = function.fnOps
   let definitions = fold(ops, Dict<String, Int>(), (counts, op) => fold(opGetLiveVars(op).writes, counts, countLocal))
   let news = fold(ops, Dict<String, List<CgField>>(), newObject)
-  ret fold(
-      keys(news), news,
+  ret fold(keys(news), news,
       (kept, name) =>
           countOf(definitions, name) == 1 && !any(ops, (op) => opPublishes(op, name)) ? kept : remove(kept, name))

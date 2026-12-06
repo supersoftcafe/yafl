@@ -89,8 +89,7 @@ fun _dropInstances(resolver: Resolver, dropName: String|None): List<TraitInst>
   fun witness(acc: List<TraitInst>, statement: PStmt): List<TraitInst>
     ret match(statement)
       (:PsLet(lType = declared: SClass)) => match(soleItem(findType(resolver, declared.scName)))
-        (:Found(fStmt = declaration: PsClass)) => fold(
-            declaration.cAllParents ?? List(), acc,
+        (:Found(fStmt = declaration: PsClass)) => fold(declaration.cAllParents ?? List(), acc,
             (inner, parent) => added(inner, genNames(declaration.cGens, List()), parent))
         () => acc
       () => acc
@@ -147,8 +146,8 @@ fun _rewriteFunction(inserter: _Inserter, function: PsFun): _Statement
   if hasAttr(function.fAttrs, "foreign")
     ret _Statement(function, false)
   ret match(function.fBody)
-    (body: PExpr) => _withOwnParameters(
-        inserter, function, _rewriteExpression(inserter, body, function.fWheres), function.fWheres)
+    (body: PExpr) => _withOwnParameters(inserter, function, _rewriteExpression(inserter, body, function.fWheres),
+        function.fWheres)
     () => _Statement(function, false)
 
 # `body`, already rewritten, with the function's own parameters dropped or
@@ -167,8 +166,8 @@ fun _rewriteExpression(inserter: _Inserter, expression: PExpr, wheres: List<Spec
 
   fun expressions(changed: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
     ret match(node)
-      (block: PeBlock) => replaced(
-          changed, _rewriteScope(inserter, bindingLets(block.blockStmts, List()), block, wheres))
+      (block: PeBlock) => replaced(changed,
+          _rewriteScope(inserter, bindingLets(block.blockStmts, List()), block, wheres))
       (literal: PeLambda) => replaced(changed, lambdaScope(literal))
       () => (s = changed, r = None)
 
@@ -176,8 +175,8 @@ fun _rewriteExpression(inserter: _Inserter, expression: PExpr, wheres: List<Spec
   # one's do; its body is already rewritten.
   fun statements(changed: Bool, _scope: Resolver, node: PStmt): (s: Bool, r: PStmt|None)
     ret match(node)
-      (function: PsFun(fBody = body: PExpr)) if !hasAttr(function.fAttrs, "foreign") => _withOwnParameters(
-          inserter, function, _Expression(body, false), wheres)
+      (function: PsFun(fBody = body: PExpr)) if !hasAttr(function.fAttrs, "foreign") => _withOwnParameters(inserter,
+          function, _Expression(body, false), wheres)
           |> (rewritten) => (s = changed || rewritten.changed, r = rewritten.changed ? rewritten.value : None)
       () => (s = changed, r = None)
 
@@ -266,8 +265,8 @@ fun _balance(body: _Expression, variable: PsLet): _Expression
     () => 0
   let path = _Path(take(parts.statements, start), false, false)
   ret match(_ensureStatements(drop(parts.statements, start), parts.value, false, variable, path))
-    (balanced: _Balanced(did = *true, value = result: PExpr)) => _Expression(
-        PeBlock(body.value.peLine, balanced.statements, result, ""), true)
+    (balanced: _Balanced(did = *true, value = result: PExpr)) => _Expression(PeBlock(body.value.peLine,
+        balanced.statements, result, ""), true)
     () => body
 
 # Path accounting through a statement list. `continues` says the caller's
@@ -288,8 +287,8 @@ fun _ensurePlain(statement: PStmt, rest: List<PStmt>, value: PExpr|None, continu
   if path.consumed
     ret None
   ret _fixStatement(statement, variable)
-      ?> (fixed: _FixedStatement) => _ensureStatements(
-          rest, value, continues, variable, _Path(append(path.done, fixed.value), true, path.did || fixed.did))
+      ?> (fixed: _FixedStatement) => _ensureStatements(rest, value, continues, variable,
+          _Path(append(path.done, fixed.value), true, path.did || fixed.did))
 
 # This path exits the function here; the continuation never runs. Anything
 # after the `ret` is unreachable and kept as it is.
@@ -301,8 +300,8 @@ fun _ensureReturn(returned: PsRet, rest: List<PStmt>, value: PExpr|None, variabl
 
   fun ended(fixed: _FixedExpression): _Balanced
     let result = need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value
-    ret _Balanced(
-        concat(append(path.done, with returned(retValue = result)), rest), value, path.did || fixed.did || need == 1)
+    ret _Balanced(concat(append(path.done, with returned(retValue = result)), rest), value,
+        path.did || fixed.did || need == 1)
 
   if !refers
     ret ended(_FixedExpression(returned.retValue, false))
@@ -316,8 +315,8 @@ fun _ensureIfStatement(branch: PsIf, rest: List<PStmt>, value: PExpr|None, conti
   let returns = terminates(branch.ifTrue) && terminates(branch.ifFalse)
   let consumed = returns ? path.consumed : path.consumed || !later
   ret _ensureIf(branch, path.consumed, later, variable)
-      ?> (fixed: _FixedStatement) => _ensureStatements(
-          rest, value, continues, variable, _Path(append(path.done, fixed.value), consumed, path.did || fixed.did))
+      ?> (fixed: _FixedStatement) => _ensureStatements(rest, value, continues, variable,
+          _Path(append(path.done, fixed.value), consumed, path.did || fixed.did))
 
 fun _ensureIf(branch: PsIf, consumed: Bool, later: Bool, variable: PsLet): _FixedStatement|None
   let name = variable.lName
@@ -338,8 +337,8 @@ fun _ensureIf(branch: PsIf, consumed: Bool, later: Bool, variable: PsLet): _Fixe
     ret _fixExpression(branch.ifCond, variable)
         ?> (fixed: _FixedExpression) => _FixedStatement(with branch(ifCond = fixed.value), fixed.did)
   ret match(ensured(branch.ifTrue), ensured(branch.ifFalse))
-    (whenTrue: _Balanced, whenFalse: _Balanced) => _FixedStatement(
-        with branch(ifTrue = whenTrue.statements, ifFalse = whenFalse.statements), whenTrue.did || whenFalse.did)
+    (whenTrue: _Balanced, whenFalse: _Balanced) => _FixedStatement(with branch(ifTrue = whenTrue.statements,
+        ifFalse = whenFalse.statements), whenTrue.did || whenFalse.did)
     () => None
 
 fun _ensureEnd(value: PExpr|None, continues: Bool, variable: PsLet, path: _Path): _Balanced|None
@@ -350,8 +349,7 @@ fun _ensureEnd(value: PExpr|None, continues: Bool, variable: PsLet, path: _Path)
 
   # Scope-exit timing: the value is computed FIRST, then the drop.
   fun ended(fixed: _FixedExpression): _Balanced
-    ret _Balanced(
-        path.done, need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value,
+    ret _Balanced(path.done, need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value,
         path.did || fixed.did || need == 1)
 
   ret match(value)
@@ -417,8 +415,7 @@ fun _fixing(variable: PsLet): Walk<_Fixing>
       ret any(choice.arms, consuming) ? misfit() : unchanged(state)
     if all(choice.arms, consuming) || !any(choice.arms, consuming)
       ret unchanged(state)
-    ret dropped(
-        state,
+    ret dropped(state,
         with choice(arms = map(choice.arms, (arm) => consuming(arm) ? arm : with arm(armBody = withDrop(arm.armBody)))))
 
   fun expressions(state: _Fixing, _scope: Resolver, node: PExpr): (s: _Fixing, r: PExpr|None)

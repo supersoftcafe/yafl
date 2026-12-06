@@ -62,10 +62,8 @@ fun compileFun(function: PsFun, outer: Resolver): StmtOut
     # resolve there too, not just inside its compile.
     (compiled: ExprOut) if settled => inferType(declaredResult, exprType(compiled.eoExpr, bodyScope), declared, r)
     () => declaredResult
-  ret StmtOut(
-      with function(
-          fParams = finalParams, fBody = exprOf(body), fRet = finalResult, fWheres = wheres.psSpecs,
-          fRetInferred = declared || !settled ? function.fRetInferred : hasBody),
+  ret StmtOut(with function(fParams = finalParams, fBody = exprOf(body), fRet = finalResult, fWheres = wheres.psSpecs,
+      fRetInferred = declared || !settled ? function.fRetInferred : hasBody),
       globalsOfSpec(result)
           |> (globals) => concat(globalsOf(body), globals)
           |> (globals) => concat(globals, params.soExtra)
@@ -130,12 +128,11 @@ fun _missingResultErrors(function: PsFun, bodyScope: Resolver): Set<PErr>
     let produced = exprType(body, bodyScope) is Spec
     if _hasDeclaredResult(function)
       ret produced ? noErrs()
-          : oneErr(
-              function.psLine,
+          : oneErr(function.psLine,
               $"function '{bareOfUnique(function.fName)}' declares a result but its body never returns a value — missing `ret`?")
     ret function.fRet is Spec && produced ? noErrs()
-        : oneErr(
-            function.psLine, $"Return type of '{bareOfUnique(function.fName)}' could not be inferred — declare it")
+        : oneErr(function.psLine,
+            $"Return type of '{bareOfUnique(function.fName)}' could not be inferred — declare it")
 
   ret match(function.fBody)
     (body: PExpr) => missing(body)
@@ -187,8 +184,7 @@ fun _testErrors(function: PsFun): Set<PErr>
   if !hasAttr(function.fAttrs, "test")
     ret noErrs()
   let argument = testAttrParts(attrValueOf(function.fAttrs, "test")) is TestAttr ? noErrs()
-      : oneErr(
-          function.psLine,
+      : oneErr(function.psLine,
           "[test] takes an optional description and an optional expected stdout: "
               + "[test(\"description\", stdout = \"expected output\")]")
   ret (function.fBody is PExpr ? argument
@@ -207,8 +203,8 @@ fun _tailErrors(function: PsFun): Set<PErr>
 # linearity), meaningful only for a function.
 fun _linearParameterErrors(function: PsFun, errs: Set<PErr>): Set<PErr>
   ret fold(flattenParams(function.fParams), errs, (acc, param) => match(param)
-    (binding: PsLet) if hasAttr(binding.lAttrs, "linear") && !(binding.lType is SCallable) => union(
-        acc, oneErr(binding.psLine, "[linear] applies only to a function-typed parameter"))
+    (binding: PsLet) if hasAttr(binding.lAttrs, "linear") && !(binding.lType is SCallable) => union(acc,
+        oneErr(binding.psLine, "[linear] applies only to a function-typed parameter"))
     () => acc)
 
 # [future]: a call hands the body to a worker and answers later, with a task, so
@@ -221,8 +217,8 @@ fun _futureErrors(function: PsFun): Set<PErr>
   ret (function.fBody is PExpr ? argument
       : union(argument, oneErr(function.psLine, "[future] cannot be applied to a foreign function")))
       |> (errs) => hasAttr(function.fAttrs, "sync")
-          ? union(
-              errs, oneErr(function.psLine, "[future] and [sync] contradict: a [future] function answers with a task"))
+          ? union(errs,
+              oneErr(function.psLine, "[future] and [sync] contradict: a [future] function answers with a task"))
           : errs
 
 # An inner function declares neither a `where` nor type parameters: it has no
@@ -232,13 +228,11 @@ fun _futureErrors(function: PsFun): Set<PErr>
 # own body).
 fun _innerFunctionErrors(function: PsFun): Set<PErr>
   let generics = !function.fGlobal && !isEmpty(function.fGens)
-      ? oneErr(
-          function.psLine,
+      ? oneErr(function.psLine,
           "only a global function declares type parameters — an inner function inherits the enclosing function's, a member function its class or instance's")
       : noErrs()
   ret function.fNested && !isEmpty(function.fWheres)
-      ? union(
-          generics,
+      ? union(generics,
           oneErr(function.psLine, "`where` is not allowed on an inner function — move it to a top-level function"))
       : generics
 
@@ -256,8 +250,7 @@ fun _unusedParameterWarnings(function: PsFun): Set<PErr>
           || contains(referenced, binding.lName)
 
     ret fold(flattenParams(function.fParams), noErrs(), (errs, param) => match(param)
-      (binding: PsLet) if !used(binding) => add(
-          errs,
+      (binding: PsLet) if !used(binding) => add(errs,
           PErr(binding.psLine, $"parameter '{bareOfUnique(binding.lName)}' is never used", true, "unused-parameter"))
       () => errs)
 
@@ -307,8 +300,7 @@ fun funGlobalCodegen(f: PsFun, outer: Resolver): CgFunction
   fun unpackedAt(st: PStmt, i: Int): GBundle
     ret unpacked(st) |> (b) => withPrefix(b, $"p{i}")
 
-  let paramBundle = fold(
-      targets(), (acc = emptyBundle(), i = 0),
+  let paramBundle = fold(targets(), (acc = emptyBundle(), i = 0),
       (st, x) => (acc = bundleJoin(st.acc, unpackedAt(x, st.i)), i = st.i + 1)).acc
 
   # A body with no result never finishes: a [tail] function whose every path
@@ -341,11 +333,9 @@ fun funGlobalCodegen(f: PsFun, outer: Resolver): CgFunction
       (m: InlineMode) => m
       () => InlineAuto()
 
-  let params = concat(
-      listOf(CgField("this", CgDataPointer(false))),
+  let params = concat(listOf(CgField("this", CgDataPointer(false))),
       map(targets(), (t) => CgField(stmtName(t), specGenerateOpt(targetType(t), bodyR))))
   let vars = map(bundle.gbStackVars, (sv) => CgField(stackVarName(sv), getType(sv)))
-  ret CgFunction(
-      f.fName, CgStruct(params), specGenerateOpt(f.fRet, bodyR), CgStruct(vars), bundle.gbOps, f.fName,
+  ret CgFunction(f.fName, CgStruct(params), specGenerateOpt(f.fRet, bodyR), CgStruct(vars), bundle.gbOps, f.fName,
       foreignSymbol(f), hasAttr(f.fAttrs, "sync"), hasAttr(f.fAttrs, "tail"), false, inlineMode(), f.psLine.plFile,
       f.psLine.plLine, hasAttr(f.fAttrs, "future"))

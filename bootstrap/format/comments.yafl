@@ -41,8 +41,7 @@ fun placeComments(d: Doc, comments: List<Comment>, blanks: Set<Int>): Doc
 
 # The numbers of the lines that hold nothing but whitespace.
 fun blankLinesOf(src: String): Set<Int>
-  ret fold(
-      splitLines(src), (set = Set<Int>(), n = 1),
+  ret fold(splitLines(src), (set = Set<Int>(), n = 1),
       (acc, ln) => (set = trim(ln) == "" ? add(acc.set, acc.n) : acc.set, n = acc.n + 1)).set
 
 fun anchorTop(lr: PLine, blanks: Int): Doc
@@ -76,6 +75,7 @@ fun _walkDoc(d: Doc, p: Place): (d: Doc, p: Place)
   ret match(d)
     (t: DText) => (d = d, p = t.dText == "" ? p : with p(plStarted = true))
     (n: DNest) => _walkDoc(n.dBody, p) |> (w) => (d = with n(dBody = w.d), p = w.p)
+    (bl: DBlock) => _walkDoc(bl.dBlockBody, p) |> (w) => (d = with bl(dBlockBody = w.d), p = w.p)
     (g: DGroup) => _walkDoc(g.dGroupBody, p) |> (w) => (d = DGroup(w.d), p = w.p)
     (k: DCat) => _walkDocs(k.dParts, p) |> (w) => (d = DCat(w.ds), p = w.p)
     (f: DFill) => _walkFill(f, p)
@@ -101,8 +101,7 @@ fun _walkChoice(ch: DChoice, p: Place): (d: Doc, p: Place)
       |> (alt) => (d = with ch(dFirst = first.d, dAlt = alt.d), p = alt.p)
 
 fun _walkDecls(ds: DDecls, p: Place): (d: Doc, p: Place)
-  ret fold(
-      ds.dDecls, (ds = List<Decl>(), p = p),
+  ret fold(ds.dDecls, (ds = List<Decl>(), p = p),
       (acc, d) => _walkDoc(d.declLead, acc.p)
           |> (lead) => _walkDoc(d.declBody, lead.p)
           |> (body) => (ds = append(acc.ds, Decl(lead.d, body.d)), p = body.p))
@@ -118,6 +117,14 @@ fun _walkFill(f: DFill, p: Place): (d: Doc, p: Place)
 
 fun _fillStep(f: DFill, acc: (done: List<Doc>, run: List<Doc>, p: Place),
     item: Doc): (done: List<Doc>, run: List<Doc>, p: Place)
+  # Comments on lines of their own ahead of the first item: the list breaks
+  # after its opening, so they start a line, and so does the item.
+  if isEmpty(acc.run) && isEmpty(acc.done)
+    let ahead = _dueBefore(_leadingAnchor(item), acc.p.plComments)
+    if !isEmpty(ahead) && !any(ahead, (c) => c.cmTrailing)
+      let p1 = with acc.p(plComments = drop(acc.p.plComments, itemCount(ahead)), plStarted = true)
+      let lead = cat(brokenLine(), _itemCommentsDoc(ahead, p1))
+      ret _walkDoc(item, p1) |> (w) => (done = listOf(lead), run = listOf(w.d), p = w.p)
   let due = isEmpty(acc.run) ? List<Comment>() : _dueBefore(_leadingAnchor(item), acc.p.plComments)
   if isEmpty(due)
     ret _walkDoc(item, acc.p) |> (w) => (done = acc.done, run = append(acc.run, w.d), p = w.p)
@@ -142,8 +149,8 @@ fun _dueBefore(a: DAnchor|None, cs: List<Comment>): List<Comment>
 
 fun [tail] _takeWhileBefore(cs: List<Comment>, line: Int, col: Int, acc: List<Comment>): List<Comment>
   ret match(head(cs))
-    (c: Comment) if c.cmLine < line || c.cmLine == line && c.cmCol < col => _takeWhileBefore(
-        dropOne(cs), line, col, append(acc, c))
+    (c: Comment) if c.cmLine < line || c.cmLine == line && c.cmCol < col => _takeWhileBefore(dropOne(cs), line, col,
+        append(acc, c))
     () => acc
 
 # An anchor: the blank lines it calls for, the comments due there (each with
@@ -164,8 +171,7 @@ fun _atAnchor(a: DAnchor, p: Place): (d: Doc, p: Place)
   let between = isEmpty(own) ? List<Doc>()
       : _isItem(a.aKind) ? listOf(_itemCommentsDoc(own, p2))
       : listOf(_commentsDoc(own, p2), _afterComments(a, own, p2))
-  ret (
-      d = cat(concat(prepend(_commentsDoc(trailing, p2), lead), between)),
+  ret (d = cat(concat(prepend(_commentsDoc(trailing, p2), lead), between)),
       p = with p2(plStarted = p.plStarted || !isEmpty(due)))
 
 # The trailing comments at the front of a run.
@@ -203,10 +209,8 @@ fun _afterComments(a: DAnchor, due: List<Comment>, p: Place): Doc
 # The comments, each on the line it belongs to, with the blank line the
 # source had between two of them.
 fun _commentsDoc(cs: List<Comment>, p: Place): Doc
-  ret cat(
-      fold(
-          cs, (parts = List<Doc>(), first = true),
-          (acc, c) => (parts = concat(acc.parts, _commentDoc(c, p, acc.first)), first = false)).parts)
+  ret cat(fold(cs, (parts = List<Doc>(), first = true),
+      (acc, c) => (parts = concat(acc.parts, _commentDoc(c, p, acc.first)), first = false)).parts)
 
 # Once text has been written, a comment either ends the current line
 # (trailing) or starts one of its own; at the very top of the file each is a

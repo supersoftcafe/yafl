@@ -32,19 +32,17 @@ fun fixGlobalIntegers(statements: List<PStmt>): List<PStmt>
 
   fun created(value: Int, index: Int): PStmt
     let line = lineOf(index)
-    ret PsLet(
-        line, named(value), List(), List(), SBuiltin(line, "bigint"), PeInt(line, value, 0), "", List(),
+    ret PsLet(line, named(value), List(), List(), SBuiltin(line, "bigint"), PeInt(line, value, 0), "", List(),
         inventedAt(line), false, List<PStmt>())
 
   fun replaced(expression: PExpr): PExpr|None
     ret match(expression)
-      (literal: PeInt) if literal.precision == 0 => PeName(
-          lineOf(get(indices, literal.value) ?? 0), named(literal.value), List(), None)
+      (literal: PeInt) if literal.precision == 0 => PeName(lineOf(get(indices, literal.value) ?? 0),
+          named(literal.value), List(), None)
       () => None
 
   if isEmpty(values)
     ret statements
-  let globals = fold(
-      values, (globals = List<PStmt>(), index = 0),
+  let globals = fold(values, (globals = List<PStmt>(), index = 0),
       (acc, value) => (globals = append(acc.globals, created(value, acc.index)), index = acc.index + 1)).globals
   ret concat(globals, rwStmts(statements, rwOnExpr(replaced)))

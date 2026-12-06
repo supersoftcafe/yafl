@@ -117,8 +117,8 @@ fun _inferTypeParams(statement: PStmt, gens: List<PGen>, declared: SCallable, wa
   # widens to the view the receiver expects.
   fun resultUnified(mapping: List<Binding>): List<Binding>
     ret match(declared.scResult, want.scResult)
-      (own: Spec, expected: Spec) => merge(
-          expected, own, map(names, (name) => MBind(name, bindingOf(mapping, name))), true, false, r)
+      (own: Spec, expected: Spec) => merge(expected, own, map(names, (name) => MBind(name, bindingOf(mapping, name))),
+          true, false, r)
           |> (m) => isEmpty(m.moErrs) ? learnedBindings(m.moBinds, List()) : mapping
       () => mapping
 
@@ -151,10 +151,9 @@ fun _paramsMerged(declared: SCallable, want: SCallable, names: List<String>, r: 
   # known yet (absent, unresolved, or holding a hole).
   fun unknownNames(): List<String>
     ret match(covariant, want.scParams2)
-      (own: STuple, actual: STuple) => match(bindTupleEntries(
-          own.stEntries, map(actual.stEntries, (entry) => entry.seName)))
-        (binding: List<Int>) => zipFold(
-            own.stEntries, binding, List<String>(),
+      (own: STuple, actual: STuple) => match(bindTupleEntries(own.stEntries,
+          map(actual.stEntries, (entry) => entry.seName)))
+        (binding: List<Int>) => zipFold(own.stEntries, binding, List<String>(),
             (acc, entry, at) => _argumentKnown(at, actual.stEntries, r) ? acc : concat(acc, _entryPlaceholders(entry)))
         () => List<String>()
       () => List<String>()
@@ -167,10 +166,11 @@ fun _paramsMerged(declared: SCallable, want: SCallable, names: List<String>, r: 
 
 fun [tail] _settledMerge(declared: Spec, want: Spec, binds: List<MBind>, r: Resolver, fuel: List<String>): MergeOut
   fun same(a: MBind, b: MBind): Bool
-    ret a.mbName == b.mbName && match(a.mbSpec, b.mbSpec)
-      (x: Spec, y: Spec) => eqSpec(x, y)
-      (:None, :None) => true
-      () => false
+    ret a.mbName == b.mbName
+        && match(a.mbSpec, b.mbSpec)
+          (x: Spec, y: Spec) => eqSpec(x, y)
+          (:None, :None) => true
+          () => false
 
   let merged = merge(declared, want, binds, true, true, r)
   ret isEmpty(fuel) || eqBy(merged.moBinds, binds, same) ? merged
@@ -195,10 +195,9 @@ fun _argumentKnown(at: Int, actual: List<SEntry>, r: Resolver): Bool
 # error) has nothing to wait for.
 fun _argumentsKnown(declared: SCallable, want: SCallable, r: Resolver): Bool
   ret match(declared.scParams2, want.scParams2)
-    (own: STuple, actual: STuple) => match(bindTupleEntries(
-        own.stEntries, map(actual.stEntries, (entry) => entry.seName)))
-      (binding: List<Int>) => zipFold(
-          own.stEntries, binding, true,
+    (own: STuple, actual: STuple) => match(bindTupleEntries(own.stEntries,
+        map(actual.stEntries, (entry) => entry.seName)))
+      (binding: List<Int>) => zipFold(own.stEntries, binding, true,
           (known, entry, at) =>
               known && (at < 0 || entry.seType is SCallable || _argumentKnown(at, actual.stEntries, r)))
       () => true
@@ -220,8 +219,7 @@ fun _viaWhere(statement: PStmt, gens: List<PGen>, mapping: List<Binding>, declar
   ret _discharged(stmtWheres(statement), gens, mapping, inferable, _traitInstances(r), r)
 
 fun _whereTargets(gens: List<PGen>, mapping: List<Binding>, inferable: List<String>): List<String>
-  ret fold(
-      gens, List<String>(),
+  ret fold(gens, List<String>(),
       (acc, gen) =>
           bindingOf(mapping, gen.genName) is None && !contains(inferable, gen.genName) ? append(acc, gen.genName) : acc)
 

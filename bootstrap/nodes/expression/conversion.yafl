@@ -133,14 +133,13 @@ fun _convertTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBund
   fun add(st: (i: Int, bundle: GBundle, fields: List<RpNamedValue>), entry: SEntry,
       from: Int): (i: Int, bundle: GBundle, fields: List<RpNamedValue>)
     let converted = field(entry, from) |> (b) => withPrefix(b, $"f{st.i}")
-    ret (
-        i = st.i + 1, bundle = bundleJoin(st.bundle, converted),
+    ret (i = st.i + 1, bundle = bundleJoin(st.bundle, converted),
         fields = append(st.fields, RpNamedValue($"_{st.i}", mustResult(converted))))
 
   # The target's entries and the binding are the same length.
   fun rebuild(binding: List<Int>): GBundle
-    let out = zipFold(
-        tupleEntries(target), binding, (i = 0, bundle = emptyBundle(), fields = List<RpNamedValue>()), add)
+    let out = zipFold(tupleEntries(target), binding, (i = 0, bundle = emptyBundle(), fields = List<RpNamedValue>()),
+        add)
     ret bundleJoin(out.bundle, bundleValue(RpNewStruct(out.fields)))
 
   ret match(bindTupleEntries(tupleEntries(target), entryNames(tupleEntries(source))))
@@ -152,8 +151,8 @@ fun _intoUnion(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
   # A 1-tuple that merely wraps a value of the union itself.
   fun wrapsTarget(): Bool
     ret tupleSingle(source) && match(entryTypeAt(source, 0))
-      (entry: Spec) => uid(entry) == uid(target)
-      () => false
+          (entry: Spec) => uid(entry) == uid(target)
+          () => false
   if isTuple(source)
     ret !hasMatchingVariant(r, source, target) && wrapsTarget()
         ? emitConversion(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
@@ -171,14 +170,13 @@ fun _levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): G
   # which jumps to the join; any failing goes on to the next entry.
   fun entryOps(ops: Array<Op>, entry: Entry, k: Int): Array<Op>
     let miss = $"level_miss{k}"
-    ret push<Op>(
-        push<Op>(stageOps(ops, entry.enStages, k, 0, miss), OpJump(Dict(), "level_join")), OpLabel(Dict(), miss))
+    ret push<Op>(push<Op>(stageOps(ops, entry.enStages, k, 0, miss), OpJump(Dict(), "level_join")),
+        OpLabel(Dict(), miss))
 
   fun [tail] stageOps(ops: Array<Op>, stages: List<List<RParam>>, k: Int, n: Int, miss: String): Array<Op>
     ret match(head(stages))
-      (guards: List<RParam>) => stageOps(
-          guardOps(ops, guards, isEmpty(dropOne(stages)) ? hitLabel(k) : $"level_{k}_{n}", miss), dropOne(stages), k,
-          n + 1, miss)
+      (guards: List<RParam>) => stageOps(guardOps(ops, guards,
+          isEmpty(dropOne(stages)) ? hitLabel(k) : $"level_{k}_{n}", miss), dropOne(stages), k, n + 1, miss)
       () => ops
 
   fun guardOps(ops: Array<Op>, guards: List<RParam>, passed: String, miss: String): Array<Op>
@@ -190,15 +188,11 @@ fun _levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): G
 
   let entries = reprEntries(classifyRepr(source, r), value, target, r)
   let result = RpStackVar(specGenerate(target, r), "level_result")
-  let entered = fold(
-      entries, (k = 0, ops = Array<Op>(), sources = List<OpPhiSource>()),
-      (acc, entry) => (
-          k = acc.k + 1, ops = entryOps(acc.ops, entry, acc.k),
+  let entered = fold(entries, (k = 0, ops = Array<Op>(), sources = List<OpPhiSource>()),
+      (acc, entry) => (k = acc.k + 1, ops = entryOps(acc.ops, entry, acc.k),
           sources = append(acc.sources, OpPhiSource(hitLabel(acc.k), entry.enValue))))
-  let ops = pushAll<Op>(
-      entered.ops,
-      arrayOf<Op>(
-          OpAbort(Dict(), "a union of enum levels held none of them"), OpLabel(Dict(), "level_join"),
+  let ops = pushAll<Op>(entered.ops,
+      arrayOf<Op>(OpAbort(Dict(), "a union of enum levels held none of them"), OpLabel(Dict(), "level_join"),
           OpPhi(Dict(), result, entered.sources)))
   ret GBundle(listOf(result), ops, result, List(), List())
 

@@ -135,19 +135,18 @@ stays on the arrow's line and wraps from there.
 ```yafl
 fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
   let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) =>
-      pushAll<Op>(
-          storesSoFarInThisFunction,
+      pushAll<Op>(storesSoFarInThisFunction,
           storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
   ret fold(fields, built, store)
 ```
 
-A call's arguments that do not fit break after the `(` and are filled four in. A `where` clause that does not fit
-goes on a line of its own, four in.
+A call's arguments flow the same way: they start straight after the `(` and wrap four in from the line the call
+starts on, as many to a line as fit. A `where` clause that does not fit goes on a line of its own, four in.
 
 ```yafl
 fun use(): Int
-  let total = combine(
-      1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008, 1000000009)
+  let total = combine(1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008,
+      1000000009)
   ret total
 ```
 

@@ -104,8 +104,7 @@ fun rwOnSpec(f: (:Spec): Spec|None): Rw
   ret Rw(_rwNoExpr, f, rwNoStmt)
 
 fun _rwWalk(w: Rw): Walk<Bool>
-  ret Walk<Bool>(
-      (s, _r, x) => (s = s, r = w.rwFnExpr(x)), (s, _r, st) => (s = s, r = w.rwFnStmt(st)),
+  ret Walk<Bool>((s, _r, x) => (s = s, r = w.rwFnExpr(x)), (s, _r, st) => (s = s, r = w.rwFnStmt(st)),
       (s, _r, sp) => (s = s, r = w.rwFnSpec(sp)))
 
 fun rwStmts(ss: List<PStmt>, w: Rw): List<PStmt>
@@ -205,8 +204,7 @@ fun _wkStmtKids<S>(st: PStmt, r: Resolver, own: Resolver, s: S, w: Walk<S>): (s:
         |> (p) => (p, _wkExprOpt(f.fBody, own, p.s, w))
         |> (p, b) => (p, b, _wkSpecOpt(f.fRet, r, b.s, w))
         |> (p, b, rt) => (p, b, rt, _wkSpecs(f.fWheres, r, rt.s, w))
-        |> (p, b, rt, wh) => (
-            s = wh.s, x = with f(fParams = p.x, fBody = b.x, fRet = rt.x, fWheres = wh.x),
+        |> (p, b, rt, wh) => (s = wh.s, x = with f(fParams = p.x, fBody = b.x, fRet = rt.x, fWheres = wh.x),
             ch = p.ch || b.ch || rt.ch || wh.ch)
     (l: PsLet) => _wkExprOpt(l.lDefault, r, s, w)
         |> (d) => (d, _wkSpecOpt(l.lType, r, d.s, w))
@@ -215,16 +213,15 @@ fun _wkStmtKids<S>(st: PStmt, r: Resolver, own: Resolver, s: S, w: Walk<S>): (s:
     (d: PsDestructure) => _wkExprOpt(d.dDefault, r, s, w)
         |> (dv) => (dv, _wkSpecOpt(d.dType, r, dv.s, w))
         |> (dv, t) => (dv, t, _wkStmts(d.dTargets, r, t.s, w))
-        |> (dv, t, ts) => (
-            s = ts.s, x = with d(dDefault = dv.x, dType = t.x, dTargets = ts.x), ch = dv.ch || t.ch || ts.ch)
+        |> (dv, t, ts) => (s = ts.s, x = with d(dDefault = dv.x, dType = t.x, dTargets = ts.x),
+            ch = dv.ch || t.ch || ts.ch)
     (ta: PsTypealias) => _wkSpec(ta.taType, r, s, w) |> (t) => (s = t.s, x = with ta(taType = t.x), ch = t.ch)
     (c: PsClass) => _wkSpecsOpt(c.cAllParents, r, s, w)
         |> (ap) => (ap, _wkStmt(c.cParams, r, ap.s, w))
         |> (ap, p) => (ap, p, _wkStmts(c.cMembers, own, p.s, w))
         |> (ap, p, ms) => (ap, p, ms, _wkSpecs(c.cImplements, r, ms.s, w))
         |> (ap, p, ms, im) => (ap, p, ms, im, _wkSpecs(c.cWheres, r, im.s, w))
-        |> (ap, p, ms, im, wh) => (
-            s = wh.s,
+        |> (ap, p, ms, im, wh) => (s = wh.s,
             x = with c(cAllParents = ap.x, cParams = p.x, cMembers = ms.x, cImplements = im.x, cWheres = wh.x),
             ch = ap.ch || p.ch || ms.ch || im.ch || wh.ch)
     (e2: PsEnum) => _wkEnum(e2, r, s, w)
@@ -237,8 +234,8 @@ fun _wkStmtKids<S>(st: PStmt, r: Resolver, own: Resolver, s: S, w: Walk<S>): (s:
     (i: PsIf) => _wkExpr(i.ifCond, r, s, w)
         |> (cd) => (cd, _wkStmts(i.ifTrue, localScope(i.ifTrue, r), cd.s, w))
         |> (cd, tb) => (cd, tb, _wkStmts(i.ifFalse, localScope(i.ifFalse, r), tb.s, w))
-        |> (cd, tb, fb) => (
-            s = fb.s, x = with i(ifCond = cd.x, ifTrue = tb.x, ifFalse = fb.x), ch = cd.ch || tb.ch || fb.ch)
+        |> (cd, tb, fb) => (s = fb.s, x = with i(ifCond = cd.x, ifTrue = tb.x, ifFalse = fb.x),
+            ch = cd.ch || tb.ch || fb.ch)
     (ei: PsElseIf) => _wkExpr(ei.eiCond, r, s, w)
         |> (cd) => (cd, _wkStmts(ei.eiStmts, r, cd.s, w))
         |> (cd, b) => (s = b.s, x = with ei(eiCond = cd.x, eiStmts = b.x), ch = cd.ch || b.ch)
@@ -253,8 +250,8 @@ fun _wkEnum<S>(e2: PsEnum, r: Resolver, s: S, w: Walk<S>): (s: S, x: PStmt, ch: 
   ret _wkSpecOpt(e2.eSpec, r, s, w)
       |> (sp) => (sp, _wkStmt(e2.eParams, vr, sp.s, w))
       |> (sp, p) => (sp, p, _wkStmts(e2.eVariants, vr, p.s, w))
-      |> (sp, p, vs) => (
-          s = vs.s, x = with e2(eSpec = sp.ch ? _enumSpecOnly(sp.x) : e2.eSpec, eParams = p.x, eVariants = vs.x),
+      |> (sp, p, vs) => (s = vs.s,
+          x = with e2(eSpec = sp.ch ? _enumSpecOnly(sp.x) : e2.eSpec, eParams = p.x, eVariants = vs.x),
           ch = sp.ch || p.ch || vs.ch)
 
 fun _enumSpecOnly(sp: Spec|None): Spec|None
@@ -266,8 +263,8 @@ fun _wkInstance<S>(ti: PsTraitInstance, scoped: Resolver, s: S, w: Walk<S>): (s:
   ret _wkSpec(ti.tiPattern, scoped, s, w)
       |> (pt) => (pt, _wkSpecs(ti.tiWheres, scoped, pt.s, w))
       |> (pt, wh) => (pt, wh, _wkStmts(ti.tiMembers, scoped, wh.s, w))
-      |> (pt, wh, ms) => (
-          s = ms.s, x = with ti(tiPattern = pt.x, tiWheres = wh.x, tiMembers = ms.x), ch = pt.ch || wh.ch || ms.ch)
+      |> (pt, wh, ms) => (s = ms.s, x = with ti(tiPattern = pt.x, tiWheres = wh.x, tiMembers = ms.x),
+          ch = pt.ch || wh.ch || ms.ch)
 
 
 # ── expressions ──────────────────────────────────────────────────────────────
@@ -276,8 +273,7 @@ fun _wkExprKids<S>(x: PExpr, r: Resolver, s: S, w: Walk<S>): (s: S, x: PExpr, ch
   ret match(x)
     (nm: PeName) => _wkSpecOpt(nm.penTrait, r, s, w)
         |> (t) => (t, _wkSpecs(nm.refTypeParams, r, t.s, w))
-        |> (t, ps) => (
-            s = ps.s, x = with nm(penTrait = t.ch ? _traitOnly(t.x) : nm.penTrait, refTypeParams = ps.x),
+        |> (t, ps) => (s = ps.s, x = with nm(penTrait = t.ch ? _traitOnly(t.x) : nm.penTrait, refTypeParams = ps.x),
             ch = t.ch || ps.ch)
     (d: PeDot) => _wkExpr(d.base, r, s, w) |> (b) => (s = b.s, x = with d(base = b.x), ch = b.ch)
     (ar: PeArrayRead) => _wkExpr(ar.arrObj, r, s, w)
@@ -290,13 +286,12 @@ fun _wkExprKids<S>(x: PExpr, r: Resolver, s: S, w: Walk<S>): (s: S, x: PExpr, ch
     (lm: PeLambda) => _wkStmt(lm.lamParams, r, s, w)
         |> (p) => (p, _wkExpr(lm.lamBody, localScope(flattenParams(lm.lamParams), r), p.s, w))
         |> (p, b) => (p, b, _wkSpecOpt(lm.lamRet, r, b.s, w))
-        |> (p, b, rt) => (
-            s = rt.s, x = with lm(lamParams = p.x, lamBody = b.x, lamRet = rt.x), ch = p.ch || b.ch || rt.ch)
+        |> (p, b, rt) => (s = rt.s, x = with lm(lamParams = p.x, lamBody = b.x, lamRet = rt.x),
+            ch = p.ch || b.ch || rt.ch)
     (te: PeTernary) => _wkExpr(te.condition, r, s, w)
         |> (cd) => (cd, _wkExpr(te.trueResult, r, cd.s, w))
         |> (cd, tr) => (cd, tr, _wkExpr(te.falseResult, r, tr.s, w))
-        |> (cd, tr, fr) => (
-            s = fr.s, x = with te(condition = cd.x, trueResult = tr.x, falseResult = fr.x),
+        |> (cd, tr, fr) => (s = fr.s, x = with te(condition = cd.x, trueResult = tr.x, falseResult = fr.x),
             ch = cd.ch || tr.ch || fr.ch)
     (bk: PeBlock) => _wkBlock(bk, blockScope(bk.blockStmts, r), s, w)
     (op: PeBuiltinOp) => _wkSpec(op.opType, r, s, w)
@@ -305,8 +300,8 @@ fun _wkExprKids<S>(x: PExpr, r: Resolver, s: S, w: Walk<S>): (s: S, x: PExpr, ch
     (ps: PePinSet) => _wkExpr(ps.psSubject, r, s, w)
         |> (sb) => (sb, _wkExpr(ps.psTarget, r, sb.s, w))
         |> (sb, tg) => (sb, tg, _wkExpr(ps.psValue, r, tg.s, w))
-        |> (sb, tg, vl) => (
-            s = vl.s, x = with ps(psSubject = sb.x, psTarget = tg.x, psValue = vl.x), ch = sb.ch || tg.ch || vl.ch)
+        |> (sb, tg, vl) => (s = vl.s, x = with ps(psSubject = sb.x, psTarget = tg.x, psValue = vl.x),
+            ch = sb.ch || tg.ch || vl.ch)
     (qq: PeCoalesce) => _wkExpr(qq.qqSubject, r, s, w)
         |> (sb) => (sb, _wkExpr(qq.qqFallback, r, sb.s, w))
         |> (sb, fb) => (s = fb.s, x = with qq(qqSubject = sb.x, qqFallback = fb.x), ch = sb.ch || fb.ch)
@@ -368,8 +363,7 @@ fun _wkPattern<S>(s: S, p: PPattern, r: Resolver, w: Walk<S>): (s: S, x: PPatter
       |> (fs) => (fs, _wkSpecOpt(p.patType, r, fs.s, w))
       |> (fs, t) => (fs, t, _wkSpecOpt(p.patValueType, r, t.s, w))
       |> (fs, t, vt) => (fs, t, vt, _wkExprOpt(p.patTest, holder, vt.s, w))
-      |> (fs, t, vt, ts) => (
-          s = ts.s, x = with p(patFields = fs.x, patType = t.x, patValueType = vt.x, patTest = ts.x),
+      |> (fs, t, vt, ts) => (s = ts.s, x = with p(patFields = fs.x, patType = t.x, patValueType = vt.x, patTest = ts.x),
           ch = fs.ch || t.ch || vt.ch || ts.ch)
 
 fun _wkPatternField<S>(s: S, f: PField, holder: Resolver, w: Walk<S>): (s: S, x: PField, ch: Bool)
@@ -463,6 +457,5 @@ fun _wkList<S, T>(xs: List<T>, s: S, f: (:S, :T): (s: S, x: T, ch: Bool)): (s: S
 fun _wkListStep<S, T>(st: (s: S, i: Int, ch: Bool, acc: List<T>), x: T, xs: List<T>,
     f: (:S, :T): (s: S, x: T, ch: Bool)): (s: S, i: Int, ch: Bool, acc: List<T>)
   let o = f(st.s, x)
-  ret (
-      s = o.s, i = st.i + 1, ch = st.ch || o.ch,
+  ret (s = o.s, i = st.i + 1, ch = st.ch || o.ch,
       acc = st.ch ? append(st.acc, o.x) : o.ch ? append(take(xs, st.i), o.x) : st.acc)

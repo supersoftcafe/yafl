@@ -38,15 +38,14 @@ fun singleDefs(function: CgFunction): SsaDefs
   # ssa_validate should forbid it pre-async).
   fun define(defs: SsaDefs, written: RParam, op: Op): SsaDefs
     ret match(written)
-      (variable: RpStackVar) => with defs(
-          definitions = put(defs.definitions, variable.name, match(get(defs.definitions, variable.name), op)
+      (variable: RpStackVar) => with defs(definitions = put(defs.definitions, variable.name,
+          match(get(defs.definitions, variable.name), op)
             (:_Definition, _) => _Definition(None)
             (_, move: OpMove) => _Definition(move.moveSource)
             () => _Definition(None)))
       () => defs # unreachable: only locals are written
 
-  ret fold(
-      function.fnOps, SsaDefs(Dict()),
+  ret fold(function.fnOps, SsaDefs(Dict()),
       (defs, op) => fold(opGetLiveVars(op).writes, defs, (acc, written) => define(acc, written, op)))
 
 fun definition(defs: SsaDefs, name: String): RParam|None
@@ -65,8 +64,7 @@ fun readCounts(function: CgFunction): Dict<String, Int>
       (variable: RpStackVar) => bumpCount(counts, variable.name)
       () => counts
 
-  ret fold(
-      function.fnOps, Dict<String, Int>(),
+  ret fold(function.fnOps, Dict<String, Int>(),
       (counts, op) => fold(values(op.opSavedVars), fold(opGetLiveVars(op).reads, counts, countLocal), countLocal))
 
 # Chase `param` through StackVar copies to its defining value, if that value

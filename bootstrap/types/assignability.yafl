@@ -144,8 +144,8 @@ fun assignableFrom(r: Resolver, left: Spec, right: Spec): Tri
 
     ret match(right)
       (:SNamed) => None # not resolved yet
-      (supplied: SCallable) => verdict(
-          equivalent(expected.scResult, supplied.scResult), assignableFrom(r, supplied.scParams2, expected.scParams2))
+      (supplied: SCallable) => verdict(equivalent(expected.scResult, supplied.scResult),
+          assignableFrom(r, supplied.scParams2, expected.scParams2))
       () => false
 
   # A left that names a type resolves its own name and delegates to the
@@ -215,8 +215,8 @@ fun _argPairSame(r: Resolver, a: Spec, b: Spec): Int
     ret 0
   ret match(assignableFrom(r, a, b))
     (forward: Bool) => !forward ? -1 : match(assignableFrom(r, b, a))
-      (backward: Bool) => backward ? 1 : -1
-      () => 0
+          (backward: Bool) => backward ? 1 : -1
+          () => 0
     () => 0
 
 fun _specUnresolved(sp: Spec): Bool
@@ -267,13 +267,11 @@ fun _tupleFrom(r: Resolver, left: STuple, right: Spec): Tri
       let result = assignableEq(r, pair.entry.seType, entryAt(supplied.stEntries, pair.slot))
       let isFalse = triFalse(result)
       let structural = isFalse && !(pair.entry.seType is SGeneric)
-      ret _Tally(
-          acc.structural || structural, acc.anyUndecided || !triTrue(result) && !structural, acc.allFalse && isFalse,
-          acc.count + 1)
+      ret _Tally(acc.structural || structural, acc.anyUndecided || !triTrue(result) && !structural,
+          acc.allFalse && isFalse, acc.count + 1)
 
     # A binding below 0 is a field filled by its default.
-    let pairs = zipFold(
-        left.stEntries, binding, List<(entry: SEntry, slot: Int)>(),
+    let pairs = zipFold(left.stEntries, binding, List<(entry: SEntry, slot: Int)>(),
         (acc, entry, slot) => slot < 0 ? acc : append(acc, (entry = entry, slot = slot)))
     let total = fold(pairs, _Tally(false, false, true, 0), tally)
     ret total.structural ? false : total.count > 0 && total.allFalse ? false : total.anyUndecided ? None : true

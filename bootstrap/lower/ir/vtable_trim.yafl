@@ -30,12 +30,11 @@ fun trimUnusedVtableSlots(app: CgApp): CgApp
     ret sameLen(kept, object.objFunctions) ? (append(acc.objects, object), acc.changed)
         : (append(acc.objects, with object(objFunctions = kept)), true)
 
-  let fromFunctions = fold(
-      appFunctions(app), Set<String>(),
+  let fromFunctions = fold(appFunctions(app), Set<String>(),
       (used, function) => fold(function.fnOps, used, (acc, op) => fold(allParams(op), acc, usedBy)))
   let used = fold(appGlobals(app), fromFunctions, (acc, global) => match(global.globalInit)
     (init: RParam) => usedBy(acc, init)
     () => acc)
-  let out = fold(
-      appObjects(app), (objects = List<CgObject>(), changed = false), (acc, object) => trimmed(acc, object, used))
+  let out = fold(appObjects(app), (objects = List<CgObject>(), changed = false),
+      (acc, object) => trimmed(acc, object, used))
   ret out.changed ? appOf(appFunctions(app), out.objects, appGlobals(app)) : app

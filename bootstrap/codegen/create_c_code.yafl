@@ -96,12 +96,10 @@ fun createCCode(statements: List<PStmt>, mainName: String, optimisationLevel: In
   let boxedLeaves = computeBoxedLeaves(statements, breakers)
   let indexed = buildStatements(statements)
   # Codegen compiles no enum, so it never asks the derived-equality analysis.
-  let resolver = RRoot(
-      (root) => contains(breakers, root), (_name) => false, indexed, discriminators, optimisationLevel, None,
-      boxedLeaves, mergedMembersTable(indexed))
+  let resolver = RRoot((root) => contains(breakers, root), (_name) => false, indexed, discriminators, optimisationLevel,
+      None, boxedLeaves, mergedMembersTable(indexed))
   # [future] functions open with the runtime's future_yield.
-  let built = timed(
-      "codegen", "ir_build",
+  let built = timed("codegen", "ir_build",
       () => fold(statements, emptyApp, (app, statement) => codegenStatement(app, statement, resolver)))
       |> (app) => appPutFunction(app, _createEntryPoint(mainName))
       |> (app) => _ensureLazyMachinery(app, statements, resolver)
@@ -110,8 +108,8 @@ fun createCCode(statements: List<PStmt>, mainName: String, optimisationLevel: In
   let afterLowering = timed("codegen", "ssa_validate.1", () => ssaValidate(appFunctions(built), true))
   if !isEmpty(afterLowering)
     ret (parts = List(), errors = afterLowering)
-  let devirtualised = timed(
-      "codegen", "trim+devirt", () => built |> removedUnusedStuff |> makeGlobalsEager |> discoverGlobalFunctionCalls)
+  let devirtualised = timed("codegen", "trim+devirt",
+      () => built |> removedUnusedStuff |> makeGlobalsEager |> discoverGlobalFunctionCalls)
   # -O2 inlines small functions, -O3 also [inline(always)] ones. Under
   # --profile the IR inliner is off: its rounds are the only passes that
   # ERASE whole functions, and a profile must attribute counts and time to
@@ -125,8 +123,7 @@ fun createCCode(statements: List<PStmt>, mainName: String, optimisationLevel: In
       : devirtualised
   let folded = timed("codegen", "staticinit", () => resolveFlatStructGlobalInits(optimised))
       |> (app) => timed("codegen", "sync_inference", () => inferSync(app))
-      |> (app) => timed(
-          "codegen", "fold_fixpoint",
+      |> (app) => timed("codegen", "fold_fixpoint",
           () => optimisationLevel >= 1 ? _foldRounds(app, 0, None) : propagateCopies(threadBranches(app)))
       # Space correctness, every -O level (see sroa.yafl).
       |> (app) => timed("codegen", "sroa", () => splitProjectedAggregates(app))
@@ -176,22 +173,16 @@ fun _createEntryPoint(mainName: String): CgFunction
   let isTask = RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(listOf(RpNamedValue("p", result))), CgInt(32))
   let unlikely = RpRuntimeInvoke("UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", isTask))), CgInt(32))
   let untag = RpRuntimeInvoke("TASK_UNTAG", RpNewStruct(listOf(RpNamedValue("p", result))), CgDataPointer(false))
-  let onComplete = RpRuntimeInvoke(
-      "task_on_complete", RpNewStruct(listOf(RpNamedValue("task", untag), RpNamedValue("cb", continuation))),
-      CgDataPointer(false))
-  let ops = pushAll<Op>(
-      arrayOf<Op>(
-          OpCall(
-              Dict(), RpGlobalFunction(mainName, None, false, None, false, false), RpNewStruct(List()), result, false,
-              false, None), OpJumpIf(Dict(), "$async_entry", unlikely, false),
-          # Sync path: invoke the completion callback with main's result.
-          OpCall(Dict(), continuation, RpNewStruct(listOf(RpNamedValue("result", result))), None, false, false, None),
-          OpReturnVoid(Dict()),
-          # Async path: register the continuation as the task's callback.
-          OpLabel(Dict(), "$async_entry")),
-      arrayOf<Op>(OpMove(Dict(), discard, onComplete, true), OpReturnVoid(Dict())))
-  ret CgFunction(
-      "__entrypoint__",
+  let onComplete = RpRuntimeInvoke("task_on_complete",
+      RpNewStruct(listOf(RpNamedValue("task", untag), RpNamedValue("cb", continuation))), CgDataPointer(false))
+  let ops = pushAll<Op>(arrayOf<Op>(OpCall(Dict(), RpGlobalFunction(mainName, None, false, None, false, false),
+      RpNewStruct(List()), result, false, false, None), OpJumpIf(Dict(), "$async_entry", unlikely, false),
+      # Sync path: invoke the completion callback with main's result.
+      OpCall(Dict(), continuation, RpNewStruct(listOf(RpNamedValue("result", result))), None, false, false, None),
+      OpReturnVoid(Dict()),
+      # Async path: register the continuation as the task's callback.
+      OpLabel(Dict(), "$async_entry")), arrayOf<Op>(OpMove(Dict(), discard, onComplete, true), OpReturnVoid(Dict())))
+  ret CgFunction("__entrypoint__",
       CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false)))),
       CgVoid(), CgStruct(listOf(CgField("result", CgDataPointer(false)), CgField("$sv_discard", CgDataPointer(false)))),
       ops, "", None, false, false, true, InlineAuto())
@@ -214,12 +205,11 @@ fun _ensureLazyMachinery(app: CgApp, statements: List<PStmt>, resolver: Resolver
       ret withMachinery
     let machinery = lazyMachinery(valueType)
     ret fold(machinery.objects, withMachinery, appPutObjectIfAbsent)
-        |> (withObjects) => fold(
-            machinery.functions, withObjects,
+        |> (withObjects) => fold(machinery.functions, withObjects,
             (acc, function) => appHasFunction(acc, function.fnName) ? acc : appPutFunction(acc, function))
 
-  ret foldStmts(
-      statements, lazyType, (acc, _expression: PExpr) => acc, (types = List<CgType>(), seen = Set<String>())).types
+  ret foldStmts(statements, lazyType, (acc, _expression: PExpr) => acc,
+      (types = List<CgType>(), seen = Set<String>())).types
       |> (types) => fold(types, app, ensure)
 
 
@@ -297,6 +287,6 @@ fun [tail] _foldRounds(app: CgApp, round: Int, previous: CgApp|None): CgApp
 # many ops.
 fun _sameShape(previous: CgApp|None, current: CgApp): Bool
   ret match(previous)
-    (app: CgApp) => eqBy(
-        appFunctions(app), appFunctions(current), (x, y) => x.fnName == y.fnName && sameLen(x.fnOps, y.fnOps))
+    (app: CgApp) => eqBy(appFunctions(app), appFunctions(current),
+        (x, y) => x.fnName == y.fnName && sameLen(x.fnOps, y.fnOps))
     () => false

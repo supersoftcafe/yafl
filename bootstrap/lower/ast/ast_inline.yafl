@@ -157,8 +157,8 @@ fun _patternRenames(bound: Set<String>, suffix: String): Dict<String, String>
 
 fun _patternRenamed(node: PExpr, renames: Dict<String, String>): PExpr|None
   ret match(node)
-    (matched: PeMatch) => with matched(
-        arms = map(matched.arms, (arm) => with arm(armPattern = renamedPattern(arm.armPattern, renames))))
+    (matched: PeMatch) => with matched(arms = map(matched.arms,
+        (arm) => with arm(armPattern = renamedPattern(arm.armPattern, renames))))
     () => _renamedName(node, renames)
 
 # Every let at the top of `statements` renamed by appending `suffix` — its
@@ -173,8 +173,8 @@ fun _renameLetVars(statements: List<PStmt>, suffix: String): (statements: List<P
   let renames = fold(statements, Dict<String, String>(), renaming)
   if isEmpty(renames)
     ret (statements = statements, renames = renames)
-  let renamed = rwStmts(
-      statements, Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+  let renamed = rwStmts(statements,
+      Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
   ret (statements = renamed, renames = renames)
 
 
@@ -238,8 +238,8 @@ fun _buildCatalog(statements: List<PStmt>): Dict<String, PsFun>
 
   fun callees(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
     ret match(get(candidates, name))
-      (:PsFun(fBody = body: PeBlock)) => put(
-          acc, name, sort(filter(_collectCalledNames(body), (callee) => contains(names, callee))))
+      (:PsFun(fBody = body: PeBlock)) => put(acc, name,
+          sort(filter(_collectCalledNames(body), (callee) => contains(names, callee))))
       () => acc
 
   let edges = fold(names, Dict<String, List<String>>(), callees)
@@ -257,8 +257,8 @@ fun [tail] _reaches(stack: List<String>, start: String, edges: Dict<String, List
   ret match(head(stack))
     (next: String) if next == start => true
     (next: String) if contains(seen, next) => _reaches(dropOne(stack), start, edges, seen)
-    (next: String) => _reaches(
-        concat(get(edges, next) ?? List<String>(), dropOne(stack)), start, edges, add(seen, next))
+    (next: String) => _reaches(concat(get(edges, next) ?? List<String>(), dropOne(stack)), start, edges,
+        add(seen, next))
     () => false
 
 
@@ -288,24 +288,18 @@ fun _inlineFunctionCall(call: PeCall, target: PsFun, line: PLine, counter: Int):
     # The body's lets and match patterns renamed; its value takes the same
     # renames.
     let renamed = _renameLetVars(body.blockStmts, fresh.suffix)
-    let letNames = fold(
-        keys(renamed.renames), Dict<String, PExpr>(),
+    let letNames = fold(keys(renamed.renames), Dict<String, PExpr>(),
         (acc, old) => put(acc, old, PeName(line, get(renamed.renames, old) ?? old, List(), None)))
     let value = isEmpty(renamed.renames) ? body.blockValue : _substituteNames(body.blockValue, letNames)
-    let parameterNames = fold(
-        parameters, Dict<String, PExpr>(),
-        (acc, parameter) => put(
-            acc, stmtName(parameter), PeName(line, stmtName(parameter) + fresh.suffix, List(), None)))
-    let prologue = zipFold(
-        parameters, arguments, List<PStmt>(),
-        (acc, parameter, argument) => append(
-            acc,
-            PsLet(
-                line, stmtName(parameter) + fresh.suffix, List(), List(), _declaredType(parameter), argument.tupValue,
+    let parameterNames = fold(parameters, Dict<String, PExpr>(),
+        (acc, parameter) => put(acc, stmtName(parameter),
+            PeName(line, stmtName(parameter) + fresh.suffix, List(), None)))
+    let prologue = zipFold(parameters, arguments, List<PStmt>(),
+        (acc, parameter, argument) => append(acc,
+            PsLet(line, stmtName(parameter) + fresh.suffix, List(), List(), _declaredType(parameter), argument.tupValue,
                 "", List(), inventedAt(line), false, List<PStmt>())))
     let statements = _substituteNames(_renameMatchPatterns(renamed.statements, fresh.suffix), parameterNames)
-    ret _Expansion(
-        fresh.counter, concat(prologue, statements),
+    ret _Expansion(fresh.counter, concat(prologue, statements),
         _substituteNames(_renameMatchPatterns(value, fresh.suffix), parameterNames))
 
   ret match(target.fBody, call.parameter)
@@ -339,12 +333,9 @@ fun _tryInlineCallAtStmt(statement: PStmt, catalog: Dict<String, PsFun>, current
 
   fun inlined(call: PeCall, target: PsFun): _Statements|None
     ret match(_inlineFunctionCall(call, target, statement.psLine, counter))
-      (expansion: _Expansion) => _Statements(
-          expansion.counter,
-          listOf(
-              wrapped(
-                  isEmpty(expansion.statements) ? expansion.value
-                      : PeBlock(statement.psLine, expansion.statements, expansion.value, ""))))
+      (expansion: _Expansion) => _Statements(expansion.counter,
+          listOf(wrapped(isEmpty(expansion.statements) ? expansion.value
+              : PeBlock(statement.psLine, expansion.statements, expansion.value, ""))))
       () => None
 
   ret match(value)
@@ -384,8 +375,8 @@ fun _inlineLetBound(body: PExpr, parameters: List<PStmt>, arguments: List<PExpr>
 
   let renames = foldExpr(body, boundLet, noExpressions, Set(map(parameters, stmtName)))
       |> (bound) => fold(bound, Dict<String, String>(), (acc, name) => put(acc, name, name + fresh.suffix))
-  let renamed = rwExpr(
-      body, Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+  let renamed = rwExpr(body,
+      Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
       |> (expression) => _renameMatchPatterns(expression, fresh.suffix)
 
   # The let takes the parameter's declared type — for a specialisation, the
@@ -400,10 +391,8 @@ fun _inlineLetBound(body: PExpr, parameters: List<PStmt>, arguments: List<PExpr>
 
   fun parameterLet(acc: List<PStmt>|None, parameter: PStmt, argument: PExpr): List<PStmt>|None
     ret match(acc, bindType(parameter, argument))
-      (lets: List<PStmt>, bound: Spec) => append(
-          lets,
-          PsLet(
-              argument.peLine, stmtName(parameter) + fresh.suffix, List(), List(), bound, argument, "", List(),
+      (lets: List<PStmt>, bound: Spec) => append(lets,
+          PsLet(argument.peLine, stmtName(parameter) + fresh.suffix, List(), List(), bound, argument, "", List(),
               inventedAt(argument.peLine), false, None))
       () => None
 
@@ -478,8 +467,8 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
     let rest = dropOne(acc.rest)
     let uses = fold(rest, 0, (count, other) => count + _countNameRefs(other, stmtName(statement)))
     ret match(statement)
-      (variable: PsLet(lDefault = lambda: PeLambda)) if uses == 1 => (
-          singles = put(acc.singles, variable.lName, lambda), rest = rest)
+      (variable: PsLet(lDefault = lambda: PeLambda)) if uses == 1 => (singles = put(acc.singles, variable.lName,
+          lambda), rest = rest)
       () => (singles = acc.singles, rest = rest)
 
   let singles = fold(statements, (singles = Dict<String, PeLambda>(), rest = statements), single).singles
@@ -507,13 +496,13 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
   # pipeline makes one block per stage (#119).
   fun reduced(counter: Int, scope: Resolver, node: PExpr): (s: Int, r: PExpr|None)
     ret match(node)
-      (block: PeBlock) if any(block.blockStmts, _bindsLambda) => _betaReduceExpressions(
-          _blockAsStatements(block), catalog, resolver, counter)
+      (block: PeBlock) if any(block.blockStmts, _bindsLambda) => _betaReduceExpressions(_blockAsStatements(block),
+          catalog, resolver, counter)
           |> (out) => (s = out.counter, r = _blockFromStatements(block, out.statements))
-      (:PeCall(function = lambda: PeLambda, parameter = arguments: PeTuple)) => applied(
-          counter, _betaReduceLambda(lambda, map(arguments.exprs, (entry) => entry.tupValue), counter))
-      (:PeCall(function = name: PeName, parameter = arguments: PeTuple)) => named(
-          counter, name.refName, map(arguments.exprs, (entry) => entry.tupValue), scope)
+      (:PeCall(function = lambda: PeLambda, parameter = arguments: PeTuple)) => applied(counter,
+          _betaReduceLambda(lambda, map(arguments.exprs, (entry) => entry.tupValue), counter))
+      (:PeCall(function = name: PeName, parameter = arguments: PeTuple)) => named(counter, name.refName,
+          map(arguments.exprs, (entry) => entry.tupValue), scope)
       () => (s = counter, r = None)
 
   let walked = walkStmts(statements, resolver, counter, Walk<Int>(reduced, wkNoStmt<Int>, wkNoSpec<Int>))
@@ -521,10 +510,8 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
   # A let whose lambda was inlined at its one use is dead: no other statement
   # refers to it.
   fun others(name: String, skip: Int): Int
-    ret fold(
-        walked.x, (index = 0, count = 0),
-        (acc, other) => (
-            index = acc.index + 1,
+    ret fold(walked.x, (index = 0, count = 0),
+        (acc, other) => (index = acc.index + 1,
             count = acc.index == skip ? acc.count : acc.count + _countNameRefs(other, name))).count
 
   fun live(acc: (index: Int, kept: List<PStmt>), statement: PStmt): (index: Int, kept: List<PStmt>)
@@ -554,8 +541,8 @@ fun _flattenBlockValues(statements: List<PStmt>): List<PStmt>
 fun [tail] _mergedBlock(block: PeBlock, merged: List<PStmt>, value: PExpr, changed: Bool): PExpr|None
   ret match(value)
     (inner: PeBlock) => _mergedBlock(block, concat(merged, inner.blockStmts), inner.blockValue, true)
-    (conversion: PeConvert(convInner = inner: PeBlock)) => _mergedBlock(
-        block, concat(merged, inner.blockStmts), with conversion(convInner = inner.blockValue), true)
+    (conversion: PeConvert(convInner = inner: PeBlock)) => _mergedBlock(block, concat(merged, inner.blockStmts),
+        with conversion(convInner = inner.blockValue), true)
     () if changed => with block(blockStmts = merged, blockValue = value)
     () => None
 
@@ -628,8 +615,7 @@ fun freeRefs(function: PsFun, alsoExclude: Set<String>): Set<String>
         (name: PeName) if !contains(exclude, name.refName) => (s = add(names, name.refName), r = None)
         () => (s = names, r = None)
 
-    ret walkExpr(
-        body, emptyResolver, Set<String>(),
+    ret walkExpr(body, emptyResolver, Set<String>(),
         Walk<Set<String>>(referenced, wkNoStmt<Set<String>>, wkNoSpec<Set<String>>)).s
 
   ret match(function.fBody)
@@ -656,8 +642,7 @@ fun classDeclaresNestedFns(declaration: PsClass): Bool
 fun _toLetLambda(function: PsFun): PStmt
   let callable = funType(function)
   ret match(function.fBody)
-    (body: PExpr) => PsLet(
-        function.psLine, function.fName, List(), List(), callable,
+    (body: PExpr) => PsLet(function.psLine, function.fName, List(), List(), callable,
         PeLambda(function.psLine, function.fParams, body, callable), "", List(), inventedAt(function.psLine), false,
         function.fImports)
     () => function
@@ -688,8 +673,7 @@ fun _throughThis(thisTarget: Dict<String, String>): Walk<Bool>
   fun redirected(state: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
     ret match(node)
       (name: PeName) => match(get(thisTarget, name.refName))
-        (target: String) => (
-            s = state,
+        (target: String) => (s = state,
             r = PeDot(name.peLine, with name(refName = "this", refTypeParams = List(), penTrait = None), target))
         () => (s = state, r = None)
       () => (s = state, r = None)
@@ -735,19 +719,15 @@ fun _coalesceMutualScc(members: List<PsFun>, outerVarTypes: Dict<String, Spec>, 
   # Every outer variable any member reads, in CAPTURED-name order: it becomes
   # the class's field order and its construction's argument order, so it must
   # be a function of what is captured, not of the order members are visited.
-  let captures = sort(
-      fold(
-          members, Set<String>(),
-          (acc, member) => union(acc, filter(freeRefs(member, siblingNames), (name) => contains(outerVarTypes, name)))))
+  let captures = sort(fold(members, Set<String>(),
+      (acc, member) => union(acc, filter(freeRefs(member, siblingNames), (name) => contains(outerVarTypes, name)))))
   # Each method takes a class-unique name, so its symbol cannot collide with
   # the let that keeps the original name in the host's body.
-  let methodRenames = fold(
-      members, Dict<String, String>(),
+  let methodRenames = fold(members, Dict<String, String>(),
       (acc, member) => put(acc, member.fName, $"$mut::{member.fName}@{hash}{specSuffix}"))
   # A captured `this` is a field like any other, but not one named `this`:
   # that name is taken in every method of the class made here.
-  let thisTarget = fold(
-      keys(methodRenames),
+  let thisTarget = fold(keys(methodRenames),
       fold(captures, Dict<String, String>(), (acc, name) => put(acc, name, capturedFieldName(name, line))),
       (acc, name) => put(acc, name, get(methodRenames, name) ?? name))
 
@@ -764,36 +744,29 @@ fun _coalesceMutualScc(members: List<PsFun>, outerVarTypes: Dict<String, Spec>, 
 
   fun field(acc: List<PStmt>, name: String): List<PStmt>
     ret match(get(outerVarTypes, name))
-      (captured: Spec) => append(
-          acc,
-          PsLet(
-              line, capturedFieldName(name, line), List(), List(), captured, None, "", List(), inventedAt(line), false,
-              List<PStmt>()))
+      (captured: Spec) => append(acc,
+          PsLet(line, capturedFieldName(name, line), List(), List(), captured, None, "", List(), inventedAt(line),
+              false, List<PStmt>()))
       () => acc
 
   let className = $"$mutual::class@{hash}{specSuffix}"
-  let parameter = PsDestructure(
-      line, "_", List(), STuple(line, fold(captures, List<SEntry>(), entry)), fold(captures, List<PStmt>(), field),
-      None, false)
-  let declaration = PsClass(
-      line, className, listOf(PAttr("final", PeInt(line, 1, 32))), List(), parameter, List(), List(),
-      map(members, method), false, inventedAt(line), List<Spec>(), List<Slot>(), List<PStmt>())
+  let parameter = PsDestructure(line, "_", List(), STuple(line, fold(captures, List<SEntry>(), entry)),
+      fold(captures, List<PStmt>(), field), None, false)
+  let declaration = PsClass(line, className, listOf(PAttr("final", PeInt(line, 1, 32))), List(), parameter, List(),
+      List(), map(members, method), false, inventedAt(line), List<Spec>(), List<Slot>(), List<PStmt>())
   # One shared instance, then one let per method: the closure object's
   # identity is stable across cross-method calls, and it is one allocation.
   let sharedName = $"$mutual::shared@{hash}{specSuffix}"
   let classType = SClass(line, className, List())
-  let arguments = map(
-      captures, (name) => madeEntry(capturedFieldName(name, line), false, PeName(line, name, List(), None)))
-  let shared = PsLet(
-      line, sharedName, List(), List(), classType, PeNew(line, classType, PeTuple(line, arguments)), "", List(),
-      inventedAt(line), false, List<PStmt>())
+  let arguments = map(captures,
+      (name) => madeEntry(capturedFieldName(name, line), false, PeName(line, name, List(), None)))
+  let shared = PsLet(line, sharedName, List(), List(), classType, PeNew(line, classType, PeTuple(line, arguments)), "",
+      List(), inventedAt(line), false, List<PStmt>())
 
   fun exposed(acc: List<PStmt>, member: PsFun): List<PStmt>
     let read = PeDot(line, PeName(line, sharedName, List(), None), get(methodRenames, member.fName) ?? member.fName)
-    ret append(
-        acc,
-        PsLet(
-            line, member.fName, List(), List(), funType(member), read, "", List(), inventedAt(line), false,
+    ret append(acc,
+        PsLet(line, member.fName, List(), List(), funType(member), read, "", List(), inventedAt(line), false,
             List<PStmt>()))
 
   ret (declaration = declaration, lets = fold(members, append(List<PStmt>(), shared), exposed))
@@ -845,8 +818,8 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
       (variable: PsLet) => add(names, variable.lName)
       () => names
 
-  let outerVarNames = fold(
-      body.blockStmts, union(Set(map(flattenParams(function.fParams), stmtName)), keys(enclosing)), letName)
+  let outerVarNames = fold(body.blockStmts, union(Set(map(flattenParams(function.fParams), stmtName)), keys(enclosing)),
+      letName)
   let siblingNames = Set(map(nested, (one) => one.fName))
   # A helper hoisted to CLASS scope becomes a new own method, so it takes the
   # suffix the class's own methods carry: without it every instantiation's
@@ -857,14 +830,11 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
     () => match(thisType)
       (:Spec) => _memberSpecializationSuffix(function.fName)
       () => _specializationSuffix(function.fName)
-  let siblingCalls = fold(
-      nested, Dict<String, List<String>>(),
+  let siblingCalls = fold(nested, Dict<String, List<String>>(),
       (acc, one) => put(acc, one.fName, sort(filter(freeRefs(one, Set()), (name) => contains(siblingNames, name)))))
   # Direct captures: a free reference to the host's parameters or lets.
-  let directCaptures = Set(
-      map(
-          filter(nested, (one) => any(freeRefs(one, siblingNames), (name) => contains(outerVarNames, name))),
-          (one) => one.fName))
+  let directCaptures = Set(map(filter(nested,
+      (one) => any(freeRefs(one, siblingNames), (name) => contains(outerVarNames, name))), (one) => one.fName))
   # Inside a class member every helper that needs no closure goes to CLASS
   # scope, not just those naming `this`: a member has the class's TYPE
   # PARAMETERS in scope as well as its receiver, and a helper using one would
@@ -882,11 +852,9 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
   fun needing(direct: Set<String>): Set<String>
     fun settled(needy: Set<String>, scc: List<String>): Set<String>
       let own = Set(scc)
-      let needs = any(
-          scc,
+      let needs = any(scc,
           (name) => contains(direct, name)
-              || any(
-                  get(siblingCalls, name) ?? List<String>(),
+              || any(get(siblingCalls, name) ?? List<String>(),
                   (callee) => !contains(own, callee) && contains(needy, callee)))
       ret needs ? union(needy, own) : needy
 
@@ -917,30 +885,26 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
   let toMember = fold(sccs, Dict<String, String>(), member)
   let statements = isEmpty(toMember) ? body.blockStmts : _rewriteForClassMethod(body.blockStmts, toMember)
   let nestedByName = fold(_nestedFunctions(statements), Dict<String, PsFun>(), (acc, one) => put(acc, one.fName, one))
-  let sccOf = fold(
-      sccs, Dict<String, List<String>>(), (acc, scc) => fold(scc, acc, (inner, name) => put(inner, name, scc)))
+  let sccOf = fold(sccs, Dict<String, List<String>>(),
+      (acc, scc) => fold(scc, acc, (inner, name) => put(inner, name, scc)))
   # What a closure-bound helper's own nested functions see from out here:
   # every variable in scope at this level, and the helpers beside it that
   # become closures. `this` is not passed down: a helper reaching it goes to
   # class scope by the route above.
-  let innerEnv = fold(
-      _nestedFunctions(statements), remove(outerVarTypes, "this"),
+  let innerEnv = fold(_nestedFunctions(statements), remove(outerVarTypes, "this"),
       (acc, one) => contains(needsClosure, one.fName) ? put(acc, one.fName, funType(one)) : acc)
 
   fun hoistInside(acc: _Hoisting, one: PsFun): (acc: _Hoisting, function: PsFun)
     let out = _hoistOneFunction(one, thisType, innerEnv, suffix)
-    ret (
-        acc = with acc(
-            hoisted = concat(acc.hoisted, out.hoisted), classHoisted = concat(acc.classHoisted, out.classHoisted)),
-        function = out.function)
+    ret (acc = with acc(hoisted = concat(acc.hoisted, out.hoisted),
+        classHoisted = concat(acc.classHoisted, out.classHoisted)), function = out.function)
 
   fun toGlobal(acc: _Hoisting, one: PsFun): _Hoisting
     # The function loses its host's lexical trait scope, so the host's
     # `where` becomes explicit on it.
     let moved = with one(fWheres = function.fWheres, fNested = false)
     if suffix != "" && !endsWith(one.fName, suffix)
-      ret with acc(
-          renames = put(acc.renames, one.fName, one.fName + suffix),
+      ret with acc(renames = put(acc.renames, one.fName, one.fName + suffix),
           hoisted = append(acc.hoisted, with moved(fName = one.fName + suffix)))
     ret with acc(hoisted = append(acc.hoisted, moved))
 
@@ -948,22 +912,18 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
   # `where`, the clause its host was resolved against. Nor is its name a
   # rename: the redirect above already rewrote every reference.
   fun toClass(acc: _Hoisting, one: PsFun): _Hoisting
-    ret with acc(
-        classHoisted = append(
-            acc.classHoisted,
-            with one(fName = get(toMember, one.fName) ?? one.fName, fWheres = List(), fNested = false)))
+    ret with acc(classHoisted = append(acc.classHoisted,
+        with one(fName = get(toMember, one.fName) ?? one.fName, fWheres = List(), fNested = false)))
 
   fun closures(acc: _Hoisting, members: List<PsFun>): _Hoisting
-    let inside = fold(
-        members, (acc = acc, functions = List<PsFun>()),
+    let inside = fold(members, (acc = acc, functions = List<PsFun>()),
         (state, one) => hoistInside(state.acc, one)
             |> (out) => (acc = out.acc, functions = append(state.functions, out.function)))
     ret match(head(inside.functions))
-      (only: PsFun) if !sizeAtLeast(inside.functions, 2) => with inside.acc(
-          body = append(inside.acc.body, _toLetLambda(only)))
+      (only: PsFun) if !sizeAtLeast(inside.functions, 2) => with inside.acc(body = append(inside.acc.body,
+          _toLetLambda(only)))
       () => _coalesceMutualScc(inside.functions, outerVarTypes, siblingNames, suffix)
-          |> (coalesced) => with inside.acc(
-              body = concat(inside.acc.body, coalesced.lets),
+          |> (coalesced) => with inside.acc(body = concat(inside.acc.body, coalesced.lets),
               hoisted = append(inside.acc.hoisted, coalesced.declaration))
 
   fun group(acc: _Hoisting, scc: List<String>): _Hoisting
@@ -1012,10 +972,9 @@ fun _hoistOneFunction(function: PsFun, thisType: Spec|None, enclosing: Dict<Stri
     # _hoistFromBody redirected the body STATEMENTS before it decided
     # anything; the block VALUE behind them takes the same redirect here.
     let value = isEmpty(result.toMember) ? body.blockValue : _rewriteForClassMethod(body.blockValue, result.toMember)
-    let rebuilt = with body(
-        blockStmts = _withRenames(result.body, result.renames), blockValue = _withRenames(value, result.renames))
-    ret (
-        function = with function(fBody = rebuilt), hoisted = _withRenames(result.hoisted, result.renames),
+    let rebuilt = with body(blockStmts = _withRenames(result.body, result.renames),
+        blockValue = _withRenames(value, result.renames))
+    ret (function = with function(fBody = rebuilt), hoisted = _withRenames(result.hoisted, result.renames),
         classHoisted = _withRenames(result.classHoisted, result.renames))
 
   ret match(function.fBody)
@@ -1040,8 +999,8 @@ fun [tail] _classRounds(pending: List<PStmt>, receiver: Spec, members: List<PStm
   fun hoistedMember(acc: _ClassRound, member: PStmt): _ClassRound
     ret match(member)
       (function: PsFun(fBody = :PeBlock)) => _hoistOneFunction(function, receiver, Dict(), None)
-          |> (out) => _ClassRound(
-              append(acc.members, out.function), concat(acc.hoisted, out.hoisted), concat(acc.added, out.classHoisted))
+          |> (out) => _ClassRound(append(acc.members, out.function), concat(acc.hoisted, out.hoisted),
+              concat(acc.added, out.classHoisted))
       () => with acc(members = append(acc.members, member))
 
   let round = fold(pending, _ClassRound(members, hoisted, List()), hoistedMember)

@@ -554,8 +554,8 @@ fun [tail] _bindPipeLoop(lhs: PExpr, lr: PLine, ps: Ps): (v: PExpr|PFail, rest: 
     # A stage has ONE hole for the piped value to fill (__pipe_stage).
     (rhs: PExpr) => op == "|>" && placeholderCount(rhs) > 1
         ? (_failAt("at most one `_` placeholder per pipeline stage", rhs.peLine), r.rest)
-        : _bindPipeLoop(
-            op == "|>" ? PePipe(rhs.peLine, lhs, rhs) : foldBinary("?>", _lineAt(ps), lhs, rhs, lr), lr, r.rest)
+        : _bindPipeLoop(op == "|>" ? PePipe(rhs.peLine, lhs, rhs) : foldBinary("?>", _lineAt(ps), lhs, rhs, lr), lr,
+            r.rest)
 
 # `L is R` / `L !is R` => match(L) (_: R) => Bool ; () => Bool — no Is node.
 fun _parseIs(ps: Ps): (v: PExpr|PFail, rest: Ps)
@@ -594,8 +594,8 @@ fun _parseIsTail(lhs: PExpr, ps: Ps): (v: PExpr|PFail, rest: Ps)
 fun _isDesugar(lhs: PExpr, neg: Bool, ty: Spec|None)
   let lr = lhs.peLine
   # Two arms: the typed one, then the catch-all — match order is semantics.
-  let arms = listOf(
-      PArm(typedPattern("", ty, lr), PeBool(lr, !neg), None, lr), PArm(wildcard(lr), PeBool(lr, neg), None, lr))
+  let arms = listOf(PArm(typedPattern("", ty, lr), PeBool(lr, !neg), None, lr),
+      PArm(wildcard(lr), PeBool(lr, neg), None, lr))
   ret PeMatch(lr, lhs, arms)
 
 # One left-associative binary level over an op set: builds the `` `op` ``
@@ -754,8 +754,8 @@ fun _interpTerm(t: Token, lr: PLine, ps: Ps): (v: PExpr|PFail, rest: Ps)
   let sp = SplitCtx(slice(lexeme, 2, length(lexeme) - 1), t, ps.srcFile)
   ret match(_splitLoop(sp, 0, List(), ""))
     (f: PFail) => (f, _bump(ps))
-    (parts: List<PInterpPart>) => (
-        _anySlot(parts) ? PeInterp(lr, parts, lexeme) : PeStr(lr, _allText(parts), lexeme), _bump(ps))
+    (parts: List<PInterpPart>) => (_anySlot(parts) ? PeInterp(lr, parts, lexeme) : PeStr(lr, _allText(parts), lexeme),
+        _bump(ps))
 
 # The body being split, the token it came from (its line and column), and the
 # file, for the slots' own tokens.
@@ -776,8 +776,8 @@ fun _allText(ps: List<PInterpPart>)
 fun _bodyCol(sp: SplitCtx, at: Int) => sp.scTok.col + 2 + countChars(sp.scBody, 0, at, 0)
 
 # `len` is how many characters the failure marks, from body byte `at`.
-fun _failAtBody(sp: SplitCtx, at: Int, len: Int, msg: String) => PFail(
-    true, msg, sp.scTok.line, _bodyCol(sp, at), len, List())
+fun _failAtBody(sp: SplitCtx, at: Int, len: Int, msg: String) => PFail(true, msg, sp.scTok.line, _bodyCol(sp, at), len,
+    List())
 
 fun [tail] _splitLoop(sp: SplitCtx, i: Int, parts: List<PInterpPart>, raw: String): List<PInterpPart>|PFail
   let body = sp.scBody
@@ -869,10 +869,8 @@ fun _readSlot(sp: SplitCtx, i: Int, close: Int): SlotRead|PFail
   let spec: String|None = comma < 0 ? None : specU.uText
   ret match(_parseSlot(sp, text, i + 1))
     (f: PFail) => f
-    (x: PExpr) => SlotRead(
-        PipSlot(
-            x, spec, trim(text),
-            PLine(sp.scFile, sp.scTok.line, _bodyCol(sp, i), countChars(sp.scBody, i, close + 1, 0))), close)
+    (x: PExpr) => SlotRead(PipSlot(x, spec, trim(text),
+        PLine(sp.scFile, sp.scTok.line, _bodyCol(sp, i), countChars(sp.scBody, i, close + 1, 0))), close)
 
 # The index of the comma that starts a slot's spec — the first `,` outside
 # brackets and literals — or -1. An expression has no unbracketed comma of
@@ -896,12 +894,11 @@ fun [tail] _specComma(slot: String, i: Int, depth: Int): Int
 # first character sits at, and every token moves there.
 fun _parseSlot(sp: SplitCtx, text: String, at: Int): PExpr|PFail
   let col0 = _bodyCol(sp, at)
-  let toks = map(
-      tokenize(text), (tk) => with tk(indent = sp.scTok.indent, line = sp.scTok.line, col = col0 + tk.col - 1))
+  let toks = map(tokenize(text),
+      (tk) => with tk(indent = sp.scTok.indent, line = sp.scTok.line, col = col0 + tk.col - 1))
   ret match(_nestedInterp(toks))
-    (n: Token) => PFail(
-        true, "an interpolated string inside an interpolation slot — bind it with `let` first", n.line, n.col,
-        tokenLength(n), List())
+    (n: Token) => PFail(true, "an interpolated string inside an interpolation slot — bind it with `let` first",
+        n.line, n.col, tokenLength(n), List())
     () => _parseSlotTokens(sp, toks)
 
 fun [tail] _nestedInterp(toks: List<Token>): Token|None
@@ -917,8 +914,7 @@ fun _parseSlotTokens(sp: SplitCtx, toks: List<Token>): PExpr|PFail
     (f: PFail) => f.hard ? f
         : with f(hard = true, msg = "could not parse the interpolation slot as one expression", later = List())
     (x: PExpr) => _isEof(_peek(r.rest)) ? x
-        : PFail(
-            true, "could not parse the interpolation slot as one expression", _peek(r.rest).line, _peek(r.rest).col,
+        : PFail(true, "could not parse the interpolation slot as one expression", _peek(r.rest).line, _peek(r.rest).col,
             tokenLength(_peek(r.rest)), List())
 
 # A char literal is its codepoint as a 32-bit integer (exactly one scalar).
@@ -1209,8 +1205,8 @@ fun _parseTypedPattern(name: String, lr: PLine, nameAt: PLine, ps: Ps): (v: PPat
       ?> (ty: Spec, rest: Ps) =>
           !_atSym(rest, "(") ? _parseMaybeCompared(PPattern(name, ty, lr, nameAt, List(), List(), None), rest)
           : _parseEntries(_bump(rest))
-              ?> (es: List<PField>, rest2: Ps) => _parseMaybeCompared(
-                  PPattern(name, ty, lr, nameAt, List(), es, None), rest2)
+              ?> (es: List<PField>, rest2: Ps) => _parseMaybeCompared(PPattern(name, ty, lr, nameAt, List(), es, None),
+                  rest2)
 
 fun _parseMaybeCompared(p: PPattern, ps: Ps): (v: PPattern|PFail, rest: Ps)
   ret _atSym(ps, "*") ? _parseCompared(p, _bump(ps)) : (p, ps)
@@ -1322,8 +1318,8 @@ fun bareOf(name: String)
 # Nothing), mirroring __to_function / __to_function_oneliner.
 
 # Re-fence back to the enclosing block after a nested one.
-fun _blockExit(inner: Ps, outer: Ps) => Ps(
-    inner.ts, outer.fline, outer.findent, outer.srcFile, outer.depth, outer.endsAtCloser)
+fun _blockExit(inner: Ps, outer: Ps) => Ps(inner.ts, outer.fline, outer.findent, outer.srcFile, outer.depth,
+    outer.endsAtCloser)
 
 # ERROR RECOVERY. A statement that fails — or parses but leaves tokens in its
 # block — is recorded and SKIPPED: parsing resumes at the next statement, the
@@ -1348,8 +1344,7 @@ fun [tail] _stmtsLoop(ps: Ps, acc: List<PStmt>, errs: List<PFail>): (v: List<PSt
   ret match(s.v)
     (f: PFail) => _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))
     (st: PStmt) => !_isEof(_peek(s.rest))
-        ? _stmtsLoop(
-            _blockExit(_skipBlock(inner), ps), acc,
+        ? _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc,
             concat(errs, listOf(_hardFail("extra unexpected characters", s.rest))))
         : _stmtsLoop(_blockExit(s.rest, ps), append(acc, st), errs)
 
@@ -1503,8 +1498,8 @@ fun _parseDestructureInit(attrs: List<PAttr>, subs: List<PStmt>, ty: Spec|None, 
 
 # A destructuring let with an initialiser: the holder carries the value
 # (DestructureStatement.default_value), the targets destructure it.
-fun _destructureWith(attrs: List<PAttr>, subs: List<PStmt>, ty: Spec|None, value: PExpr, lr: PLine) => PsDestructure(
-    lr, "_", attrs, ty, subs, value)
+fun _destructureWith(attrs: List<PAttr>, subs: List<PStmt>, ty: Spec|None, value: PExpr, lr: PLine) => PsDestructure(lr,
+    "_", attrs, ty, subs, value)
 
 fun _parseLetTail(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List<PGen>, lr: PLine,
     ps: Ps): (v: PStmt|PFail, rest: Ps)
@@ -1552,16 +1547,13 @@ fun _parseFunBody(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List<PGe
     let e = _parseExpr(_bump(ps))
     ret match(e.v)
       (f: PFail) => (_harden(f, "invalid function statement"), e.rest)
-      (a: PExpr) => (
-          PsFun(
-              lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), PeBlock(lr, List(), a, ""), retTy, wl,
-              nameAt), e.rest)
+      (a: PExpr) => (PsFun(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), PeBlock(lr, List(), a, ""),
+          retTy, wl, nameAt), e.rest)
   let b = _parseStmts(ps, List())
   ret match(b.v)
     (f: PFail) => (f, b.rest)
-    (body: List<PStmt>) => (
-        PsFun(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), _funBlock(body, lr), retTy, wl, nameAt),
-        b.rest)
+    (body: List<PStmt>) => (PsFun(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), _funBlock(body, lr),
+        retTy, wl, nameAt), b.rest)
 
 # __to_function: a trailing ReturnStatement becomes the block VALUE; any other
 # ending gives a Nothing value; an EMPTY body means no body at all (interface
@@ -1597,10 +1589,8 @@ fun _parseInstanceWhere(attrs: List<PAttr>, gen: List<PGen>, pattern: Spec, lr: 
 fun _parseInstanceBody(attrs: List<PAttr>, gen: List<PGen>, pattern: Spec, wl: List<Spec>, lr: PLine,
     ps: Ps): (v: PStmt|PFail, rest: Ps)
   ret _parseStmts(ps, List())
-      ?> (body: List<PStmt>, rest: Ps) => (
-          PsTraitInstance(
-              lr, $"instance${hash6(lr.plFile, lr.plLine, lr.plCol)}", attrs, hasAttr(attrs, "ambient"), gen, pattern,
-              wl, body), rest)
+      ?> (body: List<PStmt>, rest: Ps) => (PsTraitInstance(lr, $"instance${hash6(lr.plFile, lr.plLine, lr.plCol)}",
+          attrs, hasAttr(attrs, "ambient"), gen, pattern, wl, body), rest)
 
 fun _parseClass(lr: PLine, ps: Ps, isInterface: Bool): (v: PStmt|PFail, rest: Ps)
   ret _parseMaybeAttributes(ps) ?> (al: List<PAttr>, rest: Ps) => _parseClassNamed(al, isInterface, lr, rest)
@@ -1623,8 +1613,8 @@ fun _parseClassParams(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List
 fun _parseClassParents(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List<PGen>, pars: List<PStmt>,
     isInterface: Bool, lr: PLine, ps: Ps): (v: PStmt|PFail, rest: Ps)
   ret _parseMaybeColonType(ps)
-      ?> (opt: Spec|None, rest: Ps) => _parseClassWhere(
-          attrs, name, nameAt, gen, pars, _parentList(opt), isInterface, lr, rest)
+      ?> (opt: Spec|None, rest: Ps) => _parseClassWhere(attrs, name, nameAt, gen, pars, _parentList(opt), isInterface,
+          lr, rest)
 
 fun _parentList(opt: Spec|None)
   ret match(opt)
@@ -1634,15 +1624,14 @@ fun _parentList(opt: Spec|None)
 fun _parseClassWhere(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List<PGen>, pars: List<PStmt>,
     parents: List<Spec>, isInterface: Bool, lr: PLine, ps: Ps): (v: PStmt|PFail, rest: Ps)
   ret _parseMaybeWhere(ps)
-      ?> (wl: List<Spec>, rest: Ps) => _parseClassBody(
-          attrs, name, nameAt, gen, pars, parents, wl, isInterface, lr, rest)
+      ?> (wl: List<Spec>, rest: Ps) => _parseClassBody(attrs, name, nameAt, gen, pars, parents, wl, isInterface, lr,
+          rest)
 
 fun _parseClassBody(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List<PGen>, pars: List<PStmt>,
     parents: List<Spec>, wl: List<Spec>, isInterface: Bool, lr: PLine, ps: Ps): (v: PStmt|PFail, rest: Ps)
   ret _parseStmts(ps, List())
-      ?> (body: List<PStmt>, rest: Ps) => (
-          PsClass(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), parents, wl, body, isInterface, nameAt),
-          rest)
+      ?> (body: List<PStmt>, rest: Ps) => (PsClass(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), parents,
+          wl, body, isInterface, nameAt), rest)
 
 # Attributes come BEFORE the name, exactly as parseClass takes them:
 # `enum [hashed] Foo`. Enums carried none until now, which is why `[mutable]`
@@ -1667,8 +1656,8 @@ fun _parseEnumParams(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List<
 fun _parseEnumVariants(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List<PGen>, hasParams: Bool,
     pars: List<PStmt>, lr: PLine, ps: Ps): (v: PStmt|PFail, rest: Ps)
   ret _parseVariantList(ps, List())
-      ?> (vl: List<PStmt>, rest: Ps) => (
-          PsEnum(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), vl, hasParams, nameAt), rest)
+      ?> (vl: List<PStmt>, rest: Ps) => (PsEnum(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr), vl,
+          hasParams, nameAt), rest)
 
 # Variants recover exactly as statements do (see parseStmts).
 fun _parseVariantList(ps: Ps, acc: List<PStmt>): (v: List<PStmt>|PFail, rest: Ps)
@@ -1685,8 +1674,7 @@ fun [tail] _variantsLoop(ps: Ps, acc: List<PStmt>, errs: List<PFail>): (v: List<
   ret match(v.v)
     (f: PFail) => _variantsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))
     (st: PStmt) => !_isEof(_peek(v.rest))
-        ? _variantsLoop(
-            _blockExit(_skipBlock(inner), ps), acc,
+        ? _variantsLoop(_blockExit(_skipBlock(inner), ps), acc,
             concat(errs, listOf(_hardFail("extra unexpected characters", v.rest))))
         : _variantsLoop(_blockExit(v.rest, ps), append(acc, st), errs)
 
@@ -1735,10 +1723,8 @@ fun _membersViolations(ms: List<PStmt>, b: List<PFail>): List<PFail>
 fun _memberViolation(b: List<PFail>, m: PStmt): List<PFail>
   ret match(m)
     (f: PsFun) => !isEmpty(f.fWheres)
-        ? append(
-            b,
-            PFail(
-                true, "a member function declares no `where` clause — constraints belong on the class or instance",
+        ? append(b,
+            PFail(true, "a member function declares no `where` clause — constraints belong on the class or instance",
                 f.psLine.plLine, f.psLine.plCol, f.psLine.plLen, List()))
         : b
     (o: PStmt) => b

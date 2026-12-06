@@ -36,10 +36,9 @@ class [final] _Coalesced(removed: Set<Int>, renames: Dict<Int, List<_Rename>>, d
 fun _coalesceCopies(function: CgFunction): CgFunction
   let ops = function.fnOps
   # Read counts; saved_vars count as reads.
-  let reads = fold(
-      ops, Dict<String, Int>(),
-      (counts, op) => fold(
-          values(op.opSavedVars), fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount), countLocal))
+  let reads = fold(ops, Dict<String, Int>(),
+      (counts, op) => fold(values(op.opSavedVars), fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount),
+          countLocal))
 
   fun named(param: RParam, name: String): Bool
     ret match(param)
@@ -62,8 +61,8 @@ fun _coalesceCopies(function: CgFunction): CgFunction
   # definition renamed to write T, and the copy goes.
   fun coalesce(done: _Coalesced, index: Int, op: Op): _Coalesced
     ret match(op)
-      (:OpMove(moveKeep = *false, moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) => copy(
-          done, index, target, source.name)
+      (:OpMove(moveKeep = *false, moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) => copy(done,
+          index, target, source.name)
       () => done
 
   fun copy(done: _Coalesced, index: Int, target: RpStackVar, source: String): _Coalesced
@@ -72,8 +71,7 @@ fun _coalesceCopies(function: CgFunction): CgFunction
     if countOf(done.definitions, source) != 1 || countOf(reads, source) != 1
       ret done
     ret match(definitionOf(source, target.name, index - 1))
-      (at: Int) => with done(
-          removed = add(done.removed, index),
+      (at: Int) => with done(removed = add(done.removed, index),
           renames = put(done.renames, at, prepend(_Rename(source, target), get(done.renames, at) ?? List())),
           definitions = bumpCount(done.definitions, target.name))
       () => done
@@ -99,10 +97,9 @@ fun _coalesceCopies(function: CgFunction): CgFunction
   # copy's SOURCE local.
   fun rebuilt(coalesced: _Coalesced): CgFunction
     fun renamed(op: Op, index: Int): Op
-      ret fold(
-          get(coalesced.renames, index) ?? List(), op,
-          (renaming, rename) => opReplaceParams(
-              renaming, (param) => named(param, rename.source) ? rename.target : param))
+      ret fold(get(coalesced.renames, index) ?? List(), op,
+          (renaming, rename) => opReplaceParams(renaming,
+              (param) => named(param, rename.source) ? rename.target : param))
 
     fun deadSource(dead: Set<String>, index: Int): Set<String>
       ret match(ops[index])
@@ -110,19 +107,15 @@ fun _coalesceCopies(function: CgFunction): CgFunction
             add(dead, source.name)
         () => dead
 
-    let kept = fold(
-        ops, (ops = Array<Op>(), index = 0),
-        (acc, op) => (
-            ops = contains(coalesced.removed, acc.index) ? acc.ops : push(acc.ops, renamed(op, acc.index)),
+    let kept = fold(ops, (ops = Array<Op>(), index = 0),
+        (acc, op) => (ops = contains(coalesced.removed, acc.index) ? acc.ops : push(acc.ops, renamed(op, acc.index)),
             index = acc.index + 1)).ops
     let dead = fold(coalesced.removed, Set<String>(), deadSource)
-    ret with function(
-        fnOps = kept,
-        fnStackVars = CgStruct(
-            filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(dead, field.fieldName))))
+    ret with function(fnOps = kept,
+        fnStackVars = CgStruct(filter(structFieldsOrEmpty(function.fnStackVars),
+            (field) => !contains(dead, field.fieldName))))
 
   let definitions = fold(ops, Dict<String, Int>(), (counts, op) => fold(opGetLiveVars(op).writes, counts, countLocal))
-  let coalesced = fold(
-      ops, (done = _Coalesced(Set(), Dict(), definitions), index = 0),
+  let coalesced = fold(ops, (done = _Coalesced(Set(), Dict(), definitions), index = 0),
       (acc, op) => (done = coalesce(acc.done, acc.index, op), index = acc.index + 1)).done
   ret isEmpty(coalesced.removed) ? function : rebuilt(coalesced)

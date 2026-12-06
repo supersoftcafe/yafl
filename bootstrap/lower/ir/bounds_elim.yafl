@@ -114,13 +114,11 @@ fun _singleDefs(ops: Array<Op>): Dict<String, _Definition>
       (phi: OpPhi) => _Join(phi)
       () => _Computed()
 
-  let counts = fold(
-      ops, Dict<String, Int>(),
+  let counts = fold(ops, Dict<String, Int>(),
       (acc, op) => fold(opGetLiveVars(op).writes, acc, (inner, written) => bumpCount(inner, stackVarName(written))))
-  let definitions = fold(
-      ops, Dict<String, _Definition>(),
-      (acc, op) => fold(
-          opGetLiveVars(op).writes, acc, (inner, written) => put(inner, stackVarName(written), definitionOf(op))))
+  let definitions = fold(ops, Dict<String, _Definition>(),
+      (acc, op) => fold(opGetLiveVars(op).writes, acc,
+          (inner, written) => put(inner, stackVarName(written), definitionOf(op))))
   ret fold(keys(counts), definitions, (kept, name) => countOf(counts, name) == 1 ? kept : remove(kept, name))
 
 
@@ -158,8 +156,8 @@ fun _resolve(param: RParam, definitions: Dict<String, _Definition>, visiting: Se
   ret match(param)
     (integer: RpInteger) => _Integer(integer.value, integer.precision)
     (read: RpObjectField) => _Field(_resolve(read.pointer, definitions, visiting), read.field)
-    (invoke: RpRuntimeInvoke(parameters = struct: RpNewStruct)) => _Invoke(
-        invoke.function, map(struct.values, (named) => _resolve(named.value, definitions, visiting)))
+    (invoke: RpRuntimeInvoke(parameters = struct: RpNewStruct)) => _Invoke(invoke.function,
+        map(struct.values, (named) => _resolve(named.value, definitions, visiting)))
     (invoke: RpRuntimeInvoke) => _Invoke(invoke.function, None)
     (read: RpStructField(structVal = base: RpStackVar)) => match(get(definitions, base.name))
       (:_Copy(source = struct: RpNewStruct)) => structField(read, struct)
@@ -174,8 +172,8 @@ fun _sourceIds(phi: OpPhi, definitions: Dict<String, _Definition>, visiting: Set
   if !exactly(phi.phiSources, 2)
     ret None
   ret match(head(phi.phiSources), head(dropOne(phi.phiSources)))
-    (first: OpPhiSource, second: OpPhiSource) => _Sources(
-        _resolve(first.sourceValue, definitions, visiting), _resolve(second.sourceValue, definitions, visiting))
+    (first: OpPhiSource, second: OpPhiSource) => _Sources(_resolve(first.sourceValue, definitions, visiting),
+        _resolve(second.sourceValue, definitions, visiting))
     () => None
 
 # `back` is int32_add(cycle, 1): the Phi named `name` counts up by one.
@@ -197,9 +195,8 @@ class [final] _Store(base: _Value, field: String, value: _Value)
 fun _fieldStores(ops: Array<Op>, definitions: Dict<String, _Definition>): Dict<(:_Value, :String), _Value>
   fun storeOf(op: Op): _Store|None
     ret match(op)
-      (move: OpMove(moveTarget = target: RpObjectField(index = :None))) => _Store(
-          _resolve(target.pointer, definitions, Set<String>()), target.field,
-          _resolve(move.moveSource, definitions, Set<String>()))
+      (move: OpMove(moveTarget = target: RpObjectField(index = :None))) => _Store(_resolve(target.pointer, definitions,
+          Set<String>()), target.field, _resolve(move.moveSource, definitions, Set<String>()))
       () => None
 
   fun counted(counts: Dict<(:_Value, :String), Int>, store: _Store): Dict<(:_Value, :String), Int>
@@ -208,8 +205,7 @@ fun _fieldStores(ops: Array<Op>, definitions: Dict<String, _Definition>): Dict<(
 
   let stores = fold(ops, List<_Store>(), (acc, op) => appendSome(acc, storeOf(op)))
   let counts = fold(stores, Dict<(:_Value, :String), Int>(), counted)
-  ret fold(
-      stores, Dict<(:_Value, :String), _Value>(),
+  ret fold(stores, Dict<(:_Value, :String), _Value>(),
       (acc, store) => (get(counts, (store.base, store.field)) ?? 0) == 1 && !(store.base is _Opaque)
           ? put(acc, (store.base, store.field), store.value)
           : acc)
@@ -259,8 +255,8 @@ fun _guardedBounds(ops: Array<Op>, region: _Region, labels: Dict<String, Int>,
 
   fun proved(acc: List<_Proof>, comparison: String, x: _Value, y: _Value, asWritten: Bool, truth: Bool): List<_Proof>
     ret match(x)
-      (induction: _Induction) if comparison == "int32_test_eq" && !truth && entryIsZero(induction.name) => prepend(
-          _Proof(x, y), acc)
+      (induction: _Induction) if comparison == "int32_test_eq" && !truth && entryIsZero(induction.name) =>
+          prepend(_Proof(x, y), acc)
       # lt is not symmetric: only i < n, as written.
       (:_Induction) if comparison == "int32_test_lt" && truth && asWritten => prepend(_Proof(x, y), acc)
       () => acc
@@ -274,8 +270,8 @@ fun _guardedBounds(ops: Array<Op>, region: _Region, labels: Dict<String, Int>,
   fun guarded(acc: List<_Proof>, op: Op, index: Int): List<_Proof>
     ret match(op)
       (jump: OpJumpIf) => match(_resolve(jump.jumpIfCondition, definitions, Set<String>()), bodyTruth(jump, index))
-        (condition: _Invoke(arguments = arguments: List<_Value>), truth: Bool) if exactly(arguments, 2) => compared(
-            acc, condition.function, arguments, truth)
+        (condition: _Invoke(arguments = arguments: List<_Value>), truth: Bool) if exactly(arguments, 2) => compared(acc,
+            condition.function, arguments, truth)
         () => acc
       () => acc
 
@@ -296,8 +292,7 @@ fun _eliminateInFunction(function: CgFunction): CgFunction
   let ops = function.fnOps
   let definitions = _singleDefs(ops)
   let stores = _fieldStores(ops, definitions)
-  let labels = fold(
-      ops, (labels = Dict<String, Int>(), index = 0),
+  let labels = fold(ops, (labels = Dict<String, Int>(), index = 0),
       (acc, op) => (labels = labelled(acc.labels, op, acc.index), index = acc.index + 1)).labels
 
   fun region(regions: List<_Region>, op: Op, index: Int): List<_Region>
@@ -307,8 +302,7 @@ fun _eliminateInFunction(function: CgFunction): CgFunction
         () => regions
       () => regions
 
-  let regions = fold(
-      ops, (regions = List<_Region>(), index = 0),
+  let regions = fold(ops, (regions = List<_Region>(), index = 0),
       (acc, op) => (regions = region(acc.regions, op, acc.index), index = acc.index + 1)).regions
   ret fold(regions, function, (current, each) => _flipInRegion(current, each, labels, definitions, stores))
 
@@ -354,16 +348,13 @@ fun _flipInRegion(function: CgFunction, region: _Region, labels: Dict<String, In
   fun rewritten(op: Op): Op
     ret match(op)
       (move: OpMove) => with move(moveSource = replaceParams(move.moveSource, flip))
-      (call: OpCall) => with call(
-          callFunction = replaceParams(call.callFunction, flip),
+      (call: OpCall) => with call(callFunction = replaceParams(call.callFunction, flip),
           callParameters = replaceParams(call.callParameters, flip))
       (returned: OpReturn) => with returned(returnValue = replaceParams(returned.returnValue, flip))
       (jump: OpJumpIf) => with jump(jumpIfCondition = replaceParams(jump.jumpIfCondition, flip))
-      (phi: OpPhi) => with phi(
-          phiSources = map(
-              phi.phiSources, (source) => with source(sourceValue = replaceParams(source.sourceValue, flip))))
+      (phi: OpPhi) => with phi(phiSources = map(phi.phiSources,
+          (source) => with source(sourceValue = replaceParams(source.sourceValue, flip))))
       () => op
 
-  ret with function(
-      fnOps = Array<Op>(
-          size(ops), (index: Int) => index >= region.low && index <= region.high ? rewritten(ops[index]) : ops[index]))
+  ret with function(fnOps = Array<Op>(size(ops),
+      (index: Int) => index >= region.low && index <= region.high ? rewritten(ops[index]) : ops[index]))

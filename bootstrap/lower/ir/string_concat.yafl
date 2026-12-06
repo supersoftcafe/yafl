@@ -64,8 +64,8 @@ fun flattenStringAppends(app: CgApp): CgApp
     # "count".
     fun flattened(invoke: RpRuntimeInvoke): _Spine|None
       ret match(invoke)
-        (:RpRuntimeInvoke(function = *_concatN, parameters = struct: RpNewStruct)) => _Spine(
-            map(dropOne(struct.values), (named) => named.value), List())
+        (:RpRuntimeInvoke(function = *_concatN, parameters = struct: RpNewStruct)) => _Spine(map(dropOne(struct.values),
+            (named) => named.value), List())
         () => None
 
     # Chase through single-read locals: an append chain in a fused body is
@@ -75,11 +75,11 @@ fun flattenStringAppends(app: CgApp): CgApp
     # stays a leaf operand.
     fun chased(param: RParam): _Spine
       ret match(param)
-        (local: RpStackVar) if countOf(reads, local.name) == 1 && !contains(anchored, local.name) => match(definition(
-            defs, local.name))
-          (source: RParam) if absorbable(source) => spine(source)
-              |> (inner) => with inner(taking = prepend(local.name, inner.taking))
-          () => _Spine(listOf(param), List())
+        (local: RpStackVar) if countOf(reads, local.name) == 1 && !contains(anchored, local.name) =>
+            match(definition(defs, local.name))
+              (source: RParam) if absorbable(source) => spine(source)
+                  |> (inner) => with inner(taking = prepend(local.name, inner.taking))
+              () => _Spine(listOf(param), List())
         () => _Spine(listOf(param), List())
 
     fun absorbable(source: RParam): Bool
@@ -110,8 +110,8 @@ fun flattenStringAppends(app: CgApp): CgApp
     # The absorbed names come from a SEPARATE pure walk over the original ops
     # (Python mutates a set inside the replacer): the replacer is
     # deterministic, so a root's spine yields the same taking-names in both.
-    let absorbed = fold(
-        function.fnOps, Set<String>(), (names, op) => fold(allParams(op), names, (acc, param) => match(folded(param))
+    let absorbed = fold(function.fnOps, Set<String>(),
+        (names, op) => fold(allParams(op), names, (acc, param) => match(folded(param))
           (found: _Spine) => fold(found.taking, acc, add)
           () => acc))
     let ops = map(function.fnOps, (op) => opReplaceParams(op, replaced))
@@ -127,10 +127,10 @@ class [final] _Append(left: RParam, right: RParam)
 # The (left, right) operands of a str_append invoke, when visible.
 fun _appendArgs(invoke: RpRuntimeInvoke): _Append|None
   ret match(invoke)
-    (:RpRuntimeInvoke(function = *_append, parameters = struct: RpNewStruct)) if exactly(struct.values, 2) => match(
-        head(struct.values), head(dropOne(struct.values)))
-      (left: RpNamedValue, right: RpNamedValue) => _Append(left.value, right.value)
-      () => None
+    (:RpRuntimeInvoke(function = *_append, parameters = struct: RpNewStruct)) if exactly(struct.values, 2) =>
+        match(head(struct.values), head(dropOne(struct.values)))
+          (left: RpNamedValue, right: RpNamedValue) => _Append(left.value, right.value)
+          () => None
     () => None
 
 fun _isAppend(param: RParam): Bool
@@ -143,11 +143,9 @@ fun _isAppend(param: RParam): Bool
 fun _concatOf(operands: List<RParam>): RParam
   if sizeAtLeast(operands, _runtimeCap + 1)
     ret _concatOf(prepend(_concatOf(take(operands, _runtimeCap)), drop(operands, _runtimeCap)))
-  let numbered = fold(
-      operands, (values = List<RpNamedValue>(), count = 0),
+  let numbered = fold(operands, (values = List<RpNamedValue>(), count = 0),
       (acc, operand) => (values = append(acc.values, RpNamedValue($"s{acc.count}", operand)), count = acc.count + 1))
   ret match(head(operands))
     (only: RParam) if numbered.count == 1 => only
-    () => RpRuntimeInvoke(
-        _concatN, RpNewStruct(prepend(RpNamedValue("count", RpInteger(numbered.count, 32)), numbered.values)),
-        CgStr(false))
+    () => RpRuntimeInvoke(_concatN,
+        RpNewStruct(prepend(RpNamedValue("count", RpInteger(numbered.count, 32)), numbered.values)), CgStr(false))

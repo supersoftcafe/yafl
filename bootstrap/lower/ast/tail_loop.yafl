@@ -64,34 +64,25 @@ fun _lowerBody(function: PsFun, body: PExpr, errors: Set<PErr>): (statement: PSt
   let total = walkExpr(ownBody, emptyResolver, 0, Walk<Int>(counted, wkNoStmt<Int>, wkNoSpec<Int>)).s
   let rewritten = _rewriteTail(body, name, 0)
   if total == 0
-    ret (
-        statement = function,
-        errors = add(
-            errors,
-            PErr(
-                function.psLine,
+    ret (statement = function,
+        errors = add(errors,
+            PErr(function.psLine,
                 "[tail] requires direct self-recursion, but this function never calls itself directly (mutual recursion between functions is not supported)")))
   if rewritten.count != total
-    ret (
-        statement = function,
-        errors = add(
-            errors,
-            PErr(
-                function.psLine,
+    ret (statement = function,
+        errors = add(errors,
+            PErr(function.psLine,
                 "[tail] function has a call to itself in a non-tail position; [tail] requires every self-call to be in tail position")))
   # The loop-carried parameters: references at the FUNCTION's line.
   let parameters = match(function.fParams)
-    (destructure: PsDestructure) => fold(
-        destructure.dTargets, List<PExpr>(),
+    (destructure: PsDestructure) => fold(destructure.dTargets, List<PExpr>(),
         (acc, target) => append(acc, PeName(function.psLine, stmtName(target), List(), None)))
     () => List<PExpr>()
   let line = body.peLine
   # Wrapped in a block: the later passes gate on the body being a block.
   let block = PeBlock(line, List(), PeLoop(line, rewritten.expression, parameters), "")
-  ret (
-      statement = with function(
-          fAttrs = filter(function.fAttrs, (attribute) => attribute.attrName != "tail"), fBody = block),
-      errors = errors)
+  ret (statement = with function(fAttrs = filter(function.fAttrs, (attribute) => attribute.attrName != "tail"),
+      fBody = block), errors = errors)
 
 # A call of the function itself. A member's reference to itself is
 # `this.<name>`: convergence rewrites every MEMBER-scoped name that way, so a
@@ -118,14 +109,13 @@ fun _rewriteTail(expression: PExpr, name: String, count: Int): (expression: PExp
   fun inBlock(block: PeBlock): (expression: PExpr, count: Int)
     let statements = _rewriteStatementTails(block.blockStmts, name, count)
     let value = _rewriteTail(block.blockValue, name, statements.count)
-    ret (
-        expression = with block(blockStmts = statements.statements, blockValue = value.expression), count = value.count)
+    ret (expression = with block(blockStmts = statements.statements, blockValue = value.expression),
+        count = value.count)
 
   fun inTernary(ternary: PeTernary): (expression: PExpr, count: Int)
     let whenTrue = _rewriteTail(ternary.trueResult, name, count)
     let whenFalse = _rewriteTail(ternary.falseResult, name, whenTrue.count)
-    ret (
-        expression = with ternary(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
+    ret (expression = with ternary(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
         count = whenFalse.count)
 
   fun inMatch(matched: PeMatch): (expression: PExpr, count: Int)
@@ -151,8 +141,7 @@ fun _rewriteStatementTails(statements: List<PStmt>, name: String, count: Int): (
   fun branched(acc: (statements: List<PStmt>, count: Int), branch: PsIf): (statements: List<PStmt>, count: Int)
     let whenTrue = _rewriteStatementTails(branch.ifTrue, name, acc.count)
     let whenFalse = _rewriteStatementTails(branch.ifFalse, name, whenTrue.count)
-    ret (
-        statements = append(acc.statements, with branch(ifTrue = whenTrue.statements, ifFalse = whenFalse.statements)),
+    ret (statements = append(acc.statements, with branch(ifTrue = whenTrue.statements, ifFalse = whenFalse.statements)),
         count = whenFalse.count)
 
   fun returned(acc: (statements: List<PStmt>, count: Int), exit: PsRet): (statements: List<PStmt>, count: Int)

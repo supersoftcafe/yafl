@@ -33,11 +33,11 @@ fun resolveConstantBranches(app: CgApp): (app: CgApp, decided: Bool)
       ret (function, false)
     let known = constantsOf(app, emptyState, function.fnOps)
     let env = ConstantsEnv(known.constants, Set<String>())
-    let walked = fold(
-        function.fnOps, (ops = Array<Op>(), decided = false), (acc, op) => match(op, decided(known.state, env, op))
-          (jump: OpJumpIf, holds: Bool) => (
-              ops = holds != jump.jumpIfInvert ? push(acc.ops, OpJump(Dict(), jump.jumpIfLabel)) : acc.ops,
-              decided = true)
+    let walked = fold(function.fnOps, (ops = Array<Op>(), decided = false),
+        (acc, op) => match(op, decided(known.state, env, op))
+          (jump: OpJumpIf, holds: Bool) => (ops = holds != jump.jumpIfInvert
+              ? push(acc.ops, OpJump(Dict(), jump.jumpIfLabel))
+              : acc.ops, decided = true)
           () => (ops = push(acc.ops, op), decided = acc.decided))
     if !walked.decided
       ret (function, false)
@@ -54,8 +54,7 @@ fun resolveConstantBranches(app: CgApp): (app: CgApp, decided: Bool)
         () => None
       () => None
 
-  let out = fold(
-      appFunctions(app), (functions = List<CgFunction>(), decided = false),
+  let out = fold(appFunctions(app), (functions = List<CgFunction>(), decided = false),
       (acc, function) => resolveFunction(function)
           |> (one) => (functions = append(acc.functions, one.function), decided = acc.decided || one.decided))
   ret out.decided ? (appWithFunctions(app, out.functions), true) : (app, false)

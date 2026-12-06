@@ -109,16 +109,15 @@ fun _typeSig(irType: CgType): String
 # published so subtypes extend it like any class and their fields resolve at
 # the right offsets.
 fun makeTaskForeignObject(): CgObject
-  ret CgObject(
-      "task", List(), List(), CgImmediateStruct(taskFields), None, "foreign task_t — declared in yafllib/yafl.h",
-      true, false, 0)
+  ret CgObject("task", List(), List(), CgImmediateStruct(taskFields), None,
+      "foreign task_t — declared in yafllib/yafl.h", true, false, 0)
 
 # A task subtype carrying `resultType` in its trailing `result` field. The
 # runtime's own subtypes are foreign; the others are emitted like any class.
 # Mutable: state, result and next are written after construction.
 fun makeTaskSubtypeObject(subtypeName: String, resultType: CgType): CgObject
-  ret CgObject(
-      subtypeName, listOf("task"), List(), CgImmediateStruct(append(taskFields, CgField("result", resultType))), None,
+  ret CgObject(subtypeName, listOf("task"), List(),
+      CgImmediateStruct(append(taskFields, CgField("result", resultType))), None,
       $"task subtype for result type {_typeSig(resultType)}", contains(runtimeTaskSubtypes, subtypeName), true, 0)
 
 # Truthy (Int32) when `resultVar` carries a task signal; `wrappedType` is the
@@ -137,9 +136,8 @@ fun pendingTaskOf(resultVar: RParam, wrappedType: CgType): RParam
   ret match(wrappedType)
     # Carried untagged already.
     (:CgTaskWrapper) => RpStructField(resultVar, "task")
-    (:CgType) => RpRuntimeInvoke(
-        "TASK_PENDING_OF", RpNewStruct(listOf(RpNamedValue("p", _taskPointerFrom(resultVar, wrappedType)))),
-        CgDataPointer(false))
+    (:CgType) => RpRuntimeInvoke("TASK_PENDING_OF",
+        RpNewStruct(listOf(RpNamedValue("p", _taskPointerFrom(resultVar, wrappedType)))), CgDataPointer(false))
 
 # The pointer to the task (fit for TASK_UNTAG) in a task-carrying result.
 fun taskPtrFrom(resultVar: RParam, wrappedType: CgType): RParam

@@ -62,10 +62,9 @@ fun noUses(): Uses
   ret Uses(Dict(), Dict())
 
 fun _usesIndexed(all: List<Use>): Uses
-  ret fold(
-      all, noUses(),
-      (ix: Uses, u: Use) => Uses(
-          listed(ix.usByLine, _lineKey(u.useAt.plFile, u.useAt.plLine), u), listed(ix.usByKey, u.useKey, u)))
+  ret fold(all, noUses(),
+      (ix: Uses, u: Use) => Uses(listed(ix.usByLine, _lineKey(u.useAt.plFile, u.useAt.plLine), u),
+          listed(ix.usByKey, u.useKey, u)))
 
 fun listed(d: Dict<String, List<Use>>, k: String, u: Use): Dict<String, List<Use>>
   ret put(d, k, append(get(d, k) ?? List(), u))
@@ -76,8 +75,7 @@ fun _lineKey(unit: String, line: Int): String
 # Every declaration in `stmts`, at any depth, by unique name. `pathOf` gives
 # the file a unit name is.
 fun declarations(stmts: List<PStmt>, pathOf: (:String): String, acc: Dict<String, Place>): Dict<String, Place>
-  ret foldStmts(
-      stmts, (d: Dict<String, Place>, st: PStmt) => declared(d, st, pathOf),
+  ret foldStmts(stmts, (d: Dict<String, Place>, st: PStmt) => declared(d, st, pathOf),
       (d: Dict<String, Place>, x: PExpr) => _armsDeclared(d, x, pathOf), acc)
 
 fun declared(d: Dict<String, Place>, st: PStmt, pathOf: (:String): String): Dict<String, Place>
@@ -89,8 +87,7 @@ fun placed(d: Dict<String, Place>, name: String, at: PLine, pathOf: (:String): S
 # A match's arms each declare their names, at every depth.
 fun _armsDeclared(d: Dict<String, Place>, x: PExpr, pathOf: (:String): String): Dict<String, Place>
   ret match(x)
-    (m: PeMatch) => fold(
-        flatMap(m.arms, _armBinders), d,
+    (m: PeMatch) => fold(flatMap(m.arms, _armBinders), d,
         (d2: Dict<String, Place>, p: PPattern) => placed(d2, p.patName, p.patNameAt, pathOf))
     (other) => d
 
@@ -104,10 +101,8 @@ fun _patternBinders(p: PPattern): List<PPattern>
 # Every use in the converged `stmts`, and every declaration as a use of
 # itself; with the type names in `parsed`, resolved over `root`.
 fun uses(stmts: List<PStmt>, parsed: List<PStmt>, root: Resolver): Uses
-  ret walkStmts(
-      stmts, emptyResolver, _typeUses(parsed, root),
-      Walk<List<Use>>(
-          (u, r, x) => (s = _usedIn(u, x), r = None),
+  ret walkStmts(stmts, emptyResolver, _typeUses(parsed, root),
+      Walk<List<Use>>((u, r, x) => (s = _usedIn(u, x), r = None),
           (u, r, st) => (s = _notedUse(u, stmtName(st), stmtNameAt(st)), r = None),
           (u, r, sp) => (s = _usedType(u, sp), r = None))).s
       |> (all) => _usesIndexed(all)
@@ -116,15 +111,14 @@ fun _usedIn(u: List<Use>, x: PExpr): List<Use>
   ret match(x)
     (n: PeName) => _notedUse(u, n.refName, n.peLine)
     (d: PeDot) => _notedUse(u, d.member, d.peLine)
-    (m: PeMatch) => fold(
-        flatMap(m.arms, _armBinders), u, (u2: List<Use>, p: PPattern) => _notedUse(u2, p.patName, p.patNameAt))
+    (m: PeMatch) => fold(flatMap(m.arms, _armBinders), u,
+        (u2: List<Use>, p: PPattern) => _notedUse(u2, p.patName, p.patNameAt))
     (other) => u
 
 # Every type named in a parsed statement, in that statement's scope: its
 # namespace and imports.
 fun _typeUses(parsed: List<PStmt>, root: Resolver): List<Use>
-  ret fold(
-      parsed, List<Use>(),
+  ret fold(parsed, List<Use>(),
       (u: List<Use>, st: PStmt) => scopeResolver(st, root)
           |> (r) => foldAllSpecs(listOf(st), (u2: List<Use>, sp: Spec) => _namedType(u2, sp, r), u))
 
@@ -194,10 +188,8 @@ fun _spotOf(path: String, text: String, at: PLine, key: String): Spot|None
     () => None
 
 fun _spotLocation(s: Spot): JsonValue
-  ret JsonObj(
-      listOf(
-          JsonPair("uri", JsonStr(pathUri(s.spPath))),
-          JsonPair("range", lspRange(s.spText, s.spAt.plLine, s.spAt.plCol, s.spAt.plLen))))
+  ret JsonObj(listOf(JsonPair("uri", JsonStr(pathUri(s.spPath))),
+      JsonPair("range", lspRange(s.spText, s.spAt.plLine, s.spAt.plCol, s.spAt.plLen))))
 
 # In file order, then line, then column.
 fun _spotLess(a: Spot, b: Spot): Bool
@@ -286,8 +278,7 @@ fun references(sv: Server, r: Report, key: String, withDecl: Bool): List<Spot>
   let decl = match(_placeOf(sv, r, key))
     (p: Place) => _placeSpot(sv, r, p, key)
     () => None
-  let used = fold(
-      get(r.rpUses.usByKey, key) ?? List(), List<Spot>(),
+  let used = fold(get(r.rpUses.usByKey, key) ?? List(), List<Spot>(),
       (acc: List<Spot>, u: Use) => _spotted(acc, _useSpot(sv, r, u)))
   let all = match(decl)
     (d: Spot) => withDecl ? append(used, d) : filter(used, (s) => !_sameSpot(s, d))

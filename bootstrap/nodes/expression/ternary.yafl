@@ -31,8 +31,7 @@ fun compileTernary(te: PeTernary, r: Resolver, expected: Spec|None): ExprOut
     () => exprType(te, r)
   let t2 = convertedOut(compileExpr(te.trueResult, r, expected), own, r)
   let f = convertedOut(compileExpr(te.falseResult, r, expected), own, r)
-  ret ExprOut(
-      with te(condition = cond.eoExpr, trueResult = t2.eoExpr, falseResult = f.eoExpr),
+  ret ExprOut(with te(condition = cond.eoExpr, trueResult = t2.eoExpr, falseResult = f.eoExpr),
       concat(cond.eoGlobals, concat(t2.eoGlobals, f.eoGlobals)),
       mergeHints(cond.eoHints, mergeHints(t2.eoHints, f.eoHints)))
 
@@ -58,8 +57,8 @@ fun genTernary(te: PeTernary, r: Resolver, expected: None|Spec): GBundle
   let falseBundle = genExprTo(te.falseResult, r, slotType) |> (b) => part(b, "F")
   let trueBundle = genExprTo(te.trueResult, r, slotType) |> (b) => part(b, "T")
   let fBottom = bundleBottom(falseBundle)
-  let branch = bundleOps(
-      arrayOf<Op>(OpJumpIf(Dict(), "T_branch", mustResult(condBundle), false), OpLabel(Dict(), "F_branch")))
+  let branch = bundleOps(arrayOf<Op>(OpJumpIf(Dict(), "T_branch", mustResult(condBundle), false),
+      OpLabel(Dict(), "F_branch")))
   let falseArm = bundleJoin(condBundle, branch) |> (b) => bundleJoin(b, falseBundle)
 
   # One arm never falls through: the other's value is the result, with no Phi.
@@ -74,8 +73,7 @@ fun genTernary(te: PeTernary, r: Resolver, expected: None|Spec): GBundle
 
   fun bothArms(): GBundle
     let resultVar = RpStackVar(specGenerateOpt(slotType, r), "result")
-    let phi = OpPhi(
-        Dict(), resultVar,
+    let phi = OpPhi(Dict(), resultVar,
         listOf(OpPhiSource("F_exit", mustResult(falseBundle)), OpPhiSource("T_exit", mustResult(trueBundle))))
     let between = arrayOf<Op>(OpLabel(Dict(), "F_exit"), OpJump(Dict(), "join"), OpLabel(Dict(), "T_branch"))
     let join2 = arrayOf<Op>(OpLabel(Dict(), "T_exit"), OpLabel(Dict(), "join"), phi)

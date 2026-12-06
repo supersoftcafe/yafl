@@ -26,14 +26,12 @@ fun compileTypealias(alias: PsTypealias, outer: Resolver): StmtOut
   let r = typealiasScope(alias, outer)
   let target = compileSpec(alias.taType, r)
   let wheres = compileParams(alias.taWheres, r)
-  ret StmtOut(
-      with alias(taType = target.soSpec, taWheres = wheres.psSpecs), concat(target.soGlobals, wheres.psGlobals),
+  ret StmtOut(with alias(taType = target.soSpec, taWheres = wheres.psSpecs), concat(target.soGlobals, wheres.psGlobals),
       noHints())
 
 fun checkEnum(enumeration: PsEnum, r: Resolver): Set<PErr>
   fun linearGenerics(errs: Set<PErr>): Set<PErr>
-    ret fold(
-        enumeration.eGens, errs,
+    ret fold(enumeration.eGens, errs,
         (acc, gen) => hasAttr(gen.genAttrs, "linear")
             ? add(acc, PErr(enumeration.psLine, "[linear] type parameters are only supported on functions"))
             : acc)
@@ -118,18 +116,15 @@ fun _enumComplexObjects(st: PsEnum, sp: SEnum, r: Resolver): List<CgObject>
     let fields = concat(prefix, map(leafFields, (p) => letCgField(p, r)))
     # Strict lookup: the registry enumerates leaves from these same root
     # statements, so a miss is a compiler bug.
-    ret CgObject(
-        name, name == st.eName ? List() : listOf(st.eName), List(), CgImmediateStruct(fields), None, "", false, false,
-        getOr0(discs, $"enumleaf({name})"), pinnable(leaf))
+    ret CgObject(name, name == st.eName ? List() : listOf(st.eName), List(), CgImmediateStruct(fields), None, "", false,
+        false, getOr0(discs, $"enumleaf({name})"), pinnable(leaf))
 
-  let leaves = zipFold(
-      sp.seAllLeaves, collectLeafFieldSets(st, List()), List<CgObject>(),
+  let leaves = zipFold(sp.seAllLeaves, collectLeafFieldSets(st, List()), List<CgObject>(),
       (acc, leaf, fields) => append(acc, leafObject(leaf, fields)))
   # A variant-less enum is its own single leaf, and that leaf's object carries
   # the root's own name: it IS the root, so there is no marker to extend.
   if any(sp.seAllLeaves, (leaf) => enumLeafObjectName(st.eName, leaf) == st.eName)
     ret leaves
-  let marker = CgObject(
-      st.eName, List(), List(), CgImmediateStruct(prefix), None,
+  let marker = CgObject(st.eName, List(), List(), CgImmediateStruct(prefix), None,
       $"{st.eName} — enum root marker (never instantiated)", false, false, 0)
   ret concat(listOf(marker), leaves)

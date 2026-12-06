@@ -63,8 +63,8 @@ fun collectDiagnostics(statements: List<PStmt>, r: Resolver, enabledWarnings: Se
   # stream at all: not on success, not folded into a failure's combined
   # printout either. Python's __collect_diagnostics is the same single choke
   # point.
-  let checks = filter(
-      fold(statements, noErrs(), checked), (err) => !err.errWarn || contains(enabledWarnings, err.errCategory))
+  let checks = filter(fold(statements, noErrs(), checked),
+      (err) => !err.errWarn || contains(enabledWarnings, err.errCategory))
   let diagnostics = wholeProgram ? withMainCount(checks) : checks
   let warnings = filter(diagnostics, (err) => err.errWarn)
   if !all(diagnostics, (err) => err.errWarn)
@@ -102,8 +102,7 @@ fun funUntypedErrors(function: PsFun, bodyScope: Resolver, errs: Set<PErr>): Set
   fun untypedError(target: PsLet): PErr
     let clue = isUnsettled(hints) ? unresolvedClue
         : hintVerdict(hintsFor(hints, target.lName), bodyScope).vClue ?? "None"
-    ret PErr(
-        target.psLine,
+    ret PErr(target.psLine,
         $"Parameter '{simpleName(target.lName)}' of '{simpleName(function.fName)}' has no type and could not be inferred — {clue}")
 
   fun checked(acc: Set<PErr>, target: PStmt): Set<PErr>
@@ -121,8 +120,7 @@ fun funUntypedErrors(function: PsFun, bodyScope: Resolver, errs: Set<PErr>): Set
 fun _futureGlobalErrors(statements: List<PStmt>): Set<PErr>
   ret fold(statements, noErrs(), (errs, statement) => match(statement)
     (binding: PsLet) => hasAttr(binding.lAttrs, "future")
-        ? add(
-            errs,
+        ? add(errs,
             PErr(binding.psLine, "[future] is not supported on a global let — it initialises at startup; use [lazy]"))
         : errs
     () => errs)
@@ -153,10 +151,8 @@ fun _namedSpecErrors(statements: List<PStmt>, r: Resolver): Set<PErr>
       (named: SNamed) => (s = add(errs, PErr(named.spLine, message(named, scope))), r = None)
       () => (s = errs, r = None)
 
-  ret fold(
-      statements, noErrs(),
-      (errs, statement) => walkStmt(
-          statement, scopeResolver(statement, r), errs,
+  ret fold(statements, noErrs(),
+      (errs, statement) => walkStmt(statement, scopeResolver(statement, r), errs,
           Walk<Set<PErr>>(wkNoExpr<Set<PErr>>, wkNoStmt<Set<PErr>>, scan)).s)
 
 
