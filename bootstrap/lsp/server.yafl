@@ -30,6 +30,7 @@ import Bootstrap::Frontend::Warnings
 import Bootstrap::Lsp::Analysis
 import Bootstrap::Lsp::Diagnostics
 import Bootstrap::Lsp::Documents
+import Bootstrap::Lsp::Formatting
 import Bootstrap::Lsp::Framing
 import Bootstrap::Lsp::Navigation
 import Bootstrap::Lsp::Protocol
@@ -96,9 +97,12 @@ fun request(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>
     (other) => _replying(sv, listOf(errorReply(rq.rqId, invalidRequestCode(), "the server is shutting down")))
 
 fun _running(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>)
-  ret match(get(analysisAnswers, rq.rqMethod))
-    (answer: (:Server, :Request): String) => _analysed(sv, cp) |> (fresh) => _replying(fresh, listOf(answer(fresh, rq)))
-    () => rq.rqMethod == "shutdown" ? _replying(with sv(svPhase = ShutDown()), listOf(resultReply(rq.rqId, JsonNull())))
+  ret match(get(analysisAnswers, rq.rqMethod), get(textAnswers, rq.rqMethod))
+    (answer: (:Server, :Request): String, t) => _analysed(sv, cp)
+        |> (fresh) => _replying(fresh, listOf(answer(fresh, rq)))
+    (a, answer: (:Server, :Request): String) => _replying(sv, listOf(answer(sv, rq)))
+    (a, t) =>
+        rq.rqMethod == "shutdown" ? _replying(with sv(svPhase = ShutDown()), listOf(resultReply(rq.rqId, JsonNull())))
         : _replying(sv, listOf(errorReply(rq.rqId, methodNotFoundCode(), $"unknown method: {rq.rqMethod}")))
 
 # The requests answered from an analysis, each with how. The one list: a
@@ -108,6 +112,11 @@ let analysisAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:
     |> (d) => put(d, "textDocument/diagnostic", diagnosticReply)
     |> (d) => put(d, "textDocument/definition", definitionReply)
     |> (d) => put(d, "textDocument/references", referencesReply)
+
+# The requests answered from a document's text alone, with no analysis.
+let textAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:Server, :Request): String>()
+    |> (d) => put(d, "textDocument/formatting", formattingReply)
+    |> (d) => put(d, "textDocument/rangeFormatting", rangeFormattingReply)
 
 # Notifications get no reply. Unknown ones are ignored, as the protocol asks.
 fun _notification(sv: Server, nt: Notification): (:Server, :Next<List<String>>)
@@ -136,7 +145,8 @@ fun _rootUriOf(params: JsonValue): String|None
 # Positions are UTF-16 units, the protocol's default and the only encoding
 # every client supports. Documents are sent whole on every change (sync kind
 # 1). Diagnostics are pulled, and an edit in one file can change another's.
-# Names lead to their declarations, and declarations to their uses.
+# Names lead to their declarations, and declarations to their uses. A
+# document, or the statements a selection touches, can be formatted.
 fun _initializeResult(): JsonValue
   ret JsonObj(listOf(JsonPair("capabilities",
       JsonObj(concat(listOf(JsonPair("positionEncoding", JsonStr("utf-16")),
@@ -145,7 +155,9 @@ fun _initializeResult(): JsonValue
           JsonPair("diagnosticProvider",
               JsonObj(listOf(JsonPair("interFileDependencies", JsonTrue()),
                   JsonPair("workspaceDiagnostics", JsonFalse()))))),
-          listOf(JsonPair("definitionProvider", JsonTrue()), JsonPair("referencesProvider", JsonTrue()))))),
+          listOf(JsonPair("definitionProvider", JsonTrue()), JsonPair("referencesProvider", JsonTrue()),
+              JsonPair("documentFormattingProvider", JsonTrue()),
+              JsonPair("documentRangeFormattingProvider", JsonTrue()))))),
       JsonPair("serverInfo", JsonObj(listOf(JsonPair("name", JsonStr("yaflc")))))))
 
 
