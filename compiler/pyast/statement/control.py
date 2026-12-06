@@ -332,19 +332,9 @@ class IfStatement(Statement):
     true_block: list[Statement]
     false_block: list[Statement]   # empty when there is no `else`
 
-    def _branch_finder(self, stmts: list[Statement]) -> Callable[[str], list[g.Resolved[DataStatement]]]:
-        def finder(query: str) -> list[g.Resolved[DataStatement]]:
-            lets = [g.Resolved(let.name, let, g.ResolvedScope.LOCAL)
-                    for x in stmts if isinstance(x, LetStatement)
-                    for let in x.flatten() if g.name_matches(let.name, query)]
-            funs = [g.Resolved(fun.name, fun, g.ResolvedScope.LOCAL)
-                    for fun in stmts if isinstance(fun, FunctionStatement) and g.name_matches(fun.name, query)]
-            return lets + funs
-        return finder
-
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver,Any],Any]) -> Statement:
-        true_resolver = g.ResolverData(resolver, self._branch_finder(self.true_block))
-        false_resolver = g.ResolverData(resolver, self._branch_finder(self.false_block))
+        true_resolver = g.ResolverData(resolver, local_finder(self.true_block))
+        false_resolver = g.ResolverData(resolver, local_finder(self.false_block))
         return rw.rewrite(self, replace, resolver,
             condition=self.condition.search_and_replace(resolver, replace),
             true_block=rw.seq(self.true_block, true_resolver, replace),
@@ -354,13 +344,9 @@ class IfStatement(Statement):
         new_cond, cond_glb, cond_hints = self.condition.compile(resolver, t.BuiltinSpec(self.line_ref, "bool"))
 
         def compile_branch(stmts: list[Statement]) -> tuple[list[Statement], list[Statement], h.Hints]:
-            stmts = collapse_else_if(stmts)
-            nested = g.ResolverData(resolver, self._branch_finder(stmts))
-            results = [x.compile(nested, func_ret_type) for x in stmts]
-            new_stmts = [r[0] for r in results if r[0] is not None]
-            glbs = [g for r in results for g in r[1]]
+            new_stmts, glbs, hints = compile_scoped(collapse_else_if(stmts), resolver, func_ret_type)
             locals_ = {let.name for let in u.binding_lets(new_stmts)}
-            return new_stmts, glbs, h.without(h.merge(*(r[2] for r in results)), locals_)
+            return new_stmts, glbs, h.without(hints, locals_)
 
         new_true, true_glb, true_hints = compile_branch(self.true_block)
         new_false, false_glb, false_hints = compile_branch(self.false_block)
@@ -376,7 +362,7 @@ class IfStatement(Statement):
                 resolver, t.BuiltinSpec(self.line_ref, "bool"), cond_type):
             errs.append(Error(self.condition.line_ref, "if condition must be Bool"))
         for stmts in (self.true_block, self.false_block):
-            nested = g.ResolverData(resolver, self._branch_finder(stmts))
+            nested = g.ResolverData(resolver, local_finder(stmts))
             for x in stmts:
                 errs += x.check(nested, func_ret_type)
         return errs
@@ -385,7 +371,7 @@ class IfStatement(Statement):
         cond_bundle = self.condition.generate(resolver).with_prefix("cond")
 
         def gen_branch(stmts: list[Statement], prefix: str) -> g.OperationBundle:
-            nested = g.ResolverData(resolver, self._branch_finder(stmts))
+            nested = g.ResolverData(resolver, local_finder(stmts))
             bundle = g.OperationBundle()
             for i, stmt in enumerate(stmts):
                 bundle = bundle + stmt.generate(nested, func_ret_type).with_prefix(f"{prefix}s{i}")
@@ -496,3 +482,43 @@ def collapse_else_if(stmts: list[Statement]) -> list[Statement]:
             tail = [IfStatement(lr, cond, body, tail)]
         result.append(dataclasses.replace(stmt, false_block=tail))
     return result
+
+
+# ── statement sequences ──────────────────────────────────────────────────────
+# A block's statements, and each branch of an if, bind names for the whole
+# sequence: a let or a nested function is visible to its siblings.
+
+def local_finder(stmts: Sequence[Statement]) -> Callable[[str], list[g.Resolved[DataStatement]]]:
+    """The names a statement sequence binds: its lets (destructures flattened)
+    and its nested functions."""
+    def finder(query: str) -> list[g.Resolved[DataStatement]]:
+        lets = [g.Resolved(let.name, let, g.ResolvedScope.LOCAL)
+                for x in stmts if isinstance(x, LetStatement)
+                for let in x.flatten() if g.name_matches(let.name, query)]
+        funs = [g.Resolved(fun.name, fun, g.ResolvedScope.LOCAL)
+                for fun in stmts if isinstance(fun, FunctionStatement) and g.name_matches(fun.name, query)]
+        return lets + funs
+    return finder
+
+
+def compile_scoped(stmts: list[Statement], resolver: g.Resolver, func_ret_type: t.TypeSpec | None
+                   ) -> tuple[list[Statement], list[Statement], h.Hints]:
+    """Compile a statement sequence in order, each statement against its
+    earlier siblings as compiled in THIS pass and the rest (itself included)
+    as they were (#188). A let's inferred type so reaches the lets after it at
+    once: were every statement to see the sequence as it stood at the start
+    of the pass, each hop down a chain of dependent lets would cost a whole
+    pass over the program. A forward reference (a nested function calling a
+    later one, a `[lazy]` let) still reads the previous pass's version.
+    Returns the compiled statements, the globals they made and their hints."""
+    compiled: list[Statement] = []
+    glbs: list[Statement] = []
+    hints: list[h.Hints] = []
+    for i, stmt in enumerate(stmts):
+        new, new_glbs, new_hints = stmt.compile(
+            g.ResolverData(resolver, local_finder(compiled + stmts[i:])), func_ret_type)
+        if new is not None:
+            compiled.append(new)
+        glbs += new_glbs
+        hints.append(new_hints)
+    return compiled, glbs, h.merge(*hints)
