@@ -14,6 +14,8 @@ the flag: the Python compiler does not serve.
 | `textDocument/diagnostic` | Every error and warning in the document, from an analysis of the whole program. The client pulls them; the server does not push. |
 | `textDocument/definition` | Where the name under the cursor is declared: a function, a local, a parameter, a field or member reached through `.`, a class or an enum, in the program or a library. |
 | `textDocument/references` | Every use of that name in the program, with its declaration when the client asks for it. |
+| `textDocument/formatting` | The open document in the layout `yaflc --format` gives it (`docs/style.md`), as one edit. Text that does not parse is an error reply, located. |
+| `textDocument/rangeFormatting` | The statements the selection touches, in the innermost block holding it (declarations at the top level, statements of a function body or an `if`), formatted at that depth; nothing else changes. |
 
 Documents are synchronised whole on every change. Positions are UTF-16 units,
 the protocol's default: a character beyond U+FFFF is one column to the

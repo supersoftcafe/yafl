@@ -625,6 +625,97 @@ class TestNavigation(_Workspace):
         self.assertTrue(caps["referencesProvider"])
 
 
+class TestFormatting(_Workspace):
+    """Format document and format selection (#189): the formatter `--format`
+    uses, over an open document's text. A selection is widened to the
+    statements it touches in the innermost block holding it."""
+
+    _MESSY = ("namespace Main\nimport System\n\n"
+              "fun area(width: Int, height: Int): Int\n"
+              "  let doubled   =   width * 2\n"
+              "  let tripled = height*3\n"
+              "  ret doubled + tripled\n\n"
+              "fun   main(): Int\n"
+              "  ret area(1,   2)\n")
+
+    def _session(self, text: str, *asks: dict) -> dict:
+        """Each reply by request id, the document open with `text`."""
+        self._write("main.yafl", text)
+        opened = _notification("textDocument/didOpen", {"textDocument": {
+            "uri": self._uri("main.yafl"), "languageId": "yafl", "version": 1, "text": text}})
+        return {r["id"]: r for r in self._replies(opened, *asks)}
+
+    def _whole(self, id_) -> dict:
+        return _request(id_, "textDocument/formatting", {
+            "textDocument": {"uri": self._uri("main.yafl")}, "options": {"tabSize": 2, "insertSpaces": True}})
+
+    def _selection(self, id_, start: tuple, end: tuple) -> dict:
+        return _request(id_, "textDocument/rangeFormatting", {
+            "textDocument": {"uri": self._uri("main.yafl")},
+            "range": {"start": {"line": start[0], "character": start[1]},
+                      "end": {"line": end[0], "character": end[1]}},
+            "options": {"tabSize": 2, "insertSpaces": True}})
+
+    @staticmethod
+    def _applied(text: str, edits: list) -> str:
+        """`text` with the edits made; each is whole lines, or the whole text."""
+        rows = text.split("\n")
+        for e in sorted(edits, key=lambda e: e["range"]["start"]["line"], reverse=True):
+            start, end = e["range"]["start"], e["range"]["end"]
+            head = "\n".join(rows[:start["line"]]) + ("\n" if start["line"] else "")
+            tail = "\n".join(rows[end["line"]:])[end["character"]:]
+            text = head + e["newText"] + tail
+            rows = text.split("\n")
+        return text
+
+    def _formatted(self, text: str) -> str:
+        path = self.root / "check.yafl"
+        path.write_text(text)
+        r = subprocess.run([shared_bootstrap_binary(), "--format", str(path)], capture_output=True, text=True)
+        self.assertEqual(0, r.returncode, r.stderr)
+        return path.read_text()
+
+    def test_the_server_says_it_formats(self):
+        caps = self._session(self._MESSY)[1]["result"]["capabilities"]
+        self.assertTrue(caps["documentFormattingProvider"])
+        self.assertTrue(caps["documentRangeFormattingProvider"])
+
+    def test_format_document(self):
+        got = self._session(self._MESSY, self._whole(2))
+        edits = got[2]["result"]
+        self.assertEqual(1, len(edits))
+        self.assertEqual(self._formatted(self._MESSY), self._applied(self._MESSY, edits))
+
+    def test_a_formatted_document_needs_no_edits(self):
+        tidy = self._formatted(self._MESSY)
+        self.assertEqual([], self._session(tidy, self._whole(2))[2]["result"])
+
+    def test_selection_in_a_body_formats_only_its_statement(self):
+        # Line 4 is `let doubled   =   width * 2`: only it changes, at its depth.
+        got = self._session(self._MESSY, self._selection(2, (4, 6), (4, 10)))
+        edits = got[2]["result"]
+        self.assertEqual([{"range": {"start": {"line": 4, "character": 0}, "end": {"line": 5, "character": 0}},
+                           "newText": "  let doubled = width * 2\n"}], edits)
+
+    def test_selection_over_two_statements_formats_both(self):
+        got = self._session(self._MESSY, self._selection(2, (4, 0), (5, 3)))
+        applied = self._applied(self._MESSY, got[2]["result"])
+        self.assertIn("  let doubled = width * 2\n  let tripled = height * 3\n", applied)
+        self.assertIn("fun   main(): Int", applied)  # untouched
+
+    def test_selection_at_the_top_level_formats_its_declaration(self):
+        got = self._session(self._MESSY, self._selection(2, (8, 0), (8, 5)))
+        applied = self._applied(self._MESSY, got[2]["result"])
+        self.assertIn("fun main(): Int\n  ret area(1, 2)\n", applied)
+        self.assertIn("  let doubled   =   width * 2\n", applied)  # untouched
+
+    def test_text_that_does_not_parse_is_an_error(self):
+        broken = "namespace Main\nimport System\n\nfun main(): Int\n  ret (1 +\n"
+        got = self._session(broken, self._whole(2), self._selection(3, (4, 2), (4, 4)))
+        self.assertEqual(-32803, got[2]["error"]["code"])
+        self.assertEqual(-32803, got[3]["error"]["code"])
+
+
 class TestPackagedLibraries(_Workspace):
     """A library installed as a `.yl` keeps its sources inside the zip; the
     server writes them out, under its own temp folder, for as long as it runs,
