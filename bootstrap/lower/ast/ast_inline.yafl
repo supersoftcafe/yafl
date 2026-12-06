@@ -246,10 +246,15 @@ fun _buildCatalog(statements: List<PStmt>): Dict<String, PsFun>
 
   fun acyclic(acc: Dict<String, PsFun>, name: String): Dict<String, PsFun>
     ret match(get(candidates, name))
-      (function: PsFun) if !_reaches(get(edges, name) ?? List<String>(), name, edges, Set()) => put(acc, name, function)
+      (function: PsFun) if !_reachesSelf(name, edges) => put(acc, name, function)
       () => acc
 
   ret fold(names, Dict<String, PsFun>(), acyclic)
+
+# Does `start` reach itself along `edges`: is it recursive? Shared by the two
+# inliners, which refuse recursion by the same rule.
+fun _reachesSelf(start: String, edges: Dict<String, List<String>>): Bool
+  ret _reaches(get(edges, start) ?? List<String>(), start, edges, Set())
 
 # Does the search from `stack` reach `start`? Only the answer is observable,
 # so the order of the walk is free.
@@ -466,23 +471,46 @@ fun _blockFromStatements(block: PeBlock, statements: List<PStmt>): PExpr|None
     (last: PsRet) => with block(blockStmts = dropLastOne(statements), blockValue = last.retValue)
     () => None
 
+# The block's let-bound lambdas that may be inlined at their one use:
+# referenced exactly once in the whole block, and not reaching themselves
+# through the block's other let-bound lambdas. A recursive one keeps a call to
+# itself in every inlined copy, so inlining it never ends (#178). The block's
+# lets are not ordered, so neither question is asked of only the statements
+# after the binding.
+fun _singleUseLambdas(statements: List<PStmt>): Dict<String, PeLambda>
+  fun bound(acc: Dict<String, PsLet>, statement: PStmt): Dict<String, PsLet>
+    ret match(statement)
+      (variable: PsLet(lDefault = :PeLambda)) => put(acc, variable.lName, variable)
+      () => acc
+
+  let lambdas = fold(statements, Dict<String, PsLet>(), bound)
+  let names = keys(lambdas)
+
+  fun referenced(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
+    ret match(get(lambdas, name))
+      (variable: PsLet) => put(acc, name, sort(filter(names, (other) => _countNameRefs(variable, other) > 0)))
+      () => acc
+
+  let edges = fold(names, Dict<String, List<String>>(), referenced)
+
+  fun uses(name: String): Int
+    ret fold(statements, 0, (count, other) => count + _countNameRefs(other, name))
+
+  fun single(acc: Dict<String, PeLambda>, name: String): Dict<String, PeLambda>
+    ret match(get(lambdas, name))
+      (:PsLet(lDefault = lambda: PeLambda)) if uses(name) == 1 && !_reachesSelf(name, edges) => put(acc, name, lambda)
+      () => acc
+
+  ret fold(names, Dict<String, PeLambda>(), single)
+
 # Beta-reduction throughout `statements`: an applied lambda; a call through a
-# let-bound lambda used exactly once in the statements after it; and a call
+# let-bound lambda used once and not recursive (_singleUseLambdas); and a call
 # of a catalogue function, inlined at expression position, which lets `?>`
 # collapse even inside a match arm. The walk is bottom-up, and `resolver` is
 # the pass's root resolver.
 fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>, resolver: Resolver,
     counter: Int): _Statements
-  fun single(acc: (singles: Dict<String, PeLambda>, rest: List<PStmt>),
-      statement: PStmt): (singles: Dict<String, PeLambda>, rest: List<PStmt>)
-    let rest = dropOne(acc.rest)
-    let uses = fold(rest, 0, (count, other) => count + _countNameRefs(other, stmtName(statement)))
-    ret match(statement)
-      (variable: PsLet(lDefault = lambda: PeLambda)) if uses == 1 => (
-          singles = put(acc.singles, variable.lName, lambda), rest = rest)
-      () => (singles = acc.singles, rest = rest)
-
-  let singles = fold(statements, (singles = Dict<String, PeLambda>(), rest = statements), single).singles
+  let singles = _singleUseLambdas(statements)
 
   fun applied(counter: Int, reduced: _Bound|None): (s: Int, r: PExpr|None)
     ret match(reduced)
