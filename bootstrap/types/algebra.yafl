@@ -570,16 +570,26 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
     ret with state(matched = fold(listOfSome(at), state.matched, add), binds = m.moBinds,
         errs = union(state.errs, m.moErrs))
 
+  # An anonymous receiver hole stands for the rest. With the value fully known
+  # and every member of it placed, the rest is empty: the hole stands for
+  # nothing and goes (#190), or a stored `T | Shape | None` would keep its `T`
+  # against every later, complete `Shape | None`.
+  fun withoutEmptyHoles(state: _Pairing): List<Spec>
+    let kept = filter(state.members, (member) => !_isHole(member, state.binds, mode.calleeLeft, mode.resolver))
+    let valueNamed = any(values, (member) => _namedName(member, binds, !mode.calleeLeft) != "")
+    ret isEmpty(state.absorbed) && !valueUnknown(state.binds) && !valueNamed && !isEmpty(kept) ? kept : state.members
+
   fun finished(state: _Pairing): MergeOut
     let missed = mode.invariant && isEmpty(state.errs) && !valueUnknown(state.binds) && !isEmpty(unmatched(state))
     let errs = missed ? union(state.errs, _conflict(l, rr, state.binds, "different unions").moErrs) : state.errs
     if !isEmpty(errs)
       ret MergeOut(None, state.binds, errs)
+    let receiving = withoutEmptyHoles(state)
     # Nothing filled: the receiver as written.
-    if isEmpty(state.absorbed) && eqSpecs(state.members, membersOf(l))
+    if isEmpty(state.absorbed) && eqSpecs(receiving, membersOf(l))
       ret _merged(l, state.binds)
-    let members = isEmpty(state.absorbed) ? state.members
-        : concat(filter(state.members, (member) => !leftHole(member, state.binds)), state.absorbed)
+    let members = isEmpty(state.absorbed) ? receiving
+        : concat(filter(receiving, (member) => !leftHole(member, state.binds)), state.absorbed)
     let out = reprMembersOf(members)
     ret match(head(out))
       (:Spec) => _merged(asType(out), state.binds)
