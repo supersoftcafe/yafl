@@ -105,10 +105,9 @@ fun _groundUid(sp: Spec): String|None
 # argument not yet ground leaves the whole id "" (not ground). Monomorphised
 # specs carry no params, so their ids are the root's alone.
 fun _instantiationUid(base: String, params: List<Spec>): String
-  ret isEmpty(params) ? base
-      : match(mapAll(params, _groundUid))
-        (ids: List<String>) => $"{base}<{join(ids, ",")}>"
-        () => ""
+  ret isEmpty(params) ? base : match(mapAll(params, _groundUid))
+    (ids: List<String>) => $"{base}<{join(ids, ",")}>"
+    () => ""
 
 # is_concrete: does this type still NAME something unresolved? Distinct from
 # being ground: a generic placeholder is concrete (it is a real type inside its
@@ -127,11 +126,9 @@ fun isConcrete(sp: Spec): Bool
     (function: SCallable) => isConcrete(function.scParams2) && optional(function.scResult)
     (combination: SCombination) => all(combination.scTypes, isConcrete)
     # A tuple entry with NO type is not concrete: an untyped field is unresolved.
-    (tuple: STuple) => all(
-        tuple.stEntries,
-        (entry) => match(entry.seType)
-          (ty: Spec) => isConcrete(ty)
-          () => false)
+    (tuple: STuple) => all(tuple.stEntries, (entry) => match(entry.seType)
+      (ty: Spec) => isConcrete(ty)
+      () => false)
     (field: SArrayField) => isConcrete(field.safElem)
     (stub: SLazyStub) => optional(stub.slsTarget)
 
@@ -348,8 +345,7 @@ fun parseSpecText(text: String): Spec|None
     if at < 0 || byteAt(body, length(body) - 1) != '>'
       ret (name = body, args = List<Spec>())
     let args = fold(
-        split(slice(body, at + 1, length(body) - 1), "+"), List<Spec>(),
-        (acc, part) => match(parseSpecText(part))
+        split(slice(body, at + 1, length(body) - 1), "+"), List<Spec>(), (acc, part) => match(parseSpecText(part))
           (sp: Spec) => append(acc, sp)
           () => acc)
     ret (name = slice(body, 0, at), args = args)

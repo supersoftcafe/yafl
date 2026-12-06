@@ -138,6 +138,59 @@ fun grade(score: Int): String
 
     # A chain not on a line of its own is four in throughout, its first link included: a
     # match there has its arms deeper than the `:` lines, or the `:` would read as an arm's.
+    # A line breaks only where it is too long: a lambda's match arms end the
+    # call's line without breaking its arguments, and are two in from it (#182).
+    "match_lambda_last_argument": ("""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun kept(statements: List<Int>, lets: List<Int>): List<Int>
+  ret fold(
+      statements, lets,
+      (acc, statement) => match(statement)
+        (:Int) => append(acc, statement)
+        () => acc)
+""",
+"""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun kept(statements: List<Int>, lets: List<Int>): List<Int>
+  ret fold(statements, lets, (acc, statement) => match(statement)
+    (:Int) => append(acc, statement)
+    () => acc)
+"""),
+
+    # A `=>` that breaks takes its body four in, and the body's own wrapped
+    # lines are counted from there, not from the line the lambda is on (#182).
+    "arrow_break_nests_body": ("""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
+  let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) => pushAll<Op>(storesSoFarInThisFunction, storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
+  ret fold(fields, built, store)
+""",
+"""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
+  let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) =>
+      pushAll<Op>(
+          storesSoFarInThisFunction,
+          storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
+  ret fold(fields, built, store)
+"""),
+
     "ternary_match": ("""\
 namespace Fmt
 

@@ -105,11 +105,9 @@ fun _globalsReadByOp(op: Op): List<String>
 # or four names allocates nothing but the cons cells, and the order is not
 # observed — both consumers fold these into Dicts.
 fun _globalNames(params: List<RParam>): List<String>
-  ret fold(
-      params, List<String>(),
-      (names, param) => match(param)
-        (global: RpGlobalVar) => any(names, (name) => name == global.name) ? names : prepend(global.name, names)
-        () => names)
+  ret fold(params, List<String>(), (names, param) => match(param)
+    (global: RpGlobalVar) => any(names, (name) => name == global.name) ? names : prepend(global.name, names)
+    () => names)
 
 # Reference counts per global name, AND the first function whose ops mention
 # each name — both from ONE sweep.
@@ -149,12 +147,10 @@ class [final] _References(counts: Dict<String, Int>, firstFunction: Dict<String,
 
 # Each singly-Moved local's source.
 fun _buildValueMap(ops: Array<Op>): Dict<String, RParam>
-  let moves = fold(
-      ops, (counts = Dict<String, Int>(), values = Dict<String, RParam>()),
-      (acc, op) => match(op)
-        (move: OpMove(moveTarget = target: RpStackVar)) => (
-            counts = bumpCount(acc.counts, target.name), values = put(acc.values, target.name, move.moveSource))
-        () => acc)
+  let moves = fold(ops, (counts = Dict<String, Int>(), values = Dict<String, RParam>()), (acc, op) => match(op)
+    (move: OpMove(moveTarget = target: RpStackVar)) => (
+        counts = bumpCount(acc.counts, target.name), values = put(acc.values, target.name, move.moveSource))
+    () => acc)
   ret fold(
       keys(moves.values), moves.values,
       (values, name) => countOf(moves.counts, name) == 1 ? values : remove(values, name))
@@ -224,11 +220,9 @@ fun inlineSingleUseGlobals(app: CgApp): CgApp
   # of the whole ordered global list per candidate; FIRST wins, matching the
   # order that scan walked in.
   fun lazyTargetsOf(globals: List<CgGlobal>): Dict<String, CgGlobal>
-    ret fold(
-        globals, Dict<String, CgGlobal>(),
-        (targets, global) => match(global.globalLazyInitFunction)
-          (initFunction: String) => contains(targets, initFunction) ? targets : put(targets, initFunction, global)
-          () => targets)
+    ret fold(globals, Dict<String, CgGlobal>(), (targets, global) => match(global.globalLazyInitFunction)
+      (initFunction: String) => contains(targets, initFunction) ? targets : put(targets, initFunction, global)
+      () => targets)
 
   fun folded(global: CgGlobal, folds: List<_Fold>): CgGlobal
     ret match(firstWhere(folds, (done) => done.targetName == global.globalName))
@@ -291,8 +285,8 @@ fun resolveFlatStructGlobalInits(app: CgApp): CgApp
     ret match(global)
       (:CgGlobal(globalObjectName = :None, globalLazyInitFunction = :None, globalInit = init: RpNewStruct)) =>
           match(_resolvedConstants(init, app))
-        (constants: RParam) => with global(globalInit = constants)
-        (:Stop) => global
+            (constants: RParam) => with global(globalInit = constants)
+            (:Stop) => global
       () => global
 
   ret appOf(appFunctions(app), appObjects(app), map(appGlobals(app), resolved))

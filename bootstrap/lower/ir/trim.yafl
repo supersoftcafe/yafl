@@ -23,21 +23,15 @@ import Bootstrap::StdlibCandidates
 # nothing new; then the kept entities, in sorted name order (Python
 # `sorted(...)`): the deterministic emission order the C contract pins.
 fun [tail] _removedUnusedStuff(app: CgApp, scanSets: References, toApp: References): CgApp
-  let fromGlobals = fold(
-      sort(scanSets.globals), noReferences,
-      (acc, name) => match(appGlobal(app, name))
-        (global: CgGlobal) => union(acc, globalReferences(global))
-        () => acc)
-  let fromObjects = fold(
-      sort(scanSets.objects), fromGlobals,
-      (acc, name) => match(appObject(app, name))
-        (object: CgObject) => union(acc, objectReferences(object))
-        () => acc)
-  let fromFunctions = fold(
-      sort(scanSets.functions), fromObjects,
-      (acc, name) => match(appFunction(app, name))
-        (function: CgFunction) => union(acc, functionReferences(function))
-        () => acc)
+  let fromGlobals = fold(sort(scanSets.globals), noReferences, (acc, name) => match(appGlobal(app, name))
+    (global: CgGlobal) => union(acc, globalReferences(global))
+    () => acc)
+  let fromObjects = fold(sort(scanSets.objects), fromGlobals, (acc, name) => match(appObject(app, name))
+    (object: CgObject) => union(acc, objectReferences(object))
+    () => acc)
+  let fromFunctions = fold(sort(scanSets.functions), fromObjects, (acc, name) => match(appFunction(app, name))
+    (function: CgFunction) => union(acc, functionReferences(function))
+    () => acc)
   let seenSets = union(scanSets, fromFunctions)
   let newScanSets = difference(seenSets, toApp)
   if !isEmpty(newScanSets)

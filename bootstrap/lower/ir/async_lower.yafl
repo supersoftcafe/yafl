@@ -219,11 +219,9 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
   let labels = labelIndex(ops)
   # The enclosing block label of each op (the nearest preceding Label; ""
   # before any), so a Phi source is attributed to the edge it arrives on.
-  let blockLabels = fold(
-      ops, (labels = Array<String>(), current = ""),
-      (acc, op) => match(op)
-        (label: OpLabel) => (labels = push(acc.labels, label.labelName), current = label.labelName)
-        () => (labels = push(acc.labels, acc.current), current = acc.current)).labels
+  let blockLabels = fold(ops, (labels = Array<String>(), current = ""), (acc, op) => match(op)
+    (label: OpLabel) => (labels = push(acc.labels, label.labelName), current = label.labelName)
+    () => (labels = push(acc.labels, acc.current), current = acc.current)).labels
   let readsWrites = Array<_ReadsWrites>(
       count, (index: Int) => _ReadsWrites(stackVarSet(_opReads(ops[index])), map(_opWrites(ops[index]), stackVarName)))
 
@@ -717,10 +715,9 @@ fun _returnUnparked(function: CgFunction): CgFunction
 
   # Skipping runs from a replaced OpAwait to the Return that ends it.
   fun replaced(acc: (skipping: Bool, ops: Array<Op>), op: Op): (skipping: Bool, ops: Array<Op>)
-    ret acc.skipping ? (skipping = !(op is OpReturn), ops = acc.ops)
-        : match(op)
-          (awaited: OpAwait) => (skipping = true, ops = push<Op>(acc.ops, OpReturn(Dict(), awaited.awaitSource)))
-          () => (skipping = false, ops = push(acc.ops, op))
+    ret acc.skipping ? (skipping = !(op is OpReturn), ops = acc.ops) : match(op)
+      (awaited: OpAwait) => (skipping = true, ops = push<Op>(acc.ops, OpReturn(Dict(), awaited.awaitSource)))
+      () => (skipping = false, ops = push(acc.ops, op))
 
   if !any(function.fnOps, returnedAwait) || any(function.fnOps, parksUnreturned)
     ret function

@@ -61,11 +61,9 @@ fun _defer(function: CgFunction): CgFunction
   let roots = _roots(ops, reads, function.fnResult)
   if isEmpty(roots)
     ret function
-  let joins = filter(
-      ops,
-      (op) => match(op)
-        (:OpPhi(phiTarget = :RpStackVar)) => true
-        () => false)
+  let joins = filter(ops, (op) => match(op)
+    (:OpPhi(phiTarget = :RpStackVar)) => true
+    () => false)
   let marking = _marks(
       ops, joins, reads,
       _Marking(
@@ -91,11 +89,10 @@ fun _defer(function: CgFunction): CgFunction
 fun _roots(ops: Array<Op>, reads: Dict<String, Int>, result: CgType): List<_Root>
   # Call(R); Return(R) — async_lower's _discoverTailCalls pattern.
   fun tailCalled(register: RpStackVar, index: Int): Bool
-    ret index + 1 < size(ops)
-        && match(ops[index + 1])
-          (:OpReturn(returnValue = returned: RpStackVar)) =>
-              returned.name == register.name && eqCgType(register.fieldType, result)
-          () => false
+    ret index + 1 < size(ops) && match(ops[index + 1])
+      (:OpReturn(returnValue = returned: RpStackVar)) =>
+          returned.name == register.name && eqCgType(register.fieldType, result)
+      () => false
 
   fun rootAt(op: Op, index: Int): _Root|None
     ret match(op)
@@ -157,11 +154,9 @@ fun _joinPass(joins: Array<Op>, reads: Dict<String, Int>, marking: _Marking): _M
         roots = append(acc.roots, _rootFor(target)), rootIndex = put(acc.rootIndex, target.name, _rootFor(target)),
         changed = true)
 
-  ret fold(
-      joins, marking,
-      (acc, op) => match(op)
-        (phi: OpPhi(phiTarget = target: RpStackVar)) => joined(acc, phi, target)
-        () => acc)
+  ret fold(joins, marking, (acc, op) => match(op)
+    (phi: OpPhi(phiTarget = target: RpStackVar)) => joined(acc, phi, target)
+    () => acc)
 
 # A variable and the field path read off it.
 class [final] _Projection(name: String, path: List<String>)
@@ -192,12 +187,10 @@ fun _whole(marked: Dict<String, _Mark>, value: RParam, of: RParam): Bool
 
 # label → its Phis, in order (Function.lower_phis's phis_at).
 fun _phisAt(ops: Array<Op>): Dict<String, Array<Op>>
-  ret fold(
-      ops, (current = "", at = Dict<String, Array<Op>>()),
-      (acc, op) => match(op)
-        (label: OpLabel) => (current = label.labelName, at = acc.at)
-        (:OpPhi) => (current = acc.current, at = put(acc.at, acc.current, push<Op>(_phisOf(acc.at, acc.current), op)))
-        () => acc).at
+  ret fold(ops, (current = "", at = Dict<String, Array<Op>>()), (acc, op) => match(op)
+    (label: OpLabel) => (current = label.labelName, at = acc.at)
+    (:OpPhi) => (current = acc.current, at = put(acc.at, acc.current, push<Op>(_phisOf(acc.at, acc.current), op)))
+    () => acc).at
 
 fun _phisOf(at: Dict<String, Array<Op>>, label: String): Array<Op>
   ret get(at, label) ?? Array<Op>()
@@ -411,10 +404,8 @@ fun _fillPhis(ops: Array<Op>, edges: Dict<String, RParam>, context: _Context): A
             (source) => with source(
                 sourceValue = get(edges, _edgeKey(join, source.sourceLabel, index)) ?? source.sourceValue)))
 
-  ret fold(
-      ops, (ops = Array<Op>(), current = "", index = 0),
-      (acc, op) => match(op)
-        (label: OpLabel) => (ops = push<Op>(acc.ops, label), current = label.labelName, index = 0)
-        (phi: OpPhi) => (
-            ops = push(acc.ops, filled(phi, acc.current, acc.index)), current = acc.current, index = acc.index + 1)
-        () => (ops = push(acc.ops, op), current = acc.current, index = acc.index)).ops
+  ret fold(ops, (ops = Array<Op>(), current = "", index = 0), (acc, op) => match(op)
+    (label: OpLabel) => (ops = push<Op>(acc.ops, label), current = label.labelName, index = 0)
+    (phi: OpPhi) => (
+        ops = push(acc.ops, filled(phi, acc.current, acc.index)), current = acc.current, index = acc.index + 1)
+    () => (ops = push(acc.ops, op), current = acc.current, index = acc.index)).ops

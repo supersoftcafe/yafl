@@ -140,11 +140,9 @@ fun yaflPaths(dir: String, acc: List<String>): List<String>|String
 
 fun _yaflEntries(ns: List<String>, dir: String, acc: List<String>): List<String>|String
   ret match(head(ns))
-    (v: String) =>
-        _isDotEntry(v) ? _yaflEntries(dropOne(ns), dir, acc)
-        : match(_yaflEntry($"{dir}/{v}", acc))
-          (why: String) => why
-          (a2: List<String>) => _yaflEntries(dropOne(ns), dir, a2)
+    (v: String) => _isDotEntry(v) ? _yaflEntries(dropOne(ns), dir, acc) : match(_yaflEntry($"{dir}/{v}", acc))
+      (why: String) => why
+      (a2: List<String>) => _yaflEntries(dropOne(ns), dir, a2)
     () => acc
 
 # `listDir` is readdir: it hands back `.` and `..`, which `Path.iterdir` and
@@ -415,11 +413,9 @@ fun discoverLibraries(paths: List<String>): LibResult
 # found at this one, which join `shadow` once the entry is done.
 fun [tail] _discoverLoop(ps: List<String>, seen: List<String>, shadow: List<String>, acc: List<Library>): LibResult
   ret match(head(ps))
-    (v: String) =>
-        !exists(v) ? _discoverLoop(dropOne(ps), seen, shadow, acc)
-        : match(listDir(v))
-          (e: IOError) => _discoverLoop(dropOne(ps), seen, shadow, acc)
-          (names: Set<String>) => _discoverInto(dropOne(ps), v, sort(names), seen, shadow, List(), acc)
+    (v: String) => !exists(v) ? _discoverLoop(dropOne(ps), seen, shadow, acc) : match(listDir(v))
+      (e: IOError) => _discoverLoop(dropOne(ps), seen, shadow, acc)
+      (names: Set<String>) => _discoverInto(dropOne(ps), v, sort(names), seen, shadow, List(), acc)
     () => LibsOk(acc)
 
 # `seen` mirrors discover_libraries' seen_roots: the same directory reachable
@@ -603,13 +599,11 @@ fun _extractUnder(lib: Library, bytes: String, base: String): NativeDir
 fun [tail] _extractEach(rels: List<String>, entries: List<ZipEntry>, lib: Library, dir: String): NativeDir
   ret match(head(rels))
     (v: String) => $"{dir}/{v}"
-        |> (dest) =>
-            exists(dest) ? _extractEach(dropOne(rels), entries, lib, dir)
-            : match(zipFind(entries, v))
-              (e: ZipEntry) => match(writeWholeFile(dest, e.zipBody))
-                (why: String) => NativeErr(why)
-                () => _extractEach(dropOne(rels), entries, lib, dir)
-              () => NativeErr($"{lib.libRoot}: declares \"{v}\" but the archive has no such entry")
+        |> (dest) => exists(dest) ? _extractEach(dropOne(rels), entries, lib, dir) : match(zipFind(entries, v))
+          (e: ZipEntry) => match(writeWholeFile(dest, e.zipBody))
+            (why: String) => NativeErr(why)
+            () => _extractEach(dropOne(rels), entries, lib, dir)
+          () => NativeErr($"{lib.libRoot}: declares \"{v}\" but the archive has no such entry")
     () => NativeOk(dir)
 
 fun writeWholeFile(path: String, body: String): None|String

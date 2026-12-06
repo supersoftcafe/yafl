@@ -100,11 +100,9 @@ fun inferredParams(params: PStmt, hints: Dict<String, List<Hint>>, r: Resolver):
     () => params
 
 fun letNames(lets: List<PStmt>): Set<String>
-  ret fold(
-      lets, Set<String>(),
-      (names, statement) => match(statement)
-        (binding: PsLet) => add(names, binding.lName)
-        () => names)
+  ret fold(lets, Set<String>(), (names, statement) => match(statement)
+    (binding: PsLet) => add(names, binding.lName)
+    () => names)
 
 fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<PStmt>): Dict<String, List<Hint>>
   ret hintsWithout(hints, letNames(bindingLets(statements, List())), Set())
@@ -174,19 +172,14 @@ fun compileClass(cls: PsClass, outer: Resolver): StmtOut
 # a global function declares type parameters) does not depend on whether the
 # owner happens to carry a `where`.
 fun withOwnerWheres(members: List<PStmt>, wheres: List<Spec>): List<PStmt>
-  ret map<PStmt, PStmt>(
-      members,
-      (member) => match(member)
-        (function: PsFun) => with function(fWheres = isEmpty(wheres) ? function.fWheres : wheres, fGlobal = false)
-        () => member)
+  ret map<PStmt, PStmt>(members, (member) => match(member)
+    (function: PsFun) => with function(fWheres = isEmpty(wheres) ? function.fWheres : wheres, fGlobal = false)
+    () => member)
 
 fun stripOwnerWheres(members: List<PStmt>, wheres: List<Spec>): List<PStmt>
-  ret isEmpty(wheres) ? members
-      : map<PStmt, PStmt>(
-          members,
-          (member) => match(member)
-            (function: PsFun) => with function(fWheres = List())
-            () => member)
+  ret isEmpty(wheres) ? members : map<PStmt, PStmt>(members, (member) => match(member)
+    (function: PsFun) => with function(fWheres = List())
+    () => member)
 
 
 # ── enums ───────────────────────────────────────────────────────────────────
@@ -255,11 +248,9 @@ fun _fieldsBelow(node: PsEnum, acc: _Fields): _Fields
         () => found
       () => found
 
-  ret fold(
-      node.eVariants, fold(flattenParams(node.eParams), acc, param),
-      (found, statement) => match(statement)
-        (variant: PsEnum) => _fieldsBelow(variant, found)
-        () => found)
+  ret fold(node.eVariants, fold(flattenParams(node.eParams), acc, param), (found, statement) => match(statement)
+    (variant: PsEnum) => _fieldsBelow(variant, found)
+    () => found)
 
 fun efIsRoot(enumeration: PsEnum): Bool
   ret match(enumeration.eRootName)
@@ -272,15 +263,12 @@ fun efIsRoot(enumeration: PsEnum): Bool
 # with no statement (a stale reference to a pruned generic) derives EMPTY
 # fields: such a spec is only ever a pointer; its layout is never asked for.
 fun enumFieldsProvider(statements: List<PStmt>): (:String): List<SField>
-  let roots = fold(
-      statements, Dict<String, PsEnum>(),
-      (found, statement) => match(statement)
-        (enumeration: PsEnum) if efIsRoot(enumeration) => put(found, enumeration.eName, enumeration)
-        () => found)
-  ret memoize(
-      (root: String) => match(get(roots, root))
-        (enumeration: PsEnum) => deriveAllFields(enumeration)
-        () => List<SField>())
+  let roots = fold(statements, Dict<String, PsEnum>(), (found, statement) => match(statement)
+    (enumeration: PsEnum) if efIsRoot(enumeration) => put(found, enumeration.eName, enumeration)
+    () => found)
+  ret memoize((root: String) => match(get(roots, root))
+    (enumeration: PsEnum) => deriveAllFields(enumeration)
+    () => List<SField>())
 
 # Resolver-based derivation for compile and check readers (mirror of Python
 # access.py's _enum_fields): the statement is the current truth; an unreachable
@@ -329,11 +317,9 @@ fun [tail] _gatherArms(first: PsIf, rest: List<PStmt>, arms: List<PStmt>): _Chai
   fun folded(elseBody: List<PStmt>|None, remaining: List<PStmt>): _Chain
     if isEmpty(arms) && elseBody is None
       ret _Chain(first, remaining)
-    let nested = fold(
-        arms, elseBody ?? List<PStmt>(),
-        (falseBranch, arm) => match(arm)
-          (elseIf: PsElseIf) => listOf(PsIf(elseIf.psLine, elseIf.eiCond, elseIf.eiStmts, falseBranch))
-          () => falseBranch)
+    let nested = fold(arms, elseBody ?? List<PStmt>(), (falseBranch, arm) => match(arm)
+      (elseIf: PsElseIf) => listOf(PsIf(elseIf.psLine, elseIf.eiCond, elseIf.eiStmts, falseBranch))
+      () => falseBranch)
     ret _Chain(with first(ifFalse = nested), remaining)
 
   ret match(head(rest))

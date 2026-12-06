@@ -88,11 +88,9 @@ fun checkFun(function: PsFun, outer: Resolver): Set<PErr>
       () => noErrs()
 
   fun parameterDefaults(errs: Set<PErr>): Set<PErr>
-    ret fold(
-        flattenParams(function.fParams), errs,
-        (acc, param) => match(param)
-          (binding: PsLet) => union(acc, defaultValueErrors(binding.lDefault, r, binding.psLine, "parameter"))
-          () => acc)
+    ret fold(flattenParams(function.fParams), errs, (acc, param) => match(param)
+      (binding: PsLet) => union(acc, defaultValueErrors(binding.lDefault, r, binding.psLine, "parameter"))
+      () => acc)
 
   fun known(name: String): Bool
     ret name == "foreign"
@@ -209,12 +207,10 @@ fun _tailErrors(function: PsFun): Set<PErr>
 # [linear] on a parameter: a promise to call it exactly once (checked by
 # linearity), meaningful only for a function.
 fun _linearParameterErrors(function: PsFun, errs: Set<PErr>): Set<PErr>
-  ret fold(
-      flattenParams(function.fParams), errs,
-      (acc, param) => match(param)
-        (binding: PsLet) if hasAttr(binding.lAttrs, "linear") && !(binding.lType is SCallable) => union(
-            acc, oneErr(binding.psLine, "[linear] applies only to a function-typed parameter"))
-        () => acc)
+  ret fold(flattenParams(function.fParams), errs, (acc, param) => match(param)
+    (binding: PsLet) if hasAttr(binding.lAttrs, "linear") && !(binding.lType is SCallable) => union(
+        acc, oneErr(binding.psLine, "[linear] applies only to a function-typed parameter"))
+    () => acc)
 
 # [future]: a call hands the body to a worker and answers later, with a task, so
 # the function cannot also promise [sync], and a foreign one has no body to hand
@@ -261,14 +257,11 @@ fun _unusedParameterWarnings(function: PsFun): Set<PErr>
           || hasAttr(binding.lAttrs, "terminal")
           || contains(referenced, binding.lName)
 
-    ret fold(
-        flattenParams(function.fParams), noErrs(),
-        (errs, param) => match(param)
-          (binding: PsLet) if !used(binding) => add(
-              errs,
-              PErr(
-                  binding.psLine, $"parameter '{bareOfUnique(binding.lName)}' is never used", true, "unused-parameter"))
-          () => errs)
+    ret fold(flattenParams(function.fParams), noErrs(), (errs, param) => match(param)
+      (binding: PsLet) if !used(binding) => add(
+          errs,
+          PErr(binding.psLine, $"parameter '{bareOfUnique(binding.lName)}' is never used", true, "unused-parameter"))
+      () => errs)
 
   ret match(function.fBody)
     (body: PExpr) => unused(body)

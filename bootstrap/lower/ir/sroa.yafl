@@ -150,13 +150,11 @@ fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
   let ops = fold(
       function.fnOps, (ops = Array<Op>(), index = 0),
       (acc, op) => (ops = rewritten(acc.ops, op, acc.index), index = acc.index + 1)).ops
-  let newFields = fold(
-      sort(keys(splittable)), List<CgField>(),
-      (fields, name) => match(get(splittable, name))
-        (split: _Split) => concat(
-            fields,
-            map(
-                fieldsOf(split),
-                (field) => localOf(split, field) |> (local) => CgField(stackVarName(local), getType(local))))
-        () => fields)
+  let newFields = fold(sort(keys(splittable)), List<CgField>(), (fields, name) => match(get(splittable, name))
+    (split: _Split) => concat(
+        fields,
+        map(
+            fieldsOf(split),
+            (field) => localOf(split, field) |> (local) => CgField(stackVarName(local), getType(local))))
+    () => fields)
   ret with function(fnOps = ops, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), newFields)))

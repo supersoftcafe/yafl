@@ -5,23 +5,34 @@
 # is Wadler's "prettier printer" with Lindig's strict renderer, plus a fill.
 #
 #   group    every break inside it is taken, or none is: a group is laid out
-#            on one line when all of it (and what follows it up to the next
-#            possible break) fits in the width, else every one of its own
-#            breaks becomes a newline. Groups nest; each decides for itself.
+#            flat when it (and what follows it up to the next possible break)
+#            fits in the width up to its first newline, else every one of its
+#            own breaks becomes a newline. A newline that is always taken (a
+#            match's arms) ends the line it measures, so a group holding one
+#            stays flat when its line fits, provided nothing of its own comes
+#            after that newline but its closing: a ternary whose `?` arm is a
+#            match, or a call with arguments after a lambda's arms, breaks. Groups nest; each decides for
+#            itself, even inside a flat one: past a newline always taken, what
+#            is still to come has a line of its own to fit.
 #   fill     a list whose separating breaks are decided ONE AT A TIME: each
 #            item goes on the current line when it fits, else on the next.
 #            The separator ends the line (`,`) or, leading, starts the next
 #            (`|` between a match arm's literals).
-#   hard     a newline that is always taken. A group holding one can never be
-#            flat — which is how a comment forces the list around it to wrap.
-#   nest     the indent every newline inside it returns to.
-#   broken   nothing, but the group holding it can never be flat: what
-#            follows a trailing comment must start a new line.
+#   hard     a newline that is always taken.
+#   nest     the indent every newline inside it returns to. Indentation comes
+#            from the breaks taken: inside a flat group, a nest indents only
+#            when its first break is one that is always taken.
+#   broken   nothing, but the group holding it can never be flat: a comment
+#            forces the list around it to wrap.
 #   anchor   a source position the comment pass (comments.yafl) consumes;
 #            nothing by the time the document is rendered.
 #   choice   two layouts of one thing: the first when it takes at most so
 #            many lines, else the second — a function's `=> e` or its `ret`
 #            block (USER RULING #91).
+#   breakNest
+#            a break that decides for itself, as a group, and the body after
+#            it: when the break is taken, the body is nested with it, so its
+#            own breaks are counted from where it now starts.
 #   decls    a run of declarations, each starting a line of its own: the gap
 #            ahead of one is a blank line unless it and the one before each
 #            took one line. Lines are counted as laid out, so a declaration
@@ -52,6 +63,8 @@ enum Doc
   enum DBroken()
   enum DAnchor(aLine: Int, aCol: Int, aKind: AnchorKind)
   enum DChoice(dFirst: Doc, dAlt: Doc, dMaxLines: Int)
+  # `dBreak` as a group, then `dBody`, nested `dIndent` more when the group broke.
+  enum DBreakNest(dBreak: Doc, dBody: Doc, dIndent: Int)
   # `dPrevOneLine` is the renderer's own: whether the declaration before the
   # first took one line.
   enum DDecls(dDecls: List<Decl>, dPrevOneLine: Bool)
@@ -96,6 +109,11 @@ fun softLine(): Doc
 
 fun hardLine(): Doc
   ret DHard()
+
+# A newline that is always taken and stops the group holding it from being
+# flat: a comment's.
+fun brokenLine(): Doc
+  ret cat(DBroken(), DHard())
 
 fun nest(indent: Int, d: Doc): Doc
   ret DNest(indent, d)
@@ -160,6 +178,7 @@ fun hasHard(d: Doc): Bool
     (k: DCat) => any(k.dParts, hasHard)
     (f: DFill) => any(f.dItems, hasHard)
     (ch: DChoice) => hasHard(ch.dFirst) && hasHard(ch.dAlt)
+    (bn: DBreakNest) => hasHard(bn.dBreak) || hasHard(bn.dBody)
     (ds: DDecls) => any(ds.dDecls, (x) => hasHard(x.declLead) || hasHard(x.declBody))
     (t: DText) => false
     (l: DLine) => false
@@ -170,6 +189,11 @@ fun hasHard(d: Doc): Bool
 # `first` when it takes at most `maxLines` lines where it starts, else `alt`.
 fun choice(first: Doc, alt: Doc, maxLines: Int): Doc
   ret DChoice(first, alt, maxLines)
+
+# `brk` as a group of its own, then `body`, nested `indent` more when `brk`
+# broke.
+fun breakNest(brk: Doc, body: Doc, indent: Int): Doc
+  ret DBreakNest(brk, body, indent)
 
 # A run of declarations. Each lead ends in a line break, or is the very start
 # of the file: a declaration starts a line of its own.
@@ -212,18 +236,84 @@ fun _renderStep(width: Int, r: Render, c: Cmd, rest: List<Cmd>): Render
     (t: DText) => _emitText(r, t.dText, rest)
     (l: DLine) => c.cFlat ? _emitText(r, l.dFlat, rest) : _newline(r, c.cIndent, rest)
     (h: DHard) => _newline(r, c.cIndent, rest)
-    (n: DNest) => with r(rCmds = prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
+    (n: DNest) => with r(rCmds = prepend(with c(cIndent = c.cIndent + _nestBy(c, n), cDoc = n.dBody), rest))
     (k: DCat) => with r(rCmds = pushAll(k.dParts, c.cIndent, c.cFlat, rest))
     (g: DGroup) => with r(
         rCmds = prepend(
-            with c(cFlat = c.cFlat || _fitsFlat(width, r.rCur, g.dGroupBody, c.cIndent, rest), cDoc = g.dGroupBody),
-            rest))
+            with c(
+                cFlat = _fitsFlat(width, r.rCur, g.dGroupBody, c.cIndent, rest) && !_splitByHard(g.dGroupBody),
+                cDoc = g.dGroupBody), rest))
     (f: DFill) => _renderFill(width, r, c, f, rest)
     (ch: DChoice) => _renderChoice(width, r, c, ch, rest)
+    (bn: DBreakNest) => _renderBreakNest(width, r, c, bn, rest)
     (ds: DDecls) => _renderDecls(width, r, c, ds, rest)
     (b: DBroken) => with r(rCmds = rest)
     (a: DAnchor) => with r(rCmds = rest)
     (s: DStop) => with r(rCmds = rest)
+
+# What a nest adds: nothing inside a flat group, unless its first break is
+# one that is always taken.
+fun _nestBy(c: Cmd, n: DNest): Int
+  ret !c.cFlat || _firstBreakForced(n.dBody) ?? false ? n.dIndent : 0
+
+# Whether the first break in `d` is one that is always taken; None when it
+# holds none.
+fun _firstBreakForced(d: Doc): Bool|None
+  ret match(d)
+    (l: DLine) => false
+    (h: DHard) => true
+    (n: DNest) => _firstBreakForced(n.dBody)
+    (g: DGroup) => _firstBreakForced(g.dGroupBody)
+    (k: DCat) => _firstOf(k.dParts)
+    (f: DFill) => match(head(f.dItems))
+      (item: Doc) => _firstBreakForced(item) ?? (isEmpty(dropOne(f.dItems)) && None)
+      () => None
+    (ch: DChoice) => _firstBreakForced(ch.dFirst)
+    (bn: DBreakNest) => _firstBreakForced(bn.dBreak) ?? _firstBreakForced(bn.dBody)
+    (ds: DDecls) => isEmpty(ds.dDecls) ? None : true
+    (t: DText) => None
+    (b: DBroken) => None
+    (a: DAnchor) => None
+    (s: DStop) => None
+
+fun [tail] _firstOf(ds: List<Doc>): Bool|None
+  ret match(head(ds))
+    (d: Doc) => match(_firstBreakForced(d))
+      (found: Bool) => found
+      () => _firstOf(dropOne(ds))
+    () => None
+
+# Whether a break of the group's own comes after a newline always taken in
+# it: laid flat, the rest of the group would hang off the end of that line.
+# A nested group's breaks are its own business.
+fun _splitByHard(d: Doc): Bool
+  ret _afterHard(d, false).split
+
+fun _afterHard(d: Doc, seen: Bool): (seen: Bool, split: Bool)
+  ret match(d)
+    (l: DLine) => (seen = seen, split = seen)
+    (h: DHard) => (seen = true, split = false)
+    (n: DNest) => _afterHard(n.dBody, seen)
+    (k: DCat) => _afterHardAll(k.dParts, seen)
+    (g: DGroup) => (seen = seen || hasHard(g), split = false)
+    # Between items the separator's break is the group's own.
+    (f: DFill) => _afterHardItems(f.dItems, seen, true)
+    (ch: DChoice) => (seen = seen || hasHard(ch), split = false)
+    (bn: DBreakNest) => _afterHard(bn.dBody, seen || hasHard(bn.dBreak))
+    (ds: DDecls) => (seen = true, split = false)
+    (t: DText) => (seen = seen, split = false)
+    (b: DBroken) => (seen = seen, split = false)
+    (a: DAnchor) => (seen = seen, split = false)
+    (s: DStop) => (seen = seen, split = false)
+
+fun _afterHardAll(ds: List<Doc>, seen: Bool): (seen: Bool, split: Bool)
+  ret fold(ds, (seen = seen, split = false), (acc, d) => acc.split ? acc : _afterHard(d, acc.seen))
+
+fun [tail] _afterHardItems(items: List<Doc>, seen: Bool, first: Bool): (seen: Bool, split: Bool)
+  ret match(head(items))
+    (item: Doc) =>
+        seen && !first ? (seen = true, split = true) : _afterHardItems(dropOne(items), seen || hasHard(item), false)
+    () => (seen = seen, split = false)
 
 fun _isStop(d: Doc): Bool
   ret match(d)
@@ -257,7 +347,7 @@ fun _renderFillItem(width: Int, r: Render, c: Cmd, f: DFill, item: Doc, rest: Li
   # line, or, after the last item, whatever follows the list up to its next
   # break.
   let after = isEmpty(dropOne(f.dItems)) ? rest : listOf(with c(cFlat = false, cDoc = sepBeforeBreak(f)))
-  ret c.cFlat || _fitsFlat(width, r.rCur, sameLine, c.cIndent, after)
+  ret _fitsFlat(width, r.rCur, sameLine, c.cIndent, after)
       ? with r(rCmds = prepend(with c(cFlat = true, cDoc = sameLine), later))
       : with r(
           rCmds = pushAll(
@@ -268,6 +358,12 @@ fun _renderFillItem(width: Int, r: Render, c: Cmd, f: DFill, item: Doc, rest: Li
 fun _renderChoice(width: Int, r: Render, c: Cmd, ch: DChoice, rest: List<Cmd>): Render
   let tried = _renderLoop(width, with r(rCmds = prepend(with c(cDoc = ch.dFirst), prepend(_stopCmd(), rest))))
   ret tried.rLines - r.rLines < ch.dMaxLines ? tried : with r(rCmds = prepend(with c(cDoc = ch.dAlt), rest))
+
+# The break decides as a group would, measured with the body after it.
+fun _renderBreakNest(width: Int, r: Render, c: Cmd, bn: DBreakNest, rest: List<Cmd>): Render
+  let flat = _fitsFlat(width, r.rCur, bn.dBreak, c.cIndent, prepend(with c(cDoc = bn.dBody), rest))
+  let body = with c(cIndent = flat ? c.cIndent : c.cIndent + bn.dIndent, cDoc = bn.dBody)
+  ret with r(rCmds = prepend(with c(cFlat = flat, cDoc = bn.dBreak), prepend(body, rest)))
 
 # The run's first declaration: its lead with the gap laid flat when the one
 # before took one line and, as it turns out, so does this one; then the rest
@@ -308,19 +404,25 @@ fun pushAll(ds: List<Doc>, indent: Int, flat: Bool, rest: List<Cmd>): List<Cmd>
 # broken (Prettier's rule): a later group decides for itself, so its first
 # break may end the line.
 fun _fitsFlat(width: Int, cur: Cursor, d: Doc, indent: Int, rest: List<Cmd>): Bool
-  ret _fitsLoop(Fit(width - cur.curCol, prepend(Cmd(indent, true, d), rest)))
+  ret _fitsLoop(Fit(width - cur.curCol, listOf(Cmd(indent, true, d))), rest)
 
 # The measurement between steps: the room left, and the work still to measure.
 class [final] Fit(fRoom: Int, fCmds: List<Cmd>)
 
-fun [tail] _fitsLoop(f: Fit): Bool
+#
+# What follows is measured broken (Prettier's rule), even work a flat group
+# left: past a newline always taken it has a line of its own, and before one
+# it is what the flat group measured already.
+fun [tail] _fitsLoop(f: Fit, after: List<Cmd>): Bool
   if f.fRoom < 0
     ret false
   ret match(head(f.fCmds))
     (c: Cmd) => match(_fitStep(f.fRoom, c, dropOne(f.fCmds)))
-      (next: Fit) => _fitsLoop(next)
+      (next: Fit) => _fitsLoop(next, after)
       (verdict: Bool) => verdict
-    () => true
+    () => match(head(after))
+      (c: Cmd) => _fitsLoop(Fit(f.fRoom, listOf(with c(cFlat = false))), dropOne(after))
+      () => true
 
 # One piece measured: what is left to measure, or the answer.
 fun _fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool
@@ -328,7 +430,8 @@ fun _fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool
     (t: DText) => Fit(room - length(t.dText), rest)
     # A break the layout takes ends the line: what came before it fitted.
     (l: DLine) => c.cFlat ? Fit(room - length(l.dFlat), rest) : true
-    (h: DHard) => !c.cFlat
+    # A newline always taken ends the line too, flat or not.
+    (h: DHard) => true
     (n: DNest) => Fit(room, prepend(with c(cIndent = c.cIndent + n.dIndent, cDoc = n.dBody), rest))
     (k: DCat) => Fit(room, pushAll(k.dParts, c.cIndent, c.cFlat, rest))
     (g: DGroup) => Fit(room, prepend(with c(cDoc = g.dGroupBody), rest))
@@ -336,23 +439,20 @@ fun _fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool
     # straight after the item before (and its separator, when that ends lines).
     (f: DFill) =>
         c.cFlat ? Fit(room, prepend(with c(cFlat = true, cDoc = _flatFill(f)), rest))
-        : f.dStarted ? (isEmpty(f.dItems) ? Fit(room, rest) : Fit(room - (f.dLead ? 0 : length(f.dSep)), List()))
-        : Fit(
-            room,
-            match(head(f.dItems))
-              (item: Doc) => listOf(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))
-              () => rest)
+        : f.dStarted ? (isEmpty(f.dItems) ? Fit(room, rest) : room - (f.dLead ? 0 : length(f.dSep)) >= 0)
+        : Fit(room, match(head(f.dItems))
+          (item: Doc) => listOf(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))
+          () => rest)
     (b: DBroken) => c.cFlat ? false : Fit(room, rest)
     (a: DAnchor) => Fit(room, rest)
     (ch: DChoice) => Fit(room, prepend(with c(cDoc = ch.dFirst), rest))
-    (ds: DDecls) => Fit(
-        room,
-        match(head(ds.dDecls))
-          (d: Decl) => concat(
-              listOf(
-                  with c(cFlat = false, cDoc = d.declLead), with c(cFlat = false, cDoc = d.declBody),
-                  with c(cFlat = false, cDoc = DDecls(dropOne(ds.dDecls), false))), rest)
-          () => rest)
+    (bn: DBreakNest) => Fit(room, prepend(with c(cDoc = DGroup(bn.dBreak)), prepend(with c(cDoc = bn.dBody), rest)))
+    (ds: DDecls) => Fit(room, match(head(ds.dDecls))
+      (d: Decl) => concat(
+          listOf(
+              with c(cFlat = false, cDoc = d.declLead), with c(cFlat = false, cDoc = d.declBody),
+              with c(cFlat = false, cDoc = DDecls(dropOne(ds.dDecls), false))), rest)
+      () => rest)
     (s: DStop) => Fit(room, rest)
 
 # A fill laid out on one line.

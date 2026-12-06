@@ -197,11 +197,9 @@ fun _conversionSource(rest: String): Int|None
     () => None
 
 fun _ints(args: List<Value>): List<Int>|None
-  ret mapAll(
-      args,
-      (arg) => match(arg)
-        (i: IntValue) => i.value
-        () => None)
+  ret mapAll(args, (arg) => match(arg)
+    (i: IntValue) => i.value
+    () => None)
 
 # C's truncating division of `a` by `b`, `b` neither 0 nor -1.
 fun _truncDiv(a: Int, b: Int): Int
@@ -576,11 +574,9 @@ class [final] _Decoded(isItems: Bool, value: Value, items: List<Value>)
 
 fun _decodeField(app: CgApp, field: CgField, param: RParam): _Decoded|Stop
   ret match(field.fieldType, param)
-    (:CgArray, array: RpInitArray) => match(mapAll(
-        array.values,
-        (item) => match(_constant(app, item))
-          (value: Value) => value
-          () => None))
+    (:CgArray, array: RpInitArray) => match(mapAll(array.values, (item) => match(_constant(app, item))
+      (value: Value) => value
+      () => None))
       (items: List<Value>) => _Decoded(true, NoValue(), items)
       () => Stop(opaque)
     (:CgArray, _) => _Decoded(true, NoValue(), List())
@@ -638,10 +634,9 @@ fun _trusted(state: RunState, pointer: Value, layout: CgObject, index: Value|Non
 # A late write into the program's object would be seen by the program: an
 # effect.
 fun _mayPinSet(app: CgApp, state: RunState, object: Value): Value|Stop
-  ret _classOf(app, state, object)
-      ?> (className: String) => match(appObject(app, className))
-        (layout: CgObject) => _programs(state, object, layout) ? Stop(_effect) : object
-        () => Stop(opaque)
+  ret _classOf(app, state, object) ?> (className: String) => match(appObject(app, className))
+    (layout: CgObject) => _programs(state, object, layout) ? Stop(_effect) : object
+    () => Stop(opaque)
 
 fun _itemsList(heapObject: _HeapObject): List<Value>
   ret _itemsLoop(heapObject, heapObject.itemCount - 1, List())
@@ -664,10 +659,9 @@ fun _readIn(layout: CgObject, fields: Dict<String, Value>, items: List<Value>|No
 fun _isA(app: CgApp, state: RunState, value: Value, className: String): Value|Stop
   ret match(value)
     (:NullValue) => IntValue(0)
-    () => _classOf(app, state, value)
-        ?> (actual: String) => match(appObject(app, actual))
-          (layout: CgObject) => IntValue(actual == className || contains(layout.objExtends, className) ? 1 : 0)
-          () => Stop(opaque)
+    () => _classOf(app, state, value) ?> (actual: String) => match(appObject(app, actual))
+      (layout: CgObject) => IntValue(actual == className || contains(layout.objExtends, className) ? 1 : 0)
+      () => Stop(opaque)
 
 
 # ── evaluation (pure: no op changes anything) ────────────────────────────────
@@ -697,46 +691,33 @@ class [final] KnownConstants(constants: Constants, state: RunState)
 
 # The variables assigned exactly once.
 fun assignedOnce(ops: Array<Op>): Set<String>
-  let counts = fold(
-      ops, Dict<String, Int>(),
-      (acc, op) => fold(
-          targets(op), acc,
-          (counts, target) => match(target)
-            (variable: RpStackVar) => put(counts, variable.name, (get(counts, variable.name) ?? 0) + 1)
-            () => counts))
+  let counts = fold(ops, Dict<String, Int>(), (acc, op) => fold(targets(op), acc, (counts, target) => match(target)
+    (variable: RpStackVar) => put(counts, variable.name, (get(counts, variable.name) ?? 0) + 1)
+    () => counts))
   ret fold(keys(counts), Set<String>(), (once, name) => (get(counts, name) ?? 0) == 1 ? add(once, name) : once)
 
 # The constructions of a function: each object a NewObject makes, born
 # unpinned, into a register assigned once, whose every store is a FRESH
 # initialisation store. Such an object is its stores: nothing else writes it.
 fun constructions(ops: Array<Op>, once: Set<String>): List<Construction>
-  let news = fold(
-      ops, List<Construction>(),
-      (acc, op) => match(op)
-        (newObject: OpNewObject(newObjRegister = register: RpStackVar)) if contains(once, register.name)
-            && !newObject.newObjPinned => append(acc, Construction(register.name, newObject, List(), true))
-        () => acc)
+  let news = fold(ops, List<Construction>(), (acc, op) => match(op)
+    (newObject: OpNewObject(newObjRegister = register: RpStackVar)) if contains(once, register.name)
+        && !newObject.newObjPinned => append(acc, Construction(register.name, newObject, List(), true))
+    () => acc)
   let constructed = fold(news, Dict<String, Bool>(), (acc, c) => put(acc, c.register, true))
-  let stores = fold(
-      ops, Dict<String, Construction>(),
-      (acc, op) => match(op)
-        (store: OpMove(moveTarget = field: RpObjectField(pointer = register: RpStackVar))) if contains(
-            constructed, register.name) => put(
-            acc, register.name, _addStore(get(acc, register.name), register.name, field, store))
-        () => acc)
-  let allocated = fold(
-      ops, Set<String>(),
-      (names, op) => match(op)
-        (:OpNewObject(newObjRegister = register: RpStackVar)) => add(names, register.name)
-        () => names)
+  let stores = fold(ops, Dict<String, Construction>(), (acc, op) => match(op)
+    (store: OpMove(moveTarget = field: RpObjectField(pointer = register: RpStackVar))) if contains(
+        constructed, register.name) => put(
+        acc, register.name, _addStore(get(acc, register.name), register.name, field, store))
+    () => acc)
+  let allocated = fold(ops, Set<String>(), (names, op) => match(op)
+    (:OpNewObject(newObjRegister = register: RpStackVar)) => add(names, register.name)
+    () => names)
   let elsewhere = fold(ops, Set<String>(), (names, op) => _writtenElsewhere(names, op, constructed, allocated))
   ret flatMap(
-      news,
-      (c) =>
-          contains(elsewhere, c.newObject.newObjName) ? List<Construction>()
-          : match(get(stores, c.register))
-            (got: Construction) => got.ok ? listOf(with c(stores = got.stores, ok = true)) : List()
-            () => listOf(c))
+      news, (c) => contains(elsewhere, c.newObject.newObjName) ? List<Construction>() : match(get(stores, c.register))
+        (got: Construction) => got.ok ? listOf(with c(stores = got.stores, ok = true)) : List()
+        () => listOf(c))
 
 # A later store through a register no NewObject assigns (a copy of one, a
 # merge of branches, a parameter once inlined) may reach any object of its
@@ -759,11 +740,9 @@ fun _addStore(current: Construction|None, register: String, field: RpObjectField
 
 fun constantsOf(app: CgApp, state: RunState, ops: Array<Op>): KnownConstants
   let once = assignedOnce(ops)
-  let sourced = fold(
-      ops, Constants(once, Dict(), Dict(), Dict()),
-      (constants, op) => match(op)
-        (store: OpMove) => _define(constants, store.moveTarget, store.moveSource)
-        () => constants)
+  let sourced = fold(ops, Constants(once, Dict(), Dict(), Dict()), (constants, op) => match(op)
+    (store: OpMove) => _define(constants, store.moveTarget, store.moveSource)
+    () => constants)
   ret fold(
       constructions(ops, once), KnownConstants(sourced, state),
       (acc, construction) => match(_buildConstruction(app, acc.state, acc.constants, construction))
@@ -805,14 +784,13 @@ fun _buildStores(app: CgApp, state: RunState, env: Environment, construction: Co
 
 fun _buildStore(app: CgApp, state: RunState, env: Environment, heapObject: _HeapObject, store: OpMove): _HeapObject|Stop
   ret match(store.moveTarget)
-    (field: RpObjectField) => evaluate(app, state, env, store.moveSource)
-        ?> (value: Value) => match(field.index)
-          (index: RParam) => match(evaluate(app, state, env, index))
-            (i: IntValue) if heapObject.isArray && i.value >= 0 && i.value < heapObject.itemCount => with heapObject(
-                items = put(heapObject.items, i.value, value))
-            (stop: Stop) => stop
-            () => Stop(opaque)
-          () => with heapObject(fields = put(heapObject.fields, field.field, value))
+    (field: RpObjectField) => evaluate(app, state, env, store.moveSource) ?> (value: Value) => match(field.index)
+      (index: RParam) => match(evaluate(app, state, env, index))
+        (i: IntValue) if heapObject.isArray && i.value >= 0 && i.value < heapObject.itemCount => with heapObject(
+            items = put(heapObject.items, i.value, value))
+        (stop: Stop) => stop
+        () => Stop(opaque)
+      () => with heapObject(fields = put(heapObject.fields, field.field, value))
     () => Stop(opaque)
 
 fun _define(constants: Constants, target: RParam, source: RParam): Constants
@@ -839,21 +817,18 @@ fun _lookup(app: CgApp, state: RunState, env: Environment, name: String): Value|
 fun evaluate(app: CgApp, state: RunState, env: Environment, param: RParam): Value|Stop
   ret match(param)
     (variable: RpStackVar) => _lookup(app, state, env, variable.name)
-    (field: RpObjectField) => evaluate(app, state, env, field.pointer)
-        ?> (pointer: Value) => match(field.index)
-          (index: RParam) => evaluate(app, state, env, index)
-              ?> (i: Value) => _read(app, state, pointer, field.field, i)
-          () => _read(app, state, pointer, field.field, None)
+    (field: RpObjectField) => evaluate(app, state, env, field.pointer) ?> (pointer: Value) => match(field.index)
+      (index: RParam) => evaluate(app, state, env, index) ?> (i: Value) => _read(app, state, pointer, field.field, i)
+      () => _read(app, state, pointer, field.field, None)
     (element: RpArrayElement) => evaluate(app, state, env, element.pointer)
         ?> (pointer: Value) => evaluate(app, state, env, element.index)
         ?> (i: Value) => _read(app, state, pointer, element.field, i)
-    (field: RpStructField) => evaluate(app, state, env, field.structVal)
-        ?> (value: Value) => match(value)
-          (structValue: StructValue) => _structField(structValue, field.field)
-          # A String's word 0: the union's dispatch word.
-          (:NullValue) if field.field == _stringHead => value
-          () if field.field == _stringHead && !(_stringWord(value) is None) => value
-          () => Stop(opaque)
+    (field: RpStructField) => evaluate(app, state, env, field.structVal) ?> (value: Value) => match(value)
+      (structValue: StructValue) => _structField(structValue, field.field)
+      # A String's word 0: the union's dispatch word.
+      (:NullValue) if field.field == _stringHead => value
+      () if field.field == _stringHead && !(_stringWord(value) is None) => value
+      () => Stop(opaque)
     (struct: RpNewStruct) => _evaluateStruct(app, state, env, struct.values)
     (struct: RpNewStructTyped) => _evaluateStruct(app, state, env, struct.values)
     (function: RpGlobalFunction(external = *false, cSymbol = :None)) => match(function.object)
@@ -862,17 +837,16 @@ fun evaluate(app: CgApp, state: RunState, env: Environment, param: RParam): Valu
     (:RpGlobalFunction) => Stop(opaque)
     (invoke: RpRuntimeInvoke) => evaluate(app, state, env, invoke.parameters)
         ?> (params: Value) => _runtime(invoke.function, params)
-    (test: RpIntEqConst) => evaluate(app, state, env, test.value)
-        ?> (value: Value) => match(value, test.constVal)
-          (i: IntValue, constant: Int) => IntValue(i.value == constant ? 1 : 0)
-          # A pointer against NULL.
-          (:NullValue, *0) => IntValue(1)
-          (:HeapRef|StaticRef, *0) => IntValue(0)
-          # A String's word 0 against NULL.
-          (_, *0) => match(_stringWord(value))
-            (word: Int) => IntValue(word == 0 ? 1 : 0)
-            () => Stop(opaque)
-          () => Stop(opaque)
+    (test: RpIntEqConst) => evaluate(app, state, env, test.value) ?> (value: Value) => match(value, test.constVal)
+      (i: IntValue, constant: Int) => IntValue(i.value == constant ? 1 : 0)
+      # A pointer against NULL.
+      (:NullValue, *0) => IntValue(1)
+      (:HeapRef|StaticRef, *0) => IntValue(0)
+      # A String's word 0 against NULL.
+      (_, *0) => match(_stringWord(value))
+        (word: Int) => IntValue(word == 0 ? 1 : 0)
+        () => Stop(opaque)
+      () => Stop(opaque)
     (discriminator: RpVtableDiscriminator) => evaluate(app, state, env, discriminator.value)
         ?> (value: Value) => _classOf(app, state, value)
         ?> (className: String) => match(appObject(app, className))
@@ -883,15 +857,13 @@ fun evaluate(app: CgApp, state: RunState, env: Environment, param: RParam): Valu
     (:RpObjVtableEq) => Stop(opaque)
     (pattern: RpNullPattern) => _nullPattern(app, state, env, pattern.tests)
     # One word of a closure, as an enum packs one into two.
-    (field: RpFunField) => evaluate(app, state, env, field.ffFun)
-        ?> (function: Value) => match(function)
-          (closure: Closure) => field.ffPart == "f" ? CodeWord(closure.function) : closure.env
-          () => Stop(opaque)
-    (make: RpMakeFun) => evaluate(app, state, env, make.mfCode)
-        ?> (code: Value) => match(code)
-          (word: CodeWord) => evaluate(app, state, env, make.mfEnv) ?> (e: Value) => Closure(word.function, e)
-          (:IntValue(value = *0)) => evaluate(app, state, env, make.mfEnv) ?> (e: Value) => Closure(None, e)
-          () => Stop(opaque)
+    (field: RpFunField) => evaluate(app, state, env, field.ffFun) ?> (function: Value) => match(function)
+      (closure: Closure) => field.ffPart == "f" ? CodeWord(closure.function) : closure.env
+      () => Stop(opaque)
+    (make: RpMakeFun) => evaluate(app, state, env, make.mfCode) ?> (code: Value) => match(code)
+      (word: CodeWord) => evaluate(app, state, env, make.mfEnv) ?> (e: Value) => Closure(word.function, e)
+      (:IntValue(value = *0)) => evaluate(app, state, env, make.mfEnv) ?> (e: Value) => Closure(None, e)
+      () => Stop(opaque)
     () => _constant(app, param)
 
 fun _evaluateStruct(app: CgApp, state: RunState, env: Environment, values: List<RpNamedValue>): Value|Stop
@@ -962,10 +934,9 @@ fun _target(app: CgApp, state: RunState, env: Environment, function: RParam): _T
     () => _targetOf(app, state, env, function)
 
 fun _targetOf(app: CgApp, state: RunState, env: Environment, function: RParam): _Target|Stop
-  ret evaluate(app, state, env, function)
-      ?> (value: Value) => match(value)
-        (:Closure(function = name: String, env = environment)) => _Target(name, environment)
-        () => Stop(opaque)
+  ret evaluate(app, state, env, function) ?> (value: Value) => match(value)
+    (:Closure(function = name: String, env = environment)) => _Target(name, environment)
+    () => Stop(opaque)
 
 # Python `dict(obj.functions).get(slot)`: the LAST pairing wins.
 fun _slot(app: CgApp, className: String, slot: String): String|None
@@ -987,12 +958,9 @@ fun _labels(ops: Array<Op>): Dict<String, Int>
   ret _labelLoop(ops, 0, Dict())
 
 fun [tail] _labelLoop(ops: Array<Op>, i: Int, acc: Dict<String, Int>): Dict<String, Int>
-  ret i >= size(ops) ? acc
-      : _labelLoop(
-          ops, i + 1,
-          match(ops[i])
-            (label: OpLabel) => put(acc, label.labelName, i)
-            () => acc)
+  ret i >= size(ops) ? acc : _labelLoop(ops, i + 1, match(ops[i])
+    (label: OpLabel) => put(acc, label.labelName, i)
+    () => acc)
 
 # Run `function` on `this` and `args`.
 fun _run(app: CgApp, initial: RunState, depth: Int, function: CgFunction, this: Value,
@@ -1070,8 +1038,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
         ret joinPhis(_at(frame, frame.pc + 1), state, append(phis, more ?? OpPhi(Dict(), RpNullPointer(), List())))
     let env = _envOf(frame)
     let values = mapAll(
-        phis,
-        (phi) => match(firstWhere(phi.phiSources, (source) => source.sourceLabel == frame.previousBlock))
+        phis, (phi) => match(firstWhere(phi.phiSources, (source) => source.sourceLabel == frame.previousBlock))
           (source: OpPhiSource) => match(evaluate(app, state, env, source.sourceValue))
             (value: Value) => value
             () => None
@@ -1083,23 +1050,19 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
   # Which reason the first failing source gives, as Python raises it.
   fun phiStop(frame: _Frame, state: RunState, phis: List<OpPhi>): _Stopped
     let env = _envOf(frame)
-    ret fold<OpPhi, _Stopped|None>(
-        phis, None,
-        (acc: _Stopped|None, phi) => match(acc)
-          (stopped: _Stopped) => stopped
-          () => match(firstWhere(phi.phiSources, (source) => source.sourceLabel == frame.previousBlock))
-            (source: OpPhiSource) => match(evaluate(app, state, env, source.sourceValue))
-              (stop: Stop) => _stopped(stop, state)
-              () => None
-            () => _Stopped(state, opaque))
+    ret fold<OpPhi, _Stopped|None>(phis, None, (acc: _Stopped|None, phi) => match(acc)
+      (stopped: _Stopped) => stopped
+      () => match(firstWhere(phi.phiSources, (source) => source.sourceLabel == frame.previousBlock))
+        (source: OpPhiSource) => match(evaluate(app, state, env, source.sourceValue))
+          (stop: Stop) => _stopped(stop, state)
+          () => None
+        () => _Stopped(state, opaque))
         ?? _Stopped(state, opaque)
 
   fun phiAssign(frame: _Frame, state: RunState, phis: List<OpPhi>, values: List<Value>): _Next|_Returned|_Stopped
-    let targets = mapAll(
-        phis,
-        (phi) => match(phi.phiTarget)
-          (variable: RpStackVar) => variable.name
-          () => None)
+    let targets = mapAll(phis, (phi) => match(phi.phiTarget)
+      (variable: RpStackVar) => variable.name
+      () => None)
     ret match(targets)
       (names: List<String>) => _Next(state, zipFold(names, values, frame, (acc, name, value) => _set(acc, name, value)))
       () => _Stopped(state, opaque)
@@ -1261,13 +1224,11 @@ class [final] _Stored(frame: _Frame, state: RunState, held: Value)
 fun _store(app: CgApp, frame: _Frame, state: RunState, env: Environment, target: RParam, value: Value): _Stored|Stop
   ret match(target)
     (variable: RpStackVar) => _Stored(_set(frame, variable.name, value), state, value)
-    (field: RpObjectField) => evaluate(app, state, env, field.pointer)
-        ?> (pointer: Value) => match(field.index)
-          (index: RParam) => evaluate(app, state, env, index)
-              ?> (i: Value) => _write(state, pointer, field.field, i, value)
-              ?> (written: RunState) => _Stored(frame, written, value)
-          () => _write(state, pointer, field.field, None, value)
-              ?> (written: RunState) => _Stored(frame, written, value)
+    (field: RpObjectField) => evaluate(app, state, env, field.pointer) ?> (pointer: Value) => match(field.index)
+      (index: RParam) => evaluate(app, state, env, index)
+          ?> (i: Value) => _write(state, pointer, field.field, i, value)
+          ?> (written: RunState) => _Stored(frame, written, value)
+      () => _write(state, pointer, field.field, None, value) ?> (written: RunState) => _Stored(frame, written, value)
     (:RpGlobalVar) => Stop(_effect)
     () => Stop(opaque)
 
@@ -1276,7 +1237,7 @@ fun _write(state: RunState, pointer: Value, field: String, index: Value|None, va
     (ref: HeapRef) => match(get(state.heap, ref.id), index)
       (heapObject: _HeapObject, i: IntValue) if heapObject.isArray && i.value >= 0 && i.value < heapObject.itemCount =>
           _putObject(
-          _markWritten(state, ref.id), ref.id, with heapObject(items = put(heapObject.items, i.value, value)))
+              _markWritten(state, ref.id), ref.id, with heapObject(items = put(heapObject.items, i.value, value)))
       (:_HeapObject, :Value) => Stop(_abort)
       (heapObject: _HeapObject, _) => _putObject(
           _markWritten(state, ref.id), ref.id, with heapObject(fields = put(heapObject.fields, field, value)))
@@ -1649,11 +1610,9 @@ class [final] _FoldAcc(pass: _Pass, ops: Array<Op>, constants: Constants, vars: 
 # Moves they are. Phis read their sources together, so a run is turned into
 # Moves only when none of its sources reads one of its targets.
 fun singleEdgeCopies(function: CgFunction): CgFunction
-  let out = fold(
-      function.fnOps, (ops = Array<Op>(), run = List<OpPhi>()),
-      (acc, op) => match(op)
-        (phi: OpPhi) => (ops = acc.ops, run = append(acc.run, phi))
-        () => (ops = push(_flushPhis(acc.ops, acc.run), op), run = List<OpPhi>()))
+  let out = fold(function.fnOps, (ops = Array<Op>(), run = List<OpPhi>()), (acc, op) => match(op)
+    (phi: OpPhi) => (ops = acc.ops, run = append(acc.run, phi))
+    () => (ops = push(_flushPhis(acc.ops, acc.run), op), run = List<OpPhi>()))
   ret with function(fnOps = _flushPhis(out.ops, out.run))
 
 fun _flushPhis(ops: Array<Op>, run: List<OpPhi>): Array<Op>
@@ -1837,11 +1796,9 @@ fun _foldLoop(acc: _FoldAcc, function: CgFunction, jumps: Dict<String, List<Int>
     ret None
   let end = fold(back, 0, (highest, j) => j > highest ? j : highest) + 1
   let region = _sliceOps(ops, i, end)
-  let inside = fold(
-      region, Set<String>(),
-      (labels, op) => match(op)
-        (label: OpLabel) => add(labels, label.labelName)
-        () => labels)
+  let inside = fold(region, Set<String>(), (labels, op) => match(op)
+    (label: OpLabel) => add(labels, label.labelName)
+    () => labels)
   let elsewhere = any(
       inside,
       (label) => any(
@@ -1874,11 +1831,9 @@ fun _sliceOps(ops: Array<Op>, lo: Int, hi: Int): Array<Op>
   ret fold(_range(lo, hi), Array<Op>(), (piece, j) => push(piece, ops[j]))
 
 fun _stackNames(params: List<RParam>): Set<String>
-  ret fold(
-      params, Set<String>(),
-      (names, param) => match(param)
-        (variable: RpStackVar) => add(names, variable.name)
-        () => names)
+  ret fold(params, Set<String>(), (names, param) => match(param)
+    (variable: RpStackVar) => add(names, variable.name)
+    () => names)
 
 # What the run left, as the code after the loop reads it: written back as one
 # struct of its values, in name order, then a jump to where it left.
@@ -1889,18 +1844,16 @@ fun _loopValues(acc: _FoldAcc, function: CgFunction, i: Int, end: Int, index: In
   let defined = fold(
       _range(i, end), Set<String>(),
       (names, j) => fold(_stackNames(targets(ops[j])), names, (names2, name) => add(names2, name)))
-  let read = fold(
-      outside, Set<String>(),
-      (names, j) => match(ops[j])
-        (phi: OpPhi) => fold(
-            phi.phiSources, names,
-            (names2, source) =>
-                !contains(inside, source.sourceLabel) || source.sourceLabel == left.block
-                ? fold(_stackNames(flatten(source.sourceValue, true)), names2, (names3, name) => add(names3, name))
-                : names2)
-        (op: Op) => _stackNames(targets(op))
-            |> (own) => fold(
-                _stackNames(allParams(op)), names, (names2, name) => contains(own, name) ? names2 : add(names2, name)))
+  let read = fold(outside, Set<String>(), (names, j) => match(ops[j])
+    (phi: OpPhi) => fold(
+        phi.phiSources, names,
+        (names2, source) =>
+            !contains(inside, source.sourceLabel) || source.sourceLabel == left.block
+            ? fold(_stackNames(flatten(source.sourceValue, true)), names2, (names3, name) => add(names3, name))
+            : names2)
+    (op: Op) => _stackNames(targets(op))
+        |> (own) => fold(
+            _stackNames(allParams(op)), names, (names2, name) => contains(own, name) ? names2 : add(names2, name)))
   let live = fold(defined, List<String>(), (names, name) => contains(read, name) ? append(names, name) : names)
       |> (names) => sort(names)
   if any(live, (name) => !contains(left.vars, name))
@@ -1953,13 +1906,10 @@ fun _rejoined(ops: Array<Op>, exits: List<_LoopExit>): Array<Op>
   ret fold(exits, ops, _rejoinedOne)
 
 fun _rejoinedOne(ops: Array<Op>, exit: _LoopExit): Array<Op>
-  let out = fold(
-      ops, (ops = Array<Op>(), current = ""),
-      (acc, op) => match(op)
-        (label: OpLabel) => (ops = push(acc.ops, op), current = label.labelName)
-        (phi: OpPhi) => (
-            ops = push(acc.ops, _rejoinedPhi(phi, exit, acc.current == exit.target)), current = acc.current)
-        () => (ops = push(acc.ops, op), current = acc.current))
+  let out = fold(ops, (ops = Array<Op>(), current = ""), (acc, op) => match(op)
+    (label: OpLabel) => (ops = push(acc.ops, op), current = label.labelName)
+    (phi: OpPhi) => (ops = push(acc.ops, _rejoinedPhi(phi, exit, acc.current == exit.target)), current = acc.current)
+    () => (ops = push(acc.ops, op), current = acc.current))
   ret out.ops
 
 fun _rejoinedPhi(phi: OpPhi, exit: _LoopExit, taken: Bool): OpPhi
@@ -1979,22 +1929,17 @@ fun _rejoinedPhi(phi: OpPhi, exit: _LoopExit, taken: Bool): OpPhi
 # no code-built object), so that what the run returns shares them. In name,
 # then field, order.
 fun _emitFills(app: CgApp, state: RunState, emitter: Emitter): Emitter|Stop
-  let fills = fold(
-      sort(keys(state.fills)), List<_Fill>(),
-      (found, name) => match(get(state.fills, name))
-        (fields: Dict<String, Value>) => fold(
-            sort(keys(fields)), found,
-            (more, field) => append(more, _Fill(name, field, get(fields, field) ?? NoValue())))
-        () => found)
+  let fills = fold(sort(keys(state.fills)), List<_Fill>(), (found, name) => match(get(state.fills, name))
+    (fields: Dict<String, Value>) => fold(
+        sort(keys(fields)), found, (more, field) => append(more, _Fill(name, field, get(fields, field) ?? NoValue())))
+    () => found)
   ret fold<_Fill, _Filled|Stop>(
       fills, _Filled(emitter, Dict(), List()),
       (acc, fill) => acc ?> (done: _Filled) => _fillOne(app, state, done, fill))
       ?> (done: _Filled) => with done.emitter(
-          globals = fold(
-              done.order, done.emitter.globals,
-              (globals, name) => match(get(done.globals, name))
-                (global: CgGlobal) => append(globals, global)
-                () => globals))
+          globals = fold(done.order, done.emitter.globals, (globals, name) => match(get(done.globals, name))
+            (global: CgGlobal) => append(globals, global)
+            () => globals))
 
 # One late write: static `name`'s field `field` filled with `value`.
 class [final] _Fill(name: String, field: String, value: Value)
@@ -2067,21 +2012,17 @@ fun _adoptBuilt(constants: Constants, builder: _Builder): Constants
 # The literals ARE their shapes from here on: what the code builds is what a
 # later run reads — an object made static (`statics`), the static.
 fun _applyShapes(state: RunState, builder: _Builder, statics: Dict<Int, String>): RunState
-  ret fold(
-      keys(builder.shapes), state,
-      (acc, id) => match(get(builder.shapes, id))
-        (heapObject: _HeapObject) => _putObject(
-            acc, id,
-            with heapObject(
-                fields = _dictAsStatics(heapObject.fields, statics), items = _dictAsStatics(heapObject.items, statics)))
-        () => acc)
+  ret fold(keys(builder.shapes), state, (acc, id) => match(get(builder.shapes, id))
+    (heapObject: _HeapObject) => _putObject(
+        acc, id,
+        with heapObject(
+            fields = _dictAsStatics(heapObject.fields, statics), items = _dictAsStatics(heapObject.items, statics)))
+    () => acc)
 
 fun _dictAsStatics<K>(values: Dict<K, Value>, statics: Dict<Int, String>): Dict<K, Value> where BasicEquality<K>
-  ret fold(
-      keys(values), values,
-      (acc, key) => match(get(values, key))
-        (value: Value) => put(acc, key, _asStatics(value, statics))
-        () => acc)
+  ret fold(keys(values), values, (acc, key) => match(get(values, key))
+    (value: Value) => put(acc, key, _asStatics(value, statics))
+    () => acc)
 
 # `value` with each object `statics` made static read as that static: code
 # that holds one holds the static, so a later run reaches the static — and a
@@ -2103,11 +2044,9 @@ fun _asStatics(value: Value, statics: Dict<Int, String>): Value
 # into a variable nothing reads. To a fixpoint — a dead parent was the one
 # reader of its children, a dead copy the one reader of its source.
 fun [tail] _dropDead(ops: Array<Op>): Array<Op>
-  let news = fold(
-      ops, Set<String>(),
-      (names, op) => match(op)
-        (:OpNewObject(newObjRegister = register: RpStackVar)) => add(names, register.name)
-        () => names)
+  let news = fold(ops, Set<String>(), (names, op) => match(op)
+    (:OpNewObject(newObjRegister = register: RpStackVar)) => add(names, register.name)
+    () => names)
   let read = fold(ops, Set<String>(), (names, op) => _readsOf(names, op, news))
   let kept = fold(ops, Array<Op>(), (acc, op) => _deadOp(op, news, read) ? acc : push(acc, op))
   ret size(kept) == size(ops) ? ops : _dropDead(kept)
@@ -2119,11 +2058,9 @@ fun _ownStore(op: Op): String|None
     () => None
 
 fun _addNames(names: Set<String>, params: List<RParam>): Set<String>
-  ret fold(
-      params, names,
-      (acc, param) => match(param)
-        (variable: RpStackVar) => add(acc, variable.name)
-        () => acc)
+  ret fold(params, names, (acc, param) => match(param)
+    (variable: RpStackVar) => add(acc, variable.name)
+    () => acc)
 
 # What `op` reads; an initialisation store of a construction does not read
 # the object it initialises.
@@ -2132,11 +2069,9 @@ fun _readsOf(names: Set<String>, op: Op, news: Set<String>): Set<String>
     (newObject: OpNewObject) => _addNames(names, flatMap(listOfSome(newObject.newObjSize), getLiveVars))
     () => match(_ownStore(op))
       (own: String) if contains(news, own) => _ownStoreReads(names, op)
-      () => fold(
-          values(op.opSavedVars), _addNames(names, opGetLiveVars(op).reads),
-          (acc, saved) => match(saved)
-            (variable: RpStackVar) => add(acc, variable.name)
-            () => acc)
+      () => fold(values(op.opSavedVars), _addNames(names, opGetLiveVars(op).reads), (acc, saved) => match(saved)
+        (variable: RpStackVar) => add(acc, variable.name)
+        () => acc)
 
 fun _ownStoreReads(names: Set<String>, op: Op): Set<String>
   ret match(op)
@@ -2210,19 +2145,17 @@ fun _settleValue(app: CgApp, function: CgFunction, returnOp: OpReturn, counter: 
 # A constant that is the same value read anywhere: a literal, or a static
 # object or literal global named in place.
 fun _settles(param: RParam): Bool
-  ret all(
-      flatten(param, true),
-      (part) => match(part)
-        (:RpInteger) => true
-        (:RpString) => true
-        (:RpFloat) => true
-        (:RpNullPointer) => true
-        (:RpZeroOf) => true
-        (:RpGlobalVar) => true
-        (:RpGlobalFunction) => true
-        (:RpNewStructTyped) => true
-        (:RpStaticObjectRef) => true
-        () => false)
+  ret all(flatten(param, true), (part) => match(part)
+    (:RpInteger) => true
+    (:RpString) => true
+    (:RpFloat) => true
+    (:RpNullPointer) => true
+    (:RpZeroOf) => true
+    (:RpGlobalVar) => true
+    (:RpGlobalFunction) => true
+    (:RpNewStructTyped) => true
+    (:RpStaticObjectRef) => true
+    () => false)
 
 # The constant an eager global's read stands for (eager_globals made each read
 # a Move of the stub's `value`).

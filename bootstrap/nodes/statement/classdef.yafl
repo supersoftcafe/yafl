@@ -44,12 +44,10 @@ fun _classChecks(cls: PsClass, r: Resolver): Set<PErr>
     ret all(inherited, pure) ? errs : union(errs, oneErr(cls.psLine, "Must only inherit from pure interfaces"))
 
   fun finalParents(errs: Set<PErr>): Set<PErr>
-    ret fold(
-        inherited, errs,
-        (acc, found) => match(found.fcClass)
-          (parent: PsClass) if hasAttr(parent.cAttrs, "final") => add(
-              acc, PErr(cls.psLine, $"Cannot inherit from final class '{parent.cName}'"))
-          () => acc)
+    ret fold(inherited, errs, (acc, found) => match(found.fcClass)
+      (parent: PsClass) if hasAttr(parent.cAttrs, "final") => add(
+          acc, PErr(cls.psLine, $"Cannot inherit from final class '{parent.cName}'"))
+      () => acc)
 
   # `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be
   # instantiated with a linear type) but not on a concrete class: flow analysis
@@ -194,11 +192,9 @@ fun _lengthFieldErrors(array: PsLet, fields: List<PStmt>): Set<PErr>
 fun _capacityFieldErrors(cls: PsClass): Set<PErr>
   let fields = classFields(cls)
   let arrays = arrayFieldsOf(fields, List())
-  let capacities = fold(
-      fields, List<PsLet>(),
-      (found, field) => match(field)
-        (binding: PsLet) if isCapacityField(binding) => append(found, binding)
-        () => found)
+  let capacities = fold(fields, List<PsLet>(), (found, field) => match(field)
+    (binding: PsLet) if isCapacityField(binding) => append(found, binding)
+    () => found)
 
   fun sizesLength(capacity: PsLet, array: PStmt): Bool
     ret match(array)
@@ -252,11 +248,9 @@ fun _fragileWarnings(cls: PsClass, inherited: List<FoundClass>, r: Resolver): Se
             true, "fragile-base"))
 
   fun slotErrors(errs: Set<PErr>, slot: Slot): Set<PErr>
-    ret fold(
-        inherited, errs,
-        (acc, found) => match(found.fcClass)
-          (parent: PsClass) => against(acc, slot, parent)
-          () => acc)
+    ret fold(inherited, errs, (acc, found) => match(found.fcClass)
+      (parent: PsClass) => against(acc, slot, parent)
+      () => acc)
 
   ret fold(createSlotsFromMembers(cls), noErrs(), slotErrors)
 

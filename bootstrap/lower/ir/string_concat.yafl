@@ -41,11 +41,9 @@ fun flattenStringAppends(app: CgApp): CgApp
     # keep=True Moves anchor side effects — never absorb them (absorbing
     # would duplicate the computation at the read site while the anchor keeps
     # the original alive).
-    let anchored = fold(
-        function.fnOps, Set<String>(),
-        (names, op) => match(op)
-          (:OpMove(moveKeep = *true, moveTarget = target: RpStackVar)) => add(names, target.name)
-          () => names)
+    let anchored = fold(function.fnOps, Set<String>(), (names, op) => match(op)
+      (:OpMove(moveKeep = *true, moveTarget = target: RpStackVar)) => add(names, target.name)
+      () => names)
 
     # The flattened operand list of the append tree rooted at `param`:
     # nested appends, already-flattened concat_n invokes (replaceParams
@@ -113,12 +111,9 @@ fun flattenStringAppends(app: CgApp): CgApp
     # (Python mutates a set inside the replacer): the replacer is
     # deterministic, so a root's spine yields the same taking-names in both.
     let absorbed = fold(
-        function.fnOps, Set<String>(),
-        (names, op) => fold(
-            allParams(op), names,
-            (acc, param) => match(folded(param))
-              (found: _Spine) => fold(found.taking, acc, add)
-              () => acc))
+        function.fnOps, Set<String>(), (names, op) => fold(allParams(op), names, (acc, param) => match(folded(param))
+          (found: _Spine) => fold(found.taking, acc, add)
+          () => acc))
     let ops = map(function.fnOps, (op) => opReplaceParams(op, replaced))
     ret with function(fnOps = filter(ops, (op) => !absorbedMove(op, absorbed)))
 

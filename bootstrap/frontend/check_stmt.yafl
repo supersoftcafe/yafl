@@ -76,19 +76,16 @@ fun testAttrParts(value: PExpr|None): TestAttr|None
   fun withStdout(description: String, rest: List<PTupEnt>): TestAttr|None
     ret match(head(rest))
       (entry: PTupEnt) =>
-          !isEmpty(dropOne(rest)) || entry.tupName != "stdout" || entry.tupSpread ? None
-          : match(entry.tupValue)
+          !isEmpty(dropOne(rest)) || entry.tupName != "stdout" || entry.tupSpread ? None : match(entry.tupValue)
             (expected: PeStr) => TestAttr(description, expected.strValue)
             () => None
       () => TestAttr(description, None)
 
   fun entries(units: List<PTupEnt>): TestAttr|None
     ret match(head(units))
-      (first: PTupEnt) =>
-          first.tupName != "" ? withStdout("", units)
-          : match(first.tupValue)
-            (description: PeStr) => withStdout(description.strValue, dropOne(units))
-            () => None
+      (first: PTupEnt) => first.tupName != "" ? withStdout("", units) : match(first.tupValue)
+        (description: PeStr) => withStdout(description.strValue, dropOne(units))
+        () => None
       () => TestAttr("", None)
 
   ret match(value)
@@ -152,11 +149,9 @@ fun arrayFieldsOf(fields: List<PStmt>, found: List<PStmt>): List<PStmt>
   ret concat(found, filter(fields, isArrayField))
 
 fun fieldNamed(fields: List<PStmt>, name: String): PsLet|None
-  ret firstSome(
-      fields,
-      (field) => match(field)
-        (binding: PsLet) if matchName(binding.lName, name) => binding
-        () => None)
+  ret firstSome(fields, (field) => match(field)
+    (binding: PsLet) if matchName(binding.lName, name) => binding
+    () => None)
 
 # A field may not reuse the name of a field declared at a parent level: a value
 # would then carry two different fields of that name. `above` maps each field
@@ -179,8 +174,6 @@ fun redeclaredFieldErrs(node: PsEnum, above: Dict<String, String>, errs: Set<PEr
       () => levels
 
   let here = fold(lets, above, declared)
-  ret fold(
-      node.eVariants, fold(lets, errs, redeclared),
-      (acc, variant) => match(variant)
-        (child: PsEnum) => redeclaredFieldErrs(child, here, acc)
-        () => acc)
+  ret fold(node.eVariants, fold(lets, errs, redeclared), (acc, variant) => match(variant)
+    (child: PsEnum) => redeclaredFieldErrs(child, here, acc)
+    () => acc)

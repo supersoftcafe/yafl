@@ -126,15 +126,13 @@ fun localScope(lets: List<PStmt>, r: Resolver): Resolver
   ret isEmpty(lets) ? r : RData(r, _letFounds(lets, List()))
 
 fun _letFounds(statements: List<PStmt>, founds: List<Found>): List<Found>
-  ret fold(
-      statements, founds,
-      (acc, statement) => match(statement)
-        (binding: PsLet) => append(acc, Found(binding.lName, statement, ScLocal()))
-        # A NESTED FUNCTION binds a name in its block, exactly as a let does: a
-        # `[tail] loop` helper must be visible to its siblings and to the body.
-        (function: PsFun) => append(acc, Found(function.fName, statement, ScLocal()))
-        (destructure: PsDestructure) => _letFounds(destructure.dTargets, acc)
-        () => acc)
+  ret fold(statements, founds, (acc, statement) => match(statement)
+    (binding: PsLet) => append(acc, Found(binding.lName, statement, ScLocal()))
+    # A NESTED FUNCTION binds a name in its block, exactly as a let does: a
+    # `[tail] loop` helper must be visible to its siblings and to the body.
+    (function: PsFun) => append(acc, Found(function.fName, statement, ScLocal()))
+    (destructure: PsDestructure) => _letFounds(destructure.dTargets, acc)
+    () => acc)
 
 # The lets a parameter list introduces: a destructure's targets ARE the
 # parameters.

@@ -36,10 +36,10 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
       (call: OpCall(
           callFunction = global: RpGlobalFunction, callParameters = args: RpNewStruct, callMusttail = *false)) =>
           match(appFunction(app, global.name))
-        # A [future] body is the unit a worker runs: inlined, its entry yield
-        # would hand the rest of the CALLER over instead.
-        (target: CgFunction(fnFuture = *false)) if inlinable(target) => _Candidate(call, global, args, target)
-        () => None
+            # A [future] body is the unit a worker runs: inlined, its entry yield
+            # would hand the rest of the CALLER over instead.
+            (target: CgFunction(fnFuture = *false)) if inlinable(target) => _Candidate(call, global, args, target)
+            () => None
       () => None
 
   fun inlinable(target: CgFunction): Bool
@@ -77,11 +77,9 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
     ret sizeAtMost(ops, index) ? None : ops[index] is OpReturn ? index : firstReturnFrom(ops, index + 1)
 
   fun labelRenames(ops: Array<Op>, prefix: String): Dict<String, String>
-    ret fold(
-        ops, Dict<String, String>(),
-        (renames, op) => match(op)
-          (label: OpLabel) => put(renames, label.labelName, prefix + label.labelName)
-          () => renames)
+    ret fold(ops, Dict<String, String>(), (renames, op) => match(op)
+      (label: OpLabel) => put(renames, label.labelName, prefix + label.labelName)
+      () => renames)
 
   # The renamed StackVar for a callee param or local: its declared type and
   # the fresh inl<id>$ name.
@@ -122,11 +120,9 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
     ret function
   let out = fold(
       function.fnOps, (index = 0, inlined = _Inlined(Array<Op>(), List())),
-      (acc, op) => (
-          index = acc.index + 1,
-          inlined = match(candidate(op))
-            (found: _Candidate) => splice(found, $"{tag}${acc.index}", acc.inlined)
-            () => with acc.inlined(ops = push<Op>(acc.inlined.ops, op))))
+      (acc, op) => (index = acc.index + 1, inlined = match(candidate(op))
+        (found: _Candidate) => splice(found, $"{tag}${acc.index}", acc.inlined)
+        () => with acc.inlined(ops = push<Op>(acc.inlined.ops, op))))
   ret with function(
       fnOps = out.inlined.ops,
       fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), out.inlined.vars)))
