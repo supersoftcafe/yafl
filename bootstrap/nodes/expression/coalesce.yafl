@@ -43,15 +43,30 @@ fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
     let at = qq.qqFallback.peLine
     # Keyed on the FALLBACK's position: `a ?? b ?? c` folds to the left and
     # every node in the fold carries the left operand's line.
-    let binder = $"$qq{hash6(at.plFile, at.plLine, at.plCol)}"
-    let hit = PArm(typedPattern(binder, narrowed, line), PeName(line, binder, List()), None, line)
-    let miss = PArm(wildcard(line), qq.qqFallback, None, line)
+    let uniq = hash6(at.plFile, at.plLine, at.plCol)
+    let binder = $"$qq{uniq}"
     # The arms MUST be given a target: they converge on the receiver's type,
     # which makes each wrap itself when they differ (`a ?? b ?? c`: hit arm
     # `T`, fallback `T|None`).
     let target = match(expected)
       (e: Spec) => e
       () => join(narrowed, exprType(qq.qqFallback, r))
+    # The binder has no type on the pass the node dissolves (an arm's body
+    # compiles before its pattern binds), so the target handed down that pass
+    # converts nothing; and when this match is itself a subject, no later pass
+    # hands one down again. A let declared at the target converts on every
+    # pass, whoever the receiver is. Declared `@`-suffixed and read bare, as
+    # the with-expression's lets are.
+    fun held(value: PExpr, want: Spec): PExpr
+      let binding = PsLet(line, $"$qqv{uniq}@{uniq}", List(), List(), want, value, "", List(), inventedAt(line))
+      ret PeBlock(line, listOf<PStmt>(binding), PeName(line, $"$qqv{uniq}", List()), "")
+    fun hitValue(): PExpr
+      let value = PeName(line, binder, List())
+      ret match(target)
+        (want: Spec) if uid(want) != uid(narrowed) => held(value, want)
+        () => value
+    let hit = PArm(typedPattern(binder, narrowed, line), hitValue(), None, line)
+    let miss = PArm(wildcard(line), qq.qqFallback, None, line)
     ret PeMatch(line, qq.qqSubject, listOf(hit, miss)) |> (m) => compileMatch(m, r, target)
 
   # The fallback's type must be settled too: the arms are converted into the

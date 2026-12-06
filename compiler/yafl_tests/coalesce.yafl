@@ -126,3 +126,31 @@ fun program(): Int
 
 fun [test("an option fallback of generic calls, as a match subject")] check(): None|TestFailure
     ret assertEqInt(program(), 23, "program()")
+
+
+namespace CompilerTests::Coalesce::OptionFallbackOfPlainCall
+
+import System
+import System::Containers
+import System::Test
+
+# The subject is a generic call, whose type settles late; the fallback is an
+# ordinary call returning an option, typed from the start. The match `??`
+# becomes is itself the subject of another match, so no receiver supplies its
+# arms' target and each must converge on the join of the two.
+class [final] Entry(name: String)
+
+fun plain(m: Dict<String, Entry>, k: String): Entry|None
+  ret get(m, k)
+
+fun pick(a: Dict<String, Entry>, b: Dict<String, Entry>, k: String): Int => match(get(a, k) ?? plain(b, k))
+  (e: Entry) => length(e.name)
+  ()         => 0
+
+fun program(): Int
+  ret pick(put(Dict<String, Entry>(), "x", Entry("abc")), Dict(), "x")
+    + pick(Dict(), put(Dict<String, Entry>(), "y", Entry("zz")), "y") * 10
+    + pick(Dict(), Dict(), "z") * 100
+
+fun [test("an option fallback of a plain call, as a match subject")] check(): None|TestFailure
+    ret assertEqInt(program(), 23, "program()")
