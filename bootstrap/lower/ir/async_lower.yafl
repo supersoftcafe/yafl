@@ -14,7 +14,6 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Codegen::GenerateExpr
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
@@ -23,6 +22,7 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Lower::Ir::UninitCheck
+import Bootstrap::Resolve::Bundle
 import Bootstrap::StdlibCandidates
 
 
@@ -304,7 +304,8 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
           index = acc.index + 1)).saved
   let saved = sweep(initial, count - 1, false)
   # Each op carries its own live set as the fixpoint left it.
-  ret with function(fnOps = Array<Op>(count, (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))))
+  ret with function(
+      fnOps = Array<Op>(count, (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))))
 
 
 # ══ basic blocks ════════════════════════════════════════════════════════════
@@ -583,8 +584,7 @@ fun _storeVar(variable: RParam, state: RParam, stateName: String, layout: _Frame
       () => Array<Op>() # unreachable: decomposed locals are all-pointer structs
     () => arrayOf<Op>(
         OpMove(
-            Dict(), _stateField(stackVarName(variable), getType(variable), state, stateName, layout), variable,
-            false))
+            Dict(), _stateField(stackVarName(variable), getType(variable), state, stateName, layout), variable, false))
 
 # state → local; a decomposed struct is rebuilt from its array elements.
 fun _loadVar(variable: RParam, state: RParam, stateName: String, layout: _FrameLayout): Array<Op>
@@ -593,8 +593,7 @@ fun _loadVar(variable: RParam, state: RParam, stateName: String, layout: _FrameL
         OpMove(Dict(), variable, _rebuilt(getType(variable), state, stateName, base).value, false))
     () => arrayOf<Op>(
         OpMove(
-            Dict(), variable, _stateField(stackVarName(variable), getType(variable), state, stateName, layout),
-            false))
+            Dict(), variable, _stateField(stackVarName(variable), getType(variable), state, stateName, layout), false))
 
 # The fields of a struct being rebuilt, and the array index of the next leaf.
 class [final] _Rebuilding(values: List<RpNamedValue>, next: Int)
@@ -1418,8 +1417,7 @@ fun _zeroInitUnwrittenSaves(function: CgFunction): CgFunction
     ret function
   let inits = fold(
       sortedStackVars(offenders), Array<Op>(),
-      (ops: Array<Op>, variable: RParam) => push<Op>(
-          ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
+      (ops: Array<Op>, variable: RParam) => push<Op>(ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
   ret with function(fnOps = pushAll<Op>(inits, function.fnOps))
 
 # saved_vars is this pass's liveness, a live-out on EVERY op, not a save. Once

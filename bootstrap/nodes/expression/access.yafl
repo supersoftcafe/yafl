@@ -10,7 +10,6 @@ import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Narrowed
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
 import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
@@ -20,7 +19,11 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Expression::Call
+import Bootstrap::Nodes::Statement::ClassDef
+import Bootstrap::Nodes::Statement::Function
+import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Inference
@@ -30,6 +33,7 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
 
 # A name RESOLVES: once its declaration is known the node carries the unique
 # (hashed) name. Never commit against an INCOMPLETE search — the candidate
@@ -508,3 +512,53 @@ fun _genLazyForce(irT: CgType, stubRef: None|RParam): GBundle
       Dict(), RpGlobalFunction(fetchFunctionName(irT), stubRef, false, None, false, false), RpNewStruct(List()),
       svResult, false, false, None)
   ret GBundle(list1(svResult), arrayOf<Op>(call), svResult, List(), List())
+
+fun genName(nm: PeName, r: Resolver): GBundle
+  ret match(head(findData(r, nm.refName).bItems))
+    (f: Found) => _genNameFound(nm, f, r)
+    () => emptyBundle() # unreachable: compile already resolved this name
+
+fun _genNameFound(nm: PeName, f: Found, r: Resolver): GBundle
+  ret match(f.fScope)
+    (sg: ScGlobal) => _genNameGlobal(nm, f.fStmt, r)
+    (sl: ScLocal) => _genNameLocal(nm, f.fStmt, r)
+    (o: RScope) => emptyBundle() # unreachable: MEMBER/TRAIT never reach a bare
+
+# NamedExpression.generate — compile already
+# rewrote a MEMBER hit to `this.field` (DotExpression)
+
+fun _genNameGlobal(nm: PeName, st: PStmt, r: Resolver): GBundle
+  ret match(st)
+    (fn: PsFun) => bundleValue(
+        RpGlobalFunction(nm.refName, None, false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
+    (l: PsLet) => bundleValue(RpGlobalVar(_letStorageType(l, r), nm.refName))
+    (o: PStmt) => emptyBundle() # unreachable
+
+fun _genNameLocal(nm: PeName, st: PStmt, r: Resolver): GBundle
+  ret match(st)
+    (l: PsLet) => bundleValue(RpStackVar(_letStorageType(l, r), nm.refName))
+    (o: PStmt) => emptyBundle() # unreachable
+
+fun _letStorageType(l: PsLet, r: Resolver): CgType
+  ret isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.lType, r)
+
+
+# ── ArrayReadExpression ──────────────────────────────────────────────────────
+
+fun irMangle(t: CgType): String
+  ret match(t)
+    (d: CgDataPointer) => "ptr"
+    (i: CgInt) => "i" + String(i.precision)
+    (f: CgFloat) => "f" + String(f.precision)
+    (fp: CgFuncPointer) => "fun"
+    (st: CgStr) => "str"
+    # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]); the
+    # collision registry assert is Python-only — the C contract is the judge.
+    (s: CgStruct) => "s_" + slice(sha1Hex(_structFieldSig(s.fields)), 0, 16)
+    (o: CgType) => "unsupported"
+
+fun _structFieldSig(fields: List<CgField>): String
+  ret join(map(fields, (f) => f.fieldName + ":" + irMangle(f.fieldType)), "|")
+
+fun fetchFunctionName(t: CgType): String
+  ret "lazy_fetch$" + irMangle(t)

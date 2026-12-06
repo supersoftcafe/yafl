@@ -27,28 +27,23 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
-import Bootstrap::Codegen::GenerateExpr2
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::TaskAbi
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Expression::Block
+import Bootstrap::Nodes::Expression::New
 import Bootstrap::Parse::Builders
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::Conversions
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 0: enum-declaration helpers (specs.py's collect_enum_leaves /
-# _collect_leaf_field_sets / enum_variant_types / enum_leaf_object_name —
-# none of these were ported before this task either).
-# ══════════════════════════════════════════════════════════════════════════
+import Bootstrap::Types::Generate
 
 # One field list per leaf, including fields inherited from ancestor nodes
 # (a field declared on a parent enum node is inherited by every descendant
@@ -113,11 +108,6 @@ fun baseName(name: String): String
     (first: String) => first
     () => name
 
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 1: small generic list helpers reused throughout this file.
-# ══════════════════════════════════════════════════════════════════════════
-
 # forceNth<T> (generate_expr.yafl) and fieldNameAt (generate_expr2.yafl) are
 # reused as-is from those files (same one-namespace program).
 
@@ -142,12 +132,6 @@ fun _variantIndexOf(members: List<Spec>, u: String): None|Int
 
 fun _setNamedValueAt(vs: List<RpNamedValue>, name: String, v: RParam): List<RpNamedValue>
   ret map(vs, (nv) => nv.name == name ? RpNamedValue(name, v) : nv)
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 2: pointer-word kind (_pointer_word_kind / _classspec_is_foreign /
-# _union_collapses_to_pointer / _unwrap_to_pointer_word / _variant_slots).
-# ══════════════════════════════════════════════════════════════════════════
 
 enum PtrKind
   enum PkUnit()
@@ -472,15 +456,15 @@ fun _collectVariantSlotsFun(param: RParam, slotAssignments: List<CgSlotEntry>, s
     (ef: CgSlotEntry) => match(listAt(slotAssignments, offset + 1))
       (eo: CgSlotEntry) => CollectOut(
           list2(
-              SlotValuePair(fieldNameAt(slotFields, ef.slotIndex), RpFunField(param, "f")),
-              SlotValuePair(fieldNameAt(slotFields, eo.slotIndex), RpFunField(param, "o"))), offset + 2)
+              SlotValuePair(_fieldNameAt(slotFields, ef.slotIndex), RpFunField(param, "f")),
+              SlotValuePair(_fieldNameAt(slotFields, eo.slotIndex), RpFunField(param, "o"))), offset + 2)
       () => CollectOut(List(), offset + 2) # unreachable
     () => CollectOut(List(), offset + 2) # unreachable
 
 fun _collectVariantSlotsLeaf(param: RParam, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>,
     offset: Int): CollectOut
   ret match(listAt(slotAssignments, offset))
-    (e2: CgSlotEntry) => CollectOut(list1(SlotValuePair(fieldNameAt(slotFields, e2.slotIndex), param)), offset + 1)
+    (e2: CgSlotEntry) => CollectOut(list1(SlotValuePair(_fieldNameAt(slotFields, e2.slotIndex), param)), offset + 1)
     () => CollectOut(List(), offset + 1) # unreachable
 
 fun _collectVariantSlotsFields(fs: List<CgField>, param: RParam, slotAssignments: List<CgSlotEntry>,
@@ -494,11 +478,6 @@ fun _collectVariantSlotsFieldsStep(st: (offset: Int, acc: List<SlotValuePair>), 
     slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>): (offset: Int, acc: List<SlotValuePair>)
   let sub = _collectVariantSlots(RpStructField(param, f.fieldName), f.fieldType, slotAssignments, slotFields, st.offset)
   ret (offset = sub.cvOffset, acc = concat(st.acc, sub.cvValues))
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 3: the GRepr sum type + classify.
-# ══════════════════════════════════════════════════════════════════════════
 
 enum GRepr
   # grtNullTests: a flat enum whose NULL slots name its variant carries no
@@ -562,12 +541,6 @@ fun reprCtype(rep: GRepr): CgType
     (gt: GTagged) => gt.grtContainer
     (gp: GPointer) => gp.grpWide ? CgStr(gp.grpNonNull) : CgDataPointer(gp.grpNonNull)
     (gc: GComplexEnum) => CgDataPointer(true) # every variant is an object
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 4: how a match tests a pattern (union_repr.py UnionRepr.entries) —
-# TaggedRepr (flat enum + combination), PointerRepr, ComplexEnumRepr.
-# ══════════════════════════════════════════════════════════════════════════
 
 # One way a union value matches a pattern's type: the stages that test it —
 # each a list of OR-alternatives, the stages ANDed in order — and the value
@@ -633,7 +606,7 @@ fun _combinationEntries(gt: GTagged, sv: RParam, pattern: Spec, r: Resolver): Li
 
 # The value of the member `sel` names, reassembled from the slots.
 fun _heldValue(gt: GTagged, sv: RParam, sel: Selection, r: Resolver): RParam
-  ret reconstructFromSlots(
+  ret _reconstructFromSlots(
       specGenerate(sel.selHolder, r), forceNth(gt.grtVariantMap, sel.selIndex), _forceFields(gt.grtContainer), sv,
       0).rfValue
 
@@ -758,7 +731,7 @@ fun _fieldIndexNamed(fields: List<CgField>, name: String): Int
 # readSlot for a value of the union `gt` held as a subject of its own.
 fun _ownSlot(gt: GTagged, sv: RParam): (:Int): RParam
   let fields = _forceFields(gt.grtContainer)
-  ret (si: Int) => RpStructField(sv, fieldNameAt(fields, si))
+  ret (si: Int) => RpStructField(sv, _fieldNameAt(fields, si))
 
 # The enum member among `members` that `pattern` names only SOME of the
 # variants of — `EOFError` within `String|IOError` — else `pattern` itself.
@@ -923,7 +896,7 @@ fun _zipSlotFieldsLoop(ns: List<CgSlotEntry>, ws: List<CgSlotEntry>, narrowField
       ns, ws, acc,
       (a, n, w) => append(
           a,
-          RpNamedValue(fieldNameAt(narrowFields, n.slotIndex), slotRead(sv, wideSlotFields, w.slotIndex, w.origType))))
+          RpNamedValue(_fieldNameAt(narrowFields, n.slotIndex), slotRead(sv, wideSlotFields, w.slotIndex, w.origType))))
 
 # OR-alternatives testing that the enum `member` this union holds is one of
 # `pattern`'s variants. A pointer union's enum member is a complex enum, told
@@ -955,11 +928,6 @@ fun _insertByComplexId(sorted: List<String>, lf: String, rootName: String, discs
         _complexLeafId(rootName, lf, discs) < _complexLeafId(rootName, h, discs) ? prepend(lf, sorted)
         : prepend(h, _insertByComplexId(dropOne(sorted), lf, rootName, discs))
     () => prepend(lf, List())
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 5: box_value (CombinationSpec targets only).
-# ══════════════════════════════════════════════════════════════════════════
 
 fun reprBoxValue(rep: GRepr, value: RParam, sourceType: Spec, r: Resolver): GBundle
   ret match(rep)
@@ -1009,8 +977,8 @@ fun _leafFromSlots(member: Spec, slotAssignments: List<CgSlotEntry>, slotFields:
   let leafCtype = _peeledCtype(specGenerate(member, r))
   ret eqCgType(leafCtype, CgStruct(List())) ? RpNullPointer()
       : match(leafCtype)
-        (fp: CgFuncPointer) => reconstructFun(slotAssignments, slotFields, sv, 0).rfValue
-        (o: CgType) => reconstructLeaf(slotAssignments, slotFields, sv, 0).rfValue
+        (fp: CgFuncPointer) => _reconstructFun(slotAssignments, slotFields, sv, 0).rfValue
+        (o: CgType) => _reconstructLeaf(slotAssignments, slotFields, sv, 0).rfValue
 
 fun _pointerBoxWord(gp: GPointer, kind: PtrKind|None, innerCtype: CgType, word: RParam): RParam
   ret match(kind)
@@ -1024,11 +992,6 @@ fun _pointerBoxWord(gp: GPointer, kind: PtrKind|None, innerCtype: CgType, word: 
 # A wide union carries a one-word member in word 0 of a String value.
 fun _wideWord(gp: GPointer, innerCtype: CgType, word: RParam): RParam
   ret gp.grpWide && !eqCgType(_peeledCtype(innerCtype), CgStr(false)) ? _strWord(word) : word
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 6: widen_from (CombinationSpec targets only).
-# ══════════════════════════════════════════════════════════════════════════
 
 class [final] WidenOut(woBundles: List<GBundle>, woSources: List<OpPhiSource>)
 
@@ -1215,11 +1178,6 @@ fun _widenFromTaggedOne(srcVar: Spec, i: Int, sv: RParam, srcRep: GTagged, gt: G
       bundleOp1(OpLabel(Dict(), nextLabel)))
   ret OneWidenOut(bundles, OpPhiSource(exitLabel, unionStruct(gt.grtContainer, slotValues)))
 
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 7: read_field (SEnum targets only).
-# ══════════════════════════════════════════════════════════════════════════
-
 fun reprReadField(rep: GRepr, baseValue: RParam, fieldName: String, r: Resolver): RParam
   ret match(rep)
     (gt: GTagged) => _taggedReadField(gt, baseValue, fieldName, r)
@@ -1262,7 +1220,7 @@ fun _taggedReadFieldBoxed(fields: List<PStmt>, leafName: String, rootName: Strin
     slotFields: List<CgField>, baseValue: RParam, fieldName: String, r: Resolver): None|RpObjectField
   ret match(listAt(leafSlots, 0))
     (e2: CgSlotEntry) => _complexReadFieldInLeaf(
-        fields, leafName, rootName, RpStructField(baseValue, fieldNameAt(slotFields, e2.slotIndex)), fieldName, r)
+        fields, leafName, rootName, RpStructField(baseValue, _fieldNameAt(slotFields, e2.slotIndex)), fieldName, r)
     () => None # unreachable: a boxed leaf has exactly one slot
 
 fun _taggedReadFieldInLeaf(fields: List<PStmt>, offset: Int, leafSlots: List<CgSlotEntry>, slotFields: List<CgField>,
@@ -1286,7 +1244,7 @@ fun _taggedReadFieldLet(l: PsLet, rest: List<PStmt>, offset: Int, leafSlots: Lis
   let fieldType = specGenerateOpt(l.lType, r)
   let nPrims = primitiveCount(fieldType)
   ret l.lName == fieldName
-      ? reconstructFromSlots(fieldType, _sliceList(leafSlots, offset, nPrims), slotFields, baseValue, 0).rfValue
+      ? _reconstructFromSlots(fieldType, _sliceList(leafSlots, offset, nPrims), slotFields, baseValue, 0).rfValue
       : _taggedReadFieldInLeafLoop(rest, offset + nPrims, leafSlots, slotFields, baseValue, fieldName, r)
 
 fun _complexReadField(gc: GComplexEnum, baseValue: RParam, fieldName: String, r: Resolver): RParam
@@ -1327,11 +1285,6 @@ fun _isLetNamed(st: PStmt, name: String): Bool
   ret match(st)
     (let2: PsLet) => let2.lName == name
     (o: PStmt) => false
-
-
-# ══════════════════════════════════════════════════════════════════════════
-# SECTION 8: construct_enum_value (SEnum targets only).
-# ══════════════════════════════════════════════════════════════════════════
 
 # pinned: the variant's heap object is born pinned (`new_pinned`; only a
 # heap-held variant has one to pin).
@@ -1402,15 +1355,15 @@ fun _emitFlatFun(param: RParam, variantSlots2: List<CgSlotEntry>, slotFields: Li
     (ef: CgSlotEntry) => match(listAt(variantSlots2, offset + 1))
       (eo: CgSlotEntry) => EmitFlatOut(
           _setNamedValueAt(
-              _setNamedValueAt(slots, fieldNameAt(slotFields, ef.slotIndex), RpFunField(param, "f")),
-              fieldNameAt(slotFields, eo.slotIndex), RpFunField(param, "o")), offset + 2)
+              _setNamedValueAt(slots, _fieldNameAt(slotFields, ef.slotIndex), RpFunField(param, "f")),
+              _fieldNameAt(slotFields, eo.slotIndex), RpFunField(param, "o")), offset + 2)
       () => EmitFlatOut(slots, offset + 2) # unreachable
     () => EmitFlatOut(slots, offset + 2) # unreachable
 
 fun _emitFlatLeaf(param: RParam, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>, offset: Int,
     slots: List<RpNamedValue>): EmitFlatOut
   ret match(listAt(variantSlots2, offset))
-    (e2: CgSlotEntry) => EmitFlatOut(_setNamedValueAt(slots, fieldNameAt(slotFields, e2.slotIndex), param), offset + 1)
+    (e2: CgSlotEntry) => EmitFlatOut(_setNamedValueAt(slots, _fieldNameAt(slotFields, e2.slotIndex), param), offset + 1)
     () => EmitFlatOut(slots, offset + 1) # unreachable
 
 fun _emitFlatStruct(param: RParam, fields: List<CgField>, variantSlots2: List<CgSlotEntry>, slotFields: List<CgField>,
@@ -1482,7 +1435,7 @@ fun _taggedConstructBoxed(e2: SEnum, leafFields: List<PStmt>, leafName: String, 
         bundleJoin(
             allocBundle,
             bundleValue(
-                unionStruct(container, _setNamedValueAt(taggedSlots, fieldNameAt(slotFields, se.slotIndex), objVar)))))
+                unionStruct(container, _setNamedValueAt(taggedSlots, _fieldNameAt(slotFields, se.slotIndex), objVar)))))
     () => emptyBundle() # unreachable: a boxed leaf has exactly one slot
 
 # complexConstructFields with genExprTo: the flat construct path coerces
@@ -1600,3 +1553,49 @@ fun [tail] _punArgNamed(args: List<PunArg>, name: String): None|PunArg
   ret match(head(args))
     (a: PunArg) => a.paName == name ? a : _punArgNamed(dropOne(args), name)
     () => None
+
+class [final] ReconstructOut(rfValue: RParam, rfOffset: Int)
+
+fun _reconstructFromSlots(ctype: CgType, slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
+    offset: Int): ReconstructOut
+  ret match(ctype)
+    (fp: CgFuncPointer) => _reconstructFun(slotAssignments, slotFields, sv, offset)
+    (o: CgType) => match(structFields(ctype))
+      (fields: List<CgField>) => _reconstructStruct(ctype, fields, slotAssignments, slotFields, sv, offset)
+      () => _reconstructLeaf(slotAssignments, slotFields, sv, offset)
+
+# Reassemble the closure from its two slots (RpFunField's inverse; serves
+# both the match arm bind and read_field — match.py / union_repr.py mirrors).
+fun _reconstructFun(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
+    offset: Int): ReconstructOut
+  ret match(listAt(slotAssignments, offset))
+    (ef: CgSlotEntry) => match(listAt(slotAssignments, offset + 1))
+      (eo: CgSlotEntry) => ReconstructOut(
+          RpMakeFun(
+              slotRead(sv, slotFields, ef.slotIndex, ef.origType), slotRead(sv, slotFields, eo.slotIndex, eo.origType)),
+          offset + 2)
+      () => ReconstructOut(RpNullPointer(), offset + 2) # unreachable
+    () => ReconstructOut(RpNullPointer(), offset + 2) # unreachable
+
+fun _reconstructLeaf(slotAssignments: List<CgSlotEntry>, slotFields: List<CgField>, sv: RParam,
+    offset: Int): ReconstructOut
+  ret match(listAt(slotAssignments, offset))
+    (e2: CgSlotEntry) => ReconstructOut(slotRead(sv, slotFields, e2.slotIndex, e2.origType), offset + 1)
+    () => ReconstructOut(RpNullPointer(), offset + 1) # unreachable
+
+fun _fieldNameAt(fields: List<CgField>, idx: Int): String
+  ret match(listAt(fields, idx))
+    (f: CgField) => f.fieldName
+    () => "" # unreachable
+
+fun _reconstructStruct(ctype: CgType, fields: List<CgField>, slotAssignments: List<CgSlotEntry>,
+    slotFields: List<CgField>, sv: RParam, offset0: Int): ReconstructOut
+  let r = fold(
+      fields, (offset = offset0, acc = List<RpNamedValue>()),
+      (st, f) => _reconstructFieldsStep(st, f, slotAssignments, slotFields, sv))
+  ret ReconstructOut(unionStruct(ctype, r.acc), r.offset)
+
+fun _reconstructFieldsStep(st: (offset: Int, acc: List<RpNamedValue>), f: CgField, slotAssignments: List<CgSlotEntry>,
+    slotFields: List<CgField>, sv: RParam): (offset: Int, acc: List<RpNamedValue>)
+  let sub = _reconstructFromSlots(f.fieldType, slotAssignments, slotFields, sv, st.offset)
+  ret (offset = sub.rfOffset, acc = append(st.acc, RpNamedValue(f.fieldName, sub.rfValue)))

@@ -5,18 +5,26 @@ namespace Bootstrap::Nodes::Expression::New
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::EnumTree
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
 import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement::ClassDef
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
 
 # A call compiles its ARGUMENT first: the argument may itself be a generic
 # call whose result type only grounds once compiled — inferring the callee's
@@ -100,3 +108,169 @@ fun genNew(nw: PeNew, r: Resolver): GBundle
 
 fun genNewEnum(ne: PeNewEnum, r: Resolver): GBundle
   ret genNewEnumP(ne, r, false)
+
+# pinned: the object is born pinned (`new_pinned`).
+fun genNewP(nw: PeNew, r: Resolver, pinned: Bool): GBundle
+  ret match(exprType(nw.newParam, r))
+    (xtypeSpec: Spec) => _genNewOn(nw, xtypeSpec, r, pinned)
+    () => emptyBundle() # unreachable: check() requires a tuple parameter
+
+fun _genNewOn(nw: PeNew, xtypeSpec: Spec, r: Resolver, pinned: Bool): GBundle
+  ret match(nw.newType)
+    (ctype: SClass) => _genNewFindClass(nw, xtypeSpec, ctype, r, pinned)
+    (o: Spec) => emptyBundle() # unreachable: check() requires a ClassSpec
+
+fun _genNewFindClass(nw: PeNew, xtypeSpec: Spec, ctype: SClass, r: Resolver, pinned: Bool): GBundle
+  ret match(soleItem(findType(r, ctype.scName)))
+    (found: Found) => match(found.fStmt)
+      (cs: PsClass) => _genNewClass(nw, xtypeSpec, ctype, cs, r, pinned)
+      (o: PStmt) => emptyBundle() # unreachable
+    () => emptyBundle() # unreachable
+
+# An array class pins itself for its fill (Python rejects new_pinned on one).
+fun _genNewClass(nw: PeNew, xtypeSpec: Spec, ctype: SClass, cs: PsClass, r: Resolver, pinned: Bool): GBundle
+  let paramsBundle = withPrefix(genExpr(nw.newParam, r), "args")
+  let paramsVar = RpStackVar(specGenerate(xtypeSpec, r), "params")
+  let resultVar = RpStackVar(specGenerate(ctype, r), "result")
+  ret match(asPsLetVariant(classArrayField(cs)))
+    (af: PsLet) => bundleJoin(
+        paramsBundle, _genNewArray(cs, af, ctype.scName, paramsVar, mustResult(paramsBundle), resultVar, r))
+    () => _genNewPlain(cs, ctype.scName, paramsBundle, paramsVar, resultVar, r, pinned)
+
+fun _genNewPlain(cs: PsClass, cname: String, paramsBundle: GBundle, paramsVar: RParam, resultVar: RParam, r: Resolver,
+    pinned: Bool): GBundle
+  let ops = _fieldMoveOps(
+      classFields(cs), cname, resultVar, paramsVar, 0, r,
+      arrayOf<Op>(
+          OpMove(Dict(), paramsVar, mustResult(paramsBundle), false),
+          OpNewObject(Dict(), cname, resultVar, None, pinned)))
+  let ctorBundle = GBundle(list2(paramsVar, resultVar), ops, resultVar, List(), List())
+  ret bundleJoin(paramsBundle, ctorBundle)
+
+fun _fieldMoveOps(fs: List<PStmt>, cname: String, resultVar: RParam, paramsVar: RParam, index: Int, r: Resolver,
+    acc: Array<Op>): Array<Op>
+  ret fold(
+      fs, (acc = acc, index = index),
+      (st, x) => (
+          acc = push<Op>(st.acc, _fieldMoveOp(x, cname, resultVar, paramsVar, st.index, r)), index = st.index + 1)).acc
+
+fun _fieldMoveOp(field: PStmt, cname: String, resultVar: RParam, paramsVar: RParam, index: Int, r: Resolver): OpMove
+  let ftype = specGenerateOpt(stmtType(field), r)
+  ret OpMove(
+      Dict(), RpObjectField(ftype, resultVar, cname, stmtName(field), None, true, false),
+      RpStructField(paramsVar, "_" + String(index)), false)
+
+
+# ── array-class construction: allocate trailing storage then tabulate it via
+# an SSA counter loop (entry -> head Phi -> back-edge). ────────────────────
+
+fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, paramsValue: RParam, resultVar: RParam,
+    r: Resolver): GBundle
+  ret match(asArrayFieldVariant(af.lType))
+    (afSpec: SArrayField) => _genNewArrayOn(
+        flattenParams(cs.cParams), afSpec, cname, paramsVar, paramsValue, resultVar, r)
+    () => emptyBundle() # unreachable
+
+fun _genNewArrayOn(params: List<PStmt>, afSpec: SArrayField, cname: String, paramsVar: RParam, paramsValue: RParam,
+    resultVar: RParam, r: Resolver): GBundle
+  let elemCtype = specGenerate(afSpec.safElem, r)
+  let arrIdx = findIndex(params, _isArrayFieldParam) ?? -1 # classArrayField already found one
+  let lenIdx = findIndex(params, (p) => nameMatches(stmtName(p), afSpec.safLenField)) ?? -1 # check() guarantees it
+  let length2 = RpStructField(paramsVar, "_" + String(lenIdx))
+  let initFn = RpStructField(paramsVar, "_" + String(arrIdx))
+  # A [capacity] field sizes the storage past the length; the fill still
+  # stops at the length. The larger of the two, so a capacity below the
+  # length cannot shrink the storage under the elements (new.py).
+  let sizeVar = RpStackVar(CgInt(32), "fillsize")
+  let size = match(findIndex(params, isCapacityField))
+    (capIdx: Int) => RpRuntimeInvoke(
+        "int32_max",
+        RpNewStruct(
+            list2(RpNamedValue("a", length2), RpNamedValue("b", RpStructField(paramsVar, "_" + String(capIdx))))),
+        CgInt(32))
+    () => length2
+  # Born PINNED, held to the end of the loop: initFn may suspend and park the
+  # half-built array in a heap state object, where compaction could move it
+  # under the resumed loop (see pyast/expression/new.py).
+  let unpinVar = RpStackVar(CgDataPointer(false), "fillunpin")
+  let unpinOp = OpMove(
+      Dict(), unpinVar,
+      RpRuntimeInvoke("object_unpin", RpNewStruct(list1(RpNamedValue("o", resultVar))), CgDataPointer(false)), true)
+  let headOps = _scalarFieldMoveOps(
+      params, cname, resultVar, paramsVar, arrIdx, 0, r,
+      arrayOf<Op>(
+          OpMove(Dict(), paramsVar, paramsValue, false), OpMove(Dict(), sizeVar, size, false),
+          OpNewObject(Dict(), cname, resultVar, sizeVar, true)))
+  let iVar = RpStackVar(CgInt(32), "filli")
+  let iNext = RpStackVar(CgInt(32), "fillinext")
+  let elemVar = RpStackVar(elemCtype, "fillelem")
+  let less = RpRuntimeInvoke(
+      "int32_test_lt", RpNewStruct(list2(RpNamedValue("a", iVar), RpNamedValue("b", length2))), CgInt(8))
+  let incr = RpRuntimeInvoke(
+      "int32_add", RpNewStruct(list2(RpNamedValue("a", iVar), RpNamedValue("b", RpInteger(1, 32)))), CgInt(32))
+  let phiOp = OpPhi(Dict(), iVar, list2(OpPhiSource("fillentry", RpInteger(0, 32)), OpPhiSource("fillback", iNext)))
+  # The element store is NOT fresh: initFn runs safe points between the
+  # allocation and the store (see pyast/expression/new.py).
+  let ops = headOps
+      |> (o) => pushAll<Op>(o, arrayOf<Op>(OpLabel(Dict(), "fillentry"), OpLabel(Dict(), "fillhead"), phiOp))
+      |> (o) => pushAll<Op>(
+          o,
+          arrayOf<Op>(
+              OpJumpIf(Dict(), "fillbody", less, false), OpJump(Dict(), "fillend"), OpLabel(Dict(), "fillbody")))
+      |> (o) => pushAll<Op>(
+          o,
+          arrayOf<Op>(
+              OpCall(Dict(), initFn, RpNewStruct(list1(RpNamedValue("_0", iVar))), elemVar, false, false, None),
+              OpMove(Dict(), RpObjectField(elemCtype, resultVar, cname, "array", iVar, false, true), elemVar, false),
+              OpMove(Dict(), iNext, incr, false)))
+      |> (o) => pushAll<Op>(
+          o, arrayOf<Op>(OpLabel(Dict(), "fillback"), OpJump(Dict(), "fillhead"), OpLabel(Dict(), "fillend"), unpinOp))
+  ret GBundle(
+      prepend(paramsVar, prepend(resultVar, prepend(sizeVar, list4(unpinVar, iVar, iNext, elemVar)))), ops, resultVar,
+      List(), List())
+
+fun _isArrayFieldParam(st: PStmt): Bool
+  ret match(st)
+    (l: PsLet) => match(asArrayFieldVariant(l.lType))
+      (af: SArrayField) => true
+      () => false
+    (o: PStmt) => false
+
+fun _scalarFieldMoveOps(ps: List<PStmt>, cname: String, resultVar: RParam, paramsVar: RParam, arrIdx: Int, i: Int,
+    r: Resolver, acc: Array<Op>): Array<Op>
+  ret fold(
+      ps, (i = i, acc = acc), (st, x) => _scalarFieldMoveOpsStep(st, x, cname, resultVar, paramsVar, arrIdx, r)).acc
+
+fun _scalarFieldMoveOpsStep(st: (i: Int, acc: Array<Op>), x: PStmt, cname: String, resultVar: RParam, paramsVar: RParam,
+    arrIdx: Int, r: Resolver): (i: Int, acc: Array<Op>)
+  ret (
+      i = st.i + 1,
+      acc = st.i == arrIdx ? st.acc : push<Op>(st.acc, _fieldMoveOp(x, cname, resultVar, paramsVar, st.i, r)))
+
+
+# ── NewEnumExpression ────────────────────────────────────────────────────────
+# `fieldArgs` in this port's AST is just the field NAMES (see the port report:
+# the parser's synthesised leaf constructors always pun `{name: NamedExpression(name)}`,
+# so the names alone are lossless) — reconstruct the (name, PeName) pairs the
+# repr's construct_enum_value expects.
+
+fun genNewEnumP(ne: PeNewEnum, r: Resolver, pinned: Bool): GBundle
+  ret match(soleItem(findType(r, ne.rootName)))
+    (found: Found) => match(found.fStmt)
+      (root: PsEnum) => _genNewEnumOn(ne, root, r, pinned)
+      (o: PStmt) => emptyBundle() # unreachable
+    () => emptyBundle() # unreachable
+
+fun _genNewEnumOn(ne: PeNewEnum, root: PsEnum, r: Resolver, pinned: Bool): GBundle
+  ret match(root.eSpec)
+    (rootSpec: Spec) => reprConstructEnumValue(
+        classifyRepr(rootSpec, r), ne.leafName, _punFieldArgs(ne.fieldArgs, ne.peLine), r, pinned)
+    () => emptyBundle() # unreachable: compile always fills eSpec before generate
+
+class [final] PunArg(paName: String, paExpr: PExpr)
+
+# The carried field-arg expressions, as (declared field name, value expr)
+# pairs — no name punning (the value is a real expression, alpha-renamed by
+# the lowerings like any other).
+fun _punFieldArgs(fas: List<PFieldArg>, lr: PLine): List<PunArg>
+  ret map(fas, (fa) => PunArg(fa.faName, fa.faValue))

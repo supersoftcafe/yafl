@@ -8,7 +8,6 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
@@ -16,12 +15,16 @@ import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Expression::Block
+import Bootstrap::Nodes::Expression::New
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
 
 # A primitive op owns its conversion — its result boxing into a union slot —
 # EXCEPT when it folds: an integer comparison of two bigint literals (the body
@@ -304,3 +307,17 @@ fun _firstBuiltinArg(params: PExpr): None|PExpr
       (e0: PTupEnt) => e0.tupValue
       () => None
     (o: PExpr) => None
+
+fun genPinned(e: PExpr, r: Resolver): GBundle
+  ret match(e)
+    (nw: PeNew) => genNewP(nw, r, true)
+    (ne: PeNewEnum) => genNewEnumP(ne, r, true)
+    (bk: PeBlock) => genBlockPinned(bk, r)
+    (o: PExpr) => emptyBundle() # unreachable: Python asserts a construction
+
+# GAP (see report): Python randomises evaluation order at -O0 (seeded by
+# source location, via CPython's Mersenne Twister) as a debug aid surfacing
+# code that wrongly relies on left-to-right tuple evaluation. Porting that
+# PRNG bit-for-bit is out of proportion here (it changes nothing semantically
+# — every entry still generates exactly once); this port always evaluates in
+# natural (declaration) order.

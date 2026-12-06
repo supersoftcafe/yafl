@@ -9,21 +9,24 @@ import Bootstrap::Ast::GenFrame
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
+import Bootstrap::Codegen::GenerateStmt
 import Bootstrap::Frontend::CheckExpr
-import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Expression::BuiltinOp
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
 
 # A block defers to its VALUE: the receiver's type threads through to it, and
 # the block's own type is the value's.
@@ -107,7 +110,7 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: Spec|None): GBundle
   let tag = length(bk.blockTag) == 0 ? "blk@" + hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol) : bk.blockTag
   let frame = FrBlock(tag, slotType)
   let nested = localScope(bk.blockStmts, RGen(r, frame))
-  let stmtsBundle = genBlockStmts(bk.blockStmts, nested, 0)
+  let stmtsBundle = _genBlockStmts(bk.blockStmts, nested, 0)
   # The value is named apart from the statements, as each statement is from
   # the others: a block nested in it (an inlined call read by a field, say)
   # numbers its own statements from s0 too.
@@ -124,7 +127,8 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: Spec|None): GBundle
 fun _genBlockReturns(bk: PeBlock, stmtsBundle: GBundle, r: Resolver, slotType: Spec|None, tag: String): GBundle
   let endLabel = "blockend$" + tag
   let ftExit = "blockftexit$" + tag
-  ret stmtsFallThrough(bk.blockStmts) ? _genBlockReturnsFallThrough(bk, stmtsBundle, r, slotType, tag, endLabel, ftExit)
+  ret _stmtsFallThrough(bk.blockStmts)
+      ? _genBlockReturnsFallThrough(bk, stmtsBundle, r, slotType, tag, endLabel, ftExit)
       : _genBlockReturnsDead(stmtsBundle, slotType, r, tag, endLabel, ftExit)
 
 fun _genBlockReturnsFallThrough(bk: PeBlock, stmtsBundle: GBundle, r: Resolver, slotType: None|Spec, tag: String,
@@ -184,4 +188,76 @@ fun _exitValueOr(v: RParam|None): RParam
   ret match(v)
     (rv: RParam) => rv
     () => RpNullPointer() # unreachable in a value-slotted block: every source
+
 # supplies a value once slot_type is not None
+
+fun _genStmt(st, r, expected: Spec|None): GBundle
+  ret gsStmt(st, r, expected)
+
+fun _genStmtLazyAlloc(st: PStmt, r: Resolver): GBundle
+  ret gsStmtLazyAlloc(st, r)
+
+fun _genStmtLazyPopulate(st: PStmt, r: Resolver): GBundle
+  ret gsStmtLazyPopulate(st, r)
+
+# new_pinned through an inlined construction (block.py generate_pinned): the
+# statements, then the trailing construction born pinned — only the plain
+# statements-then-value shape.
+fun genBlockPinned(bk: PeBlock, r: Resolver): GBundle
+  let tag = length(bk.blockTag) == 0 ? "blk@" + hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol) : bk.blockTag
+  let frame = FrBlock(tag, exprType(bk.blockValue, r))
+  let nested = localScope(bk.blockStmts, RGen(r, frame))
+  let stmtsBundle = _genBlockStmts(bk.blockStmts, nested, 0)
+  ret isEmpty(stmtsBundle.gbExitSources)
+      ? bundleJoin(stmtsBundle, withPrefix(genPinned(bk.blockValue, nested), "value"))
+      : emptyBundle() # unreachable: Python asserts
+
+fun _genBlockStmts(ss: List<PStmt>, r: Resolver, i: Int): GBundle
+  # Phase 1: hoist deferred-init stub allocations to block entry.
+  let allocBundle = _genBlockAllocs(ss, r, i, emptyBundle())
+  # Phase 2: walk statements in order — deferred-init lets emit only the
+  # closure-population Move (their allocation was hoisted above).
+  ret bundleJoin(allocBundle, _genBlockWalk(ss, r, i, emptyBundle()))
+
+fun _genBlockAllocs(ss: List<PStmt>, r: Resolver, i: Int, acc: GBundle): GBundle
+  ret fold(ss, (i = i, acc = acc), (st, x) => _genBlockAllocsStep(st, x, r)).acc
+
+fun _genBlockAllocsStep(st: (i: Int, acc: GBundle), x: PStmt, r: Resolver): (i: Int, acc: GBundle)
+  ret (
+      i = st.i + 1,
+      acc = _isDeferredInitLet(x) ? bundleJoin(st.acc, withPrefix(_genStmtLazyAlloc(x, r), "alloc_s" + String(st.i)))
+          : st.acc)
+
+fun _genBlockWalk(ss: List<PStmt>, r: Resolver, i: Int, acc: GBundle): GBundle
+  ret fold(ss, (i = i, acc = acc), (st, x) => _genBlockWalkStep(st, x, r)).acc
+
+fun _genBlockWalkStep(st: (i: Int, acc: GBundle), x: PStmt, r: Resolver): (i: Int, acc: GBundle)
+  ret (
+      i = st.i + 1,
+      acc = bundleJoin(
+          st.acc,
+          _isDeferredInitLet(x) ? withPrefix(_genStmtLazyPopulate(x, r), "s" + String(st.i))
+              : withPrefix(_genStmt(x, r, None), "s" + String(st.i))))
+
+fun _isDeferredInitLet(st: PStmt): Bool
+  ret match(st)
+    (l: PsLet) => isDeferredInit(l) && isSome(l.lType)
+    (o: PStmt) => false
+
+fun isSome(sp: Spec|None): Bool
+  ret match(sp)
+    (s2: Spec) => true
+    () => false
+
+# `_stmts_fall_through`/`_stmt_diverges`: can control reach the end of this
+# statement sequence, or does every path through it `return`/exhaustively
+# `if`-`else` diverge?
+
+fun _stmtsFallThrough(statements: List<PStmt>): Bool
+  ret !any(statements, _stmtDiverges)
+
+fun _stmtDiverges(st: PStmt): Bool
+  ret match(st)
+    (rt: PsRet) => true
+    (i: PsIf) => !isEmpty(i.ifFalse) && !_stmtsFallThrough(i.ifTrue) && !_stmtsFallThrough(i.ifFalse)
+    (o: PStmt) => false

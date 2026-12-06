@@ -9,8 +9,6 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
-import Bootstrap::Codegen::GenerateExpr2
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Ir::Param
@@ -21,17 +19,18 @@ import Bootstrap::Nodes::Expression::Call
 import Bootstrap::Nodes::Expression::Coalesce
 import Bootstrap::Nodes::Expression::Conversion
 import Bootstrap::Nodes::Expression::LambdaExpr
+import Bootstrap::Nodes::Expression::Literal
 import Bootstrap::Nodes::Expression::Loop
 import Bootstrap::Nodes::Expression::New
 import Bootstrap::Nodes::Expression::Ternary
 import Bootstrap::Nodes::Expression::TupleExpr
 import Bootstrap::Nodes::Expression::WithExpr
 import Bootstrap::Nodes::Match
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
-import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
@@ -182,4 +181,16 @@ fun genExprTo(x: PExpr, r: Resolver, expected: Spec|None): GBundle
     (te: PeTernary) => genTernaryTo(te, r, expected)
     (mt: PeMatch) => genMatchTo(mt, r, expected)
     (lp: PeLoop) => genLoopTo(lp, r, expected)
-    (o: PExpr) => genExprToDefault(o, r, expected)
+    (o: PExpr) => _genExprToDefault(o, r, expected)
+
+# The base Expression.generate_to: "generate never coerces" — the ONLY
+# representation change this wrapper permits is the assertion that none is
+# needed (the converged AST already inserted a PeConvert wherever one was).
+# GAP (see report): Python raises RuntimeError loudly here on a violation;
+# this port has no exception mechanism this deep and falls back to the
+# unconverted bundle instead, matching this codebase's existing convention
+# for "Python raises, the port needs a total function" (e.g.
+# getType) — a real violation surfaces as a C type mismatch
+# downstream rather than a clean compiler-internal error message.
+fun _genExprToDefault(x: PExpr, r: Resolver, expected: Spec|None): GBundle
+  ret genExpr(x, r)

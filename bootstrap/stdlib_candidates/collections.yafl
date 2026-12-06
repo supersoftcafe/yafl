@@ -18,20 +18,21 @@ namespace Bootstrap::StdlibCandidates
 import System
 import System::Containers
 
-
-
 # The integers from `start` up to, but not including, `end`.
-fun range(start: Int, end: Int): List<Int> => _rangeDown(end - 1, start, List())
+fun range(start: Int, end: Int): List<Int>
+  ret _rangeDown(end - 1, start, List())
 
 fun [tail] _rangeDown(index: Int, start: Int, acc: List<Int>): List<Int>
   ret index < start ? acc : _rangeDown(index - 1, start, prepend(index, acc))
 
-fun list1<T>(a: T): List<T> => List<T>(a)
+fun list1<T>(a: T): List<T>
+  ret List<T>(a)
 
-fun list2<T>(a: T, b: T): List<T> => List<T>(a, b)
+fun list2<T>(a: T, b: T): List<T>
+  ret List<T>(a, b)
 
-fun list3<T>(a: T, b: T, c: T): List<T> => List<T>(a, b, c)
-
+fun list3<T>(a: T, b: T, c: T): List<T>
+  ret List<T>(a, b, c)
 
 # The last element, if any.
 fun lastOf<T>(array: Array<T>): T|None
@@ -52,14 +53,15 @@ fun listOf<T>(value: T|None): List<T>
 
 # The element at `index`, or None. Not proposed for stdlib (see the note at
 # the top): the codegen files that index slot lists still use it.
-fun listAt<T>(list: List<T>, index: Int): T|None => head(drop(list, index))
+fun listAt<T>(list: List<T>, index: Int): T|None
+  ret head(drop(list, index))
 
 # `acc` with `found` appended when there is one — for collecting the hits of a
 # lookup that may miss.
-fun appendSome<T>(acc: List<T>, found: T|None): List<T> => match(found)
-  (x: T) => append(acc, x)
-  ()     => acc
-
+fun appendSome<T>(acc: List<T>, found: T|None): List<T>
+  ret match(found)
+    (x: T) => append(acc, x)
+    () => acc
 
 # The first element satisfying `pred`, or None. A search that stops at the
 # first hit — the common shape of a lookup by name in a small list. Not for
@@ -68,40 +70,55 @@ fun appendSome<T>(acc: List<T>, found: T|None): List<T> => match(found)
 fun firstWhere<T>(l: List<T>, pred: (:T): Bool): T|None
   ret foldWhile<T, T|None>(l, None, (found, x) => pred(x) ? x : None, (found) => found is None)
 
-
 # The first non-None result of `f` over the elements, or None — a search that
 # stops at the first hit and keeps what the test found.
 fun firstSome<T, U>(l: List<T>, f: (:T): U|None): U|None
   ret foldWhile<T, U|None>(l, None, (found, x) => f(x), (found) => found is None)
 
-
 # A fold whose step may fail (None): the walk stops at the first failure and
 # the result is None.
 fun foldSome<T, U>(l: List<T>, init: U, f: (:U, :T): U|None): U|None
-  fun step(acc: U|None, x: T): U|None => match(acc)
-    (a: U) => f(a, x)
-    ()     => None
+  fun step(acc: U|None, x: T): U|None
+    ret match(acc)
+      (a: U) => f(a, x)
+      () => None
   ret foldWhile<T, U|None>(l, init, step, (acc) => acc !is None)
-
 
 # Every element mapped by `f`, or None when `f` fails (None) on any of them —
 # the walk stops at the first failure.
 fun mapAll<T, U>(l: List<T>, f: (:T): U|None): List<U>|None
-  fun step(acc: List<U>|None, x: T): List<U>|None => match(acc)
-    (a: List<U>) => match(f(x))
-      (y: U) => append(a, y)
-      ()     => None
-    ()           => None
+  fun step(acc: List<U>|None, x: T): List<U>|None
+    ret match(acc)
+      (a: List<U>) => match(f(x))
+        (y: U) => append(a, y)
+        () => None
+      () => None
   ret foldWhile<T, List<U>|None>(l, List<U>(), step, (acc) => acc !is None)
 
+fun dedent4(s: String): String
+  ret length(s) <= 4 ? "" : slice(s, 0, length(s) - 4)
 
-fun dedent4(s: String): String => length(s) <= 4 ? "" : slice(s, 0, length(s) - 4)
-
-fun disjointInt(a: List<Int>, b: List<Int>): Bool => !any(a, (x) => contains(b, x))
+fun disjointInt(a: List<Int>, b: List<Int>): Bool
+  ret !any(a, (x) => contains(b, x))
 
 fun unionInt(a: List<Int>, b: List<Int>): List<Int>
   # A set union — every reader asks membership or disjointness.
-  ret fold(b, a, (acc, x) => contains(acc, x)
-                   ? acc
-                   : prepend(x, acc))
+  ret fold(b, a, (acc, x) => contains(acc, x) ? acc : prepend(x, acc))
 
+# Built from the front: the head is prepended onto the shorter literal, which
+# is O(1) per element and needs no builder for so few of them.
+fun list4<T>(a: T, b: T, c: T, d: T): List<T>
+  ret prepend(a, list3(b, c, d))
+
+fun list5<T>(a: T, b: T, c: T, d: T, e: T): List<T>
+  ret prepend(a, list4(b, c, d, e))
+
+# The pairing lambda's parameters are typed: an untyped parameter used as a
+# tuple entry is never typed — workaround for #89.
+fun map3<A, B, C, D>(as2: List<A>, bs: List<B>, cs: List<C>, f: (:A, :B, :C): D): List<D>
+  ret zipMap(as2, zipMap(bs, cs, (b: B, c: C) => (b = b, c = c)), (a, bc) => f(a, bc.b, bc.c))
+
+fun [tail] forceNth<T>(l: List<T>, i: Int): T
+  ret match(listAt(l, i))
+    (v: T) => v
+    () => forceNth(l, 0) # unreachable: caller always indexes in range

@@ -13,16 +13,12 @@ import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
-import Bootstrap::Ir::Ir
-import Bootstrap::Ir::Param
-import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
-import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
@@ -274,3 +270,21 @@ fun _unusedParameterWarnings(function: PsFun): Set<PErr>
   ret match(function.fBody)
     (body: PExpr) => unused(body)
     () => noErrs()
+
+fun foreignSymbol(f: PsFun): None|String
+  ret match(attrValueOf(f.fAttrs, "foreign"))
+    (tp: PeTuple) => exactly(tp.exprs, 1) ? _firstStringValue(head(tp.exprs)) : None
+    () => None
+
+fun _firstStringValue(en: PTupEnt|None): None|String
+  ret match(en)
+    (e2: PTupEnt) => match(e2.tupValue)
+      (s2: PeStr) => s2.strValue
+      (o: PExpr) => None
+    () => None
+
+fun isImpureFn(f: PsFun): Bool
+  ret hasAttr(f.fAttrs, "impure")
+
+fun isSyncFn(f: PsFun): Bool
+  ret hasAttr(f.fAttrs, "sync")

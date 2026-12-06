@@ -7,13 +7,16 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
 import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
 
 # A branch threads the receiver's type into BOTH sides — each arm owns its own
 # conversion. A ternary is a two-arm match: the same rules apply.
@@ -44,3 +47,49 @@ fun checkTernary(te: PeTernary, r: Resolver, expected: Spec|None): Set<PErr>
 
 fun genTernaryTo(te: PeTernary, r: Resolver, expected: None|Spec): GBundle
   ret genTernary(te, r, expected)
+
+fun genTernary(te: PeTernary, r: Resolver, expected: None|Spec): GBundle
+  let slotType = match(expected)
+    (e2: Spec) => expected
+    () => exprType(te, r)
+  let condBundle = withPrefix(genExpr(te.condition, r), "cond")
+  let falseBundle = withPrefix(genExprTo(te.falseResult, r, slotType), "F")
+  let trueBundle = withPrefix(genExprTo(te.trueResult, r, slotType), "T")
+  let fBottom = bundleBottom(falseBundle)
+  let tBottom = bundleBottom(trueBundle)
+  ret fBottom || tBottom ? _genTernaryBottom(condBundle, falseBundle, trueBundle, fBottom, tBottom)
+      : _genTernaryJoin(condBundle, falseBundle, trueBundle, slotType, r)
+
+fun _genTernaryBottom(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBundle, fBottom: Bool,
+    tBottom: Bool): GBundle
+  let head2 = bundleJoin(
+      condBundle,
+      bundleOps(arrayOf<Op>(OpJumpIf(Dict(), "T_branch", mustResult(condBundle), false), OpLabel(Dict(), "F_branch"))))
+  ret fBottom
+      ? bundleJoin(bundleJoin(head2, falseBundle), bundleJoin(bundleOp1(OpLabel(Dict(), "T_branch")), trueBundle))
+      : bundleJoin(
+          bundleJoin(head2, falseBundle),
+          bundleJoin(
+              bundleOps(arrayOf<Op>(OpJump(Dict(), "join"), OpLabel(Dict(), "T_branch"))),
+              bundleJoin(trueBundle, bundleFull(List(), arrayOf<Op>(OpLabel(Dict(), "join")), falseBundle.gbResult))))
+
+fun _genTernaryJoin(condBundle: GBundle, falseBundle: GBundle, trueBundle: GBundle, slotType: Spec|None,
+    r: Resolver): GBundle
+  let resultVar = RpStackVar(specGenerateOpt(slotType, r), "result")
+  let phi = OpPhi(
+      Dict(), resultVar,
+      list2(OpPhiSource("F_exit", mustResult(falseBundle)), OpPhiSource("T_exit", mustResult(trueBundle))))
+  ret bundleJoin(
+      bundleJoin(
+          condBundle,
+          bundleOps(
+              arrayOf<Op>(OpJumpIf(Dict(), "T_branch", mustResult(condBundle), false), OpLabel(Dict(), "F_branch")))),
+      bundleJoin(
+          falseBundle,
+          bundleJoin(
+              bundleOps(arrayOf<Op>(OpLabel(Dict(), "F_exit"), OpJump(Dict(), "join"), OpLabel(Dict(), "T_branch"))),
+              bundleJoin(
+                  trueBundle,
+                  bundleFull(
+                      list1(resultVar), arrayOf<Op>(OpLabel(Dict(), "T_exit"), OpLabel(Dict(), "join"), phi),
+                      resultVar)))))

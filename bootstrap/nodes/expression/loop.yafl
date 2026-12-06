@@ -5,14 +5,15 @@ namespace Bootstrap::Nodes::Expression::Loop
 import System
 import System::Containers
 
+import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::GenFrame
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
@@ -86,3 +87,72 @@ fun _genRecurArgsStep(st: (i: Int, bundle: GBundle, phiIns: List<RParam>), arg: 
       st.bundle,
       bundleJoin(ab, bundleFull(list1(phiin), arrayOf<Op>(OpMove(Dict(), phiin, mustResult(ab), false)), None)))
   ret (i = i + 1, bundle = withMove, phiIns = append(st.phiIns, phiin))
+
+# LoopExpression's per-parameter old-name/new-name rename entry (Python: the
+# `lv: dict[str,str]` built once per loop, {p.name: f"loopvar${p.name}"}).
+class [final] LoopRename(lrOld: String, lrNew: String)
+
+fun genLoop(lp: PeLoop, r: Resolver, expected: Spec|None): GBundle
+  let paramRefs = map(lp.loopParams, (p) => mustResult(genExpr(p, r)))
+  let paramCTypes = map(paramRefs, getType)
+  let paramSpecs = map(lp.loopParams, (p) => _exprTypeForceSpec(p, r))
+  let tag = match(head(lp.loopParams))
+    (p0: PExpr) => loopParamName(p0)
+    () => "loop@" + hash6(lp.peLine.plFile, lp.peLine.plLine, lp.peLine.plCol)
+  let frame = FrLoop(tag, paramCTypes, paramSpecs)
+  let bodyBundle = genExprTo(lp.loopBody, RGen(r, frame), expected)
+  let lv = map(lp.loopParams, (p) => LoopRename(loopParamName(p), "loopvar$" + loopParamName(p)))
+  let renames = fold(lv, Dict<String, String>(), (acc, pr) => put(acc, pr.lrOld, pr.lrNew))
+  # Python's `body_renamed`, and the bundle this function finally returns,
+  # BOTH omit recur_sources/exit_sources (OperationBundle's defaults: empty) —
+  # a [tail] loop consumes every recur back-edge into its head Phi here, and a
+  # `return` only ever escapes as far as its nearest enclosing BlockExpression
+  # (which always resolves its own exit_sources to empty before returning up:
+  # see genBlockAssemble{Unit,Valued}), so nothing legitimately survives to
+  # this point in a well-formed program — matched exactly rather than
+  # "helpfully" propagated.
+  let bodyRenamed = GBundle(
+      map(bodyBundle.gbStackVars, (sv) => renameVars(sv, renames)),
+      map(bodyBundle.gbOps, (op) => opRenameVars(op, renames)), renameResultOpt(bodyBundle.gbResult, renames), List(),
+      List())
+  let entry = "loopentry$" + tag
+  let lvStackVars: List<RParam> = map3(lp.loopParams, paramCTypes, lv, (p, ct, pr) => RpStackVar(ct, pr.lrNew))
+  let phis = _buildLoopPhis(
+      lp.loopParams, paramCTypes, paramRefs, lv, entry, bodyBundle.gbRecurSources, 0,
+      arrayOf<Op>(OpLabel(Dict(), entry), OpLabel(Dict(), loopHead(frame))))
+  let ops = pushAll<Op>(phis, bodyRenamed.gbOps)
+  ret with bodyRenamed(
+      gbStackVars = concat(lvStackVars, bodyRenamed.gbStackVars), gbOps = ops, gbRecurSources = List(),
+      gbExitSources = List())
+
+fun _exprTypeForceSpec(p: PExpr, r: Resolver): Spec
+  ret match(exprType(p, r))
+    (sp: Spec) => sp
+    () => SBuiltin(noLine, "bool") # unreachable: a loop parameter's type is always resolved by generate time
+
+fun loopParamName(p: PExpr): String
+  ret match(p)
+    (nm: PeName) => nm.refName
+    (o: PExpr) => "" # unreachable: LoopExpression.params are always NamedExpression references
+
+fun _buildLoopPhis(params: List<PExpr>, ctypes: List<CgType>, refs: List<RParam>, lv: List<LoopRename>, entry: String,
+    recurSources: List<RecurSource>, i: Int, acc: Array<Op>): Array<Op>
+  ret fold(
+      params, (i = i, acc = acc),
+      (st, p) => (i = st.i + 1, acc = push<Op>(st.acc, _buildLoopPhi(ctypes, refs, lv, entry, recurSources, st.i)))).acc
+
+fun _buildLoopPhi(ctypes: List<CgType>, refs: List<RParam>, lv: List<LoopRename>, entry: String,
+    recurSources: List<RecurSource>, i: Int): OpPhi
+  let lvsv = RpStackVar(forceNth(ctypes, i), _forceNthRename(lv, i).lrNew)
+  let sources = concat(list1(OpPhiSource(entry, forceNth(refs, i))), _recurSourcesAt(recurSources, i))
+  ret OpPhi(Dict(), lvsv, sources)
+
+fun _recurSourcesAt(recurSources: List<RecurSource>, i: Int): List<OpPhiSource>
+  ret map(recurSources, (rs) => OpPhiSource(rs.rsLabel, forceNth(rs.rsPhiIns, i)))
+
+fun _forceNthRename(l: List<LoopRename>, i: Int): LoopRename
+  ret match(listAt(l, i))
+    (v: LoopRename) => v
+    () => LoopRename("", "") # unreachable: caller always indexes in range
+
+# noLine: PLine is reused as-is from specs.yafl.

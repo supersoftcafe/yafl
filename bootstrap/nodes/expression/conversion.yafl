@@ -7,14 +7,20 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
-import Bootstrap::Codegen::GenerateExpr
+import Bootstrap::Codegen::GenerateGlobals
+import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
 import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Assignability
 import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Conversions
+import Bootstrap::Types::Generate
 
 # A Convert node RE-COMPILES its inner every pass (Python conversion.py:56):
 # the inner compiles with NO expected type — this node is the adapter to the
@@ -52,3 +58,209 @@ fun retargeted(target: Spec, expected: Spec|None): Spec
 fun genConvert(cv: PeConvert, r: Resolver): GBundle
   let bundle = genExpr(cv.convInner, r)
   ret bundleJoin(bundle, emitConversion(bundle.gbResult, exprType(cv.convInner, r), cv.convTarget, r))
+
+
+# ── generate ────────────────────────────────────────────────────────────────
+# Generate never converts of its own accord: emitConversion is reached only
+# from genConvert (a PeConvert that compile inserted) and, recursively, from
+# the union-widening and tuple-rebuild paths here.
+
+fun emitConversion(value: RParam|None, source: Spec|None, target: Spec|None, r: Resolver): GBundle
+  ret match(value)
+    (v: RParam) => _emitConversionValue(v, source, target, r)
+    () => emptyBundle()
+
+fun _emitConversionValue(v: RParam, source: Spec|None, target: Spec|None, r: Resolver): GBundle
+  ret match(source, target)
+    (s2: Spec, t2: Spec) => _emitConversionOn(v, s2, t2, r)
+    () => bundleValue(v)
+
+fun _emitConversionOn(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret _isNeverUninhabited(source) ? bundleValue(RpZeroOf(specGenerate(target, r)))
+      : isTuple(target) ? _emitTargetTuple(value, source, target, r)
+      : _emitTargetOther(value, source, target, r)
+
+# An uninhabited enum (Never): dead code, but the SHAPE must still change.
+fun _isNeverUninhabited(sp: Spec): Bool
+  ret match(sp)
+    (e2: SEnum) => isEmpty(e2.seValidLeaves)
+    (o: Spec) => false
+
+
+# ── target is a tuple ───────────────────────────────────────────────────────
+
+fun _emitTargetTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret isTuple(source) ? _emitTupleIntoTuple(value, source, target, r)
+      : _emitNonTupleIntoTupleTarget(value, source, target, r)
+
+fun _emitTupleIntoTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret match(_wholeWrapFit(source, target, r))
+    (ety: Spec) => _emitWholeWrap(value, source, ety, r)
+    () => _convertTuple(value, source, target, r)
+
+fun _emitNonTupleIntoTupleTarget(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret tupleSingle(target) ? _emitWholeWrap(value, source, _forceEntryType(target, 0), r) : bundleValue(value)
+
+# The target is a 1-entry tuple whose sole entry the SOURCE-AS-A-WHOLE fits —
+# a wrap(+box), not an entry-wise rebind. None when this special case doesn't apply.
+fun _wholeWrapFit(source: Spec, target: Spec, r: Resolver): None|Spec
+  ret !tupleSingle(target) ? None
+      : match(entryTypeAt(target, 0))
+        (ety: Spec) => _wholeWrapFitEntry(source, ety, r)
+        () => None
+
+fun _wholeWrapFitEntry(source: Spec, ety: Spec, r: Resolver): None|Spec
+  let eu = uid(ety)
+  ret eu == "" ? None : eu == uid(source) ? ety : isUnion(ety) && hasMatchingVariant(r, source, ety) ? ety : None
+
+fun _emitWholeWrap(value: RParam, source: Spec, ety: Spec, r: Resolver): GBundle
+  let inner = _emitConversionOn(value, source, ety, r)
+  ret bundleJoin(inner, RpNamedValue("_0", mustResult(inner)) |> list1 |> RpNewStruct |> bundleValue)
+
+fun _forceEntryType(sp: Spec, i: Int): Spec
+  ret match(entryTypeAt(sp, i))
+    (e2: Spec) => e2
+    () => sp # unreachable: caller already checked arity == 1 with a typed entry
+
+# `_convert_tuple`: rebuild a tuple value as the target tuple, field by field.
+
+fun _convertTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret match(bindTupleEntries(tupleEntries(target), entryNames(tupleEntries(source))))
+    (binding: List<Int>) => _convertTupleBound(value, source, target, binding, r)
+    () => bundleValue(value) # not assignable — the receiver reports that
+
+fun _convertTupleBound(value: RParam, source: Spec, target: Spec, binding: List<Int>, r: Resolver): GBundle
+  ret isIdentityBinding(binding) && uid(source) == uid(target) ? bundleValue(value)
+      : _convertTupleFields(value, source, tupleEntries(target), binding, r)
+
+# The target's entries and the binding are the same length.
+fun _convertTupleFields(value: RParam, source: Spec, tEntries: List<SEntry>, binding: List<Int>, r: Resolver): GBundle
+  let out = zipFold(
+      tEntries, binding, (i = 0, bundle = emptyBundle(), fields = List<RpNamedValue>()),
+      (st, e, b) => _convertTupleFieldsStep(value, source, st, e, b, r))
+  ret bundleJoin(out.bundle, bundleValue(RpNewStruct(out.fields)))
+
+fun _convertTupleFieldsStep(value: RParam, source: Spec, st: (i: Int, bundle: GBundle, fields: List<RpNamedValue>),
+    e: SEntry, b: Int, r: Resolver): (i: Int, bundle: GBundle, fields: List<RpNamedValue>)
+  let cb = withPrefix(_convertTupleField(value, source, e, b, r), "f" + String(st.i))
+  ret (
+      i = st.i + 1, bundle = bundleJoin(st.bundle, cb),
+      fields = append(st.fields, RpNamedValue("_" + String(st.i), mustResult(cb))))
+
+fun _convertTupleField(value: RParam, source: Spec, tEntry: SEntry, b: Int, r: Resolver): GBundle
+  ret b >= 0 ? _emitConversionForField(RpStructField(value, "_" + String(b)), entryTypeAt(source, b), tEntry.seType, r)
+      : _convertTupleFieldDefault(tEntry, r)
+
+fun _emitConversionForField(value: RParam, sourceType: Spec|None, targetType: Spec|None, r: Resolver): GBundle
+  ret match(sourceType, targetType)
+    (s2: Spec, t2: Spec) => _emitConversionOn(value, s2, t2, r)
+    () => bundleValue(value)
+
+# A default is a literal or [const] reference (enforced at declaration), so
+# generating it here is pure and order-free.
+fun _convertTupleFieldDefault(tEntry: SEntry, r: Resolver): GBundle
+  ret match(tEntry.seDefault)
+    (def2: PExpr) => _convertTupleFieldDefaultOn(def2, tEntry.seType, r)
+    () => bundleValue(RpNullPointer()) # unreachable: bindTupleEntries only leaves a field
+
+# unbound when it has a default
+
+fun _convertTupleFieldDefaultOn(def2: PExpr, targetType: Spec|None, r: Resolver): GBundle
+  let db = genExpr(def2, r)
+  ret bundleJoin(db, emitConversion(db.gbResult, exprType(def2, r), targetType, r))
+
+
+# ── target is not a tuple ───────────────────────────────────────────────────
+
+fun _emitTargetOther(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  let su = uid(source)
+  ret su != "" && su == uid(target) ? bundleValue(value) : _emitTargetOtherUnequal(value, source, target, r)
+
+fun _emitTargetOtherUnequal(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  if isUnion(target)
+    ret _emitIntoUnionTarget(value, source, target, r)
+  if isUnion(source) && levelsOf(source, target)
+    ret _levelsIntoParent(value, source, target, r)
+  ret isTuple(source) && tupleSingle(source)
+      ? _emitConversionForField(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
+      : bundleValue(value)
+
+# A union of levels of one enum (`Car|Boat`) as their parent level (`Thing`):
+# the member the value holds, found as a parent-level arm over sibling members
+# finds it (reprEntries), each one's value joined by a Phi. Every member is a
+# level of the target, so one always matches.
+fun _levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  # One entry: its stages in turn, the last passing reaching its hit label,
+  # which jumps to the join; any failing goes on to the next entry.
+  fun entryOps(ops: Array<Op>, entry: Entry, k: Int): Array<Op>
+    let miss = "level_miss" + String(k)
+    ret push<Op>(
+        push<Op>(stageOps(ops, entry.enStages, k, 0, miss), OpJump(Dict(), "level_join")), OpLabel(Dict(), miss))
+
+  fun [tail] stageOps(ops: Array<Op>, stages: List<List<RParam>>, k: Int, n: Int, miss: String): Array<Op>
+    ret match(head(stages))
+      (guards: List<RParam>) => stageOps(
+          guardOps(ops, guards, isEmpty(dropOne(stages)) ? hitLabel(k) : "level_" + String(k) + "_" + String(n), miss),
+          dropOne(stages), k, n + 1, miss)
+      () => ops
+
+  fun guardOps(ops: Array<Op>, guards: List<RParam>, passed: String, miss: String): Array<Op>
+    ret fold(guards, ops, (acc, guard) => push<Op>(acc, OpJumpIf(Dict(), passed, guard, false)))
+        |> (tested) => push<Op>(push<Op>(tested, OpJump(Dict(), miss)), OpLabel(Dict(), passed))
+
+  fun hitLabel(k: Int): String
+    ret "level_hit" + String(k)
+
+  let entries = reprEntries(classifyRepr(source, r), value, target, r)
+  let result = RpStackVar(specGenerate(target, r), "level_result")
+  let entered = fold(
+      entries, (k = 0, ops = Array<Op>(), sources = List<OpPhiSource>()),
+      (acc, entry) => (
+          k = acc.k + 1, ops = entryOps(acc.ops, entry, acc.k),
+          sources = append(acc.sources, OpPhiSource(hitLabel(acc.k), entry.enValue))))
+  let ops = pushAll<Op>(
+      entered.ops,
+      arrayOf<Op>(
+          OpAbort(Dict(), "a union of enum levels held none of them"), OpLabel(Dict(), "level_join"),
+          OpPhi(Dict(), result, entered.sources)))
+  ret GBundle(list1(result), ops, result, List(), List())
+
+fun _emitIntoUnionTarget(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret isTuple(source) ? _emitTupleSourceIntoUnion(value, source, target, r)
+      : isUnion(source) ? reprWidenFrom(classifyRepr(target, r), classifyRepr(source, r), value, r)
+      : _packVariant(value, source, target, r)
+
+fun _emitTupleSourceIntoUnion(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret hasMatchingVariant(r, source, target) ? _tupleIntoUnion(value, source, target, r)
+      : _emitTupleSourceIntoUnionNoVariant(value, source, target, r)
+
+fun _emitTupleSourceIntoUnionNoVariant(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret tupleSingle(source) && _singleEntryMatchesUid(source, target)
+      ? _emitConversionForField(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
+      : _tupleIntoUnion(value, source, target, r)
+
+fun _singleEntryMatchesUid(source: Spec, target: Spec): Bool
+  ret match(entryTypeAt(source, 0))
+    (ety: Spec) => uid(ety) == uid(target)
+    () => false
+
+fun _tupleIntoUnion(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret match(matchingTupleVariant(r, source, target))
+    (variant: Spec) => _tupleIntoUnionVariant(value, source, variant, target, r)
+    () => bundleValue(value)
+
+fun _tupleIntoUnionVariant(value: RParam, source: Spec, variant: Spec, target: Spec, r: Resolver): GBundle
+  ret match(variant)
+    (c: SClass) => _packVariant(value, variant, target, r)
+    (o: Spec) => _tupleIntoUnionNonClass(value, source, variant, target, r)
+
+fun _tupleIntoUnionNonClass(value: RParam, source: Spec, variant: Spec, target: Spec, r: Resolver): GBundle
+  let tupleBundle = _emitConversionOn(value, source, variant, r)
+  ret bundleJoin(tupleBundle, _packVariant(mustResult(tupleBundle), variant, target, r))
+
+# The value is packed as the member that holds it — a `Car` as the `Thing`
+# member of `Thing|Int`, which shares its representation.
+fun _packVariant(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret match(memberHolding(reprMembersOf(unionMembers(target)), source))
+    (held: HeldMember) => reprBoxValue(classifyRepr(target, r), value, held.hmMember, r)
+    () => bundleValue(value)
