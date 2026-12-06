@@ -55,7 +55,7 @@ class TestStaticLiterals(TestCase):
 
     def test_list_of_constants(self):
         self.check_static("""
-fun [inline(never)] build(): List<Int32> => List(1i32, 2i32, 3i32)
+fun [inline(never)] build(): List<Int32> => listOf(1i32, 2i32, 3i32)
 fun [inline(never)] use(l: List<Int32>, picked: Bool): Int => fold(l, picked ? 1 : 0, (acc, x) => acc + Int(x)) - 6
 """, "_ListNode")
 
@@ -181,8 +181,8 @@ class [final] S(a: Bool, v: String)
 fun setV(s: S, v: String): S|String => with s(v = v)
 
 fun [inline(never)] build(): Args<S> => Args("prog", "tool", List<Arg<S>>()
-  |> (l) => append(l, Flag(List("-a"), "first", (s: S) => with s(a = true)))
-  |> (l) => append(l, Value(List("-v", "--value"), "V", "value", setV))
+  |> (l) => append(l, Flag(listOf("-a"), "first", (s: S) => with s(a = true)))
+  |> (l) => append(l, Value(listOf("-v", "--value"), "V", "value", setV))
   |> (l) => append(l, Positional("files", AtLeastOne(), "inputs", (s: S, vs: List<String>) => s)))
 fun [inline(never)] use(a: Args<S>, picked: Bool): Int => length(a.prog) - (picked ? 3 : 4)
 """, "_ListNode")

@@ -137,7 +137,7 @@ fun _isFun(type: CgType): Bool
 # or a flattened class is still tracked.
 fun _funPaths(type: CgType): List<List<String>>
   ret match(type)
-    (:CgFuncPointer) => list1(List<String>())
+    (:CgFuncPointer) => listOf(List<String>())
     () => match(structFields(type))
       (fields: List<CgField>) => fold(
           fields, List<List<String>>(),
@@ -211,7 +211,7 @@ fun _callees(flow: _SyncFlow, reference: RParam): List<String>|None
     ret !isEmpty(names) && all(names, (name) => appHasFunction(flow.app, name)) ? names : None
 
   ret match(reference)
-    (named: RpGlobalFunction) if appHasFunction(flow.app, named.name) => list1(named.name)
+    (named: RpGlobalFunction) if appHasFunction(flow.app, named.name) => listOf(named.name)
     (named: RpVirtualFunction) => implemented(sort(get(flow.virtualImpls, named.name) ?? Set<String>()))
     () => None
 
@@ -233,9 +233,9 @@ fun _sources(flow: _SyncFlow, function: String, value: RParam, path: List<String
   ret match(value)
     (:RpGlobalFunction) if isEmpty(path) => functionNodes(value)
     (:RpVirtualFunction) if isEmpty(path) => functionNodes(value)
-    (local: RpStackVar) => list1(_variableNode(function, local.name, path))
-    (read: RpObjectField) => list1(_fieldNode(flow, read.objectName, read.field, path))
-    (variable: RpGlobalVar) => list1(_globalNode(variable.name, path))
+    (local: RpStackVar) => listOf(_variableNode(function, local.name, path))
+    (read: RpObjectField) => listOf(_fieldNode(flow, read.objectName, read.field, path))
+    (variable: RpGlobalVar) => listOf(_globalNode(variable.name, path))
     (read: RpStructField) => _sources(flow, function, read.structVal, prepend(read.field, path))
     (struct: RpNewStruct) => fromStruct(struct.values)
     (struct: RpNewStructTyped) => fromStruct(struct.values)
@@ -285,7 +285,7 @@ fun _callSources(flow: _SyncFlow, function: String, call: OpCall, isOwn: (:RPara
       ret List<_Group>()
     ret match(call.callParameters)
       (struct: RpNewStruct) => fold(parameters, (groups = List<_Group>(), arguments = struct.values), paired).groups
-      () => list1(_Group(None, true))
+      () => listOf(_Group(None, true))
 
   # The function arguments the call hands `callee` — none count for a
   # trusted [sync] callee, which no argument can make suspend.
@@ -296,8 +296,8 @@ fun _callSources(flow: _SyncFlow, function: String, call: OpCall, isOwn: (:RPara
 
   ret match(_callees(flow, call.callFunction))
     (targets: List<String>) => concat(
-        map(targets, (target) => _Group(list1(_maybeAsyncNode(target)), true)), flatMap(targets, argumentGroups))
-    () => list1(_Group(_sources(flow, function, call.callFunction, List()), !isOwn(call.callFunction)))
+        map(targets, (target) => _Group(listOf(_maybeAsyncNode(target)), true)), flatMap(targets, argumentGroups))
+    () => listOf(_Group(_sources(flow, function, call.callFunction, List()), !isOwn(call.callFunction)))
 
 # A call is sync when every group of its sources is. Whether a group counts
 # against maybe_async plays no part here, so no parameter is "own".

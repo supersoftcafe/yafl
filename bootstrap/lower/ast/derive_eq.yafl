@@ -70,11 +70,11 @@ fun derivedInstance(declaration: PsEnum): PStmt
   let tag = hash6(line.plFile, line.plLine, line.plCol)
   let owner = split(simpleName(declaration.eName), "::") |> (parts) => join(dropLastOne(parts), "::")
   let name = owner == "" ? $"instance$eq{tag}" : $"{owner}::instance$eq{tag}"
-  let pattern = SNamed(line, "System::BasicEquality", List(SNamed(line, declaration.eName, List())))
+  let pattern = SNamed(line, "System::BasicEquality", listOf(SNamed(line, declaration.eName, List())))
   let leaves = _leaves(declaration, List()) ?? List()
   ret PsTraitInstance(
       line, name, List(), true, List(), pattern, List(),
-      List(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)), declaration.eImports)
+      listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)), declaration.eImports)
 
 # A constructible leaf: its unique name, and all its fields root-down.
 class [final] _Leaf(name: String, fields: List<PStmt>)
@@ -138,7 +138,7 @@ fun _leaves(declaration: PsEnum, inherited: List<PStmt>): List<_Leaf>|None
       () => acc
 
   if isEmpty(declaration.eVariants)
-    ret declaration.eHasParams ? List(_Leaf(declaration.eName, own)) : None
+    ret declaration.eHasParams ? listOf(_Leaf(declaration.eName, own)) : None
   ret foldSome(declaration.eVariants, List<_Leaf>(), variant)
 
 
@@ -289,7 +289,7 @@ fun _equalsMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
   let right = _reference("right", line)
 
   fun compared(acc: PExpr|None, field: PStmt, x: String, y: String): PExpr
-    let one = _call("`==`", List(_field(x, field, line), _field(y, field, line)), line)
+    let one = _call("`==`", listOf(_field(x, field, line), _field(y, field, line)), line)
     ret match(acc)
       (earlier: PExpr) => PeTernary(line, earlier, one, PeBool(line, false))
       () => one
@@ -304,7 +304,7 @@ fun _equalsMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
     let other = PArm(
         typedPattern(hashName($"o{index}", line), SNamed(line, declaration.eName, List()), line), PeBool(line, false),
         None, line)
-    let inner = sizeAtLeast(leaves, 2) ? List(same, other) : List(same)
+    let inner = sizeAtLeast(leaves, 2) ? listOf(same, other) : listOf(same)
     ret PArm(
         typedPattern(hashName(x, line), SNamed(line, leaf.name, List()), line), PeMatch(line, right, inner), None, line)
 
@@ -314,10 +314,10 @@ fun _equalsMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
   let body = PeBlock(
       line, List(),
       PeTernary(
-          line, _operation("bool", "yafl_ref_eq", List(left, right), line), PeBool(line, true),
+          line, _operation("bool", "yafl_ref_eq", listOf(left, right), line), PeBool(line, true),
           PeMatch(line, left, arms)), "")
   let parameters = funParamsStmt(
-      List(_parameter("left", declaration.eName, line), _parameter("right", declaration.eName, line)), line)
+      listOf(_parameter("left", declaration.eName, line), _parameter("right", declaration.eName, line)), line)
   ret PsFun(
       line, hashName("`==`", line), List(), List(), parameters, body, SBuiltin(line, "bool"), List(), inventedAt(line))
 
@@ -328,15 +328,15 @@ fun _hashMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
   let cache = _reference("$dhc", line)
 
   fun mixed(acc: PExpr, hash: PExpr): PExpr
-    let multiplied = _operation("int32", "int32_mul", List(acc, PeInt(line, 31, 32)), line)
-    let added = _operation("int32", "int32_add", List(multiplied, hash), line)
-    ret _operation("int32", "int32_and", List(added, PeInt(line, 2147483647, 32)), line)
+    let multiplied = _operation("int32", "int32_mul", listOf(acc, PeInt(line, 31, 32)), line)
+    let added = _operation("int32", "int32_add", listOf(multiplied, hash), line)
+    ret _operation("int32", "int32_and", listOf(added, PeInt(line, 2147483647, 32)), line)
 
   fun arm(leaf: _Leaf, index: Int): PArm
     let binder = $"h{index}"
     let hash = fold(
         leaf.fields, PeInt(line, index, 32),
-        (acc, field) => mixed(acc, _call("hashOf", List(_field(binder, field, line)), line)))
+        (acc, field) => mixed(acc, _call("hashOf", listOf(_field(binder, field, line)), line)))
     ret PArm(typedPattern(hashName(binder, line), SNamed(line, leaf.name, List()), line), hash, None, line)
 
   let arms = fold(
@@ -344,11 +344,11 @@ fun _hashMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
       (acc, leaf) => (arms = append(acc.arms, arm(leaf, acc.index)), index = acc.index + 1)).arms
   let cached = PsLet(
       line, hashName("$dhc", line), List(), List(), SBuiltin(line, "int32"),
-      _operation("int32", "yafl_hash_peek", List(value), line), "", List(), inventedAt(line))
-  let stored = _operation("int32", "yafl_hash_store", List(value, PeMatch(line, value, arms)), line)
-  let isEmptySlot = _operation("bool", "int32_test_eq", List(cache, PeInt(line, 0, 32)), line)
-  let body = PeBlock(line, List<PStmt>(cached), PeTernary(line, isEmptySlot, stored, cache), "")
-  let parameters = funParamsStmt(List(_parameter("value", declaration.eName, line)), line)
+      _operation("int32", "yafl_hash_peek", listOf(value), line), "", List(), inventedAt(line))
+  let stored = _operation("int32", "yafl_hash_store", listOf(value, PeMatch(line, value, arms)), line)
+  let isEmptySlot = _operation("bool", "int32_test_eq", listOf(cache, PeInt(line, 0, 32)), line)
+  let body = PeBlock(line, listOf<PStmt>(cached), PeTernary(line, isEmptySlot, stored, cache), "")
+  let parameters = funParamsStmt(listOf(_parameter("value", declaration.eName, line)), line)
   ret PsFun(
       line, hashName("hashOf", line), List(), List(), parameters, body, SBuiltin(line, "int32"), List(),
       inventedAt(line))

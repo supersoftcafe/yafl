@@ -211,7 +211,7 @@ fun genBuiltinOp(op: PeBuiltinOp, r: Resolver): GBundle
       (o: PExpr) => false
 
   fun normalise(hash: GBundle): GBundle
-    let args = RpNewStruct(list1(RpNamedValue("h", mustResult(hash))))
+    let args = RpNewStruct(listOf(RpNamedValue("h", mustResult(hash))))
     ret bundleJoin(hash, bundleValue(RpRuntimeInvoke("yafl_hash_norm", args, CgInt(32))))
 
   # store: the subject has no slot, so only the hash operand is evaluated and
@@ -253,11 +253,12 @@ fun genPinSet(ps: PePinSet, r: Resolver): GBundle
     let value = genExprTo(ps.psValue, r, fieldType) |> (b) => withPrefix(b, "psval")
     let old = RpStackVar(specGenerateOpt(fieldType, r), "psold")
     let args = RpNewStruct(
-        list3(
+        listOf(
             RpNamedValue("o", mustResult(object2)), RpNamedValue("offset", RpFieldOffset(cs.cName, d.member)),
             RpNamedValue("v", mustResult(value))))
     let call = OpMove(Dict(), old, RpRuntimeInvoke("object_pin_set", args, CgDataPointer(false)), true)
-    ret bundleJoin(object2, value) |> (operands) => bundleJoin(operands, bundleFull(list1(old), arrayOf<Op>(call), old))
+    ret bundleJoin(object2, value)
+        |> (operands) => bundleJoin(operands, bundleFull(listOf(old), arrayOf<Op>(call), old))
 
   fun field(d: PeDot): GBundle
     ret match(writtenField(d, _pinSetWhat, r))

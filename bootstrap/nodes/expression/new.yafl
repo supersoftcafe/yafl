@@ -98,7 +98,7 @@ fun genNew(nw: PeNew, r: Resolver, pinned: Bool): GBundle
       let ops = fold(
           classFields(cs), (ops = start, index = 0),
           (st, field) => (ops = push<Op>(st.ops, fieldMove(field, st.index)), index = st.index + 1)).ops
-      ret bundleJoin(paramsBundle, bundleFull(list2(paramsVar, resultVar), ops, resultVar))
+      ret bundleJoin(paramsBundle, bundleFull(listOf(paramsVar, resultVar), ops, resultVar))
 
     # An array class pins itself for its fill (Python rejects new_pinned on one).
     ret match(asPsLetVariant(classArrayField(cs)))
@@ -135,7 +135,7 @@ fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, param
       ret RpStructField(paramsVar, $"_{index}")
     let length2 = param(lenIdx)
     fun int32Op(name: String, a: RParam, b: RParam, result: CgType): RParam
-      ret RpRuntimeInvoke(name, RpNewStruct(list2(RpNamedValue("a", a), RpNamedValue("b", b))), result)
+      ret RpRuntimeInvoke(name, RpNewStruct(listOf(RpNamedValue("a", a), RpNamedValue("b", b))), result)
     # A [capacity] field sizes the storage past the length; the fill still
     # stops at the length. The larger of the two, so a capacity below the
     # length cannot shrink the storage under the elements (new.py).
@@ -161,17 +161,17 @@ fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, param
             index = st.index + 1)).ops
     let enter = arrayOf<Op>(
         OpLabel(Dict(), "fillentry"), OpLabel(Dict(), "fillhead"),
-        OpPhi(Dict(), iVar, list2(OpPhiSource("fillentry", RpInteger(0, 32)), OpPhiSource("fillback", iNext))))
+        OpPhi(Dict(), iVar, listOf(OpPhiSource("fillentry", RpInteger(0, 32)), OpPhiSource("fillback", iNext))))
     let test = arrayOf<Op>(
         OpJumpIf(Dict(), "fillbody", int32Op("int32_test_lt", iVar, length2, CgInt(8)), false),
         OpJump(Dict(), "fillend"), OpLabel(Dict(), "fillbody"))
     # The element store is NOT fresh: initFn runs safe points between the
     # allocation and the store (see pyast/expression/new.py).
     let body = arrayOf<Op>(
-        OpCall(Dict(), param(arrIdx), RpNewStruct(list1(RpNamedValue("_0", iVar))), elemVar, false, false, None),
+        OpCall(Dict(), param(arrIdx), RpNewStruct(listOf(RpNamedValue("_0", iVar))), elemVar, false, false, None),
         OpMove(Dict(), RpObjectField(elemCtype, resultVar, cname, "array", iVar, false, true), elemVar, false),
         OpMove(Dict(), iNext, int32Op("int32_add", iVar, RpInteger(1, 32), CgInt(32)), false))
-    let unpin = RpRuntimeInvoke("object_unpin", RpNewStruct(list1(RpNamedValue("o", resultVar))), CgDataPointer(false))
+    let unpin = RpRuntimeInvoke("object_unpin", RpNewStruct(listOf(RpNamedValue("o", resultVar))), CgDataPointer(false))
     let leave = arrayOf<Op>(
         OpLabel(Dict(), "fillback"), OpJump(Dict(), "fillhead"), OpLabel(Dict(), "fillend"),
         OpMove(Dict(), unpinVar, unpin, true))
@@ -180,7 +180,7 @@ fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, param
         |> (o) => pushAll<Op>(o, test)
         |> (o) => pushAll<Op>(o, body)
         |> (o) => pushAll<Op>(o, leave)
-    let vars = prepend(paramsVar, prepend(resultVar, prepend(sizeVar, list4(unpinVar, iVar, iNext, elemVar))))
+    let vars = prepend(paramsVar, prepend(resultVar, prepend(sizeVar, listOf(unpinVar, iVar, iNext, elemVar))))
     ret bundleFull(vars, ops, resultVar)
 
   ret match(asArrayFieldVariant(af.lType))

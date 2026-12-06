@@ -57,8 +57,9 @@ fun _convertReturnsForStateMachine(acc: Array<Op>, ops: Array<Op>, count: Int, m
   let completion = arrayOf<Op>(
       OpMove(
           Dict(), _scratchDiscard,
-          RpRuntimeInvoke("task_complete", RpNewStruct(list1(RpNamedValue("self", myTaskField))), CgDataPointer(false)),
-          true), OpReturnVoid(Dict()))
+          RpRuntimeInvoke(
+              "task_complete", RpNewStruct(listOf(RpNamedValue("self", myTaskField))), CgDataPointer(false)), true),
+      OpReturnVoid(Dict()))
 
   # A non-void Return of a function with a task subtype stores its value first.
   fun stored(done: Array<Op>, returned: OpReturn): Array<Op>
@@ -130,13 +131,13 @@ fun _emitTaskAlloc(task: RParam, subtype: String|None): Array<Op>
     ret arrayOf<Op>(
         OpMove(
             Dict(), task,
-            RpRuntimeInvoke(name, RpNewStruct(list1(RpNamedValue("self", RpNullPointer()))), CgDataPointer(false)),
+            RpRuntimeInvoke(name, RpNewStruct(listOf(RpNamedValue("self", RpNullPointer()))), CgDataPointer(false)),
             false))
 
   ret match(subtype)
     (name: String) if contains(runtimeTaskSubtypes, name) => created($"{name}_create")
     (name: String) => arrayOf<Op>(
-        OpNewObject(Dict(), name, task, None, false), _runtimeDiscard("task_init", list1(RpNamedValue("task", task))))
+        OpNewObject(Dict(), name, task, None, false), _runtimeDiscard("task_init", listOf(RpNamedValue("task", task))))
     () => created("task_create")
 
 # State-machine cold-block tail: write idx, register fn$async on the
@@ -145,7 +146,7 @@ fun _emitSuspendToAsync(indexField: RParam, index: Int, untaggedTask: RParam, fu
   let callback = RpGlobalFunction($"{function}$async", _stateParam, false, None, false, false)
   ret arrayOf<Op>(
       OpMove(Dict(), indexField, RpInteger(index, 32), false),
-      _runtimeDiscard("task_on_complete", list2(RpNamedValue("task", untaggedTask), RpNamedValue("cb", callback))),
+      _runtimeDiscard("task_on_complete", listOf(RpNamedValue("task", untaggedTask), RpNamedValue("cb", callback))),
       OpReturnVoid(Dict()))
 
 
@@ -483,7 +484,7 @@ fun _ptrLeaves(leafType: CgType): (paths: List<List<String>>, count: Int)|None
 fun _ptrLeavesOfFields(fields: List<CgField>): (paths: List<List<String>>, count: Int)|None
   fun leavesOf(field: CgField): (paths: List<List<String>>, count: Int)|None
     ret match(field.fieldType)
-      (:CgDataPointer) => (paths = list1(List<String>()), count = 1)
+      (:CgDataPointer) => (paths = listOf(List<String>()), count = 1)
       (structure: CgStruct) => _ptrLeavesOfFields(structure.fields)
       (structure: CgImmediateStruct) => _ptrLeavesOfFields(structure.fields)
       () => None
@@ -506,7 +507,7 @@ fun _ptrLeavesOfFields(fields: List<CgField>): (paths: List<List<String>>, count
 fun _computeFrameLayout(smBlocks: List<_BasicBlock>, hotBlocks: List<_BasicBlock>, livenessOps: Array<Op>): _FrameLayout
   let fieldTypes = _frameFieldTypes(smBlocks)
   let hotOps = fold(hotBlocks, Array<Op>(), (acc: Array<Op>, block: _BasicBlock) => pushAll<Op>(acc, block.ops))
-  let graph = _buildInterference(list2(livenessOps, hotOps), map(fieldTypes, (field) => field.fieldName))
+  let graph = _buildInterference(listOf(livenessOps, hotOps), map(fieldTypes, (field) => field.fieldName))
   let types = fold(
       fieldTypes, List<CgType>(),
       (acc, field) => any(acc, (seen) => eqCgType(seen, field.fieldType)) ? acc : append(acc, field.fieldType))
@@ -635,7 +636,7 @@ fun _expandSyncCall(call: OpCall, wrapName: String): _Expansion
     let ops = match(call.callRegister)
       (register: RParam) => push<Op>(checked, OpMove(Dict(), register, unwrapValue(receiver, resultType), false))
       () => checked
-    ret _Expansion(ops, list1(CgField(wrapName, wrapped)))
+    ret _Expansion(ops, listOf(CgField(wrapName, wrapped)))
 
   fun kept(register: RParam): _Expansion
     let resultType = getType(register)
@@ -684,7 +685,7 @@ fun _awaitTask(awaited: OpAwait): RParam
   ret pendingTaskOf(awaited.awaitSource, getType(awaited.awaitSource))
 
 fun _taskRunning(awaited: OpAwait): RParam
-  ret RpRuntimeInvoke("TASK_RUNNING", RpNewStruct(list1(RpNamedValue("task", _awaitTask(awaited)))), CgInt(32))
+  ret RpRuntimeInvoke("TASK_RUNNING", RpNewStruct(listOf(RpNamedValue("task", _awaitTask(awaited)))), CgInt(32))
 
 # An OpAwait that did not park: the value from the completed task when there
 # was one, else as the call returned it.
@@ -787,9 +788,9 @@ fun _zeroVal(fieldType: CgType): RParam
 # before the non-pointer ones, so their object_pointer_locations bits stay
 # low however many primitive slots follow.
 fun _createStateObject(function: CgFunction, stateName: String, layout: _FrameLayout): CgObject
-  let fields = list2(CgField("type", CgDataPointer(false)), CgField("my_task", CgDataPointer(false)))
+  let fields = listOf(CgField("type", CgDataPointer(false)), CgField("my_task", CgDataPointer(false)))
       |> (header) => concat(header, filter(layout.slotFields, (field) => hasPointers(field.fieldType)))
-      |> (pointers) => concat(pointers, list2(CgField("idx", CgInt(32)), CgField("$ptr_count", CgInt(32))))
+      |> (pointers) => concat(pointers, listOf(CgField("idx", CgInt(32)), CgField("$ptr_count", CgInt(32))))
       |> (counted) => concat(counted, filter(layout.slotFields, (field) => !hasPointers(field.fieldType)))
       |> (inline) => append(inline, CgField("array", CgArray(CgDataPointer(false), 0)))
   # Mutable: idx and the live vars are rewritten at every suspension.
@@ -909,7 +910,7 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   # broken by a callee: better to abort than corrupt state.
   fun assembledSync(path: _HotPath): CgFunction
     let extra = concat(
-        list2(CgField("$sv_call_id", CgInt(32)), CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
+        listOf(CgField("$sv_call_id", CgInt(32)), CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
     ret with function(
         fnResult = wrappedResult, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), extra)),
         fnOps = pushAll<Op>(
@@ -955,10 +956,10 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
         |> (built) => push<Op>(
             built,
             _runtimeDiscard(
-                "task_on_complete", list2(RpNamedValue("task", _scratchAsyncTask), RpNamedValue("cb", callback))))
+                "task_on_complete", listOf(RpNamedValue("task", _scratchAsyncTask), RpNamedValue("cb", callback))))
         |> (built) => push<Op>(built, OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult)))
     let extra = concat(
-        list5(
+        listOf(
             CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)),
             CgField("$sv_discard", CgDataPointer(false)), CgField("$sv_call_id", CgInt(32)),
             CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
@@ -1038,12 +1039,12 @@ fun _createStubLaunchFunc(function: CgFunction, stateName: String, subtype: Stri
       |> (built) => push<Op>(
           built,
           OpCall(
-              Dict(), machine, RpNewStruct(list1(RpNamedValue("$completed_task", RpNullPointer()))), None, false, false,
-              None))
+              Dict(), machine, RpNewStruct(listOf(RpNamedValue("$completed_task", RpNullPointer()))), None, false,
+              false, None))
       |> (built) => push<Op>(built, OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult)))
   # Declared exactly when written: clang neither meets an undeclared name nor
   # warns of an unused local.
-  let scratch = list2(CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)))
+  let scratch = listOf(CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)))
   let declared = any(ops, writesDiscard) ? append(scratch, CgField("$sv_discard", CgDataPointer(false))) : scratch
   ret with function(fnResult = wrappedResult, fnStackVars = CgStruct(declared), fnOps = ops)
 
@@ -1101,7 +1102,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   # sync edge, take the value.
   fun awaitSite(acc: _Machine, awaited: OpAwait, saves: Array<Op>, index: Int): _Machine
     let asyncLabel = $"$async_sm${index}"
-    let check = RpRuntimeInvoke("UNLIKELY", RpNewStruct(list1(RpNamedValue("x", _taskRunning(awaited)))), CgInt(32))
+    let check = RpRuntimeInvoke("UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", _taskRunning(awaited)))), CgInt(32))
     let ops = push<Op>(acc.ops, OpJumpIf(Dict(), asyncLabel, check, false))
         |> (built) => pushAll<Op>(built, _awaitValue(awaited, $"$await_sm${index}"))
         |> (built) => push<Op>(built, OpLabel(Dict(), $"$resume${index}"))
@@ -1113,9 +1114,9 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
       index: Int): _Machine
     let asyncLabel = $"$async_sm${index}"
     let check = RpRuntimeInvoke(
-        "UNLIKELY", RpNewStruct(list1(RpNamedValue("x", isTaskParam(checked, checkType)))), CgInt(32))
+        "UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", isTaskParam(checked, checkType)))), CgInt(32))
     let untagged = RpRuntimeInvoke(
-        "TASK_UNTAG", RpNewStruct(list1(RpNamedValue("p", taskPtrFrom(checked, checkType)))), CgDataPointer(false))
+        "TASK_UNTAG", RpNewStruct(listOf(RpNamedValue("p", taskPtrFrom(checked, checkType)))), CgDataPointer(false))
     let called = push<Op>(acc.ops, call) |> (built) => push<Op>(built, OpJumpIf(Dict(), asyncLabel, check, false))
     let unwrapped = match(unwrap)
       (move: Op) => push<Op>(called, move)
@@ -1236,7 +1237,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
       |> (fields) => concat(fields, sites.wrapFields)
   ret CgFunction(
       $"{function.fnName}$async",
-      CgStruct(list2(CgField("$state", CgDataPointer(false)), CgField("$completed_task", CgDataPointer(false)))),
+      CgStruct(listOf(CgField("$state", CgDataPointer(false)), CgField("$completed_task", CgDataPointer(false)))),
       CgVoid(), CgStruct(stackVars), ops, function.fnComment, None, false, false, false, InlineAuto())
 
 # The previous op, the label of the block it sits in ("" before any), and each
@@ -1328,7 +1329,7 @@ fun _convertFunctionToTaskConvention(function: CgFunction): _Converted
   # __entrypoint__ bridges thread_start to the task world, and a bypass_async
   # function is hand-crafted, its ops already in final form.
   if function.fnName == "__entrypoint__" || function.fnBypassAsync
-    ret _Converted(list1(function), List())
+    ret _Converted(listOf(function), List())
   let afterTail = function |> _discoverTailCalls |> _expandSyncCalls |> _returnUnparked
   let stateName = $"{function.fnName}$state"
   let built = _createBasicBlocks(afterTail)
@@ -1336,7 +1337,7 @@ fun _convertFunctionToTaskConvention(function: CgFunction): _Converted
     let wrapped = with afterTail(
         fnResult = wrapReturnType(function.fnResult),
         fnOps = _convertReturnsForHotPath(afterTail.fnOps, function.fnResult))
-    ret _Converted(list1(wrapped), List())
+    ret _Converted(listOf(wrapped), List())
   let subtype = taskSubtypeName(function.fnResult)
   # The state machine's view (musttails unrolled) defines the authoritative
   # frame layout: it may carry result temps the hot path never has. One
@@ -1354,9 +1355,9 @@ fun _convertFunctionToTaskConvention(function: CgFunction): _Converted
   let hot = useStub ? _createStubLaunchFunc(afterTail, stateName, subtype, layout, machineBlocks.count)
       : _createHotPathFunc(afterTail, stateName, subtype, built.blocks, layout)
   if function.fnSync
-    ret _Converted(list1(hot), List())
+    ret _Converted(listOf(hot), List())
   let machine = _createStateMachineFunc(machineView, stateName, subtype, machineBlocks.blocks, layout, useStub)
-  ret _Converted(list2(hot, machine), list1(_createStateObject(machineView, stateName, layout)))
+  ret _Converted(listOf(hot, machine), listOf(_createStateObject(machineView, stateName, layout)))
 
 
 # ══ task subtypes, collected across all functions ═══════════════════════════

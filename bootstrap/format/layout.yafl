@@ -108,22 +108,22 @@ fun cat(ds: List<Doc>): Doc
 
 # Two to seven documents, one after another.
 fun cat(a: Doc, b: Doc): Doc
-  ret DCat(List(a, b))
+  ret DCat(listOf(a, b))
 
 fun cat(a: Doc, b: Doc, c: Doc): Doc
-  ret DCat(List(a, b, c))
+  ret DCat(listOf(a, b, c))
 
 fun cat(a: Doc, b: Doc, c: Doc, d: Doc): Doc
-  ret DCat(append(List(a, b, c), d))
+  ret DCat(listOf(a, b, c, d))
 
 fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc): Doc
-  ret DCat(append(append(List(a, b, c), d), e))
+  ret DCat(listOf(a, b, c, d, e))
 
 fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc, f: Doc): Doc
-  ret DCat(concat(List(a, b, c), List(d, e, f)))
+  ret DCat(listOf(a, b, c, d, e, f))
 
 fun cat(a: Doc, b: Doc, c: Doc, d: Doc, e: Doc, f: Doc, g: Doc): Doc
-  ret DCat(append(concat(List(a, b, c), List(d, e, f)), g))
+  ret DCat(listOf(a, b, c, d, e, f, g))
 
 fun fill(items: List<Doc>, sep: String): Doc
   ret DFill(items, sep, false, false)
@@ -183,7 +183,7 @@ fun gap(): Doc
 
 # The document laid out in `width` columns.
 fun render(d: Doc, width: Int): String
-  ret join(_renderLoop(width, Render(Cursor(0, true), List(Cmd(0, false, d)), List(), 0)).rOut, "")
+  ret join(_renderLoop(width, Render(Cursor(0, true), listOf(Cmd(0, false, d)), List(), 0)).rOut, "")
 
 
 # ── rendering ────────────────────────────────────────────────────────────────
@@ -256,12 +256,12 @@ fun _renderFillItem(width: Int, r: Render, c: Cmd, f: DFill, item: Doc, rest: Li
   # What must share the line with it: the next separator when that ends the
   # line, or, after the last item, whatever follows the list up to its next
   # break.
-  let after = isEmpty(dropOne(f.dItems)) ? rest : List(with c(cFlat = false, cDoc = sepBeforeBreak(f)))
+  let after = isEmpty(dropOne(f.dItems)) ? rest : listOf(with c(cFlat = false, cDoc = sepBeforeBreak(f)))
   ret c.cFlat || _fitsFlat(width, r.rCur, sameLine, c.cIndent, after)
       ? with r(rCmds = prepend(with c(cFlat = true, cDoc = sameLine), later))
       : with r(
           rCmds = pushAll(
-              append(List(sepBeforeBreak(f), hardLine(), sepAfterBreak(f)), DGroup(item)), c.cIndent, false, later))
+              append(listOf(sepBeforeBreak(f), hardLine(), sepAfterBreak(f)), DGroup(item)), c.cIndent, false, later))
 
 # The first layout, tried where it starts with what follows it, kept when it
 # took at most `dMaxLines` lines; else the second.
@@ -289,7 +289,7 @@ fun _layDecl(width: Int, r: Render, c: Cmd, ds: DDecls, d: Decl, rest: List<Cmd>
       with r(
           rCmds = prepend(
               with c(cFlat = packed, cDoc = d.declLead),
-              concat(List(_stopCmd(), with c(cFlat = false, cDoc = d.declBody), _stopCmd()), later))))
+              concat(listOf(_stopCmd(), with c(cFlat = false, cDoc = d.declBody), _stopCmd()), later))))
   let afterBody = _renderLoop(width, afterLead)
   let oneLine = afterBody.rLines == afterLead.rLines
   ret (r = with afterBody(rCmds = prepend(with c(cDoc = DDecls(dropOne(ds.dDecls), oneLine)), rest)), oneLine = oneLine)
@@ -340,7 +340,7 @@ fun _fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool
         : Fit(
             room,
             match(head(f.dItems))
-              (item: Doc) => List(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))
+              (item: Doc) => listOf(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))
               () => rest)
     (b: DBroken) => c.cFlat ? false : Fit(room, rest)
     (a: DAnchor) => Fit(room, rest)
@@ -349,7 +349,7 @@ fun _fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool
         room,
         match(head(ds.dDecls))
           (d: Decl) => concat(
-              List(
+              listOf(
                   with c(cFlat = false, cDoc = d.declLead), with c(cFlat = false, cDoc = d.declBody),
                   with c(cFlat = false, cDoc = DDecls(dropOne(ds.dDecls), false))), rest)
           () => rest)

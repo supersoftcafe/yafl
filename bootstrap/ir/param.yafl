@@ -147,7 +147,7 @@ fun flatten(param: RParam, isReader: Bool): List<RParam>
   fun named(values: List<RpNamedValue>): List<RParam>
     ret flattened(map(values, (value) => value.value))
 
-  let itself = list1(param)
+  let itself = listOf(param)
   ret match(param)
     (initArray: RpInitArray) => concat(itself, flattened(initArray.values))
     (newStruct: RpNewStruct) => concat(itself, named(newStruct.values))
@@ -155,7 +155,7 @@ fun flatten(param: RParam, isReader: Bool): List<RParam>
     (structField: RpStructField) => concat(itself, flatten(structField.structVal, true))
     (funField: RpFunField) => concat(itself, flatten(funField.ffFun, true))
     (narrow: RpNarrowInt) => concat(itself, flatten(narrow.niValue, true))
-    (makeFun: RpMakeFun) => concat(itself, flattened(List(makeFun.mfCode, makeFun.mfEnv)))
+    (makeFun: RpMakeFun) => concat(itself, flattened(listOf(makeFun.mfCode, makeFun.mfEnv)))
     (:RpString|RpInteger|RpFloat) => itself
     (compare: RpIntEqConst) => concat(itself, flatten(compare.value, true))
     (pattern: RpNullPattern) => concat(itself, flattened(map(pattern.tests, (nullTest) => nullTest.word)))
@@ -166,13 +166,13 @@ fun flatten(param: RParam, isReader: Bool): List<RParam>
     (:RpFieldOffset|RpZeroOf) => itself
     (typed: RpNewStructTyped) => concat(itself, named(typed.values))
     (tag: RpTagTask) => concat(itself, flatten(tag.task, true))
-    (global: RpGlobalFunction) => concat(itself, flattened(listOf(global.object)))
+    (global: RpGlobalFunction) => concat(itself, flattened(listOfSome(global.object)))
     (lookup: RpVirtualFunction) => concat(itself, flatten(lookup.object, true))
     (pointerTo: RpPointerTo) => concat(itself, flatten(pointerTo.value, true))
     (:RpStackVar|RpGlobalVar) => isReader ? itself : List()
     (objectField: RpObjectField) => concat(
-        isReader ? itself : List(), flattened(concat(list1(objectField.pointer), listOf(objectField.index))))
-    (element: RpArrayElement) => concat(itself, flattened(List(element.pointer, element.index)))
+        isReader ? itself : List(), flattened(concat(listOf(objectField.pointer), listOfSome(objectField.index))))
+    (element: RpArrayElement) => concat(itself, flattened(listOf(element.pointer, element.index)))
 
 
 # ── test ─────────────────────────────────────────────────────────────────────
@@ -194,7 +194,7 @@ fun test(param: RParam, predicate: (:RParam): Bool): Bool
     (structField: RpStructField) => test(structField.structVal, predicate)
     (funField: RpFunField) => test(funField.ffFun, predicate)
     (narrow: RpNarrowInt) => test(narrow.niValue, predicate)
-    (makeFun: RpMakeFun) => anyOf(List(makeFun.mfCode, makeFun.mfEnv))
+    (makeFun: RpMakeFun) => anyOf(listOf(makeFun.mfCode, makeFun.mfEnv))
     (:RpString|RpInteger|RpFloat) => false
     (compare: RpIntEqConst) => test(compare.value, predicate)
     (pattern: RpNullPattern) => anyOf(map(pattern.tests, (nullTest) => nullTest.word))
@@ -205,12 +205,12 @@ fun test(param: RParam, predicate: (:RParam): Bool): Bool
     (:RpFieldOffset|RpZeroOf) => false
     (typed: RpNewStructTyped) => named(typed.values)
     (tag: RpTagTask) => test(tag.task, predicate)
-    (global: RpGlobalFunction) => anyOf(listOf(global.object))
+    (global: RpGlobalFunction) => anyOf(listOfSome(global.object))
     (lookup: RpVirtualFunction) => test(lookup.object, predicate)
     (pointerTo: RpPointerTo) => test(pointerTo.value, predicate)
     (:RpStackVar|RpGlobalVar) => false
-    (objectField: RpObjectField) => anyOf(concat(list1(objectField.pointer), listOf(objectField.index)))
-    (element: RpArrayElement) => anyOf(List(element.pointer, element.index))
+    (objectField: RpObjectField) => anyOf(concat(listOf(objectField.pointer), listOfSome(objectField.index)))
+    (element: RpArrayElement) => anyOf(listOf(element.pointer, element.index))
 
 
 # ── rename_vars ──────────────────────────────────────────────────────────────
@@ -325,7 +325,7 @@ fun getLiveVars(param: RParam): List<RParam>
     (structField: RpStructField) => getLiveVars(structField.structVal)
     (funField: RpFunField) => getLiveVars(funField.ffFun)
     (narrow: RpNarrowInt) => getLiveVars(narrow.niValue)
-    (makeFun: RpMakeFun) => liveIn(List(makeFun.mfCode, makeFun.mfEnv))
+    (makeFun: RpMakeFun) => liveIn(listOf(makeFun.mfCode, makeFun.mfEnv))
     (:RpString|RpInteger|RpFloat) => List()
     (compare: RpIntEqConst) => getLiveVars(compare.value)
     (pattern: RpNullPattern) => liveIn(map(pattern.tests, (nullTest) => nullTest.word))
@@ -336,13 +336,13 @@ fun getLiveVars(param: RParam): List<RParam>
     (:RpFieldOffset|RpZeroOf) => List()
     (typed: RpNewStructTyped) => named(typed.values)
     (tag: RpTagTask) => getLiveVars(tag.task)
-    (global: RpGlobalFunction) => liveIn(listOf(global.object))
+    (global: RpGlobalFunction) => liveIn(listOfSome(global.object))
     (lookup: RpVirtualFunction) => getLiveVars(lookup.object)
     (pointerTo: RpPointerTo) => getLiveVars(pointerTo.value)
-    (:RpStackVar) => list1(param)
+    (:RpStackVar) => listOf(param)
     (:RpGlobalVar) => List()
-    (objectField: RpObjectField) => liveIn(concat(list1(objectField.pointer), listOf(objectField.index)))
-    (element: RpArrayElement) => liveIn(List(element.pointer, element.index))
+    (objectField: RpObjectField) => liveIn(concat(listOf(objectField.pointer), listOfSome(objectField.index)))
+    (element: RpArrayElement) => liveIn(listOf(element.pointer, element.index))
 
 # Python's `|` on two live-var sets; new members go on the front.
 fun unionLiveVars(left: List<RParam>, right: List<RParam>): List<RParam>

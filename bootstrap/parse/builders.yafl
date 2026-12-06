@@ -27,10 +27,10 @@ fun madeEntry(name: String, spread: Bool, value: PExpr): PTupEnt
   ret PTupEnt(name, spread, value, inventedAt(value.peLine))
 
 fun oneEntryTuple(value: PExpr, lr: PLine): PExpr
-  ret PeTuple(lr, list1(madeEntry("", false, value)))
+  ret PeTuple(lr, listOf(madeEntry("", false, value)))
 
 fun twoEntryTuple(first: PExpr, second: PExpr, lr: PLine): PExpr
-  ret PeTuple(lr, List(madeEntry("", false, first), madeEntry("", false, second)))
+  ret PeTuple(lr, listOf(madeEntry("", false, first), madeEntry("", false, second)))
 
 fun callNamed(name: String, args: PExpr, lr: PLine): PExpr
   ret PeCall(lr, PeName(lr, name, List()), args, None)
@@ -151,9 +151,9 @@ fun lowerPipe(subject: PExpr, stage: PExpr): PExpr
   let temporary = _pipeTempPrefix + hash6(lr.plFile, lr.plLine, lr.plCol)
   let binding = PsLet(lr, temporary, List(), List(), None, subject, "", List(), inventedAt(lr))
   if placeholderCount(stage) == 1
-    ret PeBlock(lr, list1(binding), _filled(stage, temporary), "")
+    ret PeBlock(lr, listOf(binding), _filled(stage, temporary), "")
   ret match(stage)
-    (stageLambda: PeLambda) => PeBlock(lr, list1(binding), _betaReduced(stageLambda, temporary), "")
+    (stageLambda: PeLambda) => PeBlock(lr, listOf(binding), _betaReduced(stageLambda, temporary), "")
     () => PeCall(lr, stage, subject is PeTuple ? subject : oneEntryTuple(subject, subject.peLine), None)
 
 # A stage's `_` placeholder replaced by the intermediate.
@@ -179,7 +179,7 @@ fun _betaReduced(stageLambda: PeLambda, temporary: String): PExpr
       () => with params(dDefault = reference)
     (params: PsDestructure) => with params(dDefault = reference)
     (other: PStmt) => other
-  ret PeBlock(lr, list1(binder), stageLambda.lamBody, "")
+  ret PeBlock(lr, listOf(binder), stageLambda.lamBody, "")
 
 # Whether a stage lowers to blocks that bind the piped value (a lambda, or a
 # call with one `_` placeholder) rather than to a call of the stage.
@@ -232,7 +232,7 @@ fun createConstructor(statement: PStmt): PStmt
       (binding: PsLet) => match(arrayElem(binding.lType))
         (element: Spec) => with binding(
             lType = SCallable(
-                binding.psLine, STuple(binding.psLine, list1(SEntry("", SBuiltin(binding.psLine, "int32"), None))),
+                binding.psLine, STuple(binding.psLine, listOf(SEntry("", SBuiltin(binding.psLine, "int32"), None))),
                 element))
         () => binding
       () => field
@@ -268,7 +268,7 @@ fun createArrayAccessor(cls: PsClass): PsClass
     let body = PeBlock(lr, List(), PeArrayRead(lr, PeName(lr, "this", List()), PeName(lr, index, List())), "")
     ret PsFun(
         lr, $"{bareName(field.lName)}@{hash6(lr.plFile, lr.plLine, lr.plCol)}r", List(), List(),
-        PsDestructure(lr, "_", List(), None, list1(parameter), None), body, element, List(), field.lNameAt)
+        PsDestructure(lr, "_", List(), None, listOf(parameter), None), body, element, List(), field.lNameAt)
 
   # The accessor for the first array-typed field, if there is one.
   fun accessorOf(field: PStmt): PStmt|None
@@ -368,7 +368,7 @@ fun fixupProgram(statements: List<PStmt>): List<PStmt>
     ret match(statement)
       (:PsImport) => (current = append(acc.current, statement), done = acc.done)
       (space: PsNamespace) => (
-          current = list1(PsImport(space.psLine, space.nsPath)), done = append(acc.done, acc.current))
+          current = listOf(PsImport(space.psLine, space.nsPath)), done = append(acc.done, acc.current))
       () => acc
 
   fun withImports(statement: PStmt, group: List<PStmt>): PStmt

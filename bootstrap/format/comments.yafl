@@ -120,7 +120,7 @@ fun _fillStep(f: DFill, acc: (done: List<Doc>, run: List<Doc>, p: Place),
     ret _walkDoc(item, acc.p) |> (w) => (done = acc.done, run = append(acc.run, w.d), p = w.p)
   let p2 = with acc.p(plComments = drop(acc.p.plComments, itemCount(due)))
   let cut = cat(refill(f, acc.run), sepBeforeBreak(f), _commentsDoc(due, p2), hardLine(), sepAfterBreak(f))
-  ret _walkDoc(item, p2) |> (w) => (done = append(acc.done, cut), run = List(w.d), p = w.p)
+  ret _walkDoc(item, p2) |> (w) => (done = append(acc.done, cut), run = listOf(w.d), p = w.p)
 
 # The position of the anchor an item starts with, if it starts with one.
 fun _leadingAnchor(d: Doc): DAnchor|None
@@ -159,8 +159,8 @@ fun _atAnchor(a: DAnchor, p: Place): (d: Doc, p: Place)
   let p2 = with p(plComments = drop(p.plComments, itemCount(due)))
   let lead = p.plStarted ? _leadDocs(a.aKind, own, firstLine, p) : List<Doc>()
   let between = isEmpty(own) ? List<Doc>()
-      : _isItem(a.aKind) ? List(_itemCommentsDoc(own, p2))
-      : List(_commentsDoc(own, p2), _afterComments(a, own, p2))
+      : _isItem(a.aKind) ? listOf(_itemCommentsDoc(own, p2))
+      : listOf(_commentsDoc(own, p2), _afterComments(a, own, p2))
   ret (
       d = cat(concat(prepend(_commentsDoc(trailing, p2), lead), between)),
       p = with p2(plStarted = p.plStarted || !isEmpty(due)))
@@ -175,9 +175,9 @@ fun [tail] _takeTrailing(cs: List<Comment>, acc: List<Comment>): List<Comment>
 fun _leadDocs(k: AnchorKind, due: List<Comment>, firstLine: Int, p: Place): List<Doc>
   ret match(k)
     (t: AkTop) => _blankLines(_bannerFirst(due) ? 2 : t.akBlanks)
-    (d: AkTopDecl) => _bannerFirst(due) ? _blankLines(2) : List(gap())
+    (d: AkTopDecl) => _bannerFirst(due) ? _blankLines(2) : listOf(gap())
     (s: AkStmt) => _blankLines(!s.akFirst && _sourceBlank(firstLine, p) ? 1 : 0)
-    (m: AkMember) => m.akGap ? List(gap()) : List()
+    (m: AkMember) => m.akGap ? listOf(gap()) : List()
     (e: AkExpr) => List()
     (i: AkItem) => List()
 
@@ -211,14 +211,14 @@ fun _commentsDoc(cs: List<Comment>, p: Place): Doc
 fun _commentDoc(c: Comment, p: Place, first: Bool): List<Doc>
   let body = text(trimEnd(c.cmText))
   if c.cmTrailing && p.plStarted
-    ret List(text(" "), body, DBroken())
-  let gap = !first && _sourceBlank(c.cmLine, p) ? List(hardLine()) : List<Doc>()
-  ret p.plStarted ? concat(gap, List(hardLine(), body)) : concat(gap, List(body, hardLine()))
+    ret listOf(text(" "), body, DBroken())
+  let gap = !first && _sourceBlank(c.cmLine, p) ? listOf(hardLine()) : List<Doc>()
+  ret p.plStarted ? concat(gap, listOf(hardLine(), body)) : concat(gap, listOf(body, hardLine()))
 
 # Comments at the start of a list item: each a line of its own, ended, so
 # the item starts the line after them.
 fun _itemCommentsDoc(cs: List<Comment>, p: Place): Doc
-  ret cat(flatMap(cs, (c) => List(text(trimEnd(c.cmText)), hardLine())))
+  ret cat(flatMap(cs, (c) => listOf(text(trimEnd(c.cmText)), hardLine())))
 
 # Comments after the last anchor: the end of the file.
 fun _tailComments(p: Place): Doc

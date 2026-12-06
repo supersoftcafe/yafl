@@ -222,7 +222,7 @@ fun _withDrops(body: PExpr, drops: List<PsLet>): PExpr
 fun _dropCall(variable: PsLet): PStmt
   let line = variable.psLine
   let argument = madeEntry("", false, PeName(line, variable.lName, List()))
-  ret PsAction(line, PeCall(line, PeName(line, "drop", List()), PeTuple(line, List(argument)), None))
+  ret PsAction(line, PeCall(line, PeName(line, "drop", List()), PeTuple(line, listOf(argument)), None))
 
 
 # ══ path-level balancing ════════════════════════════════════════════════════
@@ -255,7 +255,7 @@ fun _balance(body: _Expression, variable: PsLet): _Expression
   let parts = _blockParts(body.value)
 
   fun declares(statement: PStmt): Bool
-    ret any(bindingLets(List(statement), List()), (binding) => stmtName(binding) == variable.lName)
+    ret any(bindingLets(listOf(statement), List()), (binding) => stmtName(binding) == variable.lName)
 
   # A block binding exists from its declaring statement on: a path that
   # leaves before it (an early `ret`) never held it, so the accounting starts
@@ -300,7 +300,7 @@ fun _ensureReturn(returned: PsRet, rest: List<PStmt>, value: PExpr|None, variabl
     ret None
 
   fun ended(fixed: _FixedExpression): _Balanced
-    let result = need == 1 ? _withDrops(fixed.value, List(variable)) : fixed.value
+    let result = need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value
     ret _Balanced(
         concat(append(path.done, with returned(retValue = result)), rest), value, path.did || fixed.did || need == 1)
 
@@ -351,7 +351,7 @@ fun _ensureEnd(value: PExpr|None, continues: Bool, variable: PsLet, path: _Path)
   # Scope-exit timing: the value is computed FIRST, then the drop.
   fun ended(fixed: _FixedExpression): _Balanced
     ret _Balanced(
-        path.done, need == 1 ? _withDrops(fixed.value, List(variable)) : fixed.value,
+        path.done, need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value,
         path.did || fixed.did || need == 1)
 
   ret match(value)
@@ -393,7 +393,7 @@ fun _fixing(variable: PsLet): Walk<_Fixing>
     ret (s = with state(did = true), r = node)
 
   fun withDrop(node: PExpr): PExpr
-    ret _withDrops(node, List(variable))
+    ret _withDrops(node, listOf(variable))
 
   fun ternary(state: _Fixing, choice: PeTernary): (s: _Fixing, r: PExpr|None)
     let whenTrue = _refers(choice.trueResult, name)

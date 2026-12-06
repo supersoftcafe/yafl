@@ -79,48 +79,48 @@ fun _commandLine(prog: String): Args<CliScan>
       prog, "My compiler-like tool",
       List<Arg<CliScan>>()
           |> (l) => append(
-              l, Stop(List("-h", "--help"), "show this help message and exit", (s: CliScan) => with s(csHelp = true)))
-          |> (l) => append(l, Value(List("-O"), "LEVEL", "Optimisation level", _setLevel))
+              l, Stop(listOf("-h", "--help"), "show this help message and exit", (s: CliScan) => with s(csHelp = true)))
+          |> (l) => append(l, Value(listOf("-O"), "LEVEL", "Optimisation level", _setLevel))
           |> (l) => append(
-              l, Value(List("-a"), "OUTFILE", "Assembly output", (s: CliScan, v: String) => with s(csAsm = v)))
-          |> (l) => append(l, Value(List("-c"), "OUTFILE", "C output", (s: CliScan, v: String) => with s(csC = v)))
+              l, Value(listOf("-a"), "OUTFILE", "Assembly output", (s: CliScan, v: String) => with s(csAsm = v)))
+          |> (l) => append(l, Value(listOf("-c"), "OUTFILE", "C output", (s: CliScan, v: String) => with s(csC = v)))
           |> (l) => append(
-              l, Value(List("-o"), "OUTFILE", "Output file name", (s: CliScan, v: String) => with s(csOut = v)))
+              l, Value(listOf("-o"), "OUTFILE", "Output file name", (s: CliScan, v: String) => with s(csOut = v)))
           |> (l) => append(
               l,
               Value(
-                  List("-L", "--lib-path"), "DIR", "Additional library search path (repeatable)",
+                  listOf("-L", "--lib-path"), "DIR", "Additional library search path (repeatable)",
                   (s: CliScan, v: String) => with s(csLibs = append(s.csLibs, v))))
           |> (l) => append(
               l,
               Flag(
-                  List("--profile"), "Instrument for profiling; the binary writes callgrind.out.<pid> at exit",
+                  listOf("--profile"), "Instrument for profiling; the binary writes callgrind.out.<pid> at exit",
                   (s: CliScan) => with s(csProfile = true)))
           |> (l) => append(
               l,
               Value(
-                  List("-W"), "WARNING", "Enable/disable a warning: -Wname, -Wall, -Wno-name",
+                  listOf("-W"), "WARNING", "Enable/disable a warning: -Wname, -Wall, -Wno-name",
                   (s: CliScan, v: String) => with s(csWarns = append(s.csWarns, v))))
           |> (l) => append(
               l,
               Flag(
-                  List("--test"), "Build a unit-test binary from the [test] functions",
+                  listOf("--test"), "Build a unit-test binary from the [test] functions",
                   (s: CliScan) => with s(csTest = true)))
           |> (l) => append(
               l,
               Value(
-                  List("--inline-threshold"), "OPS",
+                  listOf("--inline-threshold"), "OPS",
                   "Inline functions of fewer than OPS ops at -O2 and above (default 5)", _setThreshold))
           |> (l) => append(
               l,
               Flag(
-                  List("--no-literal-discovery"),
+                  listOf("--no-literal-discovery"),
                   "Do not run constant calls at compile time (literal discovery, -O1 and above)",
                   (s: CliScan) => with s(csNoLiterals = true)))
           |> (l) => append(
               l,
               Value(
-                  List("--literal-step-budget"), "STEPS",
+                  listOf("--literal-step-budget"), "STEPS",
                   "Run a constant call at compile time for at most STEPS operations (literal discovery; default 10000)",
                   _setStepBudget))
           # The formatter (#91, driver/format.yafl): instead of compiling, put the
@@ -128,19 +128,19 @@ fun _commandLine(prog: String): Args<CliScan>
           |> (l) => append(
               l,
               Flag(
-                  List("--format"), "Rewrite the files in the language's one layout instead of compiling",
+                  listOf("--format"), "Rewrite the files in the language's one layout instead of compiling",
                   (s: CliScan) => with s(csFormat = true)))
           |> (l) => append(
               l,
               Flag(
-                  List("--format-check"), "List the files not in that layout, and fail if there are any",
+                  listOf("--format-check"), "List the files not in that layout, and fail if there are any",
                   (s: CliScan) => with s(csFormatCheck = true)))
           # The language server (#26, lsp/server.yafl): ends the scan, like -h, so it
           # needs no files. Only in this compiler: Python has no server.
           |> (l) => append(
               l,
               Stop(
-                  List("--lsp"), "Serve the Language Server Protocol on stdin and stdout",
+                  listOf("--lsp"), "Serve the Language Server Protocol on stdin and stdout",
                   (s: CliScan) => with s(csLsp = true)))
           |> (l) => append(
               l,
@@ -215,7 +215,7 @@ fun _cliClang(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
 
 fun _cliClangRuns(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
   let asm: Int|IOError = match(s.csAsm)
-    (a: String) => _runClang(concat(_clangCompileArgs(s, cFile, spec), list3("-S", "-o", a)))
+    (a: String) => _runClang(concat(_clangCompileArgs(s, cFile, spec), listOf("-S", "-o", a)))
     () => 0
   ret asm ?> (code: Int) => code != 0 ? code : _cliLink(s, tmp, cFile, spec, units)
 
@@ -227,7 +227,7 @@ fun _cliLink(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int)
             _clangCompileArgs(s, cFile, spec)
                 |> (args) => concat(args, _linkInputs(spec))
                 |> (args) => concat(args, _releaseLink(s.csOpt))
-                |> (args) => concat(args, list2("-o", o)))
+                |> (args) => concat(args, listOf("-o", o)))
         : _cliClangUnits(s, tmp, cFile, spec, units, o)
     () => 0
 
@@ -250,7 +250,7 @@ fun _unitArgs(s: CliScan, cFile: String, spec: LinkSpec, tmp: String, units: Int
       concat(_commonFlags(s.csOpt), prepend($"-O{s.csOpt}", map(spec.specIncludeDirs, (d) => $"-I{d}"))),
       prepend(
           $"-DYAFL_UNITS={units}",
-          prepend($"-DYAFL_UNIT={i}", prepend("-c", prepend(cFile, prepend("-o", list1(_unitObject(tmp, i))))))))
+          prepend($"-DYAFL_UNIT={i}", prepend("-c", prepend(cFile, prepend("-o", listOf(_unitObject(tmp, i))))))))
 
 # powerMap calls the clangs on workers of their own and joins the results in
 # order, so the K compiles overlap; the first failure is reported.
@@ -263,7 +263,7 @@ fun _cliClangUnits(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units
         _unitObjects(tmp, units, 0, List())
             |> (args) => concat(args, _linkInputs(spec))
             |> (args) => concat(args, _releaseLink(s.csOpt))
-            |> (args) => concat(args, list2("-o", o)))
+            |> (args) => concat(args, listOf("-o", o)))
 
 fun [tail] _unitIndices(units: Int, i: Int, acc: List<Int>): List<Int>
   ret i >= units ? acc : _unitIndices(units, i + 1, append(acc, i))
@@ -286,7 +286,7 @@ fun _unitFailed(r: ProcessResult|IOError): Bool
 # writes `-` for stdin.
 fun _clangCompileArgs(s: CliScan, cFile: String, spec: LinkSpec): List<String>
   ret concat(
-      concat(_commonFlags(s.csOpt), prepend("-x", prepend("c", prepend(cFile, list1($"-O{s.csOpt}"))))),
+      concat(_commonFlags(s.csOpt), prepend("-x", prepend("c", prepend(cFile, listOf($"-O{s.csOpt}"))))),
       map(spec.specIncludeDirs, (d) => $"-I{d}"))
 
 # -O0 is a debug build: full debug info, nothing stripped. Any optimisation
@@ -295,18 +295,18 @@ fun _commonFlags(o: Int): List<String>
   let base = prepend(
       "-std=c11",
       prepend(
-          "-Wall", prepend("-Wextra", prepend("-Werror", prepend("-ffunction-sections", list1("-fdata-sections"))))))
-  ret concat(concat(base, o == 0 ? list1("-g") : List()), o >= 2 ? list1("-DNDEBUG") : List())
+          "-Wall", prepend("-Wextra", prepend("-Werror", prepend("-ffunction-sections", listOf("-fdata-sections"))))))
+  ret concat(concat(base, o == 0 ? listOf("-g") : List()), o >= 2 ? listOf("-DNDEBUG") : List())
 
 fun _releaseLink(o: Int): List<String>
-  ret o == 0 ? List() : prepend("-Wl,--gc-sections", list1("-Wl,-s"))
+  ret o == 0 ? List() : prepend("-Wl,--gc-sections", listOf("-Wl,-s"))
 
 # LINKING only — never with -S, where -Werror turns every unused linker input
 # into an error. The static archives go after `-x none` (so clang reads them as
 # libraries, not C), then the system libraries the runtime needs.
 fun _linkInputs(spec: LinkSpec): List<String>
   let statics = isEmpty(spec.specStaticLibs) ? List() : prepend("-x", prepend("none", spec.specStaticLibs))
-  ret concat(statics, prepend("-lpthread", prepend("-lm", list1("-ldl"))))
+  ret concat(statics, prepend("-lpthread", prepend("-lm", listOf("-ldl"))))
 
 # `_run_clang`: on failure, "Compilation failed:" and clang's stderr, on stdout.
 fun _runClang(argv: List<String>): Int|IOError

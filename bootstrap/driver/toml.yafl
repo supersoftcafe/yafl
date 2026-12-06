@@ -109,12 +109,13 @@ fun [tail] _bracketDepth(s: String, at: Int, depth: Int, inStr: Bool): Int
   if at >= length(s)
     ret depth
   let c = byteAt(s, at)
-  ret inStr && c == '\\' ? _bracketDepth(s, at + 2, depth, true)
-      : c == '"' ? _bracketDepth(s, at + 1, depth, !inStr)
-      : inStr ? _bracketDepth(s, at + 1, depth, true)
-      : c == '[' ? _bracketDepth(s, at + 1, depth + 1, false)
-      : c == ']' ? _bracketDepth(s, at + 1, depth - 1, false)
-      : _bracketDepth(s, at + 1, depth, false)
+  ret match(c)
+    (*'\\') if inStr => _bracketDepth(s, at + 2, depth, true)
+    (*'"') => _bracketDepth(s, at + 1, depth, !inStr)
+    () if inStr => _bracketDepth(s, at + 1, depth, true)
+    (*'[') => _bracketDepth(s, at + 1, depth + 1, false)
+    (*']') => _bracketDepth(s, at + 1, depth - 1, false)
+    () => _bracketDepth(s, at + 1, depth, false)
 
 # The builder is [linear] and must be consumed on the error path too.
 # A `#` inside a quoted string is DATA, not a comment. Scanning with a quote
@@ -131,10 +132,11 @@ fun [tail] _commentAt(s: String, at: Int, inStr: Bool): Int
   if at >= length(s)
     ret length(s)
   let c = byteAt(s, at)
-  ret inStr && c == '\\' ? _commentAt(s, at + 2, true)
-      : c == '"' ? _commentAt(s, at + 1, !inStr)
-      : !inStr && c == '#' ? at
-      : _commentAt(s, at + 1, inStr)
+  ret match(c)
+    (*'\\') if inStr => _commentAt(s, at + 2, true)
+    (*'"') => _commentAt(s, at + 1, !inStr)
+    (*'#') if !inStr => at
+    () => _commentAt(s, at + 1, inStr)
 
 enum TomlValue
   enum TomlGood(goodValues: List<String>, goodIsArray: Bool)
@@ -208,11 +210,12 @@ fun [tail] _quoteBody(s: String, at: Int, acc: String): QuoteRes
   if at + 1 >= length(s)
     ret QuoteBad("unterminated escape")
   let e = byteAt(s, at + 1)
-  ret e == '"' ? _quoteBody(s, at + 2, $"{acc}\"")
-      : e == '\\' ? _quoteBody(s, at + 2, $"{acc}\\")
-      : e == 'n' ? _quoteBody(s, at + 2, $"{acc}\n")
-      : e == 't' ? _quoteBody(s, at + 2, $"{acc}\t")
-      : QuoteBad("unsupported escape in a manifest string")
+  ret match(e)
+    (*'"') => _quoteBody(s, at + 2, $"{acc}\"")
+    (*'\\') => _quoteBody(s, at + 2, $"{acc}\\")
+    (*'n') => _quoteBody(s, at + 2, $"{acc}\n")
+    (*'t') => _quoteBody(s, at + 2, $"{acc}\t")
+    () => QuoteBad("unsupported escape in a manifest string")
 
 
 # ── lookup ──────────────────────────────────────────────────────────────────

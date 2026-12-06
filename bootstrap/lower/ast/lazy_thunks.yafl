@@ -36,13 +36,13 @@ let _none = CgStruct(List<CgField>())
 
 fun makeGateFunction(symbol: String, sync: Bool): CgFunction
   ret CgFunction(
-      symbol, CgStruct(List(CgField("this", CgDataPointer(false)), CgField("flag", CgDataPointer(false)))), _none,
+      symbol, CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("flag", CgDataPointer(false)))), _none,
       CgStruct(List()), Array<Op>(), symbol, symbol, sync, false, false, InlineAuto())
 
 fun _gateCall(symbol: String, sync: Bool, flagAddress: RParam, register: RParam): Op
   ret OpCall(
       Dict(), RpGlobalFunction(symbol, None, false, symbol, true, sync),
-      RpNewStruct(List(RpNamedValue("flag", flagAddress))), register, false, true, None)
+      RpNewStruct(listOf(RpNamedValue("flag", flagAddress))), register, false, true, None)
 
 
 # ══ the stub class ══════════════════════════════════════════════════════════
@@ -50,7 +50,7 @@ fun _gateCall(symbol: String, sync: Bool, flagAddress: RParam, register: RParam)
 # Mutable: the flag and the value are memoised after construction, so it is
 # not compactable.
 fun makeStubObject(valueType: CgType): CgObject
-  let fields = list4(
+  let fields = listOf(
       CgField("type", CgDataPointer(false)), CgField("flag", CgDataPointer(false)),
       CgField("closure", CgFuncPointer(false, false)), CgField("value", valueType))
   ret CgObject(
@@ -71,7 +71,7 @@ fun makeFetchFunction(valueType: CgType): CgFunction
   let closureField = RpObjectField(CgFuncPointer(false, false), this, stub, "closure", None, false, false)
   let valueField = RpObjectField(valueType, this, stub, "value", None, false, false)
   let isComplete = RpRuntimeInvoke(
-      "lazy_global_init_complete", RpNewStruct(List(RpNamedValue("p", flagField))), CgInt(32))
+      "lazy_global_init_complete", RpNewStruct(listOf(RpNamedValue("p", flagField))), CgInt(32))
   let gate = arrayOf<Op>(
       OpJumpIf(Dict(), "$done", isComplete, false), _gateCall(_acquire, false, RpPointerTo(flagField), acquired),
       # Complete now: another caller held the gate, and this one waited.
@@ -82,13 +82,13 @@ fun makeFetchFunction(valueType: CgType): CgFunction
       OpMove(Dict(), closureField, RpZeroOf(CgFuncPointer(false, false)), false),
       _gateCall(_release, true, RpPointerTo(flagField), released))
   let done = arrayOf<Op>(OpLabel(Dict(), "$done"), OpReturn(Dict(), valueField))
-  let locals = list4(
+  let locals = listOf(
       CgField("closure", CgFuncPointer(false, false)), CgField("value", valueType), CgField("acquired", _none),
       CgField("released", _none))
   let ops = gate |> (built) => pushAll<Op>(built, initialised) |> (built) => pushAll<Op>(built, done)
   ret CgFunction(
-      fetchFunctionName(valueType), CgStruct(List(CgField("this", CgDataPointer(false)))), valueType, CgStruct(locals),
-      ops, $"lazy fetch for {irMangle(valueType)}", None, false, false, false, InlineAuto())
+      fetchFunctionName(valueType), CgStruct(listOf(CgField("this", CgDataPointer(false)))), valueType,
+      CgStruct(locals), ops, $"lazy fetch for {irMangle(valueType)}", None, false, false, false, InlineAuto())
 
 
 # ══ the [future] worker runner ══════════════════════════════════════════════
@@ -107,8 +107,8 @@ fun makeFutureRunnerFunction(valueType: CgType): CgFunction
       OpCall(Dict(), fetch, RpNewStruct(List()), received, false, false, None), OpReturn(Dict(), RpNullPointer()))
   ret CgFunction(
       futureRunnerName(valueType),
-      CgStruct(List(CgField("this", CgDataPointer(false)), CgField("$task", CgDataPointer(false)))),
-      CgDataPointer(false), CgStruct(List(CgField("result_wrapped", wrapped))), ops,
+      CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("$task", CgDataPointer(false)))),
+      CgDataPointer(false), CgStruct(listOf(CgField("result_wrapped", wrapped))), ops,
       $"[future] worker runner for {irMangle(valueType)}", None, false, false, true, InlineAuto())
 
 
@@ -117,7 +117,7 @@ fun makeFutureRunnerFunction(valueType: CgType): CgFunction
 # The stub class and, in Python's registration order, the gate functions, the
 # fetch and the runner for one value type. The driver adds each one absent.
 fun lazyMachinery(valueType: CgType): (objects: List<CgObject>, functions: List<CgFunction>)
-  let functions = list4(
+  let functions = listOf(
       makeGateFunction(_acquire, false), makeGateFunction(_release, true), makeFetchFunction(valueType),
       makeFutureRunnerFunction(valueType))
-  ret (objects = List(makeStubObject(valueType)), functions = functions)
+  ret (objects = listOf(makeStubObject(valueType)), functions = functions)

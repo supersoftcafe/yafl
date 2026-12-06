@@ -86,7 +86,7 @@ fun testParams(op: Op, predicate: (:RParam): Bool): Bool
     (awaited: OpAwait) => predicate(awaited.awaitRegister) || predicate(awaited.awaitSource)
     (switchJump: OpSwitchJump) => predicate(switchJump.switchCondition)
     (call: OpCall) =>
-        predicate(call.callFunction) || predicate(call.callParameters) || any(listOf(call.callRegister), predicate)
+        predicate(call.callFunction) || predicate(call.callParameters) || any(listOfSome(call.callRegister), predicate)
     (returned: OpReturn) => predicate(returned.returnValue)
     (:OpLabel|OpJump|OpNewObject|OpReturnVoid|OpAbort|OpProfEnter|OpProfLeave|OpPhi) => false
 
@@ -342,10 +342,10 @@ fun opGetLiveVars(op: Op): (reads: List<RParam>, writes: List<RParam>)
     (jumpIf: OpJumpIf) => reading(getLiveVars(jumpIf.jumpIfCondition))
     (ifTask: OpIfTask) => reading(unionLiveVars(getLiveVars(ifTask.taskCondition), getLiveVars(ifTask.taskSource)))
     (check: OpAssertNotTask) => reading(getLiveVars(check.antCondition))
-    (awaited: OpAwait) => (reads = list1(awaited.awaitSource), writes = list1(awaited.awaitRegister))
+    (awaited: OpAwait) => (reads = listOf(awaited.awaitSource), writes = listOf(awaited.awaitRegister))
     (switchJump: OpSwitchJump) => reading(getLiveVars(switchJump.switchCondition))
     (newObject: OpNewObject) => writing(
-        flatMap(listOf(newObject.newObjSize), (size) => getLiveVars(size)), newObject.newObjRegister)
+        flatMap(listOfSome(newObject.newObjSize), (size) => getLiveVars(size)), newObject.newObjRegister)
     (call: OpCall) => unionLiveVars(getLiveVars(call.callFunction), getLiveVars(call.callParameters))
         |> (live) => match(call.callRegister)
           (register: RParam) => writing(live, register)
@@ -378,9 +378,10 @@ fun allParams(op: Op): List<RParam>
     (check: OpAssertNotTask) => read(check.antCondition)
     (awaited: OpAwait) => concat(written(awaited.awaitRegister), read(awaited.awaitSource))
     (switchJump: OpSwitchJump) => read(switchJump.switchCondition)
-    (newObject: OpNewObject) => concat(written(newObject.newObjRegister), flatMap(listOf(newObject.newObjSize), read))
+    (newObject: OpNewObject) => concat(
+        written(newObject.newObjRegister), flatMap(listOfSome(newObject.newObjSize), read))
     (call: OpCall) => concat(read(call.callFunction), read(call.callParameters))
-        |> (reads) => concat(reads, flatMap(listOf(call.callRegister), written))
+        |> (reads) => concat(reads, flatMap(listOfSome(call.callRegister), written))
     (returned: OpReturn) => read(returned.returnValue)
     (phi: OpPhi) => concat(flatMap(phi.phiSources, (source) => read(source.sourceValue)), written(phi.phiTarget))
     (:OpLabel|OpJump|OpReturnVoid|OpAbort|OpProfEnter|OpProfLeave) => List()
@@ -400,9 +401,9 @@ fun fallsThrough(op: Op): Bool
 # The labels this op can transfer control to, besides falling through.
 fun branchTargets(op: Op): List<String>
   ret match(op)
-    (jump: OpJump) => list1(jump.jumpName)
-    (jumpIf: OpJumpIf) => list1(jumpIf.jumpIfLabel)
-    (ifTask: OpIfTask) => list1(ifTask.taskTarget)
+    (jump: OpJump) => listOf(jump.jumpName)
+    (jumpIf: OpJumpIf) => listOf(jumpIf.jumpIfLabel)
+    (ifTask: OpIfTask) => listOf(ifTask.taskTarget)
     (switchJump: OpSwitchJump) => map(switchJump.switchCases, (switchCase) => switchCase.caseLabel)
     (:OpLabel|OpMove|OpAssertNotTask|OpAwait|OpNewObject|OpCall|OpReturnVoid|OpAbort|OpReturn) => List()
     (:OpProfEnter|OpProfLeave|OpPhi) => List()
@@ -410,12 +411,12 @@ fun branchTargets(op: Op): List<String>
 # Every place this op writes: locals, globals and heap fields alike.
 fun targets(op: Op): List<RParam>
   ret match(op)
-    (move: OpMove) => list1(move.moveTarget)
-    (ifTask: OpIfTask) => List(ifTask.taskLhs, ifTask.callIdLhs)
-    (awaited: OpAwait) => list1(awaited.awaitRegister)
-    (newObject: OpNewObject) => list1(newObject.newObjRegister)
-    (call: OpCall) => listOf(call.callRegister)
-    (phi: OpPhi) => list1(phi.phiTarget)
+    (move: OpMove) => listOf(move.moveTarget)
+    (ifTask: OpIfTask) => listOf(ifTask.taskLhs, ifTask.callIdLhs)
+    (awaited: OpAwait) => listOf(awaited.awaitRegister)
+    (newObject: OpNewObject) => listOf(newObject.newObjRegister)
+    (call: OpCall) => listOfSome(call.callRegister)
+    (phi: OpPhi) => listOf(phi.phiTarget)
     (:OpLabel|OpJump|OpJumpIf|OpAssertNotTask|OpSwitchJump|OpReturnVoid|OpAbort|OpReturn) => List()
     (:OpProfEnter|OpProfLeave) => List()
 

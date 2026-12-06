@@ -354,7 +354,7 @@ fun _enums(l: SEnum, rr: SEnum, binds: List<MBind>, mode: _Mode): MergeOut
   if mode.widen
     if descendsFrom(rr, l)
       ret withArguments(l)
-    ret match(commonParent(List(l, rr), mode.resolver))
+    ret match(commonParent(listOf(l, rr), mode.resolver))
       (parent: SEnum) => withArguments(parent)
       () => _conflict(l, rr, binds, "the enum's declaration does not resolve")
   if mode.invariant && !eqStrs(l.sePath, rr.sePath)
@@ -472,7 +472,7 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
   fun membersOf(x: Spec): List<Spec>
     ret match(x)
       (combination: SCombination) => reprMembers(combination)
-      () => list1(x)
+      () => listOf(x)
 
   # The members with each bound name replaced by what it is bound to, each
   # once.
@@ -480,10 +480,10 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
     fun written(member: Spec): List<Spec>
       let name = _namedName(member, known, calleeSide)
       if name == ""
-        ret list1(member)
+        ret listOf(member)
       ret match(_boundSpec(known, name))
         (bound: Spec) => membersOf(bound)
-        () => list1(member)
+        () => listOf(member)
 
     fun addNew(acc: List<Spec>, member: Spec): List<Spec>
       ret any(acc, (other) => eqSpec(other, member)) ? acc : append(acc, member)
@@ -552,7 +552,7 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
     let name = match(head(holes))
       (hole: Spec) => _namedName(hole, state.binds, !mode.calleeLeft)
       () => ""
-    let taken = fold(rest, List<Spec>(), (acc, index) => concat(acc, listOf(head(drop(state.members, index)))))
+    let taken = fold(rest, List<Spec>(), (acc, index) => concat(acc, listOfSome(head(drop(state.members, index)))))
     let m = _named(name, asType(taken), state.binds, false, mode)
     ret with state(matched = fold(rest, state.matched, add), binds = m.moBinds, errs = union(state.errs, m.moErrs))
 
@@ -576,7 +576,7 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
     let m = _named(name, asType(state.absorbed), state.binds, true, mode)
     let at = findIndex(state.members, (member) => _namedName(member, state.binds, mode.calleeLeft) == name)
     ret with state(
-        matched = fold(listOf(at), state.matched, add), binds = m.moBinds, errs = union(state.errs, m.moErrs))
+        matched = fold(listOfSome(at), state.matched, add), binds = m.moBinds, errs = union(state.errs, m.moErrs))
 
   fun finished(state: _Pairing): MergeOut
     let missed = mode.invariant && isEmpty(state.errs) && !valueUnknown(state.binds) && !isEmpty(unmatched(state))
@@ -900,7 +900,7 @@ fun join(a: Spec|None, b: Spec|None): Spec|None
   fun both(x: Spec, y: Spec): Spec
     if eqSpec(x, y)
       ret x
-    let members = reprMembersOf(List(x, y))
+    let members = reprMembersOf(listOf(x, y))
     ret exactly(members, 1) ? head(members) ?? x : SCombination(x.spLine, members)
 
   ret match(a, b)

@@ -23,8 +23,8 @@ let _unitChunkBytes = 256 * 1024
 # side-effecting calls are anchored through a discarded result (unused-*);
 # aggregates are zero-initialised with `{0}` (missing-braces).
 let _diagnostics = concat(
-    List("-Wunused-variable", "-Wunused-but-set-variable", "-Wunused-parameter"),
-    List("-Wunused-const-variable", "-Wmissing-braces"))
+    listOf("-Wunused-variable", "-Wunused-but-set-variable", "-Wunused-parameter"),
+    listOf("-Wunused-const-variable", "-Wmissing-braces"))
     |> (warnings) => map(warnings, (warning) => $"#pragma GCC diagnostic ignored \"{warning}\"")
     |> (lines) => join(lines, "\n")
 
@@ -69,12 +69,12 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: Li
   let parts = concat(
       concat(
           concat(
-              List(
-                  map(headers, (header) => $"#include <{header}>"), list1(_diagnostics),
-                  list1(_genFunctionIds(lookups.methodIds))),
-              List(sections.cache.typedefs, sections.typedefs, sections.forwards)),
-          List(list1("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), List<String>(), sections.variables)),
-      List(list1(_declareRoots(sections.gcRoots)), list1(_declareMain(profile, functions.next)), list1("#endif")))
+              listOf(
+                  map(headers, (header) => $"#include <{header}>"), listOf(_diagnostics),
+                  listOf(_genFunctionIds(lookups.methodIds))),
+              listOf(sections.cache.typedefs, sections.typedefs, sections.forwards)),
+          listOf(listOf("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), List<String>(), sections.variables)),
+      listOf(listOf(_declareRoots(sections.gcRoots)), listOf(_declareMain(profile, functions.next)), listOf("#endif")))
       |> (all) => fold(
           all, (parts = List<String>(), first = true),
           (acc, section) => (
@@ -85,13 +85,13 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: Li
 
 fun _entryPointErrors(app: CgApp): List<String>
   let shape = CgStruct(
-      list2(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false))))
+      listOf(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false))))
   ret match(appFunction(app, "__entrypoint__"))
-    (entry: CgFunction) if !eqCgType(entry.fnParams, shape) => list1(
+    (entry: CgFunction) if !eqCgType(entry.fnParams, shape) => listOf(
         "Function '__entrypoint__' is required to take a single 'this' parameter only")
     (entry: CgFunction(fnResult = :CgVoid)) => List()
-    (:CgFunction) => list1("Function '__entrypoint__' is required to return Void")
-    () => list1("A function called '__entrypoint__' is required")
+    (:CgFunction) => listOf("Function '__entrypoint__' is required to return Void")
+    () => listOf("A function called '__entrypoint__' is required")
 
 # The items of a section appended to `parts`, a "\n" part between each two.
 fun _joined(items: List<String>, parts: List<String>): List<String>
@@ -179,7 +179,7 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
   let masksName = $"pmasks_{mangled}"
   let masks = windows > 1
       ? (
-          variables = list1(
+          variables = listOf(
               $"{comment}static const ptr_mask_t {masksName}[{windows}] = \{\n    {join(map(range(0, windows), (window) => getPointerMaskWindow(object, window)), ",\n    ")}\n};\n"),
           init = $"    .object_pointer_masks = {masksName},\n    .object_pointer_mask_words = {windows},\n")
       : (variables = List<String>(), init = "")

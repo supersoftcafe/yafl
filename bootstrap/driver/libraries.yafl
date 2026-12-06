@@ -155,7 +155,7 @@ fun _isDotEntry(name: String): Bool
   ret name == "." || name == ".."
 
 fun _yaflEntry(path: String, acc: List<String>): List<String>|String
-  ret isDirectory(path) ? yaflPaths(path, acc) : endsWith(path, ".yafl") ? concat(acc, list1(path)) : acc
+  ret isDirectory(path) ? yaflPaths(path, acc) : endsWith(path, ".yafl") ? concat(acc, listOf(path)) : acc
 
 fun isDirectory(path: String): Bool
   ret match(stat(path))
@@ -244,7 +244,7 @@ fun searchPaths(extra: List<String>): List<String>
 # missing directory is skipped by discovery, so no existence check here.
 fun _installPaths(): List<String>
   ret match(exePath())
-    (exe: String) => list1($"{_dirOf(_dirOf(exe))}/lib/yafl")
+    (exe: String) => listOf($"{_dirOf(_dirOf(exe))}/lib/yafl")
     (:None) => List()
 
 fun _envPaths(): List<String>
@@ -292,13 +292,13 @@ fun _withDevLibraries(root: String, found: List<Library>): LibResult
       found, List(), (acc: List<String>, l: Library) => concat(acc, l.libManifest.libNamespaces))
   ret match(contains(owned, "System") ? None : _devSystemLibrary(root))
     (why: String) => LibsErr(why)
-    (sys: Library) => _withDevLibs(root, concat(found, list1(sys)), owned)
+    (sys: Library) => _withDevLibs(root, concat(found, listOf(sys)), owned)
     () => _withDevLibs(root, found, owned)
 
 # `owned` is NOT widened by the synthesised System, exactly as in
 # available_libraries; each dev library added widens it.
 fun _withDevLibs(root: String, libs: List<Library>, owned: List<String>): LibResult
-  ret match(discoverLibraries(list1($"{root}/compiler/libs")))
+  ret match(discoverLibraries(listOf($"{root}/compiler/libs")))
     (e: LibsErr) => e
     (ok: LibsOk) => LibsOk(_devLibsLoop(ok.libsFound, libs, owned))
 
@@ -306,7 +306,7 @@ fun [tail] _devLibsLoop(ds: List<Library>, libs: List<Library>, owned: List<Stri
   ret match(head(ds))
     (v: Library) =>
         any(v.libManifest.libNamespaces, (n: String) => contains(owned, n)) ? _devLibsLoop(dropOne(ds), libs, owned)
-        : _devLibsLoop(dropOne(ds), concat(libs, list1(v)), concat(owned, v.libManifest.libNamespaces))
+        : _devLibsLoop(dropOne(ds), concat(libs, listOf(v)), concat(owned, v.libManifest.libNamespaces))
     () => libs
 
 # `dev_system_library`: every `.yafl` under `compiler/stdlib`, named relative to
@@ -322,8 +322,8 @@ fun _devSystemLibrary(root: String): Library|String|None
       (ps: List<String>) => match(readSources(stdlib, sortByUnitName(stdlib, ps)))
         (why2: String) => why2
         (srcs: List<LibSource>) => Library(
-            LibManifest("system", _sourceNamespaces(srcs), list1("yafl.h"), list1("libyafl.a")), stdlib, false, srcs,
-            NativePaths(list1($"{root}/yafllib"), list1(archive)))
+            LibManifest("system", _sourceNamespaces(srcs), listOf("yafl.h"), listOf("libyafl.a")), stdlib, false, srcs,
+            NativePaths(listOf($"{root}/yafllib"), listOf(archive)))
     () => None
 
 # `_find_dev_static_lib`: YAFL_LIBYAFL_A when set (and only then); else the
@@ -347,7 +347,7 @@ fun _filesNamed(dir: String, name: String, acc: List<String>): List<String>
         (a: List<String>, n: String) =>
             _isDotEntry(n) ? a
             : isDirectory($"{dir}/{n}") ? _filesNamed($"{dir}/{n}", name, a)
-            : n == name && _isRegularFile($"{dir}/{n}") ? concat(a, list1($"{dir}/{n}"))
+            : n == name && _isRegularFile($"{dir}/{n}") ? concat(a, listOf($"{dir}/{n}"))
             : a)
 
 fun _partsLess(a: List<String>, b: List<String>): Bool
@@ -364,7 +364,7 @@ fun _sourceNamespaces(srcs: List<LibSource>): List<String>
       Set(
           fold<LibSource, List<String>>(
               srcs, List(), (acc: List<String>, src: LibSource) => concat(acc, _textNamespaces(src.libText)))))
-  ret isEmpty(found) ? list1("System") : found
+  ret isEmpty(found) ? listOf("System") : found
 
 fun _textNamespaces(text: String): List<String>
   ret fold<String, List<String>>(
@@ -372,7 +372,7 @@ fun _textNamespaces(text: String): List<String>
 
 fun _withNamespace(a: List<String>, n: String|None): List<String>
   ret match(n)
-    (name: String) => concat(a, list1(name))
+    (name: String) => concat(a, listOf(name))
     () => a
 
 fun _lineNamespace(line: String): String|None
@@ -440,9 +440,9 @@ fun [tail] _discoverInto(rest: List<String>, base: String, ns: List<String>, see
         : match(_readEntry($"{base}/{v}"))
           (why: String) => LibsErr(why)
           (lib: Library) => _discoverInto(
-              rest, base, dropOne(ns), concat(seen, list1($"{base}/{v}")), shadow,
+              rest, base, dropOne(ns), concat(seen, listOf($"{base}/{v}")), shadow,
               _isShadow(lib, shadow) || lib.libManifest.libName == UNNAMED ? here
-                  : concat(here, list1(lib.libManifest.libName)), _isShadow(lib, shadow) ? acc : append(acc, lib))
+                  : concat(here, listOf(lib.libManifest.libName)), _isShadow(lib, shadow) ? acc : append(acc, lib))
           (:None) => _discoverInto(rest, base, dropOne(ns), seen, shadow, here, acc)
     (:None) => _discoverLoop(rest, seen, concat(shadow, here), acc)
 
@@ -491,7 +491,7 @@ fun _nsAddAll(lib: Library, ns: List<String>, acc: List<NsEntry>): List<NsEntry>
       (other: Library) =>
           other.libRoot == lib.libRoot ? _nsAddAll(lib, dropOne(ns), acc)
           : $"namespace '{v}' is declared by two libraries: '{other.libManifest.libName}' and '{lib.libManifest.libName}'"
-      () => _nsAddAll(lib, dropOne(ns), concat(acc, list1(NsEntry(v, lib))))
+      () => _nsAddAll(lib, dropOne(ns), concat(acc, listOf(NsEntry(v, lib))))
     () => acc
 
 fun nsLookup(index: List<NsEntry>, name: String): None|Library

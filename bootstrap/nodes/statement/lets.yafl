@@ -223,7 +223,7 @@ fun genLet(binding: PsLet, r: Resolver): GBundle
   # Leaf to_c_destructure(None) is empty in Python: expr and init only.
   ret bundleJoin(
       value,
-      GBundle(list1(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List()))
+      GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List()))
 
 # The slot is the TARGETS' tuple type, not the RHS's own (an annotated target may
 # be wider than its entry); the widening itself was inserted at compile.
@@ -239,7 +239,7 @@ fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
   let value = withPrefix(_genExprToOpt(destructure.dDefault, r, slot), "expr")
   let variable = RpStackVar(specGenerateOpt(slot, r), destructure.dName)
   let initial = GBundle(
-      list1(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List())
+      listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List())
   # The variable is at the un-prefixed root of `initial`; pass it directly as the
   # destructure root rather than predicting a renamed name.
   ret withPrefix(toCDestructureTargets(destructure, variable, r), "unpack")
@@ -270,7 +270,7 @@ fun letGlobalCodegen(l: PsLet, r: Resolver): LetCodegenOut
       (value: PExpr) => mustResult(genExpr(value, r))
       () => RpNullPointer() # unreachable: [lazy] requires an initialiser
     let init = RpNewStruct(
-        list3(
+        listOf(
             RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closure),
             RpNamedValue("value", RpZeroOf(xtype))))
     ret CgGlobal(l.lName, CgDataPointer(false), init, stubClassName(xtype), None, None)
@@ -284,10 +284,10 @@ fun letGlobalCodegen(l: PsLet, r: Resolver): LetCodegenOut
       () => CgGlobal(l.lName, xtype, None, None, None, None)
 
   if isDeferredInit(l)
-    ret LetCodegenOut(list1(lazy()), List())
+    ret LetCodegenOut(listOf(lazy()), List())
   ret match(staticGlobalPlan(l, r, List()))
     (plan: List<CgGlobal>) => LetCodegenOut(plan, List())
-    () => LetCodegenOut(list1(plain()), List())
+    () => LetCodegenOut(listOf(plain()), List())
 
 # What an initialiser reduces to as a static (nothing when it cannot be one),
 # and the anonymous statics emitted along the way, in emission order.
@@ -439,7 +439,7 @@ fun genLazyAlloc(st: PStmt, r: Resolver): GBundle
     let ops = arrayOf<Op>(
         OpNewObject(Dict(), cls, stub, None, false), OpMove(Dict(), flag, RpNullPointer(), false),
         OpMove(Dict(), closure, RpZeroOf(CgFuncPointer(false, false)), false))
-    ret bundleFull(list1(stub), ops, None)
+    ret bundleFull(listOf(stub), ops, None)
   ret match(st)
     (l: PsLet) => alloc(l)
     (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
@@ -459,8 +459,8 @@ fun genLazyPopulate(st: PStmt, r: Resolver): GBundle
     fun posted(): GBundle
       let discard = RpStackVar(CgDataPointer(false), "$sv_future_discard")
       let runner = RpGlobalFunction(futureRunnerName(irT), stub, false, None, false, false)
-      let post = RpRuntimeInvoke("future_post", RpNewStruct(list1(RpNamedValue("cb", runner))), CgDataPointer(false))
-      ret bundleFull(list1(discard), arrayOf<Op>(move, OpMove(Dict(), discard, post, true)), None)
+      let post = RpRuntimeInvoke("future_post", RpNewStruct(listOf(RpNamedValue("cb", runner))), CgDataPointer(false))
+      ret bundleFull(listOf(discard), arrayOf<Op>(move, OpMove(Dict(), discard, post, true)), None)
 
     ret bundleJoin(closure, hasAttr(l.lAttrs, "future") ? posted() : bundleOp1(move))
 
@@ -492,7 +492,7 @@ fun dPureTupleType(d: PsDestructure): STuple
 fun toCDestructureTargets(d: PsDestructure, root: RParam, r: Resolver): GBundle
   fun leaf(l: PsLet, from: RParam): GBundle
     let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
-    ret bundleFull(list1(sv), arrayOf<Op>(OpMove(Dict(), sv, from, false)), None)
+    ret bundleFull(listOf(sv), arrayOf<Op>(OpMove(Dict(), sv, from, false)), None)
   fun target(st: PStmt, from: RParam): GBundle
     ret match(st)
       (l: PsLet) => leaf(l, from)

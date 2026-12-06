@@ -15,21 +15,21 @@ import Bootstrap::Types::Algebra
 
 # The prefix of every task subtype. It must match `task_t` in yafl.h byte for
 # byte, so a `(task_t*)` cast of any subtype finds each field at its offset.
-let taskFields = List(
+let taskFields = listOf(
     # object_t's vtable.
     CgField("type", CgDataPointer(false)),
     # _Atomic(int32_t).
     CgField("state", CgInt(32)),
     # The index of the worker thread it came from.
-    CgField("thread_id", CgInt(32)))
+    CgField("thread_id", CgInt(32)),
     # fun_t.
-    |> (fields) => append(fields, CgField("callback", CgFuncPointer(false, false)))
+    CgField("callback", CgFuncPointer(false, false)),
     # _Atomic(task_t*): the intrusive queue link.
-    |> (fields) => append(fields, CgField("next", CgDataPointer(false)))
+    CgField("next", CgDataPointer(false)))
 
 # The task subtypes yafllib declares itself (yafl.h's task_obj_t and
 # task_str_t), each allocated by its own `<name>_create`.
-let runtimeTaskSubtypes = Set(List("task_obj", "task_str"))
+let runtimeTaskSubtypes = setOf("task_obj", "task_str")
 
 # The empty value, YAFL's None. It carries nothing.
 fun isUnit(irType: CgType): Bool
@@ -118,14 +118,14 @@ fun makeTaskForeignObject(): CgObject
 # Mutable: state, result and next are written after construction.
 fun makeTaskSubtypeObject(subtypeName: String, resultType: CgType): CgObject
   ret CgObject(
-      subtypeName, list1("task"), List(), CgImmediateStruct(append(taskFields, CgField("result", resultType))), None,
+      subtypeName, listOf("task"), List(), CgImmediateStruct(append(taskFields, CgField("result", resultType))), None,
       $"task subtype for result type {_typeSig(resultType)}", contains(runtimeTaskSubtypes, subtypeName), true, 0)
 
 # Truthy (Int32) when `resultVar` carries a task signal; `wrappedType` is the
 # already-wrapped return type.
 fun isTaskParam(resultVar: RParam, wrappedType: CgType): RParam
   fun isTask(pointer: RParam): RParam
-    ret RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(list1(RpNamedValue("p", pointer))), CgInt(32))
+    ret RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(listOf(RpNamedValue("p", pointer))), CgInt(32))
 
   ret match(wrappedType)
     (:CgTaskWrapper) => RpStructField(resultVar, "task")
@@ -138,7 +138,7 @@ fun pendingTaskOf(resultVar: RParam, wrappedType: CgType): RParam
     # Carried untagged already.
     (:CgTaskWrapper) => RpStructField(resultVar, "task")
     (:CgType) => RpRuntimeInvoke(
-        "TASK_PENDING_OF", RpNewStruct(list1(RpNamedValue("p", _taskPointerFrom(resultVar, wrappedType)))),
+        "TASK_PENDING_OF", RpNewStruct(listOf(RpNamedValue("p", _taskPointerFrom(resultVar, wrappedType)))),
         CgDataPointer(false))
 
 # The pointer to the task (fit for TASK_UNTAG) in a task-carrying result.

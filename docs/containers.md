@@ -68,8 +68,8 @@ container of choice for large, build-once-read-many sequences. Two ways in:
   isn't known up front: each push appends in place while the array owns the
   end of its buffer, copying into a larger one otherwise (see
   [Array design](array-design.md))
-* `arrayOf<T>(v1)`, `arrayOf<T>(v1, v2)`, `arrayOf<T>(v1, v2, v3)` —
-  convenience constructors for a known few values
+* `arrayOf<T>(v1)` up to `arrayOf<T>(v1, …, v8)` —
+  convenience constructors for a known few values (`listOf` and `setOf` likewise)
 * `pushAll(a, xs)` — append every element of a List or another Array
 * `prepend(x, a)` — `x` in front of `a`: one copy
 * `sizeAtLeast(a, n)`, `sizeAtMost(a, n)` — bounds on the count, as on `List`

@@ -173,11 +173,11 @@ fun _createEntryPoint(mainName: String): CgFunction
   let result = RpStackVar(CgDataPointer(false), "result")
   let discard = RpStackVar(CgDataPointer(false), "$sv_discard")
   let continuation = RpStackVar(CgFuncPointer(false, false), "$continuation")
-  let isTask = RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(list1(RpNamedValue("p", result))), CgInt(32))
-  let unlikely = RpRuntimeInvoke("UNLIKELY", RpNewStruct(list1(RpNamedValue("x", isTask))), CgInt(32))
-  let untag = RpRuntimeInvoke("TASK_UNTAG", RpNewStruct(list1(RpNamedValue("p", result))), CgDataPointer(false))
+  let isTask = RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(listOf(RpNamedValue("p", result))), CgInt(32))
+  let unlikely = RpRuntimeInvoke("UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", isTask))), CgInt(32))
+  let untag = RpRuntimeInvoke("TASK_UNTAG", RpNewStruct(listOf(RpNamedValue("p", result))), CgDataPointer(false))
   let onComplete = RpRuntimeInvoke(
-      "task_on_complete", RpNewStruct(list2(RpNamedValue("task", untag), RpNamedValue("cb", continuation))),
+      "task_on_complete", RpNewStruct(listOf(RpNamedValue("task", untag), RpNamedValue("cb", continuation))),
       CgDataPointer(false))
   let ops = pushAll<Op>(
       arrayOf<Op>(
@@ -185,15 +185,15 @@ fun _createEntryPoint(mainName: String): CgFunction
               Dict(), RpGlobalFunction(mainName, None, false, None, false, false), RpNewStruct(List()), result, false,
               false, None), OpJumpIf(Dict(), "$async_entry", unlikely, false),
           # Sync path: invoke the completion callback with main's result.
-          OpCall(Dict(), continuation, RpNewStruct(list1(RpNamedValue("result", result))), None, false, false, None),
+          OpCall(Dict(), continuation, RpNewStruct(listOf(RpNamedValue("result", result))), None, false, false, None),
           OpReturnVoid(Dict()),
           # Async path: register the continuation as the task's callback.
           OpLabel(Dict(), "$async_entry")),
       arrayOf<Op>(OpMove(Dict(), discard, onComplete, true), OpReturnVoid(Dict())))
   ret CgFunction(
       "__entrypoint__",
-      CgStruct(list2(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false)))),
-      CgVoid(), CgStruct(list2(CgField("result", CgDataPointer(false)), CgField("$sv_discard", CgDataPointer(false)))),
+      CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false)))),
+      CgVoid(), CgStruct(listOf(CgField("result", CgDataPointer(false)), CgField("$sv_discard", CgDataPointer(false)))),
       ops, "", None, false, false, true, InlineAuto())
 
 # The stub class, fetch and [future] runner of every type a [lazy] value has.

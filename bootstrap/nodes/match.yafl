@@ -84,7 +84,7 @@ fun _patternErrors(p: PPattern, r: Resolver): Set<PErr>
   fun specMembers(sp: Spec): List<Spec>
     ret match(sp)
       (cm: SCombination) => reprMembers(cm)
-      (o: Spec) => list1(sp)
+      (o: Spec) => listOf(sp)
 
   fun isForeignClass(m: Spec, r: Resolver): Bool
     ret match(m)
@@ -267,7 +267,7 @@ fun _emStep(st: GEmit, s: MatchStep, label: String, nextLabel: String): GEmit
       (target: RParam) => _emAdd(
           joined,
           GBundle(
-              list1(target), arrayOf<Op>(OpPhi(Dict(), target, entrySources(bs.bsEntries, label))), None, List(),
+              listOf(target), arrayOf<Op>(OpPhi(Dict(), target, entrySources(bs.bsEntries, label))), None, List(),
               List()))
       () => joined
 
@@ -337,7 +337,7 @@ fun genMatch(mt: PeMatch, r: Resolver, expected: Spec|None): GBundle
   fun emitArm(em: GEmit, a: PArm, k: Int): GEmit
     let ps = match(valueType)
       (vt: Spec) => _patternSteps(a.armPattern, mustResult(subject), vt, r, $"pat{k}")
-      () => PatSteps(list1(_neverStep), List()) # unreachable: check() requires the subject's type
+      () => PatSteps(listOf(_neverStep), List()) # unreachable: check() requires the subject's type
     let bindings = match(head(ps.psBinds))
       (b: GBind) => fold(dropOne(ps.psBinds), b.gbdBundle, (acc, gb) => bundleJoin(acc, gb.gbdBundle))
       () => None
@@ -353,7 +353,7 @@ fun genMatch(mt: PeMatch, r: Resolver, expected: Spec|None): GBundle
         let abort = OpAbort(Dict(), "unreachable match join: every arm transferred control")
         ret bundleJoin(st.geBundle, bundleOps(arrayOf<Op>(label, abort)))
       let phi = OpPhi(Dict(), value, map(st.geArmResults, (a) => OpPhiSource(a.arLabel, a.arValue)))
-      ret bundleJoin(st.geBundle, bundleFull(list1(value), arrayOf<Op>(label, phi), value))
+      ret bundleJoin(st.geBundle, bundleFull(listOf(value), arrayOf<Op>(label, phi), value))
     ret match(resultVar)
       (value: RParam) => joined(value)
       () => bundleJoin(st.geBundle, bundleOp1(label))
@@ -393,7 +393,7 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
     ret match(boundType)
       (bt: Spec) if bindsName(p.patName) => patVar(bt)
           |> (v) => GBind(
-              GBundle(list1(v), arrayOf<Op>(OpMove(Dict(), v, bound, false)), None, List(), List()),
+              GBundle(listOf(v), arrayOf<Op>(OpMove(Dict(), v, bound, false)), None, List(), List()),
               bindingScopeAt(p, bt, r))
       () => None
 
@@ -413,17 +413,17 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
       (only: Entry) if isEmpty(dropOne(entries)) => TypeTest(
           map(only.enStages, (guards) => TestStep(List(), guards)), bindSubject(boundType, only.enValue), None)
       () => TypeTest(
-          list1(BranchStep(entries, bindsName(p.patName) ? patVar(boundType) : None)), None,
+          listOf(BranchStep(entries, bindsName(p.patName) ? patVar(boundType) : None)), None,
           bindingScopeAt(p, boundType, r))
 
   # The pattern's comparison, over its binding; nothing without one.
   fun testSteps(holder: Resolver): List<MatchStep>
     ret match(p.patTest)
-      (test: PExpr) => list1(testStep(withPrefix(genExpr(test, holder), $"{prefix}cmp")))
+      (test: PExpr) => listOf(testStep(withPrefix(genExpr(test, holder), $"{prefix}cmp")))
       () => List()
 
   fun testStep(b: GBundle): MatchStep
-    ret TestStep(list1(b), list1(mustResult(b)))
+    ret TestStep(listOf(b), listOf(mustResult(b)))
 
   # Each field read off the pattern's binding, then the field's own pattern
   # matched against the value read.
@@ -439,7 +439,7 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
 
   fun fieldStepOn(acc: PatSteps, f: PField, read: GBundle, vt: Spec, holder: Resolver, inner: String): PatSteps
     let fs = _patternSteps(f.fieldPattern, mustResult(read), vt, holder, inner)
-    ret PatSteps(concat(append(acc.psSteps, TestStep(list1(read), None)), fs.psSteps), concat(acc.psBinds, fs.psBinds))
+    ret PatSteps(concat(append(acc.psSteps, TestStep(listOf(read), None)), fs.psSteps), concat(acc.psBinds, fs.psBinds))
 
   let typed = typeTest(isEnumOrUnion(valueType) ? classifyRepr(valueType, r) : None)
   let steps = typed.ttSteps
@@ -447,14 +447,14 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
     ret PatSteps(
         steps,
         match(typed.ttBind)
-          (b: GBind) => list1(b)
+          (b: GBind) => listOf(b)
           () => List<GBind>())
   # The comparison and the fields read the pattern's own binding: bound here,
   # ahead of them, or already by the branch.
   ret match(typed.ttBind, typed.ttBranchScope)
     (b: GBind, :None) => fieldSteps(
         PatSteps(
-            concat(append(steps, TestStep(list1(withPrefix(b.gbdBundle, prefix)), None)), testSteps(b.gbdResolver)),
+            concat(append(steps, TestStep(listOf(withPrefix(b.gbdBundle, prefix)), None)), testSteps(b.gbdResolver)),
             List()), b.gbdResolver)
     (:None, scope: Resolver) => fieldSteps(PatSteps(concat(steps, testSteps(scope)), List()), scope)
     # unreachable: a pattern with fields or a test is always named

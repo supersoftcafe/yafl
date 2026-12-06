@@ -789,10 +789,10 @@ class [final] ProjectBuild(pbOuts: List<String>, pbCode: Int, pbWarns: String, p
 fun projectBuild(user: List<PStmt>, extra: List<String>, optLevel: Int, profile: Bool, enabledWarnings: Set<String>,
     inl: OptimiserOptions): ProjectBuild
   ret match(timed("compile", "libraries", () => _loadProject(user, extra)))
-    (why: String) => ProjectBuild(list1($"error:{why}\n"), 1, "", None)
-    (pe: LoadErrors) => ProjectBuild(list1(printedDiagnostics(pe.peErrs)), 1, "", None)
+    (why: String) => ProjectBuild(listOf($"error:{why}\n"), 1, "", None)
+    (pe: LoadErrors) => ProjectBuild(listOf(printedDiagnostics(pe.peErrs)), 1, "", None)
     (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
-      (why2: String) => ProjectBuild(list1($"error:{why2}\n"), 1, "", None)
+      (why2: String) => ProjectBuild(listOf($"error:{why2}\n"), 1, "", None)
       (spec: LinkSpec) =>
           # The libraries' layers, then the user's statements as the top one:
           # statement order is emission order, so the libraries come first
@@ -1040,7 +1040,7 @@ fun _unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource): (acc:
 fun _testCompile(stmts: List<PStmt>, optLevel: Int, profile: Bool,
     enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
   ret match(testProgram(stmts))
-    (why: String) => (list1(why), 1, "")
+    (why: String) => (listOf(why), 1, "")
     # The registry is part of the USER statements before the worklist runs,
     # which is what makes its `System::Test::run` reference load the library.
     (user: List<PStmt>) => _projectCompile(user, optLevel, profile, enabledWarnings)
@@ -1063,7 +1063,7 @@ fun _testRegistered(stmts: List<PStmt>, tests: List<PsFun>): List<PStmt>|String
   # compilers disagree byte-for-byte on identical input.
   ret match(parseProgram(_testRegistrySource(tests), "$test_main.yafl"))
     (gen: List<PStmt>) => concat(_dropSourceMains(stmts, List()), gen)
-    (f: PFail) => PErr(syntheticLine("$test_main.yafl", f.line, f.col), f.msg) |> list1 |> Set |> printedDiagnostics
+    (f: PFail) => printedDiagnostics(setOf(PErr(syntheticLine("$test_main.yafl", f.line, f.col), f.msg)))
 
 fun _testFunsOf(sts: List<PStmt>, b: List<PsFun>): List<PsFun>
   ret fold(sts, b, _testFunsOfStep)
@@ -1288,14 +1288,20 @@ fun _eqRow(row: PStmt, cols: List<PStmt>, out: String): String
 # -1 for "not this family", so one lookup answers both "is it?" and "which
 # level?" without a second mode-string table to keep in step.
 fun _projectLevel(mode: String): Int
-  ret mode == "project" ? 0 : mode == "project1" ? 1 : mode == "project2" ? 2 : mode == "project3" ? 3 : -1
+  ret match(mode)
+    (*"project") => 0
+    (*"project1") => 1
+    (*"project2") => 2
+    (*"project3") => 3
+    () => -1
 
 fun _projectTestLevel(mode: String): Int
-  ret mode == "projecttest" ? 0
-      : mode == "project1test" ? 1
-      : mode == "project2test" ? 2
-      : mode == "project3test" ? 3
-      : -1
+  ret match(mode)
+    (*"projecttest") => 0
+    (*"project1test") => 1
+    (*"project2test") => 2
+    (*"project3test") => 3
+    () => -1
 
 fun _modeOf(argv: List<String>): String
   ret match(head(argv))
@@ -1318,32 +1324,33 @@ fun _runMode(mode: String, text: String, enabledWarnings: Set<String>): Int|IOEr
     ret _runProject(text, _projectLevel(mode), false, enabledWarnings)
   if _projectTestLevel(mode) >= 0
     ret _runProjectTest(text, _projectTestLevel(mode), enabledWarnings)
-  let r = mode == "libs" ? _libsMode()
-      : mode == "libsfor" ? _libsForMode(text)
-      : mode == "linkspec" ? _linkSpecMode(text)
-      : mode == "toml" ? _tomlMode(text)
-      : mode == "tokens" ? _tokensMode(text)
-      : mode == "hash6" ? _hash6Mode(text)
-      : mode == "sha1" ? _sha1Mode(text)
-      : mode == "unesc" ? _unescMode(text)
-      : mode == "specs" ? _specsMode(text)
-      : mode == "resolve" ? _resolveMode(text)
-      : mode == "eq" ? _eqMode(text)
-      : mode == "assign" ? _assignMode(text)
-      : mode == "convert" ? _convertMode(text)
-      : mode == "converge" ? _convergeMode(text)
-      : mode == "passes" ? _passesMode(text)
-      : mode == "check" ? _checkMode(text, enabledWarnings)
-      : mode == "generics" ? _genericsMode(text)
-      : mode == "postmono" ? _postmonoMode(text)
-      : mode == "tail" ? _tailMode(text)
-      : mode == "inline" ? _inlineMode(text)
-      : mode == "literals" ? _literalsMode(text)
-      : mode == "lazy" ? _lazyMode(text)
-      : mode == "lambdas" ? _lambdasMode(text)
-      : mode == "simple" ? _simpleMode(text)
-      : mode == "exits" ? _exitsMode(text)
-      : _astMode(text)
+  let r = match(mode)
+    (*"libs") => _libsMode()
+    (*"libsfor") => _libsForMode(text)
+    (*"linkspec") => _linkSpecMode(text)
+    (*"toml") => _tomlMode(text)
+    (*"tokens") => _tokensMode(text)
+    (*"hash6") => _hash6Mode(text)
+    (*"sha1") => _sha1Mode(text)
+    (*"unesc") => _unescMode(text)
+    (*"specs") => _specsMode(text)
+    (*"resolve") => _resolveMode(text)
+    (*"eq") => _eqMode(text)
+    (*"assign") => _assignMode(text)
+    (*"convert") => _convertMode(text)
+    (*"converge") => _convergeMode(text)
+    (*"passes") => _passesMode(text)
+    (*"check") => _checkMode(text, enabledWarnings)
+    (*"generics") => _genericsMode(text)
+    (*"postmono") => _postmonoMode(text)
+    (*"tail") => _tailMode(text)
+    (*"inline") => _inlineMode(text)
+    (*"literals") => _literalsMode(text)
+    (*"lazy") => _lazyMode(text)
+    (*"lambdas") => _lambdasMode(text)
+    (*"simple") => _simpleMode(text)
+    (*"exits") => _exitsMode(text)
+    () => _astMode(text)
   ret exitWithOut(r.out, r.code)
 
 # The project modes emit a LIST of fragments streamed to stdout in order — the

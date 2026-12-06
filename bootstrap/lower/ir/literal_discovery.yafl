@@ -735,8 +735,8 @@ fun constructions(ops: Array<Op>, once: Set<String>): List<Construction>
       (c) =>
           contains(elsewhere, c.newObject.newObjName) ? List<Construction>()
           : match(get(stores, c.register))
-            (got: Construction) => got.ok ? list1(with c(stores = got.stores, ok = true)) : List()
-            () => list1(c))
+            (got: Construction) => got.ok ? listOf(with c(stores = got.stores, ok = true)) : List()
+            () => listOf(c))
 
 # A later store through a register no NewObject assigns (a copy of one, a
 # merge of branches, a parameter once inlined) may reach any object of its
@@ -1043,7 +1043,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
   fun execute(frame: _Frame, state: RunState, env: Environment, op: Op, next: _Frame): _Next|_Returned|_Stopped|_Left
     ret match(op)
       (label: OpLabel) => _Next(state, with next(previousBlock = frame.block, block = label.labelName))
-      (phi: OpPhi) => joinPhis(next, state, list1(phi))
+      (phi: OpPhi) => joinPhis(next, state, listOf(phi))
       (store: OpMove) => moveOp(next, state, env, store)
       (jump: OpJump) => go(next, state, jump.jumpName)
       (jump: OpJumpIf) => match(evaluate(app, state, env, jump.jumpIfCondition))
@@ -1535,7 +1535,7 @@ fun _fieldValues(heapObject: _HeapObject): List<Value>
 # closure's environment.
 fun _objectsIn(value: Value): List<Int>
   ret match(value)
-    (ref: HeapRef) => list1(ref.id)
+    (ref: HeapRef) => listOf(ref.id)
     (structValue: StructValue) => flatMap(_structValues(structValue), _objectsIn)
     (closure: Closure) => _objectsIn(closure.env)
     () => List()
@@ -2129,7 +2129,7 @@ fun _addNames(names: Set<String>, params: List<RParam>): Set<String>
 # the object it initialises.
 fun _readsOf(names: Set<String>, op: Op, news: Set<String>): Set<String>
   ret match(op)
-    (newObject: OpNewObject) => _addNames(names, flatMap(listOf(newObject.newObjSize), getLiveVars))
+    (newObject: OpNewObject) => _addNames(names, flatMap(listOfSome(newObject.newObjSize), getLiveVars))
     () => match(_ownStore(op))
       (own: String) if contains(news, own) => _ownStoreReads(names, op)
       () => fold(
@@ -2141,7 +2141,7 @@ fun _readsOf(names: Set<String>, op: Op, news: Set<String>): Set<String>
 fun _ownStoreReads(names: Set<String>, op: Op): Set<String>
   ret match(op)
     (store: OpMove(moveTarget = field: RpObjectField)) => _addNames(
-        _addNames(names, getLiveVars(store.moveSource)), flatMap(listOf(field.index), getLiveVars))
+        _addNames(names, getLiveVars(store.moveSource)), flatMap(listOfSome(field.index), getLiveVars))
     () => names
 
 fun _deadOp(op: Op, news: Set<String>, read: Set<String>): Bool

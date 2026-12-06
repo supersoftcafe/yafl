@@ -98,7 +98,7 @@ fun _singleDefinition(function: CgFunction): List<String>
   let firsts = firstDefinitions()
   ret sortBy(multiple, (x, y) => countOf(firsts, x) < countOf(firsts, y))
       |> (violations) => map(violations, (name) => $"{name} defined {countOf(counts, name)} times")
-      |> (details) => list1($"{function.fnName}: SSA single-definition invariant violated: {join(details, "; ")}")
+      |> (details) => listOf($"{function.fnName}: SSA single-definition invariant violated: {join(details, "; ")}")
 
 
 # ── all paths return ─────────────────────────────────────────────────────────
@@ -107,7 +107,7 @@ fun _singleDefinition(function: CgFunction): List<String>
 # through. A function with no ops is an extern declaration.
 fun _allPathsReturn(function: CgFunction): List<String>
   ret match(lastOf(function.fnOps))
-    (last: Op) if fallsThrough(last) => list1(
+    (last: Op) if fallsThrough(last) => listOf(
         $"{function.fnName}: function does not end in a terminator op — control would fall off the end")
     () => List()
 
@@ -121,13 +121,13 @@ fun _phiWellFormed(function: CgFunction): List<String>
 
   fun check(phi: OpPhi, current: String, inRegion: Bool): List<String>
     if !inRegion || length(current) == 0
-      ret list1($"{function.fnName}: Phi appears outside the Phi region of any block")
+      ret listOf($"{function.fnName}: Phi appears outside the Phi region of any block")
     let expected = filter(get(predecessors, current) ?? Set<String>(), (label) => length(label) > 0)
     let sources = map(phi.phiSources, (source) => source.sourceLabel)
     let missing = filter(expected, (label) => !contains(sources, label))
     let extra = filter(sources, (label) => !contains(expected, label))
     ret isEmpty(missing) && isEmpty(extra) ? List()
-        : list1(
+        : listOf(
             $"{function.fnName}: Phi @ {current} has mismatched sources; missing: [{join(sort(missing), ", ")}]; extra: [{join(sort(extra), ", ")}]")
 
   ret fold(

@@ -210,7 +210,7 @@ fun [inline(never)] use(l: List<Int>, picked: Bool): Int => fold(l, picked ? 1 :
 
 fun main(): Int
   let k = size(arrayOf(1, 2))
-  let first = k > 1 ? List(1, 2, 3) : List(9)
+  let first = k > 1 ? listOf(1, 2, 3) : listOf(9)
   let l = append(append(first, 4), 5)
   ret use(l, sizeAtLeast(args(), 2))
 """
@@ -228,7 +228,7 @@ fun [tail, inline(always)] count(n: Int, acc: Int): Int => n == 0 ? acc : count(
 
 fun main(): Int
   let k = count(3, 1)
-  let first = k > 3 ? List(1, 2, 3) : List(9)
+  let first = k > 3 ? listOf(1, 2, 3) : listOf(9)
   let l = append(first, 4)
   ret use(l, sizeAtLeast(args(), 2))
 """
@@ -285,7 +285,7 @@ let a: String = numbers(1, 20)
 let b: String = numbers(21, 40)
 let c: String = a + b
 
-let joined: String = join(List("x", "y", "z"), "-")
+let joined: String = join(listOf("x", "y", "z"), "-")
 
 let late: String = sizeAtLeast(args(), 2) ? "x" : "y"
 let built: String = late + "!"
