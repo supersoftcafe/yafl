@@ -330,8 +330,7 @@ fun _devSystemLibrary(root: String): Library|String|None
 fun _devStaticLib(root: String): String|None
   ret match(env("YAFL_LIBYAFL_A"))
     (given: String) => _isRegularFile(given) ? given : None
-    () =>
-        _isRegularFile($"{root}/build/yafllib/libyafl.a") ? $"{root}/build/yafllib/libyafl.a"
+    () => _isRegularFile($"{root}/build/yafllib/libyafl.a") ? $"{root}/build/yafllib/libyafl.a"
         : head(
             sortBy(
                 _filesNamed($"{root}/yafllib/build", "libyafl.a", List()),
@@ -342,8 +341,7 @@ fun _filesNamed(dir: String, name: String, acc: List<String>): List<String>
     (e: IOError) => acc
     (names: Set<String>) => fold<String, List<String>>(
         sort(names), acc,
-        (a: List<String>, n: String) =>
-            _isDotEntry(n) ? a
+        (a: List<String>, n: String) => _isDotEntry(n) ? a
             : isDirectory($"{dir}/{n}") ? _filesNamed($"{dir}/{n}", name, a)
             : n == name && _isRegularFile($"{dir}/{n}") ? concat(a, listOf($"{dir}/{n}"))
             : a)
@@ -430,8 +428,7 @@ fun [tail] _discoverLoop(ps: List<String>, seen: List<String>, shadow: List<Stri
 fun [tail] _discoverInto(rest: List<String>, base: String, ns: List<String>, seen: List<String>, shadow: List<String>,
     here: List<String>, acc: List<Library>): LibResult
   ret match(head(ns))
-    (v: String) =>
-        _isDotEntry(v) || contains(seen, $"{base}/{v}")
+    (v: String) => _isDotEntry(v) || contains(seen, $"{base}/{v}")
         ? _discoverInto(rest, base, dropOne(ns), seen, shadow, here, acc)
         : match(_readEntry($"{base}/{v}"))
           (why: String) => LibsErr(why)
@@ -484,8 +481,7 @@ fun _nsIndexLoop(ls: List<Library>, acc: List<NsEntry>): List<NsEntry>|String
 fun _nsAddAll(lib: Library, ns: List<String>, acc: List<NsEntry>): List<NsEntry>|String
   ret match(head(ns))
     (v: String) => match(nsLookup(acc, v))
-      (other: Library) =>
-          other.libRoot == lib.libRoot ? _nsAddAll(lib, dropOne(ns), acc)
+      (other: Library) => other.libRoot == lib.libRoot ? _nsAddAll(lib, dropOne(ns), acc)
           : $"namespace '{v}' is declared by two libraries: '{other.libManifest.libName}' and '{lib.libManifest.libName}'"
       () => _nsAddAll(lib, dropOne(ns), concat(acc, listOf(NsEntry(v, lib))))
     () => acc
@@ -549,8 +545,7 @@ fun [tail] _loadLoop(ns: List<String>, index: List<NsEntry>, already: List<Strin
     libs: List<Library>): LoadStep
   ret match(head(ns))
     (v: String) => match(nsLookup(index, v))
-      (lib: Library) =>
-          contains(already, lib.libRoot) ? _loadLoop(dropOne(ns), index, already, srcs, libs)
+      (lib: Library) => contains(already, lib.libRoot) ? _loadLoop(dropOne(ns), index, already, srcs, libs)
           : _loadLoop(
               dropOne(ns), index, prepend(lib.libRoot, already), concat(srcs, lib.libSources), append(libs, lib))
       () => _loadLoop(dropOne(ns), index, already, srcs, libs)
@@ -658,8 +653,7 @@ fun _gatherHeaders(ls: List<Library>, b: List<String>): List<String>
 # they are gathered together — one extraction per library, not two.
 fun [tail] _gatherNative(ls: List<Library>, incs: List<String>, statics: List<String>): NativePaths|String
   ret match(head(ls))
-    (v: Library) =>
-        isEmpty(v.libManifest.libHeaders) && isEmpty(v.libManifest.libStaticLibs)
+    (v: Library) => isEmpty(v.libManifest.libHeaders) && isEmpty(v.libManifest.libStaticLibs)
         ? _gatherNative(dropOne(ls), incs, statics)
         : match(v.libNative)
           (np: NativePaths) => _gatherNative(dropOne(ls), concat(incs, np.npIncludes), concat(statics, np.npStatics))

@@ -478,8 +478,7 @@ fun _parseExpr(ps: Ps): (v: PExpr|PFail, rest: Ps)
 
 fun _parseTernaryTail(cond: PExpr, lr: PLine, ps: Ps): (v: PExpr|PFail, rest: Ps)
   ret _hardened(_parseExpr(ps), "missing ternary true branch")
-      ?> (thn: PExpr, rest: Ps) =>
-          !_atSym(rest, ":") ? (_hardFail("expected ':' in ternary", rest), rest)
+      ?> (thn: PExpr, rest: Ps) => !_atSym(rest, ":") ? (_hardFail("expected ':' in ternary", rest), rest)
           : _parseTernaryElse(cond, thn, lr, _bump(rest))
 
 fun _parseTernaryElse(cond: PExpr, thn: PExpr, lr: PLine, ps: Ps): (v: PExpr|PFail, rest: Ps)
@@ -553,8 +552,7 @@ fun [tail] _bindPipeLoop(lhs: PExpr, lr: PLine, ps: Ps): (v: PExpr|PFail, rest: 
   ret match(r.v)
     (f: PFail) => f.hard ? (f, r.rest) : (lhs, ps)
     # A stage has ONE hole for the piped value to fill (__pipe_stage).
-    (rhs: PExpr) =>
-        op == "|>" && placeholderCount(rhs) > 1
+    (rhs: PExpr) => op == "|>" && placeholderCount(rhs) > 1
         ? (_failAt("at most one `_` placeholder per pipeline stage", rhs.peLine), r.rest)
         : _bindPipeLoop(
             op == "|>" ? PePipe(rhs.peLine, lhs, rhs) : foldBinary("?>", _lineAt(ps), lhs, rhs, lr), lr, r.rest)
@@ -693,8 +691,7 @@ fun [tail] _postfixLoop(base: PExpr, ps: Ps): (v: PExpr|PFail, rest: Ps)
     let ix = _parseExpr(_bump(ps))
     ret match(ix.v)
       (f: PFail) => (_harden(f, "invalid index expression"), ix.rest)
-      (idx: PExpr) =>
-          !_atSym(ix.rest, "]") ? (_hardFail("expected ']'", ix.rest), ix.rest)
+      (idx: PExpr) => !_atSym(ix.rest, "]") ? (_hardFail("expected ']'", ix.rest), ix.rest)
           : _postfixLoop(callNamed("`[]`", twoEntryTuple(base, idx, lr), lr), _bump(ix.rest))
   ret (base, ps)
 
@@ -917,11 +914,9 @@ fun [tail] _nestedInterp(toks: List<Token>): Token|None
 fun _parseSlotTokens(sp: SplitCtx, toks: List<Token>): PExpr|PFail
   let r = _parseExpr(Ps(toks, sp.scTok.line, -1, sp.scFile, 0, false))
   ret match(r.v)
-    (f: PFail) =>
-        f.hard ? f
+    (f: PFail) => f.hard ? f
         : with f(hard = true, msg = "could not parse the interpolation slot as one expression", later = List())
-    (x: PExpr) =>
-        _isEof(_peek(r.rest)) ? x
+    (x: PExpr) => _isEof(_peek(r.rest)) ? x
         : PFail(
             true, "could not parse the interpolation slot as one expression", _peek(r.rest).line, _peek(r.rest).col,
             tokenLength(_peek(r.rest)), List())
@@ -934,8 +929,7 @@ fun _charTerm(lexeme: String, lr: PLine, ps: Ps): (v: PExpr|PFail, rest: Ps)
   if u.uErr != ""
     ret (_hardFail(u.uErr, ps), _bump(ps))
   ret match(decode(u.uText, 0))
-    (d: (cp: Int32, next: Int)) =>
-        d.next == length(u.uText) ? (PeInt(lr, Int(d.cp), 32, lexeme), _bump(ps))
+    (d: (cp: Int32, next: Int)) => d.next == length(u.uText) ? (PeInt(lr, Int(d.cp), 32, lexeme), _bump(ps))
         : (_hardFail("char literal must be exactly one character", ps), _bump(ps))
     () => (_hardFail("char literal must be exactly one character", ps), _bump(ps))
 
@@ -1140,8 +1134,7 @@ fun [tail] _parseArms(subj: PExpr, lr: PLine, ps: Ps, acc: List<PArm>): (v: PExp
     (f: PFail) => (f, a.rest)
     # An arm owns its whole line block (parselib.block): tokens left in it are
     # an error, never the start of whatever encloses the match.
-    (arm: PArm) =>
-        !_isEof(_peek(a.rest)) ? (_hardFail("extra unexpected characters", a.rest), a.rest)
+    (arm: PArm) => !_isEof(_peek(a.rest)) ? (_hardFail("extra unexpected characters", a.rest), a.rest)
         : _parseArms(subj, lr, _blockExit(a.rest, ps), append(acc, arm))
 
 # An arm's entry list is a pattern like any other, over the match's value.
@@ -1255,8 +1248,7 @@ fun [tail] _entriesLoop(ps: Ps, acc: List<PField>): (v: List<PField>|PFail, rest
   let en = _parseEntry(ps)
   ret match(en.v)
     (f: PFail) => (f, en.rest)
-    (x: PField) =>
-        _atSym(en.rest, ",") && !_atSym(_bump(en.rest), ")") ? _entriesLoop(_bump(en.rest), append(acc, x))
+    (x: PField) => _atSym(en.rest, ",") && !_atSym(_bump(en.rest), ")") ? _entriesLoop(_bump(en.rest), append(acc, x))
         : _entriesClose(append(acc, x), _atSym(en.rest, ",") ? _bump(en.rest) : en.rest)
 
 fun _entriesClose(es: List<PField>, ps: Ps): (v: List<PField>|PFail, rest: Ps)
@@ -1268,8 +1260,7 @@ fun _entriesClose(es: List<PField>, ps: Ps): (v: List<PField>|PFail, rest: Ps)
 
 fun [tail] _entryOrderFail(es: List<PField>, named: Bool): PFail|None
   ret match(head(es))
-    (e: PField) =>
-        named && e.fieldName == "" ? _failAt("a positional entry cannot follow a named one", e.pfLine)
+    (e: PField) => named && e.fieldName == "" ? _failAt("a positional entry cannot follow a named one", e.pfLine)
         : _entryOrderFail(dropOne(es), named || e.fieldName != "")
     () => None
 
@@ -1356,8 +1347,7 @@ fun [tail] _stmtsLoop(ps: Ps, acc: List<PStmt>, errs: List<PFail>): (v: List<PSt
   let s = _parseStmt(inner)
   ret match(s.v)
     (f: PFail) => _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))
-    (st: PStmt) =>
-        !_isEof(_peek(s.rest))
+    (st: PStmt) => !_isEof(_peek(s.rest))
         ? _stmtsLoop(
             _blockExit(_skipBlock(inner), ps), acc,
             concat(errs, listOf(_hardFail("extra unexpected characters", s.rest))))
@@ -1694,8 +1684,7 @@ fun [tail] _variantsLoop(ps: Ps, acc: List<PStmt>, errs: List<PFail>): (v: List<
   let v = _parseEnum(_lineAt(_bump(inner)), _bump(inner))
   ret match(v.v)
     (f: PFail) => _variantsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))
-    (st: PStmt) =>
-        !_isEof(_peek(v.rest))
+    (st: PStmt) => !_isEof(_peek(v.rest))
         ? _variantsLoop(
             _blockExit(_skipBlock(inner), ps), acc,
             concat(errs, listOf(_hardFail("extra unexpected characters", v.rest))))
@@ -1745,8 +1734,7 @@ fun _membersViolations(ms: List<PStmt>, b: List<PFail>): List<PFail>
 
 fun _memberViolation(b: List<PFail>, m: PStmt): List<PFail>
   ret match(m)
-    (f: PsFun) =>
-        !isEmpty(f.fWheres)
+    (f: PsFun) => !isEmpty(f.fWheres)
         ? append(
             b,
             PFail(

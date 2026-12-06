@@ -594,8 +594,7 @@ fun _chainDoc(h: PExpr, stages: List<Stage>): Doc
 
 fun _stageDocs(stages: List<Stage>): List<Doc>
   ret match(head(stages))
-    (s: Stage) =>
-        isEmpty(dropOne(stages)) ? _lastStageDocs(s)
+    (s: Stage) => isEmpty(dropOne(stages)) ? _lastStageDocs(s)
         : prepend(_stageDoc(s, _operandDoc(s.stFn, _pIs(), true)), _stageDocs(dropOne(stages)))
     () => List()
 
@@ -786,17 +785,21 @@ fun _prependArg(name: PExpr, args: PExpr): PExpr
     (t2: PeTuple) => with t2(exprs = prepend(madeEntry("", false, name), t2.exprs))
     () => PeTuple(args.peLine, listOf(madeEntry("", false, name), madeEntry("", false, args)))
 
-# `=> body`. A ternary chain starts a line of its own four in; anything else
-# stays on the arrow's line and wraps inside itself, or moves down when it
-# cannot (a plain operator expression).
+# `=> body`. A ternary or an operator run moves to a line of its own, four
+# in, unless keeping it on the arrow's line and wrapping it from there takes
+# fewer lines. Anything else stays on the arrow's line and wraps inside
+# itself, or moves down when it cannot.
 # A comment above the body moves the body to a line of its own.
 fun _arrowDoc(body: PExpr): Doc
+  let arrow = cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line())))
+  fun whole(moved: Doc, wrapped: Doc): Doc
+    ret fewer(
+        group(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), moved)))),
+        breakNest(arrow, wrapped, 4))
   ret match(_shapeOf(body))
-    (t: ShTernary) => group(
-        cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), _ternaryDoc(t, false)))))
-    (b: ShBinary) => group(
-        cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), _binaryDoc(b, false)))))
-    () => breakNest(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line()))), _exprDoc(body), 4)
+    (t: ShTernary) => whole(_ternaryDoc(t, false), _ternaryDoc(t, true))
+    (b: ShBinary) => whole(_binaryDoc(b, false), _binaryDoc(b, true))
+    () => breakNest(arrow, _exprDoc(body), 4)
 
 # `match(subject)` — a tuple's entries, or the one value — and its arms, each
 # on a line of its own.

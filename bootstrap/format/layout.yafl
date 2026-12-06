@@ -28,7 +28,9 @@
 #            nothing by the time the document is rendered.
 #   choice   two layouts of one thing: the first when it takes at most so
 #            many lines, else the second — a function's `=> e` or its `ret`
-#            block (USER RULING #91).
+#            block (USER RULING #91). Or, with no such limit, the first
+#            unless the second takes fewer lines — a `=>` body moved to a
+#            line of its own, or kept on the arrow's.
 #   breakNest
 #            a break that decides for itself, as a group, and the body after
 #            it: when the break is taken, the body is nested with it, so its
@@ -190,6 +192,10 @@ fun hasHard(d: Doc): Bool
 fun choice(first: Doc, alt: Doc, maxLines: Int): Doc
   ret DChoice(first, alt, maxLines)
 
+# `first`, unless `alt` takes fewer lines where it starts.
+fun fewer(first: Doc, alt: Doc): Doc
+  ret DChoice(first, alt, 0)
+
 # `brk` as a group of its own, then `body`, nested `indent` more when `brk`
 # broke.
 fun breakNest(brk: Doc, body: Doc, indent: Int): Doc
@@ -225,8 +231,7 @@ class [final] Render(rCur: Cursor, rCmds: List<Cmd>, rOut: List<String>, rLines:
 # Renders until the work runs out, or up to a stop, which it removes.
 fun [tail] _renderLoop(width: Int, r: Render): Render
   ret match(head(r.rCmds))
-    (c: Cmd) =>
-        _isStop(c.cDoc) ? with r(rCmds = dropOne(r.rCmds))
+    (c: Cmd) => _isStop(c.cDoc) ? with r(rCmds = dropOne(r.rCmds))
         : _renderLoop(width, _renderStep(width, r, c, dropOne(r.rCmds)))
     () => r
 
@@ -354,10 +359,14 @@ fun _renderFillItem(width: Int, r: Render, c: Cmd, f: DFill, item: Doc, rest: Li
               append(listOf(sepBeforeBreak(f), hardLine(), sepAfterBreak(f)), DGroup(item)), c.cIndent, false, later))
 
 # The first layout, tried where it starts with what follows it, kept when it
-# took at most `dMaxLines` lines; else the second.
+# took at most `dMaxLines` lines; else the second. With no limit (0), the
+# second is tried too, and kept only when it took fewer lines.
 fun _renderChoice(width: Int, r: Render, c: Cmd, ch: DChoice, rest: List<Cmd>): Render
   let tried = _renderLoop(width, with r(rCmds = prepend(with c(cDoc = ch.dFirst), prepend(_stopCmd(), rest))))
-  ret tried.rLines - r.rLines < ch.dMaxLines ? tried : with r(rCmds = prepend(with c(cDoc = ch.dAlt), rest))
+  if ch.dMaxLines > 0
+    ret tried.rLines - r.rLines < ch.dMaxLines ? tried : with r(rCmds = prepend(with c(cDoc = ch.dAlt), rest))
+  let other = _renderLoop(width, with r(rCmds = prepend(with c(cDoc = ch.dAlt), prepend(_stopCmd(), rest))))
+  ret other.rLines < tried.rLines ? other : tried
 
 # The break decides as a group would, measured with the body after it.
 fun _renderBreakNest(width: Int, r: Render, c: Cmd, bn: DBreakNest, rest: List<Cmd>): Render
@@ -437,8 +446,7 @@ fun _fitStep(room: Int, c: Cmd, rest: List<Cmd>): Fit|Bool
     (g: DGroup) => Fit(room, prepend(with c(cDoc = g.dGroupBody), rest))
     # Broken, a fill may end the line after its first item — or, once started,
     # straight after the item before (and its separator, when that ends lines).
-    (f: DFill) =>
-        c.cFlat ? Fit(room, prepend(with c(cFlat = true, cDoc = _flatFill(f)), rest))
+    (f: DFill) => c.cFlat ? Fit(room, prepend(with c(cFlat = true, cDoc = _flatFill(f)), rest))
         : f.dStarted ? (isEmpty(f.dItems) ? Fit(room, rest) : room - (f.dLead ? 0 : length(f.dSep)) >= 0)
         : Fit(room, match(head(f.dItems))
           (item: Doc) => listOf(with c(cFlat = false, cDoc = item), with c(cFlat = false, cDoc = hardLine()))

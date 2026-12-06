@@ -191,6 +191,33 @@ fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
   ret fold(fields, built, store)
 """),
 
+    # A ternary body moves to a line of its own after `=>` only when that saves
+    # lines: one that must wrap anyway stays on the arrow's line (#182).
+    "arrow_ternary_wraps_in_place": ("""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun futureErrors(statements: List<Statement>): Set<Message>
+  ret fold(statements, Set(), (errs, statement) => match(statement)
+    (binding: Binding) => hasAttribute(binding.attributes, "future") ? add(errs, Message(binding.line, "[future] is not supported on a global let — it initialises at startup")) : errs
+    () => errs)
+""",
+"""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun futureErrors(statements: List<Statement>): Set<Message>
+  ret fold(statements, Set(), (errs, statement) => match(statement)
+    (binding: Binding) => hasAttribute(binding.attributes, "future")
+        ? add(errs, Message(binding.line, "[future] is not supported on a global let — it initialises at startup"))
+        : errs
+    () => errs)
+"""),
+
     "ternary_match": ("""\
 namespace Fmt
 
