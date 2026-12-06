@@ -173,13 +173,14 @@ class CoalesceExpression(Expression):
         # its placeholders there).
         target = (expected_type if expected_type is not None
                   else t.branch_type([narrowed, self.fallback.get_type(resolver)], resolver))
-        hit = MatchArm(lr, MatchPattern(lr, binder, narrowed), self.__hit_value(binder, uniq, narrowed, target))
+        hit = MatchArm(lr, MatchPattern(lr, binder, narrowed), self.__hit_value(binder, uniq, narrowed, target, resolver))
         els = MatchArm(lr, MatchPattern(lr, None, None), self.fallback)
         return MatchExpression(lr, self.subject, [hit, els]).compile(resolver, target)
 
-    def __hit_value(self, binder: str, uniq: str, narrowed: t.TypeSpec, target: t.TypeSpec | None) -> Expression:
+    def __hit_value(self, binder: str, uniq: str, narrowed: t.TypeSpec, target: t.TypeSpec | None,
+                    resolver: g.Resolver) -> Expression:
         """The hit arm's value: the binder, held in a let typed at the target
-        when the two differ.
+        when reaching it takes a conversion.
 
         The binder has no type on the pass the node dissolves (an arm's body
         compiles before its pattern binds), so the target handed down that pass
@@ -191,7 +192,8 @@ class CoalesceExpression(Expression):
         from pyast.expression.block import BlockExpression
         lr = self.line_ref
         value = NamedExpression(lr, binder)
-        if target is None or target.as_unique_id_str() == narrowed.as_unique_id_str():
+        from pyast.expression.conversion import needs_conversion
+        if not needs_conversion(narrowed, target, resolver):
             return value
         # Declared `@`-suffixed and read bare, as the with-expression's lets are.
         held = f"$qqv{uniq}"
