@@ -467,12 +467,21 @@ class [final] Entry(enStages: List<List<RParam>>, enValue: RParam)
 # code generation only: the stages read discriminators, which do not exist
 # before then.
 fun reprEntries(rep: GRepr, sv: RParam, pattern: Spec, r: Resolver): List<Entry>
-  # The pattern's leaves, as one stage; the value is the subject itself, at
-  # whatever level it is seen.
+  # A value of an enum, told by its leaves (`guards(level)`, OR-alternatives).
+  # One level of the enum is seen in the enum's own representation: the value
+  # is the subject itself. A union of levels (`Var|Field`) is a union of its
+  # own, one member per level: one entry per level, the value boxed by that
+  # union as any value of the level is.
   fun leaves(guards: (:Spec): List<RParam>|None): List<Entry>
-    let alternatives = fold(
-        _patternMembers(pattern), List<RParam>(), (acc, m) => concat(acc, _guardsOrNever(guards(m))))
-    ret listOf(Entry(listOf(alternatives), sv))
+    ret match(pattern)
+      (u: SCombination) => levels(u, guards)
+      (level: Spec) => listOf(Entry(level |> guards |> _guardsOrNever |> listOf, sv))
+
+  fun levels(u: SCombination, guards: (:Spec): List<RParam>|None): List<Entry>
+    let narrow = classifyRepr(u, r)
+    ret map(
+        reprMembersOf(u.scTypes),
+        (level) => _narrowedEntry(level |> guards |> _guardsOrNever |> listOf, reprBoxValue(narrow, sv, level, r)))
 
   # A flat enum is told by tag.
   fun tagged(gt: GTagged): List<Entry>
@@ -488,10 +497,12 @@ fun reprEntries(rep: GRepr, sv: RParam, pattern: Spec, r: Resolver): List<Entry>
 
 # The type a pattern binds the value at: the pattern's own, except that the
 # enum representations bind the value seen at the pattern's level of the enum,
-# so the arm body sees that level's fields.
+# so the arm body sees that level's fields. A union of levels (`Var|Field`) is
+# a union of its own: the pattern (reprEntries).
 fun reprBoundType(rep: GRepr, valueType: Spec, pattern: Spec, r: Resolver): Spec
   fun atArm(): Spec
     ret match(valueType, pattern)
+      (v, u: SCombination) => pattern
       (se: SEnum, ae: SEnum) if !isEmpty(ae.sePath) => enumLevel(se, ae.sePath, r) ?? valueType
       (v, p) => valueType
   ret match(rep)
@@ -524,12 +535,6 @@ fun reprConstructEnumValue(rep: GRepr, leafName: String, fieldArgs: List<PunArg>
     (gt: GTagged) => _taggedConstructEnumValue(gt, leafName, fieldArgs, r, pinned)
     (gc: GComplexEnum) => _complexConstructEnumValue(gc, leafName, fieldArgs, r, pinned)
     (:GPointer) => emptyBundle() # unreachable: not an enum union
-
-# The types a pattern names: a union pattern's members, else itself.
-fun _patternMembers(pattern: Spec): List<Spec>
-  ret match(pattern)
-    (u: SCombination) => reprMembersOf(u.scTypes)
-    (o: Spec) => listOf(pattern)
 
 # The declaration of an enum.
 fun _rootOf(e: SEnum, r: Resolver): PsEnum|None
