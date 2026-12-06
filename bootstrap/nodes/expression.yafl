@@ -172,25 +172,13 @@ fun genExpr(x: PExpr, r: Resolver): GBundle
     (rc: PeRecur) => genRecur(rc, r)
     (lz: PeLazy) => genLazy(lz, r)
 
-# Kinds that override generate_to (thread `expected` down instead of the
-# generic post-hoc assertion below) route here first; everything else goes
-# through `genExprToDefault`.
+# The kinds that thread `expected` down; any other generates as it is.
 fun genExprTo(x: PExpr, r: Resolver, expected: Spec|None): GBundle
   ret match(x)
     (bk: PeBlock) => genBlockTo(bk, r, expected)
     (te: PeTernary) => genTernary(te, r, expected)
-    (mt: PeMatch) => genMatchTo(mt, r, expected)
+    (mt: PeMatch) => genMatch(mt, r, expected)
     (lp: PeLoop) => genLoop(lp, r, expected)
-    (o: PExpr) => _genExprToDefault(o, r, expected)
-
-# The base Expression.generate_to: "generate never coerces" — the ONLY
-# representation change this wrapper permits is the assertion that none is
-# needed (the converged AST already inserted a PeConvert wherever one was).
-# GAP (see report): Python raises RuntimeError loudly here on a violation;
-# this port has no exception mechanism this deep and falls back to the
-# unconverted bundle instead, matching this codebase's existing convention
-# for "Python raises, the port needs a total function" (e.g.
-# getType) — a real violation surfaces as a C type mismatch
-# downstream rather than a clean compiler-internal error message.
-fun _genExprToDefault(x: PExpr, r: Resolver, expected: Spec|None): GBundle
-  ret genExpr(x, r)
+    # Generate never converts: compile has already inserted a PeConvert
+    # wherever the value is not what is expected.
+    (o: PExpr) => genExpr(o, r)
