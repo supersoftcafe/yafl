@@ -65,12 +65,13 @@ fun futureUser(): System::Int
   let [future] b = double(33)
   ret a + b
 
+fun [tail] go(g: (:System::Int): System::Int, i: System::Int, acc: System::Int): System::Int
+  ret i <= 0 ? acc : go(g, i - 1, acc + g(i))
+
 fun indirect(n: System::Int): System::Int
   let base: System::Int = n * 2 + 1
   let f = (x: System::Int) => x * base + x * x + x / 3 + base * 2 + 1
-  fun [tail] go(i: System::Int, acc: System::Int): System::Int
-    ret i <= 0 ? acc : go(i - 1, acc + f(i))
-  ret go(50, 0)
+  ret go(f, 50, 0)
 
 fun [tail] burn(i: System::Int, acc: System::Int): System::Int
   ret i <= 0 ? acc : burn(i - 1, acc + i)
@@ -249,9 +250,10 @@ class TestProfiledRun(TestCase):
         self.assertEqual(1, _row("Prof::futureUser@")[2])
 
     def test_exact_counts_closure(self):
-        # `f` is the program's only `=>` lambda; hoisting may synthesise more
-        # $lambdas:: helpers (the capturing nested `go`), so assert that the
-        # 50-call lambda exists rather than that it is alone.
+        # `f` is the program's only `=>` lambda. It reaches `go` as a value, so
+        # no inliner can take it apart and every call is through the closure.
+        # Other $lambdas:: rows may exist, so assert that the 50-call lambda
+        # exists rather than that it is alone.
         lambda_counts = sorted(calls for name, (ns, calls) in _RESULTS["rows"].items()
                                if name.startswith("$lambdas::"))
         self.assertIn(50, lambda_counts,

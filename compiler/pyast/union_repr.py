@@ -228,7 +228,10 @@ def _leaf_base(name: str) -> str:
 def subject_at_arm(subj_type: t.TypeSpec, pattern: t.TypeSpec | None,
                    resolver: g.Resolver) -> t.TypeSpec:
     """The subject's type at the arm's level of the enum, so the arm body sees
-    that level's fields. The value itself is unchanged."""
+    that level's fields. The value itself is unchanged. A union of levels
+    (`Var|Field`) is a union of its own: the pattern (_leaf_entries)."""
+    if isinstance(pattern, t.CombinationSpec):
+        return pattern
     if not (isinstance(subj_type, t.EnumSpec) and isinstance(pattern, t.EnumSpec)
             and pattern.path):
         return subj_type
@@ -267,17 +270,30 @@ def narrowed_member(union_type: t.TypeSpec, pattern: t.TypeSpec) -> t.TypeSpec:
     return pattern
 
 
-def pattern_members(pattern: t.TypeSpec) -> list:
-    """The types a pattern names: a union pattern's members, else itself."""
-    return pattern.repr_members() if isinstance(pattern, t.CombinationSpec) else [pattern]
-
-
 class Entry(NamedTuple):
     """One way a union value matches a pattern's type: the stages that test
     it — each a list of OR-alternatives, the stages ANDed in order — and the
     value seen at the pattern's type once they pass."""
     stages: list
     value: cg_p.RParam
+
+
+def _leaf_entries(sv, pattern: t.TypeSpec, resolver: g.Resolver, leaf_guards) -> list[Entry]:
+    """How a value `sv` of an enum matches `pattern`, told by its leaves
+    (`leaf_guards(level)`, OR-alternatives). One level of the enum is seen in
+    the enum's own representation: the value is `sv` itself. A union of levels
+    (`Var|Field`) is a union of its own, one member per level: one entry per
+    level, the value boxed by that union as any value of the level is."""
+    if not isinstance(pattern, t.CombinationSpec):
+        return [Entry([leaf_guards(pattern)], sv)]
+    narrow = classify(pattern, resolver)
+    out = []
+    for level in pattern.repr_members():
+        boxed = narrow.box_value(sv, level, resolver)
+        assert not boxed.operations and not boxed.stack_vars, \
+            "narrowing into a union of levels must be a pure value"
+        out.append(Entry([leaf_guards(level)], boxed.result_var))
+    return out
 
 
 class UnionRepr(ABC):
@@ -378,10 +394,8 @@ class TaggedRepr(UnionRepr):
 
     def entries(self, sv, pattern, resolver):
         if isinstance(self.union_type, t.EnumSpec):
-            # A flat enum: the pattern's leaves, by tag; the value is the
-            # whole struct, whatever level it is seen at.
-            members = pattern_members(pattern)
-            return [Entry([[guard for m in members for guard in self.leaf_guards(self._own_slot(sv), m)]], sv)]
+            # A flat enum: the pattern's leaves, by tag.
+            return _leaf_entries(sv, pattern, resolver, lambda level: self.leaf_guards(self._own_slot(sv), level))
         if isinstance(pattern, t.CombinationSpec):
             return self._narrowing_entries(sv, pattern, resolver)
         # A tagged combination: the member's tag, then — for a pattern naming
@@ -450,7 +464,7 @@ class TaggedRepr(UnionRepr):
             si, orig = slots[i]
             return slot_read(sv, self.container.fields, si, orig)
         if isinstance(member_repr, ComplexEnumRepr):
-            return member_repr.entries(read_slot(0), pattern, resolver)[0].stages[0]
+            return member_repr.leaf_guards(read_slot(0), pattern, resolver)
         return member_repr.leaf_guards(read_slot, pattern)
 
     def box_value(self, value, source_type, resolver):
@@ -889,8 +903,8 @@ class PointerRepr(UnionRepr):
         """OR-alternatives testing that the enum `member` this union holds is
         one of `pattern`'s variants. A pointer union's enum member is a
         complex enum, told apart by its variant's vtable."""
-        return classify(member, resolver).entries(
-            self._member_value(member, value, resolver), pattern, resolver)[0].stages[0]
+        return classify(member, resolver).leaf_guards(
+            self._member_value(member, value, resolver), pattern, resolver)
 
     def box_value(self, value, source_type, resolver):
         """Box an already-generated value of `source_type` (a variant of this
@@ -1024,14 +1038,13 @@ class ComplexEnumRepr(UnionRepr):
 
     def entries(self, sv, pattern, resolver):
         """The pattern's leaves, by the discriminator each variant's vtable
-        carries; the value is the variant's object, at any level."""
-        members = pattern_members(pattern)
-        return [Entry([[guard for m in members for guard in self._leaf_guards(sv, m, resolver)]], sv)]
+        carries."""
+        return _leaf_entries(sv, pattern, resolver, lambda level: self.leaf_guards(sv, level, resolver))
 
     def bound_type(self, value_type, pattern, resolver):
         return subject_at_arm(value_type, pattern, resolver)
 
-    def _leaf_guards(self, sv, pattern: t.EnumSpec, resolver: g.Resolver) -> list:
+    def leaf_guards(self, sv, pattern: t.EnumSpec, resolver: g.Resolver) -> list:
         """OR-alternatives testing that `sv` is one of `pattern`'s variants,
         by the discriminator its vtable carries. Every variant has one by code
         generation; a missing one is a compiler bug."""
