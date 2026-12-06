@@ -1,0 +1,50 @@
+# codegen/tools.py: C identifier mangling and the pointer-mask expressions the
+# IR's C emission shares.
+namespace Bootstrap::Codegen::Tools
+
+import System
+import System::Containers
+
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
+
+# A symbol as a C identifier: `::` becomes `__`, then each character is kept
+# when it is valid in C, an operator character is spelt out, and anything
+# else becomes its hex code.
+fun mangleName(symbol: String): String
+  fun mangled(c: Int32): String
+    if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
+      ret asciiToString(c)
+    ret match(c)
+      (*'@') => "_"
+      (*'$') => "_"
+      # The backticks around an operator's name are stripped.
+      (*'`') => ""
+      (*'+') => "plus"
+      (*'-') => "minus"
+      (*'*') => "star"
+      (*'/') => "slash"
+      (*'=') => "eq"
+      (*'>') => "gt"
+      (*'<') => "lt"
+      (*'?') => "bind"
+      (*'|') => "or"
+      (*'&') => "and"
+      (*'!') => "bang"
+      (*'%') => "mod"
+      (*'^') => "xor"
+      (*'~') => "tilde"
+      () => $"X{c < 16i32 ? "0" : ""}{hexString(Int(c))}"
+
+  ret join(map(codepoints(join(split(symbol, "::"), "__")), mangled), "")
+
+fun toPointerMask(fieldType: CgType, typeStr: String): String
+  let terms = map(getPointerPaths(fieldType, ""), (path) => $"|maskof({typeStr}, {path})")
+  ret $"(0{join(terms, "")})"
+
+# One 64-slot window of a wide object's pointer map. maskof_w is 0 for a field
+# outside the window (modulo keeps the shift defined), so every field appears
+# in every window's expression and C folds each to its constant.
+fun toPointerMaskWindow(fieldType: CgType, typeStr: String, window: Int): String
+  let terms = map(getPointerPaths(fieldType, ""), (path) => $"|maskof_w({typeStr}, {path}, {window})")
+  ret $"(0{join(terms, "")})"

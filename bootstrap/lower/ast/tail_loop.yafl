@@ -1,5 +1,4 @@
-# bootstrap/tail_loop.yafl — lowering/tail_loop.py: `[tail]` self-recursion →
-# loop lowering.
+# lowering/tail_loop.py: `[tail]` self-recursion → loop lowering.
 #
 # For a [tail]-marked function whose every self-call is in tail position, wrap
 # the body in a PeLoop and rewrite each tail self-call into a PeRecur, then
@@ -7,175 +6,163 @@
 # has a self-call in a non-tail position, is a hard error. A self-call inside
 # a lambda is a normal recursive call, not a tail call — both the counter and
 # the rewriter skip lambda subtrees, so they always agree.
-namespace Bootstrap::Lower::Ast
+namespace Bootstrap::Lower::Ast::TailLoop
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
-import Bootstrap::Types
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::CheckTypes
 
+# The statements in program order, and the errors found, a set.
+fun lowerTailLoops(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>)
+  ret fold(statements, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
 
+fun _transformed(acc: (statements: List<PStmt>, errors: Set<PErr>),
+    statement: PStmt): (statements: List<PStmt>, errors: Set<PErr>)
+  let one = _transform(statement)
+  ret (statements = append(acc.statements, one.statement), errors = union(acc.errors, one.errors))
 
-class [final] TlOut(tlStmts: List<PStmt>, tlErrs: Set<PErr>)
-class [final] TlStmt(tsStmt: PStmt, tsErrs: Set<PErr>)
-class [final] TlRw(rwExpr: PExpr, rwN: Int)
+# Nested functions and class members first (bottom-up), so a [tail] function
+# nested inside another is lowered too.
+fun _transform(statement: PStmt): (statement: PStmt, errors: Set<PErr>)
+  fun nested(function: PsFun, body: PeBlock): (statement: PStmt, errors: Set<PErr>)
+    let inner = fold(body.blockStmts, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
+    ret _lowered(with function(fBody = with body(blockStmts = inner.statements)), inner.errors)
 
-fun lowerTailLoops(statements: List<PStmt>) => tlLoop(statements, List(), Set())
+  fun members(owner: PsClass): (statement: PStmt, errors: Set<PErr>)
+    let inner = fold(owner.cMembers, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
+    ret (statement = with owner(cMembers = inner.statements), errors = inner.errors)
 
-# Program order out; the errors are a set, so they ride alongside untouched.
-fun tlLoop(ss: List<PStmt>, acc, errs) =>
-  fold(ss, TlOut(acc, errs), tlStep)
+  ret match(statement)
+    (function: PsFun(fBody = body: PeBlock)) => nested(function, body)
+    (function: PsFun) => _lowered(function, Set())
+    (owner: PsClass) => members(owner)
+    () => (statement = statement, errors = Set<PErr>())
 
-fun tlStep(o: TlOut, st: PStmt) => tlTransform(st)
-  |> (out) => TlOut(append(o.tlStmts, out.tsStmt), union(o.tlErrs, out.tsErrs))
+fun _lowered(function: PsFun, errors: Set<PErr>): (statement: PStmt, errors: Set<PErr>)
+  ret match(function.fBody)
+    (body: PExpr) if hasAttr(function.fAttrs, "tail") => _lowerBody(function, body, errors)
+    () => (statement = function, errors = errors)
 
-# Recurse into nested functions and class methods first (bottom-up), so a
-# [tail] function nested inside another is lowered too.
-fun tlTransform(st) => match(st)
-  (f: PsFun)   => tlAfterNested(tlNested(f))
-  (c: PsClass) => tlMembers(c.cMembers, List(),
-                            Set())
-    |> (out) => TlStmt(with c(cMembers = out.tlStmts),
-                       out.tlErrs)
-  (o: PStmt)   => TlStmt(st, Set())
+fun _lowerBody(function: PsFun, body: PExpr, errors: Set<PErr>): (statement: PStmt, errors: Set<PErr>)
+  let name = function.fName
 
-fun tlMembers(ss: List<PStmt>, acc, errs) =>
-  fold(ss, TlOut(acc, errs), tlStep)
+  # A self-call captured in a surviving closure is a normal recursive call,
+  # not a tail call: lambdas are blanked to a leaf before counting.
+  fun blanked(state: Bool, _resolver: Resolver, expression: PExpr): (s: Bool, r: PExpr|None)
+    ret match(expression)
+      (closure: PeLambda) => (s = state, r = PeNothing(closure.peLine))
+      () => (s = state, r = None)
 
-fun tlAfterNested(out) => match(out.tsStmt)
-  (f2: PsFun) => hasAttr(f2.fAttrs, "tail")
-    ? tlLowerFun(f2, out.tsErrs)
-    : out
-  (o: PStmt)  => out
+  fun counted(count: Int, _resolver: Resolver, expression: PExpr): (s: Int, r: PExpr|None)
+    ret (s = _isSelfCall(expression, name) ? count + 1 : count, r = None)
 
-fun tlNested(f: PsFun) => match(f.fBody)
-  (bk: PeBlock) => tlMembers(bk.blockStmts, List(),
-                             Set())
-    |> (out) => TlStmt(with f(fBody = with bk(blockStmts = out.tlStmts)),
-                       out.tlErrs)
-  ()            => TlStmt(f, Set())
-
-fun tlLowerFun(f, errs0) => match(f.fBody)
-  (body: PExpr) => tlLowerBody(f, body, errs0)
-  ()            => TlStmt(f, errs0)
-
-fun tlLowerBody(f: PsFun, body: PExpr, errs0): TlStmt
-  let total = tlCountSelf(body, f.fName)
-  let rw2 = tlRewriteTail(body, f.fName, 0)
+  let ownBody = walkExpr(body, emptyResolver, false, Walk<Bool>(blanked, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
+  let total = walkExpr(ownBody, emptyResolver, 0, Walk<Int>(counted, wkNoStmt<Int>, wkNoSpec<Int>)).s
+  let rewritten = _rewriteTail(body, name, 0)
   if total == 0
-    ret TlStmt(f, add(errs0, PErr(f.psLine,
-        "[tail] requires direct self-recursion, but this function never calls itself directly (mutual recursion between functions is not supported)")))
-  if rw2.rwN != total
-    ret TlStmt(f, add(errs0, PErr(f.psLine,
-        "[tail] function has a call to itself in a non-tail position; [tail] requires every self-call to be in tail position")))
-  let bodyLine = body.peLine
-  let loop = PeLoop(bodyLine, rw2.rwExpr, tlParams(f))
-  # Wrap in a block: later passes gate on the body being a block.
-  let block = PeBlock(bodyLine, List(), loop, "")
-  ret TlStmt(with f(fAttrs = tlStripTail(f.fAttrs, List()),
-                    fBody = block),
-             errs0)
+    ret (
+        statement = function,
+        errors = add(
+            errors,
+            PErr(
+                function.psLine,
+                "[tail] requires direct self-recursion, but this function never calls itself directly (mutual recursion between functions is not supported)")))
+  if rewritten.count != total
+    ret (
+        statement = function,
+        errors = add(
+            errors,
+            PErr(
+                function.psLine,
+                "[tail] function has a call to itself in a non-tail position; [tail] requires every self-call to be in tail position")))
+  # The loop-carried parameters: references at the FUNCTION's line.
+  let parameters = match(function.fParams)
+    (destructure: PsDestructure) => fold(
+        destructure.dTargets, List<PExpr>(),
+        (acc, target) => append(acc, PeName(function.psLine, stmtName(target), List(), None)))
+    () => List<PExpr>()
+  let line = body.peLine
+  # Wrapped in a block: the later passes gate on the body being a block.
+  let block = PeBlock(line, List(), PeLoop(line, rewritten.expression, parameters), "")
+  ret (
+      statement = with function(
+          fAttrs = filter(function.fAttrs, (attribute) => attribute.attrName != "tail"), fBody = block),
+      errors = errors)
 
-# The loop-carried params: NamedExpression references at the FUNCTION's line.
-fun tlParams(f: PsFun) => match(f.fParams)
-  (d: PsDestructure) => tlParamRefs(d.dTargets, f.psLine,
-                                         List())
-  (o: PStmt)         => List()
+# A call of the function itself. A member's reference to itself is
+# `this.<name>`: convergence rewrites every MEMBER-scoped name that way, so a
+# [tail] method's self-call never arrives as a bare name and would otherwise
+# look like no self-call at all. The shape only arises for the enclosing
+# class's own member: `this` names the receiver of the method being
+# rewritten, so `this.<its own name>` is that method.
+fun _isSelfCall(expression: PExpr, name: String): Bool
+  ret match(expression)
+    (:PeCall(function = named: PeName)) => named.refName == name
+    (:PeCall(function = member: PeDot(base = receiver: PeName))) => member.member == name && receiver.refName == "this"
+    () => false
 
-fun tlParamRefs(ts: List<PStmt>, lr, acc: List<PExpr>) =>
-  concat(acc, map(ts, (t) => PeName(lr, stmtName(t), List(), None)))
+# Each tail self-call a PeRecur, with how many so far. The ordinals follow
+# rewrite order — statements before the block value, the true branch before
+# the false, arms in order — the order Python's counter produces.
+fun _rewriteTail(expression: PExpr, name: String, count: Int): (expression: PExpr, count: Int)
+  fun recurred(call: PeCall, arguments: PeTuple): (expression: PExpr, count: Int)
+    let values = fold(arguments.exprs, List<PExpr>(), (acc, entry) => append(acc, entry.tupValue))
+    ret (expression = PeRecur(call.peLine, values, count), count = count + 1)
 
-fun tlStripTail(as2: List<PAttr>, acc: List<PAttr>) => concat(acc, filter(as2, (a) => a.attrName != "tail"))
+  # The block's value is in tail position, and so is every `ret` targeting
+  # this block from its statements.
+  fun inBlock(block: PeBlock): (expression: PExpr, count: Int)
+    let statements = _rewriteStatementTails(block.blockStmts, name, count)
+    let value = _rewriteTail(block.blockValue, name, statements.count)
+    ret (
+        expression = with block(blockStmts = statements.statements, blockValue = value.expression), count = value.count)
 
-fun tlIsSelfCall(x, fName) => match(x)
-  (c: PeCall) => tlIsSelfRef(c.function, fName)
-  (o2: PExpr) => false
+  fun inTernary(ternary: PeTernary): (expression: PExpr, count: Int)
+    let whenTrue = _rewriteTail(ternary.trueResult, name, count)
+    let whenFalse = _rewriteTail(ternary.falseResult, name, whenTrue.count)
+    ret (
+        expression = with ternary(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
+        count = whenFalse.count)
 
-# A member's reference to itself is `this.<name>`: convergence rewrites every
-# MEMBER-scoped name that way, so a `[tail]` method's self-call never arrives as
-# a bare name and would otherwise look like no self-call at all — the "requires
-# direct self-recursion" error, on a function that plainly does recurse. The
-# shape only arises for the enclosing class's own member: `this` names the
-# receiver of the method being rewritten, so `this.<its own name>` is that
-# method.
-fun tlIsSelfRef(f, fName) => match(f)
-  (nm: PeName) => nm.refName == fName
-  (d: PeDot)   => d.member == fName && tlIsThis(d.base)
-  (o: PExpr)   => false
+  fun inMatch(matched: PeMatch): (expression: PExpr, count: Int)
+    fun armRewritten(acc: (arms: List<PArm>, count: Int), arm: PArm): (arms: List<PArm>, count: Int)
+      let rewrittenBody = _rewriteTail(arm.armBody, name, acc.count)
+      ret (arms = append(acc.arms, with arm(armBody = rewrittenBody.expression)), count = rewrittenBody.count)
 
-fun tlIsThis(x) => match(x)
-  (nm: PeName) => nm.refName == "this"
-  (o: PExpr)   => false
+    let arms = fold(matched.arms, (arms = List<PArm>(), count = count), armRewritten)
+    ret (expression = with matched(arms = arms.arms), count = arms.count)
 
-# ── the self-call counter ────────────────────────────────────────────────────
-# Python blanks every lambda to a leaf — a self-call captured in a surviving
-# closure is a normal recursive call, not a tail call — then counts the
-# self-calls left, each with one callback over the body.
+  ret match(expression)
+    (call: PeCall(parameter = arguments: PeTuple)) if _isSelfCall(expression, name) => recurred(call, arguments)
+    (block: PeBlock) => inBlock(block)
+    (ternary: PeTernary) => inTernary(ternary)
+    (matched: PeMatch) => inMatch(matched)
+    # A non-tail-bearing position: a base-case value.
+    () => (expression = expression, count = count)
 
-fun tlCountSelf(body: PExpr, fName: String): Int
-  let own = walkExpr(body, emptyResolverGlobal, false,
-                     Walk<Bool>((s, _r, x) => (s = s, r = tlBlankLambda(x)),
-                                wkNoStmt<Bool>, wkNoSpec<Bool>)).x
-  ret walkExpr(own, emptyResolverGlobal, 0,
-               Walk<Int>((n, _r, x) => (s = tlIsSelfCall(x, fName) ? n + 1 : n, r = None),
-                         wkNoStmt<Int>, wkNoSpec<Int>)).s
+# Early returns in tail position: every `ret expr` inside, including inside
+# `if` branches (which are scopes, not blocks), is a tail exit. Other
+# statements run BEFORE the block's result and are left alone.
+fun _rewriteStatementTails(statements: List<PStmt>, name: String, count: Int): (statements: List<PStmt>, count: Int)
+  fun branched(acc: (statements: List<PStmt>, count: Int), branch: PsIf): (statements: List<PStmt>, count: Int)
+    let whenTrue = _rewriteStatementTails(branch.ifTrue, name, acc.count)
+    let whenFalse = _rewriteStatementTails(branch.ifFalse, name, whenTrue.count)
+    ret (
+        statements = append(acc.statements, with branch(ifTrue = whenTrue.statements, ifFalse = whenFalse.statements)),
+        count = whenFalse.count)
 
-fun tlBlankLambda(x: PExpr): PExpr|None => match(x)
-  (lm: PeLambda) => PeNothing(lm.peLine)
-  (o: PExpr)     => None
+  fun returned(acc: (statements: List<PStmt>, count: Int), exit: PsRet): (statements: List<PStmt>, count: Int)
+    let value = _rewriteTail(exit.retValue, name, acc.count)
+    ret (statements = append(acc.statements, with exit(retValue = value.expression)), count = value.count)
 
-# ── the tail rewriter ────────────────────────────────────────────────────────
-# Ordinals are assigned in rewrite order (statements before the block value,
-# true branch before false, arms in order) — the same order Python's mutable
-# counter produces.
+  fun rewritten(acc: (statements: List<PStmt>, count: Int), statement: PStmt): (statements: List<PStmt>, count: Int)
+    ret match(statement)
+      (exit: PsRet) => returned(acc, exit)
+      (branch: PsIf) => branched(acc, branch)
+      () => (statements = append(acc.statements, statement), count = acc.count)
 
-fun tlRewriteTail(x, fName, n)
-  if tlIsSelfCall(x, fName)
-    ret tlToRecur(x, n)
-  ret match(x)
-    (bk: PeBlock)  => tlStmtTails(bk.blockStmts, fName, n,
-                                  List())
-      |> (so) => (so, tlRewriteTail(bk.blockValue, fName, so.soN))
-      |> (so, vo) => with vo(rwExpr = with bk(blockStmts = so.soStmts, blockValue = vo.rwExpr))
-    (te: PeTernary) => tlRewriteTail(te.trueResult, fName, n)
-      |> (t2) => (t2, tlRewriteTail(te.falseResult, fName, t2.rwN))
-      |> (t2, f2) => with f2(rwExpr = with te(trueResult = t2.rwExpr, falseResult = f2.rwExpr))
-    (mt: PeMatch)  => tlArmTails(mt.arms, fName, n, List())
-      |> (ao) => TlRw(with mt(arms = ao.aoArms), ao.aoN)
-    (o: PExpr)     => TlRw(x, n)   # non-tail-bearing: a base-case value
-
-fun tlToRecur(x, n) => match(x)
-  (c: PeCall) => match(c.parameter)
-    (tp: PeTuple) => TlRw(PeRecur(c.peLine, tlEntValues(tp.exprs,
-                                              List()),
-                                  n),
-                          n + 1)
-    (o: PExpr)    => TlRw(x, n)
-  (o2: PExpr) => TlRw(x, n)
-
-fun tlEntValues(es: List<PTupEnt>, acc): List<PExpr> => concat(acc, map(es, (e) => e.tupValue))
-
-class [final] TlSo(soStmts: List<PStmt>, soN: Int)
-class [final] TlAo(aoArms: List<PArm>, aoN: Int)
-
-# Early returns in tail position: every `ret expr` inside — including inside
-# `if` branches, which are scopes, not blocks — is a tail exit. Other
-# statement kinds run BEFORE the block's result and are left alone.
-# (Not [tail]: the PsIf arm recurses into both branches.)
-fun tlStmtTails(ss: List<PStmt>, fName, n, acc) =>
-  fold(ss, TlSo(acc, n), (so, st) => tlStmtTail(so, st, fName))
-
-fun tlStmtTail(so: TlSo, st: PStmt, fName: String): TlSo => match(st)
-  (rt: PsRet) => tlRewriteTail(rt.retValue, fName, so.soN)
-    |> (vo) => TlSo(append(so.soStmts, with rt(retValue = vo.rwExpr)), vo.rwN)
-  (i: PsIf)   => tlStmtTails(i.ifTrue, fName, so.soN, List())
-    |> (to) => (to, tlStmtTails(i.ifFalse, fName, to.soN, List()))
-    |> (to, fo) => with fo(soStmts = append(so.soStmts, with i(ifTrue = to.soStmts, ifFalse = fo.soStmts)))
-  (o: PStmt)  => with so(soStmts = append(so.soStmts, st))
-
-fun tlArmTails(as2: List<PArm>, fName, n, acc) =>
-  fold(as2, TlAo(acc, n), (ao, a) => tlRewriteTail(a.armBody, fName, ao.aoN)
-    |> (bo) => TlAo(append(ao.aoArms, with a(armBody = bo.rwExpr)), bo.rwN))
+  ret fold(statements, (statements = List<PStmt>(), count = count), rewritten)

@@ -1,198 +1,186 @@
 # bootstrap/nodes/expression/block.yafl — PeBlock: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/block.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::Block
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::GenFrame
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Expression::BuiltinOp
+import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
-
-
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
 
 # A block defers to its VALUE: the receiver's type threads through to it, and
-# the block's own type is the value's.
-# A block's own lets are in scope for its statements AND for its value.
-fun compileBlock(bk: PeBlock, r0, expected): ExprOut
+# the block's own type is the value's. Its lets are in scope for its
+# statements and for its value.
+fun compileBlock(bk: PeBlock, outer: Resolver, expected: None|Spec): ExprOut
   # A block is never top level, so every function declared in it is an INNER
-  # function: mark it (idempotent), so it establishes no trait scope of its
-  # own. Then fold any else-if chains among the statements (the first of the
-  # two fold sites; each if's branches fold their own).
-  let stmts = collapseElseIf(markInner(bk.blockStmts))
-  let r = blockScope(stmts, r0)
-  # Every statement receives the block's EXPECTED type (Python threads
-  # expected_type to each) — that is how a `ret` inside an if branch sees the
-  # function's return type and its value converges toward it.
-  let ss = compileStmts(stmts, r, expected, List(),
-                        List())
-  let v = compileExpr(bk.blockValue, r, expected)
-  ret ExprOut(with bk(blockStmts = ss.slStmts, blockValue = v.eoExpr),
-              concat(ss.slGlobals, v.eoGlobals),
-              withoutLocals(mergeHints(ss.slHints, v.eoHints), ss.slStmts))
+  # function: marked (idempotently), it establishes no trait scope of its own.
+  fun markInner(st: PStmt): PStmt
+    ret match(st)
+      (f: PsFun) if !f.fNested => with f(fNested = true, fGlobal = false)
+      (o: PStmt) => o
+  # Then any else-if chains among the statements fold (each if's branches fold
+  # their own).
+  let stmts = map(bk.blockStmts, markInner) |> (marked) => collapseElseIf(marked)
+  let r = blockScope(stmts, outer)
+  # Every statement receives the block's expected type: that is how a `ret`
+  # inside an if branch sees the function's return type.
+  let ss = compileStmts(stmts, r, expected, List(), List())
+  let value = compileExpr(bk.blockValue, r, expected)
+  ret ExprOut(
+      with bk(blockStmts = ss.slStmts, blockValue = value.eoExpr), concat(ss.slGlobals, value.eoGlobals),
+      withoutLocals(mergeHints(ss.slHints, value.eoHints), ss.slStmts))
 
-fun markInner(ss): List<PStmt> => markInnerB(ss, List())
+fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
+  let r = blockScope(bk.blockStmts, outer)
+  let stmtErrs = fold(bk.blockStmts, noErrs(), (errs, st) => union(errs, checkStmtKind(st, r, expected)))
+  let valueErrs = checkExpr(bk.blockValue, r, expected)
 
-fun markInnerB(ss: List<PStmt>, acc: List<PStmt>) =>
-  fold(ss, acc, (a, x) => append(a, markOne(x)))
+  fun typeErrs(): Set<PErr>
+    ret match(expected, exprType(bk.blockValue, r))
+      (want: Spec, got: Spec) if isEmpty(valueErrs) && triFalse(assignableEq(r, want, got)) => oneErr(
+          bk.blockValue.peLine, "Incorrect type")
+      (want, got) => noErrs()
 
-fun markOne(st) => match(st)
-  (f: PsFun) => f.fNested
-    ? st
-    : with f(fNested = true,
-             fGlobal = false)
-  (o: PStmt) => st
+  # No value vanishes silently: a block-local binding never read discards its
+  # value. A `_`-prefixed name is the explicit opt-out.
+  fun unused(): Set<PErr>
+    let declared = bindingLets(bk.blockStmts, List())
+    if isEmpty(declared)
+      ret noErrs()
+    let inValue = referencedNames(bk.blockValue, List())
+    let referenced = walkStmts(bk.blockStmts, emptyResolver, inValue, referencedNamesWalk).s
+    fun warn(errs: Set<PErr>, st: PStmt): Set<PErr>
+      ret match(st)
+        (l: PsLet) if !startsWith(bareOfUnique(l.lName), "_") && !contains(referenced, l.lName) => add(
+            errs, PErr(l.psLine, $"'{bareOfUnique(l.lName)}' is never used", true, "unused-variable"))
+        (o: PStmt) => errs
+    ret fold(declared, noErrs(), warn)
 
-fun checkBlock(bk: PeBlock, r0, expected: Spec|None): Set<PErr>
-  let r = blockScope(bk.blockStmts, r0)
-  let stmtErrs = blockStmtChecks(bk.blockStmts, r, expected, noErrs())
-  let valErrs = checkExpr(bk.blockValue, r, expected)
-  let typeErr = blockTypeErr(bk, r, expected, valErrs)
-  ret union(stmtErrs, union(valErrs, union(typeErr, unusedBindings(bk, r))))
+  ret union(stmtErrs, union(valueErrs, union(typeErrs(), unused())))
 
-fun blockStmtChecks(ss: List<PStmt>, r: Resolver, expected: Spec|None, acc: Set<PErr>): Set<PErr> =>
-  fold(ss, acc, (a, x) => union(a, checkStmt2(x, r, expected)))
 
-fun blockTypeErr(bk: PeBlock, r, expected: Spec|None,
-                 valErrs: Set<PErr>): Set<PErr>
-  if !isEmpty(valErrs)
-    ret noErrs()
-  ret match(expected)
-    (want: Spec) => match(exprType(bk.blockValue, r))
-      (xt: Spec) => triFalse(assignableEq(r, want, xt))
-        ? oneErr(bk.blockValue.peLine, "Incorrect type")
-        : noErrs()
-      ()         => noErrs()
-    ()           => noErrs()
+# ── generate ────────────────────────────────────────────────────────────────
 
-# No value vanishes silently: a block-local binding never read discards its
-# value. A `_`-prefixed name is the explicit opt-out.
-fun unusedBindings(bk: PeBlock, r: Resolver): Set<PErr>
-  let declared = bindingLets(bk.blockStmts,
-                                   List())
-  if isEmpty(declared)
-    ret noErrs()
-  let referenced = referencedInStmts(bk.blockStmts,
-                                     referencedNames(bk.blockValue,
-                                                     List()))
-  ret unusedWarns(declared, referenced, noErrs())
-
-fun unusedWarns(ls: List<PStmt>, referenced: List<String>, acc: Set<PErr>) =>
-  fold(ls, acc, (a, x) => unusedWarnsStep(a, x, referenced))
-
-fun unusedWarnsStep(a: Set<PErr>, x: PStmt, referenced: List<String>) => match(x)
-  (let2: PsLet) => startsWith(bareOfUnique(let2.lName), "_")
-             || contains(referenced, let2.lName)
-    ? a
-    : add(a, PErr(let2.psLine,
-                             "'" + bareOfUnique(let2.lName)
-                             + "' is never used", true, "unused-variable"))
-  (o: PStmt) => a
-
-fun referencedInStmts(ss: List<PStmt>, acc: List<String>): List<String> =>
-  walkStmts(ss, emptyResolverGlobal, acc, referencedNamesWalk()).s
+fun _blockTag(bk: PeBlock): String
+  ret length(bk.blockTag) == 0 ? $"blk@{hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol)}" : bk.blockTag
 
 # With no expected type, the slot is the BLOCK's type — its value typed inside
-# the block's own scope (Python's `self.get_type`). Typing the value in the
-# outer scope loses the block's locals: an inlined body's parameters read as
-# unknown and the slot degrades to a union of half-typed arms.
-fun genBlockTo(bk: PeBlock, r, expected: Spec|None): GBundle
+# the block's own scope. Typing the value in the outer scope loses the block's
+# locals.
+fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
   let slotType = match(expected)
     (e2: Spec) => expected
-    ()          => exprType(bk, r)
-  let tag = length(bk.blockTag) == 0 ? "blk@" + hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol) : bk.blockTag
-  let frame = FrBlock(tag, slotType)
-  let nested = localScope(bk.blockStmts, RGen(r, frame))
-  let stmtsBundle = genBlockStmts(bk.blockStmts, nested, 0)
+    () => exprType(bk, r)
+  let tag = _blockTag(bk)
+  let nested = localScope(bk.blockStmts, RGen(r, FrBlock(tag, slotType)))
+  let stmts = _genBlockStmts(bk.blockStmts, nested)
   # The value is named apart from the statements, as each statement is from
-  # the others: a block nested in it (an inlined call read by a field, say)
-  # numbers its own statements from s0 too.
-  ret isEmpty(stmtsBundle.gbExitSources)
-    ? bundleJoin(stmtsBundle, withPrefix(genExprTo(bk.blockValue, nested, slotType), "value"))
-    : genBlockReturns(bk, stmtsBundle, nested, slotType, tag)
+  # the others: a block nested in it numbers its own statements from s0 too.
+  fun value(): GBundle
+    ret genExprTo(bk.blockValue, nested, slotType) |> (b) => withPrefix(b, "value")
+  let endLabel = $"blockend${tag}"
+  let ftExit = $"blockftexit${tag}"
 
-# The `return`-bearing path. Python builds ITS OWN OperationBundle here (not
-# via `+`): the returned exit_sources default empty — a block is where
-# `return` terminates, so none propagate further up; recur_sources DO still
-# flow through (a [tail] recur inside an if inside a block-with-returns is
-# legitimate). All bookkeeping (ops/stack_vars/recur/sources) is threaded as
-# plain lists to mirror Python's local mutation exactly, in the same order.
-fun genBlockReturns(bk: PeBlock, stmtsBundle: GBundle, r, slotType: Spec|None, tag): GBundle
-  let endLabel = "blockend$" + tag
-  let ftExit = "blockftexit$" + tag
-  ret stmtsFallThrough(bk.blockStmts)
-    ? genBlockReturnsFallThrough(bk, stmtsBundle, r, slotType, tag, endLabel, ftExit)
-    : genBlockReturnsDead(stmtsBundle, slotType, r, tag, endLabel, ftExit)
+  # `body` is all the block emitted, its result the value on falling through.
+  # A block is where `return` terminates, so no exit sources go further up;
+  # recur sources do (a [tail] recur inside an if inside the block).
+  fun assemble(body: GBundle, reachesEnd: Bool): GBundle
+    let ops = reachesEnd ? push<Op>(body.gbOps, OpLabel(Dict(), ftExit)) : body.gbOps
 
-fun genBlockReturnsFallThrough(bk: PeBlock, stmtsBundle: GBundle, r, slotType,
-                               tag, endLabel, ftExit)
-  let vbun = withPrefix(genExprTo(bk.blockValue, r, slotType), "value")
-  let ops0 = pushAll<Op>(stmtsBundle.gbOps, vbun.gbOps)
-  let stackVars0 = concat(stmtsBundle.gbStackVars, vbun.gbStackVars)
-  let recur0 = concat(stmtsBundle.gbRecurSources, vbun.gbRecurSources)
-  let sources0 = concat(stmtsBundle.gbExitSources, vbun.gbExitSources)
-  ret bundleBottom(vbun)
-    ? genBlockAssemble(slotType, r, tag, endLabel, ftExit, ops0, stackVars0, recur0, sources0, None, false)
-    : genBlockAssemble(slotType, r, tag, endLabel, ftExit, ops0, stackVars0, recur0, sources0, vbun.gbResult, true)
+    fun valued(slot: Spec): GBundle
+      let resultVar = RpStackVar(specGenerate(slot, r), $"blockresult${tag}")
+      # The fall-through edge is the LAST phi source, matching the label order.
+      let sources = reachesEnd
+          ? append(body.gbExitSources, ExitSource(ftExit, body.gbResult ?? RpZeroOf(getType(resultVar))))
+          : body.gbExitSources
+      # Every source supplies a value in a block with a slot.
+      let incoming = map(sources, (e) => OpPhiSource(e.esLabel, e.esValue ?? RpNullPointer()))
+      ret with body(
+          gbStackVars = append(body.gbStackVars, resultVar),
+          gbOps = pushAll<Op>(ops, arrayOf<Op>(OpLabel(Dict(), endLabel), OpPhi(Dict(), resultVar, incoming))),
+          gbResult = resultVar, gbExitSources = List())
 
-fun genBlockReturnsDead(stmtsBundle: GBundle, slotType, r, tag, endLabel, ftExit)
-  let ops0 = push<Op>(stmtsBundle.gbOps,
-                   OpAbort(Dict(), "unreachable: every path through the block returned"))
-  ret genBlockAssemble(slotType, r, tag, endLabel, ftExit, ops0, stmtsBundle.gbStackVars, stmtsBundle.gbRecurSources,
-                      stmtsBundle.gbExitSources, None, false)
+    ret match(slotType)
+      (slot: Spec) => valued(slot)
+      () => with body(gbOps = push<Op>(ops, OpLabel(Dict(), endLabel)), gbResult = None, gbExitSources = List())
 
-fun genBlockAssemble(slotType: Spec|None, r, tag, endLabel, ftExit,
-                     ops0: Array<Op>, stackVars0, recur0,
-                     sources0: List<ExitSource>, ftValue: RParam|None, reachesEnd) => match(slotType)
-  (st2: Spec) => genBlockAssembleValued(st2, r, tag, ops0, stackVars0, recur0, sources0, endLabel, ftExit, ftValue, reachesEnd)
-  ()          => genBlockAssembleUnit(ops0, stackVars0, recur0, endLabel, ftExit, reachesEnd)
+  fun fallsThrough(): GBundle
+    let last = value()
+    let bottom = bundleBottom(last)
+    ret GBundle(
+        concat(stmts.gbStackVars, last.gbStackVars), pushAll<Op>(stmts.gbOps, last.gbOps),
+        bottom ? None : last.gbResult, concat(stmts.gbRecurSources, last.gbRecurSources),
+        concat(stmts.gbExitSources, last.gbExitSources))
+        |> (body) => assemble(body, !bottom)
 
-# The fall-through label, when the block can reach its end, then the end
-# label — both after everything the block emitted.
-fun genBlockFtLabel(b: Array<Op>, ftExit, reachesEnd: Bool): Array<Op>
-  ret reachesEnd ? push<Op>(b, OpLabel(Dict(), ftExit)) : b
+  fun returnsOnly(): GBundle
+    let abort = OpAbort(Dict(), "unreachable: every path through the block returned")
+    ret assemble(with stmts(gbOps = push<Op>(stmts.gbOps, abort), gbResult = None), false)
 
-fun genBlockAssembleUnit(ops0: Array<Op>, stackVars0, recur0,
-                         endLabel, ftExit, reachesEnd)
-  let ops1 = genBlockFtLabel(ops0,
-                             ftExit, reachesEnd)
-  ret GBundle(stackVars0,
-              push<Op>(ops1, OpLabel(Dict(), endLabel)),
-              None, recur0, List())
+  if isEmpty(stmts.gbExitSources)
+    ret bundleJoin(stmts, value())
+  ret _stmtsFallThrough(bk.blockStmts) ? fallsThrough() : returnsOnly()
 
-fun genBlockAssembleValued(slotType, r, tag, ops0: Array<Op>, stackVars0,
-                          recur0, sources0: List<ExitSource>, endLabel, ftExit,
-                          ftValue: RParam|None, reachesEnd)
-  let resultVar = RpStackVar(specGenerate(slotType, r), "blockresult$" + tag)
-  let fv = match(ftValue)
-    (v: RParam) => v
-    ()           => RpZeroOf(rpGetType(resultVar))
-  let ops1 = genBlockFtLabel(ops0,
-                             ftExit, reachesEnd)
-  # The fall-through edge is the LAST phi source, matching the label order.
-  let sources1 = reachesEnd
-    ? append(
-          sources0,
-          ExitSource(ftExit, fv))
-    : sources0
-  let ops2 = pushAll<Op>(ops1,
-                 arrayOf<Op>(OpLabel(Dict(), endLabel),
-                       OpPhi(Dict(), resultVar, exitSourcesToPhi(sources1))))
-  ret GBundle(append(
-                  stackVars0,
-                  resultVar),
-              ops2, resultVar, recur0, List())
+# new_pinned through an inlined construction (block.py generate_pinned): the
+# statements, then the trailing construction born pinned — only the plain
+# statements-then-value shape.
+fun genBlockPinned(bk: PeBlock, r: Resolver): GBundle
+  let frame = FrBlock(_blockTag(bk), exprType(bk.blockValue, r))
+  let nested = localScope(bk.blockStmts, RGen(r, frame))
+  let stmts = _genBlockStmts(bk.blockStmts, nested)
+  if !isEmpty(stmts.gbExitSources)
+    ret emptyBundle() # unreachable: Python asserts
+  ret genPinned(bk.blockValue, nested) |> (b) => withPrefix(b, "value") |> (b) => bundleJoin(stmts, b)
 
-fun exitSourcesToPhi(es: List<ExitSource>)
-  ret map(es, (e2) => OpPhiSource(e2.esLabel, exitValueOr(e2.esValue)))
+fun _genBlockStmts(ss: List<PStmt>, r: Resolver): GBundle
+  fun deferred(st: PStmt): Bool
+    ret match(st)
+      (l: PsLet) => isDeferredInit(l) && isSome(l.lType)
+      (o: PStmt) => false
 
-fun exitValueOr(v: RParam|None) => match(v)
-  (rv: RParam) => rv
-  ()            => RpNullPointer()   # unreachable in a value-slotted block: every source
-                                     # supplies a value once slot_type is not None
+  fun each(gen: (:PStmt, :Int): GBundle): GBundle
+    ret fold(ss, (i = 0, acc = emptyBundle()), (st, x) => (i = st.i + 1, acc = bundleJoin(st.acc, gen(x, st.i)))).acc
+
+  fun alloc(st: PStmt, i: Int): GBundle
+    ret deferred(st) ? withPrefix(genLazyAlloc(st, r), $"alloc_s{i}") : emptyBundle()
+
+  fun statement(st: PStmt, i: Int): GBundle
+    ret (deferred(st) ? genLazyPopulate(st, r) : gsStmt(st, r, None)) |> (b) => withPrefix(b, $"s{i}")
+
+  # Deferred-init stubs are allocated at block entry; then the statements run
+  # in order, a deferred-init let only populating its stub.
+  ret bundleJoin(each(alloc), each(statement))
+
+fun isSome(sp: Spec|None): Bool
+  ret match(sp)
+    (s2: Spec) => true
+    () => false
+
+# Can control reach the end of these statements, or does every path through
+# them `return`?
+fun _stmtsFallThrough(statements: List<PStmt>): Bool
+  fun diverges(st: PStmt): Bool
+    ret match(st)
+      (:PsRet) => true
+      (i: PsIf) => !isEmpty(i.ifFalse) && !_stmtsFallThrough(i.ifTrue) && !_stmtsFallThrough(i.ifFalse)
+      (o: PStmt) => false
+  ret !any(statements, diverges)

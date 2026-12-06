@@ -1,50 +1,49 @@
-# bootstrap/lower_instances.yafl — lower PsTraitInstance to witness class +
-# `[trait]` record let, ported from lowering/instances.py. Runs AFTER every
-# user-facing phase (diagnostics/linearity spoke of the instance), BEFORE
-# monomorphisation; the caller re-converges so the new statements resolve.
-namespace Bootstrap::Lower::Ast
+# lowering/instances.py: lower each trait instance statement to a witness
+# class and a `[trait]` record let. Runs AFTER every user-facing phase
+# (diagnostics and linearity spoke of the instance), BEFORE monomorphisation;
+# the caller re-converges so the new statements resolve.
+namespace Bootstrap::Lower::Ast::LowerInstances
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Parse::Builders
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 
+# The statements with every instance lowered, and whether there was one.
+fun lowerTraitInstances(statements: List<PStmt>): (statements: List<PStmt>, changed: Bool)
+  # The witness CLASS holds the members and implements the pattern under the
+  # instance's `where` clause; the `[trait]` record let (`ambient` when opted
+  # in) is declared as the witness over the instance's own parameters. Names
+  # are line-derived: nothing a user can write, stable across runs.
+  fun lowered(declared: PsTraitInstance): List<PStmt>
+    let line = declared.psLine
+    let tag = hash6(line.plFile, line.plLine, line.plCol)
+    let owner = namespacePart(declared.tiName)
+    let prefix = owner == "" ? "" : $"{owner}::"
+    let witnessName = $"_Instance${tag}"
+    let witness = PsClass(
+        line, $"{prefix}{witnessName}@{tag}", List(), declared.tiGens, funParamsStmt(List(), line),
+        listOf(declared.tiPattern), declared.tiWheres, declared.tiMembers, false, inventedAt(line), None, None,
+        declared.tiImports)
+    let ownArgs = fold(
+        declared.tiGens, List<Spec>(),
+        (acc, parameter) => append(acc, SNamed(line, bareOfUnique(parameter.genName), List())))
+    let value = PeCall(line, PeName(line, witnessName, ownArgs), PeTuple(line, List()), None)
+    let attributes = declared.tiAmbient ? listOf(PAttr("trait", None), PAttr("ambient", None))
+        : listOf(PAttr("trait", None))
+    let record = PsLet(
+        line, $"{prefix}_instance${tag}@{tag}", attributes, declared.tiGens, SNamed(line, witnessName, ownArgs), value,
+        "", declared.tiWheres, inventedAt(line), false, declared.tiImports)
+    ret listOf<PStmt>(witness, createConstructor(witness), record)
 
+  fun step(acc: (statements: List<PStmt>, changed: Bool), statement: PStmt): (statements: List<PStmt>, changed: Bool)
+    ret match(statement)
+      (declared: PsTraitInstance) => (statements = concat(acc.statements, lowered(declared)), changed = true)
+      () => (statements = append(acc.statements, statement), changed = acc.changed)
 
-class [final] LiOut(liStmts: List<PStmt>, liChanged: Bool)
-
-fun lowerTraitInstances(statements: List<PStmt>) => liLoop(statements, List(), false)
-
-fun liLoop(ss: List<PStmt>, acc, changed) =>
-  fold(ss, LiOut(acc, changed), liOne)
-
-fun liOne(o: LiOut, st: PStmt): LiOut => match(st)
-  (ti: PsTraitInstance) => LiOut(liLower(ti, o.liStmts), true)
-  (p: PStmt)            => with o(liStmts = append(o.liStmts, st))
-
-fun liLower(ti: PsTraitInstance, acc: List<PStmt>)
-  let lr = ti.psLine
-  let tag = hash6(lr.plFile, lr.plLine, lr.plCol)
-  let ns = namespacePart(ti.tiName)
-  let prefix = ns == "" ? "" : ns + "::"
-  let wbare = "_Instance$" + tag
-  let witness = PsClass(lr, prefix + wbare + "@" + tag, List(), ti.tiGens,
-                        funParamsStmt(List(), lr),
-                        prepend(ti.tiPattern, List()), ti.tiWheres,
-                        ti.tiMembers, false, inventedAt(lr), None, None, ti.tiImports)
-  let ownArgs = liOwnArgs(ti.tiGens, lr, List())
-  let value = PeCall(lr, PeName(lr, wbare, ownArgs), PeTuple(lr, List()), None)
-  let attrs = ti.tiAmbient
-    ? append(append(List(), PAttr("trait", None)), PAttr("ambient", None))
-    : prepend(PAttr("trait", None), List())
-  let record = PsLet(lr, prefix + "_instance$" + tag + "@" + tag, attrs,
-                     ti.tiGens, SNamed(lr, wbare, ownArgs), value, "",
-                     ti.tiWheres, inventedAt(lr), false, ti.tiImports)
-  ret append(append(append(acc, witness), classConstructorOf(witness)), record)
-
-fun liOwnArgs(gs: List<PGen>, lr, acc: List<Spec>) =>
-  concat(acc, map(gs, (g) => SNamed(lr, bareOfUnique(g.genName), List())))
+  ret fold(statements, (statements = List<PStmt>(), changed = false), step)

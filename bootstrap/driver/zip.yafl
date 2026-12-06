@@ -15,12 +15,12 @@
 # explicit length, so embedded NULs are fine — `byteAt` is the accessor and
 # `length` is a byte count, not a codepoint count.
 
-namespace Bootstrap::Driver
+namespace Bootstrap::Driver::Zip
 
 import System
 import System::Containers
-import Bootstrap::StdlibCandidates
 
+import Bootstrap::StdlibCandidates
 
 class [final] ZipEntry(zipName: String, zipBody: String)
 
@@ -34,16 +34,15 @@ enum ZipResult
 # the end yields -1 rather than aborting, so a truncated archive is reported
 # as a malformed one.
 
-fun u16At(s, at) => at < 0 || at + 2 > length(s)
-  ? -1
-  : Int(byteAt(s, at)) + Int(byteAt(s, at + 1)) * 256
+fun _u16At(s: String, at: Int): Int
+  ret at < 0 || at + 2 > length(s) ? -1 : Int(byteAt(s, at)) + Int(byteAt(s, at + 1)) * 256
 
-fun u32At(s, at) => at < 0 || at + 4 > length(s)
-  ? -1
-  : Int(byteAt(s, at))
-    + Int(byteAt(s, at + 1)) * 256
-    + Int(byteAt(s, at + 2)) * 65536
-    + Int(byteAt(s, at + 3)) * 16777216
+fun _u32At(s: String, at: Int): Int
+  ret at < 0 || at + 4 > length(s) ? -1
+      : Int(byteAt(s, at))
+          + Int(byteAt(s, at + 1)) * 256
+          + Int(byteAt(s, at + 2)) * 65536
+          + Int(byteAt(s, at + 3)) * 16777216
 
 
 # ── end of central directory ────────────────────────────────────────────────
@@ -51,35 +50,33 @@ fun u32At(s, at) => at < 0 || at + 4 > length(s)
 # has to be found by scanning BACKWARDS for its signature. Scanning forwards
 # would match a signature that happened to occur inside stored file data.
 
-fun findEocd(s) => eocdScan(s, length(s) - 22)
+fun _findEocd(s: String): Int
+  ret _eocdScan(s, length(s) - 22)
 
-fun [tail] eocdScan(s, at) => at < 0 ? -1
-  : u32At(s, at) == 101010256 ? at
-  : eocdScan(s, at - 1)
+fun [tail] _eocdScan(s: String, at: Int): Int
+  ret at < 0 ? -1 : _u32At(s, at) == 101010256 ? at : _eocdScan(s, at - 1)
 
-
-fun readZip(s)
-  let eocd = findEocd(s)
+fun readZip(s: String): ZipResult
+  let eocd = _findEocd(s)
   if eocd < 0
     ret ZipErr("not a zip archive: no end-of-central-directory record")
-  let count = u16At(s, eocd + 10)
-  let start = u32At(s, eocd + 16)
+  let count = _u16At(s, eocd + 10)
+  let start = _u32At(s, eocd + 16)
   if count < 0 || start < 0 || start > length(s)
     ret ZipErr("malformed end-of-central-directory record")
-  ret centralWalk(s, start, count, List())
+  ret _centralWalk(s, start, count, List())
 
-fun [tail] centralWalk(s, at, left,
-                       b): ZipResult
+fun [tail] _centralWalk(s: String, at: Int, left: Int, b: List<ZipEntry>): ZipResult
   if left <= 0
     ret ZipOk(b)
-  if u32At(s, at) != 33639248
+  if _u32At(s, at) != 33639248
     ret ZipErr("malformed central directory header")
-  let method = u16At(s, at + 10)
-  let nameLen = u16At(s, at + 28)
-  let extraLen = u16At(s, at + 30)
-  let commentLen = u16At(s, at + 32)
-  let localAt = u32At(s, at + 42)
-  let size = u32At(s, at + 24)
+  let method = _u16At(s, at + 10)
+  let nameLen = _u16At(s, at + 28)
+  let extraLen = _u16At(s, at + 30)
+  let commentLen = _u16At(s, at + 32)
+  let localAt = _u32At(s, at + 42)
+  let size = _u32At(s, at + 24)
   if nameLen < 0 || extraLen < 0 || commentLen < 0 || localAt < 0 || size < 0
     ret ZipErr("truncated central directory header")
   # `slice` CLAMPS, so a name running past the end of the buffer would come
@@ -89,26 +86,24 @@ fun [tail] centralWalk(s, at, left,
     ret ZipErr("truncated central directory header")
   let name = slice(s, at + 46, at + 46 + nameLen)
   if method != 0
-    ret ZipErr("entry \"" + name
-        + "\" is compressed; .yl archives must be written with ZIP_STORED")
-  ret match(storedBody(s, localAt, size))
-    (body: String) => centralWalk(s, at + 46 + nameLen + extraLen + commentLen,
-                                  left - 1, append(b, ZipEntry(name, body)))
-    ()             => ZipErr("entry \"" + name
-                                           + "\" has a malformed local header")
+    ret ZipErr($"entry \"{name}\" is compressed; .yl archives must be written with ZIP_STORED")
+  ret match(_storedBody(s, localAt, size))
+    (body: String) => _centralWalk(
+        s, at + 46 + nameLen + extraLen + commentLen, left - 1, append(b, ZipEntry(name, body)))
+    () => ZipErr($"entry \"{name}\" has a malformed local header")
 
 # The local header repeats the name and carries its OWN extra-field length,
 # which routinely differs from the central directory's — the data offset must
 # be computed from the local header, not from the central one.
-fun storedBody(s, localAt, size)
-  if u32At(s, localAt) != 67324752
+fun _storedBody(s: String, localAt: Int, size: Int): None|String
+  if _u32At(s, localAt) != 67324752
     ret None
-  let nameLen = u16At(s, localAt + 26)
-  let extraLen = u16At(s, localAt + 28)
+  let nameLen = _u16At(s, localAt + 26)
+  let extraLen = _u16At(s, localAt + 28)
   if nameLen < 0 || extraLen < 0
     ret None
   let from = localAt + 30 + nameLen + extraLen
   ret from < 0 || from + size > length(s) ? None : slice(s, from, from + size)
 
-
-fun zipFind(entries: List<ZipEntry>, name: String) => firstWhere(entries, (e) => e.zipName == name)
+fun zipFind(entries: List<ZipEntry>, name: String): None|ZipEntry
+  ret firstWhere(entries, (e) => e.zipName == name)

@@ -7,134 +7,134 @@
 # predecessors exactly match its sources. __entrypoint__ is hand-built and
 # skipped. Python RAISES SSAValidationError; the port returns the violation
 # strings — the driver decides how to die.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::SsaValidate
 
 import System
 import System::Containers
 
-import Bootstrap::Ir
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
 
+# Validate every function; `ssa = false` (used after phi_removal) skips the
+# single-definition and Phi-shape checks.
+fun ssaValidate(functions: List<CgFunction>, ssa: Bool): List<String>
+  fun validateFunction(function: CgFunction): List<String>
+    if function.fnName == "__entrypoint__"
+      ret List()
+    # After phi_removal the IR is deliberately not single-assignment (edge
+    # moves and coalesced phi webs multi-define); the final validation checks
+    # control flow and termination only.
+    ret ssa ? concat(_singleDefinition(function), concat(_phiWellFormed(function), _allPathsReturn(function)))
+        : _allPathsReturn(function)
 
+  ret fold(functions, List<String>(), (errors, function) => concat(errors, validateFunction(function)))
 
-fun ssaValidate(fns: List<CgFunction>, ssa)
-  ret fold(fns, List(), (acc, f) => concat(acc, ssavFn(f, ssa)))
-
-fun ssavFn(f: CgFunction, ssa)
-  if f.fnName == "__entrypoint__"
-    ret List()
-  # After phi_removal the IR is deliberately not single-assignment; the final
-  # validation checks control flow and termination only.
-  ret ssa
-    ? concat(ssavSingleDefinition(f), concat(ssavPhiWellFormed(f), ssavAllPathsReturn(f)))
-    : ssavAllPathsReturn(f)
 
 # ── single definition ────────────────────────────────────────────────────────
 
-# Async-lowering reuses fixed scratch slots across call sites — deliberate
-# multi-write.
-fun ssavIsScratchSlot(name) => startsWith(name, "$sv_") || startsWith(name, "$wrap$")
-    || startsWith(name, "$sm_wrap$") || startsWith(name, "$musttail$ret$")
-    || name == "$state" || name == "$completed_task"
+fun _singleDefinition(function: CgFunction): List<String>
+  # Async-lowering reuses fixed scratch slots across call sites: they
+  # deliberately violate the single-definition rule.
+  fun isScratchSlot(name: String): Bool
+    ret startsWith(name, "$sv_")
+        || startsWith(name, "$wrap$")
+        || startsWith(name, "$sm_wrap$")
+        || startsWith(name, "$musttail$ret$")
+        || name == "$state"
+        || name == "$completed_task"
 
-# A Move from a type-appropriate zero is a GC-safety / state-machine
-# pre-initialisation — logically a declaration, not a redefinition.
-fun ssavIsZeroInit(op) => match(op)
-  (m: OpMove) => ssavIsZeroSource(m.moveSource)
-  (o: Op)     => false
+  # A Move from a type-appropriate zero is a GC-safety / state-machine
+  # pre-initialisation — logically a declaration, not a redefinition.
+  fun isZeroInit(op: Op): Bool
+    ret match(op)
+      (:OpMove(moveSource = :RpNullPointer|RpZeroOf)) => true
+      (:OpMove(moveSource = :RpInteger(value = *0))) => true
+      (:OpMove(moveSource = :RpFloat(value = *0.0))) => true
+      () => false
 
-fun ssavIsZeroSource(src) => match(src)
-  (np: RpNullPointer) => true
-  (z: RpZeroOf)       => true
-  (i: RpInteger)      => i.value == 0
-  (f: RpFloat)        => f.value == 0.0
-  (o: RParam)         => false
+  # Each parameter is defined once, on entry; each op defines what it writes.
+  fun writeCounts(): Dict<String, Int>
+    ret fold(
+        function.fnOps,
+        fold(
+            structFieldsOrEmpty(function.fnParams), Dict<String, Int>(),
+            (counts, param) => put(counts, param.fieldName, 1)),
+        (counts, op) => isZeroInit(op) ? counts : fold(opGetLiveVars(op).writes, counts, countLocal))
 
-# Each parameter is defined once, on entry; each op defines what it writes.
-fun ssavCollectWriteCounts(f: CgFunction): Dict<String, Int>
-  let fromParams = fold(cgFieldsOfOrEmpty(f.fnParams), Dict(),
-                        (acc, fld) => put(acc, fld.fieldName, 1))
-  ret fold(f.fnOps, fromParams, ssavCountOp)
+  fun countLocal(counts: Dict<String, Int>, target: RParam): Dict<String, Int>
+    ret match(target)
+      (local: RpStackVar) => bumpCount(counts, local.name)
+      () => counts
 
-fun ssavCountOp(acc: Dict<String, Int>, op): Dict<String, Int> => ssavIsZeroInit(op)
-  ? acc
-  : fold(opGetLiveVars(op).writes, acc, ssavCountTarget)
+  # Each defined name -> the position of its first definition: parameters
+  # first, then the ops' writes in order.
+  fun firstDefinitions(): Dict<String, Int>
+    fun first(at: Dict<String, Int>, name: String, position: Int): Dict<String, Int>
+      ret contains(at, name) ? at : put(at, name, position)
 
-fun ssavCountTarget(acc: Dict<String, Int>, target): Dict<String, Int> => match(target)
-  (sv: RpStackVar) => sdBump(acc, sv.name)
-  (o: RParam)       => acc
+    fun firstLocal(at: Dict<String, Int>, written: RParam, position: Int): Dict<String, Int>
+      ret match(written)
+        (local: RpStackVar) => first(at, local.name, position)
+        () => at
 
-fun ssavSingleDefinition(f: CgFunction): List<String>
-  let counts = ssavCollectWriteCounts(f)
-  let multi = filter(keys(counts), (name) => ssavCount(counts, name) > 1 && !ssavIsScratchSlot(name))
-  if isEmpty(multi)
+    let fromParams = fold(
+        structFieldsOrEmpty(function.fnParams), (at = Dict<String, Int>(), position = 0),
+        (acc, param) => (at = first(acc.at, param.fieldName, acc.position), position = acc.position + 1))
+    ret fold(
+        function.fnOps, fromParams,
+        (acc, op) => (
+            at = fold(opGetLiveVars(op).writes, acc.at, (at, written) => firstLocal(at, written, acc.position)),
+            position = acc.position + 1)).at
+
+  let counts = writeCounts()
+  let multiple = filter(keys(counts), (name) => countOf(counts, name) > 1 && !isScratchSlot(name))
+  if isEmpty(multiple)
     ret List()
   # In order of first definition, as Python reports its dict.
-  let first = ssavFirstDefinitions(f)
-  let violations = sortBy(multi, (x, y) => ssavCount(first, x) < ssavCount(first, y))
-  ret list1(f.fnName + ": SSA single-definition invariant violated: "
-            + join(map(violations, (name) => name + " defined " + String(ssavCount(counts, name)) + " times"), "; "))
+  let firsts = firstDefinitions()
+  ret sortBy(multiple, (x, y) => countOf(firsts, x) < countOf(firsts, y))
+      |> (violations) => map(violations, (name) => $"{name} defined {countOf(counts, name)} times")
+      |> (details) => listOf($"{function.fnName}: SSA single-definition invariant violated: {join(details, "; ")}")
 
-fun ssavCount(counts: Dict<String, Int>, name: String): Int => get(counts, name) ?? 0
-
-# Each defined name -> the position of its first definition: parameters
-# first, then the ops' writes in order.
-fun ssavFirstDefinitions(f: CgFunction): Dict<String, Int>
-  let fromParams = fold(cgFieldsOfOrEmpty(f.fnParams), (Dict(), 0),
-                        (acc: (at: Dict<String, Int>, n: Int), fld) => (ssavFirstAt(acc.at, fld.fieldName, acc.n), acc.n + 1))
-  ret fold(f.fnOps, fromParams,
-           (acc: (at: Dict<String, Int>, n: Int), op) =>
-             (fold(opGetLiveVars(op).writes, acc.at, (d, w) => ssavFirstAtVar(d, w, acc.n)), acc.n + 1)).at
-
-fun ssavFirstAtVar(at: Dict<String, Int>, w, n: Int): Dict<String, Int> => match(w)
-  (sv: RpStackVar) => ssavFirstAt(at, sv.name, n)
-  (o: RParam)      => at
-
-fun ssavFirstAt(at: Dict<String, Int>, name: String, n: Int): Dict<String, Int>
-  ret contains(at, name) ? at : put(at, name, n)
 
 # ── all paths return ─────────────────────────────────────────────────────────
 
 # No path may fall off the end of the function: its last op must not fall
 # through. A function with no ops is an extern declaration.
-fun ssavAllPathsReturn(f: CgFunction): List<String> => match(lastOp(f.fnOps))
-  (op: Op) => opFallsThrough(op)
-    ? list1(f.fnName + ": function does not end in a terminator op — control would fall off the end")
-    : List()
-  ()        => List()
+fun _allPathsReturn(function: CgFunction): List<String>
+  ret match(lastOf(function.fnOps))
+    (last: Op) if fallsThrough(last) => listOf(
+        $"{function.fnName}: function does not end in a terminator op — control would fall off the end")
+    () => List()
+
 
 # ── Phi well-formedness ──────────────────────────────────────────────────────
 
 # Walk ops tracking the current label and whether we are still in its Phi
 # region (Labels open one; any non-Phi op closes it).
-fun ssavPhiWellFormed(f: CgFunction): List<String>
-  let preds = cgBlockPredecessors(f)
-  let p0 = cgPullOp(arrayStream(f.fnOps))
-  ret ssavPhiLoop(p0.op, p0.stream, preds, f.fnName, "", false, List())
+fun _phiWellFormed(function: CgFunction): List<String>
+  let predecessors = blockPredecessors(function)
 
-fun [tail] ssavPhiLoop(cur: Op|None, st: ArrayStream<Op>, preds: List<PredEntry>, fname,
-                       current, inRegion, acc: List<String>): List<String>
-  if cur is None
-    ret acc
-  let op = forceOp(cur)
-  let p = cgPullOp(st)
-  ret match(op)
-    (lb: OpLabel) => ssavPhiLoop(p.op, p.stream, preds, fname, lb.labelName, true, acc)
-    (ph: OpPhi)   => ssavPhiLoop(p.op, p.stream, preds, fname, current, inRegion,
-                                 concat(acc, ssavPhiCheck(ph, preds, fname, current, inRegion)))
-    (o: Op)       => ssavPhiLoop(p.op, p.stream, preds, fname, current, false, acc)
+  fun check(phi: OpPhi, current: String, inRegion: Bool): List<String>
+    if !inRegion || length(current) == 0
+      ret listOf($"{function.fnName}: Phi appears outside the Phi region of any block")
+    let expected = filter(get(predecessors, current) ?? Set<String>(), (label) => length(label) > 0)
+    let sources = map(phi.phiSources, (source) => source.sourceLabel)
+    let missing = filter(expected, (label) => !contains(sources, label))
+    let extra = filter(sources, (label) => !contains(expected, label))
+    ret isEmpty(missing) && isEmpty(extra) ? List()
+        : listOf(
+            $"{function.fnName}: Phi @ {current} has mismatched sources; missing: [{join(sort(missing), ", ")}]; extra: [{join(sort(extra), ", ")}]")
 
-fun ssavPhiCheck(ph: OpPhi, preds: List<PredEntry>, fname,
-                 current, inRegion): List<String>
-  if !inRegion || length(current) == 0
-    ret list1(fname + ": Phi appears outside the Phi region of any block")
-  let expected = filter(predsOf(preds, current), (s2) => length(s2) > 0)
-  let sources = map(ph.phiSources, (s2) => s2.sourceLabel)
-  let missing = filter(expected, (s2) => !contains(sources, s2))
-  let extra = filter(sources, (s2) => !contains(expected, s2))
-  ret isEmpty(missing) && isEmpty(extra)
-    ? List()
-    : list1(fname + ": Phi @ " + current + " has mismatched sources; missing: ["
-            + join(sort(missing), ", ") + "]; extra: ["
-            + join(sort(extra), ", ") + "]")
+  ret fold(
+      function.fnOps, (current = "", inRegion = false, errors = List<String>()),
+      (acc, op) => match(op)
+        (label: OpLabel) => (current = label.labelName, inRegion = true, errors = acc.errors)
+        (phi: OpPhi) => (
+            current = acc.current, inRegion = acc.inRegion,
+            errors = concat(acc.errors, check(phi, acc.current, acc.inRegion)))
+        () => (current = acc.current, inRegion = false, errors = acc.errors)).errors

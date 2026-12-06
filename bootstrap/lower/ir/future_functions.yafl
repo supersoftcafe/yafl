@@ -8,39 +8,41 @@
 # is not accepting, future_yield answers None at once and the body runs in
 # place. The inliners leave [future] functions alone (fnFuture): inlined, the
 # yield would hand the rest of the CALLER to the worker instead.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::FutureFunctions
 
 import System
 import System::Containers
 
-import Bootstrap::Codegen
-import Bootstrap::Ir
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
+# The runtime function every [future] body opens with (Python's YIELD).
+let futureYield = "future_yield"
+let _none = CgStruct(List())
+let _register = "$future_yield"
 
-
-fun futureYield() => "future_yield"
-
-fun fyNone() => CgStruct(List())
-
-fun fyRegister() => "$future_yield"
-
-fun fyYieldFunction() => CgFunction(futureYield(),
-                                    CgStruct(list1(CgField("this", CgDataPointer(false)))),
-                                    fyNone(), CgStruct(List()), Array<Op>(),
-                                    futureYield(), futureYield(), false, false, false, InlineAuto())
-
-fun fyWithEntryYield(f: CgFunction)
-  let call = OpCall(Dict(), RpGlobalFunction(futureYield(), None, false, futureYield(), true, false),
-                    RpNewStruct(List()), RpStackVar(fyNone(), fyRegister()),
-                    false, true, None)
-  ret cgFunctionWith(f, pushAll<Op>(arrayOf<Op>(call), f.fnOps),
-        CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), list1(CgField(fyRegister(), fyNone())))))
+# The runtime function's declaration: foreign, taking only `this`.
+let _yieldFunction = CgFunction(
+    futureYield, CgStruct(listOf(CgField("this", CgDataPointer(false)))), _none, CgStruct(List()), Array<Op>(),
+    futureYield, futureYield, false, false, false, InlineAuto())
 
 # Open every [future] function with the call to future_yield, and declare the
 # runtime function when any does.
-fun addFutureEntries(a: CgApp): CgApp
-  if !any(appFunctions(a), (f) => f.fnFuture)
-    ret a
-  let a2 = appWithFunctions(a, powerMap(appFunctions(a), (f) => f.fnFuture ? fyWithEntryYield(f) : f))
-  ret appHasFunction(a2, futureYield()) ? a2 : appPutFunction(a2, fyYieldFunction())
+fun addFutureEntries(app: CgApp): CgApp
+  fun withEntryYield(function: CgFunction): CgFunction
+    let call = OpCall(
+        Dict(), RpGlobalFunction(futureYield, None, false, futureYield, true, false), RpNewStruct(List()),
+        RpStackVar(_none, _register), false, true, None)
+    ret with function(
+        fnOps = pushAll<Op>(arrayOf<Op>(call), function.fnOps),
+        fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), listOf(CgField(_register, _none)))))
+
+  if !any(appFunctions(app), (function) => function.fnFuture)
+    ret app
+  let entered = appWithFunctions(
+      app, powerMap(appFunctions(app), (function) => function.fnFuture ? withEntryYield(function) : function))
+  ret appHasFunction(entered, futureYield) ? entered : appPutFunction(entered, _yieldFunction)

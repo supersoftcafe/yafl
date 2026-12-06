@@ -1,372 +1,303 @@
-# bootstrap/create_c_code.yafl — the C-emission driver, ported from
-# compiler.py __create_c_code + __create_entry_point + __ensure_lazy_machinery
-# and lowering/unions.py collect_discriminator_ids. The -O0 pass chain runs in
-# the pinned order; the O1+ blocks port later. Python raises on validation
-# failures; the port returns them.
-namespace Bootstrap::Codegen
+# compiler.py's C half: __create_c_code, __create_entry_point and
+# __ensure_lazy_machinery. The passes run in Python's order; where Python
+# raises on a failed validation, the port returns the errors.
+namespace Bootstrap::Codegen::CreateCCode
 
 import System
 import System::Containers
 import System::Log
 
-import Bootstrap::Ast
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Lower::Ir
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::Gen
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ast::ComplexEnums
+import Bootstrap::Lower::Ast::LazyThunks
+import Bootstrap::Lower::Ir::AsyncLower
+import Bootstrap::Lower::Ir::BoundsElim
+import Bootstrap::Lower::Ir::BranchThreading
+import Bootstrap::Lower::Ir::Canonicalise
+import Bootstrap::Lower::Ir::Cleanup
+import Bootstrap::Lower::Ir::ConstantBranches
+import Bootstrap::Lower::Ir::CopyPropagation
+import Bootstrap::Lower::Ir::DeadStores
+import Bootstrap::Lower::Ir::DeferAwaits
+import Bootstrap::Lower::Ir::DiscriminatorFolding
+import Bootstrap::Lower::Ir::EagerGlobals
+import Bootstrap::Lower::Ir::FastStores
+import Bootstrap::Lower::Ir::FutureFunctions
+import Bootstrap::Lower::Ir::GlobalFuncs
+import Bootstrap::Lower::Ir::Inlining
+import Bootstrap::Lower::Ir::KnownTags
+import Bootstrap::Lower::Ir::LiteralDiscovery
+import Bootstrap::Lower::Ir::PhiRemoval
+import Bootstrap::Lower::Ir::PinnableReads
+import Bootstrap::Lower::Ir::RepresentationDedup
+import Bootstrap::Lower::Ir::Sroa
+import Bootstrap::Lower::Ir::SsaValidate
+import Bootstrap::Lower::Ir::StackPromotion
+import Bootstrap::Lower::Ir::StaticInit
+import Bootstrap::Lower::Ir::StringConcat
+import Bootstrap::Lower::Ir::StructFolding
+import Bootstrap::Lower::Ir::SyncInference
+import Bootstrap::Lower::Ir::Trim
+import Bootstrap::Lower::Ir::UninitCheck
+import Bootstrap::Lower::Ir::VtableTrim
+import Bootstrap::Nodes::Expression::Access
+import Bootstrap::Nodes::Statement::ClassDef
+import Bootstrap::Nodes::Statement::Function
+import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Nodes::Statement::Types
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Generate
 
-
-
-# ── discriminator ids (lowering/unions.py) ───────────────────────────────────
-
-# Globally unique ids for every union variant (keyed by uid, encounter order
-# over the bottom-up tree walk) and complex-enum leaves FIRST (keyed
-# enumleaf(<leaf object name>), root statements in statement order). Ids start
-# at 1: 0 is the vtable default, "never dispatched on".
-class [final] DiscAcc(daIds: Dict<String, Int>, daN: Int)
-
-fun collectDiscriminatorIds(statements: List<PStmt>)
-  let breakers = computeBreakers(statements)
-  let leaves = fold(statements, DiscAcc(Dict(), 0),
-                    (a, st) => discEnumLeaves(a, st, breakers))
-  ret foldAllSpecs(statements, discSpec, leaves).daIds
-
-fun discAssign(acc, uid2)
-  if length(uid2) == 0
-    ret acc
-  ret match(get(acc.daIds, uid2))
-    (i: Int) => acc
-    ()        => DiscAcc(put(acc.daIds, uid2, acc.daN + 1), acc.daN + 1)
-
-fun discEnumLeaves(acc, st,
-                   breakers: List<String>) => match(st)
-  (e2: PsEnum) => discEnumRoot(acc, e2, breakers)
-  (o: PStmt)   => acc
-
-fun discEnumRoot(acc, e2: PsEnum,
-                 breakers: List<String>)
-  if !enumIsRootStmt(e2)
-    ret acc
-  ret match(asEnumVariant(e2.eSpec))
-    (sp: SEnum) if contains(breakers, sp.seRoot) =>
-        fold(sp.seAllLeaves, acc, (a, leaf) => discAssign(a, "enumleaf(" + enumLeafObjectName(e2.eName, leaf) + ")"))
-    ()           => acc
-
-fun discSpec(acc, sp) => match(sp)
-  (cm: SCombination) => fold(cm.scTypes, acc, (a, v) => discAssign(a, uid(v)))
-  (o: Spec)          => acc
-
-# ── the entry point (__create_entry_point) ───────────────────────────────────
-
-fun createEntryPoint(mainName): CgFunction
-  let svResult = RpStackVar(CgDataPointer(false), "result")
-  let svDiscard = RpStackVar(CgDataPointer(false), "$sv_discard")
-  let continuation = RpStackVar(CgFuncPointer(false, false), "$continuation")
-  let isTask = RpRuntimeInvoke("PTR_IS_TASK",
-                               RpNewStruct(list1(RpNamedValue("p", svResult))), CgInt(32))
-  let unlikelyChk = RpRuntimeInvoke("UNLIKELY",
-                                    RpNewStruct(list1(RpNamedValue("x", isTask))), CgInt(32))
-  let untag = RpRuntimeInvoke("TASK_UNTAG",
-                              RpNewStruct(list1(RpNamedValue("p", svResult))), CgDataPointer(false))
-  let onComplete = RpRuntimeInvoke("task_on_complete",
-                                   RpNewStruct(list2(RpNamedValue("task", untag),
-                                                     RpNamedValue("cb", continuation))),
-                                   CgDataPointer(false))
-  let ops = pushAll<Op>(arrayOf5<Op>(
-      OpCall(Dict(), RpGlobalFunction(mainName, None, false, None, false, false),
-             RpNewStruct(List()), svResult, false, false, None),
-      OpJumpIf(Dict(), "$async_entry", unlikelyChk, false),
-      # Sync path: invoke the completion callback with main's result.
-      OpCall(Dict(), continuation, RpNewStruct(list1(RpNamedValue("result", svResult))),
-             None, false, false, None),
-      OpReturnVoid(Dict()),
-      # Async path: register the continuation as task callback.
-      OpLabel(Dict(), "$async_entry")),
-    arrayOf<Op>(OpMove(Dict(), svDiscard, onComplete, true),
-                OpReturnVoid(Dict())))
-  ret CgFunction("__entrypoint__",
-                 CgStruct(list2(CgField("this", CgDataPointer(false)),
-                                CgField("$continuation", CgFuncPointer(false, false)))),
-                 CgVoid(),
-                 CgStruct(list2(CgField("result", CgDataPointer(false)),
-                                CgField("$sv_discard", CgDataPointer(false)))),
-                 ops, "", None, false, false, true, InlineAuto())
-
-# ── lazy machinery (ensure) ──────────────────────────────────────────────────
-
-# Python reverses Lazy$<mangle> names via a mutable registry; the port derives
-# the (type) set directly from the deferred-init lets (top-level and in
-# bodies), where the type is known — same machinery, pure plumbing.
-fun collectLazyTypes(statements: List<PStmt>, r)
-  let out = foldStmts(statements,
-                      (acc, st) => lazyTypeOf(acc, st, r),
-                      foldNoExprLT, LazyTypes(List(), Dict()))
-  ret out.ltList
-
-# First-seen-order distinct types + the mangled names already seen: the
-# dedup keys on irMangle ONCE per candidate (Python dedups Lazy$<mangle>
-# names in a set). The old pairwise `any(acc, irMangle(x) == irMangle(t2))`
-# re-hashed every nested struct per comparison — quadratic SHA1, ~42s of a
-# self-compile.
-class [final] LazyTypes(ltList: List<CgType>, ltSeen: Dict<String, Bool>)
-
-fun foldNoExprLT(acc, x: PExpr): LazyTypes => acc
-
-fun lazyTypeOf(acc, st, r) => match(st)
-  (l: PsLet) => isDeferredInit(l) && !isNoneSpec2(l.lType)
-    ? lazyTypeAdd(acc, specGenerateOpt(l.lType, r))
-    : acc
-  (o: PStmt) => acc
-
-fun isNoneSpec2(sp: Spec|None) => match(sp)
-  (s2: Spec) => false
-  ()          => true
-
-fun lazyTypeAdd(acc, t2)
-  let m2 = irMangle(t2)
-  ret contains(acc.ltSeen, m2)
-    ? acc
-    : LazyTypes(append(acc.ltList, t2),
-                put(acc.ltSeen, m2, true))
-
-fun ensureLazyMachinery(a, types2: List<CgType>) => fold(types2, a, ensureLazyOne)
-
-fun ensureLazyOne(a, t2)
-  if appHasObject(a, stubClassName(t2))
-    ret a
-  let m = lazyMachinery(t2)
-  let withObjs = fold(m.lmObjects, a, alPutIfAbsent)
-  ret fold(m.lmFunctions, withObjs, (a2, f) =>
-        appHasFunction(a2, f.fnName) ? a2 : appPutFunction(a2, f))
-
-# ── the driver ───────────────────────────────────────────────────────────────
-
-class [final] CreateCOut(ccParts: List<String>, ccErrors: List<String>)
-
-fun createCCode(statements, mainName, optLevel,
-                profile, headers: List<String>, inl: OptimiserOpts): CreateCOut
-  let discs = collectDiscriminatorIds(statements)
-  let breakers: List<String> = computeBreakers(statements)
-  # Per-leaf value-struct-threshold analysis (the enum-encoding principle):
-  # computed once for the codegen root, the only resolver that answers
-  # isBoxedLeaf (mirrors Python ResolverRoot's lazy is_boxed_leaf).
-  let boxedLeaves = computeBoxedLeaves(statements, breakers)
-  let st = buildStatements(statements)
-  # Codegen compiles no enum, so it never asks the derived-equality analysis.
-  let r = RRoot((root) => contains(breakers, root), (name) => false,
-                st, discs, optLevel,
-                None, boxedLeaves, mergedMembersTable(st))
-  let a2 = timed("codegen", "ir_build", () => ccBuildIr(statements, mainName, r))
-  # SSA + control-flow + Phi validation right after AST lowering.
-  let v1 = timed("codegen", "ssa_validate.1", () => ssaValidate(appFunctions(a2), true))
-  if !isEmpty(v1)
-    ret CreateCOut(List(), v1)
-  let a3 = timed("codegen", "trim+devirt", () => discoverGlobalFunctionCalls(makeGlobalsEager(removedUnusedStuff(a2))))
-  # -O2: bounded small-function inline fixpoint; -O3 adds [inline(always)]
-  # (compiler.py's optimization_level >= 2 block; the shape compare mirrors
-  # Python's tuple exactly).
-  # Under --profile the IR inliner is disabled (compiler.py's `and not
-  # profile` gate): its rounds are the only passes that ERASE whole functions, and
-  # a profile must attribute counts and time to the functions the source
-  # declares. The AST inliner still runs — see compiler.py's comment.
-  let a3t = optLevel > 0 ? trimUnusedVtableSlots(a3) : a3
-  let a3a = optLevel >= 2 && !profile
-    ? ccO2Fixpoint(a3t, 0, None, optLevel >= 3, inl.opThreshold)
-    : a3t
-  let a3b = optLevel > 0 ? ccO1Block(a3a, inl) : a3a
-  let a7 = timed("codegen", "staticinit", () => resolveFlatStructGlobalInits(a3b))
-    |> (a4) => timed("codegen", "sync_inference", () => inferSync(a4))
-    |> (a5) => timed("codegen", "fold_fixpoint", () => ccFold(a5, optLevel))
-    # Space correctness, every -O level (see sroa.yafl).
-    |> (a6) => timed("codegen", "sroa", () => splitProjectedAggregates(a6))
-    # A call that may suspend is awaited where its result is used (see
-    # defer_awaits.yafl). In SSA: a join is a Phi, and every copy or field
-    # read of a pending value names the one value its root was given.
-    |> (a6b) => timed("codegen", "defer_awaits", () => deferAwaits(a6b))
-  # Validate the SSA form every stage since AST lowering has relied on,
-  # before leaving it.
-  let vPrePhi = ssaValidate(appFunctions(a7), true)
-  if !isEmpty(vPrePhi)
-    ret CreateCOut(List(), vPrePhi)
-  let a9 = timed("codegen", "phi_removal", () => removePhis(a7))
-    |> (a8) => (optLevel >= 1 ? promoteToStack(a8) : a8)
-    |> (a8b) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(a8b)))
-    # Reads of a [pinnable] object follow relocation first: it is immutable
-    # except inside a late pin, so a pointer taken before a relocation would
-    # see the pre-write copy. Last, so every RpObjectField the pipeline can
-    # produce is already in place.
-    |> (a9pre) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(a9pre))
-    # Barrier elision, last of all: a store into an object that no safe point
-    # has been able to reach since its own allocation owes neither SATB
-    # shading nor a relocation resolve. Here because async lowering emits the
-    # biggest population of such stores, and because every RpObjectField must
-    # already be in its final shape — including the pinnable wraps above,
-    # which is what keeps [pinnable] objects out of the pass for free.
-    |> (a9pin) => timed("codegen", "fast_stores", () => markFastStores(a9pin, optLevel >= 1))
-    # Positional object field names, then the one per-function cleanup chain
-    # (emission no longer runs it), so the merge below finds more equal code.
-    |> (a9fast) => timed("codegen", "canonicalise", () => canonicaliseApp(a9fast, profile))
-    |> (a9canon) => timed("codegen", "cleanup", () => cleanupApp(a9canon))
-    # Merge entities with identical representation (one instantiation's code
-    # under another's names). Last, so every function was optimised alone.
-    |> (a9clean) => timed("codegen", "representation_dedup", () => mergeIdenticalRepresentations(a9clean, profile))
-  let v2 = timed("codegen", "uninit_check", () => checkApplication(a9))
-  if !isEmpty(v2)
-    ret CreateCOut(List(), v2)
-  let v3 = timed("codegen", "ssa_validate.2", () => ssaValidate(appFunctions(a9), false))
-  if !isEmpty(v3)
-    ret CreateCOut(List(), v3)
-  let v4 = ccValidateEntrypoint(a9)
-  if !isEmpty(v4)
-    ret CreateCOut(List(), v4)
-  let parts = timed("codegen", "gen_application", () => genApplication(a9, headers, profile))
-  ret CreateCOut(parts, List())
-
-# The IR as AST lowering builds it: every statement, the entry point, the
-# lazy machinery the program's [lazy]/[future] value types need, and the
-# entry yield of every [future] function.
-fun ccBuildIr(statements, mainName, r): CgApp
-  let a0 = fold(statements, emptyApp(), (a, st) => ccStmt(a, st, r))
-  let a1 = appPutFunction(a0, createEntryPoint(mainName))
-  ret addFutureEntries(ensureLazyMachinery(a1, collectLazyTypes(statements, r)))
-
-# The pre-async collapse: the full fixpoint at -O1+, one branch-threading and
-# copy-propagation pass at -O0.
-fun ccFold(a: CgApp, optLevel): CgApp
-  ret optLevel >= 1
-    ? ccFoldFixpoint(a, 0, None)
-    : propagateCopies(threadBranches(a))
-
-# ── the -O2/-O3 inline fixpoints ─────────────────────────────────────────────
-# Python compiler.py: `if optimization_level >= 2` — resolve indirect fun_t
-# calls to known targets first (a direct call is what makes the closure
-# inlinable), inline + trim, stop on shape stability; 16-round bound.
-fun [tail] ccO2Fixpoint(a0: CgApp, round2, prev: CgApp|None,
-                        inlineAlways: Bool, cutoff: Int): CgApp
-  if round2 >= 16
-    ret a0
-  let a1 = discoverGlobalFunctionCalls(a0)
-  let a2 = removedUnusedStuff(inlineSmallFunctions(a1, inlineAlways, round2, cutoff))
-  ret ccSameShape(prev, a2)
-    ? a2
-    : ccO2Fixpoint(a2, round2 + 1, a2, inlineAlways, cutoff)
-
-# ── the -O1+ pass blocks ─────────────────────────────────────────────────────
-# Python compiler.py: inside `if optimization_level > 0` — bounds-check
-# elimination, dead-store elimination, four rounds of static-object
-# promotion, dead stores again. (The >=2 inlining block is ccO2Fixpoint
-# above; at -O1 Python skips it too.)
-fun ccO1Block(a0: CgApp, inl: OptimiserOpts): CgApp
-  ret timed("o1", "bounds_elim", () => eliminateProvableBoundsChecks(a0))
-    |> (a1) => timed("o1", "deadstores.1", () => removedUnusedStuff(eliminateDeadStores(a1)))
-    |> (a1b) => ccLiteralsAndStatics(a1b, inl, 0, 0)
-    |> (a3) => timed("o1", "deadstores.2", () => removedUnusedStuff(eliminateDeadStores(a3)))
-
+# The optimiser's knobs, from the command line: the IR inliner's
+# small-function cutoff, in ops (-O2 and up; --inline-threshold), whether
+# literal discovery runs constant calls at compile time (its stage 1, -O1 and
+# up; --no-literal-discovery turns it off, to measure what it costs and buys:
+# stage 2's statics are made either way), and how many operations one such run
+# may take (--literal-step-budget).
+class [final] OptimiserOptions(threshold: Int, literalDiscovery: Bool, stepBudget: Int)
+let optimiserDefaults = OptimiserOptions(cutoffComplexity, true, stepLimit)
 # Literal discovery's bounds (#159, #165, #169): at most four passes of both
 # stages while globals settle; within each, at most eight rounds of stage 1
 # while branches are decided or loops run, then four of stage 2.
-let ccLiteralPassLimit = 4
-let ccLiteralRoundLimit = 8
-let ccStaticRoundLimit = 4
+let _literalPassLimit = 4
+let _literalRoundLimit = 8
+let _staticRoundLimit = 4
 
-# Literal discovery (#159), stage 1: a call whose arguments are literals is run
-# and becomes the constructions of its value — after inlining, so the
+# The C text of the program, or the errors a validation found.
+fun createCCode(statements: List<PStmt>, mainName: String, optimisationLevel: Int, discriminators: Dict<String, Int>,
+    headers: List<String>, profile: Bool, optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
+  fun codegenStatement(app: CgApp, statement: PStmt, resolver: Resolver): CgApp
+    let scoped = scopeResolver(statement, resolver)
+    ret match(statement)
+      (function: PsFun) => appPutFunction(app, funGlobalCodegen(function, scoped))
+      (binding: PsLet) => letGlobalCodegen(binding, scoped)
+          |> (out) => fold(out.lcFunctions, fold(out.lcGlobals, app, appPutGlobal), appPutFunction)
+      (definition: PsClass) => classGlobalCodegen(definition, scoped)
+          |> (out) => fold(out.ccFunctions, appPutObject(app, out.ccObject), appPutFunction)
+      (enumeration: PsEnum) => fold(enumGlobalCodegen(enumeration, scoped), app, appPutObject)
+      (:PsTypealias|PsImport|PsNamespace) => app
+      # Unreachable: the top level holds declarations only.
+      (:PStmt) => app
+
+  let breakers = computeBreakers(statements)
+  # The per-leaf value-struct threshold (the enum-encoding principle), for
+  # the codegen root: the only resolver that answers isBoxedLeaf.
+  let boxedLeaves = computeBoxedLeaves(statements, breakers)
+  let indexed = buildStatements(statements)
+  # Codegen compiles no enum, so it never asks the derived-equality analysis.
+  let resolver = RRoot(
+      (root) => contains(breakers, root), (_name) => false, indexed, discriminators, optimisationLevel, None,
+      boxedLeaves, mergedMembersTable(indexed))
+  # [future] functions open with the runtime's future_yield.
+  let built = timed(
+      "codegen", "ir_build",
+      () => fold(statements, emptyApp, (app, statement) => codegenStatement(app, statement, resolver)))
+      |> (app) => appPutFunction(app, _createEntryPoint(mainName))
+      |> (app) => _ensureLazyMachinery(app, statements, resolver)
+      |> (app) => addFutureEntries(app)
+  # SSA, control flow and Phis validated right after AST lowering.
+  let afterLowering = timed("codegen", "ssa_validate.1", () => ssaValidate(appFunctions(built), true))
+  if !isEmpty(afterLowering)
+    ret (parts = List(), errors = afterLowering)
+  let devirtualised = timed(
+      "codegen", "trim+devirt", () => built |> removedUnusedStuff |> makeGlobalsEager |> discoverGlobalFunctionCalls)
+  # -O2 inlines small functions, -O3 also [inline(always)] ones. Under
+  # --profile the IR inliner is off: its rounds are the only passes that
+  # ERASE whole functions, and a profile must attribute counts and time to
+  # the functions the source declares.
+  let optimised = optimisationLevel > 0
+      ? (trimUnusedVtableSlots(devirtualised)
+          |> (app) => (optimisationLevel >= 2 && !profile
+              ? _inlineRounds(app, 0, None, optimisationLevel >= 3, optimiser.threshold)
+              : app)
+          |> (app) => _optimiseLevelOne(app, optimiser))
+      : devirtualised
+  let folded = timed("codegen", "staticinit", () => resolveFlatStructGlobalInits(optimised))
+      |> (app) => timed("codegen", "sync_inference", () => inferSync(app))
+      |> (app) => timed(
+          "codegen", "fold_fixpoint",
+          () => optimisationLevel >= 1 ? _foldRounds(app, 0, None) : propagateCopies(threadBranches(app)))
+      # Space correctness, every -O level (see sroa.yafl).
+      |> (app) => timed("codegen", "sroa", () => splitProjectedAggregates(app))
+      # A call that may suspend is awaited where its result is used (see
+      # defer_awaits.yafl).
+      |> (app) => timed("codegen", "defer_awaits", () => deferAwaits(app))
+  # Leave SSA here; validate the form every stage since AST lowering relied
+  # on first.
+  let beforePhis = ssaValidate(appFunctions(folded), true)
+  if !isEmpty(beforePhis)
+    ret (parts = List(), errors = beforePhis)
+  let lowered = timed("codegen", "phi_removal", () => removePhis(folded))
+      |> (app) => (optimisationLevel >= 1 ? promoteToStack(app) : app)
+      |> (app) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(app)))
+      # Reads of a [pinnable] object follow relocation first: it is immutable
+      # except inside a late pin, so a pointer taken before a relocation would
+      # see the pre-write copy. Last, so every RpObjectField the pipeline can
+      # produce is already in place.
+      |> (app) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(app))
+      # Barrier elision, last of all: a store into an object that no safe point
+      # has been able to reach since its own allocation owes neither SATB
+      # shading nor a relocation resolve. Here because async lowering emits the
+      # most such stores, and because every RpObjectField must already be in
+      # its final shape, the pinnable wraps above included.
+      |> (app) => timed("codegen", "fast_stores", () => markFastStores(app, optimisationLevel >= 1))
+      # Positional object field names, then the one per-function cleanup
+      # chain, so the merge below finds more equal code.
+      |> (app) => timed("codegen", "canonicalise", () => canonicalise(app, profile))
+      |> (app) => timed("codegen", "cleanup", () => cleanFunctions(app))
+      # Merge entities with identical representation (one instantiation's code
+      # under another's names). Last, so every function was optimised alone.
+      |> (app) => timed("codegen", "representation_dedup", () => mergeIdenticalRepresentations(app, profile))
+  let uninitialised = timed("codegen", "uninit_check", () => checkApplication(lowered))
+  if !isEmpty(uninitialised)
+    ret (parts = List(), errors = uninitialised)
+  let validated = timed("codegen", "ssa_validate.2", () => ssaValidate(appFunctions(lowered), false))
+  if !isEmpty(validated)
+    ret (parts = List(), errors = validated)
+  ret timed("codegen", "gen_application", () => genApplication(lowered, headers, profile))
+
+# The function the runtime starts: it calls main and hands main's result,
+# or main's task when it suspended, to the continuation.
+fun _createEntryPoint(mainName: String): CgFunction
+  let result = RpStackVar(CgDataPointer(false), "result")
+  let discard = RpStackVar(CgDataPointer(false), "$sv_discard")
+  let continuation = RpStackVar(CgFuncPointer(false, false), "$continuation")
+  let isTask = RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(listOf(RpNamedValue("p", result))), CgInt(32))
+  let unlikely = RpRuntimeInvoke("UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", isTask))), CgInt(32))
+  let untag = RpRuntimeInvoke("TASK_UNTAG", RpNewStruct(listOf(RpNamedValue("p", result))), CgDataPointer(false))
+  let onComplete = RpRuntimeInvoke(
+      "task_on_complete", RpNewStruct(listOf(RpNamedValue("task", untag), RpNamedValue("cb", continuation))),
+      CgDataPointer(false))
+  let ops = pushAll<Op>(
+      arrayOf<Op>(
+          OpCall(
+              Dict(), RpGlobalFunction(mainName, None, false, None, false, false), RpNewStruct(List()), result, false,
+              false, None), OpJumpIf(Dict(), "$async_entry", unlikely, false),
+          # Sync path: invoke the completion callback with main's result.
+          OpCall(Dict(), continuation, RpNewStruct(listOf(RpNamedValue("result", result))), None, false, false, None),
+          OpReturnVoid(Dict()),
+          # Async path: register the continuation as the task's callback.
+          OpLabel(Dict(), "$async_entry")),
+      arrayOf<Op>(OpMove(Dict(), discard, onComplete, true), OpReturnVoid(Dict())))
+  ret CgFunction(
+      "__entrypoint__",
+      CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false)))),
+      CgVoid(), CgStruct(listOf(CgField("result", CgDataPointer(false)), CgField("$sv_discard", CgDataPointer(false)))),
+      ops, "", None, false, false, true, InlineAuto())
+
+# The stub class, fetch and [future] runner of every type a [lazy] value has.
+# Python finds the Lazy$<mangle> classes the IR references and reverses the
+# names; the port takes the types from the deferred-init lets, where they are
+# known. Each type once, by mangled name, in first-seen order.
+fun _ensureLazyMachinery(app: CgApp, statements: List<PStmt>, resolver: Resolver): CgApp
+  fun lazyType(acc: (types: List<CgType>, seen: Set<String>),
+      statement: PStmt): (types: List<CgType>, seen: Set<String>)
+    ret match(statement)
+      (binding: PsLet(lType = :Spec)) if isDeferredInit(binding) => specGenerateOpt(binding.lType, resolver)
+          |> (valueType) =>
+              contains(acc.seen, irMangle(valueType)) ? acc
+              : (types = append(acc.types, valueType), seen = add(acc.seen, irMangle(valueType)))
+      (:PStmt) => acc
+
+  fun ensure(withMachinery: CgApp, valueType: CgType): CgApp
+    if appHasObject(withMachinery, stubClassName(valueType))
+      ret withMachinery
+    let machinery = lazyMachinery(valueType)
+    ret fold(machinery.objects, withMachinery, appPutObjectIfAbsent)
+        |> (withObjects) => fold(
+            machinery.functions, withObjects,
+            (acc, function) => appHasFunction(acc, function.fnName) ? acc : appPutFunction(acc, function))
+
+  ret foldStmts(
+      statements, lazyType, (acc, _expression: PExpr) => acc, (types = List<CgType>(), seen = Set<String>())).types
+      |> (types) => fold(types, app, ensure)
+
+
+# ── The optimisation rounds ──────────────────────────────────────────────────
+
+# -O2 and up: resolve indirect fun_t calls to their known targets (a direct
+# call is what makes a closure inlinable), inline and trim, until the shape
+# stops changing (16 rounds at most).
+fun [tail] _inlineRounds(app: CgApp, round: Int, previous: CgApp|None, inlineAlways: Bool, cutoff: Int): CgApp
+  if round >= 16
+    ret app
+  let inlined = discoverGlobalFunctionCalls(app)
+      |> (found) => inlineSmallFunctions(found, inlineAlways, round, cutoff)
+      |> (small) => removedUnusedStuff(small)
+  ret _sameShape(previous, inlined) ? inlined : _inlineRounds(inlined, round + 1, inlined, inlineAlways, cutoff)
+
+# -O1 and up: bounds-check elimination, dead stores, literal discovery and
+# static objects, dead stores again.
+fun _optimiseLevelOne(app: CgApp, optimiser: OptimiserOptions): CgApp
+  ret timed("o1", "bounds_elim", () => eliminateProvableBoundsChecks(app))
+      |> (bounded) => timed("o1", "deadstores.1", () => removedUnusedStuff(eliminateDeadStores(bounded)))
+      |> (stored) => _literalPasses(stored, optimiser, 0, 0)
+      |> (literals) => timed("o1", "deadstores.2", () => removedUnusedStuff(eliminateDeadStores(literals)))
+
+# Literal discovery (#159), stage 1: a call whose arguments are literals is
+# run and becomes the constructions of its value, after inlining, so the
 # constants inlining carried into a body count. Stage 2 is the static rounds:
 # a construction of literals becomes a static global, and a global whose
 # initialiser is now a constant settles. A settled global is a constant for
 # every initialiser and call that reads it (#169), so both stages run again
-# while globals settle (at most ccLiteralPassLimit passes).
-fun [tail] ccLiteralsAndStatics(a: CgApp, inl: OptimiserOpts, counter: Int, pass: Int): CgApp
-  let lazy = ldLazyGlobals(a)
-  let a2 = inl.opLiterals ? timed("o1", "literal_calls." + String(pass), () => ccLiteralRounds(a, inl.opStepBudget, 0)) : a
-  let out = timed("o1", "static_rounds." + String(pass), () => ccStaticRounds(a2, 0, counter))
-  ret inl.opLiterals && pass + 1 < ccLiteralPassLimit && ldLazyGlobals(out.app) < lazy
-    ? ccLiteralsAndStatics(out.app, inl, out.counter, pass + 1)
-    : out.app
+# while globals settle. The $si$N counter threads across the passes.
+fun [tail] _literalPasses(app: CgApp, optimiser: OptimiserOptions, counter: Int, pass: Int): CgApp
+  let lazy = lazyGlobals(app)
+  let called = optimiser.literalDiscovery
+      ? timed("o1", $"literal_calls.{pass}", () => _literalRounds(app, optimiser.stepBudget, 0))
+      : app
+  let statics = timed("o1", $"static_rounds.{pass}", () => _staticRounds(called, 0, counter))
+  ret optimiser.literalDiscovery && pass + 1 < _literalPassLimit && lazyGlobals(statics.app) < lazy
+      ? _literalPasses(statics.app, optimiser, statics.counter, pass + 1)
+      : statics.app
 
-# Literal discovery's stage 1, then each branch on a constant it computed
-# decided (#165); that, or a loop it ran leaving its other exits unreached,
-# can make a joined value a constant for another call: so again, until
-# neither happens (eight rounds at most).
-fun [tail] ccLiteralRounds(a: CgApp, budget: Int, round: Int): CgApp
-  let folded = foldLiteralCalls(a, budget)
-  let r = removedUnusedStuff(folded.app)
-    |> (trimmed) => resolveConstantBranches(trimmed)
-  ret (r.decided || folded.looped) && round + 1 < ccLiteralRoundLimit ? ccLiteralRounds(r.app, budget, round + 1) : r.app
+# Stage 1, then each branch on a constant it computed decided (#165): that,
+# or a loop it ran leaving its other exits unreached, can make a joined value
+# a constant for another call, so again until neither happens.
+fun [tail] _literalRounds(app: CgApp, budget: Int, round: Int): CgApp
+  let called = foldLiteralCalls(app, budget)
+  let branches = resolveConstantBranches(removedUnusedStuff(called.app))
+  ret (branches.decided || called.looped) && round + 1 < _literalRoundLimit
+      ? _literalRounds(branches.app, budget, round + 1)
+      : branches.app
 
-# Static init promotion runs FOUR rounds; the $si$N counter threads across
-# rounds AND functions (Python's module-level itertools.count).
-fun [tail] ccStaticRounds(a: CgApp, round2, counter): (app: CgApp, counter: Int)
-  if round2 >= ccStaticRoundLimit
-    ret (app = a, counter = counter)
-  let out = timed("o1", "static_round", () => convertStaticObjectsPass(a, counter))
-  ret ccStaticRounds(out.app, round2 + 1, out.counter)
+fun [tail] _staticRounds(app: CgApp, round: Int, counter: Int): (app: CgApp, counter: Int)
+  if round >= _staticRoundLimit
+    ret (app = app, counter = counter)
+  let out = timed("o1", "static_round", () => convertStaticObjectsPass(app, counter))
+  ret _staticRounds(out.app, round + 1, out.counter)
 
-# The pre-async collapse fixpoint (Python compiler.py `optimization_level >=
-# 1`): branch threading + copy propagation + the known-value folds, to a
-# 16-round bound or SHAPE stability — shape = every function's (name, op
-# count), exactly Python's `tuple((n, len(f.ops)) ...)`.
-fun [tail] ccFoldFixpoint(a0: CgApp, round2,
-                          prev: CgApp|None)
-  if round2 >= 16
-    ret a0
-  let a1 = threadBranches(a0)
-  let a2 = propagateCopies(a1)
-  let a3 = foldStructReads(a2)
-  let a4 = resolveKnownDiscriminators(a3)
-  let a5 = resolveKnownTags(a4)
-  let a6 = flattenStringAppends(a5)
-  # string_accumulation (builder deforestation) is retired: a String value
-  # extends its own head in place (yafllib/str.c).
-  let a7 = eliminateDeadStores(a6)
-  ret ccSameShape(prev, a7) ? a7 : ccFoldFixpoint(a7, round2 + 1, a7)
+# -O1 and up, before async lowering: branch threading, copy propagation and
+# the known-value folds, each unlocking the next, until the shape stops
+# changing (16 rounds at most). Every value deleted here is a slot the state
+# machine never saves across a suspension.
+fun [tail] _foldRounds(app: CgApp, round: Int, previous: CgApp|None): CgApp
+  if round >= 16
+    ret app
+  let folded = threadBranches(app)
+      |> (threaded) => propagateCopies(threaded)
+      |> (propagated) => foldStructReads(propagated)
+      |> (structs) => resolveKnownDiscriminators(structs)
+      |> (discriminators) => resolveKnownTags(discriminators)
+      |> (tags) => flattenStringAppends(tags)
+      |> (strings) => eliminateDeadStores(strings)
+  ret _sameShape(previous, folded) ? folded : _foldRounds(folded, round + 1, folded)
 
-# Structural shape compare against the PREVIOUS round's app — Python
-# compares tuples of (name, len(ops)); equal names plus sameLen op-lists is
-# the identical predicate with no length ever taken (no-length ruling).
-fun ccSameShape(prev: CgApp|None, cur: CgApp) => match(prev)
-  (p: CgApp) => ccFnsSame(appFunctions(p), appFunctions(cur))
-  ()         => false
-
-fun ccFnsSame(a: List<CgFunction>, b: List<CgFunction>)
-  ret eqBy(a, b, (x, y) =>
-        x.fnName == y.fnName && sameLen(x.fnOps, y.fnOps))
-
-fun ccStmt(a, st, r): CgApp
-  let r2 = scopeResolver(st, r)
-  ret match(st)
-    (f: PsFun)   => appPutFunction(a, funGlobalCodegen(f, r2))
-    (l: PsLet)   => ccLet(a, l, r2)
-    (c: PsClass) => ccClass(a, c, r2)
-    (e2: PsEnum) => fold(enumGlobalCodegen(e2, r2), a, appPutObject)
-    (ta: PsTypealias) => a
-    (im: PsImport)    => a
-    (ns: PsNamespace) => a
-    (o: PStmt)   => a   # unreachable: top level holds declarations only
-
-fun ccLet(a: CgApp, l: PsLet, r): CgApp
-  let out = letGlobalCodegen(l, r)
-  let withGlobals = fold(out.lcGlobals, a, appPutGlobal)
-  ret fold(out.lcFunctions, withGlobals, appPutFunction)
-
-fun ccClass(a: CgApp, c, r)
-  let out = classGlobalCodegen(c, r)
-  ret fold(out.ccFunctions, appPutObject2(a, out.ccObject), appPutFunction)
-
-fun appPutObject2(a: CgApp, o) => appPutObject(a, o)
-
-# Python raises ValueError on a malformed __entrypoint__.
-fun ccValidateEntrypoint(a: CgApp) => match(appFunction(a, "__entrypoint__"))
-  (f: CgFunction) => ccEntryShape(f)
-  ()               => list1("A function called '__entrypoint__' is required")
-
-fun ccEntryShape(f: CgFunction): List<String>
-  let paramsOk = eqCgType(f.fnParams,
-                          CgStruct(list2(CgField("this", CgDataPointer(false)),
-                                         CgField("$continuation", CgFuncPointer(false, false)))))
-  let resultOk = alIsVoid(f.fnResult)
-  ret paramsOk && resultOk
-    ? List()
-    : list1("__entrypoint__ has the wrong shape")
+# Python compares tuples of (name, len(ops)): the same names, each with as
+# many ops.
+fun _sameShape(previous: CgApp|None, current: CgApp): Bool
+  ret match(previous)
+    (app: CgApp) => eqBy(
+        appFunctions(app), appFunctions(current), (x, y) => x.fnName == y.fnName && sameLen(x.fnOps, y.fnOps))
+    () => false

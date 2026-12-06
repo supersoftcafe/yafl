@@ -1,176 +1,155 @@
-# bootstrap/literals.yafl — literal decoding ported from parser.py: string
-# escape decoding (_unescape_string incl. \xNN, \uXXXX, \u{...} to UTF-8),
-# integer lexeme decoding (radix prefixes, i8/i16/i32/i64 suffix precision,
-# underscore separators) and the float lexeme's grammar. Errors return the
-# message; the builder turns them into parse errors exactly where parser.py
-# does.
-namespace Bootstrap::Parse
+# parsing/parser.py's literal decoding: string escapes (_unescape_string,
+# with \xNN, \uXXXX and \u{...}), integer lexemes (_decode_int: a radix
+# prefix, an i8/i16/i32/i64 suffix, underscores) and the float lexeme's
+# grammar (_FLOAT_LEXEME). Errors come back as the message; the parser turns
+# them into parse errors where parser.py does.
+namespace Bootstrap::Parse::Literals
 
 import System
 import System::Containers
 
+import Bootstrap::Parse::Tokenizer
 import Bootstrap::StdlibCandidates
 
 
+# ══ Strings ══════════════════════════════════════════════════════════════════
 
-# ── hex helpers ──────────────────────────────────────────────────────────────
+# The decoded text, or the error: uErr "" is success.
+class [final] Unescaped(uText: String, uErr: String)
 
-fun isHexByte(c: Int32) => match(c)
-  (*'0' .. '9' | 'a' .. 'f' | 'A' .. 'F') => true
-  ()                                   => false
+# Python's _STRING_ESCAPES. `\{` opens no slot in an interpolated string;
+# `\}` is accepted too. Both decode in plain strings as well.
+let _stringEscapes = Dict<Int32, String>()
+    |> (escapes) => put(put(put(escapes, 'n', "\n"), 'r', "\r"), 't', "\t")
+    |> (escapes) => put(put(put(escapes, '0', asciiToString(0i32)), '\\', "\\"), '"', "\"")
+    |> (escapes) => put(put(put(escapes, '\'', "'"), '{', "{"), '}', "}")
 
-fun hexVal(c)
+# The body between the quotes, decoded. Beyond the simple escapes, three forms
+# denote a codepoint (encoded to UTF-8): `\xNN` (exactly two hex digits),
+# `\uXXXX` (exactly four) and `\u{…}` (one to six, the full scalar range).
+fun unescapeString(raw: String): Unescaped
+  ret _unescaped(raw, 0, "")
+
+fun [tail] _unescaped(raw: String, at: Int, decoded: String): Unescaped
+  if at >= length(raw)
+    ret Unescaped(decoded, "")
+  let c = byteAt(raw, at)
+  if c != '\\'
+    ret _unescaped(raw, at + 1, decoded + slice(raw, at, at + 1))
+  if at + 1 >= length(raw)
+    ret Unescaped("", "dangling backslash in string literal")
+  let next = byteAt(raw, at + 1)
+  if next == 'x'
+    if at + 4 > length(raw) || !_allHex(raw, at + 2, at + 4)
+      ret Unescaped("", "\\x escape needs exactly two hex digits")
+    ret _unescaped(raw, at + 4, decoded + Char(_hexValue(raw, at + 2, at + 4)))
+  if next == 'u'
+    let braced = at + 2 < length(raw) && byteAt(raw, at + 2) == '{'
+    let close = braced ? findByte(raw, '}', at + 3) : at + 6
+    if braced && close < 0
+      ret Unescaped("", "unterminated \\u{…} escape")
+    let from = braced ? at + 3 : at + 2
+    if braced && (close - from < 1 || close - from > 6 || !_allHex(raw, from, close))
+      ret Unescaped("", "\\u{…} escape needs one to six hex digits")
+    if !braced && (close > length(raw) || !_allHex(raw, from, close))
+      ret Unescaped("", "\\u escape needs exactly four hex digits (or use \\u{…})")
+    let codepoint = _hexValue(raw, from, close)
+    let error = _codepointError(codepoint)
+    if error != ""
+      ret Unescaped("", error)
+    ret _unescaped(raw, braced ? close + 1 : close, decoded + Char(codepoint))
+  ret match(get(_stringEscapes, next))
+    (escaped: String) => _unescaped(raw, at + 2, decoded + escaped)
+    () => Unescaped("", $"unknown string escape: \\{asciiToString(next)}")
+
+# Python's _codepoint_char: a codepoint out of range, or a surrogate, is an
+# error naming it (`f"codepoint U+{cp:X} ..."`); "" when it is a scalar.
+fun _codepointError(codepoint: Int32): String
+  # Uppercase hex, unpadded: Python's `{cp:X}`.
+  fun upperHex(value: Int): String
+    let digit = slice("0123456789ABCDEF", value % 16, value % 16 + 1)
+    ret value < 16 ? digit : upperHex(value / 16) + digit
+
+  if codepoint > 1114111i32
+    ret $"codepoint U+{upperHex(Int(codepoint))} is out of range (max U+10FFFF)"
+  if codepoint >= 55296i32 && codepoint <= 57343i32
+    ret $"codepoint U+{upperHex(Int(codepoint))} is a UTF-16 surrogate, not a scalar value"
+  ret ""
+
+fun [tail] _allHex(text: String, at: Int, stop: Int): Bool
+  ret at >= stop || _isHex(byteAt(text, at)) && _allHex(text, at + 1, stop)
+
+fun _hexValue(text: String, at: Int, stop: Int): Int32
+  ret _hexFrom(text, at, stop, 0i32)
+
+fun [tail] _hexFrom(text: String, at: Int, stop: Int, acc: Int32): Int32
+  ret at >= stop ? acc : _hexFrom(text, at + 1, stop, acc * 16i32 + _digitValue(byteAt(text, at)))
+
+fun _isHex(c: Int32): Bool
+  ret match(c)
+    (*'0' .. '9' | 'a' .. 'f' | 'A' .. 'F') => true
+    () => false
+
+# A hex digit's value (either case).
+fun _digitValue(c: Int32): Int32
   if c <= '9'
     ret c - '0'
   ret c <= 'F' ? c - 'A' + 10i32 : c - 'a' + 10i32
 
-fun [tail] hexSpan(s, at, stop, acc)
-  ret at >= stop ? acc : hexSpan(s, at + 1, stop, acc * 16i32 + hexVal(byteAt(s, at)))
 
-fun [tail] allHex(s, at, stop)
-  ret at >= stop ? true : isHexByte(byteAt(s, at)) && allHex(s, at + 1, stop)
+# ══ Integers ═════════════════════════════════════════════════════════════════
 
-# Codepoint → UTF-8 comes from stdlib Char(Int32); only validity is ours.
-
-fun codepointOk(cp) => cp <= 1114111i32 && !(cp >= 55296i32 && cp <= 57343i32)
-
-# ── string unescape (the body between the quotes) ───────────────────────────
-
-class [final] Unescaped(uText: String, uErr: String)   # uErr "" = success
-
-fun unescape(raw): Unescaped => unescapeLoop(raw, 0, "")
-
-fun [tail] unescapeLoop(raw, i, acc): Unescaped
-  if i >= length(raw)
-    ret Unescaped(acc, "")
-  let c = byteAt(raw, i)
-  if c != '\\'
-    ret unescapeLoop(raw, i + 1, acc + slice(raw, i, i + 1))
-  if i + 1 >= length(raw)
-    ret Unescaped("", "dangling backslash in string literal")
-  let nxt = byteAt(raw, i + 1)
-  if nxt == 'x'
-    if i + 4 > length(raw) || !allHex(raw, i + 2, i + 4)
-      ret Unescaped("", "\\x escape needs exactly two hex digits")
-    ret unescapeLoop(raw, i + 4, acc + Char(hexSpan(raw, i + 2, i + 4, 0i32)))
-  if nxt == 'u'
-    ret unescapeU(raw, i, acc)
-  let simple = simpleEscape(nxt)
-  if simple == ""
-    ret Unescaped("", "unknown string escape: \\" + asciiToString(nxt))
-  ret unescapeLoop(raw, i + 2, acc + (simple == "@0" ? asciiToString(0i32) : simple))
-
-# '\0' produces a NUL byte, which cannot ride a String return marker — encode
-# it as the sentinel "@0" from simpleEscape and expand at the call site above.
-fun simpleEscape(c: Int32): String => match(c)
-  (*'n')  => "\n"
-  (*'r')  => "\r"
-  (*'t')  => "\t"
-  (*'0')  => "@0"
-  (*'\\') => "\\"
-  (*'"')  => "\""
-  (*'\'') => "'"
-  # `\{` opens no slot in an interpolated string; `\}` is accepted too. Both
-  # decode in plain strings as well (parser.py _STRING_ESCAPES).
-  (*'{') => "{"
-  (*'}') => "}"
-  ()     => ""
-
-fun unescapeU(raw, i, acc)
-  if i + 2 < length(raw) && byteAt(raw, i + 2) == '{'
-    let close = findByte(raw, '}', i + 3)
-    if close < 0
-      ret Unescaped("", "unterminated \\u{…} escape")
-    let n = close - (i + 3)
-    if n < 1 || n > 6 || !allHex(raw, i + 3, close)
-      ret Unescaped("", "\\u{…} escape needs one to six hex digits")
-    let cp = hexSpan(raw, i + 3, close, 0i32)
-    ret codepointOk(cp)
-      ? unescapeLoop(raw, close + 1, acc + Char(cp))
-      : Unescaped("", cpError(cp))
-  if i + 6 > length(raw) || !allHex(raw, i + 2, i + 6)
-    ret Unescaped("", "\\u escape needs exactly four hex digits (or use \\u{…})")
-  let cp = hexSpan(raw, i + 2, i + 6, 0i32)
-  ret codepointOk(cp)
-    ? unescapeLoop(raw, i + 6, acc + Char(cp))
-    : Unescaped("", cpError(cp))
-
-# parser.py's _codepoint_char formats the OFFENDING codepoint into the message
-# (`f"codepoint U+{cp:X} ..."`). Message strings are verbatim across the two
-# compilers — the contracts diff diagnostics byte for byte — so the spelling
-# has to include the digits. These two read "codepoint out of range (max
-# 10FFFF)" and "surrogate codepoints are not valid scalars" until the `unesc`
-# contract was finally driven against Python and found them.
-fun cpError(cp) => cp > 1114111i32
-  ? "codepoint U+" + upperHex(Int(cp)) + " is out of range (max U+10FFFF)"
-  : "codepoint U+" + upperHex(Int(cp)) + " is a UTF-16 surrogate, not a scalar value"
-
-# Uppercase hex, unpadded — Python's `{cp:X}`. Same shape as hashes.yafl's
-# b64Char: index the digit alphabet by slice.
-let hexDigits = "0123456789ABCDEF"
-
-fun hexChar(v) => slice(hexDigits, v, v + 1)
-
-fun upperHex(v) => v < 16
-  ? hexChar(v)
-  : upperHex(v / 16) + hexChar(v % 16)
-
-# ── integer lexeme → (value, precision) ─────────────────────────────────────
-# Mirrors __integer(): radix by 0x/0b/0o prefix, i8/i16/i32/i64 suffix sets
-# the precision (0 = bigint), underscores ignored.
-
+# The value and precision (0 = bigint), or the error: ilErr "" is success.
 class [final] IntLex(ilValue: Int, ilPrecision: Int, ilErr: String)
 
-fun decodeInt(lexeme)
-  let radix = startsWith(lexeme, "0x") || startsWith(lexeme, "0X") ? 16
-    : startsWith(lexeme, "0b") || startsWith(lexeme, "0B") ? 2
-    : startsWith(lexeme, "0o") || startsWith(lexeme, "0O") ? 8
-    : 10
-  let from = radix == 10 ? 0 : 2
-  let prec = endsWith(lexeme, "i8") ? 8
-    : endsWith(lexeme, "i16") ? 16
-    : endsWith(lexeme, "i32") ? 32
-    : endsWith(lexeme, "i64") ? 64
-    : 0
-  let trimr = prec == 8 ? 2 : prec == 0 ? 0 : 3
-  ret intLoop(lexeme, from, length(lexeme) - trimr, radix, 0, false)
+# Python's _INT_PREFIXES.
+let _intPrefixes = Dict<String, Int>()
+    |> (prefixes) => put(put(put(prefixes, "0x", 16), "0X", 16), "0b", 2)
+    |> (prefixes) => put(put(put(prefixes, "0B", 2), "0o", 8), "0O", 8)
 
-fun [tail] intLoop(s, at, stop, radix, acc, anyDigit)
-  if at >= stop
-    ret anyDigit
-      ? IntLex(acc, precOf(s), "")
-      : IntLex(0, 0, "integer literal has no digits")
-  let c = byteAt(s, at)
-  if c == '_'
-    ret intLoop(s, at + 1, stop, radix, acc, anyDigit)
-  let v = isHexByte(c) ? Int(hexVal(c)) : -1
-  ret v < 0 || v >= radix
-    ? IntLex(0, 0, "invalid digit in integer literal")
-    : intLoop(s, at + 1, stop, radix, acc * radix + v, true)
+# The radix from a `0x`/`0b`/`0o` prefix in either case, the precision from an
+# i8/i16/i32/i64 suffix, underscores ignored. Every other character must be a
+# digit of the radix, and there must be at least one.
+fun decodeInt(lexeme: String): IntLex
+  fun [tail] digits(at: Int, stop: Int, radix: Int, value: Int, seen: Bool, precision: Int): IntLex
+    if at >= stop
+      ret seen ? IntLex(value, precision, "") : IntLex(0, 0, "integer literal has no digits")
+    let c = byteAt(lexeme, at)
+    if c == '_'
+      ret digits(at + 1, stop, radix, value, seen, precision)
+    let digit = _isHex(c) ? Int(_digitValue(c)) : -1
+    if digit < 0 || digit >= radix
+      ret IntLex(0, 0, "invalid digit in integer literal")
+    ret digits(at + 1, stop, radix, value * radix + digit, true, precision)
 
-# ── float lexeme ────────────────────────────────────────────────────────────
-# `digits[.digits][e[+-]digits]`, underscores among the digits, the f32/f64
-# suffix already cut — parser.py's _FLOAT_LEXEME. The tokenizer lets any
-# letters follow a number, so this is where `1e5e5` and `1.5f16` stop.
+  let radix = length(lexeme) >= 2 ? get(_intPrefixes, slice(lexeme, 0, 2)) ?? 10 : 10
+  let suffix = endsWith(lexeme, "i8") ? (precision = 8, length = 2)
+      : endsWith(lexeme, "i16") ? (precision = 16, length = 3)
+      : endsWith(lexeme, "i32") ? (precision = 32, length = 3)
+      : endsWith(lexeme, "i64") ? (precision = 64, length = 3)
+      : (precision = 0, length = 0)
+  ret digits(radix == 10 ? 0 : 2, length(lexeme) - suffix.length, radix, 0, false, suffix.precision)
 
-fun validFloat(s)
-  let ints = digitRun(s, 0)
-  let frac = ints < length(s) && byteAt(s, ints) == '.' ? digitRun(s, ints + 1) : ints
-  ret ints > 0 && (frac == length(s) || validExponent(s, frac))
 
-fun validExponent(s, at)
-  let c = byteAt(s, at)
-  let sign = at + 1 < length(s) && (byteAt(s, at + 1) == '+' || byteAt(s, at + 1) == '-')
-  let digits = sign ? at + 2 : at + 1
-  ret (c == 'e' || c == 'E') && digits < length(s) && isDigit(byteAt(s, digits))
-    && digitRun(s, digits) == length(s)
+# ══ Floats ═══════════════════════════════════════════════════════════════════
 
-fun [tail] digitRun(s, at) => at < length(s) && isDigitOrUnderscore(byteAt(s, at))
-  ? digitRun(s, at + 1)
-  : at
+# Python's _FLOAT_LEXEME, `digits[.digits][e[+-]digits]` with underscores
+# among the digits, on a lexeme whose f32/f64 suffix is cut. The tokenizer
+# lets any letters follow a number, so this is where `1e5e5` and `1.5f16`
+# stop.
+fun validFloat(lexeme: String): Bool
+  fun [tail] digitRun(at: Int): Int
+    ret at < length(lexeme) && isDigitOrUnderscore(byteAt(lexeme, at)) ? digitRun(at + 1) : at
 
-fun precOf(lexeme) => endsWith(lexeme, "i8") ? 8
-  : endsWith(lexeme, "i16") ? 16
-  : endsWith(lexeme, "i32") ? 32
-  : endsWith(lexeme, "i64") ? 64
-  : 0
+  fun exponent(at: Int): Bool
+    let c = byteAt(lexeme, at)
+    let signed = at + 1 < length(lexeme) && (byteAt(lexeme, at + 1) == '+' || byteAt(lexeme, at + 1) == '-')
+    let digitsFrom = signed ? at + 2 : at + 1
+    ret (c == 'e' || c == 'E')
+        && digitsFrom < length(lexeme)
+        && isDigit(byteAt(lexeme, digitsFrom))
+        && digitRun(digitsFrom) == length(lexeme)
+
+  let integer = digitRun(0)
+  let fraction = integer < length(lexeme) && byteAt(lexeme, integer) == '.' ? digitRun(integer + 1) : integer
+  ret integer > 0 && (fraction == length(lexeme) || exponent(fraction))

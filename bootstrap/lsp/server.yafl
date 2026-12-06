@@ -16,7 +16,7 @@
 # analysis newer than the stored one runs it first, so a burst of edits costs
 # one analysis, and no answer comes from text older than the request.
 
-namespace Bootstrap::Lsp
+namespace Bootstrap::Lsp::Server
 
 import System
 import System::Containers
@@ -24,189 +24,219 @@ import System::IO
 import System::Json
 import System::Server
 
-import Bootstrap::Ast
-import Bootstrap::Driver
-import Bootstrap::Frontend
-import Bootstrap::Types
+import Bootstrap::Ast::Nodes
+import Bootstrap::Driver::Libraries
+import Bootstrap::Frontend::Warnings
+import Bootstrap::Lsp::Analysis
+import Bootstrap::Lsp::Diagnostics
+import Bootstrap::Lsp::Documents
+import Bootstrap::Lsp::Framing
+import Bootstrap::Lsp::Navigation
+import Bootstrap::Lsp::Protocol
+import Bootstrap::Lsp::Workspace
+import Bootstrap::Types::CheckTypes
 
 
 # ── state ────────────────────────────────────────────────────────────────────
 
 enum Phase
-  enum Waiting()             # before `initialize`
+  enum Waiting() # before `initialize`
   enum Running()
-  enum ShutDown()            # after `shutdown`, waiting for `exit`
-  enum Exited(exCode: Int)   # after `exit`, with the session's exit code
+  enum ShutDown() # after `shutdown`, waiting for `exit`
+  enum Exited(exCode: Int) # after `exit`, with the session's exit code
 
 # svRoot: the workspace folder, the program's root. svDocs: the text of each
 # open document, by unit name. svEdits counts the edits so far, and an analysis is
 # of the edit it was made after. svLibs: the libraries once loaded, or why
 # they could not be; a failure is tried again on the next analysis, so a
 # library fixed meanwhile is picked up.
-class [final] Server(svPhase: Phase, svRoot: String|None, svDocs: Dict<String, String>,
-                     svEdits: Int, svLibs: Libraries|LibraryFailure|None, svReport: Report|None)
-
+class [final] Server(svPhase: Phase, svRoot: String|None, svDocs: Dict<String, String>, svEdits: Int,
+    svLibs: Libraries|LibraryFailure|None, svReport: Report|None)
 
 # An analysis: the edit it is of, what it found, and the text of every unit
 # it read, which its positions are counted in. rpUses and rpPlaces: the
 # program's uses of names and its declarations (navigation.yafl).
-class [final] Report(rpEdit: Int, rpErrs: Set<PErr>, rpTexts: Dict<String, String>,
-                     rpUses: Uses, rpPlaces: Dict<String, Place>)
+class [final] Report(rpEdit: Int, rpErrs: Set<PErr>, rpTexts: Dict<String, String>, rpUses: Uses,
+    rpPlaces: Dict<String, Place>)
 
-fun freshServer(): Server => Server(Waiting(), None, Dict(), 0, None, None)
+fun _freshServer(): Server
+  ret Server(Waiting(), None, Dict(), 0, None, None)
 
 # What an analysis reads from disk: the installed libraries, when they have
 # not been read yet, with the folder holding each one's files; and the
 # program's sources. None when a message needs no analysis.
-class [final] Captured(cpLibs: LibResult|None, cpFolders: Dict<String, String>,
-                       cpSrcs: List<LibSource>|String|None)
+class [final] Captured(cpLibs: LibResult|None, cpFolders: Dict<String, String>, cpSrcs: List<LibSource>|String|None)
 
 
 # ── the step ─────────────────────────────────────────────────────────────────
 
 # The state after a message, and its replies; Done() when it ends the session.
-fun step(sv: Server, cp: Captured, m: Message): (:Server, :Next<List<String>>) => match(m)
-  (rq: Request)      => request(sv, cp, rq)
-  (nt: Notification) => notification(sv, nt)
-  (cr: ClientReply)  => replying(sv, List())
-  (mf: Malformed)    => replying(sv, repliesOf(mf.mfReply))
+fun step(sv: Server, cp: Captured, m: Message): (:Server, :Next<List<String>>)
+  ret match(m)
+    (rq: Request) => request(sv, cp, rq)
+    (nt: Notification) => _notification(sv, nt)
+    (cr: ClientReply) => _replying(sv, List())
+    (mf: Malformed) => _replying(sv, _repliesOf(mf.mfReply))
 
-fun replying(sv: Server, replies: List<String>): (:Server, :Next<List<String>>) => (sv, More<List<String>>(replies))
+fun _replying(sv: Server, replies: List<String>): (:Server, :Next<List<String>>)
+  ret (sv, More<List<String>>(replies))
 
-fun repliesOf(reply: String|None): List<String> => match(reply)
-  (r: String) => List(r)
-  ()          => List()
+fun _repliesOf(reply: String|None): List<String>
+  ret match(reply)
+    (r: String) => listOf(r)
+    () => List()
 
-fun request(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>) => match(sv.svPhase)
-  (w: Waiting)  => rq.rqMethod == "initialize"
-    ? replying(with sv(svPhase = Running(), svRoot = workspaceRoot(rq.rqParams)),
-               List(resultReply(rq.rqId, initializeResult())))
-    : replying(sv, List(errorReply(rq.rqId, serverNotInitializedCode(), "the server is not initialized")))
-  (r: Running)  => running(sv, cp, rq)
-  (other)       => replying(sv, List(errorReply(rq.rqId, invalidRequestCode(), "the server is shutting down")))
+fun request(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>)
+  ret match(sv.svPhase)
+    (w: Waiting) =>
+        rq.rqMethod == "initialize"
+        ? _replying(
+            with sv(svPhase = Running(), svRoot = _workspaceRoot(rq.rqParams)),
+            listOf(resultReply(rq.rqId, _initializeResult())))
+        : _replying(sv, listOf(errorReply(rq.rqId, serverNotInitializedCode(), "the server is not initialized")))
+    (r: Running) => _running(sv, cp, rq)
+    (other) => _replying(sv, listOf(errorReply(rq.rqId, invalidRequestCode(), "the server is shutting down")))
 
-fun running(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>)
+fun _running(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>)
   ret match(get(analysisAnswers, rq.rqMethod))
-    (answer: (:Server, :Request): String) => analysed(sv, cp) |> (fresh) => replying(fresh, List(answer(fresh, rq)))
-    ()                                    => rq.rqMethod == "shutdown"
-      ? replying(with sv(svPhase = ShutDown()), List(resultReply(rq.rqId, JsonNull())))
-      : replying(sv, List(errorReply(rq.rqId, methodNotFoundCode(), "unknown method: " + rq.rqMethod)))
+    (answer: (:Server, :Request): String) => _analysed(sv, cp) |> (fresh) => _replying(fresh, listOf(answer(fresh, rq)))
+    () =>
+        rq.rqMethod == "shutdown" ? _replying(with sv(svPhase = ShutDown()), listOf(resultReply(rq.rqId, JsonNull())))
+        : _replying(sv, listOf(errorReply(rq.rqId, methodNotFoundCode(), $"unknown method: {rq.rqMethod}")))
 
 # The requests answered from an analysis, each with how. The one list: a
 # request named here is analysed first, so no answer comes from text older
 # than the request.
 let analysisAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:Server, :Request): String>()
-  |> (d) => put(d, "textDocument/diagnostic", diagnosticReply)
-  |> (d) => put(d, "textDocument/definition", definitionReply)
-  |> (d) => put(d, "textDocument/references", referencesReply)
+    |> (d) => put(d, "textDocument/diagnostic", diagnosticReply)
+    |> (d) => put(d, "textDocument/definition", definitionReply)
+    |> (d) => put(d, "textDocument/references", referencesReply)
 
 # Notifications get no reply. Unknown ones are ignored, as the protocol asks.
-fun notification(sv: Server, nt: Notification): (:Server, :Next<List<String>>) => match(nt.ntMethod)
-  (*"exit")                   => (with sv(svPhase = Exited(sv.svPhase is ShutDown ? 0 : 1)), Done<List<String>>())
-  (*"textDocument/didOpen")   => replying(opened(sv, nt.ntParams), List())
-  (*"textDocument/didChange") => replying(changed(sv, nt.ntParams), List())
-  (*"textDocument/didClose")  => replying(closed(sv, nt.ntParams), List())
-  (other)                     => replying(sv, List())
+fun _notification(sv: Server, nt: Notification): (:Server, :Next<List<String>>)
+  ret match(nt.ntMethod)
+    (*"exit") => (with sv(svPhase = Exited(sv.svPhase is ShutDown ? 0 : 1)), Done<List<String>>())
+    (*"textDocument/didOpen") => _replying(opened(sv, nt.ntParams), List())
+    (*"textDocument/didChange") => _replying(changed(sv, nt.ntParams), List())
+    (*"textDocument/didClose") => _replying(closed(sv, nt.ntParams), List())
+    (other) => _replying(sv, List())
 
 # The workspace folder: the first of `workspaceFolders`, else `rootUri`.
-fun workspaceRoot(params: JsonValue): String|None => match(field(params, "workspaceFolders"))
-  (folders: JsonArr) => match(head(folders.elements))
-    (first: JsonValue) => match(stringField(first, "uri"))
-      (uri: String) => rootOf(uri)
-      ()            => None
-    ()                 => rootUriOf(params)
-  ()                 => rootUriOf(params)
+fun _workspaceRoot(params: JsonValue): String|None
+  ret match(field(params, "workspaceFolders"))
+    (folders: JsonArr) => match(head(folders.elements))
+      (first: JsonValue) => match(stringField(first, "uri"))
+        (uri: String) => rootOf(uri)
+        () => None
+      () => _rootUriOf(params)
+    () => _rootUriOf(params)
 
-fun rootUriOf(params: JsonValue): String|None => match(stringField(params, "rootUri"))
-  (uri: String) => rootOf(uri)
-  ()            => None
+fun _rootUriOf(params: JsonValue): String|None
+  ret match(stringField(params, "rootUri"))
+    (uri: String) => rootOf(uri)
+    () => None
 
 # Positions are UTF-16 units, the protocol's default and the only encoding
 # every client supports. Documents are sent whole on every change (sync kind
 # 1). Diagnostics are pulled, and an edit in one file can change another's.
 # Names lead to their declarations, and declarations to their uses.
-fun initializeResult(): JsonValue
-  ret JsonObj(List(
-    JsonPair("capabilities", JsonObj(concat(List(
-      JsonPair("positionEncoding", JsonStr("utf-16")),
-      JsonPair("textDocumentSync", JsonObj(List(JsonPair("openClose", JsonTrue()), JsonPair("change", JsonInt(1))))),
-      JsonPair("diagnosticProvider", JsonObj(List(JsonPair("interFileDependencies", JsonTrue()),
-                                                  JsonPair("workspaceDiagnostics", JsonFalse()))))),
-      List(JsonPair("definitionProvider", JsonTrue()),
-           JsonPair("referencesProvider", JsonTrue()))))),
-    JsonPair("serverInfo", JsonObj(List(JsonPair("name", JsonStr("yaflc")))))))
+fun _initializeResult(): JsonValue
+  ret JsonObj(
+      listOf(
+          JsonPair(
+              "capabilities",
+              JsonObj(
+                  concat(
+                      listOf(
+                          JsonPair("positionEncoding", JsonStr("utf-16")),
+                          JsonPair(
+                              "textDocumentSync",
+                              JsonObj(listOf(JsonPair("openClose", JsonTrue()), JsonPair("change", JsonInt(1))))),
+                          JsonPair(
+                              "diagnosticProvider",
+                              JsonObj(
+                                  listOf(
+                                      JsonPair("interFileDependencies", JsonTrue()),
+                                      JsonPair("workspaceDiagnostics", JsonFalse()))))),
+                      listOf(JsonPair("definitionProvider", JsonTrue()), JsonPair("referencesProvider", JsonTrue()))))),
+          JsonPair("serverInfo", JsonObj(listOf(JsonPair("name", JsonStr("yaflc")))))))
 
 
 # ── analysis, on demand ──────────────────────────────────────────────────────
 
 # Whether handling `m` analyses: a request that answers from an analysis,
 # while running, when the stored analysis is older than the latest edit.
-fun needsAnalysis(sv: Server, m: Message): Bool => match(sv.svPhase, m)
-  (r: Running, rq: Request) => get(analysisAnswers, rq.rqMethod) !is None && !isFresh(sv)
-  (p, other)                => false
+fun _needsAnalysis(sv: Server, m: Message): Bool
+  ret match(sv.svPhase, m)
+    (r: Running, rq: Request) => get(analysisAnswers, rq.rqMethod) !is None && !_isFresh(sv)
+    (p, other) => false
 
-fun isFresh(sv: Server): Bool => match(sv.svReport)
-  (r: Report) => r.rpEdit == sv.svEdits
-  ()          => false
+fun _isFresh(sv: Server): Bool
+  ret match(sv.svReport)
+    (r: Report) => r.rpEdit == sv.svEdits
+    () => false
 
 # What the analysis `m` needs reads from disk, if it needs one.
 fun captured(sv: Server, m: Message): Captured
-  if !needsAnalysis(sv, m)
+  if !_needsAnalysis(sv, m)
     ret Captured(None, Dict(), None)
   let libs = sv.svLibs is Libraries ? None : installedLibraries(sv.svRoot)
   let folders = match(libs)
     (ok: LibsOk) => libraryFolders(ok.libsFound)
-    (other)      => Dict<String, String>()
+    (other) => Dict<String, String>()
   ret match(sv.svRoot)
     (root: String) => Captured(libs, folders, programSources(root, sv.svDocs))
-    ()             => Captured(libs, folders, List<LibSource>())
+    () => Captured(libs, folders, List<LibSource>())
 
 # The server with an analysis of its latest edit, when the sources for one
 # were captured; else as it is. A workspace that cannot be listed is the
 # analysis's one error, as it is a compile's.
-fun analysed(sv: Server, cp: Captured): Server => match(cp.cpSrcs)
-  (srcs: List<LibSource>) => reanalysed(withLibraries(sv, cp), srcs)
-  (why: String)           => with sv(svReport = Report(sv.svEdits, Set(List(PErr(syntheticLine("", 1, 1), why))),
-                                                       Dict(), noUses(), Dict()))
-  ()                      => sv
+fun _analysed(sv: Server, cp: Captured): Server
+  ret match(cp.cpSrcs)
+    (srcs: List<LibSource>) => _reanalysed(_withLibraries(sv, cp), srcs)
+    (why: String) => with sv(
+        svReport = Report(sv.svEdits, setOf(PErr(syntheticLine("", 1, 1), why)), Dict(), noUses(), Dict()))
+    () => sv
 
-fun withLibraries(sv: Server, cp: Captured): Server => match(cp.cpLibs)
-  (r: LibResult) => with sv(svLibs = librariesFrom(r, cp.cpFolders))
-  ()             => sv
+fun _withLibraries(sv: Server, cp: Captured): Server
+  ret match(cp.cpLibs)
+    (r: LibResult) => with sv(svLibs = librariesFrom(r, cp.cpFolders))
+    () => sv
 
-fun reanalysed(sv: Server, srcs: List<LibSource>): Server
+fun _reanalysed(sv: Server, srcs: List<LibSource>): Server
   let texts = fold(srcs, Dict<String, String>(), (d, x) => put(d, x.libFileName, x.libText))
   let found = match(sv.svLibs, sv.svRoot)
-    (l: Libraries, root: String) => examinedProgram(l, root, srcs, defaultWarnings())
-    (l: Libraries, n)            => examined(Set())
-    (f: LibraryFailure, root)    => examined(failureDiagnostics(f))
-    (n, root)                    => examined(Set(List(PErr(syntheticLine("", 1, 1), "the libraries were not read"))))
+    (l: Libraries, root: String) => examinedProgram(l, root, srcs, _defaultWarnings())
+    (l: Libraries, n) => examined(Set())
+    (f: LibraryFailure, root) => examined(failureDiagnostics(f))
+    (n, root) => examined(setOf(PErr(syntheticLine("", 1, 1), "the libraries were not read")))
   ret with sv(svReport = Report(sv.svEdits, found.exErrs, texts, found.exUses, found.exPlaces))
 
-
-fun defaultWarnings(): Set<String> => match(resolveEnabledWarnings(List()))
-  (ok: WrOk)  => ok.wrEnabled
-  (e: WrErr)  => Set()
+fun _defaultWarnings(): Set<String>
+  ret match(resolveEnabledWarnings(List()))
+    (ok: WrOk) => ok.wrEnabled
+    (e: WrErr) => Set()
 
 
 # ── the session ──────────────────────────────────────────────────────────────
 
 fun [impure] lspMain(): Int|IOError
-  let s = serve(stdin(), stdout(), freshServer(), readDecoded, captured, step, writeMessage)
-  ret closeBoth(s.input, s.output, exitCode(s.state, s.failure))
+  let s = serve(stdin(), stdout(), _freshServer(), _readDecoded, captured, step, writeMessage)
+  ret _closeBoth(s.input, s.output, _exitCode(s.state, s.failure))
 
-fun readDecoded(io: IO): (:IO, :Next<Message>)
+fun _readDecoded(io: IO): (:IO, :Next<Message>)
   let r = readMessage(io)
   ret match(r.v)
-    (m: More<String>)   => (r.io, More<Message>(decodeMessage(m.value)))
-    (d: Done<String>)   => (r.io, Done<Message>())
+    (m: More<String>) => (r.io, More<Message>(decodeMessage(m.value)))
+    (d: Done<String>) => (r.io, Done<Message>())
     (f: Failed<String>) => (r.io, Failed<Message>(f.why))
 
 # 0 only for an `exit` after `shutdown`.
-fun exitCode(sv: Server, failure: String|None): Int => match(sv.svPhase, failure)
-  (x: Exited, n: None) => x.exCode
-  (p, f)               => 1
+fun _exitCode(sv: Server, failure: String|None): Int
+  ret match(sv.svPhase, failure)
+    (x: Exited, n: None) => x.exCode
+    (p, f) => 1
 
 # Both handles are released; a close that fails is the session's error.
-fun closeBoth(input: IO, output: IO, code: Int): Int|IOError =>
-  closed<Int>((io = output, v = closed<Int>((io = input, v = code))))
+fun _closeBoth(input: IO, output: IO, code: Int): Int|IOError
+  ret closed<Int>((io = output, v = closed<Int>((io = input, v = code))))

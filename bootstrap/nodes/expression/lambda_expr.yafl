@@ -1,21 +1,23 @@
 # bootstrap/nodes/expression/lambda_expr.yafl — PeLambda: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/lambda_expr.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::LambdaExpr
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
-import Bootstrap::StdlibCandidates
-import Bootstrap::Types
-
-
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
 
 # A lambda: its parameters join the scope. An un-annotated parameter must fit
 # its body's uses and accept what the expected signature passes it (hints).
@@ -23,68 +25,59 @@ import Bootstrap::Types
 # compiled (only when fully ground — a placeholder mid-resolution keeps the
 # original), and the result preferring the call site's expected type so a
 # narrower body widens via boxing.
-fun compileLambda(lm: PeLambda, r0, expected: Spec|None): ExprOut
-  let r = localScope(paramLets(lm.lamParams), r0)
-  let prm = compileStmt(lm.lamParams, r, None)
-  let subExpected = expectedResult(expected)
+fun compileLambda(lm: PeLambda, outer: Resolver, expected: Spec|None): ExprOut
+  let r = localScope(paramLets(lm.lamParams), outer)
+  let params = compileStmt(lm.lamParams, r, None)
+  let subExpected = _expectedResult(expected)
   let body = compileExpr(lm.lamBody, r, subExpected)
-  let newParams = inferredParams(stmtOr(prm, lm.lamParams),
-                                 mergeHints(body.eoHints,
-                                            passedHints(lm.lamParams, expected)),
-                                 r)
+
+  # What the expected signature passes each parameter: a LOWER hint.
+  fun passed(): Dict<String, List<Hint>>
+    let ps = paramLets(lm.lamParams)
+    fun hint(p: PStmt, ty: Spec|None): Dict<String, List<Hint>>
+      ret match(ty, p)
+        (t: Spec, l: PsLet) => hintOf(l.lName, t, true)
+        (t, o) => noHints()
+    ret match(expected)
+      (c: SCallable) => match(c.scParams2)
+        (tp: STuple) if sameLen(tp.stEntries, ps) => zipFold(
+            ps, tp.stEntries, noHints(), (acc, p, e) => mergeHints(acc, hint(p, e.seType)))
+        (o: Spec) => noHints()
+      () => noHints()
+
+  let newParams = inferredParams(stmtOr(params, lm.lamParams), mergeHints(body.eoHints, passed()), r)
+
+  # Prefer the expected result when the body's type fits it: the lambda widens
+  # via boxing and the call's parameter check sees matching types.
+  fun result(bodyType: Spec|None): Spec|None
+    ret match(subExpected, bodyType)
+      (se: Spec, bt: Spec) if isConcrete(se) && triTrue(assignableFrom(r, se, bt)) => se
+      (se, bt) => bt
+
+  # The parameter types the body was ACTUALLY compiled against, but only when
+  # fully ground; mid-resolution the original is reported.
+  fun reported(): Spec
+    let compiled = paramsTuple(newParams)
+    ret uid(compiled) != "" ? compiled : paramsTuple(lm.lamParams)
+
+  let rewritten = with lm(
+      lamParams = newParams, lamBody = body.eoExpr,
+      lamRet = SCallable(lm.peLine, reported(), result(exprType(body.eoExpr, r))))
+  let own = letNames(flattenParams(lm.lamParams))
   # A lambda flowing into a union is converted there, like any expression.
-  ret convertedOut(ExprOut(with lm(lamParams = newParams,
-                                   lamBody = body.eoExpr,
-                                   lamRet = SCallable(lm.peLine, reportedParams(newParams, lm.lamParams),
-                                              lambdaResult(subExpected,
-                                                           exprType(body.eoExpr, r), r))),
-                           concat(prm.soExtra, body.eoGlobals),
-                           hintsWithout(body.eoHints, letNames(flattenParams(lm.lamParams)),
-                                        Set())),
-                   expected, r0)
+  ret ExprOut(rewritten, concat(params.soExtra, body.eoGlobals), hintsWithout(body.eoHints, own, Set()))
+      |> (out) => convertedOut(out, expected, outer)
 
-# What the expected signature passes each parameter: a LOWER hint.
-fun passedHints(params, expected: Spec|None) => match(expected)
-  (c: SCallable) => match(c.scParams2)
-    (tp: STuple) => sameLen(tp.stEntries, paramLets(params))
-      ? passedLoop(paramLets(params), tp.stEntries, noHints())
-      : noHints()
-    (o: Spec)    => noHints()
-  ()             => noHints()
+fun checkLambda(lm: PeLambda, outer: Resolver, expected: Spec|None): Set<PErr>
+  let r = localScope(paramLets(lm.lamParams), outer)
+  let paramErrs = checkStmtKind(lm.lamParams, r, None)
+  let bodyErrs = checkExpr(lm.lamBody, r, _expectedResult(expected))
+  let resultErrs = match(lm.lamRet)
+    (t: Spec) => checkSpec(t, r)
+    () => oneErr(lm.peLine, "Lambda return type is unknown")
+  ret union(paramErrs, union(bodyErrs, resultErrs))
 
-fun passedLoop(ps: List<PStmt>, es: List<SEntry>, acc: Dict<String, List<Hint>>) =>
-  zipFold(ps, es, acc, (a, p, e) => mergeHints(a, passedHint(p, e.seType)))
-
-fun passedHint(p: PStmt, ty: Spec|None) => match(ty, p)
-  (t2: Spec, l: PsLet) => hintOf(l.lName, t2, true)
-  ()                   => noHints()
-
-fun expectedResult(expected: Spec|None) => match(expected)
-  (c: SCallable) => c.scResult
-  ()             => None
-
-# Prefer the expected result when the body's type fits it — the lambda widens
-# via boxing and the call's parameter check sees matching types.
-fun lambdaResult(subExpected, bodyTy,
-                 r): Spec|None => match(subExpected, bodyTy)
-  (se: Spec, bt: Spec) => isConcrete(se) && triTrue(assignableFrom(r, se, bt))
-    ? subExpected
-    : bodyTy
-  ()                   => bodyTy
-
-# The parameter types the body was ACTUALLY compiled against — but only when
-# fully ground; otherwise the original spelling (avoids reporting an
-# unresolved generic mid-resolution).
-fun reportedParams(compiled, original)
-  let threaded = paramsTupleOf(compiled)
-  ret uid(threaded) != "" ? threaded : paramsTupleOf(original)
-
-fun checkLambda(lm: PeLambda, r0, expected: Spec|None): Set<PErr>
-  let r = localScope(paramLets(lm.lamParams), r0)
-  let sub = expectedResult(expected)
-  let prmErr = checkStmt2(lm.lamParams, r, None)
-  let bodyErr = checkExpr(lm.lamBody, r, sub)
-  let retErr = match(lm.lamRet)
-    (t2: Spec) => checkSpec(t2, r)
-    ()         => oneErr(lm.peLine, "Lambda return type is unknown")
-  ret union(prmErr, union(bodyErr, retErr))
+fun _expectedResult(expected: Spec|None): None|Spec
+  ret match(expected)
+    (c: SCallable) => c.scResult
+    (o) => None

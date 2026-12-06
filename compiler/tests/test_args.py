@@ -105,24 +105,24 @@ import System
 import System::Args
 import System::Containers
 
-fun twice() => Args("tool", "", List<Arg<Bool>>(
-  Flag(List("-v", "--verbose"), "", (b: Bool) => true),
-  Flag(List("-q", "-v"), "", (b: Bool) => true)))
+fun twice() => Args("tool", "", listOf<Arg<Bool>>(
+  Flag(listOf("-v", "--verbose"), "", (b: Bool) => true),
+  Flag(listOf("-q", "-v"), "", (b: Bool) => true)))
 
-fun nameless() => Args("tool", "", List<Arg<Bool>>(
+fun nameless() => Args("tool", "", listOf<Arg<Bool>>(
   Flag(List<String>(), "Say less", (b: Bool) => true)))
 
-fun undashed() => Args("tool", "", List<Arg<Bool>>(
-  Flag(List("verbose"), "", (b: Bool) => true)))
+fun undashed() => Args("tool", "", listOf<Arg<Bool>>(
+  Flag(listOf("verbose"), "", (b: Bool) => true)))
 
-fun dashes() => Args("tool", "", List<Arg<Bool>>(
-  Flag(List("--"), "", (b: Bool) => true)))
+fun dashes() => Args("tool", "", listOf<Arg<Bool>>(
+  Flag(listOf("--"), "", (b: Bool) => true)))
 
-fun dashedPositional() => Args("tool", "", List<Arg<Bool>>(
+fun dashedPositional() => Args("tool", "", listOf<Arg<Bool>>(
   Positional("-file", ExactlyOne(), "", (b: Bool, vs: List<String>) => true)))
 
-fun sound() => Args("tool", "", List<Arg<Bool>>(
-  Flag(List("-v", "--verbose"), "", (b: Bool) => true),
+fun sound() => Args("tool", "", listOf<Arg<Bool>>(
+  Flag(listOf("-v", "--verbose"), "", (b: Bool) => true),
   Positional("file", AtMostOne(), "", (b: Bool, vs: List<String>) => true)))
 
 fun outcome(spec: Args<Bool>): Int => match(parse(spec, List<String>(), false))

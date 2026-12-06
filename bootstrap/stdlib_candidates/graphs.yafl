@@ -1,0 +1,59 @@
+# bootstrap/stdlib_candidates/graphs.yafl — langtools.py
+# strongly_connected_components.
+namespace Bootstrap::StdlibCandidates
+
+import System
+import System::Containers
+
+# Tarjan's SCC algorithm. Roots are tried in `nodes` order and neighbours in
+# sorted order, so the result never depends on hashing (the Python compiler
+# reproduces it exactly). SCCs come out in reverse topological order (callees
+# before callers), each listing its members in pop order: latest-discovered
+# first, the SCC's root last.
+fun stronglyConnectedComponents(nodes: List<String>, edges: Dict<String, List<String>>): List<List<String>>
+  fun root(state: _Tarjan, node: String): _Tarjan
+    ret contains(state.index, node) ? state : _visit(node, edges, state)
+
+  ret fold(nodes, _Tarjan(Dict(), Dict(), List(), Set(), List(), 0), root).result
+
+# The search so far. The stack is NEWEST-FIRST, which is pop order: an SCC is
+# a prefix of it. `discovered` counts the nodes indexed, Python's len(index).
+class [final] _Tarjan(index: Dict<String, Int>, lowlink: Dict<String, Int>, stack: List<String>, onStack: Set<String>,
+    result: List<List<String>>, discovered: Int)
+
+fun _visit(node: String, edges: Dict<String, List<String>>, state: _Tarjan): _Tarjan
+  let discovered = with state(
+      index = put(state.index, node, state.discovered), lowlink = put(state.lowlink, node, state.discovered),
+      stack = prepend(node, state.stack), onStack = add(state.onStack, node), discovered = state.discovered + 1)
+  let searched = fold(
+      sort(get(edges, node) ?? List<String>()), discovered, (acc, neighbour) => _neighbour(node, neighbour, edges, acc))
+  ret _lowlinkOf(searched, node) == _indexOf(searched, node) ? _popComponent(node, searched) : searched
+
+fun _neighbour(node: String, neighbour: String, edges: Dict<String, List<String>>, state: _Tarjan): _Tarjan
+  ret match(get(state.index, neighbour))
+    (at: Int) if contains(state.onStack, neighbour) => _lowered(state, node, at)
+    (:Int) => state
+    () => _visit(neighbour, edges, state) |> (visited) => _lowered(visited, node, _lowlinkOf(visited, neighbour))
+
+fun _lowered(state: _Tarjan, node: String, candidate: Int): _Tarjan
+  ret with state(lowlink = put(state.lowlink, node, min(_lowlinkOf(state, node), candidate)))
+
+fun _indexOf(state: _Tarjan, node: String): Int
+  ret get(state.index, node) ?? -1
+
+fun _lowlinkOf(state: _Tarjan, node: String): Int
+  ret get(state.lowlink, node) ?? -1
+
+# Pops the stack down to `node` inclusive: that prefix is one SCC. The most
+# recent `node` is the FIRST match, the stack being newest-first.
+fun _popComponent(node: String, state: _Tarjan): _Tarjan
+  let size = _positionOf(state.stack, node, 0) + 1
+  let component = take(state.stack, size)
+  ret with state(
+      stack = drop(state.stack, size), onStack = fold(component, state.onStack, remove),
+      result = append(state.result, component))
+
+fun [tail] _positionOf(stack: List<String>, node: String, at: Int): Int
+  ret match(head(stack))
+    (top: String) => top == node ? at : _positionOf(dropOne(stack), node, at + 1)
+    () => at

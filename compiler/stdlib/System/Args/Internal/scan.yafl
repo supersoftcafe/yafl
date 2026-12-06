@@ -35,7 +35,7 @@ fun _declaredArg<S>(a: Arg<S>): _Decl => match(a)
   (f: Flag<S>)       => _Decl(f.names, None, f.help, None)
   (p: Stop<S>)       => _Decl(p.names, None, p.help, None)
   (v: Value<S>)      => _Decl(v.names, v.metavar, v.help, None)
-  (p: Positional<S>) => _Decl(List(p.name), None, p.help, p.count)
+  (p: Positional<S>) => _Decl(listOf(p.name), None, p.help, p.count)
 
 fun _isPositional(d: _Decl): Bool => !(d.dCount is None)
 
@@ -136,7 +136,7 @@ fun _waitingPositionals(ds: List<_Decl>): List<_Waiting> =>
        (st, d) => (i = st.i + 1, out = concat(st.out, _waitingOf(d, st.i)))).out
 
 fun _waitingOf(d: _Decl, index: Int): List<_Waiting> => match(d.dCount)
-  (c: Count) => List(_Waiting(index, _displayName(d), c))
+  (c: Count) => listOf(_Waiting(index, _displayName(d), c))
   ()         => List()
 
 
@@ -175,19 +175,19 @@ fun _classifyWord(t: _OptTable, w: String): _Word
   if w == "" || byteAt(w, 0) != '-'
     ret _Plain(w)
   if contains(t.otByString, w)
-    ret _Option(w, List(_Read(get(t.otByString, w), w, None, None)))
+    ret _Option(w, listOf(_Read(get(t.otByString, w), w, None, None)))
   if length(w) == 1
     ret _Plain(w)
   let eq = findByte(w, '=', 0)
   if eq >= 0 && contains(t.otByString, slice(w, 0, eq))
-    ret _Option(w, List(_Read(get(t.otByString, slice(w, 0, eq)), slice(w, 0, eq), "=",
+    ret _Option(w, listOf(_Read(get(t.otByString, slice(w, 0, eq)), slice(w, 0, eq), "=",
                             slice(w, eq + 1, length(w)))))
   let reads = _optionReads(t, w)
   if !isEmpty(reads)
     ret _Option(w, reads)
   if (_looksNegative(w) && !t.otNegative) || findByte(w, ' ', 0) >= 0
     ret _Plain(w)
-  ret _Option(w, List(_Read(None, w, None, None)))
+  ret _Option(w, listOf(_Read(None, w, None, None)))
 
 # `_get_option_tuples`. A `--` word reads as every long option its text (before
 # any `=`) is a prefix of. A `-x…` word reads as the option `-x` exactly, the
@@ -312,10 +312,10 @@ fun _served(shares: List<_Share>): Int =>
 # A positional that got no words takes nothing.
 fun _tookWords(sh: _Share): List<_Event> => isEmpty(sh.shWords)
   ? List()
-  : List(_Took(sh.shFor.wtIndex, sh.shFor.wtName, sh.shWords))
+  : listOf(_Took(sh.shFor.wtIndex, sh.shFor.wtName, sh.shWords))
 
 fun _plainText(w: _Word): List<String> => match(w)
-  (p: _Plain) => List(p.plText)
+  (p: _Plain) => listOf(p.plText)
   (o: _Word)  => List()
 
 fun _wordText(w: _Word): String => match(w)
@@ -375,7 +375,7 @@ fun _takeAll(ts: List<_Taken>, rest: List<_Word>, s: _ScanState): _Step =>
   _Step(rest, with s(ssEvents = concat(s.ssEvents, map(ts, (t: _Taken) => _tookOption(t)))))
 
 fun _tookOption(t: _Taken): _Event => match(t.tnValue)
-  (v: String) => _Took(t.tnOpt.opIndex, t.tnOpt.opArgument, List(v))
+  (v: String) => _Took(t.tnOpt.opIndex, t.tnOpt.opArgument, listOf(v))
   ()          => _Took(t.tnOpt.opIndex, t.tnOpt.opArgument, List())
 
 # After the last word: the required positionals, then anything left over.

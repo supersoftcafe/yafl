@@ -4,72 +4,48 @@
 # Jump; fixpoint, then strip newly-unreachable ops. Python's `terminator is
 # not op` identity guard becomes a structural same-name-Jump guard here —
 # the only shape where substitution would spin (Label L; Jump L).
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::BranchThreading
 
 import System
 import System::Containers
 
-import Bootstrap::Ir
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
 
+fun threadBranches(app: CgApp): CgApp
+  # Thread every Jump, and again, until a round changes nothing.
+  fun [tail] threadFunction(function: CgFunction): CgFunction
+    let out = once(function.fnOps)
+    ret out.changed ? threadFunction(stripUnusedOperations(with function(fnOps = out.ops))) : function
 
+  fun once(ops: Array<Op>): (ops: Array<Op>, changed: Bool)
+    ret fold(
+        ops, (ops = Array<Op>(), changed = false),
+        (acc, op) => match(threaded(ops, op))
+          (terminator: Op) => (ops = push(acc.ops, terminator), changed = true)
+          () => (ops = push(acc.ops, op), changed = acc.changed))
 
-fun threadBranches(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(a), btFunction))
+  # A Jump whose label is followed at once by a Return, a ReturnVoid or
+  # another Jump becomes that terminator; not a jump to the same label.
+  fun threaded(ops: Array<Op>, op: Op): Op|None
+    ret match(op)
+      (jump: OpJump) => match(terminatorAfter(ops, jump.jumpName, 0))
+        (same: OpJump) if same.jumpName == jump.jumpName => None
+        (terminator: Op) => terminator
+        () => None
+      () => None
 
-fun [tail] btFunction(f): CgFunction
-  let out = btOnce(f.fnOps)
-  ret out.btChanged
-    ? btFunction(cgFunctionStripUnusedOperations(cgFunctionWith(f, out.btOps, f.fnStackVars)))
-    : f
+  fun [tail] terminatorAfter(ops: Array<Op>, label: String, index: Int): Op|None
+    if index >= size(ops)
+      ret None
+    ret match(ops[index])
+      (:OpLabel(labelName = *label)) => index + 1 < size(ops) ? terminator(ops[index + 1]) : None
+      () => terminatorAfter(ops, label, index + 1)
 
-class [final] BtOut(btOps: Array<Op>, btChanged: Bool)
+  fun terminator(op: Op): Op|None
+    ret match(op)
+      (:OpReturn|OpReturnVoid|OpJump) => op
+      () => None
 
-# Instruction order out; `changed` rides alongside as a plain value.
-class [final] BtAcc(baOps: Array<Op>, baChanged: Bool)
-
-fun btOnce(ops: Array<Op>) => btLoop(arrayStream(ops), ops,
-                                              BtAcc(Array<Op>(), false))
-
-# Stream-driven walk; `ops` rides alongside for the label-target search
-# (random access, not part of the sequential drive). Error arm: Never.
-fun [tail] btLoop<S>(s: S, ops: Array<Op>,
-                     acc: BtAcc) where Stream<S, Op, Never>
-  let r = streamNext<S, Op, Never>(s)
-  ret match(r.value)
-    (ok: Ok<Op | None, Never>) => match(ok.value)
-      (cur: Op) => btLoop(r.stream, ops, btStep(acc, cur, ops))
-      (n: None) => BtOut(acc.baOps, acc.baChanged)
-    (er: Error<Op | None, Never>) => BtOut(acc.baOps, acc.baChanged)
-
-fun btStep(acc: BtAcc, op, ops: Array<Op>) => match(op)
-  (j: OpJump) => match(btTerminatorAfter(ops, j.jumpName))
-    (t2: Op) => btSameJump(t2, j)
-      ? with acc(baOps = push(acc.baOps, op))
-      : BtAcc(push(acc.baOps, t2), true)
-    ()        => with acc(baOps = push(acc.baOps, op))
-  (o: Op)     => with acc(baOps = push(acc.baOps, op))
-
-fun btSameJump(t2, j: OpJump) => match(t2)
-  (j2: OpJump) => j2.jumpName == j.jumpName
-  (o: Op)      => false
-
-fun btTerminatorAfter(ops: Array<Op>, labelName) => btTaLoop(arrayStream(ops), labelName)
-
-fun [tail] btTaLoop(st: ArrayStream<Op>, labelName): Op|None
-  let p = cgPullOp(st)
-  ret match(p.op)
-    (nil: None) => None
-    (op: Op)    => btIsTargetLabel(op, labelName)
-      ? btNextTerminator(cgPullOp(p.stream).op)
-      : btTaLoop(p.stream, labelName)
-
-fun btIsTargetLabel(op, labelName) => match(op)
-  (lb: OpLabel) => lb.labelName == labelName
-  (o: Op)       => false
-
-fun btNextTerminator(rest: Op|None) => match(rest)
-  (nil: None) => None
-  (op: Op)    => match(op)
-    (r: OpReturn)      => op
-    (rv: OpReturnVoid) => op
-    (j: OpJump)        => op
-    (o: Op)            => None
+  ret appWithFunctions(app, powerMap(appFunctions(app), threadFunction))

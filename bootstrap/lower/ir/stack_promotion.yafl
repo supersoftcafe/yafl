@@ -11,161 +11,108 @@
 # multiply-defined register; an arrayed/mutable/foreign class; a sized
 # NewObject. Runs between phi_removal and async_lower (the field locals are
 # multi-write by nature, so this lives on the non-SSA side).
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::StackPromotion
 
 import System
 import System::Containers
 
-import Bootstrap::Ir
-import Bootstrap::Parse
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::Escapes
+import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
+fun promoteToStack(app: CgApp): CgApp
+  fun promoteFunction(function: CgFunction): CgFunction
+    let promoted = _candidates(function, app)
 
+    # A promoted object's field as its own local, `register$field`, typed
+    # as the class declares it.
+    fun fieldLocal(register: String, field: String): RParam
+      let type = match(firstWhere(get(promoted, register) ?? List(), (payload) => payload.fieldName == field))
+        (declared: CgField) => declared.fieldType
+        () => CgVoid()
+      ret RpStackVar(type, $"{register}${field}")
 
-# One promotable candidate: register name → the class's payload fields.
-class [final] SpCand(spReg: String, spPayload: List<CgField>)
+    fun rewrite(param: RParam): RParam
+      ret match(param)
+        (read: RpObjectField(pointer = base: RpStackVar, index = :None)) if contains(promoted, base.name) => fieldLocal(
+            base.name, read.field)
+        () => param
+
+    fun rewriteOp(done: Array<Op>, op: Op): Array<Op>
+      ret match(op)
+        # NewObject zero-fills; the field locals must match so a
+        # partially-initialised read stays defined.
+        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => fold(
+            get(promoted, register.name) ?? List(), done,
+            (acc, field) => push(
+                acc, OpMove(Dict(), fieldLocal(register.name, field.fieldName), _zeroOf(field.fieldType), false)))
+        (move: OpMove(moveTarget = store: RpObjectField(pointer = base: RpStackVar, index = :None))) if contains(
+            promoted, base.name) => push(
+            done, OpMove(Dict(), fieldLocal(base.name, store.field), replaceParams(move.moveSource, rewrite), false))
+        () => push(done, opReplaceParams(op, rewrite))
+
+    # Declaration order: the locals that survive, then each promoted
+    # object's payload, in the order the objects are made.
+    fun fieldsOf(fields: List<CgField>, op: Op): List<CgField>
+      ret match(op)
+        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => concat(
+            fields,
+            map(
+                get(promoted, register.name) ?? List(),
+                (field) => with field(fieldName = $"{register.name}${field.fieldName}")))
+        () => fields
+
+    if isEmpty(promoted)
+      ret function
+    let kept = filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(promoted, field.fieldName))
+    ret with function(
+        fnOps = fold(function.fnOps, Array<Op>(), rewriteOp),
+        fnStackVars = CgStruct(fold(function.fnOps, kept, fieldsOf)))
+
+  ret appWithFunctions(app, powerMap(appFunctions(app), promoteFunction))
 
 # The class's payload (fields minus the vtable header), or None when the
 # shape isn't promotable. A [pinnable] object is never promoted: the runtime's
 # late write assumes its target is a heap object.
-fun spPayloadFields(obj: CgObject|None) => match(obj)
-  (o: CgObject) => o.objLengthField is None && !o.objIsMutable
-                   && !o.objIsForeign && !o.objIsPinnable
-    ? spFieldsOf(o)
-    : None
-  ()            => None
+fun _payloadFields(object: CgObject|None): List<CgField>|None
+  ret match(object)
+    (promotable: CgObject(
+        objLengthField = :None, objIsMutable = *false, objIsForeign = *false, objIsPinnable = *false)) => filter(
+        structFieldsOrEmpty(promotable.objFields), (field) => field.fieldName != "type")
+        |> (fields) => any(fields, (field) => field.fieldType is CgArray) ? None : fields
+    () => None
 
-fun spFieldsOf(o: CgObject)
-  let fields = filter(cgFieldsOfOrEmpty(o.objFields),
-                      (f) => f.fieldName != "type")
-  ret any(fields, (f) => spIsArray(f.fieldType)) ? None : fields
+fun _zeroOf(type: CgType): RParam
+  ret match(type)
+    (:CgDataPointer) => RpNullPointer()
+    (integer: CgInt) => RpInteger(0, integer.precision)
+    () => RpZeroOf(type)
 
-fun spIsArray(t2: CgType) => t2 is CgArray
+# Register name → payload, for each object made once whose pointer never
+# leaves the function (escapes.yafl decides).
+fun _candidates(function: CgFunction, app: CgApp): Dict<String, List<CgField>>
+  fun countLocal(counts: Dict<String, Int>, written: RParam): Dict<String, Int>
+    ret match(written)
+      (local: RpStackVar) => bumpCount(counts, local.name)
+      () => counts
 
-fun spZeroOf(ft) => match(ft)
-  (dp: CgDataPointer) => RpNullPointer()
-  (i: CgInt)          => RpInteger(0, i.precision)
-  (o: CgType)         => RpZeroOf(ft)
+  fun newObject(news: Dict<String, List<CgField>>, op: Op): Dict<String, List<CgField>>
+    ret match(op)
+      (allocation: OpNewObject(newObjRegister = register: RpStackVar, newObjSize = :None)) => match(_payloadFields(
+          appObject(app, allocation.newObjName)))
+        (payload: List<CgField>) => put(news, register.name, payload)
+        () => news
+      () => news
 
-# ── candidate discovery ─────────────────────────────────────────────────────
-
-fun spCandidates(f: CgFunction, a: CgApp)
-  # In op order: the candidates' order becomes the promoted locals' field
-  # declaration order.
-  let news = fold(f.fnOps, List<SpCand>(), (acc: List<SpCand>, op: Op) => spNewsOp(acc, op, a))
-  ret filter(news,
-             (c) => spDefCount(f.fnOps, c.spReg) == 1
-                            && !any(f.fnOps,
-                                    (op) => esOpPublishes(op, c.spReg)))
-
-fun spNewsOp(acc, op, a: CgApp): List<SpCand> => match(op)
-  (no: OpNewObject) => no.newObjSize is None
-    ? spNewsRegister(acc, no, a)
-    : acc
-  (o: Op)           => acc
-
-fun spNewsRegister(acc, no: OpNewObject, a: CgApp): List<SpCand> => match(no.newObjRegister)
-  (sv: RpStackVar) => match(spPayloadFields(appObject(a, no.newObjName)))
-    (payload: List<CgField>) => append(acc, SpCand(sv.name, payload))
-    ()                       => acc
-  (o: RParam)      => acc
-
-fun spDefCount(ops: Array<Op>, name): Int
-  ret fold(ops, 0,
-           (n, op) => n + countIf(opGetLiveVars(op).writes,
-                                  (sv) => esIsVarNamed(sv,
-                                                       name)))
-
-fun countIf<T>(l: List<T>, pred: (:T): Bool) => fold(l, 0, (n, x) => pred(x) ? n + 1 : n)
-
-# ── the rewrite ─────────────────────────────────────────────────────────────
-
-fun promoteToStack(a: CgApp)
-  ret appWithFunctions(a, powerMap(appFunctions(a),
-                              (f) => spFunction(f, a)))
-
-fun spFunction(f, a: CgApp)
-  let promoted = spCandidates(f, a)
-  if isEmpty(promoted)
-    ret f
-  let newOps = fold(f.fnOps, Array<Op>(),
-                    (acc: Array<Op>, op: Op) => spRewriteOp(acc, op, promoted))
-  ret cgFunctionWith(f, newOps, spRestack(f, promoted))
-
-fun spCandFor(cs: List<SpCand>, name: String) => firstWhere(cs, (c) => c.spReg == name)
-
-fun spFieldLocal(cand: SpCand, field)
-  let ft = spFieldType(cand.spPayload, field)
-  ret RpStackVar(ft, cand.spReg + "$" + field)
-
-fun spFieldType(fs: List<CgField>, field: String) => match(firstWhere(fs, (f) => f.fieldName == field))
-  (f: CgField) => f.fieldType
-  ()           => CgVoid()
-
-fun spRewrite(p, promoted: List<SpCand>): RParam => match(p)
-  (of: RpObjectField) => of.index is None
-    ? spRewriteField(of, promoted)
-    : p
-  (o: RParam)         => p
-
-fun spRewriteField(of: RpObjectField, promoted: List<SpCand>) => match(of.pointer)
-  (sv: RpStackVar) => match(spCandFor(promoted, sv.name))
-    (cand: SpCand) => spFieldLocal(cand, of.field)
-    ()             => of
-  (o: RParam)      => of
-
-fun spRewriteOp(acc: Array<Op>, op,
-                promoted: List<SpCand>): Array<Op> => match(op)
-  (no: OpNewObject) => match(spPromotedRegister(no, promoted))
-    (cand: SpCand) => spZeroFills(acc, cand)
-    ()             => push(acc, spReplaced(op, promoted))
-  (m: OpMove)       => match(spPromotedStore(m, promoted))
-    (cand: SpCand) => push(acc, spStoreMove(m, cand, promoted))
-    ()             => push(acc, spReplaced(op, promoted))
-  (o: Op)           => push(acc, spReplaced(op, promoted))
-
-fun spReplaced(op, promoted: List<SpCand>) => opReplaceParams(op, (p) => spRewrite(p, promoted))
-
-fun spPromotedRegister(no: OpNewObject, promoted: List<SpCand>) => match(no.newObjRegister)
-  (sv: RpStackVar) => spCandFor(promoted, sv.name)
-  (o: RParam)      => None
-
-# NewObject zero-fills; the field locals must match so a partially-
-# initialised read stays defined.
-fun spZeroFills(acc: Array<Op>, cand: SpCand): Array<Op>
-  ret spZeroFillsLoop(cand.spPayload, cand, acc)
-
-fun spZeroFillsLoop(fs: List<CgField>, cand: SpCand, acc: Array<Op>): Array<Op> =>
-  fold(fs, acc, (b, f) =>
-    push(b, OpMove(Dict(), spFieldLocal(cand, f.fieldName), spZeroOf(f.fieldType), false)))
-
-fun spPromotedStore(m: OpMove, promoted: List<SpCand>) => match(m.moveTarget)
-  (of: RpObjectField) => of.index is None
-    ? match(of.pointer)
-      (sv: RpStackVar) => spCandFor(promoted, sv.name)
-      (o: RParam)      => None
-    : None
-  (o: RParam)         => None
-
-fun spStoreMove(m: OpMove, cand: SpCand, promoted: List<SpCand>)
-  let field = match(m.moveTarget)
-    (of: RpObjectField) => of.field
-    (o: RParam)         => ""
-  ret OpMove(Dict(), spFieldLocal(cand, field),
-             rpReplaceParams(m.moveSource,
-                             (p) => spRewrite(p, promoted)),
-             false)
-
-# Declare the field locals; retire the promoted registers.
-fun spRestack(f: CgFunction, promoted: List<SpCand>)
-  let kept = filter(cgFieldsOfOrEmpty(f.fnStackVars),
-                    (fld) => spCandFor(promoted,
-                                       fld.fieldName) is None)
-  # Declaration order: the locals that survive, then one field per promoted
-  # object's payload.
-  ret CgStruct(spCandsFields(promoted, kept))
-
-fun spCandsFields(cs: List<SpCand>, acc: List<CgField>) => fold(cs, acc, spCandFields)
-
-fun spCandFields(acc, cand: SpCand): List<CgField> =>
-  concat(acc, map(cand.spPayload, (f) => with f(fieldName = cand.spReg + "$" + f.fieldName)))
+  let ops = function.fnOps
+  let definitions = fold(ops, Dict<String, Int>(), (counts, op) => fold(opGetLiveVars(op).writes, counts, countLocal))
+  let news = fold(ops, Dict<String, List<CgField>>(), newObject)
+  ret fold(
+      keys(news), news,
+      (kept, name) =>
+          countOf(definitions, name) == 1 && !any(ops, (op) => opPublishes(op, name)) ? kept : remove(kept, name))

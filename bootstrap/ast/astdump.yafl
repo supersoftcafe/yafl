@@ -2,44 +2,40 @@
 # byte-for-byte the output of compiler/tests/astdump.py over the same tree:
 # one `Kind|line:col|salient` line per node, two spaces of indent per depth.
 # Strings re-escape with Python's repr rules (values are stored UNESCAPED).
-namespace Bootstrap::Ast
+namespace Bootstrap::Ast::AstDump
 
 import System
 import System::Containers
 
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Parse
-import Bootstrap::Types
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Types::Algebra
 
+fun _dLine(out: String, depth: Int, kind: String, lr: PLine, extra: String) =>
+    $"{out}{_indentOf(depth)}{kind}|{lr.plLine}:{lr.plCol}:{lr.plLen}|{extra}\n"
 
+fun [tail] _indentLoop(n: Int, acc: String) => n == 0 ? acc : _indentLoop(n - 1, $"{acc}  ")
+fun _indentOf(depth: Int) => _indentLoop(depth, "")
 
-fun dLine(out: String, depth: Int, kind: String,
-          lr: PLine, extra: String) => $"{out}{indentOf(depth)}{kind}|{lr.plLine}:{lr.plCol}:{lr.plLen}|{extra}\n"
-
-fun [tail] indentLoop(n, acc) => n == 0 ? acc : indentLoop(n - 1, acc + "  ")
-
-fun indentOf(depth) => indentLoop(depth, "")
 
 # ── Python str repr ─────────────────────────────────────────────────────────
 
-fun pyRepr(s)
+fun pyRepr(s: String)
   let useDouble = containsByte(s, '\'') && !containsByte(s, '"')
   let q = useDouble ? "\"" : "'"
-  ret q + reprBody(s, 0, useDouble ? '"' : '\'', "") + q
+  ret q + _reprBody(s, 0, useDouble ? '"' : '\'', "") + q
 
-fun [tail] reprBody(s, at, quote,
-                    acc): String
+fun [tail] _reprBody(s: String, at: Int, quote: Int32, acc: String): String
   if at >= length(s)
     ret acc
   let c = byteAt(s, at)
-  ret reprBody(s, at + 1, quote, acc + reprByte(c, quote))
+  ret _reprBody(s, at + 1, quote, acc + _reprByte(c, quote))
 
-fun reprByte(c, quote)
+fun _reprByte(c: Int32, quote: Int32)
   if c == '\\'
     ret "\\\\"
   if c == quote
-    ret "\\" + asciiToString(quote)
+    ret $"\\{asciiToString(quote)}"
   if c == '\n'
     ret "\\n"
   if c == '\r'
@@ -47,257 +43,247 @@ fun reprByte(c, quote)
   if c == '\t'
     ret "\\t"
   if c < 32i32 || c == 127i32
-    ret "\\x" + hexByte(Int(c))
+    ret $"\\x{_hexByte(Int(c))}"
   ret asciiToString(c)
 
-fun hexByte(v)
+fun _hexByte(v: Int)
   let hexd = "0123456789abcdef"
   ret slice(hexd, v / 16, v / 16 + 1) + slice(hexd, v % 16, v % 16 + 1)
 
+
 # ── type spelling ────────────────────────────────────────────────────────────
 
-fun tyStr(o: Spec|None) => match(o)
-  (ty: Spec) => tyOf(ty)
-  ()        => "-"
+fun _tyStr(o: Spec|None)
+  ret match(o)
+    (ty: Spec) => _tyOf(ty)
+    () => "-"
 
-fun tyOf(ty) => match(ty)
-  (n: SNamed)    => "N(" + n.snName + (isEmpty(n.snParams) ? ""
-                      : "<" + tyList(n.snParams) + ">") + ")"
-  (b: SBuiltin)  => "B(" + b.sbName + ")"
-  (t2: STuple)   => "T(" + tyEnts(t2.stEntries) + ")"
-  (u: SCombination)    => "U(" + joinBar(u.scTypes) + ")"
-  (c: SCallable) => "F(" + tyOf(c.scParams2) + "->" + tyStr(c.scResult) + ")"
-  (g: SGeneric) => "G(" + g.sgName + ")"
-  (c2: SClass)      => "C(" + c2.scName + (isEmpty(c2.scParams) ? ""
-                        : "<" + tyList(c2.scParams) + ">") + ")"
-  (af: SArrayField) => "ArrayFieldSpec"
-  # Compile-phase only — the parser never builds one. Valid leaves are a
-  # SET: sorted for a deterministic dump, matching Python's _ty.
-  # `!cx` marks is_complex — absent before mark_complex_enums runs.
-  (e: SEnum)        => "E(" + e.seRoot + ":"
-                       + join(sort(e.seValidLeaves), ",")
-                       + ")"
-  (ls: SLazyStub)   => "LazyStubSpec"
+fun _tyOf(ty: Spec)
+  fun angled(params: List<Spec>): String
+    ret isEmpty(params) ? "" : $"<{_tyList(params)}>"
+  ret match(ty)
+    (n: SNamed) => $"N({n.snName}{angled(n.snParams)})"
+    (b: SBuiltin) => $"B({b.sbName})"
+    (t2: STuple) => $"T({_tyEnts(t2.stEntries)})"
+    (u: SCombination) => $"U({_joinBar(u.scTypes)})"
+    (c: SCallable) => $"F({_tyOf(c.scParams2)}->{_tyStr(c.scResult)})"
+    (g: SGeneric) => $"G({g.sgName})"
+    (c2: SClass) => $"C({c2.scName}{angled(c2.scParams)})"
+    (af: SArrayField) => "ArrayFieldSpec"
+    # Compile-phase only — the parser never builds one. Valid leaves are a
+    # SET: sorted for a deterministic dump, matching Python's _ty.
+    # `!cx` marks is_complex — absent before mark_complex_enums runs.
+    (e: SEnum) => $"E({e.seRoot}:{join(sort(e.seValidLeaves), ",")})"
+    (ls: SLazyStub) => "LazyStubSpec"
 
-fun tyList(ts: List<Spec>) => join(map(ts, tyOf), ",")
+fun _tyList(ts: List<Spec>) => join(map(ts, _tyOf), ",")
+fun _joinBar(ts: List<Spec>) => join(map(ts, _tyOf), "|")
+fun _tyEnts(es: List<SEntry>) => join(map(es, _tyEnt), ",")
 
-fun joinBar(ts: List<Spec>) => join(map(ts, tyOf), "|")
-
-fun tyEnts(es: List<SEntry>) => join(map(es, tyEnt), ",")
-
-fun tyEnt(en: SEntry)
+fun _tyEnt(en: SEntry)
   let d = match(en.seDefault)
     (x: PExpr) => "=D"
-    ()         => ""
-  ret en.seName + ":" + tyStr(en.seType) + d
+    () => ""
+  ret $"{en.seName}:{_tyStr(en.seType)}{d}"
 
-fun attrsStr(attrs: List<PAttr>)
+fun _attrsStr(attrs: List<PAttr>)
   if isEmpty(attrs)
     ret "-"
-  ret join(map(attrs, attrStr), ",")
+  ret join(map(attrs, _attrStr), ",")
 
-fun attrStr(a: PAttr) => match(a.attrValue)
-  (x: PExpr) => a.attrName + "=<expr>"
-  ()         => a.attrName
+fun _attrStr(a: PAttr)
+  ret match(a.attrValue)
+    (x: PExpr) => $"{a.attrName}=<expr>"
+    () => a.attrName
 
-fun gensStr(gs: List<PGen>) => join(map(gs, (g2) => g2.genName), ",")
+fun _gensStr(gs: List<PGen>) => join(map(gs, (g2) => g2.genName), ",")
+fun _wheresStr(ws: List<Spec>) => join(map(ws, _tyOf), ",")
 
-fun wheresStr(ws: List<Spec>) => join(map(ws, tyOf), ",")
 
 # ── expression walk ──────────────────────────────────────────────────────────
 
-fun dumpExprOpt(o: PExpr|None, depth, out) => match(o)
-  (x: PExpr) => dumpExpr(x, depth, out)
-  ()         => out + indentOf(depth) + "None|-|\n"
+fun _dumpExprOpt(o: PExpr|None, depth: Int, out: String)
+  ret match(o)
+    (x: PExpr) => _dumpExpr(x, depth, out)
+    () => $"{out}{_indentOf(depth)}None|-|\n"
 
-fun dumpExpr(x, depth, out) => match(x)
-  (i: PeInt)    => dLine(out, depth, "Int", i.peLine,
-                         String(i.value) + ":" + String(i.precision) + ":" + pyRepr(i.peiSpelling))
-  (f: PeFloat)  => dLine(out, depth, "Float", f.peLine,
-                         f.floatText + ":" + String(f.fPrecision) + ":" + pyRepr(f.pefSpelling))
-  (b: PeBool)   => dLine(out, depth, "Bool", b.peLine, b.boolValue ? "True" : "False")
-  (s2: PeStr)   => dLine(out, depth, "Str", s2.peLine, pyRepr(s2.strValue) + ":" + pyRepr(s2.pesSpelling))
-  (r: PeRegex)  => dLine(out, depth, "Regex", r.peLine, pyRepr(r.pattern))
-  (n: PeName)   => dLine(out, depth, "Name", n.peLine,
-                         n.refName + "|" + tyList(n.refTypeParams))
-  (d: PeDot)    => dLine(out, depth, "Dot", d.peLine, dotLabel(d))
-    |> (s1) => dumpExpr(d.base, depth + 1, s1)
-  (c: PeCall)   => dLine(out, depth, "Call", c.peLine, "")
-    |> (s1) => dumpExpr(c.function, depth + 1, s1)
-    |> (s2) => dumpExpr(c.parameter, depth + 1, s2)
-  (tu: PeTuple) => dLine(out, depth, "Tuple", tu.peLine, "")
-    |> (s1) => dumpTupEnts(tu.exprs, tu.peLine, depth + 1, s1)
-  (t3: PeTernary) => dLine(out, depth, "Ternary", t3.peLine, "")
-    |> (s1) => dumpExpr(t3.condition, depth + 1, s1)
-    |> (s2) => dumpExpr(t3.trueResult, depth + 1, s2)
-    |> (s3) => dumpExpr(t3.falseResult, depth + 1, s3)
-  # lamRet IS compared by eqExpr, and the lambda-lifting passes read it, so
-  # it belongs in the dump — a contract that cannot see it reports two
-  # DIFFERENT trees as equal. `tyStr` is the existing Spec|None speller.
-  (lm: PeLambda) => dLine(out, depth, "Lambda", lm.peLine, tyStr(lm.lamRet))
-    |> (s1) => dumpStmt(lm.lamParams, depth + 1, s1)
-    |> (s2) => dumpExpr(lm.lamBody, depth + 1, s2)
-  (bk: PeBlock)  => dLine(out, depth, "Block", bk.peLine, bk.blockTag)
-    |> (s1) => dumpStmts(bk.blockStmts, depth + 1, s1)
-    |> (s2) => dumpExpr(bk.blockValue, depth + 1, s2)
-  (m: PeMatch)   => dLine(out, depth, "Match", m.peLine, "")
-    |> (s1) => dumpExpr(m.subject, depth + 1, s1)
-    |> (s2) => dumpArms(m.arms, depth + 1, s2)
-  (bo: PeBuiltinOp) => dLine(out, depth, "BuiltinOp", bo.peLine, tyOf(bo.opType))
-    |> (s1) => dumpExpr(bo.opName, depth + 1, s1)
-    |> (s2) => dumpExpr(bo.opParams, depth + 1, s2)
-  (ps: PePinSet) => dLine(out, depth, "PinSet", ps.peLine, "")
-    |> (s1) => dumpExpr(ps.psSubject, depth + 1, s1)
-    |> (s2) => dumpExpr(ps.psTarget, depth + 1, s2)
-    |> (s3) => dumpExpr(ps.psValue, depth + 1, s3)
-  (ng: PeNothing)   => dLine(out, depth, "Nothing", ng.peLine, "")
-  # Names only, SORTED — the value expressions are deliberately not dumped
-  # (Python's astdump prints the dict keys; keep the bytes identical).
-  (ne: PeNewEnum)   => dLine(out, depth, "NewEnum", ne.peLine,
-                             ne.rootName + "|" + ne.leafName + "|"
-                             + join(sort(map(ne.fieldArgs,
-                                     (fa) => fa.faName)), ","))
-  (nw: PeNew)       => dLine(out, depth, "New", nw.peLine, tyOf(nw.newType))
-    |> (s1) => dumpExpr(nw.newParam, depth + 1, s1)
-  (ar: PeArrayRead) => dLine(out, depth, "ArrayRead", ar.peLine, "")
-    |> (s1) => dumpExpr(ar.arrObj, depth + 1, s1)
-    |> (s2) => dumpExpr(ar.arrIndex, depth + 1, s2)
-  # Compile-phase only — the parser never builds one.
-  (wx: PeWith)      => dLine(out, depth, "With", wx.peLine, "")
-    |> (s1) => dumpExpr(wx.withSubject, depth + 1, s1)
-    |> (s2) => dumpExpr(wx.withRepls, depth + 1, s2)
-  (cv: PeConvert)   => dLine(out, depth, "Convert", cv.peLine,
-                             tyOf(cv.convTarget))
-    |> (s1) => dumpExpr(cv.convInner, depth + 1, s1)
-  (qq: PeCoalesce)  => dLine(out, depth, "Coalesce", qq.peLine, "")
-    |> (s1) => dumpExpr(qq.qqSubject, depth + 1, s1)
-    |> (s2) => dumpExpr(qq.qqFallback, depth + 1, s2)
-  # Never dumped: fixupProgram lowers every pipeline before a dump can see it.
-  (pp: PePipe)      => dLine(out, depth, "Pipe", pp.peLine, "")
-    |> (s1) => dumpExpr(pp.pipeSubject, depth + 1, s1)
-    |> (s2) => dumpExpr(pp.pipeStage, depth + 1, s2)
-  # Never dumped: fixupProgram lowers every interpolated string first.
-  (ip: PeInterp)    => fold(ip.interpParts, dLine(out, depth, "Interp", ip.peLine, ""),
-                            (acc, part) => match(part)
-                              (sl: PipSlot) => dumpExpr(sl.ipExpr, depth + 1, acc)
-                              (t2: PipText) => acc)
-  # tail_loop lowering only — exercised by the tail-stage contract.
-  (lp: PeLoop)      => dLine(out, depth, "Loop", lp.peLine,
-                             join(loopParamNames(lp.loopParams,
-                                                 List()),
-                                  ","))
-    |> (s1) => dumpExpr(lp.loopBody, depth + 1, s1)
-  (rc: PeRecur)     => dumpExprs(rc.recArgs, depth + 1,
-                                 dLine(out, depth, "Recur", rc.peLine,
-                                       String(rc.recIndex)))
-  (lz: PeLazy)      => dLine(out, depth, "Lazy", lz.peLine,
-                             lz.stubName + ":" + tyOf(lz.lzTarget)
-                               + lazyCapMark(lz.lzCaptured)
-                               + (lz.lzStubOnly ? "!stub" : ""))
+fun _dumpExpr(x: PExpr, depth: Int, out: String)
+  fun argumentNames(ne: PeNewEnum): String
+    ret join(sort(map(ne.fieldArgs, (fa) => fa.faName)), ",")
+  ret match(x)
+    (i: PeInt) => _dLine(out, depth, "Int", i.peLine, $"{i.value}:{i.precision}:{pyRepr(i.peiSpelling)}")
+    (f: PeFloat) => _dLine(out, depth, "Float", f.peLine, $"{f.floatText}:{f.fPrecision}:{pyRepr(f.pefSpelling)}")
+    (b: PeBool) => _dLine(out, depth, "Bool", b.peLine, b.boolValue ? "True" : "False")
+    (s2: PeStr) => _dLine(out, depth, "Str", s2.peLine, $"{pyRepr(s2.strValue)}:{pyRepr(s2.pesSpelling)}")
+    (r: PeRegex) => _dLine(out, depth, "Regex", r.peLine, pyRepr(r.pattern))
+    (n: PeName) => _dLine(out, depth, "Name", n.peLine, $"{n.refName}|{_tyList(n.refTypeParams)}")
+    (d: PeDot) => _dLine(out, depth, "Dot", d.peLine, _dotLabel(d)) |> (s1) => _dumpExpr(d.base, depth + 1, s1)
+    (c: PeCall) => _dLine(out, depth, "Call", c.peLine, "")
+        |> (s1) => _dumpExpr(c.function, depth + 1, s1)
+        |> (s2) => _dumpExpr(c.parameter, depth + 1, s2)
+    (tu: PeTuple) => _dLine(out, depth, "Tuple", tu.peLine, "")
+        |> (s1) => _dumpTupEnts(tu.exprs, tu.peLine, depth + 1, s1)
+    (t3: PeTernary) => _dLine(out, depth, "Ternary", t3.peLine, "")
+        |> (s1) => _dumpExpr(t3.condition, depth + 1, s1)
+        |> (s2) => _dumpExpr(t3.trueResult, depth + 1, s2)
+        |> (s3) => _dumpExpr(t3.falseResult, depth + 1, s3)
+    # lamRet IS compared by eqExpr, and the lambda-lifting passes read it, so
+    # it belongs in the dump — a contract that cannot see it reports two
+    # DIFFERENT trees as equal. `tyStr` is the existing Spec|None speller.
+    (lm: PeLambda) => _dLine(out, depth, "Lambda", lm.peLine, _tyStr(lm.lamRet))
+        |> (s1) => _dumpStmt(lm.lamParams, depth + 1, s1)
+        |> (s2) => _dumpExpr(lm.lamBody, depth + 1, s2)
+    (bk: PeBlock) => _dLine(out, depth, "Block", bk.peLine, bk.blockTag)
+        |> (s1) => _dumpStmts(bk.blockStmts, depth + 1, s1)
+        |> (s2) => _dumpExpr(bk.blockValue, depth + 1, s2)
+    (m: PeMatch) => _dLine(out, depth, "Match", m.peLine, "")
+        |> (s1) => _dumpExpr(m.subject, depth + 1, s1)
+        |> (s2) => _dumpArms(m.arms, depth + 1, s2)
+    (bo: PeBuiltinOp) => _dLine(out, depth, "BuiltinOp", bo.peLine, _tyOf(bo.opType))
+        |> (s1) => _dumpExpr(bo.opName, depth + 1, s1)
+        |> (s2) => _dumpExpr(bo.opParams, depth + 1, s2)
+    (ps: PePinSet) => _dLine(out, depth, "PinSet", ps.peLine, "")
+        |> (s1) => _dumpExpr(ps.psSubject, depth + 1, s1)
+        |> (s2) => _dumpExpr(ps.psTarget, depth + 1, s2)
+        |> (s3) => _dumpExpr(ps.psValue, depth + 1, s3)
+    (ng: PeNothing) => _dLine(out, depth, "Nothing", ng.peLine, "")
+    # Names only, SORTED — the value expressions are deliberately not dumped
+    # (Python's astdump prints the dict keys; keep the bytes identical).
+    (ne: PeNewEnum) => _dLine(out, depth, "NewEnum", ne.peLine, $"{ne.rootName}|{ne.leafName}|{argumentNames(ne)}")
+    (nw: PeNew) => _dLine(out, depth, "New", nw.peLine, _tyOf(nw.newType))
+        |> (s1) => _dumpExpr(nw.newParam, depth + 1, s1)
+    (ar: PeArrayRead) => _dLine(out, depth, "ArrayRead", ar.peLine, "")
+        |> (s1) => _dumpExpr(ar.arrObj, depth + 1, s1)
+        |> (s2) => _dumpExpr(ar.arrIndex, depth + 1, s2)
+    # Compile-phase only — the parser never builds one.
+    (wx: PeWith) => _dLine(out, depth, "With", wx.peLine, "")
+        |> (s1) => _dumpExpr(wx.withSubject, depth + 1, s1)
+        |> (s2) => _dumpExpr(wx.withRepls, depth + 1, s2)
+    (cv: PeConvert) => _dLine(out, depth, "Convert", cv.peLine, _tyOf(cv.convTarget))
+        |> (s1) => _dumpExpr(cv.convInner, depth + 1, s1)
+    (qq: PeCoalesce) => _dLine(out, depth, "Coalesce", qq.peLine, "")
+        |> (s1) => _dumpExpr(qq.qqSubject, depth + 1, s1)
+        |> (s2) => _dumpExpr(qq.qqFallback, depth + 1, s2)
+    # Never dumped: fixupProgram lowers every pipeline before a dump can see it.
+    (pp: PePipe) => _dLine(out, depth, "Pipe", pp.peLine, "")
+        |> (s1) => _dumpExpr(pp.pipeSubject, depth + 1, s1)
+        |> (s2) => _dumpExpr(pp.pipeStage, depth + 1, s2)
+    # Never dumped: fixupProgram lowers every interpolated string first.
+    (ip: PeInterp) => fold(
+        ip.interpParts, _dLine(out, depth, "Interp", ip.peLine, ""),
+        (acc, part) => match(part)
+          (sl: PipSlot) => _dumpExpr(sl.ipExpr, depth + 1, acc)
+          (t2: PipText) => acc)
+    # tail_loop lowering only — exercised by the tail-stage contract.
+    (lp: PeLoop) => _dLine(out, depth, "Loop", lp.peLine, join(_loopParamNames(lp.loopParams, List()), ","))
+        |> (s1) => _dumpExpr(lp.loopBody, depth + 1, s1)
+    (rc: PeRecur) => _dumpExprs(rc.recArgs, depth + 1, _dLine(out, depth, "Recur", rc.peLine, String(rc.recIndex)))
+    (lz: PeLazy) => _dLine(
+        out, depth, "Lazy", lz.peLine,
+        $"{lz.stubName}:{_tyOf(lz.lzTarget)}{_lazyCapMark(lz.lzCaptured)}{lz.lzStubOnly ? "!stub" : ""}")
 
+fun _lazyCapMark(c: String|None)
+  ret match(c)
+    (n: String) => $"!cap={n}"
+    () => ""
 
-fun lazyCapMark(c: String|None) => match(c)
-  (n: String) => "!cap=" + n
-  ()          => ""
+fun _loopParamNames(ps: List<PExpr>, acc: List<String>): List<String>
+  fun add(names: List<String>, p: PExpr): List<String>
+    ret match(p)
+      (nm: PeName) => append(names, nm.refName)
+      (o: PExpr) => names
+  ret fold(ps, acc, add)
 
-fun loopParamNames(ps: List<PExpr>, acc: List<String>) => fold(ps, acc, loopParamName)
+fun _dumpExprs(es: List<PExpr>, depth: Int, out: String) => fold(es, out, (o, x) => _dumpExpr(x, depth, o))
 
-fun loopParamName(acc: List<String>, p: PExpr): List<String> => match(p)
-  (nm: PeName) => append(acc, nm.refName)
-  (o: PExpr)   => acc
+fun _dumpTupEnts(es: List<PTupEnt>, lr: PLine, depth: Int, out: String)
+  ret fold(
+      es, out,
+      (o, en) => _dumpExpr(
+          en.tupValue, depth + 1, _dLine(o, depth, "Entry", en.tupLine, $"{en.tupName}|{en.tupSpread ? "*" : ""}")))
 
-fun dumpExprs(es: List<PExpr>, depth, out) => fold(es, out, (o, x) => dumpExpr(x, depth, o))
+fun _dumpArms(arms: List<PArm>, depth: Int, out: String) => fold(arms, out, (o, a) => _dumpArm(a, depth, o))
 
-fun dumpTupEnts(es: List<PTupEnt>, lr: PLine, depth, out) => fold(es, out, (o, en) =>
-  dumpExpr(en.tupValue, depth + 1,
-    dLine(o, depth, "Entry", en.tupLine, en.tupName + "|" + (en.tupSpread ? "*" : ""))))
-
-fun dumpArms(arms: List<PArm>, depth, out) => fold(arms, out, (o, a) => dumpArm(a, depth, o))
-
-fun dumpArm(a: PArm, depth, out)
-  let lits = dumpPattern(a.armPattern, depth + 1, dLine(out, depth, "Arm", a.parmLine, ""))
+fun _dumpArm(a: PArm, depth: Int, out: String)
+  let lits = _dumpPattern(a.armPattern, depth + 1, _dLine(out, depth, "Arm", a.parmLine, ""))
   let guarded = match(a.armGuard)
-    (g2: PExpr) => dumpExpr(g2, depth + 2, dLine(lits, depth + 1, "Guard", a.parmLine, ""))
-    ()          => lits
-  ret dumpExpr(a.armBody, depth + 1, guarded)
+    (g2: PExpr) => _dumpExpr(g2, depth + 2, _dLine(lits, depth + 1, "Guard", a.parmLine, ""))
+    () => lits
+  ret _dumpExpr(a.armBody, depth + 1, guarded)
 
-fun dumpValues(ls: List<PValue>, depth: Int, out: String): String => fold(ls, out, (o, l) => dumpValue(l, depth, o))
+fun _dumpValues(ls: List<PValue>, depth: Int, out: String): String
+  ret fold(ls, out, (o, l) => _dumpValue(l, depth, o))
 
-fun dumpPattern(p: PPattern, depth: Int, out: String): String =>
-  dumpFields(p.patFields, depth + 1,
-             dumpValues(p.patValues, depth + 1,
-                      dLine(out, depth, "Pattern", p.patLine, p.patName + "|" + tyStr(p.patType))))
+fun _dumpPattern(p: PPattern, depth: Int, out: String): String
+  ret _dumpFields(
+      p.patFields, depth + 1,
+      _dumpValues(p.patValues, depth + 1, _dLine(out, depth, "Pattern", p.patLine, $"{p.patName}|{_tyStr(p.patType)}")))
 
-fun dumpFields(fs: List<PField>, depth: Int, out: String): String =>
-  fold(fs, out, (o, f) => dumpPattern(f.fieldPattern, depth + 1, dLine(o, depth, "Field", f.pfLine, f.fieldName)))
+fun _dumpFields(fs: List<PField>, depth: Int, out: String): String
+  ret fold(fs, out, (o, f) => _dumpPattern(f.fieldPattern, depth + 1, _dLine(o, depth, "Field", f.pfLine, f.fieldName)))
 
-fun dumpValue(l: PValue, depth: Int, out: String): String => match(l)
-  (x: PvExpr)  => dumpExpr(x.valueExpr, depth, out)
-  (r: PvRange) => dumpExpr(r.rangeHi, depth + 1,
-                    dumpExpr(r.rangeLo, depth + 1,
-                      dLine(out, depth, "Range", r.pvrLine, "")))
+fun _dumpValue(l: PValue, depth: Int, out: String): String
+  ret match(l)
+    (x: PvExpr) => _dumpExpr(x.valueExpr, depth, out)
+    (r: PvRange) => _dumpExpr(
+        r.rangeHi, depth + 1, _dumpExpr(r.rangeLo, depth + 1, _dLine(out, depth, "Range", r.pvrLine, "")))
+
 
 # ── statement walk ───────────────────────────────────────────────────────────
 
-fun dumpStmts(ss: List<PStmt>, depth, out) => fold(ss, out, (o, st) => dumpStmt(st, depth, o))
+fun _dumpStmts(ss: List<PStmt>, depth: Int, out: String) => fold(ss, out, (o, st) => _dumpStmt(st, depth, o))
 
-fun dumpStmt(st, depth, out) => match(st)
-  (f: PsFun) => dLine(out, depth, "Fun", f.psLine,
-                      f.fName + "|" + attrsStr(f.fAttrs) + "|" + gensStr(f.fGens)
-                      + "|" + tyStr(f.fRet) + "|" + wheresStr(f.fWheres))
-    |> (s1) => dumpStmt(f.fParams, depth + 1, s1)
-    |> (s2) => dumpExprOpt(f.fBody, depth + 1, s2)
-  (d: PsDestructure) => dLine(out, depth, "Destructure", d.psLine,
-                              d.dName + "|" + attrsStr(d.dAttrs) + "|" + tyStr(d.dType))
-    |> (s1) => dumpStmts(d.dTargets, depth + 1, s1)
-  (l: PsLet) => dLine(out, depth, "Let", l.psLine,
-                      l.lName + "|" + attrsStr(l.lAttrs) + "|" + gensStr(l.lGens)
-                      + "|" + tyStr(l.lType))
-    |> (s1) => dumpExprOpt(l.lDefault, depth + 1, s1)
-  (c: PsClass) => dLine(out, depth, c.cIsInterface ? "Interface" : "Class", c.psLine,
-                        c.cName + "|" + attrsStr(c.cAttrs) + "|" + gensStr(c.cGens)
-                        + "|" + wheresStr(c.cImplements) + "|" + wheresStr(c.cWheres))
-    |> (s1) => dumpStmt(c.cParams, depth + 1, s1)
-    |> (s2) => dumpStmts(c.cMembers, depth + 1, s2)
-  (e: PsEnum) => dLine(out, depth, "Enum", e.psLine,
-                       e.eName + "|" + attrsStr(e.eAttrs) + "|"
-                       + gensStr(e.eGens) + "|"
-                       + (e.eHasParams ? "True" : "False"))
-    |> (s1) => dumpStmt(e.eParams, depth + 1, s1)
-    |> (s2) => dumpStmts(e.eVariants, depth + 1, s2)
-  (ta: PsTypealias) => dLine(out, depth, "Typealias", ta.psLine,
-                            ta.taName + "|" + gensStr(ta.taGens) + "|" + tyOf(ta.taType))
-  (r: PsRet)    => dumpExpr(r.retValue, depth + 1, dLine(out, depth, "Ret", r.psLine, String(r.retIndex)))
-  (i2: PsIf)    => dLine(out, depth, "If", i2.psLine, "")
-    |> (s1) => dumpExpr(i2.ifCond, depth + 1, s1)
-    |> (s2) => dumpStmts(i2.ifTrue, depth + 1, s2)
-    |> (s3) => dumpStmts(i2.ifFalse, depth + 1, s3)
-  (ei: PsElseIf) => dLine(out, depth, "ElseIf", ei.psLine, "")
-    |> (s1) => dumpExpr(ei.eiCond, depth + 1, s1)
-    |> (s2) => dumpStmts(ei.eiStmts, depth + 1, s2)
-  (el: PsElse)  => dLine(out, depth, "Else", el.psLine, "")
-    |> (s1) => dumpStmts(el.elStmts, depth + 1, s1)
-  (ac: PsAction) => dLine(out, depth, "Action", ac.psLine, "")
-    |> (s1) => dumpExpr(ac.action, depth + 1, s1)
-  (fa: PsFieldAssign) => dLine(out, depth, "FieldAssign", fa.psLine, "")
-    |> (s1) => dumpExpr(fa.faTarget, depth + 1, s1)
-    |> (s2) => dumpExpr(fa.faValue, depth + 1, s2)
-  (im: PsImport)   => dLine(out, depth, "ImportStatement", im.psLine, "")
-  (ns: PsNamespace) => dLine(out, depth, "NamespaceStatement", ns.psLine, "")
-  (inst: PsTraitInstance) => dLine(out, depth, "TraitInstance", inst.psLine,
-                                   inst.tiName + "|"
-                                   + (inst.tiAmbient ? "True" : "False")
-                                   + "|" + gensStr(inst.tiGens) + "|"
-                                   + tyOf(inst.tiPattern) + "|"
-                                   + wheresStr(inst.tiWheres))
-    |> (s1) => dumpStmts(inst.tiMembers, depth + 1, s1)
+fun _dumpStmt(st: PStmt, depth: Int, out: String)
+  ret match(st)
+    (f: PsFun) => _dLine(
+        out, depth, "Fun", f.psLine,
+        $"{f.fName}|{_attrsStr(f.fAttrs)}|{_gensStr(f.fGens)}|{_tyStr(f.fRet)}|{_wheresStr(f.fWheres)}")
+        |> (s1) => _dumpStmt(f.fParams, depth + 1, s1)
+        |> (s2) => _dumpExprOpt(f.fBody, depth + 1, s2)
+    (d: PsDestructure) => _dLine(
+        out, depth, "Destructure", d.psLine, $"{d.dName}|{_attrsStr(d.dAttrs)}|{_tyStr(d.dType)}")
+        |> (s1) => _dumpStmts(d.dTargets, depth + 1, s1)
+    (l: PsLet) => _dLine(
+        out, depth, "Let", l.psLine, $"{l.lName}|{_attrsStr(l.lAttrs)}|{_gensStr(l.lGens)}|{_tyStr(l.lType)}")
+        |> (s1) => _dumpExprOpt(l.lDefault, depth + 1, s1)
+    (c: PsClass) => _dLine(
+        out, depth, c.cIsInterface ? "Interface" : "Class", c.psLine,
+        $"{c.cName}|{_attrsStr(c.cAttrs)}|{_gensStr(c.cGens)}|{_wheresStr(c.cImplements)}|{_wheresStr(c.cWheres)}")
+        |> (s1) => _dumpStmt(c.cParams, depth + 1, s1)
+        |> (s2) => _dumpStmts(c.cMembers, depth + 1, s2)
+    (e: PsEnum) => _dLine(
+        out, depth, "Enum", e.psLine,
+        $"{e.eName}|{_attrsStr(e.eAttrs)}|{_gensStr(e.eGens)}|{e.eHasParams ? "True" : "False"}")
+        |> (s1) => _dumpStmt(e.eParams, depth + 1, s1)
+        |> (s2) => _dumpStmts(e.eVariants, depth + 1, s2)
+    (ta: PsTypealias) => _dLine(
+        out, depth, "Typealias", ta.psLine, $"{ta.taName}|{_gensStr(ta.taGens)}|{_tyOf(ta.taType)}")
+    (r: PsRet) => _dumpExpr(r.retValue, depth + 1, _dLine(out, depth, "Ret", r.psLine, String(r.retIndex)))
+    (i2: PsIf) => _dLine(out, depth, "If", i2.psLine, "")
+        |> (s1) => _dumpExpr(i2.ifCond, depth + 1, s1)
+        |> (s2) => _dumpStmts(i2.ifTrue, depth + 1, s2)
+        |> (s3) => _dumpStmts(i2.ifFalse, depth + 1, s3)
+    (ei: PsElseIf) => _dLine(out, depth, "ElseIf", ei.psLine, "")
+        |> (s1) => _dumpExpr(ei.eiCond, depth + 1, s1)
+        |> (s2) => _dumpStmts(ei.eiStmts, depth + 1, s2)
+    (el: PsElse) => _dLine(out, depth, "Else", el.psLine, "") |> (s1) => _dumpStmts(el.elStmts, depth + 1, s1)
+    (ac: PsAction) => _dLine(out, depth, "Action", ac.psLine, "") |> (s1) => _dumpExpr(ac.action, depth + 1, s1)
+    (fa: PsFieldAssign) => _dLine(out, depth, "FieldAssign", fa.psLine, "")
+        |> (s1) => _dumpExpr(fa.faTarget, depth + 1, s1)
+        |> (s2) => _dumpExpr(fa.faValue, depth + 1, s2)
+    (im: PsImport) => _dLine(out, depth, "ImportStatement", im.psLine, "")
+    (ns: PsNamespace) => _dLine(out, depth, "NamespaceStatement", ns.psLine, "")
+    (inst: PsTraitInstance) => _dLine(
+        out, depth, "TraitInstance", inst.psLine,
+        $"{inst.tiName}|{inst.tiAmbient ? "True" : "False"}|{_gensStr(inst.tiGens)}|{_tyOf(inst.tiPattern)}|{_wheresStr(inst.tiWheres)}")
+        |> (s1) => _dumpStmts(inst.tiMembers, depth + 1, s1)
 
 # Python's dump is `"\n".join(out) + "\n"` — an EMPTY statement list (a file
 # monomorphisation pruned to nothing) still prints one newline.
-fun dumpProgram(stmts: List<PStmt>)
-  ret isEmpty(stmts) ? "\n" : dumpStmts(stmts, 0, "")
+fun dumpProgram(stmts: List<PStmt>) => isEmpty(stmts) ? "\n" : _dumpStmts(stmts, 0, "")
 
 # A field read's label: the member, and its position once names are erased.
-fun dotLabel(d: PeDot): String => match(d.pedIndex)
-  (i: Int) => d.member + "#" + String(i)
-  ()       => d.member
+fun _dotLabel(d: PeDot): String
+  ret match(d.pedIndex)
+    (i: Int) => $"{d.member}#{i}"
+    () => d.member

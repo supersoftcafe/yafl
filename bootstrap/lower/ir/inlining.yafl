@@ -1,223 +1,158 @@
 # bootstrap/inlining.yafl — ported from lowering/inlining.py: the IR inliner.
 # Structural guards are fixed (direct call to an internal global function with
-# NewStruct args, not recursive — recursiveFunctions, which covers a self-call
-# — not musttail, target non-empty and not [future]); the POLICY decides
-# which eligible targets to pull in — the size cutoff, or [inline(always)]. A
-# fn is never an inlining SINK if it is __entrypoint__ or bypass_async
-# (async_lower passes those through untouched, so a suspending body inlined
-# into them would never get its state machine). Also here: recursiveFunctions
-# (trim.py — same __scan model as the dead-code pass, so they can never
-# disagree about what references what).
-namespace Bootstrap::Lower::Ir
+# NewStruct args, not recursive — recursiveFunctions (trim.yafl), which covers
+# a self-call — not musttail, target non-empty and not [future]); the POLICY
+# decides which eligible targets to pull in — the size cutoff, or
+# [inline(always)]. A function is never an inlining SINK if it is
+# __entrypoint__ or bypass_async (async_lower passes those through untouched,
+# so a suspending body inlined into them would never get its state machine).
+namespace Bootstrap::Lower::Ir::Inlining
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-
-import Bootstrap::Codegen
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Lower::Ir::Trim
 import Bootstrap::StdlibCandidates
 
+let cutoffComplexity = 5
 
-
-let inlCutoffComplexity = 5
-
-# The optimiser's knobs, from the command line (compiler.py's
-# OptimiserOptions): the IR inliner's small-function cutoff, in ops (-O2 and
-# up; --inline-threshold), and whether literal discovery runs constant calls
-# at compile time (its stage 1, -O1 and up; --no-literal-discovery turns it
-# off, to measure what it costs and buys — stage 2's statics are made either
-# way), and how many operations one such run may take (--literal-step-budget).
-class [final] OptimiserOpts(opThreshold: Int, opLiterals: Bool, opStepBudget: Int)
-
-let optimiserDefaults = OptimiserOpts(inlCutoffComplexity, true, ldStepLimit)
-
-# ── the pass ─────────────────────────────────────────────────────────────────
-
-fun inlineSmallFunctions(a: CgApp, inlineAlways, epoch: Int, cutoff: Int)
-  let recursive = recursiveFunctions(a)
-  ret appWithFunctions(a, powerMap(appFunctions(a), (f) =>
-        doInlining(f, "s" + String(epoch), a, recursive, (target) =>
-          inlPolicy(target, inlineAlways, cutoff))))
-
-# Inline a small function (under the cutoff) always; inline an
-# `[inline(always)]` target regardless of size only when `inlineAlways` is set
-# (-O3); never inline an `[inline(never)]` target.
-fun inlPolicy(target: CgFunction, inlineAlways: Bool, cutoff: Int): Bool => match(target.fnInline)
-  (n: InlineNever)  => false
-  (a: InlineAlways) => inlineAlways || !sizeAtLeast(target.fnOps, cutoff)
-  (u: InlineAuto)   => !sizeAtLeast(target.fnOps, cutoff)
-  (e: InlineEarly)  => !sizeAtLeast(target.fnOps, cutoff)
 
 # ── the engine ───────────────────────────────────────────────────────────────
 
+# Inline the eligible call sites in `function`. The inlined-name uniquifier is
+# the fixpoint EPOCH (in `tag`), not the op count: distinct per round by
+# construction, and never a calculated length. Python mirrors this exactly.
+fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy: (:CgFunction): Bool,
+    tag: String): CgFunction
+  # The call's target, when every structural guard passes and the policy
+  # takes it.
+  fun candidate(op: Op): _Candidate|None
+    ret match(op)
+      (call: OpCall(
+          callFunction = global: RpGlobalFunction, callParameters = args: RpNewStruct, callMusttail = *false)) =>
+          match(appFunction(app, global.name))
+        # A [future] body is the unit a worker runs: inlined, its entry yield
+        # would hand the rest of the CALLER over instead.
+        (target: CgFunction(fnFuture = *false)) if inlinable(target) => _Candidate(call, global, args, target)
+        () => None
+      () => None
+
+  fun inlinable(target: CgFunction): Bool
+    ret !isEmpty(target.fnOps) && !contains(recursive, target.fnName) && policy(target)
+
+  # Fresh inl<id>$-prefixed stack vars for the callee's params and locals,
+  # label renames, `this` captured, param Moves, then the body with every
+  # Return replaced by Move(register)+Jump(end) and musttail flags cleared,
+  # and the end Label after it. Except: when the callee's first Return is its
+  # last op, that Return is its only one and control simply falls out of it,
+  # so it emits no Jump and the splice no Label. Decided from the callee,
+  # before emitting, so the splice never re-reads what it emitted. Python
+  # does the same.
+  fun splice(found: _Candidate, uniqueId: String, acc: _Inlined): _Inlined
+    let target = found.target
+    let params = structFieldsOrEmpty(target.fnParams)
+    let fields = concat(params, structFieldsOrEmpty(target.fnStackVars))
+    let prefix = $"inl{uniqueId}$"
+    # A local's new name wins over a Label's of the same name.
+    let renames = fold(
+        fields, labelRenames(target.fnOps, prefix), (acc, field) => put(acc, field.fieldName, prefix + field.fieldName))
+    let endLabel = $"inl{uniqueId}end"
+    let firstReturn = firstReturnFrom(target.fnOps, 0)
+    let fallsOut = match(firstReturn)
+      (index: Int) => index == size(target.fnOps) - 1
+      () => false
+    let ops = thisCapture(found, prefix, fields, acc.ops)
+        |> (captured) => paramMoves(found.args.values, dropOne(params), prefix, fields, captured)
+        |> (moved) => fold(target.fnOps, moved, (body, op) => bodyOp(op, found.call, renames, endLabel, fallsOut, body))
+        |> (spliced) => firstReturn is None || fallsOut ? spliced : push<Op>(spliced, OpLabel(Dict(), endLabel))
+    ret _Inlined(ops, concat(acc.vars, map(fields, (field) => with field(fieldName = prefix + field.fieldName))))
+
+  # The index of the callee's first Return, if it has one.
+  fun [tail] firstReturnFrom(ops: Array<Op>, index: Int): Int|None
+    ret sizeAtMost(ops, index) ? None : ops[index] is OpReturn ? index : firstReturnFrom(ops, index + 1)
+
+  fun labelRenames(ops: Array<Op>, prefix: String): Dict<String, String>
+    ret fold(
+        ops, Dict<String, String>(),
+        (renames, op) => match(op)
+          (label: OpLabel) => put(renames, label.labelName, prefix + label.labelName)
+          () => renames)
+
+  # The renamed StackVar for a callee param or local: its declared type and
+  # the fresh inl<id>$ name.
+  fun mappedVar(fields: List<CgField>, name: String, prefix: String): RParam
+    ret match(firstWhere(fields, (field) => field.fieldName == name))
+      (field: CgField) => RpStackVar(field.fieldType, prefix + name)
+      () => RpStackVar(CgVoid(), prefix + name) # unreachable: every param name is a field
+
+  # A bound call's object is the callee's first param, `this`.
+  fun thisCapture(found: _Candidate, prefix: String, fields: List<CgField>, ops: Array<Op>): Array<Op>
+    ret match(found.global.object, head(structFieldsOrEmpty(found.target.fnParams)))
+      (object: RParam, this: CgField) => push<Op>(
+          ops, OpMove(Dict(), mappedVar(fields, this.fieldName, prefix), object, false))
+      () => ops
+
+  fun paramMoves(args: List<RpNamedValue>, params: List<CgField>, prefix: String, fields: List<CgField>,
+      ops: Array<Op>): Array<Op>
+    ret zipFold(
+        args, params, ops,
+        (out, arg, param) => push<Op>(
+            out, OpMove(Dict(), mappedVar(fields, param.fieldName, prefix), arg.value, false)))
+
+  fun bodyOp(op: Op, call: OpCall, renames: Dict<String, String>, endLabel: String, fallsOut: Bool,
+      ops: Array<Op>): Array<Op>
+    ret match(op)
+      (returned: OpReturn) => returnMove(returned, call, renames, ops)
+          |> (moved) => fallsOut ? moved : push<Op>(moved, OpJump(Dict(), endLabel))
+      (tailCall: OpCall(callMusttail = *true)) => push<Op>(
+          ops, opRenameVars(with tailCall(callMusttail = false), renames))
+      () => push<Op>(ops, opRenameVars(op, renames))
+
+  fun returnMove(returned: OpReturn, call: OpCall, renames: Dict<String, String>, ops: Array<Op>): Array<Op>
+    ret match(call.callRegister)
+      (register: RParam) => push<Op>(ops, OpMove(Dict(), register, renameVars(returned.returnValue, renames), false))
+      () => ops
+
+  if function.fnName == "__entrypoint__" || function.fnBypassAsync
+    ret function
+  let out = fold(
+      function.fnOps, (index = 0, inlined = _Inlined(Array<Op>(), List())),
+      (acc, op) => (
+          index = acc.index + 1,
+          inlined = match(candidate(op))
+            (found: _Candidate) => splice(found, $"{tag}${acc.index}", acc.inlined)
+            () => with acc.inlined(ops = push<Op>(acc.inlined.ops, op))))
+  ret with function(
+      fnOps = out.inlined.ops,
+      fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), out.inlined.vars)))
+
 # The rewritten op stream and the extra stack slots the inlined bodies need.
 # The ops are appended in place, and a splice never looks back at what was
-# emitted before it: how it ends is decided from the callee (inlSplice).
-class [final] InlAcc(inlOps: Array<Op>,
-                     inlVars: List<CgField>)
-
-# The inlined-name uniquifier is the fixpoint EPOCH, not the op count:
-# distinct per round by construction (the count merely happened to change
-# every round), and never a calculated length. Python mirrors this exactly.
-# A recursive target is refused whatever the policy says: the guard joins the
-# policy here, so every site below asks the one predicate.
-fun doInlining(f, tag, a: CgApp, recursive: Set<String>,
-               policy: (:CgFunction): Bool)
-  if f.fnName == "__entrypoint__" || f.fnBypassAsync
-    ret f
-  let shouldInline = (target: CgFunction) => !contains(recursive, target.fnName) && policy(target)
-  let out = inlLoop(f.fnOps, 0, tag, a, shouldInline,
-                    InlAcc(Array<Op>(), List()))
-  ret cgFunctionWith(f, out.inlOps,
-        CgStruct(concat(cgFieldsOfOrEmpty(f.fnStackVars), out.inlVars)))
-
-fun [tail] inlLoop(s: Array<Op>, index: Int, tag,
-                   a: CgApp, shouldInline,
-                   acc: InlAcc): InlAcc
-  ret !sizeAtMost(s, index)
-    ? inlLoop(s, index + 1, tag, a, shouldInline,
-              inlStep(s[index], tag + "$" + String(index),
-                      a, shouldInline, acc))
-    : acc
-
-# One op: splice the callee in when every guard passes, else keep the op.
-fun inlStep(op, uniqueId, a: CgApp,
-            shouldInline,
-            acc: InlAcc) => match(inlCandidate(op, a, shouldInline))
-  (t2: InlTarget) => inlSplice(t2, uniqueId, acc)
-  ()               => with acc(inlOps = push<Op>(acc.inlOps, op))
-
-class [final] InlTarget(itCall: OpCall, itGf: RpGlobalFunction,
-                        itArgs: RpNewStruct, itTarget: CgFunction)
-
-fun inlCandidate(op, a: CgApp,
-                 shouldInline) => match(op)
-  (c: OpCall) => match(c.callFunction)
-    (gf: RpGlobalFunction) => match(c.callParameters)
-      (ns: RpNewStruct) => inlCandidateChecked(c, gf, ns, a, shouldInline)
-      (o3: RParam)      => None
-    (o: RParam)   => None
-  (o4: Op)    => None
-
-fun inlCandidateChecked(c, gf, ns, a: CgApp,
-                        shouldInline)
-  if c.callMusttail
-    ret None
-  ret match(appFunction(a, gf.name))
-    # A [future] body is the unit a worker runs: inlined, its entry yield
-    # would hand the rest of the CALLER over instead.
-    (target: CgFunction) => !isEmpty(target.fnOps)
-                            && !target.fnFuture
-                            && shouldInline(target)
-      ? InlTarget(c, gf, ns, target)
-      : None
-    ()                    => None
-
-# ── the splice ───────────────────────────────────────────────────────────────
-# Fresh inl<id>$-prefixed stack vars for the callee's params + locals, label
-# renames, `this` capture, param Moves, then the body with every Return
-# replaced by Move(register)+Jump(end) and musttail flags cleared, and the end
-# Label after it. Except: when the callee's first Return is its last op, that
-# Return is its only one and control simply falls out of it, so it emits no
-# Jump and the splice no Label. Decided from the callee, before emitting, so
-# the splice never re-reads what it emitted. Python does the same.
-
-fun inlSplice(t2: InlTarget, uniqueId,
-              acc: InlAcc)
-  let target = t2.itTarget
-  let pFields = cgFieldsOfOrEmpty(target.fnParams)
-  let allFields = concat(pFields, cgFieldsOfOrEmpty(target.fnStackVars))
-  let renames = concat(
-        map(allFields, (f2) =>
-          RpRename(f2.fieldName, "inl" + uniqueId + "$" + f2.fieldName)),
-        inlLabelRenames(target.fnOps, uniqueId))
-  let newVars = map(allFields, (f2) =>
-        with f2(fieldName = "inl" + uniqueId + "$" + f2.fieldName))
-  let endLabel = "inl" + uniqueId + "end"
-  let firstReturn = inlFirstReturn(target.fnOps, 0)
-  let fallsOut = match(firstReturn)
-    (k: Int) => k == size(target.fnOps) - 1
-    ()       => false
-  let ops1 = inlThisCapture(t2, uniqueId, allFields, acc.inlOps)
-  let ops2 = inlParamMovesB(t2.itArgs.values, dropOne(pFields),
-                            uniqueId, allFields, ops1)
-  let ops3 = fold(target.fnOps, ops2,
-                  (acc2: Array<Op>, op: Op) => inlBodyOp(op, t2.itCall, renames, endLabel, fallsOut, acc2))
-  let ops4 = firstReturn is None || fallsOut ? ops3 : push<Op>(ops3, OpLabel(Dict(), endLabel))
-  ret InlAcc(ops4, concat(acc.inlVars, newVars))
-
-# The index of the callee's first Return, if it has one.
-fun [tail] inlFirstReturn(ops: Array<Op>, i: Int): Int|None
-  ret sizeAtMost(ops, i) ? None : (ops[i] is OpReturn ? i : inlFirstReturn(ops, i + 1))
-
-fun inlLabelRenames(ops: Array<Op>, uniqueId)
-  ret fold(ops, List<RpRename>(), (acc: List<RpRename>, op: Op) => inlLabelRename(acc, op, uniqueId))
-
-fun inlLabelRename(acc: List<RpRename>, op: Op, uniqueId): List<RpRename> => match(op)
-  (lb: OpLabel) => append(acc, RpRename(lb.labelName, "inl" + uniqueId + "$" + lb.labelName))
-  (o: Op)       => acc
-
-# The renamed StackVar for a callee param/local (its declared type + the
-# fresh inl<id>$ name) — the Move targets Python builds via variable_mapping.
-fun inlMappedVar(fields: List<CgField>, name,
-                 uniqueId) => match(head(filter(fields, (f2) => f2.fieldName == name)))
-  (f2: CgField) => RpStackVar(f2.fieldType, "inl" + uniqueId + "$" + name)
-  ()             => RpStackVar(CgVoid(), "inl" + uniqueId + "$" + name)
-                    # unreachable: every param name is a field
-
-fun inlThisCapture(t2: InlTarget, uniqueId, allFields: List<CgField>,
-                   ops: Array<Op>): Array<Op> => match(t2.itGf.object)
-  (obj: RParam) => match(head(cgFieldsOfOrEmpty(t2.itTarget.fnParams)))
-    (f2: CgField) => push<Op>(ops,
-        OpMove(Dict(), inlMappedVar(allFields, f2.fieldName, uniqueId), obj,
-               false))
-    ()             => ops   # unreachable: object implies a this param
-  ()             => ops
-
-fun inlParamMovesB(args: List<RpNamedValue>, params: List<CgField>,
-                  uniqueId, allFields: List<CgField>,
-                  ops: Array<Op>): Array<Op> =>
-  zipFold(args, params, ops, (out: Array<Op>, av, pf) =>
-    push<Op>(out, OpMove(Dict(), inlMappedVar(allFields, pf.fieldName, uniqueId), av.value, false)))
-
-fun inlBodyOp(op, c: OpCall, renames: List<RpRename>, endLabel, fallsOut: Bool,
-              acc: Array<Op>): Array<Op> => match(op)
-  (r: OpReturn)  => fallsOut
-    ? inlReturnMove(r, c, renames, acc)
-    : push<Op>(inlReturnMove(r, c, renames, acc), OpJump(Dict(), endLabel))
-  (cl: OpCall)   => cl.callMusttail
-    ? push<Op>(acc, opRenameVars(with cl(callMusttail = false),
-                               renames))
-    : push<Op>(acc, opRenameVars(op, renames))
-  (o: Op)        => push<Op>(acc, opRenameVars(op, renames))
-
-fun inlReturnMove(r: OpReturn, c: OpCall, renames: List<RpRename>,
-                  acc: Array<Op>): Array<Op> => match(c.callRegister)
-  (reg: RParam) => push<Op>(acc, OpMove(Dict(), reg,
-                                   rpRenameVars(r.returnValue, renames),
-                                   false))
-  ()             => acc
+# emitted before it: how it ends is decided from the callee.
+class [final] _Inlined(ops: Array<Op>, vars: List<CgField>)
+# A call every structural guard passes: the call, its function, its
+# arguments and the function it calls.
+class [final] _Candidate(call: OpCall, global: RpGlobalFunction, args: RpNewStruct, target: CgFunction)
 
 
-# ── recursiveFunctions (trim.py recursive_functions) ────────────────────────
-# Internal functions on a cycle of the reference graph: each reaches itself,
-# directly or through other functions, closures among them. Inlining one only
-# unrolls the recursion, a level per round, so no inlining policy takes them.
-# The graph changes between rounds, so each round recomputes this.
+# ── the pass ─────────────────────────────────────────────────────────────────
 
-fun recursiveFunctions(a: CgApp): Set<String>
-  let edges = EEdges(fold(appFunctions(a), Dict(), rfEdge))
-  ret rfSccs(ceCyclicSccs(ceSccs(edges), edges, List()), Set())
+fun inlineSmallFunctions(app: CgApp, inlineAlways: Bool, epoch: Int, cutoff: Int): CgApp
+  # Inline a small function (under the cutoff) always; inline an
+  # `[inline(always)]` target regardless of size only when `inlineAlways` is
+  # set (-O3); never inline an `[inline(never)]` target. The recursion and
+  # musttail guards in the engine still apply.
+  fun policy(target: CgFunction): Bool
+    ret match(target.fnInline)
+      (:InlineNever) => false
+      (:InlineAlways) => inlineAlways || !sizeAtLeast(target.fnOps, cutoff)
+      (:InlineAuto|InlineEarly) => !sizeAtLeast(target.fnOps, cutoff)
 
-fun rfEdge(acc: Dict<String, List<String>>, f: CgFunction)
-  ret put(acc, f.fnName, setNames(scanFunction(f).ssFunctions))
-
-# Named walks, not `fold`: a fold over a List into a Set can match both the
-# List and the Set overload.
-fun rfSccs(ss: List<List<String>>, acc: Set<String>) => fold(ss, acc, (a, s) => rfMembers(s, a))
-
-fun rfMembers(ns: List<String>, acc: Set<String>) => fold(ns, acc, add)
+  let recursive = recursiveFunctions(app)
+  ret appWithFunctions(
+      app, powerMap(appFunctions(app), (function) => _doInlining(function, app, recursive, policy, $"s{epoch}")))

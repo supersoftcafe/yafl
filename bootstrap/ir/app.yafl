@@ -1,137 +1,106 @@
-# bootstrap/app.yafl — the whole-program IR container (codegen/gen.py's
-# Application data half; the C-emission half ports with gen). Python keys
-# functions/objects/globals by name in insertion-ordered dicts; the port
-# keeps insertion-ordered Lists with name lookups — same iteration order,
-# which C emission depends on. A shared library module (multiple passes
-# consume it), per the one-stage-per-file rule's shared-core clause.
-namespace Bootstrap::Ir
+# codegen/gen.py's Application, its data half: the whole program's
+# functions, objects and globals (the C emission half is Codegen::Gen).
+#
+# Python keys each by name in an insertion-ordered dict, and C emission
+# follows that order. Here each is a Dict by name, beside a Dict of the
+# sequence number each name was first given: a put is O(log n), and the
+# ordered views sort once.
+namespace Bootstrap::Ir::App
 
 import System
 import System::Containers
 
-# Lists carry ITERATION ORDER (emission, trim's sorted rebuilds); the Dicts
-# carry LOOKUP (user ruling 2026-07-22 — appFunction over ~10^4 functions was
-# a linear scan per call). appOf is the ONE wholesale constructor; the
-# appPut* helpers maintain the indexes incrementally.
-# The Lists are GONE. They existed only to remember INSERTION ORDER — the
-# comment used to say so: "Lists carry ITERATION ORDER (emission); the Dicts
-# carry LOOKUP". Appending to them cost O(n) per put, and ccStmt puts once per
-# statement, so building an app was quadratic in its own size.
-#
-# Insertion order is a NAMED ORDERING, so it is recorded rather than
-# maintained: each name gets a sequence number on FIRST insert (a replacement
-# keeps its original slot, exactly as the old in-place map did), and the
-# ordered views below recover emission order with one sort. put is O(log n),
-# and the sort is paid once per iteration instead of once per element.
-class [final] CgApp(appFnIx: Dict<String, CgFunction>,
-                    appObjIx: Dict<String, CgObject>,
-                    appGlbIx: Dict<String, CgGlobal>,
-                    appFnOrd: Dict<String, Int>,
-                    appObjOrd: Dict<String, Int>,
-                    appGlbOrd: Dict<String, Int>,
-                    appNext: Int)
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
 
-fun appOf(fns: List<CgFunction>, objs: List<CgObject>,
-          globals: List<CgGlobal>) => fold(globals,
-                                        fold(objs,
-                                          fold(fns, emptyApp(),
-                                               appPutFunction),
-                                          appPutObject),
-                                        appPutGlobal)
+class [final] CgApp(appFnIx: Dict<String, CgFunction>, appObjIx: Dict<String, CgObject>,
+    appGlbIx: Dict<String, CgGlobal>, appFnOrd: Dict<String, Int>, appObjOrd: Dict<String, Int>,
+    appGlbOrd: Dict<String, Int>, appNext: Int)
 
-# ── ordered views: the sequence numbers, sorted ──────────────────────────────
+let emptyApp = CgApp(Dict(), Dict(), Dict(), Dict(), Dict(), Dict(), 0)
 
-fun _ordOf(d: Dict<String, Int>, n: String) => match(get(d, n))
-  (i: Int) => i
-  ()       => 0
+fun appOf(functions: List<CgFunction>, objects: List<CgObject>, globals: List<CgGlobal>): CgApp
+  ret fold(functions, emptyApp, appPutFunction)
+      |> (withFunctions) => fold(objects, withFunctions, appPutObject)
+      |> (withObjects) => fold(globals, withObjects, appPutGlobal)
 
-fun appFunctions(a: CgApp) => map(
-                                sortBy(keys(a.appFnIx),
-                                       (x, y) =>
-                                         _ordOf(a.appFnOrd, x) < _ordOf(a.appFnOrd, y)),
-                                (n) => forceFn(get(a.appFnIx, n)))
 
-fun appObjects(a: CgApp) => map(
-                              sortBy(keys(a.appObjIx),
-                                     (x, y) =>
-                                       _ordOf(a.appObjOrd, x) < _ordOf(a.appObjOrd, y)),
-                              (n) => forceObj(get(a.appObjIx, n)))
+# ── ordered views ────────────────────────────────────────────────────────────
 
-fun appGlobals(a: CgApp) => map(
-                              sortBy(keys(a.appGlbIx),
-                                     (x, y) =>
-                                       _ordOf(a.appGlbOrd, x) < _ordOf(a.appGlbOrd, y)),
-                              (n) => forceGlb(get(a.appGlbIx, n)))
+fun appFunctions(app: CgApp): List<CgFunction>
+  ret _ordered(app.appFnIx, app.appFnOrd)
 
-# Strict: the name came from keys() of the same Dict, so a miss is a bug here,
-# not a runtime condition.
-fun forceFn(x: CgFunction|None) => match(x)
-  (f: CgFunction) => f
-  ()              => CgFunction("", CgVoid(), CgVoid(), CgVoid(), Array<Op>(),
-                                "", None, false, false, false, InlineAuto())
+fun appObjects(app: CgApp): List<CgObject>
+  ret _ordered(app.appObjIx, app.appObjOrd)
 
-fun forceObj(x: CgObject|None) => match(x)
-  (o: CgObject) => o
-  ()            => CgObject("", List(), List(), CgVoid(),
-                            None, "", false, false, 0, false)
+fun appGlobals(app: CgApp): List<CgGlobal>
+  ret _ordered(app.appGlbIx, app.appGlbOrd)
 
-fun forceGlb(x: CgGlobal|None) => match(x)
-  (g2: CgGlobal) => g2
-  ()             => CgGlobal("", CgVoid(), None, None, None, None)
+# The values in the order their names were first put.
+fun _ordered<T>(index: Dict<String, T>, order: Dict<String, Int>): List<T>
+  ret sortBy(keys(index), (left, right) => (get(order, left) ?? 0) < (get(order, right) ?? 0))
+      |> (names) => flatMap(names, (name) => listOfSome(get(index, name)))
 
-fun emptyApp() => CgApp(Dict(), Dict(),
-                        Dict(), Dict(),
-                        Dict(), Dict(), 0)
 
 # ── insertion ────────────────────────────────────────────────────────────────
-# A name keeps the sequence number it was FIRST given: replacing an entry
-# updates it in place in the emission order, which is what the old in-place
-# list-of-entries did and what the passes that rewrite functions rely on. Only
-# a genuinely new name consumes the next number.
+# A name keeps the sequence number it was first given: replacing an entry
+# keeps its place in the emission order, as a Python dict does, which the
+# passes that rewrite functions rely on. Only a new name takes the next
+# number.
 
-fun appPutFunction(a: CgApp, f) => match(get(a.appFnOrd, f.fnName))
-  (i: Int) => with a(appFnIx = put(a.appFnIx, f.fnName, f))
-  ()       => with a(appFnIx = put(a.appFnIx, f.fnName, f),
-                     appFnOrd = put(a.appFnOrd, f.fnName, a.appNext),
-                     appNext = a.appNext + 1)
+fun appPutFunction(app: CgApp, function: CgFunction): CgApp
+  let added = with app(appFnIx = put(app.appFnIx, function.fnName, function))
+  ret contains(app.appFnOrd, function.fnName) ? added
+      : with added(appFnOrd = put(app.appFnOrd, function.fnName, app.appNext), appNext = app.appNext + 1)
 
-fun appPutObject(a: CgApp, o) => match(get(a.appObjOrd, o.objName))
-  (i: Int) => with a(appObjIx = put(a.appObjIx, o.objName, o))
-  ()       => with a(appObjIx = put(a.appObjIx, o.objName, o),
-                     appObjOrd = put(a.appObjOrd, o.objName, a.appNext),
-                     appNext = a.appNext + 1)
+fun appPutObject(app: CgApp, object: CgObject): CgApp
+  let added = with app(appObjIx = put(app.appObjIx, object.objName, object))
+  ret contains(app.appObjOrd, object.objName) ? added
+      : with added(appObjOrd = put(app.appObjOrd, object.objName, app.appNext), appNext = app.appNext + 1)
 
-fun appPutGlobal(a: CgApp, g2) => match(get(a.appGlbOrd, g2.globalName))
-  (i: Int) => with a(appGlbIx = put(a.appGlbIx, g2.globalName, g2))
-  ()       => with a(appGlbIx = put(a.appGlbIx, g2.globalName, g2),
-                     appGlbOrd = put(a.appGlbOrd, g2.globalName, a.appNext),
-                     appNext = a.appNext + 1)
+fun appPutGlobal(app: CgApp, global: CgGlobal): CgApp
+  let added = with app(appGlbIx = put(app.appGlbIx, global.globalName, global))
+  ret contains(app.appGlbOrd, global.globalName) ? added
+      : with added(appGlbOrd = put(app.appGlbOrd, global.globalName, app.appNext), appNext = app.appNext + 1)
 
-# ── name lookups ─────────────────────────────────────────────────────────────
+# An object put only when its name is new: the app's own wins a collision
+# (Python's `new | app.objects`).
+fun appPutObjectIfAbsent(app: CgApp, object: CgObject): CgApp
+  ret appHasObject(app, object.objName) ? app : appPutObject(app, object)
 
-fun appFunction(a: CgApp, name: String) => get(a.appFnIx, name)
+# Wholesale replacement: the new list's order becomes the emission order.
+fun appWithFunctions(app: CgApp, functions: List<CgFunction>): CgApp
+  ret fold(functions, with app(appFnIx = Dict(), appFnOrd = Dict()), appPutFunction)
 
-fun appObject(a: CgApp, name: String) => get(a.appObjIx, name)
+fun appWithObjects(app: CgApp, objects: List<CgObject>): CgApp
+  ret fold(objects, with app(appObjIx = Dict(), appObjOrd = Dict()), appPutObject)
 
-fun appGlobal(a: CgApp, name: String) => get(a.appGlbIx, name)
+fun appWithGlobals(app: CgApp, globals: List<CgGlobal>): CgApp
+  ret fold(globals, with app(appGlbIx = Dict(), appGlbOrd = Dict()), appPutGlobal)
 
-fun appHasObject(a: CgApp, name: String) => !(get(a.appObjIx, name) is None)
 
-fun appHasFunction(a: CgApp, name: String) => !(get(a.appFnIx, name) is None)
+# ── lookups ──────────────────────────────────────────────────────────────────
 
-# Wholesale replacement: the new list's order becomes the emission order, so
-# the sequence numbers are reassigned from it.
-fun appWithFunctions(a: CgApp, fns: List<CgFunction>)
-  ret fold(fns, with a(appFnIx = Dict(),
-                       appFnOrd = Dict()),
-           appPutFunction)
+fun appFunction(app: CgApp, name: String): CgFunction|None
+  ret get(app.appFnIx, name)
 
-fun appWithObjects(a: CgApp, objs: List<CgObject>)
-  ret fold(objs, with a(appObjIx = Dict(),
-                        appObjOrd = Dict()),
-           appPutObject)
+# Python's `app.functions[name]`, for a name known to be there.
+fun appFunctionNamed(app: CgApp, name: String): CgFunction
+  ret match(appFunction(app, name))
+    (function: CgFunction) => function
+    # Unreachable: Python raises KeyError.
+    () => CgFunction("", CgVoid(), CgVoid(), CgVoid(), Array<Op>(), "", None, false, false, false, InlineAuto())
 
-fun appWithGlobals(a: CgApp, globals: List<CgGlobal>)
-  ret fold(globals, with a(appGlbIx = Dict(),
-                           appGlbOrd = Dict()),
-           appPutGlobal)
+fun appObject(app: CgApp, name: String): CgObject|None
+  ret get(app.appObjIx, name)
+
+fun appGlobal(app: CgApp, name: String): CgGlobal|None
+  ret get(app.appGlbIx, name)
+
+fun appHasObject(app: CgApp, name: String): Bool
+  ret contains(app.appObjIx, name)
+
+fun appHasFunction(app: CgApp, name: String): Bool
+  ret contains(app.appFnIx, name)

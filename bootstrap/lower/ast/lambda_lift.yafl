@@ -1,284 +1,186 @@
-# bootstrap/lambda_lift.yafl — lowering/lambda_lift.py: nested functions that
-# capture only to be CALLED lose the closure — the captures become
-# parameters, threaded at every call site.
+# lowering/lambda_lift.py: nested functions that capture only to be CALLED
+# lose the closure — the captures become parameters, threaded at every call
+# site.
 #
 # An SCC of sibling functions lifts as a unit. Conditions (all conservative):
 # every capture is a PARAMETER of the enclosing function; no captured
 # parameter is [linear]; every reference to every member is the callee of a
 # call (total name references == call-position references). Runs BEFORE
 # tail_loop: self-calls must still be calls.
-namespace Bootstrap::Lower::Ast
+namespace Bootstrap::Lower::Ast::LambdaLift
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Frontend
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Ir::Ops
+import Bootstrap::Lower::Ast::AstInline
+import Bootstrap::Parse::Builders
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-
-
-
-fun liftCapturedCalls(statements: List<PStmt>) => llTop(statements, List())
-
-fun llTop(ss: List<PStmt>, acc: List<PStmt>) =>
-  fold(ss, acc, llTopStep)
-
-fun llTopStep(a: List<PStmt>, x: PStmt) => match(x)
-  (f: PsFun) => append(a, liftInFunction(f))
-  (c: PsClass) => append(a, llInClass(c))
-  (o: PStmt) => append(a, x)
 
 # A class member is a function with a receiver; a nested helper inside one
 # threads captured PARAMETERS exactly as it would inside a free function.
 # `this` is not a parameter, so it is never threaded here — it stays implicit,
 # and the hoist makes the helper a sibling member to keep it so.
-fun llInClass(c): PStmt => hoClassDeclaresNested(c)
-  ? with c(cMembers = llMembers(c.cMembers, List()))
-  : c
+fun liftCapturedCalls(statements: List<PStmt>): List<PStmt>
+  fun member(statement: PStmt): PStmt
+    ret match(statement)
+      (function: PsFun) => _liftInFunction(function)
+      () => statement
 
-fun llMembers(ss: List<PStmt>, acc: List<PStmt>) =>
-  fold(ss, acc, llMembersStep)
+  fun lifted(statement: PStmt): PStmt
+    ret match(statement)
+      (function: PsFun) => _liftInFunction(function)
+      (declaration: PsClass) if classDeclaresNestedFns(declaration) => with declaration(
+          cMembers = map(declaration.cMembers, member))
+      () => statement
 
-fun llMembersStep(a: List<PStmt>, x: PStmt) => match(x)
-  (f: PsFun) => append(a, liftInFunction(f))
-  (o: PStmt) => append(a, x)
+  ret map(statements, lifted)
 
-# Lift what qualifies inside f's own body (deepest nesting first: a nested
-# function's own helpers lift before it is itself considered).
-fun liftInFunction(f) => match(f.fBody)
-  (bk: PeBlock) => llInBlock(f, bk)
-  ()            => f
+# One SCC's outcome: the captures it threads, and whether it lifts at all.
+class [final] _Solution(threaded: Set<String>, liftable: Bool)
 
-fun llInBlock(f0: PsFun, bk0: PeBlock)
-  let bodyStmts = llDeepFirst(bk0.blockStmts, List())
-  let rebuilt = with f0(fBody = with bk0(blockStmts = bodyStmts))
-  let nested = hoNestedFns2(bodyStmts, List())
-  if isEmpty(nested)
-    ret rebuilt
-  ret llAnalyse(rebuilt, nested)
+# Lift what qualifies inside the function's own body, deepest nesting first: a
+# nested function's own helpers lift before it is itself considered (its
+# capture set is then already final).
+fun _liftInFunction(function: PsFun): PStmt
+  fun deeper(statement: PStmt): PStmt
+    ret match(statement)
+      (nested: PsFun) => _liftInFunction(nested)
+      () => statement
 
-fun llDeepFirst(ss: List<PStmt>, acc: List<PStmt>) =>
-  fold(ss, acc, llDeepFirstStep)
+  ret match(function.fBody)
+    (body: PeBlock) => map(body.blockStmts, deeper)
+        |> (statements) => _lifted(with function(fBody = with body(blockStmts = statements)), statements)
+    () => function
 
-fun llDeepFirstStep(a: List<PStmt>, x: PStmt) => match(x)
-  (nf: PsFun) => append(a, liftInFunction(nf))
-  (o: PStmt) => append(a, x)
+# The (total name references, references in call position) of each sibling.
+class [final] _References(total: Dict<String, Int>, called: Dict<String, Int>)
 
-# ALL nested fns count here (Python gates on FunctionStatement only, not on
-# block-bodied ones like the hoist does).
-fun hoNestedFns2(ss: List<PStmt>, acc: List<PsFun>) =>
-  fold(ss, acc, hoNestedFns2Step)
+fun _lifted(function: PsFun, body: List<PStmt>): PStmt
+  fun helper(acc: List<PsFun>, statement: PStmt): List<PsFun>
+    ret match(statement)
+      (nested: PsFun) => append(acc, nested)
+      () => acc
 
-fun hoNestedFns2Step(a: List<PsFun>, x: PStmt) => match(x)
-  (nf: PsFun) => append(a, nf)
-  (o: PStmt) => a
+  fun parameter(acc: Dict<String, PsLet>, binding: PStmt): Dict<String, PsLet>
+    ret match(binding)
+      (variable: PsLet) => put(acc, variable.lName, variable)
+      () => acc
 
-class [final] LiftCtx(lcNames: List<String>, lcExtras: List<List<String>>)
+  let nested = fold(body, List<PsFun>(), helper)
+  let names = map(nested, (helper) => helper.fName)
+  let siblings = Set(names)
+  let parameters = fold(flattenParams(function.fParams), Dict<String, PsLet>(), parameter)
+  let captures = fold(
+      nested, Dict<String, Set<String>>(),
+      (acc, helper) => put(acc, helper.fName, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
+  let calls = fold(
+      nested, Dict<String, List<String>>(),
+      (acc, helper) => put(
+          acc, helper.fName, sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
+  let sccs = stronglyConnectedComponents(names, calls)
+  let sccOf = fold(
+      sccs, (sccOf = Dict<String, Int>(), index = 0),
+      (acc, scc) => (
+          sccOf = fold(scc, acc.sccOf, (inner, name) => put(inner, name, acc.index)), index = acc.index + 1)).sccOf
 
-fun llAnalyse(f, nested: List<PsFun>)
-  let paramLets = flattenParams(f.fParams)
-  let paramNames = allStmtNames(paramLets, List())
-  let siblingNames = hoFnNames(nested, List())
-  let captures = llCapturesOf(nested, siblingNames, paramNames,
-                              List())
-  let callEdges = hoCallEdges(nested, siblingNames,
-                              EEdges(Dict()))
-  let sccs = aiSccs(siblingNames, callEdges)
-  let solved = llSolve(sccs, f, nested, siblingNames, captures,
-                       callEdges, paramLets,
-                       LlSolved(List(), List(),
-                                List()))
-  let ctx = llLiftSets(sccs, solved, siblingNames,
-                       LiftCtx(List(), List()))
-  if isEmpty(ctx.lcNames)
-    ret f
-  ret llRewrite(f, ctx, paramLets)
+  # Counted over the whole body, lambda subtrees included.
+  fun counted(acc: _References, expression: PExpr): _References
+    ret match(expression)
+      (name: PeName) if contains(siblings, name.refName) => with acc(
+          total = put(acc.total, name.refName, (get(acc.total, name.refName) ?? 0) + 1))
+      (:PeCall(function = name: PeName)) if contains(siblings, name.refName) => with acc(
+          called = put(acc.called, name.refName, (get(acc.called, name.refName) ?? 0) + 1))
+      () => acc
 
-# The free references that name an enclosing parameter — a set intersection,
-# and the Python compiler holds it as one. Sorted on the way out only because
-# the slot it lands in is a List: the order carries no meaning, since every
-# consumer unions these together and llLiftSets sorts the result before it
-# reaches generated code.
-fun llCapturesOf(fs: List<PsFun>, siblingNames: List<String>,
-                 paramNames: List<String>,
-                 acc: List<List<String>>) =>
-  concat(acc, map(fs, (f) => sort(filter(freeRefs(f, siblingNames), (n) => contains(paramNames, n)))))
+  let noReferences = _References(Dict(), Dict())
+  let references = match(function.fBody)
+    (value: PExpr) => walkExpr(
+        value, emptyResolver, noReferences,
+        Walk<_References>(
+            (acc, _resolver, expression) => (s = counted(acc, expression), r = None), wkNoStmt<_References>,
+            wkNoSpec<_References>)).s
+    () => noReferences
 
-# Per-SCC solve, in reverse-topo order: the threaded set is the members'
-# captures plus whatever already-solved callee SCCs thread; liftability
-# fails when a callee SCC failed, when a member's name travels as a value,
-# or when any threaded capture is [linear].
-class [final] LlSolved(lsSccs: List<List<String>>, lsLiftable: List<Bool>,
-                       lsThreaded: List<List<String>>)
+  fun isLinear(name: String): Bool
+    ret match(get(parameters, name))
+      (variable: PsLet) => hasAttr(variable.lAttrs, "linear")
+      () => false
 
-fun llSolve(ss: List<List<String>>,
-            f: PsFun,
-            nested: List<PsFun>,
-            siblingNames: List<String>,
-            captures: List<List<String>>,
-            edges: EEdges,
-            paramLets: List<PStmt>,
-            acc: LlSolved) =>
-  fold(ss, acc, (a, x) => llSolveOne(x, f, nested, siblingNames, captures, edges, paramLets, a))
+  # An SCC threads its members' captures plus whatever its callee SCCs
+  # thread: Tarjan yields callees first, so one forward pass settles it.
+  fun solved(acc: Dict<Int, _Solution>, scc: List<String>, index: Int): Dict<Int, _Solution>
+    fun callee(found: List<_Solution>, name: String): List<_Solution>
+      ret match(get(sccOf, name))
+        (other: Int) if other != index => match(get(acc, other))
+          (solution: _Solution) => append(found, solution)
+          () => found
+        () => found
 
-fun llSolveOne(scc, f: PsFun, nested: List<PsFun>,
-               siblingNames: List<String>, captures: List<List<String>>,
-               edges: EEdges, paramLets: List<PStmt>,
-               acc: LlSolved)
-  let want0 = llWant(scc, scc, siblingNames, captures, edges, acc,
-                     List())
-  let ok0 = llCalleesOk(scc, scc, edges, acc)
-            && llRefsOk(scc, f)
-  let ok = ok0 && !llAnyLinear(want0, paramLets)
-  # Three POSITIONALLY paired lists — one entry per SCC, looked up by index.
-  ret LlSolved(append(acc.lsSccs, scc),
-               append(acc.lsLiftable, ok),
-               append(acc.lsThreaded, want0))
+    let callees = fold(scc, List<_Solution>(), (found, name) => fold(get(calls, name) ?? List<String>(), found, callee))
+    let own = fold(scc, Set<String>(), (wanted, name) => union(wanted, get(captures, name) ?? Set<String>()))
+    let threaded = fold(callees, own, (wanted, solution) => union(wanted, solution.threaded))
+    # A member referenced other than as a callee travels as a value.
+    let calledOnly = all(scc, (name) => (get(references.total, name) ?? 0) == (get(references.called, name) ?? 0))
+    let liftable = all(callees, (solution) => solution.liftable) && calledOnly && !any(threaded, isLinear)
+    ret put(acc, index, _Solution(threaded, liftable))
 
-fun llWant(ns: List<String>,
-           own: List<String>,
-           siblingNames: List<String>,
-           captures: List<List<String>>,
-           edges: EEdges,
-           acc: LlSolved,
-           out: List<String>) =>
-  fold(ns, out, (a, x) => llCalleeWants(ceChildrenOf(edges,
-                                                             x),
-                                          own, acc,
-                                          addNamesAll(
-                                            llCapturesFor(siblingNames, captures, x),
-                                            a)))
+  let solutions = fold(
+      sccs, (solutions = Dict<Int, _Solution>(), index = 0),
+      (acc, scc) => (solutions = solved(acc.solutions, scc, acc.index), index = acc.index + 1)).solutions
 
-fun llCalleeWants(cs: List<String>, own: List<String>, acc: LlSolved, out: List<String>) =>
-  fold(cs, out, (a, x) => contains(own, x) ? a : addNamesAll(llThreadedFor(acc, x), a))
+  # Each member of a liftable SCC with something to thread, mapped to the
+  # SORTED captures.
+  fun liftSet(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
+    ret match(get(solutions, get(sccOf, name) ?? -1))
+      (solution: _Solution(liftable = *true)) if !isEmpty(solution.threaded) => put(acc, name, sort(solution.threaded))
+      () => acc
 
-# The entry of `vs` paired with the first entry of `ks` satisfying `p`.
-fun llPairedWith<K, V>(ks: List<K>, vs: List<V>, p: (:K): Bool): V|None => match(findIndex(ks, p))
-  (i: Int) => head(drop(vs, i))
-  ()       => None
+  let liftSets = fold(names, Dict<String, List<String>>(), liftSet)
+  if isEmpty(liftSets)
+    ret function
+  ret _rewrite(function, liftSets, parameters)
 
-fun llCapturesFor(siblingNames: List<String>,
-                  captures: List<List<String>>,
-                  name: String) => llParallelGet(siblingNames, captures, name)
+# A call to a lifted member gains the captured names as extra arguments, at
+# the CALL's line; the member itself gains copies of the captured parameters.
+fun _rewrite(function: PsFun, liftSets: Dict<String, List<String>>, parameters: Dict<String, PsLet>): PStmt
+  fun arguments(parameter: PExpr): List<PTupEnt>
+    ret match(parameter)
+      (tuple: PeTuple) => tuple.exprs
+      (:PeNothing) => List()
+      () => listOf(madeEntry("", false, parameter))
 
-fun llParallelGet(ns: List<String>, vs: List<List<String>>,
-                  name: String) => llPairedWith(ns, vs, (n) => n == name) ?? List()
+  fun call(expression: PExpr): PExpr|None
+    ret match(expression)
+      (called: PeCall(function = name: PeName)) => match(get(liftSets, name.refName))
+        (extras: List<String>) => with called(
+            parameter = PeTuple(
+                called.peLine,
+                concat(
+                    arguments(called.parameter),
+                    map(extras, (extra) => madeEntry("", false, PeName(called.peLine, extra, List(), None))))))
+        () => None
+      () => None
 
-fun llThreadedFor(acc: LlSolved, name: String) => llPairedWith(acc.lsSccs, acc.lsThreaded, (s) => contains(s, name)) ?? List()
+  fun copied(acc: List<PStmt>, extra: String): List<PStmt>
+    ret match(get(parameters, extra))
+      (variable: PsLet) => append(acc, variable)
+      () => acc
 
-fun llCalleesOk(ns: List<String>, own: List<String>, edges: EEdges, acc: LlSolved) =>
-  all(ns, (x) => !(llCalleeBad(ceChildrenOf(edges, x), own, acc)))
+  fun member(statement: PStmt): PStmt|None
+    ret match(statement)
+      (helper: PsFun(fParams = targets: PsDestructure)) => match(get(liftSets, helper.fName))
+        (extras: List<String>) => with helper(
+            fParams = with targets(dTargets = concat(targets.dTargets, fold(extras, List<PStmt>(), copied))))
+        () => None
+      () => None
 
-fun llCalleeBad(cs: List<String>, own: List<String>, acc: LlSolved) =>
-  any(cs, (x) => !contains(own, x) && llWasUnliftable(acc.lsSccs, acc.lsLiftable, x))
-
-fun llWasUnliftable(ss: List<List<String>>, ls: List<Bool>,
-                    name: String) => match(llPairedWith(ss, ls, (s) => contains(s, name)))
-  (liftable: Bool) => !liftable
-  ()               => false
-
-# Total name references must equal call-position references for every member.
-fun llRefsOk(ns: List<String>, f: PsFun): Bool => all(ns, (x) => !(llTotalRefs(f, x) != llCallRefs(f, x)))
-
-fun llTotalRefs(f: PsFun, name: String): Int => llCount(f, (x) => llIsName(x, name))
-
-fun llCallRefs(f: PsFun, name: String): Int => llCount(f, (x) => llIsCallOf(x, name))
-
-# __reference_counts: the expressions under the body that `hit` holds for —
-# lambda subtrees included, like Python.
-fun llCount(f: PsFun, hit: (:PExpr): Bool): Int => match(f.fBody)
-  (b: PExpr) => walkExpr(b, emptyResolverGlobal, 0,
-                         Walk<Int>((n, _r, x) => (s = hit(x) ? n + 1 : n, r = None),
-                                   wkNoStmt<Int>, wkNoSpec<Int>)).s
-  ()         => 0
-
-fun llAnyLinear(ns: List<String>, paramLets: List<PStmt>) => any(ns, (x) => llParamLinear(paramLets, x))
-
-fun llParamLinear(ps: List<PStmt>, name) => any(ps, (x) => llParamLinearStep(x, name))
-
-fun llParamLinearStep(x: PStmt, name) => match(x)
-  (let2: PsLet) => let2.lName == name && hasAttr(let2.lAttrs, "linear")
-  (o: PStmt) => false
-
-# The lift sets: liftable SCCs with a non-empty threaded set, each member
-# mapped to the SORTED captures.
-fun llLiftSets(ss: List<List<String>>,
-               solved: LlSolved,
-               siblingNames: List<String>,
-               acc: LiftCtx) =>
-  fold(ss, acc, (a, x) => llLiftScc(x, x, solved, a))
-
-fun llLiftScc(ns: List<String>, scc: List<String>, solved: LlSolved, acc: LiftCtx)
-  let threaded = llThreadedFor(solved, llFirstOf(scc))
-  let liftable = !llWasUnliftable(solved.lsSccs, solved.lsLiftable, llFirstOf(scc))
-  if !liftable || isEmpty(threaded)
-    ret acc
-  ret fold(ns, acc, (a, n) => LiftCtx(append(a.lcNames, n), append(a.lcExtras, sort(threaded))))
-
-fun llFirstOf(scc: List<String>) => head(scc) ?? ""
-
-fun llIsName(x: PExpr, name: String): Bool => match(x)
-  (nm: PeName) => nm.refName == name
-  (o: PExpr)   => false
-
-fun llIsCallOf(x: PExpr, name: String): Bool => match(x)
-  (c: PeCall) => llIsName(c.function, name)
-  (o: PExpr)  => false
-
-# ── the rewrite ──────────────────────────────────────────────────────────────
-# Calls to a lifted member gain the captured names as extra unnamed args (at
-# the CALL's line); the member itself gains copies of the captured param lets.
-
-fun llExtrasFor(ctx: LiftCtx, name: String)
-  ret llParallelGet(ctx.lcNames, ctx.lcExtras, name)
-
-fun llCallArgs(p) => match(p)
-  (tp: PeTuple)   => tp.exprs
-  (ng: PeNothing) => List()
-  (o: PExpr)      => prepend(madeEntry("", false, p), List())
-
-# rewrite: one callback per kind over the whole function. A call to a lifted
-# member gains the captured names as extra args; the member gains the copies.
-fun llRewrite(f: PsFun, ctx: LiftCtx, paramLets: List<PStmt>): PStmt =>
-  walkStmt(f, emptyResolverGlobal, false,
-           Walk<Bool>((s, _r, x) => (s = s, r = llCallExpr(x, ctx)),
-                      (s, _r, st) => (s = s, r = llFnStmt(st, ctx, paramLets)),
-                      wkNoSpec<Bool>)).x
-
-fun llFnStmt(st: PStmt, ctx: LiftCtx, paramLets: List<PStmt>): PStmt|None => match(st)
-  (f: PsFun) => isEmpty(llExtrasFor(ctx, f.fName))
-    ? None
-    : llWithParams(f, llExtrasFor(ctx, f.fName), paramLets)
-  (o: PStmt) => None
-
-fun llWithParams(st, extras: List<String>,
-                 paramLets: List<PStmt>) => match(st)
-  (f: PsFun) => match(f.fParams)
-    (d: PsDestructure) => with f(fParams = with d(dTargets = concat(d.dTargets,
-                             llParamCopies(extras, paramLets,
-                                           List()))))
-    (o: PStmt)         => f
-  (o2: PStmt) => st
-
-fun llParamCopies(ns: List<String>, paramLets: List<PStmt>, acc: List<PStmt>) =>
-  fold(ns, acc, (a, x) => llParamCopiesStep(a, x, paramLets))
-
-fun llParamCopiesStep(a: List<PStmt>, x: String, paramLets: List<PStmt>) => match(llParamByName(paramLets, x))
-  (p: PStmt) => append(a, p)
-  () => a
-
-fun llParamByName(ps: List<PStmt>, name) => firstWhere(ps, (x) => stmtName(x) == name)
-
-fun llCallExpr(x: PExpr, ctx: LiftCtx): PExpr|None => match(x)
-  (c: PeCall) => match(c.function)
-    (nm: PeName) => isEmpty(llExtrasFor(ctx, nm.refName))
-      ? None
-      : with c(parameter = PeTuple(c.peLine, concat(llCallArgs(c.parameter),
-                                          llExtraEnts(llExtrasFor(ctx, nm.refName), c.peLine, List()))))
-    (o: PExpr)   => None
-  (o: PExpr) => None
-
-fun llExtraEnts(ns: List<String>, lr, acc: List<PTupEnt>) =>
-  fold(ns, acc, (a, x) => append(a, madeEntry("", false, PeName(lr, x, List(), None))))
+  ret walkStmt(
+      function, emptyResolver, false,
+      Walk<Bool>(
+          (state, _resolver, expression) => (s = state, r = call(expression)),
+          (state, _resolver, statement) => (s = state, r = member(statement)), wkNoSpec<Bool>)).x

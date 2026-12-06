@@ -189,7 +189,7 @@ implements; it is the absence of a restriction.
 Sketch of what gets synthesised — the shape, not the final text:
 
     fun __testMain(): System::Int
-      let cases = List<TestCase>(
+      let cases = listOf<TestCase>(
         TestCase("Json::roundTripsEmpty",  "", "tests/json.yafl", 42, () => roundTripsEmpty()),
         TestCase("Json::roundTripsAstral", "a surrogate pair …", "tests/json.yafl", 51, () => roundTripsAstral()))
       ret System::Test::run(cases, System::args())

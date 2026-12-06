@@ -32,7 +32,7 @@ fun countSoFar(count: Int, m: String): String => String(count)
 fun handled(count: Int, seen: String, m: String): (:Int, :Next<List<String>>)
   ret m == "quit" ? (count, Done<List<String>>())
     : m == "silent" ? (count + 1, More<List<String>>(List()))
-    : (count + 1, More<List<String>>(List(m + "@" + seen)))
+    : (count + 1, More<List<String>>(listOf(m + "@" + seen)))
 
 # The reply "unwritable@N" cannot be written.
 fun writeTo(output: List<String>, reply: String): (:List<String>, :String|None)
@@ -49,29 +49,29 @@ fun failureOf(f: String|None): String => f ?? "<none>"
 # ── tests ────────────────────────────────────────────────────────────────────
 
 fun [test("each message is handled in turn until the input ends")] untilTheInputEnds(): None|TestFailure
-  let r = served(List("a", "b"))
+  let r = served(listOf("a", "b"))
   ret assertEqStr(join(r.output, ","), "a@0,b@1", "replies")
    ?? assertEqInt(r.state, 2, "final state")
    ?? assertEqStr(failureOf(r.failure), "<none>", "failure")
 
 fun [test("a handler that stops leaves the rest of the input unread")] handlerStops(): None|TestFailure
-  let r = served(List("a", "quit", "b"))
+  let r = served(listOf("a", "quit", "b"))
   ret assertEqStr(join(r.output, ","), "a@0", "replies")
    ?? assertEqStr(join(r.input, ","), "b", "unread")
    ?? assertEqStr(failureOf(r.failure), "<none>", "failure")
 
 fun [test("a message that cannot be read stops the server with why")] readFails(): None|TestFailure
-  let r = served(List("a", "!broken", "b"))
+  let r = served(listOf("a", "!broken", "b"))
   ret assertEqStr(join(r.output, ","), "a@0", "replies")
    ?? assertEqStr(join(r.input, ","), "b", "unread")
    ?? assertEqStr(failureOf(r.failure), "broken", "failure")
 
 fun [test("a reply that cannot be written stops the server with why")] writeFails(): None|TestFailure
-  let r = served(List("a", "unwritable", "b"))
+  let r = served(listOf("a", "unwritable", "b"))
   ret assertEqStr(join(r.output, ","), "a@0", "replies")
    ?? assertEqStr(join(r.input, ","), "b", "unread")
    ?? assertEqStr(failureOf(r.failure), "full", "failure")
 
 fun [test("a message may have no reply")] noReply(): None|TestFailure
-  let r = served(List("silent", "a"))
+  let r = served(listOf("silent", "a"))
   ret assertEqStr(join(r.output, ","), "a@1", "replies")

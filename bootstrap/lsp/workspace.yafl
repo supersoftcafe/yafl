@@ -5,46 +5,50 @@
 #
 # The client names files by `file://` URI; the compiler by unit name.
 
-namespace Bootstrap::Lsp
+namespace Bootstrap::Lsp::Workspace
 
 import System
 import System::Containers
 import System::IO
 import System::Uri
 
-import Bootstrap::Ast
-import Bootstrap::Driver
-import Bootstrap::Frontend
-import Bootstrap::Types
+import Bootstrap::Ast::Nodes
+import Bootstrap::Driver::Libraries
+import Bootstrap::Driver::Main
+import Bootstrap::Driver::References
 
 
 # ── URIs ─────────────────────────────────────────────────────────────────────
 
 # The path a `file://` URI names; None for any other scheme, or text that is no
 # URI.
-fun fileOfUri(uri: String): String|None => match(parseUri(uri))
-  (u: Uri)      => filePath(u)
-  (_: UriError) => None
+fun _fileOfUri(uri: String): String|None
+  ret match(parseUri(uri))
+    (u: Uri) => filePath(u)
+    (:UriError) => None
 
 # The `file://` URI of an absolute path.
-fun pathUri(path: String): String => match(fileUri(path))
-  (u: Uri)  => show(u)
-  (_: None) => "file://" + encodePath(path)
+fun pathUri(path: String): String
+  ret match(fileUri(path))
+    (u: Uri) => show(u)
+    (:None) => $"file://{encodePath(path)}"
 
 # The unit name of the file at `path`: its path relative to `root`; None when
 # it lies outside the root.
 fun unitAt(root: String, path: String): String|None
-  ret startsWith(path, root + "/") ? slice(path, System::length(root) + 1, System::length(path)) : None
+  ret startsWith(path, $"{root}/") ? slice(path, length(root) + 1, length(path)) : None
 
 # The unit name of the document at `uri`.
-fun unitOf(root: String, uri: String): String|None => match(fileOfUri(uri))
-  (path: String) => unitAt(root, path)
-  ()             => None
+fun unitOf(root: String, uri: String): String|None
+  ret match(_fileOfUri(uri))
+    (path: String) => unitAt(root, path)
+    () => None
 
 # A workspace root without the trailing `/` a client may send.
-fun rootOf(uri: String): String|None => match(fileOfUri(uri))
-  (path: String) => endsWith(path, "/") && System::length(path) > 1 ? slice(path, 0, System::length(path) - 1) : path
-  ()             => None
+fun rootOf(uri: String): String|None
+  ret match(_fileOfUri(uri))
+    (path: String) => endsWith(path, "/") && length(path) > 1 ? slice(path, 0, length(path) - 1) : path
+    () => None
 
 
 # ── the program's sources ────────────────────────────────────────────────────
@@ -52,17 +56,18 @@ fun rootOf(uri: String): String|None => match(fileOfUri(uri))
 # Every unit, each with the text an open document gives it or else the text
 # on disk; or why the workspace cannot be listed. A file that cannot be read
 # is left out.
-fun programSources(root: String, open: Dict<String, String>): List<LibSource>|String => match(yaflPaths(root, List()))
-  (why: String)         => why
-  (paths: List<String>) => map(paths, (p) => relativeTo(root, p))
-    |> (onDisk) => sort(fold(onDisk, keys(open), (acc: Set<String>, u: String) => add(acc, u)))
-    |> (units) => fold(units, List<LibSource>(), (acc, u) => withSource(acc, root, u, open))
+fun programSources(root: String, open: Dict<String, String>): List<LibSource>|String
+  ret match(yaflPaths(root, List()))
+    (why: String) => why
+    (paths: List<String>) => map(paths, (p) => relativeTo(root, p))
+        |> (onDisk) => sort(fold(onDisk, keys(open), (acc: Set<String>, u: String) => add(acc, u)))
+        |> (units) => fold(units, List<LibSource>(), (acc, u) => _withSource(acc, root, u, open))
 
-fun withSource(acc: List<LibSource>, root: String, unit: String, open: Dict<String, String>): List<LibSource>
+fun _withSource(acc: List<LibSource>, root: String, unit: String, open: Dict<String, String>): List<LibSource>
   ret match(get(open, unit))
     (text: String) => append(acc, LibSource(unit, text))
-    ()             => match(readWholeFile(root + "/" + unit))
-      (t: String)  => append(acc, LibSource(unit, t))
+    () => match(readWholeFile($"{root}/{unit}"))
+      (t: String) => append(acc, LibSource(unit, t))
       (e: IOError) => acc
 
 
@@ -79,38 +84,44 @@ fun withSource(acc: List<LibSource>, root: String, unit: String, open: Dict<Stri
 # is read the next time the editor starts the server.
 
 # The installed libraries, beneath the folder when the folder is a library.
-fun installedLibraries(root: String|None): LibResult => match(root)
-  (dir: String) => match(readDirLibrary(dir))
-    (own: Library) => beneath(availableLibraries(List()), own)
-    (why: String)  => LibsErr(why)
-    (_: None)      => availableLibraries(List())
-  (_: None)     => availableLibraries(List())
+fun installedLibraries(root: String|None): LibResult
+  ret match(root)
+    (dir: String) => match(readDirLibrary(dir))
+      (own: Library) => _beneath(availableLibraries(List()), own)
+      (why: String) => LibsErr(why)
+      (:None) => availableLibraries(List())
+    (:None) => availableLibraries(List())
 
 # A library that does not parse is left in: the libraries' own load reports it.
-fun beneath(found: LibResult, own: Library): LibResult => match(found)
-  (e: LibsErr) => e
-  (ok: LibsOk) => match(parseLibraries(ok.libsFound, List()))
-    (pe: LoadErrors)            => ok
-    (layers: List<List<PStmt>>) => zipMap(ok.libsFound, layers, (l: Library, st: List<PStmt>) => Loaded(l, st))
-      |> (loaded) => partition(loaded, (x: Loaded) => isShadowedBy(own, x.ldLib))
-      |> (split) => withoutBuiltOn(split.no,
-                      Set(concat(own.libManifest.libNamespaces,
-                                 flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
-      |> (kept) => LibsOk(map(kept, (x: Loaded) => x.ldLib))
+fun _beneath(found: LibResult, own: Library): LibResult
+  ret match(found)
+    (e: LibsErr) => e
+    (ok: LibsOk) => match(parseLibraries(ok.libsFound, List()))
+      (pe: LoadErrors) => ok
+      (layers: List<List<PStmt>>) => zipMap(ok.libsFound, layers, (l: Library, st: List<PStmt>) => Loaded(l, st))
+          |> (loaded) => partition(loaded, (x: Loaded) => _isShadowedBy(own, x.ldLib))
+          |> (split) => _withoutBuiltOn(
+              split.no,
+              Set(
+                  concat(
+                      own.libManifest.libNamespaces,
+                      flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
+          |> (kept) => LibsOk(map(kept, (x: Loaded) => x.ldLib))
 
-fun isShadowedBy(own: Library, lib: Library): Bool =>
-  own.libManifest.libName != UNNAMED && lib.libManifest.libName == own.libManifest.libName
+fun _isShadowedBy(own: Library, lib: Library): Bool
+  ret own.libManifest.libName != UNNAMED && lib.libManifest.libName == own.libManifest.libName
 
 # What is left once every library that references a namespace in `gone` is
 # out, and with it the namespaces of each in turn.
-fun withoutBuiltOn(loaded: List<Loaded>, gone: Set<String>): List<Loaded>
-  let split = partition(loaded, (x: Loaded) => referencesAny(x, gone))
-  ret isEmpty(split.yes)
-    ? split.no
-    : withoutBuiltOn(split.no, union(gone, Set(flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
+fun _withoutBuiltOn(loaded: List<Loaded>, gone: Set<String>): List<Loaded>
+  let split = partition(loaded, (x: Loaded) => _referencesAny(x, gone))
+  ret isEmpty(split.yes) ? split.no
+      : _withoutBuiltOn(
+          split.no, union(gone, Set(flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
 
 # A library that declares a namespace in `gone` is not built on it but clashes
 # with it, which the program's check reports.
-fun referencesAny(x: Loaded, gone: Set<String>): Bool =>
-  !any(x.ldLib.libManifest.libNamespaces, (n: String) => contains(gone, n))
-    && any(candidateNamespaces(declaredImports(x.ldStmts), qualifiedRefs(x.ldStmts)), (n: String) => contains(gone, n))
+fun _referencesAny(x: Loaded, gone: Set<String>): Bool
+  ret !any(x.ldLib.libManifest.libNamespaces, (n: String) => contains(gone, n))
+      && any(
+          candidateNamespaces(declaredImports(x.ldStmts), qualifiedRefs(x.ldStmts)), (n: String) => contains(gone, n))

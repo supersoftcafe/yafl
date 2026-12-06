@@ -2,18 +2,22 @@
 # pyast/typespec/specs.py, plus the shared default-value rule and
 # check_caller_type_params (base.py). Every message string is copied VERBATIM:
 # the contract diffs the printed diagnostics byte for byte.
-namespace Bootstrap::Types
+namespace Bootstrap::Types::CheckTypes
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Parse
-import Bootstrap::Resolve
-
-
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::Checks
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::Inference
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::CompileTypes
 
 # One diagnostic. `errWarn` mirrors Error.severity ("warning" reports and
 # continues; anything else fails the build). `errCategory` mirrors
@@ -21,214 +25,181 @@ import Bootstrap::Resolve
 # bootstrap/frontend/warnings.yafl); unused for errors.
 enum PErr(errLine: PLine, errMsg: String, errWarn: Bool = false, errCategory: String = "")
 
-fun noErrs(): Set<PErr> => Set()
+fun noErrs(): Set<PErr>
+  ret Set()
 
 fun oneErr(lr, msg) => add(Set(), PErr(lr, msg))
 
+
 # ── TypeSpec.check ──────────────────────────────────────────────────────────
 
-fun checkSpec(sp, r): Set<PErr> => match(sp)
-  (b: SBuiltin)      => isKnownBuiltin(b.sbName)
-    ? noErrs()
-    : oneErr(b.spLine, "Unresolved reference to '" + b.sbName + "'")
-  (n: SNamed)        => checkNamed(n, r)
-  (c: SClass)        => checkClassSpec(c, r)
-  # Field types are checked at their DECLARATION (the enum statement's
-  # own check); a reference has nothing to recurse into.
-  (e2: SEnum)        => noErrs()
-  (g2: SGeneric)     => noErrs()
-  (cl: SCallable)    => union(checkSpec(cl.scParams2, r),
-                               checkSpecOpt(cl.scResult, r))
-  (cm: SCombination) => checkSpecs(cm.scTypes, r, noErrs())
-  (t2: STuple)       => checkTuple(t2, r)
-  (af: SArrayField)  => checkSpec(af.safElem, r)
-  (ls: SLazyStub)    => checkSpecOpt(ls.slsTarget, r)
+let _knownBuiltins = listOf("str", "bigint", "bool", "int8", "int16", "int32", "int64", "float32")
+    |> (names) => append(names, "float64")
+    |> (names) => Set(names)
 
-fun checkSpecOpt(sp: Spec|None, r): Set<PErr> => match(sp)
-  (s2: Spec) => checkSpec(s2, r)
-  ()         => noErrs()
+fun checkSpec(sp: Spec, r: Resolver): Set<PErr>
+  fun named(spec: SNamed): Set<PErr>
+    let found = findType(r, spec.snName)
+    if sizeAtLeast(found.bItems, 2)
+      ret oneErr(spec.spLine, $"Ambiguous reference to '{spec.snName}'")
+    ret exactly(found.bItems, 1) ? noErrs() : oneErr(spec.spLine, $"Unresolved reference to '{spec.snName}'")
 
-fun checkSpecs(ss: List<Spec>, r: Resolver, acc: Set<PErr>): Set<PErr> =>
-  fold(ss, acc, (a, s) => union(a, checkSpec(s, r)))
+  fun cls(spec: SClass): Set<PErr>
+    let params = checkSpecs(spec.scParams, r, noErrs())
+    let found = findType(r, spec.scName)
+    if isEmpty(found.bItems)
+      ret union(oneErr(spec.spLine, $"Failed to resolve class {spec.scName}"), params)
+    if sizeAtLeast(found.bItems, 2)
+      ret union(oneErr(spec.spLine, $"Found too many classes named {spec.scName}"), params)
+    ret match(soleItem(found))
+      (:Found(fStmt = declared: PsClass)) => union(callerTypeParamErrs(declared, spec.scParams, spec.spLine, r), params)
+      (:Found) => union(oneErr(spec.spLine, $"Not a class {spec.scName}"), params)
+      () => params
 
-fun checkFields(fs: List<SField>, r, acc): Set<PErr> =>
-  fold(fs, acc, (a, f) => union(a, checkSpec(f.sfType, r)))
+  # A tuple: all named entries after all positional ones, then each entry.
+  fun tuple(spec: STuple): Set<PErr>
+    # Does an unnamed entry follow a named one? One flag-carrying walk.
+    fun namedBeforePositional(): Bool
+      ret foldWhile(
+          spec.stEntries, (seen = false, hit = false),
+          (state, entry) => entry.seName == "" ? (seen = state.seen, hit = state.seen) : (seen = true, hit = false),
+          (state) => !state.hit).hit
 
-fun isKnownBuiltin(name) => name == "str" || name == "bigint" || name == "bool"
-    || name == "int8" || name == "int16" || name == "int32"
-    || name == "int64" || name == "float32" || name == "float64"
+    fun entry(unit: SEntry): Set<PErr>
+      let line = match(unit.seType)
+        (ty: Spec) => ty.spLine
+        () => syntheticLine("", 0, 0)
+      ret union(
+          checkSpecOpt(unit.seType, r),
+          union(
+              checkExprOpt(unit.seDefault, r, unit.seType), defaultValueErrors(unit.seDefault, r, line, "tuple field")))
 
-fun checkNamed(n: SNamed, r)
-  let found = findType(r, n.snName)
-  if sizeAtLeast(found.bItems, 2)
-    ret oneErr(n.spLine, "Ambiguous reference to '" + n.snName + "'")
-  if exactly(found.bItems, 1)
-    ret noErrs()
-  ret oneErr(n.spLine, "Unresolved reference to '" + n.snName + "'")
+    if namedBeforePositional()
+      ret oneErr(spec.spLine, "Named parameters are not allowed before positional parameters")
+    ret fold(spec.stEntries, noErrs(), (errs, unit) => union(errs, entry(unit)))
 
-fun checkClassSpec(c: SClass, r)
-  let tpErrs = checkSpecs(c.scParams, r, noErrs())
-  let found = findType(r, c.scName)
-  if isEmpty(found.bItems)
-    ret union(oneErr(c.spLine, "Failed to resolve class " + c.scName), tpErrs)
-  if sizeAtLeast(found.bItems, 2)
-    ret union(oneErr(c.spLine, "Found too many classes named " + c.scName),
-               tpErrs)
-  ret match(soleItem(found))
-    (f: Found) => match(f.fStmt)
-      (cs: PsClass) => union(checkCallerTypeParams(cs, c.scParams, c.spLine, r),
-                              tpErrs)
-      (o: PStmt)    => union(oneErr(c.spLine, "Not a class " + c.scName),
-                              tpErrs)
-    ()         => tpErrs
+  ret match(sp)
+    (builtin: SBuiltin) =>
+        contains(_knownBuiltins, builtin.sbName) ? noErrs()
+        : oneErr(builtin.spLine, $"Unresolved reference to '{builtin.sbName}'")
+    (spec: SNamed) => named(spec)
+    (spec: SClass) => cls(spec)
+    # Field types are checked at their DECLARATION (the enum statement's own
+    # check); a reference has nothing to recurse into.
+    (:SEnum|SGeneric) => noErrs()
+    (function: SCallable) => union(checkSpec(function.scParams2, r), checkSpecOpt(function.scResult, r))
+    (combination: SCombination) => checkSpecs(combination.scTypes, r, noErrs())
+    (spec: STuple) => tuple(spec)
+    (field: SArrayField) => checkSpec(field.safElem, r)
+    (stub: SLazyStub) => checkSpecOpt(stub.slsTarget, r)
 
-# A tuple: all named entries after all positional ones, then each entry.
-fun checkTuple(t2: STuple, r)
-  if namedBeforePositional(t2.stEntries)
-    ret oneErr(t2.spLine,
-               "Named parameters are not allowed before positional parameters")
-  ret checkEntries(t2.stEntries, r, noErrs())
+fun checkSpecOpt(sp: Spec|None, r: Resolver): Set<PErr>
+  ret match(sp)
+    (present: Spec) => checkSpec(present, r)
+    () => noErrs()
 
-# True iff an unnamed entry follows a named one — a single flag-carrying
-# walk (was last-unnamed-index > first-named-index; same relation).
-fun namedBeforePositional(es: List<SEntry>) => unnamedAfterNamed(es, false)
+fun checkSpecs(specs: List<Spec>, r: Resolver, acc: Set<PErr>): Set<PErr>
+  ret fold(specs, acc, (errs, sp) => union(errs, checkSpec(sp, r)))
 
-# Does an unnamed entry follow a named one?
-fun unnamedAfterNamed(es: List<SEntry>, seenNamed) =>
-  foldWhile(es, (seen = seenNamed, hit = false),
-            (st, e) => e.seName == ""
-              ? (seen = st.seen, hit = st.seen)
-              : (seen = true, hit = false),
-            (st) => !st.hit).hit
-
-fun checkEntries(es: List<SEntry>, r, acc: Set<PErr>) =>
-  fold(es, acc, (a, e) => union(a, checkEntry(e, r)))
-
-fun checkEntry(en: SEntry, r)
-  let err1 = checkSpecOpt(en.seType, r)
-  let err2 = checkExprOpt(en.seDefault, r, en.seType)
-  ret union(err1,
-             union(err2, defaultValueErrors(en.seDefault, r,
-                                             entryLine(en), "tuple field")))
-
-fun entryLine(en: SEntry) => match(en.seType)
-  (t2: Spec) => t2.spLine
-  ()         => syntheticLine("", 0, 0)
 
 # ── the default-value rule ──────────────────────────────────────────────────
 # A default is cloned into every site that omits the field, so it must be a
 # literal or a [const] value: no captures, no effects, no evaluation order.
 
-fun defaultValueErrors(default: PExpr|None, r, lr,
-                       what) => match(default)
-  (d: PExpr) => isLiteralValue(d)
-    ? noErrs()
-    : (isConstReference(stripConversions(d), r)
-       ? noErrs()
-       : oneErr(lr, "a " + what + " default must be a literal or a [const] value"))
-  ()         => noErrs()
+fun defaultValueErrors(default: PExpr|None, r: Resolver, lr: PLine, what: String): Set<PErr>
+  fun attributes(statement: PStmt): List<PAttr>
+    ret match(statement)
+      (function: PsFun) => function.fAttrs
+      (binding: PsLet) => binding.lAttrs
+      (destructure: PsDestructure) => destructure.dAttrs
+      (cls: PsClass) => cls.cAttrs
+      (alias: PsTypealias) => alias.taAttrs
+      () => List()
 
-fun isLiteralValue(x) => match(stripConversions(x))
-  (i: PeInt)     => true
-  (f: PeFloat)   => true
-  (s2: PeStr)    => true
-  (b: PeBool)    => true
-  (ng: PeNothing) => true
-  (tp: PeTuple)  => allLiteralEntries(tp.exprs)
-  (o: PExpr)     => false
+  fun constReference(expression: PExpr): Bool
+    ret match(expression)
+      (name: PeName) => match(soleItem(findData(r, name.refName)))
+        (found: Found) => hasAttr(attributes(found.fStmt), "const")
+        () => false
+      () => false
 
-fun allLiteralEntries(es: List<PTupEnt>) => all(es, (e) => !e.tupSpread && isLiteralValue(e.tupValue))
+  ret match(default)
+    (value: PExpr) =>
+        isLiteralValue(value) || constReference(_stripConversions(value)) ? noErrs()
+        : oneErr(lr, $"a {what} default must be a literal or a [const] value")
+    () => noErrs()
 
-fun [tail] stripConversions(x) => match(x)
-  (cv: PeConvert) => stripConversions(cv.convInner)
-  (o: PExpr)      => x
+fun isLiteralValue(x: PExpr): Bool
+  ret match(_stripConversions(x))
+    (:PeInt|PeFloat|PeStr|PeBool|PeNothing) => true
+    (tuple: PeTuple) => all(tuple.exprs, (entry) => !entry.tupSpread && isLiteralValue(entry.tupValue))
+    () => false
 
-fun isConstReference(x, r) => match(x)
-  (nm: PeName) => match(soleItem(findData(r, nm.refName)))
-    (f: Found) => hasAttr(stmtAttrs(f.fStmt), "const")
-    ()         => false
-  (o: PExpr)   => false
+fun [tail] _stripConversions(x: PExpr): PExpr
+  ret match(x)
+    (converted: PeConvert) => _stripConversions(converted.convInner)
+    () => x
 
-fun stmtAttrs(st) => match(st)
-  (f: PsFun)        => f.fAttrs
-  (l: PsLet)        => l.lAttrs
-  (d: PsDestructure) => d.dAttrs
-  (c: PsClass)      => c.cAttrs
-  (ta: PsTypealias) => ta.taAttrs
-  (o: PStmt)        => List()
 
 # ── check_caller_type_params (NamedStatement) ───────────────────────────────
+
 # Arity first; then each `where` constraint, instantiated with the caller's
-# type args, must be provided in scope.
-
-fun checkCallerTypeParams(st, callerParams: List<Spec>, lr,
-                          r) => callerTypeParamErrs(narrowClassStmt(st), callerParams, lr, r)
-
-fun narrowClassStmt(st): PStmt => st
-
-# check_caller_type_params on ANY named statement (a function reference with
-# explicit type args checks the same arity + where-discharge rules).
-fun callerTypeParamErrs(st, callerParams: List<Spec>, lr,
-                        r)
-  let gens = stmtGens(st)
+# type args, must be provided by a `where` in scope, a `[trait]` let or an
+# instance. The first that is not is the error. Any named statement checks the
+# same way (a function reference with explicit type args does).
+fun callerTypeParamErrs(statement: PStmt, callerParams: List<Spec>, lr: PLine, r: Resolver): Set<PErr>
+  let gens = stmtGens(statement)
   if shorterThan(gens, callerParams)
     ret oneErr(lr, "Excess type parameters")
   if shorterThan(callerParams, gens)
     ret oneErr(lr, "Not enough type parameters")
-  ret checkWheres(stmtWheres(st), instantiation(gens, callerParams, List()),
-                  RTypes(r, callerGenFounds(gens, callerParams,
-                                         List()), List()),
-                  lr)
+  # The constraint compiles to the declaration's own placeholders; this use
+  # instantiates them (`BasicCompare<TVal>` at `>=`<Int> is BasicCompare<Int>).
+  let instantiation = zipFold(
+      gens, callerParams, List<Binding>(), (bound, gen, param) => prepend(Binding(gen.genName, param), bound))
+  let founds = zipMap(
+      gens, callerParams,
+      (gen, param) => Found(
+          gen.genName, PsTypealias(gen.pgLine, gen.genName, List(), List(), param, List(), gen.pgNameAt), ScLocal()))
+  let scope = RTypes(r, founds, List())
 
-# The constraint compiles to the declaration's own placeholders; this use
-# instantiates them (`BasicCompare<TVal>` at `>=`<Int> is BasicCompare<Int>).
-fun instantiation(gs: List<PGen>, cs: List<Spec>, acc: List<Binding>): List<Binding> =>
-  zipFold(gs, cs, acc, (a, g, c) => prepend(Binding(g.genName, c), a))
+  fun constraintName(sp: Spec): String
+    ret match(sp)
+      (named: SNamed) => named.snName
+      (cls: SClass) => cls.scName
+      () => ""
 
-fun callerGenFounds(gs: List<PGen>, cs: List<Spec>, acc: List<Found>) =>
-  concat(acc, zipMap(gs, cs, (g, c) =>
-    Found(g.genName, PsTypealias(g.pgLine, g.genName, List(), List(), c, List(), g.pgNameAt), ScLocal())))
+  fun check(constraint: Spec): Set<PErr>
+    let compiled = compileSpec(constraint, scope)
+    if !isEmpty(compiled.soGlobals)
+      ret oneErr(
+          lr,
+          $"Compile steps incomplete for '{constraintName(constraint)}'. Seeing this message indicates a compiler error.")
+    let wanted = substitute(compiled.soSpec, instantiation)
 
-# Each constraint, instantiated for this use, must be provided: by a `where`
-# in scope, a `[trait]` let, or an instance. The first that is not is the
-# error.
-# The first `where` that fails, with its errors; none fail: no errors.
-fun checkWheres(ws: List<Spec>, inst: List<Binding>, r, lr): Set<PErr> =>
-  foldWhile(ws, noErrs(), (errs, w) => checkOneWhere(w, inst, r, lr), isEmpty)
+    # A provider satisfies a constraint when it merges into it: an instance's
+    # own params are the holes, and an interface lifts through its ancestry
+    # (BasicMath<Int> is a BasicCompare<Int>).
+    fun satisfies(provider: Spec|None, own: List<String>): Bool
+      let merged = merge(wanted, provider, map(own, (name) => MBind(name, None)), false, false, scope)
+      ret match(merged.moSpec)
+        (:Spec) => isEmpty(merged.moErrs)
+        () => false
 
-fun checkOneWhere(w, inst: List<Binding>, r, lr)
-  let compiled = compileSpec(w, r)
-  if !isEmpty(compiled.soGlobals)
-    ret oneErr(lr, "Compile steps incomplete for '" + ctWhereName(w)
-                   + "'. Seeing this message indicates a compiler error.")
-  let wanted = substitute(compiled.soSpec, inst)
-  ret any(whereClauses(r), (w2) => satisfies(wanted, w2, List(), r))
-       || any(traitLets(r), (t2) => letSatisfies(wanted, t2, r))
-       || any(traitInstanceStmts(r), (t2) => instanceSatisfies(wanted, t2, r))
-    ? noErrs()
-    : oneErr(lr, "Trait parameter '" + ctWhereName(w)
-                 + "' does not match any trait")
+    fun letSatisfies(provider: PStmt): Bool
+      ret match(provider)
+        (binding: PsLet) => satisfies(binding.lType, List())
+        () => false
 
-# A provider satisfies a constraint when it merges into it — an instance's own
-# params are the holes, and an interface lifts through its ancestry
-# (BasicMath<Int> is a BasicCompare<Int>).
-fun satisfies(wanted, provider: Spec|None, own: List<String>, r)
-  let m = mgGo(wanted, provider, map(own, (n) => MBind(n, None)), false, false, false, r)
-  ret match(m.moSpec)
-    (sp: Spec) => isEmpty(m.moErrs)
-    ()         => false
+    # PRE-LOWERING first-class instances: the pattern IS the interface.
+    fun instanceSatisfies(provider: PStmt): Bool
+      ret match(provider)
+        (declared: PsTraitInstance) => satisfies(declared.tiPattern, genNames(declared.tiGens, List()))
+        () => false
 
-fun letSatisfies(wanted, st: PStmt, r) => match(st)
-  (let2: PsLet) => satisfies(wanted, let2.lType, List(), r)
-  (o: PStmt)    => false
+    ret any(whereClauses(scope), (clause) => satisfies(clause, List()))
+        || any(traitLets(scope), letSatisfies)
+        || any(traitInstanceStmts(scope), instanceSatisfies) ? noErrs()
+        : oneErr(lr, $"Trait parameter '{constraintName(constraint)}' does not match any trait")
 
-# PRE-LOWERING first-class instances: the pattern IS the interface.
-fun instanceSatisfies(wanted, st: PStmt, r) => match(st)
-  (ti: PsTraitInstance) => satisfies(wanted, ti.tiPattern, genNames(ti.tiGens, List()), r)
-  (o: PStmt)            => false
-
-fun ctWhereName(sp) => match(sp)
-  (n: SNamed) => n.snName
-  (c: SClass) => c.scName
-  (o: Spec)   => ""
-
+  ret foldWhile(stmtWheres(statement), noErrs(), (errs, constraint) => check(constraint), isEmpty)

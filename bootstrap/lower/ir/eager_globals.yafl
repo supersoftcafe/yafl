@@ -18,60 +18,140 @@
 #
 # Runs once, after the first dead-code pass and before inlining, while every
 # read is still a visible `lazy_fetch` call on a named stub.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::EagerGlobals
 
 import System
 import System::Containers
 
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::References
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
-
-
-let egStartName = "__start__"
-
-let egFetchPrefix = "lazy_fetch$"
-
-let egStubPrefix = "Lazy$"
-
+let startName = "__start__"
+let _fetchPrefix = "lazy_fetch$"
+let _stubPrefix = "Lazy$"
 # The mark a foreign object leaves on everything that reaches it. Not a legal
 # global name, so it cannot collide with a stub.
-let egOpaqueMark = "<foreign>"
+let _opaqueMark = "<foreign>"
 
-fun makeGlobalsEager(a: CgApp): CgApp
-  let order = eagerOrder(a)
-  ret isEmpty(order) ? a : egApply(a, order)
+fun makeGlobalsEager(app: CgApp): CgApp
+  let order = _eagerOrder(app)
+  let eager = Set(order)
+
+  # A non-tail `lazy_fetch$T(stub)` of an eager global, with its register.
+  fun fetchOf(op: Op): _Fetch|None
+    ret match(op)
+      (:OpCall(
+          callMusttail = *false, callFunction = function: RpGlobalFunction(object = stub: RpGlobalVar),
+          callRegister = register: RParam)) if startsWith(function.name, _fetchPrefix) && contains(eager, stub.name) =>
+          _Fetch(stub, function.name, register)
+      () => None
+
+  fun resultOf(function: String): CgType
+    ret match(appFunction(app, function))
+      (known: CgFunction) => known.fnResult
+      () => CgVoid()
+
+  fun stubClass(stub: String): String
+    ret match(appGlobal(app, stub))
+      (:CgGlobal(globalObjectName = name: String)) => name
+      () => ""
+
+  # The read of an eager global: a plain load of the stub's value.
+  fun loaded(op: Op): Op
+    ret match(fetchOf(op))
+      (fetch: _Fetch) => OpMove(
+          Dict(), fetch.register,
+          RpObjectField(resultOf(fetch.function), fetch.stub, stubClass(fetch.stub.name), "value", None, false, false),
+          false)
+      () => op
+
+  fun rewritten(done: CgApp, function: CgFunction): CgApp
+    ret any(function.fnOps, (op) => !(fetchOf(op) is None))
+        ? appPutFunction(done, with function(fnOps = map(function.fnOps, loaded)))
+        : done
+
+  # `__start__`: force each eager global in order, then main.
+  fun startFunction(mainName: String): CgFunction
+    fun forced(forces: List<_Force>, stub: String, index: Int): List<_Force>
+      let className = stubClass(stub)
+      let fetchName = _fetchPrefix + slice(className, length(_stubPrefix), length(className))
+      let type = resultOf(fetchName)
+      let variable = RpStackVar(type, $"$init{index}")
+      let fetch = RpGlobalFunction(fetchName, RpGlobalVar(CgDataPointer(false), stub), false, None, false, false)
+      ret append(
+          forces, _Force(variable.name, type, OpCall(Dict(), fetch, RpNewStruct(List()), variable, false, true, None)))
+
+    let main = appFunctionNamed(app, mainName)
+    let forces = fold(
+        order, (forces = List<_Force>(), index = 0),
+        (acc, stub) => (forces = forced(acc.forces, stub, acc.index), index = acc.index + 1)).forces
+    let result = RpStackVar(main.fnResult, "$result")
+    let callMain = OpCall(
+        Dict(), RpGlobalFunction(mainName, None, false, None, false, false), RpNewStruct(List()), result, false, false,
+        None)
+    let ops = fold(forces, Array<Op>(), (acc, force) => push<Op>(acc, force.call))
+        |> (calls) => push<Op>(push<Op>(calls, callMain), OpReturn(Dict(), result))
+    let variables = concat(
+        map(forces, (force) => CgField(force.name, force.type)), listOf(CgField("$result", main.fnResult)))
+    ret CgFunction(
+        startName, CgStruct(listOf(CgField("this", CgDataPointer(false)))), main.fnResult, CgStruct(variables), ops,
+        "initialise eager globals, then main", None, false, false, false, InlineAuto())
+
+  # The entry point's first op calls main; it calls `__start__` instead.
+  fun retargeted(entry: CgFunction): CgFunction
+    ret match(head(entry.fnOps))
+      (call: OpCall) => with call(callFunction = RpGlobalFunction(startName, None, false, None, false, false))
+          |> (first) => Array<Op>(size(entry.fnOps), (index: Int) => index == 0 ? first : entry.fnOps[index])
+          |> (ops) => with entry(fnOps = ops)
+      () => entry
+
+  if isEmpty(order)
+    ret app
+  let functions = fold(appFunctions(app), app, rewritten)
+  let entry = appFunctionNamed(functions, "__entrypoint__")
+  let mainName = match(head(entry.fnOps))
+    (:OpCall(callFunction = main: RpGlobalFunction)) => main.name
+    () => ""
+  ret functions
+      |> (done) => appPutFunction(done, startFunction(mainName))
+      |> (done) => appPutFunction(done, retargeted(entry))
+
+# A fetch of an eager global: the stub, the fetch function and the register.
+class [final] _Fetch(stub: RpGlobalVar, function: String, register: RParam)
+# One eager global forced in `__start__`: its local and the forcing call.
+class [final] _Force(name: String, type: CgType, call: Op)
+
 
 # ── which globals are eager ──────────────────────────────────────────────────
 
-fun egIsStub(g2: CgGlobal) => match(g2.globalObjectName)
-  (n: String) => startsWith(n, egStubPrefix)
-  ()          => false
-
-fun egLazyStubs(a: CgApp): List<String> => appGlobals(a)
-  |> (gs) => filter(gs, egIsStub)
-  |> (gs) => sort(map(gs, (g2) => g2.globalName))
-
 # The globals to initialise at startup, each after everything it depends on.
-fun eagerOrder(a: CgApp): List<String>
-  let stubs = egLazyStubs(a)
+# SCCs come out callees first, which is dependency order; a global on a cycle
+# (an unprovable one reaches itself) stays lazy.
+fun _eagerOrder(app: CgApp): List<String>
+  fun eager(component: List<String>, reach: Dict<String, List<String>>): List<String>
+    if sizeAtLeast(component, 2)
+      ret List()
+    ret match(head(component))
+      (stub: String) if !contains(get(reach, stub) ?? List(), stub) => component
+      () => List()
+
+  let stubs = appGlobals(app)
+      |> (globals) => filter(
+          globals,
+          (global) => match(global)
+            (:CgGlobal(globalObjectName = name: String)) => startsWith(name, _stubPrefix)
+            () => false)
+      |> (globals) => sort(map(globals, (global) => global.globalName))
   if isEmpty(stubs)
     ret List()
-  let reach = egReach(a, stubs)
-  ret egOrderOf(ceSccs(EEdges(reach)), reach)
+  let reach = _reachableStubs(app, stubs)
+  ret flatMap(stronglyConnectedComponents(sort(keys(reach)), reach), (component) => eager(component, reach))
 
-# SCCs come out callees first, which is dependency order.
-fun egOrderOf(sccs: List<List<String>>, reach: Dict<String, List<String>>)
-  ret flatMap(sccs, (scc) => egEagerScc(scc, reach))
-
-# A component of one global that does not reach itself.
-fun egEagerScc(scc: List<String>, reach: Dict<String, List<String>>): List<String>
-  if sizeAtLeast(scc, 2)
-    ret List()
-  ret match(head(scc))
-    (v: String) => contains(egChildren(reach, v), v) ? List() : scc
-    ()          => List()
 
 # ── what each lazy global's initialiser can reach ────────────────────────────
 # One graph over functions ("f:"), globals ("g:") and objects ("o:"). A stub's
@@ -79,190 +159,68 @@ fun egEagerScc(scc: List<String>, reach: Dict<String, List<String>>): List<Strin
 # marks whatever reaches it. Every component's reach is the union of its
 # members' marks and its successors'.
 
-class [final] EgGraph(egEdges: Dict<String, List<String>>, egOwn: Dict<String, StrSet>)
+class [final] _Graph(edges: Dict<String, List<String>>, own: Dict<String, Set<String>>)
 
-fun egChildren(edges: Dict<String, List<String>>, v: String) => match(get(edges, v))
-  (cs: List<String>) => cs
-  ()                 => List()
+# For each stub, the stubs its initialiser can reach, itself included if it
+# can reach itself.
+fun _reachableStubs(app: CgApp, stubs: List<String>): Dict<String, List<String>>
+  fun targets(scanned: References): List<String>
+    let functions = sort(scanned.functions)
+        |> (names) => filter(names, (name) => appHasFunction(app, name))
+        |> (names) => map(names, (name) => $"f:{name}")
+    let globals = sort(scanned.globals)
+        |> (names) => filter(names, (name) => !(appGlobal(app, name) is None))
+        |> (names) => map(names, (name) => $"g:{name}")
+    let objects = sort(scanned.objects)
+        |> (names) => filter(names, (name) => appHasObject(app, name))
+        |> (names) => map(names, (name) => $"o:{name}")
+    ret concat(concat(functions, globals), objects)
 
-fun egOwnOf(g: EgGraph, v: String) => match(get(g.egOwn, v))
-  (s2: StrSet) => s2
-  ()           => setEmpty()
+  let stubSet = Set(stubs)
 
-fun egMaskOf(masks: Dict<String, StrSet>, v: String) => match(get(masks, v))
-  (s2: StrSet) => s2
-  ()           => setEmpty()
+  fun addGlobal(built: _Graph, global: CgGlobal): _Graph
+    let node = $"g:{global.globalName}"
+    ret contains(stubSet, global.globalName)
+        ? _Graph(put(built.edges, node, List()), put(built.own, node, add(Set<String>(), global.globalName)))
+        : with built(edges = put(built.edges, node, targets(globalReferences(global))))
 
-fun egTargets(a: CgApp, r: ScanSets): List<String>
-  let fns = setNames(r.ssFunctions)
-    |> (ns) => filter(ns, (n) => appHasFunction(a, n))
-    |> (ns) => map(ns, (n) => "f:" + n)
-  let globals = setNames(r.ssGlobals)
-    |> (ns) => filter(ns, (n) => !(appGlobal(a, n) is None))
-    |> (ns) => map(ns, (n) => "g:" + n)
-  let objects = setNames(r.ssObjects)
-    |> (ns) => filter(ns, (n) => appHasObject(a, n))
-    |> (ns) => map(ns, (n) => "o:" + n)
-  ret concat(concat(fns, globals), objects)
+  fun addObject(built: _Graph, object: CgObject): _Graph
+    let node = $"o:{object.objName}"
+    let edges = put(built.edges, node, targets(objectReferences(object)))
+    ret object.objIsForeign ? _Graph(edges, put(built.own, node, add(Set<String>(), _opaqueMark)))
+        : with built(edges = edges)
 
-fun egAddFunction(g: EgGraph, a: CgApp, f: CgFunction)
-  ret with g(egEdges = put(g.egEdges, "f:" + f.fnName, egTargets(a, scanFunction(f))))
+  let graph = _Graph(Dict(), Dict())
+      |> (empty) => fold(
+          appFunctions(app), empty,
+          (acc, function) => with acc(
+              edges = put(acc.edges, $"f:{function.fnName}", targets(functionReferences(function)))))
+      |> (functions) => fold(appGlobals(app), functions, addGlobal)
+      |> (globals) => fold(appObjects(app), globals, addObject)
 
-fun egAddGlobal(g: EgGraph, a: CgApp, stubs: StrSet, gl: CgGlobal) => setHas(stubs, gl.globalName)
-  ? EgGraph(put(g.egEdges, "g:" + gl.globalName, List()),
-            put(g.egOwn, "g:" + gl.globalName, set1(gl.globalName)))
-  : with g(egEdges = put(g.egEdges, "g:" + gl.globalName, egTargets(a, scanGlobal(gl))))
+  fun maskOf(masks: Dict<String, Set<String>>, node: String): Set<String>
+    ret get(masks, node) ?? Set<String>()
 
-fun egAddObject(g: EgGraph, a: CgApp, o: CgObject)
-  let edges = put(g.egEdges, "o:" + o.objName, egTargets(a, scanObject(o)))
-  ret EgGraph(edges, o.objIsForeign
-                       ? put(g.egOwn, "o:" + o.objName, set1(egOpaqueMark))
-                       : g.egOwn)
+  # A component's mask: its members' own marks and every successor's mask.
+  fun componentMask(masks: Dict<String, Set<String>>, component: List<String>): Dict<String, Set<String>>
+    let members = Set(component)
+    let mask = fold(
+        component, Set<String>(),
+        (acc, node) => fold(
+            get(graph.edges, node) ?? List(), union(acc, get(graph.own, node) ?? Set<String>()),
+            (within, successor) => contains(members, successor) ? within : union(within, maskOf(masks, successor))))
+    ret fold(component, masks, (done, node) => put(done, node, mask))
 
-fun egGraph(a: CgApp, stubs: StrSet): EgGraph
-  let g0 = EgGraph(Dict(), Dict())
-  let g1 = fold(appFunctions(a), g0, (g, f) => egAddFunction(g, a, f))
-  let g2 = fold(appGlobals(a), g1, (g, gl) => egAddGlobal(g, a, stubs, gl))
-  ret fold(appObjects(a), g2, (g, o) => egAddObject(g, a, o))
+  # A global that reaches a foreign object cannot have its dependencies
+  # proven, so it depends on every stub — itself included, which makes it a
+  # cycle.
+  fun stubReach(stub: String, masks: Dict<String, Set<String>>): List<String>
+    let roots = match(appGlobal(app, stub))
+      (global: CgGlobal) => sort(globalReferences(global).functions)
+      () => List()
+    let mask = fold(roots, Set<String>(), (acc, root) => union(acc, maskOf(masks, $"f:{root}")))
+    ret contains(mask, _opaqueMark) ? stubs : filter(stubs, (other) => contains(mask, other))
 
-fun egNodeMask(s2: StrSet, v: String, members: StrSet, done: Dict<String, StrSet>, g: EgGraph)
-  let withOwn = setUnion(s2, egOwnOf(g, v))
-  ret fold(egChildren(g.egEdges, v), withOwn,
-           (x, w) => setHas(members, w) ? x : setUnion(x, egMaskOf(done, w)))
-
-fun egSccMask(acc: Dict<String, StrSet>, scc: List<String>, g: EgGraph)
-  let members = setOfList(scc)
-  let m = fold(scc, setEmpty(), (s2, v) => egNodeMask(s2, v, members, acc, g))
-  ret fold(scc, acc, (d, v) => put(d, v, m))
-
-fun egMasks(sccs: List<List<String>>, g: EgGraph): Dict<String, StrSet>
-  ret fold(sccs, Dict(), (acc, scc) => egSccMask(acc, scc, g))
-
-# The roots of a stub's initialiser: the functions its closure field names.
-fun egInitRoots(a: CgApp, stub: String): List<String> => match(appGlobal(a, stub))
-  (gl: CgGlobal) => setNames(scanGlobal(gl).ssFunctions)
-  ()             => List()
-
-# A global that reaches a foreign object cannot have its dependencies proven,
-# so it depends on every stub — itself included, which makes it a cycle.
-fun egStubReach(a: CgApp, stub: String, masks: Dict<String, StrSet>, stubs: List<String>): List<String>
-  let m = fold(egInitRoots(a, stub), setEmpty(), (x, fn) => setUnion(x, egMaskOf(masks, "f:" + fn)))
-  ret setHas(m, egOpaqueMark) ? stubs : filter(stubs, (n) => setHas(m, n))
-
-fun egReach(a: CgApp, stubs: List<String>): Dict<String, List<String>>
-  let g = egGraph(a, setOfList(stubs))
-  let masks = egMasks(ceSccs(EEdges(g.egEdges)), g)
-  ret fold(stubs, Dict(), (acc, s2) => put(acc, s2, egStubReach(a, s2, masks, stubs)))
-
-# ── the rewrite ──────────────────────────────────────────────────────────────
-
-# A non-tail `lazy_fetch$T(stub)` of a named global stub.
-class [final] FetchSite(fsStub: String, fsObject: RParam, fsFetch: String, fsRegister: RParam)
-
-fun egFetchSite(op: Op): FetchSite|None => match(op)
-  (c: OpCall) => egSiteOfCall(c)
-  (o: Op)     => None
-
-fun egSiteOfCall(c: OpCall): FetchSite|None
-  if c.callMusttail
-    ret None
-  ret match(c.callFunction)
-    (gf: RpGlobalFunction) => startsWith(gf.name, egFetchPrefix) ? egSiteOfFetch(c, gf) : None
-    (o: RParam)            => None
-
-fun egSiteOfFetch(c: OpCall, gf: RpGlobalFunction): FetchSite|None => match(gf.object)
-  (gv: RpGlobalVar) => egSiteWithRegister(gv, gf, c.callRegister)
-  (o: RParam)       => None
-  ()                => None
-
-fun egSiteWithRegister(gv: RpGlobalVar, gf: RpGlobalFunction, reg: RParam|None): FetchSite|None => match(reg)
-  (r: RParam) => FetchSite(gv.name, gv, gf.name, r)
-  ()          => None
-
-fun egResultOf(a: CgApp, fnName: String): CgType => match(appFunction(a, fnName))
-  (f: CgFunction) => f.fnResult
-  ()              => CgVoid()
-
-fun egStubClass(a: CgApp, stub: String): String => match(appGlobal(a, stub))
-  (gl: CgGlobal) => match(gl.globalObjectName)
-    (n: String) => n
-    ()          => ""
-  ()             => ""
-
-# The read of an eager global: a plain load of the stub's value.
-fun egLoad(a: CgApp, s2: FetchSite): Op
-  ret OpMove(Dict(), s2.fsRegister,
-             RpObjectField(egResultOf(a, s2.fsFetch), s2.fsObject, egStubClass(a, s2.fsStub),
-                           "value", None, false, false),
-             false)
-
-fun egIsEagerFetch(op: Op, eager: StrSet): Bool => match(egFetchSite(op))
-  (s2: FetchSite) => setHas(eager, s2.fsStub)
-  ()              => false
-
-fun egRewriteOp(a: CgApp, eager: StrSet, op: Op): Op => match(egFetchSite(op))
-  (s2: FetchSite) => setHas(eager, s2.fsStub) ? egLoad(a, s2) : op
-  ()              => op
-
-fun egRewriteInto(acc: CgApp, a: CgApp, eager: StrSet, f: CgFunction): CgApp
-  if !fold(f.fnOps, false, (hit, op) => hit || egIsEagerFetch(op, eager))
-    ret acc
-  ret appPutFunction(acc, cgFunctionWith(f, map(f.fnOps, (op) => egRewriteOp(a, eager, op)),
-                                         f.fnStackVars))
-
-# ── __start__: force each eager global in order, then main ───────────────────
-
-class [final] EgForce(efVar: String, efType: CgType, efCall: Op)
-
-fun egForceOf(a: CgApp, stub: String, i: Int): EgForce
-  let cls = egStubClass(a, stub)
-  let fetchName = egFetchPrefix + slice(cls, length(egStubPrefix), length(cls))
-  let ty = egResultOf(a, fetchName)
-  let var = RpStackVar(ty, "$init" + String(i))
-  let fetch = RpGlobalFunction(fetchName, RpGlobalVar(CgDataPointer(false), stub), false, None, false, false)
-  ret EgForce(var.name, ty, OpCall(Dict(), fetch, RpNewStruct(List()), var, false, true, None))
-
-fun [tail] egForced(a: CgApp, order: List<String>, i: Int, acc: List<EgForce>): List<EgForce> => match(head(order))
-  (stub: String) => egForced(a, dropOne(order), i + 1, append(acc, egForceOf(a, stub, i)))
-  ()             => acc
-
-fun egStartFunction(a: CgApp, order: List<String>, mainName: String): CgFunction
-  let mainFn = forceFn(appFunction(a, mainName))
-  let forced = egForced(a, order, 0, List())
-  let result = RpStackVar(mainFn.fnResult, "$result")
-  let callMain = OpCall(Dict(), RpGlobalFunction(mainName, None, false, None, false, false),
-                        RpNewStruct(List()), result, false, false, None)
-  let calls = fold(forced, Array<Op>(), (acc: Array<Op>, x: EgForce) => push<Op>(acc, x.efCall))
-  let ops = push<Op>(push<Op>(calls, callMain), OpReturn(Dict(), result))
-  let vars = concat(map(forced, (x) => CgField(x.efVar, x.efType)),
-                    list1(CgField("$result", mainFn.fnResult)))
-  ret CgFunction(egStartName,
-                 CgStruct(list1(CgField("this", CgDataPointer(false)))),
-                 mainFn.fnResult, CgStruct(vars), ops,
-                 "initialise eager globals, then main",
-                 None, false, false, false, InlineAuto())
-
-fun egMainName(ops: Array<Op>): String => match(head(ops))
-  (c: OpCall) => match(c.callFunction)
-    (gf: RpGlobalFunction) => gf.name
-    (o: RParam)            => ""
-  (o: Op)     => ""
-  ()          => ""
-
-# The entry point's first op calls main; it calls `__start__` instead.
-fun egRetarget(ops: Array<Op>): Array<Op> => match(head(ops))
-  (c: OpCall) => egReplaceFirst(ops, with c(callFunction = RpGlobalFunction(egStartName, None, false, None, false, false)))
-  (o: Op)     => ops
-  ()          => ops
-
-# `ops` with its first op replaced: one copy.
-fun egReplaceFirst(ops: Array<Op>, first: Op): Array<Op> =>
-  Array<Op>(size(ops), (i: Int) => i == 0 ? first : ops[i])
-
-fun egApply(a: CgApp, order: List<String>): CgApp
-  let eager = setOfList(order)
-  let rewritten = fold(appFunctions(a), a, (acc, f) => egRewriteInto(acc, a, eager, f))
-  let entry = forceFn(appFunction(rewritten, "__entrypoint__"))
-  let start = egStartFunction(a, order, egMainName(entry.fnOps))
-  let entry2 = cgFunctionWith(entry, egRetarget(entry.fnOps), entry.fnStackVars)
-  ret appPutFunction(appPutFunction(rewritten, start), entry2)
+  let masks = fold(
+      stronglyConnectedComponents(sort(keys(graph.edges)), graph.edges), Dict<String, Set<String>>(), componentMask)
+  ret fold(stubs, Dict<String, List<String>>(), (reach, stub) => put(reach, stub, stubReach(stub, masks)))

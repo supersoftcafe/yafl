@@ -28,19 +28,19 @@ fun level(o: Opts, v: String): Opts|String
     : "invalid choice: '" + v + "' (choose from '0', '1', '2', '3')"
 
 fun options(): List<Arg<Opts>> => List<Arg<Opts>>()
-  |> (l) => append(l, Stop(List("-h", "--help"), "show this help message and exit",
+  |> (l) => append(l, Stop(listOf("-h", "--help"), "show this help message and exit",
                            (o: Opts) => with o(help = true)))
-  |> (l) => append(l, Value(List("-O"), "LEVEL", "Optimisation level", level))
-  |> (l) => append(l, Value(List("-o"), "OUTFILE", "Output file name",
+  |> (l) => append(l, Value(listOf("-O"), "LEVEL", "Optimisation level", level))
+  |> (l) => append(l, Value(listOf("-o"), "OUTFILE", "Output file name",
                             (o: Opts, v: String) => with o(out = v)))
-  |> (l) => append(l, Value(List("-L", "--lib-path"), "DIR",
+  |> (l) => append(l, Value(listOf("-L", "--lib-path"), "DIR",
                             "Additional library search path (repeatable)",
                             (o: Opts, v: String) => with o(libs = append(o.libs, v))))
-  |> (l) => append(l, Flag(List("-v", "--verbose"),
+  |> (l) => append(l, Flag(listOf("-v", "--verbose"),
                            "Say more about what is being done, at some length, to anyone who is listening",
                            (o: Opts) => with o(verbose = true)))
-  |> (l) => append(l, Flag(List("-q"), "Say less", (o: Opts) => with o(quiet = true)))
-  |> (l) => append(l, Flag(List("--version-check"), "Check the version",
+  |> (l) => append(l, Flag(listOf("-q"), "Say less", (o: Opts) => with o(quiet = true)))
+  |> (l) => append(l, Flag(listOf("--version-check"), "Check the version",
                            (o: Opts) => with o(check = true)))
 
 fun files(): Arg<Opts> => Positional("files", AtLeastOne(), "Input files",
@@ -141,7 +141,7 @@ fun counted(name: String, c: Count): Arg<Taken> => Positional(name, c, "",
   (t: Taken, vs: List<String>) => with t(took = append(t.took, name + "=" + join(vs, ","))))
 
 fun countsTool(counts: List<Count>) => Args("tool", "",
-  fold(counts, (i = 0, out = List<Arg<Taken>>(Flag(List("-q"), "", (t: Taken) => with t(q = true)))),
+  fold(counts, (i = 0, out = listOf<Arg<Taken>>(Flag(listOf("-q"), "", (t: Taken) => with t(q = true)))),
        (st, c) => (i = st.i + 1, out = append(st.out, counted("p" + String(st.i), c)))).out)
 
 fun countsOutcome(counts: List<Count>, line: String): String
@@ -151,63 +151,63 @@ fun countsOutcome(counts: List<Count>, line: String): String
     (t: Taken)    => join(t.took, " ")
 
 fun [test("a positional takes exactly one word, at most one, at least one, or any number")] counts(): None|TestFailure
-  ret assertEqStr(countsOutcome(List(ExactlyOne(), AtMostOne()), "a b"), "p0=a p1=b", "one, then at most one")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), AtMostOne()), "-q a"), "p0=a", "at most one may be none")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), AtMostOne()), "a b c"),
+  ret assertEqStr(countsOutcome(listOf(ExactlyOne(), AtMostOne()), "a b"), "p0=a p1=b", "one, then at most one")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), AtMostOne()), "-q a"), "p0=a", "at most one may be none")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), AtMostOne()), "a b c"),
                   "tool: error: unrecognized arguments: c", "a word more than they take")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), ExactlyOne()), "a"),
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), ExactlyOne()), "a"),
                   "tool: error: the following arguments are required: p1", "exactly one is required")
-   ?? assertEqStr(countsOutcome(List(AtLeastOne(), ExactlyOne()), "a"),
+   ?? assertEqStr(countsOutcome(listOf(AtLeastOne(), ExactlyOne()), "a"),
                   "tool: error: the following arguments are required: p1", "at least one is required")
-   ?? assertEqStr(countsOutcome(List(AtLeastOne(), AnyNumber()), "a b c"), "p0=a,b,c", "the first takes them all")
-   ?? assertEqStr(countsOutcome(List(AnyNumber()), "-q"), "", "any number may be none")
+   ?? assertEqStr(countsOutcome(listOf(AtLeastOne(), AnyNumber()), "a b c"), "p0=a,b,c", "the first takes them all")
+   ?? assertEqStr(countsOutcome(listOf(AnyNumber()), "-q"), "", "any number may be none")
 
 fun [test("an earlier positional leaves the later ones the words they need")] sharing(): None|TestFailure
-  ret assertEqStr(countsOutcome(List(AnyNumber(), ExactlyOne()), "a b c"), "p0=a,b p1=c", "all but one")
-   ?? assertEqStr(countsOutcome(List(AtMostOne(), ExactlyOne()), "a"), "p1=a", "none, when one is needed")
-   ?? assertEqStr(countsOutcome(List(AtMostOne(), ExactlyOne()), "a b"), "p0=a p1=b", "one each")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), AnyNumber(), ExactlyOne()), "a b"), "p0=a p2=b",
+  ret assertEqStr(countsOutcome(listOf(AnyNumber(), ExactlyOne()), "a b c"), "p0=a,b p1=c", "all but one")
+   ?? assertEqStr(countsOutcome(listOf(AtMostOne(), ExactlyOne()), "a"), "p1=a", "none, when one is needed")
+   ?? assertEqStr(countsOutcome(listOf(AtMostOne(), ExactlyOne()), "a b"), "p0=a p1=b", "one each")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), AnyNumber(), ExactlyOne()), "a b"), "p0=a p2=b",
                   "the middle one goes without")
 
 fun [test("a positional left with no words waits for a later run")] laterRuns(): None|TestFailure
-  ret assertEqStr(countsOutcome(List(AtLeastOne(), AnyNumber()), "a -q b"), "p0=a p1=b", "any number")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), AtMostOne()), "a -q b"), "p0=a p1=b", "at most one")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), ExactlyOne()), "a -q b"), "p0=a p1=b", "exactly one")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), AnyNumber(), ExactlyOne()), "a -q b c"),
+  ret assertEqStr(countsOutcome(listOf(AtLeastOne(), AnyNumber()), "a -q b"), "p0=a p1=b", "any number")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), AtMostOne()), "a -q b"), "p0=a p1=b", "at most one")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), ExactlyOne()), "a -q b"), "p0=a p1=b", "exactly one")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), AnyNumber(), ExactlyOne()), "a -q b c"),
                   "p0=a p1=b p2=c", "the first run fills only the first")
-   ?? assertEqStr(countsOutcome(List(AtMostOne(), AnyNumber()), "a -q b c"), "p0=a p1=b,c", "the rest")
-   ?? assertEqStr(countsOutcome(List(AnyNumber(), ExactlyOne()), "a -q b"),
+   ?? assertEqStr(countsOutcome(listOf(AtMostOne(), AnyNumber()), "a -q b c"), "p0=a p1=b,c", "the rest")
+   ?? assertEqStr(countsOutcome(listOf(AnyNumber(), ExactlyOne()), "a -q b"),
                   "tool: error: unrecognized arguments: b", "one passed over does not wait")
-   ?? assertEqStr(countsOutcome(List(AnyNumber()), "a -q b"),
+   ?? assertEqStr(countsOutcome(listOf(AnyNumber()), "a -q b"),
                   "tool: error: unrecognized arguments: b", "one that took words is done")
-   ?? assertEqStr(countsOutcome(List(AtLeastOne(), AnyNumber()), "a -- b"), "p0=a,b", "-- does not end a run")
+   ?? assertEqStr(countsOutcome(listOf(AtLeastOne(), AnyNumber()), "a -- b"), "p0=a,b", "-- does not end a run")
 
 
 fun [test("the -- itself goes to a positional that can start at it, and is dropped")] separatorAlone(): None|TestFailure
-  ret assertEqStr(countsOutcome(List(AtMostOne()), "--"), "", "at most one, given none")
-   ?? assertEqStr(countsOutcome(List(AnyNumber()), "-q --"), "", "any number, given none")
-   ?? assertEqStr(countsOutcome(List(AtMostOne(), ExactlyOne()), "-- a"), "p1=a", "before the words")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne(), AtMostOne()), "a -- b"), "p0=a p1=b", "between them")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne()), "--"),
+  ret assertEqStr(countsOutcome(listOf(AtMostOne()), "--"), "", "at most one, given none")
+   ?? assertEqStr(countsOutcome(listOf(AnyNumber()), "-q --"), "", "any number, given none")
+   ?? assertEqStr(countsOutcome(listOf(AtMostOne(), ExactlyOne()), "-- a"), "p1=a", "before the words")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne(), AtMostOne()), "a -- b"), "p0=a p1=b", "between them")
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne()), "--"),
                   "tool: error: the following arguments are required: p0", "a word is still needed")
-   ?? assertEqStr(countsOutcome(List(AtMostOne()), "-x --"),
+   ?? assertEqStr(countsOutcome(listOf(AtMostOne()), "-x --"),
                   "tool: error: unrecognized arguments: -x", "it is not itself unrecognised")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne()), "a -q --"),
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne()), "a -q --"),
                   "tool: error: unrecognized arguments: --", "unless no positional is waiting")
 
 fun [test("a -- after a word nothing takes is unrecognised with it")] separatorLeftOver(): None|TestFailure
-  ret assertEqStr(countsOutcome(List(AtMostOne()), "a b --"),
+  ret assertEqStr(countsOutcome(listOf(AtMostOne()), "a b --"),
                   "tool: error: unrecognized arguments: b --", "after the leftover word")
-   ?? assertEqStr(countsOutcome(List(ExactlyOne()), "a b -- c"),
+   ?? assertEqStr(countsOutcome(listOf(ExactlyOne()), "a b -- c"),
                   "tool: error: unrecognized arguments: b -- c", "among the leftover words")
-   ?? assertEqStr(countsOutcome(List(AtMostOne()), "-- a b"),
+   ?? assertEqStr(countsOutcome(listOf(AtMostOne()), "-- a b"),
                   "tool: error: unrecognized arguments: b", "before the words taken")
 
 # An option that itself reads as a negative number: a word that reads as one
 # is then an option too, not a plain word.
-fun negativeTool() => Args("tool", "", List<Arg<Taken>>(
-  Flag(List("-1"), "", (t: Taken) => with t(q = true)),
-  Value(List("-n"), "N", "", (t: Taken, v: String) => with t(took = append(t.took, "n=" + v))),
+fun negativeTool() => Args("tool", "", listOf<Arg<Taken>>(
+  Flag(listOf("-1"), "", (t: Taken) => with t(q = true)),
+  Value(listOf("-n"), "N", "", (t: Taken, v: String) => with t(took = append(t.took, "n=" + v))),
   counted("p0", ExactlyOne())))
 
 fun negativeOutcome(line: String): String => match(parse(negativeTool(), split(line, " "), Taken(false, List())))
@@ -234,12 +234,12 @@ fun [test("an empty value, a Stop inside a cluster, and several unknown options"
    ?? assertEqStr(outcome("-"), "O=0 o= L= v=False q=False vc=False h=False files=-", "a lone dash")
    ?? assertEqStr(outcome("-.5"), "O=0 o= L= v=False q=False vc=False h=False files=-.5", "a negative fraction")
 
-fun evenTool() => Args("tool", "", List<Arg<Taken>>(
+fun evenTool() => Args("tool", "", listOf<Arg<Taken>>(
   Positional("word", ExactlyOne(), "",
              (t: Taken, vs: List<String>) => length(head(vs) ?? "") % 2 == 0 ? with t(took = vs) : "odd")))
 
 fun [test("a positional's words may be refused too")] badPositional(): None|TestFailure
-  ret match(parse(evenTool(), List("abc"), Taken(false, List())))
+  ret match(parse(evenTool(), listOf("abc"), Taken(false, List())))
     (e: ArgError) => assertEqStr(lastLine(message(evenTool(), e, 80, false)),
                                  "tool: error: argument word: odd", "named by its name")
     (t: Taken)    => assertTrue(false, "abc was accepted")
@@ -314,9 +314,9 @@ fun [test("a narrow help puts a long invocation on a line of its own")] narrowHe
 
 # No description, no positionals, and an argument with no help of its own:
 # the sections that would be empty are left out.
-fun bare() => Args("tool", "", List<Arg<Bool>>(
-  Flag(List("-q"), "Say less", (b: Bool) => true),
-  Stop(List("--help"), "", (b: Bool) => b)))
+fun bare() => Args("tool", "", listOf<Arg<Bool>>(
+  Flag(listOf("-q"), "Say less", (b: Bool) => true),
+  Stop(listOf("--help"), "", (b: Bool) => b)))
 
 fun [test("empty sections are left out of the help")] bareHelp(): None|TestFailure
   ret assertEqStr(help(bare(), 80, false),
@@ -327,7 +327,7 @@ fun [test("empty sections are left out of the help")] bareHelp(): None|TestFailu
                   + "  --help\n", "no description, no positionals")
 
 fun [test("the usage shows how many words each positional takes")] countsUsage(): None|TestFailure
-  ret assertEqStr(help(countsTool(append(List<Count>(ExactlyOne(), AtMostOne(), AnyNumber()), AtLeastOne())), 200, false),
+  ret assertEqStr(help(countsTool(append(listOf<Count>(ExactlyOne(), AtMostOne(), AnyNumber()), AtLeastOne())), 200, false),
                   "usage: tool [-q] p0 [p1] [p2 ...] p3 [p3 ...]\n"
                   + "\n"
                   + "positional arguments:\n"
@@ -354,7 +354,7 @@ fun [test("colour marks the usage, the option names and the error")] colouredTex
                   + "tool: " + e + "1;35merror:" + e + "0m " + e
                   + "35mthe following arguments are required: files" + e + "0m\n", "error")
 
-fun wordsTool() => Args("tool", "", append(List<Arg<Taken>>(
+fun wordsTool() => Args("tool", "", append(listOf<Arg<Taken>>(
   counted("alpha", ExactlyOne()), counted("bravo", AtMostOne()), counted("charlie", AnyNumber())),
   counted("delta", AtLeastOne())))
 
@@ -365,8 +365,8 @@ fun [test("a usage with no options wraps after the program's name")] positionalU
                   + "            delta [delta ...]\n"
                   + "tool: error: x\n", "30 columns")
 
-fun spaced() => Args("tool", "Two  spaces\nand a newline.  ", List<Arg<Bool>>(
-  Flag(List("-q"), "Say   less\n", (b: Bool) => true)))
+fun spaced() => Args("tool", "Two  spaces\nand a newline.  ", listOf<Arg<Bool>>(
+  Flag(listOf("-q"), "Say   less\n", (b: Bool) => true)))
 
 fun [test("runs of white space in a description or a help are one space")] whiteSpace(): None|TestFailure
   ret assertEqStr(help(spaced(), 80, false),
@@ -394,9 +394,9 @@ fun [test("colour marks the headings and the option names of the help")] coloure
 # (#120).
 
 fun accented() => Args("outil", "Écrit les données reçues, très lentement, à la sortie",
-  List<Arg<Bool>>(
-    Flag(List("-q"), "Réduit les messages à l'écran au minimum", (b: Bool) => true),
-    Value(List("-r"), "RÉPERTOIRE", "Répertoire de départ", (b: Bool, v: String) => b),
+  listOf<Arg<Bool>>(
+    Flag(listOf("-q"), "Réduit les messages à l'écran au minimum", (b: Bool) => true),
+    Value(listOf("-r"), "RÉPERTOIRE", "Répertoire de départ", (b: Bool, v: String) => b),
     Positional("fichier", ExactlyOne(), "Le fichier à lire", (b: Bool, vs: List<String>) => b)))
 
 fun [test("widths count characters, not bytes")] accentedHelp(): None|TestFailure
@@ -415,8 +415,8 @@ fun [test("widths count characters, not bytes")] accentedHelp(): None|TestFailur
                   + "                 l'écran au minimum\n"
                   + "  -r RÉPERTOIRE  Répertoire de départ\n", "40 columns")
 
-fun longWord() => Args("outil", "", List<Arg<Bool>>(
-  Flag(List("-x"), "ééééééééééééééééééééééééééééééééé fin", (b: Bool) => true)))
+fun longWord() => Args("outil", "", listOf<Arg<Bool>>(
+  Flag(listOf("-x"), "ééééééééééééééééééééééééééééééééé fin", (b: Bool) => true)))
 
 fun [test("a long word is cut between characters")] longAccentedWord(): None|TestFailure
   ret assertEqStr(help(longWord(), 40, false),

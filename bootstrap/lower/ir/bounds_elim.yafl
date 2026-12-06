@@ -19,463 +19,352 @@
 # mid-cycle" is automatic when nothing is stored), and an induction's entry
 # value is re-derived on demand from its Phi. Runs after ALL IR inlining and
 # before async lowering.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::BoundsElim
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ir::SsaDefs
+import Bootstrap::Resolve::Bundle
 import Bootstrap::StdlibCandidates
 
-import Bootstrap::Ast
-import Bootstrap::Frontend
-import Bootstrap::Ir
-import Bootstrap::Parse
+fun eliminateProvableBoundsChecks(app: CgApp): CgApp
+  ret appWithFunctions(app, powerMap(appFunctions(app), _eliminateInFunction))
 
 
+# ══ value ids ═══════════════════════════════════════════════════════════════
 
 # Canonical value ids over the single-def graph (Python's nested tuples).
-enum BeVal
-  enum BeInt(beIntVal: Int, beIntPrec: Int)
-  enum BeField(beFieldPtr: BeVal, beFieldName: String)
-  enum BeInvoke(beInvFn: String, beInvArgs: List<BeVal>|None)  # None args = opaque
-  enum BeVar(beVarName: String)
-  enum BeCycle(beCycleName: String)
-  enum BeInduction(beIndName: String)
-  enum BeOpaque()
+enum _Value
+  enum _Integer(value: Int, precision: Int)
+  enum _Field(pointer: _Value, field: String)
+  # No arguments: the invoke's parameters are not a visible struct.
+  enum _Invoke(function: String, arguments: List<_Value>|None)
+  enum _Variable(name: String)
+  enum _Cycle(name: String)
+  enum _Induction(name: String)
+  enum _Opaque()
 
-fun [tail] beEq(a: BeVal, b: BeVal) => match(a, b)
-  (ia: BeInt, ib: BeInt)             => ia.beIntVal == ib.beIntVal && ia.beIntPrec == ib.beIntPrec
-  (fa: BeField, fb: BeField)         => fa.beFieldName == fb.beFieldName
-                                        && beEq(fa.beFieldPtr, fb.beFieldPtr)
-  (va: BeInvoke, vb: BeInvoke)       => va.beInvFn == vb.beInvFn
-                                        && beArgsEq(va.beInvArgs, vb.beInvArgs)
-  (ra: BeVar, rb: BeVar)             => ra.beVarName == rb.beVarName
-  (ca: BeCycle, cb: BeCycle)         => ca.beCycleName == cb.beCycleName
-  (na: BeInduction, nb: BeInduction) => na.beIndName == nb.beIndName
-  (oa: BeOpaque, ob: BeOpaque)       => true
-  ()                                 => false
+fun [tail] _equal(left: _Value, right: _Value): Bool
+  fun argumentsEqual(first: List<_Value>|None, second: List<_Value>|None): Bool
+    ret match(first, second)
+      (a: List<_Value>, b: List<_Value>) => eqBy(a, b, _equal)
+      (:None, :None) => true
+      () => false
 
-fun beArgsEq(a: List<BeVal>|None, b: List<BeVal>|None) => match(a, b)
-  (la: List<BeVal>, lb: List<BeVal>) => eqBy(la, lb, beEq)
-  (_: None, _: None)                 => true
-  ()                                 => false
-
+  ret match(left, right)
+    (a: _Integer, b: _Integer) => a.value == b.value && a.precision == b.precision
+    (a: _Field, b: _Field) => a.field == b.field && _equal(a.pointer, b.pointer)
+    (a: _Invoke, b: _Invoke) => a.function == b.function && argumentsEqual(a.arguments, b.arguments)
+    (a: _Variable, b: _Variable) => a.name == b.name
+    (a: _Cycle, b: _Cycle) => a.name == b.name
+    (a: _Induction, b: _Induction) => a.name == b.name
+    (:_Opaque, :_Opaque) => true
+    () => false
 
 # Value ids key the one-store table, as Python's tuples key its dict.
-instance [ambient] BasicEquality<BeVal>
-  fun `==`(left: BeVal, right: BeVal): Bool => beEq(left, right)
-  fun hashOf(value) => beHash(value)
+instance [ambient] BasicEquality<_Value>
+  fun `==`(left: _Value, right: _Value): Bool
+    ret _equal(left, right)
 
-fun beHash(v: BeVal): Int32 => match(v)
-  (x: BeInt)       => beMix(beMix(1i32, hashOf(x.beIntVal)), hashOf(x.beIntPrec))
-  (x: BeField)     => beMix(beMix(2i32, beHash(x.beFieldPtr)), hashOf(x.beFieldName))
-  (x: BeInvoke)    => beMix(beMix(3i32, hashOf(x.beInvFn)), beArgsHash(x.beInvArgs))
-  (x: BeVar)       => beMix(4i32, hashOf(x.beVarName))
-  (x: BeCycle)     => beMix(5i32, hashOf(x.beCycleName))
-  (x: BeInduction) => beMix(6i32, hashOf(x.beIndName))
-  (x: BeOpaque)    => 7i32
+  fun hashOf(value) => _hash(value)
 
-fun beArgsHash(args: List<BeVal>|None): Int32 => match(args)
-  (l: List<BeVal>) => fold(l, 8i32, (acc, a) => beMix(acc, beHash(a)))
-  ()               => 9i32
+fun _hash(value: _Value): Int32
+  fun mix(acc: Int32, hash: Int32): Int32
+    ret acc * 31i32 + hash & 2147483647i32
 
-fun beMix(acc: Int32, h: Int32): Int32 => (acc * 31i32 + h) & 2147483647i32
+  fun argumentsHash(arguments: List<_Value>|None): Int32
+    ret match(arguments)
+      (list: List<_Value>) => fold(list, 8i32, (acc, argument) => mix(acc, _hash(argument)))
+      () => 9i32
 
-fun beIsOpaque(v: BeVal) => v is BeOpaque
+  ret match(value)
+    (integer: _Integer) => mix(mix(1i32, hashOf(integer.value)), hashOf(integer.precision))
+    (field: _Field) => mix(mix(2i32, _hash(field.pointer)), hashOf(field.field))
+    (invoke: _Invoke) => mix(mix(3i32, hashOf(invoke.function)), argumentsHash(invoke.arguments))
+    (variable: _Variable) => mix(4i32, hashOf(variable.name))
+    (cycle: _Cycle) => mix(5i32, hashOf(cycle.name))
+    (induction: _Induction) => mix(6i32, hashOf(induction.name))
+    (:_Opaque) => 7i32
 
-fun beContains(vs: List<BeVal>, x: BeVal) => any(vs, (v) => beEq(v, x))
+fun _isAmong(values: List<_Value>, value: _Value): Bool
+  ret any(values, (each) => _equal(each, value))
 
-# ── single defs (this pass's own flavour: Phis kept as definitions) ─────────
 
-# StackVar name → its unique definition: a Move SOURCE, the PHI op itself
-# (kept for classification), or OPAQUE for call/alloc results. A multi-defined
-# name has no definition: resolution must not guess.
-enum BeDef
-  enum BdSource(bdSource: RParam)
-  enum BdPhi(bdPhi: OpPhi)
-  enum BdOpaque()
+# ══ single defs (this pass's own: Phis kept as definitions) ═════════════════
 
-class [final] BeDefEntry(bdDef: BeDef, bdCount: Int)
+# How a local is defined: a Move's source, its Phi (kept for
+# classification), or computed by a call or allocation — unknown but fixed.
+enum _Definition
+  enum _Copy(source: RParam)
+  enum _Join(phi: OpPhi)
+  enum _Computed()
 
-fun beSingleDefs(ops: Array<Op>): Dict<String, BeDefEntry> => fold(ops, Dict(), beDefOp)
+# StackVar name → its unique definition. A multi-defined name has none:
+# resolution must not guess.
+fun _singleDefs(ops: Array<Op>): Dict<String, _Definition>
+  fun definitionOf(op: Op): _Definition
+    ret match(op)
+      (move: OpMove) => _Copy(move.moveSource)
+      (phi: OpPhi) => _Join(phi)
+      () => _Computed()
 
-fun beDefOp(acc, op) => fold(opGetLiveVars(op).writes, acc, (a, w) => beDefWritten(a, w, op))
+  let counts = fold(
+      ops, Dict<String, Int>(),
+      (acc, op) => fold(opGetLiveVars(op).writes, acc, (inner, written) => bumpCount(inner, stackVarName(written))))
+  let definitions = fold(
+      ops, Dict<String, _Definition>(),
+      (acc, op) => fold(
+          opGetLiveVars(op).writes, acc, (inner, written) => put(inner, stackVarName(written), definitionOf(op))))
+  ret fold(keys(counts), definitions, (kept, name) => countOf(counts, name) == 1 ? kept : remove(kept, name))
 
-fun beDefWritten(acc, w, op) => match(w)
-  (sv: RpStackVar) => beSeen(acc, sv.name, beDefinitionOf(op))
-  (o: RParam)      => acc   # unreachable: only locals are written
 
-fun beDefinitionOf(op): BeDef => match(op)
-  (m: OpMove)  => BdSource(m.moveSource)
-  (ph: OpPhi)  => BdPhi(ph)
-  (o: Op)      => BdOpaque()
+# ══ the resolver ════════════════════════════════════════════════════════════
 
-fun beSeen(acc: Dict<String, BeDefEntry>, name: String, d: BeDef) => match(get(acc, name))
-  (e: BeDefEntry) => put(acc, name, BeDefEntry(d, e.bdCount + 1))
-  ()              => put(acc, name, BeDefEntry(d, 1))
+# An INVARIANT Phi is transparent (it resolves to its entry value); an
+# INDUCTION Phi is its own id; anything else opaque. `visiting` is the
+# cycle-detection set on the path down. Python memoises; this is pure.
+fun _resolve(param: RParam, definitions: Dict<String, _Definition>, visiting: Set<String>): _Value
+  # back == cycle → INVARIANT (the entry passes through); back ==
+  # int32_add(cycle, 1) → INDUCTION. Either source may be the back edge.
+  fun joined(name: String, phi: OpPhi, inner: Set<String>): _Value
+    fun classified(back: _Value, entry: _Value): _Value|None
+      if _equal(back, _Cycle(name))
+        ret entry
+      ret _isIncrement(back, name) ? _Induction(name) : None
 
-fun beDefOf(defs: Dict<String, BeDefEntry>, name: String): BeDef|None => match(get(defs, name))
-  (e: BeDefEntry) => e.bdCount == 1 ? e.bdDef : None
-  ()              => None
+    ret match(_sourceIds(phi, definitions, inner))
+      (ids: _Sources) => classified(ids.first, ids.second) ?? classified(ids.second, ids.first) ?? _Opaque()
+      () => _Opaque()
 
-# ── the resolver ────────────────────────────────────────────────────────────
+  fun local(name: String): _Value
+    if contains(visiting, name)
+      ret _Cycle(name)
+    ret match(get(definitions, name))
+      (copy: _Copy) => _resolve(copy.source, definitions, add(visiting, name))
+      (join: _Join) => joined(name, join.phi, add(visiting, name))
+      () => _Variable(name) # a parameter, a multi-def or a call result: a stable identity
 
-fun beResolve(rp, defs: Dict<String, BeDefEntry>,
-              visiting: List<String>): BeVal => match(rp)
-  (i: RpInteger)         => BeInt(i.value, i.precision)
-  (of: RpObjectField)    => BeField(beResolve(of.pointer, defs, visiting),
-                                    of.field)
-  (inv: RpRuntimeInvoke) => BeInvoke(inv.function,
-                                     beInvokeArgs(inv.parameters, defs,
-                                                  visiting))
-  (sf: RpStructField)    => beResolveStructField(sf, defs, visiting)
-  (sv: RpStackVar)       => beResolveVar(sv.name, defs, visiting)
-  (o: RParam)            => BeOpaque()
+  fun structField(read: RpStructField, struct: RpNewStruct): _Value
+    ret match(firstWhere(struct.values, (named) => named.name == read.field))
+      (found: RpNamedValue) => _resolve(found.value, definitions, visiting)
+      () => _Opaque()
 
-fun beInvokeArgs(params, defs: Dict<String, BeDefEntry>,
-                 visiting: List<String>) => match(params)
-  (ns: RpNewStruct) => map(ns.values,
-                           (v) => beResolve(v.value, defs,
-                                            visiting))
-  (o: RParam)       => None
+  ret match(param)
+    (integer: RpInteger) => _Integer(integer.value, integer.precision)
+    (read: RpObjectField) => _Field(_resolve(read.pointer, definitions, visiting), read.field)
+    (invoke: RpRuntimeInvoke(parameters = struct: RpNewStruct)) => _Invoke(
+        invoke.function, map(struct.values, (named) => _resolve(named.value, definitions, visiting)))
+    (invoke: RpRuntimeInvoke) => _Invoke(invoke.function, None)
+    (read: RpStructField(structVal = base: RpStackVar)) => match(get(definitions, base.name))
+      (:_Copy(source = struct: RpNewStruct)) => structField(read, struct)
+      () => _Opaque()
+    (base: RpStackVar) => local(base.name)
+    () => _Opaque()
 
-fun beResolveStructField(sf: RpStructField, defs: Dict<String, BeDefEntry>,
-                         visiting: List<String>) => match(sf.structVal)
-  (sv: RpStackVar) => match(beDefOf(defs, sv.name))
-    (src: BdSource) => match(src.bdSource)
-      (ns: RpNewStruct) => beStructValue(ns.values, sf.field,
-                                         defs, visiting)
-      (o: RParam)       => BeOpaque()
-    ()              => BeOpaque()
-  (o: RParam)      => BeOpaque()
+# A two-source Phi's source ids, in order.
+class [final] _Sources(first: _Value, second: _Value)
 
-fun beStructValue(vs: List<RpNamedValue>, field: String,
-                  defs: Dict<String, BeDefEntry>,
-                  visiting: List<String>) => match(firstWhere(vs, (v) => v.name == field))
-  (v: RpNamedValue) => beResolve(v.value, defs, visiting)
-  ()                => BeOpaque()
-
-fun beResolveVar(name, defs: Dict<String, BeDefEntry>,
-                 visiting: List<String>)
-  if contains(visiting, name)
-    ret BeCycle(name)
-  ret match(beDefOf(defs, name))
-    (d: BeDef) => match(d)
-      # `visiting` is the cycle-detection SET on the path down.
-      (src: BdSource) => beResolve(src.bdSource, defs,
-                                   prepend(name, visiting))
-      (ph: BdPhi)     => beResolvePhi(name, ph.bdPhi, defs,
-                                      prepend(name, visiting))
-      (op: BdOpaque)  => BeVar(name)   # call result: unknown but fixed
-    ()         => BeVar(name)          # parameter or multi-def: stable identity
-
-fun beResolvePhi(name, phi: OpPhi, defs: Dict<String, BeDefEntry>,
-                 visiting: List<String>)
-  if !exactly(phi.phiSources, 2)
-    ret BeOpaque()
-  let id0 = bePhiSourceId(phi, 0, defs, visiting)
-  let id1 = bePhiSourceId(phi, 1, defs, visiting)
-  ret match(bePhiClass(name, id0, id1))
-    (v: BeVal) => v
-    ()         => match(bePhiClass(name, id1, id0))
-      (v2: BeVal) => v2
-      ()          => BeOpaque()
-
-fun bePhiSourceId(phi: OpPhi, ix, defs: Dict<String, BeDefEntry>,
-                  visiting: List<String>): BeVal => match(nthOf(phi.phiSources, ix))
-  (s2: OpPhiSource) => beResolve(s2.sourceValue, defs, visiting)
-  ()                => BeOpaque()
-
-# back == cycle → INVARIANT (entry passes through); back == int32_add(cycle,
-# 1) → INDUCTION.
-fun bePhiClass(name: String, back: BeVal, entry: BeVal): BeVal|None
-  if beEq(back, BeCycle(name))
-    ret entry
-  ret beIsIncrement(back, name) ? BeInduction(name) : None
-
-fun beIsIncrement(back: BeVal, name) => match(back)
-  (inv: BeInvoke) => inv.beInvFn == "int32_add"
-                     && beIncArgs(inv.beInvArgs, name)
-  (o)             => false
-
-fun beIncArgs(args0: List<BeVal>|None, name) => match(args0)
-  (args: List<BeVal>) => exactly(args, 2)
-                         && beContains(args, BeCycle(name))
-                         && beContains(args, BeInt(1, 32))
-  ()                  => false
-
-# The entry value of an induction variable, re-derived from its Phi.
-fun beEntryOf(name, defs: Dict<String, BeDefEntry>) => match(beDefOf(defs, name))
-  (ph: BdPhi) => beEntryFromPhi(name, ph.bdPhi, defs)
-  ()          => None
-
-fun beEntryFromPhi(name, phi: OpPhi,
-                   defs: Dict<String, BeDefEntry>): BeVal|None
+fun _sourceIds(phi: OpPhi, definitions: Dict<String, _Definition>, visiting: Set<String>): _Sources|None
   if !exactly(phi.phiSources, 2)
     ret None
-  let visiting = list1(name)
-  let id0 = bePhiSourceId(phi, 0, defs, visiting)
-  let id1 = bePhiSourceId(phi, 1, defs, visiting)
-  if beIsIncrement(id0, name)
-    ret id1
-  if beIsIncrement(id1, name)
-    ret id0
-  ret None
+  ret match(head(phi.phiSources), head(dropOne(phi.phiSources)))
+    (first: OpPhiSource, second: OpPhiSource) => _Sources(
+        _resolve(first.sourceValue, definitions, visiting), _resolve(second.sourceValue, definitions, visiting))
+    () => None
 
-# ── one-store object fields ─────────────────────────────────────────────────
+# `back` is int32_add(cycle, 1): the Phi named `name` counts up by one.
+fun _isIncrement(back: _Value, name: String): Bool
+  ret match(back)
+    (:_Invoke(function = *"int32_add", arguments = arguments: List<_Value>)) =>
+        exactly(arguments, 2) && _isAmong(arguments, _Cycle(name)) && _isAmong(arguments, _Integer(1, 32))
+    () => false
 
-# (base_id, field) → stored value id, for object fields stored exactly once
-# (an array's length field: written at creation, immutable after). Lets a
-# length LOAD resolve to the value it was created with.
-class [final] BeStore(bsValue: BeVal, bsCount: Int)
 
-fun beFieldStores(ops: Array<Op>, defs: Dict<String, BeDefEntry>): Dict<(:BeVal, :String), BeStore>
-  ret fold(ops, Dict(), (acc, op) => beStoreOp(acc, op, defs))
+# ══ one-store object fields ═════════════════════════════════════════════════
 
-fun beStoreOp(acc: Dict<(:BeVal, :String), BeStore>, op, defs: Dict<String, BeDefEntry>) => match(op)
-  (m: OpMove) => match(m.moveTarget)
-    (of: RpObjectField) => of.index is None
-      ? beStoreAdd(acc, (beResolve(of.pointer, defs, List()), of.field),
-                   beResolve(m.moveSource, defs, List()))
-      : acc
-    (o: RParam)         => acc
-  (o: Op)     => acc
+# A store of a value into an object's field.
+class [final] _Store(base: _Value, field: String, value: _Value)
 
-fun beStoreAdd(acc: Dict<(:BeVal, :String), BeStore>, key: (:BeVal, :String), value: BeVal) => match(get(acc, key))
-  (s2: BeStore) => put(acc, key, BeStore(value, s2.bsCount + 1))
-  ()            => put(acc, key, BeStore(value, 1))
+# (base id, field) → the value id stored there, for object fields stored
+# exactly once (an array's length field: written at creation, immutable
+# after). Lets a length LOAD resolve to the value it was created with.
+fun _fieldStores(ops: Array<Op>, definitions: Dict<String, _Definition>): Dict<(:_Value, :String), _Value>
+  fun storeOf(op: Op): _Store|None
+    ret match(op)
+      (move: OpMove(moveTarget = target: RpObjectField(index = :None))) => _Store(
+          _resolve(target.pointer, definitions, Set<String>()), target.field,
+          _resolve(move.moveSource, definitions, Set<String>()))
+      () => None
 
-# The value stored, when the field of a known object is stored exactly once.
-fun beStoreLookup(stores: Dict<(:BeVal, :String), BeStore>, ptr: BeVal, field: String): BeVal|None
-  if beIsOpaque(ptr)
-    ret None
-  ret match(get(stores, (ptr, field)))
-    (s2: BeStore) => s2.bsCount == 1 ? s2.bsValue : None
-    ()            => None
+  fun counted(counts: Dict<(:_Value, :String), Int>, store: _Store): Dict<(:_Value, :String), Int>
+    let key = (store.base, store.field)
+    ret put(counts, key, (get(counts, key) ?? 0) + 1)
 
-# ── loop regions + guards ───────────────────────────────────────────────────
+  let stores = fold(ops, List<_Store>(), (acc, op) => appendSome(acc, storeOf(op)))
+  let counts = fold(stores, Dict<(:_Value, :String), Int>(), counted)
+  ret fold(
+      stores, Dict<(:_Value, :String), _Value>(),
+      (acc, store) =>
+          (get(counts, (store.base, store.field)) ?? 0) == 1 && !(store.base is _Opaque)
+          ? put(acc, (store.base, store.field), store.value)
+          : acc)
 
-class [final] BeRegion(brLo: Int, brHi: Int)
 
-fun beLabelIndex(ops: Array<Op>): Dict<String, Int> => beLabelLoopB(ops, 0, Dict())
+# ══ loop regions + guards ═══════════════════════════════════════════════════
 
-fun [tail] beLabelLoopB(s: Array<Op>, i: Int,
-                       acc: Dict<String, Int>): Dict<String, Int>
-  ret !sizeAtMost(s, i) ? beLabelLoopB(s, i + 1, beLabelPut(acc, s[i], i)) : acc
+# A loop: a Label at `low` and the back-edge Jump to it at `high`.
+class [final] _Region(low: Int, high: Int)
+# A proof that `induction < bound` inside a region's body.
+class [final] _Proof(induction: _Value, bound: _Value)
 
-fun beLabelPut(acc: Dict<String, Int>, op, i: Int): Dict<String, Int> => match(op)
-  (lb: OpLabel) => put(acc, lb.labelName, i)
-  (o: Op)       => acc
-
-fun beLoopRegions(ops: Array<Op>, labels: Dict<String, Int>)
-  ret beRegionLoopB(ops, 0, labels, List())
-
-fun [tail] beRegionLoopB(s: Array<Op>, i: Int, labels: Dict<String, Int>,
-                        acc: List<BeRegion>): List<BeRegion>
-  ret sizeAtMost(s, i)
-    ? acc
-    : beRegionLoopB(s, i + 1, labels, beRegionAt(s[i], i, labels, acc))
-
-fun beRegionAt(op: Op, i: Int, labels: Dict<String, Int>, acc: List<BeRegion>): List<BeRegion> => match(op)
-  (j: OpJump) => match(get(labels, j.jumpName))
-    (at: Int) => at < i ? append(acc, BeRegion(at, i)) : acc
-    ()        => acc
-  (o: Op)     => acc
-
-# (induction_id, bound_id) pairs proven `induction < bound` inside the
-# region's body. The key question per guard is which truth value of its
-# condition ENTERS the body:
+# The proofs a region's guards give. The key question per guard is which
+# truth value of its condition ENTERS the body:
 #   * body sees `int32_test_lt(i, n)` TRUE  → i < n directly;
 #   * body sees `int32_test_eq(i, n)` FALSE → i < n, provided i counts up
-#     from exactly 0 by +1 and n is a length (caller checks the load).
-class [final] BeProof(bpInd: BeVal, bpBound: BeVal)
+#     from exactly 0 by +1 and n is a length (the flip checks the load).
+fun _guardedBounds(ops: Array<Op>, region: _Region, labels: Dict<String, Int>,
+    definitions: Dict<String, _Definition>): List<_Proof>
+  fun inRegion(at: Int|None): Bool
+    ret match(at)
+      (index: Int) => index >= region.low && index <= region.high
+      () => false
 
-fun beGuardedBounds(ops: Array<Op>, region: BeRegion,
-                    labels: Dict<String, Int>,
-                    defs: Dict<String, BeDefEntry>)
-  ret beGuardLoop(ops, region.brLo, region, labels, defs, List())
+  # Which truth value of the condition enters the body; None: not a guard.
+  fun bodyTruth(jump: OpJumpIf, index: Int): Bool|None
+    if !inRegion(get(labels, jump.jumpIfLabel))
+      ret jump.jumpIfInvert # the body is entered by falling through the exit
+    # The body is entered by TAKING the branch — a guard only when the
+    # fall-through leaves the region at once.
+    ret match(ops[index + 1])
+      (next: OpJump) if !inRegion(get(labels, next.jumpName)) => !jump.jumpIfInvert
+      () => None
 
-fun [tail] beGuardLoop(ops: Array<Op>, i, region: BeRegion,
-                       labels: Dict<String, Int>, defs: Dict<String, BeDefEntry>,
-                       acc: List<BeProof>)
-  if i >= region.brHi
-    ret acc
-  ret match(nthOf(ops, i))
-    (op: Op) => beGuardLoop(ops, i + 1, region, labels, defs,
-                            beGuardOne(op, i, ops, region, labels, defs,
-                                       acc))
-    ()       => acc
+  # The entry value of an induction variable is 0, re-derived from its Phi.
+  fun entryIsZero(name: String): Bool
+    let ids = match(get(definitions, name))
+      (join: _Join) => _sourceIds(join.phi, definitions, add(Set<String>(), name))
+      () => None
+    let entry = match(ids)
+      (sources: _Sources) if _isIncrement(sources.first, name) => sources.second
+      (sources: _Sources) if _isIncrement(sources.second, name) => sources.first
+      () => None
+    ret match(entry)
+      (value: _Value) => _equal(value, _Integer(0, 32))
+      () => false
 
-fun beGuardOne(op, i, ops: Array<Op>, region: BeRegion,
-               labels: Dict<String, Int>, defs: Dict<String, BeDefEntry>,
-               acc: List<BeProof>) => match(op)
-  (ji: OpJumpIf) => match(beResolve(ji.jumpIfCondition, defs,
-                                    List()))
-    (inv: BeInvoke) => match(inv.beInvArgs)
-      (args: List<BeVal>) => exactly(args, 2)
-        ? beGuardWithTruth(inv.beInvFn, args, ji, i, ops, region, labels,
-                           defs, acc)
-        : acc
-      ()                  => acc
-    (o: BeVal)      => acc
-  (o: Op)        => acc
+  fun proved(acc: List<_Proof>, comparison: String, x: _Value, y: _Value, asWritten: Bool, truth: Bool): List<_Proof>
+    ret match(x)
+      (induction: _Induction) if comparison == "int32_test_eq" && !truth && entryIsZero(induction.name) => prepend(
+          _Proof(x, y), acc)
+      # lt is not symmetric: only i < n, as written.
+      (:_Induction) if comparison == "int32_test_lt" && truth && asWritten => prepend(_Proof(x, y), acc)
+      () => acc
 
-fun beGuardWithTruth(fnName, args: List<BeVal>, ji: OpJumpIf,
-                     i, ops: Array<Op>, region: BeRegion,
-                     labels: Dict<String, Int>, defs: Dict<String, BeDefEntry>,
-                     acc: List<BeProof>) => match(beGuardTruth(ji, i, ops, region, labels))
-  (bodyTruth: Bool) => beGuardCommit(fnName, args, bodyTruth, defs, acc)
-  ()                => acc
+  fun compared(acc: List<_Proof>, comparison: String, arguments: List<_Value>, truth: Bool): List<_Proof>
+    ret match(head(arguments), head(dropOne(arguments)))
+      (a: _Value, b: _Value) => proved(acc, comparison, a, b, true, truth)
+          |> (first) => proved(first, comparison, b, a, false, truth)
+      () => acc
 
-# Which truth value of the condition ENTERS the body; None = not a guard.
-fun beGuardTruth(ji: OpJumpIf, i, ops: Array<Op>, region: BeRegion,
-                 labels: Dict<String, Int>)
-  let target = get(labels, ji.jumpIfLabel)
-  let inside = beInRegion(target, region)
-  if !inside
-    ret ji.jumpIfInvert          # body entered by FALLING THROUGH the exit
-  # Body entered by TAKING the branch — but only a guard if the fall-through
-  # immediately leaves the region.
-  ret match(nthOf(ops, i + 1))
-    (j: OpJump) => beInRegion(get(labels, j.jumpName), region)
-      ? None
-      : !ji.jumpIfInvert
-    ()          => None
+  fun guarded(acc: List<_Proof>, op: Op, index: Int): List<_Proof>
+    ret match(op)
+      (jump: OpJumpIf) => match(_resolve(jump.jumpIfCondition, definitions, Set<String>()), bodyTruth(jump, index))
+        (condition: _Invoke(arguments = arguments: List<_Value>), truth: Bool) if exactly(arguments, 2) => compared(
+            acc, condition.function, arguments, truth)
+        () => acc
+      () => acc
 
-fun beInRegion(at: Int|None, region: BeRegion) => match(at)
-  (i: Int) => i >= region.brLo && i <= region.brHi
-  ()       => false
+  fun [tail] walk(index: Int, proofs: List<_Proof>): List<_Proof>
+    ret index < region.high ? walk(index + 1, guarded(proofs, ops[index], index)) : proofs
 
-fun beGuardCommit(fnName, args: List<BeVal>, bodyTruth,
-                  defs: Dict<String, BeDefEntry>, acc: List<BeProof>)
-  let a = beArgAt(args, 0)
-  let b = beArgAt(args, 1)
-  let acc2 = beGuardPair(fnName, a, b, true, bodyTruth, defs, acc)
-  ret beGuardPair(fnName, b, a, false, bodyTruth, defs, acc2)
+  ret walk(region.low, List())
 
-fun beArgAt(args: List<BeVal>, ix): BeVal => match(nthOf(args, ix))
-  (v: BeVal) => v
-  ()         => BeOpaque()
 
-fun beGuardPair(fnName, x, y, asWritten,
-                bodyTruth, defs: Dict<String, BeDefEntry>,
-                acc: List<BeProof>) => match(x)
-  (ind: BeInduction) => beGuardKind(fnName, ind, asWritten, bodyTruth,
-                                    defs)
-    # A proof set, scanned for a match.
-    ? prepend(BeProof(x, y), acc)
-    : acc
-  (o: BeVal)         => acc
+# ══ the flip ════════════════════════════════════════════════════════════════
 
-fun beGuardKind(fnName, ind: BeInduction, asWritten,
-                bodyTruth, defs: Dict<String, BeDefEntry>)
-  if fnName == "int32_test_eq" && !bodyTruth
-    ret beEntryIsZero(ind.beIndName, defs)
-  # lt is not symmetric: only i < n, as written.
-  ret fnName == "int32_test_lt" && bodyTruth && asWritten
+fun _eliminateInFunction(function: CgFunction): CgFunction
+  fun labelled(labels: Dict<String, Int>, op: Op, index: Int): Dict<String, Int>
+    ret match(op)
+      (label: OpLabel) => put(labels, label.labelName, index)
+      () => labels
 
-fun beEntryIsZero(name, defs: Dict<String, BeDefEntry>): Bool => match(beEntryOf(name, defs))
-  (e: BeVal) => beEq(e, BeInt(0, 32))
-  ()         => false
+  let ops = function.fnOps
+  let definitions = _singleDefs(ops)
+  let stores = _fieldStores(ops, definitions)
+  let labels = fold(
+      ops, (labels = Dict<String, Int>(), index = 0),
+      (acc, op) => (labels = labelled(acc.labels, op, acc.index), index = acc.index + 1)).labels
 
-# ── the flip + rewrite ──────────────────────────────────────────────────────
+  fun region(regions: List<_Region>, op: Op, index: Int): List<_Region>
+    ret match(op)
+      (jump: OpJump) => match(get(labels, jump.jumpName))
+        (at: Int) if at < index => append(regions, _Region(at, index))
+        () => regions
+      () => regions
 
-fun eliminateProvableBoundsChecks(a: CgApp) => appWithFunctions(a, powerMap(appFunctions(a), beFunction))
+  let regions = fold(
+      ops, (regions = List<_Region>(), index = 0),
+      (acc, op) => (regions = region(acc.regions, op, acc.index), index = acc.index + 1)).regions
+  ret fold(regions, function, (current, each) => _flipInRegion(current, each, labels, definitions, stores))
 
-fun beFunction(f)
-  let defs = beSingleDefs(f.fnOps)
-  let stores = beFieldStores(f.fnOps, defs)
-  let labels = beLabelIndex(f.fnOps)
-  ret beRegionsLoop(beLoopRegions(f.fnOps, labels), f, defs, stores,
-                    labels)
-
-fun beRegionsLoop(rs: List<BeRegion>, f,
-                  defs: Dict<String, BeDefEntry>, stores: Dict<(:BeVal, :String), BeStore>,
-                  labels: Dict<String, Int>) =>
-  fold(rs, f, (g, region) => beApplyRegion(g, region, defs, stores, labels))
-
-fun beApplyRegion(f, region: BeRegion, defs: Dict<String, BeDefEntry>,
-                  stores: Dict<(:BeVal, :String), BeStore>,
-                  labels: Dict<String, Int>)
-  let proven = beGuardedBounds(f.fnOps, region, labels, defs)
+fun _flipInRegion(function: CgFunction, region: _Region, labels: Dict<String, Int>,
+    definitions: Dict<String, _Definition>, stores: Dict<(:_Value, :String), _Value>): CgFunction
+  let ops = function.fnOps
+  let proven = _guardedBounds(ops, region, labels, definitions)
   if isEmpty(proven)
-    ret f
-  ret cgFunctionWith(f, beRewriteOps(f.fnOps, 0, region, proven,
-                                     defs, stores, Array<Op>()),
-                     f.fnStackVars)
+    ret function
 
-fun [tail] beRewriteOps(s: Array<Op>, i: Int, region: BeRegion,
-                        proven: List<BeProof>, defs: Dict<String, BeDefEntry>,
-                        stores: Dict<(:BeVal, :String), BeStore>, acc: Array<Op>): Array<Op>
-  ret !sizeAtMost(s, i)
-    ? beRewriteOps(s, i + 1, region, proven, defs, stores,
-                    push(acc, i >= region.brLo && i <= region.brHi
-                      ? beRewriteOp(s[i], proven, defs, stores)
-                      : s[i]))
-    : acc
+  # `ids`, plus the value stored into the field when it was stored once.
+  fun withStored(ids: List<_Value>, base: _Value, field: String): List<_Value>
+    ret match(get(stores, (base, field)))
+      (stored: _Value) => prepend(stored, ids)
+      () => ids
 
-# Flip only at READ positions of the op kinds Python touches: Move.source,
-# Call.function+parameters, Return.value, JumpIf.condition, Phi sources.
-fun beRewriteOp(op, proven: List<BeProof>, defs: Dict<String, BeDefEntry>,
-                stores: Dict<(:BeVal, :String), BeStore>)
-  fun flip(rp) => beFlip(rp, proven, defs, stores)
-  ret match(op)
-    (m: OpMove)    => with m(moveSource = rpReplaceParams(m.moveSource, flip))
-    (c: OpCall)    => with c(callFunction = rpReplaceParams(c.callFunction, flip),
-                             callParameters = rpReplaceParams(c.callParameters, flip))
-    (r: OpReturn)  => with r(returnValue = rpReplaceParams(r.returnValue, flip))
-    (ji: OpJumpIf) => with ji(jumpIfCondition = rpReplaceParams(ji.jumpIfCondition, flip))
-    (ph: OpPhi)    => with ph(phiSources = map(ph.phiSources,
-                                (s2) =>
-                                  with s2(sourceValue = rpReplaceParams(s2.sourceValue,
-                                                              flip))))
-    (o: Op)        => op
+  # The proof's bound, as value ids, meets the array's length.
+  fun covers(proof: _Proof, index: _Value, lengths: List<_Value>): Bool
+    if !_equal(index, proof.induction)
+      ret false
+    let bounds = match(proof.bound)
+      (field: _Field) => withStored(listOf(proof.bound), field.pointer, field.field)
+      () => listOf(proof.bound)
+    ret !_isAmong(bounds, _Opaque()) && any(bounds, (bound) => _isAmong(lengths, bound))
 
-fun beFlip(rp, proven: List<BeProof>, defs: Dict<String, BeDefEntry>,
-           stores: Dict<(:BeVal, :String), BeStore>) => match(rp)
-  (ae: RpArrayElement) => ae.checked
-    ? beFlipElement(ae, proven, defs, stores)
-    : rp
-  (o: RParam)          => rp
+  # This array's length, as value ids: the load form, or — when the array was
+  # created here — the value its length was stored from.
+  fun flipped(element: RpArrayElement): RParam
+    let index = _resolve(element.index, definitions, Set<String>())
+    let pointer = _resolve(element.pointer, definitions, Set<String>())
+    if index is _Opaque || pointer is _Opaque
+      ret element
+    let lengths = withStored(listOf(_Field(pointer, element.lengthField)), pointer, element.lengthField)
+    ret any(proven, (proof) => covers(proof, index, lengths)) ? with element(checked = false) : element
 
-fun beFlipElement(ae: RpArrayElement, proven: List<BeProof>,
-                  defs: Dict<String, BeDefEntry>, stores: Dict<(:BeVal, :String), BeStore>)
-  let idx = beResolve(ae.index, defs, List())
-  let ptr = beResolve(ae.pointer, defs, List())
-  if beIsOpaque(idx) || beIsOpaque(ptr)
-    ret ae
-  # This array's length, as a value id: the load form, or — when the array
-  # was created here — the value its length was stored from.
-  let lengthIds = beWithStored(list1(BeField(ptr, ae.lengthField)),
-                               stores, ptr, ae.lengthField)
-  ret beProofLoop(proven, ae, idx, lengthIds, stores)
+  fun flip(param: RParam): RParam
+    ret match(param)
+      (element: RpArrayElement(checked = *true)) => flipped(element)
+      () => param
 
-fun beWithStored(acc: List<BeVal>, stores: Dict<(:BeVal, :String), BeStore>, ptr: BeVal,
-                 field: String) => match(beStoreLookup(stores, ptr, field))
-  # Candidate values, scanned for a proof — order not observed.
-  (v: BeVal) => prepend(v, acc)
-  ()         => acc
+  # Flip only at the read positions Python touches: Move's source, Call's
+  # function and parameters, Return's value, JumpIf's condition, Phi sources.
+  fun rewritten(op: Op): Op
+    ret match(op)
+      (move: OpMove) => with move(moveSource = replaceParams(move.moveSource, flip))
+      (call: OpCall) => with call(
+          callFunction = replaceParams(call.callFunction, flip),
+          callParameters = replaceParams(call.callParameters, flip))
+      (returned: OpReturn) => with returned(returnValue = replaceParams(returned.returnValue, flip))
+      (jump: OpJumpIf) => with jump(jumpIfCondition = replaceParams(jump.jumpIfCondition, flip))
+      (phi: OpPhi) => with phi(
+          phiSources = map(
+              phi.phiSources, (source) => with source(sourceValue = replaceParams(source.sourceValue, flip))))
+      () => op
 
-fun beProofLoop(ps: List<BeProof>, ae: RpArrayElement, idx,
-                lengthIds: List<BeVal>,
-                stores: Dict<(:BeVal, :String), BeStore>) =>
-  any(ps, (p) => beProofMatches(p, idx, lengthIds, stores))
-    ? with ae(checked = false)
-    : ae
-
-fun beProofMatches(proof: BeProof, idx, lengthIds: List<BeVal>,
-                   stores: Dict<(:BeVal, :String), BeStore>)
-  if !beEq(idx, proof.bpInd)
-    ret false
-  let boundIds = beBoundIds(proof.bpBound, stores)
-  ret !beContains(boundIds, BeOpaque())
-      && any(boundIds, (b) => beContains(lengthIds, b))
-
-# The guard's bound, plus — when the bound is itself a length load whose
-# store is visible — the value that length was stored from.
-fun beBoundIds(bound, stores: Dict<(:BeVal, :String), BeStore>)
-  let base = list1(bound)
-  ret match(bound)
-    (bf: BeField) => beWithStored(base, stores, bf.beFieldPtr,
-                                  bf.beFieldName)
-    (o: BeVal)    => base
+  ret with function(
+      fnOps = Array<Op>(
+          size(ops), (index: Int) => index >= region.low && index <= region.high ? rewritten(ops[index]) : ops[index]))

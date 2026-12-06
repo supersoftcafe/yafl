@@ -15,41 +15,48 @@
 # A condition the constants cannot decide, because it reads something the
 # interpreter does not model or something only the program knows, stays as
 # it is: nothing is decided ahead of the program.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::ConstantBranches
 
 import System
 import System::Containers
 
-import Bootstrap::Ir
-
-
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Lower::Ir::LiteralDiscovery
 
 # Each function's branches on constants decided; and whether any was.
-fun resolveConstantBranches(a: CgApp): (app: CgApp, decided: Bool)
-  let out = fold(appFunctions(a), (fns = List<CgFunction>(), decided = false), (acc, f) =>
-    cbFunction(a, f) |> (r) => (fns = append(acc.fns, r.fn), decided = acc.decided || r.decided))
-  ret out.decided ? (appWithFunctions(a, out.fns), true) : (a, false)
+fun resolveConstantBranches(app: CgApp): (app: CgApp, decided: Bool)
+  # One function's branches decided, and whether any was.
+  fun resolveFunction(function: CgFunction): (function: CgFunction, decided: Bool)
+    if skipped(function.fnName) || !any(function.fnOps, (op) => op is OpJumpIf)
+      ret (function, false)
+    let known = constantsOf(app, emptyState, function.fnOps)
+    let env = ConstantsEnv(known.constants, Set<String>())
+    let walked = fold(
+        function.fnOps, (ops = Array<Op>(), decided = false),
+        (acc, op) => match(op, decided(known.state, env, op))
+          (jump: OpJumpIf, holds: Bool) => (
+              ops = holds != jump.jumpIfInvert ? push(acc.ops, OpJump(Dict(), jump.jumpIfLabel)) : acc.ops,
+              decided = true)
+          () => (ops = push(acc.ops, op), decided = acc.decided))
+    if !walked.decided
+      ret (function, false)
+    let resolved = with function(fnOps = walked.ops)
+        |> (rewritten) => stripUnusedOperations(rewritten)
+        |> (stripped) => singleEdgeCopies(stripped)
+    ret (resolved, true)
 
-fun cbFunction(a: CgApp, f: CgFunction): (fn: CgFunction, decided: Bool)
-  if ldSkipped(f.fnName) || !any(f.fnOps, (op) => op is OpJumpIf)
-    ret (f, false)
-  let made = ldConstsOf(a, ldStEmpty, f.fnOps)
-  let env = LdConstEnv(made.coConsts, setEmpty())
-  let walked = fold(f.fnOps, (ops = Array<Op>(), decided = false), (acc, op) => match(op)
-    (ji: OpJumpIf) => match(cbDecided(a, made.coSt, env, ji))
-      (holds: Bool) => (ops = holds != ji.jumpIfInvert ? push(acc.ops, OpJump(Dict(), ji.jumpIfLabel)) : acc.ops,
-                        decided = true)
-      ()            => (ops = push(acc.ops, op), decided = acc.decided)
-    (o: Op)        => (ops = push(acc.ops, op), decided = acc.decided))
-  if !walked.decided
-    ret (f, false)
-  let decided = cgFunctionWith(f, walked.ops, f.fnStackVars)
-    |> (g) => cgFunctionStripUnusedOperations(g)
-    |> (g) => ldSingleEdgeCopies(g)
-  ret (decided, true)
+  # Whether the branch's condition holds, when the constants decide it.
+  fun decided(state: RunState, env: Environment, op: Op): Bool|None
+    ret match(op)
+      (jump: OpJumpIf) => match(evaluate(app, state, env, jump.jumpIfCondition))
+        (condition: IntValue) => condition.value != 0
+        () => None
+      () => None
 
-# Whether the branch's condition holds, when the constants decide it.
-fun cbDecided(a: CgApp, st: LdSt, env: LdEnv, ji: OpJumpIf): Bool|None => match(ldEval(a, st, env, ji.jumpIfCondition))
-  (i: LdInt) => i.liV != 0
-  (o: LdVal) => None
-  (e: LdFail) => None
+  let out = fold(
+      appFunctions(app), (functions = List<CgFunction>(), decided = false),
+      (acc, function) => resolveFunction(function)
+          |> (one) => (functions = append(acc.functions, one.function), decided = acc.decided || one.decided))
+  ret out.decided ? (appWithFunctions(app, out.functions), true) : (app, false)

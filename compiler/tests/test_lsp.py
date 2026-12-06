@@ -578,7 +578,7 @@ class TestNavigation(_Workspace):
         "  let n = twice((v: Int) => v + 1, p.x) |> (r) => r * 2\n"
         "  let label = $\"{n} and {moved.y}\"\n"
         "  let shape: Shape = Circle(n)\n"
-        "  ret area(shape) + length(label) + System::length(\"ab\") + (n > 3 ? 1 : 0) + total(List(p))\n")
+        "  ret area(shape) + length(label) + System::length(\"ab\") + (n > 3 ? 1 : 0) + total(listOf(p))\n")
 
     def test_every_name_leads_to_itself(self):
         """The definition of any name in a program of every kind of use is the

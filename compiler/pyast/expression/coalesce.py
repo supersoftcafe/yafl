@@ -168,10 +168,37 @@ class CoalesceExpression(Expression):
         # BASE being keyed on the fallback's position.
         uniq = self.fallback.line_ref.hash6()
         binder = f"$qq{uniq}"
-        hit = MatchArm(lr, MatchPattern(lr, binder, narrowed), NamedExpression(lr, binder))
+        # The join of the arms: the subject's narrowed type as compile found
+        # it, not as the uncompiled subject reads (a generic call still holds
+        # its placeholders there).
+        target = (expected_type if expected_type is not None
+                  else t.branch_type([narrowed, self.fallback.get_type(resolver)], resolver))
+        hit = MatchArm(lr, MatchPattern(lr, binder, narrowed), self.__hit_value(binder, uniq, narrowed, target, resolver))
         els = MatchArm(lr, MatchPattern(lr, None, None), self.fallback)
-        target = expected_type if expected_type is not None else self.get_type(resolver)
         return MatchExpression(lr, self.subject, [hit, els]).compile(resolver, target)
+
+    def __hit_value(self, binder: str, uniq: str, narrowed: t.TypeSpec, target: t.TypeSpec | None,
+                    resolver: g.Resolver) -> Expression:
+        """The hit arm's value: the binder, held in a let typed at the target
+        when reaching it takes a conversion.
+
+        The binder has no type on the pass the node dissolves (an arm's body
+        compiles before its pattern binds), so the target handed down that pass
+        converts nothing; and when this match is itself a subject, no later
+        pass hands one down again. A let declared at the target converts on
+        every pass, whoever the receiver is."""
+        import pyast.statement as s
+        from pyast.expression.access import NamedExpression
+        from pyast.expression.block import BlockExpression
+        lr = self.line_ref
+        value = NamedExpression(lr, binder)
+        from pyast.expression.conversion import needs_conversion
+        if not needs_conversion(narrowed, target, resolver):
+            return value
+        # Declared `@`-suffixed and read bare, as the with-expression's lets are.
+        held = f"$qqv{uniq}"
+        let = s.LetStatement(lr, f"{held}@{uniq}", None, {}, (), value, target)
+        return BlockExpression(lr, [let], NamedExpression(lr, held), tag=None)
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         errors = (self.subject.check(resolver, None)

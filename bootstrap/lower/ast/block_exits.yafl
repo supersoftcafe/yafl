@@ -1,30 +1,29 @@
-# bootstrap/block_exits.yafl — lowering/block_exits.py: stamp every block with
-# a unique '@'-bearing tag and every return with a per-walk ordinal, late —
-# after every pass that creates or copies blocks — so each block instance
-# (inlined copies included) owns its exit labels. Lowering-time ordinals,
-# PYTHONHASHSEED-independent. Two counters over one deterministic walk ==
-# two independent single-counter walks in the same traversal order.
-namespace Bootstrap::Lower::Ast
+# lowering/block_exits.py: stamp every block with a unique '@'-bearing tag and
+# every return with a per-walk ordinal, late — after every pass that creates
+# or copies blocks — so each block instance (inlined copies included) owns its
+# exit labels. Lowering-time ordinals, independent of PYTHONHASHSEED.
+namespace Bootstrap::Lower::Ast::BlockExits
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Resolve
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Resolve::Resolver
 
-
-
-# Numbering reads no types, so the walk starts from the empty root.
+# Numbering reads no types, so the walks start from the empty root. Two
+# counters over one deterministic walk number exactly as two single-counter
+# walks in the same order do.
 fun assignBlockExits(statements: List<PStmt>): List<PStmt>
-  let blocks = walkStmts(statements, emptyResolverGlobal, 0,
-                         Walk<Int>((n, _sc, x) => beBlockCb(n, x), wkNoStmt<Int>, wkNoSpec<Int>)).x
-  ret walkStmts(blocks, emptyResolverGlobal, 0,
-                Walk<Int>(wkNoExpr<Int>, (n, _sc, st) => beRetCb(n, st), wkNoSpec<Int>)).x
+  fun stampBlock(count: Int, _resolver: Resolver, expression: PExpr): (s: Int, r: PExpr|None)
+    ret match(expression)
+      (block: PeBlock) => (s = count + 1, r = with block(blockTag = $"blk@{count}"))
+      () => (s = count, r = None)
 
-fun beBlockCb(n: Int, x: PExpr): (s: Int, r: PExpr|None) => match(x)
-  (bk: PeBlock) => (s = n + 1, r = with bk(blockTag = "blk@" + String(n)))
-  (o: PExpr)    => (s = n, r = None)
+  fun stampReturn(count: Int, _resolver: Resolver, statement: PStmt): (s: Int, r: PStmt|None)
+    ret match(statement)
+      (returned: PsRet) => (s = count + 1, r = with returned(retIndex = count))
+      () => (s = count, r = None)
 
-fun beRetCb(n: Int, st: PStmt): (s: Int, r: PStmt|None) => match(st)
-  (rt: PsRet) => (s = n + 1, r = with rt(retIndex = n))
-  (o: PStmt)  => (s = n, r = None)
+  ret walkStmts(statements, emptyResolver, 0, Walk<Int>(stampBlock, wkNoStmt<Int>, wkNoSpec<Int>)).x
+      |> (blocks) => walkStmts(blocks, emptyResolver, 0, Walk<Int>(wkNoExpr<Int>, stampReturn, wkNoSpec<Int>)).x

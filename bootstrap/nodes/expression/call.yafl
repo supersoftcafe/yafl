@@ -1,215 +1,197 @@
 # bootstrap/nodes/expression/call.yafl — PeCall: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/call.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::Call
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Generate
 
-
-
-fun compileCall(c: PeCall, r, expected)
-  let before = paramShapeOf(calleeType(c.function, c.parameter, r))
+fun compileCall(c: PeCall, r: Resolver, expected: None|Spec): ExprOut
+  let before = _paramShapeOf(_calleeType(c.function, c.parameter, r))
   let arg = compileExpr(c.parameter, r, before)
+
+  fun shaped(tp: STuple): ExprOut
+    let callee = compileExpr(c.function, r, SCallable(c.peLine, tp, expected))
+    # The callee pinned just now: give the open arguments its parameter types.
+    fun again(first: ExprOut, second: ExprOut): ExprOut
+      ret with second(eoGlobals = concat(first.eoGlobals, second.eoGlobals))
+    fun retried(): ExprOut
+      ret match(_paramShapeOf(_calleeType(callee.eoExpr, arg.eoExpr, r)))
+        (pinned: Spec) if before is None && !isConcrete(tp) => again(arg, compileExpr(arg.eoExpr, r, pinned))
+        (pinned) => arg
+    let args = retried()
+    ret ExprOut(
+        converted(with c(function = callee.eoExpr, parameter = args.eoExpr), expected, r),
+        concat(callee.eoGlobals, args.eoGlobals), mergeHints(callee.eoHints, args.eoHints))
+
   ret match(exprType(arg.eoExpr, r))
-    (tp: STuple) => callWithShape(c, r, arg, tp, expected, before)
-    ()           => partialCall(c, arg)
+    (tp: STuple) => shaped(tp)
+    () => with arg(eoExpr = with c(parameter = arg.eoExpr))
 
-fun partialCall(c: PeCall, arg: ExprOut)
-  ret with arg(eoExpr = with c(parameter = arg.eoExpr))
-
-fun callWithShape(c: PeCall, r, arg, tp,
-                  expected, before: Spec|None)
-  let fn = compileExpr(c.function, r, SCallable(c.peLine, tp, expected))
-  let args = retriedArgs(arg, before,
-                         paramShapeOf(calleeType(fn.eoExpr, arg.eoExpr, r)),
-                         tp, r)
-  ret ExprOut(converted(with c(function = fn.eoExpr, parameter = args.eoExpr), expected, r),
-              concat(fn.eoGlobals, args.eoGlobals),
-              mergeHints(fn.eoHints, args.eoHints))
-
-# The callee pinned just now: give the open arguments its parameter types.
-fun retriedArgs(arg, before: Spec|None, pinned, tp,
-                r) => match(pinned)
-  (p: Spec) => before is None && !isConcrete(tp)
-    ? againOver(arg, compileExpr(arg.eoExpr, r, pinned))
-    : arg
-  ()        => arg
-
-fun againOver(first: ExprOut, again: ExprOut)
-  ret with again(eoGlobals = concat(first.eoGlobals, again.eoGlobals))
-
-fun paramShapeOf(ft: Spec|None) => match(ft)
-  (cl: SCallable) => cl.scParams2
-  ()              => None
-
-fun checkCall(c: PeCall, r) => match(c.pecOrigin)
-  (o: POrigin) => originErrs(o, c.peLine, checkCallPlain(c, r))
-  ()           => checkCallPlain(c, r)
-
-# A lowered call's OWN errors are about a call the user never wrote: say what
-# they did write (Python CallExpression.check). An argument's errors are about
-# their code already — and when there are any, they are the cause: an argument
-# of unknown type makes every candidate fit, so the call's own complaint would
-# only be noise.
-fun originErrs(o: POrigin, lr: PLine, errs: Set<PErr>): Set<PErr>
-  let others = filter(errs, (e2) => !sameStart(e2.errLine, lr))
-  ret !isEmpty(others) ? others
-    : map(errs, (e2) => with e2(errLine = lr, errMsg = originReword(o, e2.errMsg)))
-
-fun checkCallPlain(c: PeCall, r)
-  let calleeParams = paramShapeOf(exprType(c.function, r))
-  # The callee is LOADED to be called, so its check gets everything this call
-  # knows about it: a function taking these arguments. The load narrows its
-  # overloads by that shape and reports none or several (Python __check).
-  let fnErrs = checkExpr(c.function, r, callShape(c, r))
-  let argErrs = checkExpr(c.parameter, r, calleeParams)
-  let sub = union(fnErrs, argErrs)
-  if !isEmpty(sub)
-    ret sub
-  ret match(exprType(c.parameter, r))
-    (tp: STuple) => callShapeErrs(c, tp, r)
-    ()           => oneErr(c.peLine, "parameter expression must be of TupleType")
-
-fun callShapeErrs(c: PeCall, ptype, r) => match(exprType(c.function, r))
-  (ft: Spec) => match(ft)
-    (cl: SCallable) => triFalse(assignableFrom(r, cl.scParams2, ptype))
-      ? oneErr(c.peLine, "Parameters are not assignment compatible")
-      : noErrs()
-    (o: Spec)       => add(noErrs(), unresolvedCallError(c, ptype, ft, r))
-  ()         => add(noErrs(), unresolvedCallError2(c, ptype, r))
-
-fun entryTyped(e: SEntry): Bool => match(e.seType)
-  (sp: Spec) => true
-  ()         => false
-
-# What this call tells its callee: a function of the argument tuple (None
-# while the arguments have no type to say).
-fun callShape(c: PeCall, r): Spec|None => match(exprType(c.parameter, r))
-  (tp: STuple) => SCallable(c.peLine, tp, None)
-  ()           => None
-
-# A load's candidates narrowed by the function type it is expected to have (a
-# call's shape, or a function value's type). Any other expected type leaves
-# them alone (Python _narrowed_by_call).
-fun narrowedByCall(cands: List<Found>, expected: Spec|None, r): Bag<Found> => match(expected)
-  (c: SCallable) => resolveOverloads(r, c, cands)
-  (o: Spec)      => Bag(cands)
-  ()             => Bag(cands)
-
-# Can the expected type tell candidates apart? A call whose argument failed
-# has an untyped entry: every candidate might take it, so several left are
-# UNDECIDED, not ambiguous, and the argument's error is the cause (Python
-# _shape_known).
-fun shapeKnown(expected: Spec|None): Bool => match(expected)
-  (c: SCallable) => match(c.scParams2)
-    (tp: STuple) => all(tp.stEntries, entryTyped)
-    (o: Spec)    => true
-  (o: Spec)      => true
-  ()             => true
-
-# Nothing among `cands` has the expected shape: the load's own error (Python
-# _no_overload_error). Only a function type narrows to nothing; any other
-# expected type still reports, never drops, the name it could not resolve.
-fun noMatchErrs(line: PLine, name: String, expected: Spec|None, cands: List<Found>): Set<PErr> =>
-  match(expected)
-    (c: SCallable) => add(noErrs(), noOverloadError(line, name, c, map(cands, candidateSignature)))
-    (o: Spec)      => oneErr(line, "Failed to resolve " + name)
-    ()             => oneErr(line, "Failed to resolve " + name)
-
-# No candidate of `name` has the shape its load is expected to have (Python
-# no_overload_error). Qualifying is impossible here, so say what was asked for
-# (a call's arguments, or a function value's type) and what the candidates are.
-fun noOverloadError(line: PLine, name: String, shape: SCallable,
-                    types: List<Spec|None>): PErr
-  let shown = backTicked(bareOfUnique(name))
-  let sigs = sort(dedupeStrs(fold(types, List(), callableSigStep)))
-  if isEmpty(sigs)
-    ret match(firstSome(types, nonCallableOf))
-      (other: Spec) => PErr(line, shown + " is not a function — it is a " + typeStr(other))
-      ()            => noneFitsError(line, shown, shape, sigs)
-  ret noneFitsError(line, shown, shape, sigs)
-
-fun noneFitsError(line: PLine, shown: String, shape: SCallable, sigs: List<String>) =>
-  PErr(line, "no " + shown + " " + wantedOf(shape) + " — candidates: " + join(sigs, "; "))
-
-# A call's shape leaves the result open; any other expected function type is a
-# whole type the value must have.
-fun wantedOf(shape: SCallable): String => match(shape.scResult)
-  (res: Spec) => "has type " + typeStr2(shape)
-  ()          => "accepts arguments " + typeStr2(shape.scParams2)
-
-fun callableSigStep(a: List<String>, ty: Spec|None) => match(ty)
-  (sp: Spec) => match(sp)
-    (cl: SCallable) => append(a, typeStr(ty))
-    (o: Spec)       => a
-  ()         => a
-
-fun nonCallableOf(ty: Spec|None): Spec|None => match(ty)
-  (sp: Spec) => match(sp)
-    (cl: SCallable) => None
-    (o: Spec)       => sp
-  ()         => None
-
-# The callee didn't resolve to a single callable. Say WHY in the author's
-# terms: the called name, the argument types, the candidate signatures.
-fun unresolvedCallError2(c: PeCall, ptype, r) => match(c.function)
-  (nm: PeName) => namedCallError(c, nm, ptype, r)
-  (o: PExpr)   => PErr(c.peLine,
-                       "the value being called is not a function (its type is unknown)")
-
-fun unresolvedCallError(c: PeCall, ptype, ft: Spec, r) => match(c.function)
-  (nm: PeName) => namedCallError(c, nm, ptype, r)
-  (o: PExpr)   => PErr(c.peLine,
-                       "the value being called is not a function (its type is "
-                       + typeStr(ft) + ")")
-
-fun namedCallError(c: PeCall, nm: PeName, ptype, r)
-  let cands = findData(r, nm.refName).bItems
-  if isEmpty(cands)
-    ret PErr(c.peLine, "no function named " + backTicked(bareOfUnique(nm.refName))
-                        + " is in scope")
-  ret noOverloadError(c.peLine, nm.refName, SCallable(c.peLine, ptype, None),
-                      map(cands, candidateSignature))
-
-fun backTicked(raw) => startsWith(raw, "`") ? raw : "`" + raw + "`"
+fun _paramShapeOf(ft: Spec|None): None|Spec
+  ret match(ft)
+    (cl: SCallable) => cl.scParams2
+    () => None
 
 # The callee's type as THIS call sees it: tuples its signature leaves unnamed
 # carry the field names the arguments supply (call.py __callee_type).
 # `function` and `parameter` are the call's parts as they now stand — compile
 # asks about the ones it has just compiled.
-fun calleeType(function: PExpr, parameter: PExpr, r): Spec|None =>
-  namedAtCallSite(exprType(function, r), exprType(parameter, r))
+fun _calleeType(function: PExpr, parameter: PExpr, r: Resolver): Spec|None
+  ret namedAtCallSite(exprType(function, r), exprType(parameter, r))
 
 # A call's type is its callee's RESULT — and nothing else. A callee that has
 # not resolved to a callable yet simply has no result yet.
-fun typeOfCall(c: PeCall, r) => match(calleeType(c.function, c.parameter, r))
-  (cl: SCallable) => callResultType(c, cl.scResult, r)
-  ()              => None
+fun typeOfCall(c: PeCall, r: Resolver): None|Spec
+  ret match(_calleeType(c.function, c.parameter, r))
+    (cl: SCallable) => callResultType(c, cl.scResult, r)
+    () => None
 
-fun genCall(c: PeCall, r) => match(exprType(c.function, r))
-  (cl: SCallable) => genCallOn(c, cl, r)
-  ()              => emptyBundle()          # unreachable
+fun checkCall(c: PeCall, r: Resolver): Set<PErr>
+  # What this call tells its callee: a function of the argument tuple (nothing
+  # while the arguments have no type to say).
+  fun shape(): Spec|None
+    ret match(exprType(c.parameter, r))
+      (tp: STuple) => SCallable(c.peLine, tp, None)
+      () => None
 
-fun genCallOn(c: PeCall, cl: SCallable, r)
-  let funBundle = withPrefix(genExpr(c.function, r), "fn")
-  let prmBundle = withPrefix(genExprTo(c.parameter, r, cl.scParams2), "args")
-  let funRef = mustResult(funBundle)
-  let resultType = specGenerateOpt(cl.scResult, r)
-  let resultVar = RpStackVar(resultType, "result")
-  let callOp = OpCall(Dict(), funRef, mustResult(prmBundle), resultVar, false, isImpureCall(funRef), None)
-  let callBundle = GBundle(list1(resultVar), arrayOf<Op>(callOp), resultVar, List(), List())
-  ret bundleJoin(bundleJoin(funBundle, prmBundle), callBundle)
+  fun notCallable(ptype: Spec, ft: String): PErr
+    ret match(c.function)
+      (nm: PeName) => _namedCallError(c, nm, ptype, r)
+      (o: PExpr) => PErr(c.peLine, $"the value being called is not a function (its type is {ft})")
 
-fun isImpureCall(funRef) => match(funRef)
-  (gf: RpGlobalFunction) => gf.impure
-  (o: RParam)             => false
+  # The callee didn't resolve to a single callable that takes these arguments.
+  fun shapeErrs(ptype: Spec): Set<PErr>
+    ret match(exprType(c.function, r))
+      (cl: SCallable) if triFalse(assignableFrom(r, cl.scParams2, ptype)) => oneErr(
+          c.peLine, "Parameters are not assignment compatible")
+      (:SCallable) => noErrs()
+      (ft: Spec) => add(noErrs(), notCallable(ptype, typeStr(ft)))
+      () => add(noErrs(), notCallable(ptype, "unknown"))
+
+  # The callee is LOADED to be called, so its check gets everything this call
+  # knows about it: a function taking these arguments. The load narrows its
+  # overloads by that shape and reports none or several.
+  fun plain(): Set<PErr>
+    let calleeParams = _paramShapeOf(exprType(c.function, r))
+    let sub = union(checkExpr(c.function, r, shape()), checkExpr(c.parameter, r, calleeParams))
+    if !isEmpty(sub)
+      ret sub
+    ret match(exprType(c.parameter, r))
+      (tp: STuple) => shapeErrs(tp)
+      () => oneErr(c.peLine, "parameter expression must be of TupleType")
+
+  # A lowered call's OWN errors are about a call the user never wrote: say what
+  # they did write. An argument's errors are about their code already — and
+  # when there are any, they are the cause: an argument of unknown type makes
+  # every candidate fit, so the call's own complaint would only be noise.
+  fun reworded(o: POrigin, errs: Set<PErr>): Set<PErr>
+    let others = filter(errs, (e) => !sameStart(e.errLine, c.peLine))
+    ret !isEmpty(others) ? others : map(errs, (e) => with e(errLine = c.peLine, errMsg = originReword(o, e.errMsg)))
+
+  ret match(c.pecOrigin)
+    (o: POrigin) => reworded(o, plain())
+    () => plain()
+
+# A load's candidates narrowed by the function type it is expected to have (a
+# call's shape, or a function value's type). Any other expected type leaves
+# them alone.
+fun narrowedByCall(cands: List<Found>, expected: Spec|None, r: Resolver): Bag<Found>
+  ret match(expected)
+    (c: SCallable) => resolveOverloads(r, c, cands)
+    (o) => Bag(cands)
+
+# Can the expected type tell candidates apart? A call whose argument failed has
+# an untyped entry: every candidate might take it, so several left are
+# UNDECIDED, not ambiguous, and the argument's error is the cause.
+fun shapeKnown(expected: Spec|None): Bool
+  fun typed(tp: STuple): Bool
+    ret all(tp.stEntries, (e) => e.seType !is None)
+  ret match(expected)
+    (c: SCallable) => match(c.scParams2)
+      (tp: STuple) => typed(tp)
+      (o: Spec) => true
+    (o) => true
+
+# Nothing among `cands` has the expected shape: the load's own error. Only a
+# function type narrows to nothing; any other expected type still reports,
+# never drops, the name it could not resolve.
+fun noMatchErrs(line: PLine, name: String, expected: Spec|None, cands: List<Found>): Set<PErr>
+  ret match(expected)
+    (c: SCallable) => add(noErrs(), _noOverloadError(line, name, c, map(cands, candidateSignature)))
+    (o) => oneErr(line, $"Failed to resolve {name}")
+
+fun _backTicked(raw: String): String
+  ret startsWith(raw, "`") ? raw : $"`{raw}`"
+
+# No candidate of `name` has the shape its load is expected to have.
+# Qualifying is impossible here, so say what was asked for (a call's
+# arguments, or a function value's type) and what the candidates are.
+fun _noOverloadError(line: PLine, name: String, shape: SCallable, types: List<Spec|None>): PErr
+  let shown = _backTicked(bareOfUnique(name))
+  fun signature(sigs: List<String>, ty: Spec|None): List<String>
+    ret match(ty)
+      (cl: SCallable) => append(sigs, typeStr(cl))
+      (o) => sigs
+  fun nonCallable(ty: Spec|None): Spec|None
+    ret match(ty)
+      (:SCallable) => None
+      (o: Spec) => o
+      () => None
+  let sigs = fold(types, List<String>(), signature) |> (all2) => dedupeStrs(all2) |> (unique) => sort(unique)
+  # A call's shape leaves the result open; any other expected function type is
+  # a whole type the value must have.
+  let wanted = match(shape.scResult)
+    (res: Spec) => $"has type {typeStr(shape)}"
+    () => $"accepts arguments {typeStr(shape.scParams2)}"
+  let noneFits = PErr(line, $"no {shown} {wanted} — candidates: {join(sigs, "; ")}")
+  if !isEmpty(sigs)
+    ret noneFits
+  ret match(firstSome(types, nonCallable))
+    (other: Spec) => PErr(line, $"{shown} is not a function — it is a {typeStr(other)}")
+    () => noneFits
+
+fun _namedCallError(c: PeCall, nm: PeName, ptype: Spec, r: Resolver): PErr
+  let cands = findData(r, nm.refName).bItems
+  if isEmpty(cands)
+    ret PErr(c.peLine, $"no function named {_backTicked(bareOfUnique(nm.refName))} is in scope")
+  ret _noOverloadError(c.peLine, nm.refName, SCallable(c.peLine, ptype, None), map(cands, candidateSignature))
+
+
+# ── generate ────────────────────────────────────────────────────────────────
+
+fun genCall(c: PeCall, r: Resolver): GBundle
+  fun impure(callee: RParam): Bool
+    ret match(callee)
+      (gf: RpGlobalFunction) => gf.impure
+      (o: RParam) => false
+
+  fun call(cl: SCallable): GBundle
+    let callee = genExpr(c.function, r) |> (b) => withPrefix(b, "fn")
+    let args = genExprTo(c.parameter, r, cl.scParams2) |> (b) => withPrefix(b, "args")
+    let result = RpStackVar(specGenerateOpt(cl.scResult, r), "result")
+    let target = mustResult(callee)
+    let op = OpCall(Dict(), target, mustResult(args), result, false, impure(target), None)
+    ret bundleJoin(callee, args)
+        |> (operands) => bundleJoin(operands, bundleFull(listOf(result), arrayOf<Op>(op), result))
+
+  ret match(exprType(c.function, r))
+    (cl: SCallable) => call(cl)
+    () => emptyBundle() # unreachable

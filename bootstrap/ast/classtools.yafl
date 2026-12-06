@@ -3,17 +3,21 @@
 # The COMPILE-time half only: find_classes_or_error, create_slots_from_members,
 # override_inherited_slots, and the parameter flatten they rest on. The thunk
 # and fragile-base machinery is check/codegen work and waits for those stages.
-namespace Bootstrap::Ast
+namespace Bootstrap::Ast::ClassTools
 
 import System
 import System::Containers
 
-import Bootstrap::Codegen
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Parse::Builders
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
-
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CompileTypes
 
 
 # ── capture field names (pyast/utils.py: capture_field_name) ────────────────
@@ -28,10 +32,10 @@ import Bootstrap::Types
 # it takes the `$` too; its own hash already makes it unique. The receiver has
 # none, and `lr` makes its field unique within the class that holds it.
 
-fun capturedFieldName(name, lr: PLine): String
+fun capturedFieldName(name: String, lr: PLine): String
   if name == "this"
-    ret "$this@" + hash6(lr.plFile, lr.plLine, lr.plCol)
-  ret startsWith(name, "this@") ? "$" + name : name
+    ret $"$this@{hash6(lr.plFile, lr.plLine, lr.plCol)}"
+  ret startsWith(name, "this@") ? $"${name}" : name
 
 
 # ── does a member occupy a vtable slot, and so dispatch virtually? ───────────
@@ -48,29 +52,31 @@ fun capturedFieldName(name, lr: PLine): String
 # generated yet; that answers true, so the test can only narrow the dispatch,
 # never widen it.
 
-fun occupiesSlot(cs: PsClass, memberName) => match(cs.cAllSlots)
-  (slots: List<Slot>) => any(slots,
-                             (s2) => s2.slotName == memberName)
-  ()                  => true
+fun occupiesSlot(cls: PsClass, memberName: String): Bool
+  ret match(cls.cAllSlots)
+    (slots: List<Slot>) => any(slots, (slot) => slot.slotName == memberName)
+    () => true
 
 
 # ── parameters.flatten() ─────────────────────────────────────────────────────
 # The constructor's LEAF lets — a nested destructure flattens to its leaves.
 
-fun flattenParams(params): List<PStmt> => match(params)
-  (d: PsDestructure) => flattenTargets(d.dTargets,
-                                            List())
-  (l: PsLet)         => prepend(params, List())
-  (o: PStmt)         => List()
+fun flattenParams(params: PStmt): List<PStmt>
+  ret match(params)
+    (destructure: PsDestructure) => _flattenTargets(destructure.dTargets, List())
+    (:PsLet) => listOf(params)
+    () => List()
 
 # Parameter order: a nested destructure contributes its own targets in place.
-# (Not [tail]: the nested-destructure arm recurses into the inner targets
-# before it can step on, so that self-call is not in tail position.)
-fun flattenTargets(ts: List<PStmt>, acc: List<PStmt>) => fold(ts, acc, flattenTarget)
+# (Not [tail]: the nested arm recurses into the inner targets before it can step
+# on.)
+fun _flattenTargets(targets: List<PStmt>, acc: List<PStmt>): List<PStmt>
+  ret fold(
+      targets, acc,
+      (flat, target) => match(target)
+        (destructure: PsDestructure) => _flattenTargets(destructure.dTargets, flat)
+        () => append(flat, target))
 
-fun flattenTarget(acc: List<PStmt>, t: PStmt): List<PStmt> => match(t)
-  (d: PsDestructure) => flattenTargets(d.dTargets, acc)
-  (o: PStmt)         => append(acc, t)
 
 # ── find_classes_or_error ────────────────────────────────────────────────────
 # Resolve each inherited type to (resolved spec, class statement). A spec that
@@ -82,55 +88,43 @@ fun flattenTarget(acc: List<PStmt>, t: PStmt): List<PStmt> => match(t)
 
 class [final] FoundClass(fcSpec: Spec, fcClass: PsClass|None)
 
-fun findClassesOrError(types: List<Spec>, r) => fceLoop(types, r, List())
+fun findClassesOrError(types: List<Spec>, r: Resolver): List<FoundClass>
+  # The type params compile through (an alias resolves); their globals are
+  # discarded exactly as Python's `rp.compile(resolver)[0]` discards them.
+  fun resolved(written: Spec, name: String, params: List<Spec>, lr: PLine): FoundClass
+    ret match(soleItem(findType(r, name)))
+      (:Found(fStmt = cls: PsClass)) => FoundClass(
+          SClass(lr, cls.cName, map<Spec, Spec>(params, (each) => compileSpec(each, r).soSpec)), cls)
+      () => FoundClass(written, None)
 
-fun fceLoop(ts: List<Spec>, r, acc: List<FoundClass>) =>
-  fold(ts, acc, (a, x) => append(a, findClassOrError(x, r)))
+  fun found(written: Spec): FoundClass
+    ret match(written)
+      (named: SNamed) => resolved(written, named.snName, named.snParams, named.spLine)
+      (cls: SClass) => resolved(written, cls.scName, cls.scParams, cls.spLine)
+      () => FoundClass(written, None)
 
-fun findClassOrError(xtype, r) => match(xtype)
-  (n: SNamed) => resolveClassSpec(xtype, n.snName, n.snParams, n.spLine, r)
-  (c: SClass) => resolveClassSpec(xtype, c.scName, c.scParams, c.spLine, r)
-  (o: Spec)   => FoundClass(xtype, None)
+  ret map<Spec, FoundClass>(types, found)
 
-fun resolveClassSpec(xtype, name, params: List<Spec>,
-                     lr, r) => match(soleItem(findType(r, name)))
-  (f: Found) => match(f.fStmt)
-    (cs: PsClass) => FoundClass(SClass(lr, cs.cName, compileSpecsPlain(params, r)),
-                                cs)
-    (o: PStmt)    => FoundClass(xtype, None)
-  ()         => FoundClass(xtype, None)
-
-# The type params compile through (an alias resolves); their globals are
-# discarded exactly as Python's `rp.compile(resolver)[0]` discards them.
-fun compileSpecsPlain(ps: List<Spec>, r) => cspLoop(ps, r, List())
-
-fun cspLoop(ps: List<Spec>, r, acc): List<Spec> =>
-  fold(ps, acc, (a, x) => append(a, compileSpec(x, r).soSpec))
 
 # ── create_slots_from_members ────────────────────────────────────────────────
 # One slot per CALLABLE member (constructor params + body statements). A slot
 # provides its own name when it can actually dispatch: a fun WITH a body, or a
 # fun-typed field. An interface's bodiless fun provides nothing.
 
-fun createSlotsFromMembers(cs: PsClass)
-  ret slotLoop(concat(flattenParams(cs.cParams), cs.cMembers),
-               List())
+fun createSlotsFromMembers(cls: PsClass): List<Slot>
+  fun provides(member: PStmt): List<String>
+    ret match(member)
+      (binding: PsLet) => listOf(binding.lName)
+      (:PsFun(fBody = :PExpr)) => listOf(stmtName(member))
+      () => List()
 
-fun slotLoop(ms: List<PStmt>, acc: List<Slot>) =>
-  fold(ms, acc, (a, x) => isCallableMember(x) ? append(a, toSlot(x)) : a)
+  fun add(slots: List<Slot>, member: PStmt): List<Slot>
+    ret match(stmtType(member))
+      (:SCallable) => append(slots, Slot(stmtName(member), stmtType(member), provides(member)))
+      () => slots
 
-fun isCallableMember(st) => match(stmtType(st))
-  (c: SCallable) => true
-  ()             => false
+  ret fold(concat(flattenParams(cls.cParams), cls.cMembers), List<Slot>(), add)
 
-fun toSlot(st) => Slot(stmtName(st), stmtType(st), providesOwn(st))
-
-fun providesOwn(st) => match(st)
-  (l: PsLet) => prepend(l.lName, List())
-  (f: PsFun) => match(f.fBody)
-    (b: PExpr) => prepend(f.fName, List())
-    ()         => List()
-  (o: PStmt) => List()
 
 # ── override_inherited_slots ─────────────────────────────────────────────────
 # Each own slot ABSORBS every parent slot it overrides (same simple name AND
@@ -138,44 +132,33 @@ fun providesOwn(st) => match(st)
 # the parent slot's name and everything it in turn provided join this slot's
 # provides set. Parent slots so absorbed disappear from the table.
 
-fun overrideInheritedSlots(r, base: List<Slot>,
-                           parents: List<Slot>)
-  let enhanced = enhanceLoop(base, r, parents, List())
-  let exclusion = allProvides(enhanced, List())
-  ret concat(enhanced, keepUnabsorbed(parents, exclusion, List()))
+fun overrideInheritedSlots(r: Resolver, own: List<Slot>, parents: List<Slot>): List<Slot>
+  fun absorbed(slot: Slot): Slot
+    fun matched(names: List<String>, parent: Slot): List<String>
+      ret matchMemberName(slot.slotName, parent.slotName) && triTrue(assignableEq(r, parent.slotType, slot.slotType))
+          ? addNameOnce(fold(parent.slotProvides, names, addNameOnce), parent.slotName)
+          : names
 
-fun enhanceLoop(bs: List<Slot>, r, parents: List<Slot>, acc: List<Slot>) =>
-  fold(bs, acc, (a, x) => append(a, absorbMatches(x, r, parents)))
+    ret with slot(slotProvides = fold(parents, slot.slotProvides, matched))
 
-fun absorbMatches(slot: Slot, r, parents: List<Slot>)
-  ret with slot(slotProvides = matchedNames(parents, slot, r, slot.slotProvides))
+  let enhanced = map<Slot, Slot>(own, absorbed)
+  let provided = fold(enhanced, List<String>(), (names, slot) => fold(slot.slotProvides, names, addNameOnce))
+  ret concat(enhanced, filter(parents, (parent) => !contains(provided, parent.slotName)))
 
-fun matchedNames(ps: List<Slot>, slot: Slot, r, acc): List<String> =>
-  fold(ps, acc, (a, x) => matchMemberName(slot.slotName, x.slotName)
-                     && triTrue(assignableEq(r, x.slotType, slot.slotType))
-    ? addNameOnce(addNamesOnce(a, x.slotProvides), x.slotName)
-    : a)
-
-fun allProvides(ss: List<Slot>, acc): List<String> =>
-  fold(ss, acc, (a, x) => addNamesOnce(a, x.slotProvides))
-
-fun keepUnabsorbed(ps: List<Slot>, exclusion: List<String>, acc: List<Slot>) =>
-  fold(ps, acc, (a, x) => contains(exclusion, x.slotName) ? a : append(a, x))
 
 # ── set helpers (List with set semantics) ────────────────────────────────────
 
 # Set semantics, but the ORDER is kept: these lists become parent and slot
-# orders that reach generated code. `acc` is read by the dedup just above, so
-# it cannot be a builder — this is the copy the old append did, written out.
-fun addNameOnce(acc, n: String): List<String>
-  ret contains(acc, n) ? acc : append(acc, n)
+# orders that reach generated code.
+fun addNameOnce(names: List<String>, name: String): List<String>
+  ret contains(names, name) ? names : append(names, name)
 
-fun addNamesOnce(acc: List<String>, ns: List<String>) =>
-  fold(ns, acc, addNameOnce)
+fun addSpecOnce(specs: List<Spec>, sp: Spec): List<Spec>
+  ret containsSpec(specs, sp) ? specs : append(specs, sp)
 
-fun addSpecOnce(acc, sp) => containsSpec(acc, sp) ? acc : append(acc, sp)
+fun addSpecsOnce(specs: List<Spec>, more: List<Spec>): List<Spec>
+  ret fold(more, specs, addSpecOnce)
 
-fun addSpecsOnce(acc, ss: List<Spec>) => fold(ss, acc, addSpecOnce)
 
 # ── ClassStatement.never_flattens ────────────────────────────────────────────
 # This declaration alone keeps every instance a heap object, whatever the rest
@@ -194,22 +177,23 @@ fun addSpecsOnce(acc, ss: List<Spec>) => fold(ss, acc, addSpecOnce)
 # The most fields a class may have and still be flattened to a value struct.
 # Arbitrary but reasonable: a complex number (2 fields) and even a quaternion
 # (4) flatten, a matrix does not.
-fun maxFlatStructFields() => 4
+let maxFlatStructFields = 4
 
-fun classNeverFlattens(cls: PsClass)
+fun classNeverFlattens(cls: PsClass): Bool
   let fields = flattenParams(cls.cParams)
   ret cls.cIsInterface
-    || hasAttr(cls.cAttrs, "foreign") || hasAttr(cls.cAttrs, "mutable")
-    || hasAttr(cls.cAttrs, "pinnable")
-    || !isEmpty(cls.cImplements)
-    || sizeAtLeast(fields, maxFlatStructFields() + 1)
-    || hasArrayField(fields)
+      || hasAttr(cls.cAttrs, "foreign")
+      || hasAttr(cls.cAttrs, "mutable")
+      || hasAttr(cls.cAttrs, "pinnable")
+      || !isEmpty(cls.cImplements)
+      || sizeAtLeast(fields, maxFlatStructFields + 1)
+      || any(fields, isArrayField)
 
-fun hasArrayField(fs: List<PStmt>) => any(fs, isArrayField)
+fun isArrayField(field: PStmt): Bool
+  ret match(field)
+    (binding: PsLet) => arrayElem(binding.lType) is Spec
+    () => false
 
-fun isArrayField(f: PStmt): Bool => match(f)
-  (let2: PsLet) => arrayElem(let2.lType) !is None
-  (o: PStmt)    => false
 
 # ── ClassStatement.find_data ─────────────────────────────────────────────────
 # A member lookup: the class's OWN members (constructor params minus the
@@ -226,93 +210,81 @@ fun isArrayField(f: PStmt): Bool => match(f)
 
 class [final] TypedFound(tfFound: Found, tfType: Spec|None)
 
-fun classFindData(cs: PsClass, r, query): List<Found> =>
-  map(classFindTyped(cs, r, query, List()), (tf) => tf.tfFound)
+fun classFindData(cls: PsClass, r: Resolver, query: String): List<Found>
+  ret map<TypedFound, Found>(_typedData(cls, r, query, List()), (typed) => typed.tfFound)
 
-fun classFindTyped(cs: PsClass, r, query, mapping: List<Binding>): List<TypedFound>
-  let own = map(memberFinds(concat(nonArrayFields(cs), cs.cMembers), query, List()),
-                (f) => TypedFound(f, substOpt(stmtType(f.fStmt), mapping)))
-  let inherited = fold(findClassesOrError(cs.cImplements, r), List(),
-                       (a: List<TypedFound>, x) => match(x.fcClass)
-                         (p: PsClass) => concat(a, classFindTyped(p, r, query,
-                                                                  parentMapping(p, x.fcSpec, mapping)))
-                         ()           => a)
-  ret isEmpty(own)
-    ? inherited
-    : concat(own, filter(inherited, (i) => !anyOverrides(own, i, r)))
+fun _typedData(cls: PsClass, r: Resolver, query: String, mapping: List<Binding>): List<TypedFound>
+  fun found(members: List<Found>, member: PStmt): List<Found>
+    ret nameMatches(stmtName(member), query) ? append(members, Found(stmtName(member), member, ScMember())) : members
 
-fun anyOverrides(own: List<TypedFound>, inherited: TypedFound, r) =>
-  fold(own, false, (a, o) => a || mayOverride(o.tfType, inherited.tfType, r))
+  let declared = concat(filter(flattenParams(cls.cParams), (param) => !isArrayField(param)), cls.cMembers)
+  let own = map<Found, TypedFound>(
+      fold(declared, List<Found>(), found), (each) => TypedFound(each, substOpt(stmtType(each.fStmt), mapping)))
 
-# Whether a member of `own` may override one of `inherited`, both in the
-# class's terms: false only when both are typed and the types definitely
-# differ — an overload, not an override.
-fun mayOverride(own: Spec|None, inherited: Spec|None, r) => match(own, inherited)
-  (o: Spec, i: Spec) => !triFalse(assignableEq(r, i, o))
-  ()                 => true
+  # `parent`'s placeholders bound to the arguments `parentSpec` gives it, those
+  # rewritten by `mapping` into the terms of the class the lookup started from.
+  fun parentMapping(parent: PsClass, parentSpec: Spec): List<Binding>
+    ret match(parentSpec)
+      (named: SClass) => paramMapping(parent.cGens, substList(named.scParams, mapping))
+      () => List()
 
-# `parent`'s placeholders bound to the arguments `parentSpec` gives it, those
-# rewritten by `mapping` into the terms of the class the lookup started from.
-fun parentMapping(parent: PsClass, parentSpec: Spec, mapping: List<Binding>): List<Binding> =>
-  match(parentSpec)
-    (c: SClass) => paramMapping(parent.cGens, substList(c.scParams, mapping))
-    ()          => List()
+  let inherited = fold(
+      findClassesOrError(cls.cImplements, r), List<TypedFound>(),
+      (acc, each) => match(each.fcClass)
+        (parent: PsClass) => concat(acc, _typedData(parent, r, query, parentMapping(parent, each.fcSpec)))
+        () => acc)
 
-fun nonArrayFields(cs: PsClass) => dropArrayField(flattenParams(cs.cParams), List())
+  # Whether a member of `own` may override one of the inherited, both in the
+  # class's terms: false only when both are typed and the types definitely
+  # differ (an overload, not an override).
+  fun mayOverride(mine: Spec|None, theirs: Spec|None): Bool
+    ret match(mine, theirs)
+      (a: Spec, b: Spec) => !triFalse(assignableEq(r, b, a))
+      () => true
 
-fun dropArrayField(ls: List<PStmt>, acc: List<PStmt>) =>
-  fold(ls, acc, (a, x) => isArrayStorage(x) ? a : append(a, x))
+  if isEmpty(own)
+    ret inherited
+  ret concat(own, filter(inherited, (each) => !any(own, (mine) => mayOverride(mine.tfType, each.tfType))))
 
-fun isArrayStorage(st) => match(st)
-  (l: PsLet) => match(arrayElem(l.lType))
-    (el: Spec) => true
-    ()         => false
-  (o: PStmt) => false
-
-fun memberFinds(ms: List<PStmt>, query, acc: List<Found>) =>
-  fold(ms, acc, (a, x) => nameMatches(stmtName(x), query)
-    ? append(a, Found(stmtName(x), x, ScMember()))
-    : a)
-
-# `this` inside a generic class carries the class's own placeholders — a bare
+# `this` inside a generic class carries the class's own placeholders: a bare
 # ClassSpec would fail the declared-arity check later.
-fun thisFound(cs: PsClass, query) => query == "this"
-  ? prepend(Found("this", thisLet(cs), ScLocal()), List())
-  : List()
+fun thisFound(cls: PsClass, query: String): List<Found>
+  let binding = PsLet(cls.psLine, "this", List(), List(), thisType(cls), None, "", List(), inventedAt(cls.psLine))
+  ret query == "this" ? listOf(Found("this", binding, ScLocal())) : List()
 
-fun thisLet(cs: PsClass) => PsLet(cs.psLine, "this", List(), List(), thisType(cs), None, "",
-                                  List(), inventedAt(cs.psLine))
-
-fun thisType(cs: PsClass)
-  ret SClass(cs.psLine, cs.cName,
-             map(cs.cGens, (g2) => SGeneric(g2.pgLine, g2.genName, isLinearGen(g2))))
+fun thisType(cls: PsClass): Spec
+  ret SClass(
+      cls.psLine, cls.cName, map<PGen, Spec>(cls.cGens, (gen) => SGeneric(gen.pgLine, gen.genName, isLinearGen(gen))))
 
 
 # ── structural size probes ───────────────────────────────────────────────────
 # The no-length ruling (user, 08-11): a list's length is never CALCULATED.
 # Bounded questions are answered by bounded probes, length comparisons by
-# co-walks, and a count that genuinely must exist is carried from the walk
-# that built the list. The stdlib's sizeAtLeast / sizeAtMost are the bounded
-# probes (List and Array alike); these helpers complete the vocabulary.
+# co-walks, and a count that genuinely must exist is carried from the walk that
+# built the list. The stdlib's sizeAtLeast / sizeAtMost are the bounded probes
+# (List and Array alike); these helpers complete the vocabulary. Over Arrays,
+# which carry their length, every probe is O(1).
 
 # Exactly n elements: two bounded probes.
-fun exactly<T>(c: List<T>, n): Bool => sizeAtLeast(c, n) && sizeAtMost(c, n)
+fun exactly<T>(items: List<T>, n: Int): Bool
+  ret sizeAtLeast(items, n) && sizeAtMost(items, n)
 
-# ── Array twins ──────────────────────────────────────────────────────────────
-# The same vocabulary over Arrays, which carry their length: every probe is
-# O(1), and nthOf is one indexed read.
+fun exactly<T>(items: Array<T>, n: Int): Bool
+  ret size(items) == n
 
-fun exactly<T>(a: Array<T>, n): Bool => size(a) == n
+fun nthOf<T>(items: List<T>, index: Int): T|None
+  ret head(drop(items, index))
 
-fun nthOf<T>(a: Array<T>, idx): T|None => idx >= 0 && !sizeAtMost(a, idx) ? a[idx] : None
+fun nthOf<T>(items: Array<T>, index: Int): T|None
+  ret index >= 0 && !sizeAtMost(items, index) ? items[index] : None
 
-fun sameLen<T, U>(a: Array<T>, b: Array<U>): Bool => size(a) == size(b)
+fun sameLen<T, U>(a: Array<T>, b: Array<U>): Bool
+  ret size(a) == size(b)
 
 # Same length: co-walk, stops at the shorter.
-fun [tail] sameLen<T, U>(a: List<T>, b: List<U>): Bool =>
-  isEmpty(a) || isEmpty(b) ? isEmpty(a) && isEmpty(b) : sameLen(dropOne(a), dropOne(b))
+fun [tail] sameLen<T, U>(a: List<T>, b: List<U>): Bool
+  ret isEmpty(a) || isEmpty(b) ? isEmpty(a) && isEmpty(b) : sameLen(dropOne(a), dropOne(b))
 
 # Strictly fewer elements than b: co-walk, stops at the shorter.
-fun [tail] shorterThan<T, U>(a: List<T>, b: List<U>): Bool =>
-  isEmpty(b) ? false : (isEmpty(a) ? true : shorterThan(dropOne(a), dropOne(b)))
-
+fun [tail] shorterThan<T, U>(a: List<T>, b: List<U>): Bool
+  ret isEmpty(b) ? false : isEmpty(a) || shorterThan(dropOne(a), dropOne(b))

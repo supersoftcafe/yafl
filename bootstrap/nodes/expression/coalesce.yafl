@@ -1,97 +1,90 @@
 # bootstrap/nodes/expression/coalesce.yafl — PeCoalesce: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/coalesce.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::Coalesce
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Conversions
 
-
-
-fun compileCoalesce(qq: PeCoalesce, r, expected)
+fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
   # The subject compiles with NO expected type: pushing the receiver's type
   # down would land the fallback's type on the option and defeat the
   # narrowing. This compile is also how the subject's type becomes known,
   # which is what decides whether the node can dissolve yet.
-  let subj = compileExpr(qq.qqSubject, r, None)
-  ret match(exprType(subj.eoExpr, r))
-    # A placeholder from outside this scope is a hole, not a type: a partly
-    # bound generic call reads `V|None` until V is bound. The fallback's type
-    # must be settled too: the arms are converted into the join of both at the
-    # desugar, and only then — a join taken while the fallback is still
-    # untyped is the hit arm alone, and the fallback arm, an option once it
-    # settles, is never converted into it.
-    (st: Spec) => isConcrete(st) && !hasFreePlaceholders(st, r) && coalesceSettled(exprType(qq.qqFallback, r), r)
-      ? coalesceOn(qq, subj, st, r, expected)
-      : coalesceStay(qq, subj, r, expected)
-    ()         => coalesceStay(qq, subj, r, expected)
+  let subject = compileExpr(qq.qqSubject, r, None)
+  # A placeholder from outside this scope is a hole, not a type: a partly
+  # bound generic call reads `V|None` until V is bound.
+  fun settled(ty: Spec|None): Bool
+    ret match(ty)
+      (t: Spec) => isConcrete(t) && !hasFreePlaceholders(t, r)
+      () => false
 
-fun coalesceSettled(ft: Spec|None, r): Bool => match(ft)
-  (f: Spec) => isConcrete(f) && !hasFreePlaceholders(f, r)
-  ()        => false
+  # Not ground yet: keep the node, with both children advanced one pass.
+  fun stay(): ExprOut
+    let fallback = compileExpr(qq.qqFallback, r, expected)
+    ret ExprOut(
+        with qq(qqSubject = subject.eoExpr, qqFallback = fallback.eoExpr),
+        concat(subject.eoGlobals, fallback.eoGlobals), mergeHints(subject.eoHints, fallback.eoHints))
 
-fun coalesceOn(qq: PeCoalesce, subj: ExprOut, st, r,
-               expected) => match(withoutNone(st))
-  (nr: Spec) => coalesceDesugar(qq, nr, r, expected)
-  ()         => coalesceStay(qq, subj, r, expected)
+  # `match(subject) (v: narrowed) => v ; () => fallback`, built from the
+  # ORIGINAL children: compileMatch compiles its own, and a compile is not
+  # idempotent for anything that LIFTS (a lambda in the subject would become
+  # two globals).
+  fun desugar(narrowed: Spec): ExprOut
+    let line = qq.peLine
+    let at = qq.qqFallback.peLine
+    # Keyed on the FALLBACK's position: `a ?? b ?? c` folds to the left and
+    # every node in the fold carries the left operand's line.
+    let uniq = hash6(at.plFile, at.plLine, at.plCol)
+    let binder = $"$qq{uniq}"
+    # The arms MUST be given a target: they converge on the receiver's type,
+    # which makes each wrap itself when they differ (`a ?? b ?? c`: hit arm
+    # `T`, fallback `T|None`).
+    let target = match(expected)
+      (e: Spec) => e
+      () => join(narrowed, exprType(qq.qqFallback, r))
+    # The binder has no type on the pass the node dissolves (an arm's body
+    # compiles before its pattern binds), so the target handed down that pass
+    # converts nothing; and when this match is itself a subject, no later pass
+    # hands one down again. A let declared at the target converts on every
+    # pass, whoever the receiver is. Declared `@`-suffixed and read bare, as
+    # the with-expression's lets are.
+    fun held(value: PExpr, want: Spec): PExpr
+      let binding = PsLet(line, $"$qqv{uniq}@{uniq}", List(), List(), want, value, "", List(), inventedAt(line))
+      ret PeBlock(line, listOf<PStmt>(binding), PeName(line, $"$qqv{uniq}", List()), "")
+    fun hitValue(): PExpr
+      let value = PeName(line, binder, List())
+      ret match(target)
+        (want: Spec) if needsConversion(r, narrowed, want) => held(value, want)
+        () => value
+    let hit = PArm(typedPattern(binder, narrowed, line), hitValue(), None, line)
+    let miss = PArm(wildcard(line), qq.qqFallback, None, line)
+    ret PeMatch(line, qq.qqSubject, listOf(hit, miss)) |> (m) => compileMatch(m, r, target)
 
-# Not ground yet: keep the node, with both children advanced one pass.
-fun coalesceStay(qq: PeCoalesce, subj: ExprOut, r,
-                 expected)
-  let fb = compileExpr(qq.qqFallback, r, expected)
-  ret ExprOut(with qq(qqSubject = subj.eoExpr, qqFallback = fb.eoExpr),
-              concat(subj.eoGlobals, fb.eoGlobals),
-              mergeHints(subj.eoHints, fb.eoHints))
+  # The fallback's type must be settled too: the arms are converted into the
+  # join of both at the desugar, and only then.
+  ret match(exprType(subject.eoExpr, r))
+    (st: Spec) if settled(st) && settled(exprType(qq.qqFallback, r)) => match(withoutNone(st))
+      (narrowed: Spec) => desugar(narrowed)
+      () => stay()
+    (o) => stay()
 
-# `match(subject) (v: narrowed) => v ; () => fallback`.
-#
-# The binder is keyed on the FALLBACK's position. `a ?? b ?? c` folds
-# left-associatively and every node in that fold carries the LEFT operand's
-# line, so patUniqueName — which appends the arm line's hash — would hand both
-# arms the same name and the two would define one SSA value. The fallbacks are
-# what differ.
-# Desugars from the ORIGINAL children, discarding the probe compile above.
-# compileMatch compiles its own subject and arms, so handing it already-
-# compiled ones compiles each TWICE — and a compile is not idempotent for
-# anything that LIFTS: a lambda in the subject became two
-# `$lambdas::lambda@...` globals and the two compilers disagreed about which
-# survived. Recompiling from the original is deterministic and yields one.
-fun coalesceDesugar(qq: PeCoalesce, narrowed, r,
-                    expected: Spec|None): ExprOut
-  let subject = qq.qqSubject
-  let fallback = qq.qqFallback
-  let lr = qq.peLine
-  let fl = fallback.peLine
-  let binder = "$qq" + hash6(fl.plFile, fl.plLine, fl.plCol)
-  let hit = PArm(typedPattern(binder, narrowed, lr), PeName(lr, binder, List()), None, lr)
-  let els = PArm(wildcard(lr), fallback, None, lr)
-  # The arms MUST be given a target. A match's arms converge on the RECEIVER's
-  # type, and that is what makes each arm wrap itself when they differ — which
-  # they do whenever the fallback is itself an option (`a ?? b ?? c`: hit arm
-  # `T`, fallback `T|None`). With no receiver the arms stay unconverted while
-  # the match's own type is their join, and codegen aborts on the mismatch.
-  let target = match(expected)
-    (e2: Spec) => e2
-    ()         => join(narrowed, exprType(fallback, r))
-  ret compileMatch(PeMatch(lr, subject, list2(hit, els)), r, target)
-
-# `a ?? b` — the subject's non-None part and the fallback as the arms of a
-# branch, exactly the type of the match it becomes, so nothing shifts when the
-# node dissolves. Undecided (None) while the subject has no answerable non-None
-# part: the fixpoint asks again next pass.
-fun typeOfCoalesce(qq: PeCoalesce, r): Spec|None => match(exprType(qq.qqSubject, r))
-  (st: Spec) => match(withoutNone(st))
-    (nr: Spec) => branchType(coalesceArms(nr, exprType(qq.qqFallback, r)), r)
-    ()         => None
-  ()         => exprType(qq.qqFallback, r)
-
-fun coalesceArms(nr: Spec|None, fb: Spec|None): List<Spec|None> => prepend(nr, prepend(fb, List()))
+# `a ?? b` has exactly the type of the match it becomes — the subject's
+# non-None part and the fallback as the arms of a branch — so nothing shifts
+# when the node dissolves. Undecided while the subject has no answerable
+# non-None part: the fixpoint asks again next pass.
+fun typeOfCoalesce(qq: PeCoalesce, r: Resolver): Spec|None
+  ret match(exprType(qq.qqSubject, r))
+    (st: Spec) => match(withoutNone(st))
+      (narrowed: Spec) => listOf<Spec|None>(narrowed, exprType(qq.qqFallback, r)) |> (arms) => branchType(arms, r)
+      () => None
+    () => exprType(qq.qqFallback, r)

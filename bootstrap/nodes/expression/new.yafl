@@ -1,99 +1,201 @@
 # bootstrap/nodes/expression/new.yafl — PeNew, PeNewEnum: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/new.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::New
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::EnumTree
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
+import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement::ClassDef
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
 
-
-
-# A call compiles its ARGUMENT first: the argument may itself be a generic
-# call whose result type only grounds once compiled — inferring the callee's
-# type params from the un-compiled argument would bind them to a placeholder-
-# bearing type that never monomorphises. While the argument's type has not
-# settled to a tuple, the callee is NOT recompiled and the call does not wrap
-# itself: retry next pass. Once it has, the CALLEE compiles against the full
-# shape this call site needs — CallableSpec(argument tuple, expected result).
-# NewEnumExpression.compile (new.py:185-210): thread each construction
-# argument's declared FIELD type down — the argument node owns any boxing
-# toward it; the constructed value owns its conversion to the receiver.
-fun compileNewEnum(ne: PeNewEnum, r, expected: Spec|None): ExprOut
-  let leafFields = cneLeafFields(ne, r)
-  let out = cneArgs(ne.fieldArgs, leafFields, r, List(),
-                    List(), noHints())
-  let e2 = with ne(fieldArgs = out.cneFas)
-  ret ExprOut(converted(e2, expected, r), out.cneGlobals, out.cneHints)
-
-fun cneLeafFields(ne: PeNewEnum, r): List<PStmt> => match(soleItem(findType(r, ne.rootName)))
-  (f: Found) => match(f.fStmt)
-    (root: PsEnum) => cneLeafFieldsOf(ne, root)
-    (o: PStmt)     => List()
-  ()          => List()
-
-fun cneLeafFieldsOf(ne: PeNewEnum, root: PsEnum): List<PStmt> => match(asEnumVariant(root.eSpec))
-  (sp: SEnum) if contains(sp.seAllLeaves, ne.leafName) =>
-      forceNth(collectLeafFieldSets(root, List()), indexOfString(sp.seAllLeaves, ne.leafName, 0))
-  ()           => List()
-
-class [final] CneOut(cneFas: List<PFieldArg>, cneGlobals: List<PStmt>,
-                     cneHints: Dict<String, List<Hint>>)
-
-fun cneArgs(fas: List<PFieldArg>, leafFields: List<PStmt>, r, acc: List<PFieldArg>,
-            globals2, hints: Dict<String, List<Hint>>): CneOut =>
-  fold(fas, (acc = acc, globals2 = globals2, hints = hints),
-       (st, x) => cneArgsStep(st, x, leafFields, r))
-    |> (r2) => CneOut(r2.acc, r2.globals2, r2.hints)
-
-fun cneArgsStep(st: (acc: List<PFieldArg>, globals2: List<PStmt>, hints: Dict<String, List<Hint>>),
-                x: PFieldArg, leafFields: List<PStmt>, r) =>
-  compileExpr(x.faValue, r, letTypeOf(letNamed(leafFields, x.faName)))
-  |> (o) => (acc = append(st.acc,
-        with x(faValue = o.eoExpr)),
-    globals2 = concat(st.globals2, o.eoGlobals),
-    hints = mergeHints(st.hints, o.eoHints))
-
-fun compileNew(nw: PeNew, r, expected: Spec|None)
+# A construction compiles its ARGUMENT, against the tuple the class takes.
+fun compileNew(nw: PeNew, r: Resolver, expected: Spec|None): ExprOut
+  fun paramsTuple(sp: Spec): None|STuple
+    ret match(sp)
+      (t: STuple) => t
+      (o: Spec) => None
   let ty = compileSpec(nw.newType, r)
-  let arg = compileExpr(nw.newParam, r, paramsTupleOfSpec(ty.soSpec))
-  let out = with nw(newType = ty.soSpec, newParam = arg.eoExpr)
-  ret with arg(eoExpr = converted(out, expected, r),
-               eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
+  let arg = compileExpr(nw.newParam, r, paramsTuple(ty.soSpec))
+  ret with arg(
+      eoExpr = converted(with nw(newType = ty.soSpec, newParam = arg.eoExpr), expected, r),
+      eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
 
-fun paramsTupleOfSpec(sp) => match(sp)
-  (t2: STuple) => t2
-  (o: Spec)    => None
-
-fun checkNew(nw: PeNew, r)
+fun checkNew(nw: PeNew, r: Resolver): Set<PErr>
   let sub = union(checkSpec(nw.newType, r), checkExpr(nw.newParam, r, None))
   if !isEmpty(sub)
     ret sub
-  ret match(exprType(nw.newParam, r))
-    (tp: STuple) => match(nw.newType)
-      (c2: SClass) => noErrs()
-      (o: Spec)    => oneErr(nw.peLine, "type must be ClassSpec")
-    ()           => oneErr(nw.peLine, "parameter expression must be of TupleType")
+  ret match(exprType(nw.newParam, r), nw.newType)
+    (:STuple, :SClass) => noErrs()
+    (:STuple, o) => oneErr(nw.peLine, "type must be ClassSpec")
+    (o, t) => oneErr(nw.peLine, "parameter expression must be of TupleType")
 
-# A construction builds exactly one variant, so its type is the LEAF — the
-# leaf declaration's own spec (USER RULING 2026-08-24; NewEnumExpression.
-# get_type mirror). Read from the declaration, never from a spec instance in
-# hand (which may be a stale copy).
-# A construction builds exactly one variant, so its TYPE is the leaf's.
-fun typeOfNewEnum(ne: PeNewEnum, r) => match(findEnum(r, ne.rootName))
-  (root: PsEnum) => match(findVariant(root, ne.leafName))
-    (found: VariantAt) => found.vaNode.eSpec
-    ()                 => root.eSpec
-  ()             => None
+# Each construction argument is compiled against its declared FIELD type: the
+# argument node owns any boxing toward it, and the constructed value owns its
+# own conversion to the receiver.
+fun compileNewEnum(ne: PeNewEnum, r: Resolver, expected: Spec|None): ExprOut
+  fun fieldsOfLeaf(root: PsEnum): List<PStmt>
+    ret match(asEnumVariant(root.eSpec))
+      (sp: SEnum) if contains(sp.seAllLeaves, ne.leafName) => forceNth(
+          collectLeafFieldSets(root, List()), indexOfString(sp.seAllLeaves, ne.leafName))
+      () => List()
+  let leafFields = match(soleItem(findType(r, ne.rootName)))
+    (f: Found) => match(f.fStmt)
+      (root: PsEnum) => fieldsOfLeaf(root)
+      (o: PStmt) => List<PStmt>()
+    () => List<PStmt>()
+  let out = fold(
+      ne.fieldArgs, (args = List<PFieldArg>(), globals = List<PStmt>(), hints = noHints()),
+      (st, fa) => compileExpr(fa.faValue, r, letTypeOf(letNamed(leafFields, fa.faName)))
+          |> (o) => (
+              args = append(st.args, with fa(faValue = o.eoExpr)), globals = concat(st.globals, o.eoGlobals),
+              hints = mergeHints(st.hints, o.eoHints)))
+  ret ExprOut(converted(with ne(fieldArgs = out.args), expected, r), out.globals, out.hints)
 
-fun genNew(nw: PeNew, r) => genNewP(nw, r, false)
+# A construction builds exactly one variant, so its type is the LEAF — read
+# from the declaration, never from a spec instance in hand (which may be a
+# stale copy).
+fun typeOfNewEnum(ne: PeNewEnum, r: Resolver): None|Spec
+  ret match(findEnum(r, ne.rootName))
+    (root: PsEnum) => match(findVariant(root, ne.leafName))
+      (found: VariantAt) => found.vaNode.eSpec
+      () => root.eSpec
+    () => None
 
-fun genNewEnum(ne: PeNewEnum, r) => genNewEnumP(ne, r, false)
+
+# ── generate ────────────────────────────────────────────────────────────────
+
+# pinned: the object is born pinned (`new_pinned`).
+fun genNew(nw: PeNew, r: Resolver, pinned: Bool): GBundle
+  fun construct(xtype: Spec, ctype: SClass, cs: PsClass): GBundle
+    let paramsBundle = genExpr(nw.newParam, r) |> (b) => withPrefix(b, "args")
+    let paramsVar = RpStackVar(specGenerate(xtype, r), "params")
+    let resultVar = RpStackVar(specGenerate(ctype, r), "result")
+    fun fieldMove(field: PStmt, index: Int): Op
+      ret _fieldMoveOp(field, ctype.scName, resultVar, paramsVar, index, r)
+
+    fun plain(): GBundle
+      let start = arrayOf<Op>(
+          OpMove(Dict(), paramsVar, mustResult(paramsBundle), false),
+          OpNewObject(Dict(), ctype.scName, resultVar, None, pinned))
+      let ops = fold(
+          classFields(cs), (ops = start, index = 0),
+          (st, field) => (ops = push<Op>(st.ops, fieldMove(field, st.index)), index = st.index + 1)).ops
+      ret bundleJoin(paramsBundle, bundleFull(listOf(paramsVar, resultVar), ops, resultVar))
+
+    # An array class pins itself for its fill (Python rejects new_pinned on one).
+    ret match(asPsLetVariant(classArrayField(cs)))
+      (af: PsLet) => _genNewArray(cs, af, ctype.scName, paramsVar, mustResult(paramsBundle), resultVar, r)
+          |> (filled) => bundleJoin(paramsBundle, filled)
+      () => plain()
+
+  ret match(exprType(nw.newParam, r), nw.newType)
+    (xtype: Spec, ctype: SClass) => match(soleItem(findType(r, ctype.scName)))
+      (found: Found) => match(found.fStmt)
+        (cs: PsClass) => construct(xtype, ctype, cs)
+        (o: PStmt) => emptyBundle() # unreachable
+      () => emptyBundle() # unreachable
+    (x, t) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
+
+fun _fieldMoveOp(field: PStmt, cname: String, resultVar: RParam, paramsVar: RParam, index: Int, r: Resolver): Op
+  let target = RpObjectField(specGenerateOpt(stmtType(field), r), resultVar, cname, stmtName(field), None, true, false)
+  ret OpMove(Dict(), target, RpStructField(paramsVar, $"_{index}"), false)
+
+# An array class allocates its trailing storage, then tabulates it with an SSA
+# counter loop (entry -> head Phi -> back-edge).
+fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, paramsValue: RParam, resultVar: RParam,
+    r: Resolver): GBundle
+  fun fill(afSpec: SArrayField): GBundle
+    let params = flattenParams(cs.cParams)
+    fun isArrayParam(st: PStmt): Bool
+      ret match(st)
+        (l: PsLet) => asArrayFieldVariant(l.lType) is SArrayField
+        (o: PStmt) => false
+    let elemCtype = specGenerate(afSpec.safElem, r)
+    let arrIdx = findIndex(params, isArrayParam) ?? -1 # classArrayField already found one
+    let lenIdx = findIndex(params, (p) => nameMatches(stmtName(p), afSpec.safLenField)) ?? -1 # check() guarantees it
+    fun param(index: Int): RParam
+      ret RpStructField(paramsVar, $"_{index}")
+    let length2 = param(lenIdx)
+    fun int32Op(name: String, a: RParam, b: RParam, result: CgType): RParam
+      ret RpRuntimeInvoke(name, RpNewStruct(listOf(RpNamedValue("a", a), RpNamedValue("b", b))), result)
+    # A [capacity] field sizes the storage past the length; the fill still
+    # stops at the length. The larger of the two, so a capacity below the
+    # length cannot shrink the storage under the elements (new.py).
+    let size = match(findIndex(params, isCapacityField))
+      (capIdx: Int) => int32Op("int32_max", length2, param(capIdx), CgInt(32))
+      () => length2
+    let sizeVar = RpStackVar(CgInt(32), "fillsize")
+    let unpinVar = RpStackVar(CgDataPointer(false), "fillunpin")
+    let iVar = RpStackVar(CgInt(32), "filli")
+    let iNext = RpStackVar(CgInt(32), "fillinext")
+    let elemVar = RpStackVar(elemCtype, "fillelem")
+    # Born PINNED, held to the end of the loop: initFn may suspend and park the
+    # half-built array in a heap state object, where compaction could move it
+    # under the resumed loop (see pyast/expression/new.py).
+    let allocate = arrayOf<Op>(
+        OpMove(Dict(), paramsVar, paramsValue, false), OpMove(Dict(), sizeVar, size, false),
+        OpNewObject(Dict(), cname, resultVar, sizeVar, true))
+    let scalars = fold(
+        params, (ops = allocate, index = 0),
+        (st, p) => (
+            ops = st.index == arrIdx ? st.ops
+                : push<Op>(st.ops, _fieldMoveOp(p, cname, resultVar, paramsVar, st.index, r)),
+            index = st.index + 1)).ops
+    let enter = arrayOf<Op>(
+        OpLabel(Dict(), "fillentry"), OpLabel(Dict(), "fillhead"),
+        OpPhi(Dict(), iVar, listOf(OpPhiSource("fillentry", RpInteger(0, 32)), OpPhiSource("fillback", iNext))))
+    let test = arrayOf<Op>(
+        OpJumpIf(Dict(), "fillbody", int32Op("int32_test_lt", iVar, length2, CgInt(8)), false),
+        OpJump(Dict(), "fillend"), OpLabel(Dict(), "fillbody"))
+    # The element store is NOT fresh: initFn runs safe points between the
+    # allocation and the store (see pyast/expression/new.py).
+    let body = arrayOf<Op>(
+        OpCall(Dict(), param(arrIdx), RpNewStruct(listOf(RpNamedValue("_0", iVar))), elemVar, false, false, None),
+        OpMove(Dict(), RpObjectField(elemCtype, resultVar, cname, "array", iVar, false, true), elemVar, false),
+        OpMove(Dict(), iNext, int32Op("int32_add", iVar, RpInteger(1, 32), CgInt(32)), false))
+    let unpin = RpRuntimeInvoke("object_unpin", RpNewStruct(listOf(RpNamedValue("o", resultVar))), CgDataPointer(false))
+    let leave = arrayOf<Op>(
+        OpLabel(Dict(), "fillback"), OpJump(Dict(), "fillhead"), OpLabel(Dict(), "fillend"),
+        OpMove(Dict(), unpinVar, unpin, true))
+    let ops = scalars
+        |> (o) => pushAll<Op>(o, enter)
+        |> (o) => pushAll<Op>(o, test)
+        |> (o) => pushAll<Op>(o, body)
+        |> (o) => pushAll<Op>(o, leave)
+    let vars = prepend(paramsVar, prepend(resultVar, prepend(sizeVar, listOf(unpinVar, iVar, iNext, elemVar))))
+    ret bundleFull(vars, ops, resultVar)
+
+  ret match(asArrayFieldVariant(af.lType))
+    (afSpec: SArrayField) => fill(afSpec)
+    () => emptyBundle() # unreachable
+
+fun genNewEnum(ne: PeNewEnum, r: Resolver, pinned: Bool): GBundle
+  fun construct(rootSpec: Spec): GBundle
+    let args = map(ne.fieldArgs, (fa) => PunArg(fa.faName, fa.faValue))
+    ret classifyRepr(rootSpec, r) |> (repr) => reprConstructEnumValue(repr, ne.leafName, args, r, pinned)
+  ret match(findEnum(r, ne.rootName))
+    (root: PsEnum) => match(root.eSpec)
+      (rootSpec: Spec) => construct(rootSpec)
+      () => emptyBundle() # unreachable: compile always fills eSpec before generate
+    () => emptyBundle() # unreachable
+
+# A construction argument as (declared field name, value expression).
+class [final] PunArg(paName: String, paExpr: PExpr)

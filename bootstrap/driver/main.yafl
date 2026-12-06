@@ -6,73 +6,108 @@
 #
 # Each `--stage` mode reads a source stream on stdin and prints a dump that the
 # Python test harnesses diff against the reference compiler's own output.
-namespace Bootstrap::Driver
+namespace Bootstrap::Driver::Main
 
 import System
 import System::Containers
+import System::IO
 import System::Log
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::AstDump
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Equality
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::CreateCCode
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Driver::Cli
+import Bootstrap::Driver::Libraries
+import Bootstrap::Driver::LibraryRules
+import Bootstrap::Driver::References
+import Bootstrap::Driver::Toml
+import Bootstrap::Frontend::CheckStmt
+import Bootstrap::Frontend::Checks
+import Bootstrap::Frontend::Converge
+import Bootstrap::Frontend::Warnings
+import Bootstrap::Lower::Ast::AstInline
+import Bootstrap::Lower::Ast::BlockExits
+import Bootstrap::Lower::Ast::ComplexEnums
+import Bootstrap::Lower::Ast::Constants
+import Bootstrap::Lower::Ast::Drops
+import Bootstrap::Lower::Ast::FieldNames
+import Bootstrap::Lower::Ast::Generics
+import Bootstrap::Lower::Ast::Hashed
+import Bootstrap::Lower::Ast::HoistNested
+import Bootstrap::Lower::Ast::Integers
+import Bootstrap::Lower::Ast::LambdaGlobals
+import Bootstrap::Lower::Ast::LambdaLift
+import Bootstrap::Lower::Ast::Lambdas
+import Bootstrap::Lower::Ast::Linearity
+import Bootstrap::Lower::Ast::LowerInstances
+import Bootstrap::Lower::Ast::LowerLazyLets
+import Bootstrap::Lower::Ast::Regexes
+import Bootstrap::Lower::Ast::SimpleClasses
+import Bootstrap::Lower::Ast::Strings
+import Bootstrap::Lower::Ast::TailLoop
+import Bootstrap::Lower::Ast::Unions
+import Bootstrap::Parse::Literals
+import Bootstrap::Parse::Parser
+import Bootstrap::Parse::Tokenizer
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CheckTypes
+import Bootstrap::Types::Conversions
 
-import System::IO
+fun _dumpTokens(ts: List<Token>, out: String): String
+  ret fold(ts, out, (a, x) => $"{a}{kindName(x.kind)}|{x.indent}|{x.line}|{x.col}|{x.text}\n")
 
-
-fun dumpTokens(ts: List<Token>, out) =>
-  fold(ts, out, (a, x) => a + kindName(x.kind) + "|"
-        + String(x.indent) + "|"
-        + String(x.line) + "|"
-        + String(x.col) + "|"
-        + x.text + "\n")
-
-fun tokensMode(text): (out: System::String, code: System::Int)
-  ret (dumpTokens(tokenize(text), ""), 0)
+fun _tokensMode(text: String): (out: String, code: Int)
+  ret (_dumpTokens(tokenize(text), ""), 0)
 
 # hash6 mode: each stdin line `file|line|col` prints its hash6 — diffed
 # against the Python LineRef.hash6 by tests/test_bootstrap_hash6.py.
-fun hash6Mode(text): (out: System::String, code: System::Int)
-  ret (hash6Lines(splitLines(text), ""), 0)
+fun _hash6Mode(text: String): (out: String, code: Int)
+  ret (_hash6Lines(splitLines(text), ""), 0)
 
-fun hash6Lines(lines: List<System::String>, out) =>
-  fold(lines, out, (a, x) => hash6Line(x, a))
+fun _hash6Lines(lines: List<String>, out: String): String
+  ret fold(lines, out, (a, x) => _hash6Line(x, a))
 
-fun hash6Line(line, out)
+fun _hash6Line(line: String, out: String): String
   let p1 = System::findByte(line, '|', 0)
   let p2 = p1 < 0 ? -1 : System::findByte(line, '|', p1 + 1)
   if p2 < 0
     ret out
-  let file = System::slice(line, 0, p1)
-  let ln = System::parseInt(System::slice(line, p1 + 1, p2))
-  let col = System::parseInt(System::slice(line, p2 + 1, System::length(line)))
+  let file = slice(line, 0, p1)
+  let ln = System::parseInt(slice(line, p1 + 1, p2))
+  let col = System::parseInt(slice(line, p2 + 1, length(line)))
   ret match(ln, col)
-    (a: System::Int, b: System::Int) => out + hash6(file, a, b) + "\n"
-    ()                               => out
+    (a: Int, b: Int) => $"{out}{hash6(file, a, b)}\n"
+    () => out
 
 # sha1 mode: each stdin line prints its sha1 hexdigest — diffed against
 # hashlib.sha1 by tests/test_bootstrap_sha1.py (irMangle's struct hashing).
-fun sha1Mode(text): (out: System::String, code: System::Int)
-  ret (sha1Lines(splitLines(text), ""), 0)
+fun _sha1Mode(text: String): (out: String, code: Int)
+  ret (_sha1Lines(splitLines(text), ""), 0)
 
 # Empty segments are skipped: splitLines yields a trailing one after the
 # final newline, which must not hash.
-fun sha1Lines(lines: List<System::String>, out) =>
-  fold(lines, out, (a, x) => length(x) == 0 ? a : a + sha1Hex(x) + "\n")
+fun _sha1Lines(lines: List<String>, out: String): String
+  ret fold(lines, out, (a, x) => length(x) == 0 ? a : $"{a}{sha1Hex(x)}\n")
 
 # toml mode: parse a manifest on stdin and print one normalised line per
 # entry — `key=v1,v2` — for diffing against Python's tomllib
 # (tests/test_bootstrap_toml.py). Errors print `error:<line>:<message>`.
-fun tomlMode(text): (out: String, code: Int) => match(parseToml(text))
-  (ok: TomlOk)   => (tomlDump(ok.entries, ""), 0)
-  (e: TomlErr)   => ("error:" + String(e.tomlLine) + ":" + e.tomlMessage + "\n", 1)
+fun _tomlMode(text: String): (out: String, code: Int)
+  ret match(parseToml(text))
+    (ok: TomlOk) => (_tomlDump(ok.entries, ""), 0)
+    (e: TomlErr) => ($"error:{e.tomlLine}:{e.tomlMessage}\n", 1)
 
-fun tomlDump(es: List<TomlEntry>, out: String) =>
-  fold(es, out, (a, x) => a + x.key + "=" + join(x.values, ",") + "\n")
+fun _tomlDump(es: List<TomlEntry>, out: String): String
+  ret fold(es, out, (a, x) => $"{a}{x.key}={join(x.values, ",")}\n")
 
 # libs mode: print every library discoverable on YAFL_PATH, one per line as
 # `name|ns,ns|headers|statics`, sorted — diffed against
@@ -82,39 +117,39 @@ fun tomlDump(es: List<TomlEntry>, out: String) =>
 # No `text` parameter: this mode reads the FILESYSTEM, not stdin, and an
 # ignored parameter accepted for uniformity with the other modes is exactly the
 # shape a deleted use leaves behind.
-fun libsMode(): (out: String, code: Int) => match(discoverLibraries(searchPaths(List())))
-  (e: LibsErr) => ("error:" + e.libsWhy + "\n", 1)
-  (ok: LibsOk) => (libsDump(sortLibs(ok.libsFound), ""), 0)
+fun _libsMode(): (out: String, code: Int)
+  ret match(discoverLibraries(searchPaths(List())))
+    (e: LibsErr) => ($"error:{e.libsWhy}\n", 1)
+    (ok: LibsOk) => (_libsDump(_sortLibs(ok.libsFound), ""), 0)
 
-fun sortLibs(ls: List<Library>) => sortBy(ls, (a, b) =>
-                                     a.libManifest.libName < b.libManifest.libName)
+fun _sortLibs(ls: List<Library>): List<Library>
+  ret sortBy(ls, (a, b) => a.libManifest.libName < b.libManifest.libName)
 
-fun libsDump(ls: List<Library>, out: String) =>
-  fold(ls, out, (a, x) => a
-      + x.libManifest.libName + "|"
-      + join(x.libManifest.libNamespaces, ",") + "|"
-      + join(x.libManifest.libHeaders, ",") + "|"
-      + join(x.libManifest.libStaticLibs, ",") + "\n")
+fun _libsDump(ls: List<Library>, out: String): String
+  ret fold(
+      ls, out,
+      (a, x) =>
+          $"{a}{x.libManifest.libName}|{join(x.libManifest.libNamespaces, ",")}|{join(x.libManifest.libHeaders, ",")}|{join(x.libManifest.libStaticLibs, ",")}\n")
 
 # libsfor mode: parse the source on stdin and print which libraries its
 # imports would pull in, one name per line. This is the end-to-end check that
 # `import System::Test` RESOLVES — the capability the port lacked entirely.
-fun libsForMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
-  (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
-                           + ": " + f.msg + "\n", 1)
-  (stmts: List<PStmt>) => libsForStmts(stmts)
+fun _libsForMode(text: String): (out: String, code: Int)
+  ret match(parseProgram(text, "x"))
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (stmts: List<PStmt>) => _libsForStmts(stmts)
 
-fun libsForStmts(stmts: List<PStmt>): (out: String, code: Int)
+fun _libsForStmts(stmts: List<PStmt>): (out: String, code: Int)
   ret match(discoverLibraries(searchPaths(List())))
-    (e: LibsErr) => ("error:" + e.libsWhy + "\n", 1)
+    (e: LibsErr) => ($"error:{e.libsWhy}\n", 1)
     (ok: LibsOk) => match(namespaceIndex(ok.libsFound))
-      (why: String)        => ("error:" + why + "\n", 1)
-      (idx: List<NsEntry>) => libsForIndex(stmts, idx)
+      (why: String) => ($"error:{why}\n", 1)
+      (idx: List<NsEntry>) => _libsForIndex(stmts, idx)
 
-fun libsForIndex(stmts: List<PStmt>, idx: List<NsEntry>): (out: String, code: Int)
-  ret match(libsFrontier(stmts, idx, List(), List()))
-    (why: String)         => ("error:" + why + "\n", 1)
-    (found: List<Library>) => (libsDump(sortLibs(found), ""), 0)
+fun _libsForIndex(stmts: List<PStmt>, idx: List<NsEntry>): (out: String, code: Int)
+  ret match(_libsFrontier(stmts, idx, List(), List()))
+    (why: String) => ($"error:{why}\n", 1)
+    (found: List<Library>) => (_libsDump(_sortLibs(found), ""), 0)
 
 # The worklist is a FIXPOINT, not one round: a library the program imports may
 # itself import a third, so what was just loaded becomes the next frontier.
@@ -125,54 +160,49 @@ fun libsForIndex(stmts: List<PStmt>, idx: List<NsEntry>): (out: String, code: In
 #
 # NOT [tail]: the recursion sits under a ternary and then a match, and the
 # depth is a library DEPENDENCY CHAIN — a handful of frames, not a data walk.
-fun libsFrontier(frontier: List<PStmt>, idx: List<NsEntry>,
-                        already: List<String>,
-                        found: List<Library>): List<Library>|String
-  let step = loadReferenced(idx,
-                            candidateNamespaces(declaredImports(frontier),
-                                                qualifiedRefs(frontier)),
-                            already)
-  ret isEmpty(step.stepLibs)
-    ? found
-    : match(parseLibraries(step.stepLibs, List()))
-      (pe: LoadErrors)          => printedDiagnostics(pe.peErrs)
-      (next: List<List<PStmt>>) => libsFrontier(flatMap(next, (l) => l), idx,
-          concat(already, map(step.stepLibs, (l) => l.libRoot)),
-          concat(found, step.stepLibs))
+fun _libsFrontier(frontier: List<PStmt>, idx: List<NsEntry>, already: List<String>,
+    found: List<Library>): List<Library>|String
+  let step = loadReferenced(idx, candidateNamespaces(declaredImports(frontier), qualifiedRefs(frontier)), already)
+  ret isEmpty(step.stepLibs) ? found
+      : match(parseLibraries(step.stepLibs, List()))
+        (pe: LoadErrors) => printedDiagnostics(pe.peErrs)
+        (next: List<List<PStmt>>) => _libsFrontier(
+            flatMap(next, (l) => l), idx, concat(already, map(step.stepLibs, (l) => l.libRoot)),
+            concat(found, step.stepLibs))
 
 # The imports of a parsed program are NOT PsImport statements: fixupProgram
 # consumes them and ATTACHES each block's group to the named statements of that
 # block, so a scan of the top-level list finds none. `stmtImports` is the
 # accessor, and reading it here is what compiler.py's `_candidate_namespaces`
 # does with `st.imports.imports`.
-fun declaredImports(stmts: List<PStmt>) => importsOfStmts(stmts, List())
+fun declaredImports(stmts: List<PStmt>): List<String>
+  ret _importsOfStmts(stmts, List())
 
-fun importsOfStmts(ss: List<PStmt>, acc: List<String>) =>
-  fold(ss, acc, (a, x) => importPaths(stmtImports(x), a))
+fun _importsOfStmts(ss: List<PStmt>, acc: List<String>): List<String>
+  ret fold(ss, acc, (a, x) => importPaths(stmtImports(x), a))
 
-fun unescMode(text): (out: String, code: Int)
-  ret (unescDump(splitLines(text), ""), 0)
+fun _unescMode(text: String): (out: String, code: Int)
+  ret (_unescDump(splitLines(text), ""), 0)
 
-fun unescDump(lines: List<String>, out) =>
-  fold(lines, out, (a, x) => unescLine(x, a))
+fun _unescDump(lines: List<String>, out: String): String
+  ret fold(lines, out, (a, x) => _unescLine(x, a))
 
-fun unescLine(line, out)
-  let u = unescape(line)
-  ret out + "in=" + String(length(line))
-              + " out=" + String(length(u.uText)) + " err=" + u.uErr + " val=" + u.uText + "\n"
+fun _unescLine(line: String, out: String): String
+  let u = unescapeString(line)
+  ret $"{out}in={length(line)} out={length(u.uText)} err={u.uErr} val={u.uText}\n"
 
 # specs mode: each stdin line is a spec-algebra case; the answer is printed
 # for diffing against the Python typespec (tests/test_bootstrap_specs.py).
 #   uid <spec>
 #   merge <spec> ;; <spec>
 #   bind <declared-entries> <supplied-names>
-fun specsMode(text): (out: String, code: Int)
-  ret (specLines(splitLines(text), ""), 0)
+fun _specsMode(text: String): (out: String, code: Int)
+  ret (_specLines(splitLines(text), ""), 0)
 
-fun specLines(lines: List<String>, out) =>
-  fold(lines, out, (a, x) => specLine(x, a))
+fun _specLines(lines: List<String>, out: String): String
+  ret fold(lines, out, (a, x) => _specLine(x, a))
 
-fun specLine(line, out)
+fun _specLine(line: String, out: String): String
   if line == ""
     ret out
   let sp = findByte(line, ' ', 0)
@@ -180,72 +210,73 @@ fun specLine(line, out)
     ret out
   let op = slice(line, 0, sp)
   let rest = slice(line, sp + 1, length(line))
-  ret out + evalCase(op, rest) + "\n"
+  ret $"{out}{_evalCase(op, rest)}\n"
 
-fun evalCase(op, rest)
+fun _evalCase(op: String, rest: String): String
   if op == "uid"
-    ret parseSpecText(rest) |> uidOf
+    ret parseSpecText(rest) |> _uidOf
   if op == "bind"
-    ret bindCase(rest)
+    ret _bindCase(rest)
   if op == "merge"
-    ret mergeCase(rest)
+    ret _mergeCase(rest)
   ret "?"
 
-fun uidOf(r: Spec|None) => match(r)
-  (s2: Spec) => uid(s2) == "" ? "-" : uid(s2)
-  ()         => "!"
+fun _uidOf(r: Spec|None): String
+  ret match(r)
+    (s2: Spec) => uid(s2) == "" ? "-" : uid(s2)
+    () => "!"
 
 # merge L ;; R — the result's uid ("NONE" when nothing merges) and whether
 # any contradiction came back. No program, so no placeholder is in scope and
 # nothing is bindable.
-fun mergeCase(rest)
+fun _mergeCase(rest: String): String
   let bar = indexOf(rest, " ;; ", 0)
   if bar < 0
     ret "!"
   let a = parseSpecText(slice(rest, 0, bar))
   let b = parseSpecText(slice(rest, bar + 4, length(rest)))
-  let m = mergeSpecs(a, b, List<MBind>(), emptyResolver())
+  let m = mergeSpecs(a, b, List<MBind>(), emptyResolver)
   let res = match(m.moSpec)
     (sp: Spec) => uid(sp) == "" ? "-" : uid(sp)
-    ()         => "NONE"
+    () => "NONE"
   ret res + (isEmpty(m.moErrs) ? "|ok" : "|err")
 
-fun bindCase(rest)
+fun _bindCase(rest: String): String
   let bar = indexOf(rest, " ;; ", 0)
   if bar < 0
     ret "!"
   let decl = parseEntriesText(slice(rest, 0, bar))
-  let sup = splitNames(slice(rest, bar + 4, length(rest)))
+  let sup = _splitNames(slice(rest, bar + 4, length(rest)))
   ret match(bindTupleEntries(decl, sup))
-    (b2: List<Int>) => joinInts(b2, "")
-    ()              => "NONE"
+    (b2: List<Int>) => _joinInts(b2, "")
+    () => "NONE"
 
-fun joinInts(is: List<Int>, acc) =>
-  fold(is, acc, (a, x) => a + (a == "" ? "" : ",") + String(x))
-    |> (r) => r == "" ? "()" : r
+fun _joinInts(is: List<Int>, acc: String): String
+  ret fold(is, acc, (a, x) => a + (a == "" ? "" : ",") + String(x)) |> (r) => r == "" ? "()" : r
 
-fun splitNames(s) => map(split(s, ","), (n) => n == "_" ? "" : n)
+fun _splitNames(s: String): List<String>
+  ret map(split(s, ","), (n) => n == "_" ? "" : n)
 
 # resolve mode: parse the source on stdin, build the statement index, then
 # answer the queries that follow a "?" line — `data <name>` / `type <name>` —
 # printing `count|scope|uniquename,...` for diffing against pyast/resolver.py.
-fun resolveMode(text): (out: String, code: Int)
+fun _resolveMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
   if cut < 0
     ret ("no query section\n", 1)
   let srcPart = slice(text, 0, cut + 1)
   let queries = slice(text, cut + 3, length(text))
   ret match(parseProgram(srcPart, "x"))
-    (f: PFail)           => ("parse error\n", 1)
-    (stmts: List<PStmt>) => (answerAll(buildStatements(stmts),
-                                       splitLines(queries)), 0)
+    (f: PFail) => ("parse error\n", 1)
+    (stmts: List<PStmt>) => (_answerAll(buildStatements(stmts), splitLines(queries)), 0)
 
-fun answerAll(idx, qs): String => answerLoop(idx, qs, "")
+fun _answerAll(idx: Statements, qs: List<String>): String
+  ret _answerLoop(idx, qs, "")
 
-fun answerLoop(idx, qs: List<String>, out) =>
-  fold(qs, out, (a, x) => answerOne(idx, x, a))
+fun _answerLoop(idx: Statements, qs: List<String>, out: String): String
+  ret fold(qs, out, (a, x) => _answerOne(idx, x, a))
 
-fun answerOne(idx, q, out)
+fun _answerOne(idx: Statements, q: String, out: String): String
   if q == ""
     ret out
   let sp = findByte(q, ' ', 0)
@@ -257,34 +288,33 @@ fun answerOne(idx, q, out)
   # asks the breaker or derived-equality analysis.
   let r = RRoot((root) => false, (name) => false, idx)
   let bag = kind == "type" ? findType(r, name) : findData(r, name)
-  ret out + foundLine(bag.bItems, 0, "") + "\n"
+  ret $"{out}{_foundLine(bag.bItems, 0, "")}\n"
 
 # Count and names from ONE walk (the no-length ruling: the count rides the
 # traversal that already exists for the names).
-fun foundLine(fs: List<Found>, n, acc) =>
-  fold(fs, (n = n, acc = acc),
-       (st, x) => (n = st.n + 1, acc = st.acc + (st.acc == "" ? "" : ",") + x.fName))
-    |> (r) => String(r.n) + "|" + r.acc
+fun _foundLine(fs: List<Found>, n: Int, acc: String): String
+  ret fold(fs, (n = n, acc = acc), (st, x) => (n = st.n + 1, acc = st.acc + (st.acc == "" ? "" : ",") + x.fName))
+      |> (r) => $"{r.n}|{r.acc}"
 
-fun convertMode(text): (out: String, code: Int)
+fun _convertMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
   if cut < 0
     ret ("no query section\n", 1)
   let srcPart = slice(text, 0, cut + 1)
   let cases = slice(text, cut + 3, length(text))
   ret match(parseProgram(srcPart, "x"))
-    (f: PFail)           => ("parse error\n", 1)
-    (stmts: List<PStmt>) => (convertAll(rootResolver(stmts),
-                                        splitLines(cases)), 0)
+    (f: PFail) => ("parse error\n", 1)
+    (stmts: List<PStmt>) => (_convertAll(rootResolver(stmts), splitLines(cases)), 0)
 
-fun convertAll(r, cs): String => convertLoop(r, cs, "")
+fun _convertAll(r: Resolver, cs: List<String>): String
+  ret _convertLoop(r, cs, "")
 
-fun convertLoop(r, cs: List<String>, out) =>
-  fold(cs, out, (a, x) => convertOne(r, x, a))
+fun _convertLoop(r: Resolver, cs: List<String>, out: String): String
+  ret fold(cs, out, (a, x) => _convertOne(r, x, a))
 
 # `SOURCE ;; TARGET` → Y when representing the source value as the target needs
 # a representation change, N when it does not.
-fun convertOne(r, c, out)
+fun _convertOne(r: Resolver, c: String, out: String): String
   if c == ""
     ret out
   let bar = indexOf(c, " ;; ", 0)
@@ -292,25 +322,25 @@ fun convertOne(r, c, out)
     ret out
   let a = parseSpecText(slice(c, 0, bar))
   let b = parseSpecText(slice(c, bar + 4, length(c)))
-  ret out + (needsConversion(r, a, b) ? "Y" : "N") + "\n"
+  ret $"{out}{needsConversion(r, a, b) ? "Y" : "N"}\n"
 
-fun assignMode(text): (out: String, code: Int)
+fun _assignMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
   if cut < 0
     ret ("no query section\n", 1)
   let srcPart = slice(text, 0, cut + 1)
   let cases = slice(text, cut + 3, length(text))
   ret match(parseProgram(srcPart, "x"))
-    (f: PFail)           => ("parse error\n", 1)
-    (stmts: List<PStmt>) => (assignAll(rootResolver(stmts),
-                                       splitLines(cases)), 0)
+    (f: PFail) => ("parse error\n", 1)
+    (stmts: List<PStmt>) => (_assignAll(rootResolver(stmts), splitLines(cases)), 0)
 
-fun assignAll(r, cs): String => assignLoop(r, cs, "")
+fun _assignAll(r: Resolver, cs: List<String>): String
+  ret _assignLoop(r, cs, "")
 
-fun assignLoop(r, cs: List<String>, out) =>
-  fold(cs, out, (a, x) => assignOne(r, x, a))
+fun _assignLoop(r: Resolver, cs: List<String>, out: String): String
+  ret fold(cs, out, (a, x) => _assignOne(r, x, a))
 
-fun assignOne(r, c, out)
+fun _assignOne(r: Resolver, c: String, out: String): String
   if c == ""
     ret out
   let bar = indexOf(c, " ;; ", 0)
@@ -318,56 +348,61 @@ fun assignOne(r, c, out)
     ret out
   let a = parseSpecText(slice(c, 0, bar))
   let b = parseSpecText(slice(c, bar + 4, length(c)))
-  ret out + assignAnswer(r, a, b) + "\n"
+  ret $"{out}{_assignAnswer(r, a, b)}\n"
 
 # The three-valued answer, spelled T / F / ? — `?` is UNDECIDED, and the
 # contract cares about it as much as about T and F.
-fun assignAnswer(r, a: Spec|None, b: Spec|None) => match(a, b)
-  (sa: Spec, sb2: Spec) => triStr(assignableEq(r, sa, sb2))
-  ()                    => "!"
+fun _assignAnswer(r: Resolver, a: Spec|None, b: Spec|None): String
+  ret match(a, b)
+    (sa: Spec, sb2: Spec) => _triStr(assignableEq(r, sa, sb2))
+    () => "!"
 
-fun triStr(x: Tri) => match(x)
-  (b: Bool) => b ? "T" : "F"
-  ()        => "?"
+fun _triStr(x: Tri): String
+  ret match(x)
+    (b: Bool) => b ? "T" : "F"
+    () => "?"
 
 # converge mode: run the compile fixpoint, then dump the CONVERGED tree. The
 # same dump the `ast` mode emits, so the contract is a straight diff against the
 # Python compiler's converged AST — the whole of inference, checked at once.
-fun convergeMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
-  (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
-                           + ": " + f.msg + "\n", 1)
-  (stmts: List<PStmt>) => convergeDump(converge(stmts))
+fun _convergeMode(text: String): (out: String, code: Int)
+  ret match(parseProgram(text, "x"))
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (stmts: List<PStmt>) => _convergeDump(converge(stmts))
 
-fun convergeDump(c): (out: String, code: Int) => match(c)
-  (ok: CvOk)       => (dumpProgram(ok.cvStatements), 0)
-  (d: CvDiverged)  => (printedDiagnostics(d.cvErrs), 2)
+fun _convergeDump(c: Converged): (out: String, code: Int)
+  ret match(c)
+    (ok: CvOk) => (dumpProgram(ok.cvStatements), 0)
+    (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
 # passes mode: just the pass COUNT, so the contract can pin that the port takes
 # the same number of iterations to settle as Python does.
-fun passesMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
-  (f: PFail)           => ("parse error\n", 1)
-  (stmts: List<PStmt>) => match(converge(stmts))
-    (ok: CvOk)      => (String(ok.cvPasses) + "\n", 0)
-    (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
+fun _passesMode(text: String): (out: String, code: Int)
+  ret match(parseProgram(text, "x"))
+    (f: PFail) => ("parse error\n", 1)
+    (stmts: List<PStmt>) => match(converge(stmts))
+      (ok: CvOk) => ($"{ok.cvPasses}\n", 0)
+      (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
 # check mode: parse, converge, run the post-convergence diagnostic phases and
 # print sorted(set(errors)) — the check contract diffs this byte for byte.
-fun checkMode(text, enabledWarnings: Set<String>): (out: String, code: Int) => match(parseProgram(text, "x"))
-  (f: PFail)           => ("parse error\n", 1)
-  (stmts: List<PStmt>) => match(converge(stmts))
-    (ok: CvOk)      => (checkOutput(ok.cvStatements, enabledWarnings), 0)
-    (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
+fun _checkMode(text: String, enabledWarnings: Set<String>): (out: String, code: Int)
+  ret match(parseProgram(text, "x"))
+    (f: PFail) => ("parse error\n", 1)
+    (stmts: List<PStmt>) => match(converge(stmts))
+      (ok: CvOk) => (_checkOutput(ok.cvStatements, enabledWarnings), 0)
+      (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
 # Mirrors the driver order exactly: converge → lambda_globals → drops (ONE
 # re-convergence when it inserted) → diagnostics → linearity.
-fun checkOutput(stmts0: List<PStmt>, enabledWarnings: Set<String>): String
+fun _checkOutput(stmts0: List<PStmt>, enabledWarnings: Set<String>): String
   let lowered = lowerLambdaGlobals(stmts0)
   let d0 = insertDrops(lowered, rootResolver(lowered))
-  ret match(d0.dsChanged ? converge(d0.dsStmts) : CvOk(d0.dsStmts, 0))
-    (ok: CvOk)      => checkedOutput(ok.cvStatements, enabledWarnings)
+  ret match(d0.changed ? converge(d0.statements) : CvOk(d0.statements, 0))
+    (ok: CvOk) => _checkedOutput(ok.cvStatements, enabledWarnings)
     (dv: CvDiverged) => printedDiagnostics(dv.cvErrs)
 
-fun checkedOutput(stmts, enabledWarnings: Set<String>): String
+fun _checkedOutput(stmts: List<PStmt>, enabledWarnings: Set<String>): String
   let r = rootResolver(stmts)
   let d = collectDiagnostics(stmts, r, enabledWarnings, true)
   if !isEmpty(d.dFails)
@@ -382,43 +417,42 @@ fun checkedOutput(stmts, enabledWarnings: Set<String>): String
 # unresolved-generic-call guard — then dumps the monomorphised tree. Errors
 # from either generics phase print as sorted(set(errors)) instead, so the
 # polymorphic-recursion messages are pinned by the same contract.
-fun genericsMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
-  (f: PFail)           => ("parse error\n", 1)
-  (stmts: List<PStmt>) => match(converge(stmts))
-    (ok: CvOk)      => genericsOutput(ok.cvStatements)
-    (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
+fun _genericsMode(text: String): (out: String, code: Int)
+  ret match(parseProgram(text, "x"))
+    (f: PFail) => ("parse error\n", 1)
+    (stmts: List<PStmt>) => match(converge(stmts))
+      (ok: CvOk) => _genericsOutput(ok.cvStatements)
+      (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
-fun genericsOutput(stmts0: List<PStmt>): (out: String, code: Int)
+fun _genericsOutput(stmts0: List<PStmt>): (out: String, code: Int)
   let lowered = lowerLambdaGlobals(stmts0)
   let d0 = insertDrops(lowered, rootResolver(lowered))
-  ret match(d0.dsChanged ? converge(d0.dsStmts) : CvOk(d0.dsStmts, 0))
-    (ok: CvOk)       => genericsDump(ok.cvStatements)
+  ret match(d0.changed ? converge(d0.statements) : CvOk(d0.statements, 0))
+    (ok: CvOk) => _genericsDump(ok.cvStatements)
     (dv: CvDiverged) => (printedDiagnostics(dv.cvErrs), 2)
 
-fun genericsDump(stmts0: List<PStmt>): (out: String, code: Int)
+fun _genericsDump(stmts0: List<PStmt>): (out: String, code: Int)
   # [hashed] split, mirroring compiler.py's order — this chain is SEPARATE
   # from postmonoRes3 and must mirror it.
   let lh = lowerHashed(stmts0)
-  if !isEmpty(lh.lhErrs)
-    ret (printedDiagnostics(lh.lhErrs), 0)
-  ret match(lh.lhChanged ? converge(lh.lhStmts) : CvOk(lh.lhStmts, 0))
-    (ok: CvOk)       => genericsDumpB(ok.cvStatements)
+  if !isEmpty(lh.errors)
+    ret (printedDiagnostics(lh.errors), 0)
+  ret match(lh.changed ? converge(lh.statements) : CvOk(lh.statements, 0))
+    (ok: CvOk) => _genericsDumpB(ok.cvStatements)
     (dv: CvDiverged) => (printedDiagnostics(dv.cvErrs), 2)
 
-fun genericsDumpB(stmts0: List<PStmt>): (out: String, code: Int)
+fun _genericsDumpB(stmts0: List<PStmt>): (out: String, code: Int)
   let li = lowerTraitInstances(stmts0)
-  ret match(li.liChanged ? converge(li.liStmts) : CvOk(li.liStmts, 0))
-    (ok: CvOk)       => genericsDump2(ok.cvStatements)
+  ret match(li.changed ? converge(li.statements) : CvOk(li.statements, 0))
+    (ok: CvOk) => _genericsDump2(ok.cvStatements)
     (dv: CvDiverged) => (printedDiagnostics(dv.cvErrs), 2)
 
-fun genericsDump2(stmts): (out: String, code: Int)
+fun _genericsDump2(stmts: List<PStmt>): (out: String, code: Int)
   let it = convertGenericToConcrete(eraseFieldNames(stmts))
-  if !isEmpty(it.giErrs)
-    ret (printedDiagnostics(it.giErrs), 0)
-  let unresolved = reportUnresolvedGenericCalls(it.giStmts)
-  ret isEmpty(unresolved)
-    ? (dumpProgram(it.giStmts), 0)
-    : (printedDiagnostics(unresolved), 0)
+  if !isEmpty(it.errors)
+    ret (printedDiagnostics(it.errors), 0)
+  let unresolved = reportUnresolvedGenericCalls(it.statements)
+  ret isEmpty(unresolved) ? (dumpProgram(it.statements), 0) : (printedDiagnostics(unresolved), 0)
 
 # postmono mode: the generics pipeline, then the post-monomorphisation
 # re-convergence (each freshly-instantiated body places its own conversions
@@ -444,198 +478,202 @@ class [final] GatedResult(grRes: PmRes, grWarns: Set<PErr>)
 # parseMulti, not parseProgram: a `#FILE#`-marked stream parses per part in
 # canonical (name-sorted) order, as compiler.py's __tokenize_and_parse does. A
 # plain single file is unchanged (parseMulti falls back to one-part parse).
-fun postmonoRes(text): PmRes => match(parseMulti(text))
-  (stmts: List<PStmt>) => match(converge(stmts))
-    (ok: CvOk)      => postmonoRes2(ok.cvStatements)
-    (d: CvDiverged) => PmText(printedDiagnostics(d.cvErrs), 2)
-  ()                   => PmText("parse error\n", 1)
+fun _postmonoRes(text: String): PmRes
+  ret match(_parseMulti(text))
+    (stmts: List<PStmt>) => match(converge(stmts))
+      (ok: CvOk) => _postmonoRes2(ok.cvStatements)
+      (d: CvDiverged) => PmText(printedDiagnostics(d.cvErrs), 2)
+    () => PmText("parse error\n", 1)
 
 # Dump-mode telescoping only: never runs the check phase, so it never needs
 # warnings carried forward. The compile path goes through `analyse` instead,
 # which runs the checks and returns their diagnostics as data.
-fun postmonoRes2(stmts0: List<PStmt>): PmRes
+fun _postmonoRes2(stmts0: List<PStmt>): PmRes
   let lowered = lowerLambdaGlobals(stmts0)
   let d0 = insertDrops(lowered, rootResolver(lowered))
-  ret match(d0.dsChanged ? converge(d0.dsStmts) : CvOk(d0.dsStmts, 0))
-    (ok: CvOk)       => postmonoRes3(ok.cvStatements)
+  ret match(d0.changed ? converge(d0.statements) : CvOk(d0.statements, 0))
+    (ok: CvOk) => _postmonoRes3(ok.cvStatements)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
-fun postmonoRes3(stmts0: List<PStmt>): PmRes
+fun _postmonoRes3(stmts0: List<PStmt>): PmRes
   # [hashed] split — needs converged types, and precedes monomorphisation so
   # generic callers monomorphise against the WRAPPER (compiler.py's order).
   let lh = lowerHashed(stmts0)
-  if !isEmpty(lh.lhErrs)
-    ret PmText(printedDiagnostics(lh.lhErrs), 0)
-  ret match(lh.lhChanged ? converge(lh.lhStmts) : CvOk(lh.lhStmts, 0))
-    (ok: CvOk)       => postmonoRes3b(ok.cvStatements)
+  if !isEmpty(lh.errors)
+    ret PmText(printedDiagnostics(lh.errors), 0)
+  ret match(lh.changed ? converge(lh.statements) : CvOk(lh.statements, 0))
+    (ok: CvOk) => _postmonoRes3b(ok.cvStatements)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
-fun postmonoRes3b(stmts0: List<PStmt>): PmRes
+fun _postmonoRes3b(stmts0: List<PStmt>): PmRes
   let li = lowerTraitInstances(stmts0)
-  ret match(li.liChanged ? converge(li.liStmts) : CvOk(li.liStmts, 0))
-    (ok: CvOk)       => postmonoRes4(ok.cvStatements)
+  ret match(li.changed ? converge(li.statements) : CvOk(li.statements, 0))
+    (ok: CvOk) => _postmonoRes4(ok.cvStatements)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
-fun postmonoRes4(stmts): PmRes
+fun _postmonoRes4(stmts: List<PStmt>): PmRes
   let it = convertGenericToConcrete(eraseFieldNames(stmts))
-  if !isEmpty(it.giErrs)
-    ret PmText(printedDiagnostics(it.giErrs), 0)
-  let unresolved = reportUnresolvedGenericCalls(it.giStmts)
+  if !isEmpty(it.errors)
+    ret PmText(printedDiagnostics(it.errors), 0)
+  let unresolved = reportUnresolvedGenericCalls(it.statements)
   if !isEmpty(unresolved)
     ret PmText(printedDiagnostics(unresolved), 0)
   # Same guard for TRAIT scope, at the same point compiler.py has it: a
   # constraint that found no single provider is a compile error naming the
   # constraint, never a codegen crash naming one of its methods.
-  let undischarged = reportUndischargedTraits(it.giStmts)
+  let undischarged = reportUndischargedTraits(it.statements)
   if !isEmpty(undischarged)
     ret PmText(printedDiagnostics(undischarged), 0)
-  ret match(converge(it.giStmts))
-    (ok: CvOk)       => markComplexEnums(ok.cvStatements)
-      |> (stmts, errs) => isEmpty(errs)
-        ? PmOk(inlineConstants(stmts))
-        : PmText(printedDiagnostics(errs), 1)
+  ret match(converge(it.statements))
+    (ok: CvOk) => markComplexEnums(ok.cvStatements)
+        |> (stmts, errs) => isEmpty(errs) ? PmOk(inlineConstants(stmts)) : PmText(printedDiagnostics(errs), 1)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
-fun postmonoMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => (dumpProgram(ok.pmStmts), 0)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
+fun _postmonoMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => (dumpProgram(ok.pmStmts), 0)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
 
 # tail mode: postmono, then lambda_lift → hoist_nested → tail_loop — the
 # driver's exact order (compiler.py:602-611). Tail errors print as
 # sorted(set(errors)).
-fun tailMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => tailStageDump(ok.pmStmts)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
+fun _tailMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => _tailStageDump(ok.pmStmts)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun tailStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  ret isEmpty(tl.tlErrs)
-    ? (dumpProgram(tl.tlStmts), 0)
-    : (printedDiagnostics(tl.tlErrs), 0)
+fun _tailStageDump(stmts: List<PStmt>): (out: String, code: Int)
+  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+  ret isEmpty(tl.errors) ? (dumpProgram(tl.statements), 0) : (printedDiagnostics(tl.errors), 0)
 
 # inline mode: the tail pipeline, then the AST inliner to fixpoint — the
 # driver's compiler.py:612 (optimisation level does not affect this pass;
 # the contract pins -O1, the bootstrap's own build level).
-fun inlineMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => inlineStageDump(ok.pmStmts)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
+fun _inlineMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => _inlineStageDump(ok.pmStmts)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun inlineStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  ret isEmpty(tl.tlErrs)
-    ? (dumpProgram(inlineAst(tl.tlStmts)), 0)
-    : (printedDiagnostics(tl.tlErrs), 0)
+fun _inlineStageDump(stmts: List<PStmt>): (out: String, code: Int)
+  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+  ret isEmpty(tl.errors) ? (dumpProgram(inlineAst(tl.statements)), 0) : (printedDiagnostics(tl.errors), 0)
 
 # literals mode: inline, then string and bigint literal hoisting — the
 # driver's compiler.py:613-614.
-fun literalsMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => literalsStageDump(ok.pmStmts)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
+fun _literalsMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => _literalsStageDump(ok.pmStmts)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun literalsStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  ret isEmpty(tl.tlErrs)
-    ? (dumpProgram(fixGlobalIntegers(fixGlobalStrings(
-                     inlineAst(tl.tlStmts)))), 0)
-    : (printedDiagnostics(tl.tlErrs), 0)
+fun _literalsStageDump(stmts: List<PStmt>): (out: String, code: Int)
+  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+  ret isEmpty(tl.errors) ? (tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers |> dumpProgram, 0)
+      : (printedDiagnostics(tl.errors), 0)
 
 # lazy mode: literals, then the [lazy] forward-ref check (errors print
 # sorted) and the deferred-init lowering — driver compiler.py:618-624.
-fun lazyMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => lazyStageDump(ok.pmStmts)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
+fun _lazyMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => _lazyStageDump(ok.pmStmts)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun lazyStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
+fun _lazyStageDump(stmts: List<PStmt>): (out: String, code: Int)
+  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
   let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd)
-    ? (dumpProgram(lowerLazyLets(lowered)), 0)
-    : (printedDiagnostics(fwd), 0)
+  ret isEmpty(fwd) ? (dumpProgram(lowerLazyLets(lowered)), 0) : (printedDiagnostics(fwd), 0)
 
 # lambdas mode: lazy, then closure conversion — every LambdaExpression
 # becomes a top-level function (or a [final] closure class + constructor call
 # when it captures) — driver compiler.py:625.
-fun lambdasMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => lambdasStageDump(ok.pmStmts)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
+fun _lambdasMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => _lambdasStageDump(ok.pmStmts)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun lambdasStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
+fun _lambdasStageDump(stmts: List<PStmt>): (out: String, code: Int)
+  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
   let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd)
-    ? (dumpProgram(convertLambdasToFunctions(lowerLazyLets(lowered))), 0)
-    : (printedDiagnostics(fwd), 0)
+  ret isEmpty(fwd) ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> dumpProgram, 0)
+      : (printedDiagnostics(fwd), 0)
 
 # simple mode: lambdas, then flat-struct lowering — qualifying classes become
 # bare tuples + free functions — driver compiler.py:626.
-fun simpleMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => simpleStageDump(ok.pmStmts)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
+fun _simpleMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => _simpleStageDump(ok.pmStmts)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun simpleStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
+fun _simpleStageDump(stmts: List<PStmt>): (out: String, code: Int)
+  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
+  let fwd = checkLazyForwardRefs(lowered)
+  ret isEmpty(fwd) ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> lowerSimpleClasses |> dumpProgram, 0)
+      : (printedDiagnostics(fwd), 0)
+
+fun _exitsMode(text: String): (out: String, code: Int)
+  ret match(_postmonoRes(text))
+    (ok: PmOk) => _exitsStageDump(ok.pmStmts)
+    (tx: PmText) => (tx.pmOut, tx.pmCode)
+
+fun _exitsStageDump(stmts: List<PStmt>): (out: String, code: Int)
+  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+  if !isEmpty(tl.errors)
+    ret (printedDiagnostics(tl.errors), 0)
+  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
   let fwd = checkLazyForwardRefs(lowered)
   ret isEmpty(fwd)
-    ? (dumpProgram(lowerSimpleClasses(convertLambdasToFunctions(lowerLazyLets(lowered)))), 0)
-    : (printedDiagnostics(fwd), 0)
-
-fun exitsMode(text): (out: String, code: Int) => match(postmonoRes(text))
-  (ok: PmOk)   => exitsStageDump(ok.pmStmts)
-  (tx: PmText) => (tx.pmOut, tx.pmCode)
-
-fun exitsStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = lowerTailLoops(hoistNestedFunctions(liftCapturedCalls(stmts)))
-  if !isEmpty(tl.tlErrs)
-    ret (printedDiagnostics(tl.tlErrs), 0)
-  let lowered = fixGlobalIntegers(fixGlobalStrings(inlineAst(tl.tlStmts)))
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd)
-    ? (dumpProgram(assignBlockExits(lowerSimpleClasses(convertLambdasToFunctions(lowerLazyLets(lowered))))), 0)
-    : (printedDiagnostics(fwd), 0)
+      ? (
+          lowered
+              |> lowerLazyLets
+              |> convertLambdasToFunctions
+              |> lowerSimpleClasses
+              |> assignBlockExits
+              |> dumpProgram, 0)
+      : (printedDiagnostics(fwd), 0)
 
 # yafl.h is the runtime ABI baseline — the entrypoint references it — so it is
 # always included and loaded libraries append their own.
-fun baseHeaders() => prepend("yafl.h", List())
+fun _baseHeaders(): List<String>
+  ret prepend("yafl.h", List())
 
 # The pipeline over an assembled statement set — compile_project's
 # __iterate_and_compile — to C text, or the printed diagnostics.
 # `layers`: the program's statements, one list per library in dependency
 # order and the program's own last (#136; __iterate_and_compile).
-fun cModeConverge(layers: List<List<PStmt>>, owners: List<Owner>, optLevel, profile,
-                  headers: List<System::String>,
-                  enabledWarnings: Set<String>, inl: Bootstrap::Lower::Ir::OptimiserOpts): (outs: List<String>, code: Int, warns: String)
-  let gr = timed("compile", "converge+mono", () => convergeToPostmono(layers, owners, enabledWarnings))
+fun _cModeConverge(layers: List<List<PStmt>>, owners: List<Owner>, optLevel: Int, profile: Bool, headers: List<String>,
+    enabledWarnings: Set<String>, inl: OptimiserOptions): (outs: List<String>, code: Int, warns: String)
+  let gr = timed("compile", "converge+mono", () => _convergeToPostmono(layers, owners, enabledWarnings))
   let warnsText = printedDiagnostics(gr.grWarns)
   ret match(gr.grRes)
-    (ok: PmOk)   => cStage(ok.pmStmts, optLevel, profile, headers, inl)
-                    |> (outs, code) => (outs, code, warnsText)
-    (tx: PmText) => (prepend(tx.pmOut, List()), noProgramCode(tx.pmCode), warnsText)
+    (ok: PmOk) => _cStage(ok.pmStmts, optLevel, profile, headers, inl) |> (outs, code) => (outs, code, warnsText)
+    (tx: PmText) => (prepend(tx.pmOut, List()), _noProgramCode(tx.pmCode), warnsText)
 
 # Each layer converges on the root of the layers beneath it (#136;
 # __converge_layers): a library is settled before anything above it compiles,
 # and is never compiled again. Each layer's converged statements.
 fun [tail] convergeLayers(layers: List<List<PStmt>>, base: RRoot|None,
-                          acc: List<List<PStmt>>): List<List<PStmt>>|CvDiverged => match(head(layers))
-  (layer: List<PStmt>) => match(converge(layer, base))
-    (ok: CvOk)      => convergeLayers(dropOne(layers), rootResolver(ok.cvStatements, base),
-                                      append(acc, ok.cvStatements))
-    (d: CvDiverged) => d
-  ()                   => acc
+    acc: List<List<PStmt>>): List<List<PStmt>>|CvDiverged
+  ret match(head(layers))
+    (layer: List<PStmt>) => match(converge(layer, base))
+      (ok: CvOk) => convergeLayers(dropOne(layers), rootResolver(ok.cvStatements, base), append(acc, ok.cvStatements))
+      (d: CvDiverged) => d
+    () => acc
 
 # A compile that ends in diagnostics produced no program, so it fails whatever
 # code the stage dumps give the same text: they compare it with compiler.py's
 # stage helpers, which return diagnostics as the dump. main.py exits 1 for any
 # compile error.
-fun noProgramCode(code: Int) => code == 0 ? 1 : code
+fun _noProgramCode(code: Int): Int
+  ret code == 0 ? 1 : code
+
 
 # ── analysis ─────────────────────────────────────────────────────────────────
 # The front end on a program's layers, as data (#26): the converged program
@@ -650,20 +688,18 @@ enum Analysis
 # Regex literals are validated and interned BEFORE convergence (__iterate_and_compile):
 # the globals they become need typing like any other statement. Each layer's
 # globals join that layer (#26).
-fun analyse(layers: List<List<PStmt>>, owners: List<Owner>,
-            enabledWarnings: Set<String>): Analysis
+fun _analyse(layers: List<List<PStmt>>, owners: List<Owner>, enabledWarnings: Set<String>): Analysis
   let rx = fixGlobalRegexes(layers, map(owners, (o) => o.owLibrary))
-  if !isEmpty(rx.rlErrs)
-    ret AnFailed(rx.rlErrs, noErrs(), 1)
-  ret match(convergeLayers(rx.rlLayers, None, List()))
-    (converged: List<List<PStmt>>) => checkConverged(converged, owners, enabledWarnings)
-    (d: CvDiverged)                => AnFailed(d.cvErrs, noErrs(), 2)
+  if !isEmpty(rx.errors)
+    ret AnFailed(rx.errors, noErrs(), 1)
+  ret match(convergeLayers(rx.layers, None, List()))
+    (converged: List<List<PStmt>>) => _checkConverged(converged, owners, enabledWarnings)
+    (d: CvDiverged) => AnFailed(d.cvErrs, noErrs(), 2)
 
 # Rule 2 (#136): no orphan instances. On the converged layers, where every
 # instance's interface and types have resolved. Then the check phase, on all
 # of them at once.
-fun checkConverged(converged: List<List<PStmt>>, owners: List<Owner>,
-                   enabledWarnings: Set<String>): Analysis
+fun _checkConverged(converged: List<List<PStmt>>, owners: List<Owner>, enabledWarnings: Set<String>): Analysis
   let orphans = zipFold(owners, converged, Set<PErr>(), (acc, o, l) => union(acc, orphanErrors(o, l)))
   if !isEmpty(orphans)
     ret AnFailed(orphans, noErrs(), 1)
@@ -675,12 +711,11 @@ fun checkConverged(converged: List<List<PStmt>>, owners: List<Owner>,
 # again (the language server checks its libraries once and its program on
 # them). A compile has none. `wholeProgram`: whether the statements are one
 # program to build, which has exactly one main (collectDiagnostics).
-fun checkedLayer(stmts: List<PStmt>, base: RRoot|None, enabledWarnings: Set<String>,
-                 wholeProgram: Bool): Analysis
+fun checkedLayer(stmts: List<PStmt>, base: RRoot|None, enabledWarnings: Set<String>, wholeProgram: Bool): Analysis
   let lowered = lowerLambdaGlobals(stmts)
   let d0 = insertDrops(lowered, rootResolver(lowered, base))
-  ret match(d0.dsChanged ? converge(d0.dsStmts, base) : CvOk(d0.dsStmts, 0))
-    (ok: CvOk)       => checkedProgram(ok.cvStatements, base, enabledWarnings, wholeProgram)
+  ret match(d0.changed ? converge(d0.statements, base) : CvOk(d0.statements, 0))
+    (ok: CvOk) => _checkedProgram(ok.cvStatements, base, enabledWarnings, wholeProgram)
     (dv: CvDiverged) => AnFailed(dv.cvErrs, noErrs(), 2)
 
 # The CHECK PHASE, at compiler.py's exact position (after the drops
@@ -696,8 +731,7 @@ fun checkedLayer(stmts: List<PStmt>, base: RRoot|None, enabledWarnings: Set<Stri
 # System::nosuchname` compiled to C and exited 0 where Python printed "Failed
 # to resolve" and exited 1. Byte-identical output means nothing if the two
 # compilers disagree about which programs are legal.
-fun checkedProgram(stmts: List<PStmt>, base: RRoot|None, enabledWarnings: Set<String>,
-                   wholeProgram: Bool): Analysis
+fun _checkedProgram(stmts: List<PStmt>, base: RRoot|None, enabledWarnings: Set<String>, wholeProgram: Bool): Analysis
   let r = rootResolver(stmts, base)
   let d = collectDiagnostics(stmts, r, enabledWarnings, wholeProgram)
   if !isEmpty(d.dFails)
@@ -708,143 +742,145 @@ fun checkedProgram(stmts: List<PStmt>, base: RRoot|None, enabledWarnings: Set<St
   ret AnOk(stmts, d.dWarns)
 
 # The compile path: the analysis, then the rest of the pipeline on AnOk.
-fun convergeToPostmono(layers: List<List<PStmt>>, owners: List<Owner>,
-                       enabledWarnings: Set<String>): GatedResult => match(analyse(layers, owners, enabledWarnings))
-  (ok: AnOk)     => GatedResult(postmonoRes3(ok.anStmts), ok.anWarns)
-  (f: AnFailed)  => GatedResult(PmText(printedDiagnostics(f.anErrs), f.anCode), f.anWarns)
+fun _convergeToPostmono(layers: List<List<PStmt>>, owners: List<Owner>, enabledWarnings: Set<String>): GatedResult
+  ret match(_analyse(layers, owners, enabledWarnings))
+    (ok: AnOk) => GatedResult(_postmonoRes3(ok.anStmts), ok.anWarns)
+    (f: AnFailed) => GatedResult(PmText(printedDiagnostics(f.anErrs), f.anCode), f.anWarns)
 
 # Parts are parsed in CANONICAL ORDER — sorted by file name — so the emitted C
 # cannot depend on the order the caller happened to feed them in. Python
 # imposes the identical order (compiler.py __tokenize_and_parse); statement
 # order IS emission order, so without this the two compilers agree only by the
 # caller's good manners. Names are unique within a stream.
-fun parseMulti(text)
+fun _parseMulti(text: String): None|List<PStmt>
   if !startsWith(text, "#FILE# ")
-    ret parseSingle(text)
-  ret parseSorted(collectParts(text, 0, Dict()))
+    ret _parseSingle(text)
+  ret _parseSorted(_collectParts(text, 0, Dict()))
+
 
 # ── project mode: COMPILE WITH LIBRARIES ─────────────────────────────────────
 # The mirror of compiler.py `compile_project`: the USER's program, with every
 # library it references discovered on the search path, loaded and pruned to
 # the namespaces it reaches.
 
-fun projectMode(text, optLevel, profile,
-                enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String) => match(parseMulti(text))
-  (stmts: List<PStmt>) => projectCompile(stmts, optLevel, profile, enabledWarnings)
-  ()                   => (prepend("parse error\n", List()), 1, "")
+fun _projectMode(text: String, optLevel: Int, profile: Bool,
+    enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
+  ret match(_parseMulti(text))
+    (stmts: List<PStmt>) => _projectCompile(stmts, optLevel, profile, enabledWarnings)
+    () => (prepend("parse error\n", List()), 1, "")
 
-fun projectTestMode(text, optLevel, profile,
-                    enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String) => match(parseMulti(text))
-  (stmts: List<PStmt>) => testCompile(stmts, optLevel, profile, enabledWarnings)
-  ()                   => (prepend("parse error\n", List()), 1, "")
+fun _projectTestMode(text: String, optLevel: Int, profile: Bool,
+    enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
+  ret match(_parseMulti(text))
+    (stmts: List<PStmt>) => _testCompile(stmts, optLevel, profile, enabledWarnings)
+    () => (prepend("parse error\n", List()), 1, "")
 
-fun projectCompile(user, optLevel, profile,
-                   enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
-  ret projectBuild(user, List(), optLevel, profile, enabledWarnings, Bootstrap::Lower::Ir::optimiserDefaults)
-    |> (b) => (b.pbOuts, b.pbCode, b.pbWarns)
+fun _projectCompile(user: List<PStmt>, optLevel: Int, profile: Bool,
+    enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
+  ret projectBuild(user, List(), optLevel, profile, enabledWarnings, optimiserDefaults)
+      |> (b) => (b.pbOuts, b.pbCode, b.pbWarns)
 
 # compile_project's whole result: the C (or the printed diagnostics), the exit
 # code, the warnings, and the LinkSpec the caller links against — None when the
 # compile failed before the libraries were settled.
-class [final] ProjectBuild(pbOuts: List<String>, pbCode: Int, pbWarns: String,
-                           pbSpec: LinkSpec|None)
+class [final] ProjectBuild(pbOuts: List<String>, pbCode: Int, pbWarns: String, pbSpec: LinkSpec|None)
 
 # `extra` is compile_project's `lib_paths`: searched BEFORE YAFL_PATH.
-fun projectBuild(user, extra: List<String>, optLevel, profile,
-                 enabledWarnings: Set<String>, inl: Bootstrap::Lower::Ir::OptimiserOpts): ProjectBuild
-  ret match(timed("compile", "libraries", () => loadProject(user, extra)))
-    (why: String)      => ProjectBuild(list1("error:" + why + "\n"), 1, "", None)
-    (pe: LoadErrors)  => ProjectBuild(list1(printedDiagnostics(pe.peErrs)), 1, "", None)
+fun projectBuild(user: List<PStmt>, extra: List<String>, optLevel: Int, profile: Bool, enabledWarnings: Set<String>,
+    inl: OptimiserOptions): ProjectBuild
+  ret match(timed("compile", "libraries", () => _loadProject(user, extra)))
+    (why: String) => ProjectBuild(listOf($"error:{why}\n"), 1, "", None)
+    (pe: LoadErrors) => ProjectBuild(listOf(printedDiagnostics(pe.peErrs)), 1, "", None)
     (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
-      (why2: String)   => ProjectBuild(list1("error:" + why2 + "\n"), 1, "", None)
+      (why2: String) => ProjectBuild(listOf($"error:{why2}\n"), 1, "", None)
       (spec: LinkSpec) =>
-        # The libraries' layers, then the user's statements as the top one:
-        # statement order is emission order, so the libraries come first
-        # exactly as they do in compile_project.
-        cModeConverge(append(pr.plLayers, user), pr.plOwners, optLevel, profile,
-                      projectHeaders(spec), enabledWarnings, inl)
+          # The libraries' layers, then the user's statements as the top one:
+          # statement order is emission order, so the libraries come first
+          # exactly as they do in compile_project.
+          _cModeConverge(
+          append(pr.plLayers, user), pr.plOwners, optLevel, profile, _projectHeaders(spec), enabledWarnings, inl)
           |> (outs, code, warns) => ProjectBuild(outs, code, warns, spec)
 
 # ("yafl.h",) + tuple(h for h in link_spec.headers if h != "yafl.h") — yafl.h is
 # the ABI baseline and must lead, and must not appear twice if a manifest also
 # declares it (the shipped System library does).
-fun projectHeaders(spec: LinkSpec) => concat(baseHeaders(),
-                                             filter(spec.specHeaders, (h) => h != "yafl.h"))
+fun _projectHeaders(spec: LinkSpec): List<String>
+  ret concat(_baseHeaders(), filter(spec.specHeaders, (h) => h != "yafl.h"))
 
 # compile_project RETURNS the LinkSpec alongside the C — the caller needs the
 # `-I` directories and the archives to link, and for a `.yl` those only exist
 # once its native artefacts have been extracted. `project` writes C to stdout,
 # so the spec gets its own mode over the same input rather than being computed
 # and thrown away.
-fun linkSpecMode(text): (out: String, code: Int) => match(parseMulti(text))
-  (stmts: List<PStmt>) => linkSpecFor2(stmts)
-  ()                   => ("parse error\n", 1)
+fun _linkSpecMode(text: String): (out: String, code: Int)
+  ret match(_parseMulti(text))
+    (stmts: List<PStmt>) => _linkSpecFor2(stmts)
+    () => ("parse error\n", 1)
 
-fun linkSpecFor2(user: List<PStmt>): (out: String, code: Int) => match(loadProject(user, List()))
-  (why: String)     => ("error:" + why + "\n", 1)
-  (pe: LoadErrors) => (printedDiagnostics(pe.peErrs), 1)
-  (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
-    (why2: String)   => ("error:" + why2 + "\n", 1)
-    (spec: LinkSpec) => (
-        "headers=" + join(projectHeaders(spec), ",") + "\n"
-        + "includes=" + join(spec.specIncludeDirs, ",") + "\n"
-        + "statics=" + join(spec.specStaticLibs, ",") + "\n", 0)
+fun _linkSpecFor2(user: List<PStmt>): (out: String, code: Int)
+  ret match(_loadProject(user, List()))
+    (why: String) => ($"error:{why}\n", 1)
+    (pe: LoadErrors) => (printedDiagnostics(pe.peErrs), 1)
+    (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
+      (why2: String) => ($"error:{why2}\n", 1)
+      (spec: LinkSpec) => (
+          $"headers={join(_projectHeaders(spec), ",")}\nincludes={join(spec.specIncludeDirs, ",")}\nstatics={join(spec.specStaticLibs, ",")}\n",
+          0)
 
 # plLayers: each loaded library's statements, one list per library — in load
 # order from the worklist, in dependency order once loadProject has pruned and
 # layered them (#136).
 # plOwners: who declares each layer, once loadProject has layered them — the
 # libraries', then the program's for the layer the caller adds on top.
-class [final] ProjectLoad(plLayers: List<List<PStmt>>, plLibs: List<Library>,
-                          plOwners: List<Owner>)
+class [final] ProjectLoad(plLayers: List<List<PStmt>>, plLibs: List<Library>, plOwners: List<Owner>)
 
-fun loadProject(user: List<PStmt>, extra: List<String>): ProjectLoad|String|LoadErrors => match(availableLibraries(extra))
-  (e: LibsErr) => e.libsWhy
-  (ok: LibsOk) => match(namespaceIndex(ok.libsFound))
-    (why: String)        => why
-    (idx: List<NsEntry>) => isSystemMissing(user, idx)
-      ? systemMissing(extra)
-      : match(projectRounds(user, idx, List(), List(), List()))
-        (why2: String)      => why2
-        (pe: LoadErrors)   => pe
-        (pr: ProjectLoad)   => placedProject(pr, user, idx)
+fun _loadProject(user: List<PStmt>, extra: List<String>): ProjectLoad|String|LoadErrors
+  ret match(availableLibraries(extra))
+    (e: LibsErr) => e.libsWhy
+    (ok: LibsOk) => match(namespaceIndex(ok.libsFound))
+      (why: String) => why
+      (idx: List<NsEntry>) =>
+          _isSystemMissing(user, idx) ? _systemMissing(extra)
+          : match(_projectRounds(user, idx, List(), List(), List()))
+            (why2: String) => why2
+            (pe: LoadErrors) => pe
+            (pr: ProjectLoad) => _placedProject(pr, user, idx)
 
 # A program that takes names from System when no library owns it: one error in
 # place of an unresolved reference to every name, and a declared result
 # reported as a missing `ret`. compiler.py compile_project says the same.
-fun isSystemMissing(user: List<PStmt>, idx: List<NsEntry>): Bool =>
-  nsLookup(idx, "System") is None
-    && contains(candidateNamespaces(declaredImports(user), qualifiedRefs(user)), "System")
+fun _isSystemMissing(user: List<PStmt>, idx: List<NsEntry>): Bool
+  ret nsLookup(idx, "System") is None
+      && contains(candidateNamespaces(declaredImports(user), qualifiedRefs(user)), "System")
 
-fun systemMissing(extra: List<String>): String
+fun _systemMissing(extra: List<String>): String
   let searched = join(searchPaths(extra), ", ")
-  ret "namespace 'System' is not provided by any library on the search path: "
-    + (searched == "" ? "(empty)" : searched)
+  ret $"namespace 'System' is not provided by any library on the search path: {searched == "" ? "(empty)" : searched}"
 
 # Rule 1 (#136): each library declares only into its own namespaces, and the
 # program into none a library lists. Before pruning, so a misplaced statement
 # is reported whether or not anything reaches it.
-fun placedProject(pr: ProjectLoad, user: List<PStmt>,
-                  idx: List<NsEntry>): ProjectLoad|String|LoadErrors
-  let misplaced = zipFold(pr.plLibs, pr.plLayers, Set<PErr>(),
-                          (acc, l, st) => union(acc, libraryNamespaceErrors(l.libManifest.libName,
-                                                                           Set(l.libManifest.libNamespaces), st)))
-    |> (errs) => union(errs, programNamespaceErrors(listedNamespaces(idx), user))
+fun _placedProject(pr: ProjectLoad, user: List<PStmt>, idx: List<NsEntry>): ProjectLoad|String|LoadErrors
+  let misplaced = zipFold(
+      pr.plLibs, pr.plLayers, Set<PErr>(),
+      (acc, l, st) => union(acc, libraryNamespaceErrors(l.libManifest.libName, Set(l.libManifest.libNamespaces), st)))
+      |> (errs) => union(errs, programNamespaceErrors(listedNamespaces(idx), user))
   if !isEmpty(misplaced)
     ret LoadErrors(misplaced)
-  ret match(libraryLayers(pr.plLibs,
-                          referencedNamespacesOnly(pr.plLayers, user,
-                            flatMap(pr.plLibs, (l) => l.libManifest.libNamespaces)),
-                          idx))
-    (why: String)           => why
-    (ordered: List<Loaded>) => ProjectLoad(map(ordered, (x) => x.ldStmts), map(ordered, (x) => x.ldLib),
-                                           append(map(ordered, (x) => libraryOwner(x.ldLib)),
-                                                  Owner(None, Set(map(idx, (e) => e.nsName)))))
+  ret match(libraryLayers(
+      pr.plLibs, _referencedNamespacesOnly(pr.plLayers, user, flatMap(pr.plLibs, (l) => l.libManifest.libNamespaces)),
+      idx))
+    (why: String) => why
+    (ordered: List<Loaded>) => ProjectLoad(
+        map(ordered, (x) => x.ldStmts), map(ordered, (x) => x.ldLib),
+        append(map(ordered, (x) => libraryOwner(x.ldLib)), Owner(None, Set(map(idx, (e) => e.nsName)))))
 
-fun listedNamespaces(idx: List<NsEntry>): Dict<String, String> =>
-  fold(idx, Dict<String, String>(), (d, e) => put(d, e.nsName, e.nsLib.libManifest.libName))
+fun listedNamespaces(idx: List<NsEntry>): Dict<String, String>
+  ret fold(idx, Dict<String, String>(), (d, e) => put(d, e.nsName, e.nsLib.libManifest.libName))
 
-fun libraryOwner(l: Library) => Owner(l.libManifest.libName, Set(l.libManifest.libNamespaces))
+fun libraryOwner(l: Library): Owner
+  ret Owner(l.libManifest.libName, Set(l.libManifest.libNamespaces))
+
 
 # ── namespace pruning ────────────────────────────────────────────────────────
 # Ported from compiler.py `_referenced_namespaces_only`: the library statements
@@ -858,30 +894,31 @@ fun libraryOwner(l: Library) => Owner(l.libManifest.libName, Set(l.libManifest.l
 class [final] Homed(hStmt: PStmt, hNs: String)
 
 # One list per library, as given: each converges as a layer of its own (#136).
-fun referencedNamespacesOnly(libs: List<List<PStmt>>, user: List<PStmt>,
-                             owned: List<String>): List<List<PStmt>>
-  let homed = map(flatMap(libs, (l) => l), (st) => Homed(st, homeOf(stmtName(st), owned)))
+fun _referencedNamespacesOnly(libs: List<List<PStmt>>, user: List<PStmt>, owned: List<String>): List<List<PStmt>>
+  let homed = map(flatMap(libs, (l) => l), (st) => Homed(st, _homeOf(stmtName(st), owned)))
   let homeless = filter(homed, (h) => h.hNs == "") |> (hs) => map(hs, (h) => h.hStmt)
-  let reached = reachNamespaces(concat(user, homeless), homed, Set(owned), Set())
-  ret map(libs, (lib) => filter(lib, (st) => isReachedHome(homeOf(stmtName(st), owned), reached)))
+  let reached = _reachNamespaces(concat(user, homeless), homed, Set(owned), Set())
+  ret map(libs, (lib) => filter(lib, (st) => _isReachedHome(_homeOf(stmtName(st), owned), reached)))
 
-fun isReachedHome(ns: String, reached: Set<String>) => ns == "" || contains(reached, ns)
+fun _isReachedHome(ns: String, reached: Set<String>): Bool
+  ret ns == "" || contains(reached, ns)
 
 # Of two owned namespaces both prefixing a name, one prefixes the other: the
 # longer is the one that starts with the shorter.
-fun homeOf(name, owned: List<String>) => fold(owned, "", (best, ns) =>
-  startsWith(name, ns + "::") && (best == "" || startsWith(ns, best + "::")) ? ns : best)
+fun _homeOf(name: String, owned: List<String>): String
+  ret fold(
+      owned, "", (best, ns) => startsWith(name, $"{ns}::") && (best == "" || startsWith(ns, $"{best}::")) ? ns : best)
 
 # NOT [tail]: the recursion sits under a ternary, and the depth is a chain of
 # namespaces each reached only through the previous — a handful of frames.
-fun reachNamespaces(frontier: List<PStmt>, homed: List<Homed>,
-                    owned: Set<String>, reached: Set<String>): Set<String>
+fun _reachNamespaces(frontier: List<PStmt>, homed: List<Homed>, owned: Set<String>, reached: Set<String>): Set<String>
   let fresh = candidateNamespaces(declaredImports(frontier), qualifiedRefs(frontier))
-    |> (ns) => Set(filter(ns, (n) => contains(owned, n) && !contains(reached, n)))
-  ret isEmpty(fresh)
-    ? reached
-    : reachNamespaces(filter(homed, (h) => contains(fresh, h.hNs)) |> (hs) => map(hs, (h) => h.hStmt),
-                      homed, owned, union(reached, fresh))
+      |> (ns) => Set(filter(ns, (n) => contains(owned, n) && !contains(reached, n)))
+  ret isEmpty(fresh) ? reached
+      : _reachNamespaces(
+          filter(homed, (h) => contains(fresh, h.hNs)) |> (hs) => map(hs, (h) => h.hStmt), homed, owned,
+          union(reached, fresh))
+
 
 # ── library layers ───────────────────────────────────────────────────────────
 # compiler.py `_library_layers` (#136): the loaded libraries' statements as
@@ -894,78 +931,78 @@ fun reachNamespaces(frontier: List<PStmt>, homed: List<Homed>,
 
 class [final] Loaded(ldLib: Library, ldStmts: List<PStmt>)
 
-fun libraryLayers(libs: List<Library>, layers: List<List<PStmt>>,
-                  idx: List<NsEntry>): List<Loaded>|String
+fun libraryLayers(libs: List<Library>, layers: List<List<PStmt>>, idx: List<NsEntry>): List<Loaded>|String
   let loaded = zipMap(libs, layers, (l, st) => Loaded(l, st))
-  let deps = fold(loaded, Dict<String, List<String>>(),
-                  (d, x) => put(d, x.ldLib.libRoot, libDeps(x, idx)))
-  ret orderLayers(loaded, deps, Set(), List())
+  let deps = fold(loaded, Dict<String, List<String>>(), (d, x) => put(d, x.ldLib.libRoot, _libDeps(x, idx)))
+  ret _orderLayers(loaded, deps, Set(), List())
 
-fun libDeps(x: Loaded, idx: List<NsEntry>): List<String>
+fun _libDeps(x: Loaded, idx: List<NsEntry>): List<String>
   ret candidateNamespaces(declaredImports(x.ldStmts), qualifiedRefs(x.ldStmts))
-    |> (ns) => fold(ns, Set<String>(), (acc, n) => libDepAdd(acc, nsLookup(idx, n), x.ldLib))
-    |> (roots) => sort(roots)
+      |> (ns) => fold(ns, Set<String>(), (acc, n) => _libDepAdd(acc, nsLookup(idx, n), x.ldLib))
+      |> (roots) => sort(roots)
 
-fun libDepAdd(acc: Set<String>, owner: Library|None, self: Library) => match(owner)
-  (lib: Library) => lib.libRoot == self.libRoot ? acc : add(acc, lib.libRoot)
-  ()             => acc
+fun _libDepAdd(acc: Set<String>, owner: Library|None, self: Library): Set<String>
+  ret match(owner)
+    (lib: Library) => lib.libRoot == self.libRoot ? acc : add(acc, lib.libRoot)
+    () => acc
 
-fun depsOf(deps: Dict<String, List<String>>, x: Loaded) => get(deps, x.ldLib.libRoot) ?? List()
+fun _depsOf(deps: Dict<String, List<String>>, x: Loaded): List<String>
+  ret get(deps, x.ldLib.libRoot) ?? List()
 
-fun [tail] orderLayers(remaining: List<Loaded>, deps: Dict<String, List<String>>,
-                       placed: Set<String>, out: List<Loaded>): List<Loaded>|String
+fun [tail] _orderLayers(remaining: List<Loaded>, deps: Dict<String, List<String>>, placed: Set<String>,
+    out: List<Loaded>): List<Loaded>|String
   if isEmpty(remaining)
     ret out
-  ret match(firstWhere(remaining, (x) => all(depsOf(deps, x), (d) => contains(placed, d))))
-    (ready: Loaded) => orderLayers(filter(remaining, (x) => x.ldLib.libRoot != ready.ldLib.libRoot),
-                                   deps, add(placed, ready.ldLib.libRoot), append(out, ready))
-    ()              => cycleError(remaining, deps)
+  ret match(firstWhere(remaining, (x) => all(_depsOf(deps, x), (d) => contains(placed, d))))
+    (ready: Loaded) => _orderLayers(
+        filter(remaining, (x) => x.ldLib.libRoot != ready.ldLib.libRoot), deps, add(placed, ready.ldLib.libRoot),
+        append(out, ready))
+    () => _cycleError(remaining, deps)
 
 # The first cycle among the libraries left, its members named in sorted order.
-fun cycleError(remaining: List<Loaded>, deps: Dict<String, List<String>>): String
+fun _cycleError(remaining: List<Loaded>, deps: Dict<String, List<String>>): String
   let roots = Set(map(remaining, (x) => x.ldLib.libRoot))
-  let edges = EEdges(fold(remaining, Dict<String, List<String>>(),
-                          (d, x) => put(d, x.ldLib.libRoot,
-                                        filter(depsOf(deps, x), (r) => contains(roots, r)))))
-  let cycle = firstWhere(aiSccs(sort(roots), edges), (scc) => sizeAtLeast(scc, 2)) ?? List<String>()
-  ret "libraries depend on each other: "
-    + join(sort(map(cycle, (r) => nameOfRoot(remaining, r))), ", ")
+  let edges = fold(
+      remaining, Dict<String, List<String>>(),
+      (d, x) => put(d, x.ldLib.libRoot, filter(_depsOf(deps, x), (r) => contains(roots, r))))
+  let cycle = firstWhere(stronglyConnectedComponents(sort(roots), edges), (scc) => sizeAtLeast(scc, 2))
+      ?? List<String>()
+  let names = sort(map(cycle, (r) => _nameOfRoot(remaining, r)))
+  ret $"libraries depend on each other: {join(names, ", ")}"
 
-fun nameOfRoot(remaining: List<Loaded>, root: String): String => match(firstWhere(remaining, (x) => x.ldLib.libRoot == root))
-  (x: Loaded) => x.ldLib.libManifest.libName
-  ()          => root
+fun _nameOfRoot(remaining: List<Loaded>, root: String): String
+  ret match(firstWhere(remaining, (x) => x.ldLib.libRoot == root))
+    (x: Loaded) => x.ldLib.libManifest.libName
+    () => root
 
 # `while frontier:` — each round loads the libraries the CURRENT statements
 # reference, and what was just loaded becomes the next frontier, so a library
 # pulled in by another is found too. `already` holds libRoots, the same key
 # loadReferenced tests, so each library is taken exactly once.
-fun projectRounds(frontier: List<PStmt>, idx: List<NsEntry>,
-                  already: List<String>, acc: List<List<PStmt>>,
-                  libs: List<Library>): ProjectLoad|String|LoadErrors
-  let step = loadReferenced(idx,
-                            candidateNamespaces(declaredImports(frontier),
-                                                qualifiedRefs(frontier)),
-                            already)
-  ret isEmpty(step.stepLibs)
-    ? ProjectLoad(acc, libs, List())
-    : match(parseLibraries(step.stepLibs, List()))
-      (pe: LoadErrors)           => pe
-      (next: List<List<PStmt>>) => projectRounds(flatMap(next, (l) => l), idx,
-          concat(already, map(step.stepLibs, (l) => l.libRoot)),
-          concat(acc, next), concat(libs, step.stepLibs))
+fun _projectRounds(frontier: List<PStmt>, idx: List<NsEntry>, already: List<String>, acc: List<List<PStmt>>,
+    libs: List<Library>): ProjectLoad|String|LoadErrors
+  let step = loadReferenced(idx, candidateNamespaces(declaredImports(frontier), qualifiedRefs(frontier)), already)
+  ret isEmpty(step.stepLibs) ? ProjectLoad(acc, libs, List())
+      : match(parseLibraries(step.stepLibs, List()))
+        (pe: LoadErrors) => pe
+        (next: List<List<PStmt>>) => _projectRounds(
+            flatMap(next, (l) => l), idx, concat(already, map(step.stepLibs, (l) => l.libRoot)), concat(acc, next),
+            concat(libs, step.stepLibs))
 
 # ONE __tokenize_and_parse call PER LIBRARY, and that call SORTS ITS INPUTS BY
 # FILENAME. Sorting the round's sources as one flat list instead would
 # interleave two libraries' files, and statement order is emission order.
 # One statement list per library: each converges as a layer of its own (#136).
-fun parseLibraries(ls: List<Library>, acc: List<List<PStmt>>): List<List<PStmt>>|LoadErrors =>
-  foldWhile<Library, List<List<PStmt>>|LoadErrors>(ls, acc, parseLibrary, (a) => a !is LoadErrors)
+fun parseLibraries(ls: List<Library>, acc: List<List<PStmt>>): List<List<PStmt>>|LoadErrors
+  ret foldWhile<Library, List<List<PStmt>>|LoadErrors>(ls, acc, _parseLibrary, (a) => a !is LoadErrors)
 
-fun parseLibrary(acc: List<List<PStmt>>|LoadErrors, l: Library) => match(acc)
-  (done: List<List<PStmt>>) => match(parseUnits(l.libSources))
-    (pe: LoadErrors)    => pe
-    (stmts: List<PStmt>) => append(done, stmts)
-  (pe: LoadErrors)   => pe
+fun _parseLibrary(acc: List<List<PStmt>>|LoadErrors, l: Library): LoadErrors|List<List<PStmt>>
+  ret match(acc)
+    (done: List<List<PStmt>>) => match(parseUnits(l.libSources))
+      (pe: LoadErrors) => pe
+      (stmts: List<PStmt>) => append(done, stmts)
+    (pe: LoadErrors) => pe
+
 
 # ── __tokenize_and_parse ─────────────────────────────────────────────────────
 # Units parse in UNIT-NAME order — the path relative to the root, which is what
@@ -978,17 +1015,17 @@ fun parseLibrary(acc: List<List<PStmt>>|LoadErrors, l: Library) => match(acc)
 class [final] LoadErrors(peErrs: Set<PErr>)
 
 fun parseUnits(srcs: List<LibSource>): List<PStmt>|LoadErrors
-  ret unitsLoop(sortBy(srcs, (a, b) => a.libFileName < b.libFileName), List(), Set())
+  ret _unitsLoop(sortBy(srcs, (a, b) => a.libFileName < b.libFileName), List(), Set())
 
-fun unitsLoop(ss: List<LibSource>, acc: List<PStmt>, errs: Set<PErr>): List<PStmt>|LoadErrors =>
-  fold(ss, (acc = acc, errs = errs), unitsLoopStep)
-    |> (r) => isEmpty(r.errs) ? r.acc : LoadErrors(r.errs)
+fun _unitsLoop(ss: List<LibSource>, acc: List<PStmt>, errs: Set<PErr>): List<PStmt>|LoadErrors
+  ret fold(ss, (acc = acc, errs = errs), _unitsLoopStep) |> (r) => isEmpty(r.errs) ? r.acc : LoadErrors(r.errs)
 
-fun unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource) => match(parseProgram(x.libText, x.libFileName))
-  (f: PFail) => (acc = st.acc,
-    errs = union(st.errs, Set(map(failuresOf(f),
-        (e) => PErr(PLine(x.libFileName, e.line, e.col, e.len), e.msg)))))
-  (stmts: List<PStmt>) => (acc = concat(st.acc, stmts), errs = st.errs)
+fun _unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource): (acc: List<PStmt>, errs: Set<PErr>)
+  ret match(parseProgram(x.libText, x.libFileName))
+    (f: PFail) => (
+        acc = st.acc,
+        errs = union(st.errs, Set(map(failuresOf(f), (e) => PErr(PLine(x.libFileName, e.line, e.col, e.len), e.msg)))))
+    (stmts: List<PStmt>) => (acc = concat(st.acc, stmts), errs = st.errs)
 
 
 # ── --test: build a TEST binary from the [test] functions ────────────────────
@@ -1001,53 +1038,51 @@ fun unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource) => matc
 # referencing `System::Test::run` is itself what pulls the System::Test library
 # in through the namespace worklist, exactly as it does in Python.
 
-fun testCompile(stmts: List<PStmt>, optLevel, profile,
-                enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
+fun _testCompile(stmts: List<PStmt>, optLevel: Int, profile: Bool,
+    enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
   ret match(testProgram(stmts))
-    (why: String)        => (list1(why), 1, "")
+    (why: String) => (listOf(why), 1, "")
     # The registry is part of the USER statements before the worklist runs,
     # which is what makes its `System::Test::run` reference load the library.
-    (user: List<PStmt>) => projectCompile(user, optLevel, profile, enabledWarnings)
+    (user: List<PStmt>) => _projectCompile(user, optLevel, profile, enabledWarnings)
 
 # compile_project's `if test_mode:` block: the user's statements minus any
 # source `main`, plus the synthesised registry main — or the printed failure.
 fun testProgram(stmts: List<PStmt>): List<PStmt>|String
-  let tests = testFunsOf(stmts, List())
+  let tests = _testFunsOf(stmts, List())
   ret isEmpty(tests)
-    # A test binary with nothing in it must NOT be built and exit 0 — that is a
-    # green run reporting coverage it does not have. Printed as Python prints
-    # its `Error(LineRef("", 0, 0), …)`: an empty file name, then `[0:0] - `.
-    ? "[0:0] - --test: no [test] functions found\n"
-    : testRegistered(stmts, tests)
+      # A test binary with nothing in it must NOT be built and exit 0 — that is a
+      # green run reporting coverage it does not have. Printed as Python prints
+      # its `Error(LineRef("", 0, 0), …)`: an empty file name, then `[0:0] - `.
+      ? "[0:0] - --test: no [test] functions found\n"
+      : _testRegistered(stmts, tests)
 
-fun testRegistered(stmts: List<PStmt>, tests: List<PsFun>): List<PStmt>|String
+fun _testRegistered(stmts: List<PStmt>, tests: List<PsFun>): List<PStmt>|String
   # Parsed under the SAME filename Python gives it ($test_main.yafl), not
   # parseSingle's "x": the filename feeds hash6, which feeds the generated
   # names, which feed the emitted C. A different name here would make the two
   # compilers disagree byte-for-byte on identical input.
-  ret match(parseProgram(testRegistrySource(tests), "$test_main.yafl"))
-    (gen: List<PStmt>) => concat(dropSourceMains(stmts, List()), gen)
-    (f: PFail)         => printedDiagnostics(Set(list1(PErr(
-        syntheticLine("$test_main.yafl", f.line, f.col), f.msg))))
+  ret match(parseProgram(_testRegistrySource(tests), "$test_main.yafl"))
+    (gen: List<PStmt>) => concat(_dropSourceMains(stmts, List()), gen)
+    (f: PFail) => printedDiagnostics(setOf(PErr(syntheticLine("$test_main.yafl", f.line, f.col), f.msg)))
 
-fun testFunsOf(sts: List<PStmt>, b: List<PsFun>) =>
-  fold(sts, b, testFunsOfStep)
+fun _testFunsOf(sts: List<PStmt>, b: List<PsFun>): List<PsFun>
+  ret fold(sts, b, _testFunsOfStep)
 
-fun testFunsOfStep(a: List<PsFun>, x: PStmt) => match(x)
-  (f: PsFun) => hasAttr(f.fAttrs, "test")
-    ? append(a, f)
-    : a
-  (o: PStmt) => a
+fun _testFunsOfStep(a: List<PsFun>, x: PStmt): List<PsFun>
+  ret match(x)
+    (f: PsFun) => hasAttr(f.fAttrs, "test") ? append(a, f) : a
+    (o: PStmt) => a
 
 # The user's own main is IGNORED under --test, not an error: you want to test a
 # program that has one. Matched as WRITTEN, before types resolve.
-fun dropSourceMains(sts: List<PStmt>, b: List<PStmt>) =>
-  fold(sts, b, (a, x) => isSourceMain(x) ? a : append(a, x))
+fun _dropSourceMains(sts: List<PStmt>, b: List<PStmt>): List<PStmt>
+  ret fold(sts, b, (a, x) => _isSourceMain(x) ? a : append(a, x))
 
-fun isSourceMain(st) => match(st)
-  (f: PsFun) => bareOfUnique(f.fName) == "main"
-                && isEmpty(flattenParams(f.fParams))
-  (o: PStmt) => false
+fun _isSourceMain(st: PStmt): Bool
+  ret match(st)
+    (f: PsFun) => bareOfUnique(f.fName) == "main" && isEmpty(flattenParams(f.fParams))
+    (o: PStmt) => false
 
 # CHUNKED, mirroring compiler.py __test_registry_source. A single
 # `let b0 … let bN` chain threading one builder makes each binding's type
@@ -1056,66 +1091,57 @@ fun isSourceMain(st) => match(st)
 # loop's iteration limit at roughly ninety tests. Chunk size and the BALANCED
 # concat must match the Python side exactly or the two compilers emit
 # different C for the same input.
-fun testRegistryChunk() => 16
+fun _testRegistryChunk(): Int
+  ret 16
 
-fun testRegistrySource(tests: List<PsFun>)
-  let chunks = emitChunks(tests, 0, "namespace Yafl::TestMain\n\n")
-  ret (chunks.out
-        + "fun main(): System::Int\n  ret System::Test::run("
-        + joinChunks(0, chunks.n) + ", System::args())\n")
+fun _testRegistrySource(tests: List<PsFun>): String
+  let chunks = _emitChunks(tests, 0, "namespace Yafl::TestMain\n\n")
+  ret $"{chunks.out}fun main(): System::Int\n  ret System::Test::run({_joinChunks(0, chunks.n)}, System::args())\n"
 
 # take/drop the list a chunk at a time — the same shape as the Python side's
 # slice loop, rather than a hand-rolled index/wrap state machine (whose first
 # version never closed a chunk that filled exactly).
-fun [tail] emitChunks(ts: List<PsFun>, k,
-                      out: String): (out: String, n: Int) => isEmpty(ts) && k > 0
-  ? (out = out, n = k)
-  : emitChunks(drop(ts, testRegistryChunk()), k + 1,
-               out + emitOneChunk(take(ts, testRegistryChunk()), k))
+fun [tail] _emitChunks(ts: List<PsFun>, k: Int, out: String): (out: String, n: Int)
+  ret isEmpty(ts) && k > 0 ? (out = out, n = k)
+      : _emitChunks(drop(ts, _testRegistryChunk()), k + 1, out + _emitOneChunk(take(ts, _testRegistryChunk()), k))
 
-fun emitOneChunk(chunk: List<PsFun>, k: Int)
-  let rows = chunkRows(chunk)
-  ret "fun _cases" + String(k) + "(): System::Containers::List<System::Test::TestCase>\n"
-    + "  let b0 = System::Containers::List<System::Test::TestCase>()\n"
-    + rows.out
-    + "  ret b" + String(rows.i) + "\n\n"
+fun _emitOneChunk(chunk: List<PsFun>, k: Int): String
+  let rows = _chunkRows(chunk)
+  ret $"fun _cases{k}(): System::Containers::List<System::Test::TestCase>\n  let b0 = System::Containers::List<System::Test::TestCase>()\n{rows.out}  ret b{rows.i}\n\n"
 
 # The chunk's rows, and how many there are — the last binding is b<count>.
-fun chunkRows(ts: List<PsFun>) =>
-  fold(ts, (out = "", i = 0), (st, x) => (out = st.out + testRegistryRow(x, st.i), i = st.i + 1))
+fun _chunkRows(ts: List<PsFun>): (out: String, i: Int)
+  ret fold(ts, (out = "", i = 0), (st, x) => (out = st.out + _testRegistryRow(x, st.i), i = st.i + 1))
 
 # BALANCED, not right-nested: a linear nest would reintroduce the same
 # one-link-per-pass dependency at chunk granularity.
-fun joinChunks(lo, hi) => hi - lo == 1
-  ? "_cases" + String(lo) + "()"
-  : "System::Containers::concat<System::Test::TestCase>("
-    + joinChunks(lo, lo + (hi - lo) / 2) + ", "
-    + joinChunks(lo + (hi - lo) / 2, hi) + ")"
+fun _joinChunks(lo: Int, hi: Int): String
+  ret hi - lo == 1 ? $"_cases{lo}()"
+      : $"System::Containers::concat<System::Test::TestCase>({_joinChunks(lo, lo + (hi - lo) / 2)}, {_joinChunks(lo + (hi - lo) / 2, hi)})"
 
 # The file column is the unit's BASENAME, as Python's
 # `Path(fn.line_ref.filename).name` — the unit name is the path relative to the
 # project root, so in a sub-directory the two differ.
-fun testRegistryRow(f: PsFun, i)
+fun _testRegistryRow(f: PsFun, i: Int): String
   let q = simpleName(f.fName)
-  ret "  let b" + String(i + 1)
-    + " = System::Containers::append<System::Test::TestCase>(b" + String(i)
-    + ", System::Test::TestCase(\"" + escapeForSource(q) + "\", \""
-    + escapeForSource(testDescriptionOf(f)) + "\", \""
-    + escapeForSource(Bootstrap::Driver::baseName(f.psLine.plFile)) + "\", " + String(f.psLine.plLine)
-    + ", " + expectedStdoutSource(f) + ", () => " + q + "()))\n"
+  let file = _escapeForSource(Bootstrap::Driver::Libraries::baseName(f.psLine.plFile))
+  ret $"  let b{i + 1} = System::Containers::append<System::Test::TestCase>(b{i}, "
+      + $"System::Test::TestCase(\"{_escapeForSource(q)}\", \"{_escapeForSource(_testDescriptionOf(f))}\", "
+      + $"\"{file}\", {f.psLine.plLine}, {_expectedStdoutSource(f)}, () => {q}()))\n"
 
 # Escape for embedding in a GENERATED YAFL string literal, byte by byte:
 # backslash and quote; newline, which would otherwise end the literal; and
 # every other control byte as \u{x}, since an expected stdout may hold tabs
 # or carriage returns. Mirrors compiler.py's esc.
-fun escapeForSource(s): String => escLoop(s, 0, "")
+fun _escapeForSource(s: String): String
+  ret _escLoop(s, 0, "")
 
-fun [tail] escLoop(s, at, acc): String
+fun [tail] _escLoop(s: String, at: Int, acc: String): String
   if at >= length(s)
     ret acc
-  ret escLoop(s, at + 1, acc + escByte(byteAt(s, at)))
+  ret _escLoop(s, at + 1, acc + _escByte(byteAt(s, at)))
 
-fun escByte(c)
+fun _escByte(c: Int32): String
   if c == '\\'
     ret "\\\\"
   if c == '"'
@@ -1123,30 +1149,32 @@ fun escByte(c)
   if c == '\n'
     ret "\\n"
   if c < 32i32
-    ret "\\u{" + hexDigits(Int(c)) + "}"
+    ret $"\\u\{{hexString(Int(c))}}"
   ret asciiToString(c)
 
 # A shape of `[test]` check() will reject still gets a row; its error is reported.
-fun testDescriptionOf(f: PsFun) => match(testAttrParts(attrValueOf(f.fAttrs, "test")))
-  (ta: TestAttr) => ta.taDescription
-  ()             => ""
+fun _testDescriptionOf(f: PsFun): String
+  ret match(testAttrParts(attrValueOf(f.fAttrs, "test")))
+    (ta: TestAttr) => ta.taDescription
+    () => ""
 
 # The TestCase's `stdout`: the declared expectation as a string literal, or None.
-fun expectedStdoutSource(f: PsFun): String => match(testAttrParts(attrValueOf(f.fAttrs, "test")))
-  (ta: TestAttr) => match(ta.taStdout)
-    (out: String) => "\"" + escapeForSource(out) + "\""
-    ()            => "System::None"
-  ()             => "System::None"
+fun _expectedStdoutSource(f: PsFun): String
+  ret match(testAttrParts(attrValueOf(f.fAttrs, "test")))
+    (ta: TestAttr) => match(ta.taStdout)
+      (out: String) => $"\"{_escapeForSource(out)}\""
+      () => "System::None"
+    () => "System::None"
 
-fun parseSingle(text): List<PStmt>|None => match(parseProgram(text, "x"))
-  (fp: PFail)          => None
-  (stmts: List<PStmt>) => stmts
+fun _parseSingle(text: String): List<PStmt>|None
+  ret match(parseProgram(text, "x"))
+    (fp: PFail) => None
+    (stmts: List<PStmt>) => stmts
 
 # Each part: `#FILE# <name>\n` then content up to the next marker (markers
 # sit at line starts — search for `\n#FILE# `). Collected first, parsed after,
 # so the parse can run in name order rather than stream order.
-fun [tail] collectParts(text, at,
-                        acc)
+fun [tail] _collectParts(text: String, at: Int, acc: Dict<String, String>): Dict<String, String>
   let nameEnd = findByte(text, '\n', at + 7)
   if nameEnd < 0
     ret acc
@@ -1154,152 +1182,163 @@ fun [tail] collectParts(text, at,
   let nextMark = indexOf(text, "\n#FILE# ", nameEnd)
   let contentEnd = nextMark < 0 ? length(text) : nextMark + 1
   let acc2 = put(acc, name, slice(text, nameEnd + 1, contentEnd))
-  ret nextMark < 0 ? acc2 : collectParts(text, nextMark + 1, acc2)
+  ret nextMark < 0 ? acc2 : _collectParts(text, nextMark + 1, acc2)
 
-fun parseSorted(parts: Dict<String, String>)
-  ret parseInOrder(sort(keys(parts)), parts, List())
+fun _parseSorted(parts: Dict<String, String>): None|List<PStmt>
+  ret _parseInOrder(sort(keys(parts)), parts, List())
 
-fun parseInOrder(ns: List<String>, parts: Dict<String, String>,
-                 acc: List<PStmt>): List<PStmt>|None =>
-  foldSome(ns, acc, (a, n) => parsePart(a, n, parts))
+fun _parseInOrder(ns: List<String>, parts: Dict<String, String>, acc: List<PStmt>): List<PStmt>|None
+  ret foldSome(ns, acc, (a, n) => _parsePart(a, n, parts))
 
-fun parsePart(acc: List<PStmt>, n: String, parts: Dict<String, String>) => match(parseProgram(partText(parts, n), n))
-  (fp: PFail)          => None
-  (stmts: List<PStmt>) => concat(acc, stmts)
+fun _parsePart(acc: List<PStmt>, n: String, parts: Dict<String, String>): None|List<PStmt>
+  ret match(parseProgram(_partText(parts, n), n))
+    (fp: PFail) => None
+    (stmts: List<PStmt>) => concat(acc, stmts)
 
-fun partText(parts: Dict<String, String>, name: String) => match(get(parts, name))
-  (t2: String) => t2
-  ()           => ""   # unreachable: the name came from keys(parts)
+fun _partText(parts: Dict<String, String>, name: String): String
+  ret match(get(parts, name))
+    (t2: String) => t2
+    () => "" # unreachable: the name came from keys(parts)
 
-fun cStage(stmts: List<PStmt>, optLevel, profile,
-           headers: List<System::String>, inl: Bootstrap::Lower::Ir::OptimiserOpts): (outs: List<String>, code: Int)
-  let tl = timed("lower", "lift+hoist+tail", () => stmts
-    |> liftCapturedCalls
-    |> hoistNestedFunctions
-    |> lowerTailLoops)
-  if !isEmpty(tl.tlErrs)
-    ret (prepend(printedDiagnostics(tl.tlErrs), List()), 1)
-  let lowered = timed("lower", "ast_inline+literals", () => tl.tlStmts
-    |> inlineAst
-    |> fixGlobalStrings
-    |> fixGlobalIntegers)
+fun _cStage(stmts: List<PStmt>, optLevel: Int, profile: Bool, headers: List<String>,
+    inl: OptimiserOptions): (outs: List<String>, code: Int)
+  let tl = timed("lower", "lift+hoist+tail", () => stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops)
+  if !isEmpty(tl.errors)
+    ret (prepend(printedDiagnostics(tl.errors), List()), 1)
+  let lowered = timed(
+      "lower", "ast_inline+literals", () => tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers)
   let fwd = checkLazyForwardRefs(lowered)
   if !isEmpty(fwd)
     ret (prepend(printedDiagnostics(fwd), List()), 1)
   let final2 = timed("lower", "lazy_lets", () => lowerLazyLets(lowered))
-    |> (low1) => timed("lower", "lambdas", () => convertLambdasToFunctions(low1))
-    |> (low2) => timed("lower", "simple_classes", () => lowerSimpleClasses(low2))
-    |> (low3) => timed("lower", "block_exits", () => assignBlockExits(low3))
-  ret match(cFindMain(final2))
-    (nm: System::String) => cEmit(final2, nm, optLevel, profile, headers, inl)
-    ()                    => (prepend("No main function found\n", List()), 1)
+      |> (low1) => timed("lower", "lambdas", () => convertLambdasToFunctions(low1))
+      |> (low2) => timed("lower", "simple_classes", () => lowerSimpleClasses(low2))
+      |> (low3) => timed("lower", "block_exits", () => assignBlockExits(low3))
+  ret match(_cFindMain(final2))
+    (nm: String) => _cEmit(final2, nm, optLevel, profile, headers, inl)
+    () => (prepend("No main function found\n", List()), 1)
 
 # __is_main_function: the name must contain a NAMESPACED "::main@" (a bare
 # `main` in no namespace is not a main), the return type must be the bigint
 # builtin, and the parameter tuple must be empty.
-fun cFindMain(ss: List<PStmt>) => firstSome(ss, mainNameOf)
+fun _cFindMain(ss: List<PStmt>): None|String
+  ret firstSome(ss, _mainNameOf)
 
-fun mainNameOf(st: PStmt) => match(st)
-  (f: PsFun) => cIsMainFunction(f) ? f.fName : None
-  (o: PStmt) => None
+fun _mainNameOf(st: PStmt): None|String
+  ret match(st)
+    (f: PsFun) => _cIsMainFunction(f) ? f.fName : None
+    (o: PStmt) => None
 
-fun cIsMainFunction(f: PsFun): Bool
+fun _cIsMainFunction(f: PsFun): Bool
   if !contains(f.fName, "::main@")
     ret false
-  if !cIsBigintRet(f.fRet)
+  if !_cIsBigintRet(f.fRet)
     ret false
-  ret match(paramsTupleOf(f.fParams))
+  ret match(paramsTuple(f.fParams))
     (tp: STuple) => isEmpty(tp.stEntries)
-    (o: Spec)    => false
+    (o: Spec) => false
 
-fun cIsBigintRet(ret2: Spec|None) => match(ret2)
-  (b: SBuiltin) => b.sbName == "bigint"
-  ()            => false
+fun _cIsBigintRet(ret2: Spec|None): Bool
+  ret match(ret2)
+    (b: SBuiltin) => b.sbName == "bigint"
+    () => false
 
-fun cEmit(stmts, mainName, optLevel,
-          profile,
-          headers: List<System::String>, inl: Bootstrap::Lower::Ir::OptimiserOpts): (outs: List<String>, code: Int)
-  let out = timed("codegen", "create_c_code", () => createCCode(stmts, mainName, optLevel, profile, headers, inl))
-  ret isEmpty(out.ccErrors)
-    ? (out.ccParts, 0)
-    : (prepend(join(out.ccErrors, "\n") + "\n", List()), 1)
+fun _cEmit(stmts: List<PStmt>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,
+    inl: OptimiserOptions): (outs: List<String>, code: Int)
+  let discriminators = collectDiscriminatorIds(stmts)
+  let out = timed(
+      "codegen", "create_c_code", () => createCCode(stmts, mainName, optLevel, discriminators, headers, profile, inl))
+  ret isEmpty(out.errors) ? (out.parts, 0) : (prepend($"{join(out.errors, "\n")}\n", List()), 1)
 
-fun astMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
-  (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
-                           + ": " + f.msg + "\n", 1)
-  (stmts: List<PStmt>) => (dumpProgram(stmts), 0)
+fun _astMode(text: String): (out: String, code: Int)
+  ret match(parseProgram(text, "x"))
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (stmts: List<PStmt>) => (dumpProgram(stmts), 0)
 
 # `eq`: the N×N structural-equality matrix over the file's top-level
 # statements, one row per line. Python's dataclass `__eq__` must produce the
 # same matrix — a field the port forgot to compare shows up as a 1 where
 # Python says 0.
-fun eqMode(text): (out: String, code: Int) => match(parseProgram(text, "x"))
-  (f: PFail)           => ("parse error at " + String(f.line) + ":" + String(f.col)
-                           + ": " + f.msg + "\n", 1)
-  (stmts: List<PStmt>) => (eqMatrix(stmts), 0)
+fun _eqMode(text: String): (out: String, code: Int)
+  ret match(parseProgram(text, "x"))
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (stmts: List<PStmt>) => (_eqMatrix(stmts), 0)
 
-fun eqMatrix(stmts: List<PStmt>) => eqRows(stmts, stmts, "")
+fun _eqMatrix(stmts: List<PStmt>): String
+  ret _eqRows(stmts, stmts, "")
 
-fun eqRows(all: List<PStmt>, rows: List<PStmt>, out) =>
-  fold(rows, out, (a, x) => eqRow(x, all, a) + "\n")
+fun _eqRows(all: List<PStmt>, rows: List<PStmt>, out: String): String
+  ret fold(rows, out, (a, x) => $"{_eqRow(x, all, a)}\n")
 
-fun eqRow(row, cols: List<PStmt>, out) =>
-  fold(cols, out, (a, x) => a + (eqStmt(row, x) ? "1" : "0"))
+fun _eqRow(row: PStmt, cols: List<PStmt>, out: String): String
+  ret fold(cols, out, (a, x) => a + (eqStmt(row, x) ? "1" : "0"))
 
 # -1 for "not this family", so one lookup answers both "is it?" and "which
 # level?" without a second mode-string table to keep in step.
-fun projectLevel(mode) => mode == "project" ? 0 : mode == "project1" ? 1 : mode == "project2" ? 2
-  : mode == "project3" ? 3 : -1
+fun _projectLevel(mode: String): Int
+  ret match(mode)
+    (*"project") => 0
+    (*"project1") => 1
+    (*"project2") => 2
+    (*"project3") => 3
+    () => -1
 
-fun projectTestLevel(mode) => mode == "projecttest" ? 0 : mode == "project1test" ? 1
-  : mode == "project2test" ? 2 : mode == "project3test" ? 3 : -1
+fun _projectTestLevel(mode: String): Int
+  ret match(mode)
+    (*"projecttest") => 0
+    (*"project1test") => 1
+    (*"project2test") => 2
+    (*"project3test") => 3
+    () => -1
 
-fun modeOf(argv: List<System::String>) => match(head(argv))
-  (m: System::String) => m
-  ()                  => "census"
+fun _modeOf(argv: List<String>): String
+  ret match(head(argv))
+    (m: String) => m
+    () => "census"
 
-fun runStage(text, argv: List<System::String>): System::Int|IOError
-  let mode = modeOf(argv)
+fun _runStage(text: String, argv: List<String>): Int|IOError
+  let mode = _modeOf(argv)
   # Everything after the mode word is this CLI's whole flag surface — -W
   # only, for now (see warnings.yafl). Validated up front, for every mode,
   # the same way argparse validates main.py's flags before dispatch.
   ret match(resolveEnabledWarningsFromArgv(dropOne(argv)))
-    (err: WrErr) => exitWithErr(err.wrMessage + "\n", 2)
-    (ok: WrOk)   => runMode(mode, text, ok.wrEnabled)
+    (err: WrErr) => exitWithErr($"{err.wrMessage}\n", 2)
+    (ok: WrOk) => _runMode(mode, text, ok.wrEnabled)
 
-fun runMode(mode, text, enabledWarnings: Set<String>): System::Int|IOError
+fun _runMode(mode: String, text: String, enabledWarnings: Set<String>): Int|IOError
   # compile_project: libraries are DISCOVERED from the search path. The --test
   # twins collect the [test] functions into a registry and synthesise a main.
-  if projectLevel(mode) >= 0
-    ret runProject(text, projectLevel(mode), false, enabledWarnings)
-  if projectTestLevel(mode) >= 0
-    ret runProjectTest(text, projectTestLevel(mode), enabledWarnings)
-  let r = mode == "libs" ? libsMode()
-        : mode == "libsfor" ? libsForMode(text)
-        : mode == "linkspec" ? linkSpecMode(text)
-        : mode == "toml" ? tomlMode(text)
-        : mode == "tokens" ? tokensMode(text)
-        : mode == "hash6" ? hash6Mode(text)
-        : mode == "sha1" ? sha1Mode(text)
-        : mode == "unesc" ? unescMode(text)
-        : mode == "specs" ? specsMode(text)
-        : mode == "resolve" ? resolveMode(text)
-        : mode == "eq" ? eqMode(text)
-        : mode == "assign" ? assignMode(text)
-        : mode == "convert" ? convertMode(text)
-        : mode == "converge" ? convergeMode(text)
-        : mode == "passes" ? passesMode(text)
-        : mode == "check" ? checkMode(text, enabledWarnings)
-        : mode == "generics" ? genericsMode(text)
-        : mode == "postmono" ? postmonoMode(text)
-        : mode == "tail" ? tailMode(text)
-        : mode == "inline" ? inlineMode(text)
-        : mode == "literals" ? literalsMode(text)
-        : mode == "lazy" ? lazyMode(text)
-        : mode == "lambdas" ? lambdasMode(text)
-        : mode == "simple" ? simpleMode(text)
-        : mode == "exits" ? exitsMode(text)
-        : astMode(text)
+  if _projectLevel(mode) >= 0
+    ret _runProject(text, _projectLevel(mode), false, enabledWarnings)
+  if _projectTestLevel(mode) >= 0
+    ret _runProjectTest(text, _projectTestLevel(mode), enabledWarnings)
+  let r = match(mode)
+    (*"libs") => _libsMode()
+    (*"libsfor") => _libsForMode(text)
+    (*"linkspec") => _linkSpecMode(text)
+    (*"toml") => _tomlMode(text)
+    (*"tokens") => _tokensMode(text)
+    (*"hash6") => _hash6Mode(text)
+    (*"sha1") => _sha1Mode(text)
+    (*"unesc") => _unescMode(text)
+    (*"specs") => _specsMode(text)
+    (*"resolve") => _resolveMode(text)
+    (*"eq") => _eqMode(text)
+    (*"assign") => _assignMode(text)
+    (*"convert") => _convertMode(text)
+    (*"converge") => _convergeMode(text)
+    (*"passes") => _passesMode(text)
+    (*"check") => _checkMode(text, enabledWarnings)
+    (*"generics") => _genericsMode(text)
+    (*"postmono") => _postmonoMode(text)
+    (*"tail") => _tailMode(text)
+    (*"inline") => _inlineMode(text)
+    (*"literals") => _literalsMode(text)
+    (*"lazy") => _lazyMode(text)
+    (*"lambdas") => _lambdasMode(text)
+    (*"simple") => _simpleMode(text)
+    (*"exits") => _exitsMode(text)
+    () => _astMode(text)
   ret exitWithOut(r.out, r.code)
 
 # The project modes emit a LIST of fragments streamed to stdout in order — the
@@ -1308,39 +1347,35 @@ fun runMode(mode, text, enabledWarnings: Set<String>): System::Int|IOError
 # to STDERR, same channel and same point (after compilation, before any
 # other output) as main.py's own `for w in sorted(set(warnings)): print(w,
 # file=sys.stderr)` — this driver used to drop them (see GatedResult).
-fun runProject(text, optLevel, profile,
-               enabledWarnings: Set<String>): System::Int|IOError
-  let r = projectMode(text, optLevel, profile, enabledWarnings)
+fun _runProject(text: String, optLevel: Int, profile: Bool, enabledWarnings: Set<String>): Int|IOError
+  let r = _projectMode(text, optLevel, profile, enabledWarnings)
   ret emitted(r.warns, r.outs, r.code)
 
-fun runProjectTest(text, optLevel, enabledWarnings: Set<String>): System::Int|IOError
-  let r = projectTestMode(text, optLevel, false, enabledWarnings)
+fun _runProjectTest(text: String, optLevel: Int, enabledWarnings: Set<String>): Int|IOError
+  let r = _projectTestMode(text, optLevel, false, enabledWarnings)
   ret emitted(r.warns, r.outs, r.code)
 
 # The warnings to stderr, then the fragments to stdout: `code`, or the first
 # write or close that fails.
-fun emitted(warns: String, outs: List<String>, code: Int): System::Int|IOError =>
-  written(stderr(), warns)
-  ?> (n: Int) => streamed(stdout(), outs)
-  ?> (n: Int) => code
+fun emitted(warns: String, outs: List<String>, code: Int): Int|IOError
+  ret written(stderr(), warns) ?> (n: Int) => _streamed(stdout(), outs) ?> (n: Int) => code
 
 # The fragments to `io` in order, then `io` closed.
-fun streamed(io: IO, ps: List<String>): Int|IOError => writeEach(io, ps)
-  |> (w) => closed(w)
+fun _streamed(io: IO, ps: List<String>): Int|IOError
+  ret writeEach(io, ps) |> (w) => closed(w)
 
 # Two front doors. `--stage MODE` is the test harness's: one `#FILE#` stream on
 # stdin, one pipeline stage's output on stdout — the port's equivalent of the
 # Python suite calling a compiler.py function directly. Everything else is the
 # compiler's COMMAND LINE, main.py's flag for flag (cli.yafl). A bare mode word
 # is not accepted: `yaflc c` must mean the file `c`, never a stage.
-fun main(): System::Int => entry(args())
-  |> (r) => exited(r)
+fun main(): Int
+  ret entry(args()) |> (r) => exited(r)
 
-fun entry(argv: List<System::String>): System::Int|IOError => match(head(argv))
-  (m: System::String) => m == "--stage" ? stageMain(dropOne(argv)) : cliMain(argv)
-  ()                  => cliMain(argv)
+fun entry(argv: List<String>): Int|IOError
+  ret match(head(argv))
+    (m: String) => m == "--stage" ? _stageMain(dropOne(argv)) : cliMain(argv)
+    () => cliMain(argv)
 
-fun stageMain(argv: List<System::String>): System::Int|IOError
-  ret readAll(stdin())
-    |> (r) => closed(r)
-    ?> (text: System::String) => runStage(text, argv)
+fun _stageMain(argv: List<String>): Int|IOError
+  ret readAll(stdin()) |> (r) => closed(r) ?> (text: String) => _runStage(text, argv)

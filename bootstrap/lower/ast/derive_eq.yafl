@@ -1,5 +1,4 @@
-# bootstrap/lower/ast/derive_eq.yafl — lowering/derive_eq.py: derived enum
-# equality. Every qualifying top-level, non-generic enum with no user
+# lowering/derive_eq.py: derived enum equality. Every qualifying top-level, non-generic enum with no user
 # BasicEquality instance gains
 #
 #     instance [ambient] System::BasicEquality<E>
@@ -32,418 +31,324 @@
 # (per-arm indexed binders: match lowering makes one variable per binder name,
 # and a shared name across arms violates SSA), so dumps and C stay
 # byte-comparable.
-namespace Bootstrap::Lower::Ast
+namespace Bootstrap::Lower::Ast::DeriveEq
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Parse::Builders
+import Bootstrap::Parse::Parser
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
-
-
-class [final] DeLeaves(dlNames: List<String>, dlSets: List<List<PStmt>>)
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::Assignability
 
 # The top-level enums that derive equality in this pass's program. A
 # whole-program fact — rootResolver memoises it per pass, and each enum's own
 # compile emits its instance. IDEMPOTENT: an enum that already has equality —
 # a written instance, a derived one, either lowered or monomorphised — never
 # derives. The same question decides every member: equality must exist for
-# it (deHasEquality), or it is a candidate itself (coinductive). Empty while
+# it (_hasEquality), or it is a candidate itself (coinductive). Empty while
 # the answer is incomplete — an instance or witness not yet resolved may be
 # the one that already covers an enum; an enum or a candidate's field still a
 # name may change every answer — and in a program that does not declare
 # System::BasicEquality (compiled without the stdlib).
-fun derivableEnums(statements, r): List<String>
-  if isEmpty(findType(r, "System::BasicEquality").bItems)
-    ret List()
-  ret match(deProviders(statements, r, List()))
-    (ps: List<DeProvider>) => deDerivable(statements, ps, r)
-    ()                     => List()
+fun derivableEnums(statements: List<PStmt>, resolver: Resolver): Set<String>
+  if isEmpty(findType(resolver, "System::BasicEquality").bItems)
+    ret Set()
+  ret match(_providers(statements, resolver))
+    (providers: List<_Provider>) => _derivable(statements, providers, resolver)
+    () => Set()
 
-# An enum, or a candidate's field, whose type is still a name is an input not
-# known yet: the answer waits for it, as it waits for the providers. Decided
-# without it, `enum Host(hPay: Pay1)` was judged while Pay1 was a name, and
-# Payload derived alone (#136).
-fun deDerivable(statements, ps: List<DeProvider>, r)
-  let cands = deCandidates(statements, ps, r,
-                           DeCands(List(),
-                                   List()))
-  if any(statements, deUntypedEnum) || any(cands.leaves, deLeavesUnresolved)
-    ret List()
-  ret deFixpoint(cands.names, cands.leaves, ps, r)
+# The synthesised BasicEquality<E> instance for a derivable enum.
+fun derivedInstance(declaration: PsEnum): PStmt
+  let line = declaration.psLine
+  let tag = hash6(line.plFile, line.plLine, line.plCol)
+  let owner = split(simpleName(declaration.eName), "::") |> (parts) => join(dropLastOne(parts), "::")
+  let name = owner == "" ? $"instance$eq{tag}" : $"{owner}::instance$eq{tag}"
+  let pattern = SNamed(line, "System::BasicEquality", listOf(SNamed(line, declaration.eName, List())))
+  let leaves = _leaves(declaration, List()) ?? List()
+  ret PsTraitInstance(
+      line, name, List(), true, List(), pattern, List(),
+      listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)), declaration.eImports)
 
-fun deUntypedEnum(st: PStmt): Bool => match(st)
-  (e2: PsEnum) => isEmpty(e2.eGens) && !contains(e2.eName, "$generic$") && deNoSpec(e2.eSpec)
-  (o: PStmt)   => false
+# A constructible leaf: its unique name, and all its fields root-down.
+class [final] _Leaf(name: String, fields: List<PStmt>)
 
-fun deNoSpec(sp: Spec|None): Bool => match(sp)
-  (s2: Spec) => false
-  ()         => true
+# Generic enums never derive — nor, after monomorphisation, their
+# instantiations (no type params left, still not a source enum).
+fun _isSource(declaration: PsEnum): Bool
+  ret isEmpty(declaration.eGens) && !contains(declaration.eName, "$generic$")
 
-fun deLeavesUnresolved(dl: DeLeaves): Bool => any(dl.dlSets, (fs) => any(fs, deFieldUnresolved))
+fun _derivable(statements: List<PStmt>, providers: List<_Provider>, resolver: Resolver): Set<String>
+  # A field whose type is still a name.
+  fun unresolved(field: PStmt): Bool
+    ret match(field)
+      (variable: PsLet(lType = declared: Spec)) => containsNamedSpec(declared)
+      (:PsLet) => true
+      () => false
 
-fun deFieldUnresolved(f: PStmt): Bool => match(f)
-  (l: PsLet) => match(l.lType)
-    (sp: Spec) => containsNamedSpec(sp)
-    ()         => true
-  (o: PStmt) => false
+  # Uninhabited somewhere: out of scope.
+  fun withLeaves(acc: Dict<String, List<_Leaf>>, declaration: PsEnum): Dict<String, List<_Leaf>>|None
+    ret match(_leaves(declaration, List()))
+      (leaves: List<_Leaf>) if any(leaves, (leaf) => any(leaf.fields, unresolved)) => None
+      (leaves: List<_Leaf>) if !isEmpty(leaves) => put(acc, declaration.eName, leaves)
+      () => acc
 
-# The synthesised BasicEquality<e> instance for a derivable enum.
-fun derivedInstance(e: PsEnum) => match(deLeaves(e, List()))
-  (dl: DeLeaves) => deSynthesise(e, dl)
-  ()             => deSynthesise(e, DeLeaves(List(), List()))
+  # An enum, or a candidate's field, whose type is still a name is an input
+  # not known yet: the answer waits for it, as it waits for the providers.
+  # Decided without it, `enum Host(hPay: Pay1)` was judged while Pay1 was a
+  # name, and Payload derived alone (#136).
+  fun candidate(acc: Dict<String, List<_Leaf>>, statement: PStmt): Dict<String, List<_Leaf>>|None
+    ret match(statement)
+      (declaration: PsEnum(eSpec = :None)) if _isSource(declaration) => None
+      (declaration: PsEnum(eSpec = declared: Spec)) if _isSource(declaration)
+          && !_hasEquality(declared, Set(), providers, resolver) => withLeaves(acc, declaration)
+      () => acc
 
-# ── where equality comes from ────────────────────────────────────────────────
+  ret match(foldSome(statements, Dict<String, List<_Leaf>>(), candidate))
+    (candidates: Dict<String, List<_Leaf>>) => _survivors(candidates, keys(candidates), providers, resolver)
+    () => Set()
 
-# One source of BasicEquality: the type it covers, as a pattern over the
-# instance's own type params, with the `where` constraints a binding must
-# meet — or, once monomorphised, the covered type's unique id (dpId: the
-# `$generic$` suffix of the witness's interface, by construction; "" else).
-class [final] DeProvider(dpParams: List<String>, dpCovers: Spec|None,
-                         dpId: String, dpWheres: List<Spec>)
+# Coinductive: every candidate is assumed to have equality, and the
+# assumption shrinks to a fixpoint as members fail.
+fun [tail] _survivors(candidates: Dict<String, List<_Leaf>>, ok: Set<String>, providers: List<_Provider>,
+    resolver: Resolver): Set<String>
+  fun kept(acc: Set<String>, name: String): Set<String>
+    let leaves = get(candidates, name) ?? List()
+    ret all(leaves, (leaf) => all(leaf.fields, (field) => _memberHasEquality(field, acc, providers, resolver))) ? acc
+        : remove(acc, name)
+
+  let next = fold(sort(ok), ok, kept)
+  ret size(next) == size(ok) ? next : _survivors(candidates, next, providers, resolver)
+
+# Each constructible leaf in declaration order, the same accumulation the
+# leaf constructors use. None when any variant is uninhabited (no parameter
+# list, no variants).
+fun _leaves(declaration: PsEnum, inherited: List<PStmt>): List<_Leaf>|None
+  let own = concat(inherited, flattenParams(declaration.eParams))
+
+  fun variant(acc: List<_Leaf>, statement: PStmt): List<_Leaf>|None
+    ret match(statement)
+      (nested: PsEnum) => _leaves(nested, own) ?> (found: List<_Leaf>) => concat(acc, found)
+      () => acc
+
+  if isEmpty(declaration.eVariants)
+    ret declaration.eHasParams ? listOf(_Leaf(declaration.eName, own)) : None
+  ret foldSome(declaration.eVariants, List<_Leaf>(), variant)
+
+
+# ══ where equality comes from ═══════════════════════════════════════════════
+
+# One source of BasicEquality.
+enum _Provider
+  # The type it covers, as a pattern over the instance's own type params,
+  # with the `where` constraints a binding must meet.
+  enum _Covers(params: List<String>, pattern: Spec, wheres: List<Spec>)
+  # Once monomorphised: the covered type's unique id, the `$generic$` suffix
+  # of the witness's interface by construction.
+  enum _Monomorphised(unique: String)
+
+# The name without its hash and its `$generic$` suffix.
+fun _baseName(name: String): String
+  let generic = indexOf(name, "$generic$", 0)
+  ret simpleName(generic < 0 ? name : slice(name, 0, generic))
 
 # Every source of equality in the program, in whatever form it now has — or
-# None while one of them has not resolved enough to read.
-fun deProviders(ss: List<PStmt>, r, acc: List<DeProvider>): List<DeProvider>|None =>
-  foldSome(ss, acc, (a, st) => deProvidersOf(st, r, a))
+# None while one of them has not resolved enough to read. Equality arrives
+# TRANSITIVELY: BasicMath<Int> provides it through the interface closure.
+fun _providers(statements: List<PStmt>, resolver: Resolver): List<_Provider>|None
+  # The parents of a class, or None while they have not resolved; [] for a
+  # name that is not one class.
+  fun parentsOf(name: String): List<Spec>|None
+    ret match(soleItem(findType(resolver, name)))
+      (:Found(fStmt = declaration: PsClass)) => declaration.cAllParents
+      () => List()
 
-# First-class instances (generic ones with their `where` clauses), and
-# lowered ones: a `[trait]` let whose witness CLASS implements the interface
-# (monomorphised, its parents carry mangled names).
-fun deProvidersOf(st, r, acc: List<DeProvider>): List<DeProvider>|None => match(st)
-  (ti: PsTraitInstance) => deAdd(ti.tiPattern, genNames(ti.tiGens, List()),
-                                 ti.tiWheres, r, acc)
-  (let2: PsLet) => hasAttr(let2.lAttrs, "trait") && isEmpty(let2.lGens)
-    ? deAddWitness(let2, r, acc)
-    : acc
-  (o: PStmt) => acc
+  fun isEquality(parent: Spec): Bool
+    ret match(parent)
+      (named: SClass) => _baseName(named.scName) == "System::BasicEquality"
+      () => false
 
-fun deAddWitness(let2: PsLet, r, acc: List<DeProvider>): List<DeProvider>|None => match(let2.lType)
-  (dc: SClass) => match(soleItem(findType(r, dc.scName)))
-    (f: Found) => match(f.fStmt)
-      (cls: PsClass) => match(cls.cAllParents)
-        (ps: List<Spec>) => deAddAll(ps, r, acc)
-        ()               => None
-      (o: PStmt)     => acc
-    ()         => acc
-  ()           => None
+  fun reachesEquality(implemented: SClass): Bool|None
+    if isEquality(implemented)
+      ret true
+    ret parentsOf(implemented.scName) ?> (parents: List<Spec>) => any(parents, isEquality)
 
-fun deAddAll(ps: List<Spec>, r, acc: List<DeProvider>): List<DeProvider>|None =>
-  foldSome(ps, acc, (a, p) => deAdd(p, List(), List(), r, a))
+  # The type it covers, or a `where` it needs, still a name: which type it
+  # provides for is not known yet. Read as covering nothing, a written
+  # `BasicEquality<Payload>` let Payload derive a second instance beside it
+  # (#136: a program converged above a settled stdlib met its own instance
+  # while the argument was a name).
+  fun provided(acc: List<_Provider>, implemented: SClass, params: List<String>,
+      wheres: List<Spec>): List<_Provider>|None
+    if containsNamedSpec(implemented) || any(wheres, containsNamedSpec)
+      ret None
+    let generic = indexOf(implemented.scName, "$generic$", 0)
+    ret match(head(implemented.scParams))
+      (covered: Spec) => append(acc, _Covers(params, covered, wheres))
+      () =>
+          generic < 0 ? acc
+          : append(acc, _Monomorphised(slice(implemented.scName, generic + 9, length(implemented.scName))))
 
-# Record `iface` if it provides equality; None when it cannot be read yet.
-fun deAdd(iface, params: List<String>, wheres: List<Spec>, r,
-          acc: List<DeProvider>): List<DeProvider>|None => match(iface)
-  (c: SClass) => match(deReachesEquality(c.scName, r))
-    (b: Bool) => b ? deProvidedIfKnown(c, params, wheres, acc) : acc
-    ()        => None
-  (o: Spec)   => None
+  # Records `implemented` if it provides equality; None when it cannot be read
+  # yet.
+  fun added(acc: List<_Provider>, implemented: Spec, params: List<String>, wheres: List<Spec>): List<_Provider>|None
+    ret match(implemented)
+      (named: SClass) => reachesEquality(named)
+          ?> (reaches: Bool) => reaches ? provided(acc, named, params, wheres) : acc
+      () => None
 
-# The type it covers, or a `where` it needs, still a name: which type it
-# provides for is not known yet. Read as covering nothing, a written
-# `BasicEquality<Payload>` let Payload derive a second instance beside it
-# (#136: a program converged above a settled stdlib met its own instance
-# while the argument was a name).
-fun deProvidedIfKnown(c: SClass, params: List<String>, wheres: List<Spec>,
-                      acc: List<DeProvider>): List<DeProvider>|None
-  if containsNamedSpec(c) || any(wheres, containsNamedSpec)
-    ret None
-  ret deProvided(c, params, wheres, acc)
+  # First-class instances, generic ones with their `where` clauses; and
+  # lowered ones: a `[trait]` let whose witness CLASS implements the interface
+  # (monomorphised, its parents carry mangled names).
+  fun sources(acc: List<_Provider>, statement: PStmt): List<_Provider>|None
+    ret match(statement)
+      (written: PsTraitInstance) => added(acc, written.tiPattern, genNames(written.tiGens, List()), written.tiWheres)
+      (witness: PsLet(lType = declared: SClass)) if hasAttr(witness.lAttrs, "trait") && isEmpty(witness.lGens) =>
+          parentsOf(declared.scName)
+          ?> (parents: List<Spec>) => foldSome(parents, acc, (inner, parent) => added(inner, parent, List(), List()))
+      (witness: PsLet) if hasAttr(witness.lAttrs, "trait") && isEmpty(witness.lGens) => None
+      () => acc
 
-fun deProvided(c: SClass, params: List<String>, wheres: List<Spec>,
-               acc: List<DeProvider>) => match(head(c.scParams))
-  (arg: Spec) => prepend(DeProvider(params, arg, "", wheres), acc)
-  ()          => deMonoProvided(c, acc)
+  ret foldSome(statements, List<_Provider>(), sources)
 
-fun deMonoProvided(c: SClass, acc: List<DeProvider>)
-  let g2 = indexOf(c.scName, "$generic$", 0)
-  ret g2 < 0
-    ? acc
-    : prepend(DeProvider(List(), None, slice(c.scName, g2 + 9, length(c.scName)),
-                         List()), acc)
-
-# Equality arrives TRANSITIVELY: the interface's cAllParents is the closure.
-# None while that closure has not resolved.
-fun deReachesEquality(name, r): Bool|None
-  if deBaseName(name) == "System::BasicEquality"
-    ret true
-  ret match(soleItem(findType(r, name)))
-    (f: Found) => match(f.fStmt)
-      (cls: PsClass) => match(cls.cAllParents)
-        (ps: List<Spec>) => deAnyEquality(ps)
-        ()               => None
-      (o: PStmt)     => false
-    ()         => false
-
-fun deAnyEquality(ps: List<Spec>) => any(ps, deAnyEqualityStep)
-
-fun deAnyEqualityStep(x: Spec) => match(x)
-  (c: SClass) => deBaseName(c.scName) == "System::BasicEquality"
-  (o: Spec) => false
-
-fun deBaseName(name)
-  let g2 = indexOf(name, "$generic$", 0)
-  ret simpleName(g2 < 0 ? name : slice(name, 0, g2))
-
-# Does equality exist for exactly `sp`, as `where BasicEquality<sp>` asks?
+# Does equality exist for exactly `spec`, as `where BasicEquality<spec>` asks?
 # Some provider covers it — binding the provider's own params makes its
-# pattern `sp` (compared by unique id) and every `where` holds for the
+# pattern `spec` (compared by unique id) and every `where` holds for the
 # binding — or it is a candidate enum, assumed to while the fixpoint runs. A
 # level of an enum is not its root (#136).
-fun deHasEquality(sp, ok: List<String>, ps: List<DeProvider>, r): Bool
-  if deAssumed(sp, ok)
-    ret true
-  let u = uid(sp)
-  ret u != "" && any(ps, (p) => deCovers(p, sp, u, ok, ps, r))
+fun _hasEquality(spec: Spec, ok: Set<String>, providers: List<_Provider>, resolver: Resolver): Bool
+  let unique = uid(spec)
 
-fun deAssumed(sp, ok: List<String>) => match(sp)
-  (e2: SEnum) => contains(ok, e2.seRoot) && isEmpty(e2.sePath)
-  (o: Spec)   => false
+  fun holds(constraint: Spec, mapping: List<Binding>): Bool
+    ret match(constraint)
+      (equality: SClass) if _baseName(equality.scName) == "System::BasicEquality" && exactly(equality.scParams, 1) =>
+          match(head(equality.scParams))
+        (argument: Spec) => _hasEquality(substitute(argument, mapping), ok, providers, resolver)
+        () => false
+      () => false
 
-fun deCovers(p: DeProvider, sp, u, ok: List<String>, ps: List<DeProvider>, r) => match(p.dpCovers)
-  (pat: Spec) => match(patternBinding(pat, sp, p.dpParams, r))
-    (m: List<Binding>) => uid(substitute(pat, m)) == u
-                          && all(p.dpWheres, (w) => deWhereHolds(w, m, ok, ps, r))
-    ()                 => false
-  ()          => p.dpId == u
+  fun coveredBy(provider: _Provider): Bool
+    ret match(provider)
+      (monomorphised: _Monomorphised) => monomorphised.unique == unique
+      (covers: _Covers) => match(patternBinding(covers.pattern, spec, covers.params, resolver))
+        (mapping: List<Binding>) =>
+            uid(substitute(covers.pattern, mapping)) == unique
+            && all(covers.wheres, (constraint) => holds(constraint, mapping))
+        () => false
 
-fun deWhereHolds(w, bindings: List<Binding>, ok: List<String>,
-                 ps: List<DeProvider>, r) => match(w)
-  (c: SClass) => deBaseName(c.scName) == "System::BasicEquality"
-                 && exactly(c.scParams, 1)
-                 && deBoundHasEquality(head(c.scParams), bindings, ok, ps, r)
-  (o: Spec)   => false
+  ret match(spec)
+    (assumed: SEnum) if contains(ok, assumed.seRoot) && isEmpty(assumed.sePath) => true
+    () => unique != "" && any(providers, coveredBy)
 
-fun deBoundHasEquality(arg: Spec|None, bindings: List<Binding>, ok: List<String>,
-                       ps: List<DeProvider>, r) => match(arg)
-  (a: Spec) => deHasEquality(substitute(a, bindings), ok, ps, r)
-  ()        => false
-
-# ── candidates and their leaves ──────────────────────────────────────────────
-
-# The candidate enums and their leaves, positionally paired. Both are built:
-# the consumers walk them in lockstep.
-class [final] DeCands(dcNames: List<String>,
-                              dcLeaves: List<DeLeaves>)
-
-fun deCandidates(ss: List<PStmt>, ps: List<DeProvider>, r,
-                 acc: DeCands): (names: List<String>, leaves: List<DeLeaves>)
-  let out = fold(ss, acc, (a, st) => deCandidate(a, st, ps, r))
-  ret (out.dcNames, out.dcLeaves)
-
-fun deCandidate(acc: DeCands, st: PStmt, ps: List<DeProvider>, r): DeCands => match(st)
-  # Generic enums never derive — nor, after monomorphisation, their
-  # instantiations (no type params left, still not a source enum).
-  (e2: PsEnum) => isEmpty(e2.eGens) && !contains(e2.eName, "$generic$")
-                  && deLacksEquality(e2, ps, r)
-    ? match(deLeaves(e2, List()))
-      (dl: DeLeaves) => isEmpty(dl.dlNames)
-        ? acc
-        : DeCands(append(acc.dcNames, e2.eName), append(acc.dcLeaves, dl))
-      ()             => acc
-    : acc
-  (o: PStmt)   => acc
-
-fun deLacksEquality(e2: PsEnum, ps: List<DeProvider>, r) => match(e2.eSpec)
-  (sp: Spec) => !deHasEquality(sp, List(), ps, r)
-  ()         => false
-
-# (leaf unique name, all fields root-down) per constructible leaf, in
-# declaration order. None when any variant is uninhabited.
-fun deLeaves(e: PsEnum, inherited: List<PStmt>): DeLeaves|None
-  let own = concat(inherited, flattenParams(e.eParams))
-  if isEmpty(e.eVariants)
-    ret e.eHasParams
-      ? DeLeaves(list1(e.eName), list1(own))
-      : None
-  ret deLeafLoop(e.eVariants, own,
-                 DeLeaves(List(), List()))
-
-fun deLeafLoop(vs: List<PStmt>, own: List<PStmt>, acc: DeLeaves): DeLeaves|None =>
-  foldSome(vs, acc, (a, v) => deLeafStep(a, v, own))
-
-fun deLeafStep(acc: DeLeaves, st: PStmt, own: List<PStmt>): DeLeaves|None => match(st)
-  (v: PsEnum) => match(deLeaves(v, own))
-    (dl: DeLeaves) => DeLeaves(concat(acc.dlNames, dl.dlNames), concat(acc.dlSets, dl.dlSets))
-    ()             => None
-  (o: PStmt)  => acc
-
-# ── the coinductive fixpoint ─────────────────────────────────────────────────
-
-fun deFixpoint(names: List<String>, leaves: List<DeLeaves>,
-               ps: List<DeProvider>, r)
-  let ok2 = deSurvivors(names, leaves, names, ps, r, List())
-  ret sameLen(ok2, names)
-    ? ok2
-    : deFixpoint2(ok2, names, leaves, ps, r)
-
-fun [tail] deFixpoint2(ok: List<String>, names: List<String>,
-                       leaves: List<DeLeaves>, ps: List<DeProvider>, r)
-  let ok2 = deSurvivors(names, leaves, ok, ps, r, List())
-  ret sameLen(ok2, ok)
-    ? ok2
-    : deFixpoint2(ok2, names, leaves, ps, r)
-
-fun deSurvivors(ns: List<String>, ls: List<DeLeaves>, ok: List<String>, ps: List<DeProvider>, r,
-                acc: List<String>): List<String> =>
-  zipFold(ns, ls, acc,
-          (a, x, l) => contains(ok, x) && deAllFieldsHave(l.dlSets, ok, ps, r) ? append(a, x) : a)
-
-fun deAllFieldsHave(sets: List<List<PStmt>>, ok: List<String>, ps: List<DeProvider>, r) =>
-  all(sets, (x) => deFieldsHave(x, ok, ps, r))
-
-fun deFieldsHave(fs: List<PStmt>, ok: List<String>,
-                        ps: List<DeProvider>, r) => all(fs, (x) => deFieldsHaveStep(x, ok, ps, r))
-
-fun deFieldsHaveStep(x: PStmt, ok: List<String>, ps: List<DeProvider>, r) => match(x)
-  (p: PsLet) => match(p.lType)
-    (sp: Spec) => deMemberHasEquality(sp, ok, ps, r)
+# Does a member let its enum derive? Equality exists for its type — or, for
+# an enum at any level, for its root declaration (#136).
+fun _memberHasEquality(field: PStmt, ok: Set<String>, providers: List<_Provider>, resolver: Resolver): Bool
+  ret match(field)
+    (:PsLet(lType = level: SEnum)) => match(enumLevel(level, List(), resolver))
+      (root: SEnum) => _hasEquality(root, ok, providers, resolver)
+      () => false
+    (:PsLet(lType = declared: Spec)) => _hasEquality(declared, ok, providers, resolver)
     () => false
-  (o: PStmt) => false
 
-# Does a member of type `sp` let its enum derive? Equality exists for it —
-# or, for an enum at any level, for its root declaration (#136).
-fun deMemberHasEquality(sp: Spec, ok: List<String>, ps: List<DeProvider>, r: Resolver): Bool => match(sp)
-  (e2: SEnum) => match(enumLevel(e2, List(), r))
-    (root: SEnum) => deHasEquality(root, ok, ps, r)
-    ()            => false
-  (o: Spec)   => deHasEquality(o, ok, ps, r)
 
-# ── synthesis ────────────────────────────────────────────────────────────────
+# ══ synthesis ═══════════════════════════════════════════════════════════════
+# IDENTICAL to Python's, name for name and binder for binder: binders are
+# indexed per arm, because match lowering makes one variable per binder name
+# and a name shared across arms violates SSA.
 
-fun deSynthesise(e2: PsEnum, dl: DeLeaves)
-  let lr = e2.psLine
-  let ns = deNamespaceOf(e2.eName)
-  let iname = ns == "" ? "instance$eq" + deTag(lr) : ns + "::instance$eq" + deTag(lr)
-  let pattern = SNamed(lr, "System::BasicEquality",
-                       list1(SNamed(lr, e2.eName, List())))
-  ret PsTraitInstance(lr, iname, List(), true, List(), pattern,
-                      List(),
-                      list2(deEqMember(e2, dl), deHashMember(e2, dl)), e2.eImports)
+fun _reference(name: String, line: PLine): PExpr
+  ret PeName(line, name, List())
 
-fun deTag(lr: PLine) => hash6(lr.plFile, lr.plLine, lr.plCol)
+fun _operation(returned: String, name: String, arguments: List<PExpr>, line: PLine): PExpr
+  ret PeBuiltinOp(
+      line, SBuiltin(line, returned), PeStr(line, name),
+      PeTuple(line, map(arguments, (argument) => madeEntry("", false, argument))))
 
-fun deNamespaceOf(name)
-  let s2 = simpleName(name)
-  let ix = lastIndexOf2(s2, "::")
-  ret ix < 0 ? "" : slice(s2, 0, ix)
+fun _call(function: String, arguments: List<PExpr>, line: PLine): PExpr
+  ret PeCall(
+      line, _reference(function, line), PeTuple(line, map(arguments, (argument) => madeEntry("", false, argument))),
+      None)
 
-fun lastIndexOf2(s2, needle) => deLastIx(s2, needle, 0, -1)
+fun _parameter(name: String, typeName: String, line: PLine): PStmt
+  ret PsLet(
+      line, hashName(name, line), List(), List(), SNamed(line, typeName, List()), None, "", List(), inventedAt(line))
 
-fun [tail] deLastIx(s2, needle, from, best): Int
-  let ix = indexOf(s2, needle, from)
-  ret ix < 0 ? best : deLastIx(s2, needle, ix + 1, ix)
+fun _field(binder: String, field: PStmt, line: PLine): PExpr
+  ret PeDot(line, _reference(binder, line), bareName(stmtName(field)))
 
-fun deRef(name, lr) => PeName(lr, name, List())
+# `==`: the ref_eq shortcut, then a variant-wise field compare.
+fun _equalsMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
+  let line = declaration.psLine
+  let left = _reference("left", line)
+  let right = _reference("right", line)
 
-fun deOp(rtype, name, args, lr)
-  ret PeBuiltinOp(lr, SBuiltin(lr, rtype), PeStr(lr, name), PeTuple(lr, args))
+  fun compared(acc: PExpr|None, field: PStmt, x: String, y: String): PExpr
+    let one = _call("`==`", listOf(_field(x, field, line), _field(y, field, line)), line)
+    ret match(acc)
+      (earlier: PExpr) => PeTernary(line, earlier, one, PeBool(line, false))
+      () => one
 
-fun deEnt(x) => madeEntry("", false, x)
+  # Left is this leaf: right must be the SAME leaf with equal fields.
+  fun arm(leaf: _Leaf, index: Int): PArm
+    let x = $"x{index}"
+    let y = $"y{index}"
+    let none: PExpr|None = None
+    let comparison = fold(leaf.fields, none, (acc, field) => compared(acc, field, x, y)) ?? PeBool(line, true)
+    let same = PArm(typedPattern(hashName(y, line), SNamed(line, leaf.name, List()), line), comparison, None, line)
+    let other = PArm(
+        typedPattern(hashName($"o{index}", line), SNamed(line, declaration.eName, List()), line), PeBool(line, false),
+        None, line)
+    let inner = sizeAtLeast(leaves, 2) ? listOf(same, other) : listOf(same)
+    ret PArm(
+        typedPattern(hashName(x, line), SNamed(line, leaf.name, List()), line), PeMatch(line, right, inner), None, line)
 
-fun deCall2(fn, a, b, lr) => PeCall(lr, deRef(fn, lr), PeTuple(lr, list2(deEnt(a), deEnt(b))), None)
+  let arms = fold(
+      leaves, (arms = List<PArm>(), index = 0),
+      (acc, leaf) => (arms = append(acc.arms, arm(leaf, acc.index)), index = acc.index + 1)).arms
+  let body = PeBlock(
+      line, List(),
+      PeTernary(
+          line, _operation("bool", "yafl_ref_eq", listOf(left, right), line), PeBool(line, true),
+          PeMatch(line, left, arms)), "")
+  let parameters = funParamsStmt(
+      listOf(_parameter("left", declaration.eName, line), _parameter("right", declaration.eName, line)), line)
+  ret PsFun(
+      line, hashName("`==`", line), List(), List(), parameters, body, SBuiltin(line, "bool"), List(), inventedAt(line))
 
-fun deCall1(fn, a, lr) => PeCall(lr, deRef(fn, lr), PeTuple(lr, list1(deEnt(a))), None)
+# hashOf: a peek/store cache around a variant-wise mix.
+fun _hashMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
+  let line = declaration.psLine
+  let value = _reference("value", line)
+  let cache = _reference("$dhc", line)
 
-fun deParam(name, typeName, lr) => PsLet(lr, hashName(name, lr), List(), List(),
-                                         SNamed(lr, typeName, List()), None, "", List(), inventedAt(lr))
+  fun mixed(acc: PExpr, hash: PExpr): PExpr
+    let multiplied = _operation("int32", "int32_mul", listOf(acc, PeInt(line, 31, 32)), line)
+    let added = _operation("int32", "int32_add", listOf(multiplied, hash), line)
+    ret _operation("int32", "int32_and", listOf(added, PeInt(line, 2147483647, 32)), line)
 
-fun deEqMember(e2: PsEnum, dl: DeLeaves)
-  let lr = e2.psLine
-  let arms = deEqArms(dl.dlNames, dl.dlSets, 0,
-                      sizeAtLeast(dl.dlNames, 2), e2, List())
-  let body = PeBlock(lr, List(),
-                     PeTernary(lr, deOp("bool", "yafl_ref_eq",
-                                    list2(deEnt(deRef("left", lr)), deEnt(deRef("right", lr))), lr),
-                               PeBool(lr, true),
-                               PeMatch(lr, deRef("left", lr), arms)),
-                     "")
-  ret PsFun(lr, hashName("`==`", lr), List(), List(),
-            funParamsStmt(list2(deParam("left", e2.eName, lr), deParam("right", e2.eName, lr)), lr),
-            body, SBuiltin(lr, "bool"), List(), inventedAt(lr))
+  fun arm(leaf: _Leaf, index: Int): PArm
+    let binder = $"h{index}"
+    let hash = fold(
+        leaf.fields, PeInt(line, index, 32),
+        (acc, field) => mixed(acc, _call("hashOf", listOf(_field(binder, field, line)), line)))
+    ret PArm(typedPattern(hashName(binder, line), SNamed(line, leaf.name, List()), line), hash, None, line)
 
-fun deEqArms(ns: List<String>, sets: List<List<PStmt>>, i: Int,
-             many: Bool, e2: PsEnum, acc: List<PArm>): List<PArm> =>
-  zipFold(ns, sets, (i = i, acc = acc),
-          (st, n, set) => (i = st.i + 1, acc = append(st.acc, deEqArm(n, set, st.i, many, e2)))).acc
-
-fun deEqArm(leafName, fields: List<PStmt>, i: Int, many,
-            e2: PsEnum)
-  let lr = e2.psLine
-  let xn = "x" + String(i)
-  let yn = "y" + String(i)
-  let cmp = deFieldsCmp(fields, xn, yn, None, lr)
-  let innerArms = many
-    ? list2(PArm(typedPattern(hashName(yn, lr), SNamed(lr, leafName, List()), lr), cmp, None, lr),
-            PArm(typedPattern(hashName("o" + String(i), lr), SNamed(lr, e2.eName, List()), lr), PeBool(lr, false),
-                 None, lr))
-    : list1(PArm(typedPattern(hashName(yn, lr), SNamed(lr, leafName, List()), lr), cmp, None, lr))
-  ret PArm(typedPattern(hashName(xn, lr), SNamed(lr, leafName, List()), lr),
-           PeMatch(lr, deRef("right", lr), innerArms), None, lr)
-
-fun deFieldsCmp(fs: List<PStmt>, xn, yn, acc: PExpr|None, lr) =>
-  fold(fs, acc, (a2, x) => deFieldsCmpStep(a2, x, xn, yn, lr))
-    |> (v) => v ?? PeBool(lr, true)
-
-fun deFieldsCmpStep(a2: PExpr|None, x: PStmt, xn, yn, lr) => match(x)
-  (p: PsLet) => deAnd(a2,
-    deCall2("`==`",
-            PeDot(lr, deRef(xn, lr), bareName(p.lName)),
-            PeDot(lr, deRef(yn, lr), bareName(p.lName)),
-            lr),
-    lr)
-  (o: PStmt) => a2
-
-fun deAnd(acc: PExpr|None, one, lr) => match(acc)
-  (a: PExpr) => PeTernary(lr, a, one, PeBool(lr, false))
-  ()         => one
-
-fun deHashMember(e2: PsEnum, dl: DeLeaves)
-  let lr = e2.psLine
-  let arms = deHashArms(dl.dlNames, dl.dlSets, 0, e2,
-                        List())
-  let cacheLet = PsLet(lr, hashName("$dhc", lr), List(), List(),
-                       SBuiltin(lr, "int32"),
-                       deOp("int32", "yafl_hash_peek",
-                            list1(deEnt(deRef("value", lr))), lr),
-                       "", List(), inventedAt(lr))
-  let body = PeBlock(lr, list1(cacheLet),
-                     PeTernary(lr, deOp("bool", "int32_test_eq",
-                                    list2(deEnt(deRef("$dhc", lr)), deEnt(PeInt(lr, 0, 32))), lr),
-                               deOp("int32", "yafl_hash_store",
-                                    list2(deEnt(deRef("value", lr)), deEnt(PeMatch(lr, deRef("value", lr), arms))), lr),
-                               deRef("$dhc", lr)),
-                     "")
-  ret PsFun(lr, hashName("hashOf", lr), List(), List(),
-            funParamsStmt(list1(deParam("value", e2.eName, lr)), lr),
-            body, SBuiltin(lr, "int32"), List(), inventedAt(lr))
-
-fun deHashArms(ns: List<String>, sets: List<List<PStmt>>, i: Int,
-               e2: PsEnum, acc: List<PArm>): List<PArm> =>
-  zipFold(ns, sets, (i = i, acc = acc),
-          (st, n, set) => (i = st.i + 1, acc = append(st.acc, deHashArm(n, set, st.i, e2)))).acc
-
-fun deHashArm(leafName, fields: List<PStmt>, i,
-              e2: PsEnum)
-  let lr = e2.psLine
-  let xn = "h" + String(i)
-  let acc0 = PeInt(lr, i, 32)
-  ret PArm(typedPattern(hashName(xn, lr), SNamed(lr, leafName, List()), lr), deHashFold(fields, xn, acc0, lr), None, lr)
-
-fun deHashFold(fs: List<PStmt>, xn, acc, lr) =>
-  fold(fs, acc, (a, x) => deHashFoldStep(a, x, xn, lr))
-
-fun deHashFoldStep(a: PExpr, x: PStmt, xn, lr) => match(x)
-  (p: PsLet) => deMix(a, deCall1("hashOf", PeDot(lr, deRef(xn, lr), bareName(p.lName)), lr), lr)
-  (o: PStmt) => a
-
-fun deMix(acc, h, lr) => deOp("int32", "int32_and",
-                              list2(deEnt(deOp("int32", "int32_add",
-                                                      list2(deEnt(deOp("int32", "int32_mul",
-                                                                              list2(deEnt(acc), deEnt(PeInt(lr, 31, 32))),
-                                                                              lr)), deEnt(h)),
-                                                      lr)), deEnt(PeInt(lr, 2147483647, 32))),
-                              lr)
+  let arms = fold(
+      leaves, (arms = List<PArm>(), index = 0),
+      (acc, leaf) => (arms = append(acc.arms, arm(leaf, acc.index)), index = acc.index + 1)).arms
+  let cached = PsLet(
+      line, hashName("$dhc", line), List(), List(), SBuiltin(line, "int32"),
+      _operation("int32", "yafl_hash_peek", listOf(value), line), "", List(), inventedAt(line))
+  let stored = _operation("int32", "yafl_hash_store", listOf(value, PeMatch(line, value, arms)), line)
+  let isEmptySlot = _operation("bool", "int32_test_eq", listOf(cache, PeInt(line, 0, 32)), line)
+  let body = PeBlock(line, listOf<PStmt>(cached), PeTernary(line, isEmptySlot, stored, cache), "")
+  let parameters = funParamsStmt(listOf(_parameter("value", declaration.eName, line)), line)
+  ret PsFun(
+      line, hashName("hashOf", line), List(), List(), parameters, body, SBuiltin(line, "int32"), List(),
+      inventedAt(line))

@@ -36,24 +36,26 @@
 # pinnable_reads, so every RpObjectField is already in its final shape.
 # Matching only a bare RpStackVar base is what keeps [pinnable] objects out
 # for free: their bases are object_resolve wraps by then.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::FastStores
 
 import System
 import System::Containers
 
-import Bootstrap::Ir
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ir::Escapes
 import Bootstrap::StdlibCandidates
 
-
-
-# The carried fact plus the label→fact map, threaded through one sweep.
-class [final] FsWalk(fwFact: Set<String>, fwArr: Dict<String, Set<String>>)
-
-# Instruction order out; the carried fact rides alongside.
-class [final] FsAcc(faOps: Array<Op>, faFact: Set<String>)
-
 # Bounded: the sets are finite and shrink monotonically.
-let [const] fsMaxSweeps: Int = 8
+let _maxSweeps = 8
+
+# Decide `fresh` on every object store: a flag this pass cannot prove is
+# cleared, whoever set it; with `addProven`, every store it can prove is set.
+fun markFastStores(app: CgApp, addProven: Bool): CgApp
+  ret appWithFunctions(app, powerMap(appFunctions(app), (function) => _rewrite(function, addProven)))
+
 
 # ── op classification ───────────────────────────────────────────────────────
 
@@ -62,204 +64,136 @@ let [const] fsMaxSweeps: Int = 8
 # cycle or relocate, which ends every window at once. An op shape this pass
 # does not model falls here too, so an unmodelled op costs optimisation,
 # never soundness.
-fun fsKillsEverything(op: Op)
-  if fsIsSafePoint(op) || fsHasRuntimeInvoke(op)
-    ret true
-  ret !fsIsModelled(op)
+fun _killsEverything(op: Op): Bool
+  ret match(op)
+    (:OpCall|OpNewObject) => true
+    () if any(allParams(op), (param) => param is RpRuntimeInvoke) => true
+    (:OpMove|OpLabel|OpJump|OpJumpIf|OpIfTask|OpAssertNotTask) => false
+    (:OpSwitchJump|OpReturn|OpReturnVoid|OpAbort|OpPhi) => false
+    () => true
 
-fun fsIsSafePoint(op: Op) => op is OpCall || op is OpNewObject
-
-fun fsHasRuntimeInvoke(op: Op) => any(opAllParams(op), (p) => p is RpRuntimeInvoke)
-
-fun fsIsModelled(op: Op)
-  ret op is OpMove || op is OpLabel || op is OpJump || op is OpJumpIf
-      || op is OpIfTask || op is OpAssertNotTask || op is OpSwitchJump
-      || op is OpReturn || op is OpReturnVoid || op is OpAbort || op is OpPhi
 
 # ── the transfer function ───────────────────────────────────────────────────
 
-fun fsStep(op: Op, fresh: Set<String>): Set<String>
-  if fsKillsEverything(op)
-    ret fsNewWindow(op)
-  ret match(fsAliasTarget(op, fresh))
-    (t2: String) => add(fresh, t2)
-    ()           => fsSurvivors(op, fresh)
+# The fact set after `op`, given the set before it.
+fun _step(op: Op, fresh: Set<String>): Set<String>
+  # Anything this op WRITES no longer holds what it held: opPublishes only
+  # inspects reads, so the kill has to be explicit. OpIfTask assigns taskLhs
+  # and callIdLhs on the side and reports NO writes at all from
+  # opGetLiveVars, so it needs naming here.
+  fun written(): List<RParam>
+    ret match(op)
+      (task: OpIfTask) => concat(listOf(task.taskLhs), listOf(task.callIdLhs))
+      () => opGetLiveVars(op).writes
 
-# The allocation itself is the one safe point that also OPENS a window:
-# relocation can only happen at a LATER safe point, so the object is clean
-# from the instruction after its own allocation.
-fun fsNewWindow(op: Op): Set<String> => match(op)
-  (no: OpNewObject) => fsRegisterName(no.newObjRegister)
-  (o: Op)           => Set<String>()
+  fun removeLocal(names: Set<String>, param: RParam): Set<String>
+    ret match(param)
+      (local: RpStackVar) => remove(names, local.name)
+      () => names
 
-fun fsRegisterName(r: RParam): Set<String> => match(r)
-  (sv: RpStackVar) => add(Set<String>(), sv.name)
-  (o: RParam)      => Set<String>()
+  ret match(op)
+    # The allocation itself is the one safe point that also OPENS a window:
+    # relocation can only happen at a LATER safe point, so the object is
+    # clean from the instruction after its own allocation.
+    (:OpNewObject(newObjRegister = register: RpStackVar)) => add(Set<String>(), register.name)
+    () if _killsEverything(op) => Set<String>()
+    # `Move(StackVar t, StackVar s)` with `s` fresh is a second NAME for the
+    # one object, not a publication.
+    (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) if contains(fresh, source.name) => add(
+        fresh, target.name)
+    () => fold(written(), filter(fresh, (name) => !opPublishes(op, name)), removeLocal)
 
-# `Move(StackVar t, StackVar s)` with `s` fresh is a second NAME for the one
-# object, not a publication.
-fun fsAliasTarget(op: Op, fresh: Set<String>): String|None => match(op)
-  (m: OpMove) => fsAliasMove(m, fresh)
-  (o: Op)     => None
+# The fact on entering `op`: a Label meets what arrives on its jump edges.
+fun _entered(op: Op, fact: Set<String>, arriving: Dict<String, Set<String>>): Set<String>
+  ret match(op)
+    (label: OpLabel) => match(get(arriving, label.labelName))
+      (known: Set<String>) => _intersect(fact, known)
+      () => fact
+    () => fact
 
-fun fsAliasMove(m: OpMove, fresh: Set<String>): String|None => match(m.moveTarget)
-  (tv: RpStackVar) => fsAliasSource(m.moveSource, fresh, tv.name)
-  (o: RParam)      => None
+fun _intersect(left: Set<String>, right: Set<String>): Set<String>
+  ret filter(left, (name) => contains(right, name))
 
-fun fsAliasSource(src: RParam, fresh: Set<String>, target: String): String|None => match(src)
-  (sv: RpStackVar) => contains(fresh, sv.name) ? target : None
-  (o: RParam)      => None
-
-# Anything this op WRITES no longer holds what it held: esOpPublishes only
-# inspects reads, so the kill has to be explicit.
-fun fsSurvivors(op: Op, fresh: Set<String>): Set<String>
-  let kept = filter(fresh, (n) => !esOpPublishes(op, n))
-  ret fold(fsWritten(op), kept, fsRemoveVar)
-
-# OpIfTask assigns taskLhs and callIdLhs on the side and reports NO writes at
-# all from opGetLiveVars, so it needs naming here.
-fun fsWritten(op: Op): List<RParam> => match(op)
-  (it: OpIfTask) => concat(list1(it.taskLhs), list1(it.callIdLhs))
-  (o: Op)        => opGetLiveVars(op).writes
-
-fun fsRemoveVar(s: Set<String>, sv: RParam): Set<String> => match(sv)
-  (v: RpStackVar) => remove(s, v.name)
-  (o: RParam)     => s
 
 # ── the sweep ───────────────────────────────────────────────────────────────
 
-fun fsUniverse(ops: Array<Op>): Set<String>
-  ret fold(ops, Set<String>(), fsUniverseOp)
+# label → the intersection of the facts on every jump edge into it.
+fun _arriving(ops: Array<Op>, universe: Set<String>): Dict<String, Set<String>>
+  fun narrowed(arriving: Dict<String, Set<String>>, target: String, fact: Set<String>): Dict<String, Set<String>>
+    ret match(get(arriving, target))
+      (known: Set<String>) => put(arriving, target, _intersect(known, fact))
+      () => arriving
 
-fun fsUniverseOp(s: Set<String>, op: Op): Set<String> => match(op)
-  (no: OpNewObject) => union(s, fsRegisterName(no.newObjRegister))
-  (o: Op)           => s
-
-fun fsInitArriving(ops: Array<Op>, universe: Set<String>)
-  ret fold(ops, Dict<String, Set<String>>(),
-           (d, op) => fsInitLabel(d, op, universe))
-
-fun fsInitLabel(d: Dict<String, Set<String>>, op: Op,
-                universe: Set<String>): Dict<String, Set<String>> => match(op)
-  (l: OpLabel) => put(d, l.labelName, universe)
-  (o: Op)      => d
-
-fun fsIntersect(a: Set<String>, b: Set<String>) => filter(a, (x) => contains(b, x))
-
-fun fsEntered(op: Op, fact: Set<String>,
-              arr: Dict<String, Set<String>>): Set<String> => match(op)
-  (l: OpLabel) => fsEnteredLabel(fact, get(arr, l.labelName))
-  (o: Op)      => fact
-
-fun fsEnteredLabel(fact: Set<String>, known: Set<String>|None): Set<String> => match(known)
-  (s: Set<String>) => fsIntersect(fact, s)
-  ()               => fact
-
-fun fsCarry(op: Op, after: Set<String>, universe: Set<String>) => !opFallsThrough(op)
-  ? universe                        # unreachable until the next Label
-  : after
-
-fun fsRecordJumps(arr: Dict<String, Set<String>>, targets: List<String>,
-                  after: Set<String>)
-  ret fold(targets, arr, (d, t2) => fsIntersectInto(d, t2, after))
-
-fun fsIntersectInto(d: Dict<String, Set<String>>, t2: String,
-                    after: Set<String>): Dict<String, Set<String>> => match(get(d, t2))
-  (s: Set<String>) => put(d, t2, fsIntersect(s, after))
-  ()               => d
-
-fun fsTotal(d: Dict<String, Set<String>>): Int => fold(values(d), 0, (n, s) => n + size(s))
-
-fun [tail] fsSweepLoop(st: ArrayStream<Op>, universe: Set<String>, w: FsWalk): FsWalk
-  let p = cgPullOp(st)
-  ret match(p.op)
-    (nil: None) => w
-    (op: Op)    => fsSweepLoop(p.stream, universe, fsSweepStep(w, op, universe))
-
-fun fsSweepStep(w: FsWalk, op: Op, universe: Set<String>)
-  let entered = fsEntered(op, w.fwFact, w.fwArr)
   # AFTER the step, not before: a branch whose condition consumes the bare
   # pointer publishes it before control transfers, so the taken edge must
   # carry the post-kill fact.
-  let after = fsStep(op, entered)
-  ret FsWalk(fsCarry(op, after, universe),
-             fsRecordJumps(w.fwArr, opBranchTargets(op), after))
+  fun sweepOp(arriving: Dict<String, Set<String>>, op: Op,
+      entered: Set<String>): (fact: Set<String>, arriving: Dict<String, Set<String>>)
+    let after = _step(op, entered)
+    ret (
+        fact = fallsThrough(op) ? after : universe, # unreachable until the next Label
+        arriving = fold(branchTargets(op), arriving, (known, target) => narrowed(known, target, after)))
 
-# Not converging inside the budget must fall back to the safe BOTTOM, not to
-# the last sweep: this is a greatest fixpoint, so the sets are still too
-# LARGE and stopping early would claim freshness the sweep has not yet
-# disproved. Empty facts at every label leave only the straight-line run
-# before the first label optimisable.
-# `round` counts sweeps ALREADY DONE, starting at 1, so the budget is exactly
-# fsMaxSweeps sweeps — the same count the Python side runs.
-fun [tail] fsFixpoint(ops: Array<Op>, universe: Set<String>,
-                      arr: Dict<String, Set<String>>, round): Dict<String, Set<String>>
-  let swept = fsSweepLoop(arrayStream(ops), universe, FsWalk(Set<String>(), arr)).fwArr
-  if fsTotal(swept) == fsTotal(arr)
-    ret swept
-  ret round >= fsMaxSweeps
-    ? fsBottom(swept)
-    : fsFixpoint(ops, universe, swept, round + 1)
+  fun sweep(arriving: Dict<String, Set<String>>): Dict<String, Set<String>>
+    ret fold(
+        ops, (fact = Set<String>(), arriving = arriving), # function entry owns nothing
+        (acc, op) => sweepOp(acc.arriving, op, _entered(op, acc.fact, acc.arriving))).arriving
 
-fun fsBottom(arr: Dict<String, Set<String>>): Dict<String, Set<String>>
-  ret fold(keys(arr), Dict<String, Set<String>>(),
-           (d, k) => put(d, k, Set<String>()))
+  # The sets only shrink, so equal sizes are equal sets.
+  fun total(arriving: Dict<String, Set<String>>): Int
+    ret fold(values(arriving), 0, (count, names) => count + size(names))
+
+  # Not converged inside the budget: this is a GREATEST fixpoint, so the sets
+  # are still too LARGE — stopping here would claim freshness the sweep has
+  # not yet disproved. Fall back to the safe bottom instead: nothing arrives
+  # fresh at any label, which leaves only the straight-line run before the
+  # first label optimisable.
+  fun [tail] converge(arriving: Dict<String, Set<String>>, round: Int): Dict<String, Set<String>>
+    if round > _maxSweeps
+      ret fold(keys(arriving), Dict<String, Set<String>>(), (bottom, label) => put(bottom, label, Set<String>()))
+    let swept = sweep(arriving)
+    ret total(swept) == total(arriving) ? swept : converge(swept, round + 1)
+
+  let initial = fold(
+      ops, Dict<String, Set<String>>(),
+      (arriving, op) => match(op)
+        (label: OpLabel) => put(arriving, label.labelName, universe)
+        () => arriving)
+  ret converge(initial, 1)
+
 
 # ── the rewrite ─────────────────────────────────────────────────────────────
 
-# Decide `fresh` on every object store: a flag this pass cannot prove is
-# cleared, whoever set it; with `add`, every store it can prove is set.
-fun markFastStores(a: CgApp, add: Bool)
-  ret appWithFunctions(a, powerMap(appFunctions(a), (f) => fsFunction(f, add)))
+fun _rewrite(function: CgFunction, addProven: Bool): CgFunction
+  fun decidedStore(move: OpMove, store: RpObjectField, fact: Set<String>): Op
+    let proven = match(store.pointer)
+      (base: RpStackVar) => contains(fact, base.name)
+      () => false
+    let fresh = addProven ? proven : store.fresh && proven
+    ret fresh == store.fresh ? move : with move(moveTarget = with store(fresh = fresh))
 
-fun fsFunction(f: CgFunction, add: Bool)
-  let universe = fsUniverse(f.fnOps)
-  if isEmpty(universe) && !fsAnyFresh(f.fnOps)
-    ret f                           # nothing to prove, nothing to clear
-  let arr = fsFixpoint(f.fnOps, universe, fsInitArriving(f.fnOps, universe), 1)
-  ret cgFunctionWith(f,
-                     fsEmitLoop(arrayStream(f.fnOps), universe, arr, add,
-                                      FsAcc(Array<Op>(), Set<String>())),
-                     f.fnStackVars)
+  fun decided(op: Op, fact: Set<String>): Op
+    ret match(op)
+      (move: OpMove(moveTarget = store: RpObjectField)) => decidedStore(move, store, fact)
+      () => op
 
-fun fsAnyFresh(ops: Array<Op>): Bool
-  ret fold(ops, false, (any, op) => any || fsIsFreshStore(op))
+  fun isFreshStore(op: Op): Bool
+    ret match(op)
+      (:OpMove(moveTarget = :RpObjectField(fresh = *true))) => true
+      () => false
 
-fun fsIsFreshStore(op: Op): Bool => match(op)
-  (m: OpMove) => match(m.moveTarget)
-    (of: RpObjectField) => of.fresh
-    (o: RParam)         => false
-  (o: Op)     => false
-
-fun [tail] fsEmitLoop(st: ArrayStream<Op>, universe: Set<String>,
-                      arr: Dict<String, Set<String>>, add: Bool,
-                      acc: FsAcc): Array<Op>
-  let p = cgPullOp(st)
-  ret match(p.op)
-    (nil: None) => acc.faOps
-    (op: Op)    => fsEmitLoop(p.stream, universe, arr, add,
-                              fsEmitStep(acc, op, universe, arr, add))
-
-fun fsEmitStep(acc: FsAcc, op: Op, universe: Set<String>,
-               arr: Dict<String, Set<String>>, add: Bool): FsAcc
-  let entered = fsEntered(op, acc.faFact, arr)
-  ret FsAcc(push(acc.faOps, fsDecide(op, entered, add)),
-            fsCarry(op, fsStep(op, entered), universe))
-
-fun fsDecide(op: Op, fact: Set<String>, add: Bool): Op => match(op)
-  (m: OpMove) => fsDecideMove(m, fact, add)
-  (o: Op)     => op
-
-fun fsDecideMove(m: OpMove, fact: Set<String>, add: Bool): Op => match(m.moveTarget)
-  (of: RpObjectField) => fsDecided(m, of, fsDecidedFresh(of, fsBaseInFact(of.pointer, fact), add))
-  (o: RParam)         => m
-
-fun fsDecidedFresh(of: RpObjectField, proven: Bool, add: Bool): Bool
-  ret add ? proven : of.fresh && proven
-
-fun fsDecided(m: OpMove, of: RpObjectField, fresh: Bool): Op
-  ret fresh == of.fresh ? m : with m(moveTarget = with of(fresh = fresh))
-
-fun fsBaseInFact(ptr: RParam, fact: Set<String>) => match(ptr)
-  (sv: RpStackVar) => contains(fact, sv.name)
-  (o: RParam)      => false
+  let ops = function.fnOps
+  let universe = fold(
+      ops, Set<String>(),
+      (names, op) => match(op)
+        (:OpNewObject(newObjRegister = register: RpStackVar)) => add(names, register.name)
+        () => names)
+  if isEmpty(universe) && !any(ops, isFreshStore)
+    ret function # nothing to prove, nothing to clear
+  let arriving = _arriving(ops, universe)
+  let rewritten = fold(
+      ops, (ops = Array<Op>(), fact = Set<String>()),
+      (acc, op) => _entered(op, acc.fact, arriving)
+          |> (entered) => (
+              ops = push(acc.ops, decided(op, entered)), fact = fallsThrough(op) ? _step(op, entered) : universe))
+  ret with function(fnOps = rewritten.ops)

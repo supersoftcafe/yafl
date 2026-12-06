@@ -1,0 +1,129 @@
+# bootstrap/resolve/bundle.yafl — what generating a subtree yields (Python's
+# OperationBundle, pyast/resolver.py).
+namespace Bootstrap::Resolve::Bundle
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::GenFrame
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+
+# recur_sources: one per [tail]-loop back-edge produced while generating this
+# subtree — (recur-exit label, per-parameter phi-input vars), flowing up to
+# the enclosing LoopExpression. exit_sources: one per `return` produced while
+# generating this subtree — (exit label, value-or-None for a unit block),
+# flowing up to the enclosing BlockExpression. Both label sets embed an
+# '@'-bearing tag, so they are path-immune (with_prefix leaves them alone).
+class [final] RecurSource(rsLabel: String, rsPhiIns: List<RParam>)
+class [final] ExitSource(esLabel: String, esValue: RParam|None)
+
+# gbStackVars only ever holds RpStackVar values (Python: tuple[StackVar,...]);
+# typed RParam here for the same reason param.yafl's LParam sites are (no
+# separate narrow type in this tree — see the note atop param.yafl).
+class [final] GBundle(gbStackVars: List<RParam>, gbOps: Array<Op>, gbResult: RParam|None,
+    gbRecurSources: List<RecurSource>, gbExitSources: List<ExitSource>)
+
+fun emptyBundle(): GBundle
+  ret GBundle(List(), Array<Op>(), None, List(), List())
+
+fun bundleValue(v: None|RParam): GBundle
+  ret GBundle(List(), Array<Op>(), v, List(), List())
+
+fun bundleOps(ops: Array<Op>): GBundle
+  ret GBundle(List(), ops, None, List(), List())
+
+fun bundleOp1(op: Op): GBundle
+  ret bundleOps(arrayOf<Op>(op))
+
+fun bundleFull(stackVars: List<RParam>, ops: Array<Op>, result: None|RParam): GBundle
+  ret GBundle(stackVars, ops, result, List(), List())
+
+# The `+` combinator: concatenate in order, the RIGHT side's result_var wins.
+# `empty` is a LEFT identity (not a right one — Python's isn't either), so
+# `fold(xs, emptyBundle(), bundleJoin)` is the faithful port of Python's
+# `reduce(lambda a,b: a+b, xs)` whenever xs is non-empty.
+fun bundleJoin(a: GBundle, b: GBundle): GBundle
+  ret with b(
+      gbStackVars = concat(a.gbStackVars, b.gbStackVars), gbOps = pushAll<Op>(a.gbOps, b.gbOps),
+      gbRecurSources = concat(a.gbRecurSources, b.gbRecurSources),
+      gbExitSources = concat(a.gbExitSources, b.gbExitSources))
+
+fun bundleJoinAll(bs: List<GBundle>): GBundle
+  ret fold(bs, emptyBundle(), bundleJoin)
+
+# Every gen<X> function that reaches here treats "this bundle definitely
+# carries a value" as an invariant Python's static typing enforced (result_var
+# is read unconditionally). Matches the rest of this codebase's convention for
+# a Python invariant with no YAFL exception to express it: fall back to a
+# harmless placeholder rather than crash (see getType).
+fun mustResult(b: GBundle): RParam
+  ret match(b.gbResult)
+    (v: RParam) => v
+    () => RpNullPointer() # unreachable given a converged AST
+
+# `with_prefix`: mark every internal StackVar/Label as living at structural
+# path `prefix` — externally-qualified names ('@') and `this` are spared.
+# recur_sources/exit_sources are carried through unchanged (path-immune).
+fun withPrefix(b: GBundle, prefix: String): GBundle
+  ret length(prefix) == 0 ? b : _withPrefixNonEmpty(b, prefix)
+
+fun _withPrefixNonEmpty(b: GBundle, prefix: String): GBundle
+  # A StackVar's new name wins over a Label's of the same name.
+  let renames = fold(
+      b.gbStackVars, _opLabelRenames(b.gbOps, prefix, Dict()),
+      (acc, sv) => put(acc, stackVarName(sv), _attachPrefix(prefix, stackVarName(sv))))
+  ret isEmpty(renames) ? b
+      : with b(
+          gbStackVars = map(b.gbStackVars, (sv) => renameVars(sv, renames)),
+          gbOps = map(b.gbOps, (op) => opRenameVars(op, renames)), gbResult = renameResultOpt(b.gbResult, renames))
+
+fun renameResultOpt(v: RParam|None, renames: Dict<String, String>): None|RParam
+  ret match(v)
+    (rv: RParam) => renameVars(rv, renames)
+    () => None
+
+fun _attachPrefix(prefix: String, name: String): String
+  ret contains(name, "@") || name == "this" ? name : $"{prefix}/{name}"
+
+fun stackVarName(sv: RParam): String
+  ret match(sv)
+    (s2: RpStackVar) => s2.name
+    (o: RParam) => "" # unreachable: gbStackVars only ever holds RpStackVar
+
+fun _opLabelRenames(ops: Array<Op>, prefix: String, acc: Dict<String, String>): Dict<String, String>
+  ret fold(ops, acc, (a, x) => _opLabelRenamesStep(a, x, prefix))
+
+fun _opLabelRenamesStep(a: Dict<String, String>, x: Op, prefix: String): Dict<String, String>
+  ret match(x)
+    (lb: OpLabel) => put(a, lb.labelName, _attachPrefix(prefix, lb.labelName))
+    (o: Op) => a
+
+# Mirrors ternary.py/block.py's local `_bottom`/match.py's control-transfer
+# test: does this bundle's OWN op sequence end by transferring control
+# elsewhere (so it never falls through, contributing no Phi source)?
+fun bundleBottom(b: GBundle): Bool
+  ret _opsEndInTransfer(b.gbOps)
+
+fun _opsEndInTransfer(ops: Array<Op>): Bool
+  ret match(lastOf(ops))
+    (o: Op) => !fallsThrough(o)
+    () => false
+
+# _LoopFrame / _BlockFrame, unified into one 2-way sum so Resolver needs only
+# one new case: a loop frame leaves get_block_frame to fall through to the
+# parent, and vice versa (mirrors DelegatingResolver's default pass-through).
+
+fun loopHead(f: GenFrame): String
+  ret match(f)
+    (fl: FrLoop) => $"loophead${fl.flTag}"
+    (fb: FrBlock) => "" # unreachable: only called on a FrLoop
+
+fun [tail] getDiscriminators(r: Resolver): Dict<String, Int>
+  ret match(r)
+    (root: RRoot) => match(root.rrDiscriminators)
+      (d2: Dict<String, Int>) => d2
+      () => Dict()
+    (l: RLayer) => getDiscriminators(l.rlParent)

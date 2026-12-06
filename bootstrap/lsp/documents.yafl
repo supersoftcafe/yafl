@@ -4,18 +4,21 @@
 # once more. A document outside the workspace folder is not the program's and
 # is not recorded.
 
-namespace Bootstrap::Lsp
+namespace Bootstrap::Lsp::Documents
 
 import System
 import System::Containers
 import System::Json
 
+import Bootstrap::Lsp::Protocol
+import Bootstrap::Lsp::Server
+import Bootstrap::Lsp::Workspace
 
 fun opened(sv: Server, params: JsonValue): Server
   let doc = field(params, "textDocument") ?? JsonNull()
-  ret match(unitIn(sv, doc), stringField(doc, "text"))
+  ret match(_unitIn(sv, doc), stringField(doc, "text"))
     (unit: String, text: String) => recorded(sv, unit, text)
-    (u, t)                       => sv
+    (u, t) => sv
 
 # Full sync: each change carries the whole text, and the last one is the
 # document now.
@@ -23,22 +26,24 @@ fun changed(sv: Server, params: JsonValue): Server
   let doc = field(params, "textDocument") ?? JsonNull()
   let text = match(field(params, "contentChanges"))
     (changes: JsonArr) => fold<JsonValue, String|None>(changes.elements, None, (t, c) => stringField(c, "text") ?? t)
-    ()                 => None
-  ret match(unitIn(sv, doc), text)
+    () => None
+  ret match(_unitIn(sv, doc), text)
     (unit: String, t: String) => recorded(sv, unit, t)
-    (u, t)                    => sv
+    (u, t) => sv
 
 fun closed(sv: Server, params: JsonValue): Server
-  ret match(unitIn(sv, field(params, "textDocument") ?? JsonNull()))
+  ret match(_unitIn(sv, field(params, "textDocument") ?? JsonNull()))
     (unit: String) => with sv(svDocs = remove(sv.svDocs, unit), svEdits = sv.svEdits + 1)
-    ()             => sv
+    () => sv
 
 fun recorded(sv: Server, unit: String, text: String): Server
   ret with sv(svDocs = put(sv.svDocs, unit, text), svEdits = sv.svEdits + 1)
 
 # The unit a `textDocument` names, when it lies in the workspace.
-fun unitIn(sv: Server, doc: JsonValue): String|None => unitOfUri(sv, stringField(doc, "uri") ?? "")
+fun _unitIn(sv: Server, doc: JsonValue): String|None
+  ret unitOfUri(sv, stringField(doc, "uri") ?? "")
 
-fun unitOfUri(sv: Server, uri: String): String|None => match(sv.svRoot)
-  (root: String) => unitOf(root, uri)
-  ()             => None
+fun unitOfUri(sv: Server, uri: String): String|None
+  ret match(sv.svRoot)
+    (root: String) => unitOf(root, uri)
+    () => None

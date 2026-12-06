@@ -1,62 +1,49 @@
-# bootstrap/strings.yafl — lowering/strings.py: hoist every string literal to
-# a global `let $strings::string@N`, replacing each use with a reference.
-# Sorted before numbering, so the per-string index is deterministic.
-namespace Bootstrap::Lower::Ast
+# lowering/strings.py: hoist every string literal to a global
+# `let $strings::string@N`, replacing each use with a reference.
+namespace Bootstrap::Lower::Ast::Strings
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::StdlibCandidates
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::Specs
 
+fun fixGlobalStrings(statements: List<PStmt>): List<PStmt>
+  fun unchanged(acc: Set<String>, _statement: PStmt): Set<String>
+    ret acc
 
+  fun found(acc: Set<String>, expression: PExpr): Set<String>
+    ret match(expression)
+      (literal: PeStr) => add(acc, literal.strValue)
+      () => acc
 
-fun fixGlobalStrings(statements): List<PStmt>
-  let values = sort(foldStmts(statements,
-                                    gsIdNames,
-                                    gsCollect,
-                                    List()))
+  # Sorted before numbering, so each string's index — and so its global's
+  # name — does not depend on set order.
+  let values = sort(foldStmts(statements, unchanged, found, Set<String>()))
+  let indices = fold(values, Dict<String, Int>(), (acc, value) => put(acc, value, size(acc)))
+
+  fun named(index: Int): String
+    ret $"$strings::string@{index}"
+
+  fun lineOf(index: Int): PLine
+    ret syntheticLine("$strings", index + 1, 1)
+
+  fun created(value: String, index: Int): PStmt
+    let line = lineOf(index)
+    ret PsLet(
+        line, named(index), List(), List(), SBuiltin(line, "str"), PeStr(line, value), "", List(), inventedAt(line),
+        false, List<PStmt>())
+
+  fun replaced(expression: PExpr): PExpr|None
+    ret match(expression)
+      (literal: PeStr) => (get(indices, literal.strValue) ?? 0)
+          |> (index) => PeName(lineOf(index), named(index), List(), None)
+      () => None
+
   if isEmpty(values)
     ret statements
-  let globals2 = gsGlobals(values, 0, List())
-  ret concat(globals2,
-             rwStmts(statements, rwOnExpr((x) => gsReplace(x,
-                                                           values))))
-
-fun gsIdNames(acc, st: PStmt): List<String> => acc
-
-fun gsCollect(acc: List<String>, x: PExpr): List<String> => match(x)
-  # First-seen order: gsGlobals numbers these by index, so the order is
-  # part of the generated global names. `acc` is read by the dedup.
-  (s2: PeStr) => contains(acc, s2.strValue)
-    ? acc
-    : append(acc, s2.strValue)
-  (o: PExpr)  => acc
-
-# The index travels in the accumulator beside the statements.
-fun gsGlobals(vs: List<String>, index: Int, acc: List<PStmt>)
-  ret fold(vs, (out = acc, i = index),
-           (st, v) =>
-             (out = append(st.out, gsGlobal(v, st.i)), i = st.i + 1)).out
-
-fun gsGlobal(v: String, index: Int): PStmt
-  ret PsLet(syntheticLine("$strings", index + 1, 1), "$strings::string@" + String(index),
-            List(), List(),
-            SBuiltin(syntheticLine("$strings", index + 1, 1), "str"),
-            PeStr(syntheticLine("$strings", index + 1, 1), v),
-            "", List(), inventedAt(syntheticLine("$strings", index + 1, 1)),
-            false, List<PStmt>())
-
-fun gsReplace(x, values: List<String>) => match(x)
-  (s2: PeStr) => PeName(syntheticLine("$strings",
-                                      gsIndexOf(values, s2.strValue, 0) + 1,
-                                      1), "$strings::string@"
-                          + String(gsIndexOf(values, s2.strValue,
-                                             0)),
-                        List(),
-                        None)
-  (o: PExpr)  => None
-
-fun gsIndexOf(vs: List<String>, v: String, i) => match(findIndex(vs, (x) => x == v))
-  (k: Int) => i + k
-  ()       => -1
+  let globals = fold(
+      values, (globals = List<PStmt>(), index = 0),
+      (acc, value) => (globals = append(acc.globals, created(value, acc.index)), index = acc.index + 1)).globals
+  ret concat(globals, rwStmts(statements, rwOnExpr(replaced)))

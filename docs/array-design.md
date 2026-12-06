@@ -47,8 +47,7 @@ the same ones.
 
 `push(a, x)` is the builder-shaped spelling of `append`. There is no
 `ArrayBuilder`: when the final count is not known up front, start from
-`Array<T>()` and push. `arrayOf<T>(v1)`, `arrayOf<T>(v1, v2)` and
-`arrayOf<T>(v1, v2, v3)` are convenience constructors for a known few values;
+`Array<T>()` and push. `arrayOf<T>(v1)` up to `arrayOf<T>(v1, …, v8)` are convenience constructors for a known few values;
 `Array<T>(n, initFn)` tabulates when the count is known.
 
 An index past a value's length aborts, as before, by reading it from a

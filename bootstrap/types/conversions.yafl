@@ -13,36 +13,81 @@
 # would never be taken back. The one thing decided over types that are not
 # ground is a tuple whose fields bind out of place (bindsByName): field names
 # decide that, not types.
-namespace Bootstrap::Types
+namespace Bootstrap::Types::Conversions
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Types::Assignability
 
+fun needsConversion(r: Resolver, source: Spec|None, target: Spec|None): Bool
+  ret match(source, target)
+    (from: Spec, to: Spec) => _needsConversion(r, from, to)
+    () => false
 
-
-fun needsConversion(r, source: Spec|None, target: Spec|None) => match(source, target)
-  (s2: Spec, t2: Spec) => needsConv(r, s2, t2)
-  ()                   => false
-
-fun needsConv(r, source, target)
+fun _needsConversion(r: Resolver, source: Spec, target: Spec): Bool
   # An uninhabited source (Never) is dead code, but its SHAPE must still change
   # unless the target is identical.
   if isNever(source)
     ret uid(source) != uid(target)
-  let su = uid(source)
-  let tu = uid(target)
-  if su == "" || tu == ""
-    ret bindsByName(r, source, target)          # not ground yet — ask again
+  let sourceId = uid(source)
+  let targetId = uid(target)
+  if sourceId == "" || targetId == ""
+    ret _bindsByName(r, source, target) # not ground yet — ask again
+
   # Tuple-into-tuple is decided by the field BINDING, BEFORE the id shortcut: a
   # pure name-directed reorder has identical ids on both sides (an id is
   # positional types only) yet must rebuild the value.
+  fun tupleIntoTuple(): Bool
+    # 1-tuple WRAP first: when the target is a one-entry tuple whose entry the
+    # source as a whole fits (it IS the entry type, or it is a member tuple of
+    # the entry's union, e.g. a simple class's structural tuple), the
+    # conversion is a wrap (+box), not an entry-wise rebind.
+    fun wrapsWhole(): Bool
+      if !tupleSingle(target)
+        ret false
+      ret match(entryTypeAt(target, 0))
+        (entry: Spec) =>
+            uid(entry) == "" ? false : uid(entry) == sourceId || isUnion(entry) && hasMatchingVariant(r, source, entry)
+        () => false
+
+    if wrapsWhole()
+      ret true
+    let sources = tupleEntries(source)
+    let targets = tupleEntries(target)
+    ret match(bindTupleEntries(targets, entryNames(sources)))
+      # Reorder and/or default fill, but only of fields that FIT. A
+      # conversion's type reports its target, so wrapping a tuple holding a
+      # mis-typed field hid it from the receiver's check.
+      (binding: List<Int>) =>
+          !isIdentityBinding(binding) ? triTrue(assignableFrom(r, target, source))
+          : sourceId != targetId
+              && zipFold(sources, targets, false, (any, from, to) => any || needsConversion(r, from.seType, to.seType))
+      () => false # not assignable — not our call
+
+  fun intoUnion(): Bool
+    if isTuple(source)
+      # A tuple that fits one of the union's tuple variants BOXES into it; a
+      # 1-tuple that genuinely WRAPS a union value unwraps to its element.
+      ret hasMatchingVariant(r, source, target) || _isWrapperOf(source, targetId)
+    # Two distinct union ids ⇒ widening / re-slotting, but only a genuine
+    # WIDENING (every source member assignable into the target) is a
+    # conversion. Anything else must NOT wrap: the conversion node reports the
+    # TARGET type, which would hide the mismatch from the receiver's own check.
+    if isUnion(source)
+      ret triTrue(assignableEq(r, target, source))
+    # An ordinary value boxes in when a member holds it: the member it IS, or
+    # the enum member its level descends from.
+    ret memberHolding(reprMembersOf(unionMembers(target)), source) is HeldMember
+
   if isTuple(source) && isTuple(target)
-    ret tupleIntoTuple(r, source, target, su, tu)
-  if su == tu
+    ret tupleIntoTuple()
+  if sourceId == targetId
     ret false
   # A 1-tuple and its element are one TYPE with two REPRESENTATIONS (the tuple
   # is a one-field struct), so a non-tuple source must WRAP. A wider tuple with
@@ -50,161 +95,105 @@ fun needsConv(r, source, target)
   if isTuple(target)
     ret tupleSingle(target)
   if isUnion(target)
-    ret intoUnion(r, source, target, su, tu)
-  # A genuine 1-tuple WRAPPER of the target: unwrap.
-  ret isWrapperOf(source, tu)
-
-# A tuple whose fields bind into `target` OUT OF PLACE — by name, or with a
-# default filled in — is a conversion even inside a generic template, where
-# nothing else is decided: the binding is read off the field names, which are
-# the template's own and are gone once it is instantiated
-# (lower/ast/field_names.yafl), so it cannot wait for the types to be ground.
-# It still waits for them to be KNOWN to fit.
-fun bindsByName(r, source, target): Bool => isTuple(source)
-  ? bindsOutOfPlace(r, source, nameBoundTarget(r, source, target))
-  : false
-
-fun nameBoundTarget(r, source, target): Spec|None
-  if isTuple(target)
-    ret target
-  if !isUnion(target)
-    ret None
-  let fits = filter(reprMembersOf(unionMembers(target)),
-                    (v) => isTuple(v) && triTrue(assignableFrom(r, v, source)))
-  ret exactly(fits, 1) ? head(fits) : None
-
-fun bindsOutOfPlace(r, source, target: Spec|None): Bool => match(target)
-  (t2: Spec) => match(bindTupleEntries(tupleEntries(t2), entryNames(tupleEntries(source))))
-    (b: List<Int>) => !isIdentityBinding(b) && triTrue(assignableFrom(r, t2, source))
-    ()             => false
-  ()         => false
-
-# ── tuple into tuple ────────────────────────────────────────────────────────
-
-fun tupleIntoTuple(r, source, target,
-                   su, tu)
-  # 1-tuple WRAP first: when the target is a one-entry tuple whose entry the
-  # SOURCE-AS-A-WHOLE fits (it IS the entry type, or it is a member tuple of the
-  # entry's union — e.g. a simple class's structural tuple), the conversion is a
-  # wrap(+box), not an entry-wise rebind.
-  if wrapsWhole(r, source, target, su)
+    ret intoUnion()
+  if isUnion(source) && levelsOf(source, target)
     ret true
-  let sEntries = tupleEntries(source)
-  let tEntries = tupleEntries(target)
-  ret match(bindTupleEntries(tEntries, entryNames(sEntries)))
-    # Reorder and/or default fill — but only of fields that FIT. A
-    # conversion's type reports its target, so wrapping a tuple holding a
-    # mis-typed field hid it from the receiver's check (`CgFunction(...,
-    # None, ...)` with defaults left to fill passed `None` for an `Array<Op>`
-    # field, and clang found it).
-    (b: List<Int>) => !isIdentityBinding(b)
-      ? triTrue(assignableFrom(r, target, source))
-      : (su != tu && anyEntryConverts(r, sEntries, tEntries))
-    ()             => false                     # not assignable — not our call
+  # A genuine 1-tuple WRAPPER of the target: unwrap.
+  ret _isWrapperOf(source, targetId)
 
-fun wrapsWhole(r, source, target, su)
-  if !tupleSingle(target)
+# A tuple whose fields bind into `target` OUT OF PLACE (by name, or with a
+# default filled in) is a conversion even inside a generic template, where
+# nothing else is decided: the binding is read off the field names, which are
+# the template's own and are gone once it is instantiated (field_names), so it
+# cannot wait for the types to be ground. It still waits for them to be KNOWN
+# to fit.
+fun _bindsByName(r: Resolver, source: Spec, target: Spec): Bool
+  fun nameBound(): Spec|None
+    if isTuple(target)
+      ret target
+    if !isUnion(target)
+      ret None
+    let fits = filter(reprMembersOf(unionMembers(target)), (v) => isTuple(v) && triTrue(assignableFrom(r, v, source)))
+    ret exactly(fits, 1) ? head(fits) : None
+
+  if !isTuple(source)
     ret false
-  ret match(entryTypeAt(target, 0))
-    (ety: Spec) => uid(ety) == ""
-      ? false
-      : (uid(ety) == su
-          ? true
-          : isUnion(ety) && hasMatchingVariant(r, source, ety))
-    ()          => false
+  ret match(nameBound())
+    (tuple: Spec) => match(bindTupleEntries(tupleEntries(tuple), entryNames(tupleEntries(source))))
+      (binding: List<Int>) => !isIdentityBinding(binding) && triTrue(assignableFrom(r, tuple, source))
+      () => false
+    () => false
 
-fun isIdentityBinding(b: List<Int>) => identityLoop(b, 0)
+# Is `binding` exactly 0, 1, 2, …? The expected value rides the accumulator.
+fun isIdentityBinding(binding: List<Int>): Bool
+  ret foldWhile(
+      binding, (ok = true, next = 0), (state, at) => (ok = at == state.next, next = state.next + 1),
+      (state) => state.ok).ok
 
-# Is `bs` exactly i, i+1, i+2, …? The expected value rides the accumulator.
-fun identityLoop(bs: List<Int>, i) =>
-  foldWhile(bs, (ok = true, next = i),
-            (st, b) => (ok = b == st.next, next = st.next + 1),
-            (st) => st.ok).ok
+# True when `target` is an enum level and every member of the union `source` is
+# a level it holds (`Car|Boat` into `Thing`): the value is one of them, each
+# already in the enum's representation, but the union keeps them apart in its
+# own.
+fun levelsOf(source: Spec, target: Spec): Bool
+  ret match(target)
+    (parent: SEnum) => all(
+        reprMembersOf(unionMembers(source)),
+        (member) => match(member)
+          (level: SEnum) => holds(parent, level)
+          () => false)
+    () => false
 
-fun anyEntryConverts(r, ss: List<SEntry>, ts: List<SEntry>)
-  ret entryConvLoop(ss, ts, r)
-
-fun entryConvLoop(ss: List<SEntry>, ts: List<SEntry>, r) =>
-  zipFold(ss, ts, false, (acc, a, b) => acc || needsConversion(r, a.seType, b.seType))
-
-# ── into a union ────────────────────────────────────────────────────────────
-
-fun intoUnion(r, source, target,
-              su: String, tu)
-  if isTuple(source)
-    # A tuple that fits one of the union's tuple variants BOXES into it.
-    ret hasMatchingVariant(r, source, target)
-      ? true
-      # A 1-tuple that genuinely WRAPS a union value unwraps to its element.
-      : isWrapperOf(source, tu)
-  # Two distinct union ids ⇒ widening / re-slotting — but only a genuine
-  # WIDENING (every source member assignable into the target) is a conversion.
-  # Anything else must NOT wrap: the conversion node reports the TARGET type,
-  # which would hide the mismatch from the receiver's own check forever — a
-  # declared `(ls: List<String>, n: Int)|None` silently accepted a returned
-  # `List<String>|None` this way. Not assignable — the receiver reports that,
-  # not us.
-  if isUnion(source)
-    ret triTrue(assignableEq(r, target, source))
-  # An ordinary value boxes in when a member holds it: the member it IS, or
-  # the enum member its level descends from.
-  ret memberHolding(reprMembersOf(unionMembers(target)), source) is HeldMember
 
 # ── the union's matching tuple variant ──────────────────────────────────────
 # THE single home for this match: the decision (here), the emission (coerce)
 # and the insertion (boxing) all read it. More than one match would mean two
-# nominally distinct variants collapsed to one structural spec — which the
-# union-collision pruning must prevent — so it is not silently tolerated.
+# nominally distinct variants collapsed to one structural spec, which the
+# union-collision pruning must prevent, so it is not silently tolerated. The
+# LAST variant that fits wins.
+fun matchingTupleVariant(r: Resolver, source: Spec, target: Spec): Spec|None
+  # A [final] class member of a union is REPRESENTED structurally, so a tuple
+  # value (the class's own inlined construction, whose type has become the
+  # field tuple) must box AS that class member.
+  fun structural(member: Spec): Spec|None
+    ret match(member)
+      (cls: SClass) => match(soleItem(findType(r, cls.scName)))
+        (:Found(fStmt = declared: PsClass)) => hasAttr(declared.cAttrs, "final") ? paramsTuple(declared.cParams) : None
+        () => None
+      () => None
 
-fun matchingTupleVariant(r, source, target)
-  ret variantLoop(reprMembersOf(unionMembers(target)), r, source, None)
+  fun fits(member: Spec): Bool
+    # A tuple variant matches structurally.
+    if isTuple(member)
+      ret triTrue(assignableFrom(r, member, source))
+    ret match(structural(member))
+      (tuple: Spec) => triTrue(assignableFrom(r, tuple, source))
+      () => false
 
-# The LAST variant that fits wins.
-fun variantLoop(vs: List<Spec>, r, source, found: Spec|None) =>
-  fold(vs, found, (f, v) => variantFits(r, v, source) ? v : f)
+  let none: Spec|None = None
+  ret fold(reprMembersOf(unionMembers(target)), none, (found, member) => fits(member) ? member : found)
 
-fun variantFits(r, v, source)
-  # A tuple variant matches structurally...
-  if isTuple(v)
-    ret triTrue(assignableFrom(r, v, source))
-  # ...and a [final]-class member is REPRESENTED structurally in a union, so a
-  # tuple value (the class's own inlined construction, whose type has become
-  # the field tuple) must box AS that class member.
-  ret match(classStructuralTuple(r, v))
-    (st: Spec) => triTrue(assignableFrom(r, st, source))
-    ()         => false
+fun hasMatchingVariant(r: Resolver, source: Spec, target: Spec): Bool
+  ret matchingTupleVariant(r, source, target) is Spec
 
-fun classStructuralTuple(r, v) => match(v)
-  (c: SClass) => finalClassTuple(r, c)
-  (o: Spec)   => None
-
-fun finalClassTuple(r, c: SClass) => match(soleItem(findType(r, c.scName)))
-  (f: Found) => match(f.fStmt)
-    (cs: PsClass) => hasAttr(cs.cAttrs, "final")
-      ? paramsTuple(cs.cParams)
-      : None
-    (o: PStmt)    => None
-  ()         => None
-
-fun hasMatchingVariant(r, source, target) => match(matchingTupleVariant(r, source, target))
-  (v: Spec) => true
-  ()        => false
 
 # ── shape helpers ───────────────────────────────────────────────────────────
 
-fun tupleEntries(sp) => match(sp)
-  (t2: STuple) => t2.stEntries
-  (o: Spec)    => List()
+fun tupleEntries(sp: Spec): List<SEntry>
+  ret match(sp)
+    (tuple: STuple) => tuple.stEntries
+    () => List()
 
-# Single-entry test, structurally — arity is never counted, only probed.
-fun tupleSingle(sp) => exactly(tupleEntries(sp), 1)
+# Single-entry test, structurally: arity is never counted, only probed.
+fun tupleSingle(sp: Spec): Bool
+  ret exactly(tupleEntries(sp), 1)
 
-fun entryTypeAt(sp, i) => entryAt(tupleEntries(sp), i)
+fun entryTypeAt(sp: Spec, index: Int): Spec|None
+  ret entryAt(tupleEntries(sp), index)
 
-# A genuine 1-tuple wrapper of the type with id `tu`.
-fun isWrapperOf(source, tu)
+# A genuine 1-tuple wrapper of the type with id `id`.
+fun _isWrapperOf(source: Spec, id: String): Bool
   if !isTuple(source) || !tupleSingle(source)
     ret false
   ret match(entryTypeAt(source, 0))
-    (ety: Spec) => uid(ety) == tu
-    ()          => false
+    (entry: Spec) => uid(entry) == id
+    () => false

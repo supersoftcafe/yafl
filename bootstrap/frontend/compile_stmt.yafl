@@ -22,423 +22,371 @@
 # LAYOUT: each node kind's own compile lives with the rest of that node in
 # bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
 # helpers several node kinds share.
-namespace Bootstrap::Frontend
+namespace Bootstrap::Frontend::CompileStmt
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
-import Bootstrap::Types
-import Bootstrap::Nodes
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::EnumTree
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
+import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
+import Bootstrap::Types::Algebra
+import Bootstrap::Types::CompileTypes
 
+class [final] StmtOut(soStmt: PStmt|None, soExtra: List<PStmt>, soHints: Dict<String, List<Hint>>)
+class [final] StmtsOut(slStmts: List<PStmt>, slGlobals: List<PStmt>, slHints: Dict<String, List<Hint>>)
 
-class [final] StmtOut(soStmt: PStmt|None, soExtra: List<PStmt>,
-                      soHints: Dict<String, List<Hint>>)
 
 # ── the inference core ──────────────────────────────────────────────────────
 
 # DECLARED means: the source wrote a type, and inference has not since claimed
 # it. Once inference owns the slot the flag stays set, so a type that has become
 # concrete is not mistaken for a declaration on the next pass.
-fun hasDeclaredType(l: PsLet) => match(l.lType)
-  (t2: Spec) => !l.lTypeInferred
-  ()         => false
+fun hasDeclaredType(binding: PsLet): Bool
+  ret binding.lType is Spec && !binding.lTypeInferred
 
-fun inferType(current, fresh: Spec|None, declared: Bool,
-              r): Spec|None => match(fresh)
-  (f: Spec) => declared
-    ? refine(current, r, fresh)           # holes fill; the declaration stands
-    : refineWidening(current, fresh, r)   # converge, and stay free to widen
-  ()        => current                    # no initialiser: nothing to infer from
+fun inferType(current: Spec|None, fresh: Spec|None, declared: Bool, r: Resolver): Spec|None
+  ret match(fresh)
+    # Holes fill and the declaration stands; an inferred type converges, free
+    # to widen.
+    (:Spec) => declared ? refine(current, r, fresh) : refineWidening(current, fresh, r)
+    () => current # no initialiser: nothing to infer from
+
 
 # ── functions ───────────────────────────────────────────────────────────────
 # The body compiles against the CURRENT return type each pass (a generic
 # combinator's body grounds off it), and an undeclared return then converges on
-# the body — widening, for the same reason an untyped let does.
+# the body, widening for the same reason an untyped let does.
 
-# Type each un-annotated parameter from its hints. The inferred type is
-# re-read every pass and may change; nothing is read while a name in the body
-# has not resolved. A declared type always stands.
+# Type each un-annotated parameter from its hints. The inferred type is re-read
+# every pass and may change; nothing is read while a name in the body has not
+# resolved. A declared type always stands.
 #
 # Nor is anything read while a use's type is still a name: that use is evidence
 # not yet known, and deciding from the uses that happen to be known is a guess.
-# `ring(x) + heavy(x)` once typed x a Rock from heavy alone, ring's Circle
-# still a name, and kept it once the two were found to disagree (#136: a
-# program converged above a settled stdlib reached that pass). Decided only on
-# certain evidence, a type stands when a later verdict finds none: the uses
-# that then disagree were shaped by the type itself (a conversion now wraps the
-# argument), and unsetting it would only bring the first answer back next pass.
-fun inferredParams(params, hints: Dict<String, List<Hint>>, r)
+# `ring(x) + heavy(x)` once typed x a Rock from heavy alone, ring's Circle still
+# a name, and kept it once the two were found to disagree (#136: a program
+# converged above a settled stdlib reached that pass). Decided only on certain
+# evidence, a type stands when a later verdict finds none: the uses that then
+# disagree were shaped by the type itself (a conversion now wraps the argument),
+# and unsetting it would only bring the first answer back next pass.
+fun inferredParams(params: PStmt, hints: Dict<String, List<Hint>>, r: Resolver): PStmt
+  fun fromUses(binding: PsLet): PStmt
+    let uses = hintsFor(hints, binding.lName)
+    if any(uses, (use) => containsNamedSpec(use.hSpec))
+      ret binding
+    ret match(hintVerdict(uses, r).vType)
+      (fresh: Spec) => with binding(lType = fresh, lTypeInferred = true)
+      () => binding
+
+  fun parameter(target: PStmt): PStmt
+    ret match(target)
+      (binding: PsLet) => hasDeclaredType(binding) ? target : fromUses(binding)
+      () => target
+
   if isUnsettled(hints)
     ret params
   ret match(params)
-    (d: PsDestructure) => with d(dTargets = map(d.dTargets,
-                                                (p) => inferredParam(p, hints, r)))
-    (o: PStmt)         => params
+    (destructure: PsDestructure) => with destructure(dTargets = map<PStmt, PStmt>(destructure.dTargets, parameter))
+    () => params
 
-fun inferredParam(p, hints: Dict<String, List<Hint>>, r) => match(p)
-  (l: PsLet) => hasDeclaredType(l)
-    ? p
-    : inferredFromUses(l, hintsFor(hints, l.lName), r)
-  (o: PStmt) => p
+fun letNames(lets: List<PStmt>): Set<String>
+  ret fold(
+      lets, Set<String>(),
+      (names, statement) => match(statement)
+        (binding: PsLet) => add(names, binding.lName)
+        () => names)
 
-fun inferredFromUses(l: PsLet, uses: List<Hint>, r): PStmt
-  if any(uses, (use) => containsNamedSpec(use.hSpec))
-    ret l
-  ret inferredLet(l, hintVerdict(uses, r).vType)
+fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<PStmt>): Dict<String, List<Hint>>
+  ret hintsWithout(hints, letNames(bindingLets(statements, List())), Set())
 
-fun inferredLet(l: PsLet, fresh: Spec|None) => match(fresh)
-  (t2: Spec) => with l(lType = t2, lTypeInferred = true)
-  ()         => l
 
-fun letNames(lets: List<PStmt>) => fold(lets, Set(), addLetName)
+# ── classes ─────────────────────────────────────────────────────────────────
 
-fun addLetName(acc: Set<String>, p) => match(p)
-  (l: PsLet) => add(acc, l.lName)
-  (o: PStmt) => acc
-
-fun withoutLocals(hints: Dict<String, List<Hint>>,
-                  stmts: List<PStmt>)
-  ret hintsWithout(hints, letNames(bindingLets(stmts, List())),
-                   Set())
-
-# ── the declarations ────────────────────────────────────────────────────────
-
-# Resolve the inherited types (find_classes_or_error) — the resolved specs ARE
-# the new implements list; build the SLOT TABLE (own callable members absorb
+# Resolve the inherited types (find_classes_or_error: the resolved specs ARE
+# the new implements list); build the SLOT TABLE (own callable members absorb
 # the parent slots they override) and the TRANSITIVE parent set with type
 # params substituted through (Foo : Bar<Int> where Bar<T> : Baz<T> records
-# Baz<Int>). Both tables ground one inheritance level per PASS — a parent's
-# own tables settled on an earlier pass — and both are program identity, so
-# the fixpoint is not done until they are.
-fun compileClass(c: PsClass, r0): StmtOut
-  let r = classScope(c, r0)
-  let inh = findClassesOrError(c.cImplements, r)
-  let allSlots = overrideInheritedSlots(r0, createSlotsFromMembers(c),
-                                        parentSlotsOf(inh, List()))
-  let allParents = buildAllParents(inh, r, List())
-  let params = compileStmt(c.cParams, r, None)
-  let wheres = compileParams(c.cWheres, r)
+# Baz<Int>). Both tables ground one inheritance level per PASS (a parent's own
+# tables settled on an earlier pass) and both are program identity, so the
+# fixpoint is not done until they are.
+fun compileClass(cls: PsClass, outer: Resolver): StmtOut
+  let r = classScope(cls, outer)
+  let inherited = findClassesOrError(cls.cImplements, r)
+
+  fun parentSlots(slots: List<Slot>, found: FoundClass): List<Slot>
+    ret match(found.fcClass)
+      (parent: PsClass) => concat(slots, parent.cAllSlots ?? List<Slot>())
+      () => slots
+
+  # Each resolved parent joins the set, then its OWN transitive parents join,
+  # substituted through this instantiation's type args when both sides carry
+  # them, so monomorphisation and trait lookup see the concrete type.
+  fun closure(parents: List<Spec>, found: FoundClass): List<Spec>
+    fun arguments(sp: Spec): List<Spec>
+      ret match(sp)
+        (named: SClass) => named.scParams
+        () => List()
+
+    fun transitive(parent: PsClass, acc: List<Spec>): List<Spec>
+      ret match(parent.cAllParents)
+        (further: List<Spec>) =>
+            isEmpty(parent.cGens) || isEmpty(arguments(found.fcSpec)) ? addSpecsOnce(acc, further)
+            : fold(
+                further, acc,
+                (out, sp) => addSpecOnce(out, substitute(sp, paramMapping(parent.cGens, arguments(found.fcSpec)))))
+        () => acc
+
+    ret match(found.fcClass)
+      (parent: PsClass) => transitive(parent, addSpecOnce(parents, found.fcSpec))
+      () => parents
+
+  let slots = overrideInheritedSlots(outer, createSlotsFromMembers(cls), fold(inherited, List<Slot>(), parentSlots))
+  let allParents = fold(inherited, List<Spec>(), closure)
+  let params = compileStmt(cls.cParams, r, None)
+  let wheres = compileParams(cls.cWheres, r)
   # Members compile in the class-BODY scope: the class's fields and methods
-  # (MEMBER-scoped) plus `this`, under the generic type params. Each member
-  # fn compiles under a TRANSIENT copy carrying the owner's `where` clause
-  # (a member declares no generics/wheres of its own — vtable slots have
-  # fixed signatures); the stored statement keeps none.
-  let members = compileStmts(withOwnerWheres(c.cMembers, c.cWheres),
-                             genScope(c.cGens, c.cWheres, RClassBody(r0, c)), None,
-                             List(), List())
-  ret StmtOut(with c(cParams = stmtOr(params, c.cParams),
-                     cImplements = resolvedImplements(inh, List()),
-                     cWheres = wheres.psSpecs,
-                     cMembers = stripOwnerWheres(members.slStmts, c.cWheres),
-                     cAllParents = allParents,
-                     cAllSlots = allSlots),
-              concat(params.soExtra,
-                     concat(wheres.psGlobals, members.slGlobals)),
-              noHints())
+  # (MEMBER-scoped) plus `this`, under the generic type params. Each member fn
+  # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
+  # member declares no generics or wheres of its own: vtable slots have fixed
+  # signatures); the stored statement keeps none.
+  let members = compileStmts(
+      withOwnerWheres(cls.cMembers, cls.cWheres), genScope(cls.cGens, cls.cWheres, RClassBody(outer, cls)), None,
+      List(), List())
+  ret StmtOut(
+      with cls(
+          cParams = stmtOr(params, cls.cParams),
+          cImplements = map<FoundClass, Spec>(inherited, (found) => found.fcSpec), cWheres = wheres.psSpecs,
+          cMembers = stripOwnerWheres(members.slStmts, cls.cWheres), cAllParents = allParents, cAllSlots = slots),
+      concat(params.soExtra, concat(wheres.psGlobals, members.slGlobals)), noHints())
 
 # Every member is marked NOT GLOBAL; the owner's clause is grafted on as well
-# when it has one. The marking is unconditional because the rule it feeds —
-# only a global function declares type parameters — does not depend on whether
-# the owner happens to carry a `where`.
-fun withOwnerWheres(ms: List<PStmt>, wheres: List<Spec>): List<PStmt>
-  ret map(ms, (m) => ownerWhereFn(m, wheres))
+# when it has one. The marking is unconditional because the rule it feeds (only
+# a global function declares type parameters) does not depend on whether the
+# owner happens to carry a `where`.
+fun withOwnerWheres(members: List<PStmt>, wheres: List<Spec>): List<PStmt>
+  ret map<PStmt, PStmt>(
+      members,
+      (member) => match(member)
+        (function: PsFun) => with function(fWheres = isEmpty(wheres) ? function.fWheres : wheres, fGlobal = false)
+        () => member)
 
-fun ownerWhereFn(m, wheres) => match(m)
-  (f: PsFun) => with f(fWheres = isEmpty(wheres) ? f.fWheres : wheres,
-                       fGlobal = false)
-  (o: PStmt) => m
+fun stripOwnerWheres(members: List<PStmt>, wheres: List<Spec>): List<PStmt>
+  ret isEmpty(wheres) ? members
+      : map<PStmt, PStmt>(
+          members,
+          (member) => match(member)
+            (function: PsFun) => with function(fWheres = List())
+            () => member)
 
-fun stripOwnerWheres(ms, wheres: List<Spec>): List<PStmt>
-  ret isEmpty(wheres) ? ms : map(ms, strippedWhereFn)
 
-fun strippedWhereFn(m) => match(m)
-  (f: PsFun) => with f(fWheres = List())
-  (o: PStmt) => m
-
-fun resolvedImplements(fs: List<FoundClass>, acc): List<Spec> =>
-  fold(fs, acc, (a, x) => append(a, x.fcSpec))
-
-fun parentSlotsOf(fs: List<FoundClass>, acc) =>
-  fold(fs, acc, parentSlotsOfStep)
-
-fun parentSlotsOfStep(a: List<Slot>, x: FoundClass) => match(x.fcClass)
-  (cs: PsClass) => concat(a, slotsOr(cs.cAllSlots))
-  () => a
-
-fun slotsOr(slots: List<Slot>|None) => match(slots)
-  (ss: List<Slot>) => ss
-  ()               => List()
-
-# Each resolved parent joins the set, then its OWN transitive parents join —
-# substituted through this instantiation's type args when both sides carry
-# them, so monomorphisation and trait lookup see the concrete spelling.
-fun buildAllParents(fs: List<FoundClass>, r: Resolver, acc) =>
-  fold(fs, acc, (a, x) => buildAllParentsStep(a, x, r))
-
-fun buildAllParentsStep(a: List<Spec>, x: FoundClass, r: Resolver) => match(x.fcClass)
-  (cs: PsClass) => parentClosure(x.fcSpec, cs, r, addSpecOnce(a, x.fcSpec))
-  () => a
-
-fun parentClosure(spec, cs: PsClass, r: Resolver,
-                  acc) => match(cs.cAllParents)
-  (ps: List<Spec>) => closureNeedsMapping(spec, cs)
-    ? addSubstituted(ps, paramMapping(cs.cGens, specArgsOf(spec)), acc)
-    : addSpecsOnce(acc, ps)
-  ()               => acc
-
-fun closureNeedsMapping(spec, cs: PsClass) => !isEmpty(cs.cGens) && !isEmpty(specArgsOf(spec))
-
-fun specArgsOf(spec) => match(spec)
-  (c: SClass) => c.scParams
-  (o: Spec)   => List()
-
-fun addSubstituted(ps: List<Spec>, mapping: List<Binding>, acc) =>
-  fold(ps, acc, (a, x) => addSpecOnce(a, substitute(x, mapping)))
+# ── enums ───────────────────────────────────────────────────────────────────
 
 # The enum's LAYOUT is assigned here (_assign_specs): the root's name threads
 # down to every variant, the leaf sets are collected, and the field list is
 # `$tag` plus every data field any variant declares (deduplicated by name).
-# Each node — root and variants alike — gets an EnumSpec whose valid leaves
-# are ITS OWN subtree's. Both derived caches are compare=False metadata:
-# equality ignores them, so the layout settling never keeps the loop spinning.
-fun compileEnum(e: PsEnum, r0): StmtOut
-  let r = enumScope(e, r0)
-  let params = compileStmt(e.eParams, r, None)
-  let variants = compileStmts(e.eVariants, r, None, List(),
-                              List())
-  let glb = concat(params.soExtra, variants.slGlobals)
-  # Derived equality: a qualifying enum brings its BasicEquality instance
-  # with it, placed right after it — once, since an enum that has an
-  # instance no longer qualifies. Synthesis reads only names and leaves,
-  # which compiling does not change.
-  let derived = derivesEquality(r, e.eName)
-    ? prepend(Bootstrap::Lower::Ast::derivedInstance(e), List<PStmt>())
-    : List<PStmt>()
-  # The constructor returns the ROOT statement type — narrow back to the
-  # variant to run the layout over the freshly compiled node.
-  ret StmtOut(layoutEnum(with e(eParams = stmtOr(params, e.eParams),
-                                eVariants = variants.slStmts,
-                                eRootName = None,
-                                eSpec = None)),
-              concat(glb, derived), noHints())
+# Each node, root and variants alike, gets an EnumSpec whose valid leaves are
+# ITS OWN subtree's. Both derived caches are compare=False metadata: equality
+# ignores them, so the layout settling never keeps the loop spinning.
+fun compileEnum(enumeration: PsEnum, outer: Resolver): StmtOut
+  let r = enumScope(enumeration, outer)
+  let params = compileStmt(enumeration.eParams, r, None)
+  let variants = compileStmts(enumeration.eVariants, r, None, List(), List())
+  # Derived equality: a qualifying enum brings its BasicEquality instance with
+  # it, placed right after it, once, since an enum that has an instance no
+  # longer qualifies. Synthesis reads only names and leaves, which compiling
+  # does not change.
+  let derived = derivesEquality(r, enumeration.eName)
+      ? listOf(Bootstrap::Lower::Ast::DeriveEq::derivedInstance(enumeration))
+      : List<PStmt>()
+  let compiled = with enumeration(
+      eParams = stmtOr(params, enumeration.eParams), eVariants = variants.slStmts, eRootName = None, eSpec = None)
+  ret StmtOut(layoutEnum(compiled), concat(concat(params.soExtra, variants.slGlobals), derived), noHints())
 
-fun layoutEnum(t2: PsEnum)
-  let allLeaves = collectLeafNames(t2)
-  ret assignSpecs(t2, t2.eName, allLeaves, List())
+# _assign_specs: the root name, the SHARED all-leaves, each node's OWN
+# valid-leaf subset and its path from the root, onto the root and every variant.
+# Fields are DERIVED, never assigned (identity vs state).
+fun layoutEnum(root: PsEnum): PsEnum
+  ret _assignSpecs(root, root.eName, collectLeafNames(root), List())
 
-# The enum's all_fields, DERIVED from the statement as it currently stands —
-# the tag plus every variant's data fields, root-down. State is derived,
-# never stored (identity vs state, user ruling 08-08): a reader that derives
-# from the CURRENT statement can never see a stale copy. Mirror of Python's
+fun _assignSpecs(node: PsEnum, root: String, allLeaves: List<String>, path: List<String>): PsEnum
+  fun variant(statement: PStmt): PStmt
+    ret match(statement)
+      (child: PsEnum) => _assignSpecs(child, root, allLeaves, append(path, child.eName))
+      () => statement
+
+  ret with node(
+      eVariants = map<PStmt, PStmt>(node.eVariants, variant), eRootName = root,
+      eSpec = SEnum(node.psLine, root, collectLeafNames(node), allLeaves, List(), path))
+
+# The enum's all_fields, DERIVED from the statement as it currently stands: the
+# tag plus every variant's data fields, root-down. State is derived, never
+# stored (identity vs state, user ruling): a reader that derives from the
+# CURRENT statement can never see a stale copy. Mirror of Python's
 # EnumStatement.derive_all_fields.
-fun deriveAllFields(e: PsEnum) => prepend(SField("$tag", SBuiltin(e.psLine, "int32")),
-                                          collectDataFields(e))
-
-# The per-pass fields provider: root name -> derived fields, memoized for the
-# pass's lifetime (the cache lives in the returned closure — the same scoping
-# as every per-pass cache, and THE System::memoize parity site: Python's
-# lowering/enum_fields.fields_provider is the mirror). A root with no
-# statement (a stale reference to a pruned generic) derives EMPTY fields:
-# such a spec is only ever a pointer; its layout is never asked for.
-fun enumFieldsProvider(statements: List<PStmt>): (:String): List<SField>
-  let reg = efRegistry(statements, Dict())
-  ret memoize((root) => efDerive(reg, root))
-
-fun efDerive(reg: Dict<String, PsEnum>, root: String) => match(get(reg, root))
-  (e: PsEnum) => deriveAllFields(e)
-  ()          => List()
-
-fun efRegistry(ss: List<PStmt>, acc) =>
-  fold(ss, acc, efRegistryStep)
-
-fun efRegistryStep(a: Dict<String, PsEnum>, x: PStmt) => match(x)
-  (e: PsEnum) => efIsRoot(e)
-    ? put(a, e.eName, e)
-    : a
-  (o: PStmt) => a
-
-fun efIsRoot(e: PsEnum) => match(e.eRootName)
-  (r: String) => r == e.eName
-  ()          => false
-
-# Resolver-based derivation for compile/check-phase readers (mirror of
-# Python access.py's _enum_fields): the statement is the current truth; an
-# unreachable root (pruned) has no fields to resolve against. The root's
-# per-pass provider serves the hot path (~938k derivations per self-compile
-# otherwise — Python memoises the same way in ResolverRoot.get_enum_fields);
-# a root without one derives per query as before.
-fun enumFieldsVia(r, root) => match(enumFieldsHook(r, root))
-  (fs: List<SField>) => fs
-  ()                 => enumFieldsDerive(r, root)
-
-fun enumFieldsDerive(r, root) => match(soleItem(findType(r, root)))
-  (f: Found) => match(f.fStmt)
-    (e: PsEnum) => deriveAllFields(e)
-    (o: PStmt)  => List()
-  ()         => List()
+fun deriveAllFields(enumeration: PsEnum): List<SField>
+  ret prepend(SField("$tag", SBuiltin(enumeration.psLine, "int32")), collectDataFields(enumeration))
 
 # _collect_data_fields: every TYPED constructor field in the whole tree, first
-# declaration wins (deduplicated by name). Mirrors Python's seen-set + append
-# (types.py _collect_data_fields): the dedup reads the SET, so the fields ride
-# ONE builder in declaration order — the old per-add list rebuild cost 1.4e9
-# pushes per self-compile (fields are DERIVED per read, so this path is hot).
-class [final] FieldAcc(faSeen: Set<String>, faOut: List<SField>)
+# declaration wins (deduplicated by name), as Python's seen-set and append: the
+# dedup reads the SET, so the fields ride ONE list in declaration order (fields
+# are DERIVED per read, so this path is hot).
+class [final] _Fields(seen: Set<String>, fields: List<SField>)
 
-fun collectDataFields(e: PsEnum)
-  ret dfVariants(e.eVariants,
-            dfParams(flattenParams(e.eParams),
-                     FieldAcc(Set(), List()))).faOut
+fun collectDataFields(enumeration: PsEnum): List<SField>
+  ret _fieldsBelow(enumeration, _Fields(Set(), List())).fields
 
-fun dfVariants(vs: List<PStmt>, acc: FieldAcc) => fold(vs, acc, dfVariant)
+fun _fieldsBelow(node: PsEnum, acc: _Fields): _Fields
+  fun param(found: _Fields, statement: PStmt): _Fields
+    ret match(statement)
+      (:PsLet(lType = ty: Spec)) => match(statement)
+        (binding: PsLet) =>
+            contains(found.seen, binding.lName) ? found
+            : _Fields(add(found.seen, binding.lName), append(found.fields, SField(binding.lName, ty)))
+        () => found
+      () => found
 
-fun dfVariant(acc: FieldAcc, st: PStmt): FieldAcc => match(st)
-  (v: PsEnum) => dfVariants(v.eVariants, dfParams(flattenParams(v.eParams), acc))
-  (o: PStmt)  => acc
+  ret fold(
+      node.eVariants, fold(flattenParams(node.eParams), acc, param),
+      (found, statement) => match(statement)
+        (variant: PsEnum) => _fieldsBelow(variant, found)
+        () => found)
 
-fun dfParams(ls: List<PStmt>, acc: FieldAcc) =>
-  fold(ls, acc, dfParamsStep)
+fun efIsRoot(enumeration: PsEnum): Bool
+  ret match(enumeration.eRootName)
+    (root: String) => root == enumeration.eName
+    () => false
 
-fun dfParamsStep(a: FieldAcc, x: PStmt) => match(x)
-  (let2: PsLet) => match(let2.lType)
-    (ty: Spec) => addFieldOnce(a, let2.lName, ty)
-    () => a
-  (o: PStmt) => a
+# The per-pass fields provider: root name to derived fields, memoised for the
+# pass's lifetime (the cache lives in the returned closure, as every per-pass
+# cache; Python's lowering/enum_fields.fields_provider is the mirror). A root
+# with no statement (a stale reference to a pruned generic) derives EMPTY
+# fields: such a spec is only ever a pointer; its layout is never asked for.
+fun enumFieldsProvider(statements: List<PStmt>): (:String): List<SField>
+  let roots = fold(
+      statements, Dict<String, PsEnum>(),
+      (found, statement) => match(statement)
+        (enumeration: PsEnum) if efIsRoot(enumeration) => put(found, enumeration.eName, enumeration)
+        () => found)
+  ret memoize(
+      (root: String) => match(get(roots, root))
+        (enumeration: PsEnum) => deriveAllFields(enumeration)
+        () => List<SField>())
 
-fun addFieldOnce(acc: FieldAcc, name, ty)
-  let seen = acc.faSeen
-  let out = acc.faOut
-  ret contains(seen, name)
-    ? FieldAcc(seen, out)
-    : FieldAcc(add(seen, name), append(out, SField(name, ty)))
+# Resolver-based derivation for compile and check readers (mirror of Python
+# access.py's _enum_fields): the statement is the current truth; an unreachable
+# root (pruned) has no fields to resolve against. The root's per-pass table
+# serves the hot path (~938k derivations per self-compile otherwise; Python
+# memoises the same way in ResolverRoot.get_enum_fields); a root without one
+# derives per query.
+fun enumFieldsVia(r: Resolver, root: String): List<SField>
+  fun derived(): List<SField>
+    ret match(soleItem(findType(r, root)))
+      (:Found(fStmt = enumeration: PsEnum)) => deriveAllFields(enumeration)
+      () => List()
 
-fun hasFieldNamed(fs: List<SField>, name: String) => any(fs, (x) => x.sfName == name)
+  ret match(enumFieldsHook(r, root))
+    (fields: List<SField>) => fields
+    () => derived()
 
-# _assign_specs: root name, the SHARED all-leaves, each node's OWN
-# valid-leaf subset and its path from the root (`path` is e's own),
-# recursively onto every variant. Fields are DERIVED — never assigned
-# (identity vs state).
-fun assignSpecs(e: PsEnum, root, allLeaves, path: List<String>)
-  ret with e(eVariants = assignAllSpecs(e.eVariants, root, allLeaves, path,
-                            List()),
-             eRootName = root,
-             eSpec = SEnum(e.psLine, root, collectLeafNames(e), allLeaves, List(), path))
-
-fun assignAllSpecs(vs: List<PStmt>, root, allLeaves, parent: List<String>,
-                   acc: List<PStmt>) =>
-  fold(vs, acc, (a, x) => assignAllSpecsStep(a, x, root, allLeaves, parent))
-
-fun assignAllSpecsStep(a: List<PStmt>, x: PStmt, root, allLeaves,
-                       parent: List<String>) => match(x)
-  (v: PsEnum) => append(a, assignSpecs(v, root, allLeaves, append(parent, v.eName)))
-  (o: PStmt) => append(a, x)
-
-# ── control ─────────────────────────────────────────────────────────────────
 
 # ── collapse_else_if ─────────────────────────────────────────────────────────
-# Fold an IfStatement followed by zero or more ElseIfStatements and at most
-# one ElseStatement into a single RIGHT-NESTED IfStatement. An orphan else-if
-# / else (no preceding if) passes through unchanged; check reports it.
+
+# Fold an IfStatement followed by zero or more ElseIfStatements and at most one
+# ElseStatement into a single RIGHT-NESTED IfStatement. An orphan else-if or
+# else (no preceding if) passes through unchanged; check reports it.
 #
 # Idempotent: an if with no trailing arms passes through untouched, preserving
 # the false branch a previous pass folded in.
+fun collapseElseIf(statements: List<PStmt>): List<PStmt>
+  ret _collapse(statements, List())
 
-fun collapseElseIf(stmts: List<PStmt>) => ceiLoop(stmts, List())
+fun [tail] _collapse(statements: List<PStmt>, out: List<PStmt>): List<PStmt>
+  ret match(head(statements))
+    (first: PsIf) => _gatherArms(first, dropOne(statements), List())
+        |> (chain) => _collapse(chain.rest, append(out, chain.folded))
+    (other: PStmt) => _collapse(dropOne(statements), append(out, other))
+    () => out
 
-fun ceiLoop(ss, acc: List<PStmt>): List<PStmt> => ceiLoopB(ss, acc)
-
-fun [tail] ceiLoopB(ss: List<PStmt>, acc: List<PStmt>) => match(head(ss))
-  (v: PStmt) => match(v)
-    (i: PsIf)  => foldChain(i, dropOne(ss))
-      |> (fc) => ceiLoopB(fc.fcRest, append(acc, fc.fcIf))
-    (o: PStmt) => ceiLoopB(dropOne(ss), append(acc, v))
-  () => acc
-
-class [final] FoldedChain(fcIf: PStmt, fcRest: List<PStmt>)
+class [final] _Chain(folded: PStmt, rest: List<PStmt>)
 
 # Gather the trailing else-if siblings; an else CONSUMES and stops, anything
-# else stops without consuming.
-fun foldChain(i: PsIf, rest: List<PStmt>) => gatherArms(rest, List(), i)
+# else stops without consuming. Arms accumulate INNERMOST-FIRST (prepend), the
+# order they nest in, so nothing is reversed (Python builds them in source order
+# and walks back with `reversed(chain)`).
+fun [tail] _gatherArms(first: PsIf, rest: List<PStmt>, arms: List<PStmt>): _Chain
+  # Right-nest the arms, innermost first: each else-if becomes an If whose false
+  # branch is everything folded so far.
+  fun folded(elseBody: List<PStmt>|None, remaining: List<PStmt>): _Chain
+    if isEmpty(arms) && elseBody is None
+      ret _Chain(first, remaining)
+    let nested = fold(
+        arms, elseBody ?? List<PStmt>(),
+        (falseBranch, arm) => match(arm)
+          (elseIf: PsElseIf) => listOf(PsIf(elseIf.psLine, elseIf.eiCond, elseIf.eiStmts, falseBranch))
+          () => falseBranch)
+    ret _Chain(with first(ifFalse = nested), remaining)
 
-# Arms accumulate INNERMOST-FIRST (prepend), which is the order nestArms
-# consumes them in — so nothing is reversed. Python builds them in source order
-# and walks back with `reversed(chain)` (control.py).
-fun [tail] gatherArms(ss: List<PStmt>, arms: List<PStmt>, i) => match(head(ss))
-  (v: PStmt) => match(v)
-    (ei: PsElseIf) => gatherArms(dropOne(ss), prepend(v, arms), i)
-    (el: PsElse)   => finishFold(i, arms, el.elStmts, dropOne(ss))
-    (o: PStmt)     => finishFold(i, arms, None, ss)
-  ()         => finishFold(i, arms, None, ss)
+  ret match(head(rest))
+    (next: PsElseIf) => _gatherArms(first, dropOne(rest), prepend(next, arms))
+    (last: PsElse) => folded(last.elStmts, dropOne(rest))
+    () => folded(None, rest)
 
-fun finishFold(i: PsIf, arms: List<PStmt>, elseBody: List<PStmt>|None,
-               rest) => isEmpty(arms) && elseBody is None
-  ? FoldedChain(i, rest)
-  : FoldedChain(with i(ifFalse = nestArms(arms, elseTail(elseBody))),
-                rest)
 
-fun elseTail(elseBody: List<PStmt>|None) => match(elseBody)
-  (b: List<PStmt>) => b
-  ()               => List<PStmt>()
+# ── lists and optional results ──────────────────────────────────────────────
 
-# Right-nest the arms, innermost first: each else-if becomes an If whose false
-# branch is everything folded so far.
-fun nestArms(armsRev: List<PStmt>, tail2) =>
-  fold(armsRev, tail2, nestArmsStep)
+fun compileStmts(statements: List<PStmt>, r: Resolver, retType: Spec|None, out: List<PStmt>,
+    globals: List<PStmt>): StmtsOut
+  fun step(acc: StmtsOut, statement: PStmt): StmtsOut
+    let one = compileStmt(statement, r, retType)
+    ret StmtsOut(
+        addStmt(acc.slStmts, one.soStmt), concat(acc.slGlobals, one.soExtra), mergeHints(acc.slHints, one.soHints))
 
-fun nestArmsStep(a: List<PStmt>, x: PStmt) => match(x)
-  (ei: PsElseIf) => List<PStmt>(PsIf(ei.psLine, ei.eiCond, ei.eiStmts, a))
-  (o: PStmt)     => a
+  ret fold(statements, StmtsOut(out, globals, noHints()), step)
 
-# ── lists ───────────────────────────────────────────────────────────────────
+fun addStmt(statements: List<PStmt>, statement: PStmt|None): List<PStmt>
+  ret match(statement)
+    (present: PStmt) => append(statements, present)
+    () => statements
 
-class [final] StmtsOut(slStmts: List<PStmt>, slGlobals: List<PStmt>,
-                       slHints: Dict<String, List<Hint>>)
+fun compileExprOpt(x: PExpr|None, r: Resolver, expected: Spec|None): ExprOut|None
+  ret match(x)
+    (present: PExpr) => compileExpr(present, r, expected)
+    () => None
 
-fun compileStmts(ss: List<PStmt>, r: Resolver, retType: Spec|None,
-                 acc: List<PStmt>,
-                 glb: List<PStmt>): StmtsOut => compileStmtsB(ss, r, retType, acc, glb, noHints())
+fun exprOf(out: ExprOut|None): PExpr|None
+  ret match(out)
+    (present: ExprOut) => present.eoExpr
+    () => None
 
-fun compileStmtsB(ss: List<PStmt>, r, retType, acc, glb, hints) =>
-  fold(ss, (acc = acc, glb = glb, hints = hints), (st, x) => compileStmtsStep(st, x, r, retType))
-    |> (r2) => StmtsOut(r2.acc, r2.glb, r2.hints)
+fun globalsOf(out: ExprOut|None): List<PStmt>
+  ret match(out)
+    (present: ExprOut) => present.eoGlobals
+    () => List()
 
-fun compileStmtsStep(st: (acc: List<PStmt>, glb: List<PStmt>, hints: Dict<String, List<Hint>>),
-                      x: PStmt, r, retType) =>
-  compileStmt(x, r, retType)
-  |> (one) => (acc = addStmt(st.acc, one.soStmt), glb = concat(st.glb, one.soExtra), hints = mergeHints(st.hints, one.soHints))
+fun hintsOf(out: ExprOut|None): Dict<String, List<Hint>>
+  ret match(out)
+    (present: ExprOut) => present.eoHints
+    () => noHints()
 
-fun addStmt(acc, st: PStmt|None): List<PStmt> => match(st)
-  (x: PStmt) => append(acc, x)
-  ()         => acc
+fun specOf(out: SpecOut|None): Spec|None
+  ret match(out)
+    (present: SpecOut) => present.soSpec
+    () => None
 
-# ── small helpers ───────────────────────────────────────────────────────────
+fun globalsOfSpec(out: SpecOut|None): List<PStmt>
+  ret match(out)
+    (present: SpecOut) => present.soGlobals
+    () => List()
 
-fun compileExprOpt(x: PExpr|None, r, expected): ExprOut|None => match(x)
-  (e: PExpr) => compileExpr(e, r, expected)
-  ()         => None
-
-fun exprOf(o: ExprOut|None): PExpr|None => match(o)
-  (e: ExprOut) => e.eoExpr
-  ()           => None
-
-fun globalsOf(o: ExprOut|None) => match(o)
-  (e: ExprOut) => e.eoGlobals
-  ()           => List()
-
-fun hintsOf(o: ExprOut|None) => match(o)
-  (e: ExprOut) => e.eoHints
-  ()           => noHints()
-
-fun specOf(o: SpecOut|None): Spec|None => match(o)
-  (s2: SpecOut) => s2.soSpec
-  ()            => None
-
-fun globalsOfSpec(o: SpecOut|None) => match(o)
-  (s2: SpecOut) => s2.soGlobals
-  ()            => List()
-
-fun stmtOr(o: StmtOut, fallback) => match(o.soStmt)
-  (x: PStmt) => x
-  ()         => fallback
+fun stmtOr(out: StmtOut, fallback: PStmt): PStmt
+  ret out.soStmt ?? fallback

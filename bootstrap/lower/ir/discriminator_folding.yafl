@@ -9,60 +9,52 @@
 # round, and the object's remaining uses collapse to plain field reads —
 # exactly what stack_promotion needs to delete the allocation outright.
 # Case-of-known-constructor for vtable-tagged variants.
-namespace Bootstrap::Lower::Ir
+namespace Bootstrap::Lower::Ir::DiscriminatorFolding
 
 import System
 import System::Containers
 
-import Bootstrap::Ir
-import Bootstrap::StdlibCandidates
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Lower::Ir::SsaDefs
 
+fun resolveKnownDiscriminators(app: CgApp): CgApp
+  # Register name → class name for every NewObject into a local.
+  fun newObjects(ops: Array<Op>): Dict<String, String>
+    ret fold(
+        ops, Dict<String, String>(),
+        (classes, op) => match(op)
+          (newObject: OpNewObject(newObjRegister = register: RpStackVar)) => put(
+              classes, register.name, newObject.newObjName)
+          () => classes)
 
+  # The class of the object a local holds, chased through its single
+  # definitions.
+  fun [tail] classOf(param: RParam|None, classes: Dict<String, String>, defs: SsaDefs, depth: Int): String|None
+    if depth <= 0
+      ret None
+    ret match(param)
+      (local: RpStackVar) => get(classes, local.name) ?? classOf(definition(defs, local.name), classes, defs, depth - 1)
+      () => None
 
-# StackVar name → class name for every NewObject register in the function.
-class [final] DfoNewObj(dfoVar: String, dfoClass: String)
+  fun replacer(param: RParam, classes: Dict<String, String>, defs: SsaDefs): RParam
+    ret match(param)
+      (discriminator: RpVtableDiscriminator) => match(classOf(discriminator.value, classes, defs, maxChase))
+        (className: String) => match(appObject(app, className))
+          (:CgObject(objDiscriminator = *0)) => param
+          (object: CgObject) => RpInteger(object.objDiscriminator, 32)
+          () => param
+        () => param
+      () => param
 
-fun resolveKnownDiscriminators(a: CgApp)
-  ret appWithFunctions(a, powerMap(appFunctions(a),
-                              (f) => dfoFunction(f, a)))
+  fun resolveFunction(function: CgFunction): CgFunction
+    let classes = newObjects(function.fnOps)
+    if isEmpty(classes)
+      ret function
+    let defs = singleDefs(function)
+    ret with function(
+        fnOps = map(function.fnOps, (op) => opReplaceParams(op, (param) => replacer(param, classes, defs))))
 
-fun dfoFunction(f, a: CgApp)
-  let newobjs = fold(f.fnOps, List(), dfoCollect)
-  if isEmpty(newobjs)
-    ret f
-  let defs = singleDefs(f)
-  ret cgFunctionWith(f, map(f.fnOps,
-                            (op) => opReplaceParams(op,
-                              (p) => dfoReplace(p, newobjs, defs, a))),
-                     f.fnStackVars)
-
-fun dfoCollect(acc: List<DfoNewObj>, op) => match(op)
-  (no: OpNewObject) => match(no.newObjRegister)
-    # Looked up by register name — the table's own order is not observed.
-    (sv: RpStackVar) => prepend(DfoNewObj(sv.name, no.newObjName), acc)
-    (o: RParam)      => acc
-  (o: Op)           => acc
-
-fun [tail] dfoClassOf(param: RParam|None, newobjs: List<DfoNewObj>,
-                      defs: SsaDefs, depth)
-  if depth <= 0
-    ret None
-  ret match(param)
-    (sv: RpStackVar) => dfoLookup(newobjs, sv.name) ?? dfoClassOf(sdGet(defs, sv.name), newobjs, defs, depth - 1)
-    ()               => None
-
-fun dfoLookup(ns: List<DfoNewObj>, name: String) => match(firstWhere(ns, (o) => o.dfoVar == name))
-  (o: DfoNewObj) => o.dfoClass
-  ()             => None
-
-fun dfoReplace(p, newobjs: List<DfoNewObj>, defs: SsaDefs,
-               a: CgApp) => match(p)
-  (vd: RpVtableDiscriminator) =>
-    match(dfoClassOf(vd.value, newobjs, defs, sdMaxChase()))
-      (cls: String) => match(appObject(a, cls))
-        (obj: CgObject) => obj.objDiscriminator != 0
-          ? RpInteger(obj.objDiscriminator, 32)
-          : p
-        ()              => p
-      ()            => p
-  (o: RParam)                 => p
+  ret appWithFunctions(app, powerMap(appFunctions(app), resolveFunction))

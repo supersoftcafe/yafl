@@ -1,244 +1,95 @@
-namespace Bootstrap::Codegen
+# codegen/perfecthash.py: a near-perfect hash for vtable dispatch. Every
+# method signature gets an id, every vtable a power-of-two number of slots,
+# and a method sits at `id & (size - 1)`. Where two methods of one vtable
+# collide, a greedy vertex cover of the collisions picks the fewest methods
+# to take fresh ids, and the check runs again. Ids come from a counter, in
+# sorted order, so the result is deterministic.
+namespace Bootstrap::Codegen::PerfectHash
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
+let _sizeMultiplier = 2
+let _maxIterations = 1000
+# A class's vtable: its name and its method signatures.
+class [final] Vtable(name: String, methods: List<String>)
 
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::StdlibCandidates
+# The id of every method signature and the slot count of every vtable. The
+# vtables' order is observed: it is the order the collisions are met in,
+# which breaks a tie in the cover.
+fun createPerfectLookups(vtables: List<Vtable>): (methodIds: Dict<String, Int>, vtableSizes: Dict<String, Int>)
+  let methodNames = sort(fold(vtables, Set<String>(), (names, vtable) => fold(vtable.methods, names, add)))
+  let numbered = fold(
+      methodNames, (ids = Dict<String, Int>(), next = 0),
+      (acc, name) => (ids = put(acc.ids, name, acc.next), next = acc.next + 1))
+  let sizes = fold(
+      vtables, Dict<String, Int>(),
+      (acc, vtable) => put(
+          acc, vtable.name, _nextPowerOfTwo(fold(vtable.methods, 0, (count, _method) => count + 1) * _sizeMultiplier)))
+  ret (methodIds = _withoutCollisions(vtables, sizes, numbered.ids, numbered.next, 0), vtableSizes = sizes)
 
+# Python's `1 << (n - 1).bit_length()`. bit_length measures the ABSOLUTE
+# value, so (-1).bit_length() is 1 and a method-less vtable still gets two
+# catch-all rows.
+fun _nextPowerOfTwo(n: Int): Int
+  fun bitLength(value: Int): Int
+    ret value < 0 ? bitLength(0 - value) : value == 0 ? 0 : 1 + bitLength(value / 2)
 
+  ret 1 << bitLength(n - 1)
 
-# bootstrap/perfecthash.yafl — port of compiler/codegen/perfecthash.py: a
-# greedy near-perfect hash assignment for vtable dispatch slots.
-#
-# Python threads two pieces of MUTABLE state across the whole algorithm: a
-# `new_id` counter (closed over by `next_method_id()`) and a `conflict_graph`
-# dict-of-sets that is rebuilt every outer iteration and mutated in place
-# during the greedy vertex-cover pass. Both become explicit values threaded
-# through as extra parameters/return fields — same discipline as the
-# `type_cache` threading in typedecl.yafl.
-#
-# DETERMINISM: Python's re-randomisation loop iterates `sorted(cover)` —
-# the cover is a set, and hash-order iteration there was the one place id
-# assignment was not deterministic by construction (it showed up as a
-# single method id differing between the compilers at whole-program
-# scale). Both sides now sort the cover before reassigning ids.
-#
-# Despite the Python docstring/import ("Generate random 32-bit ids"), no
-# randomness is actually used anywhere — `random` is imported but never
-# called; ids are assigned by the sequential `next_method_id()` counter.
-# Ported as-is (see the port report for this being flagged as dead
-# import / stale comment upstream, not a behavioural bug).
+# Rounds of fresh ids for a cover of the collisions, until there are none or
+# the rounds run out.
+fun [tail] _withoutCollisions(vtables: List<Vtable>, sizes: Dict<String, Int>, ids: Dict<String, Int>, next: Int,
+    iteration: Int): Dict<String, Int>
+  if iteration >= _maxIterations
+    ret ids
+  let graph = _conflictGraph(vtables, sizes, ids)
+  if isEmpty(graph.order)
+    ret ids
+  # Sorted: the cover is a set, and its order decides the new ids.
+  let reassigned = fold(
+      sort(_greedyCover(graph, Set())), (ids = ids, next = next),
+      (acc, method) => (ids = put(acc.ids, method, acc.next), next = acc.next + 1))
+  ret _withoutCollisions(vtables, sizes, reassigned.ids, reassigned.next, iteration + 1)
 
-# vtN is the method count, CARRIED from the walk that builds `methods`
-# (no-length ruling) — the hash-table sizing needs it as data.
-class [final] VtableEntry(className: String, methods: List<String>, vtN: Int)
-class [final] MethodId(mName: String, mId: Int)
-class [final] VtableSize(vsClassName: String, vsSize: Int)
-class [final] PerfectHashResult(methodIds: List<MethodId>, vtableSizes: List<VtableSize>)
+# The methods that share a slot of some vtable, each with the others it
+# collides with. `order` is the order the methods were first met: the cover
+# breaks a degree tie towards the first, as Python's max over its dict does.
+class [final] _ConflictGraph(order: List<String>, neighbours: Dict<String, Set<String>>)
 
-# Python's int.bit_length() measures the ABSOLUTE value, so
-# (-1).bit_length() == 1 and next_power_of_two(0) == 2 — a method-less
-# vtable still gets two catch-all rows. The port must keep the quirk.
-fun bitLength(n) => n < 0 ? bitLength(0 - n) : n == 0 ? 0 : 1 + bitLength(n / 2)
+fun _conflictGraph(vtables: List<Vtable>, sizes: Dict<String, Int>, ids: Dict<String, Int>): _ConflictGraph
+  fun edge(graph: _ConflictGraph, method: String, other: String): _ConflictGraph
+    ret match(get(graph.neighbours, method))
+      (known: Set<String>) => with graph(neighbours = put(graph.neighbours, method, add(known, other)))
+      () => _ConflictGraph(append(graph.order, method), put(graph.neighbours, method, add(Set<String>(), other)))
 
-fun nextPowerOfTwo(n) => pow2(bitLength(n - 1))
+  fun scanned(graph: _ConflictGraph, vtable: Vtable): _ConflictGraph
+    let mask = (get(sizes, vtable.name) ?? 0) - 1
 
-# Python: `sorted(set(name for sublist in vtables.values() for name in sublist))`.
-# A set, so nothing but the sort's order is ever observed — which is why the
-# gathering is a Set here and not a list that gets deduped afterwards.
-fun phAllMethodNames(vtables: List<VtableEntry>)
-  ret sort(fold(vtables, Set(), (acc, v) =>
-        fold(v.methods, acc, add)))
+    fun placed(acc: (slots: Dict<Int, String>, graph: _ConflictGraph),
+        method: String): (slots: Dict<Int, String>, graph: _ConflictGraph)
+      let index = (get(ids, method) ?? 0) & mask
+      ret match(get(acc.slots, index))
+        (taken: String) => (slots = acc.slots, graph = edge(edge(acc.graph, method, taken), taken, method))
+        () => (slots = put(acc.slots, index, method), graph = acc.graph)
 
-# This list's ORDER IS OBSERVED: gen.yafl emits the __FUNCTION_ID__ enum by
-# walking it, mirroring Python's insertion-ordered method_ids dict (later
-# re-assignment overwrites a value, so it never moves a key). Ids are handed
-# out along the same walk, so the builder and the counter stay in step and the
-# next free id rides out with them.
-class [final] IdAcc(iaIds: List<MethodId>, iaNext: Int)
+    ret fold(vtable.methods, (slots = Dict<Int, String>(), graph = graph), placed).graph
 
-fun phAssignIds(names: List<String>): (ids: List<MethodId>, next: Int)
-  ret phAssignIdsFinish(phAssignIdsLoop(names, IdAcc(List(), 0)))
+  ret fold(vtables, _ConflictGraph(List(), Dict()), scanned)
 
-fun phAssignIdsFinish(acc: IdAcc): (ids: List<MethodId>, next: Int)
-  ret (acc.iaIds, acc.iaNext)
+# An approximately minimal vertex cover, greedily: the method of the highest
+# degree joins the cover and its edges go, until none are left.
+fun [tail] _greedyCover(graph: _ConflictGraph, cover: Set<String>): Set<String>
+  fun degree(method: String): Int
+    ret size(get(graph.neighbours, method) ?? Set<String>())
 
-fun phAssignIdsLoop(names: List<String>, acc: IdAcc) =>
-  fold(names, acc, (a, n) => IdAcc(append(a.iaIds, MethodId(n, a.iaNext)), a.iaNext + 1))
-
-fun phVtableSizes(vtables: List<VtableEntry>)
-  ret map(vtables, (v) => VtableSize(v.className, nextPowerOfTwo(v.vtN * 2)))
-
-# Dict views of the ordered lists — Python's create_perfect_lookups carries
-# dicts from the start; the port's Lists stay authoritative for emission
-# order, and these twins retire the linear per-query scans (vtableSizeGet
-# alone was 19.1s of a self-compile at ~116us per call).
-fun methodIdDict(ms: List<MethodId>, acc): Dict<String, Int> =>
-  fold(ms, acc, (d, m) => put(d, m.mName, m.mId))
-
-fun vtableSizeDict(vs: List<VtableSize>, acc): Dict<String, Int> =>
-  fold(vs, acc, (d, v) => put(d, v.vsClassName, v.vsSize))
-
-fun methodIdGet(ids: Dict<String, Int>, name: String) => match(get(ids, name))
-  (i: Int) => i
-  ()       => 0   # unreachable: every method name has an assigned id
-
-fun vtableSizeGet(sizes: Dict<String, Int>, className: String): Int => match(get(sizes, className))
-  (i: Int) => i
-  ()       => 0   # unreachable: every class has an assigned size
-
-# ── one collision-detection scan over all vtables (using the CURRENT ids) ──
-
-class [final] CollisionPair(pairA: String, pairB: String)
-
-# Both scan loops are SINGLE self-recursive steppers ([tail] refuses mutual
-# pairs; the loop/step split left two C frames per element and the vtable
-# walk alone held 8,440 frames at self-host scale — the last 8MB overflow).
-# The per-element work rides inline.
-#
-# `slots` is Python's per-class `slots = {}`, asked only "is this index
-# taken, and by whom" — a Dict, which also retires the linear scan that
-# answered that question. `pairs` is a builder: it is written and never read,
-# and its order IS observed, because buildConflictGraph replays it to
-# reproduce Python's key insertion order.
-# The slots claimed so far travel in the accumulator beside the collisions.
-fun phScanClassSlots(methods: List<String>, methodIds: Dict<String, Int>,
-                     mask, slots: Dict<Int, String>,
-                     pairs: List<CollisionPair>) =>
-  fold(methods, (slots = slots, pairs = pairs),
-       (st, m) =>
-         phScanSlot(st.slots, st.pairs, m, methodIdGet(methodIds, m) & mask)).pairs
-
-fun phScanSlot(slots: Dict<Int, String>, pairs: List<CollisionPair>, m: String,
-               slot: Int): (slots: Dict<Int, String>, pairs: List<CollisionPair>) => match(get(slots, slot))
-  (existing: String) => (slots = slots, pairs = append(pairs, CollisionPair(m, existing)))
-  ()                 => (slots = put(slots, slot, m), pairs = pairs)
-
-fun phScanAllSlots(vtables: List<VtableEntry>, methodIds: Dict<String, Int>,
-                   vtableSizes: Dict<String, Int>,
-                   pairs): List<CollisionPair> =>
-  fold(vtables, pairs, (p, v) =>
-    phScanClassSlots(v.methods, methodIds, vtableSizeGet(vtableSizes, v.className) - 1, Dict(), p))
-
-# ── conflict graph + greedy vertex cover ─────────────────────────────────────
-
-# Python's conflict_graph is a defaultdict(set), and the two halves of that
-# are read very differently. The NEIGHBOUR collections are sets — asked for
-# their degree, their membership and one-at-a-time removal, never their order.
-# The GRAPH'S OWN key order, on the other hand, IS observed: max(degree_count,
-# key=...) breaks a degree tie by first insertion. So the keys keep their
-# discovery order in a list and the edges live in a Dict — which also retires
-# the whole-graph rewrite that removing a single edge used to cost.
-class [final] ConflictGraph(cgOrder: List<String>, cgEdges: Dict<String, List<String>>)
-
-# cgOrder is only WRITTEN during the build — "have I met this method before"
-# is the Dict's question, not the list's — so it can be a builder.
-class [final] CgAcc(caOrder: List<String>,
-                            caEdges: Dict<String, List<String>>)
-
-fun buildConflictGraph(pairs: List<CollisionPair>)
-  ret cgFinish(bcgLoop(pairs,
-                       CgAcc(List(), Dict())))
-
-fun cgFinish(acc: CgAcc) => ConflictGraph(acc.caOrder, acc.caEdges)
-
-fun bcgLoop(ps: List<CollisionPair>, acc): CgAcc =>
-  fold(ps, acc, (a, p) => cgAddEdge(a, p.pairA, p.pairB))
-
-fun cgAddEdge(acc: CgAcc, a, b) => cgAddDirected(cgAddDirected(acc, a, b), b, a)
-
-fun cgAddDirected(acc: CgAcc, from2, to) => match(get(acc.caEdges, from2))
-  (ns: List<String>) => with acc(caEdges = put(acc.caEdges, from2,
-        contains(ns, to) ? ns : prepend(to, ns)))
-  ()                 => CgAcc(append(acc.caOrder, from2), put(acc.caEdges, from2, list1(to)))
-
-fun cgNeighbors(g: ConflictGraph, method: String) => match(get(g.cgEdges, method))
-  (ns: List<String>) => ns
-  ()                 => List()
-
-fun conflictGraphHasAnyEdges(g: ConflictGraph) => any(g.cgOrder, (m) => !isEmpty(cgNeighbors(g, m)))
-
-# Ties broken by first occurrence — matches Python's max(dict, key=...) over
-# an insertion-ordered dict (this graph is built in the same discovery order
-# as `phScanAllSlots`, so insertion order matches Python's exactly).
-# Max-degree pick by CO-WALK: the previous best's neighbour list is the
-# yardstick (None = nothing picked yet); strictly-longer wins, exactly the
-# old `degree > bestDegree` with the -1 seed (no-length ruling).
-fun pickMaxDegreeLoop(ms: List<String>, g: ConflictGraph,
-                      bestMethod: String, bestNs: List<String>|None) =>
-  fold(ms, (best = bestMethod, ns = bestNs), (st, m) => pickMaxDegreeOne(st.best, st.ns, m, g)).best
-
-fun pickMaxDegreeOne(best: String, bestNs: List<String>|None, m: String,
-                     g: ConflictGraph): (best: String, ns: List<String>|None) => match(bestNs)
-  (ns: List<String>) => shorterThan(ns, cgNeighbors(g, m))
-    ? (best = m, ns = cgNeighbors(g, m))
-    : (best = best, ns = bestNs)
-  ()                 => (best = m, ns = cgNeighbors(g, m))
-
-fun pickMaxDegree(g: ConflictGraph) => pickMaxDegreeLoop(g.cgOrder, g, "", None)
-
-fun conflictGraphRemoveOne(g: ConflictGraph, from2, target)
-  ret with g(cgEdges = put(g.cgEdges, from2,
-          filter(cgNeighbors(g, from2), (x) => x != target)))
-
-fun removeFromNeighbors(g: ConflictGraph, neighbors: List<String>, method)
-  ret fold(neighbors, g, (acc, n) => conflictGraphRemoveOne(acc, n, method))
-
-fun conflictGraphClearMethod(g: ConflictGraph, method)
-  ret with g(cgEdges = put(g.cgEdges, method, List()))
-
-# `cover` is a Python set, sorted before its only use (phReassignCover), so
-# the order methods land in it is not observed.
-fun greedyVertexCoverStep(g: ConflictGraph, cover: List<String>)
-  let method = pickMaxDegree(g)
-  let neighbors = cgNeighbors(g, method)
-  let g2 = removeFromNeighbors(g, neighbors, method)
-  let g3 = conflictGraphClearMethod(g2, method)
-  ret greedyVertexCover(g3, prepend(method, cover))
-
-fun greedyVertexCover(g: ConflictGraph, cover): List<String>
-  ret conflictGraphHasAnyEdges(g) ? greedyVertexCoverStep(g, cover) : cover
-
-# ── re-assign fresh ids to every method in the cover, then re-iterate ──────
-
-fun phReassignOne(acc: (methodIds: List<MethodId>, nextId: Int), m: String): (methodIds: List<MethodId>, nextId: Int)
-  ret (map(acc.methodIds, (e) => e.mName == m ? with e(mId = acc.nextId) : e), acc.nextId + 1)
-
-# Sorted to mirror Python's `for method in sorted(cover)` — see the
-# DETERMINISM note at the top of this file.
-fun phReassignCover(methodIds: List<MethodId>, cover: List<String>, nextId0: Int): (methodIds: List<MethodId>, nextId: Int)
-  ret fold(sort(cover), (methodIds, nextId0),
-           phReassignOne)
-
-fun phFixpointCollision(vtables: List<VtableEntry>, methodIds0: List<MethodId>, vtableSizes: List<VtableSize>, iteration, nextId0: Int, pairs: List<CollisionPair>)
-  let graph = buildConflictGraph(pairs)
-  let cover = greedyVertexCover(graph, List())
-  let reassigned = phReassignCover(methodIds0, cover, nextId0)
-  ret phFixpoint(vtables, reassigned.methodIds, vtableSizes, iteration + 1, reassigned.nextId)
-
-fun phFixpointStep(vtables: List<VtableEntry>, methodIds0, vtableSizes: List<VtableSize>, iteration, nextId0: Int): List<MethodId>
-  # The dict views are per ROUND (ids are reassigned between rounds); the
-  # build is one walk, against millions of per-method linear scans inside.
-  let pairs = phScanAllSlots(vtables,
-                                  methodIdDict(methodIds0, Dict()),
-                                  vtableSizeDict(vtableSizes, Dict()),
-                                  List())
-  ret isEmpty(pairs)
-    ? methodIds0
-    : phFixpointCollision(vtables, methodIds0, vtableSizes, iteration, nextId0, pairs)
-
-fun phFixpoint(vtables: List<VtableEntry>, methodIds0, vtableSizes: List<VtableSize>, iteration, nextId0: Int): List<MethodId>
-  ret iteration >= 1000 ? methodIds0 : phFixpointStep(vtables, methodIds0, vtableSizes, iteration, nextId0)
-
-# ── public entry point ───────────────────────────────────────────────────────
-
-fun createPerfectLookups(vtables: List<VtableEntry>): PerfectHashResult
-  let names = phAllMethodNames(vtables)
-  let assigned = phAssignIds(names)
-  let vtableSizes = phVtableSizes(vtables)
-  let finalIds = phFixpoint(vtables, assigned.ids, vtableSizes, 0, assigned.next)
-  ret PerfectHashResult(finalIds, vtableSizes)
+  let highest = fold(
+      graph.order, (method = "", degree = 0),
+      (best, method) => degree(method) > best.degree ? (method = method, degree = degree(method)) : best)
+  if highest.degree == 0
+    ret cover
+  let method = highest.method
+  let neighbours = fold(
+      get(graph.neighbours, method) ?? Set<String>(), graph.neighbours,
+      (acc, other) => put(acc, other, remove(get(acc, other) ?? Set<String>(), method)))
+  ret _greedyCover(with graph(neighbours = put(neighbours, method, Set<String>())), add(cover, method))

@@ -1,21 +1,25 @@
 # bootstrap/nodes/expression/conversion.yafl — PeConvert: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/conversion.py).
-namespace Bootstrap::Nodes
+namespace Bootstrap::Nodes::Expression::Conversion
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Ir
-import Bootstrap::Lower::Ast
-import Bootstrap::Parse
-import Bootstrap::Resolve
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Bundle
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Types
-
-
+import Bootstrap::Types::Assignability
+import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Conversions
+import Bootstrap::Types::Generate
 
 # A Convert node RE-COMPILES its inner every pass (Python conversion.py:56):
 # the inner compiles with NO expected type — this node is the adapter to the
@@ -27,28 +31,195 @@ import Bootstrap::Types
 # view wins: a ground expected that differs from our target means the receiver
 # WIDENED since this wrap was inserted — retarget to it. The wrap dissolves
 # when no conversion remains.
-fun compileConvert(cv: PeConvert, r, expected: Spec|None)
+fun compileConvert(cv: PeConvert, r: Resolver, expected: Spec|None): ExprOut
   let inner = compileExpr(cv.convInner, r, None)
   let spec = compileSpec(cv.convTarget, r)
-  let target = retargeted(spec.soSpec, expected)
-  # The wrapped load still expects the receiver's type.
-  let hints = mergeHints(inner.eoHints, loadHint(r, inner.eoExpr, target))
+  let target = match(expected)
+    (e2: Spec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(spec.soSpec) => e2
+    () => spec.soSpec
+
+  # The hint the wrapped load leaves: it still expects the receiver's type.
+  fun loadHint(x: PExpr): Dict<String, List<Hint>>
+    ret match(x)
+      (nm: PeName) => match(soleItem(findData(r, nm.refName)))
+        (f: Found) => nameHint(f, f.fName, target)
+        () => noHints()
+      (o: PExpr) => noHints()
+
+  let globals = concat(inner.eoGlobals, spec.soGlobals)
+  let hints = mergeHints(inner.eoHints, loadHint(inner.eoExpr))
   ret needsConversion(r, exprType(inner.eoExpr, r), target)
-    ? ExprOut(with cv(convInner = inner.eoExpr, convTarget = target),
-              concat(inner.eoGlobals, spec.soGlobals), hints)
-    : with inner(eoGlobals = concat(inner.eoGlobals, spec.soGlobals), eoHints = hints)
+      ? ExprOut(with cv(convInner = inner.eoExpr, convTarget = target), globals, hints)
+      : with inner(eoGlobals = globals, eoHints = hints)
 
-# The hint a load of `x` leaves when its receiver expects `expected`.
-fun loadHint(r, x, expected: Spec) => match(x)
-  (nm: PeName) => match(soleItem(findData(r, nm.refName)))
-    (f: Found) => nameHint(f, f.fName, expected)
-    ()         => noHints()
-  (o: PExpr)   => noHints()
 
-fun retargeted(target, expected: Spec|None) => match(expected)
-  (e2: Spec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(target) => e2
-  ()         => target
+# ── generate ────────────────────────────────────────────────────────────────
 
-fun genConvert(cv: PeConvert, r)
+fun genConvert(cv: PeConvert, r: Resolver): GBundle
   let bundle = genExpr(cv.convInner, r)
   ret bundleJoin(bundle, emitConversion(bundle.gbResult, exprType(cv.convInner, r), cv.convTarget, r))
+
+# The representation change over an already-generated `value` of type `source`,
+# producing it as `target`. Generate never converts of its own accord: this is
+# reached only from genConvert (a PeConvert that compile inserted) and,
+# recursively, from the union-widening and tuple-rebuild paths here.
+fun emitConversion(value: RParam|None, source: Spec|None, target: Spec|None, r: Resolver): GBundle
+  ret match(value, source, target)
+    (v: RParam, s: Spec, t: Spec) => _convertValue(v, s, t, r)
+    (v, s, t) => _passThrough(v)
+
+fun _passThrough(value: RParam|None): GBundle
+  ret bundleValue(value)
+
+fun _convertValue(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  # The empty type (a leafless enum like `Never`) has no values, so this is
+  # dead code — but the SHAPE must still change.
+  fun uninhabited(): Bool
+    ret match(source)
+      (e: SEnum) => isEmpty(e.seValidLeaves)
+      (o: Spec) => false
+  if uninhabited()
+    ret specGenerate(target, r) |> (ct) => bundleValue(RpZeroOf(ct))
+  # Tuple-into-tuple before the same-id shortcut: a pure reorder has equal ids
+  # (positional types only) but still rebuilds the value.
+  if isTuple(target)
+    ret _intoTuple(value, source, target, r)
+  let su = uid(source)
+  if su != "" && su == uid(target)
+    ret _passThrough(value)
+  if isUnion(target)
+    ret _intoUnion(value, source, target, r)
+  if isUnion(source) && levelsOf(source, target)
+    ret _levelsIntoParent(value, source, target, r)
+  # A 1-tuple into a bare element slot: read the field and convert the rest.
+  ret isTuple(source) && tupleSingle(source)
+      ? emitConversion(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
+      : _passThrough(value)
+
+fun _intoTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  # `source` as a whole into the target's one entry: convert, then wrap.
+  fun wrap(entry: Spec|None): GBundle
+    let inner = emitConversion(value, source, entry, r)
+    let wrapped = RpNamedValue("_0", mustResult(inner)) |> listOf |> RpNewStruct |> bundleValue
+    ret bundleJoin(inner, wrapped)
+
+  # Whether the SOURCE-AS-A-WHOLE is the target's one entry, or a member of it.
+  fun wholeFits(entry: Spec): Bool
+    let eu = uid(entry)
+    ret eu != "" && (eu == uid(source) || isUnion(entry) && hasMatchingVariant(r, source, entry))
+
+  if !isTuple(source)
+    ret tupleSingle(target) ? wrap(entryTypeAt(target, 0)) : _passThrough(value)
+  ret match(tupleSingle(target) ? entryTypeAt(target, 0) : None)
+    (entry: Spec) if wholeFits(entry) => wrap(entry)
+    () => _convertTuple(value, source, target, r)
+
+# Rebuild a tuple value as the target tuple: each source field lands in the
+# target field it BINDS (positionally or by name), converted to its type; an
+# unbound target field materialises its declared default.
+fun _convertTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  # A default is a literal or [const] reference (enforced at the declaration),
+  # so generating it here is pure and order-free.
+  fun defaulted(entry: SEntry): GBundle
+    ret match(entry.seDefault)
+      (def: PExpr) => genExpr(def, r)
+          |> (db) => bundleJoin(db, emitConversion(db.gbResult, exprType(def, r), entry.seType, r))
+      () => bundleValue(RpNullPointer()) # unreachable: only a field with a default is left unbound
+
+  fun field(entry: SEntry, from: Int): GBundle
+    ret from >= 0 ? emitConversion(RpStructField(value, $"_{from}"), entryTypeAt(source, from), entry.seType, r)
+        : defaulted(entry)
+
+  fun add(st: (i: Int, bundle: GBundle, fields: List<RpNamedValue>), entry: SEntry,
+      from: Int): (i: Int, bundle: GBundle, fields: List<RpNamedValue>)
+    let converted = field(entry, from) |> (b) => withPrefix(b, $"f{st.i}")
+    ret (
+        i = st.i + 1, bundle = bundleJoin(st.bundle, converted),
+        fields = append(st.fields, RpNamedValue($"_{st.i}", mustResult(converted))))
+
+  # The target's entries and the binding are the same length.
+  fun rebuild(binding: List<Int>): GBundle
+    let out = zipFold(
+        tupleEntries(target), binding, (i = 0, bundle = emptyBundle(), fields = List<RpNamedValue>()), add)
+    ret bundleJoin(out.bundle, bundleValue(RpNewStruct(out.fields)))
+
+  ret match(bindTupleEntries(tupleEntries(target), entryNames(tupleEntries(source))))
+    (binding: List<Int>) =>
+        isIdentityBinding(binding) && uid(source) == uid(target) ? _passThrough(value) : rebuild(binding)
+    () => _passThrough(value) # not assignable — the receiver reports that
+
+fun _intoUnion(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  # A 1-tuple that merely wraps a value of the union itself.
+  fun wrapsTarget(): Bool
+    ret tupleSingle(source)
+        && match(entryTypeAt(source, 0))
+          (entry: Spec) => uid(entry) == uid(target)
+          () => false
+  if isTuple(source)
+    ret !hasMatchingVariant(r, source, target) && wrapsTarget()
+        ? emitConversion(RpStructField(value, "_0"), entryTypeAt(source, 0), target, r)
+        : _tupleIntoUnion(value, source, target, r)
+  # The target union's representation owns the widening.
+  ret isUnion(source) ? reprWidenFrom(classifyRepr(target, r), classifyRepr(source, r), value, r)
+      : _packVariant(value, source, target, r)
+
+# A union of levels of one enum (`Car|Boat`) as their parent level (`Thing`):
+# the member the value holds, found as a parent-level arm over sibling members
+# finds it (reprEntries), each one's value joined by a Phi. Every member is a
+# level of the target, so one always matches.
+fun _levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  # One entry: its stages in turn, the last passing reaching its hit label,
+  # which jumps to the join; any failing goes on to the next entry.
+  fun entryOps(ops: Array<Op>, entry: Entry, k: Int): Array<Op>
+    let miss = $"level_miss{k}"
+    ret push<Op>(
+        push<Op>(stageOps(ops, entry.enStages, k, 0, miss), OpJump(Dict(), "level_join")), OpLabel(Dict(), miss))
+
+  fun [tail] stageOps(ops: Array<Op>, stages: List<List<RParam>>, k: Int, n: Int, miss: String): Array<Op>
+    ret match(head(stages))
+      (guards: List<RParam>) => stageOps(
+          guardOps(ops, guards, isEmpty(dropOne(stages)) ? hitLabel(k) : $"level_{k}_{n}", miss), dropOne(stages), k,
+          n + 1, miss)
+      () => ops
+
+  fun guardOps(ops: Array<Op>, guards: List<RParam>, passed: String, miss: String): Array<Op>
+    ret fold(guards, ops, (acc, guard) => push<Op>(acc, OpJumpIf(Dict(), passed, guard, false)))
+        |> (tested) => push<Op>(push<Op>(tested, OpJump(Dict(), miss)), OpLabel(Dict(), passed))
+
+  fun hitLabel(k: Int): String
+    ret $"level_hit{k}"
+
+  let entries = reprEntries(classifyRepr(source, r), value, target, r)
+  let result = RpStackVar(specGenerate(target, r), "level_result")
+  let entered = fold(
+      entries, (k = 0, ops = Array<Op>(), sources = List<OpPhiSource>()),
+      (acc, entry) => (
+          k = acc.k + 1, ops = entryOps(acc.ops, entry, acc.k),
+          sources = append(acc.sources, OpPhiSource(hitLabel(acc.k), entry.enValue))))
+  let ops = pushAll<Op>(
+      entered.ops,
+      arrayOf<Op>(
+          OpAbort(Dict(), "a union of enum levels held none of them"), OpLabel(Dict(), "level_join"),
+          OpPhi(Dict(), result, entered.sources)))
+  ret GBundle(listOf(result), ops, result, List(), List())
+
+# Box a tuple value into a union that holds a single matching tuple member; no
+# match is a pass-through.
+fun _tupleIntoUnion(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  fun boxed(variant: Spec): GBundle
+    let tupled = emitConversion(value, source, variant, r)
+    ret bundleJoin(tupled, _packVariant(mustResult(tupled), variant, target, r))
+  ret match(matchingTupleVariant(r, source, target))
+    # A [final] class member matched structurally: the tuple value already IS
+    # the class's in-union representation.
+    (c: SClass) => _packVariant(value, c, target, r)
+    (variant: Spec) => boxed(variant)
+    () => _passThrough(value)
+
+# Box a non-union value into the member of `target` that holds it — a `Car`
+# into the `Thing` of `Thing|Int`, which shares its representation. Unchanged
+# when no member holds it (a unit implicit return must be inert).
+fun _packVariant(value: RParam, source: Spec, target: Spec, r: Resolver): GBundle
+  ret match(memberHolding(reprMembersOf(unionMembers(target)), source))
+    (held: HeldMember) => reprBoxValue(classifyRepr(target, r), value, held.hmMember, r)
+    () => _passThrough(value)

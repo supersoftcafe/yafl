@@ -11,141 +11,144 @@
 # LAYOUT: each node kind's own get_type lives with the rest of that node in
 # bootstrap/nodes/ (one file per kind, as pyast/); this file keeps the
 # helpers several node kinds share.
-namespace Bootstrap::Resolve
+namespace Bootstrap::Resolve::GetType
 
 import System
 import System::Containers
 
-import Bootstrap::Ast
-import Bootstrap::Codegen
-import Bootstrap::Frontend
-import Bootstrap::Parse
-import Bootstrap::Types
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CompileExpr
+import Bootstrap::Nodes::Expression
+import Bootstrap::Resolve::Access
+import Bootstrap::Resolve::Hints
+import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
-import Bootstrap::Nodes
+import Bootstrap::Types::Algebra
 
-
-# A let's type is simply what it declares (inference fills that in).
-fun letType(l: PsLet) => l.lType
-
-# A destructure IS a tuple type — and this is where a parameter's `= literal`
+# A destructure IS a tuple type, and this is where a parameter's `= literal`
 # default surfaces, into the CallableSpec that every call site sees.
-fun destructureType(d: PsDestructure)
-  ret STuple(d.psLine, targetEntries(d.dTargets,
-                                 List()))
+fun destructureType(destructure: PsDestructure): Spec
+  fun entry(entries: List<SEntry>, target: PStmt): List<SEntry>
+    ret match(target)
+      (binding: PsLet) => append(entries, SEntry(binding.lName, binding.lType, binding.lDefault))
+      () => entries
 
-fun targetEntries(ts: List<PStmt>, acc: List<SEntry>) => fold(ts, acc, addTarget)
-
-fun addTarget(acc, st): List<SEntry> => match(st)
-  (l: PsLet) => append(acc, SEntry(l.lName, l.lType, l.lDefault))
-  (o: PStmt) => acc
+  ret STuple(destructure.psLine, fold(destructure.dTargets, List<SEntry>(), entry))
 
 # A function is a callable over its parameter tuple.
-fun funType(f: PsFun) => SCallable(f.psLine, paramsTupleOf(f.fParams), f.fRet)
+fun funType(function: PsFun): Spec
+  ret SCallable(function.psLine, paramsTuple(function.fParams), function.fRet)
 
-# The parameter tuple of a fun/class param list. A class's parameters are its
-# STRUCTURAL type — which is what a [final] class member of a union is
-# represented as (see conversions.yafl).
-fun paramsTupleOf(params): Spec => match(params)
-  (d: PsDestructure) => destructureType(d)
-  (o: PStmt)         => STuple(o.psLine, List())
-
-fun paramsTuple(params) => paramsTupleOf(params)
+# The parameter tuple of a fun or class param list. A class's parameters are
+# its STRUCTURAL type, which is what a [final] class member of a union is
+# represented as (see conversions).
+fun paramsTuple(params: PStmt): Spec
+  ret match(params)
+    (destructure: PsDestructure) => destructureType(destructure)
+    () => STuple(params.psLine, List())
 
 # The type a statement DECLARES, if it declares one.
-fun stmtType(st) => match(st)
-  (f: PsFun)         => funType(f)
-  (l: PsLet)         => letType(l)
-  (d: PsDestructure) => destructureType(d)
-  (o: PStmt)         => None
+fun stmtType(statement: PStmt): Spec|None
+  ret match(statement)
+    (function: PsFun) => funType(function)
+    (binding: PsLet) => binding.lType
+    (destructure: PsDestructure) => destructureType(destructure)
+    () => None
+
 
 # ── expressions ─────────────────────────────────────────────────────────────
 # get_type over PExpr. Nothing is cached: a type is DERIVED from the node and
 # the resolver every time it is asked for. That is what lets the fixpoint use
-# structural equality of the AST as its termination test — the tree is the whole
-# state (see equality.yafl).
+# structural equality of the AST as its termination test: the tree is the whole
+# state (see equality).
 #
 # `None` means "not knowable YET", never "no type": an unresolved name, a call
 # whose callee has not resolved, a lambda not yet inferred. The fixpoint asks
 # again next pass.
 
 # A literal's precision names its builtin (0 = the unbounded default).
-fun intBuiltin(precision) => precision == 0 ? "bigint"
-  : precision == 8 ? "int8"
-  : precision == 16 ? "int16"
-  : precision == 32 ? "int32"
-  : "int64"
+fun intBuiltin(precision: Int): String
+  ret match(precision)
+    (*0) => "bigint"
+    (*8) => "int8"
+    (*16) => "int16"
+    (*32) => "int32"
+    () => "int64"
 
-fun floatBuiltin(precision) => precision == 32 ? "float32" : "float64"
+fun floatBuiltin(precision: Int): String
+  ret precision == 32 ? "float32" : "float64"
 
-# Every arm is a branch: the same rule as a ternary.
-fun typeOfMatch(mt: PeMatch, r) => branchType(map(mt.arms, (a) => armBodyType(a, r)), r)
+# Every arm is a branch: the same rule as a ternary. Each body types under its
+# arm's OWN bindings (get_body_type): position 0's name, a local of the arm's
+# type_spec, then each extra position's name at its declared type. An else arm
+# binds nothing here; only compile, which knows the subject type, can bind it.
+fun typeOfMatch(matched: PeMatch, r: Resolver): Spec|None
+  ret branchType(map(matched.arms, (arm) => exprType(arm.armBody, armBodyScope(arm, r))), r)
 
-# Each body types under its arm's OWN bindings (get_body_type): position 0's
-# name, a local of the arm's type_spec, then each extra position's name at its
-# declared type. An else arm binds nothing here; only compile, which knows the
-# subject type, can bind it.
-fun armBodyType(a: PArm, r): Spec|None =>
-  exprType(a.armBody, armBodyScope(a, r))
+fun twoTypes(a: Spec|None, b: Spec|None): List<Spec|None>
+  ret listOf<Spec|None>(a, b)
 
-fun twoTypes(a: Spec|None, b: Spec|None) => append(append(List(), a), b)
-
-# A generic callee whose result IS one of its own placeholders — bare, or a
-# member of the result union (`head`'s `T|None`) — has no result type until
+# A generic callee whose result IS one of its own placeholders (bare, or a
+# member of the result union, as `head`'s `T|None`) has no result type until
 # its arguments are typed and bind it: reported now, that hole reaches a
 # receiver's inferred type as a union member no later answer can fill. A
 # placeholder INSIDE a named type (`put`'s `Dict<K,V>`) is a shape, and
 # inference fills it from siblings (call.py get_type).
-fun callResultType(c: PeCall, res: Spec|None, r): Spec|None => match(res)
-  (sp: Spec) => hasHoleMember(sp, r) && !callArgsConcrete(c, r) ? None : sp
-  ()         => None
+fun callResultType(call: PeCall, result: Spec|None, r: Resolver): Spec|None
+  fun freeHole(sp: Spec): Bool
+    ret match(sp)
+      (generic: SGeneric) => !resolvesInScope(generic.sgName, r)
+      () => false
 
-fun hasHoleMember(sp: Spec, r): Bool => match(sp)
-  (cm: SCombination) => any(reprMembers(cm), (m) => isFreeHole(m, r))
-  (o: Spec)          => isFreeHole(sp, r)
+  fun holeMember(sp: Spec): Bool
+    ret match(sp)
+      (combination: SCombination) => any(reprMembers(combination), freeHole)
+      () => freeHole(sp)
 
-fun isFreeHole(sp: Spec, r): Bool => match(sp)
-  (g: SGeneric) => !resolvesInScope(g.sgName, r)
-  (o: Spec)     => false
+  fun argumentsConcrete(): Bool
+    ret match(exprType(call.parameter, r))
+      (arguments: Spec) => isConcrete(arguments)
+      () => false
 
-fun callArgsConcrete(c: PeCall, r): Bool => match(exprType(c.parameter, r))
-  (pt: Spec) => isConcrete(pt)
-  ()         => false
+  ret match(result)
+    (sp: Spec) => holeMember(sp) && !argumentsConcrete() ? None : sp
+    () => None
 
-fun memberType(bt, name, r) => match(bt)
-  (t2: STuple) => entryNamed(t2.stEntries, name)
-  (c: SClass)  => classMemberType(c, name, r)
-  (e: SEnum)   => enumFieldType(e, name, r)
-  (o: Spec)    => None
+fun memberType(baseType: Spec, name: String, r: Resolver): Spec|None
+  fun entry(entries: List<SEntry>): Spec|None
+    ret match(firstWhere(entries, (candidate) => candidate.seName == name))
+      (found: SEntry) => found.seType
+      () => None
 
-fun entryNamed(es: List<SEntry>, name: String) => match(firstWhere(es, (e) => e.seName == name))
-  (e: SEntry) => e.seType
-  ()          => None
+  # The member's declared type comes from the class's find_data (constructor
+  # params AND body statements, then implemented interfaces) with the class's
+  # type params substituted through the receiver's instantiation.
+  fun classMember(cls: SClass): Spec|None
+    ret match(soleItem(findType(r, cls.scName)))
+      (:Found(fStmt = declared: PsClass)) => match(soleOf(Bag(classFindData(declared, r, name))))
+        (found: Found) => substituteClassTypeParams(r, cls, declared, stmtType(found.fStmt))
+        () => None
+      () => None
 
-# The member's declared type comes from the class's find_data — constructor
-# params AND body statements, then implemented interfaces — with the class's
-# type params substituted through the receiver's instantiation.
-fun classMemberType(c: SClass, name, r) => match(soleItem(findType(r, c.scName)))
-  (f: Found) => match(f.fStmt)
-    (cs: PsClass) => match(soleOf(Bag(classFindData(cs, r, name))))
-      (m: Found) => substituteClassTypeParams(r, c, cs, stmtType(m.fStmt))
-      ()         => None
-    (o: PStmt)    => None
-  ()         => None
+  # An enum value's fields are its members, declared at its level or a parent
+  # level, derived from the declaration (enumMembers), never a stale copy; the
+  # type is mapped through the receiver's type arguments when the enum is a
+  # concrete generic instantiation.
+  fun enumField(enumeration: SEnum): Spec|None
+    let declared = match(firstWhere(enumMembers(r, enumeration), (field) => field.sfName == name))
+      (field: SField) => field.sfType
+      () => None
+    ret substituteEnumTypeParams(r, enumeration, declared)
 
-# An enum value's fields are its members: declared at its level or a parent
-# level, derived from the declaration (enumMembers), never a stale copy.
-fun fieldNamed(fs: List<SField>, name: String) => match(firstWhere(fs, (f) => f.sfName == name))
-  (f: SField) => f.sfType
-  ()          => None
+  ret match(baseType)
+    (tuple: STuple) => entry(tuple.stEntries)
+    (cls: SClass) => classMember(cls)
+    (enumeration: SEnum) => enumField(enumeration)
+    () => None
 
-# The field's declared type, mapped through the receiver's type arguments
-# when the enum is a concrete generic instantiation.
-fun enumFieldType(e: SEnum, name: String, r)
-  ret substituteEnumTypeParams(r, e, fieldNamed(enumMembers(r, e), name))
-
-fun arrayElemOf(st: PStmt): Spec|None => match(st)
-  (let2: PsLet) => match(let2.lType)
-    (af: SArrayField) => af.safElem
-    ()                => None
-  (o: PStmt)    => None
+fun arrayElemOf(statement: PStmt): Spec|None
+  ret match(statement)
+    (:PsLet(lType = field: SArrayField)) => field.safElem
+    () => None
