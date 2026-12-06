@@ -2,10 +2,12 @@
 #
 # For a [tail]-marked function whose every self-call is in tail position, wrap
 # the body in a PeLoop and rewrite each tail self-call into a PeRecur, then
-# strip the [tail] attribute. A [tail] function that is not self-recursive, or
-# has a self-call in a non-tail position, is a hard error. A self-call inside
-# a lambda is a normal recursive call, not a tail call — both the counter and
-# the rewriter skip lambda subtrees, so they always agree.
+# strip the [tail] attribute. A capturing nested [tail] function reaches this
+# pass as a let-bound lambda carrying the [tail] (the hoist runs first), and
+# its body is lowered the same way. A [tail] function that is not
+# self-recursive, or has a self-call in a non-tail position, is a hard error.
+# A self-call inside a lambda is a normal recursive call, not a tail call —
+# both the counter and the rewriter skip lambda subtrees, so they always agree.
 namespace Bootstrap::Lower::Ast::TailLoop
 
 import System
@@ -28,28 +30,59 @@ fun _transformed(acc: (statements: List<PStmt>, errors: Set<PErr>),
 # Nested functions and class members first (bottom-up), so a [tail] function
 # nested inside another is lowered too.
 fun _transform(statement: PStmt): (statement: PStmt, errors: Set<PErr>)
-  fun nested(function: PsFun, body: PeBlock): (statement: PStmt, errors: Set<PErr>)
-    let inner = fold(body.blockStmts, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
-    ret _lowered(with function(fBody = with body(blockStmts = inner.statements)), inner.errors)
+  fun function(declared: PsFun): (statement: PStmt, errors: Set<PErr>)
+    let inner = match(declared.fBody)
+      (body: PeBlock) => _transformBlock(body)
+      () => (block = declared.fBody, errors = Set<PErr>())
+    let transformed = with declared(fBody = inner.block)
+    ret match(transformed.fBody)
+      (body: PExpr) if hasAttr(declared.fAttrs, "tail") => lowered(transformed, body, inner.errors)
+      () => (statement = transformed, errors = inner.errors)
+
+  fun lowered(declared: PsFun, body: PExpr, errors: Set<PErr>): (statement: PStmt, errors: Set<PErr>)
+    let loop = _lowerBody(declared.fName, declared.psLine, declared.fParams, body, errors)
+    ret match(loop.body)
+      (looped: PExpr) => (statement = with declared(fAttrs = _withoutTail(declared.fAttrs), fBody = looped),
+          errors = loop.errors)
+      () => (statement = declared, errors = loop.errors)
 
   fun members(owner: PsClass): (statement: PStmt, errors: Set<PErr>)
     let inner = fold(owner.cMembers, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
     ret (statement = with owner(cMembers = inner.statements), errors = inner.errors)
 
+  # A capturing nested function, which the hoist (run before this pass) made a
+  # let-bound lambda, keeping its [tail] on the let.
+  fun bound(binding: PsLet, closure: PeLambda): (statement: PStmt, errors: Set<PErr>)
+    let inner = match(closure.lamBody)
+      (body: PeBlock) => _transformBlock(body)
+      () => (block = closure.lamBody, errors = Set<PErr>())
+    let transformed = with closure(lamBody = inner.block)
+    let loop = hasAttr(binding.lAttrs, "tail")
+        ? _lowerBody(binding.lName, binding.psLine, closure.lamParams, transformed.lamBody, inner.errors)
+        : (body = None, errors = inner.errors)
+    ret match(loop.body)
+      (looped: PExpr) => (statement = with binding(lAttrs = _withoutTail(binding.lAttrs),
+          lDefault = with transformed(lamBody = looped)), errors = loop.errors)
+      () => (statement = with binding(lDefault = transformed), errors = loop.errors)
+
   ret match(statement)
-    (function: PsFun(fBody = body: PeBlock)) => nested(function, body)
-    (function: PsFun) => _lowered(function, Set())
+    (declared: PsFun) => function(declared)
     (owner: PsClass) => members(owner)
+    (binding: PsLet(lDefault = closure: PeLambda)) => bound(binding, closure)
     () => (statement = statement, errors = Set<PErr>())
 
-fun _lowered(function: PsFun, errors: Set<PErr>): (statement: PStmt, errors: Set<PErr>)
-  ret match(function.fBody)
-    (body: PExpr) if hasAttr(function.fAttrs, "tail") => _lowerBody(function, body, errors)
-    () => (statement = function, errors = errors)
+fun _transformBlock(block: PeBlock): (block: PExpr, errors: Set<PErr>)
+  let inner = fold(block.blockStmts, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
+  ret (block = with block(blockStmts = inner.statements), errors = inner.errors)
 
-fun _lowerBody(function: PsFun, body: PExpr, errors: Set<PErr>): (statement: PStmt, errors: Set<PErr>)
-  let name = function.fName
+fun _withoutTail(attributes: List<PAttr>): List<PAttr>
+  ret filter(attributes, (attribute) => attribute.attrName != "tail")
 
+# The body of the [tail] function `name` as a loop, or None with an error
+# added when it is not tail-recursive. Shared by a function and by a let-bound
+# lambda, the form the hoist gives a capturing nested function.
+fun _lowerBody(name: String, line: PLine, parameters: PStmt, body: PExpr,
+    errors: Set<PErr>): (body: PExpr|None, errors: Set<PErr>)
   # A self-call captured in a surviving closure is a normal recursive call,
   # not a tail call: lambdas are blanked to a leaf before counting.
   fun blanked(state: Bool, _resolver: Resolver, expression: PExpr): (s: Bool, r: PExpr|None)
@@ -64,25 +97,23 @@ fun _lowerBody(function: PsFun, body: PExpr, errors: Set<PErr>): (statement: PSt
   let total = walkExpr(ownBody, emptyResolver, 0, Walk<Int>(counted, wkNoStmt<Int>, wkNoSpec<Int>)).s
   let rewritten = _rewriteTail(body, name, 0)
   if total == 0
-    ret (statement = function,
+    ret (body = None,
         errors = add(errors,
-            PErr(function.psLine,
+            PErr(line,
                 "[tail] requires direct self-recursion, but this function never calls itself directly (mutual recursion between functions is not supported)")))
   if rewritten.count != total
-    ret (statement = function,
+    ret (body = None,
         errors = add(errors,
-            PErr(function.psLine,
+            PErr(line,
                 "[tail] function has a call to itself in a non-tail position; [tail] requires every self-call to be in tail position")))
   # The loop-carried parameters: references at the FUNCTION's line.
-  let parameters = match(function.fParams)
+  let carried = match(parameters)
     (destructure: PsDestructure) => fold(destructure.dTargets, List<PExpr>(),
-        (acc, target) => append(acc, PeName(function.psLine, stmtName(target), List(), None)))
+        (acc, target) => append(acc, PeName(line, stmtName(target), List(), None)))
     () => List<PExpr>()
-  let line = body.peLine
+  let at = body.peLine
   # Wrapped in a block: the later passes gate on the body being a block.
-  let block = PeBlock(line, List(), PeLoop(line, rewritten.expression, parameters), "")
-  ret (statement = with function(fAttrs = filter(function.fAttrs, (attribute) => attribute.attrName != "tail"),
-      fBody = block), errors = errors)
+  ret (body = PeBlock(at, List(), PeLoop(at, rewritten.expression, carried), ""), errors = errors)
 
 # A call of the function itself. A member's reference to itself is
 # `this.<name>`: convergence rewrites every MEMBER-scoped name that way, so a

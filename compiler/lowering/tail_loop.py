@@ -12,11 +12,14 @@ trampoline.
 
 Applies to top-level *and* nested functions. Runs before inlining / closure
 conversion, while every self-call is still a direct, name-resolved call, so the
-recursion can be turned into a loop while it is detectable. A nested `[tail]`
-function that captures outer variables is later closure-converted as usual; the
-`LoopExpression` survives that (it tracks renames through `search_and_replace`
-and its labels are function-local), so the captured state lives on the closure
-and the loop-carried params stay a constant-stack back-edge.
+recursion can be turned into a loop while it is detectable. It runs after the
+hoist (lowering/hoist_nested.py), which has made a nested `[tail]` function that
+captures outer variables a let-bound lambda carrying the `[tail]`: its body is
+lowered here the same way, its self-calls being calls of the let's name. The
+`LoopExpression` survives the closure conversion that follows (it tracks renames
+through `search_and_replace` and its labels are function-local), so the
+captured state lives on the closure and the loop-carried params stay a
+constant-stack back-edge.
 
 Union widening is no longer an AST pass, so this lowering has no ordering
 dependency on it: a `[tail]` body's non-recursive exits are coerced to the
@@ -36,6 +39,7 @@ import dataclasses
 import pyast.rewrite as rw
 
 from parsing.parselib import Error
+from parsing.tokenizer import LineRef
 
 import pyast.expression as e
 import pyast.match as m
@@ -50,22 +54,52 @@ def lower_tail_loops(statements: list[s.Statement], resolver: g.Resolver) -> tup
 
 
 def _transform(stmt: s.Statement, resolver: g.Resolver, errors: list[Error]) -> s.Statement:
-    # Recurse into nested functions and class methods first (bottom-up), so a
+    # Recurse into nested functions and class members first (bottom-up), so a
     # `[tail]` function nested inside another is lowered too.
-    if isinstance(stmt, s.FunctionStatement) and isinstance(stmt.body, e.BlockExpression):
-        stmt = dataclasses.replace(stmt, body=dataclasses.replace(
-            stmt.body,
-            statements=[_transform(st, resolver, errors) for st in stmt.body.statements]))
-    elif isinstance(stmt, s.ClassStatement):
+    if isinstance(stmt, s.FunctionStatement):
+        if isinstance(stmt.body, e.BlockExpression):
+            stmt = dataclasses.replace(stmt, body=_transform_block(stmt.body, resolver, errors))
+        if "tail" not in stmt.attributes or stmt.body is None:
+            return stmt
+        body = _lower_body(stmt.name, stmt.line_ref, stmt.parameters, stmt.body, resolver, errors)
+        return stmt if body is None else dataclasses.replace(
+            stmt, body=body, attributes=_without_tail(stmt.attributes))
+    if isinstance(stmt, s.ClassStatement):
         return dataclasses.replace(stmt,
             statements=[_transform(m_, resolver, errors) for m_ in stmt.statements])
+    if isinstance(stmt, s.LetStatement) and isinstance(stmt.default_value, e.LambdaExpression):
+        # A capturing nested function, which the hoist (run before this pass)
+        # made a let-bound lambda, keeping its `[tail]` on the let.
+        closure = stmt.default_value
+        if isinstance(closure.expression, e.BlockExpression):
+            closure = dataclasses.replace(
+                closure, expression=_transform_block(closure.expression, resolver, errors))
+        if "tail" in stmt.attributes:
+            body = _lower_body(stmt.name, stmt.line_ref, closure.parameters, closure.expression,
+                               resolver, errors)
+            if body is not None:
+                return dataclasses.replace(stmt, default_value=dataclasses.replace(closure, expression=body),
+                                           attributes=_without_tail(stmt.attributes))
+        return dataclasses.replace(stmt, default_value=closure)
+    return stmt
 
-    if not (isinstance(stmt, s.FunctionStatement)
-            and "tail" in stmt.attributes
-            and stmt.body is not None):
-        return stmt
 
-    params = tuple(e.NamedExpression(stmt.line_ref, prm.name) for prm in stmt.parameters.targets)
+def _transform_block(block: e.BlockExpression, resolver: g.Resolver,
+                     errors: list[Error]) -> e.BlockExpression:
+    return dataclasses.replace(block,
+        statements=[_transform(st, resolver, errors) for st in block.statements])
+
+
+def _without_tail(attributes: dict[str, e.Expression]) -> dict[str, e.Expression]:
+    return {k: v for k, v in attributes.items() if k != "tail"}
+
+
+def _lower_body(name: str, line_ref: LineRef, parameters: s.DestructureStatement, body: e.Expression,
+                resolver: g.Resolver, errors: list[Error]) -> e.Expression | None:
+    """The body of the `[tail]` function `name` as a loop, or None with an
+    error added when it is not tail-recursive. Shared by a function and by a
+    let-bound lambda, the form the hoist gives a capturing nested function."""
+    params = tuple(e.NamedExpression(line_ref, prm.name) for prm in parameters.targets)
 
     def is_self_reference(fn_expr: object) -> bool:
         # A member's reference to itself is `this.<name>`: convergence rewrites
@@ -76,11 +110,11 @@ def _transform(stmt: s.Statement, resolver: g.Resolver, errors: list[Error]) -> 
         # enclosing class's own member: `this` names the receiver of the method
         # being rewritten, so `this.<its own name>` is that method.
         if isinstance(fn_expr, e.NamedExpression):
-            return fn_expr.name == stmt.name
+            return fn_expr.name == name
         return (isinstance(fn_expr, e.DotExpression)
                 and isinstance(fn_expr.base, e.NamedExpression)
                 and fn_expr.base.name == "this"
-                and fn_expr.name == stmt.name)
+                and fn_expr.name == name)
 
     def is_self_call(expr: object) -> bool:
         return (isinstance(expr, e.CallExpression)
@@ -94,7 +128,7 @@ def _transform(stmt: s.Statement, resolver: g.Resolver, errors: list[Error]) -> 
     # error below. (Blank lambdas to a leaf, then count what remains.)
     def blank_lambdas(_r, thing):
         return e.NothingExpression(thing.line_ref) if isinstance(thing, e.LambdaExpression) else rw.UNCHANGED
-    own_body = rw.resolved(stmt.body.search_and_replace(resolver, blank_lambdas), stmt.body)
+    own_body = rw.resolved(body.search_and_replace(resolver, blank_lambdas), body)
 
     total = [0]
     def counter(_r, thing):
@@ -150,24 +184,22 @@ def _transform(stmt: s.Statement, resolver: g.Resolver, errors: list[Error]) -> 
                 arms=[dataclasses.replace(arm, body=rewrite_tail(arm.body)) for arm in expr.arms])
         return expr  # non-tail-bearing position: a base-case value, leave it
 
-    new_body = rewrite_tail(stmt.body)
+    new_body = rewrite_tail(body)
 
     if total[0] == 0:
-        errors.append(Error(stmt.line_ref,
+        errors.append(Error(line_ref,
             "[tail] requires direct self-recursion, but this function never calls "
             "itself directly (mutual recursion between functions is not supported)"))
-        return stmt
+        return None
     if recurred[0] != total[0]:
-        errors.append(Error(stmt.line_ref,
+        errors.append(Error(line_ref,
             "[tail] function has a call to itself in a non-tail position; "
             "[tail] requires every self-call to be in tail position"))
-        return stmt
+        return None
 
-    loop = e.LoopExpression(stmt.body.line_ref, new_body, params)
+    loop = e.LoopExpression(body.line_ref, new_body, params)
     # Wrap the loop in a block: this lowering runs before inlining / closure
     # conversion, and those passes gate on the body being a BlockExpression
     # (to find nested functions, lift captures, etc.). A bare LoopExpression
     # body would be skipped by them.
-    block = e.BlockExpression(stmt.body.line_ref, [], loop)
-    new_attrs = {k: v for k, v in stmt.attributes.items() if k != "tail"}
-    return dataclasses.replace(stmt, body=block, attributes=new_attrs)
+    return e.BlockExpression(body.line_ref, [], loop)
