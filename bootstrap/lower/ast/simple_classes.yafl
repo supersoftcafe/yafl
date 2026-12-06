@@ -54,8 +54,8 @@ fun lowerSimpleClasses(statements: List<PStmt>): List<PStmt>
   fun declared(acc: (order: List<String>, classes: Dict<String, PsClass>),
       statement: PStmt): (order: List<String>, classes: Dict<String, PsClass>)
     ret match(statement)
-      (declaration: PsClass) if contains(settled.classes, declaration.cName) => (
-          order = append(acc.order, declaration.cName), classes = put(acc.classes, declaration.cName, declaration))
+      (declaration: PsClass) if contains(settled.classes, declaration.cName) => (order = append(acc.order,
+          declaration.cName), classes = put(acc.classes, declaration.cName, declaration))
       () => acc
 
   let byName = fold(positioned, (order = List<String>(), classes = settled.classes), declared)
@@ -87,8 +87,7 @@ fun lowerSimpleClasses(statements: List<PStmt>): List<PStmt>
   # functions, still carrying their class return types.
   let rewriteResolver = rootResolver(concat(positioned, liftedMethods))
   let kept = filter(positioned, (statement) => !_isSimpleDeclaration(statement, simple.classes))
-  ret concat(
-      walkStmts(kept, rewriteResolver, false, replacing).x,
+  ret concat(walkStmts(kept, rewriteResolver, false, replacing).x,
       walkStmts(liftedMethods, rewriteResolver, false, replacing).x)
 
 fun _isSimpleDeclaration(statement: PStmt, classes: Dict<String, PsClass>): Bool
@@ -128,8 +127,8 @@ fun _liftMethod(className: String, tupleSpec: Spec, method: PsFun): PStmt
       (reference: PeName(refName = *"this")) => with reference(refName = "$this")
       () => None
 
-  let receiver = PsLet(
-      line, "$this", List(), List(), tupleSpec, None, "", List(), inventedAt(line), false, List<PStmt>())
+  let receiver = PsLet(line, "$this", List(), List(), tupleSpec, None, "", List(), inventedAt(line), false,
+      List<PStmt>())
   let parameters = match(method.fParams)
     (targets: PsDestructure) => with targets(dTargets = concat(listOf<PStmt>(receiver), targets.dTargets))
     () => method.fParams
@@ -182,8 +181,8 @@ fun _pruneRecursive(classes: Dict<String, PsClass>): Dict<String, PsClass>
 
   fun referenced(acc: Set<String>, field: PStmt): Set<String>
     ret match(field)
-      (:PsLet(lType = declared: Spec)) => walkSpec(
-          declared, emptyResolver, acc, Walk<Set<String>>(wkNoExpr<Set<String>>, wkNoStmt<Set<String>>, named)).s
+      (:PsLet(lType = declared: Spec)) => walkSpec(declared, emptyResolver, acc,
+          Walk<Set<String>>(wkNoExpr<Set<String>>, wkNoStmt<Set<String>>, named)).s
       () => acc
 
   fun edge(acc: Dict<String, Set<String>>, name: String): Dict<String, Set<String>>
@@ -193,8 +192,7 @@ fun _pruneRecursive(classes: Dict<String, PsClass>): Dict<String, PsClass>
 
   let edges = fold(sort(keys(classes)), Dict<String, Set<String>>(), edge)
 
-  ret fold(
-      sort(keys(classes)), classes,
+  ret fold(sort(keys(classes)), classes,
       (kept, name) => _reaches(name, sort(get(edges, name) ?? Set<String>()), Set(), edges) ? remove(kept, name) : kept)
 
 # Does a walk from `stack` along `edges` reach `start`?
@@ -202,8 +200,8 @@ fun [tail] _reaches(start: String, stack: List<String>, seen: Set<String>, edges
   ret match(head(stack))
     (next: String) if next == start => true
     (next: String) if contains(seen, next) => _reaches(start, dropOne(stack), seen, edges)
-    (next: String) => _reaches(
-        start, concat(dropOne(stack), sort(get(edges, next) ?? Set<String>())), add(seen, next), edges)
+    (next: String) => _reaches(start, concat(dropOne(stack), sort(get(edges, next) ?? Set<String>())), add(seen, next),
+        edges)
     () => false
 
 # The flat tuple of each class's fields.
@@ -215,8 +213,8 @@ fun _buildTupleSpecs(classes: Dict<String, PsClass>): Dict<String, Spec>
 
   fun tuple(acc: Dict<String, Spec>, name: String): Dict<String, Spec>
     ret match(get(classes, name))
-      (declaration: PsClass) => put(
-          acc, name, STuple(declaration.psLine, fold(flattenParams(declaration.cParams), List<SEntry>(), entry)))
+      (declaration: PsClass) => put(acc, name,
+          STuple(declaration.psLine, fold(flattenParams(declaration.cParams), List<SEntry>(), entry)))
       () => acc
 
   ret fold(sort(keys(classes)), Dict<String, Spec>(), tuple)
@@ -267,10 +265,10 @@ fun _excludeStandaloneMethodRefs(candidates: _Simple, statements: List<PStmt>, r
       (:PeCall(function = dot: PeDot)) => (total = acc.total, called = bumped(acc.called, ownerOf(dot, scope)))
       () => acc
 
-  let counts = foldExprsScoped(
-      statements, resolver, counted, (total = Dict<String, Int>(), called = Dict<String, Int>()))
-  let escaping = filter(
-      sort(keys(candidates.classes)), (name) => (get(counts.total, name) ?? 0) > (get(counts.called, name) ?? 0))
+  let counts = foldExprsScoped(statements, resolver, counted,
+      (total = Dict<String, Int>(), called = Dict<String, Int>()))
+  let escaping = filter(sort(keys(candidates.classes)),
+      (name) => (get(counts.total, name) ?? 0) > (get(counts.called, name) ?? 0))
   ret _Simple(fold(escaping, candidates.classes, remove), fold(escaping, candidates.specs, remove))
 
 # A simple class flattens to its field tuple — a purely structural spec — so
@@ -287,8 +285,7 @@ fun _excludeUnionCollisions(candidates: _Simple, statements: List<PStmt>): _Simp
       (combination: SCombination) => (s = append(acc, combination), r = None)
       () => (s = acc, r = None)
 
-  let unions = walkStmts(
-      statements, emptyResolver, List<SCombination>(),
+  let unions = walkStmts(statements, emptyResolver, List<SCombination>(),
       Walk<List<SCombination>>(wkNoExpr<List<SCombination>>, wkNoStmt<List<SCombination>>, collected)).s
 
   ret _withoutCollisions(unions, candidates)
@@ -298,10 +295,10 @@ fun [tail] _withoutCollisions(unions: List<SCombination>, simple: _Simple): _Sim
   # ("" when ungrounded).
   fun member(spec: Spec): (name: String, unique: String)
     ret match(spec)
-      (named: SClass) if contains(simple.classes, named.scName) => (
-          name = named.scName, unique = _uniqueOf(get(simple.specs, named.scName)))
-      (named: SNamed) if contains(simple.classes, named.snName) => (
-          name = named.snName, unique = _uniqueOf(get(simple.specs, named.snName)))
+      (named: SClass) if contains(simple.classes, named.scName) => (name = named.scName,
+          unique = _uniqueOf(get(simple.specs, named.scName)))
+      (named: SNamed) if contains(simple.classes, named.snName) => (name = named.snName,
+          unique = _uniqueOf(get(simple.specs, named.snName)))
       () => (name = "", unique = uid(spec))
 
   fun tallied(counts: Dict<String, Int>, unique: String): Dict<String, Int>
@@ -310,8 +307,7 @@ fun [tail] _withoutCollisions(unions: List<SCombination>, simple: _Simple): _Sim
   fun colliding(acc: Set<String>, combination: SCombination): Set<String>
     let members = map(reprMembers(combination), member)
     let counts = fold(map(members, (one) => one.unique), Dict<String, Int>(), tallied)
-    ret fold(
-        members, acc,
+    ret fold(members, acc,
         (names, one) =>
             one.name != "" && one.unique != "" && (get(counts, one.unique) ?? 0) > 1 ? add(names, one.name) : names)
 
@@ -334,10 +330,8 @@ fun _methodOwners(classes: Dict<String, PsClass>): Dict<String, String>
     let names = match(get(classes, className))
       (declaration: PsClass) => sort(_methodNames(declaration))
       () => List<String>()
-    ret fold(
-        names, acc,
-        (inner, method) => (
-            owners = put(inner.owners, method, className),
+    ret fold(names, acc,
+        (inner, method) => (owners = put(inner.owners, method, className),
             shared = (get(inner.owners, method) ?? className) == className ? inner.shared : add(inner.shared, method)))
 
   let found = fold(sort(keys(classes)), (owners = Dict<String, String>(), shared = Set<String>()), owned)
@@ -350,8 +344,7 @@ fun _methodOwners(classes: Dict<String, PsClass>): Dict<String, String>
 # expression it is.
 fun _fieldsByPosition(statements: List<PStmt>, classes: Dict<String, PsClass>, resolver: Resolver): List<PStmt>
   fun positionsOf(declaration: PsClass): Dict<String, Int>
-    ret fold(
-        flattenParams(declaration.cParams), (positions = Dict<String, Int>(), index = 0),
+    ret fold(flattenParams(declaration.cParams), (positions = Dict<String, Int>(), index = 0),
         (acc, field) => (positions = put(acc.positions, stmtName(field), acc.index), index = acc.index + 1)).positions
 
   fun position(acc: Dict<String, Dict<String, Int>>, name: String): Dict<String, Dict<String, Int>>
@@ -398,8 +391,8 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
   fun expressions(state: Bool, scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
     ret match(node)
       (created: PeNew(newType = :STuple)) => (s = state, r = created.newParam)
-      (call: PeCall(function = constructor: PeName)) if contains(simple.classes, constructor.refName) => (
-          s = state, r = call.parameter)
+      (call: PeCall(function = constructor: PeName)) if contains(simple.classes, constructor.refName) => (s = state,
+          r = call.parameter)
       (call: PeCall(function = dot: PeDot)) => (s = state, r = methodCall(call, dot, scope))
       () => (s = state, r = None)
 

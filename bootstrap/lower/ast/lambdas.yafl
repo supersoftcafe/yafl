@@ -83,16 +83,15 @@ fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>, sca
   # A capture whose type equals the lambda's own return type is the letrec
   # binding this very lambda: capturing it would store null at construction.
   # Self-calls go to `this.method` instead.
-  let selfNames = Set(
-      map(filter(discovered, (capture) => eqSpecOpt(capture.spec, literal.lamRet)), (capture) => capture.name))
+  let selfNames = Set(map(filter(discovered, (capture) => eqSpecOpt(capture.spec, literal.lamRet)),
+      (capture) => capture.name))
   let captures = filter(discovered, (capture) => !contains(selfNames, capture.name))
   let body = _redirectReferencesToClass(literal.lamBody, captures, line, selfNames, name)
   let function = _createFunctionFromLambda(literal, name, body)
   let taken = add(scan.taken, name)
   if isEmpty(captures)
     ret (s = _Scan(append(scan.exports, function), taken), r = PeName(line, name, List(), None))
-  ret (
-      s = _Scan(append(scan.exports, _createClassFromLambda(literal, name, function, captures)), taken),
+  ret (s = _Scan(append(scan.exports, _createClassFromLambda(literal, name, function, captures)), taken),
       r = _createNewExpression(name, captures, line))
 
 # Path-based naming tells apart lambdas that share a line across different
@@ -128,8 +127,8 @@ fun _discoverCaptures(resolver: Resolver, literal: PeLambda): List<_Capture>
         () => acc
       () => acc
 
-  let references = foldExpr(
-      literal.lamBody, unchanged, checked, foldStmt(literal.lamParams, unchanged, checked, Dict<String, Spec|None>()))
+  let references = foldExpr(literal.lamBody, unchanged, checked,
+      foldStmt(literal.lamParams, unchanged, checked, Dict<String, Spec|None>()))
   let parameters = Set(map(flattenParams(literal.lamParams), stmtName))
 
   fun captured(acc: List<_Capture>, name: String): List<_Capture>
@@ -151,8 +150,8 @@ fun _redirectReferencesToClass(expression: PExpr, captures: List<_Capture>, line
 
   fun redirected(node: PExpr): PExpr|None
     ret match(node)
-      (reference: PeName) if contains(captured, reference.refName) => PeDot(
-          at, receiver, capturedFieldName(reference.refName, line))
+      (reference: PeName) if contains(captured, reference.refName) => PeDot(at, receiver,
+          capturedFieldName(reference.refName, line))
       (reference: PeName) if contains(selfNames, reference.refName) => PeDot(at, receiver, name)
       (stub: PeLazy) if contains(captured, stub.stubName) => with stub(lzCaptured = name)
       () => None
@@ -164,25 +163,21 @@ fun _createFunctionFromLambda(literal: PeLambda, name: String, body: PExpr): PSt
   let returned = match(literal.lamRet)
     (callable: SCallable) => callable.scResult
     () => None
-  ret PsFun(
-      line, name, List(), List(), literal.lamParams, PeBlock(line, List(), body, ""), returned, List(),
+  ret PsFun(line, name, List(), List(), literal.lamParams, PeBlock(line, List(), body, ""), returned, List(),
       inventedAt(line), false, false, List<PStmt>())
 
 fun _createClassFromLambda(literal: PeLambda, name: String, function: PStmt, captures: List<_Capture>): PStmt
   let line = literal.peLine
 
   fun parameter(acc: List<PStmt>, capture: _Capture): List<PStmt>
-    ret append(
-        acc,
-        PsLet(
-            line, capturedFieldName(capture.name, line), List(), List(), capture.spec, None, "", List(),
+    ret append(acc,
+        PsLet(line, capturedFieldName(capture.name, line), List(), List(), capture.spec, None, "", List(),
             inventedAt(line), false, List<PStmt>()))
 
   let entries = map(captures, (capture) => SEntry(capturedFieldName(capture.name, line), capture.spec, None))
-  let parameters = PsDestructure(
-      line, "_", List(), STuple(line, entries), fold(captures, List<PStmt>(), parameter), None, false)
-  ret PsClass(
-      line, name, listOf(PAttr("final", PeInt(line, 1, 32))), List(), parameters, List(), List(),
+  let parameters = PsDestructure(line, "_", List(), STuple(line, entries), fold(captures, List<PStmt>(), parameter),
+      None, false)
+  ret PsClass(line, name, listOf(PAttr("final", PeInt(line, 1, 32))), List(), parameters, List(), List(),
       listOf<PStmt>(function), false, inventedAt(line), List<Spec>(), List<Slot>(), List<PStmt>())
 
 # The closure built from the captures, and its method read. An entry's name is
@@ -246,8 +241,8 @@ fun _pathsInStatement(statement: PStmt, path: List<String>, acc: Dict<PLine, Lis
         |> (paths) => _pathsInStatements(written.tiMembers, inner, paths)
     (returned: PsRet) => _pathsInExpression(returned.retValue, path, acc)
     (action: PsAction) => _pathsInExpression(action.action, path, acc)
-    (assignment: PsFieldAssign) => _pathsInExpression(
-        assignment.faValue, path, _pathsInExpression(assignment.faTarget, path, acc))
+    (assignment: PsFieldAssign) => _pathsInExpression(assignment.faValue, path,
+        _pathsInExpression(assignment.faTarget, path, acc))
     (branch: PsIf) => acc
         |> (paths) => _pathsInExpression(branch.ifCond, path, paths)
         |> (paths) => _pathsInStatements(branch.ifTrue, path, paths)
@@ -275,27 +270,26 @@ fun _pathsInExpression(expression: PExpr, path: List<String>, acc: Dict<PLine, L
         |> (paths) => _pathsInExpression(literal.lamBody, path, paths)
         |> (paths) => _pathsInSpecOption(literal.lamRet, path, paths)
     (block: PeBlock) => _pathsInExpression(block.blockValue, path, _pathsInStatements(block.blockStmts, path, acc))
-    (matched: PeMatch) => fold(
-        matched.arms, _pathsInExpression(matched.subject, path, acc), (paths, arm) => _pathsInArm(arm, path, paths))
+    (matched: PeMatch) => fold(matched.arms, _pathsInExpression(matched.subject, path, acc),
+        (paths, arm) => _pathsInArm(arm, path, paths))
     (operation: PeBuiltinOp) => _pathsInExpression(operation.opParams, path, _pathsInSpec(operation.opType, path, acc))
     (pinned: PePinSet) => acc
         |> (paths) => _pathsInExpression(pinned.psSubject, path, paths)
         |> (paths) => _pathsInExpression(pinned.psTarget, path, paths)
         |> (paths) => _pathsInExpression(pinned.psValue, path, paths)
     (created: PeNew) => _pathsInExpression(created.newParam, path, _pathsInSpec(created.newType, path, acc))
-    (created: PeNewEnum) => fold(
-        created.fieldArgs, acc, (paths, argument) => _pathsInExpression(argument.faValue, path, paths))
+    (created: PeNewEnum) => fold(created.fieldArgs, acc,
+        (paths, argument) => _pathsInExpression(argument.faValue, path, paths))
         |> (paths) => _pathsInSpecs(created.neTypeParams, path, paths)
-    (coalesce: PeCoalesce) => _pathsInExpression(
-        coalesce.qqFallback, path, _pathsInExpression(coalesce.qqSubject, path, acc))
+    (coalesce: PeCoalesce) => _pathsInExpression(coalesce.qqFallback, path,
+        _pathsInExpression(coalesce.qqSubject, path, acc))
     (pipe: PePipe) => _pathsInExpression(pipe.pipeStage, path, _pathsInExpression(pipe.pipeSubject, path, acc))
     (interpolation: PeInterp) => fold(interpolation.interpParts, acc, (paths, part) => _pathsInPart(part, path, paths))
     (read: PeArrayRead) => _pathsInExpression(read.arrIndex, path, _pathsInExpression(read.arrObj, path, acc))
-    (conversion: PeConvert) => _pathsInSpec(
-        conversion.convTarget, path, _pathsInExpression(conversion.convInner, path, acc))
+    (conversion: PeConvert) => _pathsInSpec(conversion.convTarget, path,
+        _pathsInExpression(conversion.convInner, path, acc))
     (rebuilt: PeWith) => _pathsInExpression(rebuilt.withRepls, path, _pathsInExpression(rebuilt.withSubject, path, acc))
-    (loop: PeLoop) => fold(
-        loop.loopParams, _pathsInExpression(loop.loopBody, path, acc),
+    (loop: PeLoop) => fold(loop.loopParams, _pathsInExpression(loop.loopBody, path, acc),
         (paths, parameter) => _pathsInExpression(parameter, path, paths))
     (recur: PeRecur) => fold(recur.recArgs, acc, (paths, argument) => _pathsInExpression(argument, path, paths))
     (stub: PeLazy) => _pathsInSpec(stub.lzTarget, path, acc)
@@ -322,10 +316,9 @@ fun _pathsInArm(arm: PArm, path: List<String>, acc: Dict<PLine, List<String>>): 
 # field read and field pattern.
 fun _pathsInPattern(pattern: PPattern, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
   let own = _pathsInExpressionOption(pattern.patTest, path, _pathsInSpecOption(pattern.patType, path, acc))
-  ret fold(
-      pattern.patFields, own,
-      (paths, field) => _pathsInPattern(
-          field.fieldPattern, path, _pathsInExpressionOption(field.fieldRead, path, paths)))
+  ret fold(pattern.patFields, own,
+      (paths, field) => _pathsInPattern(field.fieldPattern, path,
+          _pathsInExpressionOption(field.fieldRead, path, paths)))
 
 # Specs reach expressions through a tuple entry's default.
 fun _pathsInSpec(spec: Spec, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
@@ -333,10 +326,9 @@ fun _pathsInSpec(spec: Spec, path: List<String>, acc: Dict<PLine, List<String>>)
     (declared: SEnum) => _pathsInSpecs(declared.seParams, path, acc)
     (declared: SClass) => _pathsInSpecs(declared.scParams, path, acc)
     (combination: SCombination) => _pathsInSpecs(combination.scTypes, path, acc)
-    (tuple: STuple) => fold(
-        tuple.stEntries, acc,
-        (paths, entry) => _pathsInExpressionOption(
-            entry.seDefault, path, _pathsInSpecOption(entry.seType, path, paths)))
+    (tuple: STuple) => fold(tuple.stEntries, acc,
+        (paths, entry) => _pathsInExpressionOption(entry.seDefault, path,
+            _pathsInSpecOption(entry.seType, path, paths)))
     (callable: SCallable) => _pathsInSpecOption(callable.scResult, path, _pathsInSpec(callable.scParams2, path, acc))
     (array: SArrayField) => _pathsInSpec(array.safElem, path, acc)
     (stub: SLazyStub) => _pathsInSpecOption(stub.slsTarget, path, acc)

@@ -54,20 +54,15 @@ let _scratchAsyncTask = RpStackVar(CgDataPointer(false), "$sv_async_task")
 # bb.ops[:-1]).
 fun _convertReturnsForStateMachine(acc: Array<Op>, ops: Array<Op>, count: Int, myTaskField: RParam, result: CgType,
     subtype: String|None): Array<Op>
-  let completion = arrayOf<Op>(
-      OpMove(
-          Dict(), _scratchDiscard,
-          RpRuntimeInvoke(
-              "task_complete", RpNewStruct(listOf(RpNamedValue("self", myTaskField))), CgDataPointer(false)), true),
-      OpReturnVoid(Dict()))
+  let completion = arrayOf<Op>(OpMove(Dict(), _scratchDiscard,
+      RpRuntimeInvoke("task_complete", RpNewStruct(listOf(RpNamedValue("self", myTaskField))), CgDataPointer(false)),
+      true), OpReturnVoid(Dict()))
 
   # A non-void Return of a function with a task subtype stores its value first.
   fun stored(done: Array<Op>, returned: OpReturn): Array<Op>
     ret match(subtype)
-      (name: String) if !(result is CgVoid) => push<Op>(
-          done,
-          OpMove(
-              Dict(), RpObjectField(result, myTaskField, name, "result", None, false, false), returned.returnValue,
+      (name: String) if !(result is CgVoid) => push<Op>(done,
+          OpMove(Dict(), RpObjectField(result, myTaskField, name, "result", None, false, false), returned.returnValue,
               false))
       () => done
 
@@ -128,24 +123,20 @@ fun _runtimeDiscard(name: String, arguments: List<RpNamedValue>): Op
 # NewObject + task_init.
 fun _emitTaskAlloc(task: RParam, subtype: String|None): Array<Op>
   fun created(name: String): Array<Op>
-    ret arrayOf<Op>(
-        OpMove(
-            Dict(), task,
-            RpRuntimeInvoke(name, RpNewStruct(listOf(RpNamedValue("self", RpNullPointer()))), CgDataPointer(false)),
-            false))
+    ret arrayOf<Op>(OpMove(Dict(), task,
+        RpRuntimeInvoke(name, RpNewStruct(listOf(RpNamedValue("self", RpNullPointer()))), CgDataPointer(false)), false))
 
   ret match(subtype)
     (name: String) if contains(runtimeTaskSubtypes, name) => created($"{name}_create")
-    (name: String) => arrayOf<Op>(
-        OpNewObject(Dict(), name, task, None, false), _runtimeDiscard("task_init", listOf(RpNamedValue("task", task))))
+    (name: String) => arrayOf<Op>(OpNewObject(Dict(), name, task, None, false),
+        _runtimeDiscard("task_init", listOf(RpNamedValue("task", task))))
     () => created("task_create")
 
 # State-machine cold-block tail: write idx, register fn$async on the
 # in-flight task (already a clean task_t pointer), return.
 fun _emitSuspendToAsync(indexField: RParam, index: Int, untaggedTask: RParam, function: String): Array<Op>
   let callback = RpGlobalFunction($"{function}$async", _stateParam, false, None, false, false)
-  ret arrayOf<Op>(
-      OpMove(Dict(), indexField, RpInteger(index, 32), false),
+  ret arrayOf<Op>(OpMove(Dict(), indexField, RpInteger(index, 32), false),
       _runtimeDiscard("task_on_complete", listOf(RpNamedValue("task", untaggedTask), RpNamedValue("cb", callback))),
       OpReturnVoid(Dict()))
 
@@ -163,11 +154,10 @@ fun _discoverTailCalls(function: CgFunction): CgFunction
     if index + 1 >= size(ops)
       ret None
     ret match(ops[index], ops[index + 1])
-      (
-          call: OpCall(callMusttail = *false, callRegister = register: RpStackVar),
+      (call: OpCall(callMusttail = *false, callRegister = register: RpStackVar),
           returned: OpReturn(returnValue = value: RpStackVar)) if value.name == register.name
-          && eqCgType(register.fieldType, function.fnResult) => with call(
-          callRegister = None, callMusttail = true, callResultType = register.fieldType)
+              && eqCgType(register.fieldType, function.fnResult) => with call(callRegister = None, callMusttail = true,
+                  callResultType = register.fieldType)
       (call: OpCall(callMusttail = *false, callRegister = :None), :OpReturnVoid) if _isVoidResult(call.callResultType)
           && function.fnResult is CgVoid => with call(callMusttail = true)
       () => None
@@ -219,13 +209,11 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
   let labels = labelIndex(ops)
   # The enclosing block label of each op (the nearest preceding Label; ""
   # before any), so a Phi source is attributed to the edge it arrives on.
-  let blockLabels = fold(
-      ops, (labels = Array<String>(), current = ""),
-      (acc, op) => match(op)
-        (label: OpLabel) => (labels = push(acc.labels, label.labelName), current = label.labelName)
-        () => (labels = push(acc.labels, acc.current), current = acc.current)).labels
-  let readsWrites = Array<_ReadsWrites>(
-      count, (index: Int) => _ReadsWrites(stackVarSet(_opReads(ops[index])), map(_opWrites(ops[index]), stackVarName)))
+  let blockLabels = fold(ops, (labels = Array<String>(), current = ""), (acc, op) => match(op)
+    (label: OpLabel) => (labels = push(acc.labels, label.labelName), current = label.labelName)
+    () => (labels = push(acc.labels, acc.current), current = acc.current)).labels
+  let readsWrites = Array<_ReadsWrites>(count,
+      (index: Int) => _ReadsWrites(stackVarSet(_opReads(ops[index])), map(_opWrites(ops[index]), stackVarName)))
 
   fun savedAt(saved: Dict<Int, Dict<String, RParam>>, index: Int): Dict<String, RParam>
     ret get(saved, index) ?? Dict<String, RParam>()
@@ -234,8 +222,7 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
   # there is skipped, so an unchanged set keeps its structure.
   fun addAll(big: Dict<String, RParam>, small: Dict<String, RParam>): Dict<String, RParam>
     ret isEmpty(small) ? big
-        : fold(
-            values(small), big,
+        : fold(values(small), big,
             (acc, variable) => contains(acc, stackVarName(variable)) ? acc : put(acc, stackVarName(variable), variable))
 
   # Equal sets: the same size, and every member of one in the other.
@@ -282,8 +269,7 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
         (target: Int) => edgeIn(saved, index, target)
         () => Dict<String, RParam>()
       () => Dict<String, RParam>()
-    ret fold(
-        readsWrites[index].writes, addAll(next, taken),
+    ret fold(readsWrites[index].writes, addAll(next, taken),
         (live, name) => contains(live, name) ? remove(live, name) : live)
 
   # Liveness is a BACKWARD analysis, so the sweep runs BACKWARD: a successor's
@@ -298,15 +284,13 @@ fun _calculateSavedVars(function: CgFunction): CgFunction
     let same = sameVars(savedAt(saved, index), now)
     ret sweep(same ? saved : put(saved, index, now), index - 1, changed || !same)
 
-  let initial = fold(
-      ops, (saved = Dict<Int, Dict<String, RParam>>(), index = 0),
-      (acc, op) => (
-          saved = isEmpty(op.opSavedVars) ? acc.saved : put(acc.saved, acc.index, op.opSavedVars),
+  let initial = fold(ops, (saved = Dict<Int, Dict<String, RParam>>(), index = 0),
+      (acc, op) => (saved = isEmpty(op.opSavedVars) ? acc.saved : put(acc.saved, acc.index, op.opSavedVars),
           index = acc.index + 1)).saved
   let saved = sweep(initial, count - 1, false)
   # Each op carries its own live set as the fixpoint left it.
-  ret with function(
-      fnOps = Array<Op>(count, (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))))
+  ret with function(fnOps = Array<Op>(count,
+      (index: Int) => ops[index] |> (op) => with op(opSavedVars = savedAt(saved, index))))
 
 
 # ══ basic blocks ════════════════════════════════════════════════════════════
@@ -343,13 +327,12 @@ fun _createBasicBlocks(function: CgFunction): (blocks: List<_BasicBlock>, count:
   fun split(acc: (current: Array<Op>, blocks: List<_BasicBlock>, count: Int),
       op: Op): (current: Array<Op>, blocks: List<_BasicBlock>, count: Int)
     ret _isSplitter(op)
-        ? (
-            current = Array<Op>(), blocks = append(acc.blocks, made(acc.count, push<Op>(acc.current, op))),
+        ? (current = Array<Op>(), blocks = append(acc.blocks, made(acc.count, push<Op>(acc.current, op))),
             count = acc.count + 1)
         : (current = push<Op>(acc.current, op), blocks = acc.blocks, count = acc.count)
 
-  let partition = fold(
-      _calculateSavedVars(function).fnOps, (current = Array<Op>(), blocks = List<_BasicBlock>(), count = 0), split)
+  let partition = fold(_calculateSavedVars(function).fnOps,
+      (current = Array<Op>(), blocks = List<_BasicBlock>(), count = 0), split)
   ret (blocks = append(partition.blocks, made(partition.count, partition.current)), count = partition.count + 1)
 
 # Every block but the last: the ones that end in a park.
@@ -359,8 +342,7 @@ fun _nonTerminal(blocks: List<_BasicBlock>): List<_BasicBlock>
 # The non-terminal blocks and how many there are, from one walk (Lists keep no
 # length).
 fun _nonTerminalWithCount(blocks: List<_BasicBlock>): (blocks: List<_BasicBlock>, count: Int)
-  ret fold(
-      dropLastOne(blocks), (blocks = List<_BasicBlock>(), count = 0),
+  ret fold(dropLastOne(blocks), (blocks = List<_BasicBlock>(), count = 0),
       (acc, block) => (blocks = append(acc.blocks, block), count = acc.count + 1))
 
 
@@ -389,8 +371,7 @@ class [final] _FrameFields(types: Dict<String, CgType>, order: Dict<String, Int>
 fun _frameFieldTypes(blocks: List<_BasicBlock>): List<CgField>
   fun assigned(acc: _FrameFields, variable: RParam): _FrameFields
     ret match(variable)
-      (local: RpStackVar) => with acc(
-          types = put(acc.types, local.name, local.fieldType),
+      (local: RpStackVar) => with acc(types = put(acc.types, local.name, local.fieldType),
           order = contains(acc.order, local.name) ? acc.order : put(acc.order, local.name, size(acc.order)))
       () => acc
 
@@ -434,19 +415,17 @@ fun _buildInterference(sequences: List<Array<Op>>, frameNames: List<String>): Di
   # O(new·L), not O(L²), per op, and the edge set is exactly the all-pairs one.
   fun linkAllPairs(graph: Dict<String, Set<String>>, names: Set<String>,
       previous: Set<String>): Dict<String, Set<String>>
-    ret fold(
-        names, graph,
+    ret fold(names, graph,
         (acc, name) => contains(previous, name) ? acc : fold(names, acc, (linked, other) => link(linked, name, other)))
 
   fun interfered(acc: _Interference, op: Op): _Interference
     let liveOut = filter(keys(op.opSavedVars), (name) => contains(acc.graph, name))
     let writes = Set(map(_opWrites(op), stackVarName))
-    let liveIn = union(
-        filter(Set(map(_opReads(op), stackVarName)), (name) => contains(acc.graph, name)),
+    let liveIn = union(filter(Set(map(_opReads(op), stackVarName)), (name) => contains(acc.graph, name)),
         filter(liveOut, (name) => !contains(writes, name)))
     let graph = linkAllPairs(acc.graph, liveOut, acc.previousOut)
-        |> (linked) => fold(
-            writes, linked, (outer, written) => fold(liveOut, outer, (inner, name) => link(inner, written, name)))
+        |> (linked) => fold(writes, linked,
+            (outer, written) => fold(liveOut, outer, (inner, name) => link(inner, written, name)))
         |> (linked) => linkAllPairs(linked, liveIn, acc.previousIn)
     ret _Interference(graph, liveOut, liveIn)
 
@@ -491,9 +470,8 @@ fun _ptrLeavesOfFields(fields: List<CgField>): (paths: List<List<String>>, count
 
   fun added(acc: _Leaves, field: CgField): _Leaves
     ret match(leavesOf(field))
-      (leaves: (paths: List<List<String>>, count: Int)) => with acc(
-          paths = concat(acc.paths, map(leaves.paths, (path) => prepend(field.fieldName, path))),
-          count = acc.count + leaves.count)
+      (leaves: (paths: List<List<String>>, count: Int)) => with acc(paths = concat(acc.paths,
+          map(leaves.paths, (path) => prepend(field.fieldName, path))), count = acc.count + leaves.count)
       () => with acc(allPointers = false)
 
   let leaves = foldWhile(fields, _Leaves(List(), 0, true), added, (acc) => acc.allPointers)
@@ -508,8 +486,7 @@ fun _computeFrameLayout(smBlocks: List<_BasicBlock>, hotBlocks: List<_BasicBlock
   let fieldTypes = _frameFieldTypes(smBlocks)
   let hotOps = fold(hotBlocks, Array<Op>(), (acc: Array<Op>, block: _BasicBlock) => pushAll<Op>(acc, block.ops))
   let graph = _buildInterference(listOf(livenessOps, hotOps), map(fieldTypes, (field) => field.fieldName))
-  let types = fold(
-      fieldTypes, List<CgType>(),
+  let types = fold(fieldTypes, List<CgType>(),
       (acc, field) => any(acc, (seen) => eqCgType(seen, field.fieldType)) ? acc : append(acc, field.fieldType))
 
   fun placed(layout: _FrameLayout, slotType: CgType, typeIndex: Int): _FrameLayout
@@ -527,28 +504,26 @@ fun _computeFrameLayout(smBlocks: List<_BasicBlock>, hotBlocks: List<_BasicBlock
 
     # The colours, ascending, each to the array index of its first leaf.
     fun decomposedInto(width: Int): _FrameLayout
-      let bases = fold(
-          sort(distinct), Dict<Int, Int>(), (acc, colour) => put(acc, colour, layout.arraySize + size(acc) * width))
-      ret with layout(
-          decomposed = fold(names, layout.decomposed, (acc, name) => put(acc, name, get(bases, colourOf(name)) ?? 0)),
+      let bases = fold(sort(distinct), Dict<Int, Int>(),
+          (acc, colour) => put(acc, colour, layout.arraySize + size(acc) * width))
+      ret with layout(decomposed = fold(names, layout.decomposed,
+          (acc, name) => put(acc, name, get(bases, colourOf(name)) ?? 0)),
           arraySize = layout.arraySize + width * size(distinct))
 
     fun inlined(): _FrameLayout
-      ret with layout(
-          inlineSlots = fold(names, layout.inlineSlots, (acc, name) => put(acc, name, slotName(colourOf(name)))),
+      ret with layout(inlineSlots = fold(names, layout.inlineSlots,
+          (acc, name) => put(acc, name, slotName(colourOf(name)))),
           slotFields = concat(layout.slotFields, map(sort(distinct), (colour) => CgField(slotName(colour), slotType))))
 
     ret match(slotType)
-      (:CgDataPointer) => with layout(
-          pointerSlots = fold(
-              names, layout.pointerSlots, (acc, name) => put(acc, name, layout.arraySize + colourOf(name))),
+      (:CgDataPointer) => with layout(pointerSlots = fold(names, layout.pointerSlots,
+          (acc, name) => put(acc, name, layout.arraySize + colourOf(name))),
           arraySize = layout.arraySize + size(distinct))
       () => match(_ptrLeaves(slotType))
         (leaves: (paths: List<List<String>>, count: Int)) => decomposedInto(leaves.count)
         () => inlined()
 
-  ret fold(
-      types, (layout = _FrameLayout(Dict(), Dict(), List(), 0, Dict()), index = 0),
+  ret fold(types, (layout = _FrameLayout(Dict(), Dict(), List(), 0, Dict()), index = 0),
       (acc, slotType) => (layout = placed(acc.layout, slotType, acc.index), index = acc.index + 1)).layout
 
 
@@ -574,27 +549,24 @@ fun _stateField(name: String, fieldType: CgType, state: RParam, stateName: Strin
 fun _storeVar(variable: RParam, state: RParam, stateName: String, layout: _FrameLayout): Array<Op>
   fun leafStored(acc: (ops: Array<Op>, index: Int), path: List<String>): (ops: Array<Op>, index: Int)
     let leaf = fold(path, variable, (value, field) => RpStructField(value, field))
-    ret (
-        ops = push<Op>(acc.ops, OpMove(Dict(), _arrayElement(state, stateName, acc.index), leaf, false)),
+    ret (ops = push<Op>(acc.ops, OpMove(Dict(), _arrayElement(state, stateName, acc.index), leaf, false)),
         index = acc.index + 1)
 
   ret match(get(layout.decomposed, stackVarName(variable)))
     (base: Int) => match(_ptrLeaves(getType(variable)))
-      (leaves: (paths: List<List<String>>, count: Int)) => fold(
-          leaves.paths, (ops = Array<Op>(), index = base), leafStored).ops
+      (leaves: (paths: List<List<String>>, count: Int)) => fold(leaves.paths, (ops = Array<Op>(), index = base),
+          leafStored).ops
       () => Array<Op>() # unreachable: decomposed locals are all-pointer structs
-    () => arrayOf<Op>(
-        OpMove(
-            Dict(), _stateField(stackVarName(variable), getType(variable), state, stateName, layout), variable, false))
+    () => arrayOf<Op>(OpMove(Dict(), _stateField(stackVarName(variable), getType(variable), state, stateName, layout),
+        variable, false))
 
 # state → local; a decomposed struct is rebuilt from its array elements.
 fun _loadVar(variable: RParam, state: RParam, stateName: String, layout: _FrameLayout): Array<Op>
   ret match(get(layout.decomposed, stackVarName(variable)))
-    (base: Int) => arrayOf<Op>(
-        OpMove(Dict(), variable, _rebuilt(getType(variable), state, stateName, base).value, false))
-    () => arrayOf<Op>(
-        OpMove(
-            Dict(), variable, _stateField(stackVarName(variable), getType(variable), state, stateName, layout), false))
+    (base: Int) => arrayOf<Op>(OpMove(Dict(), variable, _rebuilt(getType(variable), state, stateName, base).value,
+        false))
+    () => arrayOf<Op>(OpMove(Dict(), variable,
+        _stateField(stackVarName(variable), getType(variable), state, stateName, layout), false))
 
 # The fields of a struct being rebuilt, and the array index of the next leaf.
 class [final] _Rebuilding(values: List<RpNamedValue>, next: Int)
@@ -606,11 +578,10 @@ fun _rebuilt(structType: CgType, state: RParam, stateName: String, index: Int): 
   fun added(acc: _Rebuilding, field: CgField): _Rebuilding
     ret match(field.fieldType)
       (:CgStruct|CgImmediateStruct) => _rebuilt(field.fieldType, state, stateName, acc.next)
-          |> (inner) => with acc(
-              values = append(acc.values, RpNamedValue(field.fieldName, inner.value)), next = inner.next)
-      () => with acc(
-          values = append(acc.values, RpNamedValue(field.fieldName, _arrayElement(state, stateName, acc.next))),
-          next = acc.next + 1)
+          |> (inner) => with acc(values = append(acc.values, RpNamedValue(field.fieldName, inner.value)),
+              next = inner.next)
+      () => with acc(values = append(acc.values,
+          RpNamedValue(field.fieldName, _arrayElement(state, stateName, acc.next))), next = acc.next + 1)
 
   let done = fold(structFieldsOrEmpty(structType), _Rebuilding(List(), index), added)
   ret (value = RpNewStruct(done.values), next = done.next)
@@ -631,8 +602,8 @@ fun _expandSyncCall(call: OpCall, wrapName: String): _Expansion
   fun received(resultType: CgType): _Expansion
     let wrapped = wrapReturnType(resultType)
     let receiver = RpStackVar(wrapped, wrapName)
-    let checked = arrayOf<Op>(
-        with call(callRegister = receiver), OpAssertNotTask(Dict(), isTaskParam(receiver, wrapped)))
+    let checked = arrayOf<Op>(with call(callRegister = receiver),
+        OpAssertNotTask(Dict(), isTaskParam(receiver, wrapped)))
     let ops = match(call.callRegister)
       (register: RParam) => push<Op>(checked, OpMove(Dict(), register, unwrapValue(receiver, resultType), false))
       () => checked
@@ -664,9 +635,8 @@ fun _expandSyncCalls(function: CgFunction): CgFunction
   fun expanded(acc: _SyncExpanding, op: Op): _SyncExpanding
     ret match(op)
       (call: OpCall(callMusttail = *false)) if isSync(call) => _expandSyncCall(call, wrapName(call, acc.index))
-          |> (expansion) => with acc(
-              ops = pushAll<Op>(acc.ops, expansion.ops), variables = concat(acc.variables, expansion.variables),
-              index = acc.index + 1)
+          |> (expansion) => with acc(ops = pushAll<Op>(acc.ops, expansion.ops),
+              variables = concat(acc.variables, expansion.variables), index = acc.index + 1)
       () => with acc(ops = push<Op>(acc.ops, op), index = acc.index + 1)
 
   let done = fold(function.fnOps, _SyncExpanding(Array<Op>(), List(), 0), expanded)
@@ -691,14 +661,11 @@ fun _taskRunning(awaited: OpAwait): RParam
 # was one, else as the call returned it.
 fun _awaitValue(awaited: OpAwait, label: String): Array<Op>
   let resultType = getType(awaited.awaitRegister)
-  ret arrayOf<Op>(
-      OpJumpIf(Dict(), $"{label}$done", _awaitTask(awaited), false),
+  ret arrayOf<Op>(OpJumpIf(Dict(), $"{label}$done", _awaitTask(awaited), false),
       OpMove(Dict(), awaited.awaitRegister, unwrapValue(awaited.awaitSource, resultType), false),
       OpJump(Dict(), $"{label}$end"))
-      |> (ops) => pushAll<Op>(
-          ops,
-          arrayOf<Op>(
-              OpLabel(Dict(), $"{label}$done"),
+      |> (ops) => pushAll<Op>(ops,
+          arrayOf<Op>(OpLabel(Dict(), $"{label}$done"),
               OpMove(Dict(), awaited.awaitRegister, _extractFromTask(_awaitTask(awaited), resultType), false),
               OpLabel(Dict(), $"{label}$end")))
 
@@ -745,18 +712,16 @@ fun _unrollMusttailForStateMachine(function: CgFunction): CgFunction
     let returned = OpReturn(Dict(), temporary)
     if isSync(plain)
       let expansion = _expandSyncCall(plain, $"$syncwrap${temporary.name}")
-      ret with acc(
-          ops = push<Op>(pushAll<Op>(acc.ops, expansion.ops), returned),
+      ret with acc(ops = push<Op>(pushAll<Op>(acc.ops, expansion.ops), returned),
           variables = concat(acc.variables, prepend(CgField(temporary.name, resultType), expansion.variables)))
     ret with acc(ops = pushAll<Op>(acc.ops, arrayOf<Op>(plain, returned)))
 
   fun unrolled(acc: _Unrolling, op: Op): _Unrolling
     ret match(op)
-      (call: OpCall(callMusttail = *true, callResultType = resultType: CgType)) if !(resultType is CgVoid) => valued(
-          with acc(counter = acc.counter + 1), call, resultType)
-      (call: OpCall(callMusttail = *true)) => with acc(
-          ops = pushAll<Op>(
-              acc.ops, arrayOf<Op>(with call(callRegister = None, callMusttail = false), OpReturnVoid(Dict()))),
+      (call: OpCall(callMusttail = *true, callResultType = resultType: CgType)) if !(resultType is CgVoid) =>
+          valued(with acc(counter = acc.counter + 1), call, resultType)
+      (call: OpCall(callMusttail = *true)) => with acc(ops = pushAll<Op>(acc.ops,
+          arrayOf<Op>(with call(callRegister = None, callMusttail = false), OpReturnVoid(Dict()))),
           counter = acc.counter + 1)
       () => with acc(ops = push(acc.ops, op))
 
@@ -837,18 +802,15 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   let wrappedResult = wrapReturnType(result)
   let nonTerminal = _nonTerminal(blocks)
   let parameters = Set(map(structFieldsOrEmpty(function.fnParams), (field) => field.fieldName))
-  let prologue = fold(
-      _allStateVars(blocks), Array<Op>(),
-      (ops: Array<Op>, variable: RParam) =>
-          contains(parameters, stackVarName(variable)) ? ops
+  let prologue = fold(_allStateVars(blocks), Array<Op>(),
+      (ops: Array<Op>, variable: RParam) => contains(parameters, stackVarName(variable)) ? ops
           : push<Op>(ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
 
   # The IS_TASK guard after site `index`; call ids are 1-based, because a
   # zero-filled state means uninitialised and must never reach the dispatch.
   fun ifTask(value: RParam, wrapped: CgType, index: Int): Op
-    ret OpIfTask(
-        Dict(), isTaskParam(value, wrapped), taskPtrFrom(value, wrapped), _scratchAsyncTask, _scratchCallId, index + 1,
-        "$asynccommon")
+    ret OpIfTask(Dict(), isTaskParam(value, wrapped), taskPtrFrom(value, wrapped), _scratchAsyncTask, _scratchCallId,
+        index + 1, "$asynccommon")
 
   # The deferred call ran earlier: park on its task if it is still running,
   # else take the value, from the task or as returned. Returned whole, the
@@ -858,10 +820,8 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
     if awaited.awaitReturned
       ret with acc(ops = push<Op>(body, OpReturn(Dict(), awaited.awaitSource)))
     let ops = body
-        |> (built) => push<Op>(
-            built,
-            OpIfTask(
-                Dict(), _taskRunning(awaited), _awaitTask(awaited), _scratchAsyncTask, _scratchCallId, index + 1,
+        |> (built) => push<Op>(built,
+            OpIfTask(Dict(), _taskRunning(awaited), _awaitTask(awaited), _scratchAsyncTask, _scratchCallId, index + 1,
                 "$asynccommon"))
         |> (built) => pushAll<Op>(built, _awaitValue(awaited, $"$await${index}"))
     ret with acc(ops = ops)
@@ -909,12 +869,11 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   # A proven-sync function that reaches $asynccommon has had its contract
   # broken by a callee: better to abort than corrupt state.
   fun assembledSync(path: _HotPath): CgFunction
-    let extra = concat(
-        listOf(CgField("$sv_call_id", CgInt(32)), CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
-    ret with function(
-        fnResult = wrappedResult, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), extra)),
-        fnOps = pushAll<Op>(
-            path.ops,
+    let extra = concat(listOf(CgField("$sv_call_id", CgInt(32)), CgField("$sv_async_task", CgDataPointer(false))),
+        path.wrapFields)
+    ret with function(fnResult = wrappedResult,
+        fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), extra)),
+        fnOps = pushAll<Op>(path.ops,
             arrayOf<Op>(OpLabel(Dict(), "$asynccommon"), OpAbort(Dict(), "sync function reached $asynccommon"))))
 
   # Save only the suspending site's live set, dispatched on the recorded call
@@ -923,10 +882,9 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   # freshly allocated $sv_state.
   fun saved(acc: (ops: Array<Op>, index: Int), block: _BasicBlock): (ops: Array<Op>, index: Int)
     let ops = push<Op>(acc.ops, OpLabel(Dict(), $"$save${acc.index}"))
-        |> (built) => fold(
-            sortedStackVars(block.live), built,
-            (stores: Array<Op>, variable: RParam) => pushAll<Op>(
-                stores, _storeVar(variable, _scratchState, stateName, layout)))
+        |> (built) => fold(sortedStackVars(block.live), built,
+            (stores: Array<Op>, variable: RParam) => pushAll<Op>(stores,
+                _storeVar(variable, _scratchState, stateName, layout)))
         |> (built) => push<Op>(built, OpJump(Dict(), "$save$done"))
     ret (ops = ops, index = acc.index + 1)
 
@@ -934,17 +892,16 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
   # write stays a GC-safe NULL), save the live locals, create the task, and
   # register fn$async on the in-flight one.
   fun assembledAsync(path: _HotPath): CgFunction
-    let cases = fold(
-        nonTerminal, (cases = List<OpCase>(), index = 0),
-        (acc, block) => (
-            cases = append(acc.cases, OpCase(acc.index + 1, $"$save${acc.index}")), index = acc.index + 1)).cases
+    let cases = fold(nonTerminal, (cases = List<OpCase>(), index = 0),
+        (acc, block) => (cases = append(acc.cases, OpCase(acc.index + 1, $"$save${acc.index}")),
+            index = acc.index + 1)).cases
     let myTask = RpObjectField(CgDataPointer(false), _scratchState, stateName, "my_task", None, false, false)
     let callIndex = RpObjectField(CgInt(32), _scratchState, stateName, "idx", None, false, false)
     let callback = RpGlobalFunction($"{function.fnName}$async", _scratchState, false, None, false, false)
     let ops = path.ops
         |> (built) => push<Op>(built, OpLabel(Dict(), "$asynccommon"))
-        |> (built) => push<Op>(
-            built, OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
+        |> (built) => push<Op>(built,
+            OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
         |> (built) => push<Op>(built, OpSwitchJump(Dict(), _scratchCallId, cases))
         |> (built) => push<Op>(built, OpJump(Dict(), "$save$done"))
         |> (built) => fold(nonTerminal, (ops = built, index = 0), saved).ops
@@ -953,22 +910,17 @@ fun _createHotPathFunc(function: CgFunction, stateName: String, subtype: String|
         |> (built) => push<Op>(built, OpMove(Dict(), callIndex, _scratchCallId, false))
         |> (built) => pushAll<Op>(built, _emitTaskAlloc(_scratchTask, subtype))
         |> (built) => push<Op>(built, OpMove(Dict(), myTask, _scratchTask, false))
-        |> (built) => push<Op>(
-            built,
-            _runtimeDiscard(
-                "task_on_complete", listOf(RpNamedValue("task", _scratchAsyncTask), RpNamedValue("cb", callback))))
+        |> (built) => push<Op>(built,
+            _runtimeDiscard("task_on_complete",
+                listOf(RpNamedValue("task", _scratchAsyncTask), RpNamedValue("cb", callback))))
         |> (built) => push<Op>(built, OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult)))
-    let extra = concat(
-        listOf(
-            CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)),
-            CgField("$sv_discard", CgDataPointer(false)), CgField("$sv_call_id", CgInt(32)),
-            CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
-    ret with function(
-        fnResult = wrappedResult, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), extra)),
-        fnOps = ops)
+    let extra = concat(listOf(CgField("$sv_state", CgDataPointer(false)), CgField("$sv_task", CgDataPointer(false)),
+        CgField("$sv_discard", CgDataPointer(false)), CgField("$sv_call_id", CgInt(32)),
+        CgField("$sv_async_task", CgDataPointer(false))), path.wrapFields)
+    ret with function(fnResult = wrappedResult,
+        fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), extra)), fnOps = ops)
 
-  let sites = fold(
-      nonTerminal, (path = _HotPath(prologue, List()), index = 0),
+  let sites = fold(nonTerminal, (path = _HotPath(prologue, List()), index = 0),
       (acc, block) => (path = site(acc.path, block, acc.index), index = acc.index + 1)).path
   # The terminal block's Returns and musttails converted like every other's.
   let path = with sites(ops = _hotBlockOps(sites.ops, _terminalBlock(blocks), true, result))
@@ -995,14 +947,12 @@ fun _augmentLayoutWithParams(layout: _FrameLayout, parameters: List<CgField>): _
     if contains(placed, parameter.fieldName)
       ret acc
     ret match(parameter.fieldType)
-      (:CgDataPointer) => with acc(
-          pointerSlots = put(acc.pointerSlots, parameter.fieldName, acc.arraySize), arraySize = acc.arraySize + 1)
+      (:CgDataPointer) => with acc(pointerSlots = put(acc.pointerSlots, parameter.fieldName, acc.arraySize),
+          arraySize = acc.arraySize + 1)
       () => match(_ptrLeaves(parameter.fieldType))
-        (leaves: (paths: List<List<String>>, count: Int)) => with acc(
-            decomposed = put(acc.decomposed, parameter.fieldName, acc.arraySize),
-            arraySize = acc.arraySize + leaves.count)
-        () => with acc(
-            inlineSlots = put(acc.inlineSlots, parameter.fieldName, parameter.fieldName),
+        (leaves: (paths: List<List<String>>, count: Int)) => with acc(decomposed = put(acc.decomposed,
+            parameter.fieldName, acc.arraySize), arraySize = acc.arraySize + leaves.count)
+        () => with acc(inlineSlots = put(acc.inlineSlots, parameter.fieldName, parameter.fieldName),
             slotFields = append(acc.slotFields, parameter))
 
   ret fold(parameters, layout, added)
@@ -1027,19 +977,15 @@ fun _createStubLaunchFunc(function: CgFunction, stateName: String, subtype: Stri
   # argument slot is the callee object, so the state rides there.
   let machine = RpGlobalFunction($"{function.fnName}$async", _scratchState, false, None, false, false)
   let ops = arrayOf<Op>(OpNewObject(Dict(), stateName, _scratchState, RpInteger(layout.arraySize, 32), false))
-      |> (built) => fold(
-          structFieldsOrEmpty(function.fnParams), built,
-          (stores: Array<Op>, parameter: CgField) => pushAll<Op>(
-              stores,
+      |> (built) => fold(structFieldsOrEmpty(function.fnParams), built,
+          (stores: Array<Op>, parameter: CgField) => pushAll<Op>(stores,
               _storeVar(RpStackVar(parameter.fieldType, parameter.fieldName), _scratchState, stateName, layout)))
       |> (built) => push<Op>(built, OpMove(Dict(), myTask, RpNullPointer(), false))
       |> (built) => push<Op>(built, OpMove(Dict(), callIndex, RpInteger(entryIndex, 32), false))
       |> (built) => pushAll<Op>(built, _emitTaskAlloc(_scratchTask, subtype))
       |> (built) => push<Op>(built, OpMove(Dict(), myTask, _scratchTask, false))
-      |> (built) => push<Op>(
-          built,
-          OpCall(
-              Dict(), machine, RpNewStruct(listOf(RpNamedValue("$completed_task", RpNullPointer()))), None, false,
+      |> (built) => push<Op>(built,
+          OpCall(Dict(), machine, RpNewStruct(listOf(RpNamedValue("$completed_task", RpNullPointer()))), None, false,
               false, None))
       |> (built) => push<Op>(built, OpReturn(Dict(), RpTagTask(_scratchTask, wrappedResult)))
   # Declared exactly when written: clang neither meets an undeclared name nor
@@ -1072,10 +1018,8 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   # nowhere in the body (a loop invariant such as a stream handle) reaches the
   # park holding exactly what its field holds, since the only way in is a
   # dispatch load. Loads stay unfiltered: the local exists only after one.
-  let bodyDefs = fold(
-      blocks, Set<String>(),
-      (acc, block) => fold(
-          block.ops, acc,
+  let bodyDefs = fold(blocks, Set<String>(),
+      (acc, block) => fold(block.ops, acc,
           (defined, op) => fold(_opWrites(op), defined, (names, written) => add(names, stackVarName(written)))))
   let idxField = RpObjectField(CgInt(32), _stateParam, stateName, "idx", None, false, false)
   let myTaskField = RpObjectField(CgDataPointer(false), _stateParam, stateName, "my_task", None, false, false)
@@ -1083,10 +1027,9 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   # A switch on idx: 1-based, so idx 0 (an uninitialised state) and anything
   # out of range hit the default abort. Stub mode adds the entry case after
   # the sites, and the body's own label.
-  let cases = fold(
-      nonTerminal.blocks, (cases = List<OpCase>(), index = 0),
-      (acc, block) => (
-          cases = append(acc.cases, OpCase(acc.index + 1, $"$case${acc.index + 1}")), index = acc.index + 1)).cases
+  let cases = fold(nonTerminal.blocks, (cases = List<OpCase>(), index = 0),
+      (acc, block) => (cases = append(acc.cases, OpCase(acc.index + 1, $"$case${acc.index + 1}")),
+          index = acc.index + 1)).cases
       |> (built) => withEntryCase ? append(built, OpCase(nonTerminal.count + 1, "$case$entry")) : built
   let dispatch = arrayOf<Op>(OpSwitchJump(Dict(), idxField, cases))
       |> (built) => withEntryCase ? push<Op>(built, OpLabel(Dict(), "$sm$body")) : built
@@ -1113,16 +1056,15 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   fun checkedSite(acc: _Machine, call: Op, checked: RParam, checkType: CgType, unwrap: Op|None, saves: Array<Op>,
       index: Int): _Machine
     let asyncLabel = $"$async_sm${index}"
-    let check = RpRuntimeInvoke(
-        "UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", isTaskParam(checked, checkType)))), CgInt(32))
-    let untagged = RpRuntimeInvoke(
-        "TASK_UNTAG", RpNewStruct(listOf(RpNamedValue("p", taskPtrFrom(checked, checkType)))), CgDataPointer(false))
+    let check = RpRuntimeInvoke("UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", isTaskParam(checked, checkType)))),
+        CgInt(32))
+    let untagged = RpRuntimeInvoke("TASK_UNTAG",
+        RpNewStruct(listOf(RpNamedValue("p", taskPtrFrom(checked, checkType)))), CgDataPointer(false))
     let called = push<Op>(acc.ops, call) |> (built) => push<Op>(built, OpJumpIf(Dict(), asyncLabel, check, false))
     let unwrapped = match(unwrap)
       (move: Op) => push<Op>(called, move)
       () => called
-    ret with acc(
-        ops = push<Op>(unwrapped, OpLabel(Dict(), $"$resume${index}")),
+    ret with acc(ops = push<Op>(unwrapped, OpLabel(Dict(), $"$resume${index}")),
         cold = parked(acc, asyncLabel, saves, untagged, index))
 
   # Received in $sm_wrap$<index> in its wrapped shape (a discarded result
@@ -1134,8 +1076,7 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
     let unwrap: Op|None = match(register)
       (target: RParam) => OpMove(Dict(), target, unwrapValue(receiver, getType(target)), false)
       () => None
-    ret checkedSite(
-        with acc(wrapFields = append(acc.wrapFields, CgField(receiver.name, checkType))),
+    ret checkedSite(with acc(wrapFields = append(acc.wrapFields, CgField(receiver.name, checkType))),
         with call(callRegister = receiver), receiver, checkType, unwrap, saves, index)
 
   fun valuedSite(acc: _Machine, call: OpCall, register: RParam, saves: Array<Op>, index: Int): _Machine
@@ -1148,19 +1089,17 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   # task_complete; the park stores the site's live set in the hot path's
   # $save$<i> order.
   fun site(acc: _Machine, block: _BasicBlock, index: Int): _Machine
-    let body = with acc(
-        ops = _convertReturnsForStateMachine(acc.ops, block.ops, size(block.ops) - 1, myTaskField, result, subtype))
-    let saves = fold(
-        sortedStackVars(block.live), Array<Op>(),
-        (stores: Array<Op>, variable: RParam) =>
-            contains(bodyDefs, stackVarName(variable))
+    let body = with acc(ops = _convertReturnsForStateMachine(acc.ops, block.ops, size(block.ops) - 1, myTaskField,
+        result, subtype))
+    let saves = fold(sortedStackVars(block.live), Array<Op>(),
+        (stores: Array<Op>, variable: RParam) => contains(bodyDefs, stackVarName(variable))
             ? pushAll<Op>(stores, _storeVar(variable, _stateParam, stateName, layout))
             : stores)
     ret match(lastOf(block.ops))
       (awaited: OpAwait) => awaitSite(body, awaited, saves, index)
       (call: OpCall(callRegister = register: RParam)) => valuedSite(body, call, register, saves, index)
-      (call: OpCall(callResultType = discarded: CgType)) => receivedSite(
-          body, call, wrapReturnType(discarded), None, saves, index)
+      (call: OpCall(callResultType = discarded: CgType)) => receivedSite(body, call, wrapReturnType(discarded), None,
+          saves, index)
       # Void: nothing to test; the resume point follows the call.
       (call: OpCall) => with body(ops = push<Op>(push<Op>(body.ops, call), OpLabel(Dict(), $"$resume${index}")))
       # Every block but the last ends in a park.
@@ -1173,13 +1112,12 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
   # extract the call's result from the completed task, resume.
   fun dispatchCase(acc: (ops: Array<Op>, index: Int), block: _BasicBlock): (ops: Array<Op>, index: Int)
     let loaded = push<Op>(acc.ops, OpLabel(Dict(), $"$case${acc.index + 1}"))
-        |> (built) => fold(
-            sortedStackVars(block.live), built,
-            (loads: Array<Op>, variable: RParam) => pushAll<Op>(
-                loads, _loadVar(variable, _stateParam, stateName, layout)))
+        |> (built) => fold(sortedStackVars(block.live), built,
+            (loads: Array<Op>, variable: RParam) => pushAll<Op>(loads,
+                _loadVar(variable, _stateParam, stateName, layout)))
     let extracted = match(block.result)
-      (register: RpStackVar) => push<Op>(
-          loaded, OpMove(Dict(), register, _extractFromTask(_completedParam, register.fieldType), false))
+      (register: RpStackVar) => push<Op>(loaded,
+          OpMove(Dict(), register, _extractFromTask(_completedParam, register.fieldType), false))
       () => loaded
     ret (ops = push<Op>(extracted, OpJump(Dict(), $"$resume${acc.index}")), index = acc.index + 1)
 
@@ -1192,12 +1130,10 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
     fun loadedOnce(acc: (ops: Array<Op>, loaded: Set<String>), variable: RParam): (ops: Array<Op>, loaded: Set<String>)
       let name = stackVarName(variable)
       ret contains(acc.loaded, name) ? acc
-          : (
-              ops = pushAll<Op>(acc.ops, _loadVar(variable, _stateParam, stateName, layout)),
+          : (ops = pushAll<Op>(acc.ops, _loadVar(variable, _stateParam, stateName, layout)),
               loaded = add(acc.loaded, name))
 
-    let parameters = fold(
-        structFieldsOrEmpty(function.fnParams),
+    let parameters = fold(structFieldsOrEmpty(function.fnParams),
         (ops = push<Op>(ops, OpLabel(Dict(), "$case$entry")), loaded = Set<String>()),
         (acc, field) => loadedOnce(acc, RpStackVar(field.fieldType, field.fieldName)))
     let live = fold(nonTerminal.blocks, parameters, (acc, block) => fold(sortedStackVars(block.live), acc, loadedOnce))
@@ -1218,25 +1154,21 @@ fun _createStateMachineFunc(function: CgFunction, stateName: String, subtype: St
       (register: RpStackVar) => declared(acc, CgField(register.name, register.fieldType))
       () => acc
 
-  let sites = fold(
-      nonTerminal.blocks, (machine = _Machine(dispatch, Array<Op>(), List()), index = 0),
+  let sites = fold(nonTerminal.blocks, (machine = _Machine(dispatch, Array<Op>(), List()), index = 0),
       (acc, block) => (machine = site(acc.machine, block, acc.index), index = acc.index + 1)).machine
   let terminal = _terminalBlock(blocks).ops
   let body = _convertReturnsForStateMachine(sites.ops, terminal, size(terminal), myTaskField, result, subtype)
   let dispatched = fold(nonTerminal.blocks, (ops = pushAll<Op>(body, sites.cold), index = 0), dispatchCase).ops
   let ops = _pruneUnreachablePhiSources(withEntryCase ? entryCase(dispatched) : dispatched)
-  let locals = fold(
-      structFieldsOrEmpty(function.fnParams),
-      (
-          fields = List<CgField>(),
+  let locals = fold(structFieldsOrEmpty(function.fnParams),
+      (fields = List<CgField>(),
           names = Set(map(structFieldsOrEmpty(function.fnStackVars), (field) => field.fieldName))), declared)
   let localsAndResults = fold(blocks, locals, resultDeclared)
   let stackVars = structFieldsOrEmpty(function.fnStackVars)
       |> (fields) => concat(fields, localsAndResults.fields)
       |> (fields) => append(fields, CgField("$sv_discard", CgDataPointer(false)))
       |> (fields) => concat(fields, sites.wrapFields)
-  ret CgFunction(
-      $"{function.fnName}$async",
+  ret CgFunction($"{function.fnName}$async",
       CgStruct(listOf(CgField("$state", CgDataPointer(false)), CgField("$completed_task", CgDataPointer(false)))),
       CgVoid(), CgStruct(stackVars), ops, function.fnComment, None, false, false, false, InlineAuto())
 
@@ -1334,8 +1266,7 @@ fun _convertFunctionToTaskConvention(function: CgFunction): _Converted
   let stateName = $"{function.fnName}$state"
   let built = _createBasicBlocks(afterTail)
   if built.count < 2
-    let wrapped = with afterTail(
-        fnResult = wrapReturnType(function.fnResult),
+    let wrapped = with afterTail(fnResult = wrapReturnType(function.fnResult),
         fnOps = _convertReturnsForHotPath(afterTail.fnOps, function.fnResult))
     ret _Converted(listOf(wrapped), List())
   let subtype = taskSubtypeName(function.fnResult)
@@ -1377,9 +1308,8 @@ fun collectTaskSubtypes(app: CgApp): List<CgObject>
     if function.fnResult is CgVoid
       ret acc
     ret match(taskSubtypeName(function.fnResult))
-      (name: String) if !contains(acc.seen, name) => (
-          objects = append(acc.objects, makeTaskSubtypeObject(name, inner(function.fnResult))),
-          seen = add(acc.seen, name))
+      (name: String) if !contains(acc.seen, name) => (objects = append(acc.objects,
+          makeTaskSubtypeObject(name, inner(function.fnResult))), seen = add(acc.seen, name))
       () => acc
 
   ret fold(appFunctions(app), (objects = List<CgObject>(), seen = Set<String>()), collected).objects
@@ -1402,20 +1332,17 @@ fun _zeroInitUnwrittenSaves(function: CgFunction): CgFunction
   # A Move of a local not yet written into a field of $state.
   fun noted(acc: (offenders: Dict<String, RParam>, index: Int), op: Op): (offenders: Dict<String, RParam>, index: Int)
     let offenders = match(get(entry, acc.index), op)
-      (
-          written: Set<String>,
-          :OpMove(
-              moveTarget = :RpObjectField(pointer = state: RpStackVar), moveSource = source: RpStackVar)) if state.name
-          == "$state"
-          && !contains(written, source.name) => put(acc.offenders, source.name, source)
+      (written: Set<String>,
+          :OpMove(moveTarget = :RpObjectField(pointer = state: RpStackVar),
+              moveSource = source: RpStackVar)) if state.name == "$state" && !contains(written, source.name) =>
+          put(acc.offenders, source.name, source)
       () => acc.offenders
     ret (offenders = offenders, index = acc.index + 1)
 
   let offenders = fold(function.fnOps, (offenders = Dict<String, RParam>(), index = 0), noted).offenders
   if isEmpty(offenders)
     ret function
-  let inits = fold(
-      sortedStackVars(offenders), Array<Op>(),
+  let inits = fold(sortedStackVars(offenders), Array<Op>(),
       (ops: Array<Op>, variable: RParam) => push<Op>(ops, OpMove(Dict(), variable, _zeroVal(getType(variable)), false)))
   ret with function(fnOps = pushAll<Op>(inits, function.fnOps))
 

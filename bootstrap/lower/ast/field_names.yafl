@@ -40,8 +40,8 @@ fun eraseFieldNames(statements: List<PStmt>): List<PStmt>
   fun positionOf(dot: PeDot, entries: List<SEntry>): Int
     ret match(findIndex(entries, (entry) => entry.seName == dot.member))
       (index: Int) => index
-      () => abort<Int>(
-          $"compiler bug: tuple field read `.{dot.member}` at {dot.peLine.plFile}[{dot.peLine.plLine}:{dot.peLine.plCol}] names no field of its tuple")
+      () =>
+          abort<Int>($"compiler bug: tuple field read `.{dot.member}` at {dot.peLine.plFile}[{dot.peLine.plLine}:{dot.peLine.plCol}] names no field of its tuple")
 
   # 1 and 2: names become positions, while the names can still be read.
   fun byPosition(state: Bool, resolver: Resolver, expression: PExpr): (s: Bool, r: PExpr|None)
@@ -60,14 +60,14 @@ fun eraseFieldNames(statements: List<PStmt>): List<PStmt>
   # 3: the names go.
   fun unnamedType(spec: Spec): Spec|None
     ret match(spec)
-      (tuple: STuple) if any(tuple.stEntries, (entry) => entry.seName != "") => with tuple(
-          stEntries = map(tuple.stEntries, (entry) => with entry(seName = "")))
+      (tuple: STuple) if any(tuple.stEntries, (entry) => entry.seName != "") =>
+          with tuple(stEntries = map(tuple.stEntries, (entry) => with entry(seName = "")))
       () => None
 
   fun unnamedValue(expression: PExpr): PExpr|None
     ret match(expression)
-      (tuple: PeTuple) if any(tuple.exprs, (entry) => entry.tupName != "") => with tuple(
-          exprs = map(tuple.exprs, (entry) => with entry(tupName = "")))
+      (tuple: PeTuple) if any(tuple.exprs, (entry) => entry.tupName != "") => with tuple(exprs = map(tuple.exprs,
+          (entry) => with entry(tupName = "")))
       () => None
 
   ret walkStmts(statements, rootResolver(statements), false, Walk<Bool>(byPosition, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
@@ -128,26 +128,24 @@ fun _boundByPosition(expression: PExpr, source: Spec, target: Spec, resolver: Re
     fun heldField(acc: (index: Int, changed: Bool, entries: List<PTupEnt>), field: SEntry,
         bound: Int): (index: Int, changed: Bool, entries: List<PTupEnt>)
       if bound < 0
-        ret (
-            index = acc.index + 1, changed = acc.changed,
+        ret (index = acc.index + 1, changed = acc.changed,
             entries = append(acc.entries, madeEntry("", false, defaultOf(field))))
       let read = PeDot(line, PeName(line, name, List()), nameAt(bound), bound)
       let inner: PExpr|None = match(entryAt(sourceEntries, bound), field.seType)
-        (sourceType: Spec, targetType: Spec) => _boundByPosition(
-            read, sourceType, targetType, resolver, $"{path}_{acc.index}")
+        (sourceType: Spec, targetType: Spec) => _boundByPosition(read, sourceType, targetType, resolver,
+            $"{path}_{acc.index}")
         () => None
       ret match(inner)
-        (rebuilt: PExpr) => (
-            index = acc.index + 1, changed = true, entries = append(acc.entries, madeEntry("", false, rebuilt)))
+        (rebuilt: PExpr) => (index = acc.index + 1, changed = true,
+            entries = append(acc.entries, madeEntry("", false, rebuilt)))
         () => (index = acc.index + 1, changed = acc.changed, entries = append(acc.entries, madeEntry("", false, read)))
 
-    let out = zipFold(
-        fields, binding, (index = 0, changed = !isIdentityBinding(binding), entries = List<PTupEnt>()), heldField)
+    let out = zipFold(fields, binding, (index = 0, changed = !isIdentityBinding(binding), entries = List<PTupEnt>()),
+        heldField)
     if !out.changed
       ret None
-    let hold = PsLet(
-        line, $"{name}@{hash6(line.plFile, line.plLine, line.plCol)}", List(), List(), None, expression, "", List(),
-        inventedAt(line))
+    let hold = PsLet(line, $"{name}@{hash6(line.plFile, line.plLine, line.plCol)}", List(), List(), None, expression,
+        "", List(), inventedAt(line))
     ret PeBlock(line, listOf<PStmt>(hold), PeTuple(line, out.entries), "")
 
   fun rebuilt(bound: STuple, binding: List<Int>): PExpr|None

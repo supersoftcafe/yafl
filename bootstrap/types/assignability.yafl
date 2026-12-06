@@ -107,8 +107,7 @@ fun assignableFrom(r: Resolver, left: Spec, right: Spec): Tri
     if !contains(expected.scName, "@")
       ret None # left not resolved yet
     ret match(right)
-      (supplied: SClass) =>
-          expected.scName == supplied.scName ? _argsInvariant(r, expected.scParams, supplied.scParams)
+      (supplied: SClass) => expected.scName == supplied.scName ? _argsInvariant(r, expected.scParams, supplied.scParams)
           : inherits(supplied)
       () => false
 
@@ -116,8 +115,7 @@ fun assignableFrom(r: Resolver, left: Spec, right: Spec): Tri
   # path a prefix of the right's.
   fun enumeration(expected: SEnum): Tri
     ret match(right)
-      (supplied: SEnum) =>
-          !contains(expected.seRoot, "@") || !contains(supplied.seRoot, "@") ? None
+      (supplied: SEnum) => !contains(expected.seRoot, "@") || !contains(supplied.seRoot, "@") ? None
           : supplied.seRoot != expected.seRoot ? false
           : !descendsFrom(supplied, expected) ? false
           : _argsInvariant(r, expected.seParams, supplied.seParams)
@@ -146,8 +144,8 @@ fun assignableFrom(r: Resolver, left: Spec, right: Spec): Tri
 
     ret match(right)
       (:SNamed) => None # not resolved yet
-      (supplied: SCallable) => verdict(
-          equivalent(expected.scResult, supplied.scResult), assignableFrom(r, supplied.scParams2, expected.scParams2))
+      (supplied: SCallable) => verdict(equivalent(expected.scResult, supplied.scResult),
+          assignableFrom(r, supplied.scParams2, expected.scParams2))
       () => false
 
   # A left that names a type resolves its own name and delegates to the
@@ -189,8 +187,7 @@ fun assignableFrom(r: Resolver, left: Spec, right: Spec): Tri
 fun [tail] _argsInvariant(r: Resolver, lefts: List<Spec>, rights: List<Spec>): Tri
   ret match(head(lefts), head(rights))
     (l: Spec, rt: Spec) => _argPairSame(r, l, rt)
-        |> (same) =>
-            same == 1 ? _argsInvariant(r, dropOne(lefts), dropOne(rights))
+        |> (same) => same == 1 ? _argsInvariant(r, dropOne(lefts), dropOne(rights))
             : same == 0 && _argsRestUnknown(r, dropOne(lefts), dropOne(rights))
     (:Spec, :None) => None
     () => isEmpty(rights) || None # arity mismatch here is convergence noise
@@ -217,9 +214,7 @@ fun _argPairSame(r: Resolver, a: Spec, b: Spec): Int
   if _specUnresolved(a) || _specUnresolved(b)
     ret 0
   ret match(assignableFrom(r, a, b))
-    (forward: Bool) =>
-        !forward ? -1
-        : match(assignableFrom(r, b, a))
+    (forward: Bool) => !forward ? -1 : match(assignableFrom(r, b, a))
           (backward: Bool) => backward ? 1 : -1
           () => 0
     () => 0
@@ -272,13 +267,11 @@ fun _tupleFrom(r: Resolver, left: STuple, right: Spec): Tri
       let result = assignableEq(r, pair.entry.seType, entryAt(supplied.stEntries, pair.slot))
       let isFalse = triFalse(result)
       let structural = isFalse && !(pair.entry.seType is SGeneric)
-      ret _Tally(
-          acc.structural || structural, acc.anyUndecided || !triTrue(result) && !structural, acc.allFalse && isFalse,
-          acc.count + 1)
+      ret _Tally(acc.structural || structural, acc.anyUndecided || !triTrue(result) && !structural,
+          acc.allFalse && isFalse, acc.count + 1)
 
     # A binding below 0 is a field filled by its default.
-    let pairs = zipFold(
-        left.stEntries, binding, List<(entry: SEntry, slot: Int)>(),
+    let pairs = zipFold(left.stEntries, binding, List<(entry: SEntry, slot: Int)>(),
         (acc, entry, slot) => slot < 0 ? acc : append(acc, (entry = entry, slot = slot)))
     let total = fold(pairs, _Tally(false, false, true, 0), tally)
     ret total.structural ? false : total.count > 0 && total.allFalse ? false : total.anyUndecided ? None : true

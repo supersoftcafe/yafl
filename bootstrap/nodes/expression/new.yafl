@@ -34,8 +34,7 @@ fun compileNew(nw: PeNew, r: Resolver, expected: Spec|None): ExprOut
       (o: Spec) => None
   let ty = compileSpec(nw.newType, r)
   let arg = compileExpr(nw.newParam, r, paramsTuple(ty.soSpec))
-  ret with arg(
-      eoExpr = converted(with nw(newType = ty.soSpec, newParam = arg.eoExpr), expected, r),
+  ret with arg(eoExpr = converted(with nw(newType = ty.soSpec, newParam = arg.eoExpr), expected, r),
       eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
 
 fun checkNew(nw: PeNew, r: Resolver): Set<PErr>
@@ -53,19 +52,17 @@ fun checkNew(nw: PeNew, r: Resolver): Set<PErr>
 fun compileNewEnum(ne: PeNewEnum, r: Resolver, expected: Spec|None): ExprOut
   fun fieldsOfLeaf(root: PsEnum): List<PStmt>
     ret match(asEnumVariant(root.eSpec))
-      (sp: SEnum) if contains(sp.seAllLeaves, ne.leafName) => forceNth(
-          collectLeafFieldSets(root, List()), indexOfString(sp.seAllLeaves, ne.leafName))
+      (sp: SEnum) if contains(sp.seAllLeaves, ne.leafName) => forceNth(collectLeafFieldSets(root, List()),
+          indexOfString(sp.seAllLeaves, ne.leafName))
       () => List()
   let leafFields = match(soleItem(findType(r, ne.rootName)))
     (f: Found) => match(f.fStmt)
       (root: PsEnum) => fieldsOfLeaf(root)
       (o: PStmt) => List<PStmt>()
     () => List<PStmt>()
-  let out = fold(
-      ne.fieldArgs, (args = List<PFieldArg>(), globals = List<PStmt>(), hints = noHints()),
+  let out = fold(ne.fieldArgs, (args = List<PFieldArg>(), globals = List<PStmt>(), hints = noHints()),
       (st, fa) => compileExpr(fa.faValue, r, letTypeOf(letNamed(leafFields, fa.faName)))
-          |> (o) => (
-              args = append(st.args, with fa(faValue = o.eoExpr)), globals = concat(st.globals, o.eoGlobals),
+          |> (o) => (args = append(st.args, with fa(faValue = o.eoExpr)), globals = concat(st.globals, o.eoGlobals),
               hints = mergeHints(st.hints, o.eoHints)))
   ret ExprOut(converted(with ne(fieldArgs = out.args), expected, r), out.globals, out.hints)
 
@@ -92,11 +89,9 @@ fun genNew(nw: PeNew, r: Resolver, pinned: Bool): GBundle
       ret _fieldMoveOp(field, ctype.scName, resultVar, paramsVar, index, r)
 
     fun plain(): GBundle
-      let start = arrayOf<Op>(
-          OpMove(Dict(), paramsVar, mustResult(paramsBundle), false),
+      let start = arrayOf<Op>(OpMove(Dict(), paramsVar, mustResult(paramsBundle), false),
           OpNewObject(Dict(), ctype.scName, resultVar, None, pinned))
-      let ops = fold(
-          classFields(cs), (ops = start, index = 0),
+      let ops = fold(classFields(cs), (ops = start, index = 0),
           (st, field) => (ops = push<Op>(st.ops, fieldMove(field, st.index)), index = st.index + 1)).ops
       ret bundleJoin(paramsBundle, bundleFull(listOf(paramsVar, resultVar), ops, resultVar))
 
@@ -150,30 +145,23 @@ fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, param
     # Born PINNED, held to the end of the loop: initFn may suspend and park the
     # half-built array in a heap state object, where compaction could move it
     # under the resumed loop (see pyast/expression/new.py).
-    let allocate = arrayOf<Op>(
-        OpMove(Dict(), paramsVar, paramsValue, false), OpMove(Dict(), sizeVar, size, false),
+    let allocate = arrayOf<Op>(OpMove(Dict(), paramsVar, paramsValue, false), OpMove(Dict(), sizeVar, size, false),
         OpNewObject(Dict(), cname, resultVar, sizeVar, true))
-    let scalars = fold(
-        params, (ops = allocate, index = 0),
-        (st, p) => (
-            ops = st.index == arrIdx ? st.ops
-                : push<Op>(st.ops, _fieldMoveOp(p, cname, resultVar, paramsVar, st.index, r)),
-            index = st.index + 1)).ops
-    let enter = arrayOf<Op>(
-        OpLabel(Dict(), "fillentry"), OpLabel(Dict(), "fillhead"),
+    let scalars = fold(params, (ops = allocate, index = 0),
+        (st, p) => (ops = st.index == arrIdx ? st.ops
+            : push<Op>(st.ops, _fieldMoveOp(p, cname, resultVar, paramsVar, st.index, r)), index = st.index + 1)).ops
+    let enter = arrayOf<Op>(OpLabel(Dict(), "fillentry"), OpLabel(Dict(), "fillhead"),
         OpPhi(Dict(), iVar, listOf(OpPhiSource("fillentry", RpInteger(0, 32)), OpPhiSource("fillback", iNext))))
-    let test = arrayOf<Op>(
-        OpJumpIf(Dict(), "fillbody", int32Op("int32_test_lt", iVar, length2, CgInt(8)), false),
+    let test = arrayOf<Op>(OpJumpIf(Dict(), "fillbody", int32Op("int32_test_lt", iVar, length2, CgInt(8)), false),
         OpJump(Dict(), "fillend"), OpLabel(Dict(), "fillbody"))
     # The element store is NOT fresh: initFn runs safe points between the
     # allocation and the store (see pyast/expression/new.py).
-    let body = arrayOf<Op>(
-        OpCall(Dict(), param(arrIdx), RpNewStruct(listOf(RpNamedValue("_0", iVar))), elemVar, false, false, None),
+    let body = arrayOf<Op>(OpCall(Dict(), param(arrIdx), RpNewStruct(listOf(RpNamedValue("_0", iVar))), elemVar, false,
+        false, None),
         OpMove(Dict(), RpObjectField(elemCtype, resultVar, cname, "array", iVar, false, true), elemVar, false),
         OpMove(Dict(), iNext, int32Op("int32_add", iVar, RpInteger(1, 32), CgInt(32)), false))
     let unpin = RpRuntimeInvoke("object_unpin", RpNewStruct(listOf(RpNamedValue("o", resultVar))), CgDataPointer(false))
-    let leave = arrayOf<Op>(
-        OpLabel(Dict(), "fillback"), OpJump(Dict(), "fillhead"), OpLabel(Dict(), "fillend"),
+    let leave = arrayOf<Op>(OpLabel(Dict(), "fillback"), OpJump(Dict(), "fillhead"), OpLabel(Dict(), "fillend"),
         OpMove(Dict(), unpinVar, unpin, true))
     let ops = scalars
         |> (o) => pushAll<Op>(o, enter)

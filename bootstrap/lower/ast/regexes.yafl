@@ -30,11 +30,9 @@ import Bootstrap::Types::CheckTypes
 # that layer, so a layer never changes because another one did (#26).
 fun fixGlobalRegexes(layers: List<List<PStmt>>,
     libraries: List<String|None>): (layers: List<List<PStmt>>, errors: Set<PErr>)
-  let results = zipFold(
-      layers, libraries, List<(layer: List<PStmt>, errors: Set<PErr>)>(),
+  let results = zipFold(layers, libraries, List<(layer: List<PStmt>, errors: Set<PErr>)>(),
       (acc, layer, library) => append(acc, _rxLayer(layer, library)))
-  ret (
-      layers = map(results, (result) => result.layer),
+  ret (layers = map(results, (result) => result.layer),
       errors = fold(results, Set<PErr>(), (acc, result) => union(acc, result.errors)))
 
 fun _rxLayer(layer: List<PStmt>, library: String|None): (layer: List<PStmt>, errors: Set<PErr>)
@@ -73,9 +71,8 @@ fun _rxLayer(layer: List<PStmt>, library: String|None): (layer: List<PStmt>, err
     let line = lineOf(index)
     let argument = PTupEnt("", false, PeStr(line, pattern), inventedAt(line))
     let value = PeCall(line, PeName(line, "System::Regex", List(), None), PeTuple(line, listOf(argument)), None)
-    ret PsLet(
-        line, named(index), List(), List(), SNamed(line, "System::Regex", List()), value, "", List(), inventedAt(line),
-        false, List<PStmt>())
+    ret PsLet(line, named(index), List(), List(), SNamed(line, "System::Regex", List()), value, "", List(),
+        inventedAt(line), false, List<PStmt>())
 
   fun replaced(expression: PExpr): PExpr|None
     ret match(expression)
@@ -86,8 +83,7 @@ fun _rxLayer(layer: List<PStmt>, library: String|None): (layer: List<PStmt>, err
   let errors = fold(patterns, Set<PErr>(), invalid)
   if isEmpty(patterns) || !isEmpty(errors)
     ret (layer = layer, errors = errors)
-  let globals = fold(
-      patterns, (globals = List<PStmt>(), index = 0),
+  let globals = fold(patterns, (globals = List<PStmt>(), index = 0),
       (acc, pattern) => (globals = append(acc.globals, created(pattern, acc.index)), index = acc.index + 1)).globals
   ret (layer = concat(globals, rwStmts(layer, rwOnExpr(replaced))), errors = Set<PErr>())
 
@@ -122,8 +118,7 @@ fun [tail] _scan(pattern: String, at: Int, depth: Int, quantifiable: Bool): Stri
     ret _characterClass(pattern, at, depth)
   if character == '('
     ret startsWith(slice(pattern, at, length(pattern)), "(?:") ? _scan(pattern, at + 3, depth + 1, false)
-        : startsWith(
-            slice(pattern, at, length(pattern)),
+        : startsWith(slice(pattern, at, length(pattern)),
             "(?") ? $"unsupported group flavour at {_position(pattern, at)} (only capturing `(` and `(?:` exist)"
         : _scan(pattern, at + 1, depth + 1, false)
   if character == ')'
@@ -163,8 +158,7 @@ fun _characterClass(pattern: String, at: Int, depth: Int): String|None
   let bodyStart = afterCaret < length(pattern) && byteAt(pattern, afterCaret) == ']' ? afterCaret + 1 : afterCaret
   ret match(_classEnd(pattern, bodyStart))
     (why: String) => why
-    (end: Int) =>
-        end >= length(pattern) ? $"unclosed character class starting at {_position(pattern, at)}"
+    (end: Int) => end >= length(pattern) ? $"unclosed character class starting at {_position(pattern, at)}"
         : end == at + 1
             || byteAt(pattern, at + 1) == '^' && end == at + 2 ? $"empty character class at {_position(pattern, at)}"
         : _scan(pattern, end + 1, depth, true)

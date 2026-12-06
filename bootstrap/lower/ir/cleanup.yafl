@@ -56,14 +56,13 @@ fun _withoutUnusedLocals(function: CgFunction): CgFunction
         |> (reads) => fold(values(op.opSavedVars), reads, addLocal)
         |> (saved) => fold(targets(op), saved, addLocal)
 
-  let used = fold(
-      function.fnOps,
+  let used = fold(function.fnOps,
       fold(structFieldsOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName)),
       mentioned)
   let declared = structFieldsOrEmpty(function.fnStackVars)
   ret all(declared, (field) => contains(used, field.fieldName)) ? function
-      : with function(
-          fnOps = function.fnOps, fnStackVars = CgStruct(filter(declared, (field) => contains(used, field.fieldName))))
+      : with function(fnOps = function.fnOps,
+          fnStackVars = CgStruct(filter(declared, (field) => contains(used, field.fieldName))))
 
 
 # ══ the chain's own transforms ══════════════════════════════════════════════
@@ -93,12 +92,9 @@ fun _simplifyControlFlow(function: CgFunction): CgFunction
   # Remove labels that no jump targets any more.
   let ops = fixpoint(function.fnOps)
   let referenced = fold(ops, Set<String>(), (labels, op) => fold(branchTargets(op), labels, add))
-  ret with function(
-      fnOps = filter(
-          ops,
-          (op) => match(op)
-            (label: OpLabel) => contains(referenced, label.labelName)
-            () => true))
+  ret with function(fnOps = filter(ops, (op) => match(op)
+    (label: OpLabel) => contains(referenced, label.labelName)
+    () => true))
 
 
 # ── fold_struct_fields ───────────────────────────────────────────────────────
@@ -111,12 +107,10 @@ fun _foldStructFields(function: CgFunction): CgFunction
       (found: RpNamedValue) => found.value
       () => whole
 
-  ret functionReplaceParams(
-      function,
-      (param) => match(param)
-        (read: RpStructField(structVal = struct: RpNewStruct)) => named(struct.values, read.field, param)
-        (read: RpStructField(structVal = struct: RpNewStructTyped)) => named(struct.values, read.field, param)
-        () => param)
+  ret functionReplaceParams(function, (param) => match(param)
+    (read: RpStructField(structVal = struct: RpNewStruct)) => named(struct.values, read.field, param)
+    (read: RpStructField(structVal = struct: RpNewStructTyped)) => named(struct.values, read.field, param)
+    () => param)
 
 
 # ── copy_propagate ───────────────────────────────────────────────────────────
@@ -136,10 +130,9 @@ fun _copyPropagate(function: CgFunction): CgFunction
       (_, local: RpStackVar) => with writes(real = bumpCount(writes.real, local.name))
       () => writes
 
-  let parameters = fold(
-      structFieldsOrEmpty(function.fnParams), Set<String>(), (names, field) => add(names, field.fieldName))
-  let writes = fold(
-      function.fnOps, _Writes(Dict(), Set()),
+  let parameters = fold(structFieldsOrEmpty(function.fnParams), Set<String>(),
+      (names, field) => add(names, field.fieldName))
+  let writes = fold(function.fnOps, _Writes(Dict(), Set()),
       (acc, op) => fold(opGetLiveVars(op).writes, acc, (inner, written) => counted(inner, written, op)))
   # GC-safe locals always hold a valid (possibly null) pointer at entry.
   let gcSafe = union(parameters, writes.zeroInit)
@@ -152,11 +145,9 @@ fun _copyPropagate(function: CgFunction): CgFunction
     ret put(aliases, target, source)
 
   # Eliminated local → the local it copies, unresolved.
-  let aliases = fold(
-      function.fnOps, Dict<String, RpStackVar>(),
-      (acc, op) => match(op)
-        (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) => aliased(acc, target.name, source)
-        () => acc)
+  let aliases = fold(function.fnOps, Dict<String, RpStackVar>(), (acc, op) => match(op)
+    (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) => aliased(acc, target.name, source)
+    () => acc)
 
   # Chains resolve to their end: a → b → c becomes a → c.
   fun [tail] resolved(local: RpStackVar, seen: Set<String>): RpStackVar
@@ -169,22 +160,17 @@ fun _copyPropagate(function: CgFunction): CgFunction
   if isEmpty(aliases)
     ret function
   let eliminated = keys(aliases)
-  let renames = fold(
-      eliminated, Dict<String, String>(),
-      (acc, name) => match(get(aliases, name))
-        (source: RpStackVar) => put(acc, name, resolved(source, Set()).name)
-        () => acc)
+  let renames = fold(eliminated, Dict<String, String>(), (acc, name) => match(get(aliases, name))
+    (source: RpStackVar) => put(acc, name, resolved(source, Set()).name)
+    () => acc)
   # The target is checked BEFORE renaming: a write to an eliminated local
   # (null-init or the copy itself) drops entirely.
-  let ops = fold(
-      function.fnOps, Array<Op>(),
-      (acc, op) => match(op)
-        (:OpMove(moveTarget = target: RpStackVar)) if contains(eliminated, target.name) => acc
-        () => push(acc, opRenameVars(op, renames)))
-  ret with function(
-      fnOps = ops,
-      fnStackVars = CgStruct(
-          filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(eliminated, field.fieldName))))
+  let ops = fold(function.fnOps, Array<Op>(), (acc, op) => match(op)
+    (:OpMove(moveTarget = target: RpStackVar)) if contains(eliminated, target.name) => acc
+    () => push(acc, opRenameVars(op, renames)))
+  ret with function(fnOps = ops,
+      fnStackVars = CgStruct(filter(structFieldsOrEmpty(function.fnStackVars),
+          (field) => !contains(eliminated, field.fieldName))))
 
 
 # ── eliminate_common_subexpressions ─────────────────────────────────────────
@@ -200,23 +186,18 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
   # Locals written more than once are not SSA-stable: aliasing another local
   # to one would break when it is overwritten, and expressions that depend on
   # one are not cached either.
-  let multiWrite = fold(
-      function.fnOps, Dict<String, Int>(),
-      (counts, op) => fold(
-          opGetLiveVars(op).writes, counts,
-          (acc, written) => match(written)
-            (local: RpStackVar) => bumpCount(acc, local.name)
-            () => acc))
+  let multiWrite = fold(function.fnOps, Dict<String, Int>(),
+      (counts, op) => fold(opGetLiveVars(op).writes, counts, (acc, written) => match(written)
+        (local: RpStackVar) => bumpCount(acc, local.name)
+        () => acc))
       |> (counts) => filter(keys(counts), (name) => countOf(counts, name) > 1)
 
   fun eligible(param: RParam): Bool
     ret match(param)
       (:RpStackVar|RpGlobalVar|RpGlobalFunction) => false
-      () => !test(
-          param,
-          (inner) => match(inner)
-            (local: RpStackVar) => contains(multiWrite, local.name)
-            () => false)
+      () => !test(param, (inner) => match(inner)
+        (local: RpStackVar) => contains(multiWrite, local.name)
+        () => false)
 
   # A call, heap allocation, or heap field write may mutate object state:
   # every cached expression that READS memory goes — StructField as well as
@@ -225,8 +206,8 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
   # is stale the moment the slot is rewritten. Pure computations over plain
   # values remain valid.
   fun invalidated(available: List<_Available>): List<_Available>
-    ret filter(
-        available, (entry) => !test(entry.expression, (inner) => inner is RpStructField|RpObjectField|RpArrayElement))
+    ret filter(available,
+        (entry) => !test(entry.expression, (inner) => inner is RpStructField|RpObjectField|RpArrayElement))
 
   # A duplicate computation aliases this single-write local to the one that
   # already holds the value, and is not emitted.
@@ -234,11 +215,10 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
     let cacheable = eligible(move.moveSource) && !contains(multiWrite, target.name)
     let holder = cacheable ? firstWhere(acc.available, (entry) => eqRParam(entry.expression, move.moveSource)) : None
     ret match(holder)
-      (found: _Available) => with acc(
-          renames = put(acc.renames, target.name, found.holder.name), eliminated = add(acc.eliminated, target.name))
-      () => with acc(
-          available = cacheable ? prepend(_Available(move.moveSource, target), acc.available) : acc.available,
-          ops = push<Op>(acc.ops, move))
+      (found: _Available) => with acc(renames = put(acc.renames, target.name, found.holder.name),
+          eliminated = add(acc.eliminated, target.name))
+      () => with acc(available = cacheable ? prepend(_Available(move.moveSource, target), acc.available)
+          : acc.available, ops = push<Op>(acc.ops, move))
 
   # A Label is a basic-block boundary: expressions valid above may not hold
   # on every path to it. Renames stay valid: each eliminated local is
@@ -249,14 +229,13 @@ fun _eliminateCommonSubexpressions(function: CgFunction): CgFunction
       (:OpLabel) => with acc(available = List(), ops = push(acc.ops, op))
       (move: OpMove(moveTarget = target: RpStackVar)) => moved(acc, move, target)
       (:OpCall|OpNewObject) => with acc(available = invalidated(acc.available), ops = push(acc.ops, op))
-      (:OpMove(moveTarget = :RpObjectField)) => with acc(
-          available = invalidated(acc.available), ops = push(acc.ops, op))
+      (:OpMove(moveTarget = :RpObjectField)) => with acc(available = invalidated(acc.available),
+          ops = push(acc.ops, op))
       () => with acc(ops = push(acc.ops, op))
 
   let result = fold(function.fnOps, _Cse(Dict(), List(), Set(), Array<Op>()), step)
   if isEmpty(result.eliminated)
     ret function
-  ret with function(
-      fnOps = result.ops,
-      fnStackVars = CgStruct(
-          filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(result.eliminated, field.fieldName))))
+  ret with function(fnOps = result.ops,
+      fnStackVars = CgStruct(filter(structFieldsOrEmpty(function.fnStackVars),
+          (field) => !contains(result.eliminated, field.fieldName))))

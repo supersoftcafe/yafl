@@ -60,8 +60,8 @@ fun compileBuiltinOp(op: PeBuiltinOp, r: Resolver, expected: Spec|None): ExprOut
   fun folded(): PExpr|None
     let name = _builtinOpName(out.opName)
     ret match(out.opType, out.opParams)
-      (t: SBuiltin, tp: PeTuple) if t.sbName == "bool" && foldable(name) && exactly(tp.exprs, 2) => operands(
-          name, tp.exprs)
+      (t: SBuiltin, tp: PeTuple) if t.sbName == "bool" && foldable(name) && exactly(tp.exprs, 2) => operands(name,
+          tp.exprs)
       (t, p) => None
 
   let globals = concat(params.eoGlobals, ty.soGlobals)
@@ -83,8 +83,8 @@ fun checkBuiltinOp(op: PeBuiltinOp, r: Resolver): Set<PErr>
 
   fun operand(errs: Set<PErr>, en: PTupEnt): Set<PErr>
     ret match(exprType(en.tupValue, r))
-      (got: Spec) if triFalse(assignableEq(r, SBuiltin(op.peLine, "str"), got)) => add(
-          errs, PErr(en.tupValue.peLine, message(en.tupValue, got)))
+      (got: Spec) if triFalse(assignableEq(r, SBuiltin(op.peLine, "str"), got)) => add(errs,
+          PErr(en.tupValue.peLine, message(en.tupValue, got)))
       (got) => errs
 
   fun concatErrs(): Set<PErr>
@@ -106,8 +106,7 @@ fun compilePinSet(ps: PePinSet, r: Resolver, expected: Spec|None): ExprOut
   let target = compileExpr(ps.psTarget, r, None)
   let value = compileExpr(ps.psValue, r, exprType(target.eoExpr, r))
   let out = with ps(psSubject = subject.eoExpr, psTarget = target.eoExpr, psValue = value.eoExpr)
-  ret ExprOut(
-      converted(out, expected, r), concat(subject.eoGlobals, concat(target.eoGlobals, value.eoGlobals)),
+  ret ExprOut(converted(out, expected, r), concat(subject.eoGlobals, concat(target.eoGlobals, value.eoGlobals)),
       mergeHints(subject.eoHints, mergeHints(target.eoHints, value.eoHints)))
 
 let _pinSetWhat: String = "'__builtin_pin_set__'"
@@ -146,8 +145,7 @@ fun checkPinSet(ps: PePinSet, r: Resolver): Set<PErr>
 
   fun heapErrs(d: PeDot): Set<PErr>
     ret match(exprType(ps.psTarget, r))
-      (ft: Spec) if !heapOrNone(ft) => oneErr(
-          ps.peLine,
+      (ft: Spec) if !heapOrNone(ft) => oneErr(ps.peLine,
           $"{_pinSetWhat} fills a field holding a heap object or None: '{d.member}' must be 'C|None', C a class always kept "
               + $"on the heap (an interface, or a class that is [pinnable], [mutable] or [foreign], implements an interface, "
               + $"or has more than {maxFlatStructFields} fields)")
@@ -155,8 +153,8 @@ fun checkPinSet(ps: PePinSet, r: Resolver): Set<PErr>
 
   fun valueErrs(): Set<PErr>
     ret match(exprType(ps.psTarget, r), exprType(ps.psValue, r))
-      (ft: Spec, vt: Spec) if triFalse(assignableEq(r, ft, vt)) => oneErr(
-          ps.peLine, "Incorrect type assigned to the field")
+      (ft: Spec, vt: Spec) if triFalse(assignableEq(r, ft, vt)) => oneErr(ps.peLine,
+          "Incorrect type assigned to the field")
       (ft, vt) => noErrs()
 
   fun written(d: PeDot): Set<PErr>
@@ -169,8 +167,8 @@ fun checkPinSet(ps: PePinSet, r: Resolver): Set<PErr>
       (d: PeDot) => written(d)
       () => oneErr(ps.peLine, $"{_pinSetWhat} takes (obj, obj.field, value): a name, then a field of it")
 
-  let operands = union(
-      checkExpr(ps.psSubject, r, None), union(checkExpr(ps.psTarget, r, None), checkExpr(ps.psValue, r, None)))
+  let operands = union(checkExpr(ps.psSubject, r, None),
+      union(checkExpr(ps.psTarget, r, None), checkExpr(ps.psValue, r, None)))
   ret union(operands, fieldErrs())
 
 
@@ -247,10 +245,8 @@ fun genPinSet(ps: PePinSet, r: Resolver): GBundle
     let object2 = genExpr(ps.psSubject, r) |> (b) => withPrefix(b, "psobj")
     let value = genExprTo(ps.psValue, r, fieldType) |> (b) => withPrefix(b, "psval")
     let old = RpStackVar(specGenerateOpt(fieldType, r), "psold")
-    let args = RpNewStruct(
-        listOf(
-            RpNamedValue("o", mustResult(object2)), RpNamedValue("offset", RpFieldOffset(cs.cName, d.member)),
-            RpNamedValue("v", mustResult(value))))
+    let args = RpNewStruct(listOf(RpNamedValue("o", mustResult(object2)),
+        RpNamedValue("offset", RpFieldOffset(cs.cName, d.member)), RpNamedValue("v", mustResult(value))))
     let call = OpMove(Dict(), old, RpRuntimeInvoke("object_pin_set", args, CgDataPointer(false)), true)
     ret bundleJoin(object2, value)
         |> (operands) => bundleJoin(operands, bundleFull(listOf(old), arrayOf<Op>(call), old))

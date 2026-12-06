@@ -63,11 +63,10 @@ fun _patternErrors(p: PPattern, r: Resolver): Set<PErr>
     ret match(p.patType, p.patValueType)
       (pt: Spec, vt: Spec) =>
           !canMatch(pt, vt, r) ? oneErr(p.patLine, "this pattern's type can never match the value here")
-          : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt)) ? oneErr(
-              p.patLine,
+          : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt)) ? oneErr(p.patLine,
               "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all")
-          : indistinguishable(pt, vt, r) ? oneErr(
-              p.patLine, "a union holding two foreign classes cannot tell them apart")
+          : indistinguishable(pt, vt, r) ? oneErr(p.patLine,
+              "a union holding two foreign classes cannot tell them apart")
           : noErrs()
       () => noErrs()
 
@@ -103,20 +102,16 @@ fun _patternErrors(p: PPattern, r: Resolver): Set<PErr>
   fun rangeBoundErrs(rg: PvRange): Set<PErr>
     ret match(rg.rangeLo)
       (lo: PeInt) => match(rg.rangeHi)
-        (hi: PeInt) =>
-            lo.precision != hi.precision ? oneErr(rg.pvrLine, "range bounds must be the same integer type")
+        (hi: PeInt) => lo.precision != hi.precision ? oneErr(rg.pvrLine, "range bounds must be the same integer type")
             : lo.value > hi.value ? oneErr(rg.pvrLine, emptyRange(String(lo.value), String(hi.value)))
             : noErrs()
         (o: PExpr) => noErrs()
       (lo: PeFloat) => match(rg.rangeHi)
         # Precision 0 is the unsuffixed literal — it narrows to context.
-        (hi: PeFloat) =>
-            lo.fPrecision != 0 && hi.fPrecision != 0 && lo.fPrecision != hi.fPrecision ? oneErr(
-                rg.pvrLine, "range bounds must be the same float type")
-            : floatOf(lo.floatText) > floatOf(hi.floatText) ? oneErr(
-                rg.pvrLine,
-                emptyRange(
-                    Bootstrap::Ir::TypeDecl::floatRepr(floatOf(lo.floatText)),
+        (hi: PeFloat) => lo.fPrecision != 0 && hi.fPrecision != 0 && lo.fPrecision != hi.fPrecision ? oneErr(rg.pvrLine,
+            "range bounds must be the same float type")
+            : floatOf(lo.floatText) > floatOf(hi.floatText) ? oneErr(rg.pvrLine,
+                emptyRange(Bootstrap::Ir::TypeDecl::floatRepr(floatOf(lo.floatText)),
                     Bootstrap::Ir::TypeDecl::floatRepr(floatOf(hi.floatText))))
             : noErrs()
         (o: PExpr) => noErrs()
@@ -125,11 +120,9 @@ fun _patternErrors(p: PPattern, r: Resolver): Set<PErr>
   # The comparison is checked as the expression it is; a range of two numeric
   # literals is also checked for its bounds.
   fun valueErrors(p: PPattern, r: Resolver): Set<PErr>
-    let bounds = fold(
-        p.patValues, noErrs(),
-        (acc, v) => match(v)
-          (rg: PvRange) => union(acc, rangeBoundErrs(rg))
-          (o: PValue) => acc)
+    let bounds = fold(p.patValues, noErrs(), (acc, v) => match(v)
+      (rg: PvRange) => union(acc, rangeBoundErrs(rg))
+      (o: PValue) => acc)
     ret match(p.patTest)
       (test: PExpr) => union(bounds, checkExpr(test, ownBinding(p, r), None))
       () => bounds
@@ -147,26 +140,19 @@ fun _patternErrors(p: PPattern, r: Resolver): Set<PErr>
   fun fieldsErrors(p: PPattern, own: Spec, r: Resolver): Set<PErr>
     let holder = ownBinding(p, r)
     let hasOrder = fieldOrder(own, r) !is None
-    ret fold(
-        p.patFields, (seen = Set<String>(), errs = noErrs()), (st, f) => fieldErrorsStep(st, f, holder, hasOrder)).errs
+    ret fold(p.patFields, (seen = Set<String>(), errs = noErrs()),
+        (st, f) => fieldErrorsStep(st, f, holder, hasOrder)).errs
 
   fun fieldErrorsStep(st: (seen: Set<String>, errs: Set<PErr>), f: PField, holder: Resolver, hasOrder: Bool)
     ret match(f.fieldRead)
-      (read: PeDot) => (
-          seen = add(st.seen, read.member),
-          errs = union(
-              st.errs,
-              union(
-                  union(
-                      checkExpr(read, holder, None),
-                      contains(st.seen, read.member) ? oneErr(f.pfLine, "this field is already matched in this pattern")
-                          : noErrs()), _patternErrors(f.fieldPattern, holder))))
-      () => (
-          seen = st.seen,
-          errs = add(
-              st.errs,
-              PErr(
-                  f.pfLine,
+      (read: PeDot) => (seen = add(st.seen, read.member),
+          errs = union(st.errs,
+              union(union(checkExpr(read, holder, None),
+                  contains(st.seen, read.member) ? oneErr(f.pfLine, "this field is already matched in this pattern")
+                      : noErrs()), _patternErrors(f.fieldPattern, holder))))
+      () => (seen = st.seen,
+          errs = add(st.errs,
+              PErr(f.pfLine,
                   hasOrder ? "more positional entries than the type has fields" : "this value has no fields to match")))
 
   ret union(union(checkSpecOpt(p.patType, r), typeErrors(p, r)), union(valueErrors(p, r), fieldErrors(p, r)))
@@ -235,39 +221,34 @@ fun _emStep(st: GEmit, s: MatchStep, label: String, nextLabel: String): GEmit
     # which jumps to the join; any failing goes on to the next entry.
     fun emEntry(st: GEmit, e: Entry, label: String, k: Int, joinLabel: String): GEmit
       let miss = $"{label}_miss{k}"
-      ret _emOp1(
-          _emOp1(emEntryStages(st, e.enStages, 0, label, k, miss), OpJump(Dict(), joinLabel)), OpLabel(Dict(), miss))
+      ret _emOp1(_emOp1(emEntryStages(st, e.enStages, 0, label, k, miss), OpJump(Dict(), joinLabel)),
+          OpLabel(Dict(), miss))
 
     fun [tail] emEntryStages(st: GEmit, stages: List<List<RParam>>, n: Int, label: String, k: Int, miss: String): GEmit
       ret match(head(stages))
-        (guards: List<RParam>) => emEntryStages(
-            emEntryStage(st, guards, isEmpty(dropOne(stages)) ? hitLabel(label, k) : $"{label}_{k}_{n}", miss),
-            dropOne(stages), n + 1, label, k, miss)
+        (guards: List<RParam>) => emEntryStages(emEntryStage(st, guards,
+            isEmpty(dropOne(stages)) ? hitLabel(label, k) : $"{label}_{k}_{n}", miss), dropOne(stages), n + 1, label, k,
+            miss)
         () => st
 
     fun emEntryStage(st: GEmit, guards: List<RParam>, passed: String, miss: String): GEmit
-      ret _emOp1(
-          _emOp1(fold(guards, st, (acc, g) => _emOp1(acc, OpJumpIf(Dict(), passed, g, false))), OpJump(Dict(), miss)),
-          OpLabel(Dict(), passed))
+      ret _emOp1(_emOp1(fold(guards, st, (acc, g) => _emOp1(acc, OpJumpIf(Dict(), passed, g, false))),
+          OpJump(Dict(), miss)), OpLabel(Dict(), passed))
 
     fun entrySources(es: List<Entry>, label: String): List<OpPhiSource>
-      ret fold(
-          es, (k = 0, acc = List<OpPhiSource>()),
+      ret fold(es, (k = 0, acc = List<OpPhiSource>()),
           (st, e) => (k = st.k + 1, acc = append(st.acc, OpPhiSource(hitLabel(label, st.k), e.enValue)))).acc
 
     fun hitLabel(label: String, k: Int): String
       ret $"{label}_hit{k}"
 
     let joinLabel = $"{label}_join"
-    let entered = fold(
-        bs.bsEntries, (k = 0, st = st),
+    let entered = fold(bs.bsEntries, (k = 0, st = st),
         (acc, e) => (k = acc.k + 1, st = emEntry(acc.st, e, label, acc.k, joinLabel))).st
     let joined = _emOp1(_emOp1(entered, OpJump(Dict(), nextLabel)), OpLabel(Dict(), joinLabel))
     ret match(bs.bsTarget)
-      (target: RParam) => _emAdd(
-          joined,
-          GBundle(
-              listOf(target), arrayOf<Op>(OpPhi(Dict(), target, entrySources(bs.bsEntries, label))), None, List(),
+      (target: RParam) => _emAdd(joined,
+          GBundle(listOf(target), arrayOf<Op>(OpPhi(Dict(), target, entrySources(bs.bsEntries, label))), None, List(),
               List()))
       () => joined
 
@@ -311,8 +292,7 @@ fun _emArm(st0: GEmit, resultType: Spec|None, arm: PArm, steps: List<MatchStep>,
       () => added
     ret bundleBottom(generated) ? exited : _emOp1(exited, OpJump(Dict(), _matchEndLabel))
 
-  let stepped = fold(
-      steps, (n = 0, st = with st0(geCounter = idx + 1)),
+  let stepped = fold(steps, (n = 0, st = with st0(geCounter = idx + 1)),
       (acc, s) => (n = acc.n + 1, st = _emStep(acc.st, s, $"match_step_{idx}_{acc.n}", nextLabel))).st
   let bound = match(bindings)
     (b: GBundle) => _emAdd(stepped, withPrefix(b, prefix))
@@ -358,8 +338,7 @@ fun genMatch(mt: PeMatch, r: Resolver, expected: Spec|None): GBundle
       (value: RParam) => joined(value)
       () => bundleJoin(st.geBundle, bundleOp1(label))
 
-  let arms = fold(
-      mt.arms, (k = 0, em = _emAdd(_emptyEmit, subject)),
+  let arms = fold(mt.arms, (k = 0, em = _emAdd(_emptyEmit, subject)),
       (st: (k: Int, em: GEmit), a: PArm) => (k = st.k + 1, em = emitArm(st.em, a, st.k))).em
   # Past every arm is unreachable in a checked, exhaustive match, and an
   # explicit Abort: control must not reach the join with the result slot
@@ -392,8 +371,7 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
   fun bindSubject(boundType: Spec|None, bound: RParam): GBind|None
     ret match(boundType)
       (bt: Spec) if bindsName(p.patName) => patVar(bt)
-          |> (v) => GBind(
-              GBundle(listOf(v), arrayOf<Op>(OpMove(Dict(), v, bound, false)), None, List(), List()),
+          |> (v) => GBind(GBundle(listOf(v), arrayOf<Op>(OpMove(Dict(), v, bound, false)), None, List(), List()),
               bindingScopeAt(p, bt, r))
       () => None
 
@@ -410,10 +388,9 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
 
   fun typeTestOn(entries: List<Entry>, boundType: Spec): TypeTest
     ret match(head(entries))
-      (only: Entry) if isEmpty(dropOne(entries)) => TypeTest(
-          map(only.enStages, (guards) => TestStep(List(), guards)), bindSubject(boundType, only.enValue), None)
-      () => TypeTest(
-          listOf(BranchStep(entries, bindsName(p.patName) ? patVar(boundType) : None)), None,
+      (only: Entry) if isEmpty(dropOne(entries)) => TypeTest(map(only.enStages, (guards) => TestStep(List(), guards)),
+          bindSubject(boundType, only.enValue), None)
+      () => TypeTest(listOf(BranchStep(entries, bindsName(p.patName) ? patVar(boundType) : None)), None,
           bindingScopeAt(p, boundType, r))
 
   # The pattern's comparison, over its binding; nothing without one.
@@ -432,8 +409,8 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
 
   fun fieldStep(acc: PatSteps, f: PField, j: Int, holder: Resolver): PatSteps
     ret match(f.fieldRead, f.fieldPattern.patValueType)
-      (read: PExpr, vt: Spec) => fieldStepOn(
-          acc, f, withPrefix(genExpr(read, holder), $"{prefix}f{j}"), vt, holder, $"{prefix}f{j}_")
+      (read: PExpr, vt: Spec) => fieldStepOn(acc, f, withPrefix(genExpr(read, holder), $"{prefix}f{j}"), vt, holder,
+          $"{prefix}f{j}_")
       # unreachable: check() requires every field read
       () => with acc(psSteps = append(acc.psSteps, _neverStep))
 
@@ -444,18 +421,14 @@ fun _patternSteps(p: PPattern, value: RParam, valueType: Spec, r: Resolver, pref
   let typed = typeTest(isEnumOrUnion(valueType) ? classifyRepr(valueType, r) : None)
   let steps = typed.ttSteps
   if isEmpty(p.patFields) && p.patTest is None
-    ret PatSteps(
-        steps,
-        match(typed.ttBind)
-          (b: GBind) => listOf(b)
-          () => List<GBind>())
+    ret PatSteps(steps, match(typed.ttBind)
+      (b: GBind) => listOf(b)
+      () => List<GBind>())
   # The comparison and the fields read the pattern's own binding: bound here,
   # ahead of them, or already by the branch.
   ret match(typed.ttBind, typed.ttBranchScope)
-    (b: GBind, :None) => fieldSteps(
-        PatSteps(
-            concat(append(steps, TestStep(listOf(withPrefix(b.gbdBundle, prefix)), None)), testSteps(b.gbdResolver)),
-            List()), b.gbdResolver)
+    (b: GBind, :None) => fieldSteps(PatSteps(concat(append(steps,
+        TestStep(listOf(withPrefix(b.gbdBundle, prefix)), None)), testSteps(b.gbdResolver)), List()), b.gbdResolver)
     (:None, scope: Resolver) => fieldSteps(PatSteps(concat(steps, testSteps(scope)), List()), scope)
     # unreachable: a pattern with fields or a test is always named
     () => PatSteps(append(steps, _neverStep), List())

@@ -75,8 +75,8 @@ fun computeBreakers(statements: List<PStmt>): Set<String>
 fun _collectRoots(statements: List<PStmt>, wanted: (:String): Bool): (order: List<String>, roots: Set<String>)
   fun root(acc: (order: List<String>, roots: Set<String>), statement: PStmt): (order: List<String>, roots: Set<String>)
     ret match(statement)
-      (:PsEnum(eSpec = spec: SEnum)) if wanted(spec.seRoot) && !contains(acc.roots, spec.seRoot) => (
-          order = append(acc.order, spec.seRoot), roots = add(acc.roots, spec.seRoot))
+      (:PsEnum(eSpec = spec: SEnum)) if wanted(spec.seRoot) && !contains(acc.roots, spec.seRoot) =>
+          (order = append(acc.order, spec.seRoot), roots = add(acc.roots, spec.seRoot))
       () => acc
 
   ret fold(statements, (order = List<String>(), roots = Set<String>()), root)
@@ -88,10 +88,9 @@ fun _buildNameToRoot(roots: List<String>): Dict<String, String>
   fun claimed(names: Dict<String, String>, form: String, canonical: String): Dict<String, String>
     ret contains(names, form) ? names : put(names, form, canonical)
 
-  ret fold(
-      roots, Dict<String, String>(),
-      (names, canonical) => claimed(
-          claimed(names, simpleName(canonical), canonical), bareOfUnique(canonical), canonical))
+  ret fold(roots, Dict<String, String>(),
+      (names, canonical) => claimed(claimed(names, simpleName(canonical), canonical), bareOfUnique(canonical),
+          canonical))
 
 
 # ══ reachability ════════════════════════════════════════════════════════════
@@ -130,8 +129,8 @@ fun _collectReachableRoots(spec: Spec|None, acc: _Reached, nameToRoot: Dict<Stri
     (enumeration: SEnum) => with acc(roots = add(acc.roots, enumeration.seRoot))
     (tuple: STuple) => fold(tuple.stEntries, acc, entry)
     (combination: SCombination) => fold(combination.scTypes, acc, member)
-    (callable: SCallable) => _collectReachableRoots(
-        callable.scResult, _collectReachableRoots(callable.scParams2, acc, nameToRoot), nameToRoot)
+    (callable: SCallable) => _collectReachableRoots(callable.scResult,
+        _collectReachableRoots(callable.scParams2, acc, nameToRoot), nameToRoot)
     (reference: SNamed) => match(get(nameToRoot, reference.snName))
       (root: String) => with acc(roots = add(acc.roots, root))
       () => named(reference)
@@ -242,13 +241,11 @@ let _builtinPrims = Dict<String, _Prims>()
     |> (prims) => put(prims, "bool", _Prims(0, 0, 0, 0, 0, 0, 0, 1))
 
 fun _primsAdd(a: _Prims, b: _Prims): _Prims
-  ret _Prims(
-      a.ptr + b.ptr, a.code + b.code, a.i64 + b.i64, a.f64 + b.f64, a.i32 + b.i32, a.f32 + b.f32, a.i16 + b.i16,
+  ret _Prims(a.ptr + b.ptr, a.code + b.code, a.i64 + b.i64, a.f64 + b.f64, a.i32 + b.i32, a.f32 + b.f32, a.i16 + b.i16,
       a.i8 + b.i8)
 
 fun _primsMax(a: _Prims, b: _Prims): _Prims
-  ret _Prims(
-      max(a.ptr, b.ptr), max(a.code, b.code), max(a.i64, b.i64), max(a.f64, b.f64), max(a.i32, b.i32),
+  ret _Prims(max(a.ptr, b.ptr), max(a.code, b.code), max(a.i64, b.i64), max(a.f64, b.f64), max(a.i32, b.i32),
       max(a.f32, b.f32), max(a.i16, b.i16), max(a.i8, b.i8))
 
 fun _primsBytes(c: _Prims): Int
@@ -276,8 +273,8 @@ fun computeBoxedLeaves(statements: List<PStmt>, breakers: Set<String>): Set<Stri
   fun rootStatement(acc: Dict<String, PsEnum>, statement: PStmt): Dict<String, PsEnum>
     ret match(statement)
       (enumeration: PsEnum) => match(asEnumVariant(enumeration.eSpec))
-        (spec: SEnum) if enumIsRootStmt(enumeration) && !contains(acc, spec.seRoot) => put(
-            acc, spec.seRoot, enumeration)
+        (spec: SEnum) if enumIsRootStmt(enumeration) && !contains(acc, spec.seRoot) => put(acc, spec.seRoot,
+            enumeration)
         () => acc
       () => acc
 
@@ -289,11 +286,9 @@ fun computeBoxedLeaves(statements: List<PStmt>, breakers: Set<String>): Set<Stri
   let rootStatements = fold(statements, Dict<String, PsEnum>(), rootStatement)
   if isEmpty(rootStatements)
     ret Set()
-  let boxing = _Boxing(
-      breakers, rootStatements, _buildNameToRoot(_collectRoots(statements, (root) => true).order),
+  let boxing = _Boxing(breakers, rootStatements, _buildNameToRoot(_collectRoots(statements, (root) => true).order),
       fold(statements, Set<String>(), foreignClass))
-  ret fold(
-      sort(keys(rootStatements)), _Sizing(Dict(), Set()),
+  ret fold(sort(keys(rootStatements)), _Sizing(Dict(), Set()),
       (sizing, root) => _enumValuePrims(boxing, root, List(), sizing).sizing).boxed
 
 # What the width analysis reads: the breakers, the root statements, the name
@@ -380,8 +375,8 @@ fun _specPrims(boxing: _Boxing, spec: Spec|None, stack: List<String>, sizing: _S
     (builtin: SBuiltin) => (prims = get(_builtinPrims, builtin.sbName) ?? _pointer, sizing = sizing)
     (:SCallable) => (prims = _function, sizing = sizing)
     (tuple: STuple) => fold(tuple.stEntries, (prims = _zero, sizing = sizing), summed)
-    (combination: SCombination) if _collapsesToPointer(boxing, combination.scTypes) => (
-        prims = collapsed(combination.scTypes), sizing = sizing)
+    (combination: SCombination) if _collapsesToPointer(boxing, combination.scTypes) =>
+        (prims = collapsed(combination.scTypes), sizing = sizing)
     (combination: SCombination) => fold(combination.scTypes, (prims = _zero, sizing = sizing), widest)
         |> (pool) => (prims = _primsAdd(pool.prims, _tag), sizing = pool.sizing)
     (enumeration: SEnum) => _enumValuePrims(boxing, enumeration.seRoot, stack, sizing)
@@ -418,8 +413,7 @@ fun _rootPool(boxing: _Boxing, root: String, statement: PsEnum, spec: SEnum, sta
   fun leaf(acc: (prims: _Prims, sizing: _Sizing), name: String, fields: List<PStmt>): (prims: _Prims, sizing: _Sizing)
     let own = fold(fields, (prims = _zero, sizing = acc.sizing), field)
     ret _primsBytes(own.prims) > _maxValueStructBytes && boxable
-        ? (
-            prims = _primsMax(acc.prims, _pointer),
+        ? (prims = _primsMax(acc.prims, _pointer),
             sizing = with own.sizing(boxed = add(own.sizing.boxed, boxedLeafKey(root, name))))
         : (prims = _primsMax(acc.prims, own.prims), sizing = own.sizing)
 

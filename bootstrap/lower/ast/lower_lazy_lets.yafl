@@ -39,32 +39,28 @@ fun checkLazyForwardRefs(statements: List<PStmt>): Set<PErr>
       () => acc
 
   fun checkedBlock(errors: Set<PErr>, block: List<PStmt>): Set<PErr>
-    let declarations = fold(
-        block, (declarations = Dict<String, _Declaration>(), index = 0),
-        (acc, statement) => (
-            declarations = declared(acc.declarations, statement, acc.index), index = acc.index + 1)).declarations
+    let declarations = fold(block, (declarations = Dict<String, _Declaration>(), index = 0),
+        (acc, statement) => (declarations = declared(acc.declarations, statement, acc.index),
+            index = acc.index + 1)).declarations
 
     # One error per referenced name per lazy let, as Python's `seen`: the same
     # pair builds an identical PErr, which the Set holds once.
     fun referenced(acc: Set<PErr>, variable: PsLet, index: Int, expression: PExpr): Set<PErr>
       ret match(expression)
         (name: PeName) => match(get(declarations, name.refName))
-          (declaration: _Declaration) if declaration.index > index && !declaration.deferred => add(
-              acc,
-              PErr(
-                  variable.psLine,
+          (declaration: _Declaration) if declaration.index > index && !declaration.deferred => add(acc,
+              PErr(variable.psLine,
                   $"[lazy] let '{variable.lName}' forward-references non-lazy let '{name.refName}'. Mark '{name.refName}' as [lazy], or move its declaration before '{variable.lName}'."))
           () => acc
         () => acc
 
     fun checkedLet(acc: Set<PErr>, statement: PStmt, index: Int): Set<PErr>
       ret match(statement)
-        (variable: PsLet(lDefault = value: PExpr)) if isDeferredInit(variable) => foldExpr(
-            value, unchanged, (inner, expression) => referenced(inner, variable, index, expression), acc)
+        (variable: PsLet(lDefault = value: PExpr)) if isDeferredInit(variable) => foldExpr(value, unchanged,
+            (inner, expression) => referenced(inner, variable, index, expression), acc)
         () => acc
 
-    ret fold(
-        block, (errors = errors, index = 0),
+    ret fold(block, (errors = errors, index = 0),
         (acc, statement) => (errors = checkedLet(acc.errors, statement, acc.index), index = acc.index + 1)).errors
 
   fun blocks(acc: Set<PErr>, expression: PExpr): Set<PErr>
@@ -124,8 +120,8 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
   # inside are already PeLazy.
   fun wrapped(statement: PStmt): PStmt|None
     ret match(statement)
-      (variable: PsLet(lDefault = value: PExpr, lType = declared: Spec)) if isDeferredInit(variable) => with variable(
-          lDefault = thunk(variable.psLine, value, declared))
+      (variable: PsLet(lDefault = value: PExpr, lType = declared: Spec)) if isDeferredInit(variable) =>
+          with variable(lDefault = thunk(variable.psLine, value, declared))
       () => None
 
   if isEmpty(lazies)

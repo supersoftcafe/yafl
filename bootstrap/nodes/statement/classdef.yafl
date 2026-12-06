@@ -44,21 +44,17 @@ fun _classChecks(cls: PsClass, r: Resolver): Set<PErr>
     ret all(inherited, pure) ? errs : union(errs, oneErr(cls.psLine, "Must only inherit from pure interfaces"))
 
   fun finalParents(errs: Set<PErr>): Set<PErr>
-    ret fold(
-        inherited, errs,
-        (acc, found) => match(found.fcClass)
-          (parent: PsClass) if hasAttr(parent.cAttrs, "final") => add(
-              acc, PErr(cls.psLine, $"Cannot inherit from final class '{parent.cName}'"))
-          () => acc)
+    ret fold(inherited, errs, (acc, found) => match(found.fcClass)
+      (parent: PsClass) if hasAttr(parent.cAttrs, "final") => add(acc,
+          PErr(cls.psLine, $"Cannot inherit from final class '{parent.cName}'"))
+      () => acc)
 
   # `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be
   # instantiated with a linear type) but not on a concrete class: flow analysis
   # cannot trace a linear value stored in a generic class field.
   fun linearGenerics(errs: Set<PErr>): Set<PErr>
-    ret fold(
-        cls.cGens, errs,
-        (acc, gen) =>
-            !cls.cIsInterface && hasAttr(gen.genAttrs, "linear")
+    ret fold(cls.cGens, errs,
+        (acc, gen) => !cls.cIsInterface && hasAttr(gen.genAttrs, "linear")
             ? add(acc, PErr(cls.psLine, "[linear] type parameters are only supported on functions"))
             : acc)
 
@@ -79,8 +75,8 @@ fun _classChecks(cls: PsClass, r: Resolver): Set<PErr>
       |> (errs) => finalParents(errs)
       |> (errs) => union(errs, _fragileWarnings(cls, inherited, r))
       |> (errs) => union(errs, checkStmtKind(cls.cParams, scope, None))
-      |> (errs) => branchChecks(
-          withOwnerWheres(cls.cMembers, cls.cWheres), genScope(cls.cGens, cls.cWheres, RClassBody(r, cls)), None, errs)
+      |> (errs) => branchChecks(withOwnerWheres(cls.cMembers, cls.cWheres),
+          genScope(cls.cGens, cls.cWheres, RClassBody(r, cls)), None, errs)
       |> (errs) => union(errs, _arrayFieldErrors(cls))
       |> (errs) => union(errs, _capacityFieldErrors(cls))
       |> (errs) => union(errs, _foreignClassErrors(cls))
@@ -126,8 +122,7 @@ fun _foreignClassErrors(cls: PsClass): Set<PErr>
   if !hasAttr(cls.cAttrs, "final")
     ret oneErr(cls.psLine, "[foreign] classes must also be [final]")
   if !isEmpty(flattenParams(cls.cParams))
-    ret oneErr(
-        cls.psLine,
+    ret oneErr(cls.psLine,
         "[foreign] classes must have no parameters — instances are returned by foreign functions, not constructed directly")
   ret all(cls.cMembers, foreign) ? noErrs() : oneErr(cls.psLine, "[foreign] classes may only contain [foreign] methods")
 
@@ -194,11 +189,9 @@ fun _lengthFieldErrors(array: PsLet, fields: List<PStmt>): Set<PErr>
 fun _capacityFieldErrors(cls: PsClass): Set<PErr>
   let fields = classFields(cls)
   let arrays = arrayFieldsOf(fields, List())
-  let capacities = fold(
-      fields, List<PsLet>(),
-      (found, field) => match(field)
-        (binding: PsLet) if isCapacityField(binding) => append(found, binding)
-        () => found)
+  let capacities = fold(fields, List<PsLet>(), (found, field) => match(field)
+    (binding: PsLet) if isCapacityField(binding) => append(found, binding)
+    () => found)
 
   fun sizesLength(capacity: PsLet, array: PStmt): Bool
     ret match(array)
@@ -207,15 +200,14 @@ fun _capacityFieldErrors(cls: PsClass): Set<PErr>
 
   fun first(capacity: PsLet): Set<PErr>
     let shape = isEmpty(arrays) ? oneErr(capacity.psLine, "a [capacity] field needs an array field to size")
-        : any(arrays, (array) => sizesLength(capacity, array)) ? oneErr(
-            capacity.psLine, "the array's length field cannot be its [capacity] field")
+        : any(arrays, (array) => sizesLength(capacity, array)) ? oneErr(capacity.psLine,
+            "the array's length field cannot be its [capacity] field")
         : noErrs()
     ret _isInt32Field(capacity) ? shape
         : union(shape, oneErr(capacity.psLine, "a [capacity] field must be of type Int32"))
 
   ret match(head(capacities))
-    (capacity: PsLet) => fold(
-        dropOne(capacities), first(capacity),
+    (capacity: PsLet) => fold(dropOne(capacities), first(capacity),
         (errs, extra) => union(errs, oneErr(extra.psLine, "a class may have at most one [capacity] field")))
     () => noErrs()
 
@@ -238,25 +230,21 @@ fun _fragileWarnings(cls: PsClass, inherited: List<FoundClass>, r: Resolver): Se
       ret matchMemberName(slot.slotName, other.slotName)
           && triTrue(assignableEq(r, other.slotType, slot.slotType))
           && !contains(acc.seen, other.slotName) ? (seen = prepend(other.slotName, acc.seen), count = acc.count + 1)
-          : acc
+              : acc
 
     let walked = fold(createSlotsFromMembers(parent), (seen = List<String>(), count = 0), captured)
     if walked.count <= 1
       ret errs
-    ret add(
-        errs,
-        PErr(
-            cls.psLine,
+    ret add(errs,
+        PErr(cls.psLine,
             $"`{bareOfUnique(slot.slotName)}` overrides {walked.count} similar methods of `{bareOfUnique(parent.cName)}` "
                 + "at once — a broad override silently captures them; give it a narrower signature or override each explicitly",
             true, "fragile-base"))
 
   fun slotErrors(errs: Set<PErr>, slot: Slot): Set<PErr>
-    ret fold(
-        inherited, errs,
-        (acc, found) => match(found.fcClass)
-          (parent: PsClass) => against(acc, slot, parent)
-          () => acc)
+    ret fold(inherited, errs, (acc, found) => match(found.fcClass)
+      (parent: PsClass) => against(acc, slot, parent)
+      () => acc)
 
   ret fold(createSlotsFromMembers(cls), noErrs(), slotErrors)
 
@@ -301,8 +289,7 @@ fun classGlobalCodegen(c: PsClass, outer: Resolver): ClassCodegenOut
   # (virtual name, global name) per provided name per slot.
   fun slotEntries(): List<CgFuncSlot>
     ret match(c.cAllSlots)
-      (slots: List<Slot>) => fold(
-          slots, List<CgFuncSlot>(),
+      (slots: List<Slot>) => fold(slots, List<CgFuncSlot>(),
           (acc, slot) => concat(acc, map(sort(slot.slotProvides), (name) => CgFuncSlot(name, slot.slotName))))
       () => List()
 
@@ -329,9 +316,9 @@ fun classGlobalCodegen(c: PsClass, outer: Resolver): ClassCodegenOut
   # reads follow forwarding instead.
   # [shareable]: no one can tell two constructions apart, late writes included,
   # so a literal one may be a single static.
-  let object2 = CgObject(
-      c.cName, extends, slots, layout.cofStruct, layout.cofLengthField, c.cName, hasAttr(c.cAttrs, "foreign"),
-      hasAttr(c.cAttrs, "mutable"), 0, hasAttr(c.cAttrs, "pinnable"), capacity, hasAttr(c.cAttrs, "shareable"))
+  let object2 = CgObject(c.cName, extends, slots, layout.cofStruct, layout.cofLengthField, c.cName,
+      hasAttr(c.cAttrs, "foreign"), hasAttr(c.cAttrs, "mutable"), 0, hasAttr(c.cAttrs, "pinnable"), capacity,
+      hasAttr(c.cAttrs, "shareable"))
   ret ClassCodegenOut(object2, concat(methods, thunks))
 
 # Load the field off `this`, call it with the packed parameters, return the
@@ -352,8 +339,7 @@ fun _createThunk(className: String, field: PsLet, r: Resolver): CgFunction
   let target = RpObjectField(CgFuncPointer(false, false), thisVar, className, field.lName, None, false, false)
   let call = OpCall(Dict(), target, RpNewStruct(args), resultVar, false, false, None)
   let params = CgStruct(concat(listOf(CgField("this", CgDataPointer(false))), paramFields))
-  ret CgFunction(
-      field.lName, params, resultType, CgStruct(listOf(CgField("result", resultType))),
+  ret CgFunction(field.lName, params, resultType, CgStruct(listOf(CgField("result", resultType))),
       arrayOf<Op>(call, OpReturn(Dict(), resultVar)), "", None, false, false, false, InlineAuto())
 
 class [final] ClassObjFields(cofStruct: CgType, cofLengthField: String|None)

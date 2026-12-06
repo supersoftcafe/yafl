@@ -126,8 +126,7 @@ fun _sortLibs(ls: List<Library>): List<Library>
   ret sortBy(ls, (a, b) => a.libManifest.libName < b.libManifest.libName)
 
 fun _libsDump(ls: List<Library>, out: String): String
-  ret fold(
-      ls, out,
+  ret fold(ls, out,
       (a, x) =>
           $"{a}{x.libManifest.libName}|{join(x.libManifest.libNamespaces, ",")}|{join(x.libManifest.libHeaders, ",")}|{join(x.libManifest.libStaticLibs, ",")}\n")
 
@@ -166,9 +165,8 @@ fun _libsFrontier(frontier: List<PStmt>, idx: List<NsEntry>, already: List<Strin
   ret isEmpty(step.stepLibs) ? found
       : match(parseLibraries(step.stepLibs, List()))
         (pe: LoadErrors) => printedDiagnostics(pe.peErrs)
-        (next: List<List<PStmt>>) => _libsFrontier(
-            flatMap(next, (l) => l), idx, concat(already, map(step.stepLibs, (l) => l.libRoot)),
-            concat(found, step.stepLibs))
+        (next: List<List<PStmt>>) => _libsFrontier(flatMap(next, (l) => l), idx,
+            concat(already, map(step.stepLibs, (l) => l.libRoot)), concat(found, step.stepLibs))
 
 # The imports of a parsed program are NOT PsImport statements: fixupProgram
 # consumes them and ATTACHES each block's group to the named statements of that
@@ -630,13 +628,8 @@ fun _exitsStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
   let fwd = checkLazyForwardRefs(lowered)
   ret isEmpty(fwd)
-      ? (
-          lowered
-              |> lowerLazyLets
-              |> convertLambdasToFunctions
-              |> lowerSimpleClasses
-              |> assignBlockExits
-              |> dumpProgram, 0)
+      ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> lowerSimpleClasses |> assignBlockExits |> dumpProgram,
+          0)
       : (printedDiagnostics(fwd), 0)
 
 # yafl.h is the runtime ABI baseline — the entrypoint references it — so it is
@@ -797,9 +790,9 @@ fun projectBuild(user: List<PStmt>, extra: List<String>, optLevel: Int, profile:
           # The libraries' layers, then the user's statements as the top one:
           # statement order is emission order, so the libraries come first
           # exactly as they do in compile_project.
-          _cModeConverge(
-          append(pr.plLayers, user), pr.plOwners, optLevel, profile, _projectHeaders(spec), enabledWarnings, inl)
-          |> (outs, code, warns) => ProjectBuild(outs, code, warns, spec)
+          _cModeConverge(append(pr.plLayers, user), pr.plOwners, optLevel, profile, _projectHeaders(spec),
+              enabledWarnings, inl)
+              |> (outs, code, warns) => ProjectBuild(outs, code, warns, spec)
 
 # ("yafl.h",) + tuple(h for h in link_spec.headers if h != "yafl.h") — yafl.h is
 # the ABI baseline and must lead, and must not appear twice if a manifest also
@@ -823,9 +816,9 @@ fun _linkSpecFor2(user: List<PStmt>): (out: String, code: Int)
     (pe: LoadErrors) => (printedDiagnostics(pe.peErrs), 1)
     (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
       (why2: String) => ($"error:{why2}\n", 1)
-      (spec: LinkSpec) => (
-          $"headers={join(_projectHeaders(spec), ",")}\nincludes={join(spec.specIncludeDirs, ",")}\nstatics={join(spec.specStaticLibs, ",")}\n",
-          0)
+      (spec: LinkSpec) =>
+          ($"headers={join(_projectHeaders(spec), ",")}\nincludes={join(spec.specIncludeDirs, ",")}\nstatics={join(spec.specStaticLibs, ",")}\n",
+              0)
 
 # plLayers: each loaded library's statements, one list per library — in load
 # order from the worklist, in dependency order once loadProject has pruned and
@@ -839,8 +832,7 @@ fun _loadProject(user: List<PStmt>, extra: List<String>): ProjectLoad|String|Loa
     (e: LibsErr) => e.libsWhy
     (ok: LibsOk) => match(namespaceIndex(ok.libsFound))
       (why: String) => why
-      (idx: List<NsEntry>) =>
-          _isSystemMissing(user, idx) ? _systemMissing(extra)
+      (idx: List<NsEntry>) => _isSystemMissing(user, idx) ? _systemMissing(extra)
           : match(_projectRounds(user, idx, List(), List(), List()))
             (why2: String) => why2
             (pe: LoadErrors) => pe
@@ -861,18 +853,15 @@ fun _systemMissing(extra: List<String>): String
 # program into none a library lists. Before pruning, so a misplaced statement
 # is reported whether or not anything reaches it.
 fun _placedProject(pr: ProjectLoad, user: List<PStmt>, idx: List<NsEntry>): ProjectLoad|String|LoadErrors
-  let misplaced = zipFold(
-      pr.plLibs, pr.plLayers, Set<PErr>(),
+  let misplaced = zipFold(pr.plLibs, pr.plLayers, Set<PErr>(),
       (acc, l, st) => union(acc, libraryNamespaceErrors(l.libManifest.libName, Set(l.libManifest.libNamespaces), st)))
       |> (errs) => union(errs, programNamespaceErrors(listedNamespaces(idx), user))
   if !isEmpty(misplaced)
     ret LoadErrors(misplaced)
-  ret match(libraryLayers(
-      pr.plLibs, _referencedNamespacesOnly(pr.plLayers, user, flatMap(pr.plLibs, (l) => l.libManifest.libNamespaces)),
-      idx))
+  ret match(libraryLayers(pr.plLibs,
+      _referencedNamespacesOnly(pr.plLayers, user, flatMap(pr.plLibs, (l) => l.libManifest.libNamespaces)), idx))
     (why: String) => why
-    (ordered: List<Loaded>) => ProjectLoad(
-        map(ordered, (x) => x.ldStmts), map(ordered, (x) => x.ldLib),
+    (ordered: List<Loaded>) => ProjectLoad(map(ordered, (x) => x.ldStmts), map(ordered, (x) => x.ldLib),
         append(map(ordered, (x) => libraryOwner(x.ldLib)), Owner(None, Set(map(idx, (e) => e.nsName)))))
 
 fun listedNamespaces(idx: List<NsEntry>): Dict<String, String>
@@ -906,8 +895,8 @@ fun _isReachedHome(ns: String, reached: Set<String>): Bool
 # Of two owned namespaces both prefixing a name, one prefixes the other: the
 # longer is the one that starts with the shorter.
 fun _homeOf(name: String, owned: List<String>): String
-  ret fold(
-      owned, "", (best, ns) => startsWith(name, $"{ns}::") && (best == "" || startsWith(ns, $"{best}::")) ? ns : best)
+  ret fold(owned, "",
+      (best, ns) => startsWith(name, $"{ns}::") && (best == "" || startsWith(ns, $"{best}::")) ? ns : best)
 
 # NOT [tail]: the recursion sits under a ternary, and the depth is a chain of
 # namespaces each reached only through the previous — a handful of frames.
@@ -915,8 +904,7 @@ fun _reachNamespaces(frontier: List<PStmt>, homed: List<Homed>, owned: Set<Strin
   let fresh = candidateNamespaces(declaredImports(frontier), qualifiedRefs(frontier))
       |> (ns) => Set(filter(ns, (n) => contains(owned, n) && !contains(reached, n)))
   ret isEmpty(fresh) ? reached
-      : _reachNamespaces(
-          filter(homed, (h) => contains(fresh, h.hNs)) |> (hs) => map(hs, (h) => h.hStmt), homed, owned,
+      : _reachNamespaces(filter(homed, (h) => contains(fresh, h.hNs)) |> (hs) => map(hs, (h) => h.hStmt), homed, owned,
           union(reached, fresh))
 
 
@@ -954,16 +942,14 @@ fun [tail] _orderLayers(remaining: List<Loaded>, deps: Dict<String, List<String>
   if isEmpty(remaining)
     ret out
   ret match(firstWhere(remaining, (x) => all(_depsOf(deps, x), (d) => contains(placed, d))))
-    (ready: Loaded) => _orderLayers(
-        filter(remaining, (x) => x.ldLib.libRoot != ready.ldLib.libRoot), deps, add(placed, ready.ldLib.libRoot),
-        append(out, ready))
+    (ready: Loaded) => _orderLayers(filter(remaining, (x) => x.ldLib.libRoot != ready.ldLib.libRoot), deps,
+        add(placed, ready.ldLib.libRoot), append(out, ready))
     () => _cycleError(remaining, deps)
 
 # The first cycle among the libraries left, its members named in sorted order.
 fun _cycleError(remaining: List<Loaded>, deps: Dict<String, List<String>>): String
   let roots = Set(map(remaining, (x) => x.ldLib.libRoot))
-  let edges = fold(
-      remaining, Dict<String, List<String>>(),
+  let edges = fold(remaining, Dict<String, List<String>>(),
       (d, x) => put(d, x.ldLib.libRoot, filter(_depsOf(deps, x), (r) => contains(roots, r))))
   let cycle = firstWhere(stronglyConnectedComponents(sort(roots), edges), (scc) => sizeAtLeast(scc, 2))
       ?? List<String>()
@@ -985,9 +971,8 @@ fun _projectRounds(frontier: List<PStmt>, idx: List<NsEntry>, already: List<Stri
   ret isEmpty(step.stepLibs) ? ProjectLoad(acc, libs, List())
       : match(parseLibraries(step.stepLibs, List()))
         (pe: LoadErrors) => pe
-        (next: List<List<PStmt>>) => _projectRounds(
-            flatMap(next, (l) => l), idx, concat(already, map(step.stepLibs, (l) => l.libRoot)), concat(acc, next),
-            concat(libs, step.stepLibs))
+        (next: List<List<PStmt>>) => _projectRounds(flatMap(next, (l) => l), idx,
+            concat(already, map(step.stepLibs, (l) => l.libRoot)), concat(acc, next), concat(libs, step.stepLibs))
 
 # ONE __tokenize_and_parse call PER LIBRARY, and that call SORTS ITS INPUTS BY
 # FILENAME. Sorting the round's sources as one flat list instead would
@@ -1022,8 +1007,7 @@ fun _unitsLoop(ss: List<LibSource>, acc: List<PStmt>, errs: Set<PErr>): List<PSt
 
 fun _unitsLoopStep(st: (acc: List<PStmt>, errs: Set<PErr>), x: LibSource): (acc: List<PStmt>, errs: Set<PErr>)
   ret match(parseProgram(x.libText, x.libFileName))
-    (f: PFail) => (
-        acc = st.acc,
+    (f: PFail) => (acc = st.acc,
         errs = union(st.errs, Set(map(failuresOf(f), (e) => PErr(PLine(x.libFileName, e.line, e.col, e.len), e.msg)))))
     (stmts: List<PStmt>) => (acc = concat(st.acc, stmts), errs = st.errs)
 
@@ -1205,8 +1189,8 @@ fun _cStage(stmts: List<PStmt>, optLevel: Int, profile: Bool, headers: List<Stri
   let tl = timed("lower", "lift+hoist+tail", () => stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops)
   if !isEmpty(tl.errors)
     ret (prepend(printedDiagnostics(tl.errors), List()), 1)
-  let lowered = timed(
-      "lower", "ast_inline+literals", () => tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers)
+  let lowered = timed("lower", "ast_inline+literals",
+      () => tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers)
   let fwd = checkLazyForwardRefs(lowered)
   if !isEmpty(fwd)
     ret (prepend(printedDiagnostics(fwd), List()), 1)
@@ -1246,8 +1230,8 @@ fun _cIsBigintRet(ret2: Spec|None): Bool
 fun _cEmit(stmts: List<PStmt>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,
     inl: OptimiserOptions): (outs: List<String>, code: Int)
   let discriminators = collectDiscriminatorIds(stmts)
-  let out = timed(
-      "codegen", "create_c_code", () => createCCode(stmts, mainName, optLevel, discriminators, headers, profile, inl))
+  let out = timed("codegen", "create_c_code",
+      () => createCCode(stmts, mainName, optLevel, discriminators, headers, profile, inl))
   ret isEmpty(out.errors) ? (out.parts, 0) : (prepend($"{join(out.errors, "\n")}\n", List()), 1)
 
 fun _astMode(text: String): (out: String, code: Int)

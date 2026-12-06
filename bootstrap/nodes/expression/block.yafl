@@ -45,8 +45,7 @@ fun compileBlock(bk: PeBlock, outer: Resolver, expected: None|Spec): ExprOut
   # inside an if branch sees the function's return type.
   let ss = compileStmts(stmts, r, expected, List(), List())
   let value = compileExpr(bk.blockValue, r, expected)
-  ret ExprOut(
-      with bk(blockStmts = ss.slStmts, blockValue = value.eoExpr), concat(ss.slGlobals, value.eoGlobals),
+  ret ExprOut(with bk(blockStmts = ss.slStmts, blockValue = value.eoExpr), concat(ss.slGlobals, value.eoGlobals),
       withoutLocals(mergeHints(ss.slHints, value.eoHints), ss.slStmts))
 
 fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
@@ -56,8 +55,8 @@ fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
 
   fun typeErrs(): Set<PErr>
     ret match(expected, exprType(bk.blockValue, r))
-      (want: Spec, got: Spec) if isEmpty(valueErrs) && triFalse(assignableEq(r, want, got)) => oneErr(
-          bk.blockValue.peLine, "Incorrect type")
+      (want: Spec, got: Spec) if isEmpty(valueErrs) && triFalse(assignableEq(r, want, got)) =>
+          oneErr(bk.blockValue.peLine, "Incorrect type")
       (want, got) => noErrs()
 
   # No value vanishes silently: a block-local binding never read discards its
@@ -70,8 +69,8 @@ fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
     let referenced = walkStmts(bk.blockStmts, emptyResolver, inValue, referencedNamesWalk).s
     fun warn(errs: Set<PErr>, st: PStmt): Set<PErr>
       ret match(st)
-        (l: PsLet) if !startsWith(bareOfUnique(l.lName), "_") && !contains(referenced, l.lName) => add(
-            errs, PErr(l.psLine, $"'{bareOfUnique(l.lName)}' is never used", true, "unused-variable"))
+        (l: PsLet) if !startsWith(bareOfUnique(l.lName), "_") && !contains(referenced, l.lName) => add(errs,
+            PErr(l.psLine, $"'{bareOfUnique(l.lName)}' is never used", true, "unused-variable"))
         (o: PStmt) => errs
     ret fold(declared, noErrs(), warn)
 
@@ -114,8 +113,7 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
           : body.gbExitSources
       # Every source supplies a value in a block with a slot.
       let incoming = map(sources, (e) => OpPhiSource(e.esLabel, e.esValue ?? RpNullPointer()))
-      ret with body(
-          gbStackVars = append(body.gbStackVars, resultVar),
+      ret with body(gbStackVars = append(body.gbStackVars, resultVar),
           gbOps = pushAll<Op>(ops, arrayOf<Op>(OpLabel(Dict(), endLabel), OpPhi(Dict(), resultVar, incoming))),
           gbResult = resultVar, gbExitSources = List())
 
@@ -126,8 +124,7 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
   fun fallsThrough(): GBundle
     let last = value()
     let bottom = bundleBottom(last)
-    ret GBundle(
-        concat(stmts.gbStackVars, last.gbStackVars), pushAll<Op>(stmts.gbOps, last.gbOps),
+    ret GBundle(concat(stmts.gbStackVars, last.gbStackVars), pushAll<Op>(stmts.gbOps, last.gbOps),
         bottom ? None : last.gbResult, concat(stmts.gbRecurSources, last.gbRecurSources),
         concat(stmts.gbExitSources, last.gbExitSources))
         |> (body) => assemble(body, !bottom)

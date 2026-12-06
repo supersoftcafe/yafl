@@ -54,20 +54,18 @@ fun resolvePinnableReads(app: CgApp): CgApp
       # resolves for the same reason — the elements and the sealed length are
       # late-pin written, so a stale base reads pre-write slots.
       (:RpArrayElement(pointer = :RpRuntimeInvoke(function = *"object_resolve"))) => param
-      (element: RpArrayElement) if contains(pinnable, element.objectName) => with element(
-          pointer = wrap(element.pointer))
+      (element: RpArrayElement) if contains(pinnable, element.objectName) =>
+          with element(pointer = wrap(element.pointer))
       () => param
 
   fun wrap(pointer: RParam): RParam
     ret RpRuntimeInvoke("object_resolve", RpNewStruct(listOf(RpNamedValue("o", pointer))), CgDataPointer(false))
 
-  let pinnable = fold(
-      appObjects(app), Set<String>(), (names, object) => object.objIsPinnable ? add(names, object.objName) : names)
+  let pinnable = fold(appObjects(app), Set<String>(),
+      (names, object) => object.objIsPinnable ? add(names, object.objName) : names)
   if isEmpty(pinnable)
     ret app
-  ret appWithFunctions(
-      app,
-      powerMap(
-          appFunctions(app),
-          (function) => with function(
-              fnOps = map(function.fnOps, (op) => opReplaceParams(op, (param) => rewrite(param, pinnable))))))
+  ret appWithFunctions(app,
+      powerMap(appFunctions(app),
+          (function) => with function(fnOps = map(function.fnOps,
+              (op) => opReplaceParams(op, (param) => rewrite(param, pinnable))))))

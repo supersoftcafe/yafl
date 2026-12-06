@@ -130,8 +130,7 @@ fun checkName(nm: PeName, r: Resolver, expected: Spec|None): Set<PErr>
 
   # Several ROUTES to one statement are one candidate.
   fun distinct(found: List<Found>): List<Found>
-    ret fold(
-        found, (kept = List<Found>(), seen = List<String>()),
+    ret fold(found, (kept = List<Found>(), seen = List<String>()),
         (st, d) => contains(st.seen, d.fName) ? st : (kept = append(st.kept, d), seen = prepend(d.fName, st.seen))).kept
 
   let candidates = distinct(findData(r, nm.refName).bItems) |> (found) => _traitFiltered(found, nm.penTrait, r)
@@ -154,8 +153,7 @@ fun checkName(nm: PeName, r: Resolver, expected: Spec|None): Set<PErr>
   fun sole(f: Found): Set<PErr>
     if !ambient(f)
       ret callerTypeParamErrs(f.fStmt, nm.refTypeParams, nm.peLine, r)
-    ret oneErr(
-        nm.peLine,
+    ret oneErr(nm.peLine,
         $"Failed to resolve {bareOfUnique(nm.refName)}: the ambient instance applies to concrete types only — generic code needs its own `where` clause")
 
   # Several candidates are left. An argument without a type cannot tell them
@@ -314,8 +312,7 @@ fun compileArrayRead(ar: PeArrayRead, r: Resolver, expected: Spec|None): ExprOut
   let object2 = compileExpr(ar.arrObj, r, None)
   let index = compileExpr(ar.arrIndex, r, SBuiltin(ar.peLine, "int32"))
   let out = with ar(arrObj = object2.eoExpr, arrIndex = index.eoExpr)
-  ret ExprOut(
-      converted(out, expected, r), concat(object2.eoGlobals, index.eoGlobals),
+  ret ExprOut(converted(out, expected, r), concat(object2.eoGlobals, index.eoGlobals),
       mergeHints(object2.eoHints, index.eoHints))
 
 # An array read yields the ELEMENT type of the array field it indexes: the
@@ -345,8 +342,8 @@ fun genName(nm: PeName, r: Resolver): GBundle
 
   fun global(st: PStmt): GBundle
     ret match(st)
-      (fn: PsFun) => bundleValue(
-          RpGlobalFunction(nm.refName, None, false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
+      (fn: PsFun) => bundleValue(RpGlobalFunction(nm.refName, None, false, foreignSymbol(fn), isImpureFn(fn),
+          isSyncFn(fn)))
       (l: PsLet) => bundleValue(RpGlobalVar(storage(l), nm.refName))
       (o: PStmt) => emptyBundle() # unreachable
 
@@ -431,8 +428,8 @@ fun genArrayRead(ar: PeArrayRead, r: Resolver): GBundle
     let objVar = RpStackVar(CgDataPointer(false), "aobj")
     let idxVar = RpStackVar(CgInt(32), "aidx")
     let element = RpArrayElement(specGenerate(elem, r), objVar, cname, "array", lenName, idxVar, true)
-    let moves = arrayOf<Op>(
-        OpMove(Dict(), objVar, mustResult(object2), false), OpMove(Dict(), idxVar, mustResult(index), false))
+    let moves = arrayOf<Op>(OpMove(Dict(), objVar, mustResult(object2), false),
+        OpMove(Dict(), idxVar, mustResult(index), false))
     ret bundleJoin(object2, index)
         |> (operands) => bundleJoin(operands, bundleFull(listOf(objVar, idxVar), moves, element))
 
@@ -468,8 +465,7 @@ fun genLazy(lz: PeLazy, r: Resolver): GBundle
   let pointer = CgDataPointer(false)
 
   fun isGlobal(found: Findings): Bool
-    ret exactly(found.bItems, 1)
-        && match(head(found.bItems))
+    ret exactly(found.bItems, 1) && match(head(found.bItems))
           (:Found(fScope = :ScGlobal)) => true
           (o) => false
 

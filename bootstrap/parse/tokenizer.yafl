@@ -48,8 +48,8 @@ fun kindName(kind: TokenKind): String
     (:KInterp) => "INTERP"
 
 let _keywords = listOf("ret", "let", "fun", "typealias", "where", "class", "interface", "instance")
-    |> (words) => concat(
-        words, listOf("import", "namespace", "__builtin_type__", "__builtin_op__", "__builtin_pin_set__"))
+    |> (words) => concat(words,
+        listOf("import", "namespace", "__builtin_type__", "__builtin_op__", "__builtin_pin_set__"))
     |> (words) => concat(words, listOf("match", "enum", "if", "else", "with"))
     |> (words) => Set(words)
 
@@ -64,8 +64,7 @@ fun tokenizeWithComments(content: String): Scanned
       (last: Token) => with last(kind = KEof(), text = "", indent = 0, col = last.col + tokenLength(last))
       () => Token(KEof(), "", 0, 1, 1)
 
-  let lines = fold(
-      splitLines(content), (scanned = Scanned(List(), List()), line = 1),
+  let lines = fold(splitLines(content), (scanned = Scanned(List(), List()), line = 1),
       (acc, text) => (scanned = _scanLine(text, acc.line, _wsEnd(text, 0), 0, false, acc.scanned), line = acc.line + 1))
   let scanned = lines.scanned
   ret with scanned(scToks = append(scanned.scToks, eof(scanned.scToks)))
@@ -124,8 +123,7 @@ fun [tail] _scanLine(line: String, lineNo: Int, indent: Int, pos: Int, coded: Bo
   let next = _nextToken(line, at)
   let text = slice(line, at, next.stop)
   let kind = next.kind is KIdent && contains(_keywords, text) ? KSymbol() : next.kind
-  ret _scanLine(
-      line, lineNo, indent, next.stop, true,
+  ret _scanLine(line, lineNo, indent, next.stop, true,
       with acc(scToks = append(acc.scToks, Token(kind, text, indent, lineNo, column(at)))))
 
 # Past the whitespace from `pos`: Python's `[\t\v ]+`.

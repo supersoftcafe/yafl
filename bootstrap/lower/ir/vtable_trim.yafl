@@ -19,11 +19,9 @@ import Bootstrap::Ir::Param
 fun trimUnusedVtableSlots(app: CgApp): CgApp
   # The virtual slots a value names, added.
   fun usedBy(used: Set<String>, value: RParam): Set<String>
-    ret fold(
-        flatten(value, true), used,
-        (acc, param) => match(param)
-          (virtual: RpVirtualFunction) => add(acc, virtual.name)
-          () => acc)
+    ret fold(flatten(value, true), used, (acc, param) => match(param)
+      (virtual: RpVirtualFunction) => add(acc, virtual.name)
+      () => acc)
 
   # Objects keep their app order — it is their emission order.
   fun trimmed(acc: (objects: List<CgObject>, changed: Bool), object: CgObject,
@@ -32,14 +30,11 @@ fun trimUnusedVtableSlots(app: CgApp): CgApp
     ret sameLen(kept, object.objFunctions) ? (append(acc.objects, object), acc.changed)
         : (append(acc.objects, with object(objFunctions = kept)), true)
 
-  let fromFunctions = fold(
-      appFunctions(app), Set<String>(),
+  let fromFunctions = fold(appFunctions(app), Set<String>(),
       (used, function) => fold(function.fnOps, used, (acc, op) => fold(allParams(op), acc, usedBy)))
-  let used = fold(
-      appGlobals(app), fromFunctions,
-      (acc, global) => match(global.globalInit)
-        (init: RParam) => usedBy(acc, init)
-        () => acc)
-  let out = fold(
-      appObjects(app), (objects = List<CgObject>(), changed = false), (acc, object) => trimmed(acc, object, used))
+  let used = fold(appGlobals(app), fromFunctions, (acc, global) => match(global.globalInit)
+    (init: RParam) => usedBy(acc, init)
+    () => acc)
+  let out = fold(appObjects(app), (objects = List<CgObject>(), changed = false),
+      (acc, object) => trimmed(acc, object, used))
   ret out.changed ? appOf(appFunctions(app), out.objects, appGlobals(app)) : app

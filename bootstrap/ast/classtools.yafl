@@ -71,11 +71,9 @@ fun flattenParams(params: PStmt): List<PStmt>
 # (Not [tail]: the nested arm recurses into the inner targets before it can step
 # on.)
 fun _flattenTargets(targets: List<PStmt>, acc: List<PStmt>): List<PStmt>
-  ret fold(
-      targets, acc,
-      (flat, target) => match(target)
-        (destructure: PsDestructure) => _flattenTargets(destructure.dTargets, flat)
-        () => append(flat, target))
+  ret fold(targets, acc, (flat, target) => match(target)
+    (destructure: PsDestructure) => _flattenTargets(destructure.dTargets, flat)
+    () => append(flat, target))
 
 
 # ── find_classes_or_error ────────────────────────────────────────────────────
@@ -93,8 +91,8 @@ fun findClassesOrError(types: List<Spec>, r: Resolver): List<FoundClass>
   # discarded exactly as Python's `rp.compile(resolver)[0]` discards them.
   fun resolved(written: Spec, name: String, params: List<Spec>, lr: PLine): FoundClass
     ret match(soleItem(findType(r, name)))
-      (:Found(fStmt = cls: PsClass)) => FoundClass(
-          SClass(lr, cls.cName, map<Spec, Spec>(params, (each) => compileSpec(each, r).soSpec)), cls)
+      (:Found(fStmt = cls: PsClass)) => FoundClass(SClass(lr, cls.cName,
+          map<Spec, Spec>(params, (each) => compileSpec(each, r).soSpec)), cls)
       () => FoundClass(written, None)
 
   fun found(written: Spec): FoundClass
@@ -218,8 +216,8 @@ fun _typedData(cls: PsClass, r: Resolver, query: String, mapping: List<Binding>)
     ret nameMatches(stmtName(member), query) ? append(members, Found(stmtName(member), member, ScMember())) : members
 
   let declared = concat(filter(flattenParams(cls.cParams), (param) => !isArrayField(param)), cls.cMembers)
-  let own = map<Found, TypedFound>(
-      fold(declared, List<Found>(), found), (each) => TypedFound(each, substOpt(stmtType(each.fStmt), mapping)))
+  let own = map<Found, TypedFound>(fold(declared, List<Found>(), found),
+      (each) => TypedFound(each, substOpt(stmtType(each.fStmt), mapping)))
 
   # `parent`'s placeholders bound to the arguments `parentSpec` gives it, those
   # rewritten by `mapping` into the terms of the class the lookup started from.
@@ -228,11 +226,9 @@ fun _typedData(cls: PsClass, r: Resolver, query: String, mapping: List<Binding>)
       (named: SClass) => paramMapping(parent.cGens, substList(named.scParams, mapping))
       () => List()
 
-  let inherited = fold(
-      findClassesOrError(cls.cImplements, r), List<TypedFound>(),
-      (acc, each) => match(each.fcClass)
-        (parent: PsClass) => concat(acc, _typedData(parent, r, query, parentMapping(parent, each.fcSpec)))
-        () => acc)
+  let inherited = fold(findClassesOrError(cls.cImplements, r), List<TypedFound>(), (acc, each) => match(each.fcClass)
+    (parent: PsClass) => concat(acc, _typedData(parent, r, query, parentMapping(parent, each.fcSpec)))
+    () => acc)
 
   # Whether a member of `own` may override one of the inherited, both in the
   # class's terms: false only when both are typed and the types definitely
@@ -253,8 +249,8 @@ fun thisFound(cls: PsClass, query: String): List<Found>
   ret query == "this" ? listOf(Found("this", binding, ScLocal())) : List()
 
 fun thisType(cls: PsClass): Spec
-  ret SClass(
-      cls.psLine, cls.cName, map<PGen, Spec>(cls.cGens, (gen) => SGeneric(gen.pgLine, gen.genName, isLinearGen(gen))))
+  ret SClass(cls.psLine, cls.cName,
+      map<PGen, Spec>(cls.cGens, (gen) => SGeneric(gen.pgLine, gen.genName, isLinearGen(gen))))
 
 
 # ── structural size probes ───────────────────────────────────────────────────

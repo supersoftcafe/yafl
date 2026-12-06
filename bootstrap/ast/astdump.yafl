@@ -169,17 +169,14 @@ fun _dumpExpr(x: PExpr, depth: Int, out: String)
         |> (s1) => _dumpExpr(pp.pipeSubject, depth + 1, s1)
         |> (s2) => _dumpExpr(pp.pipeStage, depth + 1, s2)
     # Never dumped: fixupProgram lowers every interpolated string first.
-    (ip: PeInterp) => fold(
-        ip.interpParts, _dLine(out, depth, "Interp", ip.peLine, ""),
-        (acc, part) => match(part)
-          (sl: PipSlot) => _dumpExpr(sl.ipExpr, depth + 1, acc)
-          (t2: PipText) => acc)
+    (ip: PeInterp) => fold(ip.interpParts, _dLine(out, depth, "Interp", ip.peLine, ""), (acc, part) => match(part)
+      (sl: PipSlot) => _dumpExpr(sl.ipExpr, depth + 1, acc)
+      (t2: PipText) => acc)
     # tail_loop lowering only — exercised by the tail-stage contract.
     (lp: PeLoop) => _dLine(out, depth, "Loop", lp.peLine, join(_loopParamNames(lp.loopParams, List()), ","))
         |> (s1) => _dumpExpr(lp.loopBody, depth + 1, s1)
     (rc: PeRecur) => _dumpExprs(rc.recArgs, depth + 1, _dLine(out, depth, "Recur", rc.peLine, String(rc.recIndex)))
-    (lz: PeLazy) => _dLine(
-        out, depth, "Lazy", lz.peLine,
+    (lz: PeLazy) => _dLine(out, depth, "Lazy", lz.peLine,
         $"{lz.stubName}:{_tyOf(lz.lzTarget)}{_lazyCapMark(lz.lzCaptured)}{lz.lzStubOnly ? "!stub" : ""}")
 
 fun _lazyCapMark(c: String|None)
@@ -197,10 +194,9 @@ fun _loopParamNames(ps: List<PExpr>, acc: List<String>): List<String>
 fun _dumpExprs(es: List<PExpr>, depth: Int, out: String) => fold(es, out, (o, x) => _dumpExpr(x, depth, o))
 
 fun _dumpTupEnts(es: List<PTupEnt>, lr: PLine, depth: Int, out: String)
-  ret fold(
-      es, out,
-      (o, en) => _dumpExpr(
-          en.tupValue, depth + 1, _dLine(o, depth, "Entry", en.tupLine, $"{en.tupName}|{en.tupSpread ? "*" : ""}")))
+  ret fold(es, out,
+      (o, en) => _dumpExpr(en.tupValue, depth + 1,
+          _dLine(o, depth, "Entry", en.tupLine, $"{en.tupName}|{en.tupSpread ? "*" : ""}")))
 
 fun _dumpArms(arms: List<PArm>, depth: Int, out: String) => fold(arms, out, (o, a) => _dumpArm(a, depth, o))
 
@@ -215,8 +211,7 @@ fun _dumpValues(ls: List<PValue>, depth: Int, out: String): String
   ret fold(ls, out, (o, l) => _dumpValue(l, depth, o))
 
 fun _dumpPattern(p: PPattern, depth: Int, out: String): String
-  ret _dumpFields(
-      p.patFields, depth + 1,
+  ret _dumpFields(p.patFields, depth + 1,
       _dumpValues(p.patValues, depth + 1, _dLine(out, depth, "Pattern", p.patLine, $"{p.patName}|{_tyStr(p.patType)}")))
 
 fun _dumpFields(fs: List<PField>, depth: Int, out: String): String
@@ -225,8 +220,8 @@ fun _dumpFields(fs: List<PField>, depth: Int, out: String): String
 fun _dumpValue(l: PValue, depth: Int, out: String): String
   ret match(l)
     (x: PvExpr) => _dumpExpr(x.valueExpr, depth, out)
-    (r: PvRange) => _dumpExpr(
-        r.rangeHi, depth + 1, _dumpExpr(r.rangeLo, depth + 1, _dLine(out, depth, "Range", r.pvrLine, "")))
+    (r: PvRange) => _dumpExpr(r.rangeHi, depth + 1,
+        _dumpExpr(r.rangeLo, depth + 1, _dLine(out, depth, "Range", r.pvrLine, "")))
 
 
 # ── statement walk ───────────────────────────────────────────────────────────
@@ -235,29 +230,26 @@ fun _dumpStmts(ss: List<PStmt>, depth: Int, out: String) => fold(ss, out, (o, st
 
 fun _dumpStmt(st: PStmt, depth: Int, out: String)
   ret match(st)
-    (f: PsFun) => _dLine(
-        out, depth, "Fun", f.psLine,
+    (f: PsFun) => _dLine(out, depth, "Fun", f.psLine,
         $"{f.fName}|{_attrsStr(f.fAttrs)}|{_gensStr(f.fGens)}|{_tyStr(f.fRet)}|{_wheresStr(f.fWheres)}")
         |> (s1) => _dumpStmt(f.fParams, depth + 1, s1)
         |> (s2) => _dumpExprOpt(f.fBody, depth + 1, s2)
-    (d: PsDestructure) => _dLine(
-        out, depth, "Destructure", d.psLine, $"{d.dName}|{_attrsStr(d.dAttrs)}|{_tyStr(d.dType)}")
+    (d: PsDestructure) => _dLine(out, depth, "Destructure", d.psLine,
+        $"{d.dName}|{_attrsStr(d.dAttrs)}|{_tyStr(d.dType)}")
         |> (s1) => _dumpStmts(d.dTargets, depth + 1, s1)
-    (l: PsLet) => _dLine(
-        out, depth, "Let", l.psLine, $"{l.lName}|{_attrsStr(l.lAttrs)}|{_gensStr(l.lGens)}|{_tyStr(l.lType)}")
+    (l: PsLet) => _dLine(out, depth, "Let", l.psLine,
+        $"{l.lName}|{_attrsStr(l.lAttrs)}|{_gensStr(l.lGens)}|{_tyStr(l.lType)}")
         |> (s1) => _dumpExprOpt(l.lDefault, depth + 1, s1)
-    (c: PsClass) => _dLine(
-        out, depth, c.cIsInterface ? "Interface" : "Class", c.psLine,
+    (c: PsClass) => _dLine(out, depth, c.cIsInterface ? "Interface" : "Class", c.psLine,
         $"{c.cName}|{_attrsStr(c.cAttrs)}|{_gensStr(c.cGens)}|{_wheresStr(c.cImplements)}|{_wheresStr(c.cWheres)}")
         |> (s1) => _dumpStmt(c.cParams, depth + 1, s1)
         |> (s2) => _dumpStmts(c.cMembers, depth + 1, s2)
-    (e: PsEnum) => _dLine(
-        out, depth, "Enum", e.psLine,
+    (e: PsEnum) => _dLine(out, depth, "Enum", e.psLine,
         $"{e.eName}|{_attrsStr(e.eAttrs)}|{_gensStr(e.eGens)}|{e.eHasParams ? "True" : "False"}")
         |> (s1) => _dumpStmt(e.eParams, depth + 1, s1)
         |> (s2) => _dumpStmts(e.eVariants, depth + 1, s2)
-    (ta: PsTypealias) => _dLine(
-        out, depth, "Typealias", ta.psLine, $"{ta.taName}|{_gensStr(ta.taGens)}|{_tyOf(ta.taType)}")
+    (ta: PsTypealias) => _dLine(out, depth, "Typealias", ta.psLine,
+        $"{ta.taName}|{_gensStr(ta.taGens)}|{_tyOf(ta.taType)}")
     (r: PsRet) => _dumpExpr(r.retValue, depth + 1, _dLine(out, depth, "Ret", r.psLine, String(r.retIndex)))
     (i2: PsIf) => _dLine(out, depth, "If", i2.psLine, "")
         |> (s1) => _dumpExpr(i2.ifCond, depth + 1, s1)
@@ -273,8 +265,7 @@ fun _dumpStmt(st: PStmt, depth: Int, out: String)
         |> (s2) => _dumpExpr(fa.faValue, depth + 1, s2)
     (im: PsImport) => _dLine(out, depth, "ImportStatement", im.psLine, "")
     (ns: PsNamespace) => _dLine(out, depth, "NamespaceStatement", ns.psLine, "")
-    (inst: PsTraitInstance) => _dLine(
-        out, depth, "TraitInstance", inst.psLine,
+    (inst: PsTraitInstance) => _dLine(out, depth, "TraitInstance", inst.psLine,
         $"{inst.tiName}|{inst.tiAmbient ? "True" : "False"}|{_gensStr(inst.tiGens)}|{_tyOf(inst.tiPattern)}|{_wheresStr(inst.tiWheres)}")
         |> (s1) => _dumpStmts(inst.tiMembers, depth + 1, s1)
 

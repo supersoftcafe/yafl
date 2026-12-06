@@ -46,8 +46,7 @@ fun bundleFull(stackVars: List<RParam>, ops: Array<Op>, result: None|RParam): GB
 # `fold(xs, emptyBundle(), bundleJoin)` is the faithful port of Python's
 # `reduce(lambda a,b: a+b, xs)` whenever xs is non-empty.
 fun bundleJoin(a: GBundle, b: GBundle): GBundle
-  ret with b(
-      gbStackVars = concat(a.gbStackVars, b.gbStackVars), gbOps = pushAll<Op>(a.gbOps, b.gbOps),
+  ret with b(gbStackVars = concat(a.gbStackVars, b.gbStackVars), gbOps = pushAll<Op>(a.gbOps, b.gbOps),
       gbRecurSources = concat(a.gbRecurSources, b.gbRecurSources),
       gbExitSources = concat(a.gbExitSources, b.gbExitSources))
 
@@ -72,12 +71,10 @@ fun withPrefix(b: GBundle, prefix: String): GBundle
 
 fun _withPrefixNonEmpty(b: GBundle, prefix: String): GBundle
   # A StackVar's new name wins over a Label's of the same name.
-  let renames = fold(
-      b.gbStackVars, _opLabelRenames(b.gbOps, prefix, Dict()),
+  let renames = fold(b.gbStackVars, _opLabelRenames(b.gbOps, prefix, Dict()),
       (acc, sv) => put(acc, stackVarName(sv), _attachPrefix(prefix, stackVarName(sv))))
   ret isEmpty(renames) ? b
-      : with b(
-          gbStackVars = map(b.gbStackVars, (sv) => renameVars(sv, renames)),
+      : with b(gbStackVars = map(b.gbStackVars, (sv) => renameVars(sv, renames)),
           gbOps = map(b.gbOps, (op) => opRenameVars(op, renames)), gbResult = renameResultOpt(b.gbResult, renames))
 
 fun renameResultOpt(v: RParam|None, renames: Dict<String, String>): None|RParam

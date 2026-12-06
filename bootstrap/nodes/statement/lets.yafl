@@ -46,10 +46,8 @@ fun compileLet(binding: PsLet, r: Resolver): StmtOut
   # only ever widens, so it would latch.
   let settled = !isUnsettled(hintsOf(init))
   let finalType = settled ? inferType(declaredType, _initType(init, r), declared, r) : declaredType
-  ret StmtOut(
-      with binding(
-          lType = finalType, lDefault = exprOf(init), lWheres = wheres.psSpecs,
-          lTypeInferred = settled && !declared || binding.lTypeInferred),
+  ret StmtOut(with binding(lType = finalType, lDefault = exprOf(init), lWheres = wheres.psSpecs,
+      lTypeInferred = settled && !declared || binding.lTypeInferred),
       globalsOfSpec(ty)
           |> (globals) => concat(globalsOf(init), globals)
           |> (globals) => concat(globals, wheres.psGlobals), hintsOf(init))
@@ -81,22 +79,19 @@ fun compileDestructure(destructure: PsDestructure, r: Resolver): StmtOut
   # A target without a type of its own adopts the entry's.
   fun adopted(target: PStmt, entry: SEntry): PStmt
     ret match(target)
-      (binding: PsLet) => with binding(
-          lType = inferType(binding.lType, entry.seType, hasDeclaredType(binding), r),
+      (binding: PsLet) => with binding(lType = inferType(binding.lType, entry.seType, hasDeclaredType(binding), r),
           lTypeInferred = hasDeclaredType(binding) ? binding.lTypeInferred : true)
       () => target
 
   # THEN propagate the parent tuple's entry types onto the RAW targets, and only
   # then compile them: Python refines first.
   let refined = match(finalType)
-    (tuple: STuple) if sameLen(tuple.stEntries, destructure.dTargets) => zipMap(
-        destructure.dTargets, tuple.stEntries, adopted)
+    (tuple: STuple) if sameLen(tuple.stEntries, destructure.dTargets) => zipMap(destructure.dTargets, tuple.stEntries,
+        adopted)
     () => destructure.dTargets
   let targets = compileStmts(refined, r, None, List(), List())
-  ret StmtOut(
-      with destructure(
-          dType = finalType, dTargets = targets.slStmts, dDefault = exprOf(init),
-          dTypeInferred = settled && !declared || destructure.dTypeInferred),
+  ret StmtOut(with destructure(dType = finalType, dTargets = targets.slStmts, dDefault = exprOf(init),
+      dTypeInferred = settled && !declared || destructure.dTypeInferred),
       globalsOfSpec(ty)
           |> (globals) => concat(globalsOf(init), globals)
           |> (globals) => concat(globals, targets.slGlobals), mergeHints(hintsOf(init), targets.slHints))
@@ -178,10 +173,8 @@ fun _bindingAttributeErrors(attrs: List<PAttr>, lr: PLine, init: PExpr|None): Se
 
   fun exclusive(errs: Set<PErr>): Set<PErr>
     ret hasAttr(attrs, "future") && hasAttr(attrs, "lazy")
-        ? union(
-            errs,
-            oneErr(
-                lr,
+        ? union(errs,
+            oneErr(lr,
                 "[lazy] and [future] are mutually exclusive — a future IS lazy when the worker pool is busy; pick one"))
         : errs
 
@@ -196,11 +189,9 @@ fun _bindingAttributeErrors(attrs: List<PAttr>, lr: PLine, init: PExpr|None): Se
 # parameters' own check never reaches them: they are the parameter list's
 # targets.
 fun parameterAttrErrs(params: PStmt): Set<PErr>
-  ret fold(
-      flattenParams(params), noErrs(),
-      (errs, param) => match(param)
-        (binding: PsLet) => union(errs, attrErrs(binding.lAttrs, _isLetAttribute, binding.psLine, "a parameter"))
-        () => errs)
+  ret fold(flattenParams(params), noErrs(), (errs, param) => match(param)
+    (binding: PsLet) => union(errs, attrErrs(binding.lAttrs, _isLetAttribute, binding.psLine, "a parameter"))
+    () => errs)
 
 
 # ── generate ────────────────────────────────────────────────────────────────
@@ -214,15 +205,12 @@ fun isDeferredInit(variable: PsLet): Bool
 # other call site is a bug (Python raises RuntimeError).
 fun genLet(binding: PsLet, r: Resolver): GBundle
   if isDeferredInit(binding)
-    ret bundleOp1(
-        OpAbort(
-            Dict(),
-            "[lazy] let reached LetStatement.generate directly — only genBlockTo's two-phase emission may generate it"))
+    ret bundleOp1(OpAbort(Dict(),
+        "[lazy] let reached LetStatement.generate directly — only genBlockTo's two-phase emission may generate it"))
   let value = withPrefix(_genExprToOpt(binding.lDefault, r, binding.lType), "expr")
   let variable = RpStackVar(specGenerateOpt(binding.lType, r), binding.lName)
   # Leaf to_c_destructure(None) is empty in Python: expr and init only.
-  ret bundleJoin(
-      value,
+  ret bundleJoin(value,
       GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List()))
 
 # The slot is the TARGETS' tuple type, not the RHS's own (an annotated target may
@@ -238,8 +226,8 @@ fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
   let slot = slotType()
   let value = withPrefix(_genExprToOpt(destructure.dDefault, r, slot), "expr")
   let variable = RpStackVar(specGenerateOpt(slot, r), destructure.dName)
-  let initial = GBundle(
-      listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List())
+  let initial = GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(),
+      List())
   # The variable is at the un-prefixed root of `initial`; pass it directly as the
   # destructure root rather than predicting a renamed name.
   ret withPrefix(toCDestructureTargets(destructure, variable, r), "unpack")
@@ -269,10 +257,8 @@ fun letGlobalCodegen(l: PsLet, r: Resolver): LetCodegenOut
     let closure = match(l.lDefault)
       (value: PExpr) => mustResult(genExpr(value, r))
       () => RpNullPointer() # unreachable: [lazy] requires an initialiser
-    let init = RpNewStruct(
-        listOf(
-            RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closure),
-            RpNamedValue("value", RpZeroOf(xtype))))
+    let init = RpNewStruct(listOf(RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closure),
+        RpNamedValue("value", RpZeroOf(xtype))))
     ret CgGlobal(l.lName, CgDataPointer(false), init, stubClassName(xtype), None, None)
 
   # Neither lazy nor static: lower_lazy_lets did not promote it, so the
@@ -313,15 +299,15 @@ fun staticGlobalPlan(l: PsLet, r: Resolver, chasing: List<String>): None|List<Cg
   # The let's own global comes after the ones its initialiser needed.
   fun finished(out: StaticValue): List<CgGlobal>|None
     ret match(out.svValue)
-      (value: RParam) if _isStaticLeaf(value) => append(
-          out.svGlobals, CgGlobal(l.lName, specGenerateOpt(l.lType, r), value, None, None, None))
+      (value: RParam) if _isStaticLeaf(value) => append(out.svGlobals,
+          CgGlobal(l.lName, specGenerateOpt(l.lType, r), value, None, None, None))
       (value) => None
 
   if contains(chasing, l.lName)
     ret None
   ret match(l.lDefault, l.lType)
-    (value: PExpr, t: Spec) if !hasNamed(t) => finished(
-        _staticValue(value, r, prepend(l.lName, chasing), $"{l.lName}$static"))
+    (value: PExpr, t: Spec) if !hasNamed(t) => finished(_staticValue(value, r, prepend(l.lName, chasing),
+        $"{l.lName}$static"))
     (value, t) => None
 
 # Everything a C static initialiser can hold. A GlobalVar READ is not a constant
@@ -361,8 +347,8 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
       ret st
     let sub = _staticValue(argument.tupValue, r, chasing, $"{hint}$f{st.i}")
     ret match(sub.svValue)
-      (value: RParam) if _isStaticLeaf(value) => (
-          ok = true, i = st.i + 1, pairs = append(st.pairs, RpNamedValue(stmtName(declared), value)),
+      (value: RParam) if _isStaticLeaf(value) => (ok = true, i = st.i + 1,
+          pairs = append(st.pairs, RpNamedValue(stmtName(declared), value)),
           globals = concat(st.globals, sub.svGlobals))
       (value) => (ok = false, i = st.i, pairs = st.pairs, globals = st.globals)
 
@@ -370,8 +356,8 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
     let fields = flattenParams(cls.cParams)
     if cls.cIsInterface || classArrayParam(fields) is PsLet || !sameLen(args.exprs, fields)
       ret _notStatic
-    let done = zipFold(
-        args.exprs, fields, (ok = true, i = 0, pairs = List<RpNamedValue>(), globals = List<CgGlobal>()), field)
+    let done = zipFold(args.exprs, fields, (ok = true, i = 0, pairs = List<RpNamedValue>(), globals = List<CgGlobal>()),
+        field)
     if !done.ok
       ret _notStatic
     let global = CgGlobal(hint, CgDataPointer(false), RpNewStruct(done.pairs), cls.cName, None, None)
@@ -436,8 +422,7 @@ fun genLazyAlloc(st: PStmt, r: Resolver): GBundle
     let stub = RpStackVar(CgDataPointer(false), l.lName)
     let flag = RpObjectField(CgDataPointer(false), stub, cls, "flag", None, true, false)
     let closure = RpObjectField(CgFuncPointer(false, false), stub, cls, "closure", None, true, false)
-    let ops = arrayOf<Op>(
-        OpNewObject(Dict(), cls, stub, None, false), OpMove(Dict(), flag, RpNullPointer(), false),
+    let ops = arrayOf<Op>(OpNewObject(Dict(), cls, stub, None, false), OpMove(Dict(), flag, RpNullPointer(), false),
         OpMove(Dict(), closure, RpZeroOf(CgFuncPointer(false, false)), false))
     ret bundleFull(listOf(stub), ops, None)
   ret match(st)
@@ -500,6 +485,5 @@ fun toCDestructureTargets(d: PsDestructure, root: RParam, r: Resolver): GBundle
       (o: PStmt) => emptyBundle()
   fun targetAt(st: PStmt, i: Int): GBundle
     ret target(st, RpStructField(root, $"_{i}")) |> (b) => withPrefix(b, $"f{i}")
-  ret fold(
-      d.dTargets, (acc = emptyBundle(), i = 0),
+  ret fold(d.dTargets, (acc = emptyBundle(), i = 0),
       (st, t) => (acc = bundleJoin(st.acc, targetAt(t, st.i)), i = st.i + 1)).acc

@@ -72,7 +72,7 @@ def _tree(dump: str) -> str:
 # Each: the source as written, and its one layout.
 
 _RULES = {
-    # Wrapped arguments: broken after `(`, four in, filled.
+    # Wrapped arguments flow as parameters do: from the `(`, filled, wrapping four in (#182).
     "args_fill": ("""\
 namespace Fmt
 
@@ -88,12 +88,12 @@ namespace Fmt
 import System
 
 fun use(): Int
-  let total = combine(
-      1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008, 1000000009)
+  let total = combine(1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008,
+      1000000009)
   ret total
 """),
 
-    # A `=>` body stays on its line when wrapping its call's arguments is enough.
+    # A `=>` body stays on its line when its first line fits there; else it moves down whole.
     "arrow_body": ("""\
 namespace Fmt
 
@@ -109,8 +109,8 @@ import System
 
 fun describeTheThingWithAVeryLongNameIndeed(first: String, second: String, third: String) => first + second
 
-fun wrapped(first: String, second: String, third: String, fourth: String) => describeTheThingWithAVeryLongNameIndeed(
-    first, second, third)
+fun wrapped(first: String, second: String, third: String, fourth: String) =>
+    describeTheThingWithAVeryLongNameIndeed(first, second, third)
 """),
 
     # A ternary chain: each `:` link leads its line, four in.
@@ -138,6 +138,85 @@ fun grade(score: Int): String
 
     # A chain not on a line of its own is four in throughout, its first link included: a
     # match there has its arms deeper than the `:` lines, or the `:` would read as an arm's.
+    # A line breaks only where it is too long: a lambda's match arms end the
+    # call's line without breaking its arguments, and are two in from it (#182).
+    "match_lambda_last_argument": ("""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun kept(statements: List<Int>, lets: List<Int>): List<Int>
+  ret fold(
+      statements, lets,
+      (acc, statement) => match(statement)
+        (:Int) => append(acc, statement)
+        () => acc)
+""",
+"""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun kept(statements: List<Int>, lets: List<Int>): List<Int>
+  ret fold(statements, lets, (acc, statement) => match(statement)
+    (:Int) => append(acc, statement)
+    () => acc)
+"""),
+
+    # A `=>` that breaks takes its body four in, and the body's own wrapped
+    # lines are counted from there, not from the line the lambda is on (#182).
+    "arrow_break_nests_body": ("""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
+  let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) => pushAll<Op>(storesSoFarInThisFunction, storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
+  ret fold(fields, built, store)
+""",
+"""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
+  let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) =>
+      pushAll<Op>(storesSoFarInThisFunction,
+          storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
+  ret fold(fields, built, store)
+"""),
+
+    # A ternary body moves to a line of its own after `=>` only when that saves
+    # lines: one that must wrap anyway stays on the arrow's line (#182).
+    "arrow_ternary_wraps_in_place": ("""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun futureErrors(statements: List<Statement>): Set<Message>
+  ret fold(statements, Set(), (errs, statement) => match(statement)
+    (binding: Binding) => hasAttribute(binding.attributes, "future") ? add(errs, Message(binding.line, "[future] is not supported on a global let — it initialises at startup")) : errs
+    () => errs)
+""",
+"""\
+namespace Fmt
+
+import System
+import System::Containers
+
+fun futureErrors(statements: List<Statement>): Set<Message>
+  ret fold(statements, Set(), (errs, statement) => match(statement)
+    (binding: Binding) => hasAttribute(binding.attributes, "future")
+        ? add(errs, Message(binding.line, "[future] is not supported on a global let — it initialises at startup"))
+        : errs
+    () => errs)
+"""),
+
     "ternary_match": ("""\
 namespace Fmt
 

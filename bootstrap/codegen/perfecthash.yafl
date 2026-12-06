@@ -19,13 +19,11 @@ class [final] Vtable(name: String, methods: List<String>)
 # which breaks a tie in the cover.
 fun createPerfectLookups(vtables: List<Vtable>): (methodIds: Dict<String, Int>, vtableSizes: Dict<String, Int>)
   let methodNames = sort(fold(vtables, Set<String>(), (names, vtable) => fold(vtable.methods, names, add)))
-  let numbered = fold(
-      methodNames, (ids = Dict<String, Int>(), next = 0),
+  let numbered = fold(methodNames, (ids = Dict<String, Int>(), next = 0),
       (acc, name) => (ids = put(acc.ids, name, acc.next), next = acc.next + 1))
-  let sizes = fold(
-      vtables, Dict<String, Int>(),
-      (acc, vtable) => put(
-          acc, vtable.name, _nextPowerOfTwo(fold(vtable.methods, 0, (count, _method) => count + 1) * _sizeMultiplier)))
+  let sizes = fold(vtables, Dict<String, Int>(),
+      (acc, vtable) => put(acc, vtable.name,
+          _nextPowerOfTwo(fold(vtable.methods, 0, (count, _method) => count + 1) * _sizeMultiplier)))
   ret (methodIds = _withoutCollisions(vtables, sizes, numbered.ids, numbered.next, 0), vtableSizes = sizes)
 
 # Python's `1 << (n - 1).bit_length()`. bit_length measures the ABSOLUTE
@@ -47,8 +45,7 @@ fun [tail] _withoutCollisions(vtables: List<Vtable>, sizes: Dict<String, Int>, i
   if isEmpty(graph.order)
     ret ids
   # Sorted: the cover is a set, and its order decides the new ids.
-  let reassigned = fold(
-      sort(_greedyCover(graph, Set())), (ids = ids, next = next),
+  let reassigned = fold(sort(_greedyCover(graph, Set())), (ids = ids, next = next),
       (acc, method) => (ids = put(acc.ids, method, acc.next), next = acc.next + 1))
   ret _withoutCollisions(vtables, sizes, reassigned.ids, reassigned.next, iteration + 1)
 
@@ -83,13 +80,11 @@ fun [tail] _greedyCover(graph: _ConflictGraph, cover: Set<String>): Set<String>
   fun degree(method: String): Int
     ret size(get(graph.neighbours, method) ?? Set<String>())
 
-  let highest = fold(
-      graph.order, (method = "", degree = 0),
+  let highest = fold(graph.order, (method = "", degree = 0),
       (best, method) => degree(method) > best.degree ? (method = method, degree = degree(method)) : best)
   if highest.degree == 0
     ret cover
   let method = highest.method
-  let neighbours = fold(
-      get(graph.neighbours, method) ?? Set<String>(), graph.neighbours,
+  let neighbours = fold(get(graph.neighbours, method) ?? Set<String>(), graph.neighbours,
       (acc, other) => put(acc, other, remove(get(acc, other) ?? Set<String>(), method)))
   ret _greedyCover(with graph(neighbours = put(neighbours, method, Set<String>())), add(cover, method))

@@ -115,11 +115,9 @@ class [final] _Entries(entries: List<PTupEnt>, globals: List<PStmt>, hints: Dict
 fun _compileEntries(units: List<PTupEnt>, r: Resolver, slots: List<SEntry>): _Entries
   fun step(acc: (next: Int, out: _Entries), unit: PTupEnt): (next: Int, out: _Entries)
     let value = compileExpr(unit.tupValue, r, entryAt(slots, acc.next))
-    ret (
-        next = acc.next + 1,
-        out = _Entries(
-            append(acc.out.entries, with unit(tupValue = value.eoExpr)), concat(acc.out.globals, value.eoGlobals),
-            mergeHints(acc.out.hints, value.eoHints)))
+    ret (next = acc.next + 1,
+        out = _Entries(append(acc.out.entries, with unit(tupValue = value.eoExpr)),
+            concat(acc.out.globals, value.eoGlobals), mergeHints(acc.out.hints, value.eoHints)))
 
   let walked = fold(units, (next = 0, out = _Entries(List(), List(), noHints())), step)
   ret walked.out
@@ -143,13 +141,11 @@ fun compileTuple(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
     # which is what each entry needs to converge toward.
     fun inverted(declared: List<SEntry>, binding: List<Int>): List<SEntry>
       fun setAt(entries: List<SEntry>, index: Int, unit: SEntry): List<SEntry>
-        ret fold(
-            entries, (out = List<SEntry>(), next = 0),
+        ret fold(entries, (out = List<SEntry>(), next = 0),
             (acc, old) => (out = append(acc.out, acc.next == index ? unit : old), next = acc.next + 1))
             |> (walked) => walked.out
 
-      ret zipFold(
-          declared, binding, map(tuple.exprs, (unit) => SEntry("", None, None)),
+      ret zipFold(declared, binding, map(tuple.exprs, (unit) => SEntry("", None, None)),
           (out, unit, index) => index >= 0 ? setAt(out, index, unit) : out)
 
     fun bound(target: STuple): List<SEntry>
@@ -190,10 +186,9 @@ fun _expandSpreads(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
   fun spread(value: PExpr, index: Int): (binder: PStmt, refs: List<PTupEnt>)
     let lr = value.peLine
     let bound = names(value, index)
-    let targets = map<String, PStmt>(
-        bound, (name) => PsLet(lr, name, List(), List(), None, None, "", List(), inventedAt(lr)))
-    ret (
-        binder = PsDestructure(lr, "_", List(), None, targets, value),
+    let targets = map<String, PStmt>(bound,
+        (name) => PsLet(lr, name, List(), List(), None, None, "", List(), inventedAt(lr)))
+    ret (binder = PsDestructure(lr, "_", List(), None, targets, value),
         refs = map<String, PTupEnt>(bound, (name) => madeEntry("", false, PeName(lr, name, List(), None))))
 
   fun part(acc: (next: Int, binders: List<PStmt>, entries: List<PTupEnt>),
@@ -224,16 +219,15 @@ fun [tail] fieldNames(prefix: String, suffix: String, i: Int, n: Int, names: Lis
 # which an untyped pattern (the else arm's, say) binds at.
 fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
   fun compileArms(as2: List<PArm>, r: Resolver, valueType: Spec|None, expected: Spec|None): ArmsOut
-    ret fold(
-        as2, (acc = List<PArm>(), glb = List<PStmt>(), hints = noHints()),
+    ret fold(as2, (acc = List<PArm>(), glb = List<PStmt>(), hints = noHints()),
         (st, x) => compileArmsStep(st, x, r, valueType, expected))
         |> (r2) => ArmsOut(r2.acc, r2.glb, r2.hints)
 
   fun compileArmsStep(st: (acc: List<PArm>, glb: List<PStmt>, hints: Dict<String, List<Hint>>), x: PArm, r: Resolver,
       valueType: Spec|None, expected: Spec|None)
     ret _compileArm(with x(armPattern = with x.armPattern(patValueType = valueType)), r, expected)
-        |> (a) => (
-            acc = append(st.acc, a.a1Arm), glb = concat(st.glb, a.a1Globals), hints = mergeHints(st.hints, a.a1Hints))
+        |> (a) => (acc = append(st.acc, a.a1Arm), glb = concat(st.glb, a.a1Globals),
+            hints = mergeHints(st.hints, a.a1Hints))
 
   # A match over an untyped name: each arm's type is a LOWER hint for it. An arm
   # with no type (the else arm, or one that only compares), a bare generic arm,
@@ -242,8 +236,7 @@ fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
   fun armHints(r: Resolver, subject: PExpr, arms: List<PArm>): Dict<String, List<Hint>>
     ret match(subject)
       (nm: PeName) => match(soleItem(findData(r, nm.refName)))
-        (f: Found) =>
-            isUntypedLet(f.fStmt) && all(arms, (a) => !(a.armPattern.patType is None))
+        (f: Found) => isUntypedLet(f.fStmt) && all(arms, (a) => !(a.armPattern.patType is None))
             ? lowerHints(f.fName, map(arms, (a) => a.armPattern.patType), r)
             : noHints()
         () => noHints()
@@ -286,8 +279,7 @@ fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
 
   let subj = compileExpr(mt.subject, r, None)
   let arms = compileArms(mt.arms, r, exprType(subj.eoExpr, r), expected)
-  ret ExprOut(
-      with mt(subject = subj.eoExpr, arms = arms.aoArms), concat(subj.eoGlobals, arms.aoGlobals),
+  ret ExprOut(with mt(subject = subj.eoExpr, arms = arms.aoArms), concat(subj.eoGlobals, arms.aoGlobals),
       mergeHints(subj.eoHints, mergeHints(arms.aoHints, armHints(r, subj.eoExpr, arms.aoArms))))
 
 class [final] ArmsOut(aoArms: List<PArm>, aoGlobals: List<PStmt>, aoHints: Dict<String, List<Hint>>)
@@ -306,10 +298,9 @@ fun _compileArm(written: PArm, r: Resolver, expected: Spec|None): ArmOut
   let guard = compileExprOpt(written.armGuard, scope, None)
   let pattern = _compilePattern(written.armPattern, r)
   let arm = with written(armPattern = pattern.poPattern, armBody = body.eoExpr, armGuard = exprOf(guard))
-  ret ArmOut(
-      arm, concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard))),
-      hintsWithout(
-          mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))), patternNames(arm.armPattern), Set()))
+  ret ArmOut(arm, concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard))),
+      hintsWithout(mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))), patternNames(arm.armPattern),
+          Set()))
 
 
 # ── Patterns ────────────────────────────────────────────────────────────────
@@ -341,10 +332,9 @@ class [final] FieldSlot(fsName: String, fsIndex: Int|None)
 # fields.
 fun fieldOrder(own: Spec|None, r: Resolver): List<FieldSlot>|None
   ret match(own)
-    (tu: STuple) => fold(
-        tu.stEntries, (i = 0, acc = List<FieldSlot>()),
-        (st, en) => (
-            i = st.i + 1, acc = append(st.acc, FieldSlot(en.seName == "" ? String(st.i) : en.seName, st.i)))).acc
+    (tu: STuple) => fold(tu.stEntries, (i = 0, acc = List<FieldSlot>()),
+        (st, en) => (i = st.i + 1,
+            acc = append(st.acc, FieldSlot(en.seName == "" ? String(st.i) : en.seName, st.i)))).acc
     (c: SClass) => match(soleItem(findType(r, c.scName)))
       (f: Found) => match(f.fStmt)
         (cl: PsClass) => map(flattenParams(cl.cParams), (p) => FieldSlot(stmtName(p), None))
@@ -423,10 +413,8 @@ fun _compilePattern(p0: PPattern, r: Resolver): PatOut
 
   fun alternativesTest(p: PPattern, vs: List<PValue>): PExpr
     ret match(head(vs))
-      (v: PValue) =>
-          isEmpty(dropOne(vs)) ? oneComparison(p, v)
-          : PeTernary(
-              inventedAt(valueLine(v)), oneComparison(p, v), PeBool(inventedAt(valueLine(v)), true),
+      (v: PValue) => isEmpty(dropOne(vs)) ? oneComparison(p, v)
+          : PeTernary(inventedAt(valueLine(v)), oneComparison(p, v), PeBool(inventedAt(valueLine(v)), true),
               alternativesTest(p, dropOne(vs)))
       () => PeBool(p.patLine, false) # unreachable: a test has values
 
@@ -434,9 +422,8 @@ fun _compilePattern(p0: PPattern, r: Resolver): PatOut
     let lr = inventedAt(valueLine(v))
     let held = PeName(lr, p.patName, List())
     ret match(v)
-      (rg: PvRange) => PeTernary(
-          lr, operatorCall("<=", lr, rg.rangeLo, held, lr), operatorCall("<=", lr, held, rg.rangeHi, lr),
-          PeBool(lr, false))
+      (rg: PvRange) => PeTernary(lr, operatorCall("<=", lr, rg.rangeLo, held, lr),
+          operatorCall("<=", lr, held, rg.rangeHi, lr), PeBool(lr, false))
       (x: PvExpr) => operatorCall("==", lr, held, x.valueExpr, lr)
 
   fun valueLine(v: PValue): PLine
@@ -471,8 +458,7 @@ fun _compilePattern(p0: PPattern, r: Resolver): PatOut
       read0: PExpr, holder: Resolver)
     let read = compileExpr(read0, holder, None)
     let inner = _compilePattern(with f.fieldPattern(patValueType = exprType(read.eoExpr, holder)), holder)
-    ret (
-        fields = append(acc.fields, with f(fieldRead = read.eoExpr, fieldPattern = inner.poPattern)),
+    ret (fields = append(acc.fields, with f(fieldRead = read.eoExpr, fieldPattern = inner.poPattern)),
         globals = concat(acc.globals, concat(read.eoGlobals, inner.poGlobals)),
         hints = mergeHints(acc.hints, mergeHints(read.eoHints, inner.poHints)))
 
@@ -486,19 +472,16 @@ fun _compilePattern(p0: PPattern, r: Resolver): PatOut
   let base = tested ? compiledTest(p, holder, globalsOfSpec(ty)) : PatOut(p, globalsOfSpec(ty), noHints())
   if isEmpty(p.patFields)
     ret base
-  let fs = fold(
-      p.patFields, (i = 0, acc = (fields = List<PField>(), globals = base.poGlobals, hints = base.poHints)),
+  let fs = fold(p.patFields, (i = 0, acc = (fields = List<PField>(), globals = base.poGlobals, hints = base.poHints)),
       (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, base.poPattern, holder, r))).acc
   ret PatOut(with base.poPattern(patFields = fs.fields), fs.globals, fs.hints)
 
 fun patternNames(p: PPattern): Set<String>
-  ret fold(
-      p.patFields, bindsName(p.patName) ? add(Set<String>(), p.patName) : Set<String>(),
+  ret fold(p.patFields, bindsName(p.patName) ? add(Set<String>(), p.patName) : Set<String>(),
       (acc, f) => union(acc, patternNames(f.fieldPattern)))
 
 fun renamedPattern(p: PPattern, renames: Dict<String, String>): PPattern
-  ret with p(
-      patName = get(renames, p.patName) ?? p.patName,
+  ret with p(patName = get(renames, p.patName) ?? p.patName,
       patFields = map(p.patFields, (f) => with f(fieldPattern = renamedPattern(f.fieldPattern, renames))))
 
 # What an arm's body and guard see: every name its pattern binds (match.py
@@ -521,8 +504,8 @@ fun ownBinding(p: PPattern, r: Resolver): Resolver
 # `_`, or no type.
 fun bindingScopeAt(p: PPattern, ty: Spec|None, r: Resolver): Resolver
   ret match(ty)
-    (sp: Spec) if bindsName(p.patName) => PsLet(
-        p.patLine, patUniqueName(p), List(), List(), sp, None, "", List(), p.patNameAt)
+    (sp: Spec) if bindsName(p.patName) => PsLet(p.patLine, patUniqueName(p), List(), List(), sp, None, "", List(),
+        p.patNameAt)
         |> (binding) => RData(r, listOf(Found(patUniqueName(p), binding, ScLocal())))
     () => r
 
@@ -554,8 +537,6 @@ fun withLeaves(enumeration: PsEnum, inherited: List<PStmt>,
   if isEmpty(enumeration.eVariants)
     ret enumeration.eHasParams ? (names = append(leaves.names, enumeration.eName), sets = append(leaves.sets, own))
         : leaves
-  ret fold(
-      enumeration.eVariants, leaves,
-      (acc, statement) => match(statement)
-        (variant: PsEnum) => withLeaves(variant, own, acc)
-        () => acc)
+  ret fold(enumeration.eVariants, leaves, (acc, statement) => match(statement)
+    (variant: PsEnum) => withLeaves(variant, own, acc)
+    () => acc)

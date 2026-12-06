@@ -48,16 +48,14 @@ fun genLoop(lp: PeLoop, r: Resolver, expected: Spec|None): GBundle
     let sources = concat(listOf(OpPhiSource(entry, forceNth(paramRefs, i))), fromRecurs)
     ret OpPhi(Dict(), forceNth(lvStackVars, i), sources)
 
-  let phis = fold(
-      lp.loopParams, (i = 0, ops = arrayOf<Op>(OpLabel(Dict(), entry), OpLabel(Dict(), loopHead(frame)))),
+  let phis = fold(lp.loopParams, (i = 0, ops = arrayOf<Op>(OpLabel(Dict(), entry), OpLabel(Dict(), loopHead(frame)))),
       (st, p) => (i = st.i + 1, ops = push<Op>(st.ops, phi(st.i)))).ops
   let renamedOps = map(body.gbOps, (op) => opRenameVars(op, renames))
   # A [tail] loop consumes every recur back-edge into its head Phi, and a
   # `return` escapes only to its enclosing BlockExpression, so neither kind of
   # source goes further up.
-  ret GBundle(
-      concat(lvStackVars, map(body.gbStackVars, (sv) => renameVars(sv, renames))), pushAll<Op>(phis, renamedOps),
-      renameResultOpt(body.gbResult, renames), List(), List())
+  ret GBundle(concat(lvStackVars, map(body.gbStackVars, (sv) => renameVars(sv, renames))),
+      pushAll<Op>(phis, renamedOps), renameResultOpt(body.gbResult, renames), List(), List())
 
 fun loopParamName(p: PExpr): String
   ret match(p)
@@ -86,8 +84,7 @@ fun genRecur(rc: PeRecur, r: Resolver): GBundle
       let value = genExprTo(arg, r, forceNth<Spec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
       let phiin = RpStackVar(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
       let move = arrayOf<Op>(OpMove(Dict(), phiin, mustResult(value), false))
-      ret (
-          i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(listOf(phiin), move, None))),
+      ret (i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(listOf(phiin), move, None))),
           phiIns = append(st.phiIns, phiin))
 
     # The phi inputs are POSITIONAL — one per recur argument, in argument order.
@@ -96,8 +93,7 @@ fun genRecur(rc: PeRecur, r: Resolver): GBundle
     let leave = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), $"loophead${tag}"))
     # Python's return omits exit_sources (OperationBundle default: empty), even
     # though generating an argument could carry one forward; ported exactly.
-    ret with args.bundle(
-        gbOps = pushAll<Op>(args.bundle.gbOps, leave), gbResult = None,
+    ret with args.bundle(gbOps = pushAll<Op>(args.bundle.gbOps, leave), gbResult = None,
         gbRecurSources = append(args.bundle.gbRecurSources, RecurSource(exitLabel, args.phiIns)),
         gbExitSources = List())
 

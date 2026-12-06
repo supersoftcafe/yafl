@@ -110,30 +110,26 @@ fun opRenameVars(op: Op, renames: Dict<String, String>): Op
     (target: OpLabel) => with target(labelName = label(target.labelName))
     (move: OpMove) => with move(moveTarget = renamed(move.moveTarget), moveSource = renamed(move.moveSource))
     (jump: OpJump) => with jump(jumpName = label(jump.jumpName))
-    (jumpIf: OpJumpIf) => with jumpIf(
-        jumpIfLabel = label(jumpIf.jumpIfLabel), jumpIfCondition = renamed(jumpIf.jumpIfCondition))
-    (ifTask: OpIfTask) => with ifTask(
-        taskCondition = renamed(ifTask.taskCondition), taskSource = renamed(ifTask.taskSource),
-        taskLhs = renamed(ifTask.taskLhs), callIdLhs = renamed(ifTask.callIdLhs), taskTarget = label(ifTask.taskTarget))
+    (jumpIf: OpJumpIf) => with jumpIf(jumpIfLabel = label(jumpIf.jumpIfLabel),
+        jumpIfCondition = renamed(jumpIf.jumpIfCondition))
+    (ifTask: OpIfTask) => with ifTask(taskCondition = renamed(ifTask.taskCondition),
+        taskSource = renamed(ifTask.taskSource), taskLhs = renamed(ifTask.taskLhs),
+        callIdLhs = renamed(ifTask.callIdLhs), taskTarget = label(ifTask.taskTarget))
     (check: OpAssertNotTask) => with check(antCondition = renamed(check.antCondition))
-    (awaited: OpAwait) => with awaited(
-        awaitRegister = renamed(awaited.awaitRegister), awaitSource = renamed(awaited.awaitSource))
-    (switchJump: OpSwitchJump) => with switchJump(
-        switchCondition = renamed(switchJump.switchCondition),
-        switchCases = map(
-            switchJump.switchCases, (switchCase) => with switchCase(caseLabel = label(switchCase.caseLabel))))
-    (newObject: OpNewObject) => with newObject(
-        newObjRegister = renamed(newObject.newObjRegister), newObjSize = optional(newObject.newObjSize))
-    (call: OpCall) => with call(
-        callFunction = renamed(call.callFunction), callParameters = renamed(call.callParameters),
-        callRegister = optional(call.callRegister))
+    (awaited: OpAwait) => with awaited(awaitRegister = renamed(awaited.awaitRegister),
+        awaitSource = renamed(awaited.awaitSource))
+    (switchJump: OpSwitchJump) => with switchJump(switchCondition = renamed(switchJump.switchCondition),
+        switchCases = map(switchJump.switchCases,
+            (switchCase) => with switchCase(caseLabel = label(switchCase.caseLabel))))
+    (newObject: OpNewObject) => with newObject(newObjRegister = renamed(newObject.newObjRegister),
+        newObjSize = optional(newObject.newObjSize))
+    (call: OpCall) => with call(callFunction = renamed(call.callFunction),
+        callParameters = renamed(call.callParameters), callRegister = optional(call.callRegister))
     (returned: OpReturn) => with returned(returnValue = renamed(returned.returnValue))
-    (phi: OpPhi) => with phi(
-        phiTarget = renamed(phi.phiTarget),
-        phiSources = map(
-            phi.phiSources,
-            (source) => with source(
-                sourceLabel = label(source.sourceLabel), sourceValue = renamed(source.sourceValue))))
+    (phi: OpPhi) => with phi(phiTarget = renamed(phi.phiTarget),
+        phiSources = map(phi.phiSources,
+            (source) => with source(sourceLabel = label(source.sourceLabel),
+                sourceValue = renamed(source.sourceValue))))
     (:OpReturnVoid|OpAbort|OpProfEnter|OpProfLeave) => op
 
 
@@ -153,21 +149,19 @@ fun opReplaceParams(op: Op, replacer: (:RParam): RParam): Op
   ret match(op)
     (move: OpMove) => with move(moveTarget = replaced(move.moveTarget), moveSource = replaced(move.moveSource))
     (jumpIf: OpJumpIf) => with jumpIf(jumpIfCondition = replaced(jumpIf.jumpIfCondition))
-    (ifTask: OpIfTask) => with ifTask(
-        taskCondition = replaced(ifTask.taskCondition), taskSource = replaced(ifTask.taskSource),
-        taskLhs = replaced(ifTask.taskLhs), callIdLhs = replaced(ifTask.callIdLhs))
+    (ifTask: OpIfTask) => with ifTask(taskCondition = replaced(ifTask.taskCondition),
+        taskSource = replaced(ifTask.taskSource), taskLhs = replaced(ifTask.taskLhs),
+        callIdLhs = replaced(ifTask.callIdLhs))
     (check: OpAssertNotTask) => with check(antCondition = replaced(check.antCondition))
-    (awaited: OpAwait) => with awaited(
-        awaitRegister = replaced(awaited.awaitRegister), awaitSource = replaced(awaited.awaitSource))
+    (awaited: OpAwait) => with awaited(awaitRegister = replaced(awaited.awaitRegister),
+        awaitSource = replaced(awaited.awaitSource))
     (switchJump: OpSwitchJump) => with switchJump(switchCondition = replaced(switchJump.switchCondition))
-    (newObject: OpNewObject) => with newObject(
-        newObjRegister = replaced(newObject.newObjRegister), newObjSize = optional(newObject.newObjSize))
-    (call: OpCall) => with call(
-        callFunction = replaced(call.callFunction), callParameters = replaced(call.callParameters),
-        callRegister = optional(call.callRegister))
+    (newObject: OpNewObject) => with newObject(newObjRegister = replaced(newObject.newObjRegister),
+        newObjSize = optional(newObject.newObjSize))
+    (call: OpCall) => with call(callFunction = replaced(call.callFunction),
+        callParameters = replaced(call.callParameters), callRegister = optional(call.callRegister))
     (returned: OpReturn) => with returned(returnValue = replaced(returned.returnValue))
-    (phi: OpPhi) => with phi(
-        phiTarget = replacer(phi.phiTarget),
+    (phi: OpPhi) => with phi(phiTarget = replacer(phi.phiTarget),
         phiSources = map(phi.phiSources, (source) => with source(sourceValue = replaced(source.sourceValue))))
     (:OpLabel|OpJump|OpReturnVoid|OpAbort|OpProfEnter|OpProfLeave) => op
 
@@ -188,29 +182,25 @@ fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
     let source = toC(taskTest.taskSource, destination.cache)
     let callId = toC(taskTest.callIdLhs, source.cache)
     let destinationType = declare(getType(taskTest.taskLhs), callId.cache)
-    ret (
-        text = $"    if (UNLIKELY({condition.text})) \{\n"
-            + $"        {destination.text} = ({destinationType.text})TASK_UNTAG({source.text});\n"
-            + $"        {callId.text} = ((int32_t){taskTest.callId});\n"
-            + $"        goto {mangleName(taskTest.taskTarget)};\n"
-            + "    }\n", cache = destinationType.cache)
+    ret (text = $"    if (UNLIKELY({condition.text})) \{\n"
+        + $"        {destination.text} = ({destinationType.text})TASK_UNTAG({source.text});\n"
+        + $"        {callId.text} = ((int32_t){taskTest.callId});\n"
+        + $"        goto {mangleName(taskTest.taskTarget)};\n"
+        + "    }\n", cache = destinationType.cache)
 
   # Default aborts: index 0 must never reach this dispatch (heap memory is
   # zero-initialised, so 0 would be uninitialised state). Every valid resume
   # point has a case; anything else is a compiler bug to fail fast on.
   fun switchJump(dispatch: OpSwitchJump): (text: String, cache: TypeCache)
-    let cases = join(
-        map(
-            dispatch.switchCases,
-            (switchCase) => $"        case {switchCase.caseValue}: goto {mangleName(switchCase.caseLabel)};"), "\n")
+    let cases = join(map(dispatch.switchCases,
+        (switchCase) => $"        case {switchCase.caseValue}: goto {mangleName(switchCase.caseLabel)};"), "\n")
     ret around(dispatch.switchCondition, "    switch (", $") \{\n{cases}\n        default: abort();\n    }\n")
 
   fun newObject(created: OpNewObject): (text: String, cache: TypeCache)
     let pinned = created.newObjPinned ? "true" : "false"
     ret match(created.newObjSize)
       (size: RParam) => toC(size, cache)
-          |> (sizeC) => toCStore(
-              created.newObjRegister, sizeC.cache,
+          |> (sizeC) => toCStore(created.newObjRegister, sizeC.cache,
               $"array_create(obj_{mangleName(created.newObjName)}, {sizeC.text}, {pinned})")
       () => toCStore(created.newObjRegister, cache, $"object_new(obj_{mangleName(created.newObjName)}, {pinned})")
 
@@ -218,8 +208,7 @@ fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
     (target: OpLabel) => (text = $"{mangleName(target.labelName)}:\n", cache = cache)
     (move: OpMove) => toC(move.moveSource, cache) |> (source) => toCStore(move.moveTarget, source.cache, source.text)
     (jump: OpJump) => (text = $"    goto {mangleName(jump.jumpName)};\n", cache = cache)
-    (jumpIf: OpJumpIf) => around(
-        jumpIf.jumpIfCondition, jumpIf.jumpIfInvert ? "    if (!(" : "    if (",
+    (jumpIf: OpJumpIf) => around(jumpIf.jumpIfCondition, jumpIf.jumpIfInvert ? "    if (!(" : "    if (",
         $"{jumpIf.jumpIfInvert ? ")" : ""}) goto {mangleName(jumpIf.jumpIfLabel)};\n")
     (taskTest: OpIfTask) => ifTask(taskTest)
     (check: OpAssertNotTask) => around(check.antCondition, "    YAFL_ASSERT_NOT_TASK(", ");\n")
@@ -266,14 +255,14 @@ fun _callToC(call: OpCall, cache: TypeCache): (text: String, cache: TypeCache)
     ret match(call.callFunction)
       (global: RpGlobalFunction) if length(argumentsC.unpack) == 0 => match(global.object)
         (object: RParam) => toC(object, start)
-            |> (objectC) => called(
-                global.cSymbol ?? mangleName(global.name), objectC.text, argumentsC, "    ", objectC.cache)
+            |> (objectC) => called(global.cSymbol ?? mangleName(global.name), objectC.text, argumentsC, "    ",
+                objectC.cache)
         () => called(global.cSymbol ?? mangleName(global.name), "NULL", argumentsC, "    ", start)
       (function: RParam) => toC(function, start)
           |> (functionC) => called("fun.f", "fun.o", argumentsC, "        ", functionC.cache)
-          |> (assign) => (
-              text = $"    \{\n        fun_t fun = {functionC.text};\n{argumentsC.unpack}{assign.text}    }\n",
-              cache = assign.cache)
+          |> (assign) =>
+              (text = $"    \{\n        fun_t fun = {functionC.text};\n{argumentsC.unpack}{assign.text}    }\n",
+                  cache = assign.cache)
 
   # Arguments not built in place are unpacked from a `prm` struct first.
   fun unpacked(arguments: RParam, fields: List<CgField>, returnType: String,
@@ -284,8 +273,7 @@ fun _callToC(call: OpCall, cache: TypeCache): (text: String, cache: TypeCache)
       ret emitted(_Arguments(returnType, typesC.text, valuesText, ""), typesC.cache)
     let declared = declare(getType(arguments), typesC.cache)
     let argumentsC = toC(arguments, declared.cache)
-    ret emitted(
-        _Arguments(returnType, typesC.text, valuesText, $"        {declared.text} prm = {argumentsC.text};\n"),
+    ret emitted(_Arguments(returnType, typesC.text, valuesText, $"        {declared.text} prm = {argumentsC.text};\n"),
         argumentsC.cache)
 
   let returnType = match(call.callRegister)
@@ -294,8 +282,8 @@ fun _callToC(call: OpCall, cache: TypeCache): (text: String, cache: TypeCache)
       (resultType: CgType) => declare(resultType, cache)
       () => (text = "void", cache = cache)
   ret match(call.callParameters, structFields(getType(call.callParameters)))
-    (arguments: RpNewStruct, :List<CgField>) => typesOf(
-        map(arguments.values, (named) => getType(named.value)), returnType.cache)
+    (arguments: RpNewStruct, :List<CgField>) => typesOf(map(arguments.values, (named) => getType(named.value)),
+        returnType.cache)
         |> (typesC) => valuesOf(map(arguments.values, (named) => named.value), typesC.cache)
         |> (valuesC) => emitted(_Arguments(returnType.text, typesC.text, valuesC.text, ""), valuesC.cache)
     (arguments: RParam, fields: List<CgField>) => unpacked(arguments, fields, returnType.text, returnType.cache)
@@ -331,15 +319,15 @@ fun opGetLiveVars(op: Op): (reads: List<RParam>, writes: List<RParam>)
     (check: OpAssertNotTask) => reading(getLiveVars(check.antCondition))
     (awaited: OpAwait) => (reads = listOf(awaited.awaitSource), writes = listOf(awaited.awaitRegister))
     (switchJump: OpSwitchJump) => reading(getLiveVars(switchJump.switchCondition))
-    (newObject: OpNewObject) => writing(
-        flatMap(listOfSome(newObject.newObjSize), (size) => getLiveVars(size)), newObject.newObjRegister)
+    (newObject: OpNewObject) => writing(flatMap(listOfSome(newObject.newObjSize), (size) => getLiveVars(size)),
+        newObject.newObjRegister)
     (call: OpCall) => unionLiveVars(getLiveVars(call.callFunction), getLiveVars(call.callParameters))
         |> (live) => match(call.callRegister)
           (register: RParam) => writing(live, register)
           () => reading(live)
     (returned: OpReturn) => reading(getLiveVars(returned.returnValue))
-    (phi: OpPhi) => fold(
-        phi.phiSources, List<RParam>(), (acc, source) => unionLiveVars(acc, getLiveVars(source.sourceValue)))
+    (phi: OpPhi) => fold(phi.phiSources, List<RParam>(),
+        (acc, source) => unionLiveVars(acc, getLiveVars(source.sourceValue)))
         |> (reads) => writing(reads, phi.phiTarget)
     (:OpLabel|OpJump|OpReturnVoid|OpAbort|OpProfEnter|OpProfLeave) => reading(List())
 
@@ -365,8 +353,8 @@ fun allParams(op: Op): List<RParam>
     (check: OpAssertNotTask) => read(check.antCondition)
     (awaited: OpAwait) => concat(written(awaited.awaitRegister), read(awaited.awaitSource))
     (switchJump: OpSwitchJump) => read(switchJump.switchCondition)
-    (newObject: OpNewObject) => concat(
-        written(newObject.newObjRegister), flatMap(listOfSome(newObject.newObjSize), read))
+    (newObject: OpNewObject) => concat(written(newObject.newObjRegister),
+        flatMap(listOfSome(newObject.newObjSize), read))
     (call: OpCall) => concat(read(call.callFunction), read(call.callParameters))
         |> (reads) => concat(reads, flatMap(listOfSome(call.callRegister), written))
     (returned: OpReturn) => read(returned.returnValue)

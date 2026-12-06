@@ -21,6 +21,8 @@ already in the layout, so a change to the formatter that is not also made here f
 - A block (a function's statements, a class's members, a match's arms) is two in from the line that owns it.
 - A line that continues the one before (wrapped arguments, an operator run, a pipeline stage, a ternary's `:`) is
   four in from the line the expression started on.
+- A line breaks only where it is too long. The lines that are always there, a match's arms, end a line without
+  breaking what holds it; what follows them, other than closing brackets, starts a line of its own.
 
 ## The file
 
@@ -116,13 +118,35 @@ fun [tail] scan(io: IO, path: String, lineNo: Int,
   ret r
 ```
 
-A call's arguments that do not fit break after the `(` and are filled four in. A `where` clause that does not fit
-goes on a line of its own, four in.
+A call whose last argument is a lambda with a `match` body keeps its arguments on its line when that line fits,
+up to the `match`; the arms are two in from it.
+
+```yafl
+fun kept(statements: List<Int>, lets: List<Int>): List<Int>
+  ret fold(statements, lets, (acc, statement) => match(statement)
+    (:Int) => append(acc, statement)
+    () => acc)
+```
+
+When a lambda's `=>` breaks, its body is four in, and the body's own wrapped lines are four in from where it starts.
+A ternary or operator run after `=>` moves to a line of its own only when that saves lines: one that must wrap anyway
+stays on the arrow's line and wraps from there.
+
+```yafl
+fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
+  let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) =>
+      pushAll<Op>(storesSoFarInThisFunction,
+          storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
+  ret fold(fields, built, store)
+```
+
+A call's arguments flow the same way: they start straight after the `(` and wrap four in from the line the call
+starts on, as many to a line as fit. A `where` clause that does not fit goes on a line of its own, four in.
 
 ```yafl
 fun use(): Int
-  let total = combine(
-      1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008, 1000000009)
+  let total = combine(1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008,
+      1000000009)
   ret total
 ```
 

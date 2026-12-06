@@ -22,13 +22,12 @@ import Bootstrap::Lower::Ir::SsaDefs
 fun resolveKnownTags(app: CgApp): CgApp
   fun resolveFunction(function: CgFunction): CgFunction
     let defs = singleDefs(function)
-    let walked = fold(
-        function.fnOps, (ops = Array<Op>(), folded = false),
+    let walked = fold(function.fnOps, (ops = Array<Op>(), folded = false),
         (acc, op) => match(op, staticCondition(op, defs))
           # Taken: `Jump(label)`; never taken: the guard evaporates.
-          (jump: OpJumpIf, condition: Int) => (
-              ops = condition != 0 != jump.jumpIfInvert ? push(acc.ops, OpJump(Dict(), jump.jumpIfLabel)) : acc.ops,
-              folded = true)
+          (jump: OpJumpIf, condition: Int) => (ops = condition != 0 != jump.jumpIfInvert
+              ? push(acc.ops, OpJump(Dict(), jump.jumpIfLabel))
+              : acc.ops, folded = true)
           () => (ops = push(acc.ops, op), folded = acc.folded))
     if !walked.folded
       ret function

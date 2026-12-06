@@ -100,12 +100,9 @@ fun _beneath(found: LibResult, own: Library): LibResult
       (pe: LoadErrors) => ok
       (layers: List<List<PStmt>>) => zipMap(ok.libsFound, layers, (l: Library, st: List<PStmt>) => Loaded(l, st))
           |> (loaded) => partition(loaded, (x: Loaded) => _isShadowedBy(own, x.ldLib))
-          |> (split) => _withoutBuiltOn(
-              split.no,
-              Set(
-                  concat(
-                      own.libManifest.libNamespaces,
-                      flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
+          |> (split) => _withoutBuiltOn(split.no,
+              Set(concat(own.libManifest.libNamespaces,
+                  flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
           |> (kept) => LibsOk(map(kept, (x: Loaded) => x.ldLib))
 
 fun _isShadowedBy(own: Library, lib: Library): Bool
@@ -116,12 +113,12 @@ fun _isShadowedBy(own: Library, lib: Library): Bool
 fun _withoutBuiltOn(loaded: List<Loaded>, gone: Set<String>): List<Loaded>
   let split = partition(loaded, (x: Loaded) => _referencesAny(x, gone))
   ret isEmpty(split.yes) ? split.no
-      : _withoutBuiltOn(
-          split.no, union(gone, Set(flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
+      : _withoutBuiltOn(split.no,
+          union(gone, Set(flatMap(split.yes, (x: Loaded) => x.ldLib.libManifest.libNamespaces))))
 
 # A library that declares a namespace in `gone` is not built on it but clashes
 # with it, which the program's check reports.
 fun _referencesAny(x: Loaded, gone: Set<String>): Bool
   ret !any(x.ldLib.libManifest.libNamespaces, (n: String) => contains(gone, n))
-      && any(
-          candidateNamespaces(declaredImports(x.ldStmts), qualifiedRefs(x.ldStmts)), (n: String) => contains(gone, n))
+      && any(candidateNamespaces(declaredImports(x.ldStmts), qualifiedRefs(x.ldStmts)),
+          (n: String) => contains(gone, n))

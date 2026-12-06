@@ -51,27 +51,24 @@ fun compileFieldAssign(assign: PsFieldAssign, r: Resolver): StmtOut
 
     fun call(): PExpr
       ret match(target.call.parameter)
-        (tuple: PeTuple) => with target.call(
-            function = with target.dot(base = base.eoExpr),
+        (tuple: PeTuple) => with target.call(function = with target.dot(base = base.eoExpr),
             parameter = with tuple(exprs = map(tuple.exprs, (entry) => with entry(tupValue = index.eoExpr))))
         () => target.call # unreachable: an element target's argument is a tuple
 
     let compiled = match(_arrayClassOf(base.eoExpr, r))
-      (cls: PsClass) if _isArrayFieldNamed(cls, target.dot.member) => PeArrayRead(
-          target.call.peLine, base.eoExpr, index.eoExpr)
+      (cls: PsClass) if _isArrayFieldNamed(cls, target.dot.member) => PeArrayRead(target.call.peLine, base.eoExpr,
+          index.eoExpr)
       () => call()
     let value = compileExpr(assign.faValue, r, exprType(compiled, r))
-    ret StmtOut(
-        with assign(faTarget = compiled, faValue = value.eoExpr),
+    ret StmtOut(with assign(faTarget = compiled, faValue = value.eoExpr),
         concat(base.eoGlobals, index.eoGlobals) |> (globals) => concat(globals, value.eoGlobals),
         mergeHints(base.eoHints, index.eoHints) |> (hints) => mergeHints(hints, value.eoHints))
 
   fun field(): StmtOut
     let target = compileExpr(assign.faTarget, r, None)
     let value = compileExpr(assign.faValue, r, exprType(target.eoExpr, r))
-    ret StmtOut(
-        with assign(faTarget = target.eoExpr, faValue = value.eoExpr), concat(target.eoGlobals, value.eoGlobals),
-        mergeHints(target.eoHints, value.eoHints))
+    ret StmtOut(with assign(faTarget = target.eoExpr, faValue = value.eoExpr),
+        concat(target.eoGlobals, value.eoGlobals), mergeHints(target.eoHints, value.eoHints))
 
   ret match(_elementTarget(assign.faTarget))
     (target: _ElementTarget) => element(target)
@@ -87,8 +84,7 @@ fun compileIf(conditional: PsIf, r: Resolver, retType: Spec|None): StmtOut
   let condition = compileExpr(conditional.ifCond, r, SBuiltin(conditional.psLine, "bool"))
   let whenTrue = branch(conditional.ifTrue)
   let whenFalse = branch(conditional.ifFalse)
-  ret StmtOut(
-      with conditional(ifCond = condition.eoExpr, ifTrue = whenTrue.slStmts, ifFalse = whenFalse.slStmts),
+  ret StmtOut(with conditional(ifCond = condition.eoExpr, ifTrue = whenTrue.slStmts, ifFalse = whenFalse.slStmts),
       concat(condition.eoGlobals, whenTrue.slGlobals) |> (globals) => concat(globals, whenFalse.slGlobals),
       withoutLocals(whenTrue.slHints, whenTrue.slStmts)
           |> (hints) => mergeHints(condition.eoHints, hints)
@@ -146,10 +142,8 @@ fun checkRet(returned: PsRet, r: Resolver, retType: Spec|None): Set<PErr>
 fun checkAction(action: PsAction, r: Resolver): Set<PErr>
   let errs = checkExpr(action.action, r, None)
   ret match(exprType(action.action, r))
-    (actual: Spec) if !isUnitType(actual) => add(
-        errs,
-        PErr(
-            action.psLine, "statement value is discarded — bind it to '_' to discard explicitly", true,
+    (actual: Spec) if !isUnitType(actual) => add(errs,
+        PErr(action.psLine, "statement value is discarded — bind it to '_' to discard explicitly", true,
             "discarded-value"))
     () => errs
 
@@ -159,8 +153,8 @@ fun checkAction(action: PsAction, r: Resolver): Set<PErr>
 fun checkFieldAssign(assign: PsFieldAssign, r: Resolver): Set<PErr>
   fun valueFits(): Set<PErr>
     ret match(exprType(assign.faTarget, r), exprType(assign.faValue, r))
-      (field: Spec, value: Spec) if triFalse(assignableEq(r, field, value)) => oneErr(
-          assign.psLine, $"Incorrect type assigned to the {assign.faTarget is PeArrayRead ? "element" : "field"}")
+      (field: Spec, value: Spec) if triFalse(assignableEq(r, field, value)) => oneErr(assign.psLine,
+          $"Incorrect type assigned to the {assign.faTarget is PeArrayRead ? "element" : "field"}")
       () => noErrs()
 
   fun written(cls: PsClass): Set<PErr>
@@ -197,8 +191,8 @@ fun checkFieldAssign(assign: PsFieldAssign, r: Resolver): Set<PErr>
 fun checkIf(conditional: PsIf, r: Resolver, retType: Spec|None): Set<PErr>
   fun boolean(): Set<PErr>
     ret match(exprType(conditional.ifCond, r))
-      (actual: Spec) if !triTrue(assignableEq(r, SBuiltin(conditional.psLine, "bool"), actual)) => oneErr(
-          conditional.ifCond.peLine, "if condition must be Bool")
+      (actual: Spec) if !triTrue(assignableEq(r, SBuiltin(conditional.psLine, "bool"), actual)) =>
+          oneErr(conditional.ifCond.peLine, "if condition must be Bool")
       () => noErrs()
 
   ret checkExpr(conditional.ifCond, r, SBuiltin(conditional.psLine, "bool"))
@@ -217,8 +211,8 @@ fun genFieldAssign(assign: PsFieldAssign, r: Resolver): GBundle
   fun field(dot: PeDot, declared: PsClass, binding: PsLet): GBundle
     let base = genExpr(dot.base, r)
     let value = withPrefix(genExprTo(assign.faValue, r, exprType(assign.faTarget, r)), "fas")
-    let place = RpObjectField(
-        specGenerateOpt(binding.lType, r), mustResult(base), declared.cName, dot.member, None, false, false)
+    let place = RpObjectField(specGenerateOpt(binding.lType, r), mustResult(base), declared.cName, dot.member, None,
+        false, false)
     ret bundleJoin(base, value)
         |> (joined) => bundleJoin(joined, bundleOp1(OpMove(Dict(), place, mustResult(value), false)))
 
@@ -239,12 +233,10 @@ fun genFieldAssign(assign: PsFieldAssign, r: Resolver): GBundle
     let baseVar = RpStackVar(CgDataPointer(false), "eabase")
     let indexVar = RpStackVar(CgInt(32), "eaindex")
     let boundField = RpObjectField(CgInt(32), baseVar, declared.cName, bound, None, false, false)
-    let checked = RpRuntimeInvoke(
-        "array_index_check",
+    let checked = RpRuntimeInvoke("array_index_check",
         RpNewStruct(listOf(RpNamedValue("index", mustResult(index)), RpNamedValue("bound", boundField))), CgInt(32))
     let place = RpObjectField(specGenerate(elementType, r), baseVar, declared.cName, "array", indexVar, false, false)
-    let ops = arrayOf<Op>(
-        OpMove(Dict(), baseVar, mustResult(base), false), OpMove(Dict(), indexVar, checked, false),
+    let ops = arrayOf<Op>(OpMove(Dict(), baseVar, mustResult(base), false), OpMove(Dict(), indexVar, checked, false),
         OpMove(Dict(), place, mustResult(value), false))
     ret bundleJoin(base, index)
         |> (joined) => bundleJoin(joined, value)
@@ -305,14 +297,12 @@ fun genRet(returned: PsRet, r: Resolver): GBundle
     ret match(value.gbResult)
       (result: RParam) => valued(frame, value, exitLabel, tail, result)
       # This exit edge is the LAST phi source added so far, matching the label.
-      () => with value(
-          gbOps = pushAll<Op>(value.gbOps, tail), gbResult = None,
+      () => with value(gbOps = pushAll<Op>(value.gbOps, tail), gbResult = None,
           gbExitSources = append(value.gbExitSources, ExitSource(exitLabel, None)))
 
   fun valued(frame: FrBlock, value: GBundle, exitLabel: String, tail: Array<Op>, result: RParam): GBundle
     let held = RpStackVar(getType(result), $"blockval${frame.fbTag}${returned.retIndex}")
-    ret with value(
-        gbStackVars = append(value.gbStackVars, held),
+    ret with value(gbStackVars = append(value.gbStackVars, held),
         gbOps = push<Op>(value.gbOps, OpMove(Dict(), held, result, false)) |> (ops) => pushAll<Op>(ops, tail),
         gbResult = None, gbExitSources = append(value.gbExitSources, ExitSource(exitLabel, held)))
 
@@ -326,11 +316,9 @@ fun genRet(returned: PsRet, r: Resolver): GBundle
 fun genIf(conditional: PsIf, r: Resolver, expected: Spec|None): GBundle
   fun branch(statements: List<PStmt>, prefix: String): GBundle
     let scope = localScope(statements, r)
-    let walked = fold(
-        statements, (out = emptyBundle(), next = 0),
-        (acc, statement) => (
-            out = bundleJoin(acc.out, withPrefix(gsStmt(statement, scope, expected), $"{prefix}s{acc.next}")),
-            next = acc.next + 1))
+    let walked = fold(statements, (out = emptyBundle(), next = 0),
+        (acc, statement) => (out = bundleJoin(acc.out,
+            withPrefix(gsStmt(statement, scope, expected), $"{prefix}s{acc.next}")), next = acc.next + 1))
     ret walked.out
 
   let condition = withPrefix(genExpr(conditional.ifCond, r), "cond")

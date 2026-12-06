@@ -34,8 +34,8 @@ fun liftCapturedCalls(statements: List<PStmt>): List<PStmt>
   fun lifted(statement: PStmt): PStmt
     ret match(statement)
       (function: PsFun) => _liftInFunction(function)
-      (declaration: PsClass) if classDeclaresNestedFns(declaration) => with declaration(
-          cMembers = map(declaration.cMembers, member))
+      (declaration: PsClass) if classDeclaresNestedFns(declaration) =>
+          with declaration(cMembers = map(declaration.cMembers, member))
       () => statement
 
   ret map(statements, lifted)
@@ -75,35 +75,30 @@ fun _lifted(function: PsFun, body: List<PStmt>): PStmt
   let names = map(nested, (helper) => helper.fName)
   let siblings = Set(names)
   let parameters = fold(flattenParams(function.fParams), Dict<String, PsLet>(), parameter)
-  let captures = fold(
-      nested, Dict<String, Set<String>>(),
+  let captures = fold(nested, Dict<String, Set<String>>(),
       (acc, helper) => put(acc, helper.fName, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
-  let calls = fold(
-      nested, Dict<String, List<String>>(),
-      (acc, helper) => put(
-          acc, helper.fName, sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
+  let calls = fold(nested, Dict<String, List<String>>(),
+      (acc, helper) => put(acc, helper.fName,
+          sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
   let sccs = stronglyConnectedComponents(names, calls)
-  let sccOf = fold(
-      sccs, (sccOf = Dict<String, Int>(), index = 0),
-      (acc, scc) => (
-          sccOf = fold(scc, acc.sccOf, (inner, name) => put(inner, name, acc.index)), index = acc.index + 1)).sccOf
+  let sccOf = fold(sccs, (sccOf = Dict<String, Int>(), index = 0),
+      (acc, scc) => (sccOf = fold(scc, acc.sccOf, (inner, name) => put(inner, name, acc.index)),
+          index = acc.index + 1)).sccOf
 
   # Counted over the whole body, lambda subtrees included.
   fun counted(acc: _References, expression: PExpr): _References
     ret match(expression)
-      (name: PeName) if contains(siblings, name.refName) => with acc(
-          total = put(acc.total, name.refName, (get(acc.total, name.refName) ?? 0) + 1))
-      (:PeCall(function = name: PeName)) if contains(siblings, name.refName) => with acc(
-          called = put(acc.called, name.refName, (get(acc.called, name.refName) ?? 0) + 1))
+      (name: PeName) if contains(siblings, name.refName) => with acc(total = put(acc.total, name.refName,
+          (get(acc.total, name.refName) ?? 0) + 1))
+      (:PeCall(function = name: PeName)) if contains(siblings, name.refName) => with acc(called = put(acc.called,
+          name.refName, (get(acc.called, name.refName) ?? 0) + 1))
       () => acc
 
   let noReferences = _References(Dict(), Dict())
   let references = match(function.fBody)
-    (value: PExpr) => walkExpr(
-        value, emptyResolver, noReferences,
-        Walk<_References>(
-            (acc, _resolver, expression) => (s = counted(acc, expression), r = None), wkNoStmt<_References>,
-            wkNoSpec<_References>)).s
+    (value: PExpr) => walkExpr(value, emptyResolver, noReferences,
+        Walk<_References>((acc, _resolver, expression) => (s = counted(acc, expression), r = None),
+            wkNoStmt<_References>, wkNoSpec<_References>)).s
     () => noReferences
 
   fun isLinear(name: String): Bool
@@ -129,8 +124,7 @@ fun _lifted(function: PsFun, body: List<PStmt>): PStmt
     let liftable = all(callees, (solution) => solution.liftable) && calledOnly && !any(threaded, isLinear)
     ret put(acc, index, _Solution(threaded, liftable))
 
-  let solutions = fold(
-      sccs, (solutions = Dict<Int, _Solution>(), index = 0),
+  let solutions = fold(sccs, (solutions = Dict<Int, _Solution>(), index = 0),
       (acc, scc) => (solutions = solved(acc.solutions, scc, acc.index), index = acc.index + 1)).solutions
 
   # Each member of a liftable SCC with something to thread, mapped to the
@@ -157,12 +151,9 @@ fun _rewrite(function: PsFun, liftSets: Dict<String, List<String>>, parameters: 
   fun call(expression: PExpr): PExpr|None
     ret match(expression)
       (called: PeCall(function = name: PeName)) => match(get(liftSets, name.refName))
-        (extras: List<String>) => with called(
-            parameter = PeTuple(
-                called.peLine,
-                concat(
-                    arguments(called.parameter),
-                    map(extras, (extra) => madeEntry("", false, PeName(called.peLine, extra, List(), None))))))
+        (extras: List<String>) => with called(parameter = PeTuple(called.peLine,
+            concat(arguments(called.parameter),
+                map(extras, (extra) => madeEntry("", false, PeName(called.peLine, extra, List(), None))))))
         () => None
       () => None
 
@@ -174,13 +165,11 @@ fun _rewrite(function: PsFun, liftSets: Dict<String, List<String>>, parameters: 
   fun member(statement: PStmt): PStmt|None
     ret match(statement)
       (helper: PsFun(fParams = targets: PsDestructure)) => match(get(liftSets, helper.fName))
-        (extras: List<String>) => with helper(
-            fParams = with targets(dTargets = concat(targets.dTargets, fold(extras, List<PStmt>(), copied))))
+        (extras: List<String>) => with helper(fParams = with targets(dTargets = concat(targets.dTargets,
+            fold(extras, List<PStmt>(), copied))))
         () => None
       () => None
 
-  ret walkStmt(
-      function, emptyResolver, false,
-      Walk<Bool>(
-          (state, _resolver, expression) => (s = state, r = call(expression)),
+  ret walkStmt(function, emptyResolver, false,
+      Walk<Bool>((state, _resolver, expression) => (s = state, r = call(expression)),
           (state, _resolver, statement) => (s = state, r = member(statement)), wkNoSpec<Bool>)).x

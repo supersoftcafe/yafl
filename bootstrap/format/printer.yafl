@@ -58,10 +58,8 @@ fun formatSource(src: String, filename: String): String|PFail
 # of a run are sorted, `System` first, and duplicates dropped.
 
 fun _printFile(ss: List<PStmt>): Doc
-  ret cat(
-      fold(
-          _topRuns(ss), (parts = List<Doc>(), first = true),
-          (acc, run) => (parts = concat(acc.parts, _printRun(run, acc.first)), first = false)).parts)
+  ret cat(fold(_topRuns(ss), (parts = List<Doc>(), first = true),
+      (acc, run) => (parts = concat(acc.parts, _printRun(run, acc.first)), first = false)).parts)
 
 # The top level cut into runs: each run of imports, each run of declarations,
 # and the namespace alone.
@@ -99,13 +97,9 @@ fun _printRun(run: List<PStmt>, first: Bool): List<Doc>
     () => List()
 
 fun _printDecls(run: List<PStmt>, first: Bool): Doc
-  ret decls(
-      fold(
-          run, (ds = List<Decl>(), first = first),
-          (acc, st) => (
-              ds = append(
-                  acc.ds, Decl(cat(anchorTopDecl(st.psLine), acc.first ? nothing() : hardLine()), _printStmt(st))),
-              first = false)).ds)
+  ret decls(fold(run, (ds = List<Decl>(), first = first),
+      (acc, st) => (ds = append(acc.ds,
+          Decl(cat(anchorTopDecl(st.psLine), acc.first ? nothing() : hardLine()), _printStmt(st))), first = false)).ds)
 
 fun _printImports(run: List<PStmt>, first: Bool): List<Doc>
   let paths = sort(_dedupe(map(run, _importPath)))
@@ -114,17 +108,14 @@ fun _printImports(run: List<PStmt>, first: Bool): List<Doc>
   let firstLine = match(head(run))
     (st: PStmt) => st.psLine
     () => syntheticLine("", 0, 0)
-  ret concat(
-      _importGroup(sys, firstLine, first, first ? 0 : 1),
+  ret concat(_importGroup(sys, firstLine, first, first ? 0 : 1),
       _importGroup(rest, firstLine, first && isEmpty(sys), first && isEmpty(sys) ? 0 : 1))
 
 fun _importGroup(paths: List<String>, lr: PLine, first: Bool, blanks: Int): List<Doc>
-  ret fold(
-      paths, (parts = List<Doc>(), lead = first, blanks = blanks),
-      (acc, p) => (
-          parts = concat(
-              acc.parts, listOf(anchorTop(lr, acc.blanks), acc.lead ? nothing() : hardLine(), text($"import {p}"))),
-          lead = false, blanks = 0)).parts
+  ret fold(paths, (parts = List<Doc>(), lead = first, blanks = blanks),
+      (acc, p) => (parts = concat(acc.parts,
+          listOf(anchorTop(lr, acc.blanks), acc.lead ? nothing() : hardLine(), text($"import {p}"))), lead = false,
+          blanks = 0)).parts
 
 fun _importPath(st: PStmt): String
   ret match(st)
@@ -147,9 +138,8 @@ fun _printStmt(st: PStmt): Doc
     (d: PsDestructure) => _printDestructureLet(d)
     (c: PsClass) => _printClass(c)
     (e: PsEnum) => _printEnum(e, "enum")
-    (ta: PsTypealias) => cat(
-        text("typealias "), _attrsDoc(ta.taAttrs), text(bareOf(ta.taName)), _gensDoc(ta.taGens), text(": "),
-        _specDoc(ta.taType))
+    (ta: PsTypealias) => cat(text("typealias "), _attrsDoc(ta.taAttrs), text(bareOf(ta.taName)), _gensDoc(ta.taGens),
+        text(": "), _specDoc(ta.taType))
     (ti: PsTraitInstance) => _printInstance(ti)
     (i: PsImport) => text($"import {i.importPath}")
     (n: PsNamespace) => text($"namespace {n.nsPath}")
@@ -163,19 +153,15 @@ fun _printStmt(st: PStmt): Doc
 # An indented block of statements under the line that owns it. A statement other
 # than the first keeps one blank line before it when the source had one there.
 fun _blockDoc(ss: List<PStmt>): Doc
-  ret nest(
-      2,
-      cat(
-          fold(
-              ss, (parts = List<Doc>(), first = true),
-              (acc, st) => (
-                  parts = concat(acc.parts, listOf(anchorStmt(st.psLine, acc.first), hardLine(), _printStmt(st))),
-                  first = false)).parts))
+  ret nest(2,
+      cat(fold(ss, (parts = List<Doc>(), first = true),
+          (acc, st) => (parts = concat(acc.parts, listOf(anchorStmt(st.psLine, acc.first), hardLine(), _printStmt(st))),
+              first = false)).parts))
 
 # `fun [attrs] name<gens>(params): Ret where W` and its body.
 fun _printFun(f: PsFun): Doc
-  let sig = cat(
-      text("fun "), _attrsDoc(f.fAttrs), text(bareOf(f.fName)), _gensDoc(f.fGens), _paramsRetDoc(f.fParams, f.fRet))
+  let sig = cat(text("fun "), _attrsDoc(f.fAttrs), text(bareOf(f.fName)), _gensDoc(f.fGens),
+      _paramsRetDoc(f.fParams, f.fRet))
   let signature = _whereDoc(sig, f.fWheres)
   ret match(f.fBody)
     (bk: PeBlock) => _funBodyDoc(signature, f.fRet, bk)
@@ -217,8 +203,8 @@ fun _withRet(bk: PeBlock): List<PStmt>
     (v: PExpr) => append(bk.blockStmts, PsRet(expressionStart(v), v))
 
 fun _printLet(l: PsLet): Doc
-  ret _whereDoc(
-      cat(text("let "), _targetDoc(with l(lDefault = None, lWheres = List())), _defaultDoc(l.lDefault)), l.lWheres)
+  ret _whereDoc(cat(text("let "), _targetDoc(with l(lDefault = None, lWheres = List())), _defaultDoc(l.lDefault)),
+      l.lWheres)
 
 fun _printDestructureLet(d: PsDestructure): Doc
   ret group(cat(text("let "), _targetDoc(with d(dDefault = None)), _defaultDoc(d.dDefault)))
@@ -243,22 +229,17 @@ fun _printEnum(e: PsEnum, kw: String): Doc
   ret cat(sig, _membersDoc(e.eVariants))
 
 fun _printInstance(ti: PsTraitInstance): Doc
-  let sig = cat(
-      text("instance "), _attrsDoc(ti.tiAttrs), _gensDoc(ti.tiGens), isEmpty(ti.tiGens) ? nothing() : text(" "),
-      _specDoc(ti.tiPattern))
+  let sig = cat(text("instance "), _attrsDoc(ti.tiAttrs), _gensDoc(ti.tiGens),
+      isEmpty(ti.tiGens) ? nothing() : text(" "), _specDoc(ti.tiPattern))
   ret cat(_whereDoc(sig, ti.tiWheres), _membersDoc(ti.tiMembers))
 
 # Members: a run of declarations. Those laid out on one line pack together; a
 # member on more than one line has a blank line on each side.
 fun _membersDoc(ms: List<PStmt>): Doc
-  ret nest(
-      2,
-      decls(
-          fold(
-              ms, (ds = List<Decl>(), first = true),
-              (acc, m) => (
-                  ds = append(acc.ds, Decl(cat(anchorMember(m.psLine, !acc.first), hardLine()), _memberDoc(m))),
-                  first = false)).ds))
+  ret nest(2,
+      decls(fold(ms, (ds = List<Decl>(), first = true),
+          (acc, m) => (ds = append(acc.ds, Decl(cat(anchorMember(m.psLine, !acc.first), hardLine()), _memberDoc(m))),
+              first = false)).ds))
 
 fun _memberDoc(m: PStmt): Doc
   ret match(m)
@@ -287,14 +268,15 @@ fun _paramsRetDoc(st: PStmt, r: Spec|None): Doc
 fun _paramsThen(st: PStmt, after: Doc): Doc
   ret map(_targetsOf(st), (t) => anchored(t.psLine, _targetDoc(t)))
       |> (items) => match(head(takeLastOne(items)))
-        (last: Doc) => cat(text("("), nest(4, fill(append(dropLastOne(items), cat(last, text(")"), after)), ",")))
+        (last: Doc) => block(0,
+            cat(text("("), nest(4, fill(append(dropLastOne(items), cat(last, text(")"), after)), ","))))
         () => cat(text("()"), after)
 
 # One binding: `[attrs] name: Type[len] = default`, or a nested `(a, b): T`.
 fun _targetDoc(st: PStmt): Doc
   ret match(st)
-    (l: PsLet) => cat(
-        _attrsDoc(l.lAttrs), text(bareOf(l.lName)), _gensDoc(l.lGens), _letTypeDoc(l), _defaultDoc(l.lDefault))
+    (l: PsLet) => cat(_attrsDoc(l.lAttrs), text(bareOf(l.lName)), _gensDoc(l.lGens), _letTypeDoc(l),
+        _defaultDoc(l.lDefault))
     (d: PsDestructure) => cat(_attrsDoc(d.dAttrs), _paramsDoc(d), _retDoc(d.dType), _defaultDoc(d.dDefault))
     (o: PStmt) => _printStmt(o)
 
@@ -339,11 +321,8 @@ fun _typeArgsDoc(ps: List<Spec>): Doc
 # A callable member before the last would take the rest of the union as its
 # result, so it is grouped.
 fun _unionDoc(ts: List<Spec>): Doc
-  ret _joinDocs(
-      zipMap(
-          ts, _indices(ts),
-          (t, i) => i < itemCount(ts) - 1 && _isCallable(t) ? cat(text("("), _specDoc(t), text(")")) : _specDoc(t)),
-      "|")
+  ret _joinDocs(zipMap(ts, _indices(ts),
+      (t, i) => i < itemCount(ts) - 1 && _isCallable(t) ? cat(text("("), _specDoc(t), text(")")) : _specDoc(t)), "|")
 
 fun _isCallable(sp: Spec): Bool
   ret match(sp)
@@ -491,8 +470,8 @@ fun _twoArgShape(op: String, a: PExpr, b: PExpr): Shape|None
   if op == "[]"
     ret ShIndex(a, b)
   if op == "&~"
-    ret ShBinary(
-        "&", a, PeCall(b.peLine, PeName(b.peLine, "`~`", List()), oneEntryTuple(b, b.peLine), None), _pBitAnd())
+    ret ShBinary("&", a, PeCall(b.peLine, PeName(b.peLine, "`~`", List()), oneEntryTuple(b, b.peLine), None),
+        _pBitAnd())
   if op == "?>"
     ret None
   let p = _binaryPrec(op)
@@ -569,8 +548,8 @@ fun _singleArgCall(x: PExpr): (fn: PExpr, arg: PExpr)|None
       (n: PeName, args: List<PExpr>) if _operatorOf(n.refName) == ""
           && itemCount(args) == 1
           && !_isTupleExpr(head(args)) => (fn = c.function, arg = head(args) ?? x)
-      (d: PeDot, args: List<PExpr>) if itemCount(args) == 1 && !_isTupleExpr(head(args)) => (
-          fn = c.function, arg = head(args) ?? x)
+      (d: PeDot, args: List<PExpr>) if itemCount(args) == 1 && !_isTupleExpr(head(args)) => (fn = c.function,
+          arg = head(args) ?? x)
       () => None
     () => None
 
@@ -591,12 +570,11 @@ fun _chainOrCall(c: PeCall): Shape
 
 # Once a chain wraps, every stage is on its own line, four in.
 fun _chainDoc(h: PExpr, stages: List<Stage>): Doc
-  ret group(cat(_operandDoc(h, _pBind(), true), nest(4, cat(_stageDocs(stages)))))
+  ret block(0, group(cat(_operandDoc(h, _pBind(), true), nest(4, cat(_stageDocs(stages))))))
 
 fun _stageDocs(stages: List<Stage>): List<Doc>
   ret match(head(stages))
-    (s: Stage) =>
-        isEmpty(dropOne(stages)) ? _lastStageDocs(s)
+    (s: Stage) => isEmpty(dropOne(stages)) ? _lastStageDocs(s)
         : prepend(_stageDoc(s, _operandDoc(s.stFn, _pIs(), true)), _stageDocs(dropOne(stages)))
     () => List()
 
@@ -606,9 +584,8 @@ fun _stageDocs(stages: List<Stage>): List<Doc>
 fun _lastStageDocs(s: Stage): List<Doc>
   ret match(s.stFn)
     (lm: PeLambda) => match(_shapeOf(lm.lamBody))
-      (c: ShChain) => prepend(
-          _stageDoc(
-              s, cat(_paramsRetDoc(lm.lamParams, lm.lamRet), text(" => "), _operandDoc(c.chHead, _pBind(), true))),
+      (c: ShChain) => prepend(_stageDoc(s,
+          cat(_paramsRetDoc(lm.lamParams, lm.lamRet), text(" => "), _operandDoc(c.chHead, _pBind(), true))),
           _stageDocs(c.chStages))
       () => listOf(_stageDoc(s, _operandDoc(s.stFn, _pIs(), false)))
     () => listOf(_stageDoc(s, _operandDoc(s.stFn, _pIs(), false)))
@@ -661,8 +638,8 @@ fun _shapeDoc(s: Shape): Doc
     (u: ShUnary) => cat(text(u.uOp), _operandDoc(u.uOperand, _pPostfix(), false))
     (i: ShIndex) => cat(_operandDoc(i.iBase, _pPostfix(), true), text("["), _exprDoc(i.iIndex), text("]"))
     (t: ShTernary) => _ternaryDoc(t, true)
-    (i2: ShIs) => cat(
-        _operandDoc(i2.isSubject, _pCompare(), true), text(i2.isNeg ? " !is " : " is "), _specDoc(i2.isType))
+    (i2: ShIs) => cat(_operandDoc(i2.isSubject, _pCompare(), true), text(i2.isNeg ? " !is " : " is "),
+        _specDoc(i2.isType))
     (c: ShChain) => _chainDoc(c.chHead, c.chStages)
     (o: ShOther) => _otherDoc(o.oExpr)
 
@@ -671,13 +648,10 @@ fun _shapeDoc(s: Shape): Doc
 fun _binaryDoc(b: ShBinary, ownNest: Bool): Doc
   let run = _binaryRun(b)
   let n = itemCount(run.links)
-  let rest = cat(
-      zipMap(
-          run.links, _indices(run.links),
-          (lk, i) => cat(
-              anchorBreak(expressionStart(lk.lkOperand)), line(), text($"{lk.lkOp} "),
-              _operandDoc(lk.lkOperand, b.bPrec + 1, i < n - 1))))
-  ret group(cat(_operandDoc(run.first, b.bPrec, true), ownNest ? nest(4, rest) : rest))
+  let rest = cat(zipMap(run.links, _indices(run.links),
+      (lk, i) => cat(anchorBreak(expressionStart(lk.lkOperand)), line(), text($"{lk.lkOp} "),
+          _operandDoc(lk.lkOperand, b.bPrec + 1, i < n - 1))))
+  ret block(0, group(cat(_operandDoc(run.first, b.bPrec, true), ownNest ? nest(4, rest) : rest)))
 
 # One operator and the operand to its right.
 class [final] Link(lkOp: String, lkOperand: PExpr)
@@ -705,14 +679,13 @@ fun _ternaryDoc(t: ShTernary, ownNest: Bool): Doc
   let result = _operandDoc(t.tThen, _pOr(), true)
   let links = map(lines.rest, (l) => cat(anchorBreak(expressionStart(l)), line(), text(": "), _ternaryArm(l)))
   ret match(head(links))
-    (only: Doc) if isEmpty(dropOne(links)) && !hasHard(cond) && !hasHard(result) => cat(
-        cond,
-        group(
-            _nestIf(ownNest, cat(group(cat(anchorBreak(expressionStart(t.tThen)), line(), text("? "), result)), only))))
+    (only: Doc) if isEmpty(dropOne(links)) && !hasHard(cond) && !hasHard(result) => cat(cond,
+        group(_nestIf(ownNest,
+            cat(group(cat(anchorBreak(expressionStart(t.tThen)), line(), text("? "), result)), only))))
     () => group(_nestIf(ownNest, cat(_ternaryArm(lines.first), cat(links))))
 
 fun _nestIf(yes: Bool, d: Doc): Doc
-  ret yes ? nest(4, d) : d
+  ret yes ? block(0, nest(4, d)) : d
 
 # The chain's first `cond ? result`, then each later `: cond ? result` (or the
 # final `: value`), as expressions to print with ternaryArm.
@@ -722,8 +695,8 @@ fun _ternaryLines(t: ShTernary): (first: PExpr, rest: List<PExpr>)
 
 fun _elseLinks(x: PExpr): List<PExpr>
   ret match(_shapeOf(x))
-    (t: ShTernary) => prepend(
-        PeTernary(syntheticLine("", 0, 0), t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0))), _elseLinks(t.tElse))
+    (t: ShTernary) => prepend(PeTernary(syntheticLine("", 0, 0), t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0))),
+        _elseLinks(t.tElse))
     () => listOf(x)
 
 # `cond ? result` for a link (a ternary whose else is the placeholder), or
@@ -733,8 +706,8 @@ fun _ternaryArm(x: PExpr): Doc
     (t3: PeTernary) => match(t3.falseResult)
       # A ternary in the `?` branch is bracketed though the grammar does not need
       # it: `a ? (b ? c : d) : e` reads, `a ? b ? c : d : e` does not.
-      (n: PeNothing) => cat(
-          _operandDoc(t3.condition, _pOr(), true), text(" ? "), _operandDoc(t3.trueResult, _pOr(), true))
+      (n: PeNothing) => cat(_operandDoc(t3.condition, _pOr(), true), text(" ? "),
+          _operandDoc(t3.trueResult, _pOr(), true))
       () => _exprDoc(x)
     () => _operandDoc(x, _pTernary(), false)
 
@@ -753,16 +726,13 @@ fun _otherDoc(x: PExpr): Doc
     (lm: PeLambda) => cat(_paramsRetDoc(lm.lamParams, lm.lamRet), _arrowDoc(lm.lamBody))
     (bk: PeBlock) => _bodyDoc(bk)
     (m: PeMatch) => _matchDoc(m)
-    (bo: PeBuiltinOp) => cat(
-        text($"__builtin_op__<{_builtinTypeText(bo.opType)}>"), _argsDoc(_prependArg(bo.opName, bo.opParams)))
-    (ps: PePinSet) => cat(
-        text("__builtin_pin_set__"),
+    (bo: PeBuiltinOp) => cat(text($"__builtin_op__<{_builtinTypeText(bo.opType)}>"),
+        _argsDoc(_prependArg(bo.opName, bo.opParams)))
+    (ps: PePinSet) => cat(text("__builtin_pin_set__"),
         _listDoc("(", listOf(_exprDoc(ps.psSubject), _exprDoc(ps.psTarget), _exprDoc(ps.psValue)), ")"))
     (w: PeWith) => cat(text("with "), _operandDoc(w.withSubject, _pPostfix(), true), _argsDoc(w.withRepls))
-    (qq: PeCoalesce) => group(
-        cat(
-            _operandDoc(qq.qqSubject, _pCoalesce(), true), text(" ??"), line(),
-            _operandDoc(qq.qqFallback, _pBind(), false)))
+    (qq: PeCoalesce) => group(cat(_operandDoc(qq.qqSubject, _pCoalesce(), true), text(" ??"), line(),
+        _operandDoc(qq.qqFallback, _pBind(), false)))
     (pp: PePipe) => _chainDoc(pp.pipeSubject, listOf(Stage("|>", pp.pipeStage)))
     (ip: PeInterp) => text(_interpText(ip))
     (t3: PeTernary) => _shapeDoc(_shapeOf(x))
@@ -787,23 +757,25 @@ fun _prependArg(name: PExpr, args: PExpr): PExpr
     (t2: PeTuple) => with t2(exprs = prepend(madeEntry("", false, name), t2.exprs))
     () => PeTuple(args.peLine, listOf(madeEntry("", false, name), madeEntry("", false, args)))
 
-# `=> body`. A ternary chain starts a line of its own four in; anything else
-# stays on the arrow's line and wraps inside itself, or moves down when it
-# cannot (a plain operator expression).
+# `=> body`. A ternary or an operator run moves to a line of its own, four
+# in, unless keeping it on the arrow's line and wrapping it from there takes
+# fewer lines. Anything else stays on the arrow's line and wraps inside
+# itself, or moves down when it cannot.
 # A comment above the body moves the body to a line of its own.
 fun _arrowDoc(body: PExpr): Doc
+  let arrow = cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line())))
+  fun whole(moved: Doc, wrapped: Doc): Doc
+    ret fewer(group(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), moved)))),
+        breakNest(arrow, wrapped, 4))
   ret match(_shapeOf(body))
-    (t: ShTernary) => group(
-        cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), _ternaryDoc(t, false)))))
-    (b: ShBinary) => group(
-        cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), _binaryDoc(b, false)))))
-    () => cat(group(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line())))), _exprDoc(body))
+    (t: ShTernary) => whole(_ternaryDoc(t, false), _ternaryDoc(t, true))
+    (b: ShBinary) => whole(_binaryDoc(b, false), _binaryDoc(b, true))
+    () => breakNest(arrow, _exprDoc(body), 4)
 
 # `match(subject)` — a tuple's entries, or the one value — and its arms, each
 # on a line of its own.
 fun _matchDoc(m: PeMatch): Doc
-  ret cat(
-      text("match"), _argsDoc(m.subject),
+  ret cat(text("match"), _argsDoc(m.subject),
       nest(2, cat(flatMap(m.arms, (a) => listOf(anchorBreak(a.parmLine), hardLine(), _armDoc(a))))))
 
 fun _armDoc(a: PArm): Doc
@@ -848,11 +820,9 @@ fun _isComparisonOnly(p: PPattern): Bool
 
 # `*a | b | lo .. hi`: the `*` marks the comparison once, before the first.
 fun _valuesDoc(vs: List<PValue>): Doc
-  ret leadingFill(
-      fold(
-          vs, (first = true, docs = List<Doc>()),
-          (st, v) => (
-              first = false, docs = append(st.docs, st.first ? cat(text("*"), _valueDoc(v)) : _valueDoc(v)))).docs, "|")
+  ret leadingFill(fold(vs, (first = true, docs = List<Doc>()),
+      (st, v) => (first = false, docs = append(st.docs, st.first ? cat(text("*"), _valueDoc(v)) : _valueDoc(v)))).docs,
+      "|")
 
 fun _fieldsDoc(fs: List<PField>): Doc
   ret _listDoc("(", map(fs, _fieldDoc), ")")
@@ -882,25 +852,26 @@ fun _entryDoc(e: PTupEnt): Doc
   let body = e.tupSpread ? cat(text("*"), v) : e.tupName == "" ? v : cat(text($"{e.tupName} = "), v)
   ret anchored(expressionStart(e.tupValue), body)
 
-# `open items close`: flat when it fits, else broken after `open` with the
-# items filled four in (USER RULING #91: hanging +4, filled).
+# `open items close`, flowing as parameters do: the items start straight
+# after `open`, filled, wrapping four in from the line the list opens on, and
+# `close` rides on the last (#182).
 fun _listDoc(open: String, items: List<Doc>, close: String): Doc
-  ret _bracketed(open, isEmpty(items), fill(items, ","), close, nothing())
+  ret match(head(takeLastOne(items)))
+    (last: Doc) => block(0, cat(text(open), nest(4, fill(append(dropLastOne(items), cat(last, text(close))), ","))))
+    () => text(open + close)
 
 # `open body close`, then `after` in the same group: it decides with the list
 # whether the list wraps.
 fun _bracketed(open: String, empty: Bool, body: Doc, close: String, after: Doc): Doc
   ret empty ? cat(text(open + close), after)
-      : group(cat(text(open), nest(4, cat(softLine(), body)), text(close), after))
+      : block(0, group(cat(text(open), nest(4, cat(softLine(), body)), text(close), after)))
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 fun _joinDocs(ds: List<Doc>, sep: String): Doc
-  ret cat(
-      fold(
-          ds, (parts = List<Doc>(), first = true),
-          (acc, d) => (parts = concat(acc.parts, acc.first ? listOf(d) : listOf(text(sep), d)), first = false)).parts)
+  ret cat(fold(ds, (parts = List<Doc>(), first = true),
+      (acc, d) => (parts = concat(acc.parts, acc.first ? listOf(d) : listOf(text(sep), d)), first = false)).parts)
 
 fun _indices<T>(xs: List<T>): List<Int>
   ret fold(xs, List<Int>(), (acc, x) => append(acc, itemCount(acc)))

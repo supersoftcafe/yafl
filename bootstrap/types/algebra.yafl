@@ -85,8 +85,8 @@ fun substitute(sp: Spec, mapping: List<Binding>): Spec
     (enumeration: SEnum) => with enumeration(seParams = substList(enumeration.seParams, mapping))
     (named: SNamed) => with named(snParams = substList(named.snParams, mapping))
     (combination: SCombination) => union(with combination(scTypes = substList(combination.scTypes, mapping)))
-    (function: SCallable) => with function(
-        scParams2 = substitute(function.scParams2, mapping), scResult = substOpt(function.scResult, mapping))
+    (function: SCallable) => with function(scParams2 = substitute(function.scParams2, mapping),
+        scResult = substOpt(function.scResult, mapping))
     (tuple: STuple) => with tuple(stEntries = map(tuple.stEntries, entry))
     (field: SArrayField) => with field(safElem = substitute(field.safElem, mapping))
     (stub: SLazyStub) => with stub(slsTarget = substOpt(stub.slsTarget, mapping))
@@ -175,11 +175,9 @@ fun patternBinding(pattern: Spec, concrete: Spec, names: List<String>, r: Resolv
 
 # The bindings that were bound, ahead of `acc`.
 fun learnedBindings(binds: List<MBind>, acc: List<Binding>): List<Binding>
-  ret fold(
-      binds, acc,
-      (learned, bind) => match(bind.mbSpec)
-        (sp: Spec) => prepend(Binding(bind.mbName, sp), learned)
-        () => learned)
+  ret fold(binds, acc, (learned, bind) => match(bind.mbSpec)
+    (sp: Spec) => prepend(Binding(bind.mbName, sp), learned)
+    () => learned)
 
 
 # ── merge: names and holes ──────────────────────────────────────────────────
@@ -219,10 +217,8 @@ fun _conflict(l: Spec|None, rr: Spec|None, binds: List<MBind>, why: String): Mer
   let at = match(rr)
     (value: Spec) => value.spLine
     () => _lineOf(l)
-  ret MergeOut(
-      None, binds,
-      oneErr(
-          at,
+  ret MergeOut(None, binds,
+      oneErr(at,
           $"cannot merge {Bootstrap::Frontend::CheckExpr::typeStr(l)} with {Bootstrap::Frontend::CheckExpr::typeStr(rr)}: {why}"))
 
 # A named hole meeting `other`; `holderLeft` says which side it is on. Bound:
@@ -326,10 +322,9 @@ fun _tuples(l: STuple, rr: STuple, binds: List<MBind>, mode: _Mode): MergeOut
       slot: Int): (binds: List<MBind>, entries: List<SEntry>, errs: Set<PErr>)
     ret match(slot < 0 ? None : head(drop(rr.stEntries, slot)))
       (other: SEntry) => _go(own.seType, other.seType, acc.binds, mode)
-          |> (m) => (
-              binds = m.moBinds,
-              entries = append(
-                  acc.entries, with own(seName = own.seName != "" ? own.seName : other.seName, seType = m.moSpec)),
+          |> (m) => (binds = m.moBinds,
+              entries = append(acc.entries,
+                  with own(seName = own.seName != "" ? own.seName : other.seName, seType = m.moSpec)),
               errs = union(acc.errs, m.moErrs))
       () => (binds = acc.binds, entries = append(acc.entries, own), errs = acc.errs)
 
@@ -387,8 +382,8 @@ fun enumVariant(e: SEnum, name: String, r: Resolver): SEnum|None
 # descends from, the longest shared prefix of their paths.
 fun commonParent(es: List<SEnum>, r: Resolver): SEnum|None
   ret match(head(es))
-    (first: SEnum) => enumLevel(
-        first, fold(dropOne(es), first.sePath, (path, other) => _sharedPrefix(path, other.sePath)), r)
+    (first: SEnum) => enumLevel(first,
+        fold(dropOne(es), first.sePath, (path, other) => _sharedPrefix(path, other.sePath)), r)
     () => None
 
 fun _sharedPrefix(a: List<String>, b: List<String>): List<String>
@@ -405,8 +400,8 @@ fun _classes(l: SClass, rr: SClass, binds: List<MBind>, mode: _Mode): MergeOut
   # Lift the value to the receiver's head along its recorded ancestry.
   fun lifted(declared: PsClass, parents: List<Spec>): MergeOut
     ret match(firstWhere(parents, namesReceiver))
-      (ancestor: Spec) => zipFold(
-          declared.cGens, rr.scParams, List<Binding>(), (own, gen, sp) => prepend(Binding(gen.genName, sp), own))
+      (ancestor: Spec) => zipFold(declared.cGens, rr.scParams, List<Binding>(),
+          (own, gen, sp) => prepend(Binding(gen.genName, sp), own))
           |> (own) => _go(l, substitute(ancestor, own), binds, with mode(invariant = false))
       () => _conflict(l, rr, binds, "the value's class does not implement the receiver")
 
@@ -522,19 +517,16 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
       (taken: _Placed) => taken
       () => mode.widen ? placed(state, value, true) : None
     ret match(found)
-      (taken: _Placed) => with state(
-          members = _setAt(state.members, taken.index, taken.spec), matched = add(state.matched, taken.index),
-          binds = taken.binds)
-      () =>
-          any(state.members, (member) => leftHole(member, state.binds))
+      (taken: _Placed) => with state(members = _setAt(state.members, taken.index, taken.spec),
+          matched = add(state.matched, taken.index), binds = taken.binds)
+      () => any(state.members, (member) => leftHole(member, state.binds))
           ? with state(absorbed = append(state.absorbed, value))
-          : with state(
-              errs = union(state.errs, _conflict(l, value, state.binds, "the receiver has no member for it").moErrs))
+          : with state(errs = union(state.errs,
+              _conflict(l, value, state.binds, "the receiver has no member for it").moErrs))
 
   # The positions of the receiver members nobody matched, holes aside.
   fun unmatched(state: _Pairing): List<Int>
-    ret fold(
-        _indexed(state.members), List<Int>(),
+    ret fold(_indexed(state.members), List<Int>(),
         (acc, at) =>
             !contains(state.matched, at.index) && !leftHole(at.member, state.binds) ? append(acc, at.index) : acc)
 
@@ -575,8 +567,8 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
       () => ""
     let m = _named(name, asType(state.absorbed), state.binds, true, mode)
     let at = findIndex(state.members, (member) => _namedName(member, state.binds, mode.calleeLeft) == name)
-    ret with state(
-        matched = fold(listOfSome(at), state.matched, add), binds = m.moBinds, errs = union(state.errs, m.moErrs))
+    ret with state(matched = fold(listOfSome(at), state.matched, add), binds = m.moBinds,
+        errs = union(state.errs, m.moErrs))
 
   fun finished(state: _Pairing): MergeOut
     let missed = mode.invariant && isEmpty(state.errs) && !valueUnknown(state.binds) && !isEmpty(unmatched(state))
@@ -594,8 +586,7 @@ fun _unions(l: Spec, rr: Spec, binds: List<MBind>, mode: _Mode): MergeOut
       () => _merged(l, state.binds)
 
   # Value members not known yet, and the value's named holes, pair later.
-  let ground = filter(
-      values,
+  let ground = filter(values,
       (member) =>
           _namedName(member, binds, !mode.calleeLeft) == "" && !_isHole(member, binds, !mode.calleeLeft, mode.resolver))
   ret fold(ground, _Pairing(receivers, Set<Int>(), List<Spec>(), binds, noErrs()), pair)
@@ -766,8 +757,8 @@ fun withoutCallableParams(sp: Spec): Spec
   fun blanked(spec: Spec): Spec|None
     ret match(spec)
       (function: SCallable) => match(function.scParams2)
-        (params: STuple) => with function(
-            scParams2 = with params(stEntries = map(params.stEntries, (entry) => with entry(seType = None))))
+        (params: STuple) => with function(scParams2 = with params(stEntries = map(params.stEntries,
+            (entry) => with entry(seType = None))))
         () => None
       () => None
 
@@ -803,10 +794,9 @@ fun _nameParams(declared: Spec, argument: Spec, names: Dict<String, List<String>
       () => None
 
   ret match(declared, argument)
-    (wanted: STuple, supplied: STuple) => match(bindTupleEntries(
-        wanted.stEntries, map(supplied.stEntries, (entry) => entry.seName)))
-      (binding: List<Int>) => zipFold(
-          wanted.stEntries, binding, names,
+    (wanted: STuple, supplied: STuple) => match(bindTupleEntries(wanted.stEntries,
+        map(supplied.stEntries, (entry) => entry.seName)))
+      (binding: List<Int>) => zipFold(wanted.stEntries, binding, names,
           (acc, entry, index) => _collectOpt(entry.seType, typeAt(supplied.stEntries, index), acc))
       () => names
     () => names
@@ -833,14 +823,13 @@ fun _collect(declared: Spec, argument: Spec, names: Dict<String, List<String>>):
     ret any(slot, (name) => name != "") ? put(names, key, slot) : names
 
   ret match(declared, argument)
-    (wanted: STuple, supplied: STuple) if sameLen(wanted.stEntries, supplied.stEntries) => zipFold(
-        wanted.stEntries, supplied.stEntries, offer(wanted, supplied),
-        (acc, one, other) => _collectOpt(one.seType, other.seType, acc))
-    (wanted: SClass, supplied: SClass) if wanted.scName == supplied.scName => pairwise(
-        wanted.scParams, supplied.scParams)
+    (wanted: STuple, supplied: STuple) if sameLen(wanted.stEntries, supplied.stEntries) => zipFold(wanted.stEntries,
+        supplied.stEntries, offer(wanted, supplied), (acc, one, other) => _collectOpt(one.seType, other.seType, acc))
+    (wanted: SClass, supplied: SClass) if wanted.scName == supplied.scName => pairwise(wanted.scParams,
+        supplied.scParams)
     (wanted: SEnum, supplied: SEnum) if wanted.seRoot == supplied.seRoot => pairwise(wanted.seParams, supplied.seParams)
-    (wanted: SCallable, supplied: SCallable) => _collectOpt(
-        wanted.scResult, supplied.scResult, _nameParams(wanted.scParams2, supplied.scParams2, names))
+    (wanted: SCallable, supplied: SCallable) => _collectOpt(wanted.scResult, supplied.scResult,
+        _nameParams(wanted.scParams2, supplied.scParams2, names))
     () => names
 
 fun _paintOpt(declared: Spec|None, names: Dict<String, List<String>>): Spec|None
@@ -860,8 +849,7 @@ fun _paint(declared: Spec, names: Dict<String, List<String>>): Spec
     ret zipMap(entries, slot, (entry, name) => entry.seName != "" ? entry.seName : contains(taken, name) ? "" : name)
 
   fun withNames(tuple: STuple, fieldNames: List<String>): Spec
-    let misordered = fold(
-        fieldNames, (named = false, bad = false),
+    let misordered = fold(fieldNames, (named = false, bad = false),
         (state, name) => (named = state.named || name != "", bad = state.bad || state.named && name == "")).bad
     ret misordered ? tuple
         : with tuple(stEntries = zipMap(tuple.stEntries, fieldNames, (entry, name) => with entry(seName = name)))
@@ -869,11 +857,11 @@ fun _paint(declared: Spec, names: Dict<String, List<String>>): Spec
   ret match(declared)
     (tuple: STuple) => named(_paintEntries(tuple, names))
     (cls: SClass) => with cls(scParams = map<Spec, Spec>(cls.scParams, (each) => _paint(each, names)))
-    (enumeration: SEnum) => with enumeration(
-        seParams = map<Spec, Spec>(enumeration.seParams, (each) => _paint(each, names)))
+    (enumeration: SEnum) => with enumeration(seParams = map<Spec, Spec>(enumeration.seParams,
+        (each) => _paint(each, names)))
     (function: SCallable) => _paintCallable(function, names)
-    (combination: SCombination) => with combination(
-        scTypes = map<Spec, Spec>(combination.scTypes, (each) => _paint(each, names)))
+    (combination: SCombination) => with combination(scTypes = map<Spec, Spec>(combination.scTypes,
+        (each) => _paint(each, names)))
     () => declared
 
 fun _paintCallable(function: SCallable, names: Dict<String, List<String>>): Spec

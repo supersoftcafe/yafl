@@ -44,8 +44,7 @@ fun checkWith(wx: PeWith, r: Resolver): Set<PErr>
   fun unknownNames(): Set<PErr>
     let visible = _withVisibleFields(wx, r)
     ret match(firstWhere(_withEntryList(wx), (e) => !contains(visible, e.tupName)))
-      (e: PTupEnt) => oneErr(
-          wx.peLine,
+      (e: PTupEnt) => oneErr(wx.peLine,
           $"`{e.tupName}` is not a field visible on the subject's type — `with` can only replace fields the static type guarantees")
       () => noErrs()
 
@@ -62,8 +61,8 @@ fun _withShapeError(wx: PeWith): String
         : contains(st.seen, e.tupName) ? (err = "a `with` expression replaces each field at most once", seen = st.seen)
         : (err = "", seen = prepend(e.tupName, st.seen))
   ret match(wx.withRepls)
-    (tp: PeTuple) if !isEmpty(tp.exprs) => foldWhile(
-        tp.exprs, (err = "", seen = List<String>()), step, (st) => st.err == "").err
+    (tp: PeTuple) if !isEmpty(tp.exprs) => foldWhile(tp.exprs, (err = "", seen = List<String>()), step,
+        (st) => st.err == "").err
     (o: PExpr) => none
 
 fun _withEntryList(wx: PeWith): List<PTupEnt>
@@ -199,10 +198,9 @@ fun _withAssemble(wx: PeWith, copy: PExpr, uniques: List<String>, r: Resolver): 
 
   # The subject let comes first and the entry lets follow in tuple order:
   # these are STATEMENTS, so the order is the program.
-  let lets = fold(
-      _withEntryList(wx), (i = 0, lets = listOf(binding($"$ws@{tag}", None, wx.withSubject))),
-      (st, e) => (
-          i = st.i + 1, lets = append(st.lets, binding($"$w{st.i}@{tag}", fieldType(e.tupName), e.tupValue)))).lets
+  let lets = fold(_withEntryList(wx), (i = 0, lets = listOf(binding($"$ws@{tag}", None, wx.withSubject))),
+      (st, e) => (i = st.i + 1,
+          lets = append(st.lets, binding($"$w{st.i}@{tag}", fieldType(e.tupName), e.tupValue)))).lets
 
   fun same(i: Int, e: PTupEnt): PExpr
     let current = PeDot(e.tupLine, PeName(line, "$ws", List()), e.tupName)

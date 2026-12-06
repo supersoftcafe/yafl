@@ -240,23 +240,20 @@ fun buildStatements(statements: List<PStmt>, base: RRoot|None): Statements
   # declaration order.
   fun memberIndex(acc: Dict<String, MemberIdx>, statement: PStmt): Dict<String, MemberIdx>
     ret match(statement)
-      (cls: PsClass) => fold(
-          concat(flattenParams(cls.cParams), cls.cMembers), Dict<String, List<PStmt>>(),
+      (cls: PsClass) => fold(concat(flattenParams(cls.cParams), cls.cMembers), Dict<String, List<PStmt>>(),
           (keys, member) => stmtName(member) == "" ? keys : addKeys(keys, _namePrefixes(stmtName(member)), member))
           |> (byKey) => put(acc, cls.cName, MemberIdx(cls, byKey))
       () => acc
 
-  let walked = fold(
-      statements, Statements(statements, Dict(), List(), List(), List(), false, Dict(), Dict(), Dict(), Dict(), Dict()),
-      indexed)
+  let walked = fold(statements,
+      Statements(statements, Dict(), List(), List(), List(), false, Dict(), Dict(), Dict(), Dict(), Dict()), indexed)
   # keys() answers a Set; sorted once into a walkable list (the walk order is
   # unobservable: the kind dicts are only ever queried by key).
   let names = sort(keys(walked.stIndex))
   let types = _kindIndex(names, walked.stIndex, true)
   let data = _kindIndex(names, walked.stIndex, false)
   ret _withAmbient(base, walked)
-      |> (ambient) => with ambient(
-          stTypesIdx = types, stDataIdx = data, stBareTypes = _bareView(names, types),
+      |> (ambient) => with ambient(stTypesIdx = types, stDataIdx = data, stBareTypes = _bareView(names, types),
           stBareData = _bareView(names, data),
           stMembers = fold(walked.stOrdered, Dict<String, MemberIdx>(), memberIndex))
 
@@ -265,12 +262,8 @@ fun _indexVariants(acc: Statements, variants: List<PStmt>): Statements
 
 fun _indexVariant(acc: Statements, variant: PStmt): Statements
   ret match(variant)
-    (enumeration: PsEnum) => _indexVariants(
-        with acc(
-            stIndex = fold(
-                _namePrefixes(enumeration.eName), acc.stIndex,
-                (index, key) => put(index, key, append(get(index, key) ?? List<PStmt>(), variant)))),
-        enumeration.eVariants)
+    (enumeration: PsEnum) => _indexVariants(with acc(stIndex = fold(_namePrefixes(enumeration.eName), acc.stIndex,
+        (index, key) => put(index, key, append(get(index, key) ?? List<PStmt>(), variant)))), enumeration.eVariants)
     () => acc
 
 # Per key, every indexed statement under it, split by whether it declares a
@@ -286,8 +279,7 @@ fun _kindIndex(names: List<String>, index: Dict<String, List<PStmt>>, wantType: 
       () => !wantType
 
   fun add(acc: Dict<String, Findings>, key: String): Dict<String, Findings>
-    let found = fold(
-        get(index, key) ?? List<PStmt>(), List<Found>(),
+    let found = fold(get(index, key) ?? List<PStmt>(), List<Found>(),
         (founds, statement) =>
             wanted(statement) ? append(founds, Found(stmtName(statement), statement, ScGlobal())) : founds)
     ret isEmpty(found) ? acc : put(acc, key, Findings(found, true))
@@ -299,8 +291,7 @@ fun _kindIndex(names: List<String>, index: Dict<String, List<PStmt>>, wantType: 
 fun _bareView(names: List<String>, kind: Dict<String, Findings>): Dict<String, Dict<String, Findings>>
   fun add(acc: Dict<String, Dict<String, Findings>>, key: String): Dict<String, Dict<String, Findings>>
     ret match(get(kind, key))
-      (found: Findings) => put(
-          acc, bareOfUnique(key),
+      (found: Findings) => put(acc, bareOfUnique(key),
           put(get(acc, bareOfUnique(key)) ?? Dict<String, Findings>(), namespacePart(key), found))
       () => acc
 
@@ -318,14 +309,10 @@ fun _withAmbient(below: RRoot|None, indexed: Statements): Statements
   fun pattern(built: AmbBuilt, declared: PsTraitInstance): AmbBuilt
     ret match(declared.tiPattern)
       (:SNamed) => with built(abBlocked = true)
-      (cls: SClass) =>
-          anyNamed(cls.scParams) ? with built(abBlocked = true)
-          : with built(
-              abEntries = append(
-                  built.abEntries,
-                  AmbEntry(
-                      listOf<String>(namespacePart(declared.tiName)), declared.tiPattern,
-                      genNames(declared.tiGens, List()))))
+      (cls: SClass) => anyNamed(cls.scParams) ? with built(abBlocked = true)
+          : with built(abEntries = append(built.abEntries,
+              AmbEntry(listOf<String>(namespacePart(declared.tiName)), declared.tiPattern,
+                  genNames(declared.tiGens, List()))))
       () => built
 
   fun step(built: AmbBuilt, statement: PStmt): AmbBuilt
@@ -350,8 +337,8 @@ fun _withAmbient(below: RRoot|None, indexed: Statements): Statements
     (root: RRoot) => AmbBuilt(root.rrStmts.stAmbient, root.rrStmts.stAmbientBlocked)
     () => AmbBuilt(List(), false)
   let own = fold(indexed.stInstances, AmbBuilt(List(), false), step)
-  ret with indexed(
-      stAmbient = fold(own.abEntries, seed.abEntries, merged), stAmbientBlocked = own.abBlocked || seed.abBlocked)
+  ret with indexed(stAmbient = fold(own.abEntries, seed.abEntries, merged),
+      stAmbientBlocked = own.abBlocked || seed.abBlocked)
 
 # Dedupe preserving FIRST-SEEN order: a Set answers "have I seen this" and the
 # list keeps the order the Set cannot.
@@ -486,8 +473,7 @@ fun rootResolver(statements: List<PStmt>, base: RRoot|None): RRoot
   let program = _allStatements(plain)
   let breakers = computeBreakers(program)
   let derivable = derivableEnums(program, plain)
-  ret RRoot(
-      (root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
+  ret RRoot((root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
       fold(statements, Dict<String, List<SField>>(), enumFields), None, mergedMembersTable(indexed, base), base)
 
 fun findType(r: Resolver, query: String): Findings
@@ -535,8 +521,7 @@ fun findHiddenType(r: Resolver, query: String): List<Found>
 fun [tail] _hiddenFindings(r: Resolver, query: String, wantType: Bool): List<Found>
   ret match(r)
     (:RRoot) => List()
-    (scope: RScopes) =>
-        contains(query, "@") ? List()
+    (scope: RScopes) => contains(query, "@") ? List()
         : filter(_allScopedFindings(scope, query, wantType).bItems, (found) => !_scopeSees(scope, found))
     (layer: RLayer) => _hiddenFindings(layer.rlParent, query, wantType)
 
@@ -558,17 +543,16 @@ fun _bareAtRoot(root: RRoot, bare: String, wantType: Bool, namespaces: List<Stri
   # resolver._under).
   fun own(under: List<String>): Findings
     ret match(get(wantType ? root.rrStmts.stBareTypes : root.rrStmts.stBareData, bare))
-      (byNamespace: Dict<String, Findings>) => fold(
-          under, emptyFindings, (acc, space) => addFindings(acc, get(byNamespace, space) ?? emptyFindings))
+      (byNamespace: Dict<String, Findings>) => fold(under, emptyFindings,
+          (acc, space) => addFindings(acc, get(byNamespace, space) ?? emptyFindings))
       () => emptyFindings
 
   # Scope order outranks layer order: namespace by namespace, and within each
   # the base's declarations precede this layer's.
   ret match(root.rrBase)
-    (base: RRoot) => fold(
-        namespaces, emptyFindings,
-        (acc, space) => addFindings(
-            acc, addFindings(_bareAtRoot(base, bare, wantType, listOf(space)), own(listOf(space)))))
+    (base: RRoot) => fold(namespaces, emptyFindings,
+        (acc, space) => addFindings(acc,
+            addFindings(_bareAtRoot(base, bare, wantType, listOf(space)), own(listOf(space)))))
     () => own(namespaces)
 
 # The root's answer: every indexed statement under the query, of the kind
@@ -656,8 +640,7 @@ fun ambientEntries(r: Resolver): AmbEntries
 
 fun [tail] _ambientIn(r: Resolver, namespaces: List<String>): AmbEntries
   fun visible(root: RRoot): AmbEntries
-    let entries = fold(
-        root.rrStmts.stAmbient, List<TraitEntry>(),
+    let entries = fold(root.rrStmts.stAmbient, List<TraitEntry>(),
         (acc, entry) =>
             any(entry.amNs, (space) => contains(namespaces, space)) ? append(acc, TraitEntry(entry.amSpec, entry.amOwn))
             : acc)
@@ -713,8 +696,7 @@ fun mergedMembersTable(statements: Statements): Dict<String, MergedOut>
 # base's row, built once when the base was.
 fun mergedMembersTable(statements: Statements, base: RRoot|None): Dict<String, MergedOut>
   let source = _MergeSource(statements, base)
-  ret fold(
-      sort(keys(statements.stMembers)), Dict<String, MergedOut>(),
+  ret fold(sort(keys(statements.stMembers)), Dict<String, MergedOut>(),
       (tables, name) => _ensureTable(name, source, List(), tables))
 
 fun _ensureTable(name: String, source: _MergeSource, visiting: List<String>,
@@ -730,12 +712,11 @@ fun _ensureTable(name: String, source: _MergeSource, visiting: List<String>,
 fun _buildTable(name: String, index: MemberIdx, source: _MergeSource, visiting: List<String>,
     tables: Dict<String, MergedOut>): Dict<String, MergedOut>
   fun own(rows: Dict<String, MergedRow>, key: String): Dict<String, MergedRow>
-    ret put(
-        rows, key, MergedRow(map(memberBucket(index, key), (member) => MergedEntry(member, index.miClass, None)), true))
+    ret put(rows, key,
+        MergedRow(map(memberBucket(index, key), (member) => MergedEntry(member, index.miClass, None)), true))
 
   let ownRows = fold(sort(keys(index.miByKey)), Dict<String, MergedRow>(), own)
-  let merged = fold(
-      index.miClass.cImplements, _Merging(ownRows, false, false, tables),
+  let merged = fold(index.miClass.cImplements, _Merging(ownRows, false, false, tables),
       (state, parent) => _mergeParent(state, parent, index, source, prepend(name, visiting)))
 
   # A broken parent means every non-own answer may be missing candidates.
@@ -777,21 +758,17 @@ fun _mergeResolvedParent(state: _Merging, parent: SClass, index: MemberIdx, sour
         ret rows
       ret match(get(sub.mtRows, key))
         (inherited: MergedRow) => match(get(rows, key))
-          (earlier: MergedRow) => put(
-              rows, key,
-              MergedRow(
-                  concat(earlier.mrEntries, map(inherited.mrEntries, composed)),
+          (earlier: MergedRow) => put(rows, key,
+              MergedRow(concat(earlier.mrEntries, map(inherited.mrEntries, composed)),
                   earlier.mrComplete && inherited.mrComplete))
           () => put(rows, key, MergedRow(map(inherited.mrEntries, composed), inherited.mrComplete))
         () => rows # unreachable: the key came from sub's keys
 
-    ret with state(
-        rows = fold(sort(keys(sub.mtRows)), state.rows, row),
+    ret with state(rows = fold(sort(keys(sub.mtRows)), state.rows, row),
         absentIncomplete = state.absentIncomplete || sub.mtAbsentInc, tables = tables)
 
   ret match(get(tables, parent.scName))
-    (found: MTable) =>
-        sameLen(parent.scParams, found.mtoTable.mtGens) ? merged(found.mtoTable)
+    (found: MTable) => sameLen(parent.scParams, found.mtoTable.mtGens) ? merged(found.mtoTable)
         : with state(tables = tables) # arity: EMPTY, complete
     () => with state(broken = true, tables = tables)
 

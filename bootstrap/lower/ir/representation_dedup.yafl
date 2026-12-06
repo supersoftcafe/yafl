@@ -59,8 +59,7 @@ class [final] _Nodes(objects: Dict<String, Int>, functions: Dict<String, Int>, g
 
 fun _nodes(objects: List<CgObject>, functions: List<CgFunction>, globals: List<CgGlobal>): _Nodes
   fun indexed(names: List<String>, first: Int): (index: Dict<String, Int>, next: Int)
-    ret fold(
-        names, (index = Dict<String, Int>(), next = first),
+    ret fold(names, (index = Dict<String, Int>(), next = first),
         (acc, name) => (index = put(acc.index, name, acc.next), next = acc.next + 1))
 
   let objectNames = map(objects, (object) => object.objName)
@@ -70,19 +69,14 @@ fun _nodes(objects: List<CgObject>, functions: List<CgFunction>, globals: List<C
   let functionIndex = indexed(functionNames, objectIndex.next)
   let globalIndex = indexed(globalNames, functionIndex.next)
   # A leaf's discriminator id → its node.
-  let leafById = fold(
-      objects, (leaves = Dict<Int, Int>(), index = 0),
-      (acc, object) => (
-          leaves = object.objDiscriminator != 0 ? put(acc.leaves, object.objDiscriminator, acc.index) : acc.leaves,
-          index = acc.index + 1)).leaves
-  ret _Nodes(
-      objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next, globalIndex.next,
-      leafById, _table(objectNames, functionNames, globalNames),
-      _table(
-          map(objects, (object) => $"{_extendsText(object)}]"), map(functions, (function) => ""),
+  let leafById = fold(objects, (leaves = Dict<Int, Int>(), index = 0),
+      (acc, object) => (leaves = object.objDiscriminator != 0 ? put(acc.leaves, object.objDiscriminator, acc.index)
+          : acc.leaves, index = acc.index + 1)).leaves
+  ret _Nodes(objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next,
+      globalIndex.next, leafById, _table(objectNames, functionNames, globalNames),
+      _table(map(objects, (object) => $"{_extendsText(object)}]"), map(functions, (function) => ""),
           map(globals, (variable) => "")),
-      _table(
-          map(objects, (object) => object.objDiscriminator), map(functions, (function) => 0),
+      _table(map(objects, (object) => object.objDiscriminator), map(functions, (function) => 0),
           map(globals, (variable) => 0)))
 
 # One value per node: objects', then functions', then globals'.
@@ -201,10 +195,8 @@ fun _variableKind(name: String): String
 fun _variableNumber(state: _State, name: String): (state: _State, number: Int)
   ret match(get(state.variables, name))
     (number: Int) => (state = state, number = number)
-    () => (
-        state = with state(
-            variables = put(state.variables, name, state.variableCount), variableCount = state.variableCount + 1),
-        number = state.variableCount)
+    () => (state = with state(variables = put(state.variables, name, state.variableCount),
+        variableCount = state.variableCount + 1), number = state.variableCount)
 
 fun _variableText(number: Int, name: String): String
   ret $"v{number},{_literalText(_variableKind(name))}"
@@ -269,10 +261,9 @@ fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
   # merged-in type.
   fun instanceTest(check: RpObjVtableEq): _Encoding
     let pinned = match(check.className, check.among)
-      (name: String, among: List<String>) => with encoding(
-          state = with encoding.state(
-              pins = with encoding.state.pins(
-                  separations = prepend(prepend(name, among), encoding.state.pins.separations))))
+      (name: String, among: List<String>) =>
+          with encoding(state = with encoding.state(pins = with encoding.state.pins(separations = prepend(prepend(name,
+              among), encoding.state.pins.separations))))
       (name: String, :None) => _pin(encoding, name)
       () => encoding
     ret _text(pinned, "OV;")
@@ -306,8 +297,8 @@ fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
         |> (encoded) => _integer(encoded, integer.precision)
     (float: RpFloat) => _literal(_text(encoding, "FL;"), String(float.value))
         |> (encoded) => _integer(encoded, float.precision)
-    (compare: RpIntEqConst(value = discriminator: RpVtableDiscriminator)) => _param(
-        _text(encoding, "IV;"), nodes, discriminator.value)
+    (compare: RpIntEqConst(value = discriminator: RpVtableDiscriminator)) => _param(_text(encoding, "IV;"), nodes,
+        discriminator.value)
         |> (encoded) => leafId(encoded, compare.constVal)
     (compare: RpIntEqConst) => _param(_text(encoding, "IE;"), nodes, compare.value)
         |> (encoded) => _integer(encoded, compare.constVal)
@@ -315,8 +306,8 @@ fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
     (:RpNullPointer) => _text(encoding, "NP;")
     (reference: RpStaticObjectRef) => _name(_text(encoding, "SO;"), nodes, _GlobalNode(), reference.name)
     # A discriminator read outside `== id` blocks every leaf merge.
-    (discriminator: RpVtableDiscriminator) => _param(
-        _text(with encoding(state = with encoding.state(stray = true)), "VD;"), nodes, discriminator.value)
+    (discriminator: RpVtableDiscriminator) => _param(_text(with encoding(state = with encoding.state(stray = true)),
+        "VD;"), nodes, discriminator.value)
     (check: RpObjVtableEq) => instanceTest(check)
     (wrap: RpSyncWrap) => _param(_text(encoding, "SW;"), nodes, wrap.value)
         |> (encoded) => _typed(encoded, wrap.wrapperType)
@@ -363,8 +354,7 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
     let state = start.state
     ret match(get(state.labels, name))
       (number: Int) => _text(start, $"l{number};")
-      () => _Encoding(
-          $"{start.text}l{state.labelCount};",
+      () => _Encoding($"{start.text}l{state.labelCount};",
           with state(labels = put(state.labels, name, state.labelCount), labelCount = state.labelCount + 1))
 
   fun typedOrNone(start: _Encoding, type: CgType|None): _Encoding
@@ -377,8 +367,7 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
   # has its number.
   fun saved(start: _Encoding, variables: Dict<String, RParam>): _Encoding
     let state = start.state
-    ret _Encoding(
-        $"{start.text}S{state.setCount};",
+    ret _Encoding($"{start.text}S{state.setCount};",
         with state(sets = append(state.sets, sortedStackVars(variables)), setCount = state.setCount + 1))
 
   let code = match(op)
@@ -416,8 +405,7 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
         |> (encoded) => label(encoded, task.taskTarget)
     (assertion: OpAssertNotTask) => _param(opened, nodes, assertion.antCondition)
     (table: OpSwitchJump) => _param(opened, nodes, table.switchCondition)
-        |> (encoded) => fold(
-            table.switchCases, _text(encoded, "["),
+        |> (encoded) => fold(table.switchCases, _text(encoded, "["),
             (acc, entry) => label(_integer(acc, entry.caseValue), entry.caseLabel))
         |> (encoded) => _text(encoded, "]")
     (allocation: OpNewObject) => _name(opened, nodes, _ObjectNode(), allocation.newObjName)
@@ -434,8 +422,7 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
     (abort: OpAbort) => _literal(opened, abort.abortReason)
     (returned: OpReturn) => _param(opened, nodes, returned.returnValue)
     (phi: OpPhi) => _param(opened, nodes, phi.phiTarget)
-        |> (encoded) => fold(
-            phi.phiSources, _text(encoded, "["),
+        |> (encoded) => fold(phi.phiSources, _text(encoded, "["),
             (acc, source) => _param(label(acc, source.sourceLabel), nodes, source.sourceValue))
         |> (encoded) => _text(encoded, "]")
     (enter: OpProfEnter) => _integer(opened, enter.profEnterFnId)
@@ -458,10 +445,9 @@ fun _object(encoding: _Encoding, nodes: _Nodes, object: CgObject): _Encoding
       |> (encoded) => _boolean(encoded, object.objIsPinnable)
       |> (encoded) => _boolean(encoded, object.objIsShareable)
       |> (encoded) => _boolean(encoded, object.objDiscriminator != 0)
-      |> (encoded) => fold(
-          object.objExtends, _text(encoded, "["), (acc, name) => _name(acc, nodes, _ObjectNode(), name))
-      |> (encoded) => fold(
-          object.objFunctions, _text(encoded, "]["),
+      |> (encoded) => fold(object.objExtends, _text(encoded, "["),
+          (acc, name) => _name(acc, nodes, _ObjectNode(), name))
+      |> (encoded) => fold(object.objFunctions, _text(encoded, "]["),
           (acc, slot) => _name(_literal(acc, slot.slotVirtualName), nodes, _FunctionNode(), slot.slotGlobalName))
       |> (encoded) => _text(encoded, "]")
 
@@ -480,8 +466,7 @@ fun _extendsText(object: CgObject): String
 fun _localSet(locals: List<_Local>): String
   let ordered = sortBy(locals, (left, right) => left.number < right.number)
   let seed: (text: String, last: Int) = (text = "\{", last = -2)
-  let unique = fold(
-      ordered, seed,
+  let unique = fold(ordered, seed,
       (acc, local) => local.number == acc.last ? acc : (text = acc.text + local.text, last = local.number))
   ret $"{unique.text}}"
 
@@ -501,19 +486,15 @@ fun _function(encoding: _Encoding, nodes: _Nodes, function: CgFunction): _Encodi
         |> (encoded) => _text(encoded, "]")
 
   fun savedNames(saved: List<RParam>): List<String>
-    ret fold(
-        saved, List<String>(),
-        (names, value) => match(value)
-          (local: RpStackVar) => prepend(local.name, names)
-          () => names)
+    ret fold(saved, List<String>(), (names, value) => match(value)
+      (local: RpStackVar) => prepend(local.name, names)
+      () => names)
         |> (names) => sortBy(names, (left, right) => left < right)
 
   fun savedLocals(state: _State, saved: List<RParam>): List<_Local>
-    ret fold(
-        saved, List<_Local>(),
-        (locals, value) => match(value)
-          (local: RpStackVar) => prepend(_local(state, local.name, local.fieldType), locals)
-          () => locals)
+    ret fold(saved, List<_Local>(), (locals, value) => match(value)
+      (local: RpStackVar) => prepend(_local(state, local.name, local.fieldType), locals)
+      () => locals)
 
   # The deferred saved sets, once every local has its number from an ordered
   # position; one that appears nowhere else is numbered by name.
@@ -563,20 +544,16 @@ fun _graph(nodes: _Nodes, objects: List<CgObject>, functions: List<CgFunction>, 
   fun added(build: _Build, encoding: _Encoding): _Build
     let state = encoding.state
     ret match(get(build.interned, encoding.text))
-      (shape: Int) => with build(
-          shapes = append(build.shapes, shape), references = append(build.references, state.references),
-          pins = state.pins, stray = state.stray)
-      () => with build(
-          interned = put(build.interned, encoding.text, build.next), next = build.next + 1,
+      (shape: Int) => with build(shapes = append(build.shapes, shape),
+          references = append(build.references, state.references), pins = state.pins, stray = state.stray)
+      () => with build(interned = put(build.interned, encoding.text, build.next), next = build.next + 1,
           shapes = append(build.shapes, build.next), references = append(build.references, state.references),
           pins = state.pins, stray = state.stray)
 
   # Every node of `group` conflicts with every other.
   fun apart(conflicts: Dict<Int, Set<Int>>, group: List<Int>): Dict<Int, Set<Int>>
-    ret fold(
-        group, conflicts,
-        (acc, node) => put(
-            acc, node,
+    ret fold(group, conflicts,
+        (acc, node) => put(acc, node,
             fold(group, get(acc, node) ?? Set<Int>(), (found, other) => other == node ? found : add(found, other))))
 
   fun [tail] leavesByParent(node: Int, leaves: Dict<String, List<Int>>): Dict<String, List<Int>>
@@ -588,27 +565,23 @@ fun _graph(nodes: _Nodes, objects: List<CgObject>, functions: List<CgFunction>, 
     ret leavesByParent(node + 1, put(leaves, parent, prepend(node, get(leaves, parent) ?? List<Int>())))
 
   fun objectNodes(names: List<String>): List<Int>
-    ret fold(
-        sort(Set(names)), List<Int>(),
-        (found, name) => match(get(nodes.objects, name))
-          (node: Int) => prepend(node, found)
-          () => found)
+    ret fold(sort(Set(names)), List<Int>(), (found, name) => match(get(nodes.objects, name))
+      (node: Int) => prepend(node, found)
+      () => found)
 
   # Which nodes each node must never share a group with: the other leaves of
   # its enum (a dispatch compares their ids), and the other classes of any
   # union an instance test separates it within.
   fun conflicts(separations: List<List<String>>): Dict<Int, Set<Int>>
-    ret fold(
-        separations, fold(values(leavesByParent(0, Dict())), Dict<Int, Set<Int>>(), apart),
+    ret fold(separations, fold(values(leavesByParent(0, Dict())), Dict<Int, Set<Int>>(), apart),
         (acc, names) => apart(acc, objectNodes(names)))
 
-  let built = fold(
-      objects, _Build(Dict(), 0, List(), List(), _Pins(List(), List()), false),
+  let built = fold(objects, _Build(Dict(), 0, List(), List(), _Pins(List(), List()), false),
       (build, object) => added(build, _object(_start(build.pins, build.stray), nodes, object)))
-      |> (build) => fold(
-          functions, build, (acc, function) => added(acc, _function(_start(acc.pins, acc.stray), nodes, function)))
-      |> (build) => fold(
-          globals, build, (acc, variable) => added(acc, _global(_start(acc.pins, acc.stray), nodes, variable)))
+      |> (build) => fold(functions, build,
+          (acc, function) => added(acc, _function(_start(acc.pins, acc.stray), nodes, function)))
+      |> (build) => fold(globals, build,
+          (acc, variable) => added(acc, _global(_start(acc.pins, acc.stray), nodes, variable)))
   let pinnedNames = fold(built.pins.names, Set<String>(), (names, name) => add(names, name))
 
   # Pinned: an instance-test target or foreign object (by name, objects
@@ -620,8 +593,7 @@ fun _graph(nodes: _Nodes, objects: List<CgObject>, functions: List<CgFunction>, 
       (:_FunctionNode) => nodes.names[node] == "__entrypoint__"
       () => false
 
-  ret _Graph(
-      _array(built.shapes), _array(built.references), Array<Bool>(nodes.count, isPinned),
+  ret _Graph(_array(built.shapes), _array(built.references), Array<Bool>(nodes.count, isPinned),
       conflicts(built.pins.separations))
 
 
@@ -677,8 +649,8 @@ fun _separate(graph: _Graph, groups: _Groups, count: Int): _Groups|None
 
   fun placed(state: (buckets: Dict<Int, Int>, split: Bool), node: Int): (buckets: Dict<Int, Int>, split: Bool)
     ret match(get(graph.conflicts, node))
-      (conflicts: Set<Int>) => free(
-          fold(conflicts, Set<Int>(), (used, other) => taken(state.buckets, node, used, other)), 0)
+      (conflicts: Set<Int>) => free(fold(conflicts, Set<Int>(),
+          (used, other) => taken(state.buckets, node, used, other)), 0)
           |> (bucket) => (buckets = put(state.buckets, node, bucket), split = state.split || bucket > 0)
       () => state
 
@@ -701,10 +673,9 @@ fun _rewrite(app: CgApp, nodes: _Nodes, objects: List<CgObject>, functions: List
       () => None
 
   # Survivor per group: its first node.
-  let first = fold(
-      groups.of, (first = Dict<Int, Int>(), node = 0),
-      (acc, group) => (
-          first = contains(acc.first, group) ? acc.first : put(acc.first, group, acc.node), node = acc.node + 1)).first
+  let first = fold(groups.of, (first = Dict<Int, Int>(), node = 0),
+      (acc, group) => (first = contains(acc.first, group) ? acc.first : put(acc.first, group, acc.node),
+          node = acc.node + 1)).first
 
   # Every other node is renamed to its survivor; a merged leaf's
   # discriminator id maps to the survivor's.
@@ -735,8 +706,8 @@ fun _rewrite(app: CgApp, nodes: _Nodes, objects: List<CgObject>, functions: List
       (reference: RpStaticObjectRef) => with reference(name = get(renames.globals, reference.name) ?? reference.name)
       (check: RpObjVtableEq) => with check(className = renamedOrNone(renames.objects, check.className))
       (read: RpObjectField) => with read(objectName = get(renames.objects, read.objectName) ?? read.objectName)
-      (element: RpArrayElement) => with element(
-          objectName = get(renames.objects, element.objectName) ?? element.objectName)
+      (element: RpArrayElement) => with element(objectName = get(renames.objects, element.objectName)
+          ?? element.objectName)
       (offset: RpFieldOffset) => with offset(objectName = get(renames.objects, offset.objectName) ?? offset.objectName)
       (compare: RpIntEqConst(value = :RpVtableDiscriminator)) => match(get(renames.ids, compare.constVal))
         (id: Int) => with compare(constVal = id)
@@ -745,29 +716,24 @@ fun _rewrite(app: CgApp, nodes: _Nodes, objects: List<CgObject>, functions: List
 
   fun renamedOp(op: Op): Op
     ret match(opReplaceParams(op, renamedParam))
-      (allocation: OpNewObject) => with allocation(
-          newObjName = get(renames.objects, allocation.newObjName) ?? allocation.newObjName)
+      (allocation: OpNewObject) => with allocation(newObjName = get(renames.objects, allocation.newObjName)
+          ?? allocation.newObjName)
       (other: Op) => other
 
   fun renamedObject(object: CgObject): CgObject
-    ret with object(
-        objExtends = map(object.objExtends, (name) => get(renames.objects, name) ?? name),
-        objFunctions = map(
-            object.objFunctions,
+    ret with object(objExtends = map(object.objExtends, (name) => get(renames.objects, name) ?? name),
+        objFunctions = map(object.objFunctions,
             (slot) => with slot(slotGlobalName = get(renames.functions, slot.slotGlobalName) ?? slot.slotGlobalName)))
 
   fun renamedGlobal(variable: CgGlobal): CgGlobal
     let init = match(variable.globalInit)
       (value: RParam) => replaceParams(value, renamedParam)
       () => None
-    ret with variable(
-        globalInit = init, globalObjectName = renamedOrNone(renames.objects, variable.globalObjectName),
+    ret with variable(globalInit = init, globalObjectName = renamedOrNone(renames.objects, variable.globalObjectName),
         globalLazyInitFunction = renamedOrNone(renames.functions, variable.globalLazyInitFunction),
         globalLazyInitFlag = renamedOrNone(renames.globals, variable.globalLazyInitFlag))
 
-  ret appOf(
-      map(
-          filter(functions, (function) => !contains(renames.functions, function.fnName)),
-          (function) => with function(fnOps = map(function.fnOps, renamedOp))),
+  ret appOf(map(filter(functions, (function) => !contains(renames.functions, function.fnName)),
+      (function) => with function(fnOps = map(function.fnOps, renamedOp))),
       map(filter(objects, (object) => !contains(renames.objects, object.objName)), renamedObject),
       map(filter(globals, (variable) => !contains(renames.globals, variable.globalName)), renamedGlobal))

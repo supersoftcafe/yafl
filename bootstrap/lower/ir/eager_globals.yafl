@@ -45,8 +45,7 @@ fun makeGlobalsEager(app: CgApp): CgApp
   # A non-tail `lazy_fetch$T(stub)` of an eager global, with its register.
   fun fetchOf(op: Op): _Fetch|None
     ret match(op)
-      (:OpCall(
-          callMusttail = *false, callFunction = function: RpGlobalFunction(object = stub: RpGlobalVar),
+      (:OpCall(callMusttail = *false, callFunction = function: RpGlobalFunction(object = stub: RpGlobalVar),
           callRegister = register: RParam)) if startsWith(function.name, _fetchPrefix) && contains(eager, stub.name) =>
           _Fetch(stub, function.name, register)
       () => None
@@ -64,8 +63,7 @@ fun makeGlobalsEager(app: CgApp): CgApp
   # The read of an eager global: a plain load of the stub's value.
   fun loaded(op: Op): Op
     ret match(fetchOf(op))
-      (fetch: _Fetch) => OpMove(
-          Dict(), fetch.register,
+      (fetch: _Fetch) => OpMove(Dict(), fetch.register,
           RpObjectField(resultOf(fetch.function), fetch.stub, stubClass(fetch.stub.name), "value", None, false, false),
           false)
       () => op
@@ -83,24 +81,21 @@ fun makeGlobalsEager(app: CgApp): CgApp
       let type = resultOf(fetchName)
       let variable = RpStackVar(type, $"$init{index}")
       let fetch = RpGlobalFunction(fetchName, RpGlobalVar(CgDataPointer(false), stub), false, None, false, false)
-      ret append(
-          forces, _Force(variable.name, type, OpCall(Dict(), fetch, RpNewStruct(List()), variable, false, true, None)))
+      ret append(forces,
+          _Force(variable.name, type, OpCall(Dict(), fetch, RpNewStruct(List()), variable, false, true, None)))
 
     let main = appFunctionNamed(app, mainName)
-    let forces = fold(
-        order, (forces = List<_Force>(), index = 0),
+    let forces = fold(order, (forces = List<_Force>(), index = 0),
         (acc, stub) => (forces = forced(acc.forces, stub, acc.index), index = acc.index + 1)).forces
     let result = RpStackVar(main.fnResult, "$result")
-    let callMain = OpCall(
-        Dict(), RpGlobalFunction(mainName, None, false, None, false, false), RpNewStruct(List()), result, false, false,
-        None)
+    let callMain = OpCall(Dict(), RpGlobalFunction(mainName, None, false, None, false, false), RpNewStruct(List()),
+        result, false, false, None)
     let ops = fold(forces, Array<Op>(), (acc, force) => push<Op>(acc, force.call))
         |> (calls) => push<Op>(push<Op>(calls, callMain), OpReturn(Dict(), result))
-    let variables = concat(
-        map(forces, (force) => CgField(force.name, force.type)), listOf(CgField("$result", main.fnResult)))
-    ret CgFunction(
-        startName, CgStruct(listOf(CgField("this", CgDataPointer(false)))), main.fnResult, CgStruct(variables), ops,
-        "initialise eager globals, then main", None, false, false, false, InlineAuto())
+    let variables = concat(map(forces, (force) => CgField(force.name, force.type)),
+        listOf(CgField("$result", main.fnResult)))
+    ret CgFunction(startName, CgStruct(listOf(CgField("this", CgDataPointer(false)))), main.fnResult,
+        CgStruct(variables), ops, "initialise eager globals, then main", None, false, false, false, InlineAuto())
 
   # The entry point's first op calls main; it calls `__start__` instead.
   fun retargeted(entry: CgFunction): CgFunction
@@ -141,11 +136,9 @@ fun _eagerOrder(app: CgApp): List<String>
       () => List()
 
   let stubs = appGlobals(app)
-      |> (globals) => filter(
-          globals,
-          (global) => match(global)
-            (:CgGlobal(globalObjectName = name: String)) => startsWith(name, _stubPrefix)
-            () => false)
+      |> (globals) => filter(globals, (global) => match(global)
+        (:CgGlobal(globalObjectName = name: String)) => startsWith(name, _stubPrefix)
+        () => false)
       |> (globals) => sort(map(globals, (global) => global.globalName))
   if isEmpty(stubs)
     ret List()
@@ -191,10 +184,9 @@ fun _reachableStubs(app: CgApp, stubs: List<String>): Dict<String, List<String>>
         : with built(edges = edges)
 
   let graph = _Graph(Dict(), Dict())
-      |> (empty) => fold(
-          appFunctions(app), empty,
-          (acc, function) => with acc(
-              edges = put(acc.edges, $"f:{function.fnName}", targets(functionReferences(function)))))
+      |> (empty) => fold(appFunctions(app), empty,
+          (acc, function) => with acc(edges = put(acc.edges, $"f:{function.fnName}",
+              targets(functionReferences(function)))))
       |> (functions) => fold(appGlobals(app), functions, addGlobal)
       |> (globals) => fold(appObjects(app), globals, addObject)
 
@@ -204,10 +196,8 @@ fun _reachableStubs(app: CgApp, stubs: List<String>): Dict<String, List<String>>
   # A component's mask: its members' own marks and every successor's mask.
   fun componentMask(masks: Dict<String, Set<String>>, component: List<String>): Dict<String, Set<String>>
     let members = Set(component)
-    let mask = fold(
-        component, Set<String>(),
-        (acc, node) => fold(
-            get(graph.edges, node) ?? List(), union(acc, get(graph.own, node) ?? Set<String>()),
+    let mask = fold(component, Set<String>(),
+        (acc, node) => fold(get(graph.edges, node) ?? List(), union(acc, get(graph.own, node) ?? Set<String>()),
             (within, successor) => contains(members, successor) ? within : union(within, maskOf(masks, successor))))
     ret fold(component, masks, (done, node) => put(done, node, mask))
 
@@ -221,6 +211,6 @@ fun _reachableStubs(app: CgApp, stubs: List<String>): Dict<String, List<String>>
     let mask = fold(roots, Set<String>(), (acc, root) => union(acc, maskOf(masks, $"f:{root}")))
     ret contains(mask, _opaqueMark) ? stubs : filter(stubs, (other) => contains(mask, other))
 
-  let masks = fold(
-      stronglyConnectedComponents(sort(keys(graph.edges)), graph.edges), Dict<String, Set<String>>(), componentMask)
+  let masks = fold(stronglyConnectedComponents(sort(keys(graph.edges)), graph.edges), Dict<String, Set<String>>(),
+      componentMask)
   ret fold(stubs, Dict<String, List<String>>(), (reach, stub) => put(reach, stub, stubReach(stub, masks)))

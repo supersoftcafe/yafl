@@ -22,19 +22,14 @@ let _keptFieldNames = add(add(Set<String>(), "type"), "array")
 fun canonicalise(app: CgApp, profile: Bool): CgApp
   # Each generated object's field names, renamed to their positions.
   fun fieldRenames(objects: List<CgObject>): Dict<String, Dict<String, String>>
-    ret fold(
-        objects, Dict<String, Dict<String, String>>(),
-        (renames, object) => match(object)
-          (:CgObject(objIsForeign = *true)) => renames
-          () => put(renames, object.objName, positional(structFieldsOrEmpty(object.objFields))))
+    ret fold(objects, Dict<String, Dict<String, String>>(), (renames, object) => match(object)
+      (:CgObject(objIsForeign = *true)) => renames
+      () => put(renames, object.objName, positional(structFieldsOrEmpty(object.objFields))))
 
   fun positional(fields: List<CgField>): Dict<String, String>
-    ret fold(
-        fields, (names = Dict<String, String>(), index = 0),
-        (acc, field) => (
-            names = put(
-                acc.names, field.fieldName,
-                contains(_keptFieldNames, field.fieldName) ? field.fieldName : $"$f{acc.index}"),
+    ret fold(fields, (names = Dict<String, String>(), index = 0),
+        (acc, field) => (names = put(acc.names, field.fieldName,
+            contains(_keptFieldNames, field.fieldName) ? field.fieldName : $"$f{acc.index}"),
             index = acc.index + 1)).names
 
   fun renamed(names: Dict<String, String>, name: String): String
@@ -47,29 +42,26 @@ fun canonicalise(app: CgApp, profile: Bool): CgApp
         () => None
 
     ret match(get(renames, object.objName))
-      (names: Dict<String, String>) => with object(
-          objFields = CgImmediateStruct(
-              map(
-                  structFieldsOrEmpty(object.objFields),
-                  (field) => with field(fieldName = renamed(names, field.fieldName)))),
-          objLengthField = renamedOptional(names, object.objLengthField),
-          objCapacityField = renamedOptional(names, object.objCapacityField))
+      (names: Dict<String, String>) =>
+          with object(objFields = CgImmediateStruct(map(structFieldsOrEmpty(object.objFields),
+              (field) => with field(fieldName = renamed(names, field.fieldName)))),
+              objLengthField = renamedOptional(names, object.objLengthField),
+              objCapacityField = renamedOptional(names, object.objCapacityField))
       () => object
 
   # A global's init with its field accesses renamed; a static instance's
   # initialiser names its object's fields as well.
   fun renamedGlobal(renames: Dict<String, Dict<String, String>>, global: CgGlobal): CgGlobal
     ret match(global.globalInit)
-      (init: RParam) => with global(
-          globalInit = staticInit(
-              renames, global.globalObjectName, replaceParams(init, (param) => access(renames, param))))
+      (init: RParam) => with global(globalInit = staticInit(renames, global.globalObjectName,
+          replaceParams(init, (param) => access(renames, param))))
       () => global
 
   fun staticInit(renames: Dict<String, Dict<String, String>>, objectName: String|None, init: RParam): RParam
     ret match(objectName, init)
       (name: String, struct: RpNewStruct) => match(get(renames, name))
-        (names: Dict<String, String>) => RpNewStruct(
-            map(struct.values, (value) => with value(name = renamed(names, value.name))))
+        (names: Dict<String, String>) => RpNewStruct(map(struct.values,
+            (value) => with value(name = renamed(names, value.name))))
         () => init
       () => init
 
@@ -79,8 +71,8 @@ fun canonicalise(app: CgApp, profile: Bool): CgApp
         (names: Dict<String, String>) => with read(field = renamed(names, read.field))
         () => param
       (element: RpArrayElement) => match(get(renames, element.objectName))
-        (names: Dict<String, String>) => with element(
-            field = renamed(names, element.field), lengthField = renamed(names, element.lengthField))
+        (names: Dict<String, String>) => with element(field = renamed(names, element.field),
+            lengthField = renamed(names, element.lengthField))
         () => param
       (offset: RpFieldOffset) => match(get(renames, offset.objectName))
         (names: Dict<String, String>) => with offset(field = renamed(names, offset.field))
@@ -90,7 +82,7 @@ fun canonicalise(app: CgApp, profile: Bool): CgApp
   if profile
     ret app
   let renames = fieldRenames(appObjects(app))
-  ret appOf(
-      powerMap(appFunctions(app), (function) => functionReplaceParams(function, (param) => access(renames, param))),
+  ret appOf(powerMap(appFunctions(app),
+      (function) => functionReplaceParams(function, (param) => access(renames, param))),
       map(appObjects(app), (object) => renamedObject(renames, object)),
       map(appGlobals(app), (global) => renamedGlobal(renames, global)))

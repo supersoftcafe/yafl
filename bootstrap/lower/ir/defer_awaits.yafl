@@ -41,10 +41,8 @@ import Bootstrap::StdlibCandidates
 
 # Defer the awaits of every function (see the header).
 fun deferAwaits(app: CgApp): CgApp
-  ret appWithFunctions(
-      app,
-      powerMap(
-          appFunctions(app),
+  ret appWithFunctions(app,
+      powerMap(appFunctions(app),
           (function) => function.fnBypassAsync || function.fnName == "__entrypoint__" ? function : _defer(function)))
 
 # A root: a may-suspend call's result (or a pending join's target) and the
@@ -55,25 +53,19 @@ class [final] _Mark(variable: RParam, root: RParam, path: List<String>)
 
 fun _defer(function: CgFunction): CgFunction
   let ops = function.fnOps
-  let reads = fold(
-      ops, Dict<String, Int>(),
+  let reads = fold(ops, Dict<String, Int>(),
       (counts, op) => fold(opGetLiveVars(op).reads, counts, (acc, read) => bumpCount(acc, stackVarName(read))))
   let roots = _roots(ops, reads, function.fnResult)
   if isEmpty(roots)
     ret function
-  let joins = filter(
-      ops,
-      (op) => match(op)
-        (:OpPhi(phiTarget = :RpStackVar)) => true
-        () => false)
-  let marking = _marks(
-      ops, joins, reads,
-      _Marking(
-          fold(
-              roots, Dict<String, _Mark>(),
-              (marks, root) => put(marks, stackVarName(root.variable), _Mark(root.variable, root.variable, List()))),
-          Set(), roots,
-          fold(roots, Dict<String, _Root>(), (index, root) => put(index, stackVarName(root.variable), root)), false))
+  let joins = filter(ops, (op) => match(op)
+    (:OpPhi(phiTarget = :RpStackVar)) => true
+    () => false)
+  let marking = _marks(ops, joins, reads,
+      _Marking(fold(roots, Dict<String, _Mark>(),
+          (marks, root) => put(marks, stackVarName(root.variable), _Mark(root.variable, root.variable, List()))), Set(),
+          roots, fold(roots, Dict<String, _Root>(), (index, root) => put(index, stackVarName(root.variable), root)),
+          false))
   let runs = _runs(ops, marking.virtual)
   let context = _Context(marking.marked, marking.rootIndex, runs.skip, _phisAt(ops), function.fnResult, runs.runs)
   let emitted = _emit(ops, context)
@@ -91,8 +83,7 @@ fun _defer(function: CgFunction): CgFunction
 fun _roots(ops: Array<Op>, reads: Dict<String, Int>, result: CgType): List<_Root>
   # Call(R); Return(R) — async_lower's _discoverTailCalls pattern.
   fun tailCalled(register: RpStackVar, index: Int): Bool
-    ret index + 1 < size(ops)
-        && match(ops[index + 1])
+    ret index + 1 < size(ops) && match(ops[index + 1])
           (:OpReturn(returnValue = returned: RpStackVar)) =>
               returned.name == register.name && eqCgType(register.fieldType, result)
           () => false
@@ -104,8 +95,7 @@ fun _roots(ops: Array<Op>, reads: Dict<String, Int>, result: CgType): List<_Root
           && !tailCalled(register, index) => _rootFor(register)
       () => None
 
-  ret fold(
-      ops, (roots = List<_Root>(), index = 0),
+  ret fold(ops, (roots = List<_Root>(), index = 0),
       (acc, op) => (roots = appendSome(acc.roots, rootAt(op, acc.index)), index = acc.index + 1)).roots
 
 fun _rootFor(variable: RpStackVar): _Root
@@ -128,9 +118,8 @@ fun _virtualPass(ops: Array<Op>, marking: _Marking): _Marking
   fun virtualMove(acc: _Marking, move: OpMove, target: RpStackVar, index: Int): _Marking
     ret match(_projection(move.moveSource))
       (projection: _Projection) => match(get(acc.marked, projection.name))
-        (source: _Mark) => with acc(
-            marked = put(
-                acc.marked, target.name, with source(variable = target, path = concat(source.path, projection.path))),
+        (source: _Mark) => with acc(marked = put(acc.marked, target.name,
+            with source(variable = target, path = concat(source.path, projection.path))),
             virtual = add(acc.virtual, index), changed = true)
         () => acc
       () => acc
@@ -141,8 +130,7 @@ fun _virtualPass(ops: Array<Op>, marking: _Marking): _Marking
           virtualMove(acc, move, target, index)
       () => acc
 
-  ret fold(
-      ops, (marking = marking, index = 0),
+  ret fold(ops, (marking = marking, index = 0),
       (acc, op) => (marking = virtualOne(acc.marking, op, acc.index), index = acc.index + 1)).marking
 
 # A Phi with a whole marked value among its sources is a pending join.
@@ -152,16 +140,13 @@ fun _joinPass(joins: Array<Op>, reads: Dict<String, Int>, marking: _Marking): _M
       ret acc
     if !any(phi.phiSources, (source) => _whole(acc.marked, source.sourceValue, target))
       ret acc
-    ret with acc(
-        marked = put(acc.marked, target.name, _Mark(target, target, List())),
+    ret with acc(marked = put(acc.marked, target.name, _Mark(target, target, List())),
         roots = append(acc.roots, _rootFor(target)), rootIndex = put(acc.rootIndex, target.name, _rootFor(target)),
         changed = true)
 
-  ret fold(
-      joins, marking,
-      (acc, op) => match(op)
-        (phi: OpPhi(phiTarget = target: RpStackVar)) => joined(acc, phi, target)
-        () => acc)
+  ret fold(joins, marking, (acc, op) => match(op)
+    (phi: OpPhi(phiTarget = target: RpStackVar)) => joined(acc, phi, target)
+    () => acc)
 
 # A variable and the field path read off it.
 class [final] _Projection(name: String, path: List<String>)
@@ -192,12 +177,10 @@ fun _whole(marked: Dict<String, _Mark>, value: RParam, of: RParam): Bool
 
 # label → its Phis, in order (Function.lower_phis's phis_at).
 fun _phisAt(ops: Array<Op>): Dict<String, Array<Op>>
-  ret fold(
-      ops, (current = "", at = Dict<String, Array<Op>>()),
-      (acc, op) => match(op)
-        (label: OpLabel) => (current = label.labelName, at = acc.at)
-        (:OpPhi) => (current = acc.current, at = put(acc.at, acc.current, push<Op>(_phisOf(acc.at, acc.current), op)))
-        () => acc).at
+  ret fold(ops, (current = "", at = Dict<String, Array<Op>>()), (acc, op) => match(op)
+    (label: OpLabel) => (current = label.labelName, at = acc.at)
+    (:OpPhi) => (current = acc.current, at = put(acc.at, acc.current, push<Op>(_phisOf(acc.at, acc.current), op)))
+    () => acc).at
 
 fun _phisOf(at: Dict<String, Array<Op>>, label: String): Array<Op>
   ret get(at, label) ?? Array<Op>()
@@ -230,10 +213,8 @@ fun _runs(ops: Array<Op>, virtual: Set<Int>): _Runs
     if end == index + 1
       ret acc
     let run = Array<Op>(end - index - 1, (offset: Int) => ops[index + 1 + offset])
-    ret _Runs(
-        put(acc.runs, index, run),
-        fold(
-            run, (skip = acc.skip, at = index + 1),
+    ret _Runs(put(acc.runs, index, run),
+        fold(run, (skip = acc.skip, at = index + 1),
             (marks, op) => (skip = add(marks.skip, marks.at), at = marks.at + 1)).skip)
 
   fun runAt(acc: _Runs, op: Op, index: Int): _Runs
@@ -241,8 +222,7 @@ fun _runs(ops: Array<Op>, virtual: Set<Int>): _Runs
       (:OpNewObject(newObjRegister = register: RpStackVar)) => recorded(acc, index, runEnd(index + 1, register.name))
       () => acc
 
-  ret fold(
-      ops, (runs = _Runs(Dict(), virtual), index = 0),
+  ret fold(ops, (runs = _Runs(Dict(), virtual), index = 0),
       (acc, op) => (runs = runAt(acc.runs, op, acc.index), index = acc.index + 1)).runs
 
 # The ops emitted so far, the fresh variables declared, each realised Phi
@@ -262,16 +242,14 @@ fun _emit(ops: Array<Op>, context: _Context): _Emitted
       (run: Array<Op>) => _emitConstruction(op, run, context, acc)
       () => _emitOne(op, context, acc)
 
-  ret fold(
-      ops, (emitted = _Emitted(Array<Op>(), List(), Dict(), 0, "", None), index = 0),
+  ret fold(ops, (emitted = _Emitted(Array<Op>(), List(), Dict(), 0, "", None), index = 0),
       (acc, op) => (emitted = emitAt(acc.emitted, op, acc.index), index = acc.index + 1)).emitted
 
 # The allocation and its run, with every pending value they read realised first.
 fun _emitConstruction(op: Op, run: Array<Op>, context: _Context, acc: _Emitted): _Emitted
   let construction = pushAll<Op>(arrayOf<Op>(op), run)
-  let realised = _realise(
-      fold(construction, List<RParam>(), (params, each) => concat(params, opGetLiveVars(each).reads)), false, context,
-      acc)
+  let realised = _realise(fold(construction, List<RParam>(),
+      (params, each) => concat(params, opGetLiveVars(each).reads)), false, context, acc)
   let renamed = isEmpty(realised.renames) ? construction
       : map(construction, (each) => opRenameVars(each, realised.renames))
   ret with realised.emitted(ops = pushAll(realised.emitted.ops, renamed), last = lastOf(renamed) ?? op)
@@ -295,8 +273,8 @@ fun _edge(join: String, context: _Context, acc: _Emitted): _Emitted
   fun edgeValue(acc: _Emitted, phi: OpPhi, value: RParam, index: Int): _Emitted
     let key = _edgeKey(join, acc.current, index)
     ret match(_pendingTarget(phi, context))
-      (root: _Root) if _whole(context.marked, value, phi.phiTarget) => with acc(
-          edges = put(acc.edges, key, _pendingOf(context, value)))
+      (root: _Root) if _whole(context.marked, value, phi.phiTarget) => with acc(edges = put(acc.edges, key,
+          _pendingOf(context, value)))
       (root: _Root) => realised(acc, value, key, getType(root.pending), true)
       () => realised(acc, value, key, getType(value), false)
 
@@ -307,8 +285,7 @@ fun _edge(join: String, context: _Context, acc: _Emitted): _Emitted
         () => acc # unreachable: every predecessor has a source
       () => acc # unreachable: phisAt holds Phis
 
-  ret fold(
-      _phisOf(context.phisAt, join), (emitted = acc, index = 0),
+  ret fold(_phisOf(context.phisAt, join), (emitted = acc, index = 0),
       (state, op) => (emitted = edgeSource(state.emitted, op, state.index), index = state.index + 1)).emitted
 
 fun _pendingTarget(phi: OpPhi, context: _Context): _Root|None
@@ -336,9 +313,8 @@ fun _emitPlain(op: Op, context: _Context, acc: _Emitted, label: String): _Emitte
       (root: _Root) => with call(callRegister = root.pending, callDeferred = true)
       () => renamed
     () => renamed
-  ret with realised.emitted(
-      ops = push(realised.emitted.ops, emitted), current = label == "" ? realised.emitted.current : label,
-      last = emitted)
+  ret with realised.emitted(ops = push(realised.emitted.ops, emitted),
+      current = label == "" ? realised.emitted.current : label, last = emitted)
 
 # The awaits and projections for the marked variables `params` read, and the
 # renaming that points the reads at them.
@@ -351,10 +327,9 @@ fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emit
     if stackVarName(mark.variable) == stackVarName(mark.root)
       ret state
     let fresh = RpStackVar(getType(mark.variable), $"{stackVarName(mark.variable)}$aw{awaited.number}")
-    ret _Realised(
-        with state.emitted(
-            ops = push(state.emitted.ops, OpMove(Dict(), fresh, _project(awaited.variable, mark.path), false)),
-            fresh = append(state.emitted.fresh, fresh)),
+    ret _Realised(with state.emitted(ops = push(state.emitted.ops,
+        OpMove(Dict(), fresh, _project(awaited.variable, mark.path), false)),
+        fresh = append(state.emitted.fresh, fresh)),
         put(state.renames, stackVarName(mark.variable), stackVarName(fresh)))
 
   fun awaitedRoot(realised: _Realised, mark: _Mark, rootName: String): _Awaited
@@ -373,25 +348,18 @@ fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emit
     ret match(get(state.awaited, rootName))
       (awaited: _Awaited) => (realised = projected(state.realised, mark, awaited), awaited = state.awaited)
       () => awaitedRoot(state.realised, mark, rootName)
-          |> (awaited) => (
-              realised = projected(
-                  _Realised(
-                      with state.realised.emitted(
-                          ops = push(
-                              state.realised.emitted.ops,
-                              OpAwait(Dict(), awaited.variable, pendingOf(rootName, mark), returned)),
-                          fresh = append(state.realised.emitted.fresh, awaited.variable),
-                          next = state.realised.emitted.next + 1),
-                      put(state.realised.renames, rootName, stackVarName(awaited.variable))), mark, awaited),
-              awaited = put(state.awaited, rootName, awaited))
+          |> (awaited) =>
+              (realised = projected(_Realised(with state.realised.emitted(ops = push(state.realised.emitted.ops,
+                  OpAwait(Dict(), awaited.variable, pendingOf(rootName, mark), returned)),
+                  fresh = append(state.realised.emitted.fresh, awaited.variable),
+                  next = state.realised.emitted.next + 1),
+                  put(state.realised.renames, rootName, stackVarName(awaited.variable))), mark, awaited),
+                  awaited = put(state.awaited, rootName, awaited))
 
-  let names = fold(
-      params, Set<String>(),
-      (found, param) => fold(
-          getLiveVars(param), found,
+  let names = fold(params, Set<String>(),
+      (found, param) => fold(getLiveVars(param), found,
           (acc, variable) => contains(context.marked, stackVarName(variable)) ? add(acc, stackVarName(variable)) : acc))
-  ret fold(
-      sort(names), (realised = _Realised(acc, Dict()), awaited = Dict<String, _Awaited>()),
+  ret fold(sort(names), (realised = _Realised(acc, Dict()), awaited = Dict<String, _Awaited>()),
       (state, name) => match(get(context.marked, name))
         (mark: _Mark) => used(state, mark)
         () => state).realised
@@ -404,17 +372,13 @@ fun _fillPhis(ops: Array<Op>, edges: Dict<String, RParam>, context: _Context): A
     let target = match(_pendingTarget(phi, context))
       (root: _Root) => root.pending
       () => phi.phiTarget
-    ret with phi(
-        phiTarget = target,
-        phiSources = map(
-            phi.phiSources,
-            (source) => with source(
-                sourceValue = get(edges, _edgeKey(join, source.sourceLabel, index)) ?? source.sourceValue)))
+    ret with phi(phiTarget = target,
+        phiSources = map(phi.phiSources,
+            (source) => with source(sourceValue = get(edges, _edgeKey(join, source.sourceLabel, index))
+                ?? source.sourceValue)))
 
-  ret fold(
-      ops, (ops = Array<Op>(), current = "", index = 0),
-      (acc, op) => match(op)
-        (label: OpLabel) => (ops = push<Op>(acc.ops, label), current = label.labelName, index = 0)
-        (phi: OpPhi) => (
-            ops = push(acc.ops, filled(phi, acc.current, acc.index)), current = acc.current, index = acc.index + 1)
-        () => (ops = push(acc.ops, op), current = acc.current, index = acc.index)).ops
+  ret fold(ops, (ops = Array<Op>(), current = "", index = 0), (acc, op) => match(op)
+    (label: OpLabel) => (ops = push<Op>(acc.ops, label), current = label.labelName, index = 0)
+    (phi: OpPhi) => (ops = push(acc.ops, filled(phi, acc.current, acc.index)), current = acc.current,
+        index = acc.index + 1)
+    () => (ops = push(acc.ops, op), current = acc.current, index = acc.index)).ops
