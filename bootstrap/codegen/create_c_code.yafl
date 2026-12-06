@@ -232,7 +232,9 @@ fun _ensureLazyMachinery(app: CgApp, statements: List<PStmt>, resolver: Resolver
 fun [tail] _inlineRounds(app: CgApp, round: Int, previous: CgApp|None, inlineAlways: Bool, cutoff: Int): CgApp
   if round >= 16
     ret app
-  let inlined = removedUnusedStuff(inlineSmallFunctions(discoverGlobalFunctionCalls(app), inlineAlways, round, cutoff))
+  let inlined = discoverGlobalFunctionCalls(app)
+      |> (found) => inlineSmallFunctions(found, inlineAlways, round, cutoff)
+      |> (small) => removedUnusedStuff(small)
   ret _sameShape(previous, inlined) ? inlined : _inlineRounds(inlined, round + 1, inlined, inlineAlways, cutoff)
 
 # -O1 and up: bounds-check elimination, dead stores, literal discovery and

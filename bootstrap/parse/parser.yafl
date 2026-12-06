@@ -228,7 +228,10 @@ fun _parseTypeTupleTail(ps: Ps): (v: Spec|PFail, rest: Ps)
 fun _typeTupleOrFun(entries: List<SEntry>, lr: PLine, ps: Ps): (v: Spec|PFail, rest: Ps)
   if !_atSym(ps, ":")
     ret (STuple(lr, entries), ps)
-  ret _hardened(_parseType(_bump(ps)), "missing type")
+  ret ps
+      |> _bump
+      |> _parseType
+      |> (parsed) => _hardened(parsed, "missing type")
       ?> (ty: Spec, rest: Ps) => (SCallable(lr, STuple(lr, entries), ty), rest)
 
 fun _parseTypeGroupedTail(ps: Ps): (v: Spec|PFail, rest: Ps)
@@ -255,7 +258,11 @@ fun _parseTypeEntry(ps: Ps): (v: SEntry|PFail, rest: Ps)
 fun _typeEntryDefault(name: String, ty: Spec|None, ps: Ps): (v: SEntry|PFail, rest: Ps)
   if !_atSym(ps, "=")
     ret (SEntry(name, ty, None), ps)
-  ret _hardened(_parseExpr(_bump(ps)), "missing default value") ?> (a: PExpr, rest: Ps) => (SEntry(name, ty, a), rest)
+  ret ps
+      |> _bump
+      |> _parseExpr
+      |> ((parsed) => _hardened(parsed, "missing default value"))
+      ?> (a: PExpr, rest: Ps) => (SEntry(name, ty, a), rest)
 
 fun [tail] _parseTypeEntries(ps: Ps, acc: List<SEntry>): (v: List<SEntry>|PFail, rest: Ps)
   let e = _parseTypeEntry(ps)
@@ -299,7 +306,7 @@ fun _typeArgsClose(acc: List<Spec>, ps: Ps): (v: List<Spec>|PFail, rest: Ps)
 fun _parseMaybeColonType(ps: Ps): (v: Spec|None|PFail, rest: Ps)
   if !_atSym(ps, ":")
     ret (None, ps)
-  ret _hardened(_parseType(_bump(ps)), "missing type") ?> (ty: Spec, rest: Ps) => (ty, rest)
+  ret ps |> _bump |> _parseType |> ((parsed) => _hardened(parsed, "missing type")) ?> (ty: Spec, rest: Ps) => (ty, rest)
 
 
 # ══ Attributes, targets, generics ════════════════════════════════════════════
@@ -390,7 +397,10 @@ fun _parseTargetArray(attrs: List<PAttr>, name: String, subs: List<PStmt>, ty: S
   let after = mark == "" ? ps : ps |> _bump |> _bump |> _bump
   if !_atSym(after, "=")
     ret (_targetStmt(attrs, name, subs, ty, mark, None, lr, nameAt), after)
-  ret _hardened(_parseExpr(_bump(after)), "missing default value")
+  ret after
+      |> _bump
+      |> _parseExpr
+      |> (parsed) => _hardened(parsed, "missing default value")
       ?> (a: PExpr, rest: Ps) => (_targetStmt(attrs, name, subs, ty, mark, a, lr, nameAt), rest)
 
 fun _targetStmt(attrs: List<PAttr>, name: String, subs: List<PStmt>, ty: Spec|None, mark: String, dflt: PExpr|None,
@@ -442,7 +452,11 @@ fun _parseGenericName(attrs: List<PAttr>, lr: PLine, ps: Ps, acc: List<PGen>): (
 fun _parseMaybeWhere(ps: Ps): (v: List<Spec>|PFail, rest: Ps)
   if !_atSym(ps, "where")
     ret (List<Spec>(), ps)
-  ret _hardened(_parseType(_bump(ps)), "missing type constraints") ?> (ty: Spec, rest: Ps) => (_whereList(ty), rest)
+  ret ps
+      |> _bump
+      |> _parseType
+      |> ((parsed) => _hardened(parsed, "missing type constraints"))
+      ?> (ty: Spec, rest: Ps) => (_whereList(ty), rest)
 
 fun _whereList(ty: Spec)
   ret match(ty)
@@ -573,7 +587,10 @@ fun _parseIsTail(lhs: PExpr, ps: Ps): (v: PExpr|PFail, rest: Ps)
   let kw = _peek(base)
   if !(_isIdentTok(kw) && kw.text == "is")
     ret (lhs, ps)
-  ret _hardened(_parseType(_bump(base)), "missing type after is")
+  ret base
+      |> _bump
+      |> _parseType
+      |> (parsed) => _hardened(parsed, "missing type after is")
       ?> (ty: Spec, rest: Ps) => (_isDesugar(lhs, neg, ty), rest)
 
 fun _isDesugar(lhs: PExpr, neg: Bool, ty: Spec|None)
@@ -1136,19 +1153,28 @@ fun [tail] _parseArms(subj: PExpr, lr: PLine, ps: Ps, acc: List<PArm>): (v: PExp
 # An arm's entry list is a pattern like any other, over the match's value.
 fun _parseArm(ps: Ps): (v: PArm|PFail, rest: Ps)
   let lr = _lineAt(ps)
-  ret _hardened(_parseEntries(_bump(ps)), "invalid match arm")
+  ret ps
+      |> _bump
+      |> _parseEntries
+      |> (parsed) => _hardened(parsed, "invalid match arm")
       ?> (es: List<PField>, rest: Ps) => _parseArmTail(_entriesPattern(es, lr), lr, rest)
 
 fun _parseArmTail(pattern: PPattern, lr: PLine, ps: Ps): (v: PArm|PFail, rest: Ps)
   if _atSym(ps, "if")
-    ret _hardened(_parseExpr(_bump(ps)), "missing guard expression")
+    ret ps
+        |> _bump
+        |> _parseExpr
+        |> (parsed) => _hardened(parsed, "missing guard expression")
         ?> (guard: PExpr, rest: Ps) => _armBody(pattern, guard, lr, rest)
   ret _armBody(pattern, None, lr, ps)
 
 fun _armBody(pattern: PPattern, guard: PExpr|None, lr: PLine, ps: Ps): (v: PArm|PFail, rest: Ps)
   if !_atSym(ps, "=>")
     ret (_hardFail("expected '=>' in match arm", ps), ps)
-  ret _hardened(_parseExpr(_bump(ps)), "missing match arm body")
+  ret ps
+      |> _bump
+      |> _parseExpr
+      |> (parsed) => _hardened(parsed, "missing match arm body")
       ?> (a: PExpr, rest: Ps) => (PArm(pattern, a, guard, lr), rest)
 
 # A match pattern, recursive all the way down (parser.py __parse_match_pattern):
@@ -1454,7 +1480,10 @@ fun _parseTypealiasTy(attrs: List<PAttr>, name: String, nameAt: PLine, gen: List
     ps: Ps): (v: PStmt|PFail, rest: Ps)
   if !_atSym(ps, ":")
     ret (_hardFail("expected ':' in typealias", ps), ps)
-  ret _hardened(_parseType(_bump(ps)), "invalid typealias statement")
+  ret ps
+      |> _bump
+      |> _parseType
+      |> (parsed) => _hardened(parsed, "invalid typealias statement")
       ?> (t2: Spec, rest: Ps) => (PsTypealias(lr, hashName(name, lr), attrs, gen, t2, List(), nameAt), rest)
 
 fun _parseLet(lr: PLine, ps: Ps): (v: PStmt|PFail, rest: Ps)
@@ -1482,7 +1511,10 @@ fun _parseDestructureInit(attrs: List<PAttr>, subs: List<PStmt>, ty: Spec|None, 
     ps: Ps): (v: PStmt|PFail, rest: Ps)
   if !_atSym(ps, "=")
     ret (PsDestructure(lr, "_", attrs, ty, subs, None), ps)
-  ret _hardened(_parseExpr(_bump(ps)), "missing default value")
+  ret ps
+      |> _bump
+      |> _parseExpr
+      |> (parsed) => _hardened(parsed, "missing default value")
       ?> (a: PExpr, rest: Ps) => (_destructureWith(attrs, subs, ty, a, lr), rest)
 
 # A destructuring let with an initialiser: the holder carries the value

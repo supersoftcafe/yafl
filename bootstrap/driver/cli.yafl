@@ -215,7 +215,7 @@ fun _cliClang(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
 
 fun _cliClangRuns(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
   let asm: Int|IOError = match(s.csAsm)
-    (a: String) => _runClang(concat(_clangCompileArgs(s, cFile, spec), prepend("-S", prepend("-o", list1(a)))))
+    (a: String) => _runClang(concat(_clangCompileArgs(s, cFile, spec), list3("-S", "-o", a)))
     () => 0
   ret asm ?> (code: Int) => code != 0 ? code : _cliLink(s, tmp, cFile, spec, units)
 
@@ -224,9 +224,10 @@ fun _cliLink(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int)
     (o: String) =>
         units == 1
         ? _runClang(
-            concat(
-                concat(concat(_clangCompileArgs(s, cFile, spec), _linkInputs(spec)), _releaseLink(s.csOpt)),
-                prepend("-o", list1(o))))
+            _clangCompileArgs(s, cFile, spec)
+                |> (args) => concat(args, _linkInputs(spec))
+                |> (args) => concat(args, _releaseLink(s.csOpt))
+                |> (args) => concat(args, list2("-o", o)))
         : _cliClangUnits(s, tmp, cFile, spec, units, o)
     () => 0
 
@@ -260,9 +261,10 @@ fun _cliClangUnits(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units
   ret match(_unitFailure(runs))
     (why: String) => exitWithOut("Compilation failed:\n" + why + "\n", 1)
     () => _runClang(
-        concat(
-            concat(concat(_unitObjects(tmp, units, 0, List()), _linkInputs(spec)), _releaseLink(s.csOpt)),
-            prepend("-o", list1(o))))
+        _unitObjects(tmp, units, 0, List())
+            |> (args) => concat(args, _linkInputs(spec))
+            |> (args) => concat(args, _releaseLink(s.csOpt))
+            |> (args) => concat(args, list2("-o", o)))
 
 fun [tail] _unitIndices(units: Int, i: Int, acc: List<Int>): List<Int>
   ret i >= units ? acc : _unitIndices(units, i + 1, append(acc, i))
