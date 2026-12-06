@@ -16,84 +16,79 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
 fun checkTupleExpr(tp: PeTuple, r: Resolver, expected: Spec|None): Set<PErr>
-  ret union(_checkTupEnts2(tp.exprs, r, noErrs()), union(_spreadErrs(tp, r), _unknownFieldErrs(tp, expected)))
+  let values = fold(tp.exprs, noErrs(), (errs, en) => union(errs, checkExpr(en.tupValue, r, None)))
 
-# A spread surviving to check never resolved to a tuple: compile expands `*x`
-# only once x's tuple arity is known.
-fun _spreadErrs(tp: PeTuple, r: Resolver): Set<PErr>
-  ret any(tp.exprs, (en) => en.tupSpread && !isTupleSpec(exprType(en.tupValue, r)))
-      ? Set(
-          map(
-              filter(tp.exprs, (en) => en.tupSpread && !isTupleSpec(exprType(en.tupValue, r))),
-              (en) => PErr(tp.peLine, "can only spread a tuple value: `*x` needs x to be a tuple")))
-      : noErrs()
+  # A spread surviving to check never resolved to a tuple: compile expands `*x`
+  # only once x's tuple arity is known.
+  fun badSpread(en: PTupEnt): Bool
+    ret en.tupSpread && !isTupleSpec(exprType(en.tupValue, r))
+  let spreads = filter(tp.exprs, badSpread)
+      |> (bad) => map(bad, (en) => PErr(tp.peLine, "can only spread a tuple value: `*x` needs x to be a tuple"))
+      |> (errs) => Set(errs)
 
-# A WRITTEN entry name is a binding request against THIS receiver: a name that
-# matches none of its fields is a mistake, not a coincidence.
-fun _unknownFieldErrs(tp: PeTuple, expected: Spec|None): Set<PErr>
-  ret match(expected)
-    (st: STuple) => Set(
-        map(
-            filter(
-                tp.exprs,
-                (en) =>
-                    en.tupName != ""
-                    && !any(st.stEntries, (se) => se.seName != "" && bareOfUnique(se.seName) == en.tupName)),
-            (en) => PErr(tp.peLine, "the target tuple has no field named '" + en.tupName + "'")))
+  # A WRITTEN entry name is a binding request against THIS receiver: a name that
+  # matches none of its fields is a mistake, not a coincidence.
+  fun unknownNames(st: STuple): Set<PErr>
+    fun unknown(en: PTupEnt): Bool
+      ret en.tupName != "" && !any(st.stEntries, (se) => se.seName != "" && bareOfUnique(se.seName) == en.tupName)
+    ret filter(tp.exprs, unknown)
+        |> (bad) => map(bad, (en) => PErr(tp.peLine, "the target tuple has no field named '" + en.tupName + "'"))
+        |> (errs) => Set(errs)
+
+  let names = match(expected)
+    (st: STuple) => unknownNames(st)
     () => noErrs()
-
-fun _checkTupEnts2(es: List<PTupEnt>, r: Resolver, acc: Set<PErr>): Set<PErr>
-  ret fold(es, acc, (a, x) => union(a, checkExpr(x.tupValue, r, None)))
+  ret union(values, union(spreads, names))
 
 # A spread contributes its value's fields, unnamed; until that value is known
 # to be a tuple the whole type is unknown (TupleExpression.get_type).
 fun typeOfTuple(tp: PeTuple, r: Resolver): Spec|None
-  ret match(_tupEntriesB(tp.exprs, r, List()))
-    (es: List<SEntry>) => STuple(tp.peLine, es)
+  fun extended(entries: List<SEntry>, e: PTupEnt): List<SEntry>|None
+    if !e.tupSpread
+      ret append(entries, SEntry(e.tupName, exprType(e.tupValue, r), None))
+    ret match(exprType(e.tupValue, r))
+      (st: STuple) => concat(entries, map(st.stEntries, (en) => with en(seName = "", seDefault = None)))
+      () => None
+
+  fun step(got: List<SEntry>|None, e: PTupEnt): List<SEntry>|None
+    ret match(got)
+      (entries: List<SEntry>) => extended(entries, e)
+      () => None
+
+  ret match(foldWhile<PTupEnt, List<SEntry>|None>(tp.exprs, List<SEntry>(), step, (got) => got !is None))
+    (entries: List<SEntry>) => STuple(tp.peLine, entries)
     () => None
 
-# A spread of something that is not a tuple ends the walk with None.
-fun _tupEntriesB(es: List<PTupEnt>, r: Resolver, acc: List<SEntry>): List<SEntry>|None
-  ret foldWhile<PTupEnt, List<SEntry>|None>(es, acc, (got, e) => _tupEntryStep(got, e, r), (got) => got !is None)
 
-fun _tupEntryStep(got: List<SEntry>|None, e: PTupEnt, r: Resolver): None|List<SEntry>
-  ret match(got)
-    (l: List<SEntry>) => _tupEntryAdd(l, e, r)
-    () => None
-
-fun _tupEntryAdd(acc: List<SEntry>, e: PTupEnt, r: Resolver): List<SEntry>|None
-  ret !e.tupSpread ? append(acc, SEntry(e.tupName, exprType(e.tupValue, r), None))
-      : match(exprType(e.tupValue, r))
-        (st: STuple) => concat(acc, map(st.stEntries, (en) => with en(seName = "", seDefault = None)))
-        () => _discardEntries(acc)
-
-fun _discardEntries(acc: List<SEntry>): List<SEntry>|None
-  ret acc |> (_built) => None
-
-fun [tail] _getOptLevel(r: Resolver): Int
-  ret match(r)
-    (root: RRoot) => root.rrOptLevel
-    (l: RLayer) => _getOptLevel(l.rlParent)
+# ── generate ────────────────────────────────────────────────────────────────
 
 fun genTuple(tp: PeTuple, r: Resolver): GBundle
-  let built = _genTupleEntryBundles(tp.exprs, r, 0, List())
-  let paramBundles = built.bs
+  fun [tail] optLevel(scope: Resolver): Int
+    ret match(scope)
+      (root: RRoot) => root.rrOptLevel
+      (l: RLayer) => optLevel(l.rlParent)
+
+  # The count rides the walk: the shuffle's index sequence needs it as data.
+  let entries = fold(
+      tp.exprs, (n = 0, bundles = List<GBundle>()),
+      (st, en) => genExpr(en.tupValue, r)
+          |> (b) => withPrefix(b, "e" + String(st.n))
+          |> (b) => (n = st.n + 1, bundles = append(st.bundles, b)))
   # NewStruct field-name → result mapping is pinned to DECLARED positions, so
   # the tuple value is unaffected by any reordering of evaluation below.
-  let value = RpNewStruct(_namedValuesOf(paramBundles))
+  let named = fold(
+      entries.bundles, (i = 0, values = List<RpNamedValue>()),
+      (st, b) => (i = st.i + 1, values = append(st.values, RpNamedValue("_" + String(st.i), mustResult(b))))).values
   # At -O0, randomise the order in which children's side-effects fire so that
   # code accidentally relying on left-to-right tuple evaluation surfaces.
-  # Seeded from the source location via FNV-1a + xorshift32 Fisher–Yates —
-  # Python's _location_shuffle (tuple_expr.py) runs the identical arithmetic.
-  let evalBundles = _getOptLevel(r) == 0 && sizeAtLeast(paramBundles, 2)
-      ? _locationShuffle(
-          paramBundles, built.n, tp.peLine.plFile + ":" + String(tp.peLine.plLine) + ":" + String(tp.peLine.plCol))
-      : paramBundles
-  ret bundleJoin(bundleJoinAll(evalBundles), bundleValue(value))
+  let line = tp.peLine
+  let ordered = optLevel(r) == 0 && sizeAtLeast(entries.bundles, 2)
+      ? _locationShuffle(entries.bundles, entries.n, line.plFile + ":" + String(line.plLine) + ":" + String(line.plCol))
+      : entries.bundles
+  ret bundleJoin(bundleJoinAll(ordered), bundleValue(RpNewStruct(named)))
 
-# n is the item count, CARRIED from the walk that built the items — the
-# Fisher-Yates index sequence needs it as data (the RNG consumption order
-# is pinned by Python parity); it is never recalculated from the list.
+# Seeded from the source location by FNV-1a, then a xorshift32 Fisher–Yates —
+# Python's _location_shuffle runs the identical arithmetic.
 fun _locationShuffle(items: List<GBundle>, n: Int, key: String): List<GBundle>
   let seed = _fnv1a(key, 0, 2166136261)
   ret _fisherYates(items, n - 1, seed == 0 ? 1 : seed)
@@ -109,31 +104,13 @@ fun [tail] _fisherYates(xs: List<GBundle>, i: Int, h: Int): List<GBundle>
   let h1 = h ^ h << 13 & mask32
   let h2 = h1 ^ h1 >> 17
   let h3 = h2 ^ h2 << 5 & mask32
-  ret _fisherYates(_bundleSwap(xs, i, h3 % (i + 1)), i - 1, h3)
+  ret _fisherYates(_swapped(xs, i, h3 % (i + 1)), i - 1, h3)
 
-fun _bundleSwap(xs: List<GBundle>, i: Int, j: Int): List<GBundle>
-  ret i == j ? xs : _swapLoop(xs, 0, i, j, forceNth(xs, i), forceNth(xs, j), List())
-
-fun _swapLoop(cs: List<GBundle>, at: Int, i: Int, j: Int, vi: GBundle, vj: GBundle, acc: List<GBundle>): List<GBundle>
-  ret fold(cs, (at = at, acc = acc), (st, x) => _swapLoopStep(st, x, i, j, vi, vj)).acc
-
-fun _swapLoopStep(st: (at: Int, acc: List<GBundle>), x: GBundle, i: Int, j: Int, vi: GBundle,
-    vj: GBundle): (at: Int, acc: List<GBundle>)
-  ret (at = st.at + 1, acc = append(st.acc, st.at == i ? vj : st.at == j ? vi : x))
-
-# Returns the bundles AND their count — idx already rides the walk, so the
-# count is free at the end (no-length ruling: counts are carried, not taken).
-fun _genTupleEntryBundles(es: List<PTupEnt>, r: Resolver, idx: Int, acc: List<GBundle>): (bs: List<GBundle>, n: Int)
-  ret fold(es, (idx = idx, acc = acc), (st, x) => _genTupleEntryBundlesStep(st, x, r)) |> (r2) => (r2.acc, r2.idx)
-
-fun _genTupleEntryBundlesStep(st: (idx: Int, acc: List<GBundle>), x: PTupEnt,
-    r: Resolver): (idx: Int, acc: List<GBundle>)
-  ret (idx = st.idx + 1, acc = append(st.acc, withPrefix(genExpr(x.tupValue, r), "e" + String(st.idx))))
-
-fun _namedValuesOf(bundles: List<GBundle>): List<RpNamedValue>
-  ret _namedValuesLoop(bundles, 0, List())
-
-fun _namedValuesLoop(bs: List<GBundle>, idx: Int, acc: List<RpNamedValue>): List<RpNamedValue>
+fun _swapped(xs: List<GBundle>, i: Int, j: Int): List<GBundle>
+  if i == j
+    ret xs
+  let atI = forceNth(xs, i)
+  let atJ = forceNth(xs, j)
   ret fold(
-      bs, (idx = idx, acc = acc),
-      (st, x) => (idx = st.idx + 1, acc = append(st.acc, RpNamedValue("_" + String(st.idx), mustResult(x))))).acc
+      xs, (at = 0, out = List<GBundle>()),
+      (st, x) => (at = st.at + 1, out = append(st.out, st.at == i ? atJ : st.at == j ? atI : x))).out

@@ -31,282 +31,210 @@ import Bootstrap::Types::Generate
 # of Int's ==/</>) collapses to a Bool literal. The language has no true/false
 # token, so this fold is what lets a constant Bool become a literal and inline.
 fun compileBuiltinOp(op: PeBuiltinOp, r: Resolver, expected: Spec|None): ExprOut
-  let ps = compileExpr(op.opParams, r, None)
-  # The declared type may be a full spec (new_pinned's T): compile it so
-  # the name resolves like any declared type. SBuiltins compile to
-  # themselves, so the historical ops are untouched.
+  let params = compileExpr(op.opParams, r, None)
+  # The declared type may be a full spec (new_pinned's T): compiled so its
+  # name resolves like any declared type.
   let ty = compileSpec(op.opType, r)
-  let out = with op(opType = ty.soSpec, opParams = ps.eoExpr)
-  ret match(_foldConstCompare(out))
-    (b: PExpr) => with ps(eoExpr = b, eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
-    () => with ps(eoExpr = converted(out, expected, r), eoGlobals = concat(ps.eoGlobals, ty.soGlobals))
+  let out = with op(opType = ty.soSpec, opParams = params.eoExpr)
+
+  fun compared(name: String, a: Int, b: Int): PExpr
+    ret PeBool(out.peLine, name == "integer_test_eq" ? a == b : name == "integer_test_lt" ? a < b : a > b)
+
+  # Both operands must be UNSUFFIXED integer literals: a sized literal is a
+  # different type and does not fold here.
+  fun bigint(en: PTupEnt|None): Int|None
+    ret match(en)
+      (e: PTupEnt) => match(e.tupValue)
+        (i: PeInt) if i.precision == 0 => i.value
+        (o: PExpr) => None
+      () => None
+
+  fun foldable(name: String): Bool
+    ret name == "integer_test_eq" || name == "integer_test_lt" || name == "integer_test_gt"
+
+  fun operands(name: String, es: List<PTupEnt>): PExpr|None
+    ret match(bigint(head(es)), es |> dropOne |> head |> bigint)
+      (a: Int, b: Int) => compared(name, a, b)
+      (a, b) => None
+
+  fun folded(): PExpr|None
+    let name = _builtinOpName(out.opName)
+    ret match(out.opType, out.opParams)
+      (t: SBuiltin, tp: PeTuple) if t.sbName == "bool" && foldable(name) && exactly(tp.exprs, 2) => operands(
+          name, tp.exprs)
+      (t, p) => None
+
+  let globals = concat(params.eoGlobals, ty.soGlobals)
+  ret match(folded())
+    (b: PExpr) => with params(eoExpr = b, eoGlobals = globals)
+    () => with params(eoExpr = converted(out, expected, r), eoGlobals = globals)
 
 fun checkBuiltinOp(op: PeBuiltinOp, r: Resolver): Set<PErr>
-  ret union(checkExpr(op.opParams, r, None), _concatErrs(op, r))
+  # str_concat_n joins Strings: every operand after the count must be one. An
+  # interpolated string lowers straight to it, so this is what type-checks each
+  # slot's `show`; a lowered call speaks through its origin.
+  fun message(x: PExpr, got: Spec): String
+    let plain = "str_concat_n joins Strings, not " + typeStr(got)
+    ret match(x)
+      (c: PeCall) => match(c.pecOrigin)
+        (o: POrigin) => originReword(o, "`show` returns " + typeStr(got) + ", not String")
+        () => plain
+      () => plain
 
-# str_concat_n joins Strings: every operand after the count must be one. An
-# interpolated string lowers straight to it, so this is what type-checks each
-# slot's `show`; a lowered call speaks through its origin, as the slot the user
-# wrote (Python BuiltinOpExpression.__concat_errors).
-fun _concatErrs(op: PeBuiltinOp, r: Resolver): Set<PErr>
-  ret match(op.opName, op.opParams)
-    (n: PeStr, tp: PeTuple) =>
-        n.strValue != "str_concat_n" ? noErrs()
-        : fold(
-            dropOne(tp.exprs), noErrs(),
-            (errs, en) => match(exprType(en.tupValue, r))
-              (ts: Spec) =>
-                  triFalse(assignableEq(r, SBuiltin(op.peLine, "str"), ts))
-                  ? add(errs, PErr(en.tupValue.peLine, _concatOperandMsg(en.tupValue, ts)))
-                  : errs
-              () => errs)
-    () => noErrs()
+  fun operand(errs: Set<PErr>, en: PTupEnt): Set<PErr>
+    ret match(exprType(en.tupValue, r))
+      (got: Spec) if triFalse(assignableEq(r, SBuiltin(op.peLine, "str"), got)) => add(
+          errs, PErr(en.tupValue.peLine, message(en.tupValue, got)))
+      (got) => errs
 
-fun _concatOperandMsg(x: PExpr, ts: Spec): String
-  ret match(x)
-    (c: PeCall) => match(c.pecOrigin)
-      (o: POrigin) => originReword(o, "`show` returns " + typeStr(ts) + ", not String")
-      () => "str_concat_n joins Strings, not " + typeStr(ts)
-    () => "str_concat_n joins Strings, not " + typeStr(ts)
+  fun concatErrs(): Set<PErr>
+    ret match(op.opName, op.opParams)
+      (n: PeStr, tp: PeTuple) if n.strValue == "str_concat_n" => fold(dropOne(tp.exprs), noErrs(), operand)
+      (n, p) => noErrs()
+
+  ret union(checkExpr(op.opParams, r, None), concatErrs())
+
+fun _builtinOpName(nameExpr: PExpr): String
+  ret match(nameExpr)
+    (s: PeStr) => s.strValue
+    (o: PExpr) => "" # unreachable: op.opName is always a string literal
 
 # The value is received by the FIELD's type, as `:=` receives it (a Node into a
 # `Node|None`); the answer converts to what the caller expects.
 fun compilePinSet(ps: PePinSet, r: Resolver, expected: Spec|None): ExprOut
-  let sb = compileExpr(ps.psSubject, r, None)
-  let tg = compileExpr(ps.psTarget, r, None)
-  let vl = compileExpr(ps.psValue, r, exprType(tg.eoExpr, r))
-  let out = with ps(psSubject = sb.eoExpr, psTarget = tg.eoExpr, psValue = vl.eoExpr)
+  let subject = compileExpr(ps.psSubject, r, None)
+  let target = compileExpr(ps.psTarget, r, None)
+  let value = compileExpr(ps.psValue, r, exprType(target.eoExpr, r))
+  let out = with ps(psSubject = subject.eoExpr, psTarget = target.eoExpr, psValue = value.eoExpr)
   ret ExprOut(
-      converted(out, expected, r), concat(sb.eoGlobals, concat(tg.eoGlobals, vl.eoGlobals)),
-      mergeHints(sb.eoHints, mergeHints(tg.eoHints, vl.eoHints)))
+      converted(out, expected, r), concat(subject.eoGlobals, concat(target.eoGlobals, value.eoGlobals)),
+      mergeHints(subject.eoHints, mergeHints(target.eoHints, value.eoHints)))
 
-# Takes the ROOT type: an enum-variant constructor yields the root, so a caller
-# that has just built a PeBuiltinOp cannot pass it as one.
-fun _foldConstCompare(x: PExpr): None|PeBool
-  ret match(x)
-    (op: PeBuiltinOp) => _foldOp(op)
-    (o: PExpr) => None
-
-fun _foldOp(op: PeBuiltinOp): None|PeBool
-  if !_isBoolBuiltin(op.opType)
-    ret None
-  ret match(opName(op.opName))
-    (nm: String) => _foldWith(nm, op)
-    () => None
-
-fun _isBoolBuiltin(sp: Spec): Bool
-  ret match(sp)
-    (b: SBuiltin) => b.sbName == "bool"
-    (o: Spec) => false
-
-fun _foldWith(nm: String, op: PeBuiltinOp): None|PeBool
-  if nm != "integer_test_eq" && nm != "integer_test_lt" && nm != "integer_test_gt"
-    ret None
-  ret match(_twoBigints(op.opParams))
-    (p: IntPair) => PeBool(op.peLine, _compareInts(nm, p.ipLeft, p.ipRight))
-    () => None
-
-class [final] IntPair(ipLeft: Int, ipRight: Int)
-
-# Both operands must be UNSUFFIXED (precision 0) integer literals — a sized
-# literal is a different type and does not fold here.
-fun _twoBigints(params: PExpr): None|IntPair
-  ret match(params)
-    (tp: PeTuple) => exactly(tp.exprs, 2) ? _pairOf(tp) : None
-    (o: PExpr) => None
-
-fun _pairOf(tp: PeTuple): None|IntPair
-  ret match(_bigintAt(tp.exprs, 0))
-    (a: Int) => match(_bigintAt(tp.exprs, 1))
-      (b: Int) => IntPair(a, b)
-      () => None
-    () => None
-
-fun _bigintAt(es: List<PTupEnt>, i: Int): None|Int
-  ret match(head(drop(es, i)))
-    (en: PTupEnt) => _bigintOf(en.tupValue)
-    () => None
-
-fun _bigintOf(x: PExpr): None|Int
-  ret match(x)
-    (i: PeInt) => i.precision == 0 ? i.value : None
-    (o: PExpr) => None
-
-fun _compareInts(nm: String, a: Int, b: Int): Bool
-  ret nm == "integer_test_eq" ? a == b : nm == "integer_test_lt" ? a < b : a > b
-
-fun _pinSetWhat(): String
-  ret "'__builtin_pin_set__'"
-
-fun checkPinSet(ps: PePinSet, r: Resolver): Set<PErr>
-  ret union(
-      union(checkExpr(ps.psSubject, r, None), union(checkExpr(ps.psTarget, r, None), checkExpr(ps.psValue, r, None))),
-      _pinSetErrors(ps, r))
-
-fun _pinSetErrors(ps: PePinSet, r: Resolver): Set<PErr>
-  ret match(_pinSetField(ps))
-    (d: PeDot) => match(writtenField(d, _pinSetWhat(), r))
-      (cs: PsClass) => union(
-          lateWriteErrors(ps.peLine, cs, _pinSetWhat()), union(_pinSetHeapErrors(ps, d, r), _pinSetValueFits(ps, r)))
-      (msg: String) => oneErr(ps.peLine, msg)
-    () => oneErr(ps.peLine, _pinSetWhat() + " takes (obj, obj.field, value): a name, then a field of it")
+let _pinSetWhat: String = "'__builtin_pin_set__'"
 
 # The field, when the subject is a name and the target a field of that name.
 fun _pinSetField(ps: PePinSet): PeDot|None
-  ret match(ps.psSubject)
-    (n: PeName) => match(ps.psTarget)
-      (d: PeDot) => match(d.base)
-        (b: PeName) => b.refName == n.refName ? d : None
-        (o: PExpr) => None
+  fun ofName(name: String, d: PeDot): PeDot|None
+    ret match(d.base)
+      (b: PeName) if b.refName == name => d
       (o: PExpr) => None
-    (o: PExpr) => None
+  ret match(ps.psSubject, ps.psTarget)
+    (n: PeName, d: PeDot) => ofName(n.refName, d)
+    (n, d) => None
 
-fun _pinSetHeapErrors(ps: PePinSet, d: PeDot, r: Resolver): Set<PErr>
-  ret match(exprType(ps.psTarget, r))
-    (ft: Spec) =>
-        _heapOrNone(ft, r) ? noErrs()
-        : oneErr(
-            ps.peLine,
-            _pinSetWhat()
-                + " fills a field holding a heap object or None: '"
-                + d.member
-                + "' must be 'C|None', C a class always kept on the heap "
-                + "(an interface, or a class that is [pinnable], [mutable] or [foreign], "
-                + "implements an interface, or has more than "
-                + String(maxFlatStructFields)
-                + " fields)")
-    () => noErrs()
-
-# `C|None`, C a class that stays a heap object whatever the rest of the program
-# does (classNeverFlattens): its None is NULL.
-fun _heapOrNone(ft: Spec, r: Resolver): Bool
-  ret match(ft)
-    (cm: SCombination) => _heapOrNonePair(reprMembers(cm), r)
-    (o: Spec) => false
-
-fun _heapOrNonePair(ms: List<Spec>, r: Resolver): Bool
-  ret !exactly(ms, 2) ? false
-      : match(head(ms))
-        (m0: Spec) => match(head(dropOne(ms)))
-          (m1: Spec) => isUnitType(m0) ? _alwaysHeapClass(m1, r) : isUnitType(m1) && _alwaysHeapClass(m0, r)
-          () => false
+fun checkPinSet(ps: PePinSet, r: Resolver): Set<PErr>
+  fun alwaysHeapClass(m: Spec): Bool
+    ret match(m)
+      (c: SClass) => match(soleItem(findType(r, c.scName)))
+        (f: Found) => match(f.fStmt)
+          (cs: PsClass) => classNeverFlattens(cs)
+          (o: PStmt) => false
         () => false
+      (o: Spec) => false
 
-fun _alwaysHeapClass(m: Spec, r: Resolver): Bool
-  ret match(m)
-    (c2: SClass) => match(soleItem(findType(r, c2.scName)))
-      (f: Found) => match(f.fStmt)
-        (cs: PsClass) => classNeverFlattens(cs)
-        (o: PStmt) => false
-      () => false
-    (o: Spec) => false
+  fun pair(ms: List<Spec>): Bool
+    ret match(head(ms), head(dropOne(ms)))
+      (a: Spec, b: Spec) => isUnitType(a) ? alwaysHeapClass(b) : isUnitType(b) && alwaysHeapClass(a)
+      (a, b) => false
 
-fun _pinSetValueFits(ps: PePinSet, r: Resolver): Set<PErr>
-  ret match(exprType(ps.psTarget, r))
-    (ft: Spec) => match(exprType(ps.psValue, r))
-      (vt: Spec) =>
-          triFalse(assignableEq(r, ft, vt)) ? oneErr(ps.peLine, "Incorrect type assigned to the field") : noErrs()
-      () => noErrs()
-    () => noErrs()
+  # `C|None`, C a class that stays a heap object whatever the rest of the
+  # program does: its None is NULL.
+  fun heapOrNone(ft: Spec): Bool
+    ret match(ft)
+      (u: SCombination) => exactly(reprMembers(u), 2) && pair(reprMembers(u))
+      (o: Spec) => false
+
+  fun heapErrs(d: PeDot): Set<PErr>
+    ret match(exprType(ps.psTarget, r))
+      (ft: Spec) if !heapOrNone(ft) => oneErr(
+          ps.peLine,
+          _pinSetWhat
+              + " fills a field holding a heap object or None: '"
+              + d.member
+              + "' must be 'C|None', C a class always kept on the heap "
+              + "(an interface, or a class that is [pinnable], [mutable] or [foreign], "
+              + "implements an interface, or has more than "
+              + String(maxFlatStructFields)
+              + " fields)")
+      (ft) => noErrs()
+
+  fun valueErrs(): Set<PErr>
+    ret match(exprType(ps.psTarget, r), exprType(ps.psValue, r))
+      (ft: Spec, vt: Spec) if triFalse(assignableEq(r, ft, vt)) => oneErr(
+          ps.peLine, "Incorrect type assigned to the field")
+      (ft, vt) => noErrs()
+
+  fun written(d: PeDot): Set<PErr>
+    ret match(writtenField(d, _pinSetWhat, r))
+      (cs: PsClass) => union(lateWriteErrors(ps.peLine, cs, _pinSetWhat), union(heapErrs(d), valueErrs()))
+      (msg: String) => oneErr(ps.peLine, msg)
+
+  fun fieldErrs(): Set<PErr>
+    ret match(_pinSetField(ps))
+      (d: PeDot) => written(d)
+      () => oneErr(ps.peLine, _pinSetWhat + " takes (obj, obj.field, value): a name, then a field of it")
+
+  let operands = union(
+      checkExpr(ps.psSubject, r, None), union(checkExpr(ps.psTarget, r, None), checkExpr(ps.psValue, r, None)))
+  ret union(operands, fieldErrs())
+
+
+# ── generate ────────────────────────────────────────────────────────────────
 
 fun genBuiltinOp(op: PeBuiltinOp, r: Resolver): GBundle
-  let nm = _builtinOpName(op.opName)
-  if _isReprAwareOp(nm) && !_builtinSubjectBoxed(op, r)
-    ret _genBuiltinValueRepr(op, nm, r)
-  if nm == "new_pinned"
-    ret _genNewPinned(op, r)
-  ret _genBuiltinOpGeneric(op, r)
+  let name = _builtinOpName(op.opName)
 
-# `__builtin_op__<T>("new_pinned", C(...))`: the construction C, its heap
-# object born PINNED (builtin_op.py __new_pinned). The argument may arrive
-# wrapped in an inlined block (statements, then the construction).
-fun _genNewPinned(op: PeBuiltinOp, r: Resolver): GBundle
-  ret match(_firstBuiltinArg(op.opParams))
-    (e: PExpr) => genPinned(e, r)
-    () => emptyBundle() # unreachable: stdlib-only op
+  fun generic(): GBundle
+    let params = genExpr(op.opParams, r)
+    let call = RpRuntimeInvoke(name, mustResult(params), specGenerate(op.opType, r))
+    ret bundleJoin(params, bundleValue(call))
 
-fun _genBuiltinOpGeneric(op: PeBuiltinOp, r: Resolver): GBundle
-  let paramsBundle = genExpr(op.opParams, r)
-  ret bundleJoin(
-      paramsBundle,
-      bundleValue(RpRuntimeInvoke(_builtinOpName(op.opName), mustResult(paramsBundle), specGenerate(op.opType, r))))
+  # `__builtin_op__<T>("new_pinned", C(...))`: the construction C, its heap
+  # object born PINNED. The argument may arrive wrapped in an inlined block.
+  fun newPinned(): GBundle
+    ret match(op.opParams)
+      (tp: PeTuple) => match(head(tp.exprs))
+        (e: PTupEnt) => genPinned(e.tupValue, r)
+        () => emptyBundle() # unreachable: stdlib-only op
+      (o: PExpr) => emptyBundle() # unreachable: stdlib-only op
 
-# The hash/identity internals are REPRESENTATION-AWARE: on a boxed enum they
-# are the real runtime calls; on a value representation there is no object,
-# so peek is the constant 0 (never cached), ref_eq is the constant false (no
-# identity to compare), and store just normalises the computed hash (the
-# 0-is-reserved contract holds either way). This is what lets derived and
-# wrapped code contain the shortcut UNCONDITIONALLY while the boxing decision
-# stays the compiler's.
-fun _isReprAwareOp(n: String): Bool
-  ret n == "yafl_hash_peek" || n == "yafl_hash_store" || n == "yafl_ref_eq"
-
-fun _builtinSubjectBoxed(op: PeBuiltinOp, r: Resolver): Bool
-  ret match(op.opParams)
-    (tp: PeTuple) => match(head(tp.exprs))
-      (e2: PTupEnt) => match(exprType(e2.tupValue, r))
-        (se: SEnum) => isComplexRoot(r, se.seRoot)
-        () => false
+  fun isBoxedEnum(en: PTupEnt): Bool
+    ret match(exprType(en.tupValue, r))
+      (e: SEnum) => isComplexRoot(r, e.seRoot)
       () => false
-    (o: PExpr) => false
 
-fun _genBuiltinValueRepr(op: PeBuiltinOp, name: String, r: Resolver): GBundle
-  if name == "yafl_hash_peek"
-    ret bundleValue(RpInteger(0, 32))
-  if name == "yafl_ref_eq"
-    ret bundleValue(RpInteger(0, 8))
-  # store: the subject has no slot — evaluate ONLY the hash operand and
-  # normalise it. The subject is a plain reference in all emitted code, so
+  fun subjectBoxed(): Bool
+    ret match(op.opParams)
+      (tp: PeTuple) => match(head(tp.exprs))
+        (en: PTupEnt) => isBoxedEnum(en)
+        () => false
+      (o: PExpr) => false
+
+  fun normalise(hash: GBundle): GBundle
+    let args = RpNewStruct(list1(RpNamedValue("h", mustResult(hash))))
+    ret bundleJoin(hash, bundleValue(RpRuntimeInvoke("yafl_hash_norm", args, CgInt(32))))
+
+  # store: the subject has no slot, so only the hash operand is evaluated and
+  # normalised. The subject is a plain reference in all emitted code, so
   # skipping it drops no effects.
-  ret match(op.opParams)
-    (tp: PeTuple) => match(head(dropOne(tp.exprs)))
-      (e2: PTupEnt) => genExpr(e2.tupValue, r)
-          |> (h) => bundleJoin(
-              h,
-              bundleValue(
-                  RpRuntimeInvoke("yafl_hash_norm", RpNewStruct(list1(RpNamedValue("h", mustResult(h)))), CgInt(32))))
-      () => emptyBundle() # unreachable: store always has two args
-    (o: PExpr) => emptyBundle() # unreachable
+  fun store(): GBundle
+    ret match(op.opParams)
+      (tp: PeTuple) => match(head(dropOne(tp.exprs)))
+        (en: PTupEnt) => genExpr(en.tupValue, r) |> (hash) => normalise(hash)
+        () => emptyBundle() # unreachable: store always has two args
+      (o: PExpr) => emptyBundle() # unreachable
 
-fun _builtinOpName(nameExpr: PExpr): String
-  ret match(nameExpr)
-    (s2: PeStr) => s2.strValue
-    (o: PExpr) => "" # unreachable: op.opName is always a string literal
-
-# `__builtin_pin_set__(obj, obj.field, value)` (builtin_op.py
-# PinSetExpression.generate): one runtime call, kept when the answer goes
-# unread — the call is the store. The field is found by its offset in
-# whichever copy the pin takes.
-fun genPinSet(ps: PePinSet, r: Resolver): GBundle
-  ret match(_pinSetField(ps))
-    (d: PeDot) => match(writtenField(d, _pinSetWhat(), r))
-      (cs: PsClass) => _genPinSetOn(ps, d, cs, r)
-      (msg: String) => emptyBundle() # unreachable: check()
-    () => emptyBundle() # unreachable: check()
-
-fun _genPinSetOn(ps: PePinSet, d: PeDot, cs: PsClass, r: Resolver): GBundle
-  let fieldType = exprType(ps.psTarget, r)
-  let objB = withPrefix(genExpr(ps.psSubject, r), "psobj")
-  let valB = withPrefix(genExprTo(ps.psValue, r, fieldType), "psval")
-  let old = RpStackVar(specGenerateOpt(fieldType, r), "psold")
-  let call = OpMove(
-      Dict(), old,
-      RpRuntimeInvoke(
-          "object_pin_set",
-          RpNewStruct(
-              prepend(
-                  RpNamedValue("o", mustResult(objB)),
-                  prepend(
-                      RpNamedValue("offset", RpFieldOffset(cs.cName, d.member)),
-                      prepend(RpNamedValue("v", mustResult(valB)), List())))), CgDataPointer(false)), true)
-  ret bundleJoin(bundleJoin(objB, valB), GBundle(list1(old), arrayOf<Op>(call), old, List(), List()))
-
-fun _firstBuiltinArg(params: PExpr): None|PExpr
-  ret match(params)
-    (tp: PeTuple) => match(head(tp.exprs))
-      (e0: PTupEnt) => e0.tupValue
-      () => None
-    (o: PExpr) => None
+  # The hash and identity internals are representation-aware: on a boxed enum
+  # they are the real runtime calls; a value representation has no object, so
+  # peek is the constant 0 (never cached) and ref_eq the constant false. This
+  # lets derived code contain the shortcut unconditionally while the boxing
+  # decision stays the compiler's.
+  let reprAware = name == "yafl_hash_peek" || name == "yafl_hash_store" || name == "yafl_ref_eq"
+  if reprAware && !subjectBoxed()
+    ret name == "yafl_hash_peek" ? bundleValue(RpInteger(0, 32))
+        : name == "yafl_ref_eq" ? bundleValue(RpInteger(0, 8))
+        : store()
+  ret name == "new_pinned" ? newPinned() : generic()
 
 fun genPinned(e: PExpr, r: Resolver): GBundle
   ret match(e)
@@ -315,9 +243,27 @@ fun genPinned(e: PExpr, r: Resolver): GBundle
     (bk: PeBlock) => genBlockPinned(bk, r)
     (o: PExpr) => emptyBundle() # unreachable: Python asserts a construction
 
-# GAP (see report): Python randomises evaluation order at -O0 (seeded by
-# source location, via CPython's Mersenne Twister) as a debug aid surfacing
-# code that wrongly relies on left-to-right tuple evaluation. Porting that
-# PRNG bit-for-bit is out of proportion here (it changes nothing semantically
-# — every entry still generates exactly once); this port always evaluates in
-# natural (declaration) order.
+# `__builtin_pin_set__(obj, obj.field, value)`: one runtime call, kept when the
+# answer goes unread — the call is the store. The field is found by its offset
+# in whichever copy the pin takes.
+fun genPinSet(ps: PePinSet, r: Resolver): GBundle
+  fun write(d: PeDot, cs: PsClass): GBundle
+    let fieldType = exprType(ps.psTarget, r)
+    let object2 = genExpr(ps.psSubject, r) |> (b) => withPrefix(b, "psobj")
+    let value = genExprTo(ps.psValue, r, fieldType) |> (b) => withPrefix(b, "psval")
+    let old = RpStackVar(specGenerateOpt(fieldType, r), "psold")
+    let args = RpNewStruct(
+        list3(
+            RpNamedValue("o", mustResult(object2)), RpNamedValue("offset", RpFieldOffset(cs.cName, d.member)),
+            RpNamedValue("v", mustResult(value))))
+    let call = OpMove(Dict(), old, RpRuntimeInvoke("object_pin_set", args, CgDataPointer(false)), true)
+    ret bundleJoin(object2, value) |> (operands) => bundleJoin(operands, bundleFull(list1(old), arrayOf<Op>(call), old))
+
+  fun field(d: PeDot): GBundle
+    ret match(writtenField(d, _pinSetWhat, r))
+      (cs: PsClass) => write(d, cs)
+      (msg: String) => emptyBundle() # unreachable: check()
+
+  ret match(_pinSetField(ps))
+    (d: PeDot) => field(d)
+    () => emptyBundle() # unreachable: check()
