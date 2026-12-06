@@ -299,70 +299,66 @@ fun isSyncFn(f: PsFun): Bool
 
 # ── FunctionStatement.global_codegen ────────────────────────────────────────
 
-fun funGlobalCodegen(f: PsFun, r0: Resolver): CgFunction
-  let r = genScope(f.fGens, f.fWheres, r0)
+# ── generate ────────────────────────────────────────────────────────────────
+
+fun funGlobalCodegen(f: PsFun, outer: Resolver): CgFunction
+  let r = genScope(f.fGens, f.fWheres, outer)
   let bodyR = localScope(paramLets(f.fParams), f.fNested ? r : traitScope(f.fWheres, r))
-  let paramBundle = _fgcParamBundles(_paramTargets(f.fParams), bodyR, 0, emptyBundle())
+
+  fun targets(): List<PStmt>
+    ret match(f.fParams)
+      (d: PsDestructure) => d.dTargets
+      (o: PStmt) => List() # unreachable: a fun's parameters node is a destructure
+
+  # A leaf target contributes nothing; a destructure target declares its own
+  # tuple root and unpacks off it.
+  fun unpacked(st: PStmt): GBundle
+    ret match(st)
+      (d: PsDestructure) => toCDestructureTargets(d, RpStackVar(specGenerate(dPureTupleType(d), r), d.dName), r)
+      (o: PStmt) => emptyBundle()
+
+  fun unpackedAt(st: PStmt, i: Int): GBundle
+    ret unpacked(st) |> (b) => withPrefix(b, "p" + String(i))
+
+  let paramBundle = fold(
+      targets(), (acc = emptyBundle(), i = 0),
+      (st, x) => (acc = bundleJoin(st.acc, unpackedAt(x, st.i)), i = st.i + 1)).acc
+
+  # A body with no result never finishes: a [tail] function whose every path
+  # recurses is a loop with no exit. Nothing returns.
+  fun returning(b: GBundle): GBundle
+    ret match(b.gbResult)
+      (v: RParam) => bundleJoin(b, bundleOp1(OpReturn(Dict(), v)))
+      () => b
+
+  fun withBody(body: PExpr): GBundle
+    ret genExprTo(body, bodyR, f.fRet)
+        |> (b) => returning(b)
+        |> (b) => withPrefix(b, "body")
+        |> (b) => bundleJoin(paramBundle, b)
+
   let bundle = match(f.fBody)
-    (b: PExpr) => bundleJoin(paramBundle, withPrefix(_fgcBodyBundle(b, bodyR, f.fRet), "body"))
+    (b: PExpr) => withBody(b)
     () => paramBundle
+
+  fun targetType(st: PStmt): Spec|None
+    ret match(st)
+      (l: PsLet) => l.lType
+      (d: PsDestructure) => d.dType
+      (o: PStmt) => None
+
+  # An invalid `[inline]` argument is a check error, so it never reaches here;
+  # it reads as unmarked.
+  fun inlineMode(): InlineMode
+    ret match(funInlineMode(f))
+      (m: InlineMode) => m
+      () => InlineAuto()
+
   let params = concat(
       list1(CgField("this", CgDataPointer(false))),
-      map(_paramTargets(f.fParams), (t2) => CgField(stmtName(t2), specGenerateOpt(targetType(t2), bodyR))))
+      map(targets(), (t) => CgField(stmtName(t), specGenerateOpt(targetType(t), bodyR))))
   let vars = map(bundle.gbStackVars, (sv) => CgField(stackVarName(sv), getType(sv)))
   ret CgFunction(
       f.fName, CgStruct(params), specGenerateOpt(f.fRet, bodyR), CgStruct(vars), bundle.gbOps, f.fName,
-      _foreignSymbolOf(f), hasAttr(f.fAttrs, "sync"), hasAttr(f.fAttrs, "tail"), false, _inlineModeOf(f),
-      f.psLine.plFile, f.psLine.plLine, hasAttr(f.fAttrs, "future"))
-
-# A body with no result never finishes: a [tail] function whose every path
-# recurses is a loop with no exit (#97). Nothing returns.
-fun _fgcBodyBundle(b: PExpr, bodyR: Resolver, fRet: Spec|None): GBundle
-  let bodyBundle = genExprTo(b, bodyR, fRet)
-  ret match(bodyBundle.gbResult)
-    (v: RParam) => bundleJoin(bodyBundle, bundleOp1(OpReturn(Dict(), v)))
-    () => bodyBundle
-
-# Python: `for index, parameter in enumerate(self.parameters.targets):
-#   bundle += parameter.to_c_destructure(None).with_prefix(f"p{index}")`.
-# A LEAF target contributes nothing (to_c_destructure(None) is empty); a
-# DESTRUCTURE target declares its own tuple root and unpacks off it.
-fun _fgcParamBundles(ts: List<PStmt>, r: Resolver, i: Int, acc: GBundle): GBundle
-  ret fold(
-      ts, (acc = acc, i = i),
-      (st, x) => (acc = bundleJoin(st.acc, withPrefix(_tcdRootless(x, r), "p" + String(st.i))), i = st.i + 1)).acc
-
-fun _tcdRootless(st: PStmt, r: Resolver): GBundle
-  ret match(st)
-    (d: PsDestructure) => toCDestructureTargets(d, RpStackVar(specGenerate(dPureTupleType(d), r), d.dName), r)
-    (o: PStmt) => emptyBundle()
-
-fun _paramTargets(params: PStmt): List<PStmt>
-  ret match(params)
-    (d: PsDestructure) => d.dTargets
-    (o: PStmt) => List() # unreachable: a fun's parameters node is a destructure
-
-fun targetType(st: PStmt): None|Spec
-  ret match(st)
-    (l: PsLet) => l.lType
-    (d: PsDestructure) => d.dType
-    (o: PStmt) => None
-
-fun _foreignSymbolOf(f: PsFun): None|String
-  ret match(attrValueOf(f.fAttrs, "foreign"))
-    (tp: PeTuple) => exactly(tp.exprs, 1) ? _tupleFirstString(tp) : None
-    () => None
-
-fun _tupleFirstString(tp: PeTuple): None|String
-  ret match(head(tp.exprs))
-    (en: PTupEnt) => match(en.tupValue)
-      (s2: PeStr) => s2.strValue
-      (o: PExpr) => None
-    () => None
-
-# The `[inline]` attribute as the codegen inliner reads it. An invalid
-# argument is a check error, so it never reaches here; it reads as unmarked.
-fun _inlineModeOf(f: PsFun): InlineMode
-  ret match(funInlineMode(f))
-    (m: InlineMode) => m
-    () => InlineAuto()
+      foreignSymbol(f), hasAttr(f.fAttrs, "sync"), hasAttr(f.fAttrs, "tail"), false, inlineMode(), f.psLine.plFile,
+      f.psLine.plLine, hasAttr(f.fAttrs, "future"))

@@ -232,7 +232,7 @@ fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
   # never falls back: a NESTED destructure entry contributes its plain tuple
   # type.
   fun slotType(): Spec|None
-    let entries = map(destructure.dTargets, _dTargetEntry)
+    let entries = dPureTupleType(destructure).stEntries
     ret any(entries, (entry) => entry.seType is None) ? destructure.dType : STuple(noLine, entries)
 
   let slot = slotType()
@@ -255,49 +255,49 @@ fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
 # (the let is then [lazy]-promoted). This is BOTH the promotion predicate
 # (lower_lazy_lets' promotion asks it) and the emitter —
 # ONE routine, so decision and emission cannot disagree (Python's own rule).
+
+# ── generate ────────────────────────────────────────────────────────────────
+
 class [final] LetCodegenOut(lcGlobals: List<CgGlobal>, lcFunctions: List<CgFunction>)
 
 fun letGlobalCodegen(l: PsLet, r: Resolver): LetCodegenOut
+  # A static Lazy$<irmangle> stub whose closure points at the lifted
+  # captureless init function (the lambdas pass guarantees the right-hand side
+  # is a single fun_t value by now).
+  fun lazy(): CgGlobal
+    let xtype = specGenerateOpt(l.lType, r)
+    let closure = match(l.lDefault)
+      (value: PExpr) => mustResult(genExpr(value, r))
+      () => RpNullPointer() # unreachable: [lazy] requires an initialiser
+    let init = RpNewStruct(
+        list3(
+            RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closure),
+            RpNamedValue("value", RpZeroOf(xtype))))
+    ret CgGlobal(l.lName, CgDataPointer(false), init, stubClassName(xtype), None, None)
+
+  # Neither lazy nor static: lower_lazy_lets did not promote it, so the
+  # initialiser is a single pure value.
+  fun plain(): CgGlobal
+    let xtype = specGenerateOpt(l.lType, r)
+    ret match(l.lDefault)
+      (value: PExpr) => CgGlobal(l.lName, xtype, mustResult(genExprTo(value, r, l.lType)), None, None, None)
+      () => CgGlobal(l.lName, xtype, None, None, None, None)
+
   if isDeferredInit(l)
-    ret LetCodegenOut(_letLazyGlobal(l, r), List())
+    ret LetCodegenOut(list1(lazy()), List())
   ret match(staticGlobalPlan(l, r, List()))
     (plan: List<CgGlobal>) => LetCodegenOut(plan, List())
-    () => LetCodegenOut(_letPlainGlobal(l, r), List())
+    () => LetCodegenOut(list1(plain()), List())
 
-# Non-[lazy], non-static: reaches here only when lower_lazy_lets did NOT
-# auto-promote — the init must be a single pure RParam (Python raises on a
-# non-trivial bundle; here the abort surfaces via an OpAbort-free contract
-# diff instead).
-fun _letPlainGlobal(l: PsLet, r: Resolver): List<CgGlobal>
-  let xtype = specGenerateOpt(l.lType, r)
-  ret match(l.lDefault)
-    (dv: PExpr) => list1(CgGlobal(l.lName, xtype, mustResult(genExprTo(dv, r, l.lType)), None, None, None))
-    () => list1(CgGlobal(l.lName, xtype, None, None, None, None))
+# What an initialiser reduces to as a static (nothing when it cannot be one),
+# and the anonymous statics emitted along the way, in emission order.
+class [final] StaticValue(svValue: RParam|None, svGlobals: List<CgGlobal>)
+let _notStatic: StaticValue = StaticValue(None, List())
 
-# [lazy] global — a static Lazy$<irmangle> stub whose closure points at the
-# lifted captureless init function (the lambdas pass guarantees the RHS is a
-# single fun_t value by now).
-fun _letLazyGlobal(l: PsLet, r: Resolver): List<CgGlobal>
-  let xtype = specGenerateOpt(l.lType, r)
-  let stubCls = stubClassName(xtype)
-  let closureValue = match(l.lDefault)
-    (dv: PExpr) => mustResult(genExpr(dv, r))
-    () => RpNullPointer() # unreachable: [lazy] requires an initialiser (checked earlier)
-  let stubInit = RpNewStruct(
-      list3(
-          RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closureValue),
-          RpNamedValue("value", RpZeroOf(xtype))))
-  ret list1(CgGlobal(l.lName, CgDataPointer(false), stubInit, stubCls, None, None))
-
-
-# ── static_global_plan: predicate AND emitter ───────────────────────────────
-
-# rec()'s result: the RParam the expression reduces to (None = plan fails)
-# plus the anonymous statics emitted along the way, in emission order.
-class [final] SgpOut(sgpRp: RParam|None, sgpGlobals: List<CgGlobal>)
-
+# The globals that make `l` a C static, or None when it cannot be one: both the
+# predicate and the emitter. `chasing` is the cycle guard.
 fun staticGlobalPlan(l: PsLet, r: Resolver, chasing: List<String>): None|List<CgGlobal>
-  # Does the type still hold an unresolved NAME anywhere?
+  # A declared type still holding an unresolved NAME cannot be emitted.
   fun hasNamed(spec: Spec|None): Bool
     ret match(spec)
       (:SNamed) => true
@@ -310,267 +310,196 @@ fun staticGlobalPlan(l: PsLet, r: Resolver, chasing: List<String>): None|List<Cg
       (stub: SLazyStub) => hasNamed(stub.slsTarget)
       () => false
 
+  # The let's own global comes after the ones its initialiser needed.
+  fun finished(out: StaticValue): List<CgGlobal>|None
+    ret match(out.svValue)
+      (value: RParam) if _isStaticLeaf(value) => append(
+          out.svGlobals, CgGlobal(l.lName, specGenerateOpt(l.lType, r), value, None, None, None))
+      (value) => None
+
   if contains(chasing, l.lName)
     ret None
-  ret match(l.lDefault)
-    (dv: PExpr) => match(l.lType)
-      # A declared type still holding an unresolved NAME cannot be emitted as
-      # a static (Python: get_type().generate raises; the plan falls to lazy).
-      (t2: Spec) =>
-          hasNamed(t2) ? None
-          # `chasing` is the cycle guard — a membership set.
-          : _sgpFinish(l, r, _sgpEmit(dv, r, prepend(l.lName, chasing), l.lName + "$static"))
-      () => None
-    () => None
+  ret match(l.lDefault, l.lType)
+    (value: PExpr, t: Spec) if !hasNamed(t) => finished(
+        _staticValue(value, r, prepend(l.lName, chasing), l.lName + "$static"))
+    (value, t) => None
 
-fun _sgpFinish(l: PsLet, r: Resolver, out: SgpOut): None|List<CgGlobal>
-  ret match(out.sgpRp)
-    (rp: RParam) =>
-        _sgpLeafOk(rp)
-        # The let's own global comes after the ones its initialiser needed.
-        ? append(out.sgpGlobals, CgGlobal(l.lName, specGenerateOpt(l.lType, r), rp, None, None, None))
-        : None
-    () => None
-
-# Everything a C static initialiser can hold. A GlobalVar READ is not a
-# constant expression, so a reference surviving to a leaf disqualifies.
-fun _sgpLeafOk(rp: RParam): Bool
-  ret match(rp)
-    (ns: RpNewStruct) => _sgpLeavesOk(ns.values)
-    (i: RpInteger) => true
-    (f: RpFloat) => true
-    (s2: RpString) => true
-    (np: RpNullPointer) => true
-    (z: RpZeroOf) => true
-    (so: RpStaticObjectRef) => true
+# Everything a C static initialiser can hold. A GlobalVar READ is not a constant
+# expression, so a reference surviving to a leaf disqualifies.
+fun _isStaticLeaf(value: RParam): Bool
+  ret match(value)
+    (s: RpNewStruct) => all(s.values, (x) => _isStaticLeaf(x.value))
+    (:RpInteger|RpFloat|RpString|RpNullPointer|RpZeroOf|RpStaticObjectRef) => true
     (o: RParam) => false
 
-fun _sgpLeavesOk(vs: List<RpNamedValue>): Bool
-  ret all(vs, (x) => _sgpLeafOk(x.value))
+# A constructor call (before inlining) or a construction (after it) is an
+# anonymous static instance; a conversion stays static only if emitting it is
+# pure; a reference to another global let borrows its constant or static
+# address; anything else must generate to a single pure value.
+fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): StaticValue
+  fun pure(b: GBundle): Bool
+    ret isEmpty(b.gbOps) && isEmpty(b.gbStackVars)
 
-# rec(): a constructor call (pre-inline) or NewExpression (post-inline) → an
-# anonymous static instance; a conversion → only a PURE emission stays static;
-# a reference to another global let → chase its plan and borrow a constant /
-# static address (strings stay a GlobalVar read and fail leaf_ok at the use
-# site); anything else must generate to a single pure RParam.
-fun _sgpEmit(x: PExpr, r: Resolver, chasing: List<String>, hint: String): SgpOut
+  # Literals, tuples of constants, unit references.
+  fun generated(): StaticValue
+    let b = genExpr(x, r)
+    ret pure(b) ? StaticValue(b.gbResult, List()) : _notStatic
+
+  fun converted2(cv: PeConvert, inner: StaticValue, value: RParam): StaticValue
+    let b = emitConversion(value, exprType(cv.convInner, r), cv.convTarget, r)
+    ret pure(b) ? with inner(svValue = b.gbResult) : _notStatic
+
+  fun conversion(cv: PeConvert): StaticValue
+    let inner = _staticValue(cv.convInner, r, chasing, hint)
+    ret match(inner.svValue)
+      (value: RParam) => converted2(cv, inner, value)
+      () => _notStatic
+
+  fun field(st: (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>), argument: PTupEnt,
+      declared: PStmt): (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>)
+    if !st.ok
+      ret st
+    let sub = _staticValue(argument.tupValue, r, chasing, hint + "$f" + String(st.i))
+    ret match(sub.svValue)
+      (value: RParam) if _isStaticLeaf(value) => (
+          ok = true, i = st.i + 1, pairs = append(st.pairs, RpNamedValue(stmtName(declared), value)),
+          globals = concat(st.globals, sub.svGlobals))
+      (value) => (ok = false, i = st.i, pairs = st.pairs, globals = st.globals)
+
+  fun instance2(cls: PsClass, args: PeTuple): StaticValue
+    let fields = flattenParams(cls.cParams)
+    if cls.cIsInterface || classArrayParam(fields) is PsLet || !sameLen(args.exprs, fields)
+      ret _notStatic
+    let done = zipFold(
+        args.exprs, fields, (ok = true, i = 0, pairs = List<RpNamedValue>(), globals = List<CgGlobal>()), field)
+    if !done.ok
+      ret _notStatic
+    let global = CgGlobal(hint, CgDataPointer(false), RpNewStruct(done.pairs), cls.cName, None, None)
+    ret StaticValue(RpStaticObjectRef(hint), append(done.globals, global))
+
+  fun construction(name: String, args: PeTuple): StaticValue
+    ret match(soleItem(findType(r, name)))
+      (f: Found) => match(f.fStmt)
+        (cls: PsClass) => instance2(cls, args)
+        (o: PStmt) => _notStatic
+      () => _notStatic
+
+  # The referenced let emits its globals itself; only the constant, or the
+  # address, of its LAST global is borrowed.
+  fun borrowed(init: RParam|None): StaticValue
+    ret match(init)
+      (value: RpInteger) => StaticValue(value, List())
+      (value: RpFloat) => StaticValue(value, List())
+      (value: RpStaticObjectRef) => StaticValue(value, List())
+      (o) => _notStatic
+
+  fun last(plan: List<CgGlobal>): StaticValue
+    ret match(head(takeLastOne(plan)))
+      (g: CgGlobal) => borrowed(g.globalInit)
+      () => _notStatic
+
+  fun planned(other: PsLet): StaticValue
+    ret match(staticGlobalPlan(other, r, chasing))
+      (plan: List<CgGlobal>) => last(plan)
+      () => _notStatic
+
+  fun chased(name: String): StaticValue
+    ret match(soleItem(findData(r, name)))
+      (f: Found) => match(f.fStmt)
+        (other: PsLet) if !isDeferredInit(other) && !contains(chasing, other.lName) => planned(other)
+        (o: PStmt) => _notStatic
+      () => _notStatic
+
+  # A name that cannot be borrowed (a unit, a plain read) generates like any
+  # other expression.
+  fun reference(name: String): StaticValue
+    let borrowed2 = chased(name)
+    ret borrowed2.svValue is None ? generated() : borrowed2
+
   ret match(x)
-    (c: PeCall) => match(c.function)
-      (nm: PeName) => match(c.parameter)
-        (args: PeTuple) => _sgpEmitCtor(nm.refName, args, r, chasing, hint)
-        (o: PExpr) => _sgpNo()
-      (o2: PExpr) => _sgpNo()
-    (nw: PeNew) => match(nw.newType)
-      (ct: SClass) => match(nw.newParam)
-        (args: PeTuple) => _sgpEmitCtor(ct.scName, args, r, chasing, hint)
-        (o: PExpr) => _sgpNo()
-      (o2: Spec) => _sgpNo()
-    (cv: PeConvert) => _sgpEmitConvert(cv, r, chasing, hint)
-    # A name borrows another global's constant or static address when it can;
-    # otherwise — `None`, a [const] unit, a plain read — it falls through to
-    # the generic emission like any other expression, exactly as rec() does.
-    (nm2: PeName) => _sgpOrFallback(_sgpEmitChase(nm2.refName, r, chasing), x, r)
-    (o: PExpr) => _sgpEmitFallback(x, r)
+    (c: PeCall) => match(c.function, c.parameter)
+      (nm: PeName, args: PeTuple) => construction(nm.refName, args)
+      (f, a) => _notStatic
+    (nw: PeNew) => match(nw.newType, nw.newParam)
+      (ct: SClass, args: PeTuple) => construction(ct.scName, args)
+      (t, a) => _notStatic
+    (cv: PeConvert) => conversion(cv)
+    (nm: PeName) => reference(nm.refName)
+    (o: PExpr) => generated()
 
-fun _sgpOrFallback(chased: SgpOut, x: PExpr, r: Resolver): SgpOut
-  ret match(chased.sgpRp)
-    (rp: RParam) => chased
-    () => _sgpEmitFallback(x, r)
+# The two halves of a deferred-init let. The stub is allocated at block entry,
+# so forward references inside other lazies see its slot pointing at a real
+# heap object.
+fun genLazyAlloc(st: PStmt, r: Resolver): GBundle
+  fun alloc(l: PsLet): GBundle
+    let cls = stubClassName(specGenerateOpt(l.lType, r))
+    let stub = RpStackVar(CgDataPointer(false), l.lName)
+    let flag = RpObjectField(CgDataPointer(false), stub, cls, "flag", None, true, false)
+    let closure = RpObjectField(CgFuncPointer(false, false), stub, cls, "closure", None, true, false)
+    let ops = arrayOf<Op>(
+        OpNewObject(Dict(), cls, stub, None, false), OpMove(Dict(), flag, RpNullPointer(), false),
+        OpMove(Dict(), closure, RpZeroOf(CgFuncPointer(false, false)), false))
+    ret bundleFull(list1(stub), ops, None)
+  ret match(st)
+    (l: PsLet) => alloc(l)
+    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
 
-fun _sgpNo(): SgpOut
-  ret SgpOut(None, List())
+# The closure is populated at the let's own position; the lambdas pass has
+# already turned the right-hand side into a fun_t value.
+fun genLazyPopulate(st: PStmt, r: Resolver): GBundle
+  fun populate(l: PsLet): GBundle
+    let irT = specGenerateOpt(l.lType, r)
+    let closure = _genExprToOpt(l.lDefault, r, None) |> (b) => withPrefix(b, "closure")
+    let stub = RpStackVar(CgDataPointer(false), l.lName)
+    let slot = RpObjectField(CgFuncPointer(false, false), stub, stubClassName(irT), "closure", None, false, false)
+    let move = OpMove(Dict(), slot, mustResult(closure), false)
 
-# Anything else: literals, tuples of constants, unit refs — must generate to
-# a single pure RParam (no ops, no stack vars). Validated by leaf_ok upstream.
-fun _sgpEmitFallback(x: PExpr, r: Resolver): SgpOut
-  let b = genExpr(x, r)
-  ret isEmpty(b.gbOps) && isEmpty(b.gbStackVars) ? SgpOut(b.gbResult, List()) : _sgpNo()
+    # `[future]`: hand the populated stub to the worker pool. Must follow the
+    # closure move — a worker may fire immediately.
+    fun posted(): GBundle
+      let discard = RpStackVar(CgDataPointer(false), "$sv_future_discard")
+      let runner = RpGlobalFunction(futureRunnerName(irT), stub, false, None, false, false)
+      let post = RpRuntimeInvoke("future_post", RpNewStruct(list1(RpNamedValue("cb", runner))), CgDataPointer(false))
+      ret bundleFull(list1(discard), arrayOf<Op>(move, OpMove(Dict(), discard, post, true)), None)
 
-# A conversion (boxing into a union slot): convert the constant value; only a
-# PURE emission (no ops) stays static.
-fun _sgpEmitConvert(cv: PeConvert, r: Resolver, chasing: List<String>, hint: String): SgpOut
-  let inner = _sgpEmit(cv.convInner, r, chasing, hint)
-  ret match(inner.sgpRp)
-    (rp: RParam) => _sgpEmitConvertOn(cv, r, inner, rp)
-    () => _sgpNo()
+    ret bundleJoin(closure, hasAttr(l.lAttrs, "future") ? posted() : bundleOp1(move))
 
-fun _sgpEmitConvertOn(cv: PeConvert, r: Resolver, inner: SgpOut, rp: RParam): SgpOut
-  let b = emitConversion(rp, exprType(cv.convInner, r), cv.convTarget, r)
-  ret isEmpty(b.gbOps) && isEmpty(b.gbStackVars) ? with inner(sgpRp = b.gbResult) : _sgpNo()
-
-fun _sgpEmitCtor(name: String, args: PeTuple, r: Resolver, chasing: List<String>, hint: String): SgpOut
-  ret match(soleItem(findType(r, name)))
-    (f: Found) => match(f.fStmt)
-      (cls: PsClass) => _sgpEmitInstance(cls, args, r, chasing, hint)
-      (o: PStmt) => _sgpNo()
-    () => _sgpNo()
-
-fun _sgpEmitInstance(cls: PsClass, args: PeTuple, r: Resolver, chasing: List<String>, hint: String): SgpOut
-  if cls.cIsInterface || cls.cParams |> flattenParams |> classArrayParam |> _isSomeLet
-    ret _sgpNo()
-  let fields = flattenParams(cls.cParams)
-  if !sameLen(args.exprs, fields)
-    ret _sgpNo()
-  ret _sgpEmitFields(args.exprs, fields, cls, r, chasing, hint, 0, List(), List())
-
-fun _isSomeLet(l: PsLet|None): Bool
-  ret match(l)
-    (l2: PsLet) => true
-    () => false
-
-fun _sgpEmitFields(as2: List<PTupEnt>, fs: List<PStmt>, cls: PsClass, r: Resolver, chasing: List<String>, hint: String,
-    i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>): SgpOut
-  ret match(head(as2))
-    (a: PTupEnt) => match(head(fs))
-      (f: PStmt) => _sgpEmitField(as2, fs, a, f, cls, r, chasing, hint, i, pairs, globals)
-      () => _sgpNo() # unreachable: arity checked by caller
-    () => _sgpInstanceDone(cls, hint, pairs, globals)
-
-fun _sgpEmitField(as2: List<PTupEnt>, fs: List<PStmt>, a: PTupEnt, f: PStmt, cls: PsClass, r: Resolver,
-    chasing: List<String>, hint: String, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>): SgpOut
-  let sub = _sgpEmit(a.tupValue, r, chasing, hint + "$f" + String(i))
-  ret match(sub.sgpRp)
-    (rp: RParam) if _sgpLeafOk(rp) => _sgpEmitFields(
-        dropOne(as2), dropOne(fs), cls, r, chasing, hint, i + 1, append(pairs, RpNamedValue(stmtName(f), rp)),
-        concat(globals, sub.sgpGlobals))
-    () => _sgpNo()
-
-fun _sgpInstanceDone(cls: PsClass, hint: String, pairs: List<RpNamedValue>, globals: List<CgGlobal>): SgpOut
-  ret SgpOut(
-      RpStaticObjectRef(hint),
-      append(globals, CgGlobal(hint, CgDataPointer(false), RpNewStruct(pairs), cls.cName, None, None)))
-
-# A reference to another global let: chase its own plan. An integer/float
-# constant inlines its constant; a static class instance is referenced by
-# address. Strings stay a GlobalVar read and fail leaf_ok at the use site.
-fun _sgpEmitChase(name: String, r: Resolver, chasing: List<String>): SgpOut
-  ret match(soleItem(findData(r, name)))
-    (f: Found) => match(f.fStmt)
-      (let2: PsLet) =>
-          !isDeferredInit(let2) && !contains(chasing, let2.lName) ? _sgpChasePlan(let2, r, chasing) : _sgpNo()
-      (o: PStmt) => _sgpNo()
-    () => _sgpNo()
-
-fun _sgpChasePlan(let2: PsLet, r: Resolver, chasing: List<String>): SgpOut
-  ret match(staticGlobalPlan(let2, r, chasing))
-    (sub: List<CgGlobal>) => _sgpBorrowLast(sub)
-    () => _sgpNo()
-
-# The referenced let emits its globals itself; we only borrow the constant /
-# the address of its LAST global.
-fun _sgpBorrowLast(sub: List<CgGlobal>): SgpOut
-  ret match(_lastGlobal(sub))
-    (g2: CgGlobal) => match(g2.globalInit)
-      (init: RParam) => _sgpBorrowInit(init)
-      () => _sgpNo()
-    () => _sgpNo()
-
-fun _sgpBorrowInit(init: RParam): SgpOut
-  ret match(init)
-    (i: RpInteger) => SgpOut(init, List())
-    (f: RpFloat) => SgpOut(init, List())
-    (so: RpStaticObjectRef) => SgpOut(init, List())
-    (o: RParam) => _sgpNo()
-
-fun _lastGlobal(gs: List<CgGlobal>): None|CgGlobal
-  ret head(takeLastOne(gs))
-
-
-# ── LetStatement (lets.py) ──────────────────────────────────────────────────
+  ret match(st)
+    (l: PsLet) => populate(l)
+    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
 
 fun _genExprToOpt(x: PExpr|None, r: Resolver, expected: None|Spec): GBundle
   ret match(x)
-    (e2: PExpr) => genExprTo(e2, r, expected)
+    (e: PExpr) => genExprTo(e, r, expected)
     () => emptyBundle()
 
+fun stubClassName(t: CgType): String
+  ret "Lazy$" + irMangle(t)
 
-# ── [lazy] two-phase halves (lets.py) ───────────────────────────────────────
-
-fun gsStmtLazyAlloc(st: PStmt, r: Resolver): GBundle
-  ret match(st)
-    (l: PsLet) => _genLazyAlloc(l, r)
-    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
-
-# Stub allocation half — at block entry, so forward references inside other
-# lazies see the stub slot pointing at a real heap object.
-fun _genLazyAlloc(l: PsLet, r: Resolver): GBundle
-  let irT = specGenerateOpt(l.lType, r)
-  let cls = stubClassName(irT)
-  let svStub = RpStackVar(CgDataPointer(false), l.lName)
-  let flagF = RpObjectField(CgDataPointer(false), svStub, cls, "flag", None, true, false)
-  let closureF = RpObjectField(CgFuncPointer(false, false), svStub, cls, "closure", None, true, false)
-  ret GBundle(
-      list1(svStub),
-      arrayOf<Op>(
-          OpNewObject(Dict(), cls, svStub, None, false), OpMove(Dict(), flagF, RpNullPointer(), false),
-          OpMove(Dict(), closureF, RpZeroOf(CgFuncPointer(false, false)), false)), None, List(), List())
-
-fun gsStmtLazyPopulate(st: PStmt, r: Resolver): GBundle
-  ret match(st)
-    (l: PsLet) => _genLazyPopulate(l, r)
-    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
-
-# Closure-population half — at the let's original textual position. The
-# lambdas pass has already turned the RHS into a fun_t-valued expression and
-# the stub slot is bound.
-fun _genLazyPopulate(l: PsLet, r: Resolver): GBundle
-  let irT = specGenerateOpt(l.lType, r)
-  let cls = stubClassName(irT)
-  let closureBundle = withPrefix(_genExprToOpt(l.lDefault, r, None), "closure")
-  let svStub = RpStackVar(CgDataPointer(false), l.lName)
-  let closureF = RpObjectField(CgFuncPointer(false, false), svStub, cls, "closure", None, false, false)
-  let moveOp = OpMove(Dict(), closureF, mustResult(closureBundle), false)
-  ret hasAttr(l.lAttrs, "future") ? bundleJoin(closureBundle, _genFuturePost(irT, svStub, moveOp))
-      : bundleJoin(closureBundle, GBundle(List(), arrayOf<Op>(moveOp), None, List(), List()))
-
-# `[future]`: hand the populated stub to the worker pool. Must follow the
-# closure Move — a worker may fire immediately.
-fun _genFuturePost(irT: CgType, svStub: None|RParam, moveOp: Op): GBundle
-  let svDiscard = RpStackVar(CgDataPointer(false), "$sv_future_discard")
-  let post = RpRuntimeInvoke(
-      "future_post",
-      RpNewStruct(
-          list1(RpNamedValue("cb", RpGlobalFunction(futureRunnerName(irT), svStub, false, None, false, false)))),
-      CgDataPointer(false))
-  ret GBundle(list1(svDiscard), arrayOf<Op>(moveOp, OpMove(Dict(), svDiscard, post, true)), None, List(), List())
-
-fun stubClassName(t2: CgType): String
-  ret "Lazy$" + irMangle(t2)
-
-fun futureRunnerName(t2: CgType): String
-  ret "future_run$" + irMangle(t2)
-
-
-# ── DestructureStatement (lets.py) ──────────────────────────────────────────
+fun futureRunnerName(t: CgType): String
+  ret "future_run$" + irMangle(t)
 
 fun dPureTupleType(d: PsDestructure): STuple
-  ret STuple(noLine, map(d.dTargets, _dTargetEntry))
+  fun entry(st: PStmt): SEntry
+    ret match(st)
+      (l: PsLet) => SEntry(l.lName, l.lType, l.lDefault)
+      (inner: PsDestructure) => SEntry(inner.dName, dPureTupleType(inner), inner.dDefault)
+      (o: PStmt) => SEntry("", None, None) # unreachable: targets are lets
+  ret STuple(noLine, map(d.dTargets, entry))
 
-fun _dTargetEntry(st: PStmt): SEntry
-  ret match(st)
-    (l: PsLet) => SEntry(l.lName, l.lType, l.lDefault)
-    (d2: PsDestructure) => SEntry(d2.dName, dPureTupleType(d2), d2.dDefault)
-    (o: PStmt) => SEntry("", None, None) # unreachable: targets are lets
-
-# to_c_destructure: leaf let → Move into a stack var named for the let;
-# destructure → per-target f{i} prefixed moves off `_i` struct fields.
+# A leaf let is a move into a stack var named for the let; a destructure moves
+# each target off its `_i` field.
 fun toCDestructureTargets(d: PsDestructure, root: RParam, r: Resolver): GBundle
-  ret _tcdLoop(d.dTargets, root, r, 0, emptyBundle())
-
-fun _tcdLoop(ts: List<PStmt>, root: RParam, r: Resolver, i: Int, acc: GBundle): GBundle
+  fun leaf(l: PsLet, from: RParam): GBundle
+    let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
+    ret bundleFull(list1(sv), arrayOf<Op>(OpMove(Dict(), sv, from, false)), None)
+  fun target(st: PStmt, from: RParam): GBundle
+    ret match(st)
+      (l: PsLet) => leaf(l, from)
+      (inner: PsDestructure) => toCDestructureTargets(inner, from, r)
+      (o: PStmt) => emptyBundle()
+  fun targetAt(st: PStmt, i: Int): GBundle
+    ret target(st, RpStructField(root, "_" + String(i))) |> (b) => withPrefix(b, "f" + String(i))
   ret fold(
-      ts, (acc = acc, i = i),
-      (st, t) => (
-          acc = bundleJoin(
-              st.acc, withPrefix(_tcdTarget(t, RpStructField(root, "_" + String(st.i)), r), "f" + String(st.i))),
-          i = st.i + 1)).acc
-
-fun _tcdTarget(st: PStmt, root: RParam, r: Resolver): GBundle
-  ret match(st)
-    (l: PsLet) => _tcdLeaf(l, root, r)
-    (d2: PsDestructure) => toCDestructureTargets(d2, root, r)
-    (o: PStmt) => emptyBundle()
-
-fun _tcdLeaf(l: PsLet, root: RParam, r: Resolver): GBundle
-  let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
-  ret GBundle(list1(sv), arrayOf<Op>(OpMove(Dict(), sv, root, false)), None, List(), List())
+      d.dTargets, (acc = emptyBundle(), i = 0),
+      (st, t) => (acc = bundleJoin(st.acc, targetAt(t, st.i)), i = st.i + 1)).acc
