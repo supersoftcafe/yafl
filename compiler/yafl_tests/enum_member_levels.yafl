@@ -348,3 +348,119 @@ fun program(): Int
 
 fun [test("a union of heap sibling levels converts to their parent")] check(): None|TestFailure
     ret assertEqInt(program(), 30105, "program()")
+
+
+namespace CompilerTests::EnumMemberLevels::ArmBindsSiblingLevels
+
+import System
+import System::Test
+
+enum Expr(id: Int)
+  enum Var(name: String)
+  enum Field(base: Int, field: String)
+  enum Lit(value: Int)
+
+fun [inline(never)] describe(e: Expr): Int
+  ret match(e)
+    (v: Var) => 1
+    (f: Field) => 20
+    (l: Lit) => 300
+
+fun [inline(never)] classify(e: Expr): Int
+  ret match(e)
+    (x: Var|Field) => describe(x)
+    () => 4000
+
+fun program(): Int
+  ret classify(Field(1, 2, "f")) + classify(Var(3, "y")) * 10 + classify(Lit(4, 5))
+
+fun [test("an arm binds a union of sibling levels of the enum it matches")] check(): None|TestFailure
+    ret assertEqInt(program(), 4030, "program()")
+
+
+namespace CompilerTests::EnumMemberLevels::FieldPatternBindsSiblingLevels
+
+import System
+import System::Test
+
+enum Expr(id: Int)
+  enum Var(name: String)
+  enum Field(base: Int, field: String)
+  enum Lit(value: Int)
+
+class [final] Holder(e: Expr)
+
+fun [inline(never)] describe(e: Expr): Int
+  ret match(e)
+    (v: Var) => 1
+    (f: Field) => 20
+    (l: Lit) => 300
+
+fun [inline(never)] classify(h: Holder): Int
+  ret match(h)
+    (:Holder(e = x: Var|Field)) => describe(x)
+    () => 4000
+
+fun program(): Int
+  ret classify(Holder(Field(1, 2, "f"))) + classify(Holder(Var(3, "y"))) * 10 + classify(Holder(Lit(4, 5)))
+
+fun [test("a field pattern binds a union of sibling levels of the field's enum")] check(): None|TestFailure
+    ret assertEqInt(program(), 4030, "program()")
+
+
+namespace CompilerTests::EnumMemberLevels::ArmBindsHeapSiblingLevels
+
+import System
+import System::Test
+
+enum Expr(id: Int)
+  enum Var(name: String)
+  enum Field(base: Expr, field: String)
+  enum Lit(value: Int)
+
+fun [inline(never)] describe(e: Expr): Int
+  ret match(e)
+    (v: Var) => 1
+    (f: Field) => 20
+    (l: Lit) => 300
+
+fun [inline(never)] classify(e: Expr): Int
+  ret match(e)
+    (x: Var|Field) => describe(x)
+    () => 4000
+
+fun program(): Int
+  ret classify(Field(1, Lit(2, 3), "f")) + classify(Var(4, "y")) * 10 + classify(Lit(5, 6))
+
+fun [test("an arm binds a union of sibling levels of the heap enum it matches")] check(): None|TestFailure
+    ret assertEqInt(program(), 4030, "program()")
+
+
+namespace CompilerTests::EnumMemberLevels::FieldPatternBindsHeapSiblingLevels
+
+import System
+import System::Test
+
+enum Expr(id: Int)
+  enum Var(name: String)
+  enum Field(base: Expr, field: String)
+  enum Lit(value: Int)
+
+class [final] Holder(e: Expr)
+
+fun [inline(never)] describe(e: Expr): Int
+  ret match(e)
+    (v: Var) => 1
+    (f: Field) => 20
+    (l: Lit) => 300
+
+fun [inline(never)] classify(h: Holder): Int
+  ret match(h)
+    (:Holder(e = x: Var|Field)) => describe(x)
+    () => 4000
+
+fun program(): Int
+  ret classify(Holder(Field(1, Lit(2, 3), "f"))) + classify(Holder(Var(4, "y"))) * 10 + classify(Holder(Lit(5, 6)))
+
+fun [test("a field pattern binds a union of sibling levels of the field's heap enum")] check(): None|TestFailure
+    ret assertEqInt(program(), 4030, "program()")
