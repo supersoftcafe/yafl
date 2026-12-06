@@ -503,3 +503,31 @@ fun program(): Int
 
 fun [test("mutual recursion inside a closure")] check(): None|TestFailure
     ret assertEqInt(program(), 7, "program()")
+
+
+# Two recursive helpers that capture an outer let become let-bound lambdas,
+# and the AST inliner inlined a let-bound lambda at its one use without
+# asking whether it reaches itself: `fixpoint` was unrolled into its own
+# body on every round until the compiler ran out of stack (#178).
+namespace CompilerTests::NestedFunctions::RecursiveHelpersSharingAnOuterLet
+
+import System
+import System::Test
+
+fun live(limit: Int): Int
+  let count = limit
+  fun [tail] sweep(index: Int, total: Int): Int
+    ret index < 0 ? total : sweep(index - 1, total + count)
+
+  fun [tail] fixpoint(total: Int): Int
+    let swept = sweep(count - 1, total)
+    ret swept > 100 ? swept : fixpoint(swept)
+
+  ret fixpoint(0)
+
+fun program(): Int
+  ret live(2)
+
+fun [test("recursive helpers sharing an outer let")] check(): None|TestFailure
+    ret assertEqInt(program(), 104, "program()")
+

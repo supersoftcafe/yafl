@@ -268,20 +268,23 @@ def _build_catalog(statements: list[s.Statement], optimization_level: int) -> di
         if isinstance(fn.body, e.BlockExpression)
     }
 
-    def reaches_self(start: str) -> bool:
-        seen: set[str] = set()
-        stack = [start]
-        while stack:
-            cur = stack.pop()
-            for callee in callees.get(cur, ()):
-                if callee == start:
-                    return True
-                if callee not in seen:
-                    seen.add(callee)
-                    stack.append(callee)
-        return False
+    return {name: fn for name, fn in candidates.items() if not _reaches_self(name, callees)}
 
-    return {name: fn for name, fn in candidates.items() if not reaches_self(name)}
+
+def _reaches_self(start: str, edges: dict[str, set[str]]) -> bool:
+    """Does `start` reach itself along `edges`: is it recursive? Shared by the
+    two inliners, which refuse recursion by the same rule."""
+    seen: set[str] = set()
+    stack = [start]
+    while stack:
+        cur = stack.pop()
+        for callee in edges.get(cur, ()):
+            if callee == start:
+                return True
+            if callee not in seen:
+                seen.add(callee)
+                stack.append(callee)
+    return False
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -566,30 +569,29 @@ def _binds_lambda(stmt: s.Statement) -> bool:
             and isinstance(stmt.default_value, e.LambdaExpression))
 
 
+def _single_use_lambdas(stmts: list[s.Statement]) -> dict[str, e.LambdaExpression]:
+    """The block's let-bound lambdas that may be inlined at their one use:
+    referenced exactly once in the whole block, and not reaching themselves
+    through the block's other let-bound lambdas. A recursive one keeps a call
+    to itself in every inlined copy, so inlining it never ends (#178). The
+    block's lets are not ordered, so neither question is asked of only the
+    statements after the binding."""
+    lambdas = {stmt.name: stmt for stmt in stmts if _binds_lambda(stmt)}
+    edges = {name: {other for other in lambdas if _count_name_refs(stmt, other) > 0}
+             for name, stmt in lambdas.items()}
+    return {name: stmt.default_value for name, stmt in lambdas.items()
+            if sum(_count_name_refs(other, name) for other in stmts) == 1
+            and not _reaches_self(name, edges)}
+
+
 def _beta_reduce_expressions(stmts: list[s.Statement],
                              catalog_for_expr_inline: dict[str, s.FunctionStatement],
                              global_resolver: "g.Resolver | None" = None) -> list[s.Statement]:
     """Apply lambda beta-reduction throughout statements. Two cases:
        (a) `(lambda)(args)` — IIFE.
-       (b) `f(args)` where f resolves via a prior `let f = lambda` and f is
-           referenced exactly once in the enclosing body (that call)."""
-
-    # Identify let-bound single-use lambdas in the current sequence.
-    # A let like `let f = lambda_expr` is replaceable when `f` appears
-    # exactly once after its binding and that occurrence is the function
-    # of a CallExpression. We approximate "scope" as the remaining
-    # statements after the let, which works because our lets don't escape
-    # function boundaries.
-
-    single_use_lambdas: dict[str, e.LambdaExpression] = {}
-    for i, stmt in enumerate(stmts):
-        if not _binds_lambda(stmt):
-            continue
-        # Count usages across the remaining statements.
-        rest = stmts[i+1:]
-        uses = sum(_count_name_refs(r, stmt.name) for r in rest)
-        if uses == 1:
-            single_use_lambdas[stmt.name] = stmt.default_value
+       (b) `f(args)` where f is a let-bound lambda used once and not
+           recursive (`_single_use_lambdas`)."""
+    single_use_lambdas = _single_use_lambdas(stmts)
 
     def replace(_resolver, thing):
         # A nested block carries its own let-bound single-use lambdas (e.g. the
