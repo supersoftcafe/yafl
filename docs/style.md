@@ -129,6 +129,8 @@ fun kept(statements: List<Int>, lets: List<Int>): List<Int>
 ```
 
 When a lambda's `=>` breaks, its body is four in, and the body's own wrapped lines are four in from where it starts.
+A ternary or operator run after `=>` moves to a line of its own only when that saves lines: one that must wrap anyway
+stays on the arrow's line and wraps from there.
 
 ```yafl
 fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
