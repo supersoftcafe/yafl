@@ -127,15 +127,15 @@ fun _convertTuple(value: RParam, source: Spec, target: Spec, r: Resolver): GBund
       () => bundleValue(RpNullPointer()) # unreachable: only a field with a default is left unbound
 
   fun field(entry: SEntry, from: Int): GBundle
-    ret from >= 0 ? emitConversion(RpStructField(value, "_" + String(from)), entryTypeAt(source, from), entry.seType, r)
+    ret from >= 0 ? emitConversion(RpStructField(value, $"_{from}"), entryTypeAt(source, from), entry.seType, r)
         : defaulted(entry)
 
   fun add(st: (i: Int, bundle: GBundle, fields: List<RpNamedValue>), entry: SEntry,
       from: Int): (i: Int, bundle: GBundle, fields: List<RpNamedValue>)
-    let converted = field(entry, from) |> (b) => withPrefix(b, "f" + String(st.i))
+    let converted = field(entry, from) |> (b) => withPrefix(b, $"f{st.i}")
     ret (
         i = st.i + 1, bundle = bundleJoin(st.bundle, converted),
-        fields = append(st.fields, RpNamedValue("_" + String(st.i), mustResult(converted))))
+        fields = append(st.fields, RpNamedValue($"_{st.i}", mustResult(converted))))
 
   # The target's entries and the binding are the same length.
   fun rebuild(binding: List<Int>): GBundle
@@ -171,15 +171,15 @@ fun _levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): G
   # One entry: its stages in turn, the last passing reaching its hit label,
   # which jumps to the join; any failing goes on to the next entry.
   fun entryOps(ops: Array<Op>, entry: Entry, k: Int): Array<Op>
-    let miss = "level_miss" + String(k)
+    let miss = $"level_miss{k}"
     ret push<Op>(
         push<Op>(stageOps(ops, entry.enStages, k, 0, miss), OpJump(Dict(), "level_join")), OpLabel(Dict(), miss))
 
   fun [tail] stageOps(ops: Array<Op>, stages: List<List<RParam>>, k: Int, n: Int, miss: String): Array<Op>
     ret match(head(stages))
       (guards: List<RParam>) => stageOps(
-          guardOps(ops, guards, isEmpty(dropOne(stages)) ? hitLabel(k) : "level_" + String(k) + "_" + String(n), miss),
-          dropOne(stages), k, n + 1, miss)
+          guardOps(ops, guards, isEmpty(dropOne(stages)) ? hitLabel(k) : $"level_{k}_{n}", miss), dropOne(stages), k,
+          n + 1, miss)
       () => ops
 
   fun guardOps(ops: Array<Op>, guards: List<RParam>, passed: String, miss: String): Array<Op>
@@ -187,7 +187,7 @@ fun _levelsIntoParent(value: RParam, source: Spec, target: Spec, r: Resolver): G
         |> (tested) => push<Op>(push<Op>(tested, OpJump(Dict(), miss)), OpLabel(Dict(), passed))
 
   fun hitLabel(k: Int): String
-    ret "level_hit" + String(k)
+    ret $"level_hit{k}"
 
   let entries = reprEntries(classifyRepr(source, r), value, target, r)
   let result = RpStackVar(specGenerate(target, r), "level_result")

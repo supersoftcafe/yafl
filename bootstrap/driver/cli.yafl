@@ -151,26 +151,26 @@ fun _commandLine(prog: String): Args<CliScan>
 # `choices=["0", "1", "2", "3"]`
 fun _setLevel(s: CliScan, v: String): CliScan|String
   ret v == "0" || v == "1" || v == "2" || v == "3" ? with s(csOpt = parseInt(v) ?? 0)
-      : "invalid choice: " + pyRepr(v) + " (choose from '0', '1', '2', '3')"
+      : $"invalid choice: {pyRepr(v)} (choose from '0', '1', '2', '3')"
 
 # `type=int`
 fun _setThreshold(s: CliScan, v: String): CliScan|String
   ret match(pyInt(v))
     (n: Int) => with s(csThreshold = n)
-    () => "invalid int value: " + pyRepr(v)
+    () => $"invalid int value: {pyRepr(v)}"
 
 # `type=int`
 fun _setStepBudget(s: CliScan, v: String): CliScan|String
   ret match(pyInt(v))
     (n: Int) => with s(csStepBudget = n)
-    () => "invalid int value: " + pyRepr(v)
+    () => $"invalid int value: {pyRepr(v)}"
 
 
 # ── compile (main.py's body) ─────────────────────────────────────────────────
 
 fun _cliCompile(s: CliScan, enabled: Set<String>): Int|IOError
   ret match(_gatherInputs(s.csFiles))
-    (why: String) => exitWithErr("error: " + why + "\n", 1)
+    (why: String) => exitWithErr($"error: {why}\n", 1)
     (srcs: List<LibSource>) => match(parseUnits(srcs))
       (pe: LoadErrors) => exitWithOut(printedDiagnostics(pe.peErrs), 1)
       (user: List<PStmt>) => _cliBuild(s, enabled, user)
@@ -201,16 +201,16 @@ fun _cliOutputs(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
     (path: String) => writeParts(path, outs)
     () => None
   ret match(cWritten)
-    (why: String) => exitWithErr("error: " + why + "\n", 1)
+    (why: String) => exitWithErr($"error: {why}\n", 1)
     () => _cliClang(s, outs, spec)
 
 fun _cliClang(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
   if s.csAsm is None && s.csOut is None
     ret 0
   ret match(tempDir())
-    (tmp: String) => match(writeParts(tmp + "/out.c", outs))
-      (why: String) => exitWithErr("error: " + why + "\n", 1)
-      () => _cliClangRuns(s, tmp, tmp + "/out.c", spec, _unitCount(outs))
+    (tmp: String) => match(writeParts($"{tmp}/out.c", outs))
+      (why: String) => exitWithErr($"error: {why}\n", 1)
+      () => _cliClangRuns(s, tmp, $"{tmp}/out.c", spec, _unitCount(outs))
     () => exitWithErr("error: the process temp folder cannot be created\n", 1)
 
 fun _cliClangRuns(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
@@ -242,16 +242,15 @@ fun _unitCount(outs: List<String>): Int
   let k = bytes / _unitBytes()
   ret k < 1 ? 1 : k > _maxUnits() ? _maxUnits() : k
 
-fun _unitObject(tmp: String, i: Int) => tmp + "/unit" + String(i) + ".o"
+fun _unitObject(tmp: String, i: Int) => $"{tmp}/unit{i}.o"
 
 # `[*compile_args, -DYAFL_UNITS=K, -DYAFL_UNIT=i, -c, source, -o, obj]`
 fun _unitArgs(s: CliScan, cFile: String, spec: LinkSpec, tmp: String, units: Int, i: Int): List<String>
   ret concat(
-      concat(_commonFlags(s.csOpt), prepend("-O" + String(s.csOpt), map(spec.specIncludeDirs, (d) => "-I" + d))),
+      concat(_commonFlags(s.csOpt), prepend($"-O{s.csOpt}", map(spec.specIncludeDirs, (d) => $"-I{d}"))),
       prepend(
-          "-DYAFL_UNITS=" + String(units),
-          prepend(
-              "-DYAFL_UNIT=" + String(i), prepend("-c", prepend(cFile, prepend("-o", list1(_unitObject(tmp, i))))))))
+          $"-DYAFL_UNITS={units}",
+          prepend($"-DYAFL_UNIT={i}", prepend("-c", prepend(cFile, prepend("-o", list1(_unitObject(tmp, i))))))))
 
 # powerMap calls the clangs on workers of their own and joins the results in
 # order, so the K compiles overlap; the first failure is reported.
@@ -259,7 +258,7 @@ fun _cliClangUnits(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units
   let runs = powerMap(
       _unitIndices(units, 0, List()), (i) => System::IO::run("clang", _unitArgs(s, cFile, spec, tmp, units, i)))
   ret match(_unitFailure(runs))
-    (why: String) => exitWithOut("Compilation failed:\n" + why + "\n", 1)
+    (why: String) => exitWithOut($"Compilation failed:\n{why}\n", 1)
     () => _runClang(
         _unitObjects(tmp, units, 0, List())
             |> (args) => concat(args, _linkInputs(spec))
@@ -287,8 +286,8 @@ fun _unitFailed(r: ProcessResult|IOError): Bool
 # writes `-` for stdin.
 fun _clangCompileArgs(s: CliScan, cFile: String, spec: LinkSpec): List<String>
   ret concat(
-      concat(_commonFlags(s.csOpt), prepend("-x", prepend("c", prepend(cFile, list1("-O" + String(s.csOpt)))))),
-      map(spec.specIncludeDirs, (d) => "-I" + d))
+      concat(_commonFlags(s.csOpt), prepend("-x", prepend("c", prepend(cFile, list1($"-O{s.csOpt}"))))),
+      map(spec.specIncludeDirs, (d) => $"-I{d}"))
 
 # -O0 is a debug build: full debug info, nothing stripped. Any optimisation
 # level is a release build. -O2+ drops the asserts.
@@ -313,7 +312,7 @@ fun _linkInputs(spec: LinkSpec): List<String>
 fun _runClang(argv: List<String>): Int|IOError
   ret match(System::IO::run("clang", argv))
     (e: IOError) => exitWithOut("Compilation failed:\nclang could not be started\n", 1)
-    (r: ProcessResult) => r.exitCode == 0 ? 0 : exitWithOut("Compilation failed:\n" + r.err + "\n", 1)
+    (r: ProcessResult) => r.exitCode == 0 ? 0 : exitWithOut($"Compilation failed:\n{r.err}\n", 1)
 
 
 # ── inputs (main.py _gather_inputs) ──────────────────────────────────────────
@@ -339,7 +338,7 @@ fun _fileInputs(ps: List<String>, b: List<LibSource>): List<LibSource>|String
 fun _fileInput(acc: List<LibSource>|String, p: String): List<LibSource>|String
   ret match(acc)
     (srcs: List<LibSource>) => match(readWholeFile(p))
-      (e: IOError) => p + ": cannot be read"
+      (e: IOError) => $"{p}: cannot be read"
       (t: String) => append(srcs, LibSource(baseName(p), t))
     (why: String) => why
 
@@ -378,7 +377,7 @@ fun exited(r: Int|IOError): Int
 # `open(path, "w")`). None on success, else why it failed.
 fun writeParts(path: String, parts: List<String>): String|None
   ret match(create(path))
-    (e: IOError) => path + ": cannot be written"
+    (e: IOError) => $"{path}: cannot be written"
     (io: IO) => match(writeEach(io, parts) |> (w) => closed(w))
-      (e2: IOError) => path + ": cannot be written"
+      (e2: IOError) => $"{path}: cannot be written"
       (n: Int) => None

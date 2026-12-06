@@ -63,20 +63,7 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Conversions
 
 fun _dumpTokens(ts: List<Token>, out: String): String
-  ret fold(
-      ts, out,
-      (a, x) =>
-          a
-          + kindName(x.kind)
-          + "|"
-          + String(x.indent)
-          + "|"
-          + String(x.line)
-          + "|"
-          + String(x.col)
-          + "|"
-          + x.text
-          + "\n")
+  ret fold(ts, out, (a, x) => $"{a}{kindName(x.kind)}|{x.indent}|{x.line}|{x.col}|{x.text}\n")
 
 fun _tokensMode(text: String): (out: String, code: Int)
   ret (_dumpTokens(tokenize(text), ""), 0)
@@ -98,7 +85,7 @@ fun _hash6Line(line: String, out: String): String
   let ln = System::parseInt(slice(line, p1 + 1, p2))
   let col = System::parseInt(slice(line, p2 + 1, length(line)))
   ret match(ln, col)
-    (a: Int, b: Int) => out + hash6(file, a, b) + "\n"
+    (a: Int, b: Int) => $"{out}{hash6(file, a, b)}\n"
     () => out
 
 # sha1 mode: each stdin line prints its sha1 hexdigest — diffed against
@@ -109,7 +96,7 @@ fun _sha1Mode(text: String): (out: String, code: Int)
 # Empty segments are skipped: splitLines yields a trailing one after the
 # final newline, which must not hash.
 fun _sha1Lines(lines: List<String>, out: String): String
-  ret fold(lines, out, (a, x) => length(x) == 0 ? a : a + sha1Hex(x) + "\n")
+  ret fold(lines, out, (a, x) => length(x) == 0 ? a : $"{a}{sha1Hex(x)}\n")
 
 # toml mode: parse a manifest on stdin and print one normalised line per
 # entry — `key=v1,v2` — for diffing against Python's tomllib
@@ -117,10 +104,10 @@ fun _sha1Lines(lines: List<String>, out: String): String
 fun _tomlMode(text: String): (out: String, code: Int)
   ret match(parseToml(text))
     (ok: TomlOk) => (_tomlDump(ok.entries, ""), 0)
-    (e: TomlErr) => ("error:" + String(e.tomlLine) + ":" + e.tomlMessage + "\n", 1)
+    (e: TomlErr) => ($"error:{e.tomlLine}:{e.tomlMessage}\n", 1)
 
 fun _tomlDump(es: List<TomlEntry>, out: String): String
-  ret fold(es, out, (a, x) => a + x.key + "=" + join(x.values, ",") + "\n")
+  ret fold(es, out, (a, x) => $"{a}{x.key}={join(x.values, ",")}\n")
 
 # libs mode: print every library discoverable on YAFL_PATH, one per line as
 # `name|ns,ns|headers|statics`, sorted — diffed against
@@ -132,7 +119,7 @@ fun _tomlDump(es: List<TomlEntry>, out: String): String
 # shape a deleted use leaves behind.
 fun _libsMode(): (out: String, code: Int)
   ret match(discoverLibraries(searchPaths(List())))
-    (e: LibsErr) => ("error:" + e.libsWhy + "\n", 1)
+    (e: LibsErr) => ($"error:{e.libsWhy}\n", 1)
     (ok: LibsOk) => (_libsDump(_sortLibs(ok.libsFound), ""), 0)
 
 fun _sortLibs(ls: List<Library>): List<Library>
@@ -142,34 +129,26 @@ fun _libsDump(ls: List<Library>, out: String): String
   ret fold(
       ls, out,
       (a, x) =>
-          a
-          + x.libManifest.libName
-          + "|"
-          + join(x.libManifest.libNamespaces, ",")
-          + "|"
-          + join(x.libManifest.libHeaders, ",")
-          + "|"
-          + join(x.libManifest.libStaticLibs, ",")
-          + "\n")
+          $"{a}{x.libManifest.libName}|{join(x.libManifest.libNamespaces, ",")}|{join(x.libManifest.libHeaders, ",")}|{join(x.libManifest.libStaticLibs, ",")}\n")
 
 # libsfor mode: parse the source on stdin and print which libraries its
 # imports would pull in, one name per line. This is the end-to-end check that
 # `import System::Test` RESOLVES — the capability the port lacked entirely.
 fun _libsForMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: PFail) => ("parse error at " + String(f.line) + ":" + String(f.col) + ": " + f.msg + "\n", 1)
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
     (stmts: List<PStmt>) => _libsForStmts(stmts)
 
 fun _libsForStmts(stmts: List<PStmt>): (out: String, code: Int)
   ret match(discoverLibraries(searchPaths(List())))
-    (e: LibsErr) => ("error:" + e.libsWhy + "\n", 1)
+    (e: LibsErr) => ($"error:{e.libsWhy}\n", 1)
     (ok: LibsOk) => match(namespaceIndex(ok.libsFound))
-      (why: String) => ("error:" + why + "\n", 1)
+      (why: String) => ($"error:{why}\n", 1)
       (idx: List<NsEntry>) => _libsForIndex(stmts, idx)
 
 fun _libsForIndex(stmts: List<PStmt>, idx: List<NsEntry>): (out: String, code: Int)
   ret match(_libsFrontier(stmts, idx, List(), List()))
-    (why: String) => ("error:" + why + "\n", 1)
+    (why: String) => ($"error:{why}\n", 1)
     (found: List<Library>) => (_libsDump(_sortLibs(found), ""), 0)
 
 # The worklist is a FIXPOINT, not one round: a library the program imports may
@@ -210,16 +189,7 @@ fun _unescDump(lines: List<String>, out: String): String
 
 fun _unescLine(line: String, out: String): String
   let u = unescapeString(line)
-  ret out
-      + "in="
-      + String(length(line))
-      + " out="
-      + String(length(u.uText))
-      + " err="
-      + u.uErr
-      + " val="
-      + u.uText
-      + "\n"
+  ret $"{out}in={length(line)} out={length(u.uText)} err={u.uErr} val={u.uText}\n"
 
 # specs mode: each stdin line is a spec-algebra case; the answer is printed
 # for diffing against the Python typespec (tests/test_bootstrap_specs.py).
@@ -240,7 +210,7 @@ fun _specLine(line: String, out: String): String
     ret out
   let op = slice(line, 0, sp)
   let rest = slice(line, sp + 1, length(line))
-  ret out + _evalCase(op, rest) + "\n"
+  ret $"{out}{_evalCase(op, rest)}\n"
 
 fun _evalCase(op: String, rest: String): String
   if op == "uid"
@@ -318,13 +288,13 @@ fun _answerOne(idx: Statements, q: String, out: String): String
   # asks the breaker or derived-equality analysis.
   let r = RRoot((root) => false, (name) => false, idx)
   let bag = kind == "type" ? findType(r, name) : findData(r, name)
-  ret out + _foundLine(bag.bItems, 0, "") + "\n"
+  ret $"{out}{_foundLine(bag.bItems, 0, "")}\n"
 
 # Count and names from ONE walk (the no-length ruling: the count rides the
 # traversal that already exists for the names).
 fun _foundLine(fs: List<Found>, n: Int, acc: String): String
   ret fold(fs, (n = n, acc = acc), (st, x) => (n = st.n + 1, acc = st.acc + (st.acc == "" ? "" : ",") + x.fName))
-      |> (r) => String(r.n) + "|" + r.acc
+      |> (r) => $"{r.n}|{r.acc}"
 
 fun _convertMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
@@ -352,7 +322,7 @@ fun _convertOne(r: Resolver, c: String, out: String): String
     ret out
   let a = parseSpecText(slice(c, 0, bar))
   let b = parseSpecText(slice(c, bar + 4, length(c)))
-  ret out + (needsConversion(r, a, b) ? "Y" : "N") + "\n"
+  ret $"{out}{needsConversion(r, a, b) ? "Y" : "N"}\n"
 
 fun _assignMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
@@ -378,7 +348,7 @@ fun _assignOne(r: Resolver, c: String, out: String): String
     ret out
   let a = parseSpecText(slice(c, 0, bar))
   let b = parseSpecText(slice(c, bar + 4, length(c)))
-  ret out + _assignAnswer(r, a, b) + "\n"
+  ret $"{out}{_assignAnswer(r, a, b)}\n"
 
 # The three-valued answer, spelled T / F / ? — `?` is UNDECIDED, and the
 # contract cares about it as much as about T and F.
@@ -397,7 +367,7 @@ fun _triStr(x: Tri): String
 # Python compiler's converged AST — the whole of inference, checked at once.
 fun _convergeMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: PFail) => ("parse error at " + String(f.line) + ":" + String(f.col) + ": " + f.msg + "\n", 1)
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
     (stmts: List<PStmt>) => _convergeDump(converge(stmts))
 
 fun _convergeDump(c: Converged): (out: String, code: Int)
@@ -411,7 +381,7 @@ fun _passesMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
     (f: PFail) => ("parse error\n", 1)
     (stmts: List<PStmt>) => match(converge(stmts))
-      (ok: CvOk) => (String(ok.cvPasses) + "\n", 0)
+      (ok: CvOk) => ($"{ok.cvPasses}\n", 0)
       (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
 # check mode: parse, converge, run the post-convergence diagnostic phases and
@@ -819,10 +789,10 @@ class [final] ProjectBuild(pbOuts: List<String>, pbCode: Int, pbWarns: String, p
 fun projectBuild(user: List<PStmt>, extra: List<String>, optLevel: Int, profile: Bool, enabledWarnings: Set<String>,
     inl: OptimiserOptions): ProjectBuild
   ret match(timed("compile", "libraries", () => _loadProject(user, extra)))
-    (why: String) => ProjectBuild(list1("error:" + why + "\n"), 1, "", None)
+    (why: String) => ProjectBuild(list1($"error:{why}\n"), 1, "", None)
     (pe: LoadErrors) => ProjectBuild(list1(printedDiagnostics(pe.peErrs)), 1, "", None)
     (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
-      (why2: String) => ProjectBuild(list1("error:" + why2 + "\n"), 1, "", None)
+      (why2: String) => ProjectBuild(list1($"error:{why2}\n"), 1, "", None)
       (spec: LinkSpec) =>
           # The libraries' layers, then the user's statements as the top one:
           # statement order is emission order, so the libraries come first
@@ -849,20 +819,13 @@ fun _linkSpecMode(text: String): (out: String, code: Int)
 
 fun _linkSpecFor2(user: List<PStmt>): (out: String, code: Int)
   ret match(_loadProject(user, List()))
-    (why: String) => ("error:" + why + "\n", 1)
+    (why: String) => ($"error:{why}\n", 1)
     (pe: LoadErrors) => (printedDiagnostics(pe.peErrs), 1)
     (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
-      (why2: String) => ("error:" + why2 + "\n", 1)
+      (why2: String) => ($"error:{why2}\n", 1)
       (spec: LinkSpec) => (
-          "headers="
-              + join(_projectHeaders(spec), ",")
-              + "\n"
-              + "includes="
-              + join(spec.specIncludeDirs, ",")
-              + "\n"
-              + "statics="
-              + join(spec.specStaticLibs, ",")
-              + "\n", 0)
+          $"headers={join(_projectHeaders(spec), ",")}\nincludes={join(spec.specIncludeDirs, ",")}\nstatics={join(spec.specStaticLibs, ",")}\n",
+          0)
 
 # plLayers: each loaded library's statements, one list per library — in load
 # order from the worklist, in dependency order once loadProject has pruned and
@@ -892,7 +855,7 @@ fun _isSystemMissing(user: List<PStmt>, idx: List<NsEntry>): Bool
 
 fun _systemMissing(extra: List<String>): String
   let searched = join(searchPaths(extra), ", ")
-  ret "namespace 'System' is not provided by any library on the search path: " + (searched == "" ? "(empty)" : searched)
+  ret $"namespace 'System' is not provided by any library on the search path: {searched == "" ? "(empty)" : searched}"
 
 # Rule 1 (#136): each library declares only into its own namespaces, and the
 # program into none a library lists. Before pruning, so a misplaced statement
@@ -944,7 +907,7 @@ fun _isReachedHome(ns: String, reached: Set<String>): Bool
 # longer is the one that starts with the shorter.
 fun _homeOf(name: String, owned: List<String>): String
   ret fold(
-      owned, "", (best, ns) => startsWith(name, ns + "::") && (best == "" || startsWith(ns, best + "::")) ? ns : best)
+      owned, "", (best, ns) => startsWith(name, $"{ns}::") && (best == "" || startsWith(ns, $"{best}::")) ? ns : best)
 
 # NOT [tail]: the recursion sits under a ternary, and the depth is a chain of
 # namespaces each reached only through the previous — a handful of frames.
@@ -1004,7 +967,7 @@ fun _cycleError(remaining: List<Loaded>, deps: Dict<String, List<String>>): Stri
       (d, x) => put(d, x.ldLib.libRoot, filter(_depsOf(deps, x), (r) => contains(roots, r))))
   let cycle = firstWhere(stronglyConnectedComponents(sort(roots), edges), (scc) => sizeAtLeast(scc, 2))
       ?? List<String>()
-  ret "libraries depend on each other: " + join(sort(map(cycle, (r) => _nameOfRoot(remaining, r))), ", ")
+  ret $"libraries depend on each other: {join(sort(map(cycle, (r) => _nameOfRoot(remaining, r))), ", ")}"
 
 fun _nameOfRoot(remaining: List<Loaded>, root: String): String
   ret match(firstWhere(remaining, (x) => x.ldLib.libRoot == root))
@@ -1132,10 +1095,7 @@ fun _testRegistryChunk(): Int
 
 fun _testRegistrySource(tests: List<PsFun>): String
   let chunks = _emitChunks(tests, 0, "namespace Yafl::TestMain\n\n")
-  ret chunks.out
-      + "fun main(): System::Int\n  ret System::Test::run("
-      + _joinChunks(0, chunks.n)
-      + ", System::args())\n"
+  ret $"{chunks.out}fun main(): System::Int\n  ret System::Test::run({_joinChunks(0, chunks.n)}, System::args())\n"
 
 # take/drop the list a chunk at a time — the same shape as the Python side's
 # slice loop, rather than a hand-rolled index/wrap state machine (whose first
@@ -1146,14 +1106,7 @@ fun [tail] _emitChunks(ts: List<PsFun>, k: Int, out: String): (out: String, n: I
 
 fun _emitOneChunk(chunk: List<PsFun>, k: Int): String
   let rows = _chunkRows(chunk)
-  ret "fun _cases"
-      + String(k)
-      + "(): System::Containers::List<System::Test::TestCase>\n"
-      + "  let b0 = System::Containers::List<System::Test::TestCase>()\n"
-      + rows.out
-      + "  ret b"
-      + String(rows.i)
-      + "\n\n"
+  ret $"fun _cases{k}(): System::Containers::List<System::Test::TestCase>\n  let b0 = System::Containers::List<System::Test::TestCase>()\n{rows.out}  ret b{rows.i}\n\n"
 
 # The chunk's rows, and how many there are — the last binding is b<count>.
 fun _chunkRows(ts: List<PsFun>): (out: String, i: Int)
@@ -1162,12 +1115,8 @@ fun _chunkRows(ts: List<PsFun>): (out: String, i: Int)
 # BALANCED, not right-nested: a linear nest would reintroduce the same
 # one-link-per-pass dependency at chunk granularity.
 fun _joinChunks(lo: Int, hi: Int): String
-  ret hi - lo == 1 ? "_cases" + String(lo) + "()"
-      : "System::Containers::concat<System::Test::TestCase>("
-          + _joinChunks(lo, lo + (hi - lo) / 2)
-          + ", "
-          + _joinChunks(lo + (hi - lo) / 2, hi)
-          + ")"
+  ret hi - lo == 1 ? $"_cases{lo}()"
+      : $"System::Containers::concat<System::Test::TestCase>({_joinChunks(lo, lo + (hi - lo) / 2)}, {_joinChunks(lo + (hi - lo) / 2, hi)})"
 
 # The file column is the unit's BASENAME, as Python's
 # `Path(fn.line_ref.filename).name` — the unit name is the path relative to the
@@ -1212,7 +1161,7 @@ fun _escByte(c: Int32): String
   if c == '\n'
     ret "\\n"
   if c < 32i32
-    ret "\\u{" + hexString(Int(c)) + "}"
+    ret $"\\u\{{hexString(Int(c))}}"
   ret asciiToString(c)
 
 # A shape of `[test]` check() will reject still gets a row; its error is reported.
@@ -1225,7 +1174,7 @@ fun _testDescriptionOf(f: PsFun): String
 fun _expectedStdoutSource(f: PsFun): String
   ret match(testAttrParts(attrValueOf(f.fAttrs, "test")))
     (ta: TestAttr) => match(ta.taStdout)
-      (out: String) => "\"" + _escapeForSource(out) + "\""
+      (out: String) => $"\"{_escapeForSource(out)}\""
       () => "System::None"
     () => "System::None"
 
@@ -1311,11 +1260,11 @@ fun _cEmit(stmts: List<PStmt>, mainName: String, optLevel: Int, profile: Bool, h
   let discriminators = collectDiscriminatorIds(stmts)
   let out = timed(
       "codegen", "create_c_code", () => createCCode(stmts, mainName, optLevel, discriminators, headers, profile, inl))
-  ret isEmpty(out.errors) ? (out.parts, 0) : (prepend(join(out.errors, "\n") + "\n", List()), 1)
+  ret isEmpty(out.errors) ? (out.parts, 0) : (prepend($"{join(out.errors, "\n")}\n", List()), 1)
 
 fun _astMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: PFail) => ("parse error at " + String(f.line) + ":" + String(f.col) + ": " + f.msg + "\n", 1)
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
     (stmts: List<PStmt>) => (dumpProgram(stmts), 0)
 
 # `eq`: the N×N structural-equality matrix over the file's top-level
@@ -1324,14 +1273,14 @@ fun _astMode(text: String): (out: String, code: Int)
 # Python says 0.
 fun _eqMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: PFail) => ("parse error at " + String(f.line) + ":" + String(f.col) + ": " + f.msg + "\n", 1)
+    (f: PFail) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
     (stmts: List<PStmt>) => (_eqMatrix(stmts), 0)
 
 fun _eqMatrix(stmts: List<PStmt>): String
   ret _eqRows(stmts, stmts, "")
 
 fun _eqRows(all: List<PStmt>, rows: List<PStmt>, out: String): String
-  ret fold(rows, out, (a, x) => _eqRow(x, all, a) + "\n")
+  ret fold(rows, out, (a, x) => $"{_eqRow(x, all, a)}\n")
 
 fun _eqRow(row: PStmt, cols: List<PStmt>, out: String): String
   ret fold(cols, out, (a, x) => a + (eqStmt(row, x) ? "1" : "0"))
@@ -1359,7 +1308,7 @@ fun _runStage(text: String, argv: List<String>): Int|IOError
   # only, for now (see warnings.yafl). Validated up front, for every mode,
   # the same way argparse validates main.py's flags before dispatch.
   ret match(resolveEnabledWarningsFromArgv(dropOne(argv)))
-    (err: WrErr) => exitWithErr(err.wrMessage + "\n", 2)
+    (err: WrErr) => exitWithErr($"{err.wrMessage}\n", 2)
     (ok: WrOk) => _runMode(mode, text, ok.wrEnabled)
 
 fun _runMode(mode: String, text: String, enabledWarnings: Set<String>): Int|IOError

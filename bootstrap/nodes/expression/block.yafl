@@ -71,7 +71,7 @@ fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
     fun warn(errs: Set<PErr>, st: PStmt): Set<PErr>
       ret match(st)
         (l: PsLet) if !startsWith(bareOfUnique(l.lName), "_") && !contains(referenced, l.lName) => add(
-            errs, PErr(l.psLine, "'" + bareOfUnique(l.lName) + "' is never used", true, "unused-variable"))
+            errs, PErr(l.psLine, $"'{bareOfUnique(l.lName)}' is never used", true, "unused-variable"))
         (o: PStmt) => errs
     ret fold(declared, noErrs(), warn)
 
@@ -81,7 +81,7 @@ fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
 # ── generate ────────────────────────────────────────────────────────────────
 
 fun _blockTag(bk: PeBlock): String
-  ret length(bk.blockTag) == 0 ? "blk@" + hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol) : bk.blockTag
+  ret length(bk.blockTag) == 0 ? $"blk@{hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol)}" : bk.blockTag
 
 # With no expected type, the slot is the BLOCK's type — its value typed inside
 # the block's own scope. Typing the value in the outer scope loses the block's
@@ -97,8 +97,8 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
   # the others: a block nested in it numbers its own statements from s0 too.
   fun value(): GBundle
     ret genExprTo(bk.blockValue, nested, slotType) |> (b) => withPrefix(b, "value")
-  let endLabel = "blockend$" + tag
-  let ftExit = "blockftexit$" + tag
+  let endLabel = $"blockend${tag}"
+  let ftExit = $"blockftexit${tag}"
 
   # `body` is all the block emitted, its result the value on falling through.
   # A block is where `return` terminates, so no exit sources go further up;
@@ -107,7 +107,7 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
     let ops = reachesEnd ? push<Op>(body.gbOps, OpLabel(Dict(), ftExit)) : body.gbOps
 
     fun valued(slot: Spec): GBundle
-      let resultVar = RpStackVar(specGenerate(slot, r), "blockresult$" + tag)
+      let resultVar = RpStackVar(specGenerate(slot, r), $"blockresult${tag}")
       # The fall-through edge is the LAST phi source, matching the label order.
       let sources = reachesEnd
           ? append(body.gbExitSources, ExitSource(ftExit, body.gbResult ?? RpZeroOf(getType(resultVar))))
@@ -161,10 +161,10 @@ fun _genBlockStmts(ss: List<PStmt>, r: Resolver): GBundle
     ret fold(ss, (i = 0, acc = emptyBundle()), (st, x) => (i = st.i + 1, acc = bundleJoin(st.acc, gen(x, st.i)))).acc
 
   fun alloc(st: PStmt, i: Int): GBundle
-    ret deferred(st) ? withPrefix(genLazyAlloc(st, r), "alloc_s" + String(i)) : emptyBundle()
+    ret deferred(st) ? withPrefix(genLazyAlloc(st, r), $"alloc_s{i}") : emptyBundle()
 
   fun statement(st: PStmt, i: Int): GBundle
-    ret (deferred(st) ? genLazyPopulate(st, r) : gsStmt(st, r, None)) |> (b) => withPrefix(b, "s" + String(i))
+    ret (deferred(st) ? genLazyPopulate(st, r) : gsStmt(st, r, None)) |> (b) => withPrefix(b, $"s{i}")
 
   # Deferred-init stubs are allocated at block entry; then the statements run
   # in order, a deferred-init let only populating its stub.

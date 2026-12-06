@@ -160,7 +160,7 @@ fun checkFieldAssign(assign: PsFieldAssign, r: Resolver): Set<PErr>
   fun valueFits(): Set<PErr>
     ret match(exprType(assign.faTarget, r), exprType(assign.faValue, r))
       (field: Spec, value: Spec) if triFalse(assignableEq(r, field, value)) => oneErr(
-          assign.psLine, "Incorrect type assigned to the " + (assign.faTarget is PeArrayRead ? "element" : "field"))
+          assign.psLine, $"Incorrect type assigned to the {assign.faTarget is PeArrayRead ? "element" : "field"}")
       () => noErrs()
 
   fun written(cls: PsClass): Set<PErr>
@@ -170,9 +170,9 @@ fun checkFieldAssign(assign: PsFieldAssign, r: Resolver): Set<PErr>
   # array class, or the field is not its array.
   fun notAnArrayField(target: _ElementTarget): String
     ret match(_arrayClassOf(target.dot.base, r))
-      (cls: PsClass) => "'" + target.dot.member + "' is not an array field of '" + bareOfUnique(cls.cName) + "'"
+      (cls: PsClass) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.cName)}'"
       () => match(exprType(target.dot.base, r))
-        (cls: SClass) => "'" + target.dot.member + "' is not an array field of '" + bareOfUnique(cls.scName) + "'"
+        (cls: SClass) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.scName)}'"
         () => "':=' writes an element of an array field of a class instance"
 
   fun other(): Set<PErr>
@@ -300,8 +300,8 @@ fun genRet(returned: PsRet, r: Resolver): GBundle
     # a source for this dead edge.
     if bundleBottom(value)
       ret with value(gbResult = None)
-    let exitLabel = "blockexit$" + frame.fbTag + "$" + String(returned.retIndex)
-    let tail = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), "blockend$" + frame.fbTag))
+    let exitLabel = $"blockexit${frame.fbTag}${returned.retIndex}"
+    let tail = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), $"blockend${frame.fbTag}"))
     ret match(value.gbResult)
       (result: RParam) => valued(frame, value, exitLabel, tail, result)
       # This exit edge is the LAST phi source added so far, matching the label.
@@ -310,7 +310,7 @@ fun genRet(returned: PsRet, r: Resolver): GBundle
           gbExitSources = append(value.gbExitSources, ExitSource(exitLabel, None)))
 
   fun valued(frame: FrBlock, value: GBundle, exitLabel: String, tail: Array<Op>, result: RParam): GBundle
-    let held = RpStackVar(getType(result), "blockval$" + frame.fbTag + "$" + String(returned.retIndex))
+    let held = RpStackVar(getType(result), $"blockval${frame.fbTag}${returned.retIndex}")
     ret with value(
         gbStackVars = append(value.gbStackVars, held),
         gbOps = push<Op>(value.gbOps, OpMove(Dict(), held, result, false)) |> (ops) => pushAll<Op>(ops, tail),
@@ -329,7 +329,7 @@ fun genIf(conditional: PsIf, r: Resolver, expected: Spec|None): GBundle
     let walked = fold(
         statements, (out = emptyBundle(), next = 0),
         (acc, statement) => (
-            out = bundleJoin(acc.out, withPrefix(gsStmt(statement, scope, expected), prefix + "s" + String(acc.next))),
+            out = bundleJoin(acc.out, withPrefix(gsStmt(statement, scope, expected), $"{prefix}s{acc.next}")),
             next = acc.next + 1))
     ret walked.out
 

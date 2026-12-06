@@ -46,10 +46,7 @@ fun checkWith(wx: PeWith, r: Resolver): Set<PErr>
     ret match(firstWhere(_withEntryList(wx), (e) => !contains(visible, e.tupName)))
       (e: PTupEnt) => oneErr(
           wx.peLine,
-          "`"
-              + e.tupName
-              + "`"
-              + " is not a field visible on the subject's type — `with` can only replace fields the static type guarantees")
+          $"`{e.tupName}` is not a field visible on the subject's type — `with` can only replace fields the static type guarantees")
       () => noErrs()
 
   ret match(exprType(wx.withSubject, r))
@@ -143,9 +140,9 @@ fun _withExpand(wx: PeWith, r: Resolver): PExpr|None
     fun arm(st: (i: Int, arms: List<PArm>), leaf: String, fields: List<PStmt>): (i: Int, arms: List<PArm>)
       if !contains(subject.seValidLeaves, leaf)
         ret (i = st.i + 1, arms = st.arms)
-      let binder = "$wx" + String(st.i) + "@" + tag
+      let binder = $"$wx{st.i}@{tag}"
       let pattern = typedPattern(binder, SNamed(line, leaf, List()), line)
-      let copy = _withConstruct(wx, leaf, fields, "$wx" + String(st.i))
+      let copy = _withConstruct(wx, leaf, fields, $"$wx{st.i}")
       ret (i = st.i + 1, arms = append(st.arms, PArm(pattern, copy, None, line)))
 
     fun dispatch(): PExpr
@@ -175,7 +172,7 @@ fun _withConstruct(wx: PeWith, ctor: String, fields: List<PStmt>, carrier: Strin
   let line = wx.peLine
   fun argument(bare: String): PExpr
     ret match(findIndex(_withEntryList(wx), (e) => e.tupName == bare))
-      (i: Int) => PeName(line, "$w" + String(i), List())
+      (i: Int) => PeName(line, $"$w{i}", List())
       () => PeDot(line, PeName(line, carrier, List()), bare)
   fun add(args: List<PTupEnt>, field: PStmt): List<PTupEnt>
     ret match(field)
@@ -203,14 +200,13 @@ fun _withAssemble(wx: PeWith, copy: PExpr, uniques: List<String>, r: Resolver): 
   # The subject let comes first and the entry lets follow in tuple order:
   # these are STATEMENTS, so the order is the program.
   let lets = fold(
-      _withEntryList(wx), (i = 0, lets = list1(binding("$ws@" + tag, None, wx.withSubject))),
+      _withEntryList(wx), (i = 0, lets = list1(binding($"$ws@{tag}", None, wx.withSubject))),
       (st, e) => (
-          i = st.i + 1,
-          lets = append(st.lets, binding("$w" + String(st.i) + "@" + tag, fieldType(e.tupName), e.tupValue)))).lets
+          i = st.i + 1, lets = append(st.lets, binding($"$w{st.i}@{tag}", fieldType(e.tupName), e.tupValue)))).lets
 
   fun same(i: Int, e: PTupEnt): PExpr
     let current = PeDot(e.tupLine, PeName(line, "$ws", List()), e.tupName)
-    let both = list2(madeEntry("", false, PeName(line, "$w" + String(i), List())), madeEntry("", false, current))
+    let both = list2(madeEntry("", false, PeName(line, $"$w{i}", List())), madeEntry("", false, current))
     ret PeBuiltinOp(line, SBuiltin(line, "bool"), PeStr(line, "yafl_same"), PeTuple(line, both))
 
   fun conjoin(st: (i: Int, guard: PExpr|None), e: PTupEnt): (i: Int, guard: PExpr|None)

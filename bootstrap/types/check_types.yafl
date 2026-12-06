@@ -42,19 +42,19 @@ fun checkSpec(sp: Spec, r: Resolver): Set<PErr>
   fun named(spec: SNamed): Set<PErr>
     let found = findType(r, spec.snName)
     if sizeAtLeast(found.bItems, 2)
-      ret oneErr(spec.spLine, "Ambiguous reference to '" + spec.snName + "'")
-    ret exactly(found.bItems, 1) ? noErrs() : oneErr(spec.spLine, "Unresolved reference to '" + spec.snName + "'")
+      ret oneErr(spec.spLine, $"Ambiguous reference to '{spec.snName}'")
+    ret exactly(found.bItems, 1) ? noErrs() : oneErr(spec.spLine, $"Unresolved reference to '{spec.snName}'")
 
   fun cls(spec: SClass): Set<PErr>
     let params = checkSpecs(spec.scParams, r, noErrs())
     let found = findType(r, spec.scName)
     if isEmpty(found.bItems)
-      ret union(oneErr(spec.spLine, "Failed to resolve class " + spec.scName), params)
+      ret union(oneErr(spec.spLine, $"Failed to resolve class {spec.scName}"), params)
     if sizeAtLeast(found.bItems, 2)
-      ret union(oneErr(spec.spLine, "Found too many classes named " + spec.scName), params)
+      ret union(oneErr(spec.spLine, $"Found too many classes named {spec.scName}"), params)
     ret match(soleItem(found))
       (:Found(fStmt = declared: PsClass)) => union(callerTypeParamErrs(declared, spec.scParams, spec.spLine, r), params)
-      (:Found) => union(oneErr(spec.spLine, "Not a class " + spec.scName), params)
+      (:Found) => union(oneErr(spec.spLine, $"Not a class {spec.scName}"), params)
       () => params
 
   # A tuple: all named entries after all positional ones, then each entry.
@@ -82,7 +82,7 @@ fun checkSpec(sp: Spec, r: Resolver): Set<PErr>
   ret match(sp)
     (builtin: SBuiltin) =>
         contains(_knownBuiltins, builtin.sbName) ? noErrs()
-        : oneErr(builtin.spLine, "Unresolved reference to '" + builtin.sbName + "'")
+        : oneErr(builtin.spLine, $"Unresolved reference to '{builtin.sbName}'")
     (spec: SNamed) => named(spec)
     (spec: SClass) => cls(spec)
     # Field types are checked at their DECLARATION (the enum statement's own
@@ -127,7 +127,7 @@ fun defaultValueErrors(default: PExpr|None, r: Resolver, lr: PLine, what: String
   ret match(default)
     (value: PExpr) =>
         isLiteralValue(value) || constReference(_stripConversions(value)) ? noErrs()
-        : oneErr(lr, "a " + what + " default must be a literal or a [const] value")
+        : oneErr(lr, $"a {what} default must be a literal or a [const] value")
     () => noErrs()
 
 fun isLiteralValue(x: PExpr): Bool
@@ -175,9 +175,7 @@ fun callerTypeParamErrs(statement: PStmt, callerParams: List<Spec>, lr: PLine, r
     if !isEmpty(compiled.soGlobals)
       ret oneErr(
           lr,
-          "Compile steps incomplete for '"
-              + constraintName(constraint)
-              + "'. Seeing this message indicates a compiler error.")
+          $"Compile steps incomplete for '{constraintName(constraint)}'. Seeing this message indicates a compiler error.")
     let wanted = substitute(compiled.soSpec, instantiation)
 
     # A provider satisfies a constraint when it merges into it: an instance's
@@ -203,6 +201,6 @@ fun callerTypeParamErrs(statement: PStmt, callerParams: List<Spec>, lr: PLine, r
     ret any(whereClauses(scope), (clause) => satisfies(clause, List()))
         || any(traitLets(scope), letSatisfies)
         || any(traitInstanceStmts(scope), instanceSatisfies) ? noErrs()
-        : oneErr(lr, "Trait parameter '" + constraintName(constraint) + "' does not match any trait")
+        : oneErr(lr, $"Trait parameter '{constraintName(constraint)}' does not match any trait")
 
   ret foldWhile(stmtWheres(statement), noErrs(), (errs, constraint) => check(constraint), isEmpty)

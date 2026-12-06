@@ -34,12 +34,12 @@ fun genLoop(lp: PeLoop, r: Resolver, expected: Spec|None): GBundle
   let paramCTypes = map(paramRefs, getType)
   let tag = match(head(lp.loopParams))
     (p0: PExpr) => loopParamName(p0)
-    () => "loop@" + hash6(lp.peLine.plFile, lp.peLine.plLine, lp.peLine.plCol)
+    () => $"loop@{hash6(lp.peLine.plFile, lp.peLine.plLine, lp.peLine.plCol)}"
   let frame = FrLoop(tag, paramCTypes, map(lp.loopParams, typeOfParam))
   let body = genExprTo(lp.loopBody, RGen(r, frame), expected)
-  let lv = map(lp.loopParams, (p) => LoopRename(loopParamName(p), "loopvar$" + loopParamName(p)))
+  let lv = map(lp.loopParams, (p) => LoopRename(loopParamName(p), $"loopvar${loopParamName(p)}"))
   let renames = fold(lv, Dict<String, String>(), (acc, pr) => put(acc, pr.lrOld, pr.lrNew))
-  let entry = "loopentry$" + tag
+  let entry = $"loopentry${tag}"
   let lvStackVars: List<RParam> = map3(lp.loopParams, paramCTypes, lv, (p, ct, pr) => RpStackVar(ct, pr.lrNew))
 
   # Parameter `i` of the head: its value on entry, then from each back-edge.
@@ -83,8 +83,8 @@ fun genRecur(rc: PeRecur, r: Resolver): GBundle
     let k = rc.recIndex
     fun argument(st: (i: Int, bundle: GBundle, phiIns: List<RParam>),
         arg: PExpr): (i: Int, bundle: GBundle, phiIns: List<RParam>)
-      let value = genExprTo(arg, r, forceNth<Spec>(specs, st.i)) |> (b) => withPrefix(b, "recur" + String(st.i))
-      let phiin = RpStackVar(forceNth(ctypes, st.i), "phiin$" + tag + "$" + String(k) + "$" + String(st.i))
+      let value = genExprTo(arg, r, forceNth<Spec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
+      let phiin = RpStackVar(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
       let move = arrayOf<Op>(OpMove(Dict(), phiin, mustResult(value), false))
       ret (
           i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(list1(phiin), move, None))),
@@ -92,8 +92,8 @@ fun genRecur(rc: PeRecur, r: Resolver): GBundle
 
     # The phi inputs are POSITIONAL — one per recur argument, in argument order.
     let args = fold(rc.recArgs, (i = 0, bundle = emptyBundle(), phiIns = List<RParam>()), argument)
-    let exitLabel = "recurexit" + String(k) + "$" + tag
-    let leave = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), "loophead$" + tag))
+    let exitLabel = $"recurexit{k}${tag}"
+    let leave = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), $"loophead${tag}"))
     # Python's return omits exit_sources (OperationBundle default: empty), even
     # though generating an argument could carry one forward; ported exactly.
     ret with args.bundle(

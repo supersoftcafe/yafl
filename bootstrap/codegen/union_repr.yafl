@@ -74,7 +74,7 @@ fun filterDeclaredFields(ps: List<PStmt>, acc: List<PStmt>): List<PStmt>
 fun enumLeafObjectName(rootName: String, leafName: String): String
   fun suffixed(): String
     let suffix = split(rootName, "$generic$") |> (parts) => dropOne(parts) |> (rest) => join(rest, "$generic$")
-    ret leafName + "$generic$" + suffix
+    ret $"{leafName}$generic${suffix}"
   ret contains(leafName, "$generic$") || !contains(rootName, "$generic$") ? leafName : suffixed()
 
 fun baseName(name: String): String
@@ -601,10 +601,10 @@ fun _complexLeafGuards(gc: GComplexEnum, sv: RParam, pattern: Spec, r: Resolver)
 
   # Every variant has a discriminator by code generation.
   fun idOf(root: String, leaf: String): Int
-    let key = "enumleaf(" + enumLeafObjectName(root, leaf) + ")"
+    let key = $"enumleaf({enumLeafObjectName(root, leaf)})"
     ret match(get(discs, key))
       (id: Int) => id
-      () => abort<Int>("compiler bug: no discriminator for " + key)
+      () => abort<Int>($"compiler bug: no discriminator for {key}")
 
   fun guards(root: String, leaves: List<String>): List<RParam>
     ret _sortedById(leaves, (leaf) => idOf(root, leaf))
@@ -775,7 +775,7 @@ fun _widenFromPointer(sv: RParam, gp: GPointer, gt: GTagged, endLabel: String, r
   fun step(st: (k: Int, rest: List<Spec>, jumps: Array<Op>, bodies: Array<Op>, sources: List<OpPhiSource>),
       member: Spec): (k: Int, rest: List<Spec>, jumps: Array<Op>, bodies: Array<Op>, sources: List<OpPhiSource>)
     let last = isEmpty(dropOne(st.rest))
-    let label = "wide_p" + String(st.k)
+    let label = $"wide_p{st.k}"
     let held = memberHolding(targets, member)
     let jump = last ? OpJump(Dict(), label)
         : OpJumpIf(Dict(), label, _guardOrNever(_ptrGuard(gp, member, word, r)), false)
@@ -812,9 +812,9 @@ fun _widenFromTagged(sv: RParam, source: GTagged, gt: GTagged, endLabel: String,
       member: Spec): (i: Int, bundles: List<GBundle>, sources: List<OpPhiSource>)
     let held = memberHolding(targets, member)
     let tag = _widenedTag(held, discs)
-    let armLabel = "wide_arm_" + String(st.i)
-    let nextLabel = "wide_next_" + String(st.i)
-    let exitLabel = "wide_exit_" + String(st.i)
+    let armLabel = $"wide_arm_{st.i}"
+    let nextLabel = $"wide_next_{st.i}"
+    let exitLabel = $"wide_exit_{st.i}"
     let slots = match(held)
       (h: HeldMember) => moved(st.i, h, tag)
       () => list1(RpNamedValue("$tag", RpInteger(tag, 32)))
@@ -890,7 +890,7 @@ fun _constructFields(fields: List<PStmt>, objName: String, resultVar: RParam, fi
   fun add(st: (ops: Array<Op>, bundles: List<GBundle>), l: PsLet): (ops: Array<Op>, bundles: List<GBundle>)
     let target = RpObjectField(specGenerateOpt(l.lType, r), resultVar, objName, l.lName, None, true, false)
     fun given(arg: PunArg): (ops: Array<Op>, bundles: List<GBundle>)
-      let value = generate(arg.paExpr, l.lType) |> (b) => withPrefix(b, "arg_" + bareName(l.lName))
+      let value = generate(arg.paExpr, l.lType) |> (b) => withPrefix(b, $"arg_{bareName(l.lName)}")
       ret (
           ops = push<Op>(st.ops, OpMove(Dict(), target, mustResult(value), false)), bundles = append(st.bundles, value))
     fun zeroed(): (ops: Array<Op>, bundles: List<GBundle>)
@@ -963,7 +963,7 @@ fun _taggedConstructEnumValue(gt: GTagged, leafName: String, fieldArgs: List<Pun
     fun argument(st: (values: List<RpNamedValue>, bundles: List<GBundle>),
         arg: PunArg): (values: List<RpNamedValue>, bundles: List<GBundle>)
       let fieldType = letTypeOf(letNamed(leafFields, arg.paName))
-      let value = genExprTo(arg.paExpr, r, fieldType) |> (b) => withPrefix(b, "arg_" + bareName(arg.paName))
+      let value = genExprTo(arg.paExpr, r, fieldType) |> (b) => withPrefix(b, $"arg_{bareName(arg.paName)}")
       let written = _intoSlots(
           mustResult(value), specGenerateOpt(fieldType, r), slots, slotFields, startOf(arg.paName), st.values)
       ret (values = written.swValues, bundles = append(st.bundles, value))
@@ -1055,7 +1055,7 @@ fun _ptrMemberValue(gp: GPointer, member: Spec, value: RParam, r: Resolver): RPa
 
   fun leaf(): RParam
     ret match(_pointerWordKind(member, r))
-      (s: PkScalar) => invoke("str_unpack_" + _scalarC(s.pkScalar), scalarType(s.pkScalar))
+      (s: PkScalar) => invoke($"str_unpack_{_scalarC(s.pkScalar)}", scalarType(s.pkScalar))
       (:PkFun) => invoke("str_to_fun", CgFuncPointer(false, false))
       (k) => plain()
 
@@ -1165,7 +1165,7 @@ fun _pointerBoxLeaf(gp: GPointer, leaf: RParam, sourceType: Spec, r: Resolver): 
 
   fun scalar(name: String): RParam
     let args = list2(RpNamedValue("code", RpInteger(_scalarCode(name), 32)), RpNamedValue("v", leaf))
-    ret RpRuntimeInvoke("str_pack_" + _scalarC(name), RpNewStruct(args), CgStr(false))
+    ret RpRuntimeInvoke($"str_pack_{_scalarC(name)}", RpNewStruct(args), CgStr(false))
 
   fun function(): RParam
     ret RpRuntimeInvoke("str_from_fun", RpNewStruct(list1(RpNamedValue("f", leaf))), CgStr(false))
@@ -1209,7 +1209,7 @@ fun _pointerWidenFromTagged(gp: GPointer, source: GTagged, value: RParam, r: Res
   fun step(st: (k: Int, rest: List<Spec>, jumps: Array<Op>, bodies: Array<Op>, sources: List<OpPhiSource>),
       member: Spec): (k: Int, rest: List<Spec>, jumps: Array<Op>, bodies: Array<Op>, sources: List<OpPhiSource>)
     let last = isEmpty(dropOne(st.rest))
-    let label = "widen_t" + String(st.k)
+    let label = $"widen_t{st.k}"
     let test = RpIntEqConst(RpStructField(value, "$tag"), getOr0(discs, uid(member)))
     let jumpIf = OpJumpIf(Dict(), label, test, false)
     let jumps = last ? arrayOf<Op>(jumpIf, OpJump(Dict(), label)) : arrayOf<Op>(jumpIf)

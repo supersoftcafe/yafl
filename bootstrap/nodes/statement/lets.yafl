@@ -173,8 +173,8 @@ fun _bindingAttributeErrors(attrs: List<PAttr>, lr: PLine, init: PExpr|None): Se
   fun deferred(name: String): Set<PErr>
     if !hasAttr(attrs, name)
       ret noErrs()
-    let errs = argument(name, "[" + name + "] takes no arguments")
-    ret init is PExpr ? errs : union(errs, oneErr(lr, "[" + name + "] requires an initialiser"))
+    let errs = argument(name, $"[{name}] takes no arguments")
+    ret init is PExpr ? errs : union(errs, oneErr(lr, $"[{name}] requires an initialiser"))
 
   fun exclusive(errs: Set<PErr>): Set<PErr>
     ret hasAttr(attrs, "future") && hasAttr(attrs, "lazy")
@@ -321,7 +321,7 @@ fun staticGlobalPlan(l: PsLet, r: Resolver, chasing: List<String>): None|List<Cg
     ret None
   ret match(l.lDefault, l.lType)
     (value: PExpr, t: Spec) if !hasNamed(t) => finished(
-        _staticValue(value, r, prepend(l.lName, chasing), l.lName + "$static"))
+        _staticValue(value, r, prepend(l.lName, chasing), $"{l.lName}$static"))
     (value, t) => None
 
 # Everything a C static initialiser can hold. A GlobalVar READ is not a constant
@@ -359,7 +359,7 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
       declared: PStmt): (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>)
     if !st.ok
       ret st
-    let sub = _staticValue(argument.tupValue, r, chasing, hint + "$f" + String(st.i))
+    let sub = _staticValue(argument.tupValue, r, chasing, $"{hint}$f{st.i}")
     ret match(sub.svValue)
       (value: RParam) if _isStaticLeaf(value) => (
           ok = true, i = st.i + 1, pairs = append(st.pairs, RpNamedValue(stmtName(declared), value)),
@@ -474,10 +474,10 @@ fun _genExprToOpt(x: PExpr|None, r: Resolver, expected: None|Spec): GBundle
     () => emptyBundle()
 
 fun stubClassName(t: CgType): String
-  ret "Lazy$" + irMangle(t)
+  ret $"Lazy${irMangle(t)}"
 
 fun futureRunnerName(t: CgType): String
-  ret "future_run$" + irMangle(t)
+  ret $"future_run${irMangle(t)}"
 
 fun dPureTupleType(d: PsDestructure): STuple
   fun entry(st: PStmt): SEntry
@@ -499,7 +499,7 @@ fun toCDestructureTargets(d: PsDestructure, root: RParam, r: Resolver): GBundle
       (inner: PsDestructure) => toCDestructureTargets(inner, from, r)
       (o: PStmt) => emptyBundle()
   fun targetAt(st: PStmt, i: Int): GBundle
-    ret target(st, RpStructField(root, "_" + String(i))) |> (b) => withPrefix(b, "f" + String(i))
+    ret target(st, RpStructField(root, $"_{i}")) |> (b) => withPrefix(b, $"f{i}")
   ret fold(
       d.dTargets, (acc = emptyBundle(), i = 0),
       (st, t) => (acc = bundleJoin(st.acc, targetAt(t, st.i)), i = st.i + 1)).acc

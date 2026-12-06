@@ -19,7 +19,7 @@ import Bootstrap::StdlibCandidates
 
 # A name made unique by where it is written: `name@<position hash>`.
 fun hashName(name: String, lr: PLine): String
-  ret name + "@" + hash6(lr.plFile, lr.plLine, lr.plCol)
+  ret $"{name}@{hash6(lr.plFile, lr.plLine, lr.plCol)}"
 
 # An entry the compiler makes up around `value`: it begins where the value
 # does and marks no source text of its own (TupleEntryExpression.invented).
@@ -66,7 +66,7 @@ fun foldBinary(op: String, opLr: PLine, lhs: PExpr, rhs: PExpr, lr: PLine): PExp
     () => operatorCall(op, opLr, lhs, rhs, lr)
 
 fun operatorCall(op: String, opLr: PLine, lhs: PExpr, rhs: PExpr, lr: PLine): PExpr
-  ret PeCall(lr, PeName(opLr, "`" + op + "`", List()), twoEntryTuple(lhs, rhs, lr), None)
+  ret PeCall(lr, PeName(opLr, $"`{op}`", List()), twoEntryTuple(lhs, rhs, lr), None)
 
 
 # ══ Parse forms ══════════════════════════════════════════════════════════════
@@ -267,7 +267,7 @@ fun createArrayAccessor(cls: PsClass): PsClass
     let parameter = PsLet(lr, index, List(), List(), SBuiltin(lr, "int32"), None, "", List(), inventedAt(lr))
     let body = PeBlock(lr, List(), PeArrayRead(lr, PeName(lr, "this", List()), PeName(lr, index, List())), "")
     ret PsFun(
-        lr, bareName(field.lName) + "@" + hash6(lr.plFile, lr.plLine, lr.plCol) + "r", List(), List(),
+        lr, $"{bareName(field.lName)}@{hash6(lr.plFile, lr.plLine, lr.plCol)}r", List(), List(),
         PsDestructure(lr, "_", List(), None, list1(parameter), None), body, element, List(), field.lNameAt)
 
   # The accessor for the first array-typed field, if there is one.
@@ -386,7 +386,7 @@ fun fixupProgram(statements: List<PStmt>): List<PStmt>
       (:PsImport) => fixup
       # Entering a namespace: its group is the next one.
       (space: PsNamespace) => with fixup(
-          prefix = space.nsPath + "::", groups = dropOne(fixup.groups), group = head(fixup.groups) ?? List<PStmt>())
+          prefix = $"{space.nsPath}::", groups = dropOne(fixup.groups), group = head(fixup.groups) ?? List<PStmt>())
       (enumeration: PsEnum) => _namespacedEnum(enumeration, fixup.prefix)
           |> (named) => with fixup(
               out = concat(

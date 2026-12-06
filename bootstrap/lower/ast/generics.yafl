@@ -52,7 +52,7 @@ class [final] _Request(name: String, arguments: List<Spec>)
 # The identity key of an instantiation request. Callers gate on
 # _isConcreteTypeArgs first, where the total spelling IS the identity.
 fun _instanceKey(name: String, arguments: List<Spec>): String
-  ret name + "|" + tiJoin(spellList(arguments))
+  ret $"{name}|{tiJoin(spellList(arguments))}"
 
 # A first-wins merge: an identity already requested keeps its original request.
 fun _mergeRefs(base: Dict<String, _Request>, extra: Dict<String, _Request>): Dict<String, _Request>
@@ -70,7 +70,7 @@ fun _requested(refs: Dict<String, _Request>, request: _Request): Dict<String, _R
 # The unique name of a monomorphised generic: `name$generic$uid1_uid2`,
 # "unknown" for an argument without one.
 fun _createUniqueName(baseName: String, arguments: List<Spec>): String
-  ret isEmpty(arguments) ? baseName : baseName + "$generic$" + _typeSignature(arguments)
+  ret isEmpty(arguments) ? baseName : $"{baseName}$generic${_typeSignature(arguments)}"
 
 fun _typeSignature(arguments: List<Spec>): String
   ret join(map(arguments, (argument) => uid(argument) == "" ? "unknown" : uid(argument)), "_")
@@ -284,7 +284,7 @@ fun _specializedClass(declaration: PsClass, name: String, arguments: List<Spec>)
 
   fun renaming(acc: Dict<String, String>, member: PStmt): Dict<String, String>
     ret match(member)
-      (method: PsFun(fBody = :PExpr)) => put(acc, method.fName, method.fName + "@" + signature)
+      (method: PsFun(fBody = :PExpr)) => put(acc, method.fName, $"{method.fName}@{signature}")
       () => acc
 
   let renamed = fold(declaration.cMembers, Dict<String, String>(), renaming)
@@ -368,7 +368,7 @@ fun _createSpecializedStatements(statements: List<PStmt>, found: _Found): List<P
 
   fun specialised(acc: (keys: Set<String>, made: List<PStmt>), statement: PStmt,
       request: _Request): (keys: Set<String>, made: List<PStmt>)
-    let key = _createUniqueName(request.name, request.arguments) + "\t" + _kind(statement)
+    let key = $"{_createUniqueName(request.name, request.arguments)}\t{_kind(statement)}"
     if request.name != stmtName(statement) || contains(acc.keys, key)
       ret acc
     let made = match(_createSpecializedVersion(statement, request.arguments, formals))
@@ -386,7 +386,7 @@ fun _createSpecializedStatements(statements: List<PStmt>, found: _Found): List<P
         : fold(requests, acc, (inner, request) => specialised(inner, statement, request))
 
   let existing = fold(
-      statements, Set<String>(), (keys, statement) => add(keys, stmtName(statement) + "\t" + _kind(statement)))
+      statements, Set<String>(), (keys, statement) => add(keys, $"{stmtName(statement)}\t{_kind(statement)}"))
   ret fold(statements, (keys = existing, made = List<PStmt>()), generic).made
 
 # Python's tuple `<` over strings.
@@ -816,9 +816,7 @@ fun _runawayErrors(statements: List<PStmt>, seenMonoRefs: Dict<String, _Request>
         Set(),
         PErr(
             unknown,
-            "generic instantiation did not stabilise after "
-                + String(_maxMonoRounds)
-                + " rounds — likely polymorphic recursion through mutually recursive generics; recursive calls must use the functions' own type parameters"))
+            $"generic instantiation did not stabilise after {_maxMonoRounds} rounds — likely polymorphic recursion through mutually recursive generics; recursive calls must use the functions' own type parameters"))
   ret fold(
       offenders, Set<PErr>(),
       (errors, name) => add(
@@ -881,7 +879,7 @@ fun _providers(traits: List<PStmt>, traitSpec: SClass, resolver: Resolver): List
 fun _traitDisplay(spec: SClass): String
   let at = indexOf(spec.scName, "$generic$", 0)
   ret at < 0 ? bareOfUnique(spec.scName)
-      : bareOfUnique(slice(spec.scName, 0, at)) + "<" + slice(spec.scName, at + 9, length(spec.scName)) + ">"
+      : $"{bareOfUnique(slice(spec.scName, 0, at))}<{slice(spec.scName, at + 9, length(spec.scName))}>"
 
 # The post-monomorphisation guard for TRAIT scope, the counterpart of
 # reportUnresolvedGenericCalls. A reference still resolving to TRAIT scope
@@ -901,13 +899,8 @@ fun reportUndischargedTraits(statements: List<PStmt>): Set<PErr>
     if !isEmpty(providers) && !sizeAtLeast(providers, 2) || contains(acc.seen, shown)
       ret acc
     let method = bareOfUnique(name.refName)
-    let message = isEmpty(providers) ? "no instance of " + shown + " (needed by `" + method + "`)"
-        : String(fold(providers, 0, (count, _one) => count + 1))
-            + " instances of "
-            + shown
-            + " are in scope (needed by `"
-            + method
-            + "`) — the choice is ambiguous"
+    let message = isEmpty(providers) ? $"no instance of {shown} (needed by `{method}`)"
+        : $"{fold(providers, 0, (count, _one) => count + 1)} instances of {shown} are in scope (needed by `{method}`) — the choice is ambiguous"
     ret _Reported(add(acc.seen, shown), add(acc.errors, PErr(name.peLine, message)))
 
   fun expression(acc: _Reported, scope: Resolver, node: PExpr): (s: _Reported, r: PExpr|None)
@@ -969,13 +962,7 @@ fun _redirectToProvider(name: PeName, traitSpec: SClass, provider: PsLet, scope:
     ret match(head(candidates))
       (only: Found) if !sizeAtLeast(candidates, 2)
           && triFalse(assignableEq(scope, interfaceType, stmtType(only.fStmt))) => abort<List<Found>>(
-          "compiler bug: trait method `"
-              + name.refName
-              + "` would bind to `"
-              + only.fName
-              + "` of `"
-              + declaration.cName
-              + "`, which has another signature")
+          $"compiler bug: trait method `{name.refName}` would bind to `{only.fName}` of `{declaration.cName}`, which has another signature")
       () => candidates
 
   fun bound(declaration: PsClass): PExpr|None
@@ -1038,11 +1025,7 @@ fun reportUnresolvedGenericCalls(statements: List<PStmt>): Set<PErr>
 
   fun expression(errors: Set<PErr>, scope: Resolver, node: PExpr): (s: Set<PErr>, r: PExpr|None)
     fun message(shown: String): String
-      ret "cannot infer the type arguments of generic function `"
-          + shown
-          + "` here — write them explicitly: "
-          + shown
-          + "<...>(...)"
+      ret $"cannot infer the type arguments of generic function `{shown}` here — write them explicitly: {shown}<...>(...)"
 
     ret match(node)
       (name: PeName) if unresolved(name, scope) => (

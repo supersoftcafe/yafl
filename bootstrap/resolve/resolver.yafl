@@ -72,13 +72,13 @@ fun matchMemberName(left: String, right: String): Bool
 # A candidate matches a query when identical, or when it is the query's
 # fully-qualified form (`query@hash`).
 fun nameMatches(candidate: String, query: String): Bool
-  ret candidate == query || startsWith(candidate, query + "@")
+  ret candidate == query || startsWith(candidate, $"{query}@")
 
 # Every prefix of a name at its `@` boundaries: the index keys, so a
 # prefix-match lookup is a plain hit rather than a scan.
 fun _namePrefixes(name: String): List<String>
   fun step(acc: (prefix: String, out: List<String>), part: String): (prefix: String, out: List<String>)
-    let prefix = acc.prefix == "" ? part : acc.prefix + "@" + part
+    let prefix = acc.prefix == "" ? part : $"{acc.prefix}@{part}"
     ret (prefix = prefix, out = append(acc.out, prefix))
 
   let walked = fold(split(name, "@"), (prefix = "", out = List<String>()), step)
@@ -101,12 +101,12 @@ fun canSee(viewer: String, ownerNs: String, name: String): Bool
   # The same namespace, or one inside the other: `Lib` and `Lib::Inner`, never
   # `Lib` and `Library`.
   fun related(): Bool
-    ret viewer == ownerNs || startsWith(viewer, ownerNs + "::") || startsWith(ownerNs, viewer + "::")
+    ret viewer == ownerNs || startsWith(viewer, $"{ownerNs}::") || startsWith(ownerNs, $"{viewer}::")
 
   ret viewer == "" || !startsWith(bareOfUnique(name), "_") || related()
 
 fun privateMessage(name: String, ownerNs: String): String
-  ret "'" + bareOfUnique(name) + "' is private to namespace " + ownerNs
+  ret $"'{bareOfUnique(name)}' is private to namespace {ownerNs}"
 
 
 # ── bags ────────────────────────────────────────────────────────────────────
@@ -635,7 +635,7 @@ fun [tail] derivesEquality(r: Resolver, name: String): Bool
 # The one place the (root, leaf) pair becomes a Dict key (shared by the
 # analysis writer in complex_enums and the reader below).
 fun boxedLeafKey(root: String, leaf: String): String
-  ret root + "|" + leaf
+  ret $"{root}|{leaf}"
 
 # DERIVED per-leaf boxing decision (the enum-encoding principle): walk to the
 # root resolver and ask its threshold analysis. Mirror of Python

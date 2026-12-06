@@ -32,7 +32,7 @@ fun checkTupleExpr(tp: PeTuple, r: Resolver, expected: Spec|None): Set<PErr>
     fun unknown(en: PTupEnt): Bool
       ret en.tupName != "" && !any(st.stEntries, (se) => se.seName != "" && bareOfUnique(se.seName) == en.tupName)
     ret filter(tp.exprs, unknown)
-        |> (bad) => map(bad, (en) => PErr(tp.peLine, "the target tuple has no field named '" + en.tupName + "'"))
+        |> (bad) => map(bad, (en) => PErr(tp.peLine, $"the target tuple has no field named '{en.tupName}'"))
         |> (errs) => Set(errs)
 
   let names = match(expected)
@@ -72,18 +72,18 @@ fun genTuple(tp: PeTuple, r: Resolver): GBundle
   let entries = fold(
       tp.exprs, (n = 0, bundles = List<GBundle>()),
       (st, en) => genExpr(en.tupValue, r)
-          |> (b) => withPrefix(b, "e" + String(st.n))
+          |> (b) => withPrefix(b, $"e{st.n}")
           |> (b) => (n = st.n + 1, bundles = append(st.bundles, b)))
   # NewStruct field-name → result mapping is pinned to DECLARED positions, so
   # the tuple value is unaffected by any reordering of evaluation below.
   let named = fold(
       entries.bundles, (i = 0, values = List<RpNamedValue>()),
-      (st, b) => (i = st.i + 1, values = append(st.values, RpNamedValue("_" + String(st.i), mustResult(b))))).values
+      (st, b) => (i = st.i + 1, values = append(st.values, RpNamedValue($"_{st.i}", mustResult(b))))).values
   # At -O0, randomise the order in which children's side-effects fire so that
   # code accidentally relying on left-to-right tuple evaluation surfaces.
   let line = tp.peLine
   let ordered = optLevel(r) == 0 && sizeAtLeast(entries.bundles, 2)
-      ? _locationShuffle(entries.bundles, entries.n, line.plFile + ":" + String(line.plLine) + ":" + String(line.plCol))
+      ? _locationShuffle(entries.bundles, entries.n, $"{line.plFile}:{line.plLine}:{line.plCol}")
       : entries.bundles
   ret bundleJoin(bundleJoinAll(ordered), bundleValue(RpNewStruct(named)))
 

@@ -69,7 +69,7 @@ fun derivedInstance(declaration: PsEnum): PStmt
   let line = declaration.psLine
   let tag = hash6(line.plFile, line.plLine, line.plCol)
   let owner = split(simpleName(declaration.eName), "::") |> (parts) => join(dropLastOne(parts), "::")
-  let name = owner == "" ? "instance$eq" + tag : owner + "::instance$eq" + tag
+  let name = owner == "" ? $"instance$eq{tag}" : $"{owner}::instance$eq{tag}"
   let pattern = SNamed(line, "System::BasicEquality", List(SNamed(line, declaration.eName, List())))
   let leaves = _leaves(declaration, List()) ?? List()
   ret PsTraitInstance(
@@ -296,14 +296,14 @@ fun _equalsMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
 
   # Left is this leaf: right must be the SAME leaf with equal fields.
   fun arm(leaf: _Leaf, index: Int): PArm
-    let x = "x" + String(index)
-    let y = "y" + String(index)
+    let x = $"x{index}"
+    let y = $"y{index}"
     let none: PExpr|None = None
     let comparison = fold(leaf.fields, none, (acc, field) => compared(acc, field, x, y)) ?? PeBool(line, true)
     let same = PArm(typedPattern(hashName(y, line), SNamed(line, leaf.name, List()), line), comparison, None, line)
     let other = PArm(
-        typedPattern(hashName("o" + String(index), line), SNamed(line, declaration.eName, List()), line),
-        PeBool(line, false), None, line)
+        typedPattern(hashName($"o{index}", line), SNamed(line, declaration.eName, List()), line), PeBool(line, false),
+        None, line)
     let inner = sizeAtLeast(leaves, 2) ? List(same, other) : List(same)
     ret PArm(
         typedPattern(hashName(x, line), SNamed(line, leaf.name, List()), line), PeMatch(line, right, inner), None, line)
@@ -333,7 +333,7 @@ fun _hashMember(declaration: PsEnum, leaves: List<_Leaf>): PStmt
     ret _operation("int32", "int32_and", List(added, PeInt(line, 2147483647, 32)), line)
 
   fun arm(leaf: _Leaf, index: Int): PArm
-    let binder = "h" + String(index)
+    let binder = $"h{index}"
     let hash = fold(
         leaf.fields, PeInt(line, index, 32),
         (acc, field) => mixed(acc, _call("hashOf", List(_field(binder, field, line)), line)))

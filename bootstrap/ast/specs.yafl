@@ -58,7 +58,7 @@ fun uid(sp: Spec): String
   # are the same type), so the order they are gathered in is not observable.
   fun union(combination: SCombination): String
     ret match(mapAll(reprMembers(combination), _groundUid))
-      (ids: List<String>) => "union(" + join(sort(ids), ",") + ")"
+      (ids: List<String>) => $"union({join(sort(ids), ",")})"
       () => ""
 
   # POSITIONAL: a tuple's identity is its entry uids IN ORDER.
@@ -69,7 +69,7 @@ fun uid(sp: Spec): String
         () => None
 
     ret match(mapAll(written.stEntries, entry))
-      (ids: List<String>) => "(" + join(ids, ",") + ")"
+      (ids: List<String>) => $"({join(ids, ",")})"
       () => ""
 
   fun prefixed(prefix: String, inner: String): String
@@ -79,8 +79,8 @@ fun uid(sp: Spec): String
   # parameters belong to the whole tree), and its level: `Shape/Circle` and
   # `Shape` are two types, so two instantiations and two union members.
   fun enumeration(written: SEnum): String
-    let base = _instantiationUid("enum(" + written.seRoot + ")", written.seParams)
-    ret base == "" ? "" : base + join(map(written.sePath, (name) => "/" + name), "")
+    let base = _instantiationUid($"enum({written.seRoot})", written.seParams)
+    ret base == "" ? "" : base + join(map(written.sePath, (name) => $"/{name}"), "")
 
   ret match(sp)
     (builtin: SBuiltin) => builtin.sbName
@@ -90,7 +90,7 @@ fun uid(sp: Spec): String
     (function: SCallable) => prefixed("f", uid(function.scParams2))
     (combination: SCombination) => union(combination)
     (written: STuple) => tuple(written)
-    (field: SArrayField) => prefixed("$array$" + field.safLenField + "$", uid(field.safElem))
+    (field: SArrayField) => prefixed($"$array${field.safLenField}$", uid(field.safElem))
     (stub: SLazyStub) => match(stub.slsTarget)
       (target: Spec) => prefixed("$lazy$", uid(target))
       () => "$lazy$"
@@ -107,7 +107,7 @@ fun _groundUid(sp: Spec): String|None
 fun _instantiationUid(base: String, params: List<Spec>): String
   ret isEmpty(params) ? base
       : match(mapAll(params, _groundUid))
-        (ids: List<String>) => base + "<" + join(ids, ",") + ">"
+        (ids: List<String>) => $"{base}<{join(ids, ",")}>"
         () => ""
 
 # is_concrete: does this type still NAME something unresolved? Distinct from

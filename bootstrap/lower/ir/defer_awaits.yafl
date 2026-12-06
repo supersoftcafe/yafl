@@ -109,7 +109,7 @@ fun _roots(ops: Array<Op>, reads: Dict<String, Int>, result: CgType): List<_Root
       (acc, op) => (roots = appendSome(acc.roots, rootAt(op, acc.index)), index = acc.index + 1)).roots
 
 fun _rootFor(variable: RpStackVar): _Root
-  ret _Root(variable, RpStackVar(wrapReturnType(variable.fieldType), variable.name + "$pending"))
+  ret _Root(variable, RpStackVar(wrapReturnType(variable.fieldType), $"{variable.name}$pending"))
 
 
 # ── marking: virtual copies and pending joins, to a fixpoint ─────────────────
@@ -252,7 +252,7 @@ class [final] _Emitted(ops: Array<Op>, fresh: List<RParam>, edges: Dict<String, 
     last: Op|None)
 
 fun _edgeKey(join: String, predecessor: String, index: Int): String
-  ret join + "|" + predecessor + "|" + String(index)
+  ret $"{join}|{predecessor}|{index}"
 
 fun _emit(ops: Array<Op>, context: _Context): _Emitted
   fun emitAt(acc: _Emitted, op: Op, index: Int): _Emitted
@@ -350,7 +350,7 @@ fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emit
   fun projected(state: _Realised, mark: _Mark, awaited: _Awaited): _Realised
     if stackVarName(mark.variable) == stackVarName(mark.root)
       ret state
-    let fresh = RpStackVar(getType(mark.variable), stackVarName(mark.variable) + "$aw" + String(awaited.number))
+    let fresh = RpStackVar(getType(mark.variable), $"{stackVarName(mark.variable)}$aw{awaited.number}")
     ret _Realised(
         with state.emitted(
             ops = push(state.emitted.ops, OpMove(Dict(), fresh, _project(awaited.variable, mark.path), false)),
@@ -359,7 +359,7 @@ fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emit
 
   fun awaitedRoot(realised: _Realised, mark: _Mark, rootName: String): _Awaited
     let number = realised.emitted.next
-    ret _Awaited(RpStackVar(getType(mark.root), rootName + "$aw" + String(number)), number)
+    ret _Awaited(RpStackVar(getType(mark.root), $"{rootName}$aw{number}"), number)
 
   fun pendingOf(rootName: String, mark: _Mark): RParam
     ret match(get(context.rootIndex, rootName))

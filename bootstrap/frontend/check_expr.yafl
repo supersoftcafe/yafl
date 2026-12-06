@@ -44,12 +44,12 @@ fun checkDot(dot: PeDot, r: Resolver, expected: Spec|None): Set<PErr>
   fun classMember(cls: SClass): Set<PErr>
     fun among(datas: List<Found>): Set<PErr>
       if isEmpty(datas)
-        ret oneErr(dot.peLine, "Could not find a field named " + dot.member)
+        ret oneErr(dot.peLine, $"Could not find a field named {dot.member}")
       let narrowed = narrowedByCall(datas, expected, r)
       if isEmpty(narrowed)
         ret noMatchErrs(dot.peLine, dot.member, expected, datas)
       if isMoreThanOne(narrowed)
-        ret shapeKnown(expected) ? oneErr(dot.peLine, "Ambiguous reference to field named " + dot.member) : noErrs()
+        ret shapeKnown(expected) ? oneErr(dot.peLine, $"Ambiguous reference to field named {dot.member}") : noErrs()
       ret privacy(cls.scName)
 
     ret match(soleItem(findType(r, cls.scName)))
@@ -59,12 +59,12 @@ fun checkDot(dot: PeDot, r: Resolver, expected: Spec|None): Set<PErr>
   fun enumField(enumeration: SEnum): Set<PErr>
     ret match(enumMember(r, enumeration, dot.member))
       (:NfHit) => privacy(enumeration.seRoot)
-      (:NfAmbiguous) => oneErr(dot.peLine, "Ambiguous reference to field named " + dot.member)
-      (:NfMiss) => oneErr(dot.peLine, "Could not find field " + dot.member)
+      (:NfAmbiguous) => oneErr(dot.peLine, $"Ambiguous reference to field named {dot.member}")
+      (:NfMiss) => oneErr(dot.peLine, $"Could not find field {dot.member}")
 
   ret match(exprType(dot.base, r))
     (tuple: STuple) =>
-        dotTupleEntry(dot, tuple.stEntries) is Int ? noErrs() : oneErr(dot.peLine, "Could not find field " + dot.member)
+        dotTupleEntry(dot, tuple.stEntries) is Int ? noErrs() : oneErr(dot.peLine, $"Could not find field {dot.member}")
     (cls: SClass) => classMember(cls)
     (enumeration: SEnum) => enumField(enumeration)
     () => noErrs()
@@ -80,10 +80,10 @@ fun typeStr(ts: Spec|None): String
 
 fun _typeStrOf(sp: Spec): String
   fun members(specs: List<Spec>): String
-    ret fold(specs, "", (text, each) => text == "" ? _typeStrOf(each) : text + " | " + _typeStrOf(each))
+    ret fold(specs, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text} | {_typeStrOf(each)}")
 
   fun entries(units: List<SEntry>): String
-    ret fold(units, "", (text, unit) => text == "" ? typeStr(unit.seType) : text + ", " + typeStr(unit.seType))
+    ret fold(units, "", (text, unit) => text == "" ? typeStr(unit.seType) : $"{text}, {typeStr(unit.seType)}")
 
   # Without the root name an enum rendered as the literal "EnumSpec", the
   # internal class name these strings exist to avoid. A level is named as
@@ -94,9 +94,9 @@ fun _typeStrOf(sp: Spec): String
   ret match(sp)
     (builtin: SBuiltin) => _builtinStr(builtin.sbName)
     (named: SNamed) => specName(named.snName, named.snParams)
-    (tuple: STuple) => "(" + entries(tuple.stEntries) + ")"
+    (tuple: STuple) => $"({entries(tuple.stEntries)})"
     (combination: SCombination) => members(combination.scTypes)
-    (function: SCallable) => typeStr(function.scParams2) + ": " + typeStr(function.scResult)
+    (function: SCallable) => $"{typeStr(function.scParams2)}: {typeStr(function.scResult)}"
     (cls: SClass) => specName(cls.scName, cls.scParams)
     (generic: SGeneric) => bareOfUnique(generic.sgName)
     (enumeration: SEnum) => specName(level(enumeration), enumeration.seParams)
@@ -118,13 +118,11 @@ fun specName(name: String, params: List<Spec>): String
     ret fold(
         parts, "",
         (text, part) =>
-            part == "" ? text
-            : text == "" ? _builtinStr(beforeHash(part))
-            : text + ", " + _builtinStr(beforeHash(part)))
+            part == "" ? text : text == "" ? _builtinStr(beforeHash(part)) : $"{text}, {_builtinStr(beforeHash(part))}")
 
   let args = isEmpty(params) ? (generic < 0 ? "" : mangled(split(slice(bare, generic + 9, length(bare)), "_")))
-      : fold(params, "", (text, each) => text == "" ? _typeStrOf(each) : text + ", " + _typeStrOf(each))
-  ret args == "" ? written : written + "<" + args + ">"
+      : fold(params, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text}, {_typeStrOf(each)}")
+  ret args == "" ? written : $"{written}<{args}>"
 
 fun _builtinStr(name: String): String
   ret name == "bigint" ? "Int"

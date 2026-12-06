@@ -177,21 +177,21 @@ fun getPointerPaths(irType: CgType, path: String): List<String>
   fun fieldPaths(fields: List<CgField>): List<String>
     ret fold(
         fields, List<String>(),
-        (acc, field) => concat(acc, getPointerPaths(field.fieldType, path + "." + mangleName(field.fieldName))))
+        (acc, field) => concat(acc, getPointerPaths(field.fieldType, $"{path}.{mangleName(field.fieldName)}")))
 
   ret match(irType)
     (:CgInt|CgFloat|CgIntPtr|CgVoid) => List()
     (:CgDataPointer) => list1(path)
-    (:CgStr) => list1(path + ".head")
-    (:CgFuncPointer) => list1(path + ".o")
+    (:CgStr) => list1($"{path}.head")
+    (:CgFuncPointer) => list1($"{path}.o")
     (structType: CgStruct) => fieldPaths(structType.fields)
     (immediate: CgImmediateStruct) => fieldPaths(immediate.fields)
     (array: CgArray) => fold(
         range(0, array.arrLength), List<String>(),
-        (acc, index) => concat(acc, getPointerPaths(array.elemType, path + ".a[" + String(index) + "]")))
+        (acc, index) => concat(acc, getPointerPaths(array.elemType, $"{path}.a[{index}]")))
     # The value's own pointers, then the task: a result that completed
     # synchronously is live in `value`, and is traced from there.
-    (wrapper: CgTaskWrapper) => append(getPointerPaths(wrapper.inner, path + ".value"), path + ".task")
+    (wrapper: CgTaskWrapper) => append(getPointerPaths(wrapper.inner, $"{path}.value"), $"{path}.task")
 
 # The name of the first CgDataPointer field of a struct, or None.
 fun firstPointerField(irType: CgType): String|None
@@ -208,12 +208,12 @@ fun firstPointerField(irType: CgType): String|None
 # A C expression, true when a result of the type is a task.
 fun isTaskCheck(expression: String, irType: CgType): String
   ret match(irType)
-    (:CgDataPointer) => "PTR_IS_TASK(" + expression + ")"
-    (:CgFuncPointer) => "PTR_IS_TASK((" + expression + ").o)"
-    (:CgStr) => "PTR_IS_TASK((" + expression + ").head)"
-    (:CgTaskWrapper) => "(" + expression + ").task"
+    (:CgDataPointer) => $"PTR_IS_TASK({expression})"
+    (:CgFuncPointer) => $"PTR_IS_TASK(({expression}).o)"
+    (:CgStr) => $"PTR_IS_TASK(({expression}).head)"
+    (:CgTaskWrapper) => $"({expression}).task"
     (:CgType) => match(firstPointerField(irType))
-      (name: String) => "PTR_IS_TASK((" + expression + ")." + mangleName(name) + ")"
+      (name: String) => $"PTR_IS_TASK(({expression}).{mangleName(name)})"
       # Unreachable: Python raises ValueError.
       () => ""
 
@@ -231,15 +231,15 @@ fun _declare(irType: CgType, cache: TypeCache, fieldIndent: String): (text: Stri
     ret match(get(cache.names, _cacheKey(irType)))
       (name: String) => (text = name, cache = cache)
       () => _declareStruct(irType, cache, "    ")
-          |> (body) => "struct_anon_" + String(size(body.cache.names)) + "_t"
+          |> (body) => $"struct_anon_{size(body.cache.names)}_t"
           |> (name) => (
               text = name,
               cache = TypeCache(
                   put(body.cache.names, _cacheKey(irType), name),
-                  append(body.cache.typedefs, "typedef " + body.text + " " + name + ";\n")))
+                  append(body.cache.typedefs, $"typedef {body.text} {name};\n")))
 
   ret match(irType)
-    (integer: CgInt) => (text = "int" + String(integer.precision) + "_t", cache = cache)
+    (integer: CgInt) => (text = $"int{integer.precision}_t", cache = cache)
     (floatType: CgFloat) => (text = floatType.precision == 32 ? "float" : "double", cache = cache)
     (:CgIntPtr) => (text = "intptr_t", cache = cache)
     (:CgDataPointer) => (text = "object_t*", cache = cache)
@@ -247,16 +247,10 @@ fun _declare(irType: CgType, cache: TypeCache, fieldIndent: String): (text: Stri
     (:CgFuncPointer) => (text = "fun_t", cache = cache)
     (:CgVoid) => (text = "void", cache = cache)
     # An array is never cached: its body is written where it is used.
-    (array: CgArray) => _declare(array.elemType, cache, fieldIndent + "    ")
+    (array: CgArray) => _declare(array.elemType, cache, $"{fieldIndent}    ")
         |> (element) => (
-            text = "struct {\n"
-                + fieldIndent
-                + element.text
-                + " a["
-                + String(array.arrLength)
-                + "];\n"
-                + dedent4(fieldIndent)
-                + "}", cache = element.cache)
+            text = $"struct \{\n{fieldIndent}{element.text} a[{array.arrLength}];\n{dedent4(fieldIndent)}}",
+            cache = element.cache)
     (:CgImmediateStruct) => _declareStruct(irType, cache, "    ")
     (:CgStruct) => cached()
     (:CgTaskWrapper) => cached()
@@ -266,11 +260,10 @@ fun _declareStruct(irType: CgType, cache: TypeCache, fieldIndent: String): (text
   fun fieldsBody(fields: List<CgField>): (text: String, cache: TypeCache)
     let declared = fold(
         fields, (text = "", cache = cache),
-        (acc, field) => _declare(field.fieldType, acc.cache, fieldIndent + "    ")
+        (acc, field) => _declare(field.fieldType, acc.cache, $"{fieldIndent}    ")
             |> (member) => (
-                text = acc.text + "\n" + fieldIndent + member.text + " " + mangleName(field.fieldName) + ";",
-                cache = member.cache))
-    ret (text = "struct { " + declared.text + "\n" + dedent4(fieldIndent) + "}", cache = declared.cache)
+                text = $"{acc.text}\n{fieldIndent}{member.text} {mangleName(field.fieldName)};", cache = member.cache))
+    ret (text = $"struct \{ {declared.text}\n{dedent4(fieldIndent)}}", cache = declared.cache)
 
   ret match(irType)
     (structType: CgStruct) => fieldsBody(structType.fields)
@@ -278,14 +271,8 @@ fun _declareStruct(irType: CgType, cache: TypeCache, fieldIndent: String): (text
     # Unlike a struct, the wrapper passes its own indent to the value's type.
     (wrapper: CgTaskWrapper) => _declare(wrapper.inner, cache, fieldIndent)
         |> (value) => (
-            text = "struct {\n"
-                + fieldIndent
-                + value.text
-                + " value;\n"
-                + fieldIndent
-                + "object_t* task;\n"
-                + dedent4(fieldIndent)
-                + "}", cache = value.cache)
+            text = $"struct \{\n{fieldIndent}{value.text} value;\n{fieldIndent}object_t* task;\n{dedent4(fieldIndent)}}",
+            cache = value.cache)
     # Unreachable: only these have a struct body.
     (:CgType) => (text = "", cache = cache)
 
@@ -293,23 +280,20 @@ fun _declareStruct(irType: CgType, cache: TypeCache, fieldIndent: String): (text
 # length-prefixed, so no name can be read as structure.
 fun _cacheKey(irType: CgType): String
   fun fieldsKey(fields: List<CgField>): String
-    ret join(
-        map(
-            fields,
-            (field) => String(length(field.fieldName)) + ":" + field.fieldName + "=" + _cacheKey(field.fieldType)), ",")
+    ret join(map(fields, (field) => $"{length(field.fieldName)}:{field.fieldName}={_cacheKey(field.fieldType)}"), ",")
 
   ret match(irType)
-    (integer: CgInt) => "i" + String(integer.precision)
-    (floatType: CgFloat) => "f" + String(floatType.precision)
+    (integer: CgInt) => $"i{integer.precision}"
+    (floatType: CgFloat) => $"f{floatType.precision}"
     (:CgIntPtr) => "ip"
     (:CgDataPointer) => "p"
     (:CgStr) => "s"
     (:CgFuncPointer) => "fn"
     (:CgVoid) => "v"
-    (structType: CgStruct) => "S{" + fieldsKey(structType.fields) + "}"
-    (immediate: CgImmediateStruct) => "I{" + fieldsKey(immediate.fields) + "}"
-    (array: CgArray) => "A" + String(array.arrLength) + "(" + _cacheKey(array.elemType) + ")"
-    (wrapper: CgTaskWrapper) => "T(" + _cacheKey(wrapper.inner) + ")"
+    (structType: CgStruct) => $"S\{{fieldsKey(structType.fields)}}"
+    (immediate: CgImmediateStruct) => $"I\{{fieldsKey(immediate.fields)}}"
+    (array: CgArray) => $"A{array.arrLength}({_cacheKey(array.elemType)})"
+    (wrapper: CgTaskWrapper) => $"T({_cacheKey(wrapper.inner)})"
 
 
 # ── Initialisation ───────────────────────────────────────────────────────────
@@ -339,21 +323,20 @@ fun _initialise(irType: CgType, data: CgLit, fieldIndent: String, cache: TypeCac
     fun member(acc: (text: String, cache: TypeCache, first: Bool),
         field: CgField): (text: String, cache: TypeCache, first: Bool)
       ret match(get(entries, field.fieldName))
-        (value: CgLit) => _initialise(field.fieldType, value, fieldIndent + "    ", acc.cache)
-            |> (initialised) => "\n" + fieldIndent + "    ." + mangleName(field.fieldName) + " = " + initialised.text
-            |> (piece) => (text = acc.first ? piece : acc.text + "," + piece, cache = initialised.cache, first = false)
+        (value: CgLit) => _initialise(field.fieldType, value, $"{fieldIndent}    ", acc.cache)
+            |> (initialised) => $"\n{fieldIndent}    .{mangleName(field.fieldName)} = {initialised.text}"
+            |> (piece) => (text = acc.first ? piece : $"{acc.text},{piece}", cache = initialised.cache, first = false)
         () => acc
 
     let initialised = fold(fields, (text = "", cache = cache, first = true), member)
-    ret (text = "{ " + initialised.text + " \n" + fieldIndent + "}", cache = initialised.cache)
+    ret (text = $"\{ {initialised.text} \n{fieldIndent}}", cache = initialised.cache)
 
   ret match(irType)
     (integer: CgInt) => (text = _initialiseInt(integer.precision, data), cache = cache)
     (floatType: CgFloat) => (text = _initialiseFloat(floatType.precision, data), cache = cache)
     (:CgFuncPointer) => match(data)
-      (function: CgLitFun) => (
-          text = "(fun_t){ .f = " + function.f + ", .o = " + _orNull(function.o) + " }", cache = cache)
-      (text: CgLitStr) => (text = "(fun_t){ .f = " + text.value + ", .o = NULL }", cache = cache)
+      (function: CgLitFun) => (text = $"(fun_t)\{ .f = {function.f}, .o = {_orNull(function.o)} }", cache = cache)
+      (text: CgLitStr) => (text = $"(fun_t)\{ .f = {text.value}, .o = NULL }", cache = cache)
       # Unreachable.
       (:CgLit) => (text = "(fun_t){ .f = , .o = NULL }", cache = cache)
     (structType: CgStruct) => fieldsInitialiser(structType.fields)
@@ -368,18 +351,17 @@ fun _initialiseInt(precision: Int, data: CgLit): String
   let suffix = precision == 64 ? "LL" : ""
   let halfSpan = 1 << precision - 1
   ret match(data)
-    (integer: CgLitInt) if integer.value == 0 - halfSpan =>
-        "((int" + String(precision) + "_t)(-" + String(halfSpan - 1) + suffix + " - 1))"
-    (integer: CgLitInt) => "((int" + String(precision) + "_t)" + String(integer.value) + suffix + ")"
+    (integer: CgLitInt) if integer.value == 0 - halfSpan => $"((int{precision}_t)(-{halfSpan - 1}{suffix} - 1))"
+    (integer: CgLitInt) => $"((int{precision}_t){integer.value}{suffix})"
     # Unreachable: Python raises ValueError.
-    (:CgLit) => "((int" + String(precision) + "_t)0)"
+    (:CgLit) => $"((int{precision}_t)0)"
 
 fun _initialiseFloat(precision: Int, data: CgLit): String
   let value = match(data)
     (number: CgLitFloat) => number.value
     (integer: CgLitInt) => Float(integer.value)
     (:CgLit) => 0.0
-  ret precision == 32 ? "((float)" + floatRepr(value) + "f)" : "((double)" + floatRepr(value) + ")"
+  ret precision == 32 ? $"((float){floatRepr(value)}f)" : $"((double){floatRepr(value)})"
 
 fun _initialiseArray(array: CgArray, data: CgLit, fieldIndent: String,
     cache: TypeCache): (text: String, cache: TypeCache)
@@ -388,11 +370,11 @@ fun _initialiseArray(array: CgArray, data: CgLit, fieldIndent: String,
     (:CgLit) => List<CgLit>()
   let initialised = fold(
       items, (text = "", cache = cache, index = 0),
-      (acc, item) => _initialise(array.elemType, item, fieldIndent + "    ", acc.cache)
-          |> (element) => "\n" + fieldIndent + ".a[" + String(acc.index) + "] = " + element.text
+      (acc, item) => _initialise(array.elemType, item, $"{fieldIndent}    ", acc.cache)
+          |> (element) => $"\n{fieldIndent}.a[{acc.index}] = {element.text}"
           |> (piece) => (
-              text = acc.index == 0 ? piece : acc.text + "," + piece, cache = element.cache, index = acc.index + 1))
-  ret (text = "{ " + initialised.text + " \n" + dedent4(fieldIndent) + "}", cache = initialised.cache)
+              text = acc.index == 0 ? piece : $"{acc.text},{piece}", cache = element.cache, index = acc.index + 1))
+  ret (text = $"\{ {initialised.text} \n{dedent4(fieldIndent)}}", cache = initialised.cache)
 
 fun _orNull(object: String|None): String
   ret match(object)
@@ -404,7 +386,7 @@ fun _orNull(object: String|None): String
 # value; the two compilers must agree on the bytes.
 fun floatRepr(value: Float): String
   let text = String(value)
-  ret contains(text, ".") || contains(text, "e") || contains(text, "n") ? text : text + ".0"
+  ret contains(text, ".") || contains(text, "e") || contains(text, "n") ? text : $"{text}.0"
 
 
 # ── Literals ─────────────────────────────────────────────────────────────────
@@ -422,11 +404,11 @@ fun strLiteral(value: String): String
     if byte >= 32i32 && byte < 127i32
       ret asciiToString(byte)
     let code = Int(byte)
-    ret "\\" + String(code / 64) + String(code / 8 % 8) + String(code % 8)
+    ret $"\\{code / 64}{code / 8 % 8}{code % 8}"
 
   let form = length(value) <= 15 ? "STR16_SHORT" : "STR16_LONG"
   let bytes = fold(range(0, length(value)), "", (acc, index) => acc + escaped(byteAt(value, index)))
-  ret form + "(\"" + bytes + "\")"
+  ret $"{form}(\"{bytes}\")"
 
 # integer_t.sign is 0 (positive) or 1 (negative): the heap form stores it as
 # is, and the tagged form only tests it for truth. The 32-bit words go low
@@ -439,10 +421,8 @@ fun bigintLiteral(value: Int): String
   fun [tail] groups(rest: List<Int>, count: Int, acc: List<String>): (count: Int, groups: List<String>)
     ret match(head(rest))
       (low: Int) => match(head(dropOne(rest)))
-        (high: Int) => groups(
-            dropOne(dropOne(rest)), count + 2,
-            append(acc, "INTEGER_LITERAL_N_2(" + String(low) + ", " + String(high) + ")"))
-        () => (count = count + 1, groups = append(acc, "INTEGER_LITERAL_N_1(" + String(low) + ")"))
+        (high: Int) => groups(dropOne(dropOne(rest)), count + 2, append(acc, $"INTEGER_LITERAL_N_2({low}, {high})"))
+        () => (count = count + 1, groups = append(acc, $"INTEGER_LITERAL_N_1({low})"))
       () => (count = count, groups = acc)
 
   let sign = value < 0 ? 1 : 0
@@ -451,15 +431,9 @@ fun bigintLiteral(value: Int): String
   ret match(head(array))
     (low: Int) => match(head(dropOne(array)))
       (high: Int) =>
-          grouped.count == 2 ? "INTEGER_LITERAL_2(" + String(sign) + ", " + String(low) + ", " + String(high) + ")"
-          : "INTEGER_LITERAL_N("
-              + String(sign)
-              + ", "
-              + String(grouped.count)
-              + ", "
-              + join(grouped.groups, " INTEGER_LITERAL_SEP ")
-              + ")"
-      () => "INTEGER_LITERAL_1(" + String(sign) + ", " + String(low) + ")"
+          grouped.count == 2 ? $"INTEGER_LITERAL_2({sign}, {low}, {high})"
+          : $"INTEGER_LITERAL_N({sign}, {grouped.count}, {join(grouped.groups, " INTEGER_LITERAL_SEP ")})"
+      () => $"INTEGER_LITERAL_1({sign}, {low})"
     () => "INTEGER_LITERAL_1(0, 0)"
 
 
@@ -648,7 +622,7 @@ fun _slotFields(slotTypes: List<CgType>): List<CgField>
   ret fold(
       slotTypes, (fields = List<CgField>(), index = 0),
       (acc, slotType) => (
-          fields = append(acc.fields, CgField("$s" + String(acc.index), slotType)), index = acc.index + 1)).fields
+          fields = append(acc.fields, CgField($"$s{acc.index}", slotType)), index = acc.index + 1)).fields
 
 # The tag must hold the largest value STORED: a flat enum stores positional
 # indices (< variants), but a tagged combination stores GLOBAL

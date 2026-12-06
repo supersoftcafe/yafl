@@ -33,7 +33,7 @@ fun attrErrs(attrs: List<PAttr>, known: (:String): Bool, lr: PLine, kind: String
   ret fold(
       attrs, noErrs(),
       (errs, attr) =>
-          known(attr.attrName) ? errs : add(errs, PErr(lr, "unknown attribute [" + attr.attrName + "] on " + kind)))
+          known(attr.attrName) ? errs : add(errs, PErr(lr, $"unknown attribute [{attr.attrName}] on {kind}")))
 
 fun attrValueOf(attrs: List<PAttr>, name: String): PExpr|None
   ret match(firstWhere(attrs, (attr) => attr.attrName == name))
@@ -109,15 +109,15 @@ fun isCapacityField(statement: PStmt): Bool
 # the form, for the message), or the error (control.py written_field). Only a
 # field of a class-typed subject can be written.
 fun writtenField(dot: PeDot, what: String, r: Resolver): PsClass|String
-  let notAField = what + " assigns a field of a class instance"
+  let notAField = $"{what} assigns a field of a class instance"
 
   fun named(declared: PsClass, datas: List<Found>): PsClass|String
     if isEmpty(datas)
-      ret "Could not find a field named " + dot.member
+      ret $"Could not find a field named {dot.member}"
     if sizeAtLeast(datas, 2)
-      ret "Ambiguous reference to field named " + dot.member
+      ret $"Ambiguous reference to field named {dot.member}"
     ret match(head(datas))
-      (:Found(fStmt = :PsFun)) => "'" + dot.member + "' is a method, not a field"
+      (:Found(fStmt = :PsFun)) => $"'{dot.member}' is a method, not a field"
       () => declared
 
   ret match(exprType(dot.base, r))
@@ -132,11 +132,7 @@ fun lateWriteErrors(lr: PLine, cls: PsClass, what: String): Set<PErr>
   ret hasAttr(cls.cAttrs, "pinnable") || hasAttr(cls.cAttrs, "mutable") ? noErrs()
       : oneErr(
           lr,
-          what
-              + " writes a field after construction, so it needs a [pinnable] or "
-              + "[mutable] class; '"
-              + bareOfUnique(cls.cName)
-              + "' is neither")
+          $"{what} writes a field after construction, so it needs a [pinnable] or [mutable] class; '{bareOfUnique(cls.cName)}' is neither")
 
 fun isUnitType(sp: Spec): Bool
   ret match(sp)
@@ -173,9 +169,7 @@ fun redeclaredFieldErrs(node: PsEnum, above: Dict<String, String>, errs: Set<PEr
       (binding: PsLet) => match(get(above, simpleName(binding.lName)))
         (level: String) => add(
             acc,
-            PErr(
-                binding.psLine,
-                "Field '" + bareOfUnique(binding.lName) + "' is already declared on " + bareOfUnique(level)))
+            PErr(binding.psLine, $"Field '{bareOfUnique(binding.lName)}' is already declared on {bareOfUnique(level)}"))
         () => acc
       () => acc
 

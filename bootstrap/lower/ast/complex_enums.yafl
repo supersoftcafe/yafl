@@ -116,7 +116,7 @@ fun _collectReachableRoots(spec: Spec|None, acc: _Reached, nameToRoot: Dict<Stri
 
   fun named(reference: SNamed): _Reached
     fun suffixed(matches: Set<String>, known: String): Set<String>
-      ret endsWith(known, "::" + reference.snName) || endsWith(reference.snName, "::" + known)
+      ret endsWith(known, $"::{reference.snName}") || endsWith(reference.snName, $"::{known}")
           ? add(matches, get(nameToRoot, known) ?? known)
           : matches
 
@@ -139,11 +139,7 @@ fun _collectReachableRoots(spec: Spec|None, acc: _Reached, nameToRoot: Dict<Stri
     () => acc
 
 fun _ambiguity(name: String, matches: Set<String>): String
-  ret "ambiguous enum reference '"
-      + name
-      + "' — matches "
-      + join(map(sort(matches), (one) => "'" + one + "'"), ", ")
-      + "; qualify it"
+  ret $"ambiguous enum reference '{name}' — matches {join(map(sort(matches), (one) => "'" + one + "'"), ", ")}; qualify it"
 
 
 # ══ cycle breakers ══════════════════════════════════════════════════════════
@@ -313,7 +309,7 @@ class [final] _Sizing(poolMemo: Dict<String, _Prims>, boxed: Set<String>)
 # The runtime dispatch kind IF the member is one tagged pointer word, else "".
 fun _pointerKind(boxing: _Boxing, spec: Spec|None): String
   fun enumKind(root: String): String
-    ret contains(boxing.breakers, root) ? "enum:" + root : ""
+    ret contains(boxing.breakers, root) ? $"enum:{root}" : ""
 
   ret match(spec)
     (tuple: STuple) if isEmpty(tuple.stEntries) => "unit"
@@ -324,9 +320,9 @@ fun _pointerKind(boxing: _Boxing, spec: Spec|None): String
     (:SCallable) => "fun"
     (:SBuiltin(sbName = *"bigint")) => "int"
     (:SBuiltin(sbName = *"str")) => "str"
-    (builtin: SBuiltin) if _isScalar(builtin.sbName) => "scalar:" + builtin.sbName
+    (builtin: SBuiltin) if _isScalar(builtin.sbName) => $"scalar:{builtin.sbName}"
     (declaration: SClass) =>
-        contains(boxing.foreignClasses, declaration.scName) ? "foreign" : "class:" + declaration.scName
+        contains(boxing.foreignClasses, declaration.scName) ? "foreign" : $"class:{declaration.scName}"
     (enumeration: SEnum) => enumKind(enumeration.seRoot)
     # Unresolved: conservatively not.
     (reference: SNamed) => (get(boxing.nameToRoot, reference.snName) ?> (root: String) => enumKind(root)) ?? ""

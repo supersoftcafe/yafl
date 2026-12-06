@@ -25,7 +25,7 @@ let _unitChunkBytes = 256 * 1024
 let _diagnostics = concat(
     List("-Wunused-variable", "-Wunused-but-set-variable", "-Wunused-parameter"),
     List("-Wunused-const-variable", "-Wmissing-braces"))
-    |> (warnings) => map(warnings, (warning) => "#pragma GCC diagnostic ignored \"" + warning + "\"")
+    |> (warnings) => map(warnings, (warning) => $"#pragma GCC diagnostic ignored \"{warning}\"")
     |> (lines) => join(lines, "\n")
 
 # The C text as a flat list of modest parts, in order: the caller streams them
@@ -36,7 +36,7 @@ let _diagnostics = concat(
 fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: List<String>, errors: List<String>)
   # A chunk of function bodies, in the units that compile it.
   fun guarded(acc: (parts: List<String>, index: Int), chunk: List<String>): (parts: List<String>, index: Int)
-    let opening = "\n\n#if !defined(YAFL_UNITS) || " + String(acc.index) + " % YAFL_UNITS == YAFL_UNIT\n"
+    let opening = $"\n\n#if !defined(YAFL_UNITS) || {acc.index} % YAFL_UNITS == YAFL_UNIT\n"
     ret (parts = append(append(append(acc.parts, opening), join(chunk, "\n")), "\n#endif"), index = acc.index + 1)
 
   let entryErrors = _entryPointErrors(app)
@@ -70,7 +70,7 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: Li
       concat(
           concat(
               List(
-                  map(headers, (header) => "#include <" + header + ">"), list1(_diagnostics),
+                  map(headers, (header) => $"#include <{header}>"), list1(_diagnostics),
                   list1(_genFunctionIds(lookups.methodIds))),
               List(sections.cache.typedefs, sections.typedefs, sections.forwards)),
           List(list1("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), List<String>(), sections.variables)),
@@ -114,14 +114,8 @@ fun _genFunctionIds(methodIds: Dict<String, Int>): String
     ret ""
   let entries = sort(keys(methodIds))
       |> (names) => map(
-          names,
-          (name) =>
-              "\n    __FUNCTION_ID__"
-              + mangleName(name)
-              + " = rotate_function_id("
-              + String(get(methodIds, name) ?? 0)
-              + ")")
-  ret "enum {" + join(entries, ",") + "\n};\n"
+          names, (name) => $"\n    __FUNCTION_ID__{mangleName(name)} = rotate_function_id({get(methodIds, name) ?? 0})")
+  ret $"enum \{{join(entries, ",")}\n};\n"
 
 
 # ── The sections ─────────────────────────────────────────────────────────────
@@ -163,19 +157,16 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
           |> (index) => (
               rows = put(
                   acc.rows, index,
-                  "{ .i = __FUNCTION_ID__"
-                      + mangleName(slot.slotVirtualName)
-                      + ", .f = (void*)&"
-                      + mangleName(slot.slotGlobalName)
-                      + " }"), count = max(acc.count, index + 1)))
+                  $"\{ .i = __FUNCTION_ID__{mangleName(slot.slotVirtualName)}, .f = (void*)&{mangleName(slot.slotGlobalName)} }"),
+              count = max(acc.count, index + 1)))
   # The last entry must be the empty catch-all.
   let count = contains(placed.rows, placed.count - 1) ? placed.count + 1 : placed.count
   let vtable = range(0, count)
       |> (indices) => map(
           indices,
-          (index) => "\n        " + (get(placed.rows, index) ?? "{ .i = -1, .f = (void*)&abort_on_vtable_lookup }"))
+          (index) => $"\n        {get(placed.rows, index) ?? "{ .i = -1, .f = (void*)&abort_on_vtable_lookup }"}")
       |> (rows) => join(rows, ",")
-  let implements = map(object.objExtends, (parent) => "obj_" + mangleName(parent))
+  let implements = map(object.objExtends, (parent) => $"obj_{mangleName(parent)}")
   let mangled = mangleName(object.objName)
   let comment = commentLine(object)
   let typedef = declare(object.objFields, sections.cache)
@@ -185,24 +176,12 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
   # static window array next to the vtable; window 0 duplicates the inline
   # word.
   let windows = getPointerMaskWindowCount(object)
-  let masksName = "pmasks_" + mangled
+  let masksName = $"pmasks_{mangled}"
   let masks = windows > 1
       ? (
           variables = list1(
-              comment
-                  + "static const ptr_mask_t "
-                  + masksName
-                  + "["
-                  + String(windows)
-                  + "] = {\n    "
-                  + join(map(range(0, windows), (window) => getPointerMaskWindow(object, window)), ",\n    ")
-                  + "\n};\n"),
-          init = "    .object_pointer_masks = "
-              + masksName
-              + ",\n"
-              + "    .object_pointer_mask_words = "
-              + String(windows)
-              + ",\n")
+              $"{comment}static const ptr_mask_t {masksName}[{windows}] = \{\n    {join(map(range(0, windows), (window) => getPointerMaskWindow(object, window)), ",\n    ")}\n};\n"),
+          init = $"    .object_pointer_masks = {masksName},\n    .object_pointer_mask_words = {windows},\n")
       : (variables = List<String>(), init = "")
   let declaration = comment
       + "vtable_t* const obj_"
@@ -252,8 +231,8 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
       + "};\n"
   ret with sections(
       cache = arrayPointerMask.cache,
-      typedefs = append(sections.typedefs, comment + "typedef " + typedef.text + " ALIGNED " + mangled + "_t;\n"),
-      forwards = append(sections.forwards, comment + "extern vtable_t* const obj_" + mangled + ";\n"),
+      typedefs = append(sections.typedefs, $"{comment}typedef {typedef.text} ALIGNED {mangled}_t;\n"),
+      forwards = append(sections.forwards, $"{comment}extern vtable_t* const obj_{mangled};\n"),
       variables = append(concat(sections.variables, masks.variables), declaration))
 
 fun [tail] _freeSlot(rows: Dict<Int, String>, index: Int): Int
@@ -305,7 +284,7 @@ fun _globalRoots(global: CgGlobal, app: CgApp): List<String>
     ret match(appObject(app, objectName))
       (owner: CgObject) => structFieldsOrEmpty(owner.objFields)
           |> (fields) =>
-              sizeAtLeast(fields, 2) ? getPointerPaths(CgStruct(dropOne(fields)), toCName(global) + "_data") : List()
+              sizeAtLeast(fields, 2) ? getPointerPaths(CgStruct(dropOne(fields)), $"{toCName(global)}_data") : List()
       () => List()
 
   ret match(global.globalObjectName)
@@ -319,14 +298,8 @@ fun _globalRoots(global: CgGlobal, app: CgApp): List<String>
 # Each `&<path>` is cast to `(object_t**)`, so paths into fun_t's `.o`
 # (a `void*`) fit the declare signature too.
 fun _declareRoots(roots: List<String>): String
-  let declarations = join(map(roots, (root) => "declare((object_t**)&" + root + ")"), ";\n    ")
-  ret "static roots_declaration_func_t _previous_declare_roots;\n"
-      + "static void _declare_roots(void(*declare)(object_t**)) {\n"
-      + "    _previous_declare_roots(declare);\n"
-      + "    "
-      + declarations
-      + ";\n"
-      + "}\n"
+  let declarations = join(map(roots, (root) => $"declare((object_t**)&{root})"), ";\n    ")
+  ret $"static roots_declaration_func_t _previous_declare_roots;\nstatic void _declare_roots(void(*declare)(object_t**)) \{\n    _previous_declare_roots(declare);\n    {declarations};\n}\n"
 
 # --profile: init BEFORE thread_start, so the profiler precedes every worker
 # registration and every instrumented call.
@@ -345,17 +318,11 @@ fun _declareMain(profile: Bool, profiled: Int): String
 fun _genProfTable(functions: List<CgFunction>, profiled: Int): String
   fun cString(text: String): String
     let escaped = join(split(text, "\\"), "\\\\") |> (t) => join(split(t, "\""), "\\\"")
-    ret "\"" + escaped + "\""
+    ret $"\"{escaped}\""
 
   let rows = filter(functions, (function) => function.fnForeignSymbol is None)
       |> (profiledFunctions) => map(
           profiledFunctions,
           (function) =>
-              "    { "
-              + cString(function.fnName)
-              + ", "
-              + cString(function.fnSourceFile)
-              + ", "
-              + String(function.fnSourceLine)
-              + " }")
-  ret "static const yafl_prof_fn_t yafl_prof_fns[" + String(profiled) + "] = {\n" + join(rows, ",\n") + "\n};\n"
+              $"    \{ {cString(function.fnName)}, {cString(function.fnSourceFile)}, {function.fnSourceLine} }")
+  ret $"static const yafl_prof_fn_t yafl_prof_fns[{profiled}] = \{\n{join(rows, ",\n")}\n};\n"

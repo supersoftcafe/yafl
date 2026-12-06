@@ -47,7 +47,7 @@ fun formatSource(src: String, filename: String): String|PFail
     (f: PFail) => f
     (p: ParsedSource) => _printFile(p.srcStmts)
         |> (d) => placeComments(d, p.srcComments, blankLinesOf(src))
-        |> (d) => render(d, _lineWidth()) + "\n"
+        |> (d) => $"{render(d, _lineWidth())}\n"
 
 
 # ── the file ─────────────────────────────────────────────────────────────────
@@ -123,7 +123,7 @@ fun _importGroup(paths: List<String>, lr: PLine, first: Bool, blanks: Int): List
       paths, (parts = List<Doc>(), lead = first, blanks = blanks),
       (acc, p) => (
           parts = concat(
-              acc.parts, List(anchorTop(lr, acc.blanks), acc.lead ? nothing() : hardLine(), text("import " + p))),
+              acc.parts, List(anchorTop(lr, acc.blanks), acc.lead ? nothing() : hardLine(), text($"import {p}"))),
           lead = false, blanks = 0)).parts
 
 fun _importPath(st: PStmt): String
@@ -151,8 +151,8 @@ fun _printStmt(st: PStmt): Doc
         text("typealias "), _attrsDoc(ta.taAttrs), text(bareOf(ta.taName)), _gensDoc(ta.taGens), text(": "),
         _specDoc(ta.taType))
     (ti: PsTraitInstance) => _printInstance(ti)
-    (i: PsImport) => text("import " + i.importPath)
-    (n: PsNamespace) => text("namespace " + n.nsPath)
+    (i: PsImport) => text($"import {i.importPath}")
+    (n: PsNamespace) => text($"namespace {n.nsPath}")
     (r: PsRet) => cat(text("ret "), _exprDoc(r.retValue))
     (a: PsAction) => _exprDoc(a.action)
     (fa: PsFieldAssign) => cat(_exprDoc(fa.faTarget), text(" := "), _exprDoc(fa.faValue))
@@ -239,7 +239,7 @@ fun _printClass(c: PsClass): Doc
 
 fun _printEnum(e: PsEnum, kw: String): Doc
   let params = e.eHasParams ? _paramsDoc(e.eParams) : nothing()
-  let sig = group(cat(text(kw + " "), _attrsDoc(e.eAttrs), text(bareOf(e.eName)), _gensDoc(e.eGens), params))
+  let sig = group(cat(text($"{kw} "), _attrsDoc(e.eAttrs), text(bareOf(e.eName)), _gensDoc(e.eGens), params))
   ret cat(sig, _membersDoc(e.eVariants))
 
 fun _printInstance(ti: PsTraitInstance): Doc
@@ -300,7 +300,7 @@ fun _targetDoc(st: PStmt): Doc
 
 fun _letTypeDoc(l: PsLet): Doc
   ret match(l.lType)
-    (af: SArrayField) => cat(text(": "), _specDoc(af.safElem), text("[" + af.safLenField + "]"))
+    (af: SArrayField) => cat(text(": "), _specDoc(af.safElem), text($"[{af.safLenField}]"))
     (sp: Spec) => cat(text(": "), _specDoc(sp))
     () => nothing()
 
@@ -310,7 +310,7 @@ fun _attrsDoc(as2: List<PAttr>): Doc
 fun _attrDoc(a: PAttr): Doc
   ret match(a.attrValue)
     (t2: PeTuple) => cat(text(a.attrName), _argsDoc(t2))
-    (v: PExpr) => cat(text(a.attrName + " = "), _exprDoc(v))
+    (v: PExpr) => cat(text($"{a.attrName} = "), _exprDoc(v))
     () => text(a.attrName)
 
 fun _gensDoc(gs: List<PGen>): Doc
@@ -322,7 +322,7 @@ fun _gensDoc(gs: List<PGen>): Doc
 
 fun _specDoc(sp: Spec): Doc
   ret match(sp)
-    (b: SBuiltin) => text("__builtin_type__<" + b.sbName + ">")
+    (b: SBuiltin) => text($"__builtin_type__<{b.sbName}>")
     (n: SNamed) => cat(text(n.snName), _typeArgsDoc(n.snParams))
     (c: SClass) => cat(text(bareOf(c.scName)), _typeArgsDoc(c.scParams))
     (g: SGeneric) => text(bareOf(g.sgName))
@@ -614,7 +614,7 @@ fun _lastStageDocs(s: Stage): List<Doc>
     () => List(_stageDoc(s, _operandDoc(s.stFn, _pIs(), false)))
 
 fun _stageDoc(s: Stage, fn: Doc): Doc
-  ret cat(anchorBreak(expressionStart(s.stFn)), line(), text(s.stOp + " "), fn)
+  ret cat(anchorBreak(expressionStart(s.stFn)), line(), text($"{s.stOp} "), fn)
 
 
 # ── shapes to documents ──────────────────────────────────────────────────────
@@ -675,7 +675,7 @@ fun _binaryDoc(b: ShBinary, ownNest: Bool): Doc
       zipMap(
           run.links, _indices(run.links),
           (lk, i) => cat(
-              anchorBreak(expressionStart(lk.lkOperand)), line(), text(lk.lkOp + " "),
+              anchorBreak(expressionStart(lk.lkOperand)), line(), text($"{lk.lkOp} "),
               _operandDoc(lk.lkOperand, b.bPrec + 1, i < n - 1))))
   ret group(cat(_operandDoc(run.first, b.bPrec, true), ownNest ? nest(4, rest) : rest))
 
@@ -744,17 +744,17 @@ fun _otherDoc(x: PExpr): Doc
     (f: PeFloat) => text(f.pefSpelling == "" ? f.floatText : f.pefSpelling)
     (b: PeBool) => text(b.boolValue ? "true" : "false")
     (s2: PeStr) => text(s2.pesSpelling == "" ? _quoted(s2.strValue) : s2.pesSpelling)
-    (r: PeRegex) => text("re\"" + r.pattern + "\"")
+    (r: PeRegex) => text($"re\"{r.pattern}\"")
     (ng: PeNothing) => nothing()
     (n: PeName) => cat(text(n.refName), _typeArgsDoc(n.refTypeParams))
-    (d: PeDot) => cat(_operandDoc(d.base, _pPostfix(), true), text("." + d.member))
+    (d: PeDot) => cat(_operandDoc(d.base, _pPostfix(), true), text($".{d.member}"))
     (c: PeCall) => cat(_operandDoc(c.function, _pPostfix(), true), _argsDoc(c.parameter))
     (tu: PeTuple) => _argsDoc(x)
     (lm: PeLambda) => cat(_paramsRetDoc(lm.lamParams, lm.lamRet), _arrowDoc(lm.lamBody))
     (bk: PeBlock) => _bodyDoc(bk)
     (m: PeMatch) => _matchDoc(m)
     (bo: PeBuiltinOp) => cat(
-        text("__builtin_op__<" + _builtinTypeText(bo.opType) + ">"), _argsDoc(_prependArg(bo.opName, bo.opParams)))
+        text($"__builtin_op__<{_builtinTypeText(bo.opType)}>"), _argsDoc(_prependArg(bo.opName, bo.opParams)))
     (ps: PePinSet) => cat(
         text("__builtin_pin_set__"),
         _listDoc("(", List(_exprDoc(ps.psSubject), _exprDoc(ps.psTarget), _exprDoc(ps.psValue)), ")"))
@@ -775,7 +775,7 @@ fun _otherDoc(x: PExpr): Doc
     (lz: PeLazy) => nothing()
 
 fun _intSuffix(precision: Int): String
-  ret precision == 0 ? "" : "i" + String(precision)
+  ret precision == 0 ? "" : $"i{precision}"
 
 fun _builtinTypeText(sp: Spec): String
   ret match(sp)
@@ -858,7 +858,7 @@ fun _fieldsDoc(fs: List<PField>): Doc
   ret _listDoc("(", map(fs, _fieldDoc), ")")
 
 fun _fieldDoc(f: PField): Doc
-  ret f.fieldName == "" ? _patternDoc(f.fieldPattern) : cat(text(f.fieldName + " = "), _patternDoc(f.fieldPattern))
+  ret f.fieldName == "" ? _patternDoc(f.fieldPattern) : cat(text($"{f.fieldName} = "), _patternDoc(f.fieldPattern))
 
 # A binding and its type: `x: T`, or `:T` when it binds nothing.
 fun _binderDoc(name: String, ty: Spec|None): Doc
@@ -879,7 +879,7 @@ fun _argsDoc(x: PExpr): Doc
 
 fun _entryDoc(e: PTupEnt): Doc
   let v = _exprDoc(e.tupValue)
-  let body = e.tupSpread ? cat(text("*"), v) : e.tupName == "" ? v : cat(text(e.tupName + " = "), v)
+  let body = e.tupSpread ? cat(text("*"), v) : e.tupName == "" ? v : cat(text($"{e.tupName} = "), v)
   ret anchored(expressionStart(e.tupValue), body)
 
 # `open items close`: flat when it fits, else broken after `open` with the
@@ -914,16 +914,16 @@ fun _count<T>(xs: List<T>): Int
 # string stays on its line), each slot's expression in its shortest spelling
 # — rendered without a width limit — and its spec after `, `.
 fun _interpText(ip: PeInterp): String
-  ret "$\"" + join(map(ip.interpParts, _interpPartText), "") + "\""
+  ret $"$\"{join(map(ip.interpParts, _interpPartText), "")}\""
 
 fun _interpPartText(part: PInterpPart): String
   ret match(part)
     (t2: PipText) => _escapeBraces(_escapeBody(t2.ipText), false)
-    (sl: PipSlot) => "{" + render(_exprDoc(sl.ipExpr), 1000000) + _slotSpecText(sl.ipSpec) + "}"
+    (sl: PipSlot) => $"\{{render(_exprDoc(sl.ipExpr), 1000000)}{_slotSpecText(sl.ipSpec)}}"
 
 fun _slotSpecText(spec: String|None): String
   ret match(spec)
-    (sp: String) => ", " + _escapeBraces(_escapeBody(sp), true)
+    (sp: String) => $", {_escapeBraces(_escapeBody(sp), true)}"
     () => ""
 
 fun _escapeBody(s: String): String
@@ -942,4 +942,4 @@ fun _escapeBraces(s: String, closing: Bool): String
 
 fun _quoted(s: String): String
   let escaped = s |> (t) => _swap(t, "\\", "\\\\") |> (t) => _swap(t, "\"", "\\\"")
-  ret "\"" + escaped + "\""
+  ret $"\"{escaped}\""

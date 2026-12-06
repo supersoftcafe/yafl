@@ -75,7 +75,7 @@ fun checkCall(c: PeCall, r: Resolver): Set<PErr>
   fun notCallable(ptype: Spec, ft: String): PErr
     ret match(c.function)
       (nm: PeName) => _namedCallError(c, nm, ptype, r)
-      (o: PExpr) => PErr(c.peLine, "the value being called is not a function (its type is " + ft + ")")
+      (o: PExpr) => PErr(c.peLine, $"the value being called is not a function (its type is {ft})")
 
   # The callee didn't resolve to a single callable that takes these arguments.
   fun shapeErrs(ptype: Spec): Set<PErr>
@@ -136,10 +136,10 @@ fun shapeKnown(expected: Spec|None): Bool
 fun noMatchErrs(line: PLine, name: String, expected: Spec|None, cands: List<Found>): Set<PErr>
   ret match(expected)
     (c: SCallable) => add(noErrs(), _noOverloadError(line, name, c, map(cands, candidateSignature)))
-    (o) => oneErr(line, "Failed to resolve " + name)
+    (o) => oneErr(line, $"Failed to resolve {name}")
 
 fun _backTicked(raw: String): String
-  ret startsWith(raw, "`") ? raw : "`" + raw + "`"
+  ret startsWith(raw, "`") ? raw : $"`{raw}`"
 
 # No candidate of `name` has the shape its load is expected to have.
 # Qualifying is impossible here, so say what was asked for (a call's
@@ -159,19 +159,19 @@ fun _noOverloadError(line: PLine, name: String, shape: SCallable, types: List<Sp
   # A call's shape leaves the result open; any other expected function type is
   # a whole type the value must have.
   let wanted = match(shape.scResult)
-    (res: Spec) => "has type " + typeStr(shape)
-    () => "accepts arguments " + typeStr(shape.scParams2)
-  let noneFits = PErr(line, "no " + shown + " " + wanted + " — candidates: " + join(sigs, "; "))
+    (res: Spec) => $"has type {typeStr(shape)}"
+    () => $"accepts arguments {typeStr(shape.scParams2)}"
+  let noneFits = PErr(line, $"no {shown} {wanted} — candidates: {join(sigs, "; ")}")
   if !isEmpty(sigs)
     ret noneFits
   ret match(firstSome(types, nonCallable))
-    (other: Spec) => PErr(line, shown + " is not a function — it is a " + typeStr(other))
+    (other: Spec) => PErr(line, $"{shown} is not a function — it is a {typeStr(other)}")
     () => noneFits
 
 fun _namedCallError(c: PeCall, nm: PeName, ptype: Spec, r: Resolver): PErr
   let cands = findData(r, nm.refName).bItems
   if isEmpty(cands)
-    ret PErr(c.peLine, "no function named " + _backTicked(bareOfUnique(nm.refName)) + " is in scope")
+    ret PErr(c.peLine, $"no function named {_backTicked(bareOfUnique(nm.refName))} is in scope")
   ret _noOverloadError(c.peLine, nm.refName, SCallable(c.peLine, ptype, None), map(cands, candidateSignature))
 
 

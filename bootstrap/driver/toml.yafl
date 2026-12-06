@@ -77,7 +77,7 @@ fun _tomlLine(line: String, rest: List<String>, seen: Set<String>): LineOut
     ret LineErr("empty key")
   let key = _tomlKey(raw)
   if contains(seen, key)
-    ret LineErr("duplicate key `" + key + "`")
+    ret LineErr($"duplicate key `{key}`")
   # An array may span lines, so the VALUE is a logical line: physical lines
   # joined until the brackets balance.
   let joined = _joinArray(trimStart(slice(bare, eq + 1, length(bare))), rest, 1)
@@ -102,7 +102,7 @@ class [final] LogicalLine(llText: String, llRest: List<String>, llCount: Int)
 fun [tail] _joinArray(text: String, rest: List<String>, count: Int): LogicalLine
   ret _bracketDepth(text, 0, 0, false) <= 0 ? LogicalLine(text, rest, count)
       : match(head(rest))
-        (line: String) => _joinArray(text + " " + _stripComment(line), dropOne(rest), count + 1)
+        (line: String) => _joinArray($"{text} {_stripComment(line)}", dropOne(rest), count + 1)
         () => LogicalLine(text, rest, count) # let the value parser report it
 
 fun [tail] _bracketDepth(s: String, at: Int, depth: Int, inStr: Bool): Int
@@ -208,10 +208,10 @@ fun [tail] _quoteBody(s: String, at: Int, acc: String): QuoteRes
   if at + 1 >= length(s)
     ret QuoteBad("unterminated escape")
   let e = byteAt(s, at + 1)
-  ret e == '"' ? _quoteBody(s, at + 2, acc + "\"")
-      : e == '\\' ? _quoteBody(s, at + 2, acc + "\\")
-      : e == 'n' ? _quoteBody(s, at + 2, acc + "\n")
-      : e == 't' ? _quoteBody(s, at + 2, acc + "\t")
+  ret e == '"' ? _quoteBody(s, at + 2, $"{acc}\"")
+      : e == '\\' ? _quoteBody(s, at + 2, $"{acc}\\")
+      : e == 'n' ? _quoteBody(s, at + 2, $"{acc}\n")
+      : e == 't' ? _quoteBody(s, at + 2, $"{acc}\t")
       : QuoteBad("unsupported escape in a manifest string")
 
 

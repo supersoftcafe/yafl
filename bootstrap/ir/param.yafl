@@ -462,19 +462,19 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
     fun oneLine(acc: (text: String, cache: TypeCache, first: Bool),
         named: RpNamedValue): (text: String, cache: TypeCache, first: Bool)
       let inner = toC(named.value, acc.cache)
-      let piece = "." + mangleName(named.name) + " = " + inner.text
-      ret (text = acc.first ? piece : acc.text + ", " + piece, cache = inner.cache, first = false)
+      let piece = $".{mangleName(named.name)} = {inner.text}"
+      ret (text = acc.first ? piece : $"{acc.text}, {piece}", cache = inner.cache, first = false)
 
     fun perLine(acc: (text: String, cache: TypeCache), named: RpNamedValue): (text: String, cache: TypeCache)
       let inner = toC(named.value, acc.cache)
-      ret (text = acc.text + "\n        ." + mangleName(named.name) + " = " + inner.text + ",", cache = inner.cache)
+      ret (text = $"{acc.text}\n        .{mangleName(named.name)} = {inner.text},", cache = inner.cache)
 
     let declared = declare(structType, cache)
     if sizeAtMost(values, 2)
       let result = fold(values, (text = "", cache = declared.cache, first = true), oneLine)
-      ret (text = "(" + declared.text + "){" + result.text + "}", cache = result.cache)
+      ret (text = $"({declared.text})\{{result.text}}", cache = result.cache)
     let result = fold(values, (text = "", cache = declared.cache), perLine)
-    ret (text = "(" + declared.text + "){" + result.text + "\n    }", cache = result.cache)
+    ret (text = $"({declared.text})\{{result.text}\n    }", cache = result.cache)
 
   # `text` wrapped around the C of one inner value.
   fun around(inner: RParam, before: String, after: String): (text: String, cache: TypeCache)
@@ -484,21 +484,17 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
   fun runtimeInvoke(invoke: RpRuntimeInvoke): (text: String, cache: TypeCache)
     ret match(invoke.parameters)
       (parameters: RpNewStruct) => joined(map(parameters.values, (value) => value.value), ", ")
-          |> (arguments) => (text = invoke.function + "(" + arguments.text + ")", cache = arguments.cache)
+          |> (arguments) => (text = $"{invoke.function}({arguments.text})", cache = arguments.cache)
       (parameters: RParam) => toC(parameters, cache)
           |> (packed) => (
-              text = invoke.function
-                  + "("
-                  + join(
-                      map(structFieldsOrEmpty(getType(parameters)), (field) => packed.text + "." + field.fieldName),
-                      ", ")
-                  + ")", cache = packed.cache)
+              text = $"{invoke.function}({join(map(structFieldsOrEmpty(getType(parameters)), (field) => packed.text + "." + field.fieldName), ", ")})",
+              cache = packed.cache)
 
   # A known function's words are constants, which a static initialiser takes
   # (a closure written into static data).
   fun funField(field: RpFunField): (text: String, cache: TypeCache)
     ret match(field.ffFun, field.ffPart)
-      (global: RpGlobalFunction, *"f") => (text = "((intptr_t)" + _codeRef(global) + ")", cache = cache)
+      (global: RpGlobalFunction, *"f") => (text = $"((intptr_t){_codeRef(global)})", cache = cache)
       (global: RpGlobalFunction, :String) => match(global.object)
         (object: RParam) => toC(object, cache)
         () => (text = "NULL", cache = cache)
@@ -508,19 +504,19 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
   fun narrowInt(narrow: RpNarrowInt): (text: String, cache: TypeCache)
     let declared = declare(narrow.niType, cache)
     let value = toC(narrow.niValue, declared.cache)
-    ret (text = "((" + declared.text + ")(" + value.text + "))", cache = value.cache)
+    ret (text = $"(({declared.text})({value.text}))", cache = value.cache)
 
   fun makeFun(make: RpMakeFun): (text: String, cache: TypeCache)
     let code = toC(make.mfCode, cache)
     let env = toC(make.mfEnv, code.cache)
-    ret (text = "((fun_t){.f=(void*)(" + code.text + "),.o=" + env.text + "})", cache = env.cache)
+    ret (text = $"((fun_t)\{.f=(void*)({code.text}),.o={env.text}})", cache = env.cache)
 
   # No outer parentheses, as for RpIntEqConst: the consumer is a JumpIf.
   fun nullPattern(pattern: RpNullPattern): (text: String, cache: TypeCache)
     # A String slot is tested by its first word, `head`.
     fun step(acc: (text: String, cache: TypeCache), nullTest: RpNullTest): (text: String, cache: TypeCache)
       let word = toC(nullTest.word, acc.cache)
-      let tested = getType(nullTest.word) is CgStr ? "(" + word.text + ").head" : word.text
+      let tested = getType(nullTest.word) is CgStr ? $"({word.text}).head" : word.text
       ret (
           text = acc.text + (acc.text == "" ? "" : " && ") + tested + (nullTest.isNull ? " == 0" : " != 0"),
           cache = word.cache)
@@ -529,14 +525,14 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
 
   fun vtableEq(instanceTest: RpObjVtableEq): (text: String, cache: TypeCache)
     let target = match(instanceTest.className)
-      (className: String) => "obj_" + mangleName(className)
-      () => "(vtable_t*)&" + (instanceTest.externSymbol ?? "NULL")
-    ret around(instanceTest.value, "object_is_instance(", ", " + target + ")")
+      (className: String) => $"obj_{mangleName(className)}"
+      () => $"(vtable_t*)&{instanceTest.externSymbol ?? "NULL"}"
+    ret around(instanceTest.value, "object_is_instance(", $", {target})")
 
   fun syncWrap(wrap: RpSyncWrap): (text: String, cache: TypeCache)
     let value = toC(wrap.value, cache)
     let declared = declare(wrap.wrapperType, value.cache)
-    ret (text = "((" + declared.text + "){.value=" + value.text + ",.task=((object_t*)0)})", cache = declared.cache)
+    ret (text = $"(({declared.text})\{.value={value.text},.task=((object_t*)0)})", cache = declared.cache)
 
   fun zeroOf(valueType: CgType): (text: String, cache: TypeCache)
     ret match(valueType)
@@ -545,11 +541,8 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
       (:CgFuncPointer) => (text = "((fun_t){0})", cache = cache)
       (compound: CgType) => declare(compound, cache)
           |> (declared) => (
-              text = "(("
-                  + declared.text
-                  + ")"
-                  + (compound is CgStruct && isEmpty(structFieldsOrEmpty(compound)) ? "{}" : "{0}")
-                  + ")", cache = declared.cache)
+              text = $"(({declared.text}){compound is CgStruct && isEmpty(structFieldsOrEmpty(compound)) ? "{}" : "{0}"})",
+              cache = declared.cache)
 
   # The value that says "this is a task" for a value of the target type.
   fun tagTask(tag: RpTagTask): (text: String, cache: TypeCache)
@@ -558,30 +551,29 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
       fun step(acc: (text: String, cache: TypeCache, first: Bool), field: CgField,
           tagged: String): (text: String, cache: TypeCache, first: Bool)
         let value = field.fieldName == tagged
-            ? (text = "(object_t*)((uintptr_t)" + task + " | PTR_TAG_TASK)", cache = acc.cache)
+            ? (text = $"(object_t*)((uintptr_t){task} | PTR_TAG_TASK)", cache = acc.cache)
             : toC(RpZeroOf(field.fieldType), acc.cache)
-        let piece = "." + mangleName(field.fieldName) + " = " + value.text
-        ret (text = acc.first ? piece : acc.text + ", " + piece, cache = value.cache, first = false)
+        let piece = $".{mangleName(field.fieldName)} = {value.text}"
+        ret (text = acc.first ? piece : $"{acc.text}, {piece}", cache = value.cache, first = false)
 
       ret match(firstPointerField(CgStruct(fields)))
         (tagged: String) => declare(CgStruct(fields), afterTask)
             |> (declared) => fold(
                 fields, (text = "", cache = declared.cache, first = true), (acc, field) => step(acc, field, tagged))
-            |> (result) => (text = "((" + declared.text + "){" + result.text + "})", cache = result.cache)
+            |> (result) => (text = $"(({declared.text})\{{result.text}})", cache = result.cache)
         # Unreachable: Python raises ValueError.
         () => (text = "", cache = afterTask)
 
     let task = toC(tag.task, cache)
     ret match(tag.targetType)
-      (:CgDataPointer) => (text = "((object_t*)((uintptr_t)" + task.text + " | PTR_TAG_TASK))", cache = task.cache)
+      (:CgDataPointer) => (text = $"((object_t*)((uintptr_t){task.text} | PTR_TAG_TASK))", cache = task.cache)
       (:CgFuncPointer) => (
-          text = "((fun_t){.f=NULL,.o=(void*)((uintptr_t)" + task.text + " | PTR_TAG_TASK)})", cache = task.cache)
-      (:CgStr) => (text = "str_word((object_t*)((uintptr_t)" + task.text + " | PTR_TAG_TASK))", cache = task.cache)
+          text = $"((fun_t)\{.f=NULL,.o=(void*)((uintptr_t){task.text} | PTR_TAG_TASK)})", cache = task.cache)
+      (:CgStr) => (text = $"str_word((object_t*)((uintptr_t){task.text} | PTR_TAG_TASK))", cache = task.cache)
       (wrapper: CgTaskWrapper) => toC(RpZeroOf(wrapper.inner), task.cache)
           |> (zero) => declare(wrapper, zero.cache)
           |> (declared) => (
-              text = "((" + declared.text + "){.value=" + zero.text + ",.task=" + task.text + "})",
-              cache = declared.cache)
+              text = $"(({declared.text})\{.value={zero.text},.task={task.text}})", cache = declared.cache)
       (structType: CgStruct) => structTagged(structType.fields, task.text, task.cache)
       (immediate: CgImmediateStruct) => structTagged(immediate.fields, task.text, task.cache)
       # Unreachable: Python raises ValueError.
@@ -589,47 +581,36 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
 
   fun globalFunction(global: RpGlobalFunction): (text: String, cache: TypeCache)
     ret match(global.object)
-      (object: RParam) => around(object, "((fun_t){.f=" + _codeRef(global) + ",.o=", "})")
-      () => (text = "((fun_t){.f=" + _codeRef(global) + ",.o=NULL})", cache = cache)
+      (object: RParam) => around(object, $"((fun_t)\{.f={_codeRef(global)},.o=", "})")
+      () => (text = $"((fun_t)\{.f={_codeRef(global)},.o=NULL})", cache = cache)
 
   fun objectField(field: RpObjectField): (text: String, cache: TypeCache)
     let pointer = toC(field.pointer, cache)
-    let base = "((" + mangleName(field.objectName) + "_t*)" + pointer.text + ")->" + mangleName(field.field)
+    let base = $"(({mangleName(field.objectName)}_t*){pointer.text})->{mangleName(field.field)}"
     ret match(field.index)
       (index: RParam) => toC(index, pointer.cache)
-          |> (indexC) => (text = base + ".a[" + indexC.text + "]", cache = indexC.cache)
+          |> (indexC) => (text = $"{base}.a[{indexC.text}]", cache = indexC.cache)
       () => (text = base, cache = pointer.cache)
 
   fun arrayElement(element: RpArrayElement): (text: String, cache: TypeCache)
     let pointer = toC(element.pointer, cache)
-    let object = "((" + mangleName(element.objectName) + "_t*)" + pointer.text + ")"
+    let object = $"(({mangleName(element.objectName)}_t*){pointer.text})"
     let index = toC(element.index, pointer.cache)
-    let base = object + "->" + mangleName(element.field) + ".a"
+    let base = $"{object}->{mangleName(element.field)}.a"
     let declared = declare(element.elementType, index.cache)
-    let elementPointer = declared.text + "*"
+    let elementPointer = $"{declared.text}*"
     ret element.checked
         ? (
-            text = "(("
-                + elementPointer
-                + ")array_bounds_check("
-                + index.text
-                + ", "
-                + object
-                + "->"
-                + mangleName(element.lengthField)
-                + ", "
-                + base
-                + "))["
-                + index.text
-                + "]", cache = declared.cache)
-        : (text = "((" + elementPointer + ")" + base + ")[" + index.text + "]", cache = declared.cache)
+            text = $"(({elementPointer})array_bounds_check({index.text}, {object}->{mangleName(element.lengthField)}, {base}))[{index.text}]",
+            cache = declared.cache)
+        : (text = $"(({elementPointer}){base})[{index.text}]", cache = declared.cache)
 
   ret match(param)
     (initArray: RpInitArray) => joined(initArray.values, ", ")
-        |> (values) => (text = "{" + values.text + "}", cache = values.cache)
+        |> (values) => (text = $"\{{values.text}}", cache = values.cache)
     (newStruct: RpNewStruct) => structLiteral(getType(newStruct), newStruct.values)
     (invoke: RpRuntimeInvoke) => runtimeInvoke(invoke)
-    (structField: RpStructField) => around(structField.structVal, "(", "." + mangleName(structField.field) + ")")
+    (structField: RpStructField) => around(structField.structVal, "(", $".{mangleName(structField.field)})")
     (field: RpFunField) => funField(field)
     (narrow: RpNarrowInt) => narrowInt(narrow)
     (make: RpMakeFun) => makeFun(make)
@@ -637,21 +618,21 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
     (integer: RpInteger(precision = *0)) => (text = bigintLiteral(integer.value), cache = cache)
     (integer: RpInteger) => initialise(CgInt(integer.precision), CgLitInt(integer.value), cache)
     (floating: RpFloat) => initialise(CgFloat(floating.precision), CgLitFloat(floating.value), cache)
-    (compare: RpIntEqConst) => around(compare.value, "", " == " + String(compare.constVal))
+    (compare: RpIntEqConst) => around(compare.value, "", $" == {compare.constVal}")
     (pattern: RpNullPattern) => nullPattern(pattern)
     (:RpNullPointer) => (text = "((object_t*)0)", cache = cache)
-    (ref: RpStaticObjectRef) => (text = "((object_t*)&" + mangleName(ref.name) + "_data)", cache = cache)
+    (ref: RpStaticObjectRef) => (text = $"((object_t*)&{mangleName(ref.name)}_data)", cache = cache)
     (discriminator: RpVtableDiscriminator) => around(discriminator.value, "(object_get_vtable(", ")->discriminator)")
     (instanceTest: RpObjVtableEq) => vtableEq(instanceTest)
     (wrap: RpSyncWrap) => syncWrap(wrap)
     (offset: RpFieldOffset) => (
-        text = "offsetof(" + mangleName(offset.objectName) + "_t, " + mangleName(offset.field) + ")", cache = cache)
+        text = $"offsetof({mangleName(offset.objectName)}_t, {mangleName(offset.field)})", cache = cache)
     (zero: RpZeroOf) => zeroOf(zero.valueType)
     (typed: RpNewStructTyped) => structLiteral(typed.structType, typed.values)
     (tag: RpTagTask) => tagTask(tag)
     (global: RpGlobalFunction) => globalFunction(global)
     (lookup: RpVirtualFunction) => around(
-        lookup.object, "(vtable_lookup(", ", __FUNCTION_ID__" + mangleName(lookup.name) + "))")
+        lookup.object, "(vtable_lookup(", $", __FUNCTION_ID__{mangleName(lookup.name)}))")
     (pointerTo: RpPointerTo) => around(pointerTo.value, "(object_t*)&", "")
     (stackVar: RpStackVar) => (text = mangleName(stackVar.name), cache = cache)
     (globalVar: RpGlobalVar) => (text = mangleName(globalVar.name), cache = cache)
@@ -672,32 +653,22 @@ fun _codeRef(global: RpGlobalFunction): String
 fun toCStore(location: RParam, cache: TypeCache, value: String): (text: String, cache: TypeCache)
   fun objectFieldStore(field: RpObjectField): (text: String, cache: TypeCache)
     let pointer = toC(field.pointer, cache)
-    let base = "((" + mangleName(field.objectName) + "_t*)" + pointer.text + ")->" + mangleName(field.field)
+    let base = $"(({mangleName(field.objectName)}_t*){pointer.text})->{mangleName(field.field)}"
     let reference = match(field.index)
       (index: RParam) => toC(index, pointer.cache)
-          |> (indexC) => (text = base + ".a[" + indexC.text + "]", cache = indexC.cache)
+          |> (indexC) => (text = $"{base}.a[{indexC.text}]", cache = indexC.cache)
       () => (text = base, cache = pointer.cache)
     if !hasPointers(field.fieldType) || field.fresh
-      ret (text = "    " + reference.text + " = " + value + ";\n", cache = reference.cache)
+      ret (text = $"    {reference.text} = {value};\n", cache = reference.cache)
     let declared = declare(field.fieldType, reference.cache)
     let macro = field.fill ? "GC_FILL_STORE_IN" : "GC_STORE_IN"
     ret (
-        text = "    "
-            + macro
-            + "("
-            + pointer.text
-            + ", "
-            + reference.text
-            + ", "
-            + toPointerMask(field.fieldType, declared.text)
-            + ", "
-            + value
-            + ");\n", cache = declared.cache)
+        text = $"    {macro}({pointer.text}, {reference.text}, {toPointerMask(field.fieldType, declared.text)}, {value});\n",
+        cache = declared.cache)
 
   ret match(location)
     (field: RpObjectField) => objectFieldStore(field)
-    () => toC(location, cache)
-        |> (target) => (text = "    " + target.text + " = " + value + ";\n", cache = target.cache)
+    () => toC(location, cache) |> (target) => (text = $"    {target.text} = {value};\n", cache = target.cache)
 
 
 # ── union_struct ─────────────────────────────────────────────────────────────

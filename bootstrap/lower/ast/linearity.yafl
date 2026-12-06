@@ -123,7 +123,7 @@ fun _fieldLeaves(declaration: PsClass, spec: SClass, resolver: Resolver, seen: S
 
 # Each of `leaves` under the field `name`.
 fun _prefixed(name: String, leaves: Set<String>, acc: Set<String>): Set<String>
-  ret fold(leaves, acc, (out, leaf) => add(out, leaf == "" ? name : name + "/" + leaf))
+  ret fold(leaves, acc, (out, leaf) => add(out, leaf == "" ? name : $"{name}/{leaf}"))
 
 # A name a pattern binds at a linear type.
 class [final] _Bound(name: String, spec: Spec)
@@ -316,8 +316,7 @@ fun _count(expression: PExpr, env: Dict<String, _Owed>, scope: Resolver, resolve
         _countPath(name, env, resolver),
         # Anything but calling it could run it zero or many times.
         _isLinearFunction(env, name.refName)
-            ? add(
-                errors, PErr(name.peLine, "[linear] function '" + bareOfUnique(name.refName) + "' may only be called"))
+            ? add(errors, PErr(name.peLine, $"[linear] function '{bareOfUnique(name.refName)}' may only be called"))
             : errors)
     (dot: PeDot) => _Counted(_countPath(dot, env, resolver), errors)
     (call: PeCall) => _countCall(call, env, scope, resolver, errors)
@@ -589,9 +588,7 @@ fun _checkDeferred(variable: PsLet, env: Dict<String, _Owed>, resolver: Resolver
           errors,
           PErr(
               variable.psLine,
-              "[lazy] let '"
-                  + variable.lName
-                  + "' may not hold a linear value — the stub memoises across forces, so multiple reads would yield the same linear instance"))
+              $"[lazy] let '{variable.lName}' may not hold a linear value — the stub memoises across forces, so multiple reads would yield the same linear instance"))
       : errors
   ret match(variable.lDefault)
     (value: PExpr) if !(isFuture && payloadLinear) => _checkCapture(value, env, variable.psLine, held)
@@ -632,7 +629,7 @@ fun _countPath(expression: PExpr, env: Dict<String, _Owed>, resolver: Resolver):
 
 # The obligation key of a binding's leaf.
 fun _key(name: String, leaf: String): String
-  ret leaf == "" ? name : name + "/" + leaf
+  ret leaf == "" ? name : $"{name}/{leaf}"
 
 # The binding an obligation key belongs to.
 fun _nameOf(key: String): String
@@ -655,8 +652,7 @@ fun _without(counts: Dict<String, Int>, name: String, leaves: Set<String>): Dict
 fun _merge(first: Dict<String, Int>, second: Dict<String, Int>, line: PLine, errors: Set<PErr>): _Counted
   fun inconsistent(acc: Set<PErr>, key: String): Set<PErr>
     ret (get(first, key) ?? 0) == (get(second, key) ?? 0) ? acc
-        : add(
-            acc, PErr(line, "linear value '" + bareOfUnique(_nameOf(key)) + "' is used inconsistently across branches"))
+        : add(acc, PErr(line, $"linear value '{bareOfUnique(_nameOf(key))}' is used inconsistently across branches"))
 
   let reported = fold(sort(union(keys(first), keys(second))), errors, inconsistent)
   ret _Counted(isEmpty(first) ? second : first, reported)
@@ -668,18 +664,13 @@ fun _discharge(name: String, leaves: Set<String>, counts: Dict<String, Int>, lin
   fun discharged(acc: Set<PErr>, leaf: String): Set<PErr>
     let uses = get(counts, _key(name, leaf)) ?? 0
     if uses > 1
-      ret add(
-          acc,
-          PErr(line, "linear value '" + bareOfUnique(name) + "' is used " + String(uses) + " times; must be used once"))
+      ret add(acc, PErr(line, $"linear value '{bareOfUnique(name)}' is used {uses} times; must be used once"))
     if uses == 0
       ret add(
           acc,
           PErr(
               line,
-              "linear value '"
-                  + bareOfUnique(name)
-                  + "' is never used; it must be consumed once"
-                  + (isParameter ? " (mark the parameter [terminal] if this is its terminus)" : "")))
+              $"linear value '{bareOfUnique(name)}' is never used; it must be consumed once{isParameter ? " (mark the parameter [terminal] if this is its terminus)" : ""}"))
     ret acc
 
   ret fold(leaves, errors, discharged)
@@ -691,7 +682,7 @@ fun _checkCapture(body: PExpr, env: Dict<String, _Owed>, line: PLine, errors: Se
   ret fold(
       _captured(body, env), errors,
       (acc, name) => add(
-          acc, PErr(line, "linear value '" + bareOfUnique(name) + "' captured by a nested function or lambda")))
+          acc, PErr(line, $"linear value '{bareOfUnique(name)}' captured by a nested function or lambda")))
 
 # The enclosing linear bindings `body` references. A blind name scan: sound
 # only because every binding is given a path-unique name before this pass
@@ -734,7 +725,7 @@ fun [tail] _resolvePath(expression: PExpr, fields: List<String>): _Path|None
     () => None
 
 fun _isPrefix(prefix: String, full: String): Bool
-  ret prefix == "" || prefix == full || startsWith(full, prefix + "/")
+  ret prefix == "" || prefix == full || startsWith(full, $"{prefix}/")
 
 
 # ══ generic instantiation kind check ════════════════════════════════════════

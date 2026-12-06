@@ -97,8 +97,8 @@ fun _singleDefinition(function: CgFunction): List<String>
   # In order of first definition, as Python reports its dict.
   let firsts = firstDefinitions()
   ret sortBy(multiple, (x, y) => countOf(firsts, x) < countOf(firsts, y))
-      |> (violations) => map(violations, (name) => name + " defined " + String(countOf(counts, name)) + " times")
-      |> (details) => list1(function.fnName + ": SSA single-definition invariant violated: " + join(details, "; "))
+      |> (violations) => map(violations, (name) => $"{name} defined {countOf(counts, name)} times")
+      |> (details) => list1($"{function.fnName}: SSA single-definition invariant violated: {join(details, "; ")}")
 
 
 # ── all paths return ─────────────────────────────────────────────────────────
@@ -108,7 +108,7 @@ fun _singleDefinition(function: CgFunction): List<String>
 fun _allPathsReturn(function: CgFunction): List<String>
   ret match(lastOf(function.fnOps))
     (last: Op) if fallsThrough(last) => list1(
-        function.fnName + ": function does not end in a terminator op — control would fall off the end")
+        $"{function.fnName}: function does not end in a terminator op — control would fall off the end")
     () => List()
 
 
@@ -121,21 +121,14 @@ fun _phiWellFormed(function: CgFunction): List<String>
 
   fun check(phi: OpPhi, current: String, inRegion: Bool): List<String>
     if !inRegion || length(current) == 0
-      ret list1(function.fnName + ": Phi appears outside the Phi region of any block")
+      ret list1($"{function.fnName}: Phi appears outside the Phi region of any block")
     let expected = filter(get(predecessors, current) ?? Set<String>(), (label) => length(label) > 0)
     let sources = map(phi.phiSources, (source) => source.sourceLabel)
     let missing = filter(expected, (label) => !contains(sources, label))
     let extra = filter(sources, (label) => !contains(expected, label))
     ret isEmpty(missing) && isEmpty(extra) ? List()
         : list1(
-            function.fnName
-                + ": Phi @ "
-                + current
-                + " has mismatched sources; missing: ["
-                + join(sort(missing), ", ")
-                + "]; extra: ["
-                + join(sort(extra), ", ")
-                + "]")
+            $"{function.fnName}: Phi @ {current} has mismatched sources; missing: [{join(sort(missing), ", ")}]; extra: [{join(sort(extra), ", ")}]")
 
   ret fold(
       function.fnOps, (current = "", inRegion = false, errors = List<String>()),

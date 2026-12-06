@@ -79,7 +79,7 @@ fun _nodes(objects: List<CgObject>, functions: List<CgFunction>, globals: List<C
       objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next, globalIndex.next,
       leafById, _table(objectNames, functionNames, globalNames),
       _table(
-          map(objects, (object) => fold(object.objExtends, "", (acc, name) => acc + _literalText(name)) + "]"),
+          map(objects, (object) => $"{fold(object.objExtends, "", (acc, name) => acc + _literalText(name))}]"),
           map(functions, (function) => ""), map(globals, (variable) => "")),
       _table(
           map(objects, (object) => object.objDiscriminator), map(functions, (function) => 0),
@@ -133,7 +133,7 @@ fun _text(encoding: _Encoding, text: String): _Encoding
   ret with encoding(text = encoding.text + text)
 
 fun _literalText(text: String): String
-  ret "'" + String(length(text)) + ":" + text
+  ret $"'{length(text)}:{text}"
 
 fun _literal(encoding: _Encoding, text: String): _Encoding
   ret _text(encoding, _literalText(text))
@@ -144,13 +144,13 @@ fun _literalOrNone(encoding: _Encoding, text: String|None): _Encoding
     () => _text(encoding, "N")
 
 fun _integer(encoding: _Encoding, value: Int): _Encoding
-  ret _text(encoding, "#" + String(value) + ";")
+  ret _text(encoding, $"#{value};")
 
 fun _boolean(encoding: _Encoding, value: Bool): _Encoding
   ret _text(encoding, value ? "T" : "F")
 
 fun _typed(encoding: _Encoding, type: CgType): _Encoding
-  ret _text(encoding, "Y" + _typeText(type))
+  ret _text(encoding, $"Y{_typeText(type)}")
 
 # A type by eqCgType: fpSync is a refinement, not part of the text.
 fun _typeText(type: CgType): String
@@ -158,16 +158,16 @@ fun _typeText(type: CgType): String
     ret fold(fields, "", (acc, field) => acc + _literalText(field.fieldName) + _typeText(field.fieldType))
 
   ret match(type)
-    (integer: CgInt) => "i" + String(integer.precision) + ";"
-    (float: CgFloat) => "f" + String(float.precision) + ";"
+    (integer: CgInt) => $"i{integer.precision};"
+    (float: CgFloat) => $"f{float.precision};"
     (:CgIntPtr) => "p"
     (:CgDataPointer) => "d"
     (:CgFuncPointer) => "F"
-    (struct: CgStruct) => "s" + fieldsText(struct.fields) + "]"
-    (struct: CgImmediateStruct) => "S" + fieldsText(struct.fields) + "]"
+    (struct: CgStruct) => $"s{fieldsText(struct.fields)}]"
+    (struct: CgImmediateStruct) => $"S{fieldsText(struct.fields)}]"
     (:CgVoid) => "v"
-    (array: CgArray) => "a" + _typeText(array.elemType) + String(array.arrLength) + ";"
-    (wrapper: CgTaskWrapper) => "t" + _typeText(wrapper.inner)
+    (array: CgArray) => $"a{_typeText(array.elemType)}{array.arrLength};"
+    (wrapper: CgTaskWrapper) => $"t{_typeText(wrapper.inner)}"
     (:CgStr) => "r"
 
 
@@ -207,7 +207,7 @@ fun _variableNumber(state: _State, name: String): (state: _State, number: Int)
         number = state.variableCount)
 
 fun _variableText(number: Int, name: String): String
-  ret "v" + String(number) + "," + _literalText(_variableKind(name))
+  ret $"v{number},{_literalText(_variableKind(name))}"
 
 fun _variable(encoding: _Encoding, name: String): _Encoding
   let numbered = _variableNumber(encoding.state, name)
@@ -218,7 +218,7 @@ fun _numberAll(encoding: _Encoding, names: List<String>): _Encoding
   ret fold(names, encoding, (acc, name) => with acc(state = _variableNumber(acc.state, name).state))
 
 fun _reference(encoding: _Encoding, node: Int): _Encoding
-  ret _Encoding(encoding.text + "R", with encoding.state(references = append(encoding.state.references, node)))
+  ret _Encoding($"{encoding.text}R", with encoding.state(references = append(encoding.state.references, node)))
 
 # A string in a reference role: the node it names, else as written.
 fun _name(encoding: _Encoding, nodes: _Nodes, kind: _Kind, name: String): _Encoding
@@ -362,9 +362,9 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
   fun label(start: _Encoding, name: String): _Encoding
     let state = start.state
     ret match(get(state.labels, name))
-      (number: Int) => _text(start, "l" + String(number) + ";")
+      (number: Int) => _text(start, $"l{number};")
       () => _Encoding(
-          start.text + "l" + String(state.labelCount) + ";",
+          $"{start.text}l{state.labelCount};",
           with state(labels = put(state.labels, name, state.labelCount), labelCount = state.labelCount + 1))
 
   fun typedOrNone(start: _Encoding, type: CgType|None): _Encoding
@@ -378,7 +378,7 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
   fun saved(start: _Encoding, variables: Dict<String, RParam>): _Encoding
     let state = start.state
     ret _Encoding(
-        start.text + "S" + String(state.setCount) + ";",
+        $"{start.text}S{state.setCount};",
         with state(sets = append(state.sets, sortedStackVars(variables)), setCount = state.setCount + 1))
 
   let code = match(op)
@@ -470,14 +470,11 @@ class [final] _Local(number: Int, text: String)
 
 fun _local(state: _State, name: String, type: CgType): _Local
   let number = get(state.variables, name) ?? -1
-  ret _Local(number, _variableText(number, name) + "Y" + _typeText(type))
+  ret _Local(number, $"{_variableText(number, name)}Y{_typeText(type)}")
 
 # A set of locals: sorted by number, duplicates dropped (a Python set).
 fun _localSet(locals: List<_Local>): String
-  ret fold(
-      sortBy(locals, (left, right) => left.number < right.number), (text = "{", last = -2),
-      (acc, local) => local.number == acc.last ? acc : (text = acc.text + local.text, last = local.number)).text
-      + "}"
+  ret $"{fold(sortBy(locals, (left, right) => left.number < right.number), (text = "{", last = -2), (acc, local) => local.number == acc.last ? acc : (text = acc.text + local.text, last = local.number)).text}}"
 
 # Parameters are positional; locals are numbered by first use, then any
 # declared-but-unused in declaration order, then any seen only in a saved set
@@ -515,7 +512,7 @@ fun _function(encoding: _Encoding, nodes: _Nodes, function: CgFunction): _Encodi
     let sets = start.state.sets
     let numbered = fold(sets, start, (acc, saved) => _numberAll(acc, savedNames(saved)))
     let state = numbered.state
-    ret _text(numbered, fold(sets, "<", (acc, saved) => acc + _localSet(savedLocals(state, saved))) + ">")
+    ret _text(numbered, $"{fold(sets, "<", (acc, saved) => acc + _localSet(savedLocals(state, saved)))}>")
 
   let stackVars = structFieldsOrEmpty(function.fnStackVars)
   let closed = declarations(_text(encoding, "Fn;["), structFieldsOrEmpty(function.fnParams))
@@ -630,17 +627,14 @@ fun _refine(nodes: _Nodes, graph: _Graph): _Groups
       (split: _Groups) => refined(split)
       () => stable
 
-  ret refined(
-      _grouped(nodes.count, (node) => graph.pinned[node] ? "p" + String(node) : "s" + String(graph.shapes[node])))
+  ret refined(_grouped(nodes.count, (node) => graph.pinned[node] ? $"p{node}" : $"s{graph.shapes[node]}"))
 
 # Split groups by the groups of their references until nothing splits.
 fun [tail] _stable(graph: _Graph, groups: _Groups, count: Int): _Groups
   let refined = _grouped(
       count,
       (node) =>
-          String(groups.of[node])
-          + ":"
-          + fold(graph.references[node], "", (acc, reference) => acc + String(groups.of[reference]) + ","))
+          $"{groups.of[node]}:{fold(graph.references[node], "", (acc, reference) => acc + String(groups.of[reference]) + ",")}")
   ret refined.count == groups.count ? groups : _stable(graph, refined, count)
 
 # Number nodes 0..count-1 by key, in node order: equal keys, equal group.
@@ -682,7 +676,7 @@ fun _separate(graph: _Graph, groups: _Groups, count: Int): _Groups|None
   let placement = fold(_indices(count), (buckets = Dict<Int, Int>(), split = false), placed)
   if !placement.split
     ret None
-  ret _grouped(count, (node) => String(groups.of[node]) + "/" + String(get(placement.buckets, node) ?? 0))
+  ret _grouped(count, (node) => $"{groups.of[node]}/{get(placement.buckets, node) ?? 0}")
 
 
 # ══ rewrite: keep the first member of each group, redirect the rest to it ═══

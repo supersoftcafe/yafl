@@ -141,7 +141,7 @@ fun checkName(nm: PeName, r: Resolver, expected: Spec|None): Set<PErr>
   fun unresolved(): Set<PErr>
     ret match(head(findHiddenData(r, nm.refName)))
       (f: Found) => oneErr(nm.peLine, privateMessage(nm.refName, namespaceOf(f.fName)))
-      () => oneErr(nm.peLine, "Failed to resolve " + nm.refName)
+      () => oneErr(nm.peLine, $"Failed to resolve {nm.refName}")
 
   # A generic AMBIENT instance member that never committed a solved scope: the
   # use site could not bind the instance's placeholders. Ambience applies to
@@ -156,10 +156,7 @@ fun checkName(nm: PeName, r: Resolver, expected: Spec|None): Set<PErr>
       ret callerTypeParamErrs(f.fStmt, nm.refTypeParams, nm.peLine, r)
     ret oneErr(
         nm.peLine,
-        "Failed to resolve "
-            + bareOfUnique(nm.refName)
-            + ": the ambient instance applies to concrete types"
-            + " only — generic code needs its own `where` clause")
+        $"Failed to resolve {bareOfUnique(nm.refName)}: the ambient instance applies to concrete types only — generic code needs its own `where` clause")
 
   # Several candidates are left. An argument without a type cannot tell them
   # apart: UNDECIDED, and the argument's own error is the cause. Otherwise there
@@ -169,7 +166,7 @@ fun checkName(nm: PeName, r: Resolver, expected: Spec|None): Set<PErr>
     if !shapeKnown(expected)
       ret noErrs()
     let names = map(datas, (x) => x.fName) |> (all2) => sort(all2) |> (sorted) => dedupeStrs(sorted)
-    ret oneErr(nm.peLine, "Ambiguous reference '" + nm.refName + "' — qualify it. Candidates: " + join(names, ", "))
+    ret oneErr(nm.peLine, $"Ambiguous reference '{nm.refName}' — qualify it. Candidates: {join(names, ", ")}")
 
   fun narrowed(datas: Bag<Found>): Set<PErr>
     ret match(soleOf(datas))
@@ -377,8 +374,8 @@ fun genDot(d: PeDot, r: Resolver): GBundle
   # stop. Emitting it as anything else turns a compiler bug into a wrong program.
   fun broken(what: String): GBundle
     let line = d.peLine
-    let at = line.plFile + "[" + String(line.plLine) + ":" + String(line.plCol) + "]"
-    ret abort<GBundle>("compiler bug: field read `." + d.member + "` at " + at + ": " + what)
+    let at = $"{line.plFile}[{line.plLine}:{line.plCol}]"
+    ret abort<GBundle>($"compiler bug: field read `.{d.member}` at {at}: {what}")
 
   fun read(value: RParam): GBundle
     ret bundleJoin(base, bundleValue(value))
@@ -387,7 +384,7 @@ fun genDot(d: PeDot, r: Resolver): GBundle
   # lower/ast/field_names.yafl.
   fun ofTuple(): GBundle
     ret match(d.pedIndex)
-      (i: Int) => read(RpStructField(mustResult(base), "_" + String(i)))
+      (i: Int) => read(RpStructField(mustResult(base), $"_{i}"))
       () => broken("it reached code generation with no position")
 
   fun method(cs: PsClass, fn: PsFun): GBundle
@@ -403,19 +400,19 @@ fun genDot(d: PeDot, r: Resolver): GBundle
     ret match(data)
       (fn: PsFun) => method(cs, fn)
       (l: PsLet) => field(cs, l)
-      (o: PStmt) => broken("the member of class " + cs.cName + " is neither a function nor a field")
+      (o: PStmt) => broken($"the member of class {cs.cName} is neither a function nor a field")
 
   fun declared(cs: PsClass): GBundle
     ret match(head(classFindData(cs, r, d.member)))
       (found: Found) => member(cs, found.fStmt)
-      () => broken("class " + cs.cName + " has no member of that name")
+      () => broken($"class {cs.cName} has no member of that name")
 
   fun ofClass(c: SClass): GBundle
     ret match(soleItem(findType(r, c.scName)))
       (found: Found) => match(found.fStmt)
         (cs: PsClass) => declared(cs)
-        (o: PStmt) => broken("its base's type " + c.scName + " is not a class")
-      () => broken("its base's class " + c.scName + " does not resolve to one declaration")
+        (o: PStmt) => broken($"its base's type {c.scName} is not a class")
+      () => broken($"its base's class {c.scName} does not resolve to one declaration")
 
   fun ofEnum(e: SEnum): GBundle
     ret read(reprReadField(classifyRepr(e, r), mustResult(base), d.member, r))
@@ -494,16 +491,16 @@ fun genLazy(lz: PeLazy, r: Resolver): GBundle
 
 fun irMangle(t: CgType): String
   fun signature(fields: List<CgField>): String
-    ret join(map(fields, (f) => f.fieldName + ":" + irMangle(f.fieldType)), "|")
+    ret join(map(fields, (f) => $"{f.fieldName}:{irMangle(f.fieldType)}"), "|")
   ret match(t)
     (:CgDataPointer) => "ptr"
-    (i: CgInt) => "i" + String(i.precision)
-    (f: CgFloat) => "f" + String(f.precision)
+    (i: CgInt) => $"i{i.precision}"
+    (f: CgFloat) => $"f{f.precision}"
     (:CgFuncPointer) => "fun"
     (:CgStr) => "str"
     # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]).
-    (s: CgStruct) => "s_" + slice(sha1Hex(signature(s.fields)), 0, 16)
+    (s: CgStruct) => $"s_{slice(sha1Hex(signature(s.fields)), 0, 16)}"
     (o: CgType) => "unsupported"
 
 fun fetchFunctionName(t: CgType): String
-  ret "lazy_fetch$" + irMangle(t)
+  ret $"lazy_fetch${irMangle(t)}"

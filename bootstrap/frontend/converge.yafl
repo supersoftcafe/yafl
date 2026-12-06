@@ -42,10 +42,7 @@ let [const] _cycleWatchFrom: Int = 20
 let _cycleClue = "Compile loop cycles without settling. This is a compiler bug — "
     + "a compile() pass is not idempotent."
 
-let _limitClue = "Compile loop failed to converge after "
-    + String(_maxCompileIterations)
-    + " iterations. This is a compiler "
-    + "bug — a compile() pass is not idempotent."
+let _limitClue = $"Compile loop failed to converge after {_maxCompileIterations} iterations. This is a compiler bug — a compile() pass is not idempotent."
 
 enum Converged
   enum CvOk(cvStatements: List<PStmt>, cvPasses: Int)
@@ -138,8 +135,7 @@ fun _flipFun(a: PsFun, b: PsFun, errs: Set<PErr>): Set<PErr>
     fun message(x: String, y: String): Set<PErr>
       let one = x < y ? x : y
       let other = x < y ? y : x
-      ret oneErr(
-          lr, what + " alternates between '" + one + "' and '" + other + "' across compile passes — declare it")
+      ret oneErr(lr, $"{what} alternates between '{one}' and '{other}' across compile passes — declare it")
 
     ret match(was, now)
       (w: Spec, n: Spec) => eqSpec(w, n) ? acc : union(acc, message(view(w), view(n)))
@@ -150,8 +146,7 @@ fun _flipFun(a: PsFun, b: PsFun, errs: Set<PErr>): Set<PErr>
       (pa: PsLet, pb: PsLet) =>
           pa.lTypeInferred && pb.lTypeInferred
           ? flipped(
-              acc, pa.psLine, "Parameter '" + simpleName(pa.lName) + "' of '" + simpleName(a.fName) + "'", pa.lType,
-              pb.lType)
+              acc, pa.psLine, $"Parameter '{simpleName(pa.lName)}' of '{simpleName(a.fName)}'", pa.lType, pb.lType)
           : acc
       () => acc
 
@@ -161,7 +156,7 @@ fun _flipFun(a: PsFun, b: PsFun, errs: Set<PErr>): Set<PErr>
       () => List()
 
   let results = a.fRetInferred && b.fRetInferred
-      ? flipped(errs, a.psLine, "Return type of '" + simpleName(a.fName) + "'", a.fRet, b.fRet)
+      ? flipped(errs, a.psLine, $"Return type of '{simpleName(a.fName)}'", a.fRet, b.fRet)
       : errs
   let params = zipFold(flattenParams(a.fParams), flattenParams(b.fParams), results, parameter)
   ret _flipStmts(body(a), body(b), params)

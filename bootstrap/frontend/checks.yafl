@@ -106,12 +106,7 @@ fun funUntypedErrors(function: PsFun, bodyScope: Resolver, errs: Set<PErr>): Set
         : hintVerdict(hintsFor(hints, target.lName), bodyScope).vClue ?? "None"
     ret PErr(
         target.psLine,
-        "Parameter '"
-            + simpleName(target.lName)
-            + "' of '"
-            + simpleName(function.fName)
-            + "' has no type and could not be inferred — "
-            + clue)
+        $"Parameter '{simpleName(target.lName)}' of '{simpleName(function.fName)}' has no type and could not be inferred — {clue}")
 
   fun checked(acc: Set<PErr>, target: PStmt): Set<PErr>
     ret match(target)
@@ -158,7 +153,7 @@ fun _namedSpecErrors(statements: List<PStmt>, r: Resolver): Set<PErr>
   fun message(named: SNamed, scope: Resolver): String
     ret match(head(findHiddenType(scope, named.snName)))
       (found: Found) => privateMessage(named.snName, namespaceOf(found.fName))
-      () => "Failed to resolve type '" + named.snName + "'"
+      () => $"Failed to resolve type '{named.snName}'"
 
   fun scan(errs: Set<PErr>, scope: Resolver, sp: Spec): (s: Set<PErr>, r: Spec|None)
     ret match(sp)
@@ -178,17 +173,10 @@ fun _namedSpecErrors(statements: List<PStmt>, r: Resolver): Set<PErr>
 # ordering to name, exactly as Python's `sorted(set(errors))` does. errLess
 # matches Python's dataclass field order (file, line, col, message, severity).
 fun printedDiagnostics(errs: Set<PErr>): String
-  ret fold(sortBy(errs, errLess), "", (text, err) => text + errStr(err) + "\n")
+  ret fold(sortBy(errs, errLess), "", (text, err) => $"{text}{errStr(err)}\n")
 
 fun errStr(err: PErr): String
-  ret err.errLine.plFile
-      + "["
-      + String(err.errLine.plLine)
-      + ":"
-      + String(err.errLine.plCol)
-      + "] - "
-      + (err.errWarn ? "warning: " : "")
-      + err.errMsg
+  ret $"{err.errLine.plFile}[{err.errLine.plLine}:{err.errLine.plCol}] - {err.errWarn ? "warning: " : ""}{err.errMsg}"
 
 fun errLess(a: PErr, b: PErr): Bool
   fun severity(err: PErr): String

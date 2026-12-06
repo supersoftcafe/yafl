@@ -57,11 +57,11 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
     let target = found.target
     let params = structFieldsOrEmpty(target.fnParams)
     let fields = concat(params, structFieldsOrEmpty(target.fnStackVars))
-    let prefix = "inl" + uniqueId + "$"
+    let prefix = $"inl{uniqueId}$"
     # A local's new name wins over a Label's of the same name.
     let renames = fold(
         fields, labelRenames(target.fnOps, prefix), (acc, field) => put(acc, field.fieldName, prefix + field.fieldName))
-    let endLabel = "inl" + uniqueId + "end"
+    let endLabel = $"inl{uniqueId}end"
     let firstReturn = firstReturnFrom(target.fnOps, 0)
     let fallsOut = match(firstReturn)
       (index: Int) => index == size(target.fnOps) - 1
@@ -125,7 +125,7 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
       (acc, op) => (
           index = acc.index + 1,
           inlined = match(candidate(op))
-            (found: _Candidate) => splice(found, tag + "$" + String(acc.index), acc.inlined)
+            (found: _Candidate) => splice(found, $"{tag}${acc.index}", acc.inlined)
             () => with acc.inlined(ops = push<Op>(acc.inlined.ops, op))))
   ret with function(
       fnOps = out.inlined.ops,
@@ -155,5 +155,4 @@ fun inlineSmallFunctions(app: CgApp, inlineAlways: Bool, epoch: Int, cutoff: Int
 
   let recursive = recursiveFunctions(app)
   ret appWithFunctions(
-      app,
-      powerMap(appFunctions(app), (function) => _doInlining(function, app, recursive, policy, "s" + String(epoch))))
+      app, powerMap(appFunctions(app), (function) => _doInlining(function, app, recursive, policy, $"s{epoch}")))

@@ -56,15 +56,15 @@ fun _rxLayer(layer: List<PStmt>, library: String|None): (layer: List<PStmt>, err
 
   fun invalid(acc: Set<PErr>, pattern: String): Set<PErr>
     ret match(_validate(pattern))
-      (message: String) => add(acc, PErr(get(found, pattern) ?? syntheticLine("", 0, 0), "invalid regex: " + message))
+      (message: String) => add(acc, PErr(get(found, pattern) ?? syntheticLine("", 0, 0), $"invalid regex: {message}"))
       () => acc
 
   # Named by the layer's owner and the pattern's number in that layer: two
   # layers using one pattern each have a global of their own.
   fun named(index: Int): String
     ret match(library)
-      (owner: String) => "$regexes::regex@" + owner + "@" + String(index)
-      () => "$regexes::regex@" + String(index)
+      (owner: String) => $"$regexes::regex@{owner}@{index}"
+      () => $"$regexes::regex@{index}"
 
   fun lineOf(index: Int): PLine
     ret syntheticLine("$regexes", index + 1, 1)
@@ -122,18 +122,17 @@ fun [tail] _scan(pattern: String, at: Int, depth: Int, quantifiable: Bool): Stri
     ret _characterClass(pattern, at, depth)
   if character == '('
     ret startsWith(slice(pattern, at, length(pattern)), "(?:") ? _scan(pattern, at + 3, depth + 1, false)
-        : startsWith(slice(pattern, at, length(pattern)), "(?") ? "unsupported group flavour at "
-            + _position(pattern, at)
-            + " (only capturing `(` and `(?:` exist)"
+        : startsWith(
+            slice(pattern, at, length(pattern)),
+            "(?") ? $"unsupported group flavour at {_position(pattern, at)} (only capturing `(` and `(?:` exist)"
         : _scan(pattern, at + 1, depth + 1, false)
   if character == ')'
-    ret depth == 0 ? "unbalanced ')' at " + _position(pattern, at) : _scan(pattern, at + 1, depth - 1, true)
+    ret depth == 0 ? $"unbalanced ')' at {_position(pattern, at)}" : _scan(pattern, at + 1, depth - 1, true)
   if character == '*' || character == '+' || character == '?'
-    ret !quantifiable
-        ? "quantifier '" + asciiToString(character) + "' at " + _position(pattern, at) + " has nothing to repeat"
+    ret !quantifiable ? $"quantifier '{asciiToString(character)}' at {_position(pattern, at)} has nothing to repeat"
         : _scan(pattern, at + 1 < length(pattern) && byteAt(pattern, at + 1) == '?' ? at + 2 : at + 1, depth, false)
   if character == '{'
-    ret "counted repetition at " + _position(pattern, at) + " is not supported in v1 (expand it, or use * + ?)"
+    ret $"counted repetition at {_position(pattern, at)} is not supported in v1 (expand it, or use * + ?)"
   if character == '|' || character == '^' || character == '$'
     ret _scan(pattern, at + 1, depth, false)
   # One CHARACTER: its UTF-8 continuation bytes are part of it.
@@ -148,18 +147,14 @@ fun _isContinuation(character: Int32): Bool
 
 fun _escape(pattern: String, at: Int, depth: Int): String|None
   if at + 1 >= length(pattern)
-    ret "dangling backslash at " + _position(pattern, at)
+    ret $"dangling backslash at {_position(pattern, at)}"
   let escaped = byteAt(pattern, at + 1)
   if _isDigit(escaped)
-    ret "backreference \\"
-        + asciiToString(escaped)
-        + " at "
-        + _position(pattern, at)
-        + " — not supported: the engine guarantees linear-time matching, which backreferences preclude"
+    ret $"backreference \\{asciiToString(escaped)} at {_position(pattern, at)} — not supported: the engine guarantees linear-time matching, which backreferences preclude"
   if !containsByte(_classEscapes, escaped)
       && !containsByte(_controlEscapes, escaped)
       && !containsByte(_punctEscapes, escaped)
-    ret "unknown escape \\" + slice(pattern, at + 1, _nextCharacter(pattern, at + 2)) + " at " + _position(pattern, at)
+    ret $"unknown escape \\{slice(pattern, at + 1, _nextCharacter(pattern, at + 2))} at {_position(pattern, at)}"
   ret _scan(pattern, at + 2, depth, true)
 
 # `[...]`: optional `^`, a leading `]` is a literal, escapes skip a byte.
@@ -169,9 +164,9 @@ fun _characterClass(pattern: String, at: Int, depth: Int): String|None
   ret match(_classEnd(pattern, bodyStart))
     (why: String) => why
     (end: Int) =>
-        end >= length(pattern) ? "unclosed character class starting at " + _position(pattern, at)
-        : end == at + 1 || byteAt(pattern, at + 1) == '^' && end == at + 2 ? "empty character class at "
-            + _position(pattern, at)
+        end >= length(pattern) ? $"unclosed character class starting at {_position(pattern, at)}"
+        : end == at + 1
+            || byteAt(pattern, at + 1) == '^' && end == at + 2 ? $"empty character class at {_position(pattern, at)}"
         : _scan(pattern, end + 1, depth, true)
 
 fun [tail] _classEnd(pattern: String, end: Int): Int|String
@@ -180,7 +175,7 @@ fun [tail] _classEnd(pattern: String, end: Int): Int|String
   if byteAt(pattern, end) != '\\'
     ret _classEnd(pattern, end + 1)
   if end + 1 >= length(pattern)
-    ret "dangling backslash at " + _position(pattern, end)
+    ret $"dangling backslash at {_position(pattern, end)}"
   if _isDigit(byteAt(pattern, end + 1))
-    ret "backreference in class at " + _position(pattern, end) + " — not supported"
+    ret $"backreference in class at {_position(pattern, end)} — not supported"
   ret _classEnd(pattern, end + 2)

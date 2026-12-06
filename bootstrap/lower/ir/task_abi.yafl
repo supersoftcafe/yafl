@@ -83,25 +83,25 @@ fun [tail] taskSubtypeName(resultType: CgType): String|None
     (:CgFuncPointer) => "task$FuncPointer"
     # A String, or a union sharing its representation.
     (:CgStr) => "task_str"
-    (integer: CgInt) => "task$Int" + String(integer.precision)
+    (integer: CgInt) => $"task$Int{integer.precision}"
     (wrapper: CgTaskWrapper) => taskSubtypeName(wrapper.inner)
-    (:CgType) => isUnit(resultType) ? None : "task$T" + slice(sha1Hex(_typeSig(resultType)), 0, 16)
+    (:CgType) => isUnit(resultType) ? None : $"task$T{slice(sha1Hex(_typeSig(resultType)), 0, 16)}"
 
 # The structural signature taskSubtypeName hashes: the shape _ir_mangle builds
 # for struct fields ("name:kind|..."), so both compilers derive the same bytes.
 fun _typeSig(irType: CgType): String
   fun fieldsSig(fields: List<CgField>): String
-    ret join(map(fields, (field) => field.fieldName + ":" + _typeSig(field.fieldType)), "|")
+    ret join(map(fields, (field) => $"{field.fieldName}:{_typeSig(field.fieldType)}"), "|")
 
   ret match(irType)
     (:CgDataPointer) => "ptr"
-    (integer: CgInt) => "i" + String(integer.precision)
+    (integer: CgInt) => $"i{integer.precision}"
     (:CgFuncPointer) => "fun"
     (:CgStr) => "str"
     (wrapper: CgTaskWrapper) => _typeSig(wrapper.inner)
     (structType: CgStruct) => fieldsSig(structType.fields)
     (immediate: CgImmediateStruct) => fieldsSig(immediate.fields)
-    (floatType: CgFloat) => "f" + String(floatType.precision)
+    (floatType: CgFloat) => $"f{floatType.precision}"
     # Unreachable for shapes that can carry a task result.
     (:CgType) => ""
 
@@ -119,7 +119,7 @@ fun makeTaskForeignObject(): CgObject
 fun makeTaskSubtypeObject(subtypeName: String, resultType: CgType): CgObject
   ret CgObject(
       subtypeName, list1("task"), List(), CgImmediateStruct(append(taskFields, CgField("result", resultType))), None,
-      "task subtype for result type " + _typeSig(resultType), contains(runtimeTaskSubtypes, subtypeName), true, 0)
+      $"task subtype for result type {_typeSig(resultType)}", contains(runtimeTaskSubtypes, subtypeName), true, 0)
 
 # Truthy (Int32) when `resultVar` carries a task signal; `wrappedType` is the
 # already-wrapped return type.

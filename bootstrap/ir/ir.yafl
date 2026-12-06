@@ -78,13 +78,11 @@ class [final] CgGlobal(globalName: String, globalType: CgType, globalInit: RPara
 fun toCExtern(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
   let result = declare(function.fnResult, cache)
   let params = _declareVars(structFieldsOrEmpty(function.fnParams), ", ", "", result.cache)
-  ret (
-      text = "extern " + result.text + " " + (function.fnForeignSymbol ?? "None") + "(" + params.text + ");\n",
-      cache = params.cache)
+  ret (text = $"extern {result.text} {function.fnForeignSymbol ?? "None"}({params.text});\n", cache = params.cache)
 
 fun toCPrototype(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
   let prototype = _prototype(function, cache)
-  ret (text = _commentLine(function.fnComment) + prototype.text + ";\n", cache = prototype.cache)
+  ret (text = $"{_commentLine(function.fnComment)}{prototype.text};\n", cache = prototype.cache)
 
 fun toCImplement(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
   let variables = _declareVars(structFieldsOrEmpty(function.fnStackVars), "    ", ";\n", cache)
@@ -95,12 +93,8 @@ fun toCImplement(function: CgFunction, cache: TypeCache): (text: String, cache: 
 
   let body = fold(function.fnOps, (text = "", cache = prototype.cache), emitted)
   ret (
-      text = _commentLine(function.fnComment)
-          + prototype.text
-          + "\n{\n"
-          + (length(variables.text) == 0 ? "" : "    " + variables.text + "\n")
-          + body.text
-          + "}\n", cache = body.cache)
+      text = $"{_commentLine(function.fnComment)}{prototype.text}\n\{\n{length(variables.text) == 0 ? "" : "    " + variables.text + "\n"}{body.text}}\n",
+      cache = body.cache)
 
 # Each field declared as `type name<end>`, joined by `separator`.
 fun _declareVars(fields: List<CgField>, separator: String, end: String,
@@ -108,7 +102,7 @@ fun _declareVars(fields: List<CgField>, separator: String, end: String,
   fun step(acc: (text: String, cache: TypeCache, first: Bool),
       field: CgField): (text: String, cache: TypeCache, first: Bool)
     let declared = declare(field.fieldType, acc.cache)
-    let piece = declared.text + " " + mangleName(field.fieldName) + end
+    let piece = $"{declared.text} {mangleName(field.fieldName)}{end}"
     ret (text = acc.first ? piece : acc.text + separator + piece, cache = declared.cache, first = false)
 
   let result = fold(fields, (text = "", cache = cache, first = true), step)
@@ -117,12 +111,10 @@ fun _declareVars(fields: List<CgField>, separator: String, end: String,
 fun _prototype(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
   let result = declare(function.fnResult, cache)
   let params = _declareVars(structFieldsOrEmpty(function.fnParams), ", ", "", result.cache)
-  ret (
-      text = "NOINLINE\n" + result.text + " " + mangleName(function.fnName) + "(" + params.text + ")",
-      cache = params.cache)
+  ret (text = $"NOINLINE\n{result.text} {mangleName(function.fnName)}({params.text})", cache = params.cache)
 
 fun _commentLine(comment: String): String
-  ret length(comment) == 0 ? "" : "// " + comment + "\n"
+  ret length(comment) == 0 ? "" : $"// {comment}\n"
 
 # --profile: ProfEnter first, ProfLeave before every exit (a Return, a
 # ReturnVoid, a musttail Call, whose frame is replaced). Runs after the
@@ -280,7 +272,7 @@ fun commentLine(object: CgObject): String
 # an object whose fields pass slot 63 folds those fields to 0 here and
 # carries them in the window array instead: never a shift-overflow error.
 fun getPointerMask(object: CgObject): String
-  ret toPointerMaskWindow(_maskFields(object), mangleName(object.objName) + "_t", 0)
+  ret toPointerMaskWindow(_maskFields(object), $"{mangleName(object.objName)}_t", 0)
 
 # 64-slot windows covering every field, counted from the object base (the +1
 # is the leading vtable word). wordsUpperBound only ever overshoots, and an
@@ -289,7 +281,7 @@ fun getPointerMaskWindowCount(object: CgObject): Int
   ret (1 + wordsUpperBound(_maskFields(object)) + 63) / 64
 
 fun getPointerMaskWindow(object: CgObject, window: Int): String
-  ret toPointerMaskWindow(_maskFields(object), mangleName(object.objName) + "_t", window)
+  ret toPointerMaskWindow(_maskFields(object), $"{mangleName(object.objName)}_t", window)
 
 fun getArrayPointerMask(object: CgObject, cache: TypeCache): (text: String, cache: TypeCache)
   ret match(arrayType(object))
@@ -298,15 +290,15 @@ fun getArrayPointerMask(object: CgObject, cache: TypeCache): (text: String, cach
     () => (text = "0", cache = cache)
 
 fun getObjectSize(object: CgObject): String
-  let typeName = mangleName(object.objName) + "_t"
+  let typeName = $"{mangleName(object.objName)}_t"
   ret match(arrayType(object), object.objFields |> structFieldsOrEmpty |> takeLastOne |> head)
-    (:CgType, last: CgField) => "offsetof(" + typeName + ", " + mangleName(last.fieldName) + ")"
-    () => "sizeof(" + typeName + ")"
+    (:CgType, last: CgField) => $"offsetof({typeName}, {mangleName(last.fieldName)})"
+    () => $"sizeof({typeName})"
 
 fun getArrayElSize(object: CgObject, cache: TypeCache): (text: String, cache: TypeCache)
   ret match(arrayType(object))
     (elementType: CgType) => declare(elementType, cache)
-        |> (declared) => (text = "sizeof(" + declared.text + ")", cache = declared.cache)
+        |> (declared) => (text = $"sizeof({declared.text})", cache = declared.cache)
     () => (text = "0", cache = cache)
 
 fun getArrayLengthOffset(object: CgObject): String
@@ -317,7 +309,7 @@ fun getArrayCapacityOffset(object: CgObject): String
 
 fun _offsetOf(object: CgObject, field: String|None): String
   ret match(field)
-    (name: String) => "offsetof(" + mangleName(object.objName) + "_t, " + mangleName(name) + ")"
+    (name: String) => $"offsetof({mangleName(object.objName)}_t, {mangleName(name)})"
     () => "0"
 
 # The fields the per-object mask covers: not the leading "type" vtable field
@@ -335,7 +327,7 @@ fun toCName(global: CgGlobal): String
 
 fun toCPrototype(global: CgGlobal, cache: TypeCache): (text: String, cache: TypeCache)
   let prototype = _prototype(global, cache, "extern ")
-  ret (text = prototype.text + ";\n", cache = prototype.cache)
+  ret (text = $"{prototype.text};\n", cache = prototype.cache)
 
 fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: TypeCache)
   # The static's data, its vtable slot first, then a pointer to it. The slot
@@ -347,24 +339,15 @@ fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: Type
   # extension the vtables' implements_array uses: vtables are emitted before
   # globals, in extends order.
   fun objectData(objectName: String, values: List<RpNamedValue>): (text: String, cache: TypeCache)
-    let dataName = toCName(global) + "_data"
+    let dataName = $"{toCName(global)}_data"
     let typeName = _endsInArray(values) ? dataName : mangleName(objectName)
     let body = fold(
-        values, (text = "    (object_t*)((char*)obj_" + mangleName(objectName) + " + VTABLE_TAG_BIT)\n", cache = cache),
+        values, (text = $"    (object_t*)((char*)obj_{mangleName(objectName)} + VTABLE_TAG_BIT)\n", cache = cache),
         (acc, named) => toC(named.value, acc.cache)
-            |> (value) => (text = acc.text + "  , " + value.text + "\n", cache = value.cache))
+            |> (value) => (text = $"{acc.text}  , {value.text}\n", cache = value.cache))
     ret (
-        text = typeName
-            + "_t "
-            + dataName
-            + " = {\n"
-            + body.text
-            + "};\n"
-            + "object_t* "
-            + toCName(global)
-            + " = (object_t*)&"
-            + dataName
-            + ";\n", cache = body.cache)
+        text = $"{typeName}_t {dataName} = \{\n{body.text}};\nobject_t* {toCName(global)} = (object_t*)&{dataName};\n",
+        cache = body.cache)
 
   ret match(global.globalInit, global.globalObjectName)
     (init: RpNewStruct, objectName: String) => objectData(objectName, init.values)
@@ -372,10 +355,10 @@ fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: Type
     (:RParam, :String) => (text = "", cache = cache)
     (init: RParam, :None) => _prototype(global, cache, "")
         |> (prototype) => toC(init, prototype.cache)
-        |> (initC) => (text = prototype.text + " = " + initC.text + ";", cache = initC.cache)
+        |> (initC) => (text = $"{prototype.text} = {initC.text};", cache = initC.cache)
     # No initialiser: the data unit still defines it (the header only
     # declares it).
-    () => _prototype(global, cache, "") |> (prototype) => (text = prototype.text + ";\n", cache = prototype.cache)
+    () => _prototype(global, cache, "") |> (prototype) => (text = $"{prototype.text};\n", cache = prototype.cache)
 
 # The declarator. `storage` is "extern " in the shared header and "" at the
 # definition: a global is defined once, in the data unit, and every unit of a
@@ -392,48 +375,31 @@ fun _prototype(global: CgGlobal, cache: TypeCache, storage: String): (text: Stri
     ret match(named.value)
       (array: RpInitArray) => declare(array.memberType, acc.cache)
           |> (member) => (
-              text = acc.text
-                  + "    struct { "
-                  + member.text
-                  + " a["
-                  + String(fold(array.values, 0, (count, value) => count + 1))
-                  + "]; } "
-                  + mangleName(named.name)
-                  + ";\n", cache = member.cache)
+              text = $"{acc.text}    struct \{ {member.text} a[{fold(array.values, 0, (count, value) => count + 1)}]; } {mangleName(named.name)};\n",
+              cache = member.cache)
       (value: RParam) => declare(getType(value), acc.cache)
-          |> (declared) => (
-              text = acc.text + "    " + declared.text + " " + mangleName(named.name) + ";\n", cache = declared.cache)
+          |> (declared) => (text = $"{acc.text}    {declared.text} {mangleName(named.name)};\n", cache = declared.cache)
 
   fun arrayInstance(values: List<RpNamedValue>): (text: String, cache: TypeCache)
     let name = toCName(global)
-    let declarations = storage + name + "_data_t " + name + "_data;\n" + storage + "object_t* " + name
+    let declarations = $"{storage}{name}_data_t {name}_data;\n{storage}object_t* {name}"
     # The data type is declared once, with the extern prototype.
     if storage == ""
       ret (text = declarations, cache = cache)
     let fields = fold(values, (text = "", cache = cache), field)
     ret (
-        text = "typedef struct {\n    object_t* type;\n"
-            + fields.text
-            + "} ALIGNED "
-            + name
-            + "_data_t;\n"
-            + declarations, cache = fields.cache)
+        text = $"typedef struct \{\n    object_t* type;\n{fields.text}} ALIGNED {name}_data_t;\n{declarations}",
+        cache = fields.cache)
 
   ret match(global.globalObjectName, global.globalInit)
     (:String, init: RpNewStruct) if _endsInArray(init.values) => arrayInstance(init.values)
     (objectName: String, :RpNewStruct) => (
-        text = storage
-            + mangleName(objectName)
-            + "_t "
-            + toCName(global)
-            + "_data;\n"
-            + storage
-            + "object_t* "
-            + toCName(global), cache = cache)
+        text = $"{storage}{mangleName(objectName)}_t {toCName(global)}_data;\n{storage}object_t* {toCName(global)}",
+        cache = cache)
     # Unreachable: Python raises ValueError, "init must be NewStruct".
     (:String, :RParam) => (text = "", cache = cache)
     () => declare(global.globalType, cache)
-        |> (declared) => (text = storage + declared.text + " " + toCName(global), cache = declared.cache)
+        |> (declared) => (text = $"{storage}{declared.text} {toCName(global)}", cache = declared.cache)
 
 # Does an object global's last field hold an array's elements?
 fun _endsInArray(values: List<RpNamedValue>): Bool

@@ -214,10 +214,8 @@ fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
     let cases = join(
         map(
             dispatch.switchCases,
-            (switchCase) =>
-                "        case " + String(switchCase.caseValue) + ": goto " + mangleName(switchCase.caseLabel) + ";"),
-        "\n")
-    ret around(dispatch.switchCondition, "    switch (", ") {\n" + cases + "\n        default: abort();\n    }\n")
+            (switchCase) => $"        case {switchCase.caseValue}: goto {mangleName(switchCase.caseLabel)};"), "\n")
+    ret around(dispatch.switchCondition, "    switch (", $") \{\n{cases}\n        default: abort();\n    }\n")
 
   fun newObject(created: OpNewObject): (text: String, cache: TypeCache)
     let pinned = created.newObjPinned ? "true" : "false"
@@ -225,17 +223,16 @@ fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
       (size: RParam) => toC(size, cache)
           |> (sizeC) => toCStore(
               created.newObjRegister, sizeC.cache,
-              "array_create(obj_" + mangleName(created.newObjName) + ", " + sizeC.text + ", " + pinned + ")")
-      () => toCStore(
-          created.newObjRegister, cache, "object_new(obj_" + mangleName(created.newObjName) + ", " + pinned + ")")
+              $"array_create(obj_{mangleName(created.newObjName)}, {sizeC.text}, {pinned})")
+      () => toCStore(created.newObjRegister, cache, $"object_new(obj_{mangleName(created.newObjName)}, {pinned})")
 
   ret match(op)
-    (target: OpLabel) => (text = mangleName(target.labelName) + ":\n", cache = cache)
+    (target: OpLabel) => (text = $"{mangleName(target.labelName)}:\n", cache = cache)
     (move: OpMove) => toC(move.moveSource, cache) |> (source) => toCStore(move.moveTarget, source.cache, source.text)
-    (jump: OpJump) => (text = "    goto " + mangleName(jump.jumpName) + ";\n", cache = cache)
+    (jump: OpJump) => (text = $"    goto {mangleName(jump.jumpName)};\n", cache = cache)
     (jumpIf: OpJumpIf) => around(
         jumpIf.jumpIfCondition, jumpIf.jumpIfInvert ? "    if (!(" : "    if (",
-        (jumpIf.jumpIfInvert ? ")" : "") + ") goto " + mangleName(jumpIf.jumpIfLabel) + ";\n")
+        $"{jumpIf.jumpIfInvert ? ")" : ""}) goto {mangleName(jumpIf.jumpIfLabel)};\n")
     (taskTest: OpIfTask) => ifTask(taskTest)
     (check: OpAssertNotTask) => around(check.antCondition, "    YAFL_ASSERT_NOT_TASK(", ");\n")
     # Unreachable: async_lower replaces every Await.
@@ -245,10 +242,9 @@ fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
     (call: OpCall) => _callToC(call, cache)
     (:OpReturnVoid) => (text = "    return;\n", cache = cache)
     (aborted: OpAbort) => (
-        text = "    abort();" + (length(aborted.abortReason) == 0 ? "" : "  // " + aborted.abortReason) + "\n",
-        cache = cache)
+        text = $"    abort();{length(aborted.abortReason) == 0 ? "" : "  // " + aborted.abortReason}\n", cache = cache)
     (returned: OpReturn) => around(returned.returnValue, "    return ", ";\n")
-    (enter: OpProfEnter) => (text = "    yafl_prof_enter(" + String(enter.profEnterFnId) + "u);\n", cache = cache)
+    (enter: OpProfEnter) => (text = $"    yafl_prof_enter({enter.profEnterFnId}u);\n", cache = cache)
     (:OpProfLeave) => (text = "    yafl_prof_leave();\n", cache = cache)
     # Unreachable: lowerPhis turns every Phi into Moves before codegen.
     (:OpPhi) => (text = "", cache = cache)
@@ -260,7 +256,7 @@ fun _callToC(call: OpCall, cache: TypeCache): (text: String, cache: TypeCache)
   # Each piece after ", ", as the C call's argument list continues.
   fun prefixed(acc: (text: String, cache: TypeCache),
       piece: (text: String, cache: TypeCache)): (text: String, cache: TypeCache)
-    ret (text = acc.text + ", " + piece.text, cache = piece.cache)
+    ret (text = $"{acc.text}, {piece.text}", cache = piece.cache)
 
   fun typesOf(params: List<CgType>, start: TypeCache): (text: String, cache: TypeCache)
     ret fold(params, (text = "", cache = start), (acc, paramType) => prefixed(acc, declare(paramType, acc.cache)))
@@ -272,19 +268,10 @@ fun _callToC(call: OpCall, cache: TypeCache): (text: String, cache: TypeCache)
   # the register or, without one, returned or run for its effect.
   fun called(function: String, object: String, argumentsC: _Arguments, indent: String,
       start: TypeCache): (text: String, cache: TypeCache)
-    let expression = "(("
-        + argumentsC.returnType
-        + "(*)(object_t*"
-        + argumentsC.types
-        + "))"
-        + function
-        + ")("
-        + object
-        + argumentsC.values
-        + ")"
+    let expression = $"(({argumentsC.returnType}(*)(object_t*{argumentsC.types})){function})({object}{argumentsC.values})"
     ret match(call.callRegister)
       (register: RParam) => toCStore(register, start, expression)
-      () => (text = indent + (call.callMusttail ? "return " : "") + expression + ";\n", cache = start)
+      () => (text = $"{indent}{call.callMusttail ? "return " : ""}{expression};\n", cache = start)
 
   # A direct call names its function; any other goes through a fun_t, as
   # does a call whose arguments must be unpacked first.
@@ -298,25 +285,20 @@ fun _callToC(call: OpCall, cache: TypeCache): (text: String, cache: TypeCache)
       (function: RParam) => toC(function, start)
           |> (functionC) => called("fun.f", "fun.o", argumentsC, "        ", functionC.cache)
           |> (assign) => (
-              text = "    {\n        fun_t fun = "
-                  + functionC.text
-                  + ";\n"
-                  + argumentsC.unpack
-                  + assign.text
-                  + "    }\n", cache = assign.cache)
+              text = $"    \{\n        fun_t fun = {functionC.text};\n{argumentsC.unpack}{assign.text}    }\n",
+              cache = assign.cache)
 
   # Arguments not built in place are unpacked from a `prm` struct first.
   fun unpacked(arguments: RParam, fields: List<CgField>, returnType: String,
       start: TypeCache): (text: String, cache: TypeCache)
     let typesC = typesOf(map(fields, (field) => field.fieldType), start)
-    let valuesText = join(map(fields, (field) => ", prm." + field.fieldName), "")
+    let valuesText = join(map(fields, (field) => $", prm.{field.fieldName}"), "")
     if isEmpty(fields)
       ret emitted(_Arguments(returnType, typesC.text, valuesText, ""), typesC.cache)
     let declared = declare(getType(arguments), typesC.cache)
     let argumentsC = toC(arguments, declared.cache)
     ret emitted(
-        _Arguments(
-            returnType, typesC.text, valuesText, "        " + declared.text + " prm = " + argumentsC.text + ";\n"),
+        _Arguments(returnType, typesC.text, valuesText, $"        {declared.text} prm = {argumentsC.text};\n"),
         argumentsC.cache)
 
   let returnType = match(call.callRegister)
