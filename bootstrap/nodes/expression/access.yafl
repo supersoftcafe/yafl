@@ -54,511 +54,456 @@ import Bootstrap::Types::Generate
 # neighbours' expected types are waiting on.
 fun compileName(nm: PeName, r: Resolver, expected: Spec|None): ExprOut
   let bag = findData(r, nm.refName)
-  ret contains(nm.refName, "@") ? _hashedName(nm, bag, r, expected) : _unhashedName(nm, bag, r, expected)
-
-fun _expectsUnresolved(expected: Spec|None): Bool
-  ret match(expected)
+  let uncertain = match(expected)
     (sp: Spec) => containsNamedSpec(sp)
     () => false
-
-# Already committed: the ambiguity check is skipped, but the type-param step
-# below still reruns (inference may only ground on a later pass). The search
-# can still be blocked for a pass (statements arriving mid-fixpoint), and a
-# use that says nothing YET must say so, as an uncommitted one does —
-# otherwise its owner's parameter inference reads the silence as complete.
-fun _hashedName(nm: PeName, bag: Findings, r: Resolver, expected: Spec|None): ExprOut
-  if !bag.bComplete
+  fun waiting(): ExprOut
     ret ExprOut(nm, List(), unsettled())
-  ret match(soleItem(bag))
-    (f: Found) => _finishName(nm, f, nm.refName, nm.penTrait, r, expected)
-    () => noGlobals(nm)
 
-fun _unhashedName(nm: PeName, bag: Findings, r: Resolver, expected: Spec|None): ExprOut
-  if !bag.bComplete || _expectsUnresolved(expected) && sizeAtLeast(bag.bItems, 2)
-    ret ExprOut(nm, List(), unsettled())
-  ret match(soleOf(resolveOverloads(r, expected, bag.bItems)))
-    (f: Found) => match(f.fScope)
-      (m: ScMember) => _memberRewrite(nm, f)
-      (o: RScope) => _traitCommit(nm, f, r, expected)
-    () => noGlobals(nm)
+  # Fill or refresh this use's type arguments from the enclosing call's expected
+  # type — runs while any supplied argument still carries a hole, keeping a
+  # partial result's placeholders for a later pass — then compile them like any
+  # spelled type params.
+  fun finish(f: Found, newName: String, traitScope: Spec|None): ExprOut
+    let inferred = uncertain ? nm.refTypeParams : useSiteTypeParams(f.fStmt, nm.refTypeParams, expected, r)
+    let params = compileParams(inferred, r)
+    let out = with nm(refName = newName, refTypeParams = params.psSpecs, penTrait = traitScope)
+    let hints = nameHint(f, newName, expected)
+    ret ExprOut(converted(out, expected, r), params.psGlobals, uncertain ? mergeHints(hints, unsettled()) : hints)
 
-# A generic ambient instance's member commits only once the use site binds
-# every instance placeholder (the SOLVED scope is what the node records);
-# until then leave the use unresolved and let a later pass retry.
-fun _traitCommit(nm: PeName, f: Found, r: Resolver, expected: Spec|None): ExprOut
-  ret match(f.fInstanceParams)
-    (own: List<String>) =>
-        isEmpty(own) ? _finishName(nm, f, f.fName, _wonTraitScope(f), r, expected)
-        : _expectsUnresolved(expected) ? ExprOut(nm, List(), unsettled())
-        : _traitCommitSolved(nm, f, solveInstanceScope(f, own, expected, r), r, expected)
-    () => _finishName(nm, f, f.fName, _wonTraitScope(f), r, expected)
+  fun classScope(scope: Spec|None): Spec|None
+    ret match(scope)
+      (c: SClass) => c
+      (o) => None
 
-fun _traitCommitSolved(nm: PeName, f: Found, solved: None|Spec, r: Resolver, expected: Spec|None): ExprOut
-  ret match(solved)
-    (sc: Spec) => _finishName(nm, f, f.fName, _classTraitScope(solved), r, expected)
-    () => noGlobals(nm)
+  # A generic ambient instance's member commits only once the use site binds
+  # every instance placeholder (the SOLVED scope is what the node records);
+  # until then the use stays unresolved for a later pass.
+  fun solved(f: Found, own: List<String>): ExprOut
+    ret match(solveInstanceScope(f, own, expected, r))
+      (scope: Spec) => finish(f, f.fName, classScope(scope))
+      () => noGlobals(nm)
 
-# A MEMBER hit becomes `this.field`, returned BARE — the dot compiles in full
-# on the next visit.
-fun _memberRewrite(nm: PeName, f: Found): ExprOut
-  ret noGlobals(PeDot(nm.peLine, with nm(refName = "this", refTypeParams = List()), f.fName))
+  fun won(f: Found): ExprOut
+    fun scope(): Spec|None
+      ret match(f.fScope)
+        (:ScTrait) => classScope(f.fTraitScope)
+        (o: RScope) => None
+    ret finish(f, f.fName, scope())
 
-fun _wonTraitScope(f: Found): Spec|None
-  ret match(f.fScope)
-    (t2: ScTrait) => _classTraitScope(f.fTraitScope)
-    (o: RScope) => None
+  fun commit(f: Found): ExprOut
+    ret match(f.fInstanceParams)
+      (own: List<String>) if !isEmpty(own) => uncertain ? waiting() : solved(f, own)
+      (own) => won(f)
 
-fun _classTraitScope(ts: None|Spec): Spec|None
-  ret match(ts)
-    (c: SClass) => ts
-    () => None
+  # A MEMBER hit becomes `this.field`, returned BARE: the dot compiles in full
+  # on the next visit.
+  fun member(f: Found): ExprOut
+    ret noGlobals(PeDot(nm.peLine, with nm(refName = "this", refTypeParams = List()), f.fName))
 
-# Fill or refresh this use's type arguments from the enclosing call's expected
-# type (use_site_type_params) — runs while any supplied argument still carries
-# a hole, keeping a partial result's placeholders for a later pass — then
-# compile them like any spelled type params.
-fun _finishName(nm: PeName, f: Found, newName: String, traitScope: None|Spec, r: Resolver, expected: Spec|None): ExprOut
-  let uncertain = _expectsUnresolved(expected)
-  let inferred = uncertain ? nm.refTypeParams : useSiteTypeParams(f.fStmt, nm.refTypeParams, expected, r)
-  let tps = compileParams(inferred, r)
-  let out = with nm(refName = newName, refTypeParams = tps.psSpecs, penTrait = traitScope)
-  let hints = nameHint(f, newName, expected)
-  ret ExprOut(converted(out, expected, r), tps.psGlobals, uncertain ? mergeHints(hints, unsettled()) : hints)
+  fun chosen(f: Found): ExprOut
+    ret match(f.fScope)
+      (:ScMember) => member(f)
+      (o: RScope) => commit(f)
 
-# A field read: the base compiles with NO expectation (it is not the value the
-# receiver wants), then the read owns its own conversion. An ENUM-typed base
-# resolves a bare member through the enum's NARROWING (below).
-fun compileDot(d: PeDot, r: Resolver, expected: Spec|None): ExprOut
-  let base = compileExpr(d.base, r, None)
-  let out = with d(base = base.eoExpr, member = _dotMemberName(d, base.eoExpr, r, expected))
-  ret with base(eoExpr = converted(out, expected, r))
+  # Already committed: the ambiguity check is skipped, but the type-param step
+  # still reruns (inference may only ground on a later pass). The search can
+  # still be blocked for a pass, and a use that says nothing YET must say so.
+  fun hashed(): ExprOut
+    if !bag.bComplete
+      ret waiting()
+    ret match(soleItem(bag))
+      (f: Found) => finish(f, nm.refName, nm.penTrait)
+      () => noGlobals(nm)
 
-fun _dotMemberName(d: PeDot, base: PExpr, r: Resolver, expected: Spec|None): String
-  ret match(exprType(base, r))
-    (bt: Spec) => match(bt)
-      (e2: SEnum) => contains(d.member, "@") ? d.member : _narrowedName(enumMember(r, e2, d.member), d.member)
-      # A CLASS member resolves on the DECLARATION — constructor params and
-      # body statements, then implemented interfaces — disambiguated by the
-      # expected shape.
-      (c2: SClass) => _classDotName(d, c2, r, expected)
-      (o2: Spec) => d.member
-    () => d.member
+  fun unhashed(): ExprOut
+    if !bag.bComplete || uncertain && sizeAtLeast(bag.bItems, 2)
+      ret waiting()
+    ret match(soleOf(resolveOverloads(r, expected, bag.bItems)))
+      (f: Found) => chosen(f)
+      () => noGlobals(nm)
 
-fun _classDotName(d: PeDot, c2: SClass, r: Resolver, expected: Spec|None): String
-  ret match(soleItem(findType(r, c2.scName)))
-    (f: Found) => match(f.fStmt)
-      (cs: PsClass) => match(soleOf(resolveOverloads(r, expected, classFindData(cs, r, d.member))))
-        (m: Found) => m.fName
-        () => d.member
-      (o: PStmt) => d.member
-    () => d.member
-
-fun _narrowedName(n: Narrowed, fallback: String): String
-  ret match(n)
-    (h: NfHit) => h.nfName
-    (o: Narrowed) => fallback
-
-fun compileArrayRead(ar: PeArrayRead, r: Resolver, expected: Spec|None): ExprOut
-  let obj = compileExpr(ar.arrObj, r, None)
-  let idx = compileExpr(ar.arrIndex, r, SBuiltin(ar.peLine, "int32"))
-  let out = with ar(arrObj = obj.eoExpr, arrIndex = idx.eoExpr)
-  ret ExprOut(converted(out, expected, r), concat(obj.eoGlobals, idx.eoGlobals), mergeHints(obj.eoHints, idx.eoHints))
-
-# A written name that resolved to nothing: private to a namespace the code
-# cannot see (#17), or not there at all.
-fun _unresolvedNameErr(nm: PeName, r: Resolver): Set<PErr>
-  ret match(head(findHiddenData(r, nm.refName)))
-    (f: Found) => oneErr(nm.peLine, privateMessage(nm.refName, namespaceOf(f.fName)))
-    () => oneErr(nm.peLine, "Failed to resolve " + nm.refName)
+  ret contains(nm.refName, "@") ? hashed() : unhashed()
 
 fun checkName(nm: PeName, r: Resolver, expected: Spec|None): Set<PErr>
-  let tpErrs = checkSpecs(nm.refTypeParams, r, noErrs())
-  let all = _traitFiltered(_distinctFinds(findData(r, nm.refName).bItems), nm.penTrait, r)
-  if isEmpty(all)
-    ret union(_unresolvedNameErr(nm, r), tpErrs)
-  let datas = narrowedByCall(all, expected, r)
-  if isEmpty(datas)
-    ret union(noMatchErrs(nm.peLine, nm.refName, expected, all), tpErrs)
-  ret match(soleOf(datas))
-    # A generic AMBIENT instance member that never committed a solved scope:
-    # the use site could not bind the instance's placeholders — ambience
-    # applies to concrete types only, so a name-match alone is NOT a
-    # resolution (without this the template dies later, deep in codegen).
-    (f: Found) =>
-        _unresolvedAmbient(nm, f)
-        ? union(
-            oneErr(
-                nm.peLine,
-                "Failed to resolve "
-                    + bareOfUnique(nm.refName)
-                    + ": the ambient instance applies to concrete types"
-                    + " only — generic code needs its own `where` clause"), tpErrs)
-        : union(callerTypeParamErrs(f.fStmt, nm.refTypeParams, nm.peLine, r), tpErrs)
-    () => union(_severalNameErrs(nm, datas, expected), tpErrs)
+  let paramErrs = checkSpecs(nm.refTypeParams, r, noErrs())
 
-# Several candidates are left. An argument without a type cannot tell them
-# apart: UNDECIDED, and the argument's own error is the cause. Otherwise
-# `name` resolves more than one way — commonly a top-level namespace versus an
-# import-relative one. There is no precedence rule: the user must qualify, and
-# every candidate's fully-qualified name says which reading each one selects.
-fun _severalNameErrs(nm: PeName, datas: Bag<Found>, expected: Spec|None): Set<PErr>
-  ret !shapeKnown(expected) ? noErrs()
-      : oneErr(
-          nm.peLine,
-          "Ambiguous reference '"
-              + nm.refName
-              + "' — qualify it. Candidates: "
-              + join(dedupeStrs(sort(map(datas, (x) => x.fName))), ", "))
+  # Several ROUTES to one statement are one candidate.
+  fun distinct(found: List<Found>): List<Found>
+    ret fold(
+        found, (kept = List<Found>(), seen = List<String>()),
+        (st, d) => contains(st.seen, d.fName) ? st : (kept = append(st.kept, d), seen = prepend(d.fName, st.seen))).kept
 
-fun _unresolvedAmbient(nm: PeName, f: Found): Bool
-  ret match(f.fInstanceParams)
-    (own: List<String>) =>
-        !isEmpty(own)
-        && match(nm.penTrait)
-          (c: Spec) => false
-          () => true
-    () => false
+  let candidates = distinct(findData(r, nm.refName).bItems) |> (found) => _traitFiltered(found, nm.penTrait, r)
 
-# _distinct_resolutions: several ROUTES to one statement are one candidate.
-fun _distinctFinds(ds: List<Found>): List<Found>
-  ret _dfLoop(ds, List(), List())
+  # A written name that resolved to nothing: private to a namespace the code
+  # cannot see, or not there at all.
+  fun unresolved(): Set<PErr>
+    ret match(head(findHiddenData(r, nm.refName)))
+      (f: Found) => oneErr(nm.peLine, privateMessage(nm.refName, namespaceOf(f.fName)))
+      () => oneErr(nm.peLine, "Failed to resolve " + nm.refName)
 
-fun _dfLoop(ds: List<Found>, acc: List<Found>, seen: List<String>): List<Found>
-  ret fold(
-      ds, (acc = acc, seen = seen),
-      (st, d) => contains(st.seen, d.fName) ? st : (acc = append(st.acc, d), seen = prepend(d.fName, st.seen))).acc
+  # A generic AMBIENT instance member that never committed a solved scope: the
+  # use site could not bind the instance's placeholders. Ambience applies to
+  # concrete types only, so a name match alone is NOT a resolution.
+  fun ambient(f: Found): Bool
+    ret match(f.fInstanceParams)
+      (own: List<String>) => !isEmpty(own) && nm.penTrait is None
+      () => false
+
+  fun sole(f: Found): Set<PErr>
+    if !ambient(f)
+      ret callerTypeParamErrs(f.fStmt, nm.refTypeParams, nm.peLine, r)
+    ret oneErr(
+        nm.peLine,
+        "Failed to resolve "
+            + bareOfUnique(nm.refName)
+            + ": the ambient instance applies to concrete types"
+            + " only — generic code needs its own `where` clause")
+
+  # Several candidates are left. An argument without a type cannot tell them
+  # apart: UNDECIDED, and the argument's own error is the cause. Otherwise there
+  # is no precedence rule: the user must qualify, and every candidate's fully
+  # qualified name says which reading each one selects.
+  fun several(datas: Bag<Found>): Set<PErr>
+    if !shapeKnown(expected)
+      ret noErrs()
+    let names = map(datas, (x) => x.fName) |> (all2) => sort(all2) |> (sorted) => dedupeStrs(sorted)
+    ret oneErr(nm.peLine, "Ambiguous reference '" + nm.refName + "' — qualify it. Candidates: " + join(names, ", "))
+
+  fun narrowed(datas: Bag<Found>): Set<PErr>
+    ret match(soleOf(datas))
+      (f: Found) => sole(f)
+      () => several(datas)
+
+  fun found(): Set<PErr>
+    let datas = narrowedByCall(candidates, expected, r)
+    ret isEmpty(datas) ? noMatchErrs(nm.peLine, nm.refName, expected, candidates) : narrowed(datas)
+
+  ret union(isEmpty(candidates) ? unresolved() : found(), paramErrs)
+
+# compile() already disambiguated via the trait-scope cache: filter to it while
+# the raw bag is still plural. An exact match first (where-clause and concrete
+# candidates); a generic ambient instance's candidate carries the PATTERN scope,
+# so it matches when the pattern unifies with the committed (solved) scope
+# through the instance's own placeholders.
+fun _traitFiltered(datas: List<Found>, cache: Spec|None, r: Resolver): List<Found>
+  fun same(scope: Spec|None, wanted: Spec): Bool
+    ret match(scope)
+      (s: Spec) => eqSpec(s, wanted)
+      () => false
+
+  # Every instance placeholder must bind: one left open says the scope never
+  # named this instance.
+  fun unifies(ts: Spec, wanted: Spec, own: List<String>): Bool
+    ret match(patternBinding(ts, wanted, own, r))
+      (m: List<Binding>) => bindsAll(own, m)
+      () => false
+
+  fun matches(f: Found, wanted: Spec): Bool
+    ret match(f.fInstanceParams, f.fTraitScope)
+      (own: List<String>, ts: Spec) => !isEmpty(own) && unifies(ts, wanted, own)
+      (own, ts) => false
+
+  fun scoped(wanted: Spec): List<Found>
+    let exact = filter(datas, (d) => same(d.fTraitScope, wanted))
+    let matched = exactly(exact, 1) ? exact : filter(datas, (d) => matches(d, wanted))
+    ret exactly(matched, 1) ? matched : datas
+
+  ret match(cache)
+    (c: Spec) if !sizeAtMost(datas, 1) => scoped(c)
+    (c) => datas
 
 # A name's type is its DECLARATION's type — so a name that resolves to exactly
 # one statement has a type, and one that is ambiguous or unresolved does not
-# (yet). An INCOMPLETE search proves nothing: defer.
+# (yet). An INCOMPLETE search proves nothing.
 fun typeOfName(nm: PeName, r: Resolver): None|Spec
   let bag = findData(r, nm.refName)
   if !bag.bComplete
     ret None
+
+  fun byTrait(f: Found): List<Binding>
+    ret match(traitMapping(f))
+      (m: List<Binding>) => m
+      () => List()
+
+  fun byOwner(f: Found, solved: SClass): List<Binding>
+    ret match(ownerMapping(f.fOwner, solved))
+      (m: List<Binding>) => m
+      () => List()
+
+  # A generic ambient instance's candidate carries the pattern scope; the
+  # SOLVED scope compile committed takes precedence when present.
+  fun instanceMapping(f: Found): List<Binding>
+    ret match(f.fInstanceParams, nm.penTrait)
+      (own: List<String>, solved: SClass) if !isEmpty(own) => byOwner(f, solved)
+      (own, solved) => byTrait(f)
+
+  # Explicit call-site type args and a trait-scoped find's interface
+  # instantiation both map the declaration's placeholders to concrete types.
+  fun instantiated(f: Found, raw: Spec): Spec|None
+    let explicit = isEmpty(nm.refTypeParams) ? List<Binding>() : paramMapping(stmtGens(f.fStmt), nm.refTypeParams)
+    ret substitute(raw, concat(explicit, instanceMapping(f)))
+
+  fun typed(f: Found): Spec|None
+    ret match(stmtType(f.fStmt))
+      (raw: Spec) => instantiated(f, raw)
+      () => None
+
   ret match(soleOf(Bag(_traitFiltered(bag.bItems, nm.penTrait, r))))
-    (f: Found) => _nameTypeOf(nm, f, r)
+    (f: Found) => typed(f)
     () => None
 
-# compile() already disambiguated via the trait-scope cache: filter to it when
-# the raw bag is still plural. Exact match first (where-clause / concrete
-# candidates); a generic ambient instance's candidate carries the PATTERN
-# scope, so it matches when the pattern unifies with the committed (solved)
-# scope through the instance's own placeholders (_scope_filtered).
-fun _traitFiltered(datas: List<Found>, cache: Spec|None, r: Resolver): List<Found>
-  ret match(cache)
-    (c: Spec) => sizeAtMost(datas, 1) ? datas : _preferScoped(_scopeMatches(datas, c, r), datas)
-    () => datas
+# A field read: the base compiles with NO expectation (it is not the value the
+# receiver wants), then the read owns its own conversion.
+fun compileDot(d: PeDot, r: Resolver, expected: Spec|None): ExprOut
+  let base = compileExpr(d.base, r, None)
 
-fun _scopeMatches(datas: List<Found>, c: Spec, r: Resolver): List<Found>
-  let exact = _filterByScope(datas, c, List())
-  ret exactly(exact, 1) ? exact : _filterByPattern(datas, c, r, List())
+  fun narrowedName(n: Narrowed): String
+    ret match(n)
+      (h: NfHit) => h.nfName
+      (o: Narrowed) => d.member
 
-fun _filterByPattern(ds: List<Found>, cache: Spec, r: Resolver, acc: List<Found>): List<Found>
-  ret concat(acc, filter(ds, (d) => _patternMatches(d, cache, r)))
+  fun declared(cs: PsClass): String
+    ret match(soleOf(resolveOverloads(r, expected, classFindData(cs, r, d.member))))
+      (m: Found) => m.fName
+      () => d.member
 
-# Every instance placeholder must bind: one left open says the scope never
-# named this instance. (access.py _scope_filtered)
-fun _patternMatches(f: Found, cache: Spec, r: Resolver): Bool
-  ret match(f.fInstanceParams)
-    (own: List<String>) =>
-        !isEmpty(own)
-        && match(f.fTraitScope)
-          (ts: Spec) => match(patternBinding(ts, cache, own, r))
-            (m: List<Binding>) => bindsAll(own, m)
-            () => false
-          () => false
-    () => false
+  # A CLASS member resolves on the DECLARATION — constructor params and body
+  # statements, then implemented interfaces — disambiguated by the expected
+  # shape.
+  fun ofClass(c: SClass): String
+    ret match(soleItem(findType(r, c.scName)))
+      (f: Found) => match(f.fStmt)
+        (cs: PsClass) => declared(cs)
+        (o: PStmt) => d.member
+      () => d.member
 
-fun _preferScoped(scoped: List<Found>, datas: List<Found>): List<Found>
-  ret exactly(scoped, 1) ? scoped : datas
+  # An ENUM-typed base resolves a bare member through the enum's narrowing.
+  fun memberName(): String
+    ret match(exprType(base.eoExpr, r))
+      (e: SEnum) => contains(d.member, "@") ? d.member : narrowedName(enumMember(r, e, d.member))
+      (c: SClass) => ofClass(c)
+      (o) => d.member
 
-fun _filterByScope(ds: List<Found>, cache: Spec, acc: List<Found>): List<Found>
-  ret concat(acc, filter(ds, (d) => _sameTraitScope(d.fTraitScope, cache)))
+  let out = with d(base = base.eoExpr, member = memberName())
+  ret with base(eoExpr = converted(out, expected, r))
 
-fun _sameTraitScope(ts: Spec|None, cache: Spec): Bool
-  ret match(ts)
-    (t2: Spec) => eqSpec(t2, cache)
-    () => false
-
-# The declaration's type, instantiated: explicit call-site type args (case 1)
-# and a trait-scoped find's interface instantiation (case 2) both map the
-# declaration's placeholders to concrete types.
-fun _nameTypeOf(nm: PeName, f: Found, r: Resolver): None|Spec
-  ret match(stmtType(f.fStmt))
-    (raw: Spec) => substitute(raw, _nameMappings(nm, f))
-    () => None
-
-fun _nameMappings(nm: PeName, f: Found): List<Binding>
-  ret concat(_explicitMapping(nm, f), _traitCaseMapping2(nm, f))
-
-# A generic ambient instance's candidate carries the pattern scope; the
-# SOLVED scope compile committed (instance placeholders bound from the use
-# site) takes precedence when present.
-fun _traitCaseMapping2(nm: PeName, f: Found): List<Binding>
-  ret match(f.fInstanceParams)
-    (own: List<String>) => isEmpty(own) ? _traitCaseMapping(f) : _solvedCaseMapping(nm, f)
-    () => _traitCaseMapping(f)
-
-fun _solvedCaseMapping(nm: PeName, f: Found): List<Binding>
-  ret match(nm.penTrait)
-    (sc2: SClass) => _solvedOwnerMapping(f, sc2)
-    () => _traitCaseMapping(f)
-
-fun _solvedOwnerMapping(f: Found, solved: SClass): List<Binding>
-  ret match(ownerMapping(f.fOwner, solved))
-    (m: List<Binding>) => m
-    () => List()
-
-fun _explicitMapping(nm: PeName, f: Found): List<Binding>
-  ret isEmpty(nm.refTypeParams) ? List() : paramMapping(stmtGens(f.fStmt), nm.refTypeParams)
-
-fun _traitCaseMapping(f: Found): List<Binding>
-  ret match(traitMapping(f))
-    (m: List<Binding>) => m
-    () => List()
-
-# A field read: through a tuple by POSITION once names are erased
-# (pedIndex) and by entry NAME before, through a class or enum by looking the
-# member up on the DECLARATION.
+# A field read: through a tuple by POSITION once names are erased (pedIndex)
+# and by entry NAME before, through a class or enum by looking the member up on
+# the DECLARATION.
 fun typeOfDot(d: PeDot, r: Resolver): Spec|None
+  fun entryAt(es: List<SEntry>, i: Int): Spec|None
+    ret match(listAt(es, i))
+      (e: SEntry) => e.seType
+      () => None
+  fun entry(es: List<SEntry>): Spec|None
+    ret match(dotTupleEntry(d, es))
+      (i: Int) => entryAt(es, i)
+      () => None
   ret match(exprType(d.base, r))
-    (t2: STuple) => _dotEntryType(d, t2.stEntries)
+    (t: STuple) => entry(t.stEntries)
     (bt: Spec) => memberType(bt, d.member, r)
     () => None
 
-fun _dotEntryType(d: PeDot, es: List<SEntry>): Spec|None
-  ret match(dotTupleEntry(d, es))
-    (i: Int) => match(head(drop(es, i)))
-      (e: SEntry) => e.seType
-      () => None
-    () => None
-
-# The position of the tuple entry a read names (access.py tuple_entry): by
-# position once names are erased, by name before; None when there is none.
+# The position of the tuple entry a read names: by position once names are
+# erased, by name before; None when there is none.
 fun dotTupleEntry(d: PeDot, es: List<SEntry>): Int|None
   ret match(d.pedIndex)
     (i: Int) => i >= 0 && sizeAtLeast(es, i + 1) ? i : None
     () => findIndex(es, (e) => e.seName == d.member)
 
-# An array read yields the ELEMENT type of the array field it indexes.
-# access.py's __array_info: the object's type is the array CLASS, so getting
-# the element type is a two-step lookup — resolve the class spec to its
-# statement, then take the element off that class's trailing array field.
-#
-# The port used to test the object's own type for SArrayField and give up
-# otherwise. A class spec is never an SArrayField, so the generated accessor
-# `(index: Int32): Elem { ret this[index] }` typed to NOTHING, and the check
-# phase then reported it as a function whose body never returns a value. It
-# stayed hidden because only the check phase asks — and the C path never ran
-# the check phase (see postmonoRes2's `gated`).
-fun typeOfArrayRead(ar: PeArrayRead, r: Resolver): None|Spec
-  ret match(exprType(ar.arrObj, r))
-    (ot: Spec) => _elementOf(ot, r)
-    () => None
+fun compileArrayRead(ar: PeArrayRead, r: Resolver, expected: Spec|None): ExprOut
+  let object2 = compileExpr(ar.arrObj, r, None)
+  let index = compileExpr(ar.arrIndex, r, SBuiltin(ar.peLine, "int32"))
+  let out = with ar(arrObj = object2.eoExpr, arrIndex = index.eoExpr)
+  ret ExprOut(
+      converted(out, expected, r), concat(object2.eoGlobals, index.eoGlobals),
+      mergeHints(object2.eoHints, index.eoHints))
 
-fun _elementOf(ot: Spec, r: Resolver): None|Spec
-  ret match(ot)
+# An array read yields the ELEMENT type of the array field it indexes: the
+# object's type is the array CLASS, so the element is taken off that class's
+# trailing array field.
+fun typeOfArrayRead(ar: PeArrayRead, r: Resolver): None|Spec
+  fun firstElement(fs: List<PStmt>): Spec|None
+    ret foldWhile<PStmt, Spec|None>(fs, None, (found, st) => arrayElemOf(st), (found) => found is None)
+  fun ofClass(c: SClass): Spec|None
+    ret match(soleItem(findType(r, c.scName)))
+      (f: Found) => match(f.fStmt)
+        (cls: PsClass) => firstElement(classFields(cls))
+        (o: PStmt) => None
+      () => None
+  ret match(exprType(ar.arrObj, r))
     # Already the field itself — kept for callers that hold one directly.
     (af: SArrayField) => af.safElem
-    (sc: SClass) => _classArrayElem(sc, r)
-    (o: Spec) => None
+    (c: SClass) => ofClass(c)
+    (o) => None
 
-fun _classArrayElem(sc: SClass, r: Resolver): None|Spec
-  ret match(soleItem(findType(r, sc.scName)))
-    (f: Found) => match(f.fStmt)
-      (cls: PsClass) => _firstArrayElem(classFields(cls))
-      (o: PStmt) => None
-    () => None
 
-fun _firstArrayElem(fs: List<PStmt>): None|Spec
-  ret foldWhile<PStmt, Spec|None>(fs, None, (found, st) => arrayElemOf(st), (found) => found is None)
+# ── generate ────────────────────────────────────────────────────────────────
 
-# A field read that reaches here without a field to read. The checks passed,
-# so the program is correct and an earlier stage of THIS compiler broke it:
-# say which read and stop. Emitting the read as anything else — its base, as
-# these arms once did — turns a compiler bug into a wrong program (#108).
-fun _genDotBug(d: PeDot, what: String): GBundle
-  ret abort<GBundle>(
-      "compiler bug: field read `."
-          + d.member
-          + "` at "
-          + d.peLine.plFile
-          + "["
-          + String(d.peLine.plLine)
-          + ":"
-          + String(d.peLine.plCol)
-          + "]: "
-          + what)
+fun genName(nm: PeName, r: Resolver): GBundle
+  fun storage(l: PsLet): CgType
+    ret isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.lType, r)
+
+  fun global(st: PStmt): GBundle
+    ret match(st)
+      (fn: PsFun) => bundleValue(
+          RpGlobalFunction(nm.refName, None, false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
+      (l: PsLet) => bundleValue(RpGlobalVar(storage(l), nm.refName))
+      (o: PStmt) => emptyBundle() # unreachable
+
+  fun local(st: PStmt): GBundle
+    ret match(st)
+      (l: PsLet) => bundleValue(RpStackVar(storage(l), nm.refName))
+      (o: PStmt) => emptyBundle() # unreachable
+
+  fun scoped(f: Found): GBundle
+    ret match(f.fScope)
+      (:ScGlobal) => global(f.fStmt)
+      (:ScLocal) => local(f.fStmt)
+      # compile already rewrote a MEMBER hit to `this.field`
+      (o: RScope) => emptyBundle() # unreachable
+
+  ret match(head(findData(r, nm.refName).bItems))
+    (f: Found) => scoped(f)
+    () => emptyBundle() # unreachable: compile already resolved this name
 
 fun genDot(d: PeDot, r: Resolver): GBundle
-  let baseBundle = genExpr(d.base, r)
+  let base = genExpr(d.base, r)
+
+  # A field read that reaches here without a field to read. The checks passed,
+  # so an earlier stage of THIS compiler broke the program: say which read and
+  # stop. Emitting it as anything else turns a compiler bug into a wrong program.
+  fun broken(what: String): GBundle
+    let line = d.peLine
+    let at = line.plFile + "[" + String(line.plLine) + ":" + String(line.plCol) + "]"
+    ret abort<GBundle>("compiler bug: field read `." + d.member + "` at " + at + ": " + what)
+
+  fun read(value: RParam): GBundle
+    ret bundleJoin(base, bundleValue(value))
+
+  # By position only: a read that still has just a name here was missed by
+  # lower/ast/field_names.yafl.
+  fun ofTuple(): GBundle
+    ret match(d.pedIndex)
+      (i: Int) => read(RpStructField(mustResult(base), "_" + String(i)))
+      () => broken("it reached code generation with no position")
+
+  fun method(cs: PsClass, fn: PsFun): GBundle
+    let direct = hasAttr(cs.cAttrs, "final") || !occupiesSlot(cs, d.member)
+    ret direct
+        ? read(RpGlobalFunction(d.member, mustResult(base), false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
+        : read(RpVirtualFunction(d.member, mustResult(base), false, false))
+
+  fun field(cs: PsClass, l: PsLet): GBundle
+    ret read(RpObjectField(specGenerateOpt(l.lType, r), mustResult(base), cs.cName, d.member, None, false, false))
+
+  fun member(cs: PsClass, data: PStmt): GBundle
+    ret match(data)
+      (fn: PsFun) => method(cs, fn)
+      (l: PsLet) => field(cs, l)
+      (o: PStmt) => broken("the member of class " + cs.cName + " is neither a function nor a field")
+
+  fun declared(cs: PsClass): GBundle
+    ret match(head(classFindData(cs, r, d.member)))
+      (found: Found) => member(cs, found.fStmt)
+      () => broken("class " + cs.cName + " has no member of that name")
+
+  fun ofClass(c: SClass): GBundle
+    ret match(soleItem(findType(r, c.scName)))
+      (found: Found) => match(found.fStmt)
+        (cs: PsClass) => declared(cs)
+        (o: PStmt) => broken("its base's type " + c.scName + " is not a class")
+      () => broken("its base's class " + c.scName + " does not resolve to one declaration")
+
+  fun ofEnum(e: SEnum): GBundle
+    ret read(reprReadField(classifyRepr(e, r), mustResult(base), d.member, r))
+
   ret match(exprType(d.base, r))
-    (bt: Spec) => _genDotOn(d, bt, baseBundle, r)
-    () => _genDotBug(d, "its base has no type")
-
-fun _genDotOn(d: PeDot, bt: Spec, baseBundle: GBundle, r: Resolver): GBundle
-  ret match(bt)
-    (tp: STuple) => _genDotTuple(d, baseBundle)
-    (c: SClass) => _genDotClass(d, c, baseBundle, r)
-    (e2: SEnum) => _genDotEnum(d, e2, baseBundle, r)
-    (o: Spec) => _genDotBug(d, "its base is not a tuple, a class or an enum")
-
-# By position only: a read that still has just a name here was missed by
-# lower/ast/field_names.yafl.
-fun _genDotTuple(d: PeDot, baseBundle: GBundle): GBundle
-  ret match(d.pedIndex)
-    (idx: Int) => bundleJoin(baseBundle, bundleValue(RpStructField(mustResult(baseBundle), "_" + String(idx))))
-    () => _genDotBug(d, "it reached code generation with no position")
-
-fun _genDotClass(d: PeDot, c: SClass, baseBundle: GBundle, r: Resolver): GBundle
-  ret match(soleItem(findType(r, c.scName)))
-    (found: Found) => match(found.fStmt)
-      (cs: PsClass) => _genDotClassField(d, cs, baseBundle, r)
-      (o: PStmt) => _genDotBug(d, "its base's type " + c.scName + " is not a class")
-    () => _genDotBug(d, "its base's class " + c.scName + " does not resolve to one declaration")
-
-fun _genDotClassField(d: PeDot, cs: PsClass, baseBundle: GBundle, r: Resolver): GBundle
-  ret match(head(classFindData(cs, r, d.member)))
-    (found: Found) => _genDotClassMember(cs, found.fStmt, d, baseBundle, r)
-    () => _genDotBug(d, "class " + cs.cName + " has no member of that name")
-
-fun _genDotClassMember(cs: PsClass, data: PStmt, d: PeDot, baseBundle: GBundle, r: Resolver): GBundle
-  ret match(data)
-    (fn: PsFun) =>
-        hasAttr(cs.cAttrs, "final") || !occupiesSlot(cs, d.member)
-        ? bundleJoin(
-            baseBundle,
-            bundleValue(
-                RpGlobalFunction(
-                    d.member, mustResult(baseBundle), false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn))))
-        : bundleJoin(baseBundle, bundleValue(RpVirtualFunction(d.member, mustResult(baseBundle), false, false)))
-    (l: PsLet) => _genDotField(cs, l, d, baseBundle, r)
-    (o: PStmt) => _genDotBug(d, "the member of class " + cs.cName + " is neither a function nor a field")
-
-fun _genDotField(cs: PsClass, l: PsLet, d: PeDot, baseBundle: GBundle, r: Resolver): GBundle
-  let xtype = specGenerateOpt(l.lType, r)
-  ret bundleJoin(
-      baseBundle, bundleValue(RpObjectField(xtype, mustResult(baseBundle), cs.cName, d.member, None, false, false)))
-
-fun _genDotEnum(d: PeDot, e2: Spec, baseBundle: GBundle, r: Resolver): GBundle
-  ret bundleJoin(baseBundle, bundleValue(reprReadField(classifyRepr(e2, r), mustResult(baseBundle), d.member, r)))
-
-fun _arrayInfo(obj: PExpr, r: Resolver): (cname: String, elem: Spec, lenName: String)|None
-  ret match(exprType(obj, r))
-    (c: SClass) => _arrayInfoOf(c, r)
-    () => None
-
-fun _arrayInfoOf(c: SClass, r: Resolver): (cname: String, elem: Spec, lenName: String)|None
-  ret match(soleItem(findType(r, c.scName)))
-    (found: Found) => match(found.fStmt)
-      (cs: PsClass) => _arrayInfoField(c, cs)
-      (o: PStmt) => None
-    () => None
-
-fun _arrayInfoField(c: SClass, cs: PsClass): (cname: String, elem: Spec, lenName: String)|None
-  ret match(asPsLetVariant(classArrayField(cs)))
-    (af: PsLet) => _arrayInfoLetType(c, af, cs)
-    () => None
-
-fun _arrayInfoLetType(c: SClass, af: PsLet, cs: PsClass): (cname: String, elem: Spec, lenName: String)|None
-  ret match(asArrayFieldVariant(af.lType))
-    (afSpec: SArrayField) => _arrayInfoLenName(c, afSpec, cs)
-    () => None
-
-fun _arrayInfoLenName(c: SClass, afSpec: SArrayField, cs: PsClass): (cname: String, elem: Spec, lenName: String)|None
-  ret match(fieldNameMatching(classFields(cs), afSpec.safLenField))
-    (ln: String) => (c.scName, afSpec.safElem, ln)
-    () => None
+    (:STuple) => ofTuple()
+    (c: SClass) => ofClass(c)
+    (e: SEnum) => ofEnum(e)
+    (o: Spec) => broken("its base is not a tuple, a class or an enum")
+    () => broken("its base has no type")
 
 fun genArrayRead(ar: PeArrayRead, r: Resolver): GBundle
-  ret match(_arrayInfo(ar.arrObj, r))
-    (info: (cname: String, elem: Spec, lenName: String)) => _genArrayReadOn(ar, info, r)
-    () => emptyBundle() # unreachable: check()
+  fun read(cname: String, elem: Spec, lenName: String): GBundle
+    let object2 = genExpr(ar.arrObj, r) |> (b) => withPrefix(b, "arr")
+    let index = genExpr(ar.arrIndex, r) |> (b) => withPrefix(b, "idx")
+    let objVar = RpStackVar(CgDataPointer(false), "aobj")
+    let idxVar = RpStackVar(CgInt(32), "aidx")
+    let element = RpArrayElement(specGenerate(elem, r), objVar, cname, "array", lenName, idxVar, true)
+    let moves = arrayOf<Op>(
+        OpMove(Dict(), objVar, mustResult(object2), false), OpMove(Dict(), idxVar, mustResult(index), false))
+    ret bundleJoin(object2, index)
+        |> (operands) => bundleJoin(operands, bundleFull(list2(objVar, idxVar), moves, element))
 
-# guarantees an array-class object
+  fun sized(c: SClass, cs: PsClass, afSpec: SArrayField): GBundle
+    ret match(fieldNameMatching(classFields(cs), afSpec.safLenField))
+      (lenName: String) => read(c.scName, afSpec.safElem, lenName)
+      () => emptyBundle() # unreachable: check()
 
-fun _genArrayReadOn(ar: PeArrayRead, info: (cname: String, elem: Spec, lenName: String), r: Resolver): GBundle
-  let objB = withPrefix(genExpr(ar.arrObj, r), "arr")
-  let idxB = withPrefix(genExpr(ar.arrIndex, r), "idx")
-  let objVar = RpStackVar(CgDataPointer(false), "aobj")
-  let idxVar = RpStackVar(CgInt(32), "aidx")
-  let elem = RpArrayElement(specGenerate(info.elem, r), objVar, info.cname, "array", info.lenName, idxVar, true)
-  let moveOps = arrayOf<Op>(
-      OpMove(Dict(), objVar, mustResult(objB), false), OpMove(Dict(), idxVar, mustResult(idxB), false))
-  ret bundleJoin(bundleJoin(objB, idxB), GBundle(list2(objVar, idxVar), moveOps, elem, List(), List()))
+  fun arrayed(c: SClass, cs: PsClass, af: PsLet): GBundle
+    ret match(asArrayFieldVariant(af.lType))
+      (afSpec: SArrayField) => sized(c, cs, afSpec)
+      () => emptyBundle() # unreachable: check()
+
+  fun declared(c: SClass, cs: PsClass): GBundle
+    ret match(asPsLetVariant(classArrayField(cs)))
+      (af: PsLet) => arrayed(c, cs, af)
+      () => emptyBundle() # unreachable: check()
+
+  fun ofClass(c: SClass): GBundle
+    ret match(soleItem(findType(r, c.scName)))
+      (found: Found) => match(found.fStmt)
+        (cs: PsClass) => declared(c, cs)
+        (o: PStmt) => emptyBundle() # unreachable: check()
+      () => emptyBundle() # unreachable: check()
+
+  # check() guarantees an array-class object.
+  ret match(exprType(ar.arrObj, r))
+    (c: SClass) => ofClass(c)
+    (o) => emptyBundle() # unreachable: check()
 
 fun genLazy(lz: PeLazy, r: Resolver): GBundle
   let irT = specGenerate(lz.lzTarget, r)
-  let stubRef = match(lz.lzCaptured)
-    (cls: String) => RpObjectField(
-        CgDataPointer(false), RpStackVar(CgDataPointer(false), "this"), cls, lz.stubName, None, false, false)
-    () => _lazyStubRef(lz, r)
-  ret lz.lzStubOnly ? bundleValue(stubRef) : _genLazyForce(irT, stubRef)
+  let pointer = CgDataPointer(false)
 
-fun _lazyStubRef(lz: PeLazy, r: Resolver): RParam
-  let found = findData(r, lz.stubName)
-  ret exactly(found.bItems, 1) && _foundIsGlobalScope(head(found.bItems))
-      ? RpGlobalVar(CgDataPointer(false), lz.stubName)
-      : RpStackVar(CgDataPointer(false), lz.stubName)
+  fun isGlobal(found: Findings): Bool
+    ret exactly(found.bItems, 1)
+        && match(head(found.bItems))
+          (:Found(fScope = :ScGlobal)) => true
+          (o) => false
 
-fun _foundIsGlobalScope(f: Found|None): Bool
-  ret match(f)
-    (:Found(fScope = :ScGlobal)) => true
-    () => false
+  fun named(): RParam
+    ret isGlobal(findData(r, lz.stubName)) ? RpGlobalVar(pointer, lz.stubName) : RpStackVar(pointer, lz.stubName)
 
-fun _genLazyForce(irT: CgType, stubRef: None|RParam): GBundle
-  let svResult = RpStackVar(irT, "$force_result")
-  let call = OpCall(
-      Dict(), RpGlobalFunction(fetchFunctionName(irT), stubRef, false, None, false, false), RpNewStruct(List()),
-      svResult, false, false, None)
-  ret GBundle(list1(svResult), arrayOf<Op>(call), svResult, List(), List())
+  fun stub(): RParam
+    ret match(lz.lzCaptured)
+      (cls: String) => RpObjectField(pointer, RpStackVar(pointer, "this"), cls, lz.stubName, None, false, false)
+      () => named()
 
-fun genName(nm: PeName, r: Resolver): GBundle
-  ret match(head(findData(r, nm.refName).bItems))
-    (f: Found) => _genNameFound(nm, f, r)
-    () => emptyBundle() # unreachable: compile already resolved this name
+  fun force(from: RParam): GBundle
+    let result = RpStackVar(irT, "$force_result")
+    let fetch = RpGlobalFunction(fetchFunctionName(irT), from, false, None, false, false)
+    let call = OpCall(Dict(), fetch, RpNewStruct(List()), result, false, false, None)
+    ret bundleFull(list1(result), arrayOf<Op>(call), result)
 
-fun _genNameFound(nm: PeName, f: Found, r: Resolver): GBundle
-  ret match(f.fScope)
-    (sg: ScGlobal) => _genNameGlobal(nm, f.fStmt, r)
-    (sl: ScLocal) => _genNameLocal(nm, f.fStmt, r)
-    (o: RScope) => emptyBundle() # unreachable: MEMBER/TRAIT never reach a bare
-
-# NamedExpression.generate — compile already
-# rewrote a MEMBER hit to `this.field` (DotExpression)
-
-fun _genNameGlobal(nm: PeName, st: PStmt, r: Resolver): GBundle
-  ret match(st)
-    (fn: PsFun) => bundleValue(
-        RpGlobalFunction(nm.refName, None, false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
-    (l: PsLet) => bundleValue(RpGlobalVar(_letStorageType(l, r), nm.refName))
-    (o: PStmt) => emptyBundle() # unreachable
-
-fun _genNameLocal(nm: PeName, st: PStmt, r: Resolver): GBundle
-  ret match(st)
-    (l: PsLet) => bundleValue(RpStackVar(_letStorageType(l, r), nm.refName))
-    (o: PStmt) => emptyBundle() # unreachable
-
-fun _letStorageType(l: PsLet, r: Resolver): CgType
-  ret isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.lType, r)
-
-
-# ── ArrayReadExpression ──────────────────────────────────────────────────────
+  ret lz.lzStubOnly ? bundleValue(stub()) : force(stub())
 
 fun irMangle(t: CgType): String
+  fun signature(fields: List<CgField>): String
+    ret join(map(fields, (f) => f.fieldName + ":" + irMangle(f.fieldType)), "|")
   ret match(t)
-    (d: CgDataPointer) => "ptr"
+    (:CgDataPointer) => "ptr"
     (i: CgInt) => "i" + String(i.precision)
     (f: CgFloat) => "f" + String(f.precision)
-    (fp: CgFuncPointer) => "fun"
-    (st: CgStr) => "str"
-    # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]); the
-    # collision registry assert is Python-only — the C contract is the judge.
-    (s: CgStruct) => "s_" + slice(sha1Hex(_structFieldSig(s.fields)), 0, 16)
+    (:CgFuncPointer) => "fun"
+    (:CgStr) => "str"
+    # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]).
+    (s: CgStruct) => "s_" + slice(sha1Hex(signature(s.fields)), 0, 16)
     (o: CgType) => "unsupported"
-
-fun _structFieldSig(fields: List<CgField>): String
-  ret join(map(fields, (f) => f.fieldName + ":" + irMangle(f.fieldType)), "|")
 
 fun fetchFunctionName(t: CgType): String
   ret "lazy_fetch$" + irMangle(t)
