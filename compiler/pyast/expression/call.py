@@ -42,13 +42,17 @@ def _spec_name(name: str, type_params: "tuple | None" = None) -> str:
     return f"{head}<{', '.join(args)}>" if args else head
 
 
+def _back_ticked(raw: str) -> str:
+    """A name in backticks once: an operator's name carries its own."""
+    return raw if raw.startswith("`") else f"`{raw}`"
+
+
 def no_overload_error(line_ref: LineRef, name: str, shape: t.CallableSpec,
                       candidate_types: list[t.TypeSpec | None]) -> Error:
     """No candidate of `name` has the shape its load is expected to have.
     Qualifying is impossible here, so say what was asked for (a call's
     arguments, or a function value's type) and what the candidates are."""
-    raw = g.bare_name(name)
-    shown = raw if raw.startswith("`") else f"`{raw}`"
+    shown = _back_ticked(g.bare_name(name))
     sigs = sorted({_type_str(c) for c in candidate_types if isinstance(c, t.CallableSpec)})
     others = [c for c in candidate_types if c is not None and not isinstance(c, t.CallableSpec)]
     if not sigs and others:
@@ -211,9 +215,18 @@ class CallExpression(Expression):
             return [self.__unresolved_call_error(resolver, ptype, ftype)]
 
         if ftype.parameters.trivially_assignable_from(resolver, ptype) is False:
-            return [Error(self.line_ref, "Parameters are not assignment compatible")]
+            return [self.__rejected_arguments_error(ptype, ftype)]
 
         return []
+
+    def __rejected_arguments_error(self, ptype: t.TupleSpec, ftype: t.CallableSpec) -> Error:
+        """The callee resolved to one function, and its parameters do not take
+        these arguments: name the function, what it was given and what it takes."""
+        from pyast.expression.access import NamedExpression
+        callee = (_back_ticked(g.bare_name(self.function.name)) if isinstance(self.function, NamedExpression)
+                  else "the function called")
+        return Error(self.line_ref,
+            f"{callee} does not accept arguments {_type_str(ptype)} — it takes {_type_str(ftype.parameters)}")
 
     def __call_shape(self, resolver: g.Resolver) -> t.CallableSpec | None:
         """What this call tells its callee: a function of the argument tuple
@@ -233,8 +246,7 @@ class CallExpression(Expression):
             return Error(self.line_ref,
                 f"the value being called is not a function (its type is "
                 f"{_type_str(ftype)})")
-        raw = g.bare_name(self.function.name)
-        name = raw if raw.startswith("`") else f"`{raw}`"
+        name = _back_ticked(g.bare_name(self.function.name))
         candidates = resolver.find_data(self.function.name)
         if not candidates:
             return Error(self.line_ref, f"no function named {name} is in scope")

@@ -454,4 +454,4 @@ fun main(): Int
 """
         result, errors = _compile_capturing_errors(src)
         self.assertEqual("", result)
-        self.assertIn("test.yafl[14:11] - Parameters are not assignment compatible", errors)
+        self.assertIn("test.yafl[14:11] - `==` does not accept arguments (() | Int32, String) — it takes (Int, Int)", errors)

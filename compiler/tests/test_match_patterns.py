@@ -90,13 +90,13 @@ class TestMatchPatternErrors(TestCase):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
                        "  (_: Seq(a = *1)) => 1\n"
                        "  ()              => 0\n")
-        self.assertIn("test.yafl[10:16] - Parameters are not assignment compatible", errs)
+        self.assertIn("test.yafl[10:16] - no `==` accepts arguments (Node, Int)", errs)
 
     def test_a_literal_of_the_wrong_kind(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"
                        "  (_: Chr(lo = *\"a\")) => 1\n"
                        "  ()                  => 0\n")
-        self.assertIn("test.yafl[10:17] - Parameters are not assignment compatible", errs)
+        self.assertIn("test.yafl[10:17] - no `==` accepts arguments (Int, String)", errs)
 
     def test_a_value_written_without_a_star(self):
         errs = _errors("fun f(n: Node): Int => match(n)\n"

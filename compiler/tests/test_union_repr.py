@@ -280,7 +280,7 @@ fun probe(s: Shade): Int
 fun main(): System::Int
   ret probe(Dark(1))
 """
-        self.assertEqual("rootleaf.yafl[10:17] - Parameters are not assignment compatible\n",
+        self.assertEqual("rootleaf.yafl[10:17] - `wantsDark` does not accept arguments (Shade) — it takes (Dark)\n",
                          compile_errors(src, "rootleaf.yafl"))
 
 

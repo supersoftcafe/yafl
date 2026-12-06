@@ -67,7 +67,8 @@ fun compileName(nm: PeName, r: Resolver, expected: Spec|None): ExprOut
   fun finish(f: Found, newName: String, traitScope: Spec|None): ExprOut
     let inferred = uncertain ? nm.refTypeParams : useSiteTypeParams(f.fStmt, nm.refTypeParams, expected, r)
     let params = compileParams(inferred, r)
-    let out = with nm(refName = newName, refTypeParams = params.psSpecs, penTrait = traitScope)
+    let written = contains(nm.refName, "@") ? nm.penWritten : nm.refName
+    let out = with nm(refName = newName, refTypeParams = params.psSpecs, penTrait = traitScope, penWritten = written)
     let hints = nameHint(f, newName, expected)
     ret ExprOut(converted(out, expected, r), params.psGlobals, uncertain ? mergeHints(hints, unsettled()) : hints)
 
@@ -106,15 +107,32 @@ fun compileName(nm: PeName, r: Resolver, expected: Spec|None): ExprOut
       (:ScMember) => member(f)
       (o: RScope) => commit(f)
 
-  # Already committed: the ambiguity check is skipped, but the type-param step
-  # still reruns (inference may only ground on a later pass). The search can
-  # still be blocked for a pass, and a use that says nothing YET must say so.
-  fun hashed(): ExprOut
-    if !bag.bComplete
-      ret waiting()
+  # The choice is the unique name and, for a trait member, the scope: does
+  # what the use knows now reject it?
+  fun rejected(written: String): Bool
+    let chosen = _traitFiltered(bag.bItems, nm.penTrait, r)
+    ret match(head(chosen))
+      (f: Found) => exactly(chosen, 1) && rejectedChoice(r, expected, written, f)
+      () => false
+
+  fun again(written: String): ExprOut
+    ret compileName(with nm(refName = written, penTrait = None, penWritten = None), r, expected)
+
+  fun kept(): ExprOut
     ret match(soleItem(bag))
       (f: Found) => finish(f, nm.refName, nm.penTrait)
       () => noGlobals(nm)
+
+  # Already committed: the ambiguity check is skipped, but the type-param step
+  # still reruns (inference may only ground on a later pass), and a choice the
+  # use's evidence now rejects is made again. The search can still be blocked
+  # for a pass, and a use that says nothing YET must say so.
+  fun hashed(): ExprOut
+    if !bag.bComplete
+      ret waiting()
+    ret match(nm.penWritten)
+      (written: String) if rejected(written) => again(written)
+      (other) => kept()
 
   fun unhashed(): ExprOut
     if !bag.bComplete || uncertain && sizeAtLeast(bag.bItems, 2)

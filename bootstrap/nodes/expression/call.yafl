@@ -76,11 +76,18 @@ fun checkCall(c: PeCall, r: Resolver): Set<PErr>
       (nm: PeName) => _namedCallError(c, nm, ptype, r)
       (o: PExpr) => PErr(c.peLine, $"the value being called is not a function (its type is {ft})")
 
+  # The callee resolved to one function, and its parameters do not take these
+  # arguments: name the function, what it was given and what it takes.
+  fun rejected(ptype: Spec, cl: SCallable): Set<PErr>
+    let callee = match(c.function)
+      (nm: PeName) => _backTicked(bareOfUnique(nm.refName))
+      (o: PExpr) => "the function called"
+    ret oneErr(c.peLine, $"{callee} does not accept arguments {typeStr(ptype)} — it takes {typeStr(cl.scParams2)}")
+
   # The callee didn't resolve to a single callable that takes these arguments.
   fun shapeErrs(ptype: Spec): Set<PErr>
     ret match(exprType(c.function, r))
-      (cl: SCallable) if triFalse(assignableFrom(r, cl.scParams2, ptype)) => oneErr(c.peLine,
-          "Parameters are not assignment compatible")
+      (cl: SCallable) if triFalse(assignableFrom(r, cl.scParams2, ptype)) => rejected(ptype, cl)
       (:SCallable) => noErrs()
       (ft: Spec) => add(noErrs(), notCallable(ptype, typeStr(ft)))
       () => add(noErrs(), notCallable(ptype, "unknown"))

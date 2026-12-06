@@ -20,7 +20,7 @@ class Test(TestCase):
                    "\n"
                    "fun main(): System::Int\n"
                    "    ret takesI32(0)\n")
-        self.assertEqual("file.yafl[7:18] - Parameters are not assignment compatible\n",
+        self.assertEqual("file.yafl[7:18] - `takesI32` does not accept arguments (Int) — it takes (Int32)\n",
                          compile_errors(content, "file.yafl"))
 
     def test_bare_float_into_float32_param(self):
@@ -31,5 +31,5 @@ class Test(TestCase):
                    "\n"
                    "fun main(): System::Int\n"
                    "    ret takesF32(1.5)\n")
-        self.assertEqual("file.yafl[7:18] - Parameters are not assignment compatible\n",
+        self.assertEqual("file.yafl[7:18] - `takesF32` does not accept arguments (Float64) — it takes (Float32)\n",
                          compile_errors(content, "file.yafl"))

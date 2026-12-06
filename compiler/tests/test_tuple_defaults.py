@@ -63,14 +63,14 @@ class TestTupleDefaultsErrors(TestCase):
         errs = _errors(_PRELUDE
             + "fun f(x: String, y: Int = 1): Int\n  ret y\n"
             + "fun main(): Int\n  ret f(None)\n")
-        self.assertIn("not assignment compatible", errs)
+        self.assertIn("`f` does not accept arguments (()) — it takes (String, Int)", errs)
 
     def test_misfit_constructor_field_with_defaults_left_to_fill_is_rejected(self):
         errs = _errors(_PRELUDE
             + "class [final] Box(n: Int)\n"
             + "class [final] Holder(name: String, b: Box, extra: Int = 0)\n"
             + "fun main(): Int\n  ret Holder(\"\", None).extra\n")
-        self.assertIn("not assignment compatible", errs)
+        self.assertIn("`Holder` does not accept arguments (String, ()) — it takes (String, Box, Int)", errs)
 
 
 class TestTupleDefaultsOverloads(TestCase):

@@ -278,6 +278,55 @@ fun main(): Int
         self.assertIn("no `myPrint` has type", diag)
         self.assertNotIn("accepts arguments", diag)
 
+    # ── an argument typed on a later pass (#175) ─────────────────────────────
+    #
+    # On the first pass the argument has no type, so every overload but one is
+    # rejected and that one is only undecided: it is chosen. When the type
+    # arrives and rejects it, the choice is undone and the call is reported as
+    # any other call that no overload accepts. The same holds for a comparison
+    # in a pattern: test_match_patterns.test_a_literal_of_the_wrong_kind.
+
+    def test_an_untyped_let_argument(self):
+        src = """namespace Main
+import System
+fun g(v: Int): Int
+  let x = v
+  ret x == "a" ? 1 : 2
+fun main(): Int
+  ret g(1)
+"""
+        out, diag = _diagnostics(src)
+        self.assertFalse(out)
+        self.assertIn("t.yafl[5:7] - no `==` accepts arguments (Int, String)", diag)
+
+    def test_a_field_read_argument(self):
+        src = """namespace Main
+import System
+enum Node
+  enum Chr(lo: Int)
+  enum Other()
+fun f(n: Node): Int => match(n)
+  (c: Chr) if c.lo == "a" => 1
+  ()                      => 0
+fun main(): Int
+  ret f(Other())
+"""
+        out, diag = _diagnostics(src)
+        self.assertFalse(out)
+        self.assertIn("t.yafl[7:15] - no `==` accepts arguments (Int, String)", diag)
+
+    def test_an_unnamed_function_that_does_not_accept_the_arguments(self):
+        # One function, so nothing to choose between: the call says what it
+        # gave and what the function takes.
+        src = """namespace Main
+import System
+fun main(): Int
+  ret ((a: Int) => a)("c")
+"""
+        out, diag = _diagnostics(src)
+        self.assertFalse(out)
+        self.assertIn("t.yafl[4:23] - the function called does not accept arguments (String) — it takes (Int)", diag)
+
     # ── narrowing keeps valid calls valid ────────────────────────────────────
 
     def test_overloads_taking_an_untyped_lambda_resolve(self):

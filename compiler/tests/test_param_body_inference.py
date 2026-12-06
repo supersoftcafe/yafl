@@ -141,7 +141,8 @@ class TestParamBodyInference(TestCase):
                        "fun side(q: Square): System::Int\n  ret q.s\n"
                        "fun both(x): System::Int\n  ret ring(x) + side(x)\n"
                        "fun main(): System::Int\n  ret both(Circle(1))\n")
-        self.assertIn("Parameters are not assignment compatible", errs)
+        self.assertIn("`ring` does not accept arguments (Shape) — it takes (Circle)", errs)
+        self.assertIn("`side` does not accept arguments (Shape) — it takes (Square)", errs)
         self.assertNotIn("could not be inferred", errs)
 
     def test_unrelated_call_uses_are_an_error(self):
