@@ -92,8 +92,9 @@ fun toCImplement(function: CgFunction, cache: TypeCache): (text: String, cache: 
     ret (text = acc.text + opC.text, cache = opC.cache)
 
   let body = fold(function.fnOps, (text = "", cache = prototype.cache), emitted)
+  let declarations = length(variables.text) == 0 ? "" : $"    {variables.text}\n"
   ret (
-      text = $"{_commentLine(function.fnComment)}{prototype.text}\n\{\n{length(variables.text) == 0 ? "" : "    " + variables.text + "\n"}{body.text}}\n",
+      text = $"{_commentLine(function.fnComment)}{prototype.text}\n\{\n{declarations}{body.text}}\n",
       cache = body.cache)
 
 # Each field declared as `type name<end>`, joined by `separator`.
@@ -372,10 +373,12 @@ fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: Type
 # storage sized to the elements it holds, declared once, with the prototype.
 fun _prototype(global: CgGlobal, cache: TypeCache, storage: String): (text: String, cache: TypeCache)
   fun field(acc: (text: String, cache: TypeCache), named: RpNamedValue): (text: String, cache: TypeCache)
+    fun elementCount(array: RpInitArray): Int
+      ret fold(array.values, 0, (count, value) => count + 1)
     ret match(named.value)
       (array: RpInitArray) => declare(array.memberType, acc.cache)
           |> (member) => (
-              text = $"{acc.text}    struct \{ {member.text} a[{fold(array.values, 0, (count, value) => count + 1)}]; } {mangleName(named.name)};\n",
+              text = $"{acc.text}    struct \{ {member.text} a[{elementCount(array)}]; } {mangleName(named.name)};\n",
               cache = member.cache)
       (value: RParam) => declare(getType(value), acc.cache)
           |> (declared) => (text = $"{acc.text}    {declared.text} {mangleName(named.name)};\n", cache = declared.cache)

@@ -280,7 +280,7 @@ fun _parseTypeNamed(ps: Ps): (v: Spec|PFail, rest: Ps)
 # As `namedPath`: the name is the path, not the type arguments after it.
 fun [tail] _typeNamedPath(path: String, lr: PLine, last: Token, ps: Ps): (v: Spec|PFail, rest: Ps)
   if _atSym(ps, "::") && ps |> _bump |> _peek |> _isIdentTok
-    ret _typeNamedPath(path + "::" + _peek(_bump(ps)).text, lr, _peek(_bump(ps)), _bump(_bump(ps)))
+    ret _typeNamedPath($"{path}::{_peek(_bump(ps)).text}", lr, _peek(_bump(ps)), _bump(_bump(ps)))
   let at = _pathSpan(lr, last)
   if !_atSym(ps, "<")
     ret (SNamed(at, path, List()), ps)
@@ -613,7 +613,7 @@ fun [tail] _binLevelLoop(lhs: PExpr, lr: PLine, ps: Ps, ops: String,
     sub: (:Ps): (v: PExpr|PFail, rest: Ps)): (v: PExpr|PFail, rest: Ps)
   let t = _peek(ps)
   let hit = match(t.kind)
-    (k: KSymbol) => contains(ops, " " + t.text + " ")
+    (k: KSymbol) => contains(ops, $" {t.text} ")
     () => false
   if !hit
     ret (lhs, ps)
@@ -663,10 +663,10 @@ fun _parseUnary(ps: Ps): (v: PExpr|PFail, rest: Ps)
 fun _unaryBuild(op: String, sub: PExpr, lr: PLine): PExpr
   if op == "-"
     ret match(sub)
-      (i: PeInt) => with i(value = 0 - i.value, peiSpelling = "-" + i.peiSpelling)
-      (f: PeFloat) => with f(floatText = "-" + f.floatText, pefSpelling = "-" + f.pefSpelling)
+      (i: PeInt) => with i(value = 0 - i.value, peiSpelling = $"-{i.peiSpelling}")
+      (f: PeFloat) => with f(floatText = $"-{f.floatText}", pefSpelling = $"-{f.pefSpelling}")
       (other) => callNamed("`-`", oneEntryTuple(sub, lr), lr)
-  ret callNamed("`" + op + "`", oneEntryTuple(sub, lr), lr)
+  ret callNamed($"`{op}`", oneEntryTuple(sub, lr), lr)
 
 # postfix = terminal (call | .name | [index])*
 fun _parsePostfix(ps: Ps): (v: PExpr|PFail, rest: Ps)
@@ -970,7 +970,7 @@ fun _parseNamed(ps: Ps): (v: PExpr|PFail, rest: Ps)
 # they share a line. Type arguments after it are not part of the name.
 fun [tail] _namedPath(path: String, lr: PLine, last: Token, ps: Ps): (v: PExpr|PFail, rest: Ps)
   if _atSym(ps, "::") && ps |> _bump |> _peek |> _isIdentTok
-    ret _namedPath(path + "::" + _peek(_bump(ps)).text, lr, _peek(_bump(ps)), _bump(_bump(ps)))
+    ret _namedPath($"{path}::{_peek(_bump(ps)).text}", lr, _peek(_bump(ps)), _bump(_bump(ps)))
   let at = _pathSpan(lr, last)
   if !_atSym(ps, "<")
     ret (PeName(at, path, List()), ps)
@@ -1460,7 +1460,7 @@ fun _parsePath(lr: PLine, ps: Ps, isNamespace: Bool): (v: PStmt|PFail, rest: Ps)
 
 fun [tail] _parsePathRest(path: String, lr: PLine, ps: Ps, isNamespace: Bool): (v: PStmt|PFail, rest: Ps)
   if _atSym(ps, "::") && ps |> _bump |> _peek |> _isIdentTok
-    ret _parsePathRest(path + "::" + _peek(_bump(ps)).text, lr, _bump(_bump(ps)), isNamespace)
+    ret _parsePathRest($"{path}::{_peek(_bump(ps)).text}", lr, _bump(_bump(ps)), isNamespace)
   ret isNamespace ? (PsNamespace(lr, path), ps) : (PsImport(lr, path), ps)
 
 fun _parseTypealias(lr: PLine, ps: Ps): (v: PStmt|PFail, rest: Ps)
@@ -1615,7 +1615,7 @@ fun _parseInstanceBody(attrs: List<PAttr>, gen: List<PGen>, pattern: Spec, wl: L
   ret _parseStmts(ps, List())
       ?> (body: List<PStmt>, rest: Ps) => (
           PsTraitInstance(
-              lr, "instance$" + hash6(lr.plFile, lr.plLine, lr.plCol), attrs, hasAttr(attrs, "ambient"), gen, pattern,
+              lr, $"instance${hash6(lr.plFile, lr.plLine, lr.plCol)}", attrs, hasAttr(attrs, "ambient"), gen, pattern,
               wl, body), rest)
 
 fun _parseClass(lr: PLine, ps: Ps, isInterface: Bool): (v: PStmt|PFail, rest: Ps)

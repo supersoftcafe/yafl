@@ -175,6 +175,8 @@ fun opReplaceParams(op: Op, replacer: (:RParam): RParam): Op
 # ── to_c ─────────────────────────────────────────────────────────────────────
 
 fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
+  fun abortComment(aborted: OpAbort): String
+    ret length(aborted.abortReason) == 0 ? "" : $"  // {aborted.abortReason}"
   # `text` wrapped around the C of one value.
   fun around(param: RParam, before: String, after: String): (text: String, cache: TypeCache)
     let paramC = toC(param, cache)
@@ -187,24 +189,10 @@ fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
     let callId = toC(taskTest.callIdLhs, source.cache)
     let destinationType = declare(getType(taskTest.taskLhs), callId.cache)
     ret (
-        text = "    if (UNLIKELY("
-            + condition.text
-            + ")) {\n"
-            + "        "
-            + destination.text
-            + " = ("
-            + destinationType.text
-            + ")TASK_UNTAG("
-            + source.text
-            + ");\n"
-            + "        "
-            + callId.text
-            + " = ((int32_t)"
-            + String(taskTest.callId)
-            + ");\n"
-            + "        goto "
-            + mangleName(taskTest.taskTarget)
-            + ";\n"
+        text = $"    if (UNLIKELY({condition.text})) \{\n"
+            + $"        {destination.text} = ({destinationType.text})TASK_UNTAG({source.text});\n"
+            + $"        {callId.text} = ((int32_t){taskTest.callId});\n"
+            + $"        goto {mangleName(taskTest.taskTarget)};\n"
             + "    }\n", cache = destinationType.cache)
 
   # Default aborts: index 0 must never reach this dispatch (heap memory is
@@ -241,8 +229,7 @@ fun opToC(op: Op, cache: TypeCache): (text: String, cache: TypeCache)
     (created: OpNewObject) => newObject(created)
     (call: OpCall) => _callToC(call, cache)
     (:OpReturnVoid) => (text = "    return;\n", cache = cache)
-    (aborted: OpAbort) => (
-        text = $"    abort();{length(aborted.abortReason) == 0 ? "" : "  // " + aborted.abortReason}\n", cache = cache)
+    (aborted: OpAbort) => (text = $"    abort();{abortComment(aborted)}\n", cache = cache)
     (returned: OpReturn) => around(returned.returnValue, "    return ", ";\n")
     (enter: OpProfEnter) => (text = $"    yafl_prof_enter({enter.profEnterFnId}u);\n", cache = cache)
     (:OpProfLeave) => (text = "    yafl_prof_leave();\n", cache = cache)

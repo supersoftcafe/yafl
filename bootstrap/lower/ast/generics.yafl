@@ -823,11 +823,9 @@ fun _runawayErrors(statements: List<PStmt>, seenMonoRefs: Dict<String, _Request>
           errors,
           PErr(
               get(lines, name) ?? unknown,
-              "polymorphic recursion: `"
-                  + bareOfUnique(name)
-                  + "` is instantiated at ever-deeper type arguments ("
-                  + String(get(counts, name) ?? 0)
-                  + " distinct instantiations without stabilising) — a recursive call must use the function's own type parameters, not a compound of them (e.g. Wrap<T>)")))
+              $"polymorphic recursion: `{bareOfUnique(name)}` is instantiated at ever-deeper type arguments "
+                  + $"({get(counts, name) ?? 0} distinct instantiations without stabilising) — a recursive call must use "
+                  + "the function's own type parameters, not a compound of them (e.g. Wrap<T>)")))
 
 
 # ══ trait references ════════════════════════════════════════════════════════
@@ -899,8 +897,9 @@ fun reportUndischargedTraits(statements: List<PStmt>): Set<PErr>
     if !isEmpty(providers) && !sizeAtLeast(providers, 2) || contains(acc.seen, shown)
       ret acc
     let method = bareOfUnique(name.refName)
+    let providerCount = fold(providers, 0, (count, _one) => count + 1)
     let message = isEmpty(providers) ? $"no instance of {shown} (needed by `{method}`)"
-        : $"{fold(providers, 0, (count, _one) => count + 1)} instances of {shown} are in scope (needed by `{method}`) — the choice is ambiguous"
+        : $"{providerCount} instances of {shown} are in scope (needed by `{method}`) — the choice is ambiguous"
     ret _Reported(add(acc.seen, shown), add(acc.errors, PErr(name.peLine, message)))
 
   fun expression(acc: _Reported, scope: Resolver, node: PExpr): (s: _Reported, r: PExpr|None)

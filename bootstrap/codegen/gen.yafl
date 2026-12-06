@@ -177,57 +177,28 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
   # word.
   let windows = getPointerMaskWindowCount(object)
   let masksName = $"pmasks_{mangled}"
+  let maskRows = join(map(range(0, windows), (window) => getPointerMaskWindow(object, window)), ",\n    ")
   let masks = windows > 1
       ? (
-          variables = listOf(
-              $"{comment}static const ptr_mask_t {masksName}[{windows}] = \{\n    {join(map(range(0, windows), (window) => getPointerMaskWindow(object, window)), ",\n    ")}\n};\n"),
+          variables = listOf($"{comment}static const ptr_mask_t {masksName}[{windows}] = \{\n    {maskRows}\n};\n"),
           init = $"    .object_pointer_masks = {masksName},\n    .object_pointer_mask_words = {windows},\n")
       : (variables = List<String>(), init = "")
-  let declaration = comment
-      + "vtable_t* const obj_"
-      + mangled
-      + " = VTABLE_DECLARE("
-      + String(count)
-      + "){\n"
-      + "    .object_size = "
-      + getObjectSize(object)
-      + ",\n"
-      + "    .array_el_size = "
-      + arrayElementSize.text
-      + ",\n"
-      + "    .functions_mask = rotate_function_id("
-      + String(vtableSize - 1)
-      + "),\n"
-      + "    .object_pointer_locations = "
-      + getPointerMask(object)
-      + ",\n"
-      + "    .array_el_pointer_locations = "
-      + arrayPointerMask.text
-      + ",\n"
+  let implementsCount = fold(implements, 0, (n, _parent) => n + 1)
+  let isMutable = object.objIsMutable ? "1" : "0"
+  let declaration = $"{comment}vtable_t* const obj_{mangled} = VTABLE_DECLARE({count})\{\n"
+      + $"    .object_size = {getObjectSize(object)},\n"
+      + $"    .array_el_size = {arrayElementSize.text},\n"
+      + $"    .functions_mask = rotate_function_id({vtableSize - 1}),\n"
+      + $"    .object_pointer_locations = {getPointerMask(object)},\n"
+      + $"    .array_el_pointer_locations = {arrayPointerMask.text},\n"
       + masks.init
-      + "    .array_len_offset = "
-      + getArrayLengthOffset(object)
-      + ",\n"
-      + "    .array_cap_offset = "
-      + getArrayCapacityOffset(object)
-      + ",\n"
-      + "    .is_mutable = "
-      + (object.objIsMutable ? "1" : "0")
-      + ",\n"
-      + "    .discriminator = "
-      + String(object.objDiscriminator)
-      + ",\n"
-      + "    .name = \""
-      + object.objName
-      + "\",\n"
-      + "    .implements_array = VTABLE_IMPLEMENTS("
-      + String(fold(implements, 0, (n, _parent) => n + 1))
-      + ", "
-      + join(implements, ", ")
-      + "),\n"
-      + "    .lookup = { "
-      + vtable
-      + " },\n"
+      + $"    .array_len_offset = {getArrayLengthOffset(object)},\n"
+      + $"    .array_cap_offset = {getArrayCapacityOffset(object)},\n"
+      + $"    .is_mutable = {isMutable},\n"
+      + $"    .discriminator = {object.objDiscriminator},\n"
+      + $"    .name = \"{object.objName}\",\n"
+      + $"    .implements_array = VTABLE_IMPLEMENTS({implementsCount}, {join(implements, ", ")}),\n"
+      + $"    .lookup = \{ {vtable} },\n"
       + "};\n"
   ret with sections(
       cache = arrayPointerMask.cache,
@@ -304,10 +275,10 @@ fun _declareRoots(roots: List<String>): String
 # --profile: init BEFORE thread_start, so the profiler precedes every worker
 # registration and every instrumented call.
 fun _declareMain(profile: Bool, profiled: Int): String
-  ret "int main(int argc, char** argv) {\n"
+  ret "int main(int argc, char** argv) \{\n"
       + "    _yafl_argc = argc;\n"
       + "    _yafl_argv = argv;\n"
-      + (profile ? "    yafl_prof_init(yafl_prof_fns, " + String(profiled) + "u);\n" : "")
+      + (profile ? $"    yafl_prof_init(yafl_prof_fns, {profiled}u);\n" : "")
       + "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
       + "    thread_start(__entrypoint__);\n"
       + "    return 0;\n"

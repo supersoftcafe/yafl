@@ -79,8 +79,8 @@ fun _nodes(objects: List<CgObject>, functions: List<CgFunction>, globals: List<C
       objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next, globalIndex.next,
       leafById, _table(objectNames, functionNames, globalNames),
       _table(
-          map(objects, (object) => $"{fold(object.objExtends, "", (acc, name) => acc + _literalText(name))}]"),
-          map(functions, (function) => ""), map(globals, (variable) => "")),
+          map(objects, (object) => $"{_extendsText(object)}]"), map(functions, (function) => ""),
+          map(globals, (variable) => "")),
       _table(
           map(objects, (object) => object.objDiscriminator), map(functions, (function) => 0),
           map(globals, (variable) => 0)))
@@ -472,9 +472,18 @@ fun _local(state: _State, name: String, type: CgType): _Local
   let number = get(state.variables, name) ?? -1
   ret _Local(number, $"{_variableText(number, name)}Y{_typeText(type)}")
 
+# The literal text of every parent an object extends, in order.
+fun _extendsText(object: CgObject): String
+  ret fold(object.objExtends, "", (acc, name) => acc + _literalText(name))
+
 # A set of locals: sorted by number, duplicates dropped (a Python set).
 fun _localSet(locals: List<_Local>): String
-  ret $"{fold(sortBy(locals, (left, right) => left.number < right.number), (text = "{", last = -2), (acc, local) => local.number == acc.last ? acc : (text = acc.text + local.text, last = local.number)).text}}"
+  let ordered = sortBy(locals, (left, right) => left.number < right.number)
+  let seed: (text: String, last: Int) = (text = "\{", last = -2)
+  let unique = fold(
+      ordered, seed,
+      (acc, local) => local.number == acc.last ? acc : (text = acc.text + local.text, last = local.number))
+  ret $"{unique.text}}"
 
 # Parameters are positional; locals are numbered by first use, then any
 # declared-but-unused in declaration order, then any seen only in a saved set
@@ -512,7 +521,8 @@ fun _function(encoding: _Encoding, nodes: _Nodes, function: CgFunction): _Encodi
     let sets = start.state.sets
     let numbered = fold(sets, start, (acc, saved) => _numberAll(acc, savedNames(saved)))
     let state = numbered.state
-    ret _text(numbered, $"{fold(sets, "<", (acc, saved) => acc + _localSet(savedLocals(state, saved)))}>")
+    let joined = fold(sets, "<", (acc, saved) => acc + _localSet(savedLocals(state, saved)))
+    ret _text(numbered, $"{joined}>")
 
   let stackVars = structFieldsOrEmpty(function.fnStackVars)
   let closed = declarations(_text(encoding, "Fn;["), structFieldsOrEmpty(function.fnParams))
@@ -631,10 +641,9 @@ fun _refine(nodes: _Nodes, graph: _Graph): _Groups
 
 # Split groups by the groups of their references until nothing splits.
 fun [tail] _stable(graph: _Graph, groups: _Groups, count: Int): _Groups
-  let refined = _grouped(
-      count,
-      (node) =>
-          $"{groups.of[node]}:{fold(graph.references[node], "", (acc, reference) => acc + String(groups.of[reference]) + ",")}")
+  fun referenceKey(node: Int): String
+    ret fold(graph.references[node], "", (acc, reference) => $"{acc}{groups.of[reference]},")
+  let refined = _grouped(count, (node) => $"{groups.of[node]}:{referenceKey(node)}")
   ret refined.count == groups.count ? groups : _stable(graph, refined, count)
 
 # Number nodes 0..count-1 by key, in node order: equal keys, equal group.

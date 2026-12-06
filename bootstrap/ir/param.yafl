@@ -482,13 +482,13 @@ fun toC(param: RParam, cache: TypeCache): (text: String, cache: TypeCache)
     ret (text = before + innerC.text + after, cache = innerC.cache)
 
   fun runtimeInvoke(invoke: RpRuntimeInvoke): (text: String, cache: TypeCache)
+    fun fieldReads(packed: String, parameters: RParam): String
+      ret join(map(structFieldsOrEmpty(getType(parameters)), (field) => $"{packed}.{field.fieldName}"), ", ")
     ret match(invoke.parameters)
       (parameters: RpNewStruct) => joined(map(parameters.values, (value) => value.value), ", ")
           |> (arguments) => (text = $"{invoke.function}({arguments.text})", cache = arguments.cache)
       (parameters: RParam) => toC(parameters, cache)
-          |> (packed) => (
-              text = $"{invoke.function}({join(map(structFieldsOrEmpty(getType(parameters)), (field) => packed.text + "." + field.fieldName), ", ")})",
-              cache = packed.cache)
+          |> (packed) => (text = $"{invoke.function}({fieldReads(packed.text, parameters)})", cache = packed.cache)
 
   # A known function's words are constants, which a static initialiser takes
   # (a closure written into static data).

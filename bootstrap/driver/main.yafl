@@ -967,7 +967,8 @@ fun _cycleError(remaining: List<Loaded>, deps: Dict<String, List<String>>): Stri
       (d, x) => put(d, x.ldLib.libRoot, filter(_depsOf(deps, x), (r) => contains(roots, r))))
   let cycle = firstWhere(stronglyConnectedComponents(sort(roots), edges), (scc) => sizeAtLeast(scc, 2))
       ?? List<String>()
-  ret $"libraries depend on each other: {join(sort(map(cycle, (r) => _nameOfRoot(remaining, r))), ", ")}"
+  let names = sort(map(cycle, (r) => _nameOfRoot(remaining, r)))
+  ret $"libraries depend on each other: {join(names, ", ")}"
 
 fun _nameOfRoot(remaining: List<Loaded>, root: String): String
   ret match(firstWhere(remaining, (x) => x.ldLib.libRoot == root))
@@ -1123,23 +1124,10 @@ fun _joinChunks(lo: Int, hi: Int): String
 # project root, so in a sub-directory the two differ.
 fun _testRegistryRow(f: PsFun, i: Int): String
   let q = simpleName(f.fName)
-  ret "  let b"
-      + String(i + 1)
-      + " = System::Containers::append<System::Test::TestCase>(b"
-      + String(i)
-      + ", System::Test::TestCase(\""
-      + _escapeForSource(q)
-      + "\", \""
-      + _escapeForSource(_testDescriptionOf(f))
-      + "\", \""
-      + _escapeForSource(Bootstrap::Driver::Libraries::baseName(f.psLine.plFile))
-      + "\", "
-      + String(f.psLine.plLine)
-      + ", "
-      + _expectedStdoutSource(f)
-      + ", () => "
-      + q
-      + "()))\n"
+  let file = _escapeForSource(Bootstrap::Driver::Libraries::baseName(f.psLine.plFile))
+  ret $"  let b{i + 1} = System::Containers::append<System::Test::TestCase>(b{i}, "
+      + $"System::Test::TestCase(\"{_escapeForSource(q)}\", \"{_escapeForSource(_testDescriptionOf(f))}\", "
+      + $"\"{file}\", {f.psLine.plLine}, {_expectedStdoutSource(f)}, () => {q}()))\n"
 
 # Escape for embedding in a GENERATED YAFL string literal, byte by byte:
 # backslash and quote; newline, which would otherwise end the literal; and
