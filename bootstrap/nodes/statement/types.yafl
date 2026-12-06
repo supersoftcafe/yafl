@@ -7,12 +7,18 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Statement::ClassDef
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
@@ -55,3 +61,88 @@ fun checkTypealias(alias: PsTypealias, outer: Resolver): Set<PErr>
   ret checkSpec(alias.taType, r)
       |> (errs) => checkSpecs(alias.taWheres, r, errs)
       |> (errs) => union(errs, attrErrs(alias.taAttrs, (name) => name == "linear", alias.psLine, "a typealias"))
+
+
+# ── EnumStatement.global_codegen (types.py) ─────────────────────────────────
+
+# Complex enums emit one Object PER VARIANT (own vtable, variant-sized layout,
+# global discriminator id) plus a never-instantiated MARKER root object.
+# A FLAT root with BOXED leaves (payload over the value-struct threshold —
+# the enum-encoding principle) emits the marker plus one Object per boxed
+# leaf, borrowing the same machinery; its inline leaves stay in the pool.
+# Simple enums (and non-root statements) emit nothing.
+fun enumGlobalCodegen(st: PsEnum, r: Resolver): List<CgObject>
+  ret match(asEnumVariant(st.eSpec))
+    (sp: SEnum) if enumIsRootStmt(st) => _enumRootObjects(st, sp, r)
+    () => List()
+
+fun _enumRootObjects(st: PsEnum, sp: SEnum, r: Resolver): List<CgObject>
+  if isComplexRoot(r, sp.seRoot)
+    ret _enumComplexObjects(st, sp, r, true)
+  ret _enumAnyBoxedLeaf(sp.seAllLeaves, r, sp.seRoot) ? _enumComplexObjects(st, sp, r, false) : List()
+
+fun _enumAnyBoxedLeaf(names: List<String>, r: Resolver, rootName: String): Bool
+  ret any(names, (x) => isBoxedLeaf(r, rootName, x))
+
+# A variant-less enum is its own single leaf, and that leaf's object carries
+# the root's own name: it IS the root — no marker, nothing to extend.
+fun _enumRootIsLeaf(names: List<String>, rootName: String): Bool
+  ret any(names, (x) => enumLeafObjectName(rootName, x) == rootName)
+
+fun enumIsRootStmt(st: PsEnum): Bool
+  ret match(st.eRootName)
+    (rn: String) => rn == st.eName
+    () => true
+
+fun _enumComplexObjects(st: PsEnum, sp: SEnum, r: Resolver, isComplex: Bool): List<CgObject>
+  let discs = getDiscriminators(r)
+  # NOTE: [mutable] on enums is still unimplemented (the ATTRIBUTE now parses;
+  # honouring it here is separate work). Leaves are emitted immutable.
+  #
+  # EVERY boxed enum carries a hidden Int32 hash-cache slot DIRECTLY AFTER
+  # the vtable pointer, in every leaf (and the never-instantiated marker,
+  # documenting the shared prefix). The fixed offset — sizeof(vtable_t*) —
+  # is what lets yafl_hash_peek/store exist once, not per type; with
+  # GC_ALLOC_GRANULE at 32 the word is usually absorbed by padding. A
+  # scalar: absent from pointer masks, no barrier, and deliberately NOT
+  # [mutable] — a store lost to a compaction move is a benign recompute, as
+  # string_t's lazy hash.
+  let prefix = list2(CgField("type", CgDataPointer(false)), CgField("$hash", CgInt(32)))
+  let marker = CgObject(
+      st.eName, List(), List(), CgImmediateStruct(prefix), None,
+      st.eName + " — enum root marker (never instantiated)", false, false, 0)
+  let leafSets = collectLeafFieldSets(st, List())
+  let leaves = _enumLeafObjects(sp.seAllLeaves, leafSets, st.eName, discs, r, prefix, List())
+  ret _enumRootIsLeaf(sp.seAllLeaves, st.eName) ? leaves : concat(list1(marker), leaves)
+
+fun _enumLeafObjects(names: List<String>, sets: List<List<PStmt>>, rootName: String, discs: Dict<String, Int>,
+    r: Resolver, prefix: List<CgField>, acc: List<CgObject>): List<CgObject>
+  ret zipFold(names, sets, acc, (a, name, set) => append(a, _enumLeafObject(name, set, rootName, discs, r, prefix)))
+
+fun _enumLeafObject(leafName: String, leafFields: List<PStmt>, rootName: String, discs: Dict<String, Int>, r: Resolver,
+    prefix: List<CgField>): CgObject
+  let objName = enumLeafObjectName(rootName, leafName)
+  let fields = concat(prefix, map(leafFields, (p) => letCgField(p, r)))
+  # Strict lookup: the registry enumerates leaves from these same root
+  # statements, so a miss is a compiler bug — loud, not a dispatch fall-through.
+  # A VARIANT's [pinnable] reaches its emitted object (a leaf whose field is
+  # late-pin written), exactly as for a [pinnable] class.
+  ret CgObject(
+      objName, objName == rootName ? List() : list1(rootName), List(), CgImmediateStruct(fields), None, "", false,
+      false, getOr0(discs, "enumleaf(" + objName + ")"), _enumLeafIsPinnable(rootName, leafName, r))
+
+fun _enumLeafIsPinnable(rootName: String, leafName: String, r: Resolver): Bool
+  ret match(soleItem(findType(r, rootName)))
+    (f: Found) => match(f.fStmt)
+      (e: PsEnum) => _leafHasAttr(e, leafName, "pinnable")
+      (o: PStmt) => false
+    () => false
+
+fun _leafHasAttr(e: PsEnum, leafName: String, attr: String): Bool
+  ret fold(e.eVariants, false, (found, v) => found || _variantHasAttr(v, leafName, attr))
+
+fun _variantHasAttr(v: PStmt, leafName: String, attr: String): Bool
+  ret match(v)
+    (ve: PsEnum) =>
+        isEmpty(ve.eVariants) ? ve.eName == leafName && hasAttr(ve.eAttrs, attr) : _leafHasAttr(ve, leafName, attr)
+    (o: PStmt) => false

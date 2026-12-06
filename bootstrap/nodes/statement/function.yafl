@@ -13,14 +13,21 @@ import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
+import Bootstrap::Ir::Ir
+import Bootstrap::Ir::Ops
+import Bootstrap::Ir::Param
+import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
 import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
+import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
+import Bootstrap::Types::Generate
 
 # The SIGNATURE (return type, parameters, wheres) resolves in the generic scope
 # WITHOUT the trait layer (Python compiles them against `resolver` before
@@ -288,3 +295,74 @@ fun isImpureFn(f: PsFun): Bool
 
 fun isSyncFn(f: PsFun): Bool
   ret hasAttr(f.fAttrs, "sync")
+
+
+# ── FunctionStatement.global_codegen ────────────────────────────────────────
+
+fun funGlobalCodegen(f: PsFun, r0: Resolver): CgFunction
+  let r = genScope(f.fGens, f.fWheres, r0)
+  let bodyR = localScope(paramLets(f.fParams), f.fNested ? r : traitScope(f.fWheres, r))
+  let paramBundle = _fgcParamBundles(_paramTargets(f.fParams), bodyR, 0, emptyBundle())
+  let bundle = match(f.fBody)
+    (b: PExpr) => bundleJoin(paramBundle, withPrefix(_fgcBodyBundle(b, bodyR, f.fRet), "body"))
+    () => paramBundle
+  let params = concat(
+      list1(CgField("this", CgDataPointer(false))),
+      map(_paramTargets(f.fParams), (t2) => CgField(stmtName(t2), specGenerateOpt(targetType(t2), bodyR))))
+  let vars = map(bundle.gbStackVars, (sv) => CgField(stackVarName(sv), getType(sv)))
+  ret CgFunction(
+      f.fName, CgStruct(params), specGenerateOpt(f.fRet, bodyR), CgStruct(vars), bundle.gbOps, f.fName,
+      _foreignSymbolOf(f), hasAttr(f.fAttrs, "sync"), hasAttr(f.fAttrs, "tail"), false, _inlineModeOf(f),
+      f.psLine.plFile, f.psLine.plLine, hasAttr(f.fAttrs, "future"))
+
+# A body with no result never finishes: a [tail] function whose every path
+# recurses is a loop with no exit (#97). Nothing returns.
+fun _fgcBodyBundle(b: PExpr, bodyR: Resolver, fRet: Spec|None): GBundle
+  let bodyBundle = genExprTo(b, bodyR, fRet)
+  ret match(bodyBundle.gbResult)
+    (v: RParam) => bundleJoin(bodyBundle, bundleOp1(OpReturn(Dict(), v)))
+    () => bodyBundle
+
+# Python: `for index, parameter in enumerate(self.parameters.targets):
+#   bundle += parameter.to_c_destructure(None).with_prefix(f"p{index}")`.
+# A LEAF target contributes nothing (to_c_destructure(None) is empty); a
+# DESTRUCTURE target declares its own tuple root and unpacks off it.
+fun _fgcParamBundles(ts: List<PStmt>, r: Resolver, i: Int, acc: GBundle): GBundle
+  ret fold(
+      ts, (acc = acc, i = i),
+      (st, x) => (acc = bundleJoin(st.acc, withPrefix(_tcdRootless(x, r), "p" + String(st.i))), i = st.i + 1)).acc
+
+fun _tcdRootless(st: PStmt, r: Resolver): GBundle
+  ret match(st)
+    (d: PsDestructure) => toCDestructureTargets(d, RpStackVar(specGenerate(dPureTupleType(d), r), d.dName), r)
+    (o: PStmt) => emptyBundle()
+
+fun _paramTargets(params: PStmt): List<PStmt>
+  ret match(params)
+    (d: PsDestructure) => d.dTargets
+    (o: PStmt) => List() # unreachable: a fun's parameters node is a destructure
+
+fun targetType(st: PStmt): None|Spec
+  ret match(st)
+    (l: PsLet) => l.lType
+    (d: PsDestructure) => d.dType
+    (o: PStmt) => None
+
+fun _foreignSymbolOf(f: PsFun): None|String
+  ret match(attrValueOf(f.fAttrs, "foreign"))
+    (tp: PeTuple) => exactly(tp.exprs, 1) ? _tupleFirstString(tp) : None
+    () => None
+
+fun _tupleFirstString(tp: PeTuple): None|String
+  ret match(head(tp.exprs))
+    (en: PTupEnt) => match(en.tupValue)
+      (s2: PeStr) => s2.strValue
+      (o: PExpr) => None
+    () => None
+
+# The `[inline]` attribute as the codegen inliner reads it. An invalid
+# argument is a check error, so it never reaches here; it reads as unmarked.
+fun _inlineModeOf(f: PsFun): InlineMode
+  ret match(funInlineMode(f))
+    (m: InlineMode) => m
+    () => InlineAuto()
