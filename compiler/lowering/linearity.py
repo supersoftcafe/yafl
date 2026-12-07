@@ -542,8 +542,8 @@ class _Checker:
             # and merge. Counting the continuation as its own scope discharges
             # its lets there, keeping the merge over outer obligations alone.
             cond = self._count(stmt.condition, local_env, resolver)
-            t_res = g.ResolverData(resolver, stmt._branch_finder(stmt.true_block))
-            f_res = g.ResolverData(resolver, stmt._branch_finder(stmt.false_block))
+            t_res = g.ResolverData(resolver, s.local_finder(stmt.true_block))
+            f_res = g.ResolverData(resolver, s.local_finder(stmt.false_block))
             t_branch = self._count_statement_list(stmt.true_block, local_env, t_res)
             f_branch = self._count_statement_list(stmt.false_block, local_env, f_res)
             cont = self._count_statement_list(stmts[i + 1:], local_env, resolver,

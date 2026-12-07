@@ -93,14 +93,7 @@ class BlockExpression(Expression):
                 for x in self.statements]
 
     def _find_locals(self) -> Callable[[str], list[g.Resolved]]:
-        def finder(query: str) -> list[g.Resolved]:
-            lets = [g.Resolved(let.name, let, g.ResolvedScope.LOCAL)
-                    for x in self.statements if isinstance(x, s.LetStatement)
-                    for let in x.flatten() if g.name_matches(let.name, query)]
-            funs = [g.Resolved(fun.name, fun, g.ResolvedScope.LOCAL)
-                    for fun in self.statements if isinstance(fun, s.FunctionStatement) and g.name_matches(fun.name, query)]
-            return lets + funs
-        return finder
+        return s.local_finder(self.statements)
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> Expression:
         nested = g.ResolverData(resolver, self._find_locals())
@@ -113,13 +106,13 @@ class BlockExpression(Expression):
         return self.value.get_type(nested)
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
-        statements = s.collapse_else_if(self.__inner_marked())
-        nested = g.ResolverData(resolver, self._find_locals())
-        stmt_results = [x.compile(nested, expected_type) for x in statements]
-        new_stmts = [r[0] for r in stmt_results if r[0]]
-        glbs: list[s.Statement] = [glb for r in stmt_results for glb in r[1]]
+        # The statements compile in order, each seeing its earlier siblings as
+        # compiled this pass (#188); the value sees the whole new block.
+        new_stmts, glbs, stmt_hints = s.compile_scoped(
+            s.collapse_else_if(self.__inner_marked()), resolver, expected_type)
+        nested = g.ResolverData(resolver, s.local_finder(new_stmts))
         new_val, val_glbs, val_hints = self.value.compile(nested, expected_type)
-        hints = h.merge(*(r[2] for r in stmt_results), val_hints)
+        hints = h.merge(stmt_hints, val_hints)
         locals_ = {let.name for let in u.binding_lets(new_stmts)}
         return (dataclasses.replace(self, statements=new_stmts, value=new_val),
                 glbs + val_glbs, h.without(hints, locals_))
