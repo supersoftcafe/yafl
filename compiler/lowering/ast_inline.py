@@ -711,7 +711,8 @@ def _rewrite_function(fn: s.FunctionStatement,
 def _to_let_lambda(fn: s.FunctionStatement) -> s.LetStatement:
     """Convert a nested FunctionStatement to a LetStatement(LambdaExpression).
     Used only when the function captures outer variables — lambdas.py will
-    then lift it to global scope with closure capture."""
+    then lift it to global scope with closure capture. A `[tail]` stays on
+    the let, for tail_loop (the next stage) to lower the lambda's body."""
     callable_type = fn.get_type()
     lambda_expr = e.LambdaExpression(
         line_ref=fn.line_ref,
@@ -723,7 +724,7 @@ def _to_let_lambda(fn: s.FunctionStatement) -> s.LetStatement:
         line_ref=fn.line_ref,
         name=fn.name,
         imports=fn.imports,
-        attributes={},
+        attributes={k: v for k, v in fn.attributes.items() if k == "tail"},
         type_params=(),
         default_value=lambda_expr,
         declared_type=callable_type,
