@@ -24,10 +24,10 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::ClassTools
-import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
+import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
@@ -83,10 +83,12 @@ fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>, sca
   # The let binding this very lambda (letrec): capturing it would store null
   # at construction, so self-calls go to `this.method` instead. Known by its
   # value, never by its type: a sibling of the same type is a capture (#196).
+  # A deferred-init let is not one: its stub exists before its thunk, so the
+  # thunk captures the stub like any other.
   fun bindsThisLambda(capture: _Capture): Bool
     ret match(soleItem(findData(resolver, capture.name)))
       (found: Found) => match(found.fStmt)
-        (binding: PsLet) => match(binding.lDefault)
+        (binding: PsLet) if !isDeferredInit(binding) => match(binding.lDefault)
           (value: PeLambda) => value.peLine == line
           (other) => false
         (other) => false

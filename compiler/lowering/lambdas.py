@@ -228,11 +228,14 @@ def __scan_function_and_export_lambdas(statement: s.Statement, all_statements_re
         # lambda (letrec). Capturing it stores null (fun_t{0}) at closure
         # creation time. Instead, redirect self-calls to `this.method` which
         # reconstructs {.f=fn, .o=this} on the fly. Known by its value, never
-        # by its type: a sibling of the same type is a capture (#196).
+        # by its type: a sibling of the same type is a capture (#196). A
+        # deferred-init let is not one: its stub exists before its thunk, so
+        # the thunk captures the stub like any other.
         def binds_this_lambda(name: str) -> bool:
             found = resolver.find_data(name)
             binding = found[0].statement
             return (isinstance(binding, s.LetStatement)
+                    and not binding.is_deferred_init()
                     and isinstance(binding.default_value, e.LambdaExpression)
                     and binding.default_value.line_ref == lmd.line_ref)
         self_ref_names = frozenset(name for name, _ in cpt if binds_this_lambda(name))
