@@ -80,11 +80,19 @@ fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>, sca
   # occurrences take $dup2, $dup3… in traversal order.
   let name = _unusedName(_createUniqueName(literal, path), scan.taken, 1)
   let discovered = _discoverCaptures(resolver, literal)
-  # A capture whose type equals the lambda's own return type is the letrec
-  # binding this very lambda: capturing it would store null at construction.
-  # Self-calls go to `this.method` instead.
-  let selfNames = Set(map(filter(discovered, (capture) => eqSpecOpt(capture.spec, literal.lamRet)),
-      (capture) => capture.name))
+  # The let binding this very lambda (letrec): capturing it would store null
+  # at construction, so self-calls go to `this.method` instead. Known by its
+  # value, never by its type: a sibling of the same type is a capture (#196).
+  fun bindsThisLambda(capture: _Capture): Bool
+    ret match(soleItem(findData(resolver, capture.name)))
+      (found: Found) => match(found.fStmt)
+        (binding: PsLet) => match(binding.lDefault)
+          (value: PeLambda) => value.peLine == line
+          (other) => false
+        (other) => false
+      (other) => false
+
+  let selfNames = Set(map(filter(discovered, bindsThisLambda), (capture) => capture.name))
   let captures = filter(discovered, (capture) => !contains(selfNames, capture.name))
   let body = _redirectReferencesToClass(literal.lamBody, captures, line, selfNames, name)
   let function = _createFunctionFromLambda(literal, name, body)
