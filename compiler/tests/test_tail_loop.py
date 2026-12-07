@@ -76,6 +76,39 @@ fun main(): System::Int
   ret outer("xy") == 2000000 ? 0 : 1
 """
 
+# A nested `[tail]` function that captures a LET of its host, not a parameter:
+# the capture cannot be turned into a parameter, so the hoist makes the helper
+# a let-bound lambda, which must still be lowered to a loop (#184).
+_CAPTURING_LET_NESTED_TAIL = """\
+import System
+
+fun live(limit: System::Int): System::Int
+  let count = limit
+  fun [tail] sweep(index: System::Int, total: System::Int): System::Int
+    ret index < 0 ? total : sweep(index - 1, total + count)
+
+  ret sweep(count - 1, 0)
+
+fun main(): System::Int
+  ret live(10000000) > 0 ? 0 : 1
+"""
+
+# The same helper with its self-call out of tail position: still an error once
+# the helper has become a let-bound lambda, never silently a plain recursion.
+_CAPTURING_LET_NESTED_NON_TAIL = """\
+import System
+
+fun live(limit: System::Int): System::Int
+  let count = limit
+  fun [tail] sweep(index: System::Int): System::Int
+    ret index < 0 ? 0 : count + sweep(index - 1)
+
+  ret sweep(count - 1)
+
+fun main(): System::Int
+  ret live(3)
+"""
+
 
 class TestTailLoop(TestCase):
     def test_tail_lowers_to_loop_no_trampoline(self):
@@ -140,6 +173,19 @@ fun main(): System::Int
         self.assertTrue(ccode, "nested [tail] should compile")
         self.assertIn("loophead", ccode, "expected a back-edge loop label")
         self.assertNotIn("tailcallback", ccode, "no [tail] trampoline machinery should remain")
+
+
+    def test_nested_tail_capturing_a_let_lowers_to_loop(self):
+        ccode = compile_c(_CAPTURING_LET_NESTED_TAIL, "t.yafl")
+        self.assertTrue(ccode, "nested [tail] capturing a let should compile")
+        self.assertIn("loophead", ccode, "expected a back-edge loop label")
+
+
+    def test_nested_tail_capturing_a_let_non_tail_self_call_is_an_error(self):
+        self.assertEqual(
+            "t.yafl[5:7] - [tail] function has a call to itself in a non-tail position; "
+            "[tail] requires every self-call to be in tail position\n",
+            compile_errors(_CAPTURING_LET_NESTED_NON_TAIL, "t.yafl"))
 
 
 # The self-call sits in the FINAL LAMBDA of a pipeline, not directly in the

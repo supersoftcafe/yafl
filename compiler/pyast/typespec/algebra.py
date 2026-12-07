@@ -486,6 +486,13 @@ def merge(left: "TypeSpec | None", right: "TypeSpec | None",
             errs += conflict(l, r, binds, "different unions")[2]
         if errs:
             return None, binds, errs
+        # An anonymous receiver hole stands for the rest. With the value fully
+        # known and every member of it placed, the rest is empty: the hole
+        # stands for nothing and goes (#190), or a stored `T | Shape | None`
+        # would keep its `T` against every later, complete `Shape | None`.
+        kept = [lm for lm in l_members if not is_hole(lm, binds, cl)]
+        if not absorbed and not unknown and not r_holes and kept:
+            l_members = kept
         if not absorbed and l_members == list(l.repr_members() if isinstance(l, CombinationSpec) else [l]):
             return l, binds, []                   # nothing filled: the receiver as spelt
         members = [lm for lm in l_members if not left_hole(lm)] + absorbed if absorbed else l_members

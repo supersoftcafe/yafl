@@ -224,12 +224,21 @@ def __scan_function_and_export_lambdas(statement: s.Statement, all_statements_re
         taken_names.add(nme)
         cpt = __discover_captures(resolver, lmd)
 
-        # Remove self-referential captures: a capture whose declared type is
-        # the same object as lmd.return_type is the LetStatement that binds
-        # this very lambda (letrec). Capturing it stores null (fun_t{0}) at
-        # closure creation time. Instead, redirect self-calls to
-        # `this.method` which reconstructs {.f=fn, .o=this} on the fly.
-        self_ref_names = frozenset(name for name, xtype in cpt if xtype == lmd.return_type)
+        # Remove self-referential captures: the let that binds this very
+        # lambda (letrec). Capturing it stores null (fun_t{0}) at closure
+        # creation time. Instead, redirect self-calls to `this.method` which
+        # reconstructs {.f=fn, .o=this} on the fly. Known by its value, never
+        # by its type: a sibling of the same type is a capture (#196). A
+        # deferred-init let is not one: its stub exists before its thunk, so
+        # the thunk captures the stub like any other.
+        def binds_this_lambda(name: str) -> bool:
+            found = resolver.find_data(name)
+            binding = found[0].statement
+            return (isinstance(binding, s.LetStatement)
+                    and not binding.is_deferred_init()
+                    and isinstance(binding.default_value, e.LambdaExpression)
+                    and binding.default_value.line_ref == lmd.line_ref)
+        self_ref_names = frozenset(name for name, _ in cpt if binds_this_lambda(name))
         cpt = [(name, xtype) for name, xtype in cpt if name not in self_ref_names]
 
         xpr = __redirect_references_to_class(lmd.expression, cpt, lmd.line_ref, self_ref_names, nme, cls_name=nme)

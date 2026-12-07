@@ -531,3 +531,32 @@ fun program(): Int
 fun [test("recursive helpers sharing an outer let")] check(): None|TestFailure
     ret assertEqInt(program(), 104, "program()")
 
+
+# A nested function calling a sibling of the SAME type. Closure conversion
+# took any capture whose type matched the lambda's own as the let binding the
+# lambda itself, and turned `kept()` inside `hashed` into a call of `hashed`:
+# endless recursion (#196).
+namespace CompilerTests::NestedFunctions::SiblingOfTheSameType
+
+import System
+import System::Test
+
+fun [inline(never)] call(g: (): Int): Int
+  ret g()
+
+fun f(m: Int): Int
+  let n = m * 2
+
+  fun kept(): Int
+    ret n + 1
+
+  fun hashed(): Int
+    ret n > 100 ? 0 : kept()
+
+  ret call(hashed) + call(kept)
+
+fun program(): Int
+  ret f(1)
+
+fun [test("a sibling of the same type")] check(): None|TestFailure
+  ret assertEqInt(program(), 6, "program()")

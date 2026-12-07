@@ -666,11 +666,13 @@ fun classDeclaresNestedFns(declaration: PsClass): Bool
   ret any(declaration.cMembers, declaresNested)
 
 # A capturing nested function as a let-bound lambda, for lambdas to lift with
-# closure capture.
+# closure capture. A [tail] stays on the let, for tail_loop (the next stage)
+# to lower the lambda's body.
 fun _toLetLambda(function: PsFun): PStmt
   let callable = funType(function)
   ret match(function.fBody)
-    (body: PExpr) => PsLet(function.psLine, function.fName, List(), List(), callable,
+    (body: PExpr) => PsLet(function.psLine, function.fName,
+        filter(function.fAttrs, (attribute) => attribute.attrName == "tail"), List(), callable,
         PeLambda(function.psLine, function.fParams, body, callable), "", List(), inventedAt(function.psLine), false,
         function.fImports)
     () => function

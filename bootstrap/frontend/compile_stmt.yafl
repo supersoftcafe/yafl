@@ -332,6 +332,25 @@ fun compileStmts(statements: List<PStmt>, r: Resolver, retType: Spec|None, out: 
 
   ret fold(statements, StmtsOut(out, globals, noHints()), step)
 
+# control.py::compile_scoped. A statement sequence that binds names for itself
+# (a block, an if branch) compiles in order, each statement against its earlier
+# siblings as compiled in THIS pass and the rest (itself included) as they were
+# (#188). A let's inferred type so reaches the lets after it at once: were every
+# statement to see the sequence as it stood at the start of the pass, each hop
+# down a chain of dependent lets would cost a whole pass over the program. A
+# forward reference (a nested function calling a later one, a `[lazy]` let)
+# still reads the previous pass's version.
+fun compileScoped(statements: List<PStmt>, outer: Resolver, retType: Spec|None): StmtsOut
+  fun [tail] next(rest: List<PStmt>, acc: StmtsOut): StmtsOut
+    ret match(head(rest))
+      (statement: PStmt) => compileStmt(statement, blockScope(concat(acc.slStmts, rest), outer), retType)
+          |> (one) => next(dropOne(rest),
+              StmtsOut(addStmt(acc.slStmts, one.soStmt), concat(acc.slGlobals, one.soExtra),
+                  mergeHints(acc.slHints, one.soHints)))
+      () => acc
+
+  ret next(statements, StmtsOut(List(), List(), noHints()))
+
 fun addStmt(statements: List<PStmt>, statement: PStmt|None): List<PStmt>
   ret match(statement)
     (present: PStmt) => append(statements, present)

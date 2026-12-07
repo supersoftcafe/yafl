@@ -39,12 +39,14 @@ fun compileBlock(bk: PeBlock, outer: Resolver, expected: None|Spec): ExprOut
       (o: PStmt) => o
   # Then any else-if chains among the statements fold (each if's branches fold
   # their own).
-  let stmts = map(bk.blockStmts, markInner) |> (marked) => collapseElseIf(marked)
-  let r = blockScope(stmts, outer)
   # Every statement receives the block's expected type: that is how a `ret`
-  # inside an if branch sees the function's return type.
-  let ss = compileStmts(stmts, r, expected, List(), List())
-  let value = compileExpr(bk.blockValue, r, expected)
+  # inside an if branch sees the function's return type. The statements compile
+  # in order, each seeing its earlier siblings as compiled this pass (#188); the
+  # value sees the whole new block.
+  let ss = map(bk.blockStmts, markInner)
+      |> (marked) => collapseElseIf(marked)
+      |> (stmts) => compileScoped(stmts, outer, expected)
+  let value = compileExpr(bk.blockValue, blockScope(ss.slStmts, outer), expected)
   ret ExprOut(with bk(blockStmts = ss.slStmts, blockValue = value.eoExpr), concat(ss.slGlobals, value.eoGlobals),
       withoutLocals(mergeHints(ss.slHints, value.eoHints), ss.slStmts))
 
