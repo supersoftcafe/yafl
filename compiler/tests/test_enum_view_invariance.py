@@ -49,12 +49,12 @@ class TestEnumViewInvariance(TestCase):
     def test_view_as_enum_type_argument_is_rejected(self):
         errs = _errors(_PRELUDE + "fun main(): System::Int\n"
                        "  let b = Full(Circle(1))\n  ret takesBox(b)\n")
-        self.assertIn("Parameters are not assignment compatible", errs)
+        self.assertIn("`takesBox` does not accept arguments (Full<Circle>) — it takes (Box<Shape>)", errs)
 
     def test_view_as_class_type_argument_is_rejected(self):
         errs = _errors(_PRELUDE + "fun main(): System::Int\n"
                        "  let h = Holder(Circle(1))\n  ret takesHolder(h)\n")
-        self.assertIn("Parameters are not assignment compatible", errs)
+        self.assertIn("`takesHolder` does not accept arguments (Holder<Circle>) — it takes (Holder<Shape>)", errs)
 
     def test_view_values_widen_into_a_root_container(self):
         # The list's element type is inferred from Circle/Square VALUES, but
@@ -74,7 +74,7 @@ class TestEnumViewInvariance(TestCase):
                        "fun main(): System::Int\n"
                        "  let cs = System::Containers::prepend(Circle(1), System::Containers::List<Circle>())\n"
                        "  ret takesList(cs)\n")
-        self.assertIn("Parameters are not assignment compatible", errs)
+        self.assertIn("`takesList` does not accept arguments (List<Circle>) — it takes (List<Shape>)", errs)
 
     def test_root_type_argument_accepts_a_view_value(self):
         errs = _errors(_PRELUDE + "fun main(): System::Int\n"

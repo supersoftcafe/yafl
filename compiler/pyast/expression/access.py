@@ -138,8 +138,31 @@ def _shape_known(expected_type: t.TypeSpec | None) -> bool:
 
 
 def _resolve_overloads(resolver: g.Resolver, expected_type: t.TypeSpec | None, candidates: list[g.Resolved[s.DataStatement]]) -> list[g.Resolved[s.DataStatement]]:
+    """The candidates a load expected to have `expected_type` may be. A sole
+    candidate is never narrowed away: it is the load's only reading, and
+    check reports a mismatch against it."""
     if len(candidates) <= 1:
         return candidates
+    return _narrowed_by_shape(resolver, expected_type, candidates)
+
+
+def _rejected_choice(resolver: g.Resolver, expected_type: t.TypeSpec | None,
+                     written: str, chosen: g.Resolved[s.DataStatement]) -> bool:
+    """Does the evidence a load has now reject the overload it chose earlier?
+    The choice may have been made while an argument had no type (#175): every
+    other candidate was rejected and this one was only undecided. Once the
+    argument is typed, a definite mismatch undoes it, so the load chooses again
+    from the name as `written`. Only a definite rejection does: a choice the
+    shape merely no longer singles out (a generic body after
+    monomorphisation) stands."""
+    if not isinstance(expected_type, t.CallableSpec) or t.contains_named_spec(expected_type):
+        return False
+    rivals = resolver.find_data(written)
+    return (rivals.complete and len(rivals) > 1
+            and not _narrowed_by_shape(resolver, expected_type, [chosen]))
+
+
+def _narrowed_by_shape(resolver: g.Resolver, expected_type: t.TypeSpec | None, candidates: list[g.Resolved[s.DataStatement]]) -> list[g.Resolved[s.DataStatement]]:
     # Partition by verdict: definite matches (True) win over undecided ones
     # (None) when both are present. The undecided bucket is only returned
     # when no candidate matches definitively. This gives specific-beats-
@@ -450,6 +473,11 @@ class NamedExpression(Expression):
     # Disambiguation cache re-derived from `name` by compile each pass — not
     # part of program identity, so its settling never keeps the loop spinning.
     resolved_trait_scope: t.ClassSpec | None = field(default=None, compare=False)
+    # The name as the author wrote it, once compile has chosen an overload and
+    # `name` holds the choice; None until then, and for names no author wrote.
+    # It is what the choice is made again from when later evidence rejects it.
+    # Not identity: it never changes once set.
+    written: str | None = field(default=None, compare=False)
 
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
@@ -535,7 +563,7 @@ class NamedExpression(Expression):
                 this = NamedExpression(self.line_ref, "this")
                 dot = DotExpression(self.line_ref, this, data.unique_name)
                 return dot, [], {}
-            new_name = data.unique_name
+            new_name, written = data.unique_name, self.name
             trait_scope = (data.trait_scope
                            if data.scope == g.ResolvedScope.TRAIT
                            and isinstance(data.trait_scope, t.ClassSpec)
@@ -557,10 +585,17 @@ class NamedExpression(Expression):
             # as complete evidence.
             if not datas.complete:
                 return self, [], h.unsettled()
+            # A choice the use's evidence now rejects is made again. The choice
+            # is the unique name and, for a trait member, the scope.
+            chosen = _scope_filtered(datas, self.resolved_trait_scope, resolver)
+            if (self.written is not None and len(chosen) == 1
+                    and _rejected_choice(resolver, expected_type, self.written, chosen[0])):
+                again = dataclasses.replace(self, name=self.written, written=None, resolved_trait_scope=None)
+                return again.compile(resolver, expected_type)
             if len(datas) != 1:
                 return self, [], {}
             data = datas[0]
-            new_name = self.name
+            new_name, written = self.name, self.written
             trait_scope = self.resolved_trait_scope
 
         # Fill or refresh this use's type arguments from the enclosing
@@ -571,7 +606,8 @@ class NamedExpression(Expression):
             data.statement, self.type_params, expected_type, resolver)
 
         type_params, new_statements = u.flatten_lists(x.compile(resolver) for x in type_params_to_compile)
-        expr = dataclasses.replace(self, name=new_name, type_params=tuple(type_params), resolved_trait_scope=trait_scope)
+        expr = dataclasses.replace(self, name=new_name, type_params=tuple(type_params), resolved_trait_scope=trait_scope,
+                                   written=written)
         # A committed load owns its conversion to the receiver (an `A`-typed
         # binding into an `A|None` slot). Ground types only, so the expected-
         # SHAPE overload selection above is undisturbed, and a CallableSpec

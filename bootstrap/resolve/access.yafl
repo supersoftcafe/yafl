@@ -34,7 +34,29 @@ fun soleOf(datas: Bag<Found>): Found|None
 # Bags, not Lists: the survivors are either narrowed to a sole candidate or
 # rendered by check_expr's ambiguity message, which sorts them, so the order
 # they were collected in is never observable.
+#
+# A sole candidate is never narrowed away: it is the load's only reading, and
+# check reports a mismatch against it.
 fun resolveOverloads(r: Resolver, expected: Spec|None, candidates: List<Found>): Bag<Found>
+  if sizeAtMost(candidates, 1)
+    ret Bag(candidates)
+  ret _narrowedByShape(r, expected, candidates)
+
+# Does the evidence a load has now reject the overload it chose earlier? The
+# choice may have been made while an argument had no type (#175): every other
+# candidate was rejected and this one was only undecided. Once the argument is
+# typed, a definite mismatch undoes it, so the load chooses again from the name
+# as `written`. Only a definite rejection does: a choice the shape merely no
+# longer singles out (a generic body after monomorphisation) stands.
+fun rejectedChoice(r: Resolver, expected: Spec|None, written: String, chosen: Found): Bool
+  fun decisive(shape: SCallable): Bool
+    let rivals = findData(r, written)
+    ret !containsNamedSpec(shape) && rivals.bComplete && sizeAtLeast(rivals.bItems, 2)
+  ret match(expected)
+    (shape: SCallable) => decisive(shape) && isEmpty(_narrowedByShape(r, shape, listOf(chosen)))
+    () => false
+
+fun _narrowedByShape(r: Resolver, expected: Spec|None, candidates: List<Found>): Bag<Found>
   fun partitioned(shape: Spec|None): Bag<Found>
     fun judged(verdicts: (yes: Bag<Found>, maybe: Bag<Found>), candidate: Found): (yes: Bag<Found>, maybe: Bag<Found>)
       ret match(assignableEq(r, shape, _candidateType(candidate, r)))
@@ -44,8 +66,6 @@ fun resolveOverloads(r: Resolver, expected: Spec|None, candidates: List<Found>):
     let sorted = fold(candidates, (yes = Bag<Found>(), maybe = Bag<Found>()), judged)
     ret isEmpty(sorted.yes) ? sorted.maybe : sorted.yes
 
-  if sizeAtMost(candidates, 1)
-    ret Bag(candidates)
   let survivors = partitioned(expected)
   if !isEmpty(survivors)
     ret survivors
