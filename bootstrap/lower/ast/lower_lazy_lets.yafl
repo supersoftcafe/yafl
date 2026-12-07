@@ -16,61 +16,6 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
 
-# ══ the forward-reference check ═════════════════════════════════════════════
-# A [lazy] body that forward-references a NON-lazy let in the SAME block would
-# capture an uninitialised slot: only [lazy] lets are hoisted, so the closure
-# built at the lazy let's position reads a slot written later. That is a
-# compile error rather than a crash at force. Cross-block forward references
-# are not errors: an outer let is initialised before an inner block runs.
-
-# Where a block declares a name, and whether that declaration is deferred.
-class [final] _Declaration(index: Int, deferred: Bool)
-
-fun checkLazyForwardRefs(statements: List<PStmt>): Set<PErr>
-  fun unchanged(acc: Set<PErr>, _statement: PStmt): Set<PErr>
-    ret acc
-
-  # Every leaf a let binds, as Python's flatten; the last declaration of a
-  # name wins, as Python's decl_at.
-  fun declared(acc: Dict<String, _Declaration>, binding: PStmt, index: Int): Dict<String, _Declaration>
-    ret match(binding)
-      (variable: PsLet) => put(acc, variable.lName, _Declaration(index, isDeferredInit(variable)))
-      (destructure: PsDestructure) => fold(destructure.dTargets, acc, (inner, target) => declared(inner, target, index))
-      () => acc
-
-  fun checkedBlock(errors: Set<PErr>, block: List<PStmt>): Set<PErr>
-    let declarations = fold(block, (declarations = Dict<String, _Declaration>(), index = 0),
-        (acc, statement) => (declarations = declared(acc.declarations, statement, acc.index),
-            index = acc.index + 1)).declarations
-
-    # One error per referenced name per lazy let, as Python's `seen`: the same
-    # pair builds an identical PErr, which the Set holds once.
-    fun referenced(acc: Set<PErr>, variable: PsLet, index: Int, expression: PExpr): Set<PErr>
-      ret match(expression)
-        (name: PeName) => match(get(declarations, name.refName))
-          (declaration: _Declaration) if declaration.index > index && !declaration.deferred => add(acc,
-              PErr(variable.psLine,
-                  $"[lazy] let '{variable.lName}' forward-references non-lazy let '{name.refName}'. Mark '{name.refName}' as [lazy], or move its declaration before '{variable.lName}'."))
-          () => acc
-        () => acc
-
-    fun checkedLet(acc: Set<PErr>, statement: PStmt, index: Int): Set<PErr>
-      ret match(statement)
-        (variable: PsLet(lDefault = value: PExpr)) if isDeferredInit(variable) => foldExpr(value, unchanged,
-            (inner, expression) => referenced(inner, variable, index, expression), acc)
-        () => acc
-
-    ret fold(block, (errors = errors, index = 0),
-        (acc, statement) => (errors = checkedLet(acc.errors, statement, acc.index), index = acc.index + 1)).errors
-
-  fun blocks(acc: Set<PErr>, expression: PExpr): Set<PErr>
-    ret match(expression)
-      (block: PeBlock) => checkedBlock(acc, block.blockStmts)
-      () => acc
-
-  ret foldStmts(statements, unchanged, blocks, Set<PErr>())
-
-
 # ══ the lowering ════════════════════════════════════════════════════════════
 
 fun lowerLazyLets(statements: List<PStmt>): List<PStmt>

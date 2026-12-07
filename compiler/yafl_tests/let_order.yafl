@@ -1,0 +1,581 @@
+#
+# Let order (#183): a block's lets may be written in any order. One namespace
+# per test: each program as written, its `main` renamed `program`, checked by
+# the [test] beside it.
+
+# ── plain lets ───────────────────────────────────────────────────────────────
+
+namespace CompilerTests::LetOrder::ReadBeforeDeclared
+
+import System
+import System::Test
+
+fun live(limit: Int): Int
+  let a = b + 1
+  let b = limit * 2
+  ret a
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a let read before it is declared")] check(): None|TestFailure
+  ret assertEqInt(program(), 5, "program()")
+
+
+namespace CompilerTests::LetOrder::ChainWrittenBackwards
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let d = c * 10
+  let c = b + 3
+  let b = a * 2
+  let a = n + 1
+  ret d
+
+fun program(): Int
+  ret live(1)
+
+fun [test("a chain of lets written last first")] check(): None|TestFailure
+  ret assertEqInt(program(), 70, "program()")
+
+
+namespace CompilerTests::LetOrder::DiamondWrittenBackwards
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let total = left + right
+  let left = base * 2
+  let right = base * 3
+  let base = n + 1
+  ret total
+
+fun program(): Int
+  ret live(1)
+
+fun [test("two lets that share a later let")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetOrder::DestructureReadsLaterLet
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let (first, second) = pair
+  let pair = (n, n * 3)
+  ret first + second
+
+fun program(): Int
+  ret live(5)
+
+fun [test("a destructure of a later let")] check(): None|TestFailure
+  ret assertEqInt(program(), 20, "program()")
+
+
+namespace CompilerTests::LetOrder::LaterLetReadsDestructure
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let sum = first + second
+  let (first, second) = (n, n + 1)
+  ret sum
+
+fun program(): Int
+  ret live(5)
+
+fun [test("a let reading a later destructure")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+
+# ── statements in the way ────────────────────────────────────────────────────
+
+namespace CompilerTests::LetOrder::ReturnReadsLaterLet
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if n < 0
+    ret doubled
+  let doubled = n * 2
+  ret doubled + 1
+
+fun program(): Int
+  ret live(-3) * 100 + live(4)
+
+fun [test("an early `ret` reading a let declared after it")] check(): None|TestFailure
+  ret assertEqInt(program(), -591, "program()")
+
+
+namespace CompilerTests::LetOrder::LetsAfterAnEarlyReturn
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if n > 100
+    ret 0
+  let a = b * 2
+  let b = n + 1
+  ret a
+
+fun program(): Int
+  ret live(500) + live(4)
+
+fun [test("out-of-order lets after an early `ret`")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetOrder::ConditionReadsLaterLet
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if big
+    ret 1
+  let big = n > 10
+  ret 2
+
+fun program(): Int
+  ret live(20) * 10 + live(3)
+
+fun [test("an `if` condition reading a later let")] check(): None|TestFailure
+  ret assertEqInt(program(), 12, "program()")
+
+
+namespace CompilerTests::LetOrder::BothBranchesReadLaterLet
+
+import System
+import System::Test
+
+fun report(n: Int): None
+  if n > 0
+    print(String(scaled + 1) + "\n")
+  else
+    print(String(scaled - 1) + "\n")
+  let scaled = n * 10
+  ret None
+
+fun program(): Int
+  report(2)
+  report(-2)
+  ret 0
+
+fun [test("both branches of an if-else reading a later let", stdout = "21\n-21\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::LetOrder::EffectsKeepTheirOrder
+
+import System
+import System::Test
+
+fun program(): Int
+  print("one\n")
+  print(second)
+  let second = "two\n"
+  print("three\n")
+  print(fourth)
+  let fourth = third + "four\n"
+  let third = "three and "
+  ret 0
+
+fun [test("effects stay in written order as lets move ahead of them", stdout = "one\ntwo\nthree\nthree and four\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+# ── nested scopes ────────────────────────────────────────────────────────────
+
+namespace CompilerTests::LetOrder::InsideAnIfBranch
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if n > 0
+    let a = b + 1
+    let b = n * 2
+    ret a
+  ret 0
+
+fun program(): Int
+  ret live(3)
+
+fun [test("out-of-order lets inside an `if` branch")] check(): None|TestFailure
+  ret assertEqInt(program(), 7, "program()")
+
+
+namespace CompilerTests::LetOrder::InsideAnElseBranch
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if n > 0
+    print("positive\n")
+  else
+    let a = b - 1
+    let b = n * 2
+    print(String(a) + "\n")
+  ret 0
+
+fun program(): Int
+  ret live(-3)
+
+fun [test("out-of-order lets inside an `else` branch", stdout = "-7\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+
+namespace CompilerTests::LetOrder::BranchReadsOuterLaterLet
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if n > 0
+    let inner = outer + 1
+    ret inner
+  let outer = n * 100
+  ret outer
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a branch's let reading an outer let declared after the `if`")] check(): None|TestFailure
+  ret assertEqInt(program(), 201, "program()")
+
+
+namespace CompilerTests::LetOrder::NestedIfsReadOuterLaterLets
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if n > 0
+    if n > 5
+      let deep = mid + top
+      ret deep
+    let mid = top * 2
+    ret mid
+  let top = n + 1
+  ret top
+
+fun program(): Int
+  ret live(10) * 100 + live(2)
+
+fun [test("nested branches reading later lets of every enclosing scope")] check(): None|TestFailure
+  ret assertEqInt(program(), 3306, "program()")
+
+
+namespace CompilerTests::LetOrder::InsideANestedFunction
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  fun helper(x: Int): Int
+    let y = z * 2
+    let z = x + 1
+    ret y
+
+  ret helper(n)
+
+fun program(): Int
+  ret live(4)
+
+fun [test("out-of-order lets in a nested function's body")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetOrder::InsideALoop
+
+import System
+import System::Test
+
+fun [tail] sum(n: Int, acc: Int): Int
+  if n == 0
+    ret acc
+  let next = acc + step
+  let step = n * 2
+  ret sum(n - 1, next)
+
+fun program(): Int
+  ret sum(4, 0)
+
+fun [test("out-of-order lets in a [tail] function's body")] check(): None|TestFailure
+  ret assertEqInt(program(), 20, "program()")
+
+
+namespace CompilerTests::LetOrder::InsideAGenericFunction
+
+import System
+import System::Test
+
+fun pick<T>(left: T, right: T, first: Bool, step: (:T): T): T
+  let chosen = first ? a : b
+  let a = step(left)
+  let b = step(right)
+  ret chosen
+
+fun program(): Int
+  ret pick(2, 3, true, (n) => n + 1) * 10 + pick(2, 3, false, (n) => n + 1)
+
+fun [test("out-of-order lets in a generic function's body")] check(): None|TestFailure
+  ret assertEqInt(program(), 34, "program()")
+
+
+namespace CompilerTests::LetOrder::InsideAMethod
+
+import System
+import System::Test
+
+class Counter(start: Int)
+  fun next(step: Int): Int
+    let result = base + step
+    let base = start * 10
+    ret result
+
+fun program(): Int
+  ret Counter(4).next(2)
+
+fun [test("out-of-order lets in a method's body")] check(): None|TestFailure
+  ret assertEqInt(program(), 42, "program()")
+
+
+namespace CompilerTests::LetOrder::InlinedCallee
+
+import System
+import System::Test
+
+fun [inline] scale(n: Int): Int
+  let r = m + 1
+  let m = n * 3
+  ret r
+
+fun program(): Int
+  let total = scale(x) + scale(2)
+  let x = 1
+  ret total
+
+fun [test("out-of-order lets in a body inlined into another")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+
+# ── closures ─────────────────────────────────────────────────────────────────
+
+namespace CompilerTests::LetOrder::CapturingSiblingDeclaredLater
+
+import System
+import System::Test
+
+fun live(limit: Int): Int
+  let count = limit
+  fun first(total: Int): Int
+    ret total > 10 ? total : first(second(total) + second(0))
+
+  fun second(index: Int): Int
+    ret index + count
+
+  ret first(0)
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a recursive capturing function calling a later capturing sibling")] check(): None|TestFailure
+  ret assertEqInt(program(), 12, "program()")
+
+
+namespace CompilerTests::LetOrder::CapturedLetDeclaredLater
+
+import System
+import System::Test
+
+fun [inline(never)] call(g: (:Int): Int, n: Int): Int
+  ret g(n)
+
+fun live(n: Int): Int
+  fun add(x: Int): Int
+    ret x + offset
+
+  let offset = n * 3
+  ret call(add, 1)
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a nested function capturing a let declared after it")] check(): None|TestFailure
+  ret assertEqInt(program(), 7, "program()")
+
+
+namespace CompilerTests::LetOrder::LambdaReadsLaterLet
+
+import System
+import System::Test
+
+fun [inline(never)] call(g: (:Int): Int, n: Int): Int
+  ret g(n)
+
+fun live(n: Int): Int
+  let add = (x: Int) => x + offset
+  let offset = n * 3
+  ret call(add, 1)
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a lambda capturing a let declared after it")] check(): None|TestFailure
+  ret assertEqInt(program(), 7, "program()")
+
+
+namespace CompilerTests::LetOrder::MutualFunctionsReadLaterLet
+
+import System
+import System::Test
+
+fun live(n: Int): Bool
+  fun isEven(k: Int): Bool
+    ret k == stop ? true : isOdd(k - 1)
+
+  fun isOdd(k: Int): Bool
+    ret k == stop ? false : isEven(k - 1)
+
+  let stop = n - n
+  ret isEven(n)
+
+fun program(): Int
+  ret (live(10) ? 10 : 0) + (live(7) ? 1 : 0)
+
+fun [test("mutually recursive capturing functions reading a later let")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+# ── cycles become [lazy] ─────────────────────────────────────────────────────
+
+namespace CompilerTests::LetOrder::LambdasCallEachOther
+
+import System
+import System::Test
+
+fun live(n: Int): Bool
+  let isEven: (:Int): Bool = (k: Int) => k == 0 ? true : isOdd(k - 1)
+  let isOdd: (:Int): Bool = (k: Int) => k == 0 ? false : isEven(k - 1)
+  ret isEven(n)
+
+fun program(): Int
+  ret (live(10) ? 10 : 0) + (live(7) ? 1 : 0)
+
+fun [test("let-bound lambdas that call each other")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetOrder::CycleThroughABranch
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let a: Int = n > 0 ? n : b
+  let b: Int = n > 0 ? a : 5
+  ret a + b
+
+fun program(): Int
+  ret live(3) * 100 + live(0)
+
+fun [test("lets that read each other only on paths that are not taken")] check(): None|TestFailure
+  ret assertEqInt(program(), 610, "program()")
+
+
+namespace CompilerTests::LetOrder::CycleNobodyReads
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let a: Int = b + 1
+  let b: Int = a + 1
+  ret n
+
+fun program(): Int
+  ret live(9)
+
+fun [test("a cycle of lets that is never read")] check(): None|TestFailure
+  ret assertEqInt(program(), 9, "program()")
+
+
+# ── [lazy] lets ──────────────────────────────────────────────────────────────
+
+namespace CompilerTests::LetOrder::LazyReadsLaterLet
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let [lazy] x: Int = y + 1
+  let y: Int = n * 2
+  ret x
+
+fun program(): Int
+  ret live(4)
+
+fun [test("a [lazy] let reading a plain let declared after it")] check(): None|TestFailure
+  ret assertEqInt(program(), 9, "program()")
+
+
+namespace CompilerTests::LetOrder::LetReadsLaterLazy
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let a = x + 1
+  let [lazy] x: Int = n * 2
+  ret a
+
+fun program(): Int
+  ret live(4)
+
+fun [test("a plain let forcing a [lazy] let declared after it")] check(): None|TestFailure
+  ret assertEqInt(program(), 9, "program()")
+
+
+namespace CompilerTests::LetOrder::LazyInsideAnIfBranch
+
+import System
+import System::Test
+
+fun live(limit: Int): Int
+  if limit > 1
+    let [lazy] x: Int = limit * 3
+    ret x
+  ret 0
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a [lazy] let inside an `if` branch")] check(): None|TestFailure
+  ret assertEqInt(program(), 6, "program()")
+
+
+namespace CompilerTests::LetOrder::DestructureInACycle
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let (a, b) = n > 0 ? (n, 1) : (c, 2)
+  let c: Int = n > 0 ? a : 7
+  ret a + b
+
+fun program(): Int
+  ret live(3) * 100 + live(0)
+
+fun [test("a destructure on a cycle through a branch")] check(): None|TestFailure
+  ret assertEqInt(program(), 409, "program()")

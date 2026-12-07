@@ -42,6 +42,7 @@ import Bootstrap::Lower::Ast::Integers
 import Bootstrap::Lower::Ast::LambdaGlobals
 import Bootstrap::Lower::Ast::LambdaLift
 import Bootstrap::Lower::Ast::Lambdas
+import Bootstrap::Lower::Ast::LetOrder
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Lower::Ast::LowerInstances
 import Bootstrap::Lower::Ast::LowerLazyLets
@@ -568,8 +569,8 @@ fun _literalsStageDump(stmts: List<PStmt>): (out: String, code: Int)
   ret isEmpty(tl.errors) ? (tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers |> dumpProgram, 0)
       : (printedDiagnostics(tl.errors), 0)
 
-# lazy mode: literals, then the [lazy] forward-ref check (errors print
-# sorted) and the deferred-init lowering — driver compiler.py:618-624.
+# lazy mode: literals, then the let order and the deferred-init lowering —
+# driver compiler.py.
 fun _lazyMode(text: String): (out: String, code: Int)
   ret match(_postmonoRes(text))
     (ok: PmOk) => _lazyStageDump(ok.pmStmts)
@@ -579,9 +580,8 @@ fun _lazyStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
   if !isEmpty(tl.errors)
     ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd) ? (dumpProgram(lowerLazyLets(lowered)), 0) : (printedDiagnostics(fwd), 0)
+  ret (tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers |> orderLets |> lowerLazyLets |> dumpProgram,
+      0)
 
 # lambdas mode: lazy, then closure conversion — every LambdaExpression
 # becomes a top-level function (or a [final] closure class + constructor call
@@ -595,10 +595,14 @@ fun _lambdasStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
   if !isEmpty(tl.errors)
     ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd) ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> dumpProgram, 0)
-      : (printedDiagnostics(fwd), 0)
+  ret (tl.statements
+      |> inlineAst
+      |> fixGlobalStrings
+      |> fixGlobalIntegers
+      |> orderLets
+      |> lowerLazyLets
+      |> convertLambdasToFunctions
+      |> dumpProgram, 0)
 
 # simple mode: lambdas, then flat-struct lowering — qualifying classes become
 # bare tuples + free functions — driver compiler.py:626.
@@ -611,10 +615,15 @@ fun _simpleStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
   if !isEmpty(tl.errors)
     ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd) ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> lowerSimpleClasses |> dumpProgram, 0)
-      : (printedDiagnostics(fwd), 0)
+  ret (tl.statements
+      |> inlineAst
+      |> fixGlobalStrings
+      |> fixGlobalIntegers
+      |> orderLets
+      |> lowerLazyLets
+      |> convertLambdasToFunctions
+      |> lowerSimpleClasses
+      |> dumpProgram, 0)
 
 fun _exitsMode(text: String): (out: String, code: Int)
   ret match(_postmonoRes(text))
@@ -625,12 +634,16 @@ fun _exitsStageDump(stmts: List<PStmt>): (out: String, code: Int)
   let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
   if !isEmpty(tl.errors)
     ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd)
-      ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> lowerSimpleClasses |> assignBlockExits |> dumpProgram,
-          0)
-      : (printedDiagnostics(fwd), 0)
+  ret (tl.statements
+      |> inlineAst
+      |> fixGlobalStrings
+      |> fixGlobalIntegers
+      |> orderLets
+      |> lowerLazyLets
+      |> convertLambdasToFunctions
+      |> lowerSimpleClasses
+      |> assignBlockExits
+      |> dumpProgram, 0)
 
 # yafl.h is the runtime ABI baseline — the entrypoint references it — so it is
 # always included and loaded libraries append their own.
@@ -1191,10 +1204,8 @@ fun _cStage(stmts: List<PStmt>, optLevel: Int, profile: Bool, headers: List<Stri
     ret (prepend(printedDiagnostics(tl.errors), List()), 1)
   let lowered = timed("lower", "ast_inline+literals",
       () => tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers)
-  let fwd = checkLazyForwardRefs(lowered)
-  if !isEmpty(fwd)
-    ret (prepend(printedDiagnostics(fwd), List()), 1)
-  let final2 = timed("lower", "lazy_lets", () => lowerLazyLets(lowered))
+  let final2 = timed("lower", "let_order", () => orderLets(lowered))
+      |> (ordered) => timed("lower", "lazy_lets", () => lowerLazyLets(ordered))
       |> (low1) => timed("lower", "lambdas", () => convertLambdasToFunctions(low1))
       |> (low2) => timed("lower", "simple_classes", () => lowerSimpleClasses(low2))
       |> (low3) => timed("lower", "block_exits", () => assignBlockExits(low3))

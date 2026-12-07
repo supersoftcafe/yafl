@@ -161,3 +161,48 @@ fun _withReference(names: List<String>, x: PExpr): List<String>
   ret match(x)
     (name: PeName) => prepend(name.refName, names)
     () => names
+
+# Every reference inside a statement to one of `names` (name_references): the
+# places a diagnostic about those names is reported at.
+fun nameReferences(statement: PStmt, names: Set<String>): List<PeName>
+  fun found(acc: List<PeName>, _r: Resolver, x: PExpr): (s: List<PeName>, r: PExpr|None)
+    ret match(x)
+      (name: PeName) if contains(names, name.refName) => (s = prepend(name, acc), r = None)
+      () => (s = acc, r = None)
+  ret walkStmt(statement, emptyResolver, List<PeName>(),
+      Walk<List<PeName>>(found, wkNoStmt<List<PeName>>, wkNoSpec<List<PeName>>)).s
+
+# The names a statement reads when it is evaluated, rather than later
+# (names_read_now): every reference except those inside a lambda, whose body
+# runs only when it is called — a reference there needs the name's slot at the
+# lambda's construction (a capture), not its value.
+fun namesReadNow(statement: PStmt): Set<String>
+  ret _withoutParts(statement, false) |> (cut) => Set(referencedInStmt(cut, List()))
+
+# The names a statement reads on EVERY evaluation (names_always_read):
+# namesReadNow without the references in a part that runs only on some paths —
+# a ternary's branches, a `??` fallback, a match's arms, an `if`'s branches.
+# What evaluating it is certain to need, so a cycle of these can never produce
+# a value.
+fun namesAlwaysRead(statement: PStmt): Set<String>
+  ret _withoutParts(statement, true) |> (cut) => Set(referencedInStmt(cut, List()))
+
+# The statement with every lambda emptied, and with `conditional` every part
+# that runs only on some paths. Every other node is kept, so its references
+# count.
+fun _withoutParts(statement: PStmt, conditional: Bool): PStmt
+  fun expression(x: PExpr): PExpr|None
+    ret match(x)
+      (closure: PeLambda) => PeNothing(closure.peLine)
+      (choice: PeTernary) if conditional => with choice(trueResult = PeNothing(choice.peLine),
+          falseResult = PeNothing(choice.peLine))
+      (coalesce: PeCoalesce) if conditional => with coalesce(qqFallback = PeNothing(coalesce.peLine))
+      (matched: PeMatch) if conditional => with matched(arms = List<PArm>())
+      () => None
+
+  fun branches(st: PStmt): PStmt|None
+    ret match(st)
+      (conditionally: PsIf) if conditional => with conditionally(ifTrue = List<PStmt>(), ifFalse = List<PStmt>())
+      () => None
+
+  ret head(rwStmts(listOf(statement), Rw(expression, rwNoSpec, branches))) ?? statement

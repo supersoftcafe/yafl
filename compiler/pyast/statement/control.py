@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 import dataclasses
 import pyast.rewrite as rw
 
-from langtools import checked_cast
+from langtools import checked_cast, strongly_connected_components
 from parsing.tokenizer import LineRef
 from parsing.parselib import Error
 
@@ -365,6 +365,7 @@ class IfStatement(Statement):
             nested = g.ResolverData(resolver, local_finder(stmts))
             for x in stmts:
                 errs += x.check(nested, func_ret_type)
+            errs += unevaluable_let_errors(stmts, None)
         return errs
 
     def generate(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> g.OperationBundle:
@@ -372,10 +373,7 @@ class IfStatement(Statement):
 
         def gen_branch(stmts: list[Statement], prefix: str) -> g.OperationBundle:
             nested = g.ResolverData(resolver, local_finder(stmts))
-            bundle = g.OperationBundle()
-            for i, stmt in enumerate(stmts):
-                bundle = bundle + stmt.generate(nested, func_ret_type).with_prefix(f"{prefix}s{i}")
-            return bundle
+            return generate_statements(stmts, nested, func_ret_type, prefix)
 
         true_bundle = gen_branch(self.true_block, "T")
         false_bundle = gen_branch(self.false_block, "F")
@@ -522,3 +520,68 @@ def compile_scoped(stmts: list[Statement], resolver: g.Resolver, func_ret_type: 
         glbs += new_glbs
         hints.append(new_hints)
     return compiled, glbs, h.merge(*hints)
+
+
+def generate_statements(stmts: Sequence[Statement], resolver: g.Resolver,
+                        func_ret_type: t.TypeSpec | None, prefix: str) -> g.OperationBundle:
+    """A scope's statements, in order. A deferred-init (`[lazy]`/`[future]`)
+    let's stub is allocated at the scope's entry, so a reference to it from a
+    statement before it — a capture in another deferred let, say — finds the
+    slot already holding a real heap object; at its own place the let only
+    fills the stub. Block-local: a deferred-init let inside an `if` branch is
+    allocated only when that branch runs."""
+    def deferred(stmt: Statement) -> bool:
+        return (isinstance(stmt, LetStatement) and stmt.is_deferred_init()
+                and stmt.declared_type is not None)
+
+    bundle = g.OperationBundle()
+    for i, stmt in enumerate(stmts):
+        if deferred(stmt):
+            bundle = bundle + stmt.generate_lazy_alloc(resolver).with_prefix(f"alloc_{prefix}s{i}")
+    for i, stmt in enumerate(stmts):
+        part = (stmt.generate_lazy_populate(resolver) if deferred(stmt)
+                else stmt.generate(resolver, func_ret_type))
+        bundle = bundle + part.with_prefix(f"{prefix}s{i}")
+    return bundle
+
+
+def unevaluable_let_errors(stmts: Sequence[Statement], value: e.Expression | None) -> list[Error]:
+    """A let whose value needs itself on every evaluation can never produce
+    one: `let a = a + 1`, or `let a = b` beside `let b = a`. Only reads that
+    happen on every path count (`u.names_always_read`): one inside a lambda, a
+    branch or a match arm may never run, and a cycle through it is promoted to
+    `[lazy]` by the let-order pass and may well work.
+
+    Like an ambiguous name, such a let is an error only where it is read: a
+    cycle that nothing outside it reads is never evaluated. Each read from
+    outside the cycle — a sibling statement, a nested scope, the block's
+    value — is reported."""
+    names: dict[str, int] = {}
+    for i, stmt in enumerate(stmts):
+        if isinstance(stmt, LetStatement):
+            for let in stmt.flatten():
+                names[let.name] = i
+    if not names:
+        return []
+    edges: dict[str, list[str]] = {}
+    for i, stmt in enumerate(stmts):
+        reads = u.names_always_read(stmt) if isinstance(stmt, LetStatement) else set()
+        edges[str(i)] = sorted({str(names[n]) for n in reads if n in names}, key=int)
+
+    errors: list[Error] = []
+    for scc in strongly_connected_components([str(i) for i in range(len(stmts))], edges):
+        if len(scc) == 1 and scc[0] not in edges[scc[0]]:
+            continue
+        members = {int(i) for i in scc}
+        cycle_names = {n for n, i in names.items() if i in members}
+        written = sorted(g.bare_name(n) for n in cycle_names)
+        readers = [x for i, x in enumerate(stmts) if i not in members]
+        readers += [value] if value is not None else []
+        for reader in readers:
+            for ref in u.name_references(reader, cycle_names):
+                others = [w for w in written if w != g.bare_name(ref.name)]
+                through = f", through {', '.join(repr(w) for w in others)}" if others else ""
+                errors.append(Error(ref.line_ref,
+                                    f"'{g.bare_name(ref.name)}' can never be evaluated: "
+                                    f"its value needs itself{through}"))
+    return errors

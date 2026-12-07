@@ -30,6 +30,7 @@ import lowering.lambda_globals
 import lowering.lambda_lift
 import lowering.lambdas
 import lowering.lazy_thunks
+import lowering.let_order
 import lowering.eager_globals
 import lowering.literal_discovery
 import lowering.constant_branches
@@ -855,12 +856,11 @@ def __iterate_and_compile(layers: list[list[s.Statement]],
     new_statements = lowering.ast_inline.inline_ast(new_statements, optimization_level)
     new_statements = lowering.strings.fix_global_strings(new_statements)
     new_statements = lowering.integers.fix_global_integers(new_statements)
-    # Surface [lazy] forward-references-to-non-lazy as compile errors
-    # before lowering — the lowering would otherwise produce code that
-    # crashes at force time.  Block-local check.
-    lazy_fwd_errors = lowering.lower_lazy_lets.check_lazy_forward_refs(new_statements)
-    if lazy_fwd_errors:
-        return _Failed(lazy_fwd_errors, warnings)
+    # Each scope's lets in an order that evaluates every let before its
+    # readers; a let on a cycle becomes [lazy]. Needs the inliner's blocks and
+    # the hoist's let-bound lambdas; precedes the [lazy] lowering, which then
+    # lowers a promoted let like any other.
+    new_statements = lowering.let_order.order_lets(new_statements)
     # [lazy] let lowering: wrap RHS in a lambda and rewrite reference sites
     # to LazyExpression.  Must run before lambdas so the synthesised
     # closure goes through normal closure conversion.
