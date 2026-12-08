@@ -135,9 +135,9 @@ def name_references(node: "e.Expression | s.Statement", names: set[str]) -> "lis
 
 def names_read_now(node: "e.Expression | s.Statement") -> set[str]:
     """The names `node` reads when it is evaluated, rather than later: every
-    reference except those inside a lambda, whose body runs only when it is
-    called. A reference there needs the name's slot at the lambda's
-    construction (a capture), not its value."""
+    reference except those inside a lambda or a nested function, whose body
+    runs only when it is called. A reference there needs the name's slot at
+    the closure's construction (a capture), not its value."""
     return referenced_names(_without_parts(node, conditional=False))
 
 
@@ -150,14 +150,17 @@ def names_always_read(node: "e.Expression | s.Statement") -> set[str]:
 
 
 def _without_parts(node: "e.Expression | s.Statement", conditional: bool) -> "e.Expression | s.Statement":
-    """`node` with every lambda emptied, and with `conditional` every part that
-    runs only on some paths: the deferred parts of `names_read_now` and
-    `names_always_read`. Every other node is kept, so its references count."""
+    """`node` with every lambda and nested function body emptied, and with
+    `conditional` every part that runs only on some paths: the deferred parts
+    of `names_read_now` and `names_always_read`. Every other node is kept, so
+    its references count."""
     from pyast.match import MatchExpression
 
     def cut(_, thing):
         if isinstance(thing, e.LambdaExpression):
             return e.NothingExpression(thing.line_ref)
+        if isinstance(thing, s.FunctionStatement):
+            return dataclasses.replace(thing, body=e.NothingExpression(thing.line_ref))
         if not conditional:
             return thing
         if isinstance(thing, e.TernaryExpression):

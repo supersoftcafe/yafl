@@ -11,25 +11,33 @@ THE ORDER. The written order is kept wherever it can be. A statement moves
 only when a statement written before it reads it, and then only to just ahead
 of the first statement that needs it (directly or through other lets). The
 statements that are not lets — effects, `if`, `ret` — are never moved past
-one another. A program whose lets already come before their readers is left
-exactly as written.
+one another. A program whose lets already come before everything that needs
+them is left exactly as written.
 
-WHAT A STATEMENT NEEDS. Statement u needs v ahead of it when u reads a name v
-binds, unless the read needs only v's slot:
-  * a deferred-init (`[lazy]`/`[future]`) v has its stub allocated at the
-    scope's entry (`generate_statements`), so a read of v inside a lambda —
-    or anywhere in a deferred u, whose value runs later — needs nothing yet;
-    only a read that runs now (`names_read_now`) forces v;
-  * a let-bound lambda reading ITSELF is its own closure's self-reference,
-    resolved by closure conversion (`binds_this_lambda`), not a capture.
+WHAT A STATEMENT NEEDS. Two things must be ahead of a statement:
+  * what BUILDING it takes — its value, or its closure. That is every let it
+    reads, unless the read needs only the let's slot: a deferred-init
+    (`[lazy]`/`[future]`) let has its stub allocated at the scope's entry
+    (`generate_statements`), so reading one inside a lambda, or from another
+    deferred let's value, takes nothing yet; and a let-bound lambda reading
+    ITSELF is its own closure's self-reference, resolved by closure
+    conversion (`binds_this_lambda`), not a capture;
+  * what RUNNING it may force. A statement whose code runs as it is reached —
+    anything but a `[lazy]` let, and a `[future]` let's thunk runs at once —
+    may force every deferred let it can reach through the lets it reads (a
+    lambda it calls, a lazy value it forces, and what those read in turn), so
+    each of those is filled in ahead of it. Filling a stub in forces nothing.
 
 CYCLES. Lets that still need each other — mutually recursive lambdas, a value
 that reaches itself through a lambda or a branch — cannot be put in order.
 Every let on such a cycle becomes `[lazy]`, as a global on an initialisation
-cycle does (eager_globals.py): its reads of the others are then deferred, and
-the cycle is gone. A cycle that needs itself on every path can never produce a
-value; `check()` reports each read of one (`unevaluable_let_errors`), so one
-that reaches here is never read and its stubs are never forced.
+cycle does (eager_globals.py): building it then needs only the plain lets it
+captures, and the cycle is gone. Promoting can expose a statement that now
+forces a new lazy let, so the search repeats until no cycle is left that a
+promotion could break. A cycle that needs itself on every path can never
+produce a value; `check()` reports each read of one
+(`unevaluable_let_errors`), so one that reaches here is never read and its
+stubs are never forced.
 
 Runs after the AST inliner, so every block it will see exists and each
 capturing nested function is already a let-bound lambda, and before the
@@ -72,82 +80,101 @@ def order_lets(statements: list[s.Statement]) -> list[s.Statement]:
 def _ordered(stmts: list[s.Statement]) -> list[s.Statement] | None:
     """One sequence in dependency order, keeping the written order wherever
     it can; None when that is the written order and nothing was promoted."""
-    first = _needs(stmts)
-    if first is None:
+    if not any(isinstance(stmt, s.LetStatement) for stmt in stmts):
         return None
-    cyclic = {int(i) for scc in strongly_connected_components([str(i) for i in range(len(stmts))], first)
-              if len(scc) > 1 or scc[0] in first[scc[0]]
-              for i in scc}
-    if cyclic:
+    # Promote every let on a cycle a promotion can break, until none is left.
+    promoted = False
+    while True:
+        needs = _needs(stmts)
+        edges = {str(i): [str(v) for v in vs] for i, vs in enumerate(needs)}
+        cyclic = {int(i) for scc in strongly_connected_components(list(edges), edges)
+                  if len(scc) > 1 or scc[0] in edges[scc[0]]
+                  for i in scc if not _deferred(stmts[int(i)])}
+        if not cyclic:
+            break
         stmts = [lazy for i, stmt in enumerate(stmts)
                  for lazy in (_as_lazy(stmt) if i in cyclic else [stmt])]
-    needs = _needs(stmts) or {}
+        promoted = True
 
     order: list[int] = []
     placed: set[int] = set()
 
     def place(i: int) -> None:
-        # Marked before its needs are walked, so a cycle could not recurse
-        # forever — though once its lets are lazy there is none left.
+        # Marked before its needs are walked: deferred lets may still need
+        # each other (their stubs make that harmless), and the walk must end.
         if i in placed:
             return
         placed.add(i)
-        for need in needs[str(i)]:
-            place(int(need))
+        for need in needs[i]:
+            place(need)
         order.append(i)
 
     for i in range(len(stmts)):
         place(i)
-    if order == list(range(len(stmts))) and not cyclic:
+    if order == list(range(len(stmts))) and not promoted:
         return None
     return [stmts[i] for i in order]
 
 
-def _needs(stmts: list[s.Statement]) -> dict[str, list[str]] | None:
-    """For each statement (by index, as the SCC search takes it), the
-    statements that must run ahead of it, in written order; None when the
-    sequence binds nothing, so nothing can need to move."""
+def _needs(stmts: list[s.Statement]) -> list[list[int]]:
+    """For each statement, by index, the statements that must be ahead of it
+    — what building it takes and what running it may force — in written
+    order."""
     binder = {let.name: i for i, stmt in enumerate(stmts) if isinstance(stmt, s.LetStatement)
               for let in stmt.flatten()}
-    if not binder:
-        return None
-
-    def deferred(i: int) -> bool:
-        stmt = stmts[i]
-        return isinstance(stmt, s.LetStatement) and stmt.is_deferred_init()
+    reads = [u.referenced_names(stmt) for stmt in stmts]
 
     def self_reference(i: int) -> bool:
         stmt = stmts[i]
         return (isinstance(stmt, s.LetStatement) and not stmt.is_deferred_init()
                 and isinstance(stmt.default_value, e.LambdaExpression))
 
-    out: dict[str, list[str]] = {}
-    for i, stmt in enumerate(stmts):
-        now = u.names_read_now(stmt)
-        needs: set[int] = set()
-        for name in u.referenced_names(stmt):
+    def building(i: int) -> set[int]:
+        now = u.names_read_now(stmts[i])
+        found: set[int] = set()
+        for name in reads[i]:
             v = binder.get(name)
             if v is None or (v == i and self_reference(i)):
                 continue
-            if deferred(v) and (deferred(i) or name not in now):
+            if _deferred(stmts[v]) and (_deferred(stmts[i]) or name not in now):
                 continue
-            needs.add(v)
-        out[str(i)] = [str(v) for v in sorted(needs)]
-    return out
+            found.add(v)
+        return found
+
+    def running(i: int) -> set[int]:
+        stmt = stmts[i]
+        if _deferred(stmt) and not (isinstance(stmt, s.LetStatement) and stmt.is_future_init()):
+            return set()
+        start = reads[i] if _deferred(stmt) else u.names_read_now(stmt)
+        seen: set[int] = set()
+        todo = [binder[n] for n in start if n in binder]
+        while todo:
+            v = todo.pop()
+            if v not in seen:
+                seen.add(v)
+                todo += [binder[n] for n in reads[v] if n in binder]
+        return {v for v in seen if v != i and _deferred(stmts[v])}
+
+    return [sorted(building(i) | running(i)) for i in range(len(stmts))]
+
+
+def _deferred(stmt: s.Statement) -> bool:
+    return isinstance(stmt, s.LetStatement) and stmt.is_deferred_init()
 
 
 def _as_lazy(stmt: s.Statement) -> list[s.Statement]:
     """`stmt` as `[lazy]` lets, the attribute the `[lazy]` lowering acts on. A
     deferred value is one slot, so a destructure becomes a lazy let holding
     the whole tuple and a lazy let per target reading its field — each target
-    a dependency of its own, forced only when read."""
+    a dependency of its own, forced only when read. The holder is named after
+    the names it binds, which the inliner has already made unique."""
     if not isinstance(stmt, s.LetStatement) or stmt.is_deferred_init():
         return [stmt]
     if not isinstance(stmt, s.DestructureStatement):
         return [dataclasses.replace(stmt, attributes={**stmt.attributes, "lazy": None})]
     lr = stmt.line_ref
-    holder = s.LetStatement(lr, f"$destructure@{lr.hash6()}", stmt.imports, {"lazy": None}, (),
-                            stmt.default_value, stmt.declared_type)
+    holder = s.LetStatement(lr, "$destructure$" + "$".join(let.name for let in stmt.flatten()), stmt.imports,
+                            {"lazy": None}, (), stmt.default_value, stmt.declared_type)
     fields = [dataclasses.replace(target, default_value=e.DotExpression(lr, e.NamedExpression(lr, holder.name),
                                                                         target.name, index))
               for index, target in enumerate(stmt.targets)]

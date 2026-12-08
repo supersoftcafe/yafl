@@ -1,4 +1,3 @@
-#
 # Let order (#183): a block's lets may be written in any order. One namespace
 # per test: each program as written, its `main` renamed `program`, checked by
 # the [test] beside it.
@@ -579,3 +578,94 @@ fun program(): Int
 
 fun [test("a destructure on a cycle through a branch")] check(): None|TestFailure
   ret assertEqInt(program(), 409, "program()")
+
+
+# ── a reader written before what it forces ───────────────────────────────────
+
+namespace CompilerTests::LetOrder::ReadBeforeACycle
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let r = a
+  let a: Int = n > 0 ? n : b
+  let b: Int = n > 0 ? a : 5
+  ret r
+
+fun program(): Int
+  ret live(3) * 100 + live(0)
+
+fun [test("a let reading a cycle written after it")] check(): None|TestFailure
+  ret assertEqInt(program(), 305, "program()")
+
+
+namespace CompilerTests::LetOrder::CallBeforeLambdasThatCallEachOther
+
+import System
+import System::Test
+
+fun live(n: Int): Bool
+  let r = isEven(n)
+  let isEven: (:Int): Bool = (k: Int) => k == 0 ? true : isOdd(k - 1)
+  let isOdd: (:Int): Bool = (k: Int) => k == 0 ? false : isEven(k - 1)
+  ret r
+
+fun program(): Int
+  ret (live(10) ? 10 : 0) + (live(7) ? 1 : 0)
+
+fun [test("a call written before the lambdas that call each other")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetOrder::ForceThroughALazyLet
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let [lazy] u: Int = v + 1
+  let r = u * 2
+  let [lazy] v: Int = n * 10
+  ret r
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a let forcing a [lazy] let that reads a later one")] check(): None|TestFailure
+  ret assertEqInt(program(), 42, "program()")
+
+
+namespace CompilerTests::LetOrder::CallALambdaThatForcesALaterLazy
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let f = () => v + 1
+  let r = f()
+  let [lazy] v: Int = n * 10
+  ret r
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a call to a lambda that forces a later [lazy] let")] check(): None|TestFailure
+  ret assertEqInt(program(), 21, "program()")
+
+
+namespace CompilerTests::LetOrder::FutureReadsALaterLazy
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let [future] f: Int = v + 1
+  let [lazy] v: Int = n * 10
+  ret f
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a [future] let whose thunk forces a later [lazy] let")] check(): None|TestFailure
+  ret assertEqInt(program(), 21, "program()")

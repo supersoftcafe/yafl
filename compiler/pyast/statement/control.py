@@ -573,7 +573,8 @@ def unevaluable_let_errors(stmts: Sequence[Statement], value: e.Expression | Non
         if len(scc) == 1 and scc[0] not in edges[scc[0]]:
             continue
         members = {int(i) for i in scc}
-        cycle_names = {n for n, i in names.items() if i in members}
+        cycle_names = {let.name for i in members if isinstance(stmts[i], LetStatement)
+                       for let in stmts[i].flatten()}
         written = sorted(g.bare_name(n) for n in cycle_names)
         readers = [x for i, x in enumerate(stmts) if i not in members]
         readers += [value] if value is not None else []
