@@ -123,20 +123,20 @@ def _needs(stmts: list[s.Statement]) -> list[list[int]]:
     binder = {let.name: i for i, stmt in enumerate(stmts) if isinstance(stmt, s.LetStatement)
               for let in stmt.flatten()}
     reads = [u.referenced_names(stmt) for stmt in stmts]
-
-    def self_reference(i: int) -> bool:
-        stmt = stmts[i]
-        return (isinstance(stmt, s.LetStatement) and not stmt.is_deferred_init()
-                and isinstance(stmt.default_value, e.LambdaExpression))
+    now = [u.names_read_now(stmt) for stmt in stmts]
 
     def building(i: int) -> set[int]:
-        now = u.names_read_now(stmts[i])
+        def self_reference() -> bool:
+            stmt = stmts[i]
+            return (isinstance(stmt, s.LetStatement) and not stmt.is_deferred_init()
+                    and isinstance(stmt.default_value, e.LambdaExpression))
+
         found: set[int] = set()
         for name in reads[i]:
             v = binder.get(name)
-            if v is None or (v == i and self_reference(i)):
+            if v is None or (v == i and self_reference()):
                 continue
-            if _deferred(stmts[v]) and (_deferred(stmts[i]) or name not in now):
+            if _deferred(stmts[v]) and (_deferred(stmts[i]) or name not in now[i]):
                 continue
             found.add(v)
         return found
@@ -145,7 +145,7 @@ def _needs(stmts: list[s.Statement]) -> list[list[int]]:
         stmt = stmts[i]
         if _deferred(stmt) and not (isinstance(stmt, s.LetStatement) and stmt.is_future_init()):
             return set()
-        start = reads[i] if _deferred(stmt) else u.names_read_now(stmt)
+        start = reads[i] if _deferred(stmt) else now[i]
         seen: set[int] = set()
         todo = [binder[n] for n in start if n in binder]
         while todo:
@@ -167,7 +167,8 @@ def _as_lazy(stmt: s.Statement) -> list[s.Statement]:
     deferred value is one slot, so a destructure becomes a lazy let holding
     the whole tuple and a lazy let per target reading its field — each target
     a dependency of its own, forced only when read. The holder is named after
-    the names it binds, which the inliner has already made unique."""
+    the names it binds, which are unique: compile() made each local name
+    unique, and the inliner renames the copies it makes."""
     if not isinstance(stmt, s.LetStatement) or stmt.is_deferred_init():
         return [stmt]
     if not isinstance(stmt, s.DestructureStatement):

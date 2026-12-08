@@ -128,30 +128,29 @@ fun _needs(stmts: Array<PStmt>): Array<List<Int>>
     (l: PsLet) => put(inner, l.lName, i)
     () => inner))
   let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(stmts[i], List()))))
-
-  fun binding(acc: List<Int>, name: String): List<Int>
-    ret match(get(binder, name))
-      (v: Int) => append(acc, v)
-      () => acc
-
-  fun selfReference(i: Int): Bool
-    ret match(stmts[i])
-      (l: PsLet(lDefault = :PeLambda)) => !isDeferredInit(l)
-      () => false
+  let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(stmts[i])))
 
   fun building(i: Int): Set<Int>
-    let now = namesReadNow(stmts[i])
+    fun selfReference(): Bool
+      ret match(stmts[i])
+        (l: PsLet(lDefault = :PeLambda)) => !isDeferredInit(l)
+        () => false
 
     fun needed(acc: Set<Int>, name: String): Set<Int>
       ret match(get(binder, name))
-        (v: Int) if v == i && selfReference(i) => acc
-        (v: Int) if _deferred(stmts[v]) && (_deferred(stmts[i]) || !contains(now, name)) => acc
+        (v: Int) if v == i && selfReference() => acc
+        (v: Int) if _deferred(stmts[v]) && (_deferred(stmts[i]) || !contains(now[i], name)) => acc
         (v: Int) => add(acc, v)
         () => acc
 
     ret fold(reads[i], Set<Int>(), needed)
 
   fun running(i: Int): Set<Int>
+    fun binding(acc: List<Int>, name: String): List<Int>
+      ret match(get(binder, name))
+        (v: Int) => append(acc, v)
+        () => acc
+
     let st = stmts[i]
     let future = match(st)
       (l: PsLet) => hasAttr(l.lAttrs, "future")
@@ -162,7 +161,7 @@ fun _needs(stmts: Array<PStmt>): Array<List<Int>>
     fun reached(seen: Set<Int>, v: Int): Set<Int>
       ret contains(seen, v) ? seen : fold(fold(reads[v], List<Int>(), binding), add(seen, v), reached)
 
-    let start = _deferred(st) ? reads[i] : namesReadNow(st)
+    let start = _deferred(st) ? reads[i] : now[i]
     ret fold(fold(start, List<Int>(), binding), Set<Int>(), reached)
         |> (seen) => filter(seen, (v) => v != i && _deferred(stmts[v]))
 
@@ -178,7 +177,8 @@ fun _deferred(st: PStmt): Bool
 # deferred value is one slot, so a destructure becomes a lazy let holding the
 # whole tuple and a lazy let per target reading its field — each target a
 # dependency of its own, forced only when read. The holder is named after the
-# names it binds, which the inliner has already made unique.
+# names it binds, which are unique: compile made each local name unique, and
+# the inliner renames the copies it makes.
 fun _asLazy(st: PStmt): List<PStmt>
   fun destructured(d: PsDestructure): List<PStmt>
     let line = d.psLine

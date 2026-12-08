@@ -394,15 +394,19 @@ fun unevaluableLetErrors(statements: List<PStmt>, value: PExpr|None): Set<PErr>
       (:PsDestructure) => namesAlwaysRead(st)
       () => Set<String>()
 
-  let edges = fold(indexed, Dict<String, List<String>>(),
-      (acc, entry) => put(acc, $"{entry.i}", fold(reads(entry.st), Set<Int>(), (found, n) => match(get(names, n))
-        (i: Int) => add(found, i)
-        () => found)
-          |> (found) => sort(found)
-          |> (found) => map(found, (i) => $"{i}")))
+  # What each statement's value always reads, by the index of the statement
+  # binding it: the edges of the cycle search, and its self-loops.
+  fun neededBy(entry: (i: Int, st: PStmt)): (i: Int, needs: Set<Int>)
+    fun binding(found: Set<Int>, name: String): Set<Int>
+      ret match(get(names, name))
+        (v: Int) => add(found, v)
+        () => found
+    ret (i = entry.i, needs = fold(reads(entry.st), Set<Int>(), binding))
 
-  let selfLoops = filter(indexed, (entry) => any(boundNames(entry.st), (n) => contains(reads(entry.st), n)))
-      |> (loops) => Set(map(loops, (entry) => $"{entry.i}"))
+  let needed = map(indexed, neededBy)
+  let edges = fold(needed, Dict<String, List<String>>(),
+      (acc, entry) => put(acc, $"{entry.i}", map(sort(entry.needs), (i) => $"{i}")))
+  let selfLoops = Set(map(filter(needed, (entry) => contains(entry.needs, entry.i)), (entry) => $"{entry.i}"))
 
   fun cyclic(scc: List<String>): Bool
     ret !exactly(scc, 1) || any(scc, (k) => contains(selfLoops, k))
