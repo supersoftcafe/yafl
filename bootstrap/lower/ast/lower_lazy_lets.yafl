@@ -58,7 +58,7 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
     ret acc
 
   let promotedStatements = map(statements, promoted) |> _splitDeferredDestructures
-  let lazies = foldStmts(promotedStatements, collected, unchanged, Dict<String, Spec>())
+  let lazies = foldStatements(promotedStatements, collected, unchanged, Dict<String, Spec>())
 
   fun reference(expression: PExpr): PExpr|None
     ret match(expression)
@@ -83,7 +83,7 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
 
   if isEmpty(lazies)
     ret promotedStatements
-  ret rwStmts(promotedStatements, Rw(reference, rwNoSpec, wrapped))
+  ret rewriteStatements(promotedStatements, Rewrite(reference, keepSpec, wrapped))
 
 # A deferred value is one slot, so every deferred destructure — in a block, an
 # `if` branch or at top level — becomes simple deferred lets
@@ -154,4 +154,4 @@ fun _splitDeferredDestructures(statements: List<PStmt>): List<PStmt>
             ifFalse = whenFalse ?? conditional.ifFalse)
       () => None
 
-  ret rwStmts(splitAll(statements) ?? statements, Rw(block, rwNoSpec, branches))
+  ret rewriteStatements(splitAll(statements) ?? statements, Rewrite(block, keepSpec, branches))

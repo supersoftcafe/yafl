@@ -161,23 +161,24 @@ fun _findConcreteInstantiations(statements: List<PStmt>): _Found
         ? with found(data = _requested(found.data, _Request(name, arguments)))
         : found
 
-  fun expression(found: _Found, _scope: Resolver, node: PExpr): (s: _Found, r: PExpr|None)
+  fun expression(found: _Found, _scope: Resolver, node: PExpr): (state: _Found, replacement: PExpr|None)
     let next = match(node)
       (name: PeName) => data(found, name.refName, name.refTypeParams)
       (created: PeNewEnum) => data(found, created.rootName, created.neTypeParams)
       () => found
-    ret (s = next, r = None)
+    ret (state = next, replacement = None)
 
-  fun spec(found: _Found, _scope: Resolver, node: Spec): (s: _Found, r: Spec|None)
+  fun spec(found: _Found, _scope: Resolver, node: Spec): (state: _Found, replacement: Spec|None)
     let next = match(node)
       (declared: SClass) if !isEmpty(declared.scParams) && _isConcreteTypeArgs(declared.scParams) =>
           with found(types = _requested(found.types, _Request(declared.scName, declared.scParams)))
       (enumeration: SEnum) => data(found, enumeration.seRoot, enumeration.seParams)
       (named: SNamed) => data(found, named.snName, named.snParams)
       () => found
-    ret (s = next, r = None)
+    ret (state = next, replacement = None)
 
-  ret walkStmts(statements, emptyResolver, _Found(Dict(), Dict()), Walk<_Found>(expression, wkNoStmt<_Found>, spec)).s
+  ret walkStatements(statements, emptyResolver, _Found(Dict(), Dict()),
+      Walk<_Found>(expression, unchangedStatement<_Found>, spec)).state
 
 
 # ══ substitution ════════════════════════════════════════════════════════════
@@ -210,13 +211,14 @@ fun _resolveGp(name: String, substitution: _Substitution): Spec|None
 
 # Every placeholder replaced by its binding throughout a statement.
 fun _substituteTypeParams(statement: PStmt, substitution: _Substitution): PStmt
-  fun substituted(state: Bool, _scope: Resolver, node: Spec): (s: Bool, r: Spec|None)
+  fun substituted(state: Bool, _scope: Resolver, node: Spec): (state: Bool, replacement: Spec|None)
     ret match(node)
-      (generic: SGeneric) => (s = state, r = _resolveGp(generic.sgName, substitution))
-      (enumeration: SEnum) => (s = state, r = _substituteEnum(enumeration, substitution))
-      () => (s = state, r = None)
+      (generic: SGeneric) => (state = state, replacement = _resolveGp(generic.sgName, substitution))
+      (enumeration: SEnum) => (state = state, replacement = _substituteEnum(enumeration, substitution))
+      () => (state = state, replacement = None)
 
-  ret walkStmt(statement, emptyResolver, false, Walk<Bool>(wkNoExpr<Bool>, wkNoStmt<Bool>, substituted)).x
+  ret walkStatement(statement, emptyResolver, false,
+      Walk<Bool>(unchangedExpression<Bool>, unchangedStatement<Bool>, substituted)).result
 
 # An enum spec's own type arguments substituted. Without this an enum spec
 # embedded as a type ARGUMENT of another generic (the _N<T> inside
@@ -406,7 +408,7 @@ fun _replaceConcreteReferences(statements: List<PStmt>, found: _Found): List<PSt
   fun requested(refs: Dict<String, _Request>, name: String, arguments: List<Spec>): Bool
     ret !isEmpty(arguments) && _isConcreteTypeArgs(arguments) && contains(refs, _instanceKey(name, arguments))
 
-  fun expression(state: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun expression(state: Bool, _scope: Resolver, node: PExpr): (state: Bool, replacement: PExpr|None)
     let redirected = match(node)
       (name: PeName) if requested(found.data, name.refName, name.refTypeParams) =>
           with name(refName = _createUniqueName(name.refName, name.refTypeParams), refTypeParams = List())
@@ -416,9 +418,9 @@ fun _replaceConcreteReferences(statements: List<PStmt>, found: _Found): List<PSt
           with created(rootName = _createUniqueName(created.rootName, created.neTypeParams),
               leafName = _createUniqueName(created.leafName, created.neTypeParams), neTypeParams = List())
       () => None
-    ret (s = state, r = redirected)
+    ret (state = state, replacement = redirected)
 
-  fun spec(state: Bool, _scope: Resolver, node: Spec): (s: Bool, r: Spec|None)
+  fun spec(state: Bool, _scope: Resolver, node: Spec): (state: Bool, replacement: Spec|None)
     fun leaves(names: List<String>, arguments: List<Spec>): List<String>
       ret map(names, (leaf) => _createUniqueName(leaf, arguments))
 
@@ -433,9 +435,9 @@ fun _replaceConcreteReferences(statements: List<PStmt>, found: _Found): List<PSt
       (named: SNamed) if requested(found.data, named.snName, named.snParams) =>
           with named(snName = _createUniqueName(named.snName, named.snParams), snParams = List())
       () => None
-    ret (s = state, r = redirected)
+    ret (state = state, replacement = redirected)
 
-  let walk = Walk<Bool>(expression, wkNoStmt<Bool>, spec)
+  let walk = Walk<Bool>(expression, unchangedStatement<Bool>, spec)
 
   # A class's cached slot table holds TYPES too, and the walk never visits
   # it: it is derived data, rebuilt by every compile. But the first compile
@@ -445,14 +447,14 @@ fun _replaceConcreteReferences(statements: List<PStmt>, found: _Found): List<PSt
   fun slots(statement: PStmt): PStmt
     fun slot(one: Slot): Slot
       ret match(one.slotType)
-        (declared: Spec) => with one(slotType = walkSpec(declared, emptyResolver, false, walk).x)
+        (declared: Spec) => with one(slotType = walkSpec(declared, emptyResolver, false, walk).result)
         () => one
 
     ret match(statement)
       (declaration: PsClass(cAllSlots = table: List<Slot>)) => with declaration(cAllSlots = map(table, slot))
       () => statement
 
-  ret map(statements, (statement) => slots(walkStmt(statement, emptyResolver, false, walk).x))
+  ret map(statements, (statement) => slots(walkStatement(statement, emptyResolver, false, walk).result))
 
 # The templates never instantiated.
 fun _pruneUnusedGenerics(statements: List<PStmt>): List<PStmt>
@@ -529,16 +531,18 @@ fun _collectConcreteConstraints(statements: List<PStmt>): Dict<String, SClass>
           declared)
       () => acc
 
-  fun statement(acc: Dict<String, SClass>, _scope: Resolver, node: PStmt): (s: Dict<String, SClass>, r: PStmt|None)
-    ret (s = fold(_traitParams(node), acc, constraint), r = None)
+  fun statement(state: Dict<String, SClass>, _scope: Resolver,
+      node: PStmt): (state: Dict<String, SClass>, replacement: PStmt|None)
+    ret (state = fold(_traitParams(node), state, constraint), replacement = None)
 
-  fun expression(acc: Dict<String, SClass>, _scope: Resolver, node: PExpr): (s: Dict<String, SClass>, r: PExpr|None)
+  fun expression(state: Dict<String, SClass>, _scope: Resolver,
+      node: PExpr): (state: Dict<String, SClass>, replacement: PExpr|None)
     ret match(node)
-      (name: PeName(penTrait = scope: SClass)) => (s = constraint(acc, scope), r = None)
-      () => (s = acc, r = None)
+      (name: PeName(penTrait = scope: SClass)) => (state = constraint(state, scope), replacement = None)
+      () => (state = state, replacement = None)
 
-  ret walkStmts(statements, emptyResolver, Dict<String, SClass>(),
-      Walk<Dict<String, SClass>>(expression, statement, wkNoSpec<Dict<String, SClass>>)).s
+  ret walkStatements(statements, emptyResolver, Dict<String, SClass>(),
+      Walk<Dict<String, SClass>>(expression, statement, unchangedSpec<Dict<String, SClass>>)).state
 
 # A named statement's `where` clauses.
 fun _traitParams(statement: PStmt): List<Spec>
@@ -886,20 +890,21 @@ fun reportUndischargedTraits(statements: List<PStmt>): Set<PErr>
         : $"{providerCount} instances of {shown} are in scope (needed by `{method}`) — the choice is ambiguous"
     ret _Reported(add(acc.seen, shown), add(acc.errors, PErr(name.peLine, message)))
 
-  fun expression(acc: _Reported, scope: Resolver, node: PExpr): (s: _Reported, r: PExpr|None)
+  fun expression(state: _Reported, scope: Resolver, node: PExpr): (state: _Reported, replacement: PExpr|None)
     fun checked(name: PeName): _Reported
       ret match(_traitScope(name, scope))
-        (traitSpec: SClass) => reported(acc, name, traitSpec)
-        () => acc
+        (traitSpec: SClass) => reported(state, name, traitSpec)
+        () => state
 
     ret match(node)
-      (name: PeName) => (s = checked(name), r = None)
-      () => (s = acc, r = None)
+      (name: PeName) => (state = checked(name), replacement = None)
+      () => (state = state, replacement = None)
 
-  let walk = Walk<_Reported>(expression, wkNoStmt<_Reported>, wkNoSpec<_Reported>)
+  let walk = Walk<_Reported>(expression, unchangedStatement<_Reported>, unchangedSpec<_Reported>)
   # A surviving generic template's TRAIT references are legitimately unbound.
   ret fold(statements, _Reported(Set(), Set()),
-      (acc, statement) => isEmpty(stmtGens(statement)) ? walkStmt(statement, resolver, acc, walk).s : acc).errors
+      (progress, statement) =>
+          isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, progress, walk).state : progress).errors
 
 # The constraints already reported, and the errors.
 class [final] _Reported(seen: Set<String>, errors: Set<PErr>)
@@ -922,12 +927,13 @@ fun _resolveTraitReferences(statements: List<PStmt>): List<PStmt>
           scope)
       () => None
 
-  fun expression(state: Bool, scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun expression(state: Bool, scope: Resolver, node: PExpr): (state: Bool, replacement: PExpr|None)
     ret match(node)
-      (name: PeName) => (s = state, r = redirected(name, scope))
-      () => (s = state, r = None)
+      (name: PeName) => (state = state, replacement = redirected(name, scope))
+      () => (state = state, replacement = None)
 
-  ret walkStmts(statements, resolver, false, Walk<Bool>(expression, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
+  ret walkStatements(statements, resolver, false,
+      Walk<Bool>(expression, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
 
 # `provider.method` for the provider's concrete method of the name's simple
 # name. It must match the interface method's concrete type — even when it is
@@ -1005,16 +1011,17 @@ fun reportUnresolvedGenericCalls(statements: List<PStmt>): Set<PErr>
       # placeholders — inference never grounded this call.
       () => isEmpty(found.bItems) && findByte(name.refName, '@', 0) >= 0 && !isEmpty(name.refTypeParams) && free
 
-  fun expression(errors: Set<PErr>, scope: Resolver, node: PExpr): (s: Set<PErr>, r: PExpr|None)
+  fun expression(errors: Set<PErr>, scope: Resolver, node: PExpr): (state: Set<PErr>, replacement: PExpr|None)
     fun message(shown: String): String
       ret $"cannot infer the type arguments of generic function `{shown}` here — write them explicitly: {shown}<...>(...)"
 
     ret match(node)
-      (name: PeName) if unresolved(name, scope) => (s = add(errors,
-          PErr(name.peLine, message(bareOfUnique(name.refName)))), r = None)
-      () => (s = errors, r = None)
+      (name: PeName) if unresolved(name, scope) => (state = add(errors,
+          PErr(name.peLine, message(bareOfUnique(name.refName)))), replacement = None)
+      () => (state = errors, replacement = None)
 
-  let walk = Walk<Set<PErr>>(expression, wkNoStmt<Set<PErr>>, wkNoSpec<Set<PErr>>)
+  let walk = Walk<Set<PErr>>(expression, unchangedStatement<Set<PErr>>, unchangedSpec<Set<PErr>>)
   # A surviving generic template's body is legitimately generic.
   ret fold(statements, Set<PErr>(),
-      (errors, statement) => isEmpty(stmtGens(statement)) ? walkStmt(statement, resolver, errors, walk).s : errors)
+      (errors, statement) =>
+          isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, errors, walk).state : errors)

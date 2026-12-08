@@ -714,21 +714,22 @@ fun _isPrefix(prefix: String, full: String): Bool
 # Plain `<T>` parameters and all generic classes/enums are unrestricted and
 # reject linear arguments. The lookups go through the root resolver.
 fun _checkInstantiations(statements: List<PStmt>, resolver: Resolver, errors: Set<PErr>): Set<PErr>
-  fun expression(acc: Set<PErr>, _scope: Resolver, node: PExpr): (s: Set<PErr>, r: PExpr|None)
+  fun expression(state: Set<PErr>, _scope: Resolver, node: PExpr): (state: Set<PErr>, replacement: PExpr|None)
     ret match(node)
-      (name: PeName) if !isEmpty(name.refTypeParams) => (s = _checkInstantiation(name.refName, name.refTypeParams,
-          name.peLine, false, resolver, acc), r = None)
-      () => (s = acc, r = None)
+      (name: PeName) if !isEmpty(name.refTypeParams) => (state = _checkInstantiation(name.refName, name.refTypeParams,
+          name.peLine, false, resolver, state), replacement = None)
+      () => (state = state, replacement = None)
 
-  fun spec(acc: Set<PErr>, _scope: Resolver, node: Spec): (s: Set<PErr>, r: Spec|None)
+  fun spec(state: Set<PErr>, _scope: Resolver, node: Spec): (state: Set<PErr>, replacement: Spec|None)
     ret match(node)
-      (declared: SClass) if !isEmpty(declared.scParams) => (s = _checkInstantiation(declared.scName, declared.scParams,
-          declared.spLine, true, resolver, acc), r = None)
-      (enumeration: SEnum) if !isEmpty(enumeration.seParams) => (s = _checkInstantiation(enumeration.seRoot,
-          enumeration.seParams, enumeration.spLine, true, resolver, acc), r = None)
-      () => (s = acc, r = None)
+      (declared: SClass) if !isEmpty(declared.scParams) => (state = _checkInstantiation(declared.scName,
+          declared.scParams, declared.spLine, true, resolver, state), replacement = None)
+      (enumeration: SEnum) if !isEmpty(enumeration.seParams) => (state = _checkInstantiation(enumeration.seRoot,
+          enumeration.seParams, enumeration.spLine, true, resolver, state), replacement = None)
+      () => (state = state, replacement = None)
 
-  ret walkStmts(statements, resolver, errors, Walk<Set<PErr>>(expression, wkNoStmt<Set<PErr>>, spec)).s
+  ret walkStatements(statements, resolver, errors,
+      Walk<Set<PErr>>(expression, unchangedStatement<Set<PErr>>, spec)).state
 
 fun _checkInstantiation(name: String, arguments: List<Spec>, line: PLine, isType: Bool, resolver: Resolver,
     errors: Set<PErr>): Set<PErr>

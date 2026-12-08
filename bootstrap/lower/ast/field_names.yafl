@@ -44,7 +44,7 @@ fun eraseFieldNames(statements: List<PStmt>): List<PStmt>
           abort<Int>($"compiler bug: tuple field read `.{dot.member}` at {dot.peLine.plFile}[{dot.peLine.plLine}:{dot.peLine.plCol}] names no field of its tuple")
 
   # 1 and 2: names become positions, while the names can still be read.
-  fun byPosition(state: Bool, resolver: Resolver, expression: PExpr): (s: Bool, r: PExpr|None)
+  fun byPosition(state: Bool, resolver: Resolver, expression: PExpr): (state: Bool, replacement: PExpr|None)
     let rewritten: PExpr|None = match(expression)
       (dot: PeDot(pedIndex = :None)) => match(exprType(dot.base, resolver))
         (tuple: STuple) => with dot(pedIndex = positionOf(dot, tuple.stEntries))
@@ -55,7 +55,7 @@ fun eraseFieldNames(statements: List<PStmt>): List<PStmt>
           () => None
         () => None
       () => None
-    ret (s = state, r = rewritten)
+    ret (state = state, replacement = rewritten)
 
   # 3: the names go.
   fun unnamedType(spec: Spec): Spec|None
@@ -70,8 +70,9 @@ fun eraseFieldNames(statements: List<PStmt>): List<PStmt>
           (entry) => with entry(tupName = "")))
       () => None
 
-  ret walkStmts(statements, rootResolver(statements), false, Walk<Bool>(byPosition, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
-      |> (positioned) => rwStmts(positioned, Rw(unnamedValue, unnamedType, rwNoStmt))
+  ret walkStatements(statements, rootResolver(statements), false,
+      Walk<Bool>(byPosition, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
+      |> (positioned) => rewriteStatements(positioned, Rewrite(unnamedValue, unnamedType, keepStatement))
 
 # The tuple inside `target` that a `source` tuple's fields bind to, the way
 # the conversion engine finds it: the target itself, the tuple variant of a

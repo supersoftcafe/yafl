@@ -72,11 +72,11 @@ fun listed(d: Dict<String, List<Use>>, k: String, u: Use): Dict<String, List<Use
 fun _lineKey(unit: String, line: Int): String
   ret $"{unit}:{line}"
 
-# Every declaration in `stmts`, at any depth, by unique name. `pathOf` gives
+# Every declaration in `statements`, at any depth, by unique name. `pathOf` gives
 # the file a unit name is.
-fun declarations(stmts: List<PStmt>, pathOf: (:String): String, acc: Dict<String, Place>): Dict<String, Place>
-  ret foldStmts(stmts, (d: Dict<String, Place>, st: PStmt) => declared(d, st, pathOf),
-      (d: Dict<String, Place>, x: PExpr) => _armsDeclared(d, x, pathOf), acc)
+fun declarations(statements: List<PStmt>, pathOf: (:String): String, initial: Dict<String, Place>): Dict<String, Place>
+  ret foldStatements(statements, (places: Dict<String, Place>, statement: PStmt) => declared(places, statement, pathOf),
+      (places: Dict<String, Place>, expression: PExpr) => _armsDeclared(places, expression, pathOf), initial)
 
 fun declared(d: Dict<String, Place>, st: PStmt, pathOf: (:String): String): Dict<String, Place>
   ret placed(d, stmtName(st), stmtNameAt(st), pathOf)
@@ -98,13 +98,14 @@ fun _armBinders(a: PArm): List<PPattern>
 fun _patternBinders(p: PPattern): List<PPattern>
   ret prepend(p, flatMap(p.patFields, (f) => _patternBinders(f.fieldPattern)))
 
-# Every use in the converged `stmts`, and every declaration as a use of
+# Every use in the converged `statements`, and every declaration as a use of
 # itself; with the type names in `parsed`, resolved over `root`.
-fun uses(stmts: List<PStmt>, parsed: List<PStmt>, root: Resolver): Uses
-  ret walkStmts(stmts, emptyResolver, _typeUses(parsed, root),
-      Walk<List<Use>>((u, r, x) => (s = _usedIn(u, x), r = None),
-          (u, r, st) => (s = _notedUse(u, stmtName(st), stmtNameAt(st)), r = None),
-          (u, r, sp) => (s = _usedType(u, sp), r = None))).s
+fun uses(statements: List<PStmt>, parsed: List<PStmt>, root: Resolver): Uses
+  ret walkStatements(statements, emptyResolver, _typeUses(parsed, root),
+      Walk<List<Use>>((found, _resolver, expression) => (state = _usedIn(found, expression), replacement = None),
+          (found, _resolver, statement) => (state = _notedUse(found, stmtName(statement), stmtNameAt(statement)),
+              replacement = None),
+          (found, _resolver, spec) => (state = _usedType(found, spec), replacement = None))).state
       |> (all) => _usesIndexed(all)
 
 fun _usedIn(u: List<Use>, x: PExpr): List<Use>

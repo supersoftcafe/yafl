@@ -85,16 +85,18 @@ fun _lowerBody(name: String, line: PLine, parameters: PStmt, body: PExpr,
     errors: Set<PErr>): (body: PExpr|None, errors: Set<PErr>)
   # A self-call captured in a surviving closure is a normal recursive call,
   # not a tail call: lambdas are blanked to a leaf before counting.
-  fun blanked(state: Bool, _resolver: Resolver, expression: PExpr): (s: Bool, r: PExpr|None)
+  fun blanked(state: Bool, _resolver: Resolver, expression: PExpr): (state: Bool, replacement: PExpr|None)
     ret match(expression)
-      (closure: PeLambda) => (s = state, r = PeNothing(closure.peLine))
-      () => (s = state, r = None)
+      (closure: PeLambda) => (state = state, replacement = PeNothing(closure.peLine))
+      () => (state = state, replacement = None)
 
-  fun counted(count: Int, _resolver: Resolver, expression: PExpr): (s: Int, r: PExpr|None)
-    ret (s = _isSelfCall(expression, name) ? count + 1 : count, r = None)
+  fun counted(count: Int, _resolver: Resolver, expression: PExpr): (state: Int, replacement: PExpr|None)
+    ret (state = _isSelfCall(expression, name) ? count + 1 : count, replacement = None)
 
-  let ownBody = walkExpr(body, emptyResolver, false, Walk<Bool>(blanked, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
-  let total = walkExpr(ownBody, emptyResolver, 0, Walk<Int>(counted, wkNoStmt<Int>, wkNoSpec<Int>)).s
+  let ownBody = walkExpression(body, emptyResolver, false,
+      Walk<Bool>(blanked, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
+  let total = walkExpression(ownBody, emptyResolver, 0,
+      Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>)).state
   let rewritten = _rewriteTail(body, name, 0)
   if total == 0
     ret (body = None,

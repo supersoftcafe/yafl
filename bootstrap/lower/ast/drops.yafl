@@ -157,31 +157,33 @@ fun _withOwnParameters(inserter: _Inserter, function: PsFun, body: _Expression, 
   ret body.changed || own.changed ? _Statement(with function(fBody = own.value), true) : _Statement(function, false)
 
 fun _rewriteExpression(inserter: _Inserter, expression: PExpr, wheres: List<Spec>): _Expression
-  fun replaced(changed: Bool, rewritten: _Expression): (s: Bool, r: PExpr|None)
-    ret (s = changed || rewritten.changed, r = rewritten.changed ? rewritten.value : None)
+  fun replaced(changed: Bool, rewritten: _Expression): (state: Bool, replacement: PExpr|None)
+    ret (state = changed || rewritten.changed, replacement = rewritten.changed ? rewritten.value : None)
 
   fun lambdaScope(literal: PeLambda): _Expression
     let scope = _rewriteScope(inserter, flattenParams(literal.lamParams), literal.lamBody, wheres)
     ret _Expression(with literal(lamBody = scope.value), scope.changed)
 
-  fun expressions(changed: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun expressions(changed: Bool, _scope: Resolver, node: PExpr): (state: Bool, replacement: PExpr|None)
     ret match(node)
       (block: PeBlock) => replaced(changed,
           _rewriteScope(inserter, bindingLets(block.blockStmts, List()), block, wheres))
       (literal: PeLambda) => replaced(changed, lambdaScope(literal))
-      () => (s = changed, r = None)
+      () => (state = changed, replacement = None)
 
   # A nested function is a function, so its parameters drop as a top-level
   # one's do; its body is already rewritten.
-  fun statements(changed: Bool, _scope: Resolver, node: PStmt): (s: Bool, r: PStmt|None)
+  fun statements(changed: Bool, _scope: Resolver, node: PStmt): (state: Bool, replacement: PStmt|None)
     ret match(node)
       (function: PsFun(fBody = body: PExpr)) if !hasAttr(function.fAttrs, "foreign") => _withOwnParameters(inserter,
           function, _Expression(body, false), wheres)
-          |> (rewritten) => (s = changed || rewritten.changed, r = rewritten.changed ? rewritten.value : None)
-      () => (s = changed, r = None)
+          |> (rewritten) => (state = changed || rewritten.changed,
+              replacement = rewritten.changed ? rewritten.value : None)
+      () => (state = changed, replacement = None)
 
-  let walked = walkExpr(expression, emptyResolver, false, Walk<Bool>(expressions, statements, wkNoSpec<Bool>))
-  ret _Expression(walked.x, walked.s)
+  let walked = walkExpression(expression, emptyResolver, false,
+      Walk<Bool>(expressions, statements, unchangedSpec<Bool>))
+  ret _Expression(walked.result, walked.state)
 
 # The scope's own unused droppable bindings drop at its exit; partly used ones
 # are balanced path by path.
@@ -371,29 +373,29 @@ class [final] _FixedStatement(value: PStmt, did: Bool)
 class [final] _Fixing(did: Bool, fits: Bool)
 
 fun _fixExpression(expression: PExpr, variable: PsLet): _FixedExpression|None
-  let walked = walkExpr(expression, emptyResolver, _Fixing(false, true), _fixing(variable))
-  ret walked.s.fits ? _FixedExpression(walked.x, walked.s.did) : None
+  let walked = walkExpression(expression, emptyResolver, _Fixing(false, true), _fixing(variable))
+  ret walked.state.fits ? _FixedExpression(walked.result, walked.state.did) : None
 
 fun _fixStatement(statement: PStmt, variable: PsLet): _FixedStatement|None
-  let walked = walkStmt(statement, emptyResolver, _Fixing(false, true), _fixing(variable))
-  ret walked.s.fits ? _FixedStatement(walked.x, walked.s.did) : None
+  let walked = walkStatement(statement, emptyResolver, _Fixing(false, true), _fixing(variable))
+  ret walked.state.fits ? _FixedStatement(walked.result, walked.state.did) : None
 
 fun _fixing(variable: PsLet): Walk<_Fixing>
   let name = variable.lName
 
-  fun unchanged(state: _Fixing): (s: _Fixing, r: PExpr|None)
-    ret (s = state, r = None)
+  fun unchanged(state: _Fixing): (state: _Fixing, replacement: PExpr|None)
+    ret (state = state, replacement = None)
 
-  fun misfit(): (s: _Fixing, r: PExpr|None)
-    ret (s = _Fixing(false, false), r = None)
+  fun misfit(): (state: _Fixing, replacement: PExpr|None)
+    ret (state = _Fixing(false, false), replacement = None)
 
-  fun dropped(state: _Fixing, node: PExpr): (s: _Fixing, r: PExpr|None)
-    ret (s = with state(did = true), r = node)
+  fun dropped(state: _Fixing, node: PExpr): (state: _Fixing, replacement: PExpr|None)
+    ret (state = with state(did = true), replacement = node)
 
   fun withDrop(node: PExpr): PExpr
     ret _withDrops(node, listOf(variable))
 
-  fun ternary(state: _Fixing, choice: PeTernary): (s: _Fixing, r: PExpr|None)
+  fun ternary(state: _Fixing, choice: PeTernary): (state: _Fixing, replacement: PExpr|None)
     let whenTrue = _refers(choice.trueResult, name)
     let whenFalse = _refers(choice.falseResult, name)
     # The condition consumed it; branch re-use is the checker's error.
@@ -407,7 +409,7 @@ fun _fixing(variable: PsLet): Walk<_Fixing>
   fun consuming(arm: PArm): Bool
     ret _refers(arm.armBody, name)
 
-  fun matched(state: _Fixing, choice: PeMatch): (s: _Fixing, r: PExpr|None)
+  fun matched(state: _Fixing, choice: PeMatch): (state: _Fixing, replacement: PExpr|None)
     # A guard runs on fall-through paths too; keep the checker's error.
     if any(choice.arms, (arm) => _refersOption(arm.armGuard, name))
       ret misfit()
@@ -418,7 +420,7 @@ fun _fixing(variable: PsLet): Walk<_Fixing>
     ret dropped(state,
         with choice(arms = map(choice.arms, (arm) => consuming(arm) ? arm : with arm(armBody = withDrop(arm.armBody)))))
 
-  fun expressions(state: _Fixing, _scope: Resolver, node: PExpr): (s: _Fixing, r: PExpr|None)
+  fun expressions(state: _Fixing, _scope: Resolver, node: PExpr): (state: _Fixing, replacement: PExpr|None)
     if !state.fits
       ret unchanged(state)
     ret match(node)
@@ -427,9 +429,10 @@ fun _fixing(variable: PsLet): Walk<_Fixing>
       (choice: PeMatch) => matched(state, choice)
       () => unchanged(state)
 
-  fun statements(state: _Fixing, _scope: Resolver, node: PStmt): (s: _Fixing, r: PStmt|None)
+  fun statements(state: _Fixing, _scope: Resolver, node: PStmt): (state: _Fixing, replacement: PStmt|None)
     ret match(node)
-      (function: PsFun) if state.fits && _refersStatement(function, name) => (s = _Fixing(false, false), r = None)
-      () => (s = state, r = None)
+      (function: PsFun) if state.fits && _refersStatement(function, name) => (state = _Fixing(false, false),
+          replacement = None)
+      () => (state = state, replacement = None)
 
-  ret Walk<_Fixing>(expressions, statements, wkNoSpec<_Fixing>)
+  ret Walk<_Fixing>(expressions, statements, unchangedSpec<_Fixing>)

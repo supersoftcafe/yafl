@@ -87,8 +87,8 @@ fun lowerSimpleClasses(statements: List<PStmt>): List<PStmt>
   # functions, still carrying their class return types.
   let rewriteResolver = rootResolver(concat(positioned, liftedMethods))
   let kept = filter(positioned, (statement) => !_isSimpleDeclaration(statement, simple.classes))
-  ret concat(walkStmts(kept, rewriteResolver, false, replacing).x,
-      walkStmts(liftedMethods, rewriteResolver, false, replacing).x)
+  ret concat(walkStatements(kept, rewriteResolver, false, replacing).result,
+      walkStatements(liftedMethods, rewriteResolver, false, replacing).result)
 
 fun _isSimpleDeclaration(statement: PStmt, classes: Dict<String, PsClass>): Bool
   ret match(statement)
@@ -132,7 +132,7 @@ fun _liftMethod(className: String, tupleSpec: Spec, method: PsFun): PStmt
   let parameters = match(method.fParams)
     (targets: PsDestructure) => with targets(dTargets = concat(listOf<PStmt>(receiver), targets.dTargets))
     () => method.fParams
-  let body = method.fBody ?> (present: PExpr) => rwExpr(present, rwOnExpr(renamed))
+  let body = method.fBody ?> (present: PExpr) => rewriteExpression(present, onExpressions(renamed))
   ret with method(fName = $"{className}__{method.fName}", fParams = parameters, fBody = body)
 
 
@@ -173,16 +173,18 @@ fun _findSimpleClasses(statements: List<PStmt>): Dict<String, PsClass>
 # candidates) cannot collapse to a finite flat struct, so it stays an ordinary
 # heap class. Removing nodes cannot create new cycles, so one pass suffices.
 fun _pruneRecursive(classes: Dict<String, PsClass>): Dict<String, PsClass>
-  fun named(acc: Set<String>, _scope: Resolver, spec: Spec): (s: Set<String>, r: Spec|None)
+  fun named(state: Set<String>, _scope: Resolver, spec: Spec): (state: Set<String>, replacement: Spec|None)
     ret match(spec)
-      (reference: SClass) if contains(classes, reference.scName) => (s = add(acc, reference.scName), r = None)
-      (reference: SNamed) if contains(classes, reference.snName) => (s = add(acc, reference.snName), r = None)
-      () => (s = acc, r = None)
+      (reference: SClass) if contains(classes, reference.scName) => (state = add(state, reference.scName),
+          replacement = None)
+      (reference: SNamed) if contains(classes, reference.snName) => (state = add(state, reference.snName),
+          replacement = None)
+      () => (state = state, replacement = None)
 
   fun referenced(acc: Set<String>, field: PStmt): Set<String>
     ret match(field)
       (:PsLet(lType = declared: Spec)) => walkSpec(declared, emptyResolver, acc,
-          Walk<Set<String>>(wkNoExpr<Set<String>>, wkNoStmt<Set<String>>, named)).s
+          Walk<Set<String>>(unchangedExpression<Set<String>>, unchangedStatement<Set<String>>, named)).state
       () => acc
 
   fun edge(acc: Dict<String, Set<String>>, name: String): Dict<String, Set<String>>
@@ -234,7 +236,7 @@ fun [tail] _settledFieldTypes(classes: Dict<String, PsClass>, original: Dict<Str
 
   fun round(acc: (specs: Dict<String, Spec>, changed: Bool), name: String): (specs: Dict<String, Spec>, changed: Bool)
     ret match(get(acc.specs, name))
-      (spec: Spec) => rwSpec(spec, rwOnSpec(flattened))
+      (spec: Spec) => rewriteSpec(spec, onSpecs(flattened))
           |> (rewritten) => eqSpec(rewritten, spec) ? acc : (specs = put(acc.specs, name, rewritten), changed = true)
       () => acc
 
@@ -265,7 +267,7 @@ fun _excludeStandaloneMethodRefs(candidates: _Simple, statements: List<PStmt>, r
       (:PeCall(function = dot: PeDot)) => (total = acc.total, called = bumped(acc.called, ownerOf(dot, scope)))
       () => acc
 
-  let counts = foldExprsScoped(statements, resolver, counted,
+  let counts = foldExpressionsInScope(statements, resolver, counted,
       (total = Dict<String, Int>(), called = Dict<String, Int>()))
   let escaping = filter(sort(keys(candidates.classes)),
       (name) => (get(counts.total, name) ?? 0) > (get(counts.called, name) ?? 0))
@@ -280,13 +282,15 @@ fun _excludeStandaloneMethodRefs(candidates: _Simple, statements: List<PStmt>, r
 # class, which can expose further collisions — so iterate to a fixpoint.
 # Exclusions only grow, so this terminates.
 fun _excludeUnionCollisions(candidates: _Simple, statements: List<PStmt>): _Simple
-  fun collected(acc: List<SCombination>, _scope: Resolver, spec: Spec): (s: List<SCombination>, r: Spec|None)
+  fun collected(state: List<SCombination>, _scope: Resolver,
+      spec: Spec): (state: List<SCombination>, replacement: Spec|None)
     ret match(spec)
-      (combination: SCombination) => (s = append(acc, combination), r = None)
-      () => (s = acc, r = None)
+      (combination: SCombination) => (state = append(state, combination), replacement = None)
+      () => (state = state, replacement = None)
 
-  let unions = walkStmts(statements, emptyResolver, List<SCombination>(),
-      Walk<List<SCombination>>(wkNoExpr<List<SCombination>>, wkNoStmt<List<SCombination>>, collected)).s
+  let unions = walkStatements(statements, emptyResolver, List<SCombination>(),
+      Walk<List<SCombination>>(unchangedExpression<List<SCombination>>, unchangedStatement<List<SCombination>>,
+          collected)).state
 
   ret _withoutCollisions(unions, candidates)
 
@@ -360,12 +364,13 @@ fun _fieldsByPosition(statements: List<PStmt>, classes: Dict<String, PsClass>, r
       () => None
     ret index ?> (at: Int) => with dot(pedIndex = at)
 
-  fun reads(state: Bool, scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun reads(state: Bool, scope: Resolver, node: PExpr): (state: Bool, replacement: PExpr|None)
     ret match(node)
-      (dot: PeDot(pedIndex = :None)) => (s = state, r = positioned(dot, scope))
-      () => (s = state, r = None)
+      (dot: PeDot(pedIndex = :None)) => (state = state, replacement = positioned(dot, scope))
+      () => (state = state, replacement = None)
 
-  ret walkStmts(statements, resolver, false, Walk<Bool>(reads, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
+  ret walkStatements(statements, resolver, false,
+      Walk<Bool>(reads, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
 
 # The walk that rewrites every simple-class reference: its spec becomes its
 # tuple, its construction the bare tuple, and a method call a call of the
@@ -388,22 +393,23 @@ fun _replacing(simple: _Simple, byShape: Dict<String, String>, owners: Dict<Stri
       (owner: String) if contains(get(methods, owner) ?? Set<String>(), dot.member) => _liftedCall(call, dot, owner)
       () => None
 
-  fun expressions(state: Bool, scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun expressions(state: Bool, scope: Resolver, node: PExpr): (state: Bool, replacement: PExpr|None)
     ret match(node)
-      (created: PeNew(newType = :STuple)) => (s = state, r = created.newParam)
-      (call: PeCall(function = constructor: PeName)) if contains(simple.classes, constructor.refName) => (s = state,
-          r = call.parameter)
-      (call: PeCall(function = dot: PeDot)) => (s = state, r = methodCall(call, dot, scope))
-      () => (s = state, r = None)
+      (created: PeNew(newType = :STuple)) => (state = state, replacement = created.newParam)
+      (call: PeCall(function = constructor: PeName)) if contains(simple.classes, constructor.refName) => (state = state,
+          replacement = call.parameter)
+      (call: PeCall(function = dot: PeDot)) => (state = state, replacement = methodCall(call, dot, scope))
+      () => (state = state, replacement = None)
 
   # An enum needs nothing: its fields are DERIVED from statements, and every
   # spec position in a statement is visited directly by this walk.
-  fun specs(state: Bool, _scope: Resolver, spec: Spec): (s: Bool, r: Spec|None)
+  fun specs(state: Bool, _scope: Resolver, spec: Spec): (state: Bool, replacement: Spec|None)
     ret match(spec)
-      (named: SClass) if contains(simple.classes, named.scName) => (s = state, r = get(simple.specs, named.scName))
-      () => (s = state, r = None)
+      (named: SClass) if contains(simple.classes, named.scName) => (state = state,
+          replacement = get(simple.specs, named.scName))
+      () => (state = state, replacement = None)
 
-  ret Walk<Bool>(expressions, wkNoStmt<Bool>, specs)
+  ret Walk<Bool>(expressions, unchangedStatement<Bool>, specs)
 
 # `receiver.method(arguments)` as `Class__method(receiver, arguments)`.
 fun _liftedCall(call: PeCall, dot: PeDot, owner: String): PExpr

@@ -60,20 +60,22 @@ fun _scanFunctionAndExportLambdas(statement: PStmt, resolver: Resolver, scan: _S
   # so the map keyed by line still finds the rebuilt lambdas.
   let paths = _collectLambdaPaths(statement)
 
-  fun exported(acc: _Scan, scope: Resolver, expression: PExpr): (s: _Scan, r: PExpr|None)
+  fun exported(state: _Scan, scope: Resolver, expression: PExpr): (state: _Scan, replacement: PExpr|None)
     ret match(expression)
-      (literal: PeLambda) => _exportLambda(literal, scope, get(paths, literal.peLine) ?? List(), acc)
-      () => (s = acc, r = None)
+      (literal: PeLambda) => _exportLambda(literal, scope, get(paths, literal.peLine) ?? List(), state)
+      () => (state = state, replacement = None)
 
-  let walked = walkStmt(statement, resolver, scan, Walk<_Scan>(exported, wkNoStmt<_Scan>, wkNoSpec<_Scan>))
-  ret (statement = walked.x, scan = walked.s)
+  let walked = walkStatement(statement, resolver, scan,
+      Walk<_Scan>(exported, unchangedStatement<_Scan>, unchangedSpec<_Scan>))
+  ret (statement = walked.result, scan = walked.state)
 
 # One captured name and its type. A capture's type may be UNKNOWN (None):
 # Python stores get_type()'s answer as it is, and an untyped capture becomes
 # an untyped class field.
 class [final] _Capture(name: String, spec: Spec|None)
 
-fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>, scan: _Scan): (s: _Scan, r: PExpr|None)
+fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>,
+    scan: _Scan): (state: _Scan, replacement: PExpr|None)
   let line = literal.peLine
   # ast_inline can DUPLICATE a lambda within one host: the copies share a
   # line, so the first-wins path map mints ONE name for both. Later
@@ -100,9 +102,9 @@ fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>, sca
   let function = _createFunctionFromLambda(literal, name, body)
   let taken = add(scan.taken, name)
   if isEmpty(captures)
-    ret (s = _Scan(append(scan.exports, function), taken), r = PeName(line, name, List(), None))
-  ret (s = _Scan(append(scan.exports, _createClassFromLambda(literal, name, function, captures)), taken),
-      r = _createNewExpression(name, captures, line))
+    ret (state = _Scan(append(scan.exports, function), taken), replacement = PeName(line, name, List(), None))
+  ret (state = _Scan(append(scan.exports, _createClassFromLambda(literal, name, function, captures)), taken),
+      replacement = _createNewExpression(name, captures, line))
 
 # Path-based naming tells apart lambdas that share a line across different
 # monomorphisations: generics substitutes type params into a generic body
@@ -137,8 +139,8 @@ fun _discoverCaptures(resolver: Resolver, literal: PeLambda): List<_Capture>
         () => acc
       () => acc
 
-  let references = foldExpr(literal.lamBody, unchanged, checked,
-      foldStmt(literal.lamParams, unchanged, checked, Dict<String, Spec|None>()))
+  let references = foldExpression(literal.lamBody, unchanged, checked,
+      foldStatement(literal.lamParams, unchanged, checked, Dict<String, Spec|None>()))
   let parameters = Set(map(flattenParams(literal.lamParams), stmtName))
 
   fun captured(acc: List<_Capture>, name: String): List<_Capture>
@@ -166,7 +168,7 @@ fun _redirectReferencesToClass(expression: PExpr, captures: List<_Capture>, line
       (stub: PeLazy) if contains(captured, stub.stubName) => with stub(lzCaptured = name)
       () => None
 
-  ret rwExpr(expression, rwOnExpr(redirected))
+  ret rewriteExpression(expression, onExpressions(redirected))
 
 fun _createFunctionFromLambda(literal: PeLambda, name: String, body: PExpr): PStmt
   let line = literal.peLine

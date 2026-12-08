@@ -96,9 +96,9 @@ fun _lifted(function: PsFun, body: List<PStmt>): PStmt
 
   let noReferences = _References(Dict(), Dict())
   let references = match(function.fBody)
-    (value: PExpr) => walkExpr(value, emptyResolver, noReferences,
-        Walk<_References>((acc, _resolver, expression) => (s = counted(acc, expression), r = None),
-            wkNoStmt<_References>, wkNoSpec<_References>)).s
+    (value: PExpr) => walkExpression(value, emptyResolver, noReferences,
+        Walk<_References>((counts, _resolver, expression) => (state = counted(counts, expression), replacement = None),
+            unchangedStatement<_References>, unchangedSpec<_References>)).state
     () => noReferences
 
   fun isLinear(name: String): Bool
@@ -170,6 +170,7 @@ fun _rewrite(function: PsFun, liftSets: Dict<String, List<String>>, parameters: 
         () => None
       () => None
 
-  ret walkStmt(function, emptyResolver, false,
-      Walk<Bool>((state, _resolver, expression) => (s = state, r = call(expression)),
-          (state, _resolver, statement) => (s = state, r = member(statement)), wkNoSpec<Bool>)).x
+  ret walkStatement(function, emptyResolver, false,
+      Walk<Bool>((state, _resolver, expression) => (state = state, replacement = call(expression)),
+          (state, _resolver, statement) => (state = state, replacement = member(statement)),
+          unchangedSpec<Bool>)).result

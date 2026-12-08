@@ -78,7 +78,7 @@ fun _nodeCount(body: PExpr): Int
   fun expression(count: Int, _node: PExpr): Int
     ret count + 1
 
-  ret foldExpr(body, statement, expression, 0)
+  ret foldExpression(body, statement, expression, 0)
 
 # The names called anywhere in a function body — its statements AND its
 # value: `ret <expr>` leaves a block with no statements at all.
@@ -91,7 +91,7 @@ fun _collectCalledNames(body: PExpr): Set<String>
       (:PeCall(function = name: PeName)) => add(names, name.refName)
       () => names
 
-  ret foldExpr(body, statement, expression, Set<String>())
+  ret foldExpression(body, statement, expression, Set<String>())
 
 # The references to `name` in a statement, in any position.
 fun _countNameRefs(statement: PStmt, name: String): Int
@@ -103,14 +103,14 @@ fun _countNameRefs(statement: PStmt, name: String): Int
       (reference: PeName) if reference.refName == name => count + 1
       () => count
 
-  ret foldStmt(statement, nested, expression, 0)
+  ret foldStatement(statement, nested, expression, 0)
 
 # Every name that is a key of `mapping` replaced by its expression.
 fun _substituteNames(statements: List<PStmt>, mapping: Dict<String, PExpr>): List<PStmt>
-  ret rwStmts(statements, rwOnExpr((node) => _substituted(node, mapping)))
+  ret rewriteStatements(statements, onExpressions((node) => _substituted(node, mapping)))
 
 fun _substituteNames(expression: PExpr, mapping: Dict<String, PExpr>): PExpr
-  ret rwExpr(expression, rwOnExpr((node) => _substituted(node, mapping)))
+  ret rewriteExpression(expression, onExpressions((node) => _substituted(node, mapping)))
 
 fun _substituted(node: PExpr, mapping: Dict<String, PExpr>): PExpr|None
   ret match(node)
@@ -137,12 +137,14 @@ fun _renamedLet(statement: PStmt, renames: Dict<String, String>): PStmt|None
 # a binding of the same name. Every pattern binds, at every position and
 # depth: miss one and each inlined copy defines the same stack variable again.
 fun _renameMatchPatterns(statements: List<PStmt>, suffix: String): List<PStmt>
-  let renames = _patternRenames(foldStmts(statements, _noNames, _patternNamesIn, Set<String>()), suffix)
-  ret isEmpty(renames) ? statements : rwStmts(statements, rwOnExpr((node) => _patternRenamed(node, renames)))
+  let renames = _patternRenames(foldStatements(statements, _noNames, _patternNamesIn, Set<String>()), suffix)
+  ret isEmpty(renames) ? statements
+      : rewriteStatements(statements, onExpressions((node) => _patternRenamed(node, renames)))
 
 fun _renameMatchPatterns(expression: PExpr, suffix: String): PExpr
-  let renames = _patternRenames(foldExpr(expression, _noNames, _patternNamesIn, Set<String>()), suffix)
-  ret isEmpty(renames) ? expression : rwExpr(expression, rwOnExpr((node) => _patternRenamed(node, renames)))
+  let renames = _patternRenames(foldExpression(expression, _noNames, _patternNamesIn, Set<String>()), suffix)
+  ret isEmpty(renames) ? expression
+      : rewriteExpression(expression, onExpressions((node) => _patternRenamed(node, renames)))
 
 fun _noNames(names: Set<String>, _node: PStmt): Set<String>
   ret names
@@ -173,8 +175,8 @@ fun _renameLetVars(statements: List<PStmt>, suffix: String): (statements: List<P
   let renames = fold(statements, Dict<String, String>(), renaming)
   if isEmpty(renames)
     ret (statements = statements, renames = renames)
-  let renamed = rwStmts(statements,
-      Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+  let renamed = rewriteStatements(statements,
+      Rewrite((node) => _renamedName(node, renames), keepSpec, (statement) => _renamedLet(statement, renames)))
   ret (statements = renamed, renames = renames)
 
 
@@ -378,10 +380,10 @@ fun _inlineLetBound(body: PExpr, parameters: List<PStmt>, arguments: List<PExpr>
   fun noExpressions(names: Set<String>, _node: PExpr): Set<String>
     ret names
 
-  let renames = foldExpr(body, boundLet, noExpressions, Set(map(parameters, stmtName)))
+  let renames = foldExpression(body, boundLet, noExpressions, Set(map(parameters, stmtName)))
       |> (bound) => fold(bound, Dict<String, String>(), (acc, name) => put(acc, name, name + fresh.suffix))
-  let renamed = rwExpr(body,
-      Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+  let renamed = rewriteExpression(body,
+      Rewrite((node) => _renamedName(node, renames), keepSpec, (statement) => _renamedLet(statement, renames)))
       |> (expression) => _renameMatchPatterns(expression, fresh.suffix)
 
   # The let takes the parameter's declared type — for a specialisation, the
@@ -501,19 +503,19 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
     counter: Int): _Statements
   let singles = _singleUseLambdas(statements)
 
-  fun applied(counter: Int, reduced: _Bound|None): (s: Int, r: PExpr|None)
+  fun applied(counter: Int, reduced: _Bound|None): (state: Int, replacement: PExpr|None)
     ret match(reduced)
-      (bound: _Bound) => (s = bound.counter, r = bound.expression)
-      () => (s = counter, r = None)
+      (bound: _Bound) => (state = bound.counter, replacement = bound.expression)
+      () => (state = counter, replacement = None)
 
-  fun named(counter: Int, name: String, arguments: List<PExpr>, scope: Resolver): (s: Int, r: PExpr|None)
+  fun named(counter: Int, name: String, arguments: List<PExpr>, scope: Resolver): (state: Int, replacement: PExpr|None)
     let viaLambda = match(get(singles, name))
       (lambda: PeLambda) => applied(counter, _betaReduceLambda(lambda, arguments, counter))
-      () => (s = counter, r = None)
-    ret match(viaLambda.r)
+      () => (state = counter, replacement = None)
+    ret match(viaLambda.replacement)
       (:PExpr) => viaLambda
       () => match(get(catalog, name))
-        (target: PsFun) => applied(viaLambda.s, _exprInlineFunction(target, arguments, scope, viaLambda.s))
+        (target: PsFun) => applied(viaLambda.state, _exprInlineFunction(target, arguments, scope, viaLambda.state))
         () => viaLambda
 
   # A nested block carries its own let-bound lambdas, which the scan above
@@ -522,23 +524,24 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
   # of its own to reduce, and re-reducing it anyway walked every nested block
   # once per enclosing block: exponential in nesting depth, which a `|>`
   # pipeline makes one block per stage (#119).
-  fun reduced(counter: Int, scope: Resolver, node: PExpr): (s: Int, r: PExpr|None)
+  fun reduced(counter: Int, scope: Resolver, node: PExpr): (state: Int, replacement: PExpr|None)
     ret match(node)
       (block: PeBlock) if any(block.blockStmts, _bindsLambda) => _betaReduceExpressions(_blockAsStatements(block),
           catalog, resolver, counter)
-          |> (out) => (s = out.counter, r = _blockFromStatements(block, out.statements))
+          |> (out) => (state = out.counter, replacement = _blockFromStatements(block, out.statements))
       (:PeCall(function = lambda: PeLambda, parameter = arguments: PeTuple)) => applied(counter,
           _betaReduceLambda(lambda, map(arguments.exprs, (entry) => entry.tupValue), counter))
       (:PeCall(function = name: PeName, parameter = arguments: PeTuple)) => named(counter, name.refName,
           map(arguments.exprs, (entry) => entry.tupValue), scope)
-      () => (s = counter, r = None)
+      () => (state = counter, replacement = None)
 
-  let walked = walkStmts(statements, resolver, counter, Walk<Int>(reduced, wkNoStmt<Int>, wkNoSpec<Int>))
+  let walked = walkStatements(statements, resolver, counter,
+      Walk<Int>(reduced, unchangedStatement<Int>, unchangedSpec<Int>))
 
   # A let whose lambda was inlined at its one use is dead: no other statement
   # refers to it.
   fun others(name: String, skip: Int): Int
-    ret fold(walked.x, (index = 0, count = 0),
+    ret fold(walked.result, (index = 0, count = 0),
         (acc, other) => (index = acc.index + 1,
             count = acc.index == skip ? acc.count : acc.count + _countNameRefs(other, name))).count
 
@@ -548,7 +551,7 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
       () => false
     ret (index = acc.index + 1, kept = dead ? acc.kept : append(acc.kept, statement))
 
-  ret _Statements(walked.s, fold(walked.x, (index = 0, kept = List<PStmt>()), live).kept)
+  ret _Statements(walked.state, fold(walked.result, (index = 0, kept = List<PStmt>()), live).kept)
 
 # A block whose value is itself a block merged into one. Let-bound inlining
 # readily nests them (`length(show(v))` becomes `{let v=…; {let s=show(v);
@@ -564,7 +567,7 @@ fun _flattenBlockValues(statements: List<PStmt>): List<PStmt>
       (block: PeBlock) => _mergedBlock(block, block.blockStmts, block.blockValue, false)
       () => None
 
-  ret rwStmts(statements, rwOnExpr(flattened))
+  ret rewriteStatements(statements, onExpressions(flattened))
 
 fun [tail] _mergedBlock(block: PeBlock, merged: List<PStmt>, value: PExpr, changed: Bool): PExpr|None
   ret match(value)
@@ -638,13 +641,13 @@ fun freeRefs(function: PsFun, alsoExclude: Set<String>): Set<String>
   fun free(body: PeBlock): Set<String>
     let exclude = fold(body.blockStmts, union(alsoExclude, Set(map(flattenParams(function.fParams), stmtName))), own)
 
-    fun referenced(names: Set<String>, _scope: Resolver, node: PExpr): (s: Set<String>, r: PExpr|None)
+    fun referenced(names: Set<String>, _scope: Resolver, node: PExpr): (state: Set<String>, replacement: PExpr|None)
       ret match(node)
-        (name: PeName) if !contains(exclude, name.refName) => (s = add(names, name.refName), r = None)
-        () => (s = names, r = None)
+        (name: PeName) if !contains(exclude, name.refName) => (state = add(names, name.refName), replacement = None)
+        () => (state = names, replacement = None)
 
-    ret walkExpr(body, emptyResolver, Set<String>(),
-        Walk<Set<String>>(referenced, wkNoStmt<Set<String>>, wkNoSpec<Set<String>>)).s
+    ret walkExpression(body, emptyResolver, Set<String>(),
+        Walk<Set<String>>(referenced, unchangedStatement<Set<String>>, unchangedSpec<Set<String>>)).state
 
   ret match(function.fBody)
     (body: PeBlock) => free(body)
@@ -694,28 +697,31 @@ fun _memberSpecializationSuffix(name: String): String
 # `this.<target>`: how a coalesced method reaches its captures and sibling
 # methods, and how a body reaches a helper hoisted to its class.
 fun _rewriteForClassMethod(body: PExpr, thisTarget: Dict<String, String>): PExpr
-  ret walkExpr(body, emptyResolver, false, _throughThis(thisTarget)).x
+  ret walkExpression(body, emptyResolver, false, _throughThis(thisTarget)).result
 
 fun _rewriteForClassMethod(statements: List<PStmt>, thisTarget: Dict<String, String>): List<PStmt>
-  ret walkStmts(statements, emptyResolver, false, _throughThis(thisTarget)).x
+  ret walkStatements(statements, emptyResolver, false, _throughThis(thisTarget)).result
 
 fun _throughThis(thisTarget: Dict<String, String>): Walk<Bool>
-  fun redirected(state: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun redirected(state: Bool, _scope: Resolver, node: PExpr): (state: Bool, replacement: PExpr|None)
     ret match(node)
       (name: PeName) => match(get(thisTarget, name.refName))
-        (target: String) => (s = state,
-            r = PeDot(name.peLine, with name(refName = "this", refTypeParams = List(), penTrait = None), target))
-        () => (s = state, r = None)
-      () => (s = state, r = None)
+        (target: String) => (state = state,
+            replacement = PeDot(name.peLine, with name(refName = "this", refTypeParams = List(), penTrait = None),
+                target))
+        () => (state = state, replacement = None)
+      () => (state = state, replacement = None)
 
-  ret Walk<Bool>(redirected, wkNoStmt<Bool>, wkNoSpec<Bool>)
+  ret Walk<Bool>(redirected, unchangedStatement<Bool>, unchangedSpec<Bool>)
 
 # Every name in `renames` renamed.
 fun _withRenames(statements: List<PStmt>, renames: Dict<String, String>): List<PStmt>
-  ret isEmpty(renames) ? statements : rwStmts(statements, rwOnExpr((node) => _renamedName(node, renames)))
+  ret isEmpty(renames) ? statements
+      : rewriteStatements(statements, onExpressions((node) => _renamedName(node, renames)))
 
 fun _withRenames(expression: PExpr, renames: Dict<String, String>): PExpr
-  ret isEmpty(renames) ? expression : rwExpr(expression, rwOnExpr((node) => _renamedName(node, renames)))
+  ret isEmpty(renames) ? expression
+      : rewriteExpression(expression, onExpressions((node) => _renamedName(node, renames)))
 
 # The types of a function's parameters and top-level lets, by name: the
 # fields of a synthesised closure class. Inside a class member `this` is an

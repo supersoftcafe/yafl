@@ -149,13 +149,14 @@ fun bindingLets(statements: List<PStmt>, lets: List<PStmt>): List<PStmt>
 # Every name a NamedExpression references anywhere inside (referenced_names): a
 # structural scan, one callback. A name set, membership-tested by its reader.
 fun referencedNames(x: PExpr, names: List<String>): List<String>
-  ret walkExpr(x, emptyResolver, names, referencedNamesWalk).s
+  ret walkExpression(x, emptyResolver, names, referencedNamesWalk).state
 
 fun referencedInStmt(statement: PStmt, names: List<String>): List<String>
-  ret walkStmt(statement, emptyResolver, names, referencedNamesWalk).s
+  ret walkStatement(statement, emptyResolver, names, referencedNamesWalk).state
 
-let referencedNamesWalk: Walk<List<String>> = Walk<List<String>>((names, _r, x) => (s = _withReference(names, x),
-    r = None), wkNoStmt<List<String>>, wkNoSpec<List<String>>)
+let referencedNamesWalk: Walk<List<String>> = Walk<List<String>>((names, _resolver, expression) =>
+    (state = _withReference(names, expression), replacement = None), unchangedStatement<List<String>>,
+    unchangedSpec<List<String>>)
 
 fun _withReference(names: List<String>, x: PExpr): List<String>
   ret match(x)
@@ -165,17 +166,17 @@ fun _withReference(names: List<String>, x: PExpr): List<String>
 # Every reference inside a statement to one of `names` (name_references): the
 # places a diagnostic about those names is reported at.
 fun nameReferences(statement: PStmt, names: Set<String>): List<PeName>
-  ret walkStmt(statement, emptyResolver, List<PeName>(), _referencesWalk(names)).s
+  ret walkStatement(statement, emptyResolver, List<PeName>(), _referencesWalk(names)).state
 
 fun nameReferences(x: PExpr, names: Set<String>): List<PeName>
-  ret walkExpr(x, emptyResolver, List<PeName>(), _referencesWalk(names)).s
+  ret walkExpression(x, emptyResolver, List<PeName>(), _referencesWalk(names)).state
 
 fun _referencesWalk(names: Set<String>): Walk<List<PeName>>
-  fun found(acc: List<PeName>, _r: Resolver, x: PExpr): (s: List<PeName>, r: PExpr|None)
-    ret match(x)
-      (name: PeName) if contains(names, name.refName) => (s = prepend(name, acc), r = None)
-      () => (s = acc, r = None)
-  ret Walk<List<PeName>>(found, wkNoStmt<List<PeName>>, wkNoSpec<List<PeName>>)
+  fun found(state: List<PeName>, _resolver: Resolver, expression: PExpr): (state: List<PeName>, replacement: PExpr|None)
+    ret match(expression)
+      (name: PeName) if contains(names, name.refName) => (state = prepend(name, state), replacement = None)
+      () => (state = state, replacement = None)
+  ret Walk<List<PeName>>(found, unchangedStatement<List<PeName>>, unchangedSpec<List<PeName>>)
 
 # The names a statement reads when it is evaluated, rather than later
 # (names_read_now): every reference except those inside a lambda or a nested
@@ -211,4 +212,4 @@ fun _withoutParts(statement: PStmt, conditional: Bool): PStmt
       (conditionally: PsIf) if conditional => with conditionally(ifTrue = List<PStmt>(), ifFalse = List<PStmt>())
       () => None
 
-  ret rwStmt(statement, Rw(expression, rwNoSpec, branches))
+  ret rewriteStatement(statement, Rewrite(expression, keepSpec, branches))

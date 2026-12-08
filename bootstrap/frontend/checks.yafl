@@ -146,14 +146,14 @@ fun _namedSpecErrors(statements: List<PStmt>, r: Resolver): Set<PErr>
       (found: Found) => privateMessage(named.snName, namespaceOf(found.fName))
       () => $"Failed to resolve type '{named.snName}'"
 
-  fun scan(errs: Set<PErr>, scope: Resolver, sp: Spec): (s: Set<PErr>, r: Spec|None)
-    ret match(sp)
-      (named: SNamed) => (s = add(errs, PErr(named.spLine, message(named, scope))), r = None)
-      () => (s = errs, r = None)
+  fun scan(state: Set<PErr>, scope: Resolver, spec: Spec): (state: Set<PErr>, replacement: Spec|None)
+    ret match(spec)
+      (named: SNamed) => (state = add(state, PErr(named.spLine, message(named, scope))), replacement = None)
+      () => (state = state, replacement = None)
 
   ret fold(statements, noErrs(),
-      (errs, statement) => walkStmt(statement, scopeResolver(statement, r), errs,
-          Walk<Set<PErr>>(wkNoExpr<Set<PErr>>, wkNoStmt<Set<PErr>>, scan)).s)
+      (errors, statement) => walkStatement(statement, scopeResolver(statement, r), errors,
+          Walk<Set<PErr>>(unchangedExpression<Set<PErr>>, unchangedStatement<Set<PErr>>, scan)).state)
 
 
 # ── printing: sorted(set(errors)) ───────────────────────────────────────────
