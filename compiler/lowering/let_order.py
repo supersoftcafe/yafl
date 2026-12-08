@@ -32,10 +32,11 @@ CYCLES. Lets that still need each other — mutually recursive lambdas, a value
 that reaches itself through a lambda or a branch — cannot be put in order.
 Every let on such a cycle becomes `[lazy]`, as a global on an initialisation
 cycle does (eager_globals.py): building it then needs only the plain lets it
-captures, and the cycle is gone. Promoting can expose a statement that now
-forces a new lazy let, so the search repeats until no cycle is left that a
-promotion could break. A cycle that needs itself on every path can never
-produce a value; `check()` reports each read of one
+captures, and the cycle is gone. A destructure stays one statement here; the
+`[lazy]` lowering splits it into one deferred slot per name. Promoting can
+expose a statement that now forces a new lazy let, so the search repeats until
+no cycle is left that a promotion could break. A cycle that needs itself on
+every path can never produce a value; `check()` reports each read of one
 (`unevaluable_let_errors`), so one that reaches here is never read and its
 stubs are never forced.
 
@@ -92,8 +93,7 @@ def _ordered(stmts: list[s.Statement]) -> list[s.Statement] | None:
                   for i in scc if not _deferred(stmts[int(i)])}
         if not cyclic:
             break
-        stmts = [lazy for i, stmt in enumerate(stmts)
-                 for lazy in (_as_lazy(stmt) if i in cyclic else [stmt])]
+        stmts = [_as_lazy(stmt) if i in cyclic else stmt for i, stmt in enumerate(stmts)]
         promoted = True
 
     order: list[int] = []
@@ -162,21 +162,9 @@ def _deferred(stmt: s.Statement) -> bool:
     return isinstance(stmt, s.LetStatement) and stmt.is_deferred_init()
 
 
-def _as_lazy(stmt: s.Statement) -> list[s.Statement]:
-    """`stmt` as `[lazy]` lets, the attribute the `[lazy]` lowering acts on. A
-    deferred value is one slot, so a destructure becomes a lazy let holding
-    the whole tuple and a lazy let per target reading its field — each target
-    a dependency of its own, forced only when read. The holder is named after
-    the names it binds, which are unique: compile() made each local name
-    unique, and the inliner renames the copies it makes."""
+def _as_lazy(stmt: s.Statement) -> s.Statement:
+    """`stmt` marked `[lazy]`, the attribute the `[lazy]` lowering acts on (a
+    destructure is split there into one deferred slot per name)."""
     if not isinstance(stmt, s.LetStatement) or stmt.is_deferred_init():
-        return [stmt]
-    if not isinstance(stmt, s.DestructureStatement):
-        return [dataclasses.replace(stmt, attributes={**stmt.attributes, "lazy": None})]
-    lr = stmt.line_ref
-    holder = s.LetStatement(lr, "$destructure$" + "$".join(let.name for let in stmt.flatten()), stmt.imports,
-                            {"lazy": None}, (), stmt.default_value, stmt.declared_type)
-    fields = [dataclasses.replace(target, default_value=e.DotExpression(lr, e.NamedExpression(lr, holder.name),
-                                                                        target.name, index))
-              for index, target in enumerate(stmt.targets)]
-    return [holder] + [lazy for field in fields for lazy in _as_lazy(field)]
+        return stmt
+    return dataclasses.replace(stmt, attributes={**stmt.attributes, "lazy": None})

@@ -153,9 +153,6 @@ class LetStatement(DataStatement):
                 lazy_err.append(Error(self.line_ref,
                     "[lazy] and [future] are mutually exclusive — a future IS "
                     "lazy when the worker pool is busy; pick one"))
-            if isinstance(self, DestructureStatement):
-                lazy_err.append(Error(self.line_ref,
-                    "[future] applies to a simple let, not a destructuring binding"))
         where_err = [e for x in self.trait_params for e in x.check(resolver)]
         return (err1 + err2 + const_err + lazy_err + where_err
                 + self.unknown_attribute_errors("a let"))

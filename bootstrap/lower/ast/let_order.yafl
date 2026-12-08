@@ -32,11 +32,13 @@
 # that reaches itself through a lambda or a branch — cannot be put in order.
 # Every let on such a cycle becomes [lazy], as a global on an initialisation
 # cycle does (eager_globals): building it then needs only the plain lets it
-# captures, and the cycle is gone. Promoting can expose a statement that now
-# forces a new lazy let, so the search repeats until no cycle is left that a
-# promotion could break. A cycle that needs itself on every path can never
-# produce a value; check() reports each read of one (unevaluableLetErrors), so
-# one that reaches here is never read and its stubs are never forced.
+# captures, and the cycle is gone. A destructure stays one statement here; the
+# [lazy] lowering splits it into one deferred slot per name. Promoting can
+# expose a statement that now forces a new lazy let, so the search repeats
+# until no cycle is left that a promotion could break. A cycle that needs
+# itself on every path can never produce a value; check() reports each read of
+# one (unevaluableLetErrors), so one that reaches here is never read and its
+# stubs are never forced.
 #
 # Runs after the AST inliner, so every block it will see exists and each
 # capturing nested function is already a let-bound lambda, and before the
@@ -93,7 +95,7 @@ fun _ordered(written: List<PStmt>): List<PStmt>|None
     if isEmpty(cyclic)
       ret (stmts = stmts, needs = needs, changed = changed)
     let lazier = fold(indices, Array<PStmt>(),
-        (acc, i) => pushAll(acc, contains(cyclic, i) ? _asLazy(stmts[i]) : listOf(stmts[i])))
+        (acc, i) => push(acc, contains(cyclic, i) ? _asLazy(stmts[i]) : stmts[i]))
     ret promoted(lazier, true)
 
   let settled = promoted(pushAll(Array<PStmt>(), written), false)
@@ -154,6 +156,7 @@ fun _needs(stmts: Array<PStmt>): Array<List<Int>>
     let st = stmts[i]
     let future = match(st)
       (l: PsLet) => hasAttr(l.lAttrs, "future")
+      (d: PsDestructure) => hasAttr(d.dAttrs, "future")
       () => false
     if _deferred(st) && !future
       ret Set<Int>()
@@ -173,37 +176,12 @@ fun _deferred(st: PStmt): Bool
     (d: PsDestructure) => hasAttr(d.dAttrs, "lazy") || hasAttr(d.dAttrs, "future")
     () => false
 
-# The statement as [lazy] lets, the attribute the [lazy] lowering acts on. A
-# deferred value is one slot, so a destructure becomes a lazy let holding the
-# whole tuple and a lazy let per target reading its field — each target a
-# dependency of its own, forced only when read. The holder is named after the
-# names it binds, which are unique: compile made each local name unique, and
-# the inliner renames the copies it makes.
-fun _asLazy(st: PStmt): List<PStmt>
-  fun destructured(d: PsDestructure): List<PStmt>
-    let line = d.psLine
-    let holder = flattenParams(d)
-        |> (leaves) => map(leaves, (leaf) => match(leaf)
-          (l: PsLet) => l.lName
-          () => "")
-        |> (names) => $"$destructure${join(names, "$")}"
-    let holding = PsLet(line, holder, listOf(PAttr("lazy", None)), List(), d.dType, d.dDefault, "", List(),
-        inventedAt(line), false, None)
-
-    fun field(target: PStmt, index: Int): List<PStmt>
-      fun read(name: String): PExpr
-        ret PeDot(line, PeName(line, holder, List()), name, index)
-      ret match(target)
-        (l: PsLet) => _asLazy(with l(lDefault = read(l.lName)))
-        (inner: PsDestructure) => _asLazy(with inner(dDefault = read(inner.dName)))
-        () => List()
-
-    ret fold(d.dTargets, (i = 0, out = listOf<PStmt>(holding)),
-        (acc, target) => (i = acc.i + 1, out = concat(acc.out, field(target, acc.i)))).out
-
+# The statement marked [lazy], the attribute the [lazy] lowering acts on (a
+# destructure is split there into one deferred slot per name).
+fun _asLazy(st: PStmt): PStmt
   if _deferred(st)
-    ret listOf(st)
+    ret st
   ret match(st)
-    (l: PsLet) => listOf(with l(lAttrs = append(l.lAttrs, PAttr("lazy", None))))
-    (d: PsDestructure) => destructured(d)
-    () => listOf(st)
+    (l: PsLet) => with l(lAttrs = append(l.lAttrs, PAttr("lazy", None)))
+    (d: PsDestructure) => with d(dAttrs = append(d.dAttrs, PAttr("lazy", None)))
+    () => st
