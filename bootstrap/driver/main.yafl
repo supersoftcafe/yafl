@@ -42,6 +42,7 @@ import Bootstrap::Lower::Ast::Integers
 import Bootstrap::Lower::Ast::LambdaGlobals
 import Bootstrap::Lower::Ast::LambdaLift
 import Bootstrap::Lower::Ast::Lambdas
+import Bootstrap::Lower::Ast::LetOrder
 import Bootstrap::Lower::Ast::Linearity
 import Bootstrap::Lower::Ast::LowerInstances
 import Bootstrap::Lower::Ast::LowerLazyLets
@@ -532,105 +533,59 @@ fun _postmonoMode(text: String): (out: String, code: Int)
     (ok: PmOk) => (dumpProgram(ok.pmStmts), 0)
     (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-# tail mode: postmono, then lambda_lift → hoist_nested → tail_loop — the
-# driver's exact order (compiler.py:602-611). Tail errors print as
-# sorted(set(errors)).
-fun _tailMode(text: String): (out: String, code: Int)
+# The stage modes: postmono, then lambda_lift → hoist_nested → tail_loop — the
+# driver's exact order (compiler.py), tail errors printing as
+# sorted(set(errors)) — then the AST lowering up to the named stage, dumped.
+fun _stageMode(text: String, stage: (:List<PStmt>): List<PStmt>): (out: String, code: Int)
   ret match(_postmonoRes(text))
-    (ok: PmOk) => _tailStageDump(ok.pmStmts)
+    (ok: PmOk) => _stageDump(ok.pmStmts, stage)
     (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun _tailStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
-  ret isEmpty(tl.errors) ? (dumpProgram(tl.statements), 0) : (printedDiagnostics(tl.errors), 0)
-
-# inline mode: the tail pipeline, then the AST inliner to fixpoint — the
-# driver's compiler.py:612 (optimisation level does not affect this pass;
-# the contract pins -O1, the bootstrap's own build level).
-fun _inlineMode(text: String): (out: String, code: Int)
-  ret match(_postmonoRes(text))
-    (ok: PmOk) => _inlineStageDump(ok.pmStmts)
-    (tx: PmText) => (tx.pmOut, tx.pmCode)
-
-fun _inlineStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
-  ret isEmpty(tl.errors) ? (dumpProgram(inlineAst(tl.statements)), 0) : (printedDiagnostics(tl.errors), 0)
-
-# literals mode: inline, then string and bigint literal hoisting — the
-# driver's compiler.py:613-614.
-fun _literalsMode(text: String): (out: String, code: Int)
-  ret match(_postmonoRes(text))
-    (ok: PmOk) => _literalsStageDump(ok.pmStmts)
-    (tx: PmText) => (tx.pmOut, tx.pmCode)
-
-fun _literalsStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
-  ret isEmpty(tl.errors) ? (tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers |> dumpProgram, 0)
-      : (printedDiagnostics(tl.errors), 0)
-
-# lazy mode: literals, then the [lazy] forward-ref check (errors print
-# sorted) and the deferred-init lowering — driver compiler.py:618-624.
-fun _lazyMode(text: String): (out: String, code: Int)
-  ret match(_postmonoRes(text))
-    (ok: PmOk) => _lazyStageDump(ok.pmStmts)
-    (tx: PmText) => (tx.pmOut, tx.pmCode)
-
-fun _lazyStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+fun _stageDump(stmts: List<PStmt>, stage: (:List<PStmt>): List<PStmt>): (out: String, code: Int)
+  let tl = _tailLowering(stmts)
   if !isEmpty(tl.errors)
     ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd) ? (dumpProgram(lowerLazyLets(lowered)), 0) : (printedDiagnostics(fwd), 0)
+  let dumped = tl.statements |> stage |> dumpProgram
+  ret (dumped, 0)
 
-# lambdas mode: lazy, then closure conversion — every LambdaExpression
-# becomes a top-level function (or a [final] closure class + constructor call
-# when it captures) — driver compiler.py:625.
-fun _lambdasMode(text: String): (out: String, code: Int)
-  ret match(_postmonoRes(text))
-    (ok: PmOk) => _lambdasStageDump(ok.pmStmts)
-    (tx: PmText) => (tx.pmOut, tx.pmCode)
+# lambda_lift → hoist_nested → tail_loop: the first AST lowering after
+# monomorphisation, and the only one that can fail.
+fun _tailLowering(stmts: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>)
+  ret stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
 
-fun _lambdasStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
-  if !isEmpty(tl.errors)
-    ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd) ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> dumpProgram, 0)
-      : (printedDiagnostics(fwd), 0)
+# Each stage is the one before it plus its own passes, in the driver's order
+# (compiler.py's __iterate_and_compile).
 
-# simple mode: lambdas, then flat-struct lowering — qualifying classes become
-# bare tuples + free functions — driver compiler.py:626.
-fun _simpleMode(text: String): (out: String, code: Int)
-  ret match(_postmonoRes(text))
-    (ok: PmOk) => _simpleStageDump(ok.pmStmts)
-    (tx: PmText) => (tx.pmOut, tx.pmCode)
+# tail: nothing after the tail loops.
+fun _tailStage(statements: List<PStmt>): List<PStmt>
+  ret statements
 
-fun _simpleStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
-  if !isEmpty(tl.errors)
-    ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd) ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> lowerSimpleClasses |> dumpProgram, 0)
-      : (printedDiagnostics(fwd), 0)
+# inline: the AST inliner to fixpoint (optimisation level does not affect this
+# pass; the contract pins -O1, the bootstrap's own build level).
+fun _inlineStage(statements: List<PStmt>): List<PStmt>
+  ret inlineAst(statements)
 
-fun _exitsMode(text: String): (out: String, code: Int)
-  ret match(_postmonoRes(text))
-    (ok: PmOk) => _exitsStageDump(ok.pmStmts)
-    (tx: PmText) => (tx.pmOut, tx.pmCode)
+# literals: string and bigint literal hoisting.
+fun _literalsStage(statements: List<PStmt>): List<PStmt>
+  ret statements |> _inlineStage |> fixGlobalStrings |> fixGlobalIntegers
 
-fun _exitsStageDump(stmts: List<PStmt>): (out: String, code: Int)
-  let tl = stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
-  if !isEmpty(tl.errors)
-    ret (printedDiagnostics(tl.errors), 0)
-  let lowered = tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers
-  let fwd = checkLazyForwardRefs(lowered)
-  ret isEmpty(fwd)
-      ? (lowered |> lowerLazyLets |> convertLambdasToFunctions |> lowerSimpleClasses |> assignBlockExits |> dumpProgram,
-          0)
-      : (printedDiagnostics(fwd), 0)
+# lazy: the let order, then the deferred-init lowering.
+fun _lazyStage(statements: List<PStmt>): List<PStmt>
+  ret statements |> _literalsStage |> orderLets |> lowerLazyLets
+
+# lambdas: closure conversion — every LambdaExpression becomes a top-level
+# function (or a [final] closure class + constructor call when it captures).
+fun _lambdasStage(statements: List<PStmt>): List<PStmt>
+  ret statements |> _lazyStage |> convertLambdasToFunctions
+
+# simple: flat-struct lowering — qualifying classes become bare tuples + free
+# functions.
+fun _simpleStage(statements: List<PStmt>): List<PStmt>
+  ret statements |> _lambdasStage |> lowerSimpleClasses
+
+# exits: every block and return stamped with its exit identifiers.
+fun _exitsStage(statements: List<PStmt>): List<PStmt>
+  ret statements |> _simpleStage |> assignBlockExits
 
 # yafl.h is the runtime ABI baseline — the entrypoint references it — so it is
 # always included and loaded libraries append their own.
@@ -1186,15 +1141,12 @@ fun _partText(parts: Dict<String, String>, name: String): String
 
 fun _cStage(stmts: List<PStmt>, optLevel: Int, profile: Bool, headers: List<String>,
     inl: OptimiserOptions): (outs: List<String>, code: Int)
-  let tl = timed("lower", "lift+hoist+tail", () => stmts |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops)
+  let tl = timed("lower", "lift+hoist+tail", () => _tailLowering(stmts))
   if !isEmpty(tl.errors)
     ret (prepend(printedDiagnostics(tl.errors), List()), 1)
-  let lowered = timed("lower", "ast_inline+literals",
-      () => tl.statements |> inlineAst |> fixGlobalStrings |> fixGlobalIntegers)
-  let fwd = checkLazyForwardRefs(lowered)
-  if !isEmpty(fwd)
-    ret (prepend(printedDiagnostics(fwd), List()), 1)
-  let final2 = timed("lower", "lazy_lets", () => lowerLazyLets(lowered))
+  let lowered = timed("lower", "ast_inline+literals", () => _literalsStage(tl.statements))
+  let final2 = timed("lower", "let_order", () => orderLets(lowered))
+      |> (ordered) => timed("lower", "lazy_lets", () => lowerLazyLets(ordered))
       |> (low1) => timed("lower", "lambdas", () => convertLambdasToFunctions(low1))
       |> (low2) => timed("lower", "simple_classes", () => lowerSimpleClasses(low2))
       |> (low3) => timed("lower", "block_exits", () => assignBlockExits(low3))
@@ -1315,13 +1267,13 @@ fun _runMode(mode: String, text: String, enabledWarnings: Set<String>): Int|IOEr
     (*"check") => _checkMode(text, enabledWarnings)
     (*"generics") => _genericsMode(text)
     (*"postmono") => _postmonoMode(text)
-    (*"tail") => _tailMode(text)
-    (*"inline") => _inlineMode(text)
-    (*"literals") => _literalsMode(text)
-    (*"lazy") => _lazyMode(text)
-    (*"lambdas") => _lambdasMode(text)
-    (*"simple") => _simpleMode(text)
-    (*"exits") => _exitsMode(text)
+    (*"tail") => _stageMode(text, _tailStage)
+    (*"inline") => _stageMode(text, _inlineStage)
+    (*"literals") => _stageMode(text, _literalsStage)
+    (*"lazy") => _stageMode(text, _lazyStage)
+    (*"lambdas") => _stageMode(text, _lambdasStage)
+    (*"simple") => _stageMode(text, _simpleStage)
+    (*"exits") => _stageMode(text, _exitsStage)
     () => _astMode(text)
   ret exitWithOut(r.out, r.code)
 

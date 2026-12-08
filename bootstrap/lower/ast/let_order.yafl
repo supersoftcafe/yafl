@@ -1,0 +1,209 @@
+# lowering/let_order.py: each scope's statements are put in an order that
+# evaluates every let before anything reads it (#183).
+#
+# YAFL does not care what order a block's lets are written in: a name resolves
+# across its whole scope, so `let a = b + 1` may come before `let b = …`. Code
+# generation, though, runs a scope's statements in sequence. This pass reorders
+# each statement sequence — a block's statements, an `if` branch — so that the
+# sequence it hands on is one that runs correctly.
+#
+# THE ORDER. The written order is kept wherever it can be. A statement moves
+# only when a statement written before it reads it, and then only to just
+# ahead of the first statement that needs it (directly or through other lets).
+# The statements that are not lets — effects, `if`, `ret` — are never moved
+# past one another. A program whose lets already come before everything that
+# needs them is left exactly as written.
+#
+# WHAT A STATEMENT NEEDS. Two things must be ahead of a statement:
+#   * what BUILDING it takes — its value, or its closure. That is every let it
+#     reads, unless the read needs only the let's slot: a deferred-init
+#     ([lazy]/[future]) let has its stub allocated at the scope's entry
+#     (generateStatements), so reading one inside a lambda, or from another
+#     deferred let's value, takes nothing yet; and a let-bound lambda reading
+#     ITSELF is its own closure's self-reference, resolved by closure
+#     conversion (bindsThisLambda), not a capture;
+#   * what RUNNING it may force. A statement whose code runs as it is reached —
+#     anything but a [lazy] let, and a [future] let's thunk runs at once — may
+#     force every deferred let it can reach through the lets it reads (a lambda
+#     it calls, a lazy value it forces, and what those read in turn), so each
+#     of those is filled in ahead of it. Filling a stub in forces nothing.
+#
+# CYCLES. Lets that still need each other — mutually recursive lambdas, a value
+# that reaches itself through a lambda or a branch — cannot be put in order.
+# Every let on such a cycle becomes [lazy], as a global on an initialisation
+# cycle does (eager_globals): building it then needs only the plain lets it
+# captures, and the cycle is gone. Promoting can expose a statement that now
+# forces a new lazy let, so the search repeats until no cycle is left that a
+# promotion could break. A cycle that needs itself on every path can never
+# produce a value; check() reports each read of one (unevaluableLetErrors), so
+# one that reaches here is never read and its stubs are never forced.
+#
+# Runs after the AST inliner, so every block it will see exists and each
+# capturing nested function is already a let-bound lambda, and before the
+# [lazy] lowering, which then treats a promoted let as any other.
+namespace Bootstrap::Lower::Ast::LetOrder
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::ClassTools
+import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Frontend::CheckExpr
+import Bootstrap::Nodes::Statement::Lets
+import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
+
+# Every scope's statements in the program, in an order that evaluates each let
+# before its readers.
+fun orderLets(statements: List<PStmt>): List<PStmt>
+  fun block(expression: PExpr): PExpr|None
+    ret match(expression)
+      (scope: PeBlock) => match(_ordered(scope.blockStmts))
+        (ordered: List<PStmt>) => with scope(blockStmts = ordered)
+        () => None
+      () => None
+
+  fun branches(statement: PStmt): PStmt|None
+    ret match(statement)
+      (conditional: PsIf) => match(_ordered(conditional.ifTrue), _ordered(conditional.ifFalse))
+        (:None, :None) => None
+        (whenTrue, whenFalse) => with conditional(ifTrue = whenTrue ?? conditional.ifTrue,
+            ifFalse = whenFalse ?? conditional.ifFalse)
+      () => None
+
+  ret rwStmts(statements, Rw(block, rwNoSpec, branches))
+
+# One sequence in dependency order, keeping the written order wherever it can;
+# None when that is the written order and nothing was promoted.
+fun _ordered(written: List<PStmt>): List<PStmt>|None
+  if !any(written, (st) => st is PsLet || st is PsDestructure)
+    ret None
+
+  # Promote every let on a cycle a promotion can break, until none is left.
+  fun promoted(stmts: Array<PStmt>, changed: Bool): (stmts: Array<PStmt>, needs: Array<List<Int>>, changed: Bool)
+    let needs = _needs(stmts)
+    let indices = range(0, size(stmts))
+    let edges = fold(indices, Dict<String, List<String>>(), (acc, i) => put(acc, $"{i}", map(needs[i], (v) => $"{v}")))
+    let selfLoops = Set(map(filter(indices, (i) => contains(needs[i], i)), (i) => $"{i}"))
+    let onCycle = stronglyConnectedComponents(map(indices, (i) => $"{i}"), edges)
+        |> (sccs) => filter(sccs, (scc) => !exactly(scc, 1) || any(scc, (k) => contains(selfLoops, k)))
+        |> (sccs) => fold(sccs, Set<String>(), (acc, scc) => fold(scc, acc, add))
+    let cyclic = Set(filter(indices, (i) => contains(onCycle, $"{i}") && !_deferred(stmts[i])))
+    if isEmpty(cyclic)
+      ret (stmts = stmts, needs = needs, changed = changed)
+    let lazier = fold(indices, Array<PStmt>(),
+        (acc, i) => pushAll(acc, contains(cyclic, i) ? _asLazy(stmts[i]) : listOf(stmts[i])))
+    ret promoted(lazier, true)
+
+  let settled = promoted(pushAll(Array<PStmt>(), written), false)
+  let stmts = settled.stmts
+
+  # Marked before its needs are walked: deferred lets may still need each
+  # other (their stubs make that harmless), and the walk must end.
+  fun place(state: (placed: Set<Int>, order: List<Int>), i: Int): (placed: Set<Int>, order: List<Int>)
+    if contains(state.placed, i)
+      ret state
+    let walked = fold(settled.needs[i], (placed = add(state.placed, i), order = state.order), place)
+    ret (placed = walked.placed, order = append(walked.order, i))
+
+  let indices = range(0, size(stmts))
+  let order = fold(indices, (placed = Set<Int>(), order = List<Int>()), place).order
+  if !settled.changed && eqBy(order, indices, (a, b) => a == b)
+    ret None
+  ret map(order, (i) => stmts[i])
+
+# For each statement, by index, the statements that must be ahead of it — what
+# building it takes and what running it may force — in written order.
+fun _needs(stmts: Array<PStmt>): Array<List<Int>>
+  let indices = range(0, size(stmts))
+
+  fun bound(st: PStmt): List<PStmt>
+    ret match(st)
+      (:PsLet) => flattenParams(st)
+      (:PsDestructure) => flattenParams(st)
+      () => List()
+
+  let binder = fold(indices, Dict<String, Int>(), (acc, i) => fold(bound(stmts[i]), acc, (inner, leaf) => match(leaf)
+    (l: PsLet) => put(inner, l.lName, i)
+    () => inner))
+  let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(stmts[i], List()))))
+  let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(stmts[i])))
+
+  fun building(i: Int): Set<Int>
+    fun selfReference(): Bool
+      ret match(stmts[i])
+        (l: PsLet(lDefault = :PeLambda)) => !isDeferredInit(l)
+        () => false
+
+    fun needed(acc: Set<Int>, name: String): Set<Int>
+      ret match(get(binder, name))
+        (v: Int) if v == i && selfReference() => acc
+        (v: Int) if _deferred(stmts[v]) && (_deferred(stmts[i]) || !contains(now[i], name)) => acc
+        (v: Int) => add(acc, v)
+        () => acc
+
+    ret fold(reads[i], Set<Int>(), needed)
+
+  fun running(i: Int): Set<Int>
+    fun binding(acc: List<Int>, name: String): List<Int>
+      ret match(get(binder, name))
+        (v: Int) => append(acc, v)
+        () => acc
+
+    let st = stmts[i]
+    let future = match(st)
+      (l: PsLet) => hasAttr(l.lAttrs, "future")
+      () => false
+    if _deferred(st) && !future
+      ret Set<Int>()
+
+    fun reached(seen: Set<Int>, v: Int): Set<Int>
+      ret contains(seen, v) ? seen : fold(fold(reads[v], List<Int>(), binding), add(seen, v), reached)
+
+    let start = _deferred(st) ? reads[i] : now[i]
+    ret fold(fold(start, List<Int>(), binding), Set<Int>(), reached)
+        |> (seen) => filter(seen, (v) => v != i && _deferred(stmts[v]))
+
+  ret fold(indices, Array<List<Int>>(), (acc, i) => push(acc, sort(union(building(i), running(i)))))
+
+fun _deferred(st: PStmt): Bool
+  ret match(st)
+    (l: PsLet) => isDeferredInit(l)
+    (d: PsDestructure) => hasAttr(d.dAttrs, "lazy") || hasAttr(d.dAttrs, "future")
+    () => false
+
+# The statement as [lazy] lets, the attribute the [lazy] lowering acts on. A
+# deferred value is one slot, so a destructure becomes a lazy let holding the
+# whole tuple and a lazy let per target reading its field — each target a
+# dependency of its own, forced only when read. The holder is named after the
+# names it binds, which are unique: compile made each local name unique, and
+# the inliner renames the copies it makes.
+fun _asLazy(st: PStmt): List<PStmt>
+  fun destructured(d: PsDestructure): List<PStmt>
+    let line = d.psLine
+    let holder = flattenParams(d)
+        |> (leaves) => map(leaves, (leaf) => match(leaf)
+          (l: PsLet) => l.lName
+          () => "")
+        |> (names) => $"$destructure${join(names, "$")}"
+    let holding = PsLet(line, holder, listOf(PAttr("lazy", None)), List(), d.dType, d.dDefault, "", List(),
+        inventedAt(line), false, None)
+
+    fun field(target: PStmt, index: Int): List<PStmt>
+      fun read(name: String): PExpr
+        ret PeDot(line, PeName(line, holder, List()), name, index)
+      ret match(target)
+        (l: PsLet) => _asLazy(with l(lDefault = read(l.lName)))
+        (inner: PsDestructure) => _asLazy(with inner(dDefault = read(inner.dName)))
+        () => List()
+
+    ret fold(d.dTargets, (i = 0, out = listOf<PStmt>(holding)),
+        (acc, target) => (i = acc.i + 1, out = concat(acc.out, field(target, acc.i)))).out
+
+  if _deferred(st)
+    ret listOf(st)
+  ret match(st)
+    (l: PsLet) => listOf(with l(lAttrs = append(l.lAttrs, PAttr("lazy", None))))
+    (d: PsDestructure) => destructured(d)
+    () => listOf(st)

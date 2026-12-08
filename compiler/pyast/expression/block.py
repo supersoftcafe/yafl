@@ -125,7 +125,8 @@ class BlockExpression(Expression):
             xtype = self.value.get_type(nested)
             if xtype is not None and t.trivially_assignable_equals(nested, expected_type, xtype) is False:
                 val_errs = [Error(self.value.line_ref, "Incorrect type")]
-        return stmt_errs + val_errs + self.__unused_binding_warnings()
+        return (stmt_errs + val_errs + s.unevaluable_let_errors(self.statements, self.value)
+                + self.__unused_binding_warnings())
 
     def __unused_binding_warnings(self) -> list[Error]:
         # No value vanishes silently: a block-local binding that is never read
@@ -181,27 +182,7 @@ class BlockExpression(Expression):
         tag = self.tag if self.tag is not None else f"blk@{self.line_ref.hash6()}"
         frame = _BlockFrame(tag, slot_type)
         nested = g.ResolverData(g.ResolverBlock(resolver, frame), self._find_locals())
-        bundle = g.OperationBundle()
-        # Phase 1: hoist deferred-init stub allocations to block entry
-        # so a forward reference inside one lazy body sees the
-        # later-declared stub's slot already pointing at a real heap
-        # object.  Block-local (not function-wide) — a deferred-init
-        # let inside an if/match arm only allocates when that arm runs.
-        for i, stmt in enumerate(self.statements):
-            if (isinstance(stmt, s.LetStatement)
-                    and stmt.is_deferred_init()
-                    and stmt.declared_type is not None):
-                bundle = bundle + stmt.generate_lazy_alloc(nested).with_prefix(f"alloc_s{i}")
-        # Phase 2: walk statements in order.  Deferred-init lets emit
-        # only the closure-population Move now — their stub allocation
-        # was hoisted above.
-        for i, stmt in enumerate(self.statements):
-            if (isinstance(stmt, s.LetStatement)
-                    and stmt.is_deferred_init()
-                    and stmt.declared_type is not None):
-                bundle = bundle + stmt.generate_lazy_populate(nested).with_prefix(f"s{i}")
-            else:
-                bundle = bundle + stmt.generate(nested, None).with_prefix(f"s{i}")
+        bundle = s.generate_statements(self.statements, nested, None, "")
         return nested, bundle, frame, tag, slot_type
 
     def _generate_with_returns(self, resolver, nested, stmts_bundle, frame, tag, slot_type):

@@ -121,6 +121,61 @@ def referenced_names(node: "e.Expression | s.Statement") -> set[str]:
     return names
 
 
+def name_references(node: "e.Expression | s.Statement", names: set[str]) -> "list[e.NamedExpression]":
+    """Every reference inside `node` to one of `names`, in visit order: the
+    places a diagnostic about those names is reported at."""
+    found: list[e.NamedExpression] = []
+    def visit(_, thing):
+        if isinstance(thing, e.NamedExpression) and thing.name in names:
+            found.append(thing)
+        return thing
+    node.search_and_replace(None, visit)
+    return found
+
+
+def names_read_now(node: "e.Expression | s.Statement") -> set[str]:
+    """The names `node` reads when it is evaluated, rather than later: every
+    reference except those inside a lambda or a nested function, whose body
+    runs only when it is called. A reference there needs the name's slot at
+    the closure's construction (a capture), not its value."""
+    return referenced_names(_without_parts(node, conditional=False))
+
+
+def names_always_read(node: "e.Expression | s.Statement") -> set[str]:
+    """The names `node` reads on EVERY evaluation: `names_read_now` without the
+    references in a part that runs only on some paths — a ternary's branches,
+    a `??` fallback, a match's arms, an `if`'s branches. What evaluating `node`
+    is certain to need, so a cycle of these can never produce a value."""
+    return referenced_names(_without_parts(node, conditional=True))
+
+
+def _without_parts(node: "e.Expression | s.Statement", conditional: bool) -> "e.Expression | s.Statement":
+    """`node` with every lambda and nested function body emptied, and with
+    `conditional` every part that runs only on some paths: the deferred parts
+    of `names_read_now` and `names_always_read`. Every other node is kept, so
+    its references count."""
+    from pyast.match import MatchExpression
+
+    def cut(_, thing):
+        if isinstance(thing, e.LambdaExpression):
+            return e.NothingExpression(thing.line_ref)
+        if isinstance(thing, s.FunctionStatement):
+            return dataclasses.replace(thing, body=e.NothingExpression(thing.line_ref))
+        if not conditional:
+            return thing
+        if isinstance(thing, e.TernaryExpression):
+            return dataclasses.replace(thing, trueResult=e.NothingExpression(thing.line_ref),
+                                       falseResult=e.NothingExpression(thing.line_ref))
+        if isinstance(thing, e.CoalesceExpression):
+            return dataclasses.replace(thing, fallback=e.NothingExpression(thing.line_ref))
+        if isinstance(thing, MatchExpression):
+            return dataclasses.replace(thing, arms=[])
+        if isinstance(thing, s.IfStatement):
+            return dataclasses.replace(thing, true_block=[], false_block=[])
+        return thing
+    return node.search_and_replace(None, cut)
+
+
 def binding_lets(statements: "list[s.Statement]") -> "list[s.LetStatement]":
     """The value bindings a statement list declares: plain lets, and each
     destructure's targets. Shared by the unused-binding warning and the

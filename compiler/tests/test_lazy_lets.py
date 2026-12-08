@@ -26,8 +26,8 @@ class TestLazyLets(TestCase):
     """Step-2 end-to-end checks for `let [lazy] x: T = expr` at local scope.
 
     Step 2 supports only DataPointer-shaped values (Int (bigint), strings,
-    classes/unions).  Globals, Int32/Float values, and forward references
-    are intentionally out of scope — see test_forward_reference_xfail.
+    classes/unions).  Globals and Int32/Float values are out of scope; a
+    `[lazy]` let reading a later let is a `[test]` in yafl_tests/let_order.
     """
 
     def test_lazy_let_emits_expected_symbols(self):
@@ -161,25 +161,6 @@ class TestLazyLets(TestCase):
         self.assertNotEqual("", result)
         self.assertIn("Lazy_f64_t",     result)
         self.assertIn("lazy_fetch_f64", result)
-
-
-    def test_forward_reference_to_non_lazy_is_rejected_at_compile(self):
-        """A `[lazy]` body that forward-references a *non-lazy* let
-        used to crash at force time (only `[lazy]` lets get hoisted to
-        block entry; a non-lazy let's slot is uninitialised at the
-        capture site).  `check_lazy_forward_refs` now surfaces the
-        problem as a compile error with an actionable message."""
-        content = _PRELUDE + (
-            "fun main(): System::Int\n"
-            "    let [lazy] x: System::Int = y + 1\n"
-            "    let y: System::Int = 2\n"
-            "    ret x\n"
-        )
-        result, captured = _compile_capturing_errors(content)
-        self.assertEqual(result, "")
-        self.assertIn("forward-references non-lazy let",                  captured)
-        self.assertIn("Mark",                                             captured)
-        self.assertIn("as [lazy], or move its declaration before",       captured)
 
 
 # A function forcing one lazy value twice: each force calls the fetch.

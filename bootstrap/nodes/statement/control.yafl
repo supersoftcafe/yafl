@@ -9,6 +9,7 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::GenFrame
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
+import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::Ops
@@ -16,6 +17,7 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement
+import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::Hints
 import Bootstrap::Resolve::Resolver
@@ -197,7 +199,9 @@ fun checkIf(conditional: PsIf, r: Resolver, retType: Spec|None): Set<PErr>
   ret checkExpr(conditional.ifCond, r, SBuiltin(conditional.psLine, "bool"))
       |> (errs) => union(errs, boolean())
       |> (errs) => branchChecks(conditional.ifTrue, blockScope(conditional.ifTrue, r), retType, errs)
+      |> (errs) => union(errs, unevaluableLetErrors(conditional.ifTrue, None))
       |> (errs) => branchChecks(conditional.ifFalse, blockScope(conditional.ifFalse, r), retType, errs)
+      |> (errs) => union(errs, unevaluableLetErrors(conditional.ifFalse, None))
 
 
 # ── generate ────────────────────────────────────────────────────────────────
@@ -314,11 +318,7 @@ fun genRet(returned: PsRet, r: Resolver): GBundle
 # Python's bare "T_branch"/"F_branch"/"if_end".
 fun genIf(conditional: PsIf, r: Resolver, expected: Spec|None): GBundle
   fun branch(statements: List<PStmt>, prefix: String): GBundle
-    let scope = localScope(statements, r)
-    let walked = fold(statements, (out = emptyBundle(), next = 0),
-        (acc, statement) => (out = bundleJoin(acc.out,
-            withPrefix(gsStmt(statement, scope, expected), $"{prefix}s{acc.next}")), next = acc.next + 1))
-    ret walked.out
+    ret generateStatements(statements, localScope(statements, r), expected, prefix)
 
   let condition = withPrefix(genExpr(conditional.ifCond, r), "cond")
   let whenTrue = branch(conditional.ifTrue, "T")
@@ -330,3 +330,108 @@ fun genIf(conditional: PsIf, r: Resolver, expected: Spec|None): GBundle
       |> (joined) => bundleJoin(joined, bundleOps(between))
       |> (joined) => bundleJoin(joined, whenTrue)
       |> (joined) => bundleJoin(joined, bundleOp1(OpLabel(Dict(), "if_end")))
+
+
+# ── statement sequences ─────────────────────────────────────────────────────
+# A block's statements, and each branch of an if, bind names for the whole
+# sequence: a let or a nested function is visible to its siblings.
+
+# A scope's statements, in order (generate_statements). A deferred-init
+# ([lazy]/[future]) let's stub is allocated at the scope's entry, so a
+# reference to it from a statement before it — a capture in another deferred
+# let, say — finds the slot already holding a real heap object; at its own
+# place the let only fills the stub. Block-local: a deferred-init let inside
+# an `if` branch is allocated only when that branch runs.
+fun generateStatements(statements: List<PStmt>, r: Resolver, expected: Spec|None, prefix: String): GBundle
+  fun deferred(st: PStmt): Bool
+    ret match(st)
+      (l: PsLet) => isDeferredInit(l) && isSome(l.lType)
+      (o: PStmt) => false
+
+  fun each(gen: (:PStmt, :Int): GBundle): GBundle
+    ret fold(statements, (i = 0, acc = emptyBundle()),
+        (st, x) => (i = st.i + 1, acc = bundleJoin(st.acc, gen(x, st.i)))).acc
+
+  fun alloc(st: PStmt, i: Int): GBundle
+    ret deferred(st) ? withPrefix(genLazyAlloc(st, r), $"alloc_{prefix}s{i}") : emptyBundle()
+
+  fun statement(st: PStmt, i: Int): GBundle
+    ret (deferred(st) ? genLazyPopulate(st, r) : gsStmt(st, r, expected)) |> (b) => withPrefix(b, $"{prefix}s{i}")
+
+  ret bundleJoin(each(alloc), each(statement))
+
+# A let whose value needs itself on every evaluation can never produce one
+# (unevaluable_let_errors): `let a = a + 1`, or `let a = b` beside `let b = a`.
+# Only reads that happen on every path count (namesAlwaysRead): one inside a
+# lambda, a branch or a match arm may never run, and a cycle through it is
+# promoted to [lazy] by the let-order pass and may well work.
+#
+# Like an ambiguous name, such a let is an error only where it is read: a cycle
+# that nothing outside it reads is never evaluated. Each read from outside the
+# cycle — a sibling statement, a nested scope, the block's value — is reported.
+fun unevaluableLetErrors(statements: List<PStmt>, value: PExpr|None): Set<PErr>
+  let indexed = fold(statements, (i = 0, out = List<(i: Int, st: PStmt)>()),
+      (acc, st) => (i = acc.i + 1, out = append(acc.out, (i = acc.i, st = st)))).out
+
+  fun boundNames(st: PStmt): Set<String>
+    fun leafName(acc: Set<String>, leaf: PStmt): Set<String>
+      ret match(leaf)
+        (l: PsLet) => add(acc, l.lName)
+        () => acc
+    ret match(st)
+      (:PsLet) => fold(flattenParams(st), Set<String>(), leafName)
+      (:PsDestructure) => fold(flattenParams(st), Set<String>(), leafName)
+      () => Set<String>()
+
+  let names = fold(indexed, Dict<String, Int>(),
+      (acc, entry) => fold(boundNames(entry.st), acc, (inner, name) => put(inner, name, entry.i)))
+  if isEmpty(names)
+    ret noErrs()
+
+  fun reads(st: PStmt): Set<String>
+    ret match(st)
+      (:PsLet) => namesAlwaysRead(st)
+      (:PsDestructure) => namesAlwaysRead(st)
+      () => Set<String>()
+
+  # What each statement's value always reads, by the index of the statement
+  # binding it: the edges of the cycle search, and its self-loops.
+  fun neededBy(entry: (i: Int, st: PStmt)): (i: Int, needs: Set<Int>)
+    fun binding(found: Set<Int>, name: String): Set<Int>
+      ret match(get(names, name))
+        (v: Int) => add(found, v)
+        () => found
+    ret (i = entry.i, needs = fold(reads(entry.st), Set<Int>(), binding))
+
+  let needed = map(indexed, neededBy)
+  let edges = fold(needed, Dict<String, List<String>>(),
+      (acc, entry) => put(acc, $"{entry.i}", map(sort(entry.needs), (i) => $"{i}")))
+  let selfLoops = Set(map(filter(needed, (entry) => contains(entry.needs, entry.i)), (entry) => $"{entry.i}"))
+
+  fun cyclic(scc: List<String>): Bool
+    ret !exactly(scc, 1) || any(scc, (k) => contains(selfLoops, k))
+
+  fun errorsOf(scc: List<String>): Set<PErr>
+    let members = Set(scc)
+    let cycleNames = filter(indexed, (entry) => contains(members, $"{entry.i}"))
+        |> (inside) => fold(inside, Set<String>(), (acc, entry) => fold(boundNames(entry.st), acc, add))
+    let written = sort(map(cycleNames, bareOfUnique))
+    let readers = filter(indexed, (entry) => !contains(members, $"{entry.i}"))
+        |> (outside) => map(outside, (entry) => entry.st)
+    let inValue = match(value)
+      (x: PExpr) => nameReferences(x, cycleNames)
+      () => List<PeName>()
+
+    fun reported(errs: Set<PErr>, ref: PeName): Set<PErr>
+      let others = filter(written, (w) => w != bareOfUnique(ref.refName))
+      let quoted = map(others, (w) => $"'{w}'")
+      let through = isEmpty(others) ? "" : $", through {join(quoted, ", ")}"
+      ret add(errs,
+          PErr(ref.peLine, $"'{bareOfUnique(ref.refName)}' can never be evaluated: its value needs itself{through}"))
+
+    ret fold(readers, inValue, (refs, reader) => concat(refs, nameReferences(reader, cycleNames)))
+        |> (refs) => fold(refs, noErrs(), reported)
+
+  ret stronglyConnectedComponents(map(indexed, (entry) => $"{entry.i}"), edges)
+      |> (sccs) => filter(sccs, cyclic)
+      |> (sccs) => fold(sccs, noErrs(), (errs, scc) => union(errs, errorsOf(scc)))

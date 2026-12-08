@@ -25,11 +25,12 @@ The pass runs after compile() has uniquified local names, so a single
 string-equality match on `name` is enough to identify references — no
 need to thread scope information.
 
-Block-local stub allocation hoisting in `BlockExpression.generate` lets
-two `[lazy]` lets in the same block forward-reference each other.
-Forward references from a `[lazy]` body to a *non-lazy* let declared
-later in the same block remain broken — `check_lazy_forward_refs`
-turns that into a compile error rather than a runtime crash.
+Stub allocation at the scope's entry (`generate_statements`) lets two
+`[lazy]` lets in the same scope reference each other. The let-order pass,
+which runs first, has already put each scope's lets in an order that
+evaluates a let before anything that needs its value, and promoted the
+lets on a cycle to `[lazy]` — so a promoted let is lowered here like any
+other.
 """
 from __future__ import annotations
 
@@ -41,7 +42,6 @@ import pyast.expression as e
 import pyast.statement as s
 import pyast.resolver as g
 import pyast.typespec as t
-from parsing.parselib import Error
 
 
 def _make_empty_lambda_params(line_ref) -> s.DestructureStatement:
@@ -55,63 +55,6 @@ def _make_empty_lambda_params(line_ref) -> s.DestructureStatement:
         declared_type= t.TupleSpec(line_ref, []),
         targets      = [],
     )
-
-
-def check_lazy_forward_refs(statements: list[s.Statement]) -> list[Error]:
-    """Detect `[lazy]` bodies that forward-reference a non-lazy let in
-    the same block.  Such cases can't be made to work via stub-allocation
-    hoisting (only `[lazy]` lets are hoisted; a non-lazy let's slot is
-    written by its RHS evaluation in textual order), so the closure
-    constructed at the lazy let's textual position captures an
-    uninitialised value and the program crashes at force.  Turn it into
-    a compile error with an actionable message instead.
-
-    Cross-block forward refs are *not* errors — an inner block's
-    `[lazy]` body referencing an outer non-lazy let works as expected
-    (the outer let was already initialised before the inner block
-    entered)."""
-    errors: list[Error] = []
-
-    def _check_block(stmts: list[s.Statement]) -> None:
-        decl_at: dict[str, tuple[int, bool]] = {}
-        for i, stmt in enumerate(stmts):
-            if isinstance(stmt, s.LetStatement):
-                for sub in stmt.flatten():
-                    decl_at[sub.name] = (i, sub.is_deferred_init())
-
-        for i, stmt in enumerate(stmts):
-            if (isinstance(stmt, s.LetStatement)
-                    and stmt.is_deferred_init()
-                    and stmt.default_value is not None):
-                seen: set[str] = set()
-                def _check_ref(_resolver: g.Resolver, thing: Any) -> Any:
-                    if isinstance(thing, e.NamedExpression):
-                        info = decl_at.get(thing.name)
-                        if info is not None and thing.name not in seen:
-                            decl_idx, decl_is_lazy = info
-                            if decl_idx > i and not decl_is_lazy:
-                                seen.add(thing.name)
-                                errors.append(Error(
-                                    stmt.line_ref,
-                                    f"[lazy] let '{stmt.name}' forward-references "
-                                    f"non-lazy let '{thing.name}'. "
-                                    f"Mark '{thing.name}' as [lazy], or move its "
-                                    f"declaration before '{stmt.name}'."))
-                    return rw.UNCHANGED
-                stmt.default_value.search_and_replace(g.ResolverRoot([]), _check_ref)
-
-    def _walk(_resolver: g.Resolver, node: Any) -> Any:
-        if isinstance(node, e.BlockExpression):
-            _check_block(node.statements)
-        return rw.UNCHANGED
-
-    # ONE resolver for the whole walk: it indexes the entire statement list, so
-    # rebuilding it per statement re-indexed the whole program n times — O(n^2),
-    # and the dominant cost of compiling anything large.
-    resolver = g.ResolverRoot(statements)
-    for stmt in statements:
-        stmt.search_and_replace(resolver, _walk)
-    return errors
 
 
 def _is_literal_init(stmt: s.LetStatement, resolver: g.Resolver) -> bool:

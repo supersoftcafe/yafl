@@ -362,15 +362,35 @@ fun main(): System::Int
         # Every function body has at least one exit hook.
         self.assertGreaterEqual(c_code.count("yafl_prof_leave();"), n)
 
+    # Self-contained (its own System), so the off-guard compiles a few
+    # functions rather than the whole standard library three times over.
+    _STANDALONE = """\
+namespace System
+typealias Int : __builtin_type__<bigint>
+fun `+`(left: System::Int, right: System::Int): System::Int
+  ret __builtin_op__<bigint>("integer_add", left, right)
+
+namespace T
+import System
+
+fun twice(x: System::Int): System::Int
+  ret x + x
+
+fun main(): System::Int
+  ret twice(0)
+"""
+
     def test_off_is_byte_identical_and_clean(self):
-        args = ([c.Input(self._SMALL, "t.yafl")],)
-        kwargs = dict(use_stdlib=True, just_testing=False)
+        args = ([c.Input(self._STANDALONE, "t.yafl")],)
+        kwargs = dict(use_stdlib=False, just_testing=False)
         default = c.compile(*args, **kwargs)
         explicit_off = c.compile(*args, **kwargs, profile=False)
         self.assertEqual(default, explicit_off,
                          "profile=False must be byte-identical to the default")
         self.assertNotIn("yafl_prof", default,
                          "unprofiled output must not reference the profiler")
+        # Not vacuous: the same program profiled does reference it.
+        self.assertIn("yafl_prof", c.compile(*args, **kwargs, profile=True))
 
 
 class TestInstrumentProfileOpRewrite(TestCase):

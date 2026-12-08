@@ -28,6 +28,7 @@ import lowering.field_names
 import lowering.generics
 import lowering.ast_inline
 import lowering.integers
+import lowering.let_order
 import lowering.lower_lazy_lets
 import lowering.strings
 import lowering.hoist_nested
@@ -108,9 +109,7 @@ class TestBootstrapLazy(TestCase):
         statements = lowering.ast_inline.inline_ast(statements, 1)
         statements = lowering.strings.fix_global_strings(statements)
         statements = lowering.integers.fix_global_integers(statements)
-        fwd = lowering.lower_lazy_lets.check_lazy_forward_refs(statements)
-        if fwd:
-            return "".join(f"{e}\n" for e in sorted(set(fwd)))
+        statements = lowering.let_order.order_lets(statements)
         statements = lowering.lower_lazy_lets.lower_lazy_lets(statements)
         return dump(statements)
 
