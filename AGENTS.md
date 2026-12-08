@@ -202,6 +202,9 @@ Each rule below has been asked for in an earlier review. A breach is a finding.
 - Layout follows `docs/style.md` (`yaflc --format-check` must pass).
 
 **Both compilers**
+- A name is made of whole words a reader can say: `destructure`, `statement`, `line`, never `d`, `st`, `stmt`, `lr`,
+  `acc`. A helper takes no letter prefix (`destructureSlotType`, not `dSlotType`), and no word loses its vowels
+  (`rewriteStatements`, not `rwStmts`). Locals and lambda parameters included.
 - A helper used by one function is nested inside it; a top-level `_name` is for a helper with several callers.
 - Each pipeline stage has its own lowering file with a single entry point.
 - A walker over the AST or the IR handles every variant. A catch-all arm silently skips a variant added later.
