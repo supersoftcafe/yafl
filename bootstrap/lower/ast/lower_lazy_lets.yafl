@@ -43,7 +43,7 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
     ret match(statement)
       (variable: PsLet(lDefault = :PExpr, lType = :Spec)) if !isDeferredInit(variable) && !isLiteralInit(variable) =>
           with variable(lAttrs = prepend(deferring, variable.lAttrs))
-      (destructure: PsDestructure(dDefault = :PExpr, dType = :Spec)) if !isDeferredInit(asLet(destructure))
+      (destructure: PsDestructure(dDefault = :PExpr, dType = :Spec)) if !dIsDeferredInit(destructure)
           && !isLiteralInit(asLet(destructure)) => with destructure(dAttrs = prepend(deferring, destructure.dAttrs))
       () => statement
 
@@ -90,15 +90,15 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
 # (_split_deferred_destructures): one holding the whole value, which keeps the
 # destructure's own [lazy] or [future], and a [lazy] let per name reading its
 # field from it. Forcing any name forces the value once; a [future] value still
-# starts at bind time. The holder takes the destructure's slot type — as
-# declared, or else the targets' tuple — and a target that declares no type of
-# its own takes its entry's. The holder is named after the names it binds,
-# which are unique: compile made each local name unique, and the inliner
-# renames the copies it makes.
+# starts at bind time. The holder takes the destructure's slot type (dSlotType,
+# the one its codegen sizes), and a target that declares no type of its own
+# takes its entry's. The holder is named after the names it binds, which are
+# unique: compile made each local name unique, and the inliner renames the
+# copies it makes.
 fun _splitDeferredDestructures(statements: List<PStmt>): List<PStmt>
   fun deferred(st: PStmt): Bool
     ret match(st)
-      (d: PsDestructure) => hasAttr(d.dAttrs, "lazy") || hasAttr(d.dAttrs, "future")
+      (d: PsDestructure) => dIsDeferredInit(d)
       () => false
 
   fun split(st: PStmt): List<PStmt>
@@ -108,10 +108,10 @@ fun _splitDeferredDestructures(statements: List<PStmt>): List<PStmt>
 
   fun destructured(d: PsDestructure): List<PStmt>
     let line = d.psLine
-    let slot = match(d.dType)
-      (declared: STuple) => declared
-      () => dPureTupleType(d)
-    let entries = pushAll(Array<SEntry>(), slot.stEntries)
+    let slot = dSlotType(d)
+    let entries = match(slot)
+      (tuple: STuple) => pushAll(Array<SEntry>(), tuple.stEntries)
+      () => Array<SEntry>() # unreachable: a converged destructure's slot is a tuple
     let holder = flattenParams(d)
         |> (leaves) => map(leaves, (leaf) => match(leaf)
           (l: PsLet) => l.lName

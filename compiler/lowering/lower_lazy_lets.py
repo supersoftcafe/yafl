@@ -40,6 +40,7 @@ from __future__ import annotations
 import dataclasses
 import pyast.rewrite as rw
 from typing import Any, Callable
+from langtools import checked_cast
 
 import pyast.expression as e
 import pyast.statement as s
@@ -94,17 +95,19 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
     holding the whole value, which keeps the destructure's own `[lazy]` or
     `[future]`, and a `[lazy]` let per name reading its field from it. Forcing
     any name forces the value once; a `[future]` value still starts at bind
-    time. The holder takes the destructure's slot type — as declared, or
-    else the targets' tuple — and a target that declares no type of its own
-    takes its entry's. The holder is named after the names it binds, which are unique:
-    compile() made each local name unique, and the inliner renames the copies
-    it makes."""
+    time. The holder takes the destructure's slot type (the one its codegen
+    sizes), and a target that declares no type of its own takes its entry's.
+    The holder is named after the names it binds, which are unique: compile()
+    made each local name unique, and the inliner renames the copies it makes."""
+    def deferred(stmt: s.Statement) -> bool:
+        return isinstance(stmt, s.DestructureStatement) and stmt.is_deferred_init()
+
     def split(stmt: s.Statement) -> list[s.Statement]:
-        if not (isinstance(stmt, s.DestructureStatement) and stmt.is_deferred_init()):
+        if not deferred(stmt):
             return [stmt]
         lr = stmt.line_ref
-        slot = stmt.declared_type if isinstance(stmt.declared_type, t.TupleSpec) else stmt.get_type()
-        entries = slot.entries
+        slot = stmt.slot_type()
+        entries = checked_cast(t.TupleSpec, slot).entries
         holder = s.LetStatement(lr, "$destructure$" + "$".join(let.name for let in stmt.flatten()), stmt.imports,
                                 dict(stmt.attributes), (), stmt.default_value, slot)
         fields = [dataclasses.replace(target, attributes={**target.attributes, "lazy": None},
@@ -116,7 +119,7 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
         return [holder] + [part for field in fields for part in split(field)]
 
     def split_all(stmts: list[s.Statement]) -> list[s.Statement] | None:
-        if not any(isinstance(stmt, s.DestructureStatement) and stmt.is_deferred_init() for stmt in stmts):
+        if not any(deferred(stmt) for stmt in stmts):
             return None
         return [part for stmt in stmts for part in split(stmt)]
 

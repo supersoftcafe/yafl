@@ -54,10 +54,11 @@ class LetStatement(DataStatement):
     def get_type(self) -> t.TypeSpec|None:
         return self.declared_type
 
-    def _rhs_expected(self) -> t.TypeSpec|None:
-        """The type the RHS flows into — what its nodes converge toward and box
-        themselves against. A plain let: the declared (or inferred) type. A
-        destructure overrides this: its sink is the TARGETS' tuple type."""
+    def slot_type(self) -> t.TypeSpec|None:
+        """The type of the slot the let fills: what its RHS converges toward and
+        boxes itself against, and what codegen sizes. A plain let: the declared
+        (or inferred) type. A destructure overrides this: its slot is the
+        TARGETS' tuple type."""
         return self.declared_type
 
     def is_deferred_init(self) -> bool:
@@ -104,7 +105,7 @@ class LetStatement(DataStatement):
         # (see compiler.__stmt_scope_resolver), so do NOT re-wrap here — that
         # would shadow each placeholder and make references ambiguous.
         trts, trts_glb = u.flatten_lists(tp.compile(resolver) for tp in self.trait_params)
-        dv, dv_glb, hints = self.default_value.compile(resolver, self._rhs_expected()) if self.default_value else (None, [], {})
+        dv, dv_glb, hints = self.default_value.compile(resolver, self.slot_type()) if self.default_value else (None, [], {})
         dt, dt_glb = self.declared_type.compile(resolver) if self.declared_type else (None, [])
         # A DECLARED type is fixed (refine only fills its holes); an UNTYPED let
         # converges on the RHS and must be free to widen as a match/branch RHS
@@ -483,14 +484,10 @@ class DestructureStatement(LetStatement):
         return reduce(lambda a, b: a + b, bundles) if bundles else g.OperationBundle()
 
     def generate(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> g.OperationBundle:
-        # The slot is the TARGETS' tuple type, not the RHS's own: an annotated
-        # target may be WIDER than its entry — `(s: String|None, n) = (None, 7)`,
-        # the shape a `|>`-lambda beta-block binds. The widening itself is an
-        # explicit ConvertExpression inserted by lowering/boxing.py (generate never
-        # coerces); this only sizes the slot to match.
-        slot_type: t.TypeSpec | None = self.get_type()
-        if any(entry.type is None for entry in slot_type.entries):
-            slot_type = self.declared_type
+        # The widening into the slot is an explicit ConvertExpression inserted
+        # by lowering/boxing.py (generate never coerces); this only sizes the
+        # slot to match.
+        slot_type = self.slot_type()
         expr_bundle = self.default_value.generate_to(resolver, slot_type).with_prefix("expr")
         sv = cg_p.StackVar(slot_type.generate(resolver), self.name)
         init_bundle = g.OperationBundle(
@@ -507,12 +504,13 @@ class DestructureStatement(LetStatement):
         x: DestructureStatement = checked_cast(DestructureStatement, super().add_namespace(path))
         return dataclasses.replace(x, targets=[l.add_namespace(path) for l in self.targets])
 
-    def _rhs_expected(self) -> t.TypeSpec|None:
-        # The RHS flows into the TARGETS' tuple type, which may be wider than
-        # the value (`(s: String|None, n) = (None, 7)`, the shape a |>-lambda
-        # binds) — each RHS node boxes itself toward it. Only once every target
-        # is typed: while a target still infers, the parent type is being
-        # derived FROM the RHS and must not be fed back as its expected.
+    def slot_type(self) -> t.TypeSpec|None:
+        # The TARGETS' tuple type, not the RHS's own: an annotated target may be
+        # WIDER than its entry (`(s: String|None, n) = (None, 7)`, the shape a
+        # |>-lambda binds) — each RHS node boxes itself toward it. Only once
+        # every target is typed: while a target still infers, the parent type
+        # is being derived FROM the RHS and must not be fed back as its
+        # expected, so the declared type stands in.
         slot = self.get_type()
         if any(entry.type is None for entry in slot.entries):
             return self.declared_type
