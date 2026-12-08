@@ -82,3 +82,89 @@ fun program(): System::Int
 
 fun [test("Forcing a `[lazy]` let returns the closure's value")] check(): None|TestFailure
     ret assertEqInt(program(), 42, "program()")
+
+
+namespace CompilerTests::LazyLets::LazyDestructure
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let [lazy] (a, b): (:Int, :Int) = (n, 1)
+  ret a + b
+
+fun program(): Int
+  ret live(0) * 10 + live(4)
+
+fun [test("a [lazy] destructure (#200)")] check(): None|TestFailure
+  ret assertEqInt(program(), 15, "program()")
+
+
+namespace CompilerTests::LazyLets::LazyDestructureRunsOnceWhenRead
+
+import System
+import System::Test
+
+fun pair(n: Int): (:Int, :Int)
+  print("computed\n")
+  ret (n, n + 1)
+
+fun program(): Int
+  let [lazy] (a, b) = pair(4)
+  print("before\n")
+  ret a + b + a
+
+fun [test("a [lazy] destructure runs once, when first read", stdout = "before\ncomputed\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 13, "program()")
+
+
+namespace CompilerTests::LazyLets::LazyNestedDestructure
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let [lazy] ((a, b), c) = ((n, n * 2), 3)
+  ret a + b + c
+
+fun program(): Int
+  ret live(5)
+
+fun [test("a nested [lazy] destructure")] check(): None|TestFailure
+  ret assertEqInt(program(), 18, "program()")
+
+
+namespace CompilerTests::LazyLets::LazyDestructureInABranch
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  if n > 0
+    let [lazy] (a, _): (:Int, :Int) = (n * 3, 0)
+    ret a
+  ret 0
+
+fun program(): Int
+  ret live(2)
+
+fun [test("a [lazy] destructure inside an `if` branch, discarding a field")] check(): None|TestFailure
+  ret assertEqInt(program(), 6, "program()")
+
+
+namespace CompilerTests::LazyLets::LazyDestructureWiderTarget
+
+import System
+import System::Test
+
+fun live(n: Int): Int
+  let [lazy] (s: String|None, k) = (None, n)
+  ret match(s)
+    (text: String) => 0
+    () => k
+
+fun program(): Int
+  ret live(7)
+
+fun [test("a [lazy] destructure whose annotated name is wider than its field")] check(): None|TestFailure
+  ret assertEqInt(program(), 7, "program()")

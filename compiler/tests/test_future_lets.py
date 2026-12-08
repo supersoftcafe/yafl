@@ -77,15 +77,6 @@ fun main(): System::Int
         with self.assertRaises(AssertionError):
             compile_and_run_stdlib(src)
 
-    def test_destructure_future_is_an_error(self):
-        src = _HDR + """\
-fun main(): System::Int
-  let [future] (a, b) = (1, 2)
-  ret a + b
-"""
-        with self.assertRaises(AssertionError):
-            compile_and_run_stdlib(src)
-
     def test_lazy_future_conflict_is_an_error(self):
         src = _HDR + """\
 fun main(): System::Int

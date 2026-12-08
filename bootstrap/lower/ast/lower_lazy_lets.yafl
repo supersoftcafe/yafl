@@ -1,12 +1,14 @@
 # lowering/lower_lazy_lets.py: deferred-init ([lazy]/[future]) let lowering.
 # Auto-promotes every non-static top-level let to [lazy]; wraps each deferred
 # initialiser in a `() => value` thunk; rewrites every reference into a
-# PeLazy at the same source location.
+# PeLazy at the same source location. A deferred destructure is first split
+# into simple deferred lets, one slot per name (_splitDeferredDestructures).
 namespace Bootstrap::Lower::Ast::LowerLazyLets
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
@@ -26,13 +28,23 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
   fun isLiteralInit(variable: PsLet): Bool
     ret staticGlobalPlan(variable, resolver, List()) is List<CgGlobal>
 
-  # Every top-level let whose initialiser cannot be a direct C static becomes
-  # [lazy], so it runs through the lazy-thunk framework. Attributes are asked
-  # only whether they are present, so order is free.
+  # A destructure is a let (Python's DestructureStatement extends
+  # LetStatement): its name, value and slot type, planned like any other.
+  fun asLet(destructure: PsDestructure): PsLet
+    ret PsLet(destructure.psLine, destructure.dName, destructure.dAttrs, List(), destructure.dType,
+        destructure.dDefault, "", List(), inventedAt(destructure.psLine), false, None)
+
+  # Every top-level let — a destructure too — whose initialiser cannot be a
+  # direct C static becomes [lazy], so it runs through the lazy-thunk
+  # framework. Attributes are asked only whether they are present, so order is
+  # free.
   fun promoted(statement: PStmt): PStmt
+    let deferring = PAttr("lazy", None)
     ret match(statement)
       (variable: PsLet(lDefault = :PExpr, lType = :Spec)) if !isDeferredInit(variable) && !isLiteralInit(variable) =>
-          with variable(lAttrs = prepend(PAttr("lazy", None), variable.lAttrs))
+          with variable(lAttrs = prepend(deferring, variable.lAttrs))
+      (destructure: PsDestructure(dDefault = :PExpr, dType = :Spec)) if !destructureIsDeferredInit(destructure)
+          && !isLiteralInit(asLet(destructure)) => with destructure(dAttrs = prepend(deferring, destructure.dAttrs))
       () => statement
 
   # The declared type of every deferred let, by name: compile has uniquified
@@ -45,7 +57,7 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
   fun unchanged(acc: Dict<String, Spec>, _expression: PExpr): Dict<String, Spec>
     ret acc
 
-  let promotedStatements = map(statements, promoted)
+  let promotedStatements = map(statements, promoted) |> _splitDeferredDestructures
   let lazies = foldStmts(promotedStatements, collected, unchanged, Dict<String, Spec>())
 
   fun reference(expression: PExpr): PExpr|None
@@ -72,3 +84,74 @@ fun lowerLazyLets(statements: List<PStmt>): List<PStmt>
   if isEmpty(lazies)
     ret promotedStatements
   ret rwStmts(promotedStatements, Rw(reference, rwNoSpec, wrapped))
+
+# A deferred value is one slot, so every deferred destructure — in a block, an
+# `if` branch or at top level — becomes simple deferred lets
+# (_split_deferred_destructures): one holding the whole value, which keeps the
+# destructure's own [lazy] or [future], and a [lazy] let per name reading its
+# field from it. Forcing any name forces the value once; a [future] value still
+# starts at bind time. The holder takes the destructure's slot type
+# (destructureSlotType, the one its codegen sizes), and a target that declares no type of its own
+# takes its entry's. The holder is named after the names it binds, which are
+# unique: compile made each local name unique, and the inliner renames the
+# copies it makes.
+fun _splitDeferredDestructures(statements: List<PStmt>): List<PStmt>
+  fun deferred(statement: PStmt): Bool
+    ret match(statement)
+      (destructure: PsDestructure) => destructureIsDeferredInit(destructure)
+      () => false
+
+  fun split(statement: PStmt): List<PStmt>
+    ret match(statement)
+      (destructure: PsDestructure) if deferred(statement) => destructured(destructure)
+      () => listOf(statement)
+
+  fun destructured(destructure: PsDestructure): List<PStmt>
+    let line = destructure.psLine
+    let slot = destructureSlotType(destructure)
+    let entries = match(slot)
+      (tuple: STuple) => pushAll(Array<SEntry>(), tuple.stEntries)
+      () => Array<SEntry>() # unreachable: a converged destructure's slot is a tuple
+    let holder = flattenParams(destructure)
+        |> (leaves) => map(leaves, (leaf) => match(leaf)
+          (binding: PsLet) => binding.lName
+          () => "")
+        |> (names) => $"$destructure${join(names, "$")}"
+    let holding = PsLet(line, holder, destructure.dAttrs, List(), slot, destructure.dDefault, "", List(),
+        inventedAt(line), false, None)
+
+    fun field(target: PStmt, index: Int): List<PStmt>
+      fun read(name: String): PExpr
+        ret PeDot(line, PeName(line, holder, List()), name, index)
+      let deferring = PAttr("lazy", None)
+      ret match(target)
+        (binding: PsLet) => listOf(with binding(lAttrs = append(binding.lAttrs, deferring),
+            lDefault = read(binding.lName), lType = binding.lType ?? entries[index].seType))
+        (inner: PsDestructure) => split(with inner(dAttrs = append(inner.dAttrs, deferring),
+            dDefault = read(inner.dName), dType = inner.dType ?? entries[index].seType))
+        () => listOf(target)
+
+    ret fold(destructure.dTargets, (index = 0, parts = listOf<PStmt>(holding)),
+        (sofar, target) => (index = sofar.index + 1, parts = concat(sofar.parts, field(target, sofar.index)))).parts
+
+  fun splitAll(scope: List<PStmt>): List<PStmt>|None
+    if !any(scope, deferred)
+      ret None
+    ret fold(scope, List<PStmt>(), (parts, statement) => concat(parts, split(statement)))
+
+  fun block(expression: PExpr): PExpr|None
+    ret match(expression)
+      (scope: PeBlock) => match(splitAll(scope.blockStmts))
+        (parts: List<PStmt>) => with scope(blockStmts = parts)
+        () => None
+      () => None
+
+  fun branches(statement: PStmt): PStmt|None
+    ret match(statement)
+      (conditional: PsIf) => match(splitAll(conditional.ifTrue), splitAll(conditional.ifFalse))
+        (:None, :None) => None
+        (whenTrue, whenFalse) => with conditional(ifTrue = whenTrue ?? conditional.ifTrue,
+            ifFalse = whenFalse ?? conditional.ifFalse)
+      () => None
+
+  ret rwStmts(splitAll(statements) ?? statements, Rw(block, rwNoSpec, branches))

@@ -21,6 +21,9 @@ For each such deferred `let [lazy] x: T = expr` (local + global), this pass:
   3. LetStatement.generate (for `[lazy]` lets) allocates a Lazy$<irmangle>
      stub at the let's name, fills `flag = NULL` and `closure = <fun_t>`.
 
+A deferred destructure is first split into simple deferred lets, one slot
+per name (`_split_deferred_destructures`).
+
 The pass runs after compile() has uniquified local names, so a single
 string-equality match on `name` is enough to identify references — no
 need to thread scope information.
@@ -37,6 +40,7 @@ from __future__ import annotations
 import dataclasses
 import pyast.rewrite as rw
 from typing import Any, Callable
+from langtools import checked_cast
 
 import pyast.expression as e
 import pyast.statement as s
@@ -85,6 +89,59 @@ def _promote_non_trivial_globals(statements: list[s.Statement]) -> list[s.Statem
     return out
 
 
+def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statement]:
+    """A deferred value is one slot, so every deferred destructure — in a
+    block, an `if` branch or at top level — becomes simple deferred lets: one
+    holding the whole value, which keeps the destructure's own `[lazy]` or
+    `[future]`, and a `[lazy]` let per name reading its field from it. Forcing
+    any name forces the value once; a `[future]` value still starts at bind
+    time. The holder takes the destructure's slot type (the one its codegen
+    sizes), and a target that declares no type of its own takes its entry's.
+    The holder is named after the names it binds, which are unique: compile()
+    made each local name unique, and the inliner renames the copies it makes."""
+    def deferred(statement: s.Statement) -> bool:
+        return isinstance(statement, s.DestructureStatement) and statement.is_deferred_init()
+
+    def split(statement: s.Statement) -> list[s.Statement]:
+        if not deferred(statement):
+            return [statement]
+        line = statement.line_ref
+        slot = statement.slot_type()
+        entries = checked_cast(t.TupleSpec, slot).entries
+        holder = s.LetStatement(line, "$destructure$" + "$".join(leaf.name for leaf in statement.flatten()),
+                                statement.imports, dict(statement.attributes), (), statement.default_value, slot)
+        fields = [dataclasses.replace(target, attributes={**target.attributes, "lazy": None},
+                                      default_value=e.DotExpression(line, e.NamedExpression(line, holder.name),
+                                                                    target.name, index),
+                                      declared_type=(target.declared_type if target.declared_type is not None
+                                                     else entries[index].type))
+                  for index, target in enumerate(statement.targets)]
+        return [holder] + [part for field in fields for part in split(field)]
+
+    def split_all(scope: list[s.Statement]) -> list[s.Statement] | None:
+        if not any(deferred(statement) for statement in scope):
+            return None
+        return [part for statement in scope for part in split(statement)]
+
+    def visit(_resolver: g.Resolver, thing: Any) -> Any:
+        if isinstance(thing, e.BlockExpression):
+            parts = split_all(thing.statements)
+            return rw.UNCHANGED if parts is None else dataclasses.replace(thing, statements=parts)
+        if isinstance(thing, s.IfStatement):
+            true_block = split_all(thing.true_block)
+            false_block = split_all(thing.false_block)
+            if true_block is None and false_block is None:
+                return rw.UNCHANGED
+            return dataclasses.replace(thing,
+                                       true_block=thing.true_block if true_block is None else true_block,
+                                       false_block=thing.false_block if false_block is None else false_block)
+        return rw.UNCHANGED
+
+    top = split_all(statements) or statements
+    root = g.ResolverRoot(top)
+    return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in top]
+
+
 def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:
     """Rewrite every `[lazy]` let and its reference sites.  Auto-promotes
     non-literal top-level lets to `[lazy]` so all non-trivial globals
@@ -92,7 +149,7 @@ def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:
 
     Returns a new statement list (input is not mutated)."""
 
-    statements = _promote_non_trivial_globals(statements)
+    statements = _split_deferred_destructures(_promote_non_trivial_globals(statements))
 
     # Pass 1 — collect the unique name + declared type of every `[lazy]` let
     # reachable from `statements`.  After compile() local names are

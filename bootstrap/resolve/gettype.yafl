@@ -27,12 +27,14 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 
-# A destructure IS a tuple type, and this is where a parameter's `= literal`
-# default surfaces, into the CallableSpec that every call site sees.
-fun destructureType(destructure: PsDestructure): Spec
+# A destructure IS a tuple type, a nested destructure an entry of its own, and
+# this is where a parameter's `= literal` default surfaces, into the
+# CallableSpec that every call site sees.
+fun destructureType(destructure: PsDestructure): STuple
   fun entry(entries: List<SEntry>, target: PStmt): List<SEntry>
     ret match(target)
       (binding: PsLet) => append(entries, SEntry(binding.lName, binding.lType, binding.lDefault))
+      (inner: PsDestructure) => append(entries, SEntry(inner.dName, destructureType(inner), inner.dDefault))
       () => entries
 
   ret STuple(destructure.psLine, fold(destructure.dTargets, List<SEntry>(), entry))
