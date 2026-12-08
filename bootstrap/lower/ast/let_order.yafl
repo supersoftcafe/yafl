@@ -95,7 +95,7 @@ fun _ordered(written: List<PStmt>): List<PStmt>|None
     if isEmpty(cyclic)
       ret (stmts = stmts, needs = needs, changed = changed)
     let lazier = fold(indices, Array<PStmt>(),
-        (acc, i) => push(acc, contains(cyclic, i) ? _asLazy(stmts[i]) : stmts[i]))
+        (marked, index) => push(marked, contains(cyclic, index) ? _asLazy(stmts[index]) : stmts[index]))
     ret promoted(lazier, true)
 
   let settled = promoted(pushAll(Array<PStmt>(), written), false)
@@ -153,35 +153,35 @@ fun _needs(stmts: Array<PStmt>): Array<List<Int>>
         (v: Int) => append(acc, v)
         () => acc
 
-    let st = stmts[i]
-    let future = match(st)
-      (l: PsLet) => hasAttr(l.lAttrs, "future")
-      (d: PsDestructure) => hasAttr(d.dAttrs, "future")
+    let statement = stmts[i]
+    let future = match(statement)
+      (binding: PsLet) => hasAttr(binding.lAttrs, "future")
+      (destructure: PsDestructure) => hasAttr(destructure.dAttrs, "future")
       () => false
-    if _deferred(st) && !future
+    if _deferred(statement) && !future
       ret Set<Int>()
 
     fun reached(seen: Set<Int>, v: Int): Set<Int>
       ret contains(seen, v) ? seen : fold(fold(reads[v], List<Int>(), binding), add(seen, v), reached)
 
-    let start = _deferred(st) ? reads[i] : now[i]
+    let start = _deferred(statement) ? reads[i] : now[i]
     ret fold(fold(start, List<Int>(), binding), Set<Int>(), reached)
         |> (seen) => filter(seen, (v) => v != i && _deferred(stmts[v]))
 
   ret fold(indices, Array<List<Int>>(), (acc, i) => push(acc, sort(union(building(i), running(i)))))
 
-fun _deferred(st: PStmt): Bool
-  ret match(st)
-    (l: PsLet) => isDeferredInit(l)
-    (d: PsDestructure) => dIsDeferredInit(d)
+fun _deferred(statement: PStmt): Bool
+  ret match(statement)
+    (binding: PsLet) => isDeferredInit(binding)
+    (destructure: PsDestructure) => destructureIsDeferredInit(destructure)
     () => false
 
 # The statement marked [lazy], the attribute the [lazy] lowering acts on (a
 # destructure is split there into one deferred slot per name).
-fun _asLazy(st: PStmt): PStmt
-  if _deferred(st)
-    ret st
-  ret match(st)
-    (l: PsLet) => with l(lAttrs = append(l.lAttrs, PAttr("lazy", None)))
-    (d: PsDestructure) => with d(dAttrs = append(d.dAttrs, PAttr("lazy", None)))
-    () => st
+fun _asLazy(statement: PStmt): PStmt
+  if _deferred(statement)
+    ret statement
+  ret match(statement)
+    (binding: PsLet) => with binding(lAttrs = append(binding.lAttrs, PAttr("lazy", None)))
+    (destructure: PsDestructure) => with destructure(dAttrs = append(destructure.dAttrs, PAttr("lazy", None)))
+    () => statement

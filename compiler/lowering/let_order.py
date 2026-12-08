@@ -93,7 +93,7 @@ def _ordered(stmts: list[s.Statement]) -> list[s.Statement] | None:
                   for i in scc if not _deferred(stmts[int(i)])}
         if not cyclic:
             break
-        stmts = [_as_lazy(stmt) if i in cyclic else stmt for i, stmt in enumerate(stmts)]
+        stmts = [_as_lazy(statement) if index in cyclic else statement for index, statement in enumerate(stmts)]
         promoted = True
 
     order: list[int] = []
@@ -158,13 +158,13 @@ def _needs(stmts: list[s.Statement]) -> list[list[int]]:
     return [sorted(building(i) | running(i)) for i in range(len(stmts))]
 
 
-def _deferred(stmt: s.Statement) -> bool:
-    return isinstance(stmt, s.LetStatement) and stmt.is_deferred_init()
+def _deferred(statement: s.Statement) -> bool:
+    return isinstance(statement, s.LetStatement) and statement.is_deferred_init()
 
 
-def _as_lazy(stmt: s.Statement) -> s.Statement:
-    """`stmt` marked `[lazy]`, the attribute the `[lazy]` lowering acts on (a
-    destructure is split there into one deferred slot per name)."""
-    if not isinstance(stmt, s.LetStatement) or stmt.is_deferred_init():
-        return stmt
-    return dataclasses.replace(stmt, attributes={**stmt.attributes, "lazy": None})
+def _as_lazy(statement: s.Statement) -> s.Statement:
+    """The statement marked `[lazy]`, the attribute the `[lazy]` lowering acts
+    on (a destructure is split there into one deferred slot per name)."""
+    if not isinstance(statement, s.LetStatement) or statement.is_deferred_init():
+        return statement
+    return dataclasses.replace(statement, attributes={**statement.attributes, "lazy": None})

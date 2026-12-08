@@ -99,34 +99,34 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
     sizes), and a target that declares no type of its own takes its entry's.
     The holder is named after the names it binds, which are unique: compile()
     made each local name unique, and the inliner renames the copies it makes."""
-    def deferred(stmt: s.Statement) -> bool:
-        return isinstance(stmt, s.DestructureStatement) and stmt.is_deferred_init()
+    def deferred(statement: s.Statement) -> bool:
+        return isinstance(statement, s.DestructureStatement) and statement.is_deferred_init()
 
-    def split(stmt: s.Statement) -> list[s.Statement]:
-        if not deferred(stmt):
-            return [stmt]
-        lr = stmt.line_ref
-        slot = stmt.slot_type()
+    def split(statement: s.Statement) -> list[s.Statement]:
+        if not deferred(statement):
+            return [statement]
+        line = statement.line_ref
+        slot = statement.slot_type()
         entries = checked_cast(t.TupleSpec, slot).entries
-        holder = s.LetStatement(lr, "$destructure$" + "$".join(let.name for let in stmt.flatten()), stmt.imports,
-                                dict(stmt.attributes), (), stmt.default_value, slot)
+        holder = s.LetStatement(line, "$destructure$" + "$".join(leaf.name for leaf in statement.flatten()),
+                                statement.imports, dict(statement.attributes), (), statement.default_value, slot)
         fields = [dataclasses.replace(target, attributes={**target.attributes, "lazy": None},
-                                      default_value=e.DotExpression(lr, e.NamedExpression(lr, holder.name),
+                                      default_value=e.DotExpression(line, e.NamedExpression(line, holder.name),
                                                                     target.name, index),
                                       declared_type=(target.declared_type if target.declared_type is not None
                                                      else entries[index].type))
-                  for index, target in enumerate(stmt.targets)]
+                  for index, target in enumerate(statement.targets)]
         return [holder] + [part for field in fields for part in split(field)]
 
-    def split_all(stmts: list[s.Statement]) -> list[s.Statement] | None:
-        if not any(deferred(stmt) for stmt in stmts):
+    def split_all(scope: list[s.Statement]) -> list[s.Statement] | None:
+        if not any(deferred(statement) for statement in scope):
             return None
-        return [part for stmt in stmts for part in split(stmt)]
+        return [part for statement in scope for part in split(statement)]
 
     def visit(_resolver: g.Resolver, thing: Any) -> Any:
         if isinstance(thing, e.BlockExpression):
-            statements = split_all(thing.statements)
-            return rw.UNCHANGED if statements is None else dataclasses.replace(thing, statements=statements)
+            parts = split_all(thing.statements)
+            return rw.UNCHANGED if parts is None else dataclasses.replace(thing, statements=parts)
         if isinstance(thing, s.IfStatement):
             true_block = split_all(thing.true_block)
             false_block = split_all(thing.false_block)
@@ -139,7 +139,7 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
 
     top = split_all(statements) or statements
     root = g.ResolverRoot(top)
-    return [rw.resolved(stmt.search_and_replace(root, visit), stmt) for stmt in top]
+    return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in top]
 
 
 def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:

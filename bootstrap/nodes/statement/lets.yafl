@@ -66,10 +66,10 @@ fun compileDestructure(destructure: PsDestructure, r: Resolver): StmtOut
   # TARGETS' tuple type (_rhs_expected override), and an untyped destructure
   # converges on the RHS like any let (refine when declared, refine-widening
   # when inferred).
-  let init = compileExprOpt(destructure.dDefault, r, dSlotType(destructure))
+  let init = compileExprOpt(destructure.dDefault, r, destructureSlotType(destructure))
   let ty = compileSpecOpt(destructure.dType, r)
   let declaredType = specOf(ty)
-  let declared = dHasDeclaredType(destructure)
+  let declared = destructureHasDeclaredType(destructure)
   # An initialiser that cannot say all it will yet is not stored (compileLet).
   let settled = match(init)
     (compiled: ExprOut) => !isUnsettled(compiled.eoHints)
@@ -82,8 +82,9 @@ fun compileDestructure(destructure: PsDestructure, r: Resolver): StmtOut
     ret match(target)
       (binding: PsLet) => with binding(lType = inferType(binding.lType, entry.seType, hasDeclaredType(binding), r),
           lTypeInferred = hasDeclaredType(binding) ? binding.lTypeInferred : true)
-      (inner: PsDestructure) => with inner(dType = inferType(inner.dType, entry.seType, dHasDeclaredType(inner), r),
-          dTypeInferred = dHasDeclaredType(inner) ? inner.dTypeInferred : true)
+      (inner: PsDestructure) => with inner(dType = inferType(inner.dType, entry.seType,
+          destructureHasDeclaredType(inner), r),
+          dTypeInferred = destructureHasDeclaredType(inner) ? inner.dTypeInferred : true)
       () => target
 
   # THEN propagate the parent tuple's entry types onto the RAW targets, and only
@@ -199,7 +200,7 @@ fun isDeferredInit(variable: PsLet): Bool
   ret hasAttr(variable.lAttrs, "lazy") || hasAttr(variable.lAttrs, "future")
 
 # isDeferredInit for a destructure (Python's DestructureStatement inherits it).
-fun dIsDeferredInit(destructure: PsDestructure): Bool
+fun destructureIsDeferredInit(destructure: PsDestructure): Bool
   ret hasAttr(destructure.dAttrs, "lazy") || hasAttr(destructure.dAttrs, "future")
 
 # `[lazy]` lets are handled out-of-band by generateStatements' two-phase emission; any
@@ -217,7 +218,7 @@ fun genLet(binding: PsLet, r: Resolver): GBundle
 # The widening into the slot was inserted at compile (generate never coerces);
 # this only sizes the slot to match.
 fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
-  let slot = dSlotType(destructure)
+  let slot = destructureSlotType(destructure)
   let value = withPrefix(_genExprToOpt(destructure.dDefault, r, slot), "expr")
   let variable = RpStackVar(specGenerateOpt(slot, r), destructure.dName)
   let initial = GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(),
@@ -465,7 +466,7 @@ fun futureRunnerName(t: CgType): String
 # every target is typed: while a target still infers, the parent type is being
 # derived FROM the RHS and must not be fed back as its expected, so the
 # declared type stands in.
-fun dSlotType(destructure: PsDestructure): Spec|None
+fun destructureSlotType(destructure: PsDestructure): Spec|None
   let targets = destructureType(destructure)
   ret any(targets.stEntries, (entry) => entry.seType is None) ? destructure.dType : targets
 
