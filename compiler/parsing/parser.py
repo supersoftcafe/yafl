@@ -1578,6 +1578,30 @@ __parse_statement_any = p.block(
 
 
 __parse = p.many(p.block(__parse_statement), skip=p.block(p.imm(None)))
+
+
+def __split_top_level_destructure(statement: s.Statement) -> list[s.Statement]:
+    """A top-level destructure becomes plain global lets, so the global index
+    finds each name it binds: a holder for the whole value, keeping the
+    destructure's attributes and declared type, then a let per name reading
+    its field from the holder by position. A `[lazy]` or `[future]` holder
+    makes each name `[lazy]`, as lower_lazy_lets does for a destructure in a
+    block; a nested target splits again. The holder is named after the names
+    it binds, which no other statement in the namespace may bind."""
+    if not isinstance(statement, s.DestructureStatement):
+        return [statement]
+    line = statement.line_ref
+    name = "$destructure$" + "$".join(g.bare_name(leaf.name) for leaf in statement.flatten())
+    holder = s.LetStatement(line, f"{name}@{line.hash6()}", statement.imports, dict(statement.attributes), (),
+                            statement.default_value, statement.declared_type)
+    deferring = {"lazy": None} if statement.is_deferred_init() else {}
+    fields = [dataclasses.replace(target, attributes={**target.attributes, **deferring},
+                                  default_value=e.DotExpression(line, e.NamedExpression(line, name),
+                                                                target.name, index))
+              for index, target in enumerate(statement.targets)]
+    return [holder] + [part for field in fields for part in __split_top_level_destructure(field)]
+
+
 def parse(tokens: list[p.Token]) -> p.Result[list[s.Statement]]:
     result = __parse(tokens)
 
@@ -1609,7 +1633,7 @@ def parse(tokens: list[p.Token]) -> p.Result[list[s.Statement]]:
     block = 0
     import_group = block_groups[0]
 
-    for statement in result.value:
+    for statement in (part for whole in result.value for part in __split_top_level_destructure(whole)):
         match statement:
             case s.ImportStatement(): # Discard as it was processed earlier
                 pass

@@ -28,7 +28,7 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
   fun isLiteralInit(binding: BindingStatement): Bool
     ret staticGlobalPlan(binding, resolver, List()) is List<Global>
 
-  # Every top-level let — a destructure too — whose initialiser cannot be a
+  # Every top-level let whose initialiser cannot be a
   # direct C static becomes [lazy], so it runs through the lazy-thunk
   # framework. Attributes are asked only whether they are present, so order is
   # free.
@@ -80,8 +80,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
     ret promotedStatements
   ret rewriteStatements(promotedStatements, Rewrite(reference, keepSpec, wrapped))
 
-# A deferred value is one slot, so every deferred destructure — in a block, an
-# `if` branch or at top level — becomes simple deferred lets
+# A deferred value is one slot, so every deferred destructure — in a block or
+# an `if` branch — becomes simple deferred lets
 # (_split_deferred_destructures): one holding the whole value, which keeps the
 # destructure's own [lazy] or [future], and a [lazy] let per name reading its
 # field from it. Forcing any name forces the value once; a [future] value still
@@ -149,4 +149,6 @@ fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
             falseBlock = whenFalse ?? conditional.falseBlock)
       () => None
 
-  ret rewriteStatements(splitAll(statements) ?? statements, Rewrite(block, keepSpec, branches))
+  # A top-level destructure never gets here: the parser splits it into plain
+  # global lets.
+  ret rewriteStatements(statements, Rewrite(block, keepSpec, branches))
