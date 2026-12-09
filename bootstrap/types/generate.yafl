@@ -10,20 +10,21 @@ import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Resolve::Resolver
 
-fun [tail] specGenerate(sp: Spec, r: Resolver): CgType
+fun [tail] specGenerate(sp: TypeSpec, r: Resolver): CgType
   ret match(sp)
-    (b: SBuiltin) => _builtinCType(b.sbName)
-    (cl: SCallable) => CgFuncPointer(false, true) # a function value always has code
-    (ls: SLazyStub) => CgDataPointer(false)
-    (af: SArrayField) => specGenerate(af.safElem, r)
+    (b: BuiltinSpec) => _builtinCType(b.sbName)
+    (cl: CallableSpec) => CgFuncPointer(false, true) # a function value always has code
+    (ls: LazyStubSpec) => CgDataPointer(false)
+    (af: ArrayFieldSpec) => specGenerate(af.safElem, r)
     # A class value is always an object: absence is spelt `|None`, and a
     # foreign call that can fail says so in its result type (`_IO|Int`).
-    (c: SClass) => CgDataPointer(true)
-    (e2: SEnum) => reprCtype(classifyRepr(e2, r))
-    (cm: SCombination) => reprCtype(classifyRepr(cm, r))
-    (t2: STuple) => CgStruct(_tupleFieldsOf(t2.stEntries, 0, r, List()))
-    (g2: SGeneric) => CgVoid() # unreachable: Python raises RuntimeError (placeholder must be substituted first)
-    (n: SNamed) => CgVoid() # unreachable: Python raises RuntimeError (must resolve first)
+    (c: ClassSpec) => CgDataPointer(true)
+    (e2: EnumSpec) => reprCtype(classifyRepr(e2, r))
+    (cm: CombinationSpec) => reprCtype(classifyRepr(cm, r))
+    (t2: TupleSpec) => CgStruct(_tupleFieldsOf(t2.stEntries, 0, r, List()))
+    (g2: GenericPlaceholderSpec) =>
+        CgVoid() # unreachable: Python raises RuntimeError (placeholder must be substituted first)
+    (n: NamedSpec) => CgVoid() # unreachable: Python raises RuntimeError (must resolve first)
 
 fun _builtinCType(name: String): CgType
   ret match(name)
@@ -38,13 +39,13 @@ fun _builtinCType(name: String): CgType
     (*"float64") => CgFloat(64)
     () => CgVoid() # unreachable: check() rejects an unknown builtin name earlier
 
-fun _tupleFieldsOf(es: List<SEntry>, idx: Int, r: Resolver, acc: List<CgField>): List<CgField>
+fun _tupleFieldsOf(es: List<TupleEntrySpec>, idx: Int, r: Resolver, acc: List<CgField>): List<CgField>
   ret fold(es, (idx = idx, acc = acc),
       (st, x) => (idx = st.idx + 1, acc = append(st.acc, CgField($"_{st.idx}", specGenerateOpt(x.seType, r))))).acc
 
-fun specGenerateOpt(sp: Spec|None, r: Resolver): CgType
+fun specGenerateOpt(sp: TypeSpec|None, r: Resolver): CgType
   ret match(sp)
-    (s2: Spec) => specGenerate(s2, r)
+    (s2: TypeSpec) => specGenerate(s2, r)
     () => CgVoid() # unreachable: a tuple entry always carries a resolved type by generate time
 
 # ── narrowing an Optional enum-typed value to one of its variants ──────────
@@ -53,7 +54,7 @@ fun specGenerateOpt(sp: Spec|None, r: Resolver): CgType
 # whole enum alongside None) — only the WHOLE enum type is a legal arm there
 # (mirrors match.py's own `__check_exhaustiveness` comment: "an enum member
 # is deliberately NOT decomposed into leaves" when reached through a union).
-# Every `Spec|None`/`PStmt|None`/`GenFrame|None` value that this port needs to
+# Every `TypeSpec|None`/`Statement|None`/`GenFrame|None` value that this port needs to
 # narrow to a specific variant goes through one of these two-step helpers
 # instead: unwrap to the whole type first, THEN narrow (matching a plain,
 # un-optional value against its own variant is always fine).

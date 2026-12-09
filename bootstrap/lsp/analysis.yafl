@@ -37,11 +37,11 @@ import Bootstrap::Types::CheckTypes
 # lbPlaces: their declarations by unique name; lbTexts: the text of each of
 # their files, by path. A library's files are in its folder, or, for one read
 # from a `.yl`, wherever its sources were written out (sourceFolder).
-class [final] Libraries(lbLayers: List<List<PStmt>>, lbOwners: List<Owner>, lbBase: RRoot|None, lbChecked: RRoot|None,
-    lbIndex: List<NsEntry>, lbPlaces: Dict<String, Place>, lbTexts: Dict<String, String>)
+class [final] Libraries(lbLayers: List<List<Statement>>, lbOwners: List<Owner>, lbBase: RRoot|None,
+    lbChecked: RRoot|None, lbIndex: List<NsEntry>, lbPlaces: Dict<String, Place>, lbTexts: Dict<String, String>)
 
 # Why the libraries cannot be loaded, and the diagnostics that say where.
-class [final] LibraryFailure(lfWhy: String, lfErrs: Set<PErr>)
+class [final] LibraryFailure(lfWhy: String, lfErrs: Set<Diagnostic>)
 
 fun _libraryFailure(why: String): LibraryFailure
   ret LibraryFailure(why, Set())
@@ -58,7 +58,7 @@ fun librariesFrom(found: LibResult, folders: Dict<String, String>): Libraries|Li
 fun _parsedLibraries(libs: List<Library>, idx: List<NsEntry>, folders: Dict<String, String>): Libraries|LibraryFailure
   ret match(parseLibraries(libs, List()))
     (pe: LoadErrors) => LibraryFailure("an installed library does not parse", pe.peErrs)
-    (layers: List<List<PStmt>>) => match(libraryLayers(libs, layers, idx))
+    (layers: List<List<Statement>>) => match(libraryLayers(libs, layers, idx))
       (why: String) => _libraryFailure(why)
       (ordered: List<Loaded>) => _convergedLibraries(ordered, idx, folders)
 
@@ -68,17 +68,17 @@ fun _convergedLibraries(ordered: List<Loaded>, idx: List<NsEntry>,
   if !isEmpty(rx.errors)
     ret LibraryFailure("an installed library has an invalid regex", rx.errors)
   ret match(convergeLayers(rx.layers, None, List()))
-    (converged: List<List<PStmt>>) => _checkedLibraries(ordered, converged, idx, folders)
+    (converged: List<List<Statement>>) => _checkedLibraries(ordered, converged, idx, folders)
     (d: CvDiverged) => LibraryFailure("the installed libraries do not converge", d.cvErrs)
 
 # Rule 2 (#136), no orphan instances, then the check phase, once, on every
 # library, as a compile runs them. Libraries are not a program: there is no
 # main to count. Only errors stop them: no warnings are enabled, since a
 # library's warnings are its author's to see, not its user's.
-fun _checkedLibraries(ordered: List<Loaded>, converged: List<List<PStmt>>, idx: List<NsEntry>,
+fun _checkedLibraries(ordered: List<Loaded>, converged: List<List<Statement>>, idx: List<NsEntry>,
     folders: Dict<String, String>): Libraries|LibraryFailure
   let owners = map(ordered, (x) => libraryOwner(x.ldLib))
-  let orphans = zipFold(owners, converged, Set<PErr>(), (acc, o, l) => union(acc, orphanErrors(o, l)))
+  let orphans = zipFold(owners, converged, Set<Diagnostic>(), (acc, o, l) => union(acc, orphanErrors(o, l)))
   if !isEmpty(orphans)
     ret LibraryFailure("an installed library declares an orphan instance", orphans)
   ret match(checkedLayer(flatMap(converged, (l) => l), None, Set<String>(), false))
@@ -89,18 +89,18 @@ fun _checkedLibraries(ordered: List<Loaded>, converged: List<List<PStmt>>, idx: 
 # What an analysis reports when the libraries cannot be loaded: in every
 # document, each error with where it is, since a library's file is not one the
 # editor has.
-fun failureDiagnostics(f: LibraryFailure): Set<PErr>
+fun failureDiagnostics(f: LibraryFailure): Set<Diagnostic>
   let why = $"the libraries cannot be loaded: {f.lfWhy}"
-  ret isEmpty(f.lfErrs) ? setOf(PErr(syntheticLine("", 1, 1), why))
-      : Set(map(sortBy(f.lfErrs, errLess), (e) => PErr(syntheticLine("", 1, 1), $"{why}: {errStr(e)}")))
+  ret isEmpty(f.lfErrs) ? setOf(Diagnostic(syntheticLine("", 1, 1), why))
+      : Set(map(sortBy(f.lfErrs, errLess), (e) => Diagnostic(syntheticLine("", 1, 1), $"{why}: {errStr(e)}")))
 
 fun _libraryName(l: Library): String|None
   ret l.libManifest.libName
 
-fun _libraryPlaces(ordered: List<Loaded>, converged: List<List<PStmt>>,
+fun _libraryPlaces(ordered: List<Loaded>, converged: List<List<Statement>>,
     folders: Dict<String, String>): Dict<String, Place>
   ret zipFold(ordered, converged, Dict<String, Place>(),
-      (d: Dict<String, Place>, x: Loaded, layer: List<PStmt>) => match(get(folders, x.ldLib.libRoot))
+      (d: Dict<String, Place>, x: Loaded, layer: List<Statement>) => match(get(folders, x.ldLib.libRoot))
         (dir: String) => declarations(layer, (unit: String) => $"{dir}/{unit}", d)
         () => d)
 
@@ -141,8 +141,8 @@ fun _writtenOut(dir: String, src: LibSource): Bool
   ret writeWholeFile($"{dir}/{src.libFileName}", src.libText) is None
 
 # The root over every layer, each on the ones beneath it.
-fun _baseOf(layers: List<List<PStmt>>): RRoot|None
-  ret fold<List<PStmt>, RRoot|None>(layers, None, (b, l) => rootResolver(l, b))
+fun _baseOf(layers: List<List<Statement>>): RRoot|None
+  ret fold<List<Statement>, RRoot|None>(layers, None, (b, l) => rootResolver(l, b))
 
 
 # ── the program ──────────────────────────────────────────────────────────────
@@ -150,20 +150,20 @@ fun _baseOf(layers: List<List<PStmt>>): RRoot|None
 # What an analysis finds: every diagnostic, errors and warnings together,
 # each carrying the unit it is in; every use of a name in the program; and
 # the program's declarations, by unique name.
-class [final] Examined(exErrs: Set<PErr>, exUses: Uses, exPlaces: Dict<String, Place>)
+class [final] Examined(exErrs: Set<Diagnostic>, exUses: Uses, exPlaces: Dict<String, Place>)
 
-fun examined(errs: Set<PErr>): Examined
+fun examined(errs: Set<Diagnostic>): Examined
   ret Examined(errs, noUses(), Dict())
 
 # The program in `root`, as `srcs` give its units.
 fun examinedProgram(libs: Libraries, root: String, srcs: List<LibSource>, enabled: Set<String>): Examined
   ret match(parseUnits(srcs))
     (pe: LoadErrors) => examined(pe.peErrs)
-    (stmts: List<PStmt>) => _programExamined(libs, root, stmts, enabled)
+    (stmts: List<Statement>) => _programExamined(libs, root, stmts, enabled)
 
 # Rule 1 (#136) first: the program declares into no namespace a library lists.
 # Then the program converges on the libraries, and is checked on them.
-fun _programExamined(libs: Libraries, root: String, stmts: List<PStmt>, enabled: Set<String>): Examined
+fun _programExamined(libs: Libraries, root: String, stmts: List<Statement>, enabled: Set<String>): Examined
   let misplaced = programNamespaceErrors(listedNamespaces(libs.lbIndex), stmts)
   if !isEmpty(misplaced)
     ret examined(misplaced)
@@ -177,7 +177,7 @@ fun _programExamined(libs: Libraries, root: String, stmts: List<PStmt>, enabled:
 # Rule 2 (#136), no orphan instances, then the check phase: on the program's
 # converged statements alone, resolving against the checked libraries. The
 # folder may hold several programs (examples/), so mains are not counted.
-fun _programDiagnostics(libs: Libraries, converged: List<PStmt>, enabled: Set<String>): Set<PErr>
+fun _programDiagnostics(libs: Libraries, converged: List<Statement>, enabled: Set<String>): Set<Diagnostic>
   let orphans = orphanErrors(_programOwner(libs.lbIndex), converged)
   if !isEmpty(orphans)
     ret orphans
@@ -187,7 +187,8 @@ fun _programDiagnostics(libs: Libraries, converged: List<PStmt>, enabled: Set<St
 
 # The diagnostics, with the program's uses and declarations: from the
 # converged statements, and the type names from the parsed ones.
-fun indexed(libs: Libraries, root: String, parsed: List<PStmt>, converged: List<PStmt>, errs: Set<PErr>): Examined
+fun indexed(libs: Libraries, root: String, parsed: List<Statement>, converged: List<Statement>,
+    errs: Set<Diagnostic>): Examined
   let resolver = rootResolver(converged, libs.lbBase)
   ret Examined(errs, uses(converged, parsed, resolver),
       declarations(converged, (unit: String) => $"{root}/{unit}", Dict()))

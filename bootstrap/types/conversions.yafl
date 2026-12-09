@@ -25,12 +25,12 @@ import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::Assignability
 
-fun needsConversion(r: Resolver, source: Spec|None, target: Spec|None): Bool
+fun needsConversion(r: Resolver, source: TypeSpec|None, target: TypeSpec|None): Bool
   ret match(source, target)
-    (from: Spec, to: Spec) => _needsConversion(r, from, to)
+    (from: TypeSpec, to: TypeSpec) => _needsConversion(r, from, to)
     () => false
 
-fun _needsConversion(r: Resolver, source: Spec, target: Spec): Bool
+fun _needsConversion(r: Resolver, source: TypeSpec, target: TypeSpec): Bool
   # An uninhabited source (Never) is dead code, but its SHAPE must still change
   # unless the target is identical.
   if isNever(source)
@@ -52,7 +52,7 @@ fun _needsConversion(r: Resolver, source: Spec, target: Spec): Bool
       if !tupleSingle(target)
         ret false
       ret match(entryTypeAt(target, 0))
-        (entry: Spec) =>
+        (entry: TypeSpec) =>
             uid(entry) == "" ? false : uid(entry) == sourceId || isUnion(entry) && hasMatchingVariant(r, source, entry)
         () => false
 
@@ -106,8 +106,8 @@ fun _needsConversion(r: Resolver, source: Spec, target: Spec): Bool
 # the template's own and are gone once it is instantiated (field_names), so it
 # cannot wait for the types to be ground. It still waits for them to be KNOWN
 # to fit.
-fun _bindsByName(r: Resolver, source: Spec, target: Spec): Bool
-  fun nameBound(): Spec|None
+fun _bindsByName(r: Resolver, source: TypeSpec, target: TypeSpec): Bool
+  fun nameBound(): TypeSpec|None
     if isTuple(target)
       ret target
     if !isUnion(target)
@@ -118,7 +118,7 @@ fun _bindsByName(r: Resolver, source: Spec, target: Spec): Bool
   if !isTuple(source)
     ret false
   ret match(nameBound())
-    (tuple: Spec) => match(bindTupleEntries(tupleEntries(tuple), entryNames(tupleEntries(source))))
+    (tuple: TypeSpec) => match(bindTupleEntries(tupleEntries(tuple), entryNames(tupleEntries(source))))
       (binding: List<Int>) => !isIdentityBinding(binding) && triTrue(assignableFrom(r, tuple, source))
       () => false
     () => false
@@ -132,10 +132,10 @@ fun isIdentityBinding(binding: List<Int>): Bool
 # a level it holds (`Car|Boat` into `Thing`): the value is one of them, each
 # already in the enum's representation, but the union keeps them apart in its
 # own.
-fun levelsOf(source: Spec, target: Spec): Bool
+fun levelsOf(source: TypeSpec, target: TypeSpec): Bool
   ret match(target)
-    (parent: SEnum) => all(reprMembersOf(unionMembers(source)), (member) => match(member)
-      (level: SEnum) => holds(parent, level)
+    (parent: EnumSpec) => all(reprMembersOf(unionMembers(source)), (member) => match(member)
+      (level: EnumSpec) => holds(parent, level)
       () => false)
     () => false
 
@@ -146,50 +146,51 @@ fun levelsOf(source: Spec, target: Spec): Bool
 # nominally distinct variants collapsed to one structural spec, which the
 # union-collision pruning must prevent, so it is not silently tolerated. The
 # LAST variant that fits wins.
-fun matchingTupleVariant(r: Resolver, source: Spec, target: Spec): Spec|None
+fun matchingTupleVariant(r: Resolver, source: TypeSpec, target: TypeSpec): TypeSpec|None
   # A [final] class member of a union is REPRESENTED structurally, so a tuple
   # value (the class's own inlined construction, whose type has become the
   # field tuple) must box AS that class member.
-  fun structural(member: Spec): Spec|None
+  fun structural(member: TypeSpec): TypeSpec|None
     ret match(member)
-      (cls: SClass) => match(soleItem(findType(r, cls.scName)))
-        (:Found(fStmt = declared: PsClass)) => hasAttr(declared.cAttrs, "final") ? paramsTuple(declared.cParams) : None
+      (cls: ClassSpec) => match(soleItem(findType(r, cls.scName)))
+        (:Found(fStmt = declared: ClassStatement)) =>
+            hasAttr(declared.cAttrs, "final") ? paramsTuple(declared.cParams) : None
         () => None
       () => None
 
-  fun fits(member: Spec): Bool
+  fun fits(member: TypeSpec): Bool
     # A tuple variant matches structurally.
     if isTuple(member)
       ret triTrue(assignableFrom(r, member, source))
     ret match(structural(member))
-      (tuple: Spec) => triTrue(assignableFrom(r, tuple, source))
+      (tuple: TypeSpec) => triTrue(assignableFrom(r, tuple, source))
       () => false
 
-  let none: Spec|None = None
+  let none: TypeSpec|None = None
   ret fold(reprMembersOf(unionMembers(target)), none, (found, member) => fits(member) ? member : found)
 
-fun hasMatchingVariant(r: Resolver, source: Spec, target: Spec): Bool
-  ret matchingTupleVariant(r, source, target) is Spec
+fun hasMatchingVariant(r: Resolver, source: TypeSpec, target: TypeSpec): Bool
+  ret matchingTupleVariant(r, source, target) is TypeSpec
 
 
 # ── shape helpers ───────────────────────────────────────────────────────────
 
-fun tupleEntries(sp: Spec): List<SEntry>
+fun tupleEntries(sp: TypeSpec): List<TupleEntrySpec>
   ret match(sp)
-    (tuple: STuple) => tuple.stEntries
+    (tuple: TupleSpec) => tuple.stEntries
     () => List()
 
 # Single-entry test, structurally: arity is never counted, only probed.
-fun tupleSingle(sp: Spec): Bool
+fun tupleSingle(sp: TypeSpec): Bool
   ret exactly(tupleEntries(sp), 1)
 
-fun entryTypeAt(sp: Spec, index: Int): Spec|None
+fun entryTypeAt(sp: TypeSpec, index: Int): TypeSpec|None
   ret entryAt(tupleEntries(sp), index)
 
 # A genuine 1-tuple wrapper of the type with id `id`.
-fun _isWrapperOf(source: Spec, id: String): Bool
+fun _isWrapperOf(source: TypeSpec, id: String): Bool
   if !isTuple(source) || !tupleSingle(source)
     ret false
   ret match(entryTypeAt(source, 0))
-    (entry: Spec) => uid(entry) == id
+    (entry: TypeSpec) => uid(entry) == id
     () => false

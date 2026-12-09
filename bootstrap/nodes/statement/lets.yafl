@@ -1,4 +1,4 @@
-# bootstrap/nodes/statement/lets.yafl — PsLet, PsDestructure: every question the
+# bootstrap/nodes/statement/lets.yafl — LetStatement, DestructureStatement: every question the
 # compiler asks of this node kind, in one place (Python's pyast/statement/lets.py).
 namespace Bootstrap::Nodes::Statement::Lets
 
@@ -35,7 +35,7 @@ import Bootstrap::Types::Generate
 # TOP-LEVEL let is supplied by the caller (scopeResolver, Python's
 # _initialiser_resolver); a block-scoped let adds none, exactly as
 # LetStatement.compile adds none.
-fun compileLet(binding: PsLet, r: Resolver): StmtOut
+fun compileLet(binding: LetStatement, r: Resolver): StmtOut
   let ty = compileSpecOpt(binding.lType, r)
   let declaredType = specOf(ty)
   let init = compileExprOpt(binding.lDefault, r, declaredType)
@@ -52,7 +52,7 @@ fun compileLet(binding: PsLet, r: Resolver): StmtOut
           |> (globals) => concat(globalsOf(init), globals)
           |> (globals) => concat(globals, wheres.psGlobals), hintsOf(init))
 
-fun _initType(init: ExprOut|None, r: Resolver): Spec|None
+fun _initType(init: ExprOut|None, r: Resolver): TypeSpec|None
   ret match(init)
     (compiled: ExprOut) => exprType(compiled.eoExpr, r)
     () => None
@@ -61,7 +61,7 @@ fun _initType(init: ExprOut|None, r: Resolver): Spec|None
 # target with no annotation ADOPTS the entry's type and is thereafter inferred
 # (so it keeps tracking a late widening); one with its own annotation keeps it,
 # refined but never overwritten.
-fun compileDestructure(destructure: PsDestructure, r: Resolver): StmtOut
+fun compileDestructure(destructure: DestructureStatement, r: Resolver): StmtOut
   # The inherited LetStatement.compile half first: the RHS's sink is the
   # TARGETS' tuple type (_rhs_expected override), and an untyped destructure
   # converges on the RHS like any let (refine when declared, refine-widening
@@ -78,11 +78,11 @@ fun compileDestructure(destructure: PsDestructure, r: Resolver): StmtOut
 
   # A target without a type of its own adopts the entry's; a nested destructure
   # is a target like any other, and passes the entry on to its own targets.
-  fun adopted(target: PStmt, entry: SEntry): PStmt
+  fun adopted(target: Statement, entry: TupleEntrySpec): Statement
     ret match(target)
-      (binding: PsLet) => with binding(lType = inferType(binding.lType, entry.seType, hasDeclaredType(binding), r),
-          lTypeInferred = hasDeclaredType(binding) ? binding.lTypeInferred : true)
-      (inner: PsDestructure) => with inner(dType = inferType(inner.dType, entry.seType,
+      (binding: LetStatement) => with binding(lType = inferType(binding.lType, entry.seType, hasDeclaredType(binding),
+          r), lTypeInferred = hasDeclaredType(binding) ? binding.lTypeInferred : true)
+      (inner: DestructureStatement) => with inner(dType = inferType(inner.dType, entry.seType,
           destructureHasDeclaredType(inner), r),
           dTypeInferred = destructureHasDeclaredType(inner) ? inner.dTypeInferred : true)
       () => target
@@ -90,8 +90,8 @@ fun compileDestructure(destructure: PsDestructure, r: Resolver): StmtOut
   # THEN propagate the parent tuple's entry types onto the RAW targets, and only
   # then compile them: Python refines first.
   let refined = match(finalType)
-    (tuple: STuple) if sameLen(tuple.stEntries, destructure.dTargets) => zipMap(destructure.dTargets, tuple.stEntries,
-        adopted)
+    (tuple: TupleSpec) if sameLen(tuple.stEntries, destructure.dTargets) => zipMap(destructure.dTargets,
+        tuple.stEntries, adopted)
     () => destructure.dTargets
   let targets = compileStmts(refined, r, None, List(), List())
   ret StmtOut(with destructure(dType = finalType, dTargets = targets.slStmts, dDefault = exprOf(init),
@@ -117,19 +117,19 @@ fun _isLetAttribute(name: String): Bool
       || name == "capacity"
 
 # The error when the initialiser does not fit the written type.
-fun _mismatchErrors(init: PExpr|None, written: Spec|None, lr: PLine, r: Resolver): Set<PErr>
+fun _mismatchErrors(init: Expression|None, written: TypeSpec|None, lr: LineRef, r: Resolver): Set<Diagnostic>
   ret match(init, written)
-    (value: PExpr, want: Spec) => match(exprType(value, r))
-      (actual: Spec) if triFalse(assignableEq(r, want, actual)) => oneErr(lr, "Incorrect type")
+    (value: Expression, want: TypeSpec) => match(exprType(value, r))
+      (actual: TypeSpec) if triFalse(assignableEq(r, want, actual)) => oneErr(lr, "Incorrect type")
       () => noErrs()
     () => noErrs()
 
-fun _valueErrors(init: PExpr|None, written: Spec|None, r: Resolver): Set<PErr>
+fun _valueErrors(init: Expression|None, written: TypeSpec|None, r: Resolver): Set<Diagnostic>
   ret match(init)
-    (value: PExpr) => checkExpr(value, r, written)
+    (value: Expression) => checkExpr(value, r, written)
     () => noErrs()
 
-fun checkLet(binding: PsLet, r: Resolver): Set<PErr>
+fun checkLet(binding: LetStatement, r: Resolver): Set<Diagnostic>
   let mismatch = _mismatchErrors(binding.lDefault, binding.lType, binding.psLine, r)
   if !isEmpty(mismatch)
     ret mismatch
@@ -140,7 +140,7 @@ fun checkLet(binding: PsLet, r: Resolver): Set<PErr>
 
 # A destructure inherits the let rules (Python: DestructureStatement extends
 # LetStatement and does not override check).
-fun checkDestructure(destructure: PsDestructure, r: Resolver): Set<PErr>
+fun checkDestructure(destructure: DestructureStatement, r: Resolver): Set<Diagnostic>
   let mismatch = _mismatchErrors(destructure.dDefault, destructure.dType, destructure.psLine, r)
   if !isEmpty(mismatch)
     ret mismatch
@@ -150,26 +150,26 @@ fun checkDestructure(destructure: PsDestructure, r: Resolver): Set<PErr>
       |> (errs) => union(errs, _bindingAttributeErrors(destructure.dAttrs, destructure.psLine, destructure.dDefault))
 
 # The attribute rules every binding shares: a let, and a destructure.
-fun _bindingAttributeErrors(attrs: List<PAttr>, lr: PLine, init: PExpr|None): Set<PErr>
-  fun argument(name: String, message: String): Set<PErr>
-    ret attrValueOf(attrs, name) is PExpr ? oneErr(lr, message) : noErrs()
+fun _bindingAttributeErrors(attrs: List<Attribute>, lr: LineRef, init: Expression|None): Set<Diagnostic>
+  fun argument(name: String, message: String): Set<Diagnostic>
+    ret attrValueOf(attrs, name) is Expression ? oneErr(lr, message) : noErrs()
 
-  fun constant(): Set<PErr>
+  fun constant(): Set<Diagnostic>
     if !hasAttr(attrs, "const")
       ret noErrs()
     let errs = argument("const", "[const] takes no arguments")
     ret match(init)
-      (value: PExpr) if isLiteralValue(value) => errs
+      (value: Expression) if isLiteralValue(value) => errs
       () => union(errs, oneErr(lr, "[const] requires a literal value"))
 
   # An attribute that needs an initialiser to run later.
-  fun deferred(name: String): Set<PErr>
+  fun deferred(name: String): Set<Diagnostic>
     if !hasAttr(attrs, name)
       ret noErrs()
     let errs = argument(name, $"[{name}] takes no arguments")
-    ret init is PExpr ? errs : union(errs, oneErr(lr, $"[{name}] requires an initialiser"))
+    ret init is Expression ? errs : union(errs, oneErr(lr, $"[{name}] requires an initialiser"))
 
-  fun exclusive(errs: Set<PErr>): Set<PErr>
+  fun exclusive(errs: Set<Diagnostic>): Set<Diagnostic>
     ret hasAttr(attrs, "future") && hasAttr(attrs, "lazy")
         ? union(errs,
             oneErr(lr,
@@ -186,9 +186,9 @@ fun _bindingAttributeErrors(attrs: List<PAttr>, lr: PLine, init: PExpr|None): Se
 # a function and on a class alike (base.py parameter_attribute_errors). The
 # parameters' own check never reaches them: they are the parameter list's
 # targets.
-fun parameterAttrErrs(params: PStmt): Set<PErr>
+fun parameterAttrErrs(params: Statement): Set<Diagnostic>
   ret fold(flattenParams(params), noErrs(), (errs, param) => match(param)
-    (binding: PsLet) => union(errs, attrErrs(binding.lAttrs, _isLetAttribute, binding.psLine, "a parameter"))
+    (binding: LetStatement) => union(errs, attrErrs(binding.lAttrs, _isLetAttribute, binding.psLine, "a parameter"))
     () => errs)
 
 
@@ -196,16 +196,16 @@ fun parameterAttrErrs(params: PStmt): Set<PErr>
 
 # A [lazy] or [future] let: its initialiser runs on first use (a [future]'s is
 # also posted to the worker pool at bind time).
-fun isDeferredInit(variable: PsLet): Bool
+fun isDeferredInit(variable: LetStatement): Bool
   ret hasAttr(variable.lAttrs, "lazy") || hasAttr(variable.lAttrs, "future")
 
 # isDeferredInit for a destructure (Python's DestructureStatement inherits it).
-fun destructureIsDeferredInit(destructure: PsDestructure): Bool
+fun destructureIsDeferredInit(destructure: DestructureStatement): Bool
   ret hasAttr(destructure.dAttrs, "lazy") || hasAttr(destructure.dAttrs, "future")
 
 # `[lazy]` lets are handled out-of-band by generateStatements' two-phase emission; any
 # other call site is a bug (Python raises RuntimeError).
-fun genLet(binding: PsLet, r: Resolver): GBundle
+fun genLet(binding: LetStatement, r: Resolver): GBundle
   if isDeferredInit(binding)
     ret bundleOp1(OpAbort(Dict(),
         "[lazy] let reached LetStatement.generate directly — only generateStatements' two-phase emission may generate it"))
@@ -217,7 +217,7 @@ fun genLet(binding: PsLet, r: Resolver): GBundle
 
 # The widening into the slot was inserted at compile (generate never coerces);
 # this only sizes the slot to match.
-fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
+fun genDestructure(destructure: DestructureStatement, r: Resolver): GBundle
   let slot = destructureSlotType(destructure)
   let value = withPrefix(_genExprToOpt(destructure.dDefault, r, slot), "expr")
   let variable = RpStackVar(specGenerateOpt(slot, r), destructure.dName)
@@ -243,14 +243,14 @@ fun genDestructure(destructure: PsDestructure, r: Resolver): GBundle
 
 class [final] LetCodegenOut(lcGlobals: List<CgGlobal>, lcFunctions: List<CgFunction>)
 
-fun letGlobalCodegen(l: PsLet, r: Resolver): LetCodegenOut
+fun letGlobalCodegen(l: LetStatement, r: Resolver): LetCodegenOut
   # A static Lazy$<irmangle> stub whose closure points at the lifted
   # captureless init function (the lambdas pass guarantees the right-hand side
   # is a single fun_t value by now).
   fun lazy(): CgGlobal
     let xtype = specGenerateOpt(l.lType, r)
     let closure = match(l.lDefault)
-      (value: PExpr) => mustResult(genExpr(value, r))
+      (value: Expression) => mustResult(genExpr(value, r))
       () => RpNullPointer() # unreachable: [lazy] requires an initialiser
     let init = RpNewStruct(listOf(RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closure),
         RpNamedValue("value", RpZeroOf(xtype))))
@@ -261,7 +261,7 @@ fun letGlobalCodegen(l: PsLet, r: Resolver): LetCodegenOut
   fun plain(): CgGlobal
     let xtype = specGenerateOpt(l.lType, r)
     ret match(l.lDefault)
-      (value: PExpr) => CgGlobal(l.lName, xtype, mustResult(genExprTo(value, r, l.lType)), None, None, None)
+      (value: Expression) => CgGlobal(l.lName, xtype, mustResult(genExprTo(value, r, l.lType)), None, None, None)
       () => CgGlobal(l.lName, xtype, None, None, None, None)
 
   if isDeferredInit(l)
@@ -277,18 +277,18 @@ let _notStatic: StaticValue = StaticValue(None, List())
 
 # The globals that make `l` a C static, or None when it cannot be one: both the
 # predicate and the emitter. `chasing` is the cycle guard.
-fun staticGlobalPlan(l: PsLet, r: Resolver, chasing: List<String>): None|List<CgGlobal>
+fun staticGlobalPlan(l: LetStatement, r: Resolver, chasing: List<String>): None|List<CgGlobal>
   # A declared type still holding an unresolved NAME cannot be emitted.
-  fun hasNamed(spec: Spec|None): Bool
+  fun hasNamed(spec: TypeSpec|None): Bool
     ret match(spec)
-      (:SNamed) => true
-      (named: SClass) => any(named.scParams, hasNamed)
-      (named: SEnum) => any(named.seParams, hasNamed)
-      (combination: SCombination) => any(combination.scTypes, hasNamed)
-      (tuple: STuple) => any(tuple.stEntries, (entry) => hasNamed(entry.seType))
-      (callable: SCallable) => hasNamed(callable.scParams2) || hasNamed(callable.scResult)
-      (array: SArrayField) => hasNamed(array.safElem)
-      (stub: SLazyStub) => hasNamed(stub.slsTarget)
+      (:NamedSpec) => true
+      (named: ClassSpec) => any(named.scParams, hasNamed)
+      (named: EnumSpec) => any(named.seParams, hasNamed)
+      (combination: CombinationSpec) => any(combination.scTypes, hasNamed)
+      (tuple: TupleSpec) => any(tuple.stEntries, (entry) => hasNamed(entry.seType))
+      (callable: CallableSpec) => hasNamed(callable.scParams2) || hasNamed(callable.scResult)
+      (array: ArrayFieldSpec) => hasNamed(array.safElem)
+      (stub: LazyStubSpec) => hasNamed(stub.slsTarget)
       () => false
 
   # The let's own global comes after the ones its initialiser needed.
@@ -301,7 +301,7 @@ fun staticGlobalPlan(l: PsLet, r: Resolver, chasing: List<String>): None|List<Cg
   if contains(chasing, l.lName)
     ret None
   ret match(l.lDefault, l.lType)
-    (value: PExpr, t: Spec) if !hasNamed(t) => finished(_staticValue(value, r, prepend(l.lName, chasing),
+    (value: Expression, t: TypeSpec) if !hasNamed(t) => finished(_staticValue(value, r, prepend(l.lName, chasing),
         $"{l.lName}$static"))
     (value, t) => None
 
@@ -317,7 +317,7 @@ fun _isStaticLeaf(value: RParam): Bool
 # anonymous static instance; a conversion stays static only if emitting it is
 # pure; a reference to another global let borrows its constant or static
 # address; anything else must generate to a single pure value.
-fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): StaticValue
+fun _staticValue(x: Expression, r: Resolver, chasing: List<String>, hint: String): StaticValue
   fun pure(b: GBundle): Bool
     ret isEmpty(b.gbOps) && isEmpty(b.gbStackVars)
 
@@ -326,18 +326,18 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
     let b = genExpr(x, r)
     ret pure(b) ? StaticValue(b.gbResult, List()) : _notStatic
 
-  fun converted2(cv: PeConvert, inner: StaticValue, value: RParam): StaticValue
+  fun converted2(cv: ConvertExpression, inner: StaticValue, value: RParam): StaticValue
     let b = emitConversion(value, exprType(cv.convInner, r), cv.convTarget, r)
     ret pure(b) ? with inner(svValue = b.gbResult) : _notStatic
 
-  fun conversion(cv: PeConvert): StaticValue
+  fun conversion(cv: ConvertExpression): StaticValue
     let inner = _staticValue(cv.convInner, r, chasing, hint)
     ret match(inner.svValue)
       (value: RParam) => converted2(cv, inner, value)
       () => _notStatic
 
-  fun field(st: (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>), argument: PTupEnt,
-      declared: PStmt): (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>)
+  fun field(st: (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>), argument: TupleEntryExpression,
+      declared: Statement): (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>)
     if !st.ok
       ret st
     let sub = _staticValue(argument.tupValue, r, chasing, $"{hint}$f{st.i}")
@@ -347,9 +347,9 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
           globals = concat(st.globals, sub.svGlobals))
       (value) => (ok = false, i = st.i, pairs = st.pairs, globals = st.globals)
 
-  fun instance2(cls: PsClass, args: PeTuple): StaticValue
+  fun instance2(cls: ClassStatement, args: TupleExpression): StaticValue
     let fields = flattenParams(cls.cParams)
-    if cls.cIsInterface || classArrayParam(fields) is PsLet || !sameLen(args.exprs, fields)
+    if cls.cIsInterface || classArrayParam(fields) is LetStatement || !sameLen(args.exprs, fields)
       ret _notStatic
     let done = zipFold(args.exprs, fields, (ok = true, i = 0, pairs = List<RpNamedValue>(), globals = List<CgGlobal>()),
         field)
@@ -358,11 +358,11 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
     let global = CgGlobal(hint, CgDataPointer(false), RpNewStruct(done.pairs), cls.cName, None, None)
     ret StaticValue(RpStaticObjectRef(hint), append(done.globals, global))
 
-  fun construction(name: String, args: PeTuple): StaticValue
+  fun construction(name: String, args: TupleExpression): StaticValue
     ret match(soleItem(findType(r, name)))
       (f: Found) => match(f.fStmt)
-        (cls: PsClass) => instance2(cls, args)
-        (o: PStmt) => _notStatic
+        (cls: ClassStatement) => instance2(cls, args)
+        (o: Statement) => _notStatic
       () => _notStatic
 
   # The referenced let emits its globals itself; only the constant, or the
@@ -379,7 +379,7 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
       (g: CgGlobal) => borrowed(g.globalInit)
       () => _notStatic
 
-  fun planned(other: PsLet): StaticValue
+  fun planned(other: LetStatement): StaticValue
     ret match(staticGlobalPlan(other, r, chasing))
       (plan: List<CgGlobal>) => last(plan)
       () => _notStatic
@@ -387,8 +387,8 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
   fun chased(name: String): StaticValue
     ret match(soleItem(findData(r, name)))
       (f: Found) => match(f.fStmt)
-        (other: PsLet) if !isDeferredInit(other) && !contains(chasing, other.lName) => planned(other)
-        (o: PStmt) => _notStatic
+        (other: LetStatement) if !isDeferredInit(other) && !contains(chasing, other.lName) => planned(other)
+        (o: Statement) => _notStatic
       () => _notStatic
 
   # A name that cannot be borrowed (a unit, a plain read) generates like any
@@ -398,21 +398,21 @@ fun _staticValue(x: PExpr, r: Resolver, chasing: List<String>, hint: String): St
     ret borrowed2.svValue is None ? generated() : borrowed2
 
   ret match(x)
-    (c: PeCall) => match(c.function, c.parameter)
-      (nm: PeName, args: PeTuple) => construction(nm.refName, args)
+    (c: CallExpression) => match(c.function, c.parameter)
+      (nm: NamedExpression, args: TupleExpression) => construction(nm.refName, args)
       (f, a) => _notStatic
-    (nw: PeNew) => match(nw.newType, nw.newParam)
-      (ct: SClass, args: PeTuple) => construction(ct.scName, args)
+    (nw: NewExpression) => match(nw.newType, nw.newParam)
+      (ct: ClassSpec, args: TupleExpression) => construction(ct.scName, args)
       (t, a) => _notStatic
-    (cv: PeConvert) => conversion(cv)
-    (nm: PeName) => reference(nm.refName)
-    (o: PExpr) => generated()
+    (cv: ConvertExpression) => conversion(cv)
+    (nm: NamedExpression) => reference(nm.refName)
+    (o: Expression) => generated()
 
 # The two halves of a deferred-init let. The stub is allocated at block entry,
 # so forward references inside other lazies see its slot pointing at a real
 # heap object.
-fun genLazyAlloc(st: PStmt, r: Resolver): GBundle
-  fun alloc(l: PsLet): GBundle
+fun genLazyAlloc(st: Statement, r: Resolver): GBundle
+  fun alloc(l: LetStatement): GBundle
     let cls = stubClassName(specGenerateOpt(l.lType, r))
     let stub = RpStackVar(CgDataPointer(false), l.lName)
     let flag = RpObjectField(CgDataPointer(false), stub, cls, "flag", None, true, false)
@@ -421,13 +421,13 @@ fun genLazyAlloc(st: PStmt, r: Resolver): GBundle
         OpMove(Dict(), closure, RpZeroOf(CgFuncPointer(false, false)), false))
     ret bundleFull(listOf(stub), ops, None)
   ret match(st)
-    (l: PsLet) => alloc(l)
-    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
+    (l: LetStatement) => alloc(l)
+    (o: Statement) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
 
 # The closure is populated at the let's own position; the lambdas pass has
 # already turned the right-hand side into a fun_t value.
-fun genLazyPopulate(st: PStmt, r: Resolver): GBundle
-  fun populate(l: PsLet): GBundle
+fun genLazyPopulate(st: Statement, r: Resolver): GBundle
+  fun populate(l: LetStatement): GBundle
     let irT = specGenerateOpt(l.lType, r)
     let closure = _genExprToOpt(l.lDefault, r, None) |> (b) => withPrefix(b, "closure")
     let stub = RpStackVar(CgDataPointer(false), l.lName)
@@ -445,12 +445,12 @@ fun genLazyPopulate(st: PStmt, r: Resolver): GBundle
     ret bundleJoin(closure, hasAttr(l.lAttrs, "future") ? posted() : bundleOp1(move))
 
   ret match(st)
-    (l: PsLet) => populate(l)
-    (o: PStmt) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
+    (l: LetStatement) => populate(l)
+    (o: Statement) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
 
-fun _genExprToOpt(x: PExpr|None, r: Resolver, expected: None|Spec): GBundle
+fun _genExprToOpt(x: Expression|None, r: Resolver, expected: None|TypeSpec): GBundle
   ret match(x)
-    (e: PExpr) => genExprTo(e, r, expected)
+    (e: Expression) => genExprTo(e, r, expected)
     () => emptyBundle()
 
 fun stubClassName(t: CgType): String
@@ -466,22 +466,22 @@ fun futureRunnerName(t: CgType): String
 # every target is typed: while a target still infers, the parent type is being
 # derived FROM the RHS and must not be fed back as its expected, so the
 # declared type stands in.
-fun destructureSlotType(destructure: PsDestructure): Spec|None
+fun destructureSlotType(destructure: DestructureStatement): TypeSpec|None
   let targets = destructureType(destructure)
   ret any(targets.stEntries, (entry) => entry.seType is None) ? destructure.dType : targets
 
 # A leaf let is a move into a stack var named for the let; a destructure moves
 # each target off its `_i` field.
-fun toCDestructureTargets(d: PsDestructure, root: RParam, r: Resolver): GBundle
-  fun leaf(l: PsLet, from: RParam): GBundle
+fun toCDestructureTargets(d: DestructureStatement, root: RParam, r: Resolver): GBundle
+  fun leaf(l: LetStatement, from: RParam): GBundle
     let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
     ret bundleFull(listOf(sv), arrayOf<Op>(OpMove(Dict(), sv, from, false)), None)
-  fun target(st: PStmt, from: RParam): GBundle
+  fun target(st: Statement, from: RParam): GBundle
     ret match(st)
-      (l: PsLet) => leaf(l, from)
-      (inner: PsDestructure) => toCDestructureTargets(inner, from, r)
-      (o: PStmt) => emptyBundle()
-  fun targetAt(st: PStmt, i: Int): GBundle
+      (l: LetStatement) => leaf(l, from)
+      (inner: DestructureStatement) => toCDestructureTargets(inner, from, r)
+      (o: Statement) => emptyBundle()
+  fun targetAt(st: Statement, i: Int): GBundle
     ret target(st, RpStructField(root, $"_{i}")) |> (b) => withPrefix(b, $"f{i}")
   ret fold(d.dTargets, (acc = emptyBundle(), i = 0),
       (st, t) => (acc = bundleJoin(st.acc, targetAt(t, st.i)), i = st.i + 1)).acc

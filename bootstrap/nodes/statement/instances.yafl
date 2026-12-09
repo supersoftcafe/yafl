@@ -1,4 +1,4 @@
-# bootstrap/nodes/statement/instances.yafl — PsTraitInstance: every question the
+# bootstrap/nodes/statement/instances.yafl — TraitInstanceStatement: every question the
 # compiler asks of this node kind, in one place (Python's pyast/statement/instances.py).
 namespace Bootstrap::Nodes::Statement::Instances
 
@@ -18,7 +18,7 @@ import Bootstrap::Types::CompileTypes
 # TraitInstanceStatement.compile: pattern and wheres under the instance's
 # generic scope; member bodies under a transient copy of the owner's clause
 # (stored statements keep none: a member is a vtable slot).
-fun compileTraitInstance(declared: PsTraitInstance, outer: Resolver): StmtOut
+fun compileTraitInstance(declared: TraitInstanceStatement, outer: Resolver): StmtOut
   let r = genScope(declared.tiGens, declared.tiWheres, outer)
   let pattern = compileSpecOpt(declared.tiPattern, r)
   let wheres = compileParams(declared.tiWheres, r)
@@ -29,13 +29,13 @@ fun compileTraitInstance(declared: PsTraitInstance, outer: Resolver): StmtOut
           |> (globals) => concat(globals, wheres.psGlobals)
           |> (globals) => concat(globals, members.slGlobals), noHints())
 
-fun checkTraitInstance(declared: PsTraitInstance, outer: Resolver): Set<PErr>
+fun checkTraitInstance(declared: TraitInstanceStatement, outer: Resolver): Set<Diagnostic>
   let r = genScope(declared.tiGens, declared.tiWheres, outer)
 
-  fun patternErrors(): Set<PErr>
+  fun patternErrors(): Set<Diagnostic>
     ret match(declared.tiPattern)
-      (cls: SClass) => match(soleItem(findType(r, cls.scName)))
-        (:Found(fStmt = found: PsClass)) =>
+      (cls: ClassSpec) => match(soleItem(findType(r, cls.scName)))
+        (:Found(fStmt = found: ClassStatement)) =>
             found.cIsInterface ? noErrs() : oneErr(declared.psLine, "an instance implements an interface, not a class")
         () => noErrs()
       () => noErrs()

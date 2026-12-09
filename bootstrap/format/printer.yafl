@@ -42,14 +42,14 @@ fun _lineWidth(): Int
   ret 120
 
 # The source, formatted; or why it could not be read.
-fun formatSource(src: String, filename: String): String|PFail
+fun formatSource(src: String, filename: String): String|ParseFailure
   ret formatSourceIn(src, filename, _lineWidth())
 
 # The source, formatted to `width` columns: a fragment cut from deeper in a
 # file has that much less room.
-fun formatSourceIn(src: String, filename: String, width: Int): String|PFail
+fun formatSourceIn(src: String, filename: String, width: Int): String|ParseFailure
   ret match(parseSource(src, filename))
-    (f: PFail) => f
+    (f: ParseFailure) => f
     (p: ParsedSource) => _printFile(p.srcStmts)
         |> (d) => placeComments(d, p.srcComments, blankLinesOf(src))
         |> (d) => $"{render(d, width)}\n"
@@ -62,69 +62,69 @@ fun formatSourceIn(src: String, filename: String, width: Int): String|PFail
 # blank lines but one between the `System` imports and the rest. The imports
 # of a run are sorted, `System` first, and duplicates dropped.
 
-fun _printFile(ss: List<PStmt>): Doc
+fun _printFile(ss: List<Statement>): Doc
   ret cat(fold(_topRuns(ss), (parts = List<Doc>(), first = true),
       (acc, run) => (parts = concat(acc.parts, _printRun(run, acc.first)), first = false)).parts)
 
 # The top level cut into runs: each run of imports, each run of declarations,
 # and the namespace alone.
-fun _topRuns(ss: List<PStmt>): List<List<PStmt>>
-  ret fold(ss, List<List<PStmt>>(), _addToRun)
+fun _topRuns(ss: List<Statement>): List<List<Statement>>
+  ret fold(ss, List<List<Statement>>(), _addToRun)
 
-fun _addToRun(runs: List<List<PStmt>>, st: PStmt): List<List<PStmt>>
+fun _addToRun(runs: List<List<Statement>>, st: Statement): List<List<Statement>>
   ret match(head(takeLastOne(runs)))
-    (lastRun: List<PStmt>) => match(head(lastRun))
-      (prev: PStmt) if _sameRun(prev, st) => append(dropLastOne(runs), append(lastRun, st))
+    (lastRun: List<Statement>) => match(head(lastRun))
+      (prev: Statement) if _sameRun(prev, st) => append(dropLastOne(runs), append(lastRun, st))
       () => append(runs, listOf(st))
     () => listOf(listOf(st))
 
-fun _sameRun(a: PStmt, b: PStmt): Bool
+fun _sameRun(a: Statement, b: Statement): Bool
   ret _isImport(a) && _isImport(b) || _isDeclaration(a) && _isDeclaration(b)
 
-fun _isDeclaration(st: PStmt): Bool
+fun _isDeclaration(st: Statement): Bool
   ret !_isImport(st) && !_isNamespace(st)
 
-fun _isImport(st: PStmt): Bool
+fun _isImport(st: Statement): Bool
   ret match(st)
-    (i: PsImport) => true
+    (i: ImportStatement) => true
     () => false
 
-fun _isNamespace(st: PStmt): Bool
+fun _isNamespace(st: Statement): Bool
   ret match(st)
-    (n: PsNamespace) => true
+    (n: NamespaceStatement) => true
     () => false
 
-fun _printRun(run: List<PStmt>, first: Bool): List<Doc>
+fun _printRun(run: List<Statement>, first: Bool): List<Doc>
   ret match(head(run))
-    (i: PsImport) => _printImports(run, first)
-    (n: PsNamespace) => listOf(anchorTop(n.psLine, first ? 0 : 1), first ? nothing() : hardLine(), _printStmt(n))
-    (st: PStmt) => listOf(_printDecls(run, first))
+    (i: ImportStatement) => _printImports(run, first)
+    (n: NamespaceStatement) => listOf(anchorTop(n.psLine, first ? 0 : 1), first ? nothing() : hardLine(), _printStmt(n))
+    (st: Statement) => listOf(_printDecls(run, first))
     () => List()
 
-fun _printDecls(run: List<PStmt>, first: Bool): Doc
+fun _printDecls(run: List<Statement>, first: Bool): Doc
   ret decls(fold(run, (ds = List<Decl>(), first = first),
       (acc, st) => (ds = append(acc.ds,
           Decl(cat(anchorTopDecl(st.psLine), acc.first ? nothing() : hardLine()), _printStmt(st))), first = false)).ds)
 
-fun _printImports(run: List<PStmt>, first: Bool): List<Doc>
+fun _printImports(run: List<Statement>, first: Bool): List<Doc>
   let paths = sort(_dedupe(map(run, _importPath)))
   let sys = filter(paths, _isSystemPath)
   let rest = filter(paths, (p) => !_isSystemPath(p))
   let firstLine = match(head(run))
-    (st: PStmt) => st.psLine
+    (st: Statement) => st.psLine
     () => syntheticLine("", 0, 0)
   ret concat(_importGroup(sys, firstLine, first, first ? 0 : 1),
       _importGroup(rest, firstLine, first && isEmpty(sys), first && isEmpty(sys) ? 0 : 1))
 
-fun _importGroup(paths: List<String>, lr: PLine, first: Bool, blanks: Int): List<Doc>
+fun _importGroup(paths: List<String>, lr: LineRef, first: Bool, blanks: Int): List<Doc>
   ret fold(paths, (parts = List<Doc>(), lead = first, blanks = blanks),
       (acc, p) => (parts = concat(acc.parts,
           listOf(anchorTop(lr, acc.blanks), acc.lead ? nothing() : hardLine(), text($"import {p}"))), lead = false,
           blanks = 0)).parts
 
-fun _importPath(st: PStmt): String
+fun _importPath(st: Statement): String
   ret match(st)
-    (i: PsImport) => i.importPath
+    (i: ImportStatement) => i.importPath
     () => ""
 
 fun _isSystemPath(p: String): Bool
@@ -136,141 +136,141 @@ fun _dedupe(ps: List<String>): List<String>
 
 # ── statements ───────────────────────────────────────────────────────────────
 
-fun _printStmt(st: PStmt): Doc
+fun _printStmt(st: Statement): Doc
   ret match(st)
-    (f: PsFun) => _printFun(f)
-    (l: PsLet) => _printLet(l)
-    (d: PsDestructure) => _printDestructureLet(d)
-    (c: PsClass) => _printClass(c)
-    (e: PsEnum) => _printEnum(e, "enum")
-    (ta: PsTypealias) => cat(text("typealias "), _attrsDoc(ta.taAttrs), text(bareOf(ta.taName)), _gensDoc(ta.taGens),
-        text(": "), _specDoc(ta.taType))
-    (ti: PsTraitInstance) => _printInstance(ti)
-    (i: PsImport) => text($"import {i.importPath}")
-    (n: PsNamespace) => text($"namespace {n.nsPath}")
-    (r: PsRet) => cat(text("ret "), _exprDoc(r.retValue))
-    (a: PsAction) => _exprDoc(a.action)
-    (fa: PsFieldAssign) => cat(_exprDoc(fa.faTarget), text(" := "), _exprDoc(fa.faValue))
-    (i2: PsIf) => cat(text("if "), _exprDoc(i2.ifCond), _blockDoc(i2.ifTrue))
-    (ei: PsElseIf) => cat(text("else if "), _exprDoc(ei.eiCond), _blockDoc(ei.eiStmts))
-    (el: PsElse) => cat(text("else"), _blockDoc(el.elStmts))
+    (f: FunctionStatement) => _printFun(f)
+    (l: LetStatement) => _printLet(l)
+    (d: DestructureStatement) => _printDestructureLet(d)
+    (c: ClassStatement) => _printClass(c)
+    (e: EnumStatement) => _printEnum(e, "enum")
+    (ta: TypeAliasStatement) => cat(text("typealias "), _attrsDoc(ta.taAttrs), text(bareOf(ta.taName)),
+        _gensDoc(ta.taGens), text(": "), _specDoc(ta.taType))
+    (ti: TraitInstanceStatement) => _printInstance(ti)
+    (i: ImportStatement) => text($"import {i.importPath}")
+    (n: NamespaceStatement) => text($"namespace {n.nsPath}")
+    (r: ReturnStatement) => cat(text("ret "), _exprDoc(r.retValue))
+    (a: ActionStatement) => _exprDoc(a.action)
+    (fa: FieldAssignStatement) => cat(_exprDoc(fa.faTarget), text(" := "), _exprDoc(fa.faValue))
+    (i2: IfStatement) => cat(text("if "), _exprDoc(i2.ifCond), _blockDoc(i2.ifTrue))
+    (ei: ElseIfStatement) => cat(text("else if "), _exprDoc(ei.eiCond), _blockDoc(ei.eiStmts))
+    (el: ElseStatement) => cat(text("else"), _blockDoc(el.elStmts))
 
 # An indented block of statements under the line that owns it. A statement other
 # than the first keeps one blank line before it when the source had one there.
-fun _blockDoc(ss: List<PStmt>): Doc
+fun _blockDoc(ss: List<Statement>): Doc
   ret nest(2,
       cat(fold(ss, (parts = List<Doc>(), first = true),
           (acc, st) => (parts = concat(acc.parts, listOf(anchorStmt(st.psLine, acc.first), hardLine(), _printStmt(st))),
               first = false)).parts))
 
 # `fun [attrs] name<gens>(params): Ret where W` and its body.
-fun _printFun(f: PsFun): Doc
+fun _printFun(f: FunctionStatement): Doc
   let sig = cat(text("fun "), _attrsDoc(f.fAttrs), text(bareOf(f.fName)), _gensDoc(f.fGens),
       _paramsRetDoc(f.fParams, f.fRet))
   let signature = _whereDoc(sig, f.fWheres)
   ret match(f.fBody)
-    (bk: PeBlock) => _funBodyDoc(signature, f.fRet, bk)
+    (bk: BlockExpression) => _funBodyDoc(signature, f.fRet, bk)
     (other) => signature
 
 # `=> e` when the body is one value, the function declares no return type,
 # and that takes at most two lines, the `fun` line included; otherwise an
 # indented block ending in `ret e` (USER RULING #91).
-fun _funBodyDoc(signature: Doc, r: Spec|None, bk: PeBlock): Doc
+fun _funBodyDoc(signature: Doc, r: TypeSpec|None, bk: BlockExpression): Doc
   let block = cat(signature, _blockDoc(_withRet(bk)))
   ret isEmpty(bk.blockStmts) && !_declaresType(r) ? choice(cat(signature, _arrowDoc(bk.blockValue)), block, 2) : block
 
-fun _declaresType(r: Spec|None): Bool
+fun _declaresType(r: TypeSpec|None): Bool
   ret match(r)
-    (sp: Spec) => true
+    (sp: TypeSpec) => true
     () => false
 
-fun _retDoc(r: Spec|None): Doc
+fun _retDoc(r: TypeSpec|None): Doc
   ret match(r)
-    (sp: Spec) => cat(text(": "), _specDoc(sp))
+    (sp: TypeSpec) => cat(text(": "), _specDoc(sp))
     () => nothing()
 
 # A wrapped signature puts its `where` on a line of its own.
-fun _whereDoc(sig: Doc, ws: List<Spec>): Doc
+fun _whereDoc(sig: Doc, ws: List<TypeSpec>): Doc
   ret isEmpty(ws) ? group(sig) : group(cat(sig, nest(4, cat(line(), text("where "), _specDoc(_unionOf(ws))))))
 
-fun _unionOf(ws: List<Spec>): Spec
+fun _unionOf(ws: List<TypeSpec>): TypeSpec
   ret match(head(ws))
-    (only: Spec) => isEmpty(dropOne(ws)) ? only : SCombination(syntheticLine("", 0, 0), ws)
-    () => SCombination(syntheticLine("", 0, 0), ws)
+    (only: TypeSpec) => isEmpty(dropOne(ws)) ? only : CombinationSpec(syntheticLine("", 0, 0), ws)
+    () => CombinationSpec(syntheticLine("", 0, 0), ws)
 
-fun _bodyDoc(bk: PeBlock): Doc
+fun _bodyDoc(bk: BlockExpression): Doc
   ret isEmpty(bk.blockStmts) ? _arrowDoc(bk.blockValue) : _blockDoc(_withRet(bk))
 
 # The block's statements and, unless it ends in nothing, its value as `ret`.
-fun _withRet(bk: PeBlock): List<PStmt>
+fun _withRet(bk: BlockExpression): List<Statement>
   ret match(bk.blockValue)
-    (n: PeNothing) => bk.blockStmts
-    (v: PExpr) => append(bk.blockStmts, PsRet(expressionStart(v), v))
+    (n: NothingExpression) => bk.blockStmts
+    (v: Expression) => append(bk.blockStmts, ReturnStatement(expressionStart(v), v))
 
-fun _printLet(l: PsLet): Doc
+fun _printLet(l: LetStatement): Doc
   ret _whereDoc(cat(text("let "), _targetDoc(with l(lDefault = None, lWheres = List())), _defaultDoc(l.lDefault)),
       l.lWheres)
 
-fun _printDestructureLet(d: PsDestructure): Doc
+fun _printDestructureLet(d: DestructureStatement): Doc
   ret group(cat(text("let "), _targetDoc(with d(dDefault = None)), _defaultDoc(d.dDefault)))
 
-fun _defaultDoc(x: PExpr|None): Doc
+fun _defaultDoc(x: Expression|None): Doc
   ret match(x)
-    (v: PExpr) => cat(text(" = "), _exprDoc(v))
+    (v: Expression) => cat(text(" = "), _exprDoc(v))
     () => nothing()
 
 # `class [attrs] Name<gens>(params): Parents where W` and its members;
 # `interface` has no params.
-fun _printClass(c: PsClass): Doc
+fun _printClass(c: ClassStatement): Doc
   let kw = c.cIsInterface ? "interface " : "class "
   let params = c.cIsInterface || isEmpty(_targetsOf(c.cParams)) ? nothing() : _paramsDoc(c.cParams)
   let parents = isEmpty(c.cImplements) ? nothing() : cat(text(": "), _specDoc(_unionOf(c.cImplements)))
   let sig = cat(text(kw), _attrsDoc(c.cAttrs), text(bareOf(c.cName)), _gensDoc(c.cGens), params, parents)
   ret cat(_whereDoc(sig, c.cWheres), _membersDoc(c.cMembers))
 
-fun _printEnum(e: PsEnum, kw: String): Doc
+fun _printEnum(e: EnumStatement, kw: String): Doc
   let params = e.eHasParams ? _paramsDoc(e.eParams) : nothing()
   let sig = group(cat(text($"{kw} "), _attrsDoc(e.eAttrs), text(bareOf(e.eName)), _gensDoc(e.eGens), params))
   ret cat(sig, _membersDoc(e.eVariants))
 
-fun _printInstance(ti: PsTraitInstance): Doc
+fun _printInstance(ti: TraitInstanceStatement): Doc
   let sig = cat(text("instance "), _attrsDoc(ti.tiAttrs), _gensDoc(ti.tiGens),
       isEmpty(ti.tiGens) ? nothing() : text(" "), _specDoc(ti.tiPattern))
   ret cat(_whereDoc(sig, ti.tiWheres), _membersDoc(ti.tiMembers))
 
 # Members: a run of declarations. Those laid out on one line pack together; a
 # member on more than one line has a blank line on each side.
-fun _membersDoc(ms: List<PStmt>): Doc
+fun _membersDoc(ms: List<Statement>): Doc
   ret nest(2,
       decls(fold(ms, (ds = List<Decl>(), first = true),
           (acc, m) => (ds = append(acc.ds, Decl(cat(anchorMember(m.psLine, !acc.first), hardLine()), _memberDoc(m))),
               first = false)).ds))
 
-fun _memberDoc(m: PStmt): Doc
+fun _memberDoc(m: Statement): Doc
   ret match(m)
-    (e: PsEnum) => _printEnum(e, "enum")
-    (l: PsLet) => _targetDoc(l)
-    (o: PStmt) => _printStmt(o)
+    (e: EnumStatement) => _printEnum(e, "enum")
+    (l: LetStatement) => _targetDoc(l)
+    (o: Statement) => _printStmt(o)
 
 
 # ── targets, parameters, attributes, generics ────────────────────────────────
 
-fun _targetsOf(st: PStmt): List<PStmt>
+fun _targetsOf(st: Statement): List<Statement>
   ret match(st)
-    (d: PsDestructure) => d.dTargets
+    (d: DestructureStatement) => d.dTargets
     () => List()
 
-fun _paramsDoc(st: PStmt): Doc
+fun _paramsDoc(st: Statement): Doc
   ret _paramsThen(st, nothing())
 
 # Parameters and the return type after them.
-fun _paramsRetDoc(st: PStmt, r: Spec|None): Doc
+fun _paramsRetDoc(st: Statement, r: TypeSpec|None): Doc
   ret _paramsThen(st, _retDoc(r))
 
 # Parameters flow from the `(`, filled, wrapping four in (USER RULING #91);
 # the `)` and what follows it ride on the last, so it moves down with them
 # when they do not fit beside it.
-fun _paramsThen(st: PStmt, after: Doc): Doc
+fun _paramsThen(st: Statement, after: Doc): Doc
   ret map(_targetsOf(st), (t) => anchored(t.psLine, _targetDoc(t)))
       |> (items) => match(head(takeLastOne(items)))
         (last: Doc) => block(0,
@@ -278,68 +278,68 @@ fun _paramsThen(st: PStmt, after: Doc): Doc
         () => cat(text("()"), after)
 
 # One binding: `[attrs] name: Type[len] = default`, or a nested `(a, b): T`.
-fun _targetDoc(st: PStmt): Doc
+fun _targetDoc(st: Statement): Doc
   ret match(st)
-    (l: PsLet) => cat(_attrsDoc(l.lAttrs), text(bareOf(l.lName)), _gensDoc(l.lGens), _letTypeDoc(l),
+    (l: LetStatement) => cat(_attrsDoc(l.lAttrs), text(bareOf(l.lName)), _gensDoc(l.lGens), _letTypeDoc(l),
         _defaultDoc(l.lDefault))
-    (d: PsDestructure) => cat(_attrsDoc(d.dAttrs), _paramsDoc(d), _retDoc(d.dType), _defaultDoc(d.dDefault))
-    (o: PStmt) => _printStmt(o)
+    (d: DestructureStatement) => cat(_attrsDoc(d.dAttrs), _paramsDoc(d), _retDoc(d.dType), _defaultDoc(d.dDefault))
+    (o: Statement) => _printStmt(o)
 
-fun _letTypeDoc(l: PsLet): Doc
+fun _letTypeDoc(l: LetStatement): Doc
   ret match(l.lType)
-    (af: SArrayField) => cat(text(": "), _specDoc(af.safElem), text($"[{af.safLenField}]"))
-    (sp: Spec) => cat(text(": "), _specDoc(sp))
+    (af: ArrayFieldSpec) => cat(text(": "), _specDoc(af.safElem), text($"[{af.safLenField}]"))
+    (sp: TypeSpec) => cat(text(": "), _specDoc(sp))
     () => nothing()
 
-fun _attrsDoc(as2: List<PAttr>): Doc
+fun _attrsDoc(as2: List<Attribute>): Doc
   ret isEmpty(as2) ? nothing() : cat(text("["), _joinDocs(map(as2, _attrDoc), ", "), text("] "))
 
-fun _attrDoc(a: PAttr): Doc
+fun _attrDoc(a: Attribute): Doc
   ret match(a.attrValue)
-    (t2: PeTuple) => cat(text(a.attrName), _argsDoc(t2))
-    (v: PExpr) => cat(text($"{a.attrName} = "), _exprDoc(v))
+    (t2: TupleExpression) => cat(text(a.attrName), _argsDoc(t2))
+    (v: Expression) => cat(text($"{a.attrName} = "), _exprDoc(v))
     () => text(a.attrName)
 
-fun _gensDoc(gs: List<PGen>): Doc
+fun _gensDoc(gs: List<GenericParameter>): Doc
   ret isEmpty(gs) ? nothing()
       : cat(text("<"), _joinDocs(map(gs, (g) => cat(_attrsDoc(g.genAttrs), text(bareOf(g.genName)))), ", "), text(">"))
 
 
 # ── types ────────────────────────────────────────────────────────────────────
 
-fun _specDoc(sp: Spec): Doc
+fun _specDoc(sp: TypeSpec): Doc
   ret match(sp)
-    (b: SBuiltin) => text($"__builtin_type__<{b.sbName}>")
-    (n: SNamed) => cat(text(n.snName), _typeArgsDoc(n.snParams))
-    (c: SClass) => cat(text(bareOf(c.scName)), _typeArgsDoc(c.scParams))
-    (g: SGeneric) => text(bareOf(g.sgName))
-    (cm: SCombination) => _unionDoc(cm.scTypes)
-    (t2: STuple) => _tupleTypeDoc(t2)
-    (cl: SCallable) => cat(_specDoc(cl.scParams2), _retDoc(cl.scResult))
-    (af: SArrayField) => _specDoc(af.safElem)
-    (e: SEnum) => text(bareOf(e.seRoot))
-    (ls: SLazyStub) => text("")
+    (b: BuiltinSpec) => text($"__builtin_type__<{b.sbName}>")
+    (n: NamedSpec) => cat(text(n.snName), _typeArgsDoc(n.snParams))
+    (c: ClassSpec) => cat(text(bareOf(c.scName)), _typeArgsDoc(c.scParams))
+    (g: GenericPlaceholderSpec) => text(bareOf(g.sgName))
+    (cm: CombinationSpec) => _unionDoc(cm.scTypes)
+    (t2: TupleSpec) => _tupleTypeDoc(t2)
+    (cl: CallableSpec) => cat(_specDoc(cl.scParams2), _retDoc(cl.scResult))
+    (af: ArrayFieldSpec) => _specDoc(af.safElem)
+    (e: EnumSpec) => text(bareOf(e.seRoot))
+    (ls: LazyStubSpec) => text("")
 
-fun _typeArgsDoc(ps: List<Spec>): Doc
+fun _typeArgsDoc(ps: List<TypeSpec>): Doc
   ret isEmpty(ps) ? nothing() : cat(text("<"), _joinDocs(map(ps, _specDoc), ", "), text(">"))
 
 # A callable member before the last would take the rest of the union as its
 # result, so it is grouped.
-fun _unionDoc(ts: List<Spec>): Doc
+fun _unionDoc(ts: List<TypeSpec>): Doc
   ret _joinDocs(zipMap(ts, _indices(ts),
       (t, i) => i < itemCount(ts) - 1 && _isCallable(t) ? cat(text("("), _specDoc(t), text(")")) : _specDoc(t)), "|")
 
-fun _isCallable(sp: Spec): Bool
+fun _isCallable(sp: TypeSpec): Bool
   ret match(sp)
-    (cl: SCallable) => true
+    (cl: CallableSpec) => true
     () => false
 
-fun _tupleTypeDoc(t2: STuple): Doc
+fun _tupleTypeDoc(t2: TupleSpec): Doc
   ret _listDoc("(", map(t2.stEntries, _entryTypeDoc), ")")
 
-fun _entryTypeDoc(e: SEntry): Doc
+fun _entryTypeDoc(e: TupleEntrySpec): Doc
   let ty = match(e.seType)
-    (sp: Spec) => cat(text(e.seName == "" ? ":" : ": "), _specDoc(sp))
+    (sp: TypeSpec) => cat(text(e.seName == "" ? ":" : ": "), _specDoc(sp))
     () => nothing()
   ret cat(text(bareOf(e.seName)), ty, _defaultDoc(e.seDefault))
 
@@ -392,57 +392,57 @@ fun _pUnary(): Int
 fun _pPostfix(): Int
   ret 14
 
-fun _exprDoc(x: PExpr): Doc
+fun _exprDoc(x: Expression): Doc
   ret _shapeDoc(_shapeOf(x))
 
 # An operand: bracketed when looser than `min`, or when it ends in a lambda
 # whose body would swallow what follows it.
-fun _operandDoc(x: PExpr, min: Int, followed: Bool): Doc
+fun _operandDoc(x: Expression, min: Int, followed: Bool): Doc
   let s = _shapeOf(x)
   ret _shapePrec(s) < min || followed && _endsOpen(s) ? cat(text("("), _shapeDoc(s), text(")")) : _shapeDoc(s)
 
 # What a node prints as, once its sugar is recovered.
 enum Shape
-  enum ShBinary(bOp: String, bLeft: PExpr, bRight: PExpr, bPrec: Int)
-  enum ShUnary(uOp: String, uOperand: PExpr)
-  enum ShIndex(iBase: PExpr, iIndex: PExpr)
-  enum ShTernary(tCond: PExpr, tThen: PExpr, tElse: PExpr)
-  enum ShIs(isSubject: PExpr, isType: Spec, isNeg: Bool)
-  enum ShChain(chHead: PExpr, chStages: List<Stage>)
-  enum ShOther(oExpr: PExpr)
+  enum ShBinary(bOp: String, bLeft: Expression, bRight: Expression, bPrec: Int)
+  enum ShUnary(uOp: String, uOperand: Expression)
+  enum ShIndex(iBase: Expression, iIndex: Expression)
+  enum ShTernary(tCond: Expression, tThen: Expression, tElse: Expression)
+  enum ShIs(isSubject: Expression, isType: TypeSpec, isNeg: Bool)
+  enum ShChain(chHead: Expression, chStages: List<Stage>)
+  enum ShOther(oExpr: Expression)
 
 # One pipeline stage: its operator (`|>` or `?>`) and what it applies.
-class [final] Stage(stOp: String, stFn: PExpr)
+class [final] Stage(stOp: String, stFn: Expression)
 
-fun _shapeOf(x: PExpr): Shape
+fun _shapeOf(x: Expression): Shape
   ret match(x)
-    (t3: PeTernary) => _ternaryShape(t3)
-    (c: PeCall) => _callShape(c)
-    (m: PeMatch) => _isShape(m) ?? ShOther(x)
-    (pp: PePipe) => _chainShape(x)
-    (qq: PeCoalesce) => ShBinary("??", qq.qqSubject, qq.qqFallback, _pCoalesce())
+    (t3: TernaryExpression) => _ternaryShape(t3)
+    (c: CallExpression) => _callShape(c)
+    (m: MatchExpression) => _isShape(m) ?? ShOther(x)
+    (pp: PipeExpression) => _chainShape(x)
+    (qq: CoalesceExpression) => ShBinary("??", qq.qqSubject, qq.qqFallback, _pCoalesce())
     (other) => ShOther(x)
 
-fun _ternaryShape(t3: PeTernary): Shape
+fun _ternaryShape(t3: TernaryExpression): Shape
   ret _isBoolLit(t3.trueResult, true) ? ShBinary("||", t3.condition, t3.falseResult, _pOr())
       : _isBoolLit(t3.falseResult, false) ? ShBinary("&&", t3.condition, t3.trueResult, _pAnd())
       : ShTernary(t3.condition, t3.trueResult, t3.falseResult)
 
 # Whether `x` is the literal `v`: the parser's own (from `&&`, `||`, `is`), or
 # the name as the source wrote it.
-fun _isBoolLit(x: PExpr, v: Bool): Bool
+fun _isBoolLit(x: Expression, v: Bool): Bool
   ret match(x)
-    (b: PeBool) => b.boolValue == v
-    (n: PeName) => isEmpty(n.refTypeParams) && n.refName == (v ? "true" : "false")
+    (b: BoolExpression) => b.boolValue == v
+    (n: NamedExpression) => isEmpty(n.refTypeParams) && n.refName == (v ? "true" : "false")
     () => false
 
 # `x is T` is the two-arm match the parser built: the typed arm, then the else.
-fun _isShape(m: PeMatch): Shape|None
+fun _isShape(m: MatchExpression): Shape|None
   if itemCount(m.arms) != 2
     ret None
   ret match(head(m.arms), head(dropOne(m.arms)))
-    (a: PArm, b: PArm) => match(a.armPattern.patType)
-      (ty: Spec) if a.armPattern.patName == ""
+    (a: MatchArm, b: MatchArm) => match(a.armPattern.patType)
+      (ty: TypeSpec) if a.armPattern.patName == ""
           && isEmpty(a.armPattern.patValues)
           && isEmpty(a.armPattern.patFields)
           && _isElseArm(b)
@@ -452,30 +452,31 @@ fun _isShape(m: PeMatch): Shape|None
       () => None
     () => None
 
-fun _oppositeBools(x: PExpr, y: PExpr): Bool
+fun _oppositeBools(x: Expression, y: Expression): Bool
   ret _isBoolLit(x, true) && _isBoolLit(y, false) || _isBoolLit(x, false) && _isBoolLit(y, true)
 
-fun _callShape(c: PeCall): Shape
+fun _callShape(c: CallExpression): Shape
   let args = _positionalArgs(c.parameter)
   ret match(c.function)
-    (n: PeName) if isEmpty(n.refTypeParams) => _operatorShape(n.refName, args) ?? _chainOrCall(c)
+    (n: NamedExpression) if isEmpty(n.refTypeParams) => _operatorShape(n.refName, args) ?? _chainOrCall(c)
     () => _chainOrCall(c)
 
 # An operator-named call with its operator's arity, as the operator.
-fun _operatorShape(name: String, args: List<PExpr>): Shape|None
+fun _operatorShape(name: String, args: List<Expression>): Shape|None
   let op = _operatorOf(name)
   if op == ""
     ret None
-  let first = head(args) ?? PeNothing(syntheticLine("", 0, 0))
+  let first = head(args) ?? NothingExpression(syntheticLine("", 0, 0))
   if itemCount(args) == 1
     ret _isUnaryOp(op) ? ShUnary(op, first) : None
   ret itemCount(args) == 2 ? _twoArgShape(op, first, head(dropOne(args)) ?? first) : None
 
-fun _twoArgShape(op: String, a: PExpr, b: PExpr): Shape|None
+fun _twoArgShape(op: String, a: Expression, b: Expression): Shape|None
   if op == "[]"
     ret ShIndex(a, b)
   if op == "&~"
-    ret ShBinary("&", a, PeCall(b.peLine, PeName(b.peLine, "`~`", List()), oneEntryTuple(b, b.peLine), None),
+    ret ShBinary("&", a,
+        CallExpression(b.peLine, NamedExpression(b.peLine, "`~`", List()), oneEntryTuple(b, b.peLine), None),
         _pBitAnd())
   if op == "?>"
     ret None
@@ -505,9 +506,10 @@ fun _binaryPrec(op: String): Int
 
 # The positional entries of an argument tuple, or nothing when any entry is
 # named or spread (those print as a call).
-fun _positionalArgs(x: PExpr): List<PExpr>
+fun _positionalArgs(x: Expression): List<Expression>
   ret match(x)
-    (t2: PeTuple) => all(t2.exprs, (e) => e.tupName == "" && !e.tupSpread) ? map(t2.exprs, (e) => e.tupValue) : List()
+    (t2: TupleExpression) =>
+        all(t2.exprs, (e) => e.tupName == "" && !e.tupSpread) ? map(t2.exprs, (e) => e.tupValue) : List()
     () => List()
 
 
@@ -516,65 +518,65 @@ fun _positionalArgs(x: PExpr): List<PExpr>
 # single-argument calls (USER RULING #91), from the innermost argument out:
 # f(g(h(x))) is x |> h |> g |> f.
 
-fun _chainShape(x: PExpr): Shape
+fun _chainShape(x: Expression): Shape
   let c = _chainOf(x)
   ret ShChain(c.first, c.stages)
 
 # The chain a node starts: its head, and the stages applied to it in order.
-fun _chainOf(x: PExpr): (first: PExpr, stages: List<Stage>)
+fun _chainOf(x: Expression): (first: Expression, stages: List<Stage>)
   ret match(x)
-    (pp: PePipe) => _chainOf(pp.pipeSubject)
+    (pp: PipeExpression) => _chainOf(pp.pipeSubject)
         |> (c) => (first = c.first, stages = append(c.stages, Stage("|>", pp.pipeStage)))
-    (c2: PeCall) => match(_bindCall(c2))
-      (b: (l: PExpr, r: PExpr)) => _chainOf(b.l)
+    (c2: CallExpression) => match(_bindCall(c2))
+      (b: (l: Expression, r: Expression)) => _chainOf(b.l)
           |> (c) => (first = c.first, stages = append(c.stages, Stage("?>", b.r)))
       () => _callDepth(x) >= 3 ? _nestedChain(x) : (first = x, stages = List())
     () => (first = x, stages = List())
 
-fun _bindCall(c: PeCall): (l: PExpr, r: PExpr)|None
+fun _bindCall(c: CallExpression): (l: Expression, r: Expression)|None
   ret match(c.function)
-    (n: PeName) if n.refName == "`?>`" => match(_positionalArgs(c.parameter))
-      (l2: List<PExpr>) if itemCount(l2) == 2 => (l = head(l2) ?? c, r = head(dropOne(l2)) ?? c)
+    (n: NamedExpression) if n.refName == "`?>`" => match(_positionalArgs(c.parameter))
+      (l2: List<Expression>) if itemCount(l2) == 2 => (l = head(l2) ?? c, r = head(dropOne(l2)) ?? c)
       () => None
     () => None
 
 # How many single-argument plain calls nest from here, innermost argument out.
-fun _callDepth(x: PExpr): Int
+fun _callDepth(x: Expression): Int
   ret match(_singleArgCall(x))
-    (c: (fn: PExpr, arg: PExpr)) => 1 + _callDepth(c.arg)
+    (c: (fn: Expression, arg: Expression)) => 1 + _callDepth(c.arg)
     () => 0
 
 # `f(arg)`, when f is a plain function (not an operator) and arg is one
 # positional value that is not itself a tuple — a piped tuple spreads into
 # the arguments, so `(a, b) |> h` is not `h((a, b))`.
-fun _singleArgCall(x: PExpr): (fn: PExpr, arg: PExpr)|None
+fun _singleArgCall(x: Expression): (fn: Expression, arg: Expression)|None
   ret match(x)
-    (c: PeCall) => match(c.function, _positionalArgs(c.parameter))
-      (n: PeName, args: List<PExpr>) if _operatorOf(n.refName) == ""
+    (c: CallExpression) => match(c.function, _positionalArgs(c.parameter))
+      (n: NamedExpression, args: List<Expression>) if _operatorOf(n.refName) == ""
           && itemCount(args) == 1
           && !_isTupleExpr(head(args)) => (fn = c.function, arg = head(args) ?? x)
-      (d: PeDot, args: List<PExpr>) if itemCount(args) == 1 && !_isTupleExpr(head(args)) => (fn = c.function,
-          arg = head(args) ?? x)
+      (d: DotExpression, args: List<Expression>) if itemCount(args) == 1 && !_isTupleExpr(head(args)) =>
+          (fn = c.function, arg = head(args) ?? x)
       () => None
     () => None
 
-fun _isTupleExpr(x: PExpr|None): Bool
+fun _isTupleExpr(x: Expression|None): Bool
   ret match(x)
-    (t2: PeTuple) => true
+    (t2: TupleExpression) => true
     () => false
 
-fun _nestedChain(x: PExpr): (first: PExpr, stages: List<Stage>)
+fun _nestedChain(x: Expression): (first: Expression, stages: List<Stage>)
   ret match(_singleArgCall(x))
-    (c: (fn: PExpr, arg: PExpr)) => _nestedChain(c.arg)
+    (c: (fn: Expression, arg: Expression)) => _nestedChain(c.arg)
         |> (inner) => (first = inner.first, stages = append(inner.stages, Stage("|>", c.fn)))
     () => (first = x, stages = List())
 
-fun _chainOrCall(c: PeCall): Shape
+fun _chainOrCall(c: CallExpression): Shape
   let ch = _chainOf(c)
   ret isEmpty(ch.stages) ? ShOther(c) : ShChain(ch.first, ch.stages)
 
 # Once a chain wraps, every stage is on its own line, four in.
-fun _chainDoc(h: PExpr, stages: List<Stage>): Doc
+fun _chainDoc(h: Expression, stages: List<Stage>): Doc
   ret block(0, group(cat(_operandDoc(h, _pBind(), true), nest(4, cat(_stageDocs(stages))))))
 
 fun _stageDocs(stages: List<Stage>): List<Doc>
@@ -588,7 +590,7 @@ fun _stageDocs(stages: List<Stage>): List<Doc>
 # though the parser nests the second stage inside the lambda.
 fun _lastStageDocs(s: Stage): List<Doc>
   ret match(s.stFn)
-    (lm: PeLambda) => match(_shapeOf(lm.lamBody))
+    (lm: LambdaExpression) => match(_shapeOf(lm.lamBody))
       (c: ShChain) => prepend(_stageDoc(s,
           cat(_paramsRetDoc(lm.lamParams, lm.lamRet), text(" => "), _operandDoc(c.chHead, _pBind(), true))),
           _stageDocs(c.chStages))
@@ -611,14 +613,14 @@ fun _shapePrec(s: Shape): Int
     (c: ShChain) => _pBind()
     (o: ShOther) => _otherPrec(o.oExpr)
 
-fun _otherPrec(x: PExpr): Int
+fun _otherPrec(x: Expression): Int
   ret match(x)
     # A lambda starts like a term; only its end is open (endsOpen).
-    (lm: PeLambda) => _pPostfix()
-    (qq: PeCoalesce) => _pCoalesce()
-    (w: PeWith) => _pUnary()
-    (i: PeInt) => i.value < 0 ? _pUnary() : _pPostfix()
-    (f: PeFloat) => startsWith(f.floatText, "-") ? _pUnary() : _pPostfix()
+    (lm: LambdaExpression) => _pPostfix()
+    (qq: CoalesceExpression) => _pCoalesce()
+    (w: WithExpression) => _pUnary()
+    (i: IntegerExpression) => i.value < 0 ? _pUnary() : _pPostfix()
+    (f: FloatExpression) => startsWith(f.floatText, "-") ? _pUnary() : _pPostfix()
     () => _pPostfix()
 
 # Whether the printed node ends in a lambda, whose body would run on into
@@ -632,8 +634,8 @@ fun _endsOpen(s: Shape): Bool
       (st: Stage) => _endsOpen(_shapeOf(st.stFn))
       () => false
     (o: ShOther) => match(o.oExpr)
-      (lm: PeLambda) => true
-      (qq: PeCoalesce) => _endsOpen(_shapeOf(qq.qqFallback))
+      (lm: LambdaExpression) => true
+      (qq: CoalesceExpression) => _endsOpen(_shapeOf(qq.qqFallback))
       () => false
     () => false
 
@@ -659,10 +661,10 @@ fun _binaryDoc(b: ShBinary, ownNest: Bool): Doc
   ret block(0, group(cat(_operandDoc(run.first, b.bPrec, true), ownNest ? nest(4, rest) : rest)))
 
 # One operator and the operand to its right.
-class [final] Link(lkOp: String, lkOperand: PExpr)
+class [final] Link(lkOp: String, lkOperand: Expression)
 
 # The leftmost operand of a run, and each operator after it with its operand.
-fun _binaryRun(b: ShBinary): (first: PExpr, links: List<Link>)
+fun _binaryRun(b: ShBinary): (first: Expression, links: List<Link>)
   ret match(_shapeOf(b.bLeft))
     (l: ShBinary) if l.bPrec == b.bPrec => _binaryRun(l)
         |> (r) => (first = r.first, links = append(r.links, Link(b.bOp, b.bRight)))
@@ -694,80 +696,80 @@ fun _nestIf(yes: Bool, d: Doc): Doc
 
 # The chain's first `cond ? result`, then each later `: cond ? result` (or the
 # final `: value`), as expressions to print with ternaryArm.
-fun _ternaryLines(t: ShTernary): (first: PExpr, rest: List<PExpr>)
-  let first = PeTernary(syntheticLine("", 0, 0), t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0)))
+fun _ternaryLines(t: ShTernary): (first: Expression, rest: List<Expression>)
+  let first = TernaryExpression(syntheticLine("", 0, 0), t.tCond, t.tThen, NothingExpression(syntheticLine("", 0, 0)))
   ret (first = first, rest = _elseLinks(t.tElse))
 
-fun _elseLinks(x: PExpr): List<PExpr>
+fun _elseLinks(x: Expression): List<Expression>
   ret match(_shapeOf(x))
-    (t: ShTernary) => prepend(PeTernary(syntheticLine("", 0, 0), t.tCond, t.tThen, PeNothing(syntheticLine("", 0, 0))),
-        _elseLinks(t.tElse))
+    (t: ShTernary) => prepend(TernaryExpression(syntheticLine("", 0, 0), t.tCond, t.tThen,
+        NothingExpression(syntheticLine("", 0, 0))), _elseLinks(t.tElse))
     () => listOf(x)
 
 # `cond ? result` for a link (a ternary whose else is the placeholder), or
 # the final value.
-fun _ternaryArm(x: PExpr): Doc
+fun _ternaryArm(x: Expression): Doc
   ret match(x)
-    (t3: PeTernary) => match(t3.falseResult)
+    (t3: TernaryExpression) => match(t3.falseResult)
       # A ternary in the `?` branch is bracketed though the grammar does not need
       # it: `a ? (b ? c : d) : e` reads, `a ? b ? c : d : e` does not.
-      (n: PeNothing) => cat(_operandDoc(t3.condition, _pOr(), true), text(" ? "),
+      (n: NothingExpression) => cat(_operandDoc(t3.condition, _pOr(), true), text(" ? "),
           _operandDoc(t3.trueResult, _pOr(), true))
       () => _exprDoc(x)
     () => _operandDoc(x, _pTernary(), false)
 
-fun _otherDoc(x: PExpr): Doc
+fun _otherDoc(x: Expression): Doc
   ret match(x)
-    (i: PeInt) => text(i.peiSpelling == "" ? String(i.value) + _intSuffix(i.precision) : i.peiSpelling)
-    (f: PeFloat) => text(f.pefSpelling == "" ? f.floatText : f.pefSpelling)
-    (b: PeBool) => text(b.boolValue ? "true" : "false")
-    (s2: PeStr) => text(s2.pesSpelling == "" ? _quoted(s2.strValue) : s2.pesSpelling)
-    (r: PeRegex) => text($"re\"{r.pattern}\"")
-    (ng: PeNothing) => nothing()
-    (n: PeName) => cat(text(n.refName), _typeArgsDoc(n.refTypeParams))
-    (d: PeDot) => cat(_operandDoc(d.base, _pPostfix(), true), text($".{d.member}"))
-    (c: PeCall) => cat(_operandDoc(c.function, _pPostfix(), true), _argsDoc(c.parameter))
-    (tu: PeTuple) => _argsDoc(x)
-    (lm: PeLambda) => cat(_paramsRetDoc(lm.lamParams, lm.lamRet), _arrowDoc(lm.lamBody))
-    (bk: PeBlock) => _bodyDoc(bk)
-    (m: PeMatch) => _matchDoc(m)
-    (bo: PeBuiltinOp) => cat(text($"__builtin_op__<{_builtinTypeText(bo.opType)}>"),
+    (i: IntegerExpression) => text(i.peiSpelling == "" ? String(i.value) + _intSuffix(i.precision) : i.peiSpelling)
+    (f: FloatExpression) => text(f.pefSpelling == "" ? f.floatText : f.pefSpelling)
+    (b: BoolExpression) => text(b.boolValue ? "true" : "false")
+    (s2: StringExpression) => text(s2.pesSpelling == "" ? _quoted(s2.strValue) : s2.pesSpelling)
+    (r: RegexExpression) => text($"re\"{r.pattern}\"")
+    (ng: NothingExpression) => nothing()
+    (n: NamedExpression) => cat(text(n.refName), _typeArgsDoc(n.refTypeParams))
+    (d: DotExpression) => cat(_operandDoc(d.base, _pPostfix(), true), text($".{d.member}"))
+    (c: CallExpression) => cat(_operandDoc(c.function, _pPostfix(), true), _argsDoc(c.parameter))
+    (tu: TupleExpression) => _argsDoc(x)
+    (lm: LambdaExpression) => cat(_paramsRetDoc(lm.lamParams, lm.lamRet), _arrowDoc(lm.lamBody))
+    (bk: BlockExpression) => _bodyDoc(bk)
+    (m: MatchExpression) => _matchDoc(m)
+    (bo: BuiltinOpExpression) => cat(text($"__builtin_op__<{_builtinTypeText(bo.opType)}>"),
         _argsDoc(_prependArg(bo.opName, bo.opParams)))
-    (ps: PePinSet) => cat(text("__builtin_pin_set__"),
+    (ps: PinSetExpression) => cat(text("__builtin_pin_set__"),
         _listDoc("(", listOf(_exprDoc(ps.psSubject), _exprDoc(ps.psTarget), _exprDoc(ps.psValue)), ")"))
-    (w: PeWith) => cat(text("with "), _operandDoc(w.withSubject, _pPostfix(), true), _argsDoc(w.withRepls))
-    (qq: PeCoalesce) => group(cat(_operandDoc(qq.qqSubject, _pCoalesce(), true), text(" ??"), line(),
+    (w: WithExpression) => cat(text("with "), _operandDoc(w.withSubject, _pPostfix(), true), _argsDoc(w.withRepls))
+    (qq: CoalesceExpression) => group(cat(_operandDoc(qq.qqSubject, _pCoalesce(), true), text(" ??"), line(),
         _operandDoc(qq.qqFallback, _pBind(), false)))
-    (pp: PePipe) => _chainDoc(pp.pipeSubject, listOf(Stage("|>", pp.pipeStage)))
-    (ip: PeInterp) => text(_interpText(ip))
-    (t3: PeTernary) => _shapeDoc(_shapeOf(x))
-    (ne: PeNewEnum) => text(ne.leafName)
-    (nw: PeNew) => _argsDoc(nw.newParam)
-    (ar: PeArrayRead) => cat(_exprDoc(ar.arrObj), text("["), _exprDoc(ar.arrIndex), text("]"))
-    (cv: PeConvert) => _exprDoc(cv.convInner)
-    (lp: PeLoop) => _exprDoc(lp.loopBody)
-    (rc: PeRecur) => nothing()
-    (lz: PeLazy) => nothing()
+    (pp: PipeExpression) => _chainDoc(pp.pipeSubject, listOf(Stage("|>", pp.pipeStage)))
+    (ip: InterpolatedStringExpression) => text(_interpText(ip))
+    (t3: TernaryExpression) => _shapeDoc(_shapeOf(x))
+    (ne: NewEnumExpression) => text(ne.leafName)
+    (nw: NewExpression) => _argsDoc(nw.newParam)
+    (ar: ArrayReadExpression) => cat(_exprDoc(ar.arrObj), text("["), _exprDoc(ar.arrIndex), text("]"))
+    (cv: ConvertExpression) => _exprDoc(cv.convInner)
+    (lp: LoopExpression) => _exprDoc(lp.loopBody)
+    (rc: RecurExpression) => nothing()
+    (lz: LazyExpression) => nothing()
 
 fun _intSuffix(precision: Int): String
   ret precision == 0 ? "" : $"i{precision}"
 
-fun _builtinTypeText(sp: Spec): String
+fun _builtinTypeText(sp: TypeSpec): String
   ret match(sp)
-    (b: SBuiltin) => b.sbName
+    (b: BuiltinSpec) => b.sbName
     () => render(_specDoc(sp), _lineWidth())
 
-fun _prependArg(name: PExpr, args: PExpr): PExpr
+fun _prependArg(name: Expression, args: Expression): Expression
   ret match(args)
-    (t2: PeTuple) => with t2(exprs = prepend(madeEntry("", false, name), t2.exprs))
-    () => PeTuple(args.peLine, listOf(madeEntry("", false, name), madeEntry("", false, args)))
+    (t2: TupleExpression) => with t2(exprs = prepend(madeEntry("", false, name), t2.exprs))
+    () => TupleExpression(args.peLine, listOf(madeEntry("", false, name), madeEntry("", false, args)))
 
 # `=> body`. A ternary or an operator run moves to a line of its own, four
 # in, unless keeping it on the arrow's line and wrapping it from there takes
 # fewer lines. Anything else stays on the arrow's line and wraps inside
 # itself, or moves down when it cannot.
 # A comment above the body moves the body to a line of its own.
-fun _arrowDoc(body: PExpr): Doc
+fun _arrowDoc(body: Expression): Doc
   let arrow = cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line())))
   fun whole(moved: Doc, wrapped: Doc): Doc
     ret fewer(group(cat(text(" =>"), nest(4, cat(anchorBreak(expressionStart(body)), line(), moved)))),
@@ -779,13 +781,13 @@ fun _arrowDoc(body: PExpr): Doc
 
 # `match(subject)` — a tuple's entries, or the one value — and its arms, each
 # on a line of its own.
-fun _matchDoc(m: PeMatch): Doc
+fun _matchDoc(m: MatchExpression): Doc
   ret cat(text("match"), _argsDoc(m.subject),
       nest(2, cat(flatMap(m.arms, (a) => listOf(anchorBreak(a.parmLine), hardLine(), _armDoc(a))))))
 
-fun _armDoc(a: PArm): Doc
+fun _armDoc(a: MatchArm): Doc
   let guard = match(a.armGuard)
-    (g: PExpr) => cat(text(" if "), _exprDoc(g))
+    (g: Expression) => cat(text(" if "), _exprDoc(g))
     () => nothing()
   ret cat(_armHeadDoc(a), guard, _arrowDoc(a.armBody))
 
@@ -793,24 +795,24 @@ fun _armDoc(a: PArm): Doc
 # nothing; a tuple pattern's entries are the arm's own (`(a, b)`), and any
 # other pattern is the arm's sole entry. A comparison's alternatives fill, `|`
 # leading each wrapped line.
-fun _armHeadDoc(a: PArm): Doc
+fun _armHeadDoc(a: MatchArm): Doc
   let p = a.armPattern
   ret _isComparisonOnly(p) ? _bracketed("(", false, _valuesDoc(p.patValues), ")", nothing())
       : _isElseArm(a) ? text("()")
       : _isTupleShaped(p) ? _fieldsDoc(p.patFields)
       : cat(text("("), _patternDoc(p), text(")"))
 
-fun _isElseArm(a: PArm): Bool
+fun _isElseArm(a: MatchArm): Bool
   ret isWildcard(a.armPattern) && a.armPattern.patName == ""
 
 # A pattern reading its value's own fields, with no name or type: `(a, b)`.
-fun _isTupleShaped(p: PPattern): Bool
+fun _isTupleShaped(p: MatchPattern): Bool
   ret p.patName == "" && p.patType is None && isEmpty(p.patValues) && !isEmpty(p.patFields)
 
 # A pattern as written: a comparison alone, or a binding and its type, the
 # fields of that type, or the fields of the value's own (`(a, b)`), each
 # perhaps followed by a comparison.
-fun _patternDoc(p: PPattern): Doc
+fun _patternDoc(p: MatchPattern): Doc
   if _isComparisonOnly(p)
     ret _valuesDoc(p.patValues)
   let binder = _binderDoc(p.patName, p.patType)
@@ -820,39 +822,39 @@ fun _patternDoc(p: PPattern): Doc
   ret isEmpty(p.patValues) ? shaped : cat(shaped, _valuesDoc(p.patValues))
 
 # A pattern that only compares: `*v | …`.
-fun _isComparisonOnly(p: PPattern): Bool
+fun _isComparisonOnly(p: MatchPattern): Bool
   ret !isEmpty(p.patValues) && p.patName == "" && p.patType is None && isEmpty(p.patFields)
 
 # `*a | b | lo .. hi`: the `*` marks the comparison once, before the first.
-fun _valuesDoc(vs: List<PValue>): Doc
+fun _valuesDoc(vs: List<MatchValue>): Doc
   ret leadingFill(fold(vs, (first = true, docs = List<Doc>()),
       (st, v) => (first = false, docs = append(st.docs, st.first ? cat(text("*"), _valueDoc(v)) : _valueDoc(v)))).docs,
       "|")
 
-fun _fieldsDoc(fs: List<PField>): Doc
+fun _fieldsDoc(fs: List<MatchField>): Doc
   ret _listDoc("(", map(fs, _fieldDoc), ")")
 
-fun _fieldDoc(f: PField): Doc
+fun _fieldDoc(f: MatchField): Doc
   ret f.fieldName == "" ? _patternDoc(f.fieldPattern) : cat(text($"{f.fieldName} = "), _patternDoc(f.fieldPattern))
 
 # A binding and its type: `x: T`, or `:T` when it binds nothing.
-fun _binderDoc(name: String, ty: Spec|None): Doc
+fun _binderDoc(name: String, ty: TypeSpec|None): Doc
   ret match(ty)
-    (sp: Spec) => name == "" ? cat(text(":"), _specDoc(sp)) : cat(text(name), text(": "), _specDoc(sp))
+    (sp: TypeSpec) => name == "" ? cat(text(":"), _specDoc(sp)) : cat(text(name), text(": "), _specDoc(sp))
     () => text(name == "" ? "_" : name)
 
-fun _valueDoc(l: PValue): Doc
+fun _valueDoc(l: MatchValue): Doc
   ret match(l)
-    (e: PvExpr) => _exprDoc(e.valueExpr)
-    (r: PvRange) => cat(_exprDoc(r.rangeLo), text(" .. "), _exprDoc(r.rangeHi))
+    (e: MatchValueExpression) => _exprDoc(e.valueExpr)
+    (r: MatchRange) => cat(_exprDoc(r.rangeLo), text(" .. "), _exprDoc(r.rangeHi))
 
 # A call's or tuple's entries: `name = v`, `*spread`, or a plain value.
-fun _argsDoc(x: PExpr): Doc
+fun _argsDoc(x: Expression): Doc
   ret match(x)
-    (t2: PeTuple) => _listDoc("(", map(t2.exprs, _entryDoc), ")")
+    (t2: TupleExpression) => _listDoc("(", map(t2.exprs, _entryDoc), ")")
     () => cat(text("("), _exprDoc(x), text(")"))
 
-fun _entryDoc(e: PTupEnt): Doc
+fun _entryDoc(e: TupleEntryExpression): Doc
   let v = _exprDoc(e.tupValue)
   let body = e.tupSpread ? cat(text("*"), v) : e.tupName == "" ? v : cat(text($"{e.tupName} = "), v)
   ret anchored(expressionStart(e.tupValue), body)
@@ -889,13 +891,13 @@ fun _count<T>(xs: List<T>): Int
 # that opens no slot is `\{`; a newline, return or tab is its escape, so the
 # string stays on its line), each slot's expression in its shortest spelling
 # — rendered without a width limit — and its spec after `, `.
-fun _interpText(ip: PeInterp): String
+fun _interpText(ip: InterpolatedStringExpression): String
   ret $"$\"{join(map(ip.interpParts, _interpPartText), "")}\""
 
-fun _interpPartText(part: PInterpPart): String
+fun _interpPartText(part: InterpolationPart): String
   ret match(part)
-    (t2: PipText) => _escapeBraces(_escapeBody(t2.ipText), false)
-    (sl: PipSlot) => $"\{{render(_exprDoc(sl.ipExpr), 1000000)}{_slotSpecText(sl.ipSpec)}}"
+    (t2: InterpolationText) => _escapeBraces(_escapeBody(t2.ipText), false)
+    (sl: InterpolationSlot) => $"\{{render(_exprDoc(sl.ipExpr), 1000000)}{_slotSpecText(sl.ipSpec)}}"
 
 fun _slotSpecText(spec: String|None): String
   ret match(spec)

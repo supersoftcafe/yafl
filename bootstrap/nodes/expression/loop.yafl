@@ -1,4 +1,4 @@
-# bootstrap/nodes/expression/loop.yafl — PeLoop, PeRecur: every question the
+# bootstrap/nodes/expression/loop.yafl — LoopExpression, RecurExpression: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/loop.py).
 namespace Bootstrap::Nodes::Expression::Loop
 
@@ -16,7 +16,7 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
-fun checkRecur(rc: PeRecur, r: Resolver): Set<PErr>
+fun checkRecur(rc: RecurExpression, r: Resolver): Set<Diagnostic>
   ret fold(rc.recArgs, noErrs(), (errs, x) => union(errs, checkExpr(x, r, None)))
 
 
@@ -25,15 +25,15 @@ fun checkRecur(rc: PeRecur, r: Resolver): Set<PErr>
 # A loop parameter's old name and the name the body reads it by.
 class [final] LoopRename(lrOld: String, lrNew: String)
 
-fun genLoop(lp: PeLoop, r: Resolver, expected: Spec|None): GBundle
-  fun typeOfParam(p: PExpr): Spec
+fun genLoop(lp: LoopExpression, r: Resolver, expected: TypeSpec|None): GBundle
+  fun typeOfParam(p: Expression): TypeSpec
     ret match(exprType(p, r))
-      (sp: Spec) => sp
-      () => SBuiltin(noLine, "bool") # unreachable: a loop parameter's type is always resolved by generate time
+      (sp: TypeSpec) => sp
+      () => BuiltinSpec(noLine, "bool") # unreachable: a loop parameter's type is always resolved by generate time
   let paramRefs = map(lp.loopParams, (p) => mustResult(genExpr(p, r)))
   let paramCTypes = map(paramRefs, getType)
   let tag = match(head(lp.loopParams))
-    (p0: PExpr) => loopParamName(p0)
+    (p0: Expression) => loopParamName(p0)
     () => $"loop@{hash6(lp.peLine.plFile, lp.peLine.plLine, lp.peLine.plCol)}"
   let frame = FrLoop(tag, paramCTypes, map(lp.loopParams, typeOfParam))
   let body = genExprTo(lp.loopBody, RGen(r, frame), expected)
@@ -57,12 +57,12 @@ fun genLoop(lp: PeLoop, r: Resolver, expected: Spec|None): GBundle
   ret GBundle(concat(lvStackVars, map(body.gbStackVars, (sv) => renameVars(sv, renames))),
       pushAll<Op>(phis, renamedOps), renameResultOpt(body.gbResult, renames), List(), List())
 
-fun loopParamName(p: PExpr): String
+fun loopParamName(p: Expression): String
   ret match(p)
-    (nm: PeName) => nm.refName
-    (o: PExpr) => "" # unreachable: LoopExpression.params are always NamedExpression references
+    (nm: NamedExpression) => nm.refName
+    (o: Expression) => "" # unreachable: LoopExpression.params are always NamedExpression references
 
-fun genRecur(rc: PeRecur, r: Resolver): GBundle
+fun genRecur(rc: RecurExpression, r: Resolver): GBundle
   fun [tail] loopFrame(scope: Resolver): FrLoop|None
     ret match(scope)
       (rg: RGen) => match(rg.rgFrame)
@@ -80,8 +80,8 @@ fun genRecur(rc: PeRecur, r: Resolver): GBundle
     let tag = fl.flTag
     let k = rc.recIndex
     fun argument(st: (i: Int, bundle: GBundle, phiIns: List<RParam>),
-        arg: PExpr): (i: Int, bundle: GBundle, phiIns: List<RParam>)
-      let value = genExprTo(arg, r, forceNth<Spec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
+        arg: Expression): (i: Int, bundle: GBundle, phiIns: List<RParam>)
+      let value = genExprTo(arg, r, forceNth<TypeSpec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
       let phiin = RpStackVar(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
       let move = arrayOf<Op>(OpMove(Dict(), phiin, mustResult(value), false))
       ret (i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(listOf(phiin), move, None))),

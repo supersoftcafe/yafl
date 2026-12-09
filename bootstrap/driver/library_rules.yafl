@@ -47,30 +47,30 @@ fun _described(o: Owner): String
 
 # A library's statements outside its manifest's namespaces: one error per
 # namespace, at its first statement.
-fun libraryNamespaceErrors(library: String, namespaces: Set<String>, statements: List<PStmt>): Set<PErr>
+fun libraryNamespaceErrors(library: String, namespaces: Set<String>, statements: List<Statement>): Set<Diagnostic>
   ret _firstPerNamespace(statements)
-      |> (firsts) => fold(firsts, Set<PErr>(),
+      |> (firsts) => fold(firsts, Set<Diagnostic>(),
           (acc, f) => contains(namespaces, f.fnNs) ? acc
-              : add(acc, PErr(f.fnStmt.psLine, $"'{f.fnNs}' is not a namespace of library '{library}'")))
+              : add(acc, Diagnostic(f.fnStmt.psLine, $"'{f.fnNs}' is not a namespace of library '{library}'")))
 
 # The program's statements in a namespace a library lists (`listed`:
 # namespace -> library name): one error per namespace, at its first.
-fun programNamespaceErrors(listed: Dict<String, String>, statements: List<PStmt>): Set<PErr>
+fun programNamespaceErrors(listed: Dict<String, String>, statements: List<Statement>): Set<Diagnostic>
   ret _firstPerNamespace(statements)
-      |> (firsts) => fold(firsts, Set<PErr>(), (acc, f) => _listedError(acc, f, get(listed, f.fnNs)))
+      |> (firsts) => fold(firsts, Set<Diagnostic>(), (acc, f) => _listedError(acc, f, get(listed, f.fnNs)))
 
-fun _listedError(acc: Set<PErr>, f: FirstInNs, library: String|None): Set<PErr>
+fun _listedError(acc: Set<Diagnostic>, f: FirstInNs, library: String|None): Set<Diagnostic>
   ret match(library)
-    (lib: String) => add(acc, PErr(f.fnStmt.psLine, $"namespace '{f.fnNs}' belongs to library '{lib}'"))
+    (lib: String) => add(acc, Diagnostic(f.fnStmt.psLine, $"namespace '{f.fnNs}' belongs to library '{lib}'"))
     () => acc
 
-class [final] FirstInNs(fnNs: String, fnStmt: PStmt)
+class [final] FirstInNs(fnNs: String, fnStmt: Statement)
 
 # In statement order; a namespace's entry is its FIRST named statement.
-fun _firstPerNamespace(statements: List<PStmt>): List<FirstInNs>
+fun _firstPerNamespace(statements: List<Statement>): List<FirstInNs>
   ret fold(statements, (seen = Set<String>(), out = List<FirstInNs>()), (st, x) => _firstStep(st, x, stmtName(x))).out
 
-fun _firstStep(st: (seen: Set<String>, out: List<FirstInNs>), x: PStmt, name: String)
+fun _firstStep(st: (seen: Set<String>, out: List<FirstInNs>), x: Statement, name: String)
   if name == "" || contains(st.seen, namespaceOf(name))
     ret st
   ret (seen = add(st.seen, namespaceOf(name)), out = append(st.out, FirstInNs(namespaceOf(name), x)))
@@ -81,36 +81,36 @@ fun _firstStep(st: (seen: Set<String>, out: List<FirstInNs>), x: PStmt, name: St
 # Every converged instance in a layer that owns neither its interface nor an
 # uncovered type argument. An interface still unresolved is check()'s to
 # report.
-fun orphanErrors(owner: Owner, statements: List<PStmt>): Set<PErr>
-  ret fold(statements, Set<PErr>(), (acc, x) => _orphanStep(acc, owner, x))
+fun orphanErrors(owner: Owner, statements: List<Statement>): Set<Diagnostic>
+  ret fold(statements, Set<Diagnostic>(), (acc, x) => _orphanStep(acc, owner, x))
 
-fun _orphanStep(acc: Set<PErr>, owner: Owner, x: PStmt): Set<PErr>
+fun _orphanStep(acc: Set<Diagnostic>, owner: Owner, x: Statement): Set<Diagnostic>
   ret match(x)
-    (ti: PsTraitInstance) => match(ti.tiPattern)
-      (c: SClass) => _ownedInstance(owner, c) ? acc
+    (ti: TraitInstanceStatement) => match(ti.tiPattern)
+      (c: ClassSpec) => _ownedInstance(owner, c) ? acc
           : add(acc,
-              PErr(ti.psLine,
+              Diagnostic(ti.psLine,
                   $"orphan instance of '{simpleName(c.scName)}': {_described(owner)} owns neither the interface nor the type it is implemented for"))
-      (o: Spec) => acc
-    (o: PStmt) => acc
+      (o: TypeSpec) => acc
+    (o: Statement) => acc
 
-fun _ownedInstance(owner: Owner, pattern: SClass): Bool
+fun _ownedInstance(owner: Owner, pattern: ClassSpec): Bool
   ret _owns(owner, namespaceOf(pattern.scName)) || _ownedArgument(owner, pattern.scParams)
 
 # The first argument that decides: a bare type parameter is uncovered (anyone's
 # type could fill it), so it refuses; an owned outermost type accepts.
-fun _ownedArgument(owner: Owner, args: List<Spec>): Bool
+fun _ownedArgument(owner: Owner, args: List<TypeSpec>): Bool
   ret match(head(args))
-    (g: SGeneric) => false
-    (a: Spec) => match(_outermostName(a))
+    (g: GenericPlaceholderSpec) => false
+    (a: TypeSpec) => match(_outermostName(a))
       (n: String) => _owns(owner, namespaceOf(n)) || _ownedArgument(owner, dropOne(args))
       () => _ownedArgument(owner, dropOne(args))
     () => false
 
 # The declaration a type is, at its outermost: `List<Mine>` is `List`. A
 # builtin, tuple, union or function type is nobody's to own.
-fun _outermostName(spec: Spec): String|None
+fun _outermostName(spec: TypeSpec): String|None
   ret match(spec)
-    (c: SClass) => c.scName
-    (e: SEnum) => e.seRoot
-    (o: Spec) => None
+    (c: ClassSpec) => c.scName
+    (e: EnumSpec) => e.seRoot
+    (o: TypeSpec) => None

@@ -1,5 +1,6 @@
-# bootstrap/nodes/statement/control.yafl — PsRet, PsAction, PsFieldAssign, PsIf, PsElseIf, PsElse: every question the
-# compiler asks of this node kind, in one place (Python's pyast/statement/control.py).
+# bootstrap/nodes/statement/control.yafl — ReturnStatement, ActionStatement, FieldAssignStatement, IfStatement,
+# ElseIfStatement, ElseStatement: every question the compiler asks of this node kind, in one place (Python's
+# pyast/statement/control.py).
 namespace Bootstrap::Nodes::Statement::Control
 
 import System
@@ -32,34 +33,34 @@ import Bootstrap::Types::Generate
 
 # A return converges on the FUNCTION's return type: that is how the expected
 # type reaches every tail of the body.
-fun compileRet(returned: PsRet, r: Resolver, retType: Spec|None): StmtOut
+fun compileRet(returned: ReturnStatement, r: Resolver, retType: TypeSpec|None): StmtOut
   let value = compileExpr(returned.retValue, r, retType)
   ret StmtOut(with returned(retValue = value.eoExpr), value.eoGlobals, value.eoHints)
 
-fun compileAction(action: PsAction, r: Resolver): StmtOut
+fun compileAction(action: ActionStatement, r: Resolver): StmtOut
   let value = compileExpr(action.action, r, None)
   ret StmtOut(with action(action = value.eoExpr), value.eoGlobals, value.eoHints)
 
 # The value is received by the FIELD's type, so a narrower value converts into a
 # wider slot (a Node into a `Node|None`, a bare None into the union's empty
 # case).
-fun compileFieldAssign(assign: PsFieldAssign, r: Resolver): StmtOut
+fun compileFieldAssign(assign: FieldAssignStatement, r: Resolver): StmtOut
   # An element target keeps its call shape (subject and index compiled, never
   # the call itself) until the subject's class is known to have that array
-  # field; then it is the element's PeArrayRead (control.py __compile_target).
+  # field; then it is the element's ArrayReadExpression (control.py __compile_target).
   fun element(target: _ElementTarget): StmtOut
     let base = compileExpr(target.dot.base, r, None)
-    let index = compileExpr(target.index, r, SBuiltin(assign.psLine, "int32"))
+    let index = compileExpr(target.index, r, BuiltinSpec(assign.psLine, "int32"))
 
-    fun call(): PExpr
+    fun call(): Expression
       ret match(target.call.parameter)
-        (tuple: PeTuple) => with target.call(function = with target.dot(base = base.eoExpr),
+        (tuple: TupleExpression) => with target.call(function = with target.dot(base = base.eoExpr),
             parameter = with tuple(exprs = map(tuple.exprs, (entry) => with entry(tupValue = index.eoExpr))))
         () => target.call # unreachable: an element target's argument is a tuple
 
     let compiled = match(_arrayClassOf(base.eoExpr, r))
-      (cls: PsClass) if _isArrayFieldNamed(cls, target.dot.member) => PeArrayRead(target.call.peLine, base.eoExpr,
-          index.eoExpr)
+      (cls: ClassStatement) if _isArrayFieldNamed(cls, target.dot.member) => ArrayReadExpression(target.call.peLine,
+          base.eoExpr, index.eoExpr)
       () => call()
     let value = compileExpr(assign.faValue, r, exprType(compiled, r))
     ret StmtOut(with assign(faTarget = compiled, faValue = value.eoExpr),
@@ -78,11 +79,11 @@ fun compileFieldAssign(assign: PsFieldAssign, r: Resolver): StmtOut
 
 # Each branch folds its OWN else-if chain before compiling (the second fold
 # site; a block's statement list is the first).
-fun compileIf(conditional: PsIf, r: Resolver, retType: Spec|None): StmtOut
-  fun branch(statements: List<PStmt>): StmtsOut
+fun compileIf(conditional: IfStatement, r: Resolver, retType: TypeSpec|None): StmtOut
+  fun branch(statements: List<Statement>): StmtsOut
     ret compileScoped(collapseElseIf(statements), r, retType)
 
-  let condition = compileExpr(conditional.ifCond, r, SBuiltin(conditional.psLine, "bool"))
+  let condition = compileExpr(conditional.ifCond, r, BuiltinSpec(conditional.psLine, "bool"))
   let whenTrue = branch(conditional.ifTrue)
   let whenFalse = branch(conditional.ifFalse)
   ret StmtOut(with conditional(ifCond = condition.eoExpr, ifTrue = whenTrue.slStmts, ifFalse = whenFalse.slStmts),
@@ -96,92 +97,93 @@ fun compileIf(conditional: PsIf, r: Resolver, retType: Spec|None): StmtOut
 
 # `subject.items(i) := value`: the left side as written, a call on a field with
 # one unnamed argument (control.py _element_target). Compile turns it into a
-# PeArrayRead once the subject's class is known to have that array field.
-class [final] _ElementTarget(call: PeCall, dot: PeDot, index: PExpr)
+# ArrayReadExpression once the subject's class is known to have that array field.
+class [final] _ElementTarget(call: CallExpression, dot: DotExpression, index: Expression)
 
-fun _elementTarget(target: PExpr): _ElementTarget|None
-  fun soleIndex(parameter: PExpr): PExpr|None
+fun _elementTarget(target: Expression): _ElementTarget|None
+  fun soleIndex(parameter: Expression): Expression|None
     ret match(parameter)
-      (tuple: PeTuple) if exactly(tuple.exprs, 1) => match(head(tuple.exprs))
-        (entry: PTupEnt) => entry.tupName == "" && !entry.tupSpread ? entry.tupValue : None
+      (tuple: TupleExpression) if exactly(tuple.exprs, 1) => match(head(tuple.exprs))
+        (entry: TupleEntryExpression) => entry.tupName == "" && !entry.tupSpread ? entry.tupValue : None
         () => None
       () => None
 
   ret match(target)
-    (call: PeCall(function = dot: PeDot)) => match(soleIndex(call.parameter))
-      (index: PExpr) => _ElementTarget(call, dot, index)
+    (call: CallExpression(function = dot: DotExpression)) => match(soleIndex(call.parameter))
+      (index: Expression) => _ElementTarget(call, dot, index)
       () => None
     () => None
 
 # The class of `subject`'s type when it is an array class (_array_class).
-fun _arrayClassOf(subject: PExpr, r: Resolver): PsClass|None
+fun _arrayClassOf(subject: Expression, r: Resolver): ClassStatement|None
   ret match(exprType(subject, r))
-    (cls: SClass) => match(soleItem(findType(r, cls.scName)))
-      (:Found(fStmt = declared: PsClass)) => isEmpty(arrayFieldsOf(classFields(declared), List())) ? None : declared
+    (cls: ClassSpec) => match(soleItem(findType(r, cls.scName)))
+      (:Found(fStmt = declared: ClassStatement)) =>
+          isEmpty(arrayFieldsOf(classFields(declared), List())) ? None : declared
       () => None
     () => None
 
-fun _arrayField(cls: PsClass): PStmt|None
+fun _arrayField(cls: ClassStatement): Statement|None
   ret head(arrayFieldsOf(classFields(cls), List()))
 
 # Whether the array field of `cls` is the one named `name`.
-fun _isArrayFieldNamed(cls: PsClass, name: String): Bool
+fun _isArrayFieldNamed(cls: ClassStatement, name: String): Bool
   ret match(_arrayField(cls))
-    (field: PStmt) => nameMatches(stmtName(field), name)
+    (field: Statement) => nameMatches(stmtName(field), name)
     () => false
 
 
 # ── check ───────────────────────────────────────────────────────────────────
 
-fun checkRet(returned: PsRet, r: Resolver, retType: Spec|None): Set<PErr>
+fun checkRet(returned: ReturnStatement, r: Resolver, retType: TypeSpec|None): Set<Diagnostic>
   ret match(exprType(returned.retValue, r))
-    (actual: Spec) if triFalse(assignableEq(r, retType, actual)) => oneErr(returned.psLine, "Incorrect return type")
+    (actual: TypeSpec) if triFalse(assignableEq(r, retType, actual)) => oneErr(returned.psLine, "Incorrect return type")
     () => checkExpr(returned.retValue, r, retType)
 
 # No value vanishes silently: a statement-position expression discards its
 # result. Unit carries nothing and is fine; anything else warns.
-fun checkAction(action: PsAction, r: Resolver): Set<PErr>
+fun checkAction(action: ActionStatement, r: Resolver): Set<Diagnostic>
   let errs = checkExpr(action.action, r, None)
   ret match(exprType(action.action, r))
-    (actual: Spec) if !isUnitType(actual) => add(errs,
-        PErr(action.psLine, "statement value is discarded — bind it to '_' to discard explicitly", true,
+    (actual: TypeSpec) if !isUnitType(actual) => add(errs,
+        Diagnostic(action.psLine, "statement value is discarded — bind it to '_' to discard explicitly", true,
             "discarded-value"))
     () => errs
 
 # `subject.field := value` (FieldAssignStatement.check): the left is a field of a
 # class instance; the class is [pinnable] or [mutable]; the value fits the
 # field's type. The compiler does not check that a pin is held.
-fun checkFieldAssign(assign: PsFieldAssign, r: Resolver): Set<PErr>
-  fun valueFits(): Set<PErr>
+fun checkFieldAssign(assign: FieldAssignStatement, r: Resolver): Set<Diagnostic>
+  fun valueFits(): Set<Diagnostic>
     ret match(exprType(assign.faTarget, r), exprType(assign.faValue, r))
-      (field: Spec, value: Spec) if triFalse(assignableEq(r, field, value)) => oneErr(assign.psLine,
-          $"Incorrect type assigned to the {assign.faTarget is PeArrayRead ? "element" : "field"}")
+      (field: TypeSpec, value: TypeSpec) if triFalse(assignableEq(r, field, value)) => oneErr(assign.psLine,
+          $"Incorrect type assigned to the {assign.faTarget is ArrayReadExpression ? "element" : "field"}")
       () => noErrs()
 
-  fun written(cls: PsClass): Set<PErr>
+  fun written(cls: ClassStatement): Set<Diagnostic>
     ret union(lateWriteErrors(assign.psLine, cls, "':='"), valueFits())
 
   # An element target still in its call shape at check: the subject is not an
   # array class, or the field is not its array.
   fun notAnArrayField(target: _ElementTarget): String
     ret match(_arrayClassOf(target.dot.base, r))
-      (cls: PsClass) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.cName)}'"
+      (cls: ClassStatement) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.cName)}'"
       () => match(exprType(target.dot.base, r))
-        (cls: SClass) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.scName)}'"
+        (cls: ClassSpec) => $"'{target.dot.member}' is not an array field of '{bareOfUnique(cls.scName)}'"
         () => "':=' writes an element of an array field of a class instance"
 
-  fun other(): Set<PErr>
+  fun other(): Set<Diagnostic>
     ret match(_elementTarget(assign.faTarget))
       (target: _ElementTarget) => oneErr(assign.psLine, notAnArrayField(target))
       () => oneErr(assign.psLine, "the left of ':=' must be a field, as in 'subject.field := value'")
 
-  fun target(): Set<PErr>
+  fun target(): Set<Diagnostic>
     ret match(assign.faTarget)
-      (dot: PeDot) => match(writtenField(dot, "':='", r))
-        (cls: PsClass) => written(cls)
+      (dot: DotExpression) => match(writtenField(dot, "':='", r))
+        (cls: ClassStatement) => written(cls)
         (message: String) => oneErr(assign.psLine, message)
-      (read: PeArrayRead) => match(_arrayClassOf(read.arrObj, r))
-        (cls: PsClass) => written(cls)
+      (read: ArrayReadExpression) => match(_arrayClassOf(read.arrObj, r))
+        (cls: ClassStatement) => written(cls)
         () => oneErr(assign.psLine, "':=' writes an element of an array field of a class instance")
       () => other()
 
@@ -189,14 +191,14 @@ fun checkFieldAssign(assign: PsFieldAssign, r: Resolver): Set<PErr>
       |> (errs) => union(errs, checkExpr(assign.faValue, r, None))
       |> (errs) => union(errs, target())
 
-fun checkIf(conditional: PsIf, r: Resolver, retType: Spec|None): Set<PErr>
-  fun boolean(): Set<PErr>
+fun checkIf(conditional: IfStatement, r: Resolver, retType: TypeSpec|None): Set<Diagnostic>
+  fun boolean(): Set<Diagnostic>
     ret match(exprType(conditional.ifCond, r))
-      (actual: Spec) if !triTrue(assignableEq(r, SBuiltin(conditional.psLine, "bool"), actual)) =>
+      (actual: TypeSpec) if !triTrue(assignableEq(r, BuiltinSpec(conditional.psLine, "bool"), actual)) =>
           oneErr(conditional.ifCond.peLine, "if condition must be Bool")
       () => noErrs()
 
-  ret checkExpr(conditional.ifCond, r, SBuiltin(conditional.psLine, "bool"))
+  ret checkExpr(conditional.ifCond, r, BuiltinSpec(conditional.psLine, "bool"))
       |> (errs) => union(errs, boolean())
       |> (errs) => branchChecks(conditional.ifTrue, blockScope(conditional.ifTrue, r), retType, errs)
       |> (errs) => union(errs, unevaluableLetErrors(conditional.ifTrue, None))
@@ -210,8 +212,8 @@ fun checkIf(conditional: PsIf, r: Resolver, retType: Spec|None): Set<PErr>
 # built long before this statement, across safe points, so the store owes the
 # barriers any heap store owes. check() requires a class subject and a field of
 # it, or an element of its array field, so the other arms are unreachable.
-fun genFieldAssign(assign: PsFieldAssign, r: Resolver): GBundle
-  fun field(dot: PeDot, declared: PsClass, binding: PsLet): GBundle
+fun genFieldAssign(assign: FieldAssignStatement, r: Resolver): GBundle
+  fun field(dot: DotExpression, declared: ClassStatement, binding: LetStatement): GBundle
     let base = genExpr(dot.base, r)
     let value = withPrefix(genExprTo(assign.faValue, r, exprType(assign.faTarget, r)), "fas")
     let place = RpObjectField(specGenerateOpt(binding.lType, r), mustResult(base), declared.cName, dot.member, None,
@@ -219,17 +221,17 @@ fun genFieldAssign(assign: PsFieldAssign, r: Resolver): GBundle
     ret bundleJoin(base, value)
         |> (joined) => bundleJoin(joined, bundleOp1(OpMove(Dict(), place, mustResult(value), false)))
 
-  fun fieldOf(dot: PeDot, cls: SClass): GBundle
+  fun fieldOf(dot: DotExpression, cls: ClassSpec): GBundle
     ret match(soleItem(findType(r, cls.scName)))
-      (:Found(fStmt = declared: PsClass)) => match(head(classFindData(declared, r, dot.member)))
-        (:Found(fStmt = binding: PsLet)) => field(dot, declared, binding)
+      (:Found(fStmt = declared: ClassStatement)) => match(head(classFindData(declared, r, dot.member)))
+        (:Found(fStmt = binding: LetStatement)) => field(dot, declared, binding)
         () => emptyBundle()
       () => emptyBundle()
 
   # An element of the array field: the index checked against the bound
   # (array_index_check), then an ordinary NON-fresh element store, with the
   # barriers any late store owes (control.py __generate_element).
-  fun element(read: PeArrayRead, declared: PsClass, elementType: Spec, bound: String): GBundle
+  fun element(read: ArrayReadExpression, declared: ClassStatement, elementType: TypeSpec, bound: String): GBundle
     let base = withPrefix(genExpr(read.arrObj, r), "eab")
     let index = withPrefix(genExpr(read.arrIndex, r), "eai")
     let value = withPrefix(genExprTo(assign.faValue, r, elementType), "eav")
@@ -248,29 +250,29 @@ fun genFieldAssign(assign: PsFieldAssign, r: Resolver): GBundle
   # The field bounding an element write's index: the [capacity] field when the
   # class has one (the storage holds that many elements, past the length), else
   # the length field.
-  fun boundField(declared: PsClass, array: SArrayField): String|None
+  fun boundField(declared: ClassStatement, array: ArrayFieldSpec): String|None
     let fields = classFields(declared)
     ret match(firstWhere(fields, isCapacityField))
-      (capacity: PStmt) => stmtName(capacity)
+      (capacity: Statement) => stmtName(capacity)
       () => match(fieldNamed(fields, array.safLenField))
-        (length: PsLet) => length.lName
+        (length: LetStatement) => length.lName
         () => None
 
-  fun elementOf(read: PeArrayRead, declared: PsClass): GBundle
+  fun elementOf(read: ArrayReadExpression, declared: ClassStatement): GBundle
     ret match(_arrayField(declared))
-      (binding: PsLet) => match(asArrayFieldVariant(binding.lType))
-        (array: SArrayField) => match(boundField(declared, array))
+      (binding: LetStatement) => match(asArrayFieldVariant(binding.lType))
+        (array: ArrayFieldSpec) => match(boundField(declared, array))
           (bound: String) => element(read, declared, array.safElem, bound)
           () => emptyBundle()
         () => emptyBundle()
       () => emptyBundle()
 
   ret match(assign.faTarget)
-    (dot: PeDot) => match(exprType(dot.base, r))
-      (cls: SClass) => fieldOf(dot, cls)
+    (dot: DotExpression) => match(exprType(dot.base, r))
+      (cls: ClassSpec) => fieldOf(dot, cls)
       () => emptyBundle()
-    (read: PeArrayRead) => match(_arrayClassOf(read.arrObj, r))
-      (declared: PsClass) => elementOf(read, declared)
+    (read: ArrayReadExpression) => match(_arrayClassOf(read.arrObj, r))
+      (declared: ClassStatement) => elementOf(read, declared)
       () => emptyBundle()
     () => emptyBundle()
 
@@ -287,7 +289,7 @@ fun [tail] _blockFrame(r: Resolver): FrBlock|None
 # nearest enclosing BlockExpression, supplying its value as one source of that
 # block's end Phi. The value is coerced to the BLOCK's result type; the
 # (exit-label, value) pair flows up via exit_sources.
-fun genRet(returned: PsRet, r: Resolver): GBundle
+fun genRet(returned: ReturnStatement, r: Resolver): GBundle
   fun exit(frame: FrBlock): GBundle
     let value = genExprTo(returned.retValue, r, frame.fbResultType)
     # The value itself transferred control away (a [tail] recur, an inner
@@ -316,8 +318,8 @@ fun genRet(returned: PsRet, r: Resolver): GBundle
 # Branches are pure scopes (branch-local lets and nested fns). Labels are
 # prefix-relative names: withPrefix renames them per call site, exactly like
 # Python's bare "T_branch"/"F_branch"/"if_end".
-fun genIf(conditional: PsIf, r: Resolver, expected: Spec|None): GBundle
-  fun branch(statements: List<PStmt>, prefix: String): GBundle
+fun genIf(conditional: IfStatement, r: Resolver, expected: TypeSpec|None): GBundle
+  fun branch(statements: List<Statement>, prefix: String): GBundle
     ret generateStatements(statements, localScope(statements, r), expected, prefix)
 
   let condition = withPrefix(genExpr(conditional.ifCond, r), "cond")
@@ -342,20 +344,20 @@ fun genIf(conditional: PsIf, r: Resolver, expected: Spec|None): GBundle
 # let, say — finds the slot already holding a real heap object; at its own
 # place the let only fills the stub. Block-local: a deferred-init let inside
 # an `if` branch is allocated only when that branch runs.
-fun generateStatements(statements: List<PStmt>, r: Resolver, expected: Spec|None, prefix: String): GBundle
-  fun deferred(st: PStmt): Bool
+fun generateStatements(statements: List<Statement>, r: Resolver, expected: TypeSpec|None, prefix: String): GBundle
+  fun deferred(st: Statement): Bool
     ret match(st)
-      (l: PsLet) => isDeferredInit(l) && isSome(l.lType)
-      (o: PStmt) => false
+      (l: LetStatement) => isDeferredInit(l) && isSome(l.lType)
+      (o: Statement) => false
 
-  fun each(gen: (:PStmt, :Int): GBundle): GBundle
+  fun each(gen: (:Statement, :Int): GBundle): GBundle
     ret fold(statements, (i = 0, acc = emptyBundle()),
         (st, x) => (i = st.i + 1, acc = bundleJoin(st.acc, gen(x, st.i)))).acc
 
-  fun alloc(st: PStmt, i: Int): GBundle
+  fun alloc(st: Statement, i: Int): GBundle
     ret deferred(st) ? withPrefix(genLazyAlloc(st, r), $"alloc_{prefix}s{i}") : emptyBundle()
 
-  fun statement(st: PStmt, i: Int): GBundle
+  fun statement(st: Statement, i: Int): GBundle
     ret (deferred(st) ? genLazyPopulate(st, r) : gsStmt(st, r, expected)) |> (b) => withPrefix(b, $"{prefix}s{i}")
 
   ret bundleJoin(each(alloc), each(statement))
@@ -369,18 +371,18 @@ fun generateStatements(statements: List<PStmt>, r: Resolver, expected: Spec|None
 # Like an ambiguous name, such a let is an error only where it is read: a cycle
 # that nothing outside it reads is never evaluated. Each read from outside the
 # cycle — a sibling statement, a nested scope, the block's value — is reported.
-fun unevaluableLetErrors(statements: List<PStmt>, value: PExpr|None): Set<PErr>
-  let indexed = fold(statements, (i = 0, out = List<(i: Int, st: PStmt)>()),
+fun unevaluableLetErrors(statements: List<Statement>, value: Expression|None): Set<Diagnostic>
+  let indexed = fold(statements, (i = 0, out = List<(i: Int, st: Statement)>()),
       (acc, st) => (i = acc.i + 1, out = append(acc.out, (i = acc.i, st = st)))).out
 
-  fun boundNames(st: PStmt): Set<String>
-    fun leafName(acc: Set<String>, leaf: PStmt): Set<String>
+  fun boundNames(st: Statement): Set<String>
+    fun leafName(acc: Set<String>, leaf: Statement): Set<String>
       ret match(leaf)
-        (l: PsLet) => add(acc, l.lName)
+        (l: LetStatement) => add(acc, l.lName)
         () => acc
     ret match(st)
-      (:PsLet) => fold(flattenParams(st), Set<String>(), leafName)
-      (:PsDestructure) => fold(flattenParams(st), Set<String>(), leafName)
+      (:LetStatement) => fold(flattenParams(st), Set<String>(), leafName)
+      (:DestructureStatement) => fold(flattenParams(st), Set<String>(), leafName)
       () => Set<String>()
 
   let names = fold(indexed, Dict<String, Int>(),
@@ -388,15 +390,15 @@ fun unevaluableLetErrors(statements: List<PStmt>, value: PExpr|None): Set<PErr>
   if isEmpty(names)
     ret noErrs()
 
-  fun reads(st: PStmt): Set<String>
+  fun reads(st: Statement): Set<String>
     ret match(st)
-      (:PsLet) => namesAlwaysRead(st)
-      (:PsDestructure) => namesAlwaysRead(st)
+      (:LetStatement) => namesAlwaysRead(st)
+      (:DestructureStatement) => namesAlwaysRead(st)
       () => Set<String>()
 
   # What each statement's value always reads, by the index of the statement
   # binding it: the edges of the cycle search, and its self-loops.
-  fun neededBy(entry: (i: Int, st: PStmt)): (i: Int, needs: Set<Int>)
+  fun neededBy(entry: (i: Int, st: Statement)): (i: Int, needs: Set<Int>)
     fun binding(found: Set<Int>, name: String): Set<Int>
       ret match(get(names, name))
         (v: Int) => add(found, v)
@@ -411,7 +413,7 @@ fun unevaluableLetErrors(statements: List<PStmt>, value: PExpr|None): Set<PErr>
   fun cyclic(scc: List<String>): Bool
     ret !exactly(scc, 1) || any(scc, (k) => contains(selfLoops, k))
 
-  fun errorsOf(scc: List<String>): Set<PErr>
+  fun errorsOf(scc: List<String>): Set<Diagnostic>
     let members = Set(scc)
     let cycleNames = filter(indexed, (entry) => contains(members, $"{entry.i}"))
         |> (inside) => fold(inside, Set<String>(), (acc, entry) => fold(boundNames(entry.st), acc, add))
@@ -419,15 +421,16 @@ fun unevaluableLetErrors(statements: List<PStmt>, value: PExpr|None): Set<PErr>
     let readers = filter(indexed, (entry) => !contains(members, $"{entry.i}"))
         |> (outside) => map(outside, (entry) => entry.st)
     let inValue = match(value)
-      (x: PExpr) => nameReferences(x, cycleNames)
-      () => List<PeName>()
+      (x: Expression) => nameReferences(x, cycleNames)
+      () => List<NamedExpression>()
 
-    fun reported(errs: Set<PErr>, ref: PeName): Set<PErr>
+    fun reported(errs: Set<Diagnostic>, ref: NamedExpression): Set<Diagnostic>
       let others = filter(written, (w) => w != bareOfUnique(ref.refName))
       let quoted = map(others, (w) => $"'{w}'")
       let through = isEmpty(others) ? "" : $", through {join(quoted, ", ")}"
       ret add(errs,
-          PErr(ref.peLine, $"'{bareOfUnique(ref.refName)}' can never be evaluated: its value needs itself{through}"))
+          Diagnostic(ref.peLine,
+              $"'{bareOfUnique(ref.refName)}' can never be evaluated: its value needs itself{through}"))
 
     ret fold(readers, inValue, (refs, reader) => concat(refs, nameReferences(reader, cycleNames)))
         |> (refs) => fold(refs, noErrs(), reported)

@@ -12,13 +12,13 @@
 #
 # Without this, a function's PARAMETERS and its TYPE VARIABLES are simply
 # invisible — which is exactly what the converged-AST contract caught: `i` never
-# resolved to `i@M96bWb`, and `TVal` stayed an unresolved SNamed instead of
+# resolved to `i@M96bWb`, and `TVal` stayed an unresolved NamedSpec instead of
 # becoming the placeholder `G(TVal@kf85eu)`.
 #
 # A generic type param IS a typealias whose target is its own placeholder. That
 # is not a trick: it is what Python does (type_params are TypeAliasStatements),
 # and it means the ordinary type-resolution path in compile_types.yafl resolves
-# `TVal` to `SGeneric` with no special case anywhere.
+# `TVal` to `GenericPlaceholderSpec` with no special case anywhere.
 namespace Bootstrap::Resolve::Scopes
 
 import System
@@ -44,7 +44,7 @@ import Bootstrap::Types::Assignability
 # declaration twice, the bag holds two items, and the name then looks AMBIGUOUS
 # and never resolves (stdlib code is itself in `System`, so the own namespace
 # and the import coincide).
-fun scopeResolver(statement: PStmt, r: Resolver): Resolver
+fun scopeResolver(statement: Statement, r: Resolver): Resolver
   # "Main" from "Main::main@JnNy0L".
   fun ownNamespace(name: String): String
     let at = lastSep(name, 0, -1)
@@ -64,95 +64,96 @@ fun scopeResolver(statement: PStmt, r: Resolver): Resolver
   # generic type params plus the trait/operator scope. A block-scoped let gets
   # NEITHER: it never passes through here, and its compile adds none.
   ret match(statement)
-    (binding: PsLet) => traitScope(binding.lWheres, genScope(binding.lGens, binding.lWheres, scoped))
+    (binding: LetStatement) => traitScope(binding.lWheres, genScope(binding.lGens, binding.lWheres, scoped))
     () => scoped
 
-fun stmtImports(statement: PStmt): List<PStmt>
+fun stmtImports(statement: Statement): List<Statement>
   let group = match(statement)
-    (function: PsFun) => function.fImports
-    (binding: PsLet) => binding.lImports
-    (cls: PsClass) => cls.cImports
-    (enumeration: PsEnum) => enumeration.eImports
-    (alias: PsTypealias) => alias.taImports
-    (declared: PsTraitInstance) => declared.tiImports
+    (function: FunctionStatement) => function.fImports
+    (binding: LetStatement) => binding.lImports
+    (cls: ClassStatement) => cls.cImports
+    (enumeration: EnumStatement) => enumeration.eImports
+    (alias: TypeAliasStatement) => alias.taImports
+    (declared: TraitInstanceStatement) => declared.tiImports
     () => None
-  ret group ?? List<PStmt>()
+  ret group ?? List<Statement>()
 
 # The import paths in `statements`, after `paths`, each once.
-fun importPaths(statements: List<PStmt>, paths: List<String>): List<String>
-  fun step(acc: (paths: List<String>, seen: Set<String>), statement: PStmt): (paths: List<String>, seen: Set<String>)
+fun importPaths(statements: List<Statement>, paths: List<String>): List<String>
+  fun step(acc: (paths: List<String>, seen: Set<String>),
+      statement: Statement): (paths: List<String>, seen: Set<String>)
     ret match(statement)
-      (imported: PsImport) => contains(acc.seen, imported.importPath) ? acc
+      (imported: ImportStatement) => contains(acc.seen, imported.importPath) ? acc
           : (paths = append(acc.paths, imported.importPath), seen = add(acc.seen, imported.importPath))
       () => acc
 
   let walked = fold(statements, (paths = paths, seen = Set(paths)), step)
   ret walked.paths
 
-fun classScope(cls: PsClass, r: Resolver): Resolver
+fun classScope(cls: ClassStatement, r: Resolver): Resolver
   ret genScope(cls.cGens, cls.cWheres, r)
 
-fun enumScope(enumeration: PsEnum, r: Resolver): Resolver
+fun enumScope(enumeration: EnumStatement, r: Resolver): Resolver
   ret genScope(enumeration.eGens, List(), r)
 
-fun typealiasScope(alias: PsTypealias, r: Resolver): Resolver
+fun typealiasScope(alias: TypeAliasStatement, r: Resolver): Resolver
   ret genScope(alias.taGens, alias.taWheres, r)
 
 
 # ── generic type params ─────────────────────────────────────────────────────
 
 # Each becomes a typealias bound to its own placeholder, so `TVal` resolves
-# through the ordinary type path to `SGeneric(TVal@hash)`.
-fun genScope(gens: List<PGen>, wheres: List<Spec>, r: Resolver): Resolver
-  fun found(gen: PGen): Found
-    let placeholder = SGeneric(gen.pgLine, gen.genName, isLinearGen(gen))
-    ret Found(gen.genName, PsTypealias(gen.pgLine, gen.genName, List(), List(), placeholder, List(), gen.pgNameAt),
-        ScLocal())
+# through the ordinary type path to `GenericPlaceholderSpec(TVal@hash)`.
+fun genScope(gens: List<GenericParameter>, wheres: List<TypeSpec>, r: Resolver): Resolver
+  fun found(gen: GenericParameter): Found
+    let placeholder = GenericPlaceholderSpec(gen.pgLine, gen.genName, isLinearGen(gen))
+    ret Found(gen.genName,
+        TypeAliasStatement(gen.pgLine, gen.genName, List(), List(), placeholder, List(), gen.pgNameAt), ScLocal())
 
-  ret isEmpty(gens) && isEmpty(wheres) ? r : RTypes(r, map<PGen, Found>(gens, found), wheres)
+  ret isEmpty(gens) && isEmpty(wheres) ? r : RTypes(r, map<GenericParameter, Found>(gens, found), wheres)
 
-fun isLinearGen(gen: PGen): Bool
+fun isLinearGen(gen: GenericParameter): Bool
   ret hasAttr(gen.genAttrs, "linear")
 
-fun genNames(gens: List<PGen>, acc: List<String>): List<String>
+fun genNames(gens: List<GenericParameter>, acc: List<String>): List<String>
   ret fold(gens, acc, (names, gen) => append(names, gen.genName))
 
 
 # ── locals ──────────────────────────────────────────────────────────────────
 
 # A function's parameters, and a block's own lets.
-fun localScope(lets: List<PStmt>, r: Resolver): Resolver
+fun localScope(lets: List<Statement>, r: Resolver): Resolver
   ret isEmpty(lets) ? r : RData(r, _letFounds(lets, List()))
 
-fun _letFounds(statements: List<PStmt>, founds: List<Found>): List<Found>
+fun _letFounds(statements: List<Statement>, founds: List<Found>): List<Found>
   ret fold(statements, founds, (acc, statement) => match(statement)
-    (binding: PsLet) => append(acc, Found(binding.lName, statement, ScLocal()))
+    (binding: LetStatement) => append(acc, Found(binding.lName, statement, ScLocal()))
     # A NESTED FUNCTION binds a name in its block, exactly as a let does: a
     # `[tail] loop` helper must be visible to its siblings and to the body.
-    (function: PsFun) => append(acc, Found(function.fName, statement, ScLocal()))
-    (destructure: PsDestructure) => _letFounds(destructure.dTargets, acc)
+    (function: FunctionStatement) => append(acc, Found(function.fName, statement, ScLocal()))
+    (destructure: DestructureStatement) => _letFounds(destructure.dTargets, acc)
     () => acc)
 
 # The lets a parameter list introduces: a destructure's targets ARE the
 # parameters.
-fun paramLets(params: PStmt): List<PStmt>
+fun paramLets(params: Statement): List<Statement>
   ret match(params)
-    (destructure: PsDestructure) => destructure.dTargets
-    (:PsLet) => listOf(params)
+    (destructure: DestructureStatement) => destructure.dTargets
+    (:LetStatement) => listOf(params)
     () => List()
 
 # Python's __body_resolver: the trait layer (top level only), then every
 # parameter, flattened as parameters.flatten() walks nested destructures.
-fun funBodyScope(function: PsFun, r: Resolver): Resolver
+fun funBodyScope(function: FunctionStatement, r: Resolver): Resolver
   ret localScope(flattenParams(function.fParams), function.fNested ? r : traitScope(function.fWheres, r))
 
 # The scope a function's BODY sees, built from the scope its DECLARATION sees.
-fun paramBodyScope(function: PsFun, r: Resolver): Resolver
+fun paramBodyScope(function: FunctionStatement, r: Resolver): Resolver
   ret funBodyScope(function, genScope(function.fGens, function.fWheres, r))
 
 # A block's statements bind names for the whole block: a block-scoped `let` is
 # visible to the statements after it AND to the block's value.
-fun blockScope(statements: List<PStmt>, r: Resolver): Resolver
+fun blockScope(statements: List<Statement>, r: Resolver): Resolver
   ret localScope(statements, r)
 
 
@@ -165,14 +166,14 @@ fun blockScope(statements: List<PStmt>, r: Resolver): Resolver
 # by argument type.
 #
 # The part that MATTERS for the fixpoint is not what it finds but when it admits
-# it does not know: while a trait param is still an unresolved SNamed, the
+# it does not know: while a trait param is still an unresolved NamedSpec, the
 # operator set is NOT YET KNOWN, so the search is INCOMPLETE. A name must never
 # be committed against an incomplete bag: the candidate that should win may
 # still be invisible.
 
 # One search entry: an interface spec plus the placeholder names a GENERIC
 # ambient instance owns in it (empty for where-clause and concrete entries).
-class [final] TraitEntry(teSpec: Spec, teOwn: List<String>)
+class [final] TraitEntry(teSpec: TypeSpec, teOwn: List<String>)
 class [final] AmbEntries(aeEntries: List<TraitEntry>, aeBlocked: Bool)
 
 # The layer is installed UNCONDITIONALLY for a function body and a global let's
@@ -182,13 +183,13 @@ class [final] AmbEntries(aeEntries: List<TraitEntry>, aeBlocked: Bool)
 #
 # _find_trait_data: the statement's own `where` specs PLUS the in-scope
 # `instance [ambient]` records. The entry filter is Python's exactly: a
-# CONCRETE class spec joins the search (deduplicated); a still-unresolved SNamed
+# CONCRETE class spec joins the search (deduplicated); a still-unresolved NamedSpec
 # BLOCKS (the trait set is not yet complete, so the whole answer is
 # INCOMPLETE); any other shape is skipped without blocking.
-fun traitScope(wheres: List<Spec>, r: Resolver): Resolver
-  fun plainEntry(entries: List<TraitEntry>, sp: Spec): List<TraitEntry>
+fun traitScope(wheres: List<TypeSpec>, r: Resolver): Resolver
+  fun plainEntry(entries: List<TraitEntry>, sp: TypeSpec): List<TraitEntry>
     ret match(sp)
-      (:SClass) => isConcrete(sp) ? append(entries, TraitEntry(sp, List())) : entries
+      (:ClassSpec) => isConcrete(sp) ? append(entries, TraitEntry(sp, List())) : entries
       () => entries
 
   let ambient = ambientEntries(r)
@@ -209,7 +210,7 @@ fun traitScope(wheres: List<Spec>, r: Resolver): Resolver
 fun traitFindings(traits: RTraits, query: String, r: Resolver): Findings
   fun members(entry: TraitEntry): Findings
     ret match(entry.teSpec)
-      (cls: SClass) => membersOf(cls, entry.teOwn, query, r)
+      (cls: ClassSpec) => membersOf(cls, entry.teOwn, query, r)
       () => emptyFindings
 
   ret fold(traits.rtEntries, traits.rtBlocked ? incompleteFindings : emptyFindings,
@@ -218,11 +219,11 @@ fun traitFindings(traits: RTraits, query: String, r: Resolver): Findings
 fun eqNameList(a: List<String>, b: List<String>): Bool
   ret eqBy(a, b, (x, y) => x == y)
 
-fun containsSpec(specs: List<Spec>, sp: Spec): Bool
+fun containsSpec(specs: List<TypeSpec>, sp: TypeSpec): Bool
   ret any(specs, (each) => eqSpec(each, sp))
 
-fun anyNamed(specs: List<Spec>): Bool
-  ret any(specs, (sp) => sp is SNamed)
+fun anyNamed(specs: List<TypeSpec>): Bool
+  ret any(specs, (sp) => sp is NamedSpec)
 
 # find_in_class: the interface's own members, else its parents' (with the type
 # params substituted through). An interface whose name has not resolved is
@@ -232,7 +233,7 @@ fun anyNamed(specs: List<Spec>): Bool
 # ran this 166.6M times per self-compile, one findType + one member scan each:
 # Python's ClassStatement.member_index() is the mirror); a hook miss derives per
 # query.
-fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findings
+fun membersOf(cls: ClassSpec, own: List<String>, query: String, r: Resolver): Findings
   # One row probe answers the whole parent chain (the merged table bakes
   # shadowing, per-name completeness and DFS parent order); substitution grounds
   # each HIT's pattern against the queried instantiation. Misses pay a single
@@ -242,9 +243,9 @@ fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findi
       ret emptyFindings
     let mapping = paramMapping(table.mtGens, cls.scParams)
 
-    fun instantiated(pattern: Spec|None): Spec
+    fun instantiated(pattern: TypeSpec|None): TypeSpec
       ret match(pattern)
-        (sp: Spec) => isEmpty(mapping) ? sp : substitute(sp, mapping)
+        (sp: TypeSpec) => isEmpty(mapping) ? sp : substitute(sp, mapping)
         () => cls
 
     ret match(get(table.mtRows, query))
@@ -262,7 +263,7 @@ fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findi
 
   fun derived(): Findings
     ret match(soleItem(findType(r, cls.scName)))
-      (:Found(fStmt = declared: PsClass)) =>
+      (:Found(fStmt = declared: ClassStatement)) =>
           sameLen(declared.cGens, cls.scParams) ? classMembers(declared, cls, own, query, r) : emptyFindings
       (:Found) => emptyFindings
       () => incompleteFindings
@@ -274,15 +275,15 @@ fun membersOf(cls: SClass, own: List<String>, query: String, r: Resolver): Findi
       (index: MemberIdx) => indexed(index)
       () => derived()
 
-fun memberBucket(index: MemberIdx, query: String): List<PStmt>
-  ret get(index.miByKey, query) ?? List<PStmt>()
+fun memberBucket(index: MemberIdx, query: String): List<Statement>
+  ret get(index.miByKey, query) ?? List<Statement>()
 
 # member_index is the class's constructor params (flattened to leaf lets) PLUS
 # its body statements. A trait find carries the interface INSTANTIATION it came
 # through and the interface's declaration: overload resolution substitutes the
 # instantiation's type args through the member's type.
-fun classMembers(declared: PsClass, cls: SClass, own: List<String>, query: String, r: Resolver): Findings
-  fun matched(founds: List<Found>, member: PStmt): List<Found>
+fun classMembers(declared: ClassStatement, cls: ClassSpec, own: List<String>, query: String, r: Resolver): Findings
+  fun matched(founds: List<Found>, member: Statement): List<Found>
     ret nameMatches(stmtName(member), query)
         ? append(founds, Found(stmtName(member), member, ScTrait(), cls, declared, own))
         : founds
@@ -292,18 +293,18 @@ fun classMembers(declared: PsClass, cls: SClass, own: List<String>, query: Strin
 
 # Recurse into each parent interface with this instance's type args substituted
 # (Math<TVal> : Plus<TVal>, asked as Math<Int> gives Plus<Int>). A parent that
-# has not grounded (its own name, OR any of its type args, still an SNamed)
+# has not grounded (its own name, OR any of its type args, still a NamedSpec)
 # BLOCKS the whole search.
-fun _parentMembers(declared: PsClass, cls: SClass, own: List<String>, query: String, r: Resolver): Findings
+fun _parentMembers(declared: ClassStatement, cls: ClassSpec, own: List<String>, query: String, r: Resolver): Findings
   let mapping = paramMapping(declared.cGens, cls.scParams)
 
-  fun parent(sp: Spec): Findings
+  fun parent(sp: TypeSpec): Findings
     ret match(sp)
-      (:SNamed) => incompleteFindings
-      (inherited: SClass) => anyNamed(inherited.scParams) ? incompleteFindings : membersOf(inherited, own, query, r)
+      (:NamedSpec) => incompleteFindings
+      (inherited: ClassSpec) => anyNamed(inherited.scParams) ? incompleteFindings : membersOf(inherited, own, query, r)
       () => emptyFindings
 
   ret fold(declared.cImplements, emptyFindings, (found, each) => addFindings(found, parent(substitute(each, mapping))))
 
-fun paramMapping(gens: List<PGen>, arguments: List<Spec>): List<Binding>
+fun paramMapping(gens: List<GenericParameter>, arguments: List<TypeSpec>): List<Binding>
   ret zipFold(gens, arguments, List<Binding>(), (mapping, gen, sp) => append(mapping, Binding(gen.genName, sp)))

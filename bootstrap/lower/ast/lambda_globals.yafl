@@ -10,19 +10,19 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 
-fun lowerLambdaGlobals(statements: List<PStmt>): List<PStmt>
+fun lowerLambdaGlobals(statements: List<Statement>): List<Statement>
   # A lambda is fully typed by now, so its return type is the whole
   # `(params): result` callable; the function wants just the result.
-  fun resultOf(value: PeLambda): Spec|None
+  fun resultOf(value: LambdaExpression): TypeSpec|None
     ret match(value.lamRet)
-      (callable: SCallable) => callable.scResult
+      (callable: CallableSpec) => callable.scResult
       () => None
 
-  fun converted(statement: PStmt): PStmt
+  fun converted(statement: Statement): Statement
     ret match(statement)
-      (binding: PsLet(lDefault = value: PeLambda)) => PsFun(binding.psLine, binding.lName, binding.lAttrs,
-          binding.lGens, value.lamParams, value.lamBody, resultOf(value), binding.lWheres, inventedAt(binding.psLine),
-          false, false, binding.lImports)
+      (binding: LetStatement(lDefault = value: LambdaExpression)) => FunctionStatement(binding.psLine, binding.lName,
+          binding.lAttrs, binding.lGens, value.lamParams, value.lamBody, resultOf(value), binding.lWheres,
+          inventedAt(binding.psLine), false, false, binding.lImports)
       () => statement
 
   ret map(statements, converted)

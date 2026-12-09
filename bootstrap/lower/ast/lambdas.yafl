@@ -34,35 +34,37 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 
-fun convertLambdasToFunctions(statements: List<PStmt>): List<PStmt>
+fun convertLambdasToFunctions(statements: List<Statement>): List<Statement>
   ret _convertLambdasToFunctions(statements, Set())
 
 # The exports so far, in order, and every class name minted so far.
-class [final] _Scan(exports: List<PStmt>, taken: Set<String>)
+class [final] _Scan(exports: List<Statement>, taken: Set<String>)
 
 # `taken` spans the nested-lambda recursion, so a later round can never
 # re-mint an earlier round's class name. The exports follow the rewritten
 # statements, converted in their turn.
-fun _convertLambdasToFunctions(statements: List<PStmt>, taken: Set<String>): List<PStmt>
+fun _convertLambdasToFunctions(statements: List<Statement>, taken: Set<String>): List<Statement>
   let resolver = rootResolver(statements)
 
-  fun scanned(acc: (statements: List<PStmt>, scan: _Scan), statement: PStmt): (statements: List<PStmt>, scan: _Scan)
+  fun scanned(acc: (statements: List<Statement>, scan: _Scan),
+      statement: Statement): (statements: List<Statement>, scan: _Scan)
     let one = _scanFunctionAndExportLambdas(statement, resolver, acc.scan)
     ret (statements = append(acc.statements, one.statement), scan = one.scan)
 
-  let done = fold(statements, (statements = List<PStmt>(), scan = _Scan(List(), taken)), scanned)
+  let done = fold(statements, (statements = List<Statement>(), scan = _Scan(List(), taken)), scanned)
   if isEmpty(done.scan.exports)
     ret done.statements
   ret concat(done.statements, _convertLambdasToFunctions(done.scan.exports, done.scan.taken))
 
-fun _scanFunctionAndExportLambdas(statement: PStmt, resolver: Resolver, scan: _Scan): (statement: PStmt, scan: _Scan)
+fun _scanFunctionAndExportLambdas(statement: Statement, resolver: Resolver,
+    scan: _Scan): (statement: Statement, scan: _Scan)
   # Built BEFORE the rewrite: the walk rebuilds nodes but keeps their lines,
   # so the map keyed by line still finds the rebuilt lambdas.
   let paths = _collectLambdaPaths(statement)
 
-  fun exported(state: _Scan, scope: Resolver, expression: PExpr): (state: _Scan, replacement: PExpr|None)
+  fun exported(state: _Scan, scope: Resolver, expression: Expression): (state: _Scan, replacement: Expression|None)
     ret match(expression)
-      (literal: PeLambda) => _exportLambda(literal, scope, get(paths, literal.peLine) ?? List(), state)
+      (literal: LambdaExpression) => _exportLambda(literal, scope, get(paths, literal.peLine) ?? List(), state)
       () => (state = state, replacement = None)
 
   let walked = walkStatement(statement, resolver, scan,
@@ -72,10 +74,10 @@ fun _scanFunctionAndExportLambdas(statement: PStmt, resolver: Resolver, scan: _S
 # One captured name and its type. A capture's type may be UNKNOWN (None):
 # Python stores get_type()'s answer as it is, and an untyped capture becomes
 # an untyped class field.
-class [final] _Capture(name: String, spec: Spec|None)
+class [final] _Capture(name: String, spec: TypeSpec|None)
 
-fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>,
-    scan: _Scan): (state: _Scan, replacement: PExpr|None)
+fun _exportLambda(literal: LambdaExpression, resolver: Resolver, path: List<String>,
+    scan: _Scan): (state: _Scan, replacement: Expression|None)
   let line = literal.peLine
   # ast_inline can DUPLICATE a lambda within one host: the copies share a
   # line, so the first-wins path map mints ONE name for both. Later
@@ -90,8 +92,8 @@ fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>,
   fun bindsThisLambda(capture: _Capture): Bool
     ret match(soleItem(findData(resolver, capture.name)))
       (found: Found) => match(found.fStmt)
-        (binding: PsLet) if !isDeferredInit(binding) => match(binding.lDefault)
-          (value: PeLambda) => value.peLine == line
+        (binding: LetStatement) if !isDeferredInit(binding) => match(binding.lDefault)
+          (value: LambdaExpression) => value.peLine == line
           (other) => false
         (other) => false
       (other) => false
@@ -102,14 +104,14 @@ fun _exportLambda(literal: PeLambda, resolver: Resolver, path: List<String>,
   let function = _createFunctionFromLambda(literal, name, body)
   let taken = add(scan.taken, name)
   if isEmpty(captures)
-    ret (state = _Scan(append(scan.exports, function), taken), replacement = PeName(line, name, List(), None))
+    ret (state = _Scan(append(scan.exports, function), taken), replacement = NamedExpression(line, name, List(), None))
   ret (state = _Scan(append(scan.exports, _createClassFromLambda(literal, name, function, captures)), taken),
       replacement = _createNewExpression(name, captures, line))
 
 # Path-based naming tells apart lambdas that share a line across different
 # monomorphisations: generics substitutes type params into a generic body
 # without changing its lines.
-fun _createUniqueName(literal: PeLambda, path: List<String>): String
+fun _createUniqueName(literal: LambdaExpression, path: List<String>): String
   let prefix = isEmpty(path) ? "" : $"{join(path, "$")}$"
   ret $"$lambdas::lambda@{prefix}{hash6(literal.peLine.plFile, literal.peLine.plLine, literal.peLine.plCol)}"
 
@@ -123,29 +125,29 @@ fun [tail] _unusedName(base: String, taken: Set<String>, suffix: Int): String
 # and its construction arguments, and the order the walk meets references in
 # means nothing. GLOBAL references are reachable by name from wherever the
 # lambda is lifted to. A lazy stub is captured as the stub pointer.
-fun _discoverCaptures(resolver: Resolver, literal: PeLambda): List<_Capture>
-  fun unchanged(acc: Dict<String, Spec|None>, _statement: PStmt): Dict<String, Spec|None>
+fun _discoverCaptures(resolver: Resolver, literal: LambdaExpression): List<_Capture>
+  fun unchanged(acc: Dict<String, TypeSpec|None>, _statement: Statement): Dict<String, TypeSpec|None>
     ret acc
 
-  fun checked(acc: Dict<String, Spec|None>, expression: PExpr): Dict<String, Spec|None>
+  fun checked(acc: Dict<String, TypeSpec|None>, expression: Expression): Dict<String, TypeSpec|None>
     ret match(expression)
-      (reference: PeName) => match(soleItem(findData(resolver, reference.refName)))
+      (reference: NamedExpression) => match(soleItem(findData(resolver, reference.refName)))
         (:Found(fScope = :ScGlobal)) => acc
         (found: Found) => put(acc, reference.refName, stmtType(found.fStmt))
         () => acc
-      (stub: PeLazy) => match(soleItem(findData(resolver, stub.stubName)))
+      (stub: LazyExpression) => match(soleItem(findData(resolver, stub.stubName)))
         (:Found(fScope = :ScGlobal)) => acc
-        (:Found) => put<String, Spec|None>(acc, stub.stubName, SLazyStub(stub.peLine, stub.lzTarget))
+        (:Found) => put<String, TypeSpec|None>(acc, stub.stubName, LazyStubSpec(stub.peLine, stub.lzTarget))
         () => acc
       () => acc
 
   let references = foldExpression(literal.lamBody, unchanged, checked,
-      foldStatement(literal.lamParams, unchanged, checked, Dict<String, Spec|None>()))
+      foldStatement(literal.lamParams, unchanged, checked, Dict<String, TypeSpec|None>()))
   let parameters = Set(map(flattenParams(literal.lamParams), stmtName))
 
   fun captured(acc: List<_Capture>, name: String): List<_Capture>
     ret match(get(references, name))
-      (spec: Spec) => append(acc, _Capture(name, spec))
+      (spec: TypeSpec) => append(acc, _Capture(name, spec))
       () => append(acc, _Capture(name, None))
 
   ret fold(filter(sort(keys(references)), (name) => !contains(parameters, name)), List<_Capture>(), captured)
@@ -154,56 +156,57 @@ fun _discoverCaptures(resolver: Resolver, literal: PeLambda): List<_Capture>
 # captured stub goes through the closure class. `line` is the LAMBDA's own: it
 # names the captured-`this` field, as the class and the construction do; the
 # rewritten nodes sit at the body's line.
-fun _redirectReferencesToClass(expression: PExpr, captures: List<_Capture>, line: PLine, selfNames: Set<String>,
-    name: String): PExpr
+fun _redirectReferencesToClass(expression: Expression, captures: List<_Capture>, line: LineRef, selfNames: Set<String>,
+    name: String): Expression
   let at = expression.peLine
-  let receiver = PeName(at, "this", List(), None)
+  let receiver = NamedExpression(at, "this", List(), None)
   let captured = Set(map(captures, (capture) => capture.name))
 
-  fun redirected(node: PExpr): PExpr|None
+  fun redirected(node: Expression): Expression|None
     ret match(node)
-      (reference: PeName) if contains(captured, reference.refName) => PeDot(at, receiver,
+      (reference: NamedExpression) if contains(captured, reference.refName) => DotExpression(at, receiver,
           capturedFieldName(reference.refName, line))
-      (reference: PeName) if contains(selfNames, reference.refName) => PeDot(at, receiver, name)
-      (stub: PeLazy) if contains(captured, stub.stubName) => with stub(lzCaptured = name)
+      (reference: NamedExpression) if contains(selfNames, reference.refName) => DotExpression(at, receiver, name)
+      (stub: LazyExpression) if contains(captured, stub.stubName) => with stub(lzCaptured = name)
       () => None
 
   ret rewriteExpression(expression, onExpressions(redirected))
 
-fun _createFunctionFromLambda(literal: PeLambda, name: String, body: PExpr): PStmt
+fun _createFunctionFromLambda(literal: LambdaExpression, name: String, body: Expression): Statement
   let line = literal.peLine
   let returned = match(literal.lamRet)
-    (callable: SCallable) => callable.scResult
+    (callable: CallableSpec) => callable.scResult
     () => None
-  ret PsFun(line, name, List(), List(), literal.lamParams, PeBlock(line, List(), body, ""), returned, List(),
-      inventedAt(line), false, false, List<PStmt>())
+  ret FunctionStatement(line, name, List(), List(), literal.lamParams, BlockExpression(line, List(), body, ""),
+      returned, List(), inventedAt(line), false, false, List<Statement>())
 
-fun _createClassFromLambda(literal: PeLambda, name: String, function: PStmt, captures: List<_Capture>): PStmt
+fun _createClassFromLambda(literal: LambdaExpression, name: String, function: Statement,
+    captures: List<_Capture>): Statement
   let line = literal.peLine
 
-  fun parameter(acc: List<PStmt>, capture: _Capture): List<PStmt>
+  fun parameter(acc: List<Statement>, capture: _Capture): List<Statement>
     ret append(acc,
-        PsLet(line, capturedFieldName(capture.name, line), List(), List(), capture.spec, None, "", List(),
-            inventedAt(line), false, List<PStmt>()))
+        LetStatement(line, capturedFieldName(capture.name, line), List(), List(), capture.spec, None, "", List(),
+            inventedAt(line), false, List<Statement>()))
 
-  let entries = map(captures, (capture) => SEntry(capturedFieldName(capture.name, line), capture.spec, None))
-  let parameters = PsDestructure(line, "_", List(), STuple(line, entries), fold(captures, List<PStmt>(), parameter),
-      None, false)
-  ret PsClass(line, name, listOf(PAttr("final", PeInt(line, 1, 32))), List(), parameters, List(), List(),
-      listOf<PStmt>(function), false, inventedAt(line), List<Spec>(), List<Slot>(), List<PStmt>())
+  let entries = map(captures, (capture) => TupleEntrySpec(capturedFieldName(capture.name, line), capture.spec, None))
+  let parameters = DestructureStatement(line, "_", List(), TupleSpec(line, entries),
+      fold(captures, List<Statement>(), parameter), None, false)
+  ret ClassStatement(line, name, listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(), parameters, List(),
+      List(), listOf<Statement>(function), false, inventedAt(line), List<TypeSpec>(), List<Slot>(), List<Statement>())
 
 # The closure built from the captures, and its method read. An entry's name is
 # the closure's field; its value reads the outer binding under the name it
 # has out here. A captured [lazy] stub is read as the raw stub pointer, not
 # forced.
-fun _createNewExpression(name: String, captures: List<_Capture>, line: PLine): PExpr
-  fun read(capture: _Capture): PExpr
+fun _createNewExpression(name: String, captures: List<_Capture>, line: LineRef): Expression
+  fun read(capture: _Capture): Expression
     ret match(capture.spec)
-      (:SLazyStub(slsTarget = target: Spec)) => PeLazy(line, capture.name, target, None, true)
-      () => PeName(line, capture.name, List(), None)
+      (:LazyStubSpec(slsTarget = target: TypeSpec)) => LazyExpression(line, capture.name, target, None, true)
+      () => NamedExpression(line, capture.name, List(), None)
 
   let arguments = map(captures, (capture) => madeEntry(capturedFieldName(capture.name, line), false, read(capture)))
-  ret PeDot(line, PeNew(line, SClass(line, name, List()), PeTuple(line, arguments)), name)
+  ret DotExpression(line, NewExpression(line, ClassSpec(line, name, List()), TupleExpression(line, arguments)), name)
 
 
 # ══ lambda paths ════════════════════════════════════════════════════════════
@@ -212,113 +215,121 @@ fun _createNewExpression(name: String, captures: List<_Capture>, line: PLine): P
 # visited — call arguments, arms and tuple entries included: a lambda hidden
 # from its path gets the same name in every specialisation.
 
-fun _collectLambdaPaths(statement: PStmt): Dict<PLine, List<String>>
+fun _collectLambdaPaths(statement: Statement): Dict<LineRef, List<String>>
   ret _pathsInStatement(statement, List(), Dict())
 
 fun _extended(path: List<String>, name: String): List<String>
   ret name == "" ? path : append(path, name)
 
-fun _pathsInStatement(statement: PStmt, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInStatement(statement: Statement, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret match(statement)
-    (function: PsFun) => _extended(path, function.fName)
+    (function: FunctionStatement) => _extended(path, function.fName)
         |> (inner) => acc
         |> (paths) => _pathsInStatement(function.fParams, inner, paths)
         |> (paths) => _pathsInSpecOption(function.fRet, inner, paths)
         |> (paths) => _pathsInSpecs(function.fWheres, inner, paths)
         |> (paths) => _pathsInExpressionOption(function.fBody, inner, paths)
-    (variable: PsLet) => _extended(path, variable.lName)
+    (variable: LetStatement) => _extended(path, variable.lName)
         |> (inner) => acc
         |> (paths) => _pathsInSpecOption(variable.lType, inner, paths)
         |> (paths) => _pathsInExpressionOption(variable.lDefault, inner, paths)
-    (destructure: PsDestructure) => _extended(path, destructure.dName)
+    (destructure: DestructureStatement) => _extended(path, destructure.dName)
         |> (inner) => acc
         |> (paths) => _pathsInSpecOption(destructure.dType, inner, paths)
         |> (paths) => _pathsInExpressionOption(destructure.dDefault, inner, paths)
         |> (paths) => _pathsInStatements(destructure.dTargets, inner, paths)
-    (declaration: PsClass) => _extended(path, declaration.cName)
+    (declaration: ClassStatement) => _extended(path, declaration.cName)
         |> (inner) => acc
         |> (paths) => _pathsInStatement(declaration.cParams, inner, paths)
         |> (paths) => _pathsInSpecs(declaration.cImplements, inner, paths)
         |> (paths) => _pathsInSpecs(declaration.cWheres, inner, paths)
         |> (paths) => _pathsInStatements(declaration.cMembers, inner, paths)
-    (declaration: PsEnum) => _extended(path, declaration.eName)
+    (declaration: EnumStatement) => _extended(path, declaration.eName)
         |> (inner) => acc
         |> (paths) => _pathsInStatement(declaration.eParams, inner, paths)
         |> (paths) => _pathsInStatements(declaration.eVariants, inner, paths)
-    (alias: PsTypealias) => _pathsInSpec(alias.taType, _extended(path, alias.taName), acc)
-    (written: PsTraitInstance) => _extended(path, written.tiName)
+    (alias: TypeAliasStatement) => _pathsInSpec(alias.taType, _extended(path, alias.taName), acc)
+    (written: TraitInstanceStatement) => _extended(path, written.tiName)
         |> (inner) => acc
         |> (paths) => _pathsInSpec(written.tiPattern, inner, paths)
         |> (paths) => _pathsInSpecs(written.tiWheres, inner, paths)
         |> (paths) => _pathsInStatements(written.tiMembers, inner, paths)
-    (returned: PsRet) => _pathsInExpression(returned.retValue, path, acc)
-    (action: PsAction) => _pathsInExpression(action.action, path, acc)
-    (assignment: PsFieldAssign) => _pathsInExpression(assignment.faValue, path,
+    (returned: ReturnStatement) => _pathsInExpression(returned.retValue, path, acc)
+    (action: ActionStatement) => _pathsInExpression(action.action, path, acc)
+    (assignment: FieldAssignStatement) => _pathsInExpression(assignment.faValue, path,
         _pathsInExpression(assignment.faTarget, path, acc))
-    (branch: PsIf) => acc
+    (branch: IfStatement) => acc
         |> (paths) => _pathsInExpression(branch.ifCond, path, paths)
         |> (paths) => _pathsInStatements(branch.ifTrue, path, paths)
         |> (paths) => _pathsInStatements(branch.ifFalse, path, paths)
-    (branch: PsElseIf) => _pathsInStatements(branch.eiStmts, path, _pathsInExpression(branch.eiCond, path, acc))
-    (branch: PsElse) => _pathsInStatements(branch.elStmts, path, acc)
-    (:PsImport|PsNamespace) => acc
+    (branch: ElseIfStatement) => _pathsInStatements(branch.eiStmts, path, _pathsInExpression(branch.eiCond, path, acc))
+    (branch: ElseStatement) => _pathsInStatements(branch.elStmts, path, acc)
+    (:ImportStatement|NamespaceStatement) => acc
 
-fun _pathsInStatements(statements: List<PStmt>, path: List<String>,
-    acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInStatements(statements: List<Statement>, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret fold(statements, acc, (paths, statement) => _pathsInStatement(statement, path, paths))
 
-fun _pathsInExpression(expression: PExpr, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInExpression(expression: Expression, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret match(expression)
-    (reference: PeName) => _pathsInSpecs(reference.refTypeParams, path, acc)
-    (dot: PeDot) => _pathsInExpression(dot.base, path, acc)
-    (call: PeCall) => _pathsInExpression(call.parameter, path, _pathsInExpression(call.function, path, acc))
-    (tuple: PeTuple) => fold(tuple.exprs, acc, (paths, entry) => _pathsInExpression(entry.tupValue, path, paths))
-    (ternary: PeTernary) => acc
+    (reference: NamedExpression) => _pathsInSpecs(reference.refTypeParams, path, acc)
+    (dot: DotExpression) => _pathsInExpression(dot.base, path, acc)
+    (call: CallExpression) => _pathsInExpression(call.parameter, path, _pathsInExpression(call.function, path, acc))
+    (tuple: TupleExpression) => fold(tuple.exprs, acc,
+        (paths, entry) => _pathsInExpression(entry.tupValue, path, paths))
+    (ternary: TernaryExpression) => acc
         |> (paths) => _pathsInExpression(ternary.condition, path, paths)
         |> (paths) => _pathsInExpression(ternary.trueResult, path, paths)
         |> (paths) => _pathsInExpression(ternary.falseResult, path, paths)
-    (literal: PeLambda) => (contains(acc, literal.peLine) ? acc : put(acc, literal.peLine, path))
+    (literal: LambdaExpression) => (contains(acc, literal.peLine) ? acc : put(acc, literal.peLine, path))
         |> (paths) => _pathsInStatement(literal.lamParams, path, paths)
         |> (paths) => _pathsInExpression(literal.lamBody, path, paths)
         |> (paths) => _pathsInSpecOption(literal.lamRet, path, paths)
-    (block: PeBlock) => _pathsInExpression(block.blockValue, path, _pathsInStatements(block.blockStmts, path, acc))
-    (matched: PeMatch) => fold(matched.arms, _pathsInExpression(matched.subject, path, acc),
+    (block: BlockExpression) => _pathsInExpression(block.blockValue, path,
+        _pathsInStatements(block.blockStmts, path, acc))
+    (matched: MatchExpression) => fold(matched.arms, _pathsInExpression(matched.subject, path, acc),
         (paths, arm) => _pathsInArm(arm, path, paths))
-    (operation: PeBuiltinOp) => _pathsInExpression(operation.opParams, path, _pathsInSpec(operation.opType, path, acc))
-    (pinned: PePinSet) => acc
+    (operation: BuiltinOpExpression) => _pathsInExpression(operation.opParams, path,
+        _pathsInSpec(operation.opType, path, acc))
+    (pinned: PinSetExpression) => acc
         |> (paths) => _pathsInExpression(pinned.psSubject, path, paths)
         |> (paths) => _pathsInExpression(pinned.psTarget, path, paths)
         |> (paths) => _pathsInExpression(pinned.psValue, path, paths)
-    (created: PeNew) => _pathsInExpression(created.newParam, path, _pathsInSpec(created.newType, path, acc))
-    (created: PeNewEnum) => fold(created.fieldArgs, acc,
+    (created: NewExpression) => _pathsInExpression(created.newParam, path, _pathsInSpec(created.newType, path, acc))
+    (created: NewEnumExpression) => fold(created.fieldArgs, acc,
         (paths, argument) => _pathsInExpression(argument.faValue, path, paths))
         |> (paths) => _pathsInSpecs(created.neTypeParams, path, paths)
-    (coalesce: PeCoalesce) => _pathsInExpression(coalesce.qqFallback, path,
+    (coalesce: CoalesceExpression) => _pathsInExpression(coalesce.qqFallback, path,
         _pathsInExpression(coalesce.qqSubject, path, acc))
-    (pipe: PePipe) => _pathsInExpression(pipe.pipeStage, path, _pathsInExpression(pipe.pipeSubject, path, acc))
-    (interpolation: PeInterp) => fold(interpolation.interpParts, acc, (paths, part) => _pathsInPart(part, path, paths))
-    (read: PeArrayRead) => _pathsInExpression(read.arrIndex, path, _pathsInExpression(read.arrObj, path, acc))
-    (conversion: PeConvert) => _pathsInSpec(conversion.convTarget, path,
+    (pipe: PipeExpression) => _pathsInExpression(pipe.pipeStage, path, _pathsInExpression(pipe.pipeSubject, path, acc))
+    (interpolation: InterpolatedStringExpression) => fold(interpolation.interpParts, acc,
+        (paths, part) => _pathsInPart(part, path, paths))
+    (read: ArrayReadExpression) => _pathsInExpression(read.arrIndex, path, _pathsInExpression(read.arrObj, path, acc))
+    (conversion: ConvertExpression) => _pathsInSpec(conversion.convTarget, path,
         _pathsInExpression(conversion.convInner, path, acc))
-    (rebuilt: PeWith) => _pathsInExpression(rebuilt.withRepls, path, _pathsInExpression(rebuilt.withSubject, path, acc))
-    (loop: PeLoop) => fold(loop.loopParams, _pathsInExpression(loop.loopBody, path, acc),
+    (rebuilt: WithExpression) => _pathsInExpression(rebuilt.withRepls, path,
+        _pathsInExpression(rebuilt.withSubject, path, acc))
+    (loop: LoopExpression) => fold(loop.loopParams, _pathsInExpression(loop.loopBody, path, acc),
         (paths, parameter) => _pathsInExpression(parameter, path, paths))
-    (recur: PeRecur) => fold(recur.recArgs, acc, (paths, argument) => _pathsInExpression(argument, path, paths))
-    (stub: PeLazy) => _pathsInSpec(stub.lzTarget, path, acc)
-    (:PeLiteral) => acc
+    (recur: RecurExpression) => fold(recur.recArgs, acc, (paths, argument) => _pathsInExpression(argument, path, paths))
+    (stub: LazyExpression) => _pathsInSpec(stub.lzTarget, path, acc)
+    (:LiteralExpression) => acc
 
-fun _pathsInPart(part: PInterpPart, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInPart(part: InterpolationPart, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret match(part)
-    (slot: PipSlot) => _pathsInExpression(slot.ipExpr, path, acc)
-    (:PipText) => acc
+    (slot: InterpolationSlot) => _pathsInExpression(slot.ipExpr, path, acc)
+    (:InterpolationText) => acc
 
-fun _pathsInExpressionOption(expression: PExpr|None, path: List<String>,
-    acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInExpressionOption(expression: Expression|None, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret match(expression)
-    (present: PExpr) => _pathsInExpression(present, path, acc)
+    (present: Expression) => _pathsInExpression(present, path, acc)
     () => acc
 
-fun _pathsInArm(arm: PArm, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInArm(arm: MatchArm, path: List<String>, acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret acc
       |> (paths) => _pathsInPattern(arm.armPattern, path, paths)
       |> (paths) => _pathsInExpression(arm.armBody, path, paths)
@@ -326,30 +337,33 @@ fun _pathsInArm(arm: PArm, path: List<String>, acc: Dict<PLine, List<String>>): 
 
 # A pattern: its type and comparison (its values are source only), and each
 # field read and field pattern.
-fun _pathsInPattern(pattern: PPattern, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInPattern(pattern: MatchPattern, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   let own = _pathsInExpressionOption(pattern.patTest, path, _pathsInSpecOption(pattern.patType, path, acc))
   ret fold(pattern.patFields, own,
       (paths, field) => _pathsInPattern(field.fieldPattern, path,
           _pathsInExpressionOption(field.fieldRead, path, paths)))
 
 # Specs reach expressions through a tuple entry's default.
-fun _pathsInSpec(spec: Spec, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInSpec(spec: TypeSpec, path: List<String>, acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret match(spec)
-    (declared: SEnum) => _pathsInSpecs(declared.seParams, path, acc)
-    (declared: SClass) => _pathsInSpecs(declared.scParams, path, acc)
-    (combination: SCombination) => _pathsInSpecs(combination.scTypes, path, acc)
-    (tuple: STuple) => fold(tuple.stEntries, acc,
+    (declared: EnumSpec) => _pathsInSpecs(declared.seParams, path, acc)
+    (declared: ClassSpec) => _pathsInSpecs(declared.scParams, path, acc)
+    (combination: CombinationSpec) => _pathsInSpecs(combination.scTypes, path, acc)
+    (tuple: TupleSpec) => fold(tuple.stEntries, acc,
         (paths, entry) => _pathsInExpressionOption(entry.seDefault, path,
             _pathsInSpecOption(entry.seType, path, paths)))
-    (callable: SCallable) => _pathsInSpecOption(callable.scResult, path, _pathsInSpec(callable.scParams2, path, acc))
-    (array: SArrayField) => _pathsInSpec(array.safElem, path, acc)
-    (stub: SLazyStub) => _pathsInSpecOption(stub.slsTarget, path, acc)
+    (callable: CallableSpec) => _pathsInSpecOption(callable.scResult, path, _pathsInSpec(callable.scParams2, path, acc))
+    (array: ArrayFieldSpec) => _pathsInSpec(array.safElem, path, acc)
+    (stub: LazyStubSpec) => _pathsInSpecOption(stub.slsTarget, path, acc)
     () => acc
 
-fun _pathsInSpecOption(spec: Spec|None, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInSpecOption(spec: TypeSpec|None, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret match(spec)
-    (present: Spec) => _pathsInSpec(present, path, acc)
+    (present: TypeSpec) => _pathsInSpec(present, path, acc)
     () => acc
 
-fun _pathsInSpecs(specs: List<Spec>, path: List<String>, acc: Dict<PLine, List<String>>): Dict<PLine, List<String>>
+fun _pathsInSpecs(specs: List<TypeSpec>, path: List<String>,
+    acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret fold(specs, acc, (paths, spec) => _pathsInSpec(spec, path, paths))

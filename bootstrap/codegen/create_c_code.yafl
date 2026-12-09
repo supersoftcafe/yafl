@@ -75,20 +75,21 @@ let _literalRoundLimit = 8
 let _staticRoundLimit = 4
 
 # The C text of the program, or the errors a validation found.
-fun createCCode(statements: List<PStmt>, mainName: String, optimisationLevel: Int, discriminators: Dict<String, Int>,
-    headers: List<String>, profile: Bool, optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
-  fun codegenStatement(app: CgApp, statement: PStmt, resolver: Resolver): CgApp
+fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel: Int,
+    discriminators: Dict<String, Int>, headers: List<String>, profile: Bool,
+    optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
+  fun codegenStatement(app: CgApp, statement: Statement, resolver: Resolver): CgApp
     let scoped = scopeResolver(statement, resolver)
     ret match(statement)
-      (function: PsFun) => appPutFunction(app, funGlobalCodegen(function, scoped))
-      (binding: PsLet) => letGlobalCodegen(binding, scoped)
+      (function: FunctionStatement) => appPutFunction(app, funGlobalCodegen(function, scoped))
+      (binding: LetStatement) => letGlobalCodegen(binding, scoped)
           |> (out) => fold(out.lcFunctions, fold(out.lcGlobals, app, appPutGlobal), appPutFunction)
-      (definition: PsClass) => classGlobalCodegen(definition, scoped)
+      (definition: ClassStatement) => classGlobalCodegen(definition, scoped)
           |> (out) => fold(out.ccFunctions, appPutObject(app, out.ccObject), appPutFunction)
-      (enumeration: PsEnum) => fold(enumGlobalCodegen(enumeration, scoped), app, appPutObject)
-      (:PsTypealias|PsImport|PsNamespace) => app
+      (enumeration: EnumStatement) => fold(enumGlobalCodegen(enumeration, scoped), app, appPutObject)
+      (:TypeAliasStatement|ImportStatement|NamespaceStatement) => app
       # Unreachable: the top level holds declarations only.
-      (:PStmt) => app
+      (:Statement) => app
 
   let breakers = computeBreakers(statements)
   # The per-leaf value-struct threshold (the enum-encoding principle), for
@@ -191,14 +192,14 @@ fun _createEntryPoint(mainName: String): CgFunction
 # Python finds the Lazy$<mangle> classes the IR references and reverses the
 # names; the port takes the types from the deferred-init lets, where they are
 # known. Each type once, by mangled name, in first-seen order.
-fun _ensureLazyMachinery(app: CgApp, statements: List<PStmt>, resolver: Resolver): CgApp
+fun _ensureLazyMachinery(app: CgApp, statements: List<Statement>, resolver: Resolver): CgApp
   fun lazyType(acc: (types: List<CgType>, seen: Set<String>),
-      statement: PStmt): (types: List<CgType>, seen: Set<String>)
+      statement: Statement): (types: List<CgType>, seen: Set<String>)
     ret match(statement)
-      (binding: PsLet(lType = :Spec)) if isDeferredInit(binding) => specGenerateOpt(binding.lType, resolver)
+      (binding: LetStatement(lType = :TypeSpec)) if isDeferredInit(binding) => specGenerateOpt(binding.lType, resolver)
           |> (valueType) => contains(acc.seen, irMangle(valueType)) ? acc
               : (types = append(acc.types, valueType), seen = add(acc.seen, irMangle(valueType)))
-      (:PStmt) => acc
+      (:Statement) => acc
 
   fun ensure(withMachinery: CgApp, valueType: CgType): CgApp
     if appHasObject(withMachinery, stubClassName(valueType))
@@ -208,7 +209,7 @@ fun _ensureLazyMachinery(app: CgApp, statements: List<PStmt>, resolver: Resolver
         |> (withObjects) => fold(machinery.functions, withObjects,
             (acc, function) => appHasFunction(acc, function.fnName) ? acc : appPutFunction(acc, function))
 
-  ret foldStatements(statements, lazyType, (found, _expression: PExpr) => found,
+  ret foldStatements(statements, lazyType, (found, _expression: Expression) => found,
       (types = List<CgType>(), seen = Set<String>())).types
       |> (types) => fold(types, app, ensure)
 

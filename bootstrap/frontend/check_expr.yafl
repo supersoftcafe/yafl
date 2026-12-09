@@ -34,15 +34,15 @@ fun dedupeStrs(names: List<String>): List<String>
 
 # ── DotExpression ───────────────────────────────────────────────────────────
 
-fun checkDot(dot: PeDot, r: Resolver, expected: Spec|None): Set<PErr>
+fun checkDot(dot: DotExpression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   # A member's namespace is its class's or enum's (#17).
-  fun privacy(owner: String): Set<PErr>
+  fun privacy(owner: String): Set<Diagnostic>
     let ownerNs = namespaceOf(owner)
     ret canSee(viewerNamespace(r), ownerNs, dot.member) ? noErrs()
         : oneErr(dot.peLine, privateMessage(dot.member, ownerNs))
 
-  fun classMember(cls: SClass): Set<PErr>
-    fun among(datas: List<Found>): Set<PErr>
+  fun classMember(cls: ClassSpec): Set<Diagnostic>
+    fun among(datas: List<Found>): Set<Diagnostic>
       if isEmpty(datas)
         ret oneErr(dot.peLine, $"Could not find a field named {dot.member}")
       let narrowed = narrowedByCall(datas, expected, r)
@@ -53,60 +53,60 @@ fun checkDot(dot: PeDot, r: Resolver, expected: Spec|None): Set<PErr>
       ret privacy(cls.scName)
 
     ret match(soleItem(findType(r, cls.scName)))
-      (:Found(fStmt = declared: PsClass)) => among(classFindData(declared, r, dot.member))
+      (:Found(fStmt = declared: ClassStatement)) => among(classFindData(declared, r, dot.member))
       () => noErrs()
 
-  fun enumField(enumeration: SEnum): Set<PErr>
+  fun enumField(enumeration: EnumSpec): Set<Diagnostic>
     ret match(enumMember(r, enumeration, dot.member))
       (:NfHit) => privacy(enumeration.seRoot)
       (:NfAmbiguous) => oneErr(dot.peLine, $"Ambiguous reference to field named {dot.member}")
       (:NfMiss) => oneErr(dot.peLine, $"Could not find field {dot.member}")
 
   ret match(exprType(dot.base, r))
-    (tuple: STuple) =>
+    (tuple: TupleSpec) =>
         dotTupleEntry(dot, tuple.stEntries) is Int ? noErrs() : oneErr(dot.peLine, $"Could not find field {dot.member}")
-    (cls: SClass) => classMember(cls)
-    (enumeration: SEnum) => enumField(enumeration)
+    (cls: ClassSpec) => classMember(cls)
+    (enumeration: EnumSpec) => enumField(enumeration)
     () => noErrs()
 
 
 # ── types as the author writes them (_type_str) ─────────────────────────────
 
 # A source-shaped rendering for diagnostics, never the internal spec name.
-fun typeStr(ts: Spec|None): String
+fun typeStr(ts: TypeSpec|None): String
   ret match(ts)
-    (sp: Spec) => _typeStrOf(sp)
+    (sp: TypeSpec) => _typeStrOf(sp)
     () => "unknown"
 
-fun _typeStrOf(sp: Spec): String
-  fun members(specs: List<Spec>): String
+fun _typeStrOf(sp: TypeSpec): String
+  fun members(specs: List<TypeSpec>): String
     ret fold(specs, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text} | {_typeStrOf(each)}")
 
-  fun entries(units: List<SEntry>): String
+  fun entries(units: List<TupleEntrySpec>): String
     ret fold(units, "", (text, unit) => text == "" ? typeStr(unit.seType) : $"{text}, {typeStr(unit.seType)}")
 
   # Without the root name an enum rendered as the literal "EnumSpec", the
   # internal class name these strings exist to avoid. A level is named as
   # itself: `Pay1`, never its root `Payload`; they are different types.
-  fun level(enumeration: SEnum): String
+  fun level(enumeration: EnumSpec): String
     ret head(takeLastOne(enumeration.sePath)) ?? enumeration.seRoot
 
   ret match(sp)
-    (builtin: SBuiltin) => _builtinStr(builtin.sbName)
-    (named: SNamed) => specName(named.snName, named.snParams)
-    (tuple: STuple) => $"({entries(tuple.stEntries)})"
-    (combination: SCombination) => members(combination.scTypes)
-    (function: SCallable) => $"{typeStr(function.scParams2)}: {typeStr(function.scResult)}"
-    (cls: SClass) => specName(cls.scName, cls.scParams)
-    (generic: SGeneric) => bareOfUnique(generic.sgName)
-    (enumeration: SEnum) => specName(level(enumeration), enumeration.seParams)
-    (:SArrayField) => "ArrayFieldSpec"
-    (:SLazyStub) => "LazyStubSpec"
+    (builtin: BuiltinSpec) => _builtinStr(builtin.sbName)
+    (named: NamedSpec) => specName(named.snName, named.snParams)
+    (tuple: TupleSpec) => $"({entries(tuple.stEntries)})"
+    (combination: CombinationSpec) => members(combination.scTypes)
+    (function: CallableSpec) => $"{typeStr(function.scParams2)}: {typeStr(function.scResult)}"
+    (cls: ClassSpec) => specName(cls.scName, cls.scParams)
+    (generic: GenericPlaceholderSpec) => bareOfUnique(generic.sgName)
+    (enumeration: EnumSpec) => specName(level(enumeration), enumeration.seParams)
+    (:ArrayFieldSpec) => "ArrayFieldSpec"
+    (:LazyStubSpec) => "LazyStubSpec"
 
 # A declared type's name as the author would write it: no namespace, no
 # unique-name hash, and a monomorphised specialisation shown with its argument
 # list rather than the `$generic$` mangling it carries internally.
-fun specName(name: String, params: List<Spec>): String
+fun specName(name: String, params: List<TypeSpec>): String
   fun beforeHash(text: String): String
     ret find(text, "@") < 0 ? text : slice(text, 0, find(text, "@"))
 
@@ -140,49 +140,51 @@ fun _builtinStr(name: String): String
 # ── names referenced and bound ──────────────────────────────────────────────
 
 # Declaration order, which is the order the shadowing check reports in.
-fun bindingLets(statements: List<PStmt>, lets: List<PStmt>): List<PStmt>
+fun bindingLets(statements: List<Statement>, lets: List<Statement>): List<Statement>
   ret fold(statements, lets, (acc, statement) => match(statement)
-    (:PsDestructure) => concat(acc, flattenParams(statement))
-    (:PsLet) => append(acc, statement)
+    (:DestructureStatement) => concat(acc, flattenParams(statement))
+    (:LetStatement) => append(acc, statement)
     () => acc)
 
 # Every name a NamedExpression references anywhere inside (referenced_names): a
 # structural scan, one callback. A name set, membership-tested by its reader.
-fun referencedNames(x: PExpr, names: List<String>): List<String>
+fun referencedNames(x: Expression, names: List<String>): List<String>
   ret walkExpression(x, emptyResolver, names, referencedNamesWalk).state
 
-fun referencedInStmt(statement: PStmt, names: List<String>): List<String>
+fun referencedInStmt(statement: Statement, names: List<String>): List<String>
   ret walkStatement(statement, emptyResolver, names, referencedNamesWalk).state
 
 let referencedNamesWalk: Walk<List<String>> = Walk<List<String>>((names, _resolver, expression) =>
     (state = _withReference(names, expression), replacement = None), unchangedStatement<List<String>>,
     unchangedSpec<List<String>>)
 
-fun _withReference(names: List<String>, x: PExpr): List<String>
+fun _withReference(names: List<String>, x: Expression): List<String>
   ret match(x)
-    (name: PeName) => prepend(name.refName, names)
+    (name: NamedExpression) => prepend(name.refName, names)
     () => names
 
 # Every reference inside a statement to one of `names` (name_references): the
 # places a diagnostic about those names is reported at.
-fun nameReferences(statement: PStmt, names: Set<String>): List<PeName>
-  ret walkStatement(statement, emptyResolver, List<PeName>(), _referencesWalk(names)).state
+fun nameReferences(statement: Statement, names: Set<String>): List<NamedExpression>
+  ret walkStatement(statement, emptyResolver, List<NamedExpression>(), _referencesWalk(names)).state
 
-fun nameReferences(x: PExpr, names: Set<String>): List<PeName>
-  ret walkExpression(x, emptyResolver, List<PeName>(), _referencesWalk(names)).state
+fun nameReferences(x: Expression, names: Set<String>): List<NamedExpression>
+  ret walkExpression(x, emptyResolver, List<NamedExpression>(), _referencesWalk(names)).state
 
-fun _referencesWalk(names: Set<String>): Walk<List<PeName>>
-  fun found(state: List<PeName>, _resolver: Resolver, expression: PExpr): (state: List<PeName>, replacement: PExpr|None)
+fun _referencesWalk(names: Set<String>): Walk<List<NamedExpression>>
+  fun found(state: List<NamedExpression>, _resolver: Resolver,
+      expression: Expression): (state: List<NamedExpression>, replacement: Expression|None)
     ret match(expression)
-      (name: PeName) if contains(names, name.refName) => (state = prepend(name, state), replacement = None)
+      (name: NamedExpression) if contains(names, name.refName) => (state = prepend(name, state), replacement = None)
       () => (state = state, replacement = None)
-  ret Walk<List<PeName>>(found, unchangedStatement<List<PeName>>, unchangedSpec<List<PeName>>)
+  ret Walk<List<NamedExpression>>(found, unchangedStatement<List<NamedExpression>>,
+      unchangedSpec<List<NamedExpression>>)
 
 # The names a statement reads when it is evaluated, rather than later
 # (names_read_now): every reference except those inside a lambda or a nested
 # function, whose body runs only when it is called — a reference there needs
 # the name's slot at the closure's construction (a capture), not its value.
-fun namesReadNow(statement: PStmt): Set<String>
+fun namesReadNow(statement: Statement): Set<String>
   ret _withoutParts(statement, false) |> (cut) => Set(referencedInStmt(cut, List()))
 
 # The names a statement reads on EVERY evaluation (names_always_read):
@@ -190,26 +192,27 @@ fun namesReadNow(statement: PStmt): Set<String>
 # a ternary's branches, a `??` fallback, a match's arms, an `if`'s branches.
 # What evaluating it is certain to need, so a cycle of these can never produce
 # a value.
-fun namesAlwaysRead(statement: PStmt): Set<String>
+fun namesAlwaysRead(statement: Statement): Set<String>
   ret _withoutParts(statement, true) |> (cut) => Set(referencedInStmt(cut, List()))
 
 # The statement with every lambda and nested function body emptied, and with
 # `conditional` every part that runs only on some paths. Every other node is
 # kept, so its references count.
-fun _withoutParts(statement: PStmt, conditional: Bool): PStmt
-  fun expression(x: PExpr): PExpr|None
+fun _withoutParts(statement: Statement, conditional: Bool): Statement
+  fun expression(x: Expression): Expression|None
     ret match(x)
-      (closure: PeLambda) => PeNothing(closure.peLine)
-      (choice: PeTernary) if conditional => with choice(trueResult = PeNothing(choice.peLine),
-          falseResult = PeNothing(choice.peLine))
-      (coalesce: PeCoalesce) if conditional => with coalesce(qqFallback = PeNothing(coalesce.peLine))
-      (matched: PeMatch) if conditional => with matched(arms = List<PArm>())
+      (closure: LambdaExpression) => NothingExpression(closure.peLine)
+      (choice: TernaryExpression) if conditional => with choice(trueResult = NothingExpression(choice.peLine),
+          falseResult = NothingExpression(choice.peLine))
+      (coalesce: CoalesceExpression) if conditional => with coalesce(qqFallback = NothingExpression(coalesce.peLine))
+      (matched: MatchExpression) if conditional => with matched(arms = List<MatchArm>())
       () => None
 
-  fun branches(st: PStmt): PStmt|None
+  fun branches(st: Statement): Statement|None
     ret match(st)
-      (nested: PsFun) => with nested(fBody = PeNothing(nested.psLine))
-      (conditionally: PsIf) if conditional => with conditionally(ifTrue = List<PStmt>(), ifFalse = List<PStmt>())
+      (nested: FunctionStatement) => with nested(fBody = NothingExpression(nested.psLine))
+      (conditionally: IfStatement) if conditional => with conditionally(ifTrue = List<Statement>(),
+          ifFalse = List<Statement>())
       () => None
 
   ret rewriteStatement(statement, Rewrite(expression, keepSpec, branches))

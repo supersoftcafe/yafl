@@ -1,4 +1,4 @@
-# bootstrap/nodes/expression/coalesce.yafl — PeCoalesce: every question the
+# bootstrap/nodes/expression/coalesce.yafl — CoalesceExpression: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/coalesce.py).
 namespace Bootstrap::Nodes::Expression::Coalesce
 
@@ -15,7 +15,7 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Conversions
 
-fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
+fun compileCoalesce(qq: CoalesceExpression, r: Resolver, expected: None|TypeSpec): ExprOut
   # The subject compiles with NO expected type: pushing the receiver's type
   # down would land the fallback's type on the option and defeat the
   # narrowing. This compile is also how the subject's type becomes known,
@@ -23,9 +23,9 @@ fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
   let subject = compileExpr(qq.qqSubject, r, None)
   # A placeholder from outside this scope is a hole, not a type: a partly
   # bound generic call reads `V|None` until V is bound.
-  fun settled(ty: Spec|None): Bool
+  fun settled(ty: TypeSpec|None): Bool
     ret match(ty)
-      (t: Spec) => isConcrete(t) && !hasFreePlaceholders(t, r)
+      (t: TypeSpec) => isConcrete(t) && !hasFreePlaceholders(t, r)
       () => false
 
   # Not ground yet: keep the node, with both children advanced one pass.
@@ -38,7 +38,7 @@ fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
   # ORIGINAL children: compileMatch compiles its own, and a compile is not
   # idempotent for anything that LIFTS (a lambda in the subject would become
   # two globals).
-  fun desugar(narrowed: Spec): ExprOut
+  fun desugar(narrowed: TypeSpec): ExprOut
     let line = qq.peLine
     let at = qq.qqFallback.peLine
     # Keyed on the FALLBACK's position: `a ?? b ?? c` folds to the left and
@@ -49,7 +49,7 @@ fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
     # which makes each wrap itself when they differ (`a ?? b ?? c`: hit arm
     # `T`, fallback `T|None`).
     let target = match(expected)
-      (e: Spec) => e
+      (e: TypeSpec) => e
       () => join(narrowed, exprType(qq.qqFallback, r))
     # The binder has no type on the pass the node dissolves (an arm's body
     # compiles before its pattern binds), so the target handed down that pass
@@ -57,23 +57,23 @@ fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
     # hands one down again. A let declared at the target converts on every
     # pass, whoever the receiver is. Declared `@`-suffixed and read bare, as
     # the with-expression's lets are.
-    fun held(value: PExpr, want: Spec): PExpr
-      let binding = PsLet(line, $"$qqv{uniq}@{uniq}", List(), List(), want, value, "", List(), inventedAt(line))
-      ret PeBlock(line, listOf<PStmt>(binding), PeName(line, $"$qqv{uniq}", List()), "")
-    fun hitValue(): PExpr
-      let value = PeName(line, binder, List())
+    fun held(value: Expression, want: TypeSpec): Expression
+      let binding = LetStatement(line, $"$qqv{uniq}@{uniq}", List(), List(), want, value, "", List(), inventedAt(line))
+      ret BlockExpression(line, listOf<Statement>(binding), NamedExpression(line, $"$qqv{uniq}", List()), "")
+    fun hitValue(): Expression
+      let value = NamedExpression(line, binder, List())
       ret match(target)
-        (want: Spec) if needsConversion(r, narrowed, want) => held(value, want)
+        (want: TypeSpec) if needsConversion(r, narrowed, want) => held(value, want)
         () => value
-    let hit = PArm(typedPattern(binder, narrowed, line), hitValue(), None, line)
-    let miss = PArm(wildcard(line), qq.qqFallback, None, line)
-    ret PeMatch(line, qq.qqSubject, listOf(hit, miss)) |> (m) => compileMatch(m, r, target)
+    let hit = MatchArm(typedPattern(binder, narrowed, line), hitValue(), None, line)
+    let miss = MatchArm(wildcard(line), qq.qqFallback, None, line)
+    ret MatchExpression(line, qq.qqSubject, listOf(hit, miss)) |> (m) => compileMatch(m, r, target)
 
   # The fallback's type must be settled too: the arms are converted into the
   # join of both at the desugar, and only then.
   ret match(exprType(subject.eoExpr, r))
-    (st: Spec) if settled(st) && settled(exprType(qq.qqFallback, r)) => match(withoutNone(st))
-      (narrowed: Spec) => desugar(narrowed)
+    (st: TypeSpec) if settled(st) && settled(exprType(qq.qqFallback, r)) => match(withoutNone(st))
+      (narrowed: TypeSpec) => desugar(narrowed)
       () => stay()
     (o) => stay()
 
@@ -81,9 +81,10 @@ fun compileCoalesce(qq: PeCoalesce, r: Resolver, expected: None|Spec): ExprOut
 # non-None part and the fallback as the arms of a branch — so nothing shifts
 # when the node dissolves. Undecided while the subject has no answerable
 # non-None part: the fixpoint asks again next pass.
-fun typeOfCoalesce(qq: PeCoalesce, r: Resolver): Spec|None
+fun typeOfCoalesce(qq: CoalesceExpression, r: Resolver): TypeSpec|None
   ret match(exprType(qq.qqSubject, r))
-    (st: Spec) => match(withoutNone(st))
-      (narrowed: Spec) => listOf<Spec|None>(narrowed, exprType(qq.qqFallback, r)) |> (arms) => branchType(arms, r)
+    (st: TypeSpec) => match(withoutNone(st))
+      (narrowed: TypeSpec) => listOf<TypeSpec|None>(narrowed, exprType(qq.qqFallback, r))
+          |> (arms) => branchType(arms, r)
       () => None
     () => exprType(qq.qqFallback, r)

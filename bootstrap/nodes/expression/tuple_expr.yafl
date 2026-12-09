@@ -1,4 +1,4 @@
-# bootstrap/nodes/expression/tuple_expr.yafl — PeTuple: every question the
+# bootstrap/nodes/expression/tuple_expr.yafl — TupleExpression: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/tuple_expr.py).
 namespace Bootstrap::Nodes::Expression::TupleExpr
 
@@ -15,54 +15,55 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
-fun checkTupleExpr(tp: PeTuple, r: Resolver, expected: Spec|None): Set<PErr>
+fun checkTupleExpr(tp: TupleExpression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   let values = fold(tp.exprs, noErrs(), (errs, en) => union(errs, checkExpr(en.tupValue, r, None)))
 
   # A spread surviving to check never resolved to a tuple: compile expands `*x`
   # only once x's tuple arity is known.
-  fun badSpread(en: PTupEnt): Bool
+  fun badSpread(en: TupleEntryExpression): Bool
     ret en.tupSpread && !isTupleSpec(exprType(en.tupValue, r))
   let spreads = filter(tp.exprs, badSpread)
-      |> (bad) => map(bad, (en) => PErr(tp.peLine, "can only spread a tuple value: `*x` needs x to be a tuple"))
+      |> (bad) => map(bad, (en) => Diagnostic(tp.peLine, "can only spread a tuple value: `*x` needs x to be a tuple"))
       |> (errs) => Set(errs)
 
   # A WRITTEN entry name is a binding request against THIS receiver: a name that
   # matches none of its fields is a mistake, not a coincidence.
-  fun unknownNames(st: STuple): Set<PErr>
-    fun unknown(en: PTupEnt): Bool
+  fun unknownNames(st: TupleSpec): Set<Diagnostic>
+    fun unknown(en: TupleEntryExpression): Bool
       ret en.tupName != "" && !any(st.stEntries, (se) => se.seName != "" && bareOfUnique(se.seName) == en.tupName)
     ret filter(tp.exprs, unknown)
-        |> (bad) => map(bad, (en) => PErr(tp.peLine, $"the target tuple has no field named '{en.tupName}'"))
+        |> (bad) => map(bad, (en) => Diagnostic(tp.peLine, $"the target tuple has no field named '{en.tupName}'"))
         |> (errs) => Set(errs)
 
   let names = match(expected)
-    (st: STuple) => unknownNames(st)
+    (st: TupleSpec) => unknownNames(st)
     () => noErrs()
   ret union(values, union(spreads, names))
 
 # A spread contributes its value's fields, unnamed; until that value is known
 # to be a tuple the whole type is unknown (TupleExpression.get_type).
-fun typeOfTuple(tp: PeTuple, r: Resolver): Spec|None
-  fun extended(entries: List<SEntry>, e: PTupEnt): List<SEntry>|None
+fun typeOfTuple(tp: TupleExpression, r: Resolver): TypeSpec|None
+  fun extended(entries: List<TupleEntrySpec>, e: TupleEntryExpression): List<TupleEntrySpec>|None
     if !e.tupSpread
-      ret append(entries, SEntry(e.tupName, exprType(e.tupValue, r), None))
+      ret append(entries, TupleEntrySpec(e.tupName, exprType(e.tupValue, r), None))
     ret match(exprType(e.tupValue, r))
-      (st: STuple) => concat(entries, map(st.stEntries, (en) => with en(seName = "", seDefault = None)))
+      (st: TupleSpec) => concat(entries, map(st.stEntries, (en) => with en(seName = "", seDefault = None)))
       () => None
 
-  fun step(got: List<SEntry>|None, e: PTupEnt): List<SEntry>|None
+  fun step(got: List<TupleEntrySpec>|None, e: TupleEntryExpression): List<TupleEntrySpec>|None
     ret match(got)
-      (entries: List<SEntry>) => extended(entries, e)
+      (entries: List<TupleEntrySpec>) => extended(entries, e)
       () => None
 
-  ret match(foldWhile<PTupEnt, List<SEntry>|None>(tp.exprs, List<SEntry>(), step, (got) => got !is None))
-    (entries: List<SEntry>) => STuple(tp.peLine, entries)
+  ret match(foldWhile<TupleEntryExpression, List<TupleEntrySpec>|None>(tp.exprs, List<TupleEntrySpec>(), step,
+      (got) => got !is None))
+    (entries: List<TupleEntrySpec>) => TupleSpec(tp.peLine, entries)
     () => None
 
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genTuple(tp: PeTuple, r: Resolver): GBundle
+fun genTuple(tp: TupleExpression, r: Resolver): GBundle
   fun [tail] optLevel(scope: Resolver): Int
     ret match(scope)
       (root: RRoot) => root.rrOptLevel

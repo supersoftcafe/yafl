@@ -1,4 +1,4 @@
-# bootstrap/nodes/expression/new.yafl — PeNew, PeNewEnum: every question the
+# bootstrap/nodes/expression/new.yafl — NewExpression, NewEnumExpression: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/new.py).
 namespace Bootstrap::Nodes::Expression::New
 
@@ -27,40 +27,40 @@ import Bootstrap::Types::CompileTypes
 import Bootstrap::Types::Generate
 
 # A construction compiles its ARGUMENT, against the tuple the class takes.
-fun compileNew(nw: PeNew, r: Resolver, expected: Spec|None): ExprOut
-  fun paramsTuple(sp: Spec): None|STuple
+fun compileNew(nw: NewExpression, r: Resolver, expected: TypeSpec|None): ExprOut
+  fun paramsTuple(sp: TypeSpec): None|TupleSpec
     ret match(sp)
-      (t: STuple) => t
-      (o: Spec) => None
+      (t: TupleSpec) => t
+      (o: TypeSpec) => None
   let ty = compileSpec(nw.newType, r)
   let arg = compileExpr(nw.newParam, r, paramsTuple(ty.soSpec))
   ret with arg(eoExpr = converted(with nw(newType = ty.soSpec, newParam = arg.eoExpr), expected, r),
       eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
 
-fun checkNew(nw: PeNew, r: Resolver): Set<PErr>
+fun checkNew(nw: NewExpression, r: Resolver): Set<Diagnostic>
   let sub = union(checkSpec(nw.newType, r), checkExpr(nw.newParam, r, None))
   if !isEmpty(sub)
     ret sub
   ret match(exprType(nw.newParam, r), nw.newType)
-    (:STuple, :SClass) => noErrs()
-    (:STuple, o) => oneErr(nw.peLine, "type must be ClassSpec")
+    (:TupleSpec, :ClassSpec) => noErrs()
+    (:TupleSpec, o) => oneErr(nw.peLine, "type must be ClassSpec")
     (o, t) => oneErr(nw.peLine, "parameter expression must be of TupleType")
 
 # Each construction argument is compiled against its declared FIELD type: the
 # argument node owns any boxing toward it, and the constructed value owns its
 # own conversion to the receiver.
-fun compileNewEnum(ne: PeNewEnum, r: Resolver, expected: Spec|None): ExprOut
-  fun fieldsOfLeaf(root: PsEnum): List<PStmt>
+fun compileNewEnum(ne: NewEnumExpression, r: Resolver, expected: TypeSpec|None): ExprOut
+  fun fieldsOfLeaf(root: EnumStatement): List<Statement>
     ret match(asEnumVariant(root.eSpec))
-      (sp: SEnum) if contains(sp.seAllLeaves, ne.leafName) => forceNth(collectLeafFieldSets(root, List()),
+      (sp: EnumSpec) if contains(sp.seAllLeaves, ne.leafName) => forceNth(collectLeafFieldSets(root, List()),
           indexOfString(sp.seAllLeaves, ne.leafName))
       () => List()
   let leafFields = match(soleItem(findType(r, ne.rootName)))
     (f: Found) => match(f.fStmt)
-      (root: PsEnum) => fieldsOfLeaf(root)
-      (o: PStmt) => List<PStmt>()
-    () => List<PStmt>()
-  let out = fold(ne.fieldArgs, (args = List<PFieldArg>(), globals = List<PStmt>(), hints = noHints()),
+      (root: EnumStatement) => fieldsOfLeaf(root)
+      (o: Statement) => List<Statement>()
+    () => List<Statement>()
+  let out = fold(ne.fieldArgs, (args = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
       (st, fa) => compileExpr(fa.faValue, r, letTypeOf(letNamed(leafFields, fa.faName)))
           |> (o) => (args = append(st.args, with fa(faValue = o.eoExpr)), globals = concat(st.globals, o.eoGlobals),
               hints = mergeHints(st.hints, o.eoHints)))
@@ -69,9 +69,9 @@ fun compileNewEnum(ne: PeNewEnum, r: Resolver, expected: Spec|None): ExprOut
 # A construction builds exactly one variant, so its type is the LEAF — read
 # from the declaration, never from a spec instance in hand (which may be a
 # stale copy).
-fun typeOfNewEnum(ne: PeNewEnum, r: Resolver): None|Spec
+fun typeOfNewEnum(ne: NewEnumExpression, r: Resolver): None|TypeSpec
   ret match(findEnum(r, ne.rootName))
-    (root: PsEnum) => match(findVariant(root, ne.leafName))
+    (root: EnumStatement) => match(findVariant(root, ne.leafName))
       (found: VariantAt) => found.vaNode.eSpec
       () => root.eSpec
     () => None
@@ -80,12 +80,12 @@ fun typeOfNewEnum(ne: PeNewEnum, r: Resolver): None|Spec
 # ── generate ────────────────────────────────────────────────────────────────
 
 # pinned: the object is born pinned (`new_pinned`).
-fun genNew(nw: PeNew, r: Resolver, pinned: Bool): GBundle
-  fun construct(xtype: Spec, ctype: SClass, cs: PsClass): GBundle
+fun genNew(nw: NewExpression, r: Resolver, pinned: Bool): GBundle
+  fun construct(xtype: TypeSpec, ctype: ClassSpec, cs: ClassStatement): GBundle
     let paramsBundle = genExpr(nw.newParam, r) |> (b) => withPrefix(b, "args")
     let paramsVar = RpStackVar(specGenerate(xtype, r), "params")
     let resultVar = RpStackVar(specGenerate(ctype, r), "result")
-    fun fieldMove(field: PStmt, index: Int): Op
+    fun fieldMove(field: Statement, index: Int): Op
       ret _fieldMoveOp(field, ctype.scName, resultVar, paramsVar, index, r)
 
     fun plain(): GBundle
@@ -97,32 +97,32 @@ fun genNew(nw: PeNew, r: Resolver, pinned: Bool): GBundle
 
     # An array class pins itself for its fill (Python rejects new_pinned on one).
     ret match(asPsLetVariant(classArrayField(cs)))
-      (af: PsLet) => _genNewArray(cs, af, ctype.scName, paramsVar, mustResult(paramsBundle), resultVar, r)
+      (af: LetStatement) => _genNewArray(cs, af, ctype.scName, paramsVar, mustResult(paramsBundle), resultVar, r)
           |> (filled) => bundleJoin(paramsBundle, filled)
       () => plain()
 
   ret match(exprType(nw.newParam, r), nw.newType)
-    (xtype: Spec, ctype: SClass) => match(soleItem(findType(r, ctype.scName)))
+    (xtype: TypeSpec, ctype: ClassSpec) => match(soleItem(findType(r, ctype.scName)))
       (found: Found) => match(found.fStmt)
-        (cs: PsClass) => construct(xtype, ctype, cs)
-        (o: PStmt) => emptyBundle() # unreachable
+        (cs: ClassStatement) => construct(xtype, ctype, cs)
+        (o: Statement) => emptyBundle() # unreachable
       () => emptyBundle() # unreachable
     (x, t) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
 
-fun _fieldMoveOp(field: PStmt, cname: String, resultVar: RParam, paramsVar: RParam, index: Int, r: Resolver): Op
+fun _fieldMoveOp(field: Statement, cname: String, resultVar: RParam, paramsVar: RParam, index: Int, r: Resolver): Op
   let target = RpObjectField(specGenerateOpt(stmtType(field), r), resultVar, cname, stmtName(field), None, true, false)
   ret OpMove(Dict(), target, RpStructField(paramsVar, $"_{index}"), false)
 
 # An array class allocates its trailing storage, then tabulates it with an SSA
 # counter loop (entry -> head Phi -> back-edge).
-fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, paramsValue: RParam, resultVar: RParam,
-    r: Resolver): GBundle
-  fun fill(afSpec: SArrayField): GBundle
+fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar: RParam, paramsValue: RParam,
+    resultVar: RParam, r: Resolver): GBundle
+  fun fill(afSpec: ArrayFieldSpec): GBundle
     let params = flattenParams(cs.cParams)
-    fun isArrayParam(st: PStmt): Bool
+    fun isArrayParam(st: Statement): Bool
       ret match(st)
-        (l: PsLet) => asArrayFieldVariant(l.lType) is SArrayField
-        (o: PStmt) => false
+        (l: LetStatement) => asArrayFieldVariant(l.lType) is ArrayFieldSpec
+        (o: Statement) => false
     let elemCtype = specGenerate(afSpec.safElem, r)
     let arrIdx = findIndex(params, isArrayParam) ?? -1 # classArrayField already found one
     let lenIdx = findIndex(params, (p) => nameMatches(stmtName(p), afSpec.safLenField)) ?? -1 # check() guarantees it
@@ -172,18 +172,18 @@ fun _genNewArray(cs: PsClass, af: PsLet, cname: String, paramsVar: RParam, param
     ret bundleFull(vars, ops, resultVar)
 
   ret match(asArrayFieldVariant(af.lType))
-    (afSpec: SArrayField) => fill(afSpec)
+    (afSpec: ArrayFieldSpec) => fill(afSpec)
     () => emptyBundle() # unreachable
 
-fun genNewEnum(ne: PeNewEnum, r: Resolver, pinned: Bool): GBundle
-  fun construct(rootSpec: Spec): GBundle
+fun genNewEnum(ne: NewEnumExpression, r: Resolver, pinned: Bool): GBundle
+  fun construct(rootSpec: TypeSpec): GBundle
     let args = map(ne.fieldArgs, (fa) => PunArg(fa.faName, fa.faValue))
     ret classifyRepr(rootSpec, r) |> (repr) => reprConstructEnumValue(repr, ne.leafName, args, r, pinned)
   ret match(findEnum(r, ne.rootName))
-    (root: PsEnum) => match(root.eSpec)
-      (rootSpec: Spec) => construct(rootSpec)
+    (root: EnumStatement) => match(root.eSpec)
+      (rootSpec: TypeSpec) => construct(rootSpec)
       () => emptyBundle() # unreachable: compile always fills eSpec before generate
     () => emptyBundle() # unreachable
 
 # A construction argument as (declared field name, value expression).
-class [final] PunArg(paName: String, paExpr: PExpr)
+class [final] PunArg(paName: String, paExpr: Expression)

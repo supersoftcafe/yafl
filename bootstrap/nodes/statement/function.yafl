@@ -1,4 +1,4 @@
-# bootstrap/nodes/statement/function.yafl — PsFun: every question the
+# bootstrap/nodes/statement/function.yafl — FunctionStatement: every question the
 # compiler asks of this node kind, in one place (Python's pyast/statement/function.py).
 namespace Bootstrap::Nodes::Statement::Function
 
@@ -35,7 +35,7 @@ import Bootstrap::Types::Generate
 # __body_resolver runs); the BODY additionally sees the trait and operator scope
 # (for a TOP-LEVEL function only; an inner one inherits its owner's lexically)
 # and its parameters as locals.
-fun compileFun(function: PsFun, outer: Resolver): StmtOut
+fun compileFun(function: FunctionStatement, outer: Resolver): StmtOut
   let r = genScope(function.fGens, function.fWheres, outer)
   let result = compileSpecOpt(function.fRet, r)
   let declaredResult = specOf(result)
@@ -49,7 +49,7 @@ fun compileFun(function: PsFun, outer: Resolver): StmtOut
   # The body converges on the PASS-INPUT return type (Python's self.return_type).
   let body = compileExprOpt(function.fBody, bodyScope, function.fRet)
   let hints = hintsOf(body)
-  let hasBody = function.fBody is PExpr
+  let hasBody = function.fBody is Expression
   # An un-annotated parameter takes its type from the body's hints.
   let compiledParams = stmtOr(params, function.fParams)
   let finalParams = hasBody ? inferredParams(compiledParams, hints, bodyScope) : compiledParams
@@ -71,24 +71,24 @@ fun compileFun(function: PsFun, outer: Resolver): StmtOut
           |> (globals) => concat(globals, wheres.psGlobals),
       hintsWithout(hints, letNames(flattenParams(function.fParams)), Set(map(function.fGens, (gen) => gen.genName))))
 
-fun _bodyScope(function: PsFun, r: Resolver): Resolver
+fun _bodyScope(function: FunctionStatement, r: Resolver): Resolver
   ret localScope(paramLets(function.fParams), function.fNested ? r : traitScope(function.fWheres, r))
 
-fun _hasDeclaredResult(function: PsFun): Bool
-  ret function.fRet is Spec && !function.fRetInferred
+fun _hasDeclaredResult(function: FunctionStatement): Bool
+  ret function.fRet is TypeSpec && !function.fRetInferred
 
-fun checkFun(function: PsFun, outer: Resolver): Set<PErr>
+fun checkFun(function: FunctionStatement, outer: Resolver): Set<Diagnostic>
   let r = genScope(function.fGens, function.fWheres, outer)
   let bodyScope = _bodyScope(function, r)
 
-  fun body(): Set<PErr>
+  fun body(): Set<Diagnostic>
     ret match(function.fBody)
-      (present: PExpr) => checkExpr(present, bodyScope, function.fRet)
+      (present: Expression) => checkExpr(present, bodyScope, function.fRet)
       () => noErrs()
 
-  fun parameterDefaults(errs: Set<PErr>): Set<PErr>
+  fun parameterDefaults(errs: Set<Diagnostic>): Set<Diagnostic>
     ret fold(flattenParams(function.fParams), errs, (acc, param) => match(param)
-      (binding: PsLet) => union(acc, defaultValueErrors(binding.lDefault, r, binding.psLine, "parameter"))
+      (binding: LetStatement) => union(acc, defaultValueErrors(binding.lDefault, r, binding.psLine, "parameter"))
       () => acc)
 
   fun known(name: String): Bool
@@ -124,31 +124,32 @@ fun checkFun(function: PsFun, outer: Resolver): Set<PErr>
 # value (no `ret` reaches the function block and no trailing value) would
 # generate `Return(None)` and crash codegen: a bare tail-call STATEMENT where
 # `ret f(...)` was meant.
-fun _missingResultErrors(function: PsFun, bodyScope: Resolver): Set<PErr>
-  fun missing(body: PExpr): Set<PErr>
-    let produced = exprType(body, bodyScope) is Spec
+fun _missingResultErrors(function: FunctionStatement, bodyScope: Resolver): Set<Diagnostic>
+  fun missing(body: Expression): Set<Diagnostic>
+    let produced = exprType(body, bodyScope) is TypeSpec
     if _hasDeclaredResult(function)
       ret produced ? noErrs()
           : oneErr(function.psLine,
               $"function '{bareOfUnique(function.fName)}' declares a result but its body never returns a value — missing `ret`?")
-    ret function.fRet is Spec && produced ? noErrs()
+    ret function.fRet is TypeSpec && produced ? noErrs()
         : oneErr(function.psLine,
             $"Return type of '{bareOfUnique(function.fName)}' could not be inferred — declare it")
 
   ret match(function.fBody)
-    (body: PExpr) => missing(body)
+    (body: Expression) => missing(body)
     () => noErrs()
 
 
 # ── attributes ──────────────────────────────────────────────────────────────
 
 # The error when attribute `name`, which takes no argument, is given one.
-fun _argumentErrors(function: PsFun, name: String, message: String): Set<PErr>
-  ret hasAttr(function.fAttrs, name) && attrValueOf(function.fAttrs, name) is PExpr ? oneErr(function.psLine, message)
+fun _argumentErrors(function: FunctionStatement, name: String, message: String): Set<Diagnostic>
+  ret hasAttr(function.fAttrs, name) && attrValueOf(function.fAttrs, name) is Expression
+      ? oneErr(function.psLine, message)
       : noErrs()
 
-fun _attributeErrors(function: PsFun): Set<PErr>
-  fun inline(): Set<PErr>
+fun _attributeErrors(function: FunctionStatement): Set<Diagnostic>
+  fun inline(): Set<Diagnostic>
     ret funInlineMode(function) is None ? oneErr(function.psLine, "[inline] takes `always` or `never`") : noErrs()
 
   ret _foreignErrors(function)
@@ -162,11 +163,11 @@ fun _attributeErrors(function: PsFun): Set<PErr>
       |> (errs) => union(errs, _testErrors(function))
       |> (errs) => union(errs, _innerFunctionErrors(function))
 
-fun _foreignErrors(function: PsFun): Set<PErr>
-  fun oneString(value: PExpr|None): Bool
+fun _foreignErrors(function: FunctionStatement): Set<Diagnostic>
+  fun oneString(value: Expression|None): Bool
     ret match(value)
-      (tuple: PeTuple) if exactly(tuple.exprs, 1) => match(head(tuple.exprs))
-        (:PTupEnt(tupValue = :PeStr)) => true
+      (tuple: TupleExpression) if exactly(tuple.exprs, 1) => match(head(tuple.exprs))
+        (:TupleEntryExpression(tupValue = :StringExpression)) => true
         () => false
       () => false
 
@@ -174,48 +175,48 @@ fun _foreignErrors(function: PsFun): Set<PErr>
     ret noErrs()
   if !oneString(attrValueOf(function.fAttrs, "foreign"))
     ret oneErr(function.psLine, "[foreign] requires exactly one string argument: [foreign(\"symbol\")]")
-  ret function.fBody is PExpr ? oneErr(function.psLine, "[foreign] functions must have no body") : noErrs()
+  ret function.fBody is Expression ? oneErr(function.psLine, "[foreign] functions must have no body") : noErrs()
 
 # [test], the unit-test annotation (docs/testing-proposal.md). The optional
 # argument is the description. The RETURN TYPE is deliberately not checked here:
 # `--test` puts the function in a TestCase whose `body` field is typed
 # `(): None|TestFailure`, so a wrong return type is caught there by ordinary type
 # checking rather than by a rule restated in two compilers.
-fun _testErrors(function: PsFun): Set<PErr>
+fun _testErrors(function: FunctionStatement): Set<Diagnostic>
   if !hasAttr(function.fAttrs, "test")
     ret noErrs()
   let argument = testAttrParts(attrValueOf(function.fAttrs, "test")) is TestAttr ? noErrs()
       : oneErr(function.psLine,
           "[test] takes an optional description and an optional expected stdout: "
               + "[test(\"description\", stdout = \"expected output\")]")
-  ret (function.fBody is PExpr ? argument
+  ret (function.fBody is Expression ? argument
       : union(argument, oneErr(function.psLine, "[test] cannot be applied to a foreign function")))
       |> (errs) => isEmpty(flattenParams(function.fParams)) ? errs
           : union(errs, oneErr(function.psLine, "[test] functions take no parameters"))
 
-fun _tailErrors(function: PsFun): Set<PErr>
+fun _tailErrors(function: FunctionStatement): Set<Diagnostic>
   if !hasAttr(function.fAttrs, "tail")
     ret noErrs()
   let argument = _argumentErrors(function, "tail", "[tail] takes no arguments")
-  ret function.fBody is PExpr ? argument
+  ret function.fBody is Expression ? argument
       : union(argument, oneErr(function.psLine, "[tail] cannot be applied to a foreign function"))
 
 # [linear] on a parameter: a promise to call it exactly once (checked by
 # linearity), meaningful only for a function.
-fun _linearParameterErrors(function: PsFun, errs: Set<PErr>): Set<PErr>
+fun _linearParameterErrors(function: FunctionStatement, errs: Set<Diagnostic>): Set<Diagnostic>
   ret fold(flattenParams(function.fParams), errs, (acc, param) => match(param)
-    (binding: PsLet) if hasAttr(binding.lAttrs, "linear") && !(binding.lType is SCallable) => union(acc,
+    (binding: LetStatement) if hasAttr(binding.lAttrs, "linear") && !(binding.lType is CallableSpec) => union(acc,
         oneErr(binding.psLine, "[linear] applies only to a function-typed parameter"))
     () => acc)
 
 # [future]: a call hands the body to a worker and answers later, with a task, so
 # the function cannot also promise [sync], and a foreign one has no body to hand
 # over.
-fun _futureErrors(function: PsFun): Set<PErr>
+fun _futureErrors(function: FunctionStatement): Set<Diagnostic>
   if !hasAttr(function.fAttrs, "future")
     ret noErrs()
   let argument = _argumentErrors(function, "future", "[future] takes no arguments")
-  ret (function.fBody is PExpr ? argument
+  ret (function.fBody is Expression ? argument
       : union(argument, oneErr(function.psLine, "[future] cannot be applied to a foreign function")))
       |> (errs) => hasAttr(function.fAttrs, "sync")
           ? union(errs,
@@ -227,7 +228,7 @@ fun _futureErrors(function: PsFun): Set<PErr>
 # nothing and a type parameter would rebind a name that is already bound (a
 # restated `<T>` resolves ambiguously, a fresh `<X>` is not in scope inside its
 # own body).
-fun _innerFunctionErrors(function: PsFun): Set<PErr>
+fun _innerFunctionErrors(function: FunctionStatement): Set<Diagnostic>
   let generics = !function.fGlobal && !isEmpty(function.fGens)
       ? oneErr(function.psLine,
           "only a global function declares type parameters — an inner function inherits the enclosing function's, a member function its class or instance's")
@@ -240,41 +241,42 @@ fun _innerFunctionErrors(function: PsFun): Set<PErr>
 # No value vanishes silently: a parameter the body never reads. `this` is
 # implicit; a `_` prefix is the opt-out; [terminal] params are consumed on
 # arrival.
-fun _unusedParameterWarnings(function: PsFun): Set<PErr>
-  fun unused(body: PExpr): Set<PErr>
+fun _unusedParameterWarnings(function: FunctionStatement): Set<Diagnostic>
+  fun unused(body: Expression): Set<Diagnostic>
     let referenced = referencedNames(body, List())
 
-    fun used(binding: PsLet): Bool
+    fun used(binding: LetStatement): Bool
       ret startsWith(bareOfUnique(binding.lName), "_")
           || bareOfUnique(binding.lName) == "this"
           || hasAttr(binding.lAttrs, "terminal")
           || contains(referenced, binding.lName)
 
     ret fold(flattenParams(function.fParams), noErrs(), (errs, param) => match(param)
-      (binding: PsLet) if !used(binding) => add(errs,
-          PErr(binding.psLine, $"parameter '{bareOfUnique(binding.lName)}' is never used", true, "unused-parameter"))
+      (binding: LetStatement) if !used(binding) => add(errs,
+          Diagnostic(binding.psLine, $"parameter '{bareOfUnique(binding.lName)}' is never used", true,
+              "unused-parameter"))
       () => errs)
 
   ret match(function.fBody)
-    (body: PExpr) => unused(body)
+    (body: Expression) => unused(body)
     () => noErrs()
 
-fun foreignSymbol(f: PsFun): None|String
+fun foreignSymbol(f: FunctionStatement): None|String
   ret match(attrValueOf(f.fAttrs, "foreign"))
-    (tp: PeTuple) => exactly(tp.exprs, 1) ? _firstStringValue(head(tp.exprs)) : None
+    (tp: TupleExpression) => exactly(tp.exprs, 1) ? _firstStringValue(head(tp.exprs)) : None
     () => None
 
-fun _firstStringValue(en: PTupEnt|None): None|String
+fun _firstStringValue(en: TupleEntryExpression|None): None|String
   ret match(en)
-    (e2: PTupEnt) => match(e2.tupValue)
-      (s2: PeStr) => s2.strValue
-      (o: PExpr) => None
+    (e2: TupleEntryExpression) => match(e2.tupValue)
+      (s2: StringExpression) => s2.strValue
+      (o: Expression) => None
     () => None
 
-fun isImpureFn(f: PsFun): Bool
+fun isImpureFn(f: FunctionStatement): Bool
   ret hasAttr(f.fAttrs, "impure")
 
-fun isSyncFn(f: PsFun): Bool
+fun isSyncFn(f: FunctionStatement): Bool
   ret hasAttr(f.fAttrs, "sync")
 
 
@@ -282,24 +284,24 @@ fun isSyncFn(f: PsFun): Bool
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun funGlobalCodegen(f: PsFun, outer: Resolver): CgFunction
+fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): CgFunction
   let r = genScope(f.fGens, f.fWheres, outer)
   let bodyR = localScope(paramLets(f.fParams), f.fNested ? r : traitScope(f.fWheres, r))
 
-  fun targets(): List<PStmt>
+  fun targets(): List<Statement>
     ret match(f.fParams)
-      (d: PsDestructure) => d.dTargets
-      (o: PStmt) => List() # unreachable: a fun's parameters node is a destructure
+      (d: DestructureStatement) => d.dTargets
+      (o: Statement) => List() # unreachable: a fun's parameters node is a destructure
 
   # A leaf target contributes nothing; a destructure target declares its own
   # tuple root and unpacks off it.
-  fun unpacked(st: PStmt): GBundle
+  fun unpacked(st: Statement): GBundle
     ret match(st)
-      (destructure: PsDestructure) => toCDestructureTargets(destructure,
+      (destructure: DestructureStatement) => toCDestructureTargets(destructure,
           RpStackVar(specGenerate(destructureType(destructure), r), destructure.dName), r)
-      (o: PStmt) => emptyBundle()
+      (o: Statement) => emptyBundle()
 
-  fun unpackedAt(st: PStmt, i: Int): GBundle
+  fun unpackedAt(st: Statement, i: Int): GBundle
     ret unpacked(st) |> (b) => withPrefix(b, $"p{i}")
 
   let paramBundle = fold(targets(), (acc = emptyBundle(), i = 0),
@@ -312,21 +314,21 @@ fun funGlobalCodegen(f: PsFun, outer: Resolver): CgFunction
       (v: RParam) => bundleJoin(b, bundleOp1(OpReturn(Dict(), v)))
       () => b
 
-  fun withBody(body: PExpr): GBundle
+  fun withBody(body: Expression): GBundle
     ret genExprTo(body, bodyR, f.fRet)
         |> (b) => returning(b)
         |> (b) => withPrefix(b, "body")
         |> (b) => bundleJoin(paramBundle, b)
 
   let bundle = match(f.fBody)
-    (b: PExpr) => withBody(b)
+    (b: Expression) => withBody(b)
     () => paramBundle
 
-  fun targetType(st: PStmt): Spec|None
+  fun targetType(st: Statement): TypeSpec|None
     ret match(st)
-      (l: PsLet) => l.lType
-      (d: PsDestructure) => d.dType
-      (o: PStmt) => None
+      (l: LetStatement) => l.lType
+      (d: DestructureStatement) => d.dType
+      (o: Statement) => None
 
   # An invalid `[inline]` argument is a check error, so it never reaches here;
   # it reads as unmarked.

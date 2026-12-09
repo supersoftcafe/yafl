@@ -46,9 +46,9 @@ import Bootstrap::Types::Conversions
 
 # The result of compiling an expression: the rewritten node, the globals its
 # compilation created, and the hints it learned (hints.yafl).
-class [final] ExprOut(eoExpr: PExpr, eoGlobals: List<PStmt>, eoHints: Dict<String, List<Hint>>)
+class [final] ExprOut(eoExpr: Expression, eoGlobals: List<Statement>, eoHints: Dict<String, List<Hint>>)
 
-fun noGlobals(x: PExpr): ExprOut
+fun noGlobals(x: Expression): ExprOut
   ret ExprOut(x, List(), noHints())
 
 
@@ -56,20 +56,20 @@ fun noGlobals(x: PExpr): ExprOut
 
 # THE compile-side insertion point. Identity when the receiver expects nothing,
 # and when no representation change is needed.
-fun converted(x: PExpr, expected: Spec|None, r: Resolver): PExpr
+fun converted(x: Expression, expected: TypeSpec|None, r: Resolver): Expression
   ret match(expected)
-    (want: Spec) if needsConversion(r, exprType(x, r), want) => PeConvert(x.peLine, x, want)
+    (want: TypeSpec) if needsConversion(r, exprType(x, r), want) => ConvertExpression(x.peLine, x, want)
     () => x
 
-fun convertedOut(out: ExprOut, expected: Spec|None, r: Resolver): ExprOut
+fun convertedOut(out: ExprOut, expected: TypeSpec|None, r: Resolver): ExprOut
   ret with out(eoExpr = converted(out.eoExpr, expected, r))
 
 
 # ── the pass ────────────────────────────────────────────────────────────────
 
-fun nameHint(found: Found, name: String, expected: Spec|None): Dict<String, List<Hint>>
+fun nameHint(found: Found, name: String, expected: TypeSpec|None): Dict<String, List<Hint>>
   ret match(expected)
-    (sp: Spec) => registersHint(found, expected) ? hintOf(name, sp, false) : noHints()
+    (sp: TypeSpec) => registersHint(found, expected) ? hintOf(name, sp, false) : noHints()
     () => noHints()
 
 
@@ -78,42 +78,42 @@ fun nameHint(found: Found, name: String, expected: Spec|None): Dict<String, List
 # _enum_member: resolve a bare field name against a value of enum type
 # `enumeration`: only the fields declared at its level or a parent level are
 # members; two levels on the path declaring the same name is ambiguous.
-fun enumMember(r: Resolver, enumeration: SEnum, name: String): Narrowed
+fun enumMember(r: Resolver, enumeration: EnumSpec, name: String): Narrowed
   let candidates = filter(enumMembers(r, enumeration), (field) => matchName(field.sfName, name))
   ret match(head(candidates))
-    (field: SField) => exactly(candidates, 1) ? NfHit(field.sfName, field.sfType) : NfAmbiguous()
+    (field: EnumFieldSpec) => exactly(candidates, 1) ? NfHit(field.sfName, field.sfType) : NfAmbiguous()
     () => NfMiss()
 
 # _enum_members: the fields a value of the enum type has, DERIVED from the
 # statement; none while the root does not resolve.
-fun enumMembers(r: Resolver, enumeration: SEnum): List<SField>
+fun enumMembers(r: Resolver, enumeration: EnumSpec): List<EnumFieldSpec>
   ret match(soleItem(findType(r, enumeration.seRoot)))
-    (:Found(fStmt = declared: PsEnum)) => visibleFields(declared, enumeration.sePath)
-    () => List<SField>()
+    (:Found(fStmt = declared: EnumStatement)) => visibleFields(declared, enumeration.sePath)
+    () => List<EnumFieldSpec>()
 
 # _substitute_enum_type_params: a generic enum's fields are stored against the
 # declaration's placeholders (`value: T`); a read off a concrete instantiation
 # (Chain<String>) maps them through the receiver's type arguments.
-fun substituteEnumTypeParams(r: Resolver, receiver: SEnum, fieldType: Spec|None): Spec|None
-  fun mapped(ty: Spec): Spec
+fun substituteEnumTypeParams(r: Resolver, receiver: EnumSpec, fieldType: TypeSpec|None): TypeSpec|None
+  fun mapped(ty: TypeSpec): TypeSpec
     ret match(soleItem(findType(r, receiver.seRoot)))
-      (:Found(fStmt = declared: PsEnum)) =>
+      (:Found(fStmt = declared: EnumStatement)) =>
           sameLen(declared.eGens, receiver.seParams) ? substitute(ty, paramMapping(declared.eGens, receiver.seParams))
           : ty
       () => ty
 
   ret match(fieldType)
-    (ty: Spec) => isEmpty(receiver.seParams) ? ty : mapped(ty)
+    (ty: TypeSpec) => isEmpty(receiver.seParams) ? ty : mapped(ty)
     () => None
 
 
 # ── tuples ──────────────────────────────────────────────────────────────────
 
-class [final] _Entries(entries: List<PTupEnt>, globals: List<PStmt>, hints: Dict<String, List<Hint>>)
+class [final] _Entries(entries: List<TupleEntryExpression>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 # Each entry compiled toward its slot's type.
-fun _compileEntries(units: List<PTupEnt>, r: Resolver, slots: List<SEntry>): _Entries
-  fun step(acc: (next: Int, out: _Entries), unit: PTupEnt): (next: Int, out: _Entries)
+fun _compileEntries(units: List<TupleEntryExpression>, r: Resolver, slots: List<TupleEntrySpec>): _Entries
+  fun step(acc: (next: Int, out: _Entries), unit: TupleEntryExpression): (next: Int, out: _Entries)
     let value = compileExpr(unit.tupValue, r, entryAt(slots, acc.next))
     ret (next = acc.next + 1,
         out = _Entries(append(acc.out.entries, with unit(tupValue = value.eoExpr)),
@@ -126,38 +126,38 @@ fun _compileEntries(units: List<PTupEnt>, r: Resolver, slots: List<SEntry>): _En
 # toward the field it BINDS (positionally, or by NAME: `f(5, bias = 7)`
 # converges its second entry toward `bias`, not toward index 1), and the whole
 # tuple then owns any box into a union.
-fun compileTuple(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
+fun compileTuple(tuple: TupleExpression, r: Resolver, expected: TypeSpec|None): ExprOut
   # The receiver's entries, ORDERED to match this tuple's entries via the
   # shared binding. A union receiver first narrows to the tuple variant this
   # value fits.
-  fun slots(): List<SEntry>
-    fun variant(want: Spec): Spec|None
+  fun slots(): List<TupleEntrySpec>
+    fun variant(want: TypeSpec): TypeSpec|None
       ret match(exprType(tuple, r))
-        (actual: Spec) if isConcrete(actual) => matchingTupleVariant(r, actual, want)
+        (actual: TypeSpec) if isConcrete(actual) => matchingTupleVariant(r, actual, want)
         () => None
 
     # bindTupleEntries answers "which SUPPLIED entry fills declared slot i";
     # this inverts it into "which declared slot does supplied entry j fill",
     # which is what each entry needs to converge toward.
-    fun inverted(declared: List<SEntry>, binding: List<Int>): List<SEntry>
-      fun setAt(entries: List<SEntry>, index: Int, unit: SEntry): List<SEntry>
-        ret fold(entries, (out = List<SEntry>(), next = 0),
+    fun inverted(declared: List<TupleEntrySpec>, binding: List<Int>): List<TupleEntrySpec>
+      fun setAt(entries: List<TupleEntrySpec>, index: Int, unit: TupleEntrySpec): List<TupleEntrySpec>
+        ret fold(entries, (out = List<TupleEntrySpec>(), next = 0),
             (acc, old) => (out = append(acc.out, acc.next == index ? unit : old), next = acc.next + 1))
             |> (walked) => walked.out
 
-      ret zipFold(declared, binding, map(tuple.exprs, (unit) => SEntry("", None, None)),
+      ret zipFold(declared, binding, map(tuple.exprs, (unit) => TupleEntrySpec("", None, None)),
           (out, unit, index) => index >= 0 ? setAt(out, index, unit) : out)
 
-    fun bound(target: STuple): List<SEntry>
+    fun bound(target: TupleSpec): List<TupleEntrySpec>
       ret match(bindTupleEntries(target.stEntries, map(tuple.exprs, (unit) => unit.tupName)))
         (binding: List<Int>) => inverted(target.stEntries, binding)
         () => List()
 
     let target = match(expected)
-      (want: Spec) => isUnion(want) ? variant(want) : want
+      (want: TypeSpec) => isUnion(want) ? variant(want) : want
       () => None
     ret match(target)
-      (wanted: STuple) => bound(wanted)
+      (wanted: TupleSpec) => bound(wanted)
       () => List()
 
   if any(tuple.exprs, (unit) => unit.tupSpread)
@@ -173,26 +173,27 @@ fun compileTuple(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
 #
 # Deferred (returned with its entries compiled but the spread kept) until every
 # spread value's tuple arity is known; the fixpoint retries.
-fun _expandSpreads(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
+fun _expandSpreads(tuple: TupleExpression, r: Resolver, expected: TypeSpec|None): ExprOut
   # `$spread<idx>$f<i>@<hash6 of the value's line>`, one per field.
-  fun names(value: PExpr, index: Int): List<String>
+  fun names(value: Expression, index: Int): List<String>
     let lr = value.peLine
     # Every spread value is a tuple by now.
     let arity = match(exprType(value, r))
-      (ty: STuple) => fold(ty.stEntries, 0, (count, unit) => count + 1)
+      (ty: TupleSpec) => fold(ty.stEntries, 0, (count, unit) => count + 1)
       () => 0
     ret fieldNames($"$spread{index}$f", $"@{hash6(lr.plFile, lr.plLine, lr.plCol)}", 0, arity, List())
 
-  fun spread(value: PExpr, index: Int): (binder: PStmt, refs: List<PTupEnt>)
+  fun spread(value: Expression, index: Int): (binder: Statement, refs: List<TupleEntryExpression>)
     let lr = value.peLine
     let bound = names(value, index)
-    let targets = map<String, PStmt>(bound,
-        (name) => PsLet(lr, name, List(), List(), None, None, "", List(), inventedAt(lr)))
-    ret (binder = PsDestructure(lr, "_", List(), None, targets, value),
-        refs = map<String, PTupEnt>(bound, (name) => madeEntry("", false, PeName(lr, name, List(), None))))
+    let targets = map<String, Statement>(bound,
+        (name) => LetStatement(lr, name, List(), List(), None, None, "", List(), inventedAt(lr)))
+    ret (binder = DestructureStatement(lr, "_", List(), None, targets, value),
+        refs = map<String, TupleEntryExpression>(bound,
+            (name) => madeEntry("", false, NamedExpression(lr, name, List(), None))))
 
-  fun part(acc: (next: Int, binders: List<PStmt>, entries: List<PTupEnt>),
-      unit: PTupEnt): (next: Int, binders: List<PStmt>, entries: List<PTupEnt>)
+  fun part(acc: (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>),
+      unit: TupleEntryExpression): (next: Int, binders: List<Statement>, entries: List<TupleEntryExpression>)
     if !unit.tupSpread
       ret (next = acc.next + 1, binders = acc.binders, entries = append(acc.entries, unit))
     let parts = spread(unit.tupValue, acc.next)
@@ -201,12 +202,14 @@ fun _expandSpreads(tuple: PeTuple, r: Resolver, expected: Spec|None): ExprOut
   let compiled = _compileEntries(tuple.exprs, r, List())
   if any(compiled.entries, (unit) => unit.tupSpread && !isTupleSpec(exprType(unit.tupValue, r)))
     ret ExprOut(with tuple(exprs = compiled.entries), compiled.globals, compiled.hints)
-  let parts = fold(compiled.entries, (next = 0, binders = List<PStmt>(), entries = List<PTupEnt>()), part)
-  let out = compileExpr(PeBlock(tuple.peLine, parts.binders, with tuple(exprs = parts.entries), ""), r, expected)
+  let parts = fold(compiled.entries, (next = 0, binders = List<Statement>(), entries = List<TupleEntryExpression>()),
+      part)
+  let out = compileExpr(BlockExpression(tuple.peLine, parts.binders, with tuple(exprs = parts.entries), ""), r,
+      expected)
   ret with out(eoGlobals = concat(compiled.globals, out.eoGlobals))
 
-fun isTupleSpec(sp: Spec|None): Bool
-  ret sp is STuple
+fun isTupleSpec(sp: TypeSpec|None): Bool
+  ret sp is TupleSpec
 
 fun [tail] fieldNames(prefix: String, suffix: String, i: Int, n: Int, names: List<String>): List<String>
   ret i >= n ? names : fieldNames(prefix, suffix, i + 1, n, append(names, prefix + String(i) + suffix))
@@ -217,14 +220,14 @@ fun [tail] fieldNames(prefix: String, suffix: String, i: Int, n: Int, names: Lis
 # The subject compiles first (no expectation): one subject, or the tuple of
 # them. Every arm's pattern matches it, and only this level knows its type,
 # which an untyped pattern (the else arm's, say) binds at.
-fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
-  fun compileArms(as2: List<PArm>, r: Resolver, valueType: Spec|None, expected: Spec|None): ArmsOut
-    ret fold(as2, (acc = List<PArm>(), glb = List<PStmt>(), hints = noHints()),
+fun compileMatch(mt: MatchExpression, r: Resolver, expected: TypeSpec|None): ExprOut
+  fun compileArms(as2: List<MatchArm>, r: Resolver, valueType: TypeSpec|None, expected: TypeSpec|None): ArmsOut
+    ret fold(as2, (acc = List<MatchArm>(), glb = List<Statement>(), hints = noHints()),
         (st, x) => compileArmsStep(st, x, r, valueType, expected))
         |> (r2) => ArmsOut(r2.acc, r2.glb, r2.hints)
 
-  fun compileArmsStep(st: (acc: List<PArm>, glb: List<PStmt>, hints: Dict<String, List<Hint>>), x: PArm, r: Resolver,
-      valueType: Spec|None, expected: Spec|None)
+  fun compileArmsStep(st: (acc: List<MatchArm>, glb: List<Statement>, hints: Dict<String, List<Hint>>), x: MatchArm,
+      r: Resolver, valueType: TypeSpec|None, expected: TypeSpec|None)
     ret _compileArm(with x(armPattern = with x.armPattern(patValueType = valueType)), r, expected)
         |> (a) => (acc = append(st.acc, a.a1Arm), glb = concat(st.glb, a.a1Globals),
             hints = mergeHints(st.hints, a.a1Hints))
@@ -233,24 +236,24 @@ fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
   # with no type (the else arm, or one that only compares), a bare generic arm,
   # or an arm not resolved yet says nothing: the arms alone would name the wrong
   # type.
-  fun armHints(r: Resolver, subject: PExpr, arms: List<PArm>): Dict<String, List<Hint>>
+  fun armHints(r: Resolver, subject: Expression, arms: List<MatchArm>): Dict<String, List<Hint>>
     ret match(subject)
-      (nm: PeName) => match(soleItem(findData(r, nm.refName)))
+      (nm: NamedExpression) => match(soleItem(findData(r, nm.refName)))
         (f: Found) => isUntypedLet(f.fStmt) && all(arms, (a) => !(a.armPattern.patType is None))
             ? lowerHints(f.fName, map(arms, (a) => a.armPattern.patType), r)
             : noHints()
         () => noHints()
-      (o: PExpr) => noHints()
+      (o: Expression) => noHints()
 
-  fun lowerHints(name: String, types: List<Spec|None>, r)
+  fun lowerHints(name: String, types: List<TypeSpec|None>, r)
     let usable = map(types, (ty) => usableLower(r, ty))
     if any(usable, (u) => u is None)
       ret unsettled()
     ret all(usable, isYes) ? fold(types, noHints(), (acc, ty) => mergeHints(acc, lowerHint(name, ty))) : noHints()
 
-  fun lowerHint(name: String, ty: Spec|None)
+  fun lowerHint(name: String, ty: TypeSpec|None)
     ret match(ty)
-      (t2: Spec) => hintOf(name, t2, true)
+      (t2: TypeSpec) => hintOf(name, t2, true)
       () => noHints()
 
   fun isYes(u: Bool|None)
@@ -260,11 +263,11 @@ fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
 
   # A resolved arm type that carries its type arguments; None while it has not
   # resolved.
-  fun usableLower(r, ty: Spec|None)
+  fun usableLower(r, ty: TypeSpec|None)
     ret match(ty)
-      (n: SNamed) => None
-      (e2: SEnum) => isEmpty(e2.seParams) ? nonGenericRoot(r, e2.seRoot) : true
-      (o: Spec) => true
+      (n: NamedSpec) => None
+      (e2: EnumSpec) => isEmpty(e2.seParams) ? nonGenericRoot(r, e2.seRoot) : true
+      (o: TypeSpec) => true
       () => None
 
   fun nonGenericRoot(r, root)
@@ -273,8 +276,8 @@ fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
       ret None
     ret match(soleItem(found))
       (f: Found) => match(f.fStmt)
-        (en: PsEnum) => isEmpty(en.eGens)
-        (o: PStmt) => true
+        (en: EnumStatement) => isEmpty(en.eGens)
+        (o: Statement) => true
       () => None
 
   let subj = compileExpr(mt.subject, r, None)
@@ -282,8 +285,8 @@ fun compileMatch(mt: PeMatch, r: Resolver, expected: Spec|None): ExprOut
   ret ExprOut(with mt(subject = subj.eoExpr, arms = arms.aoArms), concat(subj.eoGlobals, arms.aoGlobals),
       mergeHints(subj.eoHints, mergeHints(arms.aoHints, armHints(r, subj.eoExpr, arms.aoArms))))
 
-class [final] ArmsOut(aoArms: List<PArm>, aoGlobals: List<PStmt>, aoHints: Dict<String, List<Hint>>)
-class [final] ArmOut(a1Arm: PArm, a1Globals: List<PStmt>, a1Hints: Dict<String, List<Hint>>)
+class [final] ArmsOut(aoArms: List<MatchArm>, aoGlobals: List<Statement>, aoHints: Dict<String, List<Hint>>)
+class [final] ArmOut(a1Arm: MatchArm, a1Globals: List<Statement>, a1Hints: Dict<String, List<Hint>>)
 
 # The body and the guard compile in the scope the pattern had when this pass
 # began; the pattern compiles after them, and the fixpoint carries what it now
@@ -292,7 +295,7 @@ class [final] ArmOut(a1Arm: PArm, a1Globals: List<PStmt>, a1Hints: Dict<String, 
 # arm, and an untyped subject then never settles.) Each name is renamed to its
 # unique form, in step with the body's references, which the binding scope
 # rewrote as the body compiled.
-fun _compileArm(written: PArm, r: Resolver, expected: Spec|None): ArmOut
+fun _compileArm(written: MatchArm, r: Resolver, expected: TypeSpec|None): ArmOut
   let scope = armBodyScope(written, r)
   let body = compileExpr(written.armBody, scope, expected)
   let guard = compileExprOpt(written.armGuard, scope, None)
@@ -307,7 +310,7 @@ fun _compileArm(written: PArm, r: Resolver, expected: Spec|None): ArmOut
 # A pattern with fields reads them off its own binding: `x: T(a = p)` binds x,
 # reads `x.a` and matches the value against `p`, recursively. A pattern looked
 # inside that names no binding (`_: T(…)`) is given a hidden one. Each field
-# read is an ordinary PeDot on that binding, built by compile once the type is
+# read is an ordinary DotExpression on that binding, built by compile once the type is
 # known, so every pass treats it as the expression it is: field names resolve,
 # erase and substitute exactly as `x.a` written by hand does (match.py).
 
@@ -315,13 +318,13 @@ let hiddenPrefix: String = "$pat@arm"
 
 # Whether a pattern binds a name its source wrote, not a hidden one
 # (match.py binds_written_name).
-fun bindsWrittenName(p: PPattern): Bool
+fun bindsWrittenName(p: MatchPattern): Bool
   ret bindsName(p.patName) && !startsWith(p.patName, hiddenPrefix)
 
 # The name a pattern binds under: its own, made unique to the pattern (two
 # arms can bind the same identifier at different types). Idempotent; a pattern
 # that binds nothing keeps its (empty) name.
-fun patUniqueName(p: PPattern): String
+fun patUniqueName(p: MatchPattern): String
   ret !bindsName(p.patName) || contains(p.patName, "@arm") ? p.patName
       : $"{p.patName}@arm{hash6(p.patLine.plFile, p.patLine.plLine, p.patLine.plCol)}"
 
@@ -330,22 +333,22 @@ class [final] FieldSlot(fsName: String, fsIndex: Int|None)
 # The fields a POSITIONAL entry walks, in declaration order — the order the
 # value is built in. None while the type is unresolved, or when it has no
 # fields.
-fun fieldOrder(own: Spec|None, r: Resolver): List<FieldSlot>|None
+fun fieldOrder(own: TypeSpec|None, r: Resolver): List<FieldSlot>|None
   ret match(own)
-    (tu: STuple) => fold(tu.stEntries, (i = 0, acc = List<FieldSlot>()),
+    (tu: TupleSpec) => fold(tu.stEntries, (i = 0, acc = List<FieldSlot>()),
         (st, en) => (i = st.i + 1,
             acc = append(st.acc, FieldSlot(en.seName == "" ? String(st.i) : en.seName, st.i)))).acc
-    (c: SClass) => match(soleItem(findType(r, c.scName)))
+    (c: ClassSpec) => match(soleItem(findType(r, c.scName)))
       (f: Found) => match(f.fStmt)
-        (cl: PsClass) => map(flattenParams(cl.cParams), (p) => FieldSlot(stmtName(p), None))
-        (o: PStmt) => None
+        (cl: ClassStatement) => map(flattenParams(cl.cParams), (p) => FieldSlot(stmtName(p), None))
+        (o: Statement) => None
       () => None
-    (e2: SEnum) => match(findEnum(r, e2.seRoot))
-      (en: PsEnum) => map(visibleFields(en, e2.sePath), (f) => FieldSlot(f.sfName, None))
+    (e2: EnumSpec) => match(findEnum(r, e2.seRoot))
+      (en: EnumStatement) => map(visibleFields(en, e2.sePath), (f) => FieldSlot(f.sfName, None))
       () => None
     () => None
 
-class [final] PatOut(poPattern: PPattern, poGlobals: List<PStmt>, poHints: Dict<String, List<Hint>>)
+class [final] PatOut(poPattern: MatchPattern, poGlobals: List<Statement>, poHints: Dict<String, List<Hint>>)
 
 # `*v` compares the value with `v`, a literal or a name (a global, a constant,
 # a local or a parameter); `*lo .. hi` tests a range; `|` separates
@@ -358,24 +361,24 @@ class [final] PatOut(poPattern: PPattern, poGlobals: List<PStmt>, poHints: Dict<
 # looked inside or compared and names none — then the comparison its values
 # make, and each field read and the pattern it feeds, which takes the read's
 # type as its value's (match.py _compile_pattern).
-fun _compilePattern(p0: PPattern, r: Resolver): PatOut
-  fun typeParamsOf(sp: Spec|None): List<Spec>
+fun _compilePattern(p0: MatchPattern, r: Resolver): PatOut
+  fun typeParamsOf(sp: TypeSpec|None): List<TypeSpec>
     ret match(sp)
-      (n: SNamed) => n.snParams
-      (c: SClass) => c.scParams
-      (e2: SEnum) => e2.seParams
+      (n: NamedSpec) => n.snParams
+      (c: ClassSpec) => c.scParams
+      (e2: EnumSpec) => e2.seParams
       () => List()
 
   # Resolved = non-empty, no unresolved NamedSpec arg, and no FREE placeholder —
   # a placeholder that resolves in scope is the host's own param and latches.
-  fun resolvedParams(ps: List<Spec>, r) => !isEmpty(ps) && !anyHoleParam(ps, r)
+  fun resolvedParams(ps: List<TypeSpec>, r) => !isEmpty(ps) && !anyHoleParam(ps, r)
 
-  fun anyHoleParam(ps: List<Spec>, r) => any(ps, (p) => isHoleParam(p, r))
+  fun anyHoleParam(ps: List<TypeSpec>, r) => any(ps, (p) => isHoleParam(p, r))
 
-  fun isHoleParam(p: Spec, r)
+  fun isHoleParam(p: TypeSpec, r)
     ret match(p)
-      (n: SNamed) => true
-      (o: Spec) => hasFreePlaceholders(p, r)
+      (n: NamedSpec) => true
+      (o: TypeSpec) => hasFreePlaceholders(p, r)
 
   # A generic variant named without its type arguments (`(link: ChainLink)`
   # matching a `Chain<String>`) takes its value's, so its fields read at the
@@ -385,77 +388,77 @@ fun _compilePattern(p0: PPattern, r: Resolver): PatOut
   # mono's identity completion would match the enum template's formal names
   # against the host's params and latch the wrong instantiation. An unresolved
   # name or a FREE placeholder waits for a later pass.
-  fun withValueTypeParams(p: PPattern, r: Resolver): PPattern
+  fun withValueTypeParams(p: MatchPattern, r: Resolver): MatchPattern
     let params = typeParamsOf(p.patValueType)
     if !resolvedParams(params, r)
       ret p
     ret match(p.patType)
-      (n: SNamed) => isEmpty(n.snParams) ? with p(patType = with n(snParams = params)) : p
-      (e2: SEnum) => isEmpty(e2.seParams) ? with p(patType = with e2(seParams = params)) : p
+      (n: NamedSpec) => isEmpty(n.snParams) ? with p(patType = with n(snParams = params)) : p
+      (e2: EnumSpec) => isEmpty(e2.seParams) ? with p(patType = with e2(seParams = params)) : p
       () => p
 
   # The binding of a pattern looked inside that names none: a name no source can
   # spell, unique to the pattern.
-  fun hiddenName(p: PPattern): String
+  fun hiddenName(p: MatchPattern): String
     ret hiddenPrefix + hash6(p.patLine.plFile, p.patLine.plLine, p.patLine.plCol)
 
   # The pattern with its comparison compiled over its binding: the one built
   # before, or a new one.
-  fun compiledTest(p: PPattern, holder: Resolver, globals: List<PStmt>): PatOut
+  fun compiledTest(p: MatchPattern, holder: Resolver, globals: List<Statement>): PatOut
     let test = compileExpr(p.patTest ?? comparison(p), holder, None)
     ret PatOut(with p(patTest = test.eoExpr), concat(globals, test.eoGlobals), test.eoHints)
 
   # The comparison over the pattern's binding `x`: `x == a ? true : (lo <= x ?
   # x <= hi : false)`, one alternative after another. What it adds is made up at
   # each value's place: it marks no source text.
-  fun comparison(p: PPattern): PExpr
+  fun comparison(p: MatchPattern): Expression
     ret alternativesTest(p, p.patValues)
 
-  fun alternativesTest(p: PPattern, vs: List<PValue>): PExpr
+  fun alternativesTest(p: MatchPattern, vs: List<MatchValue>): Expression
     ret match(head(vs))
-      (v: PValue) => isEmpty(dropOne(vs)) ? oneComparison(p, v)
-          : PeTernary(inventedAt(valueLine(v)), oneComparison(p, v), PeBool(inventedAt(valueLine(v)), true),
-              alternativesTest(p, dropOne(vs)))
-      () => PeBool(p.patLine, false) # unreachable: a test has values
+      (v: MatchValue) => isEmpty(dropOne(vs)) ? oneComparison(p, v)
+          : TernaryExpression(inventedAt(valueLine(v)), oneComparison(p, v),
+              BoolExpression(inventedAt(valueLine(v)), true), alternativesTest(p, dropOne(vs)))
+      () => BoolExpression(p.patLine, false) # unreachable: a test has values
 
-  fun oneComparison(p: PPattern, v: PValue): PExpr
+  fun oneComparison(p: MatchPattern, v: MatchValue): Expression
     let lr = inventedAt(valueLine(v))
-    let held = PeName(lr, p.patName, List())
+    let held = NamedExpression(lr, p.patName, List())
     ret match(v)
-      (rg: PvRange) => PeTernary(lr, operatorCall("<=", lr, rg.rangeLo, held, lr),
-          operatorCall("<=", lr, held, rg.rangeHi, lr), PeBool(lr, false))
-      (x: PvExpr) => operatorCall("==", lr, held, x.valueExpr, lr)
+      (rg: MatchRange) => TernaryExpression(lr, operatorCall("<=", lr, rg.rangeLo, held, lr),
+          operatorCall("<=", lr, held, rg.rangeHi, lr), BoolExpression(lr, false))
+      (x: MatchValueExpression) => operatorCall("==", lr, held, x.valueExpr, lr)
 
-  fun valueLine(v: PValue): PLine
+  fun valueLine(v: MatchValue): LineRef
     ret match(v)
-      (rg: PvRange) => rg.pvrLine
-      (x: PvExpr) => x.valueExpr.peLine
+      (rg: MatchRange) => rg.pvrLine
+      (x: MatchValueExpression) => x.valueExpr.peLine
 
-  fun compileFieldStep(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>), f: PField,
-      position: Int, pattern: PPattern, holder: Resolver, r: Resolver)
+  fun compileFieldStep(acc: (fields: List<MatchField>, globals: List<Statement>, hints: Dict<String, List<Hint>>),
+      f: MatchField, position: Int, pattern: MatchPattern, holder: Resolver, r: Resolver)
     ret match(fieldReadOf(f, position, pattern, r))
-      (read: PExpr) => compileField(acc, f, read, holder)
+      (read: Expression) => compileField(acc, f, read, holder)
       () => (fields = append(acc.fields, f), globals = acc.globals, hints = acc.hints)
 
-  fun fieldReadOf(f: PField, position: Int, pattern: PPattern, r: Resolver): PExpr|None
+  fun fieldReadOf(f: MatchField, position: Int, pattern: MatchPattern, r: Resolver): Expression|None
     ret match(f.fieldRead)
-      (read: PExpr) => read
+      (read: Expression) => read
       () => fieldRead(f, position, pattern.patName, ownType(pattern), r)
 
   # `holder.field` for entry `f`, the `position`-th positional entry when it
   # names no field; None until the fields are known.
-  fun fieldRead(f: PField, position: Int, holder: String, own: Spec|None, r: Resolver): PExpr|None
-    let base = PeName(f.pfLine, holder, List())
+  fun fieldRead(f: MatchField, position: Int, holder: String, own: TypeSpec|None, r: Resolver): Expression|None
+    let base = NamedExpression(f.pfLine, holder, List())
     if f.fieldName != ""
-      ret PeDot(f.pfLine, base, f.fieldName)
+      ret DotExpression(f.pfLine, base, f.fieldName)
     ret match(fieldOrder(own, r))
       (order: List<FieldSlot>) => match(head(drop(order, position)))
-        (slot: FieldSlot) => PeDot(f.pfLine, base, slot.fsName, slot.fsIndex)
+        (slot: FieldSlot) => DotExpression(f.pfLine, base, slot.fsName, slot.fsIndex)
         () => None
       () => None
 
-  fun compileField(acc: (fields: List<PField>, globals: List<PStmt>, hints: Dict<String, List<Hint>>), f: PField,
-      read0: PExpr, holder: Resolver)
+  fun compileField(acc: (fields: List<MatchField>, globals: List<Statement>, hints: Dict<String, List<Hint>>),
+      f: MatchField, read0: Expression, holder: Resolver)
     let read = compileExpr(read0, holder, None)
     let inner = _compilePattern(with f.fieldPattern(patValueType = exprType(read.eoExpr, holder)), holder)
     ret (fields = append(acc.fields, with f(fieldRead = read.eoExpr, fieldPattern = inner.poPattern)),
@@ -472,49 +475,50 @@ fun _compilePattern(p0: PPattern, r: Resolver): PatOut
   let base = tested ? compiledTest(p, holder, globalsOfSpec(ty)) : PatOut(p, globalsOfSpec(ty), noHints())
   if isEmpty(p.patFields)
     ret base
-  let fs = fold(p.patFields, (i = 0, acc = (fields = List<PField>(), globals = base.poGlobals, hints = base.poHints)),
+  let fs = fold(p.patFields,
+      (i = 0, acc = (fields = List<MatchField>(), globals = base.poGlobals, hints = base.poHints)),
       (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, base.poPattern, holder, r))).acc
   ret PatOut(with base.poPattern(patFields = fs.fields), fs.globals, fs.hints)
 
-fun patternNames(p: PPattern): Set<String>
+fun patternNames(p: MatchPattern): Set<String>
   ret fold(p.patFields, bindsName(p.patName) ? add(Set<String>(), p.patName) : Set<String>(),
       (acc, f) => union(acc, patternNames(f.fieldPattern)))
 
-fun renamedPattern(p: PPattern, renames: Dict<String, String>): PPattern
+fun renamedPattern(p: MatchPattern, renames: Dict<String, String>): MatchPattern
   ret with p(patName = get(renames, p.patName) ?? p.patName,
       patFields = map(p.patFields, (f) => with f(fieldPattern = renamedPattern(f.fieldPattern, renames))))
 
 # What an arm's body and guard see: every name its pattern binds (match.py
 # MatchArm.body_resolver). Every pass that walks an arm body with a scope
 # builds it here.
-fun armBodyScope(arm: PArm, r: Resolver): Resolver
+fun armBodyScope(arm: MatchArm, r: Resolver): Resolver
   ret _patternScope(arm.armPattern, r)
 
 # `r` with every name the pattern binds: its own, at its type (or its value's),
 # and each field pattern's.
-fun _patternScope(p: PPattern, r: Resolver): Resolver
+fun _patternScope(p: MatchPattern, r: Resolver): Resolver
   ret fold(p.patFields, ownBinding(p, r), (scope, field) => _patternScope(field.fieldPattern, scope))
 
 # The pattern's own binding, at its own type (or its value's).
-fun ownBinding(p: PPattern, r: Resolver): Resolver
+fun ownBinding(p: MatchPattern, r: Resolver): Resolver
   ret bindingScopeAt(p, ownType(p), r)
 
 # One binder in a fresh scope: the pattern's name at `ty`, found by that name
 # or by the name as written (match.py _binding_resolver); nothing for no name,
 # `_`, or no type.
-fun bindingScopeAt(p: PPattern, ty: Spec|None, r: Resolver): Resolver
+fun bindingScopeAt(p: MatchPattern, ty: TypeSpec|None, r: Resolver): Resolver
   ret match(ty)
-    (sp: Spec) if bindsName(p.patName) => PsLet(p.patLine, patUniqueName(p), List(), List(), sp, None, "", List(),
-        p.patNameAt)
+    (sp: TypeSpec) if bindsName(p.patName) => LetStatement(p.patLine, patUniqueName(p), List(), List(), sp, None, "",
+        List(), p.patNameAt)
         |> (binding) => RData(r, listOf(Found(patUniqueName(p), binding, ScLocal())))
     () => r
 
 
 # ── `__builtin_op__`: the operation's name ──────────────────────────────────
 
-fun opName(x: PExpr): String|None
+fun opName(x: Expression): String|None
   ret match(x)
-    (name: PeStr) => name.strValue
+    (name: StringExpression) => name.strValue
     () => None
 
 
@@ -531,12 +535,12 @@ fun opName(x: PExpr): String|None
 
 # (leaf unique name, fields root-down), POSITIONALLY paired, in declaration
 # order.
-fun withLeaves(enumeration: PsEnum, inherited: List<PStmt>,
-    leaves: (names: List<String>, sets: List<List<PStmt>>)): (names: List<String>, sets: List<List<PStmt>>)
+fun withLeaves(enumeration: EnumStatement, inherited: List<Statement>,
+    leaves: (names: List<String>, sets: List<List<Statement>>)): (names: List<String>, sets: List<List<Statement>>)
   let own = concat(inherited, flattenParams(enumeration.eParams))
   if isEmpty(enumeration.eVariants)
     ret enumeration.eHasParams ? (names = append(leaves.names, enumeration.eName), sets = append(leaves.sets, own))
         : leaves
   ret fold(enumeration.eVariants, leaves, (acc, statement) => match(statement)
-    (variant: PsEnum) => withLeaves(variant, own, acc)
+    (variant: EnumStatement) => withLeaves(variant, own, acc)
     () => acc)

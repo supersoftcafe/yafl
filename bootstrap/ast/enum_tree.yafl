@@ -9,42 +9,42 @@ import Bootstrap::Ast::Specs
 import Bootstrap::StdlibCandidates
 
 # The declaration at `path` below `root`, or None if there is none.
-fun nodeAt(root: PsEnum, path: List<String>): PsEnum|None
+fun nodeAt(root: EnumStatement, path: List<String>): EnumStatement|None
   ret match(head(path))
     (name: String) => match(_variantNamed(root.eVariants, name))
-      (variant: PsEnum) => nodeAt(variant, dropOne(path))
+      (variant: EnumStatement) => nodeAt(variant, dropOne(path))
       () => None
     () => root
 
-fun _variantNamed(variants: List<PStmt>, name: String): PsEnum|None
+fun _variantNamed(variants: List<Statement>, name: String): EnumStatement|None
   ret firstSome(variants, (statement) => match(statement)
-    (variant: PsEnum) if variant.eName == name => variant
+    (variant: EnumStatement) if variant.eName == name => variant
     () => None)
 
 # A variant found below a root: its path and its declaration.
-class [final] VariantAt(vaPath: List<String>, vaNode: PsEnum)
+class [final] VariantAt(vaPath: List<String>, vaNode: EnumStatement)
 
 # The variant named `name` at any depth below `root` (the empty path and `root`
 # itself when `name` is the root), or None.
-fun findVariant(root: PsEnum, name: String): VariantAt|None
+fun findVariant(root: EnumStatement, name: String): VariantAt|None
   if root.eName == name
     ret VariantAt(List<String>(), root)
   ret _findVariantIn(root.eVariants, name)
 
-fun _findVariantIn(variants: List<PStmt>, name: String): VariantAt|None
+fun _findVariantIn(variants: List<Statement>, name: String): VariantAt|None
   ret match(head(variants))
-    (variant: PsEnum) => match(findVariant(variant, name))
+    (variant: EnumStatement) => match(findVariant(variant, name))
       (below: VariantAt) => with below(vaPath = prepend(variant.eName, below.vaPath))
       () => _findVariantIn(dropOne(variants), name)
-    (:PStmt) => _findVariantIn(dropOne(variants), name)
+    (:Statement) => _findVariantIn(dropOne(variants), name)
     () => None
 
 # The leaves at or below `node`. A declaration without variants is a leaf,
 # unless it has no parameter list at all (an uninhabited enum).
-fun collectLeafNames(node: PsEnum): List<String>
-  fun below(names: List<String>, statement: PStmt): List<String>
+fun collectLeafNames(node: EnumStatement): List<String>
+  fun below(names: List<String>, statement: Statement): List<String>
     ret match(statement)
-      (variant: PsEnum) => concat(names, collectLeafNames(variant))
+      (variant: EnumStatement) => concat(names, collectLeafNames(variant))
       () => names
 
   if isEmpty(node.eVariants)
@@ -54,21 +54,21 @@ fun collectLeafNames(node: PsEnum): List<String>
 # The typed fields of a value typed at `path`: those declared at that level or a
 # parent level. A field declared lower down belongs to a sub-type; a same-named
 # field on another variant is a different field.
-fun visibleFields(root: PsEnum, path: List<String>): List<SField>
+fun visibleFields(root: EnumStatement, path: List<String>): List<EnumFieldSpec>
   ret _visibleFrom(root, path, List())
 
-fun _visibleFrom(node: PsEnum, path: List<String>, fields: List<SField>): List<SField>
+fun _visibleFrom(node: EnumStatement, path: List<String>, fields: List<EnumFieldSpec>): List<EnumFieldSpec>
   # The typed lets among the node's params.
-  fun typed(acc: List<SField>, statement: PStmt): List<SField>
+  fun typed(acc: List<EnumFieldSpec>, statement: Statement): List<EnumFieldSpec>
     ret match(statement)
-      (:PsLet(lType = ty: Spec)) => match(statement)
-        (binding: PsLet) => append(acc, SField(binding.lName, ty))
+      (:LetStatement(lType = ty: TypeSpec)) => match(statement)
+        (binding: LetStatement) => append(acc, EnumFieldSpec(binding.lName, ty))
         () => acc
       () => acc
 
   let here = fold(flattenParams(node.eParams), fields, typed)
   ret match(head(path))
     (name: String) => match(_variantNamed(node.eVariants, name))
-      (variant: PsEnum) => _visibleFrom(variant, dropOne(path), here)
-      () => List<SField>()
+      (variant: EnumStatement) => _visibleFrom(variant, dropOne(path), here)
+      () => List<EnumFieldSpec>()
     () => here

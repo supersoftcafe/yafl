@@ -34,151 +34,151 @@ import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-fun compileExpr(x: PExpr, r: Resolver, expected: None|Spec): ExprOut
+fun compileExpr(x: Expression, r: Resolver, expected: None|TypeSpec): ExprOut
   ret match(x)
     # A literal's ONLY conversion is boxing into a union slot.
-    (i: PeInt) => noGlobals(converted(x, expected, r))
-    (f: PeFloat) => noGlobals(converted(x, expected, r))
-    (b: PeBool) => noGlobals(converted(x, expected, r))
-    (st: PeStr) => noGlobals(converted(x, expected, r))
-    (rx: PeRegex) => noGlobals(converted(x, expected, r))
-    (ng: PeNothing) => noGlobals(x) # nothing has no type to convert
+    (i: IntegerExpression) => noGlobals(converted(x, expected, r))
+    (f: FloatExpression) => noGlobals(converted(x, expected, r))
+    (b: BoolExpression) => noGlobals(converted(x, expected, r))
+    (st: StringExpression) => noGlobals(converted(x, expected, r))
+    (rx: RegexExpression) => noGlobals(converted(x, expected, r))
+    (ng: NothingExpression) => noGlobals(x) # nothing has no type to convert
     # tail_loop lowering only — never present during the fixpoint; Python's
     # compile returns (self, []) for both.
-    (lp: PeLoop) => noGlobals(x)
-    (rc: PeRecur) => noGlobals(x)
-    (lz: PeLazy) => noGlobals(x)
-    (nm: PeName) => compileName(nm, r, expected)
-    (d: PeDot) => compileDot(d, r, expected)
-    (c: PeCall) => compileCall(c, r, expected)
-    (tp: PeTuple) => compileTuple(tp, r, expected)
-    (te: PeTernary) => compileTernary(te, r, expected)
-    (bk: PeBlock) => compileBlock(bk, r, expected)
-    (mt: PeMatch) => compileMatch(mt, r, expected)
-    (op: PeBuiltinOp) => compileBuiltinOp(op, r, expected)
-    (ps: PePinSet) => compilePinSet(ps, r, expected)
-    (nw: PeNew) => compileNew(nw, r, expected)
-    (ne: PeNewEnum) => compileNewEnum(ne, r, expected)
-    (ar: PeArrayRead) => compileArrayRead(ar, r, expected)
-    (lm: PeLambda) => compileLambda(lm, r, expected)
-    (wx: PeWith) => compileWith(wx, r, expected)
-    (cv: PeConvert) => compileConvert(cv, r, expected)
-    (qq: PeCoalesce) => compileCoalesce(qq, r, expected)
+    (lp: LoopExpression) => noGlobals(x)
+    (rc: RecurExpression) => noGlobals(x)
+    (lz: LazyExpression) => noGlobals(x)
+    (nm: NamedExpression) => compileName(nm, r, expected)
+    (d: DotExpression) => compileDot(d, r, expected)
+    (c: CallExpression) => compileCall(c, r, expected)
+    (tp: TupleExpression) => compileTuple(tp, r, expected)
+    (te: TernaryExpression) => compileTernary(te, r, expected)
+    (bk: BlockExpression) => compileBlock(bk, r, expected)
+    (mt: MatchExpression) => compileMatch(mt, r, expected)
+    (op: BuiltinOpExpression) => compileBuiltinOp(op, r, expected)
+    (ps: PinSetExpression) => compilePinSet(ps, r, expected)
+    (nw: NewExpression) => compileNew(nw, r, expected)
+    (ne: NewEnumExpression) => compileNewEnum(ne, r, expected)
+    (ar: ArrayReadExpression) => compileArrayRead(ar, r, expected)
+    (lm: LambdaExpression) => compileLambda(lm, r, expected)
+    (wx: WithExpression) => compileWith(wx, r, expected)
+    (cv: ConvertExpression) => compileConvert(cv, r, expected)
+    (qq: CoalesceExpression) => compileCoalesce(qq, r, expected)
     # Unreachable: fixupProgram lowers every pipeline. Python raises here.
-    (pp: PePipe) => noGlobals(x)
-    (ip: PeInterp) => noGlobals(x) # unreachable: lowered by fixupProgram
+    (pp: PipeExpression) => noGlobals(x)
+    (ip: InterpolatedStringExpression) => noGlobals(x) # unreachable: lowered by fixupProgram
 
-fun checkExpr(x: PExpr, r: Resolver, expected: Spec|None): Set<PErr>
+fun checkExpr(x: Expression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   ret match(x)
-    (i: PeInt) => noErrs()
-    (f: PeFloat) => noErrs()
-    (b: PeBool) => noErrs()
-    (s2: PeStr) => noErrs()
-    (rx: PeRegex) => oneErr(rx.peLine, "internal: regex literal was not lowered (lowering/regexes.py)")
-    (ng: PeNothing) => noErrs()
-    (nm: PeName) => checkName(nm, r, expected)
-    (d: PeDot) => union(checkExpr(d.base, r, None), checkDot(d, r, expected))
-    (c: PeCall) => checkCall(c, r)
-    (tp: PeTuple) => checkTupleExpr(tp, r, expected)
-    (te: PeTernary) => checkTernary(te, r, expected)
-    (lm: PeLambda) => checkLambda(lm, r, expected)
-    (bk: PeBlock) => checkBlock(bk, r, expected)
-    (mt: PeMatch) => checkMatch(mt, r, expected)
-    (op: PeBuiltinOp) => checkBuiltinOp(op, r)
-    (ps: PePinSet) => checkPinSet(ps, r)
-    (nw: PeNew) => checkNew(nw, r)
-    (ne: PeNewEnum) => fold(ne.fieldArgs, noErrs(), (a2, fa) => union(a2, checkExpr(fa.faValue, r, None)))
-    (ar: PeArrayRead) => union(checkExpr(ar.arrObj, r, None), checkExpr(ar.arrIndex, r, None))
-    (wx: PeWith) => checkWith(wx, r)
-    (cv: PeConvert) => checkExpr(cv.convInner, r, None)
-    (qq: PeCoalesce) => union(checkExpr(qq.qqSubject, r, None), checkExpr(qq.qqFallback, r, expected))
-    (pp: PePipe) => noErrs() # unreachable: lowered by fixupProgram
-    (ip: PeInterp) => noErrs() # unreachable: lowered by fixupProgram
+    (i: IntegerExpression) => noErrs()
+    (f: FloatExpression) => noErrs()
+    (b: BoolExpression) => noErrs()
+    (s2: StringExpression) => noErrs()
+    (rx: RegexExpression) => oneErr(rx.peLine, "internal: regex literal was not lowered (lowering/regexes.py)")
+    (ng: NothingExpression) => noErrs()
+    (nm: NamedExpression) => checkName(nm, r, expected)
+    (d: DotExpression) => union(checkExpr(d.base, r, None), checkDot(d, r, expected))
+    (c: CallExpression) => checkCall(c, r)
+    (tp: TupleExpression) => checkTupleExpr(tp, r, expected)
+    (te: TernaryExpression) => checkTernary(te, r, expected)
+    (lm: LambdaExpression) => checkLambda(lm, r, expected)
+    (bk: BlockExpression) => checkBlock(bk, r, expected)
+    (mt: MatchExpression) => checkMatch(mt, r, expected)
+    (op: BuiltinOpExpression) => checkBuiltinOp(op, r)
+    (ps: PinSetExpression) => checkPinSet(ps, r)
+    (nw: NewExpression) => checkNew(nw, r)
+    (ne: NewEnumExpression) => fold(ne.fieldArgs, noErrs(), (a2, fa) => union(a2, checkExpr(fa.faValue, r, None)))
+    (ar: ArrayReadExpression) => union(checkExpr(ar.arrObj, r, None), checkExpr(ar.arrIndex, r, None))
+    (wx: WithExpression) => checkWith(wx, r)
+    (cv: ConvertExpression) => checkExpr(cv.convInner, r, None)
+    (qq: CoalesceExpression) => union(checkExpr(qq.qqSubject, r, None), checkExpr(qq.qqFallback, r, expected))
+    (pp: PipeExpression) => noErrs() # unreachable: lowered by fixupProgram
+    (ip: InterpolatedStringExpression) => noErrs() # unreachable: lowered by fixupProgram
     # tail_loop lowering only — never present at check time; mirrored from
     # loop.py's check methods for completeness.
-    (lp: PeLoop) => checkExpr(lp.loopBody, r, expected)
-    (rc: PeRecur) => checkRecur(rc, r)
-    (lz: PeLazy) => noErrs()
+    (lp: LoopExpression) => checkExpr(lp.loopBody, r, expected)
+    (rc: RecurExpression) => checkRecur(rc, r)
+    (lz: LazyExpression) => noErrs()
 
-fun exprType(x: PExpr, r: Resolver): Spec|None
+fun exprType(x: Expression, r: Resolver): TypeSpec|None
   ret match(x)
-    (wx: PeWith) => exprType(wx.withSubject, r)
-    (i: PeInt) => SBuiltin(i.peLine, intBuiltin(i.precision))
-    (f: PeFloat) => SBuiltin(f.peLine, floatBuiltin(f.fPrecision))
-    (bo: PeBool) => SBuiltin(bo.peLine, "bool")
-    (st: PeStr) => SBuiltin(st.peLine, "str")
-    (rx: PeRegex) => SBuiltin(rx.peLine, "str")
-    (n: PeNothing) => None
+    (wx: WithExpression) => exprType(wx.withSubject, r)
+    (i: IntegerExpression) => BuiltinSpec(i.peLine, intBuiltin(i.precision))
+    (f: FloatExpression) => BuiltinSpec(f.peLine, floatBuiltin(f.fPrecision))
+    (bo: BoolExpression) => BuiltinSpec(bo.peLine, "bool")
+    (st: StringExpression) => BuiltinSpec(st.peLine, "str")
+    (rx: RegexExpression) => BuiltinSpec(rx.peLine, "str")
+    (n: NothingExpression) => None
     # tail_loop lowering only: a loop types as its body; recur is bottom.
-    (lp: PeLoop) => exprType(lp.loopBody, r)
-    (rc: PeRecur) => None
+    (lp: LoopExpression) => exprType(lp.loopBody, r)
+    (rc: RecurExpression) => None
     # lower_lazy_lets only: the forced value's type; the raw stub when
     # stubOnly.
-    (lz: PeLazy) => lz.lzStubOnly ? SLazyStub(lz.peLine, lz.lzTarget) : lz.lzTarget
-    (nm: PeName) => typeOfName(nm, r)
-    (d: PeDot) => typeOfDot(d, r)
-    (c: PeCall) => typeOfCall(c, r)
-    (tp: PeTuple) => typeOfTuple(tp, r)
-    (te: PeTernary) => branchType(twoTypes(exprType(te.trueResult, r), exprType(te.falseResult, r)), r)
-    (lm: PeLambda) => lm.lamRet # its compile fills this each pass
+    (lz: LazyExpression) => lz.lzStubOnly ? LazyStubSpec(lz.peLine, lz.lzTarget) : lz.lzTarget
+    (nm: NamedExpression) => typeOfName(nm, r)
+    (d: DotExpression) => typeOfDot(d, r)
+    (c: CallExpression) => typeOfCall(c, r)
+    (tp: TupleExpression) => typeOfTuple(tp, r)
+    (te: TernaryExpression) => branchType(twoTypes(exprType(te.trueResult, r), exprType(te.falseResult, r)), r)
+    (lm: LambdaExpression) => lm.lamRet # its compile fills this each pass
     # Python's BlockExpression.get_type wraps the resolver in the block's
     # local scope before typing the value (a value reading a block-local let
     # must see it — the drops pass inserts such bindings before check).
-    (bk: PeBlock) => exprType(bk.blockValue, blockScope(bk.blockStmts, r))
-    (mt: PeMatch) => typeOfMatch(mt, r)
-    (op: PeBuiltinOp) => op.opType
-    (ps: PePinSet) => exprType(ps.psTarget, r)
-    (ne: PeNewEnum) => typeOfNewEnum(ne, r)
-    (nw: PeNew) => nw.newType
-    (ar: PeArrayRead) => typeOfArrayRead(ar, r)
-    (cv: PeConvert) => cv.convTarget
-    (qq: PeCoalesce) => typeOfCoalesce(qq, r)
-    (pp: PePipe) => None # unreachable: lowered by fixupProgram
-    (ip: PeInterp) => None # unreachable: lowered by fixupProgram
+    (bk: BlockExpression) => exprType(bk.blockValue, blockScope(bk.blockStmts, r))
+    (mt: MatchExpression) => typeOfMatch(mt, r)
+    (op: BuiltinOpExpression) => op.opType
+    (ps: PinSetExpression) => exprType(ps.psTarget, r)
+    (ne: NewEnumExpression) => typeOfNewEnum(ne, r)
+    (nw: NewExpression) => nw.newType
+    (ar: ArrayReadExpression) => typeOfArrayRead(ar, r)
+    (cv: ConvertExpression) => cv.convTarget
+    (qq: CoalesceExpression) => typeOfCoalesce(qq, r)
+    (pp: PipeExpression) => None # unreachable: lowered by fixupProgram
+    (ip: InterpolatedStringExpression) => None # unreachable: lowered by fixupProgram
 
-fun genExpr(x: PExpr, r: Resolver): GBundle
+fun genExpr(x: Expression, r: Resolver): GBundle
   ret match(x)
-    (i: PeInt) => bundleValue(RpInteger(i.value, i.precision))
-    (f: PeFloat) => bundleValue(RpFloat(genFloatValue(f.floatText), f.fPrecision == 0 ? 64 : f.fPrecision))
-    (bo: PeBool) => bundleValue(RpInteger(bo.boolValue ? 1 : 0, 8))
-    (st: PeStr) => bundleValue(RpString(st.strValue))
-    (rx: PeRegex) => emptyBundle() # unreachable: regex literals are interned away
+    (i: IntegerExpression) => bundleValue(RpInteger(i.value, i.precision))
+    (f: FloatExpression) => bundleValue(RpFloat(genFloatValue(f.floatText), f.fPrecision == 0 ? 64 : f.fPrecision))
+    (bo: BoolExpression) => bundleValue(RpInteger(bo.boolValue ? 1 : 0, 8))
+    (st: StringExpression) => bundleValue(RpString(st.strValue))
+    (rx: RegexExpression) => emptyBundle() # unreachable: regex literals are interned away
     # before generate (lowering/regexes.py)
-    (n: PeNothing) => emptyBundle()
-    (nm: PeName) => genName(nm, r)
-    (d: PeDot) => genDot(d, r)
-    (c: PeCall) => genCall(c, r)
-    (tp: PeTuple) => genTuple(tp, r)
-    (te: PeTernary) => genTernary(te, r, None)
-    (ps: PePinSet) => genPinSet(ps, r)
-    (lm: PeLambda) => emptyBundle() # unreachable: lambdas are lowered away before generate
-    (bk: PeBlock) => genBlockTo(bk, r, None)
-    (mt: PeMatch) => genMatch(mt, r, None)
-    (op: PeBuiltinOp) => genBuiltinOp(op, r)
-    (wx: PeWith) => emptyBundle() # unreachable: withExpand runs during compile
-    (ne: PeNewEnum) => genNewEnum(ne, r, false)
-    (nw: PeNew) => genNew(nw, r, false)
-    (ar: PeArrayRead) => genArrayRead(ar, r)
-    (cv: PeConvert) => genConvert(cv, r)
-    # PeCoalesce dissolves into a match during compile, once the subject's
+    (n: NothingExpression) => emptyBundle()
+    (nm: NamedExpression) => genName(nm, r)
+    (d: DotExpression) => genDot(d, r)
+    (c: CallExpression) => genCall(c, r)
+    (tp: TupleExpression) => genTuple(tp, r)
+    (te: TernaryExpression) => genTernary(te, r, None)
+    (ps: PinSetExpression) => genPinSet(ps, r)
+    (lm: LambdaExpression) => emptyBundle() # unreachable: lambdas are lowered away before generate
+    (bk: BlockExpression) => genBlockTo(bk, r, None)
+    (mt: MatchExpression) => genMatch(mt, r, None)
+    (op: BuiltinOpExpression) => genBuiltinOp(op, r)
+    (wx: WithExpression) => emptyBundle() # unreachable: withExpand runs during compile
+    (ne: NewEnumExpression) => genNewEnum(ne, r, false)
+    (nw: NewExpression) => genNew(nw, r, false)
+    (ar: ArrayReadExpression) => genArrayRead(ar, r)
+    (cv: ConvertExpression) => genConvert(cv, r)
+    # CoalesceExpression dissolves into a match during compile, once the subject's
     # type is ground. Reaching codegen means it never did — a compile bug, not
     # a shape to emit. Python raises here; the port has no exception, so it
     # emits the empty bundle, which fails loudly downstream rather than
     # silently generating a wrong value.
-    (qq: PeCoalesce) => emptyBundle()
-    (pp: PePipe) => emptyBundle() # unreachable: lowered by fixupProgram
-    (ip: PeInterp) => emptyBundle() # unreachable: lowered by fixupProgram
-    (lp: PeLoop) => genLoop(lp, r, None)
-    (rc: PeRecur) => genRecur(rc, r)
-    (lz: PeLazy) => genLazy(lz, r)
+    (qq: CoalesceExpression) => emptyBundle()
+    (pp: PipeExpression) => emptyBundle() # unreachable: lowered by fixupProgram
+    (ip: InterpolatedStringExpression) => emptyBundle() # unreachable: lowered by fixupProgram
+    (lp: LoopExpression) => genLoop(lp, r, None)
+    (rc: RecurExpression) => genRecur(rc, r)
+    (lz: LazyExpression) => genLazy(lz, r)
 
 # The kinds that thread `expected` down; any other generates as it is.
-fun genExprTo(x: PExpr, r: Resolver, expected: Spec|None): GBundle
+fun genExprTo(x: Expression, r: Resolver, expected: TypeSpec|None): GBundle
   ret match(x)
-    (bk: PeBlock) => genBlockTo(bk, r, expected)
-    (te: PeTernary) => genTernary(te, r, expected)
-    (mt: PeMatch) => genMatch(mt, r, expected)
-    (lp: PeLoop) => genLoop(lp, r, expected)
-    # Generate never converts: compile has already inserted a PeConvert
+    (bk: BlockExpression) => genBlockTo(bk, r, expected)
+    (te: TernaryExpression) => genTernary(te, r, expected)
+    (mt: MatchExpression) => genMatch(mt, r, expected)
+    (lp: LoopExpression) => genLoop(lp, r, expected)
+    # Generate never converts: compile has already inserted a ConvertExpression
     # wherever the value is not what is expected.
-    (o: PExpr) => genExpr(o, r)
+    (o: Expression) => genExpr(o, r)

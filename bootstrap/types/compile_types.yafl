@@ -2,7 +2,7 @@
 # methods in compiler/pyast/typespec/specs.py.
 #
 # This is where a type RESOLVES. The parser leaves every written type as an
-# SNamed; each pass of the fixpoint asks the resolver what that name is, and
+# NamedSpec; each pass of the fixpoint asks the resolver what that name is, and
 # rewrites it into the thing it names — a class, an enum, or (through a
 # typealias) a builtin. A name that does not resolve YET is left exactly as it
 # is and retried next pass; that is the whole convergence story for types.
@@ -28,70 +28,70 @@ import Bootstrap::Resolve::Resolver
 
 # The result of compiling a type: the (possibly rewritten) spec, plus any
 # global statements its compilation created.
-class [final] SpecOut(soSpec: Spec, soGlobals: List<PStmt>)
-class [final] ParamsOut(psSpecs: List<Spec>, psGlobals: List<PStmt>)
+class [final] SpecOut(soSpec: TypeSpec, soGlobals: List<Statement>)
+class [final] ParamsOut(psSpecs: List<TypeSpec>, psGlobals: List<Statement>)
 
-fun compileSpec(sp: Spec, r: Resolver): SpecOut
+fun compileSpec(sp: TypeSpec, r: Resolver): SpecOut
   # A union re-canonicalises after its members compile: a member that resolved
   # into an enum may now be subsumed by another member (see reprMembers).
-  fun union(combination: SCombination): SpecOut
+  fun union(combination: CombinationSpec): SpecOut
     let members = compileParams(combination.scTypes, r)
     ret SpecOut(with combination(scTypes = reprMembersOf(members.psSpecs)), members.psGlobals)
 
-  fun callable(function: SCallable): SpecOut
+  fun callable(function: CallableSpec): SpecOut
     let params = compileSpec(function.scParams2, r)
     ret match(compileSpecOpt(function.scResult, r))
       (result: SpecOut) => SpecOut(with function(scParams2 = params.soSpec, scResult = result.soSpec),
           concat(params.soGlobals, result.soGlobals))
       () => with params(soSpec = with function(scParams2 = params.soSpec, scResult = None))
 
-  fun array(field: SArrayField): SpecOut
+  fun array(field: ArrayFieldSpec): SpecOut
     let element = compileSpec(field.safElem, r)
     ret with element(soSpec = with field(safElem = element.soSpec))
 
   ret match(sp)
-    (:SBuiltin|SGeneric|SLazyStub) => SpecOut(sp, List())
-    (named: SNamed) => compileNamed(named, r)
-    (cls: SClass) => compileClass(cls, r)
-    (enumeration: SEnum) => compileEnum(enumeration, r)
-    (function: SCallable) => callable(function)
-    (combination: SCombination) => union(combination)
-    (tuple: STuple) => compileTuple(tuple, r)
-    (field: SArrayField) => array(field)
+    (:BuiltinSpec|GenericPlaceholderSpec|LazyStubSpec) => SpecOut(sp, List())
+    (named: NamedSpec) => compileNamed(named, r)
+    (cls: ClassSpec) => compileClass(cls, r)
+    (enumeration: EnumSpec) => compileEnum(enumeration, r)
+    (function: CallableSpec) => callable(function)
+    (combination: CombinationSpec) => union(combination)
+    (tuple: TupleSpec) => compileTuple(tuple, r)
+    (field: ArrayFieldSpec) => array(field)
 
-fun compileSpecOpt(sp: Spec|None, r: Resolver): SpecOut|None
+fun compileSpecOpt(sp: TypeSpec|None, r: Resolver): SpecOut|None
   ret match(sp)
-    (present: Spec) => compileSpec(present, r)
+    (present: TypeSpec) => compileSpec(present, r)
     () => None
 
 
 # ── the named type ──────────────────────────────────────────────────────────
 
 # The one resolution step: `Foo` becomes the class, enum or builtin it names,
-# or stays an SNamed for the next pass.
-fun compileNamed(named: SNamed, r: Resolver): SpecOut
+# or stays a NamedSpec for the next pass.
+fun compileNamed(named: NamedSpec, r: Resolver): SpecOut
   let unchanged = SpecOut(named, List())
 
   # The enum's canonical spec lives on the declaration. Type arguments
   # (Dict<Int,Str>) are carried into it so the generics pass can later redirect
   # the concrete instantiation.
-  fun withTypeArgs(canonical: Spec): SpecOut
+  fun withTypeArgs(canonical: TypeSpec): SpecOut
     if isEmpty(named.snParams)
       ret SpecOut(canonical, List())
     let args = compileParams(named.snParams, r)
     ret match(canonical)
-      (enumeration: SEnum) => SpecOut(with enumeration(seParams = args.psSpecs), args.psGlobals)
+      (enumeration: EnumSpec) => SpecOut(with enumeration(seParams = args.psSpecs), args.psGlobals)
       () => SpecOut(canonical, args.psGlobals)
 
-  fun resolvedTo(statement: PStmt): SpecOut
+  fun resolvedTo(statement: Statement): SpecOut
     ret match(statement)
       # An alias forwards only once its target is itself concrete; otherwise it
       # is still in flight and this name waits another pass.
-      (alias: PsTypealias) => isConcrete(alias.taType) ? SpecOut(alias.taType, List()) : unchanged
-      (cls: PsClass) => compileParams(named.snParams, r)
-          |> (args) => SpecOut(SClass(named.spLine, cls.cName, args.psSpecs), args.psGlobals)
+      (alias: TypeAliasStatement) => isConcrete(alias.taType) ? SpecOut(alias.taType, List()) : unchanged
+      (cls: ClassStatement) => compileParams(named.snParams, r)
+          |> (args) => SpecOut(ClassSpec(named.spLine, cls.cName, args.psSpecs), args.psGlobals)
       # Variants not laid out yet: wait.
-      (:PsEnum(eSpec = canonical: Spec)) => withTypeArgs(canonical)
+      (:EnumStatement(eSpec = canonical: TypeSpec)) => withTypeArgs(canonical)
       () => unchanged
 
   ret match(soleItem(findType(r, named.snName)))
@@ -104,20 +104,20 @@ fun compileNamed(named: SNamed, r: Resolver): SpecOut
 
 # A ClassSpec keeps resolving its own name: the parser writes the bare name,
 # and it must settle to the declaration's unique (hashed) one.
-fun compileClass(cls: SClass, r: Resolver): SpecOut
+fun compileClass(cls: ClassSpec, r: Resolver): SpecOut
   ret match(soleItem(findType(r, cls.scName)))
     (found: Found) => compileParams(cls.scParams, r)
         |> (args) => SpecOut(with cls(scName = found.fName, scParams = args.psSpecs), args.psGlobals)
     () => SpecOut(cls, List())
 
 # An enum's type ARGUMENTS keep compiling, exactly as a class's do (Python
-# EnumSpec._compile). A written `Box<A>` becomes an SEnum on the pass `Box`
+# EnumSpec._compile). A written `Box<A>` becomes an EnumSpec on the pass `Box`
 # resolves, its arguments compiled once then; one naming a type not settled
 # yet (an alias still resolving down its chain) must settle on a later pass, or
 # it latches as the raw name. The fields are not walked: they derive from the
 # declaration, and walking them here would recurse forever on a
 # self-referential enum.
-fun compileEnum(enumeration: SEnum, r: Resolver): SpecOut
+fun compileEnum(enumeration: EnumSpec, r: Resolver): SpecOut
   if isEmpty(enumeration.seParams)
     ret SpecOut(enumeration, List())
   let args = compileParams(enumeration.seParams, r)
@@ -128,21 +128,21 @@ fun compileEnum(enumeration: SEnum, r: Resolver): SpecOut
 
 # An entry's TYPE compiles here. Its DEFAULT is an ordinary expression, which
 # the expression pass compiles; until then it is carried through untouched.
-fun compileTuple(tuple: STuple, r: Resolver): SpecOut
-  fun entry(acc: (entries: List<SEntry>, globals: List<PStmt>),
-      unit: SEntry): (entries: List<SEntry>, globals: List<PStmt>)
+fun compileTuple(tuple: TupleSpec, r: Resolver): SpecOut
+  fun entry(acc: (entries: List<TupleEntrySpec>, globals: List<Statement>),
+      unit: TupleEntrySpec): (entries: List<TupleEntrySpec>, globals: List<Statement>)
     ret match(compileSpecOpt(unit.seType, r))
       (ty: SpecOut) => (entries = append(acc.entries, with unit(seType = ty.soSpec)),
           globals = concat(acc.globals, ty.soGlobals))
       () => (entries = append(acc.entries, with unit(seType = None)), globals = acc.globals)
 
-  let compiled = fold(tuple.stEntries, (entries = List<SEntry>(), globals = List<PStmt>()), entry)
+  let compiled = fold(tuple.stEntries, (entries = List<TupleEntrySpec>(), globals = List<Statement>()), entry)
   ret SpecOut(with tuple(stEntries = compiled.entries), compiled.globals)
 
 
 # ── lists of types ──────────────────────────────────────────────────────────
 
-fun compileParams(types: List<Spec>, r: Resolver): ParamsOut
+fun compileParams(types: List<TypeSpec>, r: Resolver): ParamsOut
   ret fold(types, ParamsOut(List(), List()),
       (out, ty) => compileSpec(ty, r)
           |> (one) => ParamsOut(append(out.psSpecs, one.soSpec), concat(out.psGlobals, one.soGlobals)))

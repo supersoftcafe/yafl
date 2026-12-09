@@ -7,9 +7,9 @@
 # forever (comparing metadata that never settles) or stops early (missing a
 # change that matters):
 #
-#   * every Spec ignores its line_ref: one type written twice is the same
+#   * every TypeSpec ignores its line_ref: one type written twice is the same
 #     type, wherever it was written;
-#   * an SEnum further ignores seParams (best-effort metadata) and would
+#   * an EnumSpec further ignores seParams (best-effort metadata) and would
 #     ignore all_fields/is_complex if we carried them;
 #   * expressions and statements DO compare their line refs (a node that
 #     moved is a different node), but ignore the derived caches: a name's
@@ -26,43 +26,43 @@ import Bootstrap::Resolve::Scopes
 
 # ── types ───────────────────────────────────────────────────────────────────
 
-fun eqSpecOpt(a: Spec|None, b: Spec|None)
+fun eqSpecOpt(a: TypeSpec|None, b: TypeSpec|None)
   ret match(a, b)
-    (x: Spec, y: Spec) => eqSpec(x, y)
+    (x: TypeSpec, y: TypeSpec) => eqSpec(x, y)
     (:None, :None) => true
     () => false
 
-fun eqSpec(a: Spec, b: Spec)
+fun eqSpec(a: TypeSpec, b: TypeSpec)
   ret match(a, b)
-    (x: SBuiltin, y: SBuiltin) => x.sbName == y.sbName
-    (x: SNamed, y: SNamed) => x.snName == y.snName && eqSpecs(x.snParams, y.snParams)
-    (x: SClass, y: SClass) => x.scName == y.scName && eqSpecs(x.scParams, y.scParams)
+    (x: BuiltinSpec, y: BuiltinSpec) => x.sbName == y.sbName
+    (x: NamedSpec, y: NamedSpec) => x.snName == y.snName && eqSpecs(x.snParams, y.snParams)
+    (x: ClassSpec, y: ClassSpec) => x.scName == y.scName && eqSpecs(x.scParams, y.scParams)
     # seParams ARE identity (identity vs state, user ruling): a complete
     # spec's identity is its name plus ALL its type arguments. The family
     # question (same root, params aside) is asked by NAME where it is meant
     # — never through equality.
-    (x: SEnum, y: SEnum) => x.seRoot == y.seRoot
+    (x: EnumSpec, y: EnumSpec) => x.seRoot == y.seRoot
         && eqStrs(x.seValidLeaves, y.seValidLeaves)
         && eqStrs(x.seAllLeaves, y.seAllLeaves)
         && eqSpecs(x.seParams, y.seParams)
         && eqStrs(x.sePath, y.sePath)
-    (x: SGeneric, y: SGeneric) => x.sgName == y.sgName && _eqBool(x.sgLinear, y.sgLinear)
-    (x: SCallable, y: SCallable) => eqSpec(x.scParams2, y.scParams2) && eqSpecOpt(x.scResult, y.scResult)
-    (x: SCombination, y: SCombination) => eqSpecs(x.scTypes, y.scTypes)
-    (x: STuple, y: STuple) => _eqEntries(x.stEntries, y.stEntries)
-    (x: SArrayField, y: SArrayField) => x.safLenField == y.safLenField && eqSpec(x.safElem, y.safElem)
-    (x: SLazyStub, y: SLazyStub) => eqSpecOpt(x.slsTarget, y.slsTarget)
+    (x: GenericPlaceholderSpec, y: GenericPlaceholderSpec) => x.sgName == y.sgName && _eqBool(x.sgLinear, y.sgLinear)
+    (x: CallableSpec, y: CallableSpec) => eqSpec(x.scParams2, y.scParams2) && eqSpecOpt(x.scResult, y.scResult)
+    (x: CombinationSpec, y: CombinationSpec) => eqSpecs(x.scTypes, y.scTypes)
+    (x: TupleSpec, y: TupleSpec) => _eqEntries(x.stEntries, y.stEntries)
+    (x: ArrayFieldSpec, y: ArrayFieldSpec) => x.safLenField == y.safLenField && eqSpec(x.safElem, y.safElem)
+    (x: LazyStubSpec, y: LazyStubSpec) => eqSpecOpt(x.slsTarget, y.slsTarget)
     () => false
 
-fun _eqEntry(a: SEntry, b: SEntry) =>
+fun _eqEntry(a: TupleEntrySpec, b: TupleEntrySpec) =>
     a.seName == b.seName && eqSpecOpt(a.seType, b.seType) && _eqExprOpt(a.seDefault, b.seDefault)
 
 
 # ── expressions ─────────────────────────────────────────────────────────────
 
-fun _eqExprOpt(a: PExpr|None, b: PExpr|None)
+fun _eqExprOpt(a: Expression|None, b: Expression|None)
   ret match(a, b)
-    (x: PExpr, y: PExpr) => _eqExpr(x, y)
+    (x: Expression, y: Expression) => _eqExpr(x, y)
     (:None, :None) => true
     () => false
 
@@ -72,87 +72,90 @@ fun _eqIndex(a: Int|None, b: Int|None): Bool
     (x: None, y: None) => true
     () => false
 
-fun _eqExpr(a: PExpr, b: PExpr)
+fun _eqExpr(a: Expression, b: Expression)
   ret match(a, b)
-    (x: PeInt, y: PeInt) => x.value == y.value && x.precision == y.precision && _eqLine(x.peLine, y.peLine)
-    (x: PeFloat, y: PeFloat) =>
+    (x: IntegerExpression, y: IntegerExpression) =>
+        x.value == y.value && x.precision == y.precision && _eqLine(x.peLine, y.peLine)
+    (x: FloatExpression, y: FloatExpression) =>
         x.floatText == y.floatText && x.fPrecision == y.fPrecision && _eqLine(x.peLine, y.peLine)
-    (x: PeBool, y: PeBool) => _eqBool(x.boolValue, y.boolValue) && _eqLine(x.peLine, y.peLine)
-    (x: PeStr, y: PeStr) => x.strValue == y.strValue && _eqLine(x.peLine, y.peLine)
-    (x: PeRegex, y: PeRegex) => x.pattern == y.pattern && _eqLine(x.peLine, y.peLine)
+    (x: BoolExpression, y: BoolExpression) => _eqBool(x.boolValue, y.boolValue) && _eqLine(x.peLine, y.peLine)
+    (x: StringExpression, y: StringExpression) => x.strValue == y.strValue && _eqLine(x.peLine, y.peLine)
+    (x: RegexExpression, y: RegexExpression) => x.pattern == y.pattern && _eqLine(x.peLine, y.peLine)
     # resolvedTraitScope is a derived cache — excluded, as in Python.
-    (x: PeName, y: PeName) =>
+    (x: NamedExpression, y: NamedExpression) =>
         x.refName == y.refName && eqSpecs(x.refTypeParams, y.refTypeParams) && _eqLine(x.peLine, y.peLine)
-    (x: PeDot, y: PeDot) => x.member == y.member
+    (x: DotExpression, y: DotExpression) => x.member == y.member
         && _eqExpr(x.base, y.base)
         && _eqLine(x.peLine, y.peLine)
         && _eqIndex(x.pedIndex, y.pedIndex)
     # pecOrigin is not identity (Python compare=False): a lowered call is the
     # same call whatever it was lowered from.
-    (x: PeCall, y: PeCall) =>
+    (x: CallExpression, y: CallExpression) =>
         _eqExpr(x.function, y.function) && _eqExpr(x.parameter, y.parameter) && _eqLine(x.peLine, y.peLine)
-    (x: PeTuple, y: PeTuple) => _eqTupEnts(x.exprs, y.exprs) && _eqLine(x.peLine, y.peLine)
-    (x: PeTernary, y: PeTernary) => _eqExpr(x.condition, y.condition)
+    (x: TupleExpression, y: TupleExpression) => _eqTupEnts(x.exprs, y.exprs) && _eqLine(x.peLine, y.peLine)
+    (x: TernaryExpression, y: TernaryExpression) => _eqExpr(x.condition, y.condition)
         && _eqExpr(x.trueResult, y.trueResult)
         && _eqExpr(x.falseResult, y.falseResult)
         && _eqLine(x.peLine, y.peLine)
-    (x: PeLambda, y: PeLambda) => eqStmt(x.lamParams, y.lamParams)
+    (x: LambdaExpression, y: LambdaExpression) => eqStmt(x.lamParams, y.lamParams)
         && _eqExpr(x.lamBody, y.lamBody)
         && _eqLine(x.peLine, y.peLine)
         && eqSpecOpt(x.lamRet, y.lamRet)
-    (x: PeBlock, y: PeBlock) => x.blockTag == y.blockTag
+    (x: BlockExpression, y: BlockExpression) => x.blockTag == y.blockTag
         && eqStmts(x.blockStmts, y.blockStmts)
         && _eqExpr(x.blockValue, y.blockValue)
         && _eqLine(x.peLine, y.peLine)
-    (x: PeMatch, y: PeMatch) => _eqExpr(x.subject, y.subject) && _eqArms(x.arms, y.arms) && _eqLine(x.peLine, y.peLine)
-    (x: PeBuiltinOp, y: PeBuiltinOp) => eqSpec(x.opType, y.opType)
+    (x: MatchExpression, y: MatchExpression) =>
+        _eqExpr(x.subject, y.subject) && _eqArms(x.arms, y.arms) && _eqLine(x.peLine, y.peLine)
+    (x: BuiltinOpExpression, y: BuiltinOpExpression) => eqSpec(x.opType, y.opType)
         && _eqExpr(x.opName, y.opName)
         && _eqExpr(x.opParams, y.opParams)
         && _eqLine(x.peLine, y.peLine)
-    (x: PePinSet, y: PePinSet) => _eqExpr(x.psSubject, y.psSubject)
+    (x: PinSetExpression, y: PinSetExpression) => _eqExpr(x.psSubject, y.psSubject)
         && _eqExpr(x.psTarget, y.psTarget)
         && _eqExpr(x.psValue, y.psValue)
         && _eqLine(x.peLine, y.peLine)
-    (x: PeNothing, y: PeNothing) => _eqLine(x.peLine, y.peLine)
-    (x: PeNewEnum, y: PeNewEnum) => x.rootName == y.rootName
+    (x: NothingExpression, y: NothingExpression) => _eqLine(x.peLine, y.peLine)
+    (x: NewEnumExpression, y: NewEnumExpression) => x.rootName == y.rootName
         && x.leafName == y.leafName
         && _eqFieldArgs(x.fieldArgs, y.fieldArgs)
         && eqSpecs(x.neTypeParams, y.neTypeParams)
         && _eqLine(x.peLine, y.peLine)
-    (x: PeNew, y: PeNew) =>
+    (x: NewExpression, y: NewExpression) =>
         eqSpec(x.newType, y.newType) && _eqExpr(x.newParam, y.newParam) && _eqLine(x.peLine, y.peLine)
-    (x: PeArrayRead, y: PeArrayRead) =>
+    (x: ArrayReadExpression, y: ArrayReadExpression) =>
         _eqExpr(x.arrObj, y.arrObj) && _eqExpr(x.arrIndex, y.arrIndex) && _eqLine(x.peLine, y.peLine)
-    (x: PeWith, y: PeWith) =>
+    (x: WithExpression, y: WithExpression) =>
         _eqExpr(x.withSubject, y.withSubject) && _eqExpr(x.withRepls, y.withRepls) && _eqLine(x.peLine, y.peLine)
-    (x: PeConvert, y: PeConvert) =>
+    (x: ConvertExpression, y: ConvertExpression) =>
         eqSpec(x.convTarget, y.convTarget) && _eqExpr(x.convInner, y.convInner) && _eqLine(x.peLine, y.peLine)
-    (x: PeCoalesce, y: PeCoalesce) =>
+    (x: CoalesceExpression, y: CoalesceExpression) =>
         _eqExpr(x.qqSubject, y.qqSubject) && _eqExpr(x.qqFallback, y.qqFallback) && _eqLine(x.peLine, y.peLine)
-    (x: PePipe, y: PePipe) =>
+    (x: PipeExpression, y: PipeExpression) =>
         _eqExpr(x.pipeSubject, y.pipeSubject) && _eqExpr(x.pipeStage, y.pipeStage) && _eqLine(x.peLine, y.peLine)
-    (x: PeInterp, y: PeInterp) => eqBy(x.interpParts, y.interpParts, _eqInterpPart) && _eqLine(x.peLine, y.peLine)
-    (x: PeLoop, y: PeLoop) =>
+    (x: InterpolatedStringExpression, y: InterpolatedStringExpression) =>
+        eqBy(x.interpParts, y.interpParts, _eqInterpPart) && _eqLine(x.peLine, y.peLine)
+    (x: LoopExpression, y: LoopExpression) =>
         _eqExpr(x.loopBody, y.loopBody) && _eqExprs(x.loopParams, y.loopParams) && _eqLine(x.peLine, y.peLine)
-    (x: PeRecur, y: PeRecur) =>
+    (x: RecurExpression, y: RecurExpression) =>
         x.recIndex == y.recIndex && _eqExprs(x.recArgs, y.recArgs) && _eqLine(x.peLine, y.peLine)
-    (x: PeLazy, y: PeLazy) => x.stubName == y.stubName
+    (x: LazyExpression, y: LazyExpression) => x.stubName == y.stubName
         && eqSpec(x.lzTarget, y.lzTarget)
         && _eqStrOpt(x.lzCaptured, y.lzCaptured)
         && _eqBool(x.lzStubOnly, y.lzStubOnly)
         && _eqLine(x.peLine, y.peLine)
     () => false
 
-fun _eqTupEnt(a: PTupEnt, b: PTupEnt)
+fun _eqTupEnt(a: TupleEntryExpression, b: TupleEntryExpression)
   ret a.tupName == b.tupName
       && _eqBool(a.tupSpread, b.tupSpread)
       && _eqExpr(a.tupValue, b.tupValue)
       && _eqLine(a.tupLine, b.tupLine)
 
-fun _eqInterpPart(a: PInterpPart, b: PInterpPart)
+fun _eqInterpPart(a: InterpolationPart, b: InterpolationPart)
   ret match(a, b)
-    (x: PipText, y: PipText) => x.ipText == y.ipText
-    (x: PipSlot, y: PipSlot) => _eqExpr(x.ipExpr, y.ipExpr)
+    (x: InterpolationText, y: InterpolationText) => x.ipText == y.ipText
+    (x: InterpolationSlot, y: InterpolationSlot) => _eqExpr(x.ipExpr, y.ipExpr)
         && _eqStrOpt(x.ipSpec, y.ipSpec)
         && x.ipText == y.ipText
         && _eqLine(x.ipLine, y.ipLine)
@@ -160,13 +163,13 @@ fun _eqInterpPart(a: PInterpPart, b: PInterpPart)
 
 # The pattern takes part at every depth (dataclass equality compares every
 # field of MatchArm, MatchPattern and MatchField).
-fun _eqArm(a: PArm, b: PArm)
+fun _eqArm(a: MatchArm, b: MatchArm)
   ret _eqPattern(a.armPattern, b.armPattern)
       && _eqExprOpt(a.armGuard, b.armGuard)
       && _eqExpr(a.armBody, b.armBody)
       && _eqLine(a.parmLine, b.parmLine)
 
-fun _eqPattern(a: PPattern, b: PPattern): Bool
+fun _eqPattern(a: MatchPattern, b: MatchPattern): Bool
   ret a.patName == b.patName
       && eqSpecOpt(a.patType, b.patType)
       && _eqValues(a.patValues, b.patValues)
@@ -175,28 +178,28 @@ fun _eqPattern(a: PPattern, b: PPattern): Bool
       && _eqExprOpt(a.patTest, b.patTest)
       && _eqLine(a.patLine, b.patLine)
 
-fun _eqField(a: PField, b: PField): Bool
+fun _eqField(a: MatchField, b: MatchField): Bool
   ret a.fieldName == b.fieldName
       && _eqPattern(a.fieldPattern, b.fieldPattern)
       && _eqExprOpt(a.fieldRead, b.fieldRead)
       && _eqLine(a.pfLine, b.pfLine)
 
-fun _eqValue(a: PValue, b: PValue)
+fun _eqValue(a: MatchValue, b: MatchValue)
   ret match(a, b)
-    (x: PvExpr, y: PvExpr) => _eqExpr(x.valueExpr, y.valueExpr)
-    (x: PvRange, y: PvRange) =>
+    (x: MatchValueExpression, y: MatchValueExpression) => _eqExpr(x.valueExpr, y.valueExpr)
+    (x: MatchRange, y: MatchRange) =>
         _eqExpr(x.rangeLo, y.rangeLo) && _eqExpr(x.rangeHi, y.rangeHi) && _eqLine(x.pvrLine, y.pvrLine)
     () => false
 
-fun _eqAttr(a: PAttr, b: PAttr) => a.attrName == b.attrName && _eqExprOpt(a.attrValue, b.attrValue)
+fun _eqAttr(a: Attribute, b: Attribute) => a.attrName == b.attrName && _eqExprOpt(a.attrValue, b.attrValue)
 
-fun _eqGen(a: PGen, b: PGen) =>
+fun _eqGen(a: GenericParameter, b: GenericParameter) =>
     a.genName == b.genName && _eqAttrs(a.genAttrs, b.genAttrs) && _eqLine(a.pgLine, b.pgLine)
 
 # `==` has no Bool instance in the stdlib, and YAFL derives nothing.
 fun _eqBool(a: Bool, b: Bool) => a ? b : !b
 
-fun _eqLine(a: PLine, b: PLine) =>
+fun _eqLine(a: LineRef, b: LineRef) =>
     a.plLine == b.plLine && a.plCol == b.plCol && a.plLen == b.plLen && a.plFile == b.plFile
 
 
@@ -204,9 +207,9 @@ fun _eqLine(a: PLine, b: PLine) =>
 # The `inferred` flags and the enum's cached root/spec are derived caches —
 # excluded here exactly as Python excludes them.
 
-fun eqStmt(a: PStmt, b: PStmt)
+fun eqStmt(a: Statement, b: Statement)
   ret match(a, b)
-    (x: PsFun, y: PsFun) => x.fName == y.fName
+    (x: FunctionStatement, y: FunctionStatement) => x.fName == y.fName
         && _eqAttrs(x.fAttrs, y.fAttrs)
         && _eqGens(x.fGens, y.fGens)
         && eqStmt(x.fParams, y.fParams)
@@ -218,7 +221,7 @@ fun eqStmt(a: PStmt, b: PStmt)
         # settle for the fixpoint to see it settle.
         && _eqBool(x.fNested, y.fNested)
         && _eqStmtsOpt(x.fImports, y.fImports)
-    (x: PsLet, y: PsLet) => x.lName == y.lName
+    (x: LetStatement, y: LetStatement) => x.lName == y.lName
         && x.lArrayLen == y.lArrayLen
         && _eqAttrs(x.lAttrs, y.lAttrs)
         && _eqGens(x.lGens, y.lGens)
@@ -227,13 +230,13 @@ fun eqStmt(a: PStmt, b: PStmt)
         && eqSpecs(x.lWheres, y.lWheres)
         && _eqLine(x.psLine, y.psLine)
         && _eqStmtsOpt(x.lImports, y.lImports)
-    (x: PsDestructure, y: PsDestructure) => x.dName == y.dName
+    (x: DestructureStatement, y: DestructureStatement) => x.dName == y.dName
         && _eqAttrs(x.dAttrs, y.dAttrs)
         && eqStmts(x.dTargets, y.dTargets)
         && eqSpecOpt(x.dType, y.dType)
         && _eqExprOpt(x.dDefault, y.dDefault)
         && _eqLine(x.psLine, y.psLine)
-    (x: PsClass, y: PsClass) => x.cName == y.cName
+    (x: ClassStatement, y: ClassStatement) => x.cName == y.cName
         && _eqBool(x.cIsInterface, y.cIsInterface)
         && _eqAttrs(x.cAttrs, y.cAttrs)
         && _eqGens(x.cGens, y.cGens)
@@ -249,7 +252,7 @@ fun eqStmt(a: PStmt, b: PStmt)
         && _eqSpecSetOpt(x.cAllParents, y.cAllParents)
         && _eqSlotsOpt(x.cAllSlots, y.cAllSlots)
         && _eqStmtsOpt(x.cImports, y.cImports)
-    (x: PsEnum, y: PsEnum) => x.eName == y.eName
+    (x: EnumStatement, y: EnumStatement) => x.eName == y.eName
         && _eqAttrs(x.eAttrs, y.eAttrs)
         && _eqGens(x.eGens, y.eGens)
         && eqStmt(x.eParams, y.eParams)
@@ -257,16 +260,16 @@ fun eqStmt(a: PStmt, b: PStmt)
         && _eqBool(x.eHasParams, y.eHasParams)
         && _eqLine(x.psLine, y.psLine)
         && _eqStmtsOpt(x.eImports, y.eImports)
-    (x: PsTypealias, y: PsTypealias) => x.taName == y.taName
+    (x: TypeAliasStatement, y: TypeAliasStatement) => x.taName == y.taName
         && _eqAttrs(x.taAttrs, y.taAttrs)
         && _eqGens(x.taGens, y.taGens)
         && eqSpec(x.taType, y.taType)
         && eqSpecs(x.taWheres, y.taWheres)
         && _eqLine(x.psLine, y.psLine)
         && _eqStmtsOpt(x.taImports, y.taImports)
-    (x: PsImport, y: PsImport) => x.importPath == y.importPath && _eqLine(x.psLine, y.psLine)
-    (x: PsNamespace, y: PsNamespace) => x.nsPath == y.nsPath && _eqLine(x.psLine, y.psLine)
-    (x: PsTraitInstance, y: PsTraitInstance) => x.tiName == y.tiName
+    (x: ImportStatement, y: ImportStatement) => x.importPath == y.importPath && _eqLine(x.psLine, y.psLine)
+    (x: NamespaceStatement, y: NamespaceStatement) => x.nsPath == y.nsPath && _eqLine(x.psLine, y.psLine)
+    (x: TraitInstanceStatement, y: TraitInstanceStatement) => x.tiName == y.tiName
         && _eqAttrs(x.tiAttrs, y.tiAttrs)
         && _eqBool(x.tiAmbient, y.tiAmbient)
         && _eqGens(x.tiGens, y.tiGens)
@@ -274,16 +277,17 @@ fun eqStmt(a: PStmt, b: PStmt)
         && eqSpecs(x.tiWheres, y.tiWheres)
         && eqStmts(x.tiMembers, y.tiMembers)
         && _eqLine(x.psLine, y.psLine)
-    (x: PsRet, y: PsRet) => x.retIndex == y.retIndex && _eqExpr(x.retValue, y.retValue) && _eqLine(x.psLine, y.psLine)
-    (x: PsIf, y: PsIf) => _eqExpr(x.ifCond, y.ifCond)
+    (x: ReturnStatement, y: ReturnStatement) =>
+        x.retIndex == y.retIndex && _eqExpr(x.retValue, y.retValue) && _eqLine(x.psLine, y.psLine)
+    (x: IfStatement, y: IfStatement) => _eqExpr(x.ifCond, y.ifCond)
         && eqStmts(x.ifTrue, y.ifTrue)
         && eqStmts(x.ifFalse, y.ifFalse)
         && _eqLine(x.psLine, y.psLine)
-    (x: PsElseIf, y: PsElseIf) =>
+    (x: ElseIfStatement, y: ElseIfStatement) =>
         _eqExpr(x.eiCond, y.eiCond) && eqStmts(x.eiStmts, y.eiStmts) && _eqLine(x.psLine, y.psLine)
-    (x: PsElse, y: PsElse) => eqStmts(x.elStmts, y.elStmts) && _eqLine(x.psLine, y.psLine)
-    (x: PsAction, y: PsAction) => _eqExpr(x.action, y.action) && _eqLine(x.psLine, y.psLine)
-    (x: PsFieldAssign, y: PsFieldAssign) =>
+    (x: ElseStatement, y: ElseStatement) => eqStmts(x.elStmts, y.elStmts) && _eqLine(x.psLine, y.psLine)
+    (x: ActionStatement, y: ActionStatement) => _eqExpr(x.action, y.action) && _eqLine(x.psLine, y.psLine)
+    (x: FieldAssignStatement, y: FieldAssignStatement) =>
         _eqExpr(x.faTarget, y.faTarget) && _eqExpr(x.faValue, y.faValue) && _eqLine(x.psLine, y.psLine)
     () => false
 
@@ -300,19 +304,19 @@ fun _eqStrOpt(a: String|None, b: String|None)
     () => false
 
 # Python's field_args dict equality: same keys in order AND equal value exprs.
-fun _eqFieldArgs(a: List<PFieldArg>, b: List<PFieldArg>) => eqBy(a, b,
+fun _eqFieldArgs(a: List<FieldArgument>, b: List<FieldArgument>) => eqBy(a, b,
     (x, y) => x.faName == y.faName && _eqExpr(x.faValue, y.faValue))
 
 fun eqStrs(a: List<String>, b: List<String>) => eqBy(a, b, (x, y) => x == y)
-fun eqSpecs(a: List<Spec>, b: List<Spec>) => eqBy(a, b, eqSpec)
-fun _eqEntries(a: List<SEntry>, b: List<SEntry>) => eqBy(a, b, _eqEntry)
-fun _eqExprs(a: List<PExpr>, b: List<PExpr>) => eqBy(a, b, _eqExpr)
-fun eqStmts(a: List<PStmt>, b: List<PStmt>) => eqBy(a, b, eqStmt)
-fun _eqTupEnts(a: List<PTupEnt>, b: List<PTupEnt>) => eqBy(a, b, _eqTupEnt)
-fun _eqArms(a: List<PArm>, b: List<PArm>) => eqBy(a, b, _eqArm)
-fun _eqValues(a: List<PValue>, b: List<PValue>) => eqBy(a, b, _eqValue)
-fun _eqAttrs(a: List<PAttr>, b: List<PAttr>) => eqBy(a, b, _eqAttr)
-fun _eqGens(a: List<PGen>, b: List<PGen>) => eqBy(a, b, _eqGen)
+fun eqSpecs(a: List<TypeSpec>, b: List<TypeSpec>) => eqBy(a, b, eqSpec)
+fun _eqEntries(a: List<TupleEntrySpec>, b: List<TupleEntrySpec>) => eqBy(a, b, _eqEntry)
+fun _eqExprs(a: List<Expression>, b: List<Expression>) => eqBy(a, b, _eqExpr)
+fun eqStmts(a: List<Statement>, b: List<Statement>) => eqBy(a, b, eqStmt)
+fun _eqTupEnts(a: List<TupleEntryExpression>, b: List<TupleEntryExpression>) => eqBy(a, b, _eqTupEnt)
+fun _eqArms(a: List<MatchArm>, b: List<MatchArm>) => eqBy(a, b, _eqArm)
+fun _eqValues(a: List<MatchValue>, b: List<MatchValue>) => eqBy(a, b, _eqValue)
+fun _eqAttrs(a: List<Attribute>, b: List<Attribute>) => eqBy(a, b, _eqAttr)
+fun _eqGens(a: List<GenericParameter>, b: List<GenericParameter>) => eqBy(a, b, _eqGen)
 
 
 # ── set-wise comparisons ─────────────────────────────────────────────────────
@@ -320,14 +324,14 @@ fun _eqGens(a: List<PGen>, b: List<PGen>) => eqBy(a, b, _eqGen)
 # membership, order-free — frozenset equality written directly, with no
 # size guard (the no-length ruling; lengths are never calculated).
 
-fun _eqSpecSetOpt(a: List<Spec>|None, b: List<Spec>|None)
+fun _eqSpecSetOpt(a: List<TypeSpec>|None, b: List<TypeSpec>|None)
   ret match(a, b)
-    (x: List<Spec>, y: List<Spec>) => _eqSpecSet(x, y)
+    (x: List<TypeSpec>, y: List<TypeSpec>) => _eqSpecSet(x, y)
     (:None, :None) => true
     () => false
 
-fun _eqSpecSet(a: List<Spec>, b: List<Spec>) => _specsSubset(a, b) && _specsSubset(b, a)
-fun _specsSubset(xs: List<Spec>, ys: List<Spec>) => all(xs, (x) => containsSpec(ys, x))
+fun _eqSpecSet(a: List<TypeSpec>, b: List<TypeSpec>) => _specsSubset(a, b) && _specsSubset(b, a)
+fun _specsSubset(xs: List<TypeSpec>, ys: List<TypeSpec>) => all(xs, (x) => containsSpec(ys, x))
 fun _eqStrSet(a: List<String>, b: List<String>) => _strsSubset(a, b) && _strsSubset(b, a)
 fun _strsSubset(xs: List<String>, ys: List<String>) => all(xs, (x) => contains(ys, x))
 
@@ -344,8 +348,8 @@ fun _eqSlots(a: List<Slot>, b: List<Slot>) => eqBy(a, b, _eqSlot)
 fun _eqSlot(a: Slot, b: Slot) =>
     a.slotName == b.slotName && eqSpecOpt(a.slotType, b.slotType) && _eqStrSet(a.slotProvides, b.slotProvides)
 
-fun _eqStmtsOpt(a: List<PStmt>|None, b: List<PStmt>|None)
+fun _eqStmtsOpt(a: List<Statement>|None, b: List<Statement>|None)
   ret match(a, b)
-    (x: List<PStmt>, y: List<PStmt>) => eqStmts(x, y)
+    (x: List<Statement>, y: List<Statement>) => eqStmts(x, y)
     (:None, :None) => true
     () => false

@@ -10,13 +10,13 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 
-fun fixGlobalIntegers(statements: List<PStmt>): List<PStmt>
-  fun unchanged(acc: Set<Int>, _statement: PStmt): Set<Int>
+fun fixGlobalIntegers(statements: List<Statement>): List<Statement>
+  fun unchanged(acc: Set<Int>, _statement: Statement): Set<Int>
     ret acc
 
-  fun found(acc: Set<Int>, expression: PExpr): Set<Int>
+  fun found(acc: Set<Int>, expression: Expression): Set<Int>
     ret match(expression)
-      (literal: PeInt) if literal.precision == 0 => add(acc, literal.value)
+      (literal: IntegerExpression) if literal.precision == 0 => add(acc, literal.value)
       () => acc
 
   # Sorted before numbering: the names are value-derived and never collide,
@@ -27,22 +27,22 @@ fun fixGlobalIntegers(statements: List<PStmt>): List<PStmt>
   fun named(value: Int): String
     ret value < 0 ? $"$integers::integer@n{0 - value}" : $"$integers::integer@p{value}"
 
-  fun lineOf(index: Int): PLine
+  fun lineOf(index: Int): LineRef
     ret syntheticLine("$integers", index + 1, 1)
 
-  fun created(value: Int, index: Int): PStmt
+  fun created(value: Int, index: Int): Statement
     let line = lineOf(index)
-    ret PsLet(line, named(value), List(), List(), SBuiltin(line, "bigint"), PeInt(line, value, 0), "", List(),
-        inventedAt(line), false, List<PStmt>())
+    ret LetStatement(line, named(value), List(), List(), BuiltinSpec(line, "bigint"), IntegerExpression(line, value, 0),
+        "", List(), inventedAt(line), false, List<Statement>())
 
-  fun replaced(expression: PExpr): PExpr|None
+  fun replaced(expression: Expression): Expression|None
     ret match(expression)
-      (literal: PeInt) if literal.precision == 0 => PeName(lineOf(get(indices, literal.value) ?? 0),
-          named(literal.value), List(), None)
+      (literal: IntegerExpression) if literal.precision == 0 => NamedExpression(lineOf(get(indices, literal.value)
+          ?? 0), named(literal.value), List(), None)
       () => None
 
   if isEmpty(values)
     ret statements
-  let globals = fold(values, (globals = List<PStmt>(), index = 0),
+  let globals = fold(values, (globals = List<Statement>(), index = 0),
       (acc, value) => (globals = append(acc.globals, created(value, acc.index)), index = acc.index + 1)).globals
   ret concat(globals, rewriteStatements(statements, onExpressions(replaced)))

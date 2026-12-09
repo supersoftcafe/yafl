@@ -125,8 +125,8 @@ enum RScope
 # instance whose interface pattern produced this candidate — the use site may
 # bind them (the generic-function-candidate rule); empty for every other
 # provenance (Resolved.instance_params in Python).
-class [final] Found(fName: String, fStmt: PStmt, fScope: RScope, fTraitScope: Spec|None = None,
-    fOwner: PStmt|None = None, fInstanceParams: List<String>|None = None)
+class [final] Found(fName: String, fStmt: Statement, fScope: RScope, fTraitScope: TypeSpec|None = None,
+    fOwner: Statement|None = None, fInstanceParams: List<String>|None = None)
 
 class [final] Findings(bItems: List<Found>, bComplete: Bool)
 # A complete search that found nothing. Shared: the query path must not
@@ -148,23 +148,23 @@ fun soleItem(findings: Findings): Found|None
 
 # The enum declaration `root` names, or None when it does not name exactly one
 # enum.
-fun findEnum(r: Resolver, root: String): PsEnum|None
+fun findEnum(r: Resolver, root: String): EnumStatement|None
   ret match(soleItem(findType(r, root)))
-    (:Found(fStmt = enumeration: PsEnum)) => enumeration
+    (:Found(fStmt = enumeration: EnumStatement)) => enumeration
     () => None
 
-fun stmtName(statement: PStmt): String
+fun stmtName(statement: Statement): String
   ret match(statement)
-    (function: PsFun) => function.fName
-    (binding: PsLet) => binding.lName
-    (cls: PsClass) => cls.cName
-    (enumeration: PsEnum) => enumeration.eName
-    (alias: PsTypealias) => alias.taName
-    (declared: PsTraitInstance) => declared.tiName
-    (destructure: PsDestructure) => destructure.dName
+    (function: FunctionStatement) => function.fName
+    (binding: LetStatement) => binding.lName
+    (cls: ClassStatement) => cls.cName
+    (enumeration: EnumStatement) => enumeration.eName
+    (alias: TypeAliasStatement) => alias.taName
+    (declared: TraitInstanceStatement) => declared.tiName
+    (destructure: DestructureStatement) => destructure.dName
     () => ""
 
-fun hasAttr(attrs: List<PAttr>, name: String): Bool
+fun hasAttr(attrs: List<Attribute>, name: String): Bool
   ret any(attrs, (attr) => attr.attrName == name)
 
 
@@ -178,7 +178,7 @@ fun hasAttr(attrs: List<PAttr>, name: String): Bool
 # any witness is still unresolved, PRECOMPUTED once per pass here. Rebuilding
 # witness lookups per QUERY made resolution cost scale with the instance
 # count (self-compile 18→47 min before this memo).
-class [final] AmbEntry(amNs: List<String>, amSpec: Spec, amOwn: List<String>)
+class [final] AmbEntry(amNs: List<String>, amSpec: TypeSpec, amOwn: List<String>)
 # stTypesIdx/stDataIdx: the root's find answers PREBUILT once per index build
 # (Python Statements._types_index/_data_index) — the same bucket walk
 # globalFindings did per query, paid once instead of ~176M times per
@@ -195,42 +195,44 @@ class [final] AmbEntry(amNs: List<String>, amSpec: Spec, amOwn: List<String>)
 # Python ClassStatement.member_index() ("the by-name index is a dict hit",
 # base.py). Keys follow namePrefixes, so nameMatches semantics are a bucket
 # hit, exactly like the global index.
-class [final] MemberIdx(miClass: PsClass, miByKey: Dict<String, List<PStmt>>)
+class [final] MemberIdx(miClass: ClassStatement, miByKey: Dict<String, List<Statement>>)
 
-class [final] Statements(stOrdered: List<PStmt>, stIndex: Dict<String, List<PStmt>>, stTraits: List<PStmt>,
-    stInstances: List<PStmt>, stAmbient: List<AmbEntry>, stAmbientBlocked: Bool, stTypesIdx: Dict<String, Findings>,
+class [final] Statements(stOrdered: List<Statement>, stIndex: Dict<String, List<Statement>>, stTraits: List<Statement>,
+    stInstances: List<Statement>, stAmbient: List<AmbEntry>, stAmbientBlocked: Bool, stTypesIdx: Dict<String, Findings>,
     stDataIdx: Dict<String, Findings>, stBareTypes: Dict<String, Dict<String, Findings>>,
     stBareData: Dict<String, Dict<String, Findings>>, stMembers: Dict<String, MemberIdx>)
 
-fun buildStatements(statements: List<PStmt>): Statements
+fun buildStatements(statements: List<Statement>): Statements
   ret buildStatements(statements, None)
 
 # A layer's index (#136): everything is this layer's own, except the ambient
 # patterns, which continue the base's: the deduplicated list one index over the
 # combined statements would hold.
-fun buildStatements(statements: List<PStmt>, base: RRoot|None): Statements
-  fun addKeys(index: Dict<String, List<PStmt>>, names: List<String>, statement: PStmt): Dict<String, List<PStmt>>
+fun buildStatements(statements: List<Statement>, base: RRoot|None): Statements
+  fun addKeys(index: Dict<String, List<Statement>>, names: List<String>,
+      statement: Statement): Dict<String, List<Statement>>
     # Declaration order within a bucket: it is the candidate order overload
     # resolution and the "Candidates:" message both see.
-    ret fold(names, index, (acc, key) => put(acc, key, append(get(acc, key) ?? List<PStmt>(), statement)))
+    ret fold(names, index, (acc, key) => put(acc, key, append(get(acc, key) ?? List<Statement>(), statement)))
 
-  fun addPrefixes(acc: Statements, name: String, statement: PStmt): Statements
+  fun addPrefixes(acc: Statements, name: String, statement: Statement): Statements
     ret with acc(stIndex = addKeys(acc.stIndex, _namePrefixes(name), statement))
 
   # Enum VARIANTS are indexed too (a variant name resolves) but are not part of
   # iteration.
-  fun variants(acc: Statements, statements: List<PStmt>): Statements
+  fun variants(acc: Statements, statements: List<Statement>): Statements
     ret fold(statements, acc, _indexVariant)
 
   # `[trait]` lets and instances are precomputed.
-  fun classified(acc: Statements, statement: PStmt): Statements
+  fun classified(acc: Statements, statement: Statement): Statements
     ret match(statement)
-      (enumeration: PsEnum) => _indexVariants(acc, enumeration.eVariants)
-      (binding: PsLet) => hasAttr(binding.lAttrs, "trait") ? with acc(stTraits = append(acc.stTraits, statement)) : acc
-      (:PsTraitInstance) => with acc(stInstances = append(acc.stInstances, statement))
+      (enumeration: EnumStatement) => _indexVariants(acc, enumeration.eVariants)
+      (binding: LetStatement) =>
+          hasAttr(binding.lAttrs, "trait") ? with acc(stTraits = append(acc.stTraits, statement)) : acc
+      (:TraitInstanceStatement) => with acc(stInstances = append(acc.stInstances, statement))
       () => acc
 
-  fun indexed(acc: Statements, statement: PStmt): Statements
+  fun indexed(acc: Statements, statement: Statement): Statements
     let name = stmtName(statement)
     if name == ""
       ret acc # imports and namespaces carry no name
@@ -238,9 +240,9 @@ fun buildStatements(statements: List<PStmt>, base: RRoot|None): Statements
 
   # member_index: ctor params (flattened to leaf lets) PLUS body statements, in
   # declaration order.
-  fun memberIndex(acc: Dict<String, MemberIdx>, statement: PStmt): Dict<String, MemberIdx>
+  fun memberIndex(acc: Dict<String, MemberIdx>, statement: Statement): Dict<String, MemberIdx>
     ret match(statement)
-      (cls: PsClass) => fold(concat(flattenParams(cls.cParams), cls.cMembers), Dict<String, List<PStmt>>(),
+      (cls: ClassStatement) => fold(concat(flattenParams(cls.cParams), cls.cMembers), Dict<String, List<Statement>>(),
           (keys, member) => stmtName(member) == "" ? keys : addKeys(keys, _namePrefixes(stmtName(member)), member))
           |> (byKey) => put(acc, cls.cName, MemberIdx(cls, byKey))
       () => acc
@@ -257,29 +259,30 @@ fun buildStatements(statements: List<PStmt>, base: RRoot|None): Statements
           stBareData = _bareView(names, data),
           stMembers = fold(walked.stOrdered, Dict<String, MemberIdx>(), memberIndex))
 
-fun _indexVariants(acc: Statements, variants: List<PStmt>): Statements
+fun _indexVariants(acc: Statements, variants: List<Statement>): Statements
   ret fold(variants, acc, _indexVariant)
 
-fun _indexVariant(acc: Statements, variant: PStmt): Statements
+fun _indexVariant(acc: Statements, variant: Statement): Statements
   ret match(variant)
-    (enumeration: PsEnum) => _indexVariants(with acc(stIndex = fold(_namePrefixes(enumeration.eName), acc.stIndex,
-        (index, key) => put(index, key, append(get(index, key) ?? List<PStmt>(), variant)))), enumeration.eVariants)
+    (enumeration: EnumStatement) => _indexVariants(with acc(stIndex = fold(_namePrefixes(enumeration.eName),
+        acc.stIndex, (index, key) => put(index, key, append(get(index, key) ?? List<Statement>(), variant)))),
+        enumeration.eVariants)
     () => acc
 
 # Per key, every indexed statement under it, split by whether it declares a
 # TYPE (class, interface, enum, typealias) or DATA (fun, let).
-fun _kindIndex(names: List<String>, index: Dict<String, List<PStmt>>, wantType: Bool): Dict<String, Findings>
+fun _kindIndex(names: List<String>, index: Dict<String, List<Statement>>, wantType: Bool): Dict<String, Findings>
   # A trait `instance` is INDEXED (so its name is reachable) but is neither a
   # type nor data. Python's TraitInstanceStatement extends NamedStatement, not
   # DataStatement or TypeStatement, and find_data and find_type filter on those.
-  fun wanted(statement: PStmt): Bool
+  fun wanted(statement: Statement): Bool
     ret match(statement)
-      (:PsTraitInstance) => false
-      (:PsClass|PsEnum|PsTypealias) => wantType
+      (:TraitInstanceStatement) => false
+      (:ClassStatement|EnumStatement|TypeAliasStatement) => wantType
       () => !wantType
 
   fun add(acc: Dict<String, Findings>, key: String): Dict<String, Findings>
-    let found = fold(get(index, key) ?? List<PStmt>(), List<Found>(),
+    let found = fold(get(index, key) ?? List<Statement>(), List<Found>(),
         (founds, statement) =>
             wanted(statement) ? append(founds, Found(stmtName(statement), statement, ScGlobal())) : founds)
     ret isEmpty(found) ? acc : put(acc, key, Findings(found, true))
@@ -306,18 +309,18 @@ class [final] AmbBuilt(abEntries: List<AmbEntry>, abBlocked: Bool)
 fun _withAmbient(below: RRoot|None, indexed: Statements): Statements
   # First-class instances carry the pattern DIRECTLY: no witness lookup, no
   # parent substitution (TraitInstanceStatement, __build_ambient_patterns).
-  fun pattern(built: AmbBuilt, declared: PsTraitInstance): AmbBuilt
+  fun pattern(built: AmbBuilt, declared: TraitInstanceStatement): AmbBuilt
     ret match(declared.tiPattern)
-      (:SNamed) => with built(abBlocked = true)
-      (cls: SClass) => anyNamed(cls.scParams) ? with built(abBlocked = true)
+      (:NamedSpec) => with built(abBlocked = true)
+      (cls: ClassSpec) => anyNamed(cls.scParams) ? with built(abBlocked = true)
           : with built(abEntries = append(built.abEntries,
               AmbEntry(listOf<String>(namespacePart(declared.tiName)), declared.tiPattern,
                   genNames(declared.tiGens, List()))))
       () => built
 
-  fun step(built: AmbBuilt, statement: PStmt): AmbBuilt
+  fun step(built: AmbBuilt, statement: Statement): AmbBuilt
     ret match(statement)
-      (declared: PsTraitInstance) => declared.tiAmbient ? pattern(built, declared) : built
+      (declared: TraitInstanceStatement) => declared.tiAmbient ? pattern(built, declared) : built
       () => built
 
   # (spec, own) dedupe, once per pass: two identical instances collapse to ONE
@@ -349,8 +352,8 @@ fun _mergeNames(names: List<String>, more: List<String>): List<String>
   let walked = fold(more, (out = names, seen = Set(names)), step)
   ret walked.out
 
-fun lookup(index: Statements, query: String): List<PStmt>
-  ret get(index.stIndex, query) ?? List<PStmt>()
+fun lookup(index: Statements, query: String): List<Statement>
+  ret get(index.stIndex, query) ?? List<Statement>()
 
 
 # ── the resolver chain ──────────────────────────────────────────────────────
@@ -385,7 +388,7 @@ enum Resolver
   # a lazy value, so a pass that never compiles an enum never computes it.
   enum RRoot(rrComplex: (:String): Bool, rrDerivesEq: (:String): Bool, rrStmts: Statements,
       rrDiscriminators: Dict<String, Int>|None = None, rrOptLevel: Int = 0,
-      rrEnumFields: Dict<String, List<SField>>|None = None, rrBoxedLeaves: Set<String>|None = None,
+      rrEnumFields: Dict<String, List<EnumFieldSpec>>|None = None, rrBoxedLeaves: Set<String>|None = None,
       rrMerged: Dict<String, MergedOut>|None = None, rrBase: RRoot|None = None)
 
   # A layer over a parent resolver (Python DelegatingResolver): what a layer
@@ -395,7 +398,7 @@ enum Resolver
     # A declaration's generic params, and the `where` constraints it states
     # over them: inside the declaration — its signature as much as its body —
     # a use may assume they hold.
-    enum RTypes(rtNames: List<Found>, rtWheres: List<Spec>)
+    enum RTypes(rtNames: List<Found>, rtWheres: List<TypeSpec>)
     # In-scope NAMESPACES (the imports, plus the statement's own): an unqualified
     # name is ALSO looked up under each of them, which is how `print` finds
     # `System::print@hash`. Only a name that is neither qualified nor already
@@ -409,12 +412,12 @@ enum Resolver
     # rtEntries/rtBlocked: the DEDUPLICATED trait-search entries (where-clause
     # specs + ambient patterns), built ONCE at traitScope construction — per
     # QUERY construction paid an O(entries²) structural dedupe on every name.
-    enum RTraits(rtWheres: List<Spec>, rtEntries: List<TraitEntry>, rtBlocked: Bool)
+    enum RTraits(rtWheres: List<TypeSpec>, rtEntries: List<TraitEntry>, rtBlocked: Bool)
     # A class BODY's scope (ClassStatement.__find_locals): the class's own
     # members — fields and methods, MEMBER-scoped — plus `this`, SHADOWING the
     # enclosing scope like any local layer. No trait data here: each method
     # establishes its own in its body resolver.
-    enum RClassBody(rcbClass: PsClass)
+    enum RClassBody(rcbClass: ClassStatement)
     # GENERATE-only: carries the innermost in-progress [tail] loop's or
     # BlockExpression's (immutable) frame — ResolverLoop/ResolverBlock in Python.
     # `rgFrame` is a GenFrame (defined in generate_expr.yafl); read via
@@ -445,12 +448,12 @@ fun findData(r: Resolver, query: String): Findings
 
 # A root over no statements: Python's `ResolverRoot([])`, the scope every
 # scope-free walk starts from.
-let emptyResolver: Resolver = RRoot((root) => false, (name) => false, buildStatements(List<PStmt>()))
+let emptyResolver: Resolver = RRoot((root) => false, (name) => false, buildStatements(List<Statement>()))
 
 # The root resolver, carrying the DERIVED is_complex and derived-equality
 # queries: each analysis computes once per resolver from its own statements,
 # the same lifetime as every per-pass cache. Python's ResolverRoot.
-fun rootResolver(statements: List<PStmt>): RRoot
+fun rootResolver(statements: List<Statement>): RRoot
   ret rootResolver(statements, None)
 
 # A root on a BASE root (#136; Python ResolverRoot(statements, base)): the
@@ -458,12 +461,12 @@ fun rootResolver(statements: List<PStmt>): RRoot
 # tables hold this layer's own and fall back to the base; the whole-program
 # analyses (breakers, derived equality) read every layer's statements, the
 # program a single root would see.
-fun rootResolver(statements: List<PStmt>, base: RRoot|None): RRoot
+fun rootResolver(statements: List<Statement>, base: RRoot|None): RRoot
   # Every root enum's derived fields, once per pass (the stAmbient pattern:
   # resolver-path readers asked ~938k times per self-compile otherwise).
-  fun enumFields(acc: Dict<String, List<SField>>, statement: PStmt): Dict<String, List<SField>>
+  fun enumFields(acc: Dict<String, List<EnumFieldSpec>>, statement: Statement): Dict<String, List<EnumFieldSpec>>
     ret match(statement)
-      (enumeration: PsEnum) if efIsRoot(enumeration) => put(acc, enumeration.eName, deriveAllFields(enumeration))
+      (enumeration: EnumStatement) if efIsRoot(enumeration) => put(acc, enumeration.eName, deriveAllFields(enumeration))
       () => acc
 
   let indexed = buildStatements(statements, base)
@@ -474,7 +477,7 @@ fun rootResolver(statements: List<PStmt>, base: RRoot|None): RRoot
   let breakers = computeBreakers(program)
   let derivable = derivableEnums(program, plain)
   ret RRoot((root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
-      fold(statements, Dict<String, List<SField>>(), enumFields), None, mergedMembersTable(indexed, base), base)
+      fold(statements, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(indexed, base), base)
 
 fun findType(r: Resolver, query: String): Findings
   ret match(r)
@@ -580,24 +583,24 @@ fun [tail] memberIdxHook(r: Resolver, className: String): MemberIdx|None
 
 # get_trait_instances: pre-lowering first-class instances (constraint discharge
 # and droppability read these before lower_instances runs).
-fun [tail] traitInstanceStmts(r: Resolver): List<PStmt>
+fun [tail] traitInstanceStmts(r: Resolver): List<Statement>
   ret match(r)
     (root: RRoot) => _inEveryLayer(root, (statements) => statements.stInstances)
     (layer: RLayer) => traitInstanceStmts(layer.rlParent)
 
 # get_traits: every `[trait]` let in the statement set (precomputed by the
 # index), with no scope filter, exactly like Python's root.
-fun [tail] traitLets(r: Resolver): List<PStmt>
+fun [tail] traitLets(r: Resolver): List<Statement>
   ret match(r)
     (root: RRoot) => _inEveryLayer(root, (statements) => statements.stTraits)
     (layer: RLayer) => traitLets(layer.rlParent)
 
 # Every layer's statements, the base's first: the program a single root over the
 # whole would hold (Python ResolverRoot.all_statements).
-fun _allStatements(root: RRoot): List<PStmt>
+fun _allStatements(root: RRoot): List<Statement>
   ret _inEveryLayer(root, (statements) => statements.stOrdered)
 
-fun _inEveryLayer(root: RRoot, pick: (:Statements): List<PStmt>): List<PStmt>
+fun _inEveryLayer(root: RRoot, pick: (:Statements): List<Statement>): List<Statement>
   ret match(root.rrBase)
     (base: RRoot) => concat(_inEveryLayer(base, pick), pick(root.rrStmts))
     () => pick(root.rrStmts)
@@ -654,30 +657,30 @@ fun [tail] _ambientIn(r: Resolver, namespaces: List<String>): AmbEntries
 # The per-pass derived-enum-fields table, carried on RRoot (rootResolver
 # supplies it). A root built without one answers None and readers derive per
 # query; a table MISS is a pruned root, whose fields are empty either way.
-fun [tail] enumFieldsHook(r: Resolver, name: String): List<SField>|None
+fun [tail] enumFieldsHook(r: Resolver, name: String): List<EnumFieldSpec>|None
   # A miss in this layer's table is the base's enum, or a pruned root.
-  fun below(base: RRoot|None): List<SField>
+  fun below(base: RRoot|None): List<EnumFieldSpec>
     ret match(base)
       (root: RRoot) => enumFieldsHook(root, name) ?? List()
       () => List()
 
   ret match(r)
     (root: RRoot) => match(root.rrEnumFields)
-      (fields: Dict<String, List<SField>>) => get(fields, name) ?? below(root.rrBase)
+      (fields: Dict<String, List<EnumFieldSpec>>) => get(fields, name) ?? below(root.rrBase)
       () => None
     (layer: RLayer) => enumFieldsHook(layer.rlParent, name)
 
 # get_where_clauses: the `where` constraints in scope, every enclosing
 # declaration's: what a use inside it may assume holds.
-fun whereClauses(r: Resolver): List<Spec>
+fun whereClauses(r: Resolver): List<TypeSpec>
   ret match(r)
-    (:RRoot) => List<Spec>()
+    (:RRoot) => List<TypeSpec>()
     (types: RTypes) => concat(types.rtWheres, whereClauses(types.rlParent))
     (layer: RLayer) => whereClauses(layer.rlParent)
 
-class [final] MergedEntry(meStmt: PStmt, meOwner: PsClass, mePattern: Spec|None)
+class [final] MergedEntry(meStmt: Statement, meOwner: ClassStatement, mePattern: TypeSpec|None)
 class [final] MergedRow(mrEntries: List<MergedEntry>, mrComplete: Bool)
-class [final] MergedTable(mtRows: Dict<String, MergedRow>, mtAbsentInc: Bool, mtGens: List<PGen>)
+class [final] MergedTable(mtRows: Dict<String, MergedRow>, mtAbsentInc: Bool, mtGens: List<GenericParameter>)
 
 enum MergedOut
   enum MTable(mtoTable: MergedTable)
@@ -730,15 +733,15 @@ fun _buildTable(name: String, index: MemberIdx, source: _MergeSource, visiting: 
   let rows = merged.broken ? fold(sort(keys(merged.rows)), merged.rows, incomplete) : merged.rows
   ret put(merged.tables, name, MTable(MergedTable(rows, merged.absentIncomplete || merged.broken, index.miClass.cGens)))
 
-fun _mergeParent(state: _Merging, parent: Spec, index: MemberIdx, source: _MergeSource,
+fun _mergeParent(state: _Merging, parent: TypeSpec, index: MemberIdx, source: _MergeSource,
     visiting: List<String>): _Merging
   ret match(parent)
-    (:SNamed) => with state(broken = true)
-    (cls: SClass) =>
+    (:NamedSpec) => with state(broken = true)
+    (cls: ClassSpec) =>
         anyNamed(cls.scParams) ? with state(broken = true) : _mergeResolvedParent(state, cls, index, source, visiting)
     () => state # unreachable: implements entries are class or named
 
-fun _mergeResolvedParent(state: _Merging, parent: SClass, index: MemberIdx, source: _MergeSource,
+fun _mergeResolvedParent(state: _Merging, parent: ClassSpec, index: MemberIdx, source: _MergeSource,
     visiting: List<String>): _Merging
   let tables = _ensureTable(parent.scName, source, visiting, state.tables)
 
@@ -749,7 +752,7 @@ fun _mergeResolvedParent(state: _Merging, parent: SClass, index: MemberIdx, sour
 
     fun composed(entry: MergedEntry): MergedEntry
       let pattern = match(entry.mePattern)
-        (sp: Spec) => substitute(sp, mapping)
+        (sp: TypeSpec) => substitute(sp, mapping)
         () => parent
       ret with entry(mePattern = pattern)
 

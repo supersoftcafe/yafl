@@ -15,32 +15,34 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 
 # The statements with every instance lowered, and whether there was one.
-fun lowerTraitInstances(statements: List<PStmt>): (statements: List<PStmt>, changed: Bool)
+fun lowerTraitInstances(statements: List<Statement>): (statements: List<Statement>, changed: Bool)
   # The witness CLASS holds the members and implements the pattern under the
   # instance's `where` clause; the `[trait]` record let (`ambient` when opted
   # in) is declared as the witness over the instance's own parameters. Names
   # are line-derived: nothing a user can write, stable across runs.
-  fun lowered(declared: PsTraitInstance): List<PStmt>
+  fun lowered(declared: TraitInstanceStatement): List<Statement>
     let line = declared.psLine
     let tag = hash6(line.plFile, line.plLine, line.plCol)
     let owner = namespacePart(declared.tiName)
     let prefix = owner == "" ? "" : $"{owner}::"
     let witnessName = $"_Instance${tag}"
-    let witness = PsClass(line, $"{prefix}{witnessName}@{tag}", List(), declared.tiGens, funParamsStmt(List(), line),
-        listOf(declared.tiPattern), declared.tiWheres, declared.tiMembers, false, inventedAt(line), None, None,
+    let witness = ClassStatement(line, $"{prefix}{witnessName}@{tag}", List(), declared.tiGens,
+        funParamsStmt(List(), line), listOf(declared.tiPattern), declared.tiWheres, declared.tiMembers, false,
+        inventedAt(line), None, None, declared.tiImports)
+    let ownArgs = fold(declared.tiGens, List<TypeSpec>(),
+        (acc, parameter) => append(acc, NamedSpec(line, bareOfUnique(parameter.genName), List())))
+    let value = CallExpression(line, NamedExpression(line, witnessName, ownArgs), TupleExpression(line, List()), None)
+    let attributes = declared.tiAmbient ? listOf(Attribute("trait", None), Attribute("ambient", None))
+        : listOf(Attribute("trait", None))
+    let record = LetStatement(line, $"{prefix}_instance${tag}@{tag}", attributes, declared.tiGens,
+        NamedSpec(line, witnessName, ownArgs), value, "", declared.tiWheres, inventedAt(line), false,
         declared.tiImports)
-    let ownArgs = fold(declared.tiGens, List<Spec>(),
-        (acc, parameter) => append(acc, SNamed(line, bareOfUnique(parameter.genName), List())))
-    let value = PeCall(line, PeName(line, witnessName, ownArgs), PeTuple(line, List()), None)
-    let attributes = declared.tiAmbient ? listOf(PAttr("trait", None), PAttr("ambient", None))
-        : listOf(PAttr("trait", None))
-    let record = PsLet(line, $"{prefix}_instance${tag}@{tag}", attributes, declared.tiGens,
-        SNamed(line, witnessName, ownArgs), value, "", declared.tiWheres, inventedAt(line), false, declared.tiImports)
-    ret listOf<PStmt>(witness, createConstructor(witness), record)
+    ret listOf<Statement>(witness, createConstructor(witness), record)
 
-  fun step(acc: (statements: List<PStmt>, changed: Bool), statement: PStmt): (statements: List<PStmt>, changed: Bool)
+  fun step(acc: (statements: List<Statement>, changed: Bool),
+      statement: Statement): (statements: List<Statement>, changed: Bool)
     ret match(statement)
-      (declared: PsTraitInstance) => (statements = concat(acc.statements, lowered(declared)), changed = true)
+      (declared: TraitInstanceStatement) => (statements = concat(acc.statements, lowered(declared)), changed = true)
       () => (statements = append(acc.statements, statement), changed = acc.changed)
 
-  ret fold(statements, (statements = List<PStmt>(), changed = false), step)
+  ret fold(statements, (statements = List<Statement>(), changed = false), step)

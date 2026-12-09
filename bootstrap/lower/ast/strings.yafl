@@ -9,13 +9,13 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 
-fun fixGlobalStrings(statements: List<PStmt>): List<PStmt>
-  fun unchanged(acc: Set<String>, _statement: PStmt): Set<String>
+fun fixGlobalStrings(statements: List<Statement>): List<Statement>
+  fun unchanged(acc: Set<String>, _statement: Statement): Set<String>
     ret acc
 
-  fun found(acc: Set<String>, expression: PExpr): Set<String>
+  fun found(acc: Set<String>, expression: Expression): Set<String>
     ret match(expression)
-      (literal: PeStr) => add(acc, literal.strValue)
+      (literal: StringExpression) => add(acc, literal.strValue)
       () => acc
 
   # Sorted before numbering, so each string's index — and so its global's
@@ -26,22 +26,22 @@ fun fixGlobalStrings(statements: List<PStmt>): List<PStmt>
   fun named(index: Int): String
     ret $"$strings::string@{index}"
 
-  fun lineOf(index: Int): PLine
+  fun lineOf(index: Int): LineRef
     ret syntheticLine("$strings", index + 1, 1)
 
-  fun created(value: String, index: Int): PStmt
+  fun created(value: String, index: Int): Statement
     let line = lineOf(index)
-    ret PsLet(line, named(index), List(), List(), SBuiltin(line, "str"), PeStr(line, value), "", List(),
-        inventedAt(line), false, List<PStmt>())
+    ret LetStatement(line, named(index), List(), List(), BuiltinSpec(line, "str"), StringExpression(line, value), "",
+        List(), inventedAt(line), false, List<Statement>())
 
-  fun replaced(expression: PExpr): PExpr|None
+  fun replaced(expression: Expression): Expression|None
     ret match(expression)
-      (literal: PeStr) => (get(indices, literal.strValue) ?? 0)
-          |> (index) => PeName(lineOf(index), named(index), List(), None)
+      (literal: StringExpression) => (get(indices, literal.strValue) ?? 0)
+          |> (index) => NamedExpression(lineOf(index), named(index), List(), None)
       () => None
 
   if isEmpty(values)
     ret statements
-  let globals = fold(values, (globals = List<PStmt>(), index = 0),
+  let globals = fold(values, (globals = List<Statement>(), index = 0),
       (acc, value) => (globals = append(acc.globals, created(value, acc.index)), index = acc.index + 1)).globals
   ret concat(globals, rewriteStatements(statements, onExpressions(replaced)))

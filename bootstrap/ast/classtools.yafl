@@ -32,7 +32,7 @@ import Bootstrap::Types::CompileTypes
 # it takes the `$` too; its own hash already makes it unique. The receiver has
 # none, and `lr` makes its field unique within the class that holds it.
 
-fun capturedFieldName(name: String, lr: PLine): String
+fun capturedFieldName(name: String, lr: LineRef): String
   if name == "this"
     ret $"$this@{hash6(lr.plFile, lr.plLine, lr.plCol)}"
   ret startsWith(name, "this@") ? $"${name}" : name
@@ -52,7 +52,7 @@ fun capturedFieldName(name: String, lr: PLine): String
 # generated yet; that answers true, so the test can only narrow the dispatch,
 # never widen it.
 
-fun occupiesSlot(cls: PsClass, memberName: String): Bool
+fun occupiesSlot(cls: ClassStatement, memberName: String): Bool
   ret match(cls.cAllSlots)
     (slots: List<Slot>) => any(slots, (slot) => slot.slotName == memberName)
     () => true
@@ -61,18 +61,18 @@ fun occupiesSlot(cls: PsClass, memberName: String): Bool
 # ── parameters.flatten() ─────────────────────────────────────────────────────
 # The constructor's LEAF lets — a nested destructure flattens to its leaves.
 
-fun flattenParams(params: PStmt): List<PStmt>
+fun flattenParams(params: Statement): List<Statement>
   ret match(params)
-    (destructure: PsDestructure) => _flattenTargets(destructure.dTargets, List())
-    (:PsLet) => listOf(params)
+    (destructure: DestructureStatement) => _flattenTargets(destructure.dTargets, List())
+    (:LetStatement) => listOf(params)
     () => List()
 
 # Parameter order: a nested destructure contributes its own targets in place.
 # (Not [tail]: the nested arm recurses into the inner targets before it can step
 # on.)
-fun _flattenTargets(targets: List<PStmt>, acc: List<PStmt>): List<PStmt>
+fun _flattenTargets(targets: List<Statement>, acc: List<Statement>): List<Statement>
   ret fold(targets, acc, (flat, target) => match(target)
-    (destructure: PsDestructure) => _flattenTargets(destructure.dTargets, flat)
+    (destructure: DestructureStatement) => _flattenTargets(destructure.dTargets, flat)
     () => append(flat, target))
 
 
@@ -80,28 +80,28 @@ fun _flattenTargets(targets: List<PStmt>, acc: List<PStmt>): List<PStmt>
 # Resolve each inherited type to (resolved spec, class statement). A spec that
 # does not resolve to exactly one CLASS keeps its ORIGINAL spelling and yields
 # no class — Python pairs it with an Error, which is check's to report;
-# compile just skips it. On success the resolved spec is an SClass of the
+# compile just skips it. On success the resolved spec is a ClassSpec of the
 # statement's unique name with the type params COMPILED through (aliases
 # resolved), so cAllParents retains parameterisation for monomorphisation.
 
-class [final] FoundClass(fcSpec: Spec, fcClass: PsClass|None)
+class [final] FoundClass(fcSpec: TypeSpec, fcClass: ClassStatement|None)
 
-fun findClassesOrError(types: List<Spec>, r: Resolver): List<FoundClass>
+fun findClassesOrError(types: List<TypeSpec>, r: Resolver): List<FoundClass>
   # The type params compile through (an alias resolves); their globals are
   # discarded exactly as Python's `rp.compile(resolver)[0]` discards them.
-  fun resolved(written: Spec, name: String, params: List<Spec>, lr: PLine): FoundClass
+  fun resolved(written: TypeSpec, name: String, params: List<TypeSpec>, lr: LineRef): FoundClass
     ret match(soleItem(findType(r, name)))
-      (:Found(fStmt = cls: PsClass)) => FoundClass(SClass(lr, cls.cName,
-          map<Spec, Spec>(params, (each) => compileSpec(each, r).soSpec)), cls)
+      (:Found(fStmt = cls: ClassStatement)) => FoundClass(ClassSpec(lr, cls.cName,
+          map<TypeSpec, TypeSpec>(params, (each) => compileSpec(each, r).soSpec)), cls)
       () => FoundClass(written, None)
 
-  fun found(written: Spec): FoundClass
+  fun found(written: TypeSpec): FoundClass
     ret match(written)
-      (named: SNamed) => resolved(written, named.snName, named.snParams, named.spLine)
-      (cls: SClass) => resolved(written, cls.scName, cls.scParams, cls.spLine)
+      (named: NamedSpec) => resolved(written, named.snName, named.snParams, named.spLine)
+      (cls: ClassSpec) => resolved(written, cls.scName, cls.scParams, cls.spLine)
       () => FoundClass(written, None)
 
-  ret map<Spec, FoundClass>(types, found)
+  ret map<TypeSpec, FoundClass>(types, found)
 
 
 # ── create_slots_from_members ────────────────────────────────────────────────
@@ -109,16 +109,16 @@ fun findClassesOrError(types: List<Spec>, r: Resolver): List<FoundClass>
 # provides its own name when it can actually dispatch: a fun WITH a body, or a
 # fun-typed field. An interface's bodiless fun provides nothing.
 
-fun createSlotsFromMembers(cls: PsClass): List<Slot>
-  fun provides(member: PStmt): List<String>
+fun createSlotsFromMembers(cls: ClassStatement): List<Slot>
+  fun provides(member: Statement): List<String>
     ret match(member)
-      (binding: PsLet) => listOf(binding.lName)
-      (:PsFun(fBody = :PExpr)) => listOf(stmtName(member))
+      (binding: LetStatement) => listOf(binding.lName)
+      (:FunctionStatement(fBody = :Expression)) => listOf(stmtName(member))
       () => List()
 
-  fun add(slots: List<Slot>, member: PStmt): List<Slot>
+  fun add(slots: List<Slot>, member: Statement): List<Slot>
     ret match(stmtType(member))
-      (:SCallable) => append(slots, Slot(stmtName(member), stmtType(member), provides(member)))
+      (:CallableSpec) => append(slots, Slot(stmtName(member), stmtType(member), provides(member)))
       () => slots
 
   ret fold(concat(flattenParams(cls.cParams), cls.cMembers), List<Slot>(), add)
@@ -151,10 +151,10 @@ fun overrideInheritedSlots(r: Resolver, own: List<Slot>, parents: List<Slot>): L
 fun addNameOnce(names: List<String>, name: String): List<String>
   ret contains(names, name) ? names : append(names, name)
 
-fun addSpecOnce(specs: List<Spec>, sp: Spec): List<Spec>
+fun addSpecOnce(specs: List<TypeSpec>, sp: TypeSpec): List<TypeSpec>
   ret containsSpec(specs, sp) ? specs : append(specs, sp)
 
-fun addSpecsOnce(specs: List<Spec>, more: List<Spec>): List<Spec>
+fun addSpecsOnce(specs: List<TypeSpec>, more: List<TypeSpec>): List<TypeSpec>
   ret fold(more, specs, addSpecOnce)
 
 
@@ -177,7 +177,7 @@ fun addSpecsOnce(specs: List<Spec>, more: List<Spec>): List<Spec>
 # (4) flatten, a matrix does not.
 let maxFlatStructFields = 4
 
-fun classNeverFlattens(cls: PsClass): Bool
+fun classNeverFlattens(cls: ClassStatement): Bool
   let fields = flattenParams(cls.cParams)
   ret cls.cIsInterface
       || hasAttr(cls.cAttrs, "foreign")
@@ -187,9 +187,9 @@ fun classNeverFlattens(cls: PsClass): Bool
       || sizeAtLeast(fields, maxFlatStructFields + 1)
       || any(fields, isArrayField)
 
-fun isArrayField(field: PStmt): Bool
+fun isArrayField(field: Statement): Bool
   ret match(field)
-    (binding: PsLet) => arrayElem(binding.lType) is Spec
+    (binding: LetStatement) => arrayElem(binding.lType) is TypeSpec
     () => false
 
 
@@ -206,13 +206,13 @@ fun isArrayField(field: PStmt): Bool
 # `render(v: List<X>)` (Python find_typed_data). Member access to the array
 # field resolves to the generated ACCESSOR (same name), never the raw storage.
 
-class [final] TypedFound(tfFound: Found, tfType: Spec|None)
+class [final] TypedFound(tfFound: Found, tfType: TypeSpec|None)
 
-fun classFindData(cls: PsClass, r: Resolver, query: String): List<Found>
+fun classFindData(cls: ClassStatement, r: Resolver, query: String): List<Found>
   ret map<TypedFound, Found>(_typedData(cls, r, query, List()), (typed) => typed.tfFound)
 
-fun _typedData(cls: PsClass, r: Resolver, query: String, mapping: List<Binding>): List<TypedFound>
-  fun found(members: List<Found>, member: PStmt): List<Found>
+fun _typedData(cls: ClassStatement, r: Resolver, query: String, mapping: List<Binding>): List<TypedFound>
+  fun found(members: List<Found>, member: Statement): List<Found>
     ret nameMatches(stmtName(member), query) ? append(members, Found(stmtName(member), member, ScMember())) : members
 
   let declared = concat(filter(flattenParams(cls.cParams), (param) => !isArrayField(param)), cls.cMembers)
@@ -221,21 +221,21 @@ fun _typedData(cls: PsClass, r: Resolver, query: String, mapping: List<Binding>)
 
   # `parent`'s placeholders bound to the arguments `parentSpec` gives it, those
   # rewritten by `mapping` into the terms of the class the lookup started from.
-  fun parentMapping(parent: PsClass, parentSpec: Spec): List<Binding>
+  fun parentMapping(parent: ClassStatement, parentSpec: TypeSpec): List<Binding>
     ret match(parentSpec)
-      (named: SClass) => paramMapping(parent.cGens, substList(named.scParams, mapping))
+      (named: ClassSpec) => paramMapping(parent.cGens, substList(named.scParams, mapping))
       () => List()
 
   let inherited = fold(findClassesOrError(cls.cImplements, r), List<TypedFound>(), (acc, each) => match(each.fcClass)
-    (parent: PsClass) => concat(acc, _typedData(parent, r, query, parentMapping(parent, each.fcSpec)))
+    (parent: ClassStatement) => concat(acc, _typedData(parent, r, query, parentMapping(parent, each.fcSpec)))
     () => acc)
 
   # Whether a member of `own` may override one of the inherited, both in the
   # class's terms: false only when both are typed and the types definitely
   # differ (an overload, not an override).
-  fun mayOverride(mine: Spec|None, theirs: Spec|None): Bool
+  fun mayOverride(mine: TypeSpec|None, theirs: TypeSpec|None): Bool
     ret match(mine, theirs)
-      (a: Spec, b: Spec) => !triFalse(assignableEq(r, b, a))
+      (a: TypeSpec, b: TypeSpec) => !triFalse(assignableEq(r, b, a))
       () => true
 
   if isEmpty(own)
@@ -244,13 +244,15 @@ fun _typedData(cls: PsClass, r: Resolver, query: String, mapping: List<Binding>)
 
 # `this` inside a generic class carries the class's own placeholders: a bare
 # ClassSpec would fail the declared-arity check later.
-fun thisFound(cls: PsClass, query: String): List<Found>
-  let binding = PsLet(cls.psLine, "this", List(), List(), thisType(cls), None, "", List(), inventedAt(cls.psLine))
+fun thisFound(cls: ClassStatement, query: String): List<Found>
+  let binding = LetStatement(cls.psLine, "this", List(), List(), thisType(cls), None, "", List(),
+      inventedAt(cls.psLine))
   ret query == "this" ? listOf(Found("this", binding, ScLocal())) : List()
 
-fun thisType(cls: PsClass): Spec
-  ret SClass(cls.psLine, cls.cName,
-      map<PGen, Spec>(cls.cGens, (gen) => SGeneric(gen.pgLine, gen.genName, isLinearGen(gen))))
+fun thisType(cls: ClassStatement): TypeSpec
+  ret ClassSpec(cls.psLine, cls.cName,
+      map<GenericParameter, TypeSpec>(cls.cGens,
+          (gen) => GenericPlaceholderSpec(gen.pgLine, gen.genName, isLinearGen(gen))))
 
 
 # ── structural size probes ───────────────────────────────────────────────────

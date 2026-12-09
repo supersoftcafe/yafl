@@ -24,52 +24,52 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-fun compileStmt(statement: PStmt, r: Resolver, retType: Spec|None): StmtOut
+fun compileStmt(statement: Statement, r: Resolver, retType: TypeSpec|None): StmtOut
   ret match(statement)
-    (binding: PsLet) => compileLet(binding, r)
-    (destructure: PsDestructure) => compileDestructure(destructure, r)
-    (function: PsFun) => compileFun(function, r)
-    (alias: PsTypealias) => compileTypealias(alias, r)
-    (cls: PsClass) => compileClass(cls, r)
-    (enumeration: PsEnum) => compileEnum(enumeration, r)
-    (returned: PsRet) => compileRet(returned, r, retType)
-    (action: PsAction) => compileAction(action, r)
-    (assign: PsFieldAssign) => compileFieldAssign(assign, r)
-    (conditional: PsIf) => compileIf(conditional, r, retType)
-    (declared: PsTraitInstance) => compileTraitInstance(declared, r)
+    (binding: LetStatement) => compileLet(binding, r)
+    (destructure: DestructureStatement) => compileDestructure(destructure, r)
+    (function: FunctionStatement) => compileFun(function, r)
+    (alias: TypeAliasStatement) => compileTypealias(alias, r)
+    (cls: ClassStatement) => compileClass(cls, r)
+    (enumeration: EnumStatement) => compileEnum(enumeration, r)
+    (returned: ReturnStatement) => compileRet(returned, r, retType)
+    (action: ActionStatement) => compileAction(action, r)
+    (assign: FieldAssignStatement) => compileFieldAssign(assign, r)
+    (conditional: IfStatement) => compileIf(conditional, r, retType)
+    (declared: TraitInstanceStatement) => compileTraitInstance(declared, r)
     # An else-if or else reaching here is an ORPHAN (collapseElseIf folds the
     # proper ones into their if at both fold sites); it passes through
     # unchanged and check reports it. Imports and namespaces carry no
     # behaviour of their own.
-    (:PsElseIf|PsElse|PsImport|PsNamespace) => StmtOut(statement, List(), noHints())
+    (:ElseIfStatement|ElseStatement|ImportStatement|NamespaceStatement) => StmtOut(statement, List(), noHints())
 
-fun checkStmtKind(statement: PStmt, r: Resolver, retType: Spec|None): Set<PErr>
+fun checkStmtKind(statement: Statement, r: Resolver, retType: TypeSpec|None): Set<Diagnostic>
   ret match(statement)
-    (function: PsFun) => checkFun(function, r)
-    (binding: PsLet) => checkLet(binding, r)
-    (destructure: PsDestructure) => checkDestructure(destructure, r)
-    (cls: PsClass) => checkClass(cls, r)
-    (enumeration: PsEnum) => checkEnum(enumeration, r)
-    (alias: PsTypealias) => checkTypealias(alias, r)
-    (returned: PsRet) => checkRet(returned, r, retType)
-    (action: PsAction) => checkAction(action, r)
-    (assign: PsFieldAssign) => checkFieldAssign(assign, r)
-    (conditional: PsIf) => checkIf(conditional, r, retType)
-    (orphan: PsElseIf) => oneErr(orphan.eiKeyword, "`else if` without a matching preceding `if`")
-    (orphan: PsElse) => oneErr(orphan.psLine, "`else` without a matching preceding `if`")
-    (declared: PsTraitInstance) => checkTraitInstance(declared, r)
-    (:PsImport|PsNamespace) => noErrs()
+    (function: FunctionStatement) => checkFun(function, r)
+    (binding: LetStatement) => checkLet(binding, r)
+    (destructure: DestructureStatement) => checkDestructure(destructure, r)
+    (cls: ClassStatement) => checkClass(cls, r)
+    (enumeration: EnumStatement) => checkEnum(enumeration, r)
+    (alias: TypeAliasStatement) => checkTypealias(alias, r)
+    (returned: ReturnStatement) => checkRet(returned, r, retType)
+    (action: ActionStatement) => checkAction(action, r)
+    (assign: FieldAssignStatement) => checkFieldAssign(assign, r)
+    (conditional: IfStatement) => checkIf(conditional, r, retType)
+    (orphan: ElseIfStatement) => oneErr(orphan.eiKeyword, "`else if` without a matching preceding `if`")
+    (orphan: ElseStatement) => oneErr(orphan.psLine, "`else` without a matching preceding `if`")
+    (declared: TraitInstanceStatement) => checkTraitInstance(declared, r)
+    (:ImportStatement|NamespaceStatement) => noErrs()
 
 # Python: each Statement subclass's generate(resolver, func_ret_type). A block
 # post-lowering holds only lets, destructures, actions, ifs and returns;
 # anything else reaching generate is a miswiring: loud, like Python's
 # AttributeError.
-fun gsStmt(statement: PStmt, r: Resolver, expected: Spec|None): GBundle
+fun gsStmt(statement: Statement, r: Resolver, expected: TypeSpec|None): GBundle
   ret match(statement)
-    (returned: PsRet) => genRet(returned, r)
-    (action: PsAction) => genExpr(action.action, r)
-    (assign: PsFieldAssign) => genFieldAssign(assign, r)
-    (conditional: PsIf) => genIf(conditional, r, expected)
-    (destructure: PsDestructure) => genDestructure(destructure, r)
-    (binding: PsLet) => genLet(binding, r)
+    (returned: ReturnStatement) => genRet(returned, r)
+    (action: ActionStatement) => genExpr(action.action, r)
+    (assign: FieldAssignStatement) => genFieldAssign(assign, r)
+    (conditional: IfStatement) => genIf(conditional, r, expected)
+    (destructure: DestructureStatement) => genDestructure(destructure, r)
+    (binding: LetStatement) => genLet(binding, r)
     () => bundleOp1(OpAbort(Dict(), "generate: statement kind cannot appear in a lowered block"))

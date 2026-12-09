@@ -1,4 +1,4 @@
-# bootstrap/nodes/expression/with_expr.yafl — PeWith: every question the
+# bootstrap/nodes/expression/with_expr.yafl — WithExpression: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/with_expr.py).
 namespace Bootstrap::Nodes::Expression::WithExpr
 
@@ -19,18 +19,18 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
-fun compileWith(wx: PeWith, r: Resolver, expected: Spec|None): ExprOut
+fun compileWith(wx: WithExpression, r: Resolver, expected: TypeSpec|None): ExprOut
   let subject = compileExpr(wx.withSubject, r, None)
   let repls = compileExpr(wx.withRepls, r, None)
   let node = with wx(withSubject = subject.eoExpr, withRepls = repls.eoExpr)
   let expansion = _withShapeError(node) == "" ? _withExpand(node, r) : None
-  fun result(): PExpr
+  fun result(): Expression
     ret match(expansion)
-      (x: PExpr) => converted(x, expected, r)
+      (x: Expression) => converted(x, expected, r)
       () => node
   ret ExprOut(result(), concat(subject.eoGlobals, repls.eoGlobals), mergeHints(subject.eoHints, repls.eoHints))
 
-fun checkWith(wx: PeWith, r: Resolver): Set<PErr>
+fun checkWith(wx: WithExpression, r: Resolver): Set<Diagnostic>
   let subjectErrs = checkExpr(wx.withSubject, r, None)
   if !isEmpty(subjectErrs)
     ret subjectErrs
@@ -41,88 +41,88 @@ fun checkWith(wx: PeWith, r: Resolver): Set<PErr>
   if shape != ""
     ret oneErr(wx.peLine, shape)
 
-  fun unknownNames(): Set<PErr>
+  fun unknownNames(): Set<Diagnostic>
     let visible = _withVisibleFields(wx, r)
     ret match(firstWhere(_withEntryList(wx), (e) => !contains(visible, e.tupName)))
-      (e: PTupEnt) => oneErr(wx.peLine,
+      (e: TupleEntryExpression) => oneErr(wx.peLine,
           $"`{e.tupName}` is not a field visible on the subject's type — `with` can only replace fields the static type guarantees")
       () => noErrs()
 
   ret match(exprType(wx.withSubject, r))
-    (:SClass|SEnum) => unknownNames()
-    (o: Spec) => oneErr(wx.peLine, "the subject of `with` must be a class- or enum-typed expression")
+    (:ClassSpec|EnumSpec) => unknownNames()
+    (o: TypeSpec) => oneErr(wx.peLine, "the subject of `with` must be a class- or enum-typed expression")
     () => oneErr(wx.peLine, "the subject type of `with` did not resolve")
 
-fun _withShapeError(wx: PeWith): String
+fun _withShapeError(wx: WithExpression): String
   let none = "a `with` expression needs at least one replacement — `with x()` copies nothing and means nothing"
-  fun step(st: (err: String, seen: List<String>), e: PTupEnt): (err: String, seen: List<String>)
+  fun step(st: (err: String, seen: List<String>), e: TupleEntryExpression): (err: String, seen: List<String>)
     ret e.tupSpread ? (err = "a `with` replacement cannot be a spread", seen = st.seen)
         : e.tupName == "" ? (err = "`with` replacements must be named — `with x(field = value)`", seen = st.seen)
         : contains(st.seen, e.tupName) ? (err = "a `with` expression replaces each field at most once", seen = st.seen)
         : (err = "", seen = prepend(e.tupName, st.seen))
   ret match(wx.withRepls)
-    (tp: PeTuple) if !isEmpty(tp.exprs) => foldWhile(tp.exprs, (err = "", seen = List<String>()), step,
+    (tp: TupleExpression) if !isEmpty(tp.exprs) => foldWhile(tp.exprs, (err = "", seen = List<String>()), step,
         (st) => st.err == "").err
-    (o: PExpr) => none
+    (o: Expression) => none
 
-fun _withEntryList(wx: PeWith): List<PTupEnt>
+fun _withEntryList(wx: WithExpression): List<TupleEntryExpression>
   ret match(wx.withRepls)
-    (tp: PeTuple) => tp.exprs
-    (o: PExpr) => List()
+    (tp: TupleExpression) => tp.exprs
+    (o: Expression) => List()
 
 # The bare names of the fields the subject's static type guarantees.
-fun _withVisibleFields(wx: PeWith, r: Resolver): List<String>
-  fun declaration(name: String): PStmt|None
+fun _withVisibleFields(wx: WithExpression, r: Resolver): List<String>
+  fun declaration(name: String): Statement|None
     ret match(soleItem(findType(r, name)))
       (f: Found) => f.fStmt
       () => None
-  fun ofClass(c: SClass): List<String>
+  fun ofClass(c: ClassSpec): List<String>
     ret match(declaration(c.scName))
-      (cls: PsClass) => _withClassFields(cls)
+      (cls: ClassStatement) => _withClassFields(cls)
       (o) => List()
-  fun ofEnum(e: SEnum): List<String>
+  fun ofEnum(e: EnumSpec): List<String>
     ret match(declaration(e.seRoot))
-      (en: PsEnum) => map(visibleFields(en, e.sePath), (fd) => bareName(fd.sfName))
+      (en: EnumStatement) => map(visibleFields(en, e.sePath), (fd) => bareName(fd.sfName))
       (o) => List()
   ret match(exprType(wx.withSubject, r))
-    (c: SClass) => ofClass(c)
-    (e: SEnum) => ofEnum(e)
+    (c: ClassSpec) => ofClass(c)
+    (e: EnumSpec) => ofEnum(e)
     () => List()
 
-fun _withClassFields(cls: PsClass): List<String>
-  fun add(names: List<String>, p: PStmt): List<String>
+fun _withClassFields(cls: ClassStatement): List<String>
+  fun add(names: List<String>, p: Statement): List<String>
     ret match(p)
-      (l: PsLet) => append(names, bareName(l.lName))
-      (o: PStmt) => names
+      (l: LetStatement) => append(names, bareName(l.lName))
+      (o: Statement) => names
   ret fold(flattenParams(cls.cParams), List<String>(), add)
 
 # The `with` as ordinary expressions, once the subject's type says what it is
 # and every replaced name is one of its fields.
-fun _withExpand(wx: PeWith, r: Resolver): PExpr|None
+fun _withExpand(wx: WithExpression, r: Resolver): Expression|None
   let line = wx.peLine
   let tag = hash6(line.plFile, line.plLine, line.plCol)
   let visible = _withVisibleFields(wx, r)
   let namesOk = all(_withEntryList(wx), (e) => contains(visible, e.tupName))
 
-  fun declaration(name: String): PStmt|None
+  fun declaration(name: String): Statement|None
     ret match(soleItem(findType(r, name)))
       (f: Found) => f.fStmt
       () => None
 
-  fun ofClass(cls: PsClass): PExpr
-    fun fieldName(p: PStmt): String
+  fun ofClass(cls: ClassStatement): Expression
+    fun fieldName(p: Statement): String
       ret match(p)
-        (l: PsLet) => l.lName
-        (o: PStmt) => ""
+        (l: LetStatement) => l.lName
+        (o: Statement) => ""
     let fields = flattenParams(cls.cParams)
     ret _withConstruct(wx, cls.cName, fields, "$ws") |> (copy) => _withAssemble(wx, copy, map(fields, fieldName), r)
 
-  fun ofEnum(en: PsEnum, subject: SEnum): PExpr|None
+  fun ofEnum(en: EnumStatement, subject: EnumSpec): Expression|None
     let leaves = withLeaves(en, List(), (List(), List()))
     let valid = filter(leaves.names, (n) => contains(subject.seValidLeaves, n))
     if isEmpty(valid)
       ret None
-    fun assembled(copy: PExpr): PExpr
+    fun assembled(copy: Expression): Expression
       ret _withAssemble(wx, copy, map(visibleFields(en, subject.sePath), (fd) => fd.sfName), r)
     # The subject's own level is the sole valid leaf.
     fun isThatLeaf(): Bool
@@ -131,70 +131,70 @@ fun _withExpand(wx: PeWith, r: Resolver): PExpr|None
         () => false
     # Then its fields are its members: no dispatch, they read through the
     # binder-free subject.
-    fun singleLeaf(): PExpr
+    fun singleLeaf(): Expression
       ret match(findIndex(leaves.names, (n) => contains(subject.seValidLeaves, n)))
         (i: Int) => _withConstruct(wx, forceNth(leaves.names, i), forceNth(leaves.sets, i), "$ws")
-        () => PeName(line, "$ws", List()) # unreachable: a valid leaf exists
+        () => NamedExpression(line, "$ws", List()) # unreachable: a valid leaf exists
 
-    fun arm(st: (i: Int, arms: List<PArm>), leaf: String, fields: List<PStmt>): (i: Int, arms: List<PArm>)
+    fun arm(st: (i: Int, arms: List<MatchArm>), leaf: String, fields: List<Statement>): (i: Int, arms: List<MatchArm>)
       if !contains(subject.seValidLeaves, leaf)
         ret (i = st.i + 1, arms = st.arms)
       let binder = $"$wx{st.i}@{tag}"
-      let pattern = typedPattern(binder, SNamed(line, leaf, List()), line)
+      let pattern = typedPattern(binder, NamedSpec(line, leaf, List()), line)
       let copy = _withConstruct(wx, leaf, fields, $"$wx{st.i}")
-      ret (i = st.i + 1, arms = append(st.arms, PArm(pattern, copy, None, line)))
+      ret (i = st.i + 1, arms = append(st.arms, MatchArm(pattern, copy, None, line)))
 
-    fun dispatch(): PExpr
-      let arms = zipFold(leaves.names, leaves.sets, (i = 0, arms = List<PArm>()), arm).arms
-      ret PeMatch(line, PeName(line, "$ws", List()), arms)
+    fun dispatch(): Expression
+      let arms = zipFold(leaves.names, leaves.sets, (i = 0, arms = List<MatchArm>()), arm).arms
+      ret MatchExpression(line, NamedExpression(line, "$ws", List()), arms)
 
     ret assembled(isThatLeaf() ? singleLeaf() : dispatch())
 
-  fun classCopy(name: String): PExpr|None
+  fun classCopy(name: String): Expression|None
     ret match(declaration(name))
-      (cls: PsClass) if namesOk => ofClass(cls)
+      (cls: ClassStatement) if namesOk => ofClass(cls)
       (o) => None
 
-  fun enumCopy(subject: SEnum): PExpr|None
+  fun enumCopy(subject: EnumSpec): Expression|None
     ret match(declaration(subject.seRoot))
-      (en: PsEnum) if namesOk => ofEnum(en, subject)
+      (en: EnumStatement) if namesOk => ofEnum(en, subject)
       (o) => None
 
   ret match(exprType(wx.withSubject, r))
-    (c: SClass) => classCopy(c.scName)
-    (e: SEnum) => enumCopy(e)
+    (c: ClassSpec) => classCopy(c.scName)
+    (e: EnumSpec) => enumCopy(e)
     () => None
 
 # A constructor call mixing the fields carried from `carrier` with the
 # replacements.
-fun _withConstruct(wx: PeWith, ctor: String, fields: List<PStmt>, carrier: String): PExpr
+fun _withConstruct(wx: WithExpression, ctor: String, fields: List<Statement>, carrier: String): Expression
   let line = wx.peLine
-  fun argument(bare: String): PExpr
+  fun argument(bare: String): Expression
     ret match(findIndex(_withEntryList(wx), (e) => e.tupName == bare))
-      (i: Int) => PeName(line, $"$w{i}", List())
-      () => PeDot(line, PeName(line, carrier, List()), bare)
-  fun add(args: List<PTupEnt>, field: PStmt): List<PTupEnt>
+      (i: Int) => NamedExpression(line, $"$w{i}", List())
+      () => DotExpression(line, NamedExpression(line, carrier, List()), bare)
+  fun add(args: List<TupleEntryExpression>, field: Statement): List<TupleEntryExpression>
     ret match(field)
-      (l: PsLet) => append(args, madeEntry("", false, argument(bareName(l.lName))))
-      (o: PStmt) => args
-  let args = fold(fields, List<PTupEnt>(), add)
-  ret PeCall(line, PeName(line, ctor, List()), PeTuple(line, args), None)
+      (l: LetStatement) => append(args, madeEntry("", false, argument(bareName(l.lName))))
+      (o: Statement) => args
+  let args = fold(fields, List<TupleEntryExpression>(), add)
+  ret CallExpression(line, NamedExpression(line, ctor, List()), TupleExpression(line, args), None)
 
 # The subject and each replacement bound once, then the subject itself when
 # every replacement is bit-identical to the current field, else the copy.
-fun _withAssemble(wx: PeWith, copy: PExpr, uniques: List<String>, r: Resolver): PExpr
+fun _withAssemble(wx: WithExpression, copy: Expression, uniques: List<String>, r: Resolver): Expression
   let line = wx.peLine
   let tag = hash6(line.plFile, line.plLine, line.plCol)
   let subjectType = exprType(wx.withSubject, r)
 
   # Each replacement is typed as its FIELD, so the guard compares like with like.
-  fun fieldType(bare: String): Spec|None
+  fun fieldType(bare: String): TypeSpec|None
     ret match(subjectType, head(filter(uniques, (u) => bareName(u) == bare)))
-      (st: Spec, u: String) => memberType(st, u, r)
+      (st: TypeSpec, u: String) => memberType(st, u, r)
       (st, u) => None
 
-  fun binding(name: String, ty: Spec|None, value: PExpr): PStmt
-    ret PsLet(line, name, List(), List(), ty, value, "", List(), inventedAt(line))
+  fun binding(name: String, ty: TypeSpec|None, value: Expression): Statement
+    ret LetStatement(line, name, List(), List(), ty, value, "", List(), inventedAt(line))
 
   # The subject let comes first and the entry lets follow in tuple order:
   # these are STATEMENTS, so the order is the program.
@@ -202,19 +202,20 @@ fun _withAssemble(wx: PeWith, copy: PExpr, uniques: List<String>, r: Resolver): 
       (st, e) => (i = st.i + 1,
           lets = append(st.lets, binding($"$w{st.i}@{tag}", fieldType(e.tupName), e.tupValue)))).lets
 
-  fun same(i: Int, e: PTupEnt): PExpr
-    let current = PeDot(e.tupLine, PeName(line, "$ws", List()), e.tupName)
-    let both = listOf(madeEntry("", false, PeName(line, $"$w{i}", List())), madeEntry("", false, current))
-    ret PeBuiltinOp(line, SBuiltin(line, "bool"), PeStr(line, "yafl_same"), PeTuple(line, both))
+  fun same(i: Int, e: TupleEntryExpression): Expression
+    let current = DotExpression(e.tupLine, NamedExpression(line, "$ws", List()), e.tupName)
+    let both = listOf(madeEntry("", false, NamedExpression(line, $"$w{i}", List())), madeEntry("", false, current))
+    ret BuiltinOpExpression(line, BuiltinSpec(line, "bool"), StringExpression(line, "yafl_same"),
+        TupleExpression(line, both))
 
-  fun conjoin(st: (i: Int, guard: PExpr|None), e: PTupEnt): (i: Int, guard: PExpr|None)
+  fun conjoin(st: (i: Int, guard: Expression|None), e: TupleEntryExpression): (i: Int, guard: Expression|None)
     let one = same(st.i, e)
-    fun joined(): PExpr
+    fun joined(): Expression
       ret match(st.guard)
-        (g: PExpr) => PeTernary(line, g, one, PeBool(line, false))
+        (g: Expression) => TernaryExpression(line, g, one, BoolExpression(line, false))
         () => one
     ret (i = st.i + 1, guard = joined())
 
-  let unguarded: (i: Int, guard: PExpr|None) = (i = 0, guard = None)
-  let guard = fold(_withEntryList(wx), unguarded, conjoin).guard ?? PeBool(line, true)
-  ret PeBlock(line, lets, PeTernary(line, guard, PeName(line, "$ws", List()), copy), "")
+  let unguarded: (i: Int, guard: Expression|None) = (i = 0, guard = None)
+  let guard = fold(_withEntryList(wx), unguarded, conjoin).guard ?? BoolExpression(line, true)
+  ret BlockExpression(line, lets, TernaryExpression(line, guard, NamedExpression(line, "$ws", List()), copy), "")

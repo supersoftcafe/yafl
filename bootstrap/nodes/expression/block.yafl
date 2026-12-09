@@ -1,4 +1,4 @@
-# bootstrap/nodes/expression/block.yafl — PeBlock: every question the
+# bootstrap/nodes/expression/block.yafl — BlockExpression: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/block.py).
 namespace Bootstrap::Nodes::Expression::Block
 
@@ -31,13 +31,13 @@ import Bootstrap::Types::Generate
 # A block defers to its VALUE: the receiver's type threads through to it, and
 # the block's own type is the value's. Its lets are in scope for its
 # statements and for its value.
-fun compileBlock(bk: PeBlock, outer: Resolver, expected: None|Spec): ExprOut
+fun compileBlock(bk: BlockExpression, outer: Resolver, expected: None|TypeSpec): ExprOut
   # A block is never top level, so every function declared in it is an INNER
   # function: marked (idempotently), it establishes no trait scope of its own.
-  fun markInner(st: PStmt): PStmt
+  fun markInner(st: Statement): Statement
     ret match(st)
-      (f: PsFun) if !f.fNested => with f(fNested = true, fGlobal = false)
-      (o: PStmt) => o
+      (f: FunctionStatement) if !f.fNested => with f(fNested = true, fGlobal = false)
+      (o: Statement) => o
   # Then any else-if chains among the statements fold (each if's branches fold
   # their own).
   # Every statement receives the block's expected type: that is how a `ret`
@@ -51,30 +51,30 @@ fun compileBlock(bk: PeBlock, outer: Resolver, expected: None|Spec): ExprOut
   ret ExprOut(with bk(blockStmts = ss.slStmts, blockValue = value.eoExpr), concat(ss.slGlobals, value.eoGlobals),
       withoutLocals(mergeHints(ss.slHints, value.eoHints), ss.slStmts))
 
-fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
+fun checkBlock(bk: BlockExpression, outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   let r = blockScope(bk.blockStmts, outer)
   let stmtErrs = fold(bk.blockStmts, noErrs(), (errs, st) => union(errs, checkStmtKind(st, r, expected)))
   let valueErrs = checkExpr(bk.blockValue, r, expected)
 
-  fun typeErrs(): Set<PErr>
+  fun typeErrs(): Set<Diagnostic>
     ret match(expected, exprType(bk.blockValue, r))
-      (want: Spec, got: Spec) if isEmpty(valueErrs) && triFalse(assignableEq(r, want, got)) =>
+      (want: TypeSpec, got: TypeSpec) if isEmpty(valueErrs) && triFalse(assignableEq(r, want, got)) =>
           oneErr(bk.blockValue.peLine, "Incorrect type")
       (want, got) => noErrs()
 
   # No value vanishes silently: a block-local binding never read discards its
   # value. A `_`-prefixed name is the explicit opt-out.
-  fun unused(): Set<PErr>
+  fun unused(): Set<Diagnostic>
     let declared = bindingLets(bk.blockStmts, List())
     if isEmpty(declared)
       ret noErrs()
     let inValue = referencedNames(bk.blockValue, List())
     let referenced = walkStatements(bk.blockStmts, emptyResolver, inValue, referencedNamesWalk).state
-    fun warn(errs: Set<PErr>, st: PStmt): Set<PErr>
+    fun warn(errs: Set<Diagnostic>, st: Statement): Set<Diagnostic>
       ret match(st)
-        (l: PsLet) if !startsWith(bareOfUnique(l.lName), "_") && !contains(referenced, l.lName) => add(errs,
-            PErr(l.psLine, $"'{bareOfUnique(l.lName)}' is never used", true, "unused-variable"))
-        (o: PStmt) => errs
+        (l: LetStatement) if !startsWith(bareOfUnique(l.lName), "_") && !contains(referenced, l.lName) => add(errs,
+            Diagnostic(l.psLine, $"'{bareOfUnique(l.lName)}' is never used", true, "unused-variable"))
+        (o: Statement) => errs
     ret fold(declared, noErrs(), warn)
 
   ret union(stmtErrs,
@@ -83,15 +83,15 @@ fun checkBlock(bk: PeBlock, outer: Resolver, expected: Spec|None): Set<PErr>
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun _blockTag(bk: PeBlock): String
+fun _blockTag(bk: BlockExpression): String
   ret length(bk.blockTag) == 0 ? $"blk@{hash6(bk.peLine.plFile, bk.peLine.plLine, bk.peLine.plCol)}" : bk.blockTag
 
 # With no expected type, the slot is the BLOCK's type — its value typed inside
 # the block's own scope. Typing the value in the outer scope loses the block's
 # locals.
-fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
+fun genBlockTo(bk: BlockExpression, r: Resolver, expected: None|TypeSpec): GBundle
   let slotType = match(expected)
-    (e2: Spec) => expected
+    (e2: TypeSpec) => expected
     () => exprType(bk, r)
   let tag = _blockTag(bk)
   let nested = localScope(bk.blockStmts, RGen(r, FrBlock(tag, slotType)))
@@ -109,7 +109,7 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
   fun assemble(body: GBundle, reachesEnd: Bool): GBundle
     let ops = reachesEnd ? push<Op>(body.gbOps, OpLabel(Dict(), ftExit)) : body.gbOps
 
-    fun valued(slot: Spec): GBundle
+    fun valued(slot: TypeSpec): GBundle
       let resultVar = RpStackVar(specGenerate(slot, r), $"blockresult${tag}")
       # The fall-through edge is the LAST phi source, matching the label order.
       let sources = reachesEnd
@@ -122,7 +122,7 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
           gbResult = resultVar, gbExitSources = List())
 
     ret match(slotType)
-      (slot: Spec) => valued(slot)
+      (slot: TypeSpec) => valued(slot)
       () => with body(gbOps = push<Op>(ops, OpLabel(Dict(), endLabel)), gbResult = None, gbExitSources = List())
 
   fun fallsThrough(): GBundle
@@ -144,7 +144,7 @@ fun genBlockTo(bk: PeBlock, r: Resolver, expected: None|Spec): GBundle
 # new_pinned through an inlined construction (block.py generate_pinned): the
 # statements, then the trailing construction born pinned — only the plain
 # statements-then-value shape.
-fun genBlockPinned(bk: PeBlock, r: Resolver): GBundle
+fun genBlockPinned(bk: BlockExpression, r: Resolver): GBundle
   let frame = FrBlock(_blockTag(bk), exprType(bk.blockValue, r))
   let nested = localScope(bk.blockStmts, RGen(r, frame))
   let stmts = generateStatements(bk.blockStmts, nested, None, "")
@@ -154,10 +154,10 @@ fun genBlockPinned(bk: PeBlock, r: Resolver): GBundle
 
 # Can control reach the end of these statements, or does every path through
 # them `return`?
-fun _stmtsFallThrough(statements: List<PStmt>): Bool
-  fun diverges(st: PStmt): Bool
+fun _stmtsFallThrough(statements: List<Statement>): Bool
+  fun diverges(st: Statement): Bool
     ret match(st)
-      (:PsRet) => true
-      (i: PsIf) => !isEmpty(i.ifFalse) && !_stmtsFallThrough(i.ifTrue) && !_stmtsFallThrough(i.ifFalse)
-      (o: PStmt) => false
+      (:ReturnStatement) => true
+      (i: IfStatement) => !isEmpty(i.ifFalse) && !_stmtsFallThrough(i.ifTrue) && !_stmtsFallThrough(i.ifFalse)
+      (o: Statement) => false
   ret !any(statements, diverges)
