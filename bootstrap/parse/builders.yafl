@@ -411,11 +411,105 @@ fun fixupProgram(statements: List<Statement>): List<Statement>
   let groups = append(blocks.done, blocks.current)
   ret match(head(groups))
     (first: List<Statement>) => fold(statements, List<Statement>(),
-        (parts, statement) => concat(parts, _splitTopLevelDestructure(statement)))
+        (parts, statement) => fold(_tupleParts(statement), parts,
+            (pieces, part) => concat(pieces, _splitTopLevelDestructure(part))))
         |> (split) => fold(split, _Fixup("Main::", dropOne(groups), first, List()), step).out
         |> (fixed) => lowerParseForms(fixed)
+        |> (lowered) => _splitTupleDestructures(lowered)
     # Unreachable: the default block always exists.
     () => List()
+
+# `let (a, b) = (1, 2)` as `let a = 1` and `let b = 2`: a destructure whose
+# value is a tuple written out, one plain entry per target, binds each name to
+# its own entry, which leaves the optimiser less to see through. Each let keeps
+# the destructure's attributes and its own written type, or else the matching
+# entry of the destructure's written tuple type; a nested target splits again.
+# An entry that reads a name the destructure binds reads that binding either
+# way, since a scope's names are visible throughout it. None when the statement
+# is not split.
+fun _splitTupleDestructure(statement: Statement): List<Statement>|None
+  fun plain(entry: TupleEntryExpression): Bool
+    ret !entry.spread && entry.name == ""
+
+  # One entry per target, and as many in the written tuple type, if any.
+  fun fits(destructure: DestructureStatement, entries: List<TupleEntryExpression>): Bool
+    let count = size(pushAll(Array<TupleEntryExpression>(), entries))
+    ret size(pushAll(Array<Statement>(), destructure.targets)) == count
+        && all(entries, plain)
+        && match(destructure.declaredType)
+          (written: TupleSpec) => size(pushAll(Array<TupleEntrySpec>(), written.entries)) == count
+          (:TypeSpec) => false
+          () => true
+
+  # A target with no written type of its own takes its entry of the
+  # destructure's written tuple type.
+  fun typed(destructure: DestructureStatement): List<Statement>
+    fun withEntry(targets: List<Statement>, target: Statement, entry: TupleEntrySpec): List<Statement>
+      ret append(targets, match(target)
+        (binding: BindingStatement) => with binding(declaredType = binding.declaredType ?? entry.type)
+        () => target)
+
+    ret match(destructure.declaredType)
+      (written: TupleSpec) => zipFold(destructure.targets, written.entries, List<Statement>(), withEntry)
+      () => destructure.targets
+
+  # The destructure's attributes, each overridden by the target's own of that
+  # name, then the target's others: Python's `{**outer, **own}`.
+  fun merged(outer: List<Attribute>, own: List<Attribute>): List<Attribute>
+    fun named(attributes: List<Attribute>, name: String): Attribute|None
+      ret head(filter(attributes, (attribute) => attribute.name == name))
+
+    ret concat(map(outer, (attribute) => named(own, attribute.name) ?? attribute),
+        filter(own, (attribute) => named(outer, attribute.name) is None))
+
+  fun split(destructure: DestructureStatement, entries: List<TupleEntryExpression>): List<Statement>
+    fun boundAlone(parts: List<Statement>, target: Statement, entry: TupleEntryExpression): List<Statement>
+      ret concat(parts, match(target)
+        (binding: BindingStatement) => _tupleParts(with binding(attributes = merged(destructure.attributes,
+            binding.attributes), defaultValue = entry.value))
+        () => listOf(target))
+
+    ret zipFold(typed(destructure), entries, List<Statement>(), boundAlone)
+
+  ret match(statement)
+    (destructure: DestructureStatement(defaultValue = tuple: TupleExpression)) if fits(destructure,
+        tuple.expressions) => split(destructure, tuple.expressions)
+    () => None
+
+# The statement, split as _splitTupleDestructure splits it.
+fun _tupleParts(statement: Statement): List<Statement>
+  ret _splitTupleDestructure(statement) ?? listOf(statement)
+
+# _splitTupleDestructure in every statement list below the top level: a
+# block's, an `if`'s branches and an `else`'s body.
+fun _splitTupleDestructures(statements: List<Statement>): List<Statement>
+  fun split(scope: List<Statement>): List<Statement>|None
+    ret any(scope, (statement) => _splitTupleDestructure(statement) is List<Statement>)
+        ? fold(scope, List<Statement>(), (acc, statement) => concat(acc, _tupleParts(statement)))
+        : None
+
+  fun block(expression: Expression): Expression|None
+    ret match(expression)
+      (scope: BlockExpression) => match(split(scope.statements))
+        (parts: List<Statement>) => with scope(statements = parts)
+        () => None
+      () => None
+
+  fun branches(statement: Statement): Statement|None
+    ret match(statement)
+      (conditional: IfStatement) => match(split(conditional.trueBlock), split(conditional.falseBlock))
+        (:None, :None) => None
+        (whenTrue, whenFalse) => with conditional(trueBlock = whenTrue ?? conditional.trueBlock,
+            falseBlock = whenFalse ?? conditional.falseBlock)
+      (orElseIf: ElseIfStatement) => match(split(orElseIf.body))
+        (parts: List<Statement>) => with orElseIf(body = parts)
+        () => None
+      (orElse: ElseStatement) => match(split(orElse.body))
+        (parts: List<Statement>) => with orElse(body = parts)
+        () => None
+      () => None
+
+  ret rewriteStatements(statements, Rewrite(block, keepSpec, branches))
 
 # A top-level destructure becomes plain global lets, so the global index finds
 # each name it binds: a holder for the whole value, keeping the destructure's

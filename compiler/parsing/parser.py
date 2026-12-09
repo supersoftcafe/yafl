@@ -1580,6 +1580,71 @@ __parse_statement_any = p.block(
 __parse = p.many(p.block(__parse_statement), skip=p.block(p.imm(None)))
 
 
+def __split_tuple_destructure(statement: s.Statement) -> list[s.Statement] | None:
+    """`let (a, b) = (1, 2)` as `let a = 1` and `let b = 2`: a destructure
+    whose value is a tuple written out, one plain entry per target, binds
+    each name to its own entry, which leaves the optimiser less to see
+    through. Each let keeps the destructure's attributes and its own written
+    type, or else the matching entry of the destructure's written tuple type;
+    a nested target splits again. An entry that reads a name the destructure
+    binds reads that binding either way, since a scope's names are visible
+    throughout it. None when the statement is not split."""
+    if not (isinstance(statement, s.DestructureStatement)
+            and isinstance(statement.default_value, e.TupleExpression)):
+        return None
+    entries = statement.default_value.expressions
+    declared = statement.declared_type
+    if (len(entries) != len(statement.targets)
+            or any(entry.spread or entry.name is not None for entry in entries)
+            or declared is not None and not (isinstance(declared, t.TupleSpec)
+                                             and len(declared.entries) == len(entries))):
+        return None
+
+    # A target with no written type of its own takes its entry of the
+    # destructure's written tuple type.
+    targets = statement.targets if declared is None else [
+        target if target.declared_type is not None else dataclasses.replace(target, declared_type=entry.type)
+        for target, entry in zip(statement.targets, declared.entries)]
+    return [part for target, entry in zip(targets, entries)
+            for part in __tuple_parts(dataclasses.replace(
+                target, attributes={**statement.attributes, **target.attributes}, default_value=entry.value))]
+
+
+def __tuple_parts(statement: s.Statement) -> list[s.Statement]:
+    """The statement, split as __split_tuple_destructure splits it."""
+    split = __split_tuple_destructure(statement)
+    return [statement] if split is None else split
+
+
+def __split_tuple_destructures(statements: list[s.Statement]) -> list[s.Statement]:
+    """__split_tuple_destructure in every statement list below the top level:
+    a block's, an `if`'s branches and an `else`'s body."""
+    def split(scope: list[s.Statement]) -> list[s.Statement] | None:
+        if all(__split_tuple_destructure(statement) is None for statement in scope):
+            return None
+        return [part for statement in scope for part in __tuple_parts(statement)]
+
+    def visit(_resolver: g.Resolver, thing: Any) -> Any:
+        if isinstance(thing, e.BlockExpression):
+            parts = split(thing.statements)
+            return rw.UNCHANGED if parts is None else dataclasses.replace(thing, statements=parts)
+        if isinstance(thing, s.IfStatement):
+            true_block = split(thing.true_block)
+            false_block = split(thing.false_block)
+            if true_block is None and false_block is None:
+                return rw.UNCHANGED
+            return dataclasses.replace(thing,
+                                       true_block=thing.true_block if true_block is None else true_block,
+                                       false_block=thing.false_block if false_block is None else false_block)
+        if isinstance(thing, (s.ElseIfStatement, s.ElseStatement)):
+            parts = split(thing.body)
+            return rw.UNCHANGED if parts is None else dataclasses.replace(thing, body=parts)
+        return rw.UNCHANGED
+
+    root = g.ResolverRoot([])
+    return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in statements]
+
+
 def __split_top_level_destructure(statement: s.Statement) -> list[s.Statement]:
     """A top-level destructure becomes plain global lets, so the global index
     finds each name it binds: a holder for the whole value, keeping the
@@ -1633,7 +1698,8 @@ def parse(tokens: list[p.Token]) -> p.Result[list[s.Statement]]:
     block = 0
     import_group = block_groups[0]
 
-    for statement in (part for whole in result.value for part in __split_top_level_destructure(whole)):
+    for statement in (piece for whole in result.value for part in __tuple_parts(whole)
+                      for piece in __split_top_level_destructure(part)):
         match statement:
             case s.ImportStatement(): # Discard as it was processed earlier
                 pass
@@ -1671,7 +1737,8 @@ def parse(tokens: list[p.Token]) -> p.Result[list[s.Statement]]:
             case _: # Discard and report an error
                 errors.append(p.Error(statement.line_ref, f"unexpected statement {type(statement)}"))
 
-    return p.Result(__lower_parse_forms(new_statements), result.tokens, result.line_ref, errors)
+    return p.Result(__split_tuple_destructures(__lower_parse_forms(new_statements)), result.tokens, result.line_ref,
+                    errors)
 
 
 def __lower_parse_forms(statements: list[s.Statement]) -> list[s.Statement]:
