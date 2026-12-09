@@ -206,15 +206,15 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         enclosing generic's own, passing through (`Chain<U>` inside `f<T, U>`),
         which monomorphisation substitutes. Leaving such a pattern bare is not an
         option: mono's identity completion would match the enum template's formal
-        names against the host's params and latch the wrong instantiation. An
+        names against the host's parameters and latch the wrong instantiation. An
         unresolved name or a FREE placeholder waits for a later pass."""
-        params = getattr(pattern.value_type, "type_params", ()) or ()
-        resolved = (bool(params)
-                    and not any(isinstance(p, t.NamedSpec) for p in params)
-                    and not any(t.has_free_placeholders(p, resolver) for p in params))
+        parameters = getattr(pattern.value_type, "type_params", ()) or ()
+        resolved = (bool(parameters)
+                    and not any(isinstance(p, t.NamedSpec) for p in parameters)
+                    and not any(t.has_free_placeholders(p, resolver) for p in parameters))
         spec = pattern.type_spec
         if resolved and isinstance(spec, (t.NamedSpec, t.EnumSpec)) and not spec.type_params:
-            return dataclasses.replace(pattern, type_spec=dataclasses.replace(spec, type_params=tuple(params)))
+            return dataclasses.replace(pattern, type_spec=dataclasses.replace(spec, type_params=tuple(parameters)))
         return pattern
 
     def field_read(f: MatchField, position: int, holder: str, own_type: t.TypeSpec | None,
@@ -234,17 +234,17 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         """The comparison over the pattern's binding `x`: `x == a ? true : (lo <=
         x ? x <= hi : false)`, one alternative after another. What it adds is made
         up at each value's place: it marks no source text."""
-        def call(op: str, lr: LineRef, left: e.Expression, right: e.Expression) -> e.Expression:
-            return e.CallExpression(lr, e.NamedExpression(lr, f"`{op}`"), e.TupleExpression(lr, [
+        def call(op: str, line_ref: LineRef, left: e.Expression, right: e.Expression) -> e.Expression:
+            return e.CallExpression(line_ref, e.NamedExpression(line_ref, f"`{op}`"), e.TupleExpression(line_ref, [
                 e.TupleEntryExpression.invented(None, left), e.TupleEntryExpression.invented(None, right)]))
 
         def one(v) -> e.Expression:
-            lr = v.line_ref.invented()
-            held = e.NamedExpression(lr, pattern.name)
+            line_ref = v.line_ref.invented()
+            held = e.NamedExpression(line_ref, pattern.name)
             if isinstance(v, MatchRange):
-                return e.TernaryExpression(lr, call("<=", lr, v.lo, held), call("<=", lr, held, v.hi),
-                                           e.BoolExpression(lr, False))
-            return call("==", lr, held, v)
+                return e.TernaryExpression(line_ref, call("<=", line_ref, v.lo, held), call("<=", line_ref, held, v.hi),
+                                           e.BoolExpression(line_ref, False))
+            return call("==", line_ref, held, v)
 
         *rest, last = pattern.values
         return reduce(lambda acc, v: e.TernaryExpression(v.line_ref.invented(), one(v),
@@ -257,7 +257,7 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         return f"{_HIDDEN}{pattern.line_ref.hash6()}"
 
     pattern = with_value_type_params(pattern, resolver)
-    type_spec, stmts = pattern.type_spec.compile(resolver) if pattern.type_spec else (None, [])
+    type_spec, statements = pattern.type_spec.compile(resolver) if pattern.type_spec else (None, [])
     hints: h.Hints = {}
     pattern = dataclasses.replace(pattern, type_spec=type_spec)
     named = pattern if _bound(pattern.name) or not (pattern.fields or pattern.values) else dataclasses.replace(
@@ -267,10 +267,10 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
     if pattern.values:
         test, test_stmts, test_hints = (pattern.test or comparison(pattern)).compile(holder, None)
         pattern = dataclasses.replace(pattern, test=test)
-        stmts = stmts + test_stmts
+        statements = statements + test_stmts
         hints = h.merge(hints, test_hints)
     if not pattern.fields:
-        return pattern, stmts, hints
+        return pattern, statements, hints
     fields = []
     for position, f in enumerate(pattern.fields):
         read = f.read or field_read(f, position, pattern.name, own_type(pattern), resolver)
@@ -281,9 +281,9 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         inner = dataclasses.replace(f.pattern, value_type=read.get_type(holder))
         inner, inner_stmts, inner_hints = _compile_pattern(inner, holder)
         fields.append(dataclasses.replace(f, read=read, pattern=inner))
-        stmts = stmts + read_stmts + inner_stmts
+        statements = statements + read_stmts + inner_stmts
         hints = h.merge(hints, read_hints, inner_hints)
-    return dataclasses.replace(pattern, fields=tuple(fields)), stmts, hints
+    return dataclasses.replace(pattern, fields=tuple(fields)), statements, hints
 
 
 def _pattern_scope(pattern: MatchPattern, resolver: g.Resolver) -> g.Resolver:

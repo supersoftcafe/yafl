@@ -214,11 +214,11 @@ _INT_OP = re.compile(r"^int(8|16|32|64)_(add|sub|mul|neg|inv|and|or|xor|andnot|s
 _INT_CONV = re.compile(r"^int(8|16|32|64)_from_int(8|16|32|64)$")
 
 
-def _int_op(bits: int, op: str, args: list) -> int:
-    if not all(isinstance(a, int) for a in args):
+def _int_op(bits: int, op: str, arguments: list) -> int:
+    if not all(isinstance(a, int) for a in arguments):
         raise Stop(OPAQUE)
-    a = args[0]
-    b = args[1] if len(args) > 1 else 0
+    a = arguments[0]
+    b = arguments[1] if len(arguments) > 1 else 0
     match op:
         case "add":     return _wrap(a + b, bits)
         case "sub":     return _wrap(a - b, bits)
@@ -250,10 +250,10 @@ _BIG_FROM = re.compile(r"^integer_from_int(8|16|32|64)$")
 _BIG_TO = re.compile(r"^int(8|16|32|64)_from_integer_truncate$")
 
 
-def _big_op(op: str, args: list) -> object:
+def _big_op(op: str, arguments: list) -> object:
     """Int (bigint) arithmetic, exact, as yafllib's integer.c: division
     truncates, and by zero aborts. The rest of Int is not modelled."""
-    xs = [_big(a) for a in args]
+    xs = [_big(a) for a in arguments]
     if len(xs) != 2 or None in xs:
         raise Stop(OPAQUE)
     a, b = xs
@@ -606,72 +606,72 @@ class Machine:
                 return Fun(c.name, self.eval(ep, env))
         return self.constant(p)
 
-    def runtime(self, name: str, params: object) -> object:
-        args = list(params.fields.values()) if isinstance(params, Struct_) else []
+    def runtime(self, name: str, parameters: object) -> object:
+        arguments = list(parameters.fields.values()) if isinstance(parameters, Struct_) else []
         if m := _INT_OP.match(name):
-            return _int_op(int(m.group(1)), m.group(2), args)
+            return _int_op(int(m.group(1)), m.group(2), arguments)
         if m := _INT_CONV.match(name):
-            if not isinstance(args[0], int):
+            if not isinstance(arguments[0], int):
                 raise Stop(OPAQUE)
-            return _wrap(args[0], int(m.group(1)))
+            return _wrap(arguments[0], int(m.group(1)))
         if m := _BIG_OP.match(name):
-            return _big_op(m.group(1), args)
+            return _big_op(m.group(1), arguments)
         if m := _BIG_FROM.match(name):
-            if not isinstance(args[0], int):
+            if not isinstance(arguments[0], int):
                 raise Stop(OPAQUE)
-            return _big_atom(args[0])
+            return _big_atom(arguments[0])
         if m := _BIG_TO.match(name):
-            b = _big(args[0])
+            b = _big(arguments[0])
             if b is None:
                 raise Stop(OPAQUE)
             return _wrap(b, int(m.group(1)))
         if name == "str_hash":
-            text = _text(args[0])
+            text = _text(arguments[0])
             if text is None:
                 raise Stop(OPAQUE)
             return _str_hash(text)
         if name == "str_eq":
-            a, b = _text(args[0]), _text(args[1])
+            a, b = _text(arguments[0]), _text(arguments[1])
             if a is None or b is None:
                 raise Stop(OPAQUE)
             return 1 if a == b else 0
-        if name == "str_length_int" and len(args) == 1:
-            text = _text(args[0])
+        if name == "str_length_int" and len(arguments) == 1:
+            text = _text(arguments[0])
             if text is None:
                 raise Stop(OPAQUE)
             return _big_atom(len(text.encode()))
-        if name == "str_byte_at" and len(args) == 2:
-            return _byte_at(_text(args[0]), _big(args[1]))
-        if name == "str_concat_n" and args and isinstance(args[0], int) and len(args) == args[0] + 1:
-            texts = [_text(x) for x in args[1:]]
+        if name == "str_byte_at" and len(arguments) == 2:
+            return _byte_at(_text(arguments[0]), _big(arguments[1]))
+        if name == "str_concat_n" and arguments and isinstance(arguments[0], int) and len(arguments) == arguments[0] + 1:
+            texts = [_text(x) for x in arguments[1:]]
             if any(t is None for t in texts):
                 raise Stop(OPAQUE)
             joined = "".join(texts)
             if len(joined.encode()) > DATA_LIMIT:
                 raise Stop(LARGE)
             return Atom(String(joined))
-        if name == "str_ascii" and len(args) == 1:
-            return _ascii(args[0])
-        if name == "str_wchar" and len(args) == 1:
-            return _wchar(args[0])
-        if name == "str_slice" and len(args) == 3:
-            return _slice(_text(args[0]), _big(args[1]), _big(args[2]))
-        if name == "str_append" and len(args) == 2:
-            a, b = _text(args[0]), _text(args[1])
+        if name == "str_ascii" and len(arguments) == 1:
+            return _ascii(arguments[0])
+        if name == "str_wchar" and len(arguments) == 1:
+            return _wchar(arguments[0])
+        if name == "str_slice" and len(arguments) == 3:
+            return _slice(_text(arguments[0]), _big(arguments[1]), _big(arguments[2]))
+        if name == "str_append" and len(arguments) == 2:
+            a, b = _text(arguments[0]), _text(arguments[1])
             if a is None or b is None:
                 raise Stop(OPAQUE)
             if len((a + b).encode()) > DATA_LIMIT:
                 raise Stop(LARGE)
             return Atom(String(a + b))
-        if name == "array_index_check" and len(args) == 2:
-            i, bound = args
+        if name == "array_index_check" and len(arguments) == 2:
+            i, bound = arguments
             if not isinstance(i, int) or not isinstance(bound, int):
                 raise Stop(OPAQUE)
             if not 0 <= i < bound:
                 raise Stop(ABORT)
             return i
-        if name == "object_same" and len(args) == 2:
-            return 1 if _same(args[0], args[1]) else 0
+        if name == "object_same" and len(arguments) == 2:
+            return 1 if _same(arguments[0], arguments[1]) else 0
         raise Stop(OPAQUE)
 
     def target(self, f: RParam, env: dict) -> tuple[str, object]:
@@ -689,17 +689,17 @@ class Machine:
             raise Stop(OPAQUE)
         return v.name, v.env
 
-    def run_call(self, name: str, args: list) -> object:
-        """One run: the call `name(args)`, numbered so that the objects it
+    def run_call(self, name: str, arguments: list) -> object:
+        """One run: the call `name(arguments)`, numbered so that the objects it
         builds are known as its own."""
         self.runs += 1
         self.current_run = self.runs
         try:
-            return self.call(name, NULL, args)
+            return self.call(name, NULL, arguments)
         finally:
             self.current_run = None
 
-    def call(self, name: str, this: object, args: list) -> object:
+    def call(self, name: str, this: object, arguments: list) -> object:
         fn = self.app.functions.get(name)
         if fn is None or fn.future or fn.bypass_async:
             raise Stop(OPAQUE)
@@ -709,7 +709,7 @@ class Machine:
             raise Stop(BUDGET)
         self.depth += 1
         try:
-            return self.run(fn, this, args)
+            return self.run(fn, this, arguments)
         finally:
             self.depth -= 1
 
@@ -718,12 +718,12 @@ class Machine:
             self.labels[fn.name] = {op.name: i for i, op in enumerate(fn.ops) if isinstance(op, Label)}
         return self.labels[fn.name]
 
-    def run(self, fn: Function, this: object, args: list) -> object:
-        params = fn.params.fields
-        if len(args) != len(params) - 1:
+    def run(self, fn: Function, this: object, arguments: list) -> object:
+        parameters = fn.params.fields
+        if len(arguments) != len(parameters) - 1:
             raise Stop(OPAQUE)
-        env: dict[str, object] = {params[0][0]: this}
-        for (pname, _), a in zip(params[1:], args):
+        env: dict[str, object] = {parameters[0][0]: this}
+        for (pname, _), a in zip(parameters[1:], arguments):
             env[pname] = a
         return self._execute(fn.ops, self._labels(fn), env, None, region=False)
 
@@ -828,8 +828,8 @@ class Machine:
                           register=reg):
                     # The stdlib's pin and unpin (System::Internal): a lock the
                     # run, alone, needs no part of. Its writes are its own.
-                    args = self.eval(ps, env)
-                    target = next(iter(args.fields.values()), None) if isinstance(args, Struct_) else None
+                    arguments = self.eval(ps, env)
+                    target = next(iter(arguments.fields.values()), None) if isinstance(arguments, Struct_) else None
                     if not isinstance(target, (Obj, Ref)):
                         raise Stop(OPAQUE)
                     if reg is not None:
@@ -838,9 +838,9 @@ class Machine:
                     if impure or getattr(f, "impure", False):
                         raise Stop(EFFECT)
                     name, callee_this = self.target(f, env)
-                    args = self.eval(ps, env)
+                    arguments = self.eval(ps, env)
                     result = self.call(name, callee_this,
-                                       list(args.fields.values()) if isinstance(args, Struct_) else [])
+                                       list(arguments.fields.values()) if isinstance(arguments, Struct_) else [])
                     if reg is not None:
                         self.store(reg, result, env)
                 case Return(value=v):
@@ -1359,15 +1359,15 @@ class _Stage1:
         callee = self.app.functions.get(f.name)
         if callee is None or skipped(f.name) or op.register is None or op.musttail or op.impure:
             return None
-        args = _constant_args(self.machine, op.parameters, consts)
-        if args is None:
+        arguments = _constant_args(self.machine, op.parameters, consts)
+        if arguments is None:
             return None
         m = self.machine
         m.fresh()
         start = self.counter[0]
         builder = self.builder_for(consts, fn_index, available)
         try:
-            value = m.run_call(f.name, args)
+            value = m.run_call(f.name, arguments)
             filled = self.emit_fills(builder)
             rp = builder.value(value, callee.result, False)
         except Stop:

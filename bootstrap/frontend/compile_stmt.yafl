@@ -58,11 +58,11 @@ fun hasDeclaredType(binding: LetStatement): Bool
 fun destructureHasDeclaredType(destructure: DestructureStatement): Bool
   ret destructure.declaredType is TypeSpec && !destructure.typeInferred
 
-fun inferType(current: TypeSpec|None, fresh: TypeSpec|None, declared: Bool, r: Resolver): TypeSpec|None
+fun inferType(current: TypeSpec|None, fresh: TypeSpec|None, declared: Bool, resolver: Resolver): TypeSpec|None
   ret match(fresh)
     # Holes fill and the declaration stands; an inferred type converges, free
     # to widen.
-    (:TypeSpec) => declared ? refine(current, r, fresh) : refineWidening(current, fresh, r)
+    (:TypeSpec) => declared ? refine(current, resolver, fresh) : refineWidening(current, fresh, resolver)
     () => current # no initialiser: nothing to infer from
 
 
@@ -83,12 +83,12 @@ fun inferType(current: TypeSpec|None, fresh: TypeSpec|None, declared: Bool, r: R
 # evidence, a type stands when a later verdict finds none: the uses that then
 # disagree were shaped by the type itself (a conversion now wraps the argument),
 # and unsetting it would only bring the first answer back next pass.
-fun inferredParams(params: Statement, hints: Dict<String, List<Hint>>, r: Resolver): Statement
+fun inferredParams(parameters: Statement, hints: Dict<String, List<Hint>>, resolver: Resolver): Statement
   fun fromUses(binding: LetStatement): Statement
     let uses = hintsFor(hints, binding.name)
     if any(uses, (use) => containsNamedSpec(use.hSpec))
       ret binding
-    ret match(hintVerdict(uses, r).vType)
+    ret match(hintVerdict(uses, resolver).vType)
       (fresh: TypeSpec) => with binding(declaredType = fresh, typeInferred = true)
       () => binding
 
@@ -98,11 +98,11 @@ fun inferredParams(params: Statement, hints: Dict<String, List<Hint>>, r: Resolv
       () => target
 
   if isUnsettled(hints)
-    ret params
-  ret match(params)
+    ret parameters
+  ret match(parameters)
     (destructure: DestructureStatement) => with destructure(targets = map<Statement, Statement>(destructure.targets,
         parameter))
-    () => params
+    () => parameters
 
 fun letNames(lets: List<Statement>): Set<String>
   ret fold(lets, Set<String>(), (names, statement) => match(statement)
@@ -277,13 +277,13 @@ fun enumFieldsProvider(statements: List<Statement>): (:String): List<EnumFieldSp
 # serves the hot path (~938k derivations per self-compile otherwise; Python
 # memoises the same way in ResolverRoot.get_enum_fields); a root without one
 # derives per query.
-fun enumFieldsVia(r: Resolver, root: String): List<EnumFieldSpec>
+fun enumFieldsVia(resolver: Resolver, root: String): List<EnumFieldSpec>
   fun derived(): List<EnumFieldSpec>
-    ret match(soleItem(findType(r, root)))
+    ret match(soleItem(findType(resolver, root)))
       (:Found(statement = enumeration: EnumStatement)) => deriveAllFields(enumeration)
       () => List()
 
-  ret match(enumFieldsHook(r, root))
+  ret match(enumFieldsHook(resolver, root))
     (fields: List<EnumFieldSpec>) => fields
     () => derived()
 
@@ -331,10 +331,10 @@ fun [tail] _gatherArms(first: IfStatement, rest: List<Statement>, arms: List<Sta
 
 # ── lists and optional results ──────────────────────────────────────────────
 
-fun compileStmts(statements: List<Statement>, r: Resolver, retType: TypeSpec|None, out: List<Statement>,
+fun compileStmts(statements: List<Statement>, resolver: Resolver, retType: TypeSpec|None, out: List<Statement>,
     globals: List<Statement>): StmtsOut
   fun step(acc: StmtsOut, statement: Statement): StmtsOut
-    let one = compileStmt(statement, r, retType)
+    let one = compileStmt(statement, resolver, retType)
     ret StmtsOut(addStmt(acc.slStmts, one.soStmt), concat(acc.slGlobals, one.soExtra),
         mergeHints(acc.slHints, one.soHints))
 
@@ -364,9 +364,9 @@ fun addStmt(statements: List<Statement>, statement: Statement|None): List<Statem
     (present: Statement) => append(statements, present)
     () => statements
 
-fun compileExprOpt(x: Expression|None, r: Resolver, expected: TypeSpec|None): ExprOut|None
+fun compileExprOpt(x: Expression|None, resolver: Resolver, expected: TypeSpec|None): ExprOut|None
   ret match(x)
-    (present: Expression) => compileExpr(present, r, expected)
+    (present: Expression) => compileExpr(present, resolver, expected)
     () => None
 
 fun exprOf(out: ExprOut|None): Expression|None

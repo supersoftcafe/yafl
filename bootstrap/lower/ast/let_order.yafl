@@ -118,8 +118,8 @@ fun _ordered(written: List<Statement>): List<Statement>|None
 
 # For each statement, by index, the statements that must be ahead of it — what
 # building it takes and what running it may force — in written order.
-fun _needs(stmts: Array<Statement>): Array<List<Int>>
-  let indices = range(0, size(stmts))
+fun _needs(statements: Array<Statement>): Array<List<Int>>
+  let indices = range(0, size(statements))
 
   fun bound(st: Statement): List<Statement>
     ret match(st)
@@ -127,22 +127,23 @@ fun _needs(stmts: Array<Statement>): Array<List<Int>>
       (:DestructureStatement) => flattenParams(st)
       () => List()
 
-  let binder = fold(indices, Dict<String, Int>(), (acc, i) => fold(bound(stmts[i]), acc, (inner, leaf) => match(leaf)
-    (l: LetStatement) => put(inner, l.name, i)
-    () => inner))
-  let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(stmts[i], List()))))
-  let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(stmts[i])))
+  let binder = fold(indices, Dict<String, Int>(),
+      (acc, i) => fold(bound(statements[i]), acc, (inner, leaf) => match(leaf)
+        (l: LetStatement) => put(inner, l.name, i)
+        () => inner))
+  let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(statements[i], List()))))
+  let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(statements[i])))
 
   fun building(i: Int): Set<Int>
     fun selfReference(): Bool
-      ret match(stmts[i])
+      ret match(statements[i])
         (l: LetStatement(defaultValue = :LambdaExpression)) => !isDeferredInit(l)
         () => false
 
     fun needed(acc: Set<Int>, name: String): Set<Int>
       ret match(get(binder, name))
         (v: Int) if v == i && selfReference() => acc
-        (v: Int) if _deferred(stmts[v]) && (_deferred(stmts[i]) || !contains(now[i], name)) => acc
+        (v: Int) if _deferred(statements[v]) && (_deferred(statements[i]) || !contains(now[i], name)) => acc
         (v: Int) => add(acc, v)
         () => acc
 
@@ -154,7 +155,7 @@ fun _needs(stmts: Array<Statement>): Array<List<Int>>
         (v: Int) => append(acc, v)
         () => acc
 
-    let statement = stmts[i]
+    let statement = statements[i]
     let future = match(statement)
       (binding: LetStatement) => hasAttr(binding.attributes, "future")
       (destructure: DestructureStatement) => hasAttr(destructure.attributes, "future")
@@ -167,7 +168,7 @@ fun _needs(stmts: Array<Statement>): Array<List<Int>>
 
     let start = _deferred(statement) ? reads[i] : now[i]
     ret fold(fold(start, List<Int>(), binding), Set<Int>(), reached)
-        |> (seen) => filter(seen, (v) => v != i && _deferred(stmts[v]))
+        |> (seen) => filter(seen, (v) => v != i && _deferred(statements[v]))
 
   ret fold(indices, Array<List<Int>>(), (acc, i) => push(acc, sort(union(building(i), running(i)))))
 

@@ -117,10 +117,10 @@ fun _printImports(run: List<Statement>, first: Bool): List<Doc>
   ret concat(_importGroup(sys, firstLine, first, first ? 0 : 1),
       _importGroup(rest, firstLine, first && isEmpty(sys), first && isEmpty(sys) ? 0 : 1))
 
-fun _importGroup(paths: List<String>, lr: LineRef, first: Bool, blanks: Int): List<Doc>
+fun _importGroup(paths: List<String>, lineRef: LineRef, first: Bool, blanks: Int): List<Doc>
   ret fold(paths, (parts = List<Doc>(), lead = first, blanks = blanks),
       (acc, p) => (parts = concat(acc.parts,
-          listOf(anchorTop(lr, acc.blanks), acc.lead ? nothing() : hardLine(), text($"import {p}"))), lead = false,
+          listOf(anchorTop(lineRef, acc.blanks), acc.lead ? nothing() : hardLine(), text($"import {p}"))), lead = false,
           blanks = 0)).parts
 
 fun _importPath(st: Statement): String
@@ -224,15 +224,16 @@ fun _defaultDoc(x: Expression|None): Doc
 # `interface` has no params.
 fun _printClass(c: ClassStatement): Doc
   let kw = c.isInterface ? "interface " : "class "
-  let params = c.isInterface || isEmpty(_targetsOf(c.parameters)) ? nothing() : _paramsDoc(c.parameters)
+  let parameters = c.isInterface || isEmpty(_targetsOf(c.parameters)) ? nothing() : _paramsDoc(c.parameters)
   let parents = isEmpty(c.implements) ? nothing() : cat(text(": "), _specDoc(_unionOf(c.implements)))
-  let sig = cat(text(kw), _attrsDoc(c.attributes), text(bareOf(c.name)), _gensDoc(c.typeParameters), params, parents)
+  let sig = cat(text(kw), _attrsDoc(c.attributes), text(bareOf(c.name)), _gensDoc(c.typeParameters), parameters,
+      parents)
   ret cat(_whereDoc(sig, c.traitParameters), _membersDoc(c.statements))
 
 fun _printEnum(e: EnumStatement, kw: String): Doc
-  let params = e.hasParameterList ? _paramsDoc(e.parameters) : nothing()
+  let parameters = e.hasParameterList ? _paramsDoc(e.parameters) : nothing()
   let sig = group(cat(text($"{kw} "), _attrsDoc(e.attributes), text(bareOf(e.name)), _gensDoc(e.typeParameters),
-      params))
+      parameters))
   ret cat(sig, _membersDoc(e.variants))
 
 fun _printInstance(ti: TraitInstanceStatement): Doc
@@ -459,20 +460,20 @@ fun _oppositeBools(x: Expression, y: Expression): Bool
   ret _isBoolLit(x, true) && _isBoolLit(y, false) || _isBoolLit(x, false) && _isBoolLit(y, true)
 
 fun _callShape(c: CallExpression): Shape
-  let args = _positionalArgs(c.parameter)
+  let arguments = _positionalArgs(c.parameter)
   ret match(c.function)
-    (n: NamedExpression) if isEmpty(n.typeParameters) => _operatorShape(n.name, args) ?? _chainOrCall(c)
+    (n: NamedExpression) if isEmpty(n.typeParameters) => _operatorShape(n.name, arguments) ?? _chainOrCall(c)
     () => _chainOrCall(c)
 
 # An operator-named call with its operator's arity, as the operator.
-fun _operatorShape(name: String, args: List<Expression>): Shape|None
+fun _operatorShape(name: String, arguments: List<Expression>): Shape|None
   let op = _operatorOf(name)
   if op == ""
     ret None
-  let first = head(args) ?? NothingExpression(syntheticLine("", 0, 0))
-  if itemCount(args) == 1
+  let first = head(arguments) ?? NothingExpression(syntheticLine("", 0, 0))
+  if itemCount(arguments) == 1
     ret _isUnaryOp(op) ? ShUnary(op, first) : None
-  ret itemCount(args) == 2 ? _twoArgShape(op, first, head(dropOne(args)) ?? first) : None
+  ret itemCount(arguments) == 2 ? _twoArgShape(op, first, head(dropOne(arguments)) ?? first) : None
 
 fun _twoArgShape(op: String, a: Expression, b: Expression): Shape|None
   if op == "[]"
@@ -555,11 +556,11 @@ fun _callDepth(x: Expression): Int
 fun _singleArgCall(x: Expression): (fn: Expression, arg: Expression)|None
   ret match(x)
     (c: CallExpression) => match(c.function, _positionalArgs(c.parameter))
-      (n: NamedExpression, args: List<Expression>) if _operatorOf(n.name) == ""
-          && itemCount(args) == 1
-          && !_isTupleExpr(head(args)) => (fn = c.function, arg = head(args) ?? x)
-      (d: DotExpression, args: List<Expression>) if itemCount(args) == 1 && !_isTupleExpr(head(args)) =>
-          (fn = c.function, arg = head(args) ?? x)
+      (n: NamedExpression, arguments: List<Expression>) if _operatorOf(n.name) == ""
+          && itemCount(arguments) == 1
+          && !_isTupleExpr(head(arguments)) => (fn = c.function, arg = head(arguments) ?? x)
+      (d: DotExpression, arguments: List<Expression>) if itemCount(arguments) == 1 && !_isTupleExpr(head(arguments)) =>
+          (fn = c.function, arg = head(arguments) ?? x)
       () => None
     () => None
 
@@ -762,10 +763,10 @@ fun _builtinTypeText(sp: TypeSpec): String
     (b: BuiltinSpec) => b.typeName
     () => render(_specDoc(sp), _lineWidth())
 
-fun _prependArg(name: Expression, args: Expression): Expression
-  ret match(args)
+fun _prependArg(name: Expression, arguments: Expression): Expression
+  ret match(arguments)
     (t2: TupleExpression) => with t2(expressions = prepend(madeEntry("", false, name), t2.expressions))
-    () => TupleExpression(args.lineRef, listOf(madeEntry("", false, name), madeEntry("", false, args)))
+    () => TupleExpression(arguments.lineRef, listOf(madeEntry("", false, name), madeEntry("", false, arguments)))
 
 # `=> body`. A ternary or an operator run moves to a line of its own, four
 # in, unless keeping it on the arrow's line and wrapping it from there takes

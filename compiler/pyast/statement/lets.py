@@ -121,9 +121,9 @@ class LetStatement(DataStatement):
             else:
                 new_type_inferred = True
                 dt = t.refine_widening(dt, resolver, lambda: dv.get_type(resolver))
-        stmt = dataclasses.replace(self, default_value=dv, declared_type=dt, trait_params=tuple(trts),
+        statement = dataclasses.replace(self, default_value=dv, declared_type=dt, trait_params=tuple(trts),
                                    type_inferred=new_type_inferred)
-        return stmt, dv_glb+dt_glb+trts_glb, hints
+        return statement, dv_glb+dt_glb+trts_glb, hints
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list[Error]:
         # Generic scope (S/T) is supplied by _initialiser_resolver, as in compile.
@@ -517,7 +517,7 @@ class DestructureStatement(LetStatement):
         return slot
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[DestructureStatement, list[Statement], h.Hints]:
-        stmt, stmt_glb, hints = super().compile(resolver, func_ret_type)
+        statement, stmt_glb, hints = super().compile(resolver, func_ret_type)
         # Propagate the parent tuple's entry types onto the targets. A target
         # with no type adopts the entry's (which may itself still be a generic
         # placeholder, needed inside a generic body) and is thereafter INFERRED:
@@ -525,8 +525,8 @@ class DestructureStatement(LetStatement):
         # filling AND a late field-wise broaden (`A`, then `A|None`) propagates.
         # A target with its own ANNOTATION keeps it — refined only (holes fill),
         # never overwritten, never widened.
-        parent_type = stmt.declared_type
-        targets = stmt.targets
+        parent_type = statement.declared_type
+        targets = statement.targets
         if isinstance(parent_type, t.TupleSpec) and len(parent_type.entries) == len(targets):
             def _refine(tgt, entry):
                 if entry.type is None:
@@ -543,12 +543,12 @@ class DestructureStatement(LetStatement):
                     return dataclasses.replace(tgt, declared_type=new_dt)
                 return tgt
             targets = [_refine(tgt, entry) for tgt, entry in zip(targets, parent_type.entries)]
-            stmt = dataclasses.replace(stmt, targets=targets)
-        results = [x.compile(resolver, None) for x in stmt.targets]
+            statement = dataclasses.replace(statement, targets=targets)
+        results = [x.compile(resolver, None) for x in statement.targets]
         tgts = [x[0] for x in results]
         tgts_glb = [g for x in results for g in x[1]]
-        stmt = dataclasses.replace(stmt, targets=tgts)
-        return checked_cast(DestructureStatement, stmt), stmt_glb+tgts_glb, h.merge(hints, *(x[2] for x in results))
+        statement = dataclasses.replace(statement, targets=tgts)
+        return checked_cast(DestructureStatement, statement), stmt_glb+tgts_glb, h.merge(hints, *(x[2] for x in results))
 
     def map_leaf_paths(self, make_leaf, path):
         return [make_leaf(path + [entry]) for target in self.targets for entry in target.flatten()]

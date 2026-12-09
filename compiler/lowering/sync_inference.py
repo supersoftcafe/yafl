@@ -209,14 +209,14 @@ class _SyncFlow:
             target = self.app.functions[t]
             if target.sync:
                 continue          # trusted: no argument can make it suspend
-            params = target.params.fields[1:]
-            fun_params = [(p, path) for p, pt in params for path in _fun_paths(pt)]
+            parameters = target.params.fields[1:]
+            fun_params = [(p, path) for p, pt in parameters for path in _fun_paths(pt)]
             if fun_params and not isinstance(op.parameters, NewStruct):
                 groups.append((None, True))
                 continue
-            args = {p: arg for (_, arg), (p, _) in zip(op.parameters.values, params)} if fun_params else {}
+            arguments = {p: arg for (_, arg), (p, _) in zip(op.parameters.values, parameters)} if fun_params else {}
             for p, path in fun_params:
-                arg = args.get(p)
+                arg = arguments.get(p)
                 groups.append((None if arg is None else self.sources(fn_name, arg, path),
                                not (path == () and arg is not None and self.own_param(fn_name, arg))))
         return groups

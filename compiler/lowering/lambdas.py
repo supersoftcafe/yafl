@@ -124,19 +124,19 @@ def __discover_captures(resolver: g.Resolver, lmd: e.LambdaExpression) -> list[t
 
 
 def __redirect_references_to_class(xpr: e.Expression, cpt: list[tuple[str, t.TypeSpec]], lmd_line: LineRef, self_ref_names: frozenset[str] = frozenset(), method_nme: str = "", cls_name: str = "") -> e.Expression:
-    # `lr` is where the rewritten nodes are placed; `lmd_line` identifies the
+    # `line_ref` is where the rewritten nodes are placed; `lmd_line` identifies the
     # lambda, and so names its captured-`this` field. They are not the same.
-    lr = xpr.line_ref
+    line_ref = xpr.line_ref
     capture_names = {name for name, _ in cpt}
     def redirect_reference(resolver: g.Resolver, thing):
         if isinstance(thing, e.NamedExpression):
             if thing.name in capture_names:
-                return e.DotExpression(lr, e.NamedExpression(lr, "this"),
+                return e.DotExpression(line_ref, e.NamedExpression(line_ref, "this"),
                                        u.capture_field_name(thing.name, lmd_line))
             elif thing.name in self_ref_names:
                 # Self-referential capture: reconstruct the fun_t from `this` rather
                 # than reading a captured field (which would be null at creation time).
-                return e.DotExpression(lr, e.NamedExpression(lr, "this"), method_nme)
+                return e.DotExpression(line_ref, e.NamedExpression(line_ref, "this"), method_nme)
         elif isinstance(thing, e.LazyExpression) and thing.stub_name in capture_names:
             # Captured stub: route stub access through `this.<stub_name>`
             # on the closure class.  LazyExpression's `captured_class`
@@ -148,51 +148,51 @@ def __redirect_references_to_class(xpr: e.Expression, cpt: list[tuple[str, t.Typ
 
 
 def __create_function_from_lambda(lmd: e.LambdaExpression, nme: str, xpr: e.Expression, cpt: list[tuple[str, t.TypeSpec]]) -> s.FunctionStatement:
-    lr = lmd.line_ref
+    line_ref = lmd.line_ref
     return_type = checked_cast(t.CallableSpec, lmd.return_type).result
-    body = e.BlockExpression(lr, [], xpr)
-    function = s.FunctionStatement(lr, nme, __empty_imports, {}, (), lmd.parameters, body, return_type)
+    body = e.BlockExpression(line_ref, [], xpr)
+    function = s.FunctionStatement(line_ref, nme, __empty_imports, {}, (), lmd.parameters, body, return_type)
     return function
 
 
 def __create_class_from_lambda(lmd: e.LambdaExpression, nme: str, fnc: s.FunctionStatement, cpt: list[tuple[str, t.TypeSpec]]) -> s.ClassStatement|None:
-    lr = lmd.line_ref
+    line_ref = lmd.line_ref
     if cpt:
-        fields = [(u.capture_field_name(name, lr), xtype) for name, xtype in cpt]
-        parameters = [s.LetStatement(lr, name, __empty_imports, {}, (), None, xtype) for name, xtype in fields]
-        parameter_type = t.TupleSpec(lr, [t.TupleEntrySpec(name, xtype) for name, xtype in fields])
-        parameter = s.DestructureStatement(lr, "_", __empty_imports, {}, (), None, parameter_type, parameters)
-        attributes = {"final": e.IntegerExpression(lr, 1, 32)}
-        xclass = s.ClassStatement(lr, nme, __empty_imports, attributes, (), parameter, [fnc], [], False, set(), [])
+        fields = [(u.capture_field_name(name, line_ref), xtype) for name, xtype in cpt]
+        parameters = [s.LetStatement(line_ref, name, __empty_imports, {}, (), None, xtype) for name, xtype in fields]
+        parameter_type = t.TupleSpec(line_ref, [t.TupleEntrySpec(name, xtype) for name, xtype in fields])
+        parameter = s.DestructureStatement(line_ref, "_", __empty_imports, {}, (), None, parameter_type, parameters)
+        attributes = {"final": e.IntegerExpression(line_ref, 1, 32)}
+        xclass = s.ClassStatement(line_ref, nme, __empty_imports, attributes, (), parameter, [fnc], [], False, set(), [])
         return xclass
     else:
         return None
 
 
 def __create_new_expression(cls: s.ClassStatement|None, fnc: s.FunctionStatement, cpt: list[tuple[str, t.TypeSpec]]) -> e.Expression:
-    lr = fnc.line_ref
+    line_ref = fnc.line_ref
 
     def _capture_read(name: str, xtype: t.TypeSpec) -> e.Expression:
         # A captured `[lazy]` stub must be read as the raw stub pointer, not
         # forced and not read as its (possibly struct-shaped) value type — the
         # slot holds a DataPointer stub regardless of the let's declared type.
         if isinstance(xtype, t.LazyStubSpec):
-            return e.LazyExpression(lr, stub_name=name, target_type=xtype.target_type,
+            return e.LazyExpression(line_ref, stub_name=name, target_type=xtype.target_type,
                                     stub_only=True)
-        return e.NamedExpression(lr, name)
+        return e.NamedExpression(line_ref, name)
 
     if cpt:
         # Entry name = the closure's field; entry value = a read of the outer
         # binding, which still goes by its own name out here.
-        captures = [e.TupleEntryExpression.invented(u.capture_field_name(name, lr), _capture_read(name, xtype))
+        captures = [e.TupleEntryExpression.invented(u.capture_field_name(name, line_ref), _capture_read(name, xtype))
                     for name, xtype in cpt]
-        parameters = e.TupleExpression(lr, captures)                 # Capture parameters for class constructor
-        clstype = t.ClassSpec(lr, cls.name)                          # Reference to class type
-        newexpression = e.NewExpression(lr, clstype, parameters)     # Construct class with captured variables
-        dotexpression = e.DotExpression(lr, newexpression, fnc.name) # Get function pointer
+        parameters = e.TupleExpression(line_ref, captures)                 # Capture parameters for class constructor
+        clstype = t.ClassSpec(line_ref, cls.name)                          # Reference to class type
+        newexpression = e.NewExpression(line_ref, clstype, parameters)     # Construct class with captured variables
+        dotexpression = e.DotExpression(line_ref, newexpression, fnc.name) # Get function pointer
         return dotexpression
     else:
-        return e.NamedExpression(lr, fnc.name)
+        return e.NamedExpression(line_ref, fnc.name)
 
 
 def __scan_function_and_export_lambdas(statement: s.Statement, all_statements_resolver: g.Resolver,

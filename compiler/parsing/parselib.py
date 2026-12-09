@@ -57,8 +57,8 @@ class Result(Generic[T]):
 class Parser(Generic[T]):
     wrapped_parser: Callable[[List[Token]], Result[T]]
 
-    def __call__(self, *args, **kwargs):
-        return self.wrapped_parser(*args, **kwargs)
+    def __call__(self, *arguments, **kwargs):
+        return self.wrapped_parser(*arguments, **kwargs)
 
     def __or__(self, other):
         def p(tokens: List[Token]) -> Result[T]:

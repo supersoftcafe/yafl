@@ -15,22 +15,22 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::Conversions
 
-fun compileCoalesce(qq: CoalesceExpression, r: Resolver, expected: None|TypeSpec): ExprOut
+fun compileCoalesce(qq: CoalesceExpression, resolver: Resolver, expected: None|TypeSpec): ExprOut
   # The subject compiles with NO expected type: pushing the receiver's type
   # down would land the fallback's type on the option and defeat the
   # narrowing. This compile is also how the subject's type becomes known,
   # which is what decides whether the node can dissolve yet.
-  let subject = compileExpr(qq.subject, r, None)
+  let subject = compileExpr(qq.subject, resolver, None)
   # A placeholder from outside this scope is a hole, not a type: a partly
   # bound generic call reads `V|None` until V is bound.
   fun settled(ty: TypeSpec|None): Bool
     ret match(ty)
-      (t: TypeSpec) => isConcrete(t) && !hasFreePlaceholders(t, r)
+      (t: TypeSpec) => isConcrete(t) && !hasFreePlaceholders(t, resolver)
       () => false
 
   # Not ground yet: keep the node, with both children advanced one pass.
   fun stay(): ExprOut
-    let fallback = compileExpr(qq.fallback, r, expected)
+    let fallback = compileExpr(qq.fallback, resolver, expected)
     ret ExprOut(with qq(subject = subject.eoExpr, fallback = fallback.eoExpr),
         concat(subject.eoGlobals, fallback.eoGlobals), mergeHints(subject.eoHints, fallback.eoHints))
 
@@ -50,7 +50,7 @@ fun compileCoalesce(qq: CoalesceExpression, r: Resolver, expected: None|TypeSpec
     # `T`, fallback `T|None`).
     let target = match(expected)
       (e: TypeSpec) => e
-      () => join(narrowed, exprType(qq.fallback, r))
+      () => join(narrowed, exprType(qq.fallback, resolver))
     # The binder has no type on the pass the node dissolves (an arm's body
     # compiles before its pattern binds), so the target handed down that pass
     # converts nothing; and when this match is itself a subject, no later pass
@@ -63,16 +63,16 @@ fun compileCoalesce(qq: CoalesceExpression, r: Resolver, expected: None|TypeSpec
     fun hitValue(): Expression
       let value = NamedExpression(line, binder, List())
       ret match(target)
-        (want: TypeSpec) if needsConversion(r, narrowed, want) => held(value, want)
+        (want: TypeSpec) if needsConversion(resolver, narrowed, want) => held(value, want)
         () => value
     let hit = MatchArm(typedPattern(binder, narrowed, line), hitValue(), None, line)
     let miss = MatchArm(wildcard(line), qq.fallback, None, line)
-    ret MatchExpression(line, qq.subject, listOf(hit, miss)) |> (m) => compileMatch(m, r, target)
+    ret MatchExpression(line, qq.subject, listOf(hit, miss)) |> (m) => compileMatch(m, resolver, target)
 
   # The fallback's type must be settled too: the arms are converted into the
   # join of both at the desugar, and only then.
-  ret match(exprType(subject.eoExpr, r))
-    (st: TypeSpec) if settled(st) && settled(exprType(qq.fallback, r)) => match(withoutNone(st))
+  ret match(exprType(subject.eoExpr, resolver))
+    (st: TypeSpec) if settled(st) && settled(exprType(qq.fallback, resolver)) => match(withoutNone(st))
       (narrowed: TypeSpec) => desugar(narrowed)
       () => stay()
     (o) => stay()
@@ -81,9 +81,10 @@ fun compileCoalesce(qq: CoalesceExpression, r: Resolver, expected: None|TypeSpec
 # non-None part and the fallback as the arms of a branch — so nothing shifts
 # when the node dissolves. Undecided while the subject has no answerable
 # non-None part: the fixpoint asks again next pass.
-fun typeOfCoalesce(qq: CoalesceExpression, r: Resolver): TypeSpec|None
-  ret match(exprType(qq.subject, r))
+fun typeOfCoalesce(qq: CoalesceExpression, resolver: Resolver): TypeSpec|None
+  ret match(exprType(qq.subject, resolver))
     (st: TypeSpec) => match(withoutNone(st))
-      (narrowed: TypeSpec) => listOf<TypeSpec|None>(narrowed, exprType(qq.fallback, r)) |> (arms) => branchType(arms, r)
+      (narrowed: TypeSpec) => listOf<TypeSpec|None>(narrowed, exprType(qq.fallback, resolver))
+          |> (arms) => branchType(arms, resolver)
       () => None
-    () => exprType(qq.fallback, r)
+    () => exprType(qq.fallback, resolver)

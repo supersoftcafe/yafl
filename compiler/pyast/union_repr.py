@@ -43,8 +43,8 @@ def classspec_is_foreign(member: t.ClassSpec, resolver: g.Resolver) -> bool:
     can't be vtable-identity-tested from generated code (it acts as the at-most-
     one implicit fallback in a pointer-union dispatch)."""
     for resolved in resolver.find_type(member.name):
-        stmt = resolved.statement
-        if isinstance(stmt, s.ClassStatement) and "foreign" in stmt.attributes:
+        statement = resolved.statement
+        if isinstance(statement, s.ClassStatement) and "foreign" in statement.attributes:
             return True
     return False
 
@@ -1135,9 +1135,9 @@ def classify(union_type: t.TypeSpec, resolver: g.Resolver) -> UnionRepr:
         # exactly from the old EnumSpec.generate.
         types = resolver.find_type(union_type.root_name)
         if len(types) == 1 and isinstance(types[0].statement, s.EnumStatement):
-            stmt = langtools.checked_cast(s.EnumStatement, types[0].statement)
+            statement = langtools.checked_cast(s.EnumStatement, types[0].statement)
             container, vmap, null_tests = cg_t.compute_enum_slots(
-                t.enum_variant_types(stmt, resolver), max_tag=_global_max_tag(resolver))
+                t.enum_variant_types(statement, resolver), max_tag=_global_max_tag(resolver))
             return TaggedRepr(union_type, container, vmap, null_tests)
         # Statement not found: a stale reference to a pruned root — only
         # ever a pointer; there are no fields to lay out.

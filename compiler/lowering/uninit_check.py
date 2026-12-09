@@ -87,12 +87,12 @@ def compute_entry_sets(fn: Function) -> "list[frozenset[str] | None]":
         return []
 
     labels = _build_label_index(ops)
-    params: frozenset[str] = frozenset(name for name, typ in fn.params.fields)
+    parameters: frozenset[str] = frozenset(name for name, typ in fn.params.fields)
 
     # entry[i] = names definitely initialised on entry to ops[i];
     # None means "not reached yet" during fixpoint iteration.
     entry: list[frozenset[str] | None] = [None] * n
-    entry[0] = params
+    entry[0] = parameters
 
     worklist: list[int] = [0]
     while worklist:

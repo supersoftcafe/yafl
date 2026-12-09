@@ -28,7 +28,7 @@ enum Diagnostic(lineRef: LineRef, message: String, isWarning: Bool = false, cate
 fun noErrs(): Set<Diagnostic>
   ret Set()
 
-fun oneErr(lr, msg) => add(Set(), Diagnostic(lr, msg))
+fun oneErr(lineRef, msg) => add(Set(), Diagnostic(lineRef, msg))
 
 
 # ── TypeSpec.check ──────────────────────────────────────────────────────────
@@ -37,23 +37,23 @@ let _knownBuiltins = listOf("str", "bigint", "bool", "int8", "int16", "int32", "
     |> (names) => append(names, "float64")
     |> (names) => Set(names)
 
-fun checkSpec(sp: TypeSpec, r: Resolver): Set<Diagnostic>
+fun checkSpec(sp: TypeSpec, resolver: Resolver): Set<Diagnostic>
   fun named(spec: NamedSpec): Set<Diagnostic>
-    let found = findType(r, spec.name)
+    let found = findType(resolver, spec.name)
     if sizeAtLeast(found.items, 2)
       ret oneErr(spec.lineRef, $"Ambiguous reference to '{spec.name}'")
     ret exactly(found.items, 1) ? noErrs() : oneErr(spec.lineRef, $"Unresolved reference to '{spec.name}'")
 
   fun cls(spec: ClassSpec): Set<Diagnostic>
-    let params = checkSpecs(spec.typeParameters, r, noErrs())
-    let found = findType(r, spec.name)
+    let params = checkSpecs(spec.typeParameters, resolver, noErrs())
+    let found = findType(resolver, spec.name)
     if isEmpty(found.items)
       ret union(oneErr(spec.lineRef, $"Failed to resolve class {spec.name}"), params)
     if sizeAtLeast(found.items, 2)
       ret union(oneErr(spec.lineRef, $"Found too many classes named {spec.name}"), params)
     ret match(soleItem(found))
       (:Found(statement = declared: ClassStatement)) => union(callerTypeParamErrs(declared, spec.typeParameters,
-          spec.lineRef, r), params)
+          spec.lineRef, resolver), params)
       (:Found) => union(oneErr(spec.lineRef, $"Not a class {spec.name}"), params)
       () => params
 
@@ -69,12 +69,13 @@ fun checkSpec(sp: TypeSpec, r: Resolver): Set<Diagnostic>
       let line = match(unit.type)
         (ty: TypeSpec) => ty.lineRef
         () => syntheticLine("", 0, 0)
-      ret union(checkSpecOpt(unit.type, r),
-          union(checkExprOpt(unit.default, r, unit.type), defaultValueErrors(unit.default, r, line, "tuple field")))
+      ret union(checkSpecOpt(unit.type, resolver),
+          union(checkExprOpt(unit.default, resolver, unit.type),
+              defaultValueErrors(unit.default, resolver, line, "tuple field")))
 
     if namedBeforePositional()
       ret oneErr(spec.lineRef, "Named parameters are not allowed before positional parameters")
-    ret fold(spec.entries, noErrs(), (errs, unit) => union(errs, entry(unit)))
+    ret fold(spec.entries, noErrs(), (errors, unit) => union(errors, entry(unit)))
 
   ret match(sp)
     (builtin: BuiltinSpec) => contains(_knownBuiltins, builtin.typeName) ? noErrs()
@@ -84,26 +85,26 @@ fun checkSpec(sp: TypeSpec, r: Resolver): Set<Diagnostic>
     # Field types are checked at their DECLARATION (the enum statement's own
     # check); a reference has nothing to recurse into.
     (:EnumSpec|GenericPlaceholderSpec) => noErrs()
-    (function: CallableSpec) => union(checkSpec(function.parameters, r), checkSpecOpt(function.result, r))
-    (combination: CombinationSpec) => checkSpecs(combination.types, r, noErrs())
+    (function: CallableSpec) => union(checkSpec(function.parameters, resolver), checkSpecOpt(function.result, resolver))
+    (combination: CombinationSpec) => checkSpecs(combination.types, resolver, noErrs())
     (spec: TupleSpec) => tuple(spec)
-    (field: ArrayFieldSpec) => checkSpec(field.element, r)
-    (stub: LazyStubSpec) => checkSpecOpt(stub.targetType, r)
+    (field: ArrayFieldSpec) => checkSpec(field.element, resolver)
+    (stub: LazyStubSpec) => checkSpecOpt(stub.targetType, resolver)
 
-fun checkSpecOpt(sp: TypeSpec|None, r: Resolver): Set<Diagnostic>
+fun checkSpecOpt(sp: TypeSpec|None, resolver: Resolver): Set<Diagnostic>
   ret match(sp)
-    (present: TypeSpec) => checkSpec(present, r)
+    (present: TypeSpec) => checkSpec(present, resolver)
     () => noErrs()
 
-fun checkSpecs(specs: List<TypeSpec>, r: Resolver, acc: Set<Diagnostic>): Set<Diagnostic>
-  ret fold(specs, acc, (errs, sp) => union(errs, checkSpec(sp, r)))
+fun checkSpecs(specs: List<TypeSpec>, resolver: Resolver, acc: Set<Diagnostic>): Set<Diagnostic>
+  ret fold(specs, acc, (errors, sp) => union(errors, checkSpec(sp, resolver)))
 
 
 # ── the default-value rule ──────────────────────────────────────────────────
 # A default is cloned into every site that omits the field, so it must be a
 # literal or a [const] value: no captures, no effects, no evaluation order.
 
-fun defaultValueErrors(default: Expression|None, r: Resolver, lr: LineRef, what: String): Set<Diagnostic>
+fun defaultValueErrors(default: Expression|None, resolver: Resolver, lineRef: LineRef, what: String): Set<Diagnostic>
   fun attributes(statement: Statement): List<Attribute>
     ret match(statement)
       (named: NamedStatement) => named.attributes
@@ -111,14 +112,14 @@ fun defaultValueErrors(default: Expression|None, r: Resolver, lr: LineRef, what:
 
   fun constReference(expression: Expression): Bool
     ret match(expression)
-      (name: NamedExpression) => match(soleItem(findData(r, name.name)))
+      (name: NamedExpression) => match(soleItem(findData(resolver, name.name)))
         (found: Found) => hasAttr(attributes(found.statement), "const")
         () => false
       () => false
 
   ret match(default)
     (value: Expression) => isLiteralValue(value) || constReference(_stripConversions(value)) ? noErrs()
-        : oneErr(lr, $"a {what} default must be a literal or a [const] value")
+        : oneErr(lineRef, $"a {what} default must be a literal or a [const] value")
     () => noErrs()
 
 fun isLiteralValue(x: Expression): Bool
@@ -139,20 +140,21 @@ fun [tail] _stripConversions(x: Expression): Expression
 # type args, must be provided by a `where` in scope, a `[trait]` let or an
 # instance. The first that is not is the error. Any named statement checks the
 # same way (a function reference with explicit type args does).
-fun callerTypeParamErrs(statement: Statement, callerParams: List<TypeSpec>, lr: LineRef, r: Resolver): Set<Diagnostic>
-  let gens = stmtGens(statement)
-  if shorterThan(gens, callerParams)
-    ret oneErr(lr, "Excess type parameters")
-  if shorterThan(callerParams, gens)
-    ret oneErr(lr, "Not enough type parameters")
+fun callerTypeParamErrs(statement: Statement, callerParams: List<TypeSpec>, lineRef: LineRef,
+    resolver: Resolver): Set<Diagnostic>
+  let typeParameters = stmtGens(statement)
+  if shorterThan(typeParameters, callerParams)
+    ret oneErr(lineRef, "Excess type parameters")
+  if shorterThan(callerParams, typeParameters)
+    ret oneErr(lineRef, "Not enough type parameters")
   # The constraint compiles to the declaration's own placeholders; this use
   # instantiates them (`BasicCompare<TVal>` at `>=`<Int> is BasicCompare<Int>).
-  let instantiation = zipFold(gens, callerParams, List<Binding>(),
+  let instantiation = zipFold(typeParameters, callerParams, List<Binding>(),
       (bound, gen, param) => prepend(Binding(gen.name, param), bound))
-  let founds = zipMap(gens, callerParams,
+  let founds = zipMap(typeParameters, callerParams,
       (gen, param) => Found(gen.name,
           TypeAliasStatement(gen.lineRef, gen.name, List(), List(), param, List(), gen.nameAt), ScLocal()))
-  let scope = RTypes(r, founds, List())
+  let scope = RTypes(resolver, founds, List())
 
   fun constraintName(sp: TypeSpec): String
     ret match(sp)
@@ -163,7 +165,7 @@ fun callerTypeParamErrs(statement: Statement, callerParams: List<TypeSpec>, lr: 
   fun check(constraint: TypeSpec): Set<Diagnostic>
     let compiled = compileSpec(constraint, scope)
     if !isEmpty(compiled.soGlobals)
-      ret oneErr(lr,
+      ret oneErr(lineRef,
           $"Compile steps incomplete for '{constraintName(constraint)}'. Seeing this message indicates a compiler error.")
     let wanted = substitute(compiled.soSpec, instantiation)
 
@@ -190,6 +192,6 @@ fun callerTypeParamErrs(statement: Statement, callerParams: List<TypeSpec>, lr: 
     ret any(whereClauses(scope), (clause) => satisfies(clause, List()))
         || any(traitLets(scope), letSatisfies)
         || any(traitInstanceStmts(scope), instanceSatisfies) ? noErrs()
-            : oneErr(lr, $"Trait parameter '{constraintName(constraint)}' does not match any trait")
+            : oneErr(lineRef, $"Trait parameter '{constraintName(constraint)}' does not match any trait")
 
-  ret foldWhile(stmtWheres(statement), noErrs(), (errs, constraint) => check(constraint), isEmpty)
+  ret foldWhile(stmtWheres(statement), noErrs(), (errors, constraint) => check(constraint), isEmpty)

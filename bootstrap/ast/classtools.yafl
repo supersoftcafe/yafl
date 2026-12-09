@@ -32,9 +32,9 @@ import Bootstrap::Types::CompileTypes
 # it takes the `$` too; its own hash already makes it unique. The receiver has
 # none, and `lr` makes its field unique within the class that holds it.
 
-fun capturedFieldName(name: String, lr: LineRef): String
+fun capturedFieldName(name: String, lineRef: LineRef): String
   if name == "this"
-    ret $"$this@{hash6(lr.filename, lr.line, lr.offset)}"
+    ret $"$this@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}"
   ret startsWith(name, "this@") ? $"${name}" : name
 
 
@@ -61,10 +61,10 @@ fun occupiesSlot(cls: ClassStatement, memberName: String): Bool
 # ── parameters.flatten() ─────────────────────────────────────────────────────
 # The constructor's LEAF lets — a nested destructure flattens to its leaves.
 
-fun flattenParams(params: Statement): List<Statement>
-  ret match(params)
+fun flattenParams(parameters: Statement): List<Statement>
+  ret match(parameters)
     (destructure: DestructureStatement) => _flattenTargets(destructure.targets, List())
-    (:LetStatement) => listOf(params)
+    (:LetStatement) => listOf(parameters)
     () => List()
 
 # Parameter order: a nested destructure contributes its own targets in place.
@@ -87,12 +87,12 @@ fun _flattenTargets(targets: List<Statement>, acc: List<Statement>): List<Statem
 class [final] FoundClass(fcSpec: TypeSpec, fcClass: ClassStatement|None)
 
 fun findClassesOrError(types: List<TypeSpec>, r: Resolver): List<FoundClass>
-  # The type params compile through (an alias resolves); their globals are
+  # The type parameters compile through (an alias resolves); their globals are
   # discarded exactly as Python's `rp.compile(resolver)[0]` discards them.
-  fun resolved(written: TypeSpec, name: String, params: List<TypeSpec>, lr: LineRef): FoundClass
+  fun resolved(written: TypeSpec, name: String, parameters: List<TypeSpec>, lineRef: LineRef): FoundClass
     ret match(soleItem(findType(r, name)))
-      (:Found(statement = cls: ClassStatement)) => FoundClass(ClassSpec(lr, cls.name,
-          map<TypeSpec, TypeSpec>(params, (each) => compileSpec(each, r).soSpec)), cls)
+      (:Found(statement = cls: ClassStatement)) => FoundClass(ClassSpec(lineRef, cls.name,
+          map<TypeSpec, TypeSpec>(parameters, (each) => compileSpec(each, r).soSpec)), cls)
       () => FoundClass(written, None)
 
   fun found(written: TypeSpec): FoundClass
@@ -105,7 +105,7 @@ fun findClassesOrError(types: List<TypeSpec>, r: Resolver): List<FoundClass>
 
 
 # ── create_slots_from_members ────────────────────────────────────────────────
-# One slot per CALLABLE member (constructor params + body statements). A slot
+# One slot per CALLABLE member (constructor parameters + body statements). A slot
 # provides its own name when it can actually dispatch: a fun WITH a body, or a
 # fun-typed field. An interface's bodiless fun provides nothing.
 
@@ -130,10 +130,10 @@ fun createSlotsFromMembers(cls: ClassStatement): List<Slot>
 # the parent slot's name and everything it in turn provided join this slot's
 # provides set. Parent slots so absorbed disappear from the table.
 
-fun overrideInheritedSlots(r: Resolver, own: List<Slot>, parents: List<Slot>): List<Slot>
+fun overrideInheritedSlots(resolver: Resolver, own: List<Slot>, parents: List<Slot>): List<Slot>
   fun absorbed(slot: Slot): Slot
     fun matched(names: List<String>, parent: Slot): List<String>
-      ret matchMemberName(slot.name, parent.name) && triTrue(assignableEq(r, parent.type, slot.type))
+      ret matchMemberName(slot.name, parent.name) && triTrue(assignableEq(resolver, parent.type, slot.type))
           ? addNameOnce(fold(parent.provides, names, addNameOnce), parent.name)
           : names
 
@@ -208,10 +208,10 @@ fun isArrayField(field: Statement): Bool
 
 class [final] TypedFound(tfFound: Found, tfType: TypeSpec|None)
 
-fun classFindData(cls: ClassStatement, r: Resolver, query: String): List<Found>
-  ret map<TypedFound, Found>(_typedData(cls, r, query, List()), (typed) => typed.tfFound)
+fun classFindData(cls: ClassStatement, resolver: Resolver, query: String): List<Found>
+  ret map<TypedFound, Found>(_typedData(cls, resolver, query, List()), (typed) => typed.tfFound)
 
-fun _typedData(cls: ClassStatement, r: Resolver, query: String, mapping: List<Binding>): List<TypedFound>
+fun _typedData(cls: ClassStatement, resolver: Resolver, query: String, mapping: List<Binding>): List<TypedFound>
   fun found(members: List<Found>, member: Statement): List<Found>
     ret nameMatches(stmtName(member), query) ? append(members, Found(stmtName(member), member, ScMember())) : members
 
@@ -226,16 +226,17 @@ fun _typedData(cls: ClassStatement, r: Resolver, query: String, mapping: List<Bi
       (named: ClassSpec) => paramMapping(parent.typeParameters, substList(named.typeParameters, mapping))
       () => List()
 
-  let inherited = fold(findClassesOrError(cls.implements, r), List<TypedFound>(), (acc, each) => match(each.fcClass)
-    (parent: ClassStatement) => concat(acc, _typedData(parent, r, query, parentMapping(parent, each.fcSpec)))
-    () => acc)
+  let inherited = fold(findClassesOrError(cls.implements, resolver), List<TypedFound>(),
+      (acc, each) => match(each.fcClass)
+        (parent: ClassStatement) => concat(acc, _typedData(parent, resolver, query, parentMapping(parent, each.fcSpec)))
+        () => acc)
 
   # Whether a member of `own` may override one of the inherited, both in the
   # class's terms: false only when both are typed and the types definitely
   # differ (an overload, not an override).
   fun mayOverride(mine: TypeSpec|None, theirs: TypeSpec|None): Bool
     ret match(mine, theirs)
-      (a: TypeSpec, b: TypeSpec) => !triFalse(assignableEq(r, b, a))
+      (a: TypeSpec, b: TypeSpec) => !triFalse(assignableEq(resolver, b, a))
       () => true
 
   if isEmpty(own)

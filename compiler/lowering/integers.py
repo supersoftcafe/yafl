@@ -28,11 +28,11 @@ def fix_global_integers(statements: list[s.Statement]) -> list[s.Statement]:
 
     # Create global 'let' declarations for each unique string literal
     def create_integer(index: int, value: int) -> s.LetStatement:
-        lr = LineRef.synthetic("$integers", index + 1, 1)
-        return s.LetStatement(lr, f"$integers::integer@{'n'if value<0 else'p'}{(0-value)if value<0 else value}",
+        line_ref = LineRef.synthetic("$integers", index + 1, 1)
+        return s.LetStatement(line_ref, f"$integers::integer@{'n'if value<0 else'p'}{(0-value)if value<0 else value}",
                               ImportGroup(()), {}, (),
-                              e.IntegerExpression(lr, value, 0),
-                              t.BuiltinSpec(lr, "bigint"))
+                              e.IntegerExpression(line_ref, value, 0),
+                              t.BuiltinSpec(line_ref, "bigint"))
     # Sort before numbering, like strings.py: the set's iteration order is
     # implementation-defined — the NAMES are value-derived so never collide,
     # but the $integers line refs (index+1) would differ run to run and be

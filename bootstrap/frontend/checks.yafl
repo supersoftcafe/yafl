@@ -35,9 +35,10 @@ class [final] Diag(dFails: Set<Diagnostic>, dWarns: Set<Diagnostic>)
 # `wholeProgram`: false for statements that are not one program to build (a
 # library, or an editor's folder that may hold several, #26), which are not
 # counted for a main.
-fun collectDiagnostics(statements: List<Statement>, r: Resolver, enabledWarnings: Set<String>, wholeProgram: Bool): Diag
-  fun checked(errs: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
-    ret union(errs, checkStmtKind(statement, scopeResolver(statement, r), None))
+fun collectDiagnostics(statements: List<Statement>, resolver: Resolver, enabledWarnings: Set<String>,
+    wholeProgram: Bool): Diag
+  fun checked(errors: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
+    ret union(errors, checkStmtKind(statement, scopeResolver(statement, resolver), None))
 
   fun isMain(statement: Statement): Bool
     ret match(statement)
@@ -45,15 +46,15 @@ fun collectDiagnostics(statements: List<Statement>, r: Resolver, enabledWarnings
           result.typeName == "bigint" && contains(function.name, "::main@") && isEmpty(paramLets(function.parameters))
       () => false
 
-  fun withMainCount(errs: Set<Diagnostic>): Set<Diagnostic>
+  fun withMainCount(errors: Set<Diagnostic>): Set<Diagnostic>
     let mains = fold(statements, 0, (count, statement) => isMain(statement) ? count + 1 : count)
     if mains == 0
-      ret add(errs, Diagnostic(syntheticLine("none", 0, 0), "No main function found"))
+      ret add(errors, Diagnostic(syntheticLine("none", 0, 0), "No main function found"))
     if mains > 1
-      ret add(errs, Diagnostic(syntheticLine("none", 0, 0), "Too many main functions defined"))
-    ret errs
+      ret add(errors, Diagnostic(syntheticLine("none", 0, 0), "Too many main functions defined"))
+    ret errors
 
-  let untyped = _untypedParamErrors(statements, r)
+  let untyped = _untypedParamErrors(statements, resolver)
   if !isEmpty(untyped)
     ret Diag(untyped, noErrs())
   let future = _futureGlobalErrors(statements)
@@ -69,7 +70,7 @@ fun collectDiagnostics(statements: List<Statement>, r: Resolver, enabledWarnings
   let warnings = filter(diagnostics, (err) => err.isWarning)
   if !all(diagnostics, (err) => err.isWarning)
     ret Diag(diagnostics, warnings) # some real error: fail with all
-  let named = _namedSpecErrors(statements, r)
+  let named = _namedSpecErrors(statements, resolver)
   ret isEmpty(named) ? Diag(noErrs(), warnings) : Diag(named, warnings)
 
 
@@ -80,7 +81,7 @@ fun _hasUntypedTarget(targets: List<Statement>): Bool
     (binding: LetStatement) => binding.declaredType is None
     () => false)
 
-fun _untypedParamErrors(statements: List<Statement>, r: Resolver): Set<Diagnostic>
+fun _untypedParamErrors(statements: List<Statement>, resolver: Resolver): Set<Diagnostic>
   fun untyped(statement: Statement): Bool
     ret match(statement)
       (function: FunctionStatement) => _hasUntypedTarget(paramLets(function.parameters))
@@ -88,16 +89,16 @@ fun _untypedParamErrors(statements: List<Statement>, r: Resolver): Set<Diagnosti
 
   fun errors(errs: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
     ret match(statement)
-      (function: FunctionStatement) => funUntypedErrors(function, paramBodyScope(function, scopeResolver(function, r)),
-          errs)
+      (function: FunctionStatement) => funUntypedErrors(function,
+          paramBodyScope(function, scopeResolver(function, resolver)), errs)
       () => errs
 
   ret any(statements, untyped) ? fold(statements, noErrs(), errors) : noErrs()
 
 # The clue comes from the BODY's hints: the converged body compiles once more.
-fun funUntypedErrors(function: FunctionStatement, bodyScope: Resolver, errs: Set<Diagnostic>): Set<Diagnostic>
+fun funUntypedErrors(function: FunctionStatement, bodyScope: Resolver, errors: Set<Diagnostic>): Set<Diagnostic>
   if !_hasUntypedTarget(paramLets(function.parameters))
-    ret errs
+    ret errors
   let hints = hintsOf(compileExprOpt(function.body, bodyScope, function.returnType))
 
   fun untypedError(target: LetStatement): Diagnostic
@@ -113,26 +114,26 @@ fun funUntypedErrors(function: FunctionStatement, bodyScope: Resolver, errs: Set
         () => acc
       () => acc
 
-  ret fold(paramLets(function.parameters), errs, checked)
+  ret fold(paramLets(function.parameters), errors, checked)
 
 
 # ── phase 2: [future] on a global let ───────────────────────────────────────
 
 fun _futureGlobalErrors(statements: List<Statement>): Set<Diagnostic>
-  ret fold(statements, noErrs(), (errs, statement) => match(statement)
+  ret fold(statements, noErrs(), (errors, statement) => match(statement)
     (binding: LetStatement) => hasAttr(binding.attributes, "future")
-        ? add(errs,
+        ? add(errors,
             Diagnostic(binding.lineRef,
                 "[future] is not supported on a global let — it initialises at startup; use [lazy]"))
-        : errs
-    () => errs)
+        : errors
+    () => errors)
 
 
 # ── phase 3 dispatch ────────────────────────────────────────────────────────
 
-fun checkExprOpt(x: Expression|None, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+fun checkExprOpt(x: Expression|None, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   ret match(x)
-    (present: Expression) => checkExpr(present, r, expected)
+    (present: Expression) => checkExpr(present, resolver, expected)
     () => noErrs()
 
 
@@ -142,7 +143,7 @@ fun checkExprOpt(x: Expression|None, r: Resolver, expected: TypeSpec|None): Set<
 # failed to resolve, its type arguments included. Each statement is walked under
 # its own scope, so a type that is there but private to another namespace (#17)
 # says so.
-fun _namedSpecErrors(statements: List<Statement>, r: Resolver): Set<Diagnostic>
+fun _namedSpecErrors(statements: List<Statement>, resolver: Resolver): Set<Diagnostic>
   fun message(named: NamedSpec, scope: Resolver): String
     ret match(head(findHiddenType(scope, named.name)))
       (found: Found) => privateMessage(named.name, namespaceOf(found.uniqueName))
@@ -155,7 +156,7 @@ fun _namedSpecErrors(statements: List<Statement>, r: Resolver): Set<Diagnostic>
       () => (state = state, replacement = None)
 
   ret fold(statements, noErrs(),
-      (errors, statement) => walkStatement(statement, scopeResolver(statement, r), errors,
+      (errors, statement) => walkStatement(statement, scopeResolver(statement, resolver), errors,
           Walk<Set<Diagnostic>>(unchangedExpression<Set<Diagnostic>>, unchangedStatement<Set<Diagnostic>>, scan)).state)
 
 
@@ -164,8 +165,8 @@ fun _namedSpecErrors(statements: List<Statement>, r: Resolver): Set<Diagnostic>
 # A Set is deduped BY CONSTRUCTION, so there is no dedupe stage to run, only an
 # ordering to name, exactly as Python's `sorted(set(errors))` does. errLess
 # matches Python's dataclass field order (file, line, col, message, severity).
-fun printedDiagnostics(errs: Set<Diagnostic>): String
-  ret fold(sortBy(errs, errLess), "", (text, err) => $"{text}{errStr(err)}\n")
+fun printedDiagnostics(errors: Set<Diagnostic>): String
+  ret fold(sortBy(errors, errLess), "", (text, err) => $"{text}{errStr(err)}\n")
 
 fun errStr(err: Diagnostic): String
   ret $"{err.lineRef.filename}[{err.lineRef.line}:{err.lineRef.offset}] - {err.isWarning ? "warning: " : ""}{err.message}"

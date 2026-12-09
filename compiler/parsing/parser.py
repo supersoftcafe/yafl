@@ -293,11 +293,11 @@ def _split_interpolation(body: str, head: p.Token) -> tuple[list, p.Error | None
     """Split an interpolated string's body (between the quotes) into decoded
     text pieces and slots. Each slot's expression is tokenized and parsed on
     its own, its tokens placed at their real columns in the source line."""
-    lr = head.line_ref
+    line_ref = head.line_ref
     # The column of body[0]: the token's own column, past `$"`.
-    base = lr.offset + 2
+    base = line_ref.offset + 2
     def at(index: int, length: int) -> p.LineRef:
-        return p.LineRef(lr.filename, lr.line, base + index, length)
+        return p.LineRef(line_ref.filename, line_ref.line, base + index, length)
 
     parts: list = []
     raw: list[str] = []
@@ -305,7 +305,7 @@ def _split_interpolation(body: str, head: p.Token) -> tuple[list, p.Error | None
         if raw:
             decoded, err = _unescape_string("".join(raw))
             if err is not None:
-                return p.Error(lr, err)
+                return p.Error(line_ref, err)
             raw.clear()
             if decoded:
                 if parts and isinstance(parts[-1], str):
@@ -417,9 +417,9 @@ def __to_named_fully_qualified(value: tuple[e.NamedExpression, list[e.NamedExpre
     first, path, type_params = value
     # The name as written spans from its first token to its last (`System::length`),
     # when they share a line; a path broken across lines is marked by its first token.
-    expr = e.NamedExpression(_span_between(first.line_ref, path[-1].line_ref if path else first.line_ref),
+    expression = e.NamedExpression(_span_between(first.line_ref, path[-1].line_ref if path else first.line_ref),
                              "::".join(ne.name for ne in ([first] + path)), type_params=tuple(type_params))
-    return expr
+    return expression
 
 
 def __to_pin_set(result, tokens: list[p.Token]) -> p.Result[e.Expression]:
@@ -455,15 +455,15 @@ def __to_builtin_op(result, tokens: list[p.Token]) -> p.Result[e.Expression]:
     if isinstance(type_spec, t.NamedSpec) and not type_spec.type_params \
             and type_spec.name in _BUILTINS:
         type_spec = t.BuiltinSpec(result.line_ref, type_spec.name)
-    expr = e.BuiltinOpExpression(result.line_ref, type_spec, op.value, params_tuple.trim_left(1))
-    return p.Result(expr, result.tokens, result.line_ref, result.errors)
+    expression = e.BuiltinOpExpression(result.line_ref, type_spec, op.value, params_tuple.trim_left(1))
+    return p.Result(expression, result.tokens, result.line_ref, result.errors)
 
 
 def __to_call_op(value: e.Expression, line_ref: p.LineRef):
-    # `(args)` -> a transformer applying its left operand as the callee.
-    args = value
+    # `(arguments)` -> a transformer applying its left operand as the callee.
+    arguments = value
     line = line_ref
-    return lambda left: e.CallExpression(line, left, args)
+    return lambda left: e.CallExpression(line, left, arguments)
 
 
 def __to_index_op(value: e.Expression, line_ref: p.LineRef) -> object:
@@ -534,15 +534,15 @@ def lower_pipe(last_result: e.Expression, function: e.Expression) -> e.Expressio
     # substitute that name for the placeholder.
     holes = __placeholder_entries(function)
     if len(holes) == 1:
-        lr = function.line_ref
-        tmp = f"{_PIPE_TEMP_PREFIX}{lr.hash6()}"
+        line_ref = function.line_ref
+        tmp = f"{_PIPE_TEMP_PREFIX}{line_ref.hash6()}"
         entries = list(function.parameter.expressions)
         entries[holes[0]] = dataclasses.replace(
-            entries[holes[0]], value=e.NamedExpression(lr, tmp))
+            entries[holes[0]], value=e.NamedExpression(line_ref, tmp))
         call = dataclasses.replace(function,
             parameter=dataclasses.replace(function.parameter, expressions=entries))
-        return e.BlockExpression(lr,
-            [s.LetStatement(lr, tmp, None, {}, (), last_result, None)], call)
+        return e.BlockExpression(line_ref,
+            [s.LetStatement(line_ref, tmp, None, {}, (), last_result, None)], call)
     # `l |> (a, b) => body` is a beta-redex: lower it to BLOCKS binding the
     # lambda's parameters from `l` and running the body inline — not a
     # call. No closure is created, a piped TUPLE value binds its entries
@@ -557,16 +557,16 @@ def lower_pipe(last_result: e.Expression, function: e.Expression) -> e.Expressio
     # intermediate (unique by construction — nothing in `l` can resolve to
     # it), the inner binds the parameters from that intermediate.
     if isinstance(function, e.LambdaExpression):
-        lr = function.line_ref
-        tmp = f"{_PIPE_TEMP_PREFIX}{lr.hash6()}"
+        line_ref = function.line_ref
+        tmp = f"{_PIPE_TEMP_PREFIX}{line_ref.hash6()}"
         targets = function.parameters.targets
         binder: s.Statement = (
-            dataclasses.replace(targets[0], default_value=e.NamedExpression(lr, tmp))
+            dataclasses.replace(targets[0], default_value=e.NamedExpression(line_ref, tmp))
             if len(targets) == 1
-            else dataclasses.replace(function.parameters, default_value=e.NamedExpression(lr, tmp)))
-        inner = e.BlockExpression(lr, [binder], function.expression)
-        return e.BlockExpression(lr,
-            [s.LetStatement(lr, tmp, None, {}, (), last_result, None)], inner)
+            else dataclasses.replace(function.parameters, default_value=e.NamedExpression(line_ref, tmp)))
+        inner = e.BlockExpression(line_ref, [binder], function.expression)
+        return e.BlockExpression(line_ref,
+            [s.LetStatement(line_ref, tmp, None, {}, (), last_result, None)], inner)
     # Wrap last result in a tuple, just-in-case it isn't a tuple already.
     parameter = last_result if isinstance(last_result, e.TupleExpression)\
         else e.TupleExpression(last_result.line_ref, [e.TupleEntryExpression.invented(None, last_result)])
@@ -597,25 +597,25 @@ def lower_interpolation(x: e.InterpolatedStringExpression) -> e.Expression:
         for part in x.parts])
 
 
-def _concat_of(lr: p.LineRef, operands: list[e.Expression]) -> e.Expression:
+def _concat_of(line_ref: p.LineRef, operands: list[e.Expression]) -> e.Expression:
     if len(operands) == 1:
         return operands[0]
     if len(operands) > _CONCAT_CAP:
-        return _concat_of(lr, [_concat_of(lr, operands[:_CONCAT_CAP])] + operands[_CONCAT_CAP:])
-    count = e.IntegerExpression(lr, len(operands), 32)
-    return e.BuiltinOpExpression(lr, t.BuiltinSpec(lr, "str"), e.StringExpression(lr, "str_concat_n"),
-        e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, v) for v in [count] + operands]))
+        return _concat_of(line_ref, [_concat_of(line_ref, operands[:_CONCAT_CAP])] + operands[_CONCAT_CAP:])
+    count = e.IntegerExpression(line_ref, len(operands), 32)
+    return e.BuiltinOpExpression(line_ref, t.BuiltinSpec(line_ref, "str"), e.StringExpression(line_ref, "str_concat_n"),
+        e.TupleExpression(line_ref, [e.TupleEntryExpression.invented(None, v) for v in [count] + operands]))
 
 
-def __invert_operand(expr: e.Expression) -> e.Expression | None:
-    """If `expr` is a unary `~x`, return `x`, else None. Used to fold
+def __invert_operand(expression: e.Expression) -> e.Expression | None:
+    """If `expression` is a unary `~x`, return `x`, else None. Used to fold
     `a & ~b` into the single-pass `` `&~`(a, b) `` at parse time."""
-    if (isinstance(expr, e.CallExpression)
-            and isinstance(expr.function, e.NamedExpression)
-            and expr.function.name == "`~`"
-            and isinstance(expr.parameter, e.TupleExpression)
-            and len(expr.parameter.expressions) == 1):
-        return expr.parameter.expressions[0].value
+    if (isinstance(expression, e.CallExpression)
+            and isinstance(expression.function, e.NamedExpression)
+            and expression.function.name == "`~`"
+            and isinstance(expression.parameter, e.TupleExpression)
+            and len(expression.parameter.expressions) == 1):
+        return expression.parameter.expressions[0].value
     return None
 
 
@@ -683,20 +683,20 @@ def __to_bind_or_pipeline(result: p.Result[tuple[e.Expression, list[tuple[str, p
                     e.TupleEntryExpression.invented(None, right)]))
 
     left_expr, right_list = result.value
-    expr = reduce(accumulate, right_list, left_expr)
-    return p.Result(expr, result.tokens, result.line_ref, result.errors + pipeline_errors)
+    expression = reduce(accumulate, right_list, left_expr)
+    return p.Result(expression, result.tokens, result.line_ref, result.errors + pipeline_errors)
 
 
 def __to_negate(result: p.Result[e.Expression], tokens: list[p.Token]) -> p.Result[e.Expression]:
-    expr = result.value
-    if isinstance(expr, (e.IntegerExpression, e.FloatExpression)):
-        folded = dataclasses.replace(expr, value=-expr.value, text="-" + expr.text)
+    expression = result.value
+    if isinstance(expression, (e.IntegerExpression, e.FloatExpression)):
+        folded = dataclasses.replace(expression, value=-expression.value, text="-" + expression.text)
         return p.Result(folded, result.tokens, result.line_ref, result.errors)
     line = result.line_ref
     negated = e.CallExpression(line,
         e.NamedExpression(line, "`-`"),
         e.TupleExpression(line, [
-            e.TupleEntryExpression.invented(None, expr),
+            e.TupleEntryExpression.invented(None, expression),
         ]))
     return p.Result(negated, result.tokens, result.line_ref, result.errors)
 
@@ -732,8 +732,8 @@ def __to_ternery(value: tuple[e.Expression, list[tuple[e.Expression, e.Expressio
             false_expr = get_right_expr(false_expr, expressions[1:])
             return e.TernaryExpression(condition.line_ref, condition, true_expr, false_expr)
     left_expr, right_list = value
-    expr = get_right_expr(left_expr, right_list)
-    return expr
+    expression = get_right_expr(left_expr, right_list)
+    return expression
 
 
 def __to_coalesce(value: tuple) -> e.Expression:
@@ -755,8 +755,8 @@ def __to_logical_and(value: tuple[e.Expression, list[e.Expression]]) -> e.Expres
     def accumulate(left: e.Expression, right: e.Expression) -> e.Expression:
         return e.TernaryExpression(left.line_ref, left, right, e.BoolExpression(left.line_ref, False))
     left_expr, right_list = value
-    expr = reduce(accumulate, right_list, left_expr)
-    return expr
+    expression = reduce(accumulate, right_list, left_expr)
+    return expression
 
 
 def __to_logical_or(value: tuple[e.Expression, list[e.Expression]]) -> e.Expression:
@@ -764,8 +764,8 @@ def __to_logical_or(value: tuple[e.Expression, list[e.Expression]]) -> e.Express
     def accumulate(left: e.Expression, right: e.Expression) -> e.Expression:
         return e.TernaryExpression(left.line_ref, left, e.BoolExpression(left.line_ref, True), right)
     left_expr, right_list = value
-    expr = reduce(accumulate, right_list, left_expr)
-    return expr
+    expression = reduce(accumulate, right_list, left_expr)
+    return expression
 
 
 def __to_is(result: p.Result, tokens: list[p.Token]) -> p.Result[e.Expression]:
@@ -778,12 +778,12 @@ def __to_is(result: p.Result, tokens: list[p.Token]) -> p.Result[e.Expression]:
         return p.Result(left, result.tokens, result.line_ref, result.errors)
     bang, _is_kw, rtype = clause[0]
     neg = len(bang) > 0
-    lr = left.line_ref
+    line_ref = left.line_ref
     arms = [
-        m.MatchArm(lr, m.MatchPattern(lr, None, rtype), e.BoolExpression(lr, not neg)),  # (_: R) => true / false
-        m.MatchArm(lr, m.MatchPattern(lr, None, None), e.BoolExpression(lr, neg)),       # ()     => false / true
+        m.MatchArm(line_ref, m.MatchPattern(line_ref, None, rtype), e.BoolExpression(line_ref, not neg)),  # (_: R) => true / false
+        m.MatchArm(line_ref, m.MatchPattern(line_ref, None, None), e.BoolExpression(line_ref, neg)),       # ()     => false / true
     ]
-    return p.Result(m.MatchExpression(lr, left, arms), result.tokens, result.line_ref, result.errors)
+    return p.Result(m.MatchExpression(line_ref, left, arms), result.tokens, result.line_ref, result.errors)
 
 
 def __to_expr_tuple_entry(value: tuple[list[str], e.Expression], line_ref: p.LineRef,
@@ -816,8 +816,8 @@ def __to_paren_expr(value: e.Expression) -> e.Expression:
 
 
 def __to_expr_lambda(result: p.Result[tuple[list[s.LetStatement], e.Expression]], tokens: list[p.Token]) -> p.Result[e.Expression]:
-    params, expression = result.value
-    params2 = s.DestructureStatement(result.line_ref, '_', None, {}, (), None, None, params)
+    parameters, expression = result.value
+    params2 = s.DestructureStatement(result.line_ref, '_', None, {}, (), None, None, parameters)
     return p.Result(e.LambdaExpression(tokens[0].line_ref, params2, expression, None), result.tokens, result.line_ref, result.errors)
 
 
@@ -1088,7 +1088,7 @@ def __to_tagged_spec_or_simple_type(result: p.Result[list[t.TypeSpec]], tokens: 
 
 
 def __to_function(value: tuple[dict[str, e.Expression|None], str, list[s.TypeAliasStatement], list[s.LetStatement], list[t.TypeSpec], list[t.TypeSpec], list[s.Statement]], line_ref: p.LineRef) -> s.FunctionStatement:
-    attributes, name, generics, params, dtype, where_traits, body_stmts = value
+    attributes, name, generics, parameters, dtype, where_traits, body_stmts = value
     if body_stmts and isinstance(body_stmts[-1], s.ReturnStatement):
         body = e.BlockExpression(line_ref, list(body_stmts[:-1]), body_stmts[-1].value)
     elif body_stmts:
@@ -1097,17 +1097,17 @@ def __to_function(value: tuple[dict[str, e.Expression|None], str, list[s.TypeAli
         body = None
     statement = s.FunctionStatement(
         line_ref, f"{name}@{line_ref.hash6()}", None, attributes or {}, generics,
-        s.DestructureStatement(line_ref, '_', None, {}, (), None, None, params),
+        s.DestructureStatement(line_ref, '_', None, {}, (), None, None, parameters),
         body, p.first_or_none(dtype), trait_params=where_traits)
     return statement
 
 
 def __to_function_oneliner(value, line_ref: p.LineRef) -> s.FunctionStatement:
-    attributes, name, generics, params, dtype, where_traits, expr = value
-    body = e.BlockExpression(line_ref, [], expr)
+    attributes, name, generics, parameters, dtype, where_traits, expression = value
+    body = e.BlockExpression(line_ref, [], expression)
     statement = s.FunctionStatement(
         line_ref, f"{name}@{line_ref.hash6()}", None, attributes or {}, generics,
-        s.DestructureStatement(line_ref, '_', None, {}, (), None, None, params),
+        s.DestructureStatement(line_ref, '_', None, {}, (), None, None, parameters),
         body, p.first_or_none(dtype), trait_params=where_traits)
     return statement
 
@@ -1124,10 +1124,10 @@ def __flatten_inheritance(implements: list[t.TypeSpec]) -> list[t.TypeSpec]:
 
 
 def __to_class(value: tuple[dict[str, e.Expression|None], str, list[s.TypeAliasStatement], list[s.LetStatement], list[t.TypeSpec], list[t.TypeSpec], list[s.Statement]], line_ref: p.LineRef) -> s.ClassStatement:
-    attributes, name, generics, params, implements, where_traits, body = value
+    attributes, name, generics, parameters, implements, where_traits, body = value
     statement = s.ClassStatement(
         line_ref, f"{name}@{line_ref.hash6()}", None, attributes or {}, generics,
-        s.DestructureStatement(line_ref, '_', None, {}, (), None, None, params),
+        s.DestructureStatement(line_ref, '_', None, {}, (), None, None, parameters),
         body, __flatten_inheritance(implements), False, trait_params=where_traits)
     return statement
 
@@ -1349,11 +1349,11 @@ def __to_with(value, line_ref: p.LineRef):
     # REINTERPRETS it. Anything else (no call, no replacements) still builds
     # the node — the shape rules are CHECK errors per the ruling, not parse
     # errors.
-    expr = value
-    if isinstance(expr, e.CallExpression) and isinstance(expr.parameter, e.TupleExpression):
-        statement = e.WithExpression(line_ref, expr.function, expr.parameter)
+    expression = value
+    if isinstance(expression, e.CallExpression) and isinstance(expression.parameter, e.TupleExpression):
+        statement = e.WithExpression(line_ref, expression.function, expression.parameter)
     else:
-        statement = e.WithExpression(line_ref, expr,
+        statement = e.WithExpression(line_ref, expression,
                                      e.TupleExpression(line_ref, []))
     return statement
 
@@ -1509,10 +1509,10 @@ __parse_enum_params = p.maybe(__parse_destructure_parts).map(__to_enum_params)
 
 
 def __to_enum(value, line_ref: p.LineRef) -> s.EnumStatement:
-    attributes, name, generics, params, variants = value
+    attributes, name, generics, parameters, variants = value
     type_params = tuple(generics) if generics else ()
-    has_param_list = params is not __NO_ENUM_PARAMS
-    fields = [] if params is __NO_ENUM_PARAMS else params
+    has_param_list = parameters is not __NO_ENUM_PARAMS
+    fields = [] if parameters is __NO_ENUM_PARAMS else parameters
     statement = s.EnumStatement(
         line_ref, f"{name}@{line_ref.hash6()}", None, attributes, type_params,
         s.DestructureStatement(line_ref, '_', None, {}, (), None, None, fields),

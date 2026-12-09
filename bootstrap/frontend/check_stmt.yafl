@@ -29,12 +29,13 @@ import Bootstrap::Types::CheckTypes
 # honours; anything else is a CHECK error, not a no-op. Walked in SOURCE order
 # so a declaration carrying two unknown attributes reports them in the same
 # order as the Python side (base.py unknown_attribute_errors).
-fun attrErrs(attrs: List<Attribute>, known: (:String): Bool, lr: LineRef, kind: String): Set<Diagnostic>
-  ret fold(attrs, noErrs(),
-      (errs, attr) => known(attr.name) ? errs : add(errs, Diagnostic(lr, $"unknown attribute [{attr.name}] on {kind}")))
+fun attrErrs(attributes: List<Attribute>, known: (:String): Bool, lineRef: LineRef, kind: String): Set<Diagnostic>
+  ret fold(attributes, noErrs(),
+      (errors, attr) =>
+          known(attr.name) ? errors : add(errors, Diagnostic(lineRef, $"unknown attribute [{attr.name}] on {kind}")))
 
-fun attrValueOf(attrs: List<Attribute>, name: String): Expression|None
-  ret match(firstWhere(attrs, (attr) => attr.name == name))
+fun attrValueOf(attributes: List<Attribute>, name: String): Expression|None
+  ret match(firstWhere(attributes, (attr) => attr.name == name))
     (found: Attribute) => found.value
     () => None
 
@@ -104,7 +105,7 @@ fun isCapacityField(statement: Statement): Bool
 # The class of the field `dot` names, for a write after construction (`what` is
 # the form, for the message), or the error (control.py written_field). Only a
 # field of a class-typed subject can be written.
-fun writtenField(dot: DotExpression, what: String, r: Resolver): ClassStatement|String
+fun writtenField(dot: DotExpression, what: String, resolver: Resolver): ClassStatement|String
   let notAField = $"{what} assigns a field of a class instance"
 
   fun named(declared: ClassStatement, datas: List<Found>): ClassStatement|String
@@ -116,17 +117,17 @@ fun writtenField(dot: DotExpression, what: String, r: Resolver): ClassStatement|
       (:Found(statement = :FunctionStatement)) => $"'{dot.member}' is a method, not a field"
       () => declared
 
-  ret match(exprType(dot.base, r))
-    (cls: ClassSpec) => match(soleItem(findType(r, cls.name)))
-      (:Found(statement = declared: ClassStatement)) => named(declared, classFindData(declared, r, dot.member))
+  ret match(exprType(dot.base, resolver))
+    (cls: ClassSpec) => match(soleItem(findType(resolver, cls.name)))
+      (:Found(statement = declared: ClassStatement)) => named(declared, classFindData(declared, resolver, dot.member))
       () => notAField
     () => notAField
 
 # A write after construction needs a class that admits one (control.py
 # late_write_errors).
-fun lateWriteErrors(lr: LineRef, cls: ClassStatement, what: String): Set<Diagnostic>
+fun lateWriteErrors(lineRef: LineRef, cls: ClassStatement, what: String): Set<Diagnostic>
   ret hasAttr(cls.attributes, "pinnable") || hasAttr(cls.attributes, "mutable") ? noErrs()
-      : oneErr(lr,
+      : oneErr(lineRef,
           $"{what} writes a field after construction, so it needs a [pinnable] or [mutable] class; '{bareOfUnique(cls.name)}' is neither")
 
 fun isUnitType(sp: TypeSpec): Bool
@@ -134,8 +135,9 @@ fun isUnitType(sp: TypeSpec): Bool
     (tuple: TupleSpec) => isEmpty(tuple.entries)
     () => false
 
-fun branchChecks(statements: List<Statement>, r: Resolver, retTy: TypeSpec|None, errs: Set<Diagnostic>): Set<Diagnostic>
-  ret fold(statements, errs, (acc, statement) => union(acc, checkStmtKind(statement, r, retTy)))
+fun branchChecks(statements: List<Statement>, resolver: Resolver, retTy: TypeSpec|None,
+    errors: Set<Diagnostic>): Set<Diagnostic>
+  ret fold(statements, errors, (acc, statement) => union(acc, checkStmtKind(statement, resolver, retTy)))
 
 
 # ── classes / enums / typealiases ───────────────────────────────────────────
@@ -154,7 +156,7 @@ fun fieldNamed(fields: List<Statement>, name: String): LetStatement|None
 # A field may not reuse the name of a field declared at a parent level: a value
 # would then carry two different fields of that name. `above` maps each field
 # name declared above this level to its level.
-fun redeclaredFieldErrs(node: EnumStatement, above: Dict<String, String>, errs: Set<Diagnostic>): Set<Diagnostic>
+fun redeclaredFieldErrs(node: EnumStatement, above: Dict<String, String>, errors: Set<Diagnostic>): Set<Diagnostic>
   let lets = flattenParams(node.parameters)
 
   fun redeclared(acc: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
@@ -172,6 +174,6 @@ fun redeclaredFieldErrs(node: EnumStatement, above: Dict<String, String>, errs: 
       () => levels
 
   let here = fold(lets, above, declared)
-  ret fold(node.variants, fold(lets, errs, redeclared), (acc, variant) => match(variant)
+  ret fold(node.variants, fold(lets, errors, redeclared), (acc, variant) => match(variant)
     (child: EnumStatement) => redeclaredFieldErrs(child, here, acc)
     () => acc)

@@ -62,7 +62,7 @@ def _trait_instances(resolver: g.Resolver) -> list[t.TraitInstance]:
 
 
 
-def _infer_type_params_via_where(stmt: s.Statement, mapping: dict[str, t.TypeSpec],
+def _infer_type_params_via_where(statement: s.Statement, mapping: dict[str, t.TypeSpec],
                                  resolver: g.Resolver,
                                  declared_params: t.TypeSpec | None) -> dict[str, t.TypeSpec]:
     """Bind type parameters that argument inference *cannot* determine, by solving
@@ -79,14 +79,14 @@ def _infer_type_params_via_where(stmt: s.Statement, mapping: dict[str, t.TypeSpe
     (`Stream<Pretty<Lexer<Once<String>>>, String, E>` → `E = JsonParseError`)
     via t.solve_trait_constraint. Additive: leaves the mapping untouched if
     nothing grounds."""
-    type_params = getattr(stmt, "type_params", None) or ()
+    type_params = getattr(statement, "type_params", None) or ()
     arg_inferrable = t.placeholder_names_in(declared_params)
     targets = {p.name for p in type_params
                if p.name not in mapping and p.name not in arg_inferrable}
     if not targets:
         return mapping
     instances = _trait_instances(resolver)
-    for wc in getattr(stmt, "trait_params", ()):
+    for wc in getattr(statement, "trait_params", ()):
         if not targets:
             break
         wc_sub = t.substitute_placeholders(wc, mapping, resolver)
@@ -126,18 +126,18 @@ def _arguments_known(declared: t.CallableSpec, expected: t.CallableSpec,
     known. A lambda argument's type is derived from the binding, so it never
     counts; an argument left out (a default, or the checker's arity error) has
     nothing to wait for."""
-    params, actual = declared.parameters, expected.parameters
-    if not isinstance(params, t.TupleSpec) or not isinstance(actual, t.TupleSpec):
+    parameters, actual = declared.parameters, expected.parameters
+    if not isinstance(parameters, t.TupleSpec) or not isinstance(actual, t.TupleSpec):
         return True
-    binding = t.bind_tuple_entries(params.entries, [en.name for en in actual.entries])
+    binding = t.bind_tuple_entries(parameters.entries, [en.name for en in actual.entries])
     if binding is None:
         return True
     return all(b is None or isinstance(entry.type, t.CallableSpec)
                or _known(actual.entries[b].type, resolver)
-               for entry, b in zip(params.entries, binding))
+               for entry, b in zip(parameters.entries, binding))
 
 
-def _infer_type_params(stmt: s.Statement, declared: t.CallableSpec,
+def _infer_type_params(statement: s.Statement, declared: t.CallableSpec,
                        expected: t.CallableSpec,
                        resolver: g.Resolver) -> dict[str, t.TypeSpec] | None:
     """Infer a generic function's type parameters at a call site from the actual
@@ -150,7 +150,7 @@ def _infer_type_params(stmt: s.Statement, declared: t.CallableSpec,
     Returns the {name: type} mapping, which may be PARTIAL (some params still
     unbound); the caller decides how to apply it. None means the arguments
     contradict the parameters."""
-    placeholder_names = {tp.name for tp in (getattr(stmt, "type_params", None) or ())}
+    placeholder_names = {tp.name for tp in (getattr(statement, "type_params", None) or ())}
 
     # The declared parameters RECEIVE the arguments: a merge, the callee's
     # params its named holes. Covariant positions first — a callable
@@ -201,14 +201,14 @@ def _infer_type_params(stmt: s.Statement, declared: t.CallableSpec,
                                            widen_levels=True, callee_left=False)
         if not errors:
             mapping = {name: spec for name, spec in learned.items() if spec is not None}
-    return _infer_type_params_via_where(stmt, mapping, resolver, declared.parameters)
+    return _infer_type_params_via_where(statement, mapping, resolver, declared.parameters)
 
 
-def use_site_type_params(stmt: s.Statement,
+def use_site_type_params(statement: s.Statement,
                                 supplied: tuple[t.TypeSpec, ...],
                                 expected_type: t.TypeSpec | None,
                                 resolver: g.Resolver) -> tuple[t.TypeSpec, ...]:
-    """The type arguments a use of generic `stmt` should carry: `supplied` if it
+    """The type arguments a use of generic `statement` should carry: `supplied` if it
     is complete, otherwise re-inferred from the enclosing call's expected type.
 
     "Complete" is scope-aware and structural (t.has_free_placeholders): a
@@ -227,7 +227,7 @@ def use_site_type_params(stmt: s.Statement,
     argument whose type depends on a sibling param (a lambda `(x) => …` whose
     `x: T` comes from another argument) can type on a later pass; the fixpoint
     fills the rest."""
-    stmt_type_params = getattr(stmt, "type_params", None) or ()
+    stmt_type_params = getattr(statement, "type_params", None) or ()
     if not stmt_type_params or not isinstance(expected_type, t.CallableSpec):
         return supplied
     # A binding to a NARROWED enum view (`T = Circle`, from a Circle-valued
@@ -241,10 +241,10 @@ def use_site_type_params(stmt: s.Statement,
                 and not any(t.contains_below_root(tp) for tp in supplied))
     if complete:
         return supplied
-    declared = stmt.get_type() if hasattr(stmt, "get_type") else None
+    declared = statement.get_type() if hasattr(statement, "get_type") else None
     if not isinstance(declared, t.CallableSpec):
         return supplied
-    mapping = _infer_type_params(stmt, declared, expected_type, resolver)
+    mapping = _infer_type_params(statement, declared, expected_type, resolver)
     if mapping is None:
         return supplied
     # MONOTONE re-inference: the stored binding RECEIVES this pass's — a merge

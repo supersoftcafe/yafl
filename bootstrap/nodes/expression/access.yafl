@@ -52,8 +52,8 @@ import Bootstrap::Types::Generate
 # names). Only the decisions wait: a sole candidate commits, and the use's own
 # spelled type arguments compile — they are what resolves the names its
 # neighbours' expected types are waiting on.
-fun compileName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): ExprOut
-  let bag = findData(r, nm.name)
+fun compileName(nm: NamedExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
+  let bag = findData(resolver, nm.name)
   let uncertain = match(expected)
     (sp: TypeSpec) => containsNamedSpec(sp)
     () => false
@@ -63,15 +63,16 @@ fun compileName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Expr
   # Fill or refresh this use's type arguments from the enclosing call's expected
   # type — runs while any supplied argument still carries a hole, keeping a
   # partial result's placeholders for a later pass — then compile them like any
-  # spelled type params.
+  # spelled type parameters.
   fun finish(f: Found, newName: String, traitScope: TypeSpec|None): ExprOut
-    let inferred = uncertain ? nm.typeParameters : useSiteTypeParams(f.statement, nm.typeParameters, expected, r)
-    let params = compileParams(inferred, r)
+    let inferred = uncertain ? nm.typeParameters : useSiteTypeParams(f.statement, nm.typeParameters, expected, resolver)
+    let parameters = compileParams(inferred, resolver)
     let written = contains(nm.name, "@") ? nm.written : nm.name
-    let out = with nm(name = newName, typeParameters = params.psSpecs, resolvedTraitScope = traitScope,
+    let out = with nm(name = newName, typeParameters = parameters.psSpecs, resolvedTraitScope = traitScope,
         written = written)
     let hints = nameHint(f, newName, expected)
-    ret ExprOut(converted(out, expected, r), params.psGlobals, uncertain ? mergeHints(hints, unsettled()) : hints)
+    ret ExprOut(converted(out, expected, resolver), parameters.psGlobals,
+        uncertain ? mergeHints(hints, unsettled()) : hints)
 
   fun classScope(scope: TypeSpec|None): TypeSpec|None
     ret match(scope)
@@ -82,7 +83,7 @@ fun compileName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Expr
   # every instance placeholder (the SOLVED scope is what the node records);
   # until then the use stays unresolved for a later pass.
   fun solved(f: Found, own: List<String>): ExprOut
-    ret match(solveInstanceScope(f, own, expected, r))
+    ret match(solveInstanceScope(f, own, expected, resolver))
       (scope: TypeSpec) => finish(f, f.uniqueName, classScope(scope))
       () => noGlobals(nm)
 
@@ -111,13 +112,13 @@ fun compileName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Expr
   # The choice is the unique name and, for a trait member, the scope: does
   # what the use knows now reject it?
   fun rejected(written: String): Bool
-    let chosen = _traitFiltered(bag.items, nm.resolvedTraitScope, r)
+    let chosen = _traitFiltered(bag.items, nm.resolvedTraitScope, resolver)
     ret match(head(chosen))
-      (f: Found) => exactly(chosen, 1) && rejectedChoice(r, expected, written, f)
+      (f: Found) => exactly(chosen, 1) && rejectedChoice(resolver, expected, written, f)
       () => false
 
   fun again(written: String): ExprOut
-    ret compileName(with nm(name = written, resolvedTraitScope = None, written = None), r, expected)
+    ret compileName(with nm(name = written, resolvedTraitScope = None, written = None), resolver, expected)
 
   fun kept(): ExprOut
     ret match(soleItem(bag))
@@ -138,14 +139,14 @@ fun compileName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Expr
   fun unhashed(): ExprOut
     if !bag.complete || uncertain && sizeAtLeast(bag.items, 2)
       ret waiting()
-    ret match(soleOf(resolveOverloads(r, expected, bag.items)))
+    ret match(soleOf(resolveOverloads(resolver, expected, bag.items)))
       (f: Found) => chosen(f)
       () => noGlobals(nm)
 
   ret contains(nm.name, "@") ? hashed() : unhashed()
 
-fun checkName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  let paramErrs = checkSpecs(nm.typeParameters, r, noErrs())
+fun checkName(nm: NamedExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+  let paramErrs = checkSpecs(nm.typeParameters, resolver, noErrs())
 
   # Several ROUTES to one statement are one candidate.
   fun distinct(found: List<Found>): List<Found>
@@ -153,12 +154,13 @@ fun checkName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Set<Di
         (st, d) => contains(st.seen, d.uniqueName) ? st
             : (kept = append(st.kept, d), seen = prepend(d.uniqueName, st.seen))).kept
 
-  let candidates = distinct(findData(r, nm.name).items) |> (found) => _traitFiltered(found, nm.resolvedTraitScope, r)
+  let candidates = distinct(findData(resolver, nm.name).items)
+      |> (found) => _traitFiltered(found, nm.resolvedTraitScope, resolver)
 
   # A written name that resolved to nothing: private to a namespace the code
   # cannot see, or not there at all.
   fun unresolved(): Set<Diagnostic>
-    ret match(head(findHiddenData(r, nm.name)))
+    ret match(head(findHiddenData(resolver, nm.name)))
       (f: Found) => oneErr(nm.lineRef, privateMessage(nm.name, namespaceOf(f.uniqueName)))
       () => oneErr(nm.lineRef, $"Failed to resolve {nm.name}")
 
@@ -172,7 +174,7 @@ fun checkName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Set<Di
 
   fun sole(f: Found): Set<Diagnostic>
     if !ambient(f)
-      ret callerTypeParamErrs(f.statement, nm.typeParameters, nm.lineRef, r)
+      ret callerTypeParamErrs(f.statement, nm.typeParameters, nm.lineRef, resolver)
     ret oneErr(nm.lineRef,
         $"Failed to resolve {bareOfUnique(nm.name)}: the ambient instance applies to concrete types only — generic code needs its own `where` clause")
 
@@ -192,7 +194,7 @@ fun checkName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Set<Di
       () => several(datas)
 
   fun found(): Set<Diagnostic>
-    let datas = narrowedByCall(candidates, expected, r)
+    let datas = narrowedByCall(candidates, expected, resolver)
     ret isEmpty(datas) ? noMatchErrs(nm.lineRef, nm.name, expected, candidates) : narrowed(datas)
 
   ret union(isEmpty(candidates) ? unresolved() : found(), paramErrs)
@@ -202,7 +204,7 @@ fun checkName(nm: NamedExpression, r: Resolver, expected: TypeSpec|None): Set<Di
 # candidates); a generic ambient instance's candidate carries the PATTERN scope,
 # so it matches when the pattern unifies with the committed (solved) scope
 # through the instance's own placeholders.
-fun _traitFiltered(datas: List<Found>, cache: TypeSpec|None, r: Resolver): List<Found>
+fun _traitFiltered(datas: List<Found>, cache: TypeSpec|None, resolver: Resolver): List<Found>
   fun same(scope: TypeSpec|None, wanted: TypeSpec): Bool
     ret match(scope)
       (s: TypeSpec) => eqSpec(s, wanted)
@@ -211,7 +213,7 @@ fun _traitFiltered(datas: List<Found>, cache: TypeSpec|None, r: Resolver): List<
   # Every instance placeholder must bind: one left open says the scope never
   # named this instance.
   fun unifies(ts: TypeSpec, wanted: TypeSpec, own: List<String>): Bool
-    ret match(patternBinding(ts, wanted, own, r))
+    ret match(patternBinding(ts, wanted, own, resolver))
       (m: List<Binding>) => bindsAll(own, m)
       () => false
 
@@ -232,8 +234,8 @@ fun _traitFiltered(datas: List<Found>, cache: TypeSpec|None, r: Resolver): List<
 # A name's type is its DECLARATION's type — so a name that resolves to exactly
 # one statement has a type, and one that is ambiguous or unresolved does not
 # (yet). An INCOMPLETE search proves nothing.
-fun typeOfName(nm: NamedExpression, r: Resolver): None|TypeSpec
-  let bag = findData(r, nm.name)
+fun typeOfName(nm: NamedExpression, resolver: Resolver): None|TypeSpec
+  let bag = findData(resolver, nm.name)
   if !bag.complete
     ret None
 
@@ -265,14 +267,14 @@ fun typeOfName(nm: NamedExpression, r: Resolver): None|TypeSpec
       (raw: TypeSpec) => instantiated(f, raw)
       () => None
 
-  ret match(soleOf(Bag(_traitFiltered(bag.items, nm.resolvedTraitScope, r))))
+  ret match(soleOf(Bag(_traitFiltered(bag.items, nm.resolvedTraitScope, resolver))))
     (f: Found) => typed(f)
     () => None
 
 # A field read: the base compiles with NO expectation (it is not the value the
 # receiver wants), then the read owns its own conversion.
-fun compileDot(d: DotExpression, r: Resolver, expected: TypeSpec|None): ExprOut
-  let base = compileExpr(d.base, r, None)
+fun compileDot(d: DotExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
+  let base = compileExpr(d.base, resolver, None)
 
   fun narrowedName(n: Narrowed): String
     ret match(n)
@@ -280,7 +282,7 @@ fun compileDot(d: DotExpression, r: Resolver, expected: TypeSpec|None): ExprOut
       (o: Narrowed) => d.member
 
   fun declared(cs: ClassStatement): String
-    ret match(soleOf(resolveOverloads(r, expected, classFindData(cs, r, d.member))))
+    ret match(soleOf(resolveOverloads(resolver, expected, classFindData(cs, resolver, d.member))))
       (m: Found) => m.uniqueName
       () => d.member
 
@@ -288,7 +290,7 @@ fun compileDot(d: DotExpression, r: Resolver, expected: TypeSpec|None): ExprOut
   # statements, then implemented interfaces — disambiguated by the expected
   # shape.
   fun ofClass(c: ClassSpec): String
-    ret match(soleItem(findType(r, c.name)))
+    ret match(soleItem(findType(resolver, c.name)))
       (f: Found) => match(f.statement)
         (cs: ClassStatement) => declared(cs)
         (o: Statement) => d.member
@@ -296,18 +298,18 @@ fun compileDot(d: DotExpression, r: Resolver, expected: TypeSpec|None): ExprOut
 
   # An ENUM-typed base resolves a bare member through the enum's narrowing.
   fun memberName(): String
-    ret match(exprType(base.eoExpr, r))
-      (e: EnumSpec) => contains(d.member, "@") ? d.member : narrowedName(enumMember(r, e, d.member))
+    ret match(exprType(base.eoExpr, resolver))
+      (e: EnumSpec) => contains(d.member, "@") ? d.member : narrowedName(enumMember(resolver, e, d.member))
       (c: ClassSpec) => ofClass(c)
       (o) => d.member
 
   let out = with d(base = base.eoExpr, member = memberName())
-  ret with base(eoExpr = converted(out, expected, r))
+  ret with base(eoExpr = converted(out, expected, resolver))
 
 # A field read: through a tuple by POSITION once names are erased (index)
 # and by entry NAME before, through a class or enum by looking the member up on
 # the DECLARATION.
-fun typeOfDot(d: DotExpression, r: Resolver): TypeSpec|None
+fun typeOfDot(d: DotExpression, resolver: Resolver): TypeSpec|None
   fun entryAt(es: List<TupleEntrySpec>, i: Int): TypeSpec|None
     ret match(listAt(es, i))
       (e: TupleEntrySpec) => e.type
@@ -316,9 +318,9 @@ fun typeOfDot(d: DotExpression, r: Resolver): TypeSpec|None
     ret match(dotTupleEntry(d, es))
       (i: Int) => entryAt(es, i)
       () => None
-  ret match(exprType(d.base, r))
+  ret match(exprType(d.base, resolver))
     (t: TupleSpec) => entry(t.entries)
-    (bt: TypeSpec) => memberType(bt, d.member, r)
+    (bt: TypeSpec) => memberType(bt, d.member, resolver)
     () => None
 
 # The position of the tuple entry a read names: by position once names are
@@ -328,26 +330,26 @@ fun dotTupleEntry(d: DotExpression, es: List<TupleEntrySpec>): Int|None
     (i: Int) => i >= 0 && sizeAtLeast(es, i + 1) ? i : None
     () => findIndex(es, (e) => e.name == d.member)
 
-fun compileArrayRead(ar: ArrayReadExpression, r: Resolver, expected: TypeSpec|None): ExprOut
-  let object2 = compileExpr(ar.object, r, None)
-  let index = compileExpr(ar.index, r, BuiltinSpec(ar.lineRef, "int32"))
+fun compileArrayRead(ar: ArrayReadExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
+  let object2 = compileExpr(ar.object, resolver, None)
+  let index = compileExpr(ar.index, resolver, BuiltinSpec(ar.lineRef, "int32"))
   let out = with ar(object = object2.eoExpr, index = index.eoExpr)
-  ret ExprOut(converted(out, expected, r), concat(object2.eoGlobals, index.eoGlobals),
+  ret ExprOut(converted(out, expected, resolver), concat(object2.eoGlobals, index.eoGlobals),
       mergeHints(object2.eoHints, index.eoHints))
 
 # An array read yields the ELEMENT type of the array field it indexes: the
 # object's type is the array CLASS, so the element is taken off that class's
 # trailing array field.
-fun typeOfArrayRead(ar: ArrayReadExpression, r: Resolver): None|TypeSpec
+fun typeOfArrayRead(ar: ArrayReadExpression, resolver: Resolver): None|TypeSpec
   fun firstElement(fs: List<Statement>): TypeSpec|None
     ret foldWhile<Statement, TypeSpec|None>(fs, None, (found, st) => arrayElemOf(st), (found) => found is None)
   fun ofClass(c: ClassSpec): TypeSpec|None
-    ret match(soleItem(findType(r, c.name)))
+    ret match(soleItem(findType(resolver, c.name)))
       (f: Found) => match(f.statement)
         (cls: ClassStatement) => firstElement(classFields(cls))
         (o: Statement) => None
       () => None
-  ret match(exprType(ar.object, r))
+  ret match(exprType(ar.object, resolver))
     # Already the field itself — kept for callers that hold one directly.
     (af: ArrayFieldSpec) => af.element
     (c: ClassSpec) => ofClass(c)
@@ -356,9 +358,9 @@ fun typeOfArrayRead(ar: ArrayReadExpression, r: Resolver): None|TypeSpec
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genName(nm: NamedExpression, r: Resolver): GBundle
+fun genName(nm: NamedExpression, resolver: Resolver): GBundle
   fun storage(l: LetStatement): CgType
-    ret isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.declaredType, r)
+    ret isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.declaredType, resolver)
 
   fun global(st: Statement): GBundle
     ret match(st)
@@ -379,12 +381,12 @@ fun genName(nm: NamedExpression, r: Resolver): GBundle
       # compile already rewrote a MEMBER hit to `this.field`
       (o: RScope) => emptyBundle() # unreachable
 
-  ret match(head(findData(r, nm.name).items))
+  ret match(head(findData(resolver, nm.name).items))
     (f: Found) => scoped(f)
     () => emptyBundle() # unreachable: compile already resolved this name
 
-fun genDot(d: DotExpression, r: Resolver): GBundle
-  let base = genExpr(d.base, r)
+fun genDot(d: DotExpression, resolver: Resolver): GBundle
+  let base = genExpr(d.base, resolver)
 
   # A field read that reaches here without a field to read. The checks passed,
   # so an earlier stage of THIS compiler broke the program: say which read and
@@ -411,7 +413,8 @@ fun genDot(d: DotExpression, r: Resolver): GBundle
         : read(RpVirtualFunction(d.member, mustResult(base), false, false))
 
   fun field(cs: ClassStatement, l: LetStatement): GBundle
-    ret read(RpObjectField(specGenerateOpt(l.declaredType, r), mustResult(base), cs.name, d.member, None, false, false))
+    ret read(RpObjectField(specGenerateOpt(l.declaredType, resolver), mustResult(base), cs.name, d.member, None, false,
+        false))
 
   fun member(cs: ClassStatement, data: Statement): GBundle
     ret match(data)
@@ -420,34 +423,34 @@ fun genDot(d: DotExpression, r: Resolver): GBundle
       (o: Statement) => broken($"the member of class {cs.name} is neither a function nor a field")
 
   fun declared(cs: ClassStatement): GBundle
-    ret match(head(classFindData(cs, r, d.member)))
+    ret match(head(classFindData(cs, resolver, d.member)))
       (found: Found) => member(cs, found.statement)
       () => broken($"class {cs.name} has no member of that name")
 
   fun ofClass(c: ClassSpec): GBundle
-    ret match(soleItem(findType(r, c.name)))
+    ret match(soleItem(findType(resolver, c.name)))
       (found: Found) => match(found.statement)
         (cs: ClassStatement) => declared(cs)
         (o: Statement) => broken($"its base's type {c.name} is not a class")
       () => broken($"its base's class {c.name} does not resolve to one declaration")
 
   fun ofEnum(e: EnumSpec): GBundle
-    ret read(reprReadField(classifyRepr(e, r), mustResult(base), d.member, r))
+    ret read(reprReadField(classifyRepr(e, resolver), mustResult(base), d.member, resolver))
 
-  ret match(exprType(d.base, r))
+  ret match(exprType(d.base, resolver))
     (:TupleSpec) => ofTuple()
     (c: ClassSpec) => ofClass(c)
     (e: EnumSpec) => ofEnum(e)
     (o: TypeSpec) => broken("its base is not a tuple, a class or an enum")
     () => broken("its base has no type")
 
-fun genArrayRead(ar: ArrayReadExpression, r: Resolver): GBundle
+fun genArrayRead(ar: ArrayReadExpression, resolver: Resolver): GBundle
   fun read(cname: String, elem: TypeSpec, lenName: String): GBundle
-    let object2 = genExpr(ar.object, r) |> (b) => withPrefix(b, "arr")
-    let index = genExpr(ar.index, r) |> (b) => withPrefix(b, "idx")
+    let object2 = genExpr(ar.object, resolver) |> (b) => withPrefix(b, "arr")
+    let index = genExpr(ar.index, resolver) |> (b) => withPrefix(b, "idx")
     let objVar = RpStackVar(CgDataPointer(false), "aobj")
     let idxVar = RpStackVar(CgInt(32), "aidx")
-    let element = RpArrayElement(specGenerate(elem, r), objVar, cname, "array", lenName, idxVar, true)
+    let element = RpArrayElement(specGenerate(elem, resolver), objVar, cname, "array", lenName, idxVar, true)
     let moves = arrayOf<Op>(OpMove(Dict(), objVar, mustResult(object2), false),
         OpMove(Dict(), idxVar, mustResult(index), false))
     ret bundleJoin(object2, index)
@@ -469,19 +472,19 @@ fun genArrayRead(ar: ArrayReadExpression, r: Resolver): GBundle
       () => emptyBundle() # unreachable: check()
 
   fun ofClass(c: ClassSpec): GBundle
-    ret match(soleItem(findType(r, c.name)))
+    ret match(soleItem(findType(resolver, c.name)))
       (found: Found) => match(found.statement)
         (cs: ClassStatement) => declared(c, cs)
         (o: Statement) => emptyBundle() # unreachable: check()
       () => emptyBundle() # unreachable: check()
 
   # check() guarantees an array-class object.
-  ret match(exprType(ar.object, r))
+  ret match(exprType(ar.object, resolver))
     (c: ClassSpec) => ofClass(c)
     (o) => emptyBundle() # unreachable: check()
 
-fun genLazy(lz: LazyExpression, r: Resolver): GBundle
-  let irT = specGenerate(lz.targetType, r)
+fun genLazy(lz: LazyExpression, resolver: Resolver): GBundle
+  let irT = specGenerate(lz.targetType, resolver)
   let pointer = CgDataPointer(false)
 
   fun isGlobal(found: Findings): Bool
@@ -490,7 +493,7 @@ fun genLazy(lz: LazyExpression, r: Resolver): GBundle
           (o) => false
 
   fun named(): RParam
-    ret isGlobal(findData(r, lz.stubName)) ? RpGlobalVar(pointer, lz.stubName) : RpStackVar(pointer, lz.stubName)
+    ret isGlobal(findData(resolver, lz.stubName)) ? RpGlobalVar(pointer, lz.stubName) : RpStackVar(pointer, lz.stubName)
 
   fun stub(): RParam
     ret match(lz.capturedClass)

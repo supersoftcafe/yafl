@@ -10,18 +10,18 @@ import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Resolve::Resolver
 
-fun [tail] specGenerate(sp: TypeSpec, r: Resolver): CgType
+fun [tail] specGenerate(sp: TypeSpec, resolver: Resolver): CgType
   ret match(sp)
     (b: BuiltinSpec) => _builtinCType(b.typeName)
     (cl: CallableSpec) => CgFuncPointer(false, true) # a function value always has code
     (ls: LazyStubSpec) => CgDataPointer(false)
-    (af: ArrayFieldSpec) => specGenerate(af.element, r)
+    (af: ArrayFieldSpec) => specGenerate(af.element, resolver)
     # A class value is always an object: absence is spelt `|None`, and a
     # foreign call that can fail says so in its result type (`_IO|Int`).
     (c: ClassSpec) => CgDataPointer(true)
-    (e2: EnumSpec) => reprCtype(classifyRepr(e2, r))
-    (cm: CombinationSpec) => reprCtype(classifyRepr(cm, r))
-    (t2: TupleSpec) => CgStruct(_tupleFieldsOf(t2.entries, 0, r, List()))
+    (e2: EnumSpec) => reprCtype(classifyRepr(e2, resolver))
+    (cm: CombinationSpec) => reprCtype(classifyRepr(cm, resolver))
+    (t2: TupleSpec) => CgStruct(_tupleFieldsOf(t2.entries, 0, resolver, List()))
     (g2: GenericPlaceholderSpec) =>
         CgVoid() # unreachable: Python raises RuntimeError (placeholder must be substituted first)
     (n: NamedSpec) => CgVoid() # unreachable: Python raises RuntimeError (must resolve first)
@@ -39,13 +39,13 @@ fun _builtinCType(name: String): CgType
     (*"float64") => CgFloat(64)
     () => CgVoid() # unreachable: check() rejects an unknown builtin name earlier
 
-fun _tupleFieldsOf(es: List<TupleEntrySpec>, idx: Int, r: Resolver, acc: List<CgField>): List<CgField>
+fun _tupleFieldsOf(es: List<TupleEntrySpec>, idx: Int, resolver: Resolver, acc: List<CgField>): List<CgField>
   ret fold(es, (idx = idx, acc = acc),
-      (st, x) => (idx = st.idx + 1, acc = append(st.acc, CgField($"_{st.idx}", specGenerateOpt(x.type, r))))).acc
+      (st, x) => (idx = st.idx + 1, acc = append(st.acc, CgField($"_{st.idx}", specGenerateOpt(x.type, resolver))))).acc
 
-fun specGenerateOpt(sp: TypeSpec|None, r: Resolver): CgType
+fun specGenerateOpt(sp: TypeSpec|None, resolver: Resolver): CgType
   ret match(sp)
-    (s2: TypeSpec) => specGenerate(s2, r)
+    (s2: TypeSpec) => specGenerate(s2, resolver)
     () => CgVoid() # unreachable: a tuple entry always carries a resolved type by generate time
 
 # ── narrowing an Optional enum-typed value to one of its variants ──────────

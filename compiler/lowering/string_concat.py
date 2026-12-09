@@ -76,9 +76,9 @@ def flatten_string_appends(app: Application) -> Application:
             them to `absorbed` ONLY if it actually rewrites; exploring a
             chain that stays under the fold threshold must drop nothing."""
             if isinstance(param, RuntimeInvoke):
-                args = _append_args(param)
-                if args is not None:
-                    return spine(args[0], taking) + spine(args[1], taking)
+                arguments = _append_args(param)
+                if arguments is not None:
+                    return spine(arguments[0], taking) + spine(arguments[1], taking)
                 if param.function == _CONCAT_N and isinstance(param.parameters, NewStruct):
                     # The count is the FIRST field, whatever it is named: an
                     # interpolated string lowers to a str_concat_n whose

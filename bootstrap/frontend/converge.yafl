@@ -108,19 +108,20 @@ fun _flipErrs(before: List<Statement>, after: List<Statement>, otherwise: String
   let found = _flipStmts(before, after, noErrs())
   ret isEmpty(found) ? oneErr(moved(), otherwise) : found
 
-fun _flipStmts(before: List<Statement>, after: List<Statement>, errs: Set<Diagnostic>): Set<Diagnostic>
-  ret zipFold(before, after, errs, (acc, a, b) => _flipStmt(a, b, acc))
+fun _flipStmts(before: List<Statement>, after: List<Statement>, errors: Set<Diagnostic>): Set<Diagnostic>
+  ret zipFold(before, after, errors, (acc, a, b) => _flipStmt(a, b, acc))
 
-fun _flipStmt(a: Statement, b: Statement, errs: Set<Diagnostic>): Set<Diagnostic>
-  ret eqStmt(a, b) ? errs
+fun _flipStmt(a: Statement, b: Statement, errors: Set<Diagnostic>): Set<Diagnostic>
+  ret eqStmt(a, b) ? errors
       : match(a, b)
-        (old: FunctionStatement, new: FunctionStatement) => _flipFun(old, new, errs)
-        (old: ClassStatement, new: ClassStatement) => _flipStmts(old.statements, new.statements, errs)
-        (old: TraitInstanceStatement, new: TraitInstanceStatement) => _flipStmts(old.statements, new.statements, errs)
-        () => errs
+        (old: FunctionStatement, new: FunctionStatement) => _flipFun(old, new, errors)
+        (old: ClassStatement, new: ClassStatement) => _flipStmts(old.statements, new.statements, errors)
+        (old: TraitInstanceStatement, new: TraitInstanceStatement) => _flipStmts(old.statements, new.statements, errors)
+        () => errors
 
-fun _flipFun(a: FunctionStatement, b: FunctionStatement, errs: Set<Diagnostic>): Set<Diagnostic>
-  fun flipped(acc: Set<Diagnostic>, lr: LineRef, what: String, was: TypeSpec|None, now: TypeSpec|None): Set<Diagnostic>
+fun _flipFun(a: FunctionStatement, b: FunctionStatement, errors: Set<Diagnostic>): Set<Diagnostic>
+  fun flipped(acc: Set<Diagnostic>, lineRef: LineRef, what: String, was: TypeSpec|None,
+      now: TypeSpec|None): Set<Diagnostic>
     # Each level of an enum is a distinct type, and root against variant is what
     # usually flips: `typeStr` names both by the root, so name the level.
     fun view(sp: TypeSpec): String
@@ -135,7 +136,7 @@ fun _flipFun(a: FunctionStatement, b: FunctionStatement, errs: Set<Diagnostic>):
     fun message(x: String, y: String): Set<Diagnostic>
       let one = x < y ? x : y
       let other = x < y ? y : x
-      ret oneErr(lr, $"{what} alternates between '{one}' and '{other}' across compile passes — declare it")
+      ret oneErr(lineRef, $"{what} alternates between '{one}' and '{other}' across compile passes — declare it")
 
     ret match(was, now)
       (w: TypeSpec, n: TypeSpec) => eqSpec(w, n) ? acc : union(acc, message(view(w), view(n)))
@@ -155,7 +156,7 @@ fun _flipFun(a: FunctionStatement, b: FunctionStatement, errs: Set<Diagnostic>):
       () => List()
 
   let results = a.returnInferred && b.returnInferred
-      ? flipped(errs, a.lineRef, $"Return type of '{simpleName(a.name)}'", a.returnType, b.returnType)
-      : errs
-  let params = zipFold(flattenParams(a.parameters), flattenParams(b.parameters), results, parameter)
-  ret _flipStmts(body(a), body(b), params)
+      ? flipped(errors, a.lineRef, $"Return type of '{simpleName(a.name)}'", a.returnType, b.returnType)
+      : errors
+  let parameters = zipFold(flattenParams(a.parameters), flattenParams(b.parameters), results, parameter)
+  ret _flipStmts(body(a), body(b), parameters)

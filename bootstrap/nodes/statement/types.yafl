@@ -29,36 +29,36 @@ fun compileTypealias(alias: TypeAliasStatement, outer: Resolver): StmtOut
   ret StmtOut(with alias(type = target.soSpec, traitParameters = wheres.psSpecs),
       concat(target.soGlobals, wheres.psGlobals), noHints())
 
-fun checkEnum(enumeration: EnumStatement, r: Resolver): Set<Diagnostic>
-  fun linearGenerics(errs: Set<Diagnostic>): Set<Diagnostic>
-    ret fold(enumeration.typeParameters, errs,
+fun checkEnum(enumeration: EnumStatement, resolver: Resolver): Set<Diagnostic>
+  fun linearGenerics(errors: Set<Diagnostic>): Set<Diagnostic>
+    ret fold(enumeration.typeParameters, errors,
         (acc, gen) => hasAttr(gen.attributes, "linear")
             ? add(acc, Diagnostic(enumeration.lineRef, "[linear] type parameters are only supported on functions"))
             : acc)
 
   # Redeclared fields are reported once, from the root.
-  fun redeclared(declared: TypeSpec, errs: Set<Diagnostic>): Set<Diagnostic>
+  fun redeclared(declared: TypeSpec, errors: Set<Diagnostic>): Set<Diagnostic>
     ret match(declared)
-      (level: EnumSpec) if isEmpty(level.path) => redeclaredFieldErrs(enumeration, Dict(), errs)
-      () => errs
+      (level: EnumSpec) if isEmpty(level.path) => redeclaredFieldErrs(enumeration, Dict(), errors)
+      () => errors
 
   fun known(name: String): Bool
     ret name == "hashed" || name == "refeq" || name == "linear" || name == "final"
 
   ret match(enumeration.enumSpec)
-    (declared: TypeSpec) => checkStmtKind(enumeration.parameters, r, None)
-        |> (errs) => branchChecks(enumeration.variants, r, None, errs)
-        |> (errs) => linearGenerics(errs)
-        |> (errs) => redeclared(declared, errs)
-        |> (errs) => union(errs, attrErrs(enumeration.attributes, known, enumeration.lineRef, "an enum"))
+    (declared: TypeSpec) => checkStmtKind(enumeration.parameters, resolver, None)
+        |> (errors) => branchChecks(enumeration.variants, resolver, None, errors)
+        |> (errors) => linearGenerics(errors)
+        |> (errors) => redeclared(declared, errors)
+        |> (errors) => union(errors, attrErrs(enumeration.attributes, known, enumeration.lineRef, "an enum"))
     () => oneErr(enumeration.lineRef, "Missed compile step")
 
 fun checkTypealias(alias: TypeAliasStatement, outer: Resolver): Set<Diagnostic>
   let r = isEmpty(alias.typeParameters) && isEmpty(alias.traitParameters) ? outer
       : genScope(alias.typeParameters, alias.traitParameters, outer)
   ret checkSpec(alias.type, r)
-      |> (errs) => checkSpecs(alias.traitParameters, r, errs)
-      |> (errs) => union(errs, attrErrs(alias.attributes, (name) => name == "linear", alias.lineRef, "a typealias"))
+      |> (errors) => checkSpecs(alias.traitParameters, r, errors)
+      |> (errors) => union(errors, attrErrs(alias.attributes, (name) => name == "linear", alias.lineRef, "a typealias"))
 
 
 # ── EnumStatement.global_codegen (types.py) ─────────────────────────────────
@@ -73,11 +73,12 @@ fun checkTypealias(alias: TypeAliasStatement, outer: Resolver): Set<Diagnostic>
 # ── generate ────────────────────────────────────────────────────────────────
 
 # Simple enums (and non-root statements) emit nothing.
-fun enumGlobalCodegen(st: EnumStatement, r: Resolver): List<CgObject>
+fun enumGlobalCodegen(st: EnumStatement, resolver: Resolver): List<CgObject>
   fun rooted(sp: EnumSpec): List<CgObject>
-    if isComplexRoot(r, sp.rootName)
-      ret _enumComplexObjects(st, sp, r)
-    ret any(sp.allLeafNames, (leaf) => isBoxedLeaf(r, sp.rootName, leaf)) ? _enumComplexObjects(st, sp, r) : List()
+    if isComplexRoot(resolver, sp.rootName)
+      ret _enumComplexObjects(st, sp, resolver)
+    ret any(sp.allLeafNames, (leaf) => isBoxedLeaf(resolver, sp.rootName, leaf)) ? _enumComplexObjects(st, sp, resolver)
+        : List()
   ret match(asEnumVariant(st.enumSpec))
     (sp: EnumSpec) if enumIsRootStmt(st) => rooted(sp)
     () => List()
@@ -93,8 +94,8 @@ fun enumIsRootStmt(st: EnumStatement): Bool
 # once, not per type. A scalar: absent from pointer masks, no barrier, and
 # deliberately NOT [mutable] — a store lost to a compaction move is a benign
 # recompute. [mutable] on enums is not implemented: leaves are immutable.
-fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, r: Resolver): List<CgObject>
-  let discs = getDiscriminators(r)
+fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, resolver: Resolver): List<CgObject>
+  let discs = getDiscriminators(resolver)
   let prefix = listOf(CgField("type", CgDataPointer(false)), CgField("$hash", CgInt(32)))
 
   fun hasAttrAt(e: EnumStatement, leaf: String): Bool
@@ -107,7 +108,7 @@ fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, r: Resolver): List<CgOb
 
   # A VARIANT's [pinnable] reaches its emitted object, as for a class.
   fun pinnable(leaf: String): Bool
-    ret match(soleItem(findType(r, st.name)))
+    ret match(soleItem(findType(resolver, st.name)))
       (f: Found) => match(f.statement)
         (e: EnumStatement) => hasAttrAt(e, leaf)
         (o: Statement) => false
@@ -115,7 +116,7 @@ fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, r: Resolver): List<CgOb
 
   fun leafObject(leaf: String, leafFields: List<Statement>): CgObject
     let name = enumLeafObjectName(st.name, leaf)
-    let fields = concat(prefix, map(leafFields, (p) => letCgField(p, r)))
+    let fields = concat(prefix, map(leafFields, (p) => letCgField(p, resolver)))
     # Strict lookup: the registry enumerates leaves from these same root
     # statements, so a miss is a compiler bug.
     ret CgObject(name, name == st.name ? List() : listOf(st.name), List(), CgImmediateStruct(fields), None, "", false,

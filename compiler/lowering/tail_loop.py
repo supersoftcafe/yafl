@@ -49,39 +49,39 @@ import pyast.resolver as g
 
 def lower_tail_loops(statements: list[s.Statement], resolver: g.Resolver) -> tuple[list[s.Statement], list[Error]]:
     errors: list[Error] = []
-    lowered = [_transform(stmt, resolver, errors) for stmt in statements]
+    lowered = [_transform(statement, resolver, errors) for statement in statements]
     return lowered, errors
 
 
-def _transform(stmt: s.Statement, resolver: g.Resolver, errors: list[Error]) -> s.Statement:
+def _transform(statement: s.Statement, resolver: g.Resolver, errors: list[Error]) -> s.Statement:
     # Recurse into nested functions and class members first (bottom-up), so a
     # `[tail]` function nested inside another is lowered too.
-    if isinstance(stmt, s.FunctionStatement):
-        if isinstance(stmt.body, e.BlockExpression):
-            stmt = dataclasses.replace(stmt, body=_transform_block(stmt.body, resolver, errors))
-        if "tail" not in stmt.attributes or stmt.body is None:
-            return stmt
-        body = _lower_body(stmt.name, stmt.line_ref, stmt.parameters, stmt.body, resolver, errors)
-        return stmt if body is None else dataclasses.replace(
-            stmt, body=body, attributes=_without_tail(stmt.attributes))
-    if isinstance(stmt, s.ClassStatement):
-        return dataclasses.replace(stmt,
-            statements=[_transform(m_, resolver, errors) for m_ in stmt.statements])
-    if isinstance(stmt, s.LetStatement) and isinstance(stmt.default_value, e.LambdaExpression):
+    if isinstance(statement, s.FunctionStatement):
+        if isinstance(statement.body, e.BlockExpression):
+            statement = dataclasses.replace(statement, body=_transform_block(statement.body, resolver, errors))
+        if "tail" not in statement.attributes or statement.body is None:
+            return statement
+        body = _lower_body(statement.name, statement.line_ref, statement.parameters, statement.body, resolver, errors)
+        return statement if body is None else dataclasses.replace(
+            statement, body=body, attributes=_without_tail(statement.attributes))
+    if isinstance(statement, s.ClassStatement):
+        return dataclasses.replace(statement,
+            statements=[_transform(m_, resolver, errors) for m_ in statement.statements])
+    if isinstance(statement, s.LetStatement) and isinstance(statement.default_value, e.LambdaExpression):
         # A capturing nested function, which the hoist (run before this pass)
         # made a let-bound lambda, keeping its `[tail]` on the let.
-        closure = stmt.default_value
+        closure = statement.default_value
         if isinstance(closure.expression, e.BlockExpression):
             closure = dataclasses.replace(
                 closure, expression=_transform_block(closure.expression, resolver, errors))
-        if "tail" in stmt.attributes:
-            body = _lower_body(stmt.name, stmt.line_ref, closure.parameters, closure.expression,
+        if "tail" in statement.attributes:
+            body = _lower_body(statement.name, statement.line_ref, closure.parameters, closure.expression,
                                resolver, errors)
             if body is not None:
-                return dataclasses.replace(stmt, default_value=dataclasses.replace(closure, expression=body),
-                                           attributes=_without_tail(stmt.attributes))
-        return dataclasses.replace(stmt, default_value=closure)
-    return stmt
+                return dataclasses.replace(statement, default_value=dataclasses.replace(closure, expression=body),
+                                           attributes=_without_tail(statement.attributes))
+        return dataclasses.replace(statement, default_value=closure)
+    return statement
 
 
 def _transform_block(block: e.BlockExpression, resolver: g.Resolver,
@@ -143,8 +143,8 @@ def _lower_body(name: str, line_ref: LineRef, parameters: s.DestructureStatement
         # stable discriminator without a generation-time counter.
         idx = recurred[0]
         recurred[0] += 1
-        args = tuple(entry.value for entry in call.parameter.expressions)
-        return e.RecurExpression(call.line_ref, args, idx)
+        arguments = tuple(entry.value for entry in call.parameter.expressions)
+        return e.RecurExpression(call.line_ref, arguments, idx)
 
     def rewrite_stmt_tails(stmts: list[s.Statement]) -> list[s.Statement]:
         """Early returns in tail position. A `ret` supplies the value of the

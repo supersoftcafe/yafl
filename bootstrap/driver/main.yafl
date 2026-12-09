@@ -137,17 +137,17 @@ fun _libsDump(ls: List<Library>, out: String): String
 fun _libsForMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
     (f: ParseFailure) => ($"parse error at {f.line}:{f.column}: {f.message}\n", 1)
-    (stmts: List<Statement>) => _libsForStmts(stmts)
+    (statements: List<Statement>) => _libsForStmts(statements)
 
-fun _libsForStmts(stmts: List<Statement>): (out: String, code: Int)
+fun _libsForStmts(statements: List<Statement>): (out: String, code: Int)
   ret match(discoverLibraries(searchPaths(List())))
     (e: LibsErr) => ($"error:{e.libsWhy}\n", 1)
     (ok: LibsOk) => match(namespaceIndex(ok.libsFound))
       (why: String) => ($"error:{why}\n", 1)
-      (idx: List<NsEntry>) => _libsForIndex(stmts, idx)
+      (idx: List<NsEntry>) => _libsForIndex(statements, idx)
 
-fun _libsForIndex(stmts: List<Statement>, idx: List<NsEntry>): (out: String, code: Int)
-  ret match(_libsFrontier(stmts, idx, List(), List()))
+fun _libsForIndex(statements: List<Statement>, idx: List<NsEntry>): (out: String, code: Int)
+  ret match(_libsFrontier(statements, idx, List(), List()))
     (why: String) => ($"error:{why}\n", 1)
     (found: List<Library>) => (_libsDump(_sortLibs(found), ""), 0)
 
@@ -174,8 +174,8 @@ fun _libsFrontier(frontier: List<Statement>, idx: List<NsEntry>, already: List<S
 # block, so a scan of the top-level list finds none. `stmtImports` is the
 # accessor, and reading it here is what compiler.py's `_candidate_namespaces`
 # does with `st.imports.imports`.
-fun declaredImports(stmts: List<Statement>): List<String>
-  ret _importsOfStmts(stmts, List())
+fun declaredImports(statements: List<Statement>): List<String>
+  ret _importsOfStmts(statements, List())
 
 fun _importsOfStmts(ss: List<Statement>, acc: List<String>): List<String>
   ret fold(ss, acc, (a, x) => importPaths(stmtImports(x), a))
@@ -267,7 +267,7 @@ fun _resolveMode(text: String): (out: String, code: Int)
   let queries = slice(text, cut + 3, length(text))
   ret match(parseProgram(srcPart, "x"))
     (f: ParseFailure) => ("parse error\n", 1)
-    (stmts: List<Statement>) => (_answerAll(buildStatements(stmts), splitLines(queries)), 0)
+    (statements: List<Statement>) => (_answerAll(buildStatements(statements), splitLines(queries)), 0)
 
 fun _answerAll(idx: Statements, qs: List<String>): String
   ret _answerLoop(idx, qs, "")
@@ -303,17 +303,17 @@ fun _convertMode(text: String): (out: String, code: Int)
   let cases = slice(text, cut + 3, length(text))
   ret match(parseProgram(srcPart, "x"))
     (f: ParseFailure) => ("parse error\n", 1)
-    (stmts: List<Statement>) => (_convertAll(rootResolver(stmts), splitLines(cases)), 0)
+    (statements: List<Statement>) => (_convertAll(rootResolver(statements), splitLines(cases)), 0)
 
-fun _convertAll(r: Resolver, cs: List<String>): String
-  ret _convertLoop(r, cs, "")
+fun _convertAll(resolver: Resolver, cs: List<String>): String
+  ret _convertLoop(resolver, cs, "")
 
-fun _convertLoop(r: Resolver, cs: List<String>, out: String): String
-  ret fold(cs, out, (a, x) => _convertOne(r, x, a))
+fun _convertLoop(resolver: Resolver, cs: List<String>, out: String): String
+  ret fold(cs, out, (a, x) => _convertOne(resolver, x, a))
 
 # `SOURCE ;; TARGET` → Y when representing the source value as the target needs
 # a representation change, N when it does not.
-fun _convertOne(r: Resolver, c: String, out: String): String
+fun _convertOne(resolver: Resolver, c: String, out: String): String
   if c == ""
     ret out
   let bar = indexOf(c, " ;; ", 0)
@@ -321,7 +321,7 @@ fun _convertOne(r: Resolver, c: String, out: String): String
     ret out
   let a = parseSpecText(slice(c, 0, bar))
   let b = parseSpecText(slice(c, bar + 4, length(c)))
-  ret $"{out}{needsConversion(r, a, b) ? "Y" : "N"}\n"
+  ret $"{out}{needsConversion(resolver, a, b) ? "Y" : "N"}\n"
 
 fun _assignMode(text: String): (out: String, code: Int)
   let cut = indexOf(text, "\n?\n", 0)
@@ -331,15 +331,15 @@ fun _assignMode(text: String): (out: String, code: Int)
   let cases = slice(text, cut + 3, length(text))
   ret match(parseProgram(srcPart, "x"))
     (f: ParseFailure) => ("parse error\n", 1)
-    (stmts: List<Statement>) => (_assignAll(rootResolver(stmts), splitLines(cases)), 0)
+    (statements: List<Statement>) => (_assignAll(rootResolver(statements), splitLines(cases)), 0)
 
-fun _assignAll(r: Resolver, cs: List<String>): String
-  ret _assignLoop(r, cs, "")
+fun _assignAll(resolver: Resolver, cs: List<String>): String
+  ret _assignLoop(resolver, cs, "")
 
-fun _assignLoop(r: Resolver, cs: List<String>, out: String): String
-  ret fold(cs, out, (a, x) => _assignOne(r, x, a))
+fun _assignLoop(resolver: Resolver, cs: List<String>, out: String): String
+  ret fold(cs, out, (a, x) => _assignOne(resolver, x, a))
 
-fun _assignOne(r: Resolver, c: String, out: String): String
+fun _assignOne(resolver: Resolver, c: String, out: String): String
   if c == ""
     ret out
   let bar = indexOf(c, " ;; ", 0)
@@ -347,13 +347,13 @@ fun _assignOne(r: Resolver, c: String, out: String): String
     ret out
   let a = parseSpecText(slice(c, 0, bar))
   let b = parseSpecText(slice(c, bar + 4, length(c)))
-  ret $"{out}{_assignAnswer(r, a, b)}\n"
+  ret $"{out}{_assignAnswer(resolver, a, b)}\n"
 
 # The three-valued answer, spelled T / F / ? — `?` is UNDECIDED, and the
 # contract cares about it as much as about T and F.
-fun _assignAnswer(r: Resolver, a: TypeSpec|None, b: TypeSpec|None): String
+fun _assignAnswer(resolver: Resolver, a: TypeSpec|None, b: TypeSpec|None): String
   ret match(a, b)
-    (sa: TypeSpec, sb2: TypeSpec) => _triStr(assignableEq(r, sa, sb2))
+    (sa: TypeSpec, sb2: TypeSpec) => _triStr(assignableEq(resolver, sa, sb2))
     () => "!"
 
 fun _triStr(x: Tri): String
@@ -367,7 +367,7 @@ fun _triStr(x: Tri): String
 fun _convergeMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
     (f: ParseFailure) => ($"parse error at {f.line}:{f.column}: {f.message}\n", 1)
-    (stmts: List<Statement>) => _convergeDump(converge(stmts))
+    (statements: List<Statement>) => _convergeDump(converge(statements))
 
 fun _convergeDump(c: Converged): (out: String, code: Int)
   ret match(c)
@@ -379,7 +379,7 @@ fun _convergeDump(c: Converged): (out: String, code: Int)
 fun _passesMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
     (f: ParseFailure) => ("parse error\n", 1)
-    (stmts: List<Statement>) => match(converge(stmts))
+    (statements: List<Statement>) => match(converge(statements))
       (ok: CvOk) => ($"{ok.cvPasses}\n", 0)
       (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
@@ -388,7 +388,7 @@ fun _passesMode(text: String): (out: String, code: Int)
 fun _checkMode(text: String, enabledWarnings: Set<String>): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
     (f: ParseFailure) => ("parse error\n", 1)
-    (stmts: List<Statement>) => match(converge(stmts))
+    (statements: List<Statement>) => match(converge(statements))
       (ok: CvOk) => (_checkOutput(ok.cvStatements, enabledWarnings), 0)
       (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
@@ -401,13 +401,13 @@ fun _checkOutput(stmts0: List<Statement>, enabledWarnings: Set<String>): String
     (ok: CvOk) => _checkedOutput(ok.cvStatements, enabledWarnings)
     (dv: CvDiverged) => printedDiagnostics(dv.cvErrs)
 
-fun _checkedOutput(stmts: List<Statement>, enabledWarnings: Set<String>): String
-  let r = rootResolver(stmts)
-  let d = collectDiagnostics(stmts, r, enabledWarnings, true)
+fun _checkedOutput(statements: List<Statement>, enabledWarnings: Set<String>): String
+  let r = rootResolver(statements)
+  let d = collectDiagnostics(statements, r, enabledWarnings, true)
   if !isEmpty(d.dFails)
     ret printedDiagnostics(d.dFails)
   # Linearity runs only on a clean check phase; its errors return ALONE.
-  let lin = checkLinearity(stmts, r)
+  let lin = checkLinearity(statements, r)
   ret printedDiagnostics(isEmpty(lin) ? d.dWarns : lin)
 
 # generics mode: the first LOWERING contract. Mirrors the driver order up to
@@ -419,7 +419,7 @@ fun _checkedOutput(stmts: List<Statement>, enabledWarnings: Set<String>): String
 fun _genericsMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
     (f: ParseFailure) => ("parse error\n", 1)
-    (stmts: List<Statement>) => match(converge(stmts))
+    (statements: List<Statement>) => match(converge(statements))
       (ok: CvOk) => _genericsOutput(ok.cvStatements)
       (d: CvDiverged) => (printedDiagnostics(d.cvErrs), 2)
 
@@ -446,8 +446,8 @@ fun _genericsDumpB(stmts0: List<Statement>): (out: String, code: Int)
     (ok: CvOk) => _genericsDump2(ok.cvStatements)
     (dv: CvDiverged) => (printedDiagnostics(dv.cvErrs), 2)
 
-fun _genericsDump2(stmts: List<Statement>): (out: String, code: Int)
-  let it = convertGenericToConcrete(eraseFieldNames(stmts))
+fun _genericsDump2(statements: List<Statement>): (out: String, code: Int)
+  let it = convertGenericToConcrete(eraseFieldNames(statements))
   if !isEmpty(it.errors)
     ret (printedDiagnostics(it.errors), 0)
   let unresolved = reportUnresolvedGenericCalls(it.statements)
@@ -479,7 +479,7 @@ class [final] GatedResult(grRes: PmRes, grWarns: Set<Diagnostic>)
 # plain single file is unchanged (parseMulti falls back to one-part parse).
 fun _postmonoRes(text: String): PmRes
   ret match(_parseMulti(text))
-    (stmts: List<Statement>) => match(converge(stmts))
+    (statements: List<Statement>) => match(converge(statements))
       (ok: CvOk) => _postmonoRes2(ok.cvStatements)
       (d: CvDiverged) => PmText(printedDiagnostics(d.cvErrs), 2)
     () => PmText("parse error\n", 1)
@@ -510,8 +510,8 @@ fun _postmonoRes3b(stmts0: List<Statement>): PmRes
     (ok: CvOk) => _postmonoRes4(ok.cvStatements)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
-fun _postmonoRes4(stmts: List<Statement>): PmRes
-  let it = convertGenericToConcrete(eraseFieldNames(stmts))
+fun _postmonoRes4(statements: List<Statement>): PmRes
+  let it = convertGenericToConcrete(eraseFieldNames(statements))
   if !isEmpty(it.errors)
     ret PmText(printedDiagnostics(it.errors), 0)
   let unresolved = reportUnresolvedGenericCalls(it.statements)
@@ -525,7 +525,8 @@ fun _postmonoRes4(stmts: List<Statement>): PmRes
     ret PmText(printedDiagnostics(undischarged), 0)
   ret match(converge(it.statements))
     (ok: CvOk) => markComplexEnums(ok.cvStatements)
-        |> (stmts, errs) => isEmpty(errs) ? PmOk(inlineConstants(stmts)) : PmText(printedDiagnostics(errs), 1)
+        |> (statements, errors) =>
+            isEmpty(errors) ? PmOk(inlineConstants(statements)) : PmText(printedDiagnostics(errors), 1)
     (dv: CvDiverged) => PmText(printedDiagnostics(dv.cvErrs), 2)
 
 fun _postmonoMode(text: String): (out: String, code: Int)
@@ -541,8 +542,8 @@ fun _stageMode(text: String, stage: (:List<Statement>): List<Statement>): (out: 
     (ok: PmOk) => _stageDump(ok.pmStmts, stage)
     (tx: PmText) => (tx.pmOut, tx.pmCode)
 
-fun _stageDump(stmts: List<Statement>, stage: (:List<Statement>): List<Statement>): (out: String, code: Int)
-  let tl = _tailLowering(stmts)
+fun _stageDump(statements: List<Statement>, stage: (:List<Statement>): List<Statement>): (out: String, code: Int)
+  let tl = _tailLowering(statements)
   if !isEmpty(tl.errors)
     ret (printedDiagnostics(tl.errors), 0)
   let dumped = tl.statements |> stage |> dumpProgram
@@ -660,8 +661,9 @@ fun _checkConverged(converged: List<List<Statement>>, owners: List<Owner>, enabl
 # again (the language server checks its libraries once and its program on
 # them). A compile has none. `wholeProgram`: whether the statements are one
 # program to build, which has exactly one main (collectDiagnostics).
-fun checkedLayer(stmts: List<Statement>, base: RRoot|None, enabledWarnings: Set<String>, wholeProgram: Bool): Analysis
-  let lowered = lowerLambdaGlobals(stmts)
+fun checkedLayer(statements: List<Statement>, base: RRoot|None, enabledWarnings: Set<String>,
+    wholeProgram: Bool): Analysis
+  let lowered = lowerLambdaGlobals(statements)
   let d0 = insertDrops(lowered, rootResolver(lowered, base))
   ret match(d0.changed ? converge(d0.statements, base) : CvOk(d0.statements, 0))
     (ok: CvOk) => _checkedProgram(ok.cvStatements, base, enabledWarnings, wholeProgram)
@@ -680,16 +682,16 @@ fun checkedLayer(stmts: List<Statement>, base: RRoot|None, enabledWarnings: Set<
 # System::nosuchname` compiled to C and exited 0 where Python printed "Failed
 # to resolve" and exited 1. Byte-identical output means nothing if the two
 # compilers disagree about which programs are legal.
-fun _checkedProgram(stmts: List<Statement>, base: RRoot|None, enabledWarnings: Set<String>,
+fun _checkedProgram(statements: List<Statement>, base: RRoot|None, enabledWarnings: Set<String>,
     wholeProgram: Bool): Analysis
-  let r = rootResolver(stmts, base)
-  let d = collectDiagnostics(stmts, r, enabledWarnings, wholeProgram)
+  let r = rootResolver(statements, base)
+  let d = collectDiagnostics(statements, r, enabledWarnings, wholeProgram)
   if !isEmpty(d.dFails)
     ret AnFailed(d.dFails, noErrs(), 1)
-  let lin = checkLinearity(stmts, r)
+  let lin = checkLinearity(statements, r)
   if !isEmpty(lin)
     ret AnFailed(lin, d.dWarns, 1)
-  ret AnOk(stmts, d.dWarns)
+  ret AnOk(statements, d.dWarns)
 
 # The compile path: the analysis, then the rest of the pipeline on AnOk.
 fun _convergeToPostmono(layers: List<List<Statement>>, owners: List<Owner>, enabledWarnings: Set<String>): GatedResult
@@ -716,13 +718,13 @@ fun _parseMulti(text: String): None|List<Statement>
 fun _projectMode(text: String, optLevel: Int, profile: Bool,
     enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
   ret match(_parseMulti(text))
-    (stmts: List<Statement>) => _projectCompile(stmts, optLevel, profile, enabledWarnings)
+    (statements: List<Statement>) => _projectCompile(statements, optLevel, profile, enabledWarnings)
     () => (prepend("parse error\n", List()), 1, "")
 
 fun _projectTestMode(text: String, optLevel: Int, profile: Bool,
     enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
   ret match(_parseMulti(text))
-    (stmts: List<Statement>) => _testCompile(stmts, optLevel, profile, enabledWarnings)
+    (statements: List<Statement>) => _testCompile(statements, optLevel, profile, enabledWarnings)
     () => (prepend("parse error\n", List()), 1, "")
 
 fun _projectCompile(user: List<Statement>, optLevel: Int, profile: Bool,
@@ -764,7 +766,7 @@ fun _projectHeaders(spec: LinkSpec): List<String>
 # and thrown away.
 fun _linkSpecMode(text: String): (out: String, code: Int)
   ret match(_parseMulti(text))
-    (stmts: List<Statement>) => _linkSpecFor2(stmts)
+    (statements: List<Statement>) => _linkSpecFor2(statements)
     () => ("parse error\n", 1)
 
 fun _linkSpecFor2(user: List<Statement>): (out: String, code: Int)
@@ -812,7 +814,7 @@ fun _systemMissing(extra: List<String>): String
 fun _placedProject(pr: ProjectLoad, user: List<Statement>, idx: List<NsEntry>): ProjectLoad|String|LoadErrors
   let misplaced = zipFold(pr.plLibs, pr.plLayers, Set<Diagnostic>(),
       (acc, l, st) => union(acc, libraryNamespaceErrors(l.libManifest.libName, Set(l.libManifest.libNamespaces), st)))
-      |> (errs) => union(errs, programNamespaceErrors(listedNamespaces(idx), user))
+      |> (errors) => union(errors, programNamespaceErrors(listedNamespaces(idx), user))
   if !isEmpty(misplaced)
     ret LoadErrors(misplaced)
   ret match(libraryLayers(pr.plLibs,
@@ -944,7 +946,7 @@ fun _parseLibrary(acc: List<List<Statement>>|LoadErrors, l: Library): LoadErrors
   ret match(acc)
     (done: List<List<Statement>>) => match(parseUnits(l.libSources))
       (pe: LoadErrors) => pe
-      (stmts: List<Statement>) => append(done, stmts)
+      (statements: List<Statement>) => append(done, statements)
     (pe: LoadErrors) => pe
 
 
@@ -961,16 +963,16 @@ class [final] LoadErrors(peErrs: Set<Diagnostic>)
 fun parseUnits(srcs: List<LibSource>): List<Statement>|LoadErrors
   ret _unitsLoop(sortBy(srcs, (a, b) => a.libFileName < b.libFileName), List(), Set())
 
-fun _unitsLoop(ss: List<LibSource>, acc: List<Statement>, errs: Set<Diagnostic>): List<Statement>|LoadErrors
-  ret fold(ss, (acc = acc, errs = errs), _unitsLoopStep) |> (r) => isEmpty(r.errs) ? r.acc : LoadErrors(r.errs)
+fun _unitsLoop(ss: List<LibSource>, acc: List<Statement>, errors: Set<Diagnostic>): List<Statement>|LoadErrors
+  ret fold(ss, (acc = acc, errors = errors), _unitsLoopStep) |> (r) => isEmpty(r.errors) ? r.acc : LoadErrors(r.errors)
 
-fun _unitsLoopStep(st: (acc: List<Statement>, errs: Set<Diagnostic>),
-    x: LibSource): (acc: List<Statement>, errs: Set<Diagnostic>)
+fun _unitsLoopStep(st: (acc: List<Statement>, errors: Set<Diagnostic>),
+    x: LibSource): (acc: List<Statement>, errors: Set<Diagnostic>)
   ret match(parseProgram(x.libText, x.libFileName))
     (f: ParseFailure) => (acc = st.acc,
-        errs = union(st.errs,
+        errors = union(st.errors,
             Set(map(failuresOf(f), (e) => Diagnostic(LineRef(x.libFileName, e.line, e.column, e.length), e.message)))))
-    (stmts: List<Statement>) => (acc = concat(st.acc, stmts), errs = st.errs)
+    (statements: List<Statement>) => (acc = concat(st.acc, statements), errors = st.errors)
 
 
 # ── --test: build a TEST binary from the [test] functions ────────────────────
@@ -993,22 +995,22 @@ fun _testCompile(stmts: List<Statement>, optLevel: Int, profile: Bool,
 
 # compile_project's `if test_mode:` block: the user's statements minus any
 # source `main`, plus the synthesised registry main — or the printed failure.
-fun testProgram(stmts: List<Statement>): List<Statement>|String
-  let tests = _testFunsOf(stmts, List())
+fun testProgram(statements: List<Statement>): List<Statement>|String
+  let tests = _testFunsOf(statements, List())
   ret isEmpty(tests)
       # A test binary with nothing in it must NOT be built and exit 0 — that is a
       # green run reporting coverage it does not have. Printed as Python prints
       # its `Error(LineRef("", 0, 0), …)`: an empty file name, then `[0:0] - `.
       ? "[0:0] - --test: no [test] functions found\n"
-      : _testRegistered(stmts, tests)
+      : _testRegistered(statements, tests)
 
-fun _testRegistered(stmts: List<Statement>, tests: List<FunctionStatement>): List<Statement>|String
+fun _testRegistered(statements: List<Statement>, tests: List<FunctionStatement>): List<Statement>|String
   # Parsed under the SAME filename Python gives it ($test_main.yafl), not
   # parseSingle's "x": the filename feeds hash6, which feeds the generated
   # names, which feed the emitted C. A different name here would make the two
   # compilers disagree byte-for-byte on identical input.
   ret match(parseProgram(_testRegistrySource(tests), "$test_main.yafl"))
-    (gen: List<Statement>) => concat(_dropSourceMains(stmts, List()), gen)
+    (gen: List<Statement>) => concat(_dropSourceMains(statements, List()), gen)
     (f: ParseFailure) => printedDiagnostics(setOf(Diagnostic(syntheticLine("$test_main.yafl", f.line, f.column),
         f.message)))
 
@@ -1115,7 +1117,7 @@ fun _expectedStdoutSource(f: FunctionStatement): String
 fun _parseSingle(text: String): List<Statement>|None
   ret match(parseProgram(text, "x"))
     (fp: ParseFailure) => None
-    (stmts: List<Statement>) => stmts
+    (statements: List<Statement>) => statements
 
 # Each part: `#FILE# <name>\n` then content up to the next marker (markers
 # sit at line starts — search for `\n#FILE# `). Collected first, parsed after,
@@ -1139,16 +1141,16 @@ fun _parseInOrder(ns: List<String>, parts: Dict<String, String>, acc: List<State
 fun _parsePart(acc: List<Statement>, n: String, parts: Dict<String, String>): None|List<Statement>
   ret match(parseProgram(_partText(parts, n), n))
     (fp: ParseFailure) => None
-    (stmts: List<Statement>) => concat(acc, stmts)
+    (statements: List<Statement>) => concat(acc, statements)
 
 fun _partText(parts: Dict<String, String>, name: String): String
   ret match(get(parts, name))
     (t2: String) => t2
     () => "" # unreachable: the name came from keys(parts)
 
-fun _cStage(stmts: List<Statement>, optLevel: Int, profile: Bool, headers: List<String>,
+fun _cStage(statements: List<Statement>, optLevel: Int, profile: Bool, headers: List<String>,
     inl: OptimiserOptions): (outs: List<String>, code: Int)
-  let tl = timed("lower", "lift+hoist+tail", () => _tailLowering(stmts))
+  let tl = timed("lower", "lift+hoist+tail", () => _tailLowering(statements))
   if !isEmpty(tl.errors)
     ret (prepend(printedDiagnostics(tl.errors), List()), 1)
   let lowered = timed("lower", "ast_inline+literals", () => _literalsStage(tl.statements))
@@ -1186,11 +1188,11 @@ fun _cIsBigintRet(ret2: TypeSpec|None): Bool
     (b: BuiltinSpec) => b.typeName == "bigint"
     () => false
 
-fun _cEmit(stmts: List<Statement>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,
+fun _cEmit(statements: List<Statement>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,
     inl: OptimiserOptions): (outs: List<String>, code: Int)
-  let discriminators = collectDiscriminatorIds(stmts)
+  let discriminators = collectDiscriminatorIds(statements)
   let out = timed("codegen", "create_c_code",
-      () => createCCode(stmts, mainName, optLevel, discriminators, headers, profile, inl))
+      () => createCCode(statements, mainName, optLevel, discriminators, headers, profile, inl))
   ret isEmpty(out.errors) ? (out.parts, 0) : (prepend($"{join(out.errors, "\n")}\n", List()), 1)
 
 fun _astMode(text: String): (out: String, code: Int)
@@ -1205,10 +1207,10 @@ fun _astMode(text: String): (out: String, code: Int)
 fun _eqMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
     (f: ParseFailure) => ($"parse error at {f.line}:{f.column}: {f.message}\n", 1)
-    (stmts: List<Statement>) => (_eqMatrix(stmts), 0)
+    (statements: List<Statement>) => (_eqMatrix(statements), 0)
 
-fun _eqMatrix(stmts: List<Statement>): String
-  ret _eqRows(stmts, stmts, "")
+fun _eqMatrix(statements: List<Statement>): String
+  ret _eqRows(statements, statements, "")
 
 fun _eqRows(all: List<Statement>, rows: List<Statement>, out: String): String
   ret fold(rows, out, (a, x) => $"{_eqRow(x, all, a)}\n")

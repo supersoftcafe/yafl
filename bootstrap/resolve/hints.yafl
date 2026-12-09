@@ -81,12 +81,12 @@ fun isUntypedLet(statement: Statement): Bool
 let _noUseClue = "no use in its body determines it"
 let unresolvedClue = "a name in its body has not resolved yet"
 
-fun hintVerdict(hints: List<Hint>, r: Resolver): Verdict
+fun hintVerdict(hints: List<Hint>, resolver: Resolver): Verdict
   fun complete(sp: TypeSpec): Bool
     let openResult = match(sp)
       (function: CallableSpec) => function.result is None
       () => false
-    ret isConcrete(sp) && !openResult && !hasFreePlaceholders(sp, r)
+    ret isConcrete(sp) && !openResult && !hasFreePlaceholders(sp, resolver)
 
   let usable = filter(hints, (hint) => complete(hint.hSpec))
   if isEmpty(usable)
@@ -96,13 +96,13 @@ fun hintVerdict(hints: List<Hint>, r: Resolver): Verdict
   let lowers = map(filter(usable, (hint) => hint.hLower), (hint) => hint.hSpec)
   # The one upper bound that satisfies all the others, else what they converge on.
   let upper = isEmpty(uppers) ? None
-      : firstWhere(uppers, (candidate) => _allFit(uppers, candidate, r, false)) ?? _converge(uppers, r)
+      : firstWhere(uppers, (candidate) => _allFit(uppers, candidate, resolver, false)) ?? _converge(uppers, resolver)
   if !isEmpty(uppers) && upper is None
     ret Verdict(None, $"its uses require {listed(uppers, " and ")}")
-  let lower = isEmpty(lowers) ? None : _converge(lowers, r)
+  let lower = isEmpty(lowers) ? None : _converge(lowers, resolver)
   if !isEmpty(lowers) && lower is None
     ret Verdict(None, $"its match arms share no type — {listed(lowers, ", ")}")
-  ret match(combined(lower, upper, r))
+  ret match(combined(lower, upper, resolver))
     (settled: TypeSpec) => Verdict(settled, None)
     () => Verdict(None, $"its uses require {listed(uppers, " and ")}")
 
@@ -111,13 +111,13 @@ fun hintVerdict(hints: List<Hint>, r: Resolver): Verdict
 # `List<Int>` above, is `List<Int>`). Bounds that contradict generalise to their
 # common parent (USER RULING: uppers generalise); joining is not the merge's
 # job.
-fun combined(lower: TypeSpec|None, upper: TypeSpec|None, r: Resolver): TypeSpec|None
+fun combined(lower: TypeSpec|None, upper: TypeSpec|None, resolver: Resolver): TypeSpec|None
   fun merged(low: TypeSpec, up: TypeSpec): TypeSpec|None
-    let m = mergeSpecs(up, low, List<MBind>(), r)
-    ret isEmpty(m.moErrs) ? m.moSpec : _converge(listOf(low, up), r)
+    let m = mergeSpecs(up, low, List<MBind>(), resolver)
+    ret isEmpty(m.moErrs) ? m.moSpec : _converge(listOf(low, up), resolver)
 
   ret match(lower, upper)
-    (low: TypeSpec, up: TypeSpec) => eqSpec(low, up) || receives(up, low, r) ? low : merged(low, up)
+    (low: TypeSpec, up: TypeSpec) => eqSpec(low, up) || receives(up, low, resolver) ? low : merged(low, up)
     (low: TypeSpec, :None) => low
     () => upper
 
@@ -125,9 +125,10 @@ fun listed(specs: List<TypeSpec>, separator: String): String
   ret join(sort(dedupeStrs(map(specs, typeStr))), separator)
 
 # widest: `candidate` accepts each; otherwise each accepts `candidate`.
-fun _allFit(specs: List<TypeSpec>, candidate: TypeSpec, r: Resolver, widest: Bool): Bool
+fun _allFit(specs: List<TypeSpec>, candidate: TypeSpec, resolver: Resolver, widest: Bool): Bool
   ret all(specs,
-      (each) => eqSpec(each, candidate) || (widest ? receives(candidate, each, r) : receives(each, candidate, r)))
+      (each) => eqSpec(each, candidate)
+          || (widest ? receives(candidate, each, resolver) : receives(each, candidate, resolver)))
 
 
 # ── converge ────────────────────────────────────────────────────────────────
@@ -135,7 +136,7 @@ fun _allFit(specs: List<TypeSpec>, candidate: TypeSpec, r: Resolver, widest: Boo
 # The one type all of `types` fit: the same type, the widest of them, the
 # nearest parent level of their one enum, or the one interface their classes
 # share.
-fun _converge(types: List<TypeSpec>, r: Resolver): TypeSpec|None
+fun _converge(types: List<TypeSpec>, resolver: Resolver): TypeSpec|None
   fun commonLevel(first: TypeSpec): TypeSpec|None
     fun inFamily(sp: TypeSpec, root: EnumSpec): Bool
       ret match(sp)
@@ -148,16 +149,16 @@ fun _converge(types: List<TypeSpec>, r: Resolver): TypeSpec|None
         () => acc)
 
     ret match(first)
-      (root: EnumSpec) => all(types, (sp) => inFamily(sp, root)) ? commonParent(enums(), r) : None
+      (root: EnumSpec) => all(types, (sp) => inFamily(sp, root)) ? commonParent(enums(), resolver) : None
       () => None
 
   fun soleInterface(): TypeSpec|None
-    ret match(_sharedInterfaces(types, r))
+    ret match(_sharedInterfaces(types, resolver))
       (shared: List<TypeSpec>) => exactly(shared, 1) ? head(shared) : None
       () => None
 
   fun mixed(first: TypeSpec): TypeSpec|None
-    ret firstWhere(types, (candidate) => _allFit(types, candidate, r, true))
+    ret firstWhere(types, (candidate) => _allFit(types, candidate, resolver, true))
         ?? (all(types, (sp) => sp is EnumSpec) ? commonLevel(first)
             : all(types, (sp) => sp is ClassSpec) ? soleInterface()
             : None)
@@ -168,14 +169,14 @@ fun _converge(types: List<TypeSpec>, r: Resolver): TypeSpec|None
 
 # The interfaces every one of these classes implements, or None while an
 # inheritance graph is unbuilt.
-fun _sharedInterfaces(specs: List<TypeSpec>, r: Resolver): List<TypeSpec>|None
+fun _sharedInterfaces(specs: List<TypeSpec>, resolver: Resolver): List<TypeSpec>|None
   fun parentsOfClass(cls: ClassSpec): List<TypeSpec>|None
     fun other(parent: TypeSpec): Bool
       ret match(parent)
         (named: ClassSpec) => named.name != cls.name
         () => true
 
-    let found = findType(r, cls.name)
+    let found = findType(resolver, cls.name)
     if !found.complete
       ret None
     ret match(soleItem(found))
@@ -212,7 +213,7 @@ fun _sharedInterfaces(specs: List<TypeSpec>, r: Resolver): List<TypeSpec>|None
 # The candidates are the arms' MEMBERS: the branch's type is their set union,
 # so a `List<TypeSpec>` inside a sibling's `List<TypeSpec> | None` is as good a sibling
 # as a bare one.
-fun branchType(types: List<TypeSpec|None>, r: Resolver): TypeSpec|None
+fun branchType(types: List<TypeSpec|None>, resolver: Resolver): TypeSpec|None
   fun members(sp: TypeSpec): List<TypeSpec>
     ret match(sp)
       (combination: CombinationSpec) => reprMembers(combination)
@@ -223,20 +224,20 @@ fun branchType(types: List<TypeSpec|None>, r: Resolver): TypeSpec|None
 
   fun filled(arm: TypeSpec): TypeSpec
     fun fits(sibling: TypeSpec): Bool
-      ret match(mergeSpecs(arm, sibling, List(), r).moSpec)
+      ret match(mergeSpecs(arm, sibling, List(), resolver).moSpec)
         (merged: TypeSpec) => eqSpec(merged, sibling)
         () => false
 
-    if !hasFreePlaceholders(arm, r)
+    if !hasFreePlaceholders(arm, resolver)
       ret arm
     let fitting = filter(candidates, fits)
-    let ground = addSpecsOnce(List<TypeSpec>(), filter(fitting, (sp) => !hasFreePlaceholders(sp, r)))
+    let ground = addSpecsOnce(List<TypeSpec>(), filter(fitting, (sp) => !hasFreePlaceholders(sp, resolver)))
     ret match(head(ground))
       (only: TypeSpec) => exactly(ground, 1) ? only : arm
       () => head(fitting) ?? arm
 
   let known = map(arms, filled)
   ret isEmpty(known) ? None
-      : match(_converge(known, r))
+      : match(_converge(known, resolver))
         (one: TypeSpec) => one
         () => fold(drop(known, 1), head(known), join)

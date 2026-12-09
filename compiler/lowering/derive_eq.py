@@ -237,41 +237,41 @@ def __collect_leaves(st: s.EnumStatement, inherited: list) -> "list | None":
 # ── synthesis ────────────────────────────────────────────────────────────────
 
 def __synthesise(st: s.EnumStatement, leaves: list) -> s.TraitInstanceStatement:
-    lr = st.line_ref
-    tag = lr.hash6()
+    line_ref = st.line_ref
+    tag = line_ref.hash6()
     ns = st.name.rpartition("::")[0]
     iname = f"{ns}::instance$eq{tag}" if ns else f"instance$eq{tag}"
-    pattern = t.NamedSpec(lr, "System::BasicEquality",
-                          (t.NamedSpec(lr, st.name),))
+    pattern = t.NamedSpec(line_ref, "System::BasicEquality",
+                          (t.NamedSpec(line_ref, st.name),))
     return s.TraitInstanceStatement(
-        lr, iname, st.imports, {"ambient": None}, (),
+        line_ref, iname, st.imports, {"ambient": None}, (),
         trait_params=(), pattern=pattern, ambient=True,
         statements=[__eq_member(st, leaves, tag),
                     __hash_member(st, leaves, tag)])
 
 
-def __ref(lr, name): return e.NamedExpression(lr, name)
-def __true(lr): return e.BoolExpression(lr, True)
-def __false(lr): return e.BoolExpression(lr, False)
+def __ref(line_ref, name): return e.NamedExpression(line_ref, name)
+def __true(line_ref): return e.BoolExpression(line_ref, True)
+def __false(line_ref): return e.BoolExpression(line_ref, False)
 
 
-def __op(lr, rtype: str, name: str, *args) -> e.Expression:
-    return e.BuiltinOpExpression(lr, t.BuiltinSpec(lr, rtype),
-        e.StringExpression(lr, name),
-        e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, a) for a in args]))
+def __op(line_ref, rtype: str, name: str, *arguments) -> e.Expression:
+    return e.BuiltinOpExpression(line_ref, t.BuiltinSpec(line_ref, rtype),
+        e.StringExpression(line_ref, name),
+        e.TupleExpression(line_ref, [e.TupleEntryExpression.invented(None, a) for a in arguments]))
 
 
-def __call(lr, fn: str, *args) -> e.Expression:
-    return e.CallExpression(lr, e.NamedExpression(lr, fn),
-        e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, a) for a in args]))
+def __call(line_ref, fn: str, *arguments) -> e.Expression:
+    return e.CallExpression(line_ref, e.NamedExpression(line_ref, fn),
+        e.TupleExpression(line_ref, [e.TupleEntryExpression.invented(None, a) for a in arguments]))
 
 
-def __param(lr, name: str, type_name: str) -> s.LetStatement:
-    return s.LetStatement(lr, name, None, {}, (), None, t.NamedSpec(lr, type_name))
+def __param(line_ref, name: str, type_name: str) -> s.LetStatement:
+    return s.LetStatement(line_ref, name, None, {}, (), None, t.NamedSpec(line_ref, type_name))
 
 
-def __destructure(lr, lets) -> s.DestructureStatement:
-    return s.DestructureStatement(lr, "_", None, {}, (), None, None, lets)
+def __destructure(line_ref, lets) -> s.DestructureStatement:
+    return s.DestructureStatement(line_ref, "_", None, {}, (), None, None, lets)
 
 
 def __bare(name: str) -> str:
@@ -279,8 +279,8 @@ def __bare(name: str) -> str:
 
 
 def __eq_member(st: s.EnumStatement, leaves: list, tag: str) -> s.FunctionStatement:
-    lr = st.line_ref
-    left, right = __ref(lr, "left"), __ref(lr, "right")
+    line_ref = st.line_ref
+    left, right = __ref(line_ref, "left"), __ref(line_ref, "right")
     arms = []
     for i, (leaf_name, fields) in enumerate(leaves):
         # left is this leaf: right must be the SAME leaf with equal fields.
@@ -292,55 +292,55 @@ def __eq_member(st: s.EnumStatement, leaves: list, tag: str) -> s.FunctionStatem
         if fields:
             cmp: e.Expression | None = None
             for let in fields:
-                one = __call(lr, "`==`", e.DotExpression(lr, __ref(lr, xn), __bare(let.name)),
-                             e.DotExpression(lr, __ref(lr, yn), __bare(let.name)))
-                cmp = one if cmp is None else e.TernaryExpression(lr, cmp, one, __false(lr))
+                one = __call(line_ref, "`==`", e.DotExpression(line_ref, __ref(line_ref, xn), __bare(let.name)),
+                             e.DotExpression(line_ref, __ref(line_ref, yn), __bare(let.name)))
+                cmp = one if cmp is None else e.TernaryExpression(line_ref, cmp, one, __false(line_ref))
         else:
-            cmp = __true(lr)
-        inner_arms = [MatchArm(lr, MatchPattern(lr, f"{yn}@{tag}", t.NamedSpec(lr, leaf_name)), cmp)]
+            cmp = __true(line_ref)
+        inner_arms = [MatchArm(line_ref, MatchPattern(line_ref, f"{yn}@{tag}", t.NamedSpec(line_ref, leaf_name)), cmp)]
         if len(leaves) > 1:
-            inner_arms.append(MatchArm(lr, MatchPattern(lr, f"{on}@{tag}", t.NamedSpec(lr, st.name)), __false(lr)))
-        arms.append(MatchArm(lr, MatchPattern(lr, f"{xn}@{tag}", t.NamedSpec(lr, leaf_name)),
-                             MatchExpression(lr, right, arms=inner_arms)))
-    body = e.BlockExpression(lr, [],
-        e.TernaryExpression(lr, __op(lr, "bool", "yafl_ref_eq", left, right),
-                            __true(lr), MatchExpression(lr, left, arms=arms)),
+            inner_arms.append(MatchArm(line_ref, MatchPattern(line_ref, f"{on}@{tag}", t.NamedSpec(line_ref, st.name)), __false(line_ref)))
+        arms.append(MatchArm(line_ref, MatchPattern(line_ref, f"{xn}@{tag}", t.NamedSpec(line_ref, leaf_name)),
+                             MatchExpression(line_ref, right, arms=inner_arms)))
+    body = e.BlockExpression(line_ref, [],
+        e.TernaryExpression(line_ref, __op(line_ref, "bool", "yafl_ref_eq", left, right),
+                            __true(line_ref), MatchExpression(line_ref, left, arms=arms)),
         tag=None)
-    params = __destructure(lr, [__param(lr, f"left@{tag}", st.name),
-                                __param(lr, f"right@{tag}", st.name)])
-    return s.FunctionStatement(lr, f"`==`@{tag}", None, {}, (), params, body,
-                               t.BuiltinSpec(lr, "bool"))
+    parameters = __destructure(line_ref, [__param(line_ref, f"left@{tag}", st.name),
+                                __param(line_ref, f"right@{tag}", st.name)])
+    return s.FunctionStatement(line_ref, f"`==`@{tag}", None, {}, (), parameters, body,
+                               t.BuiltinSpec(line_ref, "bool"))
 
 
 def __hash_member(st: s.EnumStatement, leaves: list, tag: str) -> s.FunctionStatement:
-    lr = st.line_ref
+    line_ref = st.line_ref
 
     def mix(acc: e.Expression, h: e.Expression) -> e.Expression:
-        return __op(lr, "int32", "int32_and",
-                    __op(lr, "int32", "int32_add",
-                         __op(lr, "int32", "int32_mul", acc, e.IntegerExpression(lr, 31, 32)),
+        return __op(line_ref, "int32", "int32_and",
+                    __op(line_ref, "int32", "int32_add",
+                         __op(line_ref, "int32", "int32_mul", acc, e.IntegerExpression(line_ref, 31, 32)),
                          h),
-                    e.IntegerExpression(lr, 2147483647, 32))
+                    e.IntegerExpression(line_ref, 2147483647, 32))
 
     arms = []
     for index, (leaf_name, fields) in enumerate(leaves):
         xn = f"h{index}"
-        acc: e.Expression = e.IntegerExpression(lr, index, 32)
+        acc: e.Expression = e.IntegerExpression(line_ref, index, 32)
         for let in fields:
-            acc = mix(acc, __call(lr, "hashOf",
-                                  e.DotExpression(lr, __ref(lr, xn), __bare(let.name))))
-        arms.append(MatchArm(lr, MatchPattern(lr, f"{xn}@{tag}", t.NamedSpec(lr, leaf_name)), acc))
-    value = __ref(lr, "value")
+            acc = mix(acc, __call(line_ref, "hashOf",
+                                  e.DotExpression(line_ref, __ref(line_ref, xn), __bare(let.name))))
+        arms.append(MatchArm(line_ref, MatchPattern(line_ref, f"{xn}@{tag}", t.NamedSpec(line_ref, leaf_name)), acc))
+    value = __ref(line_ref, "value")
     cache = f"$dhc@{tag}"
-    body = e.BlockExpression(lr,
-        [s.LetStatement(lr, cache, None, {}, (),
-                        __op(lr, "int32", "yafl_hash_peek", value),
-                        t.BuiltinSpec(lr, "int32"))],
-        e.TernaryExpression(lr,
-            __op(lr, "bool", "int32_test_eq", __ref(lr, "$dhc"), e.IntegerExpression(lr, 0, 32)),
-            __op(lr, "int32", "yafl_hash_store", value, MatchExpression(lr, value, arms=arms)),
-            __ref(lr, "$dhc")),
+    body = e.BlockExpression(line_ref,
+        [s.LetStatement(line_ref, cache, None, {}, (),
+                        __op(line_ref, "int32", "yafl_hash_peek", value),
+                        t.BuiltinSpec(line_ref, "int32"))],
+        e.TernaryExpression(line_ref,
+            __op(line_ref, "bool", "int32_test_eq", __ref(line_ref, "$dhc"), e.IntegerExpression(line_ref, 0, 32)),
+            __op(line_ref, "int32", "yafl_hash_store", value, MatchExpression(line_ref, value, arms=arms)),
+            __ref(line_ref, "$dhc")),
         tag=None)
-    params = __destructure(lr, [__param(lr, f"value@{tag}", st.name)])
-    return s.FunctionStatement(lr, f"hashOf@{tag}", None, {}, (), params, body,
-                               t.BuiltinSpec(lr, "int32"))
+    parameters = __destructure(line_ref, [__param(line_ref, f"value@{tag}", st.name)])
+    return s.FunctionStatement(line_ref, f"hashOf@{tag}", None, {}, (), parameters, body,
+                               t.BuiltinSpec(line_ref, "int32"))

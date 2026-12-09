@@ -18,22 +18,22 @@ import Bootstrap::StdlibCandidates
 # ══ Small constructors ═══════════════════════════════════════════════════════
 
 # A name made unique by where it is written: `name@<position hash>`.
-fun hashName(name: String, lr: LineRef): String
-  ret $"{name}@{hash6(lr.filename, lr.line, lr.offset)}"
+fun hashName(name: String, lineRef: LineRef): String
+  ret $"{name}@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}"
 
 # An entry the compiler makes up around `value`: it begins where the value
 # does and marks no source text of its own (TupleEntryExpression.invented).
 fun madeEntry(name: String, spread: Bool, value: Expression): TupleEntryExpression
   ret TupleEntryExpression(name, spread, value, inventedAt(value.lineRef))
 
-fun oneEntryTuple(value: Expression, lr: LineRef): Expression
-  ret TupleExpression(lr, listOf(madeEntry("", false, value)))
+fun oneEntryTuple(value: Expression, lineRef: LineRef): Expression
+  ret TupleExpression(lineRef, listOf(madeEntry("", false, value)))
 
-fun twoEntryTuple(first: Expression, second: Expression, lr: LineRef): Expression
-  ret TupleExpression(lr, listOf(madeEntry("", false, first), madeEntry("", false, second)))
+fun twoEntryTuple(first: Expression, second: Expression, lineRef: LineRef): Expression
+  ret TupleExpression(lineRef, listOf(madeEntry("", false, first), madeEntry("", false, second)))
 
-fun callNamed(name: String, args: Expression, lr: LineRef): Expression
-  ret CallExpression(lr, NamedExpression(lr, name, List()), args, None)
+fun callNamed(name: String, arguments: Expression, lineRef: LineRef): Expression
+  ret CallExpression(lineRef, NamedExpression(lineRef, name, List()), arguments, None)
 
 # A name with its `@hash` suffix cut.
 fun bareName(name: String): String
@@ -47,7 +47,7 @@ fun bareName(name: String): String
 # the operator's name is at `opLr`, where the operator is written, so each
 # operator of a chain is a use of its own. `a & ~b` (either way round) is
 # `&~`(a, b).
-fun foldBinary(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, lr: LineRef): Expression
+fun foldBinary(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, lineRef: LineRef): Expression
   # A `~x` operand's inner expression, when the operand is exactly the
   # complement call the unary parser built (`` `~` ``(x)).
   fun inverted(operand: Expression): Expression|None
@@ -59,14 +59,14 @@ fun foldBinary(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, lr: 
       () => None
 
   if op != "&"
-    ret operatorCall(op, opLr, lhs, rhs, lr)
+    ret operatorCall(op, opLr, lhs, rhs, lineRef)
   ret match(inverted(rhs), inverted(lhs))
-    (right: Expression, :Expression|None) => operatorCall("&~", opLr, lhs, right, lr)
-    (:None, left: Expression) => operatorCall("&~", opLr, rhs, left, lr)
-    () => operatorCall(op, opLr, lhs, rhs, lr)
+    (right: Expression, :Expression|None) => operatorCall("&~", opLr, lhs, right, lineRef)
+    (:None, left: Expression) => operatorCall("&~", opLr, rhs, left, lineRef)
+    () => operatorCall(op, opLr, lhs, rhs, lineRef)
 
-fun operatorCall(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, lr: LineRef): Expression
-  ret CallExpression(lr, NamedExpression(opLr, $"`{op}`", List()), twoEntryTuple(lhs, rhs, lr), None)
+fun operatorCall(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, lineRef: LineRef): Expression
+  ret CallExpression(lineRef, NamedExpression(opLr, $"`{op}`", List()), twoEntryTuple(lhs, rhs, lineRef), None)
 
 
 # ══ Parse forms ══════════════════════════════════════════════════════════════
@@ -117,22 +117,24 @@ fun lowerInterpolation(interpolated: InterpolatedStringExpression): Expression
 # `count` operands joined: one of them is itself; past the runtime's cap, the
 # first `cap` are joined first and that join leads the rest, until what is
 # left fits one call (parser.py _concat_of).
-fun [tail] _concatOf(operands: List<Expression>, count: Int, lr: LineRef): Expression
+fun [tail] _concatOf(operands: List<Expression>, count: Int, lineRef: LineRef): Expression
   if count > _concatCap
     let first = take(operands, _concatCap)
-    ret _concatOf(prepend(_joined(first, _concatCap, lr), drop(operands, _concatCap)), count - _concatCap + 1, lr)
+    ret _concatOf(prepend(_joined(first, _concatCap, lineRef), drop(operands, _concatCap)), count - _concatCap + 1,
+        lineRef)
   if count == 1
     ret match(head(operands))
       (only: Expression) => only
       # Unreachable: `count` counts the operands.
-      () => StringExpression(lr, "", "")
-  ret _joined(operands, count, lr)
+      () => StringExpression(lineRef, "", "")
+  ret _joined(operands, count, lineRef)
 
 # One str_concat_n over `count` operands.
-fun _joined(operands: List<Expression>, count: Int, lr: LineRef): Expression
-  ret BuiltinOpExpression(lr, BuiltinSpec(lr, "str"), StringExpression(lr, "str_concat_n", ""),
-      TupleExpression(lr,
-          map(prepend(IntegerExpression(lr, count, 32, ""), operands), (operand) => madeEntry("", false, operand))))
+fun _joined(operands: List<Expression>, count: Int, lineRef: LineRef): Expression
+  ret BuiltinOpExpression(lineRef, BuiltinSpec(lineRef, "str"), StringExpression(lineRef, "str_concat_n", ""),
+      TupleExpression(lineRef,
+          map(prepend(IntegerExpression(lineRef, count, 32, ""), operands),
+              (operand) => madeEntry("", false, operand))))
 
 
 # ── Pipelines ────────────────────────────────────────────────────────────────
@@ -146,14 +148,15 @@ let _pipeTempPrefix = "$pipe@"
 # subject to $pipe@hash and substitutes; any other stage becomes
 # stage(subject), the subject wrapped in a tuple unless it is one.
 fun lowerPipe(subject: Expression, stage: Expression): Expression
-  let lr = stage.lineRef
-  let temporary = _pipeTempPrefix + hash6(lr.filename, lr.line, lr.offset)
-  let binding = LetStatement(lr, temporary, List(), List(), None, subject, "", List(), inventedAt(lr))
+  let lineRef = stage.lineRef
+  let temporary = _pipeTempPrefix + hash6(lineRef.filename, lineRef.line, lineRef.offset)
+  let binding = LetStatement(lineRef, temporary, List(), List(), None, subject, "", List(), inventedAt(lineRef))
   if placeholderCount(stage) == 1
-    ret BlockExpression(lr, listOf(binding), _filled(stage, temporary), "")
+    ret BlockExpression(lineRef, listOf(binding), _filled(stage, temporary), "")
   ret match(stage)
-    (stageLambda: LambdaExpression) => BlockExpression(lr, listOf(binding), _betaReduced(stageLambda, temporary), "")
-    () => CallExpression(lr, stage, subject is TupleExpression ? subject : oneEntryTuple(subject, subject.lineRef),
+    (stageLambda: LambdaExpression) => BlockExpression(lineRef, listOf(binding), _betaReduced(stageLambda, temporary),
+        "")
+    () => CallExpression(lineRef, stage, subject is TupleExpression ? subject : oneEntryTuple(subject, subject.lineRef),
         None)
 
 # A stage's `_` placeholder replaced by the intermediate.
@@ -172,16 +175,16 @@ fun _filled(stage: Expression, temporary: String): Expression
 # the lambda's parameters from that name: one target binds it directly,
 # several destructure it.
 fun _betaReduced(stageLambda: LambdaExpression, temporary: String): Expression
-  let lr = stageLambda.lineRef
-  let reference = NamedExpression(lr, temporary, List())
+  let lineRef = stageLambda.lineRef
+  let reference = NamedExpression(lineRef, temporary, List())
   let binder = match(stageLambda.parameters)
-    (params: DestructureStatement) if isEmpty(dropOne(params.targets)) => match(head(params.targets))
+    (parameters: DestructureStatement) if isEmpty(dropOne(parameters.targets)) => match(head(parameters.targets))
       (only: LetStatement) => with only(defaultValue = reference)
       (only: Statement) => only
-      () => with params(defaultValue = reference)
-    (params: DestructureStatement) => with params(defaultValue = reference)
+      () => with parameters(defaultValue = reference)
+    (parameters: DestructureStatement) => with parameters(defaultValue = reference)
     (other: Statement) => other
-  ret BlockExpression(lr, listOf(binder), stageLambda.expression, "")
+  ret BlockExpression(lineRef, listOf(binder), stageLambda.expression, "")
 
 # Whether a stage lowers to blocks that bind the piped value (a lambda, or a
 # call with one `_` placeholder) rather than to a call of the stage.
@@ -245,15 +248,16 @@ fun createConstructor(statement: Statement): Statement
       () => madeEntry("", false, NothingExpression(field.lineRef))
 
   fun constructor(cls: ClassStatement): Statement
-    let lr = cls.lineRef
-    let classType = ClassSpec(lr, cls.name,
+    let lineRef = cls.lineRef
+    let classType = ClassSpec(lineRef, cls.name,
         map<GenericParameter, TypeSpec>(cls.typeParameters,
             (generic) => GenericPlaceholderSpec(generic.lineRef, generic.name, false)))
     let fields = _paramsOf(cls.parameters)
-    let params = DestructureStatement(lr, "_", List(), None, map(fields, parameter), None)
-    let body = BlockExpression(lr, List(), NewExpression(lr, classType, TupleExpression(lr, map(fields, entry))), "")
-    ret FunctionStatement(lr, cls.name, List(), cls.typeParameters, params, body, classType, cls.traitParameters,
-        cls.nameAt, false, false, cls.imports)
+    let parameters = DestructureStatement(lineRef, "_", List(), None, map(fields, parameter), None)
+    let body = BlockExpression(lineRef, List(),
+        NewExpression(lineRef, classType, TupleExpression(lineRef, map(fields, entry))), "")
+    ret FunctionStatement(lineRef, cls.name, List(), cls.typeParameters, parameters, body, classType,
+        cls.traitParameters, cls.nameAt, false, false, cls.imports)
 
   ret match(statement)
     (cls: ClassStatement) => constructor(cls)
@@ -264,13 +268,16 @@ fun createConstructor(statement: Statement): Statement
 # the field is.
 fun createArrayAccessor(cls: ClassStatement): ClassStatement
   fun accessor(field: LetStatement, element: TypeSpec): Statement
-    let lr = field.lineRef
-    let index = hashName("index", lr)
-    let parameter = LetStatement(lr, index, List(), List(), BuiltinSpec(lr, "int32"), None, "", List(), inventedAt(lr))
-    let body = BlockExpression(lr, List(),
-        ArrayReadExpression(lr, NamedExpression(lr, "this", List()), NamedExpression(lr, index, List())), "")
-    ret FunctionStatement(lr, $"{bareName(field.name)}@{hash6(lr.filename, lr.line, lr.offset)}r", List(), List(),
-        DestructureStatement(lr, "_", List(), None, listOf(parameter), None), body, element, List(), field.nameAt)
+    let lineRef = field.lineRef
+    let index = hashName("index", lineRef)
+    let parameter = LetStatement(lineRef, index, List(), List(), BuiltinSpec(lineRef, "int32"), None, "", List(),
+        inventedAt(lineRef))
+    let body = BlockExpression(lineRef, List(),
+        ArrayReadExpression(lineRef, NamedExpression(lineRef, "this", List()), NamedExpression(lineRef, index, List())),
+        "")
+    ret FunctionStatement(lineRef, $"{bareName(field.name)}@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}r",
+        List(), List(), DestructureStatement(lineRef, "_", List(), None, listOf(parameter), None), body, element,
+        List(), field.nameAt)
 
   # The accessor for the first array-typed field, if there is one.
   fun accessorOf(field: Statement): Statement|None
@@ -307,8 +314,8 @@ fun letName(statement: Statement): String
     (binding: LetStatement) => binding.name
     () => "_"
 
-fun _paramsOf(params: Statement): List<Statement>
-  ret match(params)
+fun _paramsOf(parameters: Statement): List<Statement>
+  ret match(parameters)
     (destructure: DestructureStatement) => destructure.targets
     () => List()
 
@@ -322,26 +329,27 @@ fun _paramsOf(params: Statement): List<Statement>
 # RULING 2026-08-24); the representation is the root's either way. It carries
 # the file's ImportGroup, like any top-level fun.
 fun createEnumLeafConstructors(root: EnumStatement, imports: List<Statement>): List<Statement>
-  fun leafConstructor(leaf: EnumStatement, params: List<Statement>): Statement
-    let lr = leaf.lineRef
+  fun leafConstructor(leaf: EnumStatement, parameters: List<Statement>): Statement
+    let lineRef = leaf.lineRef
     let generics = map<GenericParameter, TypeSpec>(root.typeParameters,
         (generic) => GenericPlaceholderSpec(generic.lineRef, generic.name, false))
-    let fields = map(params, (param) => FieldArgument(letName(param), NamedExpression(lr, letName(param), List())))
-    let body = BlockExpression(lr, List(), NewEnumExpression(lr, root.name, leaf.name, fields, generics), "")
-    ret FunctionStatement(lr, leaf.name, List(), root.typeParameters,
-        DestructureStatement(lr, "_", List(), None, params, None), body, NamedSpec(lr, leaf.name, generics), List(),
-        leaf.nameAt, false, false, imports)
+    let fields = map(parameters,
+        (param) => FieldArgument(letName(param), NamedExpression(lineRef, letName(param), List())))
+    let body = BlockExpression(lineRef, List(), NewEnumExpression(lineRef, root.name, leaf.name, fields, generics), "")
+    ret FunctionStatement(lineRef, leaf.name, List(), root.typeParameters,
+        DestructureStatement(lineRef, "_", List(), None, parameters, None), body,
+        NamedSpec(lineRef, leaf.name, generics), List(), leaf.nameAt, false, false, imports)
 
   ret _leaves(root, root, List(), List(), leafConstructor)
 
 fun _leaves(root: EnumStatement, node: EnumStatement, inherited: List<Statement>, acc: List<Statement>,
     leafConstructor: (:EnumStatement, :List<Statement>): Statement): List<Statement>
-  let params = concat(inherited, _paramsOf(node.parameters))
+  let parameters = concat(inherited, _paramsOf(node.parameters))
   if isEmpty(node.variants)
-    ret node.hasParameterList ? append(acc, leafConstructor(node, params)) : acc
+    ret node.hasParameterList ? append(acc, leafConstructor(node, parameters)) : acc
   fun variant(built: List<Statement>, statement: Statement): List<Statement>
     ret match(statement)
-      (child: EnumStatement) => _leaves(root, child, params, built, leafConstructor)
+      (child: EnumStatement) => _leaves(root, child, parameters, built, leafConstructor)
       () => built
 
   ret fold(node.variants, acc, variant)

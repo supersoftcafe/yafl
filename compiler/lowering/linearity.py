@@ -46,8 +46,8 @@ _LINEAR_FN: Any = object()
 def check_linearity(statements: list[s.Statement], resolver: g.Resolver) -> list[Error]:
     """Entry point — return a list of linearity errors (empty if clean)."""
     checker = _Checker(resolver)
-    for stmt in statements:
-        checker.visit_toplevel(stmt)
+    for statement in statements:
+        checker.visit_toplevel(statement)
     checker.check_instantiations(statements)
     return checker.errors
 
@@ -176,22 +176,22 @@ class _Checker:
 
     # --- top-level traversal --------------------------------------------
 
-    def visit_toplevel(self, stmt: s.Statement) -> None:
-        if isinstance(stmt, s.FunctionStatement):
-            self._check_function(stmt, this_type=None)
-        elif isinstance(stmt, s.ClassStatement):
-            self._check_class(stmt)
-        elif isinstance(stmt, s.TraitInstanceStatement):
+    def visit_toplevel(self, statement: s.Statement) -> None:
+        if isinstance(statement, s.FunctionStatement):
+            self._check_function(statement, this_type=None)
+        elif isinstance(statement, s.ClassStatement):
+            self._check_class(statement)
+        elif isinstance(statement, s.TraitInstanceStatement):
             # A first-class instance's members are ordinary functions.
-            for m in stmt.statements:
+            for m in statement.statements:
                 if isinstance(m, s.FunctionStatement):
                     self._check_function(m, this_type=None)
-        elif isinstance(stmt, s.EnumStatement):
-            self._check_enum(stmt)
-        elif isinstance(stmt, s.LetStatement):
+        elif isinstance(statement, s.EnumStatement):
+            self._check_enum(statement)
+        elif isinstance(statement, s.LetStatement):
             # A global linear value can never be discharged.
-            if self.carries_linearity(stmt.declared_type):
-                self.errors.append(Error(stmt.line_ref,
+            if self.carries_linearity(statement.declared_type):
+                self.errors.append(Error(statement.line_ref,
                     "linear value not allowed in a global let"))
 
     def _check_enum(self, enum: s.EnumStatement) -> None:
@@ -217,16 +217,16 @@ class _Checker:
                 self._check_function(member, this_type=this_type)
 
     def _check_function(self, fn: s.FunctionStatement, this_type: t.ClassSpec | None) -> None:
-        params = fn.parameters.flatten()
+        parameters = fn.parameters.flatten()
         # Structural checks on the signature.
-        for prm in params:
+        for prm in parameters:
             self._check_type_position(prm.declared_type, prm.line_ref)
         self._check_type_position(fn.return_type, fn.line_ref)
 
         # [foreign] functions: the C side is unchecked; forbid linear types
         # crossing the boundary entirely.
         if "foreign" in fn.attributes:
-            if any(self.carries_linearity(p.declared_type) for p in params) \
+            if any(self.carries_linearity(p.declared_type) for p in parameters) \
                     or self.carries_linearity(fn.return_type):
                 self.errors.append(Error(fn.line_ref,
                     "[foreign] functions may not name a linear type"))
@@ -242,7 +242,7 @@ class _Checker:
         env: dict[str, t.TypeSpec] = {}
         if this_type is not None and "terminal" not in fn.attributes:
             env["this"] = this_type
-        for prm in params:
+        for prm in parameters:
             if (prm.declared_type is not None
                     and self.carries_linearity(prm.declared_type)
                     and "terminal" not in prm.attributes):
@@ -254,7 +254,7 @@ class _Checker:
 
         body_resolver = g.ResolverData(
             fn._generic_scope(self.resolver),
-            self._params_finder(params))
+            self._params_finder(parameters))
         self._analyze_scope(fn.body, env, fn.line_ref, body_resolver)
 
     def _analyze_scope(self, body: e.Expression, env: dict[str, t.TypeSpec],
@@ -416,21 +416,21 @@ class _Checker:
 
         # Discharge every linear binding declared in this scope, then drop
         # its obligations so they don't leak into the enclosing merge.
-        for name, spec, lr in local_bindings:
+        for name, spec, line_ref in local_bindings:
             leaves = self.leaves(spec)
-            self._discharge(name, leaves, total, lr)
+            self._discharge(name, leaves, total, line_ref)
             for leaf in leaves:
                 total.pop((name, leaf), None)
         return total
 
     @staticmethod
-    def _terminates(stmts: list[s.Statement]) -> bool:
-        """True if `stmts` always exits via `return`, so anything after it in
+    def _terminates(statements: list[s.Statement]) -> bool:
+        """True if `statements` always exits via `return`, so anything after it in
         the enclosing list is unreachable from this path. An `if` terminates
         only when *both* its branches do."""
-        if not stmts:
+        if not statements:
             return False
-        last = stmts[-1]
+        last = statements[-1]
         if isinstance(last, s.ReturnStatement):
             return True
         if isinstance(last, s.IfStatement):
@@ -566,15 +566,15 @@ class _Checker:
         raise AssertionError(
             f"linearity: unhandled statement node {type(stmt).__name__}")
 
-    def _count_path(self, expr: e.Expression, env: dict[str, t.TypeSpec]) -> Counter:
-        resolved = _resolve_path(expr)
+    def _count_path(self, expression: e.Expression, env: dict[str, t.TypeSpec]) -> Counter:
+        resolved = _resolve_path(expression)
         if resolved is None:
             return Counter()
         root, path = resolved
         if root not in env:
             return Counter()
         leaves = self.leaves(env[root])
-        # A path-expr moves every leaf that has `path` as a prefix; a path
+        # A path-expression moves every leaf that has `path` as a prefix; a path
         # that runs past a leaf (into a non-linear field) moves nothing.
         return Counter((root, leaf) for leaf in leaves if _is_prefix(path, leaf))
 
@@ -604,12 +604,12 @@ class _Checker:
                     f"linear value '{g.bare_name(name)}' is never used; it must be consumed once"
                     + hint))
 
-    def _params_finder(self, params: list[s.LetStatement]):
-        """A resolver scope exposing `params` as locals — enough for typing
+    def _params_finder(self, parameters: list[s.LetStatement]):
+        """A resolver scope exposing `parameters` as locals — enough for typing
         the action expressions in a body (trait data is not needed here)."""
         def finder(query: str) -> list:
             return [g.Resolved(p.name, p, g.ResolvedScope.LOCAL)
-                    for p in params if g.name_matches(p.name, query)]
+                    for p in parameters if g.name_matches(p.name, query)]
         return finder
 
     def _check_capture(self, body: e.Expression, env: dict[str, t.TypeSpec],
@@ -654,8 +654,8 @@ class _Checker:
                 self._check_instantiation(thing.root_name, thing.type_params,
                                           thing.line_ref, is_type=True)
             return rw.UNCHANGED
-        for stmt in statements:
-            stmt.search_and_replace(self.resolver, visit)
+        for statement in statements:
+            statement.search_and_replace(self.resolver, visit)
 
     def _check_instantiation(self, name: str, type_args: tuple[t.TypeSpec, ...],
                              line_ref: LineRef, is_type: bool) -> None:
@@ -680,13 +680,13 @@ class _Checker:
         lam_resolver = g.ResolverData(resolver, lam._find_locals)
         self._analyze_scope(lam.expression, env, lam.line_ref, lam_resolver)
 
-    def _expr_is_linear(self, expr: e.Expression, resolver: g.Resolver) -> bool:
-        """True if `expr`'s result type carries linearity. Used to flag a
+    def _expr_is_linear(self, expression: e.Expression, resolver: g.Resolver) -> bool:
+        """True if `expression`'s result type carries linearity. Used to flag a
         fresh linear value dropped by a bare statement. Best-effort: if the
         type cannot be resolved, returns False (a documented v1 gap rather
         than a false positive)."""
         try:
-            xtype = expr.get_type(resolver)
+            xtype = expression.get_type(resolver)
         except Exception:
             return False
         return self.carries_linearity(xtype)
@@ -694,14 +694,14 @@ class _Checker:
 
 # ─── path resolution ─────────────────────────────────────────────────────
 
-def _resolve_path(expr: e.Expression) -> tuple[str, Path] | None:
+def _resolve_path(expression: e.Expression) -> tuple[str, Path] | None:
     """A NamedExpression or DotExpression chain → (root name, field path)."""
     fields: list[str] = []
-    while isinstance(expr, e.DotExpression):
-        fields.append(expr.name)
-        expr = expr.base
-    if isinstance(expr, e.NamedExpression):
-        return expr.name, tuple(reversed(fields))
+    while isinstance(expression, e.DotExpression):
+        fields.append(expression.name)
+        expression = expression.base
+    if isinstance(expression, e.NamedExpression):
+        return expression.name, tuple(reversed(fields))
     return None
 
 

@@ -38,26 +38,26 @@ def lower_trait_instances(statements: list[s.Statement]) -> tuple[list[s.Stateme
 
 
 def __lower(inst: s.TraitInstanceStatement) -> list[s.Statement]:
-    lr = inst.line_ref
-    tag = lr.hash6()
+    line_ref = inst.line_ref
+    tag = line_ref.hash6()
     ns = inst.name.rpartition('::')[0]
     prefix = f"{ns}::" if ns else ""
     wbare = f"_Instance${tag}"
     witness = s.ClassStatement(
-        lr, f"{prefix}{wbare}@{tag}", inst.imports, {}, inst.type_params,
-        s.DestructureStatement(lr, '_', None, {}, (), None, None, []),
+        line_ref, f"{prefix}{wbare}@{tag}", inst.imports, {}, inst.type_params,
+        s.DestructureStatement(line_ref, '_', None, {}, (), None, None, []),
         list(inst.statements),
         [inst.pattern], False,
         trait_params=inst.trait_params)
-    own_args = tuple(t.NamedSpec(lr, p.name.split('@')[0]) for p in inst.type_params)
+    own_args = tuple(t.NamedSpec(line_ref, p.name.split('@')[0]) for p in inst.type_params)
     value = e.CallExpression(
-        lr, e.NamedExpression(lr, wbare, type_params=own_args),
-        e.TupleExpression(lr, []))
+        line_ref, e.NamedExpression(line_ref, wbare, type_params=own_args),
+        e.TupleExpression(line_ref, []))
     attributes: dict[str, e.Expression | None] = {'trait': None}
     if inst.ambient:
         attributes['ambient'] = None
     record = s.LetStatement(
-        lr, f"{prefix}_instance${tag}@{tag}", inst.imports, attributes,
-        inst.type_params, value, t.NamedSpec(lr, wbare, own_args),
+        line_ref, f"{prefix}_instance${tag}@{tag}", inst.imports, attributes,
+        inst.type_params, value, t.NamedSpec(line_ref, wbare, own_args),
         trait_params=inst.trait_params)
     return [witness, u.create_constructor(witness), record]

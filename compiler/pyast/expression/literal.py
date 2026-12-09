@@ -179,7 +179,7 @@ class NothingExpression(Expression):
 
 
 
-def is_literal_value(expr) -> bool:
+def is_literal_value(expression) -> bool:
     """A value with no captures, no effects and no evaluation order.
 
     THE shared definition: both `[const]` (lets.py) and the field/parameter
@@ -192,16 +192,16 @@ def is_literal_value(expr) -> bool:
     that makes `parent: Node|None = None` (the most natural default there is)
     expressible, via the `[const] None` the stdlib declares."""
     from pyast.expression.tuple_expr import TupleExpression
-    expr = strip_conversions(expr)
-    if isinstance(expr, TupleExpression):
+    expression = strip_conversions(expression)
+    if isinstance(expression, TupleExpression):
         return all(not en.spread and is_literal_value(en.value)
-                   for en in expr.expressions)
-    return isinstance(expr, (IntegerExpression, FloatExpression,
+                   for en in expression.expressions)
+    return isinstance(expression, (IntegerExpression, FloatExpression,
                              StringExpression, BoolExpression,
                              NothingExpression))
 
 
-def strip_conversions(expr):
+def strip_conversions(expression):
     """See through inserted conversions to the value underneath.
 
     By check time a default has been through the compile fixpoint, which boxes
@@ -209,6 +209,6 @@ def strip_conversions(expr):
     ConvertExpression). A conversion of a constant is still a constant — same
     value, different representation — so the literal rules look through it."""
     from pyast.expression.conversion import ConvertExpression
-    while isinstance(expr, ConvertExpression):
-        expr = expr.inner
-    return expr
+    while isinstance(expression, ConvertExpression):
+        expression = expression.inner
+    return expression

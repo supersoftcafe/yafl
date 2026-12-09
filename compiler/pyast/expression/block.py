@@ -36,15 +36,15 @@ def _stmts_fall_through(statements: list[s.Statement]) -> bool:
     return not any(_stmt_diverges(stmt) for stmt in statements)
 
 
-def _stmt_diverges(stmt: s.Statement) -> bool:
-    if isinstance(stmt, s.ReturnStatement):
+def _stmt_diverges(statement: s.Statement) -> bool:
+    if isinstance(statement, s.ReturnStatement):
         return True
-    if isinstance(stmt, s.IfStatement):
+    if isinstance(statement, s.IfStatement):
         # Diverges only with a present else where neither branch falls through;
         # else-if chains are already folded into nested IfStatements by now.
-        return (bool(stmt.false_block)
-                and not _stmts_fall_through(stmt.true_block)
-                and not _stmts_fall_through(stmt.false_block))
+        return (bool(statement.false_block)
+                and not _stmts_fall_through(statement.true_block)
+                and not _stmts_fall_through(statement.false_block))
     return False
 
 
@@ -139,11 +139,11 @@ class BlockExpression(Expression):
         if not declared:
             return []
         referenced: set[str] = set()
-        for stmt in self.statements:
-            referenced |= u.referenced_names(stmt)
+        for statement in self.statements:
+            referenced |= u.referenced_names(statement)
         referenced |= u.referenced_names(self.value)
-        return [Error.warning(lr, f"'{g.bare_name(name)}' is never used", "unused-variable")
-                for name, lr in declared if name not in referenced]
+        return [Error.warning(line_ref, f"'{g.bare_name(name)}' is never used", "unused-variable")
+                for name, line_ref in declared if name not in referenced]
 
     def generate(self, resolver: g.Resolver) -> g.OperationBundle:
         return self.generate_to(resolver, None)

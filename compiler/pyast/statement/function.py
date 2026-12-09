@@ -358,8 +358,8 @@ class FunctionStatement(DataStatement):
         if not declared:
             return []
         referenced = u.referenced_names(self.body)
-        return [Error.warning(lr, f"parameter '{g.bare_name(name)}' is never used", "unused-parameter")
-                for name, lr in declared if name not in referenced]
+        return [Error.warning(line_ref, f"parameter '{g.bare_name(name)}' is never used", "unused-parameter")
+                for name, line_ref in declared if name not in referenced]
 
     def global_codegen(self, resolver: g.Resolver) -> cg_ir.Function:
         resolver = self._generic_scope(resolver)
@@ -376,11 +376,11 @@ class FunctionStatement(DataStatement):
                           else g.OperationBundle((), (cg_o.Return(body_bundle.result_var),)))
             bundle = bundle + (body_bundle + ret_bundle).with_prefix("body")
 
-        params: list[tuple[str, cg_t.Type]] = [("this", cg_t.DataPointer())]
+        parameters: list[tuple[str, cg_t.Type]] = [("this", cg_t.DataPointer())]
         for prm in self.parameters.targets:
             xname = str(prm.name)
             xtype = prm.declared_type.generate(resolver)
-            params.append( (xname, xtype) )
+            parameters.append( (xname, xtype) )
 
         vars = []
         for sv in bundle.stack_vars:
@@ -395,7 +395,7 @@ class FunctionStatement(DataStatement):
 
         return cg_ir.Function(
             name = self.name,
-            params = cg_t.Struct(fields = tuple(params)),
+            params = cg_t.Struct(fields = tuple(parameters)),
             result = self.return_type.generate(resolver),
             stack_vars = cg_t.Struct(fields = tuple(vars)),
             ops = tuple(bundle.operations),

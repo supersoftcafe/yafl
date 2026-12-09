@@ -62,7 +62,7 @@ class ConvertExpression(Expression):
         # type back down would make the inner wrap itself again. Safe because a
         # wrap is only ever inserted over ground types (needs_conversion), so
         # the inner's names are already committed.
-        inner, stmts, hints = self.inner.compile(resolver, None)
+        inner, statements, hints = self.inner.compile(resolver, None)
         target, spec_stmts = self.target.compile(resolver)
         # The receiver's view wins: a ground expected that differs from our
         # target means the receiver WIDENED since this wrap was inserted
@@ -78,8 +78,8 @@ class ConvertExpression(Expression):
         # The wrapped load still expects the receiver's type.
         hints = h.merge(hints, h.load_hint(resolver, inner, target))
         if not needs_conversion(inner.get_type(resolver), target, resolver):
-            return inner, stmts + spec_stmts, hints
-        return dataclasses.replace(self, inner=inner, target=target), stmts + spec_stmts, hints
+            return inner, statements + spec_stmts, hints
+        return dataclasses.replace(self, inner=inner, target=target), statements + spec_stmts, hints
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         return self.inner.check(resolver, None)
@@ -90,18 +90,18 @@ class ConvertExpression(Expression):
                                         self.inner.get_type(resolver), self.target, resolver)
 
 
-def converted(expr: Expression, expected: t.TypeSpec | None,
+def converted(expression: Expression, expected: t.TypeSpec | None,
               resolver: g.Resolver) -> Expression:
-    """Compile-side conversion insertion: wrap `expr` in a ConvertExpression
+    """Compile-side conversion insertion: wrap `expression` in a ConvertExpression
     when representing its value as `expected` requires a representation change
     (needs_conversion — the one shared decision). Identity while either side is
     not ground yet (the fixpoint asks again) and when the types already agree,
     so insertion is idempotent across compile passes."""
     if expected is None:
-        return expr
-    if needs_conversion(expr.get_type(resolver), expected, resolver):
-        return ConvertExpression(expr.line_ref, expr, expected)
-    return expr
+        return expression
+    if needs_conversion(expression.get_type(resolver), expected, resolver):
+        return ConvertExpression(expression.line_ref, expression, expected)
+    return expression
 
 
 def _passthrough(value) -> g.OperationBundle:
@@ -125,10 +125,10 @@ def matching_tuple_variant(source: "t.TupleSpec", target: "t.CombinationSpec",
         found = resolver.find_type(v.name)
         if len(found) != 1 or not isinstance(found[0].statement, s.ClassStatement):
             return None
-        stmt = found[0].statement
-        if "final" not in stmt.attributes:
+        statement = found[0].statement
+        if "final" not in statement.attributes:
             return None
-        return stmt.parameters.get_type()
+        return statement.parameters.get_type()
 
     matching = []
     for v in target.repr_members():

@@ -16,8 +16,8 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
-fun checkRecur(rc: RecurExpression, r: Resolver): Set<Diagnostic>
-  ret fold(rc.arguments, noErrs(), (errs, x) => union(errs, checkExpr(x, r, None)))
+fun checkRecur(rc: RecurExpression, resolver: Resolver): Set<Diagnostic>
+  ret fold(rc.arguments, noErrs(), (errors, x) => union(errors, checkExpr(x, resolver, None)))
 
 
 # ── generate ────────────────────────────────────────────────────────────────
@@ -25,18 +25,18 @@ fun checkRecur(rc: RecurExpression, r: Resolver): Set<Diagnostic>
 # A loop parameter's old name and the name the body reads it by.
 class [final] LoopRename(lrOld: String, lrNew: String)
 
-fun genLoop(lp: LoopExpression, r: Resolver, expected: TypeSpec|None): GBundle
+fun genLoop(lp: LoopExpression, resolver: Resolver, expected: TypeSpec|None): GBundle
   fun typeOfParam(p: Expression): TypeSpec
-    ret match(exprType(p, r))
+    ret match(exprType(p, resolver))
       (sp: TypeSpec) => sp
       () => BuiltinSpec(noLine, "bool") # unreachable: a loop parameter's type is always resolved by generate time
-  let paramRefs = map(lp.parameters, (p) => mustResult(genExpr(p, r)))
+  let paramRefs = map(lp.parameters, (p) => mustResult(genExpr(p, resolver)))
   let paramCTypes = map(paramRefs, getType)
   let tag = match(head(lp.parameters))
     (p0: Expression) => loopParamName(p0)
     () => $"loop@{hash6(lp.lineRef.filename, lp.lineRef.line, lp.lineRef.offset)}"
   let frame = FrLoop(tag, paramCTypes, map(lp.parameters, typeOfParam))
-  let body = genExprTo(lp.body, RGen(r, frame), expected)
+  let body = genExprTo(lp.body, RGen(resolver, frame), expected)
   let lv = map(lp.parameters, (p) => LoopRename(loopParamName(p), $"loopvar${loopParamName(p)}"))
   let renames = fold(lv, Dict<String, String>(), (acc, pr) => put(acc, pr.lrOld, pr.lrNew))
   let entry = $"loopentry${tag}"
@@ -62,7 +62,7 @@ fun loopParamName(p: Expression): String
     (nm: NamedExpression) => nm.name
     (o: Expression) => "" # unreachable: LoopExpression.params are always NamedExpression references
 
-fun genRecur(rc: RecurExpression, r: Resolver): GBundle
+fun genRecur(rc: RecurExpression, resolver: Resolver): GBundle
   fun [tail] loopFrame(scope: Resolver): FrLoop|None
     ret match(scope)
       (rg: RGen) => match(rg.rgFrame)
@@ -81,22 +81,22 @@ fun genRecur(rc: RecurExpression, r: Resolver): GBundle
     let k = rc.index
     fun argument(st: (i: Int, bundle: GBundle, phiIns: List<RParam>),
         arg: Expression): (i: Int, bundle: GBundle, phiIns: List<RParam>)
-      let value = genExprTo(arg, r, forceNth<TypeSpec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
+      let value = genExprTo(arg, resolver, forceNth<TypeSpec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
       let phiin = RpStackVar(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
       let move = arrayOf<Op>(OpMove(Dict(), phiin, mustResult(value), false))
       ret (i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(listOf(phiin), move, None))),
           phiIns = append(st.phiIns, phiin))
 
     # The phi inputs are POSITIONAL — one per recur argument, in argument order.
-    let args = fold(rc.arguments, (i = 0, bundle = emptyBundle(), phiIns = List<RParam>()), argument)
+    let arguments = fold(rc.arguments, (i = 0, bundle = emptyBundle(), phiIns = List<RParam>()), argument)
     let exitLabel = $"recurexit{k}${tag}"
     let leave = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), $"loophead${tag}"))
     # Python's return omits exit_sources (OperationBundle default: empty), even
     # though generating an argument could carry one forward; ported exactly.
-    ret with args.bundle(gbOps = pushAll<Op>(args.bundle.gbOps, leave), gbResult = None,
-        gbRecurSources = append(args.bundle.gbRecurSources, RecurSource(exitLabel, args.phiIns)),
+    ret with arguments.bundle(gbOps = pushAll<Op>(arguments.bundle.gbOps, leave), gbResult = None,
+        gbRecurSources = append(arguments.bundle.gbRecurSources, RecurSource(exitLabel, arguments.phiIns)),
         gbExitSources = List())
 
-  ret match(loopFrame(r))
+  ret match(loopFrame(resolver))
     (fl: FrLoop) => jumpBack(fl)
     () => emptyBundle() # unreachable: RecurExpression only ever appears inside its LoopExpression

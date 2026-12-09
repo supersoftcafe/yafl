@@ -45,13 +45,13 @@ class BuiltinOpExpression(Expression):
         # BuiltinSpecs compile to themselves, so the historical ops are
         # untouched.
         new_type, type_stmts = self.type.compile(resolver)
-        expr = dataclasses.replace(self, params=new_params, type=new_type)
+        expression = dataclasses.replace(self, params=new_params, type=new_type)
         new_statements = list(new_statements) + list(type_stmts)
         # A primitive op owns its conversion to the receiver — its result
         # boxing into a union slot (`str_parse_int`'s bigint into `Int|None`).
         from pyast.expression.conversion import converted
-        folded = expr._fold_const_compare()
-        return (folded if folded is not None else converted(expr, expected_type, resolver)), list(new_statements), hints
+        folded = expression._fold_const_compare()
+        return (folded if folded is not None else converted(expression, expected_type, resolver)), list(new_statements), hints
 
     # An integer comparison of two bigint literals (the body of Int's `==`/`<`/
     # `>`) folds to a Bool literal. The language has no true/false token, so
@@ -198,9 +198,9 @@ class PinSetExpression(Expression):
         # Received by the FIELD's type, as `:=` receives it: a Node into a
         # `Node|None`.
         new_value, value_stmts, value_hints = self.value.compile(resolver, new_target.get_type(resolver))
-        expr = dataclasses.replace(self, subject=new_subject, target=new_target, value=new_value)
+        expression = dataclasses.replace(self, subject=new_subject, target=new_target, value=new_value)
         from pyast.expression.conversion import converted
-        return (converted(expr, expected_type, resolver),
+        return (converted(expression, expected_type, resolver),
                 list(subject_stmts) + list(target_stmts) + list(value_stmts),
                 h.merge(subject_hints, target_hints, value_hints))
 

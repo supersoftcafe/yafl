@@ -48,10 +48,10 @@ fun funType(function: FunctionStatement): TypeSpec
 # The parameter tuple of a fun or class param list. A class's parameters are
 # its STRUCTURAL type, which is what a [final] class member of a union is
 # represented as (see conversions).
-fun paramsTuple(params: Statement): TypeSpec
-  ret match(params)
+fun paramsTuple(parameters: Statement): TypeSpec
+  ret match(parameters)
     (destructure: DestructureStatement) => destructureType(destructure)
-    () => TupleSpec(params.lineRef, List())
+    () => TupleSpec(parameters.lineRef, List())
 
 # The type a statement DECLARES, if it declares one.
 fun stmtType(statement: Statement): TypeSpec|None
@@ -88,8 +88,8 @@ fun floatBuiltin(precision: Int): String
 # arm's OWN bindings (get_body_type): position 0's name, a local of the arm's
 # type_spec, then each extra position's name at its declared type. An else arm
 # binds nothing here; only compile, which knows the subject type, can bind it.
-fun typeOfMatch(matched: MatchExpression, r: Resolver): TypeSpec|None
-  ret branchType(map(matched.arms, (arm) => exprType(arm.body, armBodyScope(arm, r))), r)
+fun typeOfMatch(matched: MatchExpression, resolver: Resolver): TypeSpec|None
+  ret branchType(map(matched.arms, (arm) => exprType(arm.body, armBodyScope(arm, resolver))), resolver)
 
 fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
   ret listOf<TypeSpec|None>(a, b)
@@ -100,10 +100,10 @@ fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
 # receiver's inferred type as a union member no later answer can fill. A
 # placeholder INSIDE a named type (`put`'s `Dict<K,V>`) is a shape, and
 # inference fills it from siblings (call.py get_type).
-fun callResultType(call: CallExpression, result: TypeSpec|None, r: Resolver): TypeSpec|None
+fun callResultType(call: CallExpression, result: TypeSpec|None, resolver: Resolver): TypeSpec|None
   fun freeHole(sp: TypeSpec): Bool
     ret match(sp)
-      (generic: GenericPlaceholderSpec) => !resolvesInScope(generic.name, r)
+      (generic: GenericPlaceholderSpec) => !resolvesInScope(generic.name, resolver)
       () => false
 
   fun holeMember(sp: TypeSpec): Bool
@@ -112,7 +112,7 @@ fun callResultType(call: CallExpression, result: TypeSpec|None, r: Resolver): Ty
       () => freeHole(sp)
 
   fun argumentsConcrete(): Bool
-    ret match(exprType(call.parameter, r))
+    ret match(exprType(call.parameter, resolver))
       (arguments: TypeSpec) => isConcrete(arguments)
       () => false
 
@@ -120,7 +120,7 @@ fun callResultType(call: CallExpression, result: TypeSpec|None, r: Resolver): Ty
     (sp: TypeSpec) => holeMember(sp) && !argumentsConcrete() ? None : sp
     () => None
 
-fun memberType(baseType: TypeSpec, name: String, r: Resolver): TypeSpec|None
+fun memberType(baseType: TypeSpec, name: String, resolver: Resolver): TypeSpec|None
   fun entry(entries: List<TupleEntrySpec>): TypeSpec|None
     ret match(firstWhere(entries, (candidate) => candidate.name == name))
       (found: TupleEntrySpec) => found.type
@@ -130,9 +130,9 @@ fun memberType(baseType: TypeSpec, name: String, r: Resolver): TypeSpec|None
   # params AND body statements, then implemented interfaces) with the class's
   # type params substituted through the receiver's instantiation.
   fun classMember(cls: ClassSpec): TypeSpec|None
-    ret match(soleItem(findType(r, cls.name)))
-      (:Found(statement = declared: ClassStatement)) => match(soleOf(Bag(classFindData(declared, r, name))))
-        (found: Found) => substituteClassTypeParams(r, cls, declared, stmtType(found.statement))
+    ret match(soleItem(findType(resolver, cls.name)))
+      (:Found(statement = declared: ClassStatement)) => match(soleOf(Bag(classFindData(declared, resolver, name))))
+        (found: Found) => substituteClassTypeParams(resolver, cls, declared, stmtType(found.statement))
         () => None
       () => None
 
@@ -141,10 +141,10 @@ fun memberType(baseType: TypeSpec, name: String, r: Resolver): TypeSpec|None
   # type is mapped through the receiver's type arguments when the enum is a
   # concrete generic instantiation.
   fun enumField(enumeration: EnumSpec): TypeSpec|None
-    let declared = match(firstWhere(enumMembers(r, enumeration), (field) => field.name == name))
+    let declared = match(firstWhere(enumMembers(resolver, enumeration), (field) => field.name == name))
       (field: EnumFieldSpec) => field.type
       () => None
-    ret substituteEnumTypeParams(r, enumeration, declared)
+    ret substituteEnumTypeParams(resolver, enumeration, declared)
 
   ret match(baseType)
     (tuple: TupleSpec) => entry(tuple.entries)

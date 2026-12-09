@@ -34,35 +34,35 @@ fun dedupeStrs(names: List<String>): List<String>
 
 # ── DotExpression ───────────────────────────────────────────────────────────
 
-fun checkDot(dot: DotExpression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+fun checkDot(dot: DotExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   # A member's namespace is its class's or enum's (#17).
   fun privacy(owner: String): Set<Diagnostic>
     let ownerNs = namespaceOf(owner)
-    ret canSee(viewerNamespace(r), ownerNs, dot.member) ? noErrs()
+    ret canSee(viewerNamespace(resolver), ownerNs, dot.member) ? noErrs()
         : oneErr(dot.lineRef, privateMessage(dot.member, ownerNs))
 
   fun classMember(cls: ClassSpec): Set<Diagnostic>
     fun among(datas: List<Found>): Set<Diagnostic>
       if isEmpty(datas)
         ret oneErr(dot.lineRef, $"Could not find a field named {dot.member}")
-      let narrowed = narrowedByCall(datas, expected, r)
+      let narrowed = narrowedByCall(datas, expected, resolver)
       if isEmpty(narrowed)
         ret noMatchErrs(dot.lineRef, dot.member, expected, datas)
       if isMoreThanOne(narrowed)
         ret shapeKnown(expected) ? oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}") : noErrs()
       ret privacy(cls.name)
 
-    ret match(soleItem(findType(r, cls.name)))
-      (:Found(statement = declared: ClassStatement)) => among(classFindData(declared, r, dot.member))
+    ret match(soleItem(findType(resolver, cls.name)))
+      (:Found(statement = declared: ClassStatement)) => among(classFindData(declared, resolver, dot.member))
       () => noErrs()
 
   fun enumField(enumeration: EnumSpec): Set<Diagnostic>
-    ret match(enumMember(r, enumeration, dot.member))
+    ret match(enumMember(resolver, enumeration, dot.member))
       (:NfHit) => privacy(enumeration.rootName)
       (:NfAmbiguous) => oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}")
       (:NfMiss) => oneErr(dot.lineRef, $"Could not find field {dot.member}")
 
-  ret match(exprType(dot.base, r))
+  ret match(exprType(dot.base, resolver))
     (tuple: TupleSpec) =>
         dotTupleEntry(dot, tuple.entries) is Int ? noErrs() : oneErr(dot.lineRef, $"Could not find field {dot.member}")
     (cls: ClassSpec) => classMember(cls)
@@ -106,7 +106,7 @@ fun _typeStrOf(sp: TypeSpec): String
 # A declared type's name as the author would write it: no namespace, no
 # unique-name hash, and a monomorphised specialisation shown with its argument
 # list rather than the `$generic$` mangling it carries internally.
-fun specName(name: String, params: List<TypeSpec>): String
+fun specName(name: String, parameters: List<TypeSpec>): String
   fun beforeHash(text: String): String
     ret find(text, "@") < 0 ? text : slice(text, 0, find(text, "@"))
 
@@ -119,9 +119,9 @@ fun specName(name: String, params: List<TypeSpec>): String
         (text, part) =>
             part == "" ? text : text == "" ? _builtinStr(beforeHash(part)) : $"{text}, {_builtinStr(beforeHash(part))}")
 
-  let args = isEmpty(params) ? (generic < 0 ? "" : mangled(split(slice(bare, generic + 9, length(bare)), "_")))
-      : fold(params, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text}, {_typeStrOf(each)}")
-  ret args == "" ? written : $"{written}<{args}>"
+  let arguments = isEmpty(parameters) ? (generic < 0 ? "" : mangled(split(slice(bare, generic + 9, length(bare)), "_")))
+      : fold(parameters, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text}, {_typeStrOf(each)}")
+  ret arguments == "" ? written : $"{written}<{arguments}>"
 
 fun _builtinStr(name: String): String
   ret match(name)

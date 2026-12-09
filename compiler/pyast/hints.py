@@ -58,21 +58,21 @@ def registers(data: g.Resolved, expected: t.TypeSpec | None) -> bool:
             and is_untyped_let(data.statement))
 
 
-def load_hint(resolver: g.Resolver, expr, expected: t.TypeSpec | None) -> Hints:
+def load_hint(resolver: g.Resolver, expression, expected: t.TypeSpec | None) -> Hints:
     """The hint a load of `expr` leaves when its receiver expects `expected`."""
     from pyast.expression.access import NamedExpression
-    if not isinstance(expr, NamedExpression):
+    if not isinstance(expression, NamedExpression):
         return {}
-    datas = resolver.find_data(expr.name)
+    datas = resolver.find_data(expression.name)
     if len(datas) != 1 or not registers(datas[0], expected):
         return {}
     return of(datas[0].unique_name, expected)
 
 
-def is_untyped_let(stmt) -> bool:
+def is_untyped_let(statement) -> bool:
     import pyast.statement as s
-    return (isinstance(stmt, s.LetStatement)
-            and (stmt.declared_type is None or stmt.type_inferred))
+    return (isinstance(statement, s.LetStatement)
+            and (statement.declared_type is None or statement.type_inferred))
 
 
 def untyped_param_errors(fn, scope: g.Resolver) -> list:

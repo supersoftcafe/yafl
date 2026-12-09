@@ -77,12 +77,12 @@ def __lift_in_function(fn: s.FunctionStatement) -> s.FunctionStatement:
     # Depth-first: a nested function's own nested helpers lift before it is
     # itself considered (its capture set is then already final).
     body_stmts = [
-        __lift_in_function(stmt) if isinstance(stmt, s.FunctionStatement) else stmt
-        for stmt in fn.body.statements]
+        __lift_in_function(statement) if isinstance(statement, s.FunctionStatement) else statement
+        for statement in fn.body.statements]
     fn = dataclasses.replace(fn, body=dataclasses.replace(fn.body, statements=body_stmts))
 
-    nested = {stmt.name: stmt for stmt in body_stmts
-              if isinstance(stmt, s.FunctionStatement)}
+    nested = {statement.name: statement for statement in body_stmts
+              if isinstance(statement, s.FunctionStatement)}
     if not nested:
         return fn
 
@@ -129,8 +129,8 @@ def __lift_in_function(fn: s.FunctionStatement) -> s.FunctionStatement:
                 and thing.function.name in lift_sets):
             extra = [e.TupleEntryExpression.invented(None, e.NamedExpression(thing.line_ref, name))
                      for name in lift_sets[thing.function.name]]
-            args = __call_args(thing) + extra
-            return dataclasses.replace(thing, parameter=e.TupleExpression(thing.line_ref, args))
+            arguments = __call_args(thing) + extra
+            return dataclasses.replace(thing, parameter=e.TupleExpression(thing.line_ref, arguments))
         if isinstance(thing, s.FunctionStatement) and thing.name in lift_sets:
             new_params = [dataclasses.replace(params_by_name[name])
                           for name in lift_sets[thing.name]]
@@ -142,19 +142,19 @@ def __lift_in_function(fn: s.FunctionStatement) -> s.FunctionStatement:
                         fn.search_and_replace(g.ResolverRoot([]), rewrite))
 
 
-def __lift_in_statement(stmt: s.Statement) -> s.Statement:
+def __lift_in_statement(statement: s.Statement) -> s.Statement:
     # Class members are functions with a receiver; a nested helper inside one
     # threads captured PARAMETERS exactly as it would inside a free function.
     # `this` is not a parameter, so it is never threaded here — it stays
     # implicit, and the hoist makes the helper a sibling member to keep it so.
-    if isinstance(stmt, s.FunctionStatement):
-        return __lift_in_function(stmt)
-    if isinstance(stmt, s.ClassStatement) and _class_declares_nested_fns(stmt):
-        return dataclasses.replace(stmt, statements=[
+    if isinstance(statement, s.FunctionStatement):
+        return __lift_in_function(statement)
+    if isinstance(statement, s.ClassStatement) and _class_declares_nested_fns(statement):
+        return dataclasses.replace(statement, statements=[
             __lift_in_function(member) if isinstance(member, s.FunctionStatement) else member
-            for member in stmt.statements])
-    return stmt
+            for member in statement.statements])
+    return statement
 
 
 def lift_captured_calls(statements: list[s.Statement]) -> list[s.Statement]:
-    return [__lift_in_statement(stmt) for stmt in statements]
+    return [__lift_in_statement(statement) for statement in statements]

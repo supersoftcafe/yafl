@@ -87,9 +87,9 @@ class _Resolver:
         if isinstance(rp, ObjectField):
             return ("field", self.resolve(rp.pointer, _visiting), rp.field)
         if isinstance(rp, RuntimeInvoke):
-            args = rp.parameters
-            arg_ids = (tuple(self.resolve(v, _visiting) for _, v in args.values)
-                       if isinstance(args, NewStruct) else _OPAQUE)
+            arguments = rp.parameters
+            arg_ids = (tuple(self.resolve(v, _visiting) for _, v in arguments.values)
+                       if isinstance(arguments, NewStruct) else _OPAQUE)
             return ("invoke", rp.function, arg_ids)
         if isinstance(rp, StructField):
             inner = rp.struct

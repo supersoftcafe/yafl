@@ -249,7 +249,7 @@ fun _emit(ops: Array<Op>, context: _Context): _Emitted
 fun _emitConstruction(op: Op, run: Array<Op>, context: _Context, acc: _Emitted): _Emitted
   let construction = pushAll<Op>(arrayOf<Op>(op), run)
   let realised = _realise(fold(construction, List<RParam>(),
-      (params, each) => concat(params, opGetLiveVars(each).reads)), false, context, acc)
+      (parameters, each) => concat(parameters, opGetLiveVars(each).reads)), false, context, acc)
   let renamed = isEmpty(realised.renames) ? construction
       : map(construction, (each) => opRenameVars(each, realised.renames))
   ret with realised.emitted(ops = pushAll(realised.emitted.ops, renamed), last = lastOf(renamed) ?? op)
@@ -322,7 +322,7 @@ class [final] _Realised(emitted: _Emitted, renames: Dict<String, String>)
 # A root's awaited variable and its number.
 class [final] _Awaited(variable: RParam, number: Int)
 
-fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emitted): _Realised
+fun _realise(parameters: List<RParam>, returned: Bool, context: _Context, acc: _Emitted): _Realised
   fun projected(state: _Realised, mark: _Mark, awaited: _Awaited): _Realised
     if stackVarName(mark.variable) == stackVarName(mark.root)
       ret state
@@ -356,7 +356,7 @@ fun _realise(params: List<RParam>, returned: Bool, context: _Context, acc: _Emit
                   put(state.realised.renames, rootName, stackVarName(awaited.variable))), mark, awaited),
                   awaited = put(state.awaited, rootName, awaited))
 
-  let names = fold(params, Set<String>(),
+  let names = fold(parameters, Set<String>(),
       (found, param) => fold(getLiveVars(param), found,
           (acc, variable) => contains(context.marked, stackVarName(variable)) ? add(acc, stackVarName(variable)) : acc))
   ret fold(sort(names), (realised = _Realised(acc, Dict()), awaited = Dict<String, _Awaited>()),

@@ -437,17 +437,17 @@ class ClassStatement(TypeStatement):
         function_names = {f for s,f in functions}
         thunks = [c.create_thunk(self.name, x, resolver) for x in self.parameters.flatten() if x.name in function_names]
 
-        params = self.parameters.flatten()
+        parameters = self.parameters.flatten()
         array_param = self.array_field(resolver)
         if array_param is None:
-            scalar_fields = tuple((p.name, p.get_type().generate(resolver)) for p in params)
+            scalar_fields = tuple((p.name, p.get_type().generate(resolver)) for p in parameters)
             length_field = None
         else:
             # The array field becomes the object's trailing storage: a 0-length
             # `Array` named "array" (the Object IR requires that name/shape), with
             # the scalar fields — including the length field — laid out before it.
             af_spec = checked_cast(t.ArrayFieldSpec, array_param.declared_type)
-            scalars = [p for p in params if p is not array_param]
+            scalars = [p for p in parameters if p is not array_param]
             scalar_fields = (tuple((p.name, p.get_type().generate(resolver)) for p in scalars)
                              + (("array", cg_t.Array(af_spec.element.generate(resolver), 0)),))
             length_field = next(p.name for p in scalars if g.name_matches(p.name, af_spec.length_field))

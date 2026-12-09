@@ -53,7 +53,7 @@ fun compileBlock(bk: BlockExpression, outer: Resolver, expected: None|TypeSpec):
 
 fun checkBlock(bk: BlockExpression, outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   let r = blockScope(bk.statements, outer)
-  let stmtErrs = fold(bk.statements, noErrs(), (errs, st) => union(errs, checkStmtKind(st, r, expected)))
+  let stmtErrs = fold(bk.statements, noErrs(), (errors, st) => union(errors, checkStmtKind(st, r, expected)))
   let valueErrs = checkExpr(bk.value, r, expected)
 
   fun typeErrs(): Set<Diagnostic>
@@ -70,11 +70,11 @@ fun checkBlock(bk: BlockExpression, outer: Resolver, expected: TypeSpec|None): S
       ret noErrs()
     let inValue = referencedNames(bk.value, List())
     let referenced = walkStatements(bk.statements, emptyResolver, inValue, referencedNamesWalk).state
-    fun warn(errs: Set<Diagnostic>, st: Statement): Set<Diagnostic>
+    fun warn(errors: Set<Diagnostic>, st: Statement): Set<Diagnostic>
       ret match(st)
-        (l: LetStatement) if !startsWith(bareOfUnique(l.name), "_") && !contains(referenced, l.name) => add(errs,
+        (l: LetStatement) if !startsWith(bareOfUnique(l.name), "_") && !contains(referenced, l.name) => add(errors,
             Diagnostic(l.lineRef, $"'{bareOfUnique(l.name)}' is never used", true, "unused-variable"))
-        (o: Statement) => errs
+        (o: Statement) => errors
     ret fold(declared, noErrs(), warn)
 
   ret union(stmtErrs,
@@ -89,12 +89,12 @@ fun _blockTag(bk: BlockExpression): String
 # With no expected type, the slot is the BLOCK's type — its value typed inside
 # the block's own scope. Typing the value in the outer scope loses the block's
 # locals.
-fun genBlockTo(bk: BlockExpression, r: Resolver, expected: None|TypeSpec): GBundle
+fun genBlockTo(bk: BlockExpression, resolver: Resolver, expected: None|TypeSpec): GBundle
   let slotType = match(expected)
     (e2: TypeSpec) => expected
-    () => exprType(bk, r)
+    () => exprType(bk, resolver)
   let tag = _blockTag(bk)
-  let nested = localScope(bk.statements, RGen(r, FrBlock(tag, slotType)))
+  let nested = localScope(bk.statements, RGen(resolver, FrBlock(tag, slotType)))
   let stmts = generateStatements(bk.statements, nested, None, "")
   # The value is named apart from the statements, as each statement is from
   # the others: a block nested in it numbers its own statements from s0 too.
@@ -110,7 +110,7 @@ fun genBlockTo(bk: BlockExpression, r: Resolver, expected: None|TypeSpec): GBund
     let ops = reachesEnd ? push<Op>(body.gbOps, OpLabel(Dict(), ftExit)) : body.gbOps
 
     fun valued(slot: TypeSpec): GBundle
-      let resultVar = RpStackVar(specGenerate(slot, r), $"blockresult${tag}")
+      let resultVar = RpStackVar(specGenerate(slot, resolver), $"blockresult${tag}")
       # The fall-through edge is the LAST phi source, matching the label order.
       let sources = reachesEnd
           ? append(body.gbExitSources, ExitSource(ftExit, body.gbResult ?? RpZeroOf(getType(resultVar))))
@@ -144,9 +144,9 @@ fun genBlockTo(bk: BlockExpression, r: Resolver, expected: None|TypeSpec): GBund
 # new_pinned through an inlined construction (block.py generate_pinned): the
 # statements, then the trailing construction born pinned — only the plain
 # statements-then-value shape.
-fun genBlockPinned(bk: BlockExpression, r: Resolver): GBundle
-  let frame = FrBlock(_blockTag(bk), exprType(bk.value, r))
-  let nested = localScope(bk.statements, RGen(r, frame))
+fun genBlockPinned(bk: BlockExpression, resolver: Resolver): GBundle
+  let frame = FrBlock(_blockTag(bk), exprType(bk.value, resolver))
+  let nested = localScope(bk.statements, RGen(resolver, frame))
   let stmts = generateStatements(bk.statements, nested, None, "")
   if !isEmpty(stmts.gbExitSources)
     ret emptyBundle() # unreachable: Python asserts

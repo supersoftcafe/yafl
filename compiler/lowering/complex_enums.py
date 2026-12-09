@@ -154,9 +154,9 @@ def compute_breakers(statements: list[s.Statement]) -> set[str]:
     can become derive-only (identity vs state): late readers query this
     analysis (memoized per compile) instead of reading stamps."""
     roots: dict[str, t.EnumSpec] = {}
-    for stmt in statements:
-        if isinstance(stmt, s.EnumStatement) and stmt._enum_spec is not None:
-            spec = stmt._enum_spec
+    for statement in statements:
+        if isinstance(statement, s.EnumStatement) and statement._enum_spec is not None:
+            spec = statement._enum_spec
             roots.setdefault(spec.root_name, spec)
     if not roots:
         return set()
@@ -224,7 +224,7 @@ def _prims_bytes(c: tuple) -> int:
     return 8 * (ptr + code + i64 + f64) + 4 * (i32 + f32) + 2 * i16 + i8
 
 
-def _has_interior_fields(stmt: s.EnumStatement) -> bool:
+def _has_interior_fields(statement: s.EnumStatement) -> bool:
     """True when any non-leaf node of the variant tree declares fields.
     Inherited fields are read positionally across sibling variants, which
     requires every carrier to share one representation — so roots with
@@ -235,7 +235,7 @@ def _has_interior_fields(stmt: s.EnumStatement) -> bool:
         own = any(let.declared_type is not None
                   for let in node.parameters.flatten())
         return own or any(walk(v) for v in node.variants)
-    return walk(stmt)
+    return walk(statement)
 
 
 def compute_boxed_leaves(statements: list[s.Statement],
@@ -248,18 +248,18 @@ def compute_boxed_leaves(statements: list[s.Statement],
         breakers = compute_breakers(statements)
     roots: dict[str, t.EnumSpec] = {}
     root_stmts: dict[str, s.EnumStatement] = {}
-    for stmt in statements:
-        if isinstance(stmt, s.EnumStatement) and stmt._enum_spec is not None:
-            spec = stmt._enum_spec
+    for statement in statements:
+        if isinstance(statement, s.EnumStatement) and statement._enum_spec is not None:
+            spec = statement._enum_spec
             roots.setdefault(spec.root_name, spec)
-            if stmt._root_name is None or stmt._root_name == stmt.name:
-                root_stmts.setdefault(spec.root_name, stmt)
+            if statement._root_name is None or statement._root_name == statement.name:
+                root_stmts.setdefault(spec.root_name, statement)
     if not root_stmts:
         return frozenset()
     name_to_root = _build_name_to_root(roots)
-    foreign_classes = {stmt.name for stmt in statements
-                       if isinstance(stmt, s.ClassStatement)
-                       and "foreign" in stmt.attributes}
+    foreign_classes = {statement.name for statement in statements
+                       if isinstance(statement, s.ClassStatement)
+                       and "foreign" in statement.attributes}
     boxed: set[tuple[str, str]] = set()
     pool_memo: dict[str, tuple] = {}
 
@@ -345,10 +345,10 @@ def compute_boxed_leaves(statements: list[s.Statement],
             return _PTR                     # heap pointer (cycles all break)
         if root in pool_memo:
             return pool_memo[root]
-        stmt = root_stmts[root]
-        leaf_sets = t._collect_leaf_field_sets(stmt, [])
+        statement = root_stmts[root]
+        leaf_sets = t._collect_leaf_field_sets(statement, [])
         leaf_names = roots[root].all_leaf_names
-        boxable = not _has_interior_fields(stmt)
+        boxable = not _has_interior_fields(statement)
         inner = stack + [root]
         pool = _ZERO
         for leaf, lets in zip(leaf_names, leaf_sets):

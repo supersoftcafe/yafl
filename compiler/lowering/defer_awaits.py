@@ -125,10 +125,10 @@ def _defer(fn: Function) -> Function:
     counter = [0]
     fresh_vars: list[StackVar] = []
 
-    def realise(params: list[RParam], returned: bool) -> tuple[list[Op], dict[str, str]]:
-        """Awaits and projections for the marked variables `params` read, and
+    def realise(parameters: list[RParam], returned: bool) -> tuple[list[Op], dict[str, str]]:
+        """Awaits and projections for the marked variables `parameters` read, and
         the renaming that points the reads at them."""
-        used = sorted({v.name for p in params for v in p.get_live_vars() if v.name in marked})
+        used = sorted({v.name for p in parameters for v in p.get_live_vars() if v.name in marked})
         out: list[Op] = []
         renames: dict[str, str] = {}
         awaited: dict[str, tuple[StackVar, int]] = {}   # root name -> (its awaited name, its number)
@@ -203,10 +203,10 @@ def _defer(fn: Function) -> Function:
         if k in virtual or k in in_run:
             continue
         if k in runs:
-            params = list(op.get_live_vars()[0])
+            parameters = list(op.get_live_vars()[0])
             for j in runs[k]:
-                params.extend(ops[j].get_live_vars()[0])
-            pre, renames = realise(params, False)
+                parameters.extend(ops[j].get_live_vars()[0])
+            pre, renames = realise(parameters, False)
             new_ops.extend(pre)
             for o in (op, *(ops[j] for j in runs[k])):
                 new_ops.append(o.rename_vars(renames) if renames else o)

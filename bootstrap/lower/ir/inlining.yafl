@@ -33,18 +33,18 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
   # takes it.
   fun candidate(op: Op): _Candidate|None
     ret match(op)
-      (call: OpCall(callFunction = global: RpGlobalFunction, callParameters = args: RpNewStruct,
+      (call: OpCall(callFunction = global: RpGlobalFunction, callParameters = arguments: RpNewStruct,
           callMusttail = *false)) => match(appFunction(app, global.name))
         # A [future] body is the unit a worker runs: inlined, its entry yield
         # would hand the rest of the CALLER over instead.
-        (target: CgFunction(fnFuture = *false)) if inlinable(target) => _Candidate(call, global, args, target)
+        (target: CgFunction(fnFuture = *false)) if inlinable(target) => _Candidate(call, global, arguments, target)
         () => None
       () => None
 
   fun inlinable(target: CgFunction): Bool
     ret !isEmpty(target.fnOps) && !contains(recursive, target.fnName) && policy(target)
 
-  # Fresh inl<id>$-prefixed stack vars for the callee's params and locals,
+  # Fresh inl<id>$-prefixed stack vars for the callee's parameters and locals,
   # label renames, `this` captured, param Moves, then the body with every
   # Return replaced by Move(register)+Jump(end) and musttail flags cleared,
   # and the end Label after it. Except: when the callee's first Return is its
@@ -54,8 +54,8 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
   # does the same.
   fun splice(found: _Candidate, uniqueId: String, acc: _Inlined): _Inlined
     let target = found.target
-    let params = structFieldsOrEmpty(target.fnParams)
-    let fields = concat(params, structFieldsOrEmpty(target.fnStackVars))
+    let parameters = structFieldsOrEmpty(target.fnParams)
+    let fields = concat(parameters, structFieldsOrEmpty(target.fnStackVars))
     let prefix = $"inl{uniqueId}$"
     # A local's new name wins over a Label's of the same name.
     let renames = fold(fields, labelRenames(target.fnOps, prefix),
@@ -66,7 +66,7 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
       (index: Int) => index == size(target.fnOps) - 1
       () => false
     let ops = thisCapture(found, prefix, fields, acc.ops)
-        |> (captured) => paramMoves(found.args.values, dropOne(params), prefix, fields, captured)
+        |> (captured) => paramMoves(found.arguments.values, dropOne(parameters), prefix, fields, captured)
         |> (moved) => fold(target.fnOps, moved, (body, op) => bodyOp(op, found.call, renames, endLabel, fallsOut, body))
         |> (spliced) => firstReturn is None || fallsOut ? spliced : push<Op>(spliced, OpLabel(Dict(), endLabel))
     ret _Inlined(ops, concat(acc.vars, map(fields, (field) => with field(fieldName = prefix + field.fieldName))))
@@ -94,9 +94,9 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
           OpMove(Dict(), mappedVar(fields, this.fieldName, prefix), object, false))
       () => ops
 
-  fun paramMoves(args: List<RpNamedValue>, params: List<CgField>, prefix: String, fields: List<CgField>,
+  fun paramMoves(arguments: List<RpNamedValue>, parameters: List<CgField>, prefix: String, fields: List<CgField>,
       ops: Array<Op>): Array<Op>
-    ret zipFold(args, params, ops,
+    ret zipFold(arguments, parameters, ops,
         (out, arg, param) => push<Op>(out,
             OpMove(Dict(), mappedVar(fields, param.fieldName, prefix), arg.value, false)))
 
@@ -129,7 +129,7 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
 class [final] _Inlined(ops: Array<Op>, vars: List<CgField>)
 # A call every structural guard passes: the call, its function, its
 # arguments and the function it calls.
-class [final] _Candidate(call: OpCall, global: RpGlobalFunction, args: RpNewStruct, target: CgFunction)
+class [final] _Candidate(call: OpCall, global: RpGlobalFunction, arguments: RpNewStruct, target: CgFunction)
 
 
 # ── the pass ─────────────────────────────────────────────────────────────────

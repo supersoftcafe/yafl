@@ -40,14 +40,16 @@ class [final] Space(spKeys: List<String>, spKeySet: Set<String>, spLabels: Dict<
 
 # A warning for each unreachable arm, and one listing the variants no arm
 # takes — for a match the check can follow, and nothing otherwise.
-fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, r: Resolver): Set<Diagnostic>
-  fun walkArms(mt: MatchExpression, vt: TypeSpec, sp: Space, r: Resolver): Set<Diagnostic>
-    let walked = fold(mt.arms, (left = Set(sp.spKeys), warnings = noErrs()), (st, a) => walkArm(st, a, vt, sp, r))
+fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, resolver: Resolver): Set<Diagnostic>
+  fun walkArms(mt: MatchExpression, vt: TypeSpec, sp: Space, resolver: Resolver): Set<Diagnostic>
+    let walked = fold(mt.arms, (left = Set(sp.spKeys), warnings = noErrs()),
+        (st, a) => walkArm(st, a, vt, sp, resolver))
     ret union(walked.warnings, missingWarnings(mt, sp, walked.left))
 
-  fun walkArm(st: (left: Set<String>, warnings: Set<Diagnostic>), a: MatchArm, vt: TypeSpec, sp: Space, r: Resolver)
+  fun walkArm(st: (left: Set<String>, warnings: Set<Diagnostic>), a: MatchArm, vt: TypeSpec, sp: Space,
+      resolver: Resolver)
     let taken = match(a.pattern.typeSpec)
-      (pt: TypeSpec) => _typeCovers(pt, vt, sp, r)
+      (pt: TypeSpec) => _typeCovers(pt, vt, sp, resolver)
       () => Set(sp.spKeys)
     let reachable = any(sp.spKeys, (k) => contains(taken, k) && contains(st.left, k))
     ret (left = filter(st.left, (k) => !contains(taken, k)),
@@ -71,13 +73,13 @@ fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, r: Resolver): Set<Diagno
 
   # An arm the check can follow: unguarded, comparing nothing, and with field
   # patterns that cannot fail — the else arm or a plain type test.
-  fun followed(a: MatchArm, r: Resolver): Bool
-    ret a.guard is None && isEmpty(a.pattern.values) && _fieldsIrrefutable(a.pattern, r)
+  fun followed(a: MatchArm, resolver: Resolver): Bool
+    ret a.guard is None && isEmpty(a.pattern.values) && _fieldsIrrefutable(a.pattern, resolver)
 
-  if !all(mt.arms, (a) => followed(a, r))
+  if !all(mt.arms, (a) => followed(a, resolver))
     ret noErrs()
-  ret match(space(vt, r))
-    (sp: Space) => walkArms(mt, vt, sp, r)
+  ret match(space(vt, resolver))
+    (sp: Space) => walkArms(mt, vt, sp, resolver)
     () => noErrs()
 
 
@@ -85,7 +87,7 @@ fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, r: Resolver): Set<Diagno
 
 # The variants of a union or enum value, or None while they cannot be
 # enumerated yet.
-fun space(vt: TypeSpec, r: Resolver): Space|None
+fun space(vt: TypeSpec, resolver: Resolver): Space|None
   fun isUninhabited(sp: TypeSpec): Bool
     ret match(sp)
       (e: EnumSpec) => isEmpty(e.validLeafNames)
@@ -93,7 +95,7 @@ fun space(vt: TypeSpec, r: Resolver): Space|None
 
   ret match(vt)
     (e2: EnumSpec) => _flatSpace(sort(e2.validLeafNames), sort(e2.validLeafNames), Set())
-    (cm: CombinationSpec) => match(_unionVariants(cm, r))
+    (cm: CombinationSpec) => match(_unionVariants(cm, resolver))
       (members: List<Member>) => _flatSpace(map(members, (m) => m.mUid), map(members, (m) => m.mName),
           Set(map(filter(members, (m) => isUninhabited(m.mSpec)), (m) => m.mUid)))
       () => None
@@ -104,16 +106,18 @@ fun _flatSpace(keys: List<String>, labels: List<String>, uninhabited: Set<String
 
 # The variants of `sp` — the space of `vt` — a pattern of `pt` accepts: those
 # it is assignable from (an interface covers its implementors).
-fun _typeCovers(pt: TypeSpec, vt: TypeSpec, sp: Space, r: Resolver): Set<String>
+fun _typeCovers(pt: TypeSpec, vt: TypeSpec, sp: Space, resolver: Resolver): Set<String>
   ret match(pt)
-    (cm: CombinationSpec) => fold(reprMembers(cm), Set<String>(), (acc, m) => union(acc, _typeCovers(m, vt, sp, r)))
+    (cm: CombinationSpec) => fold(reprMembers(cm), Set<String>(),
+        (acc, m) => union(acc, _typeCovers(m, vt, sp, resolver)))
     (o: TypeSpec) => match(vt)
       (e2: EnumSpec) => match(pt)
         (pe: EnumSpec) => Set(filter(sp.spKeys, (k) => contains(pe.validLeafNames, k)))
         (x: TypeSpec) => Set<String>()
-      (cm2: CombinationSpec) => match(_unionVariants(cm2, r))
+      (cm2: CombinationSpec) => match(_unionVariants(cm2, resolver))
         (members: List<Member>) => members
-            |> (ms) => filter(ms, (m) => contains(sp.spKeySet, m.mUid) && triTrue(assignableFrom(r, pt, m.mSpec)))
+            |> (ms) => filter(ms,
+                (m) => contains(sp.spKeySet, m.mUid) && triTrue(assignableFrom(resolver, pt, m.mSpec)))
             |> (ms) => Set(map(ms, (m) => m.mUid))
         () => Set<String>()
       (x: TypeSpec) => Set<String>()
@@ -122,27 +126,27 @@ fun _typeCovers(pt: TypeSpec, vt: TypeSpec, sp: Space, r: Resolver): Set<String>
 # union's variants (a parent level accepts each of its sibling members), or,
 # for any other value, the two types are related one way or the other. While
 # either is unresolved, it can.
-fun canMatch(pt: TypeSpec, vt: TypeSpec, r: Resolver): Bool
+fun canMatch(pt: TypeSpec, vt: TypeSpec, resolver: Resolver): Bool
   if isEnumOrUnion(vt)
-    ret match(space(vt, r))
-      (sp: Space) => !isEmpty(_typeCovers(pt, vt, sp, r))
+    ret match(space(vt, resolver))
+      (sp: Space) => !isEmpty(_typeCovers(pt, vt, sp, resolver))
       () => true
-  ret !triFalse(assignableFrom(r, vt, pt)) || !triFalse(assignableFrom(r, pt, vt))
+  ret !triFalse(assignableFrom(resolver, vt, pt)) || !triFalse(assignableFrom(resolver, pt, vt))
 
 # Whether a pattern matches every value of its value's type: no values
 # compared, no type narrower than the value's, and every field's pattern
 # irrefutable in turn.
-fun _irrefutable(p: MatchPattern, r: Resolver): Bool
+fun _irrefutable(p: MatchPattern, resolver: Resolver): Bool
   if !isEmpty(p.values)
     ret false
   let typeOk = match(p.typeSpec, p.valueType)
-    (pt: TypeSpec, vt: TypeSpec) => triTrue(assignableFrom(r, pt, vt))
+    (pt: TypeSpec, vt: TypeSpec) => triTrue(assignableFrom(resolver, pt, vt))
     (pt: TypeSpec, :None) => false
     () => true
-  ret typeOk && _fieldsIrrefutable(p, r)
+  ret typeOk && _fieldsIrrefutable(p, resolver)
 
-fun _fieldsIrrefutable(p: MatchPattern, r: Resolver): Bool
-  ret all(p.fields, (f) => !(f.read is None) && _irrefutable(f.pattern, r))
+fun _fieldsIrrefutable(p: MatchPattern, resolver: Resolver): Bool
+  ret all(p.fields, (f) => !(f.read is None) && _irrefutable(f.pattern, resolver))
 
 
 # ── union variants ──────────────────────────────────────────────────────────
@@ -155,31 +159,31 @@ fun _fieldsIrrefutable(p: MatchPattern, r: Resolver): Bool
 # mName: its printable name; mSpec: what an arm must accept.
 class [final] Member(mUid: String, mName: String, mSpec: TypeSpec)
 
-fun _unionVariants(cm: CombinationSpec, r: Resolver): List<Member>|None
+fun _unionVariants(cm: CombinationSpec, resolver: Resolver): List<Member>|None
   # Every member's entries, or None while some member's variants do not
   # resolve yet.
-  fun allVariants(ms: List<TypeSpec>, r: Resolver): List<Member>|None
+  fun allVariants(ms: List<TypeSpec>, resolver: Resolver): List<Member>|None
     ret match(head(ms))
-      (v: TypeSpec) => match(memberVariants(v, r))
-        (mine: List<Member>) => match(allVariants(dropOne(ms), r))
+      (v: TypeSpec) => match(memberVariants(v, resolver))
+        (mine: List<Member>) => match(allVariants(dropOne(ms), resolver))
           (rest: List<Member>) => concat(mine, rest)
           () => None
         () => None
       () => List<Member>()
 
-  fun memberVariants(v: TypeSpec, r: Resolver): List<Member>|None
-    let uid = scopedUid(v, r)
-    let name = printableName(v, r)
+  fun memberVariants(v: TypeSpec, resolver: Resolver): List<Member>|None
+    let uid = scopedUid(v, resolver)
+    let name = printableName(v, resolver)
     ret match(v)
-      (e: EnumSpec) => sizeAtLeast(e.validLeafNames, 2) ? leafMembers(sort(e.validLeafNames), e, uid, r)
+      (e: EnumSpec) => sizeAtLeast(e.validLeafNames, 2) ? leafMembers(sort(e.validLeafNames), e, uid, resolver)
           : listOf(Member(uid, name, v))
       (o: TypeSpec) => listOf(Member(uid, name, v))
 
   # One entry per leaf, each at that leaf's own level of the enum.
-  fun leafMembers(leaves: List<String>, e: EnumSpec, uid: String, r: Resolver): List<Member>|None
+  fun leafMembers(leaves: List<String>, e: EnumSpec, uid: String, resolver: Resolver): List<Member>|None
     ret match(head(leaves))
-      (leaf: String) => match(enumVariant(e, leaf, r))
-        (ls: EnumSpec) => match(leafMembers(dropOne(leaves), e, uid, r))
+      (leaf: String) => match(enumVariant(e, leaf, resolver))
+        (ls: EnumSpec) => match(leafMembers(dropOne(leaves), e, uid, resolver))
           (rest: List<Member>) => prepend(Member($"{uid}/{leaf}", leaf, ls), rest)
           () => None
         () => None
@@ -187,14 +191,14 @@ fun _unionVariants(cm: CombinationSpec, r: Resolver): List<Member>|None
 
   # Python prints `getattr(v, "name", uid)`: the specs with a `name` field show
   # it, every other spec shows its (scoped) uid.
-  fun printableName(v: TypeSpec, r: Resolver): String
+  fun printableName(v: TypeSpec, resolver: Resolver): String
     ret match(v)
       (c: ClassSpec) => c.name
       (n: NamedSpec) => n.name
       (g: GenericPlaceholderSpec) => g.name
-      (o: TypeSpec) => scopedUid(v, r)
+      (o: TypeSpec) => scopedUid(v, resolver)
 
   let members = reprMembers(cm)
-  if any(members, (v) => scopedUid(v, r) == "")
+  if any(members, (v) => scopedUid(v, resolver) == "")
     ret None
-  ret allVariants(members, r)
+  ret allVariants(members, resolver)

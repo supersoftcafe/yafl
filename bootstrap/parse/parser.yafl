@@ -68,7 +68,8 @@ fun _hardFail(message: String, ps: Ps)
   ret ParseFailure(true, message, t.line, t.column, tokenLength(t), List())
 
 # A hard failure at a node already parsed, rather than at the next token.
-fun _failAt(message: String, lr: LineRef) => ParseFailure(true, message, lr.line, lr.offset, lr.length, List())
+fun _failAt(message: String, lineRef: LineRef) => ParseFailure(true, message, lineRef.line, lineRef.offset,
+    lineRef.length, List())
 
 # Escalate a soft failure after committing to a construct (parselib.requires).
 fun _harden(f: ParseFailure, message: String) =>
@@ -163,11 +164,11 @@ fun _lineAt(ps: Ps)
 
 # type = alternative ("|" alternative)*
 fun _parseType(ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let a = _parseTypeOne(ps)
   ret match(a.v)
     (f: ParseFailure) => a
-    (t1: TypeSpec) => _typeUnionLoop(t1, append(List(), t1), lr, a.rest)
+    (t1: TypeSpec) => _typeUnionLoop(t1, append(List(), t1), lineRef, a.rest)
 
 fun _attrsClose(b: List<Attribute>, rest: Ps): (v: List<Attribute>|ParseFailure, rest: Ps)
   if _atSym(rest, "]")
@@ -184,17 +185,17 @@ fun _argsClose(b: List<TupleEntryExpression>, rest: Ps): (v: List<TupleEntryExpr
     ret (b, _bump(rest))
   ret (_hardFail("expected ',' or ')' in argument list", rest), rest)
 
-fun [tail] _typeUnionLoop(first: TypeSpec, acc: List<TypeSpec>, lr: LineRef,
+fun [tail] _typeUnionLoop(first: TypeSpec, acc: List<TypeSpec>, lineRef: LineRef,
     ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
   if !_atSym(ps, "|")
     let l = acc
     ret match(head(l))
-      (only: TypeSpec) => isEmpty(dropOne(l)) ? (only, ps) : (CombinationSpec(lr, l), ps)
+      (only: TypeSpec) => isEmpty(dropOne(l)) ? (only, ps) : (CombinationSpec(lineRef, l), ps)
       () => (first, ps)
   let n = _parseTypeOne(_bump(ps))
   ret match(n.v)
     (f: ParseFailure) => (f, n.rest)
-    (t2: TypeSpec) => _typeUnionLoop(first, append(acc, t2), lr, n.rest)
+    (t2: TypeSpec) => _typeUnionLoop(first, append(acc, t2), lineRef, n.rest)
 
 # alternative = tuple/callable | grouped | __builtin_type__<x> | named
 fun _parseTypeOne(ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
@@ -228,14 +229,14 @@ fun _parseTypeTupleTail(ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
       ?> (list: List<TupleEntrySpec>, rest: Ps) =>
           !_atSym(rest, ")") ? (_softFail("expected ')'", rest), rest) : _typeTupleOrFun(list, _lineAt(ps), _bump(rest))
 
-fun _typeTupleOrFun(entries: List<TupleEntrySpec>, lr: LineRef, ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
+fun _typeTupleOrFun(entries: List<TupleEntrySpec>, lineRef: LineRef, ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
   if !_atSym(ps, ":")
-    ret (TupleSpec(lr, entries), ps)
+    ret (TupleSpec(lineRef, entries), ps)
   ret ps
       |> _bump
       |> _parseType
       |> (parsed) => _hardened(parsed, "missing type")
-      ?> (ty: TypeSpec, rest: Ps) => (CallableSpec(lr, TupleSpec(lr, entries), ty), rest)
+      ?> (ty: TypeSpec, rest: Ps) => (CallableSpec(lineRef, TupleSpec(lineRef, entries), ty), rest)
 
 fun _parseTypeGroupedTail(ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
   ret _hardened(_parseType(ps), "incomplete grouped type")
@@ -282,16 +283,16 @@ fun _parseTypeNamed(ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
   ret _typeNamedPath(name.text, _lineAt(ps), name, _bump(ps))
 
 # As `namedPath`: the name is the path, not the type arguments after it.
-fun [tail] _typeNamedPath(path: String, lr: LineRef, last: Token, ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
+fun [tail] _typeNamedPath(path: String, lineRef: LineRef, last: Token, ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
   if _atSym(ps, "::") && ps |> _bump |> _peek |> _isIdentTok
-    ret _typeNamedPath($"{path}::{_peek(_bump(ps)).text}", lr, _peek(_bump(ps)), _bump(_bump(ps)))
-  let at = _pathSpan(lr, last)
+    ret _typeNamedPath($"{path}::{_peek(_bump(ps)).text}", lineRef, _peek(_bump(ps)), _bump(_bump(ps)))
+  let at = _pathSpan(lineRef, last)
   if !_atSym(ps, "<")
     ret (NamedSpec(at, path, List()), ps)
-  let args = _parseTypeArgs(_bump(ps), List())
-  ret match(args.v)
-    (f: ParseFailure) => f.hard ? (f, args.rest) : (NamedSpec(at, path, List()), ps)
-    (list: List<TypeSpec>) => (NamedSpec(at, path, list), args.rest)
+  let arguments = _parseTypeArgs(_bump(ps), List())
+  ret match(arguments.v)
+    (f: ParseFailure) => f.hard ? (f, arguments.rest) : (NamedSpec(at, path, List()), ps)
+    (list: List<TypeSpec>) => (NamedSpec(at, path, list), arguments.rest)
 
 # "<" already consumed: type ("," type)* close-angle. A failure before the
 # closer is SOFT — `a < b` must fall back to comparison in expressions, and
@@ -347,23 +348,23 @@ fun [tail] _parseAttrList(ps: Ps, acc: List<Attribute>): (v: List<Attribute>|Par
 fun _parseAttrValue(name: String, ps: Ps): (v: Attribute|ParseFailure, rest: Ps)
   if _atSym(ps, "=")
     let t = _peek(_bump(ps))
-    let lr = _lineAt(_bump(ps))
+    let lineRef = _lineAt(_bump(ps))
     ret match(t.kind)
-      (s2: KString) => _attrString(name, t.text, lr, _bump(_bump(ps)))
-      (n2: KNumber) => _attrNumber(name, t.text, lr, _bump(_bump(ps)))
+      (s2: KString) => _attrString(name, t.text, lineRef, _bump(_bump(ps)))
+      (n2: KNumber) => _attrNumber(name, t.text, lineRef, _bump(_bump(ps)))
       () => (_hardFail("expected string or integer attribute value", _bump(ps)), ps)
   if _atSym(ps, "(")
     ret _parseTupleTerm(ps) ?> (tup: Expression, rest: Ps) => (Attribute(name, tup), rest)
   ret (Attribute(name, None), ps)
 
-fun _attrString(name: String, lexeme: String, lr: LineRef, ps: Ps): (v: Attribute|ParseFailure, rest: Ps)
+fun _attrString(name: String, lexeme: String, lineRef: LineRef, ps: Ps): (v: Attribute|ParseFailure, rest: Ps)
   let body = slice(lexeme, 1, length(lexeme) - 1)
   let u = unescapeString(body)
-  ret u.uErr == "" ? (Attribute(name, StringExpression(lr, u.uText, lexeme)), ps) : (_hardFail(u.uErr, ps), ps)
+  ret u.uErr == "" ? (Attribute(name, StringExpression(lineRef, u.uText, lexeme)), ps) : (_hardFail(u.uErr, ps), ps)
 
-fun _attrNumber(name: String, lexeme: String, lr: LineRef, ps: Ps): (v: Attribute|ParseFailure, rest: Ps)
+fun _attrNumber(name: String, lexeme: String, lineRef: LineRef, ps: Ps): (v: Attribute|ParseFailure, rest: Ps)
   let d = decodeInt(lexeme)
-  ret d.ilErr == "" ? (Attribute(name, IntegerExpression(lr, d.ilValue, d.ilPrecision, lexeme)), ps)
+  ret d.ilErr == "" ? (Attribute(name, IntegerExpression(lineRef, d.ilValue, d.ilPrecision, lexeme)), ps)
       : (_hardFail(d.ilErr, ps), ps)
 
 # target = attributes (ident | "(" targets ")") [":" type] ["[" ident "]"] ["=" expr]
@@ -372,16 +373,16 @@ fun _attrNumber(name: String, lexeme: String, lr: LineRef, ps: Ps): (v: Attribut
 # target becomes the destructure holder. VERIFY vs contract: which line_ref
 # Python hashes (target start vs ident token) — the AST diff adjudicates.
 fun _parseTarget(ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
-  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseTargetNamed(al, lr, rest)
+  let lineRef = _lineAt(ps)
+  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseTargetNamed(al, lineRef, rest)
 
-fun _parseTargetNamed(attrs: List<Attribute>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseTargetNamed(attributes: List<Attribute>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if _isIdentTok(t)
-    ret _parseTargetTail(attrs, t.text, List(), lr, _lineAt(ps), _bump(ps))
+    ret _parseTargetTail(attributes, t.text, List(), lineRef, _lineAt(ps), _bump(ps))
   if _isSymTok(t, "(")
     ret _parseTargetList(_bump(ps), List())
-        ?> (sl: List<Statement>, rest: Ps) => _parseTargetTail(attrs, "", sl, lr, inventedAt(lr), rest)
+        ?> (sl: List<Statement>, rest: Ps) => _parseTargetTail(attributes, "", sl, lineRef, inventedAt(lineRef), rest)
   ret (_softFail("expected binding name", ps), ps)
 
 fun [tail] _parseTargetList(ps: Ps, acc: List<Statement>): (v: List<Statement>|ParseFailure, rest: Ps)
@@ -394,37 +395,38 @@ fun [tail] _parseTargetList(ps: Ps, acc: List<Statement>): (v: List<Statement>|P
     (pr: Statement) =>
         _atSym(t.rest, ",") ? _parseTargetList(_bump(t.rest), append(acc, pr)) : _targetsClose(append(acc, pr), t.rest)
 
-fun _parseTargetTail(attrs: List<Attribute>, name: String, subs: List<Statement>, lr: LineRef, nameAt: LineRef,
-    ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeColonType(ps)
-      ?> (opt: TypeSpec|None, rest: Ps) => _parseTargetArray(attrs, name, subs, opt, lr, nameAt, rest)
-
-fun _parseTargetArray(attrs: List<Attribute>, name: String, subs: List<Statement>, ty: TypeSpec|None, lr: LineRef,
+fun _parseTargetTail(attributes: List<Attribute>, name: String, subs: List<Statement>, lineRef: LineRef,
     nameAt: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeColonType(ps)
+      ?> (opt: TypeSpec|None, rest: Ps) => _parseTargetArray(attributes, name, subs, opt, lineRef, nameAt, rest)
+
+fun _parseTargetArray(attributes: List<Attribute>, name: String, subs: List<Statement>, ty: TypeSpec|None,
+    lineRef: LineRef, nameAt: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let mark = _atSym(ps, "[") && ps |> _bump |> _peek |> _isIdentTok && _atSym(_bump(_bump(ps)), "]")
       ? _peek(_bump(ps)).text
       : ""
   let after = mark == "" ? ps : ps |> _bump |> _bump |> _bump
   if !_atSym(after, "=")
-    ret (_targetStmt(attrs, name, subs, ty, mark, None, lr, nameAt), after)
+    ret (_targetStmt(attributes, name, subs, ty, mark, None, lineRef, nameAt), after)
   ret after
       |> _bump
       |> _parseExpr
       |> (parsed) => _hardened(parsed, "missing default value")
-      ?> (a: Expression, rest: Ps) => (_targetStmt(attrs, name, subs, ty, mark, a, lr, nameAt), rest)
+      ?> (a: Expression, rest: Ps) => (_targetStmt(attributes, name, subs, ty, mark, a, lineRef, nameAt), rest)
 
-fun _targetStmt(attrs: List<Attribute>, name: String, subs: List<Statement>, ty: TypeSpec|None, mark: String,
-    dflt: Expression|None, lr: LineRef, nameAt: LineRef): Statement
+fun _targetStmt(attributes: List<Attribute>, name: String, subs: List<Statement>, ty: TypeSpec|None, mark: String,
+    dflt: Expression|None, lineRef: LineRef, nameAt: LineRef): Statement
   if name == "" && !isEmpty(subs)
-    ret DestructureStatement(lr, "_", attrs, ty, subs, None)
-  ret LetStatement(lr, hashName(name, lr), attrs, List(), _arrayTy(ty, mark, lr), dflt, mark, List(), nameAt)
+    ret DestructureStatement(lineRef, "_", attributes, ty, subs, None)
+  ret LetStatement(lineRef, hashName(name, lineRef), attributes, List(), _arrayTy(ty, mark, lineRef), dflt, mark,
+      List(), nameAt)
 
 # `name: Elem[lenField]` — the declared type is the trailing-array field type.
-fun _arrayTy(ty: TypeSpec|None, mark: String, lr: LineRef): TypeSpec|None
+fun _arrayTy(ty: TypeSpec|None, mark: String, lineRef: LineRef): TypeSpec|None
   if mark == ""
     ret ty
   ret match(ty)
-    (el: TypeSpec) => ArrayFieldSpec(lr, el, mark)
+    (el: TypeSpec) => ArrayFieldSpec(lineRef, el, mark)
     () => ty
 
 # "(" target-list ")"
@@ -440,20 +442,20 @@ fun _parseMaybeGenerics(ps: Ps): (v: List<GenericParameter>|ParseFailure, rest: 
   ret _parseGenericList(_bump(ps), List())
 
 fun _parseGenericList(ps: Ps, acc: List<GenericParameter>): (v: List<GenericParameter>|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
-  let attrs = _parseMaybeAttributes(ps)
-  ret match(attrs.v)
-    (f: ParseFailure) => (f, attrs.rest)
-    (al: List<Attribute>) => _parseGenericName(al, lr, attrs.rest, acc)
+  let lineRef = _lineAt(ps)
+  let attributes = _parseMaybeAttributes(ps)
+  ret match(attributes.v)
+    (f: ParseFailure) => (f, attributes.rest)
+    (al: List<Attribute>) => _parseGenericName(al, lineRef, attributes.rest, acc)
 
 # A generic parameter is a TypeAliasStatement named `T@hash6` at the
 # attribute-or-name position (parser.py __to_generic_placeholder).
-fun _parseGenericName(attrs: List<Attribute>, lr: LineRef, ps: Ps,
+fun _parseGenericName(attributes: List<Attribute>, lineRef: LineRef, ps: Ps,
     acc: List<GenericParameter>): (v: List<GenericParameter>|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isIdentTok(t)
     ret (_hardFail("expected generic parameter name", ps), ps)
-  let acc2 = append(acc, GenericParameter(hashName(t.text, lr), attrs, lr, _lineAt(ps)))
+  let acc2 = append(acc, GenericParameter(hashName(t.text, lineRef), attributes, lineRef, _lineAt(ps)))
   let after = _bump(ps)
   if _atSym(after, ",")
     ret _parseGenericList(_bump(after), acc2)
@@ -481,18 +483,19 @@ fun _whereList(ty: TypeSpec)
 # unary minus folds into literals, `x[i]` lowers to the `[]` operator call.
 
 fun _parseExpr(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let c = _parseOr(ps)
   ret match(c.v)
     (f: ParseFailure) => c
-    (a: Expression) => _atSym(c.rest, "?") ? _parseTernaryTail(a, lr, _bump(c.rest)) : c
+    (a: Expression) => _atSym(c.rest, "?") ? _parseTernaryTail(a, lineRef, _bump(c.rest)) : c
 
-fun _parseTernaryTail(cond: Expression, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _parseTernaryTail(cond: Expression, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret _hardened(_parseExpr(ps), "missing ternary true branch")
       ?> (thn: Expression, rest: Ps) => !_atSym(rest, ":") ? (_hardFail("expected ':' in ternary", rest), rest)
-          : _parseTernaryElse(cond, thn, lr, _bump(rest))
+          : _parseTernaryElse(cond, thn, lineRef, _bump(rest))
 
-fun _parseTernaryElse(cond: Expression, thn: Expression, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _parseTernaryElse(cond: Expression, thn: Expression, lineRef: LineRef,
+    ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret _hardened(_parseExpr(ps), "missing ternary false branch")
       ?> (els: Expression, rest: Ps) => (TernaryExpression(cond.lineRef, cond, thn, els), rest)
 
@@ -546,13 +549,13 @@ fun [tail] _coalesceLoop(lhs: Expression, ps: Ps): (v: Expression|ParseFailure, 
 # every ML-family pipe), so `n - 1 |> f` pipes `n - 1`, not `1` (Python
 # __parse_bind / __to_bind_or_pipeline).
 fun _parseBind(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let a = _parseIs(ps)
   ret match(a.v)
     (f: ParseFailure) => a
-    (l: Expression) => _bindPipeLoop(l, lr, a.rest)
+    (l: Expression) => _bindPipeLoop(l, lineRef, a.rest)
 
-fun [tail] _bindPipeLoop(lhs: Expression, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun [tail] _bindPipeLoop(lhs: Expression, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   let t = _peek(ps)
   let op = match(t.kind)
     (k: KSymbol) if t.text == "?>" || t.text == "|>" => t.text
@@ -566,7 +569,7 @@ fun [tail] _bindPipeLoop(lhs: Expression, lr: LineRef, ps: Ps): (v: Expression|P
     (rhs: Expression) => op == "|>" && placeholderCount(rhs) > 1
         ? (_failAt("at most one `_` placeholder per pipeline stage", rhs.lineRef), r.rest)
         : _bindPipeLoop(op == "|>" ? PipeExpression(rhs.lineRef, lhs, rhs)
-            : foldBinary("?>", _lineAt(ps), lhs, rhs, lr), lr, r.rest)
+            : foldBinary("?>", _lineAt(ps), lhs, rhs, lineRef), lineRef, r.rest)
 
 # `L is R` / `L !is R` => match(L) (_: R) => Bool ; () => Bool — no Is node.
 fun _parseIs(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -579,16 +582,16 @@ fun _parseIs(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
 # invoke is naturally Call(subject, named-tuple) and gets REINTERPRETED.
 # Anything else (no call, no replacements) still builds the node — the shape
 # rules are CHECK errors per the ruling, not parse errors.
-fun _parseWith(lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _parseWith(lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   let s = _parsePostfix(ps)
   ret match(s.v)
     (f: ParseFailure) => s
-    (a: Expression) => (_withReinterpret(a, lr), s.rest)
+    (a: Expression) => (_withReinterpret(a, lineRef), s.rest)
 
-fun _withReinterpret(a: Expression, lr: LineRef)
+fun _withReinterpret(a: Expression, lineRef: LineRef)
   ret match(a)
-    (c: CallExpression) => WithExpression(lr, c.function, c.parameter)
-    (o: Expression) => WithExpression(lr, a, TupleExpression(lr, List()))
+    (c: CallExpression) => WithExpression(lineRef, c.function, c.parameter)
+    (o: Expression) => WithExpression(lineRef, a, TupleExpression(lineRef, List()))
 
 fun _parseIsTail(lhs: Expression, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   let neg = _atSym(ps, "!")
@@ -603,23 +606,23 @@ fun _parseIsTail(lhs: Expression, ps: Ps): (v: Expression|ParseFailure, rest: Ps
       ?> (ty: TypeSpec, rest: Ps) => (_isDesugar(lhs, neg, ty), rest)
 
 fun _isDesugar(lhs: Expression, neg: Bool, ty: TypeSpec|None)
-  let lr = lhs.lineRef
+  let lineRef = lhs.lineRef
   # Two arms: the typed one, then the catch-all — match order is semantics.
-  let arms = listOf(MatchArm(typedPattern("", ty, lr), BoolExpression(lr, !neg), None, lr),
-      MatchArm(wildcard(lr), BoolExpression(lr, neg), None, lr))
-  ret MatchExpression(lr, lhs, arms)
+  let arms = listOf(MatchArm(typedPattern("", ty, lineRef), BoolExpression(lineRef, !neg), None, lineRef),
+      MatchArm(wildcard(lineRef), BoolExpression(lineRef, neg), None, lineRef))
+  ret MatchExpression(lineRef, lhs, arms)
 
 # One left-associative binary level over an op set: builds the `` `op` ``
 # call (with the andNot fold) via builders.foldBinary.
 fun _binLevel(ps: Ps, ops: String,
     sub: (:Ps): (v: Expression|ParseFailure, rest: Ps)): (v: Expression|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let a = sub(ps)
   ret match(a.v)
     (f: ParseFailure) => a
-    (l: Expression) => _binLevelLoop(l, lr, a.rest, ops, sub)
+    (l: Expression) => _binLevelLoop(l, lineRef, a.rest, ops, sub)
 
-fun [tail] _binLevelLoop(lhs: Expression, lr: LineRef, ps: Ps, ops: String,
+fun [tail] _binLevelLoop(lhs: Expression, lineRef: LineRef, ps: Ps, ops: String,
     sub: (:Ps): (v: Expression|ParseFailure, rest: Ps)): (v: Expression|ParseFailure, rest: Ps)
   let t = _peek(ps)
   let hit = match(t.kind)
@@ -630,7 +633,7 @@ fun [tail] _binLevelLoop(lhs: Expression, lr: LineRef, ps: Ps, ops: String,
   let r = sub(_bump(ps))
   ret match(r.v)
     (f: ParseFailure) => f.hard ? (f, r.rest) : (lhs, ps)
-    (rhs: Expression) => _binLevelLoop(foldBinary(t.text, _lineAt(ps), lhs, rhs, lr), lr, r.rest, ops, sub)
+    (rhs: Expression) => _binLevelLoop(foldBinary(t.text, _lineAt(ps), lhs, rhs, lineRef), lineRef, r.rest, ops, sub)
 
 fun _parseCompare(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret _binLevel(ps, " < == > != <= >= ", _parseBitOr)
@@ -664,19 +667,19 @@ fun _parseUnary(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
     () => ""
   if op == ""
     ret _parsePostfix(ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let s = _parsePostfix(_bump(ps))
   ret match(s.v)
     (f: ParseFailure) => s
-    (a: Expression) => (_unaryBuild(op, a, lr), s.rest)
+    (a: Expression) => (_unaryBuild(op, a, lineRef), s.rest)
 
-fun _unaryBuild(op: String, sub: Expression, lr: LineRef): Expression
+fun _unaryBuild(op: String, sub: Expression, lineRef: LineRef): Expression
   if op == "-"
     ret match(sub)
       (i: IntegerExpression) => with i(value = 0 - i.value, text = $"-{i.text}")
       (f: FloatExpression) => with f(value = $"-{f.value}", text = $"-{f.text}")
-      (other) => callNamed("`-`", oneEntryTuple(sub, lr), lr)
-  ret callNamed($"`{op}`", oneEntryTuple(sub, lr), lr)
+      (other) => callNamed("`-`", oneEntryTuple(sub, lineRef), lineRef)
+  ret callNamed($"`{op}`", oneEntryTuple(sub, lineRef), lineRef)
 
 # postfix = terminal (call | .name | [index])*
 fun _parsePostfix(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -687,11 +690,11 @@ fun _parsePostfix(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
 
 fun [tail] _postfixLoop(base: Expression, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if _atSym(ps, "(")
-    let lr = _lineAt(_bump(ps))
-    let args = _parseTupleTerm(ps)
-    ret match(args.v)
-      (f: ParseFailure) => (f, args.rest)
-      (tup: Expression) => _postfixLoop(CallExpression(lr, base, tup, None), args.rest)
+    let lineRef = _lineAt(_bump(ps))
+    let arguments = _parseTupleTerm(ps)
+    ret match(arguments.v)
+      (f: ParseFailure) => (f, arguments.rest)
+      (tup: Expression) => _postfixLoop(CallExpression(lineRef, base, tup, None), arguments.rest)
   if _atSym(ps, ".")
     let name = _peek(_bump(ps))
     if !_isIdentTok(name)
@@ -699,12 +702,12 @@ fun [tail] _postfixLoop(base: Expression, ps: Ps): (v: Expression|ParseFailure, 
     let mlr = LineRef(ps.srcFile, name.line, name.column, tokenLength(name))
     ret _postfixLoop(DotExpression(mlr, base, name.text), _bump(_bump(ps)))
   if _atSym(ps, "[")
-    let lr = _lineAt(_bump(ps))
+    let lineRef = _lineAt(_bump(ps))
     let ix = _parseExpr(_bump(ps))
     ret match(ix.v)
       (f: ParseFailure) => (_harden(f, "invalid index expression"), ix.rest)
       (idx: Expression) => !_atSym(ix.rest, "]") ? (_hardFail("expected ']'", ix.rest), ix.rest)
-          : _postfixLoop(callNamed("`[]`", twoEntryTuple(base, idx, lr), lr), _bump(ix.rest))
+          : _postfixLoop(callNamed("`[]`", twoEntryTuple(base, idx, lineRef), lineRef), _bump(ix.rest))
   ret (base, ps)
 
 
@@ -716,13 +719,13 @@ fun [tail] _postfixLoop(base: Expression, ps: Ps): (v: Expression|ParseFailure, 
 
 fun _parseTerminal(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   let t = _peek(ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   ret match(t.kind)
-    (n: KNumber) => _numberTerm(t.text, lr, ps)
-    (s2: KString) => _stringTerm(t.text, lr, ps)
-    (c2: KChar) => _charTerm(t.text, lr, ps)
-    (r2: KRegex) => _regexTerm(t.text, lr, ps)
-    (i3: KInterp) => _interpTerm(t, lr, ps)
+    (n: KNumber) => _numberTerm(t.text, lineRef, ps)
+    (s2: KString) => _stringTerm(t.text, lineRef, ps)
+    (c2: KChar) => _charTerm(t.text, lineRef, ps)
+    (r2: KRegex) => _regexTerm(t.text, lineRef, ps)
+    (i3: KInterp) => _interpTerm(t, lineRef, ps)
     (i2: KIdent) => _parseNamed(ps)
     (sy: KSymbol) => _parseSymbolTerminal(t.text, ps)
     () => (_softFail("expected expression", ps), ps)
@@ -737,22 +740,22 @@ fun _isFloatLexeme(s: String)
     ret false
   ret containsByte(s, '.') || containsByte(s, 'e') || containsByte(s, 'E') || endsWith(s, "f32") || endsWith(s, "f64")
 
-fun _numberTerm(lexeme: String, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _numberTerm(lexeme: String, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if _isFloatLexeme(lexeme)
     let prec = endsWith(lexeme, "f32") ? 32 : endsWith(lexeme, "f64") ? 64 : 0
     let text = slice(lexeme, 0, prec == 0 ? length(lexeme) : length(lexeme) - 3)
     # Underscores only group digits: the text that reaches parseFloat has none.
-    ret validFloat(text) ? (FloatExpression(lr, join(split(text, "_"), ""), prec, lexeme), _bump(ps))
+    ret validFloat(text) ? (FloatExpression(lineRef, join(split(text, "_"), ""), prec, lexeme), _bump(ps))
         : (_hardFail("invalid float literal", ps), _bump(ps))
   let d = decodeInt(lexeme)
-  ret d.ilErr == "" ? (IntegerExpression(lr, d.ilValue, d.ilPrecision, lexeme), _bump(ps))
+  ret d.ilErr == "" ? (IntegerExpression(lineRef, d.ilValue, d.ilPrecision, lexeme), _bump(ps))
       : (_hardFail(d.ilErr, ps), _bump(ps))
 
-fun _stringTerm(lexeme: String, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _stringTerm(lexeme: String, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if !endsWith(lexeme, "\"") || length(lexeme) < 2
     ret (_hardFail("string missing quote", ps), _bump(ps))
   let u = unescapeString(slice(lexeme, 1, length(lexeme) - 1))
-  ret u.uErr == "" ? (StringExpression(lr, u.uText, lexeme), _bump(ps)) : (_hardFail(u.uErr, ps), _bump(ps))
+  ret u.uErr == "" ? (StringExpression(lineRef, u.uText, lexeme), _bump(ps)) : (_hardFail(u.uErr, ps), _bump(ps))
 
 
 # ── interpolated strings (parser.py __interp / _split_interpolation) ──────
@@ -760,15 +763,15 @@ fun _stringTerm(lexeme: String, lr: LineRef, ps: Ps): (v: Expression|ParseFailur
 # and slots, each slot's expression tokenized and parsed on its own with its
 # tokens placed at their real columns. A literal with no slot is a StringExpression.
 
-fun _interpTerm(t: Token, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _interpTerm(t: Token, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   let lexeme = t.text
   if length(lexeme) < 3 || !endsWith(lexeme, "\"")
     ret (_hardFail("interpolated string missing quote", ps), _bump(ps))
   let sp = SplitCtx(slice(lexeme, 2, length(lexeme) - 1), t, ps.srcFile)
   ret match(_splitLoop(sp, 0, List(), ""))
     (f: ParseFailure) => (f, _bump(ps))
-    (parts: List<InterpolationPart>) => (_anySlot(parts) ? InterpolatedStringExpression(lr, parts, lexeme)
-        : StringExpression(lr, _allText(parts), lexeme), _bump(ps))
+    (parts: List<InterpolationPart>) => (_anySlot(parts) ? InterpolatedStringExpression(lineRef, parts, lexeme)
+        : StringExpression(lineRef, _allText(parts), lexeme), _bump(ps))
 
 # The body being split, the token it came from (its line and column), and the
 # file, for the slots' own tokens.
@@ -932,21 +935,22 @@ fun _parseSlotTokens(sp: SplitCtx, toks: List<Token>): Expression|ParseFailure
             _peek(r.rest).column, tokenLength(_peek(r.rest)), List())
 
 # A char literal is its codepoint as a 32-bit integer (exactly one scalar).
-fun _charTerm(lexeme: String, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _charTerm(lexeme: String, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if length(lexeme) < 2 || !endsWith(lexeme, "'")
     ret (_hardFail("char literal missing closing quote", ps), _bump(ps))
   let u = unescapeString(slice(lexeme, 1, length(lexeme) - 1))
   if u.uErr != ""
     ret (_hardFail(u.uErr, ps), _bump(ps))
   ret match(decode(u.uText, 0))
-    (d: (cp: Int32, next: Int)) => d.next == length(u.uText) ? (IntegerExpression(lr, Int(d.cp), 32, lexeme), _bump(ps))
+    (d: (cp: Int32, next: Int)) =>
+        d.next == length(u.uText) ? (IntegerExpression(lineRef, Int(d.cp), 32, lexeme), _bump(ps))
         : (_hardFail("char literal must be exactly one character", ps), _bump(ps))
     () => (_hardFail("char literal must be exactly one character", ps), _bump(ps))
 
-fun _regexTerm(lexeme: String, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _regexTerm(lexeme: String, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if !endsWith(lexeme, "\"") || length(lexeme) < 4
     ret (_hardFail("regex literal missing closing quote", ps), _bump(ps))
-  ret (RegexExpression(lr, slice(lexeme, 3, length(lexeme) - 1)), _bump(ps))
+  ret (RegexExpression(lineRef, slice(lexeme, 3, length(lexeme) - 1)), _bump(ps))
 
 fun _parseSymbolTerminal(sym: String, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if sym == "match"
@@ -966,27 +970,28 @@ fun _parseNamed(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
 # `last` is the path's latest token: the name as written runs from the first
 # token to the end of it (`length` is one name, 14 characters), when
 # they share a line. Type arguments after it are not part of the name.
-fun [tail] _namedPath(path: String, lr: LineRef, last: Token, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun [tail] _namedPath(path: String, lineRef: LineRef, last: Token, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if _atSym(ps, "::") && ps |> _bump |> _peek |> _isIdentTok
-    ret _namedPath($"{path}::{_peek(_bump(ps)).text}", lr, _peek(_bump(ps)), _bump(_bump(ps)))
-  let at = _pathSpan(lr, last)
+    ret _namedPath($"{path}::{_peek(_bump(ps)).text}", lineRef, _peek(_bump(ps)), _bump(_bump(ps)))
+  let at = _pathSpan(lineRef, last)
   if !_atSym(ps, "<")
     ret (NamedExpression(at, path, List()), ps)
-  let args = _parseTypeArgs(_bump(ps), List())
-  ret match(args.v)
-    (f: ParseFailure) => f.hard ? (f, args.rest) : (NamedExpression(at, path, List()), ps)
-    (list: List<TypeSpec>) => (NamedExpression(at, path, list), args.rest)
+  let arguments = _parseTypeArgs(_bump(ps), List())
+  ret match(arguments.v)
+    (f: ParseFailure) => f.hard ? (f, arguments.rest) : (NamedExpression(at, path, List()), ps)
+    (list: List<TypeSpec>) => (NamedExpression(at, path, list), arguments.rest)
 
 fun _pathSpan(first: LineRef, last: Token): LineRef
   ret last.line == first.line ? with first(length = last.column + tokenLength(last) - first.offset) : first
 
 # `(` … — a lambda when `(targets) =>` parses, else a tuple expression.
 fun _parseLambdaOrParen(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let pars = _parseParams(ps)
   ret match(pars.v)
     (f: ParseFailure) => _parenTerm(ps)
-    (pl: List<Statement>) => !_atSym(pars.rest, "=>") ? _parenTerm(ps) : _parseLambdaBody(pl, lr, lr, _bump(pars.rest))
+    (pl: List<Statement>) =>
+        !_atSym(pars.rest, "=>") ? _parenTerm(ps) : _parseLambdaBody(pl, lineRef, lineRef, _bump(pars.rest))
 
 # `( expr )` as a PRIMARY: a single un-named, non-spread entry collapses to the
 # expression itself (parser.py __to_paren_expr); `()`, `(a, b)`, `(n = v)` stay
@@ -1005,17 +1010,18 @@ fun _collapseParen(tup: Expression)
       () => tup
     (other) => tup
 
-fun _parseLambdaBody(pars: List<Statement>, lr: LineRef, inner: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _parseLambdaBody(pars: List<Statement>, lineRef: LineRef, inner: LineRef,
+    ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret _hardened(_parseExpr(ps), "missing lambda body")
-      ?> (a: Expression, rest: Ps) => (LambdaExpression(lr, DestructureStatement(inner, "_", List(), None, pars, None),
-          a), rest)
+      ?> (a: Expression, rest: Ps) => (LambdaExpression(lineRef,
+          DestructureStatement(inner, "_", List(), None, pars, None), a), rest)
 
 fun _parseTupleTerm(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if !_atSym(ps, "(")
     ret (_softFail("expected '('", ps), ps)
-  let lr = _lineAt(_bump(ps))
+  let lineRef = _lineAt(_bump(ps))
   ret _parseArgList(_bump(ps), List())
-      ?> (list: List<TupleEntryExpression>, rest: Ps) => (TupleExpression(lr, list), rest)
+      ?> (list: List<TupleEntryExpression>, rest: Ps) => (TupleExpression(lineRef, list), rest)
 
 # "(" already consumed: [name =] expr / *expr, comma separated, to ")".
 fun [tail] _parseArgList(ps: Ps,
@@ -1065,15 +1071,15 @@ fun _parseBuiltinOpArgs(sp: TypeSpec, rest: Ps, ps: Ps): (v: Expression|ParseFai
   if !_atSym(rest, ">")
     ret (_hardFail("invalid use of __builtin_op__", ps), ps)
   let after = _bump(rest)
-  let lr = _lineAt(ps)
-  let args = _parseTupleTerm(after)
-  ret match(args.v)
-    (f: ParseFailure) => (_harden(f, "invalid use of __builtin_op__"), args.rest)
-    (tup: Expression) => _builtinFromTuple(_builtinFastPath(sp, lr), tup, lr, args.rest)
+  let lineRef = _lineAt(ps)
+  let arguments = _parseTupleTerm(after)
+  ret match(arguments.v)
+    (f: ParseFailure) => (_harden(f, "invalid use of __builtin_op__"), arguments.rest)
+    (tup: Expression) => _builtinFromTuple(_builtinFastPath(sp, lineRef), tup, lineRef, arguments.rest)
 
-fun _builtinFastPath(sp: TypeSpec, lr: LineRef): TypeSpec
+fun _builtinFastPath(sp: TypeSpec, lineRef: LineRef): TypeSpec
   ret match(sp)
-    (n: NamedSpec) => isEmpty(n.typeParameters) && _isBuiltinTypeName(n.name) ? BuiltinSpec(lr, n.name) : sp
+    (n: NamedSpec) => isEmpty(n.typeParameters) && _isBuiltinTypeName(n.name) ? BuiltinSpec(lineRef, n.name) : sp
     (other) => sp
 
 fun _isBuiltinTypeName(name: String)
@@ -1087,11 +1093,11 @@ fun _isBuiltinTypeName(name: String)
       || name == "float32"
       || name == "float64"
 
-fun _builtinFromTuple(ty: TypeSpec, tup: Expression, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
+fun _builtinFromTuple(ty: TypeSpec, tup: Expression, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret match(tup)
     (t2: TupleExpression) => match(head(t2.expressions))
       (first: TupleEntryExpression) => match(first.value)
-        (op: StringExpression) => (BuiltinOpExpression(lr, ty, first.value,
+        (op: StringExpression) => (BuiltinOpExpression(lineRef, ty, first.value,
             with t2(expressions = dropOne(t2.expressions))), ps)
         () => (_failAt("__builtin_op__ first parameter must be a string", first.value.lineRef), ps)
       () => (_failAt("__builtin_op__ first parameter must be a string", t2.lineRef), ps)
@@ -1101,10 +1107,10 @@ fun _builtinFromTuple(ty: TypeSpec, tup: Expression, lr: LineRef, ps: Ps): (v: E
 # node at the tuple's line. What they must be is the checker's (parser.py
 # __to_pin_set).
 fun _parsePinSet(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
-  let args = _parseTupleTerm(ps)
-  ret match(args.v)
-    (f: ParseFailure) => (_harden(f, "invalid use of __builtin_pin_set__"), args.rest)
-    (tup: Expression) => (_pinSetFromTuple(tup, ps), args.rest)
+  let arguments = _parseTupleTerm(ps)
+  ret match(arguments.v)
+    (f: ParseFailure) => (_harden(f, "invalid use of __builtin_pin_set__"), arguments.rest)
+    (tup: Expression) => (_pinSetFromTuple(tup, ps), arguments.rest)
 
 fun _pinSetFromTuple(tup: Expression, ps: Ps): Expression|ParseFailure
   ret match(tup)
@@ -1135,15 +1141,15 @@ fun _pinSetArity(t2: TupleExpression): Expression|ParseFailure
 fun _parseMatch(kwLr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if !_atSym(ps, "(")
     ret (_hardFail("invalid match subject", ps), ps)
-  let lr = _lineAt(_bump(ps))
+  let lineRef = _lineAt(_bump(ps))
   ret _hardened(_parenTerm(ps), "invalid match subject")
-      ?> (subject: Expression, rest: Ps) => _parseArms(subject, lr, rest, List())
+      ?> (subject: Expression, rest: Ps) => _parseArms(subject, lineRef, rest, List())
 
-fun [tail] _parseArms(subj: Expression, lr: LineRef, ps: Ps,
+fun [tail] _parseArms(subj: Expression, lineRef: LineRef, ps: Ps,
     acc: List<MatchArm>): (v: Expression|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isSymTok(t, "(")
-    ret (MatchExpression(lr, subj, acc), ps)
+    ret (MatchExpression(lineRef, subj, acc), ps)
   let armPs = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = true)
   let a = _parseArm(armPs)
   ret match(a.v)
@@ -1151,34 +1157,35 @@ fun [tail] _parseArms(subj: Expression, lr: LineRef, ps: Ps,
     # An arm owns its whole line block (parselib.block): tokens left in it are
     # an error, never the start of whatever encloses the match.
     (arm: MatchArm) => !_isEof(_peek(a.rest)) ? (_hardFail("extra unexpected characters", a.rest), a.rest)
-        : _parseArms(subj, lr, _blockExit(a.rest, ps), append(acc, arm))
+        : _parseArms(subj, lineRef, _blockExit(a.rest, ps), append(acc, arm))
 
 # An arm's entry list is a pattern like any other, over the match's value.
 fun _parseArm(ps: Ps): (v: MatchArm|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   ret ps
       |> _bump
       |> _parseEntries
       |> (parsed) => _hardened(parsed, "invalid match arm")
-      ?> (es: List<MatchField>, rest: Ps) => _parseArmTail(_entriesPattern(es, lr), lr, rest)
+      ?> (es: List<MatchField>, rest: Ps) => _parseArmTail(_entriesPattern(es, lineRef), lineRef, rest)
 
-fun _parseArmTail(pattern: MatchPattern, lr: LineRef, ps: Ps): (v: MatchArm|ParseFailure, rest: Ps)
+fun _parseArmTail(pattern: MatchPattern, lineRef: LineRef, ps: Ps): (v: MatchArm|ParseFailure, rest: Ps)
   if _atSym(ps, "if")
     ret ps
         |> _bump
         |> _parseExpr
         |> (parsed) => _hardened(parsed, "missing guard expression")
-        ?> (guard: Expression, rest: Ps) => _armBody(pattern, guard, lr, rest)
-  ret _armBody(pattern, None, lr, ps)
+        ?> (guard: Expression, rest: Ps) => _armBody(pattern, guard, lineRef, rest)
+  ret _armBody(pattern, None, lineRef, ps)
 
-fun _armBody(pattern: MatchPattern, guard: Expression|None, lr: LineRef, ps: Ps): (v: MatchArm|ParseFailure, rest: Ps)
+fun _armBody(pattern: MatchPattern, guard: Expression|None, lineRef: LineRef,
+    ps: Ps): (v: MatchArm|ParseFailure, rest: Ps)
   if !_atSym(ps, "=>")
     ret (_hardFail("expected '=>' in match arm", ps), ps)
   ret ps
       |> _bump
       |> _parseExpr
       |> (parsed) => _hardened(parsed, "missing match arm body")
-      ?> (a: Expression, rest: Ps) => (MatchArm(pattern, a, guard, lr), rest)
+      ?> (a: Expression, rest: Ps) => (MatchArm(pattern, a, guard, lineRef), rest)
 
 # A match pattern, recursive all the way down (parser.py __parse_match_pattern):
 #   pattern := "*" values                        the value compared
@@ -1196,37 +1203,38 @@ fun _armBody(pattern: MatchPattern, guard: Expression|None, lr: LineRef, ps: Ps)
 # `(*'a' | 'b')` means "either". A bare name is always a binding; a
 # comparison always starts with `*`.
 fun _parsePattern(ps: Ps): (v: MatchPattern|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   if _atSym(ps, "*")
-    ret _parseCompared(wildcard(lr), _bump(ps))
+    ret _parseCompared(wildcard(lineRef), _bump(ps))
   if _atSym(ps, "(")
-    ret _parseEntries(_bump(ps)) ?> (es: List<MatchField>, rest: Ps) => (_entriesPattern(es, lr), rest)
+    ret _parseEntries(_bump(ps)) ?> (es: List<MatchField>, rest: Ps) => (_entriesPattern(es, lineRef), rest)
   if _isIdentTok(_peek(ps))
-    ret _parseBindingPattern(lr, ps)
+    ret _parseBindingPattern(lineRef, ps)
   if _atSym(ps, ":")
-    ret _parseTypedPattern("", lr, inventedAt(lr), _bump(ps))
+    ret _parseTypedPattern("", lineRef, inventedAt(lineRef), _bump(ps))
   let l = _parseMatchValue(ps)
   ret match(l.v)
     (f: ParseFailure) => f.hard ? (f, l.rest) : (_softFail("expected a pattern", ps), ps)
-    (a: MatchValue) => (_failAt("a value in a pattern is compared with `*`: write `*` before it", lr), l.rest)
+    (a: MatchValue) => (_failAt("a value in a pattern is compared with `*`: write `*` before it", lineRef), l.rest)
 
 # `name`, then `: Type…` and a comparison, as any follow. `_` names nothing,
 # so it declares nothing.
-fun _parseBindingPattern(lr: LineRef, ps: Ps): (v: MatchPattern|ParseFailure, rest: Ps)
+fun _parseBindingPattern(lineRef: LineRef, ps: Ps): (v: MatchPattern|ParseFailure, rest: Ps)
   let name = _identText(_peek(ps)) == "_" ? "" : _identText(_peek(ps))
-  let nameAt = name == "" ? inventedAt(lr) : lr
+  let nameAt = name == "" ? inventedAt(lineRef) : lineRef
   if !_atSym(_bump(ps), ":")
-    ret _parseMaybeCompared(MatchPattern(name, None, lr, nameAt, List(), List(), None), _bump(ps))
-  ret _parseTypedPattern(name, lr, nameAt, _bump(_bump(ps)))
+    ret _parseMaybeCompared(MatchPattern(name, None, lineRef, nameAt, List(), List(), None), _bump(ps))
+  ret _parseTypedPattern(name, lineRef, nameAt, _bump(_bump(ps)))
 
 # `:` already consumed: the type, its fields, and a comparison, as any follow.
-fun _parseTypedPattern(name: String, lr: LineRef, nameAt: LineRef, ps: Ps): (v: MatchPattern|ParseFailure, rest: Ps)
+fun _parseTypedPattern(name: String, lineRef: LineRef, nameAt: LineRef,
+    ps: Ps): (v: MatchPattern|ParseFailure, rest: Ps)
   ret _hardened(_parseType(ps), "missing type")
       ?> (ty: TypeSpec, rest: Ps) =>
-          !_atSym(rest, "(") ? _parseMaybeCompared(MatchPattern(name, ty, lr, nameAt, List(), List(), None), rest)
+          !_atSym(rest, "(") ? _parseMaybeCompared(MatchPattern(name, ty, lineRef, nameAt, List(), List(), None), rest)
           : _parseEntries(_bump(rest))
-              ?> (es: List<MatchField>, rest2: Ps) => _parseMaybeCompared(MatchPattern(name, ty, lr, nameAt, List(), es,
-                  None), rest2)
+              ?> (es: List<MatchField>, rest2: Ps) => _parseMaybeCompared(MatchPattern(name, ty, lineRef, nameAt,
+                  List(), es, None), rest2)
 
 fun _parseMaybeCompared(p: MatchPattern, ps: Ps): (v: MatchPattern|ParseFailure, rest: Ps)
   ret _atSym(ps, "*") ? _parseCompared(p, _bump(ps)) : (p, ps)
@@ -1249,10 +1257,10 @@ fun [tail] _parseValueAlternatives(p: MatchPattern, ps: Ps,
 
 # `(entry, …)`: the fields of the value's own type. A tuple of one unnamed
 # entry is that entry, as `(x)` is `x`; `()` tests nothing.
-fun _entriesPattern(es: List<MatchField>, lr: LineRef): MatchPattern
+fun _entriesPattern(es: List<MatchField>, lineRef: LineRef): MatchPattern
   ret match(head(es))
     (only: MatchField) if only.field == "" && isEmpty(dropOne(es)) => only.pattern
-    () => with wildcard(lr)(fields = es)
+    () => with wildcard(lineRef)(fields = es)
 
 # `entry, …)` — the `(` already consumed. Positional entries come first, named
 # ones after, as in a call.
@@ -1283,20 +1291,20 @@ fun [tail] _entryOrderFail(es: List<MatchField>, named: Bool): ParseFailure|None
     () => None
 
 fun _parseEntry(ps: Ps): (v: MatchField|ParseFailure, rest: Ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let named = _isIdentTok(_peek(ps)) && _atSym(_bump(ps), "=")
   let field = named ? _identText(_peek(ps)) : ""
   ret _parsePattern(named ? _bump(_bump(ps)) : ps)
-      ?> (pat: MatchPattern, rest: Ps) => (MatchField(field, pat, lr, None), rest)
+      ?> (pat: MatchPattern, rest: Ps) => (MatchField(field, pat, lineRef, None), rest)
 
 fun _parseMatchValue(ps: Ps): (v: MatchValue|ParseFailure, rest: Ps)
   let t = _peek(ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let isStr = match(t.kind)
     (s2: KString) => true
     () => false
   if isStr
-    let s = _stringTerm(t.text, lr, ps)
+    let s = _stringTerm(t.text, lineRef, ps)
     ret match(s.v)
       (f: ParseFailure) => (f, s.rest)
       (a: Expression) => (MatchValueExpression(a), s.rest)
@@ -1304,11 +1312,11 @@ fun _parseMatchValue(ps: Ps): (v: MatchValue|ParseFailure, rest: Ps)
   ret match(lo.v)
     (f: ParseFailure) => (f, lo.rest)
     (a: Expression) =>
-        !_atSym(lo.rest, "..") ? (MatchValueExpression(a), lo.rest) : _parseRangeHi(a, lr, _bump(lo.rest))
+        !_atSym(lo.rest, "..") ? (MatchValueExpression(a), lo.rest) : _parseRangeHi(a, lineRef, _bump(lo.rest))
 
-fun _parseRangeHi(lo: Expression, lr: LineRef, ps: Ps): (v: MatchValue|ParseFailure, rest: Ps)
+fun _parseRangeHi(lo: Expression, lineRef: LineRef, ps: Ps): (v: MatchValue|ParseFailure, rest: Ps)
   ret _hardened(_parseMatchBound(ps), "missing range upper bound")
-      ?> (a: Expression, rest: Ps) => (MatchRange(lo, a, lr), rest)
+      ?> (a: Expression, rest: Ps) => (MatchRange(lo, a, lineRef), rest)
 
 # A number, a char or a name (parser.py __parse_match_bound).
 fun _parseMatchBound(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -1317,7 +1325,7 @@ fun _parseMatchBound(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   let neg = _atSym(ps, "-")
   let base = neg ? _bump(ps) : ps
   let t = _peek(base)
-  let lr = _lineAt(base)
+  let lineRef = _lineAt(base)
   let isNum = match(t.kind)
     (n: KNumber) => true
     (c2: KChar) => !neg
@@ -1325,11 +1333,11 @@ fun _parseMatchBound(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if !isNum
     ret (_softFail("expected literal", ps), ps)
   let term = match(t.kind)
-    (n: KNumber) => _numberTerm(t.text, lr, base)
-    () => _charTerm(t.text, lr, base)
+    (n: KNumber) => _numberTerm(t.text, lineRef, base)
+    () => _charTerm(t.text, lineRef, base)
   ret match(term.v)
     (f: ParseFailure) => (f, term.rest)
-    (a: Expression) => (neg ? _unaryBuild("-", a, lr) : a, term.rest)
+    (a: Expression) => (neg ? _unaryBuild("-", a, lineRef) : a, term.rest)
 
 fun bareOf(name: String)
   let at = findByte(name, '@', 0)
@@ -1359,20 +1367,20 @@ fun _parseStmts(ps: Ps, acc: List<Statement>): (v: List<Statement>|ParseFailure,
   ret _stmtsLoop(ps, acc, List())
 
 fun [tail] _stmtsLoop(ps: Ps, acc: List<Statement>,
-    errs: List<ParseFailure>): (v: List<Statement>|ParseFailure, rest: Ps)
+    errors: List<ParseFailure>): (v: List<Statement>|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if _isEof(t)
-    ret match(_failureOf(errs))
+    ret match(_failureOf(errors))
       (f: ParseFailure) => (f, ps)
       () => (acc, ps)
   let inner = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = false)
   let s = _parseStmt(inner)
   ret match(s.v)
-    (f: ParseFailure) => _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))
+    (f: ParseFailure) => _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errors, failuresOf(f)))
     (st: Statement) => !_isEof(_peek(s.rest))
         ? _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc,
-            concat(errs, listOf(_hardFail("extra unexpected characters", s.rest))))
-        : _stmtsLoop(_blockExit(s.rest, ps), append(acc, st), errs)
+            concat(errors, listOf(_hardFail("extra unexpected characters", s.rest))))
+        : _stmtsLoop(_blockExit(s.rest, ps), append(acc, st), errors)
 
 # Past every token inside the block's fence: where the next statement starts.
 fun [tail] _skipBlock(ps: Ps): Ps
@@ -1380,7 +1388,7 @@ fun [tail] _skipBlock(ps: Ps): Ps
 
 fun _parseStmt(ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
-  let lr = _lineAt(ps)
+  let lineRef = _lineAt(ps)
   let post = _lineAt(_bump(ps))
   let kw = match(t.kind)
     (k: KSymbol) => t.text
@@ -1398,18 +1406,18 @@ fun _parseStmt(ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   if kw == "instance"
     ret _parseInstance(post, _bump(ps))
   if kw == "import"
-    ret _parsePath(lr, _bump(ps), false)
+    ret _parsePath(lineRef, _bump(ps), false)
   if kw == "namespace"
-    ret _parsePath(lr, _bump(ps), true)
+    ret _parsePath(lineRef, _bump(ps), true)
   if kw == "ret"
     ret _parseRet(post, _bump(ps))
   if kw == "enum"
     ret _parseEnum(post, _bump(ps))
   if kw == "if"
-    ret _parseIf(lr, _bump(ps), 0)
+    ret _parseIf(lineRef, _bump(ps), 0)
   if kw == "else"
-    ret _atSym(_bump(ps), "if") ? _parseIf(lr, _bump(_bump(ps)), 1) : _parseElse(lr, _bump(ps))
-  ret _parseAction(lr, ps)
+    ret _atSym(_bump(ps), "if") ? _parseIf(lineRef, _bump(_bump(ps)), 1) : _parseElse(lineRef, _bump(ps))
+  ret _parseAction(lineRef, ps)
 
 # Where a statement placed at its expression sits (`ret`, a bare expression,
 # `if` and `else if` at their condition): a leading unary op's own token —
@@ -1422,7 +1430,7 @@ fun _stmtExprStart(ps: Ps, x: Expression)
     (k: KSymbol) if t.text == "-" || t.text == "!" || t.text == "~" => _lineAt(ps)
     () => expressionStart(x)
 
-fun _parseAction(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseAction(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseExpr(ps)
       ?> (a: Expression, rest: Ps) =>
           _atSym(rest, ":=") ? _parseFieldAssign(a, ps, rest) : (ActionStatement(_stmtExprStart(ps, a), a), rest)
@@ -1436,7 +1444,7 @@ fun _parseFieldAssign(a: Expression, ps: Ps, rest: Ps): (v: Statement|ParseFailu
     (v: Expression) => (FieldAssignStatement(_stmtExprStart(ps, a), a, v), val.rest)
     (f: ParseFailure) => (ActionStatement(_stmtExprStart(ps, a), a), rest)
 
-fun _parseRet(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseRet(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _hardened(_parseExpr(ps), "missing return value")
       ?> (a: Expression, rest: Ps) => (ReturnStatement(_stmtExprStart(ps, a), a), rest)
 
@@ -1446,97 +1454,100 @@ fun _parseIf(kw: LineRef, ps: Ps, kindSel: Int): (v: Statement|ParseFailure, res
   ret _hardened(_parseExpr(ps), "invalid if statement")
       ?> (cond: Expression, rest: Ps) => _parseIfBody(cond, kindSel, _stmtExprStart(ps, cond), kw, rest)
 
-fun _parseIfBody(cond: Expression, kindSel: Int, lr: LineRef, kw: LineRef,
+fun _parseIfBody(cond: Expression, kindSel: Int, lineRef: LineRef, kw: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseStmts(ps, List()) ?> (body: List<Statement>, rest: Ps) => _ifStmtOf(cond, body, kindSel, lr, kw, rest)
+  ret _parseStmts(ps, List()) ?> (body: List<Statement>, rest: Ps) => _ifStmtOf(cond, body, kindSel, lineRef, kw, rest)
 
-fun _ifStmtOf(cond: Expression, body: List<Statement>, kindSel: Int, lr: LineRef, kw: LineRef,
+fun _ifStmtOf(cond: Expression, body: List<Statement>, kindSel: Int, lineRef: LineRef, kw: LineRef,
     rest: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret kindSel == 0 ? (IfStatement(lr, cond, body, List()), rest) : (ElseIfStatement(lr, cond, body, kw), rest)
+  ret kindSel == 0 ? (IfStatement(lineRef, cond, body, List()), rest) : (ElseIfStatement(lineRef, cond, body, kw), rest)
 
 # An `else` sits at its keyword: it has no condition to place it, as an `if`
 # or `else if` has, so an orphan is reported where it is written.
-fun _parseElse(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseStmts(ps, List()) ?> (body: List<Statement>, rest: Ps) => (ElseStatement(lr, body), rest)
+fun _parseElse(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseStmts(ps, List()) ?> (body: List<Statement>, rest: Ps) => (ElseStatement(lineRef, body), rest)
 
-fun _parsePath(lr: LineRef, ps: Ps, isNamespace: Bool): (v: Statement|ParseFailure, rest: Ps)
+fun _parsePath(lineRef: LineRef, ps: Ps, isNamespace: Bool): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isIdentTok(t)
     ret (_hardFail("expected name", ps), ps)
-  ret _parsePathRest(t.text, lr, _bump(ps), isNamespace)
+  ret _parsePathRest(t.text, lineRef, _bump(ps), isNamespace)
 
-fun [tail] _parsePathRest(path: String, lr: LineRef, ps: Ps, isNamespace: Bool): (v: Statement|ParseFailure, rest: Ps)
+fun [tail] _parsePathRest(path: String, lineRef: LineRef, ps: Ps,
+    isNamespace: Bool): (v: Statement|ParseFailure, rest: Ps)
   if _atSym(ps, "::") && ps |> _bump |> _peek |> _isIdentTok
-    ret _parsePathRest($"{path}::{_peek(_bump(ps)).text}", lr, _bump(_bump(ps)), isNamespace)
-  ret isNamespace ? (NamespaceStatement(lr, path), ps) : (ImportStatement(lr, path), ps)
+    ret _parsePathRest($"{path}::{_peek(_bump(ps)).text}", lineRef, _bump(_bump(ps)), isNamespace)
+  ret isNamespace ? (NamespaceStatement(lineRef, path), ps) : (ImportStatement(lineRef, path), ps)
 
-fun _parseTypealias(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseTypealiasNamed(al, lr, rest)
+fun _parseTypealias(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseTypealiasNamed(al, lineRef, rest)
 
-fun _parseTypealiasNamed(attrs: List<Attribute>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseTypealiasNamed(attributes: List<Attribute>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isIdentTok(t)
     ret (_hardFail("invalid typealias statement", ps), ps)
   let at = _lineAt(ps)
   ret _parseMaybeGenerics(_bump(ps))
-      ?> (gl: List<GenericParameter>, rest: Ps) => _parseTypealiasTy(attrs, t.text, at, gl, lr, rest)
+      ?> (gl: List<GenericParameter>, rest: Ps) => _parseTypealiasTy(attributes, t.text, at, gl, lineRef, rest)
 
 # A typealias is purely a name for a type: no `where` clause (the old
 # `typealias [where]` conditional-instance channel was replaced by
 # `instance [ambient]`).
-fun _parseTypealiasTy(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>, lr: LineRef,
-    ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseTypealiasTy(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   if !_atSym(ps, ":")
     ret (_hardFail("expected ':' in typealias", ps), ps)
   ret ps
       |> _bump
       |> _parseType
       |> (parsed) => _hardened(parsed, "invalid typealias statement")
-      ?> (t2: TypeSpec, rest: Ps) => (TypeAliasStatement(lr, hashName(name, lr), attrs, gen, t2, List(), nameAt), rest)
+      ?> (t2: TypeSpec, rest: Ps) => (TypeAliasStatement(lineRef, hashName(name, lineRef), attributes, gen, t2, List(),
+          nameAt), rest)
 
-fun _parseLet(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseLetNamed(al, lr, rest)
+fun _parseLet(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseLetNamed(al, lineRef, rest)
 
-fun _parseLetNamed(attrs: List<Attribute>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseLetNamed(attributes: List<Attribute>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if _isIdentTok(t)
     let at = _lineAt(ps)
     let gen = _parseMaybeGenerics(_bump(ps))
     ret match(gen.v)
       (f: ParseFailure) => (f, gen.rest)
-      (gl: List<GenericParameter>) => _parseLetTail(attrs, t.text, at, gl, lr, gen.rest)
+      (gl: List<GenericParameter>) => _parseLetTail(attributes, t.text, at, gl, lineRef, gen.rest)
   if _isSymTok(t, "(")
     let subs = _parseTargetList(_bump(ps), List())
     ret match(subs.v)
       (f: ParseFailure) => (_harden(f, "invalid let statement"), subs.rest)
-      (sl: List<Statement>) => _parseDestructureLet(attrs, sl, lr, subs.rest)
+      (sl: List<Statement>) => _parseDestructureLet(attributes, sl, lineRef, subs.rest)
   ret (_hardFail("invalid let statement", ps), ps)
 
-fun _parseDestructureLet(attrs: List<Attribute>, subs: List<Statement>, lr: LineRef,
+fun _parseDestructureLet(attributes: List<Attribute>, subs: List<Statement>, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeColonType(ps) ?> (opt: TypeSpec|None, rest: Ps) => _parseDestructureInit(attrs, subs, opt, lr, rest)
+  ret _parseMaybeColonType(ps)
+      ?> (opt: TypeSpec|None, rest: Ps) => _parseDestructureInit(attributes, subs, opt, lineRef, rest)
 
-fun _parseDestructureInit(attrs: List<Attribute>, subs: List<Statement>, ty: TypeSpec|None, lr: LineRef,
+fun _parseDestructureInit(attributes: List<Attribute>, subs: List<Statement>, ty: TypeSpec|None, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   if !_atSym(ps, "=")
-    ret (DestructureStatement(lr, "_", attrs, ty, subs, None), ps)
+    ret (DestructureStatement(lineRef, "_", attributes, ty, subs, None), ps)
   ret ps
       |> _bump
       |> _parseExpr
       |> (parsed) => _hardened(parsed, "missing default value")
-      ?> (a: Expression, rest: Ps) => (_destructureWith(attrs, subs, ty, a, lr), rest)
+      ?> (a: Expression, rest: Ps) => (_destructureWith(attributes, subs, ty, a, lineRef), rest)
 
 # A destructuring let with an initialiser: the holder carries the value
 # (DestructureStatement.default_value), the targets destructure it.
-fun _destructureWith(attrs: List<Attribute>, subs: List<Statement>, ty: TypeSpec|None, value: Expression,
-    lr: LineRef) => DestructureStatement(lr, "_", attrs, ty, subs, value)
+fun _destructureWith(attributes: List<Attribute>, subs: List<Statement>, ty: TypeSpec|None, value: Expression,
+    lineRef: LineRef) => DestructureStatement(lineRef, "_", attributes, ty, subs, value)
 
-fun _parseLetTail(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>, lr: LineRef,
-    ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _hardened(_parseTargetTail(attrs, name, List(), lr, nameAt, ps), "invalid let statement")
-      ?> (pr: Statement, rest: Ps) => _parseLetWhere(gen, pr, lr, rest)
+fun _parseLetTail(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _hardened(_parseTargetTail(attributes, name, List(), lineRef, nameAt, ps), "invalid let statement")
+      ?> (pr: Statement, rest: Ps) => _parseLetWhere(gen, pr, lineRef, rest)
 
-fun _parseLetWhere(gen: List<GenericParameter>, target: Statement, lr: LineRef,
+fun _parseLetWhere(gen: List<GenericParameter>, target: Statement, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseMaybeWhere(ps) ?> (wl: List<TypeSpec>, rest: Ps) => (_letWith(gen, target, wl), rest)
 
@@ -1545,178 +1556,183 @@ fun _letWith(gen: List<GenericParameter>, target: Statement, wl: List<TypeSpec>)
     (l: LetStatement) => with l(typeParameters = gen, traitParameters = wl)
     (other) => target
 
-fun _parseFun(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseFunNamed(al, lr, rest)
+fun _parseFun(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseFunNamed(al, lineRef, rest)
 
-fun _parseFunNamed(attrs: List<Attribute>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseFunNamed(attributes: List<Attribute>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isIdentTok(t)
     ret (_hardFail("invalid function statement", ps), ps)
   let at = _lineAt(ps)
   ret _parseMaybeGenerics(_bump(ps))
-      ?> (gl: List<GenericParameter>, rest: Ps) => _parseFunParams(attrs, t.text, at, gl, lr, rest)
+      ?> (gl: List<GenericParameter>, rest: Ps) => _parseFunParams(attributes, t.text, at, gl, lineRef, rest)
 
-fun _parseFunParams(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>, lr: LineRef,
-    ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseFunParams(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _hardened(_parseParams(ps), "invalid function statement")
-      ?> (pl: List<Statement>, rest: Ps) => _parseFunRet(attrs, name, nameAt, gen, pl, lr, rest)
+      ?> (pl: List<Statement>, rest: Ps) => _parseFunRet(attributes, name, nameAt, gen, pl, lineRef, rest)
 
-fun _parseFunRet(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    pars: List<Statement>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseFunRet(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    pars: List<Statement>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseMaybeColonType(ps)
-      ?> (opt: TypeSpec|None, rest: Ps) => _parseFunWhere(attrs, name, nameAt, gen, pars, opt, lr, rest)
+      ?> (opt: TypeSpec|None, rest: Ps) => _parseFunWhere(attributes, name, nameAt, gen, pars, opt, lineRef, rest)
 
-fun _parseFunWhere(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    pars: List<Statement>, retTy: TypeSpec|None, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseFunWhere(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    pars: List<Statement>, retTy: TypeSpec|None, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseMaybeWhere(ps)
-      ?> (wl: List<TypeSpec>, rest: Ps) => _parseFunBody(attrs, name, nameAt, gen, pars, retTy, wl, lr, rest)
+      ?> (wl: List<TypeSpec>, rest: Ps) => _parseFunBody(attributes, name, nameAt, gen, pars, retTy, wl, lineRef, rest)
 
-fun funParamsStmt(pars: List<Statement>, lr: LineRef) => DestructureStatement(lr, "_", List(), None, pars, None)
+fun funParamsStmt(pars: List<Statement>, lineRef: LineRef) => DestructureStatement(lineRef, "_", List(), None, pars,
+    None)
 
-fun _parseFunBody(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    pars: List<Statement>, retTy: TypeSpec|None, wl: List<TypeSpec>, lr: LineRef,
+fun _parseFunBody(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    pars: List<Statement>, retTy: TypeSpec|None, wl: List<TypeSpec>, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   if _atSym(ps, "=>")
     let e = _parseExpr(_bump(ps))
     ret match(e.v)
       (f: ParseFailure) => (_harden(f, "invalid function statement"), e.rest)
-      (a: Expression) => (FunctionStatement(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr),
-          BlockExpression(lr, List(), a, ""), retTy, wl, nameAt), e.rest)
+      (a: Expression) => (FunctionStatement(lineRef, hashName(name, lineRef), attributes, gen,
+          funParamsStmt(pars, lineRef), BlockExpression(lineRef, List(), a, ""), retTy, wl, nameAt), e.rest)
   let b = _parseStmts(ps, List())
   ret match(b.v)
     (f: ParseFailure) => (f, b.rest)
-    (body: List<Statement>) => (FunctionStatement(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr),
-        _funBlock(body, lr), retTy, wl, nameAt), b.rest)
+    (body: List<Statement>) => (FunctionStatement(lineRef, hashName(name, lineRef), attributes, gen,
+        funParamsStmt(pars, lineRef), _funBlock(body, lineRef), retTy, wl, nameAt), b.rest)
 
 # __to_function: a trailing ReturnStatement becomes the block VALUE; any other
 # ending gives a Nothing value; an EMPTY body means no body at all (interface
 # member) — represented by an empty block whose value is Nothing here and
 # filtered by the class builder when mirroring `body = None`.
-fun _funBlock(body: List<Statement>, lr: LineRef): Expression|None
+fun _funBlock(body: List<Statement>, lineRef: LineRef): Expression|None
   if isEmpty(body)
     ret None
   ret match(head(takeLastOne(body)))
     (st: Statement) => match(st)
-      (r: ReturnStatement) => BlockExpression(lr, dropLastOne(body), r.value, "")
-      (other) => BlockExpression(lr, body, NothingExpression(lr), "")
-    () => BlockExpression(lr, body, NothingExpression(lr), "")
+      (r: ReturnStatement) => BlockExpression(lineRef, dropLastOne(body), r.value, "")
+      (other) => BlockExpression(lineRef, body, NothingExpression(lineRef), "")
+    () => BlockExpression(lineRef, body, NothingExpression(lineRef), "")
 
 # `instance [ambient]<T> Iface<Pattern> where C` + member funs — anonymous;
 # builds the PsInstance marker the fixup expands (parser.py __parse_instance).
-fun _parseInstance(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseInstanceGens(al, lr, rest)
+fun _parseInstance(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseInstanceGens(al, lineRef, rest)
 
-fun _parseInstanceGens(attrs: List<Attribute>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeGenerics(ps) ?> (gl: List<GenericParameter>, rest: Ps) => _parseInstancePattern(attrs, gl, lr, rest)
+fun _parseInstanceGens(attributes: List<Attribute>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeGenerics(ps)
+      ?> (gl: List<GenericParameter>, rest: Ps) => _parseInstancePattern(attributes, gl, lineRef, rest)
 
-fun _parseInstancePattern(attrs: List<Attribute>, gen: List<GenericParameter>, lr: LineRef,
+fun _parseInstancePattern(attributes: List<Attribute>, gen: List<GenericParameter>, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let ty = _parseType(ps)
   ret match(ty.v)
     (f: ParseFailure) => (_hardFail("invalid instance statement", ps), ps)
-    (t2: TypeSpec) => _parseInstanceWhere(attrs, gen, t2, lr, ty.rest)
+    (t2: TypeSpec) => _parseInstanceWhere(attributes, gen, t2, lineRef, ty.rest)
 
-fun _parseInstanceWhere(attrs: List<Attribute>, gen: List<GenericParameter>, pattern: TypeSpec, lr: LineRef,
+fun _parseInstanceWhere(attributes: List<Attribute>, gen: List<GenericParameter>, pattern: TypeSpec, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeWhere(ps) ?> (wl: List<TypeSpec>, rest: Ps) => _parseInstanceBody(attrs, gen, pattern, wl, lr, rest)
+  ret _parseMaybeWhere(ps)
+      ?> (wl: List<TypeSpec>, rest: Ps) => _parseInstanceBody(attributes, gen, pattern, wl, lineRef, rest)
 
-fun _parseInstanceBody(attrs: List<Attribute>, gen: List<GenericParameter>, pattern: TypeSpec, wl: List<TypeSpec>,
-    lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseInstanceBody(attributes: List<Attribute>, gen: List<GenericParameter>, pattern: TypeSpec, wl: List<TypeSpec>,
+    lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseStmts(ps, List())
-      ?> (body: List<Statement>, rest: Ps) => (TraitInstanceStatement(lr,
-          $"instance${hash6(lr.filename, lr.line, lr.offset)}", attrs, hasAttr(attrs, "ambient"), gen, pattern, wl,
-          body), rest)
+      ?> (body: List<Statement>, rest: Ps) => (TraitInstanceStatement(lineRef,
+          $"instance${hash6(lineRef.filename, lineRef.line, lineRef.offset)}", attributes,
+          hasAttr(attributes, "ambient"), gen, pattern, wl, body), rest)
 
-fun _parseClass(lr: LineRef, ps: Ps, isInterface: Bool): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseClassNamed(al, isInterface, lr, rest)
+fun _parseClass(lineRef: LineRef, ps: Ps, isInterface: Bool): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseClassNamed(al, isInterface, lineRef, rest)
 
-fun _parseClassNamed(attrs: List<Attribute>, isInterface: Bool, lr: LineRef,
+fun _parseClassNamed(attributes: List<Attribute>, isInterface: Bool, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isIdentTok(t)
     ret (_hardFail("invalid class statement", ps), ps)
   let at = _lineAt(ps)
   ret _parseMaybeGenerics(_bump(ps))
-      ?> (gl: List<GenericParameter>, rest: Ps) => _parseClassParams(attrs, t.text, at, gl, isInterface, lr, rest)
+      ?> (gl: List<GenericParameter>, rest: Ps) => _parseClassParams(attributes, t.text, at, gl, isInterface, lineRef,
+          rest)
 
-fun _parseClassParams(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    isInterface: Bool, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseClassParams(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    isInterface: Bool, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   if isInterface || !_atSym(ps, "(")
-    ret _parseClassParents(attrs, name, nameAt, gen, List(), isInterface, lr, ps)
+    ret _parseClassParents(attributes, name, nameAt, gen, List(), isInterface, lineRef, ps)
   ret _parseParams(ps)
-      ?> (pl: List<Statement>, rest: Ps) => _parseClassParents(attrs, name, nameAt, gen, pl, isInterface, lr, rest)
+      ?> (pl: List<Statement>, rest: Ps) => _parseClassParents(attributes, name, nameAt, gen, pl, isInterface, lineRef,
+          rest)
 
-fun _parseClassParents(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    pars: List<Statement>, isInterface: Bool, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseClassParents(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    pars: List<Statement>, isInterface: Bool, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseMaybeColonType(ps)
-      ?> (opt: TypeSpec|None, rest: Ps) => _parseClassWhere(attrs, name, nameAt, gen, pars, _parentList(opt),
-          isInterface, lr, rest)
+      ?> (opt: TypeSpec|None, rest: Ps) => _parseClassWhere(attributes, name, nameAt, gen, pars, _parentList(opt),
+          isInterface, lineRef, rest)
 
 fun _parentList(opt: TypeSpec|None)
   ret match(opt)
     (t2: TypeSpec) => _whereList(t2)
     () => List()
 
-fun _parseClassWhere(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    pars: List<Statement>, parents: List<TypeSpec>, isInterface: Bool, lr: LineRef,
+fun _parseClassWhere(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    pars: List<Statement>, parents: List<TypeSpec>, isInterface: Bool, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseMaybeWhere(ps)
-      ?> (wl: List<TypeSpec>, rest: Ps) => _parseClassBody(attrs, name, nameAt, gen, pars, parents, wl, isInterface, lr,
-          rest)
+      ?> (wl: List<TypeSpec>, rest: Ps) => _parseClassBody(attributes, name, nameAt, gen, pars, parents, wl,
+          isInterface, lineRef, rest)
 
-fun _parseClassBody(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    pars: List<Statement>, parents: List<TypeSpec>, wl: List<TypeSpec>, isInterface: Bool, lr: LineRef,
+fun _parseClassBody(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    pars: List<Statement>, parents: List<TypeSpec>, wl: List<TypeSpec>, isInterface: Bool, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseStmts(ps, List())
-      ?> (body: List<Statement>, rest: Ps) => (ClassStatement(lr, hashName(name, lr), attrs, gen,
-          funParamsStmt(pars, lr), parents, wl, body, isInterface, nameAt), rest)
+      ?> (body: List<Statement>, rest: Ps) => (ClassStatement(lineRef, hashName(name, lineRef), attributes, gen,
+          funParamsStmt(pars, lineRef), parents, wl, body, isInterface, nameAt), rest)
 
 # Attributes come BEFORE the name, exactly as parseClass takes them:
 # `enum [hashed] Foo`. Enums carried none until now, which is why `[mutable]`
 # shipped class-only.
-fun _parseEnum(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
-  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseEnumNamed(al, lr, rest)
+fun _parseEnum(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+  ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseEnumNamed(al, lineRef, rest)
 
-fun _parseEnumNamed(attrs: List<Attribute>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseEnumNamed(attributes: List<Attribute>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isIdentTok(t)
     ret (_hardFail("invalid enum statement", ps), ps)
   let at = _lineAt(ps)
   ret _parseMaybeGenerics(_bump(ps))
-      ?> (gl: List<GenericParameter>, rest: Ps) => _parseEnumParams(attrs, t.text, at, gl, lr, rest)
+      ?> (gl: List<GenericParameter>, rest: Ps) => _parseEnumParams(attributes, t.text, at, gl, lineRef, rest)
 
-fun _parseEnumParams(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>, lr: LineRef,
-    ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseEnumParams(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   if !_atSym(ps, "(")
-    ret _parseEnumVariants(attrs, name, nameAt, gen, false, List(), lr, ps)
+    ret _parseEnumVariants(attributes, name, nameAt, gen, false, List(), lineRef, ps)
   ret _parseParams(ps)
-      ?> (pl: List<Statement>, rest: Ps) => _parseEnumVariants(attrs, name, nameAt, gen, true, pl, lr, rest)
+      ?> (pl: List<Statement>, rest: Ps) => _parseEnumVariants(attributes, name, nameAt, gen, true, pl, lineRef, rest)
 
-fun _parseEnumVariants(attrs: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
-    hasParams: Bool, pars: List<Statement>, lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
+fun _parseEnumVariants(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
+    hasParams: Bool, pars: List<Statement>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseVariantList(ps, List())
-      ?> (vl: List<Statement>, rest: Ps) => (EnumStatement(lr, hashName(name, lr), attrs, gen, funParamsStmt(pars, lr),
-          vl, hasParams, nameAt), rest)
+      ?> (vl: List<Statement>, rest: Ps) => (EnumStatement(lineRef, hashName(name, lineRef), attributes, gen,
+          funParamsStmt(pars, lineRef), vl, hasParams, nameAt), rest)
 
 # Variants recover exactly as statements do (see parseStmts).
 fun _parseVariantList(ps: Ps, acc: List<Statement>): (v: List<Statement>|ParseFailure, rest: Ps)
   ret _variantsLoop(ps, acc, List())
 
 fun [tail] _variantsLoop(ps: Ps, acc: List<Statement>,
-    errs: List<ParseFailure>): (v: List<Statement>|ParseFailure, rest: Ps)
+    errors: List<ParseFailure>): (v: List<Statement>|ParseFailure, rest: Ps)
   let t = _peek(ps)
   if !_isSymTok(t, "enum")
-    ret match(_failureOf(errs))
+    ret match(_failureOf(errors))
       (f: ParseFailure) => (f, ps)
       () => (acc, ps)
   let inner = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = false)
   let v = _parseEnum(_lineAt(_bump(inner)), _bump(inner))
   ret match(v.v)
-    (f: ParseFailure) => _variantsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errs, failuresOf(f)))
+    (f: ParseFailure) => _variantsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errors, failuresOf(f)))
     (st: Statement) => !_isEof(_peek(v.rest))
         ? _variantsLoop(_blockExit(_skipBlock(inner), ps), acc,
-            concat(errs, listOf(_hardFail("extra unexpected characters", v.rest))))
-        : _variantsLoop(_blockExit(v.rest, ps), append(acc, st), errs)
+            concat(errors, listOf(_hardFail("extra unexpected characters", v.rest))))
+        : _variantsLoop(_blockExit(v.rest, ps), append(acc, st), errors)
 
 
 # ══ Top level ════════════════════════════════════════════════════════════════
@@ -1738,9 +1754,9 @@ fun parseSource(src: String, filename: String): ParsedSource|ParseFailure
   let r = _parseStmts(Ps(sc.scToks, 0, -1, filename, 0, false), List())
   ret match(r.v)
     (f: ParseFailure) => f
-    (stmts: List<Statement>) => match(_failureOf(_memberSignatureViolations(stmts, List())))
+    (statements: List<Statement>) => match(_failureOf(_memberSignatureViolations(statements, List())))
       (f2: ParseFailure) => f2
-      () => ParsedSource(stmts, sc.scComments)
+      () => ParsedSource(statements, sc.scComments)
 
 # A member is a vtable slot: its signature is the interface declaration with
 # the OWNER's type args substituted, so a member function declares no `where`

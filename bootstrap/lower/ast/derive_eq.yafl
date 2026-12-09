@@ -145,9 +145,9 @@ fun _leaves(declaration: EnumStatement, inherited: List<Statement>): List<_Leaf>
 
 # One source of BasicEquality.
 enum _Provider
-  # The type it covers, as a pattern over the instance's own type params,
+  # The type it covers, as a pattern over the instance's own type parameters,
   # with the `where` constraints a binding must meet.
-  enum _Covers(params: List<String>, pattern: TypeSpec, wheres: List<TypeSpec>)
+  enum _Covers(parameters: List<String>, pattern: TypeSpec, wheres: List<TypeSpec>)
   # Once monomorphised: the covered type's unique id, the `$generic$` suffix
   # of the witness's interface by construction.
   enum _Monomorphised(unique: String)
@@ -183,23 +183,23 @@ fun _providers(statements: List<Statement>, resolver: Resolver): List<_Provider>
   # `BasicEquality<Payload>` let Payload derive a second instance beside it
   # (#136: a program converged above a settled stdlib met its own instance
   # while the argument was a name).
-  fun provided(acc: List<_Provider>, implemented: ClassSpec, params: List<String>,
+  fun provided(acc: List<_Provider>, implemented: ClassSpec, parameters: List<String>,
       wheres: List<TypeSpec>): List<_Provider>|None
     if containsNamedSpec(implemented) || any(wheres, containsNamedSpec)
       ret None
     let generic = indexOf(implemented.name, "$generic$", 0)
     ret match(head(implemented.typeParameters))
-      (covered: TypeSpec) => append(acc, _Covers(params, covered, wheres))
+      (covered: TypeSpec) => append(acc, _Covers(parameters, covered, wheres))
       () => generic < 0 ? acc
           : append(acc, _Monomorphised(slice(implemented.name, generic + 9, length(implemented.name))))
 
   # Records `implemented` if it provides equality; None when it cannot be read
   # yet.
-  fun added(acc: List<_Provider>, implemented: TypeSpec, params: List<String>,
+  fun added(acc: List<_Provider>, implemented: TypeSpec, parameters: List<String>,
       wheres: List<TypeSpec>): List<_Provider>|None
     ret match(implemented)
       (named: ClassSpec) => reachesEquality(named)
-          ?> (reaches: Bool) => reaches ? provided(acc, named, params, wheres) : acc
+          ?> (reaches: Bool) => reaches ? provided(acc, named, parameters, wheres) : acc
       () => None
 
   # First-class instances, generic ones with their `where` clauses; and
@@ -219,7 +219,7 @@ fun _providers(statements: List<Statement>, resolver: Resolver): List<_Provider>
   ret foldSome(statements, List<_Provider>(), sources)
 
 # Does equality exist for exactly `spec`, as `where BasicEquality<spec>` asks?
-# Some provider covers it — binding the provider's own params makes its
+# Some provider covers it — binding the provider's own parameters makes its
 # pattern `spec` (compared by unique id) and every `where` holds for the
 # binding — or it is a candidate enum, assumed to while the fixpoint runs. A
 # level of an enum is not its root (#136).
@@ -237,7 +237,7 @@ fun _hasEquality(spec: TypeSpec, ok: Set<String>, providers: List<_Provider>, re
   fun coveredBy(provider: _Provider): Bool
     ret match(provider)
       (monomorphised: _Monomorphised) => monomorphised.unique == unique
-      (covers: _Covers) => match(patternBinding(covers.pattern, spec, covers.params, resolver))
+      (covers: _Covers) => match(patternBinding(covers.pattern, spec, covers.parameters, resolver))
         (mapping: List<Binding>) => uid(substitute(covers.pattern, mapping)) == unique
             && all(covers.wheres, (constraint) => holds(constraint, mapping))
         () => false

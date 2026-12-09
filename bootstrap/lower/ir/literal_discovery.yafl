@@ -195,8 +195,8 @@ fun _conversionSource(rest: String): Int|None
     (*"from_int64") => 64
     () => None
 
-fun _ints(args: List<Value>): List<Int>|None
-  ret mapAll(args, (arg) => match(arg)
+fun _ints(arguments: List<Value>): List<Int>|None
+  ret mapAll(arguments, (arg) => match(arg)
     (i: IntValue) => i.value
     () => None)
 
@@ -205,8 +205,8 @@ fun _truncDiv(a: Int, b: Int): Int
   let quotient = (a < 0 ? -a : a) / (b < 0 ? -b : b)
   ret a < 0 == (b < 0) ? quotient : -quotient
 
-fun _intOp(bits: Int, op: String, args: List<Value>): Value|Stop
-  ret match(_ints(args))
+fun _intOp(bits: Int, op: String, arguments: List<Value>): Value|Stop
+  ret match(_ints(arguments))
     (xs: List<Int>) => _intOpOn(bits, op, head(xs) ?? 0, _second(xs) ?? 0)
     () => Stop(opaque)
 
@@ -257,8 +257,8 @@ fun _bigInt(value: Value): Int|None
 fun _bigAtom(value: Int): Value
   ret Atom(RpInteger(value, 0), None)
 
-fun _bigOp(op: String, args: List<Value>): Value|Stop
-  ret match(mapAll(args, _bigInt))
+fun _bigOp(op: String, arguments: List<Value>): Value|Stop
+  ret match(mapAll(arguments, _bigInt))
     (ns: List<Int>) if _hasSize(ns, 2) => _bigOpOn(op, head(ns) ?? 0, _second(ns) ?? 0)
     () => Stop(opaque)
 
@@ -325,26 +325,26 @@ fun _text(value: Value): String|None
     () => None
 
 # str_hash of one string; str_eq of two.
-fun _stringCompare(name: String, args: List<Value>): Value|Stop
+fun _stringCompare(name: String, arguments: List<Value>): Value|Stop
   if name == "str_hash"
-    ret match(_text(head(args) ?? NoValue()))
+    ret match(_text(head(arguments) ?? NoValue()))
       (text: String) => IntValue(_stringHash(text))
       () => Stop(opaque)
-  ret match(mapAll(args, _text))
+  ret match(mapAll(arguments, _text))
     (texts: List<String>) if _hasSize(texts, 2) => IntValue((head(texts) ?? "") == (_second(texts) ?? "") ? 1 : 0)
     () => Stop(opaque)
 
 # Two strings joined: a new string literal.
-fun _stringAppend(args: List<Value>): Value|Stop
-  ret match(mapAll(args, _text))
+fun _stringAppend(arguments: List<Value>): Value|Stop
+  ret match(mapAll(arguments, _text))
     (texts: List<String>) if _hasSize(texts, 2) => (head(texts) ?? "") + (_second(texts) ?? "")
         |> (joined) => length(joined) > _dataLimit ? Stop(_large) : Atom(RpString(joined), None)
     () => Stop(opaque)
 
 # Strings joined (str.c str_concat_n: the count, then that many strings).
-fun _stringConcat(args: List<Value>): Value|Stop
-  ret match(head(args))
-    (count: IntValue) if _hasSize(args, count.value + 1) => match(mapAll(dropOne(args), _text))
+fun _stringConcat(arguments: List<Value>): Value|Stop
+  ret match(head(arguments))
+    (count: IntValue) if _hasSize(arguments, count.value + 1) => match(mapAll(dropOne(arguments), _text))
       (texts: List<String>) => fold(texts, "", (acc, text) => acc + text)
           |> (joined) => length(joined) > _dataLimit ? Stop(_large) : Atom(RpString(joined), None)
       () => Stop(opaque)
@@ -352,9 +352,9 @@ fun _stringConcat(args: List<Value>): Value|Stop
 
 # str.c str_ascii: the one byte `(uint8_t)byte`. A byte above 127 is not text
 # on its own, and has no value here, so the run stops.
-fun _stringAscii(args: List<Value>): Value|Stop
-  ret match(head(args))
-    (b: IntValue) if sizeAtMost(args, 1) => match(b.value & 255)
+fun _stringAscii(arguments: List<Value>): Value|Stop
+  ret match(head(arguments))
+    (b: IntValue) if sizeAtMost(arguments, 1) => match(b.value & 255)
       (byte*0 .. 127) => Atom(byte |> truncateToInt32 |> asciiToString |> RpString, None)
       () => Stop(opaque)
     () => Stop(opaque)
@@ -366,36 +366,36 @@ let _lastSurrogate = 0xDFFF
 # str.c str_wchar: the UTF-8 encoding of a codepoint; one below 0 or above
 # 0x10FFFF aborts. A surrogate encodes to bytes that are not text, so the run
 # stops there.
-fun _stringWchar(args: List<Value>): Value|Stop
-  ret match(head(args))
-    (c: IntValue) if sizeAtMost(args, 1) => match(c.value)
+fun _stringWchar(arguments: List<Value>): Value|Stop
+  ret match(head(arguments))
+    (c: IntValue) if sizeAtMost(arguments, 1) => match(c.value)
       (*_firstSurrogate .. _lastSurrogate) => Stop(opaque)
       (codepoint*0 .. _maxCodepoint) => Atom(codepoint |> truncateToInt32 |> Char |> RpString, None)
       () => Stop(_abort)
     () => Stop(opaque)
 
 # A string's byte length, as an Int.
-fun _stringLength(args: List<Value>): Value|Stop
-  ret match(mapAll(args, _text))
+fun _stringLength(arguments: List<Value>): Value|Stop
+  ret match(mapAll(arguments, _text))
     (texts: List<String>) if _hasSize(texts, 1) => _bigAtom(length(head(texts) ?? ""))
     () => Stop(opaque)
 
 # The byte at an index, or -1 for one outside the string or beyond an Int32
 # (yafl.h str_byte_at, which this calls: not an abort).
-fun _stringByteAt(args: List<Value>): Value|Stop
-  if !_hasSize(args, 2)
+fun _stringByteAt(arguments: List<Value>): Value|Stop
+  if !_hasSize(arguments, 2)
     ret Stop(opaque)
-  ret match(_text(head(args) ?? NoValue()), _bigInt(_second(args) ?? NoValue()))
+  ret match(_text(head(arguments) ?? NoValue()), _bigInt(_second(arguments) ?? NoValue()))
     (text: String, i: Int) => IntValue(Int(byteAt(text, i)))
     () => Stop(opaque)
 
 # The bytes [start, end), each bound clamped (str.c str_slice, which this
 # calls). A slice that splits a UTF-8 sequence has no text value in the
 # interpreter, so the run stops.
-fun _stringSlice(args: List<Value>): Value|Stop
-  if !_hasSize(args, 3)
+fun _stringSlice(arguments: List<Value>): Value|Stop
+  if !_hasSize(arguments, 3)
     ret Stop(opaque)
-  ret match(_text(head(args) ?? NoValue()), mapAll(dropOne(args), _bigInt))
+  ret match(_text(head(arguments) ?? NoValue()), mapAll(dropOne(arguments), _bigInt))
     (text: String, bounds: List<Int>) if all(bounds, _isInt32) => slice(text, head(bounds) ?? 0, _second(bounds) ?? 0)
         |> (piece) => isValidUtf8(piece) ? Atom(RpString(piece), None) : Stop(opaque)
     () => Stop(opaque)
@@ -403,40 +403,40 @@ fun _stringSlice(args: List<Value>): Value|Stop
 fun _isInt32(v: Int): Bool
   ret v >= -2147483648 && v < 2147483648
 
-fun _runtime(name: String, params: Value): Value|Stop
-  let args = match(params)
+fun _runtime(name: String, parameters: Value): Value|Stop
+  let arguments = match(parameters)
     (structValue: StructValue) => _structValues(structValue)
     () => List<Value>()
   ret match(_intBits(name))
-    (bits: Int) => _runtimeInt(name, bits, args)
+    (bits: Int) => _runtimeInt(name, bits, arguments)
     () => match(name)
-      (*"str_hash" | "str_eq") => _stringCompare(name, args)
-      (*"str_append") => _stringAppend(args)
-      (*"str_concat_n") => _stringConcat(args)
-      (*"str_ascii") => _stringAscii(args)
-      (*"str_wchar") => _stringWchar(args)
-      (*"str_length_int") => _stringLength(args)
-      (*"str_byte_at") => _stringByteAt(args)
-      (*"str_slice") => _stringSlice(args)
-      (*"array_index_check") => _indexCheck(args)
-      (*"object_same") => _objectSame(args)
-      () =>
-          startsWith(name, "integer_") ? _runtimeBig(slice(name, length("integer_"), length(name)), args) : Stop(opaque)
+      (*"str_hash" | "str_eq") => _stringCompare(name, arguments)
+      (*"str_append") => _stringAppend(arguments)
+      (*"str_concat_n") => _stringConcat(arguments)
+      (*"str_ascii") => _stringAscii(arguments)
+      (*"str_wchar") => _stringWchar(arguments)
+      (*"str_length_int") => _stringLength(arguments)
+      (*"str_byte_at") => _stringByteAt(arguments)
+      (*"str_slice") => _stringSlice(arguments)
+      (*"array_index_check") => _indexCheck(arguments)
+      (*"object_same") => _objectSame(arguments)
+      () => startsWith(name, "integer_") ? _runtimeBig(slice(name, length("integer_"), length(name)), arguments)
+          : Stop(opaque)
 
 # Answers the index when 0 <= index < bound, and aborts otherwise.
-fun _indexCheck(args: List<Value>): Value|Stop
-  if !_hasSize(args, 2)
+fun _indexCheck(arguments: List<Value>): Value|Stop
+  if !_hasSize(arguments, 2)
     ret Stop(opaque)
-  ret match(_ints(args))
+  ret match(_ints(arguments))
     (xs: List<Int>) => (head(xs) ?? 0)
         |> (index) => index >= 0 && index < (_second(xs) ?? 0) ? IntValue(index) : Stop(_abort)
     () => Stop(opaque)
 
 # One object, by identity.
-fun _objectSame(args: List<Value>): Value|Stop
-  if !_hasSize(args, 2)
+fun _objectSame(arguments: List<Value>): Value|Stop
+  if !_hasSize(arguments, 2)
     ret Stop(opaque)
-  ret match(_same(head(args) ?? NoValue(), _second(args) ?? NoValue()))
+  ret match(_same(head(arguments) ?? NoValue(), _second(arguments) ?? NoValue()))
     (same: Bool) => IntValue(same ? 1 : 0)
     (stop: Stop) => stop
 
@@ -451,22 +451,22 @@ fun _same(x: Value, y: Value): Bool|Stop
     (:NullValue, :NullValue) => true
     () => Stop(opaque)
 
-fun _runtimeBig(rest: String, args: List<Value>): Value|Stop
+fun _runtimeBig(rest: String, arguments: List<Value>): Value|Stop
   if _isBigOp(rest)
-    ret _bigOp(rest, args)
-  ret match(_conversionSource(rest), head(args))
+    ret _bigOp(rest, arguments)
+  ret match(_conversionSource(rest), head(arguments))
     (:Int, i: IntValue) => _bigAtom(i.value)
     () => Stop(opaque)
 
-fun _runtimeInt(name: String, bits: Int, args: List<Value>): Value|Stop
+fun _runtimeInt(name: String, bits: Int, arguments: List<Value>): Value|Stop
   let rest = slice(name, length("int") + length(String(bits)) + 1, length(name))
   if _isIntOp(rest)
-    ret _intOp(bits, rest, args)
+    ret _intOp(bits, rest, arguments)
   if rest == "from_integer_truncate"
-    ret match(_bigInt(head(args) ?? NoValue()))
+    ret match(_bigInt(head(arguments) ?? NoValue()))
       (b: Int) => IntValue(_wrap(b, bits))
       () => Stop(opaque)
-  ret match(_conversionSource(rest), head(args))
+  ret match(_conversionSource(rest), head(arguments))
     (:Int, i: IntValue) => IntValue(_wrap(i.value, bits))
     () => Stop(opaque)
 
@@ -831,7 +831,7 @@ fun evaluate(app: CgApp, state: RunState, env: Environment, param: RParam): Valu
       () => Closure(function.name, NullValue())
     (:RpGlobalFunction) => Stop(opaque)
     (invoke: RpRuntimeInvoke) => evaluate(app, state, env, invoke.parameters)
-        ?> (params: Value) => _runtime(invoke.function, params)
+        ?> (parameters: Value) => _runtime(invoke.function, parameters)
     (test: RpIntEqConst) => evaluate(app, state, env, test.value)
         ?> (value: Value) => match(value, test.constVal)
           (i: IntValue, constant: Int) => IntValue(i.value == constant ? 1 : 0)
@@ -941,12 +941,13 @@ fun _slot(app: CgApp, className: String, slot: String): String|None
         (acc: String|None, entry) => entry.slotVirtualName == slot ? entry.slotGlobalName : acc)
     () => None
 
-fun _call(app: CgApp, state: RunState, depth: Int, name: String, this: Value, args: List<Value>): _Returned|_Stopped
+fun _call(app: CgApp, state: RunState, depth: Int, name: String, this: Value,
+    arguments: List<Value>): _Returned|_Stopped
   ret match(appFunction(app, name))
     (function: CgFunction) if function.fnFuture || function.fnBypassAsync || !(function.fnForeignSymbol is None) =>
         _Stopped(state, opaque)
     (:CgFunction) if depth >= _depthLimit => _Stopped(state, _budget)
-    (function: CgFunction) => _run(app, state, depth + 1, function, this, args)
+    (function: CgFunction) => _run(app, state, depth + 1, function, this, arguments)
     () => _Stopped(state, opaque)
 
 fun _labels(ops: Array<Op>): Dict<String, Int>
@@ -959,12 +960,12 @@ fun [tail] _labelLoop(ops: Array<Op>, i: Int, acc: Dict<String, Int>): Dict<Stri
 
 # Run `function` on `this` and `args`.
 fun _run(app: CgApp, initial: RunState, depth: Int, function: CgFunction, this: Value,
-    args: List<Value>): _Returned|_Stopped
-  let params = structFieldsOrEmpty(function.fnParams)
-  if !_hasSize(params, 1 + _count(args))
+    arguments: List<Value>): _Returned|_Stopped
+  let parameters = structFieldsOrEmpty(function.fnParams)
+  if !_hasSize(parameters, 1 + _count(arguments))
     ret _Stopped(initial, opaque)
-  let first = head(params) ?? CgField("this", CgDataPointer(false))
-  let vars = zipFold(dropOne(params), args, put(Dict<String, Value>(), first.fieldName, this),
+  let first = head(parameters) ?? CgField("this", CgDataPointer(false))
+  let vars = zipFold(dropOne(parameters), arguments, put(Dict<String, Value>(), first.fieldName, this),
       (acc, param, arg) => put(acc, param.fieldName, arg))
   ret match(_drive(app, initial, depth, _Frame(function.fnOps, _labels(function.fnOps), vars, 0, "", "", None)))
     (left: _Left) => _Stopped(left.state, opaque)
@@ -1072,7 +1073,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
   fun pinSetOp(frame: _Frame, state: RunState, env: Environment, store: OpMove,
       invoke: RpRuntimeInvoke): _Next|_Returned|_Stopped
     let parts = match(invoke.parameters)
-      (args: RpNewStruct) => _pinSetParts(args.values)
+      (arguments: RpNewStruct) => _pinSetParts(arguments.values)
       () => None
     ret match(parts)
       (found: _PinSet) => pinSet(frame, state, env, store, found)
@@ -1105,7 +1106,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
   fun unpin(frame: _Frame, state: RunState, env: Environment, store: OpMove,
       invoke: RpRuntimeInvoke): _Next|_Returned|_Stopped
     ret match(evaluate(app, state, env, invoke.parameters))
-      (args: StructValue) => match(head(_structValues(args)))
+      (arguments: StructValue) => match(head(_structValues(arguments)))
         (ref: HeapRef) => match(get(state.heap, ref.id))
           (heapObject: _HeapObject) => storeThen(frame, _putObject(state, ref.id, with heapObject(pinned = false)), env,
               store.moveTarget, ref)
@@ -1157,7 +1158,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
 
   fun pinOp(frame: _Frame, state: RunState, env: Environment, call: OpCall, symbol: String): _Next|_Returned|_Stopped
     let target = match(evaluate(app, state, env, call.callParameters))
-      (args: StructValue) => match(head(_structValues(args)))
+      (arguments: StructValue) => match(head(_structValues(arguments)))
         (ref: HeapRef) => ref
         (ref: StaticRef) => ref
         () => Stop(opaque)
@@ -1172,7 +1173,7 @@ fun _drive(app: CgApp, initial: RunState, depth: Int, start: _Frame): _Returned|
   fun callTarget(state: RunState, env: Environment, call: OpCall): _Returned|_Stopped
     ret match(_target(app, state, env, call.callFunction))
       (target: _Target) => match(evaluate(app, state, env, call.callParameters))
-        (args: StructValue) => _call(app, state, depth, target.function, target.this, _structValues(args))
+        (arguments: StructValue) => _call(app, state, depth, target.function, target.this, _structValues(arguments))
         (stop: Stop) => _stopped(stop, state)
         () => _call(app, state, depth, target.function, target.this, List())
       (stop: Stop) => _stopped(stop, state)
@@ -1553,7 +1554,7 @@ fun [tail] _itemOps(items: List<RParam>, register: RParam, className: String, fi
 # One pass over the program's functions. looped: whether a loop of a
 # function's own code was run, so that another round may find more.
 class [final] _Pass(app: CgApp, state: RunState, counter: Int, literals: Dict<String, String>, looped: Bool)
-class [final] _Candidate(callee: CgFunction, args: List<Value>)
+class [final] _Candidate(callee: CgFunction, arguments: List<Value>)
 
 # Machinery whose calls are never candidates.
 fun skipped(name: String): Bool
@@ -1685,7 +1686,7 @@ fun _candidateArgs(pass: _Pass, call: OpCall, constants: Constants): _Candidate|
         && !skipped(function.name) => match(appFunction(pass.app, function.name))
       (callee: CgFunction) => match(evaluate(pass.app, pass.state, ConstantsEnv(constants, Set<String>()),
           call.callParameters))
-        (args: StructValue) => _Candidate(callee, _structValues(args))
+        (arguments: StructValue) => _Candidate(callee, _structValues(arguments))
         () => None
       () => None
     () => None
@@ -1700,7 +1701,7 @@ fun _foldCall(acc: _FoldAcc, call: OpCall, index: Int): _FoldAcc
 fun _runCall(acc: _FoldAcc, call: OpCall, candidate: _Candidate, index: Int): _FoldAcc
   let pass = acc.pass
   let start = with _freshRun(pass.state)(runFirst = pass.state.nextId)
-  ret match(_call(pass.app, start, 0, candidate.callee.fnName, NullValue(), candidate.args))
+  ret match(_call(pass.app, start, 0, candidate.callee.fnName, NullValue(), candidate.arguments))
     (returned: _Returned) => _writeBack(with acc(pass = with pass(state = with returned.state(runFirst = -1))), call,
         candidate, index, returned)
     (stopped: _Stopped) => with acc(pass = with pass(state = with stopped.state(runFirst = -1)),
@@ -1793,8 +1794,8 @@ fun [tail] _rangeLoop(i: Int, lo: Int, acc: List<Int>): List<Int>
 fun _sliceOps(ops: Array<Op>, lo: Int, hi: Int): Array<Op>
   ret fold(_range(lo, hi), Array<Op>(), (piece, j) => push(piece, ops[j]))
 
-fun _stackNames(params: List<RParam>): Set<String>
-  ret fold(params, Set<String>(), (names, param) => match(param)
+fun _stackNames(parameters: List<RParam>): Set<String>
+  ret fold(parameters, Set<String>(), (names, param) => match(param)
     (variable: RpStackVar) => add(names, variable.name)
     () => names)
 
@@ -2002,8 +2003,8 @@ fun _ownStore(op: Op): String|None
     (:OpMove(moveTarget = :RpObjectField(fresh = *true, pointer = register: RpStackVar))) => register.name
     () => None
 
-fun _addNames(names: Set<String>, params: List<RParam>): Set<String>
-  ret fold(params, names, (acc, param) => match(param)
+fun _addNames(names: Set<String>, parameters: List<RParam>): Set<String>
+  ret fold(parameters, names, (acc, param) => match(param)
     (variable: RpStackVar) => add(acc, variable.name)
     () => acc)
 

@@ -23,24 +23,24 @@ import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
-fun compileCall(c: CallExpression, r: Resolver, expected: None|TypeSpec): ExprOut
-  let before = _paramShapeOf(_calleeType(c.function, c.parameter, r))
-  let arg = compileExpr(c.parameter, r, before)
+fun compileCall(c: CallExpression, resolver: Resolver, expected: None|TypeSpec): ExprOut
+  let before = _paramShapeOf(_calleeType(c.function, c.parameter, resolver))
+  let arg = compileExpr(c.parameter, resolver, before)
 
   fun shaped(tp: TupleSpec): ExprOut
-    let callee = compileExpr(c.function, r, CallableSpec(c.lineRef, tp, expected))
+    let callee = compileExpr(c.function, resolver, CallableSpec(c.lineRef, tp, expected))
     # The callee pinned just now: give the open arguments its parameter types.
     fun again(first: ExprOut, second: ExprOut): ExprOut
       ret with second(eoGlobals = concat(first.eoGlobals, second.eoGlobals))
     fun retried(): ExprOut
-      ret match(_paramShapeOf(_calleeType(callee.eoExpr, arg.eoExpr, r)))
-        (pinned: TypeSpec) if before is None && !isConcrete(tp) => again(arg, compileExpr(arg.eoExpr, r, pinned))
+      ret match(_paramShapeOf(_calleeType(callee.eoExpr, arg.eoExpr, resolver)))
+        (pinned: TypeSpec) if before is None && !isConcrete(tp) => again(arg, compileExpr(arg.eoExpr, resolver, pinned))
         (pinned) => arg
     let args = retried()
-    ret ExprOut(converted(with c(function = callee.eoExpr, parameter = args.eoExpr), expected, r),
+    ret ExprOut(converted(with c(function = callee.eoExpr, parameter = args.eoExpr), expected, resolver),
         concat(callee.eoGlobals, args.eoGlobals), mergeHints(callee.eoHints, args.eoHints))
 
-  ret match(exprType(arg.eoExpr, r))
+  ret match(exprType(arg.eoExpr, resolver))
     (tp: TupleSpec) => shaped(tp)
     () => with arg(eoExpr = with c(parameter = arg.eoExpr))
 
@@ -53,27 +53,27 @@ fun _paramShapeOf(ft: TypeSpec|None): None|TypeSpec
 # carry the field names the arguments supply (call.py __callee_type).
 # `function` and `parameter` are the call's parts as they now stand — compile
 # asks about the ones it has just compiled.
-fun _calleeType(function: Expression, parameter: Expression, r: Resolver): TypeSpec|None
-  ret namedAtCallSite(exprType(function, r), exprType(parameter, r))
+fun _calleeType(function: Expression, parameter: Expression, resolver: Resolver): TypeSpec|None
+  ret namedAtCallSite(exprType(function, resolver), exprType(parameter, resolver))
 
 # A call's type is its callee's RESULT — and nothing else. A callee that has
 # not resolved to a callable yet simply has no result yet.
-fun typeOfCall(c: CallExpression, r: Resolver): None|TypeSpec
-  ret match(_calleeType(c.function, c.parameter, r))
-    (cl: CallableSpec) => callResultType(c, cl.result, r)
+fun typeOfCall(c: CallExpression, resolver: Resolver): None|TypeSpec
+  ret match(_calleeType(c.function, c.parameter, resolver))
+    (cl: CallableSpec) => callResultType(c, cl.result, resolver)
     () => None
 
-fun checkCall(c: CallExpression, r: Resolver): Set<Diagnostic>
+fun checkCall(c: CallExpression, resolver: Resolver): Set<Diagnostic>
   # What this call tells its callee: a function of the argument tuple (nothing
   # while the arguments have no type to say).
   fun shape(): TypeSpec|None
-    ret match(exprType(c.parameter, r))
+    ret match(exprType(c.parameter, resolver))
       (tp: TupleSpec) => CallableSpec(c.lineRef, tp, None)
       () => None
 
   fun notCallable(ptype: TypeSpec, ft: String): Diagnostic
     ret match(c.function)
-      (nm: NamedExpression) => _namedCallError(c, nm, ptype, r)
+      (nm: NamedExpression) => _namedCallError(c, nm, ptype, resolver)
       (o: Expression) => Diagnostic(c.lineRef, $"the value being called is not a function (its type is {ft})")
 
   # The callee resolved to one function, and its parameters do not take these
@@ -86,8 +86,8 @@ fun checkCall(c: CallExpression, r: Resolver): Set<Diagnostic>
 
   # The callee didn't resolve to a single callable that takes these arguments.
   fun shapeErrs(ptype: TypeSpec): Set<Diagnostic>
-    ret match(exprType(c.function, r))
-      (cl: CallableSpec) if triFalse(assignableFrom(r, cl.parameters, ptype)) => rejected(ptype, cl)
+    ret match(exprType(c.function, resolver))
+      (cl: CallableSpec) if triFalse(assignableFrom(resolver, cl.parameters, ptype)) => rejected(ptype, cl)
       (:CallableSpec) => noErrs()
       (ft: TypeSpec) => add(noErrs(), notCallable(ptype, typeStr(ft)))
       () => add(noErrs(), notCallable(ptype, "unknown"))
@@ -96,11 +96,11 @@ fun checkCall(c: CallExpression, r: Resolver): Set<Diagnostic>
   # knows about it: a function taking these arguments. The load narrows its
   # overloads by that shape and reports none or several.
   fun plain(): Set<Diagnostic>
-    let calleeParams = _paramShapeOf(exprType(c.function, r))
-    let sub = union(checkExpr(c.function, r, shape()), checkExpr(c.parameter, r, calleeParams))
+    let calleeParams = _paramShapeOf(exprType(c.function, resolver))
+    let sub = union(checkExpr(c.function, resolver, shape()), checkExpr(c.parameter, resolver, calleeParams))
     if !isEmpty(sub)
       ret sub
-    ret match(exprType(c.parameter, r))
+    ret match(exprType(c.parameter, resolver))
       (tp: TupleSpec) => shapeErrs(tp)
       () => oneErr(c.lineRef, "parameter expression must be of TupleType")
 
@@ -119,9 +119,9 @@ fun checkCall(c: CallExpression, r: Resolver): Set<Diagnostic>
 # A load's candidates narrowed by the function type it is expected to have (a
 # call's shape, or a function value's type). Any other expected type leaves
 # them alone.
-fun narrowedByCall(cands: List<Found>, expected: TypeSpec|None, r: Resolver): Bag<Found>
+fun narrowedByCall(cands: List<Found>, expected: TypeSpec|None, resolver: Resolver): Bag<Found>
   ret match(expected)
-    (c: CallableSpec) => resolveOverloads(r, c, cands)
+    (c: CallableSpec) => resolveOverloads(resolver, c, cands)
     (o) => Bag(cands)
 
 # Can the expected type tell candidates apart? A call whose argument failed has
@@ -174,8 +174,8 @@ fun _noOverloadError(line: LineRef, name: String, shape: CallableSpec, types: Li
     (other: TypeSpec) => Diagnostic(line, $"{shown} is not a function — it is a {typeStr(other)}")
     () => noneFits
 
-fun _namedCallError(c: CallExpression, nm: NamedExpression, ptype: TypeSpec, r: Resolver): Diagnostic
-  let cands = findData(r, nm.name).items
+fun _namedCallError(c: CallExpression, nm: NamedExpression, ptype: TypeSpec, resolver: Resolver): Diagnostic
+  let cands = findData(resolver, nm.name).items
   if isEmpty(cands)
     ret Diagnostic(c.lineRef, $"no function named {_backTicked(bareOfUnique(nm.name))} is in scope")
   ret _noOverloadError(c.lineRef, nm.name, CallableSpec(c.lineRef, ptype, None), map(cands, candidateSignature))
@@ -183,21 +183,21 @@ fun _namedCallError(c: CallExpression, nm: NamedExpression, ptype: TypeSpec, r: 
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genCall(c: CallExpression, r: Resolver): GBundle
+fun genCall(c: CallExpression, resolver: Resolver): GBundle
   fun impure(callee: RParam): Bool
     ret match(callee)
       (gf: RpGlobalFunction) => gf.impure
       (o: RParam) => false
 
   fun call(cl: CallableSpec): GBundle
-    let callee = genExpr(c.function, r) |> (b) => withPrefix(b, "fn")
-    let args = genExprTo(c.parameter, r, cl.parameters) |> (b) => withPrefix(b, "args")
-    let result = RpStackVar(specGenerateOpt(cl.result, r), "result")
+    let callee = genExpr(c.function, resolver) |> (b) => withPrefix(b, "fn")
+    let arguments = genExprTo(c.parameter, resolver, cl.parameters) |> (b) => withPrefix(b, "args")
+    let result = RpStackVar(specGenerateOpt(cl.result, resolver), "result")
     let target = mustResult(callee)
-    let op = OpCall(Dict(), target, mustResult(args), result, false, impure(target), None)
-    ret bundleJoin(callee, args)
+    let op = OpCall(Dict(), target, mustResult(arguments), result, false, impure(target), None)
+    ret bundleJoin(callee, arguments)
         |> (operands) => bundleJoin(operands, bundleFull(listOf(result), arrayOf<Op>(op), result))
 
-  ret match(exprType(c.function, r))
+  ret match(exprType(c.function, resolver))
     (cl: CallableSpec) => call(cl)
     () => emptyBundle() # unreachable

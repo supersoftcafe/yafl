@@ -131,7 +131,7 @@ def fix_global_regexes(layers: list[list[s.Statement]],
     declares each (None: the program). Each layer's literals become globals
     of that layer, so a layer never changes because another one did (#26)."""
     results = [__rx_layer(layer, library) for layer, library in zip(layers, libraries)]
-    return [layer for layer, _ in results], [err for _, errs in results for err in errs]
+    return [layer for layer, _ in results], [err for _, errors in results for err in errors]
 
 
 def __rx_name(library: str | None, index: int) -> str:
@@ -172,8 +172,8 @@ def __rx_layer(layer: list[s.Statement], library: str | None) -> tuple[list[s.St
 
     global_statements = {pattern: create_global(index, pattern)
                          for index, pattern in enumerate(sorted(found))}
-    references = {pattern: e.NamedExpression(stmt.line_ref, stmt.name)
-                  for pattern, stmt in global_statements.items()}
+    references = {pattern: e.NamedExpression(statement.line_ref, statement.name)
+                  for pattern, statement in global_statements.items()}
 
     def replace(resolver: g.Resolver, thing: Any) -> Any:
         if isinstance(thing, e.RegexExpression):

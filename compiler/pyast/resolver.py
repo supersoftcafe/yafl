@@ -240,8 +240,8 @@ class Resolver:
     # with a per-pass memo — the __ambient pattern — because member
     # resolution asks ~938k times per self-compile and the derivation walks
     # the whole variant tree each time.
-    def get_enum_fields(self, stmt) -> tuple:
-        return stmt.derive_all_fields()
+    def get_enum_fields(self, statement) -> tuple:
+        return statement.derive_all_fields()
 
     # The innermost in-progress [tail] loop's frame (read-only context for a
     # nested RecurExpression), or None outside any loop. Opaque here — only the
@@ -313,8 +313,8 @@ class DelegatingResolver(Resolver):
                              ) -> "tuple[list[tuple[t.ClassSpec, tuple[str, ...]]], bool]":
         return self._parent.get_ambient_patterns(scopes)
 
-    def get_enum_fields(self, stmt) -> tuple:
-        return self._parent.get_enum_fields(stmt)
+    def get_enum_fields(self, statement) -> tuple:
+        return self._parent.get_enum_fields(statement)
 
     def find_type_under(self, bare: str, scopes: tuple) -> "Findings":
         return self._parent.find_type_under(bare, scopes)
@@ -650,14 +650,14 @@ class ResolverRoot(Resolver):
         visiting.add(class_name)
         rows: dict = {}
         own_keys: set = set()
-        for stmt in cls.parameters.flatten() + cls.statements:
-            n = getattr(stmt, "name", None)
+        for statement in cls.parameters.flatten() + cls.statements:
+            n = getattr(statement, "name", None)
             if not n:
                 continue
             for key in _name_prefixes(n):
                 own_keys.add(key)
                 entries, comp = rows.get(key, ((), True))
-                rows[key] = (entries + ((stmt, cls, None),), comp)
+                rows[key] = (entries + ((statement, cls, None),), comp)
         level_broken = False                # an unresolved parent at THIS level
         absent_incomplete = False
         for parent in cls.implements:
@@ -687,11 +687,11 @@ class ResolverRoot(Resolver):
                              if parent_found and isinstance(parent_found[0], ClassStatement) else ())
                     mapping = {p.name: c for p, c in zip(pgens, parent.type_params)}
                 composed = tuple(
-                    (stmt, owner,
+                    (statement, owner,
                      parent if pattern is None
                      else (t.substitute_placeholders(pattern, mapping, self)
                            if mapping else pattern))
-                    for stmt, owner, pattern in entries)
+                    for statement, owner, pattern in entries)
                 prev_entries, prev_comp = rows.get(key, ((), True))
                 rows[key] = (prev_entries + composed, prev_comp and comp)
         if level_broken:
@@ -748,11 +748,11 @@ class ResolverRoot(Resolver):
         own = list(self.__statements.instances)
         return own if self.__base is None else self.__base.get_trait_instances() + own
 
-    def get_enum_fields(self, stmt) -> tuple:
-        cached = self.__enum_fields.get(stmt.name)
+    def get_enum_fields(self, statement) -> tuple:
+        cached = self.__enum_fields.get(statement.name)
         if cached is None:
-            cached = stmt.derive_all_fields()
-            self.__enum_fields[stmt.name] = cached
+            cached = statement.derive_all_fields()
+            self.__enum_fields[statement.name] = cached
         return cached
 
     def get_ambient_patterns(self, scopes: set[str] | None = None

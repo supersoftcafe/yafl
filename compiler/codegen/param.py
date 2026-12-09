@@ -83,9 +83,9 @@ class NewStruct(RParam): # Create a new blank instance of the defined struct
         xtype = self.get_type()
         type_name = xtype.declare(type_cache)
         if len(self.values) <= 2:
-            fields = ", ".join(f".{t.mangle_name(name)} = {expr.to_c(type_cache)}" for name, expr in self.values)
+            fields = ", ".join(f".{t.mangle_name(name)} = {expression.to_c(type_cache)}" for name, expression in self.values)
             return f"({type_name}){{{fields}}}"
-        fields = "".join(f"\n        .{t.mangle_name(name)} = {expr.to_c(type_cache)}," for name, expr in self.values)
+        fields = "".join(f"\n        .{t.mangle_name(name)} = {expression.to_c(type_cache)}," for name, expression in self.values)
         return f"({type_name}){{{fields}\n    }}"
 
     def get_live_vars(self) -> frozenset[StackVar]:
@@ -123,10 +123,10 @@ class RuntimeInvoke(RParam):
             raise ValueError("parameters must be a struct type")
 
         if isinstance(p, NewStruct):
-            args = ", ".join(src.to_c(type_cache) for name, src in p.values)
-            return f"{self.function}({args})"
-        args = ", ".join(f"{p.to_c(type_cache)}.{name}" for name, ftype in ptype.fields)
-        return f"{self.function}({args})"
+            arguments = ", ".join(src.to_c(type_cache) for name, src in p.values)
+            return f"{self.function}({arguments})"
+        arguments = ", ".join(f"{p.to_c(type_cache)}.{name}" for name, ftype in ptype.fields)
+        return f"{self.function}({arguments})"
 
     def get_live_vars(self) -> frozenset[StackVar]:
         return self.parameters.get_live_vars()

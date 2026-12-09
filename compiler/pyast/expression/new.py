@@ -241,16 +241,16 @@ class NewEnumExpression(Expression):
         all_stmts: list[s.Statement] = []
         hints: h.Hints = {}
         for fname, fexpr in self.field_args.items():
-            new_fexpr, stmts, fh = fexpr.compile(resolver, by_name.get(fname))
+            new_fexpr, statements, fh = fexpr.compile(resolver, by_name.get(fname))
             new_field_args[fname] = new_fexpr
-            all_stmts.extend(stmts)
+            all_stmts.extend(statements)
             hints = h.merge(hints, fh)
-        expr = dataclasses.replace(self, field_args=new_field_args)
+        expression = dataclasses.replace(self, field_args=new_field_args)
         # The constructed enum value owns its conversion to the receiver — an
         # enum member boxing into a union that contains it (`JsonParseError`
         # into `State | JsonParseError`).
         from pyast.expression.conversion import converted
-        return converted(expr, expected_type, resolver), all_stmts, hints
+        return converted(expression, expected_type, resolver), all_stmts, hints
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         errors: list[Error] = []

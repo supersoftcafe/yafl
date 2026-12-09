@@ -147,8 +147,8 @@ def _rename_match_patterns(body: "e.Expression | list[s.Statement]", suffix: str
 
     resolver = g.ResolverRoot([])
     if isinstance(body, list):
-        for stmt in body:
-            stmt.search_and_replace(resolver, _collect)
+        for statement in body:
+            statement.search_and_replace(resolver, _collect)
     else:
         body.search_and_replace(resolver, _collect)
 
@@ -168,18 +168,18 @@ def _rename_match_patterns(body: "e.Expression | list[s.Statement]", suffix: str
         return rw.UNCHANGED
 
     if isinstance(body, list):
-        return [rw.resolved(stmt.search_and_replace(resolver, _rename), stmt) for stmt in body]
+        return [rw.resolved(statement.search_and_replace(resolver, _rename), statement) for statement in body]
     return rw.resolved(body.search_and_replace(resolver, _rename), body)
 
 
-def _rename_let_vars(stmts: list[s.Statement], suffix: str) -> tuple[list[s.Statement], dict[str, str]]:
-    """Rename every let-bound name in `stmts` by appending `suffix`, so that
+def _rename_let_vars(statements: list[s.Statement], suffix: str) -> tuple[list[s.Statement], dict[str, str]]:
+    """Rename every let-bound name in `statements` by appending `suffix`, so that
     inlining the same function at two sites doesn't create duplicate
     identifiers. Returns (new_stmts, rename_map)."""
     rename: dict[str, str] = {}
-    for stmt in stmts:
-        if isinstance(stmt, s.LetStatement) and not isinstance(stmt, s.DestructureStatement):
-            rename[stmt.name] = stmt.name + suffix
+    for statement in statements:
+        if isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement):
+            rename[statement.name] = statement.name + suffix
 
     def replace(_resolver, thing):
         if isinstance(thing, e.NamedExpression) and thing.name in rename:
@@ -190,7 +190,7 @@ def _rename_let_vars(stmts: list[s.Statement], suffix: str) -> tuple[list[s.Stat
         return rw.UNCHANGED
 
     resolver = g.ResolverRoot([])
-    new_stmts = [rw.resolved(stm.search_and_replace(resolver, replace), stm) for stm in stmts]
+    new_stmts = [rw.resolved(stm.search_and_replace(resolver, replace), stm) for stm in statements]
     return new_stmts, rename
 
 
@@ -198,17 +198,17 @@ def _rename_let_vars(stmts: list[s.Statement], suffix: str) -> tuple[list[s.Stat
 # Cheap-expression test — gates *whether* a lambda application is worth inlining
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _is_cheap(expr: e.Expression) -> bool:
+def _is_cheap(expression: e.Expression) -> bool:
     """True for a trivial argument (a name, literal, or dotted name). Used to
     decide *whether* to inline a lambda application — inlining one whose argument
     is a computed call would cascade into the recursive stdlib combinators and
     blow up the inline fixpoint. (It no longer governs *how* parameters are
     bound: they are always let-bound, never substituted.)"""
-    if isinstance(expr, (e.NamedExpression, e.IntegerExpression, e.StringExpression,
+    if isinstance(expression, (e.NamedExpression, e.IntegerExpression, e.StringExpression,
                          e.NothingExpression)):
         return True
-    if isinstance(expr, e.DotExpression):
-        return _is_cheap(expr.base)
+    if isinstance(expression, e.DotExpression):
+        return _is_cheap(expression.base)
     return False
 
 
@@ -242,9 +242,9 @@ def _is_inlinable_function(fn: s.FunctionStatement, class_members: set[str], opt
 
 def _find_class_member_names(statements: list[s.Statement]) -> set[str]:
     names: set[str] = set()
-    for stmt in statements:
-        if isinstance(stmt, s.ClassStatement):
-            for inner in stmt.statements:
+    for statement in statements:
+        if isinstance(statement, s.ClassStatement):
+            for inner in statement.statements:
                 if isinstance(inner, s.FunctionStatement):
                     names.add(inner.name)
     return names
@@ -255,9 +255,9 @@ def _build_catalog(statements: list[s.Statement], optimization_level: int) -> di
     function that is part of a call-graph cycle."""
     class_members = _find_class_member_names(statements)
     candidates: dict[str, s.FunctionStatement] = {}
-    for stmt in statements:
-        if isinstance(stmt, s.FunctionStatement) and _is_inlinable_function(stmt, class_members, optimization_level):
-            candidates[stmt.name] = stmt
+    for statement in statements:
+        if isinstance(statement, s.FunctionStatement) and _is_inlinable_function(statement, class_members, optimization_level):
+            candidates[statement.name] = statement
 
     # Prune cycles (including self-recursion). Build call graph over
     # candidates and keep only functions whose reachable call set doesn't
@@ -312,11 +312,11 @@ def _inline_function_call(
     Returns None if the call can't be inlined (argument count mismatch, etc.)."""
     if not isinstance(target.body, e.BlockExpression):
         return None
-    params = list(target.parameters.flatten())
+    parameters = list(target.parameters.flatten())
     if not isinstance(call.parameter, e.TupleExpression):
         return None
-    args = [te.value for te in call.parameter.expressions]
-    if len(args) != len(params):
+    arguments = [te.value for te in call.parameter.expressions]
+    if len(arguments) != len(parameters):
         return None
 
     suffix = _fresh_suffix()
@@ -335,7 +335,7 @@ def _inline_function_call(
     # Build the param → argument mapping.
     param_subst: dict[str, e.Expression] = {}
     prologue: list[s.Statement] = []
-    for param, arg in zip(params, args):
+    for param, arg in zip(parameters, arguments):
         new_param_name = param.name + suffix
         param_subst[param.name] = e.NamedExpression(line_ref, new_param_name)
         prologue.append(s.LetStatement(
@@ -357,16 +357,16 @@ def _inline_function_call(
 
 
 def _try_inline_call_at_stmt(
-        stmt: s.Statement,
+        statement: s.Statement,
         catalog: dict[str, s.FunctionStatement],
         currently_inlining: set[str]) -> list[s.Statement] | None:
-    """Inline when stmt's top-level expression is a direct call to a catalog
+    """Inline when statement's top-level expression is a direct call to a catalog
     function. Returns the replacement list or None if no inline happened."""
-    if isinstance(stmt, s.ReturnStatement):
-        call = stmt.value
-        def wrap(expr): return dataclasses.replace(stmt, value=expr)
-    elif isinstance(stmt, s.LetStatement) and not isinstance(stmt, s.DestructureStatement):
-        if stmt.default_value is None:
+    if isinstance(statement, s.ReturnStatement):
+        call = statement.value
+        def wrap(expr): return dataclasses.replace(statement, value=expr)
+    elif isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement):
+        if statement.default_value is None:
             return None
         # A deferred-init let's RHS becomes the body of a deferred
         # closure (currently via `lower_lazy_lets` for `[lazy]`).  Lifting
@@ -375,13 +375,13 @@ def _try_inline_call_at_stmt(
         # defeating forward-ref-between-lazies (the references would
         # evaluate at the wrong time).  Expression-level beta-reduction
         # still inlines inside the RHS.
-        if stmt.is_deferred_init():
+        if statement.is_deferred_init():
             return None
-        call = stmt.default_value
-        def wrap(expr): return dataclasses.replace(stmt, default_value=expr)
-    elif isinstance(stmt, s.ActionStatement):
-        call = stmt.action
-        def wrap(expr): return dataclasses.replace(stmt, action=expr)
+        call = statement.default_value
+        def wrap(expr): return dataclasses.replace(statement, default_value=expr)
+    elif isinstance(statement, s.ActionStatement):
+        call = statement.action
+        def wrap(expr): return dataclasses.replace(statement, action=expr)
     else:
         return None
 
@@ -392,7 +392,7 @@ def _try_inline_call_at_stmt(
         return None
     target = catalog[target_name]
 
-    result = _inline_function_call(call, target, stmt.line_ref)
+    result = _inline_function_call(call, target, statement.line_ref)
     if result is None:
         return None
     prologue, final_expr = result
@@ -402,7 +402,7 @@ def _try_inline_call_at_stmt(
     # return is scoped correctly with no special handling — the same way
     # expression-position inlining already nests. A callee that is a single
     # value (no prologue) needs no block.
-    inlined: e.Expression = (e.BlockExpression(stmt.line_ref, prologue, final_expr)
+    inlined: e.Expression = (e.BlockExpression(statement.line_ref, prologue, final_expr)
                              if prologue else final_expr)
     return [wrap(inlined)]
 
@@ -413,7 +413,7 @@ def _try_inline_call_at_stmt(
 
 def _inline_let_bound(body: e.Expression,
                       params: list[s.LetStatement],
-                      args: list[e.Expression],
+                      arguments: list[e.Expression],
                       return_type: "t.TypeSpec | None",
                       resolver: "g.Resolver | None") -> e.Expression | None:
     """Inline a function/lambda by binding each parameter to a `let` holding its
@@ -430,7 +430,7 @@ def _inline_let_bound(body: e.Expression,
     (whose let preserves the declared type for match dispatch and coercion), and
     an argument used many times or with side effects all behave the same, with
     no special-casing and no clashes across inline sites."""
-    if len(params) != len(args):
+    if len(params) != len(arguments):
         return None
 
     suffix = _fresh_suffix()
@@ -459,14 +459,14 @@ def _inline_let_bound(body: e.Expression,
     if isinstance(renamed, e.BlockExpression):
         body_stmts: list[s.Statement] = list(renamed.statements)
         body_value: e.Expression = renamed.value
-        lr = renamed.line_ref
+        line_ref = renamed.line_ref
     else:
-        body_stmts, body_value, lr = [], renamed, renamed.line_ref
+        body_stmts, body_value, line_ref = [], renamed, renamed.line_ref
 
     # Each parameter becomes a simple let — its uses in the body already carry
     # the renamed name from the pass above.
     prologue: list[s.Statement] = []
-    for p, arg in zip(params, args):
+    for p, arg in zip(params, arguments):
         # The let takes the parameter's declared type — for a generic
         # specialisation that is the concrete (monomorphised) type, whereas the
         # argument's inferred type can still be the pruned generic. Fall back to
@@ -479,9 +479,9 @@ def _inline_let_bound(body: e.Expression,
         prologue.append(s.LetStatement(arg.line_ref, p.name + suffix, None, {}, (), arg, bind_type))
 
     all_stmts = prologue + body_stmts
-    result: e.Expression = e.BlockExpression(lr, all_stmts, body_value) if all_stmts else body_value
+    result: e.Expression = e.BlockExpression(line_ref, all_stmts, body_value) if all_stmts else body_value
     if isinstance(return_type, t.CombinationSpec):
-        return e.ConvertExpression(lr, result, return_type)
+        return e.ConvertExpression(line_ref, result, return_type)
     return result
 
 
@@ -528,7 +528,7 @@ def _flatten_block_values(statements: list[s.Statement]) -> list[s.Statement]:
 
 
 def _beta_reduce_lambda(lambda_expr: e.LambdaExpression,
-                        args: list[e.Expression]) -> e.Expression | None:
+                        arguments: list[e.Expression]) -> e.Expression | None:
     """Inline a lambda application by binding its parameters to lets (see
     `_inline_let_bound`).
 
@@ -538,35 +538,35 @@ def _beta_reduce_lambda(lambda_expr: e.LambdaExpression,
     substitution-duplication concern, so the old cheap-argument restriction is
     gone — only this termination guard remains.)"""
     params = list(lambda_expr.parameters.flatten())
-    if len(params) != len(args):
+    if len(params) != len(arguments):
         return None
     for p in params:
         if isinstance(p.declared_type, (t.CombinationSpec, t.TupleSpec, t.CallableSpec)):
             return None
-    for arg in args:
+    for arg in arguments:
         if not _is_cheap(arg):
             return None
     ret_t = (lambda_expr.return_type.result
              if isinstance(lambda_expr.return_type, t.CallableSpec) else None)
-    return _inline_let_bound(lambda_expr.expression, params, args, ret_t, None)
+    return _inline_let_bound(lambda_expr.expression, params, arguments, ret_t, None)
 
 
 def _expr_inline_function(
         target: s.FunctionStatement,
-        args: list[e.Expression],
+        arguments: list[e.Expression],
         resolver: "g.Resolver | None" = None) -> e.Expression | None:
     """Inline `target` at expression position by binding its parameters to lets
     (see `_inline_let_bound`)."""
     if not isinstance(target.body, e.BlockExpression):
         return None
     return _inline_let_bound(target.body, list(target.parameters.flatten()),
-                             args, target.return_type, resolver)
+                             arguments, target.return_type, resolver)
 
 
-def _binds_lambda(stmt: s.Statement) -> bool:
+def _binds_lambda(statement: s.Statement) -> bool:
     """`let f = <lambda>`: the only binding `_beta_reduce_expressions` acts on."""
-    return (isinstance(stmt, s.LetStatement) and not isinstance(stmt, s.DestructureStatement)
-            and isinstance(stmt.default_value, e.LambdaExpression))
+    return (isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement)
+            and isinstance(statement.default_value, e.LambdaExpression))
 
 
 def _single_use_lambdas(stmts: list[s.Statement]) -> dict[str, e.LambdaExpression]:
@@ -576,10 +576,10 @@ def _single_use_lambdas(stmts: list[s.Statement]) -> dict[str, e.LambdaExpressio
     to itself in every inlined copy, so inlining it never ends (#178). The
     block's lets are not ordered, so neither question is asked of only the
     statements after the binding."""
-    lambdas = {stmt.name: stmt for stmt in stmts if _binds_lambda(stmt)}
-    edges = {name: {other for other in lambdas if _count_name_refs(stmt, other) > 0}
-             for name, stmt in lambdas.items()}
-    return {name: stmt.default_value for name, stmt in lambdas.items()
+    lambdas = {statement.name: statement for statement in stmts if _binds_lambda(statement)}
+    edges = {name: {other for other in lambdas if _count_name_refs(statement, other) > 0}
+             for name, statement in lambdas.items()}
+    return {name: statement.default_value for name, statement in lambdas.items()
             if sum(_count_name_refs(other, name) for other in stmts) == 1
             and not _reaches_self(name, edges)}
 
@@ -588,8 +588,8 @@ def _beta_reduce_expressions(stmts: list[s.Statement],
                              catalog_for_expr_inline: dict[str, s.FunctionStatement],
                              global_resolver: "g.Resolver | None" = None) -> list[s.Statement]:
     """Apply lambda beta-reduction throughout statements. Two cases:
-       (a) `(lambda)(args)` — IIFE.
-       (b) `f(args)` where f is a let-bound lambda used once and not
+       (a) `(lambda)(arguments)` — IIFE.
+       (b) `f(arguments)` where f is a let-bound lambda used once and not
            recursive (`_single_use_lambdas`)."""
     single_use_lambdas = _single_use_lambdas(stmts)
 
@@ -617,26 +617,26 @@ def _beta_reduce_expressions(stmts: list[s.Statement],
         # IIFE
         if isinstance(thing, e.CallExpression) and isinstance(thing.function, e.LambdaExpression):
             if isinstance(thing.parameter, e.TupleExpression):
-                args = [te.value for te in thing.parameter.expressions]
-                reduced = _beta_reduce_lambda(thing.function, args)
+                arguments = [te.value for te in thing.parameter.expressions]
+                reduced = _beta_reduce_lambda(thing.function, arguments)
                 if reduced is not None:
                     return reduced
         # Let-bound single-use lambda
         if isinstance(thing, e.CallExpression) and isinstance(thing.function, e.NamedExpression):
             lam = single_use_lambdas.get(thing.function.name)
             if lam is not None and isinstance(thing.parameter, e.TupleExpression):
-                args = [te.value for te in thing.parameter.expressions]
-                reduced = _beta_reduce_lambda(lam, args)
+                arguments = [te.value for te in thing.parameter.expressions]
+                reduced = _beta_reduce_lambda(lam, arguments)
                 if reduced is not None:
                     return reduced
-        # Catalog function with pure-return body + all-cheap args: substitute
+        # Catalog function with pure-return body + all-cheap arguments: substitute
         # into the return expression directly. This lets the bind operator
         # collapse even when it appears inside a match arm.
         if isinstance(thing, e.CallExpression) and isinstance(thing.function, e.NamedExpression):
             target = catalog_for_expr_inline.get(thing.function.name)
             if target is not None and isinstance(thing.parameter, e.TupleExpression):
-                args = [te.value for te in thing.parameter.expressions]
-                reduced = _expr_inline_function(target, args, _resolver)
+                arguments = [te.value for te in thing.parameter.expressions]
+                reduced = _expr_inline_function(target, arguments, _resolver)
                 if reduced is not None:
                     return reduced
         return rw.UNCHANGED
@@ -735,11 +735,11 @@ def _free_refs(fn: s.FunctionStatement, also_exclude: set[str]) -> set[str]:
     """Names referenced in fn's body that are not fn's own params/lets/funs or also_exclude."""
     own: set[str] = {p.name for p in fn.parameters.flatten()}
     if isinstance(fn.body, e.BlockExpression):
-        for stmt in fn.body.statements:
-            if isinstance(stmt, s.LetStatement) and not isinstance(stmt, s.DestructureStatement):
-                own.add(stmt.name)
-            elif isinstance(stmt, s.FunctionStatement):
-                own.add(stmt.name)
+        for statement in fn.body.statements:
+            if isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement):
+                own.add(statement.name)
+            elif isinstance(statement, s.FunctionStatement):
+                own.add(statement.name)
     exclude = own | also_exclude
     refs: set[str] = set()
     def visit(_r, thing):
@@ -774,8 +774,8 @@ def _rewrite_for_class_method(body: e.Expression, this_target: dict[str, str]) -
     parameter, mirroring lambdas.py's single-method redirect."""
     def visit(_resolver: g.Resolver, thing: Any) -> Any:
         if isinstance(thing, e.NamedExpression) and thing.name in this_target:
-            lr = thing.line_ref
-            return e.DotExpression(lr, e.NamedExpression(lr, "this"), this_target[thing.name])
+            line_ref = thing.line_ref
+            return e.DotExpression(line_ref, e.NamedExpression(line_ref, "this"), this_target[thing.name])
         return thing
     return body.search_and_replace(g.ResolverRoot([]), visit)
 
@@ -820,7 +820,7 @@ def _coalesce_mutual_scc(scc_fns: list[s.FunctionStatement],
     let-bindings that expose each method as a callable named after the
     original nested function."""
     scc_names = {fn.name for fn in scc_fns}
-    lr = scc_fns[0].line_ref
+    line_ref = scc_fns[0].line_ref
 
     # Union captures: every outer var referenced by any SCC member.
     #
@@ -843,7 +843,7 @@ def _coalesce_mutual_scc(scc_fns: list[s.FunctionStatement],
     # every method body of the class being synthesised here. The field is
     # renamed; the constructor argument still READS the outer `this`, so the
     # two names are carried separately from here on.
-    field_names = {n: u.capture_field_name(n, lr) for n in capture_names}
+    field_names = {n: u.capture_field_name(n, line_ref) for n in capture_names}
     capture_sources = sorted(capture_names)
     union_captures = [(field_names[n], outer_var_types[n]) for n in capture_sources]
 
@@ -852,7 +852,7 @@ def _coalesce_mutual_scc(scc_fns: list[s.FunctionStatement],
     # original name (so external callers in fn's body still resolve),
     # while the class method's C symbol won't collide with the local
     # variable for that let-binding.
-    method_renames = {fn.name: f"$mut::{fn.name}@{lr.hash6()}" + spec_suffix
+    method_renames = {fn.name: f"$mut::{fn.name}@{line_ref.hash6()}" + spec_suffix
                       for fn in scc_fns}
     this_target = dict(field_names)
     this_target.update(method_renames)
@@ -866,31 +866,31 @@ def _coalesce_mutual_scc(scc_fns: list[s.FunctionStatement],
                                                       name=method_renames[fn.name],
                                                       body=new_body))
 
-    cls_name = f"$mutual::class@{lr.hash6()}" + spec_suffix
-    cls_params = [s.LetStatement(lr, name, _EMPTY_IMPORTS, {}, (), None, xtype)
+    cls_name = f"$mutual::class@{line_ref.hash6()}" + spec_suffix
+    cls_params = [s.LetStatement(line_ref, name, _EMPTY_IMPORTS, {}, (), None, xtype)
                   for name, xtype in union_captures]
-    cls_param_type = t.TupleSpec(lr, [t.TupleEntrySpec(name, xtype) for name, xtype in union_captures])
-    cls_param = s.DestructureStatement(lr, "_", _EMPTY_IMPORTS, {}, (), None,
+    cls_param_type = t.TupleSpec(line_ref, [t.TupleEntrySpec(name, xtype) for name, xtype in union_captures])
+    cls_param = s.DestructureStatement(line_ref, "_", _EMPTY_IMPORTS, {}, (), None,
                                         cls_param_type, cls_params)
-    attributes = {"final": e.IntegerExpression(lr, 1, 32)}
-    cls = s.ClassStatement(lr, cls_name, _EMPTY_IMPORTS, attributes, (),
+    attributes = {"final": e.IntegerExpression(line_ref, 1, 32)}
+    cls = s.ClassStatement(line_ref, cls_name, _EMPTY_IMPORTS, attributes, (),
                            cls_param, list(rewritten_methods), [], False, set(), [])
 
     # One shared instance, then one let-binding per method.  Sharing keeps
     # the closure object identity stable across cross-method calls; cheaper
     # too — single allocation.
-    shared_name = f"$mutual::shared@{lr.hash6()}" + spec_suffix
-    capture_args = [e.TupleEntryExpression.invented(field_names[src], e.NamedExpression(lr, src))
+    shared_name = f"$mutual::shared@{line_ref.hash6()}" + spec_suffix
+    capture_args = [e.TupleEntryExpression.invented(field_names[src], e.NamedExpression(line_ref, src))
                     for src in capture_sources]
-    cls_type = t.ClassSpec(lr, cls_name)
-    shared_expr = e.NewExpression(lr, cls_type, e.TupleExpression(lr, capture_args))
-    shared_let = s.LetStatement(lr, shared_name, _EMPTY_IMPORTS, {}, (),
+    cls_type = t.ClassSpec(line_ref, cls_name)
+    shared_expr = e.NewExpression(line_ref, cls_type, e.TupleExpression(line_ref, capture_args))
+    shared_let = s.LetStatement(line_ref, shared_name, _EMPTY_IMPORTS, {}, (),
                                  shared_expr, cls_type)
     method_lets: list[s.LetStatement] = [shared_let]
     for fn in scc_fns:
-        method_expr = e.DotExpression(lr, e.NamedExpression(lr, shared_name),
+        method_expr = e.DotExpression(line_ref, e.NamedExpression(line_ref, shared_name),
                                        method_renames[fn.name])
-        method_lets.append(s.LetStatement(lr, fn.name, _EMPTY_IMPORTS, {}, (),
+        method_lets.append(s.LetStatement(line_ref, fn.name, _EMPTY_IMPORTS, {}, (),
                                            method_expr, fn.get_type()))
     return cls, method_lets
 
@@ -951,12 +951,12 @@ def _hoist_from_body(fn: s.FunctionStatement,
     body_stmts = list(fn.body.statements)
     enclosing = enclosing or {}
     outer_params = {p.name for p in fn.parameters.flatten()}
-    outer_lets = {stmt.name for stmt in body_stmts
-                  if isinstance(stmt, s.LetStatement) and not isinstance(stmt, s.DestructureStatement)}
+    outer_lets = {statement.name for statement in body_stmts
+                  if isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement)}
     outer_var_names = outer_params | outer_lets | set(enclosing)
 
-    nested_fns = [stmt for stmt in body_stmts
-                  if isinstance(stmt, s.FunctionStatement) and isinstance(stmt.body, e.BlockExpression)]
+    nested_fns = [statement for statement in body_stmts
+                  if isinstance(statement, s.FunctionStatement) and isinstance(statement.body, e.BlockExpression)]
     sibling_fn_names = {nf.name for nf in nested_fns}
     nested_by_name = {nf.name: nf for nf in nested_fns}
 
@@ -1060,14 +1060,14 @@ def _hoist_from_body(fn: s.FunctionStatement,
         class_hoisted.extend(inner_class)
         return inner
 
-    for stmt in body_stmts:
-        if not (isinstance(stmt, s.FunctionStatement) and isinstance(stmt.body, e.BlockExpression)):
-            new_body.append(stmt)
+    for statement in body_stmts:
+        if not (isinstance(statement, s.FunctionStatement) and isinstance(statement.body, e.BlockExpression)):
+            new_body.append(statement)
             continue
-        if stmt.name not in scc_index:
-            new_body.append(stmt)
+        if statement.name not in scc_index:
+            new_body.append(statement)
             continue
-        idx = scc_index[stmt.name]
+        idx = scc_index[statement.name]
         if idx in processed_scc:
             continue
         processed_scc.add(idx)
@@ -1199,19 +1199,19 @@ def _hoist_nested_fns_to_lambdas(statements: list[s.Statement]) -> list[s.Statem
     """
     result: list[s.Statement] = []
     extra: list[s.Statement] = []
-    for stmt in statements:
-        if isinstance(stmt, s.FunctionStatement) and isinstance(stmt.body, e.BlockExpression):
+    for statement in statements:
+        if isinstance(statement, s.FunctionStatement) and isinstance(statement.body, e.BlockExpression):
             # A free function has no receiver, so nothing can be class-hoisted
             # out of it and the third bucket comes back empty.
-            new_fn, hoisted, _ = _hoist_one_function(stmt, None)
+            new_fn, hoisted, _ = _hoist_one_function(statement, None)
             result.append(new_fn)
             extra.extend(hoisted)
-        elif isinstance(stmt, s.ClassStatement):
-            new_cls, hoisted = _hoist_in_class(stmt)
+        elif isinstance(statement, s.ClassStatement):
+            new_cls, hoisted = _hoist_in_class(statement)
             result.append(new_cls)
             extra.extend(hoisted)
         else:
-            result.append(stmt)
+            result.append(statement)
     if extra:
         extra = _hoist_nested_fns_to_lambdas(extra)
         return result + extra
@@ -1244,13 +1244,13 @@ def inline_ast(statements: list[s.Statement], optimization_level: int = 0) -> li
         changed = False
         global_resolver = g.ResolverRoot(current)
         new_stmts: list[s.Statement] = []
-        for stmt in current:
-            if isinstance(stmt, s.FunctionStatement):
-                new_fn, fn_changed = _rewrite_function(stmt, catalog, global_resolver)
+        for statement in current:
+            if isinstance(statement, s.FunctionStatement):
+                new_fn, fn_changed = _rewrite_function(statement, catalog, global_resolver)
                 new_stmts.append(new_fn)
                 changed = changed or fn_changed
             else:
-                new_stmts.append(stmt)
+                new_stmts.append(statement)
         current = new_stmts
         if not changed:
             break

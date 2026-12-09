@@ -34,12 +34,12 @@ def _spec_name(name: str, type_params: "tuple | None" = None) -> str:
     bare = g.bare_name(name)
     head, sep, tail = bare.partition("$generic$")
     head = head.split("@", 1)[0]
-    args = [a for a in tail.split("_") if a] if sep else []
+    arguments = [a for a in tail.split("_") if a] if sep else []
     if type_params:
-        args = [_type_str(p) for p in type_params]
+        arguments = [_type_str(p) for p in type_params]
     else:
-        args = [_BUILTIN_DISPLAY.get(a, a.split("@", 1)[0]) for a in args]
-    return f"{head}<{', '.join(args)}>" if args else head
+        arguments = [_BUILTIN_DISPLAY.get(a, a.split("@", 1)[0]) for a in arguments]
+    return f"{head}<{', '.join(arguments)}>" if arguments else head
 
 
 def _back_ticked(raw: str) -> str:
@@ -166,13 +166,13 @@ class CallExpression(Expression):
             parameter, retry_glb, phints = parameter.compile(resolver, pinned)
             pglb = pglb + retry_glb
 
-        expr = dataclasses.replace(self, function=function, parameter=parameter)
+        expression = dataclasses.replace(self, function=function, parameter=parameter)
         # This node owns the conversion between itself and its receiver: a call
         # whose settled result type cannot meet the receiver's expected type
         # wraps ITSELF (no-op until both types are ground — needs_conversion is
         # conservative, so a generic template wraps only a by-name tuple binding).
         from pyast.expression.conversion import converted
-        return converted(expr, expected_type, resolver), fglb+pglb, h.merge(fhints, phints)
+        return converted(expression, expected_type, resolver), fglb+pglb, h.merge(fhints, phints)
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         errors = self.__check(resolver, expected_type)

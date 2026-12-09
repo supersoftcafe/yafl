@@ -1112,7 +1112,7 @@ _STUB_THRESHOLD_OPS = 256
 _STUB_ENABLED = True
 
 
-def __augment_layout_with_params(layout: FrameLayout, params) -> FrameLayout:
+def __augment_layout_with_params(layout: FrameLayout, parameters) -> FrameLayout:
     """Stub mode: every parameter needs a state field (the stub stores them,
     the entry case reloads them), not just those live across a suspension."""
     ptr_slots = dict(layout.ptr_slots)
@@ -1122,7 +1122,7 @@ def __augment_layout_with_params(layout: FrameLayout, params) -> FrameLayout:
     decomposed = dict(layout.decomposed)
     placed = (set(ptr_slots) | set(inline_slots) | set(decomposed)
               | {n for n, _ in slot_fields})
-    for name, typ in params.fields:
+    for name, typ in parameters.fields:
         if name in placed:
             continue
         leaves = __ptr_leaves(typ)

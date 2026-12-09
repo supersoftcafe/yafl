@@ -34,41 +34,41 @@ import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-fun compileExpr(x: Expression, r: Resolver, expected: None|TypeSpec): ExprOut
+fun compileExpr(x: Expression, resolver: Resolver, expected: None|TypeSpec): ExprOut
   ret match(x)
     # A literal's ONLY conversion is boxing into a union slot.
-    (i: IntegerExpression) => noGlobals(converted(x, expected, r))
-    (f: FloatExpression) => noGlobals(converted(x, expected, r))
-    (b: BoolExpression) => noGlobals(converted(x, expected, r))
-    (st: StringExpression) => noGlobals(converted(x, expected, r))
-    (rx: RegexExpression) => noGlobals(converted(x, expected, r))
+    (i: IntegerExpression) => noGlobals(converted(x, expected, resolver))
+    (f: FloatExpression) => noGlobals(converted(x, expected, resolver))
+    (b: BoolExpression) => noGlobals(converted(x, expected, resolver))
+    (st: StringExpression) => noGlobals(converted(x, expected, resolver))
+    (rx: RegexExpression) => noGlobals(converted(x, expected, resolver))
     (ng: NothingExpression) => noGlobals(x) # nothing has no type to convert
     # tail_loop lowering only — never present during the fixpoint; Python's
     # compile returns (self, []) for both.
     (lp: LoopExpression) => noGlobals(x)
     (rc: RecurExpression) => noGlobals(x)
     (lz: LazyExpression) => noGlobals(x)
-    (nm: NamedExpression) => compileName(nm, r, expected)
-    (d: DotExpression) => compileDot(d, r, expected)
-    (c: CallExpression) => compileCall(c, r, expected)
-    (tp: TupleExpression) => compileTuple(tp, r, expected)
-    (te: TernaryExpression) => compileTernary(te, r, expected)
-    (bk: BlockExpression) => compileBlock(bk, r, expected)
-    (mt: MatchExpression) => compileMatch(mt, r, expected)
-    (op: BuiltinOpExpression) => compileBuiltinOp(op, r, expected)
-    (ps: PinSetExpression) => compilePinSet(ps, r, expected)
-    (nw: NewExpression) => compileNew(nw, r, expected)
-    (ne: NewEnumExpression) => compileNewEnum(ne, r, expected)
-    (ar: ArrayReadExpression) => compileArrayRead(ar, r, expected)
-    (lm: LambdaExpression) => compileLambda(lm, r, expected)
-    (wx: WithExpression) => compileWith(wx, r, expected)
-    (cv: ConvertExpression) => compileConvert(cv, r, expected)
-    (qq: CoalesceExpression) => compileCoalesce(qq, r, expected)
+    (nm: NamedExpression) => compileName(nm, resolver, expected)
+    (d: DotExpression) => compileDot(d, resolver, expected)
+    (c: CallExpression) => compileCall(c, resolver, expected)
+    (tp: TupleExpression) => compileTuple(tp, resolver, expected)
+    (te: TernaryExpression) => compileTernary(te, resolver, expected)
+    (bk: BlockExpression) => compileBlock(bk, resolver, expected)
+    (mt: MatchExpression) => compileMatch(mt, resolver, expected)
+    (op: BuiltinOpExpression) => compileBuiltinOp(op, resolver, expected)
+    (ps: PinSetExpression) => compilePinSet(ps, resolver, expected)
+    (nw: NewExpression) => compileNew(nw, resolver, expected)
+    (ne: NewEnumExpression) => compileNewEnum(ne, resolver, expected)
+    (ar: ArrayReadExpression) => compileArrayRead(ar, resolver, expected)
+    (lm: LambdaExpression) => compileLambda(lm, resolver, expected)
+    (wx: WithExpression) => compileWith(wx, resolver, expected)
+    (cv: ConvertExpression) => compileConvert(cv, resolver, expected)
+    (qq: CoalesceExpression) => compileCoalesce(qq, resolver, expected)
     # Unreachable: fixupProgram lowers every pipeline. Python raises here.
     (pp: PipeExpression) => noGlobals(x)
     (ip: InterpolatedStringExpression) => noGlobals(x) # unreachable: lowered by fixupProgram
 
-fun checkExpr(x: Expression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+fun checkExpr(x: Expression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
   ret match(x)
     (i: IntegerExpression) => noErrs()
     (f: FloatExpression) => noErrs()
@@ -76,28 +76,29 @@ fun checkExpr(x: Expression, r: Resolver, expected: TypeSpec|None): Set<Diagnost
     (s2: StringExpression) => noErrs()
     (rx: RegexExpression) => oneErr(rx.lineRef, "internal: regex literal was not lowered (lowering/regexes.py)")
     (ng: NothingExpression) => noErrs()
-    (nm: NamedExpression) => checkName(nm, r, expected)
-    (d: DotExpression) => union(checkExpr(d.base, r, None), checkDot(d, r, expected))
-    (c: CallExpression) => checkCall(c, r)
-    (tp: TupleExpression) => checkTupleExpr(tp, r, expected)
-    (te: TernaryExpression) => checkTernary(te, r, expected)
-    (lm: LambdaExpression) => checkLambda(lm, r, expected)
-    (bk: BlockExpression) => checkBlock(bk, r, expected)
-    (mt: MatchExpression) => checkMatch(mt, r, expected)
-    (op: BuiltinOpExpression) => checkBuiltinOp(op, r)
-    (ps: PinSetExpression) => checkPinSet(ps, r)
-    (nw: NewExpression) => checkNew(nw, r)
-    (ne: NewEnumExpression) => fold(ne.fieldArguments, noErrs(), (a2, fa) => union(a2, checkExpr(fa.value, r, None)))
-    (ar: ArrayReadExpression) => union(checkExpr(ar.object, r, None), checkExpr(ar.index, r, None))
-    (wx: WithExpression) => checkWith(wx, r)
-    (cv: ConvertExpression) => checkExpr(cv.inner, r, None)
-    (qq: CoalesceExpression) => union(checkExpr(qq.subject, r, None), checkExpr(qq.fallback, r, expected))
+    (nm: NamedExpression) => checkName(nm, resolver, expected)
+    (d: DotExpression) => union(checkExpr(d.base, resolver, None), checkDot(d, resolver, expected))
+    (c: CallExpression) => checkCall(c, resolver)
+    (tp: TupleExpression) => checkTupleExpr(tp, resolver, expected)
+    (te: TernaryExpression) => checkTernary(te, resolver, expected)
+    (lm: LambdaExpression) => checkLambda(lm, resolver, expected)
+    (bk: BlockExpression) => checkBlock(bk, resolver, expected)
+    (mt: MatchExpression) => checkMatch(mt, resolver, expected)
+    (op: BuiltinOpExpression) => checkBuiltinOp(op, resolver)
+    (ps: PinSetExpression) => checkPinSet(ps, resolver)
+    (nw: NewExpression) => checkNew(nw, resolver)
+    (ne: NewEnumExpression) => fold(ne.fieldArguments, noErrs(),
+        (a2, fa) => union(a2, checkExpr(fa.value, resolver, None)))
+    (ar: ArrayReadExpression) => union(checkExpr(ar.object, resolver, None), checkExpr(ar.index, resolver, None))
+    (wx: WithExpression) => checkWith(wx, resolver)
+    (cv: ConvertExpression) => checkExpr(cv.inner, resolver, None)
+    (qq: CoalesceExpression) => union(checkExpr(qq.subject, resolver, None), checkExpr(qq.fallback, resolver, expected))
     (pp: PipeExpression) => noErrs() # unreachable: lowered by fixupProgram
     (ip: InterpolatedStringExpression) => noErrs() # unreachable: lowered by fixupProgram
     # tail_loop lowering only — never present at check time; mirrored from
     # loop.py's check methods for completeness.
-    (lp: LoopExpression) => checkExpr(lp.body, r, expected)
-    (rc: RecurExpression) => checkRecur(rc, r)
+    (lp: LoopExpression) => checkExpr(lp.body, resolver, expected)
+    (rc: RecurExpression) => checkRecur(rc, resolver)
     (lz: LazyExpression) => noErrs()
 
 fun exprType(x: Expression, r: Resolver): TypeSpec|None
@@ -136,7 +137,7 @@ fun exprType(x: Expression, r: Resolver): TypeSpec|None
     (pp: PipeExpression) => None # unreachable: lowered by fixupProgram
     (ip: InterpolatedStringExpression) => None # unreachable: lowered by fixupProgram
 
-fun genExpr(x: Expression, r: Resolver): GBundle
+fun genExpr(x: Expression, resolver: Resolver): GBundle
   ret match(x)
     (i: IntegerExpression) => bundleValue(RpInteger(i.value, i.precision))
     (f: FloatExpression) => bundleValue(RpFloat(genFloatValue(f.value), f.precision == 0 ? 64 : f.precision))
@@ -145,21 +146,21 @@ fun genExpr(x: Expression, r: Resolver): GBundle
     (rx: RegexExpression) => emptyBundle() # unreachable: regex literals are interned away
     # before generate (lowering/regexes.py)
     (n: NothingExpression) => emptyBundle()
-    (nm: NamedExpression) => genName(nm, r)
-    (d: DotExpression) => genDot(d, r)
-    (c: CallExpression) => genCall(c, r)
-    (tp: TupleExpression) => genTuple(tp, r)
-    (te: TernaryExpression) => genTernary(te, r, None)
-    (ps: PinSetExpression) => genPinSet(ps, r)
+    (nm: NamedExpression) => genName(nm, resolver)
+    (d: DotExpression) => genDot(d, resolver)
+    (c: CallExpression) => genCall(c, resolver)
+    (tp: TupleExpression) => genTuple(tp, resolver)
+    (te: TernaryExpression) => genTernary(te, resolver, None)
+    (ps: PinSetExpression) => genPinSet(ps, resolver)
     (lm: LambdaExpression) => emptyBundle() # unreachable: lambdas are lowered away before generate
-    (bk: BlockExpression) => genBlockTo(bk, r, None)
-    (mt: MatchExpression) => genMatch(mt, r, None)
-    (op: BuiltinOpExpression) => genBuiltinOp(op, r)
+    (bk: BlockExpression) => genBlockTo(bk, resolver, None)
+    (mt: MatchExpression) => genMatch(mt, resolver, None)
+    (op: BuiltinOpExpression) => genBuiltinOp(op, resolver)
     (wx: WithExpression) => emptyBundle() # unreachable: withExpand runs during compile
-    (ne: NewEnumExpression) => genNewEnum(ne, r, false)
-    (nw: NewExpression) => genNew(nw, r, false)
-    (ar: ArrayReadExpression) => genArrayRead(ar, r)
-    (cv: ConvertExpression) => genConvert(cv, r)
+    (ne: NewEnumExpression) => genNewEnum(ne, resolver, false)
+    (nw: NewExpression) => genNew(nw, resolver, false)
+    (ar: ArrayReadExpression) => genArrayRead(ar, resolver)
+    (cv: ConvertExpression) => genConvert(cv, resolver)
     # CoalesceExpression dissolves into a match during compile, once the subject's
     # type is ground. Reaching codegen means it never did — a compile bug, not
     # a shape to emit. Python raises here; the port has no exception, so it
@@ -168,17 +169,17 @@ fun genExpr(x: Expression, r: Resolver): GBundle
     (qq: CoalesceExpression) => emptyBundle()
     (pp: PipeExpression) => emptyBundle() # unreachable: lowered by fixupProgram
     (ip: InterpolatedStringExpression) => emptyBundle() # unreachable: lowered by fixupProgram
-    (lp: LoopExpression) => genLoop(lp, r, None)
-    (rc: RecurExpression) => genRecur(rc, r)
-    (lz: LazyExpression) => genLazy(lz, r)
+    (lp: LoopExpression) => genLoop(lp, resolver, None)
+    (rc: RecurExpression) => genRecur(rc, resolver)
+    (lz: LazyExpression) => genLazy(lz, resolver)
 
 # The kinds that thread `expected` down; any other generates as it is.
-fun genExprTo(x: Expression, r: Resolver, expected: TypeSpec|None): GBundle
+fun genExprTo(x: Expression, resolver: Resolver, expected: TypeSpec|None): GBundle
   ret match(x)
-    (bk: BlockExpression) => genBlockTo(bk, r, expected)
-    (te: TernaryExpression) => genTernary(te, r, expected)
-    (mt: MatchExpression) => genMatch(mt, r, expected)
-    (lp: LoopExpression) => genLoop(lp, r, expected)
+    (bk: BlockExpression) => genBlockTo(bk, resolver, expected)
+    (te: TernaryExpression) => genTernary(te, resolver, expected)
+    (mt: MatchExpression) => genMatch(mt, resolver, expected)
+    (lp: LoopExpression) => genLoop(lp, resolver, expected)
     # Generate never converts: compile has already inserted a ConvertExpression
     # wherever the value is not what is expected.
-    (o: Expression) => genExpr(o, r)
+    (o: Expression) => genExpr(o, resolver)

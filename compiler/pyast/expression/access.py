@@ -26,9 +26,9 @@ from pyast.expression.literal import StringExpression
 from pyast.expression.tuple_expr import TupleExpression
 
 
-def _foreign_symbol(stmt: s.FunctionStatement) -> str | None:
+def _foreign_symbol(statement: s.FunctionStatement) -> str | None:
     """Return the C symbol name if stmt has [foreign("symbol")], else None."""
-    foreign_attr = stmt.attributes.get("foreign")
+    foreign_attr = statement.attributes.get("foreign")
     if (isinstance(foreign_attr, TupleExpression)
             and len(foreign_attr.expressions) == 1
             and isinstance(foreign_attr.expressions[0].value, StringExpression)):
@@ -37,15 +37,15 @@ def _foreign_symbol(stmt: s.FunctionStatement) -> str | None:
 
 
 
-def _is_impure(stmt: s.FunctionStatement) -> bool:
+def _is_impure(statement: s.FunctionStatement) -> bool:
     """Return True if stmt has the [impure] attribute."""
-    return "impure" in stmt.attributes
+    return "impure" in statement.attributes
 
 
 
-def _is_sync(stmt: s.FunctionStatement) -> bool:
+def _is_sync(statement: s.FunctionStatement) -> bool:
     """Return True if stmt has the [sync] attribute."""
-    return "sync" in stmt.attributes
+    return "sync" in statement.attributes
 
 
 def _enum_members(resolver: g.Resolver, espec: "t.EnumSpec"):
@@ -317,12 +317,12 @@ class DotExpression(Expression):
                     if match_field not in (None, _AMBIGUOUS_ENUM_FIELD):
                         name = match_field[0]
 
-        expr = dataclasses.replace(self, base=base, name=name)
+        expression = dataclasses.replace(self, base=base, name=name)
         # A field read owns its conversion to the receiver (an `A`-typed field
         # into an `A|None` slot). A method load (CallableSpec expected) never
         # converts.
         from pyast.expression.conversion import converted
-        return converted(expr, expected_type, resolver), new_statements, hints
+        return converted(expression, expected_type, resolver), new_statements, hints
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         return self.base.check(resolver, None) + self.__field_errors(resolver, expected_type)
@@ -606,7 +606,7 @@ class NamedExpression(Expression):
             data.statement, self.type_params, expected_type, resolver)
 
         type_params, new_statements = u.flatten_lists(x.compile(resolver) for x in type_params_to_compile)
-        expr = dataclasses.replace(self, name=new_name, type_params=tuple(type_params), resolved_trait_scope=trait_scope,
+        expression = dataclasses.replace(self, name=new_name, type_params=tuple(type_params), resolved_trait_scope=trait_scope,
                                    written=written)
         # A committed load owns its conversion to the receiver (an `A`-typed
         # binding into an `A|None` slot). Ground types only, so the expected-
@@ -616,7 +616,7 @@ class NamedExpression(Expression):
         if uncertain:
             hints = h.merge(hints, h.unsettled())
         from pyast.expression.conversion import converted
-        return converted(expr, expected_type, resolver), new_statements, hints
+        return converted(expression, expected_type, resolver), new_statements, hints
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         tp_errors = [te for tp in self.type_params for te in tp.check(resolver)]

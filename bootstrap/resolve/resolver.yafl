@@ -148,8 +148,8 @@ fun soleItem(findings: Findings): Found|None
 
 # The enum declaration `root` names, or None when it does not name exactly one
 # enum.
-fun findEnum(r: Resolver, root: String): EnumStatement|None
-  ret match(soleItem(findType(r, root)))
+fun findEnum(resolver: Resolver, root: String): EnumStatement|None
+  ret match(soleItem(findType(resolver, root)))
     (:Found(statement = enumeration: EnumStatement)) => enumeration
     () => None
 
@@ -158,8 +158,8 @@ fun stmtName(statement: Statement): String
     (named: NamedStatement) => named.name
     () => ""
 
-fun hasAttr(attrs: List<Attribute>, name: String): Bool
-  ret any(attrs, (attr) => attr.name == name)
+fun hasAttr(attributes: List<Attribute>, name: String): Bool
+  ret any(attributes, (attr) => attr.name == name)
 
 
 # ── the statement index ─────────────────────────────────────────────────────
@@ -421,13 +421,13 @@ enum Resolver
     # versa) so this file need not carry two near-identical cases.
     enum RGen(rgFrame: GenFrame)
 
-fun findData(r: Resolver, query: String): Findings
+fun findData(resolver: Resolver, query: String): Findings
   # The class's own members and `this` shadow the enclosing scope.
   fun classBody(scope: RClassBody): Findings
     let own = concat(classFindData(scope.rcbClass, scope.rlParent, query), thisFound(scope.rcbClass, query))
     ret isEmpty(own) ? findData(scope.rlParent, query) : Findings(own, true)
 
-  ret match(r)
+  ret match(resolver)
     (root: RRoot) => _rootFindings(root, query, false)
     # Lexical SHADOWING (ResolverData): a name bound at this scope hides the same
     # name in every enclosing scope; the parent is consulted only on a miss.
@@ -473,8 +473,8 @@ fun rootResolver(statements: List<Statement>, base: RRoot|None): RRoot
   ret RRoot((root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
       fold(statements, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(indexed, base), base)
 
-fun findType(r: Resolver, query: String): Findings
-  ret match(r)
+fun findType(resolver: Resolver, query: String): Findings
+  ret match(resolver)
     (root: RRoot) => _rootFindings(root, query, true)
     (types: RTypes) => addFindings(_matchingFound(types.rtNames, query), findType(types.rlParent, query))
     (scope: RScopes) => _scopedFindings(scope, query, true)
@@ -509,14 +509,14 @@ fun _scopedFindings(scope: RScopes, query: String, wantType: Bool): Findings
 # The private candidates for a WRITTEN name that the viewer cannot see: what
 # findType and findData left out. Only a diagnostic reads these, to say why a
 # name did not resolve.
-fun findHiddenData(r: Resolver, query: String): List<Found>
-  ret _hiddenFindings(r, query, false)
+fun findHiddenData(resolver: Resolver, query: String): List<Found>
+  ret _hiddenFindings(resolver, query, false)
 
-fun findHiddenType(r: Resolver, query: String): List<Found>
-  ret _hiddenFindings(r, query, true)
+fun findHiddenType(resolver: Resolver, query: String): List<Found>
+  ret _hiddenFindings(resolver, query, true)
 
-fun [tail] _hiddenFindings(r: Resolver, query: String, wantType: Bool): List<Found>
-  ret match(r)
+fun [tail] _hiddenFindings(resolver: Resolver, query: String, wantType: Bool): List<Found>
+  ret match(resolver)
     (:RRoot) => List()
     (scope: RScopes) => contains(query, "@") ? List()
         : filter(_allScopedFindings(scope, query, wantType).items, (found) => !_scopeSees(scope, found))
@@ -524,14 +524,14 @@ fun [tail] _hiddenFindings(r: Resolver, query: String, wantType: Bool): List<Fou
 
 # The namespace whose code is being resolved; "" where no statement's scope is
 # in force.
-fun [tail] viewerNamespace(r: Resolver): String
-  ret match(r)
+fun [tail] viewerNamespace(resolver: Resolver): String
+  ret match(resolver)
     (:RRoot) => ""
     (scope: RScopes) => scope.rsViewer
     (layer: RLayer) => viewerNamespace(layer.rlParent)
 
-fun [tail] _bareScoped(r: Resolver, bare: String, wantType: Bool, namespaces: List<String>): Findings
-  ret match(r)
+fun [tail] _bareScoped(resolver: Resolver, bare: String, wantType: Bool, namespaces: List<String>): Findings
+  ret match(resolver)
     (root: RRoot) => _bareAtRoot(root, bare, wantType, namespaces)
     (layer: RLayer) => _bareScoped(layer.rlParent, bare, wantType, namespaces)
 
@@ -566,8 +566,8 @@ fun _rootFindings(root: RRoot, query: String, wantType: Bool): Findings
 
 # The per-pass member index, when the root carries one; a miss (a direct RRoot
 # builder, or a class name the canonical key does not cover) derives per query.
-fun [tail] memberIdxHook(r: Resolver, className: String): MemberIdx|None
-  ret match(r)
+fun [tail] memberIdxHook(resolver: Resolver, className: String): MemberIdx|None
+  ret match(resolver)
     (root: RRoot) => match(get(root.rrStmts.stMembers, className))
       (index: MemberIdx) => index
       () => match(root.rrBase)
@@ -577,15 +577,15 @@ fun [tail] memberIdxHook(r: Resolver, className: String): MemberIdx|None
 
 # get_trait_instances: pre-lowering first-class instances (constraint discharge
 # and droppability read these before lower_instances runs).
-fun [tail] traitInstanceStmts(r: Resolver): List<Statement>
-  ret match(r)
+fun [tail] traitInstanceStmts(resolver: Resolver): List<Statement>
+  ret match(resolver)
     (root: RRoot) => _inEveryLayer(root, (statements) => statements.stInstances)
     (layer: RLayer) => traitInstanceStmts(layer.rlParent)
 
 # get_traits: every `[trait]` let in the statement set (precomputed by the
 # index), with no scope filter, exactly like Python's root.
-fun [tail] traitLets(r: Resolver): List<Statement>
-  ret match(r)
+fun [tail] traitLets(resolver: Resolver): List<Statement>
+  ret match(resolver)
     (root: RRoot) => _inEveryLayer(root, (statements) => statements.stTraits)
     (layer: RLayer) => traitLets(layer.rlParent)
 
@@ -609,8 +609,8 @@ fun [tail] isComplexRoot(r: Resolver, name: String): Bool
 
 # DERIVED equality: walk to the root resolver and ask its per-pass analysis.
 # Mirror of Python Resolver.derives_equality.
-fun [tail] derivesEquality(r: Resolver, name: String): Bool
-  ret match(r)
+fun [tail] derivesEquality(resolver: Resolver, name: String): Bool
+  ret match(resolver)
     (root: RRoot) => root.rrDerivesEq(name)
     (layer: RLayer) => derivesEquality(layer.rlParent, name)
 
@@ -622,8 +622,8 @@ fun boxedLeafKey(root: String, leaf: String): String
 # DERIVED per-leaf boxing decision (the enum-encoding principle): walk to the
 # root resolver and ask its threshold analysis. Mirror of Python
 # Resolver.is_boxed_leaf; None (non-generate roots) boxes nothing.
-fun [tail] isBoxedLeaf(r: Resolver, name: String, leaf: String): Bool
-  ret match(r)
+fun [tail] isBoxedLeaf(resolver: Resolver, name: String, leaf: String): Bool
+  ret match(resolver)
     (root: RRoot) => match(root.rrBoxedLeaves)
       (boxed: Set<String>) => contains(boxed, boxedLeafKey(name, leaf))
       () => false
@@ -632,10 +632,10 @@ fun [tail] isBoxedLeaf(r: Resolver, name: String, leaf: String): Bool
 # get_ambient_patterns: the PRECOMPUTED ambient entries (stAmbient),
 # scope-filtered per query site; the walk only collects the in-scope
 # namespaces.
-fun ambientEntries(r: Resolver): AmbEntries
-  ret _ambientIn(r, List())
+fun ambientEntries(resolver: Resolver): AmbEntries
+  ret _ambientIn(resolver, List())
 
-fun [tail] _ambientIn(r: Resolver, namespaces: List<String>): AmbEntries
+fun [tail] _ambientIn(resolver: Resolver, namespaces: List<String>): AmbEntries
   fun visible(root: RRoot): AmbEntries
     let entries = fold(root.rrStmts.stAmbient, List<TraitEntry>(),
         (acc, entry) =>
@@ -643,7 +643,7 @@ fun [tail] _ambientIn(r: Resolver, namespaces: List<String>): AmbEntries
             : acc)
     ret AmbEntries(entries, root.rrStmts.stAmbientBlocked)
 
-  ret match(r)
+  ret match(resolver)
     (root: RRoot) => isEmpty(namespaces) ? AmbEntries(List(), false) : visible(root)
     (scope: RScopes) => _ambientIn(scope.rlParent, _mergeNames(namespaces, scope.rsNames))
     (layer: RLayer) => _ambientIn(layer.rlParent, namespaces)
@@ -651,14 +651,14 @@ fun [tail] _ambientIn(r: Resolver, namespaces: List<String>): AmbEntries
 # The per-pass derived-enum-fields table, carried on RRoot (rootResolver
 # supplies it). A root built without one answers None and readers derive per
 # query; a table MISS is a pruned root, whose fields are empty either way.
-fun [tail] enumFieldsHook(r: Resolver, name: String): List<EnumFieldSpec>|None
+fun [tail] enumFieldsHook(resolver: Resolver, name: String): List<EnumFieldSpec>|None
   # A miss in this layer's table is the base's enum, or a pruned root.
   fun below(base: RRoot|None): List<EnumFieldSpec>
     ret match(base)
       (root: RRoot) => enumFieldsHook(root, name) ?? List()
       () => List()
 
-  ret match(r)
+  ret match(resolver)
     (root: RRoot) => match(root.rrEnumFields)
       (fields: Dict<String, List<EnumFieldSpec>>) => get(fields, name) ?? below(root.rrBase)
       () => None
@@ -666,8 +666,8 @@ fun [tail] enumFieldsHook(r: Resolver, name: String): List<EnumFieldSpec>|None
 
 # get_where_clauses: the `where` constraints in scope, every enclosing
 # declaration's: what a use inside it may assume holds.
-fun whereClauses(r: Resolver): List<TypeSpec>
-  ret match(r)
+fun whereClauses(resolver: Resolver): List<TypeSpec>
+  ret match(resolver)
     (:RRoot) => List<TypeSpec>()
     (types: RTypes) => concat(types.rtWheres, whereClauses(types.rlParent))
     (layer: RLayer) => whereClauses(layer.rlParent)
@@ -776,8 +776,8 @@ fun _baseMerged(base: RRoot|None, className: String): MergedOut|None
     () => None
 
 # The per-pass merged table, when the root carries one.
-fun [tail] mergedHook(r: Resolver, className: String): MergedOut|None
-  ret match(r)
+fun [tail] mergedHook(resolver: Resolver, className: String): MergedOut|None
+  ret match(resolver)
     (root: RRoot) => match(root.rrMerged)
       (tables: Dict<String, MergedOut>) => get(tables, className) ?? _baseMerged(root.rrBase, className)
       () => None

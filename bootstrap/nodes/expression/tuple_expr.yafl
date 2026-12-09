@@ -15,16 +15,16 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
-fun checkTupleExpr(tp: TupleExpression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  let values = fold(tp.expressions, noErrs(), (errs, en) => union(errs, checkExpr(en.value, r, None)))
+fun checkTupleExpr(tp: TupleExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+  let values = fold(tp.expressions, noErrs(), (errors, en) => union(errors, checkExpr(en.value, resolver, None)))
 
   # A spread surviving to check never resolved to a tuple: compile expands `*x`
   # only once x's tuple arity is known.
   fun badSpread(en: TupleEntryExpression): Bool
-    ret en.spread && !isTupleSpec(exprType(en.value, r))
+    ret en.spread && !isTupleSpec(exprType(en.value, resolver))
   let spreads = filter(tp.expressions, badSpread)
       |> (bad) => map(bad, (en) => Diagnostic(tp.lineRef, "can only spread a tuple value: `*x` needs x to be a tuple"))
-      |> (errs) => Set(errs)
+      |> (errors) => Set(errors)
 
   # A WRITTEN entry name is a binding request against THIS receiver: a name that
   # matches none of its fields is a mistake, not a coincidence.
@@ -33,7 +33,7 @@ fun checkTupleExpr(tp: TupleExpression, r: Resolver, expected: TypeSpec|None): S
       ret en.name != "" && !any(st.entries, (se) => se.name != "" && bareOfUnique(se.name) == en.name)
     ret filter(tp.expressions, unknown)
         |> (bad) => map(bad, (en) => Diagnostic(tp.lineRef, $"the target tuple has no field named '{en.name}'"))
-        |> (errs) => Set(errs)
+        |> (errors) => Set(errors)
 
   let names = match(expected)
     (st: TupleSpec) => unknownNames(st)
@@ -42,11 +42,11 @@ fun checkTupleExpr(tp: TupleExpression, r: Resolver, expected: TypeSpec|None): S
 
 # A spread contributes its value's fields, unnamed; until that value is known
 # to be a tuple the whole type is unknown (TupleExpression.get_type).
-fun typeOfTuple(tp: TupleExpression, r: Resolver): TypeSpec|None
+fun typeOfTuple(tp: TupleExpression, resolver: Resolver): TypeSpec|None
   fun extended(entries: List<TupleEntrySpec>, e: TupleEntryExpression): List<TupleEntrySpec>|None
     if !e.spread
-      ret append(entries, TupleEntrySpec(e.name, exprType(e.value, r), None))
-    ret match(exprType(e.value, r))
+      ret append(entries, TupleEntrySpec(e.name, exprType(e.value, resolver), None))
+    ret match(exprType(e.value, resolver))
       (st: TupleSpec) => concat(entries, map(st.entries, (en) => with en(name = "", default = None)))
       () => None
 
@@ -63,7 +63,7 @@ fun typeOfTuple(tp: TupleExpression, r: Resolver): TypeSpec|None
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genTuple(tp: TupleExpression, r: Resolver): GBundle
+fun genTuple(tp: TupleExpression, resolver: Resolver): GBundle
   fun [tail] optLevel(scope: Resolver): Int
     ret match(scope)
       (root: RRoot) => root.rrOptLevel
@@ -71,7 +71,7 @@ fun genTuple(tp: TupleExpression, r: Resolver): GBundle
 
   # The count rides the walk: the shuffle's index sequence needs it as data.
   let entries = fold(tp.expressions, (n = 0, bundles = List<GBundle>()),
-      (st, en) => genExpr(en.value, r)
+      (st, en) => genExpr(en.value, resolver)
           |> (b) => withPrefix(b, $"e{st.n}")
           |> (b) => (n = st.n + 1, bundles = append(st.bundles, b)))
   # NewStruct field-name → result mapping is pinned to DECLARED positions, so
@@ -81,7 +81,7 @@ fun genTuple(tp: TupleExpression, r: Resolver): GBundle
   # At -O0, randomise the order in which children's side-effects fire so that
   # code accidentally relying on left-to-right tuple evaluation surfaces.
   let line = tp.lineRef
-  let ordered = optLevel(r) == 0 && sizeAtLeast(entries.bundles, 2)
+  let ordered = optLevel(resolver) == 0 && sizeAtLeast(entries.bundles, 2)
       ? _locationShuffle(entries.bundles, entries.n, $"{line.filename}:{line.line}:{line.offset}")
       : entries.bundles
   ret bundleJoin(bundleJoinAll(ordered), bundleValue(RpNewStruct(named)))

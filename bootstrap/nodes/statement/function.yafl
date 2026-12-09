@@ -72,8 +72,9 @@ fun compileFun(function: FunctionStatement, outer: Resolver): StmtOut
       hintsWithout(hints, letNames(flattenParams(function.parameters)),
           Set(map(function.typeParameters, (gen) => gen.name))))
 
-fun _bodyScope(function: FunctionStatement, r: Resolver): Resolver
-  ret localScope(paramLets(function.parameters), function.isNested ? r : traitScope(function.traitParameters, r))
+fun _bodyScope(function: FunctionStatement, resolver: Resolver): Resolver
+  ret localScope(paramLets(function.parameters),
+      function.isNested ? resolver : traitScope(function.traitParameters, resolver))
 
 fun _hasDeclaredResult(function: FunctionStatement): Bool
   ret function.returnType is TypeSpec && !function.returnInferred
@@ -87,8 +88,8 @@ fun checkFun(function: FunctionStatement, outer: Resolver): Set<Diagnostic>
       (present: Expression) => checkExpr(present, bodyScope, function.returnType)
       () => noErrs()
 
-  fun parameterDefaults(errs: Set<Diagnostic>): Set<Diagnostic>
-    ret fold(flattenParams(function.parameters), errs, (acc, param) => match(param)
+  fun parameterDefaults(errors: Set<Diagnostic>): Set<Diagnostic>
+    ret fold(flattenParams(function.parameters), errors, (acc, param) => match(param)
       (binding: LetStatement) => union(acc, defaultValueErrors(binding.defaultValue, r, binding.lineRef, "parameter"))
       () => acc)
 
@@ -109,17 +110,17 @@ fun checkFun(function: FunctionStatement, outer: Resolver): Set<Diagnostic>
         || name == "test"
 
   ret checkSpecOpt(function.returnType, r)
-      |> (errs) => union(errs, checkStmtKind(function.parameters, r, None))
-      |> (errs) => union(errs, body())
-      |> (errs) => checkSpecs(function.traitParameters, r, errs)
-      |> (errs) => union(errs, _attributeErrors(function))
-      |> (errs) => parameterDefaults(errs)
-      |> (errs) => union(errs, _missingResultErrors(function, bodyScope))
+      |> (errors) => union(errors, checkStmtKind(function.parameters, r, None))
+      |> (errors) => union(errors, body())
+      |> (errors) => checkSpecs(function.traitParameters, r, errors)
+      |> (errors) => union(errors, _attributeErrors(function))
+      |> (errors) => parameterDefaults(errors)
+      |> (errors) => union(errors, _missingResultErrors(function, bodyScope))
       # A top-level function's are reported before the check phase.
-      |> (errs) => (function.isGlobal ? errs : funUntypedErrors(function, bodyScope, errs))
-      |> (errs) => union(errs, attrErrs(function.attributes, known, function.lineRef, "a function"))
-      |> (errs) => union(errs, parameterAttrErrs(function.parameters))
-      |> (errs) => union(errs, _unusedParameterWarnings(function))
+      |> (errors) => (function.isGlobal ? errors : funUntypedErrors(function, bodyScope, errors))
+      |> (errors) => union(errors, attrErrs(function.attributes, known, function.lineRef, "a function"))
+      |> (errors) => union(errors, parameterAttrErrs(function.parameters))
+      |> (errors) => union(errors, _unusedParameterWarnings(function))
 
 # A declared result must actually be produced: a body that type-checks to no
 # value (no `ret` reaches the function block and no trailing value) would
@@ -154,15 +155,15 @@ fun _attributeErrors(function: FunctionStatement): Set<Diagnostic>
     ret funInlineMode(function) is None ? oneErr(function.lineRef, "[inline] takes `always` or `never`") : noErrs()
 
   ret _foreignErrors(function)
-      |> (errs) => union(errs, _argumentErrors(function, "impure", "[impure] takes no arguments"))
-      |> (errs) => union(errs, _argumentErrors(function, "sync", "[sync] takes no arguments"))
-      |> (errs) => union(errs, _tailErrors(function))
-      |> (errs) => union(errs, inline())
-      |> (errs) => union(errs, _futureErrors(function))
-      |> (errs) => _linearParameterErrors(function, errs)
-      |> (errs) => union(errs, _argumentErrors(function, "terminal", "[terminal] takes no arguments"))
-      |> (errs) => union(errs, _testErrors(function))
-      |> (errs) => union(errs, _innerFunctionErrors(function))
+      |> (errors) => union(errors, _argumentErrors(function, "impure", "[impure] takes no arguments"))
+      |> (errors) => union(errors, _argumentErrors(function, "sync", "[sync] takes no arguments"))
+      |> (errors) => union(errors, _tailErrors(function))
+      |> (errors) => union(errors, inline())
+      |> (errors) => union(errors, _futureErrors(function))
+      |> (errors) => _linearParameterErrors(function, errors)
+      |> (errors) => union(errors, _argumentErrors(function, "terminal", "[terminal] takes no arguments"))
+      |> (errors) => union(errors, _testErrors(function))
+      |> (errors) => union(errors, _innerFunctionErrors(function))
 
 fun _foreignErrors(function: FunctionStatement): Set<Diagnostic>
   fun oneString(value: Expression|None): Bool
@@ -192,8 +193,8 @@ fun _testErrors(function: FunctionStatement): Set<Diagnostic>
               + "[test(\"description\", stdout = \"expected output\")]")
   ret (function.body is Expression ? argument
       : union(argument, oneErr(function.lineRef, "[test] cannot be applied to a foreign function")))
-      |> (errs) => isEmpty(flattenParams(function.parameters)) ? errs
-          : union(errs, oneErr(function.lineRef, "[test] functions take no parameters"))
+      |> (errors) => isEmpty(flattenParams(function.parameters)) ? errors
+          : union(errors, oneErr(function.lineRef, "[test] functions take no parameters"))
 
 fun _tailErrors(function: FunctionStatement): Set<Diagnostic>
   if !hasAttr(function.attributes, "tail")
@@ -204,8 +205,8 @@ fun _tailErrors(function: FunctionStatement): Set<Diagnostic>
 
 # [linear] on a parameter: a promise to call it exactly once (checked by
 # linearity), meaningful only for a function.
-fun _linearParameterErrors(function: FunctionStatement, errs: Set<Diagnostic>): Set<Diagnostic>
-  ret fold(flattenParams(function.parameters), errs, (acc, param) => match(param)
+fun _linearParameterErrors(function: FunctionStatement, errors: Set<Diagnostic>): Set<Diagnostic>
+  ret fold(flattenParams(function.parameters), errors, (acc, param) => match(param)
     (binding: LetStatement) if hasAttr(binding.attributes, "linear") && !(binding.declaredType is CallableSpec) =>
         union(acc, oneErr(binding.lineRef, "[linear] applies only to a function-typed parameter"))
     () => acc)
@@ -219,10 +220,10 @@ fun _futureErrors(function: FunctionStatement): Set<Diagnostic>
   let argument = _argumentErrors(function, "future", "[future] takes no arguments")
   ret (function.body is Expression ? argument
       : union(argument, oneErr(function.lineRef, "[future] cannot be applied to a foreign function")))
-      |> (errs) => hasAttr(function.attributes, "sync")
-          ? union(errs,
+      |> (errors) => hasAttr(function.attributes, "sync")
+          ? union(errors,
               oneErr(function.lineRef, "[future] and [sync] contradict: a [future] function answers with a task"))
-          : errs
+          : errors
 
 # An inner function declares neither a `where` nor type parameters: it has no
 # scope of its own but inherits its owner's, so a `where` here would silently do
@@ -252,11 +253,11 @@ fun _unusedParameterWarnings(function: FunctionStatement): Set<Diagnostic>
           || hasAttr(binding.attributes, "terminal")
           || contains(referenced, binding.name)
 
-    ret fold(flattenParams(function.parameters), noErrs(), (errs, param) => match(param)
-      (binding: LetStatement) if !used(binding) => add(errs,
+    ret fold(flattenParams(function.parameters), noErrs(), (errors, param) => match(param)
+      (binding: LetStatement) if !used(binding) => add(errors,
           Diagnostic(binding.lineRef, $"parameter '{bareOfUnique(binding.name)}' is never used", true,
               "unused-parameter"))
-      () => errs)
+      () => errors)
 
   ret match(function.body)
     (body: Expression) => unused(body)
