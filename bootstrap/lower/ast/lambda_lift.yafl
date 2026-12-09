@@ -35,7 +35,7 @@ fun liftCapturedCalls(statements: List<Statement>): List<Statement>
     ret match(statement)
       (function: FunctionStatement) => _liftInFunction(function)
       (declaration: ClassStatement) if classDeclaresNestedFns(declaration) =>
-          with declaration(cMembers = map(declaration.cMembers, member))
+          with declaration(statements = map(declaration.statements, member))
       () => statement
 
   ret map(statements, lifted)
@@ -52,9 +52,9 @@ fun _liftInFunction(function: FunctionStatement): Statement
       (nested: FunctionStatement) => _liftInFunction(nested)
       () => statement
 
-  ret match(function.fBody)
-    (body: BlockExpression) => map(body.blockStmts, deeper)
-        |> (statements) => _lifted(with function(fBody = with body(blockStmts = statements)), statements)
+  ret match(function.body)
+    (body: BlockExpression) => map(body.statements, deeper)
+        |> (statements) => _lifted(with function(body = with body(statements = statements)), statements)
     () => function
 
 # The (total name references, references in call position) of each sibling.
@@ -68,18 +68,17 @@ fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
 
   fun parameter(acc: Dict<String, LetStatement>, binding: Statement): Dict<String, LetStatement>
     ret match(binding)
-      (variable: LetStatement) => put(acc, variable.lName, variable)
+      (variable: LetStatement) => put(acc, variable.name, variable)
       () => acc
 
   let nested = fold(body, List<FunctionStatement>(), helper)
-  let names = map(nested, (helper) => helper.fName)
+  let names = map(nested, (helper) => helper.name)
   let siblings = Set(names)
-  let parameters = fold(flattenParams(function.fParams), Dict<String, LetStatement>(), parameter)
+  let parameters = fold(flattenParams(function.parameters), Dict<String, LetStatement>(), parameter)
   let captures = fold(nested, Dict<String, Set<String>>(),
-      (acc, helper) => put(acc, helper.fName, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
+      (acc, helper) => put(acc, helper.name, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
   let calls = fold(nested, Dict<String, List<String>>(),
-      (acc, helper) => put(acc, helper.fName,
-          sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
+      (acc, helper) => put(acc, helper.name, sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
   let sccs = stronglyConnectedComponents(names, calls)
   let sccOf = fold(sccs, (sccOf = Dict<String, Int>(), index = 0),
       (acc, scc) => (sccOf = fold(scc, acc.sccOf, (inner, name) => put(inner, name, acc.index)),
@@ -88,14 +87,14 @@ fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
   # Counted over the whole body, lambda subtrees included.
   fun counted(acc: _References, expression: Expression): _References
     ret match(expression)
-      (name: NamedExpression) if contains(siblings, name.refName) => with acc(total = put(acc.total, name.refName,
-          (get(acc.total, name.refName) ?? 0) + 1))
-      (:CallExpression(function = name: NamedExpression)) if contains(siblings, name.refName) =>
-          with acc(called = put(acc.called, name.refName, (get(acc.called, name.refName) ?? 0) + 1))
+      (name: NamedExpression) if contains(siblings, name.name) => with acc(total = put(acc.total, name.name,
+          (get(acc.total, name.name) ?? 0) + 1))
+      (:CallExpression(function = name: NamedExpression)) if contains(siblings, name.name) =>
+          with acc(called = put(acc.called, name.name, (get(acc.called, name.name) ?? 0) + 1))
       () => acc
 
   let noReferences = _References(Dict(), Dict())
-  let references = match(function.fBody)
+  let references = match(function.body)
     (value: Expression) => walkExpression(value, emptyResolver, noReferences,
         Walk<_References>((counts, _resolver, expression) => (state = counted(counts, expression), replacement = None),
             unchangedStatement<_References>, unchangedSpec<_References>)).state
@@ -103,7 +102,7 @@ fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
 
   fun isLinear(name: String): Bool
     ret match(get(parameters, name))
-      (variable: LetStatement) => hasAttr(variable.lAttrs, "linear")
+      (variable: LetStatement) => hasAttr(variable.attributes, "linear")
       () => false
 
   # An SCC threads its members' captures plus whatever its callee SCCs
@@ -145,16 +144,16 @@ fun _rewrite(function: FunctionStatement, liftSets: Dict<String, List<String>>,
     parameters: Dict<String, LetStatement>): Statement
   fun arguments(parameter: Expression): List<TupleEntryExpression>
     ret match(parameter)
-      (tuple: TupleExpression) => tuple.exprs
+      (tuple: TupleExpression) => tuple.expressions
       (:NothingExpression) => List()
       () => listOf(madeEntry("", false, parameter))
 
   fun call(expression: Expression): Expression|None
     ret match(expression)
-      (called: CallExpression(function = name: NamedExpression)) => match(get(liftSets, name.refName))
-        (extras: List<String>) => with called(parameter = TupleExpression(called.peLine,
+      (called: CallExpression(function = name: NamedExpression)) => match(get(liftSets, name.name))
+        (extras: List<String>) => with called(parameter = TupleExpression(called.lineRef,
             concat(arguments(called.parameter),
-                map(extras, (extra) => madeEntry("", false, NamedExpression(called.peLine, extra, List(), None))))))
+                map(extras, (extra) => madeEntry("", false, NamedExpression(called.lineRef, extra, List(), None))))))
         () => None
       () => None
 
@@ -165,8 +164,8 @@ fun _rewrite(function: FunctionStatement, liftSets: Dict<String, List<String>>,
 
   fun member(statement: Statement): Statement|None
     ret match(statement)
-      (helper: FunctionStatement(fParams = targets: DestructureStatement)) => match(get(liftSets, helper.fName))
-        (extras: List<String>) => with helper(fParams = with targets(dTargets = concat(targets.dTargets,
+      (helper: FunctionStatement(parameters = targets: DestructureStatement)) => match(get(liftSets, helper.name))
+        (extras: List<String>) => with helper(parameters = with targets(targets = concat(targets.targets,
             fold(extras, List<Statement>(), copied))))
         () => None
       () => None

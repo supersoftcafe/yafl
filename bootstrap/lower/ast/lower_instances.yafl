@@ -21,22 +21,22 @@ fun lowerTraitInstances(statements: List<Statement>): (statements: List<Statemen
   # in) is declared as the witness over the instance's own parameters. Names
   # are line-derived: nothing a user can write, stable across runs.
   fun lowered(declared: TraitInstanceStatement): List<Statement>
-    let line = declared.psLine
-    let tag = hash6(line.plFile, line.plLine, line.plCol)
-    let owner = namespacePart(declared.tiName)
+    let line = declared.lineRef
+    let tag = hash6(line.filename, line.line, line.offset)
+    let owner = namespacePart(declared.name)
     let prefix = owner == "" ? "" : $"{owner}::"
     let witnessName = $"_Instance${tag}"
-    let witness = ClassStatement(line, $"{prefix}{witnessName}@{tag}", List(), declared.tiGens,
-        funParamsStmt(List(), line), listOf(declared.tiPattern), declared.tiWheres, declared.tiMembers, false,
-        inventedAt(line), None, None, declared.tiImports)
-    let ownArgs = fold(declared.tiGens, List<TypeSpec>(),
-        (acc, parameter) => append(acc, NamedSpec(line, bareOfUnique(parameter.genName), List())))
+    let witness = ClassStatement(line, $"{prefix}{witnessName}@{tag}", List(), declared.typeParameters,
+        funParamsStmt(List(), line), listOf(declared.pattern), declared.traitParameters, declared.statements, false,
+        inventedAt(line), None, None, declared.imports)
+    let ownArgs = fold(declared.typeParameters, List<TypeSpec>(),
+        (acc, parameter) => append(acc, NamedSpec(line, bareOfUnique(parameter.name), List())))
     let value = CallExpression(line, NamedExpression(line, witnessName, ownArgs), TupleExpression(line, List()), None)
-    let attributes = declared.tiAmbient ? listOf(Attribute("trait", None), Attribute("ambient", None))
+    let attributes = declared.ambient ? listOf(Attribute("trait", None), Attribute("ambient", None))
         : listOf(Attribute("trait", None))
-    let record = LetStatement(line, $"{prefix}_instance${tag}@{tag}", attributes, declared.tiGens,
-        NamedSpec(line, witnessName, ownArgs), value, "", declared.tiWheres, inventedAt(line), false,
-        declared.tiImports)
+    let record = LetStatement(line, $"{prefix}_instance${tag}@{tag}", attributes, declared.typeParameters,
+        NamedSpec(line, witnessName, ownArgs), value, "", declared.traitParameters, inventedAt(line), false,
+        declared.imports)
     ret listOf<Statement>(witness, createConstructor(witness), record)
 
   fun step(acc: (statements: List<Statement>, changed: Bool),

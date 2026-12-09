@@ -35,19 +35,19 @@ fun compileSpec(sp: TypeSpec, r: Resolver): SpecOut
   # A union re-canonicalises after its members compile: a member that resolved
   # into an enum may now be subsumed by another member (see reprMembers).
   fun union(combination: CombinationSpec): SpecOut
-    let members = compileParams(combination.scTypes, r)
-    ret SpecOut(with combination(scTypes = reprMembersOf(members.psSpecs)), members.psGlobals)
+    let members = compileParams(combination.types, r)
+    ret SpecOut(with combination(types = reprMembersOf(members.psSpecs)), members.psGlobals)
 
   fun callable(function: CallableSpec): SpecOut
-    let params = compileSpec(function.scParams2, r)
-    ret match(compileSpecOpt(function.scResult, r))
-      (result: SpecOut) => SpecOut(with function(scParams2 = params.soSpec, scResult = result.soSpec),
+    let params = compileSpec(function.parameters, r)
+    ret match(compileSpecOpt(function.result, r))
+      (result: SpecOut) => SpecOut(with function(parameters = params.soSpec, result = result.soSpec),
           concat(params.soGlobals, result.soGlobals))
-      () => with params(soSpec = with function(scParams2 = params.soSpec, scResult = None))
+      () => with params(soSpec = with function(parameters = params.soSpec, result = None))
 
   fun array(field: ArrayFieldSpec): SpecOut
-    let element = compileSpec(field.safElem, r)
-    ret with element(soSpec = with field(safElem = element.soSpec))
+    let element = compileSpec(field.element, r)
+    ret with element(soSpec = with field(element = element.soSpec))
 
   ret match(sp)
     (:BuiltinSpec|GenericPlaceholderSpec|LazyStubSpec) => SpecOut(sp, List())
@@ -76,26 +76,26 @@ fun compileNamed(named: NamedSpec, r: Resolver): SpecOut
   # (Dict<Int,Str>) are carried into it so the generics pass can later redirect
   # the concrete instantiation.
   fun withTypeArgs(canonical: TypeSpec): SpecOut
-    if isEmpty(named.snParams)
+    if isEmpty(named.typeParameters)
       ret SpecOut(canonical, List())
-    let args = compileParams(named.snParams, r)
+    let args = compileParams(named.typeParameters, r)
     ret match(canonical)
-      (enumeration: EnumSpec) => SpecOut(with enumeration(seParams = args.psSpecs), args.psGlobals)
+      (enumeration: EnumSpec) => SpecOut(with enumeration(typeParameters = args.psSpecs), args.psGlobals)
       () => SpecOut(canonical, args.psGlobals)
 
   fun resolvedTo(statement: Statement): SpecOut
     ret match(statement)
       # An alias forwards only once its target is itself concrete; otherwise it
       # is still in flight and this name waits another pass.
-      (alias: TypeAliasStatement) => isConcrete(alias.taType) ? SpecOut(alias.taType, List()) : unchanged
-      (cls: ClassStatement) => compileParams(named.snParams, r)
-          |> (args) => SpecOut(ClassSpec(named.spLine, cls.cName, args.psSpecs), args.psGlobals)
+      (alias: TypeAliasStatement) => isConcrete(alias.type) ? SpecOut(alias.type, List()) : unchanged
+      (cls: ClassStatement) => compileParams(named.typeParameters, r)
+          |> (args) => SpecOut(ClassSpec(named.lineRef, cls.name, args.psSpecs), args.psGlobals)
       # Variants not laid out yet: wait.
-      (:EnumStatement(eSpec = canonical: TypeSpec)) => withTypeArgs(canonical)
+      (:EnumStatement(enumSpec = canonical: TypeSpec)) => withTypeArgs(canonical)
       () => unchanged
 
-  ret match(soleItem(findType(r, named.snName)))
-    (found: Found) => resolvedTo(found.fStmt)
+  ret match(soleItem(findType(r, named.name)))
+    (found: Found) => resolvedTo(found.statement)
     # Zero matches is "not yet", more than one is ambiguous.
     () => unchanged
 
@@ -105,9 +105,9 @@ fun compileNamed(named: NamedSpec, r: Resolver): SpecOut
 # A ClassSpec keeps resolving its own name: the parser writes the bare name,
 # and it must settle to the declaration's unique (hashed) one.
 fun compileClass(cls: ClassSpec, r: Resolver): SpecOut
-  ret match(soleItem(findType(r, cls.scName)))
-    (found: Found) => compileParams(cls.scParams, r)
-        |> (args) => SpecOut(with cls(scName = found.fName, scParams = args.psSpecs), args.psGlobals)
+  ret match(soleItem(findType(r, cls.name)))
+    (found: Found) => compileParams(cls.typeParameters, r)
+        |> (args) => SpecOut(with cls(name = found.uniqueName, typeParameters = args.psSpecs), args.psGlobals)
     () => SpecOut(cls, List())
 
 # An enum's type ARGUMENTS keep compiling, exactly as a class's do (Python
@@ -118,10 +118,10 @@ fun compileClass(cls: ClassSpec, r: Resolver): SpecOut
 # declaration, and walking them here would recurse forever on a
 # self-referential enum.
 fun compileEnum(enumeration: EnumSpec, r: Resolver): SpecOut
-  if isEmpty(enumeration.seParams)
+  if isEmpty(enumeration.typeParameters)
     ret SpecOut(enumeration, List())
-  let args = compileParams(enumeration.seParams, r)
-  ret SpecOut(with enumeration(seParams = args.psSpecs), args.psGlobals)
+  let args = compileParams(enumeration.typeParameters, r)
+  ret SpecOut(with enumeration(typeParameters = args.psSpecs), args.psGlobals)
 
 
 # ── the structural types ────────────────────────────────────────────────────
@@ -131,13 +131,13 @@ fun compileEnum(enumeration: EnumSpec, r: Resolver): SpecOut
 fun compileTuple(tuple: TupleSpec, r: Resolver): SpecOut
   fun entry(acc: (entries: List<TupleEntrySpec>, globals: List<Statement>),
       unit: TupleEntrySpec): (entries: List<TupleEntrySpec>, globals: List<Statement>)
-    ret match(compileSpecOpt(unit.seType, r))
-      (ty: SpecOut) => (entries = append(acc.entries, with unit(seType = ty.soSpec)),
+    ret match(compileSpecOpt(unit.type, r))
+      (ty: SpecOut) => (entries = append(acc.entries, with unit(type = ty.soSpec)),
           globals = concat(acc.globals, ty.soGlobals))
-      () => (entries = append(acc.entries, with unit(seType = None)), globals = acc.globals)
+      () => (entries = append(acc.entries, with unit(type = None)), globals = acc.globals)
 
-  let compiled = fold(tuple.stEntries, (entries = List<TupleEntrySpec>(), globals = List<Statement>()), entry)
-  ret SpecOut(with tuple(stEntries = compiled.entries), compiled.globals)
+  let compiled = fold(tuple.entries, (entries = List<TupleEntrySpec>(), globals = List<Statement>()), entry)
+  ret SpecOut(with tuple(entries = compiled.entries), compiled.globals)
 
 
 # ── lists of types ──────────────────────────────────────────────────────────

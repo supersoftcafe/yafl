@@ -12,16 +12,16 @@ import Bootstrap::Resolve::Resolver
 
 fun [tail] specGenerate(sp: TypeSpec, r: Resolver): CgType
   ret match(sp)
-    (b: BuiltinSpec) => _builtinCType(b.sbName)
+    (b: BuiltinSpec) => _builtinCType(b.typeName)
     (cl: CallableSpec) => CgFuncPointer(false, true) # a function value always has code
     (ls: LazyStubSpec) => CgDataPointer(false)
-    (af: ArrayFieldSpec) => specGenerate(af.safElem, r)
+    (af: ArrayFieldSpec) => specGenerate(af.element, r)
     # A class value is always an object: absence is spelt `|None`, and a
     # foreign call that can fail says so in its result type (`_IO|Int`).
     (c: ClassSpec) => CgDataPointer(true)
     (e2: EnumSpec) => reprCtype(classifyRepr(e2, r))
     (cm: CombinationSpec) => reprCtype(classifyRepr(cm, r))
-    (t2: TupleSpec) => CgStruct(_tupleFieldsOf(t2.stEntries, 0, r, List()))
+    (t2: TupleSpec) => CgStruct(_tupleFieldsOf(t2.entries, 0, r, List()))
     (g2: GenericPlaceholderSpec) =>
         CgVoid() # unreachable: Python raises RuntimeError (placeholder must be substituted first)
     (n: NamedSpec) => CgVoid() # unreachable: Python raises RuntimeError (must resolve first)
@@ -41,7 +41,7 @@ fun _builtinCType(name: String): CgType
 
 fun _tupleFieldsOf(es: List<TupleEntrySpec>, idx: Int, r: Resolver, acc: List<CgField>): List<CgField>
   ret fold(es, (idx = idx, acc = acc),
-      (st, x) => (idx = st.idx + 1, acc = append(st.acc, CgField($"_{st.idx}", specGenerateOpt(x.seType, r))))).acc
+      (st, x) => (idx = st.idx + 1, acc = append(st.acc, CgField($"_{st.idx}", specGenerateOpt(x.type, r))))).acc
 
 fun specGenerateOpt(sp: TypeSpec|None, r: Resolver): CgType
   ret match(sp)

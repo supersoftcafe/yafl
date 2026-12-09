@@ -61,17 +61,17 @@ import Bootstrap::StdlibCandidates
 fun orderLets(statements: List<Statement>): List<Statement>
   fun block(expression: Expression): Expression|None
     ret match(expression)
-      (scope: BlockExpression) => match(_ordered(scope.blockStmts))
-        (ordered: List<Statement>) => with scope(blockStmts = ordered)
+      (scope: BlockExpression) => match(_ordered(scope.statements))
+        (ordered: List<Statement>) => with scope(statements = ordered)
         () => None
       () => None
 
   fun branches(statement: Statement): Statement|None
     ret match(statement)
-      (conditional: IfStatement) => match(_ordered(conditional.ifTrue), _ordered(conditional.ifFalse))
+      (conditional: IfStatement) => match(_ordered(conditional.trueBlock), _ordered(conditional.falseBlock))
         (:None, :None) => None
-        (whenTrue, whenFalse) => with conditional(ifTrue = whenTrue ?? conditional.ifTrue,
-            ifFalse = whenFalse ?? conditional.ifFalse)
+        (whenTrue, whenFalse) => with conditional(trueBlock = whenTrue ?? conditional.trueBlock,
+            falseBlock = whenFalse ?? conditional.falseBlock)
       () => None
 
   ret rewriteStatements(statements, Rewrite(block, keepSpec, branches))
@@ -128,7 +128,7 @@ fun _needs(stmts: Array<Statement>): Array<List<Int>>
       () => List()
 
   let binder = fold(indices, Dict<String, Int>(), (acc, i) => fold(bound(stmts[i]), acc, (inner, leaf) => match(leaf)
-    (l: LetStatement) => put(inner, l.lName, i)
+    (l: LetStatement) => put(inner, l.name, i)
     () => inner))
   let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(stmts[i], List()))))
   let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(stmts[i])))
@@ -136,7 +136,7 @@ fun _needs(stmts: Array<Statement>): Array<List<Int>>
   fun building(i: Int): Set<Int>
     fun selfReference(): Bool
       ret match(stmts[i])
-        (l: LetStatement(lDefault = :LambdaExpression)) => !isDeferredInit(l)
+        (l: LetStatement(defaultValue = :LambdaExpression)) => !isDeferredInit(l)
         () => false
 
     fun needed(acc: Set<Int>, name: String): Set<Int>
@@ -156,8 +156,8 @@ fun _needs(stmts: Array<Statement>): Array<List<Int>>
 
     let statement = stmts[i]
     let future = match(statement)
-      (binding: LetStatement) => hasAttr(binding.lAttrs, "future")
-      (destructure: DestructureStatement) => hasAttr(destructure.dAttrs, "future")
+      (binding: LetStatement) => hasAttr(binding.attributes, "future")
+      (destructure: DestructureStatement) => hasAttr(destructure.attributes, "future")
       () => false
     if _deferred(statement) && !future
       ret Set<Int>()
@@ -183,7 +183,7 @@ fun _asLazy(statement: Statement): Statement
   if _deferred(statement)
     ret statement
   ret match(statement)
-    (binding: LetStatement) => with binding(lAttrs = append(binding.lAttrs, Attribute("lazy", None)))
-    (destructure: DestructureStatement) => with destructure(dAttrs = append(destructure.dAttrs,
+    (binding: LetStatement) => with binding(attributes = append(binding.attributes, Attribute("lazy", None)))
+    (destructure: DestructureStatement) => with destructure(attributes = append(destructure.attributes,
         Attribute("lazy", None)))
     () => statement

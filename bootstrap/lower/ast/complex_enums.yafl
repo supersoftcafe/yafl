@@ -44,7 +44,7 @@ fun markComplexEnums(statements: List<Statement>): (statements: List<Statement>,
   let nameToRoot = _buildNameToRoot(roots.order)
 
   fun reached(acc: _Reached, field: EnumFieldSpec): _Reached
-    ret _collectReachableRoots(field.sfType, acc, nameToRoot)
+    ret _collectReachableRoots(field.type, acc, nameToRoot)
 
   let found = fold(roots.order, _Reached(Set(), Set()), (acc, name) => fold(fieldsOf(name), acc, reached))
   ret (statements = statements, errors = found.errors)
@@ -60,7 +60,7 @@ fun computeBreakers(statements: List<Statement>): Set<String>
   let nameToRoot = _buildNameToRoot(roots.order)
 
   fun reached(acc: _Reached, field: EnumFieldSpec): _Reached
-    ret _collectReachableRoots(field.sfType, acc, nameToRoot)
+    ret _collectReachableRoots(field.type, acc, nameToRoot)
 
   fun edge(edges: Dict<String, List<String>>, name: String): Dict<String, List<String>>
     ret put(edges, name, sort(fold(fieldsOf(name), _Reached(Set(), Set()), reached).roots))
@@ -76,8 +76,8 @@ fun _collectRoots(statements: List<Statement>, wanted: (:String): Bool): (order:
   fun root(acc: (order: List<String>, roots: Set<String>),
       statement: Statement): (order: List<String>, roots: Set<String>)
     ret match(statement)
-      (:EnumStatement(eSpec = spec: EnumSpec)) if wanted(spec.seRoot) && !contains(acc.roots, spec.seRoot) =>
-          (order = append(acc.order, spec.seRoot), roots = add(acc.roots, spec.seRoot))
+      (:EnumStatement(enumSpec = spec: EnumSpec)) if wanted(spec.rootName) && !contains(acc.roots, spec.rootName) =>
+          (order = append(acc.order, spec.rootName), roots = add(acc.roots, spec.rootName))
       () => acc
 
   ret fold(statements, (order = List<String>(), roots = Set<String>()), root)
@@ -109,14 +109,14 @@ class [final] _Reached(roots: Set<String>, errors: Set<Diagnostic>)
 # the candidates, sorted (USER RULING) — insertion order decides nothing.
 fun _collectReachableRoots(spec: TypeSpec|None, acc: _Reached, nameToRoot: Dict<String, String>): _Reached
   fun entry(inner: _Reached, one: TupleEntrySpec): _Reached
-    ret _collectReachableRoots(one.seType, inner, nameToRoot)
+    ret _collectReachableRoots(one.type, inner, nameToRoot)
 
   fun member(inner: _Reached, one: TypeSpec): _Reached
     ret _collectReachableRoots(one, inner, nameToRoot)
 
   fun named(reference: NamedSpec): _Reached
     fun suffixed(matches: Set<String>, known: String): Set<String>
-      ret endsWith(known, $"::{reference.snName}") || endsWith(reference.snName, $"::{known}")
+      ret endsWith(known, $"::{reference.name}") || endsWith(reference.name, $"::{known}")
           ? add(matches, get(nameToRoot, known) ?? known)
           : matches
 
@@ -124,15 +124,15 @@ fun _collectReachableRoots(spec: TypeSpec|None, acc: _Reached, nameToRoot: Dict<
     ret match(singleOrNone(matches))
       (only: String) => with acc(roots = add(acc.roots, only))
       () if isEmpty(matches) => acc
-      () => with acc(errors = add(acc.errors, Diagnostic(reference.spLine, _ambiguity(reference.snName, matches))))
+      () => with acc(errors = add(acc.errors, Diagnostic(reference.lineRef, _ambiguity(reference.name, matches))))
 
   ret match(spec)
-    (enumeration: EnumSpec) => with acc(roots = add(acc.roots, enumeration.seRoot))
-    (tuple: TupleSpec) => fold(tuple.stEntries, acc, entry)
-    (combination: CombinationSpec) => fold(combination.scTypes, acc, member)
-    (callable: CallableSpec) => _collectReachableRoots(callable.scResult,
-        _collectReachableRoots(callable.scParams2, acc, nameToRoot), nameToRoot)
-    (reference: NamedSpec) => match(get(nameToRoot, reference.snName))
+    (enumeration: EnumSpec) => with acc(roots = add(acc.roots, enumeration.rootName))
+    (tuple: TupleSpec) => fold(tuple.entries, acc, entry)
+    (combination: CombinationSpec) => fold(combination.types, acc, member)
+    (callable: CallableSpec) => _collectReachableRoots(callable.result,
+        _collectReachableRoots(callable.parameters, acc, nameToRoot), nameToRoot)
+    (reference: NamedSpec) => match(get(nameToRoot, reference.name))
       (root: String) => with acc(roots = add(acc.roots, root))
       () => named(reference)
     # ClassSpec, BuiltinSpec, GenericPlaceholderSpec: no descent.
@@ -262,9 +262,9 @@ fun _hasInteriorFields(statement: EnumStatement): Bool
       (nested: EnumStatement) => _hasInteriorFields(nested)
       () => false
 
-  ret !isEmpty(statement.eVariants)
-      && (!isEmpty(filterDeclaredFields(flattenParams(statement.eParams), List()))
-          || any(statement.eVariants, interior))
+  ret !isEmpty(statement.variants)
+      && (!isEmpty(filterDeclaredFields(flattenParams(statement.parameters), List()))
+          || any(statement.variants, interior))
 
 # The boxed-leaf set — WHICH variants of FLAT enums box their payload, each
 # as its boxedLeafKey(root, leaf) — as a pure function of the statements,
@@ -273,15 +273,15 @@ fun _hasInteriorFields(statement: EnumStatement): Bool
 fun computeBoxedLeaves(statements: List<Statement>, breakers: Set<String>): Set<String>
   fun rootStatement(acc: Dict<String, EnumStatement>, statement: Statement): Dict<String, EnumStatement>
     ret match(statement)
-      (enumeration: EnumStatement) => match(asEnumVariant(enumeration.eSpec))
-        (spec: EnumSpec) if enumIsRootStmt(enumeration) && !contains(acc, spec.seRoot) => put(acc, spec.seRoot,
+      (enumeration: EnumStatement) => match(asEnumVariant(enumeration.enumSpec))
+        (spec: EnumSpec) if enumIsRootStmt(enumeration) && !contains(acc, spec.rootName) => put(acc, spec.rootName,
             enumeration)
         () => acc
       () => acc
 
   fun foreignClass(acc: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (declaration: ClassStatement) if hasAttr(declaration.cAttrs, "foreign") => add(acc, declaration.cName)
+      (declaration: ClassStatement) if hasAttr(declaration.attributes, "foreign") => add(acc, declaration.name)
       () => acc
 
   let rootStatements = fold(statements, Dict<String, EnumStatement>(), rootStatement)
@@ -309,20 +309,20 @@ fun _pointerKind(boxing: _Boxing, spec: TypeSpec|None): String
     ret contains(boxing.breakers, root) ? $"enum:{root}" : ""
 
   ret match(spec)
-    (tuple: TupleSpec) if isEmpty(tuple.stEntries) => "unit"
+    (tuple: TupleSpec) if isEmpty(tuple.entries) => "unit"
     # A newtype wrapper: its one field's kind.
-    (tuple: TupleSpec) if !sizeAtLeast(tuple.stEntries, 2) => match(head(tuple.stEntries))
-      (only: TupleEntrySpec(seType = :TypeSpec)) => _pointerKind(boxing, only.seType)
+    (tuple: TupleSpec) if !sizeAtLeast(tuple.entries, 2) => match(head(tuple.entries))
+      (only: TupleEntrySpec(type = :TypeSpec)) => _pointerKind(boxing, only.type)
       () => ""
     (:CallableSpec) => "fun"
-    (:BuiltinSpec(sbName = *"bigint")) => "int"
-    (:BuiltinSpec(sbName = *"str")) => "str"
-    (builtin: BuiltinSpec) if _isScalar(builtin.sbName) => $"scalar:{builtin.sbName}"
+    (:BuiltinSpec(typeName = *"bigint")) => "int"
+    (:BuiltinSpec(typeName = *"str")) => "str"
+    (builtin: BuiltinSpec) if _isScalar(builtin.typeName) => $"scalar:{builtin.typeName}"
     (declaration: ClassSpec) =>
-        contains(boxing.foreignClasses, declaration.scName) ? "foreign" : $"class:{declaration.scName}"
-    (enumeration: EnumSpec) => enumKind(enumeration.seRoot)
+        contains(boxing.foreignClasses, declaration.name) ? "foreign" : $"class:{declaration.name}"
+    (enumeration: EnumSpec) => enumKind(enumeration.rootName)
     # Unresolved: conservatively not.
-    (reference: NamedSpec) => (get(boxing.nameToRoot, reference.snName) ?> (root: String) => enumKind(root)) ?? ""
+    (reference: NamedSpec) => (get(boxing.nameToRoot, reference.name) ?> (root: String) => enumKind(root)) ?? ""
     () => ""
 
 # Packable in a wide union.
@@ -361,7 +361,7 @@ fun _collapsesToPointer(boxing: _Boxing, members: List<TypeSpec>): Bool
 fun _specPrims(boxing: _Boxing, spec: TypeSpec|None, stack: List<String>,
     sizing: _Sizing): (prims: _Prims, sizing: _Sizing)
   fun summed(acc: (prims: _Prims, sizing: _Sizing), entry: TupleEntrySpec): (prims: _Prims, sizing: _Sizing)
-    ret _specPrims(boxing, entry.seType, stack, acc.sizing)
+    ret _specPrims(boxing, entry.type, stack, acc.sizing)
         |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
 
   fun widest(acc: (prims: _Prims, sizing: _Sizing), member: TypeSpec): (prims: _Prims, sizing: _Sizing)
@@ -374,17 +374,17 @@ fun _specPrims(boxing: _Boxing, spec: TypeSpec|None, stack: List<String>,
         : _pointer
 
   ret match(spec)
-    (builtin: BuiltinSpec) => (prims = get(_builtinPrims, builtin.sbName) ?? _pointer, sizing = sizing)
+    (builtin: BuiltinSpec) => (prims = get(_builtinPrims, builtin.typeName) ?? _pointer, sizing = sizing)
     (:CallableSpec) => (prims = _function, sizing = sizing)
-    (tuple: TupleSpec) => fold(tuple.stEntries, (prims = _zero, sizing = sizing), summed)
-    (combination: CombinationSpec) if _collapsesToPointer(boxing, combination.scTypes) =>
-        (prims = collapsed(combination.scTypes), sizing = sizing)
-    (combination: CombinationSpec) => fold(combination.scTypes, (prims = _zero, sizing = sizing), widest)
+    (tuple: TupleSpec) => fold(tuple.entries, (prims = _zero, sizing = sizing), summed)
+    (combination: CombinationSpec) if _collapsesToPointer(boxing, combination.types) =>
+        (prims = collapsed(combination.types), sizing = sizing)
+    (combination: CombinationSpec) => fold(combination.types, (prims = _zero, sizing = sizing), widest)
         |> (pool) => (prims = _primsAdd(pool.prims, _tag), sizing = pool.sizing)
-    (enumeration: EnumSpec) => _enumValuePrims(boxing, enumeration.seRoot, stack, sizing)
+    (enumeration: EnumSpec) => _enumValuePrims(boxing, enumeration.rootName, stack, sizing)
     # A direct name-map hit only (no suffix fallback); a class or an
     # unresolved name is a pointer.
-    (reference: NamedSpec) => match(get(boxing.nameToRoot, reference.snName))
+    (reference: NamedSpec) => match(get(boxing.nameToRoot, reference.name))
       (root: String) => _enumValuePrims(boxing, root, stack, sizing)
       () => (prims = _pointer, sizing = sizing)
     # ClassSpec, placeholders, None.
@@ -397,7 +397,8 @@ fun _enumValuePrims(boxing: _Boxing, root: String, stack: List<String>,
     ret (prims = _pointer, sizing = sizing)
   ret match(get(sizing.poolMemo, root), get(boxing.rootStatements, root))
     (pool: _Prims, :EnumStatement) => (prims = pool, sizing = sizing)
-    (:None, statement: EnumStatement(eSpec = spec: EnumSpec)) => _rootPool(boxing, root, statement, spec, stack, sizing)
+    (:None, statement: EnumStatement(enumSpec = spec: EnumSpec)) => _rootPool(boxing, root, statement, spec, stack,
+        sizing)
     () => (prims = _pointer, sizing = sizing)
 
 # The widest merged variant + tag, each leaf over the threshold boxed.
@@ -408,7 +409,7 @@ fun _rootPool(boxing: _Boxing, root: String, statement: EnumStatement, spec: Enu
 
   fun field(acc: (prims: _Prims, sizing: _Sizing), variable: Statement): (prims: _Prims, sizing: _Sizing)
     ret match(variable)
-      (declared: LetStatement) => _specPrims(boxing, declared.lType, inner, acc.sizing)
+      (declared: LetStatement) => _specPrims(boxing, declared.declaredType, inner, acc.sizing)
           |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
       () => acc
 
@@ -420,6 +421,6 @@ fun _rootPool(boxing: _Boxing, root: String, statement: EnumStatement, spec: Enu
             sizing = with own.sizing(boxed = add(own.sizing.boxed, boxedLeafKey(root, name))))
         : (prims = _primsMax(acc.prims, own.prims), sizing = own.sizing)
 
-  let pool = zipFold(spec.seAllLeaves, collectLeafFieldSets(statement, List()), (prims = _zero, sizing = sizing), leaf)
+  let pool = zipFold(spec.allLeafNames, collectLeafFieldSets(statement, List()), (prims = _zero, sizing = sizing), leaf)
   let tagged = _primsAdd(pool.prims, _tag)
   ret (prims = tagged, sizing = with pool.sizing(poolMemo = put(pool.sizing.poolMemo, root, tagged)))

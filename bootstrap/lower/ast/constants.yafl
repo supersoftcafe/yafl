@@ -25,8 +25,8 @@ fun inlineConstants(statements: List<Statement>): List<Statement>
   # Every const let's name → its literal value.
   fun collected(constants: Dict<String, Expression>, statement: Statement): Dict<String, Expression>
     ret match(statement)
-      (binding: LetStatement(lDefault = value: Expression)) if hasAttr(binding.lAttrs, "const") && isLiteral(value) =>
-          put(constants, binding.lName, value)
+      (binding: LetStatement(defaultValue = value: Expression)) if hasAttr(binding.attributes, "const")
+          && isLiteral(value) => put(constants, binding.name, value)
       () => constants
 
   let constants = fold(statements, Dict<String, Expression>(), collected)
@@ -34,23 +34,23 @@ fun inlineConstants(statements: List<Statement>): List<Statement>
   # The literal, re-stamped with the reference's line, everything else kept.
   fun restamped(literal: Expression, line: LineRef): Expression
     ret match(literal)
-      (integer: IntegerExpression) => with integer(peLine = line)
-      (float: FloatExpression) => with float(peLine = line)
-      (string: StringExpression) => with string(peLine = line)
-      (boolean: BoolExpression) => with boolean(peLine = line)
+      (integer: IntegerExpression) => with integer(lineRef = line)
+      (float: FloatExpression) => with float(lineRef = line)
+      (string: StringExpression) => with string(lineRef = line)
+      (boolean: BoolExpression) => with boolean(lineRef = line)
       () => literal
 
   fun replaced(expression: Expression): Expression|None
     ret match(expression)
-      (name: NamedExpression) => match(get(constants, name.refName))
-        (literal: Expression) => restamped(literal, name.peLine)
+      (name: NamedExpression) => match(get(constants, name.name))
+        (literal: Expression) => restamped(literal, name.lineRef)
         () => None
       () => None
 
   # Const declarations are DROPPED: they live entirely as inlined uses.
   fun kept(statement: Statement): Bool
     ret match(statement)
-      (binding: LetStatement) => !contains(constants, binding.lName)
+      (binding: LetStatement) => !contains(constants, binding.name)
       () => true
 
   if isEmpty(constants)

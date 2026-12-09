@@ -29,7 +29,7 @@ import Bootstrap::Frontend::CompileExpr
 # else does. The
 # length takes part in equality like the other fields; the unique-name hash is
 # of the file, line and column alone.
-enum LineRef(plFile: String, plLine: Int, plCol: Int, plLen: Int)
+enum LineRef(filename: String, line: Int, offset: Int, length: Int)
 
 # A position that marks no source text: a made-up name, a generated unit.
 fun syntheticLine(file: String, line: Int, col: Int): LineRef
@@ -37,17 +37,17 @@ fun syntheticLine(file: String, line: Int, col: Int): LineRef
 
 # The same place, for a node the compiler makes up there.
 fun inventedAt(lr: LineRef): LineRef
-  ret LineRef(lr.plFile, lr.plLine, lr.plCol, 0)
+  ret LineRef(lr.filename, lr.line, lr.offset, 0)
 
 # Whether both begin at the same place, whatever their lengths: a made-up name
 # begins where the code it stands for does (Python LineRef.same_start).
 fun sameStart(a: LineRef, b: LineRef): Bool
-  ret a.plFile == b.plFile && a.plLine == b.plLine && a.plCol == b.plCol
+  ret a.filename == b.filename && a.line == b.line && a.offset == b.offset
 
 # One enum-constructor argument: the DECLARED field name and the argument
 # EXPRESSION (Python: NewEnumExpression.field_args dict entry). Never a bare
 # name pun — inlining's alpha-renames rewrite the expression like any other.
-class [final] FieldArgument(faName: String, faValue: Expression)
+class [final] FieldArgument(name: String, value: Expression)
 
 # Types in the AST are `TypeSpec` (specs.yafl) — the SAME tree the type system
 # refines. The parser only ever builds the unresolved subset (NamedSpec, BuiltinSpec,
@@ -57,9 +57,9 @@ class [final] FieldArgument(faName: String, faValue: Expression)
 
 # ── expressions ──────────────────────────────────────────────────────────────
 
-# peLine: where the expression is in the source; every expression has one
+# lineRef: where the expression is in the source; every expression has one
 # (Python Expression.line_ref).
-enum Expression(peLine: LineRef)
+enum Expression(lineRef: LineRef)
   # ── LiteralExpression: a constant, with NO sub-expression and no spec ───────────────
   # This grouping is LOAD-BEARING, not cosmetic. Every walker below that
   # descends a tree needs an arm per node that HAS children; the nodes that
@@ -73,64 +73,64 @@ enum Expression(peLine: LineRef)
   # groups is a non-exhaustive-match error in every walker that must decide
   # how to descend it.
   #
-  # Grouping is representation-neutral: only the root's peLine and the leaves
+  # Grouping is representation-neutral: only the root's lineRef and the leaves
   # carry data and tags, so the emitted C is unchanged.
   enum LiteralExpression
-    enum IntegerExpression(value: Int, precision: Int, peiSpelling: String = "")
-    enum FloatExpression(floatText: String, fPrecision: Int, pefSpelling: String = "")
-    enum BoolExpression(boolValue: Bool)
-    enum StringExpression(strValue: String, pesSpelling: String = "")
+    enum IntegerExpression(value: Int, precision: Int, text: String = "")
+    enum FloatExpression(value: String, precision: Int, text: String = "")
+    enum BoolExpression(value: Bool)
+    enum StringExpression(value: String, text: String = "")
     enum RegexExpression(pattern: String)
     enum NothingExpression()
 
-  # penWritten: the name as the author wrote it, once compile has chosen an
-  # overload and refName holds the choice; None until then, and for names no
+  # written: the name as the author wrote it, once compile has chosen an
+  # overload and name holds the choice; None until then, and for names no
   # author wrote. It is what the choice is made again from when later evidence
   # rejects it. Not identity: it never changes once set.
-  enum NamedExpression(refName: String, refTypeParams: List<TypeSpec>, penTrait: TypeSpec|None = None,
-      penWritten: String|None = None)
+  enum NamedExpression(name: String, typeParameters: List<TypeSpec>, resolvedTraitScope: TypeSpec|None = None,
+      written: String|None = None)
 
-  # pedIndex: a TUPLE field read by position. Field names are sugar for the
+  # index: a TUPLE field read by position. Field names are sugar for the
   # program as written: lower/ast/field_names.yafl turns every name into the
   # position it meant, once, before monomorphisation, and from there on the
   # index is the field and `member` only what the author wrote.
-  enum DotExpression(base: Expression, member: String, pedIndex: Int|None = None)
-  # pecOrigin: what the call was lowered FROM when the user never wrote it (an
+  enum DotExpression(base: Expression, member: String, index: Int|None = None)
+  # origin: what the call was lowered FROM when the user never wrote it (an
   # interpolation slot's `show`), so its errors speak of what they did write.
   # No default: every site that builds or rebuilds a call says what becomes of
   # it — a lowering can't drop it by omission.
-  enum CallExpression(function: Expression, parameter: Expression, pecOrigin: CallOrigin|None)
-  enum TupleExpression(exprs: List<TupleEntryExpression>)
+  enum CallExpression(function: Expression, parameter: Expression, origin: CallOrigin|None)
+  enum TupleExpression(expressions: List<TupleEntryExpression>)
   enum TernaryExpression(condition: Expression, trueResult: Expression, falseResult: Expression)
-  # lamRet: the lambda's own CallableSpec, computed by its compile each pass
+  # returnType: the lambda's own CallableSpec, computed by its compile each pass
   # (parameters as actually compiled; result preferring the call site's
   # expected). Program identity in Python (no compare=False).
-  enum LambdaExpression(lamParams: Statement, lamBody: Expression, lamRet: TypeSpec|None = None)
-  enum BlockExpression(blockStmts: List<Statement>, blockValue: Expression, blockTag: String)
+  enum LambdaExpression(parameters: Statement, expression: Expression, returnType: TypeSpec|None = None)
+  enum BlockExpression(statements: List<Statement>, value: Expression, tag: String)
   # `subject` is the value matched: the one subject, or the tuple of them (a
   # tuple of one value is the value). Each arm matches it against one pattern.
   enum MatchExpression(subject: Expression, arms: List<MatchArm>)
-  enum BuiltinOpExpression(opType: TypeSpec, opName: Expression, opParams: Expression)
+  enum BuiltinOpExpression(type: TypeSpec, op: Expression, parameters: Expression)
   # `__builtin_pin_set__(subject, subject.field, value)`: pin, fill the field
   # only if it is empty, release; the field's old value, None when it stored.
   # For library use (check_expr.yafl checkPinSet; pyast PinSetExpression).
-  enum PinSetExpression(psSubject: Expression, psTarget: Expression, psValue: Expression)
+  enum PinSetExpression(subject: Expression, target: Expression, value: Expression)
   # `with subject(name = value, …)` — copy-with-replacements. TRANSIENT: the
   # frontend expands it during compile once its subject type resolves
   # (compile_expr.yafl); post-converge trees never contain one.
-  enum WithExpression(withSubject: Expression, withRepls: Expression)
+  enum WithExpression(subject: Expression, replacements: Expression)
 
-  enum NewEnumExpression(rootName: String, leafName: String, fieldArgs: List<FieldArgument>,
-      neTypeParams: List<TypeSpec>)
+  enum NewEnumExpression(rootName: String, leafName: String, fieldArguments: List<FieldArgument>,
+      typeParameters: List<TypeSpec>)
 
-  enum NewExpression(newType: TypeSpec, newParam: Expression)
-  enum ArrayReadExpression(arrObj: Expression, arrIndex: Expression)
-  # Represent `convInner`'s value as `convTarget`. The PRESENCE of this node in
+  enum NewExpression(type: TypeSpec, parameter: Expression)
+  enum ArrayReadExpression(object: Expression, index: Expression)
+  # Represent `inner`'s value as `target`. The PRESENCE of this node in
   # the tree IS the decision to convert — codegen never converts, so compile
   # inserts one exactly where needsConversion says a representation changes.
   # The parser never builds one.
-  enum ConvertExpression(convInner: Expression, convTarget: TypeSpec)
-  # `qqSubject ?? qqFallback` — the subject's value when it is not None, else
+  enum ConvertExpression(inner: Expression, target: TypeSpec)
+  # `subject ?? fallback` — the subject's value when it is not None, else
   # the fallback. Exists only until the fixpoint knows the subject's type,
   # then compileCoalesce rewrites it into the match it means:
   #
@@ -140,18 +140,18 @@ enum Expression(peLine: LineRef)
   # spellable at parse time, and the `()` else arm binds at the SUBJECT's type
   # so the obvious sugar yields `T|None` where `T` is wanted. Codegen has no
   # case for it — a survivor there is a compile bug, not a shape to emit.
-  enum CoalesceExpression(qqSubject: Expression, qqFallback: Expression)
-  # `pipeSubject |> pipeStage`, as the parser read it. Exists only between the
+  enum CoalesceExpression(subject: Expression, fallback: Expression)
+  # `subject |> stage`, as the parser read it. Exists only between the
   # parser and fixupProgram, which lowers every one (builders.lowerPipe), so
   # nothing after parseProgram sees it; the formatter reads it before then.
-  # peLine is the stage's position, the one every lowering of it carries.
-  enum PipeExpression(pipeSubject: Expression, pipeStage: Expression)
+  # lineRef is the stage's position, the one every lowering of it carries.
+  enum PipeExpression(subject: Expression, stage: Expression)
   # `$"text {expr} text {expr, spec}"`, as the parser read it. Like PipeExpression it
   # exists only between the parser and fixupProgram, which lowers every one
   # (builders.lowerInterp) to String-typed `show` temporaries joined by ONE
   # str_concat_n; the formatter prints it before then. A literal with no slot
-  # is a plain StringExpression. peipSpelling is the literal as written.
-  enum InterpolatedStringExpression(interpParts: List<InterpolationPart>, peipSpelling: String)
+  # is a plain StringExpression. text is the literal as written.
+  enum InterpolatedStringExpression(parts: List<InterpolationPart>, text: String)
 
   # ── LoweredExpression: introduced BY a lowering pass, absent from parsed trees ─────
   # Grouped for the same reason as LiteralExpression: the passes that run before these
@@ -161,69 +161,68 @@ enum Expression(peLine: LineRef)
     # tail_loop lowering only. A [tail] body wrapped as an SSA loop: the
     # loop-carried params are NamedExpression REFERENCES (NamedExpression), so ordinary
     # renaming passes rewrite them with the body's uses.
-    enum LoopExpression(loopBody: Expression, loopParams: List<Expression>)
-    # The back-edge: re-bind the loop vars to recArgs and jump to the head.
-    # Bottom-typed. recIndex = per-function ordinal assigned at lowering.
-    enum RecurExpression(recArgs: List<Expression>, recIndex: Int)
+    enum LoopExpression(body: Expression, parameters: List<Expression>)
+    # The back-edge: re-bind the loop vars to arguments and jump to the head.
+    # Bottom-typed. index = per-function ordinal assigned at lowering.
+    enum RecurExpression(arguments: List<Expression>, index: Int)
     # lower_lazy_lets only: auto-forced reference to a [lazy] let's stub.
     # capturedClass = the closure class holding the stub when the reference is
     # inside a lifted lambda body; stubOnly = the raw stub pointer (a lambda's
     # capture site), not the forced value.
-    enum LazyExpression(stubName: String, lzTarget: TypeSpec, lzCaptured: String|None, lzStubOnly: Bool)
+    enum LazyExpression(stubName: String, targetType: TypeSpec, capturedClass: String|None, stubOnly: Bool)
 
-# `tupLine` is where the entry is written: its first token, which for `x = 9`
+# `lineRef` is where the entry is written: its first token, which for `x = 9`
 # is the name `x`. An entry the compiler makes up marks nothing, and is made
 # with `madeEntry`.
-class [final] TupleEntryExpression(tupName: String, tupSpread: Bool, tupValue: Expression, tupLine: LineRef)
+class [final] TupleEntryExpression(name: String, spread: Bool, value: Expression, lineRef: LineRef)
 
 # One piece of an interpolated string: decoded text, or a slot — its
 # expression, the decoded spec after the separating comma (None when there is
 # none), the expression's source text, and the slot's position (its `{`).
 enum InterpolationPart
-  enum InterpolationText(ipText: String)
-  enum InterpolationSlot(ipExpr: Expression, ipSpec: String|None, ipText: String, ipLine: LineRef)
+  enum InterpolationText(text: String)
+  enum InterpolationSlot(expression: Expression, spec: String|None, text: String, lineRef: LineRef)
 
-# What a lowered call was lowered FROM (CallExpression.pecOrigin). Error reporting
+# What a lowered call was lowered FROM (CallExpression.origin). Error reporting
 # reads it to phrase its message and point at the source the user wrote.
 enum CallOrigin
-  enum InterpolationOrigin(poText: String)
+  enum InterpolationOrigin(text: String)
 
 fun originReword(o: CallOrigin, message: String): String
   ret match(o)
-    (i: InterpolationOrigin) => $"cannot interpolate `{i.poText}`: {message}"
+    (i: InterpolationOrigin) => $"cannot interpolate `{i.text}`: {message}"
 
 # One alternative of a pattern's `*` values (match.py: an expression, or a
 # MatchRange): a literal or a name, or an inclusive range of them.
 enum MatchValue
-  enum MatchValueExpression(valueExpr: Expression)
-  enum MatchRange(rangeLo: Expression, rangeHi: Expression, pvrLine: LineRef)
+  enum MatchValueExpression(expression: Expression)
+  enum MatchRange(low: Expression, high: Expression, lineRef: LineRef)
 
 # A pattern, at any depth: an arm's, or a field's inside another (match.py
-# MatchPattern). `patName` is "" when it binds nothing. `patValueType` is the
+# MatchPattern). `name` is "" when it binds nothing. `valueType` is the
 # type of the value it matches — the subject's, or a field's — inferred by
 # compile as a let's type is: what an untyped pattern binds at, and what its
-# type, test and fields are checked against. `patValues` are the comparison as
-# written: compile builds `patTest` from them once (comparison), and from then
+# type, test and fields are checked against. `values` are the comparison as
+# written: compile builds `test` from them once (comparison), and from then
 # on the test is the only copy that has a meaning — the values stay as source,
 # for the formatter and the range checks.
 #
 # Python defaults `values`, `fields` and `value_type`; a parameter default here
 # must be a literal or a [const] value, which an empty List is not, so
 # `wildcard` and `typedPattern` build the common cases.
-class [final] MatchPattern(patName: String, patType: TypeSpec|None, patLine: LineRef, patNameAt: LineRef,
-    patValues: List<MatchValue>, patFields: List<MatchField>, patValueType: TypeSpec|None,
-    patTest: Expression|None = None)
+class [final] MatchPattern(name: String, typeSpec: TypeSpec|None, lineRef: LineRef, nameAt: LineRef,
+    values: List<MatchValue>, fields: List<MatchField>, valueType: TypeSpec|None, test: Expression|None = None)
 
 # One entry of a pattern's field list (match.py MatchField): `field = pattern`
 # names the field; a bare pattern ("" field) takes the next field in
 # declaration order. `fieldRead` is the field read itself — `holder.field` on
 # the binding of the pattern it belongs to — built by compile once the type is
 # known, so every pass treats it as the expression it is.
-class [final] MatchField(fieldName: String, fieldPattern: MatchPattern, pfLine: LineRef, fieldRead: Expression|None)
+class [final] MatchField(field: String, pattern: MatchPattern, lineRef: LineRef, read: Expression|None)
 # One arm (match.py MatchArm): the pattern its match's value is matched
 # against, the body, and an optional guard — evaluated after the bindings; a
 # false guard falls through to the next arm, and a guarded arm covers nothing.
-class [final] MatchArm(armPattern: MatchPattern, armBody: Expression, armGuard: Expression|None, parmLine: LineRef)
+class [final] MatchArm(pattern: MatchPattern, body: Expression, guard: Expression|None, lineRef: LineRef)
 
 # A pattern binding nothing, testing nothing: what `()` and `_` are.
 fun wildcard(lr: LineRef): MatchPattern
@@ -236,21 +235,21 @@ fun typedPattern(name: String, ty: TypeSpec|None, lr: LineRef): MatchPattern
 # The type a pattern binds, reads fields and compares at: the type it tests
 # for, or its value's.
 fun ownType(p: MatchPattern): TypeSpec|None
-  ret match(p.patType)
+  ret match(p.typeSpec)
     (t2: TypeSpec) => t2
-    () => p.patValueType
+    () => p.valueType
 
 fun bindsName(name: String): Bool
   ret name != "" && name != "_"
 
 # A pattern that tests nothing: no type, no values, no fields.
 fun isWildcard(p: MatchPattern): Bool
-  ret p.patType is None && isEmpty(p.patValues) && isEmpty(p.patFields)
+  ret p.typeSpec is None && isEmpty(p.values) && isEmpty(p.fields)
 
 
 # ── statements ───────────────────────────────────────────────────────────────
 
-class [final] Attribute(attrName: String, attrValue: Expression|None)
+class [final] Attribute(name: String, value: Expression|None)
 # A declaration's own position (`fun`'s, `let`'s) is what its unique `name@hash`
 # is taken from, so it stays where it is. Where its NAME is written is a second
 # position, `...NameAt`, with the name token's own length (#140): what an editor
@@ -258,89 +257,90 @@ class [final] Attribute(attrName: String, attrValue: Expression|None)
 # written, and says so with `inventedAt`/`syntheticLine`. The name positions are
 # where an editor points, not part of what the program means: structural
 # equality and the AST dump leave them out, and Python has no counterpart.
-class [final] GenericParameter(genName: String, genAttrs: List<Attribute>, pgLine: LineRef, pgNameAt: LineRef)
+class [final] GenericParameter(name: String, attributes: List<Attribute>, lineRef: LineRef, nameAt: LineRef)
 # One vtable slot (ClassFunctionSlot): a callable member, and the SET of slot
 # names it PROVIDES an implementation for — its own name when it can dispatch
 # (a fun with a body, a fun-typed field), plus every inherited slot it
-# overrides. slotProvides has SET semantics: deduplicated, compared order-free.
-class [final] Slot(slotName: String, slotType: TypeSpec|None, slotProvides: List<String>)
+# overrides. provides has SET semantics: deduplicated, compared order-free.
+class [final] Slot(name: String, type: TypeSpec|None, provides: List<String>)
 
-enum Statement(psLine: LineRef)
-  # fNested: a function declared inside a block is an INNER function — marked by
+enum Statement(lineRef: LineRef)
+  # isNested: a function declared inside a block is an INNER function — marked by
   # the block's own compile (never by the parser), it establishes no trait
   # scope of its own and inherits its owner's lexically. Part of program
   # identity (Python's is_nested has no compare=False), so equality sees it.
-  # fImports / lImports / cImports / eImports / taImports: the file's
+  # imports / imports / imports / imports / imports: the file's
   # ImportGroup — every import AND namespace declaration, as ImportStatement nodes —
   # attached by parse()'s fixup to each TOP-LEVEL named statement (synthesised
   # constructors copy their class's / enum's). Program identity in Python (no
   # compare=False), so equality sees it; None on nested statements.
-  enum FunctionStatement(fName: String, fAttrs: List<Attribute>, fGens: List<GenericParameter>, fParams: Statement,
-      fBody: Expression|None, fRet: TypeSpec|None, fWheres: List<TypeSpec>, fNameAt: LineRef,
-      fRetInferred: Bool = false, fNested: Bool = false, fImports: List<Statement>|None = None,
-      # fGlobal: false when declared anywhere other than top level — in
+  enum FunctionStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
+      parameters: Statement, body: Expression|None, returnType: TypeSpec|None, traitParameters: List<TypeSpec>,
+      nameAt: LineRef, returnInferred: Bool = false, isNested: Bool = false, imports: List<Statement>|None = None,
+      # isGlobal: false when declared anywhere other than top level — in
       # a block, or as a class / instance member. Set by whoever
       # declares it; only a global function may carry type parameters,
       # and that is what checkStmt asks. NOT program identity (Python's
       # is_global is compare=False), so equality does not see it.
-      fGlobal: Bool = true)
+      isGlobal: Bool = true)
 
-  enum DestructureStatement(dName: String, dAttrs: List<Attribute>, dType: TypeSpec|None, dTargets: List<Statement>,
-      dDefault: Expression|None, dTypeInferred: Bool = false)
+  enum DestructureStatement(name: String, attributes: List<Attribute>, declaredType: TypeSpec|None,
+      targets: List<Statement>, defaultValue: Expression|None, typeInferred: Bool = false)
 
-  enum LetStatement(lName: String, lAttrs: List<Attribute>, lGens: List<GenericParameter>, lType: TypeSpec|None,
-      lDefault: Expression|None, lArrayLen: String, lWheres: List<TypeSpec>, lNameAt: LineRef,
-      lTypeInferred: Bool = false, lImports: List<Statement>|None = None)
+  enum LetStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
+      declaredType: TypeSpec|None, defaultValue: Expression|None, arrayLength: String, traitParameters: List<TypeSpec>,
+      nameAt: LineRef, typeInferred: Bool = false, imports: List<Statement>|None = None)
 
-  # cAllParents: the transitive interface closure, computed by the class's own
+  # allParents: the transitive interface closure, computed by the class's own
   # compile. ABSENT (None) means "not worked out yet" — assignability must
   # answer "undecided", never "no".
-  # cAllSlots: the vtable slot table (own callable members overriding matching
+  # allSlots: the vtable slot table (own callable members overriding matching
   # parent slots), also computed by compile — one inheritance level per PASS,
   # since a parent's own table grounded on an earlier pass. Both are program
   # identity in Python (no compare=False), so equality sees them and the
   # fixpoint is not settled until they are.
-  enum ClassStatement(cName: String, cAttrs: List<Attribute>, cGens: List<GenericParameter>, cParams: Statement,
-      cImplements: List<TypeSpec>, cWheres: List<TypeSpec>, cMembers: List<Statement>, cIsInterface: Bool,
-      cNameAt: LineRef, cAllParents: List<TypeSpec>|None = None, cAllSlots: List<Slot>|None = None,
-      cImports: List<Statement>|None = None)
+  enum ClassStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
+      parameters: Statement, implements: List<TypeSpec>, traitParameters: List<TypeSpec>, statements: List<Statement>,
+      isInterface: Bool, nameAt: LineRef, allParents: List<TypeSpec>|None = None, allSlots: List<Slot>|None = None,
+      imports: List<Statement>|None = None)
 
-  enum EnumStatement(eName: String, eAttrs: List<Attribute>, eGens: List<GenericParameter>, eParams: Statement,
-      eVariants: List<Statement>, eHasParams: Bool, eNameAt: LineRef, eRootName: String|None = None,
-      eSpec: TypeSpec|None = None, eImports: List<Statement>|None = None)
+  enum EnumStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
+      parameters: Statement, variants: List<Statement>, hasParameterList: Bool, nameAt: LineRef,
+      rootName: String|None = None, enumSpec: TypeSpec|None = None, imports: List<Statement>|None = None)
 
-  enum TypeAliasStatement(taName: String, taAttrs: List<Attribute>, taGens: List<GenericParameter>, taType: TypeSpec,
-      taWheres: List<TypeSpec>, taNameAt: LineRef, taImports: List<Statement>|None = None)
+  enum TypeAliasStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
+      type: TypeSpec, traitParameters: List<TypeSpec>, nameAt: LineRef, imports: List<Statement>|None = None)
 
-  enum ImportStatement(importPath: String)
-  enum NamespaceStatement(nsPath: String)
+  enum ImportStatement(path: String)
+  enum NamespaceStatement(path: String)
 
   # The `instance` statement as a FIRST-CLASS node (TraitInstanceStatement):
   # survives convergence, checking, drops and linearity carrying its
   # identity — the interface PATTERN, own type params, wheres, ambient flag
   # and members. lower_instances.yafl lowers it to witness class + [trait]
-  # record only after checking. tiName is synthesized (`instance$tag`) for
+  # record only after checking. name is synthesized (`instance$tag`) for
   # statement indexing only — diagnostics speak of the pattern.
-  # tiAttrs is second, as on ClassStatement/EnumStatement/TypeAliasStatement, and carries NO default:
+  # attributes is second, as on ClassStatement/EnumStatement/TypeAliasStatement, and carries NO default:
   # the four sites that REBUILD an instance must each pass it through, and a
   # default would let one silently swallow the attributes instead of failing to
-  # compile. tiAmbient stays — it is the decoded `[ambient]`, not a substitute
+  # compile. ambient stays — it is the decoded `[ambient]`, not a substitute
   # for the list (keeping only the Bool is what left the port unable to see an
   # unknown attribute on an instance at all).
-  enum TraitInstanceStatement(tiName: String, tiAttrs: List<Attribute>, tiAmbient: Bool, tiGens: List<GenericParameter>,
-      tiPattern: TypeSpec, tiWheres: List<TypeSpec>, tiMembers: List<Statement>, tiImports: List<Statement>|None = None)
+  enum TraitInstanceStatement(name: String, attributes: List<Attribute>, ambient: Bool,
+      typeParameters: List<GenericParameter>, pattern: TypeSpec, traitParameters: List<TypeSpec>,
+      statements: List<Statement>, imports: List<Statement>|None = None)
 
-  # retIndex = block_exits' per-return ordinal (0 until that stage runs).
-  enum ReturnStatement(retValue: Expression, retIndex: Int = 0)
-  enum IfStatement(ifCond: Expression, ifTrue: List<Statement>, ifFalse: List<Statement>)
-  # psLine is the condition's, as IfStatement's is (folding makes it one);
-  # eiKeyword is the `else`, where an orphan is reported (as ElseStatement is).
-  enum ElseIfStatement(eiCond: Expression, eiStmts: List<Statement>, eiKeyword: LineRef)
-  enum ElseStatement(elStmts: List<Statement>)
+  # index = block_exits' per-return ordinal (0 until that stage runs).
+  enum ReturnStatement(value: Expression, index: Int = 0)
+  enum IfStatement(condition: Expression, trueBlock: List<Statement>, falseBlock: List<Statement>)
+  # lineRef is the condition's, as IfStatement's is (folding makes it one);
+  # keyword is the `else`, where an orphan is reported (as ElseStatement is).
+  enum ElseIfStatement(condition: Expression, body: List<Statement>, keyword: LineRef)
+  enum ElseStatement(body: List<Statement>)
   enum ActionStatement(action: Expression)
   # `subject.field := value`: a store into a field of a [pinnable] or [mutable]
   # class. The target is a DotExpression (checked); a statement, never an expression.
-  enum FieldAssignStatement(faTarget: Expression, faValue: Expression)
+  enum FieldAssignStatement(target: Expression, value: Expression)
 
 fun asPsLetVariant(st: Statement|None): None|LetStatement
   ret match(st)

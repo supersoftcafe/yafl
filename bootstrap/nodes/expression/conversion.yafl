@@ -32,8 +32,8 @@ import Bootstrap::Types::Generate
 # WIDENED since this wrap was inserted — retarget to it. The wrap dissolves
 # when no conversion remains.
 fun compileConvert(cv: ConvertExpression, r: Resolver, expected: TypeSpec|None): ExprOut
-  let inner = compileExpr(cv.convInner, r, None)
-  let spec = compileSpec(cv.convTarget, r)
+  let inner = compileExpr(cv.inner, r, None)
+  let spec = compileSpec(cv.target, r)
   let target = match(expected)
     (e2: TypeSpec) if isConcrete(e2) && uid(e2) != "" && uid(e2) != uid(spec.soSpec) => e2
     () => spec.soSpec
@@ -41,23 +41,23 @@ fun compileConvert(cv: ConvertExpression, r: Resolver, expected: TypeSpec|None):
   # The hint the wrapped load leaves: it still expects the receiver's type.
   fun loadHint(x: Expression): Dict<String, List<Hint>>
     ret match(x)
-      (nm: NamedExpression) => match(soleItem(findData(r, nm.refName)))
-        (f: Found) => nameHint(f, f.fName, target)
+      (nm: NamedExpression) => match(soleItem(findData(r, nm.name)))
+        (f: Found) => nameHint(f, f.uniqueName, target)
         () => noHints()
       (o: Expression) => noHints()
 
   let globals = concat(inner.eoGlobals, spec.soGlobals)
   let hints = mergeHints(inner.eoHints, loadHint(inner.eoExpr))
   ret needsConversion(r, exprType(inner.eoExpr, r), target)
-      ? ExprOut(with cv(convInner = inner.eoExpr, convTarget = target), globals, hints)
+      ? ExprOut(with cv(inner = inner.eoExpr, target = target), globals, hints)
       : with inner(eoGlobals = globals, eoHints = hints)
 
 
 # ── generate ────────────────────────────────────────────────────────────────
 
 fun genConvert(cv: ConvertExpression, r: Resolver): GBundle
-  let bundle = genExpr(cv.convInner, r)
-  ret bundleJoin(bundle, emitConversion(bundle.gbResult, exprType(cv.convInner, r), cv.convTarget, r))
+  let bundle = genExpr(cv.inner, r)
+  ret bundleJoin(bundle, emitConversion(bundle.gbResult, exprType(cv.inner, r), cv.target, r))
 
 # The representation change over an already-generated `value` of type `source`,
 # producing it as `target`. Generate never converts of its own accord: this is
@@ -76,7 +76,7 @@ fun _convertValue(value: RParam, source: TypeSpec, target: TypeSpec, r: Resolver
   # dead code — but the SHAPE must still change.
   fun uninhabited(): Bool
     ret match(source)
-      (e: EnumSpec) => isEmpty(e.seValidLeaves)
+      (e: EnumSpec) => isEmpty(e.validLeafNames)
       (o: TypeSpec) => false
   if uninhabited()
     ret specGenerate(target, r) |> (ct) => bundleValue(RpZeroOf(ct))
@@ -121,13 +121,13 @@ fun _convertTuple(value: RParam, source: TypeSpec, target: TypeSpec, r: Resolver
   # A default is a literal or [const] reference (enforced at the declaration),
   # so generating it here is pure and order-free.
   fun defaulted(entry: TupleEntrySpec): GBundle
-    ret match(entry.seDefault)
+    ret match(entry.default)
       (def: Expression) => genExpr(def, r)
-          |> (db) => bundleJoin(db, emitConversion(db.gbResult, exprType(def, r), entry.seType, r))
+          |> (db) => bundleJoin(db, emitConversion(db.gbResult, exprType(def, r), entry.type, r))
       () => bundleValue(RpNullPointer()) # unreachable: only a field with a default is left unbound
 
   fun field(entry: TupleEntrySpec, from: Int): GBundle
-    ret from >= 0 ? emitConversion(RpStructField(value, $"_{from}"), entryTypeAt(source, from), entry.seType, r)
+    ret from >= 0 ? emitConversion(RpStructField(value, $"_{from}"), entryTypeAt(source, from), entry.type, r)
         : defaulted(entry)
 
   fun add(st: (i: Int, bundle: GBundle, fields: List<RpNamedValue>), entry: TupleEntrySpec,
@@ -214,5 +214,5 @@ fun _tupleIntoUnion(value: RParam, source: TypeSpec, target: TypeSpec, r: Resolv
 # when no member holds it (a unit implicit return must be inert).
 fun _packVariant(value: RParam, source: TypeSpec, target: TypeSpec, r: Resolver): GBundle
   ret match(memberHolding(reprMembersOf(unionMembers(target)), source))
-    (held: HeldMember) => reprBoxValue(classifyRepr(target, r), value, held.hmMember, r)
+    (held: HeldMember) => reprBoxValue(classifyRepr(target, r), value, held.member, r)
     () => _passThrough(value)

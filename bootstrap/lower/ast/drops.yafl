@@ -40,7 +40,7 @@ class [final] _Statements(statements: List<Statement>, changed: Bool)
 
 fun insertDrops(statements: List<Statement>, resolver: Resolver): (statements: List<Statement>, changed: Bool)
   let dropName = match(soleItem(findType(resolver, "System::Drop")))
-    (found: Found) => stmtName(found.fStmt)
+    (found: Found) => stmtName(found.statement)
     () => None
   let inserter = _Inserter(resolver, dropName, _dropInstances(resolver, dropName))
 
@@ -57,10 +57,10 @@ fun insertDrops(statements: List<Statement>, resolver: Resolver): (statements: L
 
   fun rewritten(acc: _Statements, statement: Statement): _Statements
     ret match(statement)
-      (declaration: ClassStatement) => members(declaration.cMembers)
-          |> (inner) => kept(acc, _Statement(with declaration(cMembers = inner.statements), inner.changed))
-      (written: TraitInstanceStatement) => members(written.tiMembers)
-          |> (inner) => kept(acc, _Statement(with written(tiMembers = inner.statements), inner.changed))
+      (declaration: ClassStatement) => members(declaration.statements)
+          |> (inner) => kept(acc, _Statement(with declaration(statements = inner.statements), inner.changed))
+      (written: TraitInstanceStatement) => members(written.statements)
+          |> (inner) => kept(acc, _Statement(with written(statements = inner.statements), inner.changed))
       () => member(acc, statement)
 
   let done = fold(statements, _Statements(List(), false), rewritten)
@@ -76,21 +76,21 @@ fun insertDrops(statements: List<Statement>, resolver: Resolver): (statements: L
 fun _dropInstances(resolver: Resolver, dropName: String|None): List<TraitInst>
   fun added(acc: List<TraitInst>, names: List<String>, implemented: TypeSpec): List<TraitInst>
     ret match(implemented)
-      (dropInterface: ClassSpec) if dropInterface.scName == (dropName ?? "") && exactly(dropInterface.scParams, 1) =>
-          append(acc, TraitInst(names, dropInterface))
+      (dropInterface: ClassSpec) if dropInterface.name == (dropName ?? "")
+          && exactly(dropInterface.typeParameters, 1) => append(acc, TraitInst(names, dropInterface))
       () => acc
 
   # PRE-LOWERING first-class instances: the pattern is the interface.
   fun written(acc: List<TraitInst>, statement: Statement): List<TraitInst>
     ret match(statement)
-      (declared: TraitInstanceStatement) => added(acc, genNames(declared.tiGens, List()), declared.tiPattern)
+      (declared: TraitInstanceStatement) => added(acc, genNames(declared.typeParameters, List()), declared.pattern)
       () => acc
 
   fun witness(acc: List<TraitInst>, statement: Statement): List<TraitInst>
     ret match(statement)
-      (:LetStatement(lType = declared: ClassSpec)) => match(soleItem(findType(resolver, declared.scName)))
-        (:Found(fStmt = declaration: ClassStatement)) => fold(declaration.cAllParents ?? List(), acc,
-            (inner, parent) => added(inner, genNames(declaration.cGens, List()), parent))
+      (:LetStatement(declaredType = declared: ClassSpec)) => match(soleItem(findType(resolver, declared.name)))
+        (:Found(statement = declaration: ClassStatement)) => fold(declaration.allParents ?? List(), acc,
+            (inner, parent) => added(inner, genNames(declaration.typeParameters, List()), parent))
         () => acc
       () => acc
 
@@ -103,14 +103,14 @@ fun _dropInstances(resolver: Resolver, dropName: String|None): List<TraitInst>
 fun _droppable(inserter: _Inserter, spec: TypeSpec|None, wheres: List<TypeSpec>): Bool
   fun dropsPlaceholder(placeholder: GenericPlaceholderSpec, constraint: TypeSpec): Bool
     ret match(constraint)
-      (dropInterface: ClassSpec) if dropInterface.scName == (inserter.dropName ?? "")
-          && exactly(dropInterface.scParams, 1) => match(head(dropInterface.scParams))
-        (named: GenericPlaceholderSpec) => named.sgName == placeholder.sgName
+      (dropInterface: ClassSpec) if dropInterface.name == (inserter.dropName ?? "")
+          && exactly(dropInterface.typeParameters, 1) => match(head(dropInterface.typeParameters))
+        (named: GenericPlaceholderSpec) => named.name == placeholder.name
         () => false
       () => false
 
   fun instantiates(wanted: TypeSpec, unique: String, known: TraitInst): Bool
-    ret match(head(known.tiIface.scParams))
+    ret match(head(known.tiIface.typeParameters))
       (pattern: TypeSpec) => match(patternBinding(pattern, wanted, known.tiParams, inserter.resolver))
         (mapping: List<Binding>) => uid(substitute(pattern, mapping)) == unique
         () => false
@@ -128,12 +128,12 @@ fun _droppable(inserter: _Inserter, spec: TypeSpec|None, wheres: List<TypeSpec>)
     () => false
 
 fun _eligible(inserter: _Inserter, variable: LetStatement, wheres: List<TypeSpec>): Bool
-  let bare = bareOfUnique(variable.lName)
+  let bare = bareOfUnique(variable.name)
   ret !startsWith(bare, "_")
       && bare != "this"
-      && !hasAttr(variable.lAttrs, "terminal")
+      && !hasAttr(variable.attributes, "terminal")
       && !isDeferredInit(variable)
-      && _droppable(inserter, variable.lType, wheres)
+      && _droppable(inserter, variable.declaredType, wheres)
 
 
 # ══ the bottom-up rewrite ═══════════════════════════════════════════════════
@@ -143,32 +143,32 @@ fun _eligible(inserter: _Inserter, variable: LetStatement, wheres: List<TypeSpec
 # function has none of its own; it inherits its owner's lexically.
 
 fun _rewriteFunction(inserter: _Inserter, function: FunctionStatement): _Statement
-  if hasAttr(function.fAttrs, "foreign")
+  if hasAttr(function.attributes, "foreign")
     ret _Statement(function, false)
-  ret match(function.fBody)
-    (body: Expression) => _withOwnParameters(inserter, function, _rewriteExpression(inserter, body, function.fWheres),
-        function.fWheres)
+  ret match(function.body)
+    (body: Expression) => _withOwnParameters(inserter, function,
+        _rewriteExpression(inserter, body, function.traitParameters), function.traitParameters)
     () => _Statement(function, false)
 
 # `body`, already rewritten, with the function's own parameters dropped or
 # balanced.
 fun _withOwnParameters(inserter: _Inserter, function: FunctionStatement, body: _Expression,
     wheres: List<TypeSpec>): _Statement
-  let own = _rewriteScope(inserter, flattenParams(function.fParams), body.value, wheres)
-  ret body.changed || own.changed ? _Statement(with function(fBody = own.value), true) : _Statement(function, false)
+  let own = _rewriteScope(inserter, flattenParams(function.parameters), body.value, wheres)
+  ret body.changed || own.changed ? _Statement(with function(body = own.value), true) : _Statement(function, false)
 
 fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List<TypeSpec>): _Expression
   fun replaced(changed: Bool, rewritten: _Expression): (state: Bool, replacement: Expression|None)
     ret (state = changed || rewritten.changed, replacement = rewritten.changed ? rewritten.value : None)
 
   fun lambdaScope(literal: LambdaExpression): _Expression
-    let scope = _rewriteScope(inserter, flattenParams(literal.lamParams), literal.lamBody, wheres)
-    ret _Expression(with literal(lamBody = scope.value), scope.changed)
+    let scope = _rewriteScope(inserter, flattenParams(literal.parameters), literal.expression, wheres)
+    ret _Expression(with literal(expression = scope.value), scope.changed)
 
   fun expressions(changed: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     ret match(node)
       (block: BlockExpression) => replaced(changed,
-          _rewriteScope(inserter, bindingLets(block.blockStmts, List()), block, wheres))
+          _rewriteScope(inserter, bindingLets(block.statements, List()), block, wheres))
       (literal: LambdaExpression) => replaced(changed, lambdaScope(literal))
       () => (state = changed, replacement = None)
 
@@ -176,7 +176,7 @@ fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List
   # one's do; its body is already rewritten.
   fun statements(changed: Bool, _scope: Resolver, node: Statement): (state: Bool, replacement: Statement|None)
     ret match(node)
-      (function: FunctionStatement(fBody = body: Expression)) if !hasAttr(function.fAttrs, "foreign") =>
+      (function: FunctionStatement(body = body: Expression)) if !hasAttr(function.attributes, "foreign") =>
           _withOwnParameters(inserter, function, _Expression(body, false), wheres)
               |> (rewritten) => (state = changed || rewritten.changed,
                   replacement = rewritten.changed ? rewritten.value : None)
@@ -197,23 +197,23 @@ fun _rewriteScope(inserter: _Inserter, bindings: List<Statement>, body: Expressi
       () => acc
 
   let candidates = fold(bindings, List<LetStatement>(), eligible)
-  let unused = filter(candidates, (variable) => !contains(referenced, variable.lName))
-  let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.lName))
+  let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
+  let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
   let dropped = isEmpty(unused) ? _Expression(body, false) : _Expression(_withDrops(body, unused), true)
   ret fold(partlyUsed, dropped, _balance)
 
 # A block's statements and value; any other expression is a value alone.
 fun _blockParts(body: Expression): (statements: List<Statement>, value: Expression)
   ret match(body)
-    (block: BlockExpression) => (statements = block.blockStmts, value = block.blockValue)
+    (block: BlockExpression) => (statements = block.statements, value = block.value)
     () => (statements = List<Statement>(), value = body)
 
 # `body` extended so each drop releases at scope exit: the value computed
 # FIRST (a derived view of a dropped handle drains before the close), then
 # the drops, then the saved value is the result.
 fun _withDrops(body: Expression, drops: List<LetStatement>): Expression
-  let line = body.peLine
-  let keep = $"$drop_keep@{hash6(line.plFile, line.plLine, line.plCol)}"
+  let line = body.lineRef
+  let keep = $"$drop_keep@{hash6(line.filename, line.line, line.offset)}"
   let parts = _blockParts(body)
   let saved = LetStatement(line, keep, List(), List(), None, parts.value, "", List(), inventedAt(line))
   ret BlockExpression(line, concat(append(parts.statements, saved), map(drops, _dropCall)),
@@ -223,8 +223,8 @@ fun _withDrops(body: Expression, drops: List<LetStatement>): Expression
 # `instance [ambient]`; a `[linear] T` binding through the enclosing
 # function's `where Drop<T>`.
 fun _dropCall(variable: LetStatement): Statement
-  let line = variable.psLine
-  let argument = madeEntry("", false, NamedExpression(line, variable.lName, List()))
+  let line = variable.lineRef
+  let argument = madeEntry("", false, NamedExpression(line, variable.name, List()))
   ret ActionStatement(line,
       CallExpression(line, NamedExpression(line, "drop", List()), TupleExpression(line, listOf(argument)), None))
 
@@ -259,7 +259,7 @@ fun _balance(body: _Expression, variable: LetStatement): _Expression
   let parts = _blockParts(body.value)
 
   fun declares(statement: Statement): Bool
-    ret any(bindingLets(listOf(statement), List()), (binding) => stmtName(binding) == variable.lName)
+    ret any(bindingLets(listOf(statement), List()), (binding) => stmtName(binding) == variable.name)
 
   # A block binding exists from its declaring statement on: a path that
   # leaves before it (an early `ret`) never held it, so the accounting starts
@@ -270,7 +270,7 @@ fun _balance(body: _Expression, variable: LetStatement): _Expression
     () => 0
   let path = _Path(take(parts.statements, start), false, false)
   ret match(_ensureStatements(drop(parts.statements, start), parts.value, false, variable, path))
-    (balanced: _Balanced(did = *true, value = result: Expression)) => _Expression(BlockExpression(body.value.peLine,
+    (balanced: _Balanced(did = *true, value = result: Expression)) => _Expression(BlockExpression(body.value.lineRef,
         balanced.statements, result, ""), true)
     () => body
 
@@ -287,7 +287,7 @@ fun _ensureStatements(statements: List<Statement>, value: Expression|None, conti
 
 fun _ensurePlain(statement: Statement, rest: List<Statement>, value: Expression|None, continues: Bool,
     variable: LetStatement, path: _Path): _Balanced|None
-  if !_refersStatement(statement, variable.lName)
+  if !_refersStatement(statement, variable.name)
     ret _ensureStatements(rest, value, continues, variable, with path(done = append(path.done, statement)))
   if path.consumed
     ret None
@@ -299,33 +299,33 @@ fun _ensurePlain(statement: Statement, rest: List<Statement>, value: Expression|
 # after the `ret` is unreachable and kept as it is.
 fun _ensureReturn(returned: ReturnStatement, rest: List<Statement>, value: Expression|None, variable: LetStatement,
     path: _Path): _Balanced|None
-  let refers = _refers(returned.retValue, variable.lName)
+  let refers = _refers(returned.value, variable.name)
   let need = 1 - (path.consumed ? 1 : 0) - (refers ? 1 : 0)
   if need < 0
     ret None
 
   fun ended(fixed: _FixedExpression): _Balanced
     let result = need == 1 ? _withDrops(fixed.value, listOf(variable)) : fixed.value
-    ret _Balanced(concat(append(path.done, with returned(retValue = result)), rest), value,
+    ret _Balanced(concat(append(path.done, with returned(value = result)), rest), value,
         path.did || fixed.did || need == 1)
 
   if !refers
-    ret ended(_FixedExpression(returned.retValue, false))
-  ret _fixExpression(returned.retValue, variable) ?> (fixed: _FixedExpression) => ended(fixed)
+    ret ended(_FixedExpression(returned.value, false))
+  ret _fixExpression(returned.value, variable) ?> (fixed: _FixedExpression) => ended(fixed)
 
 fun _ensureIfStatement(branch: IfStatement, rest: List<Statement>, value: Expression|None, continues: Bool,
     variable: LetStatement, path: _Path): _Balanced|None
-  let later = _refersAny(rest, variable.lName) || _refersOption(value, variable.lName) || continues
+  let later = _refersAny(rest, variable.name) || _refersOption(value, variable.name) || continues
   # Falling branches were made to consume exactly when nothing before or after
   # this `if` does; an `if` whose branches both terminate never falls through.
-  let returns = terminates(branch.ifTrue) && terminates(branch.ifFalse)
+  let returns = terminates(branch.trueBlock) && terminates(branch.falseBlock)
   let consumed = returns ? path.consumed : path.consumed || !later
   ret _ensureIf(branch, path.consumed, later, variable)
       ?> (fixed: _FixedStatement) => _ensureStatements(rest, value, continues, variable,
           _Path(append(path.done, fixed.value), consumed, path.did || fixed.did))
 
 fun _ensureIf(branch: IfStatement, consumed: Bool, later: Bool, variable: LetStatement): _FixedStatement|None
-  let name = variable.lName
+  let name = variable.name
 
   # A terminating branch never reaches the continuation; a falling one does.
   fun ensured(block: List<Statement>): _Balanced|None
@@ -337,18 +337,18 @@ fun _ensureIf(branch: IfStatement, consumed: Bool, later: Bool, variable: LetSta
     ret _ensureStatements(block, None, false, variable, _Path(List(), false, false))
 
   # The condition consumed it; any branch re-use is the checker's error.
-  if _refers(branch.ifCond, name)
-    if consumed || later || _refersAny(branch.ifTrue, name) || _refersAny(branch.ifFalse, name)
+  if _refers(branch.condition, name)
+    if consumed || later || _refersAny(branch.trueBlock, name) || _refersAny(branch.falseBlock, name)
       ret None
-    ret _fixExpression(branch.ifCond, variable)
-        ?> (fixed: _FixedExpression) => _FixedStatement(with branch(ifCond = fixed.value), fixed.did)
-  ret match(ensured(branch.ifTrue), ensured(branch.ifFalse))
-    (whenTrue: _Balanced, whenFalse: _Balanced) => _FixedStatement(with branch(ifTrue = whenTrue.statements,
-        ifFalse = whenFalse.statements), whenTrue.did || whenFalse.did)
+    ret _fixExpression(branch.condition, variable)
+        ?> (fixed: _FixedExpression) => _FixedStatement(with branch(condition = fixed.value), fixed.did)
+  ret match(ensured(branch.trueBlock), ensured(branch.falseBlock))
+    (whenTrue: _Balanced, whenFalse: _Balanced) => _FixedStatement(with branch(trueBlock = whenTrue.statements,
+        falseBlock = whenFalse.statements), whenTrue.did || whenFalse.did)
     () => None
 
 fun _ensureEnd(value: Expression|None, continues: Bool, variable: LetStatement, path: _Path): _Balanced|None
-  let refers = _refersOption(value, variable.lName)
+  let refers = _refersOption(value, variable.name)
   let need = 1 - (path.consumed ? 1 : 0) - (refers ? 1 : 0) - (continues ? 1 : 0)
   if need < 0
     ret None
@@ -385,7 +385,7 @@ fun _fixStatement(statement: Statement, variable: LetStatement): _FixedStatement
   ret walked.state.fits ? _FixedStatement(walked.result, walked.state.did) : None
 
 fun _fixing(variable: LetStatement): Walk<_Fixing>
-  let name = variable.lName
+  let name = variable.name
 
   fun unchanged(state: _Fixing): (state: _Fixing, replacement: Expression|None)
     ret (state = state, replacement = None)
@@ -411,18 +411,18 @@ fun _fixing(variable: LetStatement): Walk<_Fixing>
         : dropped(state, with choice(trueResult = withDrop(choice.trueResult)))
 
   fun consuming(arm: MatchArm): Bool
-    ret _refers(arm.armBody, name)
+    ret _refers(arm.body, name)
 
   fun matched(state: _Fixing, choice: MatchExpression): (state: _Fixing, replacement: Expression|None)
     # A guard runs on fall-through paths too; keep the checker's error.
-    if any(choice.arms, (arm) => _refersOption(arm.armGuard, name))
+    if any(choice.arms, (arm) => _refersOption(arm.guard, name))
       ret misfit()
     if _refers(choice.subject, name)
       ret any(choice.arms, consuming) ? misfit() : unchanged(state)
     if all(choice.arms, consuming) || !any(choice.arms, consuming)
       ret unchanged(state)
     ret dropped(state,
-        with choice(arms = map(choice.arms, (arm) => consuming(arm) ? arm : with arm(armBody = withDrop(arm.armBody)))))
+        with choice(arms = map(choice.arms, (arm) => consuming(arm) ? arm : with arm(body = withDrop(arm.body)))))
 
   fun expressions(state: _Fixing, _scope: Resolver, node: Expression): (state: _Fixing, replacement: Expression|None)
     if !state.fits

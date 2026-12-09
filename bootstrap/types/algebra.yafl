@@ -46,15 +46,15 @@ fun _placeholdersIn(sp: TypeSpec, found: List<String>): List<String>
       () => from
 
   ret match(sp)
-    (generic: GenericPlaceholderSpec) => added(generic.sgName)
-    (cls: ClassSpec) => inList(cls.scParams, found)
-    (enumeration: EnumSpec) => inList(enumeration.seParams, found)
-    (named: NamedSpec) => inList(named.snParams, found)
-    (combination: CombinationSpec) => inList(combination.scTypes, found)
-    (function: CallableSpec) => inOpt(function.scResult, _placeholdersIn(function.scParams2, found))
-    (tuple: TupleSpec) => fold(tuple.stEntries, found, (acc, entry) => inOpt(entry.seType, acc))
-    (field: ArrayFieldSpec) => _placeholdersIn(field.safElem, found)
-    (stub: LazyStubSpec) => inOpt(stub.slsTarget, found)
+    (generic: GenericPlaceholderSpec) => added(generic.name)
+    (cls: ClassSpec) => inList(cls.typeParameters, found)
+    (enumeration: EnumSpec) => inList(enumeration.typeParameters, found)
+    (named: NamedSpec) => inList(named.typeParameters, found)
+    (combination: CombinationSpec) => inList(combination.types, found)
+    (function: CallableSpec) => inOpt(function.result, _placeholdersIn(function.parameters, found))
+    (tuple: TupleSpec) => fold(tuple.entries, found, (acc, entry) => inOpt(entry.type, acc))
+    (field: ArrayFieldSpec) => _placeholdersIn(field.element, found)
+    (stub: LazyStubSpec) => inOpt(stub.targetType, found)
     (:BuiltinSpec) => found
 
 
@@ -68,28 +68,28 @@ class [final] Binding(bName: String, bSpec: TypeSpec)
 
 fun substitute(sp: TypeSpec, mapping: List<Binding>): TypeSpec
   fun entry(unit: TupleEntrySpec): TupleEntrySpec
-    ret with unit(seType = substOpt(unit.seType, mapping))
+    ret with unit(type = substOpt(unit.type, mapping))
 
   # A union whose canonical members collapse to one IS that one type.
   fun union(combination: CombinationSpec): TypeSpec
     let members = reprMembers(combination)
     ret match(head(members))
-      (only: TypeSpec) => isEmpty(dropOne(members)) ? only : CombinationSpec(combination.spLine, members)
+      (only: TypeSpec) => isEmpty(dropOne(members)) ? only : CombinationSpec(combination.lineRef, members)
       () => combination
 
   if isEmpty(mapping)
     ret sp
   ret match(sp)
-    (generic: GenericPlaceholderSpec) => bindingOf(mapping, generic.sgName) ?? sp
-    (cls: ClassSpec) => with cls(scParams = substList(cls.scParams, mapping))
-    (enumeration: EnumSpec) => with enumeration(seParams = substList(enumeration.seParams, mapping))
-    (named: NamedSpec) => with named(snParams = substList(named.snParams, mapping))
-    (combination: CombinationSpec) => union(with combination(scTypes = substList(combination.scTypes, mapping)))
-    (function: CallableSpec) => with function(scParams2 = substitute(function.scParams2, mapping),
-        scResult = substOpt(function.scResult, mapping))
-    (tuple: TupleSpec) => with tuple(stEntries = map(tuple.stEntries, entry))
-    (field: ArrayFieldSpec) => with field(safElem = substitute(field.safElem, mapping))
-    (stub: LazyStubSpec) => with stub(slsTarget = substOpt(stub.slsTarget, mapping))
+    (generic: GenericPlaceholderSpec) => bindingOf(mapping, generic.name) ?? sp
+    (cls: ClassSpec) => with cls(typeParameters = substList(cls.typeParameters, mapping))
+    (enumeration: EnumSpec) => with enumeration(typeParameters = substList(enumeration.typeParameters, mapping))
+    (named: NamedSpec) => with named(typeParameters = substList(named.typeParameters, mapping))
+    (combination: CombinationSpec) => union(with combination(types = substList(combination.types, mapping)))
+    (function: CallableSpec) => with function(parameters = substitute(function.parameters, mapping),
+        result = substOpt(function.result, mapping))
+    (tuple: TupleSpec) => with tuple(entries = map(tuple.entries, entry))
+    (field: ArrayFieldSpec) => with field(element = substitute(field.element, mapping))
+    (stub: LazyStubSpec) => with stub(targetType = substOpt(stub.targetType, mapping))
     (:BuiltinSpec) => sp
 
 fun substList(specs: List<TypeSpec>, mapping: List<Binding>): List<TypeSpec>
@@ -120,7 +120,7 @@ fun bindingOf(mapping: List<Binding>, name: String): TypeSpec|None
 # inside the binding fill, nothing widens it. Generic ARGUMENTS are invariant
 # (hole-filling only); a generic spelled without arguments (a leaf pattern
 # `ListFull`) is a shape whose every argument is a hole. A value lifts to the
-# receiver's head through its class's recorded ancestor spelling (cAllParents:
+# receiver's head through its class's recorded ancestor spelling (allParents:
 # `Car<X,Y>` records `Automobile<Y>`); an ancestor never fits a descendant.
 # Callable parameters reverse direction.
 
@@ -194,7 +194,7 @@ fun _rebind(binds: List<MBind>, name: String, sp: TypeSpec|None): List<MBind>
 fun _namedName(x: TypeSpec|None, binds: List<MBind>, calleeSide: Bool): String
   ret match(x)
     (generic: GenericPlaceholderSpec) =>
-        calleeSide && any(binds, (bind) => bind.mbName == generic.sgName) ? generic.sgName : ""
+        calleeSide && any(binds, (bind) => bind.mbName == generic.name) ? generic.name : ""
     () => ""
 
 # An absent type, an unresolved name, or a placeholder that does not resolve
@@ -203,13 +203,13 @@ fun _isHole(x: TypeSpec|None, binds: List<MBind>, calleeSide: Bool, r: Resolver)
   ret match(x)
     (:NamedSpec) => true
     (generic: GenericPlaceholderSpec) =>
-        _namedName(generic, binds, calleeSide) == "" && !resolvesInScope(generic.sgName, r)
+        _namedName(generic, binds, calleeSide) == "" && !resolvesInScope(generic.name, r)
     (:TypeSpec) => false
     () => true
 
 fun _lineOf(x: TypeSpec|None): LineRef
   ret match(x)
-    (present: TypeSpec) => present.spLine
+    (present: TypeSpec) => present.lineRef
     () => syntheticLine("", 0, 0)
 
 fun _merged(sp: TypeSpec|None, binds: List<MBind>): MergeOut
@@ -217,7 +217,7 @@ fun _merged(sp: TypeSpec|None, binds: List<MBind>): MergeOut
 
 fun _conflict(l: TypeSpec|None, rr: TypeSpec|None, binds: List<MBind>, why: String): MergeOut
   let at = match(rr)
-    (value: TypeSpec) => value.spLine
+    (value: TypeSpec) => value.lineRef
     () => _lineOf(l)
   ret MergeOut(None, binds,
       oneErr(at,
@@ -278,7 +278,7 @@ fun _shapes(l: TypeSpec, rr: TypeSpec, binds: List<MBind>, mode: _Mode): MergeOu
   # A 1-tuple's element, or None when `x` is not a 1-tuple.
   fun single(x: TypeSpec): TupleEntrySpec|None
     ret match(x)
-      (tuple: TupleSpec) => exactly(tuple.stEntries, 1) ? head(tuple.stEntries) : None
+      (tuple: TupleSpec) => exactly(tuple.entries, 1) ? head(tuple.entries) : None
       () => None
 
   fun sameOrConflict(): MergeOut
@@ -300,11 +300,11 @@ fun _shapes(l: TypeSpec, rr: TypeSpec, binds: List<MBind>, mode: _Mode): MergeOu
   # A 1-tuple is its element.
   if !(rr is TupleSpec)
     ret match(single(l))
-      (element: TupleEntrySpec) => _go(element.seType, rr, binds, mode)
+      (element: TupleEntrySpec) => _go(element.type, rr, binds, mode)
       () => byKind()
   if !(l is TupleSpec)
     ret match(single(rr))
-      (element: TupleEntrySpec) => _go(l, element.seType, binds, mode)
+      (element: TupleEntrySpec) => _go(l, element.type, binds, mode)
       () => byKind()
   ret byKind()
 
@@ -312,42 +312,41 @@ fun _shapes(l: TypeSpec, rr: TypeSpec, binds: List<MBind>, mode: _Mode): MergeOu
 # only fills a provisional view (`map(circles, named)` keeps T = Circle though
 # the lambda takes a Shape).
 fun _callables(l: CallableSpec, rr: CallableSpec, binds: List<MBind>, mode: _Mode): MergeOut
-  let params = _go(rr.scParams2, l.scParams2, binds, with mode(widen = false, calleeLeft = !mode.calleeLeft))
-  let result = _go(l.scResult, rr.scResult, params.moBinds, mode)
+  let params = _go(rr.parameters, l.parameters, binds, with mode(widen = false, calleeLeft = !mode.calleeLeft))
+  let result = _go(l.result, rr.result, params.moBinds, mode)
   if !isEmpty(params.moErrs) || !isEmpty(result.moErrs)
     ret with result(moSpec = None, moErrs = union(params.moErrs, result.moErrs))
   ret match(params.moSpec)
-    (merged: TypeSpec) => _merged(with l(scParams2 = merged, scResult = result.moSpec), result.moBinds)
-    () => _merged(with l(scResult = result.moSpec), result.moBinds)
+    (merged: TypeSpec) => _merged(with l(parameters = merged, result = result.moSpec), result.moBinds)
+    () => _merged(with l(result = result.moSpec), result.moBinds)
 
 fun _tuples(l: TupleSpec, rr: TupleSpec, binds: List<MBind>, mode: _Mode): MergeOut
   fun entry(acc: (binds: List<MBind>, entries: List<TupleEntrySpec>, errs: Set<Diagnostic>), own: TupleEntrySpec,
       slot: Int): (binds: List<MBind>, entries: List<TupleEntrySpec>, errs: Set<Diagnostic>)
-    ret match(slot < 0 ? None : head(drop(rr.stEntries, slot)))
-      (other: TupleEntrySpec) => _go(own.seType, other.seType, acc.binds, mode)
+    ret match(slot < 0 ? None : head(drop(rr.entries, slot)))
+      (other: TupleEntrySpec) => _go(own.type, other.type, acc.binds, mode)
           |> (m) => (binds = m.moBinds,
-              entries = append(acc.entries,
-                  with own(seName = own.seName != "" ? own.seName : other.seName, seType = m.moSpec)),
+              entries = append(acc.entries, with own(name = own.name != "" ? own.name : other.name, type = m.moSpec)),
               errs = union(acc.errs, m.moErrs))
       () => (binds = acc.binds, entries = append(acc.entries, own), errs = acc.errs)
 
   fun entries(binding: List<Int>): MergeOut
-    let out = zipFold(l.stEntries, binding, (binds = binds, entries = List<TupleEntrySpec>(), errs = noErrs()), entry)
-    ret isEmpty(out.errs) ? _merged(with l(stEntries = out.entries), out.binds) : MergeOut(None, out.binds, out.errs)
+    let out = zipFold(l.entries, binding, (binds = binds, entries = List<TupleEntrySpec>(), errs = noErrs()), entry)
+    ret isEmpty(out.errs) ? _merged(with l(entries = out.entries), out.binds) : MergeOut(None, out.binds, out.errs)
 
-  ret match(bindTupleEntries(l.stEntries, map(rr.stEntries, (unit) => unit.seName)))
+  ret match(bindTupleEntries(l.entries, map(rr.entries, (unit) => unit.name)))
     (binding: List<Int>) => entries(binding)
     () => _conflict(l, rr, binds, "tuple shapes differ")
 
 fun _enums(l: EnumSpec, rr: EnumSpec, binds: List<MBind>, mode: _Mode): MergeOut
   # The merged arguments on `level`, the view that answers.
   fun withArguments(level: EnumSpec): MergeOut
-    let merged = _args(level.seParams, rr.seParams, binds, mode)
+    let merged = _args(level.typeParameters, rr.typeParameters, binds, mode)
     ret match(merged.specs)
-      (specs: List<TypeSpec>) => _merged(with level(seParams = specs), merged.binds)
+      (specs: List<TypeSpec>) => _merged(with level(typeParameters = specs), merged.binds)
       () => MergeOut(None, merged.binds, merged.errs)
 
-  if l.seRoot != rr.seRoot
+  if l.rootName != rr.rootName
     ret _conflict(l, rr, binds, "different enums")
   if mode.widen
     if descendsFrom(rr, l)
@@ -355,7 +354,7 @@ fun _enums(l: EnumSpec, rr: EnumSpec, binds: List<MBind>, mode: _Mode): MergeOut
     ret match(commonParent(listOf(l, rr), mode.resolver))
       (parent: EnumSpec) => withArguments(parent)
       () => _conflict(l, rr, binds, "the enum's declaration does not resolve")
-  if mode.invariant && !eqStrs(l.sePath, rr.sePath)
+  if mode.invariant && !eqStrs(l.path, rr.path)
     ret _conflict(l, rr, binds, "different levels of one enum are different types")
   if !descendsFrom(rr, l)
     ret _conflict(l, rr, binds, "the value is not the receiver's type or below it")
@@ -365,17 +364,17 @@ fun _enums(l: EnumSpec, rr: EnumSpec, binds: List<MBind>, mode: _Mode): MergeOut
 # that declaration; None while the root does not resolve.
 fun enumLevel(e: EnumSpec, path: List<String>, r: Resolver): EnumSpec|None
   if isEmpty(path)
-    ret with e(seValidLeaves = e.seAllLeaves, sePath = List())
-  ret match(findEnum(r, e.seRoot))
+    ret with e(validLeafNames = e.allLeafNames, path = List())
+  ret match(findEnum(r, e.rootName))
     (root: EnumStatement) => match(nodeAt(root, path))
-      (node: EnumStatement) => with e(seValidLeaves = collectLeafNames(node), sePath = path)
+      (node: EnumStatement) => with e(validLeafNames = collectLeafNames(node), path = path)
       () => None
     () => None
 
 # enum_variant: e's enum at the declaration named `name` (a variant at any
 # depth); None while the root does not resolve or names no such variant.
 fun enumVariant(e: EnumSpec, name: String, r: Resolver): EnumSpec|None
-  ret match(findEnum(r, e.seRoot))
+  ret match(findEnum(r, e.rootName))
     (root: EnumStatement) => match(findVariant(root, name))
       (found: VariantAt) => enumLevel(e, found.vaPath, r)
       () => None
@@ -386,7 +385,7 @@ fun enumVariant(e: EnumSpec, name: String, r: Resolver): EnumSpec|None
 fun commonParent(es: List<EnumSpec>, r: Resolver): EnumSpec|None
   ret match(head(es))
     (first: EnumSpec) => enumLevel(first,
-        fold(dropOne(es), first.sePath, (path, other) => _sharedPrefix(path, other.sePath)), r)
+        fold(dropOne(es), first.path, (path, other) => _sharedPrefix(path, other.path)), r)
     () => None
 
 fun _sharedPrefix(a: List<String>, b: List<String>): List<String>
@@ -397,26 +396,26 @@ fun _sharedPrefix(a: List<String>, b: List<String>): List<String>
 fun _classes(l: ClassSpec, rr: ClassSpec, binds: List<MBind>, mode: _Mode): MergeOut
   fun namesReceiver(parent: TypeSpec): Bool
     ret match(parent)
-      (cls: ClassSpec) => cls.scName == l.scName
+      (cls: ClassSpec) => cls.name == l.name
       () => false
 
   # Lift the value to the receiver's head along its recorded ancestry.
   fun lifted(declared: ClassStatement, parents: List<TypeSpec>): MergeOut
     ret match(firstWhere(parents, namesReceiver))
-      (ancestor: TypeSpec) => zipFold(declared.cGens, rr.scParams, List<Binding>(),
-          (own, gen, sp) => prepend(Binding(gen.genName, sp), own))
+      (ancestor: TypeSpec) => zipFold(declared.typeParameters, rr.typeParameters, List<Binding>(),
+          (own, gen, sp) => prepend(Binding(gen.name, sp), own))
           |> (own) => _go(l, substitute(ancestor, own), binds, with mode(invariant = false))
       () => _conflict(l, rr, binds, "the value's class does not implement the receiver")
 
-  if l.scName == rr.scName
-    let merged = _args(l.scParams, rr.scParams, binds, mode)
+  if l.name == rr.name
+    let merged = _args(l.typeParameters, rr.typeParameters, binds, mode)
     ret match(merged.specs)
-      (specs: List<TypeSpec>) => _merged(with l(scParams = specs), merged.binds)
+      (specs: List<TypeSpec>) => _merged(with l(typeParameters = specs), merged.binds)
       () => MergeOut(None, merged.binds, merged.errs)
   if mode.invariant
     ret _conflict(l, rr, binds, "different types")
-  ret match(soleItem(findType(mode.resolver, rr.scName)))
-    (:Found(fStmt = declared: ClassStatement)) => match(declared.cAllParents)
+  ret match(soleItem(findType(mode.resolver, rr.name)))
+    (:Found(statement = declared: ClassStatement)) => match(declared.allParents)
       (parents: List<TypeSpec>) => lifted(declared, parents)
       # Not known yet is not a fit: the fixpoint asks again once it is.
       () => _conflict(l, rr, binds, "the value's ancestry is not known yet")
@@ -535,7 +534,7 @@ fun _unions(l: TypeSpec, rr: TypeSpec, binds: List<MBind>, mode: _Mode): MergeOu
 
   fun asType(members: List<TypeSpec>): TypeSpec
     ret match(head(members))
-      (only: TypeSpec) => exactly(members, 1) ? only : CombinationSpec(l.spLine, members)
+      (only: TypeSpec) => exactly(members, 1) ? only : CombinationSpec(l.lineRef, members)
       () => l
 
   # A value-side named hole takes the receiver members nobody matched.
@@ -685,20 +684,20 @@ fun hasMissingArguments(sp: TypeSpec, r: Resolver): Bool
     if contains(name, "$generic$")
       ret false
     ret match(soleItem(findType(r, name)))
-      (:Found(fStmt = declared: EnumStatement)) => !isEmpty(declared.eGens)
-      (:Found(fStmt = declared: ClassStatement)) => !isEmpty(declared.cGens)
+      (:Found(statement = declared: EnumStatement)) => !isEmpty(declared.typeParameters)
+      (:Found(statement = declared: ClassStatement)) => !isEmpty(declared.typeParameters)
       () => false
 
   ret match(sp)
-    (cls: ClassSpec) => isEmpty(cls.scParams) ? genericDecl(cls.scName) : missing(cls.scParams)
+    (cls: ClassSpec) => isEmpty(cls.typeParameters) ? genericDecl(cls.name) : missing(cls.typeParameters)
     (enumeration: EnumSpec) =>
-        isEmpty(enumeration.seParams) ? genericDecl(enumeration.seRoot) : missing(enumeration.seParams)
-    (named: NamedSpec) => missing(named.snParams)
-    (combination: CombinationSpec) => missing(combination.scTypes)
-    (tuple: TupleSpec) => any(tuple.stEntries, (entry) => inOpt(entry.seType))
-    (function: CallableSpec) => hasMissingArguments(function.scParams2, r) || inOpt(function.scResult)
-    (field: ArrayFieldSpec) => hasMissingArguments(field.safElem, r)
-    (stub: LazyStubSpec) => inOpt(stub.slsTarget)
+        isEmpty(enumeration.typeParameters) ? genericDecl(enumeration.rootName) : missing(enumeration.typeParameters)
+    (named: NamedSpec) => missing(named.typeParameters)
+    (combination: CombinationSpec) => missing(combination.types)
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => inOpt(entry.type))
+    (function: CallableSpec) => hasMissingArguments(function.parameters, r) || inOpt(function.result)
+    (field: ArrayFieldSpec) => hasMissingArguments(field.element, r)
+    (stub: LazyStubSpec) => inOpt(stub.targetType)
     () => false
 
 # An enum type below its root anywhere in `sp`: `Circle` of `Shape` itself, or
@@ -713,11 +712,11 @@ fun containsBelowRoot(sp: TypeSpec): Bool
       () => false
 
   ret match(sp)
-    (enumeration: EnumSpec) => !isEmpty(enumeration.sePath) || any(enumeration.seParams, containsBelowRoot)
-    (cls: ClassSpec) => any(cls.scParams, containsBelowRoot)
-    (tuple: TupleSpec) => any(tuple.stEntries, (entry) => inOpt(entry.seType))
-    (combination: CombinationSpec) => any(combination.scTypes, containsBelowRoot)
-    (function: CallableSpec) => containsBelowRoot(function.scParams2) || inOpt(function.scResult)
+    (enumeration: EnumSpec) => !isEmpty(enumeration.path) || any(enumeration.typeParameters, containsBelowRoot)
+    (cls: ClassSpec) => any(cls.typeParameters, containsBelowRoot)
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => inOpt(entry.type))
+    (combination: CombinationSpec) => any(combination.types, containsBelowRoot)
+    (function: CallableSpec) => containsBelowRoot(function.parameters) || inOpt(function.result)
     () => false
 
 # has_free_placeholders: `sp` contains a generic placeholder that does NOT
@@ -731,7 +730,7 @@ fun hasFreePlaceholders(sp: TypeSpec, r: Resolver): Bool
 # ground type, named by its (globally unique) placeholder name and equal only
 # to itself, as a template's own `T` is a real type there.
 fun withOpaquePlaceholders(sp: TypeSpec): TypeSpec
-  ret substitute(sp, map(placeholderNames(sp), (name) => Binding(name, BuiltinSpec(sp.spLine, $"${name}"))))
+  ret substitute(sp, map(placeholderNames(sp), (name) => Binding(name, BuiltinSpec(sp.lineRef, $"${name}"))))
 
 # as_unique_id_str read INSIDE a scope: a placeholder that resolves there (a
 # template's own `T`, and so `List<T>`) is a real type with an identity; one
@@ -742,7 +741,7 @@ fun scopedUid(sp: TypeSpec, r: Resolver): String
 # The scope test for a placeholder NAME: it resolves when the use sits inside
 # its declaring generic (an enclosing function's own `T`).
 fun resolvesInScope(name: String, r: Resolver): Bool
-  ret !isEmpty(findType(r, name).bItems)
+  ret !isEmpty(findType(r, name).items)
 
 # _contains_named_spec: `sp` is or contains a raw NamedSpec, a signature view that
 # has not compiled yet. Its names are only meaningful in the declaring scope,
@@ -755,13 +754,13 @@ fun containsNamedSpec(sp: TypeSpec): Bool
 
   ret match(sp)
     (:NamedSpec) => true
-    (cls: ClassSpec) => any(cls.scParams, containsNamedSpec)
-    (enumeration: EnumSpec) => any(enumeration.seParams, containsNamedSpec)
-    (combination: CombinationSpec) => any(combination.scTypes, containsNamedSpec)
-    (function: CallableSpec) => containsNamedSpec(function.scParams2) || inOpt(function.scResult)
-    (tuple: TupleSpec) => any(tuple.stEntries, (entry) => inOpt(entry.seType))
-    (field: ArrayFieldSpec) => containsNamedSpec(field.safElem)
-    (stub: LazyStubSpec) => inOpt(stub.slsTarget)
+    (cls: ClassSpec) => any(cls.typeParameters, containsNamedSpec)
+    (enumeration: EnumSpec) => any(enumeration.typeParameters, containsNamedSpec)
+    (combination: CombinationSpec) => any(combination.types, containsNamedSpec)
+    (function: CallableSpec) => containsNamedSpec(function.parameters) || inOpt(function.result)
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => inOpt(entry.type))
+    (field: ArrayFieldSpec) => containsNamedSpec(field.element)
+    (stub: LazyStubSpec) => inOpt(stub.targetType)
     (:GenericPlaceholderSpec|BuiltinSpec) => false
 
 
@@ -770,9 +769,9 @@ fun containsNamedSpec(sp: TypeSpec): Bool
 fun withoutCallableParams(sp: TypeSpec): TypeSpec
   fun blanked(spec: TypeSpec): TypeSpec|None
     ret match(spec)
-      (function: CallableSpec) => match(function.scParams2)
-        (params: TupleSpec) => with function(scParams2 = with params(stEntries = map(params.stEntries,
-            (entry) => with entry(seType = None))))
+      (function: CallableSpec) => match(function.parameters)
+        (params: TupleSpec) => with function(parameters = with params(entries = map(params.entries,
+            (entry) => with entry(type = None))))
         () => None
       () => None
 
@@ -795,7 +794,7 @@ fun withoutCallableParams(sp: TypeSpec): TypeSpec
 # named_at_call_site).
 fun namedAtCallSite(declared: TypeSpec|None, argument: TypeSpec|None): TypeSpec|None
   ret match(declared, argument)
-    (function: CallableSpec, supplied: TupleSpec) => _nameParams(function.scParams2, supplied,
+    (function: CallableSpec, supplied: TupleSpec) => _nameParams(function.parameters, supplied,
         Dict<String, List<String>>())
         |> (names) => isEmpty(names) ? function : _paintCallable(function, names)
     () => declared
@@ -805,14 +804,14 @@ fun namedAtCallSite(declared: TypeSpec|None, argument: TypeSpec|None): TypeSpec|
 fun _nameParams(declared: TypeSpec, argument: TypeSpec, names: Dict<String, List<String>>): Dict<String, List<String>>
   fun typeAt(entries: List<TupleEntrySpec>, index: Int): TypeSpec|None
     ret match(index < 0 ? None : head(drop(entries, index)))
-      (entry: TupleEntrySpec) => entry.seType
+      (entry: TupleEntrySpec) => entry.type
       () => None
 
   ret match(declared, argument)
-    (wanted: TupleSpec, supplied: TupleSpec) => match(bindTupleEntries(wanted.stEntries,
-        map(supplied.stEntries, (entry) => entry.seName)))
-      (binding: List<Int>) => zipFold(wanted.stEntries, binding, names,
-          (acc, entry, index) => _collectOpt(entry.seType, typeAt(supplied.stEntries, index), acc))
+    (wanted: TupleSpec, supplied: TupleSpec) => match(bindTupleEntries(wanted.entries,
+        map(supplied.entries, (entry) => entry.name)))
+      (binding: List<Int>) => zipFold(wanted.entries, binding, names,
+          (acc, entry, index) => _collectOpt(entry.type, typeAt(supplied.entries, index), acc))
       () => names
     () => names
 
@@ -830,24 +829,23 @@ fun _collect(declared: TypeSpec, argument: TypeSpec, names: Dict<String, List<St
   # What an argument tuple offers the declared tuple of the same shape.
   fun offer(wanted: TupleSpec, supplied: TupleSpec): Dict<String, List<String>>
     let key = uid(wanted)
-    if key == "" || all(wanted.stEntries, (entry) => entry.seName != "")
+    if key == "" || all(wanted.entries, (entry) => entry.name != "")
       ret names
-    let offered = zipMap(wanted.stEntries, supplied.stEntries, (one, other) => one.seName == "" ? other.seName : "")
+    let offered = zipMap(wanted.entries, supplied.entries, (one, other) => one.name == "" ? other.name : "")
     let slot = match(get(names, key))
       (taken: List<String>) => zipMap(taken, offered, (had, now) => had != "" ? had : now)
       () => offered
     ret any(slot, (name) => name != "") ? put(names, key, slot) : names
 
   ret match(declared, argument)
-    (wanted: TupleSpec, supplied: TupleSpec) if sameLen(wanted.stEntries, supplied.stEntries) =>
-        zipFold(wanted.stEntries, supplied.stEntries, offer(wanted, supplied),
-            (acc, one, other) => _collectOpt(one.seType, other.seType, acc))
-    (wanted: ClassSpec, supplied: ClassSpec) if wanted.scName == supplied.scName => pairwise(wanted.scParams,
-        supplied.scParams)
-    (wanted: EnumSpec, supplied: EnumSpec) if wanted.seRoot == supplied.seRoot => pairwise(wanted.seParams,
-        supplied.seParams)
-    (wanted: CallableSpec, supplied: CallableSpec) => _collectOpt(wanted.scResult, supplied.scResult,
-        _nameParams(wanted.scParams2, supplied.scParams2, names))
+    (wanted: TupleSpec, supplied: TupleSpec) if sameLen(wanted.entries, supplied.entries) => zipFold(wanted.entries,
+        supplied.entries, offer(wanted, supplied), (acc, one, other) => _collectOpt(one.type, other.type, acc))
+    (wanted: ClassSpec, supplied: ClassSpec) if wanted.name == supplied.name => pairwise(wanted.typeParameters,
+        supplied.typeParameters)
+    (wanted: EnumSpec, supplied: EnumSpec) if wanted.rootName == supplied.rootName => pairwise(wanted.typeParameters,
+        supplied.typeParameters)
+    (wanted: CallableSpec, supplied: CallableSpec) => _collectOpt(wanted.result, supplied.result,
+        _nameParams(wanted.parameters, supplied.parameters, names))
     () => names
 
 fun _paintOpt(declared: TypeSpec|None, names: Dict<String, List<String>>): TypeSpec|None
@@ -859,37 +857,38 @@ fun _paint(declared: TypeSpec, names: Dict<String, List<String>>): TypeSpec
   # Named fields follow positional ones, here as everywhere.
   fun named(tuple: TupleSpec): TypeSpec
     ret match(get(names, uid(tuple)))
-      (slot: List<String>) => withNames(tuple, mergedNames(tuple.stEntries, slot))
+      (slot: List<String>) => withNames(tuple, mergedNames(tuple.entries, slot))
       () => tuple
 
   fun mergedNames(entries: List<TupleEntrySpec>, slot: List<String>): List<String>
-    let taken = map(entries, (entry) => entry.seName)
-    ret zipMap(entries, slot, (entry, name) => entry.seName != "" ? entry.seName : contains(taken, name) ? "" : name)
+    let taken = map(entries, (entry) => entry.name)
+    ret zipMap(entries, slot, (entry, name) => entry.name != "" ? entry.name : contains(taken, name) ? "" : name)
 
   fun withNames(tuple: TupleSpec, fieldNames: List<String>): TypeSpec
     let misordered = fold(fieldNames, (named = false, bad = false),
         (state, name) => (named = state.named || name != "", bad = state.bad || state.named && name == "")).bad
     ret misordered ? tuple
-        : with tuple(stEntries = zipMap(tuple.stEntries, fieldNames, (entry, name) => with entry(seName = name)))
+        : with tuple(entries = zipMap(tuple.entries, fieldNames, (entry, name) => with entry(name = name)))
 
   ret match(declared)
     (tuple: TupleSpec) => named(_paintEntries(tuple, names))
-    (cls: ClassSpec) => with cls(scParams = map<TypeSpec, TypeSpec>(cls.scParams, (each) => _paint(each, names)))
-    (enumeration: EnumSpec) => with enumeration(seParams = map<TypeSpec, TypeSpec>(enumeration.seParams,
+    (cls: ClassSpec) => with cls(typeParameters = map<TypeSpec, TypeSpec>(cls.typeParameters,
+        (each) => _paint(each, names)))
+    (enumeration: EnumSpec) => with enumeration(typeParameters = map<TypeSpec, TypeSpec>(enumeration.typeParameters,
         (each) => _paint(each, names)))
     (function: CallableSpec) => _paintCallable(function, names)
-    (combination: CombinationSpec) => with combination(scTypes = map<TypeSpec, TypeSpec>(combination.scTypes,
+    (combination: CombinationSpec) => with combination(types = map<TypeSpec, TypeSpec>(combination.types,
         (each) => _paint(each, names)))
     () => declared
 
 fun _paintCallable(function: CallableSpec, names: Dict<String, List<String>>): TypeSpec
-  let params = match(function.scParams2)
+  let params = match(function.parameters)
     (tuple: TupleSpec) => _paintEntries(tuple, names)
-    () => function.scParams2
-  ret with function(scParams2 = params, scResult = _paintOpt(function.scResult, names))
+    () => function.parameters
+  ret with function(parameters = params, result = _paintOpt(function.result, names))
 
 fun _paintEntries(tuple: TupleSpec, names: Dict<String, List<String>>): TupleSpec
-  ret with tuple(stEntries = map(tuple.stEntries, (entry) => with entry(seType = _paintOpt(entry.seType, names))))
+  ret with tuple(entries = map(tuple.entries, (entry) => with entry(type = _paintOpt(entry.type, names))))
 
 
 # ── join ────────────────────────────────────────────────────────────────────
@@ -907,7 +906,7 @@ fun join(a: TypeSpec|None, b: TypeSpec|None): TypeSpec|None
     if eqSpec(x, y)
       ret x
     let members = reprMembersOf(listOf(x, y))
-    ret exactly(members, 1) ? head(members) ?? x : CombinationSpec(x.spLine, members)
+    ret exactly(members, 1) ? head(members) ?? x : CombinationSpec(x.lineRef, members)
 
   ret match(a, b)
     (x: TypeSpec, y: TypeSpec) => both(x, y)
@@ -981,9 +980,9 @@ class [final] TraitInst(tiParams: List<String>, tiIface: ClassSpec)
 # the whole match. A lenient match would bind a target from an unrelated
 # instance and cascade into runaway instantiation.
 fun bindFromConstraintMatch(constraint: ClassSpec, iface: ClassSpec, targets: List<String>): List<Binding>|None
-  if constraint.scName != iface.scName || !sameLen(constraint.scParams, iface.scParams)
+  if constraint.name != iface.name || !sameLen(constraint.typeParameters, iface.typeParameters)
     ret None
-  ret match(_matchArguments(constraint.scParams, iface.scParams, targets, List()))
+  ret match(_matchArguments(constraint.typeParameters, iface.typeParameters, targets, List()))
     (bound: List<Binding>) => isEmpty(bound) ? None : bound
     () => None
 
@@ -996,8 +995,8 @@ fun [tail] _matchArguments(constraints: List<TypeSpec>, instances: List<TypeSpec
 
   fun matched(wanted: TypeSpec, supplied: TypeSpec): List<Binding>|None
     ret match(wanted)
-      (generic: GenericPlaceholderSpec) if contains(targets, generic.sgName) =>
-          isConcrete(supplied) ? append(acc, Binding(generic.sgName, supplied)) : None
+      (generic: GenericPlaceholderSpec) if contains(targets, generic.name) =>
+          isConcrete(supplied) ? append(acc, Binding(generic.name, supplied)) : None
       () => anchored(wanted, supplied)
 
   ret match(head(constraints), head(instances))
@@ -1026,6 +1025,6 @@ fun solveTraitConstraint(constraint: ClassSpec, targets: List<String>, instances
           all(provider.tiParams, (name) => bindingOf(mapping, name) is TypeSpec) ? grounded(provider, mapping) : None
       () => None
 
-  if head(constraint.scParams) is GenericPlaceholderSpec
+  if head(constraint.typeParameters) is GenericPlaceholderSpec
     ret None
   ret firstSome(instances, tried)

@@ -74,7 +74,7 @@ fun checkExpr(x: Expression, r: Resolver, expected: TypeSpec|None): Set<Diagnost
     (f: FloatExpression) => noErrs()
     (b: BoolExpression) => noErrs()
     (s2: StringExpression) => noErrs()
-    (rx: RegexExpression) => oneErr(rx.peLine, "internal: regex literal was not lowered (lowering/regexes.py)")
+    (rx: RegexExpression) => oneErr(rx.lineRef, "internal: regex literal was not lowered (lowering/regexes.py)")
     (ng: NothingExpression) => noErrs()
     (nm: NamedExpression) => checkName(nm, r, expected)
     (d: DotExpression) => union(checkExpr(d.base, r, None), checkDot(d, r, expected))
@@ -87,51 +87,51 @@ fun checkExpr(x: Expression, r: Resolver, expected: TypeSpec|None): Set<Diagnost
     (op: BuiltinOpExpression) => checkBuiltinOp(op, r)
     (ps: PinSetExpression) => checkPinSet(ps, r)
     (nw: NewExpression) => checkNew(nw, r)
-    (ne: NewEnumExpression) => fold(ne.fieldArgs, noErrs(), (a2, fa) => union(a2, checkExpr(fa.faValue, r, None)))
-    (ar: ArrayReadExpression) => union(checkExpr(ar.arrObj, r, None), checkExpr(ar.arrIndex, r, None))
+    (ne: NewEnumExpression) => fold(ne.fieldArguments, noErrs(), (a2, fa) => union(a2, checkExpr(fa.value, r, None)))
+    (ar: ArrayReadExpression) => union(checkExpr(ar.object, r, None), checkExpr(ar.index, r, None))
     (wx: WithExpression) => checkWith(wx, r)
-    (cv: ConvertExpression) => checkExpr(cv.convInner, r, None)
-    (qq: CoalesceExpression) => union(checkExpr(qq.qqSubject, r, None), checkExpr(qq.qqFallback, r, expected))
+    (cv: ConvertExpression) => checkExpr(cv.inner, r, None)
+    (qq: CoalesceExpression) => union(checkExpr(qq.subject, r, None), checkExpr(qq.fallback, r, expected))
     (pp: PipeExpression) => noErrs() # unreachable: lowered by fixupProgram
     (ip: InterpolatedStringExpression) => noErrs() # unreachable: lowered by fixupProgram
     # tail_loop lowering only — never present at check time; mirrored from
     # loop.py's check methods for completeness.
-    (lp: LoopExpression) => checkExpr(lp.loopBody, r, expected)
+    (lp: LoopExpression) => checkExpr(lp.body, r, expected)
     (rc: RecurExpression) => checkRecur(rc, r)
     (lz: LazyExpression) => noErrs()
 
 fun exprType(x: Expression, r: Resolver): TypeSpec|None
   ret match(x)
-    (wx: WithExpression) => exprType(wx.withSubject, r)
-    (i: IntegerExpression) => BuiltinSpec(i.peLine, intBuiltin(i.precision))
-    (f: FloatExpression) => BuiltinSpec(f.peLine, floatBuiltin(f.fPrecision))
-    (bo: BoolExpression) => BuiltinSpec(bo.peLine, "bool")
-    (st: StringExpression) => BuiltinSpec(st.peLine, "str")
-    (rx: RegexExpression) => BuiltinSpec(rx.peLine, "str")
+    (wx: WithExpression) => exprType(wx.subject, r)
+    (i: IntegerExpression) => BuiltinSpec(i.lineRef, intBuiltin(i.precision))
+    (f: FloatExpression) => BuiltinSpec(f.lineRef, floatBuiltin(f.precision))
+    (bo: BoolExpression) => BuiltinSpec(bo.lineRef, "bool")
+    (st: StringExpression) => BuiltinSpec(st.lineRef, "str")
+    (rx: RegexExpression) => BuiltinSpec(rx.lineRef, "str")
     (n: NothingExpression) => None
     # tail_loop lowering only: a loop types as its body; recur is bottom.
-    (lp: LoopExpression) => exprType(lp.loopBody, r)
+    (lp: LoopExpression) => exprType(lp.body, r)
     (rc: RecurExpression) => None
     # lower_lazy_lets only: the forced value's type; the raw stub when
     # stubOnly.
-    (lz: LazyExpression) => lz.lzStubOnly ? LazyStubSpec(lz.peLine, lz.lzTarget) : lz.lzTarget
+    (lz: LazyExpression) => lz.stubOnly ? LazyStubSpec(lz.lineRef, lz.targetType) : lz.targetType
     (nm: NamedExpression) => typeOfName(nm, r)
     (d: DotExpression) => typeOfDot(d, r)
     (c: CallExpression) => typeOfCall(c, r)
     (tp: TupleExpression) => typeOfTuple(tp, r)
     (te: TernaryExpression) => branchType(twoTypes(exprType(te.trueResult, r), exprType(te.falseResult, r)), r)
-    (lm: LambdaExpression) => lm.lamRet # its compile fills this each pass
+    (lm: LambdaExpression) => lm.returnType # its compile fills this each pass
     # Python's BlockExpression.get_type wraps the resolver in the block's
     # local scope before typing the value (a value reading a block-local let
     # must see it — the drops pass inserts such bindings before check).
-    (bk: BlockExpression) => exprType(bk.blockValue, blockScope(bk.blockStmts, r))
+    (bk: BlockExpression) => exprType(bk.value, blockScope(bk.statements, r))
     (mt: MatchExpression) => typeOfMatch(mt, r)
-    (op: BuiltinOpExpression) => op.opType
-    (ps: PinSetExpression) => exprType(ps.psTarget, r)
+    (op: BuiltinOpExpression) => op.type
+    (ps: PinSetExpression) => exprType(ps.target, r)
     (ne: NewEnumExpression) => typeOfNewEnum(ne, r)
-    (nw: NewExpression) => nw.newType
+    (nw: NewExpression) => nw.type
     (ar: ArrayReadExpression) => typeOfArrayRead(ar, r)
-    (cv: ConvertExpression) => cv.convTarget
+    (cv: ConvertExpression) => cv.target
     (qq: CoalesceExpression) => typeOfCoalesce(qq, r)
     (pp: PipeExpression) => None # unreachable: lowered by fixupProgram
     (ip: InterpolatedStringExpression) => None # unreachable: lowered by fixupProgram
@@ -139,9 +139,9 @@ fun exprType(x: Expression, r: Resolver): TypeSpec|None
 fun genExpr(x: Expression, r: Resolver): GBundle
   ret match(x)
     (i: IntegerExpression) => bundleValue(RpInteger(i.value, i.precision))
-    (f: FloatExpression) => bundleValue(RpFloat(genFloatValue(f.floatText), f.fPrecision == 0 ? 64 : f.fPrecision))
-    (bo: BoolExpression) => bundleValue(RpInteger(bo.boolValue ? 1 : 0, 8))
-    (st: StringExpression) => bundleValue(RpString(st.strValue))
+    (f: FloatExpression) => bundleValue(RpFloat(genFloatValue(f.value), f.precision == 0 ? 64 : f.precision))
+    (bo: BoolExpression) => bundleValue(RpInteger(bo.value ? 1 : 0, 8))
+    (st: StringExpression) => bundleValue(RpString(st.value))
     (rx: RegexExpression) => emptyBundle() # unreachable: regex literals are interned away
     # before generate (lowering/regexes.py)
     (n: NothingExpression) => emptyBundle()

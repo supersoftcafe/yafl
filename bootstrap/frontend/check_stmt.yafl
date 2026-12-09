@@ -31,12 +31,11 @@ import Bootstrap::Types::CheckTypes
 # order as the Python side (base.py unknown_attribute_errors).
 fun attrErrs(attrs: List<Attribute>, known: (:String): Bool, lr: LineRef, kind: String): Set<Diagnostic>
   ret fold(attrs, noErrs(),
-      (errs, attr) =>
-          known(attr.attrName) ? errs : add(errs, Diagnostic(lr, $"unknown attribute [{attr.attrName}] on {kind}")))
+      (errs, attr) => known(attr.name) ? errs : add(errs, Diagnostic(lr, $"unknown attribute [{attr.name}] on {kind}")))
 
 fun attrValueOf(attrs: List<Attribute>, name: String): Expression|None
-  ret match(firstWhere(attrs, (attr) => attr.attrName == name))
-    (found: Attribute) => found.attrValue
+  ret match(firstWhere(attrs, (attr) => attr.name == name))
+    (found: Attribute) => found.value
     () => None
 
 # The `[inline]` attribute (Python FunctionStatement.inline_mode): InlineAuto
@@ -45,23 +44,23 @@ fun attrValueOf(attrs: List<Attribute>, name: String): Expression|None
 # inlineErrs reports.
 fun funInlineMode(function: FunctionStatement): InlineMode|None
   fun word(entry: TupleEntryExpression): InlineMode|None
-    if entry.tupName != "" || entry.tupSpread
+    if entry.name != "" || entry.spread
       ret None
-    ret match(entry.tupValue)
-      (name: NamedExpression) if isEmpty(name.refTypeParams) && name.refName == "always" => InlineAlways()
-      (name: NamedExpression) if isEmpty(name.refTypeParams) && name.refName == "never" => InlineNever()
+    ret match(entry.value)
+      (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "always" => InlineAlways()
+      (name: NamedExpression) if isEmpty(name.typeParameters) && name.name == "never" => InlineNever()
       () => None
 
   fun argument(value: Expression): InlineMode|None
     ret match(value)
-      (tuple: TupleExpression) if isEmpty(dropOne(tuple.exprs)) => match(head(tuple.exprs))
+      (tuple: TupleExpression) if isEmpty(dropOne(tuple.expressions)) => match(head(tuple.expressions))
         (only: TupleEntryExpression) => word(only)
         () => None
       () => None
 
-  if !hasAttr(function.fAttrs, "inline")
+  if !hasAttr(function.attributes, "inline")
     ret InlineAuto()
-  ret match(attrValueOf(function.fAttrs, "inline"))
+  ret match(attrValueOf(function.attributes, "inline"))
     (value: Expression) => argument(value)
     () => InlineEarly()
 
@@ -74,22 +73,22 @@ class [final] TestAttr(taDescription: String, taStdout: String|None)
 fun testAttrParts(value: Expression|None): TestAttr|None
   fun withStdout(description: String, rest: List<TupleEntryExpression>): TestAttr|None
     ret match(head(rest))
-      (entry: TupleEntryExpression) => !isEmpty(dropOne(rest)) || entry.tupName != "stdout" || entry.tupSpread ? None
-          : match(entry.tupValue)
-            (expected: StringExpression) => TestAttr(description, expected.strValue)
+      (entry: TupleEntryExpression) => !isEmpty(dropOne(rest)) || entry.name != "stdout" || entry.spread ? None
+          : match(entry.value)
+            (expected: StringExpression) => TestAttr(description, expected.value)
             () => None
       () => TestAttr(description, None)
 
   fun entries(units: List<TupleEntryExpression>): TestAttr|None
     ret match(head(units))
-      (first: TupleEntryExpression) => first.tupName != "" ? withStdout("", units)
-          : match(first.tupValue)
-            (description: StringExpression) => withStdout(description.strValue, dropOne(units))
+      (first: TupleEntryExpression) => first.name != "" ? withStdout("", units)
+          : match(first.value)
+            (description: StringExpression) => withStdout(description.value, dropOne(units))
             () => None
       () => TestAttr("", None)
 
   ret match(value)
-    (tuple: TupleExpression) => entries(tuple.exprs)
+    (tuple: TupleExpression) => entries(tuple.expressions)
     (:Expression) => None
     () => TestAttr("", None)
 
@@ -99,7 +98,7 @@ fun testAttrParts(value: Expression|None): TestAttr|None
 # A [capacity] field (classdef capacity_field).
 fun isCapacityField(statement: Statement): Bool
   ret match(statement)
-    (binding: LetStatement) => hasAttr(binding.lAttrs, "capacity")
+    (binding: LetStatement) => hasAttr(binding.attributes, "capacity")
     () => false
 
 # The class of the field `dot` names, for a write after construction (`what` is
@@ -114,25 +113,25 @@ fun writtenField(dot: DotExpression, what: String, r: Resolver): ClassStatement|
     if sizeAtLeast(datas, 2)
       ret $"Ambiguous reference to field named {dot.member}"
     ret match(head(datas))
-      (:Found(fStmt = :FunctionStatement)) => $"'{dot.member}' is a method, not a field"
+      (:Found(statement = :FunctionStatement)) => $"'{dot.member}' is a method, not a field"
       () => declared
 
   ret match(exprType(dot.base, r))
-    (cls: ClassSpec) => match(soleItem(findType(r, cls.scName)))
-      (:Found(fStmt = declared: ClassStatement)) => named(declared, classFindData(declared, r, dot.member))
+    (cls: ClassSpec) => match(soleItem(findType(r, cls.name)))
+      (:Found(statement = declared: ClassStatement)) => named(declared, classFindData(declared, r, dot.member))
       () => notAField
     () => notAField
 
 # A write after construction needs a class that admits one (control.py
 # late_write_errors).
 fun lateWriteErrors(lr: LineRef, cls: ClassStatement, what: String): Set<Diagnostic>
-  ret hasAttr(cls.cAttrs, "pinnable") || hasAttr(cls.cAttrs, "mutable") ? noErrs()
+  ret hasAttr(cls.attributes, "pinnable") || hasAttr(cls.attributes, "mutable") ? noErrs()
       : oneErr(lr,
-          $"{what} writes a field after construction, so it needs a [pinnable] or [mutable] class; '{bareOfUnique(cls.cName)}' is neither")
+          $"{what} writes a field after construction, so it needs a [pinnable] or [mutable] class; '{bareOfUnique(cls.name)}' is neither")
 
 fun isUnitType(sp: TypeSpec): Bool
   ret match(sp)
-    (tuple: TupleSpec) => isEmpty(tuple.stEntries)
+    (tuple: TupleSpec) => isEmpty(tuple.entries)
     () => false
 
 fun branchChecks(statements: List<Statement>, r: Resolver, retTy: TypeSpec|None, errs: Set<Diagnostic>): Set<Diagnostic>
@@ -142,37 +141,37 @@ fun branchChecks(statements: List<Statement>, r: Resolver, retTy: TypeSpec|None,
 # ── classes / enums / typealiases ───────────────────────────────────────────
 
 fun classFields(cls: ClassStatement): List<Statement>
-  ret concat(flattenParams(cls.cParams), filter(cls.cMembers, (member) => member is LetStatement))
+  ret concat(flattenParams(cls.parameters), filter(cls.statements, (member) => member is LetStatement))
 
 fun arrayFieldsOf(fields: List<Statement>, found: List<Statement>): List<Statement>
   ret concat(found, filter(fields, isArrayField))
 
 fun fieldNamed(fields: List<Statement>, name: String): LetStatement|None
   ret firstSome(fields, (field) => match(field)
-    (binding: LetStatement) if matchName(binding.lName, name) => binding
+    (binding: LetStatement) if matchName(binding.name, name) => binding
     () => None)
 
 # A field may not reuse the name of a field declared at a parent level: a value
 # would then carry two different fields of that name. `above` maps each field
 # name declared above this level to its level.
 fun redeclaredFieldErrs(node: EnumStatement, above: Dict<String, String>, errs: Set<Diagnostic>): Set<Diagnostic>
-  let lets = flattenParams(node.eParams)
+  let lets = flattenParams(node.parameters)
 
   fun redeclared(acc: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
     ret match(statement)
-      (binding: LetStatement) => match(get(above, simpleName(binding.lName)))
+      (binding: LetStatement) => match(get(above, simpleName(binding.name)))
         (level: String) => add(acc,
-            Diagnostic(binding.psLine,
-                $"Field '{bareOfUnique(binding.lName)}' is already declared on {bareOfUnique(level)}"))
+            Diagnostic(binding.lineRef,
+                $"Field '{bareOfUnique(binding.name)}' is already declared on {bareOfUnique(level)}"))
         () => acc
       () => acc
 
   fun declared(levels: Dict<String, String>, statement: Statement): Dict<String, String>
     ret match(statement)
-      (binding: LetStatement) => put(levels, simpleName(binding.lName), node.eName)
+      (binding: LetStatement) => put(levels, simpleName(binding.name), node.name)
       () => levels
 
   let here = fold(lets, above, declared)
-  ret fold(node.eVariants, fold(lets, errs, redeclared), (acc, variant) => match(variant)
+  ret fold(node.variants, fold(lets, errs, redeclared), (acc, variant) => match(variant)
     (child: EnumStatement) => redeclaredFieldErrs(child, here, acc)
     () => acc)

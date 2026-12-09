@@ -16,23 +16,23 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
 fun checkTupleExpr(tp: TupleExpression, r: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  let values = fold(tp.exprs, noErrs(), (errs, en) => union(errs, checkExpr(en.tupValue, r, None)))
+  let values = fold(tp.expressions, noErrs(), (errs, en) => union(errs, checkExpr(en.value, r, None)))
 
   # A spread surviving to check never resolved to a tuple: compile expands `*x`
   # only once x's tuple arity is known.
   fun badSpread(en: TupleEntryExpression): Bool
-    ret en.tupSpread && !isTupleSpec(exprType(en.tupValue, r))
-  let spreads = filter(tp.exprs, badSpread)
-      |> (bad) => map(bad, (en) => Diagnostic(tp.peLine, "can only spread a tuple value: `*x` needs x to be a tuple"))
+    ret en.spread && !isTupleSpec(exprType(en.value, r))
+  let spreads = filter(tp.expressions, badSpread)
+      |> (bad) => map(bad, (en) => Diagnostic(tp.lineRef, "can only spread a tuple value: `*x` needs x to be a tuple"))
       |> (errs) => Set(errs)
 
   # A WRITTEN entry name is a binding request against THIS receiver: a name that
   # matches none of its fields is a mistake, not a coincidence.
   fun unknownNames(st: TupleSpec): Set<Diagnostic>
     fun unknown(en: TupleEntryExpression): Bool
-      ret en.tupName != "" && !any(st.stEntries, (se) => se.seName != "" && bareOfUnique(se.seName) == en.tupName)
-    ret filter(tp.exprs, unknown)
-        |> (bad) => map(bad, (en) => Diagnostic(tp.peLine, $"the target tuple has no field named '{en.tupName}'"))
+      ret en.name != "" && !any(st.entries, (se) => se.name != "" && bareOfUnique(se.name) == en.name)
+    ret filter(tp.expressions, unknown)
+        |> (bad) => map(bad, (en) => Diagnostic(tp.lineRef, $"the target tuple has no field named '{en.name}'"))
         |> (errs) => Set(errs)
 
   let names = match(expected)
@@ -44,10 +44,10 @@ fun checkTupleExpr(tp: TupleExpression, r: Resolver, expected: TypeSpec|None): S
 # to be a tuple the whole type is unknown (TupleExpression.get_type).
 fun typeOfTuple(tp: TupleExpression, r: Resolver): TypeSpec|None
   fun extended(entries: List<TupleEntrySpec>, e: TupleEntryExpression): List<TupleEntrySpec>|None
-    if !e.tupSpread
-      ret append(entries, TupleEntrySpec(e.tupName, exprType(e.tupValue, r), None))
-    ret match(exprType(e.tupValue, r))
-      (st: TupleSpec) => concat(entries, map(st.stEntries, (en) => with en(seName = "", seDefault = None)))
+    if !e.spread
+      ret append(entries, TupleEntrySpec(e.name, exprType(e.value, r), None))
+    ret match(exprType(e.value, r))
+      (st: TupleSpec) => concat(entries, map(st.entries, (en) => with en(name = "", default = None)))
       () => None
 
   fun step(got: List<TupleEntrySpec>|None, e: TupleEntryExpression): List<TupleEntrySpec>|None
@@ -55,9 +55,9 @@ fun typeOfTuple(tp: TupleExpression, r: Resolver): TypeSpec|None
       (entries: List<TupleEntrySpec>) => extended(entries, e)
       () => None
 
-  ret match(foldWhile<TupleEntryExpression, List<TupleEntrySpec>|None>(tp.exprs, List<TupleEntrySpec>(), step,
+  ret match(foldWhile<TupleEntryExpression, List<TupleEntrySpec>|None>(tp.expressions, List<TupleEntrySpec>(), step,
       (got) => got !is None))
-    (entries: List<TupleEntrySpec>) => TupleSpec(tp.peLine, entries)
+    (entries: List<TupleEntrySpec>) => TupleSpec(tp.lineRef, entries)
     () => None
 
 
@@ -70,8 +70,8 @@ fun genTuple(tp: TupleExpression, r: Resolver): GBundle
       (l: RLayer) => optLevel(l.rlParent)
 
   # The count rides the walk: the shuffle's index sequence needs it as data.
-  let entries = fold(tp.exprs, (n = 0, bundles = List<GBundle>()),
-      (st, en) => genExpr(en.tupValue, r)
+  let entries = fold(tp.expressions, (n = 0, bundles = List<GBundle>()),
+      (st, en) => genExpr(en.value, r)
           |> (b) => withPrefix(b, $"e{st.n}")
           |> (b) => (n = st.n + 1, bundles = append(st.bundles, b)))
   # NewStruct field-name → result mapping is pinned to DECLARED positions, so
@@ -80,9 +80,9 @@ fun genTuple(tp: TupleExpression, r: Resolver): GBundle
       (st, b) => (i = st.i + 1, values = append(st.values, RpNamedValue($"_{st.i}", mustResult(b))))).values
   # At -O0, randomise the order in which children's side-effects fire so that
   # code accidentally relying on left-to-right tuple evaluation surfaces.
-  let line = tp.peLine
+  let line = tp.lineRef
   let ordered = optLevel(r) == 0 && sizeAtLeast(entries.bundles, 2)
-      ? _locationShuffle(entries.bundles, entries.n, $"{line.plFile}:{line.plLine}:{line.plCol}")
+      ? _locationShuffle(entries.bundles, entries.n, $"{line.filename}:{line.line}:{line.offset}")
       : entries.bundles
   ret bundleJoin(bundleJoinAll(ordered), bundleValue(RpNewStruct(named)))
 

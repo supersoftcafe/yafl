@@ -66,13 +66,13 @@ fun hintsWithout(hints: Dict<String, List<Hint>>, names: Set<String>,
 
 # Does a load of `found`, expecting `expected`, leave a hint?
 fun registersHint(found: Found, expected: TypeSpec|None): Bool
-  ret match(expected, found.fScope)
-    (:TypeSpec, :ScLocal) => isUntypedLet(found.fStmt)
+  ret match(expected, found.scope)
+    (:TypeSpec, :ScLocal) => isUntypedLet(found.statement)
     () => false
 
 fun isUntypedLet(statement: Statement): Bool
   ret match(statement)
-    (binding: LetStatement) => binding.lType is None || binding.lTypeInferred
+    (binding: LetStatement) => binding.declaredType is None || binding.typeInferred
     () => false
 
 
@@ -84,7 +84,7 @@ let unresolvedClue = "a name in its body has not resolved yet"
 fun hintVerdict(hints: List<Hint>, r: Resolver): Verdict
   fun complete(sp: TypeSpec): Bool
     let openResult = match(sp)
-      (function: CallableSpec) => function.scResult is None
+      (function: CallableSpec) => function.result is None
       () => false
     ret isConcrete(sp) && !openResult && !hasFreePlaceholders(sp, r)
 
@@ -139,7 +139,7 @@ fun _converge(types: List<TypeSpec>, r: Resolver): TypeSpec|None
   fun commonLevel(first: TypeSpec): TypeSpec|None
     fun inFamily(sp: TypeSpec, root: EnumSpec): Bool
       ret match(sp)
-        (each: EnumSpec) => each.seRoot == root.seRoot && eqSpecs(each.seParams, root.seParams)
+        (each: EnumSpec) => each.rootName == root.rootName && eqSpecs(each.typeParameters, root.typeParameters)
         () => false
 
     fun enums(): List<EnumSpec>
@@ -172,14 +172,14 @@ fun _sharedInterfaces(specs: List<TypeSpec>, r: Resolver): List<TypeSpec>|None
   fun parentsOfClass(cls: ClassSpec): List<TypeSpec>|None
     fun other(parent: TypeSpec): Bool
       ret match(parent)
-        (named: ClassSpec) => named.scName != cls.scName
+        (named: ClassSpec) => named.name != cls.name
         () => true
 
-    let found = findType(r, cls.scName)
-    if !found.bComplete
+    let found = findType(r, cls.name)
+    if !found.complete
       ret None
     ret match(soleItem(found))
-      (:Found(fStmt = declared: ClassStatement)) => match(declared.cAllParents)
+      (:Found(statement = declared: ClassStatement)) => match(declared.allParents)
         (parents: List<TypeSpec>) => filter(parents, other)
         () => None
       () => None

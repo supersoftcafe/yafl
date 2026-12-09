@@ -36,18 +36,18 @@ import Bootstrap::Types::Generate
 # _initialiser_resolver); a block-scoped let adds none, exactly as
 # LetStatement.compile adds none.
 fun compileLet(binding: LetStatement, r: Resolver): StmtOut
-  let ty = compileSpecOpt(binding.lType, r)
+  let ty = compileSpecOpt(binding.declaredType, r)
   let declaredType = specOf(ty)
-  let init = compileExprOpt(binding.lDefault, r, declaredType)
-  let wheres = compileParams(binding.lWheres, r)
+  let init = compileExprOpt(binding.defaultValue, r, declaredType)
+  let wheres = compileParams(binding.traitParameters, r)
   let declared = hasDeclaredType(binding)
   # A value that cannot say all it will yet (a name in it did not resolve this
   # pass) must not be stored: its type is only the part that did, and refinement
   # only ever widens, so it would latch.
   let settled = !isUnsettled(hintsOf(init))
   let finalType = settled ? inferType(declaredType, _initType(init, r), declared, r) : declaredType
-  ret StmtOut(with binding(lType = finalType, lDefault = exprOf(init), lWheres = wheres.psSpecs,
-      lTypeInferred = settled && !declared || binding.lTypeInferred),
+  ret StmtOut(with binding(declaredType = finalType, defaultValue = exprOf(init), traitParameters = wheres.psSpecs,
+      typeInferred = settled && !declared || binding.typeInferred),
       globalsOfSpec(ty)
           |> (globals) => concat(globalsOf(init), globals)
           |> (globals) => concat(globals, wheres.psGlobals), hintsOf(init))
@@ -66,8 +66,8 @@ fun compileDestructure(destructure: DestructureStatement, r: Resolver): StmtOut
   # TARGETS' tuple type (_rhs_expected override), and an untyped destructure
   # converges on the RHS like any let (refine when declared, refine-widening
   # when inferred).
-  let init = compileExprOpt(destructure.dDefault, r, destructureSlotType(destructure))
-  let ty = compileSpecOpt(destructure.dType, r)
+  let init = compileExprOpt(destructure.defaultValue, r, destructureSlotType(destructure))
+  let ty = compileSpecOpt(destructure.declaredType, r)
   let declaredType = specOf(ty)
   let declared = destructureHasDeclaredType(destructure)
   # An initialiser that cannot say all it will yet is not stored (compileLet).
@@ -80,22 +80,22 @@ fun compileDestructure(destructure: DestructureStatement, r: Resolver): StmtOut
   # is a target like any other, and passes the entry on to its own targets.
   fun adopted(target: Statement, entry: TupleEntrySpec): Statement
     ret match(target)
-      (binding: LetStatement) => with binding(lType = inferType(binding.lType, entry.seType, hasDeclaredType(binding),
-          r), lTypeInferred = hasDeclaredType(binding) ? binding.lTypeInferred : true)
-      (inner: DestructureStatement) => with inner(dType = inferType(inner.dType, entry.seType,
+      (binding: LetStatement) => with binding(declaredType = inferType(binding.declaredType, entry.type,
+          hasDeclaredType(binding), r), typeInferred = hasDeclaredType(binding) ? binding.typeInferred : true)
+      (inner: DestructureStatement) => with inner(declaredType = inferType(inner.declaredType, entry.type,
           destructureHasDeclaredType(inner), r),
-          dTypeInferred = destructureHasDeclaredType(inner) ? inner.dTypeInferred : true)
+          typeInferred = destructureHasDeclaredType(inner) ? inner.typeInferred : true)
       () => target
 
   # THEN propagate the parent tuple's entry types onto the RAW targets, and only
   # then compile them: Python refines first.
   let refined = match(finalType)
-    (tuple: TupleSpec) if sameLen(tuple.stEntries, destructure.dTargets) => zipMap(destructure.dTargets,
-        tuple.stEntries, adopted)
-    () => destructure.dTargets
+    (tuple: TupleSpec) if sameLen(tuple.entries, destructure.targets) => zipMap(destructure.targets, tuple.entries,
+        adopted)
+    () => destructure.targets
   let targets = compileStmts(refined, r, None, List(), List())
-  ret StmtOut(with destructure(dType = finalType, dTargets = targets.slStmts, dDefault = exprOf(init),
-      dTypeInferred = settled && !declared || destructure.dTypeInferred),
+  ret StmtOut(with destructure(declaredType = finalType, targets = targets.slStmts, defaultValue = exprOf(init),
+      typeInferred = settled && !declared || destructure.typeInferred),
       globalsOfSpec(ty)
           |> (globals) => concat(globalsOf(init), globals)
           |> (globals) => concat(globals, targets.slGlobals), mergeHints(hintsOf(init), targets.slHints))
@@ -130,24 +130,25 @@ fun _valueErrors(init: Expression|None, written: TypeSpec|None, r: Resolver): Se
     () => noErrs()
 
 fun checkLet(binding: LetStatement, r: Resolver): Set<Diagnostic>
-  let mismatch = _mismatchErrors(binding.lDefault, binding.lType, binding.psLine, r)
+  let mismatch = _mismatchErrors(binding.defaultValue, binding.declaredType, binding.lineRef, r)
   if !isEmpty(mismatch)
     ret mismatch
-  ret _valueErrors(binding.lDefault, binding.lType, r)
-      |> (errs) => union(errs, checkSpecOpt(binding.lType, r))
-      |> (errs) => union(errs, _bindingAttributeErrors(binding.lAttrs, binding.psLine, binding.lDefault))
-      |> (errs) => checkSpecs(binding.lWheres, r, errs)
+  ret _valueErrors(binding.defaultValue, binding.declaredType, r)
+      |> (errs) => union(errs, checkSpecOpt(binding.declaredType, r))
+      |> (errs) => union(errs, _bindingAttributeErrors(binding.attributes, binding.lineRef, binding.defaultValue))
+      |> (errs) => checkSpecs(binding.traitParameters, r, errs)
 
 # A destructure inherits the let rules (Python: DestructureStatement extends
 # LetStatement and does not override check).
 fun checkDestructure(destructure: DestructureStatement, r: Resolver): Set<Diagnostic>
-  let mismatch = _mismatchErrors(destructure.dDefault, destructure.dType, destructure.psLine, r)
+  let mismatch = _mismatchErrors(destructure.defaultValue, destructure.declaredType, destructure.lineRef, r)
   if !isEmpty(mismatch)
     ret mismatch
 
-  ret _valueErrors(destructure.dDefault, destructure.dType, r)
-      |> (errs) => union(errs, checkSpecOpt(destructure.dType, r))
-      |> (errs) => union(errs, _bindingAttributeErrors(destructure.dAttrs, destructure.psLine, destructure.dDefault))
+  ret _valueErrors(destructure.defaultValue, destructure.declaredType, r)
+      |> (errs) => union(errs, checkSpecOpt(destructure.declaredType, r))
+      |> (errs) => union(errs,
+          _bindingAttributeErrors(destructure.attributes, destructure.lineRef, destructure.defaultValue))
 
 # The attribute rules every binding shares: a let, and a destructure.
 fun _bindingAttributeErrors(attrs: List<Attribute>, lr: LineRef, init: Expression|None): Set<Diagnostic>
@@ -188,7 +189,8 @@ fun _bindingAttributeErrors(attrs: List<Attribute>, lr: LineRef, init: Expressio
 # targets.
 fun parameterAttrErrs(params: Statement): Set<Diagnostic>
   ret fold(flattenParams(params), noErrs(), (errs, param) => match(param)
-    (binding: LetStatement) => union(errs, attrErrs(binding.lAttrs, _isLetAttribute, binding.psLine, "a parameter"))
+    (binding: LetStatement) => union(errs,
+        attrErrs(binding.attributes, _isLetAttribute, binding.lineRef, "a parameter"))
     () => errs)
 
 
@@ -197,11 +199,11 @@ fun parameterAttrErrs(params: Statement): Set<Diagnostic>
 # A [lazy] or [future] let: its initialiser runs on first use (a [future]'s is
 # also posted to the worker pool at bind time).
 fun isDeferredInit(variable: LetStatement): Bool
-  ret hasAttr(variable.lAttrs, "lazy") || hasAttr(variable.lAttrs, "future")
+  ret hasAttr(variable.attributes, "lazy") || hasAttr(variable.attributes, "future")
 
 # isDeferredInit for a destructure (Python's DestructureStatement inherits it).
 fun destructureIsDeferredInit(destructure: DestructureStatement): Bool
-  ret hasAttr(destructure.dAttrs, "lazy") || hasAttr(destructure.dAttrs, "future")
+  ret hasAttr(destructure.attributes, "lazy") || hasAttr(destructure.attributes, "future")
 
 # `[lazy]` lets are handled out-of-band by generateStatements' two-phase emission; any
 # other call site is a bug (Python raises RuntimeError).
@@ -209,8 +211,8 @@ fun genLet(binding: LetStatement, r: Resolver): GBundle
   if isDeferredInit(binding)
     ret bundleOp1(OpAbort(Dict(),
         "[lazy] let reached LetStatement.generate directly — only generateStatements' two-phase emission may generate it"))
-  let value = withPrefix(_genExprToOpt(binding.lDefault, r, binding.lType), "expr")
-  let variable = RpStackVar(specGenerateOpt(binding.lType, r), binding.lName)
+  let value = withPrefix(_genExprToOpt(binding.defaultValue, r, binding.declaredType), "expr")
+  let variable = RpStackVar(specGenerateOpt(binding.declaredType, r), binding.name)
   # Leaf to_c_destructure(None) is empty in Python: expr and init only.
   ret bundleJoin(value,
       GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List()))
@@ -219,8 +221,8 @@ fun genLet(binding: LetStatement, r: Resolver): GBundle
 # this only sizes the slot to match.
 fun genDestructure(destructure: DestructureStatement, r: Resolver): GBundle
   let slot = destructureSlotType(destructure)
-  let value = withPrefix(_genExprToOpt(destructure.dDefault, r, slot), "expr")
-  let variable = RpStackVar(specGenerateOpt(slot, r), destructure.dName)
+  let value = withPrefix(_genExprToOpt(destructure.defaultValue, r, slot), "expr")
+  let variable = RpStackVar(specGenerateOpt(slot, r), destructure.name)
   let initial = GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(),
       List())
   # The variable is at the un-prefixed root of `initial`; pass it directly as the
@@ -248,21 +250,21 @@ fun letGlobalCodegen(l: LetStatement, r: Resolver): LetCodegenOut
   # captureless init function (the lambdas pass guarantees the right-hand side
   # is a single fun_t value by now).
   fun lazy(): CgGlobal
-    let xtype = specGenerateOpt(l.lType, r)
-    let closure = match(l.lDefault)
+    let xtype = specGenerateOpt(l.declaredType, r)
+    let closure = match(l.defaultValue)
       (value: Expression) => mustResult(genExpr(value, r))
       () => RpNullPointer() # unreachable: [lazy] requires an initialiser
     let init = RpNewStruct(listOf(RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closure),
         RpNamedValue("value", RpZeroOf(xtype))))
-    ret CgGlobal(l.lName, CgDataPointer(false), init, stubClassName(xtype), None, None)
+    ret CgGlobal(l.name, CgDataPointer(false), init, stubClassName(xtype), None, None)
 
   # Neither lazy nor static: lower_lazy_lets did not promote it, so the
   # initialiser is a single pure value.
   fun plain(): CgGlobal
-    let xtype = specGenerateOpt(l.lType, r)
-    ret match(l.lDefault)
-      (value: Expression) => CgGlobal(l.lName, xtype, mustResult(genExprTo(value, r, l.lType)), None, None, None)
-      () => CgGlobal(l.lName, xtype, None, None, None, None)
+    let xtype = specGenerateOpt(l.declaredType, r)
+    ret match(l.defaultValue)
+      (value: Expression) => CgGlobal(l.name, xtype, mustResult(genExprTo(value, r, l.declaredType)), None, None, None)
+      () => CgGlobal(l.name, xtype, None, None, None, None)
 
   if isDeferredInit(l)
     ret LetCodegenOut(listOf(lazy()), List())
@@ -282,27 +284,27 @@ fun staticGlobalPlan(l: LetStatement, r: Resolver, chasing: List<String>): None|
   fun hasNamed(spec: TypeSpec|None): Bool
     ret match(spec)
       (:NamedSpec) => true
-      (named: ClassSpec) => any(named.scParams, hasNamed)
-      (named: EnumSpec) => any(named.seParams, hasNamed)
-      (combination: CombinationSpec) => any(combination.scTypes, hasNamed)
-      (tuple: TupleSpec) => any(tuple.stEntries, (entry) => hasNamed(entry.seType))
-      (callable: CallableSpec) => hasNamed(callable.scParams2) || hasNamed(callable.scResult)
-      (array: ArrayFieldSpec) => hasNamed(array.safElem)
-      (stub: LazyStubSpec) => hasNamed(stub.slsTarget)
+      (named: ClassSpec) => any(named.typeParameters, hasNamed)
+      (named: EnumSpec) => any(named.typeParameters, hasNamed)
+      (combination: CombinationSpec) => any(combination.types, hasNamed)
+      (tuple: TupleSpec) => any(tuple.entries, (entry) => hasNamed(entry.type))
+      (callable: CallableSpec) => hasNamed(callable.parameters) || hasNamed(callable.result)
+      (array: ArrayFieldSpec) => hasNamed(array.element)
+      (stub: LazyStubSpec) => hasNamed(stub.targetType)
       () => false
 
   # The let's own global comes after the ones its initialiser needed.
   fun finished(out: StaticValue): List<CgGlobal>|None
     ret match(out.svValue)
       (value: RParam) if _isStaticLeaf(value) => append(out.svGlobals,
-          CgGlobal(l.lName, specGenerateOpt(l.lType, r), value, None, None, None))
+          CgGlobal(l.name, specGenerateOpt(l.declaredType, r), value, None, None, None))
       (value) => None
 
-  if contains(chasing, l.lName)
+  if contains(chasing, l.name)
     ret None
-  ret match(l.lDefault, l.lType)
-    (value: Expression, t: TypeSpec) if !hasNamed(t) => finished(_staticValue(value, r, prepend(l.lName, chasing),
-        $"{l.lName}$static"))
+  ret match(l.defaultValue, l.declaredType)
+    (value: Expression, t: TypeSpec) if !hasNamed(t) => finished(_staticValue(value, r, prepend(l.name, chasing),
+        $"{l.name}$static"))
     (value, t) => None
 
 # Everything a C static initialiser can hold. A GlobalVar READ is not a constant
@@ -327,11 +329,11 @@ fun _staticValue(x: Expression, r: Resolver, chasing: List<String>, hint: String
     ret pure(b) ? StaticValue(b.gbResult, List()) : _notStatic
 
   fun converted2(cv: ConvertExpression, inner: StaticValue, value: RParam): StaticValue
-    let b = emitConversion(value, exprType(cv.convInner, r), cv.convTarget, r)
+    let b = emitConversion(value, exprType(cv.inner, r), cv.target, r)
     ret pure(b) ? with inner(svValue = b.gbResult) : _notStatic
 
   fun conversion(cv: ConvertExpression): StaticValue
-    let inner = _staticValue(cv.convInner, r, chasing, hint)
+    let inner = _staticValue(cv.inner, r, chasing, hint)
     ret match(inner.svValue)
       (value: RParam) => converted2(cv, inner, value)
       () => _notStatic
@@ -340,7 +342,7 @@ fun _staticValue(x: Expression, r: Resolver, chasing: List<String>, hint: String
       declared: Statement): (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>)
     if !st.ok
       ret st
-    let sub = _staticValue(argument.tupValue, r, chasing, $"{hint}$f{st.i}")
+    let sub = _staticValue(argument.value, r, chasing, $"{hint}$f{st.i}")
     ret match(sub.svValue)
       (value: RParam) if _isStaticLeaf(value) => (ok = true, i = st.i + 1,
           pairs = append(st.pairs, RpNamedValue(stmtName(declared), value)),
@@ -348,19 +350,19 @@ fun _staticValue(x: Expression, r: Resolver, chasing: List<String>, hint: String
       (value) => (ok = false, i = st.i, pairs = st.pairs, globals = st.globals)
 
   fun instance2(cls: ClassStatement, args: TupleExpression): StaticValue
-    let fields = flattenParams(cls.cParams)
-    if cls.cIsInterface || classArrayParam(fields) is LetStatement || !sameLen(args.exprs, fields)
+    let fields = flattenParams(cls.parameters)
+    if cls.isInterface || classArrayParam(fields) is LetStatement || !sameLen(args.expressions, fields)
       ret _notStatic
-    let done = zipFold(args.exprs, fields, (ok = true, i = 0, pairs = List<RpNamedValue>(), globals = List<CgGlobal>()),
-        field)
+    let done = zipFold(args.expressions, fields,
+        (ok = true, i = 0, pairs = List<RpNamedValue>(), globals = List<CgGlobal>()), field)
     if !done.ok
       ret _notStatic
-    let global = CgGlobal(hint, CgDataPointer(false), RpNewStruct(done.pairs), cls.cName, None, None)
+    let global = CgGlobal(hint, CgDataPointer(false), RpNewStruct(done.pairs), cls.name, None, None)
     ret StaticValue(RpStaticObjectRef(hint), append(done.globals, global))
 
   fun construction(name: String, args: TupleExpression): StaticValue
     ret match(soleItem(findType(r, name)))
-      (f: Found) => match(f.fStmt)
+      (f: Found) => match(f.statement)
         (cls: ClassStatement) => instance2(cls, args)
         (o: Statement) => _notStatic
       () => _notStatic
@@ -386,8 +388,8 @@ fun _staticValue(x: Expression, r: Resolver, chasing: List<String>, hint: String
 
   fun chased(name: String): StaticValue
     ret match(soleItem(findData(r, name)))
-      (f: Found) => match(f.fStmt)
-        (other: LetStatement) if !isDeferredInit(other) && !contains(chasing, other.lName) => planned(other)
+      (f: Found) => match(f.statement)
+        (other: LetStatement) if !isDeferredInit(other) && !contains(chasing, other.name) => planned(other)
         (o: Statement) => _notStatic
       () => _notStatic
 
@@ -399,13 +401,13 @@ fun _staticValue(x: Expression, r: Resolver, chasing: List<String>, hint: String
 
   ret match(x)
     (c: CallExpression) => match(c.function, c.parameter)
-      (nm: NamedExpression, args: TupleExpression) => construction(nm.refName, args)
+      (nm: NamedExpression, args: TupleExpression) => construction(nm.name, args)
       (f, a) => _notStatic
-    (nw: NewExpression) => match(nw.newType, nw.newParam)
-      (ct: ClassSpec, args: TupleExpression) => construction(ct.scName, args)
+    (nw: NewExpression) => match(nw.type, nw.parameter)
+      (ct: ClassSpec, args: TupleExpression) => construction(ct.name, args)
       (t, a) => _notStatic
     (cv: ConvertExpression) => conversion(cv)
-    (nm: NamedExpression) => reference(nm.refName)
+    (nm: NamedExpression) => reference(nm.name)
     (o: Expression) => generated()
 
 # The two halves of a deferred-init let. The stub is allocated at block entry,
@@ -413,8 +415,8 @@ fun _staticValue(x: Expression, r: Resolver, chasing: List<String>, hint: String
 # heap object.
 fun genLazyAlloc(st: Statement, r: Resolver): GBundle
   fun alloc(l: LetStatement): GBundle
-    let cls = stubClassName(specGenerateOpt(l.lType, r))
-    let stub = RpStackVar(CgDataPointer(false), l.lName)
+    let cls = stubClassName(specGenerateOpt(l.declaredType, r))
+    let stub = RpStackVar(CgDataPointer(false), l.name)
     let flag = RpObjectField(CgDataPointer(false), stub, cls, "flag", None, true, false)
     let closure = RpObjectField(CgFuncPointer(false, false), stub, cls, "closure", None, true, false)
     let ops = arrayOf<Op>(OpNewObject(Dict(), cls, stub, None, false), OpMove(Dict(), flag, RpNullPointer(), false),
@@ -428,9 +430,9 @@ fun genLazyAlloc(st: Statement, r: Resolver): GBundle
 # already turned the right-hand side into a fun_t value.
 fun genLazyPopulate(st: Statement, r: Resolver): GBundle
   fun populate(l: LetStatement): GBundle
-    let irT = specGenerateOpt(l.lType, r)
-    let closure = _genExprToOpt(l.lDefault, r, None) |> (b) => withPrefix(b, "closure")
-    let stub = RpStackVar(CgDataPointer(false), l.lName)
+    let irT = specGenerateOpt(l.declaredType, r)
+    let closure = _genExprToOpt(l.defaultValue, r, None) |> (b) => withPrefix(b, "closure")
+    let stub = RpStackVar(CgDataPointer(false), l.name)
     let slot = RpObjectField(CgFuncPointer(false, false), stub, stubClassName(irT), "closure", None, false, false)
     let move = OpMove(Dict(), slot, mustResult(closure), false)
 
@@ -442,7 +444,7 @@ fun genLazyPopulate(st: Statement, r: Resolver): GBundle
       let post = RpRuntimeInvoke("future_post", RpNewStruct(listOf(RpNamedValue("cb", runner))), CgDataPointer(false))
       ret bundleFull(listOf(discard), arrayOf<Op>(move, OpMove(Dict(), discard, post, true)), None)
 
-    ret bundleJoin(closure, hasAttr(l.lAttrs, "future") ? posted() : bundleOp1(move))
+    ret bundleJoin(closure, hasAttr(l.attributes, "future") ? posted() : bundleOp1(move))
 
   ret match(st)
     (l: LetStatement) => populate(l)
@@ -468,13 +470,13 @@ fun futureRunnerName(t: CgType): String
 # declared type stands in.
 fun destructureSlotType(destructure: DestructureStatement): TypeSpec|None
   let targets = destructureType(destructure)
-  ret any(targets.stEntries, (entry) => entry.seType is None) ? destructure.dType : targets
+  ret any(targets.entries, (entry) => entry.type is None) ? destructure.declaredType : targets
 
 # A leaf let is a move into a stack var named for the let; a destructure moves
 # each target off its `_i` field.
 fun toCDestructureTargets(d: DestructureStatement, root: RParam, r: Resolver): GBundle
   fun leaf(l: LetStatement, from: RParam): GBundle
-    let sv = RpStackVar(specGenerateOpt(l.lType, r), l.lName)
+    let sv = RpStackVar(specGenerateOpt(l.declaredType, r), l.name)
     ret bundleFull(listOf(sv), arrayOf<Op>(OpMove(Dict(), sv, from, false)), None)
   fun target(st: Statement, from: RParam): GBundle
     ret match(st)
@@ -483,5 +485,5 @@ fun toCDestructureTargets(d: DestructureStatement, root: RParam, r: Resolver): G
       (o: Statement) => emptyBundle()
   fun targetAt(st: Statement, i: Int): GBundle
     ret target(st, RpStructField(root, $"_{i}")) |> (b) => withPrefix(b, $"f{i}")
-  ret fold(d.dTargets, (acc = emptyBundle(), i = 0),
+  ret fold(d.targets, (acc = emptyBundle(), i = 0),
       (st, t) => (acc = bundleJoin(st.acc, targetAt(t, st.i)), i = st.i + 1)).acc

@@ -31,20 +31,20 @@ import Bootstrap::Types::Generate
 # of Int's ==/</>) collapses to a Bool literal. The language has no true/false
 # token, so this fold is what lets a constant Bool become a literal and inline.
 fun compileBuiltinOp(op: BuiltinOpExpression, r: Resolver, expected: TypeSpec|None): ExprOut
-  let params = compileExpr(op.opParams, r, None)
+  let params = compileExpr(op.parameters, r, None)
   # The declared type may be a full spec (new_pinned's T): compiled so its
   # name resolves like any declared type.
-  let ty = compileSpec(op.opType, r)
-  let out = with op(opType = ty.soSpec, opParams = params.eoExpr)
+  let ty = compileSpec(op.type, r)
+  let out = with op(type = ty.soSpec, parameters = params.eoExpr)
 
   fun compared(name: String, a: Int, b: Int): Expression
-    ret BoolExpression(out.peLine, name == "integer_test_eq" ? a == b : name == "integer_test_lt" ? a < b : a > b)
+    ret BoolExpression(out.lineRef, name == "integer_test_eq" ? a == b : name == "integer_test_lt" ? a < b : a > b)
 
   # Both operands must be UNSUFFIXED integer literals: a sized literal is a
   # different type and does not fold here.
   fun bigint(en: TupleEntryExpression|None): Int|None
     ret match(en)
-      (e: TupleEntryExpression) => match(e.tupValue)
+      (e: TupleEntryExpression) => match(e.value)
         (i: IntegerExpression) if i.precision == 0 => i.value
         (o: Expression) => None
       () => None
@@ -58,10 +58,10 @@ fun compileBuiltinOp(op: BuiltinOpExpression, r: Resolver, expected: TypeSpec|No
       (a, b) => None
 
   fun folded(): Expression|None
-    let name = _builtinOpName(out.opName)
-    ret match(out.opType, out.opParams)
-      (t: BuiltinSpec, tp: TupleExpression) if t.sbName == "bool" && foldable(name) && exactly(tp.exprs, 2) =>
-          operands(name, tp.exprs)
+    let name = _builtinOpName(out.op)
+    ret match(out.type, out.parameters)
+      (t: BuiltinSpec, tp: TupleExpression) if t.typeName == "bool" && foldable(name) && exactly(tp.expressions, 2) =>
+          operands(name, tp.expressions)
       (t, p) => None
 
   let globals = concat(params.eoGlobals, ty.soGlobals)
@@ -76,37 +76,37 @@ fun checkBuiltinOp(op: BuiltinOpExpression, r: Resolver): Set<Diagnostic>
   fun message(x: Expression, got: TypeSpec): String
     let plain = $"str_concat_n joins Strings, not {typeStr(got)}"
     ret match(x)
-      (c: CallExpression) => match(c.pecOrigin)
+      (c: CallExpression) => match(c.origin)
         (o: CallOrigin) => originReword(o, $"`show` returns {typeStr(got)}, not String")
         () => plain
       () => plain
 
   fun operand(errs: Set<Diagnostic>, en: TupleEntryExpression): Set<Diagnostic>
-    ret match(exprType(en.tupValue, r))
-      (got: TypeSpec) if triFalse(assignableEq(r, BuiltinSpec(op.peLine, "str"), got)) => add(errs,
-          Diagnostic(en.tupValue.peLine, message(en.tupValue, got)))
+    ret match(exprType(en.value, r))
+      (got: TypeSpec) if triFalse(assignableEq(r, BuiltinSpec(op.lineRef, "str"), got)) => add(errs,
+          Diagnostic(en.value.lineRef, message(en.value, got)))
       (got) => errs
 
   fun concatErrs(): Set<Diagnostic>
-    ret match(op.opName, op.opParams)
-      (n: StringExpression, tp: TupleExpression) if n.strValue == "str_concat_n" => fold(dropOne(tp.exprs), noErrs(),
+    ret match(op.op, op.parameters)
+      (n: StringExpression, tp: TupleExpression) if n.value == "str_concat_n" => fold(dropOne(tp.expressions), noErrs(),
           operand)
       (n, p) => noErrs()
 
-  ret union(checkExpr(op.opParams, r, None), concatErrs())
+  ret union(checkExpr(op.parameters, r, None), concatErrs())
 
 fun _builtinOpName(nameExpr: Expression): String
   ret match(nameExpr)
-    (s: StringExpression) => s.strValue
+    (s: StringExpression) => s.value
     (o: Expression) => "" # unreachable: op.opName is always a string literal
 
 # The value is received by the FIELD's type, as `:=` receives it (a Node into a
 # `Node|None`); the answer converts to what the caller expects.
 fun compilePinSet(ps: PinSetExpression, r: Resolver, expected: TypeSpec|None): ExprOut
-  let subject = compileExpr(ps.psSubject, r, None)
-  let target = compileExpr(ps.psTarget, r, None)
-  let value = compileExpr(ps.psValue, r, exprType(target.eoExpr, r))
-  let out = with ps(psSubject = subject.eoExpr, psTarget = target.eoExpr, psValue = value.eoExpr)
+  let subject = compileExpr(ps.subject, r, None)
+  let target = compileExpr(ps.target, r, None)
+  let value = compileExpr(ps.value, r, exprType(target.eoExpr, r))
+  let out = with ps(subject = subject.eoExpr, target = target.eoExpr, value = value.eoExpr)
   ret ExprOut(converted(out, expected, r), concat(subject.eoGlobals, concat(target.eoGlobals, value.eoGlobals)),
       mergeHints(subject.eoHints, mergeHints(target.eoHints, value.eoHints)))
 
@@ -116,17 +116,17 @@ let _pinSetWhat: String = "'__builtin_pin_set__'"
 fun _pinSetField(ps: PinSetExpression): DotExpression|None
   fun ofName(name: String, d: DotExpression): DotExpression|None
     ret match(d.base)
-      (b: NamedExpression) if b.refName == name => d
+      (b: NamedExpression) if b.name == name => d
       (o: Expression) => None
-  ret match(ps.psSubject, ps.psTarget)
-    (n: NamedExpression, d: DotExpression) => ofName(n.refName, d)
+  ret match(ps.subject, ps.target)
+    (n: NamedExpression, d: DotExpression) => ofName(n.name, d)
     (n, d) => None
 
 fun checkPinSet(ps: PinSetExpression, r: Resolver): Set<Diagnostic>
   fun alwaysHeapClass(m: TypeSpec): Bool
     ret match(m)
-      (c: ClassSpec) => match(soleItem(findType(r, c.scName)))
-        (f: Found) => match(f.fStmt)
+      (c: ClassSpec) => match(soleItem(findType(r, c.name)))
+        (f: Found) => match(f.statement)
           (cs: ClassStatement) => classNeverFlattens(cs)
           (o: Statement) => false
         () => false
@@ -145,61 +145,61 @@ fun checkPinSet(ps: PinSetExpression, r: Resolver): Set<Diagnostic>
       (o: TypeSpec) => false
 
   fun heapErrs(d: DotExpression): Set<Diagnostic>
-    ret match(exprType(ps.psTarget, r))
-      (ft: TypeSpec) if !heapOrNone(ft) => oneErr(ps.peLine,
+    ret match(exprType(ps.target, r))
+      (ft: TypeSpec) if !heapOrNone(ft) => oneErr(ps.lineRef,
           $"{_pinSetWhat} fills a field holding a heap object or None: '{d.member}' must be 'C|None', C a class always kept "
               + $"on the heap (an interface, or a class that is [pinnable], [mutable] or [foreign], implements an interface, "
               + $"or has more than {maxFlatStructFields} fields)")
       (ft) => noErrs()
 
   fun valueErrs(): Set<Diagnostic>
-    ret match(exprType(ps.psTarget, r), exprType(ps.psValue, r))
-      (ft: TypeSpec, vt: TypeSpec) if triFalse(assignableEq(r, ft, vt)) => oneErr(ps.peLine,
+    ret match(exprType(ps.target, r), exprType(ps.value, r))
+      (ft: TypeSpec, vt: TypeSpec) if triFalse(assignableEq(r, ft, vt)) => oneErr(ps.lineRef,
           "Incorrect type assigned to the field")
       (ft, vt) => noErrs()
 
   fun written(d: DotExpression): Set<Diagnostic>
     ret match(writtenField(d, _pinSetWhat, r))
-      (cs: ClassStatement) => union(lateWriteErrors(ps.peLine, cs, _pinSetWhat), union(heapErrs(d), valueErrs()))
-      (msg: String) => oneErr(ps.peLine, msg)
+      (cs: ClassStatement) => union(lateWriteErrors(ps.lineRef, cs, _pinSetWhat), union(heapErrs(d), valueErrs()))
+      (msg: String) => oneErr(ps.lineRef, msg)
 
   fun fieldErrs(): Set<Diagnostic>
     ret match(_pinSetField(ps))
       (d: DotExpression) => written(d)
-      () => oneErr(ps.peLine, $"{_pinSetWhat} takes (obj, obj.field, value): a name, then a field of it")
+      () => oneErr(ps.lineRef, $"{_pinSetWhat} takes (obj, obj.field, value): a name, then a field of it")
 
-  let operands = union(checkExpr(ps.psSubject, r, None),
-      union(checkExpr(ps.psTarget, r, None), checkExpr(ps.psValue, r, None)))
+  let operands = union(checkExpr(ps.subject, r, None),
+      union(checkExpr(ps.target, r, None), checkExpr(ps.value, r, None)))
   ret union(operands, fieldErrs())
 
 
 # ── generate ────────────────────────────────────────────────────────────────
 
 fun genBuiltinOp(op: BuiltinOpExpression, r: Resolver): GBundle
-  let name = _builtinOpName(op.opName)
+  let name = _builtinOpName(op.op)
 
   fun generic(): GBundle
-    let params = genExpr(op.opParams, r)
-    let call = RpRuntimeInvoke(name, mustResult(params), specGenerate(op.opType, r))
+    let params = genExpr(op.parameters, r)
+    let call = RpRuntimeInvoke(name, mustResult(params), specGenerate(op.type, r))
     ret bundleJoin(params, bundleValue(call))
 
   # `__builtin_op__<T>("new_pinned", C(...))`: the construction C, its heap
   # object born PINNED. The argument may arrive wrapped in an inlined block.
   fun newPinned(): GBundle
-    ret match(op.opParams)
-      (tp: TupleExpression) => match(head(tp.exprs))
-        (e: TupleEntryExpression) => genPinned(e.tupValue, r)
+    ret match(op.parameters)
+      (tp: TupleExpression) => match(head(tp.expressions))
+        (e: TupleEntryExpression) => genPinned(e.value, r)
         () => emptyBundle() # unreachable: stdlib-only op
       (o: Expression) => emptyBundle() # unreachable: stdlib-only op
 
   fun isBoxedEnum(en: TupleEntryExpression): Bool
-    ret match(exprType(en.tupValue, r))
-      (e: EnumSpec) => isComplexRoot(r, e.seRoot)
+    ret match(exprType(en.value, r))
+      (e: EnumSpec) => isComplexRoot(r, e.rootName)
       () => false
 
   fun subjectBoxed(): Bool
-    ret match(op.opParams)
-      (tp: TupleExpression) => match(head(tp.exprs))
+    ret match(op.parameters)
+      (tp: TupleExpression) => match(head(tp.expressions))
         (en: TupleEntryExpression) => isBoxedEnum(en)
         () => false
       (o: Expression) => false
@@ -212,9 +212,9 @@ fun genBuiltinOp(op: BuiltinOpExpression, r: Resolver): GBundle
   # normalised. The subject is a plain reference in all emitted code, so
   # skipping it drops no effects.
   fun store(): GBundle
-    ret match(op.opParams)
-      (tp: TupleExpression) => match(head(dropOne(tp.exprs)))
-        (en: TupleEntryExpression) => genExpr(en.tupValue, r) |> (hash) => normalise(hash)
+    ret match(op.parameters)
+      (tp: TupleExpression) => match(head(dropOne(tp.expressions)))
+        (en: TupleEntryExpression) => genExpr(en.value, r) |> (hash) => normalise(hash)
         () => emptyBundle() # unreachable: store always has two args
       (o: Expression) => emptyBundle() # unreachable
 
@@ -242,12 +242,12 @@ fun genPinned(e: Expression, r: Resolver): GBundle
 # in whichever copy the pin takes.
 fun genPinSet(ps: PinSetExpression, r: Resolver): GBundle
   fun write(d: DotExpression, cs: ClassStatement): GBundle
-    let fieldType = exprType(ps.psTarget, r)
-    let object2 = genExpr(ps.psSubject, r) |> (b) => withPrefix(b, "psobj")
-    let value = genExprTo(ps.psValue, r, fieldType) |> (b) => withPrefix(b, "psval")
+    let fieldType = exprType(ps.target, r)
+    let object2 = genExpr(ps.subject, r) |> (b) => withPrefix(b, "psobj")
+    let value = genExprTo(ps.value, r, fieldType) |> (b) => withPrefix(b, "psval")
     let old = RpStackVar(specGenerateOpt(fieldType, r), "psold")
     let args = RpNewStruct(listOf(RpNamedValue("o", mustResult(object2)),
-        RpNamedValue("offset", RpFieldOffset(cs.cName, d.member)), RpNamedValue("v", mustResult(value))))
+        RpNamedValue("offset", RpFieldOffset(cs.name, d.member)), RpNamedValue("v", mustResult(value))))
     let call = OpMove(Dict(), old, RpRuntimeInvoke("object_pin_set", args, CgDataPointer(false)), true)
     ret bundleJoin(object2, value)
         |> (operands) => bundleJoin(operands, bundleFull(listOf(old), arrayOf<Op>(call), old))

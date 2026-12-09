@@ -287,12 +287,12 @@ fun _answerOne(idx: Statements, q: String, out: String): String
   # asks the breaker or derived-equality analysis.
   let r = RRoot((root) => false, (name) => false, idx)
   let bag = kind == "type" ? findType(r, name) : findData(r, name)
-  ret $"{out}{_foundLine(bag.bItems, 0, "")}\n"
+  ret $"{out}{_foundLine(bag.items, 0, "")}\n"
 
 # Count and names from ONE walk (the no-length ruling: the count rides the
 # traversal that already exists for the names).
 fun _foundLine(fs: List<Found>, n: Int, acc: String): String
-  ret fold(fs, (n = n, acc = acc), (st, x) => (n = st.n + 1, acc = st.acc + (st.acc == "" ? "" : ",") + x.fName))
+  ret fold(fs, (n = n, acc = acc), (st, x) => (n = st.n + 1, acc = st.acc + (st.acc == "" ? "" : ",") + x.uniqueName))
       |> (r) => $"{r.n}|{r.acc}"
 
 fun _convertMode(text: String): (out: String, code: Int)
@@ -1016,7 +1016,7 @@ fun _testFunsOf(sts: List<Statement>, b: List<FunctionStatement>): List<Function
 
 fun _testFunsOfStep(a: List<FunctionStatement>, x: Statement): List<FunctionStatement>
   ret match(x)
-    (f: FunctionStatement) => hasAttr(f.fAttrs, "test") ? append(a, f) : a
+    (f: FunctionStatement) => hasAttr(f.attributes, "test") ? append(a, f) : a
     (o: Statement) => a
 
 # The user's own main is IGNORED under --test, not an error: you want to test a
@@ -1026,7 +1026,7 @@ fun _dropSourceMains(sts: List<Statement>, b: List<Statement>): List<Statement>
 
 fun _isSourceMain(st: Statement): Bool
   ret match(st)
-    (f: FunctionStatement) => bareOfUnique(f.fName) == "main" && isEmpty(flattenParams(f.fParams))
+    (f: FunctionStatement) => bareOfUnique(f.name) == "main" && isEmpty(flattenParams(f.parameters))
     (o: Statement) => false
 
 # CHUNKED, mirroring compiler.py __test_registry_source. A single
@@ -1068,11 +1068,11 @@ fun _joinChunks(lo: Int, hi: Int): String
 # `Path(fn.line_ref.filename).name` — the unit name is the path relative to the
 # project root, so in a sub-directory the two differ.
 fun _testRegistryRow(f: FunctionStatement, i: Int): String
-  let q = simpleName(f.fName)
-  let file = _escapeForSource(Bootstrap::Driver::Libraries::baseName(f.psLine.plFile))
+  let q = simpleName(f.name)
+  let file = _escapeForSource(Bootstrap::Driver::Libraries::baseName(f.lineRef.filename))
   ret $"  let b{i + 1} = System::Containers::append<System::Test::TestCase>(b{i}, "
       + $"System::Test::TestCase(\"{_escapeForSource(q)}\", \"{_escapeForSource(_testDescriptionOf(f))}\", "
-      + $"\"{file}\", {f.psLine.plLine}, {_expectedStdoutSource(f)}, () => {q}()))\n"
+      + $"\"{file}\", {f.lineRef.line}, {_expectedStdoutSource(f)}, () => {q}()))\n"
 
 # Escape for embedding in a GENERATED YAFL string literal, byte by byte:
 # backslash and quote; newline, which would otherwise end the literal; and
@@ -1099,13 +1099,13 @@ fun _escByte(c: Int32): String
 
 # A shape of `[test]` check() will reject still gets a row; its error is reported.
 fun _testDescriptionOf(f: FunctionStatement): String
-  ret match(testAttrParts(attrValueOf(f.fAttrs, "test")))
+  ret match(testAttrParts(attrValueOf(f.attributes, "test")))
     (ta: TestAttr) => ta.taDescription
     () => ""
 
 # The TestCase's `stdout`: the declared expectation as a string literal, or None.
 fun _expectedStdoutSource(f: FunctionStatement): String
-  ret match(testAttrParts(attrValueOf(f.fAttrs, "test")))
+  ret match(testAttrParts(attrValueOf(f.attributes, "test")))
     (ta: TestAttr) => match(ta.taStdout)
       (out: String) => $"\"{_escapeForSource(out)}\""
       () => "System::None"
@@ -1168,21 +1168,21 @@ fun _cFindMain(ss: List<Statement>): None|String
 
 fun _mainNameOf(st: Statement): None|String
   ret match(st)
-    (f: FunctionStatement) => _cIsMainFunction(f) ? f.fName : None
+    (f: FunctionStatement) => _cIsMainFunction(f) ? f.name : None
     (o: Statement) => None
 
 fun _cIsMainFunction(f: FunctionStatement): Bool
-  if !contains(f.fName, "::main@")
+  if !contains(f.name, "::main@")
     ret false
-  if !_cIsBigintRet(f.fRet)
+  if !_cIsBigintRet(f.returnType)
     ret false
-  ret match(paramsTuple(f.fParams))
-    (tp: TupleSpec) => isEmpty(tp.stEntries)
+  ret match(paramsTuple(f.parameters))
+    (tp: TupleSpec) => isEmpty(tp.entries)
     (o: TypeSpec) => false
 
 fun _cIsBigintRet(ret2: TypeSpec|None): Bool
   ret match(ret2)
-    (b: BuiltinSpec) => b.sbName == "bigint"
+    (b: BuiltinSpec) => b.typeName == "bigint"
     () => false
 
 fun _cEmit(stmts: List<Statement>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,

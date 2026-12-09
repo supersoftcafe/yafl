@@ -117,18 +117,18 @@ enum RScope
   enum ScMember()
   enum ScTrait()
 
-# fTraitScope / fOwner: for a TRAIT-scoped find, the interface INSTANTIATION
+# traitScope / ownerClass: for a TRAIT-scoped find, the interface INSTANTIATION
 # the member came through (Plus<Int>) and the interface's own declaration —
 # overload resolution substitutes the instantiation's type args through the
 # member's type (Resolved.trait_scope / owner_class).
-# fInstanceParams: placeholder names owned by the GENERIC `[ambient]`
+# instanceParameters: placeholder names owned by the GENERIC `[ambient]`
 # instance whose interface pattern produced this candidate — the use site may
 # bind them (the generic-function-candidate rule); empty for every other
 # provenance (Resolved.instance_params in Python).
-class [final] Found(fName: String, fStmt: Statement, fScope: RScope, fTraitScope: TypeSpec|None = None,
-    fOwner: Statement|None = None, fInstanceParams: List<String>|None = None)
+class [final] Found(uniqueName: String, statement: Statement, scope: RScope, traitScope: TypeSpec|None = None,
+    ownerClass: Statement|None = None, instanceParameters: List<String>|None = None)
 
-class [final] Findings(bItems: List<Found>, bComplete: Bool)
+class [final] Findings(items: List<Found>, complete: Bool)
 # A complete search that found nothing. Shared: the query path must not
 # allocate (Python's module-level EMPTY).
 let emptyFindings = Findings(List(), true)
@@ -137,35 +137,35 @@ let incompleteFindings = Findings(List(), false)
 
 # Both answers, in order. A complete empty side costs nothing.
 fun addFindings(a: Findings, b: Findings): Findings
-  if isEmpty(a.bItems) && a.bComplete
+  if isEmpty(a.items) && a.complete
     ret b
-  if isEmpty(b.bItems) && b.bComplete
+  if isEmpty(b.items) && b.complete
     ret a
-  ret Findings(concat(a.bItems, b.bItems), a.bComplete && b.bComplete)
+  ret Findings(concat(a.items, b.items), a.complete && b.complete)
 
 fun soleItem(findings: Findings): Found|None
-  ret exactly(findings.bItems, 1) ? head(findings.bItems) : None
+  ret exactly(findings.items, 1) ? head(findings.items) : None
 
 # The enum declaration `root` names, or None when it does not name exactly one
 # enum.
 fun findEnum(r: Resolver, root: String): EnumStatement|None
   ret match(soleItem(findType(r, root)))
-    (:Found(fStmt = enumeration: EnumStatement)) => enumeration
+    (:Found(statement = enumeration: EnumStatement)) => enumeration
     () => None
 
 fun stmtName(statement: Statement): String
   ret match(statement)
-    (function: FunctionStatement) => function.fName
-    (binding: LetStatement) => binding.lName
-    (cls: ClassStatement) => cls.cName
-    (enumeration: EnumStatement) => enumeration.eName
-    (alias: TypeAliasStatement) => alias.taName
-    (declared: TraitInstanceStatement) => declared.tiName
-    (destructure: DestructureStatement) => destructure.dName
+    (function: FunctionStatement) => function.name
+    (binding: LetStatement) => binding.name
+    (cls: ClassStatement) => cls.name
+    (enumeration: EnumStatement) => enumeration.name
+    (alias: TypeAliasStatement) => alias.name
+    (declared: TraitInstanceStatement) => declared.name
+    (destructure: DestructureStatement) => destructure.name
     () => ""
 
 fun hasAttr(attrs: List<Attribute>, name: String): Bool
-  ret any(attrs, (attr) => attr.attrName == name)
+  ret any(attrs, (attr) => attr.name == name)
 
 
 # ── the statement index ─────────────────────────────────────────────────────
@@ -226,9 +226,9 @@ fun buildStatements(statements: List<Statement>, base: RRoot|None): Statements
   # `[trait]` lets and instances are precomputed.
   fun classified(acc: Statements, statement: Statement): Statements
     ret match(statement)
-      (enumeration: EnumStatement) => _indexVariants(acc, enumeration.eVariants)
+      (enumeration: EnumStatement) => _indexVariants(acc, enumeration.variants)
       (binding: LetStatement) =>
-          hasAttr(binding.lAttrs, "trait") ? with acc(stTraits = append(acc.stTraits, statement)) : acc
+          hasAttr(binding.attributes, "trait") ? with acc(stTraits = append(acc.stTraits, statement)) : acc
       (:TraitInstanceStatement) => with acc(stInstances = append(acc.stInstances, statement))
       () => acc
 
@@ -242,9 +242,10 @@ fun buildStatements(statements: List<Statement>, base: RRoot|None): Statements
   # declaration order.
   fun memberIndex(acc: Dict<String, MemberIdx>, statement: Statement): Dict<String, MemberIdx>
     ret match(statement)
-      (cls: ClassStatement) => fold(concat(flattenParams(cls.cParams), cls.cMembers), Dict<String, List<Statement>>(),
+      (cls: ClassStatement) => fold(concat(flattenParams(cls.parameters), cls.statements),
+          Dict<String, List<Statement>>(),
           (keys, member) => stmtName(member) == "" ? keys : addKeys(keys, _namePrefixes(stmtName(member)), member))
-          |> (byKey) => put(acc, cls.cName, MemberIdx(cls, byKey))
+          |> (byKey) => put(acc, cls.name, MemberIdx(cls, byKey))
       () => acc
 
   let walked = fold(statements,
@@ -264,9 +265,8 @@ fun _indexVariants(acc: Statements, variants: List<Statement>): Statements
 
 fun _indexVariant(acc: Statements, variant: Statement): Statements
   ret match(variant)
-    (enumeration: EnumStatement) => _indexVariants(with acc(stIndex = fold(_namePrefixes(enumeration.eName),
-        acc.stIndex, (index, key) => put(index, key, append(get(index, key) ?? List<Statement>(), variant)))),
-        enumeration.eVariants)
+    (enumeration: EnumStatement) => _indexVariants(with acc(stIndex = fold(_namePrefixes(enumeration.name), acc.stIndex,
+        (index, key) => put(index, key, append(get(index, key) ?? List<Statement>(), variant)))), enumeration.variants)
     () => acc
 
 # Per key, every indexed statement under it, split by whether it declares a
@@ -310,17 +310,17 @@ fun _withAmbient(below: RRoot|None, indexed: Statements): Statements
   # First-class instances carry the pattern DIRECTLY: no witness lookup, no
   # parent substitution (TraitInstanceStatement, __build_ambient_patterns).
   fun pattern(built: AmbBuilt, declared: TraitInstanceStatement): AmbBuilt
-    ret match(declared.tiPattern)
+    ret match(declared.pattern)
       (:NamedSpec) => with built(abBlocked = true)
-      (cls: ClassSpec) => anyNamed(cls.scParams) ? with built(abBlocked = true)
+      (cls: ClassSpec) => anyNamed(cls.typeParameters) ? with built(abBlocked = true)
           : with built(abEntries = append(built.abEntries,
-              AmbEntry(listOf<String>(namespacePart(declared.tiName)), declared.tiPattern,
-                  genNames(declared.tiGens, List()))))
+              AmbEntry(listOf<String>(namespacePart(declared.name)), declared.pattern,
+                  genNames(declared.typeParameters, List()))))
       () => built
 
   fun step(built: AmbBuilt, statement: Statement): AmbBuilt
     ret match(statement)
-      (declared: TraitInstanceStatement) => declared.tiAmbient ? pattern(built, declared) : built
+      (declared: TraitInstanceStatement) => declared.ambient ? pattern(built, declared) : built
       () => built
 
   # (spec, own) dedupe, once per pass: two identical instances collapse to ONE
@@ -440,7 +440,7 @@ fun findData(r: Resolver, query: String): Findings
     # Merging instead would poison a complete local hit with an enclosing trait
     # layer's INCOMPLETE, or read as ambiguity.
     (locals: RData) => _matchingFound(locals.rdNames, query)
-        |> (own) => isEmpty(own.bItems) ? findData(locals.rlParent, query) : own
+        |> (own) => isEmpty(own.items) ? findData(locals.rlParent, query) : own
     (scope: RScopes) => _scopedFindings(scope, query, false)
     (traits: RTraits) => addFindings(traitFindings(traits, query, traits.rlParent), findData(traits.rlParent, query))
     (scope: RClassBody) => classBody(scope)
@@ -466,7 +466,7 @@ fun rootResolver(statements: List<Statement>, base: RRoot|None): RRoot
   # resolver-path readers asked ~938k times per self-compile otherwise).
   fun enumFields(acc: Dict<String, List<EnumFieldSpec>>, statement: Statement): Dict<String, List<EnumFieldSpec>>
     ret match(statement)
-      (enumeration: EnumStatement) if efIsRoot(enumeration) => put(acc, enumeration.eName, deriveAllFields(enumeration))
+      (enumeration: EnumStatement) if efIsRoot(enumeration) => put(acc, enumeration.name, deriveAllFields(enumeration))
       () => acc
 
   let indexed = buildStatements(statements, base)
@@ -487,7 +487,7 @@ fun findType(r: Resolver, query: String): Findings
     (layer: RLayer) => findType(layer.rlParent, query)
 
 fun _matchingFound(founds: List<Found>, query: String): Findings
-  ret Findings(filter(founds, (found) => nameMatches(found.fName, query)), true)
+  ret Findings(filter(founds, (found) => nameMatches(found.uniqueName, query)), true)
 
 
 # ── namespace scopes ────────────────────────────────────────────────────────
@@ -502,15 +502,15 @@ fun _allScopedFindings(scope: RScopes, query: String, wantType: Bool): Findings
       : addFindings(direct, _bareScoped(scope.rlParent, query, wantType, scope.rsNames))
 
 fun _scopeSees(scope: RScopes, found: Found): Bool
-  ret canSee(scope.rsViewer, namespaceOf(found.fName), found.fName)
+  ret canSee(scope.rsViewer, namespaceOf(found.uniqueName), found.uniqueName)
 
 # Only a name AS WRITTEN is subject to privacy: a resolved unique name (it
 # carries `@`) is an identity already checked where it was written.
 fun _scopedFindings(scope: RScopes, query: String, wantType: Bool): Findings
   let found = _allScopedFindings(scope, query, wantType)
-  if contains(query, "@") || all(found.bItems, (each) => _scopeSees(scope, each))
+  if contains(query, "@") || all(found.items, (each) => _scopeSees(scope, each))
     ret found
-  ret with found(bItems = filter(found.bItems, (each) => _scopeSees(scope, each)))
+  ret with found(items = filter(found.items, (each) => _scopeSees(scope, each)))
 
 # The private candidates for a WRITTEN name that the viewer cannot see: what
 # findType and findData left out. Only a diagnostic reads these, to say why a
@@ -525,7 +525,7 @@ fun [tail] _hiddenFindings(r: Resolver, query: String, wantType: Bool): List<Fou
   ret match(r)
     (:RRoot) => List()
     (scope: RScopes) => contains(query, "@") ? List()
-        : filter(_allScopedFindings(scope, query, wantType).bItems, (found) => !_scopeSees(scope, found))
+        : filter(_allScopedFindings(scope, query, wantType).items, (found) => !_scopeSees(scope, found))
     (layer: RLayer) => _hiddenFindings(layer.rlParent, query, wantType)
 
 # The namespace whose code is being resolved; "" where no statement's scope is
@@ -719,7 +719,7 @@ fun _buildTable(name: String, index: MemberIdx, source: _MergeSource, visiting: 
         MergedRow(map(memberBucket(index, key), (member) => MergedEntry(member, index.miClass, None)), true))
 
   let ownRows = fold(sort(keys(index.miByKey)), Dict<String, MergedRow>(), own)
-  let merged = fold(index.miClass.cImplements, _Merging(ownRows, false, false, tables),
+  let merged = fold(index.miClass.implements, _Merging(ownRows, false, false, tables),
       (state, parent) => _mergeParent(state, parent, index, source, prepend(name, visiting)))
 
   # A broken parent means every non-own answer may be missing candidates.
@@ -731,24 +731,25 @@ fun _buildTable(name: String, index: MemberIdx, source: _MergeSource, visiting: 
       () => rows
 
   let rows = merged.broken ? fold(sort(keys(merged.rows)), merged.rows, incomplete) : merged.rows
-  ret put(merged.tables, name, MTable(MergedTable(rows, merged.absentIncomplete || merged.broken, index.miClass.cGens)))
+  ret put(merged.tables, name,
+      MTable(MergedTable(rows, merged.absentIncomplete || merged.broken, index.miClass.typeParameters)))
 
 fun _mergeParent(state: _Merging, parent: TypeSpec, index: MemberIdx, source: _MergeSource,
     visiting: List<String>): _Merging
   ret match(parent)
     (:NamedSpec) => with state(broken = true)
-    (cls: ClassSpec) =>
-        anyNamed(cls.scParams) ? with state(broken = true) : _mergeResolvedParent(state, cls, index, source, visiting)
+    (cls: ClassSpec) => anyNamed(cls.typeParameters) ? with state(broken = true)
+        : _mergeResolvedParent(state, cls, index, source, visiting)
     () => state # unreachable: implements entries are class or named
 
 fun _mergeResolvedParent(state: _Merging, parent: ClassSpec, index: MemberIdx, source: _MergeSource,
     visiting: List<String>): _Merging
-  let tables = _ensureTable(parent.scName, source, visiting, state.tables)
+  let tables = _ensureTable(parent.name, source, visiting, state.tables)
 
   # The parent's rows join this class's: an own hit shadows this path, and a
   # pattern is composed with the parent as this class names it.
   fun merged(sub: MergedTable): _Merging
-    let mapping = paramMapping(sub.mtGens, parent.scParams)
+    let mapping = paramMapping(sub.mtGens, parent.typeParameters)
 
     fun composed(entry: MergedEntry): MergedEntry
       let pattern = match(entry.mePattern)
@@ -770,8 +771,8 @@ fun _mergeResolvedParent(state: _Merging, parent: ClassSpec, index: MemberIdx, s
     ret with state(rows = fold(sort(keys(sub.mtRows)), state.rows, row),
         absentIncomplete = state.absentIncomplete || sub.mtAbsentInc, tables = tables)
 
-  ret match(get(tables, parent.scName))
-    (found: MTable) => sameLen(parent.scParams, found.mtoTable.mtGens) ? merged(found.mtoTable)
+  ret match(get(tables, parent.name))
+    (found: MTable) => sameLen(parent.typeParameters, found.mtoTable.mtGens) ? merged(found.mtoTable)
         : with state(tables = tables) # arity: EMPTY, complete
     () => with state(broken = true, tables = tables)
 

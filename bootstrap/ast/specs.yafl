@@ -27,26 +27,26 @@ import Bootstrap::Types::Algebra
 # hash slot by default, so the deep structural hash the memo keys need is
 # O(fanout) per node and computed once per object — see
 # lower/ast/complex_enums.yafl (CeKey) and plan §3b/§4.
-enum TypeSpec(spLine: LineRef)
-  enum BuiltinSpec(sbName: String)
-  enum NamedSpec(snName: String, snParams: List<TypeSpec>)
-  enum ClassSpec(scName: String, scParams: List<TypeSpec>)
+enum TypeSpec(lineRef: LineRef)
+  enum BuiltinSpec(typeName: String)
+  enum NamedSpec(name: String, typeParameters: List<TypeSpec>)
+  enum ClassSpec(name: String, typeParameters: List<TypeSpec>)
 
-  # sePath: the declaration this type IS — the variant names from the root
+  # path: the declaration this type IS — the variant names from the root
   # down to it (empty for the root). Part of identity; members are the fields
   # declared along it, and the value fits every prefix (a parent).
-  enum EnumSpec(seRoot: String, seValidLeaves: List<String>, seAllLeaves: List<String>, seParams: List<TypeSpec>,
-      sePath: List<String>)
+  enum EnumSpec(rootName: String, validLeafNames: List<String>, allLeafNames: List<String>,
+      typeParameters: List<TypeSpec>, path: List<String>)
 
-  enum GenericPlaceholderSpec(sgName: String, sgLinear: Bool)
-  enum CallableSpec(scParams2: TypeSpec, scResult: TypeSpec|None)
-  enum CombinationSpec(scTypes: List<TypeSpec>)
-  enum TupleSpec(stEntries: List<TupleEntrySpec>)
-  enum ArrayFieldSpec(safElem: TypeSpec, safLenField: String)
-  enum LazyStubSpec(slsTarget: TypeSpec|None)
+  enum GenericPlaceholderSpec(name: String, isLinear: Bool)
+  enum CallableSpec(parameters: TypeSpec, result: TypeSpec|None)
+  enum CombinationSpec(types: List<TypeSpec>)
+  enum TupleSpec(entries: List<TupleEntrySpec>)
+  enum ArrayFieldSpec(element: TypeSpec, lengthField: String)
+  enum LazyStubSpec(targetType: TypeSpec|None)
 
-class [final] TupleEntrySpec(seName: String, seType: TypeSpec|None, seDefault: Expression|None)
-class [final] EnumFieldSpec(sfName: String, sfType: TypeSpec)
+class [final] TupleEntrySpec(name: String, type: TypeSpec|None, default: Expression|None)
+class [final] EnumFieldSpec(name: String, type: TypeSpec)
 
 
 # ── structural identity ─────────────────────────────────────────────────────
@@ -64,11 +64,11 @@ fun uid(sp: TypeSpec): String
   # POSITIONAL: a tuple's identity is its entry uids IN ORDER.
   fun tuple(written: TupleSpec): String
     fun entry(unit: TupleEntrySpec): String|None
-      ret match(unit.seType)
+      ret match(unit.type)
         (ty: TypeSpec) => _groundUid(ty)
         () => None
 
-    ret match(mapAll(written.stEntries, entry))
+    ret match(mapAll(written.entries, entry))
       (ids: List<String>) => $"({join(ids, ",")})"
       () => ""
 
@@ -79,19 +79,19 @@ fun uid(sp: TypeSpec): String
   # parameters belong to the whole tree), and its level: `Shape/Circle` and
   # `Shape` are two types, so two instantiations and two union members.
   fun enumeration(written: EnumSpec): String
-    let base = _instantiationUid($"enum({written.seRoot})", written.seParams)
-    ret base == "" ? "" : base + join(map(written.sePath, (name) => $"/{name}"), "")
+    let base = _instantiationUid($"enum({written.rootName})", written.typeParameters)
+    ret base == "" ? "" : base + join(map(written.path, (name) => $"/{name}"), "")
 
   ret match(sp)
-    (builtin: BuiltinSpec) => builtin.sbName
+    (builtin: BuiltinSpec) => builtin.typeName
     (:NamedSpec|GenericPlaceholderSpec) => "" # an unresolved alias, an unbound placeholder
-    (cls: ClassSpec) => _instantiationUid(cls.scName, cls.scParams)
-    (written: EnumSpec) => contains(written.seRoot, "@") ? enumeration(written) : ""
-    (function: CallableSpec) => prefixed("f", uid(function.scParams2))
+    (cls: ClassSpec) => _instantiationUid(cls.name, cls.typeParameters)
+    (written: EnumSpec) => contains(written.rootName, "@") ? enumeration(written) : ""
+    (function: CallableSpec) => prefixed("f", uid(function.parameters))
     (combination: CombinationSpec) => union(combination)
     (written: TupleSpec) => tuple(written)
-    (field: ArrayFieldSpec) => prefixed($"$array${field.safLenField}$", uid(field.safElem))
-    (stub: LazyStubSpec) => match(stub.slsTarget)
+    (field: ArrayFieldSpec) => prefixed($"$array${field.lengthField}$", uid(field.element))
+    (stub: LazyStubSpec) => match(stub.targetType)
       (target: TypeSpec) => prefixed("$lazy$", uid(target))
       () => "$lazy$"
 
@@ -128,22 +128,22 @@ fun isConcrete(sp: TypeSpec): Bool
   ret match(sp)
     (:BuiltinSpec|GenericPlaceholderSpec) => true
     (:NamedSpec) => false
-    (cls: ClassSpec) => all(cls.scParams, isConcrete)
-    (enumeration: EnumSpec) => contains(enumeration.seRoot, "@")
-    (function: CallableSpec) => isConcrete(function.scParams2) && optional(function.scResult)
-    (combination: CombinationSpec) => all(combination.scTypes, isConcrete)
+    (cls: ClassSpec) => all(cls.typeParameters, isConcrete)
+    (enumeration: EnumSpec) => contains(enumeration.rootName, "@")
+    (function: CallableSpec) => isConcrete(function.parameters) && optional(function.result)
+    (combination: CombinationSpec) => all(combination.types, isConcrete)
     # A tuple entry with NO type is not concrete: an untyped field is unresolved.
-    (tuple: TupleSpec) => all(tuple.stEntries, (entry) => match(entry.seType)
+    (tuple: TupleSpec) => all(tuple.entries, (entry) => match(entry.type)
       (ty: TypeSpec) => isConcrete(ty)
       () => false)
-    (field: ArrayFieldSpec) => isConcrete(field.safElem)
-    (stub: LazyStubSpec) => optional(stub.slsTarget)
+    (field: ArrayFieldSpec) => isConcrete(field.element)
+    (stub: LazyStubSpec) => optional(stub.targetType)
 
 
 # ── union canonical members ─────────────────────────────────────────────────
 
 fun reprMembers(combination: CombinationSpec): List<TypeSpec>
-  ret reprMembersOf(combination.scTypes)
+  ret reprMembersOf(combination.types)
 
 # _flatten_union_members: associativity and set semantics. A member that is
 # itself a union contributes its members; a GROUND duplicate is dropped; and an
@@ -157,7 +157,7 @@ fun reprMembersOf(types: List<TypeSpec>): List<TypeSpec>
   fun unheld(flat: List<TypeSpec>): List<TypeSpec>
     fun held(member: TypeSpec): Bool
       ret match(member)
-        (level: EnumSpec) => contains(level.seRoot, "@") && any(flat, (other) => strictlyHoldsMember(other, level))
+        (level: EnumSpec) => contains(level.rootName, "@") && any(flat, (other) => strictlyHoldsMember(other, level))
         () => false
 
     ret filter(flat, (member) => !held(member))
@@ -180,7 +180,7 @@ fun _flattened(types: List<TypeSpec>, acc: List<TypeSpec>): List<TypeSpec>
 # A member's POSITION is its variant index, so this grows at the end.
 fun _addMember(members: List<TypeSpec>, sp: TypeSpec): List<TypeSpec>
   ret match(sp)
-    (combination: CombinationSpec) => _flattened(combination.scTypes, members)
+    (combination: CombinationSpec) => _flattened(combination.types, members)
     () => uid(sp) != "" && any(members, (other) => uid(other) == uid(sp)) ? members : append(members, sp)
 
 # `sp` minus its None member (the unit type, `typealias None : ()`, which `??`
@@ -193,7 +193,7 @@ fun _addMember(members: List<TypeSpec>, sp: TypeSpec): List<TypeSpec>
 fun withoutNone(sp: TypeSpec): TypeSpec|None
   fun unit(member: TypeSpec): Bool
     ret match(member)
-      (tuple: TupleSpec) => isEmpty(tuple.stEntries)
+      (tuple: TupleSpec) => isEmpty(tuple.entries)
       () => false
 
   fun removed(members: List<TypeSpec>, lr: LineRef): TypeSpec|None
@@ -201,7 +201,7 @@ fun withoutNone(sp: TypeSpec): TypeSpec|None
     ret sameLen(kept, members) || isEmpty(kept) ? None : exactly(kept, 1) ? head(kept) : CombinationSpec(lr, kept)
 
   ret match(sp)
-    (combination: CombinationSpec) => removed(reprMembers(combination), combination.spLine)
+    (combination: CombinationSpec) => removed(reprMembers(combination), combination.lineRef)
     () => None
 
 
@@ -210,7 +210,7 @@ fun withoutNone(sp: TypeSpec): TypeSpec|None
 # descends_from: `level` is `parent`'s level or below it in the same enum: a
 # value of `level` is a value of `parent` without a match.
 fun descendsFrom(level: EnumSpec, parent: EnumSpec): Bool
-  ret level.seRoot == parent.seRoot && _isPrefix(parent.sePath, level.sePath)
+  ret level.rootName == parent.rootName && _isPrefix(parent.path, level.path)
 
 fun _isPrefix(prefix: List<String>, path: List<String>): Bool
   ret match(head(prefix), head(path))
@@ -221,17 +221,17 @@ fun _isPrefix(prefix: List<String>, path: List<String>): Bool
 # holds: a value of `level` can be stored, unchanged, as `parent`: the same enum
 # and type arguments, at `parent`'s level or below.
 fun holds(parent: EnumSpec, level: EnumSpec): Bool
-  let own = _instantiationUid(parent.seRoot, parent.seParams)
-  ret descendsFrom(level, parent) && own != "" && own == _instantiationUid(level.seRoot, level.seParams)
+  let own = _instantiationUid(parent.rootName, parent.typeParameters)
+  ret descendsFrom(level, parent) && own != "" && own == _instantiationUid(level.rootName, level.typeParameters)
 
 # strictly_holds, of a union member: `holds`, with `level` strictly below.
 fun strictlyHoldsMember(member: TypeSpec, level: EnumSpec): Bool
   ret match(member)
-    (parent: EnumSpec) => holds(parent, level) && !eqStrs(level.sePath, parent.sePath)
+    (parent: EnumSpec) => holds(parent, level) && !eqStrs(level.path, parent.path)
     () => false
 
 # A union member, and its index in the union's reprMembersOf.
-class [final] HeldMember(hmIndex: Int, hmMember: TypeSpec)
+class [final] HeldMember(index: Int, member: TypeSpec)
 
 # member_holding: the union member a value of `sp` is stored in, with its index:
 # the member equal to `sp`, else the enum member `sp` descends from (`Car` is
@@ -278,7 +278,7 @@ fun bindTupleEntries(declared: List<TupleEntrySpec>, supplied: List<String>): Li
     let at = findByte(name, '@', 0)
     ret at < 0 ? name : slice(name, 0, at)
 
-  let names = map(declared, (entry) => bare(entry.seName))
+  let names = map(declared, (entry) => bare(entry.name))
   if shorterThan(declared, supplied)
     ret None
   if sameLen(supplied, declared) && !any(supplied, (name) => name != "" && contains(names, name))
@@ -319,7 +319,7 @@ fun [tail] _bindEntries(supplied: List<String>, index: Int, declared: List<Tuple
 fun [tail] _fillDefaults(declared: List<TupleEntrySpec>, slots: List<Int>, acc: List<Int>): List<Int>|None
   ret match(head(declared), head(slots))
     (entry: TupleEntrySpec, slot: Int) =>
-        slot < 0 && entry.seDefault is None ? None : _fillDefaults(dropOne(declared), dropOne(slots), append(acc, slot))
+        slot < 0 && entry.default is None ? None : _fillDefaults(dropOne(declared), dropOne(slots), append(acc, slot))
     (:TupleEntrySpec, :None) => None
     () => acc
 

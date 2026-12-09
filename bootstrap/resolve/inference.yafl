@@ -78,19 +78,19 @@ fun useSiteTypeParams(statement: Statement, supplied: List<TypeSpec>, expected: 
 # same type) and the placeholder is the answer.
 fun _mergedParams(gens: List<GenericParameter>, supplied: List<TypeSpec>, mapping: List<Binding>,
     declared: CallableSpec, want: CallableSpec, r: Resolver): List<TypeSpec>
-  let prior = sameLen(supplied, gens) ? zipMap(gens, supplied, (gen, sp) => Binding(gen.genName, sp)) : List<Binding>()
+  let prior = sameLen(supplied, gens) ? zipMap(gens, supplied, (gen, sp) => Binding(gen.name, sp)) : List<Binding>()
 
   fun ownPlaceholder(gen: GenericParameter): TypeSpec
-    ret GenericPlaceholderSpec(gen.pgLine, gen.genName, isLinearGen(gen))
+    ret GenericPlaceholderSpec(gen.lineRef, gen.name, isLinearGen(gen))
 
   fun unboundReadsComplete(gen: GenericParameter): Bool
-    ret bindingOf(mapping, gen.genName) is None
-        && bindingOf(prior, gen.genName) is None
+    ret bindingOf(mapping, gen.name) is None
+        && bindingOf(prior, gen.name) is None
         && !hasFreePlaceholders(ownPlaceholder(gen), r)
 
   fun bound(gen: GenericParameter): TypeSpec
-    let fresh = bindingOf(mapping, gen.genName) ?? ownPlaceholder(gen)
-    let merged = merge(bindingOf(prior, gen.genName), fresh, List(), true, true, r)
+    let fresh = bindingOf(mapping, gen.name) ?? ownPlaceholder(gen)
+    let merged = merge(bindingOf(prior, gen.name), fresh, List(), true, true, r)
     ret match(merged.moSpec)
       (sp: TypeSpec) => isEmpty(merged.moErrs) ? sp : fresh
       () => fresh
@@ -117,14 +117,14 @@ fun _inferTypeParams(statement: Statement, gens: List<GenericParameter>, declare
   # what the arguments proved. A binding to a narrowed view is provisional and
   # widens to the view the receiver expects.
   fun resultUnified(mapping: List<Binding>): List<Binding>
-    ret match(declared.scResult, want.scResult)
+    ret match(declared.result, want.result)
       (own: TypeSpec, expected: TypeSpec) => merge(expected, own,
           map(names, (name) => MBind(name, bindingOf(mapping, name))), true, false, r)
           |> (m) => isEmpty(m.moErrs) ? learnedBindings(m.moBinds, List()) : mapping
       () => mapping
 
   ret match(_paramsMerged(declared, want, names, r))
-    (mapping: List<Binding>) => _viaWhere(statement, gens, resultUnified(mapping), declared.scParams2, r)
+    (mapping: List<Binding>) => _viaWhere(statement, gens, resultUnified(mapping), declared.parameters, r)
     () => None
 
 # The declared parameters RECEIVE the arguments: a merge, the callee's params
@@ -144,18 +144,18 @@ fun _inferTypeParams(statement: Statement, gens: List<GenericParameter>, declare
 # parameter's type is only evidence to learn from (a lambda's is derived from
 # this very binding on an earlier pass) and the checker owns its mismatches.
 fun _paramsMerged(declared: CallableSpec, want: CallableSpec, names: List<String>, r: Resolver): List<Binding>|None
-  let covariant = withoutCallableParams(declared.scParams2)
+  let covariant = withoutCallableParams(declared.parameters)
   let fuel = prepend("", names) # one pass per name, and one more
-  let first = _settledMerge(covariant, want.scParams2, map(names, (name) => MBind(name, None)), r, fuel)
+  let first = _settledMerge(covariant, want.parameters, map(names, (name) => MBind(name, None)), r, fuel)
 
   # The placeholders of every declared parameter whose argument's type is not
   # known yet (absent, unresolved, or holding a hole).
   fun unknownNames(): List<String>
-    ret match(covariant, want.scParams2)
-      (own: TupleSpec, actual: TupleSpec) => match(bindTupleEntries(own.stEntries,
-          map(actual.stEntries, (entry) => entry.seName)))
-        (binding: List<Int>) => zipFold(own.stEntries, binding, List<String>(),
-            (acc, entry, at) => _argumentKnown(at, actual.stEntries, r) ? acc : concat(acc, _entryPlaceholders(entry)))
+    ret match(covariant, want.parameters)
+      (own: TupleSpec, actual: TupleSpec) => match(bindTupleEntries(own.entries,
+          map(actual.entries, (entry) => entry.name)))
+        (binding: List<Int>) => zipFold(own.entries, binding, List<String>(),
+            (acc, entry, at) => _argumentKnown(at, actual.entries, r) ? acc : concat(acc, _entryPlaceholders(entry)))
         () => List<String>()
       () => List<String>()
 
@@ -163,7 +163,7 @@ fun _paramsMerged(declared: CallableSpec, want: CallableSpec, names: List<String
     ret None
   let waiting = unknownNames()
   let open = filter(first.moBinds, (bind) => bind.mbSpec is TypeSpec || !contains(waiting, bind.mbName))
-  ret learnedBindings(_settledMerge(declared.scParams2, want.scParams2, open, r, fuel).moBinds, List())
+  ret learnedBindings(_settledMerge(declared.parameters, want.parameters, open, r, fuel).moBinds, List())
 
 fun [tail] _settledMerge(declared: TypeSpec, want: TypeSpec, binds: List<MBind>, r: Resolver,
     fuel: List<String>): MergeOut
@@ -179,7 +179,7 @@ fun [tail] _settledMerge(declared: TypeSpec, want: TypeSpec, binds: List<MBind>,
       : _settledMerge(declared, want, merged.moBinds, r, dropOne(fuel))
 
 fun _entryPlaceholders(entry: TupleEntrySpec): List<String>
-  ret match(entry.seType)
+  ret match(entry.type)
     (sp: TypeSpec) => placeholderNames(sp)
     () => List<String>()
 
@@ -188,7 +188,7 @@ fun _argumentKnown(at: Int, actual: List<TupleEntrySpec>, r: Resolver): Bool
   if at < 0
     ret false
   ret match(head(drop(actual, at)))
-    (:TupleEntrySpec(seType = sp: TypeSpec)) =>
+    (:TupleEntrySpec(type = sp: TypeSpec)) =>
         isConcrete(sp) && !hasFreePlaceholders(sp, r) && !hasMissingArguments(sp, r)
     () => false
 
@@ -197,12 +197,12 @@ fun _argumentKnown(at: Int, actual: List<TupleEntrySpec>, r: Resolver): Bool
 # so it never counts; an argument left out (a default, or the checker's arity
 # error) has nothing to wait for.
 fun _argumentsKnown(declared: CallableSpec, want: CallableSpec, r: Resolver): Bool
-  ret match(declared.scParams2, want.scParams2)
-    (own: TupleSpec, actual: TupleSpec) => match(bindTupleEntries(own.stEntries,
-        map(actual.stEntries, (entry) => entry.seName)))
-      (binding: List<Int>) => zipFold(own.stEntries, binding, true,
+  ret match(declared.parameters, want.parameters)
+    (own: TupleSpec, actual: TupleSpec) => match(bindTupleEntries(own.entries,
+        map(actual.entries, (entry) => entry.name)))
+      (binding: List<Int>) => zipFold(own.entries, binding, true,
           (known, entry, at) =>
-              known && (at < 0 || entry.seType is CallableSpec || _argumentKnown(at, actual.stEntries, r)))
+              known && (at < 0 || entry.type is CallableSpec || _argumentKnown(at, actual.entries, r)))
       () => true
     () => true
 
@@ -224,7 +224,7 @@ fun _viaWhere(statement: Statement, gens: List<GenericParameter>, mapping: List<
 fun _whereTargets(gens: List<GenericParameter>, mapping: List<Binding>, inferable: List<String>): List<String>
   ret fold(gens, List<String>(),
       (acc, gen) =>
-          bindingOf(mapping, gen.genName) is None && !contains(inferable, gen.genName) ? append(acc, gen.genName) : acc)
+          bindingOf(mapping, gen.name) is None && !contains(inferable, gen.name) ? append(acc, gen.name) : acc)
 
 fun [tail] _discharged(wheres: List<TypeSpec>, gens: List<GenericParameter>, mapping: List<Binding>,
     inferable: List<String>, instances: List<TraitInst>, r: Resolver): List<Binding>
@@ -245,9 +245,9 @@ fun [tail] _discharged(wheres: List<TypeSpec>, gens: List<GenericParameter>, map
 
 fun stmtWheres(statement: Statement): List<TypeSpec>
   ret match(statement)
-    (function: FunctionStatement) => function.fWheres
-    (binding: LetStatement) => binding.lWheres
-    (cls: ClassStatement) => cls.cWheres
+    (function: FunctionStatement) => function.traitParameters
+    (binding: LetStatement) => binding.traitParameters
+    (cls: ClassStatement) => cls.traitParameters
     () => List()
 
 
@@ -262,10 +262,10 @@ fun stmtWheres(statement: Statement): List<TypeSpec>
 fun _traitInstances(r: Resolver): List<TraitInst>
   # An instance's interfaces, from its witness class's parents.
   fun witnessed(binding: LetStatement, declared: ClassSpec, cls: ClassStatement, acc: List<TraitInst>): List<TraitInst>
-    let remap = !isEmpty(cls.cGens) && sameLen(cls.cGens, declared.scParams)
-        ? paramMapping(cls.cGens, declared.scParams)
+    let remap = !isEmpty(cls.typeParameters) && sameLen(cls.typeParameters, declared.typeParameters)
+        ? paramMapping(cls.typeParameters, declared.typeParameters)
         : List<Binding>()
-    let names = genNames(binding.lGens, List())
+    let names = genNames(binding.typeParameters, List())
 
     fun iface(found: List<TraitInst>, parent: TypeSpec): List<TraitInst>
       ret match(parent)
@@ -274,14 +274,14 @@ fun _traitInstances(r: Resolver): List<TraitInst>
           () => found
         () => found
 
-    ret match(cls.cAllParents)
+    ret match(cls.allParents)
       (parents: List<TypeSpec>) => fold(parents, acc, iface)
       () => acc # parents not resolved yet this pass
 
   fun ofLet(acc: List<TraitInst>, statement: Statement): List<TraitInst>
     ret match(statement)
-      (binding: LetStatement(lType = declared: ClassSpec)) => match(soleItem(findType(r, declared.scName)))
-        (:Found(fStmt = cls: ClassStatement)) => witnessed(binding, declared, cls, acc)
+      (binding: LetStatement(declaredType = declared: ClassSpec)) => match(soleItem(findType(r, declared.name)))
+        (:Found(statement = cls: ClassStatement)) => witnessed(binding, declared, cls, acc)
         () => acc
       () => acc
 
@@ -289,8 +289,8 @@ fun _traitInstances(r: Resolver): List<TraitInst>
   # witness lookup and no parent substitution.
   fun ofInstance(acc: List<TraitInst>, statement: Statement): List<TraitInst>
     ret match(statement)
-      (:TraitInstanceStatement(tiPattern = pattern: ClassSpec)) => match(statement)
-        (declared: TraitInstanceStatement) => append(acc, TraitInst(genNames(declared.tiGens, List()), pattern))
+      (:TraitInstanceStatement(pattern = pattern: ClassSpec)) => match(statement)
+        (declared: TraitInstanceStatement) => append(acc, TraitInst(genNames(declared.typeParameters, List()), pattern))
         () => acc
       () => acc
 

@@ -31,8 +31,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
   # A destructure is a let (Python's DestructureStatement extends
   # LetStatement): its name, value and slot type, planned like any other.
   fun asLet(destructure: DestructureStatement): LetStatement
-    ret LetStatement(destructure.psLine, destructure.dName, destructure.dAttrs, List(), destructure.dType,
-        destructure.dDefault, "", List(), inventedAt(destructure.psLine), false, None)
+    ret LetStatement(destructure.lineRef, destructure.name, destructure.attributes, List(), destructure.declaredType,
+        destructure.defaultValue, "", List(), inventedAt(destructure.lineRef), false, None)
 
   # Every top-level let — a destructure too — whose initialiser cannot be a
   # direct C static becomes [lazy], so it runs through the lazy-thunk
@@ -41,18 +41,18 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
   fun promoted(statement: Statement): Statement
     let deferring = Attribute("lazy", None)
     ret match(statement)
-      (variable: LetStatement(lDefault = :Expression, lType = :TypeSpec)) if !isDeferredInit(variable)
-          && !isLiteralInit(variable) => with variable(lAttrs = prepend(deferring, variable.lAttrs))
-      (destructure: DestructureStatement(dDefault = :Expression,
-          dType = :TypeSpec)) if !destructureIsDeferredInit(destructure) && !isLiteralInit(asLet(destructure)) =>
-          with destructure(dAttrs = prepend(deferring, destructure.dAttrs))
+      (variable: LetStatement(defaultValue = :Expression, declaredType = :TypeSpec)) if !isDeferredInit(variable)
+          && !isLiteralInit(variable) => with variable(attributes = prepend(deferring, variable.attributes))
+      (destructure: DestructureStatement(defaultValue = :Expression,
+          declaredType = :TypeSpec)) if !destructureIsDeferredInit(destructure) && !isLiteralInit(asLet(destructure)) =>
+          with destructure(attributes = prepend(deferring, destructure.attributes))
       () => statement
 
   # The declared type of every deferred let, by name: compile has uniquified
   # local names, so one Dict serves every scope.
   fun collected(acc: Dict<String, TypeSpec>, statement: Statement): Dict<String, TypeSpec>
     ret match(statement)
-      (variable: LetStatement(lType = declared: TypeSpec)) if isDeferredInit(variable) => put(acc, variable.lName,
+      (variable: LetStatement(declaredType = declared: TypeSpec)) if isDeferredInit(variable) => put(acc, variable.name,
           declared)
       () => acc
 
@@ -64,8 +64,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
 
   fun reference(expression: Expression): Expression|None
     ret match(expression)
-      (name: NamedExpression) => match(get(lazies, name.refName))
-        (declared: TypeSpec) => LazyExpression(name.peLine, name.refName, declared, None, false)
+      (name: NamedExpression) => match(get(lazies, name.name))
+        (declared: TypeSpec) => LazyExpression(name.lineRef, name.name, declared, None, false)
         () => None
       () => None
 
@@ -79,8 +79,9 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
   # inside are already LazyExpression.
   fun wrapped(statement: Statement): Statement|None
     ret match(statement)
-      (variable: LetStatement(lDefault = value: Expression, lType = declared: TypeSpec)) if isDeferredInit(variable) =>
-          with variable(lDefault = thunk(variable.psLine, value, declared))
+      (variable: LetStatement(defaultValue = value: Expression,
+          declaredType = declared: TypeSpec)) if isDeferredInit(variable) =>
+          with variable(defaultValue = thunk(variable.lineRef, value, declared))
       () => None
 
   if isEmpty(lazies)
@@ -109,17 +110,17 @@ fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
       () => listOf(statement)
 
   fun destructured(destructure: DestructureStatement): List<Statement>
-    let line = destructure.psLine
+    let line = destructure.lineRef
     let slot = destructureSlotType(destructure)
     let entries = match(slot)
-      (tuple: TupleSpec) => pushAll(Array<TupleEntrySpec>(), tuple.stEntries)
+      (tuple: TupleSpec) => pushAll(Array<TupleEntrySpec>(), tuple.entries)
       () => Array<TupleEntrySpec>() # unreachable: a converged destructure's slot is a tuple
     let holder = flattenParams(destructure)
         |> (leaves) => map(leaves, (leaf) => match(leaf)
-          (binding: LetStatement) => binding.lName
+          (binding: LetStatement) => binding.name
           () => "")
         |> (names) => $"$destructure${join(names, "$")}"
-    let holding = LetStatement(line, holder, destructure.dAttrs, List(), slot, destructure.dDefault, "", List(),
+    let holding = LetStatement(line, holder, destructure.attributes, List(), slot, destructure.defaultValue, "", List(),
         inventedAt(line), false, None)
 
     fun field(target: Statement, index: Int): List<Statement>
@@ -127,13 +128,13 @@ fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
         ret DotExpression(line, NamedExpression(line, holder, List()), name, index)
       let deferring = Attribute("lazy", None)
       ret match(target)
-        (binding: LetStatement) => listOf(with binding(lAttrs = append(binding.lAttrs, deferring),
-            lDefault = read(binding.lName), lType = binding.lType ?? entries[index].seType))
-        (inner: DestructureStatement) => split(with inner(dAttrs = append(inner.dAttrs, deferring),
-            dDefault = read(inner.dName), dType = inner.dType ?? entries[index].seType))
+        (binding: LetStatement) => listOf(with binding(attributes = append(binding.attributes, deferring),
+            defaultValue = read(binding.name), declaredType = binding.declaredType ?? entries[index].type))
+        (inner: DestructureStatement) => split(with inner(attributes = append(inner.attributes, deferring),
+            defaultValue = read(inner.name), declaredType = inner.declaredType ?? entries[index].type))
         () => listOf(target)
 
-    ret fold(destructure.dTargets, (index = 0, parts = listOf<Statement>(holding)),
+    ret fold(destructure.targets, (index = 0, parts = listOf<Statement>(holding)),
         (sofar, target) => (index = sofar.index + 1, parts = concat(sofar.parts, field(target, sofar.index)))).parts
 
   fun splitAll(scope: List<Statement>): List<Statement>|None
@@ -143,17 +144,17 @@ fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
 
   fun block(expression: Expression): Expression|None
     ret match(expression)
-      (scope: BlockExpression) => match(splitAll(scope.blockStmts))
-        (parts: List<Statement>) => with scope(blockStmts = parts)
+      (scope: BlockExpression) => match(splitAll(scope.statements))
+        (parts: List<Statement>) => with scope(statements = parts)
         () => None
       () => None
 
   fun branches(statement: Statement): Statement|None
     ret match(statement)
-      (conditional: IfStatement) => match(splitAll(conditional.ifTrue), splitAll(conditional.ifFalse))
+      (conditional: IfStatement) => match(splitAll(conditional.trueBlock), splitAll(conditional.falseBlock))
         (:None, :None) => None
-        (whenTrue, whenFalse) => with conditional(ifTrue = whenTrue ?? conditional.ifTrue,
-            ifFalse = whenFalse ?? conditional.ifFalse)
+        (whenTrue, whenFalse) => with conditional(trueBlock = whenTrue ?? conditional.trueBlock,
+            falseBlock = whenFalse ?? conditional.falseBlock)
       () => None
 
   ret rewriteStatements(splitAll(statements) ?? statements, Rewrite(block, keepSpec, branches))

@@ -41,8 +41,8 @@ fun collectDiagnostics(statements: List<Statement>, r: Resolver, enabledWarnings
 
   fun isMain(statement: Statement): Bool
     ret match(statement)
-      (function: FunctionStatement(fRet = result: BuiltinSpec)) =>
-          result.sbName == "bigint" && contains(function.fName, "::main@") && isEmpty(paramLets(function.fParams))
+      (function: FunctionStatement(returnType = result: BuiltinSpec)) =>
+          result.typeName == "bigint" && contains(function.name, "::main@") && isEmpty(paramLets(function.parameters))
       () => false
 
   fun withMainCount(errs: Set<Diagnostic>): Set<Diagnostic>
@@ -77,13 +77,13 @@ fun collectDiagnostics(statements: List<Statement>, r: Resolver, enabledWarnings
 
 fun _hasUntypedTarget(targets: List<Statement>): Bool
   ret any(targets, (target) => match(target)
-    (binding: LetStatement) => binding.lType is None
+    (binding: LetStatement) => binding.declaredType is None
     () => false)
 
 fun _untypedParamErrors(statements: List<Statement>, r: Resolver): Set<Diagnostic>
   fun untyped(statement: Statement): Bool
     ret match(statement)
-      (function: FunctionStatement) => _hasUntypedTarget(paramLets(function.fParams))
+      (function: FunctionStatement) => _hasUntypedTarget(paramLets(function.parameters))
       () => false
 
   fun errors(errs: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
@@ -96,33 +96,33 @@ fun _untypedParamErrors(statements: List<Statement>, r: Resolver): Set<Diagnosti
 
 # The clue comes from the BODY's hints: the converged body compiles once more.
 fun funUntypedErrors(function: FunctionStatement, bodyScope: Resolver, errs: Set<Diagnostic>): Set<Diagnostic>
-  if !_hasUntypedTarget(paramLets(function.fParams))
+  if !_hasUntypedTarget(paramLets(function.parameters))
     ret errs
-  let hints = hintsOf(compileExprOpt(function.fBody, bodyScope, function.fRet))
+  let hints = hintsOf(compileExprOpt(function.body, bodyScope, function.returnType))
 
   fun untypedError(target: LetStatement): Diagnostic
     let clue = isUnsettled(hints) ? unresolvedClue
-        : hintVerdict(hintsFor(hints, target.lName), bodyScope).vClue ?? "None"
-    ret Diagnostic(target.psLine,
-        $"Parameter '{simpleName(target.lName)}' of '{simpleName(function.fName)}' has no type and could not be inferred — {clue}")
+        : hintVerdict(hintsFor(hints, target.name), bodyScope).vClue ?? "None"
+    ret Diagnostic(target.lineRef,
+        $"Parameter '{simpleName(target.name)}' of '{simpleName(function.name)}' has no type and could not be inferred — {clue}")
 
   fun checked(acc: Set<Diagnostic>, target: Statement): Set<Diagnostic>
     ret match(target)
-      (binding: LetStatement(lType = :None)) => match(target)
+      (binding: LetStatement(declaredType = :None)) => match(target)
         (untyped: LetStatement) => add(acc, untypedError(untyped))
         () => acc
       () => acc
 
-  ret fold(paramLets(function.fParams), errs, checked)
+  ret fold(paramLets(function.parameters), errs, checked)
 
 
 # ── phase 2: [future] on a global let ───────────────────────────────────────
 
 fun _futureGlobalErrors(statements: List<Statement>): Set<Diagnostic>
   ret fold(statements, noErrs(), (errs, statement) => match(statement)
-    (binding: LetStatement) => hasAttr(binding.lAttrs, "future")
+    (binding: LetStatement) => hasAttr(binding.attributes, "future")
         ? add(errs,
-            Diagnostic(binding.psLine,
+            Diagnostic(binding.lineRef,
                 "[future] is not supported on a global let — it initialises at startup; use [lazy]"))
         : errs
     () => errs)
@@ -144,14 +144,14 @@ fun checkExprOpt(x: Expression|None, r: Resolver, expected: TypeSpec|None): Set<
 # says so.
 fun _namedSpecErrors(statements: List<Statement>, r: Resolver): Set<Diagnostic>
   fun message(named: NamedSpec, scope: Resolver): String
-    ret match(head(findHiddenType(scope, named.snName)))
-      (found: Found) => privateMessage(named.snName, namespaceOf(found.fName))
-      () => $"Failed to resolve type '{named.snName}'"
+    ret match(head(findHiddenType(scope, named.name)))
+      (found: Found) => privateMessage(named.name, namespaceOf(found.uniqueName))
+      () => $"Failed to resolve type '{named.name}'"
 
   fun scan(state: Set<Diagnostic>, scope: Resolver,
       spec: TypeSpec): (state: Set<Diagnostic>, replacement: TypeSpec|None)
     ret match(spec)
-      (named: NamedSpec) => (state = add(state, Diagnostic(named.spLine, message(named, scope))), replacement = None)
+      (named: NamedSpec) => (state = add(state, Diagnostic(named.lineRef, message(named, scope))), replacement = None)
       () => (state = state, replacement = None)
 
   ret fold(statements, noErrs(),
@@ -168,18 +168,18 @@ fun printedDiagnostics(errs: Set<Diagnostic>): String
   ret fold(sortBy(errs, errLess), "", (text, err) => $"{text}{errStr(err)}\n")
 
 fun errStr(err: Diagnostic): String
-  ret $"{err.errLine.plFile}[{err.errLine.plLine}:{err.errLine.plCol}] - {err.errWarn ? "warning: " : ""}{err.errMsg}"
+  ret $"{err.errLine.filename}[{err.errLine.line}:{err.errLine.offset}] - {err.errWarn ? "warning: " : ""}{err.errMsg}"
 
 fun errLess(a: Diagnostic, b: Diagnostic): Bool
   fun severity(err: Diagnostic): String
     ret err.errWarn ? "warning" : "error"
 
-  if a.errLine.plFile != b.errLine.plFile
-    ret a.errLine.plFile < b.errLine.plFile
-  if a.errLine.plLine != b.errLine.plLine
-    ret a.errLine.plLine < b.errLine.plLine
-  if a.errLine.plCol != b.errLine.plCol
-    ret a.errLine.plCol < b.errLine.plCol
+  if a.errLine.filename != b.errLine.filename
+    ret a.errLine.filename < b.errLine.filename
+  if a.errLine.line != b.errLine.line
+    ret a.errLine.line < b.errLine.line
+  if a.errLine.offset != b.errLine.offset
+    ret a.errLine.offset < b.errLine.offset
   if a.errMsg != b.errMsg
     ret a.errMsg < b.errMsg
   ret severity(a) < severity(b)

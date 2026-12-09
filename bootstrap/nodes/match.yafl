@@ -33,17 +33,17 @@ fun checkMatch(mt: MatchExpression, r: Resolver, expected: TypeSpec|None): Set<D
   fun guardErrs(a: MatchArm, guard: Expression, scope: Resolver): Set<Diagnostic>
     fun boolErr(): Set<Diagnostic>
       ret match(exprType(guard, scope))
-        (b: BuiltinSpec) if b.sbName == "bool" => noErrs()
-        (o) => oneErr(a.parmLine, "a match guard must be a Bool")
+        (b: BuiltinSpec) if b.typeName == "bool" => noErrs()
+        (o) => oneErr(a.lineRef, "a match guard must be a Bool")
     ret union(checkExpr(guard, scope, None), boolErr())
 
   # The body and guard see every name the pattern binds.
   fun armErrs(a: MatchArm): Set<Diagnostic>
     let scope = armBodyScope(a, r)
-    let guard = match(a.armGuard)
+    let guard = match(a.guard)
       (g: Expression) => guardErrs(a, g, scope)
       () => noErrs()
-    ret union(union(_patternErrors(a.armPattern, r), checkExpr(a.armBody, scope, expected)), guard)
+    ret union(union(_patternErrors(a.pattern, r), checkExpr(a.body, scope, expected)), guard)
 
   fun arms(vt: TypeSpec): Set<Diagnostic>
     let start = isConcrete(vt) ? union(subjectErrs, coverageWarnings(mt, vt, r)) : subjectErrs
@@ -60,12 +60,12 @@ fun checkMatch(mt: MatchExpression, r: Resolver, expected: TypeSpec|None): Set<D
 # the value can make; and its fields must be right (match.py _pattern_errors).
 fun _patternErrors(p: MatchPattern, r: Resolver): Set<Diagnostic>
   fun typeErrors(p: MatchPattern, r: Resolver): Set<Diagnostic>
-    ret match(p.patType, p.patValueType)
+    ret match(p.typeSpec, p.valueType)
       (pt: TypeSpec, vt: TypeSpec) =>
-          !canMatch(pt, vt, r) ? oneErr(p.patLine, "this pattern's type can never match the value here")
-          : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt)) ? oneErr(p.patLine,
+          !canMatch(pt, vt, r) ? oneErr(p.lineRef, "this pattern's type can never match the value here")
+          : !isEnumOrUnion(vt) && triFalse(assignableFrom(r, pt, vt)) ? oneErr(p.lineRef,
               "only a union's type can be tested: this value is not a union, so the pattern's type must accept it all")
-          : indistinguishable(pt, vt, r) ? oneErr(p.patLine,
+          : indistinguishable(pt, vt, r) ? oneErr(p.lineRef,
               "a union holding two foreign classes cannot tell them apart")
           : noErrs()
       () => noErrs()
@@ -100,21 +100,21 @@ fun _patternErrors(p: MatchPattern, r: Resolver): Set<Diagnostic>
   # Two numeric literal bounds must be of one width, and not empty. Everything
   # else about them is the comparison's own check (MatchRange.bound_errors).
   fun rangeBoundErrs(rg: MatchRange): Set<Diagnostic>
-    ret match(rg.rangeLo)
-      (lo: IntegerExpression) => match(rg.rangeHi)
+    ret match(rg.low)
+      (lo: IntegerExpression) => match(rg.high)
         (hi: IntegerExpression) =>
-            lo.precision != hi.precision ? oneErr(rg.pvrLine, "range bounds must be the same integer type")
-            : lo.value > hi.value ? oneErr(rg.pvrLine, emptyRange(String(lo.value), String(hi.value)))
+            lo.precision != hi.precision ? oneErr(rg.lineRef, "range bounds must be the same integer type")
+            : lo.value > hi.value ? oneErr(rg.lineRef, emptyRange(String(lo.value), String(hi.value)))
             : noErrs()
         (o: Expression) => noErrs()
-      (lo: FloatExpression) => match(rg.rangeHi)
+      (lo: FloatExpression) => match(rg.high)
         # Precision 0 is the unsuffixed literal — it narrows to context.
         (hi: FloatExpression) =>
-            lo.fPrecision != 0 && hi.fPrecision != 0 && lo.fPrecision != hi.fPrecision ? oneErr(rg.pvrLine,
+            lo.precision != 0 && hi.precision != 0 && lo.precision != hi.precision ? oneErr(rg.lineRef,
                 "range bounds must be the same float type")
-            : floatOf(lo.floatText) > floatOf(hi.floatText) ? oneErr(rg.pvrLine,
-                emptyRange(Bootstrap::Ir::TypeDecl::floatRepr(floatOf(lo.floatText)),
-                    Bootstrap::Ir::TypeDecl::floatRepr(floatOf(hi.floatText))))
+            : floatOf(lo.value) > floatOf(hi.value) ? oneErr(rg.lineRef,
+                emptyRange(Bootstrap::Ir::TypeDecl::floatRepr(floatOf(lo.value)),
+                    Bootstrap::Ir::TypeDecl::floatRepr(floatOf(hi.value))))
             : noErrs()
         (o: Expression) => noErrs()
       (o: Expression) => noErrs()
@@ -122,42 +122,42 @@ fun _patternErrors(p: MatchPattern, r: Resolver): Set<Diagnostic>
   # The comparison is checked as the expression it is; a range of two numeric
   # literals is also checked for its bounds.
   fun valueErrors(p: MatchPattern, r: Resolver): Set<Diagnostic>
-    let bounds = fold(p.patValues, noErrs(), (acc, v) => match(v)
+    let bounds = fold(p.values, noErrs(), (acc, v) => match(v)
       (rg: MatchRange) => union(acc, rangeBoundErrs(rg))
       (o: MatchValue) => acc)
-    ret match(p.patTest)
+    ret match(p.test)
       (test: Expression) => union(bounds, checkExpr(test, ownBinding(p, r), None))
       () => bounds
 
   # A pattern with fields needs one type with fields; each entry names a field
   # of it, once; and each field's pattern is checked in turn.
   fun fieldErrors(p: MatchPattern, r: Resolver): Set<Diagnostic>
-    if isEmpty(p.patFields)
+    if isEmpty(p.fields)
       ret noErrs()
     ret match(ownType(p))
-      (cm: CombinationSpec) => oneErr(p.patLine, _needsOneType)
+      (cm: CombinationSpec) => oneErr(p.lineRef, _needsOneType)
       (own: TypeSpec) => fieldsErrors(p, own, r)
-      () => oneErr(p.patLine, _needsOneType)
+      () => oneErr(p.lineRef, _needsOneType)
 
   fun fieldsErrors(p: MatchPattern, own: TypeSpec, r: Resolver): Set<Diagnostic>
     let holder = ownBinding(p, r)
     let hasOrder = fieldOrder(own, r) !is None
-    ret fold(p.patFields, (seen = Set<String>(), errs = noErrs()),
+    ret fold(p.fields, (seen = Set<String>(), errs = noErrs()),
         (st, f) => fieldErrorsStep(st, f, holder, hasOrder)).errs
 
   fun fieldErrorsStep(st: (seen: Set<String>, errs: Set<Diagnostic>), f: MatchField, holder: Resolver, hasOrder: Bool)
-    ret match(f.fieldRead)
+    ret match(f.read)
       (read: DotExpression) => (seen = add(st.seen, read.member),
           errs = union(st.errs,
               union(union(checkExpr(read, holder, None),
-                  contains(st.seen, read.member) ? oneErr(f.pfLine, "this field is already matched in this pattern")
-                      : noErrs()), _patternErrors(f.fieldPattern, holder))))
+                  contains(st.seen, read.member) ? oneErr(f.lineRef, "this field is already matched in this pattern")
+                      : noErrs()), _patternErrors(f.pattern, holder))))
       () => (seen = st.seen,
           errs = add(st.errs,
-              Diagnostic(f.pfLine,
+              Diagnostic(f.lineRef,
                   hasOrder ? "more positional entries than the type has fields" : "this value has no fields to match")))
 
-  ret union(union(checkSpecOpt(p.patType, r), typeErrors(p, r)), union(valueErrors(p, r), fieldErrors(p, r)))
+  ret union(union(checkSpecOpt(p.typeSpec, r), typeErrors(p, r)), union(valueErrors(p, r), fieldErrors(p, r)))
 
 let _needsOneType: String = "a pattern with fields needs one type: write `name: Type(…)`"
 
@@ -287,7 +287,7 @@ fun _emArm(st0: GEmit, resultType: TypeSpec|None, arm: MatchArm, steps: List<Mat
   # the join), then jumps to the join — unless it already ended in a control
   # transfer.
   fun body(st: GEmit): GEmit
-    let generated = genExprTo(arm.armBody, armResolver, resultType) |> (b) => withPrefix(b, prefix)
+    let generated = genExprTo(arm.body, armResolver, resultType) |> (b) => withPrefix(b, prefix)
     let added = _emAdd(st, generated)
     let exited = match(generated.gbResult)
       (value: RParam) => result(added, value)
@@ -299,7 +299,7 @@ fun _emArm(st0: GEmit, resultType: TypeSpec|None, arm: MatchArm, steps: List<Mat
   let bound = match(bindings)
     (b: GBundle) => _emAdd(stepped, withPrefix(b, prefix))
     () => stepped
-  let passed = match(arm.armGuard)
+  let passed = match(arm.guard)
     (guard: Expression) => guarded(bound, guard)
     () => bound
   ret body(passed) |> (done) => _emOp1(done, OpLabel(Dict(), nextLabel))
@@ -318,7 +318,7 @@ fun genMatch(mt: MatchExpression, r: Resolver, expected: TypeSpec|None): GBundle
 
   fun emitArm(em: GEmit, a: MatchArm, k: Int): GEmit
     let ps = match(valueType)
-      (vt: TypeSpec) => _patternSteps(a.armPattern, mustResult(subject), vt, r, $"pat{k}")
+      (vt: TypeSpec) => _patternSteps(a.pattern, mustResult(subject), vt, r, $"pat{k}")
       () => PatSteps(listOf(_neverStep), List()) # unreachable: check() requires the subject's type
     let bindings = match(head(ps.psBinds))
       (b: GBind) => fold(dropOne(ps.psBinds), b.gbdBundle, (acc, gb) => bundleJoin(acc, gb.gbdBundle))
@@ -372,7 +372,7 @@ fun _patternSteps(p: MatchPattern, value: RParam, valueType: TypeSpec, r: Resolv
   # nothing.
   fun bindSubject(boundType: TypeSpec|None, bound: RParam): GBind|None
     ret match(boundType)
-      (bt: TypeSpec) if bindsName(p.patName) => patVar(bt)
+      (bt: TypeSpec) if bindsName(p.name) => patVar(bt)
           |> (v) => GBind(GBundle(listOf(v), arrayOf<Op>(OpMove(Dict(), v, bound, false)), None, List(), List()),
               bindingScopeAt(p, bt, r))
       () => None
@@ -384,7 +384,7 @@ fun _patternSteps(p: MatchPattern, value: RParam, valueType: TypeSpec, r: Resolv
   # joined by a branch — or, on any other value, the value itself, bound as it
   # is.
   fun typeTest(rep: GRepr|None): TypeTest
-    ret match(p.patType, rep)
+    ret match(p.typeSpec, rep)
       (tt: TypeSpec, rp: GRepr) => typeTestOn(reprEntries(rp, value, tt, r), reprBoundType(rp, valueType, tt, r))
       () => TypeTest(List(), bindSubject(ownType(p), value), None)
 
@@ -392,12 +392,12 @@ fun _patternSteps(p: MatchPattern, value: RParam, valueType: TypeSpec, r: Resolv
     ret match(head(entries))
       (only: Entry) if isEmpty(dropOne(entries)) => TypeTest(map(only.enStages, (guards) => TestStep(List(), guards)),
           bindSubject(boundType, only.enValue), None)
-      () => TypeTest(listOf(BranchStep(entries, bindsName(p.patName) ? patVar(boundType) : None)), None,
+      () => TypeTest(listOf(BranchStep(entries, bindsName(p.name) ? patVar(boundType) : None)), None,
           bindingScopeAt(p, boundType, r))
 
   # The pattern's comparison, over its binding; nothing without one.
   fun testSteps(holder: Resolver): List<MatchStep>
-    ret match(p.patTest)
+    ret match(p.test)
       (test: Expression) => listOf(testStep(withPrefix(genExpr(test, holder), $"{prefix}cmp")))
       () => List()
 
@@ -407,22 +407,22 @@ fun _patternSteps(p: MatchPattern, value: RParam, valueType: TypeSpec, r: Resolv
   # Each field read off the pattern's binding, then the field's own pattern
   # matched against the value read.
   fun fieldSteps(acc0: PatSteps, holder: Resolver): PatSteps
-    ret fold(p.patFields, (j = 0, acc = acc0), (st, f) => (j = st.j + 1, acc = fieldStep(st.acc, f, st.j, holder))).acc
+    ret fold(p.fields, (j = 0, acc = acc0), (st, f) => (j = st.j + 1, acc = fieldStep(st.acc, f, st.j, holder))).acc
 
   fun fieldStep(acc: PatSteps, f: MatchField, j: Int, holder: Resolver): PatSteps
-    ret match(f.fieldRead, f.fieldPattern.patValueType)
+    ret match(f.read, f.pattern.valueType)
       (read: Expression, vt: TypeSpec) => fieldStepOn(acc, f, withPrefix(genExpr(read, holder), $"{prefix}f{j}"), vt,
           holder, $"{prefix}f{j}_")
       # unreachable: check() requires every field read
       () => with acc(psSteps = append(acc.psSteps, _neverStep))
 
   fun fieldStepOn(acc: PatSteps, f: MatchField, read: GBundle, vt: TypeSpec, holder: Resolver, inner: String): PatSteps
-    let fs = _patternSteps(f.fieldPattern, mustResult(read), vt, holder, inner)
+    let fs = _patternSteps(f.pattern, mustResult(read), vt, holder, inner)
     ret PatSteps(concat(append(acc.psSteps, TestStep(listOf(read), None)), fs.psSteps), concat(acc.psBinds, fs.psBinds))
 
   let typed = typeTest(isEnumOrUnion(valueType) ? classifyRepr(valueType, r) : None)
   let steps = typed.ttSteps
-  if isEmpty(p.patFields) && p.patTest is None
+  if isEmpty(p.fields) && p.test is None
     ret PatSteps(steps, match(typed.ttBind)
       (b: GBind) => listOf(b)
       () => List<GBind>())

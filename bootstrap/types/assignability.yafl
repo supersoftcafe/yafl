@@ -81,13 +81,13 @@ fun [tail] _allMembersAssignable(r: Resolver, left: TypeSpec, members: List<Type
 fun _unwrapOne(sp: TypeSpec): TypeSpec|None
   fun unwrapped(entry: TupleEntrySpec|None): TypeSpec|None
     ret match(entry)
-      (present: TupleEntrySpec) => match(present.seType)
+      (present: TupleEntrySpec) => match(present.type)
         (inner: TypeSpec) => _unwrapOne(inner)
         () => None
       () => None
 
   ret match(sp)
-    (tuple: TupleSpec) => exactly(tuple.stEntries, 1) ? unwrapped(head(tuple.stEntries)) : sp
+    (tuple: TupleSpec) => exactly(tuple.entries, 1) ? unwrapped(head(tuple.entries)) : sp
     () => sp
 
 
@@ -98,17 +98,17 @@ fun assignableFrom(r: Resolver, left: TypeSpec, right: TypeSpec): Tri
   # the class's own compile; while it is absent the hierarchy is not known yet.
   fun cls(expected: ClassSpec): Tri
     fun inherits(supplied: ClassSpec): Tri
-      ret match(soleItem(findType(r, supplied.scName)))
-        (found: Found) => match(parentsOf(found.fStmt))
-          (parents: List<TypeSpec>) => anyNamed(parents, expected.scName)
+      ret match(soleItem(findType(r, supplied.name)))
+        (found: Found) => match(parentsOf(found.statement))
+          (parents: List<TypeSpec>) => anyNamed(parents, expected.name)
           () => None # parents not resolved yet
         () => None
 
-    if !contains(expected.scName, "@")
+    if !contains(expected.name, "@")
       ret None # left not resolved yet
     ret match(right)
       (supplied: ClassSpec) =>
-          expected.scName == supplied.scName ? _argsInvariant(r, expected.scParams, supplied.scParams)
+          expected.name == supplied.name ? _argsInvariant(r, expected.typeParameters, supplied.typeParameters)
           : inherits(supplied)
       () => false
 
@@ -116,16 +116,16 @@ fun assignableFrom(r: Resolver, left: TypeSpec, right: TypeSpec): Tri
   # path a prefix of the right's.
   fun enumeration(expected: EnumSpec): Tri
     ret match(right)
-      (supplied: EnumSpec) => !contains(expected.seRoot, "@") || !contains(supplied.seRoot, "@") ? None
-          : supplied.seRoot != expected.seRoot ? false
+      (supplied: EnumSpec) => !contains(expected.rootName, "@") || !contains(supplied.rootName, "@") ? None
+          : supplied.rootName != expected.rootName ? false
           : !descendsFrom(supplied, expected) ? false
-          : _argsInvariant(r, expected.seParams, supplied.seParams)
+          : _argsInvariant(r, expected.typeParameters, supplied.typeParameters)
       () => false
 
   fun array(expected: ArrayFieldSpec): Tri
     ret match(right)
       (supplied: ArrayFieldSpec) =>
-          expected.safLenField != supplied.safLenField ? false : assignableFrom(r, expected.safElem, supplied.safElem)
+          expected.lengthField != supplied.lengthField ? false : assignableFrom(r, expected.element, supplied.element)
       () => false
 
   # Return types must be EQUIVALENT (assignable both ways): callables do not
@@ -145,8 +145,8 @@ fun assignableFrom(r: Resolver, left: TypeSpec, right: TypeSpec): Tri
 
     ret match(right)
       (:NamedSpec) => None # not resolved yet
-      (supplied: CallableSpec) => verdict(equivalent(expected.scResult, supplied.scResult),
-          assignableFrom(r, supplied.scParams2, expected.scParams2))
+      (supplied: CallableSpec) => verdict(equivalent(expected.result, supplied.result),
+          assignableFrom(r, supplied.parameters, expected.parameters))
       () => false
 
   # A left that names a type resolves its own name and delegates to the
@@ -162,7 +162,7 @@ fun assignableFrom(r: Resolver, left: TypeSpec, right: TypeSpec): Tri
     ret None
   ret match(left)
     (expected: BuiltinSpec) => match(right)
-      (supplied: BuiltinSpec) => expected.sbName == supplied.sbName
+      (supplied: BuiltinSpec) => expected.typeName == supplied.typeName
       () => false
     (expected: ClassSpec) => cls(expected)
     (expected: EnumSpec) => enumeration(expected)
@@ -175,7 +175,7 @@ fun assignableFrom(r: Resolver, left: TypeSpec, right: TypeSpec): Tri
     # right after substitution. Undecided, never a blanket false, which would
     # filter a valid generic candidate out of overload resolution.
     (expected: GenericPlaceholderSpec) => match(right)
-      (supplied: GenericPlaceholderSpec) => expected.sgName == supplied.sgName || None
+      (supplied: GenericPlaceholderSpec) => expected.name == supplied.name || None
       () => None
     (expected: NamedSpec) => named(expected)
 
@@ -225,21 +225,21 @@ fun _specUnresolved(sp: TypeSpec): Bool
     ret any(specs, _specUnresolved)
 
   fun entryUnresolved(entry: TupleEntrySpec): Bool
-    ret match(entry.seType)
+    ret match(entry.type)
       (ty: TypeSpec) => _specUnresolved(ty)
       () => false
 
   ret match(sp)
     (:GenericPlaceholderSpec|NamedSpec) => true
-    (cls: ClassSpec) => anyOf(cls.scParams)
-    (enumeration: EnumSpec) => anyOf(enumeration.seParams)
-    (combination: CombinationSpec) => anyOf(combination.scTypes)
-    (tuple: TupleSpec) => any(tuple.stEntries, entryUnresolved)
+    (cls: ClassSpec) => anyOf(cls.typeParameters)
+    (enumeration: EnumSpec) => anyOf(enumeration.typeParameters)
+    (combination: CombinationSpec) => anyOf(combination.types)
+    (tuple: TupleSpec) => any(tuple.entries, entryUnresolved)
     () => false
 
 fun parentsOf(statement: Statement): List<TypeSpec>|None
   ret match(statement)
-    (cls: ClassStatement) => cls.cAllParents
+    (cls: ClassStatement) => cls.allParents
     () => None
 
 fun anyNamed(specs: List<TypeSpec>, name: String): Bool
@@ -247,8 +247,8 @@ fun anyNamed(specs: List<TypeSpec>, name: String): Bool
 
 fun specName(sp: TypeSpec): String
   ret match(sp)
-    (cls: ClassSpec) => cls.scName
-    (named: NamedSpec) => named.snName
+    (cls: ClassSpec) => cls.name
+    (named: NamedSpec) => named.name
     () => ""
 
 
@@ -265,30 +265,30 @@ class [final] _Tally(structural: Bool, anyUndecided: Bool, allFalse: Bool, count
 fun _tupleFrom(r: Resolver, left: TupleSpec, right: TypeSpec): Tri
   fun compared(supplied: TupleSpec, binding: List<Int>): Tri
     fun tally(acc: _Tally, pair: (entry: TupleEntrySpec, slot: Int)): _Tally
-      let result = assignableEq(r, pair.entry.seType, entryAt(supplied.stEntries, pair.slot))
+      let result = assignableEq(r, pair.entry.type, entryAt(supplied.entries, pair.slot))
       let isFalse = triFalse(result)
-      let structural = isFalse && !(pair.entry.seType is GenericPlaceholderSpec)
+      let structural = isFalse && !(pair.entry.type is GenericPlaceholderSpec)
       ret _Tally(acc.structural || structural, acc.anyUndecided || !triTrue(result) && !structural,
           acc.allFalse && isFalse, acc.count + 1)
 
     # A binding below 0 is a field filled by its default.
-    let pairs = zipFold(left.stEntries, binding, List<(entry: TupleEntrySpec, slot: Int)>(),
+    let pairs = zipFold(left.entries, binding, List<(entry: TupleEntrySpec, slot: Int)>(),
         (acc, entry, slot) => slot < 0 ? acc : append(acc, (entry = entry, slot = slot)))
     let total = fold(pairs, _Tally(false, false, true, 0), tally)
     ret total.structural ? false : total.count > 0 && total.allFalse ? false : total.anyUndecided ? None : true
 
   ret match(right)
-    (supplied: TupleSpec) => match(bindTupleEntries(left.stEntries, entryNames(supplied.stEntries)))
+    (supplied: TupleSpec) => match(bindTupleEntries(left.entries, entryNames(supplied.entries)))
       (binding: List<Int>) => compared(supplied, binding)
       () => false # does not bind at all
     () => false
 
 fun entryNames(entries: List<TupleEntrySpec>): List<String>
-  ret map(entries, (entry) => entry.seName)
+  ret map(entries, (entry) => entry.name)
 
 fun entryAt(entries: List<TupleEntrySpec>, index: Int): TypeSpec|None
   ret match(head(drop(entries, index)))
-    (entry: TupleEntrySpec) => entry.seType
+    (entry: TupleEntrySpec) => entry.type
     () => None
 
 
@@ -296,7 +296,7 @@ fun entryAt(entries: List<TupleEntrySpec>, index: Int): TypeSpec|None
 
 # Every member of the right must be assignable to SOME member of the left.
 fun _unionFrom(r: Resolver, left: CombinationSpec, right: TypeSpec): Tri
-  ret _everyFits(r, unionMembers(right), left.scTypes, true)
+  ret _everyFits(r, unionMembers(right), left.types, true)
 
 fun [tail] _everyFits(r: Resolver, rights: List<TypeSpec>, lefts: List<TypeSpec>, allTrue: Bool): Tri
   ret match(head(rights))
@@ -316,7 +316,7 @@ fun [tail] _fitsAny(r: Resolver, lefts: List<TypeSpec>, right: TypeSpec, allFals
 
 fun isNever(sp: TypeSpec): Bool
   ret match(sp)
-    (enumeration: EnumSpec) => isEmpty(enumeration.seValidLeaves)
+    (enumeration: EnumSpec) => isEmpty(enumeration.validLeafNames)
     () => false
 
 fun isTuple(sp: TypeSpec): Bool
@@ -327,5 +327,5 @@ fun isUnion(sp: TypeSpec): Bool
 
 fun unionMembers(sp: TypeSpec): List<TypeSpec>
   ret match(sp)
-    (combination: CombinationSpec) => combination.scTypes
+    (combination: CombinationSpec) => combination.types
     () => listOf(sp)

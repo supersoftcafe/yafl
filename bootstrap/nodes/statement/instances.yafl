@@ -19,32 +19,32 @@ import Bootstrap::Types::CompileTypes
 # generic scope; member bodies under a transient copy of the owner's clause
 # (stored statements keep none: a member is a vtable slot).
 fun compileTraitInstance(declared: TraitInstanceStatement, outer: Resolver): StmtOut
-  let r = genScope(declared.tiGens, declared.tiWheres, outer)
-  let pattern = compileSpecOpt(declared.tiPattern, r)
-  let wheres = compileParams(declared.tiWheres, r)
-  let members = compileStmts(withOwnerWheres(declared.tiMembers, declared.tiWheres), r, None, List(), List())
-  ret StmtOut(with declared(tiPattern = specOf(pattern) ?? declared.tiPattern, tiWheres = wheres.psSpecs,
-      tiMembers = stripOwnerWheres(members.slStmts, declared.tiWheres)),
+  let r = genScope(declared.typeParameters, declared.traitParameters, outer)
+  let pattern = compileSpecOpt(declared.pattern, r)
+  let wheres = compileParams(declared.traitParameters, r)
+  let members = compileStmts(withOwnerWheres(declared.statements, declared.traitParameters), r, None, List(), List())
+  ret StmtOut(with declared(pattern = specOf(pattern) ?? declared.pattern, traitParameters = wheres.psSpecs,
+      statements = stripOwnerWheres(members.slStmts, declared.traitParameters)),
       globalsOfSpec(pattern)
           |> (globals) => concat(globals, wheres.psGlobals)
           |> (globals) => concat(globals, members.slGlobals), noHints())
 
 fun checkTraitInstance(declared: TraitInstanceStatement, outer: Resolver): Set<Diagnostic>
-  let r = genScope(declared.tiGens, declared.tiWheres, outer)
+  let r = genScope(declared.typeParameters, declared.traitParameters, outer)
 
   fun patternErrors(): Set<Diagnostic>
-    ret match(declared.tiPattern)
-      (cls: ClassSpec) => match(soleItem(findType(r, cls.scName)))
-        (:Found(fStmt = found: ClassStatement)) =>
-            found.cIsInterface ? noErrs() : oneErr(declared.psLine, "an instance implements an interface, not a class")
+    ret match(declared.pattern)
+      (cls: ClassSpec) => match(soleItem(findType(r, cls.name)))
+        (:Found(statement = found: ClassStatement)) =>
+            found.isInterface ? noErrs() : oneErr(declared.lineRef, "an instance implements an interface, not a class")
         () => noErrs()
       () => noErrs()
 
-  ret checkSpecOpt(declared.tiPattern, r)
-      |> (errs) => checkSpecs(declared.tiWheres, r, errs)
-      |> (errs) => branchChecks(withOwnerWheres(declared.tiMembers, declared.tiWheres), r, None, errs)
+  ret checkSpecOpt(declared.pattern, r)
+      |> (errs) => checkSpecs(declared.traitParameters, r, errs)
+      |> (errs) => branchChecks(withOwnerWheres(declared.statements, declared.traitParameters), r, None, errs)
       |> (errs) => union(errs, patternErrors())
-      |> (errs) => union(errs, attrErrs(declared.tiAttrs, _isKnownAttribute, declared.psLine, "an instance"))
+      |> (errs) => union(errs, attrErrs(declared.attributes, _isKnownAttribute, declared.lineRef, "an instance"))
 
 fun _isKnownAttribute(name: String): Bool
   ret name == "ambient" || name == "trait"

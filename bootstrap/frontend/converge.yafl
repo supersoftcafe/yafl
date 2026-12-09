@@ -102,7 +102,7 @@ fun _flipErrs(before: List<Statement>, after: List<Statement>, otherwise: String
   # The line of the first statement that differs, walking the two in step.
   fun moved(): LineRef
     ret zipFold<Statement, Statement, LineRef|None>(before, after, None,
-        (found, a, b) => found ?? (eqStmt(a, b) ? None : a.psLine))
+        (found, a, b) => found ?? (eqStmt(a, b) ? None : a.lineRef))
         ?? syntheticLine("none", 0, 0)
 
   let found = _flipStmts(before, after, noErrs())
@@ -115,8 +115,8 @@ fun _flipStmt(a: Statement, b: Statement, errs: Set<Diagnostic>): Set<Diagnostic
   ret eqStmt(a, b) ? errs
       : match(a, b)
         (old: FunctionStatement, new: FunctionStatement) => _flipFun(old, new, errs)
-        (old: ClassStatement, new: ClassStatement) => _flipStmts(old.cMembers, new.cMembers, errs)
-        (old: TraitInstanceStatement, new: TraitInstanceStatement) => _flipStmts(old.tiMembers, new.tiMembers, errs)
+        (old: ClassStatement, new: ClassStatement) => _flipStmts(old.statements, new.statements, errs)
+        (old: TraitInstanceStatement, new: TraitInstanceStatement) => _flipStmts(old.statements, new.statements, errs)
         () => errs
 
 fun _flipFun(a: FunctionStatement, b: FunctionStatement, errs: Set<Diagnostic>): Set<Diagnostic>
@@ -125,7 +125,7 @@ fun _flipFun(a: FunctionStatement, b: FunctionStatement, errs: Set<Diagnostic>):
     # usually flips: `typeStr` names both by the root, so name the level.
     fun view(sp: TypeSpec): String
       ret match(sp)
-        (enumeration: EnumSpec) => match(head(takeLastOne(enumeration.sePath)))
+        (enumeration: EnumSpec) => match(head(takeLastOne(enumeration.path)))
           (level: String) => specName(level, List())
           () => typeStr(sp)
         () => typeStr(sp)
@@ -143,19 +143,19 @@ fun _flipFun(a: FunctionStatement, b: FunctionStatement, errs: Set<Diagnostic>):
 
   fun parameter(acc: Set<Diagnostic>, old: Statement, new: Statement): Set<Diagnostic>
     ret match(old, new)
-      (pa: LetStatement, pb: LetStatement) => pa.lTypeInferred && pb.lTypeInferred
-          ? flipped(acc, pa.psLine, $"Parameter '{simpleName(pa.lName)}' of '{simpleName(a.fName)}'", pa.lType,
-              pb.lType)
+      (pa: LetStatement, pb: LetStatement) => pa.typeInferred && pb.typeInferred
+          ? flipped(acc, pa.lineRef, $"Parameter '{simpleName(pa.name)}' of '{simpleName(a.name)}'", pa.declaredType,
+              pb.declaredType)
           : acc
       () => acc
 
   fun body(function: FunctionStatement): List<Statement>
-    ret match(function.fBody)
-      (block: BlockExpression) => block.blockStmts
+    ret match(function.body)
+      (block: BlockExpression) => block.statements
       () => List()
 
-  let results = a.fRetInferred && b.fRetInferred
-      ? flipped(errs, a.psLine, $"Return type of '{simpleName(a.fName)}'", a.fRet, b.fRet)
+  let results = a.returnInferred && b.returnInferred
+      ? flipped(errs, a.lineRef, $"Return type of '{simpleName(a.name)}'", a.returnType, b.returnType)
       : errs
-  let params = zipFold(flattenParams(a.fParams), flattenParams(b.fParams), results, parameter)
+  let params = zipFold(flattenParams(a.parameters), flattenParams(b.parameters), results, parameter)
   ret _flipStmts(body(a), body(b), params)

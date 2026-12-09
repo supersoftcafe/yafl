@@ -39,32 +39,32 @@ fun checkDot(dot: DotExpression, r: Resolver, expected: TypeSpec|None): Set<Diag
   fun privacy(owner: String): Set<Diagnostic>
     let ownerNs = namespaceOf(owner)
     ret canSee(viewerNamespace(r), ownerNs, dot.member) ? noErrs()
-        : oneErr(dot.peLine, privateMessage(dot.member, ownerNs))
+        : oneErr(dot.lineRef, privateMessage(dot.member, ownerNs))
 
   fun classMember(cls: ClassSpec): Set<Diagnostic>
     fun among(datas: List<Found>): Set<Diagnostic>
       if isEmpty(datas)
-        ret oneErr(dot.peLine, $"Could not find a field named {dot.member}")
+        ret oneErr(dot.lineRef, $"Could not find a field named {dot.member}")
       let narrowed = narrowedByCall(datas, expected, r)
       if isEmpty(narrowed)
-        ret noMatchErrs(dot.peLine, dot.member, expected, datas)
+        ret noMatchErrs(dot.lineRef, dot.member, expected, datas)
       if isMoreThanOne(narrowed)
-        ret shapeKnown(expected) ? oneErr(dot.peLine, $"Ambiguous reference to field named {dot.member}") : noErrs()
-      ret privacy(cls.scName)
+        ret shapeKnown(expected) ? oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}") : noErrs()
+      ret privacy(cls.name)
 
-    ret match(soleItem(findType(r, cls.scName)))
-      (:Found(fStmt = declared: ClassStatement)) => among(classFindData(declared, r, dot.member))
+    ret match(soleItem(findType(r, cls.name)))
+      (:Found(statement = declared: ClassStatement)) => among(classFindData(declared, r, dot.member))
       () => noErrs()
 
   fun enumField(enumeration: EnumSpec): Set<Diagnostic>
     ret match(enumMember(r, enumeration, dot.member))
-      (:NfHit) => privacy(enumeration.seRoot)
-      (:NfAmbiguous) => oneErr(dot.peLine, $"Ambiguous reference to field named {dot.member}")
-      (:NfMiss) => oneErr(dot.peLine, $"Could not find field {dot.member}")
+      (:NfHit) => privacy(enumeration.rootName)
+      (:NfAmbiguous) => oneErr(dot.lineRef, $"Ambiguous reference to field named {dot.member}")
+      (:NfMiss) => oneErr(dot.lineRef, $"Could not find field {dot.member}")
 
   ret match(exprType(dot.base, r))
     (tuple: TupleSpec) =>
-        dotTupleEntry(dot, tuple.stEntries) is Int ? noErrs() : oneErr(dot.peLine, $"Could not find field {dot.member}")
+        dotTupleEntry(dot, tuple.entries) is Int ? noErrs() : oneErr(dot.lineRef, $"Could not find field {dot.member}")
     (cls: ClassSpec) => classMember(cls)
     (enumeration: EnumSpec) => enumField(enumeration)
     () => noErrs()
@@ -83,23 +83,23 @@ fun _typeStrOf(sp: TypeSpec): String
     ret fold(specs, "", (text, each) => text == "" ? _typeStrOf(each) : $"{text} | {_typeStrOf(each)}")
 
   fun entries(units: List<TupleEntrySpec>): String
-    ret fold(units, "", (text, unit) => text == "" ? typeStr(unit.seType) : $"{text}, {typeStr(unit.seType)}")
+    ret fold(units, "", (text, unit) => text == "" ? typeStr(unit.type) : $"{text}, {typeStr(unit.type)}")
 
   # Without the root name an enum rendered as the literal "EnumSpec", the
   # internal class name these strings exist to avoid. A level is named as
   # itself: `Pay1`, never its root `Payload`; they are different types.
   fun level(enumeration: EnumSpec): String
-    ret head(takeLastOne(enumeration.sePath)) ?? enumeration.seRoot
+    ret head(takeLastOne(enumeration.path)) ?? enumeration.rootName
 
   ret match(sp)
-    (builtin: BuiltinSpec) => _builtinStr(builtin.sbName)
-    (named: NamedSpec) => specName(named.snName, named.snParams)
-    (tuple: TupleSpec) => $"({entries(tuple.stEntries)})"
-    (combination: CombinationSpec) => members(combination.scTypes)
-    (function: CallableSpec) => $"{typeStr(function.scParams2)}: {typeStr(function.scResult)}"
-    (cls: ClassSpec) => specName(cls.scName, cls.scParams)
-    (generic: GenericPlaceholderSpec) => bareOfUnique(generic.sgName)
-    (enumeration: EnumSpec) => specName(level(enumeration), enumeration.seParams)
+    (builtin: BuiltinSpec) => _builtinStr(builtin.typeName)
+    (named: NamedSpec) => specName(named.name, named.typeParameters)
+    (tuple: TupleSpec) => $"({entries(tuple.entries)})"
+    (combination: CombinationSpec) => members(combination.types)
+    (function: CallableSpec) => $"{typeStr(function.parameters)}: {typeStr(function.result)}"
+    (cls: ClassSpec) => specName(cls.name, cls.typeParameters)
+    (generic: GenericPlaceholderSpec) => bareOfUnique(generic.name)
+    (enumeration: EnumSpec) => specName(level(enumeration), enumeration.typeParameters)
     (:ArrayFieldSpec) => "ArrayFieldSpec"
     (:LazyStubSpec) => "LazyStubSpec"
 
@@ -160,7 +160,7 @@ let referencedNamesWalk: Walk<List<String>> = Walk<List<String>>((names, _resolv
 
 fun _withReference(names: List<String>, x: Expression): List<String>
   ret match(x)
-    (name: NamedExpression) => prepend(name.refName, names)
+    (name: NamedExpression) => prepend(name.name, names)
     () => names
 
 # Every reference inside a statement to one of `names` (name_references): the
@@ -175,7 +175,7 @@ fun _referencesWalk(names: Set<String>): Walk<List<NamedExpression>>
   fun found(state: List<NamedExpression>, _resolver: Resolver,
       expression: Expression): (state: List<NamedExpression>, replacement: Expression|None)
     ret match(expression)
-      (name: NamedExpression) if contains(names, name.refName) => (state = prepend(name, state), replacement = None)
+      (name: NamedExpression) if contains(names, name.name) => (state = prepend(name, state), replacement = None)
       () => (state = state, replacement = None)
   ret Walk<List<NamedExpression>>(found, unchangedStatement<List<NamedExpression>>,
       unchangedSpec<List<NamedExpression>>)
@@ -201,18 +201,18 @@ fun namesAlwaysRead(statement: Statement): Set<String>
 fun _withoutParts(statement: Statement, conditional: Bool): Statement
   fun expression(x: Expression): Expression|None
     ret match(x)
-      (closure: LambdaExpression) => NothingExpression(closure.peLine)
-      (choice: TernaryExpression) if conditional => with choice(trueResult = NothingExpression(choice.peLine),
-          falseResult = NothingExpression(choice.peLine))
-      (coalesce: CoalesceExpression) if conditional => with coalesce(qqFallback = NothingExpression(coalesce.peLine))
+      (closure: LambdaExpression) => NothingExpression(closure.lineRef)
+      (choice: TernaryExpression) if conditional => with choice(trueResult = NothingExpression(choice.lineRef),
+          falseResult = NothingExpression(choice.lineRef))
+      (coalesce: CoalesceExpression) if conditional => with coalesce(fallback = NothingExpression(coalesce.lineRef))
       (matched: MatchExpression) if conditional => with matched(arms = List<MatchArm>())
       () => None
 
   fun branches(st: Statement): Statement|None
     ret match(st)
-      (nested: FunctionStatement) => with nested(fBody = NothingExpression(nested.psLine))
-      (conditionally: IfStatement) if conditional => with conditionally(ifTrue = List<Statement>(),
-          ifFalse = List<Statement>())
+      (nested: FunctionStatement) => with nested(body = NothingExpression(nested.lineRef))
+      (conditionally: IfStatement) if conditional => with conditionally(trueBlock = List<Statement>(),
+          falseBlock = List<Statement>())
       () => None
 
   ret rewriteStatement(statement, Rewrite(expression, keepSpec, branches))

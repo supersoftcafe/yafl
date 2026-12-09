@@ -33,16 +33,17 @@ import Bootstrap::Types::Algebra
 fun destructureType(destructure: DestructureStatement): TupleSpec
   fun entry(entries: List<TupleEntrySpec>, target: Statement): List<TupleEntrySpec>
     ret match(target)
-      (binding: LetStatement) => append(entries, TupleEntrySpec(binding.lName, binding.lType, binding.lDefault))
+      (binding: LetStatement) => append(entries,
+          TupleEntrySpec(binding.name, binding.declaredType, binding.defaultValue))
       (inner: DestructureStatement) => append(entries,
-          TupleEntrySpec(inner.dName, destructureType(inner), inner.dDefault))
+          TupleEntrySpec(inner.name, destructureType(inner), inner.defaultValue))
       () => entries
 
-  ret TupleSpec(destructure.psLine, fold(destructure.dTargets, List<TupleEntrySpec>(), entry))
+  ret TupleSpec(destructure.lineRef, fold(destructure.targets, List<TupleEntrySpec>(), entry))
 
 # A function is a callable over its parameter tuple.
 fun funType(function: FunctionStatement): TypeSpec
-  ret CallableSpec(function.psLine, paramsTuple(function.fParams), function.fRet)
+  ret CallableSpec(function.lineRef, paramsTuple(function.parameters), function.returnType)
 
 # The parameter tuple of a fun or class param list. A class's parameters are
 # its STRUCTURAL type, which is what a [final] class member of a union is
@@ -50,13 +51,13 @@ fun funType(function: FunctionStatement): TypeSpec
 fun paramsTuple(params: Statement): TypeSpec
   ret match(params)
     (destructure: DestructureStatement) => destructureType(destructure)
-    () => TupleSpec(params.psLine, List())
+    () => TupleSpec(params.lineRef, List())
 
 # The type a statement DECLARES, if it declares one.
 fun stmtType(statement: Statement): TypeSpec|None
   ret match(statement)
     (function: FunctionStatement) => funType(function)
-    (binding: LetStatement) => binding.lType
+    (binding: LetStatement) => binding.declaredType
     (destructure: DestructureStatement) => destructureType(destructure)
     () => None
 
@@ -88,7 +89,7 @@ fun floatBuiltin(precision: Int): String
 # type_spec, then each extra position's name at its declared type. An else arm
 # binds nothing here; only compile, which knows the subject type, can bind it.
 fun typeOfMatch(matched: MatchExpression, r: Resolver): TypeSpec|None
-  ret branchType(map(matched.arms, (arm) => exprType(arm.armBody, armBodyScope(arm, r))), r)
+  ret branchType(map(matched.arms, (arm) => exprType(arm.body, armBodyScope(arm, r))), r)
 
 fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
   ret listOf<TypeSpec|None>(a, b)
@@ -102,7 +103,7 @@ fun twoTypes(a: TypeSpec|None, b: TypeSpec|None): List<TypeSpec|None>
 fun callResultType(call: CallExpression, result: TypeSpec|None, r: Resolver): TypeSpec|None
   fun freeHole(sp: TypeSpec): Bool
     ret match(sp)
-      (generic: GenericPlaceholderSpec) => !resolvesInScope(generic.sgName, r)
+      (generic: GenericPlaceholderSpec) => !resolvesInScope(generic.name, r)
       () => false
 
   fun holeMember(sp: TypeSpec): Bool
@@ -121,17 +122,17 @@ fun callResultType(call: CallExpression, result: TypeSpec|None, r: Resolver): Ty
 
 fun memberType(baseType: TypeSpec, name: String, r: Resolver): TypeSpec|None
   fun entry(entries: List<TupleEntrySpec>): TypeSpec|None
-    ret match(firstWhere(entries, (candidate) => candidate.seName == name))
-      (found: TupleEntrySpec) => found.seType
+    ret match(firstWhere(entries, (candidate) => candidate.name == name))
+      (found: TupleEntrySpec) => found.type
       () => None
 
   # The member's declared type comes from the class's find_data (constructor
   # params AND body statements, then implemented interfaces) with the class's
   # type params substituted through the receiver's instantiation.
   fun classMember(cls: ClassSpec): TypeSpec|None
-    ret match(soleItem(findType(r, cls.scName)))
-      (:Found(fStmt = declared: ClassStatement)) => match(soleOf(Bag(classFindData(declared, r, name))))
-        (found: Found) => substituteClassTypeParams(r, cls, declared, stmtType(found.fStmt))
+    ret match(soleItem(findType(r, cls.name)))
+      (:Found(statement = declared: ClassStatement)) => match(soleOf(Bag(classFindData(declared, r, name))))
+        (found: Found) => substituteClassTypeParams(r, cls, declared, stmtType(found.statement))
         () => None
       () => None
 
@@ -140,18 +141,18 @@ fun memberType(baseType: TypeSpec, name: String, r: Resolver): TypeSpec|None
   # type is mapped through the receiver's type arguments when the enum is a
   # concrete generic instantiation.
   fun enumField(enumeration: EnumSpec): TypeSpec|None
-    let declared = match(firstWhere(enumMembers(r, enumeration), (field) => field.sfName == name))
-      (field: EnumFieldSpec) => field.sfType
+    let declared = match(firstWhere(enumMembers(r, enumeration), (field) => field.name == name))
+      (field: EnumFieldSpec) => field.type
       () => None
     ret substituteEnumTypeParams(r, enumeration, declared)
 
   ret match(baseType)
-    (tuple: TupleSpec) => entry(tuple.stEntries)
+    (tuple: TupleSpec) => entry(tuple.entries)
     (cls: ClassSpec) => classMember(cls)
     (enumeration: EnumSpec) => enumField(enumeration)
     () => None
 
 fun arrayElemOf(statement: Statement): TypeSpec|None
   ret match(statement)
-    (:LetStatement(lType = field: ArrayFieldSpec)) => field.safElem
+    (:LetStatement(declaredType = field: ArrayFieldSpec)) => field.element
     () => None

@@ -51,7 +51,7 @@ fun libraryNamespaceErrors(library: String, namespaces: Set<String>, statements:
   ret _firstPerNamespace(statements)
       |> (firsts) => fold(firsts, Set<Diagnostic>(),
           (acc, f) => contains(namespaces, f.fnNs) ? acc
-              : add(acc, Diagnostic(f.fnStmt.psLine, $"'{f.fnNs}' is not a namespace of library '{library}'")))
+              : add(acc, Diagnostic(f.fnStmt.lineRef, $"'{f.fnNs}' is not a namespace of library '{library}'")))
 
 # The program's statements in a namespace a library lists (`listed`:
 # namespace -> library name): one error per namespace, at its first.
@@ -61,7 +61,7 @@ fun programNamespaceErrors(listed: Dict<String, String>, statements: List<Statem
 
 fun _listedError(acc: Set<Diagnostic>, f: FirstInNs, library: String|None): Set<Diagnostic>
   ret match(library)
-    (lib: String) => add(acc, Diagnostic(f.fnStmt.psLine, $"namespace '{f.fnNs}' belongs to library '{lib}'"))
+    (lib: String) => add(acc, Diagnostic(f.fnStmt.lineRef, $"namespace '{f.fnNs}' belongs to library '{lib}'"))
     () => acc
 
 class [final] FirstInNs(fnNs: String, fnStmt: Statement)
@@ -86,16 +86,16 @@ fun orphanErrors(owner: Owner, statements: List<Statement>): Set<Diagnostic>
 
 fun _orphanStep(acc: Set<Diagnostic>, owner: Owner, x: Statement): Set<Diagnostic>
   ret match(x)
-    (ti: TraitInstanceStatement) => match(ti.tiPattern)
+    (ti: TraitInstanceStatement) => match(ti.pattern)
       (c: ClassSpec) => _ownedInstance(owner, c) ? acc
           : add(acc,
-              Diagnostic(ti.psLine,
-                  $"orphan instance of '{simpleName(c.scName)}': {_described(owner)} owns neither the interface nor the type it is implemented for"))
+              Diagnostic(ti.lineRef,
+                  $"orphan instance of '{simpleName(c.name)}': {_described(owner)} owns neither the interface nor the type it is implemented for"))
       (o: TypeSpec) => acc
     (o: Statement) => acc
 
 fun _ownedInstance(owner: Owner, pattern: ClassSpec): Bool
-  ret _owns(owner, namespaceOf(pattern.scName)) || _ownedArgument(owner, pattern.scParams)
+  ret _owns(owner, namespaceOf(pattern.name)) || _ownedArgument(owner, pattern.typeParameters)
 
 # The first argument that decides: a bare type parameter is uncovered (anyone's
 # type could fill it), so it refuses; an owned outermost type accepts.
@@ -111,6 +111,6 @@ fun _ownedArgument(owner: Owner, args: List<TypeSpec>): Bool
 # builtin, tuple, union or function type is nobody's to own.
 fun _outermostName(spec: TypeSpec): String|None
   ret match(spec)
-    (c: ClassSpec) => c.scName
-    (e: EnumSpec) => e.seRoot
+    (c: ClassSpec) => c.name
+    (e: EnumSpec) => e.rootName
     (o: TypeSpec) => None

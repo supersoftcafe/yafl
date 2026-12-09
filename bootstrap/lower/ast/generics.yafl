@@ -113,12 +113,12 @@ fun _isConcreteTypeArgs(arguments: List<TypeSpec>): Bool
 # and then `Dict<…>` to land.
 fun _awaitsRedirect(spec: TypeSpec|None): Bool
   ret match(spec)
-    (enumeration: EnumSpec) => !isEmpty(enumeration.seParams)
-    (declared: ClassSpec) => !isEmpty(declared.scParams)
-    (named: NamedSpec) => !isEmpty(named.snParams)
-    (combination: CombinationSpec) => any(combination.scTypes, _awaitsRedirect)
-    (tuple: TupleSpec) => any(tuple.stEntries, (entry) => _awaitsRedirect(entry.seType))
-    (callable: CallableSpec) => _awaitsRedirect(callable.scParams2) || _awaitsRedirect(callable.scResult)
+    (enumeration: EnumSpec) => !isEmpty(enumeration.typeParameters)
+    (declared: ClassSpec) => !isEmpty(declared.typeParameters)
+    (named: NamedSpec) => !isEmpty(named.typeParameters)
+    (combination: CombinationSpec) => any(combination.types, _awaitsRedirect)
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => _awaitsRedirect(entry.type))
+    (callable: CallableSpec) => _awaitsRedirect(callable.parameters) || _awaitsRedirect(callable.result)
     () => false
 
 # Does `spec` hold a placeholder anywhere? isConcrete is no help: a
@@ -127,10 +127,10 @@ fun _awaitsRedirect(spec: TypeSpec|None): Bool
 fun _containsPlaceholder(spec: TypeSpec|None): Bool
   ret match(spec)
     (:GenericPlaceholderSpec) => true
-    (combination: CombinationSpec) => any(combination.scTypes, _containsPlaceholder)
-    (declared: ClassSpec) => any(declared.scParams, _containsPlaceholder)
-    (tuple: TupleSpec) => any(tuple.stEntries, (entry) => _containsPlaceholder(entry.seType))
-    (enumeration: EnumSpec) => any(enumeration.seParams, _containsPlaceholder)
+    (combination: CombinationSpec) => any(combination.types, _containsPlaceholder)
+    (declared: ClassSpec) => any(declared.typeParameters, _containsPlaceholder)
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => _containsPlaceholder(entry.type))
+    (enumeration: EnumSpec) => any(enumeration.typeParameters, _containsPlaceholder)
     () => false
 
 # Is type parameter `name` used anywhere in `spec` NOT inside a union? How
@@ -141,11 +141,12 @@ fun _containsPlaceholder(spec: TypeSpec|None): Bool
 # named this instance and the caller bails.
 fun _appearsOutsideUnion(spec: TypeSpec|None, name: String, inUnion: Bool): Bool
   ret match(spec)
-    (generic: GenericPlaceholderSpec) => generic.sgName == name && !inUnion
-    (combination: CombinationSpec) => any(combination.scTypes, (member) => _appearsOutsideUnion(member, name, true))
-    (declared: ClassSpec) => any(declared.scParams, (argument) => _appearsOutsideUnion(argument, name, inUnion))
-    (tuple: TupleSpec) => any(tuple.stEntries, (entry) => _appearsOutsideUnion(entry.seType, name, inUnion))
-    (enumeration: EnumSpec) => any(enumeration.seParams, (argument) => _appearsOutsideUnion(argument, name, inUnion))
+    (generic: GenericPlaceholderSpec) => generic.name == name && !inUnion
+    (combination: CombinationSpec) => any(combination.types, (member) => _appearsOutsideUnion(member, name, true))
+    (declared: ClassSpec) => any(declared.typeParameters, (argument) => _appearsOutsideUnion(argument, name, inUnion))
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => _appearsOutsideUnion(entry.type, name, inUnion))
+    (enumeration: EnumSpec) => any(enumeration.typeParameters,
+        (argument) => _appearsOutsideUnion(argument, name, inUnion))
     () => false
 
 
@@ -163,17 +164,17 @@ fun _findConcreteInstantiations(statements: List<Statement>): _Found
 
   fun expression(found: _Found, _scope: Resolver, node: Expression): (state: _Found, replacement: Expression|None)
     let next = match(node)
-      (name: NamedExpression) => data(found, name.refName, name.refTypeParams)
-      (created: NewEnumExpression) => data(found, created.rootName, created.neTypeParams)
+      (name: NamedExpression) => data(found, name.name, name.typeParameters)
+      (created: NewEnumExpression) => data(found, created.rootName, created.typeParameters)
       () => found
     ret (state = next, replacement = None)
 
   fun spec(found: _Found, _scope: Resolver, node: TypeSpec): (state: _Found, replacement: TypeSpec|None)
     let next = match(node)
-      (declared: ClassSpec) if !isEmpty(declared.scParams) && _isConcreteTypeArgs(declared.scParams) =>
-          with found(types = _requested(found.types, _Request(declared.scName, declared.scParams)))
-      (enumeration: EnumSpec) => data(found, enumeration.seRoot, enumeration.seParams)
-      (named: NamedSpec) => data(found, named.snName, named.snParams)
+      (declared: ClassSpec) if !isEmpty(declared.typeParameters) && _isConcreteTypeArgs(declared.typeParameters) =>
+          with found(types = _requested(found.types, _Request(declared.name, declared.typeParameters)))
+      (enumeration: EnumSpec) => data(found, enumeration.rootName, enumeration.typeParameters)
+      (named: NamedSpec) => data(found, named.name, named.typeParameters)
       () => found
     ret (state = next, replacement = None)
 
@@ -198,8 +199,8 @@ class [final] _Substitution(exact: Dict<String, TypeSpec>, bare: Dict<String, Ty
 fun _substitution(parameters: List<GenericParameter>, arguments: List<TypeSpec>,
     formals: Dict<String, List<String>>): _Substitution
   fun bound(acc: _Substitution, parameter: GenericParameter, argument: TypeSpec): _Substitution
-    ret with acc(exact = put(acc.exact, parameter.genName, argument),
-        bare = put(acc.bare, simpleName(parameter.genName), argument))
+    ret with acc(exact = put(acc.exact, parameter.name, argument),
+        bare = put(acc.bare, simpleName(parameter.name), argument))
 
   let enumFormals = fold(values(formals), Set<String>(), (names, own) => fold(own, names, add))
   ret zipFold(parameters, arguments, _Substitution(Dict(), Dict(), formals, enumFormals), bound)
@@ -214,7 +215,7 @@ fun _resolveGp(name: String, substitution: _Substitution): TypeSpec|None
 fun _substituteTypeParams(statement: Statement, substitution: _Substitution): Statement
   fun substituted(state: Bool, _scope: Resolver, node: TypeSpec): (state: Bool, replacement: TypeSpec|None)
     ret match(node)
-      (generic: GenericPlaceholderSpec) => (state = state, replacement = _resolveGp(generic.sgName, substitution))
+      (generic: GenericPlaceholderSpec) => (state = state, replacement = _resolveGp(generic.name, substitution))
       (enumeration: EnumSpec) => (state = state, replacement = _substituteEnum(enumeration, substitution))
       () => (state = state, replacement = None)
 
@@ -231,32 +232,32 @@ fun _substituteTypeParams(statement: Statement, substitution: _Substitution): St
 # fields are DERIVED from the instance statement; there is no stored copy).
 fun _substituteEnum(enumeration: EnumSpec, substitution: _Substitution): EnumSpec
   fun formal(arguments: List<TypeSpec>, name: String): List<TypeSpec>
-    ret append(arguments, _resolveGp(name, substitution) ?? GenericPlaceholderSpec(enumeration.spLine, name, false))
+    ret append(arguments, _resolveGp(name, substitution) ?? GenericPlaceholderSpec(enumeration.lineRef, name, false))
 
-  let arguments = map(enumeration.seParams, (argument) => _substituteInField(argument, substitution))
-  ret !isEmpty(arguments) ? with enumeration(seParams = arguments)
-      : match(get(substitution.formals, enumeration.seRoot))
-        (names: List<String>) => with enumeration(seParams = fold(names, List<TypeSpec>(), formal))
+  let arguments = map(enumeration.typeParameters, (argument) => _substituteInField(argument, substitution))
+  ret !isEmpty(arguments) ? with enumeration(typeParameters = arguments)
+      : match(get(substitution.formals, enumeration.rootName))
+        (names: List<String>) => with enumeration(typeParameters = fold(names, List<TypeSpec>(), formal))
         () => enumeration
 
 fun _substituteInField(field: TypeSpec, substitution: _Substitution): TypeSpec
   ret match(field)
-    (generic: GenericPlaceholderSpec) => _resolveGp(generic.sgName, substitution) ?? field
-    (named: NamedSpec) if !isEmpty(named.snParams) => _substituteNamed(named, substitution)
+    (generic: GenericPlaceholderSpec) => _resolveGp(generic.name, substitution) ?? field
+    (named: NamedSpec) if !isEmpty(named.typeParameters) => _substituteNamed(named, substitution)
     (enumeration: EnumSpec) => _substituteEnum(enumeration, substitution)
     () => field
 
 # Only a CHANGED named spec is touched: the inline redirect does not fire on
 # already-concrete arguments this substitution left alone.
 fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
-  let arguments = map(named.snParams, (argument) => _substituteInField(argument, substitution))
-  if eqSpecs(arguments, named.snParams)
+  let arguments = map(named.typeParameters, (argument) => _substituteInField(argument, substitution))
+  if eqSpecs(arguments, named.typeParameters)
     ret named
   # The redirect inlined: the redirect pass does not reach inside an enum
   # spec's fields, so it would leave this named spec unredirected.
   ret _isConcreteTypeArgs(arguments)
-      ? with named(snName = _createUniqueName(named.snName, arguments), snParams = List())
-      : with named(snParams = arguments)
+      ? with named(name = _createUniqueName(named.name, arguments), typeParameters = List())
+      : with named(typeParameters = arguments)
 
 
 # ══ specialisation ══════════════════════════════════════════════════════════
@@ -270,11 +271,11 @@ fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
     ret statement
   let name = _createUniqueName(stmtName(statement), arguments)
   ret match(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)))
-    (function: FunctionStatement) => with function(fName = name, fGens = List())
-    (variable: LetStatement) => with variable(lName = name, lGens = List())
+    (function: FunctionStatement) => with function(name = name, typeParameters = List())
+    (variable: LetStatement) => with variable(name = name, typeParameters = List())
     (declaration: ClassStatement) => _specializedClass(declaration, name, arguments)
-    (enumeration: EnumStatement) => with enumeration(eName = name, eGens = List())
-    (alias: TypeAliasStatement) => with alias(taName = name, taGens = List())
+    (enumeration: EnumStatement) => with enumeration(name = name, typeParameters = List())
+    (alias: TypeAliasStatement) => with alias(name = name, typeParameters = List())
     (other: Statement) => other
 
 # A generic class's concrete methods become top-level C functions named by
@@ -287,37 +288,38 @@ fun _specializedClass(declaration: ClassStatement, name: String, arguments: List
 
   fun renaming(acc: Dict<String, String>, member: Statement): Dict<String, String>
     ret match(member)
-      (method: FunctionStatement(fBody = :Expression)) => put(acc, method.fName, $"{method.fName}@{signature}")
+      (method: FunctionStatement(body = :Expression)) => put(acc, method.name, $"{method.name}@{signature}")
       () => acc
 
-  let renamed = fold(declaration.cMembers, Dict<String, String>(), renaming)
+  let renamed = fold(declaration.statements, Dict<String, String>(), renaming)
 
   fun member(one: Statement): Statement
     ret match(one)
-      (method: FunctionStatement) => match(get(renamed, method.fName))
-        (newName: String) => with method(fName = newName)
+      (method: FunctionStatement) => match(get(renamed, method.name))
+        (newName: String) => with method(name = newName)
         () => one
       () => one
 
   fun slot(one: Slot): Slot
-    ret with one(slotName = get(renamed, one.slotName) ?? one.slotName,
-        slotProvides = fold(one.slotProvides, List<String>(),
+    ret with one(name = get(renamed, one.name) ?? one.name,
+        provides = fold(one.provides, List<String>(),
             (provides, provided) => addNameOnce(provides, get(renamed, provided) ?? provided)))
 
-  let slots = match(declaration.cAllSlots)
+  let slots = match(declaration.allSlots)
     (table: List<Slot>) if !isEmpty(renamed) => map(table, slot)
-    () => declaration.cAllSlots
-  ret with declaration(cName = name, cGens = List(), cMembers = map(declaration.cMembers, member), cAllSlots = slots)
+    () => declaration.allSlots
+  ret with declaration(name = name, typeParameters = List(), statements = map(declaration.statements, member),
+      allSlots = slots)
 
 # Every variant statement's name (all nesting depths) suffixed with the
 # specialisation signature, exactly as _createUniqueName mangles the leaf
 # names inside redirected enum specs.
 fun _renameVariantTree(statement: EnumStatement, arguments: List<TypeSpec>): EnumStatement
-  ret with statement(eVariants = map(statement.eVariants, (variant) => _renamedVariant(variant, arguments)))
+  ret with statement(variants = map(statement.variants, (variant) => _renamedVariant(variant, arguments)))
 
 fun _renamedVariant(variant: Statement, arguments: List<TypeSpec>): Statement
   ret match(variant)
-    (nested: EnumStatement) => _renameVariantTree(with nested(eName = _createUniqueName(nested.eName, arguments)),
+    (nested: EnumStatement) => _renameVariantTree(with nested(name = _createUniqueName(nested.name, arguments)),
         arguments)
     () => variant
 
@@ -349,8 +351,8 @@ fun _kind(statement: Statement): String
 fun _createSpecializedStatements(statements: List<Statement>, found: _Found): List<Statement>
   fun formal(acc: Dict<String, List<String>>, statement: Statement): Dict<String, List<String>>
     ret match(statement)
-      (enumeration: EnumStatement) if !isEmpty(enumeration.eGens) => put(acc, enumeration.eName,
-          map(enumeration.eGens, (parameter) => parameter.genName))
+      (enumeration: EnumStatement) if !isEmpty(enumeration.typeParameters) => put(acc, enumeration.name,
+          map(enumeration.typeParameters, (parameter) => parameter.name))
       () => acc
 
   let formals = fold(statements, Dict<String, List<String>>(), formal)
@@ -414,13 +416,13 @@ fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List
 
   fun expression(state: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     let redirected = match(node)
-      (name: NamedExpression) if requested(found.data, name.refName, name.refTypeParams) =>
-          with name(refName = _createUniqueName(name.refName, name.refTypeParams), refTypeParams = List())
+      (name: NamedExpression) if requested(found.data, name.name, name.typeParameters) =>
+          with name(name = _createUniqueName(name.name, name.typeParameters), typeParameters = List())
       # The specialised enum's variant tree carries mangled names, so the
       # constructor's leaf must match.
-      (created: NewEnumExpression) if requested(found.data, created.rootName, created.neTypeParams) =>
-          with created(rootName = _createUniqueName(created.rootName, created.neTypeParams),
-              leafName = _createUniqueName(created.leafName, created.neTypeParams), neTypeParams = List())
+      (created: NewEnumExpression) if requested(found.data, created.rootName, created.typeParameters) =>
+          with created(rootName = _createUniqueName(created.rootName, created.typeParameters),
+              leafName = _createUniqueName(created.leafName, created.typeParameters), typeParameters = List())
       () => None
     ret (state = state, replacement = redirected)
 
@@ -429,15 +431,15 @@ fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List
       ret map(names, (leaf) => _createUniqueName(leaf, arguments))
 
     let redirected = match(node)
-      (declared: ClassSpec) if requested(found.types, declared.scName, declared.scParams) =>
-          with declared(scName = _createUniqueName(declared.scName, declared.scParams), scParams = List())
-      (enumeration: EnumSpec) if requested(found.data, enumeration.seRoot, enumeration.seParams) =>
-          with enumeration(seRoot = _createUniqueName(enumeration.seRoot, enumeration.seParams),
-              seValidLeaves = leaves(enumeration.seValidLeaves, enumeration.seParams),
-              seAllLeaves = leaves(enumeration.seAllLeaves, enumeration.seParams), seParams = List(),
-              sePath = leaves(enumeration.sePath, enumeration.seParams))
-      (named: NamedSpec) if requested(found.data, named.snName, named.snParams) =>
-          with named(snName = _createUniqueName(named.snName, named.snParams), snParams = List())
+      (declared: ClassSpec) if requested(found.types, declared.name, declared.typeParameters) =>
+          with declared(name = _createUniqueName(declared.name, declared.typeParameters), typeParameters = List())
+      (enumeration: EnumSpec) if requested(found.data, enumeration.rootName, enumeration.typeParameters) =>
+          with enumeration(rootName = _createUniqueName(enumeration.rootName, enumeration.typeParameters),
+              validLeafNames = leaves(enumeration.validLeafNames, enumeration.typeParameters),
+              allLeafNames = leaves(enumeration.allLeafNames, enumeration.typeParameters), typeParameters = List(),
+              path = leaves(enumeration.path, enumeration.typeParameters))
+      (named: NamedSpec) if requested(found.data, named.name, named.typeParameters) =>
+          with named(name = _createUniqueName(named.name, named.typeParameters), typeParameters = List())
       () => None
     ret (state = state, replacement = redirected)
 
@@ -450,12 +452,12 @@ fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List
   # with nothing. The table is redirected here, by the same rules.
   fun slots(statement: Statement): Statement
     fun slot(one: Slot): Slot
-      ret match(one.slotType)
-        (declared: TypeSpec) => with one(slotType = walkSpec(declared, emptyResolver, false, walk).result)
+      ret match(one.type)
+        (declared: TypeSpec) => with one(type = walkSpec(declared, emptyResolver, false, walk).result)
         () => one
 
     ret match(statement)
-      (declaration: ClassStatement(cAllSlots = table: List<Slot>)) => with declaration(cAllSlots = map(table, slot))
+      (declaration: ClassStatement(allSlots = table: List<Slot>)) => with declaration(allSlots = map(table, slot))
       () => statement
 
   ret map(statements, (statement) => slots(walkStatement(statement, emptyResolver, false, walk).result))
@@ -470,8 +472,8 @@ fun _pruneUnusedGenerics(statements: List<Statement>): List<Statement>
 fun _finalizeSpecializedEnumSpecs(statements: List<Statement>, specialized: Set<String>): List<Statement>
   fun finalized(statement: Statement): Statement
     ret match(statement)
-      (enumeration: EnumStatement(eRootName = root: String)) if root == enumeration.eName
-          && (contains(specialized, enumeration.eName) || isEmpty(enumeration.eGens)) => layoutEnum(enumeration)
+      (enumeration: EnumStatement(rootName = root: String)) if root == enumeration.name
+          && (contains(specialized, enumeration.name) || isEmpty(enumeration.typeParameters)) => layoutEnum(enumeration)
       () => statement
 
   ret map(statements, finalized)
@@ -493,7 +495,7 @@ class [final] _Provider(witness: LetStatement, pattern: ClassSpec)
 fun _genericInstanceProviders(statements: List<Statement>, resolver: Resolver): List<_Provider>
   fun provided(acc: List<_Provider>, statement: Statement): List<_Provider>
     ret match(statement)
-      (witness: LetStatement) if !isEmpty(witness.lGens) && hasAttr(witness.lAttrs, "trait") =>
+      (witness: LetStatement) if !isEmpty(witness.typeParameters) && hasAttr(witness.attributes, "trait") =>
           fold(_witnessParents(witness, resolver), acc,
               (providers, pattern) => append(providers, _Provider(witness, pattern)))
       () => acc
@@ -505,8 +507,8 @@ fun _genericInstanceProviders(statements: List<Statement>, resolver: Resolver): 
 # the let passes its placeholders as the class's arguments.
 fun _witnessParents(witness: LetStatement, resolver: Resolver): List<ClassSpec>
   fun parents(declared: ClassSpec, declaration: ClassStatement, all: List<TypeSpec>): List<ClassSpec>
-    let remap = !isEmpty(declaration.cGens) && sameLen(declaration.cGens, declared.scParams)
-        ? paramMapping(declaration.cGens, declared.scParams)
+    let remap = !isEmpty(declaration.typeParameters) && sameLen(declaration.typeParameters, declared.typeParameters)
+        ? paramMapping(declaration.typeParameters, declared.typeParameters)
         : List<Binding>()
 
     fun parent(acc: List<ClassSpec>, one: TypeSpec): List<ClassSpec>
@@ -518,10 +520,10 @@ fun _witnessParents(witness: LetStatement, resolver: Resolver): List<ClassSpec>
 
     ret fold(all, List<ClassSpec>(), parent)
 
-  ret match(witness.lType)
-    (declared: ClassSpec) => match(soleItem(findType(resolver, declared.scName)))
-      (:Found(fStmt = declaration: ClassStatement(cAllParents = all: List<TypeSpec>))) => parents(declared, declaration,
-          all)
+  ret match(witness.declaredType)
+    (declared: ClassSpec) => match(soleItem(findType(resolver, declared.name)))
+      (:Found(statement = declaration: ClassStatement(allParents = all: List<TypeSpec>))) => parents(declared,
+          declaration, all)
       () => List()
     () => List()
 
@@ -544,7 +546,8 @@ fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, Class
   fun expression(state: Dict<String, ClassSpec>, _scope: Resolver,
       node: Expression): (state: Dict<String, ClassSpec>, replacement: Expression|None)
     ret match(node)
-      (name: NamedExpression(penTrait = scope: ClassSpec)) => (state = constraint(state, scope), replacement = None)
+      (name: NamedExpression(resolvedTraitScope = scope: ClassSpec)) => (state = constraint(state, scope),
+          replacement = None)
       () => (state = state, replacement = None)
 
   ret walkStatements(statements, emptyResolver, Dict<String, ClassSpec>(),
@@ -553,11 +556,11 @@ fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, Class
 # A named statement's `where` clauses.
 fun _traitParams(statement: Statement): List<TypeSpec>
   ret match(statement)
-    (function: FunctionStatement) => function.fWheres
-    (variable: LetStatement) => variable.lWheres
-    (declaration: ClassStatement) => declaration.cWheres
-    (alias: TypeAliasStatement) => alias.taWheres
-    (declared: TraitInstanceStatement) => declared.tiWheres
+    (function: FunctionStatement) => function.traitParameters
+    (variable: LetStatement) => variable.traitParameters
+    (declaration: ClassStatement) => declaration.traitParameters
+    (alias: TypeAliasStatement) => alias.traitParameters
+    (declared: TraitInstanceStatement) => declared.traitParameters
     () => List()
 
 # Monomorphisation's naming undone structurally: a bare `Wrap$generic$Leaf`
@@ -577,16 +580,17 @@ fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, _Request>): TypeSpec
     ret at < 0 ? name : slice(name, 0, at)
 
   ret match(spec)
-    (declared: ClassSpec) if !isEmpty(declared.scParams) => with declared(scParams = inflated(declared.scParams))
-    (declared: ClassSpec) => match(get(monoMap, declared.scName))
-      (request: _Request) => with declared(scName = request.name, scParams = inflated(request.arguments))
+    (declared: ClassSpec) if !isEmpty(declared.typeParameters) =>
+        with declared(typeParameters = inflated(declared.typeParameters))
+    (declared: ClassSpec) => match(get(monoMap, declared.name))
+      (request: _Request) => with declared(name = request.name, typeParameters = inflated(request.arguments))
       () => declared
-    (enumeration: EnumSpec) if !isEmpty(enumeration.seParams) =>
-        with enumeration(seParams = inflated(enumeration.seParams))
-    (enumeration: EnumSpec) => match(get(monoMap, enumeration.seRoot))
-      (request: _Request) => with enumeration(seRoot = request.name,
-          seValidLeaves = map(enumeration.seValidLeaves, leaf), seAllLeaves = map(enumeration.seAllLeaves, leaf),
-          seParams = inflated(request.arguments), sePath = map(enumeration.sePath, leaf))
+    (enumeration: EnumSpec) if !isEmpty(enumeration.typeParameters) =>
+        with enumeration(typeParameters = inflated(enumeration.typeParameters))
+    (enumeration: EnumSpec) => match(get(monoMap, enumeration.rootName))
+      (request: _Request) => with enumeration(rootName = request.name,
+          validLeafNames = map(enumeration.validLeafNames, leaf), allLeafNames = map(enumeration.allLeafNames, leaf),
+          typeParameters = inflated(request.arguments), path = map(enumeration.path, leaf))
       () => enumeration
     () => spec
 
@@ -595,8 +599,8 @@ fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, _Request>): TypeSpec
 # _isConcreteTypeArgs accepts and the witness's monomorphised class has.
 fun _mangledFromSpec(spec: TypeSpec): TypeSpec
   ret match(spec)
-    (declared: ClassSpec) if !isEmpty(declared.scParams) => with declared(scName = _createUniqueName(declared.scName,
-        map(declared.scParams, _mangledFromSpec)), scParams = List())
+    (declared: ClassSpec) if !isEmpty(declared.typeParameters) => with declared(name = _createUniqueName(declared.name,
+        map(declared.typeParameters, _mangledFromSpec)), typeParameters = List())
     () => spec
 
 # The concrete interfaces implemented by each NON-generic `[trait]` instance
@@ -606,7 +610,7 @@ fun _mangledFromSpec(spec: TypeSpec): TypeSpec
 fun _concreteInstanceInterfaces(statements: List<Statement>, resolver: Resolver): List<ClassSpec>
   fun implemented(acc: List<ClassSpec>, statement: Statement): List<ClassSpec>
     ret match(statement)
-      (witness: LetStatement) if isEmpty(witness.lGens) && hasAttr(witness.lAttrs, "trait") => concat(acc,
+      (witness: LetStatement) if isEmpty(witness.typeParameters) && hasAttr(witness.attributes, "trait") => concat(acc,
           filter(_witnessParents(witness, resolver), isConcrete))
       () => acc
 
@@ -627,7 +631,7 @@ fun _concreteInstanceInterfaces(statements: List<Statement>, resolver: Resolver)
 # solveTraitConstraint (docs/compiler-internals.md §3).
 fun [tail] _bindWhereParams(witness: LetStatement, wheres: List<TypeSpec>, mapping: List<Binding>,
     interfaces: List<ClassSpec>, monoMap: Dict<String, _Request>): List<Binding>
-  let targets = _unbound(witness.lGens, mapping)
+  let targets = _unbound(witness.typeParameters, mapping)
   if isEmpty(targets)
     ret mapping
 
@@ -650,9 +654,9 @@ fun [tail] _bindWhereParams(witness: LetStatement, wheres: List<TypeSpec>, mappi
 # The type parameters `mapping` leaves unbound, in declaration order.
 fun _unbound(parameters: List<GenericParameter>, mapping: List<Binding>): List<String>
   fun unbound(acc: List<String>, parameter: GenericParameter): List<String>
-    ret match(bindingOf(mapping, parameter.genName))
+    ret match(bindingOf(mapping, parameter.name))
       (:TypeSpec) => acc
-      () => append(acc, parameter.genName)
+      () => append(acc, parameter.name)
 
   ret fold(parameters, List<String>(), unbound)
 
@@ -673,12 +677,12 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, C
   let monoMap = fold(sort(keys(monoRefs)), Dict<String, _Request>(), mono)
 
   fun argument(acc: List<TypeSpec>, parameter: GenericParameter, mapping: List<Binding>): List<TypeSpec>
-    ret match(bindingOf(mapping, parameter.genName))
+    ret match(bindingOf(mapping, parameter.name))
       (one: TypeSpec) => append(acc, _mangledFromSpec(one))
       () => acc
 
   fun bound(acc: Dict<String, _Request>, provider: _Provider, found: List<Binding>): Dict<String, _Request>
-    let parameters = provider.witness.lGens
+    let parameters = provider.witness.typeParameters
     let unbound = _unbound(parameters, found)
     # Interface unification can leave a parameter undetermined when it only
     # appears in an output union; the let's `where` binds it — but ONLY when
@@ -687,19 +691,19 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, C
     let mapping = !isEmpty(unbound)
         && !isEmpty(found)
         && all(unbound, (name) => !_appearsOutsideUnion(provider.pattern, name, false))
-            ? _bindWhereParams(provider.witness, provider.witness.lWheres, found, interfaces, monoMap)
+            ? _bindWhereParams(provider.witness, provider.witness.traitParameters, found, interfaces, monoMap)
             : found
     if !isEmpty(_unbound(parameters, mapping))
       ret acc
     let arguments = fold(parameters, List<TypeSpec>(), (args, parameter) => argument(args, parameter, mapping))
-    ret _isConcreteTypeArgs(arguments) ? _requested(acc, _Request(provider.witness.lName, arguments)) : acc
+    ret _isConcreteTypeArgs(arguments) ? _requested(acc, _Request(provider.witness.name, arguments)) : acc
 
   fun discharged(acc: Dict<String, _Request>, provider: _Provider, key: String): Dict<String, _Request>
     ret match(get(constraints, key))
-      (constraint: ClassSpec) if provider.pattern.scName == constraint.scName => match(_specFromMangled(constraint,
+      (constraint: ClassSpec) if provider.pattern.name == constraint.name => match(_specFromMangled(constraint,
           monoMap))
         (inflated: ClassSpec) => match(patternBinding(provider.pattern, inflated,
-            genNames(provider.witness.lGens, List()), emptyResolver))
+            genNames(provider.witness.typeParameters, List()), emptyResolver))
           (found: List<Binding>) => bound(acc, provider, found)
           () => acc
         () => acc
@@ -770,7 +774,7 @@ fun [tail] _monoRound(statements: List<Statement>, round: Int, specializedEnums:
   # land.
   fun enumName(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (enumeration: EnumStatement) => add(names, enumeration.eName)
+      (enumeration: EnumStatement) => add(names, enumeration.name)
       () => names
 
   let enums = fold(specialized, specializedEnums, enumName)
@@ -809,7 +813,7 @@ fun _runawayErrors(statements: List<Statement>, seenMonoRefs: Dict<String, _Requ
   let offenders = filter(sort(keys(counts)), (name) => (get(counts, name) ?? 0) >= _maxMonoRounds / 2)
   # The last statement of a name wins, as Python's by_name dict.
   let lines = fold(statements, Dict<String, LineRef>(),
-      (acc, statement) => put(acc, stmtName(statement), statement.psLine))
+      (acc, statement) => put(acc, stmtName(statement), statement.lineRef))
   let unknown = syntheticLine("$generics", 1, 1)
   if isEmpty(offenders)
     ret add(Set(),
@@ -830,30 +834,30 @@ fun _runawayErrors(statements: List<Statement>, seenMonoRefs: Dict<String, _Requ
 # while the demanded scope is structural (Sized<List<Int>>): both are
 # compared.
 fun _implementsTrait(resolver: Resolver, provider: LetStatement, traitSpec: ClassSpec): Bool
-  let mangled = map(traitSpec.scParams, _mangledFromSpec)
+  let mangled = map(traitSpec.typeParameters, _mangledFromSpec)
 
   fun provides(parent: TypeSpec): Bool
     ret match(parent)
-      (declared: ClassSpec) => declared.scName == traitSpec.scName
-          && (isEmpty(traitSpec.scParams)
-              || eqSpecs(declared.scParams, traitSpec.scParams)
-              || eqSpecs(declared.scParams, mangled))
+      (declared: ClassSpec) => declared.name == traitSpec.name
+          && (isEmpty(traitSpec.typeParameters)
+              || eqSpecs(declared.typeParameters, traitSpec.typeParameters)
+              || eqSpecs(declared.typeParameters, mangled))
       () => false
 
-  ret match(provider.lType)
-    (declared: ClassSpec) => match(soleItem(findType(resolver, declared.scName)))
-      (:Found(fStmt = :ClassStatement(cAllParents = parents: List<TypeSpec>))) => any(parents, provides)
+  ret match(provider.declaredType)
+    (declared: ClassSpec) => match(soleItem(findType(resolver, declared.name)))
+      (:Found(statement = :ClassStatement(allParents = parents: List<TypeSpec>))) => any(parents, provides)
       () => false
     () => false
 
 # The trait scope a name resolves to: the one recorded during compilation,
 # else the one its lookup derives.
 fun _traitScope(name: NamedExpression, scope: Resolver): ClassSpec|None
-  ret match(name.penTrait)
+  ret match(name.resolvedTraitScope)
     (recorded: ClassSpec) => recorded
     (:TypeSpec) => None
-    () => match(soleItem(findData(scope, name.refName)))
-      (:Found(fScope = :ScTrait, fTraitScope = derived: ClassSpec)) => derived
+    () => match(soleItem(findData(scope, name.name)))
+      (:Found(scope = :ScTrait, traitScope = derived: ClassSpec)) => derived
       () => None
 
 # The providers of a trait scope among the `[trait]` lets.
@@ -869,9 +873,9 @@ fun _providers(traits: List<Statement>, traitSpec: ClassSpec, resolver: Resolver
 # monomorphisation a trait's arguments live in its MANGLED name. Never
 # monomorphised (no `$generic$`), it shows the bare name only.
 fun _traitDisplay(spec: ClassSpec): String
-  let at = indexOf(spec.scName, "$generic$", 0)
-  ret at < 0 ? bareOfUnique(spec.scName)
-      : $"{bareOfUnique(slice(spec.scName, 0, at))}<{slice(spec.scName, at + 9, length(spec.scName))}>"
+  let at = indexOf(spec.name, "$generic$", 0)
+  ret at < 0 ? bareOfUnique(spec.name)
+      : $"{bareOfUnique(slice(spec.name, 0, at))}<{slice(spec.name, at + 9, length(spec.name))}>"
 
 # The post-monomorphisation guard for TRAIT scope, the counterpart of
 # reportUnresolvedGenericCalls. A reference still resolving to TRAIT scope
@@ -890,11 +894,11 @@ fun reportUndischargedTraits(statements: List<Statement>): Set<Diagnostic>
     let shown = _traitDisplay(traitSpec)
     if !isEmpty(providers) && !sizeAtLeast(providers, 2) || contains(acc.seen, shown)
       ret acc
-    let method = bareOfUnique(name.refName)
+    let method = bareOfUnique(name.name)
     let providerCount = fold(providers, 0, (count, _one) => count + 1)
     let message = isEmpty(providers) ? $"no instance of {shown} (needed by `{method}`)"
         : $"{providerCount} instances of {shown} are in scope (needed by `{method}`) — the choice is ambiguous"
-    ret _Reported(add(acc.seen, shown), add(acc.errors, Diagnostic(name.peLine, message)))
+    ret _Reported(add(acc.seen, shown), add(acc.errors, Diagnostic(name.lineRef, message)))
 
   fun expression(state: _Reported, scope: Resolver, node: Expression): (state: _Reported, replacement: Expression|None)
     fun checked(name: NamedExpression): _Reported
@@ -927,7 +931,7 @@ fun _resolveTraitReferences(statements: List<Statement>): List<Statement>
   fun redirected(name: NamedExpression, scope: Resolver): Expression|None
     let providers = match(_traitScope(name, scope))
       (traitSpec: ClassSpec) => (traitSpec = traitSpec, found = _providers(traits, traitSpec, resolver))
-      () => (traitSpec = ClassSpec(name.peLine, "", List()), found = List<LetStatement>())
+      () => (traitSpec = ClassSpec(name.lineRef, "", List()), found = List<LetStatement>())
     ret match(head(providers.found))
       (provider: LetStatement) if !sizeAtLeast(providers.found, 2) => _redirectToProvider(name, providers.traitSpec,
           provider, scope)
@@ -951,28 +955,28 @@ fun _redirectToProvider(name: NamedExpression, traitSpec: ClassSpec, provider: L
     scope: Resolver): Expression|None
   fun matching(candidates: List<Found>, interfaceType: TypeSpec, declaration: ClassStatement): List<Found>
     let matching = filter(candidates,
-        (candidate) => triTrue(assignableEq(scope, interfaceType, stmtType(candidate.fStmt))))
+        (candidate) => triTrue(assignableEq(scope, interfaceType, stmtType(candidate.statement))))
     if !isEmpty(matching) && !sizeAtLeast(matching, 2)
       ret matching
     ret match(head(candidates))
       (only: Found) if !sizeAtLeast(candidates, 2)
-          && triFalse(assignableEq(scope, interfaceType, stmtType(only.fStmt))) =>
-          abort<List<Found>>($"compiler bug: trait method `{name.refName}` would bind to `{only.fName}` of `{declaration.cName}`, which has another signature")
+          && triFalse(assignableEq(scope, interfaceType, stmtType(only.statement))) =>
+          abort<List<Found>>($"compiler bug: trait method `{name.name}` would bind to `{only.uniqueName}` of `{declaration.name}`, which has another signature")
       () => candidates
 
   fun bound(declaration: ClassStatement): Expression|None
-    let candidates = classFindData(declaration, scope, simpleName(name.refName))
-    let methods = match(_concreteInterfaceMethodType(scope, traitSpec, name.refName))
+    let candidates = classFindData(declaration, scope, simpleName(name.name))
+    let methods = match(_concreteInterfaceMethodType(scope, traitSpec, name.name))
       (interfaceType: TypeSpec) => matching(candidates, interfaceType, declaration)
       () => candidates
     ret match(head(methods))
-      (method: Found) if !sizeAtLeast(methods, 2) => DotExpression(name.peLine,
-          NamedExpression(name.peLine, provider.lName, List(), None), method.fName)
+      (method: Found) if !sizeAtLeast(methods, 2) => DotExpression(name.lineRef,
+          NamedExpression(name.lineRef, provider.name, List(), None), method.uniqueName)
       () => None
 
-  ret match(provider.lType)
-    (declared: ClassSpec) => match(soleItem(findType(scope, declared.scName)))
-      (:Found(fStmt = declaration: ClassStatement)) => bound(declaration)
+  ret match(provider.declaredType)
+    (declared: ClassSpec) => match(soleItem(findType(scope, declared.name)))
+      (:Found(statement = declaration: ClassStatement)) => bound(declaration)
       () => None
     () => None
 
@@ -983,14 +987,14 @@ fun _concreteInterfaceMethodType(scope: Resolver, traitSpec: ClassSpec, name: St
   fun typed(declaration: ClassStatement): TypeSpec|None
     let found = classFindData(declaration, scope, name)
     ret match(head(found))
-      (:Found(fStmt = method: FunctionStatement)) if !sizeAtLeast(found, 2) =>
-          !isEmpty(declaration.cGens) && !isEmpty(traitSpec.scParams)
-          ? substitute(funType(method), paramMapping(declaration.cGens, traitSpec.scParams))
+      (:Found(statement = method: FunctionStatement)) if !sizeAtLeast(found, 2) =>
+          !isEmpty(declaration.typeParameters) && !isEmpty(traitSpec.typeParameters)
+          ? substitute(funType(method), paramMapping(declaration.typeParameters, traitSpec.typeParameters))
           : funType(method)
       () => None
 
-  ret match(soleItem(findType(scope, traitSpec.scName)))
-    (:Found(fStmt = declaration: ClassStatement)) => typed(declaration)
+  ret match(soleItem(findType(scope, traitSpec.name)))
+    (:Found(statement = declaration: ClassStatement)) => typed(declaration)
     () => None
 
 
@@ -1005,18 +1009,18 @@ fun reportUnresolvedGenericCalls(statements: List<Statement>): Set<Diagnostic>
   let resolver = rootResolver(statements)
 
   fun unresolved(name: NamedExpression, scope: Resolver): Bool
-    let found = findData(scope, name.refName)
-    let free = any(name.refTypeParams, (argument) => hasFreePlaceholders(argument, scope))
+    let found = findData(scope, name.name)
+    let free = any(name.typeParameters, (argument) => hasFreePlaceholders(argument, scope))
     ret match(soleItem(found))
       # The template survived pruning: the use is fine only when it carries a
       # full, ground set of type arguments.
-      (:Found(fStmt = function: FunctionStatement)) =>
-          !isEmpty(function.fGens) && (!sameLen(name.refTypeParams, function.fGens) || free)
+      (:Found(statement = function: FunctionStatement)) =>
+          !isEmpty(function.typeParameters) && (!sameLen(name.typeParameters, function.typeParameters) || free)
       (:Found) => false
       # Dangling: the name WAS resolved (it carries the @-hash) but its
       # generic template has been pruned, and the use still holds unbound
       # placeholders — inference never grounded this call.
-      () => isEmpty(found.bItems) && findByte(name.refName, '@', 0) >= 0 && !isEmpty(name.refTypeParams) && free
+      () => isEmpty(found.items) && findByte(name.name, '@', 0) >= 0 && !isEmpty(name.typeParameters) && free
 
   fun expression(errors: Set<Diagnostic>, scope: Resolver,
       node: Expression): (state: Set<Diagnostic>, replacement: Expression|None)
@@ -1025,7 +1029,7 @@ fun reportUnresolvedGenericCalls(statements: List<Statement>): Set<Diagnostic>
 
     ret match(node)
       (name: NamedExpression) if unresolved(name, scope) => (state = add(errors,
-          Diagnostic(name.peLine, message(bareOfUnique(name.refName)))), replacement = None)
+          Diagnostic(name.lineRef, message(bareOfUnique(name.name)))), replacement = None)
       () => (state = errors, replacement = None)
 
   let walk = Walk<Set<Diagnostic>>(expression, unchangedStatement<Set<Diagnostic>>, unchangedSpec<Set<Diagnostic>>)

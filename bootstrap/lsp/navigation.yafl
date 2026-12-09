@@ -63,7 +63,7 @@ fun noUses(): Uses
 
 fun _usesIndexed(all: List<Use>): Uses
   ret fold(all, noUses(),
-      (ix: Uses, u: Use) => Uses(listed(ix.usByLine, _lineKey(u.useAt.plFile, u.useAt.plLine), u),
+      (ix: Uses, u: Use) => Uses(listed(ix.usByLine, _lineKey(u.useAt.filename, u.useAt.line), u),
           listed(ix.usByKey, u.useKey, u)))
 
 fun listed(d: Dict<String, List<Use>>, k: String, u: Use): Dict<String, List<Use>>
@@ -84,21 +84,21 @@ fun declared(d: Dict<String, Place>, st: Statement, pathOf: (:String): String): 
   ret placed(d, stmtName(st), stmtNameAt(st), pathOf)
 
 fun placed(d: Dict<String, Place>, name: String, at: LineRef, pathOf: (:String): String): Dict<String, Place>
-  ret _isUnique(name) && get(d, name) is None && at.plLen > 0 ? put(d, name, Place(pathOf(at.plFile), at)) : d
+  ret _isUnique(name) && get(d, name) is None && at.length > 0 ? put(d, name, Place(pathOf(at.filename), at)) : d
 
 # A match's arms each declare their names, at every depth.
 fun _armsDeclared(d: Dict<String, Place>, x: Expression, pathOf: (:String): String): Dict<String, Place>
   ret match(x)
     (m: MatchExpression) => fold(flatMap(m.arms, _armBinders), d,
-        (d2: Dict<String, Place>, p: MatchPattern) => placed(d2, p.patName, p.patNameAt, pathOf))
+        (d2: Dict<String, Place>, p: MatchPattern) => placed(d2, p.name, p.nameAt, pathOf))
     (other) => d
 
 # Every pattern of an arm, at every depth: each is where its name is declared.
 fun _armBinders(a: MatchArm): List<MatchPattern>
-  ret _patternBinders(a.armPattern)
+  ret _patternBinders(a.pattern)
 
 fun _patternBinders(p: MatchPattern): List<MatchPattern>
-  ret prepend(p, flatMap(p.patFields, (f) => _patternBinders(f.fieldPattern)))
+  ret prepend(p, flatMap(p.fields, (f) => _patternBinders(f.pattern)))
 
 # Every use in the converged `statements`, and every declaration as a use of
 # itself; with the type names in `parsed`, resolved over `root`.
@@ -112,10 +112,10 @@ fun uses(statements: List<Statement>, parsed: List<Statement>, root: Resolver): 
 
 fun _usedIn(u: List<Use>, x: Expression): List<Use>
   ret match(x)
-    (n: NamedExpression) => _notedUse(u, n.refName, n.peLine)
-    (d: DotExpression) => _notedUse(u, d.member, d.peLine)
+    (n: NamedExpression) => _notedUse(u, n.name, n.lineRef)
+    (d: DotExpression) => _notedUse(u, d.member, d.lineRef)
     (m: MatchExpression) => fold(flatMap(m.arms, _armBinders), u,
-        (u2: List<Use>, p: MatchPattern) => _notedUse(u2, p.patName, p.patNameAt))
+        (u2: List<Use>, p: MatchPattern) => _notedUse(u2, p.name, p.nameAt))
     (other) => u
 
 # Every type named in a parsed statement, in that statement's scope: its
@@ -127,22 +127,22 @@ fun _typeUses(parsed: List<Statement>, root: Resolver): List<Use>
 
 fun _namedType(u: List<Use>, sp: TypeSpec, r: Resolver): List<Use>
   ret match(sp)
-    (n: NamedSpec) => match(soleItem(findType(r, n.snName)))
-      (f: Found) => _notedUse(u, f.fName, n.spLine)
+    (n: NamedSpec) => match(soleItem(findType(r, n.name)))
+      (f: Found) => _notedUse(u, f.uniqueName, n.lineRef)
       () => u
     (other) => u
 
 fun _usedType(u: List<Use>, sp: TypeSpec): List<Use>
   ret match(sp)
-    (c: ClassSpec) => _notedUse(u, c.scName, c.spLine)
-    (e: EnumSpec) => isEmpty(e.sePath) ? _notedUse(u, e.seRoot, e.spLine) : u
+    (c: ClassSpec) => _notedUse(u, c.name, c.lineRef)
+    (e: EnumSpec) => isEmpty(e.path) ? _notedUse(u, e.rootName, e.lineRef) : u
     (other) => u
 
 # A use of `name`, written at `at`: the whole of what was written, which for a
 # qualified `length` is the path. A length of 0 means the compiler made
 # the name up, and there is nothing to point at.
 fun _notedUse(u: List<Use>, name: String, at: LineRef): List<Use>
-  ret _isUnique(name) && at.plLen > 0 ? append(u, Use(at, name)) : u
+  ret _isUnique(name) && at.length > 0 ? append(u, Use(at, name)) : u
 
 fun _isUnique(name: String): Bool
   ret contains(name, "@")
@@ -164,8 +164,8 @@ fun _operatorName(key: String): String
 
 # The text a position covers, on its line.
 fun _textOfSpan(text: String, at: LineRef): String
-  let from = charOffset(text, lineStart(text, at.plLine - 1, 0), at.plCol - 1)
-  ret slice(text, from, charOffset(text, from, at.plLen))
+  let from = charOffset(text, lineStart(text, at.line - 1, 0), at.offset - 1)
+  ret slice(text, from, charOffset(text, from, at.length))
 
 # The name `key` at the end of the span `at` of what was written (all of it, or
 # the last part of a qualified path), as the way it is written there: with its
@@ -176,8 +176,8 @@ fun _nameIn(text: String, at: LineRef, key: String): LineRef|None
 
 fun _tailNamed(text: String, at: LineRef, name: String): LineRef|None
   let n = codepointCount(name)
-  let tail = with at(plCol = at.plCol + at.plLen - n, plLen = n)
-  ret n > 0 && n <= at.plLen && _textOfSpan(text, tail) == name ? tail : None
+  let tail = with at(offset = at.offset + at.length - n, length = n)
+  ret n > 0 && n <= at.length && _textOfSpan(text, tail) == name ? tail : None
 
 # A name as written in a file: the file's path and text, and the span of the
 # name.
@@ -192,16 +192,16 @@ fun _spotOf(path: String, text: String, at: LineRef, key: String): Spot|None
 
 fun _spotLocation(s: Spot): JsonValue
   ret JsonObj(listOf(JsonPair("uri", JsonStr(pathUri(s.spPath))),
-      JsonPair("range", lspRange(s.spText, s.spAt.plLine, s.spAt.plCol, s.spAt.plLen))))
+      JsonPair("range", lspRange(s.spText, s.spAt.line, s.spAt.offset, s.spAt.length))))
 
 # In file order, then line, then column.
 fun _spotLess(a: Spot, b: Spot): Bool
   ret a.spPath != b.spPath ? a.spPath < b.spPath
-      : a.spAt.plLine != b.spAt.plLine ? a.spAt.plLine < b.spAt.plLine
-      : a.spAt.plCol < b.spAt.plCol
+      : a.spAt.line != b.spAt.line ? a.spAt.line < b.spAt.line
+      : a.spAt.offset < b.spAt.offset
 
 fun _sameSpot(a: Spot, b: Spot): Bool
-  ret a.spPath == b.spPath && a.spAt.plLine == b.spAt.plLine && a.spAt.plCol == b.spAt.plCol
+  ret a.spPath == b.spPath && a.spAt.line == b.spAt.line && a.spAt.offset == b.spAt.offset
 
 
 # ── the requests ─────────────────────────────────────────────────────────────
@@ -221,7 +221,7 @@ fun _useIn(r: Report, unit: String, row: Int, units: Int): Use|None
 
 fun covers(text: String, u: Use, col: Int): Bool
   ret match(_nameIn(text, u.useAt, u.useKey))
-    (n: LineRef) => col >= n.plCol && col < n.plCol + n.plLen
+    (n: LineRef) => col >= n.offset && col < n.offset + n.length
     () => false
 
 # The declaration `key` names, in the program or a library.
@@ -248,7 +248,7 @@ fun _placeSpot(sv: Server, r: Report, p: Place, key: String): Spot|None
   ret _spotOf(p.pcPath, _textAt(sv, r, p.pcPath), p.pcAt, key)
 
 fun _useSpot(sv: Server, r: Report, u: Use): Spot|None
-  ret _spotOf($"{sv.svRoot ?? ""}/{u.useAt.plFile}", get(r.rpTexts, u.useAt.plFile) ?? "", u.useAt, u.useKey)
+  ret _spotOf($"{sv.svRoot ?? ""}/{u.useAt.filename}", get(r.rpTexts, u.useAt.filename) ?? "", u.useAt, u.useKey)
 
 fun definitionReply(sv: Server, rq: Request): String
   let found = match(sv.svReport)

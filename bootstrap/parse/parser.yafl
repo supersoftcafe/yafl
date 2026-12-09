@@ -68,7 +68,7 @@ fun _hardFail(msg: String, ps: Ps)
   ret ParseFailure(true, msg, t.line, t.col, tokenLength(t), List())
 
 # A hard failure at a node already parsed, rather than at the next token.
-fun _failAt(msg: String, lr: LineRef) => ParseFailure(true, msg, lr.plLine, lr.plCol, lr.plLen, List())
+fun _failAt(msg: String, lr: LineRef) => ParseFailure(true, msg, lr.line, lr.offset, lr.length, List())
 # Escalate a soft failure after committing to a construct (parselib.requires).
 fun _harden(f: ParseFailure, msg: String) => f.hard ? f : ParseFailure(true, msg, f.line, f.col, f.len, List())
 
@@ -469,7 +469,7 @@ fun _parseMaybeWhere(ps: Ps): (v: List<TypeSpec>|ParseFailure, rest: Ps)
 
 fun _whereList(ty: TypeSpec)
   ret match(ty)
-    (u: CombinationSpec) => u.scTypes
+    (u: CombinationSpec) => u.types
     (other) => prepend(ty, List())
 
 
@@ -492,7 +492,7 @@ fun _parseTernaryTail(cond: Expression, lr: LineRef, ps: Ps): (v: Expression|Par
 
 fun _parseTernaryElse(cond: Expression, thn: Expression, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret _hardened(_parseExpr(ps), "missing ternary false branch")
-      ?> (els: Expression, rest: Ps) => (TernaryExpression(cond.peLine, cond, thn, els), rest)
+      ?> (els: Expression, rest: Ps) => (TernaryExpression(cond.lineRef, cond, thn, els), rest)
 
 # `a || b` => a ? true : b ; `a && b` => a ? b : false — short-circuit sugar,
 # at the LEFT operand's line_ref (parser.py __to_logical_*).
@@ -508,7 +508,7 @@ fun [tail] _orLoop(lhs: Expression, ps: Ps): (v: Expression|ParseFailure, rest: 
   let r = _parseAnd(_bump(ps))
   ret match(r.v)
     (f: ParseFailure) => f.hard ? (f, r.rest) : (lhs, ps)
-    (rhs: Expression) => _orLoop(TernaryExpression(lhs.peLine, lhs, BoolExpression(lhs.peLine, true), rhs), r.rest)
+    (rhs: Expression) => _orLoop(TernaryExpression(lhs.lineRef, lhs, BoolExpression(lhs.lineRef, true), rhs), r.rest)
 
 fun _parseAnd(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   let a = _parseCoalesce(ps)
@@ -522,7 +522,7 @@ fun [tail] _andLoop(lhs: Expression, ps: Ps): (v: Expression|ParseFailure, rest:
   let r = _parseCoalesce(_bump(ps))
   ret match(r.v)
     (f: ParseFailure) => f.hard ? (f, r.rest) : (lhs, ps)
-    (rhs: Expression) => _andLoop(TernaryExpression(lhs.peLine, lhs, rhs, BoolExpression(lhs.peLine, false)), r.rest)
+    (rhs: Expression) => _andLoop(TernaryExpression(lhs.lineRef, lhs, rhs, BoolExpression(lhs.lineRef, false)), r.rest)
 
 # `??` ends an option with a default. LOOSER than `?>`/`|>` so that
 # `x ?> f ?? d` groups as `(x ?> f) ?? d` — the bind propagates the absent
@@ -537,7 +537,7 @@ fun [tail] _coalesceLoop(lhs: Expression, ps: Ps): (v: Expression|ParseFailure, 
   let r = _parseBind(_bump(ps))
   ret match(r.v)
     (f: ParseFailure) => f.hard ? (f, r.rest) : (lhs, ps)
-    (rhs: Expression) => _coalesceLoop(CoalesceExpression(lhs.peLine, lhs, rhs), r.rest)
+    (rhs: Expression) => _coalesceLoop(CoalesceExpression(lhs.lineRef, lhs, rhs), r.rest)
 
 # `|>` and `?>` share ONE level so mixed chains fold strictly left-to-right.
 # The pipe lives here — LOOSER than the arithmetic/comparison operators (like
@@ -562,9 +562,9 @@ fun [tail] _bindPipeLoop(lhs: Expression, lr: LineRef, ps: Ps): (v: Expression|P
     (f: ParseFailure) => f.hard ? (f, r.rest) : (lhs, ps)
     # A stage has ONE hole for the piped value to fill (__pipe_stage).
     (rhs: Expression) => op == "|>" && placeholderCount(rhs) > 1
-        ? (_failAt("at most one `_` placeholder per pipeline stage", rhs.peLine), r.rest)
-        : _bindPipeLoop(op == "|>" ? PipeExpression(rhs.peLine, lhs, rhs) : foldBinary("?>", _lineAt(ps), lhs, rhs, lr),
-            lr, r.rest)
+        ? (_failAt("at most one `_` placeholder per pipeline stage", rhs.lineRef), r.rest)
+        : _bindPipeLoop(op == "|>" ? PipeExpression(rhs.lineRef, lhs, rhs)
+            : foldBinary("?>", _lineAt(ps), lhs, rhs, lr), lr, r.rest)
 
 # `L is R` / `L !is R` => match(L) (_: R) => Bool ; () => Bool — no Is node.
 fun _parseIs(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -601,7 +601,7 @@ fun _parseIsTail(lhs: Expression, ps: Ps): (v: Expression|ParseFailure, rest: Ps
       ?> (ty: TypeSpec, rest: Ps) => (_isDesugar(lhs, neg, ty), rest)
 
 fun _isDesugar(lhs: Expression, neg: Bool, ty: TypeSpec|None)
-  let lr = lhs.peLine
+  let lr = lhs.lineRef
   # Two arms: the typed one, then the catch-all — match order is semantics.
   let arms = listOf(MatchArm(typedPattern("", ty, lr), BoolExpression(lr, !neg), None, lr),
       MatchArm(wildcard(lr), BoolExpression(lr, neg), None, lr))
@@ -671,8 +671,8 @@ fun _parseUnary(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
 fun _unaryBuild(op: String, sub: Expression, lr: LineRef): Expression
   if op == "-"
     ret match(sub)
-      (i: IntegerExpression) => with i(value = 0 - i.value, peiSpelling = $"-{i.peiSpelling}")
-      (f: FloatExpression) => with f(floatText = $"-{f.floatText}", pefSpelling = $"-{f.pefSpelling}")
+      (i: IntegerExpression) => with i(value = 0 - i.value, text = $"-{i.text}")
+      (f: FloatExpression) => with f(value = $"-{f.value}", text = $"-{f.text}")
       (other) => callNamed("`-`", oneEntryTuple(sub, lr), lr)
   ret callNamed($"`{op}`", oneEntryTuple(sub, lr), lr)
 
@@ -779,7 +779,7 @@ fun _anySlot(ps: List<InterpolationPart>)
 
 fun _allText(ps: List<InterpolationPart>)
   ret fold(ps, "", (a, p2) => match(p2)
-    (t2: InterpolationText) => a + t2.ipText
+    (t2: InterpolationText) => a + t2.text
     (sl: InterpolationSlot) => a)
 
 # The column of body byte `at`: the token's own, past `$"`, plus the
@@ -817,7 +817,7 @@ fun _flushText(sp: SplitCtx, parts: List<InterpolationPart>, raw: String): List<
   if u.uText == ""
     ret parts
   ret match(head(takeLastOne(parts)))
-    (t2: InterpolationText) => append(dropLastOne(parts), InterpolationText(t2.ipText + u.uText))
+    (t2: InterpolationText) => append(dropLastOne(parts), InterpolationText(t2.text + u.uText))
     () => append(parts, InterpolationText(u.uText))
 
 class [final] SlotRead(srSlot: InterpolationPart, srClose: Int)
@@ -976,7 +976,7 @@ fun [tail] _namedPath(path: String, lr: LineRef, last: Token, ps: Ps): (v: Expre
     (list: List<TypeSpec>) => (NamedExpression(at, path, list), args.rest)
 
 fun _pathSpan(first: LineRef, last: Token): LineRef
-  ret last.line == first.plLine ? with first(plLen = last.col + tokenLength(last) - first.plCol) : first
+  ret last.line == first.line ? with first(length = last.col + tokenLength(last) - first.offset) : first
 
 # `(` … — a lambda when `(targets) =>` parses, else a tuple expression.
 fun _parseLambdaOrParen(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -997,9 +997,9 @@ fun _parenTerm(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
 
 fun _collapseParen(tup: Expression)
   ret match(tup)
-    (t2: TupleExpression) => match(head(t2.exprs))
+    (t2: TupleExpression) => match(head(t2.expressions))
       (only: TupleEntryExpression) =>
-          isEmpty(dropOne(t2.exprs)) && only.tupName == "" && !only.tupSpread ? only.tupValue : tup
+          isEmpty(dropOne(t2.expressions)) && only.name == "" && !only.spread ? only.value : tup
       () => tup
     (other) => tup
 
@@ -1071,7 +1071,7 @@ fun _parseBuiltinOpArgs(sp: TypeSpec, rest: Ps, ps: Ps): (v: Expression|ParseFai
 
 fun _builtinFastPath(sp: TypeSpec, lr: LineRef): TypeSpec
   ret match(sp)
-    (n: NamedSpec) => isEmpty(n.snParams) && _isBuiltinTypeName(n.snName) ? BuiltinSpec(lr, n.snName) : sp
+    (n: NamedSpec) => isEmpty(n.typeParameters) && _isBuiltinTypeName(n.name) ? BuiltinSpec(lr, n.name) : sp
     (other) => sp
 
 fun _isBuiltinTypeName(name: String)
@@ -1087,11 +1087,12 @@ fun _isBuiltinTypeName(name: String)
 
 fun _builtinFromTuple(ty: TypeSpec, tup: Expression, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret match(tup)
-    (t2: TupleExpression) => match(head(t2.exprs))
-      (first: TupleEntryExpression) => match(first.tupValue)
-        (op: StringExpression) => (BuiltinOpExpression(lr, ty, first.tupValue, with t2(exprs = dropOne(t2.exprs))), ps)
-        () => (_failAt("__builtin_op__ first parameter must be a string", first.tupValue.peLine), ps)
-      () => (_failAt("__builtin_op__ first parameter must be a string", t2.peLine), ps)
+    (t2: TupleExpression) => match(head(t2.expressions))
+      (first: TupleEntryExpression) => match(first.value)
+        (op: StringExpression) => (BuiltinOpExpression(lr, ty, first.value,
+            with t2(expressions = dropOne(t2.expressions))), ps)
+        () => (_failAt("__builtin_op__ first parameter must be a string", first.value.lineRef), ps)
+      () => (_failAt("__builtin_op__ first parameter must be a string", t2.lineRef), ps)
     (other) => (_hardFail("invalid use of __builtin_op__", ps), ps)
 
 # __builtin_pin_set__(obj, obj.field, value): three positional entries, the
@@ -1106,21 +1107,21 @@ fun _parsePinSet(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
 fun _pinSetFromTuple(tup: Expression, ps: Ps): Expression|ParseFailure
   ret match(tup)
     (t2: TupleExpression) =>
-        exactly(t2.exprs, 3) && !any(t2.exprs, (en) => en.tupName != "" || en.tupSpread) ? _pinSetFromEntries(t2)
+        exactly(t2.expressions, 3) && !any(t2.expressions, (en) => en.name != "" || en.spread) ? _pinSetFromEntries(t2)
         : _pinSetArity(t2)
     (other) => _hardFail("invalid use of __builtin_pin_set__", ps)
 
 fun _pinSetFromEntries(t2: TupleExpression): Expression|ParseFailure
-  ret match(head(t2.exprs))
-    (e0: TupleEntryExpression) => match(head(dropOne(t2.exprs)))
-      (e1: TupleEntryExpression) => match(head(drop(t2.exprs, 2)))
-        (e2: TupleEntryExpression) => PinSetExpression(t2.peLine, e0.tupValue, e1.tupValue, e2.tupValue)
+  ret match(head(t2.expressions))
+    (e0: TupleEntryExpression) => match(head(dropOne(t2.expressions)))
+      (e1: TupleEntryExpression) => match(head(drop(t2.expressions, 2)))
+        (e2: TupleEntryExpression) => PinSetExpression(t2.lineRef, e0.value, e1.value, e2.value)
         () => _pinSetArity(t2)
       () => _pinSetArity(t2)
     () => _pinSetArity(t2)
 
 fun _pinSetArity(t2: TupleExpression): Expression|ParseFailure
-  ret _failAt("__builtin_pin_set__ takes three arguments: (obj, obj.field, value)", t2.peLine)
+  ret _failAt("__builtin_pin_set__ takes three arguments: (obj, obj.field, value)", t2.lineRef)
 
 
 # ══ Match ════════════════════════════════════════════════════════════════════
@@ -1238,7 +1239,7 @@ fun _parseCompared(p: MatchPattern, ps: Ps): (v: MatchPattern|ParseFailure, rest
 fun [tail] _parseValueAlternatives(p: MatchPattern, ps: Ps,
     acc: List<MatchValue>): (v: MatchPattern|ParseFailure, rest: Ps)
   if !_atSym(ps, "|")
-    ret (with p(patValues = acc), ps)
+    ret (with p(values = acc), ps)
   let l = _parseMatchValue(_bump(ps))
   ret match(l.v)
     (f: ParseFailure) => (_harden(f, "expected a value after `|`"), l.rest)
@@ -1248,8 +1249,8 @@ fun [tail] _parseValueAlternatives(p: MatchPattern, ps: Ps,
 # entry is that entry, as `(x)` is `x`; `()` tests nothing.
 fun _entriesPattern(es: List<MatchField>, lr: LineRef): MatchPattern
   ret match(head(es))
-    (only: MatchField) if only.fieldName == "" && isEmpty(dropOne(es)) => only.fieldPattern
-    () => with wildcard(lr)(patFields = es)
+    (only: MatchField) if only.field == "" && isEmpty(dropOne(es)) => only.pattern
+    () => with wildcard(lr)(fields = es)
 
 # `entry, …)` — the `(` already consumed. Positional entries come first, named
 # ones after, as in a call.
@@ -1275,8 +1276,8 @@ fun _entriesClose(es: List<MatchField>, ps: Ps): (v: List<MatchField>|ParseFailu
 
 fun [tail] _entryOrderFail(es: List<MatchField>, named: Bool): ParseFailure|None
   ret match(head(es))
-    (e: MatchField) => named && e.fieldName == "" ? _failAt("a positional entry cannot follow a named one", e.pfLine)
-        : _entryOrderFail(dropOne(es), named || e.fieldName != "")
+    (e: MatchField) => named && e.field == "" ? _failAt("a positional entry cannot follow a named one", e.lineRef)
+        : _entryOrderFail(dropOne(es), named || e.field != "")
     () => None
 
 fun _parseEntry(ps: Ps): (v: MatchField|ParseFailure, rest: Ps)
@@ -1539,7 +1540,7 @@ fun _parseLetWhere(gen: List<GenericParameter>, target: Statement, lr: LineRef,
 
 fun _letWith(gen: List<GenericParameter>, target: Statement, wl: List<TypeSpec>): Statement
   ret match(target)
-    (l: LetStatement) => with l(lGens = gen, lWheres = wl)
+    (l: LetStatement) => with l(typeParameters = gen, traitParameters = wl)
     (other) => target
 
 fun _parseFun(lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
@@ -1594,7 +1595,7 @@ fun _funBlock(body: List<Statement>, lr: LineRef): Expression|None
     ret None
   ret match(head(takeLastOne(body)))
     (st: Statement) => match(st)
-      (r: ReturnStatement) => BlockExpression(lr, dropLastOne(body), r.retValue, "")
+      (r: ReturnStatement) => BlockExpression(lr, dropLastOne(body), r.value, "")
       (other) => BlockExpression(lr, body, NothingExpression(lr), "")
     () => BlockExpression(lr, body, NothingExpression(lr), "")
 
@@ -1621,7 +1622,7 @@ fun _parseInstanceBody(attrs: List<Attribute>, gen: List<GenericParameter>, patt
     lr: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseStmts(ps, List())
       ?> (body: List<Statement>, rest: Ps) => (TraitInstanceStatement(lr,
-          $"instance${hash6(lr.plFile, lr.plLine, lr.plCol)}", attrs, hasAttr(attrs, "ambient"), gen, pattern, wl,
+          $"instance${hash6(lr.filename, lr.line, lr.offset)}", attrs, hasAttr(attrs, "ambient"), gen, pattern, wl,
           body), rest)
 
 fun _parseClass(lr: LineRef, ps: Ps, isInterface: Bool): (v: Statement|ParseFailure, rest: Ps)
@@ -1742,7 +1743,7 @@ fun parseSource(src: String, filename: String): ParsedSource|ParseFailure
 # A member is a vtable slot: its signature is the interface declaration with
 # the OWNER's type args substituted, so a member function declares no `where`
 # clause (constraints belong on the class/instance). The TYPE PARAMETER half of
-# the rule is the function's own check, on fGlobal; a member's `where` cannot be
+# the rule is the function's own check, on isGlobal; a member's `where` cannot be
 # asked there because the owner grafts its clause on before that check runs.
 # EVERY violation is reported, not just the first.
 fun _memberSignatureViolations(ss: List<Statement>, b: List<ParseFailure>): List<ParseFailure>
@@ -1750,8 +1751,8 @@ fun _memberSignatureViolations(ss: List<Statement>, b: List<ParseFailure>): List
 
 fun _memberViolationsOf(st: Statement): List<ParseFailure>
   ret match(st)
-    (c: ClassStatement) => _membersViolations(c.cMembers, List())
-    (inst: TraitInstanceStatement) => _membersViolations(inst.tiMembers, List())
+    (c: ClassStatement) => _membersViolations(c.statements, List())
+    (inst: TraitInstanceStatement) => _membersViolations(inst.statements, List())
     (o: Statement) => List()
 
 fun _membersViolations(ms: List<Statement>, b: List<ParseFailure>): List<ParseFailure>
@@ -1759,10 +1760,10 @@ fun _membersViolations(ms: List<Statement>, b: List<ParseFailure>): List<ParseFa
 
 fun _memberViolation(b: List<ParseFailure>, m: Statement): List<ParseFailure>
   ret match(m)
-    (f: FunctionStatement) => !isEmpty(f.fWheres)
+    (f: FunctionStatement) => !isEmpty(f.traitParameters)
         ? append(b,
             ParseFailure(true,
                 "a member function declares no `where` clause — constraints belong on the class or instance",
-                f.psLine.plLine, f.psLine.plCol, f.psLine.plLen, List()))
+                f.lineRef.line, f.lineRef.offset, f.lineRef.length, List()))
         : b
     (o: Statement) => b

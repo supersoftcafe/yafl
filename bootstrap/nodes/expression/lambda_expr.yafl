@@ -26,26 +26,26 @@ import Bootstrap::Types::CheckTypes
 # original), and the result preferring the call site's expected type so a
 # narrower body widens via boxing.
 fun compileLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None): ExprOut
-  let r = localScope(paramLets(lm.lamParams), outer)
-  let params = compileStmt(lm.lamParams, r, None)
+  let r = localScope(paramLets(lm.parameters), outer)
+  let params = compileStmt(lm.parameters, r, None)
   let subExpected = _expectedResult(expected)
-  let body = compileExpr(lm.lamBody, r, subExpected)
+  let body = compileExpr(lm.expression, r, subExpected)
 
   # What the expected signature passes each parameter: a LOWER hint.
   fun passed(): Dict<String, List<Hint>>
-    let ps = paramLets(lm.lamParams)
+    let ps = paramLets(lm.parameters)
     fun hint(p: Statement, ty: TypeSpec|None): Dict<String, List<Hint>>
       ret match(ty, p)
-        (t: TypeSpec, l: LetStatement) => hintOf(l.lName, t, true)
+        (t: TypeSpec, l: LetStatement) => hintOf(l.name, t, true)
         (t, o) => noHints()
     ret match(expected)
-      (c: CallableSpec) => match(c.scParams2)
-        (tp: TupleSpec) if sameLen(tp.stEntries, ps) => zipFold(ps, tp.stEntries, noHints(),
-            (acc, p, e) => mergeHints(acc, hint(p, e.seType)))
+      (c: CallableSpec) => match(c.parameters)
+        (tp: TupleSpec) if sameLen(tp.entries, ps) => zipFold(ps, tp.entries, noHints(),
+            (acc, p, e) => mergeHints(acc, hint(p, e.type)))
         (o: TypeSpec) => noHints()
       () => noHints()
 
-  let newParams = inferredParams(stmtOr(params, lm.lamParams), mergeHints(body.eoHints, passed()), r)
+  let newParams = inferredParams(stmtOr(params, lm.parameters), mergeHints(body.eoHints, passed()), r)
 
   # Prefer the expected result when the body's type fits it: the lambda widens
   # via boxing and the call's parameter check sees matching types.
@@ -58,25 +58,25 @@ fun compileLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None
   # fully ground; mid-resolution the original is reported.
   fun reported(): TypeSpec
     let compiled = paramsTuple(newParams)
-    ret uid(compiled) != "" ? compiled : paramsTuple(lm.lamParams)
+    ret uid(compiled) != "" ? compiled : paramsTuple(lm.parameters)
 
-  let rewritten = with lm(lamParams = newParams, lamBody = body.eoExpr,
-      lamRet = CallableSpec(lm.peLine, reported(), result(exprType(body.eoExpr, r))))
-  let own = letNames(flattenParams(lm.lamParams))
+  let rewritten = with lm(parameters = newParams, expression = body.eoExpr,
+      returnType = CallableSpec(lm.lineRef, reported(), result(exprType(body.eoExpr, r))))
+  let own = letNames(flattenParams(lm.parameters))
   # A lambda flowing into a union is converted there, like any expression.
   ret ExprOut(rewritten, concat(params.soExtra, body.eoGlobals), hintsWithout(body.eoHints, own, Set()))
       |> (out) => convertedOut(out, expected, outer)
 
 fun checkLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>
-  let r = localScope(paramLets(lm.lamParams), outer)
-  let paramErrs = checkStmtKind(lm.lamParams, r, None)
-  let bodyErrs = checkExpr(lm.lamBody, r, _expectedResult(expected))
-  let resultErrs = match(lm.lamRet)
+  let r = localScope(paramLets(lm.parameters), outer)
+  let paramErrs = checkStmtKind(lm.parameters, r, None)
+  let bodyErrs = checkExpr(lm.expression, r, _expectedResult(expected))
+  let resultErrs = match(lm.returnType)
     (t: TypeSpec) => checkSpec(t, r)
-    () => oneErr(lm.peLine, "Lambda return type is unknown")
+    () => oneErr(lm.lineRef, "Lambda return type is unknown")
   ret union(paramErrs, union(bodyErrs, resultErrs))
 
 fun _expectedResult(expected: TypeSpec|None): None|TypeSpec
   ret match(expected)
-    (c: CallableSpec) => c.scResult
+    (c: CallableSpec) => c.result
     (o) => None

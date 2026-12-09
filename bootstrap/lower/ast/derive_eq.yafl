@@ -58,7 +58,7 @@ import Bootstrap::Types::Assignability
 # name may change every answer — and in a program that does not declare
 # System::BasicEquality (compiled without the stdlib).
 fun derivableEnums(statements: List<Statement>, resolver: Resolver): Set<String>
-  if isEmpty(findType(resolver, "System::BasicEquality").bItems)
+  if isEmpty(findType(resolver, "System::BasicEquality").items)
     ret Set()
   ret match(_providers(statements, resolver))
     (providers: List<_Provider>) => _derivable(statements, providers, resolver)
@@ -66,14 +66,14 @@ fun derivableEnums(statements: List<Statement>, resolver: Resolver): Set<String>
 
 # The synthesised BasicEquality<E> instance for a derivable enum.
 fun derivedInstance(declaration: EnumStatement): Statement
-  let line = declaration.psLine
-  let tag = hash6(line.plFile, line.plLine, line.plCol)
-  let owner = split(simpleName(declaration.eName), "::") |> (parts) => join(dropLastOne(parts), "::")
+  let line = declaration.lineRef
+  let tag = hash6(line.filename, line.line, line.offset)
+  let owner = split(simpleName(declaration.name), "::") |> (parts) => join(dropLastOne(parts), "::")
   let name = owner == "" ? $"instance$eq{tag}" : $"{owner}::instance$eq{tag}"
-  let pattern = NamedSpec(line, "System::BasicEquality", listOf(NamedSpec(line, declaration.eName, List())))
+  let pattern = NamedSpec(line, "System::BasicEquality", listOf(NamedSpec(line, declaration.name, List())))
   let leaves = _leaves(declaration, List()) ?? List()
   ret TraitInstanceStatement(line, name, List(), true, List(), pattern, List(),
-      listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)), declaration.eImports)
+      listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)), declaration.imports)
 
 # A constructible leaf: its unique name, and all its fields root-down.
 class [final] _Leaf(name: String, fields: List<Statement>)
@@ -81,13 +81,13 @@ class [final] _Leaf(name: String, fields: List<Statement>)
 # Generic enums never derive — nor, after monomorphisation, their
 # instantiations (no type params left, still not a source enum).
 fun _isSource(declaration: EnumStatement): Bool
-  ret isEmpty(declaration.eGens) && !contains(declaration.eName, "$generic$")
+  ret isEmpty(declaration.typeParameters) && !contains(declaration.name, "$generic$")
 
 fun _derivable(statements: List<Statement>, providers: List<_Provider>, resolver: Resolver): Set<String>
   # A field whose type is still a name.
   fun unresolved(field: Statement): Bool
     ret match(field)
-      (variable: LetStatement(lType = declared: TypeSpec)) => containsNamedSpec(declared)
+      (variable: LetStatement(declaredType = declared: TypeSpec)) => containsNamedSpec(declared)
       (:LetStatement) => true
       () => false
 
@@ -95,7 +95,7 @@ fun _derivable(statements: List<Statement>, providers: List<_Provider>, resolver
   fun withLeaves(acc: Dict<String, List<_Leaf>>, declaration: EnumStatement): Dict<String, List<_Leaf>>|None
     ret match(_leaves(declaration, List()))
       (leaves: List<_Leaf>) if any(leaves, (leaf) => any(leaf.fields, unresolved)) => None
-      (leaves: List<_Leaf>) if !isEmpty(leaves) => put(acc, declaration.eName, leaves)
+      (leaves: List<_Leaf>) if !isEmpty(leaves) => put(acc, declaration.name, leaves)
       () => acc
 
   # An enum, or a candidate's field, whose type is still a name is an input
@@ -104,8 +104,8 @@ fun _derivable(statements: List<Statement>, providers: List<_Provider>, resolver
   # name, and Payload derived alone (#136).
   fun candidate(acc: Dict<String, List<_Leaf>>, statement: Statement): Dict<String, List<_Leaf>>|None
     ret match(statement)
-      (declaration: EnumStatement(eSpec = :None)) if _isSource(declaration) => None
-      (declaration: EnumStatement(eSpec = declared: TypeSpec)) if _isSource(declaration)
+      (declaration: EnumStatement(enumSpec = :None)) if _isSource(declaration) => None
+      (declaration: EnumStatement(enumSpec = declared: TypeSpec)) if _isSource(declaration)
           && !_hasEquality(declared, Set(), providers, resolver) => withLeaves(acc, declaration)
       () => acc
 
@@ -129,16 +129,16 @@ fun [tail] _survivors(candidates: Dict<String, List<_Leaf>>, ok: Set<String>, pr
 # leaf constructors use. None when any variant is uninhabited (no parameter
 # list, no variants).
 fun _leaves(declaration: EnumStatement, inherited: List<Statement>): List<_Leaf>|None
-  let own = concat(inherited, flattenParams(declaration.eParams))
+  let own = concat(inherited, flattenParams(declaration.parameters))
 
   fun variant(acc: List<_Leaf>, statement: Statement): List<_Leaf>|None
     ret match(statement)
       (nested: EnumStatement) => _leaves(nested, own) ?> (found: List<_Leaf>) => concat(acc, found)
       () => acc
 
-  if isEmpty(declaration.eVariants)
-    ret declaration.eHasParams ? listOf(_Leaf(declaration.eName, own)) : None
-  ret foldSome(declaration.eVariants, List<_Leaf>(), variant)
+  if isEmpty(declaration.variants)
+    ret declaration.hasParameterList ? listOf(_Leaf(declaration.name, own)) : None
+  ret foldSome(declaration.variants, List<_Leaf>(), variant)
 
 
 # ══ where equality comes from ═══════════════════════════════════════════════
@@ -165,18 +165,18 @@ fun _providers(statements: List<Statement>, resolver: Resolver): List<_Provider>
   # name that is not one class.
   fun parentsOf(name: String): List<TypeSpec>|None
     ret match(soleItem(findType(resolver, name)))
-      (:Found(fStmt = declaration: ClassStatement)) => declaration.cAllParents
+      (:Found(statement = declaration: ClassStatement)) => declaration.allParents
       () => List()
 
   fun isEquality(parent: TypeSpec): Bool
     ret match(parent)
-      (named: ClassSpec) => _baseName(named.scName) == "System::BasicEquality"
+      (named: ClassSpec) => _baseName(named.name) == "System::BasicEquality"
       () => false
 
   fun reachesEquality(implemented: ClassSpec): Bool|None
     if isEquality(implemented)
       ret true
-    ret parentsOf(implemented.scName) ?> (parents: List<TypeSpec>) => any(parents, isEquality)
+    ret parentsOf(implemented.name) ?> (parents: List<TypeSpec>) => any(parents, isEquality)
 
   # The type it covers, or a `where` it needs, still a name: which type it
   # provides for is not known yet. Read as covering nothing, a written
@@ -187,11 +187,11 @@ fun _providers(statements: List<Statement>, resolver: Resolver): List<_Provider>
       wheres: List<TypeSpec>): List<_Provider>|None
     if containsNamedSpec(implemented) || any(wheres, containsNamedSpec)
       ret None
-    let generic = indexOf(implemented.scName, "$generic$", 0)
-    ret match(head(implemented.scParams))
+    let generic = indexOf(implemented.name, "$generic$", 0)
+    ret match(head(implemented.typeParameters))
       (covered: TypeSpec) => append(acc, _Covers(params, covered, wheres))
       () => generic < 0 ? acc
-          : append(acc, _Monomorphised(slice(implemented.scName, generic + 9, length(implemented.scName))))
+          : append(acc, _Monomorphised(slice(implemented.name, generic + 9, length(implemented.name))))
 
   # Records `implemented` if it provides equality; None when it cannot be read
   # yet.
@@ -207,13 +207,13 @@ fun _providers(statements: List<Statement>, resolver: Resolver): List<_Provider>
   # (monomorphised, its parents carry mangled names).
   fun sources(acc: List<_Provider>, statement: Statement): List<_Provider>|None
     ret match(statement)
-      (written: TraitInstanceStatement) => added(acc, written.tiPattern, genNames(written.tiGens, List()),
-          written.tiWheres)
-      (witness: LetStatement(lType = declared: ClassSpec)) if hasAttr(witness.lAttrs, "trait")
-          && isEmpty(witness.lGens) => parentsOf(declared.scName)
+      (written: TraitInstanceStatement) => added(acc, written.pattern, genNames(written.typeParameters, List()),
+          written.traitParameters)
+      (witness: LetStatement(declaredType = declared: ClassSpec)) if hasAttr(witness.attributes, "trait")
+          && isEmpty(witness.typeParameters) => parentsOf(declared.name)
               ?> (parents: List<TypeSpec>) => foldSome(parents, acc,
                   (inner, parent) => added(inner, parent, List(), List()))
-      (witness: LetStatement) if hasAttr(witness.lAttrs, "trait") && isEmpty(witness.lGens) => None
+      (witness: LetStatement) if hasAttr(witness.attributes, "trait") && isEmpty(witness.typeParameters) => None
       () => acc
 
   ret foldSome(statements, List<_Provider>(), sources)
@@ -228,10 +228,10 @@ fun _hasEquality(spec: TypeSpec, ok: Set<String>, providers: List<_Provider>, re
 
   fun holds(constraint: TypeSpec, mapping: List<Binding>): Bool
     ret match(constraint)
-      (equality: ClassSpec) if _baseName(equality.scName) == "System::BasicEquality" && exactly(equality.scParams, 1) =>
-          match(head(equality.scParams))
-            (argument: TypeSpec) => _hasEquality(substitute(argument, mapping), ok, providers, resolver)
-            () => false
+      (equality: ClassSpec) if _baseName(equality.name) == "System::BasicEquality"
+          && exactly(equality.typeParameters, 1) => match(head(equality.typeParameters))
+        (argument: TypeSpec) => _hasEquality(substitute(argument, mapping), ok, providers, resolver)
+        () => false
       () => false
 
   fun coveredBy(provider: _Provider): Bool
@@ -243,17 +243,17 @@ fun _hasEquality(spec: TypeSpec, ok: Set<String>, providers: List<_Provider>, re
         () => false
 
   ret match(spec)
-    (assumed: EnumSpec) if contains(ok, assumed.seRoot) && isEmpty(assumed.sePath) => true
+    (assumed: EnumSpec) if contains(ok, assumed.rootName) && isEmpty(assumed.path) => true
     () => unique != "" && any(providers, coveredBy)
 
 # Does a member let its enum derive? Equality exists for its type — or, for
 # an enum at any level, for its root declaration (#136).
 fun _memberHasEquality(field: Statement, ok: Set<String>, providers: List<_Provider>, resolver: Resolver): Bool
   ret match(field)
-    (:LetStatement(lType = level: EnumSpec)) => match(enumLevel(level, List(), resolver))
+    (:LetStatement(declaredType = level: EnumSpec)) => match(enumLevel(level, List(), resolver))
       (root: EnumSpec) => _hasEquality(root, ok, providers, resolver)
       () => false
-    (:LetStatement(lType = declared: TypeSpec)) => _hasEquality(declared, ok, providers, resolver)
+    (:LetStatement(declaredType = declared: TypeSpec)) => _hasEquality(declared, ok, providers, resolver)
     () => false
 
 
@@ -282,7 +282,7 @@ fun _field(binder: String, field: Statement, line: LineRef): Expression
 
 # `==`: the ref_eq shortcut, then a variant-wise field compare.
 fun _equalsMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
-  let line = declaration.psLine
+  let line = declaration.lineRef
   let left = _reference("left", line)
   let right = _reference("right", line)
 
@@ -300,7 +300,7 @@ fun _equalsMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
     let comparison = fold(leaf.fields, none, (acc, field) => compared(acc, field, x, y)) ?? BoolExpression(line, true)
     let same = MatchArm(typedPattern(hashName(y, line), NamedSpec(line, leaf.name, List()), line), comparison, None,
         line)
-    let other = MatchArm(typedPattern(hashName($"o{index}", line), NamedSpec(line, declaration.eName, List()), line),
+    let other = MatchArm(typedPattern(hashName($"o{index}", line), NamedSpec(line, declaration.name, List()), line),
         BoolExpression(line, false), None, line)
     let inner = sizeAtLeast(leaves, 2) ? listOf(same, other) : listOf(same)
     ret MatchArm(typedPattern(hashName(x, line), NamedSpec(line, leaf.name, List()), line),
@@ -311,14 +311,14 @@ fun _equalsMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
   let body = BlockExpression(line, List(),
       TernaryExpression(line, _operation("bool", "yafl_ref_eq", listOf(left, right), line), BoolExpression(line, true),
           MatchExpression(line, left, arms)), "")
-  let parameters = funParamsStmt(listOf(_parameter("left", declaration.eName, line),
-      _parameter("right", declaration.eName, line)), line)
+  let parameters = funParamsStmt(listOf(_parameter("left", declaration.name, line),
+      _parameter("right", declaration.name, line)), line)
   ret FunctionStatement(line, hashName("`==`", line), List(), List(), parameters, body, BuiltinSpec(line, "bool"),
       List(), inventedAt(line))
 
 # hashOf: a peek/store cache around a variant-wise mix.
 fun _hashMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
-  let line = declaration.psLine
+  let line = declaration.lineRef
   let value = _reference("value", line)
   let cache = _reference("$dhc", line)
 
@@ -340,6 +340,6 @@ fun _hashMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
   let stored = _operation("int32", "yafl_hash_store", listOf(value, MatchExpression(line, value, arms)), line)
   let isEmptySlot = _operation("bool", "int32_test_eq", listOf(cache, IntegerExpression(line, 0, 32)), line)
   let body = BlockExpression(line, listOf<Statement>(cached), TernaryExpression(line, isEmptySlot, stored, cache), "")
-  let parameters = funParamsStmt(listOf(_parameter("value", declaration.eName, line)), line)
+  let parameters = funParamsStmt(listOf(_parameter("value", declaration.name, line)), line)
   ret FunctionStatement(line, hashName("hashOf", line), List(), List(), parameters, body, BuiltinSpec(line, "int32"),
       List(), inventedAt(line))

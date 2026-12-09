@@ -51,7 +51,7 @@ fun resolveOverloads(r: Resolver, expected: TypeSpec|None, candidates: List<Foun
 fun rejectedChoice(r: Resolver, expected: TypeSpec|None, written: String, chosen: Found): Bool
   fun decisive(shape: CallableSpec): Bool
     let rivals = findData(r, written)
-    ret !containsNamedSpec(shape) && rivals.bComplete && sizeAtLeast(rivals.bItems, 2)
+    ret !containsNamedSpec(shape) && rivals.complete && sizeAtLeast(rivals.items, 2)
   ret match(expected)
     (shape: CallableSpec) => decisive(shape) && isEmpty(_narrowedByShape(r, shape, listOf(chosen)))
     () => false
@@ -70,8 +70,8 @@ fun _narrowedByShape(r: Resolver, expected: TypeSpec|None, candidates: List<Foun
   if !isEmpty(survivors)
     ret survivors
   ret match(expected)
-    (:CallableSpec(scResult = :TypeSpec)) => match(expected)
-      (shape: CallableSpec) => partitioned(with shape(scResult = None))
+    (:CallableSpec(result = :TypeSpec)) => match(expected)
+      (shape: CallableSpec) => partitioned(with shape(result = None))
       () => survivors
     () => survivors
 
@@ -81,7 +81,7 @@ fun _narrowedByShape(r: Resolver, expected: TypeSpec|None, candidates: List<Foun
 # candidates through this: one asks which candidate a call picks, the other
 # what that candidate then TAKES, and they must not disagree.
 fun candidateSignature(found: Found): TypeSpec|None
-  ret match(stmtType(found.fStmt))
+  ret match(stmtType(found.statement))
     (declared: TypeSpec) => _traitSubstituted(declared, found)
     () => None
 
@@ -93,17 +93,17 @@ fun candidateSignature(found: Found): TypeSpec|None
 # the candidate does NOT own stays put and keeps rejecting concrete instances.
 fun _candidateType(found: Found, r: Resolver): TypeSpec|None
   fun wildcard(name: String): Binding
-    ret Binding(name, NamedSpec(found.fStmt.psLine, "$overload$wildcard", List()))
+    ret Binding(name, NamedSpec(found.statement.lineRef, "$overload$wildcard", List()))
 
   fun own(declared: TypeSpec): TypeSpec
-    let gens = stmtGens(found.fStmt)
-    ret isEmpty(gens) ? declared : substitute(declared, map(gens, (gen) => wildcard(gen.genName)))
+    let gens = stmtGens(found.statement)
+    ret isEmpty(gens) ? declared : substitute(declared, map(gens, (gen) => wildcard(gen.name)))
 
   # A GENERIC ambient instance's placeholders are equally the candidate's own:
   # the instance is a family, and instantiating this member can bind them to
   # whatever the use site holds.
   fun instanceOwn(declared: TypeSpec): TypeSpec
-    ret match(found.fInstanceParams)
+    ret match(found.instanceParameters)
       (names: List<String>) => isEmpty(names) ? declared : substitute(declared, map(names, wildcard))
       () => declared
 
@@ -127,7 +127,7 @@ fun solveInstanceScope(found: Found, own: List<String>, expected: TypeSpec|None,
         && bindsAll(own, bound)
         && !any(bound, (binding) => !isEmpty(placeholderNames(binding.bSpec))) ? substitute(scope, bound) : None
 
-  ret match(expected, found.fTraitScope, stmtType(found.fStmt))
+  ret match(expected, found.traitScope, stmtType(found.statement))
     (wanted: TypeSpec, scope: TypeSpec, declared: TypeSpec) => solved(_traitSubstituted(declared, found), wanted, scope)
     () => None
 
@@ -140,22 +140,22 @@ fun _traitSubstituted(declared: TypeSpec, found: Found): TypeSpec
     () => declared
 
 fun traitMapping(found: Found): List<Binding>|None
-  ret match(found.fTraitScope)
-    (scope: ClassSpec) => ownerMapping(found.fOwner, scope)
+  ret match(found.traitScope)
+    (scope: ClassSpec) => ownerMapping(found.ownerClass, scope)
     () => None
 
 fun ownerMapping(owner: Statement|None, scope: ClassSpec): List<Binding>|None
   ret match(owner)
-    (cls: ClassStatement) => paramMapping(cls.cGens, scope.scParams)
+    (cls: ClassStatement) => paramMapping(cls.typeParameters, scope.typeParameters)
     () => None
 
 fun stmtGens(statement: Statement): List<GenericParameter>
   ret match(statement)
-    (function: FunctionStatement) => function.fGens
-    (binding: LetStatement) => binding.lGens
-    (cls: ClassStatement) => cls.cGens
-    (enumeration: EnumStatement) => enumeration.eGens
-    (alias: TypeAliasStatement) => alias.taGens
+    (function: FunctionStatement) => function.typeParameters
+    (binding: LetStatement) => binding.typeParameters
+    (cls: ClassStatement) => cls.typeParameters
+    (enumeration: EnumStatement) => enumeration.typeParameters
+    (alias: TypeAliasStatement) => alias.typeParameters
     () => List()
 
 
@@ -167,6 +167,6 @@ fun stmtGens(statement: Statement): List<GenericParameter>
 fun substituteClassTypeParams(r: Resolver, receiver: ClassSpec, declared: ClassStatement,
     fieldType: TypeSpec|None): TypeSpec|None
   ret match(fieldType)
-    (ty: TypeSpec) => isEmpty(declared.cGens) || isEmpty(receiver.scParams) ? ty
-        : substitute(ty, paramMapping(declared.cGens, receiver.scParams))
+    (ty: TypeSpec) => isEmpty(declared.typeParameters) || isEmpty(receiver.typeParameters) ? ty
+        : substitute(ty, paramMapping(declared.typeParameters, receiver.typeParameters))
     () => None

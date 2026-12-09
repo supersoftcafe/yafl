@@ -52,11 +52,11 @@ class [final] StmtsOut(slStmts: List<Statement>, slGlobals: List<Statement>, slH
 # it. Once inference owns the slot the flag stays set, so a type that has become
 # concrete is not mistaken for a declaration on the next pass.
 fun hasDeclaredType(binding: LetStatement): Bool
-  ret binding.lType is TypeSpec && !binding.lTypeInferred
+  ret binding.declaredType is TypeSpec && !binding.typeInferred
 
 # hasDeclaredType for a destructure.
 fun destructureHasDeclaredType(destructure: DestructureStatement): Bool
-  ret destructure.dType is TypeSpec && !destructure.dTypeInferred
+  ret destructure.declaredType is TypeSpec && !destructure.typeInferred
 
 fun inferType(current: TypeSpec|None, fresh: TypeSpec|None, declared: Bool, r: Resolver): TypeSpec|None
   ret match(fresh)
@@ -85,11 +85,11 @@ fun inferType(current: TypeSpec|None, fresh: TypeSpec|None, declared: Bool, r: R
 # and unsetting it would only bring the first answer back next pass.
 fun inferredParams(params: Statement, hints: Dict<String, List<Hint>>, r: Resolver): Statement
   fun fromUses(binding: LetStatement): Statement
-    let uses = hintsFor(hints, binding.lName)
+    let uses = hintsFor(hints, binding.name)
     if any(uses, (use) => containsNamedSpec(use.hSpec))
       ret binding
     ret match(hintVerdict(uses, r).vType)
-      (fresh: TypeSpec) => with binding(lType = fresh, lTypeInferred = true)
+      (fresh: TypeSpec) => with binding(declaredType = fresh, typeInferred = true)
       () => binding
 
   fun parameter(target: Statement): Statement
@@ -100,13 +100,13 @@ fun inferredParams(params: Statement, hints: Dict<String, List<Hint>>, r: Resolv
   if isUnsettled(hints)
     ret params
   ret match(params)
-    (destructure: DestructureStatement) => with destructure(dTargets = map<Statement, Statement>(destructure.dTargets,
+    (destructure: DestructureStatement) => with destructure(targets = map<Statement, Statement>(destructure.targets,
         parameter))
     () => params
 
 fun letNames(lets: List<Statement>): Set<String>
   ret fold(lets, Set<String>(), (names, statement) => match(statement)
-    (binding: LetStatement) => add(names, binding.lName)
+    (binding: LetStatement) => add(names, binding.name)
     () => names)
 
 fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<Statement>): Dict<String, List<Hint>>
@@ -124,11 +124,11 @@ fun withoutLocals(hints: Dict<String, List<Hint>>, statements: List<Statement>):
 # fixpoint is not done until they are.
 fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
   let r = classScope(cls, outer)
-  let inherited = findClassesOrError(cls.cImplements, r)
+  let inherited = findClassesOrError(cls.implements, r)
 
   fun parentSlots(slots: List<Slot>, found: FoundClass): List<Slot>
     ret match(found.fcClass)
-      (parent: ClassStatement) => concat(slots, parent.cAllSlots ?? List<Slot>())
+      (parent: ClassStatement) => concat(slots, parent.allSlots ?? List<Slot>())
       () => slots
 
   # Each resolved parent joins the set, then its OWN transitive parents join,
@@ -137,15 +137,16 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
   fun closure(parents: List<TypeSpec>, found: FoundClass): List<TypeSpec>
     fun arguments(sp: TypeSpec): List<TypeSpec>
       ret match(sp)
-        (named: ClassSpec) => named.scParams
+        (named: ClassSpec) => named.typeParameters
         () => List()
 
     fun transitive(parent: ClassStatement, acc: List<TypeSpec>): List<TypeSpec>
-      ret match(parent.cAllParents)
+      ret match(parent.allParents)
         (further: List<TypeSpec>) =>
-            isEmpty(parent.cGens) || isEmpty(arguments(found.fcSpec)) ? addSpecsOnce(acc, further)
+            isEmpty(parent.typeParameters) || isEmpty(arguments(found.fcSpec)) ? addSpecsOnce(acc, further)
             : fold(further, acc,
-                (out, sp) => addSpecOnce(out, substitute(sp, paramMapping(parent.cGens, arguments(found.fcSpec)))))
+                (out, sp) => addSpecOnce(out,
+                    substitute(sp, paramMapping(parent.typeParameters, arguments(found.fcSpec)))))
         () => acc
 
     ret match(found.fcClass)
@@ -154,18 +155,18 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
 
   let slots = overrideInheritedSlots(outer, createSlotsFromMembers(cls), fold(inherited, List<Slot>(), parentSlots))
   let allParents = fold(inherited, List<TypeSpec>(), closure)
-  let params = compileStmt(cls.cParams, r, None)
-  let wheres = compileParams(cls.cWheres, r)
+  let params = compileStmt(cls.parameters, r, None)
+  let wheres = compileParams(cls.traitParameters, r)
   # Members compile in the class-BODY scope: the class's fields and methods
   # (MEMBER-scoped) plus `this`, under the generic type params. Each member fn
   # compiles under a TRANSIENT copy carrying the owner's `where` clause (a
   # member declares no generics or wheres of its own: vtable slots have fixed
   # signatures); the stored statement keeps none.
-  let members = compileStmts(withOwnerWheres(cls.cMembers, cls.cWheres),
-      genScope(cls.cGens, cls.cWheres, RClassBody(outer, cls)), None, List(), List())
-  ret StmtOut(with cls(cParams = stmtOr(params, cls.cParams),
-      cImplements = map<FoundClass, TypeSpec>(inherited, (found) => found.fcSpec), cWheres = wheres.psSpecs,
-      cMembers = stripOwnerWheres(members.slStmts, cls.cWheres), cAllParents = allParents, cAllSlots = slots),
+  let members = compileStmts(withOwnerWheres(cls.statements, cls.traitParameters),
+      genScope(cls.typeParameters, cls.traitParameters, RClassBody(outer, cls)), None, List(), List())
+  ret StmtOut(with cls(parameters = stmtOr(params, cls.parameters),
+      implements = map<FoundClass, TypeSpec>(inherited, (found) => found.fcSpec), traitParameters = wheres.psSpecs,
+      statements = stripOwnerWheres(members.slStmts, cls.traitParameters), allParents = allParents, allSlots = slots),
       concat(params.soExtra, concat(wheres.psGlobals, members.slGlobals)), noHints())
 
 # Every member is marked NOT GLOBAL; the owner's clause is grafted on as well
@@ -174,13 +175,13 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
 # owner happens to carry a `where`.
 fun withOwnerWheres(members: List<Statement>, wheres: List<TypeSpec>): List<Statement>
   ret map<Statement, Statement>(members, (member) => match(member)
-    (function: FunctionStatement) => with function(fWheres = isEmpty(wheres) ? function.fWheres : wheres,
-        fGlobal = false)
+    (function: FunctionStatement) => with function(traitParameters = isEmpty(wheres) ? function.traitParameters
+        : wheres, isGlobal = false)
     () => member)
 
 fun stripOwnerWheres(members: List<Statement>, wheres: List<TypeSpec>): List<Statement>
   ret isEmpty(wheres) ? members : map<Statement, Statement>(members, (member) => match(member)
-    (function: FunctionStatement) => with function(fWheres = List())
+    (function: FunctionStatement) => with function(traitParameters = List())
     () => member)
 
 
@@ -194,33 +195,33 @@ fun stripOwnerWheres(members: List<Statement>, wheres: List<TypeSpec>): List<Sta
 # ignores them, so the layout settling never keeps the loop spinning.
 fun compileEnum(enumeration: EnumStatement, outer: Resolver): StmtOut
   let r = enumScope(enumeration, outer)
-  let params = compileStmt(enumeration.eParams, r, None)
-  let variants = compileStmts(enumeration.eVariants, r, None, List(), List())
+  let params = compileStmt(enumeration.parameters, r, None)
+  let variants = compileStmts(enumeration.variants, r, None, List(), List())
   # Derived equality: a qualifying enum brings its BasicEquality instance with
   # it, placed right after it, once, since an enum that has an instance no
   # longer qualifies. Synthesis reads only names and leaves, which compiling
   # does not change.
-  let derived = derivesEquality(r, enumeration.eName)
+  let derived = derivesEquality(r, enumeration.name)
       ? listOf(Bootstrap::Lower::Ast::DeriveEq::derivedInstance(enumeration))
       : List<Statement>()
-  let compiled = with enumeration(eParams = stmtOr(params, enumeration.eParams), eVariants = variants.slStmts,
-      eRootName = None, eSpec = None)
+  let compiled = with enumeration(parameters = stmtOr(params, enumeration.parameters), variants = variants.slStmts,
+      rootName = None, enumSpec = None)
   ret StmtOut(layoutEnum(compiled), concat(concat(params.soExtra, variants.slGlobals), derived), noHints())
 
 # _assign_specs: the root name, the SHARED all-leaves, each node's OWN
 # valid-leaf subset and its path from the root, onto the root and every variant.
 # Fields are DERIVED, never assigned (identity vs state).
 fun layoutEnum(root: EnumStatement): EnumStatement
-  ret _assignSpecs(root, root.eName, collectLeafNames(root), List())
+  ret _assignSpecs(root, root.name, collectLeafNames(root), List())
 
 fun _assignSpecs(node: EnumStatement, root: String, allLeaves: List<String>, path: List<String>): EnumStatement
   fun variant(statement: Statement): Statement
     ret match(statement)
-      (child: EnumStatement) => _assignSpecs(child, root, allLeaves, append(path, child.eName))
+      (child: EnumStatement) => _assignSpecs(child, root, allLeaves, append(path, child.name))
       () => statement
 
-  ret with node(eVariants = map<Statement, Statement>(node.eVariants, variant), eRootName = root,
-      eSpec = EnumSpec(node.psLine, root, collectLeafNames(node), allLeaves, List(), path))
+  ret with node(variants = map<Statement, Statement>(node.variants, variant), rootName = root,
+      enumSpec = EnumSpec(node.lineRef, root, collectLeafNames(node), allLeaves, List(), path))
 
 # The enum's all_fields, DERIVED from the statement as it currently stands: the
 # tag plus every variant's data fields, root-down. State is derived, never
@@ -228,7 +229,7 @@ fun _assignSpecs(node: EnumStatement, root: String, allLeaves: List<String>, pat
 # CURRENT statement can never see a stale copy. Mirror of Python's
 # EnumStatement.derive_all_fields.
 fun deriveAllFields(enumeration: EnumStatement): List<EnumFieldSpec>
-  ret prepend(EnumFieldSpec("$tag", BuiltinSpec(enumeration.psLine, "int32")), collectDataFields(enumeration))
+  ret prepend(EnumFieldSpec("$tag", BuiltinSpec(enumeration.lineRef, "int32")), collectDataFields(enumeration))
 
 # _collect_data_fields: every TYPED constructor field in the whole tree, first
 # declaration wins (deduplicated by name), as Python's seen-set and append: the
@@ -242,19 +243,19 @@ fun collectDataFields(enumeration: EnumStatement): List<EnumFieldSpec>
 fun _fieldsBelow(node: EnumStatement, acc: _Fields): _Fields
   fun param(found: _Fields, statement: Statement): _Fields
     ret match(statement)
-      (:LetStatement(lType = ty: TypeSpec)) => match(statement)
-        (binding: LetStatement) => contains(found.seen, binding.lName) ? found
-            : _Fields(add(found.seen, binding.lName), append(found.fields, EnumFieldSpec(binding.lName, ty)))
+      (:LetStatement(declaredType = ty: TypeSpec)) => match(statement)
+        (binding: LetStatement) => contains(found.seen, binding.name) ? found
+            : _Fields(add(found.seen, binding.name), append(found.fields, EnumFieldSpec(binding.name, ty)))
         () => found
       () => found
 
-  ret fold(node.eVariants, fold(flattenParams(node.eParams), acc, param), (found, statement) => match(statement)
+  ret fold(node.variants, fold(flattenParams(node.parameters), acc, param), (found, statement) => match(statement)
     (variant: EnumStatement) => _fieldsBelow(variant, found)
     () => found)
 
 fun efIsRoot(enumeration: EnumStatement): Bool
-  ret match(enumeration.eRootName)
-    (root: String) => root == enumeration.eName
+  ret match(enumeration.rootName)
+    (root: String) => root == enumeration.name
     () => false
 
 # The per-pass fields provider: root name to derived fields, memoised for the
@@ -264,7 +265,7 @@ fun efIsRoot(enumeration: EnumStatement): Bool
 # fields: such a spec is only ever a pointer; its layout is never asked for.
 fun enumFieldsProvider(statements: List<Statement>): (:String): List<EnumFieldSpec>
   let roots = fold(statements, Dict<String, EnumStatement>(), (found, statement) => match(statement)
-    (enumeration: EnumStatement) if efIsRoot(enumeration) => put(found, enumeration.eName, enumeration)
+    (enumeration: EnumStatement) if efIsRoot(enumeration) => put(found, enumeration.name, enumeration)
     () => found)
   ret memoize((root: String) => match(get(roots, root))
     (enumeration: EnumStatement) => deriveAllFields(enumeration)
@@ -279,7 +280,7 @@ fun enumFieldsProvider(statements: List<Statement>): (:String): List<EnumFieldSp
 fun enumFieldsVia(r: Resolver, root: String): List<EnumFieldSpec>
   fun derived(): List<EnumFieldSpec>
     ret match(soleItem(findType(r, root)))
-      (:Found(fStmt = enumeration: EnumStatement)) => deriveAllFields(enumeration)
+      (:Found(statement = enumeration: EnumStatement)) => deriveAllFields(enumeration)
       () => List()
 
   ret match(enumFieldsHook(r, root))
@@ -318,13 +319,13 @@ fun [tail] _gatherArms(first: IfStatement, rest: List<Statement>, arms: List<Sta
     if isEmpty(arms) && elseBody is None
       ret _Chain(first, remaining)
     let nested = fold(arms, elseBody ?? List<Statement>(), (falseBranch, arm) => match(arm)
-      (elseIf: ElseIfStatement) => listOf(IfStatement(elseIf.psLine, elseIf.eiCond, elseIf.eiStmts, falseBranch))
+      (elseIf: ElseIfStatement) => listOf(IfStatement(elseIf.lineRef, elseIf.condition, elseIf.body, falseBranch))
       () => falseBranch)
-    ret _Chain(with first(ifFalse = nested), remaining)
+    ret _Chain(with first(falseBlock = nested), remaining)
 
   ret match(head(rest))
     (next: ElseIfStatement) => _gatherArms(first, dropOne(rest), prepend(next, arms))
-    (last: ElseStatement) => folded(last.elStmts, dropOne(rest))
+    (last: ElseStatement) => folded(last.body, dropOne(rest))
     () => folded(None, rest)
 
 
