@@ -91,7 +91,7 @@ def _promote_non_trivial_globals(statements: list[s.Statement]) -> list[s.Statem
 
 def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statement]:
     """A deferred value is one slot, so every deferred destructure — in a
-    block, an `if` branch or at top level — becomes simple deferred lets: one
+    block or an `if` branch — becomes simple deferred lets: one
     holding the whole value, which keeps the destructure's own `[lazy]` or
     `[future]`, and a `[lazy]` let per name reading its field from it. Forcing
     any name forces the value once; a `[future]` value still starts at bind
@@ -137,9 +137,10 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
                                        false_block=thing.false_block if false_block is None else false_block)
         return rw.UNCHANGED
 
-    top = split_all(statements) or statements
-    root = g.ResolverRoot(top)
-    return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in top]
+    # A top-level destructure never gets here: the parser splits it into
+    # plain global lets.
+    root = g.ResolverRoot(statements)
+    return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in statements]
 
 
 def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:
