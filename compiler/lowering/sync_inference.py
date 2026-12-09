@@ -6,10 +6,10 @@ functions — and which function VALUES — can never suspend, and record it on
 the IR so the task lowering can make a call through a sync value a plain
 call (no basic-block split, no resume case, no IfTask).
 
-The fact lives on the function-value type: `FuncPointer.sync`. Every call is
+The fact lives on the function-value type: `FunctionPointer.sync`. Every call is
 a call through a function value, so one rule decides every call site:
 `op.function.get_type().sync`. `GlobalFunction.sync` / `VirtualFunction.sync`
-answer for a constant function value; a StackVar / ObjectField / GlobalVar
+answer for a constant function value; a StackVariable / ObjectField / GlobalVariable
 answers through its type.
 
 The flow
@@ -55,7 +55,7 @@ Anything the flow cannot see is UNKNOWN and makes its dependent fall
 outright: the parameters of an address-taken function (called from sites
 the IR cannot enumerate — `trim.address_taken_functions`), a call result
 through a non-constant function value, closures read out of aggregates,
-arrays and union slots (StructField / ArrayElement / MakeFun), and fields of
+arrays and union slots (StructField / ArrayElement / MakeFunction), and fields of
 foreign (runtime-owned) objects.
 
 Each node falls at most once, so the worklist is linear. Starting
@@ -68,8 +68,8 @@ sync) is trusted and never falls; a may-suspend call inside it keeps its
 IfTask, and reaching the cold path aborts.
 
 Materialisation: `fn.sync`, `sync` on every GlobalFunction/VirtualFunction
-reference, and `FuncPointer(sync=...)` on every function-typed StackVar,
-ObjectField, GlobalVar, parameter / stack-variable declaration and object
+reference, and `FunctionPointer(sync=...)` on every function-typed StackVariable,
+ObjectField, GlobalVariable, parameter / stack-variable declaration and object
 field declaration.
 """
 
@@ -79,17 +79,17 @@ import dataclasses
 import lowering.trim as trim
 from codegen.gen import Application
 from codegen.ir import Function, Object
-from codegen.ops import Call, Move, Op, Phi, Return
+from codegen.ops import Call, Move, Operation, Phi, Return
 from codegen.param import (
-    GlobalFunction, GlobalVar, NewStruct, NewStructTyped, NullPointer,
-    ObjectField, RParam, StackVar, StructField, VirtualFunction,
+    GlobalFunction, GlobalVariable, NewStruct, NewStructTyped, NullPointer,
+    ObjectField, RValue, StackVariable, StructField, VirtualFunction,
     ZeroOf,
 )
-from codegen.typedecl import FuncPointer, Struct, Type
+from codegen.typedecl import FunctionPointer, Struct, Type
 
 
 def _is_fun(t: Type) -> bool:
-    return isinstance(t, FuncPointer)
+    return isinstance(t, FunctionPointer)
 
 
 Path = tuple[str, ...]
@@ -100,7 +100,7 @@ def _fun_paths(t: Type) -> tuple[Path, ...]:
     function itself, `(("_0",), ("p", "f"))` for a struct holding two. The
     flag follows the value wherever the type nests it — a closure riding in
     a tuple or a flattened class is still tracked."""
-    if isinstance(t, FuncPointer):
+    if isinstance(t, FunctionPointer):
         return ((),)
     if isinstance(t, Struct):
         return tuple((name,) + p for name, ft in t.fields for p in _fun_paths(ft))
@@ -109,7 +109,7 @@ def _fun_paths(t: Type) -> tuple[Path, ...]:
 
 def _retype(t: Type, is_sync) -> Type:
     """`t` with each function-typed leaf flagged `is_sync(path)`."""
-    if isinstance(t, FuncPointer):
+    if isinstance(t, FunctionPointer):
         return dataclasses.replace(t, sync=is_sync(()))
     if isinstance(t, Struct) and _fun_paths(t):
         return dataclasses.replace(t, fields=tuple(
@@ -142,7 +142,7 @@ class _SyncFlow:
     def field_node(self, object_name: str, field: str, path: Path) -> Node:
         return ("field",) + self.field_class.get((object_name, field), (object_name, field)) + (path,)
 
-    def callees(self, fn_ref: RParam) -> tuple[str, ...] | None:
+    def callees(self, fn_ref: RValue) -> tuple[str, ...] | None:
         """The functions a call through `fn_ref` can reach, or None when
         the IR cannot enumerate them."""
         match fn_ref:
@@ -153,7 +153,7 @@ class _SyncFlow:
                 return impls if impls and all(i in self.app.functions for i in impls) else None
         return None
 
-    def sources(self, fn_name: str, value: RParam, path: Path) -> list[Node] | None:
+    def sources(self, fn_name: str, value: RValue, path: Path) -> list[Node] | None:
         """The nodes the function-typed leaf `path` of `value` reads, or
         None when it is unknown. A null function holds no function: it
         constrains nothing."""
@@ -161,11 +161,11 @@ class _SyncFlow:
             case GlobalFunction() | VirtualFunction() if path == ():
                 targets = self.callees(value)
                 return None if targets is None else [("fn", t) for t in targets]
-            case StackVar(name=name):
+            case StackVariable(name=name):
                 return [("var", fn_name, name, path)]
             case ObjectField(object_name=obj, field=field):
                 return [self.field_node(obj, field, path)]
-            case GlobalVar(name=name):
+            case GlobalVariable(name=name):
                 return [("global", name, path)]
             case StructField(struct=inner, field=field):
                 return self.sources(fn_name, inner, (field,) + path)
@@ -176,24 +176,24 @@ class _SyncFlow:
                 return []
         return None
 
-    def location(self, fn_name: str, lp: RParam, path: Path) -> Node | None:
+    def location(self, fn_name: str, lp: RValue, path: Path) -> Node | None:
         """The node the function-typed leaf `path` of a WRITE lands in, or
         None for a location whose reads are unknown anyway (an array
         element)."""
         match lp:
-            case StackVar(name=name):
+            case StackVariable(name=name):
                 return ("var", fn_name, name, path)
             case ObjectField(object_name=obj, field=field):
                 return self.field_node(obj, field, path)
-            case GlobalVar(name=name):
+            case GlobalVariable(name=name):
                 return ("global", name, path)
         return None
 
-    def own_param(self, fn_name: str, value: RParam) -> bool:
+    def own_param(self, fn_name: str, value: RValue) -> bool:
         """`value` is one of `fn_name`'s own function parameters."""
         if fn_name not in self.aliases:
             self.aliases[fn_name] = _param_aliases(self.app.functions[fn_name])
-        return isinstance(value, StackVar) and value.name in self.aliases[fn_name]
+        return isinstance(value, StackVariable) and value.name in self.aliases[fn_name]
 
     def call_sources(self, fn_name: str, op: Call) -> list[tuple[list[Node] | None, bool]]:
         """What `op` suspends through: groups of sources (None = unknown),
@@ -240,7 +240,7 @@ class _SyncFlow:
         for src in srcs:
             self.dependents.setdefault(src, []).append(dst)
 
-    def assign(self, fn_name: str, target: RParam, value: RParam) -> None:
+    def assign(self, fn_name: str, target: RValue, value: RValue) -> None:
         """Every function-typed leaf of `target` reads the same leaf of
         `value`."""
         for path in _fun_paths(target.get_type()):
@@ -262,22 +262,22 @@ def _param_aliases(fn: Function) -> set[str]:
     """The function-typed parameters of `fn`, and every variable whose every
     definition is a Move or Phi from one of them — the greatest such set, so
     a loop variable fed by the parameter and by itself qualifies."""
-    defs: dict[str, list[RParam | None]] = {}
+    defs: dict[str, list[RValue | None]] = {}
     for op in fn.ops:
         match op:
-            case Move(target=StackVar(name=name), source=source):
+            case Move(target=StackVariable(name=name), source=source):
                 defs.setdefault(name, []).append(source)
-            case Phi(target=StackVar(name=name), sources=srcs):
+            case Phi(target=StackVariable(name=name), sources=srcs):
                 defs.setdefault(name, []).extend(v for _, v in srcs)
             case _:
                 for w in op.get_live_vars()[1]:
                     defs.setdefault(w.name, []).append(None)
-    alias = {p for p, pt in fn.params.fields if isinstance(pt, FuncPointer) and p not in defs} | set(defs)
+    alias = {p for p, pt in fn.params.fields if isinstance(pt, FunctionPointer) and p not in defs} | set(defs)
     changed = True
     while changed:
         changed = False
         for name, srcs in defs.items():
-            if name in alias and not all(isinstance(s, StackVar) and s.name in alias for s in srcs):
+            if name in alias and not all(isinstance(s, StackVariable) and s.name in alias for s in srcs):
                 alias.discard(name)
                 changed = True
     return alias
@@ -323,7 +323,7 @@ def _build_flow(a: Application) -> _SyncFlow:
         for path in _fun_paths(t):
             flow.fall(node_of(path))
 
-    def feed_params(callee: str, args: RParam, caller: str) -> None:
+    def feed_params(callee: str, args: RValue, caller: str) -> None:
         target = a.functions[callee]
         if not isinstance(args, NewStruct):
             for p, pt in target.params.fields[1:]:
@@ -348,7 +348,7 @@ def _build_flow(a: Application) -> _SyncFlow:
                 flow.flow(None if targets is None else [("result", t, path) for t in targets],
                           flow.location(fn_name, op.register, path))
 
-    def op_edges(fn_name: str, op: Op) -> None:
+    def op_edges(fn_name: str, op: Operation) -> None:
         match op:
             case Call():
                 call_edges(fn_name, op)
@@ -394,7 +394,7 @@ def _build_flow(a: Application) -> _SyncFlow:
                     flow.flow(flow.sources("", value, path),
                               flow.field_node(gl.object_name, field, path))
         else:
-            flow.assign("", GlobalVar(gl.type, gl.name), gl.init)
+            flow.assign("", GlobalVariable(gl.type, gl.name), gl.init)
 
     flow.solve()
     return flow
@@ -410,19 +410,19 @@ def infer_sync(a: Application) -> Application:
             for name, t in struct.fields))
 
     def materialise(fn: Function) -> Function:
-        def replacer(p: RParam) -> RParam:
+        def replacer(p: RValue) -> RValue:
             match p:
                 case GlobalFunction() | VirtualFunction():
                     targets = flow.callees(p)
                     return dataclasses.replace(p, sync=targets is not None and all(
                         flow.is_sync(("fn", t)) for t in targets))
-                case StackVar(name=name) if _fun_paths(p.type):
+                case StackVariable(name=name) if _fun_paths(p.type):
                     return dataclasses.replace(p, type=_retype(
                         p.type, lambda path: flow.is_sync(("var", fn.name, name, path))))
                 case ObjectField(object_name=obj, field=field) if _fun_paths(p.type):
                     return dataclasses.replace(p, type=_retype(
                         p.type, lambda path: flow.is_sync(flow.field_node(obj, field, path))))
-                case GlobalVar(name=name) if _fun_paths(p.type):
+                case GlobalVariable(name=name) if _fun_paths(p.type):
                     return dataclasses.replace(p, type=_retype(
                         p.type, lambda path: flow.is_sync(("global", name, path))))
             return p
@@ -430,7 +430,7 @@ def infer_sync(a: Application) -> Application:
         def var_node(name: str, path: Path) -> Node:
             return ("var", fn.name, name, path)
 
-        def materialise_op(op: Op) -> Op:
+        def materialise_op(op: Operation) -> Operation:
             new = op.replace_params(replacer)
             # A direct or virtual callee answers for THIS call site: a
             # maybe_async callee handed only sync functions returns a value.

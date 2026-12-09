@@ -256,7 +256,7 @@ class PinSetExpression(Expression):
         field_type = self.target.get_type(resolver)
         obj_b = self.subject.generate(resolver).with_prefix("psobj")
         val_b = self.value.generate_to(resolver, field_type).with_prefix("psval")
-        old = cg_p.StackVar(field_type.generate(resolver), "psold")
+        old = cg_p.StackVariable(field_type.generate(resolver), "psold")
         # Kept when the answer goes unread: the call is the store.
         call = cg_o.Move(old, cg_p.RuntimeInvoke("object_pin_set", cg_p.NewStruct((
             ("o", obj_b.result_var),

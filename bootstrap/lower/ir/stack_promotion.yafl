@@ -4,7 +4,7 @@
 # if the pointer never leaves the function, the allocation — and every GC
 # cost attached to it — buys nothing. A promoted object dissolves into ONE
 # LOCAL PER FIELD (`reg$field`): stores and reads become plain Moves and
-# StackVar reads. ESCAPES (any one disqualifies): returned / call arg /
+# StackVariable reads. ESCAPES (any one disqualifies): returned / call arg /
 # Phi'd; bare pointer consumed anywhere (a field READ of it is fine);
 # saved across a suspension; an unmodelled op shape reading it (the whole
 # escape question lives in escapes.yafl, shared with fast_stores); a
@@ -25,91 +25,88 @@ import Bootstrap::Lower::Ir::Escapes
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
-fun promoteToStack(app: CgApp): CgApp
-  fun promoteFunction(function: CgFunction): CgFunction
+fun promoteToStack(app: Application): Application
+  fun promoteFunction(function: Function): Function
     let promoted = _candidates(function, app)
 
     # A promoted object's field as its own local, `register$field`, typed
     # as the class declares it.
-    fun fieldLocal(register: String, field: String): RParam
-      let type = match(firstWhere(get(promoted, register) ?? List(), (payload) => payload.fieldName == field))
-        (declared: CgField) => declared.fieldType
-        () => CgVoid()
-      ret RpStackVar(type, $"{register}${field}")
+    fun fieldLocal(register: String, field: String): RValue
+      let type = match(firstWhere(get(promoted, register) ?? List(), (payload) => payload.name == field))
+        (declared: StructMember) => declared.type
+        () => VoidType()
+      ret StackVariable(type, $"{register}${field}")
 
-    fun rewrite(param: RParam): RParam
+    fun rewrite(param: RValue): RValue
       ret match(param)
-        (read: RpObjectField(pointer = base: RpStackVar, index = :None)) if contains(promoted, base.name) =>
+        (read: ObjectField(pointer = base: StackVariable, index = :None)) if contains(promoted, base.name) =>
             fieldLocal(base.name, read.field)
         () => param
 
-    fun rewriteOp(done: Array<Op>, op: Op): Array<Op>
+    fun rewriteOp(done: Array<Operation>, op: Operation): Array<Operation>
       ret match(op)
         # NewObject zero-fills; the field locals must match so a
         # partially-initialised read stays defined.
-        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => fold(get(promoted,
-            register.name)
-            ?? List(), done,
-            (acc, field) => push(acc,
-                OpMove(Dict(), fieldLocal(register.name, field.fieldName), _zeroOf(field.fieldType), false)))
-        (move: OpMove(moveTarget = store: RpObjectField(pointer = base: RpStackVar,
+        (:NewObjectOperation(register = register: StackVariable)) if contains(promoted, register.name) =>
+            fold(get(promoted, register.name) ?? List(), done,
+                (acc, field) => push(acc,
+                    MoveOperation(Dict(), fieldLocal(register.name, field.name), _zeroOf(field.type), false)))
+        (move: MoveOperation(target = store: ObjectField(pointer = base: StackVariable,
             index = :None))) if contains(promoted, base.name) => push(done,
-                OpMove(Dict(), fieldLocal(base.name, store.field), replaceParams(move.moveSource, rewrite), false))
+                MoveOperation(Dict(), fieldLocal(base.name, store.field), replaceParams(move.source, rewrite), false))
         () => push(done, opReplaceParams(op, rewrite))
 
     # Declaration order: the locals that survive, then each promoted
     # object's payload, in the order the objects are made.
-    fun fieldsOf(fields: List<CgField>, op: Op): List<CgField>
+    fun fieldsOf(fields: List<StructMember>, op: Operation): List<StructMember>
       ret match(op)
-        (:OpNewObject(newObjRegister = register: RpStackVar)) if contains(promoted, register.name) => concat(fields,
-            map(get(promoted, register.name) ?? List(),
-                (field) => with field(fieldName = $"{register.name}${field.fieldName}")))
+        (:NewObjectOperation(register = register: StackVariable)) if contains(promoted, register.name) => concat(fields,
+            map(get(promoted, register.name) ?? List(), (field) => with field(name = $"{register.name}${field.name}")))
         () => fields
 
     if isEmpty(promoted)
       ret function
-    let kept = filter(structFieldsOrEmpty(function.fnStackVars), (field) => !contains(promoted, field.fieldName))
-    ret with function(fnOps = fold(function.fnOps, Array<Op>(), rewriteOp),
-        fnStackVars = CgStruct(fold(function.fnOps, kept, fieldsOf)))
+    let kept = filter(structFieldsOrEmpty(function.stackVariables), (field) => !contains(promoted, field.name))
+    ret with function(operations = fold(function.operations, Array<Operation>(), rewriteOp),
+        stackVariables = StructType(fold(function.operations, kept, fieldsOf)))
 
   ret appWithFunctions(app, powerMap(appFunctions(app), promoteFunction))
 
 # The class's payload (fields minus the vtable header), or None when the
 # shape isn't promotable. A [pinnable] object is never promoted: the runtime's
 # late write assumes its target is a heap object.
-fun _payloadFields(object: CgObject|None): List<CgField>|None
+fun _payloadFields(object: Object|None): List<StructMember>|None
   ret match(object)
-    (promotable: CgObject(objLengthField = :None, objIsMutable = *false, objIsForeign = *false,
-        objIsPinnable = *false)) => filter(structFieldsOrEmpty(promotable.objFields),
-            (field) => field.fieldName != "type")
-            |> (fields) => any(fields, (field) => field.fieldType is CgArray) ? None : fields
+    (promotable: Object(lengthField = :None, isMutable = *false, isForeign = *false, isPinnable = *false)) =>
+        filter(structFieldsOrEmpty(promotable.fields), (field) => field.name != "type")
+            |> (fields) => any(fields, (field) => field.type is ArrayType) ? None : fields
     () => None
 
-fun _zeroOf(type: CgType): RParam
+fun _zeroOf(type: CType): RValue
   ret match(type)
-    (:CgDataPointer) => RpNullPointer()
-    (integer: CgInt) => RpInteger(0, integer.precision)
-    () => RpZeroOf(type)
+    (:DataPointerType) => NullPointer()
+    (integer: IntType) => IntegerConstant(0, integer.precision)
+    () => ZeroOf(type)
 
 # Register name → payload, for each object made once whose pointer never
 # leaves the function (escapes.yafl decides).
-fun _candidates(function: CgFunction, app: CgApp): Dict<String, List<CgField>>
-  fun countLocal(counts: Dict<String, Int>, written: RParam): Dict<String, Int>
+fun _candidates(function: Function, app: Application): Dict<String, List<StructMember>>
+  fun countLocal(counts: Dict<String, Int>, written: RValue): Dict<String, Int>
     ret match(written)
-      (local: RpStackVar) => bumpCount(counts, local.name)
+      (local: StackVariable) => bumpCount(counts, local.name)
       () => counts
 
-  fun newObject(news: Dict<String, List<CgField>>, op: Op): Dict<String, List<CgField>>
+  fun newObject(news: Dict<String, List<StructMember>>, op: Operation): Dict<String, List<StructMember>>
     ret match(op)
-      (allocation: OpNewObject(newObjRegister = register: RpStackVar, newObjSize = :None)) =>
-          match(_payloadFields(appObject(app, allocation.newObjName)))
-            (payload: List<CgField>) => put(news, register.name, payload)
+      (allocation: NewObjectOperation(register = register: StackVariable, size = :None)) =>
+          match(_payloadFields(appObject(app, allocation.name)))
+            (payload: List<StructMember>) => put(news, register.name, payload)
             () => news
       () => news
 
-  let ops = function.fnOps
+  let ops = function.operations
   let definitions = fold(ops, Dict<String, Int>(), (counts, op) => fold(opGetLiveVars(op).writes, counts, countLocal))
-  let news = fold(ops, Dict<String, List<CgField>>(), newObject)
+  let news = fold(ops, Dict<String, List<StructMember>>(), newObject)
   ret fold(keys(news), news,
       (kept, name) =>
           countOf(definitions, name) == 1 && !any(ops, (op) => opPublishes(op, name)) ? kept : remove(kept, name))

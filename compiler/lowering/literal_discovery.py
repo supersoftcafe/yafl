@@ -86,13 +86,13 @@ import re
 
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
-from codegen.ops import Call, Jump, JumpIf, Label, Move, NewObject, Op, Phi, Return
-from codegen.param import (ArrayElement, FunField, GlobalFunction, GlobalVar, InitArray,
-                           IntEqConst, Integer, MakeFun, NewStruct, NewStructTyped,
-                           NullPattern, NullPointer, ObjectField, ObjVtableEq, RParam,
-                           RuntimeInvoke, StackVar, StaticObjectRef, String, Float, StructField,
+from codegen.ops import Call, Jump, JumpIf, Label, Move, NewObject, Operation, Phi, Return
+from codegen.param import (ArrayElement, FunctionField, GlobalFunction, GlobalVariable, InitArray,
+                           IntegerEqualsConstant, Integer, MakeFunction, NewStruct, NewStructTyped,
+                           NullPattern, NullPointer, ObjectField, ObjectVtableEquals, RValue,
+                           RuntimeInvoke, StackVariable, StaticObjectReference, String, Float, StructField,
                            VirtualFunction, VtableDiscriminator, ZeroOf, FieldOffset)
-from codegen.typedecl import Array, DataPointer, FuncPointer, Int, IntPtr, Str, Struct, Type
+from codegen.typedecl import Array, DataPointer, FunctionPointer, Int, IntPointer, Str, Struct, Type
 import lowering.eager_globals
 
 STEP_LIMIT = 10_000       # interpreted operations per evaluated call, by default (--literal-step-budget)
@@ -156,7 +156,7 @@ class Fun:
 
 @dataclasses.dataclass(frozen=True)
 class Code:
-    """A closure's code word read on its own (FunField "f"): the code of
+    """A closure's code word read on its own (FunctionField "f"): the code of
     function `name`, or None for no closure."""
     name: str | None
 
@@ -167,7 +167,7 @@ class Atom:
     global that holds it (`home`), if one does. A bigint or string literal
     is static data in an initialiser but a compound literal — stack storage —
     in code, so code reads it from a global."""
-    rparam: RParam
+    rparam: RValue
     home: str | None = None
 
 
@@ -196,11 +196,11 @@ def _wrap(value: int, bits: int) -> int:
 def _zero(ty: Type) -> object:
     if isinstance(ty, Int):
         return 0
-    if isinstance(ty, IntPtr):
+    if isinstance(ty, IntPointer):
         return 0
     if isinstance(ty, DataPointer):
         return NULL
-    if isinstance(ty, FuncPointer):
+    if isinstance(ty, FunctionPointer):
         return Fun(None, NULL)
     if isinstance(ty, Struct):
         return Struct_({n: _zero(ft) for n, ft in ty.fields})
@@ -446,8 +446,8 @@ class Machine:
         s = self.statics[name]
         return s["obj"], s["fields"], s["items"]
 
-    def constant(self, p: RParam) -> object:
-        """The value of an RParam that holds no variable (a static's data)."""
+    def constant(self, p: RValue) -> object:
+        """The value of an RValue that holds no variable (a static's data)."""
         match p:
             case Integer(value=v, precision=0):
                 return Atom(p)
@@ -459,15 +459,15 @@ class Machine:
                 return NULL
             case ZeroOf(value_type=ty):
                 return _zero(ty)
-            case StaticObjectRef(name=n):
+            case StaticObjectReference(name=n):
                 return Ref(n)
-            case GlobalVar(name=n):
+            case GlobalVariable(name=n):
                 return self.global_value(n)
             case NewStruct(values=vs) | NewStructTyped(values=vs):
                 return Struct_({n: self.constant(v) for n, v in vs})
             case GlobalFunction(name=n, object=o, external=False, c_symbol=None):
                 return Fun(n, NULL if o is None else self.constant(o))
-            case FunField(fun=GlobalFunction(name=n, object=o, external=False, c_symbol=None), part=part):
+            case FunctionField(fun=GlobalFunction(name=n, object=o, external=False, c_symbol=None), part=part):
                 # A closure's word in a static: how Emitter writes a Code.
                 return Code(n) if part == "f" else (NULL if o is None else self.constant(o))
         raise Stop(OPAQUE)
@@ -546,9 +546,9 @@ class Machine:
         c = self.class_of(v)
         return 1 if c == cls or cls in self.app.objects[c].extends else 0
 
-    def eval(self, p: RParam, env: dict) -> object:
+    def eval(self, p: RValue, env: dict) -> object:
         match p:
-            case StackVar(name=n):
+            case StackVariable(name=n):
                 try:
                     return env[n]
                 except KeyError:
@@ -570,7 +570,7 @@ class Machine:
                 return Fun(n, NULL if o is None else self.eval(o, env))
             case RuntimeInvoke(function=fname, parameters=ps):
                 return self.runtime(fname, self.eval(ps, env))
-            case IntEqConst(value=v, const_val=c):
+            case IntegerEqualsConstant(value=v, const_val=c):
                 x = self.eval(v, env)
                 if isinstance(x, int):
                     return 1 if x == c else 0
@@ -581,7 +581,7 @@ class Machine:
                 raise Stop(OPAQUE)
             case VtableDiscriminator(value=v):
                 return self.app.objects[self.class_of(self.eval(v, env))].discriminator
-            case ObjVtableEq(value=v, class_name=cls) if cls is not None:
+            case ObjectVtableEquals(value=v, class_name=cls) if cls is not None:
                 return self.is_a(self.eval(v, env), cls)
             case NullPattern(tests=tests):
                 for word, is_null in tests:
@@ -591,13 +591,13 @@ class Machine:
                     if _is_null_word(w) != is_null:
                         return 0
                 return 1
-            case FunField(fun=fp, part=part):
+            case FunctionField(fun=fp, part=part):
                 # One word of a closure, as an enum packs one into two.
                 f = self.eval(fp, env)
                 if not isinstance(f, Fun):
                     raise Stop(OPAQUE)
                 return Code(f.name) if part == "f" else f.env
-            case MakeFun(code=cp, env=ep):
+            case MakeFunction(code=cp, env=ep):
                 c = self.eval(cp, env)
                 if c == 0:
                     c = Code(None)
@@ -674,7 +674,7 @@ class Machine:
             return 1 if _same(arguments[0], arguments[1]) else 0
         raise Stop(OPAQUE)
 
-    def target(self, f: RParam, env: dict) -> tuple[str, object]:
+    def target(self, f: RValue, env: dict) -> tuple[str, object]:
         match f:
             case VirtualFunction(name=slot, object=op):
                 this = self.eval(op, env)
@@ -769,7 +769,7 @@ class Machine:
                             raise Stop(OPAQUE)
                         values.append(self.eval(src, env))
                     for phi, v in zip(phis, values):
-                        if not isinstance(phi.target, StackVar):
+                        if not isinstance(phi.target, StackVariable):
                             raise Stop(OPAQUE)
                         env[phi.target.name] = v
                 case Move(target=t, source=RuntimeInvoke(function="object_pin_set", parameters=NewStruct(
@@ -850,13 +850,13 @@ class Machine:
                 case _:
                     raise Stop(OPAQUE)
 
-    def store(self, target: RParam, value: object, env: dict) -> None:
+    def store(self, target: RValue, value: object, env: dict) -> None:
         match target:
-            case StackVar(name=n):
+            case StackVariable(name=n):
                 env[n] = value
             case ObjectField(pointer=ptr, field=f, index=idx):
                 self.write(self.eval(ptr, env), f, None if idx is None else self.eval(idx, env), value)
-            case GlobalVar():
+            case GlobalVariable():
                 raise Stop(EFFECT)
             case _:
                 raise Stop(OPAQUE)
@@ -878,39 +878,39 @@ class Emitter:
         self.names: dict[int, str] = {}
         self.globals: dict[str, Global] = {}
 
-    def value(self, v: object, ty: Type, in_static: bool) -> RParam:
-        """`v` as an RParam of type `ty`; in a static initialiser, or in code."""
+    def value(self, v: object, ty: Type, in_static: bool) -> RValue:
+        """`v` as an RValue of type `ty`; in a static initialiser, or in code."""
         match v:
             case int():
                 if isinstance(ty, Int):
                     return Integer(v, ty.precision)
-                if isinstance(ty, IntPtr):
+                if isinstance(ty, IntPointer):
                     return Integer(v, 64) if v else ZeroOf(ty)
                 raise Stop(OPAQUE)
             case Atom(rparam=rp, home=home):
                 if in_static:
                     return rp
                 if home is not None:
-                    return GlobalVar(self.m.app.globals[home].type, home)
+                    return GlobalVariable(self.m.app.globals[home].type, home)
                 if isinstance(rp, String) or (isinstance(rp, Integer) and rp.precision == 0):
                     return self.literal(rp)
                 return rp
             case _Null():
                 return NullPointer() if isinstance(ty, DataPointer) else ZeroOf(ty)
             case Ref(name=n):
-                return StaticObjectRef(n) if in_static else GlobalVar(DataPointer(), n)
+                return StaticObjectReference(n) if in_static else GlobalVariable(DataPointer(), n)
             case Obj():
                 return self.object(v, in_static)
             case Fun(name=None) | Code(name=None):
                 return ZeroOf(ty)
             case Code(name=n):
                 # The code word alone: an integer the C compiler takes as a
-                # constant, in a static initialiser too (FunField.to_c).
-                if not isinstance(ty, IntPtr):
+                # constant, in a static initialiser too (FunctionField.to_c).
+                if not isinstance(ty, IntPointer):
                     raise Stop(OPAQUE)
-                return FunField(GlobalFunction(n), "f")
+                return FunctionField(GlobalFunction(n), "f")
             case Fun(name=n, env=e):
-                if not isinstance(ty, FuncPointer):
+                if not isinstance(ty, FunctionPointer):
                     raise Stop(OPAQUE)
                 return GlobalFunction(n, None if e is NULL else self.value(e, DataPointer(), in_static))
             case Struct_(fields=fs):
@@ -920,7 +920,7 @@ class Emitter:
                 return NewStruct(values) if in_static else NewStructTyped(ty, values)
         raise Stop(OPAQUE)
 
-    def literal(self, rp: RParam) -> GlobalVar:
+    def literal(self, rp: RValue) -> GlobalVariable:
         """A global holding bigint or string literal `rp`, for code to read."""
         key = f"i:{rp.value}" if isinstance(rp, Integer) else f"s:{rp.value}"
         name = self.known_literals.get(key) or self.literals.get(key)
@@ -929,11 +929,11 @@ class Emitter:
             self.counter[0] += 1
             self.literals[key] = name
             self.globals[name] = Global(name=name, type=rp.get_type(), init=rp)
-        return GlobalVar(rp.get_type(), name)
+        return GlobalVariable(rp.get_type(), name)
 
-    def object(self, o: Obj, in_static: bool) -> RParam:
+    def object(self, o: Obj, in_static: bool) -> RValue:
         n = self.static(o)
-        return StaticObjectRef(n) if in_static else GlobalVar(DataPointer(), n)
+        return StaticObjectReference(n) if in_static else GlobalVariable(DataPointer(), n)
 
     def static(self, o: Obj) -> str:
         if id(o) in self.known:
@@ -1015,9 +1015,9 @@ def _construction_stores(ops: list, once: set[str]) -> dict[str, list[Move]]:
     merge of branches, a parameter once inlined) may reach any object of its
     class, so no construction of that class is one."""
     allocated = {op.register.name for op in ops
-                 if isinstance(op, NewObject) and isinstance(op.register, StackVar)}
+                 if isinstance(op, NewObject) and isinstance(op.register, StackVariable)}
     news = {op.register.name: op for op in ops
-            if isinstance(op, NewObject) and isinstance(op.register, StackVar)
+            if isinstance(op, NewObject) and isinstance(op.register, StackVariable)
             and op.register.name in once and not op.pinned}
     stores: dict[str, list[Move]] = {n: [] for n in news}
     elsewhere: set[str] = set()     # classes written later through another name
@@ -1025,12 +1025,12 @@ def _construction_stores(ops: list, once: set[str]) -> dict[str, list[Move]]:
         if not (isinstance(op, Move) and isinstance(op.target, ObjectField)):
             continue
         ptr, later = op.target.pointer, not op.target.fresh or op.target.fill
-        if isinstance(ptr, StackVar) and ptr.name in stores:
+        if isinstance(ptr, StackVariable) and ptr.name in stores:
             if later:
                 news.pop(ptr.name, None)        # written later: not a literal
             else:
                 stores[ptr.name].append(op)
-        elif later and not (isinstance(ptr, StackVar) and ptr.name in allocated):
+        elif later and not (isinstance(ptr, StackVariable) and ptr.name in allocated):
             elsewhere.add(op.target.object_name)
     return {n: stores[n] for n, new in news.items() if new.name not in elsewhere}
 
@@ -1048,10 +1048,10 @@ class Constants:
         defs: dict[str, int] = {}
         for op in ops:
             for t in op.targets():
-                if isinstance(t, StackVar):
+                if isinstance(t, StackVariable):
                     defs[t.name] = defs.get(t.name, 0) + 1
         self.once = {n for n, k in defs.items() if k == 1}
-        self.sources: dict[str, RParam] = {}
+        self.sources: dict[str, RValue] = {}
         for op in ops:
             if isinstance(op, Move):
                 self.define(op.target, op.source)
@@ -1070,8 +1070,8 @@ class Constants:
             self.values[name] = o
             self.registers[id(o)] = name
 
-    def define(self, target: RParam, source: RParam) -> None:
-        if isinstance(target, StackVar) and target.name in self.once:
+    def define(self, target: RValue, source: RValue) -> None:
+        if isinstance(target, StackVariable) and target.name in self.once:
             self.sources[target.name] = source
 
     def adopt(self, name: str, o: "Obj") -> None:
@@ -1116,7 +1116,7 @@ class Constants:
         return o
 
 
-def _constant_args(machine: Machine, ps: RParam, consts: Constants) -> list | None:
+def _constant_args(machine: Machine, ps: RValue, consts: Constants) -> list | None:
     """The call's arguments, if every one is a compile-time constant."""
     try:
         args = machine.eval(ps, consts)
@@ -1147,7 +1147,7 @@ class Builder(Emitter):
         self.first = first
         self.ops: list = []
         self.vars: list[tuple[str, Type]] = []
-        self.built: dict[int, StackVar] = {}
+        self.built: dict[int, StackVariable] = {}
         self.objects: list[tuple[str, Obj]] = []
         self.shaped: list[tuple[Obj, dict, list | None]] = []
         self.stores = 0
@@ -1166,7 +1166,7 @@ class Builder(Emitter):
         return all(self.__unchanged(x, inner) for v in list(o.fields.values()) + list(o.items or ())
                    for x in _objects_in(v))
 
-    def object(self, o: Obj, in_static: bool) -> RParam:
+    def object(self, o: Obj, in_static: bool) -> RValue:
         # An object already made static (a fill, or what a fill holds) is
         # emitted as that static.
         if in_static or id(o) in self.names:
@@ -1175,7 +1175,7 @@ class Builder(Emitter):
             return self.built[id(o)]
         reg_name = self.consts.registers.get(id(o))
         if reg_name is not None and reg_name in self.available and self.__unchanged(o):
-            return StackVar(DataPointer(nonnull=True), reg_name)
+            return StackVariable(DataPointer(nonnull=True), reg_name)
         obj = self.m.app.objects[o.cls]
         fields, items = _shape(obj, o, shared=False)
         self.shaped.append((o, fields, items))
@@ -1185,7 +1185,7 @@ class Builder(Emitter):
         elem = obj.fields.fields[-1]
         item_values = ([self.value(x, elem[1].type, False) for x in items]
                        if items is not None and isinstance(elem[1], Array) else None)
-        reg = StackVar(DataPointer(nonnull=True), f"{self.var_prefix}{self.first + len(self.vars)}")
+        reg = StackVariable(DataPointer(nonnull=True), f"{self.var_prefix}{self.first + len(self.vars)}")
         self.vars.append((reg.name, reg.type))
         self.ops.append(NewObject(o.cls, reg, None if item_values is None else Integer(len(item_values), 32)))
         for fname, ftype, rp in values:
@@ -1205,7 +1205,7 @@ def single_edge_copies(fn: Function) -> Function:
     the Moves they are. Phis read their sources together, so a run is turned
     into Moves only when none of its sources reads one of its targets."""
     ops = list(fn.ops)
-    out: list[Op] = []
+    out: list[Operation] = []
     i = 0
     while i < len(ops):
         if not isinstance(ops[i], Phi):
@@ -1216,8 +1216,8 @@ def single_edge_copies(fn: Function) -> Function:
         while j < len(ops) and isinstance(ops[j], Phi):
             j += 1
         run = ops[i:j]
-        targets = {p.target.name for p in run if isinstance(p.target, StackVar)}
-        reads = {x.name for p in run for _, v in p.sources for x in v.flatten() if isinstance(x, StackVar)}
+        targets = {p.target.name for p in run if isinstance(p.target, StackVariable)}
+        reads = {x.name for p in run for _, v in p.sources for x in v.flatten() if isinstance(x, StackVariable)}
         if all(len(p.sources) == 1 for p in run) and not targets & reads:
             out.extend(Move(p.target, p.sources[0][1]) for p in run)
         else:
@@ -1322,7 +1322,7 @@ class _Stage1:
             folded = self.fold_op(op, consts, fn_index, available)
             if folded is None:
                 out.append(op)
-                if isinstance(op, NewObject) and isinstance(op.register, StackVar):
+                if isinstance(op, NewObject) and isinstance(op.register, StackVariable):
                     available.add(op.register.name)
             else:
                 out.extend(folded)
@@ -1339,7 +1339,7 @@ class _Stage1:
                 self.ran_loops = True
             self.app.functions[name] = fn
 
-    def fold_op(self, op: Op, consts: Constants, fn_index: int, available: set[str]) -> list | None:
+    def fold_op(self, op: Operation, consts: Constants, fn_index: int, available: set[str]) -> list | None:
         """The ops that replace `op` when it folds, or None (ldFoldOp)."""
         match op:
             case Call():
@@ -1387,7 +1387,7 @@ class _Stage1:
         strings, an interpolation): its value, when it is a constant the
         interpreter carries whole, becomes a literal."""
         src = op.source
-        if not (isinstance(src, RuntimeInvoke) and isinstance(op.target, StackVar)) \
+        if not (isinstance(src, RuntimeInvoke) and isinstance(op.target, StackVariable)) \
                 or src.function in ("object_pin_set", "object_unpin"):
             return None
         m = self.machine
@@ -1457,7 +1457,7 @@ class _Stage1:
             if not isinstance(after, Label):
                 return None                     # off its end into the next block's code
             target = after.name
-        defined = {t.name for op in ops[i:end] for t in op.targets() if isinstance(t, StackVar)}
+        defined = {t.name for op in ops[i:end] for t in op.targets() if isinstance(t, StackVariable)}
         read: set[str] = set()
         for j, op in enumerate(ops):
             if i <= j < end:
@@ -1465,10 +1465,10 @@ class _Stage1:
             if isinstance(op, Phi):
                 for label, v in op.sources:
                     if label not in inside or label == exit_.block:
-                        read |= {x.name for x in v.flatten() if isinstance(x, StackVar)}
+                        read |= {x.name for x in v.flatten() if isinstance(x, StackVariable)}
             else:
-                own = {t.name for t in op.targets() if isinstance(t, StackVar)}
-                read |= {x.name for x in op.all_params() if isinstance(x, StackVar)} - own
+                own = {t.name for t in op.targets() if isinstance(t, StackVariable)}
+                read |= {x.name for x in op.all_params() if isinstance(x, StackVariable)} - own
         live = sorted(defined & read)
         if any(n not in env.local for n in live):
             return None
@@ -1489,8 +1489,8 @@ class _Stage1:
         self.commit_into(builder, filled, consts, available)
         moves = []
         for n, ty, rp in values:
-            consts.define(StackVar(ty, n), rp)
-            moves.append(Move(StackVar(ty, n), rp))
+            consts.define(StackVariable(ty, n), rp)
+            moves.append(Move(StackVariable(ty, n), rp))
         self.new_vars.extend(builder.vars)
         return [ops[i]] + builder.ops + moves + [Jump(target)], end, (target, exit_.block, head, inside)
 
@@ -1556,13 +1556,13 @@ def _drop_dead_constructions(ops: list) -> list:
     one reader of its children, a dead copy the one reader of its source."""
     def own(op) -> str | None:
         if (isinstance(op, Move) and isinstance(op.target, ObjectField) and op.target.fresh
-                and isinstance(op.target.pointer, StackVar)):
+                and isinstance(op.target.pointer, StackVariable)):
             return op.target.pointer.name
         return None
 
     while True:
         news = {op.register.name for op in ops
-                if isinstance(op, NewObject) and isinstance(op.register, StackVar)}
+                if isinstance(op, NewObject) and isinstance(op.register, StackVariable)}
         read: set[str] = set()
         for op in ops:
             if isinstance(op, NewObject):
@@ -1581,11 +1581,11 @@ def _drop_dead_constructions(ops: list) -> list:
         dead_news = news - read
         kept = []
         for op in ops:
-            if isinstance(op, NewObject) and isinstance(op.register, StackVar) and op.register.name in dead_news:
+            if isinstance(op, NewObject) and isinstance(op.register, StackVariable) and op.register.name in dead_news:
                 continue
             if own(op) in dead_news:
                 continue
-            if (isinstance(op, Move) and isinstance(op.target, StackVar) and not op.keep
+            if (isinstance(op, Move) and isinstance(op.target, StackVariable) and not op.keep
                     and op.target.name not in read):
                 continue
             kept.append(op)
@@ -1608,7 +1608,7 @@ def settle_globals(app: Application) -> Application:
     that needs literal globals of its own (a computed string) brings them,
     numbered on from the app's; an object stays for stage 2's statics."""
     machine = Machine(app)
-    settled: dict[str, RParam] = {}
+    settled: dict[str, RValue] = {}
     counter = [_next_index(app.globals, _STATIC_PREFIX)]
     literals: dict[str, Global] = {}
     for name in sorted(app.globals):
@@ -1639,11 +1639,11 @@ def settle_globals(app: Application) -> Application:
     if not settled:
         return app
 
-    def read_of(p: RParam) -> RParam | None:
+    def read_of(p: RValue) -> RValue | None:
         """The constant an eager global's read stands for (eager_globals made
         each read a Move of the stub's `value`)."""
         if (isinstance(p, ObjectField) and p.field == "value" and p.index is None
-                and isinstance(p.pointer, GlobalVar) and p.pointer.name in settled):
+                and isinstance(p.pointer, GlobalVariable) and p.pointer.name in settled):
             return settled[p.pointer.name]
         return None
 
@@ -1653,7 +1653,7 @@ def settle_globals(app: Application) -> Application:
         for op in fn.ops:
             f = op.function if isinstance(op, Call) else None
             if (isinstance(f, GlobalFunction) and f.name.startswith(_FETCH_PREFIX)
-                    and isinstance(f.object, GlobalVar) and f.object.name in settled
+                    and isinstance(f.object, GlobalVariable) and f.object.name in settled
                     and not op.musttail):
                 # A read of the global, or its forcing at startup (which reads
                 # nothing): its initialiser has nothing left to do.
@@ -1667,9 +1667,9 @@ def settle_globals(app: Application) -> Application:
     return dataclasses.replace(app, functions=functions, globals={**app.globals, **literals})
 
 
-def _settles(rp: RParam) -> bool:
+def _settles(rp: RValue) -> bool:
     """A constant that is the same value read anywhere: a literal, or a
     static object or literal global named in place."""
-    return all(isinstance(p, (Integer, String, Float, NullPointer, ZeroOf, GlobalVar, GlobalFunction,
-                              NewStructTyped, StaticObjectRef))
+    return all(isinstance(p, (Integer, String, Float, NullPointer, ZeroOf, GlobalVariable, GlobalFunction,
+                              NewStructTyped, StaticObjectReference))
                for p in rp.flatten())

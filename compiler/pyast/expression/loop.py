@@ -80,13 +80,13 @@ class RecurExpression(Expression):
         # the name alone, so the head Phi (built by LoopExpression) can refer to
         # it even though enclosing control flow prefixes the rest of this block.
         bundle = g.OperationBundle()
-        phi_inputs: list[cg_p.RParam] = []
+        phi_inputs: list[cg_p.RValue] = []
         for i, a in enumerate(self.args):
             # Coerce each argument to its parameter type — the self-call's
             # union-widening, which the boxing pass used to do before tail
             # lowering turned the call into this recur.
             ab = a.generate_to(resolver, frame.param_specs[i]).with_prefix(f"recur{i}")
-            phiin = cg_p.StackVar(frame.param_ctypes[i],
+            phiin = cg_p.StackVariable(frame.param_ctypes[i],
                                   f"phiin${frame.tag}${k}${i}")
             phi_inputs.append(phiin)
             bundle = bundle + ab + g.OperationBundle(
@@ -145,7 +145,7 @@ class LoopExpression(Expression):
         return self.generate(resolver, expected_type)
 
     def generate(self, resolver: g.Resolver, expected_type: t.TypeSpec | None = None) -> g.OperationBundle:
-        # Resolve each parameter to its *live* StackVar — the actual current IR
+        # Resolve each parameter to its *live* StackVariable — the actual current IR
         # type (post-boxing), identical to what the body's references use. This
         # is the single source of truth for the loop var, its Phi, and the
         # renamed body references; deriving it from a stored TypeSpec captured
@@ -178,10 +178,10 @@ class LoopExpression(Expression):
             result_var=body_bundle.result_var.rename_vars(lv) if body_bundle.result_var else None)
 
         entry = f"loopentry${tag}"
-        lv_stackvars: list[cg_p.StackVar] = []
-        phis: list[cg_o.Op] = []
+        lv_stackvars: list[cg_p.StackVariable] = []
+        phis: list[cg_o.Operation] = []
         for i, p in enumerate(self.params):
-            lvsv = cg_p.StackVar(param_ctypes[i], lv[p.name])
+            lvsv = cg_p.StackVariable(param_ctypes[i], lv[p.name])
             lv_stackvars.append(lvsv)
             sources = [(entry, param_refs[i])]  # entry edge: the live incoming param
             for rec_exit, argvals in body_bundle.recur_sources:  # back-edges, flowed up

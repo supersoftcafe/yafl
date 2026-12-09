@@ -10,7 +10,7 @@ piece. No intermediates — for a statically-known chain this is the optimal
 shape.
 
 The chain is discovered through the SSA def-chains (lowering/ssa_defs.py):
-an operand that is a directly-nested append, or a StackVar read exactly once
+an operand that is a directly-nested append, or a StackVariable read exactly once
 whose sole def is an append, is absorbed into the flat operand list (its Move
 is then dropped). Absorption relocates a pure computation from its def site to
 its sole read site — safe for `str_append` (pure allocation), and dominance
@@ -23,8 +23,8 @@ from __future__ import annotations
 import dataclasses
 
 from codegen.gen import Application
-from codegen.ops import Op, Move
-from codegen.param import RParam, StackVar, NewStruct, Integer, RuntimeInvoke
+from codegen.ops import Operation, Move
+from codegen.param import RValue, StackVariable, NewStruct, Integer, RuntimeInvoke
 from codegen.typedecl import Str
 from lowering.ssa_defs import single_defs, read_counts
 
@@ -33,7 +33,7 @@ _CONCAT_N = "str_concat_n"
 _RUNTIME_CAP = 16   # str_concat_n's fixed operand arrays
 
 
-def _append_args(invoke: RuntimeInvoke) -> tuple[RParam, RParam] | None:
+def _append_args(invoke: RuntimeInvoke) -> tuple[RValue, RValue] | None:
     """The (left, right) operands of a str_append invoke, when visible."""
     if invoke.function != _APPEND or not isinstance(invoke.parameters, NewStruct):
         return None
@@ -41,7 +41,7 @@ def _append_args(invoke: RuntimeInvoke) -> tuple[RParam, RParam] | None:
     return (values[0], values[1]) if len(values) == 2 else None
 
 
-def _concat_of(operands: list[RParam]) -> RParam:
+def _concat_of(operands: list[RValue]) -> RValue:
     """A str_concat_n invoke over `operands`, grouped in runtime-cap-sized
     chunks when the chain is longer than the C side's fixed arrays."""
     if len(operands) == 1:
@@ -63,10 +63,10 @@ def flatten_string_appends(app: Application) -> Application:
         # would duplicate the computation at the read site while the anchor
         # keeps the original alive).
         anchored = {op.target.name for op in fn.ops
-                    if isinstance(op, Move) and op.keep and isinstance(op.target, StackVar)}
+                    if isinstance(op, Move) and op.keep and isinstance(op.target, StackVariable)}
         absorbed: set[str] = set()
 
-        def spine(param: RParam, taking: list[str]) -> list[RParam]:
+        def spine(param: RValue, taking: list[str]) -> list[RValue]:
             """The flattened operand list of the append tree rooted at
             `param`: nested appends, already-flattened concat_n invokes
             (replace_params rewrites bottom-up, so an inner chain may have
@@ -84,7 +84,7 @@ def flatten_string_appends(app: Application) -> Application:
                     # interpolated string lowers to a str_concat_n whose
                     # fields carry tuple names, not "count".
                     return [v for _, v in param.parameters.values[1:]]
-            if (isinstance(param, StackVar) and reads.get(param.name) == 1
+            if (isinstance(param, StackVariable) and reads.get(param.name) == 1
                     and param.name not in anchored):
                 source = defs.get(param.name)
                 # Chase through single-read locals: an append chain in a fused
@@ -92,7 +92,7 @@ def flatten_string_appends(app: Application) -> Application:
                 # copy-propagation's adjacent-op rule never folds. A copy, an
                 # append, or an already-folded concat all absorb; any other
                 # def (call result, Phi, impure invoke) stays a leaf operand.
-                if isinstance(source, StackVar) or (
+                if isinstance(source, StackVariable) or (
                         isinstance(source, RuntimeInvoke)
                         and (_append_args(source) is not None
                              or source.function == _CONCAT_N)):
@@ -100,7 +100,7 @@ def flatten_string_appends(app: Application) -> Application:
                     return spine(source, taking)
             return [param]
 
-        def replacer(p: RParam) -> RParam:
+        def replacer(p: RValue) -> RValue:
             if isinstance(p, RuntimeInvoke) and _append_args(p) is not None:
                 taking: list[str] = []
                 operands = spine(p, taking)
@@ -109,10 +109,10 @@ def flatten_string_appends(app: Application) -> Application:
                     return _concat_of(operands)
             return p
 
-        new_ops: list[Op] = [op.replace_params(replacer) for op in fn.ops]
+        new_ops: list[Operation] = [op.replace_params(replacer) for op in fn.ops]
         if absorbed:
             new_ops = [op for op in new_ops
-                       if not (isinstance(op, Move) and isinstance(op.target, StackVar)
+                       if not (isinstance(op, Move) and isinstance(op.target, StackVariable)
                                and op.target.name in absorbed)]
         new_functions[name] = dataclasses.replace(fn, ops=tuple(new_ops))
     return dataclasses.replace(app, functions=new_functions)

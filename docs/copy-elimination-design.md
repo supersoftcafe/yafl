@@ -16,7 +16,7 @@
 > already refused by `with`'s own field-visibility check
 > (`with_expr.py` `check`). A `ClassSpec` subject's static type IS its dynamic
 > type, so nothing is lost and no class-subject `match` dispatch, reverse
-> subclass index or `ObjVtableEq` arm guard is needed. The `[final]`-only test
+> subclass index or `ObjectVtableEquals` arm guard is needed. The `[final]`-only test
 > coverage the section calls suspicious is coverage of the only case there is.
 >
 > **Proof 1 (§4) is unsound as written.** It enumerates publication *within*
@@ -182,10 +182,10 @@ class is not `[final]` and may be extended:
 3. Class-subject dispatch needs machinery that does not yet exist: `match`
    handles only enum/union subjects (`match.py:1099` asserts
    `EnumSpec`/`CombinationSpec`). The runtime already has the right test:
-   `object_is_instance` via `ObjVtableEq` (`param.py:367-410`) is the
+   `object_is_instance` via `ObjectVtableEquals` (`param.py:367-410`) is the
    *transitive* "is-a" check over the vtable's `implements_array`. Add a
    class-subject branch to `union_repr.classify`/`match.generate`: guard each
-   arm with `ObjVtableEq(subject, obj_<leaf>)`, most-derived first, the static
+   arm with `ObjectVtableEquals(subject, obj_<leaf>)`, most-derived first, the static
    class last as fallback. A `[final]`/single-leaf class keeps today's direct
    construction (no dispatch) — existing codegen is unchanged.
 4. Widening each arm to the subject's static class is a **passthrough**:
@@ -260,7 +260,7 @@ Build the **alias set** `S` of stack vars whose value is provably the *same
 object* as the subject `x`, transitively:
 
 - start `S = {x}`;
-- add any `StackVar` defined by `Move(sv, s)` where `s ∈ S` (including via
+- add any `StackVariable` defined by `Move(sv, s)` where `s ∈ S` (including via
   a `Phi` whose sources are all in `S`, i.e. a loop-carried/two-arm merge that
   provably flows the one object);
 - using `lowering/ssa_defs.py` (`single_defs`, SSA single-definition is
@@ -272,7 +272,7 @@ creates outside references as surely as during it):
 - no `sv ∈ S` appears in the parameters of **any** `Call` op (a callee could
   retain it);
 - no `sv ∈ S` is **written to the heap or a global**: never the *source* of a
-  `Move` whose target is an `ObjectField`/`ArrayElement`/`GlobalVar`, never a
+  `Move` whose target is an `ObjectField`/`ArrayElement`/`GlobalVariable`, never a
   slot value in a `NewStruct`/`NewStructTyped` that feeds such a store, never
   shaped into a closure environment;
 - no `PointerTo(sv)` (address taken) anywhere;
@@ -335,7 +335,7 @@ already an inline C macro, so the copy shape barely needs it).
 ### Proof 3 — the original is never used again after the modify
 
 After the *last* redirected store, no variant of the subject may be **read**,
-on any path that reaches the stores. Because SSA reads are plain `RParam`
+on any path that reaches the stores. Because SSA reads are plain `RValue`
 occurrences, this is a scan: every op (including `Phi` sources, `JumpIf`
 conditions, `Return` values, `Call` parameter packs) after the last store must
 mention no `sv ∈ S`, except the two legitimate classes:

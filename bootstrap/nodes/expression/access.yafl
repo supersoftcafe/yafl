@@ -358,23 +358,23 @@ fun typeOfArrayRead(ar: ArrayReadExpression, resolver: Resolver): None|TypeSpec
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genName(nm: NamedExpression, resolver: Resolver): GBundle
-  fun storage(l: LetStatement): CgType
-    ret isDeferredInit(l) ? CgDataPointer(false) : specGenerateOpt(l.declaredType, resolver)
+fun genName(nm: NamedExpression, resolver: Resolver): OperationBundle
+  fun storage(l: LetStatement): CType
+    ret isDeferredInit(l) ? DataPointerType(false) : specGenerateOpt(l.declaredType, resolver)
 
-  fun global(st: Statement): GBundle
+  fun global(st: Statement): OperationBundle
     ret match(st)
-      (fn: FunctionStatement) => bundleValue(RpGlobalFunction(nm.name, None, false, foreignSymbol(fn), isImpureFn(fn),
+      (fn: FunctionStatement) => bundleValue(GlobalFunction(nm.name, None, false, foreignSymbol(fn), isImpureFn(fn),
           isSyncFn(fn)))
-      (l: LetStatement) => bundleValue(RpGlobalVar(storage(l), nm.name))
+      (l: LetStatement) => bundleValue(GlobalVariable(storage(l), nm.name))
       (o: Statement) => emptyBundle() # unreachable
 
-  fun local(st: Statement): GBundle
+  fun local(st: Statement): OperationBundle
     ret match(st)
-      (l: LetStatement) => bundleValue(RpStackVar(storage(l), nm.name))
+      (l: LetStatement) => bundleValue(StackVariable(storage(l), nm.name))
       (o: Statement) => emptyBundle() # unreachable
 
-  fun scoped(f: Found): GBundle
+  fun scoped(f: Found): OperationBundle
     ret match(f.scope)
       (:ScGlobal) => global(f.statement)
       (:ScLocal) => local(f.statement)
@@ -385,56 +385,56 @@ fun genName(nm: NamedExpression, resolver: Resolver): GBundle
     (f: Found) => scoped(f)
     () => emptyBundle() # unreachable: compile already resolved this name
 
-fun genDot(d: DotExpression, resolver: Resolver): GBundle
+fun genDot(d: DotExpression, resolver: Resolver): OperationBundle
   let base = genExpr(d.base, resolver)
 
   # A field read that reaches here without a field to read. The checks passed,
   # so an earlier stage of THIS compiler broke the program: say which read and
   # stop. Emitting it as anything else turns a compiler bug into a wrong program.
-  fun broken(what: String): GBundle
+  fun broken(what: String): OperationBundle
     let line = d.lineRef
     let at = $"{line.filename}[{line.line}:{line.offset}]"
-    ret abort<GBundle>($"compiler bug: field read `.{d.member}` at {at}: {what}")
+    ret abort<OperationBundle>($"compiler bug: field read `.{d.member}` at {at}: {what}")
 
-  fun read(value: RParam): GBundle
+  fun read(value: RValue): OperationBundle
     ret bundleJoin(base, bundleValue(value))
 
   # By position only: a read that still has just a name here was missed by
   # lower/ast/field_names.yafl.
-  fun ofTuple(): GBundle
+  fun ofTuple(): OperationBundle
     ret match(d.index)
-      (i: Int) => read(RpStructField(mustResult(base), $"_{i}"))
+      (i: Int) => read(StructField(mustResult(base), $"_{i}"))
       () => broken("it reached code generation with no position")
 
-  fun method(cs: ClassStatement, fn: FunctionStatement): GBundle
+  fun method(cs: ClassStatement, fn: FunctionStatement): OperationBundle
     let direct = hasAttr(cs.attributes, "final") || !occupiesSlot(cs, d.member)
     ret direct
-        ? read(RpGlobalFunction(d.member, mustResult(base), false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
-        : read(RpVirtualFunction(d.member, mustResult(base), false, false))
+        ? read(GlobalFunction(d.member, mustResult(base), false, foreignSymbol(fn), isImpureFn(fn), isSyncFn(fn)))
+        : read(VirtualFunction(d.member, mustResult(base), false, false))
 
-  fun field(cs: ClassStatement, l: LetStatement): GBundle
-    ret read(RpObjectField(specGenerateOpt(l.declaredType, resolver), mustResult(base), cs.name, d.member, None, false,
+  fun field(cs: ClassStatement, l: LetStatement): OperationBundle
+    ret read(ObjectField(specGenerateOpt(l.declaredType, resolver), mustResult(base), cs.name, d.member, None, false,
         false))
 
-  fun member(cs: ClassStatement, data: Statement): GBundle
+  fun member(cs: ClassStatement, data: Statement): OperationBundle
     ret match(data)
       (fn: FunctionStatement) => method(cs, fn)
       (l: LetStatement) => field(cs, l)
       (o: Statement) => broken($"the member of class {cs.name} is neither a function nor a field")
 
-  fun declared(cs: ClassStatement): GBundle
+  fun declared(cs: ClassStatement): OperationBundle
     ret match(head(classFindData(cs, resolver, d.member)))
       (found: Found) => member(cs, found.statement)
       () => broken($"class {cs.name} has no member of that name")
 
-  fun ofClass(c: ClassSpec): GBundle
+  fun ofClass(c: ClassSpec): OperationBundle
     ret match(soleItem(findType(resolver, c.name)))
       (found: Found) => match(found.statement)
         (cs: ClassStatement) => declared(cs)
         (o: Statement) => broken($"its base's type {c.name} is not a class")
       () => broken($"its base's class {c.name} does not resolve to one declaration")
 
-  fun ofEnum(e: EnumSpec): GBundle
+  fun ofEnum(e: EnumSpec): OperationBundle
     ret read(reprReadField(classifyRepr(e, resolver), mustResult(base), d.member, resolver))
 
   ret match(exprType(d.base, resolver))
@@ -444,34 +444,34 @@ fun genDot(d: DotExpression, resolver: Resolver): GBundle
     (o: TypeSpec) => broken("its base is not a tuple, a class or an enum")
     () => broken("its base has no type")
 
-fun genArrayRead(ar: ArrayReadExpression, resolver: Resolver): GBundle
-  fun read(cname: String, elem: TypeSpec, lenName: String): GBundle
+fun genArrayRead(ar: ArrayReadExpression, resolver: Resolver): OperationBundle
+  fun read(cname: String, elem: TypeSpec, lenName: String): OperationBundle
     let object2 = genExpr(ar.object, resolver) |> (b) => withPrefix(b, "arr")
     let index = genExpr(ar.index, resolver) |> (b) => withPrefix(b, "idx")
-    let objVar = RpStackVar(CgDataPointer(false), "aobj")
-    let idxVar = RpStackVar(CgInt(32), "aidx")
-    let element = RpArrayElement(specGenerate(elem, resolver), objVar, cname, "array", lenName, idxVar, true)
-    let moves = arrayOf<Op>(OpMove(Dict(), objVar, mustResult(object2), false),
-        OpMove(Dict(), idxVar, mustResult(index), false))
+    let objVar = StackVariable(DataPointerType(false), "aobj")
+    let idxVar = StackVariable(IntType(32), "aidx")
+    let element = ArrayElement(specGenerate(elem, resolver), objVar, cname, "array", lenName, idxVar, true)
+    let moves = arrayOf<Operation>(MoveOperation(Dict(), objVar, mustResult(object2), false),
+        MoveOperation(Dict(), idxVar, mustResult(index), false))
     ret bundleJoin(object2, index)
         |> (operands) => bundleJoin(operands, bundleFull(listOf(objVar, idxVar), moves, element))
 
-  fun sized(c: ClassSpec, cs: ClassStatement, afSpec: ArrayFieldSpec): GBundle
+  fun sized(c: ClassSpec, cs: ClassStatement, afSpec: ArrayFieldSpec): OperationBundle
     ret match(fieldNameMatching(classFields(cs), afSpec.lengthField))
       (lenName: String) => read(c.name, afSpec.element, lenName)
       () => emptyBundle() # unreachable: check()
 
-  fun arrayed(c: ClassSpec, cs: ClassStatement, af: LetStatement): GBundle
+  fun arrayed(c: ClassSpec, cs: ClassStatement, af: LetStatement): OperationBundle
     ret match(asArrayFieldVariant(af.declaredType))
       (afSpec: ArrayFieldSpec) => sized(c, cs, afSpec)
       () => emptyBundle() # unreachable: check()
 
-  fun declared(c: ClassSpec, cs: ClassStatement): GBundle
+  fun declared(c: ClassSpec, cs: ClassStatement): OperationBundle
     ret match(asPsLetVariant(classArrayField(cs)))
       (af: LetStatement) => arrayed(c, cs, af)
       () => emptyBundle() # unreachable: check()
 
-  fun ofClass(c: ClassSpec): GBundle
+  fun ofClass(c: ClassSpec): OperationBundle
     ret match(soleItem(findType(resolver, c.name)))
       (found: Found) => match(found.statement)
         (cs: ClassStatement) => declared(c, cs)
@@ -483,43 +483,44 @@ fun genArrayRead(ar: ArrayReadExpression, resolver: Resolver): GBundle
     (c: ClassSpec) => ofClass(c)
     (o) => emptyBundle() # unreachable: check()
 
-fun genLazy(lz: LazyExpression, resolver: Resolver): GBundle
+fun genLazy(lz: LazyExpression, resolver: Resolver): OperationBundle
   let irT = specGenerate(lz.targetType, resolver)
-  let pointer = CgDataPointer(false)
+  let pointer = DataPointerType(false)
 
   fun isGlobal(found: Findings): Bool
     ret exactly(found.items, 1) && match(head(found.items))
           (:Found(scope = :ScGlobal)) => true
           (o) => false
 
-  fun named(): RParam
-    ret isGlobal(findData(resolver, lz.stubName)) ? RpGlobalVar(pointer, lz.stubName) : RpStackVar(pointer, lz.stubName)
+  fun named(): RValue
+    ret isGlobal(findData(resolver, lz.stubName)) ? GlobalVariable(pointer, lz.stubName)
+        : StackVariable(pointer, lz.stubName)
 
-  fun stub(): RParam
+  fun stub(): RValue
     ret match(lz.capturedClass)
-      (cls: String) => RpObjectField(pointer, RpStackVar(pointer, "this"), cls, lz.stubName, None, false, false)
+      (cls: String) => ObjectField(pointer, StackVariable(pointer, "this"), cls, lz.stubName, None, false, false)
       () => named()
 
-  fun force(from: RParam): GBundle
-    let result = RpStackVar(irT, "$force_result")
-    let fetch = RpGlobalFunction(fetchFunctionName(irT), from, false, None, false, false)
-    let call = OpCall(Dict(), fetch, RpNewStruct(List()), result, false, false, None)
-    ret bundleFull(listOf(result), arrayOf<Op>(call), result)
+  fun force(from: RValue): OperationBundle
+    let result = StackVariable(irT, "$force_result")
+    let fetch = GlobalFunction(fetchFunctionName(irT), from, false, None, false, false)
+    let call = CallOperation(Dict(), fetch, NewStruct(List()), result, false, false, None)
+    ret bundleFull(listOf(result), arrayOf<Operation>(call), result)
 
   ret lz.stubOnly ? bundleValue(stub()) : force(stub())
 
-fun irMangle(t: CgType): String
-  fun signature(fields: List<CgField>): String
-    ret join(map(fields, (f) => $"{f.fieldName}:{irMangle(f.fieldType)}"), "|")
+fun irMangle(t: CType): String
+  fun signature(fields: List<StructMember>): String
+    ret join(map(fields, (f) => $"{f.name}:{irMangle(f.type)}"), "|")
   ret match(t)
-    (:CgDataPointer) => "ptr"
-    (i: CgInt) => $"i{i.precision}"
-    (f: CgFloat) => $"f{f.precision}"
-    (:CgFuncPointer) => "fun"
-    (:CgStr) => "str"
+    (:DataPointerType) => "ptr"
+    (i: IntType) => $"i{i.precision}"
+    (f: FloatType) => $"f{f.precision}"
+    (:FunctionPointerType) => "fun"
+    (:StringType) => "str"
     # Python hashes the signature (hashlib.sha1(sig).hexdigest()[:16]).
-    (s: CgStruct) => $"s_{slice(sha1Hex(signature(s.fields)), 0, 16)}"
-    (o: CgType) => "unsupported"
+    (s: StructType) => $"s_{slice(sha1Hex(signature(s.fields)), 0, 16)}"
+    (o: CType) => "unsupported"
 
-fun fetchFunctionName(t: CgType): String
+fun fetchFunctionName(t: CType): String
   ret $"lazy_fetch${irMangle(t)}"

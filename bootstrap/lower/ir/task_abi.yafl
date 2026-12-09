@@ -1,6 +1,6 @@
 # lowering/task_abi.py: how a function tells its caller "the result is a
 # task", at the IR level (tagged task values and their inspection) and at the
-# type level (which return shapes need a CgTaskWrapper). Shared by
+# type level (which return shapes need a TaskWrapperType). Shared by
 # async_lower, defer_awaits and lazy_thunks: one source of truth for the ABI.
 namespace Bootstrap::Lower::Ir::TaskAbi
 
@@ -17,142 +17,142 @@ import Bootstrap::Types::Algebra
 # byte, so a `(task_t*)` cast of any subtype finds each field at its offset.
 let taskFields = listOf(
     # object_t's vtable.
-    CgField("type", CgDataPointer(false)),
+    StructMember("type", DataPointerType(false)),
     # _Atomic(int32_t).
-    CgField("state", CgInt(32)),
+    StructMember("state", IntType(32)),
     # The index of the worker thread it came from.
-    CgField("thread_id", CgInt(32)),
+    StructMember("thread_id", IntType(32)),
     # fun_t.
-    CgField("callback", CgFuncPointer(false, false)),
+    StructMember("callback", FunctionPointerType(false, false)),
     # _Atomic(task_t*): the intrusive queue link.
-    CgField("next", CgDataPointer(false)))
+    StructMember("next", DataPointerType(false)))
 
 # The task subtypes yafllib declares itself (yafl.h's task_obj_t and
 # task_str_t), each allocated by its own `<name>_create`.
 let runtimeTaskSubtypes = setOf("task_obj", "task_str")
 
 # The empty value, YAFL's None. It carries nothing.
-fun isUnit(irType: CgType): Bool
+fun isUnit(irType: CType): Bool
   ret match(structFields(irType))
-    (fields: List<CgField>) => isEmpty(fields)
+    (fields: List<StructMember>) => isEmpty(fields)
     () => false
 
 # A function's return type made able to carry the task-pending signal. A
 # pointer-shaped type carries the tag in band; the empty value has nothing to
 # carry, so its return is the task pointer alone (NULL when complete);
-# anything else is wrapped in CgTaskWrapper {value, task*}.
-fun wrapReturnType(irType: CgType): CgType
+# anything else is wrapped in TaskWrapperType {value, task*}.
+fun wrapReturnType(irType: CType): CType
   ret match(irType)
-    (:CgVoid|CgDataPointer|CgFuncPointer|CgStr) => irType
-    (:CgType) if isUnit(irType) => CgDataPointer(false)
-    (:CgType) => match(firstPointerField(irType))
+    (:VoidType|DataPointerType|FunctionPointerType|StringType) => irType
+    (:CType) if isUnit(irType) => DataPointerType(false)
+    (:CType) => match(firstPointerField(irType))
       (:String) => irType
-      () => CgTaskWrapper(irType)
+      () => TaskWrapperType(irType)
 
 # A completed result `value` in its task-carrying return shape `wrapped`
 # (wrapReturnType of the value's type). A value already in that shape, such
 # as a hand-built pending TagTask, passes through.
-fun wrapValue(value: RParam, wrapped: CgType): RParam
+fun wrapValue(value: RValue, wrapped: CType): RValue
   if eqCgType(getType(value), wrapped)
     ret value
   ret match(wrapped)
-    (:CgTaskWrapper) => RpSyncWrap(value, wrapped)
-    (:CgType) => isUnit(getType(value)) ? RpNullPointer() : value
+    (:TaskWrapperType) => SyncWrap(value, wrapped)
+    (:CType) => isUnit(getType(value)) ? NullPointer() : value
 
 # The value of a completed result received in its task-carrying return shape
 # (wrapReturnType(valueType)).
-fun unwrapValue(received: RParam, valueType: CgType): RParam
+fun unwrapValue(received: RValue, valueType: CType): RValue
   let wrapped = wrapReturnType(valueType)
   if eqCgType(wrapped, valueType)
     ret received
   ret match(wrapped)
-    (:CgTaskWrapper) => RpStructField(received, "value")
+    (:TaskWrapperType) => StructField(received, "value")
     # Otherwise unreachable: Python raises ValueError.
-    (:CgType) => isUnit(valueType) ? RpZeroOf(valueType) : received
+    (:CType) => isUnit(valueType) ? ZeroOf(valueType) : received
 
 # The name of the task subtype carrying `resultType`, or None for Void and the
 # empty value (the base task_t: there is no result to store). Types that store
 # the same C value share one subtype; each struct layout gets its own, named
 # by a hash of its signature. Every pass that reads a task's result agrees on
 # the name, so its casts land on the same C struct.
-fun [tail] taskSubtypeName(resultType: CgType): String|None
+fun [tail] taskSubtypeName(resultType: CType): String|None
   ret match(resultType)
-    (:CgVoid) => None
+    (:VoidType) => None
     # Bigints and class pointers, all stored as object_t*.
-    (:CgDataPointer) => "task_obj"
-    (:CgFuncPointer) => "task$FuncPointer"
+    (:DataPointerType) => "task_obj"
+    (:FunctionPointerType) => "task$FuncPointer"
     # A String, or a union sharing its representation.
-    (:CgStr) => "task_str"
-    (integer: CgInt) => $"task$Int{integer.precision}"
-    (wrapper: CgTaskWrapper) => taskSubtypeName(wrapper.inner)
-    (:CgType) => isUnit(resultType) ? None : $"task$T{slice(sha1Hex(_typeSig(resultType)), 0, 16)}"
+    (:StringType) => "task_str"
+    (integer: IntType) => $"task$Int{integer.precision}"
+    (wrapper: TaskWrapperType) => taskSubtypeName(wrapper.inner)
+    (:CType) => isUnit(resultType) ? None : $"task$T{slice(sha1Hex(_typeSig(resultType)), 0, 16)}"
 
 # The structural signature taskSubtypeName hashes: the shape _ir_mangle builds
 # for struct fields ("name:kind|..."), so both compilers derive the same bytes.
-fun _typeSig(irType: CgType): String
-  fun fieldsSig(fields: List<CgField>): String
-    ret join(map(fields, (field) => $"{field.fieldName}:{_typeSig(field.fieldType)}"), "|")
+fun _typeSig(irType: CType): String
+  fun fieldsSig(fields: List<StructMember>): String
+    ret join(map(fields, (field) => $"{field.name}:{_typeSig(field.type)}"), "|")
 
   ret match(irType)
-    (:CgDataPointer) => "ptr"
-    (integer: CgInt) => $"i{integer.precision}"
-    (:CgFuncPointer) => "fun"
-    (:CgStr) => "str"
-    (wrapper: CgTaskWrapper) => _typeSig(wrapper.inner)
-    (structType: CgStruct) => fieldsSig(structType.fields)
-    (immediate: CgImmediateStruct) => fieldsSig(immediate.fields)
-    (floatType: CgFloat) => $"f{floatType.precision}"
+    (:DataPointerType) => "ptr"
+    (integer: IntType) => $"i{integer.precision}"
+    (:FunctionPointerType) => "fun"
+    (:StringType) => "str"
+    (wrapper: TaskWrapperType) => _typeSig(wrapper.inner)
+    (structType: StructType) => fieldsSig(structType.fields)
+    (immediate: ImmediateStructType) => fieldsSig(immediate.fields)
+    (floatType: FloatType) => $"f{floatType.precision}"
     # Unreachable for shapes that can carry a task result.
-    (:CgType) => ""
+    (:CType) => ""
 
 # The foreign `task` object: its typedef is in yafl.h, and its fields are
 # published so subtypes extend it like any class and their fields resolve at
 # the right offsets.
-fun makeTaskForeignObject(): CgObject
-  ret CgObject("task", List(), List(), CgImmediateStruct(taskFields), None,
+fun makeTaskForeignObject(): Object
+  ret Object("task", List(), List(), ImmediateStructType(taskFields), None,
       "foreign task_t — declared in yafllib/yafl.h", true, false, 0)
 
 # A task subtype carrying `resultType` in its trailing `result` field. The
 # runtime's own subtypes are foreign; the others are emitted like any class.
 # Mutable: state, result and next are written after construction.
-fun makeTaskSubtypeObject(subtypeName: String, resultType: CgType): CgObject
-  ret CgObject(subtypeName, listOf("task"), List(),
-      CgImmediateStruct(append(taskFields, CgField("result", resultType))), None,
+fun makeTaskSubtypeObject(subtypeName: String, resultType: CType): Object
+  ret Object(subtypeName, listOf("task"), List(),
+      ImmediateStructType(append(taskFields, StructMember("result", resultType))), None,
       $"task subtype for result type {_typeSig(resultType)}", contains(runtimeTaskSubtypes, subtypeName), true, 0)
 
 # Truthy (Int32) when `resultVar` carries a task signal; `wrappedType` is the
 # already-wrapped return type.
-fun isTaskParam(resultVar: RParam, wrappedType: CgType): RParam
-  fun isTask(pointer: RParam): RParam
-    ret RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(listOf(RpNamedValue("p", pointer))), CgInt(32))
+fun isTaskParam(resultVar: RValue, wrappedType: CType): RValue
+  fun isTask(pointer: RValue): RValue
+    ret RuntimeInvoke("PTR_IS_TASK", NewStruct(listOf(NamedValue("p", pointer))), IntType(32))
 
   ret match(wrappedType)
-    (:CgTaskWrapper) => RpStructField(resultVar, "task")
-    (:CgType) => isTask(_taskPointerFrom(resultVar, wrappedType))
+    (:TaskWrapperType) => StructField(resultVar, "task")
+    (:CType) => isTask(_taskPointerFrom(resultVar, wrappedType))
 
 # The task a task-carrying result holds, untagged, or NULL when it holds a
 # value: what a deferred await tests and parks on.
-fun pendingTaskOf(resultVar: RParam, wrappedType: CgType): RParam
+fun pendingTaskOf(resultVar: RValue, wrappedType: CType): RValue
   ret match(wrappedType)
     # Carried untagged already.
-    (:CgTaskWrapper) => RpStructField(resultVar, "task")
-    (:CgType) => RpRuntimeInvoke("TASK_PENDING_OF",
-        RpNewStruct(listOf(RpNamedValue("p", _taskPointerFrom(resultVar, wrappedType)))), CgDataPointer(false))
+    (:TaskWrapperType) => StructField(resultVar, "task")
+    (:CType) => RuntimeInvoke("TASK_PENDING_OF",
+        NewStruct(listOf(NamedValue("p", _taskPointerFrom(resultVar, wrappedType)))), DataPointerType(false))
 
 # The pointer to the task (fit for TASK_UNTAG) in a task-carrying result.
-fun taskPtrFrom(resultVar: RParam, wrappedType: CgType): RParam
+fun taskPtrFrom(resultVar: RValue, wrappedType: CType): RValue
   ret match(wrappedType)
-    (:CgTaskWrapper) => RpStructField(resultVar, "task")
-    (:CgType) => _taskPointerFrom(resultVar, wrappedType)
+    (:TaskWrapperType) => StructField(resultVar, "task")
+    (:CType) => _taskPointerFrom(resultVar, wrappedType)
 
 # The tagged pointer of a pointer-shaped result: the value itself, a closure's
 # object, a string's head, or a struct's first pointer field.
-fun _taskPointerFrom(resultVar: RParam, wrappedType: CgType): RParam
+fun _taskPointerFrom(resultVar: RValue, wrappedType: CType): RValue
   ret match(wrappedType)
-    (:CgDataPointer) => resultVar
-    (:CgFuncPointer) => RpStructField(resultVar, "o")
-    (:CgStr) => RpStructField(resultVar, "head")
-    (:CgType) => match(firstPointerField(wrappedType))
-      (name: String) => RpStructField(resultVar, name)
+    (:DataPointerType) => resultVar
+    (:FunctionPointerType) => StructField(resultVar, "o")
+    (:StringType) => StructField(resultVar, "head")
+    (:CType) => match(firstPointerField(wrappedType))
+      (name: String) => StructField(resultVar, name)
       # Unreachable: Python raises ValueError.
-      () => RpNullPointer()
+      () => NullPointer()

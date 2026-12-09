@@ -73,8 +73,8 @@ fun checkTypealias(alias: TypeAliasStatement, outer: Resolver): Set<Diagnostic>
 # ── generate ────────────────────────────────────────────────────────────────
 
 # Simple enums (and non-root statements) emit nothing.
-fun enumGlobalCodegen(st: EnumStatement, resolver: Resolver): List<CgObject>
-  fun rooted(sp: EnumSpec): List<CgObject>
+fun enumGlobalCodegen(st: EnumStatement, resolver: Resolver): List<Object>
+  fun rooted(sp: EnumSpec): List<Object>
     if isComplexRoot(resolver, sp.rootName)
       ret _enumComplexObjects(st, sp, resolver)
     ret any(sp.allLeafNames, (leaf) => isBoxedLeaf(resolver, sp.rootName, leaf)) ? _enumComplexObjects(st, sp, resolver)
@@ -94,9 +94,9 @@ fun enumIsRootStmt(st: EnumStatement): Bool
 # once, not per type. A scalar: absent from pointer masks, no barrier, and
 # deliberately NOT [mutable] — a store lost to a compaction move is a benign
 # recompute. [mutable] on enums is not implemented: leaves are immutable.
-fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, resolver: Resolver): List<CgObject>
+fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, resolver: Resolver): List<Object>
   let discs = getDiscriminators(resolver)
-  let prefix = listOf(CgField("type", CgDataPointer(false)), CgField("$hash", CgInt(32)))
+  let prefix = listOf(StructMember("type", DataPointerType(false)), StructMember("$hash", IntType(32)))
 
   fun hasAttrAt(e: EnumStatement, leaf: String): Bool
     fun variant(v: Statement): Bool
@@ -114,20 +114,20 @@ fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, resolver: Resolver): Li
         (o: Statement) => false
       () => false
 
-  fun leafObject(leaf: String, leafFields: List<Statement>): CgObject
+  fun leafObject(leaf: String, leafFields: List<Statement>): Object
     let name = enumLeafObjectName(st.name, leaf)
     let fields = concat(prefix, map(leafFields, (p) => letCgField(p, resolver)))
     # Strict lookup: the registry enumerates leaves from these same root
     # statements, so a miss is a compiler bug.
-    ret CgObject(name, name == st.name ? List() : listOf(st.name), List(), CgImmediateStruct(fields), None, "", false,
+    ret Object(name, name == st.name ? List() : listOf(st.name), List(), ImmediateStructType(fields), None, "", false,
         false, getOr0(discs, $"enumleaf({name})"), pinnable(leaf))
 
-  let leaves = zipFold(sp.allLeafNames, collectLeafFieldSets(st, List()), List<CgObject>(),
+  let leaves = zipFold(sp.allLeafNames, collectLeafFieldSets(st, List()), List<Object>(),
       (acc, leaf, fields) => append(acc, leafObject(leaf, fields)))
   # A variant-less enum is its own single leaf, and that leaf's object carries
   # the root's own name: it IS the root, so there is no marker to extend.
   if any(sp.allLeafNames, (leaf) => enumLeafObjectName(st.name, leaf) == st.name)
     ret leaves
-  let marker = CgObject(st.name, List(), List(), CgImmediateStruct(prefix), None,
+  let marker = Object(st.name, List(), List(), ImmediateStructType(prefix), None,
       $"{st.name} — enum root marker (never instantiated)", false, false, 0)
   ret concat(listOf(marker), leaves)

@@ -25,7 +25,7 @@ fun checkRecur(rc: RecurExpression, resolver: Resolver): Set<Diagnostic>
 # A loop parameter's old name and the name the body reads it by.
 class [final] LoopRename(lrOld: String, lrNew: String)
 
-fun genLoop(lp: LoopExpression, resolver: Resolver, expected: TypeSpec|None): GBundle
+fun genLoop(lp: LoopExpression, resolver: Resolver, expected: TypeSpec|None): OperationBundle
   fun typeOfParam(p: Expression): TypeSpec
     ret match(exprType(p, resolver))
       (sp: TypeSpec) => sp
@@ -40,29 +40,30 @@ fun genLoop(lp: LoopExpression, resolver: Resolver, expected: TypeSpec|None): GB
   let lv = map(lp.parameters, (p) => LoopRename(loopParamName(p), $"loopvar${loopParamName(p)}"))
   let renames = fold(lv, Dict<String, String>(), (acc, pr) => put(acc, pr.lrOld, pr.lrNew))
   let entry = $"loopentry${tag}"
-  let lvStackVars: List<RParam> = map3(lp.parameters, paramCTypes, lv, (p, ct, pr) => RpStackVar(ct, pr.lrNew))
+  let lvStackVars: List<RValue> = map3(lp.parameters, paramCTypes, lv, (p, ct, pr) => StackVariable(ct, pr.lrNew))
 
   # Parameter `i` of the head: its value on entry, then from each back-edge.
-  fun phi(i: Int): Op
-    let fromRecurs = map(body.gbRecurSources, (rs) => OpPhiSource(rs.rsLabel, forceNth(rs.rsPhiIns, i)))
-    let sources = concat(listOf(OpPhiSource(entry, forceNth(paramRefs, i))), fromRecurs)
-    ret OpPhi(Dict(), forceNth(lvStackVars, i), sources)
+  fun phi(i: Int): Operation
+    let fromRecurs = map(body.recurSources, (rs) => PhiSource(rs.rsLabel, forceNth(rs.rsPhiIns, i)))
+    let sources = concat(listOf(PhiSource(entry, forceNth(paramRefs, i))), fromRecurs)
+    ret PhiOperation(Dict(), forceNth(lvStackVars, i), sources)
 
-  let phis = fold(lp.parameters, (i = 0, ops = arrayOf<Op>(OpLabel(Dict(), entry), OpLabel(Dict(), loopHead(frame)))),
-      (st, p) => (i = st.i + 1, ops = push<Op>(st.ops, phi(st.i)))).ops
-  let renamedOps = map(body.gbOps, (op) => opRenameVars(op, renames))
+  let phis = fold(lp.parameters,
+      (i = 0, ops = arrayOf<Operation>(LabelOperation(Dict(), entry), LabelOperation(Dict(), loopHead(frame)))),
+      (st, p) => (i = st.i + 1, ops = push<Operation>(st.ops, phi(st.i)))).ops
+  let renamedOps = map(body.operations, (op) => opRenameVars(op, renames))
   # A [tail] loop consumes every recur back-edge into its head Phi, and a
   # `return` escapes only to its enclosing BlockExpression, so neither kind of
   # source goes further up.
-  ret GBundle(concat(lvStackVars, map(body.gbStackVars, (sv) => renameVars(sv, renames))),
-      pushAll<Op>(phis, renamedOps), renameResultOpt(body.gbResult, renames), List(), List())
+  ret OperationBundle(concat(lvStackVars, map(body.stackVariables, (sv) => renameVars(sv, renames))),
+      pushAll<Operation>(phis, renamedOps), renameResultOpt(body.resultVariable, renames), List(), List())
 
 fun loopParamName(p: Expression): String
   ret match(p)
     (nm: NamedExpression) => nm.name
     (o: Expression) => "" # unreachable: LoopExpression.params are always NamedExpression references
 
-fun genRecur(rc: RecurExpression, resolver: Resolver): GBundle
+fun genRecur(rc: RecurExpression, resolver: Resolver): OperationBundle
   fun [tail] loopFrame(scope: Resolver): FrLoop|None
     ret match(scope)
       (rg: RGen) => match(rg.rgFrame)
@@ -71,7 +72,7 @@ fun genRecur(rc: RecurExpression, resolver: Resolver): GBundle
       (:RRoot) => None
       (l: RLayer) => loopFrame(l.rlParent)
 
-  fun jumpBack(fl: FrLoop): GBundle
+  fun jumpBack(fl: FrLoop): OperationBundle
     # Read the frame's lists ONCE here (a FrLoop lives in the GenFrame union;
     # re-reading its List fields per argument re-narrows through the union each
     # time, which mis-reads the packed slot).
@@ -79,23 +80,24 @@ fun genRecur(rc: RecurExpression, resolver: Resolver): GBundle
     let specs = fl.flParamSpecs
     let tag = fl.flTag
     let k = rc.index
-    fun argument(st: (i: Int, bundle: GBundle, phiIns: List<RParam>),
-        arg: Expression): (i: Int, bundle: GBundle, phiIns: List<RParam>)
+    fun argument(st: (i: Int, bundle: OperationBundle, phiIns: List<RValue>),
+        arg: Expression): (i: Int, bundle: OperationBundle, phiIns: List<RValue>)
       let value = genExprTo(arg, resolver, forceNth<TypeSpec>(specs, st.i)) |> (b) => withPrefix(b, $"recur{st.i}")
-      let phiin = RpStackVar(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
-      let move = arrayOf<Op>(OpMove(Dict(), phiin, mustResult(value), false))
+      let phiin = StackVariable(forceNth(ctypes, st.i), $"phiin${tag}${k}${st.i}")
+      let move = arrayOf<Operation>(MoveOperation(Dict(), phiin, mustResult(value), false))
       ret (i = st.i + 1, bundle = bundleJoin(st.bundle, bundleJoin(value, bundleFull(listOf(phiin), move, None))),
           phiIns = append(st.phiIns, phiin))
 
     # The phi inputs are POSITIONAL — one per recur argument, in argument order.
-    let arguments = fold(rc.arguments, (i = 0, bundle = emptyBundle(), phiIns = List<RParam>()), argument)
+    let arguments = fold(rc.arguments, (i = 0, bundle = emptyBundle(), phiIns = List<RValue>()), argument)
     let exitLabel = $"recurexit{k}${tag}"
-    let leave = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), $"loophead${tag}"))
+    let leave = arrayOf<Operation>(LabelOperation(Dict(), exitLabel), JumpOperation(Dict(), $"loophead${tag}"))
     # Python's return omits exit_sources (OperationBundle default: empty), even
     # though generating an argument could carry one forward; ported exactly.
-    ret with arguments.bundle(gbOps = pushAll<Op>(arguments.bundle.gbOps, leave), gbResult = None,
-        gbRecurSources = append(arguments.bundle.gbRecurSources, RecurSource(exitLabel, arguments.phiIns)),
-        gbExitSources = List())
+    ret with arguments.bundle(operations = pushAll<Operation>(arguments.bundle.operations, leave),
+        resultVariable = None,
+        recurSources = append(arguments.bundle.recurSources, RecurSource(exitLabel, arguments.phiIns)),
+        exitSources = List())
 
   ret match(loopFrame(resolver))
     (fl: FrLoop) => jumpBack(fl)

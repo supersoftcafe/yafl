@@ -10,43 +10,44 @@ import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Resolve::Resolver
 
-fun [tail] specGenerate(sp: TypeSpec, resolver: Resolver): CgType
+fun [tail] specGenerate(sp: TypeSpec, resolver: Resolver): CType
   ret match(sp)
     (b: BuiltinSpec) => _builtinCType(b.typeName)
-    (cl: CallableSpec) => CgFuncPointer(false, true) # a function value always has code
-    (ls: LazyStubSpec) => CgDataPointer(false)
+    (cl: CallableSpec) => FunctionPointerType(false, true) # a function value always has code
+    (ls: LazyStubSpec) => DataPointerType(false)
     (af: ArrayFieldSpec) => specGenerate(af.element, resolver)
     # A class value is always an object: absence is spelt `|None`, and a
     # foreign call that can fail says so in its result type (`_IO|Int`).
-    (c: ClassSpec) => CgDataPointer(true)
+    (c: ClassSpec) => DataPointerType(true)
     (e2: EnumSpec) => reprCtype(classifyRepr(e2, resolver))
     (cm: CombinationSpec) => reprCtype(classifyRepr(cm, resolver))
-    (t2: TupleSpec) => CgStruct(_tupleFieldsOf(t2.entries, 0, resolver, List()))
+    (t2: TupleSpec) => StructType(_tupleFieldsOf(t2.entries, 0, resolver, List()))
     (g2: GenericPlaceholderSpec) =>
-        CgVoid() # unreachable: Python raises RuntimeError (placeholder must be substituted first)
-    (n: NamedSpec) => CgVoid() # unreachable: Python raises RuntimeError (must resolve first)
+        VoidType() # unreachable: Python raises RuntimeError (placeholder must be substituted first)
+    (n: NamedSpec) => VoidType() # unreachable: Python raises RuntimeError (must resolve first)
 
-fun _builtinCType(name: String): CgType
+fun _builtinCType(name: String): CType
   ret match(name)
-    (*"str") => CgStr(true) # "" is a tagged word, never NULL
-    (*"int8") => CgInt(8)
-    (*"int16") => CgInt(16)
-    (*"int32") => CgInt(32)
-    (*"int64") => CgInt(64)
-    (*"bigint") => CgDataPointer(true) # 0 is a tagged word, never NULL
-    (*"bool") => CgInt(8)
-    (*"float32") => CgFloat(32)
-    (*"float64") => CgFloat(64)
-    () => CgVoid() # unreachable: check() rejects an unknown builtin name earlier
+    (*"str") => StringType(true) # "" is a tagged word, never NULL
+    (*"int8") => IntType(8)
+    (*"int16") => IntType(16)
+    (*"int32") => IntType(32)
+    (*"int64") => IntType(64)
+    (*"bigint") => DataPointerType(true) # 0 is a tagged word, never NULL
+    (*"bool") => IntType(8)
+    (*"float32") => FloatType(32)
+    (*"float64") => FloatType(64)
+    () => VoidType() # unreachable: check() rejects an unknown builtin name earlier
 
-fun _tupleFieldsOf(es: List<TupleEntrySpec>, idx: Int, resolver: Resolver, acc: List<CgField>): List<CgField>
+fun _tupleFieldsOf(es: List<TupleEntrySpec>, idx: Int, resolver: Resolver, acc: List<StructMember>): List<StructMember>
   ret fold(es, (idx = idx, acc = acc),
-      (st, x) => (idx = st.idx + 1, acc = append(st.acc, CgField($"_{st.idx}", specGenerateOpt(x.type, resolver))))).acc
+      (st, x) => (idx = st.idx + 1,
+          acc = append(st.acc, StructMember($"_{st.idx}", specGenerateOpt(x.type, resolver))))).acc
 
-fun specGenerateOpt(sp: TypeSpec|None, resolver: Resolver): CgType
+fun specGenerateOpt(sp: TypeSpec|None, resolver: Resolver): CType
   ret match(sp)
     (s2: TypeSpec) => specGenerate(s2, resolver)
-    () => CgVoid() # unreachable: a tuple entry always carries a resolved type by generate time
+    () => VoidType() # unreachable: a tuple entry always carries a resolved type by generate time
 
 # ── narrowing an Optional enum-typed value to one of its variants ──────────
 # A match arm may NOT narrow straight to a specific variant of an enum when

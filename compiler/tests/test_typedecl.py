@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from tests.testutil import TimedTestCase as TestCase
 
-from codegen.typedecl import Int, FuncPointer, Struct, DataPointer, Array
+from codegen.typedecl import Int, FunctionPointer, Struct, DataPointer, Array
 
 
 class TestInt(TestCase):
@@ -29,7 +29,7 @@ class TestInt(TestCase):
 
 class TestFuncPointer(TestCase):
     def setUp(self):
-        self.target = FuncPointer()
+        self.target = FunctionPointer()
         self.cache = {}
 
     # def test_size(self):
@@ -54,7 +54,7 @@ class TestFuncPointer(TestCase):
 
 class TestStruct(TestCase):
     def setUp(self):
-        self.target = Struct((('1chr', Int(8)), ('2int', Int(32)), ('3ptr', DataPointer()), ('4fun', FuncPointer())))
+        self.target = Struct((('1chr', Int(8)), ('2int', Int(32)), ('3ptr', DataPointer()), ('4fun', FunctionPointer())))
         self.cache = {}
 
     # def test_size(self):
@@ -101,7 +101,7 @@ class TestArray(TestCase):
         self.assertRegex(str, r'\.a\[2\]\s*=.*\(int16_t\)3\s*')
 
     def test_get_pointer_paths(self):
-        paths = Array(FuncPointer(), 2).get_pointer_paths("v")
+        paths = Array(FunctionPointer(), 2).get_pointer_paths("v")
         self.assertListEqual(["v.a[0].o", "v.a[1].o"], paths)
 
 
@@ -113,11 +113,11 @@ class TestNewFeatures(TestCase):
         self.assertListEqual([], paths)
 
     def test_funcpointer_get_pointer_paths_returns_list(self):
-        paths = FuncPointer().get_pointer_paths("v")
+        paths = FunctionPointer().get_pointer_paths("v")
         self.assertListEqual(["v.o"], paths)
 
     def test_struct_initialise_formats_c(self):
-        target = Struct((('1chr', Int(8)), ('2int', Int(32)), ('3ptr', DataPointer()), ('4fun', FuncPointer())))
+        target = Struct((('1chr', Int(8)), ('2int', Int(32)), ('3ptr', DataPointer()), ('4fun', FunctionPointer())))
         str = target.initialise({}, {'1chr': 1, '2int': 2, '4fun': {'f': "@fun", 'o': "@obj"}})
         self.assertRegex(str, r'\.1chr\s*=.*\(int8_t\)1')
         self.assertRegex(str, r'\.2int\s*=.*\(int32_t\)2')

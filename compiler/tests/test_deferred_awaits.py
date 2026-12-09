@@ -150,11 +150,11 @@ class TestConstructionIsAtomic(TestCase):
         from codegen.gen import Application
         from codegen.ir import Function
         from codegen.ops import Await, Call, Move, NewObject, Return
-        from codegen.param import GlobalFunction, NewStruct, NullPointer, ObjectField, StackVar
+        from codegen.param import GlobalFunction, NewStruct, NullPointer, ObjectField, StackVariable
         from codegen.typedecl import DataPointer, Struct
         from lowering.defer_awaits import defer_awaits
 
-        r, x, box = (StackVar(DataPointer(), n) for n in ("r", "x", "box"))
+        r, x, box = (StackVariable(DataPointer(), n) for n in ("r", "x", "box"))
         ops = (Call(GlobalFunction("g"), NewStruct((("this", NullPointer()),)), register=r),
                NewObject("Box", box),
                Move(ObjectField(DataPointer(), box, "Box", "a", None, fresh=True), x),

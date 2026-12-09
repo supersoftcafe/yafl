@@ -15,13 +15,13 @@ import Bootstrap::Ir::Ops
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
-class [final] CgApp(appFnIx: Dict<String, CgFunction>, appObjIx: Dict<String, CgObject>,
-    appGlbIx: Dict<String, CgGlobal>, appFnOrd: Dict<String, Int>, appObjOrd: Dict<String, Int>,
-    appGlbOrd: Dict<String, Int>, appNext: Int)
+class [final] Application(functions: Dict<String, Function>, objects: Dict<String, Object>,
+    globals: Dict<String, Global>, functionOrder: Dict<String, Int>, objectOrder: Dict<String, Int>,
+    globalOrder: Dict<String, Int>, next: Int)
 
-let emptyApp = CgApp(Dict(), Dict(), Dict(), Dict(), Dict(), Dict(), 0)
+let emptyApp = Application(Dict(), Dict(), Dict(), Dict(), Dict(), Dict(), 0)
 
-fun appOf(functions: List<CgFunction>, objects: List<CgObject>, globals: List<CgGlobal>): CgApp
+fun appOf(functions: List<Function>, objects: List<Object>, globals: List<Global>): Application
   ret fold(functions, emptyApp, appPutFunction)
       |> (withFunctions) => fold(objects, withFunctions, appPutObject)
       |> (withObjects) => fold(globals, withObjects, appPutGlobal)
@@ -29,14 +29,14 @@ fun appOf(functions: List<CgFunction>, objects: List<CgObject>, globals: List<Cg
 
 # ── ordered views ────────────────────────────────────────────────────────────
 
-fun appFunctions(app: CgApp): List<CgFunction>
-  ret _ordered(app.appFnIx, app.appFnOrd)
+fun appFunctions(app: Application): List<Function>
+  ret _ordered(app.functions, app.functionOrder)
 
-fun appObjects(app: CgApp): List<CgObject>
-  ret _ordered(app.appObjIx, app.appObjOrd)
+fun appObjects(app: Application): List<Object>
+  ret _ordered(app.objects, app.objectOrder)
 
-fun appGlobals(app: CgApp): List<CgGlobal>
-  ret _ordered(app.appGlbIx, app.appGlbOrd)
+fun appGlobals(app: Application): List<Global>
+  ret _ordered(app.globals, app.globalOrder)
 
 # The values in the order their names were first put.
 fun _ordered<T>(index: Dict<String, T>, order: Dict<String, Int>): List<T>
@@ -50,57 +50,58 @@ fun _ordered<T>(index: Dict<String, T>, order: Dict<String, Int>): List<T>
 # passes that rewrite functions rely on. Only a new name takes the next
 # number.
 
-fun appPutFunction(app: CgApp, function: CgFunction): CgApp
-  let added = with app(appFnIx = put(app.appFnIx, function.fnName, function))
-  ret contains(app.appFnOrd, function.fnName) ? added
-      : with added(appFnOrd = put(app.appFnOrd, function.fnName, app.appNext), appNext = app.appNext + 1)
+fun appPutFunction(app: Application, function: Function): Application
+  let added = with app(functions = put(app.functions, function.name, function))
+  ret contains(app.functionOrder, function.name) ? added
+      : with added(functionOrder = put(app.functionOrder, function.name, app.next), next = app.next + 1)
 
-fun appPutObject(app: CgApp, object: CgObject): CgApp
-  let added = with app(appObjIx = put(app.appObjIx, object.objName, object))
-  ret contains(app.appObjOrd, object.objName) ? added
-      : with added(appObjOrd = put(app.appObjOrd, object.objName, app.appNext), appNext = app.appNext + 1)
+fun appPutObject(app: Application, object: Object): Application
+  let added = with app(objects = put(app.objects, object.name, object))
+  ret contains(app.objectOrder, object.name) ? added
+      : with added(objectOrder = put(app.objectOrder, object.name, app.next), next = app.next + 1)
 
-fun appPutGlobal(app: CgApp, global: CgGlobal): CgApp
-  let added = with app(appGlbIx = put(app.appGlbIx, global.globalName, global))
-  ret contains(app.appGlbOrd, global.globalName) ? added
-      : with added(appGlbOrd = put(app.appGlbOrd, global.globalName, app.appNext), appNext = app.appNext + 1)
+fun appPutGlobal(app: Application, global: Global): Application
+  let added = with app(globals = put(app.globals, global.name, global))
+  ret contains(app.globalOrder, global.name) ? added
+      : with added(globalOrder = put(app.globalOrder, global.name, app.next), next = app.next + 1)
 
 # An object put only when its name is new: the app's own wins a collision
 # (Python's `new | app.objects`).
-fun appPutObjectIfAbsent(app: CgApp, object: CgObject): CgApp
-  ret appHasObject(app, object.objName) ? app : appPutObject(app, object)
+fun appPutObjectIfAbsent(app: Application, object: Object): Application
+  ret appHasObject(app, object.name) ? app : appPutObject(app, object)
 
 # Wholesale replacement: the new list's order becomes the emission order.
-fun appWithFunctions(app: CgApp, functions: List<CgFunction>): CgApp
-  ret fold(functions, with app(appFnIx = Dict(), appFnOrd = Dict()), appPutFunction)
+fun appWithFunctions(app: Application, functions: List<Function>): Application
+  ret fold(functions, with app(functions = Dict(), functionOrder = Dict()), appPutFunction)
 
-fun appWithObjects(app: CgApp, objects: List<CgObject>): CgApp
-  ret fold(objects, with app(appObjIx = Dict(), appObjOrd = Dict()), appPutObject)
+fun appWithObjects(app: Application, objects: List<Object>): Application
+  ret fold(objects, with app(objects = Dict(), objectOrder = Dict()), appPutObject)
 
-fun appWithGlobals(app: CgApp, globals: List<CgGlobal>): CgApp
-  ret fold(globals, with app(appGlbIx = Dict(), appGlbOrd = Dict()), appPutGlobal)
+fun appWithGlobals(app: Application, globals: List<Global>): Application
+  ret fold(globals, with app(globals = Dict(), globalOrder = Dict()), appPutGlobal)
 
 
 # ── lookups ──────────────────────────────────────────────────────────────────
 
-fun appFunction(app: CgApp, name: String): CgFunction|None
-  ret get(app.appFnIx, name)
+fun appFunction(app: Application, name: String): Function|None
+  ret get(app.functions, name)
 
 # Python's `app.functions[name]`, for a name known to be there.
-fun appFunctionNamed(app: CgApp, name: String): CgFunction
+fun appFunctionNamed(app: Application, name: String): Function
   ret match(appFunction(app, name))
-    (function: CgFunction) => function
+    (function: Function) => function
     # Unreachable: Python raises KeyError.
-    () => CgFunction("", CgVoid(), CgVoid(), CgVoid(), Array<Op>(), "", None, false, false, false, InlineAuto())
+    () => Function("", VoidType(), VoidType(), VoidType(), Array<Operation>(), "", None, false, false, false,
+        InlineAuto())
 
-fun appObject(app: CgApp, name: String): CgObject|None
-  ret get(app.appObjIx, name)
+fun appObject(app: Application, name: String): Object|None
+  ret get(app.objects, name)
 
-fun appGlobal(app: CgApp, name: String): CgGlobal|None
-  ret get(app.appGlbIx, name)
+fun appGlobal(app: Application, name: String): Global|None
+  ret get(app.globals, name)
 
-fun appHasObject(app: CgApp, name: String): Bool
-  ret contains(app.appObjIx, name)
+fun appHasObject(app: Application, name: String): Bool
+  ret contains(app.objects, name)
 
-fun appHasFunction(app: CgApp, name: String): Bool
-  ret contains(app.appFnIx, name)
+fun appHasFunction(app: Application, name: String): Bool
+  ret contains(app.functions, name)

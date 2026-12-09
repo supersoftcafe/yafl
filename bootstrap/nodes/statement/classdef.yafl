@@ -264,20 +264,20 @@ fun fieldNameMatching(fs: List<Statement>, target: String): None|String
 # SHA1 struct-signature registry (that machinery is out of scope for this
 # task — lazy_thunks.py's thunk GENERATORS aren't ported either, so this path
 # can't fully execute end-to-end yet regardless). Scalar shapes (the common
-# case: Int/Float/DataPointer/FuncPointer) mangle identically to Python.
+# case: Int/Float/DataPointer/FunctionPointer) mangle identically to Python.
 
 # ── ClassStatement.global_codegen (+ classtools.create_thunk) ───────────────
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-class [final] ClassCodegenOut(ccObject: CgObject, ccFunctions: List<CgFunction>)
+class [final] ClassCodegenOut(ccObject: Object, ccFunctions: List<Function>)
 
 fun classGlobalCodegen(c: ClassStatement, outer: Resolver): ClassCodegenOut
   # The class's own scope (parameters, members, parents and `this`), with no
   # trait data.
   let r = genScope(c.typeParameters, c.traitParameters, RClassBody(outer, c))
 
-  fun method(functions: List<CgFunction>, st: Statement): List<CgFunction>
+  fun method(functions: List<Function>, st: Statement): List<Function>
     ret match(st)
       (f: FunctionStatement) => append(functions, funGlobalCodegen(f, r))
       (o: Statement) => functions
@@ -289,24 +289,24 @@ fun classGlobalCodegen(c: ClassStatement, outer: Resolver): ClassCodegenOut
       () => List()
 
   # (virtual name, global name) per provided name per slot.
-  fun slotEntries(): List<CgFuncSlot>
+  fun slotEntries(): List<FunctionSlot>
     ret match(c.allSlots)
-      (slots: List<Slot>) => fold(slots, List<CgFuncSlot>(),
-          (acc, slot) => concat(acc, map(sort(slot.provides), (name) => CgFuncSlot(name, slot.name))))
+      (slots: List<Slot>) => fold(slots, List<FunctionSlot>(),
+          (acc, slot) => concat(acc, map(sort(slot.provides), (name) => FunctionSlot(name, slot.name))))
       () => List()
 
   let extends = c.isInterface ? List<String>() : parents()
-  let slots = c.isInterface ? List<CgFuncSlot>() : slotEntries()
-  let slotNames = map(slots, (s: CgFuncSlot) => s.slotGlobalName)
+  let slots = c.isInterface ? List<FunctionSlot>() : slotEntries()
+  let slotNames = map(slots, (s: FunctionSlot) => s.globalName)
 
   # A fun-typed FIELD occupying a vtable slot needs a dispatch thunk.
-  fun thunk(functions: List<CgFunction>, st: Statement): List<CgFunction>
+  fun thunk(functions: List<Function>, st: Statement): List<Function>
     ret match(st)
       (l: LetStatement) if contains(slotNames, l.name) => append(functions, _createThunk(c.name, l, r))
       (o: Statement) => functions
 
-  let methods = fold(c.statements, List<CgFunction>(), method)
-  let thunks = fold(flattenParams(c.parameters), List<CgFunction>(), thunk)
+  let methods = fold(c.statements, List<Function>(), method)
+  let thunks = fold(flattenParams(c.parameters), List<Function>(), thunk)
   let layout = _classObjectFields(c, r)
   # The name of the class's [capacity] field.
   let capacity = match(firstWhere(flattenParams(c.parameters), isCapacityField))
@@ -318,39 +318,39 @@ fun classGlobalCodegen(c: ClassStatement, outer: Resolver): ClassCodegenOut
   # reads follow forwarding instead.
   # [shareable]: no one can tell two constructions apart, late writes included,
   # so a literal one may be a single static.
-  let object2 = CgObject(c.name, extends, slots, layout.cofStruct, layout.cofLengthField, c.name,
+  let object2 = Object(c.name, extends, slots, layout.cofStruct, layout.cofLengthField, c.name,
       hasAttr(c.attributes, "foreign"), hasAttr(c.attributes, "mutable"), 0, hasAttr(c.attributes, "pinnable"),
       capacity, hasAttr(c.attributes, "shareable"))
   ret ClassCodegenOut(object2, concat(methods, thunks))
 
 # Load the field off `this`, call it with the packed parameters, return the
 # result.
-fun _createThunk(className: String, field: LetStatement, resolver: Resolver): CgFunction
+fun _createThunk(className: String, field: LetStatement, resolver: Resolver): Function
   let paramStruct = match(field.declaredType)
     (cl: CallableSpec) => specGenerate(cl.parameters, resolver)
-    () => CgStruct(List())
+    () => StructType(List())
   let resultType = match(field.declaredType)
     (cl: CallableSpec) => specGenerateOpt(cl.result, resolver)
-    () => CgDataPointer(false)
+    () => DataPointerType(false)
   let paramFields = match(paramStruct)
-    (s: CgStruct) => s.fields
-    (o: CgType) => List<CgField>()
-  let arguments = map(paramFields, (f) => RpNamedValue(f.fieldName, RpStackVar(f.fieldType, f.fieldName)))
-  let resultVar = RpStackVar(resultType, "result")
-  let thisVar = RpStackVar(CgDataPointer(false), "this")
-  let target = RpObjectField(CgFuncPointer(false, false), thisVar, className, field.name, None, false, false)
-  let call = OpCall(Dict(), target, RpNewStruct(arguments), resultVar, false, false, None)
-  let parameters = CgStruct(concat(listOf(CgField("this", CgDataPointer(false))), paramFields))
-  ret CgFunction(field.name, parameters, resultType, CgStruct(listOf(CgField("result", resultType))),
-      arrayOf<Op>(call, OpReturn(Dict(), resultVar)), "", None, false, false, false, InlineAuto())
+    (s: StructType) => s.fields
+    (o: CType) => List<StructMember>()
+  let arguments = map(paramFields, (f) => NamedValue(f.name, StackVariable(f.type, f.name)))
+  let resultVar = StackVariable(resultType, "result")
+  let thisVar = StackVariable(DataPointerType(false), "this")
+  let target = ObjectField(FunctionPointerType(false, false), thisVar, className, field.name, None, false, false)
+  let call = CallOperation(Dict(), target, NewStruct(arguments), resultVar, false, false, None)
+  let parameters = StructType(concat(listOf(StructMember("this", DataPointerType(false))), paramFields))
+  ret Function(field.name, parameters, resultType, StructType(listOf(StructMember("result", resultType))),
+      arrayOf<Operation>(call, ReturnOperation(Dict(), resultVar)), "", None, false, false, false, InlineAuto())
 
-class [final] ClassObjFields(cofStruct: CgType, cofLengthField: String|None)
+class [final] ClassObjFields(cofStruct: CType, cofLengthField: String|None)
 
 # The header, then the parameters; an array class lays the scalars (the length
 # field among them) before a 0-length trailing "array" field.
 fun _classObjectFields(c: ClassStatement, resolver: Resolver): ClassObjFields
   let parameters = flattenParams(c.parameters)
-  let header = listOf(CgField("type", CgDataPointer(false)))
+  let header = listOf(StructMember("type", DataPointerType(false)))
 
   fun arrayClass(array: LetStatement): ClassObjFields
     fun isArray(p: Statement): Bool
@@ -358,21 +358,21 @@ fun _classObjectFields(c: ClassStatement, resolver: Resolver): ClassObjFields
         (l: LetStatement) => l.name == array.name
         (o: Statement) => false
     let scalars = filter(parameters, (p) => !isArray(p))
-    let trailing = CgField("array", CgArray(specGenerateOpt(arrayElem(array.declaredType), resolver), 0))
+    let trailing = StructMember("array", ArrayType(specGenerateOpt(arrayElem(array.declaredType), resolver), 0))
     let fields = append(map(scalars, (p) => letCgField(p, resolver)), trailing)
     # The vtable's offsetof needs the length field's unique name, not the bare
     # one the array type carries.
     let lengthField = length(array.arrayLength) > 0 ? fieldNameMatching(scalars, array.arrayLength) : None
-    ret ClassObjFields(CgImmediateStruct(concat(header, fields)), lengthField)
+    ret ClassObjFields(ImmediateStructType(concat(header, fields)), lengthField)
 
   ret match(classArrayParam(parameters))
     (array: LetStatement) => arrayClass(array)
-    () => ClassObjFields(CgImmediateStruct(concat(header, map(parameters, (p) => letCgField(p, resolver)))), None)
+    () => ClassObjFields(ImmediateStructType(concat(header, map(parameters, (p) => letCgField(p, resolver)))), None)
 
-fun letCgField(p: Statement, resolver: Resolver): CgField
+fun letCgField(p: Statement, resolver: Resolver): StructMember
   ret match(p)
-    (l: LetStatement) => CgField(l.name, specGenerateOpt(l.declaredType, resolver))
-    (o: Statement) => CgField("", CgDataPointer(false))
+    (l: LetStatement) => StructMember(l.name, specGenerateOpt(l.declaredType, resolver))
+    (o: Statement) => StructMember("", DataPointerType(false))
 
 fun classArrayParam(ps: List<Statement>): None|LetStatement
   fun isArray(st: Statement): Bool

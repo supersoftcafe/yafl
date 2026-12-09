@@ -6,7 +6,7 @@
 # the caller, and registering the continuation posts it to another worker,
 # which runs the body and completes that task with the result. When the pool
 # is not accepting, future_yield answers None at once and the body runs in
-# place. The inliners leave [future] functions alone (fnFuture): inlined, the
+# place. The inliners leave [future] functions alone (future): inlined, the
 # yield would hand the rest of the CALLER to the worker instead.
 namespace Bootstrap::Lower::Ir::FutureFunctions
 
@@ -22,24 +22,25 @@ import Bootstrap::StdlibCandidates
 
 # The runtime function every [future] body opens with (Python's YIELD).
 let futureYield = "future_yield"
-let _none = CgStruct(List())
+let _none = StructType(List())
 let _register = "$future_yield"
 
 # The runtime function's declaration: foreign, taking only `this`.
-let _yieldFunction = CgFunction(futureYield, CgStruct(listOf(CgField("this", CgDataPointer(false)))), _none,
-    CgStruct(List()), Array<Op>(), futureYield, futureYield, false, false, false, InlineAuto())
+let _yieldFunction = Function(futureYield, StructType(listOf(StructMember("this", DataPointerType(false)))), _none,
+    StructType(List()), Array<Operation>(), futureYield, futureYield, false, false, false, InlineAuto())
 
 # Open every [future] function with the call to future_yield, and declare the
 # runtime function when any does.
-fun addFutureEntries(app: CgApp): CgApp
-  fun withEntryYield(function: CgFunction): CgFunction
-    let call = OpCall(Dict(), RpGlobalFunction(futureYield, None, false, futureYield, true, false), RpNewStruct(List()),
-        RpStackVar(_none, _register), false, true, None)
-    ret with function(fnOps = pushAll<Op>(arrayOf<Op>(call), function.fnOps),
-        fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), listOf(CgField(_register, _none)))))
+fun addFutureEntries(app: Application): Application
+  fun withEntryYield(function: Function): Function
+    let call = CallOperation(Dict(), GlobalFunction(futureYield, None, false, futureYield, true, false),
+        NewStruct(List()), StackVariable(_none, _register), false, true, None)
+    ret with function(operations = pushAll<Operation>(arrayOf<Operation>(call), function.operations),
+        stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables),
+            listOf(StructMember(_register, _none)))))
 
-  if !any(appFunctions(app), (function) => function.fnFuture)
+  if !any(appFunctions(app), (function) => function.future)
     ret app
   let entered = appWithFunctions(app,
-      powerMap(appFunctions(app), (function) => function.fnFuture ? withEntryYield(function) : function))
+      powerMap(appFunctions(app), (function) => function.future ? withEntryYield(function) : function))
   ret appHasFunction(entered, futureYield) ? entered : appPutFunction(entered, _yieldFunction)

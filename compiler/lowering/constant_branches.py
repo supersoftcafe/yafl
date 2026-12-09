@@ -19,7 +19,7 @@ from __future__ import annotations
 import dataclasses
 
 from codegen.gen import Application
-from codegen.ops import Jump, JumpIf, Op
+from codegen.ops import Jump, JumpIf, Operation
 import lowering.literal_discovery as ld
 
 
@@ -32,7 +32,7 @@ def resolve_constant_branches(app: Application) -> tuple[Application, bool]:
             functions[name] = fn
             continue
         consts = ld.Constants(machine, list(fn.ops))
-        ops: list[Op] = []
+        ops: list[Operation] = []
         decided = False
         for op in fn.ops:
             cond = _decided(machine, consts, op) if isinstance(op, JumpIf) else None

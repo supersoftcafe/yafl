@@ -55,23 +55,24 @@ fun compileConvert(cv: ConvertExpression, resolver: Resolver, expected: TypeSpec
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genConvert(cv: ConvertExpression, resolver: Resolver): GBundle
+fun genConvert(cv: ConvertExpression, resolver: Resolver): OperationBundle
   let bundle = genExpr(cv.inner, resolver)
-  ret bundleJoin(bundle, emitConversion(bundle.gbResult, exprType(cv.inner, resolver), cv.target, resolver))
+  ret bundleJoin(bundle, emitConversion(bundle.resultVariable, exprType(cv.inner, resolver), cv.target, resolver))
 
 # The representation change over an already-generated `value` of type `source`,
 # producing it as `target`. Generate never converts of its own accord: this is
 # reached only from genConvert (a ConvertExpression that compile inserted) and,
 # recursively, from the union-widening and tuple-rebuild paths here.
-fun emitConversion(value: RParam|None, source: TypeSpec|None, target: TypeSpec|None, resolver: Resolver): GBundle
+fun emitConversion(value: RValue|None, source: TypeSpec|None, target: TypeSpec|None,
+    resolver: Resolver): OperationBundle
   ret match(value, source, target)
-    (v: RParam, s: TypeSpec, t: TypeSpec) => _convertValue(v, s, t, resolver)
+    (v: RValue, s: TypeSpec, t: TypeSpec) => _convertValue(v, s, t, resolver)
     (v, s, t) => _passThrough(v)
 
-fun _passThrough(value: RParam|None): GBundle
+fun _passThrough(value: RValue|None): OperationBundle
   ret bundleValue(value)
 
-fun _convertValue(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Resolver): GBundle
+fun _convertValue(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
   # The empty type (a leafless enum like `Never`) has no values, so this is
   # dead code — but the SHAPE must still change.
   fun uninhabited(): Bool
@@ -79,7 +80,7 @@ fun _convertValue(value: RParam, source: TypeSpec, target: TypeSpec, resolver: R
       (e: EnumSpec) => isEmpty(e.validLeafNames)
       (o: TypeSpec) => false
   if uninhabited()
-    ret specGenerate(target, resolver) |> (ct) => bundleValue(RpZeroOf(ct))
+    ret specGenerate(target, resolver) |> (ct) => bundleValue(ZeroOf(ct))
   # Tuple-into-tuple before the same-id shortcut: a pure reorder has equal ids
   # (positional types only) but still rebuilds the value.
   if isTuple(target)
@@ -93,14 +94,14 @@ fun _convertValue(value: RParam, source: TypeSpec, target: TypeSpec, resolver: R
     ret _levelsIntoParent(value, source, target, resolver)
   # A 1-tuple into a bare element slot: read the field and convert the rest.
   ret isTuple(source) && tupleSingle(source)
-      ? emitConversion(RpStructField(value, "_0"), entryTypeAt(source, 0), target, resolver)
+      ? emitConversion(StructField(value, "_0"), entryTypeAt(source, 0), target, resolver)
       : _passThrough(value)
 
-fun _intoTuple(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Resolver): GBundle
+fun _intoTuple(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
   # `source` as a whole into the target's one entry: convert, then wrap.
-  fun wrap(entry: TypeSpec|None): GBundle
+  fun wrap(entry: TypeSpec|None): OperationBundle
     let inner = emitConversion(value, source, entry, resolver)
-    let wrapped = RpNamedValue("_0", mustResult(inner)) |> listOf |> RpNewStruct |> bundleValue
+    let wrapped = NamedValue("_0", mustResult(inner)) |> listOf |> NewStruct |> bundleValue
     ret bundleJoin(inner, wrapped)
 
   # Whether the SOURCE-AS-A-WHOLE is the target's one entry, or a member of it.
@@ -117,37 +118,36 @@ fun _intoTuple(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Reso
 # Rebuild a tuple value as the target tuple: each source field lands in the
 # target field it BINDS (positionally or by name), converted to its type; an
 # unbound target field materialises its declared default.
-fun _convertTuple(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Resolver): GBundle
+fun _convertTuple(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
   # A default is a literal or [const] reference (enforced at the declaration),
   # so generating it here is pure and order-free.
-  fun defaulted(entry: TupleEntrySpec): GBundle
+  fun defaulted(entry: TupleEntrySpec): OperationBundle
     ret match(entry.default)
       (def: Expression) => genExpr(def, resolver)
-          |> (db) => bundleJoin(db, emitConversion(db.gbResult, exprType(def, resolver), entry.type, resolver))
-      () => bundleValue(RpNullPointer()) # unreachable: only a field with a default is left unbound
+          |> (db) => bundleJoin(db, emitConversion(db.resultVariable, exprType(def, resolver), entry.type, resolver))
+      () => bundleValue(NullPointer()) # unreachable: only a field with a default is left unbound
 
-  fun field(entry: TupleEntrySpec, from: Int): GBundle
-    ret from >= 0 ? emitConversion(RpStructField(value, $"_{from}"), entryTypeAt(source, from), entry.type, resolver)
+  fun field(entry: TupleEntrySpec, from: Int): OperationBundle
+    ret from >= 0 ? emitConversion(StructField(value, $"_{from}"), entryTypeAt(source, from), entry.type, resolver)
         : defaulted(entry)
 
-  fun add(st: (i: Int, bundle: GBundle, fields: List<RpNamedValue>), entry: TupleEntrySpec,
-      from: Int): (i: Int, bundle: GBundle, fields: List<RpNamedValue>)
+  fun add(st: (i: Int, bundle: OperationBundle, fields: List<NamedValue>), entry: TupleEntrySpec,
+      from: Int): (i: Int, bundle: OperationBundle, fields: List<NamedValue>)
     let converted = field(entry, from) |> (b) => withPrefix(b, $"f{st.i}")
     ret (i = st.i + 1, bundle = bundleJoin(st.bundle, converted),
-        fields = append(st.fields, RpNamedValue($"_{st.i}", mustResult(converted))))
+        fields = append(st.fields, NamedValue($"_{st.i}", mustResult(converted))))
 
   # The target's entries and the binding are the same length.
-  fun rebuild(binding: List<Int>): GBundle
-    let out = zipFold(tupleEntries(target), binding, (i = 0, bundle = emptyBundle(), fields = List<RpNamedValue>()),
-        add)
-    ret bundleJoin(out.bundle, bundleValue(RpNewStruct(out.fields)))
+  fun rebuild(binding: List<Int>): OperationBundle
+    let out = zipFold(tupleEntries(target), binding, (i = 0, bundle = emptyBundle(), fields = List<NamedValue>()), add)
+    ret bundleJoin(out.bundle, bundleValue(NewStruct(out.fields)))
 
   ret match(bindTupleEntries(tupleEntries(target), entryNames(tupleEntries(source))))
     (binding: List<Int>) =>
         isIdentityBinding(binding) && uid(source) == uid(target) ? _passThrough(value) : rebuild(binding)
     () => _passThrough(value) # not assignable — the receiver reports that
 
-fun _intoUnion(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Resolver): GBundle
+fun _intoUnion(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
   # A 1-tuple that merely wraps a value of the union itself.
   fun wrapsTarget(): Bool
     ret tupleSingle(source) && match(entryTypeAt(source, 0))
@@ -155,7 +155,7 @@ fun _intoUnion(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Reso
           () => false
   if isTuple(source)
     ret !hasMatchingVariant(resolver, source, target) && wrapsTarget()
-        ? emitConversion(RpStructField(value, "_0"), entryTypeAt(source, 0), target, resolver)
+        ? emitConversion(StructField(value, "_0"), entryTypeAt(source, 0), target, resolver)
         : _tupleIntoUnion(value, source, target, resolver)
   # The target union's representation owns the widening.
   ret isUnion(source) ? reprWidenFrom(classifyRepr(target, resolver), classifyRepr(source, resolver), value, resolver)
@@ -165,41 +165,42 @@ fun _intoUnion(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Reso
 # the member the value holds, found as a parent-level arm over sibling members
 # finds it (reprEntries), each one's value joined by a Phi. Every member is a
 # level of the target, so one always matches.
-fun _levelsIntoParent(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Resolver): GBundle
+fun _levelsIntoParent(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
   # One entry: its stages in turn, the last passing reaching its hit label,
   # which jumps to the join; any failing goes on to the next entry.
-  fun entryOps(ops: Array<Op>, entry: Entry, k: Int): Array<Op>
+  fun entryOps(ops: Array<Operation>, entry: Entry, k: Int): Array<Operation>
     let miss = $"level_miss{k}"
-    ret push<Op>(push<Op>(stageOps(ops, entry.enStages, k, 0, miss), OpJump(Dict(), "level_join")),
-        OpLabel(Dict(), miss))
+    ret push<Operation>(push<Operation>(stageOps(ops, entry.enStages, k, 0, miss), JumpOperation(Dict(), "level_join")),
+        LabelOperation(Dict(), miss))
 
-  fun [tail] stageOps(ops: Array<Op>, stages: List<List<RParam>>, k: Int, n: Int, miss: String): Array<Op>
+  fun [tail] stageOps(ops: Array<Operation>, stages: List<List<RValue>>, k: Int, n: Int, miss: String): Array<Operation>
     ret match(head(stages))
-      (guards: List<RParam>) => stageOps(guardOps(ops, guards,
+      (guards: List<RValue>) => stageOps(guardOps(ops, guards,
           isEmpty(dropOne(stages)) ? hitLabel(k) : $"level_{k}_{n}", miss), dropOne(stages), k, n + 1, miss)
       () => ops
 
-  fun guardOps(ops: Array<Op>, guards: List<RParam>, passed: String, miss: String): Array<Op>
-    ret fold(guards, ops, (acc, guard) => push<Op>(acc, OpJumpIf(Dict(), passed, guard, false)))
-        |> (tested) => push<Op>(push<Op>(tested, OpJump(Dict(), miss)), OpLabel(Dict(), passed))
+  fun guardOps(ops: Array<Operation>, guards: List<RValue>, passed: String, miss: String): Array<Operation>
+    ret fold(guards, ops, (acc, guard) => push<Operation>(acc, JumpIfOperation(Dict(), passed, guard, false)))
+        |> (tested) => push<Operation>(push<Operation>(tested, JumpOperation(Dict(), miss)),
+            LabelOperation(Dict(), passed))
 
   fun hitLabel(k: Int): String
     ret $"level_hit{k}"
 
   let entries = reprEntries(classifyRepr(source, resolver), value, target, resolver)
-  let result = RpStackVar(specGenerate(target, resolver), "level_result")
-  let entered = fold(entries, (k = 0, ops = Array<Op>(), sources = List<OpPhiSource>()),
+  let result = StackVariable(specGenerate(target, resolver), "level_result")
+  let entered = fold(entries, (k = 0, ops = Array<Operation>(), sources = List<PhiSource>()),
       (acc, entry) => (k = acc.k + 1, ops = entryOps(acc.ops, entry, acc.k),
-          sources = append(acc.sources, OpPhiSource(hitLabel(acc.k), entry.enValue))))
-  let ops = pushAll<Op>(entered.ops,
-      arrayOf<Op>(OpAbort(Dict(), "a union of enum levels held none of them"), OpLabel(Dict(), "level_join"),
-          OpPhi(Dict(), result, entered.sources)))
-  ret GBundle(listOf(result), ops, result, List(), List())
+          sources = append(acc.sources, PhiSource(hitLabel(acc.k), entry.enValue))))
+  let ops = pushAll<Operation>(entered.ops,
+      arrayOf<Operation>(AbortOperation(Dict(), "a union of enum levels held none of them"),
+          LabelOperation(Dict(), "level_join"), PhiOperation(Dict(), result, entered.sources)))
+  ret OperationBundle(listOf(result), ops, result, List(), List())
 
 # Box a tuple value into a union that holds a single matching tuple member; no
 # match is a pass-through.
-fun _tupleIntoUnion(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Resolver): GBundle
-  fun boxed(variant: TypeSpec): GBundle
+fun _tupleIntoUnion(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
+  fun boxed(variant: TypeSpec): OperationBundle
     let tupled = emitConversion(value, source, variant, resolver)
     ret bundleJoin(tupled, _packVariant(mustResult(tupled), variant, target, resolver))
   ret match(matchingTupleVariant(resolver, source, target))
@@ -212,7 +213,7 @@ fun _tupleIntoUnion(value: RParam, source: TypeSpec, target: TypeSpec, resolver:
 # Box a non-union value into the member of `target` that holds it — a `Car`
 # into the `Thing` of `Thing|Int`, which shares its representation. Unchanged
 # when no member holds it (a unit implicit return must be inert).
-fun _packVariant(value: RParam, source: TypeSpec, target: TypeSpec, resolver: Resolver): GBundle
+fun _packVariant(value: RValue, source: TypeSpec, target: TypeSpec, resolver: Resolver): OperationBundle
   ret match(memberHolding(reprMembersOf(unionMembers(target)), source))
     (held: HeldMember) => reprBoxValue(classifyRepr(target, resolver), value, held.member, resolver)
     () => _passThrough(value)

@@ -89,7 +89,7 @@ fun _blockTag(bk: BlockExpression): String
 # With no expected type, the slot is the BLOCK's type — its value typed inside
 # the block's own scope. Typing the value in the outer scope loses the block's
 # locals.
-fun genBlockTo(bk: BlockExpression, resolver: Resolver, expected: None|TypeSpec): GBundle
+fun genBlockTo(bk: BlockExpression, resolver: Resolver, expected: None|TypeSpec): OperationBundle
   let slotType = match(expected)
     (e2: TypeSpec) => expected
     () => exprType(bk, resolver)
@@ -98,7 +98,7 @@ fun genBlockTo(bk: BlockExpression, resolver: Resolver, expected: None|TypeSpec)
   let stmts = generateStatements(bk.statements, nested, None, "")
   # The value is named apart from the statements, as each statement is from
   # the others: a block nested in it numbers its own statements from s0 too.
-  fun value(): GBundle
+  fun value(): OperationBundle
     ret genExprTo(bk.value, nested, slotType) |> (b) => withPrefix(b, "value")
   let endLabel = $"blockend${tag}"
   let ftExit = $"blockftexit${tag}"
@@ -106,49 +106,51 @@ fun genBlockTo(bk: BlockExpression, resolver: Resolver, expected: None|TypeSpec)
   # `body` is all the block emitted, its result the value on falling through.
   # A block is where `return` terminates, so no exit sources go further up;
   # recur sources do (a [tail] recur inside an if inside the block).
-  fun assemble(body: GBundle, reachesEnd: Bool): GBundle
-    let ops = reachesEnd ? push<Op>(body.gbOps, OpLabel(Dict(), ftExit)) : body.gbOps
+  fun assemble(body: OperationBundle, reachesEnd: Bool): OperationBundle
+    let ops = reachesEnd ? push<Operation>(body.operations, LabelOperation(Dict(), ftExit)) : body.operations
 
-    fun valued(slot: TypeSpec): GBundle
-      let resultVar = RpStackVar(specGenerate(slot, resolver), $"blockresult${tag}")
+    fun valued(slot: TypeSpec): OperationBundle
+      let resultVar = StackVariable(specGenerate(slot, resolver), $"blockresult${tag}")
       # The fall-through edge is the LAST phi source, matching the label order.
       let sources = reachesEnd
-          ? append(body.gbExitSources, ExitSource(ftExit, body.gbResult ?? RpZeroOf(getType(resultVar))))
-          : body.gbExitSources
+          ? append(body.exitSources, ExitSource(ftExit, body.resultVariable ?? ZeroOf(getType(resultVar))))
+          : body.exitSources
       # Every source supplies a value in a block with a slot.
-      let incoming = map(sources, (e) => OpPhiSource(e.esLabel, e.esValue ?? RpNullPointer()))
-      ret with body(gbStackVars = append(body.gbStackVars, resultVar),
-          gbOps = pushAll<Op>(ops, arrayOf<Op>(OpLabel(Dict(), endLabel), OpPhi(Dict(), resultVar, incoming))),
-          gbResult = resultVar, gbExitSources = List())
+      let incoming = map(sources, (e) => PhiSource(e.esLabel, e.esValue ?? NullPointer()))
+      ret with body(stackVariables = append(body.stackVariables, resultVar),
+          operations = pushAll<Operation>(ops,
+              arrayOf<Operation>(LabelOperation(Dict(), endLabel), PhiOperation(Dict(), resultVar, incoming))),
+          resultVariable = resultVar, exitSources = List())
 
     ret match(slotType)
       (slot: TypeSpec) => valued(slot)
-      () => with body(gbOps = push<Op>(ops, OpLabel(Dict(), endLabel)), gbResult = None, gbExitSources = List())
+      () => with body(operations = push<Operation>(ops, LabelOperation(Dict(), endLabel)), resultVariable = None,
+          exitSources = List())
 
-  fun fallsThrough(): GBundle
+  fun fallsThrough(): OperationBundle
     let last = value()
     let bottom = bundleBottom(last)
-    ret GBundle(concat(stmts.gbStackVars, last.gbStackVars), pushAll<Op>(stmts.gbOps, last.gbOps),
-        bottom ? None : last.gbResult, concat(stmts.gbRecurSources, last.gbRecurSources),
-        concat(stmts.gbExitSources, last.gbExitSources))
+    ret OperationBundle(concat(stmts.stackVariables, last.stackVariables),
+        pushAll<Operation>(stmts.operations, last.operations), bottom ? None : last.resultVariable,
+        concat(stmts.recurSources, last.recurSources), concat(stmts.exitSources, last.exitSources))
         |> (body) => assemble(body, !bottom)
 
-  fun returnsOnly(): GBundle
-    let abort = OpAbort(Dict(), "unreachable: every path through the block returned")
-    ret assemble(with stmts(gbOps = push<Op>(stmts.gbOps, abort), gbResult = None), false)
+  fun returnsOnly(): OperationBundle
+    let abort = AbortOperation(Dict(), "unreachable: every path through the block returned")
+    ret assemble(with stmts(operations = push<Operation>(stmts.operations, abort), resultVariable = None), false)
 
-  if isEmpty(stmts.gbExitSources)
+  if isEmpty(stmts.exitSources)
     ret bundleJoin(stmts, value())
   ret _stmtsFallThrough(bk.statements) ? fallsThrough() : returnsOnly()
 
 # new_pinned through an inlined construction (block.py generate_pinned): the
 # statements, then the trailing construction born pinned — only the plain
 # statements-then-value shape.
-fun genBlockPinned(bk: BlockExpression, resolver: Resolver): GBundle
+fun genBlockPinned(bk: BlockExpression, resolver: Resolver): OperationBundle
   let frame = FrBlock(_blockTag(bk), exprType(bk.value, resolver))
   let nested = localScope(bk.statements, RGen(resolver, frame))
   let stmts = generateStatements(bk.statements, nested, None, "")
-  if !isEmpty(stmts.gbExitSources)
+  if !isEmpty(stmts.exitSources)
     ret emptyBundle() # unreachable: Python asserts
   ret genPinned(bk.value, nested) |> (b) => withPrefix(b, "value") |> (b) => bundleJoin(stmts, b)
 

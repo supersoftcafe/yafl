@@ -1,6 +1,6 @@
 # bootstrap/ssa_validate.yafl — SSA / control-flow / Phi validation, ported
 # from lowering/ssa_validate.py. Three invariants from AST lowering to C
-# emission: (1) single definition per StackVar (params count once; $sv_* and
+# emission: (1) single definition per StackVariable (params count once; $sv_* and
 # friends are deliberate multi-write scratch; a Move from a type-appropriate
 # zero is a declaration, not a redefinition); (2) every path ends in a
 # terminator; (3) each Phi sits in the Phi region of a Label whose CFG
@@ -21,9 +21,9 @@ import Bootstrap::StdlibCandidates
 
 # Validate every function; `ssa = false` (used after phi_removal) skips the
 # single-definition and Phi-shape checks.
-fun ssaValidate(functions: List<CgFunction>, ssa: Bool): List<String>
-  fun validateFunction(function: CgFunction): List<String>
-    if function.fnName == "__entrypoint__"
+fun ssaValidate(functions: List<Function>, ssa: Bool): List<String>
+  fun validateFunction(function: Function): List<String>
+    if function.name == "__entrypoint__"
       ret List()
     # After phi_removal the IR is deliberately not single-assignment (edge
     # moves and coalesced phi webs multi-define); the final validation checks
@@ -36,7 +36,7 @@ fun ssaValidate(functions: List<CgFunction>, ssa: Bool): List<String>
 
 # ── single definition ────────────────────────────────────────────────────────
 
-fun _singleDefinition(function: CgFunction): List<String>
+fun _singleDefinition(function: Function): List<String>
   # Async-lowering reuses fixed scratch slots across call sites: they
   # deliberately violate the single-definition rule.
   fun isScratchSlot(name: String): Bool
@@ -49,23 +49,23 @@ fun _singleDefinition(function: CgFunction): List<String>
 
   # A Move from a type-appropriate zero is a GC-safety / state-machine
   # pre-initialisation — logically a declaration, not a redefinition.
-  fun isZeroInit(op: Op): Bool
+  fun isZeroInit(op: Operation): Bool
     ret match(op)
-      (:OpMove(moveSource = :RpNullPointer|RpZeroOf)) => true
-      (:OpMove(moveSource = :RpInteger(value = *0))) => true
-      (:OpMove(moveSource = :RpFloat(value = *0.0))) => true
+      (:MoveOperation(source = :NullPointer|ZeroOf)) => true
+      (:MoveOperation(source = :IntegerConstant(value = *0))) => true
+      (:MoveOperation(source = :FloatConstant(value = *0.0))) => true
       () => false
 
   # Each parameter is defined once, on entry; each op defines what it writes.
   fun writeCounts(): Dict<String, Int>
-    ret fold(function.fnOps,
-        fold(structFieldsOrEmpty(function.fnParams), Dict<String, Int>(),
-            (counts, param) => put(counts, param.fieldName, 1)),
+    ret fold(function.operations,
+        fold(structFieldsOrEmpty(function.parameters), Dict<String, Int>(),
+            (counts, param) => put(counts, param.name, 1)),
         (counts, op) => isZeroInit(op) ? counts : fold(opGetLiveVars(op).writes, counts, countLocal))
 
-  fun countLocal(counts: Dict<String, Int>, target: RParam): Dict<String, Int>
+  fun countLocal(counts: Dict<String, Int>, target: RValue): Dict<String, Int>
     ret match(target)
-      (local: RpStackVar) => bumpCount(counts, local.name)
+      (local: StackVariable) => bumpCount(counts, local.name)
       () => counts
 
   # Each defined name -> the position of its first definition: parameters
@@ -74,14 +74,14 @@ fun _singleDefinition(function: CgFunction): List<String>
     fun first(at: Dict<String, Int>, name: String, position: Int): Dict<String, Int>
       ret contains(at, name) ? at : put(at, name, position)
 
-    fun firstLocal(at: Dict<String, Int>, written: RParam, position: Int): Dict<String, Int>
+    fun firstLocal(at: Dict<String, Int>, written: RValue, position: Int): Dict<String, Int>
       ret match(written)
-        (local: RpStackVar) => first(at, local.name, position)
+        (local: StackVariable) => first(at, local.name, position)
         () => at
 
-    let fromParams = fold(structFieldsOrEmpty(function.fnParams), (at = Dict<String, Int>(), position = 0),
-        (acc, param) => (at = first(acc.at, param.fieldName, acc.position), position = acc.position + 1))
-    ret fold(function.fnOps, fromParams,
+    let fromParams = fold(structFieldsOrEmpty(function.parameters), (at = Dict<String, Int>(), position = 0),
+        (acc, param) => (at = first(acc.at, param.name, acc.position), position = acc.position + 1))
+    ret fold(function.operations, fromParams,
         (acc, op) => (at = fold(opGetLiveVars(op).writes, acc.at,
             (at, written) => firstLocal(at, written, acc.position)), position = acc.position + 1)).at
 
@@ -93,17 +93,17 @@ fun _singleDefinition(function: CgFunction): List<String>
   let firsts = firstDefinitions()
   ret sortBy(multiple, (x, y) => countOf(firsts, x) < countOf(firsts, y))
       |> (violations) => map(violations, (name) => $"{name} defined {countOf(counts, name)} times")
-      |> (details) => listOf($"{function.fnName}: SSA single-definition invariant violated: {join(details, "; ")}")
+      |> (details) => listOf($"{function.name}: SSA single-definition invariant violated: {join(details, "; ")}")
 
 
 # ── all paths return ─────────────────────────────────────────────────────────
 
 # No path may fall off the end of the function: its last op must not fall
 # through. A function with no ops is an extern declaration.
-fun _allPathsReturn(function: CgFunction): List<String>
-  ret match(lastOf(function.fnOps))
-    (last: Op) if fallsThrough(last) =>
-        listOf($"{function.fnName}: function does not end in a terminator op — control would fall off the end")
+fun _allPathsReturn(function: Function): List<String>
+  ret match(lastOf(function.operations))
+    (last: Operation) if fallsThrough(last) =>
+        listOf($"{function.name}: function does not end in a terminator op — control would fall off the end")
     () => List()
 
 
@@ -111,21 +111,21 @@ fun _allPathsReturn(function: CgFunction): List<String>
 
 # Walk ops tracking the current label and whether we are still in its Phi
 # region (Labels open one; any non-Phi op closes it).
-fun _phiWellFormed(function: CgFunction): List<String>
+fun _phiWellFormed(function: Function): List<String>
   let predecessors = blockPredecessors(function)
 
-  fun check(phi: OpPhi, current: String, inRegion: Bool): List<String>
+  fun check(phi: PhiOperation, current: String, inRegion: Bool): List<String>
     if !inRegion || length(current) == 0
-      ret listOf($"{function.fnName}: Phi appears outside the Phi region of any block")
+      ret listOf($"{function.name}: Phi appears outside the Phi region of any block")
     let expected = filter(get(predecessors, current) ?? Set<String>(), (label) => length(label) > 0)
-    let sources = map(phi.phiSources, (source) => source.sourceLabel)
+    let sources = map(phi.sources, (source) => source.label)
     let missing = filter(expected, (label) => !contains(sources, label))
     let extra = filter(sources, (label) => !contains(expected, label))
     ret isEmpty(missing) && isEmpty(extra) ? List()
-        : listOf($"{function.fnName}: Phi @ {current} has mismatched sources; missing: [{join(sort(missing), ", ")}]; extra: [{join(sort(extra), ", ")}]")
+        : listOf($"{function.name}: Phi @ {current} has mismatched sources; missing: [{join(sort(missing), ", ")}]; extra: [{join(sort(extra), ", ")}]")
 
-  ret fold(function.fnOps, (current = "", inRegion = false, errors = List<String>()), (acc, op) => match(op)
-    (label: OpLabel) => (current = label.labelName, inRegion = true, errors = acc.errors)
-    (phi: OpPhi) => (current = acc.current, inRegion = acc.inRegion,
+  ret fold(function.operations, (current = "", inRegion = false, errors = List<String>()), (acc, op) => match(op)
+    (label: LabelOperation) => (current = label.name, inRegion = true, errors = acc.errors)
+    (phi: PhiOperation) => (current = acc.current, inRegion = acc.inRegion,
         errors = concat(acc.errors, check(phi, acc.current, acc.inRegion)))
     () => (current = acc.current, inRegion = false, errors = acc.errors)).errors

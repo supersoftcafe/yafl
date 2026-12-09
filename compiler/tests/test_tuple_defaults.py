@@ -58,7 +58,7 @@ class TestTupleDefaultsErrors(TestCase):
     # A default fill is a conversion, and a conversion reports its TARGET
     # type: wrapping a tuple whose bound field does not fit hid the misfit
     # from the call's check, and the value reached clang (found removing
-    # Seq: `None` passed for an `Array<Op>` field of a class with defaults).
+    # Seq: `None` passed for an `Array<Operation>` field of a class with defaults).
     def test_misfit_field_with_defaults_left_to_fill_is_rejected(self):
         errs = _errors(_PRELUDE
             + "fun f(x: String, y: Int = 1): Int\n  ret y\n"

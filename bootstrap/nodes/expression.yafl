@@ -137,12 +137,12 @@ fun exprType(x: Expression, r: Resolver): TypeSpec|None
     (pp: PipeExpression) => None # unreachable: lowered by fixupProgram
     (ip: InterpolatedStringExpression) => None # unreachable: lowered by fixupProgram
 
-fun genExpr(x: Expression, resolver: Resolver): GBundle
+fun genExpr(x: Expression, resolver: Resolver): OperationBundle
   ret match(x)
-    (i: IntegerExpression) => bundleValue(RpInteger(i.value, i.precision))
-    (f: FloatExpression) => bundleValue(RpFloat(genFloatValue(f.value), f.precision == 0 ? 64 : f.precision))
-    (bo: BoolExpression) => bundleValue(RpInteger(bo.value ? 1 : 0, 8))
-    (st: StringExpression) => bundleValue(RpString(st.value))
+    (i: IntegerExpression) => bundleValue(IntegerConstant(i.value, i.precision))
+    (f: FloatExpression) => bundleValue(FloatConstant(genFloatValue(f.value), f.precision == 0 ? 64 : f.precision))
+    (bo: BoolExpression) => bundleValue(IntegerConstant(bo.value ? 1 : 0, 8))
+    (st: StringExpression) => bundleValue(StringConstant(st.value))
     (rx: RegexExpression) => emptyBundle() # unreachable: regex literals are interned away
     # before generate (lowering/regexes.py)
     (n: NothingExpression) => emptyBundle()
@@ -174,7 +174,7 @@ fun genExpr(x: Expression, resolver: Resolver): GBundle
     (lz: LazyExpression) => genLazy(lz, resolver)
 
 # The kinds that thread `expected` down; any other generates as it is.
-fun genExprTo(x: Expression, resolver: Resolver, expected: TypeSpec|None): GBundle
+fun genExprTo(x: Expression, resolver: Resolver, expected: TypeSpec|None): OperationBundle
   ret match(x)
     (bk: BlockExpression) => genBlockTo(bk, resolver, expected)
     (te: TernaryExpression) => genTernary(te, resolver, expected)

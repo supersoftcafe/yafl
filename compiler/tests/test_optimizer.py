@@ -49,7 +49,7 @@ class TestOptimiser(TestCase):
         """After inlining, trait objects whose methods are all inlined away should be eliminated.
 
         In `ret 1 + 3`, the BasicMath trait object is used only to resolve `+` at compile
-        time. After inlining, the `this` StackVar holding the trait object becomes dead.
+        time. After inlining, the `this` StackVariable holding the trait object becomes dead.
         Dead store elimination should remove it, which lets trim cascade and eliminate the
         entire vtable and all method implementations except the inlined call site.
 
@@ -115,7 +115,7 @@ fun main(): System::Int where BasicMath<System::Int>
         self.assertIn("integer_sub", result)
 
     def test_dead_store_elim_preserves_live_assignments(self):
-        """StackVar assignments that ARE read must not be removed.
+        """StackVariable assignments that ARE read must not be removed.
 
         In `ret 1 + 3`, the inlined code assigns integer-literal globals to StackVars
         (`left = p1`, `right = p3`) and then READS them as arguments to integer_add.
@@ -142,7 +142,7 @@ fun main(): System::Int where BasicPlus<System::Int>
 """
         result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
         self.assertNotEqual("", result)
-        # Both integer literal globals must survive — their StackVar assignments are live
+        # Both integer literal globals must survive — their StackVariable assignments are live
         # (read as arguments to integer_add).  Absence of either means a live store was dropped.
         self.assertIn("INTEGER_LITERAL_1(0, 1)", result)
         self.assertIn("INTEGER_LITERAL_1(0, 3)", result)
@@ -269,7 +269,7 @@ fun main(): System::Int
 
         System::print compiles to Move(result, RuntimeInvoke("print_string", ...)).  When the
         caller discards the return value, DSE previously dropped the entire Move —
-        including the RuntimeInvoke side-effect — because the target StackVar was unread.
+        including the RuntimeInvoke side-effect — because the target StackVariable was unread.
         The fix: only eliminate Moves whose source has no side effects.
         """
         content = """namespace Main

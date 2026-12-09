@@ -58,13 +58,13 @@ INCOMPLETE: Findings = Findings((), False)
 
 class FunctionBuilder:
     stack_vars: dict[str, cg_t.Type]
-    operations: list[cg_o.Op]
+    operations: list[cg_o.Operation]
 
     def __init__(self):
         self.stack_vars = dict()
         self.operations = list()
 
-    def add_op(self, op: cg_o.Op):
+    def add_op(self, op: cg_o.Operation):
         self.operations.append(op)
 
     def add_var(self, vtype: cg_t.Type) -> str:
@@ -75,25 +75,25 @@ class FunctionBuilder:
 
 @dataclass(frozen=True)
 class OperationBundle:
-    stack_vars: tuple[cg_p.StackVar, ...] = ()
-    operations: tuple[cg_o.Op, ...] = ()
-    result_var: cg_p.RParam|None = None
+    stack_vars: tuple[cg_p.StackVariable, ...] = ()
+    operations: tuple[cg_o.Operation, ...] = ()
+    result_var: cg_p.RValue|None = None
     # `[tail]`-loop back-edges produced while generating this subtree: each is
     # `(recur-exit label, per-parameter phi-input vars)`, flowing up to the
     # enclosing LoopExpression which consumes them to build its head Phi. The
     # referenced names embed the mangled ('@'-bearing) function name, so they
     # are path-immune (with_prefix leaves them alone) and need no renaming.
-    recur_sources: tuple[tuple[str, tuple[cg_p.RParam, ...]], ...] = ()
+    recur_sources: tuple[tuple[str, tuple[cg_p.RValue, ...]], ...] = ()
     # `return`-statement block exits produced while generating this subtree:
     # each is `(exit label, value)` for one ReturnStatement, flowing up to the
     # enclosing BlockExpression which consumes them into its end Phi. The names
     # embed the block's '@'-bearing tag, so they are path-immune exactly like
     # recur_sources. `value` is None for a `return` in a unit-typed block.
-    exit_sources: tuple[tuple[str, cg_p.RParam | None], ...] = ()
+    exit_sources: tuple[tuple[str, cg_p.RValue | None], ...] = ()
 
     def with_prefix(self, prefix: str|int) -> OperationBundle:
         """Mark this bundle as living at structural path component `prefix`
-        relative to the surrounding bundle. Every internal StackVar and
+        relative to the surrounding bundle. Every internal StackVariable and
         Label name gets `{prefix}/` prepended; externally-qualified names
         (containing '@') and `this` are left alone.
 

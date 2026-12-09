@@ -17,20 +17,20 @@ either side of the SSA boundary.
 from __future__ import annotations
 
 from codegen.ops import (
-    Op, Move, Call, NewObject, Return, Phi, JumpIf, SwitchJump,
+    Operation, Move, Call, NewObject, Return, Phi, JumpIf, SwitchJump,
 )
-from codegen.param import RParam, StackVar, ObjectField
+from codegen.param import RValue, StackVariable, ObjectField
 
 
-def bare_pointer_in(param: RParam | None, name: str) -> bool:
+def bare_pointer_in(param: RValue | None, name: str) -> bool:
     """True if `name` occurs in `param`'s tree anywhere other than as the
     base of a plain ObjectField read — i.e. the raw pointer is consumed."""
     if param is None:
         return False
-    if isinstance(param, StackVar):
+    if isinstance(param, StackVariable):
         return param.name == name
     if isinstance(param, ObjectField):
-        base_ok = isinstance(param.pointer, StackVar) and param.pointer.name == name
+        base_ok = isinstance(param.pointer, StackVariable) and param.pointer.name == name
         if base_ok:
             return bare_pointer_in(param.index, name)
         return (bare_pointer_in(param.pointer, name)
@@ -39,10 +39,10 @@ def bare_pointer_in(param: RParam | None, name: str) -> bool:
     # kinds above are the only ones with field-read structure to see through,
     # so an occurrence anywhere in here is the pointer travelling. Conservative
     # by construction.
-    return param.test(lambda q: isinstance(q, StackVar) and q.name == name)
+    return param.test(lambda q: isinstance(q, StackVariable) and q.name == name)
 
 
-def op_publishes(op: Op, name: str) -> bool:
+def op_publishes(op: Operation, name: str) -> bool:
     """True if `op` lets `name`'s pointer reach anywhere the function does not
     exclusively own: a callee, a heap field, a struct pack, a return value or
     a Phi merge. (The async state saved across a suspension is a heap field:
@@ -56,7 +56,7 @@ def op_publishes(op: Op, name: str) -> bool:
             # Store INTO the candidate = constructor write; the pointer
             # is the base, not the value. An indexed store needs the
             # index checked.
-            if (isinstance(op.target.pointer, StackVar)
+            if (isinstance(op.target.pointer, StackVariable)
                     and op.target.pointer.name == name):
                 return bare_pointer_in(op.target.index, name)
             return bare_pointer_in(op.target.pointer, name)

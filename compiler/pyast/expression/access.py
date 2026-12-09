@@ -676,12 +676,12 @@ class NamedExpression(Expression):
                 # (lambdas-pass capture sites, class-field initialisers)
                 # needs the stub pointer, not the value.
                 storage = cg_t.DataPointer() if stmt.is_deferred_init() else xtype.generate(resolver)
-                return g.OperationBundle((), (), cg_p.GlobalVar(storage, self.name))
+                return g.OperationBundle((), (), cg_p.GlobalVariable(storage, self.name))
             case (g.ResolvedScope.LOCAL, stmt) if isinstance(stmt, s.LetStatement):
                 xtype = stmt.declared_type
                 if not xtype: raise ValueError(f"Failed to resolve {self.name} due to missing type")
                 storage = cg_t.DataPointer() if stmt.is_deferred_init() else xtype.generate(resolver)
-                return g.OperationBundle((), (), cg_p.StackVar(storage, self.name))
+                return g.OperationBundle((), (), cg_p.StackVariable(storage, self.name))
             case (scope, stmt):
                 raise ValueError(f"Reference to {scope} / {type(stmt)} for named reference {self.name} not implemented yet")
 
@@ -756,8 +756,8 @@ class ArrayReadExpression(Expression):
         # Materialise object and index into single-assignment vars so the
         # ArrayElement param can name each once (it reads the base, the length,
         # and the index from them).
-        obj_var = cg_p.StackVar(cg_t.DataPointer(), "aobj")
-        idx_var = cg_p.StackVar(cg_t.Int(32), "aidx")
+        obj_var = cg_p.StackVariable(cg_t.DataPointer(), "aobj")
+        idx_var = cg_p.StackVariable(cg_t.Int(32), "aidx")
         elem = cg_p.ArrayElement(elem_spec.generate(resolver), obj_var, cname, "array", len_name, idx_var)
 
         return obj_b + idx_b + g.OperationBundle(
@@ -772,11 +772,11 @@ class LazyExpression(Expression):
 
     Three modes, selected by where the reference textually appears:
 
-    * **Local-scope** (default): the stub lives in a `StackVar` named
+    * **Local-scope** (default): the stub lives in a `StackVariable` named
       `stub_name` in the enclosing function.  Emitted by
       `lower_lazy_lets` for every reference to a `[lazy]` local.
     * **Global-scope**: the stub is a static `Lazy$<T>` instance
-      accessed as a `GlobalVar`.  Selected at `generate` time when
+      accessed as a `GlobalVariable`.  Selected at `generate` time when
       `resolver.find_data` reports `ResolvedScope.GLOBAL`.
     * **Captured** (`captured_class` set): the reference is inside a
       lifted lambda body and the stub is held in `this.<stub_name>`
@@ -819,22 +819,22 @@ class LazyExpression(Expression):
         # `_ir_mangle` raises NotImplementedError for unsupported IR types.
         lt._ir_mangle(ir_t)
 
-        stub_ref: cg_p.RParam
+        stub_ref: cg_p.RValue
         if self.captured_class is not None:
             # Inside a lifted lambda — the stub was captured as a field
             # on the closure class.  `this` is the closure instance.
-            this_var = cg_p.StackVar(cg_t.DataPointer(), "this")
+            this_var = cg_p.StackVariable(cg_t.DataPointer(), "this")
             stub_ref = cg_p.ObjectField(cg_t.DataPointer(), this_var,
                                         self.captured_class, self.stub_name, None)
         else:
-            # Pick GlobalVar vs StackVar based on the resolved scope so
+            # Pick GlobalVariable vs StackVariable based on the resolved scope so
             # the same LazyExpression node works for both `[lazy]` locals
             # and `[lazy]` globals.
             found = resolver.find_data(self.stub_name)
             if found and len(found) == 1 and found[0].scope == g.ResolvedScope.GLOBAL:
-                stub_ref = cg_p.GlobalVar(cg_t.DataPointer(), self.stub_name)
+                stub_ref = cg_p.GlobalVariable(cg_t.DataPointer(), self.stub_name)
             else:
-                stub_ref = cg_p.StackVar(cg_t.DataPointer(), self.stub_name)
+                stub_ref = cg_p.StackVariable(cg_t.DataPointer(), self.stub_name)
 
         # Capture-site read: hand back the raw stub pointer without forcing
         # it, so a closure can capture an unforced `[lazy]` value of any
@@ -846,7 +846,7 @@ class LazyExpression(Expression):
                 result_var=stub_ref,
             )
 
-        sv_result = cg_p.StackVar(ir_t, "$force_result")
+        sv_result = cg_p.StackVariable(ir_t, "$force_result")
         # The fetch function takes `this` as its single parameter, which —
         # under the YAFL ABI — comes from the GlobalFunction's `.object`
         # field (the implicit self).  No additional struct args.

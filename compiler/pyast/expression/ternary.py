@@ -121,7 +121,7 @@ class TernaryExpression(Expression):
                     + true_bundle
                     + g.OperationBundle(operations=(cg_o.Label("join"),), result_var=false_bundle.result_var))
 
-        result_var = cg_p.StackVar(slot_type.generate(resolver), "result")
+        result_var = cg_p.StackVariable(slot_type.generate(resolver), "result")
         phi = cg_o.Phi(
             target=result_var,
             sources=(

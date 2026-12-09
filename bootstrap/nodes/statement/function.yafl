@@ -286,7 +286,7 @@ fun isSyncFn(f: FunctionStatement): Bool
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): CgFunction
+fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): Function
   let r = genScope(f.typeParameters, f.traitParameters, outer)
   let bodyR = localScope(paramLets(f.parameters), f.isNested ? r : traitScope(f.traitParameters, r))
 
@@ -297,13 +297,13 @@ fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): CgFunction
 
   # A leaf target contributes nothing; a destructure target declares its own
   # tuple root and unpacks off it.
-  fun unpacked(st: Statement): GBundle
+  fun unpacked(st: Statement): OperationBundle
     ret match(st)
       (destructure: DestructureStatement) => toCDestructureTargets(destructure,
-          RpStackVar(specGenerate(destructureType(destructure), r), destructure.name), r)
+          StackVariable(specGenerate(destructureType(destructure), r), destructure.name), r)
       (o: Statement) => emptyBundle()
 
-  fun unpackedAt(st: Statement, i: Int): GBundle
+  fun unpackedAt(st: Statement, i: Int): OperationBundle
     ret unpacked(st) |> (b) => withPrefix(b, $"p{i}")
 
   let paramBundle = fold(targets(), (acc = emptyBundle(), i = 0),
@@ -311,12 +311,12 @@ fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): CgFunction
 
   # A body with no result never finishes: a [tail] function whose every path
   # recurses is a loop with no exit. Nothing returns.
-  fun returning(b: GBundle): GBundle
-    ret match(b.gbResult)
-      (v: RParam) => bundleJoin(b, bundleOp1(OpReturn(Dict(), v)))
+  fun returning(b: OperationBundle): OperationBundle
+    ret match(b.resultVariable)
+      (v: RValue) => bundleJoin(b, bundleOp1(ReturnOperation(Dict(), v)))
       () => b
 
-  fun withBody(body: Expression): GBundle
+  fun withBody(body: Expression): OperationBundle
     ret genExprTo(body, bodyR, f.returnType)
         |> (b) => returning(b)
         |> (b) => withPrefix(b, "body")
@@ -339,9 +339,9 @@ fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): CgFunction
       (m: InlineMode) => m
       () => InlineAuto()
 
-  let params = concat(listOf(CgField("this", CgDataPointer(false))),
-      map(targets(), (t) => CgField(stmtName(t), specGenerateOpt(targetType(t), bodyR))))
-  let vars = map(bundle.gbStackVars, (sv) => CgField(stackVarName(sv), getType(sv)))
-  ret CgFunction(f.name, CgStruct(params), specGenerateOpt(f.returnType, bodyR), CgStruct(vars), bundle.gbOps, f.name,
-      foreignSymbol(f), hasAttr(f.attributes, "sync"), hasAttr(f.attributes, "tail"), false, inlineMode(),
+  let params = concat(listOf(StructMember("this", DataPointerType(false))),
+      map(targets(), (t) => StructMember(stmtName(t), specGenerateOpt(targetType(t), bodyR))))
+  let vars = map(bundle.stackVariables, (sv) => StructMember(stackVarName(sv), getType(sv)))
+  ret Function(f.name, StructType(params), specGenerateOpt(f.returnType, bodyR), StructType(vars), bundle.operations,
+      f.name, foreignSymbol(f), hasAttr(f.attributes, "sync"), hasAttr(f.attributes, "tail"), false, inlineMode(),
       f.lineRef.filename, f.lineRef.line, hasAttr(f.attributes, "future"))

@@ -1,6 +1,6 @@
 """SSA def-chain analysis over the pre-async IR — a LIBRARY, not a pass.
 
-Pre-async, every StackVar has at most one definition (ssa_validate enforces
+Pre-async, every StackVariable has at most one definition (ssa_validate enforces
 it), so "what value does this local hold?" is answerable by chasing Moves.
 Several pipeline stages share that question — struct-read folding, known-tag
 resolution, string-append flattening — and this module is its single home.
@@ -11,24 +11,24 @@ from __future__ import annotations
 from codegen.ir import Function
 from codegen.ops import Move
 from codegen.param import (
-    RParam, StackVar, StructField, NewStruct, Integer, IntEqConst, NullPattern, String,
-    Float, NullPointer, GlobalVar, GlobalFunction, ZeroOf,
+    RValue, StackVariable, StructField, NewStruct, Integer, IntegerEqualsConstant, NullPattern, String,
+    Float, NullPointer, GlobalVariable, GlobalFunction, ZeroOf,
 )
 
 # A value simple enough to duplicate into each read site: pure, no evaluation
 # order, no code growth beyond a name. (RuntimeInvoke and friends are excluded —
 # side effects / non-trivial C expressions must stay anchored where they are.)
-DUPLICABLE = (StackVar, Integer, String, Float, NullPointer, GlobalVar, GlobalFunction)
+DUPLICABLE = (StackVariable, Integer, String, Float, NullPointer, GlobalVariable, GlobalFunction)
 
 MAX_CHASE = 8   # def-chain depth bound (copies of copies of packs)
 
 
-def single_defs(fn: Function) -> dict[str, RParam | None]:
-    """Each StackVar's sole defining source, or None for an unknowable def
+def single_defs(fn: Function) -> dict[str, RValue | None]:
+    """Each StackVariable's sole defining source, or None for an unknowable def
     (Phi merge, call result, or — defensively — a repeated definition)."""
-    defs: dict[str, RParam | None] = {}
+    defs: dict[str, RValue | None] = {}
 
-    def define(name: str, source: RParam | None) -> None:
+    def define(name: str, source: RValue | None) -> None:
         defs[name] = None if name in defs else source
 
     for op in fn.ops:
@@ -38,7 +38,7 @@ def single_defs(fn: Function) -> dict[str, RParam | None]:
 
 
 def read_counts(fn: Function) -> dict[str, int]:
-    """How many ops read each StackVar (a def whose value is read exactly once
+    """How many ops read each StackVariable (a def whose value is read exactly once
     can be absorbed into its sole reader). `saved_vars` count as reads — a var
     marked to persist across a call has a future reader (async lowering's
     state machine) that get_live_vars cannot see; deadstores applies the same
@@ -53,13 +53,13 @@ def read_counts(fn: Function) -> dict[str, int]:
     return counts
 
 
-def resolve_value(param: RParam, defs: dict[str, RParam | None],
-                  depth: int = MAX_CHASE) -> RParam | None:
-    """Chase `param` through StackVar copies to its defining value, if that
+def resolve_value(param: RValue, defs: dict[str, RValue | None],
+                  depth: int = MAX_CHASE) -> RValue | None:
+    """Chase `param` through StackVariable copies to its defining value, if that
     value is statically known. Returns a NewStruct/Integer/... or None."""
     if depth <= 0:
         return None
-    if isinstance(param, StackVar):
+    if isinstance(param, StackVariable):
         source = defs.get(param.name)
         if source is None:
             return None
@@ -72,14 +72,14 @@ def resolve_value(param: RParam, defs: dict[str, RParam | None],
                     return resolve_value(fval, defs, depth - 1) or fval
         return None
     if isinstance(param, (NewStruct, Integer, String, Float, NullPointer,
-                          GlobalVar, GlobalFunction)):
+                          GlobalVariable, GlobalFunction)):
         return param
     return None
 
 
-def static_int(param: RParam, defs: dict[str, RParam | None]) -> int | None:
+def static_int(param: RValue, defs: dict[str, RValue | None]) -> int | None:
     """The compile-time integer value of `param`, or None if not decidable."""
-    if isinstance(param, IntEqConst):
+    if isinstance(param, IntegerEqualsConstant):
         v = static_int(param.value, defs)
         return None if v is None else int(v == param.const_val)
     if isinstance(param, NullPattern):
@@ -95,7 +95,7 @@ def static_int(param: RParam, defs: dict[str, RParam | None]) -> int | None:
     return None
 
 
-def static_null(word: RParam, defs: dict[str, RParam | None],
+def static_null(word: RValue, defs: dict[str, RValue | None],
                 depth: int = MAX_CHASE) -> bool | None:
     """Is the word `word` statically NULL (True), never NULL (False), or not
     known (None)? Never NULL is the word's type's refinement

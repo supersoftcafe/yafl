@@ -16,25 +16,25 @@ import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 
-fun trimUnusedVtableSlots(app: CgApp): CgApp
+fun trimUnusedVtableSlots(app: Application): Application
   # The virtual slots a value names, added.
-  fun usedBy(used: Set<String>, value: RParam): Set<String>
+  fun usedBy(used: Set<String>, value: RValue): Set<String>
     ret fold(flatten(value, true), used, (acc, param) => match(param)
-      (virtual: RpVirtualFunction) => add(acc, virtual.name)
+      (virtual: VirtualFunction) => add(acc, virtual.name)
       () => acc)
 
   # Objects keep their app order — it is their emission order.
-  fun trimmed(acc: (objects: List<CgObject>, changed: Bool), object: CgObject,
-      used: Set<String>): (objects: List<CgObject>, changed: Bool)
-    let kept = filter(object.objFunctions, (slot) => contains(used, slot.slotVirtualName))
-    ret sameLen(kept, object.objFunctions) ? (append(acc.objects, object), acc.changed)
-        : (append(acc.objects, with object(objFunctions = kept)), true)
+  fun trimmed(acc: (objects: List<Object>, changed: Bool), object: Object,
+      used: Set<String>): (objects: List<Object>, changed: Bool)
+    let kept = filter(object.functions, (slot) => contains(used, slot.virtualName))
+    ret sameLen(kept, object.functions) ? (append(acc.objects, object), acc.changed)
+        : (append(acc.objects, with object(functions = kept)), true)
 
   let fromFunctions = fold(appFunctions(app), Set<String>(),
-      (used, function) => fold(function.fnOps, used, (acc, op) => fold(allParams(op), acc, usedBy)))
-  let used = fold(appGlobals(app), fromFunctions, (acc, global) => match(global.globalInit)
-    (init: RParam) => usedBy(acc, init)
+      (used, function) => fold(function.operations, used, (acc, op) => fold(allParams(op), acc, usedBy)))
+  let used = fold(appGlobals(app), fromFunctions, (acc, global) => match(global.init)
+    (init: RValue) => usedBy(acc, init)
     () => acc)
-  let out = fold(appObjects(app), (objects = List<CgObject>(), changed = false),
+  let out = fold(appObjects(app), (objects = List<Object>(), changed = false),
       (acc, object) => trimmed(acc, object, used))
   ret out.changed ? appOf(appFunctions(app), out.objects, appGlobals(app)) : app

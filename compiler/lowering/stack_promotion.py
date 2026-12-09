@@ -8,9 +8,9 @@ the proof easy: with no aliasing writes, a non-escaping object is fully
 described by its local construction.
 
 A promoted object dissolves into ONE LOCAL PER FIELD (`reg$field`), not a
-struct: field stores and reads become plain Moves and StackVar reads, so the
+struct: field stores and reads become plain Moves and StackVariable reads, so the
 object scalarises immediately with no downstream folding required, and no
-LParam machinery beyond what exists.
+LValue machinery beyond what exists.
 
 ESCAPES (any one disqualifies the candidate register):
   - returned, used as a call / parallel-call argument, or merged in a Phi;
@@ -34,9 +34,9 @@ import dataclasses
 
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Move, NewObject
+from codegen.ops import Operation, Move, NewObject
 from codegen.param import (
-    RParam, StackVar, ObjectField, ZeroOf, NullPointer, Integer,
+    RValue, StackVariable, ObjectField, ZeroOf, NullPointer, Integer,
 )
 from codegen import typedecl as t
 from lowering.escapes import op_publishes
@@ -55,7 +55,7 @@ def __payload_fields(obj) -> tuple[tuple[str, t.Type], ...] | None:
     return fields
 
 
-def __zero_of(ft: t.Type) -> RParam:
+def __zero_of(ft: t.Type) -> RValue:
     if isinstance(ft, t.DataPointer):
         return NullPointer()
     if isinstance(ft, t.Int):
@@ -69,7 +69,7 @@ def __candidates(fn: Function, app: Application) -> dict[str, tuple[tuple[str, t
     for op in fn.ops:
         for sv in op.get_live_vars()[1]:
             defs[sv.name] = defs.get(sv.name, 0) + 1
-        if isinstance(op, NewObject) and isinstance(op.register, StackVar) and op.size is None:
+        if isinstance(op, NewObject) and isinstance(op.register, StackVariable) and op.size is None:
             payload = __payload_fields(app.objects.get(op.name))
             if payload is not None:
                 news[op.register.name] = payload
@@ -90,18 +90,18 @@ def promote_to_stack(app: Application) -> Application:
         field_types = {(name, f): ft
                        for name, payload in promoted.items() for f, ft in payload}
 
-        def field_local(name: str, f: str) -> StackVar:
-            return StackVar(field_types[(name, f)], f"{name}${f}")
+        def field_local(name: str, f: str) -> StackVariable:
+            return StackVariable(field_types[(name, f)], f"{name}${f}")
 
-        def rewrite(p: RParam) -> RParam:
-            if (isinstance(p, ObjectField) and isinstance(p.pointer, StackVar)
+        def rewrite(p: RValue) -> RValue:
+            if (isinstance(p, ObjectField) and isinstance(p.pointer, StackVariable)
                     and p.pointer.name in promoted and p.index is None):
                 return field_local(p.pointer.name, p.field)
             return p
 
-        new_ops: list[Op] = []
+        new_ops: list[Operation] = []
         for op in fn.ops:
-            if (isinstance(op, NewObject) and isinstance(op.register, StackVar)
+            if (isinstance(op, NewObject) and isinstance(op.register, StackVariable)
                     and op.register.name in promoted):
                 # NewObject zero-fills; the field locals must match so a
                 # partially-initialised read stays defined.
@@ -109,7 +109,7 @@ def promote_to_stack(app: Application) -> Application:
                     new_ops.append(Move(field_local(op.register.name, f), __zero_of(ft)))
                 continue
             if (isinstance(op, Move) and isinstance(op.target, ObjectField)
-                    and isinstance(op.target.pointer, StackVar)
+                    and isinstance(op.target.pointer, StackVariable)
                     and op.target.pointer.name in promoted and op.target.index is None):
                 new_ops.append(Move(
                     field_local(op.target.pointer.name, op.target.field),

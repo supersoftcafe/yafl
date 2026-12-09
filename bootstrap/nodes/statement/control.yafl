@@ -214,16 +214,16 @@ fun checkIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None
 # built long before this statement, across safe points, so the store owes the
 # barriers any heap store owes. check() requires a class subject and a field of
 # it, or an element of its array field, so the other arms are unreachable.
-fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): GBundle
-  fun field(dot: DotExpression, declared: ClassStatement, binding: LetStatement): GBundle
+fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): OperationBundle
+  fun field(dot: DotExpression, declared: ClassStatement, binding: LetStatement): OperationBundle
     let base = genExpr(dot.base, resolver)
     let value = withPrefix(genExprTo(assign.value, resolver, exprType(assign.target, resolver)), "fas")
-    let place = RpObjectField(specGenerateOpt(binding.declaredType, resolver), mustResult(base), declared.name,
+    let place = ObjectField(specGenerateOpt(binding.declaredType, resolver), mustResult(base), declared.name,
         dot.member, None, false, false)
     ret bundleJoin(base, value)
-        |> (joined) => bundleJoin(joined, bundleOp1(OpMove(Dict(), place, mustResult(value), false)))
+        |> (joined) => bundleJoin(joined, bundleOp1(MoveOperation(Dict(), place, mustResult(value), false)))
 
-  fun fieldOf(dot: DotExpression, cls: ClassSpec): GBundle
+  fun fieldOf(dot: DotExpression, cls: ClassSpec): OperationBundle
     ret match(soleItem(findType(resolver, cls.name)))
       (:Found(statement = declared: ClassStatement)) => match(head(classFindData(declared, resolver, dot.member)))
         (:Found(statement = binding: LetStatement)) => field(dot, declared, binding)
@@ -233,22 +233,23 @@ fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): GBundle
   # An element of the array field: the index checked against the bound
   # (array_index_check), then an ordinary NON-fresh element store, with the
   # barriers any late store owes (control.py __generate_element).
-  fun element(read: ArrayReadExpression, declared: ClassStatement, elementType: TypeSpec, bound: String): GBundle
+  fun element(read: ArrayReadExpression, declared: ClassStatement, elementType: TypeSpec,
+      bound: String): OperationBundle
     let base = withPrefix(genExpr(read.object, resolver), "eab")
     let index = withPrefix(genExpr(read.index, resolver), "eai")
     let value = withPrefix(genExprTo(assign.value, resolver, elementType), "eav")
-    let baseVar = RpStackVar(CgDataPointer(false), "eabase")
-    let indexVar = RpStackVar(CgInt(32), "eaindex")
-    let boundField = RpObjectField(CgInt(32), baseVar, declared.name, bound, None, false, false)
-    let checked = RpRuntimeInvoke("array_index_check",
-        RpNewStruct(listOf(RpNamedValue("index", mustResult(index)), RpNamedValue("bound", boundField))), CgInt(32))
-    let place = RpObjectField(specGenerate(elementType, resolver), baseVar, declared.name, "array", indexVar, false,
+    let baseVar = StackVariable(DataPointerType(false), "eabase")
+    let indexVar = StackVariable(IntType(32), "eaindex")
+    let boundField = ObjectField(IntType(32), baseVar, declared.name, bound, None, false, false)
+    let checked = RuntimeInvoke("array_index_check",
+        NewStruct(listOf(NamedValue("index", mustResult(index)), NamedValue("bound", boundField))), IntType(32))
+    let place = ObjectField(specGenerate(elementType, resolver), baseVar, declared.name, "array", indexVar, false,
         false)
-    let ops = arrayOf<Op>(OpMove(Dict(), baseVar, mustResult(base), false), OpMove(Dict(), indexVar, checked, false),
-        OpMove(Dict(), place, mustResult(value), false))
+    let ops = arrayOf<Operation>(MoveOperation(Dict(), baseVar, mustResult(base), false),
+        MoveOperation(Dict(), indexVar, checked, false), MoveOperation(Dict(), place, mustResult(value), false))
     ret bundleJoin(base, index)
         |> (joined) => bundleJoin(joined, value)
-        |> (joined) => bundleJoin(joined, GBundle(listOf(baseVar, indexVar), ops, None, List(), List()))
+        |> (joined) => bundleJoin(joined, OperationBundle(listOf(baseVar, indexVar), ops, None, List(), List()))
 
   # The field bounding an element write's index: the [capacity] field when the
   # class has one (the storage holds that many elements, past the length), else
@@ -261,7 +262,7 @@ fun genFieldAssign(assign: FieldAssignStatement, resolver: Resolver): GBundle
         (length: LetStatement) => length.name
         () => None
 
-  fun elementOf(read: ArrayReadExpression, declared: ClassStatement): GBundle
+  fun elementOf(read: ArrayReadExpression, declared: ClassStatement): OperationBundle
     ret match(_arrayField(declared))
       (binding: LetStatement) => match(asArrayFieldVariant(binding.declaredType))
         (array: ArrayFieldSpec) => match(boundField(declared, array))
@@ -292,49 +293,52 @@ fun [tail] _blockFrame(resolver: Resolver): FrBlock|None
 # nearest enclosing BlockExpression, supplying its value as one source of that
 # block's end Phi. The value is coerced to the BLOCK's result type; the
 # (exit-label, value) pair flows up via exit_sources.
-fun genRet(returned: ReturnStatement, resolver: Resolver): GBundle
-  fun exit(frame: FrBlock): GBundle
+fun genRet(returned: ReturnStatement, resolver: Resolver): OperationBundle
+  fun exit(frame: FrBlock): OperationBundle
     let value = genExprTo(returned.value, resolver, frame.fbResultType)
     # The value itself transferred control away (a [tail] recur, an inner
     # return): no fall-through to jump from, and the block Phi must not receive
     # a source for this dead edge.
     if bundleBottom(value)
-      ret with value(gbResult = None)
+      ret with value(resultVariable = None)
     let exitLabel = $"blockexit${frame.fbTag}${returned.index}"
-    let tail = arrayOf<Op>(OpLabel(Dict(), exitLabel), OpJump(Dict(), $"blockend${frame.fbTag}"))
-    ret match(value.gbResult)
-      (result: RParam) => valued(frame, value, exitLabel, tail, result)
+    let tail = arrayOf<Operation>(LabelOperation(Dict(), exitLabel), JumpOperation(Dict(), $"blockend${frame.fbTag}"))
+    ret match(value.resultVariable)
+      (result: RValue) => valued(frame, value, exitLabel, tail, result)
       # This exit edge is the LAST phi source added so far, matching the label.
-      () => with value(gbOps = pushAll<Op>(value.gbOps, tail), gbResult = None,
-          gbExitSources = append(value.gbExitSources, ExitSource(exitLabel, None)))
+      () => with value(operations = pushAll<Operation>(value.operations, tail), resultVariable = None,
+          exitSources = append(value.exitSources, ExitSource(exitLabel, None)))
 
-  fun valued(frame: FrBlock, value: GBundle, exitLabel: String, tail: Array<Op>, result: RParam): GBundle
-    let held = RpStackVar(getType(result), $"blockval${frame.fbTag}${returned.index}")
-    ret with value(gbStackVars = append(value.gbStackVars, held),
-        gbOps = push<Op>(value.gbOps, OpMove(Dict(), held, result, false)) |> (ops) => pushAll<Op>(ops, tail),
-        gbResult = None, gbExitSources = append(value.gbExitSources, ExitSource(exitLabel, held)))
+  fun valued(frame: FrBlock, value: OperationBundle, exitLabel: String, tail: Array<Operation>,
+      result: RValue): OperationBundle
+    let held = StackVariable(getType(result), $"blockval${frame.fbTag}${returned.index}")
+    ret with value(stackVariables = append(value.stackVariables, held),
+        operations = push<Operation>(value.operations, MoveOperation(Dict(), held, result, false))
+            |> (ops) => pushAll<Operation>(ops, tail), resultVariable = None,
+        exitSources = append(value.exitSources, ExitSource(exitLabel, held)))
 
   ret match(_blockFrame(resolver))
     (frame: FrBlock) => exit(frame)
-    () => bundleOp1(OpAbort(Dict(), "ReturnStatement generated outside any BlockExpression"))
+    () => bundleOp1(AbortOperation(Dict(), "ReturnStatement generated outside any BlockExpression"))
 
 # Branches are pure scopes (branch-local lets and nested fns). Labels are
 # prefix-relative names: withPrefix renames them per call site, exactly like
 # Python's bare "T_branch"/"F_branch"/"if_end".
-fun genIf(conditional: IfStatement, resolver: Resolver, expected: TypeSpec|None): GBundle
-  fun branch(statements: List<Statement>, prefix: String): GBundle
+fun genIf(conditional: IfStatement, resolver: Resolver, expected: TypeSpec|None): OperationBundle
+  fun branch(statements: List<Statement>, prefix: String): OperationBundle
     ret generateStatements(statements, localScope(statements, resolver), expected, prefix)
 
   let condition = withPrefix(genExpr(conditional.condition, resolver), "cond")
   let whenTrue = branch(conditional.trueBlock, "T")
   let whenFalse = branch(conditional.falseBlock, "F")
-  let dispatch = arrayOf<Op>(OpJumpIf(Dict(), "T_branch", mustResult(condition), false), OpLabel(Dict(), "F_branch"))
-  let between = arrayOf<Op>(OpJump(Dict(), "if_end"), OpLabel(Dict(), "T_branch"))
+  let dispatch = arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(condition), false),
+      LabelOperation(Dict(), "F_branch"))
+  let between = arrayOf<Operation>(JumpOperation(Dict(), "if_end"), LabelOperation(Dict(), "T_branch"))
   ret bundleJoin(condition, bundleOps(dispatch))
       |> (joined) => bundleJoin(joined, whenFalse)
       |> (joined) => bundleJoin(joined, bundleOps(between))
       |> (joined) => bundleJoin(joined, whenTrue)
-      |> (joined) => bundleJoin(joined, bundleOp1(OpLabel(Dict(), "if_end")))
+      |> (joined) => bundleJoin(joined, bundleOp1(LabelOperation(Dict(), "if_end")))
 
 
 # ── statement sequences ─────────────────────────────────────────────────────
@@ -348,20 +352,20 @@ fun genIf(conditional: IfStatement, resolver: Resolver, expected: TypeSpec|None)
 # place the let only fills the stub. Block-local: a deferred-init let inside
 # an `if` branch is allocated only when that branch runs.
 fun generateStatements(statements: List<Statement>, resolver: Resolver, expected: TypeSpec|None,
-    prefix: String): GBundle
+    prefix: String): OperationBundle
   fun deferred(st: Statement): Bool
     ret match(st)
       (l: LetStatement) => isDeferredInit(l) && isSome(l.declaredType)
       (o: Statement) => false
 
-  fun each(gen: (:Statement, :Int): GBundle): GBundle
+  fun each(gen: (:Statement, :Int): OperationBundle): OperationBundle
     ret fold(statements, (i = 0, acc = emptyBundle()),
         (st, x) => (i = st.i + 1, acc = bundleJoin(st.acc, gen(x, st.i)))).acc
 
-  fun alloc(st: Statement, i: Int): GBundle
+  fun alloc(st: Statement, i: Int): OperationBundle
     ret deferred(st) ? withPrefix(genLazyAlloc(st, resolver), $"alloc_{prefix}s{i}") : emptyBundle()
 
-  fun statement(st: Statement, i: Int): GBundle
+  fun statement(st: Statement, i: Int): OperationBundle
     ret (deferred(st) ? genLazyPopulate(st, resolver) : gsStmt(st, resolver, expected))
         |> (b) => withPrefix(b, $"{prefix}s{i}")
 

@@ -1,7 +1,7 @@
 # bootstrap/lower/ir/fast_stores.yafl — ported from lowering/fast_stores.py:
 # elide the write barrier on stores into an object that is still brand new.
 #
-# RpObjectField.fresh already carries the fact this pass proves: the object
+# ObjectField.fresh already carries the fact this pass proves: the object
 # was allocated moments ago, straight-line before this store, and nothing has
 # published it. Two duties fall away when it holds — the SATB deletion
 # barrier (no cycle can have OPENED inside the window, because opening one
@@ -33,8 +33,8 @@
 # holds no safe point keep its window.
 #
 # Runs LAST, after async_lower (which emits the state stores) and after
-# pinnable_reads, so every RpObjectField is already in its final shape.
-# Matching only a bare RpStackVar base is what keeps [pinnable] objects out
+# pinnable_reads, so every ObjectField is already in its final shape.
+# Matching only a bare StackVariable base is what keeps [pinnable] objects out
 # for free: their bases are object_resolve wraps by then.
 namespace Bootstrap::Lower::Ir::FastStores
 
@@ -53,7 +53,7 @@ let _maxSweeps = 8
 
 # Decide `fresh` on every object store: a flag this pass cannot prove is
 # cleared, whoever set it; with `addProven`, every store it can prove is set.
-fun markFastStores(app: CgApp, addProven: Bool): CgApp
+fun markFastStores(app: Application, addProven: Bool): Application
   ret appWithFunctions(app, powerMap(appFunctions(app), (function) => _rewrite(function, addProven)))
 
 
@@ -64,49 +64,49 @@ fun markFastStores(app: CgApp, addProven: Bool): CgApp
 # cycle or relocate, which ends every window at once. An op shape this pass
 # does not model falls here too, so an unmodelled op costs optimisation,
 # never soundness.
-fun _killsEverything(op: Op): Bool
+fun _killsEverything(op: Operation): Bool
   ret match(op)
-    (:OpCall|OpNewObject) => true
-    () if any(allParams(op), (param) => param is RpRuntimeInvoke) => true
-    (:OpMove|OpLabel|OpJump|OpJumpIf|OpIfTask|OpAssertNotTask) => false
-    (:OpSwitchJump|OpReturn|OpReturnVoid|OpAbort|OpPhi) => false
+    (:CallOperation|NewObjectOperation) => true
+    () if any(allParams(op), (param) => param is RuntimeInvoke) => true
+    (:MoveOperation|LabelOperation|JumpOperation|JumpIfOperation|IfTaskOperation|AssertNotTaskOperation) => false
+    (:SwitchJumpOperation|ReturnOperation|ReturnVoidOperation|AbortOperation|PhiOperation) => false
     () => true
 
 
 # ── the transfer function ───────────────────────────────────────────────────
 
 # The fact set after `op`, given the set before it.
-fun _step(op: Op, fresh: Set<String>): Set<String>
+fun _step(op: Operation, fresh: Set<String>): Set<String>
   # Anything this op WRITES no longer holds what it held: opPublishes only
-  # inspects reads, so the kill has to be explicit. OpIfTask assigns taskLhs
+  # inspects reads, so the kill has to be explicit. IfTaskOperation assigns taskLhs
   # and callIdLhs on the side and reports NO writes at all from
   # opGetLiveVars, so it needs naming here.
-  fun written(): List<RParam>
+  fun written(): List<RValue>
     ret match(op)
-      (task: OpIfTask) => concat(listOf(task.taskLhs), listOf(task.callIdLhs))
+      (task: IfTaskOperation) => concat(listOf(task.taskLhs), listOf(task.callIdLhs))
       () => opGetLiveVars(op).writes
 
-  fun removeLocal(names: Set<String>, param: RParam): Set<String>
+  fun removeLocal(names: Set<String>, param: RValue): Set<String>
     ret match(param)
-      (local: RpStackVar) => remove(names, local.name)
+      (local: StackVariable) => remove(names, local.name)
       () => names
 
   ret match(op)
     # The allocation itself is the one safe point that also OPENS a window:
     # relocation can only happen at a LATER safe point, so the object is
     # clean from the instruction after its own allocation.
-    (:OpNewObject(newObjRegister = register: RpStackVar)) => add(Set<String>(), register.name)
+    (:NewObjectOperation(register = register: StackVariable)) => add(Set<String>(), register.name)
     () if _killsEverything(op) => Set<String>()
-    # `Move(StackVar t, StackVar s)` with `s` fresh is a second NAME for the
+    # `Move(StackVariable t, StackVariable s)` with `s` fresh is a second NAME for the
     # one object, not a publication.
-    (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) if contains(fresh, source.name) =>
+    (:MoveOperation(target = target: StackVariable, source = source: StackVariable)) if contains(fresh, source.name) =>
         add(fresh, target.name)
     () => fold(written(), filter(fresh, (name) => !opPublishes(op, name)), removeLocal)
 
 # The fact on entering `op`: a Label meets what arrives on its jump edges.
-fun _entered(op: Op, fact: Set<String>, arriving: Dict<String, Set<String>>): Set<String>
+fun _entered(op: Operation, fact: Set<String>, arriving: Dict<String, Set<String>>): Set<String>
   ret match(op)
-    (label: OpLabel) => match(get(arriving, label.labelName))
+    (label: LabelOperation) => match(get(arriving, label.name))
       (known: Set<String>) => _intersect(fact, known)
       () => fact
     () => fact
@@ -118,7 +118,7 @@ fun _intersect(left: Set<String>, right: Set<String>): Set<String>
 # ── the sweep ───────────────────────────────────────────────────────────────
 
 # label → the intersection of the facts on every jump edge into it.
-fun _arriving(ops: Array<Op>, universe: Set<String>): Dict<String, Set<String>>
+fun _arriving(ops: Array<Operation>, universe: Set<String>): Dict<String, Set<String>>
   fun narrowed(arriving: Dict<String, Set<String>>, target: String, fact: Set<String>): Dict<String, Set<String>>
     ret match(get(arriving, target))
       (known: Set<String>) => put(arriving, target, _intersect(known, fact))
@@ -127,7 +127,7 @@ fun _arriving(ops: Array<Op>, universe: Set<String>): Dict<String, Set<String>>
   # AFTER the step, not before: a branch whose condition consumes the bare
   # pointer publishes it before control transfers, so the taken edge must
   # carry the post-kill fact.
-  fun sweepOp(arriving: Dict<String, Set<String>>, op: Op,
+  fun sweepOp(arriving: Dict<String, Set<String>>, op: Operation,
       entered: Set<String>): (fact: Set<String>, arriving: Dict<String, Set<String>>)
     let after = _step(op, entered)
     ret (fact = fallsThrough(op) ? after : universe, # unreachable until the next Label
@@ -153,40 +153,40 @@ fun _arriving(ops: Array<Op>, universe: Set<String>): Dict<String, Set<String>>
     ret total(swept) == total(arriving) ? swept : converge(swept, round + 1)
 
   let initial = fold(ops, Dict<String, Set<String>>(), (arriving, op) => match(op)
-    (label: OpLabel) => put(arriving, label.labelName, universe)
+    (label: LabelOperation) => put(arriving, label.name, universe)
     () => arriving)
   ret converge(initial, 1)
 
 
 # ── the rewrite ─────────────────────────────────────────────────────────────
 
-fun _rewrite(function: CgFunction, addProven: Bool): CgFunction
-  fun decidedStore(move: OpMove, store: RpObjectField, fact: Set<String>): Op
+fun _rewrite(function: Function, addProven: Bool): Function
+  fun decidedStore(move: MoveOperation, store: ObjectField, fact: Set<String>): Operation
     let proven = match(store.pointer)
-      (base: RpStackVar) => contains(fact, base.name)
+      (base: StackVariable) => contains(fact, base.name)
       () => false
     let fresh = addProven ? proven : store.fresh && proven
-    ret fresh == store.fresh ? move : with move(moveTarget = with store(fresh = fresh))
+    ret fresh == store.fresh ? move : with move(target = with store(fresh = fresh))
 
-  fun decided(op: Op, fact: Set<String>): Op
+  fun decided(op: Operation, fact: Set<String>): Operation
     ret match(op)
-      (move: OpMove(moveTarget = store: RpObjectField)) => decidedStore(move, store, fact)
+      (move: MoveOperation(target = store: ObjectField)) => decidedStore(move, store, fact)
       () => op
 
-  fun isFreshStore(op: Op): Bool
+  fun isFreshStore(op: Operation): Bool
     ret match(op)
-      (:OpMove(moveTarget = :RpObjectField(fresh = *true))) => true
+      (:MoveOperation(target = :ObjectField(fresh = *true))) => true
       () => false
 
-  let ops = function.fnOps
+  let ops = function.operations
   let universe = fold(ops, Set<String>(), (names, op) => match(op)
-    (:OpNewObject(newObjRegister = register: RpStackVar)) => add(names, register.name)
+    (:NewObjectOperation(register = register: StackVariable)) => add(names, register.name)
     () => names)
   if isEmpty(universe) && !any(ops, isFreshStore)
     ret function # nothing to prove, nothing to clear
   let arriving = _arriving(ops, universe)
-  let rewritten = fold(ops, (ops = Array<Op>(), fact = Set<String>()),
+  let rewritten = fold(ops, (ops = Array<Operation>(), fact = Set<String>()),
       (acc, op) => _entered(op, acc.fact, arriving)
           |> (entered) => (ops = push(acc.ops, decided(op, entered)),
               fact = fallsThrough(op) ? _step(op, entered) : universe))
-  ret with function(fnOps = rewritten.ops)
+  ret with function(operations = rewritten.ops)

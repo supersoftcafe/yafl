@@ -19,7 +19,7 @@ import dataclasses
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Call
-from codegen.param import GlobalFunction, NewStruct, StackVar
+from codegen.param import GlobalFunction, NewStruct, StackVariable
 from codegen.typedecl import DataPointer, Struct
 
 
@@ -43,7 +43,7 @@ def _yield_function() -> Function:
 
 def _with_entry_yield(fn: Function) -> Function:
     call = Call(GlobalFunction(YIELD, c_symbol=YIELD, impure=True),
-                NewStruct(()), StackVar(_NONE, _REGISTER), impure=True)
+                NewStruct(()), StackVariable(_NONE, _REGISTER), impure=True)
     return dataclasses.replace(fn, ops=(call,) + fn.ops,
                                stack_vars=fn.stack_vars + Struct(((_REGISTER, _NONE),)))
 

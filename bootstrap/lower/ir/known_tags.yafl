@@ -19,24 +19,24 @@ import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Lower::Ir::SsaDefs
 
-fun resolveKnownTags(app: CgApp): CgApp
-  fun resolveFunction(function: CgFunction): CgFunction
+fun resolveKnownTags(app: Application): Application
+  fun resolveFunction(function: Function): Function
     let defs = singleDefs(function)
-    let walked = fold(function.fnOps, (ops = Array<Op>(), folded = false),
+    let walked = fold(function.operations, (ops = Array<Operation>(), folded = false),
         (acc, op) => match(op, staticCondition(op, defs))
           # Taken: `Jump(label)`; never taken: the guard evaporates.
-          (jump: OpJumpIf, condition: Int) => (ops = condition != 0 != jump.jumpIfInvert
-              ? push(acc.ops, OpJump(Dict(), jump.jumpIfLabel))
+          (jump: JumpIfOperation, condition: Int) => (ops = condition != 0 != jump.invert
+              ? push(acc.ops, JumpOperation(Dict(), jump.label))
               : acc.ops, folded = true)
           () => (ops = push(acc.ops, op), folded = acc.folded))
     if !walked.folded
       ret function
-    ret stripUnusedOperations(with function(fnOps = walked.ops))
+    ret stripUnusedOperations(with function(operations = walked.ops))
 
   # A branch's condition, when SSA decides it statically.
-  fun staticCondition(op: Op, defs: SsaDefs): Int|None
+  fun staticCondition(op: Operation, defs: SsaDefs): Int|None
     ret match(op)
-      (jump: OpJumpIf) => staticInt(jump.jumpIfCondition, defs)
+      (jump: JumpIfOperation) => staticInt(jump.condition, defs)
       () => None
 
   ret appWithFunctions(app, powerMap(appFunctions(app), resolveFunction))

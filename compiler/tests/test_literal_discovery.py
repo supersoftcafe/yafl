@@ -524,14 +524,14 @@ class TestConstructions(TestCase):
     @staticmethod
     def _ops(write_through: str) -> list:
         from codegen.ops import Move, NewObject
-        from codegen.param import Integer, ObjectField, StackVar
+        from codegen.param import Integer, ObjectField, StackVariable
         from codegen.typedecl import DataPointer, Int
         ptr = DataPointer()
-        obj, other = StackVar(ptr, "obj"), StackVar(ptr, "other")
+        obj, other = StackVariable(ptr, "obj"), StackVariable(ptr, "other")
         return [NewObject("Test__Box", obj),
                 Move(ObjectField(Int(32), obj, "Test__Box", "v", None, fresh=True), Integer(1, 32)),
                 Move(other, obj),
-                Move(ObjectField(Int(32), StackVar(ptr, write_through), "Test__Box", "v", None),
+                Move(ObjectField(Int(32), StackVariable(ptr, write_through), "Test__Box", "v", None),
                      Integer(2, 32))]
 
     def test_a_later_write_through_its_register_is_not_a_construction(self):

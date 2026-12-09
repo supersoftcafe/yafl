@@ -140,7 +140,7 @@ def __redirect_references_to_class(xpr: e.Expression, cpt: list[tuple[str, t.Typ
         elif isinstance(thing, e.LazyExpression) and thing.stub_name in capture_names:
             # Captured stub: route stub access through `this.<stub_name>`
             # on the closure class.  LazyExpression's `captured_class`
-            # field flips its generate path from StackVar/GlobalVar to
+            # field flips its generate path from StackVariable/GlobalVariable to
             # ObjectField on `this`.
             return dataclasses.replace(thing, captured_class=cls_name)
         return rw.UNCHANGED

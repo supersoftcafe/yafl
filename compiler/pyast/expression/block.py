@@ -204,7 +204,7 @@ class BlockExpression(Expression):
         # statements' dead tail so the end label has no spurious predecessor —
         # the same bottom-handling the ternary does, so we never feed a Phi a
         # source for an unreachable edge (which a later pass would prune away).
-        ft_value: cg_p.RParam | None = None
+        ft_value: cg_p.RValue | None = None
         reaches_end = False
         if _stmts_fall_through(self.statements):
             vbun = self.value.generate_to(nested, slot_type).with_prefix("value")
@@ -226,7 +226,7 @@ class BlockExpression(Expression):
             return g.OperationBundle(tuple(stack_vars), tuple(ops),
                                      result_var=None, recur_sources=recur)
 
-        result_var = cg_p.StackVar(slot_type.generate(resolver), f"blockresult${tag}")
+        result_var = cg_p.StackVariable(slot_type.generate(resolver), f"blockresult${tag}")
         if reaches_end:
             fv = ft_value if ft_value is not None else cg_p.ZeroOf(result_var.get_type())
             ops.append(cg_o.Label(ft_exit))

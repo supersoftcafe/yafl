@@ -468,7 +468,7 @@ class TestStep:
     passes), and none passing falls through to the next arm. `guards` None:
     the step only computes."""
     compute: tuple[g.OperationBundle, ...]
-    guards: tuple[cg_p.RParam, ...] | None
+    guards: tuple[cg_p.RValue, ...] | None
 
     def emit(self, em: "_Emitter", label: str, next_label: str) -> None:
         for bundle in self.compute:
@@ -488,7 +488,7 @@ class BranchStep:
     others, and `target`, if the pattern binds, defined once by a Phi over the
     entries' values. None passing falls through to the next arm."""
     entries: tuple[union_repr.Entry, ...]
-    target: cg_p.StackVar | None
+    target: cg_p.StackVariable | None
 
     def emit(self, em: "_Emitter", label: str, next_label: str) -> None:
         sources = []
@@ -506,7 +506,7 @@ class BranchStep:
             em.ops(cg_o.Phi(target=self.target, sources=tuple(sources)), stack_vars=(self.target,))
 
 
-def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.TypeSpec,
+def _pattern_steps(pattern: MatchPattern, value: cg_p.RValue, value_type: t.TypeSpec,
                    resolver: g.Resolver, prefix: str):
     """(steps, bindings): the steps that test `value`, of `value_type`, against
     `pattern`, and the bindings it leaves for the arm body.
@@ -517,13 +517,13 @@ def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.Type
     bound straight away, each field is read off that binding, and the field's
     pattern is matched against the value read, recursively. A pattern that
     tests nothing binds the value as it is."""
-    def bind_subject(bound_type: t.TypeSpec | None, bound: cg_p.RParam):
+    def bind_subject(bound_type: t.TypeSpec | None, bound: cg_p.RValue):
         """Bind the pattern's name to `bound` at `bound_type`, in `resolver` —
         the scope the pattern sits in, with every enclosing pattern's names;
         None when it binds nothing."""
         if not _bound(pattern.name) or bound_type is None:
             return None
-        var = cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
+        var = cg_p.StackVariable(bound_type.generate(resolver), _unique_name(pattern))
         bundle = g.OperationBundle(stack_vars=(var,), operations=(cg_o.Move(var, bound),))
         return bundle, _binding_resolver(resolver, pattern, bound_type)
 
@@ -539,7 +539,7 @@ def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.Type
             steps += [TestStep((), tuple(guards)) for guards in entries[0].stages]
             binding = bind_subject(bound_type, entries[0].value)
         else:
-            target = (cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
+            target = (cg_p.StackVariable(bound_type.generate(resolver), _unique_name(pattern))
                       if _bound(pattern.name) else None)
             steps.append(BranchStep(tuple(entries), target))
             branch_scope = _binding_resolver(resolver, pattern, bound_type)
@@ -584,7 +584,7 @@ class _Emitter:
     end_label: str = "match_end"
     counter: int = 0
 
-    def ops(self, *operations: cg_o.Op, stack_vars: tuple = ()) -> None:
+    def ops(self, *operations: cg_o.Operation, stack_vars: tuple = ()) -> None:
         self.bundles.append(g.OperationBundle(stack_vars=stack_vars, operations=operations))
 
     def add(self, bundle: g.OperationBundle) -> None:
@@ -613,7 +613,7 @@ class _Emitter:
         # Catches compiler errors, costs little to nothing: never remove it.
         self.ops(cg_o.Abort(reason="match fell through all arms"))
 
-    def finish(self, result_var: cg_p.StackVar | None) -> g.OperationBundle:
+    def finish(self, result_var: cg_p.StackVariable | None) -> g.OperationBundle:
         """The join: a Phi collecting one source per arm — or a bare label if
         the match has no value, or an Abort if it SHOULD have one but every
         arm transferred control away (e.g. a [tail] recur on every path): a
@@ -755,7 +755,7 @@ class MatchExpression(e.Expression):
         # the arms widen into); otherwise the arms already agree and `get_type`
         # is exact. Each arm body is generated *to* this type.
         result_type = expected_type if expected_type is not None else self.get_type(resolver)
-        result_var = cg_p.StackVar(result_type.generate(resolver), "result") if result_type else None
+        result_var = cg_p.StackVariable(result_type.generate(resolver), "result") if result_type else None
         em = _Emitter(result_type)
         em.add(subject)
         for k, arm in enumerate(self.arms):

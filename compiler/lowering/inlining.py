@@ -10,9 +10,9 @@ import pyast.resolver as g
 import pyast.typespec as t
 import lowering.trim as trim
 from codegen.typedecl import Type, Struct
-from codegen.ops import Call, Op, Move, Label, Return, Jump
+from codegen.ops import Call, Operation, Move, Label, Return, Jump
 from codegen.gen import Application
-from codegen.param import GlobalFunction, NewStruct, StackVar
+from codegen.param import GlobalFunction, NewStruct, StackVariable
 from codegen.ir import Function, InlineMode
 
 from langtools import checked_cast
@@ -32,7 +32,7 @@ def __do_inlining(fn: Function, others: dict[str, Function], recursive: frozense
     size cutoff, or `[inline(always)]`. `fn` is never an inlining SINK if it is `__entrypoint__` or
     `bypass_async`: async_lower passes those through untouched, so a suspending
     body inlined into them would never get its state machine."""
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     new_vars: list[tuple[str, Type]] = []
 
     # __entrypoint__ / bypass_async functions are emitted as-is by async_lower
@@ -41,7 +41,7 @@ def __do_inlining(fn: Function, others: dict[str, Function], recursive: frozense
     if fn.name == "__entrypoint__" or fn.bypass_async:
         return fn
 
-    def replace_op_with_func(op: Op, unique_id: str):
+    def replace_op_with_func(op: Operation, unique_id: str):
         if (not isinstance(op, Call) or
                 not isinstance(op.function, GlobalFunction) or
                 not isinstance(op.parameters, NewStruct) or
@@ -57,8 +57,8 @@ def __do_inlining(fn: Function, others: dict[str, Function], recursive: frozense
             return # Not a candidate for inlining
 
         # For each param and stack_var, create a new stack_var with a unique name
-        variable_mapping: dict[str, StackVar] =\
-            {name: StackVar(type, f"inl{unique_id}${name}") for name, type in (target.params + target.stack_vars).fields}
+        variable_mapping: dict[str, StackVariable] =\
+            {name: StackVariable(type, f"inl{unique_id}${name}") for name, type in (target.params + target.stack_vars).fields}
         renames: dict[str, str] =\
             {name: sv.name for name, sv in variable_mapping.items()} |\
             {label.name: f"inl{unique_id}${label.name}" for label in target.ops if isinstance(label, Label)}

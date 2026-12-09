@@ -187,8 +187,8 @@ def needs_conversion(source: t.TypeSpec | None, target: t.TypeSpec | None,
             # Reorder and/or default fill — but only of fields that FIT. A
             # conversion's get_type reports its target, so wrapping a tuple
             # holding a mis-typed field hid it from the receiver's check
-            # (`CgFunction(..., None, ...)` with defaults left to fill passed
-            # `None` for an `Array<Op>` field, and clang found it).
+            # (`Function(..., None, ...)` with defaults left to fill passed
+            # `None` for an `Array<Operation>` field, and clang found it).
             return target.trivially_assignable_from(resolver, source) is True
         return su != tu and any(needs_conversion(s_e.type, t_e.type, resolver)
                                 for s_e, t_e in zip(source.entries, target.entries))
@@ -339,7 +339,7 @@ def _levels_into_parent(value, source: t.CombinationSpec, target: t.EnumSpec,
     sibling members finds it (UnionRepr.entries), each one's value joined by
     a Phi. Every member is a level of the target, so one always matches."""
     entries = union_repr.classify(source, resolver).entries(value, target, resolver)
-    result = cg_p.StackVar(target.generate(resolver), "level_result")
+    result = cg_p.StackVariable(target.generate(resolver), "level_result")
     ops: list = []
     sources = []
     for k, entry in enumerate(entries):
@@ -373,7 +373,7 @@ def _convert_tuple(value, source: t.TupleSpec, target: t.TupleSpec,
     if identity and source.as_unique_id_str() == target.as_unique_id_str():
         return _passthrough(value)
     bundle = g.OperationBundle()
-    field_values: list[tuple[str, cg_p.RParam]] = []
+    field_values: list[tuple[str, cg_p.RValue]] = []
     for i, (t_entry, b) in enumerate(zip(target.entries, binding)):
         if b is not None:
             cb = emit_conversion(cg_p.StructField(value, f"_{b}"), source.entries[b].type,

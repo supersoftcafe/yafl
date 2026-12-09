@@ -10,11 +10,11 @@ from typing import Iterable
 
 import langtools
 from codegen.gen import Application
-from codegen.ops import Op, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi
+from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi
 from codegen.ir import Function, Object, Global
-from codegen.typedecl import FuncPointer, Void, Struct, ImmediateStruct, DataPointer, Int, Type
-from codegen.param import ObjectField, StackVar, LParam, GlobalVar, NewStruct, GlobalFunction, Integer, Float, RParam, \
-    StructField, InitArray, RuntimeInvoke, String, VirtualFunction, PointerTo, NullPointer, NewStructTyped, IntEqConst, NullPattern, TagTask, ZeroOf, SyncWrap, ObjVtableEq, ArrayElement, VtableDiscriminator, StaticObjectRef, FunField, NarrowInt, MakeFun, FieldOffset
+from codegen.typedecl import FunctionPointer, Void, Struct, ImmediateStruct, DataPointer, Int, Type
+from codegen.param import ObjectField, StackVariable, LValue, GlobalVariable, NewStruct, GlobalFunction, Integer, Float, RValue, \
+    StructField, InitArray, RuntimeInvoke, String, VirtualFunction, PointerTo, NullPointer, NewStructTyped, IntegerEqualsConstant, NullPattern, TagTask, ZeroOf, SyncWrap, ObjectVtableEquals, ArrayElement, VtableDiscriminator, StaticObjectReference, FunctionField, NarrowInteger, MakeFunction, FieldOffset
 from functools import reduce
 
 

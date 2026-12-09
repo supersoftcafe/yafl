@@ -78,7 +78,7 @@ let _staticRoundLimit = 4
 fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel: Int,
     discriminators: Dict<String, Int>, headers: List<String>, profile: Bool,
     optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
-  fun codegenStatement(app: CgApp, statement: Statement, resolver: Resolver): CgApp
+  fun codegenStatement(app: Application, statement: Statement, resolver: Resolver): Application
     let scoped = scopeResolver(statement, resolver)
     ret match(statement)
       (function: FunctionStatement) => appPutFunction(app, funGlobalCodegen(function, scoped))
@@ -141,13 +141,13 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
       |> (app) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(app)))
       # Reads of a [pinnable] object follow relocation first: it is immutable
       # except inside a late pin, so a pointer taken before a relocation would
-      # see the pre-write copy. Last, so every RpObjectField the pipeline can
+      # see the pre-write copy. Last, so every ObjectField the pipeline can
       # produce is already in place.
       |> (app) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(app))
       # Barrier elision, last of all: a store into an object that no safe point
       # has been able to reach since its own allocation owes neither SATB
       # shading nor a relocation resolve. Here because async lowering emits the
-      # most such stores, and because every RpObjectField must already be in
+      # most such stores, and because every ObjectField must already be in
       # its final shape, the pinnable wraps above included.
       |> (app) => timed("codegen", "fast_stores", () => markFastStores(app, optimisationLevel >= 1))
       # Positional object field names, then the one per-function cleanup
@@ -167,34 +167,37 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
 
 # The function the runtime starts: it calls main and hands main's result,
 # or main's task when it suspended, to the continuation.
-fun _createEntryPoint(mainName: String): CgFunction
-  let result = RpStackVar(CgDataPointer(false), "result")
-  let discard = RpStackVar(CgDataPointer(false), "$sv_discard")
-  let continuation = RpStackVar(CgFuncPointer(false, false), "$continuation")
-  let isTask = RpRuntimeInvoke("PTR_IS_TASK", RpNewStruct(listOf(RpNamedValue("p", result))), CgInt(32))
-  let unlikely = RpRuntimeInvoke("UNLIKELY", RpNewStruct(listOf(RpNamedValue("x", isTask))), CgInt(32))
-  let untag = RpRuntimeInvoke("TASK_UNTAG", RpNewStruct(listOf(RpNamedValue("p", result))), CgDataPointer(false))
-  let onComplete = RpRuntimeInvoke("task_on_complete",
-      RpNewStruct(listOf(RpNamedValue("task", untag), RpNamedValue("cb", continuation))), CgDataPointer(false))
-  let ops = pushAll<Op>(arrayOf<Op>(OpCall(Dict(), RpGlobalFunction(mainName, None, false, None, false, false),
-      RpNewStruct(List()), result, false, false, None), OpJumpIf(Dict(), "$async_entry", unlikely, false),
+fun _createEntryPoint(mainName: String): Function
+  let result = StackVariable(DataPointerType(false), "result")
+  let discard = StackVariable(DataPointerType(false), "$sv_discard")
+  let continuation = StackVariable(FunctionPointerType(false, false), "$continuation")
+  let isTask = RuntimeInvoke("PTR_IS_TASK", NewStruct(listOf(NamedValue("p", result))), IntType(32))
+  let unlikely = RuntimeInvoke("UNLIKELY", NewStruct(listOf(NamedValue("x", isTask))), IntType(32))
+  let untag = RuntimeInvoke("TASK_UNTAG", NewStruct(listOf(NamedValue("p", result))), DataPointerType(false))
+  let onComplete = RuntimeInvoke("task_on_complete",
+      NewStruct(listOf(NamedValue("task", untag), NamedValue("cb", continuation))), DataPointerType(false))
+  let ops = pushAll<Operation>(arrayOf<Operation>(CallOperation(Dict(),
+      GlobalFunction(mainName, None, false, None, false, false), NewStruct(List()), result, false, false, None),
+      JumpIfOperation(Dict(), "$async_entry", unlikely, false),
       # Sync path: invoke the completion callback with main's result.
-      OpCall(Dict(), continuation, RpNewStruct(listOf(RpNamedValue("result", result))), None, false, false, None),
-      OpReturnVoid(Dict()),
+      CallOperation(Dict(), continuation, NewStruct(listOf(NamedValue("result", result))), None, false, false, None),
+      ReturnVoidOperation(Dict()),
       # Async path: register the continuation as the task's callback.
-      OpLabel(Dict(), "$async_entry")), arrayOf<Op>(OpMove(Dict(), discard, onComplete, true), OpReturnVoid(Dict())))
-  ret CgFunction("__entrypoint__",
-      CgStruct(listOf(CgField("this", CgDataPointer(false)), CgField("$continuation", CgFuncPointer(false, false)))),
-      CgVoid(), CgStruct(listOf(CgField("result", CgDataPointer(false)), CgField("$sv_discard", CgDataPointer(false)))),
-      ops, "", None, false, false, true, InlineAuto())
+      LabelOperation(Dict(), "$async_entry")),
+      arrayOf<Operation>(MoveOperation(Dict(), discard, onComplete, true), ReturnVoidOperation(Dict())))
+  ret Function("__entrypoint__",
+      StructType(listOf(StructMember("this", DataPointerType(false)),
+          StructMember("$continuation", FunctionPointerType(false, false)))), VoidType(),
+      StructType(listOf(StructMember("result", DataPointerType(false)),
+          StructMember("$sv_discard", DataPointerType(false)))), ops, "", None, false, false, true, InlineAuto())
 
 # The stub class, fetch and [future] runner of every type a [lazy] value has.
 # Python finds the Lazy$<mangle> classes the IR references and reverses the
 # names; the port takes the types from the deferred-init lets, where they are
 # known. Each type once, by mangled name, in first-seen order.
-fun _ensureLazyMachinery(app: CgApp, statements: List<Statement>, resolver: Resolver): CgApp
-  fun lazyType(acc: (types: List<CgType>, seen: Set<String>),
-      statement: Statement): (types: List<CgType>, seen: Set<String>)
+fun _ensureLazyMachinery(app: Application, statements: List<Statement>, resolver: Resolver): Application
+  fun lazyType(acc: (types: List<CType>, seen: Set<String>),
+      statement: Statement): (types: List<CType>, seen: Set<String>)
     ret match(statement)
       (binding: LetStatement(declaredType = :TypeSpec)) if isDeferredInit(binding) =>
           specGenerateOpt(binding.declaredType, resolver)
@@ -202,16 +205,16 @@ fun _ensureLazyMachinery(app: CgApp, statements: List<Statement>, resolver: Reso
                   : (types = append(acc.types, valueType), seen = add(acc.seen, irMangle(valueType)))
       (:Statement) => acc
 
-  fun ensure(withMachinery: CgApp, valueType: CgType): CgApp
+  fun ensure(withMachinery: Application, valueType: CType): Application
     if appHasObject(withMachinery, stubClassName(valueType))
       ret withMachinery
     let machinery = lazyMachinery(valueType)
     ret fold(machinery.objects, withMachinery, appPutObjectIfAbsent)
         |> (withObjects) => fold(machinery.functions, withObjects,
-            (acc, function) => appHasFunction(acc, function.fnName) ? acc : appPutFunction(acc, function))
+            (acc, function) => appHasFunction(acc, function.name) ? acc : appPutFunction(acc, function))
 
   ret foldStatements(statements, lazyType, (found, _expression: Expression) => found,
-      (types = List<CgType>(), seen = Set<String>())).types
+      (types = List<CType>(), seen = Set<String>())).types
       |> (types) => fold(types, app, ensure)
 
 
@@ -220,7 +223,8 @@ fun _ensureLazyMachinery(app: CgApp, statements: List<Statement>, resolver: Reso
 # -O2 and up: resolve indirect fun_t calls to their known targets (a direct
 # call is what makes a closure inlinable), inline and trim, until the shape
 # stops changing (16 rounds at most).
-fun [tail] _inlineRounds(app: CgApp, round: Int, previous: CgApp|None, inlineAlways: Bool, cutoff: Int): CgApp
+fun [tail] _inlineRounds(app: Application, round: Int, previous: Application|None, inlineAlways: Bool,
+    cutoff: Int): Application
   if round >= 16
     ret app
   let inlined = discoverGlobalFunctionCalls(app)
@@ -230,7 +234,7 @@ fun [tail] _inlineRounds(app: CgApp, round: Int, previous: CgApp|None, inlineAlw
 
 # -O1 and up: bounds-check elimination, dead stores, literal discovery and
 # static objects, dead stores again.
-fun _optimiseLevelOne(app: CgApp, optimiser: OptimiserOptions): CgApp
+fun _optimiseLevelOne(app: Application, optimiser: OptimiserOptions): Application
   ret timed("o1", "bounds_elim", () => eliminateProvableBoundsChecks(app))
       |> (bounded) => timed("o1", "deadstores.1", () => removedUnusedStuff(eliminateDeadStores(bounded)))
       |> (stored) => _literalPasses(stored, optimiser, 0, 0)
@@ -243,7 +247,7 @@ fun _optimiseLevelOne(app: CgApp, optimiser: OptimiserOptions): CgApp
 # initialiser is now a constant settles. A settled global is a constant for
 # every initialiser and call that reads it (#169), so both stages run again
 # while globals settle. The $si$N counter threads across the passes.
-fun [tail] _literalPasses(app: CgApp, optimiser: OptimiserOptions, counter: Int, pass: Int): CgApp
+fun [tail] _literalPasses(app: Application, optimiser: OptimiserOptions, counter: Int, pass: Int): Application
   let lazy = lazyGlobals(app)
   let called = optimiser.literalDiscovery
       ? timed("o1", $"literal_calls.{pass}", () => _literalRounds(app, optimiser.stepBudget, 0))
@@ -256,14 +260,14 @@ fun [tail] _literalPasses(app: CgApp, optimiser: OptimiserOptions, counter: Int,
 # Stage 1, then each branch on a constant it computed decided (#165): that,
 # or a loop it ran leaving its other exits unreached, can make a joined value
 # a constant for another call, so again until neither happens.
-fun [tail] _literalRounds(app: CgApp, budget: Int, round: Int): CgApp
+fun [tail] _literalRounds(app: Application, budget: Int, round: Int): Application
   let called = foldLiteralCalls(app, budget)
   let branches = resolveConstantBranches(removedUnusedStuff(called.app))
   ret (branches.decided || called.looped) && round + 1 < _literalRoundLimit
       ? _literalRounds(branches.app, budget, round + 1)
       : branches.app
 
-fun [tail] _staticRounds(app: CgApp, round: Int, counter: Int): (app: CgApp, counter: Int)
+fun [tail] _staticRounds(app: Application, round: Int, counter: Int): (app: Application, counter: Int)
   if round >= _staticRoundLimit
     ret (app = app, counter = counter)
   let out = timed("o1", "static_round", () => convertStaticObjectsPass(app, counter))
@@ -273,7 +277,7 @@ fun [tail] _staticRounds(app: CgApp, round: Int, counter: Int): (app: CgApp, cou
 # the known-value folds, each unlocking the next, until the shape stops
 # changing (16 rounds at most). Every value deleted here is a slot the state
 # machine never saves across a suspension.
-fun [tail] _foldRounds(app: CgApp, round: Int, previous: CgApp|None): CgApp
+fun [tail] _foldRounds(app: Application, round: Int, previous: Application|None): Application
   if round >= 16
     ret app
   let folded = threadBranches(app)
@@ -287,8 +291,8 @@ fun [tail] _foldRounds(app: CgApp, round: Int, previous: CgApp|None): CgApp
 
 # Python compares tuples of (name, len(ops)): the same names, each with as
 # many ops.
-fun _sameShape(previous: CgApp|None, current: CgApp): Bool
+fun _sameShape(previous: Application|None, current: Application): Bool
   ret match(previous)
-    (app: CgApp) => eqBy(appFunctions(app), appFunctions(current),
-        (x, y) => x.fnName == y.fnName && sameLen(x.fnOps, y.fnOps))
+    (app: Application) => eqBy(appFunctions(app), appFunctions(current),
+        (x, y) => x.name == y.name && sameLen(x.operations, y.operations))
     () => false

@@ -1,4 +1,4 @@
-"""Validate that every StackVar read is preceded by a write on every
+"""Validate that every StackVariable read is preceded by a write on every
 reachable path.  Runs after all lowering as a codegen-correctness check.
 
 The analysis is standard definite-assignment: a forward data-flow over the
@@ -6,28 +6,28 @@ function's control-flow graph where the lattice element at each program
 point is the set of StackVars that are *definitely* initialised on every
 path reaching that point.  The meet operator at join points (Labels
 reached from multiple predecessors) is intersection.  An op that reads a
-StackVar not in its entry set is a bug — either in the lowering that
+StackVariable not in its entry set is a bug — either in the lowering that
 produced the IR, or in this pass's CFG model.
 """
 
 from __future__ import annotations
 
-from codegen.ops import Op, Label, IfTask, Phi
-from codegen.param import StackVar
+from codegen.ops import Operation, Label, IfTask, Phi
+from codegen.param import StackVariable
 from codegen.ir import Function
 from codegen.gen import Application
 
 
 class UninitialisedReadError(Exception):
-    """Raised when a StackVar is read before every path writes it.
+    """Raised when a StackVariable is read before every path writes it.
     Always indicates a codegen bug."""
 
 
-def _build_label_index(ops: tuple[Op, ...]) -> dict[str, int]:
+def _build_label_index(ops: tuple[Operation, ...]) -> dict[str, int]:
     return {op.name: i for i, op in enumerate(ops) if isinstance(op, Label)}
 
 
-def _successors(ops: tuple[Op, ...], labels: dict[str, int], i: int) -> list[int]:
+def _successors(ops: tuple[Operation, ...], labels: dict[str, int], i: int) -> list[int]:
     """The branch targets first, then the fall-through."""
     op = ops[i]
     fallthrough = [i + 1] if i + 1 < len(ops) and op.falls_through() else []
@@ -44,20 +44,20 @@ def _names(vars_) -> frozenset[str]:
     return frozenset(v.name for v in vars_)
 
 
-def _reads_writes(op: Op) -> tuple[frozenset[str], frozenset[str]]:
+def _reads_writes(op: Operation) -> tuple[frozenset[str], frozenset[str]]:
     """Return (read names, written names) for a single op."""
     if isinstance(op, Phi):
         # Phi sources are conditional reads on their predecessor edges, not
         # unconditional reads at the Phi's location. The per-edge verification
         # in `_check_phi_sources` catches a genuinely uninitialised source.
         # The target is written when the block is entered.
-        writes = frozenset({op.target.name}) if isinstance(op.target, StackVar) else frozenset()
+        writes = frozenset({op.target.name}) if isinstance(op.target, StackVariable) else frozenset()
         return frozenset(), writes
 
     reads_v, writes_v = op.get_live_vars()
     reads, writes = _names(reads_v), _names(writes_v)
 
-    # Op.get_live_vars() does not report IfTask's task_lhs / call_id_lhs
+    # Operation.get_live_vars() does not report IfTask's task_lhs / call_id_lhs
     # writes because IfTask is a conditional jump and the writes only land
     # on the jumped-to branch.  We conservatively treat them as writes on
     # that branch by noting them here; the caller handles the branch split.
@@ -70,9 +70,9 @@ def _reads_writes(op: Op) -> tuple[frozenset[str], frozenset[str]]:
 def _iftask_taken_writes(op: IfTask) -> frozenset[str]:
     """Subset of written names that only land on the branch taken."""
     s: set[str] = set()
-    if isinstance(op.task_lhs, StackVar):
+    if isinstance(op.task_lhs, StackVariable):
         s.add(op.task_lhs.name)
-    if isinstance(op.call_id_lhs, StackVar):
+    if isinstance(op.call_id_lhs, StackVariable):
         s.add(op.call_id_lhs.name)
     return frozenset(s)
 
@@ -130,7 +130,7 @@ def compute_entry_sets(fn: Function) -> "list[frozenset[str] | None]":
 
 
 def check_function(fn: Function) -> None:
-    """Raise UninitialisedReadError if any StackVar read could happen on a
+    """Raise UninitialisedReadError if any StackVariable read could happen on a
     path where the variable has not been written.
 
     Parameters are treated as initialised on entry.  Unreachable ops are
@@ -159,7 +159,7 @@ def check_function(fn: Function) -> None:
         missing = reads - e
         if missing:
             raise UninitialisedReadError(
-                f"uninitialised StackVar read in function {fn.name!r} at op #{i}:\n"
+                f"uninitialised StackVariable read in function {fn.name!r} at op #{i}:\n"
                 f"  op       : {op!r}\n"
                 f"  needs    : {sorted(reads)}\n"
                 f"  init set : {sorted(e)}\n"
@@ -177,7 +177,7 @@ def check_function(fn: Function) -> None:
 
 def _check_phi_sources(
     fn: Function,
-    ops: tuple[Op, ...],
+    ops: tuple[Operation, ...],
     labels: dict[str, int],
     entry: list[frozenset[str] | None],
 ) -> None:
@@ -233,7 +233,7 @@ def _check_phi_sources(
                 missing = needed - pred_exit
                 if missing:
                     raise UninitialisedReadError(
-                        f"uninitialised StackVar read in function {fn.name!r}: "
+                        f"uninitialised StackVariable read in function {fn.name!r}: "
                         f"Phi at block {phi_block!r}, source from predecessor "
                         f"{pred_label!r}:\n"
                         f"  phi      : {phi!r}\n"

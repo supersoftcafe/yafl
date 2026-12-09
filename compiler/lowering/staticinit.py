@@ -7,8 +7,8 @@ import lowering.trim
 from codegen.gen import Application
 from codegen.typedecl import DataPointer
 from codegen.ir import Function, Global
-from codegen.ops import Op, NewObject, Move, JumpIf, Call
-from codegen.param import RParam, StackVar, GlobalVar, ObjectField, NewStruct, Integer, String
+from codegen.ops import Operation, NewObject, Move, JumpIf, Call
+from codegen.param import RValue, StackVariable, GlobalVariable, ObjectField, NewStruct, Integer, String
 
 
 _si_counter = [0]
@@ -39,7 +39,7 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
     consts = ld.Constants(machine, list(fn.ops))
     known: dict[int, str] = {}
     new_globals: list[Global] = []
-    promoted: dict[str, RParam] = {}
+    promoted: dict[str, RValue] = {}
     for name in consts.builds:
         start = _si_counter[0]
         emitter = ld.Emitter(machine, _si_counter, known, prefix="$si$")
@@ -55,10 +55,10 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
         return fn, []
     ops = []
     for op in fn.ops:
-        if isinstance(op, NewObject) and isinstance(op.register, StackVar) and op.register.name in promoted:
+        if isinstance(op, NewObject) and isinstance(op.register, StackVariable) and op.register.name in promoted:
             ops.append(Move(op.register, promoted[op.register.name]))
         elif (isinstance(op, Move) and isinstance(op.target, ObjectField)
-              and isinstance(op.target.pointer, StackVar) and op.target.pointer.name in promoted):
+              and isinstance(op.target.pointer, StackVariable) and op.target.pointer.name in promoted):
             continue
         else:
             ops.append(op)
@@ -81,15 +81,15 @@ def promote_static_objects(app: Application) -> Application:
 
 # ── Single-use global inlining ────────────────────────────────────────────────
 
-def _globals_read_by_rparam(val: RParam) -> set[str]:
+def _globals_read_by_rparam(val: RValue) -> set[str]:
     """The globals `val` reads."""
-    return {p.name for p in val.flatten() if isinstance(p, GlobalVar)}
+    return {p.name for p in val.flatten() if isinstance(p, GlobalVariable)}
 
 
-def _globals_read_by_op(op: Op) -> set[str]:
+def _globals_read_by_op(op: Operation) -> set[str]:
     """The globals `op` reads. Writes are not counted: a static object is a
     constant, so no op writes one, and single use is about its readers."""
-    return {p.name for p in op.all_params() if isinstance(p, GlobalVar)}
+    return {p.name for p in op.all_params() if isinstance(p, GlobalVariable)}
 
 
 def _count_global_refs(app: Application) -> tuple[dict[str, int], dict[str, str]]:
@@ -129,23 +129,23 @@ def _count_global_refs(app: Application) -> tuple[dict[str, int], dict[str, str]
     return counts, first_fn
 
 
-def _build_value_map(ops) -> dict[str, RParam]:
-    """Build a map from StackVar name to its source for singly-assigned vars."""
+def _build_value_map(ops) -> dict[str, RValue]:
+    """Build a map from StackVariable name to its source for singly-assigned vars."""
     counts: dict[str, int] = {}
-    values: dict[str, RParam] = {}
+    values: dict[str, RValue] = {}
     for op in ops:
-        if isinstance(op, Move) and isinstance(op.target, StackVar):
+        if isinstance(op, Move) and isinstance(op.target, StackVariable):
             n = op.target.name
             counts[n] = counts.get(n, 0) + 1
             values[n] = op.source
     return {k: v for k, v in values.items() if counts[k] == 1}
 
 
-def _trace_to_global(val: RParam, value_map: dict[str, RParam]) -> str | None:
-    """Trace val through StackVar copies to a GlobalVar name, or None."""
-    if isinstance(val, GlobalVar):
+def _trace_to_global(val: RValue, value_map: dict[str, RValue]) -> str | None:
+    """Trace val through StackVariable copies to a GlobalVariable name, or None."""
+    if isinstance(val, GlobalVariable):
         return val.name
-    if isinstance(val, StackVar):
+    if isinstance(val, StackVariable):
         src = value_map.get(val.name)
         return None if src is None else _trace_to_global(src, value_map)
     return None
@@ -160,7 +160,7 @@ def _is_trivial_copy_fn(fn: Function, source_name: str, target_name: str) -> boo
     value_map = _build_value_map(fn.ops)
     target_writes = [
         op for op in fn.ops
-        if isinstance(op, Move) and isinstance(op.target, GlobalVar)
+        if isinstance(op, Move) and isinstance(op.target, GlobalVariable)
         and op.target.name == target_name
     ]
     if len(target_writes) != 1:
@@ -243,11 +243,11 @@ def convert_static_objects_pass(app: Application) -> Application:
     return lowering.trim.removed_unused_stuff(app)
 
 
-def _resolved_constants(val: RParam, machine: "ld.Machine", emitter: "ld.Emitter") -> RParam:
+def _resolved_constants(val: RValue, machine: "ld.Machine", emitter: "ld.Emitter") -> RValue:
     """`val` with each global it reads replaced by that global's constant
     (literal discovery's reading of it); Stop when one has none."""
     match val:
-        case GlobalVar():
+        case GlobalVariable():
             return emitter.value(machine.global_value(val.name), val.type, True)
         case NewStruct():
             return NewStruct(tuple((n, _resolved_constants(v, machine, emitter)) for n, v in val.values))
@@ -257,7 +257,7 @@ def _resolved_constants(val: RParam, machine: "ld.Machine", emitter: "ld.Emitter
 
 
 def resolve_flat_struct_global_inits(app: Application) -> Application:
-    """Resolve GlobalVar refs in flat-struct global inits to their constants."""
+    """Resolve GlobalVariable refs in flat-struct global inits to their constants."""
     machine = ld.Machine(app)
     emitter = ld.Emitter(machine, [0], {})
     updated: dict[str, Global] = {}

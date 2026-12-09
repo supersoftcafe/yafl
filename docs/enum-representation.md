@@ -19,7 +19,7 @@ implemented in both compilers. This document is the design record.
    `bootstrap/lower/ast/complex_enums.yafl`.
 5. **A struct within an enum is deconstructed** into the enum's shared
    fields and reassembled when addressed. A closure deconstructs into its
-   code word and environment pointer (`FunField`/`MakeFun` in the four value
+   code word and environment pointer (`FunctionField`/`MakeFunction` in the four value
    walkers); each shared field carries its own GC visibility.
 6. **An enum within an enum is the same problem** — it is a struct within an
    enum, carried by value as its own pool-plus-tag struct.
@@ -42,7 +42,7 @@ inline in the flat tagged struct.
 
 Why per variant: whole-enum boxing punishes the cheap common variants for a
 rare wide sibling. Measured on the bootstrap, boxing whole enums at 8 words
-cost +17% self-compile CPU (every `Op` allocation paid for `OpIfTask`'s
+cost +17% self-compile CPU (every `Operation` allocation paid for `IfTaskOperation`'s
 width). Per-variant boxing is also what makes the decision *type-level*: a
 boxed variant is one pointer word in every union that contains it, so
 widening between unions is always a straight slot copy, and combinations
@@ -82,12 +82,12 @@ Mechanics (both compilers, kept in lockstep):
   `$tag`, and arms bind the subject pool value as-is.
 
 Ground truth: no enum leaf in stdlib+bootstrap exceeds 64 true bytes — the
-widest pools are `Op` at 60B (7 pointer slots + 3 byte slots + a byte tag;
-the widest inline variant, `OpIfTask`, is 57B) and `BeDef` — so with true
+widest pools are `Operation` at 60B (7 pointer slots + 3 byte slots + a byte tag;
+the widest inline variant, `IfTaskOperation`, is 57B) and `BeDef` — so with true
 widths the rule fires on nothing in-tree and only on genuinely wide code.
 History, for honesty: the analysis as FIRST landed (8f25eb8) used a
 conservative estimator that charged collapsed `X|None` unions member+tag
-and nested enum values a word of tag; that over-count boxed `OpCall` and
+and nested enum values a word of tag; that over-count boxed `CallOperation` and
 `BdPhi` in-tree, so that commit's byte-neutrality claim was wrong (the
 self-compile carried both leaf objects; measured cost was nil — 281.2s CPU
 against the 282.8s ledger). The counter rewrite above replaced it.
@@ -114,8 +114,8 @@ where a spec lowers and ignored by type equality:
   word for an inline string (`""` included) or its buffer. A wide union
   that shares the representation puts NULL there for None, so it says
   never-NULL only when it has no unit member.
-- `FuncPointer.nonnull` (`fpNonNull`): a function value's code pointer. A
-  closure flattens into its code word, `IntPtr(nonnull=…)`, and its
+- `FunctionPointer.nonnull` (`fpNonNull`): a function value's code pointer. A
+  closure flattens into its code word, `IntPointer(nonnull=…)`, and its
   environment, which may be NULL. Only a task in flight — never matched
   on — leaves the code word NULL.
 

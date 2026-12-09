@@ -183,20 +183,20 @@ fun _namedCallError(c: CallExpression, nm: NamedExpression, ptype: TypeSpec, res
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genCall(c: CallExpression, resolver: Resolver): GBundle
-  fun impure(callee: RParam): Bool
+fun genCall(c: CallExpression, resolver: Resolver): OperationBundle
+  fun impure(callee: RValue): Bool
     ret match(callee)
-      (gf: RpGlobalFunction) => gf.impure
-      (o: RParam) => false
+      (gf: GlobalFunction) => gf.impure
+      (o: RValue) => false
 
-  fun call(cl: CallableSpec): GBundle
+  fun call(cl: CallableSpec): OperationBundle
     let callee = genExpr(c.function, resolver) |> (b) => withPrefix(b, "fn")
     let arguments = genExprTo(c.parameter, resolver, cl.parameters) |> (b) => withPrefix(b, "args")
-    let result = RpStackVar(specGenerateOpt(cl.result, resolver), "result")
+    let result = StackVariable(specGenerateOpt(cl.result, resolver), "result")
     let target = mustResult(callee)
-    let op = OpCall(Dict(), target, mustResult(arguments), result, false, impure(target), None)
+    let op = CallOperation(Dict(), target, mustResult(arguments), result, false, impure(target), None)
     ret bundleJoin(callee, arguments)
-        |> (operands) => bundleJoin(operands, bundleFull(listOf(result), arrayOf<Op>(op), result))
+        |> (operands) => bundleJoin(operands, bundleFull(listOf(result), arrayOf<Operation>(op), result))
 
   ret match(exprType(c.function, resolver))
     (cl: CallableSpec) => call(cl)

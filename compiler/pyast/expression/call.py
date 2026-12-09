@@ -267,7 +267,7 @@ class CallExpression(Expression):
         fun_ref = fun_op_bundle.result_var
         impure = isinstance(fun_ref, cg_p.GlobalFunction) and fun_ref.impure
 
-        result_var = cg_p.StackVar(xtype.result.generate(resolver), "result")
+        result_var = cg_p.StackVariable(xtype.result.generate(resolver), "result")
         call_bundle = g.OperationBundle(
             (result_var,),
             (cg_o.Call(fun_ref, prm_op_bundle.result_var, result_var, impure=impure),),

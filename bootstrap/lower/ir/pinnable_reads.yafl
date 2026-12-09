@@ -16,15 +16,15 @@
 # answers.
 #
 # So the access's POINTER is wrapped in `object_resolve`. Wrapping the pointer
-# rather than flagging the access is what keeps this off RpObjectField's
+# rather than flagging the access is what keeps this off ObjectField's
 # forty-odd positional construction sites.
 #
-# ONE PLACE ON PURPOSE: rewriting here, over every RpObjectField in the
+# ONE PLACE ON PURPOSE: rewriting here, over every ObjectField in the
 # finished program and keyed on the object list, cannot miss a site — whereas
 # wrapping at construction would mean auditing every one, and a missed site is
 # a silent stale read rather than a compile error.
 #
-# Runs after async_lower, so every RpObjectField the pipeline can produce is
+# Runs after async_lower, so every ObjectField the pipeline can produce is
 # already in place.
 namespace Bootstrap::Lower::Ir::PinnableReads
 
@@ -37,7 +37,7 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
-fun resolvePinnableReads(app: CgApp): CgApp
+fun resolvePinnableReads(app: Application): Application
   # A FRESH store needs no resolve: the object was allocated moments ago on a
   # thread-private page, straight-line before this store, so it cannot have
   # been relocated yet. The only other exemption is a pointer that is ALREADY
@@ -45,27 +45,26 @@ fun resolvePinnableReads(app: CgApp): CgApp
   # silently omit the barrier if a runtime call ever returned a pinnable
   # pointer, and an extra resolve is merely redundant while a missing one is
   # a stale read.
-  fun rewrite(param: RParam, pinnable: Set<String>): RParam
+  fun rewrite(param: RValue, pinnable: Set<String>): RValue
     ret match(param)
-      (:RpObjectField(fresh = *true)) => param
-      (:RpObjectField(pointer = :RpRuntimeInvoke(function = *"object_resolve"))) => param
-      (field: RpObjectField) if contains(pinnable, field.objectName) => with field(pointer = wrap(field.pointer))
+      (:ObjectField(fresh = *true)) => param
+      (:ObjectField(pointer = :RuntimeInvoke(function = *"object_resolve"))) => param
+      (field: ObjectField) if contains(pinnable, field.objectName) => with field(pointer = wrap(field.pointer))
       # A [pinnable] ARRAY class's element read (`a[i]`): the base pointer
       # resolves for the same reason — the elements and the sealed length are
       # late-pin written, so a stale base reads pre-write slots.
-      (:RpArrayElement(pointer = :RpRuntimeInvoke(function = *"object_resolve"))) => param
-      (element: RpArrayElement) if contains(pinnable, element.objectName) =>
-          with element(pointer = wrap(element.pointer))
+      (:ArrayElement(pointer = :RuntimeInvoke(function = *"object_resolve"))) => param
+      (element: ArrayElement) if contains(pinnable, element.objectName) => with element(pointer = wrap(element.pointer))
       () => param
 
-  fun wrap(pointer: RParam): RParam
-    ret RpRuntimeInvoke("object_resolve", RpNewStruct(listOf(RpNamedValue("o", pointer))), CgDataPointer(false))
+  fun wrap(pointer: RValue): RValue
+    ret RuntimeInvoke("object_resolve", NewStruct(listOf(NamedValue("o", pointer))), DataPointerType(false))
 
   let pinnable = fold(appObjects(app), Set<String>(),
-      (names, object) => object.objIsPinnable ? add(names, object.objName) : names)
+      (names, object) => object.isPinnable ? add(names, object.name) : names)
   if isEmpty(pinnable)
     ret app
   ret appWithFunctions(app,
       powerMap(appFunctions(app),
-          (function) => with function(fnOps = map(function.fnOps,
+          (function) => with function(operations = map(function.operations,
               (op) => opReplaceParams(op, (param) => rewrite(param, pinnable))))))

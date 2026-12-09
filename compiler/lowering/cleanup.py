@@ -27,7 +27,7 @@ import codegen.param as p
 import codegen.typedecl as t
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Move, Call, NewObject, Jump, JumpIf, Label
+from codegen.ops import Operation, Move, Call, NewObject, Jump, JumpIf, Label
 
 
 # ---------------------------------------------------------------------------
@@ -67,8 +67,8 @@ def _mentioned_locals(fn: Function) -> set[str]:
     for op in fn.ops:
         names |= {v.name for v in op.saved_vars}
         for q in op.all_params():
-            names |= {r.name for r in q.flatten() if isinstance(r, p.StackVar)}
-        names |= {w.name for w in op.targets() if isinstance(w, p.StackVar)}
+            names |= {r.name for r in q.flatten() if isinstance(r, p.StackVariable)}
+        names |= {w.name for w in op.targets() if isinstance(w, p.StackVariable)}
     return names
 
 
@@ -76,7 +76,7 @@ def _mentioned_locals(fn: Function) -> set[str]:
 # The chain's own transforms
 # ---------------------------------------------------------------------------
 
-def _fold_struct_field(rparam: p.RParam) -> p.RParam:
+def _fold_struct_field(rparam: p.RValue) -> p.RValue:
     """Fold StructField(NewStruct/NewStructTyped, name) → the named value directly.
     Eliminates construct-then-immediately-access patterns."""
     if isinstance(rparam, p.StructField):
@@ -99,7 +99,7 @@ def _simplify_control_flow(fn: Function) -> Function:
     changed = True
     while changed:
         changed = False
-        new_ops: list[Op] = []
+        new_ops: list[Operation] = []
         i = 0
         while i < len(ops):
             op = ops[i]
@@ -167,12 +167,12 @@ def _copy_propagate(fn: Function) -> Function:
     # GC-safe vars: always hold a valid (possibly null) pointer at function entry.
     gc_safe: set[str] = param_names | zero_init_vars
 
-    # Build alias map: eliminated_var → source StackVar (unresolved).
-    aliases: dict[str, p.StackVar] = {}
+    # Build alias map: eliminated_var → source StackVariable (unresolved).
+    aliases: dict[str, p.StackVariable] = {}
     for op in fn.ops:
         if not (isinstance(op, Move)
-                and isinstance(op.target, p.StackVar)
-                and isinstance(op.source, p.StackVar)):
+                and isinstance(op.target, p.StackVariable)
+                and isinstance(op.source, p.StackVariable)):
             continue
         a, b = op.target.name, op.source.name
         if real_writes.get(a, 0) != 1:
@@ -190,23 +190,23 @@ def _copy_propagate(fn: Function) -> Function:
         return fn
 
     # Resolve chains (a → b → c becomes a → c).
-    def resolve(sv: p.StackVar) -> p.StackVar:
+    def resolve(sv: p.StackVariable) -> p.StackVariable:
         seen: set[str] = set()
         while sv.name in aliases and sv.name not in seen:
             seen.add(sv.name)
             sv = aliases[sv.name]
         return sv
 
-    resolved: dict[str, p.StackVar] = {a: resolve(sv) for a, sv in aliases.items()}
+    resolved: dict[str, p.StackVariable] = {a: resolve(sv) for a, sv in aliases.items()}
     eliminated: set[str] = set(resolved)
     renames: dict[str, str] = {a: sv.name for a, sv in resolved.items()}
 
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     for op in fn.ops:
         # Check original target BEFORE renaming: if we're writing to an
         # eliminated var (null-init or the real copy), drop the op entirely.
         if (isinstance(op, Move)
-                and isinstance(op.target, p.StackVar)
+                and isinstance(op.target, p.StackVariable)
                 and op.target.name in eliminated):
             continue
         new_ops.append(op.rename_vars(renames))
@@ -229,18 +229,18 @@ def _eliminate_common_subexpressions(fn: Function) -> Function:
             write_counts[written.name] = write_counts.get(written.name, 0) + 1
     multi_write: set[str] = {n for n, c in write_counts.items() if c > 1}
 
-    def is_eligible(rparam: p.RParam) -> bool:
-        if isinstance(rparam, (p.StackVar, p.GlobalVar, p.GlobalFunction)):
+    def is_eligible(rparam: p.RValue) -> bool:
+        if isinstance(rparam, (p.StackVariable, p.GlobalVariable, p.GlobalFunction)):
             return False
         return not rparam.test(
-            lambda x: isinstance(x, p.StackVar) and x.name in multi_write)
+            lambda x: isinstance(x, p.StackVariable) and x.name in multi_write)
 
-    # available: pure RParam expression -> StackVar that already holds its value
-    available: dict[p.RParam, p.StackVar] = {}
+    # available: pure RValue expression -> StackVariable that already holds its value
+    available: dict[p.RValue, p.StackVariable] = {}
     # renames: eliminated var name -> canonical var name (applied to all later ops)
     renames: dict[str, str] = {}
     eliminated: set[str] = set()
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
 
     for op in fn.ops:
         if renames:
@@ -253,7 +253,7 @@ def _eliminate_common_subexpressions(fn: Function) -> Function:
             available.clear()
             new_ops.append(op)
 
-        elif isinstance(op, Move) and isinstance(op.target, p.StackVar):
+        elif isinstance(op, Move) and isinstance(op.target, p.StackVariable):
             source = op.source
             target_name = op.target.name
             if (is_eligible(source) and source in available

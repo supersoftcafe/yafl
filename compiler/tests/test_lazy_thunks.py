@@ -20,7 +20,7 @@ class TestLazyThunks(TestCase):
         type_map = dict(obj.fields.fields)
         self.assertEqual(type_map["type"],    t.DataPointer())
         self.assertEqual(type_map["flag"],    t.DataPointer())
-        self.assertEqual(type_map["closure"], t.FuncPointer())
+        self.assertEqual(type_map["closure"], t.FunctionPointer())
         self.assertEqual(type_map["value"],   t.DataPointer())
 
     def test_fetch_function_basic_shape(self):
@@ -71,7 +71,7 @@ class TestLazyThunks(TestCase):
         self.assertEqual(len(app.functions), 4)
 
     def test_unsupported_value_type_raises(self):
-        # An Int of non-standard precision has no lazy mangle (FuncPointer is
+        # An Int of non-standard precision has no lazy mangle (FunctionPointer is
         # now supported — a callable value memoises like any other).
         with self.assertRaises(NotImplementedError):
             lt.make_stub_object(t.Int(24))
@@ -79,7 +79,7 @@ class TestLazyThunks(TestCase):
             lt.make_fetch_function(t.Int(24))
 
     def test_ir_mangle_roundtrip(self):
-        for ty in (t.DataPointer(), t.FuncPointer(),
+        for ty in (t.DataPointer(), t.FunctionPointer(),
                    t.Int(8), t.Int(16), t.Int(32), t.Int(64),
                    t.Float(32), t.Float(64)):
             self.assertEqual(lt.ir_mangle_to_type(lt._ir_mangle(ty)), ty)

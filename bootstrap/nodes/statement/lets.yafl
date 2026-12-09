@@ -208,24 +208,25 @@ fun destructureIsDeferredInit(destructure: DestructureStatement): Bool
 
 # `[lazy]` lets are handled out-of-band by generateStatements' two-phase emission; any
 # other call site is a bug (Python raises RuntimeError).
-fun genLet(binding: LetStatement, resolver: Resolver): GBundle
+fun genLet(binding: LetStatement, resolver: Resolver): OperationBundle
   if isDeferredInit(binding)
-    ret bundleOp1(OpAbort(Dict(),
+    ret bundleOp1(AbortOperation(Dict(),
         "[lazy] let reached LetStatement.generate directly — only generateStatements' two-phase emission may generate it"))
   let value = withPrefix(_genExprToOpt(binding.defaultValue, resolver, binding.declaredType), "expr")
-  let variable = RpStackVar(specGenerateOpt(binding.declaredType, resolver), binding.name)
+  let variable = StackVariable(specGenerateOpt(binding.declaredType, resolver), binding.name)
   # Leaf to_c_destructure(None) is empty in Python: expr and init only.
   ret bundleJoin(value,
-      GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(), List()))
+      OperationBundle(listOf(variable), arrayOf<Operation>(MoveOperation(Dict(), variable, mustResult(value), false)),
+          None, List(), List()))
 
 # The widening into the slot was inserted at compile (generate never coerces);
 # this only sizes the slot to match.
-fun genDestructure(destructure: DestructureStatement, resolver: Resolver): GBundle
+fun genDestructure(destructure: DestructureStatement, resolver: Resolver): OperationBundle
   let slot = destructureSlotType(destructure)
   let value = withPrefix(_genExprToOpt(destructure.defaultValue, resolver, slot), "expr")
-  let variable = RpStackVar(specGenerateOpt(slot, resolver), destructure.name)
-  let initial = GBundle(listOf(variable), arrayOf<Op>(OpMove(Dict(), variable, mustResult(value), false)), None, List(),
-      List())
+  let variable = StackVariable(specGenerateOpt(slot, resolver), destructure.name)
+  let initial = OperationBundle(listOf(variable),
+      arrayOf<Operation>(MoveOperation(Dict(), variable, mustResult(value), false)), None, List(), List())
   # The variable is at the un-prefixed root of `initial`; pass it directly as the
   # destructure root rather than predicting a renamed name.
   ret withPrefix(toCDestructureTargets(destructure, variable, resolver), "unpack")
@@ -244,44 +245,44 @@ fun genDestructure(destructure: DestructureStatement, resolver: Resolver): GBund
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-class [final] LetCodegenOut(lcGlobals: List<CgGlobal>, lcFunctions: List<CgFunction>)
+class [final] LetCodegenOut(lcGlobals: List<Global>, lcFunctions: List<Function>)
 
 fun letGlobalCodegen(l: LetStatement, resolver: Resolver): LetCodegenOut
   # A static Lazy$<irmangle> stub whose closure points at the lifted
   # captureless init function (the lambdas pass guarantees the right-hand side
   # is a single fun_t value by now).
-  fun lazy(): CgGlobal
+  fun lazy(): Global
     let xtype = specGenerateOpt(l.declaredType, resolver)
     let closure = match(l.defaultValue)
       (value: Expression) => mustResult(genExpr(value, resolver))
-      () => RpNullPointer() # unreachable: [lazy] requires an initialiser
-    let init = RpNewStruct(listOf(RpNamedValue("flag", RpNullPointer()), RpNamedValue("closure", closure),
-        RpNamedValue("value", RpZeroOf(xtype))))
-    ret CgGlobal(l.name, CgDataPointer(false), init, stubClassName(xtype), None, None)
+      () => NullPointer() # unreachable: [lazy] requires an initialiser
+    let init = NewStruct(listOf(NamedValue("flag", NullPointer()), NamedValue("closure", closure),
+        NamedValue("value", ZeroOf(xtype))))
+    ret Global(l.name, DataPointerType(false), init, stubClassName(xtype), None, None)
 
   # Neither lazy nor static: lower_lazy_lets did not promote it, so the
   # initialiser is a single pure value.
-  fun plain(): CgGlobal
+  fun plain(): Global
     let xtype = specGenerateOpt(l.declaredType, resolver)
     ret match(l.defaultValue)
-      (value: Expression) => CgGlobal(l.name, xtype, mustResult(genExprTo(value, resolver, l.declaredType)), None, None,
+      (value: Expression) => Global(l.name, xtype, mustResult(genExprTo(value, resolver, l.declaredType)), None, None,
           None)
-      () => CgGlobal(l.name, xtype, None, None, None, None)
+      () => Global(l.name, xtype, None, None, None, None)
 
   if isDeferredInit(l)
     ret LetCodegenOut(listOf(lazy()), List())
   ret match(staticGlobalPlan(l, resolver, List()))
-    (plan: List<CgGlobal>) => LetCodegenOut(plan, List())
+    (plan: List<Global>) => LetCodegenOut(plan, List())
     () => LetCodegenOut(listOf(plain()), List())
 
 # What an initialiser reduces to as a static (nothing when it cannot be one),
 # and the anonymous statics emitted along the way, in emission order.
-class [final] StaticValue(svValue: RParam|None, svGlobals: List<CgGlobal>)
-let _notStatic: StaticValue = StaticValue(None, List())
+class [final] StaticInitialiser(value: RValue|None, globals: List<Global>)
+let _notStatic: StaticInitialiser = StaticInitialiser(None, List())
 
 # The globals that make `l` a C static, or None when it cannot be one: both the
 # predicate and the emitter. `chasing` is the cycle guard.
-fun staticGlobalPlan(l: LetStatement, resolver: Resolver, chasing: List<String>): None|List<CgGlobal>
+fun staticGlobalPlan(l: LetStatement, resolver: Resolver, chasing: List<String>): None|List<Global>
   # A declared type still holding an unresolved NAME cannot be emitted.
   fun hasNamed(spec: TypeSpec|None): Bool
     ret match(spec)
@@ -296,10 +297,10 @@ fun staticGlobalPlan(l: LetStatement, resolver: Resolver, chasing: List<String>)
       () => false
 
   # The let's own global comes after the ones its initialiser needed.
-  fun finished(out: StaticValue): List<CgGlobal>|None
-    ret match(out.svValue)
-      (value: RParam) if _isStaticLeaf(value) => append(out.svGlobals,
-          CgGlobal(l.name, specGenerateOpt(l.declaredType, resolver), value, None, None, None))
+  fun finished(out: StaticInitialiser): List<Global>|None
+    ret match(out.value)
+      (value: RValue) if _isStaticLeaf(value) => append(out.globals,
+          Global(l.name, specGenerateOpt(l.declaredType, resolver), value, None, None, None))
       (value) => None
 
   if contains(chasing, l.name)
@@ -309,60 +310,59 @@ fun staticGlobalPlan(l: LetStatement, resolver: Resolver, chasing: List<String>)
         $"{l.name}$static"))
     (value, t) => None
 
-# Everything a C static initialiser can hold. A GlobalVar READ is not a constant
+# Everything a C static initialiser can hold. A GlobalVariable READ is not a constant
 # expression, so a reference surviving to a leaf disqualifies.
-fun _isStaticLeaf(value: RParam): Bool
+fun _isStaticLeaf(value: RValue): Bool
   ret match(value)
-    (s: RpNewStruct) => all(s.values, (x) => _isStaticLeaf(x.value))
-    (:RpInteger|RpFloat|RpString|RpNullPointer|RpZeroOf|RpStaticObjectRef) => true
-    (o: RParam) => false
+    (s: NewStruct) => all(s.values, (x) => _isStaticLeaf(x.value))
+    (:IntegerConstant|FloatConstant|StringConstant|NullPointer|ZeroOf|StaticObjectReference) => true
+    (o: RValue) => false
 
 # A constructor call (before inlining) or a construction (after it) is an
 # anonymous static instance; a conversion stays static only if emitting it is
 # pure; a reference to another global let borrows its constant or static
 # address; anything else must generate to a single pure value.
-fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint: String): StaticValue
-  fun pure(b: GBundle): Bool
-    ret isEmpty(b.gbOps) && isEmpty(b.gbStackVars)
+fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint: String): StaticInitialiser
+  fun pure(b: OperationBundle): Bool
+    ret isEmpty(b.operations) && isEmpty(b.stackVariables)
 
   # Literals, tuples of constants, unit references.
-  fun generated(): StaticValue
+  fun generated(): StaticInitialiser
     let b = genExpr(x, resolver)
-    ret pure(b) ? StaticValue(b.gbResult, List()) : _notStatic
+    ret pure(b) ? StaticInitialiser(b.resultVariable, List()) : _notStatic
 
-  fun converted2(cv: ConvertExpression, inner: StaticValue, value: RParam): StaticValue
+  fun converted2(cv: ConvertExpression, inner: StaticInitialiser, value: RValue): StaticInitialiser
     let b = emitConversion(value, exprType(cv.inner, resolver), cv.target, resolver)
-    ret pure(b) ? with inner(svValue = b.gbResult) : _notStatic
+    ret pure(b) ? with inner(value = b.resultVariable) : _notStatic
 
-  fun conversion(cv: ConvertExpression): StaticValue
+  fun conversion(cv: ConvertExpression): StaticInitialiser
     let inner = _staticValue(cv.inner, resolver, chasing, hint)
-    ret match(inner.svValue)
-      (value: RParam) => converted2(cv, inner, value)
+    ret match(inner.value)
+      (value: RValue) => converted2(cv, inner, value)
       () => _notStatic
 
-  fun field(st: (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>), argument: TupleEntryExpression,
-      declared: Statement): (ok: Bool, i: Int, pairs: List<RpNamedValue>, globals: List<CgGlobal>)
+  fun field(st: (ok: Bool, i: Int, pairs: List<NamedValue>, globals: List<Global>), argument: TupleEntryExpression,
+      declared: Statement): (ok: Bool, i: Int, pairs: List<NamedValue>, globals: List<Global>)
     if !st.ok
       ret st
     let sub = _staticValue(argument.value, resolver, chasing, $"{hint}$f{st.i}")
-    ret match(sub.svValue)
-      (value: RParam) if _isStaticLeaf(value) => (ok = true, i = st.i + 1,
-          pairs = append(st.pairs, RpNamedValue(stmtName(declared), value)),
-          globals = concat(st.globals, sub.svGlobals))
+    ret match(sub.value)
+      (value: RValue) if _isStaticLeaf(value) => (ok = true, i = st.i + 1,
+          pairs = append(st.pairs, NamedValue(stmtName(declared), value)), globals = concat(st.globals, sub.globals))
       (value) => (ok = false, i = st.i, pairs = st.pairs, globals = st.globals)
 
-  fun instance2(cls: ClassStatement, arguments: TupleExpression): StaticValue
+  fun instance2(cls: ClassStatement, arguments: TupleExpression): StaticInitialiser
     let fields = flattenParams(cls.parameters)
     if cls.isInterface || classArrayParam(fields) is LetStatement || !sameLen(arguments.expressions, fields)
       ret _notStatic
     let done = zipFold(arguments.expressions, fields,
-        (ok = true, i = 0, pairs = List<RpNamedValue>(), globals = List<CgGlobal>()), field)
+        (ok = true, i = 0, pairs = List<NamedValue>(), globals = List<Global>()), field)
     if !done.ok
       ret _notStatic
-    let global = CgGlobal(hint, CgDataPointer(false), RpNewStruct(done.pairs), cls.name, None, None)
-    ret StaticValue(RpStaticObjectRef(hint), append(done.globals, global))
+    let global = Global(hint, DataPointerType(false), NewStruct(done.pairs), cls.name, None, None)
+    ret StaticInitialiser(StaticObjectReference(hint), append(done.globals, global))
 
-  fun construction(name: String, arguments: TupleExpression): StaticValue
+  fun construction(name: String, arguments: TupleExpression): StaticInitialiser
     ret match(soleItem(findType(resolver, name)))
       (f: Found) => match(f.statement)
         (cls: ClassStatement) => instance2(cls, arguments)
@@ -371,24 +371,24 @@ fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint:
 
   # The referenced let emits its globals itself; only the constant, or the
   # address, of its LAST global is borrowed.
-  fun borrowed(init: RParam|None): StaticValue
+  fun borrowed(init: RValue|None): StaticInitialiser
     ret match(init)
-      (value: RpInteger) => StaticValue(value, List())
-      (value: RpFloat) => StaticValue(value, List())
-      (value: RpStaticObjectRef) => StaticValue(value, List())
+      (value: IntegerConstant) => StaticInitialiser(value, List())
+      (value: FloatConstant) => StaticInitialiser(value, List())
+      (value: StaticObjectReference) => StaticInitialiser(value, List())
       (o) => _notStatic
 
-  fun last(plan: List<CgGlobal>): StaticValue
+  fun last(plan: List<Global>): StaticInitialiser
     ret match(head(takeLastOne(plan)))
-      (g: CgGlobal) => borrowed(g.globalInit)
+      (g: Global) => borrowed(g.init)
       () => _notStatic
 
-  fun planned(other: LetStatement): StaticValue
+  fun planned(other: LetStatement): StaticInitialiser
     ret match(staticGlobalPlan(other, resolver, chasing))
-      (plan: List<CgGlobal>) => last(plan)
+      (plan: List<Global>) => last(plan)
       () => _notStatic
 
-  fun chased(name: String): StaticValue
+  fun chased(name: String): StaticInitialiser
     ret match(soleItem(findData(resolver, name)))
       (f: Found) => match(f.statement)
         (other: LetStatement) if !isDeferredInit(other) && !contains(chasing, other.name) => planned(other)
@@ -397,9 +397,9 @@ fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint:
 
   # A name that cannot be borrowed (a unit, a plain read) generates like any
   # other expression.
-  fun reference(name: String): StaticValue
+  fun reference(name: String): StaticInitialiser
     let borrowed2 = chased(name)
-    ret borrowed2.svValue is None ? generated() : borrowed2
+    ret borrowed2.value is None ? generated() : borrowed2
 
   ret match(x)
     (c: CallExpression) => match(c.function, c.parameter)
@@ -415,52 +415,53 @@ fun _staticValue(x: Expression, resolver: Resolver, chasing: List<String>, hint:
 # The two halves of a deferred-init let. The stub is allocated at block entry,
 # so forward references inside other lazies see its slot pointing at a real
 # heap object.
-fun genLazyAlloc(st: Statement, resolver: Resolver): GBundle
-  fun alloc(l: LetStatement): GBundle
+fun genLazyAlloc(st: Statement, resolver: Resolver): OperationBundle
+  fun alloc(l: LetStatement): OperationBundle
     let cls = stubClassName(specGenerateOpt(l.declaredType, resolver))
-    let stub = RpStackVar(CgDataPointer(false), l.name)
-    let flag = RpObjectField(CgDataPointer(false), stub, cls, "flag", None, true, false)
-    let closure = RpObjectField(CgFuncPointer(false, false), stub, cls, "closure", None, true, false)
-    let ops = arrayOf<Op>(OpNewObject(Dict(), cls, stub, None, false), OpMove(Dict(), flag, RpNullPointer(), false),
-        OpMove(Dict(), closure, RpZeroOf(CgFuncPointer(false, false)), false))
+    let stub = StackVariable(DataPointerType(false), l.name)
+    let flag = ObjectField(DataPointerType(false), stub, cls, "flag", None, true, false)
+    let closure = ObjectField(FunctionPointerType(false, false), stub, cls, "closure", None, true, false)
+    let ops = arrayOf<Operation>(NewObjectOperation(Dict(), cls, stub, None, false),
+        MoveOperation(Dict(), flag, NullPointer(), false),
+        MoveOperation(Dict(), closure, ZeroOf(FunctionPointerType(false, false)), false))
     ret bundleFull(listOf(stub), ops, None)
   ret match(st)
     (l: LetStatement) => alloc(l)
-    (o: Statement) => bundleOp1(OpAbort(Dict(), "generate_lazy_alloc on a non-let"))
+    (o: Statement) => bundleOp1(AbortOperation(Dict(), "generate_lazy_alloc on a non-let"))
 
 # The closure is populated at the let's own position; the lambdas pass has
 # already turned the right-hand side into a fun_t value.
-fun genLazyPopulate(st: Statement, resolver: Resolver): GBundle
-  fun populate(l: LetStatement): GBundle
+fun genLazyPopulate(st: Statement, resolver: Resolver): OperationBundle
+  fun populate(l: LetStatement): OperationBundle
     let irT = specGenerateOpt(l.declaredType, resolver)
     let closure = _genExprToOpt(l.defaultValue, resolver, None) |> (b) => withPrefix(b, "closure")
-    let stub = RpStackVar(CgDataPointer(false), l.name)
-    let slot = RpObjectField(CgFuncPointer(false, false), stub, stubClassName(irT), "closure", None, false, false)
-    let move = OpMove(Dict(), slot, mustResult(closure), false)
+    let stub = StackVariable(DataPointerType(false), l.name)
+    let slot = ObjectField(FunctionPointerType(false, false), stub, stubClassName(irT), "closure", None, false, false)
+    let move = MoveOperation(Dict(), slot, mustResult(closure), false)
 
     # `[future]`: hand the populated stub to the worker pool. Must follow the
     # closure move — a worker may fire immediately.
-    fun posted(): GBundle
-      let discard = RpStackVar(CgDataPointer(false), "$sv_future_discard")
-      let runner = RpGlobalFunction(futureRunnerName(irT), stub, false, None, false, false)
-      let post = RpRuntimeInvoke("future_post", RpNewStruct(listOf(RpNamedValue("cb", runner))), CgDataPointer(false))
-      ret bundleFull(listOf(discard), arrayOf<Op>(move, OpMove(Dict(), discard, post, true)), None)
+    fun posted(): OperationBundle
+      let discard = StackVariable(DataPointerType(false), "$sv_future_discard")
+      let runner = GlobalFunction(futureRunnerName(irT), stub, false, None, false, false)
+      let post = RuntimeInvoke("future_post", NewStruct(listOf(NamedValue("cb", runner))), DataPointerType(false))
+      ret bundleFull(listOf(discard), arrayOf<Operation>(move, MoveOperation(Dict(), discard, post, true)), None)
 
     ret bundleJoin(closure, hasAttr(l.attributes, "future") ? posted() : bundleOp1(move))
 
   ret match(st)
     (l: LetStatement) => populate(l)
-    (o: Statement) => bundleOp1(OpAbort(Dict(), "generate_lazy_populate on a non-let"))
+    (o: Statement) => bundleOp1(AbortOperation(Dict(), "generate_lazy_populate on a non-let"))
 
-fun _genExprToOpt(x: Expression|None, resolver: Resolver, expected: None|TypeSpec): GBundle
+fun _genExprToOpt(x: Expression|None, resolver: Resolver, expected: None|TypeSpec): OperationBundle
   ret match(x)
     (e: Expression) => genExprTo(e, resolver, expected)
     () => emptyBundle()
 
-fun stubClassName(t: CgType): String
+fun stubClassName(t: CType): String
   ret $"Lazy${irMangle(t)}"
 
-fun futureRunnerName(t: CgType): String
+fun futureRunnerName(t: CType): String
   ret $"future_run${irMangle(t)}"
 
 # The type of the slot a destructure fills (slot_type): what its RHS converges
@@ -476,16 +477,16 @@ fun destructureSlotType(destructure: DestructureStatement): TypeSpec|None
 
 # A leaf let is a move into a stack var named for the let; a destructure moves
 # each target off its `_i` field.
-fun toCDestructureTargets(d: DestructureStatement, root: RParam, resolver: Resolver): GBundle
-  fun leaf(l: LetStatement, from: RParam): GBundle
-    let sv = RpStackVar(specGenerateOpt(l.declaredType, resolver), l.name)
-    ret bundleFull(listOf(sv), arrayOf<Op>(OpMove(Dict(), sv, from, false)), None)
-  fun target(st: Statement, from: RParam): GBundle
+fun toCDestructureTargets(d: DestructureStatement, root: RValue, resolver: Resolver): OperationBundle
+  fun leaf(l: LetStatement, from: RValue): OperationBundle
+    let sv = StackVariable(specGenerateOpt(l.declaredType, resolver), l.name)
+    ret bundleFull(listOf(sv), arrayOf<Operation>(MoveOperation(Dict(), sv, from, false)), None)
+  fun target(st: Statement, from: RValue): OperationBundle
     ret match(st)
       (l: LetStatement) => leaf(l, from)
       (inner: DestructureStatement) => toCDestructureTargets(inner, from, resolver)
       (o: Statement) => emptyBundle()
-  fun targetAt(st: Statement, i: Int): GBundle
-    ret target(st, RpStructField(root, $"_{i}")) |> (b) => withPrefix(b, $"f{i}")
+  fun targetAt(st: Statement, i: Int): OperationBundle
+    ret target(st, StructField(root, $"_{i}")) |> (b) => withPrefix(b, $"f{i}")
   ret fold(d.targets, (acc = emptyBundle(), i = 0),
       (st, t) => (acc = bundleJoin(st.acc, targetAt(t, st.i)), i = st.i + 1)).acc

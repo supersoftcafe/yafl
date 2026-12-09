@@ -186,7 +186,7 @@ class CallableSpec(TypeSpec):
         return self.parameters.check(resolver) + (self.result.check(resolver) if self.result else [])
 
     def generate(self, resolver: g.Resolver) -> cg_t.Type:
-        return cg_t.FuncPointer(nonnull=True)   # a function value always has code
+        return cg_t.FunctionPointer(nonnull=True)   # a function value always has code
 
     def trivially_assignable_from(self, resolver: g.Resolver, right: TypeSpec) -> bool | None:
         if isinstance(right, NamedSpec):

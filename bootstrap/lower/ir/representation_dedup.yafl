@@ -32,7 +32,7 @@ import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 
-fun mergeIdenticalRepresentations(app: CgApp, profile: Bool): CgApp
+fun mergeIdenticalRepresentations(app: Application, profile: Bool): Application
   if profile
     ret app
   let objects = appObjects(app)
@@ -57,26 +57,26 @@ class [final] _Nodes(objects: Dict<String, Int>, functions: Dict<String, Int>, g
     functionsFrom: Int, globalsFrom: Int, count: Int, leafById: Dict<Int, Int>, names: Array<String>,
     parents: Array<String>, discriminators: Array<Int>)
 
-fun _nodes(objects: List<CgObject>, functions: List<CgFunction>, globals: List<CgGlobal>): _Nodes
+fun _nodes(objects: List<Object>, functions: List<Function>, globals: List<Global>): _Nodes
   fun indexed(names: List<String>, first: Int): (index: Dict<String, Int>, next: Int)
     ret fold(names, (index = Dict<String, Int>(), next = first),
         (acc, name) => (index = put(acc.index, name, acc.next), next = acc.next + 1))
 
-  let objectNames = map(objects, (object) => object.objName)
-  let functionNames = map(functions, (function) => function.fnName)
-  let globalNames = map(globals, (variable) => variable.globalName)
+  let objectNames = map(objects, (object) => object.name)
+  let functionNames = map(functions, (function) => function.name)
+  let globalNames = map(globals, (variable) => variable.name)
   let objectIndex = indexed(objectNames, 0)
   let functionIndex = indexed(functionNames, objectIndex.next)
   let globalIndex = indexed(globalNames, functionIndex.next)
   # A leaf's discriminator id → its node.
   let leafById = fold(objects, (leaves = Dict<Int, Int>(), index = 0),
-      (acc, object) => (leaves = object.objDiscriminator != 0 ? put(acc.leaves, object.objDiscriminator, acc.index)
+      (acc, object) => (leaves = object.discriminator != 0 ? put(acc.leaves, object.discriminator, acc.index)
           : acc.leaves, index = acc.index + 1)).leaves
   ret _Nodes(objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next,
       globalIndex.next, leafById, _table(objectNames, functionNames, globalNames),
       _table(map(objects, (object) => $"{_extendsText(object)}]"), map(functions, (function) => ""),
           map(globals, (variable) => "")),
-      _table(map(objects, (object) => object.objDiscriminator), map(functions, (function) => 0),
+      _table(map(objects, (object) => object.discriminator), map(functions, (function) => 0),
           map(globals, (variable) => 0)))
 
 # One value per node: objects', then functions', then globals'.
@@ -111,7 +111,7 @@ fun _lookup(nodes: _Nodes, kind: _Kind, name: String): Int|None
 # learns lives in _State, rebuilt only when it changes.
 
 class [final] _State(variables: Dict<String, Int>, variableCount: Int, labels: Dict<String, Int>, labelCount: Int,
-    references: List<Int>, sets: List<List<RParam>>, setCount: Int, pins: _Pins, stray: Bool)
+    references: List<Int>, sets: List<List<RValue>>, setCount: Int, pins: _Pins, stray: Bool)
 
 # What the whole program's instance tests ask of the partition: the objects
 # they pin, and the sets of objects each must keep apart.
@@ -143,26 +143,26 @@ fun _integer(encoding: _Encoding, value: Int): _Encoding
 fun _boolean(encoding: _Encoding, value: Bool): _Encoding
   ret _text(encoding, value ? "T" : "F")
 
-fun _typed(encoding: _Encoding, type: CgType): _Encoding
+fun _typed(encoding: _Encoding, type: CType): _Encoding
   ret _text(encoding, $"Y{_typeText(type)}")
 
-# A type by eqCgType: fpSync is a refinement, not part of the text.
-fun _typeText(type: CgType): String
-  fun fieldsText(fields: List<CgField>): String
-    ret fold(fields, "", (acc, field) => acc + _literalText(field.fieldName) + _typeText(field.fieldType))
+# A type by eqCgType: sync is a refinement, not part of the text.
+fun _typeText(type: CType): String
+  fun fieldsText(fields: List<StructMember>): String
+    ret fold(fields, "", (acc, field) => acc + _literalText(field.name) + _typeText(field.type))
 
   ret match(type)
-    (integer: CgInt) => $"i{integer.precision};"
-    (float: CgFloat) => $"f{float.precision};"
-    (:CgIntPtr) => "p"
-    (:CgDataPointer) => "d"
-    (:CgFuncPointer) => "F"
-    (struct: CgStruct) => $"s{fieldsText(struct.fields)}]"
-    (struct: CgImmediateStruct) => $"S{fieldsText(struct.fields)}]"
-    (:CgVoid) => "v"
-    (array: CgArray) => $"a{_typeText(array.elemType)}{array.arrLength};"
-    (wrapper: CgTaskWrapper) => $"t{_typeText(wrapper.inner)}"
-    (:CgStr) => "r"
+    (integer: IntType) => $"i{integer.precision};"
+    (float: FloatType) => $"f{float.precision};"
+    (:IntPointerType) => "p"
+    (:DataPointerType) => "d"
+    (:FunctionPointerType) => "F"
+    (struct: StructType) => $"s{fieldsText(struct.fields)}]"
+    (struct: ImmediateStructType) => $"S{fieldsText(struct.fields)}]"
+    (:VoidType) => "v"
+    (array: ArrayType) => $"a{_typeText(array.elementType)}{array.length};"
+    (wrapper: TaskWrapperType) => $"t{_typeText(wrapper.inner)}"
+    (:StringType) => "r"
 
 
 # ── locals and references ────────────────────────────────────────────────────
@@ -230,20 +230,20 @@ fun _pin(encoding: _Encoding, name: String): _Encoding
 
 # ── values ───────────────────────────────────────────────────────────────────
 
-fun _paramOrNone(encoding: _Encoding, nodes: _Nodes, param: RParam|None): _Encoding
+fun _paramOrNone(encoding: _Encoding, nodes: _Nodes, param: RValue|None): _Encoding
   ret match(param)
-    (found: RParam) => _param(encoding, nodes, found)
+    (found: RValue) => _param(encoding, nodes, found)
     () => _text(encoding, "N")
 
-fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
-  fun paramList(start: _Encoding, values: List<RParam>): _Encoding
+fun _param(encoding: _Encoding, nodes: _Nodes, param: RValue): _Encoding
+  fun paramList(start: _Encoding, values: List<RValue>): _Encoding
     ret fold(values, _text(start, "["), (acc, value) => _param(acc, nodes, value)) |> (encoded) => _text(encoded, "]")
 
-  fun namedList(start: _Encoding, values: List<RpNamedValue>): _Encoding
+  fun namedList(start: _Encoding, values: List<NamedValue>): _Encoding
     ret fold(values, _text(start, "["), (acc, named) => _param(_literal(acc, named.name), nodes, named.value))
         |> (encoded) => _text(encoded, "]")
 
-  fun nullTests(start: _Encoding, tests: List<RpNullTest>): _Encoding
+  fun nullTests(start: _Encoding, tests: List<NullPatternTest>): _Encoding
     ret fold(tests, start, (acc, nullTest) => _boolean(_param(acc, nodes, nullTest.word), nullTest.isNull))
         |> (encoded) => _text(encoded, "]")
 
@@ -259,7 +259,7 @@ fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
   # union's other class members, and is otherwise free to merge. A test whose
   # set is open pins its class — the test would answer true for any
   # merged-in type.
-  fun instanceTest(check: RpObjVtableEq): _Encoding
+  fun instanceTest(check: ObjectVtableEquals): _Encoding
     let pinned = match(check.className, check.among)
       (name: String, among: List<String>) =>
           with encoding(state = with encoding.state(pins = with encoding.state.pins(separations = prepend(prepend(name,
@@ -272,7 +272,7 @@ fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
         |> (encoded) => _literalOrNone(encoded, check.externSymbol)
 
   # An external function's name is a C symbol, not a reference (as in trim).
-  fun globalFunction(function: RpGlobalFunction): _Encoding
+  fun globalFunction(function: GlobalFunction): _Encoding
     let named = function.external ? _literal(_text(encoding, "GF;"), function.name)
         : _name(_text(encoding, "GF;"), nodes, _FunctionNode(), function.name)
     ret _paramOrNone(named, nodes, function.object)
@@ -282,74 +282,74 @@ fun _param(encoding: _Encoding, nodes: _Nodes, param: RParam): _Encoding
         |> (encoded) => _boolean(encoded, function.sync)
 
   ret match(param)
-    (array: RpInitArray) => _text(encoding, "IA;")
+    (array: InitArray) => _text(encoding, "IA;")
         |> (encoded) => _typed(encoded, array.memberType)
         |> (encoded) => paramList(encoded, array.values)
-    (struct: RpNewStruct) => namedList(_text(encoding, "NS;"), struct.values)
-    (invoke: RpRuntimeInvoke) => _text(encoding, "RI;")
+    (struct: NewStruct) => namedList(_text(encoding, "NS;"), struct.values)
+    (invoke: RuntimeInvoke) => _text(encoding, "RI;")
         |> (encoded) => _literal(encoded, invoke.function)
         |> (encoded) => _param(encoded, nodes, invoke.parameters)
         |> (encoded) => _typed(encoded, invoke.resultType)
-    (read: RpStructField) => _param(_text(encoding, "SF;"), nodes, read.structVal)
+    (read: StructField) => _param(_text(encoding, "SF;"), nodes, read.structValue)
         |> (encoded) => _literal(encoded, read.field)
-    (string: RpString) => _literal(_text(encoding, "ST;"), string.value)
-    (integer: RpInteger) => _integer(_text(encoding, "IN;"), integer.value)
+    (string: StringConstant) => _literal(_text(encoding, "ST;"), string.value)
+    (integer: IntegerConstant) => _integer(_text(encoding, "IN;"), integer.value)
         |> (encoded) => _integer(encoded, integer.precision)
-    (float: RpFloat) => _literal(_text(encoding, "FL;"), String(float.value))
+    (float: FloatConstant) => _literal(_text(encoding, "FL;"), String(float.value))
         |> (encoded) => _integer(encoded, float.precision)
-    (compare: RpIntEqConst(value = discriminator: RpVtableDiscriminator)) => _param(_text(encoding, "IV;"), nodes,
-        discriminator.value)
-        |> (encoded) => leafId(encoded, compare.constVal)
-    (compare: RpIntEqConst) => _param(_text(encoding, "IE;"), nodes, compare.value)
-        |> (encoded) => _integer(encoded, compare.constVal)
-    (pattern: RpNullPattern) => nullTests(_text(encoding, "NU;["), pattern.tests)
-    (:RpNullPointer) => _text(encoding, "NP;")
-    (reference: RpStaticObjectRef) => _name(_text(encoding, "SO;"), nodes, _GlobalNode(), reference.name)
+    (compare: IntegerEqualsConstant(value = discriminator: VtableDiscriminator)) => _param(_text(encoding, "IV;"),
+        nodes, discriminator.value)
+        |> (encoded) => leafId(encoded, compare.constant)
+    (compare: IntegerEqualsConstant) => _param(_text(encoding, "IE;"), nodes, compare.value)
+        |> (encoded) => _integer(encoded, compare.constant)
+    (pattern: NullPattern) => nullTests(_text(encoding, "NU;["), pattern.tests)
+    (:NullPointer) => _text(encoding, "NP;")
+    (reference: StaticObjectReference) => _name(_text(encoding, "SO;"), nodes, _GlobalNode(), reference.name)
     # A discriminator read outside `== id` blocks every leaf merge.
-    (discriminator: RpVtableDiscriminator) => _param(_text(with encoding(state = with encoding.state(stray = true)),
+    (discriminator: VtableDiscriminator) => _param(_text(with encoding(state = with encoding.state(stray = true)),
         "VD;"), nodes, discriminator.value)
-    (check: RpObjVtableEq) => instanceTest(check)
-    (wrap: RpSyncWrap) => _param(_text(encoding, "SW;"), nodes, wrap.value)
+    (check: ObjectVtableEquals) => instanceTest(check)
+    (wrap: SyncWrap) => _param(_text(encoding, "SW;"), nodes, wrap.value)
         |> (encoded) => _typed(encoded, wrap.wrapperType)
-    (zero: RpZeroOf) => _typed(_text(encoding, "ZO;"), zero.valueType)
-    (offset: RpFieldOffset) => _name(_text(encoding, "FO;"), nodes, _ObjectNode(), offset.objectName)
+    (zero: ZeroOf) => _typed(_text(encoding, "ZO;"), zero.valueType)
+    (offset: FieldOffset) => _name(_text(encoding, "FO;"), nodes, _ObjectNode(), offset.objectName)
         |> (encoded) => _literal(encoded, offset.field)
-    (struct: RpNewStructTyped) => _typed(_text(encoding, "NT;"), struct.structType)
+    (struct: NewStructTyped) => _typed(_text(encoding, "NT;"), struct.structType)
         |> (encoded) => namedList(encoded, struct.values)
-    (tag: RpTagTask) => _param(_text(encoding, "TT;"), nodes, tag.task) |> (encoded) => _typed(encoded, tag.targetType)
-    (function: RpGlobalFunction) => globalFunction(function)
-    (function: RpVirtualFunction) => _literal(_text(encoding, "VF;"), function.name)
+    (tag: TagTask) => _param(_text(encoding, "TT;"), nodes, tag.task) |> (encoded) => _typed(encoded, tag.targetType)
+    (function: GlobalFunction) => globalFunction(function)
+    (function: VirtualFunction) => _literal(_text(encoding, "VF;"), function.name)
         |> (encoded) => _param(encoded, nodes, function.object)
         |> (encoded) => _boolean(encoded, function.fastLookup)
         |> (encoded) => _boolean(encoded, function.sync)
-    (pointer: RpPointerTo) => _param(_text(encoding, "PT;"), nodes, pointer.value)
-    (local: RpStackVar) => _variable(_text(encoding, "V;"), local.name) |> (encoded) => _typed(encoded, local.fieldType)
-    (variable: RpGlobalVar) => _typed(_text(encoding, "GV;"), variable.fieldType)
+    (pointer: PointerTo) => _param(_text(encoding, "PT;"), nodes, pointer.value)
+    (local: StackVariable) => _variable(_text(encoding, "V;"), local.name) |> (encoded) => _typed(encoded, local.type)
+    (variable: GlobalVariable) => _typed(_text(encoding, "GV;"), variable.type)
         |> (encoded) => _name(encoded, nodes, _GlobalNode(), variable.name)
     # `fresh` is a refinement (compare=False in Python), not part of the shape.
-    (read: RpObjectField) => _typed(_text(encoding, "OF;"), read.fieldType)
+    (read: ObjectField) => _typed(_text(encoding, "OF;"), read.type)
         |> (encoded) => _param(encoded, nodes, read.pointer)
         |> (encoded) => _name(encoded, nodes, _ObjectNode(), read.objectName)
         |> (encoded) => _literal(encoded, read.field)
         |> (encoded) => _paramOrNone(encoded, nodes, read.index)
-    (element: RpArrayElement) => _typed(_text(encoding, "AE;"), element.elementType)
+    (element: ArrayElement) => _typed(_text(encoding, "AE;"), element.elementType)
         |> (encoded) => _param(encoded, nodes, element.pointer)
         |> (encoded) => _name(encoded, nodes, _ObjectNode(), element.objectName)
         |> (encoded) => _literal(encoded, element.field)
         |> (encoded) => _literal(encoded, element.lengthField)
         |> (encoded) => _param(encoded, nodes, element.index)
         |> (encoded) => _boolean(encoded, element.checked)
-    (field: RpFunField) => _param(_text(encoding, "FF;"), nodes, field.ffFun)
-        |> (encoded) => _literal(encoded, field.ffPart)
-    (make: RpMakeFun) => _param(_text(encoding, "MF;"), nodes, make.mfCode)
-        |> (encoded) => _param(encoded, nodes, make.mfEnv)
-    (narrow: RpNarrowInt) => _param(_text(encoding, "NI;"), nodes, narrow.niValue)
-        |> (encoded) => _typed(encoded, narrow.niType)
+    (field: FunctionField) => _param(_text(encoding, "FF;"), nodes, field.function)
+        |> (encoded) => _literal(encoded, field.part)
+    (make: MakeFunction) => _param(_text(encoding, "MF;"), nodes, make.code)
+        |> (encoded) => _param(encoded, nodes, make.environment)
+    (narrow: NarrowInteger) => _param(_text(encoding, "NI;"), nodes, narrow.value)
+        |> (encoded) => _typed(encoded, narrow.valueType)
 
 
 # ── ops ──────────────────────────────────────────────────────────────────────
 
-fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
+fun _op(encoding: _Encoding, nodes: _Nodes, op: Operation): _Encoding
   fun label(start: _Encoding, name: String): _Encoding
     let state = start.state
     ret match(get(state.labels, name))
@@ -357,110 +357,109 @@ fun _op(encoding: _Encoding, nodes: _Nodes, op: Op): _Encoding
       () => _Encoding($"{start.text}l{state.labelCount};",
           with state(labels = put(state.labels, name, state.labelCount), labelCount = state.labelCount + 1))
 
-  fun typedOrNone(start: _Encoding, type: CgType|None): _Encoding
+  fun typedOrNone(start: _Encoding, type: CType|None): _Encoding
     ret match(type)
-      (found: CgType) => _typed(start, found)
+      (found: CType) => _typed(start, found)
       () => _text(start, "N")
 
   # saved_vars is a SET in Python, so it may not number a local: it is
   # recorded here and encoded by the function's closeSets, once every local
   # has its number.
-  fun saved(start: _Encoding, variables: Dict<String, RParam>): _Encoding
+  fun saved(start: _Encoding, variables: Dict<String, RValue>): _Encoding
     let state = start.state
     ret _Encoding($"{start.text}S{state.setCount};",
         with state(sets = append(state.sets, sortedStackVars(variables)), setCount = state.setCount + 1))
 
   let code = match(op)
-    (:OpLabel) => "oL;"
-    (:OpMove) => "oM;"
-    (:OpJump) => "oJ;"
-    (:OpJumpIf) => "oI;"
-    (:OpIfTask) => "oT;"
-    (:OpAssertNotTask) => "oA;"
-    (:OpSwitchJump) => "oS;"
-    (:OpNewObject) => "oN;"
-    (:OpCall) => "oC;"
-    (:OpReturnVoid) => "oV;"
-    (:OpAbort) => "oX;"
-    (:OpReturn) => "oR;"
-    (:OpPhi) => "oH;"
-    (:OpProfEnter) => "oE;"
-    (:OpProfLeave) => "oF;"
-    (:OpAwait) => "oW;"
+    (:LabelOperation) => "oL;"
+    (:MoveOperation) => "oM;"
+    (:JumpOperation) => "oJ;"
+    (:JumpIfOperation) => "oI;"
+    (:IfTaskOperation) => "oT;"
+    (:AssertNotTaskOperation) => "oA;"
+    (:SwitchJumpOperation) => "oS;"
+    (:NewObjectOperation) => "oN;"
+    (:CallOperation) => "oC;"
+    (:ReturnVoidOperation) => "oV;"
+    (:AbortOperation) => "oX;"
+    (:ReturnOperation) => "oR;"
+    (:PhiOperation) => "oH;"
+    (:ProfileEnterOperation) => "oE;"
+    (:ProfileLeaveOperation) => "oF;"
+    (:AwaitOperation) => "oW;"
   let opened = saved(_text(encoding, code), op.opSavedVars)
   ret match(op)
-    (target: OpLabel) => label(opened, target.labelName)
-    (move: OpMove) => _param(opened, nodes, move.moveTarget)
-        |> (encoded) => _param(encoded, nodes, move.moveSource)
-        |> (encoded) => _boolean(encoded, move.moveKeep)
-    (jump: OpJump) => label(opened, jump.jumpName)
-    (jump: OpJumpIf) => label(opened, jump.jumpIfLabel)
-        |> (encoded) => _param(encoded, nodes, jump.jumpIfCondition)
-        |> (encoded) => _boolean(encoded, jump.jumpIfInvert)
-    (task: OpIfTask) => _param(opened, nodes, task.taskCondition)
+    (target: LabelOperation) => label(opened, target.name)
+    (move: MoveOperation) => _param(opened, nodes, move.target)
+        |> (encoded) => _param(encoded, nodes, move.source)
+        |> (encoded) => _boolean(encoded, move.keep)
+    (jump: JumpOperation) => label(opened, jump.name)
+    (jump: JumpIfOperation) => label(opened, jump.label)
+        |> (encoded) => _param(encoded, nodes, jump.condition)
+        |> (encoded) => _boolean(encoded, jump.invert)
+    (task: IfTaskOperation) => _param(opened, nodes, task.condition)
         |> (encoded) => _param(encoded, nodes, task.taskSource)
         |> (encoded) => _param(encoded, nodes, task.taskLhs)
         |> (encoded) => _param(encoded, nodes, task.callIdLhs)
         |> (encoded) => _integer(encoded, task.callId)
-        |> (encoded) => label(encoded, task.taskTarget)
-    (assertion: OpAssertNotTask) => _param(opened, nodes, assertion.antCondition)
-    (table: OpSwitchJump) => _param(opened, nodes, table.switchCondition)
-        |> (encoded) => fold(table.switchCases, _text(encoded, "["),
-            (acc, entry) => label(_integer(acc, entry.caseValue), entry.caseLabel))
+        |> (encoded) => label(encoded, task.target)
+    (assertion: AssertNotTaskOperation) => _param(opened, nodes, assertion.condition)
+    (table: SwitchJumpOperation) => _param(opened, nodes, table.condition)
+        |> (encoded) => fold(table.cases, _text(encoded, "["),
+            (acc, entry) => label(_integer(acc, entry.value), entry.label))
         |> (encoded) => _text(encoded, "]")
-    (allocation: OpNewObject) => _name(opened, nodes, _ObjectNode(), allocation.newObjName)
-        |> (encoded) => _param(encoded, nodes, allocation.newObjRegister)
-        |> (encoded) => _paramOrNone(encoded, nodes, allocation.newObjSize)
-        |> (encoded) => _boolean(encoded, allocation.newObjPinned)
-    (call: OpCall) => _param(opened, nodes, call.callFunction)
-        |> (encoded) => _param(encoded, nodes, call.callParameters)
-        |> (encoded) => _paramOrNone(encoded, nodes, call.callRegister)
-        |> (encoded) => _boolean(encoded, call.callMusttail)
-        |> (encoded) => _boolean(encoded, call.callImpure)
-        |> (encoded) => typedOrNone(encoded, call.callResultType)
-    (:OpReturnVoid) => opened
-    (abort: OpAbort) => _literal(opened, abort.abortReason)
-    (returned: OpReturn) => _param(opened, nodes, returned.returnValue)
-    (phi: OpPhi) => _param(opened, nodes, phi.phiTarget)
-        |> (encoded) => fold(phi.phiSources, _text(encoded, "["),
-            (acc, source) => _param(label(acc, source.sourceLabel), nodes, source.sourceValue))
+    (allocation: NewObjectOperation) => _name(opened, nodes, _ObjectNode(), allocation.name)
+        |> (encoded) => _param(encoded, nodes, allocation.register)
+        |> (encoded) => _paramOrNone(encoded, nodes, allocation.size)
+        |> (encoded) => _boolean(encoded, allocation.pinned)
+    (call: CallOperation) => _param(opened, nodes, call.function)
+        |> (encoded) => _param(encoded, nodes, call.parameters)
+        |> (encoded) => _paramOrNone(encoded, nodes, call.register)
+        |> (encoded) => _boolean(encoded, call.musttail)
+        |> (encoded) => _boolean(encoded, call.impure)
+        |> (encoded) => typedOrNone(encoded, call.resultType)
+    (:ReturnVoidOperation) => opened
+    (abort: AbortOperation) => _literal(opened, abort.reason)
+    (returned: ReturnOperation) => _param(opened, nodes, returned.value)
+    (phi: PhiOperation) => _param(opened, nodes, phi.target)
+        |> (encoded) => fold(phi.sources, _text(encoded, "["),
+            (acc, source) => _param(label(acc, source.label), nodes, source.value))
         |> (encoded) => _text(encoded, "]")
-    (enter: OpProfEnter) => _integer(opened, enter.profEnterFnId)
-    (:OpProfLeave) => opened
+    (enter: ProfileEnterOperation) => _integer(opened, enter.functionId)
+    (:ProfileLeaveOperation) => opened
     # Unreachable: an Await exists only inside async_lower, after dedup.
-    (awaited: OpAwait) => _param(opened, nodes, awaited.awaitRegister)
-        |> (encoded) => _param(encoded, nodes, awaited.awaitSource)
+    (awaited: AwaitOperation) => _param(opened, nodes, awaited.register)
+        |> (encoded) => _param(encoded, nodes, awaited.source)
 
 
 # ── nodes ────────────────────────────────────────────────────────────────────
 
-fun _object(encoding: _Encoding, nodes: _Nodes, object: CgObject): _Encoding
-  let pinned = object.objIsForeign ? _pin(encoding, object.objName) : encoding
+fun _object(encoding: _Encoding, nodes: _Nodes, object: Object): _Encoding
+  let pinned = object.isForeign ? _pin(encoding, object.name) : encoding
   ret _text(pinned, "O;")
-      |> (encoded) => _typed(encoded, object.objFields)
-      |> (encoded) => _literalOrNone(encoded, object.objLengthField)
-      |> (encoded) => _literalOrNone(encoded, object.objCapacityField)
-      |> (encoded) => _boolean(encoded, object.objIsForeign)
-      |> (encoded) => _boolean(encoded, object.objIsMutable)
-      |> (encoded) => _boolean(encoded, object.objIsPinnable)
-      |> (encoded) => _boolean(encoded, object.objIsShareable)
-      |> (encoded) => _boolean(encoded, object.objDiscriminator != 0)
-      |> (encoded) => fold(object.objExtends, _text(encoded, "["),
-          (acc, name) => _name(acc, nodes, _ObjectNode(), name))
-      |> (encoded) => fold(object.objFunctions, _text(encoded, "]["),
-          (acc, slot) => _name(_literal(acc, slot.slotVirtualName), nodes, _FunctionNode(), slot.slotGlobalName))
+      |> (encoded) => _typed(encoded, object.fields)
+      |> (encoded) => _literalOrNone(encoded, object.lengthField)
+      |> (encoded) => _literalOrNone(encoded, object.capacityField)
+      |> (encoded) => _boolean(encoded, object.isForeign)
+      |> (encoded) => _boolean(encoded, object.isMutable)
+      |> (encoded) => _boolean(encoded, object.isPinnable)
+      |> (encoded) => _boolean(encoded, object.isShareable)
+      |> (encoded) => _boolean(encoded, object.discriminator != 0)
+      |> (encoded) => fold(object.extends, _text(encoded, "["), (acc, name) => _name(acc, nodes, _ObjectNode(), name))
+      |> (encoded) => fold(object.functions, _text(encoded, "]["),
+          (acc, slot) => _name(_literal(acc, slot.virtualName), nodes, _FunctionNode(), slot.globalName))
       |> (encoded) => _text(encoded, "]")
 
 # One local as its number and text, for the sorted set encodings.
 class [final] _Local(number: Int, text: String)
 
-fun _local(state: _State, name: String, type: CgType): _Local
+fun _local(state: _State, name: String, type: CType): _Local
   let number = get(state.variables, name) ?? -1
   ret _Local(number, $"{_variableText(number, name)}Y{_typeText(type)}")
 
 # The literal text of every parent an object extends, in order.
-fun _extendsText(object: CgObject): String
-  ret fold(object.objExtends, "", (acc, name) => acc + _literalText(name))
+fun _extendsText(object: Object): String
+  ret fold(object.extends, "", (acc, name) => acc + _literalText(name))
 
 # A set of locals: sorted by number, duplicates dropped (a Python set).
 fun _localSet(locals: List<_Local>): String
@@ -473,7 +472,7 @@ fun _localSet(locals: List<_Local>): String
 # Parameters are positional; locals are numbered by first use, then any
 # declared-but-unused in declaration order, then any seen only in a saved set
 # by name; declarations compare as a set.
-fun _function(encoding: _Encoding, nodes: _Nodes, function: CgFunction): _Encoding
+fun _function(encoding: _Encoding, nodes: _Nodes, function: Function): _Encoding
   fun inlineCode(mode: InlineMode): String
     ret match(mode)
       (:InlineAuto) => "Ia"
@@ -481,19 +480,19 @@ fun _function(encoding: _Encoding, nodes: _Nodes, function: CgFunction): _Encodi
       (:InlineAlways) => "IA"
       (:InlineNever) => "IN"
 
-  fun declarations(start: _Encoding, fields: List<CgField>): _Encoding
-    ret fold(fields, start, (acc, field) => _typed(_variable(acc, field.fieldName), field.fieldType))
+  fun declarations(start: _Encoding, fields: List<StructMember>): _Encoding
+    ret fold(fields, start, (acc, field) => _typed(_variable(acc, field.name), field.type))
         |> (encoded) => _text(encoded, "]")
 
-  fun savedNames(saved: List<RParam>): List<String>
+  fun savedNames(saved: List<RValue>): List<String>
     ret fold(saved, List<String>(), (names, value) => match(value)
-      (local: RpStackVar) => prepend(local.name, names)
+      (local: StackVariable) => prepend(local.name, names)
       () => names)
         |> (names) => sortBy(names, (left, right) => left < right)
 
-  fun savedLocals(state: _State, saved: List<RParam>): List<_Local>
+  fun savedLocals(state: _State, saved: List<RValue>): List<_Local>
     ret fold(saved, List<_Local>(), (locals, value) => match(value)
-      (local: RpStackVar) => prepend(_local(state, local.name, local.fieldType), locals)
+      (local: StackVariable) => prepend(_local(state, local.name, local.type), locals)
       () => locals)
 
   # The deferred saved sets, once every local has its number from an ordered
@@ -505,30 +504,30 @@ fun _function(encoding: _Encoding, nodes: _Nodes, function: CgFunction): _Encodi
     let joined = fold(sets, "<", (acc, saved) => acc + _localSet(savedLocals(state, saved)))
     ret _text(numbered, $"{joined}>")
 
-  let stackVars = structFieldsOrEmpty(function.fnStackVars)
-  let closed = declarations(_text(encoding, "Fn;["), structFieldsOrEmpty(function.fnParams))
-      |> (encoded) => _literalOrNone(encoded, function.fnForeignSymbol)
-      |> (encoded) => _typed(encoded, function.fnResult)
-      |> (encoded) => _boolean(encoded, function.fnSync)
-      |> (encoded) => _boolean(encoded, function.fnTail)
-      |> (encoded) => _boolean(encoded, function.fnBypassAsync)
-      |> (encoded) => _text(encoded, inlineCode(function.fnInline))
-      |> (encoded) => _boolean(encoded, function.fnFuture)
-      |> (encoded) => fold(function.fnOps, _text(encoded, "["), (acc, op) => _op(acc, nodes, op))
+  let stackVars = structFieldsOrEmpty(function.stackVariables)
+  let closed = declarations(_text(encoding, "Fn;["), structFieldsOrEmpty(function.parameters))
+      |> (encoded) => _literalOrNone(encoded, function.foreignSymbol)
+      |> (encoded) => _typed(encoded, function.result)
+      |> (encoded) => _boolean(encoded, function.sync)
+      |> (encoded) => _boolean(encoded, function.tail)
+      |> (encoded) => _boolean(encoded, function.bypassAsync)
+      |> (encoded) => _text(encoded, inlineCode(function.inline))
+      |> (encoded) => _boolean(encoded, function.future)
+      |> (encoded) => fold(function.operations, _text(encoded, "["), (acc, op) => _op(acc, nodes, op))
       |> (encoded) => _text(encoded, "]")
-      |> (encoded) => _numberAll(encoded, map(stackVars, (field) => field.fieldName))
+      |> (encoded) => _numberAll(encoded, map(stackVars, (field) => field.name))
       |> (encoded) => closeSets(encoded)
   let state = closed.state
-  ret _text(closed, _localSet(map(stackVars, (field) => _local(state, field.fieldName, field.fieldType))))
+  ret _text(closed, _localSet(map(stackVars, (field) => _local(state, field.name, field.type))))
 
-fun _global(encoding: _Encoding, nodes: _Nodes, variable: CgGlobal): _Encoding
+fun _global(encoding: _Encoding, nodes: _Nodes, variable: Global): _Encoding
   # Interned string literals are left out of the GC root set by name.
-  ret _typed(_text(encoding, "G;"), variable.globalType)
-      |> (encoded) => _boolean(encoded, startsWith(variable.globalName, "$strings::"))
-      |> (encoded) => _paramOrNone(encoded, nodes, variable.globalInit)
-      |> (encoded) => _nameOrNone(encoded, nodes, _ObjectNode(), variable.globalObjectName)
-      |> (encoded) => _nameOrNone(encoded, nodes, _FunctionNode(), variable.globalLazyInitFunction)
-      |> (encoded) => _nameOrNone(encoded, nodes, _GlobalNode(), variable.globalLazyInitFlag)
+  ret _typed(_text(encoding, "G;"), variable.type)
+      |> (encoded) => _boolean(encoded, startsWith(variable.name, "$strings::"))
+      |> (encoded) => _paramOrNone(encoded, nodes, variable.init)
+      |> (encoded) => _nameOrNone(encoded, nodes, _ObjectNode(), variable.objectName)
+      |> (encoded) => _nameOrNone(encoded, nodes, _FunctionNode(), variable.lazyInitFunction)
+      |> (encoded) => _nameOrNone(encoded, nodes, _GlobalNode(), variable.lazyInitFlag)
 
 
 # ══ the graph ═══════════════════════════════════════════════════════════════
@@ -540,7 +539,7 @@ class [final] _Graph(shapes: Array<Int>, references: Array<List<Int>>, pinned: A
 class [final] _Build(interned: Dict<String, Int>, next: Int, shapes: List<Int>, references: List<List<Int>>,
     pins: _Pins, stray: Bool)
 
-fun _graph(nodes: _Nodes, objects: List<CgObject>, functions: List<CgFunction>, globals: List<CgGlobal>): _Graph
+fun _graph(nodes: _Nodes, objects: List<Object>, functions: List<Function>, globals: List<Global>): _Graph
   fun added(build: _Build, encoding: _Encoding): _Build
     let state = encoding.state
     ret match(get(build.interned, encoding.text))
@@ -665,8 +664,8 @@ fun _separate(graph: _Graph, groups: _Groups, count: Int): _Groups|None
 class [final] _Renames(objects: Dict<String, String>, functions: Dict<String, String>, globals: Dict<String, String>,
     ids: Dict<Int, Int>, changed: Bool)
 
-fun _rewrite(app: CgApp, nodes: _Nodes, objects: List<CgObject>, functions: List<CgFunction>, globals: List<CgGlobal>,
-    groups: _Groups): CgApp
+fun _rewrite(app: Application, nodes: _Nodes, objects: List<Object>, functions: List<Function>, globals: List<Global>,
+    groups: _Groups): Application
   fun renamedOrNone(names: Dict<String, String>, name: String|None): String|None
     ret match(name)
       (found: String) => get(names, found) ?? found
@@ -698,42 +697,43 @@ fun _rewrite(app: CgApp, nodes: _Nodes, objects: List<CgObject>, functions: List
     ret app
 
   # Applied bottom-up by replaceParams: each node sees its children renamed.
-  fun renamedParam(param: RParam): RParam
+  fun renamedParam(param: RValue): RValue
     ret match(param)
-      (:RpGlobalFunction(external = *true)) => param
-      (function: RpGlobalFunction) => with function(name = get(renames.functions, function.name) ?? function.name)
-      (variable: RpGlobalVar) => with variable(name = get(renames.globals, variable.name) ?? variable.name)
-      (reference: RpStaticObjectRef) => with reference(name = get(renames.globals, reference.name) ?? reference.name)
-      (check: RpObjVtableEq) => with check(className = renamedOrNone(renames.objects, check.className))
-      (read: RpObjectField) => with read(objectName = get(renames.objects, read.objectName) ?? read.objectName)
-      (element: RpArrayElement) => with element(objectName = get(renames.objects, element.objectName)
+      (:GlobalFunction(external = *true)) => param
+      (function: GlobalFunction) => with function(name = get(renames.functions, function.name) ?? function.name)
+      (variable: GlobalVariable) => with variable(name = get(renames.globals, variable.name) ?? variable.name)
+      (reference: StaticObjectReference) => with reference(name = get(renames.globals, reference.name)
+          ?? reference.name)
+      (check: ObjectVtableEquals) => with check(className = renamedOrNone(renames.objects, check.className))
+      (read: ObjectField) => with read(objectName = get(renames.objects, read.objectName) ?? read.objectName)
+      (element: ArrayElement) => with element(objectName = get(renames.objects, element.objectName)
           ?? element.objectName)
-      (offset: RpFieldOffset) => with offset(objectName = get(renames.objects, offset.objectName) ?? offset.objectName)
-      (compare: RpIntEqConst(value = :RpVtableDiscriminator)) => match(get(renames.ids, compare.constVal))
-        (id: Int) => with compare(constVal = id)
+      (offset: FieldOffset) => with offset(objectName = get(renames.objects, offset.objectName) ?? offset.objectName)
+      (compare: IntegerEqualsConstant(value = :VtableDiscriminator)) => match(get(renames.ids, compare.constant))
+        (id: Int) => with compare(constant = id)
         () => param
       () => param
 
-  fun renamedOp(op: Op): Op
+  fun renamedOp(op: Operation): Operation
     ret match(opReplaceParams(op, renamedParam))
-      (allocation: OpNewObject) => with allocation(newObjName = get(renames.objects, allocation.newObjName)
-          ?? allocation.newObjName)
-      (other: Op) => other
+      (allocation: NewObjectOperation) => with allocation(name = get(renames.objects, allocation.name)
+          ?? allocation.name)
+      (other: Operation) => other
 
-  fun renamedObject(object: CgObject): CgObject
-    ret with object(objExtends = map(object.objExtends, (name) => get(renames.objects, name) ?? name),
-        objFunctions = map(object.objFunctions,
-            (slot) => with slot(slotGlobalName = get(renames.functions, slot.slotGlobalName) ?? slot.slotGlobalName)))
+  fun renamedObject(object: Object): Object
+    ret with object(extends = map(object.extends, (name) => get(renames.objects, name) ?? name),
+        functions = map(object.functions,
+            (slot) => with slot(globalName = get(renames.functions, slot.globalName) ?? slot.globalName)))
 
-  fun renamedGlobal(variable: CgGlobal): CgGlobal
-    let init = match(variable.globalInit)
-      (value: RParam) => replaceParams(value, renamedParam)
+  fun renamedGlobal(variable: Global): Global
+    let init = match(variable.init)
+      (value: RValue) => replaceParams(value, renamedParam)
       () => None
-    ret with variable(globalInit = init, globalObjectName = renamedOrNone(renames.objects, variable.globalObjectName),
-        globalLazyInitFunction = renamedOrNone(renames.functions, variable.globalLazyInitFunction),
-        globalLazyInitFlag = renamedOrNone(renames.globals, variable.globalLazyInitFlag))
+    ret with variable(init = init, objectName = renamedOrNone(renames.objects, variable.objectName),
+        lazyInitFunction = renamedOrNone(renames.functions, variable.lazyInitFunction),
+        lazyInitFlag = renamedOrNone(renames.globals, variable.lazyInitFlag))
 
-  ret appOf(map(filter(functions, (function) => !contains(renames.functions, function.fnName)),
-      (function) => with function(fnOps = map(function.fnOps, renamedOp))),
-      map(filter(objects, (object) => !contains(renames.objects, object.objName)), renamedObject),
-      map(filter(globals, (variable) => !contains(renames.globals, variable.globalName)), renamedGlobal))
+  ret appOf(map(filter(functions, (function) => !contains(renames.functions, function.name)),
+      (function) => with function(operations = map(function.operations, renamedOp))),
+      map(filter(objects, (object) => !contains(renames.objects, object.name)), renamedObject),
+      map(filter(globals, (variable) => !contains(renames.globals, variable.name)), renamedGlobal))

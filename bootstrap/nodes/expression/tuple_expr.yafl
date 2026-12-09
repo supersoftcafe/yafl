@@ -63,32 +63,32 @@ fun typeOfTuple(tp: TupleExpression, resolver: Resolver): TypeSpec|None
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genTuple(tp: TupleExpression, resolver: Resolver): GBundle
+fun genTuple(tp: TupleExpression, resolver: Resolver): OperationBundle
   fun [tail] optLevel(scope: Resolver): Int
     ret match(scope)
       (root: RRoot) => root.rrOptLevel
       (l: RLayer) => optLevel(l.rlParent)
 
   # The count rides the walk: the shuffle's index sequence needs it as data.
-  let entries = fold(tp.expressions, (n = 0, bundles = List<GBundle>()),
+  let entries = fold(tp.expressions, (n = 0, bundles = List<OperationBundle>()),
       (st, en) => genExpr(en.value, resolver)
           |> (b) => withPrefix(b, $"e{st.n}")
           |> (b) => (n = st.n + 1, bundles = append(st.bundles, b)))
   # NewStruct field-name → result mapping is pinned to DECLARED positions, so
   # the tuple value is unaffected by any reordering of evaluation below.
-  let named = fold(entries.bundles, (i = 0, values = List<RpNamedValue>()),
-      (st, b) => (i = st.i + 1, values = append(st.values, RpNamedValue($"_{st.i}", mustResult(b))))).values
+  let named = fold(entries.bundles, (i = 0, values = List<NamedValue>()),
+      (st, b) => (i = st.i + 1, values = append(st.values, NamedValue($"_{st.i}", mustResult(b))))).values
   # At -O0, randomise the order in which children's side-effects fire so that
   # code accidentally relying on left-to-right tuple evaluation surfaces.
   let line = tp.lineRef
   let ordered = optLevel(resolver) == 0 && sizeAtLeast(entries.bundles, 2)
       ? _locationShuffle(entries.bundles, entries.n, $"{line.filename}:{line.line}:{line.offset}")
       : entries.bundles
-  ret bundleJoin(bundleJoinAll(ordered), bundleValue(RpNewStruct(named)))
+  ret bundleJoin(bundleJoinAll(ordered), bundleValue(NewStruct(named)))
 
 # Seeded from the source location by FNV-1a, then a xorshift32 Fisher–Yates —
 # Python's _location_shuffle runs the identical arithmetic.
-fun _locationShuffle(items: List<GBundle>, n: Int, key: String): List<GBundle>
+fun _locationShuffle(items: List<OperationBundle>, n: Int, key: String): List<OperationBundle>
   let seed = _fnv1a(key, 0, 2166136261)
   ret _fisherYates(items, n - 1, seed == 0 ? 1 : seed)
 
@@ -97,7 +97,7 @@ fun [tail] _fnv1a(key: String, at: Int, h: Int): Int
 
 # One Fisher–Yates step per i from n-1 down to 1: advance the xorshift32
 # state, pick j = state % (i + 1), swap positions i and j.
-fun [tail] _fisherYates(xs: List<GBundle>, i: Int, h: Int): List<GBundle>
+fun [tail] _fisherYates(xs: List<OperationBundle>, i: Int, h: Int): List<OperationBundle>
   if i < 1
     ret xs
   let h1 = h ^ h << 13 & mask32
@@ -105,10 +105,10 @@ fun [tail] _fisherYates(xs: List<GBundle>, i: Int, h: Int): List<GBundle>
   let h3 = h2 ^ h2 << 5 & mask32
   ret _fisherYates(_swapped(xs, i, h3 % (i + 1)), i - 1, h3)
 
-fun _swapped(xs: List<GBundle>, i: Int, j: Int): List<GBundle>
+fun _swapped(xs: List<OperationBundle>, i: Int, j: Int): List<OperationBundle>
   if i == j
     ret xs
   let atI = forceNth(xs, i)
   let atJ = forceNth(xs, j)
-  ret fold(xs, (at = 0, out = List<GBundle>()),
+  ret fold(xs, (at = 0, out = List<OperationBundle>()),
       (st, x) => (at = st.at + 1, out = append(st.out, st.at == i ? atJ : st.at == j ? atI : x))).out

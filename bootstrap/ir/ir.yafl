@@ -18,7 +18,7 @@ import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
 # Python's (virtual name, global name) pair in an Object's functions.
-class [final] CgFuncSlot(slotVirtualName: String, slotGlobalName: String)
+class [final] FunctionSlot(virtualName: String, globalName: String)
 
 # What the `[inline]` attribute asks of the inliners. InlineEarly (bare
 # `[inline]`) is a structural hint: the AST inliner takes the function at every
@@ -34,103 +34,103 @@ enum InlineMode
   enum InlineAlways()
   enum InlineNever()
 
-# fnTail: `[tail]`, the queue-dispatch trampoline lowering applies.
-# fnBypassAsync: skip async_lower; the ops are already in their final form.
-# fnSourceFile/fnSourceLine: --profile descriptors ("" and 0 for synthesised
+# tail: `[tail]`, the queue-dispatch trampoline lowering applies.
+# bypassAsync: skip async_lower; the ops are already in their final form.
+# sourceFile/sourceLine: --profile descriptors ("" and 0 for synthesised
 # functions, whose names describe them).
-# fnFuture: `[future]`, the body runs on a worker and a call answers with a
+# future: `[future]`, the body runs on a worker and a call answers with a
 # task (future_functions); never inlined.
 # The defaulted fields come last, so a fresh construction leaves them out, as
 # Python's does.
-class [final] CgFunction(fnName: String, fnParams: CgType, fnResult: CgType, fnStackVars: CgType, fnOps: Array<Op>,
-    fnComment: String, fnForeignSymbol: String|None, fnSync: Bool, fnTail: Bool, fnBypassAsync: Bool,
-    fnInline: InlineMode, fnSourceFile: String = "", fnSourceLine: Int = 0, fnFuture: Bool = false)
+class [final] Function(name: String, parameters: CType, result: CType, stackVariables: CType,
+    operations: Array<Operation>, comment: String, foreignSymbol: String|None, sync: Bool, tail: Bool,
+    bypassAsync: Bool, inline: InlineMode, sourceFile: String = "", sourceLine: Int = 0, future: Bool = false)
 
-# objIsMutable: mutated after construction (state machines, task subtypes,
+# isMutable: mutated after construction (state machines, task subtypes,
 # lazy stubs); the GC keeps it on pages exempt from compaction.
-# objDiscriminator: the globally unique id match dispatch reads from the
+# discriminator: the globally unique id match dispatch reads from the
 # vtable; 0 for an object no dispatch sees.
-# objIsPinnable: [pinnable], immutable except inside a late pin, which
+# isPinnable: [pinnable], immutable except inside a late pin, which
 # publishes into a write-once field. The object still relocates, so its reads
 # must follow forwarding (pinnable_reads).
-# objCapacityField: the Int32 field sizing the storage past the length (a
+# capacityField: the Int32 field sizing the storage past the length (a
 # [capacity] field), or None: the vtable's array_cap_offset.
-# objIsShareable: [shareable], a [pinnable] object whose identity nobody can
+# isShareable: [shareable], a [pinnable] object whose identity nobody can
 # see, so one static may stand for every construction of a literal
 # (literal_discovery).
 # The defaulted fields come last, so a construction of a compiler-emitted
 # class leaves them out.
-class [final] CgObject(objName: String, objExtends: List<String>, objFunctions: List<CgFuncSlot>, objFields: CgType,
-    objLengthField: String|None, objComment: String, objIsForeign: Bool, objIsMutable: Bool, objDiscriminator: Int,
-    objIsPinnable: Bool = false, objCapacityField: String|None = None, objIsShareable: Bool = false)
+class [final] Object(name: String, extends: List<String>, functions: List<FunctionSlot>, fields: CType,
+    lengthField: String|None, comment: String, isForeign: Bool, isMutable: Bool, discriminator: Int,
+    isPinnable: Bool = false, capacityField: String|None = None, isShareable: Bool = false)
 
-# globalInit: how to initialise it; for an object global, an RpNewStruct.
-# globalLazyInitFunction: the function that initialises it, when that is
+# init: how to initialise it; for an object global, a NewStruct.
+# lazyInitFunction: the function that initialises it, when that is
 # more than a value.
-class [final] CgGlobal(globalName: String, globalType: CgType, globalInit: RParam|None, globalObjectName: String|None,
-    globalLazyInitFunction: String|None, globalLazyInitFlag: String|None)
+class [final] Global(name: String, type: CType, init: RValue|None, objectName: String|None,
+    lazyInitFunction: String|None, lazyInitFlag: String|None)
 
 
 # ══ Function ═════════════════════════════════════════════════════════════════
 
 # An extern declaration of the underlying C symbol, in the YAFL calling
 # convention. Python interpolates a missing symbol as "None".
-fun toCExtern(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
-  let result = declare(function.fnResult, cache)
-  let parameters = _declareVars(structFieldsOrEmpty(function.fnParams), ", ", "", result.cache)
-  ret (text = $"extern {result.text} {function.fnForeignSymbol ?? "None"}({parameters.text});\n",
+fun toCExtern(function: Function, cache: TypeCache): (text: String, cache: TypeCache)
+  let result = declare(function.result, cache)
+  let parameters = _declareVars(structFieldsOrEmpty(function.parameters), ", ", "", result.cache)
+  ret (text = $"extern {result.text} {function.foreignSymbol ?? "None"}({parameters.text});\n",
       cache = parameters.cache)
 
-fun toCPrototype(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
+fun toCPrototype(function: Function, cache: TypeCache): (text: String, cache: TypeCache)
   let prototype = _prototype(function, cache)
-  ret (text = $"{_commentLine(function.fnComment)}{prototype.text};\n", cache = prototype.cache)
+  ret (text = $"{_commentLine(function.comment)}{prototype.text};\n", cache = prototype.cache)
 
-fun toCImplement(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
-  let variables = _declareVars(structFieldsOrEmpty(function.fnStackVars), "    ", ";\n", cache)
+fun toCImplement(function: Function, cache: TypeCache): (text: String, cache: TypeCache)
+  let variables = _declareVars(structFieldsOrEmpty(function.stackVariables), "    ", ";\n", cache)
   let prototype = _prototype(function, variables.cache)
-  fun emitted(acc: (text: String, cache: TypeCache), op: Op): (text: String, cache: TypeCache)
+  fun emitted(acc: (text: String, cache: TypeCache), op: Operation): (text: String, cache: TypeCache)
     let opC = opToC(op, acc.cache)
     ret (text = acc.text + opC.text, cache = opC.cache)
 
-  let body = fold(function.fnOps, (text = "", cache = prototype.cache), emitted)
+  let body = fold(function.operations, (text = "", cache = prototype.cache), emitted)
   let declarations = length(variables.text) == 0 ? "" : $"    {variables.text}\n"
-  ret (text = $"{_commentLine(function.fnComment)}{prototype.text}\n\{\n{declarations}{body.text}}\n",
-      cache = body.cache)
+  ret (text = $"{_commentLine(function.comment)}{prototype.text}\n\{\n{declarations}{body.text}}\n", cache = body.cache)
 
 # Each field declared as `type name<end>`, joined by `separator`.
-fun _declareVars(fields: List<CgField>, separator: String, end: String,
+fun _declareVars(fields: List<StructMember>, separator: String, end: String,
     cache: TypeCache): (text: String, cache: TypeCache)
   fun step(acc: (text: String, cache: TypeCache, first: Bool),
-      field: CgField): (text: String, cache: TypeCache, first: Bool)
-    let declared = declare(field.fieldType, acc.cache)
-    let piece = $"{declared.text} {mangleName(field.fieldName)}{end}"
+      field: StructMember): (text: String, cache: TypeCache, first: Bool)
+    let declared = declare(field.type, acc.cache)
+    let piece = $"{declared.text} {mangleName(field.name)}{end}"
     ret (text = acc.first ? piece : acc.text + separator + piece, cache = declared.cache, first = false)
 
   let result = fold(fields, (text = "", cache = cache, first = true), step)
   ret (text = result.text, cache = result.cache)
 
-fun _prototype(function: CgFunction, cache: TypeCache): (text: String, cache: TypeCache)
-  let result = declare(function.fnResult, cache)
-  let parameters = _declareVars(structFieldsOrEmpty(function.fnParams), ", ", "", result.cache)
-  ret (text = $"NOINLINE\n{result.text} {mangleName(function.fnName)}({parameters.text})", cache = parameters.cache)
+fun _prototype(function: Function, cache: TypeCache): (text: String, cache: TypeCache)
+  let result = declare(function.result, cache)
+  let parameters = _declareVars(structFieldsOrEmpty(function.parameters), ", ", "", result.cache)
+  ret (text = $"NOINLINE\n{result.text} {mangleName(function.name)}({parameters.text})", cache = parameters.cache)
 
 fun _commentLine(comment: String): String
   ret length(comment) == 0 ? "" : $"// {comment}\n"
 
-# --profile: ProfEnter first, ProfLeave before every exit (a Return, a
+# --profile: ProfileEnter first, ProfileLeave before every exit (a Return, a
 # ReturnVoid, a musttail Call, whose frame is replaced). Runs after the
 # emission cleanup chain, so no optimisation pass ever sees these ops and the
 # pairing cannot be broken. An Abort is not bracketed: abort() skips the
 # atexit dump, so there is nothing to balance.
-fun instrumentProfile(function: CgFunction, functionId: Int): CgFunction
-  fun instrumented(ops: Array<Op>, op: Op): Array<Op>
+fun instrumentProfile(function: Function, functionId: Int): Function
+  fun instrumented(ops: Array<Operation>, op: Operation): Array<Operation>
     let exits = match(op)
-      (:OpReturn|OpReturnVoid) => true
-      (call: OpCall) => call.callMusttail
+      (:ReturnOperation|ReturnVoidOperation) => true
+      (call: CallOperation) => call.musttail
       () => false
-    ret push(exits ? push(ops, OpProfLeave(Dict())) : ops, op)
+    ret push(exits ? push(ops, ProfileLeaveOperation(Dict())) : ops, op)
 
-  ret with function(fnOps = fold(function.fnOps, arrayOf<Op>(OpProfEnter(Dict(), functionId)), instrumented))
+  ret with function(operations = fold(function.operations,
+      arrayOf<Operation>(ProfileEnterOperation(Dict(), functionId)), instrumented))
 
 # Every Phi replaced by a Move on each predecessor's way into its block: the
 # SSA to imperative step. It runs before any transformation that changes the
@@ -139,67 +139,67 @@ fun instrumentProfile(function: CgFunction, functionId: Int): CgFunction
 #   the Jump.
 #   A fall-through edge (the op before `Label(L)` falls through): the Move
 #   goes just before the Label.
-fun lowerPhis(function: CgFunction): CgFunction
+fun lowerPhis(function: Function): Function
   # The Phis heading each labelled block.
-  fun collected(acc: (current: String, phis: Dict<String, List<OpPhi>>),
-      op: Op): (current: String, phis: Dict<String, List<OpPhi>>)
+  fun collected(acc: (current: String, phis: Dict<String, List<PhiOperation>>),
+      op: Operation): (current: String, phis: Dict<String, List<PhiOperation>>)
     ret match(op)
-      (label: OpLabel) => (current = label.labelName, phis = acc.phis)
-      (phi: OpPhi) => (current = acc.current,
-          phis = put(acc.phis, acc.current, append(get(acc.phis, acc.current) ?? List<OpPhi>(), phi)))
+      (label: LabelOperation) => (current = label.name, phis = acc.phis)
+      (phi: PhiOperation) => (current = acc.current,
+          phis = put(acc.phis, acc.current, append(get(acc.phis, acc.current) ?? List<PhiOperation>(), phi)))
       () => acc
 
-  let phisAt = fold(function.fnOps, (current = "", phis = Dict<String, List<OpPhi>>()), collected).phis
+  let phisAt = fold(function.operations, (current = "", phis = Dict<String, List<PhiOperation>>()), collected).phis
   if isEmpty(phisAt)
     ret function
 
   # The Moves into `label`'s block from the block `from`.
-  fun moves(ops: Array<Op>, label: String, from: String): Array<Op>
-    fun sourceFrom(phi: OpPhi): RParam
-      ret match(firstWhere(phi.phiSources, (source) => source.sourceLabel == from))
-        (source: OpPhiSource) => source.sourceValue
+  fun moves(ops: Array<Operation>, label: String, from: String): Array<Operation>
+    fun sourceFrom(phi: PhiOperation): RValue
+      ret match(firstWhere(phi.sources, (source) => source.label == from))
+        (source: PhiSource) => source.value
         # Unreachable: Python raises AssertionError, a missing source.
-        () => RpNullPointer()
+        () => NullPointer()
 
     ret fold(get(phisAt, label) ?? List(), ops,
-        (moved, phi) => push(moved, OpMove(Dict(), phi.phiTarget, sourceFrom(phi), false)))
+        (moved, phi) => push(moved, MoveOperation(Dict(), phi.target, sourceFrom(phi), false)))
 
-  fun lowered(acc: _Lowered, op: Op): _Lowered
+  fun lowered(acc: _Lowered, op: Operation): _Lowered
     ret match(op)
       # Already lowered into Moves on the predecessor edges.
-      (:OpPhi) => acc
-      (jump: OpJump) => with acc(ops = push(moves(acc.ops, jump.jumpName, acc.current), op), fallsIn = false)
-      (label: OpLabel) => _Lowered(push(acc.fallsIn ? moves(acc.ops, label.labelName, acc.current) : acc.ops, op),
-          label.labelName, true)
+      (:PhiOperation) => acc
+      (jump: JumpOperation) => with acc(ops = push(moves(acc.ops, jump.name, acc.current), op), fallsIn = false)
+      (label: LabelOperation) => _Lowered(push(acc.fallsIn ? moves(acc.ops, label.name, acc.current) : acc.ops, op),
+          label.name, true)
       () => with acc(ops = push(acc.ops, op), fallsIn = fallsThrough(op))
 
-  ret with function(fnOps = fold(function.fnOps, _Lowered(Array<Op>(), "", false), lowered).ops)
+  ret with function(operations = fold(function.operations, _Lowered(Array<Operation>(), "", false), lowered).ops)
 
 # lowerPhis's walk: the ops emitted so far, the label open, and whether the
 # last emitted op falls through into the next.
-class [final] _Lowered(ops: Array<Op>, current: String, fallsIn: Bool)
+class [final] _Lowered(ops: Array<Operation>, current: String, fallsIn: Bool)
 
-fun functionReplaceParams(function: CgFunction, replacer: (:RParam): RParam): CgFunction
-  ret with function(fnOps = map(function.fnOps, (op) => opReplaceParams(op, replacer)))
+fun functionReplaceParams(function: Function, replacer: (:RValue): RValue): Function
+  ret with function(operations = map(function.operations, (op) => opReplaceParams(op, replacer)))
 
 # The ops control can reach from the first, and no others.
-fun stripUnusedOperations(function: CgFunction): CgFunction
-  let ops = function.fnOps
+fun stripUnusedOperations(function: Function): Function
+  let ops = function.operations
 
   fun labelled(labels: Dict<String, Int>, index: Int): Dict<String, Int>
     ret match(ops[index])
-      (label: OpLabel) => put(labels, label.labelName, index)
+      (label: LabelOperation) => put(labels, label.name, index)
       () => labels
 
   let count = size(ops)
   let labels = fold(range(0, count), Dict<String, Int>(), labelled)
   let seen = _reachable(ops, labels, listOf(0), setOf(0))
-  let stripped = with function(fnOps = fold(range(0, count), Array<Op>(),
+  let stripped = with function(operations = fold(range(0, count), Array<Operation>(),
       (kept, index) => contains(seen, index) ? push(kept, ops[index]) : kept))
   ret _withoutStalePhiSources(stripped)
 
 # The indices reachable from the worklist's.
-fun [tail] _reachable(ops: Array<Op>, labels: Dict<String, Int>, worklist: List<Int>, seen: Set<Int>): Set<Int>
+fun [tail] _reachable(ops: Array<Operation>, labels: Dict<String, Int>, worklist: List<Int>, seen: Set<Int>): Set<Int>
   if isEmpty(worklist)
     ret seen
   let index = head(worklist) ?? 0
@@ -212,119 +212,119 @@ fun [tail] _reachable(ops: Array<Op>, labels: Dict<String, Int>, worklist: List<
 # Each Phi source whose block no longer reaches the Phi's block is dropped:
 # stripping unreachable ops deletes edges, and a Phi must name exactly its
 # block's predecessors (ssa_validate).
-fun _withoutStalePhiSources(function: CgFunction): CgFunction
-  if !any(function.fnOps, (op) => op is OpPhi)
+fun _withoutStalePhiSources(function: Function): Function
+  if !any(function.operations, (op) => op is PhiOperation)
     ret function
   let predecessors = blockPredecessors(function)
 
-  fun pruned(acc: (current: String, ops: Array<Op>), op: Op): (current: String, ops: Array<Op>)
+  fun pruned(acc: (current: String, ops: Array<Operation>), op: Operation): (current: String, ops: Array<Operation>)
     ret match(op)
-      (label: OpLabel) => (current = label.labelName, ops = push(acc.ops, op))
-      (phi: OpPhi) => (get(predecessors, acc.current) ?? Set<String>())
+      (label: LabelOperation) => (current = label.name, ops = push(acc.ops, op))
+      (phi: PhiOperation) => (get(predecessors, acc.current) ?? Set<String>())
           |> (live) => (current = acc.current,
-              ops = push(acc.ops,
-                  with phi(phiSources = filter(phi.phiSources, (source) => contains(live, source.sourceLabel)))))
+              ops = push(acc.ops, with phi(sources = filter(phi.sources, (source) => contains(live, source.label)))))
       () => (current = acc.current, ops = push(acc.ops, op))
 
-  ret with function(fnOps = fold(function.fnOps, (current = "", ops = Array<Op>()), pruned).ops)
+  ret with function(operations = fold(function.operations, (current = "", ops = Array<Operation>()), pruned).ops)
 
 # For each labelled block, the labels of the blocks ("" for the implicit entry
 # block) that reach it by a branch or by falling through.
-fun blockPredecessors(function: CgFunction): Dict<String, Set<String>>
+fun blockPredecessors(function: Function): Dict<String, Set<String>>
   fun added(preds: Dict<String, Set<String>>, target: String, from: String): Dict<String, Set<String>>
     ret put(preds, target, add(get(preds, target) ?? Set<String>(), from))
 
-  fun step(acc: (current: String, previous: Op|None, preds: Dict<String, Set<String>>),
-      op: Op): (current: String, previous: Op|None, preds: Dict<String, Set<String>>)
+  fun step(acc: (current: String, previous: Operation|None, preds: Dict<String, Set<String>>),
+      op: Operation): (current: String, previous: Operation|None, preds: Dict<String, Set<String>>)
     let entered = match(op, acc.previous)
-      (label: OpLabel, previous: Op) if fallsThrough(previous) => added(acc.preds, label.labelName, acc.current)
+      (label: LabelOperation, previous: Operation) if fallsThrough(previous) => added(acc.preds, label.name,
+          acc.current)
       () => acc.preds
     let current = match(op)
-      (label: OpLabel) => label.labelName
+      (label: LabelOperation) => label.name
       () => acc.current
     let labelled = match(op)
-      (label: OpLabel) => put(entered, label.labelName, get(entered, label.labelName) ?? Set<String>())
+      (label: LabelOperation) => put(entered, label.name, get(entered, label.name) ?? Set<String>())
       () => entered
     ret (current = current, previous = op,
         preds = fold(branchTargets(op), labelled, (preds, target) => added(preds, target, current)))
 
-  let none: Op|None = None
-  ret fold(function.fnOps, (current = "", previous = none, preds = Dict<String, Set<String>>()), step).preds
+  let none: Operation|None = None
+  ret fold(function.operations, (current = "", previous = none, preds = Dict<String, Set<String>>()), step).preds
 
 
 # ══ Object ═══════════════════════════════════════════════════════════════════
 
 # The element type of the trailing array field, if the object has one.
-fun arrayType(object: CgObject): CgType|None
-  ret match(object.objFields |> structFieldsOrEmpty |> takeLastOne |> head)
-    (:CgField(fieldType = elements: CgArray)) => elements.elemType
+fun arrayType(object: Object): CType|None
+  ret match(object.fields |> structFieldsOrEmpty |> takeLastOne |> head)
+    (:StructMember(type = elements: ArrayType)) => elements.elementType
     () => None
 
-fun commentLine(object: CgObject): String
-  ret _commentLine(object.objComment)
+fun commentLine(object: Object): String
+  ret _commentLine(object.comment)
 
 # Window 0 of the pointer map (slots 0..63). maskof_w rather than maskof, so
 # an object whose fields pass slot 63 folds those fields to 0 here and
 # carries them in the window array instead: never a shift-overflow error.
-fun getPointerMask(object: CgObject): String
-  ret toPointerMaskWindow(_maskFields(object), $"{mangleName(object.objName)}_t", 0)
+fun getPointerMask(object: Object): String
+  ret toPointerMaskWindow(_maskFields(object), $"{mangleName(object.name)}_t", 0)
 
 # 64-slot windows covering every field, counted from the object base (the +1
 # is the leading vtable word). wordsUpperBound only ever overshoots, and an
 # extra window is an all-zero mask the GC skips.
-fun getPointerMaskWindowCount(object: CgObject): Int
+fun getPointerMaskWindowCount(object: Object): Int
   ret (1 + wordsUpperBound(_maskFields(object)) + 63) / 64
 
-fun getPointerMaskWindow(object: CgObject, window: Int): String
-  ret toPointerMaskWindow(_maskFields(object), $"{mangleName(object.objName)}_t", window)
+fun getPointerMaskWindow(object: Object, window: Int): String
+  ret toPointerMaskWindow(_maskFields(object), $"{mangleName(object.name)}_t", window)
 
-fun getArrayPointerMask(object: CgObject, cache: TypeCache): (text: String, cache: TypeCache)
+fun getArrayPointerMask(object: Object, cache: TypeCache): (text: String, cache: TypeCache)
   ret match(arrayType(object))
-    (elementType: CgType) => declare(elementType, cache)
+    (elementType: CType) => declare(elementType, cache)
         |> (declared) => (text = toPointerMask(elementType, declared.text), cache = declared.cache)
     () => (text = "0", cache = cache)
 
-fun getObjectSize(object: CgObject): String
-  let typeName = $"{mangleName(object.objName)}_t"
-  ret match(arrayType(object), object.objFields |> structFieldsOrEmpty |> takeLastOne |> head)
-    (:CgType, last: CgField) => $"offsetof({typeName}, {mangleName(last.fieldName)})"
+fun getObjectSize(object: Object): String
+  let typeName = $"{mangleName(object.name)}_t"
+  ret match(arrayType(object), object.fields |> structFieldsOrEmpty |> takeLastOne |> head)
+    (:CType, last: StructMember) => $"offsetof({typeName}, {mangleName(last.name)})"
     () => $"sizeof({typeName})"
 
-fun getArrayElSize(object: CgObject, cache: TypeCache): (text: String, cache: TypeCache)
+fun getArrayElSize(object: Object, cache: TypeCache): (text: String, cache: TypeCache)
   ret match(arrayType(object))
-    (elementType: CgType) => declare(elementType, cache)
+    (elementType: CType) => declare(elementType, cache)
         |> (declared) => (text = $"sizeof({declared.text})", cache = declared.cache)
     () => (text = "0", cache = cache)
 
-fun getArrayLengthOffset(object: CgObject): String
-  ret _offsetOf(object, object.objLengthField)
+fun getArrayLengthOffset(object: Object): String
+  ret _offsetOf(object, object.lengthField)
 
-fun getArrayCapacityOffset(object: CgObject): String
-  ret _offsetOf(object, object.objCapacityField)
+fun getArrayCapacityOffset(object: Object): String
+  ret _offsetOf(object, object.capacityField)
 
-fun _offsetOf(object: CgObject, field: String|None): String
+fun _offsetOf(object: Object, field: String|None): String
   ret match(field)
-    (name: String) => $"offsetof({mangleName(object.objName)}_t, {mangleName(name)})"
+    (name: String) => $"offsetof({mangleName(object.name)}_t, {mangleName(name)})"
     () => "0"
 
 # The fields the per-object mask covers: not the leading "type" vtable field
 # (the GC reads it through the vtable header), nor the trailing array field
 # (its mask is computed separately).
-fun _maskFields(object: CgObject): CgType
-  let fields = dropOne(structFieldsOrEmpty(object.objFields))
-  ret CgStruct(arrayType(object) is None ? fields : dropLastOne(fields))
+fun _maskFields(object: Object): CType
+  let fields = dropOne(structFieldsOrEmpty(object.fields))
+  ret StructType(arrayType(object) is None ? fields : dropLastOne(fields))
 
 
 # ══ Global ═══════════════════════════════════════════════════════════════════
 
-fun toCName(global: CgGlobal): String
-  ret mangleName(global.globalName)
+fun toCName(global: Global): String
+  ret mangleName(global.name)
 
-fun toCPrototype(global: CgGlobal, cache: TypeCache): (text: String, cache: TypeCache)
+fun toCPrototype(global: Global, cache: TypeCache): (text: String, cache: TypeCache)
   let prototype = _prototype(global, cache, "extern ")
   ret (text = $"{prototype.text};\n", cache = prototype.cache)
 
-fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: TypeCache)
+fun toCImplement(global: Global, cache: TypeCache): (text: String, cache: TypeCache)
   # The static's data, its vtable slot first, then a pointer to it. The slot
   # holds the VALUE of `obj_<name>` (the vtable pointer), as a heap instance's
   # does, with VTABLE_TAG_BIT set (yafl.h object_new): an untagged header word
@@ -333,7 +333,7 @@ fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: Type
   # Reading another static const's value in an initialiser is the clang
   # extension the vtables' implements_array uses: vtables are emitted before
   # globals, in extends order.
-  fun objectData(objectName: String, values: List<RpNamedValue>): (text: String, cache: TypeCache)
+  fun objectData(objectName: String, values: List<NamedValue>): (text: String, cache: TypeCache)
     let dataName = $"{toCName(global)}_data"
     let typeName = _endsInArray(values) ? dataName : mangleName(objectName)
     let body = fold(values,
@@ -343,11 +343,11 @@ fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: Type
     ret (text = $"{typeName}_t {dataName} = \{\n{body.text}};\nobject_t* {toCName(global)} = (object_t*)&{dataName};\n",
         cache = body.cache)
 
-  ret match(global.globalInit, global.globalObjectName)
-    (init: RpNewStruct, objectName: String) => objectData(objectName, init.values)
+  ret match(global.init, global.objectName)
+    (init: NewStruct, objectName: String) => objectData(objectName, init.values)
     # Unreachable: Python raises ValueError, "init must be NewStruct".
-    (:RParam, :String) => (text = "", cache = cache)
-    (init: RParam, :None) => _prototype(global, cache, "")
+    (:RValue, :String) => (text = "", cache = cache)
+    (init: RValue, :None) => _prototype(global, cache, "")
         |> (prototype) => toC(init, prototype.cache)
         |> (initC) => (text = $"{prototype.text} = {initC.text};", cache = initC.cache)
     # No initialiser: the data unit still defines it (the header only
@@ -364,19 +364,19 @@ fun toCImplement(global: CgGlobal, cache: TypeCache): (text: String, cache: Type
 # by `&<name>_data`, and the alias global reads it the same way). An array
 # instance has its own data type: the object's fields, with the trailing
 # storage sized to the elements it holds, declared once, with the prototype.
-fun _prototype(global: CgGlobal, cache: TypeCache, storage: String): (text: String, cache: TypeCache)
-  fun field(acc: (text: String, cache: TypeCache), named: RpNamedValue): (text: String, cache: TypeCache)
-    fun elementCount(array: RpInitArray): Int
+fun _prototype(global: Global, cache: TypeCache, storage: String): (text: String, cache: TypeCache)
+  fun field(acc: (text: String, cache: TypeCache), named: NamedValue): (text: String, cache: TypeCache)
+    fun elementCount(array: InitArray): Int
       ret fold(array.values, 0, (count, value) => count + 1)
     ret match(named.value)
-      (array: RpInitArray) => declare(array.memberType, acc.cache)
+      (array: InitArray) => declare(array.memberType, acc.cache)
           |> (member) =>
               (text = $"{acc.text}    struct \{ {member.text} a[{elementCount(array)}]; } {mangleName(named.name)};\n",
                   cache = member.cache)
-      (value: RParam) => declare(getType(value), acc.cache)
+      (value: RValue) => declare(getType(value), acc.cache)
           |> (declared) => (text = $"{acc.text}    {declared.text} {mangleName(named.name)};\n", cache = declared.cache)
 
-  fun arrayInstance(values: List<RpNamedValue>): (text: String, cache: TypeCache)
+  fun arrayInstance(values: List<NamedValue>): (text: String, cache: TypeCache)
     let name = toCName(global)
     let declarations = $"{storage}{name}_data_t {name}_data;\n{storage}object_t* {name}"
     # The data type is declared once, with the extern prototype.
@@ -386,18 +386,18 @@ fun _prototype(global: CgGlobal, cache: TypeCache, storage: String): (text: Stri
     ret (text = $"typedef struct \{\n    object_t* type;\n{fields.text}} ALIGNED {name}_data_t;\n{declarations}",
         cache = fields.cache)
 
-  ret match(global.globalObjectName, global.globalInit)
-    (:String, init: RpNewStruct) if _endsInArray(init.values) => arrayInstance(init.values)
-    (objectName: String, :RpNewStruct) =>
+  ret match(global.objectName, global.init)
+    (:String, init: NewStruct) if _endsInArray(init.values) => arrayInstance(init.values)
+    (objectName: String, :NewStruct) =>
         (text = $"{storage}{mangleName(objectName)}_t {toCName(global)}_data;\n{storage}object_t* {toCName(global)}",
             cache = cache)
     # Unreachable: Python raises ValueError, "init must be NewStruct".
-    (:String, :RParam) => (text = "", cache = cache)
-    () => declare(global.globalType, cache)
+    (:String, :RValue) => (text = "", cache = cache)
+    () => declare(global.type, cache)
         |> (declared) => (text = $"{storage}{declared.text} {toCName(global)}", cache = declared.cache)
 
 # Does an object global's last field hold an array's elements?
-fun _endsInArray(values: List<RpNamedValue>): Bool
+fun _endsInArray(values: List<NamedValue>): Bool
   ret match(head(takeLastOne(values)))
-    (last: RpNamedValue) => last.value is RpInitArray
+    (last: NamedValue) => last.value is InitArray
     () => false

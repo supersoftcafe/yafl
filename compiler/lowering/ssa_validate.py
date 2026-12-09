@@ -3,7 +3,7 @@
 The compiler maintains three invariants from AST lowering through to C
 emission:
 
-  1. **Single definition per StackVar.** Every locally-named value is
+  1. **Single definition per StackVariable.** Every locally-named value is
      defined exactly once. Function parameters count as their own
      definitions. Phi targets count once. Move/Call/NewObject
      writes count once each.
@@ -34,8 +34,8 @@ from __future__ import annotations
 
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Move, NewObject, Phi, Label, JumpIf
-from codegen.param import StackVar, NullPointer, Integer, Float, ZeroOf
+from codegen.ops import Operation, Move, NewObject, Phi, Label, JumpIf
+from codegen.param import StackVariable, NullPointer, Integer, Float, ZeroOf
 
 
 class SSAValidationError(AssertionError):
@@ -48,13 +48,13 @@ def __is_scratch_slot(name: str) -> bool:
     return name.startswith("$sv_") or name.startswith("$wrap$") or name.startswith("$sm_wrap$") or name.startswith("$musttail$ret$") or name == "$state" or name == "$completed_task"
 
 
-def __is_zero_init(op: Op) -> bool:
+def __is_zero_init(op: Operation) -> bool:
     """A `Move(target, <type-appropriate zero>)` is a GC-safety / state-machine
     pre-initialisation inserted before the variable's real definition. It is
     logically a declaration ("let x: T = zero"), not a redefinition, so it
     does not count towards the single-definition rule. The zero values come
     from `param._zero_for(...)`: `NullPointer()` for DataPointer, `Integer(0,N)`
-    for Int/IntPtr, and `Float(0.0,N)` for Float."""
+    for Int/IntPointer, and `Float(0.0,N)` for Float."""
     if not isinstance(op, Move):
         return False
     src = op.source

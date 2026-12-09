@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 # Async lowering: convert each function that has may-suspend calls into two C
-# functions. A call through a function value proven sync (FuncPointer.sync,
+# functions. A call through a function value proven sync (FunctionPointer.sync,
 # lowering/sync_inference.py) is a plain call and no suspension point.
 #   1. Hot path  – original name, runs fully inline if all calls are sync.
 #      After each may-suspend call, emits an UNLIKELY(IS_TASK) check; if true,
@@ -29,15 +29,15 @@ from lowering.task_abi import (
     RUNTIME_TASK_SUBTYPES,
 )
 from codegen.gen import Application
-from codegen.ops import Op, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi, Await
+from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi, Await
 from codegen.ir import Function, Object
 from codegen.typedecl import (
-    FuncPointer, Void, Struct, ImmediateStruct, DataPointer, Int, Type, Array,
+    FunctionPointer, Void, Struct, ImmediateStruct, DataPointer, Int, Type, Array,
     TaskWrapper, first_pointer_field, is_task_check,
 )
 from codegen.param import (
-    ObjectField, StackVar, LParam, GlobalVar, NewStruct, GlobalFunction, Integer,
-    RParam, StructField, NullPointer, RuntimeInvoke, TagTask, IntEqConst, ZeroOf,
+    ObjectField, StackVariable, LValue, GlobalVariable, NewStruct, GlobalFunction, Integer,
+    RValue, StructField, NullPointer, RuntimeInvoke, TagTask, IntegerEqualsConstant, ZeroOf,
 )
 
 
@@ -48,26 +48,26 @@ from codegen.param import (
 @dataclass
 class BasicBlock:
     name: str          # label name placed right after the block's terminal call
-    ops: list[Op]      # all ops including the terminal call, then Label(name)
-    live: dict[StackVar, LParam]  # vars that must be saved before the terminal call
-    result: LParam | None         # register that receives the call result
+    ops: list[Operation]      # all ops including the terminal call, then Label(name)
+    live: dict[StackVariable, LValue]  # vars that must be saved before the terminal call
+    result: LValue | None         # register that receives the call result
 
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Standard params in the state-machine function
 # ─────────────────────────────────────────────────────────────────────────────
 
-__state_param_var     = StackVar(DataPointer(), "$state")
-__completed_param_var = StackVar(DataPointer(), "$completed_task")
+__state_param_var     = StackVariable(DataPointer(), "$state")
+__completed_param_var = StackVariable(DataPointer(), "$completed_task")
 
 # Hot-path scratch variables. Reused across every call site within one
 # function because the hot path only has a single shared $asynccommon block,
 # so a single set of locals is enough.
-__sv_state      = StackVar(DataPointer(), "$sv_state")
-__sv_task       = StackVar(DataPointer(), "$sv_task")
-__sv_discard    = StackVar(DataPointer(), "$sv_discard")
-__sv_call_id    = StackVar(Int(32),       "$sv_call_id")    # call-site index for asynccommon
-__sv_async_task = StackVar(DataPointer(), "$sv_async_task") # TASK_UNTAG'd task ptr for asynccommon
+__sv_state      = StackVariable(DataPointer(), "$sv_state")
+__sv_task       = StackVariable(DataPointer(), "$sv_task")
+__sv_discard    = StackVariable(DataPointer(), "$sv_discard")
+__sv_call_id    = StackVariable(Int(32),       "$sv_call_id")    # call-site index for asynccommon
+__sv_async_task = StackVariable(DataPointer(), "$sv_async_task") # TASK_UNTAG'd task ptr for asynccommon
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -85,16 +85,16 @@ __sv_async_task = StackVar(DataPointer(), "$sv_async_task") # TASK_UNTAG'd task 
 
 
 def __convert_returns_for_state_machine(
-        ops: Iterable[Op],
-        my_task_field: RParam,
+        ops: Iterable[Operation],
+        my_task_field: RValue,
         fn_result: Type,
-        task_subtype_name: str | None) -> list[Op]:
+        task_subtype_name: str | None) -> list[Operation]:
     """Convert each Return / ReturnVoid in `ops` to `task_complete` + ReturnVoid.
 
     For non-void Returns: also store the value into the task's result field.
     Non-Return ops pass through unchanged.
     """
-    out: list[Op] = []
+    out: list[Operation] = []
     for op in ops:
         if isinstance(op, Return):
             if task_subtype_name is not None and not isinstance(fn_result, Void):
@@ -118,8 +118,8 @@ def __convert_returns_for_state_machine(
 
 
 def __convert_returns_for_hot_path(
-        ops: Iterable[Op],
-        fn_result: Type) -> list[Op]:
+        ops: Iterable[Operation],
+        fn_result: Type) -> list[Operation]:
     """Bring each Return's value into the function's task-carrying return
     shape (`wrap_value`), and each musttail Call's result_type into line
     with it so the emitted C cast `((wrapped_t(*)(…))callee)(…)` agrees with
@@ -130,7 +130,7 @@ def __convert_returns_for_hot_path(
     wrapped_result = wrap_return_type(fn_result)
     if wrapped_result == fn_result:
         return list(ops)
-    out: list[Op] = []
+    out: list[Operation] = []
     for op in ops:
         if isinstance(op, Return):
             out.append(Return(wrap_value(op.value, wrapped_result)))
@@ -150,7 +150,7 @@ def __convert_returns_for_hot_path(
 # parameterising the helpers keeps the two emission sites in lockstep.
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _emit_task_alloc(sv_task: StackVar, task_subtype_name: str | None) -> tuple[Op, ...]:
+def _emit_task_alloc(sv_task: StackVariable, task_subtype_name: str | None) -> tuple[Operation, ...]:
     """Allocate the task object that this function will fulfil.
 
     Three paths, all leaving sv_task pointing at a fully task_init'd task:
@@ -174,8 +174,8 @@ def _emit_task_alloc(sv_task: StackVar, task_subtype_name: str | None) -> tuple[
     )
 
 
-def _emit_suspend_to_async(idx_field: LParam, idx: int, untagged_task: RParam,
-                            fn_name: str) -> tuple[Op, ...]:
+def _emit_suspend_to_async(idx_field: LValue, idx: int, untagged_task: RValue,
+                            fn_name: str) -> tuple[Operation, ...]:
     """SM cold-block tail: write idx, register fn$async on the in-flight task, return.
 
     `untagged_task` must already be a clean task_t pointer (no PTR_TAG_TASK bit
@@ -229,7 +229,7 @@ def __discover_tail_calls(fn: Function) -> Function:
     if len(ops) < 2:
         return fn
 
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     i = 0
     n = len(ops)
     while i < n:
@@ -242,7 +242,7 @@ def __discover_tail_calls(fn: Function) -> Function:
                 and not op.musttail
                 and op.register is not None
                 and isinstance(nxt, Return)
-                and isinstance(nxt.value, StackVar)
+                and isinstance(nxt.value, StackVariable)
                 and nxt.value.name == op.register.name
                 and op.register.get_type() == fn.result):
             result_type = op.register.get_type()
@@ -286,7 +286,7 @@ def __calculate_saved_vars(fn: Function) -> Function:
             cur = op.name
         block_label[i] = cur
 
-    def reads_writes(op: Op) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def reads_writes(op: Operation) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         # A Phi reads nothing *unconditionally* — each source is consumed only
         # on the edge from its labelled predecessor (added per-edge in
         # `edge_in`). Treating Phi sources as plain reads would make a loop
@@ -294,7 +294,7 @@ def __calculate_saved_vars(fn: Function) -> Function:
         # back-edge too, forcing it to be saved across a suspension where it no
         # longer exists. The Phi writes its target.
         if isinstance(op, Phi):
-            w = frozenset({op.target}) if isinstance(op.target, StackVar) else frozenset()
+            w = frozenset({op.target}) if isinstance(op.target, StackVariable) else frozenset()
             return frozenset(), w
         return op.get_live_vars()
 
@@ -302,7 +302,7 @@ def __calculate_saved_vars(fn: Function) -> Function:
     # passes (only saved_vars does) — computed once, not per generation.
     rw_cache = [reads_writes(op) for op in ops0]
 
-    def do_a_pass(ops: tuple[Op, ...]) -> tuple[Op, ...]:
+    def do_a_pass(ops: tuple[Operation, ...]) -> tuple[Operation, ...]:
         # Liveness is a BACKWARD analysis, so the sweep runs backward and reads
         # successors out of the generation being built (`cur`). A forward sweep
         # read them from the PREVIOUS generation, which moves information
@@ -313,11 +313,11 @@ def __calculate_saved_vars(fn: Function) -> Function:
         # same least fixed point, reached in a couple of passes.
         cur = list(ops)
 
-        def saved_set_at(index: int) -> frozenset[StackVar]:
+        def saved_set_at(index: int) -> frozenset[StackVariable]:
             return rw_cache[index][0] | cur[index].saved_vars
 
-        def phi_sources_into(target_index: int, pred: str | None) -> frozenset[StackVar]:
-            srcs: frozenset[StackVar] = frozenset()
+        def phi_sources_into(target_index: int, pred: str | None) -> frozenset[StackVariable]:
+            srcs: frozenset[StackVariable] = frozenset()
             j = target_index + 1
             while j < n and isinstance(cur[j], Phi):
                 for lbl, v in cur[j].sources:
@@ -326,10 +326,10 @@ def __calculate_saved_vars(fn: Function) -> Function:
                 j += 1
             return srcs
 
-        def edge_in(from_index: int, target_index: int) -> frozenset[StackVar]:
+        def edge_in(from_index: int, target_index: int) -> frozenset[StackVariable]:
             return saved_set_at(target_index) | phi_sources_into(target_index, block_label[from_index])
 
-        def calc(index: int) -> Op:
+        def calc(index: int) -> Operation:
             op = cur[index]
             # A Jump's successor is its label WHEREVER the op sits — testing
             # last-op first severed the back edge of a loop whose back-edge
@@ -351,9 +351,9 @@ def __calculate_saved_vars(fn: Function) -> Function:
             cur[index] = calc(index)
         return tuple(cur)
 
-    def iterate(ops: tuple[Op, ...]) -> tuple[Op, ...]:
+    def iterate(ops: tuple[Operation, ...]) -> tuple[Operation, ...]:
         # A LOOP, not recursion: the recursive form pinned every generation
-        # of the full op tuple (fresh Op + frozenset per instruction, per
+        # of the full op tuple (fresh Operation + frozenset per instruction, per
         # pass) on the Python stack until convergence — O(ops x passes) live
         # memory, an 11GB+ MemoryError on -O3's inlined functions. The loop
         # frees each generation as the next lands; results are identical.
@@ -370,7 +370,7 @@ def __calculate_saved_vars(fn: Function) -> Function:
 # Basic-block splitting (unchanged logic, same output shape)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def __vars_to_state_fields(vars: Iterable[StackVar], state_name: str) -> dict[StackVar, LParam]:
+def __vars_to_state_fields(vars: Iterable[StackVariable], state_name: str) -> dict[StackVariable, LValue]:
     return {var: ObjectField(var.get_type(), __state_param_var, state_name, var.name, None)
             for var in vars}
 
@@ -417,19 +417,19 @@ def __frame_field_types(basic_blocks: list[BasicBlock]) -> dict[str, Type]:
         # it — becomes hash-seed dependent, making codegen non-reproducible.
         for var in sorted(bb.live, key=lambda v: v.name):
             fields[var.name] = var.get_type()
-        if bb.result is not None and isinstance(bb.result, StackVar):
+        if bb.result is not None and isinstance(bb.result, StackVariable):
             fields[bb.result.name] = bb.result.get_type()
     return fields
 
 
-def __op_writes(op: Op) -> frozenset[StackVar]:
+def __op_writes(op: Operation) -> frozenset[StackVariable]:
     # Mirror __calculate_saved_vars' Phi handling: a Phi defines its target only.
     if isinstance(op, Phi):
-        return frozenset({op.target}) if isinstance(op.target, StackVar) else frozenset()
+        return frozenset({op.target}) if isinstance(op.target, StackVariable) else frozenset()
     return op.get_live_vars()[1]
 
 
-def __op_reads(op: Op) -> frozenset[StackVar]:
+def __op_reads(op: Operation) -> frozenset[StackVariable]:
     # Mirror __calculate_saved_vars' Phi handling: a Phi reads nothing
     # unconditionally (each source is consumed only on its predecessor edge).
     if isinstance(op, Phi):
@@ -437,7 +437,7 @@ def __op_reads(op: Op) -> frozenset[StackVar]:
     return op.get_live_vars()[0]
 
 
-def __build_interference(op_sequences: list[tuple[Op, ...]],
+def __build_interference(op_sequences: list[tuple[Operation, ...]],
                          frame_names: frozenset[str]) -> dict[str, set[str]]:
     """Two frame locals interfere if they are ever simultaneously live, computed
     over EVERY given op sequence (both the state-machine view and the hot-path
@@ -508,7 +508,7 @@ def __colour(names: list[str], graph: dict[str, set[str]]) -> dict[str, int]:
 
 def __compute_frame_layout(sm_basic_blocks: list[BasicBlock],
                            hot_basic_blocks: list[BasicBlock],
-                           liveness_ops: tuple[Op, ...]) -> FrameLayout:
+                           liveness_ops: tuple[Operation, ...]) -> FrameLayout:
     field_types = __frame_field_types(sm_basic_blocks)
     frame_names = frozenset(field_types)
 
@@ -582,20 +582,20 @@ def __ptr_leaves(typ: Type) -> list[tuple[str, ...]] | None:
     return out if out else None
 
 
-def __array_elem(state_param: RParam, state_name: str, index: int) -> ObjectField:
+def __array_elem(state_param: RValue, state_name: str, index: int) -> ObjectField:
     return ObjectField(DataPointer(), state_param, state_name, "array",
                        Integer(index, 32))
 
 
-def __store_var(var: StackVar, state_param: RParam, state_name: str,
-                layout: FrameLayout) -> list[Op]:
+def __store_var(var: StackVariable, state_param: RValue, state_name: str,
+                layout: FrameLayout) -> list[Operation]:
     """local → state; a decomposed struct stores one leaf per array element."""
     if var.name in layout.decomposed:
         base = layout.decomposed[var.name]
         paths = __ptr_leaves(var.get_type())
-        ops: list[Op] = []
+        ops: list[Operation] = []
         for i, path in enumerate(paths):
-            src: RParam = var
+            src: RValue = var
             for f in path:
                 src = StructField(src, f)
             ops.append(Move(__array_elem(state_param, state_name, base + i), src))
@@ -604,14 +604,14 @@ def __store_var(var: StackVar, state_param: RParam, state_name: str,
                                state_name, layout), var)]
 
 
-def __load_var(var: StackVar, state_param: RParam, state_name: str,
-               layout: FrameLayout) -> list[Op]:
+def __load_var(var: StackVariable, state_param: RValue, state_name: str,
+               layout: FrameLayout) -> list[Operation]:
     """state → local; a decomposed struct is rebuilt from its array elements."""
     if var.name in layout.decomposed:
         base = layout.decomposed[var.name]
         typ = var.get_type()
 
-        def build(t: Struct, idx: list[int]) -> RParam:
+        def build(t: Struct, idx: list[int]) -> RValue:
             values = []
             for fname, ftype in t.fields:
                 if isinstance(ftype, Struct):
@@ -627,7 +627,7 @@ def __load_var(var: StackVar, state_param: RParam, state_name: str,
                                     state_name, layout))]
 
 
-def __state_field(name: str, typ: Type, state_param: RParam,
+def __state_field(name: str, typ: Type, state_param: RValue,
                   state_name: str, layout: FrameLayout) -> ObjectField:
     """Reference to a frame local: a slot in the trailing pointer array when the
     local is strictly `object_t*`, its shared inline slot when it is a coalesced
@@ -640,7 +640,7 @@ def __state_field(name: str, typ: Type, state_param: RParam,
     return ObjectField(typ, state_param, state_name, name, None)
 
 
-def __expand_sync_call(op: Call, wrap_name: str) -> tuple[list[Op], list[tuple[str, Type]]]:
+def __expand_sync_call(op: Call, wrap_name: str) -> tuple[list[Operation], list[tuple[str, Type]]]:
     """A call proven sync is a plain call: no block split, no IfTask. It
     keeps the uniform task-carrying return ABI — its callee may also be
     reached from a may-suspend site — so a primitive result is received in
@@ -655,8 +655,8 @@ def __expand_sync_call(op: Call, wrap_name: str) -> tuple[list[Op], list[tuple[s
     wrapped = wrap_return_type(result_type)
     if op.register is not None and wrapped is result_type:
         return [op, AssertNotTask(is_task_param(op.register, wrapped))], []
-    received = StackVar(wrapped, wrap_name)
-    ops: list[Op] = [dataclasses.replace(op, register=received),
+    received = StackVariable(wrapped, wrap_name)
+    ops: list[Operation] = [dataclasses.replace(op, register=received),
                      AssertNotTask(is_task_param(received, wrapped))]
     if op.register is not None:
         ops.append(Move(op.register, unwrap_value(received, result_type)))
@@ -667,11 +667,11 @@ def __expand_sync_calls(fn: Function) -> Function:
     """Expand every non-tail sync Call (`__expand_sync_call`). Runs after
     tail discovery, so a sync call in tail position stays a musttail that
     passes its callee's result straight through."""
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     new_vars: list[tuple[str, Type]] = []
     for index, op in enumerate(fn.ops):
         if isinstance(op, Call) and not op.musttail and op.is_sync:
-            wrap_name = f"$syncwrap${op.register.name}" if isinstance(op.register, StackVar) \
+            wrap_name = f"$syncwrap${op.register.name}" if isinstance(op.register, StackVariable) \
                 else f"$syncwrap${index}"
             ops, added = __expand_sync_call(op, wrap_name)
             new_ops.extend(ops)
@@ -693,16 +693,16 @@ def __expand_sync_calls(fn: Function) -> Function:
 # path hands the pending value to the caller as it stands.
 # ─────────────────────────────────────────────────────────────────────────────
 
-def __await_task(op: Await) -> RParam:
+def __await_task(op: Await) -> RValue:
     """The task an Await's pending value holds, untagged, or NULL."""
     return pending_task_of(op.source, op.source.get_type())
 
 
-def __task_running(op: Await) -> RParam:
+def __task_running(op: Await) -> RValue:
     return RuntimeInvoke("TASK_RUNNING", NewStruct((("task", __await_task(op)),)), Int(32))
 
 
-def __await_value(op: Await, label: str) -> list[Op]:
+def __await_value(op: Await, label: str) -> list[Operation]:
     """An Await that did not park: the value from the completed task when
     there was one, else as the call returned it."""
     result_type = op.register.get_type()
@@ -725,7 +725,7 @@ def __return_unparked(fn: Function) -> Function:
     if any((isinstance(op, Call) and op.may_suspend) or (isinstance(op, Await) and not op.returned)
            for op in fn.ops):
         return fn
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     skipping = False
     for op in fn.ops:
         if skipping:
@@ -754,7 +754,7 @@ def __unroll_musttail_for_state_machine(fn: Function) -> Function:
     call is sync, when it is expanded in place (`__expand_sync_call`) and
     never splits a block.
     """
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     new_vars: list[tuple[str, Type]] = []
     counter = 0
     for op in fn.ops:
@@ -764,7 +764,7 @@ def __unroll_musttail_for_state_machine(fn: Function) -> Function:
                 new_ops.append(dataclasses.replace(op, musttail=False))
                 new_ops.append(ReturnVoid())
             else:
-                tmp = StackVar(op.result_type, f"$musttail$ret${counter}")
+                tmp = StackVariable(op.result_type, f"$musttail$ret${counter}")
                 call = dataclasses.replace(op, musttail=False, register=tmp)
                 if call.is_sync:
                     # Not a block boundary, so no block result declares
@@ -787,7 +787,7 @@ def __create_basic_blocks(fn: Function, state_name: str) -> list[BasicBlock]:
                                      lambda op: (isinstance(op, Call) and op.may_suspend)
                                                  or isinstance(op, Await))
 
-    def make_block(index: int, ops: list[Op]) -> BasicBlock:
+    def make_block(index: int, ops: list[Operation]) -> BasicBlock:
         name = f"cont${index}"
         last_op = ops[-1]
         result = last_op.register if isinstance(last_op, (Call, Await)) else None
@@ -807,8 +807,8 @@ def __create_basic_blocks(fn: Function, state_name: str) -> list[BasicBlock]:
 __task_subtype_name = task_subtype_name
 
 
-def __extract_from_task(completed_task: RParam, callee_result_type: Type,
-                        task_subtype_name: str | None) -> RParam:
+def __extract_from_task(completed_task: RValue, callee_result_type: Type,
+                        task_subtype_name: str | None) -> RValue:
     """Read the result from a completed task object."""
     if is_unit(callee_result_type):
         return ZeroOf(callee_result_type)
@@ -817,7 +817,7 @@ def __extract_from_task(completed_task: RParam, callee_result_type: Type,
     return ObjectField(callee_result_type, completed_task, task_subtype_name, "result", None)
 
 
-def __zero_val(t: Type) -> RParam:
+def __zero_val(t: Type) -> RValue:
     """Explicit zero/null initialiser for a field (never rely on object_create zero-fill)."""
     if isinstance(t, DataPointer):
         return NullPointer()
@@ -892,13 +892,13 @@ def __create_hot_path_func(fn: Function, state_name: str,
     # bb.live is a frozenset; iterate by SSA name (unique → total order) so the
     # collection order — and the generated C built from it — is deterministic.
     seen_state_var_names: set[str] = set()
-    all_state_vars: list[StackVar] = []
+    all_state_vars: list[StackVariable] = []
     for bb in basic_blocks[:-1]:
         for var in sorted(bb.live, key=lambda v: v.name):
             if var.name not in seen_state_var_names:
                 all_state_vars.append(var)
                 seen_state_var_names.add(var.name)
-        if bb.result is not None and isinstance(bb.result, StackVar):
+        if bb.result is not None and isinstance(bb.result, StackVariable):
             rv = bb.result
             if rv.name not in seen_state_var_names:
                 all_state_vars.append(rv)
@@ -910,7 +910,7 @@ def __create_hot_path_func(fn: Function, state_name: str,
     # the common save block always writes a valid GC-traceable value.
     # Parameters are always initialised by the caller and must NOT be touched.
     param_names = {name for name, _ in fn.params.fields}
-    hot_ops: list[Op] = [
+    hot_ops: list[Operation] = [
         Move(var, __zero_val(var.get_type()))
         for var in all_state_vars
         if var.name not in param_names
@@ -954,7 +954,7 @@ def __create_hot_path_func(fn: Function, state_name: str,
             # Non-void async call with discarded result: still need the task check
             # so the C cast uses the correct wrapped return type (avoids sret ABI mismatch).
             discarded_wrapped = wrap_return_type(discarded_type)
-            sv_discard_wrap = StackVar(discarded_wrapped, f"$wrap${i}")
+            sv_discard_wrap = StackVariable(discarded_wrapped, f"$wrap${i}")
             wrap_fields.append((f"$wrap${i}", discarded_wrapped))
             hot_ops.extend(__convert_returns_for_hot_path(bb.ops[:-1], fn.result))
             hot_ops.append(dataclasses.replace(call_op, register=sv_discard_wrap))
@@ -976,7 +976,7 @@ def __create_hot_path_func(fn: Function, state_name: str,
         if needs_temp:
             # Pure-primitive callee: receive result in a temp wrapped-type var,
             # then unwrap on the sync path.
-            sv_wrapped = StackVar(wrapped_type, f"$wrap${i}")
+            sv_wrapped = StackVariable(wrapped_type, f"$wrap${i}")
             wrap_fields.append((f"$wrap${i}", wrapped_type))
             hot_ops.extend(__convert_returns_for_hot_path(bb.ops[:-1], fn.result))
             hot_ops.append(dataclasses.replace(call_op, register=sv_wrapped))
@@ -1013,7 +1013,7 @@ def __create_hot_path_func(fn: Function, state_name: str,
     #             that contract; better to crash than corrupt state).
     #   * async → allocate state, save live vars, create task, register
     #             continuation callback, return tagged task pointer.
-    common_ops: list[Op] = [Label("$asynccommon")]
+    common_ops: list[Operation] = [Label("$asynccommon")]
 
     if fn.sync:
         common_ops.append(Abort(reason="sync function reached $asynccommon"))
@@ -1148,9 +1148,9 @@ def __create_stub_launch_func(fn: Function, state_name: str,
     caller receives a task that is already complete, and task_on_complete
     fires immediately on registration."""
     wrapped_result = wrap_return_type(fn.result)
-    ops: list[Op] = [NewObject(state_name, __sv_state, Integer(layout.n_array, 32))]
+    ops: list[Operation] = [NewObject(state_name, __sv_state, Integer(layout.n_array, 32))]
     for name, typ in fn.params.fields:
-        ops.extend(__store_var(StackVar(typ, name), __sv_state, state_name, layout))
+        ops.extend(__store_var(StackVariable(typ, name), __sv_state, state_name, layout))
     ops.append(Move(
         ObjectField(DataPointer(), __sv_state, state_name, "my_task", None),
         NullPointer()))
@@ -1174,7 +1174,7 @@ def __create_stub_launch_func(fn: Function, state_name: str,
     # clang neither hits an undeclared identifier (when the write is present)
     # nor warns on an unused local (the base task_t / `task_obj` paths omit it).
     sv_fields = [("$sv_state", DataPointer()), ("$sv_task", DataPointer())]
-    if any(isinstance(op, Move) and isinstance(op.target, StackVar)
+    if any(isinstance(op, Move) and isinstance(op.target, StackVariable)
            and op.target.name == __sv_discard.name for op in ops):
         sv_fields.append(("$sv_discard", DataPointer()))
     return dataclasses.replace(
@@ -1217,7 +1217,7 @@ def __create_state_machine_func(fn: Function, state_name: str,
     non_terminal = basic_blocks[:-1]   # blocks that end with a non-tail call
     n = len(non_terminal)
 
-    def field_for(var: StackVar) -> LParam:
+    def field_for(var: StackVariable) -> LValue:
         return __state_field(var.name, var.get_type(), __state_param_var,
                              state_name, layout)
 
@@ -1238,8 +1238,8 @@ def __create_state_machine_func(fn: Function, state_name: str,
     idx_field = ObjectField(Int(32), __state_param_var, state_name, "idx", None)
     my_task_field = ObjectField(DataPointer(), __state_param_var, state_name, "my_task", None)
 
-    sm_ops: list[Op] = []
-    cold_ops: list[Op] = []
+    sm_ops: list[Operation] = []
+    cold_ops: list[Operation] = []
     sm_wrap_fields: list[tuple[str, Type]] = []
 
     # ── Dispatch: switch on idx (1-based); every valid resume has a case
@@ -1255,7 +1255,7 @@ def __create_state_machine_func(fn: Function, state_name: str,
     if with_entry_case:
         sm_ops.append(Label("$sm$body"))
 
-    # ── Body: bb[0]..bb[N-1] ops, with StackVar → state field substitution.
+    # ── Body: bb[0]..bb[N-1] ops, with StackVariable → state field substitution.
     #    bb[0] (the pre-first-suspend entry block) is included even though the
     #    dispatch never falls into it (the switch's default aborts): a [tail]
     #    loop whose body suspends has its loop head in bb[0], and the back-edge
@@ -1315,13 +1315,13 @@ def __create_state_machine_func(fn: Function, state_name: str,
             # Non-void call whose result was stripped by dead-store elimination.
             # Still need to check for async and use the correct C cast (sret ABI).
             check_type = wrap_return_type(discarded_type)
-            sv_check = StackVar(check_type, f"$sm_wrap${i}")
+            sv_check = StackVariable(check_type, f"$sm_wrap${i}")
             sm_wrap_fields.append((sv_check.name, check_type))
             sm_ops.append(dataclasses.replace(call_subst, register=sv_check))
             unwrap_op = None
         elif needs_temp:
             check_type = wrapped_type
-            sv_check = StackVar(wrapped_type, f"$sm_wrap${i}")
+            sv_check = StackVariable(wrapped_type, f"$sm_wrap${i}")
             sm_wrap_fields.append((sv_check.name, wrapped_type))
             sm_ops.append(dataclasses.replace(call_subst, register=sv_check))
             unwrap_op = Move(call_subst.register, unwrap_value(sv_check, result_type))
@@ -1365,13 +1365,13 @@ def __create_state_machine_func(fn: Function, state_name: str,
     #    (i+1) handles completion of non_terminal[i]'s call: reload the site's
     #    live set (field → local), extract that call's result from the
     #    completed task into its local register, then jump to $resume$i.
-    dispatch_ops: list[Op] = []
+    dispatch_ops: list[Operation] = []
     for i in range(n):
         bb = non_terminal[i]
         dispatch_ops.append(Label(f"$case${i + 1}"))
         for var in sorted(bb.live, key=lambda v: v.name):
             dispatch_ops.extend(__load_var(var, __state_param_var, state_name, layout))
-        if bb.result is not None and isinstance(bb.result, StackVar):
+        if bb.result is not None and isinstance(bb.result, StackVariable):
             callee_task_name = __task_subtype_name(bb.result.get_type())
             extract = __extract_from_task(__completed_param_var, bb.result.get_type(),
                                            callee_task_name)
@@ -1387,7 +1387,7 @@ def __create_state_machine_func(fn: Function, state_name: str,
         entry_defined: set[str] = set()
         for name, typ in fn.params.fields:
             entry_defined.add(name)
-            dispatch_ops.extend(__load_var(StackVar(typ, name),
+            dispatch_ops.extend(__load_var(StackVariable(typ, name),
                                            __state_param_var, state_name, layout))
         for bb in non_terminal:
             for var in sorted(bb.live, key=lambda v: v.name):
@@ -1412,7 +1412,7 @@ def __create_state_machine_func(fn: Function, state_name: str,
             declared.add(name)
             extra_locals.append((name, typ))
     for bb in basic_blocks:
-        if isinstance(bb.result, StackVar) and bb.result.name not in declared:
+        if isinstance(bb.result, StackVariable) and bb.result.name not in declared:
             declared.add(bb.result.name)
             extra_locals.append((bb.result.name, bb.result.get_type()))
     param_locals = Struct(tuple(extra_locals))
@@ -1428,7 +1428,7 @@ def __create_state_machine_func(fn: Function, state_name: str,
     )
 
 
-def _prune_unreachable_phi_sources(ops: tuple[Op, ...]) -> tuple[Op, ...]:
+def _prune_unreachable_phi_sources(ops: tuple[Operation, ...]) -> tuple[Operation, ...]:
     """Block splitting across the hot path / state-machine boundary leaves
     Phi nodes whose source labels refer to predecessors now living in a
     different function. Drop those sources here so each remaining Phi has
@@ -1446,7 +1446,7 @@ def _prune_unreachable_phi_sources(ops: tuple[Op, ...]) -> tuple[Op, ...]:
             for target in op.branch_targets():
                 block_predecessors.setdefault(target, set()).add(current_block)
 
-    out: list[Op] = []
+    out: list[Operation] = []
     current_block = None
     for op in ops:
         if isinstance(op, Label):
@@ -1638,13 +1638,13 @@ def __zero_init_unwritten_saves(fn: Function) -> Function:
         if e is None or not isinstance(op, Move):
             continue
         tgt, src = op.target, op.source
-        if (isinstance(tgt, ObjectField) and isinstance(tgt.pointer, StackVar)
-                and tgt.pointer.name == "$state" and isinstance(src, StackVar)
+        if (isinstance(tgt, ObjectField) and isinstance(tgt.pointer, StackVariable)
+                and tgt.pointer.name == "$state" and isinstance(src, StackVariable)
                 and src.name not in e):
             offenders[src.name] = src.get_type()
     if not offenders:
         return fn
-    inits = tuple(Move(StackVar(t, name), __zero_val(t))
+    inits = tuple(Move(StackVariable(t, name), __zero_val(t))
                   for name, t in sorted(offenders.items()))
     return dataclasses.replace(fn, ops=inits + tuple(fn.ops))
 

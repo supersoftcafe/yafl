@@ -13,10 +13,10 @@ from __future__ import annotations
 
 import hashlib
 
-from codegen.param import RParam, StructField, RuntimeInvoke, NewStruct, NullPointer, SyncWrap, ZeroOf
+from codegen.param import RValue, StructField, RuntimeInvoke, NewStruct, NullPointer, SyncWrap, ZeroOf
 from codegen.ir import Object
 from codegen.typedecl import (
-    Type, DataPointer, FuncPointer, Int, Str, Struct, TaskWrapper, Void,
+    Type, DataPointer, FunctionPointer, Int, Str, Struct, TaskWrapper, Void,
     ImmediateStruct, first_pointer_field,
 )
 
@@ -28,7 +28,7 @@ TASK_FIELDS: tuple[tuple[str, Type], ...] = (
     ("type",       DataPointer()),   # object_t.vtable
     ("state",      Int(32)),         # _Atomic(int32_t)
     ("thread_id",  Int(32)),         # originating worker thread index
-    ("callback",   FuncPointer()),   # fun_t
+    ("callback",   FunctionPointer()),   # fun_t
     ("next",       DataPointer()),   # _Atomic(task_t*) — intrusive queue link
 )
 
@@ -43,7 +43,7 @@ def wrap_return_type(t: Type) -> Type:
     signal. A pointer-shaped type carries the tag in-band; the empty value
     has nothing to carry, so its return is the task pointer alone (NULL
     when complete); anything else is wrapped in `TaskWrapper {value, task*}`."""
-    if isinstance(t, (Void, DataPointer, FuncPointer, Str)):
+    if isinstance(t, (Void, DataPointer, FunctionPointer, Str)):
         return t
     if is_unit(t):
         return DataPointer()
@@ -52,7 +52,7 @@ def wrap_return_type(t: Type) -> Type:
     return TaskWrapper(t)
 
 
-def wrap_value(value: RParam, wrapped: Type) -> RParam:
+def wrap_value(value: RValue, wrapped: Type) -> RValue:
     """A completed result `value` in its task-carrying return shape
     `wrapped` (= wrap_return_type of the value's type). A value already in
     that shape — e.g. a hand-built async-pending TagTask — passes through."""
@@ -65,7 +65,7 @@ def wrap_value(value: RParam, wrapped: Type) -> RParam:
     return value
 
 
-def unwrap_value(received: RParam, value_type: Type) -> RParam:
+def unwrap_value(received: RValue, value_type: Type) -> RValue:
     """The value of a completed result received in its task-carrying return
     shape (wrap_return_type(value_type))."""
     wrapped = wrap_return_type(value_type)
@@ -100,7 +100,7 @@ def task_subtype_name(result_type: Type) -> str | None:
     # pre-declared task_obj_t (yafl.h).
     if isinstance(result_type, DataPointer):
         return "task_obj"
-    if isinstance(result_type, FuncPointer):
+    if isinstance(result_type, FunctionPointer):
         return "task$FuncPointer"
     # A String value, or a union sharing its representation: yafllib's
     # pre-declared task_str_t — the runtime's IO jobs resolve one too.
@@ -129,7 +129,7 @@ def _type_sig(t: Type) -> str:
         return "ptr"
     if isinstance(t, Int):
         return f"i{t.precision}"
-    if isinstance(t, FuncPointer):
+    if isinstance(t, FunctionPointer):
         return "fun"
     if isinstance(t, Str):
         return "str"
@@ -183,12 +183,12 @@ def make_task_subtype_object(subtype_name: str, result_type: Type) -> Object:
     )
 
 
-def is_task_param(result_var: RParam, wrapped_type: Type) -> RParam:
+def is_task_param(result_var: RValue, wrapped_type: Type) -> RValue:
     """Truthy (Int(32)) when `result_var` carries a task signal.
     `wrapped_type` is the *already-wrapped* return type."""
     if isinstance(wrapped_type, DataPointer):
         return RuntimeInvoke("PTR_IS_TASK", NewStruct((("p", result_var),)), Int(32))
-    if isinstance(wrapped_type, FuncPointer):
+    if isinstance(wrapped_type, FunctionPointer):
         return RuntimeInvoke("PTR_IS_TASK",
                       NewStruct((("p", StructField(result_var, "o")),)), Int(32))
     if isinstance(wrapped_type, Str):
@@ -205,7 +205,7 @@ def is_task_param(result_var: RParam, wrapped_type: Type) -> RParam:
     raise ValueError(f"Cannot emit IS_TASK check for type {wrapped_type}")
 
 
-def pending_task_of(result_var: RParam, wrapped_type: Type) -> RParam:
+def pending_task_of(result_var: RValue, wrapped_type: Type) -> RValue:
     """The task a task-carrying result holds, untagged, or NULL when it holds
     a value — what a deferred await tests and parks on."""
     if isinstance(wrapped_type, TaskWrapper):
@@ -215,12 +215,12 @@ def pending_task_of(result_var: RParam, wrapped_type: Type) -> RParam:
                          DataPointer())
 
 
-def task_ptr_from(result_var: RParam, wrapped_type: Type) -> RParam:
+def task_ptr_from(result_var: RValue, wrapped_type: Type) -> RValue:
     """Return the pointer-to-task (suitable for TASK_UNTAG) from a
     task-carrying result."""
     if isinstance(wrapped_type, DataPointer):
         return result_var
-    if isinstance(wrapped_type, FuncPointer):
+    if isinstance(wrapped_type, FunctionPointer):
         return StructField(result_var, "o")
     if isinstance(wrapped_type, Str):
         return StructField(result_var, "head")

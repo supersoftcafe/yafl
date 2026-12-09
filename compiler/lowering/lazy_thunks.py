@@ -18,7 +18,7 @@ Stub layout (`lazy_thunk_t` prefix + type-specialised value):
 
     type    : DataPointer    -- vtable
     flag    : DataPointer    -- the gate: free / held / held + waiters / complete
-    closure : FuncPointer    -- init fun_t; cleared after value is stored
+    closure : FunctionPointer    -- init fun_t; cleared after value is stored
     value   : <T>            -- the lazy value
 
 The runtime owns the gate (yafllib lazy.c): two foreign functions,
@@ -43,13 +43,13 @@ import hashlib
 
 from codegen.gen import Application
 from codegen.ir import Function, Object
-from codegen.ops import Op, Move, Return, Call, JumpIf, Label
+from codegen.ops import Operation, Move, Return, Call, JumpIf, Label
 from codegen.param import (
-    StackVar, ObjectField, GlobalFunction, NullPointer,
-    NewStruct, RuntimeInvoke, ZeroOf, PointerTo, RParam,
+    StackVariable, ObjectField, GlobalFunction, NullPointer,
+    NewStruct, RuntimeInvoke, ZeroOf, PointerTo, RValue,
 )
 from codegen.typedecl import (
-    DataPointer, Float, Int, Struct, Type, FuncPointer, Str, ImmediateStruct,
+    DataPointer, Float, Int, Struct, Type, FunctionPointer, Str, ImmediateStruct,
 )
 from lowering.task_abi import wrap_return_type
 
@@ -74,7 +74,7 @@ def _ir_mangle(t: Type) -> str:
     if isinstance(t, Float):
         if t.precision in (32, 64):
             return f"f{t.precision}"
-    if isinstance(t, FuncPointer):
+    if isinstance(t, FunctionPointer):
         return "fun"
     if isinstance(t, Str):
         return "str"
@@ -108,7 +108,7 @@ def ir_mangle_to_type(suffix: str) -> Type:
     """Inverse of `_ir_mangle`; used by `__ensure_lazy_machinery` in
     compiler.py to decode Lazy$X references back into IR types."""
     if suffix == "ptr": return DataPointer()
-    if suffix == "fun": return FuncPointer()
+    if suffix == "fun": return FunctionPointer()
     if suffix == "str": return Str()
     if suffix.startswith("i"):
         bits = int(suffix[1:])
@@ -149,7 +149,7 @@ def make_gate_function(symbol: str, sync: bool) -> Function:
     )
 
 
-def _gate_call(symbol: str, sync: bool, flag_addr: RParam, register: StackVar) -> Call:
+def _gate_call(symbol: str, sync: bool, flag_addr: RValue, register: StackVariable) -> Call:
     return Call(GlobalFunction(symbol, c_symbol=symbol, impure=True, sync=sync),
                 NewStruct((("flag", flag_addr),)), register, impure=True)
 
@@ -165,7 +165,7 @@ def make_stub_object(value_type: Type) -> Object:
         fields=ImmediateStruct((
             ("type",    DataPointer()),
             ("flag",    DataPointer()),
-            ("closure", FuncPointer()),
+            ("closure", FunctionPointer()),
             ("value",   value_type),
         )),
         comment=f"lazy stub for {_ir_mangle(value_type)}",
@@ -177,20 +177,20 @@ def make_stub_object(value_type: Type) -> Object:
 
 def make_fetch_function(value_type: Type) -> Function:
     cls      = stub_class_name(value_type)
-    this     = StackVar(DataPointer(), "this")
-    closure  = StackVar(FuncPointer(), "closure")
-    value    = StackVar(value_type,    "value")
-    acquired = StackVar(_NONE,         "acquired")
-    released = StackVar(_NONE,         "released")
+    this     = StackVariable(DataPointer(), "this")
+    closure  = StackVariable(FunctionPointer(), "closure")
+    value    = StackVariable(value_type,    "value")
+    acquired = StackVariable(_NONE,         "acquired")
+    released = StackVariable(_NONE,         "released")
 
     flag_f    = ObjectField(DataPointer(), this, cls, "flag",    None)
-    closure_f = ObjectField(FuncPointer(), this, cls, "closure", None)
+    closure_f = ObjectField(FunctionPointer(), this, cls, "closure", None)
     value_f   = ObjectField(value_type,    this, cls, "value",   None)
 
     is_complete = RuntimeInvoke("lazy_global_init_complete",
                                 NewStruct((("p", flag_f),)), Int(32))
 
-    ops: tuple[Op, ...] = (
+    ops: tuple[Operation, ...] = (
         JumpIf("$done", is_complete),
         _gate_call(ACQUIRE, False, PointerTo(flag_f), acquired),
         # Complete now: another caller held the gate, and this one waited.
@@ -198,7 +198,7 @@ def make_fetch_function(value_type: Type) -> Function:
         Move(closure, closure_f),
         Call(closure, NewStruct(()), value),
         Move(value_f, value),
-        Move(closure_f, ZeroOf(FuncPointer())),
+        Move(closure_f, ZeroOf(FunctionPointer())),
         _gate_call(RELEASE, True, PointerTo(flag_f), released),
         Label("$done"),
         Return(value_f),
@@ -209,7 +209,7 @@ def make_fetch_function(value_type: Type) -> Function:
         params=Struct((("this", DataPointer()),)),
         result=value_type,
         stack_vars=Struct((
-            ("closure",  FuncPointer()),
+            ("closure",  FunctionPointer()),
             ("value",    value_type),
             ("acquired", _NONE),
             ("released", _NONE),
@@ -237,8 +237,8 @@ def make_future_runner_function(value_type: Type) -> Function:
     fetch   = fetch_function_name(value_type)
     wrapped = wrap_return_type(value_type)
 
-    this     = StackVar(DataPointer(), "this")
-    rwrapped = StackVar(wrapped,       "result_wrapped")
+    this     = StackVariable(DataPointer(), "this")
+    rwrapped = StackVariable(wrapped,       "result_wrapped")
 
     return Function(
         name=fname,

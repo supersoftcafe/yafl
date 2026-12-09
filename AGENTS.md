@@ -109,7 +109,7 @@ ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in th
 - `ir.py` — `Function`, `Object`, `Global` IR nodes.
 - `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
 - `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).
-- `param.py` — Parameter/variable IR (`StackVar`, `GlobalFunction`, `NewStruct`, etc.).
+- `param.py` — Parameter/variable IR (`StackVariable`, `GlobalFunction`, `NewStruct`, etc.).
 - `perfecthash.py` — Used for vtable dispatch.
 
 **`compiler.py`** — Orchestrates the full pipeline. `compile_project()` is the entry point `main.py` uses. `__converge()` re-runs `stmt.compile()` on each statement until the AST converges; `__iterate_and_compile()` then runs the checks and the AST lowering passes, and `__create_c_code()` the codegen and IR passes.

@@ -11,7 +11,7 @@ import codegen.typedecl as t
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 from codegen.ops import NewObject, Return
-from codegen.param import ArrayElement, GlobalFunction, Integer, NewStruct, ObjectField, StackVar
+from codegen.param import ArrayElement, GlobalFunction, Integer, NewStruct, ObjectField, StackVariable
 from lowering.canonicalise import canonicalise
 from lowering.representation_dedup import merge_identical_representations
 
@@ -44,7 +44,7 @@ def entry(*callees: str) -> Function:
 class TestObjectFields(unittest.TestCase):
 
     def test_fields_and_every_access_become_positional(self):
-        x = StackVar(PTR, "x")
+        x = StackVariable(PTR, "x")
         read = ObjectField(I64, x, "A", "v@abcdef", None)
         f = fn("f", NewObject("A", x), Return(read))
         out = canonicalise(app([obj("A", ("v@abcdef", I64))], [f]))
@@ -52,7 +52,7 @@ class TestObjectFields(unittest.TestCase):
         self.assertEqual("$f1", out.functions["f"].ops[1].value.field)
 
     def test_array_objects_keep_array_and_rename_their_length(self):
-        x = StackVar(PTR, "x")
+        x = StackVariable(PTR, "x")
         arr = obj("B", ("len@abcdef", t.Int(32)), ("array", t.Array(PTR, 0)), length_field="len@abcdef")
         elem = ArrayElement(PTR, x, "B", "array", "len@abcdef", Integer(0, 32))
         out = canonicalise(app([arr], [fn("f", Return(elem))]))
@@ -71,7 +71,7 @@ class TestObjectFields(unittest.TestCase):
         self.assertEqual((("$f1", Integer(7, 64)),), out.globals["s"].init.values)
 
     def test_same_layout_under_different_names_now_merges(self):
-        x = StackVar(PTR, "x")
+        x = StackVariable(PTR, "x")
         fa = fn("fa", NewObject("A", x), Return(ObjectField(I64, x, "A", "v@aaaaaa", None)))
         fb = fn("fb", NewObject("B", x), Return(ObjectField(I64, x, "B", "w@bbbbbb", None)))
         a = app([obj("A", ("v@aaaaaa", I64)), obj("B", ("w@bbbbbb", I64))], [fa, fb, entry("fa", "fb")])

@@ -75,7 +75,7 @@ import pyast.expression as e
 import libraries
 import warning_flags
 
-from codegen.typedecl import DataPointer, FuncPointer, Struct, Int, Void
+from codegen.typedecl import DataPointer, FunctionPointer, Struct, Int, Void
 from codegen.ir import Function
 import codegen.param as cg_p
 import codegen.ops as cg_o
@@ -115,9 +115,9 @@ def _read_source(path: Path, root: Path | None = None) -> Input:
 
 
 def __create_entry_point(main: s.FunctionStatement) -> Function:
-    sv_result    = cg_p.StackVar(DataPointer(), "result")
-    sv_discard   = cg_p.StackVar(DataPointer(), "$sv_discard")
-    continuation = cg_p.StackVar(FuncPointer(), "$continuation")
+    sv_result    = cg_p.StackVariable(DataPointer(), "result")
+    sv_discard   = cg_p.StackVariable(DataPointer(), "$sv_discard")
+    continuation = cg_p.StackVariable(FunctionPointer(), "$continuation")
 
     is_task       = cg_p.RuntimeInvoke("PTR_IS_TASK", cg_p.NewStruct((("p", sv_result),)), Int(32))
     unlikely_chk  = cg_p.RuntimeInvoke("UNLIKELY",    cg_p.NewStruct((("x", is_task),)),    Int(32))
@@ -127,7 +127,7 @@ def __create_entry_point(main: s.FunctionStatement) -> Function:
 
     return Function(
         name="__entrypoint__",
-        params=Struct(fields=(("this", DataPointer()), ("$continuation", FuncPointer()))),
+        params=Struct(fields=(("this", DataPointer()), ("$continuation", FunctionPointer()))),
         result=Void(),
         stack_vars=Struct(fields=(("result", DataPointer()), ("$sv_discard", DataPointer()))),
         ops=(
@@ -277,7 +277,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # async lowering (the state-machine copy inherits the flags).
         a = lowering.bounds_elim.eliminate_provable_bounds_checks(a)
 
-        # Dead store elimination: remove StackVar assignments whose value is never read.
+        # Dead store elimination: remove StackVariable assignments whose value is never read.
         # After inlining, trait-object `this` variables often become dead; removing them
         # lets trim cascade and eliminate entire vtables and trait implementations.
         a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))
@@ -313,7 +313,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # Dead store elimination again: static-init may expose additional dead stores.
         a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))
 
-    # Resolve GlobalVar refs in flat-struct global inits to Integer/String constants so that
+    # Resolve GlobalVariable refs in flat-struct global inits to Integer/String constants so that
     # lowered simple-class globals (e.g. Config(13)) become valid C static initialisers.
     a = lowering.staticinit.resolve_flat_struct_global_inits(a)
 
@@ -412,7 +412,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
     # Final SSA validation, just before C emission. The IR is still SSA at
     # this point: async lowering only writes to heap fields (ObjectField),
     # which don't count towards the single-definition invariant — that only
-    # constrains StackVar writes. Phis were lowered to per-edge Moves by
+    # constrains StackVariable writes. Phis were lowered to per-edge Moves by
     # lowering/cleanup.py above; `a.gen()` only emits.
     lowering.ssa_validate.validate(a, ssa=False)
 

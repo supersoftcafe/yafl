@@ -1,6 +1,6 @@
 """Tagged-union slots are laid out largest nominal size first, tag last.
 
-Each IR type states a nominal size — Float64/Int64 8, DataPointer 6, IntPtr 5,
+Each IR type states a nominal size — Float64/Int64 8, DataPointer 6, IntPointer 5,
 Float32/Int32 4, Int16 2, Int8 1, Str 16 — and compute_union_slots orders the
 slots by it, so small fields pack together instead of padding the wide ones
 apart. The order is an IR decision, not a C one: the numbers are ranks, not
@@ -32,8 +32,8 @@ class TestUnionSlotOrder(unittest.TestCase):
                          _slot_types(variant))
 
     def test_gc_pointer_precedes_code_pointer(self):
-        variant = cg_t.Struct((("f", cg_t.FuncPointer()),))
-        self.assertEqual([cg_t.DataPointer(), cg_t.IntPtr()], _slot_types(variant))
+        variant = cg_t.Struct((("f", cg_t.FunctionPointer()),))
+        self.assertEqual([cg_t.DataPointer(), cg_t.IntPointer()], _slot_types(variant))
 
     def test_equal_sizes_keep_first_use_order(self):
         variant = cg_t.Struct((("a", cg_t.Float(64)), ("b", cg_t.Int(64))))

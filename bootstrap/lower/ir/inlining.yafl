@@ -27,22 +27,22 @@ let cutoffComplexity = 5
 # Inline the eligible call sites in `function`. The inlined-name uniquifier is
 # the fixpoint EPOCH (in `tag`), not the op count: distinct per round by
 # construction, and never a calculated length. Python mirrors this exactly.
-fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy: (:CgFunction): Bool,
-    tag: String): CgFunction
+fun _doInlining(function: Function, app: Application, recursive: Set<String>, policy: (:Function): Bool,
+    tag: String): Function
   # The call's target, when every structural guard passes and the policy
   # takes it.
-  fun candidate(op: Op): _Candidate|None
+  fun candidate(op: Operation): _Candidate|None
     ret match(op)
-      (call: OpCall(callFunction = global: RpGlobalFunction, callParameters = arguments: RpNewStruct,
-          callMusttail = *false)) => match(appFunction(app, global.name))
-        # A [future] body is the unit a worker runs: inlined, its entry yield
-        # would hand the rest of the CALLER over instead.
-        (target: CgFunction(fnFuture = *false)) if inlinable(target) => _Candidate(call, global, arguments, target)
-        () => None
+      (call: CallOperation(function = global: GlobalFunction, parameters = arguments: NewStruct, musttail = *false)) =>
+          match(appFunction(app, global.name))
+            # A [future] body is the unit a worker runs: inlined, its entry yield
+            # would hand the rest of the CALLER over instead.
+            (target: Function(future = *false)) if inlinable(target) => _Candidate(call, global, arguments, target)
+            () => None
       () => None
 
-  fun inlinable(target: CgFunction): Bool
-    ret !isEmpty(target.fnOps) && !contains(recursive, target.fnName) && policy(target)
+  fun inlinable(target: Function): Bool
+    ret !isEmpty(target.operations) && !contains(recursive, target.name) && policy(target)
 
   # Fresh inl<id>$-prefixed stack vars for the callee's parameters and locals,
   # label renames, `this` captured, param Moves, then the body with every
@@ -54,96 +54,101 @@ fun _doInlining(function: CgFunction, app: CgApp, recursive: Set<String>, policy
   # does the same.
   fun splice(found: _Candidate, uniqueId: String, acc: _Inlined): _Inlined
     let target = found.target
-    let parameters = structFieldsOrEmpty(target.fnParams)
-    let fields = concat(parameters, structFieldsOrEmpty(target.fnStackVars))
+    let parameters = structFieldsOrEmpty(target.parameters)
+    let fields = concat(parameters, structFieldsOrEmpty(target.stackVariables))
     let prefix = $"inl{uniqueId}$"
     # A local's new name wins over a Label's of the same name.
-    let renames = fold(fields, labelRenames(target.fnOps, prefix),
-        (acc, field) => put(acc, field.fieldName, prefix + field.fieldName))
+    let renames = fold(fields, labelRenames(target.operations, prefix),
+        (acc, field) => put(acc, field.name, prefix + field.name))
     let endLabel = $"inl{uniqueId}end"
-    let firstReturn = firstReturnFrom(target.fnOps, 0)
+    let firstReturn = firstReturnFrom(target.operations, 0)
     let fallsOut = match(firstReturn)
-      (index: Int) => index == size(target.fnOps) - 1
+      (index: Int) => index == size(target.operations) - 1
       () => false
     let ops = thisCapture(found, prefix, fields, acc.ops)
         |> (captured) => paramMoves(found.arguments.values, dropOne(parameters), prefix, fields, captured)
-        |> (moved) => fold(target.fnOps, moved, (body, op) => bodyOp(op, found.call, renames, endLabel, fallsOut, body))
-        |> (spliced) => firstReturn is None || fallsOut ? spliced : push<Op>(spliced, OpLabel(Dict(), endLabel))
-    ret _Inlined(ops, concat(acc.vars, map(fields, (field) => with field(fieldName = prefix + field.fieldName))))
+        |> (moved) => fold(target.operations, moved,
+            (body, op) => bodyOp(op, found.call, renames, endLabel, fallsOut, body))
+        |> (spliced) =>
+            firstReturn is None || fallsOut ? spliced : push<Operation>(spliced, LabelOperation(Dict(), endLabel))
+    ret _Inlined(ops, concat(acc.vars, map(fields, (field) => with field(name = prefix + field.name))))
 
   # The index of the callee's first Return, if it has one.
-  fun [tail] firstReturnFrom(ops: Array<Op>, index: Int): Int|None
-    ret sizeAtMost(ops, index) ? None : ops[index] is OpReturn ? index : firstReturnFrom(ops, index + 1)
+  fun [tail] firstReturnFrom(ops: Array<Operation>, index: Int): Int|None
+    ret sizeAtMost(ops, index) ? None : ops[index] is ReturnOperation ? index : firstReturnFrom(ops, index + 1)
 
-  fun labelRenames(ops: Array<Op>, prefix: String): Dict<String, String>
+  fun labelRenames(ops: Array<Operation>, prefix: String): Dict<String, String>
     ret fold(ops, Dict<String, String>(), (renames, op) => match(op)
-      (label: OpLabel) => put(renames, label.labelName, prefix + label.labelName)
+      (label: LabelOperation) => put(renames, label.name, prefix + label.name)
       () => renames)
 
-  # The renamed StackVar for a callee param or local: its declared type and
+  # The renamed StackVariable for a callee param or local: its declared type and
   # the fresh inl<id>$ name.
-  fun mappedVar(fields: List<CgField>, name: String, prefix: String): RParam
-    ret match(firstWhere(fields, (field) => field.fieldName == name))
-      (field: CgField) => RpStackVar(field.fieldType, prefix + name)
-      () => RpStackVar(CgVoid(), prefix + name) # unreachable: every param name is a field
+  fun mappedVar(fields: List<StructMember>, name: String, prefix: String): RValue
+    ret match(firstWhere(fields, (field) => field.name == name))
+      (field: StructMember) => StackVariable(field.type, prefix + name)
+      () => StackVariable(VoidType(), prefix + name) # unreachable: every param name is a field
 
   # A bound call's object is the callee's first param, `this`.
-  fun thisCapture(found: _Candidate, prefix: String, fields: List<CgField>, ops: Array<Op>): Array<Op>
-    ret match(found.global.object, head(structFieldsOrEmpty(found.target.fnParams)))
-      (object: RParam, this: CgField) => push<Op>(ops,
-          OpMove(Dict(), mappedVar(fields, this.fieldName, prefix), object, false))
+  fun thisCapture(found: _Candidate, prefix: String, fields: List<StructMember>,
+      ops: Array<Operation>): Array<Operation>
+    ret match(found.global.object, head(structFieldsOrEmpty(found.target.parameters)))
+      (object: RValue, this: StructMember) => push<Operation>(ops,
+          MoveOperation(Dict(), mappedVar(fields, this.name, prefix), object, false))
       () => ops
 
-  fun paramMoves(arguments: List<RpNamedValue>, parameters: List<CgField>, prefix: String, fields: List<CgField>,
-      ops: Array<Op>): Array<Op>
+  fun paramMoves(arguments: List<NamedValue>, parameters: List<StructMember>, prefix: String,
+      fields: List<StructMember>, ops: Array<Operation>): Array<Operation>
     ret zipFold(arguments, parameters, ops,
-        (out, arg, param) => push<Op>(out,
-            OpMove(Dict(), mappedVar(fields, param.fieldName, prefix), arg.value, false)))
+        (out, arg, param) => push<Operation>(out,
+            MoveOperation(Dict(), mappedVar(fields, param.name, prefix), arg.value, false)))
 
-  fun bodyOp(op: Op, call: OpCall, renames: Dict<String, String>, endLabel: String, fallsOut: Bool,
-      ops: Array<Op>): Array<Op>
+  fun bodyOp(op: Operation, call: CallOperation, renames: Dict<String, String>, endLabel: String, fallsOut: Bool,
+      ops: Array<Operation>): Array<Operation>
     ret match(op)
-      (returned: OpReturn) => returnMove(returned, call, renames, ops)
-          |> (moved) => fallsOut ? moved : push<Op>(moved, OpJump(Dict(), endLabel))
-      (tailCall: OpCall(callMusttail = *true)) => push<Op>(ops,
-          opRenameVars(with tailCall(callMusttail = false), renames))
-      () => push<Op>(ops, opRenameVars(op, renames))
+      (returned: ReturnOperation) => returnMove(returned, call, renames, ops)
+          |> (moved) => fallsOut ? moved : push<Operation>(moved, JumpOperation(Dict(), endLabel))
+      (tailCall: CallOperation(musttail = *true)) => push<Operation>(ops,
+          opRenameVars(with tailCall(musttail = false), renames))
+      () => push<Operation>(ops, opRenameVars(op, renames))
 
-  fun returnMove(returned: OpReturn, call: OpCall, renames: Dict<String, String>, ops: Array<Op>): Array<Op>
-    ret match(call.callRegister)
-      (register: RParam) => push<Op>(ops, OpMove(Dict(), register, renameVars(returned.returnValue, renames), false))
+  fun returnMove(returned: ReturnOperation, call: CallOperation, renames: Dict<String, String>,
+      ops: Array<Operation>): Array<Operation>
+    ret match(call.register)
+      (register: RValue) => push<Operation>(ops,
+          MoveOperation(Dict(), register, renameVars(returned.value, renames), false))
       () => ops
 
-  if function.fnName == "__entrypoint__" || function.fnBypassAsync
+  if function.name == "__entrypoint__" || function.bypassAsync
     ret function
-  let out = fold(function.fnOps, (index = 0, inlined = _Inlined(Array<Op>(), List())),
+  let out = fold(function.operations, (index = 0, inlined = _Inlined(Array<Operation>(), List())),
       (acc, op) => (index = acc.index + 1, inlined = match(candidate(op))
         (found: _Candidate) => splice(found, $"{tag}${acc.index}", acc.inlined)
-        () => with acc.inlined(ops = push<Op>(acc.inlined.ops, op))))
-  ret with function(fnOps = out.inlined.ops,
-      fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), out.inlined.vars)))
+        () => with acc.inlined(ops = push<Operation>(acc.inlined.ops, op))))
+  ret with function(operations = out.inlined.ops,
+      stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), out.inlined.vars)))
 
 # The rewritten op stream and the extra stack slots the inlined bodies need.
 # The ops are appended in place, and a splice never looks back at what was
 # emitted before it: how it ends is decided from the callee.
-class [final] _Inlined(ops: Array<Op>, vars: List<CgField>)
+class [final] _Inlined(ops: Array<Operation>, vars: List<StructMember>)
 # A call every structural guard passes: the call, its function, its
 # arguments and the function it calls.
-class [final] _Candidate(call: OpCall, global: RpGlobalFunction, arguments: RpNewStruct, target: CgFunction)
+class [final] _Candidate(call: CallOperation, global: GlobalFunction, arguments: NewStruct, target: Function)
 
 
 # ── the pass ─────────────────────────────────────────────────────────────────
 
-fun inlineSmallFunctions(app: CgApp, inlineAlways: Bool, epoch: Int, cutoff: Int): CgApp
+fun inlineSmallFunctions(app: Application, inlineAlways: Bool, epoch: Int, cutoff: Int): Application
   # Inline a small function (under the cutoff) always; inline an
   # `[inline(always)]` target regardless of size only when `inlineAlways` is
   # set (-O3); never inline an `[inline(never)]` target. The recursion and
   # musttail guards in the engine still apply.
-  fun policy(target: CgFunction): Bool
-    ret match(target.fnInline)
+  fun policy(target: Function): Bool
+    ret match(target.inline)
       (:InlineNever) => false
-      (:InlineAlways) => inlineAlways || !sizeAtLeast(target.fnOps, cutoff)
-      (:InlineAuto|InlineEarly) => !sizeAtLeast(target.fnOps, cutoff)
+      (:InlineAlways) => inlineAlways || !sizeAtLeast(target.operations, cutoff)
+      (:InlineAuto|InlineEarly) => !sizeAtLeast(target.operations, cutoff)
 
   let recursive = recursiveFunctions(app)
   ret appWithFunctions(app,

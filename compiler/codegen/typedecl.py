@@ -42,7 +42,7 @@ class Type(ABC):
     @property
     def never_null(self) -> bool:
         """Is this a word no value of the type leaves zero? Only a
-        primitive slot type can say yes (DataPointer, Str, IntPtr): a flat
+        primitive slot type can say yes (DataPointer, Str, IntPointer): a flat
         enum tells its variants apart by such words (compute_enum_slots)."""
         return False
 
@@ -202,9 +202,9 @@ class Float(Type):
 
 
 @dataclass(frozen=True)
-class IntPtr(Type):
+class IntPointer(Type):
     # The word is never zero: a function's code pointer, flattened out of a
-    # never-NULL FuncPointer. A refinement, as DataPointer.nonnull is.
+    # never-NULL FunctionPointer. A refinement, as DataPointer.nonnull is.
     nonnull: bool = field(default=False, compare=False)
 
     @property
@@ -296,7 +296,7 @@ class Str(Type):
 
 
 @dataclass(frozen=True)
-class FuncPointer(Type):
+class FunctionPointer(Type):
     # Every function this value can hold is provably unable to suspend, so a
     # call through it is a plain call (lowering/sync_inference.py sets it,
     # async_lower reads it). A REFINEMENT of the same type, not a different
@@ -513,7 +513,7 @@ def is_task_check(expr: str, t: Type) -> str:
     """Return a C expression (truthy when result is a task) for the given return type."""
     if isinstance(t, DataPointer):
         return f"PTR_IS_TASK({expr})"
-    if isinstance(t, FuncPointer):
+    if isinstance(t, FunctionPointer):
         return f"PTR_IS_TASK(({expr}).o)"
     if isinstance(t, Str):
         return f"PTR_IS_TASK(({expr}).head)"
@@ -530,10 +530,10 @@ def _flatten_primitives(t: Type) -> list[Type]:
     """Recursively decompose a type into its primitive slot types."""
     if isinstance(t, Struct):
         return [p for _, ft in t.fields for p in _flatten_primitives(ft)]  # unit → []
-    if isinstance(t, FuncPointer):
+    if isinstance(t, FunctionPointer):
         # f=code pointer (non-GC), o=data pointer (GC)
-        return [IntPtr(nonnull=t.nonnull), DataPointer()]
-    return [t]  # Int, Float, DataPointer, IntPtr — already primitive
+        return [IntPointer(nonnull=t.nonnull), DataPointer()]
+    return [t]  # Int, Float, DataPointer, IntPointer — already primitive
 
 
 def _can_merge_into(small: Type, large: Type) -> bool:

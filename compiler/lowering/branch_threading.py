@@ -7,7 +7,7 @@ import dataclasses
 
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Jump, Label, Return, ReturnVoid
+from codegen.ops import Operation, Jump, Label, Return, ReturnVoid
 
 
 def __terminator_after(ops, label_name):

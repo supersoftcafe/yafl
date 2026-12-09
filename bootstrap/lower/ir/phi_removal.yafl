@@ -18,54 +18,54 @@ import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Lower::Ir::SsaDefs
 
-fun removePhis(app: CgApp): CgApp
+fun removePhis(app: Application): Application
   ret appWithFunctions(app, powerMap(appFunctions(app), (function) => _coalesceCopies(lowerPhis(function))))
 
 
 # ── the coalescer ────────────────────────────────────────────────────────────
 
-# A source to rename at a defining op: to the copy target's own StackVar,
+# A source to rename at a defining op: to the copy target's own StackVariable,
 # name AND type, mirroring Python — a name-only rename kept the source's type
 # and minted the same name at two precisions, breaking the (type,name)-keyed
 # liveness kill in async_lower.
-class [final] _Rename(source: String, target: RParam)
+class [final] _Rename(source: String, target: RValue)
 # The copies removed (by op index), the renames due at each defining op, and
 # the definition counts as coalescing bumps them.
 class [final] _Coalesced(removed: Set<Int>, renames: Dict<Int, List<_Rename>>, definitions: Dict<String, Int>)
 
-fun _coalesceCopies(function: CgFunction): CgFunction
-  let ops = function.fnOps
+fun _coalesceCopies(function: Function): Function
+  let ops = function.operations
   # Read counts; saved_vars count as reads.
   let reads = fold(ops, Dict<String, Int>(),
       (counts, op) => fold(values(op.opSavedVars), fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount),
           countLocal))
 
-  fun named(param: RParam, name: String): Bool
+  fun named(param: RValue, name: String): Bool
     ret match(param)
-      (:RpStackVar(name = *name)) => true
+      (:StackVariable(name = *name)) => true
       () => false
 
-  fun countLocal(counts: Dict<String, Int>, param: RParam): Dict<String, Int>
+  fun countLocal(counts: Dict<String, Int>, param: RValue): Dict<String, Int>
     ret match(param)
-      (local: RpStackVar) => bumpCount(counts, local.name)
+      (local: StackVariable) => bumpCount(counts, local.name)
       () => counts
 
-  fun writes(op: Op, name: String): Bool
+  fun writes(op: Operation, name: String): Bool
     ret any(opGetLiveVars(op).writes, (written) => named(written, name))
 
-  fun touches(op: Op, name: String): Bool
+  fun touches(op: Operation, name: String): Bool
     ret contains(stackVarNames(opGetLiveVars(op).reads), name) || writes(op, name)
 
   # A copy Move(T, S) without keep, local into local. T := T drops
   # outright; otherwise S, defined once and read once (by the copy), has its
   # definition renamed to write T, and the copy goes.
-  fun coalesce(done: _Coalesced, index: Int, op: Op): _Coalesced
+  fun coalesce(done: _Coalesced, index: Int, op: Operation): _Coalesced
     ret match(op)
-      (:OpMove(moveKeep = *false, moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) => copy(done,
+      (:MoveOperation(keep = *false, target = target: StackVariable, source = source: StackVariable)) => copy(done,
           index, target, source.name)
       () => done
 
-  fun copy(done: _Coalesced, index: Int, target: RpStackVar, source: String): _Coalesced
+  fun copy(done: _Coalesced, index: Int, target: StackVariable, source: String): _Coalesced
     if target.name == source
       ret with done(removed = add(done.removed, index))
     if countOf(done.definitions, source) != 1 || countOf(reads, source) != 1
@@ -88,32 +88,32 @@ fun _coalesceCopies(function: CgFunction): CgFunction
       ret None
     ret definitionOf(source, target, index - 1)
 
-  fun isBoundary(op: Op): Bool
+  fun isBoundary(op: Operation): Bool
     ret match(op)
-      (:OpLabel) => true
+      (:LabelOperation) => true
       () => !fallsThrough(op) || !isEmpty(branchTargets(op))
 
   # The kept ops with their renames applied, less each removed non-self
   # copy's SOURCE local.
-  fun rebuilt(coalesced: _Coalesced): CgFunction
-    fun renamed(op: Op, index: Int): Op
+  fun rebuilt(coalesced: _Coalesced): Function
+    fun renamed(op: Operation, index: Int): Operation
       ret fold(get(coalesced.renames, index) ?? List(), op,
           (renaming, rename) => opReplaceParams(renaming,
               (param) => named(param, rename.source) ? rename.target : param))
 
     fun deadSource(dead: Set<String>, index: Int): Set<String>
       ret match(ops[index])
-        (:OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar)) if target.name != source.name =>
-            add(dead, source.name)
+        (:MoveOperation(target = target: StackVariable, source = source: StackVariable)) if target.name
+            != source.name => add(dead, source.name)
         () => dead
 
-    let kept = fold(ops, (ops = Array<Op>(), index = 0),
+    let kept = fold(ops, (ops = Array<Operation>(), index = 0),
         (acc, op) => (ops = contains(coalesced.removed, acc.index) ? acc.ops : push(acc.ops, renamed(op, acc.index)),
             index = acc.index + 1)).ops
     let dead = fold(coalesced.removed, Set<String>(), deadSource)
-    ret with function(fnOps = kept,
-        fnStackVars = CgStruct(filter(structFieldsOrEmpty(function.fnStackVars),
-            (field) => !contains(dead, field.fieldName))))
+    ret with function(operations = kept,
+        stackVariables = StructType(filter(structFieldsOrEmpty(function.stackVariables),
+            (field) => !contains(dead, field.name))))
 
   let definitions = fold(ops, Dict<String, Int>(), (counts, op) => fold(opGetLiveVars(op).writes, counts, countLocal))
   let coalesced = fold(ops, (done = _Coalesced(Set(), Dict(), definitions), index = 0),

@@ -175,17 +175,17 @@ fun checkPinSet(ps: PinSetExpression, resolver: Resolver): Set<Diagnostic>
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genBuiltinOp(op: BuiltinOpExpression, resolver: Resolver): GBundle
+fun genBuiltinOp(op: BuiltinOpExpression, resolver: Resolver): OperationBundle
   let name = _builtinOpName(op.op)
 
-  fun generic(): GBundle
+  fun generic(): OperationBundle
     let parameters = genExpr(op.parameters, resolver)
-    let call = RpRuntimeInvoke(name, mustResult(parameters), specGenerate(op.type, resolver))
+    let call = RuntimeInvoke(name, mustResult(parameters), specGenerate(op.type, resolver))
     ret bundleJoin(parameters, bundleValue(call))
 
   # `__builtin_op__<T>("new_pinned", C(...))`: the construction C, its heap
   # object born PINNED. The argument may arrive wrapped in an inlined block.
-  fun newPinned(): GBundle
+  fun newPinned(): OperationBundle
     ret match(op.parameters)
       (tp: TupleExpression) => match(head(tp.expressions))
         (e: TupleEntryExpression) => genPinned(e.value, resolver)
@@ -204,14 +204,14 @@ fun genBuiltinOp(op: BuiltinOpExpression, resolver: Resolver): GBundle
         () => false
       (o: Expression) => false
 
-  fun normalise(hash: GBundle): GBundle
-    let arguments = RpNewStruct(listOf(RpNamedValue("h", mustResult(hash))))
-    ret bundleJoin(hash, bundleValue(RpRuntimeInvoke("yafl_hash_norm", arguments, CgInt(32))))
+  fun normalise(hash: OperationBundle): OperationBundle
+    let arguments = NewStruct(listOf(NamedValue("h", mustResult(hash))))
+    ret bundleJoin(hash, bundleValue(RuntimeInvoke("yafl_hash_norm", arguments, IntType(32))))
 
   # store: the subject has no slot, so only the hash operand is evaluated and
   # normalised. The subject is a plain reference in all emitted code, so
   # skipping it drops no effects.
-  fun store(): GBundle
+  fun store(): OperationBundle
     ret match(op.parameters)
       (tp: TupleExpression) => match(head(dropOne(tp.expressions)))
         (en: TupleEntryExpression) => genExpr(en.value, resolver) |> (hash) => normalise(hash)
@@ -225,12 +225,12 @@ fun genBuiltinOp(op: BuiltinOpExpression, resolver: Resolver): GBundle
   # decision stays the compiler's.
   let reprAware = name == "yafl_hash_peek" || name == "yafl_hash_store" || name == "yafl_ref_eq"
   if reprAware && !subjectBoxed()
-    ret name == "yafl_hash_peek" ? bundleValue(RpInteger(0, 32))
-        : name == "yafl_ref_eq" ? bundleValue(RpInteger(0, 8))
+    ret name == "yafl_hash_peek" ? bundleValue(IntegerConstant(0, 32))
+        : name == "yafl_ref_eq" ? bundleValue(IntegerConstant(0, 8))
         : store()
   ret name == "new_pinned" ? newPinned() : generic()
 
-fun genPinned(e: Expression, resolver: Resolver): GBundle
+fun genPinned(e: Expression, resolver: Resolver): OperationBundle
   ret match(e)
     (nw: NewExpression) => genNew(nw, resolver, true)
     (ne: NewEnumExpression) => genNewEnum(ne, resolver, true)
@@ -240,19 +240,19 @@ fun genPinned(e: Expression, resolver: Resolver): GBundle
 # `__builtin_pin_set__(obj, obj.field, value)`: one runtime call, kept when the
 # answer goes unread — the call is the store. The field is found by its offset
 # in whichever copy the pin takes.
-fun genPinSet(ps: PinSetExpression, resolver: Resolver): GBundle
-  fun write(d: DotExpression, cs: ClassStatement): GBundle
+fun genPinSet(ps: PinSetExpression, resolver: Resolver): OperationBundle
+  fun write(d: DotExpression, cs: ClassStatement): OperationBundle
     let fieldType = exprType(ps.target, resolver)
     let object2 = genExpr(ps.subject, resolver) |> (b) => withPrefix(b, "psobj")
     let value = genExprTo(ps.value, resolver, fieldType) |> (b) => withPrefix(b, "psval")
-    let old = RpStackVar(specGenerateOpt(fieldType, resolver), "psold")
-    let arguments = RpNewStruct(listOf(RpNamedValue("o", mustResult(object2)),
-        RpNamedValue("offset", RpFieldOffset(cs.name, d.member)), RpNamedValue("v", mustResult(value))))
-    let call = OpMove(Dict(), old, RpRuntimeInvoke("object_pin_set", arguments, CgDataPointer(false)), true)
+    let old = StackVariable(specGenerateOpt(fieldType, resolver), "psold")
+    let arguments = NewStruct(listOf(NamedValue("o", mustResult(object2)),
+        NamedValue("offset", FieldOffset(cs.name, d.member)), NamedValue("v", mustResult(value))))
+    let call = MoveOperation(Dict(), old, RuntimeInvoke("object_pin_set", arguments, DataPointerType(false)), true)
     ret bundleJoin(object2, value)
-        |> (operands) => bundleJoin(operands, bundleFull(listOf(old), arrayOf<Op>(call), old))
+        |> (operands) => bundleJoin(operands, bundleFull(listOf(old), arrayOf<Operation>(call), old))
 
-  fun field(d: DotExpression): GBundle
+  fun field(d: DotExpression): OperationBundle
     ret match(writtenField(d, _pinSetWhat, resolver))
       (cs: ClassStatement) => write(d, cs)
       (msg: String) => emptyBundle() # unreachable: check()

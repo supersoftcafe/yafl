@@ -40,7 +40,7 @@ from codegen import references
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Call, Move, Return
-from codegen.param import GlobalFunction, GlobalVar, NewStruct, ObjectField, StackVar
+from codegen.param import GlobalFunction, GlobalVariable, NewStruct, ObjectField, StackVariable
 from codegen.typedecl import DataPointer, Struct
 
 START = "__start__"
@@ -123,7 +123,7 @@ def _is_fetch_of(op, eager: set[str]) -> bool:
     return (isinstance(op, Call) and not op.musttail and op.register is not None
             and isinstance(op.function, GlobalFunction)
             and op.function.name.startswith(_FETCH_PREFIX)
-            and isinstance(op.function.object, GlobalVar)
+            and isinstance(op.function.object, GlobalVariable)
             and op.function.object.name in eager)
 
 
@@ -158,12 +158,12 @@ def make_globals_eager(app: Application) -> Application:
     for i, g in enumerate(order):
         fetch = GlobalFunction(
             "lazy_fetch$" + app.globals[g].object_name[len(_STUB_PREFIX):],
-            GlobalVar(DataPointer(), g))
+            GlobalVariable(DataPointer(), g))
         ty = functions[fetch.name].result
-        var = StackVar(ty, f"$init{i}")
+        var = StackVariable(ty, f"$init{i}")
         forced.append((var.name, ty))
         ops.append(Call(fetch, NewStruct(()), var, impure=True))
-    result = StackVar(main.result, "$result")
+    result = StackVariable(main.result, "$result")
     ops.append(Call(GlobalFunction(main.name), NewStruct(()), result))
     ops.append(Return(result))
     functions[START] = Function(

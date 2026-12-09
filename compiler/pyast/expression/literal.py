@@ -86,7 +86,7 @@ class _NumericLiteral(Expression):
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         return []
 
-    def _emit(self) -> cg_p.RParam:
+    def _emit(self) -> cg_p.RValue:
         raise NotImplementedError()
 
     def generate(self, resolver: g.Resolver) -> g.OperationBundle:
@@ -100,7 +100,7 @@ class IntegerExpression(_NumericLiteral):
     _WIDTHS = _INT_WIDTHS
 
 
-    def _emit(self) -> cg_p.RParam:
+    def _emit(self) -> cg_p.RValue:
         # precision 0 -> bigint in codegen (lowered to a heap value by integers.py).
         return cg_p.Integer(self.value, self.precision)
 
@@ -111,7 +111,7 @@ class FloatExpression(_NumericLiteral):
     _WIDE = "float64"
     _WIDTHS = _FLOAT_WIDTHS
 
-    def _emit(self) -> cg_p.RParam:
+    def _emit(self) -> cg_p.RValue:
         # precision 0 -> float64, the natural machine default (no lowering needed).
         return cg_p.Float(self.value, self.precision or 64)
 

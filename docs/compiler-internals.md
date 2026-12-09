@@ -297,7 +297,7 @@ Two side channels flow up through bundles to the construct that consumes them:
 `LoopExpression`'s head Phi) and `exit_sources` (block-scoped `return`s,
 consumed by the enclosing `BlockExpression`'s end Phi).
 
-The IR is SSA for `StackVar`s (single definition; validated by
+The IR is SSA for `StackVariable`s (single definition; validated by
 `ssa_validate` immediately after AST lowering and again just before emission).
 Heap-field writes (`ObjectField`) don't count — async lowering relies on that.
 

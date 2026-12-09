@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 
 from codegen.gen import Application
-from codegen.param import RParam, StackVar, StructField, NewStruct
+from codegen.param import RValue, StackVariable, StructField, NewStruct
 from lowering.ssa_defs import DUPLICABLE, single_defs, resolve_value
 
 
@@ -24,8 +24,8 @@ def fold_struct_reads(app: Application) -> Application:
     for name, fn in app.functions.items():
         defs = single_defs(fn)
 
-        def replacer(p: RParam) -> RParam:
-            if isinstance(p, StructField) and isinstance(p.struct, StackVar):
+        def replacer(p: RValue) -> RValue:
+            if isinstance(p, StructField) and isinstance(p.struct, StackVariable):
                 base = resolve_value(p.struct, defs)
                 if isinstance(base, NewStruct):
                     for fname, fval in base.values:

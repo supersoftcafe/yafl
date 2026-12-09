@@ -91,7 +91,7 @@ class ReturnStatement(Statement):
                 result_var=None,
                 recur_sources=vb.recur_sources,
                 exit_sources=vb.exit_sources + ((exit_label, None),))
-        valvar = cg_p.StackVar(vb.result_var.get_type(), f"blockval${frame.tag}${self.index}")
+        valvar = cg_p.StackVariable(vb.result_var.get_type(), f"blockval${frame.tag}${self.index}")
         return g.OperationBundle(
             stack_vars=vb.stack_vars + (valvar,),
             operations=vb.operations + (cg_o.Move(valvar, vb.result_var),) + tail,
@@ -303,8 +303,8 @@ class FieldAssignStatement(Statement):
         base_b = self.target.object.generate(resolver).with_prefix("eab")
         idx_b = self.target.index.generate(resolver).with_prefix("eai")
         val_b = self.value.generate_to(resolver, af_spec.element).with_prefix("eav")
-        base_var = cg_p.StackVar(cg_t.DataPointer(), "eabase")
-        idx_var = cg_p.StackVar(cg_t.Int(32), "eaindex")
+        base_var = cg_p.StackVariable(cg_t.DataPointer(), "eabase")
+        idx_var = cg_p.StackVariable(cg_t.Int(32), "eaindex")
         checked = cg_p.RuntimeInvoke("array_index_check", cg_p.NewStruct((
             ("index", idx_b.result_var),
             ("bound", cg_p.ObjectField(cg_t.Int(32), base_var, cdecl.name, bound, None)))),

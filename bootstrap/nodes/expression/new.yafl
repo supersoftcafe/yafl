@@ -80,19 +80,19 @@ fun typeOfNewEnum(ne: NewEnumExpression, resolver: Resolver): None|TypeSpec
 # ── generate ────────────────────────────────────────────────────────────────
 
 # pinned: the object is born pinned (`new_pinned`).
-fun genNew(nw: NewExpression, resolver: Resolver, pinned: Bool): GBundle
-  fun construct(xtype: TypeSpec, ctype: ClassSpec, cs: ClassStatement): GBundle
+fun genNew(nw: NewExpression, resolver: Resolver, pinned: Bool): OperationBundle
+  fun construct(xtype: TypeSpec, ctype: ClassSpec, cs: ClassStatement): OperationBundle
     let paramsBundle = genExpr(nw.parameter, resolver) |> (b) => withPrefix(b, "args")
-    let paramsVar = RpStackVar(specGenerate(xtype, resolver), "params")
-    let resultVar = RpStackVar(specGenerate(ctype, resolver), "result")
-    fun fieldMove(field: Statement, index: Int): Op
+    let paramsVar = StackVariable(specGenerate(xtype, resolver), "params")
+    let resultVar = StackVariable(specGenerate(ctype, resolver), "result")
+    fun fieldMove(field: Statement, index: Int): Operation
       ret _fieldMoveOp(field, ctype.name, resultVar, paramsVar, index, resolver)
 
-    fun plain(): GBundle
-      let start = arrayOf<Op>(OpMove(Dict(), paramsVar, mustResult(paramsBundle), false),
-          OpNewObject(Dict(), ctype.name, resultVar, None, pinned))
+    fun plain(): OperationBundle
+      let start = arrayOf<Operation>(MoveOperation(Dict(), paramsVar, mustResult(paramsBundle), false),
+          NewObjectOperation(Dict(), ctype.name, resultVar, None, pinned))
       let ops = fold(classFields(cs), (ops = start, index = 0),
-          (st, field) => (ops = push<Op>(st.ops, fieldMove(field, st.index)), index = st.index + 1)).ops
+          (st, field) => (ops = push<Operation>(st.ops, fieldMove(field, st.index)), index = st.index + 1)).ops
       ret bundleJoin(paramsBundle, bundleFull(listOf(paramsVar, resultVar), ops, resultVar))
 
     # An array class pins itself for its fill (Python rejects new_pinned on one).
@@ -109,17 +109,17 @@ fun genNew(nw: NewExpression, resolver: Resolver, pinned: Bool): GBundle
       () => emptyBundle() # unreachable
     (x, t) => emptyBundle() # unreachable: check() requires a tuple parameter and a ClassSpec
 
-fun _fieldMoveOp(field: Statement, cname: String, resultVar: RParam, paramsVar: RParam, index: Int,
-    resolver: Resolver): Op
-  let target = RpObjectField(specGenerateOpt(stmtType(field), resolver), resultVar, cname, stmtName(field), None, true,
+fun _fieldMoveOp(field: Statement, cname: String, resultVar: RValue, paramsVar: RValue, index: Int,
+    resolver: Resolver): Operation
+  let target = ObjectField(specGenerateOpt(stmtType(field), resolver), resultVar, cname, stmtName(field), None, true,
       false)
-  ret OpMove(Dict(), target, RpStructField(paramsVar, $"_{index}"), false)
+  ret MoveOperation(Dict(), target, StructField(paramsVar, $"_{index}"), false)
 
 # An array class allocates its trailing storage, then tabulates it with an SSA
 # counter loop (entry -> head Phi -> back-edge).
-fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar: RParam, paramsValue: RParam,
-    resultVar: RParam, resolver: Resolver): GBundle
-  fun fill(afSpec: ArrayFieldSpec): GBundle
+fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar: RValue, paramsValue: RValue,
+    resultVar: RValue, resolver: Resolver): OperationBundle
+  fun fill(afSpec: ArrayFieldSpec): OperationBundle
     let parameters = flattenParams(cs.parameters)
     fun isArrayParam(st: Statement): Bool
       ret match(st)
@@ -129,49 +129,51 @@ fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar:
     let arrIdx = findIndex(parameters, isArrayParam) ?? -1 # classArrayField already found one
     let lenIdx = findIndex(parameters, (p) => nameMatches(stmtName(p), afSpec.lengthField))
         ?? -1 # check() guarantees it
-    fun param(index: Int): RParam
-      ret RpStructField(paramsVar, $"_{index}")
+    fun param(index: Int): RValue
+      ret StructField(paramsVar, $"_{index}")
     let length2 = param(lenIdx)
-    fun int32Op(name: String, a: RParam, b: RParam, result: CgType): RParam
-      ret RpRuntimeInvoke(name, RpNewStruct(listOf(RpNamedValue("a", a), RpNamedValue("b", b))), result)
+    fun int32Op(name: String, a: RValue, b: RValue, result: CType): RValue
+      ret RuntimeInvoke(name, NewStruct(listOf(NamedValue("a", a), NamedValue("b", b))), result)
     # A [capacity] field sizes the storage past the length; the fill still
     # stops at the length. The larger of the two, so a capacity below the
     # length cannot shrink the storage under the elements (new.py).
     let size = match(findIndex(parameters, isCapacityField))
-      (capIdx: Int) => int32Op("int32_max", length2, param(capIdx), CgInt(32))
+      (capIdx: Int) => int32Op("int32_max", length2, param(capIdx), IntType(32))
       () => length2
-    let sizeVar = RpStackVar(CgInt(32), "fillsize")
-    let unpinVar = RpStackVar(CgDataPointer(false), "fillunpin")
-    let iVar = RpStackVar(CgInt(32), "filli")
-    let iNext = RpStackVar(CgInt(32), "fillinext")
-    let elemVar = RpStackVar(elemCtype, "fillelem")
+    let sizeVar = StackVariable(IntType(32), "fillsize")
+    let unpinVar = StackVariable(DataPointerType(false), "fillunpin")
+    let iVar = StackVariable(IntType(32), "filli")
+    let iNext = StackVariable(IntType(32), "fillinext")
+    let elemVar = StackVariable(elemCtype, "fillelem")
     # Born PINNED, held to the end of the loop: initFn may suspend and park the
     # half-built array in a heap state object, where compaction could move it
     # under the resumed loop (see pyast/expression/new.py).
-    let allocate = arrayOf<Op>(OpMove(Dict(), paramsVar, paramsValue, false), OpMove(Dict(), sizeVar, size, false),
-        OpNewObject(Dict(), cname, resultVar, sizeVar, true))
+    let allocate = arrayOf<Operation>(MoveOperation(Dict(), paramsVar, paramsValue, false),
+        MoveOperation(Dict(), sizeVar, size, false), NewObjectOperation(Dict(), cname, resultVar, sizeVar, true))
     let scalars = fold(parameters, (ops = allocate, index = 0),
         (st, p) => (ops = st.index == arrIdx ? st.ops
-            : push<Op>(st.ops, _fieldMoveOp(p, cname, resultVar, paramsVar, st.index, resolver)),
+            : push<Operation>(st.ops, _fieldMoveOp(p, cname, resultVar, paramsVar, st.index, resolver)),
             index = st.index + 1)).ops
-    let enter = arrayOf<Op>(OpLabel(Dict(), "fillentry"), OpLabel(Dict(), "fillhead"),
-        OpPhi(Dict(), iVar, listOf(OpPhiSource("fillentry", RpInteger(0, 32)), OpPhiSource("fillback", iNext))))
-    let test = arrayOf<Op>(OpJumpIf(Dict(), "fillbody", int32Op("int32_test_lt", iVar, length2, CgInt(8)), false),
-        OpJump(Dict(), "fillend"), OpLabel(Dict(), "fillbody"))
+    let enter = arrayOf<Operation>(LabelOperation(Dict(), "fillentry"), LabelOperation(Dict(), "fillhead"),
+        PhiOperation(Dict(), iVar,
+            listOf(PhiSource("fillentry", IntegerConstant(0, 32)), PhiSource("fillback", iNext))))
+    let test = arrayOf<Operation>(JumpIfOperation(Dict(), "fillbody",
+        int32Op("int32_test_lt", iVar, length2, IntType(8)), false), JumpOperation(Dict(), "fillend"),
+        LabelOperation(Dict(), "fillbody"))
     # The element store is NOT fresh: initFn runs safe points between the
     # allocation and the store (see pyast/expression/new.py).
-    let body = arrayOf<Op>(OpCall(Dict(), param(arrIdx), RpNewStruct(listOf(RpNamedValue("_0", iVar))), elemVar, false,
-        false, None),
-        OpMove(Dict(), RpObjectField(elemCtype, resultVar, cname, "array", iVar, false, true), elemVar, false),
-        OpMove(Dict(), iNext, int32Op("int32_add", iVar, RpInteger(1, 32), CgInt(32)), false))
-    let unpin = RpRuntimeInvoke("object_unpin", RpNewStruct(listOf(RpNamedValue("o", resultVar))), CgDataPointer(false))
-    let leave = arrayOf<Op>(OpLabel(Dict(), "fillback"), OpJump(Dict(), "fillhead"), OpLabel(Dict(), "fillend"),
-        OpMove(Dict(), unpinVar, unpin, true))
+    let body = arrayOf<Operation>(CallOperation(Dict(), param(arrIdx), NewStruct(listOf(NamedValue("_0", iVar))),
+        elemVar, false, false, None),
+        MoveOperation(Dict(), ObjectField(elemCtype, resultVar, cname, "array", iVar, false, true), elemVar, false),
+        MoveOperation(Dict(), iNext, int32Op("int32_add", iVar, IntegerConstant(1, 32), IntType(32)), false))
+    let unpin = RuntimeInvoke("object_unpin", NewStruct(listOf(NamedValue("o", resultVar))), DataPointerType(false))
+    let leave = arrayOf<Operation>(LabelOperation(Dict(), "fillback"), JumpOperation(Dict(), "fillhead"),
+        LabelOperation(Dict(), "fillend"), MoveOperation(Dict(), unpinVar, unpin, true))
     let ops = scalars
-        |> (o) => pushAll<Op>(o, enter)
-        |> (o) => pushAll<Op>(o, test)
-        |> (o) => pushAll<Op>(o, body)
-        |> (o) => pushAll<Op>(o, leave)
+        |> (o) => pushAll<Operation>(o, enter)
+        |> (o) => pushAll<Operation>(o, test)
+        |> (o) => pushAll<Operation>(o, body)
+        |> (o) => pushAll<Operation>(o, leave)
     let vars = prepend(paramsVar, prepend(resultVar, prepend(sizeVar, listOf(unpinVar, iVar, iNext, elemVar))))
     ret bundleFull(vars, ops, resultVar)
 
@@ -179,8 +181,8 @@ fun _genNewArray(cs: ClassStatement, af: LetStatement, cname: String, paramsVar:
     (afSpec: ArrayFieldSpec) => fill(afSpec)
     () => emptyBundle() # unreachable
 
-fun genNewEnum(ne: NewEnumExpression, resolver: Resolver, pinned: Bool): GBundle
-  fun construct(rootSpec: TypeSpec): GBundle
+fun genNewEnum(ne: NewEnumExpression, resolver: Resolver, pinned: Bool): OperationBundle
+  fun construct(rootSpec: TypeSpec): OperationBundle
     let arguments = map(ne.fieldArguments, (fa) => PunArg(fa.name, fa.value))
     ret classifyRepr(rootSpec, resolver)
         |> (repr) => reprConstructEnumValue(repr, ne.leafName, arguments, resolver, pinned)
