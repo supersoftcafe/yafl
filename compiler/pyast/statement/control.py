@@ -27,7 +27,7 @@ import pyast.hints as h
 import pyast.utils as u
 
 from pyast.statement.base import Statement, DataStatement
-from pyast.statement.lets import LetStatement
+from pyast.statement.lets import BindingStatement, LetStatement
 from pyast.statement.function import FunctionStatement
 
 
@@ -491,7 +491,7 @@ def local_finder(statements: Sequence[Statement]) -> Callable[[str], list[g.Reso
     and its nested functions."""
     def finder(query: str) -> list[g.Resolved[DataStatement]]:
         lets = [g.Resolved(let.name, let, g.ResolvedScope.LOCAL)
-                for x in statements if isinstance(x, LetStatement)
+                for x in statements if isinstance(x, BindingStatement)
                 for let in x.flatten() if g.name_matches(let.name, query)]
         funs = [g.Resolved(fun.name, fun, g.ResolvedScope.LOCAL)
                 for fun in statements if isinstance(fun, FunctionStatement) and g.name_matches(fun.name, query)]
@@ -558,14 +558,14 @@ def unevaluable_let_errors(statements: Sequence[Statement], value: e.Expression 
     value — is reported."""
     names: dict[str, int] = {}
     for i, stmt in enumerate(statements):
-        if isinstance(stmt, LetStatement):
+        if isinstance(stmt, BindingStatement):
             for let in stmt.flatten():
                 names[let.name] = i
     if not names:
         return []
     edges: dict[str, list[str]] = {}
     for i, stmt in enumerate(statements):
-        reads = u.names_always_read(stmt) if isinstance(stmt, LetStatement) else set()
+        reads = u.names_always_read(stmt) if isinstance(stmt, BindingStatement) else set()
         edges[str(i)] = sorted({str(names[n]) for n in reads if n in names}, key=int)
 
     errors: list[Error] = []
@@ -573,7 +573,7 @@ def unevaluable_let_errors(statements: Sequence[Statement], value: e.Expression 
         if len(scc) == 1 and scc[0] not in edges[scc[0]]:
             continue
         members = {int(i) for i in scc}
-        cycle_names = {let.name for i in members if isinstance(statements[i], LetStatement)
+        cycle_names = {let.name for i in members if isinstance(statements[i], BindingStatement)
                        for let in statements[i].flatten()}
         written = sorted(g.bare_name(n) for n in cycle_names)
         readers = [x for i, x in enumerate(statements) if i not in members]

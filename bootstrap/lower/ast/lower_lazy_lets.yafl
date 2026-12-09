@@ -25,14 +25,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
 
   # THE decision is staticGlobalPlan, the routine the static emitter uses, so
   # promotion and emission can never disagree.
-  fun isLiteralInit(variable: LetStatement): Bool
-    ret staticGlobalPlan(variable, resolver, List()) is List<Global>
-
-  # A destructure is a let (Python's DestructureStatement extends
-  # LetStatement): its name, value and slot type, planned like any other.
-  fun asLet(destructure: DestructureStatement): LetStatement
-    ret LetStatement(destructure.lineRef, destructure.name, destructure.attributes, List(), destructure.declaredType,
-        destructure.defaultValue, "", List(), inventedAt(destructure.lineRef), false, None)
+  fun isLiteralInit(binding: BindingStatement): Bool
+    ret staticGlobalPlan(binding, resolver, List()) is List<Global>
 
   # Every top-level let — a destructure too — whose initialiser cannot be a
   # direct C static becomes [lazy], so it runs through the lazy-thunk
@@ -41,11 +35,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
   fun promoted(statement: Statement): Statement
     let deferring = Attribute("lazy", None)
     ret match(statement)
-      (variable: LetStatement(defaultValue = :Expression, declaredType = :TypeSpec)) if !isDeferredInit(variable)
-          && !isLiteralInit(variable) => with variable(attributes = prepend(deferring, variable.attributes))
-      (destructure: DestructureStatement(defaultValue = :Expression,
-          declaredType = :TypeSpec)) if !destructureIsDeferredInit(destructure) && !isLiteralInit(asLet(destructure)) =>
-          with destructure(attributes = prepend(deferring, destructure.attributes))
+      (binding: BindingStatement(defaultValue = :Expression, declaredType = :TypeSpec)) if !isDeferredInit(binding)
+          && !isLiteralInit(binding) => with binding(attributes = prepend(deferring, binding.attributes))
       () => statement
 
   # The declared type of every deferred let, by name: compile has uniquified
@@ -70,7 +61,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
       () => None
 
   fun thunk(line: LineRef, value: Expression, declared: TypeSpec): Expression
-    let parameters = DestructureStatement(line, "_", List(), TupleSpec(line, List()), List(), None, false)
+    let parameters = DestructureStatement(line, "_", None, List(), List(), List(), None, TupleSpec(line, List()), false,
+        List())
     ret LambdaExpression(line, parameters, value, CallableSpec(line, TupleSpec(line, List()), declared))
 
   # EVERY deferred initialiser becomes a nullary `() => value` thunk, so
@@ -101,7 +93,7 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
 fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
   fun deferred(statement: Statement): Bool
     ret match(statement)
-      (destructure: DestructureStatement) => destructureIsDeferredInit(destructure)
+      (destructure: DestructureStatement) => isDeferredInit(destructure)
       () => false
 
   fun split(statement: Statement): List<Statement>
@@ -120,8 +112,8 @@ fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
           (binding: LetStatement) => binding.name
           () => "")
         |> (names) => $"$destructure${join(names, "$")}"
-    let holding = LetStatement(line, holder, destructure.attributes, List(), slot, destructure.defaultValue, "", List(),
-        inventedAt(line), false, None)
+    let holding = LetStatement(line, holder, None, destructure.attributes, List(), List(), destructure.defaultValue,
+        slot, false, "", inventedAt(line))
 
     fun field(target: Statement, index: Int): List<Statement>
       fun read(name: String): Expression

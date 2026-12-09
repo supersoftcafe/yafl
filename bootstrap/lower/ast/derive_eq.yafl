@@ -72,8 +72,8 @@ fun derivedInstance(declaration: EnumStatement): Statement
   let name = owner == "" ? $"instance$eq{tag}" : $"{owner}::instance$eq{tag}"
   let pattern = NamedSpec(line, "System::BasicEquality", listOf(NamedSpec(line, declaration.name, List())))
   let leaves = _leaves(declaration, List()) ?? List()
-  ret TraitInstanceStatement(line, name, List(), true, List(), pattern, List(),
-      listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)), declaration.imports)
+  ret TraitInstanceStatement(line, name, declaration.imports, List(), List(), List(), true, pattern,
+      listOf(_equalsMember(declaration, leaves), _hashMember(declaration, leaves)))
 
 # A constructible leaf: its unique name, and all its fields root-down.
 class [final] _Leaf(name: String, fields: List<Statement>)
@@ -274,8 +274,8 @@ fun _call(function: String, arguments: List<Expression>, line: LineRef): Express
       TupleExpression(line, map(arguments, (argument) => madeEntry("", false, argument))), None)
 
 fun _parameter(name: String, typeName: String, line: LineRef): Statement
-  ret LetStatement(line, hashName(name, line), List(), List(), NamedSpec(line, typeName, List()), None, "", List(),
-      inventedAt(line))
+  ret LetStatement(line, hashName(name, line), None, List(), List(), List(), None, NamedSpec(line, typeName, List()),
+      false, "", inventedAt(line))
 
 fun _field(binder: String, field: Statement, line: LineRef): Expression
   ret DotExpression(line, _reference(binder, line), bareName(stmtName(field)))
@@ -313,8 +313,8 @@ fun _equalsMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
           MatchExpression(line, left, arms)), "")
   let parameters = funParamsStmt(listOf(_parameter("left", declaration.name, line),
       _parameter("right", declaration.name, line)), line)
-  ret FunctionStatement(line, hashName("`==`", line), List(), List(), parameters, body, BuiltinSpec(line, "bool"),
-      List(), inventedAt(line))
+  ret FunctionStatement(line, hashName("`==`", line), None, List(), List(), List(), parameters, body,
+      BuiltinSpec(line, "bool"), inventedAt(line))
 
 # hashOf: a peek/store cache around a variant-wise mix.
 fun _hashMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
@@ -335,11 +335,12 @@ fun _hashMember(declaration: EnumStatement, leaves: List<_Leaf>): Statement
 
   let arms = fold(leaves, (arms = List<MatchArm>(), index = 0),
       (acc, leaf) => (arms = append(acc.arms, arm(leaf, acc.index)), index = acc.index + 1)).arms
-  let cached = LetStatement(line, hashName("$dhc", line), List(), List(), BuiltinSpec(line, "int32"),
-      _operation("int32", "yafl_hash_peek", listOf(value), line), "", List(), inventedAt(line))
+  let cached = LetStatement(line, hashName("$dhc", line), None, List(), List(), List(),
+      _operation("int32", "yafl_hash_peek", listOf(value), line), BuiltinSpec(line, "int32"), false, "",
+      inventedAt(line))
   let stored = _operation("int32", "yafl_hash_store", listOf(value, MatchExpression(line, value, arms)), line)
   let isEmptySlot = _operation("bool", "int32_test_eq", listOf(cache, IntegerExpression(line, 0, 32)), line)
   let body = BlockExpression(line, listOf<Statement>(cached), TernaryExpression(line, isEmptySlot, stored, cache), "")
   let parameters = funParamsStmt(listOf(_parameter("value", declaration.name, line)), line)
-  ret FunctionStatement(line, hashName("hashOf", line), List(), List(), parameters, body, BuiltinSpec(line, "int32"),
-      List(), inventedAt(line))
+  ret FunctionStatement(line, hashName("hashOf", line), None, List(), List(), List(), parameters, body,
+      BuiltinSpec(line, "int32"), inventedAt(line))

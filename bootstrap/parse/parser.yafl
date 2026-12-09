@@ -417,9 +417,9 @@ fun _parseTargetArray(attributes: List<Attribute>, name: String, subs: List<Stat
 fun _targetStmt(attributes: List<Attribute>, name: String, subs: List<Statement>, ty: TypeSpec|None, mark: String,
     dflt: Expression|None, lineRef: LineRef, nameAt: LineRef): Statement
   if name == "" && !isEmpty(subs)
-    ret DestructureStatement(lineRef, "_", attributes, ty, subs, None)
-  ret LetStatement(lineRef, hashName(name, lineRef), attributes, List(), _arrayTy(ty, mark, lineRef), dflt, mark,
-      List(), nameAt)
+    ret DestructureStatement(lineRef, "_", None, attributes, List(), List(), None, ty, false, subs)
+  ret LetStatement(lineRef, hashName(name, lineRef), None, attributes, List(), List(), dflt,
+      _arrayTy(ty, mark, lineRef), false, mark, nameAt)
 
 # `name: Elem[lenField]` — the declared type is the trailing-array field type.
 fun _arrayTy(ty: TypeSpec|None, mark: String, lineRef: LineRef): TypeSpec|None
@@ -1014,7 +1014,7 @@ fun _parseLambdaBody(pars: List<Statement>, lineRef: LineRef, inner: LineRef,
     ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   ret _hardened(_parseExpr(ps), "missing lambda body")
       ?> (a: Expression, rest: Ps) => (LambdaExpression(lineRef,
-          DestructureStatement(inner, "_", List(), None, pars, None), a), rest)
+          DestructureStatement(inner, "_", None, List(), List(), List(), None, None, false, pars), a), rest)
 
 fun _parseTupleTerm(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
   if !_atSym(ps, "(")
@@ -1501,8 +1501,8 @@ fun _parseTypealiasTy(attributes: List<Attribute>, name: String, nameAt: LineRef
       |> _bump
       |> _parseType
       |> (parsed) => _hardened(parsed, "invalid typealias statement")
-      ?> (t2: TypeSpec, rest: Ps) => (TypeAliasStatement(lineRef, hashName(name, lineRef), attributes, gen, t2, List(),
-          nameAt), rest)
+      ?> (t2: TypeSpec, rest: Ps) => (TypeAliasStatement(lineRef, hashName(name, lineRef), None, attributes, gen,
+          List(), t2, nameAt), rest)
 
 fun _parseLet(lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseLetNamed(al, lineRef, rest)
@@ -1530,7 +1530,7 @@ fun _parseDestructureLet(attributes: List<Attribute>, subs: List<Statement>, lin
 fun _parseDestructureInit(attributes: List<Attribute>, subs: List<Statement>, ty: TypeSpec|None, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   if !_atSym(ps, "=")
-    ret (DestructureStatement(lineRef, "_", attributes, ty, subs, None), ps)
+    ret (DestructureStatement(lineRef, "_", None, attributes, List(), List(), None, ty, false, subs), ps)
   ret ps
       |> _bump
       |> _parseExpr
@@ -1540,7 +1540,7 @@ fun _parseDestructureInit(attributes: List<Attribute>, subs: List<Statement>, ty
 # A destructuring let with an initialiser: the holder carries the value
 # (DestructureStatement.default_value), the targets destructure it.
 fun _destructureWith(attributes: List<Attribute>, subs: List<Statement>, ty: TypeSpec|None, value: Expression,
-    lineRef: LineRef) => DestructureStatement(lineRef, "_", attributes, ty, subs, value)
+    lineRef: LineRef) => DestructureStatement(lineRef, "_", None, attributes, List(), List(), value, ty, false, subs)
 
 fun _parseLetTail(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
     lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
@@ -1582,8 +1582,8 @@ fun _parseFunWhere(attributes: List<Attribute>, name: String, nameAt: LineRef, g
   ret _parseMaybeWhere(ps)
       ?> (wl: List<TypeSpec>, rest: Ps) => _parseFunBody(attributes, name, nameAt, gen, pars, retTy, wl, lineRef, rest)
 
-fun funParamsStmt(pars: List<Statement>, lineRef: LineRef) => DestructureStatement(lineRef, "_", List(), None, pars,
-    None)
+fun funParamsStmt(pars: List<Statement>, lineRef: LineRef) => DestructureStatement(lineRef, "_", None, List(), List(),
+    List(), None, None, false, pars)
 
 fun _parseFunBody(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
     pars: List<Statement>, retTy: TypeSpec|None, wl: List<TypeSpec>, lineRef: LineRef,
@@ -1592,13 +1592,13 @@ fun _parseFunBody(attributes: List<Attribute>, name: String, nameAt: LineRef, ge
     let e = _parseExpr(_bump(ps))
     ret match(e.v)
       (f: ParseFailure) => (_harden(f, "invalid function statement"), e.rest)
-      (a: Expression) => (FunctionStatement(lineRef, hashName(name, lineRef), attributes, gen,
-          funParamsStmt(pars, lineRef), BlockExpression(lineRef, List(), a, ""), retTy, wl, nameAt), e.rest)
+      (a: Expression) => (FunctionStatement(lineRef, hashName(name, lineRef), None, attributes, gen, wl,
+          funParamsStmt(pars, lineRef), BlockExpression(lineRef, List(), a, ""), retTy, nameAt), e.rest)
   let b = _parseStmts(ps, List())
   ret match(b.v)
     (f: ParseFailure) => (f, b.rest)
-    (body: List<Statement>) => (FunctionStatement(lineRef, hashName(name, lineRef), attributes, gen,
-        funParamsStmt(pars, lineRef), _funBlock(body, lineRef), retTy, wl, nameAt), b.rest)
+    (body: List<Statement>) => (FunctionStatement(lineRef, hashName(name, lineRef), None, attributes, gen, wl,
+        funParamsStmt(pars, lineRef), _funBlock(body, lineRef), retTy, nameAt), b.rest)
 
 # __to_function: a trailing ReturnStatement becomes the block VALUE; any other
 # ending gives a Nothing value; an EMPTY body means no body at all (interface
@@ -1638,8 +1638,8 @@ fun _parseInstanceBody(attributes: List<Attribute>, gen: List<GenericParameter>,
     lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseStmts(ps, List())
       ?> (body: List<Statement>, rest: Ps) => (TraitInstanceStatement(lineRef,
-          $"instance${hash6(lineRef.filename, lineRef.line, lineRef.offset)}", attributes,
-          hasAttr(attributes, "ambient"), gen, pattern, wl, body), rest)
+          $"instance${hash6(lineRef.filename, lineRef.line, lineRef.offset)}", None, attributes, gen, wl,
+          hasAttr(attributes, "ambient"), pattern, body), rest)
 
 fun _parseClass(lineRef: LineRef, ps: Ps, isInterface: Bool): (v: Statement|ParseFailure, rest: Ps)
   ret _parseMaybeAttributes(ps) ?> (al: List<Attribute>, rest: Ps) => _parseClassNamed(al, isInterface, lineRef, rest)
@@ -1684,8 +1684,8 @@ fun _parseClassBody(attributes: List<Attribute>, name: String, nameAt: LineRef, 
     pars: List<Statement>, parents: List<TypeSpec>, wl: List<TypeSpec>, isInterface: Bool, lineRef: LineRef,
     ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseStmts(ps, List())
-      ?> (body: List<Statement>, rest: Ps) => (ClassStatement(lineRef, hashName(name, lineRef), attributes, gen,
-          funParamsStmt(pars, lineRef), parents, wl, body, isInterface, nameAt), rest)
+      ?> (body: List<Statement>, rest: Ps) => (ClassStatement(lineRef, hashName(name, lineRef), None, attributes, gen,
+          wl, funParamsStmt(pars, lineRef), parents, body, isInterface, nameAt), rest)
 
 # Attributes come BEFORE the name, exactly as parseClass takes them:
 # `enum [hashed] Foo`. Enums carried none until now, which is why `[mutable]`
@@ -1711,8 +1711,8 @@ fun _parseEnumParams(attributes: List<Attribute>, name: String, nameAt: LineRef,
 fun _parseEnumVariants(attributes: List<Attribute>, name: String, nameAt: LineRef, gen: List<GenericParameter>,
     hasParams: Bool, pars: List<Statement>, lineRef: LineRef, ps: Ps): (v: Statement|ParseFailure, rest: Ps)
   ret _parseVariantList(ps, List())
-      ?> (vl: List<Statement>, rest: Ps) => (EnumStatement(lineRef, hashName(name, lineRef), attributes, gen,
-          funParamsStmt(pars, lineRef), vl, hasParams, nameAt), rest)
+      ?> (vl: List<Statement>, rest: Ps) => (EnumStatement(lineRef, hashName(name, lineRef), None, attributes, gen,
+          List(), funParamsStmt(pars, lineRef), vl, hasParams, nameAt), rest)
 
 # Variants recover exactly as statements do (see parseStmts).
 fun _parseVariantList(ps: Ps, acc: List<Statement>): (v: List<Statement>|ParseFailure, rest: Ps)

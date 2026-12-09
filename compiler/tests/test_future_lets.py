@@ -14,6 +14,7 @@ from __future__ import annotations
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import compile_and_run_stdlib
 from tests.testutil import compile_c
+from tests.testutil import compile_errors
 
 _HDR = "namespace Main\nimport System\n"
 
@@ -76,6 +77,16 @@ fun main(): System::Int
 """
         with self.assertRaises(AssertionError):
             compile_and_run_stdlib(src)
+
+    def test_global_future_destructure_is_an_error(self):
+        # A destructure is a binding like any let, and takes the same rule.
+        src = _HDR + """\
+let [future] (a, b) = (1, 2)
+
+fun main(): System::Int
+  ret 0
+"""
+        self.assertIn("[future] is not supported on a global let", compile_errors(src))
 
     def test_lazy_future_conflict_is_an_error(self):
         src = _HDR + """\

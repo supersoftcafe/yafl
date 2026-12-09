@@ -177,8 +177,8 @@ fun _createFunctionFromLambda(literal: LambdaExpression, name: String, body: Exp
   let returned = match(literal.returnType)
     (callable: CallableSpec) => callable.result
     () => None
-  ret FunctionStatement(line, name, List(), List(), literal.parameters, BlockExpression(line, List(), body, ""),
-      returned, List(), inventedAt(line), false, false, List<Statement>())
+  ret FunctionStatement(line, name, List<Statement>(), List(), List(), List(), literal.parameters,
+      BlockExpression(line, List(), body, ""), returned, inventedAt(line), false, false)
 
 fun _createClassFromLambda(literal: LambdaExpression, name: String, function: Statement,
     captures: List<_Capture>): Statement
@@ -186,14 +186,14 @@ fun _createClassFromLambda(literal: LambdaExpression, name: String, function: St
 
   fun parameter(acc: List<Statement>, capture: _Capture): List<Statement>
     ret append(acc,
-        LetStatement(line, capturedFieldName(capture.name, line), List(), List(), capture.spec, None, "", List(),
-            inventedAt(line), false, List<Statement>()))
+        LetStatement(line, capturedFieldName(capture.name, line), List<Statement>(), List(), List(), List(), None,
+            capture.spec, false, "", inventedAt(line)))
 
   let entries = map(captures, (capture) => TupleEntrySpec(capturedFieldName(capture.name, line), capture.spec, None))
-  let parameters = DestructureStatement(line, "_", List(), TupleSpec(line, entries),
-      fold(captures, List<Statement>(), parameter), None, false)
-  ret ClassStatement(line, name, listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(), parameters, List(),
-      List(), listOf<Statement>(function), false, inventedAt(line), List<TypeSpec>(), List<Slot>(), List<Statement>())
+  let parameters = DestructureStatement(line, "_", None, List(), List(), List(), None, TupleSpec(line, entries), false,
+      fold(captures, List<Statement>(), parameter))
+  ret ClassStatement(line, name, List<Statement>(), listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(),
+      List(), parameters, List(), listOf<Statement>(function), false, inventedAt(line), List<TypeSpec>(), List<Slot>())
 
 # The closure built from the captures, and its method read. An entry's name is
 # the closure's field; its value reads the outer binding under the name it

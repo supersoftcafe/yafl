@@ -25,6 +25,7 @@ import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Ir::Ops
 import Bootstrap::Resolve::Access
 import Bootstrap::Resolve::GetType
+import Bootstrap::Resolve::Inference
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Resolve::Scopes
 import Bootstrap::StdlibCandidates
@@ -541,7 +542,7 @@ fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, Class
 
   fun statement(state: Dict<String, ClassSpec>, _scope: Resolver,
       node: Statement): (state: Dict<String, ClassSpec>, replacement: Statement|None)
-    ret (state = fold(_traitParams(node), state, constraint), replacement = None)
+    ret (state = fold(stmtWheres(node), state, constraint), replacement = None)
 
   fun expression(state: Dict<String, ClassSpec>, _scope: Resolver,
       node: Expression): (state: Dict<String, ClassSpec>, replacement: Expression|None)
@@ -552,16 +553,6 @@ fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, Class
 
   ret walkStatements(statements, emptyResolver, Dict<String, ClassSpec>(),
       Walk<Dict<String, ClassSpec>>(expression, statement, unchangedSpec<Dict<String, ClassSpec>>)).state
-
-# A named statement's `where` clauses.
-fun _traitParams(statement: Statement): List<TypeSpec>
-  ret match(statement)
-    (function: FunctionStatement) => function.traitParameters
-    (variable: LetStatement) => variable.traitParameters
-    (declaration: ClassStatement) => declaration.traitParameters
-    (alias: TypeAliasStatement) => alias.traitParameters
-    (declared: TraitInstanceStatement) => declared.traitParameters
-    () => List()
 
 # Monomorphisation's naming undone structurally: a bare `Wrap$generic$Leaf`
 # class spec is `Wrap<Leaf>` again, recursively. A constraint to discharge

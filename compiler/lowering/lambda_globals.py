@@ -22,7 +22,6 @@ import pyast.expression as e
 def lower_lambda_globals(statements: list[s.Statement]) -> list[s.Statement]:
     def convert(st: s.Statement) -> s.Statement:
         if (isinstance(st, s.LetStatement)
-                and not isinstance(st, s.DestructureStatement)
                 and isinstance(st.default_value, e.LambdaExpression)):
             lam = st.default_value
             # A lambda is fully typed by the time any lowering runs, so its

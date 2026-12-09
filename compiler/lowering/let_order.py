@@ -81,7 +81,7 @@ def order_lets(statements: list[s.Statement]) -> list[s.Statement]:
 def _ordered(statements: list[s.Statement]) -> list[s.Statement] | None:
     """One sequence in dependency order, keeping the written order wherever
     it can; None when that is the written order and nothing was promoted."""
-    if not any(isinstance(stmt, s.LetStatement) for stmt in statements):
+    if not any(isinstance(stmt, s.BindingStatement) for stmt in statements):
         return None
     # Promote every let on a cycle a promotion can break, until none is left.
     promoted = False
@@ -120,7 +120,7 @@ def _needs(stmts: list[s.Statement]) -> list[list[int]]:
     """For each statement, by index, the statements that must be ahead of it
     — what building it takes and what running it may force — in written
     order."""
-    binder = {let.name: i for i, stmt in enumerate(stmts) if isinstance(stmt, s.LetStatement)
+    binder = {let.name: i for i, stmt in enumerate(stmts) if isinstance(stmt, s.BindingStatement)
               for let in stmt.flatten()}
     reads = [u.referenced_names(stmt) for stmt in stmts]
     now = [u.names_read_now(stmt) for stmt in stmts]
@@ -143,7 +143,7 @@ def _needs(stmts: list[s.Statement]) -> list[list[int]]:
 
     def running(i: int) -> set[int]:
         stmt = stmts[i]
-        if _deferred(stmt) and not (isinstance(stmt, s.LetStatement) and stmt.is_future_init()):
+        if _deferred(stmt) and not (isinstance(stmt, s.BindingStatement) and stmt.is_future_init()):
             return set()
         start = reads[i] if _deferred(stmt) else now[i]
         seen: set[int] = set()
@@ -159,12 +159,12 @@ def _needs(stmts: list[s.Statement]) -> list[list[int]]:
 
 
 def _deferred(statement: s.Statement) -> bool:
-    return isinstance(statement, s.LetStatement) and statement.is_deferred_init()
+    return isinstance(statement, s.BindingStatement) and statement.is_deferred_init()
 
 
 def _as_lazy(statement: s.Statement) -> s.Statement:
     """The statement marked `[lazy]`, the attribute the `[lazy]` lowering acts
     on (a destructure is split there into one deferred slot per name)."""
-    if not isinstance(statement, s.LetStatement) or statement.is_deferred_init():
+    if not isinstance(statement, s.BindingStatement) or statement.is_deferred_init():
         return statement
     return dataclasses.replace(statement, attributes={**statement.attributes, "lazy": None})
