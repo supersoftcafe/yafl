@@ -22,9 +22,9 @@ import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::Resolve::Bundle
 import Bootstrap::StdlibCandidates
 
-fun splitProjectedAggregates(app: CgApp): CgApp
+fun splitProjectedAggregates(app: Application): Application
   # Bounded: nested aggregates peel one level per round.
-  fun [tail] fix(function: CgFunction, done: Set<String>, rounds: Int): CgFunction
+  fun [tail] fix(function: Function, done: Set<String>, rounds: Int): Function
     if rounds == 0
       ret function
     let splittable = _findSplittable(function, done)
@@ -35,47 +35,47 @@ fun splitProjectedAggregates(app: CgApp): CgApp
 
 # The original aggregate local (carrying its type), the index of its single
 # defining op, and field name → replacement scalar local.
-class [final] _Split(variable: RParam, definedAt: Int, fieldLocals: Dict<String, RParam>)
+class [final] _Split(variable: RValue, definedAt: Int, fieldLocals: Dict<String, RValue>)
 
 
 # ── the predicate ────────────────────────────────────────────────────────────
 
-# Read occurrences: a projection StructField(StackVar v, f) flattens to BOTH
-# the StructField and the inner StackVar, so a var whose every read is a
+# Read occurrences: a projection StructField(StackVariable v, f) flattens to BOTH
+# the StructField and the inner StackVariable, so a var whose every read is a
 # projection has local reads == projection reads. Any whole use (call arg,
-# Phi source, return, heap store, …) is a bare StackVar with no enclosing
+# Phi source, return, heap store, …) is a bare StackVariable with no enclosing
 # StructField, tipping the local reads above the projections.
 class [final] _Reads(locals: Dict<String, Int>, projections: Dict<String, Dict<String, Int>>)
 # The single definition site of each local (SSA → at most one; a local with
 # two writes is defensively skipped).
 class [final] _Definitions(sites: Dict<String, _Site>, multiple: Set<String>)
-class [final] _Site(variable: RParam, index: Int)
+class [final] _Site(variable: RValue, index: Int)
 
-fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Split>
-  let reads = fold(function.fnOps, _Reads(Dict(), Dict()), (acc, op) => fold(allParams(op), acc, countRead))
-  let definitions = fold(function.fnOps, (sites = _Definitions(Dict(), Set()), index = 0),
+fun _findSplittable(function: Function, done: Set<String>): Dict<String, _Split>
+  let reads = fold(function.operations, _Reads(Dict(), Dict()), (acc, op) => fold(allParams(op), acc, countRead))
+  let definitions = fold(function.operations, (sites = _Definitions(Dict(), Set()), index = 0),
       (acc, op) => (sites = fold(opGetLiveVars(op).writes, acc.sites,
           (sites, written) => define(sites, written, acc.index)), index = acc.index + 1)).sites
 
-  fun countRead(reads: _Reads, param: RParam): _Reads
+  fun countRead(reads: _Reads, param: RValue): _Reads
     ret match(param)
-      (local: RpStackVar) => with reads(locals = bumpCount(reads.locals, local.name))
-      (read: RpStructField(structVal = base: RpStackVar)) => with reads(projections = put(reads.projections, base.name,
-          bumpCount(get(reads.projections, base.name) ?? Dict(), read.field)))
+      (local: StackVariable) => with reads(locals = bumpCount(reads.locals, local.name))
+      (read: StructField(structValue = base: StackVariable)) => with reads(projections = put(reads.projections,
+          base.name, bumpCount(get(reads.projections, base.name) ?? Dict(), read.field)))
       () => reads
 
-  fun define(definitions: _Definitions, written: RParam, index: Int): _Definitions
+  fun define(definitions: _Definitions, written: RValue, index: Int): _Definitions
     ret match(written)
-      (local: RpStackVar) => _Definitions(put(definitions.sites, local.name, _Site(written, index)),
+      (local: StackVariable) => _Definitions(put(definitions.sites, local.name, _Site(written, index)),
           contains(definitions.sites, local.name) ? add(definitions.multiple, local.name) : definitions.multiple)
       () => definitions
 
   # Project after an ordinary single-result definition only; a Phi join
   # (loop-carried / merged) and side-effect-anchoring keep-Moves stay whole.
-  fun definedPlainly(op: Op): Bool
+  fun definedPlainly(op: Operation): Bool
     ret match(op)
-      (:OpMove(moveKeep = *false)) => true
-      (:OpCall) => true
+      (:MoveOperation(keep = *false)) => true
+      (:CallOperation) => true
       () => false
 
   fun considerSite(splittable: Dict<String, _Split>, name: String, site: _Site): Dict<String, _Split>
@@ -85,15 +85,14 @@ fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Spli
     let projected = get(reads.projections, name) ?? Dict<String, Int>()
     let projections = fold(keys(projected), 0, (total, field) => total + countOf(projected, field))
     let count = countOf(reads.locals, name)
-    if isEmpty(fields) || count == 0 || count != projections || !definedPlainly(function.fnOps[site.index])
+    if isEmpty(fields) || count == 0 || count != projections || !definedPlainly(function.operations[site.index])
       ret splittable
-    let fieldTypes = fold(fields, Dict<String, CgType>(),
-        (types, field) => put(types, field.fieldName, field.fieldType))
+    let fieldTypes = fold(fields, Dict<String, CType>(), (types, field) => put(types, field.name, field.type))
     ret put(splittable, name,
         _Split(site.variable, site.index,
-            fold(keys(projected), Dict<String, RParam>(),
+            fold(keys(projected), Dict<String, RValue>(),
                 (locals, field) => put(locals, field,
-                    RpStackVar(get(fieldTypes, field) ?? CgVoid(), $"{name}${field}")))))
+                    StackVariable(get(fieldTypes, field) ?? VoidType(), $"{name}${field}")))))
 
   fun consider(splittable: Dict<String, _Split>, name: String): Dict<String, _Split>
     if contains(definitions.multiple, name) || contains(done, name)
@@ -111,13 +110,13 @@ fun _findSplittable(function: CgFunction, done: Set<String>): Dict<String, _Spli
 # NOT routed through the replacer, so they keep reading the original v and
 # seed each field local exactly once, right after v is defined — before any
 # suspension can intervene.
-fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
+fun _apply(function: Function, splittable: Dict<String, _Split>): Function
   let byDefinition = fold(values(splittable), Dict<Int, _Split>(),
       (splits, split) => put(splits, split.definedAt, split))
 
-  fun replaced(param: RParam): RParam
+  fun replaced(param: RValue): RValue
     ret match(param)
-      (read: RpStructField(structVal = base: RpStackVar)) => match(get(splittable, base.name))
+      (read: StructField(structValue = base: StackVariable)) => match(get(splittable, base.name))
         (split: _Split) => get(split.fieldLocals, read.field) ?? param
         () => param
       () => param
@@ -126,24 +125,26 @@ fun _apply(function: CgFunction, splittable: Dict<String, _Split>): CgFunction
   fun fieldsOf(split: _Split): List<String>
     ret sort(keys(split.fieldLocals))
 
-  fun localOf(split: _Split, field: String): RParam
-    ret get(split.fieldLocals, field) ?? RpStructField(split.variable, field)
+  fun localOf(split: _Split, field: String): RValue
+    ret get(split.fieldLocals, field) ?? StructField(split.variable, field)
 
-  fun seeded(ops: Array<Op>, split: _Split): Array<Op>
+  fun seeded(ops: Array<Operation>, split: _Split): Array<Operation>
     ret fold(fieldsOf(split), ops,
-        (acc, field) => push(acc, OpMove(Dict(), localOf(split, field), RpStructField(split.variable, field), false)))
+        (acc, field) => push(acc,
+            MoveOperation(Dict(), localOf(split, field), StructField(split.variable, field), false)))
 
-  fun rewritten(ops: Array<Op>, op: Op, index: Int): Array<Op>
+  fun rewritten(ops: Array<Operation>, op: Operation, index: Int): Array<Operation>
     let pushed = push(ops, opReplaceParams(op, replaced))
     ret match(get(byDefinition, index))
       (split: _Split) => seeded(pushed, split)
       () => pushed
 
-  let ops = fold(function.fnOps, (ops = Array<Op>(), index = 0),
+  let ops = fold(function.operations, (ops = Array<Operation>(), index = 0),
       (acc, op) => (ops = rewritten(acc.ops, op, acc.index), index = acc.index + 1)).ops
-  let newFields = fold(sort(keys(splittable)), List<CgField>(), (fields, name) => match(get(splittable, name))
+  let newFields = fold(sort(keys(splittable)), List<StructMember>(), (fields, name) => match(get(splittable, name))
     (split: _Split) => concat(fields,
         map(fieldsOf(split),
-            (field) => localOf(split, field) |> (local) => CgField(stackVarName(local), getType(local))))
+            (field) => localOf(split, field) |> (local) => StructMember(stackVarName(local), getType(local))))
     () => fields)
-  ret with function(fnOps = ops, fnStackVars = CgStruct(concat(structFieldsOrEmpty(function.fnStackVars), newFields)))
+  ret with function(operations = ops,
+      stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), newFields)))

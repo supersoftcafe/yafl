@@ -29,19 +29,19 @@ import dataclasses
 
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Call, Return, Move, Label, Jump, JumpIf, Phi
-from codegen.param import (RParam, StackVar, ObjectField, ArrayElement,
+from codegen.ops import Operation, Call, Return, Move, Label, Jump, JumpIf, Phi
+from codegen.param import (RValue, StackVariable, ObjectField, ArrayElement,
                            Integer, RuntimeInvoke, NewStruct, StructField)
 
 
 _OPAQUE = ("opaque",)
 
 
-def _single_defs(ops: tuple[Op, ...]) -> dict[str, RParam | Phi]:
-    """StackVar name → its unique definition (a Move source, or the Phi op).
+def _single_defs(ops: tuple[Operation, ...]) -> dict[str, RValue | Phi]:
+    """StackVariable name → its unique definition (a Move source, or the Phi op).
     Multi-defined names are dropped: resolution must not guess."""
     counts: dict[str, int] = {}
-    defs: dict[str, RParam | Phi] = {}
+    defs: dict[str, RValue | Phi] = {}
 
     def seen(name: str, value) -> None:
         counts[name] = counts.get(name, 0) + 1
@@ -54,7 +54,7 @@ def _single_defs(ops: tuple[Op, ...]) -> dict[str, RParam | Phi]:
     return {n: v for n, v in defs.items() if counts[n] == 1}
 
 
-def _field_stores(ops: tuple[Op, ...], res: "_Resolver") -> dict[tuple, tuple]:
+def _field_stores(ops: tuple[Operation, ...], res: "_Resolver") -> dict[tuple, tuple]:
     """(base_id, field) → stored value id, for object fields stored exactly
     once (an array's length field is: written at creation, immutable after).
     Lets a length LOAD resolve to the value it was created with, so a guard
@@ -76,31 +76,31 @@ class _Resolver:
     transparent (resolves to its entry value); an INDUCTION Phi is its own
     id. Cycles resolve to opaque."""
 
-    def __init__(self, defs: dict[str, RParam | Phi]):
+    def __init__(self, defs: dict[str, RValue | Phi]):
         self.defs = defs
         self.inductions: set[str] = set()
         self._memo: dict[str, tuple] = {}
 
-    def resolve(self, rp: RParam, _visiting: frozenset[str] = frozenset()) -> tuple:
+    def resolve(self, rp: RValue, _visiting: frozenset[str] = frozenset()) -> tuple:
         if isinstance(rp, Integer):
             return ("int", rp.value, rp.precision)
         if isinstance(rp, ObjectField):
             return ("field", self.resolve(rp.pointer, _visiting), rp.field)
         if isinstance(rp, RuntimeInvoke):
-            args = rp.parameters
-            arg_ids = (tuple(self.resolve(v, _visiting) for _, v in args.values)
-                       if isinstance(args, NewStruct) else _OPAQUE)
+            arguments = rp.parameters
+            arg_ids = (tuple(self.resolve(v, _visiting) for _, v in arguments.values)
+                       if isinstance(arguments, NewStruct) else _OPAQUE)
             return ("invoke", rp.function, arg_ids)
         if isinstance(rp, StructField):
             inner = rp.struct
-            if isinstance(inner, StackVar):
+            if isinstance(inner, StackVariable):
                 d = self.defs.get(inner.name)
                 if isinstance(d, NewStruct):
                     val = next((v for n, v in d.values if n == rp.field), None)
                     if val is not None:
                         return self.resolve(val, _visiting)
             return _OPAQUE
-        if not isinstance(rp, StackVar):
+        if not isinstance(rp, StackVariable):
             return _OPAQUE
         name = rp.name
         if name in self._memo:
@@ -149,7 +149,7 @@ class _Resolver:
         return getattr(self, "_entry", {}).get(induction_name)
 
 
-def _loop_regions(ops: tuple[Op, ...]) -> list[tuple[int, int]]:
+def _loop_regions(ops: tuple[Operation, ...]) -> list[tuple[int, int]]:
     label_at = {op.name: i for i, op in enumerate(ops) if isinstance(op, Label)}
     return [(label_at[op.name], i) for i, op in enumerate(ops)
             if isinstance(op, Jump) and op.name in label_at and label_at[op.name] < i]
@@ -214,7 +214,7 @@ def _eliminate_in_function(fn: Function) -> Function:
         if not proven:
             continue
 
-        def flip(rp: RParam) -> RParam:
+        def flip(rp: RValue) -> RValue:
             if not (isinstance(rp, ArrayElement) and rp.checked):
                 return rp
             idx = res.resolve(rp.index)

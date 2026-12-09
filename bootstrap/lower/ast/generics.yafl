@@ -34,7 +34,7 @@ import Bootstrap::Types::CheckTypes
 
 # The program with every generic made concrete, or the original program and
 # the errors that stopped it.
-fun convertGenericToConcrete(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>)
+fun convertGenericToConcrete(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
   let converted = _convertGenericsIterative(statements)
   if !isEmpty(converted.errors)
     ret (statements = statements, errors = converted.errors)
@@ -47,11 +47,11 @@ fun convertGenericToConcrete(statements: List<PStmt>): (statements: List<PStmt>,
 # wanted at. Requests are deduplicated BY IDENTITY (the ruling: identity =
 # name + ALL type arguments, as TypeIds), keyed by _instanceKey; the request
 # keeps the argument SPECS, which instantiation substitutes into the template.
-class [final] _Request(name: String, arguments: List<Spec>)
+class [final] _Request(name: String, arguments: List<TypeSpec>)
 
 # The identity key of an instantiation request. Callers gate on
 # _isConcreteTypeArgs first, where the total spelling IS the identity.
-fun _instanceKey(name: String, arguments: List<Spec>): String
+fun _instanceKey(name: String, arguments: List<TypeSpec>): String
   ret $"{name}|{tiJoin(spellList(arguments))}"
 
 # A first-wins merge: an identity already requested keeps its original request.
@@ -69,16 +69,16 @@ fun _requested(refs: Dict<String, _Request>, request: _Request): Dict<String, _R
 
 # The unique name of a monomorphised generic: `name$generic$uid1_uid2`,
 # "unknown" for an argument without one.
-fun _createUniqueName(baseName: String, arguments: List<Spec>): String
+fun _createUniqueName(baseName: String, arguments: List<TypeSpec>): String
   ret isEmpty(arguments) ? baseName : $"{baseName}$generic${_typeSignature(arguments)}"
 
-fun _typeSignature(arguments: List<Spec>): String
+fun _typeSignature(arguments: List<TypeSpec>): String
   ret join(map(arguments, (argument) => uid(argument) == "" ? "unknown" : uid(argument)), "_")
 
 # The TOTAL spelling of a spec, for the instantiation sort's tie-break: uid
 # collapses id-less specs, so structurally DIFFERENT argument lists can share
 # a sort key. The serialised TypeId — one identity spelling, ast/identity.yafl.
-fun _deepId(spec: Spec): String
+fun _deepId(spec: TypeSpec): String
   ret tiSerialise(spellingOf(spec))
 
 
@@ -95,10 +95,10 @@ fun _deepId(spec: Spec): String
 # `instance <A,B> BasicEquality<(:A,:B)>` mangled to
 # `BasicEquality$generic$unknown`, which no concrete demand could unify
 # against — the reason a tuple could not be a Dict key).
-fun _isConcreteTypeArgs(arguments: List<Spec>): Bool
-  fun concrete(argument: Spec): Bool
+fun _isConcreteTypeArgs(arguments: List<TypeSpec>): Bool
+  fun concrete(argument: TypeSpec): Bool
     ret match(argument)
-      (:SGeneric) => false
+      (:GenericPlaceholderSpec) => false
       () => !_awaitsRedirect(argument) && !_containsPlaceholder(argument)
 
   ret all(arguments, concrete)
@@ -111,26 +111,26 @@ fun _isConcreteTypeArgs(arguments: List<Spec>): Bool
 # [tail] function then finds no self-call at all). Nested positions count as
 # the top one does: `(String, Dict<String, List<Int>>)` waits for `List<Int>`
 # and then `Dict<…>` to land.
-fun _awaitsRedirect(spec: Spec|None): Bool
+fun _awaitsRedirect(spec: TypeSpec|None): Bool
   ret match(spec)
-    (enumeration: SEnum) => !isEmpty(enumeration.seParams)
-    (declared: SClass) => !isEmpty(declared.scParams)
-    (named: SNamed) => !isEmpty(named.snParams)
-    (combination: SCombination) => any(combination.scTypes, _awaitsRedirect)
-    (tuple: STuple) => any(tuple.stEntries, (entry) => _awaitsRedirect(entry.seType))
-    (callable: SCallable) => _awaitsRedirect(callable.scParams2) || _awaitsRedirect(callable.scResult)
+    (enumeration: EnumSpec) => !isEmpty(enumeration.typeParameters)
+    (declared: ClassSpec) => !isEmpty(declared.typeParameters)
+    (named: NamedSpec) => !isEmpty(named.typeParameters)
+    (combination: CombinationSpec) => any(combination.types, _awaitsRedirect)
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => _awaitsRedirect(entry.type))
+    (callable: CallableSpec) => _awaitsRedirect(callable.parameters) || _awaitsRedirect(callable.result)
     () => false
 
 # Does `spec` hold a placeholder anywhere? isConcrete is no help: a
-# placeholder is a fully-formed type, just an unbound one. No SNamed case:
+# placeholder is a fully-formed type, just an unbound one. No NamedSpec case:
 # name resolution has converged, so none survive here.
-fun _containsPlaceholder(spec: Spec|None): Bool
+fun _containsPlaceholder(spec: TypeSpec|None): Bool
   ret match(spec)
-    (:SGeneric) => true
-    (combination: SCombination) => any(combination.scTypes, _containsPlaceholder)
-    (declared: SClass) => any(declared.scParams, _containsPlaceholder)
-    (tuple: STuple) => any(tuple.stEntries, (entry) => _containsPlaceholder(entry.seType))
-    (enumeration: SEnum) => any(enumeration.seParams, _containsPlaceholder)
+    (:GenericPlaceholderSpec) => true
+    (combination: CombinationSpec) => any(combination.types, _containsPlaceholder)
+    (declared: ClassSpec) => any(declared.typeParameters, _containsPlaceholder)
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => _containsPlaceholder(entry.type))
+    (enumeration: EnumSpec) => any(enumeration.typeParameters, _containsPlaceholder)
     () => false
 
 # Is type parameter `name` used anywhere in `spec` NOT inside a union? How
@@ -139,13 +139,14 @@ fun _containsPlaceholder(spec: Spec|None): Bool
 # it — a benign gap the `where` clause may fill; used OUTSIDE any union (S in
 # `Grow<S>`), unification should have pinned it, so the match never really
 # named this instance and the caller bails.
-fun _appearsOutsideUnion(spec: Spec|None, name: String, inUnion: Bool): Bool
+fun _appearsOutsideUnion(spec: TypeSpec|None, name: String, inUnion: Bool): Bool
   ret match(spec)
-    (generic: SGeneric) => generic.sgName == name && !inUnion
-    (combination: SCombination) => any(combination.scTypes, (member) => _appearsOutsideUnion(member, name, true))
-    (declared: SClass) => any(declared.scParams, (argument) => _appearsOutsideUnion(argument, name, inUnion))
-    (tuple: STuple) => any(tuple.stEntries, (entry) => _appearsOutsideUnion(entry.seType, name, inUnion))
-    (enumeration: SEnum) => any(enumeration.seParams, (argument) => _appearsOutsideUnion(argument, name, inUnion))
+    (generic: GenericPlaceholderSpec) => generic.name == name && !inUnion
+    (combination: CombinationSpec) => any(combination.types, (member) => _appearsOutsideUnion(member, name, true))
+    (declared: ClassSpec) => any(declared.typeParameters, (argument) => _appearsOutsideUnion(argument, name, inUnion))
+    (tuple: TupleSpec) => any(tuple.entries, (entry) => _appearsOutsideUnion(entry.type, name, inUnion))
+    (enumeration: EnumSpec) => any(enumeration.typeParameters,
+        (argument) => _appearsOutsideUnion(argument, name, inUnion))
     () => false
 
 
@@ -155,29 +156,30 @@ class [final] _Found(data: Dict<String, _Request>, types: Dict<String, _Request>
 
 # Every concrete instantiation: a name, a constructor, an enum or a named spec
 # with concrete type arguments is a DATA reference; a class spec a TYPE one.
-fun _findConcreteInstantiations(statements: List<PStmt>): _Found
-  fun data(found: _Found, name: String, arguments: List<Spec>): _Found
+fun _findConcreteInstantiations(statements: List<Statement>): _Found
+  fun data(found: _Found, name: String, arguments: List<TypeSpec>): _Found
     ret !isEmpty(arguments) && _isConcreteTypeArgs(arguments)
         ? with found(data = _requested(found.data, _Request(name, arguments)))
         : found
 
-  fun expression(found: _Found, _scope: Resolver, node: PExpr): (s: _Found, r: PExpr|None)
+  fun expression(found: _Found, _scope: Resolver, node: Expression): (state: _Found, replacement: Expression|None)
     let next = match(node)
-      (name: PeName) => data(found, name.refName, name.refTypeParams)
-      (created: PeNewEnum) => data(found, created.rootName, created.neTypeParams)
+      (name: NamedExpression) => data(found, name.name, name.typeParameters)
+      (created: NewEnumExpression) => data(found, created.rootName, created.typeParameters)
       () => found
-    ret (s = next, r = None)
+    ret (state = next, replacement = None)
 
-  fun spec(found: _Found, _scope: Resolver, node: Spec): (s: _Found, r: Spec|None)
+  fun spec(found: _Found, _scope: Resolver, node: TypeSpec): (state: _Found, replacement: TypeSpec|None)
     let next = match(node)
-      (declared: SClass) if !isEmpty(declared.scParams) && _isConcreteTypeArgs(declared.scParams) =>
-          with found(types = _requested(found.types, _Request(declared.scName, declared.scParams)))
-      (enumeration: SEnum) => data(found, enumeration.seRoot, enumeration.seParams)
-      (named: SNamed) => data(found, named.snName, named.snParams)
+      (declared: ClassSpec) if !isEmpty(declared.typeParameters) && _isConcreteTypeArgs(declared.typeParameters) =>
+          with found(types = _requested(found.types, _Request(declared.name, declared.typeParameters)))
+      (enumeration: EnumSpec) => data(found, enumeration.rootName, enumeration.typeParameters)
+      (named: NamedSpec) => data(found, named.name, named.typeParameters)
       () => found
-    ret (s = next, r = None)
+    ret (state = next, replacement = None)
 
-  ret walkStmts(statements, emptyResolver, _Found(Dict(), Dict()), Walk<_Found>(expression, wkNoStmt<_Found>, spec)).s
+  ret walkStatements(statements, emptyResolver, _Found(Dict(), Dict()),
+      Walk<_Found>(expression, unchangedStatement<_Found>, spec)).state
 
 
 # ══ substitution ════════════════════════════════════════════════════════════
@@ -191,32 +193,34 @@ fun _findConcreteInstantiations(statements: List<PStmt>): _Found
 # site) is not this specialisation's to guess: binding it by name to
 # whichever host parameter shares the letter was a silent miscompile. Left in
 # place, reportUnresolvedGenericCalls reports it at the use site.
-class [final] _Substitution(exact: Dict<String, Spec>, bare: Dict<String, Spec>, formals: Dict<String, List<String>>,
-    enumFormals: Set<String>)
+class [final] _Substitution(exact: Dict<String, TypeSpec>, bare: Dict<String, TypeSpec>,
+    formals: Dict<String, List<String>>, enumFormals: Set<String>)
 
-fun _substitution(parameters: List<PGen>, arguments: List<Spec>, formals: Dict<String, List<String>>): _Substitution
-  fun bound(acc: _Substitution, parameter: PGen, argument: Spec): _Substitution
-    ret with acc(exact = put(acc.exact, parameter.genName, argument),
-        bare = put(acc.bare, simpleName(parameter.genName), argument))
+fun _substitution(parameters: List<GenericParameter>, arguments: List<TypeSpec>,
+    formals: Dict<String, List<String>>): _Substitution
+  fun bound(acc: _Substitution, parameter: GenericParameter, argument: TypeSpec): _Substitution
+    ret with acc(exact = put(acc.exact, parameter.name, argument),
+        bare = put(acc.bare, simpleName(parameter.name), argument))
 
   let enumFormals = fold(values(formals), Set<String>(), (names, own) => fold(own, names, add))
   ret zipFold(parameters, arguments, _Substitution(Dict(), Dict(), formals, enumFormals), bound)
 
-fun _resolveGp(name: String, substitution: _Substitution): Spec|None
+fun _resolveGp(name: String, substitution: _Substitution): TypeSpec|None
   ret match(get(substitution.exact, name))
-    (bound: Spec) => bound
+    (bound: TypeSpec) => bound
     () if contains(substitution.enumFormals, name) => get(substitution.bare, simpleName(name))
     () => None
 
 # Every placeholder replaced by its binding throughout a statement.
-fun _substituteTypeParams(statement: PStmt, substitution: _Substitution): PStmt
-  fun substituted(state: Bool, _scope: Resolver, node: Spec): (s: Bool, r: Spec|None)
+fun _substituteTypeParams(statement: Statement, substitution: _Substitution): Statement
+  fun substituted(state: Bool, _scope: Resolver, node: TypeSpec): (state: Bool, replacement: TypeSpec|None)
     ret match(node)
-      (generic: SGeneric) => (s = state, r = _resolveGp(generic.sgName, substitution))
-      (enumeration: SEnum) => (s = state, r = _substituteEnum(enumeration, substitution))
-      () => (s = state, r = None)
+      (generic: GenericPlaceholderSpec) => (state = state, replacement = _resolveGp(generic.name, substitution))
+      (enumeration: EnumSpec) => (state = state, replacement = _substituteEnum(enumeration, substitution))
+      () => (state = state, replacement = None)
 
-  ret walkStmt(statement, emptyResolver, false, Walk<Bool>(wkNoExpr<Bool>, wkNoStmt<Bool>, substituted)).x
+  ret walkStatement(statement, emptyResolver, false,
+      Walk<Bool>(unchangedExpression<Bool>, unchangedStatement<Bool>, substituted)).result
 
 # An enum spec's own type arguments substituted. Without this an enum spec
 # embedded as a type ARGUMENT of another generic (the _N<T> inside
@@ -226,126 +230,129 @@ fun _substituteTypeParams(statement: PStmt, substitution: _Substitution): PStmt
 # inside a specialisation is an incomplete identity — it must carry its full
 # type arguments, so substitution-on-read can rebuild the instance view (its
 # fields are DERIVED from the instance statement; there is no stored copy).
-fun _substituteEnum(enumeration: SEnum, substitution: _Substitution): SEnum
-  fun formal(arguments: List<Spec>, name: String): List<Spec>
-    ret append(arguments, _resolveGp(name, substitution) ?? SGeneric(enumeration.spLine, name, false))
+fun _substituteEnum(enumeration: EnumSpec, substitution: _Substitution): EnumSpec
+  fun formal(arguments: List<TypeSpec>, name: String): List<TypeSpec>
+    ret append(arguments, _resolveGp(name, substitution) ?? GenericPlaceholderSpec(enumeration.lineRef, name, false))
 
-  let arguments = map(enumeration.seParams, (argument) => _substituteInField(argument, substitution))
-  ret !isEmpty(arguments) ? with enumeration(seParams = arguments)
-      : match(get(substitution.formals, enumeration.seRoot))
-        (names: List<String>) => with enumeration(seParams = fold(names, List<Spec>(), formal))
+  let arguments = map(enumeration.typeParameters, (argument) => _substituteInField(argument, substitution))
+  ret !isEmpty(arguments) ? with enumeration(typeParameters = arguments)
+      : match(get(substitution.formals, enumeration.rootName))
+        (names: List<String>) => with enumeration(typeParameters = fold(names, List<TypeSpec>(), formal))
         () => enumeration
 
-fun _substituteInField(field: Spec, substitution: _Substitution): Spec
+fun _substituteInField(field: TypeSpec, substitution: _Substitution): TypeSpec
   ret match(field)
-    (generic: SGeneric) => _resolveGp(generic.sgName, substitution) ?? field
-    (named: SNamed) if !isEmpty(named.snParams) => _substituteNamed(named, substitution)
-    (enumeration: SEnum) => _substituteEnum(enumeration, substitution)
+    (generic: GenericPlaceholderSpec) => _resolveGp(generic.name, substitution) ?? field
+    (named: NamedSpec) if !isEmpty(named.typeParameters) => _substituteNamed(named, substitution)
+    (enumeration: EnumSpec) => _substituteEnum(enumeration, substitution)
     () => field
 
 # Only a CHANGED named spec is touched: the inline redirect does not fire on
 # already-concrete arguments this substitution left alone.
-fun _substituteNamed(named: SNamed, substitution: _Substitution): SNamed
-  let arguments = map(named.snParams, (argument) => _substituteInField(argument, substitution))
-  if eqSpecs(arguments, named.snParams)
+fun _substituteNamed(named: NamedSpec, substitution: _Substitution): NamedSpec
+  let arguments = map(named.typeParameters, (argument) => _substituteInField(argument, substitution))
+  if eqSpecs(arguments, named.typeParameters)
     ret named
   # The redirect inlined: the redirect pass does not reach inside an enum
   # spec's fields, so it would leave this named spec unredirected.
   ret _isConcreteTypeArgs(arguments)
-      ? with named(snName = _createUniqueName(named.snName, arguments), snParams = List())
-      : with named(snParams = arguments)
+      ? with named(name = _createUniqueName(named.name, arguments), typeParameters = List())
+      : with named(typeParameters = arguments)
 
 
 # ══ specialisation ══════════════════════════════════════════════════════════
 
 # A concrete version of a generic statement at `arguments`: substituted,
 # renamed to its unique name, its type parameters cleared.
-fun _createSpecializedVersion(statement: PStmt, arguments: List<Spec>, formals: Dict<String, List<String>>): PStmt
+fun _createSpecializedVersion(statement: Statement, arguments: List<TypeSpec>,
+    formals: Dict<String, List<String>>): Statement
   let parameters = stmtGens(statement)
   if isEmpty(parameters) || isEmpty(arguments)
     ret statement
   let name = _createUniqueName(stmtName(statement), arguments)
   ret match(_substituteTypeParams(statement, _substitution(parameters, arguments, formals)))
-    (function: PsFun) => with function(fName = name, fGens = List())
-    (variable: PsLet) => with variable(lName = name, lGens = List())
-    (declaration: PsClass) => _specializedClass(declaration, name, arguments)
-    (enumeration: PsEnum) => with enumeration(eName = name, eGens = List())
-    (alias: PsTypealias) => with alias(taName = name, taGens = List())
-    (other: PStmt) => other
+    (function: FunctionStatement) => with function(name = name, typeParameters = List())
+    (variable: LetStatement) => with variable(name = name, typeParameters = List())
+    (declaration: ClassStatement) => _specializedClass(declaration, name, arguments)
+    (enumeration: EnumStatement) => with enumeration(name = name, typeParameters = List())
+    (alias: TypeAliasStatement) => with alias(name = name, typeParameters = List())
+    (other: Statement) => other
 
 # A generic class's concrete methods become top-level C functions named by
 # the method name: two instantiations would emit the same symbol and the last
 # would win, silently. Each own method (and its vtable slot) takes the type
 # signature as a suffix; the '@' keeps the name `name_matches`-compatible, so
 # member lookup on the specialised class still finds it by its query name.
-fun _specializedClass(declaration: PsClass, name: String, arguments: List<Spec>): PsClass
+fun _specializedClass(declaration: ClassStatement, name: String, arguments: List<TypeSpec>): ClassStatement
   let signature = _typeSignature(arguments)
 
-  fun renaming(acc: Dict<String, String>, member: PStmt): Dict<String, String>
+  fun renaming(acc: Dict<String, String>, member: Statement): Dict<String, String>
     ret match(member)
-      (method: PsFun(fBody = :PExpr)) => put(acc, method.fName, $"{method.fName}@{signature}")
+      (method: FunctionStatement(body = :Expression)) => put(acc, method.name, $"{method.name}@{signature}")
       () => acc
 
-  let renamed = fold(declaration.cMembers, Dict<String, String>(), renaming)
+  let renamed = fold(declaration.statements, Dict<String, String>(), renaming)
 
-  fun member(one: PStmt): PStmt
+  fun member(one: Statement): Statement
     ret match(one)
-      (method: PsFun) => match(get(renamed, method.fName))
-        (newName: String) => with method(fName = newName)
+      (method: FunctionStatement) => match(get(renamed, method.name))
+        (newName: String) => with method(name = newName)
         () => one
       () => one
 
   fun slot(one: Slot): Slot
-    ret with one(slotName = get(renamed, one.slotName) ?? one.slotName,
-        slotProvides = fold(one.slotProvides, List<String>(),
+    ret with one(name = get(renamed, one.name) ?? one.name,
+        provides = fold(one.provides, List<String>(),
             (provides, provided) => addNameOnce(provides, get(renamed, provided) ?? provided)))
 
-  let slots = match(declaration.cAllSlots)
+  let slots = match(declaration.allSlots)
     (table: List<Slot>) if !isEmpty(renamed) => map(table, slot)
-    () => declaration.cAllSlots
-  ret with declaration(cName = name, cGens = List(), cMembers = map(declaration.cMembers, member), cAllSlots = slots)
+    () => declaration.allSlots
+  ret with declaration(name = name, typeParameters = List(), statements = map(declaration.statements, member),
+      allSlots = slots)
 
 # Every variant statement's name (all nesting depths) suffixed with the
 # specialisation signature, exactly as _createUniqueName mangles the leaf
 # names inside redirected enum specs.
-fun _renameVariantTree(statement: PsEnum, arguments: List<Spec>): PsEnum
-  ret with statement(eVariants = map(statement.eVariants, (variant) => _renamedVariant(variant, arguments)))
+fun _renameVariantTree(statement: EnumStatement, arguments: List<TypeSpec>): EnumStatement
+  ret with statement(variants = map(statement.variants, (variant) => _renamedVariant(variant, arguments)))
 
-fun _renamedVariant(variant: PStmt, arguments: List<Spec>): PStmt
+fun _renamedVariant(variant: Statement, arguments: List<TypeSpec>): Statement
   ret match(variant)
-    (nested: PsEnum) => _renameVariantTree(with nested(eName = _createUniqueName(nested.eName, arguments)), arguments)
+    (nested: EnumStatement) => _renameVariantTree(with nested(name = _createUniqueName(nested.name, arguments)),
+        arguments)
     () => variant
 
 # The kind of a statement, which with its name keys a specialisation: a class
 # and its synthesised constructor share a name, and both must be produced.
-fun _kind(statement: PStmt): String
+fun _kind(statement: Statement): String
   ret match(statement)
-    (:PsFun) => "fun"
-    (:PsDestructure) => "destructure"
-    (:PsLet) => "let"
-    (:PsClass) => "class"
-    (:PsEnum) => "enum"
-    (:PsTypealias) => "typealias"
-    (:PsImport) => "import"
-    (:PsNamespace) => "namespace"
-    (:PsTraitInstance) => "instance"
-    (:PsRet) => "return"
-    (:PsIf) => "if"
-    (:PsElseIf) => "elseif"
-    (:PsElse) => "else"
-    (:PsAction) => "action"
-    (:PsFieldAssign) => "assign"
+    (:FunctionStatement) => "fun"
+    (:DestructureStatement) => "destructure"
+    (:LetStatement) => "let"
+    (:ClassStatement) => "class"
+    (:EnumStatement) => "enum"
+    (:TypeAliasStatement) => "typealias"
+    (:ImportStatement) => "import"
+    (:NamespaceStatement) => "namespace"
+    (:TraitInstanceStatement) => "instance"
+    (:ReturnStatement) => "return"
+    (:IfStatement) => "if"
+    (:ElseIfStatement) => "elseif"
+    (:ElseStatement) => "else"
+    (:ActionStatement) => "action"
+    (:FieldAssignStatement) => "assign"
 
 # The specialisations of every generic statement at every request naming it,
 # in the order of the statements and then of the SORTED requests — by name,
 # the arguments' uids, then their deep spellings: uid collapses id-less
 # specs, and a tie left to hash order is unreproducible. A specialisation
 # made in an earlier round is not made again.
-fun _createSpecializedStatements(statements: List<PStmt>, found: _Found): List<PStmt>
-  fun formal(acc: Dict<String, List<String>>, statement: PStmt): Dict<String, List<String>>
+fun _createSpecializedStatements(statements: List<Statement>, found: _Found): List<Statement>
+  fun formal(acc: Dict<String, List<String>>, statement: Statement): Dict<String, List<String>>
     ret match(statement)
-      (enumeration: PsEnum) if !isEmpty(enumeration.eGens) => put(acc, enumeration.eName,
-          map(enumeration.eGens, (parameter) => parameter.genName))
+      (enumeration: EnumStatement) if !isEmpty(enumeration.typeParameters) => put(acc, enumeration.name,
+          map(enumeration.typeParameters, (parameter) => parameter.name))
       () => acc
 
   let formals = fold(statements, Dict<String, List<String>>(), formal)
@@ -363,8 +370,8 @@ fun _createSpecializedStatements(statements: List<PStmt>, found: _Found): List<P
 
   let requests = sortBy(values(_mergeRefs(found.data, found.types)), before)
 
-  fun specialised(acc: (keys: Set<String>, made: List<PStmt>), statement: PStmt,
-      request: _Request): (keys: Set<String>, made: List<PStmt>)
+  fun specialised(acc: (keys: Set<String>, made: List<Statement>), statement: Statement,
+      request: _Request): (keys: Set<String>, made: List<Statement>)
     let key = $"{_createUniqueName(request.name, request.arguments)}\t{_kind(statement)}"
     if request.name != stmtName(statement) || contains(acc.keys, key)
       ret acc
@@ -374,17 +381,18 @@ fun _createSpecializedStatements(statements: List<PStmt>, found: _Found): List<P
       # collects the variant STATEMENT names, so the two must agree (left
       # unmangled, a specialised enum value silently skipped its union boxing
       # at emit).
-      (enumeration: PsEnum) => layoutEnum(_renameVariantTree(enumeration, request.arguments))
-      (other: PStmt) => other
+      (enumeration: EnumStatement) => layoutEnum(_renameVariantTree(enumeration, request.arguments))
+      (other: Statement) => other
     ret (keys = add(acc.keys, key), made = append(acc.made, made))
 
-  fun generic(acc: (keys: Set<String>, made: List<PStmt>), statement: PStmt): (keys: Set<String>, made: List<PStmt>)
+  fun generic(acc: (keys: Set<String>, made: List<Statement>),
+      statement: Statement): (keys: Set<String>, made: List<Statement>)
     ret isEmpty(stmtGens(statement)) ? acc
         : fold(requests, acc, (inner, request) => specialised(inner, statement, request))
 
   let existing = fold(statements, Set<String>(),
       (keys, statement) => add(keys, $"{stmtName(statement)}\t{_kind(statement)}"))
-  ret fold(statements, (keys = existing, made = List<PStmt>()), generic).made
+  ret fold(statements, (keys = existing, made = List<Statement>()), generic).made
 
 # Python's tuple `<` over strings.
 fun [tail] _stringsBefore(a: List<String>, b: List<String>): Bool
@@ -402,70 +410,70 @@ fun [tail] _stringsBefore(a: List<String>, b: List<String>): Bool
 # place of theirs, the arguments cleared — and an enum spec also mangles its
 # leaf names. The walk is bottom-up, so a reference's arguments already carry
 # this round's inner renames when it is looked up.
-fun _replaceConcreteReferences(statements: List<PStmt>, found: _Found): List<PStmt>
-  fun requested(refs: Dict<String, _Request>, name: String, arguments: List<Spec>): Bool
+fun _replaceConcreteReferences(statements: List<Statement>, found: _Found): List<Statement>
+  fun requested(refs: Dict<String, _Request>, name: String, arguments: List<TypeSpec>): Bool
     ret !isEmpty(arguments) && _isConcreteTypeArgs(arguments) && contains(refs, _instanceKey(name, arguments))
 
-  fun expression(state: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun expression(state: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     let redirected = match(node)
-      (name: PeName) if requested(found.data, name.refName, name.refTypeParams) =>
-          with name(refName = _createUniqueName(name.refName, name.refTypeParams), refTypeParams = List())
+      (name: NamedExpression) if requested(found.data, name.name, name.typeParameters) =>
+          with name(name = _createUniqueName(name.name, name.typeParameters), typeParameters = List())
       # The specialised enum's variant tree carries mangled names, so the
       # constructor's leaf must match.
-      (created: PeNewEnum) if requested(found.data, created.rootName, created.neTypeParams) =>
-          with created(rootName = _createUniqueName(created.rootName, created.neTypeParams),
-              leafName = _createUniqueName(created.leafName, created.neTypeParams), neTypeParams = List())
+      (created: NewEnumExpression) if requested(found.data, created.rootName, created.typeParameters) =>
+          with created(rootName = _createUniqueName(created.rootName, created.typeParameters),
+              leafName = _createUniqueName(created.leafName, created.typeParameters), typeParameters = List())
       () => None
-    ret (s = state, r = redirected)
+    ret (state = state, replacement = redirected)
 
-  fun spec(state: Bool, _scope: Resolver, node: Spec): (s: Bool, r: Spec|None)
-    fun leaves(names: List<String>, arguments: List<Spec>): List<String>
+  fun spec(state: Bool, _scope: Resolver, node: TypeSpec): (state: Bool, replacement: TypeSpec|None)
+    fun leaves(names: List<String>, arguments: List<TypeSpec>): List<String>
       ret map(names, (leaf) => _createUniqueName(leaf, arguments))
 
     let redirected = match(node)
-      (declared: SClass) if requested(found.types, declared.scName, declared.scParams) =>
-          with declared(scName = _createUniqueName(declared.scName, declared.scParams), scParams = List())
-      (enumeration: SEnum) if requested(found.data, enumeration.seRoot, enumeration.seParams) =>
-          with enumeration(seRoot = _createUniqueName(enumeration.seRoot, enumeration.seParams),
-              seValidLeaves = leaves(enumeration.seValidLeaves, enumeration.seParams),
-              seAllLeaves = leaves(enumeration.seAllLeaves, enumeration.seParams), seParams = List(),
-              sePath = leaves(enumeration.sePath, enumeration.seParams))
-      (named: SNamed) if requested(found.data, named.snName, named.snParams) =>
-          with named(snName = _createUniqueName(named.snName, named.snParams), snParams = List())
+      (declared: ClassSpec) if requested(found.types, declared.name, declared.typeParameters) =>
+          with declared(name = _createUniqueName(declared.name, declared.typeParameters), typeParameters = List())
+      (enumeration: EnumSpec) if requested(found.data, enumeration.rootName, enumeration.typeParameters) =>
+          with enumeration(rootName = _createUniqueName(enumeration.rootName, enumeration.typeParameters),
+              validLeafNames = leaves(enumeration.validLeafNames, enumeration.typeParameters),
+              allLeafNames = leaves(enumeration.allLeafNames, enumeration.typeParameters), typeParameters = List(),
+              path = leaves(enumeration.path, enumeration.typeParameters))
+      (named: NamedSpec) if requested(found.data, named.name, named.typeParameters) =>
+          with named(name = _createUniqueName(named.name, named.typeParameters), typeParameters = List())
       () => None
-    ret (s = state, r = redirected)
+    ret (state = state, replacement = redirected)
 
-  let walk = Walk<Bool>(expression, wkNoStmt<Bool>, spec)
+  let walk = Walk<Bool>(expression, unchangedStatement<Bool>, spec)
 
   # A class's cached slot table holds TYPES too, and the walk never visits
   # it: it is derived data, rebuilt by every compile. But the first compile
   # after this pass reads a PARENT's table before the parent has rebuilt it,
   # so a slot still naming a template this pass removed could be compared
   # with nothing. The table is redirected here, by the same rules.
-  fun slots(statement: PStmt): PStmt
+  fun slots(statement: Statement): Statement
     fun slot(one: Slot): Slot
-      ret match(one.slotType)
-        (declared: Spec) => with one(slotType = walkSpec(declared, emptyResolver, false, walk).x)
+      ret match(one.type)
+        (declared: TypeSpec) => with one(type = walkSpec(declared, emptyResolver, false, walk).result)
         () => one
 
     ret match(statement)
-      (declaration: PsClass(cAllSlots = table: List<Slot>)) => with declaration(cAllSlots = map(table, slot))
+      (declaration: ClassStatement(allSlots = table: List<Slot>)) => with declaration(allSlots = map(table, slot))
       () => statement
 
-  ret map(statements, (statement) => slots(walkStmt(statement, emptyResolver, false, walk).x))
+  ret map(statements, (statement) => slots(walkStatement(statement, emptyResolver, false, walk).result))
 
 # The templates never instantiated.
-fun _pruneUnusedGenerics(statements: List<PStmt>): List<PStmt>
+fun _pruneUnusedGenerics(statements: List<Statement>): List<Statement>
   ret filter(statements, (statement) => isEmpty(stmtGens(statement)))
 
 # The enum spec of every specialised enum, and of every non-generic one,
 # rebuilt after the redirect: a non-generic enum (JsonValue) may hold fields
 # of generic types (`elements: List<JsonValue>`), redirected now.
-fun _finalizeSpecializedEnumSpecs(statements: List<PStmt>, specialized: Set<String>): List<PStmt>
-  fun finalized(statement: PStmt): PStmt
+fun _finalizeSpecializedEnumSpecs(statements: List<Statement>, specialized: Set<String>): List<Statement>
+  fun finalized(statement: Statement): Statement
     ret match(statement)
-      (enumeration: PsEnum(eRootName = root: String)) if root == enumeration.eName
-          && (contains(specialized, enumeration.eName) || isEmpty(enumeration.eGens)) => layoutEnum(enumeration)
+      (enumeration: EnumStatement(rootName = root: String)) if root == enumeration.name
+          && (contains(specialized, enumeration.name) || isEmpty(enumeration.typeParameters)) => layoutEnum(enumeration)
       () => statement
 
   ret map(statements, finalized)
@@ -475,7 +483,7 @@ fun _finalizeSpecializedEnumSpecs(statements: List<PStmt>, specialized: Set<Stri
 
 # A generic `[trait]` instance and the trait pattern it implements, over the
 # witness LET's placeholders.
-class [final] _Provider(witness: PsLet, pattern: SClass)
+class [final] _Provider(witness: LetStatement, pattern: ClassSpec)
 
 # Generic trait INSTANCES, each paired with the trait pattern it implements.
 # A generic instance — `let [trait] _w<S,T>: _W<S,T> where Box<S,T>`, whose
@@ -484,11 +492,12 @@ class [final] _Provider(witness: PsLet, pattern: SClass)
 # It is selected by constraint discharge: a monomorphised `where` needing
 # `Box<Wrap<Leaf,Int>,Int>` unifies against the pattern to recover
 # S=Leaf/T=Int (_genericInstanceRefs).
-fun _genericInstanceProviders(statements: List<PStmt>, resolver: Resolver): List<_Provider>
-  fun provided(acc: List<_Provider>, statement: PStmt): List<_Provider>
+fun _genericInstanceProviders(statements: List<Statement>, resolver: Resolver): List<_Provider>
+  fun provided(acc: List<_Provider>, statement: Statement): List<_Provider>
     ret match(statement)
-      (witness: PsLet) if !isEmpty(witness.lGens) && hasAttr(witness.lAttrs, "trait") => fold(_witnessParents(witness,
-          resolver), acc, (providers, pattern) => append(providers, _Provider(witness, pattern)))
+      (witness: LetStatement) if !isEmpty(witness.typeParameters) && hasAttr(witness.attributes, "trait") =>
+          fold(_witnessParents(witness, resolver), acc,
+              (providers, pattern) => append(providers, _Provider(witness, pattern)))
       () => acc
 
   ret fold(statements, List<_Provider>(), provided)
@@ -496,24 +505,25 @@ fun _genericInstanceProviders(statements: List<PStmt>, resolver: Resolver): List
 # The interfaces a witness let's class implements, over the LET's
 # placeholders: the class declares its parents over its OWN placeholders, and
 # the let passes its placeholders as the class's arguments.
-fun _witnessParents(witness: PsLet, resolver: Resolver): List<SClass>
-  fun parents(declared: SClass, declaration: PsClass, all: List<Spec>): List<SClass>
-    let remap = !isEmpty(declaration.cGens) && sameLen(declaration.cGens, declared.scParams)
-        ? paramMapping(declaration.cGens, declared.scParams)
+fun _witnessParents(witness: LetStatement, resolver: Resolver): List<ClassSpec>
+  fun parents(declared: ClassSpec, declaration: ClassStatement, all: List<TypeSpec>): List<ClassSpec>
+    let remap = !isEmpty(declaration.typeParameters) && sameLen(declaration.typeParameters, declared.typeParameters)
+        ? paramMapping(declaration.typeParameters, declared.typeParameters)
         : List<Binding>()
 
-    fun parent(acc: List<SClass>, one: Spec): List<SClass>
+    fun parent(acc: List<ClassSpec>, one: TypeSpec): List<ClassSpec>
       ret match(one)
-        (:SClass) => match(substitute(one, remap))
-          (pattern: SClass) => append(acc, pattern)
+        (:ClassSpec) => match(substitute(one, remap))
+          (pattern: ClassSpec) => append(acc, pattern)
           () => acc
         () => acc
 
-    ret fold(all, List<SClass>(), parent)
+    ret fold(all, List<ClassSpec>(), parent)
 
-  ret match(witness.lType)
-    (declared: SClass) => match(soleItem(findType(resolver, declared.scName)))
-      (:Found(fStmt = declaration: PsClass(cAllParents = all: List<Spec>))) => parents(declared, declaration, all)
+  ret match(witness.declaredType)
+    (declared: ClassSpec) => match(soleItem(findType(resolver, declared.name)))
+      (:Found(statement = declaration: ClassStatement(allParents = all: List<TypeSpec>))) => parents(declared,
+          declaration, all)
       () => List()
     () => List()
 
@@ -522,32 +532,35 @@ fun _witnessParents(witness: PsLet, resolver: Resolver): List<SClass>
 # placeholder as concrete, so a constraint may carry one and must be kept
 # distinct. An AMBIENT instance member call records its demand on the use,
 # not in any `where`: its solved scope is a constraint to discharge too.
-fun _collectConcreteConstraints(statements: List<PStmt>): Dict<String, SClass>
-  fun constraint(acc: Dict<String, SClass>, one: Spec): Dict<String, SClass>
+fun _collectConcreteConstraints(statements: List<Statement>): Dict<String, ClassSpec>
+  fun constraint(acc: Dict<String, ClassSpec>, one: TypeSpec): Dict<String, ClassSpec>
     ret match(one)
-      (declared: SClass) if isConcrete(declared) && !contains(acc, _deepId(declared)) => put(acc, _deepId(declared),
+      (declared: ClassSpec) if isConcrete(declared) && !contains(acc, _deepId(declared)) => put(acc, _deepId(declared),
           declared)
       () => acc
 
-  fun statement(acc: Dict<String, SClass>, _scope: Resolver, node: PStmt): (s: Dict<String, SClass>, r: PStmt|None)
-    ret (s = fold(_traitParams(node), acc, constraint), r = None)
+  fun statement(state: Dict<String, ClassSpec>, _scope: Resolver,
+      node: Statement): (state: Dict<String, ClassSpec>, replacement: Statement|None)
+    ret (state = fold(_traitParams(node), state, constraint), replacement = None)
 
-  fun expression(acc: Dict<String, SClass>, _scope: Resolver, node: PExpr): (s: Dict<String, SClass>, r: PExpr|None)
+  fun expression(state: Dict<String, ClassSpec>, _scope: Resolver,
+      node: Expression): (state: Dict<String, ClassSpec>, replacement: Expression|None)
     ret match(node)
-      (name: PeName(penTrait = scope: SClass)) => (s = constraint(acc, scope), r = None)
-      () => (s = acc, r = None)
+      (name: NamedExpression(resolvedTraitScope = scope: ClassSpec)) => (state = constraint(state, scope),
+          replacement = None)
+      () => (state = state, replacement = None)
 
-  ret walkStmts(statements, emptyResolver, Dict<String, SClass>(),
-      Walk<Dict<String, SClass>>(expression, statement, wkNoSpec<Dict<String, SClass>>)).s
+  ret walkStatements(statements, emptyResolver, Dict<String, ClassSpec>(),
+      Walk<Dict<String, ClassSpec>>(expression, statement, unchangedSpec<Dict<String, ClassSpec>>)).state
 
 # A named statement's `where` clauses.
-fun _traitParams(statement: PStmt): List<Spec>
+fun _traitParams(statement: Statement): List<TypeSpec>
   ret match(statement)
-    (function: PsFun) => function.fWheres
-    (variable: PsLet) => variable.lWheres
-    (declaration: PsClass) => declaration.cWheres
-    (alias: PsTypealias) => alias.taWheres
-    (declared: PsTraitInstance) => declared.tiWheres
+    (function: FunctionStatement) => function.traitParameters
+    (variable: LetStatement) => variable.traitParameters
+    (declaration: ClassStatement) => declaration.traitParameters
+    (alias: TypeAliasStatement) => alias.traitParameters
+    (declared: TraitInstanceStatement) => declared.traitParameters
     () => List()
 
 # Monomorphisation's naming undone structurally: a bare `Wrap$generic$Leaf`
@@ -558,8 +571,8 @@ fun _traitParams(statement: PStmt): List<Spec>
 # specialisation's request. A mangled ENUM inner type
 # (`Sized<List$generic$bigint>` against `Sized<List<T>>`) has its root,
 # arguments and leaves restored: a merge compares views.
-fun _specFromMangled(spec: Spec, monoMap: Dict<String, _Request>): Spec
-  fun inflated(arguments: List<Spec>): List<Spec>
+fun _specFromMangled(spec: TypeSpec, monoMap: Dict<String, _Request>): TypeSpec
+  fun inflated(arguments: List<TypeSpec>): List<TypeSpec>
     ret map(arguments, (argument) => _specFromMangled(argument, monoMap))
 
   fun leaf(name: String): String
@@ -567,40 +580,41 @@ fun _specFromMangled(spec: Spec, monoMap: Dict<String, _Request>): Spec
     ret at < 0 ? name : slice(name, 0, at)
 
   ret match(spec)
-    (declared: SClass) if !isEmpty(declared.scParams) => with declared(scParams = inflated(declared.scParams))
-    (declared: SClass) => match(get(monoMap, declared.scName))
-      (request: _Request) => with declared(scName = request.name, scParams = inflated(request.arguments))
+    (declared: ClassSpec) if !isEmpty(declared.typeParameters) =>
+        with declared(typeParameters = inflated(declared.typeParameters))
+    (declared: ClassSpec) => match(get(monoMap, declared.name))
+      (request: _Request) => with declared(name = request.name, typeParameters = inflated(request.arguments))
       () => declared
-    (enumeration: SEnum) if !isEmpty(enumeration.seParams) =>
-        with enumeration(seParams = inflated(enumeration.seParams))
-    (enumeration: SEnum) => match(get(monoMap, enumeration.seRoot))
-      (request: _Request) => with enumeration(seRoot = request.name,
-          seValidLeaves = map(enumeration.seValidLeaves, leaf), seAllLeaves = map(enumeration.seAllLeaves, leaf),
-          seParams = inflated(request.arguments), sePath = map(enumeration.sePath, leaf))
+    (enumeration: EnumSpec) if !isEmpty(enumeration.typeParameters) =>
+        with enumeration(typeParameters = inflated(enumeration.typeParameters))
+    (enumeration: EnumSpec) => match(get(monoMap, enumeration.rootName))
+      (request: _Request) => with enumeration(rootName = request.name,
+          validLeafNames = map(enumeration.validLeafNames, leaf), allLeafNames = map(enumeration.allLeafNames, leaf),
+          typeParameters = inflated(request.arguments), path = map(enumeration.path, leaf))
       () => enumeration
     () => spec
 
 # The inverse of _specFromMangled: a structural `Wrap<Leaf,Int>` recovered by
 # the unifier becomes the bare `Wrap$generic$Leaf_Int` — the form
 # _isConcreteTypeArgs accepts and the witness's monomorphised class has.
-fun _mangledFromSpec(spec: Spec): Spec
+fun _mangledFromSpec(spec: TypeSpec): TypeSpec
   ret match(spec)
-    (declared: SClass) if !isEmpty(declared.scParams) => with declared(scName = _createUniqueName(declared.scName,
-        map(declared.scParams, _mangledFromSpec)), scParams = List())
+    (declared: ClassSpec) if !isEmpty(declared.typeParameters) => with declared(name = _createUniqueName(declared.name,
+        map(declared.typeParameters, _mangledFromSpec)), typeParameters = List())
     () => spec
 
 # The concrete interfaces implemented by each NON-generic `[trait]` instance
 # (`let [trait] _one: _OneStream` implements `Stream<One, Int, Never>`): the
 # known facts _bindWhereParams matches a generic instance's `where`
 # constraints against.
-fun _concreteInstanceInterfaces(statements: List<PStmt>, resolver: Resolver): List<SClass>
-  fun implemented(acc: List<SClass>, statement: PStmt): List<SClass>
+fun _concreteInstanceInterfaces(statements: List<Statement>, resolver: Resolver): List<ClassSpec>
+  fun implemented(acc: List<ClassSpec>, statement: Statement): List<ClassSpec>
     ret match(statement)
-      (witness: PsLet) if isEmpty(witness.lGens) && hasAttr(witness.lAttrs, "trait") => concat(acc,
+      (witness: LetStatement) if isEmpty(witness.typeParameters) && hasAttr(witness.attributes, "trait") => concat(acc,
           filter(_witnessParents(witness, resolver), isConcrete))
       () => acc
 
-  ret fold(statements, List<SClass>(), implemented)
+  ret fold(statements, List<ClassSpec>(), implemented)
 
 # Instance type parameters the interface match left unbound, filled by
 # solving the instance's own `where` constraints against the concrete
@@ -615,34 +629,34 @@ fun _concreteInstanceInterfaces(statements: List<PStmt>, resolver: Resolver): Li
 # from an unrelated instance would cascade into runaway Map<Map<...>>
 # instantiation. The MONO-TIME where-discharge; its call-site counterpart is
 # solveTraitConstraint (docs/compiler-internals.md §3).
-fun [tail] _bindWhereParams(witness: PsLet, wheres: List<Spec>, mapping: List<Binding>, interfaces: List<SClass>,
-    monoMap: Dict<String, _Request>): List<Binding>
-  let targets = _unbound(witness.lGens, mapping)
+fun [tail] _bindWhereParams(witness: LetStatement, wheres: List<TypeSpec>, mapping: List<Binding>,
+    interfaces: List<ClassSpec>, monoMap: Dict<String, _Request>): List<Binding>
+  let targets = _unbound(witness.typeParameters, mapping)
   if isEmpty(targets)
     ret mapping
 
-  fun matched(one: SClass, constraint: SClass): List<Binding>|None
+  fun matched(one: ClassSpec, constraint: ClassSpec): List<Binding>|None
     ret match(_specFromMangled(one, monoMap))
-      (inflated: SClass) => bindFromConstraintMatch(constraint, inflated, targets)
+      (inflated: ClassSpec) => bindFromConstraintMatch(constraint, inflated, targets)
       () => None
 
-  fun bound(constraint: Spec): List<Binding>
+  fun bound(constraint: TypeSpec): List<Binding>
     ret match(substitute(constraint, mapping))
-      (substituted: SClass) => match(firstSome(interfaces, (one) => matched(one, substituted)))
+      (substituted: ClassSpec) => match(firstSome(interfaces, (one) => matched(one, substituted)))
         (binding: List<Binding>) => concat(mapping, binding)
         () => mapping
       () => mapping
 
   ret match(head(wheres))
-    (constraint: Spec) => _bindWhereParams(witness, dropOne(wheres), bound(constraint), interfaces, monoMap)
+    (constraint: TypeSpec) => _bindWhereParams(witness, dropOne(wheres), bound(constraint), interfaces, monoMap)
     () => mapping
 
 # The type parameters `mapping` leaves unbound, in declaration order.
-fun _unbound(parameters: List<PGen>, mapping: List<Binding>): List<String>
-  fun unbound(acc: List<String>, parameter: PGen): List<String>
-    ret match(bindingOf(mapping, parameter.genName))
-      (:Spec) => acc
-      () => append(acc, parameter.genName)
+fun _unbound(parameters: List<GenericParameter>, mapping: List<Binding>): List<String>
+  fun unbound(acc: List<String>, parameter: GenericParameter): List<String>
+    ret match(bindingOf(mapping, parameter.name))
+      (:TypeSpec) => acc
+      () => append(acc, parameter.name)
 
   ret fold(parameters, List<String>(), unbound)
 
@@ -650,8 +664,8 @@ fun _unbound(parameters: List<PGen>, mapping: List<Binding>): List<String>
 # generic providers. A witness's own `where` becomes a fresh, more concrete
 # constraint a later round discharges, so nested wrappers resolve by
 # recursion.
-fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, SClass>,
-    monoRefs: Dict<String, _Request>, interfaces: List<SClass>): Dict<String, _Request>
+fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, ClassSpec>,
+    monoRefs: Dict<String, _Request>, interfaces: List<ClassSpec>): Dict<String, _Request>
   # After the redirect an instantiation's identity IS its unique name alone,
   # and one name serves class and enum reference forms alike.
   fun mono(acc: Dict<String, _Request>, key: String): Dict<String, _Request>
@@ -662,13 +676,13 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, S
 
   let monoMap = fold(sort(keys(monoRefs)), Dict<String, _Request>(), mono)
 
-  fun argument(acc: List<Spec>, parameter: PGen, mapping: List<Binding>): List<Spec>
-    ret match(bindingOf(mapping, parameter.genName))
-      (one: Spec) => append(acc, _mangledFromSpec(one))
+  fun argument(acc: List<TypeSpec>, parameter: GenericParameter, mapping: List<Binding>): List<TypeSpec>
+    ret match(bindingOf(mapping, parameter.name))
+      (one: TypeSpec) => append(acc, _mangledFromSpec(one))
       () => acc
 
   fun bound(acc: Dict<String, _Request>, provider: _Provider, found: List<Binding>): Dict<String, _Request>
-    let parameters = provider.witness.lGens
+    let parameters = provider.witness.typeParameters
     let unbound = _unbound(parameters, found)
     # Interface unification can leave a parameter undetermined when it only
     # appears in an output union; the let's `where` binds it — but ONLY when
@@ -677,19 +691,19 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, S
     let mapping = !isEmpty(unbound)
         && !isEmpty(found)
         && all(unbound, (name) => !_appearsOutsideUnion(provider.pattern, name, false))
-            ? _bindWhereParams(provider.witness, provider.witness.lWheres, found, interfaces, monoMap)
+            ? _bindWhereParams(provider.witness, provider.witness.traitParameters, found, interfaces, monoMap)
             : found
     if !isEmpty(_unbound(parameters, mapping))
       ret acc
-    let arguments = fold(parameters, List<Spec>(), (args, parameter) => argument(args, parameter, mapping))
-    ret _isConcreteTypeArgs(arguments) ? _requested(acc, _Request(provider.witness.lName, arguments)) : acc
+    let arguments = fold(parameters, List<TypeSpec>(), (args, parameter) => argument(args, parameter, mapping))
+    ret _isConcreteTypeArgs(arguments) ? _requested(acc, _Request(provider.witness.name, arguments)) : acc
 
   fun discharged(acc: Dict<String, _Request>, provider: _Provider, key: String): Dict<String, _Request>
     ret match(get(constraints, key))
-      (constraint: SClass) if provider.pattern.scName == constraint.scName => match(_specFromMangled(constraint,
+      (constraint: ClassSpec) if provider.pattern.name == constraint.name => match(_specFromMangled(constraint,
           monoMap))
-        (inflated: SClass) => match(patternBinding(provider.pattern, inflated, genNames(provider.witness.lGens, List()),
-            emptyResolver))
+        (inflated: ClassSpec) => match(patternBinding(provider.pattern, inflated,
+            genNames(provider.witness.typeParameters, List()), emptyResolver))
           (found: List<Binding>) => bound(acc, provider, found)
           () => acc
         () => acc
@@ -708,7 +722,7 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, S
 let _maxMonoRounds = 64
 
 # Converts generics round by round until no new specialisation is made.
-fun _convertGenericsIterative(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>)
+fun _convertGenericsIterative(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
   ret _monoRound(statements, 0, Set(), Dict(), Dict())
 
 # One round. `specializedEnums` is every specialised enum so far, rebuilt
@@ -717,9 +731,9 @@ fun _convertGenericsIterative(statements: List<PStmt>): (statements: List<PStmt>
 # _DictBucket<K,V>). `seenConstraints` and `seenMonoRefs` accumulate across
 # rounds, so a generic instance is discharged once its constraint first
 # appears and a mangled name in a constraint can be re-inflated.
-fun [tail] _monoRound(statements: List<PStmt>, round: Int, specializedEnums: Set<String>,
-    seenConstraints: Dict<String, SClass>,
-    seenMonoRefs: Dict<String, _Request>): (statements: List<PStmt>, errors: Set<PErr>)
+fun [tail] _monoRound(statements: List<Statement>, round: Int, specializedEnums: Set<String>,
+    seenConstraints: Dict<String, ClassSpec>,
+    seenMonoRefs: Dict<String, _Request>): (statements: List<Statement>, errors: Set<Diagnostic>)
   if round >= _maxMonoRounds
     ret (statements = statements, errors = _runawayErrors(statements, seenMonoRefs))
   # Step 1: every concrete instantiation.
@@ -730,10 +744,10 @@ fun [tail] _monoRound(statements: List<PStmt>, round: Int, specializedEnums: Set
   # witness-let requests.
   let resolver = rootResolver(statements)
   # A first-wins merge, as _mergeRefs.
-  fun mergedConstraints(base: Dict<String, SClass>, extra: Dict<String, SClass>): Dict<String, SClass>
-    fun merged(acc: Dict<String, SClass>, key: String): Dict<String, SClass>
+  fun mergedConstraints(base: Dict<String, ClassSpec>, extra: Dict<String, ClassSpec>): Dict<String, ClassSpec>
+    fun merged(acc: Dict<String, ClassSpec>, key: String): Dict<String, ClassSpec>
       ret match(get(extra, key))
-        (constraint: SClass) if !contains(acc, key) => put(acc, key, constraint)
+        (constraint: ClassSpec) if !contains(acc, key) => put(acc, key, constraint)
         () => acc
 
     ret fold(keys(extra), base, merged)
@@ -758,9 +772,9 @@ fun [tail] _monoRound(statements: List<PStmt>, round: Int, specializedEnums: Set
   let redirected = _replaceConcreteReferences(concat(statements, specialized), refs)
   # Step 4: every specialised enum's spec rebuilt, as its fields' redirects
   # land.
-  fun enumName(names: Set<String>, statement: PStmt): Set<String>
+  fun enumName(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (enumeration: PsEnum) => add(names, enumeration.eName)
+      (enumeration: EnumStatement) => add(names, enumeration.name)
       () => names
 
   let enums = fold(specialized, specializedEnums, enumName)
@@ -769,7 +783,7 @@ fun [tail] _monoRound(statements: List<PStmt>, round: Int, specializedEnums: Set
     ret (statements = _pruneUnusedGenerics(finalized), errors = Set())
   ret _monoRound(finalized, round + 1, enums, constraints, monoRefs)
 
-fun _withExtraRefs(requested: _Found, specialized: List<PStmt>, statements: List<PStmt>): _Found
+fun _withExtraRefs(requested: _Found, specialized: List<Statement>, statements: List<Statement>): _Found
   let extra = _findConcreteInstantiations(specialized)
   let existing = Set(map(statements, stmtName))
 
@@ -789,7 +803,7 @@ fun _withExtraRefs(requested: _Found, specialized: List<PStmt>, statements: List
 # (`depth<T>` calling `depth<Wrap<T>>` needs a fresh instantiation per round,
 # so its count is about the round cap; legitimate generics sit far below).
 # The generics with runaway counts are blamed, at their declarations.
-fun _runawayErrors(statements: List<PStmt>, seenMonoRefs: Dict<String, _Request>): Set<PErr>
+fun _runawayErrors(statements: List<Statement>, seenMonoRefs: Dict<String, _Request>): Set<Diagnostic>
   fun counted(acc: Dict<String, Int>, key: String): Dict<String, Int>
     ret match(get(seenMonoRefs, key))
       (request: _Request) => put(acc, request.name, (get(acc, request.name) ?? 0) + 1)
@@ -798,16 +812,16 @@ fun _runawayErrors(statements: List<PStmt>, seenMonoRefs: Dict<String, _Request>
   let counts = fold(keys(seenMonoRefs), Dict<String, Int>(), counted)
   let offenders = filter(sort(keys(counts)), (name) => (get(counts, name) ?? 0) >= _maxMonoRounds / 2)
   # The last statement of a name wins, as Python's by_name dict.
-  let lines = fold(statements, Dict<String, PLine>(),
-      (acc, statement) => put(acc, stmtName(statement), statement.psLine))
+  let lines = fold(statements, Dict<String, LineRef>(),
+      (acc, statement) => put(acc, stmtName(statement), statement.lineRef))
   let unknown = syntheticLine("$generics", 1, 1)
   if isEmpty(offenders)
     ret add(Set(),
-        PErr(unknown,
+        Diagnostic(unknown,
             $"generic instantiation did not stabilise after {_maxMonoRounds} rounds — likely polymorphic recursion through mutually recursive generics; recursive calls must use the functions' own type parameters"))
-  ret fold(offenders, Set<PErr>(),
+  ret fold(offenders, Set<Diagnostic>(),
       (errors, name) => add(errors,
-          PErr(get(lines, name) ?? unknown,
+          Diagnostic(get(lines, name) ?? unknown,
               $"polymorphic recursion: `{bareOfUnique(name)}` is instantiated at ever-deeper type arguments "
                   + $"({get(counts, name) ?? 0} distinct instantiations without stabilising) — a recursive call must use "
                   + "the function's own type parameters, not a compound of them (e.g. Wrap<T>)")))
@@ -819,49 +833,49 @@ fun _runawayErrors(statements: List<PStmt>, seenMonoRefs: Dict<String, _Request>
 # declares its parents with MANGLED inner names (Sized<List$generic$Int>)
 # while the demanded scope is structural (Sized<List<Int>>): both are
 # compared.
-fun _implementsTrait(resolver: Resolver, provider: PsLet, traitSpec: SClass): Bool
-  let mangled = map(traitSpec.scParams, _mangledFromSpec)
+fun _implementsTrait(resolver: Resolver, provider: LetStatement, traitSpec: ClassSpec): Bool
+  let mangled = map(traitSpec.typeParameters, _mangledFromSpec)
 
-  fun provides(parent: Spec): Bool
+  fun provides(parent: TypeSpec): Bool
     ret match(parent)
-      (declared: SClass) => declared.scName == traitSpec.scName
-          && (isEmpty(traitSpec.scParams)
-              || eqSpecs(declared.scParams, traitSpec.scParams)
-              || eqSpecs(declared.scParams, mangled))
+      (declared: ClassSpec) => declared.name == traitSpec.name
+          && (isEmpty(traitSpec.typeParameters)
+              || eqSpecs(declared.typeParameters, traitSpec.typeParameters)
+              || eqSpecs(declared.typeParameters, mangled))
       () => false
 
-  ret match(provider.lType)
-    (declared: SClass) => match(soleItem(findType(resolver, declared.scName)))
-      (:Found(fStmt = :PsClass(cAllParents = parents: List<Spec>))) => any(parents, provides)
+  ret match(provider.declaredType)
+    (declared: ClassSpec) => match(soleItem(findType(resolver, declared.name)))
+      (:Found(statement = :ClassStatement(allParents = parents: List<TypeSpec>))) => any(parents, provides)
       () => false
     () => false
 
 # The trait scope a name resolves to: the one recorded during compilation,
 # else the one its lookup derives.
-fun _traitScope(name: PeName, scope: Resolver): SClass|None
-  ret match(name.penTrait)
-    (recorded: SClass) => recorded
-    (:Spec) => None
-    () => match(soleItem(findData(scope, name.refName)))
-      (:Found(fScope = :ScTrait, fTraitScope = derived: SClass)) => derived
+fun _traitScope(name: NamedExpression, scope: Resolver): ClassSpec|None
+  ret match(name.resolvedTraitScope)
+    (recorded: ClassSpec) => recorded
+    (:TypeSpec) => None
+    () => match(soleItem(findData(scope, name.name)))
+      (:Found(scope = :ScTrait, traitScope = derived: ClassSpec)) => derived
       () => None
 
 # The providers of a trait scope among the `[trait]` lets.
-fun _providers(traits: List<PStmt>, traitSpec: SClass, resolver: Resolver): List<PsLet>
-  fun provider(acc: List<PsLet>, one: PStmt): List<PsLet>
+fun _providers(traits: List<Statement>, traitSpec: ClassSpec, resolver: Resolver): List<LetStatement>
+  fun provider(acc: List<LetStatement>, one: Statement): List<LetStatement>
     ret match(one)
-      (witness: PsLet) if _implementsTrait(resolver, witness, traitSpec) => append(acc, witness)
+      (witness: LetStatement) if _implementsTrait(resolver, witness, traitSpec) => append(acc, witness)
       () => acc
 
-  ret fold(traits, List<PsLet>(), provider)
+  ret fold(traits, List<LetStatement>(), provider)
 
 # `BasicEquality<(bigint,bigint)>` rather than the raw name: after
 # monomorphisation a trait's arguments live in its MANGLED name. Never
 # monomorphised (no `$generic$`), it shows the bare name only.
-fun _traitDisplay(spec: SClass): String
-  let at = indexOf(spec.scName, "$generic$", 0)
-  ret at < 0 ? bareOfUnique(spec.scName)
-      : $"{bareOfUnique(slice(spec.scName, 0, at))}<{slice(spec.scName, at + 9, length(spec.scName))}>"
+fun _traitDisplay(spec: ClassSpec): String
+  let at = indexOf(spec.name, "$generic$", 0)
+  ret at < 0 ? bareOfUnique(spec.name)
+      : $"{bareOfUnique(slice(spec.name, 0, at))}<{slice(spec.name, at + 9, length(spec.name))}>"
 
 # The post-monomorphisation guard for TRAIT scope, the counterpart of
 # reportUnresolvedGenericCalls. A reference still resolving to TRAIT scope
@@ -871,63 +885,65 @@ fun _traitDisplay(spec: SClass): String
 # site, naming the constraint, once per constraint: a single missing
 # instance otherwise reports once per `==`/`hashOf` call inside the
 # monomorphised container.
-fun reportUndischargedTraits(statements: List<PStmt>): Set<PErr>
+fun reportUndischargedTraits(statements: List<Statement>): Set<Diagnostic>
   let resolver = rootResolver(statements)
   let traits = traitLets(resolver)
 
-  fun reported(acc: _Reported, name: PeName, traitSpec: SClass): _Reported
+  fun reported(acc: _Reported, name: NamedExpression, traitSpec: ClassSpec): _Reported
     let providers = _providers(traits, traitSpec, resolver)
     let shown = _traitDisplay(traitSpec)
     if !isEmpty(providers) && !sizeAtLeast(providers, 2) || contains(acc.seen, shown)
       ret acc
-    let method = bareOfUnique(name.refName)
+    let method = bareOfUnique(name.name)
     let providerCount = fold(providers, 0, (count, _one) => count + 1)
     let message = isEmpty(providers) ? $"no instance of {shown} (needed by `{method}`)"
         : $"{providerCount} instances of {shown} are in scope (needed by `{method}`) — the choice is ambiguous"
-    ret _Reported(add(acc.seen, shown), add(acc.errors, PErr(name.peLine, message)))
+    ret _Reported(add(acc.seen, shown), add(acc.errors, Diagnostic(name.lineRef, message)))
 
-  fun expression(acc: _Reported, scope: Resolver, node: PExpr): (s: _Reported, r: PExpr|None)
-    fun checked(name: PeName): _Reported
+  fun expression(state: _Reported, scope: Resolver, node: Expression): (state: _Reported, replacement: Expression|None)
+    fun checked(name: NamedExpression): _Reported
       ret match(_traitScope(name, scope))
-        (traitSpec: SClass) => reported(acc, name, traitSpec)
-        () => acc
+        (traitSpec: ClassSpec) => reported(state, name, traitSpec)
+        () => state
 
     ret match(node)
-      (name: PeName) => (s = checked(name), r = None)
-      () => (s = acc, r = None)
+      (name: NamedExpression) => (state = checked(name), replacement = None)
+      () => (state = state, replacement = None)
 
-  let walk = Walk<_Reported>(expression, wkNoStmt<_Reported>, wkNoSpec<_Reported>)
+  let walk = Walk<_Reported>(expression, unchangedStatement<_Reported>, unchangedSpec<_Reported>)
   # A surviving generic template's TRAIT references are legitimately unbound.
   ret fold(statements, _Reported(Set(), Set()),
-      (acc, statement) => isEmpty(stmtGens(statement)) ? walkStmt(statement, resolver, acc, walk).s : acc).errors
+      (progress, statement) =>
+          isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, progress, walk).state : progress).errors
 
 # The constraints already reported, and the errors.
-class [final] _Reported(seen: Set<String>, errors: Set<PErr>)
+class [final] _Reported(seen: Set<String>, errors: Set<Diagnostic>)
 
 # After monomorphisation, every TRAIT-scope function reference is rewritten as
 # a call on its one concrete provider: `+` inside testIt$generic$Int (`where
 # Add<Int>`) becomes `AddInt.+`, so codegen sees a normal method call, and
 # discoverGlobalFunctionCalls makes the vtable dispatch direct where only one
 # implementation exists.
-fun _resolveTraitReferences(statements: List<PStmt>): List<PStmt>
+fun _resolveTraitReferences(statements: List<Statement>): List<Statement>
   let resolver = rootResolver(statements)
   let traits = traitLets(resolver)
 
-  fun redirected(name: PeName, scope: Resolver): PExpr|None
+  fun redirected(name: NamedExpression, scope: Resolver): Expression|None
     let providers = match(_traitScope(name, scope))
-      (traitSpec: SClass) => (traitSpec = traitSpec, found = _providers(traits, traitSpec, resolver))
-      () => (traitSpec = SClass(name.peLine, "", List()), found = List<PsLet>())
+      (traitSpec: ClassSpec) => (traitSpec = traitSpec, found = _providers(traits, traitSpec, resolver))
+      () => (traitSpec = ClassSpec(name.lineRef, "", List()), found = List<LetStatement>())
     ret match(head(providers.found))
-      (provider: PsLet) if !sizeAtLeast(providers.found, 2) => _redirectToProvider(name, providers.traitSpec, provider,
-          scope)
+      (provider: LetStatement) if !sizeAtLeast(providers.found, 2) => _redirectToProvider(name, providers.traitSpec,
+          provider, scope)
       () => None
 
-  fun expression(state: Bool, scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun expression(state: Bool, scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     ret match(node)
-      (name: PeName) => (s = state, r = redirected(name, scope))
-      () => (s = state, r = None)
+      (name: NamedExpression) => (state = state, replacement = redirected(name, scope))
+      () => (state = state, replacement = None)
 
-  ret walkStmts(statements, resolver, false, Walk<Bool>(expression, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
+  ret walkStatements(statements, resolver, false,
+      Walk<Bool>(expression, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
 
 # `provider.method` for the provider's concrete method of the name's simple
 # name. It must match the interface method's concrete type — even when it is
@@ -935,49 +951,50 @@ fun _resolveTraitReferences(statements: List<PStmt>): List<PStmt>
 # this method's override) would bind the call to a function of the wrong
 # arity. The program was checked during convergence, so that can only be a
 # compiler bug (member lookup lost the override).
-fun _redirectToProvider(name: PeName, traitSpec: SClass, provider: PsLet, scope: Resolver): PExpr|None
-  fun matching(candidates: List<Found>, interfaceType: Spec, declaration: PsClass): List<Found>
+fun _redirectToProvider(name: NamedExpression, traitSpec: ClassSpec, provider: LetStatement,
+    scope: Resolver): Expression|None
+  fun matching(candidates: List<Found>, interfaceType: TypeSpec, declaration: ClassStatement): List<Found>
     let matching = filter(candidates,
-        (candidate) => triTrue(assignableEq(scope, interfaceType, stmtType(candidate.fStmt))))
+        (candidate) => triTrue(assignableEq(scope, interfaceType, stmtType(candidate.statement))))
     if !isEmpty(matching) && !sizeAtLeast(matching, 2)
       ret matching
     ret match(head(candidates))
       (only: Found) if !sizeAtLeast(candidates, 2)
-          && triFalse(assignableEq(scope, interfaceType, stmtType(only.fStmt))) =>
-          abort<List<Found>>($"compiler bug: trait method `{name.refName}` would bind to `{only.fName}` of `{declaration.cName}`, which has another signature")
+          && triFalse(assignableEq(scope, interfaceType, stmtType(only.statement))) =>
+          abort<List<Found>>($"compiler bug: trait method `{name.name}` would bind to `{only.uniqueName}` of `{declaration.name}`, which has another signature")
       () => candidates
 
-  fun bound(declaration: PsClass): PExpr|None
-    let candidates = classFindData(declaration, scope, simpleName(name.refName))
-    let methods = match(_concreteInterfaceMethodType(scope, traitSpec, name.refName))
-      (interfaceType: Spec) => matching(candidates, interfaceType, declaration)
+  fun bound(declaration: ClassStatement): Expression|None
+    let candidates = classFindData(declaration, scope, simpleName(name.name))
+    let methods = match(_concreteInterfaceMethodType(scope, traitSpec, name.name))
+      (interfaceType: TypeSpec) => matching(candidates, interfaceType, declaration)
       () => candidates
     ret match(head(methods))
-      (method: Found) if !sizeAtLeast(methods, 2) => PeDot(name.peLine,
-          PeName(name.peLine, provider.lName, List(), None), method.fName)
+      (method: Found) if !sizeAtLeast(methods, 2) => DotExpression(name.lineRef,
+          NamedExpression(name.lineRef, provider.name, List(), None), method.uniqueName)
       () => None
 
-  ret match(provider.lType)
-    (declared: SClass) => match(soleItem(findType(scope, declared.scName)))
-      (:Found(fStmt = declaration: PsClass)) => bound(declaration)
+  ret match(provider.declaredType)
+    (declared: ClassSpec) => match(soleItem(findType(scope, declared.name)))
+      (:Found(statement = declaration: ClassStatement)) => bound(declaration)
       () => None
     () => None
 
 # The type of interface method `name` (an exact, hashed name) with the
 # interface's type parameters replaced by `traitSpec`'s arguments, or None
 # when it cannot be found.
-fun _concreteInterfaceMethodType(scope: Resolver, traitSpec: SClass, name: String): Spec|None
-  fun typed(declaration: PsClass): Spec|None
+fun _concreteInterfaceMethodType(scope: Resolver, traitSpec: ClassSpec, name: String): TypeSpec|None
+  fun typed(declaration: ClassStatement): TypeSpec|None
     let found = classFindData(declaration, scope, name)
     ret match(head(found))
-      (:Found(fStmt = method: PsFun)) if !sizeAtLeast(found, 2) =>
-          !isEmpty(declaration.cGens) && !isEmpty(traitSpec.scParams)
-          ? substitute(funType(method), paramMapping(declaration.cGens, traitSpec.scParams))
+      (:Found(statement = method: FunctionStatement)) if !sizeAtLeast(found, 2) =>
+          !isEmpty(declaration.typeParameters) && !isEmpty(traitSpec.typeParameters)
+          ? substitute(funType(method), paramMapping(declaration.typeParameters, traitSpec.typeParameters))
           : funType(method)
       () => None
 
-  ret match(soleItem(findType(scope, traitSpec.scName)))
-    (:Found(fStmt = declaration: PsClass)) => typed(declaration)
+  ret match(soleItem(findType(scope, traitSpec.name)))
+    (:Found(statement = declaration: ClassStatement)) => typed(declaration)
     () => None
 
 
@@ -988,33 +1005,35 @@ fun _concreteInterfaceMethodType(scope: Resolver, traitSpec: SClass, name: Strin
 # arguments (nothing in the arguments or the expected type mentioned them).
 # Reported at the use site — the alternative is a crash deep in codegen once
 # the pruned template's type comes back None.
-fun reportUnresolvedGenericCalls(statements: List<PStmt>): Set<PErr>
+fun reportUnresolvedGenericCalls(statements: List<Statement>): Set<Diagnostic>
   let resolver = rootResolver(statements)
 
-  fun unresolved(name: PeName, scope: Resolver): Bool
-    let found = findData(scope, name.refName)
-    let free = any(name.refTypeParams, (argument) => hasFreePlaceholders(argument, scope))
+  fun unresolved(name: NamedExpression, scope: Resolver): Bool
+    let found = findData(scope, name.name)
+    let free = any(name.typeParameters, (argument) => hasFreePlaceholders(argument, scope))
     ret match(soleItem(found))
       # The template survived pruning: the use is fine only when it carries a
       # full, ground set of type arguments.
-      (:Found(fStmt = function: PsFun)) =>
-          !isEmpty(function.fGens) && (!sameLen(name.refTypeParams, function.fGens) || free)
+      (:Found(statement = function: FunctionStatement)) =>
+          !isEmpty(function.typeParameters) && (!sameLen(name.typeParameters, function.typeParameters) || free)
       (:Found) => false
       # Dangling: the name WAS resolved (it carries the @-hash) but its
       # generic template has been pruned, and the use still holds unbound
       # placeholders — inference never grounded this call.
-      () => isEmpty(found.bItems) && findByte(name.refName, '@', 0) >= 0 && !isEmpty(name.refTypeParams) && free
+      () => isEmpty(found.items) && findByte(name.name, '@', 0) >= 0 && !isEmpty(name.typeParameters) && free
 
-  fun expression(errors: Set<PErr>, scope: Resolver, node: PExpr): (s: Set<PErr>, r: PExpr|None)
+  fun expression(errors: Set<Diagnostic>, scope: Resolver,
+      node: Expression): (state: Set<Diagnostic>, replacement: Expression|None)
     fun message(shown: String): String
       ret $"cannot infer the type arguments of generic function `{shown}` here — write them explicitly: {shown}<...>(...)"
 
     ret match(node)
-      (name: PeName) if unresolved(name, scope) => (s = add(errors,
-          PErr(name.peLine, message(bareOfUnique(name.refName)))), r = None)
-      () => (s = errors, r = None)
+      (name: NamedExpression) if unresolved(name, scope) => (state = add(errors,
+          Diagnostic(name.lineRef, message(bareOfUnique(name.name)))), replacement = None)
+      () => (state = errors, replacement = None)
 
-  let walk = Walk<Set<PErr>>(expression, wkNoStmt<Set<PErr>>, wkNoSpec<Set<PErr>>)
+  let walk = Walk<Set<Diagnostic>>(expression, unchangedStatement<Set<Diagnostic>>, unchangedSpec<Set<Diagnostic>>)
   # A surviving generic template's body is legitimately generic.
-  ret fold(statements, Set<PErr>(),
-      (errors, statement) => isEmpty(stmtGens(statement)) ? walkStmt(statement, resolver, errors, walk).s : errors)
+  ret fold(statements, Set<Diagnostic>(),
+      (errors, statement) =>
+          isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, errors, walk).state : errors)

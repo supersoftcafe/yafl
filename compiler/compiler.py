@@ -75,7 +75,7 @@ import pyast.expression as e
 import libraries
 import warning_flags
 
-from codegen.typedecl import DataPointer, FuncPointer, Struct, Int, Void
+from codegen.typedecl import DataPointer, FunctionPointer, Struct, Int, Void
 from codegen.ir import Function
 import codegen.param as cg_p
 import codegen.ops as cg_o
@@ -115,9 +115,9 @@ def _read_source(path: Path, root: Path | None = None) -> Input:
 
 
 def __create_entry_point(main: s.FunctionStatement) -> Function:
-    sv_result    = cg_p.StackVar(DataPointer(), "result")
-    sv_discard   = cg_p.StackVar(DataPointer(), "$sv_discard")
-    continuation = cg_p.StackVar(FuncPointer(), "$continuation")
+    sv_result    = cg_p.StackVariable(DataPointer(), "result")
+    sv_discard   = cg_p.StackVariable(DataPointer(), "$sv_discard")
+    continuation = cg_p.StackVariable(FunctionPointer(), "$continuation")
 
     is_task       = cg_p.RuntimeInvoke("PTR_IS_TASK", cg_p.NewStruct((("p", sv_result),)), Int(32))
     unlikely_chk  = cg_p.RuntimeInvoke("UNLIKELY",    cg_p.NewStruct((("x", is_task),)),    Int(32))
@@ -127,7 +127,7 @@ def __create_entry_point(main: s.FunctionStatement) -> Function:
 
     return Function(
         name="__entrypoint__",
-        params=Struct(fields=(("this", DataPointer()), ("$continuation", FuncPointer()))),
+        params=Struct(fields=(("this", DataPointer()), ("$continuation", FunctionPointer()))),
         result=Void(),
         stack_vars=Struct(fields=(("result", DataPointer()), ("$sv_discard", DataPointer()))),
         ops=(
@@ -197,8 +197,8 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
                     optimiser: OptimiserOptions = OptimiserOptions()) -> list[str]:
     a = Application(headers=headers, profile=profile)
     resolver = g.ResolverDiscriminators(g.ResolverRoot(statements), union_discriminators or {}, optimization_level=optimization_level)
-    for stmt in statements:
-        match stmt:
+    for statement in statements:
+        match statement:
             case s.FunctionStatement() as f:
                 resolver2 = g.AddScopeResolution(resolver, f.imports)
                 a.functions[f.name] = f.global_codegen(resolver2)
@@ -224,7 +224,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
                 for obj in en.global_codegen(resolver2):
                     a.objects[obj.name] = obj
             case _:
-                raise ValueError(f"Unexpected type {type(stmt)}")
+                raise ValueError(f"Unexpected type {type(statement)}")
 
     a.functions["__entrypoint__"] = __create_entry_point(main)
     a.union_discriminators = union_discriminators or {}
@@ -277,7 +277,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # async lowering (the state-machine copy inherits the flags).
         a = lowering.bounds_elim.eliminate_provable_bounds_checks(a)
 
-        # Dead store elimination: remove StackVar assignments whose value is never read.
+        # Dead store elimination: remove StackVariable assignments whose value is never read.
         # After inlining, trait-object `this` variables often become dead; removing them
         # lets trim cascade and eliminate entire vtables and trait implementations.
         a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))
@@ -313,7 +313,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # Dead store elimination again: static-init may expose additional dead stores.
         a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))
 
-    # Resolve GlobalVar refs in flat-struct global inits to Integer/String constants so that
+    # Resolve GlobalVariable refs in flat-struct global inits to Integer/String constants so that
     # lowered simple-class globals (e.g. Config(13)) become valid C static initialisers.
     a = lowering.staticinit.resolve_flat_struct_global_inits(a)
 
@@ -412,17 +412,17 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
     # Final SSA validation, just before C emission. The IR is still SSA at
     # this point: async lowering only writes to heap fields (ObjectField),
     # which don't count towards the single-definition invariant — that only
-    # constrains StackVar writes. Phis were lowered to per-edge Moves by
+    # constrains StackVariable writes. Phis were lowered to per-edge Moves by
     # lowering/cleanup.py above; `a.gen()` only emits.
     lowering.ssa_validate.validate(a, ssa=False)
 
     return a.gen(just_testing=just_testing)
 
 
-def __stmt_scope_resolver(stmt: s.Statement, glb: g.Resolver) -> g.Resolver:
-    if isinstance(stmt, s.NamedStatement):
-        import_scopes = set(x.path for x in stmt.imports.imports) if stmt.imports else set()
-        own_ns = stmt.name.rpartition('::')[0]  # e.g. "Main" from "Main::main@JnNy0L"
+def __stmt_scope_resolver(statement: s.Statement, glb: g.Resolver) -> g.Resolver:
+    if isinstance(statement, s.NamedStatement):
+        import_scopes = set(x.path for x in statement.imports.imports) if statement.imports else set()
+        own_ns = statement.name.rpartition('::')[0]  # e.g. "Main" from "Main::main@JnNy0L"
         if own_ns:
             import_scopes.add(own_ns)
         scoped = g.AddScopeResolution(glb, import_scopes, own_ns)
@@ -431,24 +431,24 @@ def __stmt_scope_resolver(stmt: s.Statement, glb: g.Resolver) -> g.Resolver:
         # this itself (for a top-level function; an inner one adds none — see
         # FunctionStatement.compile); a top-level LetStatement has no such hook,
         # so add it here.
-        if isinstance(stmt, s.LetStatement):
-            return stmt._initialiser_resolver(scoped)
+        if isinstance(statement, s.LetStatement):
+            return statement._initialiser_resolver(scoped)
         return scoped
     return glb
 
 
-def __compile(stmt: s.Statement, glb: g.Resolver, expected_type: t.TypeSpec | None) -> list[s.Statement]:
-    glb = __stmt_scope_resolver(stmt, glb)
-    result, extras, _ = stmt.compile(glb, expected_type)
+def __compile(statement: s.Statement, glb: g.Resolver, expected_type: t.TypeSpec | None) -> list[s.Statement]:
+    glb = __stmt_scope_resolver(statement, glb)
+    result, extras, _ = statement.compile(glb, expected_type)
     return [result] + extras
 
 
-def __is_main_function(stmt: s.FunctionStatement) -> bool:
-    if ("::main@" not in stmt.name or
-        not isinstance(stmt.return_type, t.BuiltinSpec) or
-        not stmt.return_type.type_name == "bigint"):
+def __is_main_function(statement: s.FunctionStatement) -> bool:
+    if ("::main@" not in statement.name or
+        not isinstance(statement.return_type, t.BuiltinSpec) or
+        not statement.return_type.type_name == "bigint"):
         return False
-    params_type = stmt.parameters.get_type()
+    params_type = statement.parameters.get_type()
     if not isinstance(params_type, t.TupleSpec):
         return False
     return len(params_type.entries) == 0
@@ -473,10 +473,10 @@ def __check_untyped_params(statements: list[s.Statement]) -> list[Error]:
     (callers never supply parameter types), so the clue names what was found."""
     resolver = g.ResolverRoot(statements)
     errors: list[Error] = []
-    for stmt in statements:
-        if isinstance(stmt, s.FunctionStatement):
+    for statement in statements:
+        if isinstance(statement, s.FunctionStatement):
             errors += hints.untyped_param_errors(
-                stmt, stmt.body_scope(__stmt_scope_resolver(stmt, resolver)))
+                statement, statement.body_scope(__stmt_scope_resolver(statement, resolver)))
     return errors
 
 
@@ -777,7 +777,7 @@ def __iterate_and_compile(layers: list[list[s.Statement]],
     if isinstance(analysed, _Failed):
         return analysed
     new_statements, warnings = analysed.statements, analysed.warnings
-    mains = [stmt for stmt in new_statements if isinstance(stmt, s.FunctionStatement) and __is_main_function(stmt)]
+    mains = [statement for statement in new_statements if isinstance(statement, s.FunctionStatement) and __is_main_function(statement)]
 
     # [hashed] functions split into wrapper + $hraw sibling — needs converged
     # types (the parameter's EnumSpec), and must precede monomorphisation so
@@ -1085,14 +1085,14 @@ def __test_registry_source(tests: list[s.FunctionStatement]) -> Input:
     return Input("\n".join(lines) + "\n", "$test_main.yafl")
 
 
-def __is_source_main(stmt: s.Statement) -> bool:
+def __is_source_main(statement: s.Statement) -> bool:
     """A user `main` as WRITTEN, before types resolve — `__is_main_function`
     inspects the compiled return type and so cannot be used this early. Under
     `--test` the user's main is ignored, not an error: you want to test a
     program that has one."""
-    return (isinstance(stmt, s.FunctionStatement)
-            and g.bare_name(stmt.name) == "main"
-            and not stmt.parameters.flatten())
+    return (isinstance(statement, s.FunctionStatement)
+            and g.bare_name(statement.name) == "main"
+            and not statement.parameters.flatten())
 
 
 def compile_project(source: list[Input], use_stdlib = False, just_testing = False,

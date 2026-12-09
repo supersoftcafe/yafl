@@ -1,7 +1,7 @@
 # lowering/tail_loop.py: `[tail]` self-recursion → loop lowering.
 #
 # For a [tail]-marked function whose every self-call is in tail position, wrap
-# the body in a PeLoop and rewrite each tail self-call into a PeRecur, then
+# the body in a LoopExpression and rewrite each tail self-call into a RecurExpression, then
 # strip the [tail] attribute. A capturing nested [tail] function reaches this
 # pass as a let-bound lambda carrying the [tail] (the hoist runs first), and
 # its body is lowered the same way. A [tail] function that is not
@@ -19,101 +19,104 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
 # The statements in program order, and the errors found, a set.
-fun lowerTailLoops(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>)
-  ret fold(statements, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
+fun lowerTailLoops(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
+  ret fold(statements, (statements = List<Statement>(), errors = Set<Diagnostic>()), _transformed)
 
-fun _transformed(acc: (statements: List<PStmt>, errors: Set<PErr>),
-    statement: PStmt): (statements: List<PStmt>, errors: Set<PErr>)
+fun _transformed(acc: (statements: List<Statement>, errors: Set<Diagnostic>),
+    statement: Statement): (statements: List<Statement>, errors: Set<Diagnostic>)
   let one = _transform(statement)
   ret (statements = append(acc.statements, one.statement), errors = union(acc.errors, one.errors))
 
 # Nested functions and class members first (bottom-up), so a [tail] function
 # nested inside another is lowered too.
-fun _transform(statement: PStmt): (statement: PStmt, errors: Set<PErr>)
-  fun function(declared: PsFun): (statement: PStmt, errors: Set<PErr>)
-    let inner = match(declared.fBody)
-      (body: PeBlock) => _transformBlock(body)
-      () => (block = declared.fBody, errors = Set<PErr>())
-    let transformed = with declared(fBody = inner.block)
-    ret match(transformed.fBody)
-      (body: PExpr) if hasAttr(declared.fAttrs, "tail") => lowered(transformed, body, inner.errors)
+fun _transform(statement: Statement): (statement: Statement, errors: Set<Diagnostic>)
+  fun function(declared: FunctionStatement): (statement: Statement, errors: Set<Diagnostic>)
+    let inner = match(declared.body)
+      (body: BlockExpression) => _transformBlock(body)
+      () => (block = declared.body, errors = Set<Diagnostic>())
+    let transformed = with declared(body = inner.block)
+    ret match(transformed.body)
+      (body: Expression) if hasAttr(declared.attributes, "tail") => lowered(transformed, body, inner.errors)
       () => (statement = transformed, errors = inner.errors)
 
-  fun lowered(declared: PsFun, body: PExpr, errors: Set<PErr>): (statement: PStmt, errors: Set<PErr>)
-    let loop = _lowerBody(declared.fName, declared.psLine, declared.fParams, body, errors)
+  fun lowered(declared: FunctionStatement, body: Expression,
+      errors: Set<Diagnostic>): (statement: Statement, errors: Set<Diagnostic>)
+    let loop = _lowerBody(declared.name, declared.lineRef, declared.parameters, body, errors)
     ret match(loop.body)
-      (looped: PExpr) => (statement = with declared(fAttrs = _withoutTail(declared.fAttrs), fBody = looped),
+      (looped: Expression) => (statement = with declared(attributes = _withoutTail(declared.attributes), body = looped),
           errors = loop.errors)
       () => (statement = declared, errors = loop.errors)
 
-  fun members(owner: PsClass): (statement: PStmt, errors: Set<PErr>)
-    let inner = fold(owner.cMembers, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
-    ret (statement = with owner(cMembers = inner.statements), errors = inner.errors)
+  fun members(owner: ClassStatement): (statement: Statement, errors: Set<Diagnostic>)
+    let inner = fold(owner.statements, (statements = List<Statement>(), errors = Set<Diagnostic>()), _transformed)
+    ret (statement = with owner(statements = inner.statements), errors = inner.errors)
 
   # A capturing nested function, which the hoist (run before this pass) made a
   # let-bound lambda, keeping its [tail] on the let.
-  fun bound(binding: PsLet, closure: PeLambda): (statement: PStmt, errors: Set<PErr>)
-    let inner = match(closure.lamBody)
-      (body: PeBlock) => _transformBlock(body)
-      () => (block = closure.lamBody, errors = Set<PErr>())
-    let transformed = with closure(lamBody = inner.block)
-    let loop = hasAttr(binding.lAttrs, "tail")
-        ? _lowerBody(binding.lName, binding.psLine, closure.lamParams, transformed.lamBody, inner.errors)
+  fun bound(binding: LetStatement, closure: LambdaExpression): (statement: Statement, errors: Set<Diagnostic>)
+    let inner = match(closure.expression)
+      (body: BlockExpression) => _transformBlock(body)
+      () => (block = closure.expression, errors = Set<Diagnostic>())
+    let transformed = with closure(expression = inner.block)
+    let loop = hasAttr(binding.attributes, "tail")
+        ? _lowerBody(binding.name, binding.lineRef, closure.parameters, transformed.expression, inner.errors)
         : (body = None, errors = inner.errors)
     ret match(loop.body)
-      (looped: PExpr) => (statement = with binding(lAttrs = _withoutTail(binding.lAttrs),
-          lDefault = with transformed(lamBody = looped)), errors = loop.errors)
-      () => (statement = with binding(lDefault = transformed), errors = loop.errors)
+      (looped: Expression) => (statement = with binding(attributes = _withoutTail(binding.attributes),
+          defaultValue = with transformed(expression = looped)), errors = loop.errors)
+      () => (statement = with binding(defaultValue = transformed), errors = loop.errors)
 
   ret match(statement)
-    (declared: PsFun) => function(declared)
-    (owner: PsClass) => members(owner)
-    (binding: PsLet(lDefault = closure: PeLambda)) => bound(binding, closure)
-    () => (statement = statement, errors = Set<PErr>())
+    (declared: FunctionStatement) => function(declared)
+    (owner: ClassStatement) => members(owner)
+    (binding: LetStatement(defaultValue = closure: LambdaExpression)) => bound(binding, closure)
+    () => (statement = statement, errors = Set<Diagnostic>())
 
-fun _transformBlock(block: PeBlock): (block: PExpr, errors: Set<PErr>)
-  let inner = fold(block.blockStmts, (statements = List<PStmt>(), errors = Set<PErr>()), _transformed)
-  ret (block = with block(blockStmts = inner.statements), errors = inner.errors)
+fun _transformBlock(block: BlockExpression): (block: Expression, errors: Set<Diagnostic>)
+  let inner = fold(block.statements, (statements = List<Statement>(), errors = Set<Diagnostic>()), _transformed)
+  ret (block = with block(statements = inner.statements), errors = inner.errors)
 
-fun _withoutTail(attributes: List<PAttr>): List<PAttr>
-  ret filter(attributes, (attribute) => attribute.attrName != "tail")
+fun _withoutTail(attributes: List<Attribute>): List<Attribute>
+  ret filter(attributes, (attribute) => attribute.name != "tail")
 
 # The body of the [tail] function `name` as a loop, or None with an error
 # added when it is not tail-recursive. Shared by a function and by a let-bound
 # lambda, the form the hoist gives a capturing nested function.
-fun _lowerBody(name: String, line: PLine, parameters: PStmt, body: PExpr,
-    errors: Set<PErr>): (body: PExpr|None, errors: Set<PErr>)
+fun _lowerBody(name: String, line: LineRef, parameters: Statement, body: Expression,
+    errors: Set<Diagnostic>): (body: Expression|None, errors: Set<Diagnostic>)
   # A self-call captured in a surviving closure is a normal recursive call,
   # not a tail call: lambdas are blanked to a leaf before counting.
-  fun blanked(state: Bool, _resolver: Resolver, expression: PExpr): (s: Bool, r: PExpr|None)
+  fun blanked(state: Bool, _resolver: Resolver, expression: Expression): (state: Bool, replacement: Expression|None)
     ret match(expression)
-      (closure: PeLambda) => (s = state, r = PeNothing(closure.peLine))
-      () => (s = state, r = None)
+      (closure: LambdaExpression) => (state = state, replacement = NothingExpression(closure.lineRef))
+      () => (state = state, replacement = None)
 
-  fun counted(count: Int, _resolver: Resolver, expression: PExpr): (s: Int, r: PExpr|None)
-    ret (s = _isSelfCall(expression, name) ? count + 1 : count, r = None)
+  fun counted(count: Int, _resolver: Resolver, expression: Expression): (state: Int, replacement: Expression|None)
+    ret (state = _isSelfCall(expression, name) ? count + 1 : count, replacement = None)
 
-  let ownBody = walkExpr(body, emptyResolver, false, Walk<Bool>(blanked, wkNoStmt<Bool>, wkNoSpec<Bool>)).x
-  let total = walkExpr(ownBody, emptyResolver, 0, Walk<Int>(counted, wkNoStmt<Int>, wkNoSpec<Int>)).s
+  let ownBody = walkExpression(body, emptyResolver, false,
+      Walk<Bool>(blanked, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
+  let total = walkExpression(ownBody, emptyResolver, 0,
+      Walk<Int>(counted, unchangedStatement<Int>, unchangedSpec<Int>)).state
   let rewritten = _rewriteTail(body, name, 0)
   if total == 0
     ret (body = None,
         errors = add(errors,
-            PErr(line,
+            Diagnostic(line,
                 "[tail] requires direct self-recursion, but this function never calls itself directly (mutual recursion between functions is not supported)")))
   if rewritten.count != total
     ret (body = None,
         errors = add(errors,
-            PErr(line,
+            Diagnostic(line,
                 "[tail] function has a call to itself in a non-tail position; [tail] requires every self-call to be in tail position")))
   # The loop-carried parameters: references at the FUNCTION's line.
   let carried = match(parameters)
-    (destructure: PsDestructure) => fold(destructure.dTargets, List<PExpr>(),
-        (acc, target) => append(acc, PeName(line, stmtName(target), List(), None)))
-    () => List<PExpr>()
-  let at = body.peLine
+    (destructure: DestructureStatement) => fold(destructure.targets, List<Expression>(),
+        (acc, target) => append(acc, NamedExpression(line, stmtName(target), List(), None)))
+    () => List<Expression>()
+  let at = body.lineRef
   # Wrapped in a block: the later passes gate on the body being a block.
-  ret (body = PeBlock(at, List(), PeLoop(at, rewritten.expression, carried), ""), errors = errors)
+  ret (body = BlockExpression(at, List(), LoopExpression(at, rewritten.expression, carried), ""), errors = errors)
 
 # A call of the function itself. A member's reference to itself is
 # `this.<name>`: convergence rewrites every MEMBER-scoped name that way, so a
@@ -121,68 +124,73 @@ fun _lowerBody(name: String, line: PLine, parameters: PStmt, body: PExpr,
 # look like no self-call at all. The shape only arises for the enclosing
 # class's own member: `this` names the receiver of the method being
 # rewritten, so `this.<its own name>` is that method.
-fun _isSelfCall(expression: PExpr, name: String): Bool
+fun _isSelfCall(expression: Expression, name: String): Bool
   ret match(expression)
-    (:PeCall(function = named: PeName)) => named.refName == name
-    (:PeCall(function = member: PeDot(base = receiver: PeName))) => member.member == name && receiver.refName == "this"
+    (:CallExpression(function = named: NamedExpression)) => named.name == name
+    (:CallExpression(function = member: DotExpression(base = receiver: NamedExpression))) =>
+        member.member == name && receiver.name == "this"
     () => false
 
-# Each tail self-call a PeRecur, with how many so far. The ordinals follow
+# Each tail self-call a RecurExpression, with how many so far. The ordinals follow
 # rewrite order — statements before the block value, the true branch before
 # the false, arms in order — the order Python's counter produces.
-fun _rewriteTail(expression: PExpr, name: String, count: Int): (expression: PExpr, count: Int)
-  fun recurred(call: PeCall, arguments: PeTuple): (expression: PExpr, count: Int)
-    let values = fold(arguments.exprs, List<PExpr>(), (acc, entry) => append(acc, entry.tupValue))
-    ret (expression = PeRecur(call.peLine, values, count), count = count + 1)
+fun _rewriteTail(expression: Expression, name: String, count: Int): (expression: Expression, count: Int)
+  fun recurred(call: CallExpression, arguments: TupleExpression): (expression: Expression, count: Int)
+    let values = fold(arguments.expressions, List<Expression>(), (acc, entry) => append(acc, entry.value))
+    ret (expression = RecurExpression(call.lineRef, values, count), count = count + 1)
 
   # The block's value is in tail position, and so is every `ret` targeting
   # this block from its statements.
-  fun inBlock(block: PeBlock): (expression: PExpr, count: Int)
-    let statements = _rewriteStatementTails(block.blockStmts, name, count)
-    let value = _rewriteTail(block.blockValue, name, statements.count)
-    ret (expression = with block(blockStmts = statements.statements, blockValue = value.expression),
-        count = value.count)
+  fun inBlock(block: BlockExpression): (expression: Expression, count: Int)
+    let statements = _rewriteStatementTails(block.statements, name, count)
+    let value = _rewriteTail(block.value, name, statements.count)
+    ret (expression = with block(statements = statements.statements, value = value.expression), count = value.count)
 
-  fun inTernary(ternary: PeTernary): (expression: PExpr, count: Int)
+  fun inTernary(ternary: TernaryExpression): (expression: Expression, count: Int)
     let whenTrue = _rewriteTail(ternary.trueResult, name, count)
     let whenFalse = _rewriteTail(ternary.falseResult, name, whenTrue.count)
     ret (expression = with ternary(trueResult = whenTrue.expression, falseResult = whenFalse.expression),
         count = whenFalse.count)
 
-  fun inMatch(matched: PeMatch): (expression: PExpr, count: Int)
-    fun armRewritten(acc: (arms: List<PArm>, count: Int), arm: PArm): (arms: List<PArm>, count: Int)
-      let rewrittenBody = _rewriteTail(arm.armBody, name, acc.count)
-      ret (arms = append(acc.arms, with arm(armBody = rewrittenBody.expression)), count = rewrittenBody.count)
+  fun inMatch(matched: MatchExpression): (expression: Expression, count: Int)
+    fun armRewritten(acc: (arms: List<MatchArm>, count: Int), arm: MatchArm): (arms: List<MatchArm>, count: Int)
+      let rewrittenBody = _rewriteTail(arm.body, name, acc.count)
+      ret (arms = append(acc.arms, with arm(body = rewrittenBody.expression)), count = rewrittenBody.count)
 
-    let arms = fold(matched.arms, (arms = List<PArm>(), count = count), armRewritten)
+    let arms = fold(matched.arms, (arms = List<MatchArm>(), count = count), armRewritten)
     ret (expression = with matched(arms = arms.arms), count = arms.count)
 
   ret match(expression)
-    (call: PeCall(parameter = arguments: PeTuple)) if _isSelfCall(expression, name) => recurred(call, arguments)
-    (block: PeBlock) => inBlock(block)
-    (ternary: PeTernary) => inTernary(ternary)
-    (matched: PeMatch) => inMatch(matched)
+    (call: CallExpression(parameter = arguments: TupleExpression)) if _isSelfCall(expression, name) => recurred(call,
+        arguments)
+    (block: BlockExpression) => inBlock(block)
+    (ternary: TernaryExpression) => inTernary(ternary)
+    (matched: MatchExpression) => inMatch(matched)
     # A non-tail-bearing position: a base-case value.
     () => (expression = expression, count = count)
 
 # Early returns in tail position: every `ret expr` inside, including inside
 # `if` branches (which are scopes, not blocks), is a tail exit. Other
 # statements run BEFORE the block's result and are left alone.
-fun _rewriteStatementTails(statements: List<PStmt>, name: String, count: Int): (statements: List<PStmt>, count: Int)
-  fun branched(acc: (statements: List<PStmt>, count: Int), branch: PsIf): (statements: List<PStmt>, count: Int)
-    let whenTrue = _rewriteStatementTails(branch.ifTrue, name, acc.count)
-    let whenFalse = _rewriteStatementTails(branch.ifFalse, name, whenTrue.count)
-    ret (statements = append(acc.statements, with branch(ifTrue = whenTrue.statements, ifFalse = whenFalse.statements)),
-        count = whenFalse.count)
+fun _rewriteStatementTails(statements: List<Statement>, name: String,
+    count: Int): (statements: List<Statement>, count: Int)
+  fun branched(acc: (statements: List<Statement>, count: Int),
+      branch: IfStatement): (statements: List<Statement>, count: Int)
+    let whenTrue = _rewriteStatementTails(branch.trueBlock, name, acc.count)
+    let whenFalse = _rewriteStatementTails(branch.falseBlock, name, whenTrue.count)
+    ret (statements = append(acc.statements,
+        with branch(trueBlock = whenTrue.statements, falseBlock = whenFalse.statements)), count = whenFalse.count)
 
-  fun returned(acc: (statements: List<PStmt>, count: Int), exit: PsRet): (statements: List<PStmt>, count: Int)
-    let value = _rewriteTail(exit.retValue, name, acc.count)
-    ret (statements = append(acc.statements, with exit(retValue = value.expression)), count = value.count)
+  fun returned(acc: (statements: List<Statement>, count: Int),
+      exit: ReturnStatement): (statements: List<Statement>, count: Int)
+    let value = _rewriteTail(exit.value, name, acc.count)
+    ret (statements = append(acc.statements, with exit(value = value.expression)), count = value.count)
 
-  fun rewritten(acc: (statements: List<PStmt>, count: Int), statement: PStmt): (statements: List<PStmt>, count: Int)
+  fun rewritten(acc: (statements: List<Statement>, count: Int),
+      statement: Statement): (statements: List<Statement>, count: Int)
     ret match(statement)
-      (exit: PsRet) => returned(acc, exit)
-      (branch: PsIf) => branched(acc, branch)
+      (exit: ReturnStatement) => returned(acc, exit)
+      (branch: IfStatement) => branched(acc, branch)
       () => (statements = append(acc.statements, statement), count = acc.count)
 
-  ret fold(statements, (statements = List<PStmt>(), count = count), rewritten)
+  ret fold(statements, (statements = List<Statement>(), count = count), rewritten)

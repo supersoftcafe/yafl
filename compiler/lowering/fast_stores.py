@@ -29,7 +29,7 @@ self-compile: a PsDestructure's target list). So every flag this pass cannot
 prove is CLEARED, at every -O level; -O0 only clears, -O1 and up also set what
 it proves.
 
-THE PROOF, per store `Move(ObjectField(pointer=StackVar n, …), src)`: on every
+THE PROOF, per store `Move(ObjectField(pointer=StackVariable n, …), src)`: on every
 path reaching it, `n` holds an object created by a `NewObject` in this function,
 and since that allocation nothing has run a safe point (any `Call`,
 `NewObject` or `RuntimeInvoke`) and nothing has published the
@@ -37,7 +37,7 @@ pointer (`lowering/escapes.py`).
 
 Runs LAST, after `async_lower` — which is what creates the state stores — and
 after `pinnable_reads`, so every `ObjectField` the pipeline can produce is
-already in place. Matching only a bare `StackVar` base is what keeps
+already in place. Matching only a bare `StackVariable` base is what keeps
 `[pinnable]` objects out of the pass for free: `pinnable_reads` has already
 wrapped those bases in an `object_resolve` call, so they no longer match.
 
@@ -68,10 +68,10 @@ import dataclasses
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import (
-    Op, Move, Call, NewObject, Return, ReturnVoid, Abort,
+    Operation, Move, Call, NewObject, Return, ReturnVoid, Abort,
     Label, Jump, JumpIf, IfTask, AssertNotTask, SwitchJump, Phi,
 )
-from codegen.param import StackVar, ObjectField, RuntimeInvoke
+from codegen.param import StackVariable, ObjectField, RuntimeInvoke
 from lowering.escapes import op_publishes
 
 
@@ -84,7 +84,7 @@ _MODELLED = (Move, Label, Jump, JumpIf, IfTask, AssertNotTask, SwitchJump,
 _MAX_SWEEPS = 8     # bounded; the sets are finite and shrink monotonically
 
 
-def __kills_everything(op: Op) -> bool:
+def __kills_everything(op: Operation) -> bool:
     """Can this op reach a GC safe point? An allocation polls, a call may
     allocate inside the callee, and a runtime helper is opaque. Any of them
     can open a cycle or relocate, which ends every window at once."""
@@ -95,20 +95,20 @@ def __kills_everything(op: Op) -> bool:
     return not isinstance(op, _MODELLED)
 
 
-def __step(op: Op, fresh: frozenset[str]) -> frozenset[str]:
+def __step(op: Operation, fresh: frozenset[str]) -> frozenset[str]:
     """The fact set after `op`, given the set before it."""
     if __kills_everything(op):
         # The allocation itself is the one safe point that also OPENS a
         # window: relocation can only happen at a LATER safe point, so the
         # object is clean from the instruction after its own allocation.
-        if isinstance(op, NewObject) and isinstance(op.register, StackVar):
+        if isinstance(op, NewObject) and isinstance(op.register, StackVariable):
             return frozenset({op.register.name})
         return frozenset()
 
-    # `Move(StackVar t, StackVar s)` with `s` fresh is a second NAME for the
+    # `Move(StackVariable t, StackVariable s)` with `s` fresh is a second NAME for the
     # one object, not a publication.
-    if (isinstance(op, Move) and isinstance(op.target, StackVar)
-            and isinstance(op.source, StackVar) and op.source.name in fresh):
+    if (isinstance(op, Move) and isinstance(op.target, StackVariable)
+            and isinstance(op.source, StackVariable) and op.source.name in fresh):
         return fresh | {op.target.name}
 
     survivors = {n for n in fresh if not op_publishes(op, n)}
@@ -119,11 +119,11 @@ def __step(op: Op, fresh: frozenset[str]) -> frozenset[str]:
         # IfTask assigns `task_lhs` and `call_id_lhs` on the side and reports
         # NO writes at all from get_live_vars, so it needs naming here.
         written |= {p.name for p in (op.task_lhs, op.call_id_lhs)
-                    if isinstance(p, StackVar)}
+                    if isinstance(p, StackVariable)}
     return frozenset(survivors - written)
 
 
-def __arriving(ops: tuple[Op, ...], universe: frozenset[str]) -> dict[str, frozenset[str]]:
+def __arriving(ops: tuple[Operation, ...], universe: frozenset[str]) -> dict[str, frozenset[str]]:
     """label → the intersection of the facts on every jump edge into it."""
     arriving = {op.name: universe for op in ops if isinstance(op, Label)}
     for _ in range(_MAX_SWEEPS):
@@ -154,7 +154,7 @@ def __arriving(ops: tuple[Op, ...], universe: frozenset[str]) -> dict[str, froze
 def __rewrite(fn: Function, add: bool) -> Function:
     ops = fn.ops
     universe = frozenset(op.register.name for op in ops
-                         if isinstance(op, NewObject) and isinstance(op.register, StackVar))
+                         if isinstance(op, NewObject) and isinstance(op.register, StackVariable))
     if not universe and not any(isinstance(op, Move) and isinstance(op.target, ObjectField)
                                 and op.target.fresh for op in ops):
         return fn                               # nothing to prove, nothing to clear
@@ -167,7 +167,7 @@ def __rewrite(fn: Function, add: bool) -> Function:
         if isinstance(op, Label):
             fact = fact & arriving[op.name]
         if isinstance(op, Move) and isinstance(op.target, ObjectField):
-            proven = (isinstance(op.target.pointer, StackVar)
+            proven = (isinstance(op.target.pointer, StackVariable)
                       and op.target.pointer.name in fact)
             fresh = proven if add else (op.target.fresh and proven)
             if fresh != op.target.fresh:

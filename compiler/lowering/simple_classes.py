@@ -52,7 +52,7 @@ def __lift_method(
       - a "$this: tuple_spec" LetStatement is prepended to the parameter list
       - every "this" NamedExpression in the body is renamed to "$this"
     """
-    lr = method.line_ref
+    line_ref = method.line_ref
 
     def rename_this(_, thing):
         if isinstance(thing, e.NamedExpression) and thing.name == "this":
@@ -61,7 +61,7 @@ def __lift_method(
 
     new_body = rw.resolved(method.body.search_and_replace(g.ResolverRoot([]), rename_this), method.body) if method.body is not None else None
 
-    this_let = s.LetStatement(lr, "$this", __empty_imports, {}, (), None, tuple_spec)
+    this_let = s.LetStatement(line_ref, "$this", __empty_imports, {}, (), None, tuple_spec)
     new_targets = [this_let] + list(method.parameters.targets)
     new_params = dataclasses.replace(method.parameters, targets=new_targets)
 
@@ -211,8 +211,8 @@ def __exclude_standalone_method_refs(
                     called_dot[base_type.name] += 1
         return rw.UNCHANGED
 
-    for stmt in statements:
-        stmt.search_and_replace(resolver, _dot_scan)
+    for statement in statements:
+        statement.search_and_replace(resolver, _dot_scan)
 
     kept_classes = {n: c for n, c in simple_classes.items()
                     if all_dot.get(n, 0) <= called_dot.get(n, 0)}
@@ -250,8 +250,8 @@ def __exclude_union_collisions(
             unions.append(thing)
         return rw.UNCHANGED
 
-    for stmt in statements:
-        stmt.search_and_replace(resolver, _collect)
+    for statement in statements:
+        statement.search_and_replace(resolver, _collect)
 
     classes = dict(simple_classes)
     specs = dict(simple_tuple_specs)
@@ -331,7 +331,7 @@ def __fields_by_position(
                     return dataclasses.replace(thing, index=index)
         return rw.UNCHANGED
 
-    return [rw.resolved(stmt.search_and_replace(resolver, positioned), stmt) for stmt in statements]
+    return [rw.resolved(statement.search_and_replace(resolver, positioned), statement) for statement in statements]
 
 
 def __build_replace_fn(
@@ -361,13 +361,13 @@ def __build_replace_fn(
         if isinstance(thing, e.NewExpression) and isinstance(thing.type, t.TupleSpec):
             return thing.parameter
 
-        # Constructor calls: CallExpression(NamedExpression(cls_name), args) → flat tuple
+        # Constructor calls: CallExpression(NamedExpression(cls_name), arguments) → flat tuple
         if isinstance(thing, e.CallExpression) and isinstance(thing.function, e.NamedExpression):
             cls_name = thing.function.name
             if cls_name in simple_classes:
                 return thing.parameter
 
-        # Method calls: CallExpression(DotExpression(base, method), args)
+        # Method calls: CallExpression(DotExpression(base, method), arguments)
         if isinstance(thing, e.CallExpression) and isinstance(thing.function, e.DotExpression):
             dot = thing.function
             base_type = dot.base.get_type(resolver_)
@@ -393,13 +393,13 @@ def __build_replace_fn(
                 }
                 if dot.name in method_names:
                     func_name = f"{cls_name}__{dot.name}"
-                    lr = thing.line_ref
-                    args = checked_cast(e.TupleExpression, thing.parameter).expressions
+                    line_ref = thing.line_ref
+                    arguments = checked_cast(e.TupleExpression, thing.parameter).expressions
                     new_args = e.TupleExpression(
-                        lr,
-                        [e.TupleEntryExpression.invented(None, dot.base)] + list(args),
+                        line_ref,
+                        [e.TupleEntryExpression.invented(None, dot.base)] + list(arguments),
                     )
-                    return e.CallExpression(lr, e.NamedExpression(lr, func_name), new_args)
+                    return e.CallExpression(line_ref, e.NamedExpression(line_ref, func_name), new_args)
 
         return rw.UNCHANGED
 
@@ -433,7 +433,7 @@ def lower_simple_classes(statements: list[s.Statement]) -> list[s.Statement]:
         return statements
 
     statements = __fields_by_position(statements, simple_classes, resolver)
-    by_name = {stmt.name: stmt for stmt in statements if isinstance(stmt, s.ClassStatement)}
+    by_name = {statement.name: statement for statement in statements if isinstance(statement, s.ClassStatement)}
     simple_classes = {name: by_name[name] for name in simple_classes}
 
     tuple_id_to_class: dict[str, str] = {
@@ -463,9 +463,9 @@ def lower_simple_classes(statements: list[s.Statement]) -> list[s.Statement]:
 
     # Rewrite all non-simple-class statements, then the lifted methods
     new_statements = [
-        rw.resolved(stmt.search_and_replace(rewrite_resolver, replace_fn), stmt)
-        for stmt in statements
-        if not (isinstance(stmt, s.ClassStatement) and stmt.name in simple_classes)
+        rw.resolved(statement.search_and_replace(rewrite_resolver, replace_fn), statement)
+        for statement in statements
+        if not (isinstance(statement, s.ClassStatement) and statement.name in simple_classes)
     ]
     lifted_final = [
         rw.resolved(lifted.search_and_replace(rewrite_resolver, replace_fn), lifted) for lifted in lifted_pre

@@ -28,11 +28,11 @@ def fix_global_strings(statements: list[s.Statement]) -> list[s.Statement]:
 
     # Create global 'let' declarations for each unique string literal
     def create_string(index: int, value: str) -> s.LetStatement:
-        lr = LineRef.synthetic("$strings", index + 1, 1)
-        return s.LetStatement(lr, f"$strings::string@{index}",
+        line_ref = LineRef.synthetic("$strings", index + 1, 1)
+        return s.LetStatement(line_ref, f"$strings::string@{index}",
                               ImportGroup(()), {}, (),
-                              e.StringExpression(lr, value),
-                              t.BuiltinSpec(lr, "str"))
+                              e.StringExpression(line_ref, value),
+                              t.BuiltinSpec(line_ref, "str"))
     # Sort before numbering: all_string_literals is a set, whose iteration
     # order is hash-seed dependent — without this the per-string index (and so
     # every $strings::string@N name) differs on each compile.

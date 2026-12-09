@@ -20,33 +20,33 @@ import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
 # Validate every compiled function in the application.
-fun checkApplication(app: CgApp): List<String>
+fun checkApplication(app: Application): List<String>
   ret fold(appFunctions(app), List<String>(), (errors, function) => match(function)
-    (:CgFunction(fnForeignSymbol = :String)) => errors # extern declarations have no ops to check
+    (:Function(foreignSymbol = :String)) => errors # extern declarations have no ops to check
     () => concat(errors, _checkFunction(function)))
 
 # Label name → op index. Like a Python dict, a repeated label name keeps the
 # LAST index. async_lower's liveness walks the same mapping.
-fun labelIndex(ops: Array<Op>): Dict<String, Int>
+fun labelIndex(ops: Array<Operation>): Dict<String, Int>
   ret fold(ops, (labels = Dict<String, Int>(), index = 0), (acc, op) => match(op)
-    (label: OpLabel) => (labels = put(acc.labels, label.labelName, acc.index), index = acc.index + 1)
+    (label: LabelOperation) => (labels = put(acc.labels, label.name, acc.index), index = acc.index + 1)
     () => (labels = acc.labels, index = acc.index + 1)).labels
 
 # entry[i] = names DEFINITELY initialised on entry to ops[i] (must-dataflow;
 # an absent index is unreachable). Shared by the checker below and by
 # async_lower's zero-init repair, so both see identical semantics.
-fun computeEntrySets(function: CgFunction): Dict<Int, Set<String>>
-  let ops = function.fnOps
+fun computeEntrySets(function: Function): Dict<Int, Set<String>>
+  let ops = function.operations
   let labels = labelIndex(ops)
 
   # The branch targets first, then the fall-through.
-  fun successors(op: Op, index: Int): List<Int>
+  fun successors(op: Operation, index: Int): List<Int>
     let targets = fold(branchTargets(op), List<Int>(), (found, target) => match(get(labels, target))
       (at: Int) => append(found, at)
       () => found)
     ret fallsThrough(op) && index + 1 < size(ops) ? append(targets, index + 1) : targets
 
-  fun isBranchTarget(op: Op, successor: Int): Bool
+  fun isBranchTarget(op: Operation, successor: Int): Bool
     ret any(branchTargets(op), (target) => match(get(labels, target))
       (at: Int) => at == successor
       () => false)
@@ -87,8 +87,8 @@ fun computeEntrySets(function: CgFunction): Dict<Int, Set<String>>
 
   if isEmpty(ops)
     ret Dict()
-  let parameters = fold(structFieldsOrEmpty(function.fnParams), Set<String>(),
-      (names, field) => add(names, field.fieldName))
+  let parameters = fold(structFieldsOrEmpty(function.parameters), Set<String>(),
+      (names, field) => add(names, field.name))
   ret fixpoint(_Flow(put(Dict<Int, Set<String>>(), 0, parameters), listOf(0)))
 
 # The fixpoint's state: the entry sets so far and the blocks still to visit.
@@ -105,37 +105,37 @@ class [final] _Flow(entry: Dict<Int, Set<String>>, worklist: List<Int>)
 
 # Phi sources are conditional reads on their predecessor edges, not
 # unconditional reads at the Phi's location: the per-edge pass checks them.
-fun _reads(op: Op): List<String>
+fun _reads(op: Operation): List<String>
   ret match(op)
-    (:OpPhi) => List()
+    (:PhiOperation) => List()
     () => stackVarNames(opGetLiveVars(op).reads)
 
-fun _writes(op: Op): List<String>
+fun _writes(op: Operation): List<String>
   ret stackVarNames(targets(op))
 
 # opGetLiveVars does not report IfTask's task_lhs / call_id_lhs: they land
 # only on the branch taken.
-fun _branchOnlyWrites(op: Op): List<String>
+fun _branchOnlyWrites(op: Operation): List<String>
   ret match(op)
-    (task: OpIfTask) => stackVarNames(listOf(task.taskLhs, task.callIdLhs))
+    (task: IfTaskOperation) => stackVarNames(listOf(task.taskLhs, task.callIdLhs))
     () => List()
 
 
 # ── verification ─────────────────────────────────────────────────────────────
 
-fun _checkFunction(function: CgFunction): List<String>
-  fun verified(errors: List<String>, op: Op, index: Int, entry: Set<String>|None): List<String>
+fun _checkFunction(function: Function): List<String>
+  fun verified(errors: List<String>, op: Operation, index: Int, entry: Set<String>|None): List<String>
     let missing = match(entry)
       (names: Set<String>) => filter(_reads(op), (name) => !contains(names, name))
       () => List() # unreachable
     ret isEmpty(missing) ? errors
         : append(errors,
-            $"{function.fnName}: uninitialised StackVar read at op #{index}; missing: [{join(sort(missing), ", ")}] — codegen bug: read-before-write, or the variable should be in the task-heap state object")
+            $"{function.name}: uninitialised StackVariable read at op #{index}; missing: [{join(sort(missing), ", ")}] — codegen bug: read-before-write, or the variable should be in the task-heap state object")
 
-  if isEmpty(function.fnOps)
+  if isEmpty(function.operations)
     ret List()
   let entry = computeEntrySets(function)
-  let errors = fold(function.fnOps, (errors = List<String>(), index = 0),
+  let errors = fold(function.operations, (errors = List<String>(), index = 0),
       (acc, op) => (errors = verified(acc.errors, op, acc.index, get(entry, acc.index)), index = acc.index + 1)).errors
   ret concat(errors, _checkPhiSources(function, entry))
 
@@ -148,29 +148,28 @@ class [final] _PhiEdge(predecessor: String, block: String, exit: Set<String>)
 
 # For each Phi source (P_label, source), its reads must be defined in the exit
 # set of every edge from block P_label into the Phi's block.
-fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<String>
-  let ops = function.fnOps
+fun _checkPhiSources(function: Function, entry: Dict<Int, Set<String>>): List<String>
+  let ops = function.operations
 
   # Phi ops indexed by their enclosing block label (most recent Label). The
   # phis WITHIN a block keep their order: their errors are reported in it.
-  let phiBlocks = fold(ops, (current = "", blocks = Dict<String, Array<Op>>()), (acc, op) => match(op)
-    (label: OpLabel) => (current = label.labelName, blocks = acc.blocks)
-    (:OpPhi) if length(acc.current) > 0 => (current = acc.current,
-        blocks = put(acc.blocks, acc.current, push<Op>(get(acc.blocks, acc.current) ?? Array<Op>(), op)))
+  let phiBlocks = fold(ops, (current = "", blocks = Dict<String, Array<Operation>>()), (acc, op) => match(op)
+    (label: LabelOperation) => (current = label.name, blocks = acc.blocks)
+    (:PhiOperation) if length(acc.current) > 0 => (current = acc.current,
+        blocks = put(acc.blocks, acc.current, push<Operation>(get(acc.blocks, acc.current) ?? Array<Operation>(), op)))
     () => acc).blocks
 
   # Fall-through edge to a new block: the previous op (if any) transferred
   # control here if it wasn't a terminator, with exit set entry[i-1] |
   # writes(prev).
-  fun fallEdge(edges: List<_PhiEdge>, current: String, label: OpLabel, index: Int): List<_PhiEdge>
-    if !contains(phiBlocks, label.labelName) || length(current) == 0 || index == 0 || !fallsThrough(ops[index - 1])
+  fun fallEdge(edges: List<_PhiEdge>, current: String, label: LabelOperation, index: Int): List<_PhiEdge>
+    if !contains(phiBlocks, label.name) || length(current) == 0 || index == 0 || !fallsThrough(ops[index - 1])
       ret edges
     ret match(get(entry, index - 1))
-      (names: Set<String>) => append(edges,
-          _PhiEdge(current, label.labelName, fold(_writes(ops[index - 1]), names, add)))
+      (names: Set<String>) => append(edges, _PhiEdge(current, label.name, fold(_writes(ops[index - 1]), names, add)))
       () => edges
 
-  fun jumpEdges(edges: List<_PhiEdge>, current: String, op: Op, index: Int): List<_PhiEdge>
+  fun jumpEdges(edges: List<_PhiEdge>, current: String, op: Operation, index: Int): List<_PhiEdge>
     if length(current) == 0
       ret edges
     ret match(get(entry, index))
@@ -179,22 +178,22 @@ fun _checkPhiSources(function: CgFunction, entry: Dict<Int, Set<String>>): List<
               (found, target) => contains(phiBlocks, target) ? append(found, _PhiEdge(current, target, exit)) : found)
       () => edges
 
-  fun checkedSource(errors: List<String>, edge: _PhiEdge, source: OpPhiSource): List<String>
-    let missing = filter(stackVarNames(getLiveVars(source.sourceValue)), (name) => !contains(edge.exit, name))
+  fun checkedSource(errors: List<String>, edge: _PhiEdge, source: PhiSource): List<String>
+    let missing = filter(stackVarNames(getLiveVars(source.value)), (name) => !contains(edge.exit, name))
     ret isEmpty(missing) ? errors
         : append(errors,
-            $"{function.fnName}: Phi at block {edge.block}, source from predecessor {edge.predecessor} reads uninitialised: [{join(sort(missing), ", ")}]")
+            $"{function.name}: Phi at block {edge.block}, source from predecessor {edge.predecessor} reads uninitialised: [{join(sort(missing), ", ")}]")
 
   fun checkedEdge(errors: List<String>, edge: _PhiEdge): List<String>
-    ret fold(get(phiBlocks, edge.block) ?? Array<Op>(), errors, (acc, op) => match(op)
-      (phi: OpPhi) => fold(phi.phiSources, acc,
-          (found, source) => source.sourceLabel == edge.predecessor ? checkedSource(found, edge, source) : found)
+    ret fold(get(phiBlocks, edge.block) ?? Array<Operation>(), errors, (acc, op) => match(op)
+      (phi: PhiOperation) => fold(phi.sources, acc,
+          (found, source) => source.label == edge.predecessor ? checkedSource(found, edge, source) : found)
       () => acc)
 
   if isEmpty(phiBlocks)
     ret List()
   let edges = fold(ops, (current = "", index = 0, edges = List<_PhiEdge>()), (acc, op) => match(op)
-    (label: OpLabel) => (current = label.labelName, index = acc.index + 1,
+    (label: LabelOperation) => (current = label.name, index = acc.index + 1,
         edges = fallEdge(acc.edges, acc.current, label, acc.index))
     () => (current = acc.current, index = acc.index + 1,
         edges = jumpEdges(acc.edges, acc.current, op, acc.index))).edges

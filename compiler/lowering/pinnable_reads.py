@@ -42,7 +42,7 @@ import dataclasses
 
 import codegen.typedecl as t
 from codegen.gen import Application
-from codegen.param import ArrayElement, NewStruct, ObjectField, RParam, RuntimeInvoke
+from codegen.param import ArrayElement, NewStruct, ObjectField, RValue, RuntimeInvoke
 
 
 def resolve_pinnable_reads(app: Application) -> Application:
@@ -50,16 +50,16 @@ def resolve_pinnable_reads(app: Application) -> Application:
     if not pinnable:
         return app
 
-    def already_resolved(pointer: RParam) -> bool:
+    def already_resolved(pointer: RValue) -> bool:
         return (isinstance(pointer, RuntimeInvoke)
                 and pointer.function == "object_resolve")
 
-    def wrap(pointer: RParam) -> RParam:
+    def wrap(pointer: RValue) -> RValue:
         return RuntimeInvoke("object_resolve",
                              NewStruct((("o", pointer),)),
                              t.DataPointer())
 
-    def rewrite(p: RParam) -> RParam:
+    def rewrite(p: RValue) -> RValue:
         # A FRESH store needs no resolve: the object was allocated moments ago
         # on a thread-private page, straight-line before this store, so it
         # cannot have been relocated yet. The only other exemption is a

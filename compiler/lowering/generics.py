@@ -209,8 +209,8 @@ def __find_concrete_instantiations(
         return rw.UNCHANGED
 
     # Scan all statements for concrete generic instantiations
-    for stmt in statements:
-        stmt.search_and_replace(g.ResolverRoot([]), find_instantiations)
+    for statement in statements:
+        statement.search_and_replace(g.ResolverRoot([]), find_instantiations)
 
     return data_refs, type_refs
 
@@ -379,14 +379,14 @@ def __rename_variant_tree(stmt: s.EnumStatement, type_args: tuple) -> s.EnumStat
     return dataclasses.replace(stmt, variants=new_variants)
 
 
-def __rebuild_enum_spec(stmt: s.EnumStatement) -> s.EnumStatement:
+def __rebuild_enum_spec(statement: s.EnumStatement) -> s.EnumStatement:
     """Rebuild _enum_spec for a specialized EnumStatement from its (now-concrete) variants."""
-    root_name = stmt.name
-    all_leaf_names = tuple(enum_tree.leaf_names(stmt))
-    final_variants = [v._assign_specs(root_name, all_leaf_names, ()) for v in stmt.variants]
+    root_name = statement.name
+    all_leaf_names = tuple(enum_tree.leaf_names(statement))
+    final_variants = [v._assign_specs(root_name, all_leaf_names, ()) for v in statement.variants]
     my_leaves = frozenset(all_leaf_names)
-    my_spec = t.EnumSpec(stmt.line_ref, root_name, my_leaves, all_leaf_names)
-    return dataclasses.replace(stmt, variants=final_variants, _root_name=root_name, _enum_spec=my_spec)
+    my_spec = t.EnumSpec(statement.line_ref, root_name, my_leaves, all_leaf_names)
+    return dataclasses.replace(statement, variants=final_variants, _root_name=root_name, _enum_spec=my_spec)
 
 
 def __create_specialized_statements(
@@ -500,7 +500,7 @@ def __replace_concrete_references(
                 break  # matched class but no redirect — no other rule applies
         return rw.UNCHANGED
 
-    def redirect_slots(stmt):
+    def redirect_slots(statement):
         # A class's cached slot table holds TYPES too, and the traversal
         # deliberately never visits it: it is derived data, rebuilt by every
         # compile. But the first compile after this pass reads a PARENT's table
@@ -508,24 +508,24 @@ def __replace_concrete_references(
         # template this pass removed (`Array<Node>`, not its specialisation)
         # cannot be compared with anything. Redirect the table here, by the
         # same rules, so the cache never names what no longer exists.
-        if not isinstance(stmt, s.ClassStatement) or not stmt._all_slots:
-            return stmt
+        if not isinstance(statement, s.ClassStatement) or not statement._all_slots:
+            return statement
         changed = False
         slots = []
-        for slot in stmt._all_slots:
+        for slot in statement._all_slots:
             new_type = (rw.UNCHANGED if slot.type is None
                         else slot.type.search_and_replace(g.ResolverRoot([]), redirect_reference))
             changed = changed or new_type is not rw.UNCHANGED
             slots.append(slot if new_type is rw.UNCHANGED else dataclasses.replace(slot, type=new_type))
-        return dataclasses.replace(stmt, _all_slots=slots) if changed else stmt
+        return dataclasses.replace(statement, _all_slots=slots) if changed else statement
 
-    return [redirect_slots(rw.resolved(stmt.search_and_replace(g.ResolverRoot([]), redirect_reference), stmt))
-            for stmt in statements]
+    return [redirect_slots(rw.resolved(statement.search_and_replace(g.ResolverRoot([]), redirect_reference), statement))
+            for statement in statements]
 
 
 def __prune_unused_generics(statements: list[s.Statement]) -> list[s.Statement]:
     """Remove generic statements that still have type_params (never instantiated with concrete types)."""
-    return [stmt for stmt in statements if not (isinstance(stmt, s.NamedStatement) and stmt.type_params)]
+    return [statement for statement in statements if not (isinstance(statement, s.NamedStatement) and statement.type_params)]
 
 
 def __finalize_specialized_enum_specs(statements: list[s.Statement], specialized_names: set[str]) -> list[s.Statement]:
@@ -542,11 +542,11 @@ def __finalize_specialized_enum_specs(statements: list[s.Statement], specialized
     _enum_spec.all_fields is not (EnumSpec.search_and_replace never recurses into all_fields).
     Rebuilding here ensures their all_fields reflects the redirected types."""
     result = []
-    for stmt in statements:
-        if isinstance(stmt, s.EnumStatement) and stmt._root_name == stmt.name:
-            if stmt.name in specialized_names or not stmt.type_params:
-                stmt = __rebuild_enum_spec(stmt)
-        result.append(stmt)
+    for statement in statements:
+        if isinstance(statement, s.EnumStatement) and statement._root_name == statement.name:
+            if statement.name in specialized_names or not statement.type_params:
+                statement = __rebuild_enum_spec(statement)
+        result.append(statement)
     return result
 
 
@@ -662,8 +662,8 @@ def __mangled_from_spec(spec: t.TypeSpec) -> t.TypeSpec:
     __is_concrete_type_args accepts and the form its already-monomorphised class
     actually has."""
     if isinstance(spec, t.ClassSpec) and spec.type_params:
-        args = tuple(__mangled_from_spec(a) for a in spec.type_params)
-        return dataclasses.replace(spec, name=__create_unique_name(spec.name, args), type_params=())
+        arguments = tuple(__mangled_from_spec(a) for a in spec.type_params)
+        return dataclasses.replace(spec, name=__create_unique_name(spec.name, arguments), type_params=())
     return spec
 
 
@@ -1013,11 +1013,11 @@ def report_undischarged_traits(statements: list[s.Statement]) -> "list":
                   f"(needed by `{method}`) — the choice is ambiguous")))
         return rw.UNCHANGED
 
-    for stmt in statements:
-        if getattr(stmt, "type_params", None):
+    for statement in statements:
+        if getattr(statement, "type_params", None):
             continue  # a surviving generic template: its TRAIT refs are legitimately
                       # unbound, exactly as report_unresolved_generic_calls assumes
-        stmt.search_and_replace(resolver, scan)
+        statement.search_and_replace(resolver, scan)
     return errors
 
 
@@ -1164,10 +1164,10 @@ def report_unresolved_generic_calls(statements: list[s.Statement]) -> "list":
                 f"`{name}` here — write them explicitly: {name}<...>(...)"))
         return rw.UNCHANGED
 
-    for stmt in statements:
-        if getattr(stmt, "type_params", None):
+    for statement in statements:
+        if getattr(statement, "type_params", None):
             continue  # a surviving generic template: its body is legitimately generic
-        stmt.search_and_replace(resolver, scan)
+        statement.search_and_replace(resolver, scan)
     return errors
 
 

@@ -42,15 +42,15 @@ let _maxIterations = 10
 # Function inlining and lambda beta-reduction to a fixpoint, then block
 # values flattened. The suffix counter starts at zero for each run, so the
 # names the inlines mint ($inl1, $inl2, …) are the same in both compilers.
-fun inlineAst(statements: List<PStmt>): List<PStmt>
+fun inlineAst(statements: List<Statement>): List<Statement>
   ret _flattenBlockValues(_inlineRounds(statements, 0, 0))
 
 # Statements rewritten so far, the suffix counter, and whether anything
 # changed.
-class [final] _Progress(counter: Int, statements: List<PStmt>, changed: Bool)
+class [final] _Progress(counter: Int, statements: List<Statement>, changed: Bool)
 
 # Rounds until nothing is inlinable or a round changes nothing.
-fun [tail] _inlineRounds(statements: List<PStmt>, round: Int, counter: Int): List<PStmt>
+fun [tail] _inlineRounds(statements: List<Statement>, round: Int, counter: Int): List<Statement>
   if round >= _maxIterations
     ret statements
   let catalog = _buildCatalog(statements)
@@ -58,9 +58,9 @@ fun [tail] _inlineRounds(statements: List<PStmt>, round: Int, counter: Int): Lis
     ret statements
   let resolver = rootResolver(statements)
 
-  fun rewritten(acc: _Progress, statement: PStmt): _Progress
+  fun rewritten(acc: _Progress, statement: Statement): _Progress
     ret match(statement)
-      (function: PsFun) => _rewriteFunction(function, catalog, resolver, acc.counter)
+      (function: FunctionStatement) => _rewriteFunction(function, catalog, resolver, acc.counter)
           |> (out) => _Progress(out.counter, append(acc.statements, out.function), acc.changed || out.changed)
       () => with acc(statements = append(acc.statements, statement))
 
@@ -71,64 +71,64 @@ fun [tail] _inlineRounds(statements: List<PStmt>, round: Int, counter: Int): Lis
 # ══ node counting, references, substitution ═════════════════════════════════
 
 # A rough size: the statements and expressions in a body.
-fun _nodeCount(body: PExpr): Int
-  fun statement(count: Int, _node: PStmt): Int
+fun _nodeCount(body: Expression): Int
+  fun statement(count: Int, _node: Statement): Int
     ret count + 1
 
-  fun expression(count: Int, _node: PExpr): Int
+  fun expression(count: Int, _node: Expression): Int
     ret count + 1
 
-  ret foldExpr(body, statement, expression, 0)
+  ret foldExpression(body, statement, expression, 0)
 
 # The names called anywhere in a function body — its statements AND its
 # value: `ret <expr>` leaves a block with no statements at all.
-fun _collectCalledNames(body: PExpr): Set<String>
-  fun statement(names: Set<String>, _node: PStmt): Set<String>
+fun _collectCalledNames(body: Expression): Set<String>
+  fun statement(names: Set<String>, _node: Statement): Set<String>
     ret names
 
-  fun expression(names: Set<String>, node: PExpr): Set<String>
+  fun expression(names: Set<String>, node: Expression): Set<String>
     ret match(node)
-      (:PeCall(function = name: PeName)) => add(names, name.refName)
+      (:CallExpression(function = name: NamedExpression)) => add(names, name.name)
       () => names
 
-  ret foldExpr(body, statement, expression, Set<String>())
+  ret foldExpression(body, statement, expression, Set<String>())
 
 # The references to `name` in a statement, in any position.
-fun _countNameRefs(statement: PStmt, name: String): Int
-  fun nested(count: Int, _node: PStmt): Int
+fun _countNameRefs(statement: Statement, name: String): Int
+  fun nested(count: Int, _node: Statement): Int
     ret count
 
-  fun expression(count: Int, node: PExpr): Int
+  fun expression(count: Int, node: Expression): Int
     ret match(node)
-      (reference: PeName) if reference.refName == name => count + 1
+      (reference: NamedExpression) if reference.name == name => count + 1
       () => count
 
-  ret foldStmt(statement, nested, expression, 0)
+  ret foldStatement(statement, nested, expression, 0)
 
 # Every name that is a key of `mapping` replaced by its expression.
-fun _substituteNames(statements: List<PStmt>, mapping: Dict<String, PExpr>): List<PStmt>
-  ret rwStmts(statements, rwOnExpr((node) => _substituted(node, mapping)))
+fun _substituteNames(statements: List<Statement>, mapping: Dict<String, Expression>): List<Statement>
+  ret rewriteStatements(statements, onExpressions((node) => _substituted(node, mapping)))
 
-fun _substituteNames(expression: PExpr, mapping: Dict<String, PExpr>): PExpr
-  ret rwExpr(expression, rwOnExpr((node) => _substituted(node, mapping)))
+fun _substituteNames(expression: Expression, mapping: Dict<String, Expression>): Expression
+  ret rewriteExpression(expression, onExpressions((node) => _substituted(node, mapping)))
 
-fun _substituted(node: PExpr, mapping: Dict<String, PExpr>): PExpr|None
+fun _substituted(node: Expression, mapping: Dict<String, Expression>): Expression|None
   ret match(node)
-    (name: PeName) => get(mapping, name.refName)
+    (name: NamedExpression) => get(mapping, name.name)
     () => None
 
 # A name, or a let binding one, renamed by `renames`.
-fun _renamedName(node: PExpr, renames: Dict<String, String>): PExpr|None
+fun _renamedName(node: Expression, renames: Dict<String, String>): Expression|None
   ret match(node)
-    (name: PeName) => match(get(renames, name.refName))
-      (renamed: String) => with name(refName = renamed)
+    (name: NamedExpression) => match(get(renames, name.name))
+      (renamed: String) => with name(name = renamed)
       () => None
     () => None
 
-fun _renamedLet(statement: PStmt, renames: Dict<String, String>): PStmt|None
+fun _renamedLet(statement: Statement, renames: Dict<String, String>): Statement|None
   ret match(statement)
-    (variable: PsLet) => match(get(renames, variable.lName))
-      (renamed: String) => with variable(lName = renamed)
+    (variable: LetStatement) => match(get(renames, variable.name))
+      (renamed: String) => with variable(name = renamed)
       () => None
     () => None
 
@@ -136,45 +136,48 @@ fun _renamedLet(statement: PStmt, renames: Dict<String, String>): PStmt|None
 # name (the `x` in `?>`) is never captured where the inlined body lands beside
 # a binding of the same name. Every pattern binds, at every position and
 # depth: miss one and each inlined copy defines the same stack variable again.
-fun _renameMatchPatterns(statements: List<PStmt>, suffix: String): List<PStmt>
-  let renames = _patternRenames(foldStmts(statements, _noNames, _patternNamesIn, Set<String>()), suffix)
-  ret isEmpty(renames) ? statements : rwStmts(statements, rwOnExpr((node) => _patternRenamed(node, renames)))
+fun _renameMatchPatterns(statements: List<Statement>, suffix: String): List<Statement>
+  let renames = _patternRenames(foldStatements(statements, _noNames, _patternNamesIn, Set<String>()), suffix)
+  ret isEmpty(renames) ? statements
+      : rewriteStatements(statements, onExpressions((node) => _patternRenamed(node, renames)))
 
-fun _renameMatchPatterns(expression: PExpr, suffix: String): PExpr
-  let renames = _patternRenames(foldExpr(expression, _noNames, _patternNamesIn, Set<String>()), suffix)
-  ret isEmpty(renames) ? expression : rwExpr(expression, rwOnExpr((node) => _patternRenamed(node, renames)))
+fun _renameMatchPatterns(expression: Expression, suffix: String): Expression
+  let renames = _patternRenames(foldExpression(expression, _noNames, _patternNamesIn, Set<String>()), suffix)
+  ret isEmpty(renames) ? expression
+      : rewriteExpression(expression, onExpressions((node) => _patternRenamed(node, renames)))
 
-fun _noNames(names: Set<String>, _node: PStmt): Set<String>
+fun _noNames(names: Set<String>, _node: Statement): Set<String>
   ret names
 
-fun _patternNamesIn(names: Set<String>, node: PExpr): Set<String>
+fun _patternNamesIn(names: Set<String>, node: Expression): Set<String>
   ret match(node)
-    (matched: PeMatch) => fold(matched.arms, names, (bound, arm) => union(bound, patternNames(arm.armPattern)))
+    (matched: MatchExpression) => fold(matched.arms, names, (bound, arm) => union(bound, patternNames(arm.pattern)))
     () => names
 
 fun _patternRenames(bound: Set<String>, suffix: String): Dict<String, String>
   ret fold(bound, Dict<String, String>(), (renames, name) => put(renames, name, name + suffix))
 
-fun _patternRenamed(node: PExpr, renames: Dict<String, String>): PExpr|None
+fun _patternRenamed(node: Expression, renames: Dict<String, String>): Expression|None
   ret match(node)
-    (matched: PeMatch) => with matched(arms = map(matched.arms,
-        (arm) => with arm(armPattern = renamedPattern(arm.armPattern, renames))))
+    (matched: MatchExpression) => with matched(arms = map(matched.arms,
+        (arm) => with arm(pattern = renamedPattern(arm.pattern, renames))))
     () => _renamedName(node, renames)
 
 # Every let at the top of `statements` renamed by appending `suffix` — its
 # binding and its uses at any depth — so inlining one function at two sites
 # defines no name twice.
-fun _renameLetVars(statements: List<PStmt>, suffix: String): (statements: List<PStmt>, renames: Dict<String, String>)
-  fun renaming(acc: Dict<String, String>, statement: PStmt): Dict<String, String>
+fun _renameLetVars(statements: List<Statement>,
+    suffix: String): (statements: List<Statement>, renames: Dict<String, String>)
+  fun renaming(acc: Dict<String, String>, statement: Statement): Dict<String, String>
     ret match(statement)
-      (variable: PsLet) => put(acc, variable.lName, variable.lName + suffix)
+      (variable: LetStatement) => put(acc, variable.name, variable.name + suffix)
       () => acc
 
   let renames = fold(statements, Dict<String, String>(), renaming)
   if isEmpty(renames)
     ret (statements = statements, renames = renames)
-  let renamed = rwStmts(statements,
-      Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+  let renamed = rewriteStatements(statements,
+      Rewrite((node) => _renamedName(node, renames), keepSpec, (statement) => _renamedLet(statement, renames)))
   ret (statements = renamed, renames = renames)
 
 
@@ -183,25 +186,25 @@ fun _renameLetVars(statements: List<PStmt>, suffix: String): (statements: List<P
 # A trivial argument: a name, a literal, or a dotted name. Inlining a lambda
 # whose argument is a computed call would cascade into the recursive stdlib
 # combinators and blow up the fixpoint.
-fun [tail] _isCheap(expression: PExpr): Bool
+fun [tail] _isCheap(expression: Expression): Bool
   ret match(expression)
-    (:PeName) => true
-    (:PeInt) => true
-    (:PeStr) => true
-    (:PeNothing) => true
-    (dotted: PeDot) => _isCheap(dotted.base)
+    (:NamedExpression) => true
+    (:IntegerExpression) => true
+    (:StringExpression) => true
+    (:NothingExpression) => true
+    (dotted: DotExpression) => _isCheap(dotted.base)
     () => false
 
-fun _isInlinableFunction(function: PsFun, classMembers: Set<String>): Bool
+fun _isInlinableFunction(function: FunctionStatement, classMembers: Set<String>): Bool
   # A [future] body is the unit a worker runs (lower/ir/future_functions.yafl);
   # a generic is still waiting for monomorphisation.
-  if contains(classMembers, function.fName)
-      || hasAttr(function.fAttrs, "foreign")
-      || hasAttr(function.fAttrs, "future")
-      || !isEmpty(function.fGens)
+  if contains(classMembers, function.name)
+      || hasAttr(function.attributes, "foreign")
+      || hasAttr(function.attributes, "future")
+      || !isEmpty(function.typeParameters)
     ret false
-  ret match(function.fBody)
-    (body: PeBlock) => match(funInlineMode(function))
+  ret match(function.body)
+    (body: BlockExpression) => match(funInlineMode(function))
       (:InlineNever) => false
       # Bare `[inline]`: a structural hint, taken at every level.
       (:InlineEarly) => true
@@ -210,46 +213,46 @@ fun _isInlinableFunction(function: PsFun, classMembers: Set<String>): Bool
       () => _nodeCount(body) < _sizeThreshold
     () => false
 
-fun _findClassMemberNames(statements: List<PStmt>): Set<String>
-  fun member(names: Set<String>, statement: PStmt): Set<String>
+fun _findClassMemberNames(statements: List<Statement>): Set<String>
+  fun member(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (function: PsFun) => add(names, function.fName)
+      (function: FunctionStatement) => add(names, function.name)
       () => names
 
-  fun declared(names: Set<String>, statement: PStmt): Set<String>
+  fun declared(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (declaration: PsClass) => fold(declaration.cMembers, names, member)
+      (declaration: ClassStatement) => fold(declaration.statements, names, member)
       () => names
 
   ret fold(statements, Set<String>(), declared)
 
 # The inlinable functions by name, less any on a call-graph cycle (self
 # recursion included).
-fun _buildCatalog(statements: List<PStmt>): Dict<String, PsFun>
+fun _buildCatalog(statements: List<Statement>): Dict<String, FunctionStatement>
   let classMembers = _findClassMemberNames(statements)
 
-  fun candidate(acc: Dict<String, PsFun>, statement: PStmt): Dict<String, PsFun>
+  fun candidate(acc: Dict<String, FunctionStatement>, statement: Statement): Dict<String, FunctionStatement>
     ret match(statement)
-      (function: PsFun) if _isInlinableFunction(function, classMembers) => put(acc, function.fName, function)
+      (function: FunctionStatement) if _isInlinableFunction(function, classMembers) => put(acc, function.name, function)
       () => acc
 
-  let candidates = fold(statements, Dict<String, PsFun>(), candidate)
+  let candidates = fold(statements, Dict<String, FunctionStatement>(), candidate)
   let names = keys(candidates)
 
   fun callees(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
     ret match(get(candidates, name))
-      (:PsFun(fBody = body: PeBlock)) => put(acc, name,
+      (:FunctionStatement(body = body: BlockExpression)) => put(acc, name,
           sort(filter(_collectCalledNames(body), (callee) => contains(names, callee))))
       () => acc
 
   let edges = fold(names, Dict<String, List<String>>(), callees)
 
-  fun acyclic(acc: Dict<String, PsFun>, name: String): Dict<String, PsFun>
+  fun acyclic(acc: Dict<String, FunctionStatement>, name: String): Dict<String, FunctionStatement>
     ret match(get(candidates, name))
-      (function: PsFun) if !_reachesSelf(name, edges) => put(acc, name, function)
+      (function: FunctionStatement) if !_reachesSelf(name, edges) => put(acc, name, function)
       () => acc
 
-  ret fold(names, Dict<String, PsFun>(), acyclic)
+  ret fold(names, Dict<String, FunctionStatement>(), acyclic)
 
 # Does `start` reach itself along `edges`: is it recursive? Shared by the two
 # inliners, which refuse recursion by the same rule.
@@ -275,77 +278,79 @@ fun _freshSuffix(counter: Int): (counter: Int, suffix: String)
   ret (counter = counter + 1, suffix = $"$inl{counter + 1}")
 
 # A parameter's declared type.
-fun _declaredType(parameter: PStmt): Spec|None
+fun _declaredType(parameter: Statement): TypeSpec|None
   ret match(parameter)
-    (variable: PsLet) => variable.lType
+    (variable: LetStatement) => variable.declaredType
     () => None
 
 # A call to `target` expanded: the lets binding each parameter to its
 # argument, then the body's statements, and the body's value, which replaces
 # the call. None when the call cannot be inlined.
-class [final] _Expansion(counter: Int, statements: List<PStmt>, value: PExpr)
+class [final] _Expansion(counter: Int, statements: List<Statement>, value: Expression)
 
-fun _inlineFunctionCall(call: PeCall, target: PsFun, line: PLine, counter: Int): _Expansion|None
-  let parameters = flattenParams(target.fParams)
+fun _inlineFunctionCall(call: CallExpression, target: FunctionStatement, line: LineRef, counter: Int): _Expansion|None
+  let parameters = flattenParams(target.parameters)
 
-  fun expanded(body: PeBlock, arguments: List<PTupEnt>): _Expansion
+  fun expanded(body: BlockExpression, arguments: List<TupleEntryExpression>): _Expansion
     let fresh = _freshSuffix(counter)
     # The body's lets and match patterns renamed; its value takes the same
     # renames.
-    let renamed = _renameLetVars(body.blockStmts, fresh.suffix)
-    let letNames = fold(keys(renamed.renames), Dict<String, PExpr>(),
-        (acc, old) => put(acc, old, PeName(line, get(renamed.renames, old) ?? old, List(), None)))
-    let value = isEmpty(renamed.renames) ? body.blockValue : _substituteNames(body.blockValue, letNames)
-    let parameterNames = fold(parameters, Dict<String, PExpr>(),
+    let renamed = _renameLetVars(body.statements, fresh.suffix)
+    let letNames = fold(keys(renamed.renames), Dict<String, Expression>(),
+        (acc, old) => put(acc, old, NamedExpression(line, get(renamed.renames, old) ?? old, List(), None)))
+    let value = isEmpty(renamed.renames) ? body.value : _substituteNames(body.value, letNames)
+    let parameterNames = fold(parameters, Dict<String, Expression>(),
         (acc, parameter) => put(acc, stmtName(parameter),
-            PeName(line, stmtName(parameter) + fresh.suffix, List(), None)))
-    let prologue = zipFold(parameters, arguments, List<PStmt>(),
+            NamedExpression(line, stmtName(parameter) + fresh.suffix, List(), None)))
+    let prologue = zipFold(parameters, arguments, List<Statement>(),
         (acc, parameter, argument) => append(acc,
-            PsLet(line, stmtName(parameter) + fresh.suffix, List(), List(), _declaredType(parameter), argument.tupValue,
-                "", List(), inventedAt(line), false, List<PStmt>())))
+            LetStatement(line, stmtName(parameter) + fresh.suffix, List(), List(), _declaredType(parameter),
+                argument.value, "", List(), inventedAt(line), false, List<Statement>())))
     let statements = _substituteNames(_renameMatchPatterns(renamed.statements, fresh.suffix), parameterNames)
     ret _Expansion(fresh.counter, concat(prologue, statements),
         _substituteNames(_renameMatchPatterns(value, fresh.suffix), parameterNames))
 
-  ret match(target.fBody, call.parameter)
-    (body: PeBlock, arguments: PeTuple) if sameLen(arguments.exprs, parameters) => expanded(body, arguments.exprs)
+  ret match(target.body, call.parameter)
+    (body: BlockExpression, arguments: TupleExpression) if sameLen(arguments.expressions, parameters) => expanded(body,
+        arguments.expressions)
     () => None
 
 # A statement list and the suffix counter after it.
-class [final] _Statements(counter: Int, statements: List<PStmt>)
+class [final] _Statements(counter: Int, statements: List<Statement>)
 
 # The statement with its whole value — a direct call to a catalogue function
 # other than the one being rewritten — inlined, or None. The callee's body is
 # nested as a block rather than spliced into the caller, so a `ret` inside it
 # ends the inlined block, not the caller.
-fun _tryInlineCallAtStmt(statement: PStmt, catalog: Dict<String, PsFun>, currentlyInlining: String,
+fun _tryInlineCallAtStmt(statement: Statement, catalog: Dict<String, FunctionStatement>, currentlyInlining: String,
     counter: Int): _Statements|None
   let value = match(statement)
-    (returned: PsRet) => returned.retValue
+    (returned: ReturnStatement) => returned.value
     # A deferred-init let's value becomes the body of a deferred closure:
     # lifting an inlined call's arguments into outer lets would move them out
     # of it, ahead of the let. Expression-position inlining still reaches it.
-    (variable: PsLet) if !isDeferredInit(variable) => variable.lDefault
-    (action: PsAction) => action.action
+    (variable: LetStatement) if !isDeferredInit(variable) => variable.defaultValue
+    (action: ActionStatement) => action.action
     () => None
 
-  fun wrapped(inlined: PExpr): PStmt
+  fun wrapped(inlined: Expression): Statement
     ret match(statement)
-      (returned: PsRet) => with returned(retValue = inlined)
-      (variable: PsLet) => with variable(lDefault = inlined)
-      (action: PsAction) => with action(action = inlined)
+      (returned: ReturnStatement) => with returned(value = inlined)
+      (variable: LetStatement) => with variable(defaultValue = inlined)
+      (action: ActionStatement) => with action(action = inlined)
       () => statement
 
-  fun inlined(call: PeCall, target: PsFun): _Statements|None
-    ret match(_inlineFunctionCall(call, target, statement.psLine, counter))
+  fun inlined(call: CallExpression, target: FunctionStatement): _Statements|None
+    ret match(_inlineFunctionCall(call, target, statement.lineRef, counter))
       (expansion: _Expansion) => _Statements(expansion.counter,
           listOf(wrapped(isEmpty(expansion.statements) ? expansion.value
-              : PeBlock(statement.psLine, expansion.statements, expansion.value, ""))))
+              : BlockExpression(statement.lineRef, expansion.statements, expansion.value, ""))))
       () => None
 
   ret match(value)
-    (call: PeCall(function = name: PeName)) if name.refName != currentlyInlining => match(get(catalog, name.refName))
-      (target: PsFun) => inlined(call, target)
+    (call: CallExpression(function = name: NamedExpression)) if name.name != currentlyInlining => match(get(catalog,
+        name.name))
+      (target: FunctionStatement) => inlined(call, target)
       () => None
     () => None
 
@@ -355,7 +360,7 @@ fun _tryInlineCallAtStmt(statement: PStmt, catalog: Dict<String, PsFun>, current
 # An inline at expression position and the suffix counter after it. The
 # expression is None when the inline was abandoned AFTER its suffix was
 # minted: that suffix is spent, as in Python, so `$inl` numbering has gaps.
-class [final] _Bound(counter: Int, expression: PExpr|None)
+class [final] _Bound(counter: Int, expression: Expression|None)
 
 # A function or lambda inlined by binding each parameter to a let holding its
 # argument, then running the renamed body. One pass freshens every name the
@@ -364,100 +369,103 @@ class [final] _Bound(counter: Int, expression: PExpr|None)
 # by their arguments: a loop-carried parameter, a union-typed one (its let
 # keeps the declared type for dispatch and conversion) and an argument used
 # many times or with effects all behave alike.
-fun _inlineLetBound(body: PExpr, parameters: List<PStmt>, arguments: List<PExpr>, returnType: Spec|None,
-    resolver: Resolver|None, counter: Int): _Bound|None
+fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: List<Expression>,
+    returnType: TypeSpec|None, resolver: Resolver|None, counter: Int): _Bound|None
   if !sameLen(parameters, arguments)
     ret None
   let fresh = _freshSuffix(counter)
 
-  fun boundLet(names: Set<String>, statement: PStmt): Set<String>
+  fun boundLet(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (variable: PsLet) => add(names, variable.lName)
+      (variable: LetStatement) => add(names, variable.name)
       () => names
 
-  fun noExpressions(names: Set<String>, _node: PExpr): Set<String>
+  fun noExpressions(names: Set<String>, _node: Expression): Set<String>
     ret names
 
-  let renames = foldExpr(body, boundLet, noExpressions, Set(map(parameters, stmtName)))
+  let renames = foldExpression(body, boundLet, noExpressions, Set(map(parameters, stmtName)))
       |> (bound) => fold(bound, Dict<String, String>(), (acc, name) => put(acc, name, name + fresh.suffix))
-  let renamed = rwExpr(body,
-      Rw((node) => _renamedName(node, renames), rwNoSpec, (statement) => _renamedLet(statement, renames)))
+  let renamed = rewriteExpression(body,
+      Rewrite((node) => _renamedName(node, renames), keepSpec, (statement) => _renamedLet(statement, renames)))
       |> (expression) => _renameMatchPatterns(expression, fresh.suffix)
 
   # The let takes the parameter's declared type — for a specialisation, the
   # concrete one, where the argument's inferred type can still be the pruned
   # generic — and the argument's type only when the parameter is untyped.
-  fun bindType(parameter: PStmt, argument: PExpr): Spec|None
+  fun bindType(parameter: Statement, argument: Expression): TypeSpec|None
     ret match(_declaredType(parameter))
-      (declared: Spec) => declared
+      (declared: TypeSpec) => declared
       () => match(resolver)
         (scope: Resolver) => exprType(argument, scope)
         () => None
 
-  fun parameterLet(acc: List<PStmt>|None, parameter: PStmt, argument: PExpr): List<PStmt>|None
+  fun parameterLet(acc: List<Statement>|None, parameter: Statement, argument: Expression): List<Statement>|None
     ret match(acc, bindType(parameter, argument))
-      (lets: List<PStmt>, bound: Spec) => append(lets,
-          PsLet(argument.peLine, stmtName(parameter) + fresh.suffix, List(), List(), bound, argument, "", List(),
-              inventedAt(argument.peLine), false, None))
+      (lets: List<Statement>, bound: TypeSpec) => append(lets,
+          LetStatement(argument.lineRef, stmtName(parameter) + fresh.suffix, List(), List(), bound, argument, "",
+              List(), inventedAt(argument.lineRef), false, None))
       () => None
 
-  fun converted(statements: List<PStmt>, value: PExpr, line: PLine): PExpr
-    let result = isEmpty(statements) ? value : PeBlock(line, statements, value, "")
+  fun converted(statements: List<Statement>, value: Expression, line: LineRef): Expression
+    let result = isEmpty(statements) ? value : BlockExpression(line, statements, value, "")
     ret match(returnType)
-      (union: SCombination) => PeConvert(line, result, union)
+      (union: CombinationSpec) => ConvertExpression(line, result, union)
       () => result
 
-  fun assembled(prologue: List<PStmt>): PExpr
+  fun assembled(prologue: List<Statement>): Expression
     ret match(renamed)
-      (block: PeBlock) => converted(concat(prologue, block.blockStmts), block.blockValue, block.peLine)
-      () => converted(prologue, renamed, renamed.peLine)
+      (block: BlockExpression) => converted(concat(prologue, block.statements), block.value, block.lineRef)
+      () => converted(prologue, renamed, renamed.lineRef)
 
-  ret match(zipFold<PStmt, PExpr, List<PStmt>|None>(parameters, arguments, List<PStmt>(), parameterLet))
-    (prologue: List<PStmt>) => _Bound(fresh.counter, assembled(prologue))
+  ret match(zipFold<Statement, Expression, List<Statement>|None>(parameters, arguments, List<Statement>(),
+      parameterLet))
+    (prologue: List<Statement>) => _Bound(fresh.counter, assembled(prologue))
     () => _Bound(fresh.counter, None)
 
 # An applied lambda inlined (see _inlineLetBound). A lambda taking a callable,
 # tuple or union parameter is left alone — the recursive combinators, whose
 # unbounded inlining would not terminate — and so is one applied to an
 # argument that is not cheap.
-fun _betaReduceLambda(lambda: PeLambda, arguments: List<PExpr>, counter: Int): _Bound|None
-  let parameters = flattenParams(lambda.lamParams)
+fun _betaReduceLambda(lambda: LambdaExpression, arguments: List<Expression>, counter: Int): _Bound|None
+  let parameters = flattenParams(lambda.parameters)
 
-  fun higherOrder(parameter: PStmt): Bool
+  fun higherOrder(parameter: Statement): Bool
     ret match(_declaredType(parameter))
-      (:SCombination) => true
-      (:STuple) => true
-      (:SCallable) => true
+      (:CombinationSpec) => true
+      (:TupleSpec) => true
+      (:CallableSpec) => true
       () => false
 
   if !sameLen(parameters, arguments) || any(parameters, higherOrder) || !all(arguments, _isCheap)
     ret None
-  let result = match(lambda.lamRet)
-    (callable: SCallable) => callable.scResult
+  let result = match(lambda.returnType)
+    (callable: CallableSpec) => callable.result
     () => None
-  ret _inlineLetBound(lambda.lamBody, parameters, arguments, result, None, counter)
+  ret _inlineLetBound(lambda.expression, parameters, arguments, result, None, counter)
 
 # `target` inlined at expression position (see _inlineLetBound).
-fun _exprInlineFunction(target: PsFun, arguments: List<PExpr>, resolver: Resolver|None, counter: Int): _Bound|None
-  ret match(target.fBody)
-    (body: PeBlock) => _inlineLetBound(body, flattenParams(target.fParams), arguments, target.fRet, resolver, counter)
+fun _exprInlineFunction(target: FunctionStatement, arguments: List<Expression>, resolver: Resolver|None,
+    counter: Int): _Bound|None
+  ret match(target.body)
+    (body: BlockExpression) => _inlineLetBound(body, flattenParams(target.parameters), arguments, target.returnType,
+        resolver, counter)
     () => None
 
 # `let f = <lambda>`: the only binding _betaReduceExpressions acts on.
-fun _bindsLambda(statement: PStmt): Bool
+fun _bindsLambda(statement: Statement): Bool
   ret match(statement)
-    (:PsLet(lDefault = :PeLambda)) => true
+    (:LetStatement(defaultValue = :LambdaExpression)) => true
     () => false
 
 # A block as a statement list: its value becomes a trailing `ret`, so the
 # whole body is rewritten as statements and the value read back off the end.
-fun _blockAsStatements(block: PeBlock): List<PStmt>
-  ret append(block.blockStmts, PsRet(block.blockValue.peLine, block.blockValue))
+fun _blockAsStatements(block: BlockExpression): List<Statement>
+  ret append(block.statements, ReturnStatement(block.value.lineRef, block.value))
 
 # The inverse of _blockAsStatements; None when the trailing `ret` is gone.
-fun _blockFromStatements(block: PeBlock, statements: List<PStmt>): PExpr|None
+fun _blockFromStatements(block: BlockExpression, statements: List<Statement>): Expression|None
   ret match(head(takeLastOne(statements)))
-    (last: PsRet) => with block(blockStmts = dropLastOne(statements), blockValue = last.retValue)
+    (last: ReturnStatement) => with block(statements = dropLastOne(statements), value = last.value)
     () => None
 
 # The block's let-bound lambdas that may be inlined at their one use:
@@ -466,18 +474,18 @@ fun _blockFromStatements(block: PeBlock, statements: List<PStmt>): PExpr|None
 # itself in every inlined copy, so inlining it never ends (#178). The block's
 # lets are not ordered, so neither question is asked of only the statements
 # after the binding.
-fun _singleUseLambdas(statements: List<PStmt>): Dict<String, PeLambda>
-  fun bound(acc: Dict<String, PsLet>, statement: PStmt): Dict<String, PsLet>
+fun _singleUseLambdas(statements: List<Statement>): Dict<String, LambdaExpression>
+  fun bound(acc: Dict<String, LetStatement>, statement: Statement): Dict<String, LetStatement>
     ret match(statement)
-      (variable: PsLet(lDefault = :PeLambda)) => put(acc, variable.lName, variable)
+      (variable: LetStatement(defaultValue = :LambdaExpression)) => put(acc, variable.name, variable)
       () => acc
 
-  let lambdas = fold(statements, Dict<String, PsLet>(), bound)
+  let lambdas = fold(statements, Dict<String, LetStatement>(), bound)
   let names = keys(lambdas)
 
   fun referenced(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>
     ret match(get(lambdas, name))
-      (variable: PsLet) => put(acc, name, sort(filter(names, (other) => _countNameRefs(variable, other) > 0)))
+      (variable: LetStatement) => put(acc, name, sort(filter(names, (other) => _countNameRefs(variable, other) > 0)))
       () => acc
 
   let edges = fold(names, Dict<String, List<String>>(), referenced)
@@ -485,35 +493,38 @@ fun _singleUseLambdas(statements: List<PStmt>): Dict<String, PeLambda>
   fun uses(name: String): Int
     ret fold(statements, 0, (count, other) => count + _countNameRefs(other, name))
 
-  fun single(acc: Dict<String, PeLambda>, name: String): Dict<String, PeLambda>
+  fun single(acc: Dict<String, LambdaExpression>, name: String): Dict<String, LambdaExpression>
     ret match(get(lambdas, name))
-      (:PsLet(lDefault = lambda: PeLambda)) if uses(name) == 1 && !_reachesSelf(name, edges) => put(acc, name, lambda)
+      (:LetStatement(defaultValue = lambda: LambdaExpression)) if uses(name) == 1 && !_reachesSelf(name, edges) =>
+          put(acc, name, lambda)
       () => acc
 
-  ret fold(names, Dict<String, PeLambda>(), single)
+  ret fold(names, Dict<String, LambdaExpression>(), single)
 
 # Beta-reduction throughout `statements`: an applied lambda; a call through a
 # let-bound lambda used once and not recursive (_singleUseLambdas); and a call
 # of a catalogue function, inlined at expression position, which lets `?>`
 # collapse even inside a match arm. The walk is bottom-up, and `resolver` is
 # the pass's root resolver.
-fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>, resolver: Resolver,
+fun _betaReduceExpressions(statements: List<Statement>, catalog: Dict<String, FunctionStatement>, resolver: Resolver,
     counter: Int): _Statements
   let singles = _singleUseLambdas(statements)
 
-  fun applied(counter: Int, reduced: _Bound|None): (s: Int, r: PExpr|None)
+  fun applied(counter: Int, reduced: _Bound|None): (state: Int, replacement: Expression|None)
     ret match(reduced)
-      (bound: _Bound) => (s = bound.counter, r = bound.expression)
-      () => (s = counter, r = None)
+      (bound: _Bound) => (state = bound.counter, replacement = bound.expression)
+      () => (state = counter, replacement = None)
 
-  fun named(counter: Int, name: String, arguments: List<PExpr>, scope: Resolver): (s: Int, r: PExpr|None)
+  fun named(counter: Int, name: String, arguments: List<Expression>,
+      scope: Resolver): (state: Int, replacement: Expression|None)
     let viaLambda = match(get(singles, name))
-      (lambda: PeLambda) => applied(counter, _betaReduceLambda(lambda, arguments, counter))
-      () => (s = counter, r = None)
-    ret match(viaLambda.r)
-      (:PExpr) => viaLambda
+      (lambda: LambdaExpression) => applied(counter, _betaReduceLambda(lambda, arguments, counter))
+      () => (state = counter, replacement = None)
+    ret match(viaLambda.replacement)
+      (:Expression) => viaLambda
       () => match(get(catalog, name))
-        (target: PsFun) => applied(viaLambda.s, _exprInlineFunction(target, arguments, scope, viaLambda.s))
+        (target: FunctionStatement) => applied(viaLambda.state,
+            _exprInlineFunction(target, arguments, scope, viaLambda.state))
         () => viaLambda
 
   # A nested block carries its own let-bound lambdas, which the scan above
@@ -522,33 +533,34 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
   # of its own to reduce, and re-reducing it anyway walked every nested block
   # once per enclosing block: exponential in nesting depth, which a `|>`
   # pipeline makes one block per stage (#119).
-  fun reduced(counter: Int, scope: Resolver, node: PExpr): (s: Int, r: PExpr|None)
+  fun reduced(counter: Int, scope: Resolver, node: Expression): (state: Int, replacement: Expression|None)
     ret match(node)
-      (block: PeBlock) if any(block.blockStmts, _bindsLambda) => _betaReduceExpressions(_blockAsStatements(block),
-          catalog, resolver, counter)
-          |> (out) => (s = out.counter, r = _blockFromStatements(block, out.statements))
-      (:PeCall(function = lambda: PeLambda, parameter = arguments: PeTuple)) => applied(counter,
-          _betaReduceLambda(lambda, map(arguments.exprs, (entry) => entry.tupValue), counter))
-      (:PeCall(function = name: PeName, parameter = arguments: PeTuple)) => named(counter, name.refName,
-          map(arguments.exprs, (entry) => entry.tupValue), scope)
-      () => (s = counter, r = None)
+      (block: BlockExpression) if any(block.statements, _bindsLambda) =>
+          _betaReduceExpressions(_blockAsStatements(block), catalog, resolver, counter)
+              |> (out) => (state = out.counter, replacement = _blockFromStatements(block, out.statements))
+      (:CallExpression(function = lambda: LambdaExpression, parameter = arguments: TupleExpression)) => applied(counter,
+          _betaReduceLambda(lambda, map(arguments.expressions, (entry) => entry.value), counter))
+      (:CallExpression(function = name: NamedExpression, parameter = arguments: TupleExpression)) => named(counter,
+          name.name, map(arguments.expressions, (entry) => entry.value), scope)
+      () => (state = counter, replacement = None)
 
-  let walked = walkStmts(statements, resolver, counter, Walk<Int>(reduced, wkNoStmt<Int>, wkNoSpec<Int>))
+  let walked = walkStatements(statements, resolver, counter,
+      Walk<Int>(reduced, unchangedStatement<Int>, unchangedSpec<Int>))
 
   # A let whose lambda was inlined at its one use is dead: no other statement
   # refers to it.
   fun others(name: String, skip: Int): Int
-    ret fold(walked.x, (index = 0, count = 0),
+    ret fold(walked.result, (index = 0, count = 0),
         (acc, other) => (index = acc.index + 1,
             count = acc.index == skip ? acc.count : acc.count + _countNameRefs(other, name))).count
 
-  fun live(acc: (index: Int, kept: List<PStmt>), statement: PStmt): (index: Int, kept: List<PStmt>)
+  fun live(acc: (index: Int, kept: List<Statement>), statement: Statement): (index: Int, kept: List<Statement>)
     let dead = match(statement)
-      (variable: PsLet) => contains(singles, variable.lName) && others(variable.lName, acc.index) == 0
+      (variable: LetStatement) => contains(singles, variable.name) && others(variable.name, acc.index) == 0
       () => false
     ret (index = acc.index + 1, kept = dead ? acc.kept : append(acc.kept, statement))
 
-  ret _Statements(walked.s, fold(walked.x, (index = 0, kept = List<PStmt>()), live).kept)
+  ret _Statements(walked.state, fold(walked.result, (index = 0, kept = List<Statement>()), live).kept)
 
 # A block whose value is itself a block merged into one. Let-bound inlining
 # readily nests them (`length(show(v))` becomes `{let v=…; {let s=show(v);
@@ -558,36 +570,38 @@ fun _betaReduceExpressions(statements: List<PStmt>, catalog: Dict<String, PsFun>
 # (a union-returning constructor inlined at a `ret`): its block's statements
 # are hoisted and the conversion keeps converting the value. Every name is
 # already suffixed by inlining, so the merge captures nothing.
-fun _flattenBlockValues(statements: List<PStmt>): List<PStmt>
-  fun flattened(node: PExpr): PExpr|None
+fun _flattenBlockValues(statements: List<Statement>): List<Statement>
+  fun flattened(node: Expression): Expression|None
     ret match(node)
-      (block: PeBlock) => _mergedBlock(block, block.blockStmts, block.blockValue, false)
+      (block: BlockExpression) => _mergedBlock(block, block.statements, block.value, false)
       () => None
 
-  ret rwStmts(statements, rwOnExpr(flattened))
+  ret rewriteStatements(statements, onExpressions(flattened))
 
-fun [tail] _mergedBlock(block: PeBlock, merged: List<PStmt>, value: PExpr, changed: Bool): PExpr|None
+fun [tail] _mergedBlock(block: BlockExpression, merged: List<Statement>, value: Expression,
+    changed: Bool): Expression|None
   ret match(value)
-    (inner: PeBlock) => _mergedBlock(block, concat(merged, inner.blockStmts), inner.blockValue, true)
-    (conversion: PeConvert(convInner = inner: PeBlock)) => _mergedBlock(block, concat(merged, inner.blockStmts),
-        with conversion(convInner = inner.blockValue), true)
-    () if changed => with block(blockStmts = merged, blockValue = value)
+    (inner: BlockExpression) => _mergedBlock(block, concat(merged, inner.statements), inner.value, true)
+    (conversion: ConvertExpression(inner = inner: BlockExpression)) => _mergedBlock(block,
+        concat(merged, inner.statements), with conversion(inner = inner.value), true)
+    () if changed => with block(statements = merged, value = value)
     () => None
 
 
 # ══ function-body rewriting ═════════════════════════════════════════════════
 
-class [final] _Rewritten(counter: Int, function: PsFun, changed: Bool)
+class [final] _Rewritten(counter: Int, function: FunctionStatement, changed: Bool)
 
 # Inlining within one function's body, held as statements ending in a `ret`
 # of its value so statement-position inlining reaches the value too.
-fun _rewriteFunction(function: PsFun, catalog: Dict<String, PsFun>, resolver: Resolver, counter: Int): _Rewritten
-  fun inlined(acc: _Progress, statement: PStmt): _Progress
-    ret match(_tryInlineCallAtStmt(statement, catalog, function.fName, acc.counter))
+fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, FunctionStatement>, resolver: Resolver,
+    counter: Int): _Rewritten
+  fun inlined(acc: _Progress, statement: Statement): _Progress
+    ret match(_tryInlineCallAtStmt(statement, catalog, function.name, acc.counter))
       (replaced: _Statements) => _Progress(replaced.counter, concat(acc.statements, replaced.statements), true)
       () => with acc(statements = append(acc.statements, statement))
 
-  fun rewritten(body: PeBlock): _Rewritten
+  fun rewritten(body: BlockExpression): _Rewritten
     # Pass 1: statement-level function inlining.
     let first = fold(_blockAsStatements(body), _Progress(counter, List(), false), inlined)
     # Pass 2: beta-reduction and expression-position inlining.
@@ -595,11 +609,11 @@ fun _rewriteFunction(function: PsFun, catalog: Dict<String, PsFun>, resolver: Re
     if !first.changed && eqStmts(second.statements, first.statements)
       ret _Rewritten(second.counter, function, false)
     ret match(_blockFromStatements(body, second.statements))
-      (block: PeBlock) => _Rewritten(second.counter, with function(fBody = block), true)
+      (block: BlockExpression) => _Rewritten(second.counter, with function(body = block), true)
       () => _Rewritten(second.counter, function, false)
 
-  ret match(function.fBody)
-    (body: PeBlock) => rewritten(body)
+  ret match(function.body)
+    (body: BlockExpression) => rewritten(body)
     () => _Rewritten(counter, function, false)
 
 
@@ -612,69 +626,70 @@ fun _rewriteFunction(function: PsFun, catalog: Dict<String, PsFun>, resolver: Re
 # closure becomes a sibling member of the owning class; any other goes to
 # global scope. Applied again to what it hoists, so nested-inside-nested
 # functions are hoisted too.
-fun hoistNestedFnsToLambdas(statements: List<PStmt>): List<PStmt>
-  fun hoisted(acc: (result: List<PStmt>, extra: List<PStmt>),
-      statement: PStmt): (result: List<PStmt>, extra: List<PStmt>)
+fun hoistNestedFnsToLambdas(statements: List<Statement>): List<Statement>
+  fun hoisted(acc: (result: List<Statement>, extra: List<Statement>),
+      statement: Statement): (result: List<Statement>, extra: List<Statement>)
     ret match(statement)
       # A free function has no receiver, so nothing is class-hoisted out of it.
-      (function: PsFun(fBody = :PeBlock)) => _hoistOneFunction(function, None, Dict(), None)
+      (function: FunctionStatement(body = :BlockExpression)) => _hoistOneFunction(function, None, Dict(), None)
           |> (out) => (result = append(acc.result, out.function), extra = concat(acc.extra, out.hoisted))
-      (declaration: PsClass) => _hoistInClass(declaration)
+      (declaration: ClassStatement) => _hoistInClass(declaration)
           |> (out) => (result = append(acc.result, out.declaration), extra = concat(acc.extra, out.hoisted))
       () => (result = append(acc.result, statement), extra = acc.extra)
 
-  let out = fold(statements, (result = List<PStmt>(), extra = List<PStmt>()), hoisted)
+  let out = fold(statements, (result = List<Statement>(), extra = List<Statement>()), hoisted)
   ret isEmpty(out.extra) ? out.result : concat(out.result, hoistNestedFnsToLambdas(out.extra))
 
 # The names a function's body refers to that are not its own parameters,
 # lets or nested functions, nor in `alsoExclude`.
-fun freeRefs(function: PsFun, alsoExclude: Set<String>): Set<String>
-  fun own(names: Set<String>, statement: PStmt): Set<String>
+fun freeRefs(function: FunctionStatement, alsoExclude: Set<String>): Set<String>
+  fun own(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (variable: PsLet) => add(names, variable.lName)
-      (nested: PsFun) => add(names, nested.fName)
+      (variable: LetStatement) => add(names, variable.name)
+      (nested: FunctionStatement) => add(names, nested.name)
       () => names
 
-  fun free(body: PeBlock): Set<String>
-    let exclude = fold(body.blockStmts, union(alsoExclude, Set(map(flattenParams(function.fParams), stmtName))), own)
+  fun free(body: BlockExpression): Set<String>
+    let exclude = fold(body.statements, union(alsoExclude, Set(map(flattenParams(function.parameters), stmtName))), own)
 
-    fun referenced(names: Set<String>, _scope: Resolver, node: PExpr): (s: Set<String>, r: PExpr|None)
+    fun referenced(names: Set<String>, _scope: Resolver,
+        node: Expression): (state: Set<String>, replacement: Expression|None)
       ret match(node)
-        (name: PeName) if !contains(exclude, name.refName) => (s = add(names, name.refName), r = None)
-        () => (s = names, r = None)
+        (name: NamedExpression) if !contains(exclude, name.name) => (state = add(names, name.name), replacement = None)
+        () => (state = names, replacement = None)
 
-    ret walkExpr(body, emptyResolver, Set<String>(),
-        Walk<Set<String>>(referenced, wkNoStmt<Set<String>>, wkNoSpec<Set<String>>)).s
+    ret walkExpression(body, emptyResolver, Set<String>(),
+        Walk<Set<String>>(referenced, unchangedStatement<Set<String>>, unchangedSpec<Set<String>>)).state
 
-  ret match(function.fBody)
-    (body: PeBlock) => free(body)
+  ret match(function.body)
+    (body: BlockExpression) => free(body)
     () => Set()
 
 # Does any member of this class declare a nested function? A class with none
 # is passed through untouched rather than rebuilt to no effect. Only the top
 # of a member's body needs looking at: a deeper nested function can only live
 # inside a top-level one.
-fun classDeclaresNestedFns(declaration: PsClass): Bool
-  fun function(statement: PStmt): Bool
-    ret statement is PsFun
+fun classDeclaresNestedFns(declaration: ClassStatement): Bool
+  fun function(statement: Statement): Bool
+    ret statement is FunctionStatement
 
-  fun declaresNested(member: PStmt): Bool
+  fun declaresNested(member: Statement): Bool
     ret match(member)
-      (:PsFun(fBody = body: PeBlock)) => any(body.blockStmts, function)
+      (:FunctionStatement(body = body: BlockExpression)) => any(body.statements, function)
       () => false
 
-  ret any(declaration.cMembers, declaresNested)
+  ret any(declaration.statements, declaresNested)
 
 # A capturing nested function as a let-bound lambda, for lambdas to lift with
 # closure capture. A [tail] stays on the let, for tail_loop (the next stage)
 # to lower the lambda's body.
-fun _toLetLambda(function: PsFun): PStmt
+fun _toLetLambda(function: FunctionStatement): Statement
   let callable = funType(function)
-  ret match(function.fBody)
-    (body: PExpr) => PsLet(function.psLine, function.fName,
-        filter(function.fAttrs, (attribute) => attribute.attrName == "tail"), List(), callable,
-        PeLambda(function.psLine, function.fParams, body, callable), "", List(), inventedAt(function.psLine), false,
-        function.fImports)
+  ret match(function.body)
+    (body: Expression) => LetStatement(function.lineRef, function.name,
+        filter(function.attributes, (attribute) => attribute.name == "tail"), List(), callable,
+        LambdaExpression(function.lineRef, function.parameters, body, callable), "", List(),
+        inventedAt(function.lineRef), false, function.imports)
     () => function
 
 # The `$generic$…` tail of a specialisation's name, or "".
@@ -693,45 +708,48 @@ fun _memberSpecializationSuffix(name: String): String
 # Every name in `thisTarget` read through the implicit receiver as
 # `this.<target>`: how a coalesced method reaches its captures and sibling
 # methods, and how a body reaches a helper hoisted to its class.
-fun _rewriteForClassMethod(body: PExpr, thisTarget: Dict<String, String>): PExpr
-  ret walkExpr(body, emptyResolver, false, _throughThis(thisTarget)).x
+fun _rewriteForClassMethod(body: Expression, thisTarget: Dict<String, String>): Expression
+  ret walkExpression(body, emptyResolver, false, _throughThis(thisTarget)).result
 
-fun _rewriteForClassMethod(statements: List<PStmt>, thisTarget: Dict<String, String>): List<PStmt>
-  ret walkStmts(statements, emptyResolver, false, _throughThis(thisTarget)).x
+fun _rewriteForClassMethod(statements: List<Statement>, thisTarget: Dict<String, String>): List<Statement>
+  ret walkStatements(statements, emptyResolver, false, _throughThis(thisTarget)).result
 
 fun _throughThis(thisTarget: Dict<String, String>): Walk<Bool>
-  fun redirected(state: Bool, _scope: Resolver, node: PExpr): (s: Bool, r: PExpr|None)
+  fun redirected(state: Bool, _scope: Resolver, node: Expression): (state: Bool, replacement: Expression|None)
     ret match(node)
-      (name: PeName) => match(get(thisTarget, name.refName))
-        (target: String) => (s = state,
-            r = PeDot(name.peLine, with name(refName = "this", refTypeParams = List(), penTrait = None), target))
-        () => (s = state, r = None)
-      () => (s = state, r = None)
+      (name: NamedExpression) => match(get(thisTarget, name.name))
+        (target: String) => (state = state,
+            replacement = DotExpression(name.lineRef,
+                with name(name = "this", typeParameters = List(), resolvedTraitScope = None), target))
+        () => (state = state, replacement = None)
+      () => (state = state, replacement = None)
 
-  ret Walk<Bool>(redirected, wkNoStmt<Bool>, wkNoSpec<Bool>)
+  ret Walk<Bool>(redirected, unchangedStatement<Bool>, unchangedSpec<Bool>)
 
 # Every name in `renames` renamed.
-fun _withRenames(statements: List<PStmt>, renames: Dict<String, String>): List<PStmt>
-  ret isEmpty(renames) ? statements : rwStmts(statements, rwOnExpr((node) => _renamedName(node, renames)))
+fun _withRenames(statements: List<Statement>, renames: Dict<String, String>): List<Statement>
+  ret isEmpty(renames) ? statements
+      : rewriteStatements(statements, onExpressions((node) => _renamedName(node, renames)))
 
-fun _withRenames(expression: PExpr, renames: Dict<String, String>): PExpr
-  ret isEmpty(renames) ? expression : rwExpr(expression, rwOnExpr((node) => _renamedName(node, renames)))
+fun _withRenames(expression: Expression, renames: Dict<String, String>): Expression
+  ret isEmpty(renames) ? expression
+      : rewriteExpression(expression, onExpressions((node) => _renamedName(node, renames)))
 
 # The types of a function's parameters and top-level lets, by name: the
 # fields of a synthesised closure class. Inside a class member `this` is an
 # outer variable like any other, typed by its class.
-fun _gatherOuterVarTypes(function: PsFun, thisType: Spec|None): Dict<String, Spec>
-  fun typed(types: Dict<String, Spec>, statement: PStmt): Dict<String, Spec>
+fun _gatherOuterVarTypes(function: FunctionStatement, thisType: TypeSpec|None): Dict<String, TypeSpec>
+  fun typed(types: Dict<String, TypeSpec>, statement: Statement): Dict<String, TypeSpec>
     ret match(statement)
-      (variable: PsLet(lType = declared: Spec)) => put(types, variable.lName, declared)
+      (variable: LetStatement(declaredType = declared: TypeSpec)) => put(types, variable.name, declared)
       () => types
 
   let seed = match(thisType)
-    (receiver: Spec) => put(Dict<String, Spec>(), "this", receiver)
-    () => Dict<String, Spec>()
-  let parameters = fold(flattenParams(function.fParams), seed, typed)
-  ret match(function.fBody)
-    (body: PeBlock) => fold(body.blockStmts, parameters, typed)
+    (receiver: TypeSpec) => put(Dict<String, TypeSpec>(), "this", receiver)
+    () => Dict<String, TypeSpec>()
+  let parameters = fold(flattenParams(function.parameters), seed, typed)
+  ret match(function.body)
+    (body: BlockExpression) => fold(body.statements, parameters, typed)
     () => parameters
 
 # A strongly connected group of mutually recursive capturing nested functions
@@ -740,12 +758,12 @@ fun _gatherOuterVarTypes(function: PsFun, thisType: Spec|None): Dict<String, Spe
 # at construction — so every cross-call routes through `this`, and the one
 # shared object owns all the captures. Returns the class and the lets that
 # expose each method under its original name.
-fun _coalesceMutualScc(members: List<PsFun>, outerVarTypes: Dict<String, Spec>, siblingNames: Set<String>,
-    specSuffix: String): (declaration: PStmt, lets: List<PStmt>)
+fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<String, TypeSpec>,
+    siblingNames: Set<String>, specSuffix: String): (declaration: Statement, lets: List<Statement>)
   let line = match(head(members))
-    (first: PsFun) => first.psLine
+    (first: FunctionStatement) => first.lineRef
     () => syntheticLine("$mutual", 1, 1)
-  let hash = hash6(line.plFile, line.plLine, line.plCol)
+  let hash = hash6(line.filename, line.line, line.offset)
   # Every outer variable any member reads, in CAPTURED-name order: it becomes
   # the class's field order and its construction's argument order, so it must
   # be a function of what is captured, not of the order members are visited.
@@ -754,64 +772,68 @@ fun _coalesceMutualScc(members: List<PsFun>, outerVarTypes: Dict<String, Spec>, 
   # Each method takes a class-unique name, so its symbol cannot collide with
   # the let that keeps the original name in the host's body.
   let methodRenames = fold(members, Dict<String, String>(),
-      (acc, member) => put(acc, member.fName, $"$mut::{member.fName}@{hash}{specSuffix}"))
+      (acc, member) => put(acc, member.name, $"$mut::{member.name}@{hash}{specSuffix}"))
   # A captured `this` is a field like any other, but not one named `this`:
   # that name is taken in every method of the class made here.
   let thisTarget = fold(keys(methodRenames),
       fold(captures, Dict<String, String>(), (acc, name) => put(acc, name, capturedFieldName(name, line))),
       (acc, name) => put(acc, name, get(methodRenames, name) ?? name))
 
-  fun method(member: PsFun): PStmt
-    let body = match(member.fBody)
-      (value: PExpr) => _rewriteForClassMethod(value, thisTarget)
+  fun method(member: FunctionStatement): Statement
+    let body = match(member.body)
+      (value: Expression) => _rewriteForClassMethod(value, thisTarget)
       () => None
-    ret with member(fName = get(methodRenames, member.fName) ?? member.fName, fBody = body)
+    ret with member(name = get(methodRenames, member.name) ?? member.name, body = body)
 
-  fun entry(acc: List<SEntry>, name: String): List<SEntry>
+  fun entry(acc: List<TupleEntrySpec>, name: String): List<TupleEntrySpec>
     ret match(get(outerVarTypes, name))
-      (captured: Spec) => append(acc, SEntry(capturedFieldName(name, line), captured, None))
+      (captured: TypeSpec) => append(acc, TupleEntrySpec(capturedFieldName(name, line), captured, None))
       () => acc
 
-  fun field(acc: List<PStmt>, name: String): List<PStmt>
+  fun field(acc: List<Statement>, name: String): List<Statement>
     ret match(get(outerVarTypes, name))
-      (captured: Spec) => append(acc,
-          PsLet(line, capturedFieldName(name, line), List(), List(), captured, None, "", List(), inventedAt(line),
-              false, List<PStmt>()))
+      (captured: TypeSpec) => append(acc,
+          LetStatement(line, capturedFieldName(name, line), List(), List(), captured, None, "", List(),
+              inventedAt(line), false, List<Statement>()))
       () => acc
 
   let className = $"$mutual::class@{hash}{specSuffix}"
-  let parameter = PsDestructure(line, "_", List(), STuple(line, fold(captures, List<SEntry>(), entry)),
-      fold(captures, List<PStmt>(), field), None, false)
-  let declaration = PsClass(line, className, listOf(PAttr("final", PeInt(line, 1, 32))), List(), parameter, List(),
-      List(), map(members, method), false, inventedAt(line), List<Spec>(), List<Slot>(), List<PStmt>())
+  let parameter = DestructureStatement(line, "_", List(),
+      TupleSpec(line, fold(captures, List<TupleEntrySpec>(), entry)), fold(captures, List<Statement>(), field), None,
+      false)
+  let declaration = ClassStatement(line, className, listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(),
+      parameter, List(), List(), map(members, method), false, inventedAt(line), List<TypeSpec>(), List<Slot>(),
+      List<Statement>())
   # One shared instance, then one let per method: the closure object's
   # identity is stable across cross-method calls, and it is one allocation.
   let sharedName = $"$mutual::shared@{hash}{specSuffix}"
-  let classType = SClass(line, className, List())
+  let classType = ClassSpec(line, className, List())
   let arguments = map(captures,
-      (name) => madeEntry(capturedFieldName(name, line), false, PeName(line, name, List(), None)))
-  let shared = PsLet(line, sharedName, List(), List(), classType, PeNew(line, classType, PeTuple(line, arguments)), "",
-      List(), inventedAt(line), false, List<PStmt>())
+      (name) => madeEntry(capturedFieldName(name, line), false, NamedExpression(line, name, List(), None)))
+  let shared = LetStatement(line, sharedName, List(), List(), classType,
+      NewExpression(line, classType, TupleExpression(line, arguments)), "", List(), inventedAt(line), false,
+      List<Statement>())
 
-  fun exposed(acc: List<PStmt>, member: PsFun): List<PStmt>
-    let read = PeDot(line, PeName(line, sharedName, List(), None), get(methodRenames, member.fName) ?? member.fName)
+  fun exposed(acc: List<Statement>, member: FunctionStatement): List<Statement>
+    let read = DotExpression(line, NamedExpression(line, sharedName, List(), None),
+        get(methodRenames, member.name) ?? member.name)
     ret append(acc,
-        PsLet(line, member.fName, List(), List(), funType(member), read, "", List(), inventedAt(line), false,
-            List<PStmt>()))
+        LetStatement(line, member.name, List(), List(), funType(member), read, "", List(), inventedAt(line), false,
+            List<Statement>()))
 
-  ret (declaration = declaration, lets = fold(members, append(List<PStmt>(), shared), exposed))
+  ret (declaration = declaration, lets = fold(members, append(List<Statement>(), shared), exposed))
 
 # What hoisting out of one function body yielded: the statements replacing
 # the block's own, and the declarations that left for global and for class
 # scope. `renames` swaps one name for another and `toMember` turns a bare
 # name into a read through the receiver; the caller applies both to the
 # block value the statements sit in front of.
-class [final] _HoistResult(body: List<PStmt>, hoisted: List<PStmt>, classHoisted: List<PStmt>,
+class [final] _HoistResult(body: List<Statement>, hoisted: List<Statement>, classHoisted: List<Statement>,
     renames: Dict<String, String>, toMember: Dict<String, String>)
 
 # The hoist's progress through a body: the result so far, and the members of
 # the groups already handled at an earlier member's position.
-class [final] _Hoisting(body: List<PStmt>, hoisted: List<PStmt>, classHoisted: List<PStmt>,
+class [final] _Hoisting(body: List<Statement>, hoisted: List<Statement>, classHoisted: List<Statement>,
     renames: Dict<String, String>, processed: Set<String>)
 
 # The nested functions of a body, and how each strongly connected group of
@@ -837,20 +859,20 @@ class [final] _Hoisting(body: List<PStmt>, hoisted: List<PStmt>, classHoisted: L
 # their types and a reference to one is a capture, never a global.
 # `specSuffix` is the host's, so a function hoisted from that deep still
 # carries it.
-fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosing: Dict<String, Spec>,
-    specSuffix: String|None): _HoistResult
-  let nested = _nestedFunctions(body.blockStmts)
+fun _hoistFromBody(function: FunctionStatement, body: BlockExpression, thisType: TypeSpec|None,
+    enclosing: Dict<String, TypeSpec>, specSuffix: String|None): _HoistResult
+  let nested = _nestedFunctions(body.statements)
   if isEmpty(nested)
-    ret _HoistResult(body.blockStmts, List(), List(), Dict(), Dict())
+    ret _HoistResult(body.statements, List(), List(), Dict(), Dict())
 
-  fun letName(names: Set<String>, statement: PStmt): Set<String>
+  fun letName(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (variable: PsLet) => add(names, variable.lName)
+      (variable: LetStatement) => add(names, variable.name)
       () => names
 
-  let outerVarNames = fold(body.blockStmts, union(Set(map(flattenParams(function.fParams), stmtName)), keys(enclosing)),
-      letName)
-  let siblingNames = Set(map(nested, (one) => one.fName))
+  let outerVarNames = fold(body.statements,
+      union(Set(map(flattenParams(function.parameters), stmtName)), keys(enclosing)), letName)
+  let siblingNames = Set(map(nested, (one) => one.name))
   # A helper hoisted to CLASS scope becomes a new own method, so it takes the
   # suffix the class's own methods carry: without it every instantiation's
   # helper has one name, and where the class's fields do not mention T one
@@ -858,26 +880,26 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
   let suffix = match(specSuffix)
     (given: String) => given
     () => match(thisType)
-      (:Spec) => _memberSpecializationSuffix(function.fName)
-      () => _specializationSuffix(function.fName)
+      (:TypeSpec) => _memberSpecializationSuffix(function.name)
+      () => _specializationSuffix(function.name)
   let siblingCalls = fold(nested, Dict<String, List<String>>(),
-      (acc, one) => put(acc, one.fName, sort(filter(freeRefs(one, Set()), (name) => contains(siblingNames, name)))))
+      (acc, one) => put(acc, one.name, sort(filter(freeRefs(one, Set()), (name) => contains(siblingNames, name)))))
   # Direct captures: a free reference to the host's parameters or lets.
   let directCaptures = Set(map(filter(nested,
-      (one) => any(freeRefs(one, siblingNames), (name) => contains(outerVarNames, name))), (one) => one.fName))
+      (one) => any(freeRefs(one, siblingNames), (name) => contains(outerVarNames, name))), (one) => one.name))
   # Inside a class member every helper that needs no closure goes to CLASS
   # scope, not just those naming `this`: a member has the class's TYPE
   # PARAMETERS in scope as well as its receiver, and a helper using one would
   # lose it at global scope (`fun outOfRange(): T` inside RRBTree's `at`). It
   # does not force a closure: a sibling member is handed the receiver.
   let directThis = match(thisType)
-    (:Spec) => siblingNames
+    (:TypeSpec) => siblingNames
     () => Set<String>()
   # Callees first, so one pass settles each group's needs: a group needs a
   # closure when a member captures directly or calls into a group that needs
   # one, and reaching `this` propagates the same way — a caller of a sibling
   # member must itself be one, or the call has no receiver to make.
-  let sccs = stronglyConnectedComponents(map(nested, (one) => one.fName), siblingCalls)
+  let sccs = stronglyConnectedComponents(map(nested, (one) => one.name), siblingCalls)
 
   fun needing(direct: Set<String>): Set<String>
     fun settled(needy: Set<String>, scc: List<String>): Set<String>
@@ -893,15 +915,16 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
   let needsClosure = needing(directCaptures)
   let needsThis = needing(directThis)
   # The host's own variables win over the enclosing scopes'.
-  fun merged(own: Dict<String, Spec>): Dict<String, Spec>
-    fun owned(acc: Dict<String, Spec>, name: String): Dict<String, Spec>
+  fun merged(own: Dict<String, TypeSpec>): Dict<String, TypeSpec>
+    fun owned(acc: Dict<String, TypeSpec>, name: String): Dict<String, TypeSpec>
       ret match(get(own, name))
-        (declared: Spec) => put(acc, name, declared)
+        (declared: TypeSpec) => put(acc, name, declared)
         () => acc
 
     ret fold(keys(own), enclosing, owned)
 
-  let outerVarTypes = isEmpty(needsClosure) ? Dict<String, Spec>() : merged(_gatherOuterVarTypes(function, thisType))
+  let outerVarTypes = isEmpty(needsClosure) ? Dict<String, TypeSpec>()
+      : merged(_gatherOuterVarTypes(function, thisType))
   # Settled BEFORE anything is built, because this redirect changes the bodies
   # the other strategies are handed: a closure-bound helper calling a
   # class-hoisted sibling reaches it through a captured `this`, which exists
@@ -913,8 +936,9 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
     ret all(scc, (name) => !contains(needsClosure, name) && contains(needsThis, name)) ? fold(scc, acc, named) : acc
 
   let toMember = fold(sccs, Dict<String, String>(), member)
-  let statements = isEmpty(toMember) ? body.blockStmts : _rewriteForClassMethod(body.blockStmts, toMember)
-  let nestedByName = fold(_nestedFunctions(statements), Dict<String, PsFun>(), (acc, one) => put(acc, one.fName, one))
+  let statements = isEmpty(toMember) ? body.statements : _rewriteForClassMethod(body.statements, toMember)
+  let nestedByName = fold(_nestedFunctions(statements), Dict<String, FunctionStatement>(),
+      (acc, one) => put(acc, one.name, one))
   let sccOf = fold(sccs, Dict<String, List<String>>(),
       (acc, scc) => fold(scc, acc, (inner, name) => put(inner, name, scc)))
   # What a closure-bound helper's own nested functions see from out here:
@@ -922,47 +946,47 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
   # become closures. `this` is not passed down: a helper reaching it goes to
   # class scope by the route above.
   let innerEnv = fold(_nestedFunctions(statements), remove(outerVarTypes, "this"),
-      (acc, one) => contains(needsClosure, one.fName) ? put(acc, one.fName, funType(one)) : acc)
+      (acc, one) => contains(needsClosure, one.name) ? put(acc, one.name, funType(one)) : acc)
 
-  fun hoistInside(acc: _Hoisting, one: PsFun): (acc: _Hoisting, function: PsFun)
+  fun hoistInside(acc: _Hoisting, one: FunctionStatement): (acc: _Hoisting, function: FunctionStatement)
     let out = _hoistOneFunction(one, thisType, innerEnv, suffix)
     ret (acc = with acc(hoisted = concat(acc.hoisted, out.hoisted),
         classHoisted = concat(acc.classHoisted, out.classHoisted)), function = out.function)
 
-  fun toGlobal(acc: _Hoisting, one: PsFun): _Hoisting
+  fun toGlobal(acc: _Hoisting, one: FunctionStatement): _Hoisting
     # The function loses its host's lexical trait scope, so the host's
     # `where` becomes explicit on it.
-    let moved = with one(fWheres = function.fWheres, fNested = false)
-    if suffix != "" && !endsWith(one.fName, suffix)
-      ret with acc(renames = put(acc.renames, one.fName, one.fName + suffix),
-          hoisted = append(acc.hoisted, with moved(fName = one.fName + suffix)))
+    let moved = with one(traitParameters = function.traitParameters, isNested = false)
+    if suffix != "" && !endsWith(one.name, suffix)
+      ret with acc(renames = put(acc.renames, one.name, one.name + suffix),
+          hoisted = append(acc.hoisted, with moved(name = one.name + suffix)))
     ret with acc(hoisted = append(acc.hoisted, moved))
 
   # A member declares no trait scope of its own: it compiles under its class's
   # `where`, the clause its host was resolved against. Nor is its name a
   # rename: the redirect above already rewrote every reference.
-  fun toClass(acc: _Hoisting, one: PsFun): _Hoisting
+  fun toClass(acc: _Hoisting, one: FunctionStatement): _Hoisting
     ret with acc(classHoisted = append(acc.classHoisted,
-        with one(fName = get(toMember, one.fName) ?? one.fName, fWheres = List(), fNested = false)))
+        with one(name = get(toMember, one.name) ?? one.name, traitParameters = List(), isNested = false)))
 
-  fun closures(acc: _Hoisting, members: List<PsFun>): _Hoisting
-    let inside = fold(members, (acc = acc, functions = List<PsFun>()),
+  fun closures(acc: _Hoisting, members: List<FunctionStatement>): _Hoisting
+    let inside = fold(members, (acc = acc, functions = List<FunctionStatement>()),
         (state, one) => hoistInside(state.acc, one)
             |> (out) => (acc = out.acc, functions = append(state.functions, out.function)))
     ret match(head(inside.functions))
-      (only: PsFun) if !sizeAtLeast(inside.functions, 2) => with inside.acc(body = append(inside.acc.body,
+      (only: FunctionStatement) if !sizeAtLeast(inside.functions, 2) => with inside.acc(body = append(inside.acc.body,
           _toLetLambda(only)))
       () => _coalesceMutualScc(inside.functions, outerVarTypes, siblingNames, suffix)
           |> (coalesced) => with inside.acc(body = concat(inside.acc.body, coalesced.lets),
               hoisted = append(inside.acc.hoisted, coalesced.declaration))
 
   fun group(acc: _Hoisting, scc: List<String>): _Hoisting
-    fun known(found: List<PsFun>, name: String): List<PsFun>
+    fun known(found: List<FunctionStatement>, name: String): List<FunctionStatement>
       ret match(get(nestedByName, name))
-        (one: PsFun) => append(found, one)
+        (one: FunctionStatement) => append(found, one)
         () => found
 
-    let members = fold(scc, List<PsFun>(), known)
+    let members = fold(scc, List<FunctionStatement>(), known)
     let processed = with acc(processed = union(acc.processed, Set(scc)))
     # A group shares its needs, so any member answers for all.
     if any(scc, (name) => contains(needsClosure, name))
@@ -972,10 +996,10 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
     ret fold(members, processed, toGlobal)
 
   # Each group is handled at its first member's position.
-  fun step(acc: _Hoisting, statement: PStmt): _Hoisting
+  fun step(acc: _Hoisting, statement: Statement): _Hoisting
     ret match(statement)
-      (one: PsFun(fBody = :PeBlock)) => match(get(sccOf, one.fName))
-        (scc: List<String>) => contains(acc.processed, one.fName) ? acc : group(acc, scc)
+      (one: FunctionStatement(body = :BlockExpression)) => match(get(sccOf, one.name))
+        (scc: List<String>) => contains(acc.processed, one.name) ? acc : group(acc, scc)
         () => with acc(body = append(acc.body, statement))
       () => with acc(body = append(acc.body, statement))
 
@@ -983,52 +1007,53 @@ fun _hoistFromBody(function: PsFun, body: PeBlock, thisType: Spec|None, enclosin
   ret _HoistResult(done.body, done.hoisted, done.classHoisted, done.renames, toMember)
 
 # The functions declared in a body that have block bodies.
-fun _nestedFunctions(statements: List<PStmt>): List<PsFun>
-  fun nested(acc: List<PsFun>, statement: PStmt): List<PsFun>
+fun _nestedFunctions(statements: List<Statement>): List<FunctionStatement>
+  fun nested(acc: List<FunctionStatement>, statement: Statement): List<FunctionStatement>
     ret match(statement)
-      (one: PsFun(fBody = :PeBlock)) => append(acc, one)
+      (one: FunctionStatement(body = :BlockExpression)) => append(acc, one)
       () => acc
 
-  ret fold(statements, List<PsFun>(), nested)
+  ret fold(statements, List<FunctionStatement>(), nested)
 
 # Hoisting out of one function body: the rewritten function, what it sent to
 # global scope, and what it sent to its owning class. `enclosing` and
 # `specSuffix` are given only for a helper nested inside another function's
 # closure (see _hoistFromBody).
-fun _hoistOneFunction(function: PsFun, thisType: Spec|None, enclosing: Dict<String, Spec>,
-    specSuffix: String|None): (function: PsFun, hoisted: List<PStmt>, classHoisted: List<PStmt>)
-  fun hoisted(body: PeBlock): (function: PsFun, hoisted: List<PStmt>, classHoisted: List<PStmt>)
+fun _hoistOneFunction(function: FunctionStatement, thisType: TypeSpec|None, enclosing: Dict<String, TypeSpec>,
+    specSuffix: String|None): (function: FunctionStatement, hoisted: List<Statement>, classHoisted: List<Statement>)
+  fun hoisted(body: BlockExpression): (function: FunctionStatement, hoisted: List<Statement>,
+      classHoisted: List<Statement>)
     let result = _hoistFromBody(function, body, thisType, enclosing, specSuffix)
     # _hoistFromBody redirected the body STATEMENTS before it decided
     # anything; the block VALUE behind them takes the same redirect here.
-    let value = isEmpty(result.toMember) ? body.blockValue : _rewriteForClassMethod(body.blockValue, result.toMember)
-    let rebuilt = with body(blockStmts = _withRenames(result.body, result.renames),
-        blockValue = _withRenames(value, result.renames))
-    ret (function = with function(fBody = rebuilt), hoisted = _withRenames(result.hoisted, result.renames),
+    let value = isEmpty(result.toMember) ? body.value : _rewriteForClassMethod(body.value, result.toMember)
+    let rebuilt = with body(statements = _withRenames(result.body, result.renames),
+        value = _withRenames(value, result.renames))
+    ret (function = with function(body = rebuilt), hoisted = _withRenames(result.hoisted, result.renames),
         classHoisted = _withRenames(result.classHoisted, result.renames))
 
-  ret match(function.fBody)
-    (body: PeBlock) => hoisted(body)
-    () => (function = function, hoisted = List<PStmt>(), classHoisted = List<PStmt>())
+  ret match(function.body)
+    (body: BlockExpression) => hoisted(body)
+    () => (function = function, hoisted = List<Statement>(), classHoisted = List<Statement>())
 
 # Hoisting out of every member body of one class. A member reaching `this`
 # lands back here as a new sibling, and that sibling may itself nest, so the
 # walk repeats until a round adds none. It ends because each round consumes
 # the declarations it walks over: what it adds is one level shallower than
 # the body it came out of.
-fun _hoistInClass(declaration: PsClass): (declaration: PStmt, hoisted: List<PStmt>)
+fun _hoistInClass(declaration: ClassStatement): (declaration: Statement, hoisted: List<Statement>)
   if !classDeclaresNestedFns(declaration)
-    ret (declaration = declaration, hoisted = List<PStmt>())
-  let rounds = _classRounds(declaration.cMembers, thisType(declaration), List(), List())
-  ret (declaration = with declaration(cMembers = rounds.members), hoisted = rounds.hoisted)
+    ret (declaration = declaration, hoisted = List<Statement>())
+  let rounds = _classRounds(declaration.statements, thisType(declaration), List(), List())
+  ret (declaration = with declaration(statements = rounds.members), hoisted = rounds.hoisted)
 
-class [final] _ClassRound(members: List<PStmt>, hoisted: List<PStmt>, added: List<PStmt>)
+class [final] _ClassRound(members: List<Statement>, hoisted: List<Statement>, added: List<Statement>)
 
-fun [tail] _classRounds(pending: List<PStmt>, receiver: Spec, members: List<PStmt>,
-    hoisted: List<PStmt>): (members: List<PStmt>, hoisted: List<PStmt>)
-  fun hoistedMember(acc: _ClassRound, member: PStmt): _ClassRound
+fun [tail] _classRounds(pending: List<Statement>, receiver: TypeSpec, members: List<Statement>,
+    hoisted: List<Statement>): (members: List<Statement>, hoisted: List<Statement>)
+  fun hoistedMember(acc: _ClassRound, member: Statement): _ClassRound
     ret match(member)
-      (function: PsFun(fBody = :PeBlock)) => _hoistOneFunction(function, receiver, Dict(), None)
+      (function: FunctionStatement(body = :BlockExpression)) => _hoistOneFunction(function, receiver, Dict(), None)
           |> (out) => _ClassRound(append(acc.members, out.function), concat(acc.hoisted, out.hoisted),
               concat(acc.added, out.classHoisted))
       () => with acc(members = append(acc.members, member))

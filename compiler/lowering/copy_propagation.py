@@ -10,11 +10,11 @@ which `__discover_tail_calls` already recognises as musttail.
 
 Conservative rules:
 
-  - The Move's target `M` must be a StackVar.
-  - The Move's source `S` must also be a StackVar. Substituting a non-LParam
+  - The Move's target `M` must be a StackVariable.
+  - The Move's source `S` must also be a StackVariable. Substituting a non-LValue
     (NullPointer, RuntimeInvoke, etc.) is unsafe because `replace_params` walks both
     read and write positions of the next op — if `M` happens to appear as an
-    LParam there, propagating an RParam-only value into that slot is a type
+    LValue there, propagating an RValue-only value into that slot is a type
     error.
   - The immediately-following op must read `M`.
   - We do not propagate across labels — a control-flow merge could see `M`
@@ -40,12 +40,12 @@ import dataclasses
 
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Move, Label, Return, ReturnVoid
-from codegen.param import StackVar, RParam
+from codegen.ops import Operation, Move, Label, Return, ReturnVoid
+from codegen.param import StackVariable, RValue
 
 
-def __count_reads(ops: tuple[Op, ...]) -> dict[str, int]:
-    """For each StackVar name, count how many times any op reads it."""
+def __count_reads(ops: tuple[Operation, ...]) -> dict[str, int]:
+    """For each StackVariable name, count how many times any op reads it."""
     counts: dict[str, int] = {}
     for op in ops:
         reads, _ = op.get_live_vars()
@@ -57,7 +57,7 @@ def __count_reads(ops: tuple[Op, ...]) -> dict[str, int]:
 def __propagate_once(fn: Function) -> Function:
     read_counts = __count_reads(fn.ops)
     ops = fn.ops
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     skip_next = False
     changed = False
 
@@ -67,8 +67,8 @@ def __propagate_once(fn: Function) -> Function:
             continue
 
         if (isinstance(op, Move)
-                and isinstance(op.target, StackVar)
-                and isinstance(op.source, StackVar)
+                and isinstance(op.target, StackVariable)
+                and isinstance(op.source, StackVariable)
                 and i + 1 < len(ops)
                 and not isinstance(ops[i + 1], Label)):
             m_name = op.target.name
@@ -77,8 +77,8 @@ def __propagate_once(fn: Function) -> Function:
             reads_m = any(sv.name == m_name for sv in nxt_reads)
             if reads_m:
                 source = op.source
-                def replacer(p: RParam, m=m_name, s=source) -> RParam:
-                    if isinstance(p, StackVar) and p.name == m:
+                def replacer(p: RValue, m=m_name, s=source) -> RValue:
+                    if isinstance(p, StackVariable) and p.name == m:
                         return s
                     return p
                 substituted = nxt.replace_params(replacer)

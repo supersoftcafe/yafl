@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from functools import reduce
 from typing import Iterable
 
-from codegen.ops import Op, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi
+from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi
 from codegen.ir import Function, Object, Global
-from codegen.param import ObjectField, StackVar, GlobalVar, NewStruct, GlobalFunction, Integer, Float, RParam, \
-    StructField, InitArray, RuntimeInvoke, String, VirtualFunction, PointerTo, NullPointer, NewStructTyped, IntEqConst, NullPattern, TagTask, ZeroOf, SyncWrap, ObjVtableEq, ArrayElement, VtableDiscriminator, StaticObjectRef, FunField, NarrowInt, MakeFun, FieldOffset
+from codegen.param import ObjectField, StackVariable, GlobalVariable, NewStruct, GlobalFunction, Integer, Float, RValue, \
+    StructField, InitArray, RuntimeInvoke, String, VirtualFunction, PointerTo, NullPointer, NewStructTyped, IntegerEqualsConstant, NullPattern, TagTask, ZeroOf, SyncWrap, ObjectVtableEquals, ArrayElement, VtableDiscriminator, StaticObjectReference, FunctionField, NarrowInteger, MakeFunction, FieldOffset
 
 
 @dataclass
@@ -34,7 +34,7 @@ def union_references(iter: Iterable[References]) -> References:
     return reduce(lambda a, b: a | b, iter, References())
 
 
-def rparam_references(p: RParam) -> References:
+def rparam_references(p: RValue) -> References:
     match p:
         case InitArray():
             return union_references(rparam_references(x) for x in p.values)
@@ -54,7 +54,7 @@ def rparam_references(p: RParam) -> References:
             return References()
         case VirtualFunction():
             return rparam_references(p.object)
-        case StackVar():
+        case StackVariable():
             return References()
         case ObjectField():
             x = rparam_references(p.pointer) | References(objects=frozenset([p.object_name]))
@@ -70,21 +70,21 @@ def rparam_references(p: RParam) -> References:
                 return References()
             x = References(functions=frozenset([p.name]))
             return (x | rparam_references(p.object)) if p.object else x
-        case GlobalVar():
+        case GlobalVariable():
             return References(globals=frozenset([p.name]))
 
         case NullPointer():
             return References()
-        case StaticObjectRef():
+        case StaticObjectReference():
             # Keeps the referenced static instance alive.
             return References(globals=frozenset([p.name]))
-        case IntEqConst():
+        case IntegerEqualsConstant():
             return rparam_references(p.value)
         case NullPattern():
             return union_references(rparam_references(word) for word, _ in p.tests)
         case VtableDiscriminator():
             return rparam_references(p.value)
-        case ObjVtableEq():
+        case ObjectVtableEquals():
             # Keep the referenced class's vtable alive when dispatching on it.
             on = References(objects=frozenset([p.class_name])) if p.class_name else References()
             return rparam_references(p.value) | on
@@ -96,17 +96,17 @@ def rparam_references(p: RParam) -> References:
             return References()
         case SyncWrap():
             return rparam_references(p.value)
-        case FunField():
+        case FunctionField():
             return rparam_references(p.fun)
-        case NarrowInt():
+        case NarrowInteger():
             return rparam_references(p.value)
-        case MakeFun():
+        case MakeFunction():
             return rparam_references(p.code) | rparam_references(p.env)
 
         case _:
-            raise NotImplementedError(f"Unknown type of RParam {type(p)}")
+            raise NotImplementedError(f"Unknown type of RValue {type(p)}")
 
-def op_references(op: Op) -> References:
+def op_references(op: Operation) -> References:
     match op:
         case Label():
             return References()
@@ -143,7 +143,7 @@ def op_references(op: Op) -> References:
             return reduce(lambda a, b: a | b, (rparam_references(v) for _, v in op.sources), rparam_references(op.target))
 
         case _:
-            raise NotImplementedError(f"Unknown type of Op {type(op)}")
+            raise NotImplementedError(f"Unknown type of Operation {type(op)}")
 
 def global_references(g: Global) -> References:
     rp = rparam_references(g.init) if g.init else References()

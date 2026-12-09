@@ -25,17 +25,17 @@ import Bootstrap::StdlibCandidates
 # threads captured PARAMETERS exactly as it would inside a free function.
 # `this` is not a parameter, so it is never threaded here — it stays implicit,
 # and the hoist makes the helper a sibling member to keep it so.
-fun liftCapturedCalls(statements: List<PStmt>): List<PStmt>
-  fun member(statement: PStmt): PStmt
+fun liftCapturedCalls(statements: List<Statement>): List<Statement>
+  fun member(statement: Statement): Statement
     ret match(statement)
-      (function: PsFun) => _liftInFunction(function)
+      (function: FunctionStatement) => _liftInFunction(function)
       () => statement
 
-  fun lifted(statement: PStmt): PStmt
+  fun lifted(statement: Statement): Statement
     ret match(statement)
-      (function: PsFun) => _liftInFunction(function)
-      (declaration: PsClass) if classDeclaresNestedFns(declaration) =>
-          with declaration(cMembers = map(declaration.cMembers, member))
+      (function: FunctionStatement) => _liftInFunction(function)
+      (declaration: ClassStatement) if classDeclaresNestedFns(declaration) =>
+          with declaration(statements = map(declaration.statements, member))
       () => statement
 
   ret map(statements, lifted)
@@ -46,64 +46,63 @@ class [final] _Solution(threaded: Set<String>, liftable: Bool)
 # Lift what qualifies inside the function's own body, deepest nesting first: a
 # nested function's own helpers lift before it is itself considered (its
 # capture set is then already final).
-fun _liftInFunction(function: PsFun): PStmt
-  fun deeper(statement: PStmt): PStmt
+fun _liftInFunction(function: FunctionStatement): Statement
+  fun deeper(statement: Statement): Statement
     ret match(statement)
-      (nested: PsFun) => _liftInFunction(nested)
+      (nested: FunctionStatement) => _liftInFunction(nested)
       () => statement
 
-  ret match(function.fBody)
-    (body: PeBlock) => map(body.blockStmts, deeper)
-        |> (statements) => _lifted(with function(fBody = with body(blockStmts = statements)), statements)
+  ret match(function.body)
+    (body: BlockExpression) => map(body.statements, deeper)
+        |> (statements) => _lifted(with function(body = with body(statements = statements)), statements)
     () => function
 
 # The (total name references, references in call position) of each sibling.
 class [final] _References(total: Dict<String, Int>, called: Dict<String, Int>)
 
-fun _lifted(function: PsFun, body: List<PStmt>): PStmt
-  fun helper(acc: List<PsFun>, statement: PStmt): List<PsFun>
+fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
+  fun helper(acc: List<FunctionStatement>, statement: Statement): List<FunctionStatement>
     ret match(statement)
-      (nested: PsFun) => append(acc, nested)
+      (nested: FunctionStatement) => append(acc, nested)
       () => acc
 
-  fun parameter(acc: Dict<String, PsLet>, binding: PStmt): Dict<String, PsLet>
+  fun parameter(acc: Dict<String, LetStatement>, binding: Statement): Dict<String, LetStatement>
     ret match(binding)
-      (variable: PsLet) => put(acc, variable.lName, variable)
+      (variable: LetStatement) => put(acc, variable.name, variable)
       () => acc
 
-  let nested = fold(body, List<PsFun>(), helper)
-  let names = map(nested, (helper) => helper.fName)
+  let nested = fold(body, List<FunctionStatement>(), helper)
+  let names = map(nested, (helper) => helper.name)
   let siblings = Set(names)
-  let parameters = fold(flattenParams(function.fParams), Dict<String, PsLet>(), parameter)
+  let parameters = fold(flattenParams(function.parameters), Dict<String, LetStatement>(), parameter)
   let captures = fold(nested, Dict<String, Set<String>>(),
-      (acc, helper) => put(acc, helper.fName, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
+      (acc, helper) => put(acc, helper.name, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
   let calls = fold(nested, Dict<String, List<String>>(),
-      (acc, helper) => put(acc, helper.fName,
-          sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
+      (acc, helper) => put(acc, helper.name, sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
   let sccs = stronglyConnectedComponents(names, calls)
   let sccOf = fold(sccs, (sccOf = Dict<String, Int>(), index = 0),
       (acc, scc) => (sccOf = fold(scc, acc.sccOf, (inner, name) => put(inner, name, acc.index)),
           index = acc.index + 1)).sccOf
 
   # Counted over the whole body, lambda subtrees included.
-  fun counted(acc: _References, expression: PExpr): _References
+  fun counted(acc: _References, expression: Expression): _References
     ret match(expression)
-      (name: PeName) if contains(siblings, name.refName) => with acc(total = put(acc.total, name.refName,
-          (get(acc.total, name.refName) ?? 0) + 1))
-      (:PeCall(function = name: PeName)) if contains(siblings, name.refName) => with acc(called = put(acc.called,
-          name.refName, (get(acc.called, name.refName) ?? 0) + 1))
+      (name: NamedExpression) if contains(siblings, name.name) => with acc(total = put(acc.total, name.name,
+          (get(acc.total, name.name) ?? 0) + 1))
+      (:CallExpression(function = name: NamedExpression)) if contains(siblings, name.name) =>
+          with acc(called = put(acc.called, name.name, (get(acc.called, name.name) ?? 0) + 1))
       () => acc
 
   let noReferences = _References(Dict(), Dict())
-  let references = match(function.fBody)
-    (value: PExpr) => walkExpr(value, emptyResolver, noReferences,
-        Walk<_References>((acc, _resolver, expression) => (s = counted(acc, expression), r = None),
-            wkNoStmt<_References>, wkNoSpec<_References>)).s
+  let references = match(function.body)
+    (value: Expression) => walkExpression(value, emptyResolver, noReferences,
+        Walk<_References>((counts, _resolver, expression) => (state = counted(counts, expression), replacement = None),
+            unchangedStatement<_References>, unchangedSpec<_References>)).state
     () => noReferences
 
   fun isLinear(name: String): Bool
     ret match(get(parameters, name))
-      (variable: PsLet) => hasAttr(variable.lAttrs, "linear")
+      (variable: LetStatement) => hasAttr(variable.attributes, "linear")
       () => false
 
   # An SCC threads its members' captures plus whatever its callee SCCs
@@ -141,35 +140,37 @@ fun _lifted(function: PsFun, body: List<PStmt>): PStmt
 
 # A call to a lifted member gains the captured names as extra arguments, at
 # the CALL's line; the member itself gains copies of the captured parameters.
-fun _rewrite(function: PsFun, liftSets: Dict<String, List<String>>, parameters: Dict<String, PsLet>): PStmt
-  fun arguments(parameter: PExpr): List<PTupEnt>
+fun _rewrite(function: FunctionStatement, liftSets: Dict<String, List<String>>,
+    parameters: Dict<String, LetStatement>): Statement
+  fun arguments(parameter: Expression): List<TupleEntryExpression>
     ret match(parameter)
-      (tuple: PeTuple) => tuple.exprs
-      (:PeNothing) => List()
+      (tuple: TupleExpression) => tuple.expressions
+      (:NothingExpression) => List()
       () => listOf(madeEntry("", false, parameter))
 
-  fun call(expression: PExpr): PExpr|None
+  fun call(expression: Expression): Expression|None
     ret match(expression)
-      (called: PeCall(function = name: PeName)) => match(get(liftSets, name.refName))
-        (extras: List<String>) => with called(parameter = PeTuple(called.peLine,
+      (called: CallExpression(function = name: NamedExpression)) => match(get(liftSets, name.name))
+        (extras: List<String>) => with called(parameter = TupleExpression(called.lineRef,
             concat(arguments(called.parameter),
-                map(extras, (extra) => madeEntry("", false, PeName(called.peLine, extra, List(), None))))))
+                map(extras, (extra) => madeEntry("", false, NamedExpression(called.lineRef, extra, List(), None))))))
         () => None
       () => None
 
-  fun copied(acc: List<PStmt>, extra: String): List<PStmt>
+  fun copied(acc: List<Statement>, extra: String): List<Statement>
     ret match(get(parameters, extra))
-      (variable: PsLet) => append(acc, variable)
+      (variable: LetStatement) => append(acc, variable)
       () => acc
 
-  fun member(statement: PStmt): PStmt|None
+  fun member(statement: Statement): Statement|None
     ret match(statement)
-      (helper: PsFun(fParams = targets: PsDestructure)) => match(get(liftSets, helper.fName))
-        (extras: List<String>) => with helper(fParams = with targets(dTargets = concat(targets.dTargets,
-            fold(extras, List<PStmt>(), copied))))
+      (helper: FunctionStatement(parameters = targets: DestructureStatement)) => match(get(liftSets, helper.name))
+        (extras: List<String>) => with helper(parameters = with targets(targets = concat(targets.targets,
+            fold(extras, List<Statement>(), copied))))
         () => None
       () => None
 
-  ret walkStmt(function, emptyResolver, false,
-      Walk<Bool>((state, _resolver, expression) => (s = state, r = call(expression)),
-          (state, _resolver, statement) => (s = state, r = member(statement)), wkNoSpec<Bool>)).x
+  ret walkStatement(function, emptyResolver, false,
+      Walk<Bool>((state, _resolver, expression) => (state = state, replacement = call(expression)),
+          (state, _resolver, statement) => (state = state, replacement = member(statement)),
+          unchangedSpec<Bool>)).result

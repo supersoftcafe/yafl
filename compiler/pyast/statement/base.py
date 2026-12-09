@@ -110,14 +110,14 @@ class NamedStatement(Statement):
                     entries, complete = row
                     mapping = {p.name: c for p, c in zip(cls.type_params, tp.type_params)}
                     out = []
-                    for stmt, owner, pattern in entries:
+                    for statement, owner, pattern in entries:
                         if pattern is None:
                             tp_final = tp
                         elif mapping:
                             tp_final = t.substitute_placeholders(pattern, mapping, resolver)
                         else:
                             tp_final = pattern
-                        out.append(g.Resolved(stmt.name, stmt, g.ResolvedScope.TRAIT,
+                        out.append(g.Resolved(statement.name, statement, g.ResolvedScope.TRAIT,
                                               tp_final, owner, instance_params))
                     return g.Findings(tuple(out), complete)
                 case []:

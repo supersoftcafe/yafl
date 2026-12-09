@@ -7,7 +7,7 @@
 # enum per cycle is marked; the breaker is chosen by: System:: enums first,
 # then self-loops, then fewest all_fields entries, then root_name. Class
 # boundaries break cycles (a class field is already a heap pointer), so the
-# reachability walk stops at SClass.
+# reachability walk stops at ClassSpec.
 #
 # is_complex is DERIVED (identity vs state): every reader queries the
 # breaker analysis through its resolver (rootResolver) or computes it from its
@@ -36,15 +36,15 @@ import Bootstrap::Types::CheckTypes
 # computeBreakers is a lazy, cached resolver query with nowhere to report a
 # diagnostic, so the same walk runs here purely to surface ambiguities (USER
 # RULING: an ambiguous suffix match is an error, not first-insertion-wins).
-fun markComplexEnums(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>)
+fun markComplexEnums(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
   let roots = _collectRoots(statements, (root) => contains(root, "@"))
   if isEmpty(roots.order)
     ret (statements = statements, errors = Set())
   let fieldsOf = enumFieldsProvider(statements)
   let nameToRoot = _buildNameToRoot(roots.order)
 
-  fun reached(acc: _Reached, field: SField): _Reached
-    ret _collectReachableRoots(field.sfType, acc, nameToRoot)
+  fun reached(acc: _Reached, field: EnumFieldSpec): _Reached
+    ret _collectReachableRoots(field.type, acc, nameToRoot)
 
   let found = fold(roots.order, _Reached(Set(), Set()), (acc, name) => fold(fieldsOf(name), acc, reached))
   ret (statements = statements, errors = found.errors)
@@ -52,15 +52,15 @@ fun markComplexEnums(statements: List<PStmt>): (statements: List<PStmt>, errors:
 # The breaker set — WHICH enum roots must lower complex — as a pure function
 # of the statements: collect roots, build the reachability graph over DERIVED
 # fields, pick one breaker per cycle.
-fun computeBreakers(statements: List<PStmt>): Set<String>
+fun computeBreakers(statements: List<Statement>): Set<String>
   let roots = _collectRoots(statements, (root) => true)
   if isEmpty(roots.order)
     ret Set()
   let fieldsOf = enumFieldsProvider(statements)
   let nameToRoot = _buildNameToRoot(roots.order)
 
-  fun reached(acc: _Reached, field: SField): _Reached
-    ret _collectReachableRoots(field.sfType, acc, nameToRoot)
+  fun reached(acc: _Reached, field: EnumFieldSpec): _Reached
+    ret _collectReachableRoots(field.type, acc, nameToRoot)
 
   fun edge(edges: Dict<String, List<String>>, name: String): Dict<String, List<String>>
     ret put(edges, name, sort(fold(fieldsOf(name), _Reached(Set(), Set()), reached).roots))
@@ -72,11 +72,12 @@ fun computeBreakers(statements: List<PStmt>): Set<String>
 
 # The enum roots in statement order, the first declaration of each, among
 # those `wanted` accepts.
-fun _collectRoots(statements: List<PStmt>, wanted: (:String): Bool): (order: List<String>, roots: Set<String>)
-  fun root(acc: (order: List<String>, roots: Set<String>), statement: PStmt): (order: List<String>, roots: Set<String>)
+fun _collectRoots(statements: List<Statement>, wanted: (:String): Bool): (order: List<String>, roots: Set<String>)
+  fun root(acc: (order: List<String>, roots: Set<String>),
+      statement: Statement): (order: List<String>, roots: Set<String>)
     ret match(statement)
-      (:PsEnum(eSpec = spec: SEnum)) if wanted(spec.seRoot) && !contains(acc.roots, spec.seRoot) =>
-          (order = append(acc.order, spec.seRoot), roots = add(acc.roots, spec.seRoot))
+      (:EnumStatement(enumSpec = spec: EnumSpec)) if wanted(spec.rootName) && !contains(acc.roots, spec.rootName) =>
+          (order = append(acc.order, spec.rootName), roots = add(acc.roots, spec.rootName))
       () => acc
 
   ret fold(statements, (order = List<String>(), roots = Set<String>()), root)
@@ -96,7 +97,7 @@ fun _buildNameToRoot(roots: List<String>): Dict<String, String>
 # ══ reachability ════════════════════════════════════════════════════════════
 
 # The roots a spec reaches, and the ambiguous references met on the way.
-class [final] _Reached(roots: Set<String>, errors: Set<PErr>)
+class [final] _Reached(roots: Set<String>, errors: Set<Diagnostic>)
 
 # Every enum root directly referenced in `spec`, without crossing EnumSpec or
 # class boundaries: the SCC pass computes the transitive closure, and
@@ -106,16 +107,16 @@ class [final] _Reached(roots: Set<String>, errors: Set<PErr>)
 # "AnyNs::Foo::Bar" in either direction). EVERY suffix match is collected and
 # the answer stands only if it is unique: more than one is an ERROR naming
 # the candidates, sorted (USER RULING) — insertion order decides nothing.
-fun _collectReachableRoots(spec: Spec|None, acc: _Reached, nameToRoot: Dict<String, String>): _Reached
-  fun entry(inner: _Reached, one: SEntry): _Reached
-    ret _collectReachableRoots(one.seType, inner, nameToRoot)
+fun _collectReachableRoots(spec: TypeSpec|None, acc: _Reached, nameToRoot: Dict<String, String>): _Reached
+  fun entry(inner: _Reached, one: TupleEntrySpec): _Reached
+    ret _collectReachableRoots(one.type, inner, nameToRoot)
 
-  fun member(inner: _Reached, one: Spec): _Reached
+  fun member(inner: _Reached, one: TypeSpec): _Reached
     ret _collectReachableRoots(one, inner, nameToRoot)
 
-  fun named(reference: SNamed): _Reached
+  fun named(reference: NamedSpec): _Reached
     fun suffixed(matches: Set<String>, known: String): Set<String>
-      ret endsWith(known, $"::{reference.snName}") || endsWith(reference.snName, $"::{known}")
+      ret endsWith(known, $"::{reference.name}") || endsWith(reference.name, $"::{known}")
           ? add(matches, get(nameToRoot, known) ?? known)
           : matches
 
@@ -123,18 +124,18 @@ fun _collectReachableRoots(spec: Spec|None, acc: _Reached, nameToRoot: Dict<Stri
     ret match(singleOrNone(matches))
       (only: String) => with acc(roots = add(acc.roots, only))
       () if isEmpty(matches) => acc
-      () => with acc(errors = add(acc.errors, PErr(reference.spLine, _ambiguity(reference.snName, matches))))
+      () => with acc(errors = add(acc.errors, Diagnostic(reference.lineRef, _ambiguity(reference.name, matches))))
 
   ret match(spec)
-    (enumeration: SEnum) => with acc(roots = add(acc.roots, enumeration.seRoot))
-    (tuple: STuple) => fold(tuple.stEntries, acc, entry)
-    (combination: SCombination) => fold(combination.scTypes, acc, member)
-    (callable: SCallable) => _collectReachableRoots(callable.scResult,
-        _collectReachableRoots(callable.scParams2, acc, nameToRoot), nameToRoot)
-    (reference: SNamed) => match(get(nameToRoot, reference.snName))
+    (enumeration: EnumSpec) => with acc(roots = add(acc.roots, enumeration.rootName))
+    (tuple: TupleSpec) => fold(tuple.entries, acc, entry)
+    (combination: CombinationSpec) => fold(combination.types, acc, member)
+    (callable: CallableSpec) => _collectReachableRoots(callable.result,
+        _collectReachableRoots(callable.parameters, acc, nameToRoot), nameToRoot)
+    (reference: NamedSpec) => match(get(nameToRoot, reference.name))
       (root: String) => with acc(roots = add(acc.roots, root))
       () => named(reference)
-    # SClass, SBuiltin, SGeneric: no descent.
+    # ClassSpec, BuiltinSpec, GenericPlaceholderSpec: no descent.
     () => acc
 
 fun _ambiguity(name: String, matches: Set<String>): String
@@ -149,10 +150,10 @@ fun _ambiguity(name: String, matches: Set<String>): String
 # fewest all_fields, name) — the self-loop test reading the graph as the round
 # has left it — and rounds repeat until no cycle remains (an SCC can hold
 # several independent sub-cycles).
-fun _pickCycleBreakers(work: Dict<String, List<String>>, fieldsOf: (:String): List<SField>): Set<String>
+fun _pickCycleBreakers(work: Dict<String, List<String>>, fieldsOf: (:String): List<EnumFieldSpec>): Set<String>
   ret _breakerRounds(work, fieldsOf, Set())
 
-fun [tail] _breakerRounds(work: Dict<String, List<String>>, fieldsOf: (:String): List<SField>,
+fun [tail] _breakerRounds(work: Dict<String, List<String>>, fieldsOf: (:String): List<EnumFieldSpec>,
     result: Set<String>): Set<String>
   fun selfLoop(graph: Dict<String, List<String>>, name: String): Bool
     ret contains(get(graph, name) ?? List<String>(), name)
@@ -255,35 +256,35 @@ fun _primsBytes(c: _Prims): Int
 # fields are read positionally across sibling variants, which requires every
 # carrier to share one representation — so roots with interior-node fields
 # keep all leaves inline (no per-leaf boxing).
-fun _hasInteriorFields(statement: PsEnum): Bool
-  fun interior(variant: PStmt): Bool
+fun _hasInteriorFields(statement: EnumStatement): Bool
+  fun interior(variant: Statement): Bool
     ret match(variant)
-      (nested: PsEnum) => _hasInteriorFields(nested)
+      (nested: EnumStatement) => _hasInteriorFields(nested)
       () => false
 
-  ret !isEmpty(statement.eVariants)
-      && (!isEmpty(filterDeclaredFields(flattenParams(statement.eParams), List()))
-          || any(statement.eVariants, interior))
+  ret !isEmpty(statement.variants)
+      && (!isEmpty(filterDeclaredFields(flattenParams(statement.parameters), List()))
+          || any(statement.variants, interior))
 
 # The boxed-leaf set — WHICH variants of FLAT enums box their payload, each
 # as its boxedLeafKey(root, leaf) — as a pure function of the statements,
 # like computeBreakers. Complex roots are excluded: every leaf of a complex
 # root is already a heap object through its own machinery.
-fun computeBoxedLeaves(statements: List<PStmt>, breakers: Set<String>): Set<String>
-  fun rootStatement(acc: Dict<String, PsEnum>, statement: PStmt): Dict<String, PsEnum>
+fun computeBoxedLeaves(statements: List<Statement>, breakers: Set<String>): Set<String>
+  fun rootStatement(acc: Dict<String, EnumStatement>, statement: Statement): Dict<String, EnumStatement>
     ret match(statement)
-      (enumeration: PsEnum) => match(asEnumVariant(enumeration.eSpec))
-        (spec: SEnum) if enumIsRootStmt(enumeration) && !contains(acc, spec.seRoot) => put(acc, spec.seRoot,
+      (enumeration: EnumStatement) => match(asEnumVariant(enumeration.enumSpec))
+        (spec: EnumSpec) if enumIsRootStmt(enumeration) && !contains(acc, spec.rootName) => put(acc, spec.rootName,
             enumeration)
         () => acc
       () => acc
 
-  fun foreignClass(acc: Set<String>, statement: PStmt): Set<String>
+  fun foreignClass(acc: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (declaration: PsClass) if hasAttr(declaration.cAttrs, "foreign") => add(acc, declaration.cName)
+      (declaration: ClassStatement) if hasAttr(declaration.attributes, "foreign") => add(acc, declaration.name)
       () => acc
 
-  let rootStatements = fold(statements, Dict<String, PsEnum>(), rootStatement)
+  let rootStatements = fold(statements, Dict<String, EnumStatement>(), rootStatement)
   if isEmpty(rootStatements)
     ret Set()
   let boxing = _Boxing(breakers, rootStatements, _buildNameToRoot(_collectRoots(statements, (root) => true).order),
@@ -293,8 +294,8 @@ fun computeBoxedLeaves(statements: List<PStmt>, breakers: Set<String>): Set<Stri
 
 # What the width analysis reads: the breakers, the root statements, the name
 # map, and the [foreign] classes.
-class [final] _Boxing(breakers: Set<String>, rootStatements: Dict<String, PsEnum>, nameToRoot: Dict<String, String>,
-    foreignClasses: Set<String>)
+class [final] _Boxing(breakers: Set<String>, rootStatements: Dict<String, EnumStatement>,
+    nameToRoot: Dict<String, String>, foreignClasses: Set<String>)
 
 # What it has settled: each root's pool, and the leaves it has boxed.
 class [final] _Sizing(poolMemo: Dict<String, _Prims>, boxed: Set<String>)
@@ -303,25 +304,25 @@ class [final] _Sizing(poolMemo: Dict<String, _Prims>, boxed: Set<String>)
 # ── the pointer-word mirror (union_repr._pointer_word_kind at spec level) ──
 
 # The runtime dispatch kind IF the member is one tagged pointer word, else "".
-fun _pointerKind(boxing: _Boxing, spec: Spec|None): String
+fun _pointerKind(boxing: _Boxing, spec: TypeSpec|None): String
   fun enumKind(root: String): String
     ret contains(boxing.breakers, root) ? $"enum:{root}" : ""
 
   ret match(spec)
-    (tuple: STuple) if isEmpty(tuple.stEntries) => "unit"
+    (tuple: TupleSpec) if isEmpty(tuple.entries) => "unit"
     # A newtype wrapper: its one field's kind.
-    (tuple: STuple) if !sizeAtLeast(tuple.stEntries, 2) => match(head(tuple.stEntries))
-      (only: SEntry(seType = :Spec)) => _pointerKind(boxing, only.seType)
+    (tuple: TupleSpec) if !sizeAtLeast(tuple.entries, 2) => match(head(tuple.entries))
+      (only: TupleEntrySpec(type = :TypeSpec)) => _pointerKind(boxing, only.type)
       () => ""
-    (:SCallable) => "fun"
-    (:SBuiltin(sbName = *"bigint")) => "int"
-    (:SBuiltin(sbName = *"str")) => "str"
-    (builtin: SBuiltin) if _isScalar(builtin.sbName) => $"scalar:{builtin.sbName}"
-    (declaration: SClass) =>
-        contains(boxing.foreignClasses, declaration.scName) ? "foreign" : $"class:{declaration.scName}"
-    (enumeration: SEnum) => enumKind(enumeration.seRoot)
+    (:CallableSpec) => "fun"
+    (:BuiltinSpec(typeName = *"bigint")) => "int"
+    (:BuiltinSpec(typeName = *"str")) => "str"
+    (builtin: BuiltinSpec) if _isScalar(builtin.typeName) => $"scalar:{builtin.typeName}"
+    (declaration: ClassSpec) =>
+        contains(boxing.foreignClasses, declaration.name) ? "foreign" : $"class:{declaration.name}"
+    (enumeration: EnumSpec) => enumKind(enumeration.rootName)
     # Unresolved: conservatively not.
-    (reference: SNamed) => (get(boxing.nameToRoot, reference.snName) ?> (root: String) => enumKind(root)) ?? ""
+    (reference: NamedSpec) => (get(boxing.nameToRoot, reference.name) ?> (root: String) => enumKind(root)) ?? ""
     () => ""
 
 # Packable in a wide union.
@@ -334,12 +335,12 @@ fun _isScalar(name: String): Bool
       || name == "float32"
       || name == "float64"
 
-# Spec-level mirror of _union_collapses_to_pointer: every member a pointer
+# TypeSpec-level mirror of _union_collapses_to_pointer: every member a pointer
 # word, at least one non-unit, at most one unit and one foreign, the testable
 # kinds mutually distinct. A function's environment cannot share word 0 with
 # a class/enum/foreign member; a scalar packs only beside a String or
 # function member, and never with a foreign one.
-fun _collapsesToPointer(boxing: _Boxing, members: List<Spec>): Bool
+fun _collapsesToPointer(boxing: _Boxing, members: List<TypeSpec>): Bool
   let kinds = map(members, (member) => _pointerKind(boxing, member))
   let hasFunction = contains(kinds, "fun")
   let hasForeign = contains(kinds, "foreign")
@@ -357,35 +358,36 @@ fun _collapsesToPointer(boxing: _Boxing, members: List<Spec>): Bool
 
 # ── widths ─────────────────────────────────────────────────────────────────
 
-fun _specPrims(boxing: _Boxing, spec: Spec|None, stack: List<String>, sizing: _Sizing): (prims: _Prims, sizing: _Sizing)
-  fun summed(acc: (prims: _Prims, sizing: _Sizing), entry: SEntry): (prims: _Prims, sizing: _Sizing)
-    ret _specPrims(boxing, entry.seType, stack, acc.sizing)
+fun _specPrims(boxing: _Boxing, spec: TypeSpec|None, stack: List<String>,
+    sizing: _Sizing): (prims: _Prims, sizing: _Sizing)
+  fun summed(acc: (prims: _Prims, sizing: _Sizing), entry: TupleEntrySpec): (prims: _Prims, sizing: _Sizing)
+    ret _specPrims(boxing, entry.type, stack, acc.sizing)
         |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
 
-  fun widest(acc: (prims: _Prims, sizing: _Sizing), member: Spec): (prims: _Prims, sizing: _Sizing)
+  fun widest(acc: (prims: _Prims, sizing: _Sizing), member: TypeSpec): (prims: _Prims, sizing: _Sizing)
     ret _specPrims(boxing, member, stack, acc.sizing)
         |> (one) => (prims = _primsMax(acc.prims, one.prims), sizing = one.sizing)
 
   # A String or function member widens the one word to 16 bytes.
-  fun collapsed(members: List<Spec>): _Prims
+  fun collapsed(members: List<TypeSpec>): _Prims
     ret any(members, (member) => _pointerKind(boxing, member) |> (kind) => kind == "str" || kind == "fun") ? _string
         : _pointer
 
   ret match(spec)
-    (builtin: SBuiltin) => (prims = get(_builtinPrims, builtin.sbName) ?? _pointer, sizing = sizing)
-    (:SCallable) => (prims = _function, sizing = sizing)
-    (tuple: STuple) => fold(tuple.stEntries, (prims = _zero, sizing = sizing), summed)
-    (combination: SCombination) if _collapsesToPointer(boxing, combination.scTypes) =>
-        (prims = collapsed(combination.scTypes), sizing = sizing)
-    (combination: SCombination) => fold(combination.scTypes, (prims = _zero, sizing = sizing), widest)
+    (builtin: BuiltinSpec) => (prims = get(_builtinPrims, builtin.typeName) ?? _pointer, sizing = sizing)
+    (:CallableSpec) => (prims = _function, sizing = sizing)
+    (tuple: TupleSpec) => fold(tuple.entries, (prims = _zero, sizing = sizing), summed)
+    (combination: CombinationSpec) if _collapsesToPointer(boxing, combination.types) =>
+        (prims = collapsed(combination.types), sizing = sizing)
+    (combination: CombinationSpec) => fold(combination.types, (prims = _zero, sizing = sizing), widest)
         |> (pool) => (prims = _primsAdd(pool.prims, _tag), sizing = pool.sizing)
-    (enumeration: SEnum) => _enumValuePrims(boxing, enumeration.seRoot, stack, sizing)
+    (enumeration: EnumSpec) => _enumValuePrims(boxing, enumeration.rootName, stack, sizing)
     # A direct name-map hit only (no suffix fallback); a class or an
     # unresolved name is a pointer.
-    (reference: SNamed) => match(get(boxing.nameToRoot, reference.snName))
+    (reference: NamedSpec) => match(get(boxing.nameToRoot, reference.name))
       (root: String) => _enumValuePrims(boxing, root, stack, sizing)
       () => (prims = _pointer, sizing = sizing)
-    # SClass, placeholders, None.
+    # ClassSpec, placeholders, None.
     () => (prims = _pointer, sizing = sizing)
 
 fun _enumValuePrims(boxing: _Boxing, root: String, stack: List<String>,
@@ -394,29 +396,31 @@ fun _enumValuePrims(boxing: _Boxing, root: String, stack: List<String>,
   if contains(boxing.breakers, root) || contains(stack, root)
     ret (prims = _pointer, sizing = sizing)
   ret match(get(sizing.poolMemo, root), get(boxing.rootStatements, root))
-    (pool: _Prims, :PsEnum) => (prims = pool, sizing = sizing)
-    (:None, statement: PsEnum(eSpec = spec: SEnum)) => _rootPool(boxing, root, statement, spec, stack, sizing)
+    (pool: _Prims, :EnumStatement) => (prims = pool, sizing = sizing)
+    (:None, statement: EnumStatement(enumSpec = spec: EnumSpec)) => _rootPool(boxing, root, statement, spec, stack,
+        sizing)
     () => (prims = _pointer, sizing = sizing)
 
 # The widest merged variant + tag, each leaf over the threshold boxed.
-fun _rootPool(boxing: _Boxing, root: String, statement: PsEnum, spec: SEnum, stack: List<String>,
+fun _rootPool(boxing: _Boxing, root: String, statement: EnumStatement, spec: EnumSpec, stack: List<String>,
     sizing: _Sizing): (prims: _Prims, sizing: _Sizing)
   let boxable = !_hasInteriorFields(statement)
   let inner = append(stack, root)
 
-  fun field(acc: (prims: _Prims, sizing: _Sizing), variable: PStmt): (prims: _Prims, sizing: _Sizing)
+  fun field(acc: (prims: _Prims, sizing: _Sizing), variable: Statement): (prims: _Prims, sizing: _Sizing)
     ret match(variable)
-      (declared: PsLet) => _specPrims(boxing, declared.lType, inner, acc.sizing)
+      (declared: LetStatement) => _specPrims(boxing, declared.declaredType, inner, acc.sizing)
           |> (one) => (prims = _primsAdd(acc.prims, one.prims), sizing = one.sizing)
       () => acc
 
-  fun leaf(acc: (prims: _Prims, sizing: _Sizing), name: String, fields: List<PStmt>): (prims: _Prims, sizing: _Sizing)
+  fun leaf(acc: (prims: _Prims, sizing: _Sizing), name: String,
+      fields: List<Statement>): (prims: _Prims, sizing: _Sizing)
     let own = fold(fields, (prims = _zero, sizing = acc.sizing), field)
     ret _primsBytes(own.prims) > _maxValueStructBytes && boxable
         ? (prims = _primsMax(acc.prims, _pointer),
             sizing = with own.sizing(boxed = add(own.sizing.boxed, boxedLeafKey(root, name))))
         : (prims = _primsMax(acc.prims, own.prims), sizing = own.sizing)
 
-  let pool = zipFold(spec.seAllLeaves, collectLeafFieldSets(statement, List()), (prims = _zero, sizing = sizing), leaf)
+  let pool = zipFold(spec.allLeafNames, collectLeafFieldSets(statement, List()), (prims = _zero, sizing = sizing), leaf)
   let tagged = _primsAdd(pool.prims, _tag)
   ret (prims = tagged, sizing = with pool.sizing(poolMemo = put(pool.sizing.poolMemo, root, tagged)))

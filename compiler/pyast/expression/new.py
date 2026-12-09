@@ -91,8 +91,8 @@ class NewExpression(Expression):
         classstmt = checked_cast(s.ClassStatement, found[0].statement)
 
         params_bundle = self.parameter.generate(resolver).with_prefix("args")
-        params_var = cg_p.StackVar(xtype.generate(resolver), "params")
-        result_var = cg_p.StackVar(ctype.generate(resolver), "result")
+        params_var = cg_p.StackVariable(xtype.generate(resolver), "params")
+        result_var = cg_p.StackVariable(ctype.generate(resolver), "result")
         cname = ctype.name
 
         array_param = classstmt.array_field(resolver)
@@ -120,8 +120,8 @@ class NewExpression(Expression):
 
     def __generate_array(self, resolver: g.Resolver, classstmt: "s.ClassStatement",
                          array_param: "s.LetStatement", cname: str,
-                         params_var: cg_p.StackVar, params_value: cg_p.RParam,
-                         result_var: cg_p.StackVar) -> g.OperationBundle:
+                         params_var: cg_p.StackVariable, params_value: cg_p.RValue,
+                         result_var: cg_p.StackVariable) -> g.OperationBundle:
         """Construct an array class: allocate the trailing storage with
         `array_create(vtable, length)`, write the scalar fields, then tabulate the
         array by calling the init function `(Int32): Elem` for each index and
@@ -140,12 +140,12 @@ class NewExpression(Expression):
         # still stops at the length. The larger of the two, so a capacity
         # below the length cannot shrink the storage under the elements.
         cap_idx = next((i for i, p in enumerate(params) if "capacity" in p.attributes), None)
-        size_var = cg_p.StackVar(cg_t.Int(32), "fillsize")
+        size_var = cg_p.StackVariable(cg_t.Int(32), "fillsize")
         size = length if cap_idx is None else cg_p.RuntimeInvoke(
             "int32_max", cg_p.NewStruct((("a", length), ("b", cg_p.StructField(params_var, f"_{cap_idx}")))),
             cg_t.Int(32))
 
-        ops: list[cg_o.Op] = [
+        ops: list[cg_o.Operation] = [
             cg_o.Move(params_var, params_value),
             # Born PINNED, held to the end of the fill loop. The init call may
             # suspend, parking the half-built array in a heap state object
@@ -168,11 +168,11 @@ class NewExpression(Expression):
         # SSA-shaped — the counter is a head Phi over the entry value (0) and the
         # back-edge value (i+1); both labels live in this one bundle so codegen's
         # jump↔label pairing keeps them matched under the caller's prefixing.
-        unpin_var = cg_p.StackVar(cg_t.DataPointer(), "fillunpin")
+        unpin_var = cg_p.StackVariable(cg_t.DataPointer(), "fillunpin")
 
-        i_var = cg_p.StackVar(cg_t.Int(32), "filli")
-        i_next = cg_p.StackVar(cg_t.Int(32), "fillinext")
-        elem_var = cg_p.StackVar(elem_ctype, "fillelem")
+        i_var = cg_p.StackVariable(cg_t.Int(32), "filli")
+        i_next = cg_p.StackVariable(cg_t.Int(32), "fillinext")
+        elem_var = cg_p.StackVariable(elem_ctype, "fillelem")
         entry, head, body, back, end = "fillentry", "fillhead", "fillbody", "fillback", "fillend"
         less = cg_p.RuntimeInvoke("int32_test_lt", cg_p.NewStruct((("a", i_var), ("b", length))), cg_t.Int(8))
         incr = cg_p.RuntimeInvoke("int32_add", cg_p.NewStruct((("a", i_var), ("b", cg_p.Integer(1, 32)))), cg_t.Int(32))
@@ -241,16 +241,16 @@ class NewEnumExpression(Expression):
         all_stmts: list[s.Statement] = []
         hints: h.Hints = {}
         for fname, fexpr in self.field_args.items():
-            new_fexpr, stmts, fh = fexpr.compile(resolver, by_name.get(fname))
+            new_fexpr, statements, fh = fexpr.compile(resolver, by_name.get(fname))
             new_field_args[fname] = new_fexpr
-            all_stmts.extend(stmts)
+            all_stmts.extend(statements)
             hints = h.merge(hints, fh)
-        expr = dataclasses.replace(self, field_args=new_field_args)
+        expression = dataclasses.replace(self, field_args=new_field_args)
         # The constructed enum value owns its conversion to the receiver — an
         # enum member boxing into a union that contains it (`JsonParseError`
         # into `State | JsonParseError`).
         from pyast.expression.conversion import converted
-        return converted(expr, expected_type, resolver), all_stmts, hints
+        return converted(expression, expected_type, resolver), all_stmts, hints
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         errors: list[Error] = []

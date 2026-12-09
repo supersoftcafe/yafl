@@ -64,12 +64,12 @@ class TestApplication(TestCase):
     #         result = t.Int(32),
     #         stack_vars= t.Struct(fields = (("pointer", t.DataPointer()), ("result", t.Int(32)))),
     #         ops = (
-    #             o.Move(e.StackVar(t.DataPointer(), "pointer"), e.NewObject("obj_leaf")),
+    #             o.Move(e.StackVariable(t.DataPointer(), "pointer"), e.NewObject("obj_leaf")),
     #             o.Call(
-    #                 function = e.VirtualFunction("dosomething", e.StackVar(t.DataPointer(), "pointer")),
+    #                 function = e.VirtualFunction("dosomething", e.StackVariable(t.DataPointer(), "pointer")),
     #                 parameters = e.NewStruct(t.Struct( () ), () ),
-    #                 register = e.StackVar(t.Int(32), "result" )),
-    #             o.Return(e.StackVar(t.Int(32), "result")),
+    #                 register = e.StackVariable(t.Int(32), "result" )),
+    #             o.Return(e.StackVariable(t.Int(32), "result")),
     #         )
     #     )
     #     g.objects["obj_leaf"] = Object(
@@ -84,17 +84,17 @@ class TestApplication(TestCase):
 
 
 class TestFlattenRParam(TestCase):
-    """NewStruct.flatten and InitArray.flatten must return a flat list of RParam.
+    """NewStruct.flatten and InitArray.flatten must return a flat list of RValue.
 
     The old implementations used `[item.flatten() for item in ...]` which produced
-    nested sub-lists — e.g. `[NewStruct, [GlobalVar]]` instead of `[NewStruct, GlobalVar]`.
-    globalinit iterates op.all_params() (which calls flatten()) looking for GlobalVar
+    nested sub-lists — e.g. `[NewStruct, [GlobalVariable]]` instead of `[NewStruct, GlobalVariable]`.
+    globalinit iterates op.all_params() (which calls flatten()) looking for GlobalVariable
     instances via isinstance(); a sub-list never matches, so globals nested inside
     NewStruct or InitArray parameters were silently skipped.
     """
 
-    def _global_var(self) -> e.GlobalVar:
-        return e.GlobalVar(t.DataPointer(), "some_global")
+    def _global_var(self) -> e.GlobalVariable:
+        return e.GlobalVariable(t.DataPointer(), "some_global")
 
     def test_new_struct_flatten_is_flat(self):
         """NewStruct.flatten() must return a flat list with no nested sub-lists."""
@@ -103,13 +103,13 @@ class TestFlattenRParam(TestCase):
         result = ns.flatten()
         for item in result:
             self.assertIsInstance(
-                item, e.RParam,
-                f"flatten() returned a non-RParam element {type(item)}: {item!r}",
+                item, e.RValue,
+                f"flatten() returned a non-RValue element {type(item)}: {item!r}",
             )
         self.assertIn(
             gv,
             result,
-            "flatten() must include the nested GlobalVar directly, not as a sub-list",
+            "flatten() must include the nested GlobalVariable directly, not as a sub-list",
         )
 
     def test_init_array_flatten_is_flat(self):
@@ -119,13 +119,13 @@ class TestFlattenRParam(TestCase):
         result = ia.flatten()
         for item in result:
             self.assertIsInstance(
-                item, e.RParam,
-                f"flatten() returned a non-RParam element {type(item)}: {item!r}",
+                item, e.RValue,
+                f"flatten() returned a non-RValue element {type(item)}: {item!r}",
             )
         self.assertIn(
             gv,
             result,
-            "flatten() must include the nested GlobalVar directly, not as a sub-list",
+            "flatten() must include the nested GlobalVariable directly, not as a sub-list",
         )
 
 

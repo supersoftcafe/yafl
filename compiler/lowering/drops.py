@@ -50,7 +50,7 @@ def insert_drops(statements: list[s.Statement], base: g.ResolverRoot | None = No
     through this, that they resolve against. Returns (new_statements, changed)."""
     resolver = g.ResolverRoot(statements, base)
     inserter = _Inserter(resolver)
-    new_statements = [inserter.rewrite_toplevel(stmt) for stmt in statements]
+    new_statements = [inserter.rewrite_toplevel(statement) for statement in statements]
     return (new_statements, True) if inserter.changed else (statements, False)
 
 
@@ -129,14 +129,14 @@ class _Inserter:
 
     # ── rewriting ─────────────────────────────────────────────────────────
 
-    def rewrite_toplevel(self, stmt: s.Statement) -> s.Statement:
-        if isinstance(stmt, (s.ClassStatement, s.TraitInstanceStatement)):
-            return dataclasses.replace(stmt, statements=[
+    def rewrite_toplevel(self, statement: s.Statement) -> s.Statement:
+        if isinstance(statement, (s.ClassStatement, s.TraitInstanceStatement)):
+            return dataclasses.replace(statement, statements=[
                 self.__rewrite_fn(m) if isinstance(m, s.FunctionStatement) else m
-                for m in stmt.statements])
-        if isinstance(stmt, s.FunctionStatement):
-            return self.__rewrite_fn(stmt)
-        return stmt
+                for m in statement.statements])
+        if isinstance(statement, s.FunctionStatement):
+            return self.__rewrite_fn(statement)
+        return statement
 
     def __rewrite_fn(self, fn: s.FunctionStatement) -> s.FunctionStatement:
         if fn.body is None or "foreign" in fn.attributes:
@@ -157,7 +157,7 @@ class _Inserter:
             body = self.__balance(body, let)
         return dataclasses.replace(fn, body=body) if body is not fn.body else fn
 
-    def __rewrite_expr(self, expr: e.Expression,
+    def __rewrite_expr(self, expression: e.Expression,
                        fn_trait_params: tuple[t.TypeSpec, ...]) -> e.Expression:
         def visit(_, thing):
             if isinstance(thing, e.BlockExpression):
@@ -167,7 +167,7 @@ class _Inserter:
             if isinstance(thing, s.FunctionStatement):
                 return self.__rewrite_nested_fn(thing, fn_trait_params)
             return rw.UNCHANGED
-        return rw.resolved(expr.search_and_replace(None, visit), expr)
+        return rw.resolved(expression.search_and_replace(None, visit), expression)
 
     def __rewrite_nested_fn(self, fn: s.FunctionStatement,
                             fn_trait_params: tuple[t.TypeSpec, ...]) -> s.FunctionStatement:
@@ -184,8 +184,8 @@ class _Inserter:
         # (children are already rewritten: search_and_replace is bottom-up)
         lets = u.binding_lets(block.statements)
         referenced: set[str] = set()
-        for stmt in block.statements:
-            referenced |= u.referenced_names(stmt)
+        for statement in block.statements:
+            referenced |= u.referenced_names(statement)
         referenced |= u.referenced_names(block.value)
         drops = self.__unused_droppable(lets, referenced, fn_trait_params)
         if drops:
@@ -197,14 +197,14 @@ class _Inserter:
 
     def __rewrite_lambda(self, lam: e.LambdaExpression,
                          fn_trait_params: tuple[t.TypeSpec, ...]) -> e.LambdaExpression:
-        params = lam.parameters.flatten()
+        parameters = lam.parameters.flatten()
         referenced = u.referenced_names(lam.expression)
         expression = lam.expression
-        drops = self.__unused_droppable(params, referenced, fn_trait_params)
+        drops = self.__unused_droppable(parameters, referenced, fn_trait_params)
         if drops:
             self.changed = True
             expression = self.__with_drops(expression, drops)
-        for let in self.__partially_used_droppable(params, referenced, fn_trait_params):
+        for let in self.__partially_used_droppable(parameters, referenced, fn_trait_params):
             expression = self.__balance(expression, let)
         return (dataclasses.replace(lam, expression=expression)
                 if expression is not lam.expression else lam)
@@ -247,14 +247,14 @@ class _Inserter:
         original value is computed FIRST (a derived non-linear view of a
         dropped handle must be drained before the close), then the drops run,
         then the saved value is the result."""
-        lr = body.line_ref
-        stmts = list(body.statements) if isinstance(body, e.BlockExpression) else []
+        line_ref = body.line_ref
+        statements = list(body.statements) if isinstance(body, e.BlockExpression) else []
         value = body.value if isinstance(body, e.BlockExpression) else body
-        keep = f"$drop_keep@{lr.hash6()}"
-        stmts = (stmts
-                 + [s.LetStatement(lr, keep, None, {}, (), value, None)]
+        keep = f"$drop_keep@{line_ref.hash6()}"
+        statements = (statements
+                 + [s.LetStatement(line_ref, keep, None, {}, (), value, None)]
                  + [self.__drop_call(let) for let in drops])
-        return e.BlockExpression(lr, stmts, e.NamedExpression(lr, keep))
+        return e.BlockExpression(line_ref, statements, e.NamedExpression(line_ref, keep))
 
     # ── path-level balancing ──────────────────────────────────────────────
 
@@ -270,8 +270,8 @@ class _Inserter:
         def refs(node) -> bool:
             return node is not None and name in u.referenced_names(node)
 
-        def refs_any(stmts) -> bool:
-            return any(refs(st) for st in stmts)
+        def refs_any(statements) -> bool:
+            return any(refs(st) for st in statements)
 
         def dropped(expr: e.Expression) -> e.Expression:
             did[0] = True
@@ -325,12 +325,12 @@ class _Inserter:
         # Path accounting through a statement list. `tail_consumes` says the
         # caller's continuation consumes on fall-through. Every path must
         # total exactly one consumption.
-        def ensure_stmts(stmts: list[s.Statement], value: e.Expression | None,
+        def ensure_stmts(statements: list[s.Statement], value: e.Expression | None,
                          tail_consumes: bool) -> tuple[list[s.Statement], e.Expression | None]:
             out: list[s.Statement] = []
             consumed = False
-            for i, st in enumerate(stmts):
-                later = refs_any(stmts[i + 1:]) or refs(value) or tail_consumes
+            for i, st in enumerate(statements):
+                later = refs_any(statements[i + 1:]) or refs(value) or tail_consumes
                 if isinstance(st, s.ReturnStatement):
                     # This path exits the function here; the tail never runs.
                     need = 1 - int(consumed) - int(refs(st.value))
@@ -341,7 +341,7 @@ class _Inserter:
                         new_value = dropped(new_value)
                     out.append(dataclasses.replace(st, value=new_value)
                                if new_value is not st.value else st)
-                    out.extend(stmts[i + 1:])   # unreachable; keep as-is
+                    out.extend(statements[i + 1:])   # unreachable; keep as-is
                     return out, value
                 if isinstance(st, s.IfStatement):
                     out.append(ensure_if(st, consumed, later))
@@ -393,22 +393,22 @@ class _Inserter:
                 return st
             return dataclasses.replace(st, true_block=true_block, false_block=false_block)
 
-        stmts = list(body.statements) if isinstance(body, e.BlockExpression) else []
+        statements = list(body.statements) if isinstance(body, e.BlockExpression) else []
         value = body.value if isinstance(body, e.BlockExpression) else body
         # A block binding exists from its declaring statement on: a path that
         # leaves before it (an early `ret`) never held it, so the accounting
         # starts after it. A parameter has no declaring statement — it is
         # held from the top.
-        start = next((i + 1 for i, st in enumerate(stmts)
+        start = next((i + 1 for i, st in enumerate(statements)
                       if any(b.name == name for b in u.binding_lets([st]))), 0)
         try:
-            new_stmts, new_value = ensure_stmts(stmts[start:], value, tail_consumes=False)
+            new_stmts, new_value = ensure_stmts(statements[start:], value, tail_consumes=False)
         except _Bail:
             return body
         if not did[0]:
             return body
         self.changed = True
-        return e.BlockExpression(body.line_ref, stmts[:start] + new_stmts, new_value)
+        return e.BlockExpression(body.line_ref, statements[:start] + new_stmts, new_value)
 
 
 class _Bail(Exception):

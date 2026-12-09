@@ -37,10 +37,10 @@ fun soleOf(datas: Bag<Found>): Found|None
 #
 # A sole candidate is never narrowed away: it is the load's only reading, and
 # check reports a mismatch against it.
-fun resolveOverloads(r: Resolver, expected: Spec|None, candidates: List<Found>): Bag<Found>
+fun resolveOverloads(resolver: Resolver, expected: TypeSpec|None, candidates: List<Found>): Bag<Found>
   if sizeAtMost(candidates, 1)
     ret Bag(candidates)
-  ret _narrowedByShape(r, expected, candidates)
+  ret _narrowedByShape(resolver, expected, candidates)
 
 # Does the evidence a load has now reject the overload it chose earlier? The
 # choice may have been made while an argument had no type (#175): every other
@@ -48,18 +48,18 @@ fun resolveOverloads(r: Resolver, expected: Spec|None, candidates: List<Found>):
 # typed, a definite mismatch undoes it, so the load chooses again from the name
 # as `written`. Only a definite rejection does: a choice the shape merely no
 # longer singles out (a generic body after monomorphisation) stands.
-fun rejectedChoice(r: Resolver, expected: Spec|None, written: String, chosen: Found): Bool
-  fun decisive(shape: SCallable): Bool
-    let rivals = findData(r, written)
-    ret !containsNamedSpec(shape) && rivals.bComplete && sizeAtLeast(rivals.bItems, 2)
+fun rejectedChoice(resolver: Resolver, expected: TypeSpec|None, written: String, chosen: Found): Bool
+  fun decisive(shape: CallableSpec): Bool
+    let rivals = findData(resolver, written)
+    ret !containsNamedSpec(shape) && rivals.complete && sizeAtLeast(rivals.items, 2)
   ret match(expected)
-    (shape: SCallable) => decisive(shape) && isEmpty(_narrowedByShape(r, shape, listOf(chosen)))
+    (shape: CallableSpec) => decisive(shape) && isEmpty(_narrowedByShape(resolver, shape, listOf(chosen)))
     () => false
 
-fun _narrowedByShape(r: Resolver, expected: Spec|None, candidates: List<Found>): Bag<Found>
-  fun partitioned(shape: Spec|None): Bag<Found>
+fun _narrowedByShape(resolver: Resolver, expected: TypeSpec|None, candidates: List<Found>): Bag<Found>
+  fun partitioned(shape: TypeSpec|None): Bag<Found>
     fun judged(verdicts: (yes: Bag<Found>, maybe: Bag<Found>), candidate: Found): (yes: Bag<Found>, maybe: Bag<Found>)
-      ret match(assignableEq(r, shape, _candidateType(candidate, r)))
+      ret match(assignableEq(resolver, shape, _candidateType(candidate, resolver)))
         (verdict: Bool) => verdict ? (yes = add(verdicts.yes, candidate), maybe = verdicts.maybe) : verdicts
         () => (yes = verdicts.yes, maybe = add(verdicts.maybe, candidate))
 
@@ -70,8 +70,8 @@ fun _narrowedByShape(r: Resolver, expected: Spec|None, candidates: List<Found>):
   if !isEmpty(survivors)
     ret survivors
   ret match(expected)
-    (:SCallable(scResult = :Spec)) => match(expected)
-      (shape: SCallable) => partitioned(with shape(scResult = None))
+    (:CallableSpec(result = :TypeSpec)) => match(expected)
+      (shape: CallableSpec) => partitioned(with shape(result = None))
       () => survivors
     () => survivors
 
@@ -80,9 +80,9 @@ fun _narrowedByShape(r: Resolver, expected: Spec|None, candidates: List<Found>):
 # `(TVal, TVal): TVal`. Overload narrowing and parameter inference both read
 # candidates through this: one asks which candidate a call picks, the other
 # what that candidate then TAKES, and they must not disagree.
-fun candidateSignature(found: Found): Spec|None
-  ret match(stmtType(found.fStmt))
-    (declared: Spec) => _traitSubstituted(declared, found)
+fun candidateSignature(found: Found): TypeSpec|None
+  ret match(stmtType(found.statement))
+    (declared: TypeSpec) => _traitSubstituted(declared, found)
     () => None
 
 # The candidate's EFFECTIVE type: its signature, with the candidate's OWN
@@ -91,71 +91,71 @@ fun candidateSignature(found: Found): Spec|None
 # them may reject it; the unresolvable wildcard name makes every comparison
 # through such a slot undecided, even on the contravariant side. A placeholder
 # the candidate does NOT own stays put and keeps rejecting concrete instances.
-fun _candidateType(found: Found, r: Resolver): Spec|None
+fun _candidateType(found: Found, resolver: Resolver): TypeSpec|None
   fun wildcard(name: String): Binding
-    ret Binding(name, SNamed(found.fStmt.psLine, "$overload$wildcard", List()))
+    ret Binding(name, NamedSpec(found.statement.lineRef, "$overload$wildcard", List()))
 
-  fun own(declared: Spec): Spec
-    let gens = stmtGens(found.fStmt)
-    ret isEmpty(gens) ? declared : substitute(declared, map(gens, (gen) => wildcard(gen.genName)))
+  fun own(declared: TypeSpec): TypeSpec
+    let typeParameters = stmtGens(found.statement)
+    ret isEmpty(typeParameters) ? declared : substitute(declared, map(typeParameters, (gen) => wildcard(gen.name)))
 
   # A GENERIC ambient instance's placeholders are equally the candidate's own:
   # the instance is a family, and instantiating this member can bind them to
   # whatever the use site holds.
-  fun instanceOwn(declared: Spec): Spec
-    ret match(found.fInstanceParams)
+  fun instanceOwn(declared: TypeSpec): TypeSpec
+    ret match(found.instanceParameters)
       (names: List<String>) => isEmpty(names) ? declared : substitute(declared, map(names, wildcard))
       () => declared
 
   ret match(candidateSignature(found))
-    (declared: Spec) => instanceOwn(own(declared))
+    (declared: TypeSpec) => instanceOwn(own(declared))
     () => None
 
 # _solve_instance_scope: bind a generic ambient instance's own placeholders
 # from the use site, the latch a generic FUNCTION candidate gets, applied to
 # the instance. The SOLVED interface scope (Sized<List<T>> gives
 # Sized<List<Int>>), or None while the use site cannot bind every placeholder.
-fun solveInstanceScope(found: Found, own: List<String>, expected: Spec|None, r: Resolver): Spec|None
+fun solveInstanceScope(found: Found, own: List<String>, expected: TypeSpec|None, resolver: Resolver): TypeSpec|None
   # The use site's expected type RECEIVES the instance's member: a merge, the
   # instance's params its named holes, all of which must bind, and to concrete
   # types: ambience never serves a caller's own placeholder (USER RULING;
   # generic code states its own `where`).
-  fun solved(effective: Spec, wanted: Spec, scope: Spec): Spec|None
-    let merged = merge(wanted, effective, map(own, (name) => MBind(name, None)), false, false, r)
+  fun solved(effective: TypeSpec, wanted: TypeSpec, scope: TypeSpec): TypeSpec|None
+    let merged = merge(wanted, effective, map(own, (name) => MBind(name, None)), false, false, resolver)
     let bound = learnedBindings(merged.moBinds, List())
     ret isEmpty(merged.moErrs)
         && bindsAll(own, bound)
         && !any(bound, (binding) => !isEmpty(placeholderNames(binding.bSpec))) ? substitute(scope, bound) : None
 
-  ret match(expected, found.fTraitScope, stmtType(found.fStmt))
-    (wanted: Spec, scope: Spec, declared: Spec) => solved(_traitSubstituted(declared, found), wanted, scope)
+  ret match(expected, found.traitScope, stmtType(found.statement))
+    (wanted: TypeSpec, scope: TypeSpec, declared: TypeSpec) => solved(_traitSubstituted(declared, found), wanted, scope)
     () => None
 
 fun bindsAll(names: List<String>, bindings: List<Binding>): Bool
   ret all(names, (name) => any(bindings, (binding) => binding.bName == name))
 
-fun _traitSubstituted(declared: Spec, found: Found): Spec
+fun _traitSubstituted(declared: TypeSpec, found: Found): TypeSpec
   ret match(traitMapping(found))
     (mapping: List<Binding>) => substitute(declared, mapping)
     () => declared
 
 fun traitMapping(found: Found): List<Binding>|None
-  ret match(found.fTraitScope)
-    (scope: SClass) => ownerMapping(found.fOwner, scope)
+  ret match(found.traitScope)
+    (scope: ClassSpec) => ownerMapping(found.ownerClass, scope)
     () => None
 
-fun ownerMapping(owner: PStmt|None, scope: SClass): List<Binding>|None
+fun ownerMapping(owner: Statement|None, scope: ClassSpec): List<Binding>|None
   ret match(owner)
-    (cls: PsClass) => paramMapping(cls.cGens, scope.scParams)
+    (cls: ClassStatement) => paramMapping(cls.typeParameters, scope.typeParameters)
     () => None
 
-fun stmtGens(statement: PStmt): List<PGen>
+fun stmtGens(statement: Statement): List<GenericParameter>
   ret match(statement)
-    (function: PsFun) => function.fGens
-    (binding: PsLet) => binding.lGens
-    (cls: PsClass) => cls.cGens
-    (enumeration: PsEnum) => enumeration.eGens
-    (alias: PsTypealias) => alias.taGens
+    (function: FunctionStatement) => function.typeParameters
+    (binding: LetStatement) => binding.typeParameters
+    (cls: ClassStatement) => cls.typeParameters
+    (enumeration: EnumStatement) => enumeration.typeParameters
+    (alias: TypeAliasStatement) => alias.typeParameters
     () => List()
 
 
@@ -164,8 +164,9 @@ fun stmtGens(statement: PStmt): List<PGen>
 # Map the class's declared placeholders to the receiver's concrete type args
 # and rewrite them inside the field's declared type: `b: Box<Int>` reads
 # `b.value: Int`, not the bare T.
-fun substituteClassTypeParams(r: Resolver, receiver: SClass, declared: PsClass, fieldType: Spec|None): Spec|None
+fun substituteClassTypeParams(resolver: Resolver, receiver: ClassSpec, declared: ClassStatement,
+    fieldType: TypeSpec|None): TypeSpec|None
   ret match(fieldType)
-    (ty: Spec) => isEmpty(declared.cGens) || isEmpty(receiver.scParams) ? ty
-        : substitute(ty, paramMapping(declared.cGens, receiver.scParams))
+    (ty: TypeSpec) => isEmpty(declared.typeParameters) || isEmpty(receiver.typeParameters) ? ty
+        : substitute(ty, paramMapping(declared.typeParameters, receiver.typeParameters))
     () => None

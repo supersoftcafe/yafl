@@ -11,7 +11,7 @@ import codegen.typedecl as t
 from codegen.gen import Application
 from codegen.ir import Function, Object
 from codegen.ops import Jump, Label, Move, NewObject, Return
-from codegen.param import GlobalFunction, Integer, NewStruct, ObjectField, StackVar
+from codegen.param import GlobalFunction, Integer, NewStruct, ObjectField, StackVariable
 from lowering.cleanup import clean_functions
 from lowering.representation_dedup import merge_identical_representations
 
@@ -42,7 +42,7 @@ class TestDebris(unittest.TestCase):
 
     def test_locals_left_unused_by_the_cleanups_are_dropped(self):
         """copy_propagate removes `y = x`; y is then declared for nothing."""
-        x, y = StackVar(PTR, "x"), StackVar(PTR, "y")
+        x, y = StackVariable(PTR, "x"), StackVariable(PTR, "y")
         f = fn("f", NewObject("A", x), Move(y, x), Return(y), locals_=(("x", PTR), ("y", PTR)))
         out = clean_functions(app([obj("A")], [f]))
         self.assertEqual((("x", PTR),), out.functions["f"].stack_vars.fields)
@@ -51,7 +51,7 @@ class TestDebris(unittest.TestCase):
     def test_debris_no_longer_keeps_instances_apart(self):
         """A copy and a jump to the next label: the emitter would remove both,
         so after this stage the two instances are the same function."""
-        x, y = StackVar(PTR, "x"), StackVar(PTR, "y")
+        x, y = StackVariable(PTR, "x"), StackVariable(PTR, "y")
         f = fn("f", NewObject("A", x), Return(x))
         g = fn("g", NewObject("A", x), Jump("l"), Label("l"), Move(y, x), Return(y),
                locals_=(("x", PTR), ("y", PTR)))
@@ -65,7 +65,7 @@ class TestEveryLevel(unittest.TestCase):
 
     def test_profile_is_cleaned_too(self):
         """Emission no longer cleans, so this stage must run under --profile."""
-        x, y = StackVar(PTR, "x"), StackVar(PTR, "y")
+        x, y = StackVariable(PTR, "x"), StackVariable(PTR, "y")
         a = app([obj("A")], [fn("f", NewObject("A", x), Move(y, x), Return(y),
                                 locals_=(("x", PTR), ("y", PTR)))])
         a.profile = True
@@ -84,14 +84,14 @@ class TestCseHeapInvalidation(unittest.TestCase):
     """
 
     def _slot(self):
-        state = StackVar(PTR, "$state")
+        state = StackVariable(PTR, "$state")
         return ObjectField(PTR, state, "S", "array", Integer(3, 32))
 
     def test_no_reuse_across_intervening_heap_write(self):
         slot = self._slot()
-        x   = StackVar(PTR, "x")
-        y   = StackVar(PTR, "y")
-        src = StackVar(PTR, "src")
+        x   = StackVariable(PTR, "x")
+        y   = StackVariable(PTR, "y")
+        src = StackVariable(PTR, "src")
         fn = Function(
             name="t",
             params=t.Struct((("$state", PTR),)),
@@ -102,7 +102,7 @@ class TestCseHeapInvalidation(unittest.TestCase):
         # y's read of the slot must survive (not collapsed into x), because the
         # slot was rewritten between the two reads.
         y_reads = [op for op in out.ops
-                   if isinstance(op, Move) and isinstance(op.target, StackVar)
+                   if isinstance(op, Move) and isinstance(op.target, StackVariable)
                    and op.target.name == "y"]
         self.assertTrue(y_reads, "y = slot was wrongly eliminated across a heap write")
         self.assertEqual(y_reads[0].source, slot)
@@ -113,8 +113,8 @@ class TestCseHeapInvalidation(unittest.TestCase):
         # Sanity: a genuine duplicate heap read (no write between) is still
         # coalesced, so the fix is precise rather than disabling CSE.
         slot = self._slot()
-        x = StackVar(PTR, "x")
-        y = StackVar(PTR, "y")
+        x = StackVariable(PTR, "x")
+        y = StackVariable(PTR, "y")
         fn = Function(
             name="t",
             params=t.Struct((("$state", PTR),)),

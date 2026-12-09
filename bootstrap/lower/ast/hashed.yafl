@@ -30,68 +30,68 @@ import Bootstrap::Types::CheckTypes
 
 # The statements in program order, the errors as a set, and whether anything
 # changed.
-class [final] _Lowering(statements: List<PStmt>, errors: Set<PErr>, changed: Bool)
+class [final] _Lowering(statements: List<Statement>, errors: Set<Diagnostic>, changed: Bool)
 
-fun lowerHashed(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<PErr>, changed: Bool)
+fun lowerHashed(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>, changed: Bool)
   # ANY enum type: every boxed enum carries the slot by default, and the three
   # internals are representation-aware at codegen, so a value-repr enum simply
   # never caches (peek is constant 0) and never identity-matches (ref_eq is
   # constant false). The parameter may name the root or any variant.
-  fun isHashedType(spec: Spec|None): Bool
-    ret spec is SEnum
+  fun isHashedType(spec: TypeSpec|None): Bool
+    ret spec is EnumSpec
 
-  fun declaredType(parameter: PStmt|None): Spec|None
+  fun declaredType(parameter: Statement|None): TypeSpec|None
     ret match(parameter)
-      (binding: PsLet) => binding.lType
+      (binding: LetStatement) => binding.declaredType
       () => None
 
-  fun nameOf(parameter: PStmt|None): String
+  fun nameOf(parameter: Statement|None): String
     ret match(parameter)
-      (binding: PsLet) => binding.lName
+      (binding: LetStatement) => binding.name
       () => ""
 
-  fun returns(spec: Spec|None, builtin: String): Bool
+  fun returns(spec: TypeSpec|None, builtin: String): Bool
     ret match(spec)
-      (returned: SBuiltin) => returned.sbName == builtin
+      (returned: BuiltinSpec) => returned.typeName == builtin
       () => false
 
   # Two parameters of one enum.
-  fun oneEnum(parameters: List<PStmt>): Bool
+  fun oneEnum(parameters: List<Statement>): Bool
     ret match(declaredType(head(parameters)), parameters |> dropOne |> head |> declaredType)
-      (left: SEnum, right: SEnum) => exactly(parameters, 2) && left.seRoot == right.seRoot
+      (left: EnumSpec, right: EnumSpec) => exactly(parameters, 2) && left.rootName == right.rootName
       () => false
 
   # The function kept as it was, with an error.
-  fun rejected(acc: _Lowering, function: PsFun, message: String): _Lowering
+  fun rejected(acc: _Lowering, function: FunctionStatement, message: String): _Lowering
     ret with acc(statements = append(acc.statements, function),
-        errors = add(acc.errors, PErr(function.psLine, message)))
+        errors = add(acc.errors, Diagnostic(function.lineRef, message)))
 
   # The wrapper precedes the raw body it delegates to.
-  fun split(acc: _Lowering, halves: (wrap: PStmt, raw: PStmt)): _Lowering
+  fun split(acc: _Lowering, halves: (wrap: Statement, raw: Statement)): _Lowering
     ret with acc(statements = append(append(acc.statements, halves.wrap), halves.raw), changed = true)
 
-  fun refeq(acc: _Lowering, function: PsFun): _Lowering
-    let parameters = flattenParams(function.fParams)
+  fun refeq(acc: _Lowering, function: FunctionStatement): _Lowering
+    let parameters = flattenParams(function.parameters)
     if !oneEnum(parameters)
       ret rejected(acc, function,
           "a [refeq] function must take two parameters of one enum type — the shortcut is an identity compare, meaningful when the representation is boxed")
-    if !returns(function.fRet, "bool")
+    if !returns(function.returnType, "bool")
       ret rejected(acc, function, "a [refeq] function must return Bool")
     ret split(acc, _splitRefeq(function, nameOf(head(parameters)), parameters |> dropOne |> head |> nameOf))
 
-  fun hashed(acc: _Lowering, function: PsFun): _Lowering
-    let parameters = flattenParams(function.fParams)
+  fun hashed(acc: _Lowering, function: FunctionStatement): _Lowering
+    let parameters = flattenParams(function.parameters)
     if !exactly(parameters, 1) || !(parameters |> head |> declaredType |> isHashedType)
       ret rejected(acc, function,
           "a [hashed] function must take exactly one parameter of an enum type — the cache lives in that value when it is boxed")
-    if !returns(function.fRet, "int32")
+    if !returns(function.returnType, "int32")
       ret rejected(acc, function, "a [hashed] function must return Int32 — the cache slot is one machine word")
     ret split(acc, _split(function, nameOf(head(parameters))))
 
-  fun lowered(acc: _Lowering, statement: PStmt): _Lowering
+  fun lowered(acc: _Lowering, statement: Statement): _Lowering
     ret match(statement)
-      (function: PsFun) if hasAttr(function.fAttrs, "refeq") => refeq(acc, function)
-      (function: PsFun) if hasAttr(function.fAttrs, "hashed") => hashed(acc, function)
+      (function: FunctionStatement) if hasAttr(function.attributes, "refeq") => refeq(acc, function)
+      (function: FunctionStatement) if hasAttr(function.attributes, "hashed") => hashed(acc, function)
       () => with acc(statements = append(acc.statements, statement))
 
   let done = fold(statements, _Lowering(List(), Set(), false), lowered)
@@ -99,27 +99,28 @@ fun lowerHashed(statements: List<PStmt>): (statements: List<PStmt>, errors: Set<
 
 # [hashed]: the wrap keeps the original name and consults the cache; the
 # original body moves to f$hraw.
-fun _split(function: PsFun, parameter: String): (wrap: PStmt, raw: PStmt)
-  let line = function.psLine
-  let attributes = filter(function.fAttrs, (attribute) => attribute.attrName != "hashed")
+fun _split(function: FunctionStatement, parameter: String): (wrap: Statement, raw: Statement)
+  let line = function.lineRef
+  let attributes = filter(function.attributes, (attribute) => attribute.name != "hashed")
   # Path-based, collision-free: the original's namespace path and line hash,
   # with a suffix nothing else generates.
-  let raw = with function(fName = hashName($"{simpleName(function.fName)}$hraw", line), fAttrs = attributes,
-      fNameAt = inventedAt(line))
-  let hashType = SBuiltin(line, "int32")
-  let value = PeName(line, parameter, List())
-  let cache = PeName(line, "$hcache", List())
-  let peek = PeBuiltinOp(line, hashType, PeStr(line, "yafl_hash_peek"),
-      PeTuple(line, listOf(madeEntry("", false, value))))
-  let rawCall = PeCall(line, PeName(line, $"{bareOfUnique(function.fName)}$hraw", List()),
-      PeTuple(line, listOf(madeEntry("", false, value))), None)
-  let store = PeBuiltinOp(line, hashType, PeStr(line, "yafl_hash_store"),
-      PeTuple(line, listOf(madeEntry("", false, value), madeEntry("", false, rawCall))))
-  let isEmptySlot = PeBuiltinOp(line, SBuiltin(line, "bool"), PeStr(line, "int32_test_eq"),
-      PeTuple(line, listOf(madeEntry("", false, cache), madeEntry("", false, PeInt(line, 0, 32)))))
-  let cached = PsLet(line, hashName("$hcache", line), List(), List(), hashType, peek, "", List(), inventedAt(line))
-  let body = PeBlock(line, listOf<PStmt>(cached), PeTernary(line, isEmptySlot, store, cache), "")
-  ret (wrap = with function(fAttrs = attributes, fBody = body, fNameAt = inventedAt(line)), raw = raw)
+  let raw = with function(name = hashName($"{simpleName(function.name)}$hraw", line), attributes = attributes,
+      nameAt = inventedAt(line))
+  let hashType = BuiltinSpec(line, "int32")
+  let value = NamedExpression(line, parameter, List())
+  let cache = NamedExpression(line, "$hcache", List())
+  let peek = BuiltinOpExpression(line, hashType, StringExpression(line, "yafl_hash_peek"),
+      TupleExpression(line, listOf(madeEntry("", false, value))))
+  let rawCall = CallExpression(line, NamedExpression(line, $"{bareOfUnique(function.name)}$hraw", List()),
+      TupleExpression(line, listOf(madeEntry("", false, value))), None)
+  let store = BuiltinOpExpression(line, hashType, StringExpression(line, "yafl_hash_store"),
+      TupleExpression(line, listOf(madeEntry("", false, value), madeEntry("", false, rawCall))))
+  let isEmptySlot = BuiltinOpExpression(line, BuiltinSpec(line, "bool"), StringExpression(line, "int32_test_eq"),
+      TupleExpression(line, listOf(madeEntry("", false, cache), madeEntry("", false, IntegerExpression(line, 0, 32)))))
+  let cached = LetStatement(line, hashName("$hcache", line), List(), List(), hashType, peek, "", List(),
+      inventedAt(line))
+  let body = BlockExpression(line, listOf<Statement>(cached), TernaryExpression(line, isEmptySlot, store, cache), "")
+  ret (wrap = with function(attributes = attributes, body = body, nameAt = inventedAt(line)), raw = raw)
 
 # [refeq], the user's opt-in ruling: the same object means equal WITHOUT
 # running the compare — sound because [hashed] values are boxed and
@@ -127,15 +128,16 @@ fun _split(function: PsFun, parameter: String): (wrap: PStmt, raw: PStmt)
 # whole NaN answer: a non-reflexive equality does not opt in. Self-calls in
 # the moved body still name the wrap, so a recursive deep compare
 # short-circuits at SHARED SUBSTRUCTURE.
-fun _splitRefeq(function: PsFun, leftName: String, rightName: String): (wrap: PStmt, raw: PStmt)
-  let line = function.psLine
-  let attributes = filter(function.fAttrs, (attribute) => attribute.attrName != "refeq")
-  let raw = with function(fName = hashName($"{simpleName(function.fName)}$reraw", line), fAttrs = attributes,
-      fNameAt = inventedAt(line))
-  let arguments = PeTuple(line,
-      listOf(madeEntry("", false, PeName(line, leftName, List())),
-          madeEntry("", false, PeName(line, rightName, List()))))
-  let same = PeBuiltinOp(line, SBuiltin(line, "bool"), PeStr(line, "yafl_ref_eq"), arguments)
-  let rawCall = PeCall(line, PeName(line, $"{bareOfUnique(function.fName)}$reraw", List()), arguments, None)
-  let body = PeBlock(line, List(), PeTernary(line, same, PeBool(line, true), rawCall), "")
-  ret (wrap = with function(fAttrs = attributes, fBody = body, fNameAt = inventedAt(line)), raw = raw)
+fun _splitRefeq(function: FunctionStatement, leftName: String, rightName: String): (wrap: Statement, raw: Statement)
+  let line = function.lineRef
+  let attributes = filter(function.attributes, (attribute) => attribute.name != "refeq")
+  let raw = with function(name = hashName($"{simpleName(function.name)}$reraw", line), attributes = attributes,
+      nameAt = inventedAt(line))
+  let arguments = TupleExpression(line,
+      listOf(madeEntry("", false, NamedExpression(line, leftName, List())),
+          madeEntry("", false, NamedExpression(line, rightName, List()))))
+  let same = BuiltinOpExpression(line, BuiltinSpec(line, "bool"), StringExpression(line, "yafl_ref_eq"), arguments)
+  let rawCall = CallExpression(line, NamedExpression(line, $"{bareOfUnique(function.name)}$reraw", List()), arguments,
+      None)
+  let body = BlockExpression(line, List(), TernaryExpression(line, same, BoolExpression(line, true), rawCall), "")
+  ret (wrap = with function(attributes = attributes, body = body, nameAt = inventedAt(line)), raw = raw)

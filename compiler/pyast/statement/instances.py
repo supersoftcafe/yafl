@@ -83,18 +83,18 @@ class TraitInstanceStatement(NamedStatement):
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list[Error]:
         scoped = self.__scope(resolver)
-        errs = self.pattern.check(scoped)
-        errs += [e for tp in self.trait_params for e in tp.check(scoped)]
+        errors = self.pattern.check(scoped)
+        errors += [e for tp in self.trait_params for e in tp.check(scoped)]
         # The pattern must be an interface once resolved.
         if isinstance(self.pattern, t.ClassSpec):
             found = resolver.find_type(self.pattern.name)
             if len(found) == 1 and getattr(found[0].statement, 'is_interface', None) is False:
-                errs.append(Error(self.line_ref,
+                errors.append(Error(self.line_ref,
                                   "an instance implements an interface, not a class"))
         for m in self.statements:
-            errs += self.__member_with_wheres(m).check(scoped, None)
-        errs += self.unknown_attribute_errors("an instance")
-        return errs
+            errors += self.__member_with_wheres(m).check(scoped, None)
+        errors += self.unknown_attribute_errors("an instance")
+        return errors
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> Statement:
         scoped = self.__scope(resolver)

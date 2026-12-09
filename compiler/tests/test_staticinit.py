@@ -10,24 +10,24 @@ import unittest
 import codegen.typedecl as t
 from codegen.gen import Application
 from codegen.ir import Function, Global
-from codegen.ops import Jump, JumpIf, Label, Move, Op, Phi, Return
-from codegen.param import GlobalVar, NewStruct, StackVar
+from codegen.ops import Jump, JumpIf, Label, Move, Operation, Phi, Return
+from codegen.param import GlobalVariable, NewStruct, StackVariable
 from lowering.staticinit import inline_single_use_globals
 
 PTR = t.DataPointer()
 THIS = t.Struct((("this", PTR),))
-X = StackVar(PTR, "x")
-STATIC = GlobalVar(PTR, "$si$0")
+X = StackVariable(PTR, "x")
+STATIC = GlobalVariable(PTR, "$si$0")
 
 
-def fn(name: str, *ops: Op) -> Function:
+def fn(name: str, *ops: Operation) -> Function:
     return Function(name=name, params=THIS, result=PTR,
                     stack_vars=t.Struct((("x", PTR),)), ops=tuple(ops))
 
 
 def app_reading_the_static_from(reader: Function) -> Application:
     """`$si$0` copied by the lazy init of `target`, and read by `reader`."""
-    copy = fn("init_target", Move(GlobalVar(PTR, "target"), STATIC), Return(GlobalVar(PTR, "target")))
+    copy = fn("init_target", Move(GlobalVariable(PTR, "target"), STATIC), Return(GlobalVariable(PTR, "target")))
     return Application(
         functions={copy.name: copy, reader.name: reader},
         globals={

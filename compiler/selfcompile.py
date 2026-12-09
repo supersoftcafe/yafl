@@ -65,20 +65,20 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--expect", type=Path,
                     help="C the output must equal byte for byte")
     ap.add_argument("--heap", default="6G", help="YAFL_HEAP_SIZE (default 6G)")
-    args = ap.parse_args(argv)
+    arguments = ap.parse_args(argv)
 
-    if not args.binary.is_file():
-        print(f"self-compile: no binary at {args.binary} — build it first "
+    if not arguments.binary.is_file():
+        print(f"self-compile: no binary at {arguments.binary} — build it first "
               f"(python build_bootstrap.py)", file=sys.stderr)
         return 2
-    expected = args.expect.read_text() if args.expect else None
+    expected = arguments.expect.read_text() if arguments.expect else None
 
-    print(f"self-compile: {args.binary} -O{args.level}, heap {args.heap}, "
-          f"{args.runs} run(s)")
+    print(f"self-compile: {arguments.binary} -O{arguments.level}, heap {arguments.heap}, "
+          f"{arguments.runs} run(s)")
 
     def run_once(label: str, out: Path) -> str:
         t = time.time()
-        r = compile_port(args.binary, args.level, args.lib_path, out, args.heap)
+        r = compile_port(arguments.binary, arguments.level, arguments.lib_path, out, arguments.heap)
         el = time.time() - t
         if r.returncode != 0:
             print(f"self-compile: port exited {r.returncode} after {el:.0f}s\n"
@@ -100,30 +100,30 @@ def main(argv: list[str]) -> int:
 
     with tempfile.TemporaryDirectory() as td:
         first = run_once("run 1", Path(td) / "run1.c")
-        for i in range(2, args.runs + 1):
+        for i in range(2, arguments.runs + 1):
             if run_once(f"run {i}", Path(td) / f"run{i}.c") != first:
                 print(f"self-compile: RUN {i} DISAGREES WITH RUN 1 — the compiler "
                       f"is nondeterministic on its own sources", file=sys.stderr)
                 return 1
-        if args.runs > 1:
-            print(f"  identical output on all {args.runs} runs")
+        if arguments.runs > 1:
+            print(f"  identical output on all {arguments.runs} runs")
 
     if expected is not None:
         if first != expected:
             line = next((i for i, (a, b) in enumerate(zip(first.splitlines(),
                                                           expected.splitlines()), 1)
                          if a != b), None)
-            print(f"self-compile: the port's C DIFFERS from {args.expect} "
+            print(f"self-compile: the port's C DIFFERS from {arguments.expect} "
                   f"({len(first):,} vs {len(expected):,} bytes; first difference at "
                   f"line {line})", file=sys.stderr)
-            if reference_of(args.expect).get("reference") == "port":
+            if reference_of(arguments.expect).get("reference") == "port":
                 print("self-compile: that C came from the CACHED port, not from "
                       "Python. If this change fixes the port's own code generation, "
                       "only a Python build can confirm it: run the full path "
                       "(full_protocol.py --full).", file=sys.stderr)
             return 1
-        print(f"  byte-identical to {args.expect}")
-        record_verified(args.expect)
+        print(f"  byte-identical to {arguments.expect}")
+        record_verified(arguments.expect)
     return 0
 
 

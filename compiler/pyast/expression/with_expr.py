@@ -90,18 +90,18 @@ class WithExpression(Expression):
     # ── compile: expand once the types allow it ──────────────────────────────
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list, h.Hints]:
-        subject, stmts, sh = self.subject.compile(resolver, None)
+        subject, statements, sh = self.subject.compile(resolver, None)
         repl, stmts2, rh = self.replacements.compile(resolver, None)
         hints = h.merge(sh, rh)
         node = dataclasses.replace(self, subject=subject,
                                    replacements=repl if isinstance(repl, TupleExpression) else self.replacements)
         if node.__shape_error() is not None:
-            return node, stmts + stmts2, hints
+            return node, statements + stmts2, hints
         expanded = node.__expand(resolver)
         if expanded is None:
-            return node, stmts + stmts2, hints      # types not resolved yet: wait
+            return node, statements + stmts2, hints      # types not resolved yet: wait
         from pyast.expression.conversion import converted
-        return converted(expanded, expected_type, resolver), stmts + stmts2, hints
+        return converted(expanded, expected_type, resolver), statements + stmts2, hints
 
     def __expand(self, resolver: g.Resolver) -> "Expression | None":
         import pyast.statement as s
@@ -114,48 +114,48 @@ class WithExpression(Expression):
             if en.name not in by_bare:
                 return None                  # unknown field: check reports it
         stype = self.subject.get_type(resolver)
-        lr = self.line_ref
-        tag = lr.hash6()
+        line_ref = self.line_ref
+        tag = line_ref.hash6()
 
         def ref(name: str) -> Expression:
-            return e.NamedExpression(lr, name)
+            return e.NamedExpression(line_ref, name)
 
-        subject_let = s.LetStatement(lr, f"$ws@{tag}", None, {}, (), self.subject, None)
+        subject_let = s.LetStatement(line_ref, f"$ws@{tag}", None, {}, (), self.subject, None)
         repl_lets: list = []
         repl_ref: dict[str, Expression] = {}
         for i, en in enumerate(self.replacements.expressions):
             # Typed as the FIELD, so the SAME guard compares like with like.
-            field_type = e.DotExpression(lr, self.subject, by_bare[en.name][0]).get_type(resolver)
-            repl_lets.append(s.LetStatement(lr, f"$w{i}@{tag}", None, {}, (),
+            field_type = e.DotExpression(line_ref, self.subject, by_bare[en.name][0]).get_type(resolver)
+            repl_lets.append(s.LetStatement(line_ref, f"$w{i}@{tag}", None, {}, (),
                                             en.value, field_type))
             repl_ref[en.name] = ref(f"$w{i}")
 
         # SAME guard: every replacement bit-identical to the current field.
         cond: Expression | None = None
         for en in self.replacements.expressions:
-            one = BuiltinOpExpression(lr, t.BuiltinSpec(lr, "bool"),
-                StringExpression(lr, "yafl_same"),
-                TupleExpression(lr, [
+            one = BuiltinOpExpression(line_ref, t.BuiltinSpec(line_ref, "bool"),
+                StringExpression(line_ref, "yafl_same"),
+                TupleExpression(line_ref, [
                     TupleEntryExpression.invented(None, repl_ref[en.name]),
                     TupleEntryExpression.invented(None, e.DotExpression(en.line_ref, ref("$ws"), en.name))]))
-            cond = one if cond is None else e.TernaryExpression(lr, cond, one, BoolExpression(lr, False))
+            cond = one if cond is None else e.TernaryExpression(line_ref, cond, one, BoolExpression(line_ref, False))
 
         # The copy: constructor call(s) mixing carried fields with replacements.
         def construct(ctor_name: str, ctor_fields, carrier: Callable[[str], Expression]) -> Expression:
-            args = []
+            arguments = []
             for let in ctor_fields:
                 bare = _bare(let.name)
-                args.append(TupleEntryExpression.invented(None,
+                arguments.append(TupleEntryExpression.invented(None,
                     repl_ref[bare] if bare in repl_ref else carrier(bare)))
-            return e.CallExpression(lr, e.NamedExpression(lr, ctor_name),
-                                    TupleExpression(lr, args))
+            return e.CallExpression(line_ref, e.NamedExpression(line_ref, ctor_name),
+                                    TupleExpression(line_ref, arguments))
 
         if isinstance(stype, t.ClassSpec):
             found = resolver.find_type(stype.name)
             cls = found[0].statement
             copy: Expression = construct(
                 cls.name, cls.parameters.flatten(),
-                lambda bare: e.DotExpression(lr, ref("$ws"), bare))
+                lambda bare: e.DotExpression(line_ref, ref("$ws"), bare))
         else:
             root = resolver.find_type(stype.root_name)[0].statement
             leaves = _leaves(root, [])
@@ -170,17 +170,17 @@ class WithExpression(Expression):
                 # The subject IS the one leaf: its fields are its members, so
                 # no dispatch — they read through the binder-free subject.
                 copy = construct(sole_name, sole_fields,
-                                 lambda bare: e.DotExpression(lr, ref("$ws"), bare))
+                                 lambda bare: e.DotExpression(line_ref, ref("$ws"), bare))
             else:
-                arms = [_arm(lr, f"$wx{i}@{tag}", leaf_name,
+                arms = [_arm(line_ref, f"$wx{i}@{tag}", leaf_name,
                              construct(leaf_name, leaf_fields,
-                                       lambda bare, b=f"$wx{i}": e.DotExpression(lr, ref(b), bare)))
+                                       lambda bare, b=f"$wx{i}": e.DotExpression(line_ref, ref(b), bare)))
                         for i, leaf_name, leaf_fields in possible]
                 from pyast.match import MatchExpression
-                copy = MatchExpression(lr, ref("$ws"), arms=arms)
+                copy = MatchExpression(line_ref, ref("$ws"), arms=arms)
 
-        body = e.TernaryExpression(lr, cond, ref("$ws"), copy)
-        return e.BlockExpression(lr, [subject_let] + repl_lets, body, tag=None)
+        body = e.TernaryExpression(line_ref, cond, ref("$ws"), copy)
+        return e.BlockExpression(line_ref, [subject_let] + repl_lets, body, tag=None)
 
     # ── check: only reached when expansion could not happen ──────────────────
 
@@ -235,6 +235,6 @@ def _leaves(st, inherited: list) -> list:
     return out
 
 
-def _arm(lr, binder: str, leaf_name: str, body):
+def _arm(line_ref, binder: str, leaf_name: str, body):
     from pyast.match import MatchArm, MatchPattern
-    return MatchArm(lr, MatchPattern(lr, binder, t.NamedSpec(lr, leaf_name)), body)
+    return MatchArm(line_ref, MatchPattern(line_ref, binder, t.NamedSpec(line_ref, leaf_name)), body)

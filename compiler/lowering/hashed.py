@@ -103,8 +103,8 @@ def lower_hashed(statements: list[s.Statement]) -> tuple[list[s.Statement], list
 
 
 def __split(fn: s.FunctionStatement, param: s.LetStatement) -> list[s.Statement]:
-    lr = fn.line_ref
-    tag = lr.hash6()
+    line_ref = fn.line_ref
+    tag = line_ref.hash6()
     attrs = {k: v for k, v in fn.attributes.items() if k != "hashed"}
     # Path-based, collision-free: the original unique name is `path::bare@tag`;
     # the sibling reuses both parts with a suffix nothing else generates.
@@ -113,27 +113,27 @@ def __split(fn: s.FunctionStatement, param: s.LetStatement) -> list[s.Statement]
 
     raw = dataclasses.replace(fn, name=raw_name, attributes=attrs)
 
-    def int32(): return t.BuiltinSpec(lr, "int32")
+    def int32(): return t.BuiltinSpec(line_ref, "int32")
     def op(name: str, *args: e.Expression) -> e.Expression:
-        return e.BuiltinOpExpression(lr, int32(), e.StringExpression(lr, name),
-            e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, a) for a in args]))
+        return e.BuiltinOpExpression(line_ref, int32(), e.StringExpression(line_ref, name),
+            e.TupleExpression(line_ref, [e.TupleEntryExpression.invented(None, a) for a in args]))
     def ref(name: str) -> e.Expression:
-        return e.NamedExpression(lr, name)
+        return e.NamedExpression(line_ref, name)
 
     cache_name = f"$hcache@{tag}"
     peek = op("yafl_hash_peek", ref(param.name))
-    raw_call = e.CallExpression(lr, ref(f"{bare.rpartition('::')[2]}$hraw"),
-        e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, ref(param.name))]))
+    raw_call = e.CallExpression(line_ref, ref(f"{bare.rpartition('::')[2]}$hraw"),
+        e.TupleExpression(line_ref, [e.TupleEntryExpression.invented(None, ref(param.name))]))
     store = op("yafl_hash_store", ref(param.name), raw_call)
-    is_empty = e.BuiltinOpExpression(lr, t.BuiltinSpec(lr, "bool"),
-        e.StringExpression(lr, "int32_test_eq"),
-        e.TupleExpression(lr, [
+    is_empty = e.BuiltinOpExpression(line_ref, t.BuiltinSpec(line_ref, "bool"),
+        e.StringExpression(line_ref, "int32_test_eq"),
+        e.TupleExpression(line_ref, [
             e.TupleEntryExpression.invented(None, ref("$hcache")),
-            e.TupleEntryExpression.invented(None, e.IntegerExpression(lr, 0, 32))]))
+            e.TupleEntryExpression.invented(None, e.IntegerExpression(line_ref, 0, 32))]))
 
-    body = e.BlockExpression(lr,
-        [s.LetStatement(lr, cache_name, None, {}, (), peek, int32())],
-        e.TernaryExpression(lr, is_empty, store, ref("$hcache")),
+    body = e.BlockExpression(line_ref,
+        [s.LetStatement(line_ref, cache_name, None, {}, (), peek, int32())],
+        e.TernaryExpression(line_ref, is_empty, store, ref("$hcache")),
         tag=None)
     wrap = dataclasses.replace(fn, attributes=attrs, body=body)
     return [wrap, raw]
@@ -154,24 +154,24 @@ def __split_refeq(fn: s.FunctionStatement, lp: s.LetStatement,
     Self-calls in the moved body still name `f`, so a recursive deep compare
     short-circuits at SHARED SUBSTRUCTURE — with canonical-snapped graphs
     that is depth 1, which is what makes a precise key affordable."""
-    lr = fn.line_ref
-    tag = lr.hash6()
+    line_ref = fn.line_ref
+    tag = line_ref.hash6()
     attrs = {k: v for k, v in fn.attributes.items() if k != "refeq"}
     bare, _at, _hash = fn.name.rpartition("@")
     raw_name = f"{bare}$reraw@{tag}"
     raw = dataclasses.replace(fn, name=raw_name, attributes=attrs)
 
     def ref(name: str) -> e.Expression:
-        return e.NamedExpression(lr, name)
-    args = e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, ref(lp.name)),
+        return e.NamedExpression(line_ref, name)
+    arguments = e.TupleExpression(line_ref, [e.TupleEntryExpression.invented(None, ref(lp.name)),
                                   e.TupleEntryExpression.invented(None, ref(rp.name))])
-    same = e.BuiltinOpExpression(lr, t.BuiltinSpec(lr, "bool"),
-                                 e.StringExpression(lr, "yafl_ref_eq"), args)
-    raw_call = e.CallExpression(lr, ref(f"{bare.rpartition('::')[2]}$reraw"),
-        e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, ref(lp.name)),
+    same = e.BuiltinOpExpression(line_ref, t.BuiltinSpec(line_ref, "bool"),
+                                 e.StringExpression(line_ref, "yafl_ref_eq"), arguments)
+    raw_call = e.CallExpression(line_ref, ref(f"{bare.rpartition('::')[2]}$reraw"),
+        e.TupleExpression(line_ref, [e.TupleEntryExpression.invented(None, ref(lp.name)),
                                e.TupleEntryExpression.invented(None, ref(rp.name))]))
-    body = e.BlockExpression(lr, [],
-        e.TernaryExpression(lr, same, e.BoolExpression(lr, True), raw_call),
+    body = e.BlockExpression(line_ref, [],
+        e.TernaryExpression(line_ref, same, e.BoolExpression(line_ref, True), raw_call),
         tag=None)
     wrap = dataclasses.replace(fn, attributes=attrs, body=body)
     return [wrap, raw]

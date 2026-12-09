@@ -22,7 +22,7 @@ before sync_inference — so enforcement lands in the IR inliner or needs an
 early asyncness estimate.
 
 **Sync call sites (2026-09-19).** A call whose function value is proven sync
-is now a plain call: `FuncPointer.sync` is inferred by an optimistic flow
+is now a plain call: `FunctionPointer.sync` is inferred by an optimistic flow
 over functions and function-typed locations (lowering/sync_inference.py) and
 `async_lower` splits blocks, and emits IfTask, only at may-suspend calls.
 Before this, every call paid the async protocol whether or not its callee

@@ -1,4 +1,4 @@
-# bootstrap/nodes/statement/classdef.yafl — PsClass: every question the
+# bootstrap/nodes/statement/classdef.yafl — ClassStatement: every question the
 # compiler asks of this node kind, in one place (Python's pyast/statement/classdef.py).
 namespace Bootstrap::Nodes::Statement::ClassDef
 
@@ -26,36 +26,36 @@ import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Generate
 
-fun checkClass(cls: PsClass, r: Resolver): Set<PErr>
-  ret match(cls.cAllParents)
-    (:List<Spec>) => _classChecks(cls, r)
-    () => oneErr(cls.psLine, "Missed compile step")
+fun checkClass(cls: ClassStatement, resolver: Resolver): Set<Diagnostic>
+  ret match(cls.allParents)
+    (:List<TypeSpec>) => _classChecks(cls, resolver)
+    () => oneErr(cls.lineRef, "Missed compile step")
 
-fun _classChecks(cls: PsClass, r: Resolver): Set<PErr>
-  let inherited = findClassesOrError(cls.cImplements, r)
-  let scope = genScope(cls.cGens, cls.cWheres, r)
+fun _classChecks(cls: ClassStatement, resolver: Resolver): Set<Diagnostic>
+  let inherited = findClassesOrError(cls.implements, resolver)
+  let scope = genScope(cls.typeParameters, cls.traitParameters, resolver)
 
-  fun pureParents(errs: Set<PErr>): Set<PErr>
+  fun pureParents(errors: Set<Diagnostic>): Set<Diagnostic>
     fun pure(found: FoundClass): Bool
       ret match(found.fcClass)
-        (parent: PsClass) => parent.cIsInterface
+        (parent: ClassStatement) => parent.isInterface
         () => true
 
-    ret all(inherited, pure) ? errs : union(errs, oneErr(cls.psLine, "Must only inherit from pure interfaces"))
+    ret all(inherited, pure) ? errors : union(errors, oneErr(cls.lineRef, "Must only inherit from pure interfaces"))
 
-  fun finalParents(errs: Set<PErr>): Set<PErr>
-    ret fold(inherited, errs, (acc, found) => match(found.fcClass)
-      (parent: PsClass) if hasAttr(parent.cAttrs, "final") => add(acc,
-          PErr(cls.psLine, $"Cannot inherit from final class '{parent.cName}'"))
+  fun finalParents(errors: Set<Diagnostic>): Set<Diagnostic>
+    ret fold(inherited, errors, (acc, found) => match(found.fcClass)
+      (parent: ClassStatement) if hasAttr(parent.attributes, "final") => add(acc,
+          Diagnostic(cls.lineRef, $"Cannot inherit from final class '{parent.name}'"))
       () => acc)
 
   # `[linear] T` is allowed on an INTERFACE (Drop<[linear] T> may be
   # instantiated with a linear type) but not on a concrete class: flow analysis
   # cannot trace a linear value stored in a generic class field.
-  fun linearGenerics(errs: Set<PErr>): Set<PErr>
-    ret fold(cls.cGens, errs,
-        (acc, gen) => !cls.cIsInterface && hasAttr(gen.genAttrs, "linear")
-            ? add(acc, PErr(cls.psLine, "[linear] type parameters are only supported on functions"))
+  fun linearGenerics(errors: Set<Diagnostic>): Set<Diagnostic>
+    ret fold(cls.typeParameters, errors,
+        (acc, gen) => !cls.isInterface && hasAttr(gen.attributes, "linear")
+            ? add(acc, Diagnostic(cls.lineRef, "[linear] type parameters are only supported on functions"))
             : acc)
 
   fun known(name: String): Bool
@@ -70,190 +70,192 @@ fun _classChecks(cls: PsClass, r: Resolver): Set<PErr>
 
   # Member fns CHECK under the same transient owner-wheres copy they compiled
   # under (withOwnerWheres).
-  ret _inheritanceErrors(cls.cImplements, r)
-      |> (errs) => pureParents(errs)
-      |> (errs) => finalParents(errs)
-      |> (errs) => union(errs, _fragileWarnings(cls, inherited, r))
-      |> (errs) => union(errs, checkStmtKind(cls.cParams, scope, None))
-      |> (errs) => branchChecks(withOwnerWheres(cls.cMembers, cls.cWheres),
-          genScope(cls.cGens, cls.cWheres, RClassBody(r, cls)), None, errs)
-      |> (errs) => union(errs, _arrayFieldErrors(cls))
-      |> (errs) => union(errs, _capacityFieldErrors(cls))
-      |> (errs) => union(errs, _foreignClassErrors(cls))
-      |> (errs) => union(errs, _linearClassErrors(cls))
-      |> (errs) => linearGenerics(errs)
-      |> (errs) => union(errs, _slotOverrideErrors(cls))
-      |> (errs) => union(errs, attrErrs(cls.cAttrs, known, cls.psLine, cls.cIsInterface ? "an interface" : "a class"))
-      |> (errs) => union(errs, parameterAttrErrs(cls.cParams))
+  ret _inheritanceErrors(cls.implements, resolver)
+      |> (errors) => pureParents(errors)
+      |> (errors) => finalParents(errors)
+      |> (errors) => union(errors, _fragileWarnings(cls, inherited, resolver))
+      |> (errors) => union(errors, checkStmtKind(cls.parameters, scope, None))
+      |> (errors) => branchChecks(withOwnerWheres(cls.statements, cls.traitParameters),
+          genScope(cls.typeParameters, cls.traitParameters, RClassBody(resolver, cls)), None, errors)
+      |> (errors) => union(errors, _arrayFieldErrors(cls))
+      |> (errors) => union(errors, _capacityFieldErrors(cls))
+      |> (errors) => union(errors, _foreignClassErrors(cls))
+      |> (errors) => union(errors, _linearClassErrors(cls))
+      |> (errors) => linearGenerics(errors)
+      |> (errors) => union(errors, _slotOverrideErrors(cls))
+      |> (errors) => union(errors,
+          attrErrs(cls.attributes, known, cls.lineRef, cls.isInterface ? "an interface" : "a class"))
+      |> (errors) => union(errors, parameterAttrErrs(cls.parameters))
 
 # find_classes_or_error's ERROR half, reconstructed with the same messages.
-fun _inheritanceErrors(parents: List<Spec>, r: Resolver): Set<PErr>
-  fun named(name: String, lr: PLine): Set<PErr>
-    let found = findType(r, name)
-    if isEmpty(found.bItems)
-      ret oneErr(lr, $"Could not find class named \"{name}\"")
-    if sizeAtLeast(found.bItems, 2)
-      ret oneErr(lr, $"Found too many classes named \"{name}\"")
+fun _inheritanceErrors(parents: List<TypeSpec>, resolver: Resolver): Set<Diagnostic>
+  fun named(name: String, lineRef: LineRef): Set<Diagnostic>
+    let found = findType(resolver, name)
+    if isEmpty(found.items)
+      ret oneErr(lineRef, $"Could not find class named \"{name}\"")
+    if sizeAtLeast(found.items, 2)
+      ret oneErr(lineRef, $"Found too many classes named \"{name}\"")
     ret match(soleItem(found))
-      (:Found(fStmt = :PsClass)) => noErrs()
-      (:Found) => oneErr(lr, $"Found non-class named \"{name}\"")
+      (:Found(statement = :ClassStatement)) => noErrs()
+      (:Found) => oneErr(lineRef, $"Found non-class named \"{name}\"")
       () => noErrs()
 
-  fun one(parent: Spec): Set<PErr>
+  fun one(parent: TypeSpec): Set<Diagnostic>
     ret match(parent)
-      (spec: SNamed) => named(spec.snName, spec.spLine)
-      (spec: SClass) => named(spec.scName, spec.spLine)
-      () => oneErr(parent.spLine, "Class cannot inherit from this type \"<class 't'>\"")
+      (spec: NamedSpec) => named(spec.name, spec.lineRef)
+      (spec: ClassSpec) => named(spec.name, spec.lineRef)
+      () => oneErr(parent.lineRef, "Class cannot inherit from this type \"<class 't'>\"")
 
-  ret fold(parents, noErrs(), (errs, parent) => union(errs, one(parent)))
+  ret fold(parents, noErrs(), (errors, parent) => union(errors, one(parent)))
 
 # A [foreign] class is an opaque handle the runtime hands out: no argument, no
 # subclasses, no constructor parameters, and nothing but [foreign] methods.
-fun _foreignClassErrors(cls: PsClass): Set<PErr>
-  fun foreign(member: PStmt): Bool
+fun _foreignClassErrors(cls: ClassStatement): Set<Diagnostic>
+  fun foreign(member: Statement): Bool
     ret match(member)
-      (function: PsFun) => hasAttr(function.fAttrs, "foreign")
+      (function: FunctionStatement) => hasAttr(function.attributes, "foreign")
       () => false
 
-  if !hasAttr(cls.cAttrs, "foreign")
+  if !hasAttr(cls.attributes, "foreign")
     ret noErrs()
-  if attrValueOf(cls.cAttrs, "foreign") is PExpr
-    ret oneErr(cls.psLine, "[foreign] on a class takes no argument — instances are returned by foreign functions")
-  if !hasAttr(cls.cAttrs, "final")
-    ret oneErr(cls.psLine, "[foreign] classes must also be [final]")
-  if !isEmpty(flattenParams(cls.cParams))
-    ret oneErr(cls.psLine,
+  if attrValueOf(cls.attributes, "foreign") is Expression
+    ret oneErr(cls.lineRef, "[foreign] on a class takes no argument — instances are returned by foreign functions")
+  if !hasAttr(cls.attributes, "final")
+    ret oneErr(cls.lineRef, "[foreign] classes must also be [final]")
+  if !isEmpty(flattenParams(cls.parameters))
+    ret oneErr(cls.lineRef,
         "[foreign] classes must have no parameters — instances are returned by foreign functions, not constructed directly")
-  ret all(cls.cMembers, foreign) ? noErrs() : oneErr(cls.psLine, "[foreign] classes may only contain [foreign] methods")
+  ret all(cls.statements, foreign) ? noErrs()
+      : oneErr(cls.lineRef, "[foreign] classes may only contain [foreign] methods")
 
 # Flow analysis follows a linear value through locals, not through an object
 # graph that may be subclassed: a [linear] class is [final], and takes no
 # argument.
-fun _linearClassErrors(cls: PsClass): Set<PErr>
-  if !hasAttr(cls.cAttrs, "linear")
+fun _linearClassErrors(cls: ClassStatement): Set<Diagnostic>
+  if !hasAttr(cls.attributes, "linear")
     ret noErrs()
-  if attrValueOf(cls.cAttrs, "linear") is PExpr
-    ret oneErr(cls.psLine, "[linear] takes no arguments")
-  ret hasAttr(cls.cAttrs, "final") ? noErrs() : oneErr(cls.psLine, "[linear] classes must also be [final]")
+  if attrValueOf(cls.attributes, "linear") is Expression
+    ret oneErr(cls.lineRef, "[linear] takes no arguments")
+  ret hasAttr(cls.attributes, "final") ? noErrs() : oneErr(cls.lineRef, "[linear] classes must also be [final]")
 
 # invert_and_merge_slots: a member name provided by more than one slot is
 # overridden ambiguously. (Python also reports a slot with "no implementation",
 # but its inversion only ever builds non-empty sets, so that rule cannot fire.)
-fun _slotOverrideErrors(cls: PsClass): Set<PErr>
+fun _slotOverrideErrors(cls: ClassStatement): Set<Diagnostic>
   # The owner map with the slot recorded as provider of each of its names, or
   # None the moment a name already has a DIFFERENT provider. A slot listing a
-  # name twice is still one provider (slotProvides has set semantics).
+  # name twice is still one provider (provides has set semantics).
   fun claimed(owners: Dict<String, String>|None, slot: Slot): Dict<String, String>|None
     fun claim(acc: Dict<String, String>|None, name: String): Dict<String, String>|None
       ret match(acc)
         (map: Dict<String, String>) => match(get(map, name))
-          (provider: String) => provider == slot.slotName ? map : None
-          () => put(map, name, slot.slotName)
+          (provider: String) => provider == slot.name ? map : None
+          () => put(map, name, slot.name)
         () => None
 
-    ret fold(slot.slotProvides, owners, claim)
+    ret fold(slot.provides, owners, claim)
 
   let empty: Dict<String, String>|None = Dict<String, String>()
-  ret match(cls.cAllSlots)
+  ret match(cls.allSlots)
     (slots: List<Slot>) =>
-        fold(slots, empty, claimed) is None ? oneErr(cls.psLine, "One or more slots have multiple overrides") : noErrs()
+        fold(slots, empty, claimed) is None ? oneErr(cls.lineRef, "One or more slots have multiple overrides")
+        : noErrs()
     () => noErrs()
 
 # The trailing array field: at most one, the class [final], and its length
 # field an Int32 sibling.
-fun _arrayFieldErrors(cls: PsClass): Set<PErr>
+fun _arrayFieldErrors(cls: ClassStatement): Set<Diagnostic>
   let fields = classFields(cls)
   let arrays = arrayFieldsOf(fields, List())
 
-  fun lengthField(errs: Set<PErr>, field: PStmt): Set<PErr>
+  fun lengthField(errors: Set<Diagnostic>, field: Statement): Set<Diagnostic>
     ret match(field)
-      (array: PsLet) => union(errs, _lengthFieldErrors(array, fields))
-      () => errs
+      (array: LetStatement) => union(errors, _lengthFieldErrors(array, fields))
+      () => errors
 
   if isEmpty(arrays)
     ret noErrs()
-  let counted = sizeAtLeast(arrays, 2) ? oneErr(cls.psLine, "a class may have at most one array field") : noErrs()
-  ret (hasAttr(cls.cAttrs, "final") ? counted
-      : union(counted, oneErr(cls.psLine, "a class with an array field must be [final]")))
-      |> (errs) => fold(arrays, errs, lengthField)
+  let counted = sizeAtLeast(arrays, 2) ? oneErr(cls.lineRef, "a class may have at most one array field") : noErrs()
+  ret (hasAttr(cls.attributes, "final") ? counted
+      : union(counted, oneErr(cls.lineRef, "a class with an array field must be [final]")))
+      |> (errors) => fold(arrays, errors, lengthField)
 
-fun _lengthFieldErrors(array: PsLet, fields: List<PStmt>): Set<PErr>
-  let name = _arrayLengthName(array.lType)
+fun _lengthFieldErrors(array: LetStatement, fields: List<Statement>): Set<Diagnostic>
+  let name = _arrayLengthName(array.declaredType)
   ret match(fieldNamed(fields, name))
-    (length: PsLet) =>
-        _isInt32Field(length) ? noErrs() : oneErr(array.psLine, $"array length field '{name}' must be of type Int32")
-    () => oneErr(array.psLine, $"array length field '{name}' is not a field of this class")
+    (length: LetStatement) =>
+        _isInt32Field(length) ? noErrs() : oneErr(array.lineRef, $"array length field '{name}' must be of type Int32")
+    () => oneErr(array.lineRef, $"array length field '{name}' is not a field of this class")
 
 # A [capacity] field sizes the array's storage past its length: one per class,
 # an Int32, in an array class, and not the length field itself.
-fun _capacityFieldErrors(cls: PsClass): Set<PErr>
+fun _capacityFieldErrors(cls: ClassStatement): Set<Diagnostic>
   let fields = classFields(cls)
   let arrays = arrayFieldsOf(fields, List())
-  let capacities = fold(fields, List<PsLet>(), (found, field) => match(field)
-    (binding: PsLet) if isCapacityField(binding) => append(found, binding)
+  let capacities = fold(fields, List<LetStatement>(), (found, field) => match(field)
+    (binding: LetStatement) if isCapacityField(binding) => append(found, binding)
     () => found)
 
-  fun sizesLength(capacity: PsLet, array: PStmt): Bool
+  fun sizesLength(capacity: LetStatement, array: Statement): Bool
     ret match(array)
-      (binding: PsLet) => nameMatches(capacity.lName, _arrayLengthName(binding.lType))
+      (binding: LetStatement) => nameMatches(capacity.name, _arrayLengthName(binding.declaredType))
       () => false
 
-  fun first(capacity: PsLet): Set<PErr>
-    let shape = isEmpty(arrays) ? oneErr(capacity.psLine, "a [capacity] field needs an array field to size")
-        : any(arrays, (array) => sizesLength(capacity, array)) ? oneErr(capacity.psLine,
+  fun first(capacity: LetStatement): Set<Diagnostic>
+    let shape = isEmpty(arrays) ? oneErr(capacity.lineRef, "a [capacity] field needs an array field to size")
+        : any(arrays, (array) => sizesLength(capacity, array)) ? oneErr(capacity.lineRef,
             "the array's length field cannot be its [capacity] field")
         : noErrs()
     ret _isInt32Field(capacity) ? shape
-        : union(shape, oneErr(capacity.psLine, "a [capacity] field must be of type Int32"))
+        : union(shape, oneErr(capacity.lineRef, "a [capacity] field must be of type Int32"))
 
   ret match(head(capacities))
-    (capacity: PsLet) => fold(dropOne(capacities), first(capacity),
-        (errs, extra) => union(errs, oneErr(extra.psLine, "a class may have at most one [capacity] field")))
+    (capacity: LetStatement) => fold(dropOne(capacities), first(capacity),
+        (errors, extra) => union(errors, oneErr(extra.lineRef, "a class may have at most one [capacity] field")))
     () => noErrs()
 
-fun _arrayLengthName(fieldType: Spec|None): String
+fun _arrayLengthName(fieldType: TypeSpec|None): String
   ret match(fieldType)
-    (array: SArrayField) => array.safLenField
+    (array: ArrayFieldSpec) => array.lengthField
     () => ""
 
-fun _isInt32Field(binding: PsLet): Bool
-  ret match(binding.lType)
-    (builtin: SBuiltin) => builtin.sbName == "int32"
+fun _isInt32Field(binding: LetStatement): Bool
+  ret match(binding.declaredType)
+    (builtin: BuiltinSpec) => builtin.typeName == "int32"
     () => false
 
 # Fragile-base warning: one method overriding several similar methods of a
 # SINGLE immediate parent.
-fun _fragileWarnings(cls: PsClass, inherited: List<FoundClass>, r: Resolver): Set<PErr>
-  fun against(errs: Set<PErr>, slot: Slot, parent: PsClass): Set<PErr>
+fun _fragileWarnings(cls: ClassStatement, inherited: List<FoundClass>, resolver: Resolver): Set<Diagnostic>
+  fun against(errors: Set<Diagnostic>, slot: Slot, parent: ClassStatement): Set<Diagnostic>
     # The deduped capture count, taken on the SAME walk that dedups.
     fun captured(acc: (seen: List<String>, count: Int), other: Slot): (seen: List<String>, count: Int)
-      ret matchMemberName(slot.slotName, other.slotName)
-          && triTrue(assignableEq(r, other.slotType, slot.slotType))
-          && !contains(acc.seen, other.slotName) ? (seen = prepend(other.slotName, acc.seen), count = acc.count + 1)
-              : acc
+      ret matchMemberName(slot.name, other.name)
+          && triTrue(assignableEq(resolver, other.type, slot.type))
+          && !contains(acc.seen, other.name) ? (seen = prepend(other.name, acc.seen), count = acc.count + 1) : acc
 
     let walked = fold(createSlotsFromMembers(parent), (seen = List<String>(), count = 0), captured)
     if walked.count <= 1
-      ret errs
-    ret add(errs,
-        PErr(cls.psLine,
-            $"`{bareOfUnique(slot.slotName)}` overrides {walked.count} similar methods of `{bareOfUnique(parent.cName)}` "
+      ret errors
+    ret add(errors,
+        Diagnostic(cls.lineRef,
+            $"`{bareOfUnique(slot.name)}` overrides {walked.count} similar methods of `{bareOfUnique(parent.name)}` "
                 + "at once — a broad override silently captures them; give it a narrower signature or override each explicitly",
             true, "fragile-base"))
 
-  fun slotErrors(errs: Set<PErr>, slot: Slot): Set<PErr>
-    ret fold(inherited, errs, (acc, found) => match(found.fcClass)
-      (parent: PsClass) => against(acc, slot, parent)
+  fun slotErrors(errors: Set<Diagnostic>, slot: Slot): Set<Diagnostic>
+    ret fold(inherited, errors, (acc, found) => match(found.fcClass)
+      (parent: ClassStatement) => against(acc, slot, parent)
       () => acc)
 
   ret fold(createSlotsFromMembers(cls), noErrs(), slotErrors)
 
-fun classArrayField(cs: PsClass): None|PStmt
+fun classArrayField(cs: ClassStatement): None|Statement
   ret head(arrayFieldsOf(classFields(cs), List()))
 
-fun fieldNameMatching(fs: List<PStmt>, target: String): None|String
+fun fieldNameMatching(fs: List<Statement>, target: String): None|String
   ret match(firstWhere(fs, (x) => nameMatches(stmtName(x), target)))
-    (x: PStmt) => stmtName(x)
+    (x: Statement) => stmtName(x)
     () => None
 
 
@@ -262,53 +264,53 @@ fun fieldNameMatching(fs: List<PStmt>, target: String): None|String
 # SHA1 struct-signature registry (that machinery is out of scope for this
 # task — lazy_thunks.py's thunk GENERATORS aren't ported either, so this path
 # can't fully execute end-to-end yet regardless). Scalar shapes (the common
-# case: Int/Float/DataPointer/FuncPointer) mangle identically to Python.
+# case: Int/Float/DataPointer/FunctionPointer) mangle identically to Python.
 
 # ── ClassStatement.global_codegen (+ classtools.create_thunk) ───────────────
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-class [final] ClassCodegenOut(ccObject: CgObject, ccFunctions: List<CgFunction>)
+class [final] ClassCodegenOut(ccObject: Object, ccFunctions: List<Function>)
 
-fun classGlobalCodegen(c: PsClass, outer: Resolver): ClassCodegenOut
+fun classGlobalCodegen(c: ClassStatement, outer: Resolver): ClassCodegenOut
   # The class's own scope (parameters, members, parents and `this`), with no
   # trait data.
-  let r = genScope(c.cGens, c.cWheres, RClassBody(outer, c))
+  let r = genScope(c.typeParameters, c.traitParameters, RClassBody(outer, c))
 
-  fun method(functions: List<CgFunction>, st: PStmt): List<CgFunction>
+  fun method(functions: List<Function>, st: Statement): List<Function>
     ret match(st)
-      (f: PsFun) => append(functions, funGlobalCodegen(f, r))
-      (o: PStmt) => functions
+      (f: FunctionStatement) => append(functions, funGlobalCodegen(f, r))
+      (o: Statement) => functions
 
   # The unique ids of the transitive parent closure, sorted.
   fun parents(): List<String>
-    ret match(c.cAllParents)
-      (ps: List<Spec>) => map(ps, uid) |> (ids) => filter(ids, (id) => length(id) > 0) |> (ids) => sort(ids)
+    ret match(c.allParents)
+      (ps: List<TypeSpec>) => map(ps, uid) |> (ids) => filter(ids, (id) => length(id) > 0) |> (ids) => sort(ids)
       () => List()
 
   # (virtual name, global name) per provided name per slot.
-  fun slotEntries(): List<CgFuncSlot>
-    ret match(c.cAllSlots)
-      (slots: List<Slot>) => fold(slots, List<CgFuncSlot>(),
-          (acc, slot) => concat(acc, map(sort(slot.slotProvides), (name) => CgFuncSlot(name, slot.slotName))))
+  fun slotEntries(): List<FunctionSlot>
+    ret match(c.allSlots)
+      (slots: List<Slot>) => fold(slots, List<FunctionSlot>(),
+          (acc, slot) => concat(acc, map(sort(slot.provides), (name) => FunctionSlot(name, slot.name))))
       () => List()
 
-  let extends = c.cIsInterface ? List<String>() : parents()
-  let slots = c.cIsInterface ? List<CgFuncSlot>() : slotEntries()
-  let slotNames = map(slots, (s: CgFuncSlot) => s.slotGlobalName)
+  let extends = c.isInterface ? List<String>() : parents()
+  let slots = c.isInterface ? List<FunctionSlot>() : slotEntries()
+  let slotNames = map(slots, (s: FunctionSlot) => s.globalName)
 
   # A fun-typed FIELD occupying a vtable slot needs a dispatch thunk.
-  fun thunk(functions: List<CgFunction>, st: PStmt): List<CgFunction>
+  fun thunk(functions: List<Function>, st: Statement): List<Function>
     ret match(st)
-      (l: PsLet) if contains(slotNames, l.lName) => append(functions, _createThunk(c.cName, l, r))
-      (o: PStmt) => functions
+      (l: LetStatement) if contains(slotNames, l.name) => append(functions, _createThunk(c.name, l, r))
+      (o: Statement) => functions
 
-  let methods = fold(c.cMembers, List<CgFunction>(), method)
-  let thunks = fold(flattenParams(c.cParams), List<CgFunction>(), thunk)
+  let methods = fold(c.statements, List<Function>(), method)
+  let thunks = fold(flattenParams(c.parameters), List<Function>(), thunk)
   let layout = _classObjectFields(c, r)
   # The name of the class's [capacity] field.
-  let capacity = match(firstWhere(flattenParams(c.cParams), isCapacityField))
-    (p: PStmt) => stmtName(p)
+  let capacity = match(firstWhere(flattenParams(c.parameters), isCapacityField))
+    (p: Statement) => stmtName(p)
     () => None
   # [mutable]: fields written after construction, so the collector must not
   # relocate it — a write could land in a copy that is then abandoned.
@@ -316,70 +318,70 @@ fun classGlobalCodegen(c: PsClass, outer: Resolver): ClassCodegenOut
   # reads follow forwarding instead.
   # [shareable]: no one can tell two constructions apart, late writes included,
   # so a literal one may be a single static.
-  let object2 = CgObject(c.cName, extends, slots, layout.cofStruct, layout.cofLengthField, c.cName,
-      hasAttr(c.cAttrs, "foreign"), hasAttr(c.cAttrs, "mutable"), 0, hasAttr(c.cAttrs, "pinnable"), capacity,
-      hasAttr(c.cAttrs, "shareable"))
+  let object2 = Object(c.name, extends, slots, layout.cofStruct, layout.cofLengthField, c.name,
+      hasAttr(c.attributes, "foreign"), hasAttr(c.attributes, "mutable"), 0, hasAttr(c.attributes, "pinnable"),
+      capacity, hasAttr(c.attributes, "shareable"))
   ret ClassCodegenOut(object2, concat(methods, thunks))
 
 # Load the field off `this`, call it with the packed parameters, return the
 # result.
-fun _createThunk(className: String, field: PsLet, r: Resolver): CgFunction
-  let paramStruct = match(field.lType)
-    (cl: SCallable) => specGenerate(cl.scParams2, r)
-    () => CgStruct(List())
-  let resultType = match(field.lType)
-    (cl: SCallable) => specGenerateOpt(cl.scResult, r)
-    () => CgDataPointer(false)
+fun _createThunk(className: String, field: LetStatement, resolver: Resolver): Function
+  let paramStruct = match(field.declaredType)
+    (cl: CallableSpec) => specGenerate(cl.parameters, resolver)
+    () => StructType(List())
+  let resultType = match(field.declaredType)
+    (cl: CallableSpec) => specGenerateOpt(cl.result, resolver)
+    () => DataPointerType(false)
   let paramFields = match(paramStruct)
-    (s: CgStruct) => s.fields
-    (o: CgType) => List<CgField>()
-  let args = map(paramFields, (f) => RpNamedValue(f.fieldName, RpStackVar(f.fieldType, f.fieldName)))
-  let resultVar = RpStackVar(resultType, "result")
-  let thisVar = RpStackVar(CgDataPointer(false), "this")
-  let target = RpObjectField(CgFuncPointer(false, false), thisVar, className, field.lName, None, false, false)
-  let call = OpCall(Dict(), target, RpNewStruct(args), resultVar, false, false, None)
-  let params = CgStruct(concat(listOf(CgField("this", CgDataPointer(false))), paramFields))
-  ret CgFunction(field.lName, params, resultType, CgStruct(listOf(CgField("result", resultType))),
-      arrayOf<Op>(call, OpReturn(Dict(), resultVar)), "", None, false, false, false, InlineAuto())
+    (s: StructType) => s.fields
+    (o: CType) => List<StructMember>()
+  let arguments = map(paramFields, (f) => NamedValue(f.name, StackVariable(f.type, f.name)))
+  let resultVar = StackVariable(resultType, "result")
+  let thisVar = StackVariable(DataPointerType(false), "this")
+  let target = ObjectField(FunctionPointerType(false, false), thisVar, className, field.name, None, false, false)
+  let call = CallOperation(Dict(), target, NewStruct(arguments), resultVar, false, false, None)
+  let parameters = StructType(concat(listOf(StructMember("this", DataPointerType(false))), paramFields))
+  ret Function(field.name, parameters, resultType, StructType(listOf(StructMember("result", resultType))),
+      arrayOf<Operation>(call, ReturnOperation(Dict(), resultVar)), "", None, false, false, false, InlineAuto())
 
-class [final] ClassObjFields(cofStruct: CgType, cofLengthField: String|None)
+class [final] ClassObjFields(cofStruct: CType, cofLengthField: String|None)
 
 # The header, then the parameters; an array class lays the scalars (the length
 # field among them) before a 0-length trailing "array" field.
-fun _classObjectFields(c: PsClass, r: Resolver): ClassObjFields
-  let params = flattenParams(c.cParams)
-  let header = listOf(CgField("type", CgDataPointer(false)))
+fun _classObjectFields(c: ClassStatement, resolver: Resolver): ClassObjFields
+  let parameters = flattenParams(c.parameters)
+  let header = listOf(StructMember("type", DataPointerType(false)))
 
-  fun arrayClass(array: PsLet): ClassObjFields
-    fun isArray(p: PStmt): Bool
+  fun arrayClass(array: LetStatement): ClassObjFields
+    fun isArray(p: Statement): Bool
       ret match(p)
-        (l: PsLet) => l.lName == array.lName
-        (o: PStmt) => false
-    let scalars = filter(params, (p) => !isArray(p))
-    let trailing = CgField("array", CgArray(specGenerateOpt(arrayElem(array.lType), r), 0))
-    let fields = append(map(scalars, (p) => letCgField(p, r)), trailing)
+        (l: LetStatement) => l.name == array.name
+        (o: Statement) => false
+    let scalars = filter(parameters, (p) => !isArray(p))
+    let trailing = StructMember("array", ArrayType(specGenerateOpt(arrayElem(array.declaredType), resolver), 0))
+    let fields = append(map(scalars, (p) => letCgField(p, resolver)), trailing)
     # The vtable's offsetof needs the length field's unique name, not the bare
     # one the array type carries.
-    let lengthField = length(array.lArrayLen) > 0 ? fieldNameMatching(scalars, array.lArrayLen) : None
-    ret ClassObjFields(CgImmediateStruct(concat(header, fields)), lengthField)
+    let lengthField = length(array.arrayLength) > 0 ? fieldNameMatching(scalars, array.arrayLength) : None
+    ret ClassObjFields(ImmediateStructType(concat(header, fields)), lengthField)
 
-  ret match(classArrayParam(params))
-    (array: PsLet) => arrayClass(array)
-    () => ClassObjFields(CgImmediateStruct(concat(header, map(params, (p) => letCgField(p, r)))), None)
+  ret match(classArrayParam(parameters))
+    (array: LetStatement) => arrayClass(array)
+    () => ClassObjFields(ImmediateStructType(concat(header, map(parameters, (p) => letCgField(p, resolver)))), None)
 
-fun letCgField(p: PStmt, r: Resolver): CgField
+fun letCgField(p: Statement, resolver: Resolver): StructMember
   ret match(p)
-    (l: PsLet) => CgField(l.lName, specGenerateOpt(l.lType, r))
-    (o: PStmt) => CgField("", CgDataPointer(false))
+    (l: LetStatement) => StructMember(l.name, specGenerateOpt(l.declaredType, resolver))
+    (o: Statement) => StructMember("", DataPointerType(false))
 
-fun classArrayParam(ps: List<PStmt>): None|PsLet
-  fun isArray(st: PStmt): Bool
+fun classArrayParam(ps: List<Statement>): None|LetStatement
+  fun isArray(st: Statement): Bool
     ret match(st)
-      (l: PsLet) => isArrayField(l.lType)
-      (o: PStmt) => false
+      (l: LetStatement) => isArrayField(l.declaredType)
+      (o: Statement) => false
   ret match(firstWhere(ps, isArray))
-    (l: PsLet) => l
+    (l: LetStatement) => l
     () => None
 
-fun isArrayField(sp: Spec|None): Bool
-  ret sp is SArrayField
+fun isArrayField(sp: TypeSpec|None): Bool
+  ret sp is ArrayFieldSpec

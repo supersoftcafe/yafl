@@ -3,31 +3,31 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass, field
 from typing import Callable, Any
-from codegen.param import RParam, LParam, StackVar, NewStruct, GlobalFunction
+from codegen.param import RValue, LValue, StackVariable, NewStruct, GlobalFunction
 import codegen.typedecl as t
 from codegen.tools import mangle_name
 
 
 @dataclass(frozen=True)
-class Op:
-    saved_vars: frozenset[StackVar] = field(default=frozenset(), kw_only=True) # Which locals need to persist across this call
+class Operation:
+    saved_vars: frozenset[StackVariable] = field(default=frozenset(), kw_only=True) # Which locals need to persist across this call
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return False
 
-    def rename_vars(self, renames: dict[str, str]) -> Op:
+    def rename_vars(self, renames: dict[str, str]) -> Operation:
         return self
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> Op:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> Operation:
         return self
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         raise NotImplementedError()
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         return frozenset(), frozenset()
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return []
 
     # Control flow. Every op answers for itself; there is no default, so a
@@ -40,13 +40,13 @@ class Op:
         """The labels this op can transfer control to, besides falling through."""
         raise NotImplementedError()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         """Every place this op writes: locals, globals and heap fields alike."""
         raise NotImplementedError()
 
 
 @dataclass(frozen=True)
-class Label(Op):
+class Label(Operation):
     name: str
 
     def rename_vars(self, renames: dict[str, str]) -> Label:
@@ -61,40 +61,40 @@ class Label(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class Move(Op):
-    target: LParam
-    source: RParam
+class Move(Operation):
+    target: LValue
+    source: RValue
     # Set when this Move exists *to anchor a side-effecting call* —
     # the target's value is intentionally never read; the only reason
     # the Move exists is to keep deadstores from dropping `source`
-    # (typically an RuntimeInvoke into a runtime function such as
+    # (typically a RuntimeInvoke into a runtime function such as
     # `task_on_complete`).  Pure helpers should leave this False so
     # genuinely dead stores still get cleaned up.
     keep: bool = False
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.target.flatten(is_reader=False) + self.source.flatten()
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.target) or predicate(self.source)
 
     def rename_vars(self, renames: dict[str, str]) -> Move:
         return dataclasses.replace(self, target=self.target.rename_vars(renames), source=self.source.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> Move:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> Move:
         return dataclasses.replace(self, target=self.target.replace_params(replacer), source=self.source.replace_params(replacer))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return self.target.to_c_store(type_cache, self.source.to_c(type_cache))
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         live = self.source.get_live_vars()
-        return (live, frozenset({self.target})) if isinstance(self.target, StackVar) else (live | self.target.get_live_vars(), frozenset())
+        return (live, frozenset({self.target})) if isinstance(self.target, StackVariable) else (live | self.target.get_live_vars(), frozenset())
 
     def falls_through(self) -> bool:
         return True
@@ -102,12 +102,12 @@ class Move(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return (self.target,)
 
 
 @dataclass(frozen=True)
-class Jump(Op):
+class Jump(Operation):
     name: str
 
     def rename_vars(self, renames: dict[str, str]) -> Jump:
@@ -122,26 +122,26 @@ class Jump(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return (self.name,)
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class JumpIf(Op):
+class JumpIf(Operation):
     label: str
-    condition: RParam
+    condition: RValue
     invert: bool = False
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.condition.flatten()
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.condition)
 
     def rename_vars(self, renames: dict[str, str]) -> JumpIf:
         return dataclasses.replace(self, condition=self.condition.rename_vars(renames), label=renames.get(self.label, self.label))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> JumpIf:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> JumpIf:
         return dataclasses.replace(self, condition=self.condition.replace_params(replacer))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -149,7 +149,7 @@ class JumpIf(Op):
         test = f"!({cond})" if self.invert else cond
         return f"    if ({test}) goto {mangle_name(self.label)};\n"
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         return self.condition.get_live_vars(), frozenset()
 
     def falls_through(self) -> bool:
@@ -158,31 +158,31 @@ class JumpIf(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return (self.label,)
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class IfTask(Op):
+class IfTask(Operation):
     """Emit an UNLIKELY IS_TASK guard that extracts the task pointer, records
     the call-site index, and jumps to the shared async-common block.
 
     Replaces the JumpIf + separate cold-block pattern with a single compact op.
     """
-    condition: RParam   # IS_TASK expression (without UNLIKELY wrapper)
-    task_source: RParam # expression from which TASK_UNTAG extracts the pointer
-    task_lhs: LParam    # where to store the untagged task pointer
-    call_id_lhs: LParam # where to store the call-site index
+    condition: RValue   # IS_TASK expression (without UNLIKELY wrapper)
+    task_source: RValue # expression from which TASK_UNTAG extracts the pointer
+    task_lhs: LValue    # where to store the untagged task pointer
+    call_id_lhs: LValue # where to store the call-site index
     call_id: int        # the call-site index value
     target: str         # label to jump to (always "$asynccommon")
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return (self.condition.flatten()
                 + self.task_source.flatten()
                 + self.task_lhs.flatten(is_reader=False)
                 + self.call_id_lhs.flatten(is_reader=False))
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.condition) or predicate(self.task_source)
 
     def rename_vars(self, renames: dict[str, str]) -> IfTask:
@@ -193,14 +193,14 @@ class IfTask(Op):
             call_id_lhs=self.call_id_lhs.rename_vars(renames),
             target=renames.get(self.target, self.target))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> IfTask:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> IfTask:
         return dataclasses.replace(self,
             condition=self.condition.replace_params(replacer),
             task_source=self.task_source.replace_params(replacer),
             task_lhs=self.task_lhs.replace_params(replacer),
             call_id_lhs=self.call_id_lhs.replace_params(replacer))
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         return self.condition.get_live_vars() | self.task_source.get_live_vars(), frozenset()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -221,31 +221,31 @@ class IfTask(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return (self.target,)
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return (self.task_lhs, self.call_id_lhs)
 
 
 @dataclass(frozen=True)
-class AssertNotTask(Op):
+class AssertNotTask(Operation):
     """Follows a call proven sync (lowering/sync_inference.py): its result
     must not be a task. A misclassification aborts here in a debug build
     rather than running on with a task pointer as its value; an optimised
     build compiles the check away (`YAFL_ASSERT_NOT_TASK`, yafl.h)."""
-    condition: RParam   # IS_TASK expression over the call's result
+    condition: RValue   # IS_TASK expression over the call's result
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.condition.flatten()
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.condition)
 
     def rename_vars(self, renames: dict[str, str]) -> AssertNotTask:
         return dataclasses.replace(self, condition=self.condition.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> AssertNotTask:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> AssertNotTask:
         return dataclasses.replace(self, condition=self.condition.replace_params(replacer))
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         return self.condition.get_live_vars(), frozenset()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -257,12 +257,12 @@ class AssertNotTask(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class Await(Op):
+class Await(Operation):
     """Realises a deferred call's result (lowering/defer_awaits.py): the
     suspension point the call no longer is. `source` holds the result as the
     call returned it, in its task-carrying shape — the collector reads a
@@ -273,25 +273,25 @@ class Await(Op):
     Return of the whole value, so the hot path hands `source` to the caller
     unawaited (the state machine, whose task the caller already holds, parks
     as usual)."""
-    register: StackVar
-    source: StackVar
+    register: StackVariable
+    source: StackVariable
     returned: bool = False
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.register.flatten(is_reader=False) + self.source.flatten()
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.register) or predicate(self.source)
 
     def rename_vars(self, renames: dict[str, str]) -> Await:
         return dataclasses.replace(self, register=self.register.rename_vars(renames),
                                    source=self.source.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> Await:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> Await:
         return dataclasses.replace(self, register=self.register.replace_params(replacer),
                                    source=self.source.replace_params(replacer))
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         return frozenset({self.source}), frozenset({self.register})
 
     def falls_through(self) -> bool:
@@ -300,24 +300,24 @@ class Await(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return (self.register,)
 
 
 @dataclass(frozen=True)
-class SwitchJump(Op):
+class SwitchJump(Operation):
     """Dispatch to labeled targets based on an integer condition value.
 
     `cases` is a tuple of (int_value, label_name) pairs. A value not listed
     aborts, so control never falls through to the next instruction.
     """
-    condition: RParam
+    condition: RValue
     cases: tuple[tuple[int, str], ...]
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.condition.flatten()
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.condition)
 
     def rename_vars(self, renames: dict[str, str]) -> SwitchJump:
@@ -325,10 +325,10 @@ class SwitchJump(Op):
             condition=self.condition.rename_vars(renames),
             cases=tuple((v, renames.get(lbl, lbl)) for v, lbl in self.cases))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> SwitchJump:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> SwitchJump:
         return dataclasses.replace(self, condition=self.condition.replace_params(replacer))
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         return self.condition.get_live_vars(), frozenset()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -347,22 +347,22 @@ class SwitchJump(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return tuple(lbl for _, lbl in self.cases)
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class NewObject(Op): # Create a new blank instance of the named object
+class NewObject(Operation): # Create a new blank instance of the named object
     name: str
-    register: LParam
-    size: RParam|None = None
+    register: LValue
+    size: RValue|None = None
     # Born PINNED: the vtable word is installed with the pin bit already set,
     # so compaction leaves the object where it is until object_unpin. For an
     # object filled in after allocation across safe points (array tabulation,
     # builders, list-builder cells); the pin costs nothing at birth.
     pinned: bool = False
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.register.flatten(is_reader=False) + (self.size.flatten() if self.size else [])
 
     def get_type(self) -> t.DataPointer:
@@ -373,7 +373,7 @@ class NewObject(Op): # Create a new blank instance of the named object
                 register=self.register.rename_vars(renames),
                 size=self.size and self.size.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> NewObject:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> NewObject:
         return dataclasses.replace(self,
                 register=self.register.replace_params(replacer),
                 size=self.size and self.size.replace_params(replacer))
@@ -393,9 +393,9 @@ class NewObject(Op): # Create a new blank instance of the named object
             value = f"object_new(obj_{mangle_name(self.name)}, {pinned})"
         return self.register.to_c_store(type_cache, value)
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         live = self.size.get_live_vars() if self.size else frozenset()
-        return (live, frozenset({self.register})) if isinstance(self.register, StackVar) else (live | self.register.get_live_vars(), frozenset())
+        return (live, frozenset({self.register})) if isinstance(self.register, StackVariable) else (live | self.register.get_live_vars(), frozenset())
 
     def falls_through(self) -> bool:
         return True
@@ -403,15 +403,15 @@ class NewObject(Op): # Create a new blank instance of the named object
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return (self.register,)
 
 
 @dataclass(frozen=True)
-class Call(Op):
-    function: RParam # Must evaluate to a function
-    parameters: RParam # Must evaluate to a struct
-    register: LParam|None = None # Target of operation result, unless musttail == True
+class Call(Operation):
+    function: RValue # Must evaluate to a function
+    parameters: RValue # Must evaluate to a struct
+    register: LValue|None = None # Target of operation result, unless musttail == True
     musttail: bool = False # Current function will end here and the return value is the return of this call
     impure: bool = False   # If True, this call must never be eliminated even if the result is unused
     result_type: t.Type|None = None # Actual return type when register is None (preserves ABI on sret platforms)
@@ -419,10 +419,10 @@ class Call(Op):
     # result in its task-carrying shape, and an `Await` realises it later.
     deferred: bool = False
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.function.flatten() + self.parameters.flatten() + (self.register.flatten(is_reader=False) if self.register else [])
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.function) or predicate(self.parameters) or (self.register and predicate(self.register))
 
     def is_direct_call(self) -> bool:
@@ -431,9 +431,9 @@ class Call(Op):
     @property
     def is_sync(self) -> bool:
         """Every function the called value can hold provably never suspends
-        (`FuncPointer.sync`, set by lowering/sync_inference.py)."""
+        (`FunctionPointer.sync`, set by lowering/sync_inference.py)."""
         fn_type = self.function.get_type()
-        return isinstance(fn_type, t.FuncPointer) and fn_type.sync
+        return isinstance(fn_type, t.FunctionPointer) and fn_type.sync
 
     @property
     def may_suspend(self) -> bool:
@@ -447,7 +447,7 @@ class Call(Op):
             parameters = self.parameters.rename_vars(renames),
             register = self.register and self.register.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> Call:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> Call:
         return dataclasses.replace(self,
             function = self.function.replace_params(replacer),
             parameters = self.parameters.replace_params(replacer),
@@ -501,10 +501,10 @@ class Call(Op):
             assign = f"        {tailreturn}{call};\n"
         return f"    {{\n{fun_decl}{unpack}{assign}    }}\n"
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         live = self.function.get_live_vars() | self.parameters.get_live_vars()
         dead = self.register.get_live_vars() if self.register else set()
-        return (live, dead) if isinstance(self.register, StackVar) else (live | dead, frozenset())
+        return (live, dead) if isinstance(self.register, StackVariable) else (live | dead, frozenset())
 
     def falls_through(self) -> bool:
         # A musttail call is emitted as `return f(...)`: the frame is replaced.
@@ -513,12 +513,12 @@ class Call(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return (self.register,) if self.register is not None else ()
 
 
 @dataclass(frozen=True)
-class ReturnVoid(Op):
+class ReturnVoid(Operation):
     """Emit a bare 'return;' for void functions (e.g. the async state machine)."""
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return "    return;\n"
@@ -529,12 +529,12 @@ class ReturnVoid(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class Abort(Op):
+class Abort(Operation):
     """Terminates the program unconditionally.
 
     Has no successor in the CFG — placed wherever the lowering proves that
@@ -554,34 +554,34 @@ class Abort(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class Return(Op):
-    value: RParam
+class Return(Operation):
+    value: RValue
 
     def __post_init__(self):
         if self.value is None:
             raise ValueError()
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return self.value.flatten()
 
-    def test_params(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self.value)
 
     def rename_vars(self, renames: dict[str, str]) -> Return:
         return dataclasses.replace(self, value=self.value.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> Return:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> Return:
         return dataclasses.replace(self, value=self.value.replace_params(replacer))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return f"    return {self.value.to_c(type_cache)};\n"
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         return self.value.get_live_vars(), frozenset()
 
     def falls_through(self) -> bool:
@@ -590,12 +590,12 @@ class Return(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class ProfEnter(Op):
+class ProfileEnter(Operation):
     """--profile: bump the function's exact call counter and push its id on the
     thread's shadow stack (the yafl.h inline fast path). Injected by
     Function.instrument_profile AFTER the emission cleanup chain, so no
@@ -611,12 +611,12 @@ class ProfEnter(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
 @dataclass(frozen=True)
-class ProfLeave(Op):
+class ProfileLeave(Operation):
     """--profile: pop the shadow stack. Injected before every function exit."""
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return "    yafl_prof_leave();\n"
@@ -627,7 +627,7 @@ class ProfLeave(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return ()
 
 
@@ -637,7 +637,7 @@ class ProfLeave(Op):
 
 
 @dataclass(frozen=True)
-class Phi(Op):
+class Phi(Operation):
     """SSA φ-node: at a control-flow join, writes `target` with the value
     from whichever predecessor actually arrived. `sources` is a tuple of
     (predecessor_label_name, value_from_that_predecessor) pairs.
@@ -647,14 +647,14 @@ class Phi(Op):
     to per-edge Moves immediately before C emission. The assert in `to_c`
     fires if a Phi survives past that point.
 
-    `target` is any `LParam` (StackVar, ObjectField, or GlobalVar). It is
-    usually a StackVar but async lowering can promote it to an ObjectField
+    `target` is any `LValue` (StackVariable, ObjectField, or GlobalVariable). It is
+    usually a StackVariable but async lowering can promote it to an ObjectField
     on the task-heap state object when the value spans a suspension.
     """
-    target: LParam
-    sources: tuple[tuple[str, RParam], ...]
+    target: LValue
+    sources: tuple[tuple[str, RValue], ...]
 
-    def all_params(self) -> list[RParam]:
+    def all_params(self) -> list[RValue]:
         return [p for _, v in self.sources for p in v.flatten()] + self.target.flatten(is_reader=False)
 
     def rename_vars(self, renames: dict[str, str]) -> Phi:
@@ -662,28 +662,28 @@ class Phi(Op):
             target=self.target.rename_vars(renames),
             sources=tuple((renames.get(lbl, lbl), v.rename_vars(renames)) for lbl, v in self.sources))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> Phi:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> Phi:
         new_target = replacer(self.target)
         # The Phi target is the value's definition site; it must remain a
         # writable location.
-        if not isinstance(new_target, LParam):
-            raise TypeError(f"Phi target must remain an LParam after replace_params; got {type(new_target).__name__}")
+        if not isinstance(new_target, LValue):
+            raise TypeError(f"Phi target must remain an LValue after replace_params; got {type(new_target).__name__}")
         return dataclasses.replace(self,
             target=new_target,
             sources=tuple((lbl, v.replace_params(replacer)) for lbl, v in self.sources))
 
-    def get_live_vars(self) -> tuple[frozenset[StackVar], frozenset[StackVar]]:
+    def get_live_vars(self) -> tuple[frozenset[StackVariable], frozenset[StackVariable]]:
         # Phi sources are conditional: each is consumed only on the edge
         # from its labelled predecessor. For users that need precise
         # per-edge attribution (uninit_check) we expose `.sources` directly.
         # For users that just need "is this variable live somewhere"
         # (trim, etc.) we report sources as plain reads — overly broad but
         # never wrong for liveness.
-        reads: frozenset[StackVar] = frozenset()
+        reads: frozenset[StackVariable] = frozenset()
         for _, v in self.sources:
             reads = reads | v.get_live_vars()
-        target_writes = frozenset({self.target}) if isinstance(self.target, StackVar) else frozenset()
-        target_reads = frozenset() if isinstance(self.target, StackVar) else self.target.get_live_vars()
+        target_writes = frozenset({self.target}) if isinstance(self.target, StackVariable) else frozenset()
+        target_reads = frozenset() if isinstance(self.target, StackVariable) else self.target.get_live_vars()
         return reads | target_reads, target_writes
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -697,5 +697,5 @@ class Phi(Op):
     def branch_targets(self) -> tuple[str, ...]:
         return ()
 
-    def targets(self) -> tuple[LParam, ...]:
+    def targets(self) -> tuple[LValue, ...]:
         return (self.target,)

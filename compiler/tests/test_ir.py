@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from tests.testutil import TimedTestCase as TestCase
 
-from codegen.param import StackVar
+from codegen.param import StackVariable
 from codegen.ops import Return
 from codegen.ir import Function, Object
-from codegen.typedecl import ImmediateStruct, Struct, Int, DataPointer, FuncPointer, Array
+from codegen.typedecl import ImmediateStruct, Struct, Int, DataPointer, FunctionPointer, Array
 
 
 class TestFunction(TestCase):
@@ -27,8 +27,8 @@ class TestFunction(TestCase):
 
     def test_to_c(self):
         type_cache = {}
-        lr = StackVar(FuncPointer(), "something")
-        function = Function("testfun", Struct( (("this", DataPointer()), ("something", FuncPointer())) ), Int(32), Struct(()), (Return(lr),))
+        lr = StackVariable(FunctionPointer(), "something")
+        function = Function("testfun", Struct( (("this", DataPointer()), ("something", FunctionPointer())) ), Int(32), Struct(()), (Return(lr),))
 
         str = function.to_c_prototype(type_cache)
         print(str)
@@ -43,7 +43,7 @@ class TestObject(TestCase):
         name="test",
         extends=(),
         functions=(),
-        fields=ImmediateStruct((("type", DataPointer()), ("ref", FuncPointer()), ("length", Int(32)), ("array", Array(Int(16), 0)))),
+        fields=ImmediateStruct((("type", DataPointer()), ("ref", FunctionPointer()), ("length", Int(32)), ("array", Array(Int(16), 0)))),
         length_field="length")
 
     def construct_with_fields(self, fields: Struct):

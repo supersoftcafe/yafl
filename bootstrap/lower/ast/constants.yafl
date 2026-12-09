@@ -7,8 +7,8 @@
 # Python drives this through the generic search_and_replace walker, which
 # descends into type specs too — a tuple entry spec rewrites each entry's
 # DEFAULT expression, so a const name stored as a parameter default inside a
-# Convert target is inlined like any other use. The port rides the shared Rw
-# walker (ast/rewrite.yafl), whose rwEntries mirrors that descent.
+# Convert target is inlined like any other use. The port rides the shared Rewrite
+# walker (ast/rewrite.yafl), whose _walkEntries mirrors that descent.
 namespace Bootstrap::Lower::Ast::Constants
 
 import System
@@ -18,41 +18,41 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Resolve::Resolver
 
-fun inlineConstants(statements: List<PStmt>): List<PStmt>
-  fun isLiteral(expression: PExpr): Bool
-    ret expression is PeInt|PeFloat|PeStr|PeBool
+fun inlineConstants(statements: List<Statement>): List<Statement>
+  fun isLiteral(expression: Expression): Bool
+    ret expression is IntegerExpression|FloatExpression|StringExpression|BoolExpression
 
   # Every const let's name → its literal value.
-  fun collected(constants: Dict<String, PExpr>, statement: PStmt): Dict<String, PExpr>
+  fun collected(constants: Dict<String, Expression>, statement: Statement): Dict<String, Expression>
     ret match(statement)
-      (binding: PsLet(lDefault = value: PExpr)) if hasAttr(binding.lAttrs, "const") && isLiteral(value) =>
-          put(constants, binding.lName, value)
+      (binding: LetStatement(defaultValue = value: Expression)) if hasAttr(binding.attributes, "const")
+          && isLiteral(value) => put(constants, binding.name, value)
       () => constants
 
-  let constants = fold(statements, Dict<String, PExpr>(), collected)
+  let constants = fold(statements, Dict<String, Expression>(), collected)
 
   # The literal, re-stamped with the reference's line, everything else kept.
-  fun restamped(literal: PExpr, line: PLine): PExpr
+  fun restamped(literal: Expression, line: LineRef): Expression
     ret match(literal)
-      (integer: PeInt) => with integer(peLine = line)
-      (float: PeFloat) => with float(peLine = line)
-      (string: PeStr) => with string(peLine = line)
-      (boolean: PeBool) => with boolean(peLine = line)
+      (integer: IntegerExpression) => with integer(lineRef = line)
+      (float: FloatExpression) => with float(lineRef = line)
+      (string: StringExpression) => with string(lineRef = line)
+      (boolean: BoolExpression) => with boolean(lineRef = line)
       () => literal
 
-  fun replaced(expression: PExpr): PExpr|None
+  fun replaced(expression: Expression): Expression|None
     ret match(expression)
-      (name: PeName) => match(get(constants, name.refName))
-        (literal: PExpr) => restamped(literal, name.peLine)
+      (name: NamedExpression) => match(get(constants, name.name))
+        (literal: Expression) => restamped(literal, name.lineRef)
         () => None
       () => None
 
   # Const declarations are DROPPED: they live entirely as inlined uses.
-  fun kept(statement: PStmt): Bool
+  fun kept(statement: Statement): Bool
     ret match(statement)
-      (binding: PsLet) => !contains(constants, binding.lName)
+      (binding: LetStatement) => !contains(constants, binding.name)
       () => true
 
   if isEmpty(constants)
     ret statements
-  ret rwStmts(filter(statements, kept), rwOnExpr(replaced))
+  ret rewriteStatements(filter(statements, kept), onExpressions(replaced))

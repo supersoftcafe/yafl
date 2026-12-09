@@ -14,25 +14,25 @@ import Bootstrap::Lsp::Protocol
 import Bootstrap::Lsp::Server
 import Bootstrap::Lsp::Workspace
 
-fun opened(sv: Server, params: JsonValue): Server
-  let doc = field(params, "textDocument") ?? JsonNull()
+fun opened(sv: Server, parameters: JsonValue): Server
+  let doc = field(parameters, "textDocument") ?? JsonNull()
   ret match(_unitIn(sv, doc), stringField(doc, "text"))
     (unit: String, text: String) => recorded(sv, unit, text)
     (u, t) => sv
 
 # Full sync: each change carries the whole text, and the last one is the
 # document now.
-fun changed(sv: Server, params: JsonValue): Server
-  let doc = field(params, "textDocument") ?? JsonNull()
-  let text = match(field(params, "contentChanges"))
+fun changed(sv: Server, parameters: JsonValue): Server
+  let doc = field(parameters, "textDocument") ?? JsonNull()
+  let text = match(field(parameters, "contentChanges"))
     (changes: JsonArr) => fold<JsonValue, String|None>(changes.elements, None, (t, c) => stringField(c, "text") ?? t)
     () => None
   ret match(_unitIn(sv, doc), text)
     (unit: String, t: String) => recorded(sv, unit, t)
     (u, t) => sv
 
-fun closed(sv: Server, params: JsonValue): Server
-  ret match(_unitIn(sv, field(params, "textDocument") ?? JsonNull()))
+fun closed(sv: Server, parameters: JsonValue): Server
+  ret match(_unitIn(sv, field(parameters, "textDocument") ?? JsonNull()))
     (unit: String) => with sv(svDocs = remove(sv.svDocs, unit), svEdits = sv.svEdits + 1)
     () => sv
 

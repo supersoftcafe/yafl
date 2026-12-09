@@ -12,7 +12,7 @@ The Python compiler is in `compiler/`; `bootstrap/` is its port to YAFL (the sel
 **Build** the runtime, the staged `System` library (`build/stage`) and the port (`build/yaflc`), which the commands
 below use:
 ```bash
-cmake -B build && cmake --build build -j && cmake --build build --target yaflc
+cmake -B build && cmake --build build -j$(nproc) && cmake --build build --target yaflc
 ```
 
 **Run every correctness gate (build, ctest, examples):**
@@ -109,7 +109,7 @@ ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in th
 - `ir.py` — `Function`, `Object`, `Global` IR nodes.
 - `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
 - `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).
-- `param.py` — Parameter/variable IR (`StackVar`, `GlobalFunction`, `NewStruct`, etc.).
+- `param.py` — Parameter/variable IR (`StackVariable`, `GlobalFunction`, `NewStruct`, etc.).
 - `perfecthash.py` — Used for vtable dispatch.
 
 **`compiler.py`** — Orchestrates the full pipeline. `compile_project()` is the entry point `main.py` uses. `__converge()` re-runs `stmt.compile()` on each statement until the AST converges; `__iterate_and_compile()` then runs the checks and the AST lowering passes, and `__create_c_code()` the codegen and IR passes.

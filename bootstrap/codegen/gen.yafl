@@ -32,7 +32,7 @@ let _diagnostics = concat(listOf("-Wunused-variable", "-Wunused-but-set-variable
 # The text is ONE translation unit that also compiles as K (clang
 # -DYAFL_UNITS=K -DYAFL_UNIT=i): the header sections are shared, the data
 # belongs to unit 0, and the function bodies come in chunks dealt round robin.
-fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: List<String>, errors: List<String>)
+fun genApplication(app: Application, headers: List<String>, profile: Bool): (parts: List<String>, errors: List<String>)
   # A chunk of function bodies, in the units that compile it.
   fun guarded(acc: (parts: List<String>, index: Int), chunk: List<String>): (parts: List<String>, index: Int)
     let opening = $"\n\n#if !defined(YAFL_UNITS) || {acc.index} % YAFL_UNITS == YAFL_UNIT\n"
@@ -42,18 +42,17 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: Li
   if !isEmpty(entryErrors)
     ret (parts = List(), errors = entryErrors)
   let vtables = appObjects(app)
-      |> (objects) => filter(objects, (object) => !object.objIsForeign)
-      |> (objects) => map(objects,
-          (object) => Vtable(object.objName, map(object.objFunctions, (slot) => slot.slotVirtualName)))
+      |> (objects) => filter(objects, (object) => !object.isForeign)
+      |> (objects) => map(objects, (object) => Vtable(object.name, map(object.functions, (slot) => slot.virtualName)))
   let lookups = createPerfectLookups(vtables)
   # --profile numbers the non-foreign functions 0..N-1 in emission order.
   let functions = fold(appFunctions(app),
       (sections = _Sections(emptyTypeCache, List(), List(), List(), List(), List()), next = 0),
-      (acc, function) => match(function.fnForeignSymbol)
+      (acc, function) => match(function.foreignSymbol)
         (:String) => (sections = _genExtern(acc.sections, function), next = acc.next)
         () => (sections = _genFunction(acc.sections, function, profile ? acc.next : None), next = acc.next + 1))
   let emitted = _objectsInExtendsOrder(app)
-      |> (objects) => filter(objects, (object) => !object.objIsForeign)
+      |> (objects) => filter(objects, (object) => !object.isForeign)
       |> (objects) => fold(objects, functions.sections,
           (sections, object) => _genObject(sections, object, lookups.methodIds, lookups.vtableSizes))
       |> (sections) => fold(appGlobals(app), sections, (acc, global) => _genGlobal(acc, global, app))
@@ -75,14 +74,14 @@ fun genApplication(app: CgApp, headers: List<String>, profile: Bool): (parts: Li
   ret (parts = fold(_chunks(sections.functions, _unitChunkBytes), (parts = parts.parts, index = 0), guarded).parts,
       errors = List())
 
-fun _entryPointErrors(app: CgApp): List<String>
-  let shape = CgStruct(listOf(CgField("this", CgDataPointer(false)),
-      CgField("$continuation", CgFuncPointer(false, false))))
+fun _entryPointErrors(app: Application): List<String>
+  let shape = StructType(listOf(StructMember("this", DataPointerType(false)),
+      StructMember("$continuation", FunctionPointerType(false, false))))
   ret match(appFunction(app, "__entrypoint__"))
-    (entry: CgFunction) if !eqCgType(entry.fnParams, shape) =>
+    (entry: Function) if !eqCgType(entry.parameters, shape) =>
         listOf("Function '__entrypoint__' is required to take a single 'this' parameter only")
-    (entry: CgFunction(fnResult = :CgVoid)) => List()
-    (:CgFunction) => listOf("Function '__entrypoint__' is required to return Void")
+    (entry: Function(result = :VoidType)) => List()
+    (:Function) => listOf("Function '__entrypoint__' is required to return Void")
     () => listOf("A function called '__entrypoint__' is required")
 
 # The items of a section appended to `parts`, a "\n" part between each two.
@@ -117,7 +116,7 @@ class [final] _Sections(cache: TypeCache, typedefs: List<String>, forwards: List
 # Functions arrive cleaned (lower/ir/cleanup.yafl). --profile instrumentation
 # goes in here, after it, so nothing can merge, move or delete the enter and
 # leave pairing.
-fun _genFunction(sections: _Sections, function: CgFunction, profileId: Int|None): _Sections
+fun _genFunction(sections: _Sections, function: Function, profileId: Int|None): _Sections
   let instrumented = match(profileId)
     (id: Int) => instrumentProfile(function, id)
     () => function
@@ -126,7 +125,7 @@ fun _genFunction(sections: _Sections, function: CgFunction, profileId: Int|None)
   ret with sections(cache = implementation.cache, forwards = append(sections.forwards, prototype.text),
       functions = append(sections.functions, implementation.text))
 
-fun _genExtern(sections: _Sections, function: CgFunction): _Sections
+fun _genExtern(sections: _Sections, function: Function): _Sections
   let external = toCExtern(function, sections.cache)
   ret with sections(cache = external.cache, forwards = append(sections.forwards, external.text))
 
@@ -134,15 +133,15 @@ fun _genExtern(sections: _Sections, function: CgFunction): _Sections
 # ── Objects ──────────────────────────────────────────────────────────────────
 
 # A hashed vtable, its typedef and its VTABLE_DECLARE.
-fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, Int>,
+fun _genObject(sections: _Sections, object: Object, methodIds: Dict<String, Int>,
     vtableSizes: Dict<String, Int>): _Sections
   # Each method at `id & (size - 1)`, or the first free slot after it; the
   # table grows when the probe runs off its end.
-  let vtableSize = get(vtableSizes, object.objName) ?? 0
-  let placed = fold(object.objFunctions, (rows = Dict<Int, String>(), count = vtableSize),
-      (acc, slot) => _freeSlot(acc.rows, (get(methodIds, slot.slotVirtualName) ?? 0) & vtableSize - 1)
+  let vtableSize = get(vtableSizes, object.name) ?? 0
+  let placed = fold(object.functions, (rows = Dict<Int, String>(), count = vtableSize),
+      (acc, slot) => _freeSlot(acc.rows, (get(methodIds, slot.virtualName) ?? 0) & vtableSize - 1)
           |> (index) => (rows = put(acc.rows, index,
-              $"\{ .i = __FUNCTION_ID__{mangleName(slot.slotVirtualName)}, .f = (void*)&{mangleName(slot.slotGlobalName)} }"),
+              $"\{ .i = __FUNCTION_ID__{mangleName(slot.virtualName)}, .f = (void*)&{mangleName(slot.globalName)} }"),
               count = max(acc.count, index + 1)))
   # The last entry must be the empty catch-all.
   let count = contains(placed.rows, placed.count - 1) ? placed.count + 1 : placed.count
@@ -150,10 +149,10 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
       |> (indices) => map(indices,
           (index) => $"\n        {get(placed.rows, index) ?? "{ .i = -1, .f = (void*)&abort_on_vtable_lookup }"}")
       |> (rows) => join(rows, ",")
-  let implements = map(object.objExtends, (parent) => $"obj_{mangleName(parent)}")
-  let mangled = mangleName(object.objName)
+  let implements = map(object.extends, (parent) => $"obj_{mangleName(parent)}")
+  let mangled = mangleName(object.name)
   let comment = commentLine(object)
-  let typedef = declare(object.objFields, sections.cache)
+  let typedef = declare(object.fields, sections.cache)
   let arrayElementSize = getArrayElSize(object, typedef.cache)
   let arrayPointerMask = getArrayPointerMask(object, arrayElementSize.cache)
   # Objects wider than 64 slots carry the rest of their pointer map in a
@@ -167,7 +166,7 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
           init = $"    .object_pointer_masks = {masksName},\n    .object_pointer_mask_words = {windows},\n")
       : (variables = List<String>(), init = "")
   let implementsCount = fold(implements, 0, (n, _parent) => n + 1)
-  let isMutable = object.objIsMutable ? "1" : "0"
+  let isMutable = object.isMutable ? "1" : "0"
   let declaration = $"{comment}vtable_t* const obj_{mangled} = VTABLE_DECLARE({count})\{\n"
       + $"    .object_size = {getObjectSize(object)},\n"
       + $"    .array_el_size = {arrayElementSize.text},\n"
@@ -178,8 +177,8 @@ fun _genObject(sections: _Sections, object: CgObject, methodIds: Dict<String, In
       + $"    .array_len_offset = {getArrayLengthOffset(object)},\n"
       + $"    .array_cap_offset = {getArrayCapacityOffset(object)},\n"
       + $"    .is_mutable = {isMutable},\n"
-      + $"    .discriminator = {object.objDiscriminator},\n"
-      + $"    .name = \"{object.objName}\",\n"
+      + $"    .discriminator = {object.discriminator},\n"
+      + $"    .name = \"{object.name}\",\n"
       + $"    .implements_array = VTABLE_IMPLEMENTS({implementsCount}, {join(implements, ", ")}),\n"
       + $"    .lookup = \{ {vtable} },\n"
       + "};\n"
@@ -195,26 +194,26 @@ fun [tail] _freeSlot(rows: Dict<Int, String>, index: Int): Int
 # vtable's `.implements_array` reads the parents' `obj_*` values in a static
 # initialiser, which clang accepts only after their definitions. Depth first
 # over `extends`, with insertion order breaking ties.
-fun _objectsInExtendsOrder(app: CgApp): List<CgObject>
-  ret fold(appObjects(app), (ordered = List<CgObject>(), seen = Set<String>()),
-      (acc, object) => _visitObject(acc, object.objName, app)).ordered
+fun _objectsInExtendsOrder(app: Application): List<Object>
+  ret fold(appObjects(app), (ordered = List<Object>(), seen = Set<String>()),
+      (acc, object) => _visitObject(acc, object.name, app)).ordered
 
-fun _visitObject(acc: (ordered: List<CgObject>, seen: Set<String>), name: String,
-    app: CgApp): (ordered: List<CgObject>, seen: Set<String>)
+fun _visitObject(acc: (ordered: List<Object>, seen: Set<String>), name: String,
+    app: Application): (ordered: List<Object>, seen: Set<String>)
   if contains(acc.seen, name)
     ret acc
   # Marked before its parents, so extends cycles end; a parent that is not
   # in the application (foreign) is marked and skipped.
   let marked = (ordered = acc.ordered, seen = add(acc.seen, name))
   ret match(appObject(app, name))
-    (object: CgObject) => fold(object.objExtends, marked, (visited, parent) => _visitObject(visited, parent, app))
+    (object: Object) => fold(object.extends, marked, (visited, parent) => _visitObject(visited, parent, app))
         |> (visited) => (ordered = append(visited.ordered, object), seen = visited.seen)
     () => marked
 
 
 # ── Globals ──────────────────────────────────────────────────────────────────
 
-fun _genGlobal(sections: _Sections, global: CgGlobal, app: CgApp): _Sections
+fun _genGlobal(sections: _Sections, global: Global, app: Application): _Sections
   let prototype = toCPrototype(global, sections.cache)
   let implementation = toCImplement(global, prototype.cache)
   ret with sections(cache = implementation.cache, forwards = append(sections.forwards, prototype.text),
@@ -222,7 +221,7 @@ fun _genGlobal(sections: _Sections, global: CgGlobal, app: CgApp): _Sections
       gcRoots = concat(sections.gcRoots, _globalRoots(global, app)))
 
 # The paths the GC must trace from a global.
-fun _globalRoots(global: CgGlobal, app: CgApp): List<String>
+fun _globalRoots(global: Global, app: Application): List<String>
   fun staticInstance(objectName: String): List<String>
     # The storage is `<name>_data`, a static struct: register its pointer
     # fields, skipping the leading vtable field. Interned string literals
@@ -230,18 +229,18 @@ fun _globalRoots(global: CgGlobal, app: CgApp): List<String>
     # which alone put thousands of dead roots into every cycle's scan.
     # (Pruning ALL frozen statics broke the runtime: some other static holds
     # a heap pointer.)
-    if global.globalInit is None || global.globalLazyInitFunction is None && startsWith(global.globalName, "$strings::")
+    if global.init is None || global.lazyInitFunction is None && startsWith(global.name, "$strings::")
       ret List()
     ret match(appObject(app, objectName))
-      (owner: CgObject) => structFieldsOrEmpty(owner.objFields)
+      (owner: Object) => structFieldsOrEmpty(owner.fields)
           |> (fields) =>
-              sizeAtLeast(fields, 2) ? getPointerPaths(CgStruct(dropOne(fields)), $"{toCName(global)}_data") : List()
+              sizeAtLeast(fields, 2) ? getPointerPaths(StructType(dropOne(fields)), $"{toCName(global)}_data") : List()
       () => List()
 
-  ret match(global.globalObjectName)
+  ret match(global.objectName)
     (objectName: String) => staticInstance(objectName)
     # An old-style lazy global: the value lives in the global's slot.
-    () => global.globalLazyInitFunction is None ? List() : getPointerPaths(global.globalType, toCName(global))
+    () => global.lazyInitFunction is None ? List() : getPointerPaths(global.type, toCName(global))
 
 
 # ── Roots, main and the profile table ────────────────────────────────────────
@@ -266,13 +265,12 @@ fun _declareMain(profile: Bool, profiled: Int): String
 
 # --profile: the id -> (name, file, line) table handed to yafl_prof_init, in
 # id order.
-fun _genProfTable(functions: List<CgFunction>, profiled: Int): String
+fun _genProfTable(functions: List<Function>, profiled: Int): String
   fun cString(text: String): String
     let escaped = join(split(text, "\\"), "\\\\") |> (t) => join(split(t, "\""), "\\\"")
     ret $"\"{escaped}\""
 
-  let rows = filter(functions, (function) => function.fnForeignSymbol is None)
+  let rows = filter(functions, (function) => function.foreignSymbol is None)
       |> (profiledFunctions) => map(profiledFunctions,
-          (function) =>
-              $"    \{ {cString(function.fnName)}, {cString(function.fnSourceFile)}, {function.fnSourceLine} }")
+          (function) => $"    \{ {cString(function.name)}, {cString(function.sourceFile)}, {function.sourceLine} }")
   ret $"static const yafl_prof_fn_t yafl_prof_fns[{profiled}] = \{\n{join(rows, ",\n")}\n};\n"

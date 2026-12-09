@@ -28,33 +28,34 @@ import Bootstrap::Types::CheckTypes
 # `layers`: the program's layers (#136); `libraries`: the library that
 # declares each (None: the program). Each layer's literals become globals of
 # that layer, so a layer never changes because another one did (#26).
-fun fixGlobalRegexes(layers: List<List<PStmt>>,
-    libraries: List<String|None>): (layers: List<List<PStmt>>, errors: Set<PErr>)
-  let results = zipFold(layers, libraries, List<(layer: List<PStmt>, errors: Set<PErr>)>(),
+fun fixGlobalRegexes(layers: List<List<Statement>>,
+    libraries: List<String|None>): (layers: List<List<Statement>>, errors: Set<Diagnostic>)
+  let results = zipFold(layers, libraries, List<(layer: List<Statement>, errors: Set<Diagnostic>)>(),
       (acc, layer, library) => append(acc, _rxLayer(layer, library)))
   ret (layers = map(results, (result) => result.layer),
-      errors = fold(results, Set<PErr>(), (acc, result) => union(acc, result.errors)))
+      errors = fold(results, Set<Diagnostic>(), (acc, result) => union(acc, result.errors)))
 
-fun _rxLayer(layer: List<PStmt>, library: String|None): (layer: List<PStmt>, errors: Set<PErr>)
-  fun unchanged(acc: Dict<String, PLine>, _statement: PStmt): Dict<String, PLine>
+fun _rxLayer(layer: List<Statement>, library: String|None): (layer: List<Statement>, errors: Set<Diagnostic>)
+  fun unchanged(acc: Dict<String, LineRef>, _statement: Statement): Dict<String, LineRef>
     ret acc
 
   # The first literal of each pattern: its line is where an invalid pattern is
   # reported (Python's found.setdefault).
-  fun collected(acc: Dict<String, PLine>, expression: PExpr): Dict<String, PLine>
+  fun collected(acc: Dict<String, LineRef>, expression: Expression): Dict<String, LineRef>
     ret match(expression)
-      (literal: PeRegex) if !contains(acc, literal.pattern) => put(acc, literal.pattern, literal.peLine)
+      (literal: RegexExpression) if !contains(acc, literal.pattern) => put(acc, literal.pattern, literal.lineRef)
       () => acc
 
-  let found = foldStmts(layer, unchanged, collected, Dict<String, PLine>())
+  let found = foldStatements(layer, unchanged, collected, Dict<String, LineRef>())
   # Sorted before numbering, like $strings: discovery order must never reach
   # the generated names.
   let patterns = sort(keys(found))
   let indices = fold(patterns, Dict<String, Int>(), (acc, pattern) => put(acc, pattern, size(acc)))
 
-  fun invalid(acc: Set<PErr>, pattern: String): Set<PErr>
+  fun invalid(acc: Set<Diagnostic>, pattern: String): Set<Diagnostic>
     ret match(_validate(pattern))
-      (message: String) => add(acc, PErr(get(found, pattern) ?? syntheticLine("", 0, 0), $"invalid regex: {message}"))
+      (message: String) => add(acc,
+          Diagnostic(get(found, pattern) ?? syntheticLine("", 0, 0), $"invalid regex: {message}"))
       () => acc
 
   # Named by the layer's owner and the pattern's number in that layer: two
@@ -64,28 +65,29 @@ fun _rxLayer(layer: List<PStmt>, library: String|None): (layer: List<PStmt>, err
       (owner: String) => $"$regexes::regex@{owner}@{index}"
       () => $"$regexes::regex@{index}"
 
-  fun lineOf(index: Int): PLine
+  fun lineOf(index: Int): LineRef
     ret syntheticLine("$regexes", index + 1, 1)
 
-  fun created(pattern: String, index: Int): PStmt
+  fun created(pattern: String, index: Int): Statement
     let line = lineOf(index)
-    let argument = PTupEnt("", false, PeStr(line, pattern), inventedAt(line))
-    let value = PeCall(line, PeName(line, "System::Regex", List(), None), PeTuple(line, listOf(argument)), None)
-    ret PsLet(line, named(index), List(), List(), SNamed(line, "System::Regex", List()), value, "", List(),
-        inventedAt(line), false, List<PStmt>())
+    let argument = TupleEntryExpression("", false, StringExpression(line, pattern), inventedAt(line))
+    let value = CallExpression(line, NamedExpression(line, "System::Regex", List(), None),
+        TupleExpression(line, listOf(argument)), None)
+    ret LetStatement(line, named(index), List(), List(), NamedSpec(line, "System::Regex", List()), value, "", List(),
+        inventedAt(line), false, List<Statement>())
 
-  fun replaced(expression: PExpr): PExpr|None
+  fun replaced(expression: Expression): Expression|None
     ret match(expression)
-      (literal: PeRegex) => (get(indices, literal.pattern) ?? 0)
-          |> (index) => PeName(lineOf(index), named(index), List(), None)
+      (literal: RegexExpression) => (get(indices, literal.pattern) ?? 0)
+          |> (index) => NamedExpression(lineOf(index), named(index), List(), None)
       () => None
 
-  let errors = fold(patterns, Set<PErr>(), invalid)
+  let errors = fold(patterns, Set<Diagnostic>(), invalid)
   if isEmpty(patterns) || !isEmpty(errors)
     ret (layer = layer, errors = errors)
-  let globals = fold(patterns, (globals = List<PStmt>(), index = 0),
+  let globals = fold(patterns, (globals = List<Statement>(), index = 0),
       (acc, pattern) => (globals = append(acc.globals, created(pattern, acc.index)), index = acc.index + 1)).globals
-  ret (layer = concat(globals, rwStmts(layer, rwOnExpr(replaced))), errors = Set<PErr>())
+  ret (layer = concat(globals, rewriteStatements(layer, onExpressions(replaced))), errors = Set<Diagnostic>())
 
 
 # ══ the v1 grammar ══════════════════════════════════════════════════════════

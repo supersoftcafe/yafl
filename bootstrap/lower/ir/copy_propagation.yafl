@@ -1,5 +1,5 @@
 # bootstrap/copy_propagation.yafl — ported from lowering/copy_propagation.py:
-# a Move(M, S) of StackVar into StackVar immediately followed by an op that
+# a Move(M, S) of StackVariable into StackVariable immediately followed by an op that
 # reads M substitutes S into that op; the Move is dropped only when M's TOTAL
 # read count was exactly 1 (other readers keep it). Never across a Label (a
 # merge could see M carrying another value). Iterates to a fixpoint so Move
@@ -21,65 +21,66 @@ import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
 # Apply copy propagation to every function in the application.
-fun propagateCopies(app: CgApp): CgApp
+fun propagateCopies(app: Application): Application
   # One function, to a fixed point: chains collapse one hop at a time.
-  fun [tail] propagateFunction(function: CgFunction): CgFunction
-    let readCounts = countReads(function.fnOps)
-    let walked = walk(function.fnOps, readCounts, 0, Array<Op>(), false)
+  fun [tail] propagateFunction(function: Function): Function
+    let readCounts = countReads(function.operations)
+    let walked = walk(function.operations, readCounts, 0, Array<Operation>(), false)
     ret walked.changed ? propagateFunction(pruneStackVars(function, walked.ops)) : function
 
   # How many ops read each local. Python's get_live_vars returns a frozenset
   # PER OP: an op reading the same var twice (done.io, done.v in one call)
   # counts ONCE. Counting occurrences instead keeps the Move on the
   # multi-reader path where Python drops it.
-  fun countReads(ops: Array<Op>): Dict<String, Int>
+  fun countReads(ops: Array<Operation>): Dict<String, Int>
     ret fold(ops, Dict<String, Int>(), (counts, op) => fold(stackVarNames(opGetLiveVars(op).reads), counts, bumpCount))
 
   # When a pair propagates, both ops are consumed and the walk moves on two.
-  fun [tail] walk(ops: Array<Op>, readCounts: Dict<String, Int>, index: Int, done: Array<Op>,
-      changed: Bool): (ops: Array<Op>, changed: Bool)
+  fun [tail] walk(ops: Array<Operation>, readCounts: Dict<String, Int>, index: Int, done: Array<Operation>,
+      changed: Bool): (ops: Array<Operation>, changed: Bool)
     if index >= size(ops)
       ret (ops = done, changed = changed)
     let next = index + 1 < size(ops) ? ops[index + 1] : None
     ret match(propagated(ops[index], next, readCounts))
-      (emitted: Array<Op>) => walk(ops, readCounts, index + 2, pushAll(done, emitted), true)
+      (emitted: Array<Operation>) => walk(ops, readCounts, index + 2, pushAll(done, emitted), true)
       () => walk(ops, readCounts, index + 1, push(done, ops[index]), changed)
 
-  # The candidate shape: Move(M:StackVar, S:StackVar), then an op that is not
+  # The candidate shape: Move(M:StackVariable, S:StackVariable), then an op that is not
   # a Label and reads M. That op gets S in place of M — the SOURCE INSTANCE,
-  # type included, as Python's replace_params swaps the whole StackVar node; a
+  # type included, as Python's replace_params swaps the whole StackVariable node; a
   # name-only rename would keep the target instance's type and mint a
   # same-name-different-type chimera when the two declarations disagree (the
   # $par_result|unsupported uninit ghost). The Move is dropped only when that
   # was M's one read; other readers elsewhere keep it.
-  fun propagated(op: Op, next: Op|None, readCounts: Dict<String, Int>): Array<Op>|None
-    fun substituted(param: RParam, targetName: String, source: RpStackVar): RParam
+  fun propagated(op: Operation, next: Operation|None, readCounts: Dict<String, Int>): Array<Operation>|None
+    fun substituted(param: RValue, targetName: String, source: StackVariable): RValue
       ret match(param)
-        (:RpStackVar(name = *targetName)) => source
+        (:StackVariable(name = *targetName)) => source
         () => param
 
-    fun pair(move: OpMove, target: RpStackVar, source: RpStackVar, following: Op): Array<Op>|None
+    fun pair(move: MoveOperation, target: StackVariable, source: StackVariable,
+        following: Operation): Array<Operation>|None
       if !contains(stackVarNames(opGetLiveVars(following).reads), target.name)
         ret None
       let rewritten = opReplaceParams(following, (param) => substituted(param, target.name, source))
-      ret countOf(readCounts, target.name) == 1 ? arrayOf<Op>(rewritten) : arrayOf<Op>(move, rewritten)
+      ret countOf(readCounts, target.name) == 1 ? arrayOf<Operation>(rewritten) : arrayOf<Operation>(move, rewritten)
 
     ret match(op, next)
-      (_, :OpLabel) => None
-      (move: OpMove(moveTarget = target: RpStackVar, moveSource = source: RpStackVar), following: Op) => pair(move,
-          target, source, following)
+      (_, :LabelOperation) => None
+      (move: MoveOperation(target = target: StackVariable, source = source: StackVariable), following: Operation) =>
+          pair(move, target, source, following)
       () => None
 
   ret appWithFunctions(app, powerMap(appFunctions(app), propagateFunction))
 
 # Drop stack_var declarations no longer referenced anywhere (reads OR writes).
 # Dead-store elimination shares it: Python's two passes apply the same rule.
-fun pruneStackVars(function: CgFunction, ops: Array<Op>): CgFunction
-  fun mentions(names: Set<String>, op: Op): Set<String>
+fun pruneStackVars(function: Function, ops: Array<Operation>): Function
+  fun mentions(names: Set<String>, op: Operation): Set<String>
     let live = opGetLiveVars(op)
     ret fold(stackVarNames(concat(live.reads, live.writes)), names, add)
 
   let mentioned = fold(ops, Set<String>(), mentions)
-  ret with function(fnOps = ops,
-      fnStackVars = CgStruct(filter(structFieldsOrEmpty(function.fnStackVars),
-          (field) => contains(mentioned, field.fieldName))))
+  ret with function(operations = ops,
+      stackVariables = StructType(filter(structFieldsOrEmpty(function.stackVariables),
+          (field) => contains(mentioned, field.name))))

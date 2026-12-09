@@ -35,12 +35,13 @@ import Bootstrap::StdlibCandidates
 # children first, in op order. Its emitter writes the statics: never a pinned
 # object, never a [pinnable] one unless its class is [shareable] (an array is
 # trimmed to its length first, as compaction would).
-fun _promoteOneFunction(app: CgApp, function: CgFunction,
-    counter: Int): (function: CgFunction, globals: List<CgGlobal>, counter: Int)
+fun _promoteOneFunction(app: Application, function: Function,
+    counter: Int): (function: Function, globals: List<Global>, counter: Int)
   # A construction's value emitted as statics, or, if it cannot be, nothing
   # promoted.
   fun promote(acc: _Promotions, state: RunState, register: String, value: Value): _Promotions
-    ret match(emit(app, state, newEmitter(acc.known, acc.counter, "$si$", Dict()), value, CgDataPointer(false), false))
+    ret match(emit(app, state, newEmitter(acc.known, acc.counter, "$si$", Dict()), value, DataPointerType(false),
+        false))
       (out: Emitted) => _Promotions(fold(keys(out.emitter.statics), acc.known,
           (known, id) => put(known, id, get(out.emitter.statics, id) ?? "")), out.emitter.counter,
           concat(acc.globals, out.emitter.globals), put(acc.promoted, register, out.param))
@@ -48,36 +49,36 @@ fun _promoteOneFunction(app: CgApp, function: CgFunction,
 
   # A promoted construction's NewObject becomes a load of its static, and its
   # initialisation stores go.
-  fun rewritten(ops: Array<Op>, op: Op, promoted: Dict<String, RParam>): Array<Op>
+  fun rewritten(ops: Array<Operation>, op: Operation, promoted: Dict<String, RValue>): Array<Operation>
     ret match(op)
-      (newObject: OpNewObject(newObjRegister = register: RpStackVar)) => match(get(promoted, register.name))
-        (load: RParam) => push(ops, OpMove(Dict(), newObject.newObjRegister, load, false))
+      (newObject: NewObjectOperation(register = register: StackVariable)) => match(get(promoted, register.name))
+        (load: RValue) => push(ops, MoveOperation(Dict(), newObject.register, load, false))
         () => push(ops, op)
-      (:OpMove(moveTarget = :RpObjectField(pointer = register: RpStackVar))) if contains(promoted, register.name) => ops
+      (:MoveOperation(target = :ObjectField(pointer = register: StackVariable))) if contains(promoted, register.name) =>
+          ops
       () => push(ops, op)
 
-  let discovered = constantsOf(app, emptyState, function.fnOps)
-  let out = fold(constructions(function.fnOps, assignedOnce(function.fnOps)),
+  let discovered = constantsOf(app, emptyState, function.operations)
+  let out = fold(constructions(function.operations, assignedOnce(function.operations)),
       _Promotions(Dict(), counter, List(), Dict()),
       (acc, construction) => match(get(discovered.constants.values, construction.register))
         (value: Value) => promote(acc, discovered.state, construction.register, value)
         () => acc)
   if isEmpty(out.promoted)
     ret (function, List(), counter)
-  let ops = fold(function.fnOps, Array<Op>(), (acc, op) => rewritten(acc, op, out.promoted))
-  ret (with function(fnOps = ops), out.globals, out.counter)
+  let ops = fold(function.operations, Array<Operation>(), (acc, op) => rewritten(acc, op, out.promoted))
+  ret (with function(operations = ops), out.globals, out.counter)
 
 # known: the statics emitted so far, by heap id. promoted: each promoted
 # construction's register and the static it now loads.
-class [final] _Promotions(known: Dict<Int, String>, counter: Int, globals: List<CgGlobal>,
-    promoted: Dict<String, RParam>)
+class [final] _Promotions(known: Dict<Int, String>, counter: Int, globals: List<Global>, promoted: Dict<String, RValue>)
 
 # Python merge order: globals = {**all_new_globals, **app.globals} — the NEW
 # globals come FIRST in iteration order, then the old (order matters for
 # emission). Functions stay in app order, and the globals each one promoted
 # follow it: both orders are emission order.
-fun promoteStaticObjects(app: CgApp, counter: Int): (app: CgApp, counter: Int)
-  let out = fold(appFunctions(app), (functions = List<CgFunction>(), globals = List<CgGlobal>(), counter = counter),
+fun promoteStaticObjects(app: Application, counter: Int): (app: Application, counter: Int)
+  let out = fold(appFunctions(app), (functions = List<Function>(), globals = List<Global>(), counter = counter),
       (acc, function) => _promoteOneFunction(app, function, acc.counter)
           |> (one) => (functions = append(acc.functions, one.function), globals = concat(acc.globals, one.globals),
               counter = one.counter))
@@ -87,12 +88,12 @@ fun promoteStaticObjects(app: CgApp, counter: Int): (app: CgApp, counter: Int)
 # ── single-use global inlining ──────────────────────────────────────────────
 
 # The globals a value reads.
-fun _globalsReadByRParam(value: RParam): List<String>
+fun _globalsReadByRParam(value: RValue): List<String>
   ret _globalNames(flatten(value, true))
 
 # The globals an op reads. Writes are not counted: a static object is a
 # constant, so no op writes one, and single use is about its readers.
-fun _globalsReadByOp(op: Op): List<String>
+fun _globalsReadByOp(op: Operation): List<String>
   ret _globalNames(allParams(op))
 
 # Names are deduped ON THE LIST, deliberately — NOT by building a Set. An op
@@ -102,9 +103,9 @@ fun _globalsReadByOp(op: Op): List<String>
 # firstFunction index below was introduced to remove. A linear scan over three
 # or four names allocates nothing but the cons cells, and the order is not
 # observed — both consumers fold these into Dicts.
-fun _globalNames(params: List<RParam>): List<String>
-  ret fold(params, List<String>(), (names, param) => match(param)
-    (global: RpGlobalVar) => any(names, (name) => name == global.name) ? names : prepend(global.name, names)
+fun _globalNames(parameters: List<RValue>): List<String>
+  ret fold(parameters, List<String>(), (names, param) => match(param)
+    (global: GlobalVariable) => any(names, (name) => name == global.name) ? names : prepend(global.name, names)
     () => names)
 
 # Reference counts per global name, AND the first function whose ops mention
@@ -117,66 +118,67 @@ fun _globalNames(params: List<RParam>): List<String>
 # convertStaticObjectsPass rounds were 1777s of a 2586s compile (69%). This
 # sweep already visits every op, so recording the first function costs nothing
 # and makes the lookup O(log n).
-fun _countGlobalRefs(app: CgApp): _References
+fun _countGlobalRefs(app: Application): _References
   # FIRST in iteration order — the same function the old per-candidate scan
   # would have stopped at, since both walk appFunctions in order.
   fun firstSeen(firstFunction: Dict<String, String>, name: String, functionName: String): Dict<String, String>
     ret contains(firstFunction, name) ? firstFunction : put(firstFunction, name, functionName)
 
-  fun countGlobal(counts: Dict<String, Int>, global: CgGlobal): Dict<String, Int>
-    let withInit = match(global.globalInit)
-      (init: RParam) => fold(_globalsReadByRParam(init), counts, bumpCount)
+  fun countGlobal(counts: Dict<String, Int>, global: Global): Dict<String, Int>
+    let withInit = match(global.init)
+      (init: RValue) => fold(_globalsReadByRParam(init), counts, bumpCount)
       () => counts
-    ret match(global.globalLazyInitFlag)
+    ret match(global.lazyInitFlag)
       (flag: String) => bumpCount(withInit, flag)
       () => withInit
 
   let fromOps = fold(appFunctions(app), _References(Dict(), Dict()),
-      (acc, function) => fold(function.fnOps, acc,
+      (acc, function) => fold(function.operations, acc,
           (opAcc, op) => fold(_globalsReadByOp(op), opAcc,
               (nameAcc, name) => _References(bumpCount(nameAcc.counts, name),
-                  firstSeen(nameAcc.firstFunction, name, function.fnName)))))
+                  firstSeen(nameAcc.firstFunction, name, function.name)))))
   ret with fromOps(counts = fold(appGlobals(app), fromOps.counts, countGlobal))
 
 class [final] _References(counts: Dict<String, Int>, firstFunction: Dict<String, String>)
 
 # Each singly-Moved local's source.
-fun _buildValueMap(ops: Array<Op>): Dict<String, RParam>
-  let moves = fold(ops, (counts = Dict<String, Int>(), values = Dict<String, RParam>()), (acc, op) => match(op)
-    (move: OpMove(moveTarget = target: RpStackVar)) => (counts = bumpCount(acc.counts, target.name),
-        values = put(acc.values, target.name, move.moveSource))
+fun _buildValueMap(ops: Array<Operation>): Dict<String, RValue>
+  let moves = fold(ops, (counts = Dict<String, Int>(), values = Dict<String, RValue>()), (acc, op) => match(op)
+    (move: MoveOperation(target = target: StackVariable)) => (counts = bumpCount(acc.counts, target.name),
+        values = put(acc.values, target.name, move.source))
     () => acc)
   ret fold(keys(moves.values), moves.values,
       (values, name) => countOf(moves.counts, name) == 1 ? values : remove(values, name))
 
-# Trace `value` through StackVar copies to a GlobalVar name, or None.
-fun [tail] _traceToGlobal(value: RParam, values: Dict<String, RParam>): String|None
+# Trace `value` through StackVariable copies to a GlobalVariable name, or None.
+fun [tail] _traceToGlobal(value: RValue, values: Dict<String, RValue>): String|None
   ret match(value)
-    (global: RpGlobalVar) => global.name
-    (variable: RpStackVar) => match(get(values, variable.name))
-      (source: RParam) => _traceToGlobal(source, values)
+    (global: GlobalVariable) => global.name
+    (variable: StackVariable) => match(get(values, variable.name))
+      (source: RValue) => _traceToGlobal(source, values)
       () => None
     () => None
 
 # `function` does nothing but copy the source global to the target global.
-fun _isTrivialCopyFn(function: CgFunction, sourceName: String, targetName: String): Bool
+fun _isTrivialCopyFn(function: Function, sourceName: String, targetName: String): Bool
   # Rules out a trivial copy function: it calls, allocates or branches.
-  fun isHard(op: Op): Bool
+  fun isHard(op: Operation): Bool
     ret match(op)
-      (:OpCall|OpNewObject|OpJumpIf) => true
-      (:OpLabel|OpMove|OpJump|OpSwitchJump|OpPhi|OpReturn|OpReturnVoid|OpAbort) => false
-      (:OpIfTask|OpAssertNotTask|OpAwait|OpProfEnter|OpProfLeave) => false
+      (:CallOperation|NewObjectOperation|JumpIfOperation) => true
+      (:LabelOperation|MoveOperation|JumpOperation|SwitchJumpOperation|PhiOperation|ReturnOperation|ReturnVoidOperation|AbortOperation) =>
+          false
+      (:IfTaskOperation|AssertNotTaskOperation|AwaitOperation|ProfileEnterOperation|ProfileLeaveOperation) => false
 
-  fun writesTarget(op: Op): Bool
+  fun writesTarget(op: Operation): Bool
     ret match(op)
-      (:OpMove(moveTarget = :RpGlobalVar(name = *targetName))) => true
+      (:MoveOperation(target = :GlobalVariable(name = *targetName))) => true
       () => false
 
-  if any(function.fnOps, isHard)
+  if any(function.operations, isHard)
     ret false
-  let writes = filter(function.fnOps, writesTarget)
+  let writes = filter(function.operations, writesTarget)
   ret match(exactly(writes, 1) ? nthOf(writes, 0) : None)
-    (write: OpMove) => match(_traceToGlobal(write.moveSource, _buildValueMap(function.fnOps)))
+    (write: MoveOperation) => match(_traceToGlobal(write.source, _buildValueMap(function.operations)))
       (:String*sourceName) => true
       () => false
     () => false
@@ -184,40 +186,40 @@ fun _isTrivialCopyFn(function: CgFunction, sourceName: String, targetName: Strin
 # Inline static globals that are used only once, as the source of a trivial
 # lazy-init copy: the target global becomes the static object global, and the
 # static and the copy function go.
-fun inlineSingleUseGlobals(app: CgApp): CgApp
+fun inlineSingleUseGlobals(app: Application): Application
   # A static global (objectName set, no lazy init) referenced EXACTLY once,
   # from a lazy-init function that is a trivial copy into its target. The
   # single referencing function comes from the index built alongside the
   # counts, not a fresh sweep per candidate.
-  fun tryFold(folds: List<_Fold>, candidate: CgGlobal, references: _References,
-      lazyTargets: Dict<String, CgGlobal>): List<_Fold>
-    if countOf(references.counts, candidate.globalName) != 1
+  fun tryFold(folds: List<_Fold>, candidate: Global, references: _References,
+      lazyTargets: Dict<String, Global>): List<_Fold>
+    if countOf(references.counts, candidate.name) != 1
       ret folds
     # A fold list, scanned by name — order is not observed.
-    ret match(candidate, get(references.firstFunction, candidate.globalName))
-      (:CgGlobal(globalObjectName = :String, globalLazyInitFunction = :None), copyName: String) =>
-          match(get(lazyTargets, copyName), appFunction(app, copyName))
-            (target: CgGlobal, copy: CgFunction) if _isTrivialCopyFn(copy, candidate.globalName, target.globalName) =>
-                prepend(foldInto(candidate, copyName, target), folds)
-            () => folds
+    ret match(candidate, get(references.firstFunction, candidate.name))
+      (:Global(objectName = :String, lazyInitFunction = :None), copyName: String) => match(get(lazyTargets, copyName),
+          appFunction(app, copyName))
+        (target: Global, copy: Function) if _isTrivialCopyFn(copy, candidate.name, target.name) =>
+            prepend(foldInto(candidate, copyName, target), folds)
+        () => folds
       () => folds
 
   # The target takes the static's object and init, and loses its lazy init.
-  fun foldInto(candidate: CgGlobal, copyName: String, target: CgGlobal): _Fold
-    ret _Fold(candidate.globalName, copyName, target.globalName,
-        with target(globalInit = candidate.globalInit, globalObjectName = candidate.globalObjectName,
-            globalLazyInitFunction = None, globalLazyInitFlag = None))
+  fun foldInto(candidate: Global, copyName: String, target: Global): _Fold
+    ret _Fold(candidate.name, copyName, target.name,
+        with target(init = candidate.init, objectName = candidate.objectName, lazyInitFunction = None,
+            lazyInitFlag = None))
 
   # lazy-init function name -> the global it initialises. This replaced a scan
   # of the whole ordered global list per candidate; FIRST wins, matching the
   # order that scan walked in.
-  fun lazyTargetsOf(globals: List<CgGlobal>): Dict<String, CgGlobal>
-    ret fold(globals, Dict<String, CgGlobal>(), (targets, global) => match(global.globalLazyInitFunction)
+  fun lazyTargetsOf(globals: List<Global>): Dict<String, Global>
+    ret fold(globals, Dict<String, Global>(), (targets, global) => match(global.lazyInitFunction)
       (initFunction: String) => contains(targets, initFunction) ? targets : put(targets, initFunction, global)
       () => targets)
 
-  fun folded(global: CgGlobal, folds: List<_Fold>): CgGlobal
-    ret match(firstWhere(folds, (done) => done.targetName == global.globalName))
+  fun folded(global: Global, folds: List<_Fold>): Global
+    ret match(firstWhere(folds, (done) => done.targetName == global.name))
       (done: _Fold) => done.replacement
       () => global
 
@@ -230,19 +232,19 @@ fun inlineSingleUseGlobals(app: CgApp): CgApp
   let folds = fold(globals, List<_Fold>(), (acc, global) => tryFold(acc, global, references, lazyTargets))
   if isEmpty(folds)
     ret app
-  ret appOf(filter(appFunctions(app), (function) => !any(folds, (done) => done.functionName == function.fnName)),
+  ret appOf(filter(appFunctions(app), (function) => !any(folds, (done) => done.functionName == function.name)),
       appObjects(app),
       globals
-          |> (unfolded) => filter(unfolded, (global) => !any(folds, (done) => done.staticName == global.globalName))
+          |> (unfolded) => filter(unfolded, (global) => !any(folds, (done) => done.staticName == global.name))
           |> (kept) => map(kept, (global) => folded(global, folds)))
 
 # One committed fold: the static global removed, the copy function removed,
 # the target replaced.
-class [final] _Fold(staticName: String, functionName: String, targetName: String, replacement: CgGlobal)
+class [final] _Fold(staticName: String, functionName: String, targetName: String, replacement: Global)
 
 # One iteration of: promote constructions → settle globals whose initialiser
 # is now a constant → inline single-use globals → trim.
-fun convertStaticObjectsPass(app: CgApp, counter: Int): (app: CgApp, counter: Int)
+fun convertStaticObjectsPass(app: Application, counter: Int): (app: Application, counter: Int)
   let promoted = promoteStaticObjects(app, counter)
   let converted = promoted.app
       |> (promotedApp) => settleGlobals(promotedApp)
@@ -255,28 +257,28 @@ fun convertStaticObjectsPass(app: CgApp, counter: Int): (app: CgApp, counter: In
 
 # `value` with each global it reads replaced by that global's constant
 # (literal discovery's reading of it); Stop when one has none.
-fun _resolvedConstants(value: RParam, app: CgApp): RParam|Stop
+fun _resolvedConstants(value: RValue, app: Application): RValue|Stop
   ret match(value)
-    (global: RpGlobalVar) => globalValue(app, global.name)
+    (global: GlobalVariable) => globalValue(app, global.name)
         ?> (constant: Value) => emit(app, emptyState, newEmitter(Dict(), 0, staticPrefix, Dict()), constant,
-            global.fieldType, true)
+            global.type, true)
         ?> (out: Emitted) => out.param
-    (struct: RpNewStruct) => fold<RpNamedValue, List<RpNamedValue>|Stop>(struct.values, List<RpNamedValue>(),
-        (acc: List<RpNamedValue>|Stop, named) => acc
-            ?> (resolved: List<RpNamedValue>) => _resolvedConstants(named.value, app)
-            ?> (constant: RParam) => append(resolved, with named(value = constant)))
-        ?> (values: List<RpNamedValue>) => RpNewStruct(values)
-    (:RpInteger|RpString) => value
+    (struct: NewStruct) => fold<NamedValue, List<NamedValue>|Stop>(struct.values, List<NamedValue>(),
+        (acc: List<NamedValue>|Stop, named) => acc
+            ?> (resolved: List<NamedValue>) => _resolvedConstants(named.value, app)
+            ?> (constant: RValue) => append(resolved, with named(value = constant)))
+        ?> (values: List<NamedValue>) => NewStruct(values)
+    (:IntegerConstant|StringConstant) => value
     () => Stop(opaque)
 
-# Resolve GlobalVar refs in flat-struct global inits to their constants.
-fun resolveFlatStructGlobalInits(app: CgApp): CgApp
-  fun resolved(global: CgGlobal): CgGlobal
+# Resolve GlobalVariable refs in flat-struct global inits to their constants.
+fun resolveFlatStructGlobalInits(app: Application): Application
+  fun resolved(global: Global): Global
     ret match(global)
-      (:CgGlobal(globalObjectName = :None, globalLazyInitFunction = :None, globalInit = init: RpNewStruct)) =>
-          match(_resolvedConstants(init, app))
-            (constants: RParam) => with global(globalInit = constants)
-            (:Stop) => global
+      (:Global(objectName = :None, lazyInitFunction = :None, init = init: NewStruct)) => match(_resolvedConstants(init,
+          app))
+        (constants: RValue) => with global(init = constants)
+        (:Stop) => global
       () => global
 
   ret appOf(appFunctions(app), appObjects(app), map(appGlobals(app), resolved))

@@ -75,25 +75,25 @@ def order_lets(statements: list[s.Statement]) -> list[s.Statement]:
         return rw.UNCHANGED
 
     root = g.ResolverRoot(statements)
-    return [rw.resolved(stmt.search_and_replace(root, visit), stmt) for stmt in statements]
+    return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in statements]
 
 
-def _ordered(stmts: list[s.Statement]) -> list[s.Statement] | None:
+def _ordered(statements: list[s.Statement]) -> list[s.Statement] | None:
     """One sequence in dependency order, keeping the written order wherever
     it can; None when that is the written order and nothing was promoted."""
-    if not any(isinstance(stmt, s.LetStatement) for stmt in stmts):
+    if not any(isinstance(stmt, s.LetStatement) for stmt in statements):
         return None
     # Promote every let on a cycle a promotion can break, until none is left.
     promoted = False
     while True:
-        needs = _needs(stmts)
+        needs = _needs(statements)
         edges = {str(i): [str(v) for v in vs] for i, vs in enumerate(needs)}
         cyclic = {int(i) for scc in strongly_connected_components(list(edges), edges)
                   if len(scc) > 1 or scc[0] in edges[scc[0]]
-                  for i in scc if not _deferred(stmts[int(i)])}
+                  for i in scc if not _deferred(statements[int(i)])}
         if not cyclic:
             break
-        stmts = [_as_lazy(statement) if index in cyclic else statement for index, statement in enumerate(stmts)]
+        statements = [_as_lazy(statement) if index in cyclic else statement for index, statement in enumerate(statements)]
         promoted = True
 
     order: list[int] = []
@@ -109,11 +109,11 @@ def _ordered(stmts: list[s.Statement]) -> list[s.Statement] | None:
             place(need)
         order.append(i)
 
-    for i in range(len(stmts)):
+    for i in range(len(statements)):
         place(i)
-    if order == list(range(len(stmts))) and not promoted:
+    if order == list(range(len(statements))) and not promoted:
         return None
-    return [stmts[i] for i in order]
+    return [statements[i] for i in order]
 
 
 def _needs(stmts: list[s.Statement]) -> list[list[int]]:

@@ -16,7 +16,7 @@ from __future__ import annotations
 import dataclasses
 
 from codegen.gen import Application
-from codegen.ops import Op, JumpIf, Jump
+from codegen.ops import Operation, JumpIf, Jump
 from lowering.ssa_defs import single_defs, static_int
 
 
@@ -24,7 +24,7 @@ def resolve_known_tags(app: Application) -> Application:
     new_functions = {}
     for name, fn in app.functions.items():
         defs = single_defs(fn)
-        new_ops: list[Op] = []
+        new_ops: list[Operation] = []
         folded = False
         for op in fn.ops:
             if isinstance(op, JumpIf):

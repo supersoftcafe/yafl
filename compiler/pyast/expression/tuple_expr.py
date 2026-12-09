@@ -137,15 +137,15 @@ class TupleExpression(Expression):
                 entries.append(x)
                 continue
             stype = x.value.get_type(resolver)
-            lr = x.value.line_ref
-            fresh = [f"$spread{idx}$f{i}@{lr.hash6()}" for i in range(len(stype.entries))]
-            targets = [s.LetStatement(lr, nm, None, {}, (), None, None) for nm in fresh]
-            binders.append(s.DestructureStatement(lr, '_', None, {}, (), x.value, None, targets))
-            entries.extend(TupleEntryExpression.invented(None, NamedExpression(lr, nm)) for nm in fresh)
+            line_ref = x.value.line_ref
+            fresh = [f"$spread{idx}$f{i}@{line_ref.hash6()}" for i in range(len(stype.entries))]
+            targets = [s.LetStatement(line_ref, nm, None, {}, (), None, None) for nm in fresh]
+            binders.append(s.DestructureStatement(line_ref, '_', None, {}, (), x.value, None, targets))
+            entries.extend(TupleEntryExpression.invented(None, NamedExpression(line_ref, nm)) for nm in fresh)
         block = BlockExpression(self.line_ref, binders,
                                 TupleExpression(self.line_ref, entries))
-        expr, block_globals, block_hints = block.compile(resolver, expected_type)
-        return expr, globals + block_globals, block_hints
+        expression, block_globals, block_hints = block.compile(resolver, expected_type)
+        return expression, globals + block_globals, block_hints
 
     def compile(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> tuple[Expression, list[s.Statement], h.Hints]:
         if any(x.spread for x in self.expressions):
@@ -177,8 +177,8 @@ class TupleExpression(Expression):
             return expected_entries[i].type if i < len(expected_entries) else None
         p = [x.compile(resolver, entry_expected(i)) for i, x in enumerate(self.expressions)]
         new_expressions, new_statements_lists, hint_parts = zip(*p) if p else ([], [], [])
-        expr = dataclasses.replace(self, expressions=list(new_expressions))
-        return (converted(expr, expected_type, resolver),
+        expression = dataclasses.replace(self, expressions=list(new_expressions))
+        return (converted(expression, expected_type, resolver),
                 list(x for l in new_statements_lists for x in l), h.merge(*hint_parts))
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
@@ -203,7 +203,7 @@ class TupleExpression(Expression):
         return errors or []
 
     def generate(self, resolver: g.Resolver) -> g.OperationBundle:
-        param_bundles = [expr.generate(resolver).with_prefix(f"e{index}") for index, expr in enumerate(self.expressions)]
+        param_bundles = [expression.generate(resolver).with_prefix(f"e{index}") for index, expression in enumerate(self.expressions)]
         # NewStruct field-name → result_var mapping is pinned to declared positions,
         # so the resulting tuple value is unaffected by any reordering of evaluation below.
         value = cg_p.NewStruct(tuple(((f"_{idx}", x.result_var) for idx, x in enumerate(param_bundles))))

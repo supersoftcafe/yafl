@@ -2,18 +2,18 @@ from __future__ import annotations
 
 import dataclasses
 
-from codegen.param import GlobalFunction, VirtualFunction, StackVar, StructField, NewStruct, RParam
+from codegen.param import GlobalFunction, VirtualFunction, StackVariable, StructField, NewStruct, RValue
 from codegen.ops import Call, Move
 from codegen.gen import Application
 from codegen.ir import Object, Function
 from langtools import group_by_key
 
 
-def _fun_value_map(func: Function) -> dict[str, RParam]:
-    """Single-assigned StackVar name → source, for tracing an indirect call's
+def _fun_value_map(func: Function) -> dict[str, RValue]:
+    """Single-assigned StackVariable name → source, for tracing an indirect call's
     fun_t value back to the known function it holds."""
     counts: dict[str, int] = {}
-    values: dict[str, RParam] = {}
+    values: dict[str, RValue] = {}
     for op in func.ops:
         for written in op.get_live_vars()[1]:
             if isinstance(op, Move):
@@ -24,14 +24,14 @@ def _fun_value_map(func: Function) -> dict[str, RParam]:
     return {n: v for n, v in values.items() if counts[n] == 1}
 
 
-def _resolve_fun(rp: RParam, vmap: dict[str, RParam], depth: int = 16) -> GlobalFunction | None:
+def _resolve_fun(rp: RValue, vmap: dict[str, RValue], depth: int = 16) -> GlobalFunction | None:
     """Chase an indirect call's fun_t expression through single-assignment
     copies (and fields of known structs) to a GlobalFunction, or None."""
     while depth > 0:
         depth -= 1
         if isinstance(rp, GlobalFunction):
             return rp
-        if isinstance(rp, StackVar):
+        if isinstance(rp, StackVariable):
             nxt = vmap.get(rp.name)
             if nxt is None:
                 return None
@@ -39,7 +39,7 @@ def _resolve_fun(rp: RParam, vmap: dict[str, RParam], depth: int = 16) -> Global
             continue
         if isinstance(rp, StructField):
             base = rp.struct
-            if isinstance(base, StackVar):
+            if isinstance(base, StackVariable):
                 base = vmap.get(base.name)
             if isinstance(base, NewStruct):
                 val = next((v for n, v in base.values if n == rp.field), None)
@@ -51,7 +51,7 @@ def _resolve_fun(rp: RParam, vmap: dict[str, RParam], depth: int = 16) -> Global
     return None
 
 
-def __optimize_call(call: Call, slots: dict[str, list[str]], vmap: dict[str, RParam]) -> Call:
+def __optimize_call(call: Call, slots: dict[str, list[str]], vmap: dict[str, RValue]) -> Call:
     func_expr = call.function
     if isinstance(func_expr, VirtualFunction):
         globals = slots[func_expr.name]
@@ -62,7 +62,7 @@ def __optimize_call(call: Call, slots: dict[str, list[str]], vmap: dict[str, RPa
     # the array fill loop calling its init closure — becomes a direct call,
     # which the inliner can then absorb (an indirect call inside a loop
     # blocks clang's vectoriser outright).
-    elif isinstance(func_expr, (StackVar, StructField)):
+    elif isinstance(func_expr, (StackVariable, StructField)):
         resolved = _resolve_fun(func_expr, vmap)
         if resolved is not None:
             return dataclasses.replace(call, function=resolved)

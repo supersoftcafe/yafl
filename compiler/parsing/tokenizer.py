@@ -142,8 +142,8 @@ def tokenize(content: str, filename: str) -> List[Token]:
         indent = len(match[0]) if (match := __ws.match(line)) else 0
         offset = indent
         while offset < len(line):
-            for expr, kind in __kinds:
-                if match := expr.match(line, offset):
+            for expression, kind in __kinds:
+                if match := expression.match(line, offset):
                     match = match[0]
                     if kind:
                         if kind == TokenKind.IDENTIFIER and match in __keywords:
@@ -155,9 +155,9 @@ def tokenize(content: str, filename: str) -> List[Token]:
     if tokens:
         tk = tokens[-1]
         # The end of the file: the place the next character would be, one wide.
-        lr = LineRef(filename, tk.line_ref.line, tk.line_ref.offset + tk.line_ref.length, 1)
+        line_ref = LineRef(filename, tk.line_ref.line, tk.line_ref.offset + tk.line_ref.length, 1)
     else:
-        lr = LineRef(filename, 1, 1, 1)
-    tokens.append(Token(TokenKind.EOF, "", 0, lr))
+        line_ref = LineRef(filename, 1, 1, 1)
+    tokens.append(Token(TokenKind.EOF, "", 0, line_ref))
 
     return tokens

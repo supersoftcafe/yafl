@@ -31,7 +31,7 @@ class StringExpression(Expression):
     value: str
     # The literal as written, quotes and escapes included, for the formatter.
     # Never part of identity: "\x41" and "A" are the same literal.
-    spelling: str = field(default="", compare=False)
+    text: str = field(default="", compare=False)
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
         return t.BuiltinSpec(self.line_ref, "str")
@@ -61,7 +61,7 @@ class _NumericLiteral(Expression):
     precision: int = 0
     # The literal as written (radix, underscores, suffix, a char's quotes),
     # for the formatter. Never part of identity: 'A' is 65i32 (RULED 07-04).
-    spelling: str = field(default="", compare=False)
+    text: str = field(default="", compare=False)
 
     # Subclass contract.
     _KIND: ClassVar[str]               # builtin family: "int" / "float"
@@ -86,7 +86,7 @@ class _NumericLiteral(Expression):
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         return []
 
-    def _emit(self) -> cg_p.RParam:
+    def _emit(self) -> cg_p.RValue:
         raise NotImplementedError()
 
     def generate(self, resolver: g.Resolver) -> g.OperationBundle:
@@ -100,7 +100,7 @@ class IntegerExpression(_NumericLiteral):
     _WIDTHS = _INT_WIDTHS
 
 
-    def _emit(self) -> cg_p.RParam:
+    def _emit(self) -> cg_p.RValue:
         # precision 0 -> bigint in codegen (lowered to a heap value by integers.py).
         return cg_p.Integer(self.value, self.precision)
 
@@ -111,7 +111,7 @@ class FloatExpression(_NumericLiteral):
     _WIDE = "float64"
     _WIDTHS = _FLOAT_WIDTHS
 
-    def _emit(self) -> cg_p.RParam:
+    def _emit(self) -> cg_p.RValue:
         # precision 0 -> float64, the natural machine default (no lowering needed).
         return cg_p.Float(self.value, self.precision or 64)
 
@@ -179,7 +179,7 @@ class NothingExpression(Expression):
 
 
 
-def is_literal_value(expr) -> bool:
+def is_literal_value(expression) -> bool:
     """A value with no captures, no effects and no evaluation order.
 
     THE shared definition: both `[const]` (lets.py) and the field/parameter
@@ -192,16 +192,16 @@ def is_literal_value(expr) -> bool:
     that makes `parent: Node|None = None` (the most natural default there is)
     expressible, via the `[const] None` the stdlib declares."""
     from pyast.expression.tuple_expr import TupleExpression
-    expr = strip_conversions(expr)
-    if isinstance(expr, TupleExpression):
+    expression = strip_conversions(expression)
+    if isinstance(expression, TupleExpression):
         return all(not en.spread and is_literal_value(en.value)
-                   for en in expr.expressions)
-    return isinstance(expr, (IntegerExpression, FloatExpression,
+                   for en in expression.expressions)
+    return isinstance(expression, (IntegerExpression, FloatExpression,
                              StringExpression, BoolExpression,
                              NothingExpression))
 
 
-def strip_conversions(expr):
+def strip_conversions(expression):
     """See through inserted conversions to the value underneath.
 
     By check time a default has been through the compile fixpoint, which boxes
@@ -209,6 +209,6 @@ def strip_conversions(expr):
     ConvertExpression). A conversion of a constant is still a constant — same
     value, different representation — so the literal rules look through it."""
     from pyast.expression.conversion import ConvertExpression
-    while isinstance(expr, ConvertExpression):
-        expr = expr.inner
-    return expr
+    while isinstance(expression, ConvertExpression):
+        expression = expression.inner
+    return expression

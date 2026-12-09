@@ -4,12 +4,12 @@ import dataclasses
 
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Move, Call
-from codegen.param import StackVar
+from codegen.ops import Operation, Move, Call
+from codegen.param import StackVariable
 
 
-def __collect_reads(ops: tuple[Op, ...]) -> set[str]:
-    """Collect all StackVar names that are ever read across all ops."""
+def __collect_reads(ops: tuple[Operation, ...]) -> set[str]:
+    """Collect all StackVariable names that are ever read across all ops."""
     reads: set[str] = set()
     for op in ops:
         r, _ = op.get_live_vars()
@@ -24,11 +24,11 @@ def __eliminate_once(fn: Function) -> Function:
     new_ops = []
     changed = False
     for op in fn.ops:
-        if isinstance(op, Move) and isinstance(op.target, StackVar):
+        if isinstance(op, Move) and isinstance(op.target, StackVariable):
             if op.target.name not in reads and not op.keep:
                 changed = True
                 continue  # drop dead store entirely
-        elif isinstance(op, Call) and isinstance(op.register, StackVar):
+        elif isinstance(op, Call) and isinstance(op.register, StackVariable):
             if op.register.name not in reads:
                 op = dataclasses.replace(op, register=None, result_type=op.register.get_type())
                 changed = True
@@ -63,5 +63,5 @@ def __eliminate_dead_stores_fn(fn: Function) -> Function:
 
 
 def eliminate_dead_stores(app: Application) -> Application:
-    """Remove dead StackVar assignments from all functions."""
+    """Remove dead StackVariable assignments from all functions."""
     return dataclasses.replace(app, functions={name: __eliminate_dead_stores_fn(fn) for name, fn in app.functions.items()})

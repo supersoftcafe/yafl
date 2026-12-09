@@ -1,6 +1,6 @@
 # bootstrap/ssa_defs.yafl — ported from lowering/ssa_defs.py: SSA def-chain
 # analysis over the pre-async IR — a LIBRARY, not a pass. Pre-async, every
-# StackVar has at most one definition (ssa_validate enforces it), so "what
+# StackVariable has at most one definition (ssa_validate enforces it), so "what
 # value does this local hold?" is answerable by chasing Moves. Several
 # pipeline stages share that question — struct-read folding, known-tag
 # resolution, string-append flattening — and this module is its single home.
@@ -19,111 +19,111 @@ import Bootstrap::StdlibCandidates
 # A value simple enough to duplicate into each read site: pure, no evaluation
 # order, no code growth beyond a name. (RuntimeInvoke and friends are
 # excluded — side effects / non-trivial C expressions stay anchored.)
-fun isDuplicable(param: RParam): Bool
-  ret param is RpStackVar|RpInteger|RpString|RpFloat|RpNullPointer|RpGlobalVar|RpGlobalFunction
+fun isDuplicable(param: RValue): Bool
+  ret param is StackVariable|IntegerConstant|StringConstant|FloatConstant|NullPointer|GlobalVariable|GlobalFunction
 
 # Def-chain depth bound (copies of copies of packs).
 let maxChase = 8
-# Each StackVar's sole defining source, DICT-backed (Python dicts port as
+# Each StackVariable's sole defining source, DICT-backed (Python dicts port as
 # Dict for lookup). The _Definition wrapper keeps "absent" and
 # "known-unknowable" (Phi merge, call result, repeated definition) distinct,
 # exactly like Python's dict-with-None-values — both answer None from
 # `definition`, which is also Python's `defs.get(name)` behaviour.
 class [final] SsaDefs(definitions: Dict<String, _Definition>)
-class [final] _Definition(source: RParam|None)
+class [final] _Definition(source: RValue|None)
 
-fun singleDefs(function: CgFunction): SsaDefs
+fun singleDefs(function: Function): SsaDefs
   # A Move's source; anything else (a call result, a Phi merge) is
   # unknowable. A REPEATED definition poisons to None (defensive —
   # ssa_validate should forbid it pre-async).
-  fun define(defs: SsaDefs, written: RParam, op: Op): SsaDefs
+  fun define(defs: SsaDefs, written: RValue, op: Operation): SsaDefs
     ret match(written)
-      (variable: RpStackVar) => with defs(definitions = put(defs.definitions, variable.name,
+      (variable: StackVariable) => with defs(definitions = put(defs.definitions, variable.name,
           match(get(defs.definitions, variable.name), op)
             (:_Definition, _) => _Definition(None)
-            (_, move: OpMove) => _Definition(move.moveSource)
+            (_, move: MoveOperation) => _Definition(move.source)
             () => _Definition(None)))
       () => defs # unreachable: only locals are written
 
-  ret fold(function.fnOps, SsaDefs(Dict()),
+  ret fold(function.operations, SsaDefs(Dict()),
       (defs, op) => fold(opGetLiveVars(op).writes, defs, (acc, written) => define(acc, written, op)))
 
-fun definition(defs: SsaDefs, name: String): RParam|None
+fun definition(defs: SsaDefs, name: String): RValue|None
   ret match(get(defs.definitions, name))
     (known: _Definition) => known.source
     () => None
 
-# How many ops read each StackVar (a def whose value is read exactly once can
+# How many ops read each StackVariable (a def whose value is read exactly once can
 # be absorbed into its sole reader). saved_vars count as reads — a var marked
 # to persist across a call has a future reader (async lowering's state
 # machine) that get_live_vars cannot see; deadstores applies the same rule,
 # and dropping such a def segfaults at resumption.
-fun readCounts(function: CgFunction): Dict<String, Int>
-  fun countLocal(counts: Dict<String, Int>, param: RParam): Dict<String, Int>
+fun readCounts(function: Function): Dict<String, Int>
+  fun countLocal(counts: Dict<String, Int>, param: RValue): Dict<String, Int>
     ret match(param)
-      (variable: RpStackVar) => bumpCount(counts, variable.name)
+      (variable: StackVariable) => bumpCount(counts, variable.name)
       () => counts
 
-  ret fold(function.fnOps, Dict<String, Int>(),
+  ret fold(function.operations, Dict<String, Int>(),
       (counts, op) => fold(values(op.opSavedVars), fold(opGetLiveVars(op).reads, counts, countLocal), countLocal))
 
-# Chase `param` through StackVar copies to its defining value, if that value
+# Chase `param` through StackVariable copies to its defining value, if that value
 # is statically known. Returns a NewStruct/Integer/... or None.
-fun [tail] resolveValue(param: RParam, defs: SsaDefs, depth: Int): RParam|None
+fun [tail] resolveValue(param: RValue, defs: SsaDefs, depth: Int): RValue|None
   # A field of a chased NewStruct: its value chased, else the raw one
   # (`resolve_value(fval) or fval`).
-  fun fieldOf(read: RpStructField): RParam|None
-    ret match(resolveValue(read.structVal, defs, depth - 1))
-      (packed: RpNewStruct) => match(firstWhere(packed.values, (named) => named.name == read.field))
-        (field: RpNamedValue) => resolveValue(field.value, defs, depth - 1) ?? field.value
+  fun fieldOf(read: StructField): RValue|None
+    ret match(resolveValue(read.structValue, defs, depth - 1))
+      (packed: NewStruct) => match(firstWhere(packed.values, (named) => named.name == read.field))
+        (field: NamedValue) => resolveValue(field.value, defs, depth - 1) ?? field.value
         () => None
       () => None
 
   if depth <= 0
     ret None
   ret match(param)
-    (variable: RpStackVar) => match(definition(defs, variable.name))
-      (source: RParam) => resolveValue(source, defs, depth - 1)
+    (variable: StackVariable) => match(definition(defs, variable.name))
+      (source: RValue) => resolveValue(source, defs, depth - 1)
       () => None
-    (read: RpStructField) => fieldOf(read)
-    (:RpNewStruct|RpInteger|RpString|RpFloat|RpNullPointer|RpGlobalVar|RpGlobalFunction) => param
+    (read: StructField) => fieldOf(read)
+    (:NewStruct|IntegerConstant|StringConstant|FloatConstant|NullPointer|GlobalVariable|GlobalFunction) => param
     () => None
 
 # The compile-time integer value of `param`, or None if not decidable.
-fun staticInt(param: RParam, defs: SsaDefs): Int|None
+fun staticInt(param: RValue, defs: SsaDefs): Int|None
   # A conjunction: false once any test is known to fail, true once every
   # test is known to hold.
-  fun nullTest(acc: _NullTests, test: RpNullTest): _NullTests
+  fun nullTest(acc: _NullTests, test: NullPatternTest): _NullTests
     ret match(staticNull(test.word, defs, maxChase))
       (isNull: Bool) => with acc(fails = acc.fails || isNull != test.isNull)
       () => with acc(allKnown = false)
 
   ret match(param)
-    (test: RpIntEqConst) => match(staticInt(test.value, defs))
-      (value: Int) => value == test.constVal ? 1 : 0
+    (test: IntegerEqualsConstant) => match(staticInt(test.value, defs))
+      (value: Int) => value == test.constant ? 1 : 0
       () => None
-    (pattern: RpNullPattern) => fold(pattern.tests, _NullTests(false, true), nullTest)
+    (pattern: NullPattern) => fold(pattern.tests, _NullTests(false, true), nullTest)
         |> (known) => known.fails ? 0 : known.allKnown ? 1 : None
     () => match(resolveValue(param, defs, maxChase))
-      (integer: RpInteger) => integer.value
+      (integer: IntegerConstant) => integer.value
       () => None
 
 class [final] _NullTests(fails: Bool, allKnown: Bool)
 
 # Is the pointer word `word` statically NULL (true), never NULL (false), or
-# not known (None)? Never NULL is the word's type's refinement (dpNonNull) —
+# not known (None)? Never NULL is the word's type's refinement (nonNull) —
 # asked only after the zero forms, which a value typed never-NULL is never
 # built from.
-fun staticNull(word: RParam, defs: SsaDefs, depth: Int): Bool|None
+fun staticNull(word: RValue, defs: SsaDefs, depth: Int): Bool|None
   fun chased(): Bool|None
     if depth <= 0
       ret None
     ret match(resolveValue(word, defs, depth))
-      (resolved: RParam) => eqRParam(resolved, word) ? None : staticNull(resolved, defs, depth - 1)
+      (resolved: RValue) => eqRParam(resolved, word) ? None : staticNull(resolved, defs, depth - 1)
       () => None
 
   ret match(word)
-    (:RpNullPointer|RpZeroOf) => true
+    (:NullPointer|ZeroOf) => true
     () if neverNull(getType(word)) => false
     () => chased()
 

@@ -135,13 +135,13 @@ def find_classes_or_error(
 def create_thunk(class_name: str, let: s.LetStatement, resolver: g.Resolver) -> cg_ir.Function:
     xtype = langtools.checked_cast(t.CallableSpec, let.get_type())
     param_type = langtools.checked_cast(cg_t.Struct, xtype.parameters.generate(resolver))
-    param_vars = [cg_p.StackVar(ft, fn) for fn, ft in param_type.fields]
+    param_vars = [cg_p.StackVariable(ft, fn) for fn, ft in param_type.fields]
     xthis = cg_t.Struct((("this", cg_t.DataPointer()),))
     result_type = xtype.result.generate(resolver)
-    result_var = cg_p.StackVar(result_type, "result")
+    result_var = cg_p.StackVariable(result_type, "result")
     locals = cg_t.Struct((("result", result_type),))
     op_call = cg_o.Call(
-        cg_p.ObjectField(cg_t.FuncPointer(), cg_p.StackVar(cg_t.DataPointer(), "this"), class_name, let.name, None),
+        cg_p.ObjectField(cg_t.FunctionPointer(), cg_p.StackVariable(cg_t.DataPointer(), "this"), class_name, let.name, None),
         cg_p.NewStruct(tuple((sv.name, sv) for sv in param_vars)),
         result_var)
     op_return = cg_o.Return(result_var)

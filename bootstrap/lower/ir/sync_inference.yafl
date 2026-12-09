@@ -4,10 +4,10 @@
 # on the IR so the task lowering makes a call through a sync value a plain
 # call (no block split, no resume case, no IfTask).
 #
-# The fact lives on the function-value type: CgFuncPointer.fpSync. Every
+# The fact lives on the function-value type: FunctionPointerType.sync. Every
 # call is a call through a function value, so one rule decides every call
-# site: isSync. RpGlobalFunction.sync / RpVirtualFunction.sync answer
-# for a constant function value; a StackVar / ObjectField / GlobalVar
+# site: isSync. GlobalFunction.sync / VirtualFunction.sync answer
+# for a constant function value; a StackVariable / ObjectField / GlobalVariable
 # answers through its type.
 #
 # THE FLOW: one optimistic dataflow over FUNCTION nodes ("may suspend") and
@@ -62,19 +62,18 @@ import Bootstrap::Lower::Ir::Trim
 import Bootstrap::Resolve::Bundle
 import Bootstrap::StdlibCandidates
 
-fun inferSync(app: CgApp): CgApp
+fun inferSync(app: Application): Application
   let solved = _buildFlow(app)
 
   # Each field's function leaves flagged from the node `nodeOf(field, path)`.
-  fun retypeStruct(type: CgType, nodeOf: (:String, :List<String>): String): CgType
-    fun retyped(fields: List<CgField>): List<CgField>
+  fun retypeStruct(type: CType, nodeOf: (:String, :List<String>): String): CType
+    fun retyped(fields: List<StructMember>): List<StructMember>
       ret map(fields,
-          (field) => with field(fieldType = _retype(field.fieldType,
-              (path) => _isSync(solved, nodeOf(field.fieldName, path)))))
+          (field) => with field(type = _retype(field.type, (path) => _isSync(solved, nodeOf(field.name, path)))))
 
     ret match(type)
-      (struct: CgStruct) => with struct(fields = retyped(struct.fields))
-      (struct: CgImmediateStruct) => with struct(fields = retyped(struct.fields))
+      (struct: StructType) => with struct(fields = retyped(struct.fields))
+      (struct: ImmediateStructType) => with struct(fields = retyped(struct.fields))
       () => type
 
   fun calleesSync(targets: List<String>|None): Bool
@@ -82,41 +81,41 @@ fun inferSync(app: CgApp): CgApp
       (names: List<String>) => all(names, (name) => _isSync(solved, _functionNode(name)))
       () => false
 
-  fun replaced(function: String, param: RParam): RParam
+  fun replaced(function: String, param: RValue): RValue
     ret match(param)
-      (named: RpGlobalFunction) => with named(sync = calleesSync(_callees(solved.flow, param)))
-      (named: RpVirtualFunction) => with named(sync = calleesSync(_callees(solved.flow, param)))
-      (local: RpStackVar) if _hasFun(local.fieldType) => with local(fieldType = _retype(local.fieldType,
+      (named: GlobalFunction) => with named(sync = calleesSync(_callees(solved.flow, param)))
+      (named: VirtualFunction) => with named(sync = calleesSync(_callees(solved.flow, param)))
+      (local: StackVariable) if _hasFun(local.type) => with local(type = _retype(local.type,
           (path) => _isSync(solved, _variableNode(function, local.name, path))))
-      (read: RpObjectField) if _hasFun(read.fieldType) => with read(fieldType = _retype(read.fieldType,
+      (read: ObjectField) if _hasFun(read.type) => with read(type = _retype(read.type,
           (path) => _isSync(solved, _fieldNode(solved.flow, read.objectName, read.field, path))))
-      (variable: RpGlobalVar) if _hasFun(variable.fieldType) => with variable(fieldType = _retype(variable.fieldType,
+      (variable: GlobalVariable) if _hasFun(variable.type) => with variable(type = _retype(variable.type,
           (path) => _isSync(solved, _globalNode(variable.name, path))))
       () => param
 
   # A direct or virtual callee answers for THIS call site: a maybe_async
   # callee handed only sync functions returns a value.
-  fun materialisedOp(function: String, op: Op): Op
+  fun materialisedOp(function: String, op: Operation): Operation
     let rewritten = opReplaceParams(op, (param) => replaced(function, param))
     ret match(op, rewritten)
-      (original: OpCall, call: OpCall(callFunction = named: RpGlobalFunction)) =>
-          with call(callFunction = with named(sync = _callIsSync(solved, function, original)))
-      (original: OpCall, call: OpCall(callFunction = named: RpVirtualFunction)) =>
-          with call(callFunction = with named(sync = _callIsSync(solved, function, original)))
+      (original: CallOperation, call: CallOperation(function = named: GlobalFunction)) =>
+          with call(function = with named(sync = _callIsSync(solved, function, original)))
+      (original: CallOperation, call: CallOperation(function = named: VirtualFunction)) =>
+          with call(function = with named(sync = _callIsSync(solved, function, original)))
       () => rewritten
 
-  fun materialised(function: CgFunction): CgFunction
+  fun materialised(function: Function): Function
     fun variableNode(name: String, path: List<String>): String
-      ret _variableNode(function.fnName, name, path)
+      ret _variableNode(function.name, name, path)
 
-    ret with function(fnSync = _isSync(solved, _functionNode(function.fnName)),
-        fnParams = retypeStruct(function.fnParams, variableNode),
-        fnStackVars = retypeStruct(function.fnStackVars, variableNode),
-        fnOps = map(function.fnOps, (op) => materialisedOp(function.fnName, op)))
+    ret with function(sync = _isSync(solved, _functionNode(function.name)),
+        parameters = retypeStruct(function.parameters, variableNode),
+        stackVariables = retypeStruct(function.stackVariables, variableNode),
+        operations = map(function.operations, (op) => materialisedOp(function.name, op)))
 
-  fun materialisedObject(object: CgObject): CgObject
-    ret with object(objFields = retypeStruct(object.objFields,
-        (field, path) => _fieldNode(solved.flow, object.objName, field, path)))
+  fun materialisedObject(object: Object): Object
+    ret with object(fields = retypeStruct(object.fields,
+        (field, path) => _fieldNode(solved.flow, object.name, field, path)))
 
   ret appWithFunctions(app, powerMap(appFunctions(app), materialised))
       |> (withFunctions) => appWithObjects(withFunctions, map(appObjects(app), materialisedObject))
@@ -124,34 +123,33 @@ fun inferSync(app: CgApp): CgApp
 
 # ══ function-typed leaves of a type ═════════════════════════════════════════
 
-fun _isFun(type: CgType): Bool
-  ret type is CgFuncPointer
+fun _isFun(type: CType): Bool
+  ret type is FunctionPointerType
 
 # The field paths to every function-typed leaf of `type`: one empty path for a
 # function itself, one per function field of a (nested) struct. The flag
 # follows the value wherever the type nests it — a closure riding in a tuple
 # or a flattened class is still tracked.
-fun _funPaths(type: CgType): List<List<String>>
+fun _funPaths(type: CType): List<List<String>>
   ret match(type)
-    (:CgFuncPointer) => listOf(List<String>())
+    (:FunctionPointerType) => listOf(List<String>())
     () => match(structFields(type))
-      (fields: List<CgField>) => fold(fields, List<List<String>>(),
-          (acc, field) => concat(acc, map(_funPaths(field.fieldType), (path) => prepend(field.fieldName, path))))
+      (fields: List<StructMember>) => fold(fields, List<List<String>>(),
+          (acc, field) => concat(acc, map(_funPaths(field.type), (path) => prepend(field.name, path))))
       () => List()
 
-fun _hasFun(type: CgType): Bool
+fun _hasFun(type: CType): Bool
   ret !isEmpty(_funPaths(type))
 
 # `type` with each function-typed leaf flagged `isSync(path)`.
-fun _retype(type: CgType, isSync: (:List<String>): Bool): CgType
-  fun retyped(fields: List<CgField>): List<CgField>
-    ret map(fields,
-        (field) => with field(fieldType = _retype(field.fieldType, (path) => isSync(prepend(field.fieldName, path)))))
+fun _retype(type: CType, isSync: (:List<String>): Bool): CType
+  fun retyped(fields: List<StructMember>): List<StructMember>
+    ret map(fields, (field) => with field(type = _retype(field.type, (path) => isSync(prepend(field.name, path)))))
 
   ret match(type)
-    (pointer: CgFuncPointer) => with pointer(fpSync = isSync(List()))
-    (struct: CgStruct) if _hasFun(type) => with struct(fields = retyped(struct.fields))
-    (struct: CgImmediateStruct) if _hasFun(type) => with struct(fields = retyped(struct.fields))
+    (pointer: FunctionPointerType) => with pointer(sync = isSync(List()))
+    (struct: StructType) if _hasFun(type) => with struct(fields = retyped(struct.fields))
+    (struct: ImmediateStructType) if _hasFun(type) => with struct(fields = retyped(struct.fields))
     () => type
 
 
@@ -187,7 +185,7 @@ fun _fieldNode(flow: _SyncFlow, object: String, field: String, path: List<String
   ret $"field{_separator}{get(flow.fieldClass, key) ?? key}{_separator}{join(path, _separator)}"
 
 # The lookup tables the edge builder needs.
-class [final] _SyncFlow(app: CgApp, virtualImpls: Dict<String, Set<String>>, fieldClass: Dict<String, String>,
+class [final] _SyncFlow(app: Application, virtualImpls: Dict<String, Set<String>>, fieldClass: Dict<String, String>,
     pinned: Set<String>)
 
 # Dependency edges (source → its dependents) and the fallen set.
@@ -200,55 +198,55 @@ fun _isSync(solved: _Solved, node: String): Bool
 
 # The functions a call through `reference` can reach, or None when the IR
 # cannot enumerate them.
-fun _callees(flow: _SyncFlow, reference: RParam): List<String>|None
+fun _callees(flow: _SyncFlow, reference: RValue): List<String>|None
   fun implemented(names: List<String>): List<String>|None
     ret !isEmpty(names) && all(names, (name) => appHasFunction(flow.app, name)) ? names : None
 
   ret match(reference)
-    (named: RpGlobalFunction) if appHasFunction(flow.app, named.name) => listOf(named.name)
-    (named: RpVirtualFunction) => implemented(sort(get(flow.virtualImpls, named.name) ?? Set<String>()))
+    (named: GlobalFunction) if appHasFunction(flow.app, named.name) => listOf(named.name)
+    (named: VirtualFunction) => implemented(sort(get(flow.virtualImpls, named.name) ?? Set<String>()))
     () => None
 
 # The nodes the function-typed leaf `path` of `value` reads, or None when it
 # is unknown. A null function holds no function: it constrains nothing.
-fun _sources(flow: _SyncFlow, function: String, value: RParam, path: List<String>): List<String>|None
-  fun functionNodes(reference: RParam): List<String>|None
+fun _sources(flow: _SyncFlow, function: String, value: RValue, path: List<String>): List<String>|None
+  fun functionNodes(reference: RValue): List<String>|None
     ret match(_callees(flow, reference))
       (targets: List<String>) => map(targets, _functionNode)
       () => None
 
-  fun fromStruct(values: List<RpNamedValue>): List<String>|None
+  fun fromStruct(values: List<NamedValue>): List<String>|None
     ret match(head(path))
       (name: String) => match(firstWhere(values, (named) => named.name == name))
-        (found: RpNamedValue) => _sources(flow, function, found.value, dropOne(path))
+        (found: NamedValue) => _sources(flow, function, found.value, dropOne(path))
         () => List<String>()
       () => None
 
   ret match(value)
-    (:RpGlobalFunction) if isEmpty(path) => functionNodes(value)
-    (:RpVirtualFunction) if isEmpty(path) => functionNodes(value)
-    (local: RpStackVar) => listOf(_variableNode(function, local.name, path))
-    (read: RpObjectField) => listOf(_fieldNode(flow, read.objectName, read.field, path))
-    (variable: RpGlobalVar) => listOf(_globalNode(variable.name, path))
-    (read: RpStructField) => _sources(flow, function, read.structVal, prepend(read.field, path))
-    (struct: RpNewStruct) => fromStruct(struct.values)
-    (struct: RpNewStructTyped) => fromStruct(struct.values)
-    (:RpNullPointer|RpZeroOf) => List<String>()
+    (:GlobalFunction) if isEmpty(path) => functionNodes(value)
+    (:VirtualFunction) if isEmpty(path) => functionNodes(value)
+    (local: StackVariable) => listOf(_variableNode(function, local.name, path))
+    (read: ObjectField) => listOf(_fieldNode(flow, read.objectName, read.field, path))
+    (variable: GlobalVariable) => listOf(_globalNode(variable.name, path))
+    (read: StructField) => _sources(flow, function, read.structValue, prepend(read.field, path))
+    (struct: NewStruct) => fromStruct(struct.values)
+    (struct: NewStructTyped) => fromStruct(struct.values)
+    (:NullPointer|ZeroOf) => List<String>()
     () => None
 
 # The node the function-typed leaf `path` of a WRITE lands in, or None for a
 # location whose reads are unknown anyway (an array element).
-fun _location(flow: _SyncFlow, function: String, target: RParam, path: List<String>): String|None
+fun _location(flow: _SyncFlow, function: String, target: RValue, path: List<String>): String|None
   ret match(target)
-    (local: RpStackVar) => _variableNode(function, local.name, path)
-    (read: RpObjectField) => _fieldNode(flow, read.objectName, read.field, path)
-    (variable: RpGlobalVar) => _globalNode(variable.name, path)
+    (local: StackVariable) => _variableNode(function, local.name, path)
+    (read: ObjectField) => _fieldNode(flow, read.objectName, read.field, path)
+    (variable: GlobalVariable) => _globalNode(variable.name, path)
     () => None
 
 # `value` is one of the function's own function parameters (`aliases`).
-fun _isOwn(aliases: Set<String>, value: RParam): Bool
+fun _isOwn(aliases: Set<String>, value: RValue): Bool
   ret match(value)
-    (local: RpStackVar) => contains(aliases, local.name)
+    (local: StackVariable) => contains(aliases, local.name)
     () => false
 
 # One group of what a call suspends through (None: unknown), and whether it
@@ -256,41 +254,41 @@ fun _isOwn(aliases: Set<String>, value: RParam): Bool
 # caller's own parameter does not.
 class [final] _Group(sources: List<String>|None, countsAgainstMaybe: Bool)
 
-fun _callSources(flow: _SyncFlow, function: String, call: OpCall, isOwn: (:RParam): Bool): List<_Group>
+fun _callSources(flow: _SyncFlow, function: String, call: CallOperation, isOwn: (:RValue): Bool): List<_Group>
   # Each parameter beside its argument; the arguments may run out first, and
   # the remaining function parameters are then unknown.
-  fun paired(state: (groups: List<_Group>, arguments: List<RpNamedValue>),
-      parameter: CgField): (groups: List<_Group>, arguments: List<RpNamedValue>)
+  fun paired(state: (groups: List<_Group>, arguments: List<NamedValue>),
+      parameter: StructMember): (groups: List<_Group>, arguments: List<NamedValue>)
     ret match(head(state.arguments))
-      (argument: RpNamedValue) => (groups = concat(state.groups,
-          map(_funPaths(parameter.fieldType),
+      (argument: NamedValue) => (groups = concat(state.groups,
+          map(_funPaths(parameter.type),
               (path) => _Group(_sources(flow, function, argument.value, path),
                   !(isEmpty(path) && isOwn(argument.value))))), arguments = dropOne(state.arguments))
-      () => (groups = concat(state.groups, map(_funPaths(parameter.fieldType), (path) => _Group(None, true))),
+      () => (groups = concat(state.groups, map(_funPaths(parameter.type), (path) => _Group(None, true))),
           arguments = state.arguments)
 
-  fun handed(parameters: List<CgField>): List<_Group>
-    if !any(parameters, (parameter) => _hasFun(parameter.fieldType))
+  fun handed(parameters: List<StructMember>): List<_Group>
+    if !any(parameters, (parameter) => _hasFun(parameter.type))
       ret List<_Group>()
-    ret match(call.callParameters)
-      (struct: RpNewStruct) => fold(parameters, (groups = List<_Group>(), arguments = struct.values), paired).groups
+    ret match(call.parameters)
+      (struct: NewStruct) => fold(parameters, (groups = List<_Group>(), arguments = struct.values), paired).groups
       () => listOf(_Group(None, true))
 
   # The function arguments the call hands `callee` — none count for a
   # trusted [sync] callee, which no argument can make suspend.
   fun argumentGroups(callee: String): List<_Group>
     ret match(appFunction(flow.app, callee))
-      (target: CgFunction(fnSync = *false)) => target.fnParams |> structFieldsOrEmpty |> dropOne |> handed
+      (target: Function(sync = *false)) => target.parameters |> structFieldsOrEmpty |> dropOne |> handed
       () => List<_Group>()
 
-  ret match(_callees(flow, call.callFunction))
+  ret match(_callees(flow, call.function))
     (targets: List<String>) => concat(map(targets, (target) => _Group(listOf(_maybeAsyncNode(target)), true)),
         flatMap(targets, argumentGroups))
-    () => listOf(_Group(_sources(flow, function, call.callFunction, List()), !isOwn(call.callFunction)))
+    () => listOf(_Group(_sources(flow, function, call.function, List()), !isOwn(call.function)))
 
 # A call is sync when every group of its sources is. Whether a group counts
 # against maybe_async plays no part here, so no parameter is "own".
-fun _callIsSync(solved: _Solved, function: String, call: OpCall): Bool
+fun _callIsSync(solved: _Solved, function: String, call: CallOperation): Bool
   fun groupSync(group: _Group): Bool
     ret match(group.sources)
       (sources: List<String>) => all(sources, (source) => _isSync(solved, source))
@@ -313,7 +311,7 @@ fun _edge(flow: _SyncFlow, edges: _Edges, sources: List<String>|None, destinatio
     () => edges
 
 # Every function-typed leaf of `target` reads the same leaf of `value`.
-fun _assign(flow: _SyncFlow, edges: _Edges, function: String, target: RParam, value: RParam): _Edges
+fun _assign(flow: _SyncFlow, edges: _Edges, function: String, target: RValue, value: RValue): _Edges
   ret fold(_funPaths(getType(target)), edges,
       (acc, path) => _edge(flow, acc, _sources(flow, function, value, path), _location(flow, function, target, path)))
 
@@ -338,40 +336,40 @@ fun _solve(flow: _SyncFlow, edges: _Edges): Set<String>
 
 # Each variable's Move/Phi sources, and the variables some other op writes
 # (never an alias).
-class [final] _Definitions(sources: Dict<String, List<RParam>>, opaque: Set<String>)
+class [final] _Definitions(sources: Dict<String, List<RValue>>, opaque: Set<String>)
 
 # The function-typed parameters of `function`, and every variable whose every
 # definition is a Move or Phi from one of them — the greatest such set, so a
 # loop variable fed by the parameter and by itself qualifies.
-fun _paramAliases(function: CgFunction): Set<String>
-  fun added(definitions: _Definitions, name: String, source: RParam): _Definitions
+fun _paramAliases(function: Function): Set<String>
+  fun added(definitions: _Definitions, name: String, source: RValue): _Definitions
     ret with definitions(sources = put(definitions.sources, name,
-        prepend(source, get(definitions.sources, name) ?? List<RParam>())))
+        prepend(source, get(definitions.sources, name) ?? List<RValue>())))
 
-  fun defined(definitions: _Definitions, op: Op): _Definitions
+  fun defined(definitions: _Definitions, op: Operation): _Definitions
     ret match(op)
-      (move: OpMove(moveTarget = target: RpStackVar)) => added(definitions, target.name, move.moveSource)
-      (phi: OpPhi(phiTarget = target: RpStackVar)) => fold(phi.phiSources, definitions,
-          (acc, source) => added(acc, target.name, source.sourceValue))
+      (move: MoveOperation(target = target: StackVariable)) => added(definitions, target.name, move.source)
+      (phi: PhiOperation(target = target: StackVariable)) => fold(phi.sources, definitions,
+          (acc, source) => added(acc, target.name, source.value))
       () => with definitions(opaque = fold(opGetLiveVars(op).writes, definitions.opaque,
           (acc, written) => add(acc, stackVarName(written))))
 
-  let definitions = fold(function.fnOps, _Definitions(Dict(), Set()), defined)
-  let parameters = filter(structFieldsOrEmpty(function.fnParams),
-      (parameter) => _isFun(parameter.fieldType)
-          && !contains(definitions.sources, parameter.fieldName)
-          && !contains(definitions.opaque, parameter.fieldName))
-  let start = fold(keys(definitions.sources), Set(map(parameters, (parameter) => parameter.fieldName)),
+  let definitions = fold(function.operations, _Definitions(Dict(), Set()), defined)
+  let parameters = filter(structFieldsOrEmpty(function.parameters),
+      (parameter) => _isFun(parameter.type)
+          && !contains(definitions.sources, parameter.name)
+          && !contains(definitions.opaque, parameter.name))
+  let start = fold(keys(definitions.sources), Set(map(parameters, (parameter) => parameter.name)),
       (acc, name) => contains(definitions.opaque, name) ? acc : add(acc, name))
 
   ret _aliasFixpoint(definitions.sources, start)
 
 # One pass removes every name with a source outside the PREVIOUS set — each
 # pass reads only `alias`, so it is order-free — until nothing changes.
-fun [tail] _aliasFixpoint(sources: Dict<String, List<RParam>>, alias: Set<String>): Set<String>
+fun [tail] _aliasFixpoint(sources: Dict<String, List<RValue>>, alias: Set<String>): Set<String>
   let next = fold(keys(sources), alias,
       (acc, name) => contains(alias, name)
-          && !all(get(sources, name) ?? List<RParam>(), (source) => _isOwn(alias, source)) ? remove(acc, name) : acc)
+          && !all(get(sources, name) ?? List<RValue>(), (source) => _isOwn(alias, source)) ? remove(acc, name) : acc)
   ret size(next) == size(alias) ? alias : _aliasFixpoint(sources, next)
 
 
@@ -381,10 +379,10 @@ fun [tail] _aliasFixpoint(sources: Dict<String, List<RParam>>, alias: Set<String
 # an ObjectField may name either class for the same slot — mapping each
 # (object, field) key to one representative. Only the PARTITION can reach the
 # output, so the representative need not match Python's choice.
-fun _fieldClasses(objects: List<CgObject>): Dict<String, String>
-  fun funFields(object: CgObject): Set<String>
-    ret fold(structFieldsOrEmpty(object.objFields), Set<String>(),
-        (names, field) => _hasFun(field.fieldType) ? add(names, field.fieldName) : names)
+fun _fieldClasses(objects: List<Object>): Dict<String, String>
+  fun funFields(object: Object): Set<String>
+    ret fold(structFieldsOrEmpty(object.fields), Set<String>(),
+        (names, field) => _hasFun(field.type) ? add(names, field.name) : names)
 
   fun [tail] find(parent: Dict<String, String>, key: String): String
     ret match(get(parent, key))
@@ -396,62 +394,60 @@ fun _fieldClasses(objects: List<CgObject>): Dict<String, String>
     let otherRoot = find(parent, other)
     ret root == otherRoot ? parent : put(parent, otherRoot, root)
 
-  let byName = fold(objects, Dict<String, CgObject>(), (acc, object) => put(acc, object.objName, object))
+  let byName = fold(objects, Dict<String, Object>(), (acc, object) => put(acc, object.name, object))
 
-  fun withAncestor(parent: Dict<String, String>, object: CgObject, field: String,
-      ancestor: String): Dict<String, String>
+  fun withAncestor(parent: Dict<String, String>, object: Object, field: String, ancestor: String): Dict<String, String>
     ret match(get(byName, ancestor))
-      (base: CgObject) if contains(funFields(base), field) => joined(parent, _fieldKey(object.objName, field),
+      (base: Object) if contains(funFields(base), field) => joined(parent, _fieldKey(object.name, field),
           _fieldKey(ancestor, field))
       () => parent
 
   let parent = fold(objects, Dict<String, String>(),
       (acc, object) => fold(funFields(object), acc,
-          (inner, field) => fold(object.objExtends, inner,
+          (inner, field) => fold(object.extends, inner,
               (deeper, ancestor) => withAncestor(deeper, object, field, ancestor))))
   ret fold(keys(parent), Dict<String, String>(), (acc, key) => put(acc, key, find(parent, key)))
 
 
 # ══ building the flow ═══════════════════════════════════════════════════════
 
-fun _buildFlow(app: CgApp): _Solved
-  fun implemented(implementations: Dict<String, Set<String>>, slot: CgFuncSlot): Dict<String, Set<String>>
-    ret put(implementations, slot.slotVirtualName,
-        add(get(implementations, slot.slotVirtualName) ?? Set<String>(), slot.slotGlobalName))
+fun _buildFlow(app: Application): _Solved
+  fun implemented(implementations: Dict<String, Set<String>>, slot: FunctionSlot): Dict<String, Set<String>>
+    ret put(implementations, slot.virtualName,
+        add(get(implementations, slot.virtualName) ?? Set<String>(), slot.globalName))
 
-  fun pinnedBy(pinned: Set<String>, function: CgFunction): Set<String>
-    ret function.fnSync ? add(add(pinned, _functionNode(function.fnName)), _maybeAsyncNode(function.fnName)) : pinned
+  fun pinnedBy(pinned: Set<String>, function: Function): Set<String>
+    ret function.sync ? add(add(pinned, _functionNode(function.name)), _maybeAsyncNode(function.name)) : pinned
 
   let flow = _SyncFlow(app,
-      fold(appObjects(app), Dict<String, Set<String>>(), (acc, object) => fold(object.objFunctions, acc, implemented)),
+      fold(appObjects(app), Dict<String, Set<String>>(), (acc, object) => fold(object.functions, acc, implemented)),
       _fieldClasses(appObjects(app)), fold(appFunctions(app), Set<String>(), pinnedBy))
   let addressTaken = addressTakenFunctions(app)
 
-  fun fallAll(edges: _Edges, type: CgType, nodeOf: (:List<String>): String): _Edges
+  fun fallAll(edges: _Edges, type: CType, nodeOf: (:List<String>): String): _Edges
     ret fold(_funPaths(type), edges, (acc, path) => _fall(flow, acc, nodeOf(path)))
 
   # Arguments pair with parameters positionally (Python's zip: the shorter wins).
-  fun feedParams(edges: _Edges, callee: String, arguments: RParam, caller: String): _Edges
+  fun feedParams(edges: _Edges, callee: String, arguments: RValue, caller: String): _Edges
     let parameters = match(appFunction(app, callee))
-      (target: CgFunction) => dropOne(structFieldsOrEmpty(target.fnParams))
-      () => List<CgField>()
+      (target: Function) => dropOne(structFieldsOrEmpty(target.parameters))
+      () => List<StructMember>()
     ret match(arguments)
-      (struct: RpNewStruct) => zipFold(struct.values, parameters, edges,
-          (acc, argument, parameter) => fold(_funPaths(parameter.fieldType), acc,
+      (struct: NewStruct) => zipFold(struct.values, parameters, edges,
+          (acc, argument, parameter) => fold(_funPaths(parameter.type), acc,
               (inner, path) => _edge(flow, inner, _sources(flow, caller, argument.value, path),
-                  _variableNode(callee, parameter.fieldName, path))))
+                  _variableNode(callee, parameter.name, path))))
       () => fold(parameters, edges,
-          (acc, parameter) => fallAll(acc, parameter.fieldType,
-              (path) => _variableNode(callee, parameter.fieldName, path)))
+          (acc, parameter) => fallAll(acc, parameter.type, (path) => _variableNode(callee, parameter.name, path)))
 
-  fun callEdges(edges: _Edges, function: String, aliases: Set<String>, call: OpCall): _Edges
+  fun callEdges(edges: _Edges, function: String, aliases: Set<String>, call: CallOperation): _Edges
     # The function can suspend iff one of its calls can.
     fun counted(acc: _Edges, group: _Group): _Edges
       let suspends = _edge(flow, acc, group.sources, _functionNode(function))
       ret group.countsAgainstMaybe ? _edge(flow, suspends, group.sources, _maybeAsyncNode(function)) : suspends
 
     let grouped = fold(_callSources(flow, function, call, (value) => _isOwn(aliases, value)), edges, counted)
-    let targets = _callees(flow, call.callFunction)
+    let targets = _callees(flow, call.function)
 
     fun resultNodes(path: List<String>): List<String>|None
       ret match(targets)
@@ -459,59 +455,55 @@ fun _buildFlow(app: CgApp): _Solved
         () => None
 
     let fed = match(targets)
-      (names: List<String>) => fold(names, grouped,
-          (acc, target) => feedParams(acc, target, call.callParameters, function))
+      (names: List<String>) => fold(names, grouped, (acc, target) => feedParams(acc, target, call.parameters, function))
       () => grouped
-    ret match(call.callRegister)
-      (register: RParam) => fold(_funPaths(getType(register)), fed,
+    ret match(call.register)
+      (register: RValue) => fold(_funPaths(getType(register)), fed,
           (acc, path) => _edge(flow, acc, resultNodes(path), _location(flow, function, register, path)))
       () => fed
 
-  fun opEdges(edges: _Edges, function: String, aliases: Set<String>, op: Op): _Edges
+  fun opEdges(edges: _Edges, function: String, aliases: Set<String>, op: Operation): _Edges
     ret match(op)
-      (call: OpCall) => callEdges(edges, function, aliases, call)
-      (move: OpMove) => _assign(flow, edges, function, move.moveTarget, move.moveSource)
-      (phi: OpPhi) => fold(phi.phiSources, edges,
-          (acc, source) => _assign(flow, acc, function, phi.phiTarget, source.sourceValue))
-      (returned: OpReturn) => fold(_funPaths(getType(returned.returnValue)), edges,
-          (acc, path) => _edge(flow, acc, _sources(flow, function, returned.returnValue, path),
-              _resultNode(function, path)))
+      (call: CallOperation) => callEdges(edges, function, aliases, call)
+      (move: MoveOperation) => _assign(flow, edges, function, move.target, move.source)
+      (phi: PhiOperation) => fold(phi.sources, edges,
+          (acc, source) => _assign(flow, acc, function, phi.target, source.value))
+      (returned: ReturnOperation) => fold(_funPaths(getType(returned.value)), edges,
+          (acc, path) => _edge(flow, acc, _sources(flow, function, returned.value, path), _resultNode(function, path)))
       # Any other op that defines a variable holding a function is not
       # modelled: unknown.
       () => fold(opGetLiveVars(op).writes, edges,
           (acc, written) => fallAll(acc, getType(written),
               (path) => _variableNode(function, stackVarName(written), path)))
 
-  fun functionEdges(edges: _Edges, function: CgFunction): _Edges
-    let name = function.fnName
-    let foreign = !(function.fnForeignSymbol is None)
-    let fallen = foreign || function.fnBypassAsync || name == "__entrypoint__"
+  fun functionEdges(edges: _Edges, function: Function): _Edges
+    let name = function.name
+    let foreign = !(function.foreignSymbol is None)
+    let fallen = foreign || function.bypassAsync || name == "__entrypoint__"
         ? _fall(flow, _fall(flow, edges, _functionNode(name)), _maybeAsyncNode(name))
         : edges
-    let results = foreign ? fallAll(fallen, function.fnResult, (path) => _resultNode(name, path)) : fallen
+    let results = foreign ? fallAll(fallen, function.result, (path) => _resultNode(name, path)) : fallen
     let parameters = contains(addressTaken, name) || foreign || name == "__entrypoint__"
-        ? fold(structFieldsOrEmpty(function.fnParams), results,
-            (acc, parameter) => fallAll(acc, parameter.fieldType,
-                (path) => _variableNode(name, parameter.fieldName, path)))
+        ? fold(structFieldsOrEmpty(function.parameters), results,
+            (acc, parameter) => fallAll(acc, parameter.type, (path) => _variableNode(name, parameter.name, path)))
         : results
     let aliases = _paramAliases(function)
-    ret fold(function.fnOps, parameters, (acc, op) => opEdges(acc, name, aliases, op))
+    ret fold(function.operations, parameters, (acc, op) => opEdges(acc, name, aliases, op))
 
-  fun foreignObject(edges: _Edges, object: CgObject): _Edges
-    ret object.objIsForeign
-        ? fold(structFieldsOrEmpty(object.objFields), edges,
-            (acc, field) => fallAll(acc, field.fieldType,
-                (path) => _fieldNode(flow, object.objName, field.fieldName, path)))
+  fun foreignObject(edges: _Edges, object: Object): _Edges
+    ret object.isForeign
+        ? fold(structFieldsOrEmpty(object.fields), edges,
+            (acc, field) => fallAll(acc, field.type, (path) => _fieldNode(flow, object.name, field.name, path)))
         : edges
 
-  fun globalEdges(edges: _Edges, variable: CgGlobal): _Edges
-    ret match(variable.globalObjectName, variable.globalInit)
+  fun globalEdges(edges: _Edges, variable: Global): _Edges
+    ret match(variable.objectName, variable.init)
       # A static object instance: its initialiser stores each field.
-      (object: String, struct: RpNewStruct) => fold(struct.values, edges,
+      (object: String, struct: NewStruct) => fold(struct.values, edges,
           (acc, field) => fold(_funPaths(getType(field.value)), acc,
               (inner, path) => _edge(flow, inner, _sources(flow, "", field.value, path),
                   _fieldNode(flow, object, field.name, path))))
-      (_, init: RParam) => _assign(flow, edges, "", RpGlobalVar(variable.globalType, variable.globalName), init)
+      (_, init: RValue) => _assign(flow, edges, "", GlobalVariable(variable.type, variable.name), init)
       () => edges
 
   let built = fold(appFunctions(app), _Edges(Dict(), Set()), functionEdges)

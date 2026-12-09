@@ -21,22 +21,22 @@ import Bootstrap::Ir::Param
 
 # True if `name` occurs in `param`'s tree anywhere other than as the base of
 # a plain ObjectField read — i.e. the raw pointer is consumed.
-fun barePointerIn(param: RParam|None, name: String): Bool
+fun barePointerIn(param: RValue|None, name: String): Bool
   ret match(param)
-    (local: RpStackVar) => local.name == name
+    (local: StackVariable) => local.name == name
     # A field read off the candidate: only its index can carry the pointer.
-    (field: RpObjectField(pointer = :RpStackVar(name = *name))) => barePointerIn(field.index, name)
-    (field: RpObjectField) => barePointerIn(field.pointer, name) || barePointerIn(field.index, name)
+    (field: ObjectField(pointer = :StackVariable(name = *name))) => barePointerIn(field.index, name)
+    (field: ObjectField) => barePointerIn(field.pointer, name) || barePointerIn(field.index, name)
     # Any other compound (NewStruct pack, RuntimeInvoke args, …): the node
     # kinds above are the only ones with field-read structure to see through,
     # so an occurrence anywhere in here is the pointer travelling. Conservative
     # by construction.
-    (compound: RParam) => test(compound, (inner) => isLocalNamed(inner, name))
+    (compound: RValue) => test(compound, (inner) => isLocalNamed(inner, name))
     () => false
 
-fun isLocalNamed(param: RParam, name: String): Bool
+fun isLocalNamed(param: RValue, name: String): Bool
   ret match(param)
-    (:RpStackVar(name = *name)) => true
+    (:StackVariable(name = *name)) => true
     () => false
 
 
@@ -46,21 +46,21 @@ fun isLocalNamed(param: RParam, name: String): Bool
 # exclusively own: a callee, a heap field, a struct pack, a return value or a
 # Phi merge. (The async state saved across a suspension is a heap field: async
 # lowering emits the saves as stores.)
-fun opPublishes(op: Op, name: String): Bool
-  fun moveEscapes(move: OpMove): Bool
-    if barePointerIn(move.moveSource, name)
+fun opPublishes(op: Operation, name: String): Bool
+  fun moveEscapes(move: MoveOperation): Bool
+    if barePointerIn(move.source, name)
       ret true
-    ret match(move.moveTarget)
+    ret match(move.target)
       # Store INTO the candidate = constructor write; the pointer is the
       # base, not the value. An indexed store needs the index checked.
-      (target: RpObjectField(pointer = :RpStackVar(name = *name))) => barePointerIn(target.index, name)
-      (target: RpObjectField) => barePointerIn(target.pointer, name)
+      (target: ObjectField(pointer = :StackVariable(name = *name))) => barePointerIn(target.index, name)
+      (target: ObjectField) => barePointerIn(target.pointer, name)
       () => false
 
   ret match(op)
-    (move: OpMove) => moveEscapes(move)
-    (jump: OpJumpIf) => barePointerIn(jump.jumpIfCondition, name)
-    (jumpTable: OpSwitchJump) => barePointerIn(jumpTable.switchCondition, name)
-    (:OpNewObject) => false
+    (move: MoveOperation) => moveEscapes(move)
+    (jump: JumpIfOperation) => barePointerIn(jump.condition, name)
+    (jumpTable: SwitchJumpOperation) => barePointerIn(jumpTable.condition, name)
+    (:NewObjectOperation) => false
     # A Call, a Return, a Phi, and anything else: any read of it.
     () => any(opGetLiveVars(op).reads, (read) => isLocalNamed(read, name))

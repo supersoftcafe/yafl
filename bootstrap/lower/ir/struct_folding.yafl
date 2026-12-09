@@ -19,21 +19,22 @@ import Bootstrap::Ir::Param
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
-fun foldStructReads(app: CgApp): CgApp
+fun foldStructReads(app: Application): Application
   # A field read off a local whose only definition packs a NewStruct: the
   # packed field's value, when it is simple enough to duplicate.
-  fun replacer(param: RParam, defs: SsaDefs): RParam
+  fun replacer(param: RValue, defs: SsaDefs): RValue
     ret match(param)
-      (read: RpStructField(structVal = local: RpStackVar)) => match(resolveValue(local, defs, maxChase))
-        (packed: RpNewStruct) => match(firstWhere(packed.values,
+      (read: StructField(structValue = local: StackVariable)) => match(resolveValue(local, defs, maxChase))
+        (packed: NewStruct) => match(firstWhere(packed.values,
             (named) => named.name == read.field && isDuplicable(named.value)))
-          (field: RpNamedValue) => field.value
+          (field: NamedValue) => field.value
           () => param
         () => param
       () => param
 
-  fun foldFunction(function: CgFunction): CgFunction
+  fun foldFunction(function: Function): Function
     let defs = singleDefs(function)
-    ret with function(fnOps = map(function.fnOps, (op) => opReplaceParams(op, (param) => replacer(param, defs))))
+    ret with function(operations = map(function.operations,
+        (op) => opReplaceParams(op, (param) => replacer(param, defs))))
 
   ret appWithFunctions(app, powerMap(appFunctions(app), foldFunction))

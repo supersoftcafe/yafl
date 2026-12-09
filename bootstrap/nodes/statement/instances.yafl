@@ -1,4 +1,4 @@
-# bootstrap/nodes/statement/instances.yafl — PsTraitInstance: every question the
+# bootstrap/nodes/statement/instances.yafl — TraitInstanceStatement: every question the
 # compiler asks of this node kind, in one place (Python's pyast/statement/instances.py).
 namespace Bootstrap::Nodes::Statement::Instances
 
@@ -18,33 +18,33 @@ import Bootstrap::Types::CompileTypes
 # TraitInstanceStatement.compile: pattern and wheres under the instance's
 # generic scope; member bodies under a transient copy of the owner's clause
 # (stored statements keep none: a member is a vtable slot).
-fun compileTraitInstance(declared: PsTraitInstance, outer: Resolver): StmtOut
-  let r = genScope(declared.tiGens, declared.tiWheres, outer)
-  let pattern = compileSpecOpt(declared.tiPattern, r)
-  let wheres = compileParams(declared.tiWheres, r)
-  let members = compileStmts(withOwnerWheres(declared.tiMembers, declared.tiWheres), r, None, List(), List())
-  ret StmtOut(with declared(tiPattern = specOf(pattern) ?? declared.tiPattern, tiWheres = wheres.psSpecs,
-      tiMembers = stripOwnerWheres(members.slStmts, declared.tiWheres)),
+fun compileTraitInstance(declared: TraitInstanceStatement, outer: Resolver): StmtOut
+  let r = genScope(declared.typeParameters, declared.traitParameters, outer)
+  let pattern = compileSpecOpt(declared.pattern, r)
+  let wheres = compileParams(declared.traitParameters, r)
+  let members = compileStmts(withOwnerWheres(declared.statements, declared.traitParameters), r, None, List(), List())
+  ret StmtOut(with declared(pattern = specOf(pattern) ?? declared.pattern, traitParameters = wheres.psSpecs,
+      statements = stripOwnerWheres(members.slStmts, declared.traitParameters)),
       globalsOfSpec(pattern)
           |> (globals) => concat(globals, wheres.psGlobals)
           |> (globals) => concat(globals, members.slGlobals), noHints())
 
-fun checkTraitInstance(declared: PsTraitInstance, outer: Resolver): Set<PErr>
-  let r = genScope(declared.tiGens, declared.tiWheres, outer)
+fun checkTraitInstance(declared: TraitInstanceStatement, outer: Resolver): Set<Diagnostic>
+  let r = genScope(declared.typeParameters, declared.traitParameters, outer)
 
-  fun patternErrors(): Set<PErr>
-    ret match(declared.tiPattern)
-      (cls: SClass) => match(soleItem(findType(r, cls.scName)))
-        (:Found(fStmt = found: PsClass)) =>
-            found.cIsInterface ? noErrs() : oneErr(declared.psLine, "an instance implements an interface, not a class")
+  fun patternErrors(): Set<Diagnostic>
+    ret match(declared.pattern)
+      (cls: ClassSpec) => match(soleItem(findType(r, cls.name)))
+        (:Found(statement = found: ClassStatement)) =>
+            found.isInterface ? noErrs() : oneErr(declared.lineRef, "an instance implements an interface, not a class")
         () => noErrs()
       () => noErrs()
 
-  ret checkSpecOpt(declared.tiPattern, r)
-      |> (errs) => checkSpecs(declared.tiWheres, r, errs)
-      |> (errs) => branchChecks(withOwnerWheres(declared.tiMembers, declared.tiWheres), r, None, errs)
-      |> (errs) => union(errs, patternErrors())
-      |> (errs) => union(errs, attrErrs(declared.tiAttrs, _isKnownAttribute, declared.psLine, "an instance"))
+  ret checkSpecOpt(declared.pattern, r)
+      |> (errors) => checkSpecs(declared.traitParameters, r, errors)
+      |> (errors) => branchChecks(withOwnerWheres(declared.statements, declared.traitParameters), r, None, errors)
+      |> (errors) => union(errors, patternErrors())
+      |> (errors) => union(errors, attrErrs(declared.attributes, _isKnownAttribute, declared.lineRef, "an instance"))
 
 fun _isKnownAttribute(name: String): Bool
   ret name == "ambient" || name == "trait"

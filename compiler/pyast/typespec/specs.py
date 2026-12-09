@@ -26,18 +26,18 @@ import pyast.rewrite as rw
 from parsing.tokenizer import LineRef
 
 
-def collect_enum_leaves(stmt: s.EnumStatement) -> list[s.EnumStatement]:
+def collect_enum_leaves(statement: s.EnumStatement) -> list[s.EnumStatement]:
     """Return all leaf EnumStatement nodes in declaration order (same order as all_leaf_names)."""
-    if not stmt.variants:
-        return [stmt] if stmt.has_param_list else []  # uninhabited → no leaf
+    if not statement.variants:
+        return [statement] if statement.has_param_list else []  # uninhabited → no leaf
     result: list[s.EnumStatement] = []
-    for v in stmt.variants:
+    for v in statement.variants:
         result.extend(collect_enum_leaves(v))
     return result
 
 
 def _collect_leaf_field_sets(
-        stmt: s.EnumStatement,
+        statement: s.EnumStatement,
         inherited: list,
 ) -> list[list]:
     """Return one field list per leaf, including fields inherited from ancestor nodes.
@@ -45,27 +45,27 @@ def _collect_leaf_field_sets(
     Fields declared (declared_type is not None) on parent enum nodes are inherited
     by all descendant leaves, matching the behaviour of _collect_data_fields.
     """
-    own = [let for let in stmt.parameters.flatten() if let.declared_type is not None]
+    own = [let for let in statement.parameters.flatten() if let.declared_type is not None]
     combined = inherited + own
-    if not stmt.variants:
-        return [combined] if stmt.has_param_list else []  # uninhabited → no leaf
+    if not statement.variants:
+        return [combined] if statement.has_param_list else []  # uninhabited → no leaf
     result: list[list] = []
-    for v in stmt.variants:
+    for v in statement.variants:
         result.extend(_collect_leaf_field_sets(v, combined))
     return result
 
 
-def enum_variant_types(stmt: s.EnumStatement, resolver: g.Resolver) -> list[cg_t.Type]:
+def enum_variant_types(statement: s.EnumStatement, resolver: g.Resolver) -> list[cg_t.Type]:
     """Return one type per leaf variant: the Struct of all fields accessible
     to that leaf — or a bare DataPointer for a BOXED leaf (the enum-encoding
     principle: a variant payload over the value-struct threshold is a heap
     object everywhere it appears, so it occupies one pointer slot here)."""
-    leaf_sets = _collect_leaf_field_sets(stmt, [])
-    leaf_names = (stmt._enum_spec.all_leaf_names if stmt._enum_spec is not None
+    leaf_sets = _collect_leaf_field_sets(statement, [])
+    leaf_names = (statement._enum_spec.all_leaf_names if statement._enum_spec is not None
                   else [None] * len(leaf_sets))
     return [
         cg_t.DataPointer(nonnull=True)
-        if name is not None and resolver.is_boxed_leaf(stmt.name, name)
+        if name is not None and resolver.is_boxed_leaf(statement.name, name)
         else cg_t.Struct(tuple(
             (let.name, let.declared_type.generate(resolver))
             for let in fields
@@ -186,7 +186,7 @@ class CallableSpec(TypeSpec):
         return self.parameters.check(resolver) + (self.result.check(resolver) if self.result else [])
 
     def generate(self, resolver: g.Resolver) -> cg_t.Type:
-        return cg_t.FuncPointer(nonnull=True)   # a function value always has code
+        return cg_t.FunctionPointer(nonnull=True)   # a function value always has code
 
     def trivially_assignable_from(self, resolver: g.Resolver, right: TypeSpec) -> bool | None:
         if isinstance(right, NamedSpec):
@@ -734,16 +734,16 @@ class NamedSpec(TypeSpec):
         types = resolver.find_type(self.name)
         if len(types) != 1:
             return None
-        stmt = types[0].statement
-        if isinstance(stmt, s.TypeAliasStatement):
-            if stmt.type is not None and stmt.type.is_concrete():
-                return stmt.type.trivially_assignable_from(resolver, right)
+        statement = types[0].statement
+        if isinstance(statement, s.TypeAliasStatement):
+            if statement.type is not None and statement.type.is_concrete():
+                return statement.type.trivially_assignable_from(resolver, right)
             return None
-        if isinstance(stmt, s.ClassStatement):
-            cls_spec = ClassSpec(self.line_ref, stmt.name, self.type_params)
+        if isinstance(statement, s.ClassStatement):
+            cls_spec = ClassSpec(self.line_ref, statement.name, self.type_params)
             return cls_spec.trivially_assignable_from(resolver, right)
-        if isinstance(stmt, s.EnumStatement) and stmt._enum_spec is not None:
-            enum_spec = stmt._enum_spec
+        if isinstance(statement, s.EnumStatement) and statement._enum_spec is not None:
+            enum_spec = statement._enum_spec
             if self.type_params:
                 enum_spec = dataclasses.replace(enum_spec, type_params=self.type_params)
             return enum_spec.trivially_assignable_from(resolver, right)

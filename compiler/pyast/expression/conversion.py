@@ -62,7 +62,7 @@ class ConvertExpression(Expression):
         # type back down would make the inner wrap itself again. Safe because a
         # wrap is only ever inserted over ground types (needs_conversion), so
         # the inner's names are already committed.
-        inner, stmts, hints = self.inner.compile(resolver, None)
+        inner, statements, hints = self.inner.compile(resolver, None)
         target, spec_stmts = self.target.compile(resolver)
         # The receiver's view wins: a ground expected that differs from our
         # target means the receiver WIDENED since this wrap was inserted
@@ -78,8 +78,8 @@ class ConvertExpression(Expression):
         # The wrapped load still expects the receiver's type.
         hints = h.merge(hints, h.load_hint(resolver, inner, target))
         if not needs_conversion(inner.get_type(resolver), target, resolver):
-            return inner, stmts + spec_stmts, hints
-        return dataclasses.replace(self, inner=inner, target=target), stmts + spec_stmts, hints
+            return inner, statements + spec_stmts, hints
+        return dataclasses.replace(self, inner=inner, target=target), statements + spec_stmts, hints
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         return self.inner.check(resolver, None)
@@ -90,18 +90,18 @@ class ConvertExpression(Expression):
                                         self.inner.get_type(resolver), self.target, resolver)
 
 
-def converted(expr: Expression, expected: t.TypeSpec | None,
+def converted(expression: Expression, expected: t.TypeSpec | None,
               resolver: g.Resolver) -> Expression:
-    """Compile-side conversion insertion: wrap `expr` in a ConvertExpression
+    """Compile-side conversion insertion: wrap `expression` in a ConvertExpression
     when representing its value as `expected` requires a representation change
     (needs_conversion — the one shared decision). Identity while either side is
     not ground yet (the fixpoint asks again) and when the types already agree,
     so insertion is idempotent across compile passes."""
     if expected is None:
-        return expr
-    if needs_conversion(expr.get_type(resolver), expected, resolver):
-        return ConvertExpression(expr.line_ref, expr, expected)
-    return expr
+        return expression
+    if needs_conversion(expression.get_type(resolver), expected, resolver):
+        return ConvertExpression(expression.line_ref, expression, expected)
+    return expression
 
 
 def _passthrough(value) -> g.OperationBundle:
@@ -125,10 +125,10 @@ def matching_tuple_variant(source: "t.TupleSpec", target: "t.CombinationSpec",
         found = resolver.find_type(v.name)
         if len(found) != 1 or not isinstance(found[0].statement, s.ClassStatement):
             return None
-        stmt = found[0].statement
-        if "final" not in stmt.attributes:
+        statement = found[0].statement
+        if "final" not in statement.attributes:
             return None
-        return stmt.parameters.get_type()
+        return statement.parameters.get_type()
 
     matching = []
     for v in target.repr_members():
@@ -187,8 +187,8 @@ def needs_conversion(source: t.TypeSpec | None, target: t.TypeSpec | None,
             # Reorder and/or default fill — but only of fields that FIT. A
             # conversion's get_type reports its target, so wrapping a tuple
             # holding a mis-typed field hid it from the receiver's check
-            # (`CgFunction(..., None, ...)` with defaults left to fill passed
-            # `None` for an `Array<Op>` field, and clang found it).
+            # (`Function(..., None, ...)` with defaults left to fill passed
+            # `None` for an `Array<Operation>` field, and clang found it).
             return target.trivially_assignable_from(resolver, source) is True
         return su != tu and any(needs_conversion(s_e.type, t_e.type, resolver)
                                 for s_e, t_e in zip(source.entries, target.entries))
@@ -339,7 +339,7 @@ def _levels_into_parent(value, source: t.CombinationSpec, target: t.EnumSpec,
     sibling members finds it (UnionRepr.entries), each one's value joined by
     a Phi. Every member is a level of the target, so one always matches."""
     entries = union_repr.classify(source, resolver).entries(value, target, resolver)
-    result = cg_p.StackVar(target.generate(resolver), "level_result")
+    result = cg_p.StackVariable(target.generate(resolver), "level_result")
     ops: list = []
     sources = []
     for k, entry in enumerate(entries):
@@ -373,7 +373,7 @@ def _convert_tuple(value, source: t.TupleSpec, target: t.TupleSpec,
     if identity and source.as_unique_id_str() == target.as_unique_id_str():
         return _passthrough(value)
     bundle = g.OperationBundle()
-    field_values: list[tuple[str, cg_p.RParam]] = []
+    field_values: list[tuple[str, cg_p.RValue]] = []
     for i, (t_entry, b) in enumerate(zip(target.entries, binding)):
         if b is not None:
             cb = emit_conversion(cg_p.StructField(value, f"_{b}"), source.entries[b].type,

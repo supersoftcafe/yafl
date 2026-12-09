@@ -43,4 +43,4 @@ def assign_block_exits(statements: list[s.Statement]) -> list[s.Statement]:
         return rw.UNCHANGED
 
     resolver = g.ResolverRoot(statements)
-    return [rw.resolved(stmt.search_and_replace(resolver, stamp), stmt) for stmt in statements]
+    return [rw.resolved(statement.search_and_replace(resolver, stamp), statement) for statement in statements]

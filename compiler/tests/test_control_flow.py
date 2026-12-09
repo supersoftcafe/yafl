@@ -1,5 +1,5 @@
-"""What each op says about itself — its control flow (`Op.falls_through`,
-`Op.branch_targets`) and what it writes (`Op.targets`) — and the
+"""What each op says about itself — its control flow (`Operation.falls_through`,
+`Operation.branch_targets`) and what it writes (`Operation.targets`) — and the
 function-level CFG built from those answers.
 
 Built by hand like tests/test_cleanup.py.
@@ -10,16 +10,16 @@ import unittest
 
 import codegen.typedecl as t
 from codegen.ir import Function
-from codegen.ops import (Abort, Call, Jump, JumpIf, Label, Move, Op, Return,
+from codegen.ops import (Abort, Call, Jump, JumpIf, Label, Move, Operation, Return,
                          SwitchJump)
-from codegen.param import GlobalFunction, Integer, NewStruct, StackVar
+from codegen.param import GlobalFunction, Integer, NewStruct, StackVariable
 
 PTR = t.DataPointer()
 INT = t.Int(32)
-X = StackVar(INT, "x")
+X = StackVariable(INT, "x")
 
 
-def fn(*ops: Op) -> Function:
+def fn(*ops: Operation) -> Function:
     return Function(name="f", params=t.Struct((("this", PTR),)), result=INT,
                     stack_vars=t.Struct((("x", INT),)), ops=tuple(ops))
 
@@ -35,7 +35,7 @@ class TestOpsAnswer(unittest.TestCase):
         def leaves(cls):
             subs = cls.__subclasses__()
             return [c for s in subs for c in leaves(s)] if subs else [cls]
-        for cls in leaves(Op):
+        for cls in leaves(Operation):
             for name in ("falls_through", "branch_targets", "targets"):
                 self.assertIn(name, cls.__dict__, f"{cls.__name__}.{name}")
 

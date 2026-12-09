@@ -1,4 +1,4 @@
-# bootstrap/nodes/expression/ternary.yafl — PeTernary: every question the
+# bootstrap/nodes/expression/ternary.yafl — TernaryExpression: every question the
 # compiler asks of this node kind, in one place (Python's pyast/expression/ternary.py).
 namespace Bootstrap::Nodes::Expression::Ternary
 
@@ -24,59 +24,62 @@ import Bootstrap::Types::Generate
 # in its branch type, so it owns their conversion into it — the result slot
 # generate sizes from that type would otherwise meet an unconverted arm.
 # Conversion only: its own, still-settling type is no evidence about the arms.
-fun compileTernary(te: PeTernary, r: Resolver, expected: Spec|None): ExprOut
-  let cond = compileExpr(te.condition, r, SBuiltin(te.peLine, "bool"))
+fun compileTernary(te: TernaryExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
+  let cond = compileExpr(te.condition, resolver, BuiltinSpec(te.lineRef, "bool"))
   let own = match(expected)
-    (e2: Spec) => None
-    () => exprType(te, r)
-  let t2 = convertedOut(compileExpr(te.trueResult, r, expected), own, r)
-  let f = convertedOut(compileExpr(te.falseResult, r, expected), own, r)
+    (e2: TypeSpec) => None
+    () => exprType(te, resolver)
+  let t2 = convertedOut(compileExpr(te.trueResult, resolver, expected), own, resolver)
+  let f = convertedOut(compileExpr(te.falseResult, resolver, expected), own, resolver)
   ret ExprOut(with te(condition = cond.eoExpr, trueResult = t2.eoExpr, falseResult = f.eoExpr),
       concat(cond.eoGlobals, concat(t2.eoGlobals, f.eoGlobals)),
       mergeHints(cond.eoHints, mergeHints(t2.eoHints, f.eoHints)))
 
-fun checkTernary(te: PeTernary, r: Resolver, expected: Spec|None): Set<PErr>
-  let condErr = checkExpr(te.condition, r, SBuiltin(syntheticLine("none", 0, 0), "bool"))
-  let trueErr = checkExpr(te.trueResult, r, expected)
-  let falseErr = checkExpr(te.falseResult, r, expected)
-  let selfErr = match(exprType(te, r))
-    (t2: Spec) => noErrs()
-    () => oneErr(te.peLine, "Failed to resolve type of ternery expression")
+fun checkTernary(te: TernaryExpression, resolver: Resolver, expected: TypeSpec|None): Set<Diagnostic>
+  let condErr = checkExpr(te.condition, resolver, BuiltinSpec(syntheticLine("none", 0, 0), "bool"))
+  let trueErr = checkExpr(te.trueResult, resolver, expected)
+  let falseErr = checkExpr(te.falseResult, resolver, expected)
+  let selfErr = match(exprType(te, resolver))
+    (t2: TypeSpec) => noErrs()
+    () => oneErr(te.lineRef, "Failed to resolve type of ternery expression")
   ret union(condErr, union(trueErr, union(falseErr, selfErr)))
 
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-fun genTernary(te: PeTernary, r: Resolver, expected: None|Spec): GBundle
+fun genTernary(te: TernaryExpression, resolver: Resolver, expected: None|TypeSpec): OperationBundle
   let slotType = match(expected)
-    (e2: Spec) => expected
-    () => exprType(te, r)
-  fun part(b: GBundle, prefix: String): GBundle
+    (e2: TypeSpec) => expected
+    () => exprType(te, resolver)
+  fun part(b: OperationBundle, prefix: String): OperationBundle
     ret withPrefix(b, prefix)
-  let condBundle = genExpr(te.condition, r) |> (b) => part(b, "cond")
-  let falseBundle = genExprTo(te.falseResult, r, slotType) |> (b) => part(b, "F")
-  let trueBundle = genExprTo(te.trueResult, r, slotType) |> (b) => part(b, "T")
+  let condBundle = genExpr(te.condition, resolver) |> (b) => part(b, "cond")
+  let falseBundle = genExprTo(te.falseResult, resolver, slotType) |> (b) => part(b, "F")
+  let trueBundle = genExprTo(te.trueResult, resolver, slotType) |> (b) => part(b, "T")
   let fBottom = bundleBottom(falseBundle)
-  let branch = bundleOps(arrayOf<Op>(OpJumpIf(Dict(), "T_branch", mustResult(condBundle), false),
-      OpLabel(Dict(), "F_branch")))
+  let branch = bundleOps(arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(condBundle), false),
+      LabelOperation(Dict(), "F_branch")))
   let falseArm = bundleJoin(condBundle, branch) |> (b) => bundleJoin(b, falseBundle)
 
   # One arm never falls through: the other's value is the result, with no Phi.
-  fun oneArm(): GBundle
-    let enter = bundleOp1(OpLabel(Dict(), "T_branch"))
+  fun oneArm(): OperationBundle
+    let enter = bundleOp1(LabelOperation(Dict(), "T_branch"))
     if fBottom
       ret falseArm |> (b) => bundleJoin(b, enter) |> (b) => bundleJoin(b, trueBundle)
     ret falseArm
-        |> (b) => bundleJoin(b, bundleOps(arrayOf<Op>(OpJump(Dict(), "join"), OpLabel(Dict(), "T_branch"))))
+        |> (b) => bundleJoin(b,
+            bundleOps(arrayOf<Operation>(JumpOperation(Dict(), "join"), LabelOperation(Dict(), "T_branch"))))
         |> (b) => bundleJoin(b, trueBundle)
-        |> (b) => bundleJoin(b, bundleFull(List(), arrayOf<Op>(OpLabel(Dict(), "join")), falseBundle.gbResult))
+        |> (b) => bundleJoin(b,
+            bundleFull(List(), arrayOf<Operation>(LabelOperation(Dict(), "join")), falseBundle.resultVariable))
 
-  fun bothArms(): GBundle
-    let resultVar = RpStackVar(specGenerateOpt(slotType, r), "result")
-    let phi = OpPhi(Dict(), resultVar,
-        listOf(OpPhiSource("F_exit", mustResult(falseBundle)), OpPhiSource("T_exit", mustResult(trueBundle))))
-    let between = arrayOf<Op>(OpLabel(Dict(), "F_exit"), OpJump(Dict(), "join"), OpLabel(Dict(), "T_branch"))
-    let join2 = arrayOf<Op>(OpLabel(Dict(), "T_exit"), OpLabel(Dict(), "join"), phi)
+  fun bothArms(): OperationBundle
+    let resultVar = StackVariable(specGenerateOpt(slotType, resolver), "result")
+    let phi = PhiOperation(Dict(), resultVar,
+        listOf(PhiSource("F_exit", mustResult(falseBundle)), PhiSource("T_exit", mustResult(trueBundle))))
+    let between = arrayOf<Operation>(LabelOperation(Dict(), "F_exit"), JumpOperation(Dict(), "join"),
+        LabelOperation(Dict(), "T_branch"))
+    let join2 = arrayOf<Operation>(LabelOperation(Dict(), "T_exit"), LabelOperation(Dict(), "join"), phi)
     ret falseArm
         |> (b) => bundleJoin(b, bundleOps(between))
         |> (b) => bundleJoin(b, trueBundle)

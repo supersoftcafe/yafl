@@ -1,4 +1,4 @@
-# bootstrap/nodes/statement/types.yafl — PsTypealias, PsEnum: every question the
+# bootstrap/nodes/statement/types.yafl — TypeAliasStatement, EnumStatement: every question the
 # compiler asks of this node kind, in one place (Python's pyast/statement/types.py).
 namespace Bootstrap::Nodes::Statement::Types
 
@@ -22,42 +22,43 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::CompileTypes
 
-fun compileTypealias(alias: PsTypealias, outer: Resolver): StmtOut
+fun compileTypealias(alias: TypeAliasStatement, outer: Resolver): StmtOut
   let r = typealiasScope(alias, outer)
-  let target = compileSpec(alias.taType, r)
-  let wheres = compileParams(alias.taWheres, r)
-  ret StmtOut(with alias(taType = target.soSpec, taWheres = wheres.psSpecs), concat(target.soGlobals, wheres.psGlobals),
-      noHints())
+  let target = compileSpec(alias.type, r)
+  let wheres = compileParams(alias.traitParameters, r)
+  ret StmtOut(with alias(type = target.soSpec, traitParameters = wheres.psSpecs),
+      concat(target.soGlobals, wheres.psGlobals), noHints())
 
-fun checkEnum(enumeration: PsEnum, r: Resolver): Set<PErr>
-  fun linearGenerics(errs: Set<PErr>): Set<PErr>
-    ret fold(enumeration.eGens, errs,
-        (acc, gen) => hasAttr(gen.genAttrs, "linear")
-            ? add(acc, PErr(enumeration.psLine, "[linear] type parameters are only supported on functions"))
+fun checkEnum(enumeration: EnumStatement, resolver: Resolver): Set<Diagnostic>
+  fun linearGenerics(errors: Set<Diagnostic>): Set<Diagnostic>
+    ret fold(enumeration.typeParameters, errors,
+        (acc, gen) => hasAttr(gen.attributes, "linear")
+            ? add(acc, Diagnostic(enumeration.lineRef, "[linear] type parameters are only supported on functions"))
             : acc)
 
   # Redeclared fields are reported once, from the root.
-  fun redeclared(declared: Spec, errs: Set<PErr>): Set<PErr>
+  fun redeclared(declared: TypeSpec, errors: Set<Diagnostic>): Set<Diagnostic>
     ret match(declared)
-      (level: SEnum) if isEmpty(level.sePath) => redeclaredFieldErrs(enumeration, Dict(), errs)
-      () => errs
+      (level: EnumSpec) if isEmpty(level.path) => redeclaredFieldErrs(enumeration, Dict(), errors)
+      () => errors
 
   fun known(name: String): Bool
     ret name == "hashed" || name == "refeq" || name == "linear" || name == "final"
 
-  ret match(enumeration.eSpec)
-    (declared: Spec) => checkStmtKind(enumeration.eParams, r, None)
-        |> (errs) => branchChecks(enumeration.eVariants, r, None, errs)
-        |> (errs) => linearGenerics(errs)
-        |> (errs) => redeclared(declared, errs)
-        |> (errs) => union(errs, attrErrs(enumeration.eAttrs, known, enumeration.psLine, "an enum"))
-    () => oneErr(enumeration.psLine, "Missed compile step")
+  ret match(enumeration.enumSpec)
+    (declared: TypeSpec) => checkStmtKind(enumeration.parameters, resolver, None)
+        |> (errors) => branchChecks(enumeration.variants, resolver, None, errors)
+        |> (errors) => linearGenerics(errors)
+        |> (errors) => redeclared(declared, errors)
+        |> (errors) => union(errors, attrErrs(enumeration.attributes, known, enumeration.lineRef, "an enum"))
+    () => oneErr(enumeration.lineRef, "Missed compile step")
 
-fun checkTypealias(alias: PsTypealias, outer: Resolver): Set<PErr>
-  let r = isEmpty(alias.taGens) && isEmpty(alias.taWheres) ? outer : genScope(alias.taGens, alias.taWheres, outer)
-  ret checkSpec(alias.taType, r)
-      |> (errs) => checkSpecs(alias.taWheres, r, errs)
-      |> (errs) => union(errs, attrErrs(alias.taAttrs, (name) => name == "linear", alias.psLine, "a typealias"))
+fun checkTypealias(alias: TypeAliasStatement, outer: Resolver): Set<Diagnostic>
+  let r = isEmpty(alias.typeParameters) && isEmpty(alias.traitParameters) ? outer
+      : genScope(alias.typeParameters, alias.traitParameters, outer)
+  ret checkSpec(alias.type, r)
+      |> (errors) => checkSpecs(alias.traitParameters, r, errors)
+      |> (errors) => union(errors, attrErrs(alias.attributes, (name) => name == "linear", alias.lineRef, "a typealias"))
 
 
 # ── EnumStatement.global_codegen (types.py) ─────────────────────────────────
@@ -72,18 +73,19 @@ fun checkTypealias(alias: PsTypealias, outer: Resolver): Set<PErr>
 # ── generate ────────────────────────────────────────────────────────────────
 
 # Simple enums (and non-root statements) emit nothing.
-fun enumGlobalCodegen(st: PsEnum, r: Resolver): List<CgObject>
-  fun rooted(sp: SEnum): List<CgObject>
-    if isComplexRoot(r, sp.seRoot)
-      ret _enumComplexObjects(st, sp, r)
-    ret any(sp.seAllLeaves, (leaf) => isBoxedLeaf(r, sp.seRoot, leaf)) ? _enumComplexObjects(st, sp, r) : List()
-  ret match(asEnumVariant(st.eSpec))
-    (sp: SEnum) if enumIsRootStmt(st) => rooted(sp)
+fun enumGlobalCodegen(st: EnumStatement, resolver: Resolver): List<Object>
+  fun rooted(sp: EnumSpec): List<Object>
+    if isComplexRoot(resolver, sp.rootName)
+      ret _enumComplexObjects(st, sp, resolver)
+    ret any(sp.allLeafNames, (leaf) => isBoxedLeaf(resolver, sp.rootName, leaf)) ? _enumComplexObjects(st, sp, resolver)
+        : List()
+  ret match(asEnumVariant(st.enumSpec))
+    (sp: EnumSpec) if enumIsRootStmt(st) => rooted(sp)
     () => List()
 
-fun enumIsRootStmt(st: PsEnum): Bool
-  ret match(st.eRootName)
-    (rn: String) => rn == st.eName
+fun enumIsRootStmt(st: EnumStatement): Bool
+  ret match(st.rootName)
+    (rn: String) => rn == st.name
     () => true
 
 # EVERY boxed enum carries a hidden Int32 hash-cache slot DIRECTLY AFTER the
@@ -92,39 +94,40 @@ fun enumIsRootStmt(st: PsEnum): Bool
 # once, not per type. A scalar: absent from pointer masks, no barrier, and
 # deliberately NOT [mutable] — a store lost to a compaction move is a benign
 # recompute. [mutable] on enums is not implemented: leaves are immutable.
-fun _enumComplexObjects(st: PsEnum, sp: SEnum, r: Resolver): List<CgObject>
-  let discs = getDiscriminators(r)
-  let prefix = listOf(CgField("type", CgDataPointer(false)), CgField("$hash", CgInt(32)))
+fun _enumComplexObjects(st: EnumStatement, sp: EnumSpec, resolver: Resolver): List<Object>
+  let discs = getDiscriminators(resolver)
+  let prefix = listOf(StructMember("type", DataPointerType(false)), StructMember("$hash", IntType(32)))
 
-  fun hasAttrAt(e: PsEnum, leaf: String): Bool
-    fun variant(v: PStmt): Bool
+  fun hasAttrAt(e: EnumStatement, leaf: String): Bool
+    fun variant(v: Statement): Bool
       ret match(v)
-        (ve: PsEnum) => isEmpty(ve.eVariants) ? ve.eName == leaf && hasAttr(ve.eAttrs, "pinnable") : hasAttrAt(ve, leaf)
-        (o: PStmt) => false
-    ret any(e.eVariants, variant)
+        (ve: EnumStatement) =>
+            isEmpty(ve.variants) ? ve.name == leaf && hasAttr(ve.attributes, "pinnable") : hasAttrAt(ve, leaf)
+        (o: Statement) => false
+    ret any(e.variants, variant)
 
   # A VARIANT's [pinnable] reaches its emitted object, as for a class.
   fun pinnable(leaf: String): Bool
-    ret match(soleItem(findType(r, st.eName)))
-      (f: Found) => match(f.fStmt)
-        (e: PsEnum) => hasAttrAt(e, leaf)
-        (o: PStmt) => false
+    ret match(soleItem(findType(resolver, st.name)))
+      (f: Found) => match(f.statement)
+        (e: EnumStatement) => hasAttrAt(e, leaf)
+        (o: Statement) => false
       () => false
 
-  fun leafObject(leaf: String, leafFields: List<PStmt>): CgObject
-    let name = enumLeafObjectName(st.eName, leaf)
-    let fields = concat(prefix, map(leafFields, (p) => letCgField(p, r)))
+  fun leafObject(leaf: String, leafFields: List<Statement>): Object
+    let name = enumLeafObjectName(st.name, leaf)
+    let fields = concat(prefix, map(leafFields, (p) => letCgField(p, resolver)))
     # Strict lookup: the registry enumerates leaves from these same root
     # statements, so a miss is a compiler bug.
-    ret CgObject(name, name == st.eName ? List() : listOf(st.eName), List(), CgImmediateStruct(fields), None, "", false,
+    ret Object(name, name == st.name ? List() : listOf(st.name), List(), ImmediateStructType(fields), None, "", false,
         false, getOr0(discs, $"enumleaf({name})"), pinnable(leaf))
 
-  let leaves = zipFold(sp.seAllLeaves, collectLeafFieldSets(st, List()), List<CgObject>(),
+  let leaves = zipFold(sp.allLeafNames, collectLeafFieldSets(st, List()), List<Object>(),
       (acc, leaf, fields) => append(acc, leafObject(leaf, fields)))
   # A variant-less enum is its own single leaf, and that leaf's object carries
   # the root's own name: it IS the root, so there is no marker to extend.
-  if any(sp.seAllLeaves, (leaf) => enumLeafObjectName(st.eName, leaf) == st.eName)
+  if any(sp.allLeafNames, (leaf) => enumLeafObjectName(st.name, leaf) == st.name)
     ret leaves
-  let marker = CgObject(st.eName, List(), List(), CgImmediateStruct(prefix), None,
-      $"{st.eName} — enum root marker (never instantiated)", false, false, 0)
+  let marker = Object(st.name, List(), List(), ImmediateStructType(prefix), None,
+      $"{st.name} — enum root marker (never instantiated)", false, false, 0)
   ret concat(listOf(marker), leaves)

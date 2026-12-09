@@ -355,7 +355,7 @@ fun main(): System::Int
         c_code = compile_c(self._SMALL, "t.yafl", profile=True)
         n = int(re.search(r"yafl_prof_fns\[(\d+)\]", c_code).group(1))
         self.assertEqual(n, c_code.count("yafl_prof_enter("),
-                         "one ProfEnter per instrumented function")
+                         "one ProfileEnter per instrumented function")
         self.assertEqual(n, len(re.findall(r'^    \{ ".*", \d+ \},?$', c_code, re.M)),
                          "descriptor rows must match the declared table size")
         self.assertIn(f"yafl_prof_init(yafl_prof_fns, {n}u);", c_code)
@@ -408,7 +408,7 @@ class TestInstrumentProfileOpRewrite(TestCase):
         )
 
     def test_enter_leave_placement(self):
-        sv = e.StackVar(t.DataPointer(), "$v")
+        sv = e.StackVariable(t.DataPointer(), "$v")
         ops = (
             o.Label("a"),
             o.JumpIf(label="b", condition=sv),
@@ -423,19 +423,19 @@ class TestInstrumentProfileOpRewrite(TestCase):
         )
         got = self._fn(ops).instrument_profile(7).ops
 
-        self.assertIsInstance(got[0], o.ProfEnter)
+        self.assertIsInstance(got[0], o.ProfileEnter)
         self.assertEqual(7, got[0].fn_id)
-        self.assertEqual(1, sum(isinstance(op, o.ProfEnter) for op in got))
+        self.assertEqual(1, sum(isinstance(op, o.ProfileEnter) for op in got))
         for i, op in enumerate(got):
             if isinstance(op, (o.Return, o.ReturnVoid)) or (
                     isinstance(op, o.Call) and op.musttail):
-                self.assertIsInstance(got[i - 1], o.ProfLeave,
-                                      f"exit at {i} not preceded by ProfLeave")
+                self.assertIsInstance(got[i - 1], o.ProfileLeave,
+                                      f"exit at {i} not preceded by ProfileLeave")
             if isinstance(op, o.Abort):
-                self.assertNotIsInstance(got[i - 1], o.ProfLeave,
-                                         "Abort must not be preceded by ProfLeave")
-        self.assertEqual(3, sum(isinstance(op, o.ProfLeave) for op in got))
+                self.assertNotIsInstance(got[i - 1], o.ProfileLeave,
+                                         "Abort must not be preceded by ProfileLeave")
+        self.assertEqual(3, sum(isinstance(op, o.ProfileLeave) for op in got))
 
     def test_to_c_shapes(self):
-        self.assertEqual("    yafl_prof_enter(9u);\n", o.ProfEnter(9).to_c({}))
-        self.assertEqual("    yafl_prof_leave();\n", o.ProfLeave().to_c({}))
+        self.assertEqual("    yafl_prof_enter(9u);\n", o.ProfileEnter(9).to_c({}))
+        self.assertEqual("    yafl_prof_leave();\n", o.ProfileLeave().to_c({}))

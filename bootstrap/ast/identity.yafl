@@ -48,10 +48,10 @@ enum TypeId
 
 # ── building ─────────────────────────────────────────────────────────────────
 
-fun spellingOf(sp: Spec): TypeId
-  fun optional(each: Spec|None): TypeId
+fun spellingOf(sp: TypeSpec): TypeId
+  fun optional(each: TypeSpec|None): TypeId
     ret match(each)
-      (present: Spec) => spellingOf(present)
+      (present: TypeSpec) => spellingOf(present)
       () => TiNone()
 
   # Union members are stored in spelling order, so structurally equal unions
@@ -61,18 +61,18 @@ fun spellingOf(sp: Spec): TypeId
     ret sortBy(ids, (a, b) => tiSerialise(a) < tiSerialise(b))
 
   ret match(sp)
-    (bi: SBuiltin) => TiBuiltin(bi.sbName)
-    (n: SNamed) => TiNamed(n.snName, spellList(n.snParams))
-    (c: SClass) => TiClass(c.scName, spellList(c.scParams))
-    (e2: SEnum) => TiEnum(e2.seRoot, spellList(e2.seParams), e2.sePath)
-    (t2: STuple) => TiTuple(map(t2.stEntries, (entry) => optional(entry.seType)))
-    (cl: SCallable) => TiCallable(spellingOf(cl.scParams2), optional(cl.scResult))
-    (cm: SCombination) => TiUnion(sorted(map(cm.scTypes, spellingOf)))
-    (g2: SGeneric) => TiPlaceholder(g2.sgName)
-    (ls: SLazyStub) => TiLazy(optional(ls.slsTarget))
-    (af: SArrayField) => TiArray(spellingOf(af.safElem), af.safLenField)
+    (bi: BuiltinSpec) => TiBuiltin(bi.typeName)
+    (n: NamedSpec) => TiNamed(n.name, spellList(n.typeParameters))
+    (c: ClassSpec) => TiClass(c.name, spellList(c.typeParameters))
+    (e2: EnumSpec) => TiEnum(e2.rootName, spellList(e2.typeParameters), e2.path)
+    (t2: TupleSpec) => TiTuple(map(t2.entries, (entry) => optional(entry.type)))
+    (cl: CallableSpec) => TiCallable(spellingOf(cl.parameters), optional(cl.result))
+    (cm: CombinationSpec) => TiUnion(sorted(map(cm.types, spellingOf)))
+    (g2: GenericPlaceholderSpec) => TiPlaceholder(g2.name)
+    (ls: LazyStubSpec) => TiLazy(optional(ls.targetType))
+    (af: ArrayFieldSpec) => TiArray(spellingOf(af.element), af.lengthField)
 
-fun spellList(specs: List<Spec>): List<TypeId>
+fun spellList(specs: List<TypeSpec>): List<TypeId>
   ret map(specs, spellingOf)
 
 

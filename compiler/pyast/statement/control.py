@@ -44,8 +44,8 @@ class ReturnStatement(Statement):
             value=self.value.search_and_replace(resolver, replace))
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[Statement | None, list[Statement], h.Hints]:
-        new_value, stmts, hints = self.value.compile(resolver, func_ret_type)
-        return dataclasses.replace(self, value=new_value), stmts, hints
+        new_value, statements, hints = self.value.compile(resolver, func_ret_type)
+        return dataclasses.replace(self, value=new_value), statements, hints
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list[Error]:
         xtype = self.value.get_type(resolver)
@@ -91,7 +91,7 @@ class ReturnStatement(Statement):
                 result_var=None,
                 recur_sources=vb.recur_sources,
                 exit_sources=vb.exit_sources + ((exit_label, None),))
-        valvar = cg_p.StackVar(vb.result_var.get_type(), f"blockval${frame.tag}${self.index}")
+        valvar = cg_p.StackVariable(vb.result_var.get_type(), f"blockval${frame.tag}${self.index}")
         return g.OperationBundle(
             stack_vars=vb.stack_vars + (valvar,),
             operations=vb.operations + (cg_o.Move(valvar, vb.result_var),) + tail,
@@ -109,8 +109,8 @@ class ActionStatement(Statement):
             action=self.action.search_and_replace(resolver, replace))
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[Statement | None, list[Statement], h.Hints]:
-        new_action, stmts, hints = self.action.compile(resolver, None)
-        return dataclasses.replace(self, action = new_action), stmts, hints
+        new_action, statements, hints = self.action.compile(resolver, None)
+        return dataclasses.replace(self, action = new_action), statements, hints
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         errors = self.action.check(resolver, None)
@@ -245,15 +245,15 @@ class FieldAssignStatement(Statement):
         base, name, index = element
         new_base, base_stmts, base_hints = base.compile(resolver, None)
         new_index, index_stmts, index_hints = index.compile(resolver, t.BuiltinSpec(self.line_ref, "int32"))
-        stmts, hints = list(base_stmts) + list(index_stmts), h.merge(base_hints, index_hints)
+        statements, hints = list(base_stmts) + list(index_stmts), h.merge(base_hints, index_hints)
         cdecl = _array_class(resolver, new_base)
         if cdecl is not None and g.name_matches(cdecl.array_field(resolver).name, name):
-            return e.ArrayReadExpression(self.target.line_ref, new_base, new_index), stmts, hints
+            return e.ArrayReadExpression(self.target.line_ref, new_base, new_index), statements, hints
         call = dataclasses.replace(self.target,
             function=dataclasses.replace(self.target.function, base=new_base),
             parameter=dataclasses.replace(self.target.parameter, expressions=[
                 dataclasses.replace(self.target.parameter.expressions[0], value=new_index)]))
-        return call, stmts, hints
+        return call, statements, hints
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[Statement | None, list[Statement], h.Hints]:
         new_target, target_stmts, target_hints = self.__compile_target(resolver)
@@ -303,8 +303,8 @@ class FieldAssignStatement(Statement):
         base_b = self.target.object.generate(resolver).with_prefix("eab")
         idx_b = self.target.index.generate(resolver).with_prefix("eai")
         val_b = self.value.generate_to(resolver, af_spec.element).with_prefix("eav")
-        base_var = cg_p.StackVar(cg_t.DataPointer(), "eabase")
-        idx_var = cg_p.StackVar(cg_t.Int(32), "eaindex")
+        base_var = cg_p.StackVariable(cg_t.DataPointer(), "eabase")
+        idx_var = cg_p.StackVariable(cg_t.Int(32), "eaindex")
         checked = cg_p.RuntimeInvoke("array_index_check", cg_p.NewStruct((
             ("index", idx_b.result_var),
             ("bound", cg_p.ObjectField(cg_t.Int(32), base_var, cdecl.name, bound, None)))),
@@ -356,17 +356,17 @@ class IfStatement(Statement):
             cond_glb + true_glb + false_glb, h.merge(cond_hints, true_hints, false_hints)
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list[Error]:
-        errs: list[Error] = list(self.condition.check(resolver, t.BuiltinSpec(self.line_ref, "bool")))
+        errors: list[Error] = list(self.condition.check(resolver, t.BuiltinSpec(self.line_ref, "bool")))
         cond_type = self.condition.get_type(resolver)
         if cond_type is not None and not t.trivially_assignable_equals(
                 resolver, t.BuiltinSpec(self.line_ref, "bool"), cond_type):
-            errs.append(Error(self.condition.line_ref, "if condition must be Bool"))
-        for stmts in (self.true_block, self.false_block):
-            nested = g.ResolverData(resolver, local_finder(stmts))
-            for x in stmts:
-                errs += x.check(nested, func_ret_type)
-            errs += unevaluable_let_errors(stmts, None)
-        return errs
+            errors.append(Error(self.condition.line_ref, "if condition must be Bool"))
+        for statements in (self.true_block, self.false_block):
+            nested = g.ResolverData(resolver, local_finder(statements))
+            for x in statements:
+                errors += x.check(nested, func_ret_type)
+            errors += unevaluable_let_errors(statements, None)
+        return errors
 
     def generate(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> g.OperationBundle:
         cond_bundle = self.condition.generate(resolver).with_prefix("cond")
@@ -476,8 +476,8 @@ def collapse_else_if(stmts: list[Statement]) -> list[Statement]:
             result.append(stmt)
             continue
         tail: list[Statement] = else_body if else_body is not None else []
-        for cond, body, lr in reversed(chain):
-            tail = [IfStatement(lr, cond, body, tail)]
+        for cond, body, line_ref in reversed(chain):
+            tail = [IfStatement(line_ref, cond, body, tail)]
         result.append(dataclasses.replace(stmt, false_block=tail))
     return result
 
@@ -486,15 +486,15 @@ def collapse_else_if(stmts: list[Statement]) -> list[Statement]:
 # A block's statements, and each branch of an if, bind names for the whole
 # sequence: a let or a nested function is visible to its siblings.
 
-def local_finder(stmts: Sequence[Statement]) -> Callable[[str], list[g.Resolved[DataStatement]]]:
+def local_finder(statements: Sequence[Statement]) -> Callable[[str], list[g.Resolved[DataStatement]]]:
     """The names a statement sequence binds: its lets (destructures flattened)
     and its nested functions."""
     def finder(query: str) -> list[g.Resolved[DataStatement]]:
         lets = [g.Resolved(let.name, let, g.ResolvedScope.LOCAL)
-                for x in stmts if isinstance(x, LetStatement)
+                for x in statements if isinstance(x, LetStatement)
                 for let in x.flatten() if g.name_matches(let.name, query)]
         funs = [g.Resolved(fun.name, fun, g.ResolvedScope.LOCAL)
-                for fun in stmts if isinstance(fun, FunctionStatement) and g.name_matches(fun.name, query)]
+                for fun in statements if isinstance(fun, FunctionStatement) and g.name_matches(fun.name, query)]
         return lets + funs
     return finder
 
@@ -545,7 +545,7 @@ def generate_statements(stmts: Sequence[Statement], resolver: g.Resolver,
     return bundle
 
 
-def unevaluable_let_errors(stmts: Sequence[Statement], value: e.Expression | None) -> list[Error]:
+def unevaluable_let_errors(statements: Sequence[Statement], value: e.Expression | None) -> list[Error]:
     """A let whose value needs itself on every evaluation can never produce
     one: `let a = a + 1`, or `let a = b` beside `let b = a`. Only reads that
     happen on every path count (`u.names_always_read`): one inside a lambda, a
@@ -557,26 +557,26 @@ def unevaluable_let_errors(stmts: Sequence[Statement], value: e.Expression | Non
     outside the cycle — a sibling statement, a nested scope, the block's
     value — is reported."""
     names: dict[str, int] = {}
-    for i, stmt in enumerate(stmts):
+    for i, stmt in enumerate(statements):
         if isinstance(stmt, LetStatement):
             for let in stmt.flatten():
                 names[let.name] = i
     if not names:
         return []
     edges: dict[str, list[str]] = {}
-    for i, stmt in enumerate(stmts):
+    for i, stmt in enumerate(statements):
         reads = u.names_always_read(stmt) if isinstance(stmt, LetStatement) else set()
         edges[str(i)] = sorted({str(names[n]) for n in reads if n in names}, key=int)
 
     errors: list[Error] = []
-    for scc in strongly_connected_components([str(i) for i in range(len(stmts))], edges):
+    for scc in strongly_connected_components([str(i) for i in range(len(statements))], edges):
         if len(scc) == 1 and scc[0] not in edges[scc[0]]:
             continue
         members = {int(i) for i in scc}
-        cycle_names = {let.name for i in members if isinstance(stmts[i], LetStatement)
-                       for let in stmts[i].flatten()}
+        cycle_names = {let.name for i in members if isinstance(statements[i], LetStatement)
+                       for let in statements[i].flatten()}
         written = sorted(g.bare_name(n) for n in cycle_names)
-        readers = [x for i, x in enumerate(stmts) if i not in members]
+        readers = [x for i, x in enumerate(statements) if i not in members]
         readers += [value] if value is not None else []
         for reader in readers:
             for ref in u.name_references(reader, cycle_names):

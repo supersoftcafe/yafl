@@ -61,13 +61,13 @@ def _make_empty_lambda_params(line_ref) -> s.DestructureStatement:
     )
 
 
-def _is_literal_init(stmt: s.LetStatement, resolver: g.Resolver) -> bool:
+def _is_literal_init(statement: s.LetStatement, resolver: g.Resolver) -> bool:
     """Can this global be emitted as a direct C static? THE decision is
     `LetStatement.static_global_plan` — the same routine global_codegen
     emits from, so promotion and emission can never disagree. It covers
     literals, tuples of literals, and constant object graphs (nested
     constructors become anonymous statics referencing each other)."""
-    return stmt.static_global_plan(resolver) is not None
+    return statement.static_global_plan(resolver) is not None
 
 
 def _promote_non_trivial_globals(statements: list[s.Statement]) -> list[s.Statement]:
@@ -76,16 +76,16 @@ def _promote_non_trivial_globals(statements: list[s.Statement]) -> list[s.Statem
     through the lazy-thunk framework instead."""
     resolver = g.ResolverRoot(statements)
     out: list[s.Statement] = []
-    for stmt in statements:
-        if (isinstance(stmt, s.LetStatement)
-                and not stmt.is_deferred_init()
-                and stmt.default_value is not None
-                and stmt.declared_type is not None
-                and not _is_literal_init(stmt, resolver)):
-            new_attrs = dict(stmt.attributes)
+    for statement in statements:
+        if (isinstance(statement, s.LetStatement)
+                and not statement.is_deferred_init()
+                and statement.default_value is not None
+                and statement.declared_type is not None
+                and not _is_literal_init(statement, resolver)):
+            new_attrs = dict(statement.attributes)
             new_attrs["lazy"] = None
-            stmt = dataclasses.replace(stmt, attributes=new_attrs)
-        out.append(stmt)
+            statement = dataclasses.replace(statement, attributes=new_attrs)
+        out.append(statement)
     return out
 
 

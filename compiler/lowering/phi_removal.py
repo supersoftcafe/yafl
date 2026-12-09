@@ -27,7 +27,7 @@ import dataclasses
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Move, Label
-from codegen.param import StackVar, RParam
+from codegen.param import StackVariable, RValue
 
 
 def __coalesce_copies(fn: Function) -> Function:
@@ -46,7 +46,7 @@ def __coalesce_copies(fn: Function) -> Function:
     removed: set[int] = set()
     for i, op in enumerate(ops):
         if not (isinstance(op, Move) and not op.keep
-                and isinstance(op.target, StackVar) and isinstance(op.source, StackVar)):
+                and isinstance(op.target, StackVariable) and isinstance(op.source, StackVariable)):
             continue
         t_name, s_name = op.target.name, op.source.name
         if t_name == s_name:
@@ -84,8 +84,8 @@ def __coalesce_copies(fn: Function) -> Function:
         # killed the use spelling, the var looked upward-exposed from the
         # function head, and frame layouts grew spurious extra slots.
         t_sv = op.target
-        def _sub(p: RParam, s=s_name, t_sv=t_sv) -> RParam:
-            return t_sv if isinstance(p, StackVar) and p.name == s else p
+        def _sub(p: RValue, s=s_name, t_sv=t_sv) -> RValue:
+            return t_sv if isinstance(p, StackVariable) and p.name == s else p
         ops[def_idx] = ops[def_idx].replace_params(_sub)
         removed.add(i)
         defs[t_name] = defs.get(t_name, 0) + 1
@@ -94,7 +94,7 @@ def __coalesce_copies(fn: Function) -> Function:
         return fn
     kept = tuple(op for i, op in enumerate(ops) if i not in removed)
     dead = {ops[i].source.name for i in removed if isinstance(ops[i], Move)
-            and isinstance(ops[i].source, StackVar)
+            and isinstance(ops[i].source, StackVariable)
             and ops[i].source.name != ops[i].target.name}
     stack_vars = dataclasses.replace(fn.stack_vars, fields=tuple(
         (n, t) for n, t in fn.stack_vars.fields if n not in dead))

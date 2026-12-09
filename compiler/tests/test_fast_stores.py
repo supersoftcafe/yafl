@@ -26,7 +26,7 @@ from tests.testutil import compile_c
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Move, NewObject, ReturnVoid
-from codegen.param import Integer, NewStruct, ObjectField, RuntimeInvoke, StackVar
+from codegen.param import Integer, NewStruct, ObjectField, RuntimeInvoke, StackVariable
 from codegen.typedecl import DataPointer, Int, Struct, Void
 from lowering.fast_stores import mark_fast_stores
 
@@ -127,12 +127,12 @@ class TestFastStores(TestCase):
         """A runtime call that takes the fresh object as an argument may retain
         it, and is a safe point: the store after it keeps its barrier, while
         the one before it loses it."""
-        box = StackVar(DataPointer(), "$box")
+        box = StackVariable(DataPointer(), "$box")
         def store(value: int) -> Move:
             return Move(ObjectField(Int(32), box, "Box", "v", None), Integer(value, 32))
         ops = (NewObject("Box", box),
                store(1),
-               Move(StackVar(DataPointer(), "$discard"),
+               Move(StackVariable(DataPointer(), "$discard"),
                     RuntimeInvoke("task_init", NewStruct((("task", box),)), DataPointer())),
                store(2),
                ReturnVoid())
@@ -150,14 +150,14 @@ class TestFastStores(TestCase):
         PsDestructure built across an await, its list stored barrier-free
         after the object had been marked, then reclaimed under it). This pass is the authority: a fresh flag it cannot prove goes,
         at every -O level, and at -O0 nothing is added."""
-        box = StackVar(DataPointer(), "$box")
+        box = StackVariable(DataPointer(), "$box")
         def store(value: int, fresh: bool) -> Move:
             return Move(ObjectField(Int(32), box, "Box", "v", None, fresh=fresh), Integer(value, 32))
         ops = (NewObject("Box", box),
                store(1, True),
                store(2, False),
-               Move(StackVar(DataPointer(), "$discard"),
-                    RuntimeInvoke("task_init", NewStruct((("task", StackVar(DataPointer(), "$other")),)),
+               Move(StackVariable(DataPointer(), "$discard"),
+                    RuntimeInvoke("task_init", NewStruct((("task", StackVariable(DataPointer(), "$other")),)),
                                   DataPointer())),
                store(3, True),
                ReturnVoid())

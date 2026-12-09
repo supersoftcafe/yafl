@@ -43,8 +43,8 @@ def classspec_is_foreign(member: t.ClassSpec, resolver: g.Resolver) -> bool:
     can't be vtable-identity-tested from generated code (it acts as the at-most-
     one implicit fallback in a pointer-union dispatch)."""
     for resolved in resolver.find_type(member.name):
-        stmt = resolved.statement
-        if isinstance(stmt, s.ClassStatement) and "foreign" in stmt.attributes:
+        statement = resolved.statement
+        if isinstance(statement, s.ClassStatement) and "foreign" in statement.attributes:
             return True
     return False
 
@@ -98,7 +98,7 @@ def _pointer_word_kind(member: t.TypeSpec, resolver: g.Resolver) -> tuple | None
                        code 0 when NULL), its code pointer in word 1; the union
                        is wide, and may hold no class (see the collapse rule)
     """
-    if isinstance(member.generate(resolver), cg_t.FuncPointer):
+    if isinstance(member.generate(resolver), cg_t.FunctionPointer):
         return ('FUN',)
     if member.generate(resolver) == cg_t.Struct(()):     # unit / None
         return ('UNIT',)
@@ -172,7 +172,7 @@ def _wrap_leaf(ctype, leaf):
     return leaf
 
 
-def str_word(word: cg_p.RParam) -> cg_p.RParam:
+def str_word(word: cg_p.RValue) -> cg_p.RValue:
     """A one-word member value (NULL / tagged Int / object pointer) as a
     two-word union value: word 0 carries it, the String payload is zero."""
     return cg_p.RuntimeInvoke("str_word", cg_p.NewStruct((("word", word),)), cg_t.Str())
@@ -204,14 +204,14 @@ def _variant_slots(value, inner_ctype, slot_assignments, slot_fields):
                 part, offset = collect(cg_p.StructField(param, field_name), field_type, offset)
                 result.extend(part)
             return result, offset
-        if isinstance(ctype, cg_t.FuncPointer):
+        if isinstance(ctype, cg_t.FunctionPointer):
             # A closure IS a struct (the enum-encoding principle): it
             # deconstructs into the two primitives _flatten_primitives laid
             # out — the code word (non-GC), then the environment pointer (GC).
             si_f, _ = slot_assignments[offset]
             si_o, _ = slot_assignments[offset + 1]
-            return [(slot_fields[si_f][0], cg_p.FunField(param, "f")),
-                    (slot_fields[si_o][0], cg_p.FunField(param, "o"))], offset + 2
+            return [(slot_fields[si_f][0], cg_p.FunctionField(param, "f")),
+                    (slot_fields[si_o][0], cg_p.FunctionField(param, "o"))], offset + 2
         si, _ = slot_assignments[offset]
         return [(slot_fields[si][0], param)], offset + 1
 
@@ -275,7 +275,7 @@ class Entry(NamedTuple):
     it — each a list of OR-alternatives, the stages ANDed in order — and the
     value seen at the pattern's type once they pass."""
     stages: list
-    value: cg_p.RParam
+    value: cg_p.RValue
 
 
 def _leaf_entries(sv, pattern: t.TypeSpec, resolver: g.Resolver, leaf_guards) -> list[Entry]:
@@ -384,7 +384,7 @@ class TaggedRepr(UnionRepr):
         leaves = sorted(leaf_index[_leaf_base(leaf)] for leaf in pattern.valid_leaf_names)
         if self.null_tests is None:
             tag = read_slot(len(self.container.fields) - 1)
-            return [cg_p.IntEqConst(tag, li) for li in leaves]
+            return [cg_p.IntegerEqualsConstant(tag, li) for li in leaves]
         return [cg_p.NullPattern(tuple((read_slot(si), is_null) for si, is_null in self.null_tests[li]))
                 for li in leaves]
 
@@ -413,7 +413,7 @@ class TaggedRepr(UnionRepr):
         """The member's tag; then, when the pattern is below the member's
         level, the variant."""
         tag = cg_p.StructField(sv, "$tag")
-        stages = [[cg_p.IntEqConst(tag, resolver.get_discriminators().get(sel.holder.as_unique_id_str(), 0))]]
+        stages = [[cg_p.IntegerEqualsConstant(tag, resolver.get_discriminators().get(sel.holder.as_unique_id_str(), 0))]]
         if sel.needs_variant_test:
             stages.append(self._variant_guards(sel.holder, sel.index, pattern, sv, resolver))
         return stages
@@ -497,7 +497,7 @@ class TaggedRepr(UnionRepr):
         container = self.container
         variant_map = self.variant_map
 
-        def read_slot(si: int) -> cg_p.RParam:
+        def read_slot(si: int) -> cg_p.RValue:
             slot_name, _ = container.fields[si]
             return cg_p.StructField(base_value, slot_name)
 
@@ -508,11 +508,11 @@ class TaggedRepr(UnionRepr):
                     val, off = reconstruct_from_slots(ft, slot_assigns, off)
                     fvs.append((fname, val))
                 return cg_p.NewStruct(tuple(fvs)), off
-            if isinstance(ftype, cg_t.FuncPointer):
-                # Reassemble the closure from its two slots (FunField inverse).
+            if isinstance(ftype, cg_t.FunctionPointer):
+                # Reassemble the closure from its two slots (FunctionField inverse).
                 si_f, _ = slot_assigns[off]
                 si_o, _ = slot_assigns[off + 1]
-                return cg_p.MakeFun(read_slot(si_f), read_slot(si_o)), off + 2
+                return cg_p.MakeFunction(read_slot(si_f), read_slot(si_o)), off + 2
             si, orig = slot_assigns[off]
             return slot_read(base_value, container.fields, si, orig), off + 1
 
@@ -566,7 +566,7 @@ class TaggedRepr(UnionRepr):
             # can promote all-constant constructions — then the pool carries
             # the pointer in the leaf's single slot, tagged as usual.
             obj_name = t.enum_leaf_object_name(self.union_type.root_name, leaf_name)
-            obj_var = cg_p.StackVar(cg_t.DataPointer(), "boxed")
+            obj_var = cg_p.StackVariable(cg_t.DataPointer(), "boxed")
             ops: list = [cg_o.NewObject(obj_name, obj_var, pinned=pinned)]
             bundles = []
             for let in leaf_fields:
@@ -614,15 +614,15 @@ class TaggedRepr(UnionRepr):
                     for fname, ft in ftype.fields:
                         off = emit_flat(cg_p.StructField(param, fname), ft, off)
                     return off
-                if isinstance(ftype, cg_t.FuncPointer):
+                if isinstance(ftype, cg_t.FunctionPointer):
                     # A closure deconstructs into its code word and
                     # environment pointer (the enum-encoding principle).
                     si_f, _ = variant_map[leaf_idx][off]
                     si_o, _ = variant_map[leaf_idx][off + 1]
                     slot_values[si_f] = (container.fields[si_f][0],
-                                         cg_p.FunField(param, "f"))
+                                         cg_p.FunctionField(param, "f"))
                     slot_values[si_o] = (container.fields[si_o][0],
-                                         cg_p.FunField(param, "o"))
+                                         cg_p.FunctionField(param, "o"))
                     return off + 2
                 si, _ = variant_map[leaf_idx][off]
                 sname, _ = container.fields[si]
@@ -649,7 +649,7 @@ class TaggedRepr(UnionRepr):
         tgt_variant_map = self.variant_map
         tgt_slot_fields = self.container.fields
         discriminators = resolver.get_discriminators()
-        result_var = cg_p.StackVar(tgt_ctype, "wide_result")
+        result_var = cg_p.StackVariable(tgt_ctype, "wide_result")
         end_label = "wide_end"
         wide_results: list = []
 
@@ -739,7 +739,7 @@ class TaggedRepr(UnionRepr):
             wide_results.append((exit_label, cg_p.union_struct(tgt_ctype, dict(slot_values))))
 
             bundles.append(g.OperationBundle(operations=(
-                cg_o.JumpIf(arm_label, cg_p.IntEqConst(src_tag_field, var_tag)),
+                cg_o.JumpIf(arm_label, cg_p.IntegerEqualsConstant(src_tag_field, var_tag)),
                 cg_o.Jump(next_label), cg_o.Label(arm_label),
             )))
             bundles.append(g.OperationBundle(operations=(
@@ -776,26 +776,26 @@ class PointerRepr(UnionRepr):
         """The test that `word` (a value's dispatch word) holds `member`, or
         None for an untestable member (a foreign class: the fallback)."""
         if member.generate(resolver) == cg_t.Struct(()):
-            return cg_p.IntEqConst(word, 0)
+            return cg_p.IntegerEqualsConstant(word, 0)
         kind = _pointer_word_kind(member, resolver)
         if kind == ('INT',):
-            return cg_p.ObjVtableEq(word, extern_symbol="INTEGER_VTABLE")
+            return cg_p.ObjectVtableEquals(word, extern_symbol="INTEGER_VTABLE")
         if kind == ('STR',):
             if self.packs:   # a spare code is a tag-4 word too: check the length
                 return cg_p.RuntimeInvoke("str_word_is_string",
                                           cg_p.NewStruct((("w", word),)), cg_t.Int(8))
-            return cg_p.ObjVtableEq(word, extern_symbol="STR_HEAD_VTABLE")
+            return cg_p.ObjectVtableEquals(word, extern_symbol="STR_HEAD_VTABLE")
         if kind is not None and kind[0] == 'SCALAR':
-            return cg_p.IntEqConst(
+            return cg_p.IntegerEqualsConstant(
                 cg_p.RuntimeInvoke("str_word_code", cg_p.NewStruct((("w", word),)), cg_t.Int(32)),
                 _SCALAR_CODES[kind[1]])
         if kind == ('FUN',):
             return cg_p.RuntimeInvoke("str_word_is_fun", cg_p.NewStruct((("w", word),)), cg_t.Int(8))
         if kind is not None and kind[0] == 'CLASS':
-            return cg_p.ObjVtableEq(word, class_name=kind[1],
+            return cg_p.ObjectVtableEquals(word, class_name=kind[1],
                                     among=self._class_members(resolver))
         if kind is not None and kind[0] == 'ENUM':
-            return cg_p.ObjVtableEq(word, class_name=kind[1])
+            return cg_p.ObjectVtableEquals(word, class_name=kind[1])
         return None                            # a foreign class: see _member_stages
 
     def _class_members(self, resolver: g.Resolver) -> tuple[str, ...] | None:
@@ -813,7 +813,7 @@ class PointerRepr(UnionRepr):
         return tuple(sorted(set(names)))
 
     def _to_fun(self, value):
-        return cg_p.RuntimeInvoke("str_to_fun", cg_p.NewStruct((("s", value),)), cg_t.FuncPointer())
+        return cg_p.RuntimeInvoke("str_to_fun", cg_p.NewStruct((("s", value),)), cg_t.FunctionPointer())
 
     def _unpack(self, value, scalar: str):
         c = _SCALAR_C[scalar]
@@ -892,7 +892,7 @@ class PointerRepr(UnionRepr):
         others = ([] if held is None else
                   [m for i, m in enumerate(self.union_type.repr_members()) if i != held.index])
         if held is not None and (guard is None or all(_pointer_word_kind(m, resolver) == ('UNIT',) for m in others)):
-            stages = [[cg_p.IntEqConst(self._guard(m, word, resolver), 0)] for m in others]
+            stages = [[cg_p.IntegerEqualsConstant(self._guard(m, word, resolver), 0)] for m in others]
         else:
             stages = [[guard]]
         if whole is not pattern:
@@ -913,7 +913,7 @@ class PointerRepr(UnionRepr):
         leaf = _unwrap_to_pointer_word(value, source_type.generate(resolver))
         return g.OperationBundle((), (), self.box_leaf(leaf, source_type, resolver))
 
-    def box_leaf(self, leaf, source_type, resolver) -> cg_p.RParam:
+    def box_leaf(self, leaf, source_type, resolver) -> cg_p.RValue:
         """A member's LEAF value (newtype nesting already peeled; ignored for
         the unit member) as a value of this union: None/unit -> NULL, a scalar
         -> its spare code with the payload, a function -> its environment with
@@ -961,7 +961,7 @@ class PointerRepr(UnionRepr):
         results: list = []
         for k, member in enumerate(members):
             d = discriminators.get(member.as_unique_id_str(), 0)
-            ops.append(cg_o.JumpIf(f"widen_t{k}", cg_p.IntEqConst(tag, d)))
+            ops.append(cg_o.JumpIf(f"widen_t{k}", cg_p.IntegerEqualsConstant(tag, d)))
         ops.append(cg_o.Jump(f"widen_t{len(members) - 1}"))
         bodies: list = []
         for k, member in enumerate(members):
@@ -970,7 +970,7 @@ class PointerRepr(UnionRepr):
             if k < len(members) - 1:          # the last exit falls through
                 bodies.append(cg_o.Jump("widen_end"))
             results.append((f"widen_t{k}", self.box_leaf(leaf, member, resolver)))
-        result = cg_p.StackVar(self.ctype(), "widen_result")
+        result = cg_p.StackVariable(self.ctype(), "widen_result")
         return g.OperationBundle(
             stack_vars=(result,),
             operations=tuple(ops + bodies + [cg_o.Label("widen_end"),
@@ -978,7 +978,7 @@ class PointerRepr(UnionRepr):
             result_var=result)
 
 
-def slot_read(sv, slot_fields, si: int, orig: cg_t.Type) -> cg_p.RParam:
+def slot_read(sv, slot_fields, si: int, orig: cg_t.Type) -> cg_p.RValue:
     """The primitive of type `orig` held in slot `si` of the union value `sv`:
     the slot itself, or — where a smaller integer was merged into a larger
     slot (compute_union_slots) — the slot narrowed back to it. Every read of a
@@ -986,22 +986,22 @@ def slot_read(sv, slot_fields, si: int, orig: cg_t.Type) -> cg_p.RParam:
     is always read from a slot of its own type."""
     slot_name, slot_type = slot_fields[si]
     read = cg_p.StructField(sv, slot_name)
-    return read if orig == slot_type else cg_p.NarrowInt(read, orig)
+    return read if orig == slot_type else cg_p.NarrowInteger(read, orig)
 
 
-def value_from_slots(ctype, slot_assignments, slot_fields, sv) -> cg_p.RParam:
+def value_from_slots(ctype, slot_assignments, slot_fields, sv) -> cg_p.RValue:
     """A variant value of `ctype` reassembled from a tagged union's slots.
     `slot_assignments` is variant_map[var_idx]: one (slot_index, orig_type)
     per primitive of the variant; a multi-primitive variant is rebuilt field
     by field."""
     def reconstruct(ctype, offset):
-        if isinstance(ctype, cg_t.FuncPointer):
+        if isinstance(ctype, cg_t.FunctionPointer):
             # Reassemble the closure from its two slots — a closure IS a
             # struct (the enum-encoding principle), deconstructed on write
             # by _variant_slots.
             si_f, of = slot_assignments[offset]
             si_o, oo = slot_assignments[offset + 1]
-            return cg_p.MakeFun(slot_read(sv, slot_fields, si_f, of),
+            return cg_p.MakeFunction(slot_read(sv, slot_fields, si_f, of),
                                 slot_read(sv, slot_fields, si_o, oo)), offset + 2
         if not isinstance(ctype, cg_t.Struct):
             si, orig = slot_assignments[offset]
@@ -1020,10 +1020,10 @@ def _leaf_from_slots(member, slot_assignments, slot_fields, sv, resolver):
     leaf_ctype = _peeled_ctype(member.generate(resolver))
     if leaf_ctype == cg_t.Struct(()):
         return None
-    if isinstance(leaf_ctype, cg_t.FuncPointer):
+    if isinstance(leaf_ctype, cg_t.FunctionPointer):
         si_f, of = slot_assignments[0]
         si_o, oo = slot_assignments[1]
-        return cg_p.MakeFun(slot_read(sv, slot_fields, si_f, of),
+        return cg_p.MakeFunction(slot_read(sv, slot_fields, si_f, of),
                             slot_read(sv, slot_fields, si_o, oo))
     si, orig = slot_assignments[0]
     return slot_read(sv, slot_fields, si, orig)
@@ -1054,7 +1054,7 @@ class ComplexEnumRepr(UnionRepr):
             key = f"enumleaf({t.enum_leaf_object_name(self.union_type.root_name, leaf)})"
             assert key in discriminators, f"compiler bug: no discriminator for {key!r}"
             return discriminators[key]
-        return [cg_p.IntEqConst(tag, leaf_id(leaf))
+        return [cg_p.IntegerEqualsConstant(tag, leaf_id(leaf))
                 for leaf in sorted(pattern.valid_leaf_names, key=leaf_id)]
 
     def read_field(self, base_value, field_name, resolver):
@@ -1082,7 +1082,7 @@ class ComplexEnumRepr(UnionRepr):
         leaf_idx = self.union_type.all_leaf_names.index(leaf_name)
         leaf_fields = t._collect_leaf_field_sets(root_stmt, [])[leaf_idx]
         obj_name = t.enum_leaf_object_name(self.union_type.root_name, leaf_name)
-        result_var = cg_p.StackVar(cg_t.DataPointer(), "result")
+        result_var = cg_p.StackVariable(cg_t.DataPointer(), "result")
         ops = [cg_o.NewObject(obj_name, result_var, pinned=pinned)]
         bundles = []
         for let in leaf_fields:
@@ -1135,9 +1135,9 @@ def classify(union_type: t.TypeSpec, resolver: g.Resolver) -> UnionRepr:
         # exactly from the old EnumSpec.generate.
         types = resolver.find_type(union_type.root_name)
         if len(types) == 1 and isinstance(types[0].statement, s.EnumStatement):
-            stmt = langtools.checked_cast(s.EnumStatement, types[0].statement)
+            statement = langtools.checked_cast(s.EnumStatement, types[0].statement)
             container, vmap, null_tests = cg_t.compute_enum_slots(
-                t.enum_variant_types(stmt, resolver), max_tag=_global_max_tag(resolver))
+                t.enum_variant_types(statement, resolver), max_tag=_global_max_tag(resolver))
             return TaggedRepr(union_type, container, vmap, null_tests)
         # Statement not found: a stale reference to a pruned root — only
         # ever a pointer; there are no fields to lay out.

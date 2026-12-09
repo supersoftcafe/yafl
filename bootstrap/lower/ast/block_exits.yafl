@@ -14,16 +14,18 @@ import Bootstrap::Resolve::Resolver
 # Numbering reads no types, so the walks start from the empty root. Two
 # counters over one deterministic walk number exactly as two single-counter
 # walks in the same order do.
-fun assignBlockExits(statements: List<PStmt>): List<PStmt>
-  fun stampBlock(count: Int, _resolver: Resolver, expression: PExpr): (s: Int, r: PExpr|None)
+fun assignBlockExits(statements: List<Statement>): List<Statement>
+  fun stampBlock(count: Int, _resolver: Resolver, expression: Expression): (state: Int, replacement: Expression|None)
     ret match(expression)
-      (block: PeBlock) => (s = count + 1, r = with block(blockTag = $"blk@{count}"))
-      () => (s = count, r = None)
+      (block: BlockExpression) => (state = count + 1, replacement = with block(tag = $"blk@{count}"))
+      () => (state = count, replacement = None)
 
-  fun stampReturn(count: Int, _resolver: Resolver, statement: PStmt): (s: Int, r: PStmt|None)
+  fun stampReturn(count: Int, _resolver: Resolver, statement: Statement): (state: Int, replacement: Statement|None)
     ret match(statement)
-      (returned: PsRet) => (s = count + 1, r = with returned(retIndex = count))
-      () => (s = count, r = None)
+      (returned: ReturnStatement) => (state = count + 1, replacement = with returned(index = count))
+      () => (state = count, replacement = None)
 
-  ret walkStmts(statements, emptyResolver, 0, Walk<Int>(stampBlock, wkNoStmt<Int>, wkNoSpec<Int>)).x
-      |> (blocks) => walkStmts(blocks, emptyResolver, 0, Walk<Int>(wkNoExpr<Int>, stampReturn, wkNoSpec<Int>)).x
+  ret walkStatements(statements, emptyResolver, 0,
+      Walk<Int>(stampBlock, unchangedStatement<Int>, unchangedSpec<Int>)).result
+      |> (blocks) => walkStatements(blocks, emptyResolver, 0,
+          Walk<Int>(unchangedExpression<Int>, stampReturn, unchangedSpec<Int>)).result

@@ -1,5 +1,5 @@
 """bootstrap lazy stage — the post-monomorphisation driver segment must
-produce the same AST as compiler.py:588-624: the literals segment, then the [lazy] forward-ref check and the deferred-init lowering (auto-promotion of non-static globals, thunk wrapping, PeLazy reference rewriting) — lambda_lift
+produce the same AST as compiler.py:588-624: the literals segment, then the [lazy] forward-ref check and the deferred-init lowering (auto-promotion of non-static globals, thunk wrapping, LazyExpression reference rewriting) — lambda_lift
 (captures become parameters where the helper is only ever called),
 hoist_nested (closure-vs-global strategy, mutual SCCs coalesced into one
 class), then tail_loop ([tail] bodies wrapped as LoopExpression with each

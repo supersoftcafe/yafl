@@ -57,7 +57,7 @@ class [final] Server(svPhase: Phase, svRoot: String|None, svDocs: Dict<String, S
 # An analysis: the edit it is of, what it found, and the text of every unit
 # it read, which its positions are counted in. rpUses and rpPlaces: the
 # program's uses of names and its declarations (navigation.yafl).
-class [final] Report(rpEdit: Int, rpErrs: Set<PErr>, rpTexts: Dict<String, String>, rpUses: Uses,
+class [final] Report(rpEdit: Int, rpErrs: Set<Diagnostic>, rpTexts: Dict<String, String>, rpUses: Uses,
     rpPlaces: Dict<String, Place>)
 
 fun _freshServer(): Server
@@ -128,17 +128,17 @@ fun _notification(sv: Server, nt: Notification): (:Server, :Next<List<String>>)
     (other) => _replying(sv, List())
 
 # The workspace folder: the first of `workspaceFolders`, else `rootUri`.
-fun _workspaceRoot(params: JsonValue): String|None
-  ret match(field(params, "workspaceFolders"))
+fun _workspaceRoot(parameters: JsonValue): String|None
+  ret match(field(parameters, "workspaceFolders"))
     (folders: JsonArr) => match(head(folders.elements))
       (first: JsonValue) => match(stringField(first, "uri"))
         (uri: String) => rootOf(uri)
         () => None
-      () => _rootUriOf(params)
-    () => _rootUriOf(params)
+      () => _rootUriOf(parameters)
+    () => _rootUriOf(parameters)
 
-fun _rootUriOf(params: JsonValue): String|None
-  ret match(stringField(params, "rootUri"))
+fun _rootUriOf(parameters: JsonValue): String|None
+  ret match(stringField(parameters, "rootUri"))
     (uri: String) => rootOf(uri)
     () => None
 
@@ -193,8 +193,8 @@ fun captured(sv: Server, m: Message): Captured
 fun _analysed(sv: Server, cp: Captured): Server
   ret match(cp.cpSrcs)
     (srcs: List<LibSource>) => _reanalysed(_withLibraries(sv, cp), srcs)
-    (why: String) => with sv(svReport = Report(sv.svEdits, setOf(PErr(syntheticLine("", 1, 1), why)), Dict(), noUses(),
-        Dict()))
+    (why: String) => with sv(svReport = Report(sv.svEdits, setOf(Diagnostic(syntheticLine("", 1, 1), why)), Dict(),
+        noUses(), Dict()))
     () => sv
 
 fun _withLibraries(sv: Server, cp: Captured): Server
@@ -208,7 +208,7 @@ fun _reanalysed(sv: Server, srcs: List<LibSource>): Server
     (l: Libraries, root: String) => examinedProgram(l, root, srcs, _defaultWarnings())
     (l: Libraries, n) => examined(Set())
     (f: LibraryFailure, root) => examined(failureDiagnostics(f))
-    (n, root) => examined(setOf(PErr(syntheticLine("", 1, 1), "the libraries were not read")))
+    (n, root) => examined(setOf(Diagnostic(syntheticLine("", 1, 1), "the libraries were not read")))
   ret with sv(svReport = Report(sv.svEdits, found.exErrs, texts, found.exUses, found.exPlaces))
 
 fun _defaultWarnings(): Set<String>

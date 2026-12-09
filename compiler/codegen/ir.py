@@ -6,7 +6,7 @@ from typing import Callable, Any
 from dataclasses import dataclass, field
 from codegen.tools import mangle_name, to_pointer_mask, to_pointer_mask_window
 
-from codegen.ops import Op, Move, Call, Jump, JumpIf, Return, ReturnVoid, Label, Phi, ProfEnter, ProfLeave
+from codegen.ops import Operation, Move, Call, Jump, JumpIf, Return, ReturnVoid, Label, Phi, ProfileEnter, ProfileLeave
 
 import codegen.typedecl as t
 import codegen.param as p
@@ -32,7 +32,7 @@ class Function:
     params: t.Struct            # First parameter must be DataPointer and must be named 'this'
     result: t.Type
     stack_vars: t.Struct
-    ops: tuple[Op, ...]
+    ops: tuple[Operation, ...]
     comment: str = ""
     foreign_symbol: str | None = None
     sync: bool = False
@@ -82,18 +82,18 @@ class Function:
                 f"}}\n")
 
     def instrument_profile(self, fn_id: int) -> Function:
-        """--profile: ProfEnter first, ProfLeave before every exit — Return,
+        """--profile: ProfileEnter first, ProfileLeave before every exit — Return,
         ReturnVoid, and musttail Call (the frame is replaced, so it leaves).
         Runs AFTER the emission cleanup chain, so no optimisation pass ever
         sees these ops and the pairing cannot be broken. Abort is deliberately
         not bracketed: abort() skips the atexit dump, nothing to balance."""
-        def is_exit(op: Op) -> bool:
+        def is_exit(op: Operation) -> bool:
             return (isinstance(op, (Return, ReturnVoid))
                     or (isinstance(op, Call) and op.musttail))
-        new_ops: list[Op] = [ProfEnter(fn_id)]
+        new_ops: list[Operation] = [ProfileEnter(fn_id)]
         for op in self.ops:
             if is_exit(op):
-                new_ops.append(ProfLeave())
+                new_ops.append(ProfileLeave())
             new_ops.append(op)
         return dataclasses.replace(self, ops=tuple(new_ops))
 
@@ -107,7 +107,7 @@ class Function:
             return self
         return dataclasses.replace(self, ops=new_ops)
 
-    def __lower_phis_for_emission(self) -> tuple[Op, ...]:
+    def __lower_phis_for_emission(self) -> tuple[Operation, ...]:
         """Return this function's ops with every `Phi` replaced by per-edge
         `Move`s. The Phi op disappears from the emitted stream; the Moves
         are inserted on each predecessor's exit to the Phi's block.
@@ -142,7 +142,7 @@ class Function:
         if not phis_at:
             return self.ops
 
-        def source_for(phi: Phi, pred_label: str | None) -> p.RParam:
+        def source_for(phi: Phi, pred_label: str | None) -> p.RValue:
             for lbl, val in phi.sources:
                 if lbl == pred_label:
                     return val
@@ -151,7 +151,7 @@ class Function:
                 f"source from predecessor {pred_label!r}; "
                 f"sources are {[s for s, _ in phi.sources]}.")
 
-        out: list[Op] = []
+        out: list[Operation] = []
         cur: str | None = None
         for op in self.ops:
             if isinstance(op, Phi):
@@ -185,9 +185,9 @@ class Function:
 
     @staticmethod
     def __phi_target_name(phi: Phi) -> str:
-        return phi.target.name if isinstance(phi.target, p.StackVar) else "<?>"
+        return phi.target.name if isinstance(phi.target, p.StackVariable) else "<?>"
 
-    def replace_params(self, replacer: Callable[[p.RParam], p.RParam]) -> Function:
+    def replace_params(self, replacer: Callable[[p.RValue], p.RValue]) -> Function:
         return dataclasses.replace(self, ops=tuple(op.replace_params(replacer) for op in self.ops))
 
     def strip_unused_operations(self) -> Function:
@@ -217,7 +217,7 @@ class Function:
         if not any(isinstance(op, Phi) for op in self.ops):
             return self
         preds = self.block_predecessors()
-        ops: list[Op] = []
+        ops: list[Operation] = []
         current: str | None = None
         for op in self.ops:
             if isinstance(op, Label):
@@ -381,7 +381,7 @@ class Object:
 class Global:
     name: str
     type: t.Type
-    init: p.RParam|None = None    # How to initialise it. If DataPointer, this is NewStruct
+    init: p.RValue|None = None    # How to initialise it. If DataPointer, this is NewStruct
     object_name: str|None = None  # Which object type
     lazy_init_function: str|None = None # If initialisation is more complex, the function that will do it
     lazy_init_flag: str|None = None
@@ -419,7 +419,7 @@ class Global:
         return f"{storage}{self.type.declare(type_cache)} {self.to_c_name()}"
 
     @staticmethod
-    def __field_decl(type_cache: dict[t.Type, tuple[str, str]], name: str, value: p.RParam) -> str:
+    def __field_decl(type_cache: dict[t.Type, tuple[str, str]], name: str, value: p.RValue) -> str:
         if isinstance(value, p.InitArray):
             return (f"struct {{ {value.member_type.declare(type_cache)} a[{len(value.values)}]; }} "
                     f"{mangle_name(name)}")

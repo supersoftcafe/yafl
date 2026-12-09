@@ -13,37 +13,37 @@ import Bootstrap::Ir::App
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 
-fun threadBranches(app: CgApp): CgApp
+fun threadBranches(app: Application): Application
   # Thread every Jump, and again, until a round changes nothing.
-  fun [tail] threadFunction(function: CgFunction): CgFunction
-    let out = once(function.fnOps)
-    ret out.changed ? threadFunction(stripUnusedOperations(with function(fnOps = out.ops))) : function
+  fun [tail] threadFunction(function: Function): Function
+    let out = once(function.operations)
+    ret out.changed ? threadFunction(stripUnusedOperations(with function(operations = out.ops))) : function
 
-  fun once(ops: Array<Op>): (ops: Array<Op>, changed: Bool)
-    ret fold(ops, (ops = Array<Op>(), changed = false), (acc, op) => match(threaded(ops, op))
-      (terminator: Op) => (ops = push(acc.ops, terminator), changed = true)
+  fun once(ops: Array<Operation>): (ops: Array<Operation>, changed: Bool)
+    ret fold(ops, (ops = Array<Operation>(), changed = false), (acc, op) => match(threaded(ops, op))
+      (terminator: Operation) => (ops = push(acc.ops, terminator), changed = true)
       () => (ops = push(acc.ops, op), changed = acc.changed))
 
   # A Jump whose label is followed at once by a Return, a ReturnVoid or
   # another Jump becomes that terminator; not a jump to the same label.
-  fun threaded(ops: Array<Op>, op: Op): Op|None
+  fun threaded(ops: Array<Operation>, op: Operation): Operation|None
     ret match(op)
-      (jump: OpJump) => match(terminatorAfter(ops, jump.jumpName, 0))
-        (same: OpJump) if same.jumpName == jump.jumpName => None
-        (terminator: Op) => terminator
+      (jump: JumpOperation) => match(terminatorAfter(ops, jump.name, 0))
+        (same: JumpOperation) if same.name == jump.name => None
+        (terminator: Operation) => terminator
         () => None
       () => None
 
-  fun [tail] terminatorAfter(ops: Array<Op>, label: String, index: Int): Op|None
+  fun [tail] terminatorAfter(ops: Array<Operation>, label: String, index: Int): Operation|None
     if index >= size(ops)
       ret None
     ret match(ops[index])
-      (:OpLabel(labelName = *label)) => index + 1 < size(ops) ? terminator(ops[index + 1]) : None
+      (:LabelOperation(name = *label)) => index + 1 < size(ops) ? terminator(ops[index + 1]) : None
       () => terminatorAfter(ops, label, index + 1)
 
-  fun terminator(op: Op): Op|None
+  fun terminator(op: Operation): Operation|None
     ret match(op)
-      (:OpReturn|OpReturnVoid|OpJump) => op
+      (:ReturnOperation|ReturnVoidOperation|JumpOperation) => op
       () => None
 
   ret appWithFunctions(app, powerMap(appFunctions(app), threadFunction))

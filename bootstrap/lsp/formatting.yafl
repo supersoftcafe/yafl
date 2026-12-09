@@ -32,7 +32,7 @@ import Bootstrap::StdlibCandidates
 fun formattingReply(sv: Server, rq: Request): String
   ret match(_document(sv, rq.rqParams))
     (doc: (unit: String, text: String)) => match(formatSource(doc.text, doc.unit))
-      (f: PFail) => _failed(rq, f, 0)
+      (f: ParseFailure) => _failed(rq, f, 0)
       (out: String) => resultReply(rq.rqId, JsonArr(out == doc.text ? List() : listOf(_wholeEdit(doc.text, out))))
     () => resultReply(rq.rqId, JsonNull())
 
@@ -46,7 +46,7 @@ fun rangeFormattingReply(sv: Server, rq: Request): String
   let last = to > from && (intField(end, "character") ?? -1) == 0 ? to - 1 : to
   ret match(_document(sv, rq.rqParams))
     (doc: (unit: String, text: String)) => match(parseSource(doc.text, doc.unit))
-      (f: PFail) => _failed(rq, f, 0)
+      (f: ParseFailure) => _failed(rq, f, 0)
       (p: ParsedSource) => _selected(rq, doc.unit, doc.text, p.srcStmts, from + 1, last + 1)
     () => resultReply(rq.rqId, JsonNull())
 
@@ -54,8 +54,8 @@ fun rangeFormattingReply(sv: Server, rq: Request): String
 # ── the document ─────────────────────────────────────────────────────────────
 
 # The open document the request names: its unit and its text.
-fun _document(sv: Server, params: JsonValue): (unit: String, text: String)|None
-  let uri = stringField(field(params, "textDocument") ?? JsonNull(), "uri") ?? ""
+fun _document(sv: Server, parameters: JsonValue): (unit: String, text: String)|None
+  let uri = stringField(field(parameters, "textDocument") ?? JsonNull(), "uri") ?? ""
   ret match(unitOfUri(sv, uri))
     (unit: String) => match(get(sv.svDocs, unit))
       (text: String) => (unit = unit, text = text)
@@ -63,8 +63,8 @@ fun _document(sv: Server, params: JsonValue): (unit: String, text: String)|None
     () => None
 
 # A failure to parse, its line moved by `offset` lines.
-fun _failed(rq: Request, f: PFail, offset: Int): String
-  ret errorReply(rq.rqId, requestFailedCode, $"[{f.line + offset}:{f.col}] {f.msg}")
+fun _failed(rq: Request, f: ParseFailure, offset: Int): String
+  ret errorReply(rq.rqId, requestFailedCode, $"[{f.line + offset}:{f.column}] {f.message}")
 
 fun _wholeEdit(text: String, out: String): JsonValue
   let rows = split(text, "\n")
@@ -86,20 +86,21 @@ fun _position(row: Int, character: Int): JsonValue
 # function's body, an `if`'s branches.
 class [final] _Item(itLine: Int, itBlocks: List<List<_Item>>)
 
-fun _items(statements: List<PStmt>): List<_Item>
+fun _items(statements: List<Statement>): List<_Item>
   ret map(statements, _item)
 
-fun _item(statement: PStmt): _Item
+fun _item(statement: Statement): _Item
   ret match(statement)
-    (function: PsFun(fBody = body: PeBlock)) => _Item(statement.psLine.plLine, listOf(_bodyItems(body)))
-    (branch: PsIf) => _Item(statement.psLine.plLine,
-        filter(listOf(_items(branch.ifTrue), _items(branch.ifFalse)), (b) => !isEmpty(b)))
-    () => _Item(statement.psLine.plLine, List())
+    (function: FunctionStatement(body = body: BlockExpression)) => _Item(statement.lineRef.line,
+        listOf(_bodyItems(body)))
+    (branch: IfStatement) => _Item(statement.lineRef.line,
+        filter(listOf(_items(branch.trueBlock), _items(branch.falseBlock)), (b) => !isEmpty(b)))
+    () => _Item(statement.lineRef.line, List())
 
 # A body's statements, and its `ret` when it has one after them.
-fun _bodyItems(body: PeBlock): List<_Item>
-  let statements = _items(body.blockStmts)
-  let value = expressionStart(body.blockValue).plLine
+fun _bodyItems(body: BlockExpression): List<_Item>
+  let statements = _items(body.statements)
+  let value = expressionStart(body.value).line
   let after = match(head(takeLastOne(statements)))
     (lastItem: _Item) => value > lastItem.itLine
     () => value > 0
@@ -130,7 +131,7 @@ fun [tail] _trimmed(rows: List<String>, start: Int, stop: Int): Int
 fun _indices<T>(xs: List<T>): List<Int>
   ret fold(xs, List<Int>(), (acc, x) => append(acc, _count(acc)))
 
-fun _selected(rq: Request, unit: String, text: String, statements: List<PStmt>, from: Int, to: Int): String
+fun _selected(rq: Request, unit: String, text: String, statements: List<Statement>, from: Int, to: Int): String
   let rows = split(text, "\n")
   ret match(_span(_items(statements), _count(rows), rows, from, to))
     (span: (first: Int, last: Int)) => _spanReply(rq, unit, rows, span.first, span.last)
@@ -144,15 +145,15 @@ fun _spanReply(rq: Request, unit: String, rows: List<String>, first: Int, last: 
   let indent = length(forceNth(rows, first - 1)) - length(trimStart(forceNth(rows, first - 1)))
   let formatted = indent == 0 ? formatSourceIn(original, unit, 120) : _nested(lines, indent, unit)
   ret match(formatted)
-    (f: PFail) => _failed(rq, f, first - (indent == 0 ? 1 : 2))
+    (f: ParseFailure) => _failed(rq, f, first - (indent == 0 ? 1 : 2))
     (out: String) => resultReply(rq.rqId,
         JsonArr(out == original ? List() : listOf(_edit(_position(first - 1, 0), _position(last, 0), out))))
 
-fun _nested(lines: List<String>, indent: Int, unit: String): String|PFail
+fun _nested(lines: List<String>, indent: Int, unit: String): String|ParseFailure
   let body = map(lines, (l) => trimStart(l) == "" ? "" : $"  {_dedented(l, indent)}")
   let source = join(prepend("fun __fragment__(): None", body), "\n") + "\n"
   ret match(formatSourceIn(source, unit, 120 - indent + 2))
-    (f: PFail) => f
+    (f: ParseFailure) => f
     (out: String) => split(out, "\n")
         |> (outRows) => _slice(outRows, 1, _count(outRows) - 1)
         |> (bodyRows) => join(map(bodyRows, (l) => _reindented(l, indent)), "")

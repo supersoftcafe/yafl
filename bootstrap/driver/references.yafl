@@ -22,10 +22,11 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Resolve::Resolver
 
-fun qualifiedRefs(stmts: List<PStmt>): List<String>
-  ret walkStmts(stmts, emptyResolver, Set<String>(),
-      Walk<Set<String>>((a, _r, x) => (s = _refsExpr(x, a), r = None), wkNoStmt<Set<String>>,
-          (a, _r, sp) => (s = _refsSpec(sp, a), r = None))).s
+fun qualifiedRefs(statements: List<Statement>): List<String>
+  ret walkStatements(statements, emptyResolver, Set<String>(),
+      Walk<Set<String>>((names, _resolver, expression) => (state = _refsExpr(expression, names), replacement = None),
+          unchangedStatement<Set<String>>,
+          (names, _resolver, spec) => (state = _refsSpec(spec, names), replacement = None))).state
       |> (refs) => sort(refs)
 
 # A name is a candidate only when it is qualified; `prefixesOf` splits it and
@@ -33,14 +34,14 @@ fun qualifiedRefs(stmts: List<PStmt>): List<String>
 fun _noteName(name: String, acc: Set<String>): Set<String>
   ret contains(name, "::") ? add(acc, name) : acc
 
-fun _refsExpr(x: PExpr, acc: Set<String>): Set<String>
+fun _refsExpr(x: Expression, acc: Set<String>): Set<String>
   ret match(x)
-    (n2: PeName) => _noteName(n2.refName, acc)
-    (o: PExpr) => acc
+    (n2: NamedExpression) => _noteName(n2.name, acc)
+    (o: Expression) => acc
 
-# Only SNamed carries a name here: SClass and SEnum are what compile() RESOLVES
-# a SNamed into, and by then the libraries are long loaded.
-fun _refsSpec(sp: Spec, acc: Set<String>): Set<String>
+# Only NamedSpec carries a name here: ClassSpec and EnumSpec are what compile() RESOLVES
+# a NamedSpec into, and by then the libraries are long loaded.
+fun _refsSpec(sp: TypeSpec, acc: Set<String>): Set<String>
   ret match(sp)
-    (n2: SNamed) => _noteName(n2.snName, acc)
-    (o: Spec) => acc
+    (n2: NamedSpec) => _noteName(n2.name, acc)
+    (o: TypeSpec) => acc

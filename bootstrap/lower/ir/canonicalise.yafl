@@ -19,62 +19,60 @@ import Bootstrap::Ir::TypeDecl
 # Field names every object keeps.
 let _keptFieldNames = add(add(Set<String>(), "type"), "array")
 
-fun canonicalise(app: CgApp, profile: Bool): CgApp
+fun canonicalise(app: Application, profile: Bool): Application
   # Each generated object's field names, renamed to their positions.
-  fun fieldRenames(objects: List<CgObject>): Dict<String, Dict<String, String>>
+  fun fieldRenames(objects: List<Object>): Dict<String, Dict<String, String>>
     ret fold(objects, Dict<String, Dict<String, String>>(), (renames, object) => match(object)
-      (:CgObject(objIsForeign = *true)) => renames
-      () => put(renames, object.objName, positional(structFieldsOrEmpty(object.objFields))))
+      (:Object(isForeign = *true)) => renames
+      () => put(renames, object.name, positional(structFieldsOrEmpty(object.fields))))
 
-  fun positional(fields: List<CgField>): Dict<String, String>
+  fun positional(fields: List<StructMember>): Dict<String, String>
     ret fold(fields, (names = Dict<String, String>(), index = 0),
-        (acc, field) => (names = put(acc.names, field.fieldName,
-            contains(_keptFieldNames, field.fieldName) ? field.fieldName : $"$f{acc.index}"),
-            index = acc.index + 1)).names
+        (acc, field) => (names = put(acc.names, field.name,
+            contains(_keptFieldNames, field.name) ? field.name : $"$f{acc.index}"), index = acc.index + 1)).names
 
   fun renamed(names: Dict<String, String>, name: String): String
     ret get(names, name) ?? name
 
-  fun renamedObject(renames: Dict<String, Dict<String, String>>, object: CgObject): CgObject
+  fun renamedObject(renames: Dict<String, Dict<String, String>>, object: Object): Object
     fun renamedOptional(names: Dict<String, String>, name: String|None): String|None
       ret match(name)
         (present: String) => renamed(names, present)
         () => None
 
-    ret match(get(renames, object.objName))
-      (names: Dict<String, String>) =>
-          with object(objFields = CgImmediateStruct(map(structFieldsOrEmpty(object.objFields),
-              (field) => with field(fieldName = renamed(names, field.fieldName)))),
-              objLengthField = renamedOptional(names, object.objLengthField),
-              objCapacityField = renamedOptional(names, object.objCapacityField))
+    ret match(get(renames, object.name))
+      (names: Dict<String, String>) => with object(fields = ImmediateStructType(map(structFieldsOrEmpty(object.fields),
+          (field) => with field(name = renamed(names, field.name)))),
+          lengthField = renamedOptional(names, object.lengthField),
+          capacityField = renamedOptional(names, object.capacityField))
       () => object
 
   # A global's init with its field accesses renamed; a static instance's
   # initialiser names its object's fields as well.
-  fun renamedGlobal(renames: Dict<String, Dict<String, String>>, global: CgGlobal): CgGlobal
-    ret match(global.globalInit)
-      (init: RParam) => with global(globalInit = staticInit(renames, global.globalObjectName,
+  fun renamedGlobal(renames: Dict<String, Dict<String, String>>, global: Global): Global
+    ret match(global.init)
+      (init: RValue) => with global(init = staticInit(renames, global.objectName,
           replaceParams(init, (param) => access(renames, param))))
       () => global
 
-  fun staticInit(renames: Dict<String, Dict<String, String>>, objectName: String|None, init: RParam): RParam
+  fun staticInit(renames: Dict<String, Dict<String, String>>, objectName: String|None, init: RValue): RValue
     ret match(objectName, init)
-      (name: String, struct: RpNewStruct) => match(get(renames, name))
-        (names: Dict<String, String>) => RpNewStruct(map(struct.values,
+      (name: String, struct: NewStruct) => match(get(renames, name))
+        (names: Dict<String, String>) => NewStruct(map(struct.values,
             (value) => with value(name = renamed(names, value.name))))
         () => init
       () => init
 
-  fun access(renames: Dict<String, Dict<String, String>>, param: RParam): RParam
+  fun access(renames: Dict<String, Dict<String, String>>, param: RValue): RValue
     ret match(param)
-      (read: RpObjectField) => match(get(renames, read.objectName))
+      (read: ObjectField) => match(get(renames, read.objectName))
         (names: Dict<String, String>) => with read(field = renamed(names, read.field))
         () => param
-      (element: RpArrayElement) => match(get(renames, element.objectName))
+      (element: ArrayElement) => match(get(renames, element.objectName))
         (names: Dict<String, String>) => with element(field = renamed(names, element.field),
             lengthField = renamed(names, element.lengthField))
         () => param
-      (offset: RpFieldOffset) => match(get(renames, offset.objectName))
+      (offset: FieldOffset) => match(get(renames, offset.objectName))
         (names: Dict<String, String>) => with offset(field = renamed(names, offset.field))
         () => param
       () => param

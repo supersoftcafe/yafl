@@ -32,10 +32,10 @@ from pyast.expression.conversion import matching_tuple_variant
 
 def erase_field_names(statements: list[s.Statement]) -> list[s.Statement]:
     resolver = g.ResolverRoot(statements)
-    positioned = [rw.resolved(stmt.search_and_replace(resolver, __by_position), stmt)
-                  for stmt in statements]
-    return [rw.resolved(stmt.search_and_replace(resolver, __unnamed), stmt)
-            for stmt in positioned]
+    positioned = [rw.resolved(statement.search_and_replace(resolver, __by_position), statement)
+                  for statement in statements]
+    return [rw.resolved(statement.search_and_replace(resolver, __unnamed), statement)
+            for statement in positioned]
 
 
 # ── 1 and 2: names become positions, while the names can still be read ───────
@@ -81,9 +81,9 @@ def __bound_tuple(source: t.TypeSpec | None, target: t.TypeSpec | None,
     return target
 
 
-def __bound_by_position(expr: e.Expression, source: t.TypeSpec | None, target: t.TypeSpec | None,
+def __bound_by_position(expression: e.Expression, source: t.TypeSpec | None, target: t.TypeSpec | None,
                         resolver: g.Resolver, path: str) -> e.Expression | None:
-    """`expr` rebuilt as the tuple its fields bind to in `target`, each field
+    """`expression` rebuilt as the tuple its fields bind to in `target`, each field
     in the position it binds — or None when the fields already sit there, all
     the way down. `path` names the temporaries of a rebuild inside a rebuild."""
     bound = __bound_tuple(source, target, resolver)
@@ -92,16 +92,16 @@ def __bound_by_position(expr: e.Expression, source: t.TypeSpec | None, target: t
     binding = t.bind_tuple_entries(bound.entries, [en.name for en in source.entries])
     if binding is None:
         return None
-    lr = expr.line_ref
+    line_ref = expression.line_ref
     in_place = binding == list(range(len(source.entries)))
 
     # A tuple literal's entries already converged toward the fields they bind:
     # they only move.
-    if isinstance(expr, e.TupleExpression) and not any(x.spread for x in expr.expressions):
+    if isinstance(expression, e.TupleExpression) and not any(x.spread for x in expression.expressions):
         if in_place:
             return None
-        return e.TupleExpression(lr, [
-            e.TupleEntryExpression.invented(None, expr.expressions[b].value if b is not None else field.default)
+        return e.TupleExpression(line_ref, [
+            e.TupleEntryExpression.invented(None, expression.expressions[b].value if b is not None else field.default)
             for field, b in zip(bound.entries, binding)])
 
     # Any other value is held once and read field by field.
@@ -112,14 +112,14 @@ def __bound_by_position(expr: e.Expression, source: t.TypeSpec | None, target: t
         if b is None:
             fields.append(e.TupleEntryExpression.invented(None, field.default))
             continue
-        read = e.DotExpression(lr, e.NamedExpression(lr, held), source.entries[b].name or "", b)
+        read = e.DotExpression(line_ref, e.NamedExpression(line_ref, held), source.entries[b].name or "", b)
         inner = __bound_by_position(read, source.entries[b].type, field.type, resolver, f"{path}_{i}")
         changed = changed or inner is not None
         fields.append(e.TupleEntryExpression.invented(None, inner if inner is not None else read))
     if not changed:
         return None
-    hold = s.LetStatement(lr, f"{held}@{lr.hash6()}", None, {}, (), expr, None)
-    return e.BlockExpression(lr, [hold], e.TupleExpression(lr, fields), tag=None)
+    hold = s.LetStatement(line_ref, f"{held}@{line_ref.hash6()}", None, {}, (), expression, None)
+    return e.BlockExpression(line_ref, [hold], e.TupleExpression(line_ref, fields), tag=None)
 
 
 # ── 3: the names go ──────────────────────────────────────────────────────────

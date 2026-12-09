@@ -9,7 +9,7 @@ from codegen.tools import mangle_name
 
 from codegen.perfecthash import create_perfect_lookups
 from codegen.ir import Function, Global, Object
-from codegen.typedecl import DataPointer, FuncPointer, Struct, Type, Void
+from codegen.typedecl import DataPointer, FunctionPointer, Struct, Type, Void
 
 
 
@@ -244,7 +244,7 @@ class Application:
         if entry_point_name not in self.functions:
             raise ValueError(f"A function called '{entry_point_name}' is required")
         ep = self.functions[entry_point_name]
-        if ep.params != Struct( fields = ( ("this", DataPointer()), ("$continuation", FuncPointer())) ):
+        if ep.params != Struct( fields = ( ("this", DataPointer()), ("$continuation", FunctionPointer())) ):
             raise ValueError(f"Function '{entry_point_name}' is required to take a single 'this' parameter only")
         if ep.result != Void():
             raise ValueError(f"Function '{entry_point_name}' is required to return Void")

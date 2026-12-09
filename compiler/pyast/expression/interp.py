@@ -58,10 +58,10 @@ class InterpolationSlot:
 @dataclass
 class InterpolatedStringExpression(Expression):
     """`parts` alternate as written: decoded text (str) and slots. Adjacent
-    text is one piece; an empty piece is never stored. `spelling` is the
+    text is one piece; an empty piece is never stored. `text` is the
     literal as written, for the formatter."""
     parts: list[str | InterpolationSlot]
-    spelling: str = ""
+    text: str = ""
 
     def search_and_replace(self, resolver: g.Resolver,
                            replace: Callable[[g.Resolver, Any], Any]) -> Expression:

@@ -94,28 +94,28 @@ def main():
         help="Input .yafl file(s), or a project directory"
     )
 
-    args = parser.parse_args()
+    arguments = parser.parse_args()
 
     try:
-        enabled_warnings = warning_flags.resolve_enabled_warnings(args.W)
+        enabled_warnings = warning_flags.resolve_enabled_warnings(arguments.W)
     except ValueError as e:
         parser.error(str(e))
 
     try:
-        files = _gather_inputs(args.files)
+        files = _gather_inputs(arguments.files)
     except _Unreadable as e:
         print(f"error: {e}: cannot be read", file=sys.stderr)
         sys.exit(1)
     try:
         c_code, link_spec, warnings = c.compile_project(
             files, use_stdlib=True, just_testing=False,
-            optimization_level=int(args.O),
-            lib_paths=args.lib_path,
-            profile=args.profile,
-            test_mode=args.test,
+            optimization_level=int(arguments.O),
+            lib_paths=arguments.lib_path,
+            profile=arguments.profile,
+            test_mode=arguments.test,
             enabled_warnings=enabled_warnings,
-            optimiser=c.OptimiserOptions(args.inline_threshold, not args.no_literal_discovery,
-                                         args.literal_step_budget))
+            optimiser=c.OptimiserOptions(arguments.inline_threshold, not arguments.no_literal_discovery,
+                                         arguments.literal_step_budget))
     except libraries.LibraryError as e:
         # Printed where compile_project prints its diagnostics, as the port does.
         print(f"error:{e}")
@@ -128,12 +128,12 @@ def main():
         # the failure rather than silently using a stale output file.
         sys.exit(1)
 
-    if args.c:
+    if arguments.c:
         try:
-            with open(args.c, "w", encoding="utf-8") as f:
+            with open(arguments.c, "w", encoding="utf-8") as f:
                 f.write(c_code)
         except OSError:
-            print(f"error: {args.c}: cannot be written", file=sys.stderr)
+            print(f"error: {arguments.c}: cannot be written", file=sys.stderr)
             sys.exit(1)
 
     include_args, link_inputs = _include_args(link_spec), _link_inputs(link_spec)
@@ -143,18 +143,18 @@ def main():
     # dropped (--gc-sections, enabled by the runtime's per-function sections) and
     # the binary stripped. function/data-sections on the compile let the user
     # program's own unused code be collected too.
-    debug = int(args.O) == 0
+    debug = int(arguments.O) == 0
     common = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections"]
     common += ["-g"] if debug else []
-    common += ["-DNDEBUG"] if int(args.O) >= 2 else []   # -O2+: the asserts go
+    common += ["-DNDEBUG"] if int(arguments.O) >= 2 else []   # -O2+: the asserts go
     release_link = [] if debug else ["-Wl,--gc-sections", "-Wl,-s"]
 
-    if args.a:
-        _run_clang(["clang", *common, "-x", "c", "-", f"-O{args.O}", *include_args, "-S", "-o", args.a], c_code)
+    if arguments.a:
+        _run_clang(["clang", *common, "-x", "c", "-", f"-O{arguments.O}", *include_args, "-S", "-o", arguments.a], c_code)
 
-    if args.o:
-        error = clang_units.build(c_code, [*common, f"-O{args.O}", *include_args],
-                                  [*link_inputs, *release_link], args.o)
+    if arguments.o:
+        error = clang_units.build(c_code, [*common, f"-O{arguments.O}", *include_args],
+                                  [*link_inputs, *release_link], arguments.o)
         if error is not None:
             print("Compilation failed:")
             print(error)
@@ -193,14 +193,14 @@ def _link_inputs(link_spec) -> list[str]:
     runtime needs. Static linking only (per the build design). Never passed with
     -S: under -Werror every unused linker input is an error, which is how `-a`
     failed on every program."""
-    args: list[str] = []
+    arguments: list[str] = []
     if link_spec is not None and link_spec.static_libs:
         # `-x c -` set the language to C for stdin; reset to "none" so the
         # static archives are treated as libraries, not C source files.
-        args += ["-x", "none", *[str(p) for p in link_spec.static_libs]]
+        arguments += ["-x", "none", *[str(p) for p in link_spec.static_libs]]
     # System libraries the static runtime depends on (threads, math, dl).
-    args += ["-lpthread", "-lm", "-ldl"]
-    return args
+    arguments += ["-lpthread", "-lm", "-ldl"]
+    return arguments
 
 
 def _run_clang(argv: list[str], c_code: str) -> None:

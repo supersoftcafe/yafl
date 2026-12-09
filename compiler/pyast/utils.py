@@ -19,9 +19,9 @@ def __constructor_param(let: s.LetStatement) -> s.LetStatement:
     # construction — not the storage type itself. Every other field is passed by
     # value as usual.
     if isinstance(let.declared_type, t.ArrayFieldSpec):
-        lr = let.line_ref
-        init_fn = t.CallableSpec(lr,
-            t.TupleSpec(lr, [t.TupleEntrySpec(None, t.BuiltinSpec(lr, "int32"))]),
+        line_ref = let.line_ref
+        init_fn = t.CallableSpec(line_ref,
+            t.TupleSpec(line_ref, [t.TupleEntrySpec(None, t.BuiltinSpec(line_ref, "int32"))]),
             let.declared_type.element)
         return dataclasses.replace(let, declared_type=init_fn)
     return let
@@ -67,15 +67,15 @@ def create_array_accessor(cls: s.ClassStatement) -> s.ClassStatement:
     if af is None:
         return cls
 
-    lr = af.line_ref
-    idx_name = f"index@{lr.hash6()}"
-    idx_let = s.LetStatement(lr, idx_name, None, {}, (), None, t.BuiltinSpec(lr, "int32"))
-    params = s.DestructureStatement(lr, '_', None, {}, (), None, None, [idx_let])
-    body = e.BlockExpression(lr, [], e.ArrayReadExpression(
-        lr, e.NamedExpression(lr, "this"), e.NamedExpression(lr, idx_name)))
+    line_ref = af.line_ref
+    idx_name = f"index@{line_ref.hash6()}"
+    idx_let = s.LetStatement(line_ref, idx_name, None, {}, (), None, t.BuiltinSpec(line_ref, "int32"))
+    parameters = s.DestructureStatement(line_ref, '_', None, {}, (), None, None, [idx_let])
+    body = e.BlockExpression(line_ref, [], e.ArrayReadExpression(
+        line_ref, e.NamedExpression(line_ref, "this"), e.NamedExpression(line_ref, idx_name)))
     accessor = s.FunctionStatement(
-        lr, f"{g.simple_name(af.name)}@{lr.hash6()}r", None, {}, (),
-        params, body, af.declared_type.element)
+        line_ref, f"{g.simple_name(af.name)}@{line_ref.hash6()}r", None, {}, (),
+        parameters, body, af.declared_type.element)
     return dataclasses.replace(cls, statements=list(cls.statements) + [accessor])
 
 
@@ -91,7 +91,7 @@ def flatten_lists[_X,_Y](lists: Iterable[tuple[_X, list[_Y]]]) -> tuple[list[_X]
 
 
 
-def capture_field_name(name: str, lr: "LineRef") -> str:
+def capture_field_name(name: str, line_ref: "LineRef") -> str:
     """The field a synthesised closure class stores a capture of `name` under:
     itself, unless it answers to `this`.
 
@@ -101,10 +101,10 @@ def capture_field_name(name: str, lr: "LineRef") -> str:
     lookup matches by PREFIX (`g.name_matches`), so `this@<hash>` still answers
     to `this`. That is also the spelling of a captured LOCAL named `this` —
     uniquified to `this@<hash>` — so it takes the `$` too; its own hash already
-    makes it unique. The receiver has none, and `lr` makes its field unique
+    makes it unique. The receiver has none, and `line_ref` makes its field unique
     within the class that holds it."""
     if name == "this":
-        return f"$this@{lr.hash6()}"
+        return f"$this@{line_ref.hash6()}"
     return f"${name}" if name.startswith("this@") else name
 
 

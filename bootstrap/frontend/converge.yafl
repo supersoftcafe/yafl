@@ -45,16 +45,16 @@ let _cycleClue = "Compile loop cycles without settling. This is a compiler bug �
 let _limitClue = $"Compile loop failed to converge after {_maxCompileIterations} iterations. This is a compiler bug — a compile() pass is not idempotent."
 
 enum Converged
-  enum CvOk(cvStatements: List<PStmt>, cvPasses: Int)
-  enum CvDiverged(cvLast: List<PStmt>, cvErrs: Set<PErr>)
+  enum CvOk(cvStatements: List<Statement>, cvPasses: Int)
+  enum CvDiverged(cvLast: List<Statement>, cvErrs: Set<Diagnostic>)
 
-fun converge(statements: List<PStmt>): Converged
+fun converge(statements: List<Statement>): Converged
   ret converge(statements, None)
 
 # `base`, when given, is the root of the libraries beneath these statements,
 # converged already (#136): each pass's root sits on it, and only `statements`
 # compile and are compared.
-fun converge(statements: List<PStmt>, base: RRoot|None): Converged
+fun converge(statements: List<Statement>, base: RRoot|None): Converged
   ret _convergeFrom(statements, statements, statements, 1, 1, 0, base)
 
 # Inference can CYCLE: two parameters each narrow to what the other's previous
@@ -63,8 +63,8 @@ fun converge(statements: List<PStmt>, base: RRoot|None): Converged
 # once the hare has travelled `window` passes the tortoise jumps to it and the
 # window doubles, so a cycle of ANY period closes against it. The two
 # consecutive trees then name what flips.
-fun [tail] _convergeFrom(statements: List<PStmt>, previous: List<PStmt>, snapshot: List<PStmt>, pass: Int, window: Int,
-    distance: Int, base: RRoot|None): Converged
+fun [tail] _convergeFrom(statements: List<Statement>, previous: List<Statement>, snapshot: List<Statement>, pass: Int,
+    window: Int, distance: Int, base: RRoot|None): Converged
   if pass > _maxCompileIterations
     ret CvDiverged(statements, _flipErrs(previous, statements, _limitClue))
   let next = _compilePass(statements, base)
@@ -84,10 +84,10 @@ fun [tail] _convergeFrom(statements: List<PStmt>, previous: List<PStmt>, snapsho
 # statement sees another's output within a pass, so they compile in parallel.
 # Each statement's own output, then whatever it hoisted out beside itself, is
 # the program's statement order.
-fun _compilePass(statements: List<PStmt>, base: RRoot|None): List<PStmt>
+fun _compilePass(statements: List<Statement>, base: RRoot|None): List<Statement>
   let r = rootResolver(statements, base)
-  ret powerMap(statements, (statement: PStmt) => compileStmt(statement, scopeResolver(statement, r), None))
-      |> (outs) => fold(outs, List<PStmt>(), (acc, out) => concat(addStmt(acc, out.soStmt), out.soExtra))
+  ret powerMap(statements, (statement: Statement) => compileStmt(statement, scopeResolver(statement, r), None))
+      |> (outs) => fold(outs, List<Statement>(), (acc, out) => concat(addStmt(acc, out.soStmt), out.soExtra))
 
 
 # ── what flips ───────────────────────────────────────────────────────────────
@@ -98,64 +98,65 @@ fun _compilePass(statements: List<PStmt>, base: RRoot|None): List<PStmt>
 # holds declarations is followed, and a pair that already agrees is pruned.
 # Nothing inferred flipping means a compile() that is not idempotent: the
 # compiler's own bug, reported as such.
-fun _flipErrs(before: List<PStmt>, after: List<PStmt>, otherwise: String): Set<PErr>
+fun _flipErrs(before: List<Statement>, after: List<Statement>, otherwise: String): Set<Diagnostic>
   # The line of the first statement that differs, walking the two in step.
-  fun moved(): PLine
-    ret zipFold<PStmt, PStmt, PLine|None>(before, after, None,
-        (found, a, b) => found ?? (eqStmt(a, b) ? None : a.psLine))
+  fun moved(): LineRef
+    ret zipFold<Statement, Statement, LineRef|None>(before, after, None,
+        (found, a, b) => found ?? (eqStmt(a, b) ? None : a.lineRef))
         ?? syntheticLine("none", 0, 0)
 
   let found = _flipStmts(before, after, noErrs())
   ret isEmpty(found) ? oneErr(moved(), otherwise) : found
 
-fun _flipStmts(before: List<PStmt>, after: List<PStmt>, errs: Set<PErr>): Set<PErr>
-  ret zipFold(before, after, errs, (acc, a, b) => _flipStmt(a, b, acc))
+fun _flipStmts(before: List<Statement>, after: List<Statement>, errors: Set<Diagnostic>): Set<Diagnostic>
+  ret zipFold(before, after, errors, (acc, a, b) => _flipStmt(a, b, acc))
 
-fun _flipStmt(a: PStmt, b: PStmt, errs: Set<PErr>): Set<PErr>
-  ret eqStmt(a, b) ? errs
+fun _flipStmt(a: Statement, b: Statement, errors: Set<Diagnostic>): Set<Diagnostic>
+  ret eqStmt(a, b) ? errors
       : match(a, b)
-        (old: PsFun, new: PsFun) => _flipFun(old, new, errs)
-        (old: PsClass, new: PsClass) => _flipStmts(old.cMembers, new.cMembers, errs)
-        (old: PsTraitInstance, new: PsTraitInstance) => _flipStmts(old.tiMembers, new.tiMembers, errs)
-        () => errs
+        (old: FunctionStatement, new: FunctionStatement) => _flipFun(old, new, errors)
+        (old: ClassStatement, new: ClassStatement) => _flipStmts(old.statements, new.statements, errors)
+        (old: TraitInstanceStatement, new: TraitInstanceStatement) => _flipStmts(old.statements, new.statements, errors)
+        () => errors
 
-fun _flipFun(a: PsFun, b: PsFun, errs: Set<PErr>): Set<PErr>
-  fun flipped(acc: Set<PErr>, lr: PLine, what: String, was: Spec|None, now: Spec|None): Set<PErr>
+fun _flipFun(a: FunctionStatement, b: FunctionStatement, errors: Set<Diagnostic>): Set<Diagnostic>
+  fun flipped(acc: Set<Diagnostic>, lineRef: LineRef, what: String, was: TypeSpec|None,
+      now: TypeSpec|None): Set<Diagnostic>
     # Each level of an enum is a distinct type, and root against variant is what
     # usually flips: `typeStr` names both by the root, so name the level.
-    fun view(sp: Spec): String
+    fun view(sp: TypeSpec): String
       ret match(sp)
-        (enumeration: SEnum) => match(head(takeLastOne(enumeration.sePath)))
+        (enumeration: EnumSpec) => match(head(takeLastOne(enumeration.path)))
           (level: String) => specName(level, List())
           () => typeStr(sp)
         () => typeStr(sp)
 
     # Sorted: which of the two the cycle happens to be caught on is an accident
     # of the detecting pass, and the message must not say so.
-    fun message(x: String, y: String): Set<PErr>
+    fun message(x: String, y: String): Set<Diagnostic>
       let one = x < y ? x : y
       let other = x < y ? y : x
-      ret oneErr(lr, $"{what} alternates between '{one}' and '{other}' across compile passes — declare it")
+      ret oneErr(lineRef, $"{what} alternates between '{one}' and '{other}' across compile passes — declare it")
 
     ret match(was, now)
-      (w: Spec, n: Spec) => eqSpec(w, n) ? acc : union(acc, message(view(w), view(n)))
+      (w: TypeSpec, n: TypeSpec) => eqSpec(w, n) ? acc : union(acc, message(view(w), view(n)))
       () => acc
 
-  fun parameter(acc: Set<PErr>, old: PStmt, new: PStmt): Set<PErr>
+  fun parameter(acc: Set<Diagnostic>, old: Statement, new: Statement): Set<Diagnostic>
     ret match(old, new)
-      (pa: PsLet, pb: PsLet) => pa.lTypeInferred && pb.lTypeInferred
-          ? flipped(acc, pa.psLine, $"Parameter '{simpleName(pa.lName)}' of '{simpleName(a.fName)}'", pa.lType,
-              pb.lType)
+      (pa: LetStatement, pb: LetStatement) => pa.typeInferred && pb.typeInferred
+          ? flipped(acc, pa.lineRef, $"Parameter '{simpleName(pa.name)}' of '{simpleName(a.name)}'", pa.declaredType,
+              pb.declaredType)
           : acc
       () => acc
 
-  fun body(function: PsFun): List<PStmt>
-    ret match(function.fBody)
-      (block: PeBlock) => block.blockStmts
+  fun body(function: FunctionStatement): List<Statement>
+    ret match(function.body)
+      (block: BlockExpression) => block.statements
       () => List()
 
-  let results = a.fRetInferred && b.fRetInferred
-      ? flipped(errs, a.psLine, $"Return type of '{simpleName(a.fName)}'", a.fRet, b.fRet)
-      : errs
-  let params = zipFold(flattenParams(a.fParams), flattenParams(b.fParams), results, parameter)
-  ret _flipStmts(body(a), body(b), params)
+  let results = a.returnInferred && b.returnInferred
+      ? flipped(errors, a.lineRef, $"Return type of '{simpleName(a.name)}'", a.returnType, b.returnType)
+      : errors
+  let parameters = zipFold(flattenParams(a.parameters), flattenParams(b.parameters), results, parameter)
+  ret _flipStmts(body(a), body(b), parameters)

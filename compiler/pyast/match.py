@@ -206,15 +206,15 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         enclosing generic's own, passing through (`Chain<U>` inside `f<T, U>`),
         which monomorphisation substitutes. Leaving such a pattern bare is not an
         option: mono's identity completion would match the enum template's formal
-        names against the host's params and latch the wrong instantiation. An
+        names against the host's parameters and latch the wrong instantiation. An
         unresolved name or a FREE placeholder waits for a later pass."""
-        params = getattr(pattern.value_type, "type_params", ()) or ()
-        resolved = (bool(params)
-                    and not any(isinstance(p, t.NamedSpec) for p in params)
-                    and not any(t.has_free_placeholders(p, resolver) for p in params))
+        parameters = getattr(pattern.value_type, "type_params", ()) or ()
+        resolved = (bool(parameters)
+                    and not any(isinstance(p, t.NamedSpec) for p in parameters)
+                    and not any(t.has_free_placeholders(p, resolver) for p in parameters))
         spec = pattern.type_spec
         if resolved and isinstance(spec, (t.NamedSpec, t.EnumSpec)) and not spec.type_params:
-            return dataclasses.replace(pattern, type_spec=dataclasses.replace(spec, type_params=tuple(params)))
+            return dataclasses.replace(pattern, type_spec=dataclasses.replace(spec, type_params=tuple(parameters)))
         return pattern
 
     def field_read(f: MatchField, position: int, holder: str, own_type: t.TypeSpec | None,
@@ -234,17 +234,17 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         """The comparison over the pattern's binding `x`: `x == a ? true : (lo <=
         x ? x <= hi : false)`, one alternative after another. What it adds is made
         up at each value's place: it marks no source text."""
-        def call(op: str, lr: LineRef, left: e.Expression, right: e.Expression) -> e.Expression:
-            return e.CallExpression(lr, e.NamedExpression(lr, f"`{op}`"), e.TupleExpression(lr, [
+        def call(op: str, line_ref: LineRef, left: e.Expression, right: e.Expression) -> e.Expression:
+            return e.CallExpression(line_ref, e.NamedExpression(line_ref, f"`{op}`"), e.TupleExpression(line_ref, [
                 e.TupleEntryExpression.invented(None, left), e.TupleEntryExpression.invented(None, right)]))
 
         def one(v) -> e.Expression:
-            lr = v.line_ref.invented()
-            held = e.NamedExpression(lr, pattern.name)
+            line_ref = v.line_ref.invented()
+            held = e.NamedExpression(line_ref, pattern.name)
             if isinstance(v, MatchRange):
-                return e.TernaryExpression(lr, call("<=", lr, v.lo, held), call("<=", lr, held, v.hi),
-                                           e.BoolExpression(lr, False))
-            return call("==", lr, held, v)
+                return e.TernaryExpression(line_ref, call("<=", line_ref, v.lo, held), call("<=", line_ref, held, v.hi),
+                                           e.BoolExpression(line_ref, False))
+            return call("==", line_ref, held, v)
 
         *rest, last = pattern.values
         return reduce(lambda acc, v: e.TernaryExpression(v.line_ref.invented(), one(v),
@@ -257,7 +257,7 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         return f"{_HIDDEN}{pattern.line_ref.hash6()}"
 
     pattern = with_value_type_params(pattern, resolver)
-    type_spec, stmts = pattern.type_spec.compile(resolver) if pattern.type_spec else (None, [])
+    type_spec, statements = pattern.type_spec.compile(resolver) if pattern.type_spec else (None, [])
     hints: h.Hints = {}
     pattern = dataclasses.replace(pattern, type_spec=type_spec)
     named = pattern if _bound(pattern.name) or not (pattern.fields or pattern.values) else dataclasses.replace(
@@ -267,10 +267,10 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
     if pattern.values:
         test, test_stmts, test_hints = (pattern.test or comparison(pattern)).compile(holder, None)
         pattern = dataclasses.replace(pattern, test=test)
-        stmts = stmts + test_stmts
+        statements = statements + test_stmts
         hints = h.merge(hints, test_hints)
     if not pattern.fields:
-        return pattern, stmts, hints
+        return pattern, statements, hints
     fields = []
     for position, f in enumerate(pattern.fields):
         read = f.read or field_read(f, position, pattern.name, own_type(pattern), resolver)
@@ -281,9 +281,9 @@ def _compile_pattern(pattern: MatchPattern, resolver: g.Resolver) -> tuple[Match
         inner = dataclasses.replace(f.pattern, value_type=read.get_type(holder))
         inner, inner_stmts, inner_hints = _compile_pattern(inner, holder)
         fields.append(dataclasses.replace(f, read=read, pattern=inner))
-        stmts = stmts + read_stmts + inner_stmts
+        statements = statements + read_stmts + inner_stmts
         hints = h.merge(hints, read_hints, inner_hints)
-    return dataclasses.replace(pattern, fields=tuple(fields)), stmts, hints
+    return dataclasses.replace(pattern, fields=tuple(fields)), statements, hints
 
 
 def _pattern_scope(pattern: MatchPattern, resolver: g.Resolver) -> g.Resolver:
@@ -468,7 +468,7 @@ class TestStep:
     passes), and none passing falls through to the next arm. `guards` None:
     the step only computes."""
     compute: tuple[g.OperationBundle, ...]
-    guards: tuple[cg_p.RParam, ...] | None
+    guards: tuple[cg_p.RValue, ...] | None
 
     def emit(self, em: "_Emitter", label: str, next_label: str) -> None:
         for bundle in self.compute:
@@ -488,7 +488,7 @@ class BranchStep:
     others, and `target`, if the pattern binds, defined once by a Phi over the
     entries' values. None passing falls through to the next arm."""
     entries: tuple[union_repr.Entry, ...]
-    target: cg_p.StackVar | None
+    target: cg_p.StackVariable | None
 
     def emit(self, em: "_Emitter", label: str, next_label: str) -> None:
         sources = []
@@ -506,7 +506,7 @@ class BranchStep:
             em.ops(cg_o.Phi(target=self.target, sources=tuple(sources)), stack_vars=(self.target,))
 
 
-def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.TypeSpec,
+def _pattern_steps(pattern: MatchPattern, value: cg_p.RValue, value_type: t.TypeSpec,
                    resolver: g.Resolver, prefix: str):
     """(steps, bindings): the steps that test `value`, of `value_type`, against
     `pattern`, and the bindings it leaves for the arm body.
@@ -517,13 +517,13 @@ def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.Type
     bound straight away, each field is read off that binding, and the field's
     pattern is matched against the value read, recursively. A pattern that
     tests nothing binds the value as it is."""
-    def bind_subject(bound_type: t.TypeSpec | None, bound: cg_p.RParam):
+    def bind_subject(bound_type: t.TypeSpec | None, bound: cg_p.RValue):
         """Bind the pattern's name to `bound` at `bound_type`, in `resolver` —
         the scope the pattern sits in, with every enclosing pattern's names;
         None when it binds nothing."""
         if not _bound(pattern.name) or bound_type is None:
             return None
-        var = cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
+        var = cg_p.StackVariable(bound_type.generate(resolver), _unique_name(pattern))
         bundle = g.OperationBundle(stack_vars=(var,), operations=(cg_o.Move(var, bound),))
         return bundle, _binding_resolver(resolver, pattern, bound_type)
 
@@ -539,7 +539,7 @@ def _pattern_steps(pattern: MatchPattern, value: cg_p.RParam, value_type: t.Type
             steps += [TestStep((), tuple(guards)) for guards in entries[0].stages]
             binding = bind_subject(bound_type, entries[0].value)
         else:
-            target = (cg_p.StackVar(bound_type.generate(resolver), _unique_name(pattern))
+            target = (cg_p.StackVariable(bound_type.generate(resolver), _unique_name(pattern))
                       if _bound(pattern.name) else None)
             steps.append(BranchStep(tuple(entries), target))
             branch_scope = _binding_resolver(resolver, pattern, bound_type)
@@ -584,7 +584,7 @@ class _Emitter:
     end_label: str = "match_end"
     counter: int = 0
 
-    def ops(self, *operations: cg_o.Op, stack_vars: tuple = ()) -> None:
+    def ops(self, *operations: cg_o.Operation, stack_vars: tuple = ()) -> None:
         self.bundles.append(g.OperationBundle(stack_vars=stack_vars, operations=operations))
 
     def add(self, bundle: g.OperationBundle) -> None:
@@ -613,7 +613,7 @@ class _Emitter:
         # Catches compiler errors, costs little to nothing: never remove it.
         self.ops(cg_o.Abort(reason="match fell through all arms"))
 
-    def finish(self, result_var: cg_p.StackVar | None) -> g.OperationBundle:
+    def finish(self, result_var: cg_p.StackVariable | None) -> g.OperationBundle:
         """The join: a Phi collecting one source per arm — or a bare label if
         the match has no value, or an Abort if it SHOULD have one but every
         arm transferred control away (e.g. a [tail] recur on every path): a
@@ -755,7 +755,7 @@ class MatchExpression(e.Expression):
         # the arms widen into); otherwise the arms already agree and `get_type`
         # is exact. Each arm body is generated *to* this type.
         result_type = expected_type if expected_type is not None else self.get_type(resolver)
-        result_var = cg_p.StackVar(result_type.generate(resolver), "result") if result_type else None
+        result_var = cg_p.StackVariable(result_type.generate(resolver), "result") if result_type else None
         em = _Emitter(result_type)
         em.add(subject)
         for k, arm in enumerate(self.arms):

@@ -74,7 +74,7 @@ class _FieldRenames:
             init = p.NewStruct(tuple((r.get(n, n), v) for n, v in init.values))
         return gv if init == gv.init else dataclasses.replace(gv, init=init)
 
-    def access(self, x: p.RParam) -> p.RParam:
+    def access(self, x: p.RValue) -> p.RValue:
         if isinstance(x, (p.ObjectField, p.ArrayElement, p.FieldOffset)):
             r = self.renames.get(x.object_name)
             if r is not None:

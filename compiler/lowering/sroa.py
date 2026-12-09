@@ -28,37 +28,37 @@ from dataclasses import dataclass
 import codegen.typedecl as t
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Op, Move, Call, Phi
-from codegen.param import RParam, StackVar, StructField
+from codegen.ops import Operation, Move, Call, Phi
+from codegen.param import RValue, StackVariable, StructField
 
 
 @dataclass(frozen=True)
 class _Split:
-    var: StackVar                       # the original aggregate local (carries its type)
+    var: StackVariable                       # the original aggregate local (carries its type)
     def_index: int                      # index of its single defining op
-    field_locals: dict[str, StackVar]   # field name → replacement scalar local
+    field_locals: dict[str, StackVariable]   # field name → replacement scalar local
 
 
 def __find_splittable(fn: Function, done: set[str]) -> dict[str, _Split]:
-    # Read occurrences: a projection `StructField(StackVar v, f)` flattens to
-    # BOTH the StructField and the inner StackVar, so a var whose every read is
+    # Read occurrences: a projection `StructField(StackVariable v, f)` flattens to
+    # BOTH the StructField and the inner StackVariable, so a var whose every read is
     # a projection has `sv_reads == proj_reads`. Any whole use (call arg, Phi
-    # source, return, heap store, …) is a bare StackVar with no enclosing
+    # source, return, heap store, …) is a bare StackVariable with no enclosing
     # StructField, tipping `sv_reads` above `proj_reads`. Writes flatten to
     # nothing under `is_reader=False`, so the definition is never miscounted.
     sv_reads: dict[str, int] = {}
     proj_reads: dict[tuple[str, str], int] = {}
     for op in fn.ops:
         for p in op.all_params():
-            if isinstance(p, StackVar):
+            if isinstance(p, StackVariable):
                 sv_reads[p.name] = sv_reads.get(p.name, 0) + 1
-            elif isinstance(p, StructField) and isinstance(p.struct, StackVar):
+            elif isinstance(p, StructField) and isinstance(p.struct, StackVariable):
                 proj_reads[(p.struct.name, p.field)] = proj_reads.get((p.struct.name, p.field), 0) + 1
 
-    # The single definition site of each StackVar (SSA → at most one; a var with
+    # The single definition site of each StackVariable (SSA → at most one; a var with
     # two writes is defensively skipped).
     def_index: dict[str, int] = {}
-    def_var: dict[str, StackVar] = {}
+    def_var: dict[str, StackVariable] = {}
     multi: set[str] = set()
     for i, op in enumerate(fn.ops):
         for w in op.get_live_vars()[1]:
@@ -91,14 +91,14 @@ def __find_splittable(fn: Function, done: set[str]) -> dict[str, _Split]:
             continue
         field_types = dict(typ.fields)
         used = sorted({f for (vn, f) in proj_reads if vn == name})
-        field_locals = {f: StackVar(field_types[f], f"{name}${f}") for f in used}
+        field_locals = {f: StackVariable(field_types[f], f"{name}${f}") for f in used}
         splittable[name] = _Split(var, def_index[name], field_locals)
     return splittable
 
 
 def __apply(fn: Function, splittable: dict[str, _Split]) -> Function:
-    def replacer(p: RParam) -> RParam:
-        if (isinstance(p, StructField) and isinstance(p.struct, StackVar)
+    def replacer(p: RValue) -> RValue:
+        if (isinstance(p, StructField) and isinstance(p.struct, StackVariable)
                 and p.struct.name in splittable):
             fl = splittable[p.struct.name].field_locals.get(p.field)
             if fl is not None:
@@ -106,7 +106,7 @@ def __apply(fn: Function, splittable: dict[str, _Split]) -> Function:
         return p
 
     by_def: dict[int, _Split] = {sp.def_index: sp for sp in splittable.values()}
-    new_ops: list[Op] = []
+    new_ops: list[Operation] = []
     for i, op in enumerate(fn.ops):
         # Rewrite every projection `v.f` → `v$f`. The freshly inserted projection
         # Moves below are NOT routed through `replacer`, so they keep reading the

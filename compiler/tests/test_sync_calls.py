@@ -1,7 +1,7 @@
 """Per-call-site sync: a call whose function value is provably sync is a
 plain call — no basic-block split, no resume case, no IfTask.
 
-Sync-ness is a flag on the function-value type (`FuncPointer.sync`) that
+Sync-ness is a flag on the function-value type (`FunctionPointer.sync`) that
 follows values through Moves, merges (AND) at Phi, flows from arguments into
 parameters, from Returns into call results and from stores into object
 fields. Anything the flow cannot see is may-suspend.

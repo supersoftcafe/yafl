@@ -6,7 +6,7 @@
 # or more operands rewrites into a single `RuntimeInvoke("str_concat_n")`
 # (yafllib/string.c): sum the lengths, allocate once, copy each piece.
 # The chain is discovered through the SSA def-chains (ssa_defs): an operand
-# that is a directly-nested append, or a StackVar read exactly once whose
+# that is a directly-nested append, or a StackVariable read exactly once whose
 # sole def is an append, is absorbed into the flat operand list (its Move is
 # then dropped). Chains longer than the runtime's 16-operand cap are grouped
 # recursively. Runs in the pre-async fixpoint at -O1+.
@@ -34,24 +34,24 @@ let _append = "str_append"
 let _concatN = "str_concat_n"
 let _runtimeCap = 16 # str_concat_n's fixed operand arrays
 
-fun flattenStringAppends(app: CgApp): CgApp
-  fun flattenFunction(function: CgFunction): CgFunction
+fun flattenStringAppends(app: Application): Application
+  fun flattenFunction(function: Function): Function
     let defs = singleDefs(function)
     let reads = readCounts(function)
     # keep=True Moves anchor side effects — never absorb them (absorbing
     # would duplicate the computation at the read site while the anchor keeps
     # the original alive).
-    let anchored = fold(function.fnOps, Set<String>(), (names, op) => match(op)
-      (:OpMove(moveKeep = *true, moveTarget = target: RpStackVar)) => add(names, target.name)
+    let anchored = fold(function.operations, Set<String>(), (names, op) => match(op)
+      (:MoveOperation(keep = *true, target = target: StackVariable)) => add(names, target.name)
       () => names)
 
     # The flattened operand list of the append tree rooted at `param`:
     # nested appends, already-flattened concat_n invokes (replaceParams
     # rewrites bottom-up, so an inner chain may have been folded before its
     # consumer is visited), and single-read locals chased through their defs.
-    fun spine(param: RParam): _Spine
+    fun spine(param: RValue): _Spine
       ret match(param)
-        (invoke: RpRuntimeInvoke) => match(_appendArgs(invoke))
+        (invoke: RuntimeInvoke) => match(_appendArgs(invoke))
           (append: _Append) => spine(append.left) |> (left) => joined(left, spine(append.right))
           () => flattened(invoke) ?? chased(param)
         () => chased(param)
@@ -62,9 +62,9 @@ fun flattenStringAppends(app: CgApp): CgApp
     # The count is the FIRST field, whatever it is named: an interpolated
     # string lowers to a str_concat_n whose fields carry tuple names, not
     # "count".
-    fun flattened(invoke: RpRuntimeInvoke): _Spine|None
+    fun flattened(invoke: RuntimeInvoke): _Spine|None
       ret match(invoke)
-        (:RpRuntimeInvoke(function = *_concatN, parameters = struct: RpNewStruct)) => _Spine(map(dropOne(struct.values),
+        (:RuntimeInvoke(function = *_concatN, parameters = struct: NewStruct)) => _Spine(map(dropOne(struct.values),
             (named) => named.value), List())
         () => None
 
@@ -73,79 +73,80 @@ fun flattenStringAppends(app: CgApp): CgApp
     # adjacent-op rule never folds. A copy, an append, or an already-folded
     # concat all absorb; any other def (call result, Phi, impure invoke)
     # stays a leaf operand.
-    fun chased(param: RParam): _Spine
+    fun chased(param: RValue): _Spine
       ret match(param)
-        (local: RpStackVar) if countOf(reads, local.name) == 1 && !contains(anchored, local.name) =>
+        (local: StackVariable) if countOf(reads, local.name) == 1 && !contains(anchored, local.name) =>
             match(definition(defs, local.name))
-              (source: RParam) if absorbable(source) => spine(source)
+              (source: RValue) if absorbable(source) => spine(source)
                   |> (inner) => with inner(taking = prepend(local.name, inner.taking))
               () => _Spine(listOf(param), List())
         () => _Spine(listOf(param), List())
 
-    fun absorbable(source: RParam): Bool
+    fun absorbable(source: RValue): Bool
       ret match(source)
-        (:RpStackVar) => true
-        (:RpRuntimeInvoke(function = *_concatN)) => true
+        (:StackVariable) => true
+        (:RuntimeInvoke(function = *_concatN)) => true
         () => _isAppend(source)
 
     # The spine of an append root that is worth folding: three operands or
     # more. Its taking-names are committed ONLY then — exploring a chain that
     # stays under the threshold must drop nothing.
-    fun folded(param: RParam): _Spine|None
+    fun folded(param: RValue): _Spine|None
       if !_isAppend(param)
         ret None
       let found = spine(param)
       ret sizeAtLeast(found.operands, 3) ? found : None
 
-    fun replaced(param: RParam): RParam
+    fun replaced(param: RValue): RValue
       ret match(folded(param))
         (found: _Spine) => _concatOf(found.operands)
         () => param
 
-    fun absorbedMove(op: Op, absorbed: Set<String>): Bool
+    fun absorbedMove(op: Operation, absorbed: Set<String>): Bool
       ret match(op)
-        (:OpMove(moveTarget = target: RpStackVar)) => contains(absorbed, target.name)
+        (:MoveOperation(target = target: StackVariable)) => contains(absorbed, target.name)
         () => false
 
     # The absorbed names come from a SEPARATE pure walk over the original ops
     # (Python mutates a set inside the replacer): the replacer is
     # deterministic, so a root's spine yields the same taking-names in both.
-    let absorbed = fold(function.fnOps, Set<String>(),
+    let absorbed = fold(function.operations, Set<String>(),
         (names, op) => fold(allParams(op), names, (acc, param) => match(folded(param))
           (found: _Spine) => fold(found.taking, acc, add)
           () => acc))
-    let ops = map(function.fnOps, (op) => opReplaceParams(op, replaced))
-    ret with function(fnOps = filter(ops, (op) => !absorbedMove(op, absorbed)))
+    let ops = map(function.operations, (op) => opReplaceParams(op, replaced))
+    ret with function(operations = filter(ops, (op) => !absorbedMove(op, absorbed)))
 
   ret appWithFunctions(app, powerMap(appFunctions(app), flattenFunction))
 
 # An append tree's operands, and the single-read locals the chase passed
 # through (whose Moves go once the tree is folded).
-class [final] _Spine(operands: List<RParam>, taking: List<String>)
-class [final] _Append(left: RParam, right: RParam)
+class [final] _Spine(operands: List<RValue>, taking: List<String>)
+class [final] _Append(left: RValue, right: RValue)
 
 # The (left, right) operands of a str_append invoke, when visible.
-fun _appendArgs(invoke: RpRuntimeInvoke): _Append|None
+fun _appendArgs(invoke: RuntimeInvoke): _Append|None
   ret match(invoke)
-    (:RpRuntimeInvoke(function = *_append, parameters = struct: RpNewStruct)) if exactly(struct.values, 2) =>
+    (:RuntimeInvoke(function = *_append, parameters = struct: NewStruct)) if exactly(struct.values, 2) =>
         match(head(struct.values), head(dropOne(struct.values)))
-          (left: RpNamedValue, right: RpNamedValue) => _Append(left.value, right.value)
+          (left: NamedValue, right: NamedValue) => _Append(left.value, right.value)
           () => None
     () => None
 
-fun _isAppend(param: RParam): Bool
+fun _isAppend(param: RValue): Bool
   ret match(param)
-    (invoke: RpRuntimeInvoke) => !(_appendArgs(invoke) is None)
+    (invoke: RuntimeInvoke) => !(_appendArgs(invoke) is None)
     () => false
 
 # A str_concat_n invoke over `operands`, grouped in runtime-cap-sized chunks
 # when the chain is longer than the C side's fixed arrays.
-fun _concatOf(operands: List<RParam>): RParam
+fun _concatOf(operands: List<RValue>): RValue
   if sizeAtLeast(operands, _runtimeCap + 1)
     ret _concatOf(prepend(_concatOf(take(operands, _runtimeCap)), drop(operands, _runtimeCap)))
-  let numbered = fold(operands, (values = List<RpNamedValue>(), count = 0),
-      (acc, operand) => (values = append(acc.values, RpNamedValue($"s{acc.count}", operand)), count = acc.count + 1))
+  let numbered = fold(operands, (values = List<NamedValue>(), count = 0),
+      (acc, operand) => (values = append(acc.values, NamedValue($"s{acc.count}", operand)), count = acc.count + 1))
   ret match(head(operands))
-    (only: RParam) if numbered.count == 1 => only
-    () => RpRuntimeInvoke(_concatN,
-        RpNewStruct(prepend(RpNamedValue("count", RpInteger(numbered.count, 32)), numbered.values)), CgStr(false))
+    (only: RValue) if numbered.count == 1 => only
+    () => RuntimeInvoke(_concatN,
+        NewStruct(prepend(NamedValue("count", IntegerConstant(numbered.count, 32)), numbered.values)),
+        StringType(false))

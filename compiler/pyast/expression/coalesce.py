@@ -190,15 +190,15 @@ class CoalesceExpression(Expression):
         import pyast.statement as s
         from pyast.expression.access import NamedExpression
         from pyast.expression.block import BlockExpression
-        lr = self.line_ref
-        value = NamedExpression(lr, binder)
+        line_ref = self.line_ref
+        value = NamedExpression(line_ref, binder)
         from pyast.expression.conversion import needs_conversion
         if not needs_conversion(narrowed, target, resolver):
             return value
         # Declared `@`-suffixed and read bare, as the with-expression's lets are.
         held = f"$qqv{uniq}"
-        let = s.LetStatement(lr, f"{held}@{uniq}", None, {}, (), value, target)
-        return BlockExpression(lr, [let], NamedExpression(lr, held), tag=None)
+        let = s.LetStatement(line_ref, f"{held}@{uniq}", None, {}, (), value, target)
+        return BlockExpression(line_ref, [let], NamedExpression(line_ref, held), tag=None)
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         errors = (self.subject.check(resolver, None)

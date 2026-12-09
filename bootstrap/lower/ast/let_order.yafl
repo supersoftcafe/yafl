@@ -58,32 +58,33 @@ import Bootstrap::StdlibCandidates
 
 # Every scope's statements in the program, in an order that evaluates each let
 # before its readers.
-fun orderLets(statements: List<PStmt>): List<PStmt>
-  fun block(expression: PExpr): PExpr|None
+fun orderLets(statements: List<Statement>): List<Statement>
+  fun block(expression: Expression): Expression|None
     ret match(expression)
-      (scope: PeBlock) => match(_ordered(scope.blockStmts))
-        (ordered: List<PStmt>) => with scope(blockStmts = ordered)
+      (scope: BlockExpression) => match(_ordered(scope.statements))
+        (ordered: List<Statement>) => with scope(statements = ordered)
         () => None
       () => None
 
-  fun branches(statement: PStmt): PStmt|None
+  fun branches(statement: Statement): Statement|None
     ret match(statement)
-      (conditional: PsIf) => match(_ordered(conditional.ifTrue), _ordered(conditional.ifFalse))
+      (conditional: IfStatement) => match(_ordered(conditional.trueBlock), _ordered(conditional.falseBlock))
         (:None, :None) => None
-        (whenTrue, whenFalse) => with conditional(ifTrue = whenTrue ?? conditional.ifTrue,
-            ifFalse = whenFalse ?? conditional.ifFalse)
+        (whenTrue, whenFalse) => with conditional(trueBlock = whenTrue ?? conditional.trueBlock,
+            falseBlock = whenFalse ?? conditional.falseBlock)
       () => None
 
-  ret rwStmts(statements, Rw(block, rwNoSpec, branches))
+  ret rewriteStatements(statements, Rewrite(block, keepSpec, branches))
 
 # One sequence in dependency order, keeping the written order wherever it can;
 # None when that is the written order and nothing was promoted.
-fun _ordered(written: List<PStmt>): List<PStmt>|None
-  if !any(written, (st) => st is PsLet || st is PsDestructure)
+fun _ordered(written: List<Statement>): List<Statement>|None
+  if !any(written, (st) => st is LetStatement || st is DestructureStatement)
     ret None
 
   # Promote every let on a cycle a promotion can break, until none is left.
-  fun promoted(stmts: Array<PStmt>, changed: Bool): (stmts: Array<PStmt>, needs: Array<List<Int>>, changed: Bool)
+  fun promoted(stmts: Array<Statement>,
+      changed: Bool): (stmts: Array<Statement>, needs: Array<List<Int>>, changed: Bool)
     let needs = _needs(stmts)
     let indices = range(0, size(stmts))
     let edges = fold(indices, Dict<String, List<String>>(), (acc, i) => put(acc, $"{i}", map(needs[i], (v) => $"{v}")))
@@ -94,11 +95,11 @@ fun _ordered(written: List<PStmt>): List<PStmt>|None
     let cyclic = Set(filter(indices, (i) => contains(onCycle, $"{i}") && !_deferred(stmts[i])))
     if isEmpty(cyclic)
       ret (stmts = stmts, needs = needs, changed = changed)
-    let lazier = fold(indices, Array<PStmt>(),
+    let lazier = fold(indices, Array<Statement>(),
         (marked, index) => push(marked, contains(cyclic, index) ? _asLazy(stmts[index]) : stmts[index]))
     ret promoted(lazier, true)
 
-  let settled = promoted(pushAll(Array<PStmt>(), written), false)
+  let settled = promoted(pushAll(Array<Statement>(), written), false)
   let stmts = settled.stmts
 
   # Marked before its needs are walked: deferred lets may still need each
@@ -117,31 +118,32 @@ fun _ordered(written: List<PStmt>): List<PStmt>|None
 
 # For each statement, by index, the statements that must be ahead of it — what
 # building it takes and what running it may force — in written order.
-fun _needs(stmts: Array<PStmt>): Array<List<Int>>
-  let indices = range(0, size(stmts))
+fun _needs(statements: Array<Statement>): Array<List<Int>>
+  let indices = range(0, size(statements))
 
-  fun bound(st: PStmt): List<PStmt>
+  fun bound(st: Statement): List<Statement>
     ret match(st)
-      (:PsLet) => flattenParams(st)
-      (:PsDestructure) => flattenParams(st)
+      (:LetStatement) => flattenParams(st)
+      (:DestructureStatement) => flattenParams(st)
       () => List()
 
-  let binder = fold(indices, Dict<String, Int>(), (acc, i) => fold(bound(stmts[i]), acc, (inner, leaf) => match(leaf)
-    (l: PsLet) => put(inner, l.lName, i)
-    () => inner))
-  let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(stmts[i], List()))))
-  let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(stmts[i])))
+  let binder = fold(indices, Dict<String, Int>(),
+      (acc, i) => fold(bound(statements[i]), acc, (inner, leaf) => match(leaf)
+        (l: LetStatement) => put(inner, l.name, i)
+        () => inner))
+  let reads = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, Set(referencedInStmt(statements[i], List()))))
+  let now = fold(indices, Array<Set<String>>(), (acc, i) => push(acc, namesReadNow(statements[i])))
 
   fun building(i: Int): Set<Int>
     fun selfReference(): Bool
-      ret match(stmts[i])
-        (l: PsLet(lDefault = :PeLambda)) => !isDeferredInit(l)
+      ret match(statements[i])
+        (l: LetStatement(defaultValue = :LambdaExpression)) => !isDeferredInit(l)
         () => false
 
     fun needed(acc: Set<Int>, name: String): Set<Int>
       ret match(get(binder, name))
         (v: Int) if v == i && selfReference() => acc
-        (v: Int) if _deferred(stmts[v]) && (_deferred(stmts[i]) || !contains(now[i], name)) => acc
+        (v: Int) if _deferred(statements[v]) && (_deferred(statements[i]) || !contains(now[i], name)) => acc
         (v: Int) => add(acc, v)
         () => acc
 
@@ -153,10 +155,10 @@ fun _needs(stmts: Array<PStmt>): Array<List<Int>>
         (v: Int) => append(acc, v)
         () => acc
 
-    let statement = stmts[i]
+    let statement = statements[i]
     let future = match(statement)
-      (binding: PsLet) => hasAttr(binding.lAttrs, "future")
-      (destructure: PsDestructure) => hasAttr(destructure.dAttrs, "future")
+      (binding: LetStatement) => hasAttr(binding.attributes, "future")
+      (destructure: DestructureStatement) => hasAttr(destructure.attributes, "future")
       () => false
     if _deferred(statement) && !future
       ret Set<Int>()
@@ -166,22 +168,23 @@ fun _needs(stmts: Array<PStmt>): Array<List<Int>>
 
     let start = _deferred(statement) ? reads[i] : now[i]
     ret fold(fold(start, List<Int>(), binding), Set<Int>(), reached)
-        |> (seen) => filter(seen, (v) => v != i && _deferred(stmts[v]))
+        |> (seen) => filter(seen, (v) => v != i && _deferred(statements[v]))
 
   ret fold(indices, Array<List<Int>>(), (acc, i) => push(acc, sort(union(building(i), running(i)))))
 
-fun _deferred(statement: PStmt): Bool
+fun _deferred(statement: Statement): Bool
   ret match(statement)
-    (binding: PsLet) => isDeferredInit(binding)
-    (destructure: PsDestructure) => destructureIsDeferredInit(destructure)
+    (binding: LetStatement) => isDeferredInit(binding)
+    (destructure: DestructureStatement) => destructureIsDeferredInit(destructure)
     () => false
 
 # The statement marked [lazy], the attribute the [lazy] lowering acts on (a
 # destructure is split there into one deferred slot per name).
-fun _asLazy(statement: PStmt): PStmt
+fun _asLazy(statement: Statement): Statement
   if _deferred(statement)
     ret statement
   ret match(statement)
-    (binding: PsLet) => with binding(lAttrs = append(binding.lAttrs, PAttr("lazy", None)))
-    (destructure: PsDestructure) => with destructure(dAttrs = append(destructure.dAttrs, PAttr("lazy", None)))
+    (binding: LetStatement) => with binding(attributes = append(binding.attributes, Attribute("lazy", None)))
+    (destructure: DestructureStatement) => with destructure(attributes = append(destructure.attributes,
+        Attribute("lazy", None)))
     () => statement

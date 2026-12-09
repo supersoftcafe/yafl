@@ -17,40 +17,40 @@ import Bootstrap::StdlibCandidates
 # generating this subtree — (exit label, value-or-None for a unit block),
 # flowing up to the enclosing BlockExpression. Both label sets embed an
 # '@'-bearing tag, so they are path-immune (with_prefix leaves them alone).
-class [final] RecurSource(rsLabel: String, rsPhiIns: List<RParam>)
-class [final] ExitSource(esLabel: String, esValue: RParam|None)
+class [final] RecurSource(rsLabel: String, rsPhiIns: List<RValue>)
+class [final] ExitSource(esLabel: String, esValue: RValue|None)
 
-# gbStackVars only ever holds RpStackVar values (Python: tuple[StackVar,...]);
-# typed RParam here for the same reason param.yafl's LParam sites are (no
+# stackVariables only ever holds StackVariable values (Python: tuple[StackVariable,...]);
+# typed RValue here for the same reason param.yafl's LValue sites are (no
 # separate narrow type in this tree — see the note atop param.yafl).
-class [final] GBundle(gbStackVars: List<RParam>, gbOps: Array<Op>, gbResult: RParam|None,
-    gbRecurSources: List<RecurSource>, gbExitSources: List<ExitSource>)
+class [final] OperationBundle(stackVariables: List<RValue>, operations: Array<Operation>, resultVariable: RValue|None,
+    recurSources: List<RecurSource>, exitSources: List<ExitSource>)
 
-fun emptyBundle(): GBundle
-  ret GBundle(List(), Array<Op>(), None, List(), List())
+fun emptyBundle(): OperationBundle
+  ret OperationBundle(List(), Array<Operation>(), None, List(), List())
 
-fun bundleValue(v: None|RParam): GBundle
-  ret GBundle(List(), Array<Op>(), v, List(), List())
+fun bundleValue(v: None|RValue): OperationBundle
+  ret OperationBundle(List(), Array<Operation>(), v, List(), List())
 
-fun bundleOps(ops: Array<Op>): GBundle
-  ret GBundle(List(), ops, None, List(), List())
+fun bundleOps(ops: Array<Operation>): OperationBundle
+  ret OperationBundle(List(), ops, None, List(), List())
 
-fun bundleOp1(op: Op): GBundle
-  ret bundleOps(arrayOf<Op>(op))
+fun bundleOp1(op: Operation): OperationBundle
+  ret bundleOps(arrayOf<Operation>(op))
 
-fun bundleFull(stackVars: List<RParam>, ops: Array<Op>, result: None|RParam): GBundle
-  ret GBundle(stackVars, ops, result, List(), List())
+fun bundleFull(stackVars: List<RValue>, ops: Array<Operation>, result: None|RValue): OperationBundle
+  ret OperationBundle(stackVars, ops, result, List(), List())
 
 # The `+` combinator: concatenate in order, the RIGHT side's result_var wins.
 # `empty` is a LEFT identity (not a right one — Python's isn't either), so
 # `fold(xs, emptyBundle(), bundleJoin)` is the faithful port of Python's
 # `reduce(lambda a,b: a+b, xs)` whenever xs is non-empty.
-fun bundleJoin(a: GBundle, b: GBundle): GBundle
-  ret with b(gbStackVars = concat(a.gbStackVars, b.gbStackVars), gbOps = pushAll<Op>(a.gbOps, b.gbOps),
-      gbRecurSources = concat(a.gbRecurSources, b.gbRecurSources),
-      gbExitSources = concat(a.gbExitSources, b.gbExitSources))
+fun bundleJoin(a: OperationBundle, b: OperationBundle): OperationBundle
+  ret with b(stackVariables = concat(a.stackVariables, b.stackVariables),
+      operations = pushAll<Operation>(a.operations, b.operations),
+      recurSources = concat(a.recurSources, b.recurSources), exitSources = concat(a.exitSources, b.exitSources))
 
-fun bundleJoinAll(bs: List<GBundle>): GBundle
+fun bundleJoinAll(bs: List<OperationBundle>): OperationBundle
   ret fold(bs, emptyBundle(), bundleJoin)
 
 # Every gen<X> function that reaches here treats "this bundle definitely
@@ -58,55 +58,56 @@ fun bundleJoinAll(bs: List<GBundle>): GBundle
 # is read unconditionally). Matches the rest of this codebase's convention for
 # a Python invariant with no YAFL exception to express it: fall back to a
 # harmless placeholder rather than crash (see getType).
-fun mustResult(b: GBundle): RParam
-  ret match(b.gbResult)
-    (v: RParam) => v
-    () => RpNullPointer() # unreachable given a converged AST
+fun mustResult(b: OperationBundle): RValue
+  ret match(b.resultVariable)
+    (v: RValue) => v
+    () => NullPointer() # unreachable given a converged AST
 
-# `with_prefix`: mark every internal StackVar/Label as living at structural
+# `with_prefix`: mark every internal StackVariable/Label as living at structural
 # path `prefix` — externally-qualified names ('@') and `this` are spared.
 # recur_sources/exit_sources are carried through unchanged (path-immune).
-fun withPrefix(b: GBundle, prefix: String): GBundle
+fun withPrefix(b: OperationBundle, prefix: String): OperationBundle
   ret length(prefix) == 0 ? b : _withPrefixNonEmpty(b, prefix)
 
-fun _withPrefixNonEmpty(b: GBundle, prefix: String): GBundle
-  # A StackVar's new name wins over a Label's of the same name.
-  let renames = fold(b.gbStackVars, _opLabelRenames(b.gbOps, prefix, Dict()),
+fun _withPrefixNonEmpty(b: OperationBundle, prefix: String): OperationBundle
+  # A StackVariable's new name wins over a Label's of the same name.
+  let renames = fold(b.stackVariables, _opLabelRenames(b.operations, prefix, Dict()),
       (acc, sv) => put(acc, stackVarName(sv), _attachPrefix(prefix, stackVarName(sv))))
   ret isEmpty(renames) ? b
-      : with b(gbStackVars = map(b.gbStackVars, (sv) => renameVars(sv, renames)),
-          gbOps = map(b.gbOps, (op) => opRenameVars(op, renames)), gbResult = renameResultOpt(b.gbResult, renames))
+      : with b(stackVariables = map(b.stackVariables, (sv) => renameVars(sv, renames)),
+          operations = map(b.operations, (op) => opRenameVars(op, renames)),
+          resultVariable = renameResultOpt(b.resultVariable, renames))
 
-fun renameResultOpt(v: RParam|None, renames: Dict<String, String>): None|RParam
+fun renameResultOpt(v: RValue|None, renames: Dict<String, String>): None|RValue
   ret match(v)
-    (rv: RParam) => renameVars(rv, renames)
+    (rv: RValue) => renameVars(rv, renames)
     () => None
 
 fun _attachPrefix(prefix: String, name: String): String
   ret contains(name, "@") || name == "this" ? name : $"{prefix}/{name}"
 
-fun stackVarName(sv: RParam): String
+fun stackVarName(sv: RValue): String
   ret match(sv)
-    (s2: RpStackVar) => s2.name
-    (o: RParam) => "" # unreachable: gbStackVars only ever holds RpStackVar
+    (s2: StackVariable) => s2.name
+    (o: RValue) => "" # unreachable: stackVariables only ever holds StackVariable
 
-fun _opLabelRenames(ops: Array<Op>, prefix: String, acc: Dict<String, String>): Dict<String, String>
+fun _opLabelRenames(ops: Array<Operation>, prefix: String, acc: Dict<String, String>): Dict<String, String>
   ret fold(ops, acc, (a, x) => _opLabelRenamesStep(a, x, prefix))
 
-fun _opLabelRenamesStep(a: Dict<String, String>, x: Op, prefix: String): Dict<String, String>
+fun _opLabelRenamesStep(a: Dict<String, String>, x: Operation, prefix: String): Dict<String, String>
   ret match(x)
-    (lb: OpLabel) => put(a, lb.labelName, _attachPrefix(prefix, lb.labelName))
-    (o: Op) => a
+    (lb: LabelOperation) => put(a, lb.name, _attachPrefix(prefix, lb.name))
+    (o: Operation) => a
 
 # Mirrors ternary.py/block.py's local `_bottom`/match.py's control-transfer
 # test: does this bundle's OWN op sequence end by transferring control
 # elsewhere (so it never falls through, contributing no Phi source)?
-fun bundleBottom(b: GBundle): Bool
-  ret _opsEndInTransfer(b.gbOps)
+fun bundleBottom(b: OperationBundle): Bool
+  ret _opsEndInTransfer(b.operations)
 
-fun _opsEndInTransfer(ops: Array<Op>): Bool
+fun _opsEndInTransfer(ops: Array<Operation>): Bool
   ret match(lastOf(ops))
-    (o: Op) => !fallsThrough(o)
+    (o: Operation) => !fallsThrough(o)
     () => false
 
 # _LoopFrame / _BlockFrame, unified into one 2-way sum so Resolver needs only
@@ -118,8 +119,8 @@ fun loopHead(f: GenFrame): String
     (fl: FrLoop) => $"loophead${fl.flTag}"
     (fb: FrBlock) => "" # unreachable: only called on a FrLoop
 
-fun [tail] getDiscriminators(r: Resolver): Dict<String, Int>
-  ret match(r)
+fun [tail] getDiscriminators(resolver: Resolver): Dict<String, Int>
+  ret match(resolver)
     (root: RRoot) => match(root.rrDiscriminators)
       (d2: Dict<String, Int>) => d2
       () => Dict()

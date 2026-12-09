@@ -12,7 +12,7 @@ import codegen.typedecl as t
 from codegen.gen import Application
 from codegen.ir import Function, Object
 from codegen.ops import JumpIf, Label, NewObject, Return
-from codegen.param import (GlobalFunction, IntEqConst, Integer, ObjVtableEq, StackVar,
+from codegen.param import (GlobalFunction, IntegerEqualsConstant, Integer, ObjectVtableEquals, StackVariable,
                            VtableDiscriminator)
 from lowering.representation_dedup import merge_identical_representations
 
@@ -33,7 +33,7 @@ def fn(name: str, *ops, local: str = "x") -> Function:
 
 
 def allocates(name: str, cls: str, local: str = "x") -> Function:
-    v = StackVar(PTR, local)
+    v = StackVariable(PTR, local)
     return fn(name, NewObject(cls, v), Return(v), local=local)
 
 
@@ -65,8 +65,8 @@ class TestMerges(unittest.TestCase):
         """A test over a union of classes observes identity only among that
         union's members. A (tested within A|Ba) and B (within B|Bb) are in no
         union together, so they merge — as do their identical siblings."""
-        ta = fn("ta", Return(ObjVtableEq(StackVar(PTR, "x"), class_name="A", among=("A", "Ba"))))
-        tb = fn("tb", Return(ObjVtableEq(StackVar(PTR, "x"), class_name="B", among=("B", "Bb"))))
+        ta = fn("ta", Return(ObjectVtableEquals(StackVariable(PTR, "x"), class_name="A", among=("A", "Ba"))))
+        tb = fn("tb", Return(ObjectVtableEquals(StackVariable(PTR, "x"), class_name="B", among=("B", "Bb"))))
         a = app([obj("A"), obj("B"), obj("Ba", extra=(("n", t.Int(32)),)),
                  obj("Bb", extra=(("n", t.Int(32)),))],
                 [allocates("fa", "A"), allocates("fb", "B"), allocates("fba", "Ba"),
@@ -90,7 +90,7 @@ class TestMerges(unittest.TestCase):
         out = merge_identical_representations(a)
         self.assertEqual(["A"], list(out.objects))
         self.assertEqual(["fa", "__entrypoint__"], list(out.functions))
-        self.assertEqual(NewObject("A", StackVar(PTR, "x")), out.functions["fa"].ops[0])
+        self.assertEqual(NewObject("A", StackVariable(PTR, "x")), out.functions["fa"].ops[0])
 
     def test_external_name_is_not_a_reference(self):
         """An external function's name is a C symbol: a merged function of
@@ -111,9 +111,9 @@ class TestMerges(unittest.TestCase):
         self.assertEqual("f1", out.functions["__entrypoint__"].ops[1].value.name)
 
     def test_types_compare_by_their_own_equality(self):
-        """FuncPointer.sync is a refinement that equality ignores."""
-        a = app([obj("A", extra=(("f", t.FuncPointer(sync=True)),)),
-                 obj("B", extra=(("f", t.FuncPointer(sync=False)),))],
+        """FunctionPointer.sync is a refinement that equality ignores."""
+        a = app([obj("A", extra=(("f", t.FunctionPointer(sync=True)),)),
+                 obj("B", extra=(("f", t.FunctionPointer(sync=False)),))],
                 [allocates("f", "A"), allocates("g", "B"), entry("f", "g")])
         self.assertEqual(["A"], list(merge_identical_representations(a).objects))
 
@@ -122,8 +122,8 @@ class TestMerges(unittest.TestCase):
                  obj("R1.a", extends=("R1",), discriminator=1),
                  obj("R2.a", extends=("R2",), discriminator=2)],
                 [allocates("f", "R1.a"), allocates("g", "R2.a"),
-                 fn("test2", JumpIf("l", IntEqConst(VtableDiscriminator(StackVar(PTR, "x")), 2)),
-                    Label("l"), Return(StackVar(PTR, "x"))),
+                 fn("test2", JumpIf("l", IntegerEqualsConstant(VtableDiscriminator(StackVariable(PTR, "x")), 2)),
+                    Label("l"), Return(StackVariable(PTR, "x"))),
                  entry("f", "g", "test2")])
         out = merge_identical_representations(a)
         self.assertEqual(["R1", "R1.a"], list(out.objects))
@@ -140,9 +140,9 @@ class TestKeepsApart(unittest.TestCase):
     def test_discriminator_test_is_not_a_plain_test(self):
         """`v->vtable->discriminator == 19` is not `v == 19`, even when 19
         names no leaf."""
-        sv = StackVar(PTR, "x")
-        a = app([], [fn("f", Return(IntEqConst(VtableDiscriminator(sv), 19))),
-                     fn("g", Return(IntEqConst(sv, 19))), entry("f", "g")])
+        sv = StackVariable(PTR, "x")
+        a = app([], [fn("f", Return(IntegerEqualsConstant(VtableDiscriminator(sv), 19))),
+                     fn("g", Return(IntegerEqualsConstant(sv, 19))), entry("f", "g")])
         self.assertEqual(3, len(merge_identical_representations(a).functions))
 
     def test_difference_travels_round_a_cycle(self):
@@ -160,7 +160,7 @@ class TestKeepsApart(unittest.TestCase):
 
     def test_instance_tested_object(self):
         """`is A` must stay false for a B."""
-        test = fn("t", Return(ObjVtableEq(StackVar(PTR, "x"), class_name="A")))
+        test = fn("t", Return(ObjectVtableEquals(StackVariable(PTR, "x"), class_name="A")))
         a = app([obj("A"), obj("B")],
                 [allocates("f", "A"), allocates("g", "B"), test, entry("f", "g", "t")])
         self.assertEqual(["A", "B"], list(merge_identical_representations(a).objects))
@@ -168,7 +168,7 @@ class TestKeepsApart(unittest.TestCase):
     def test_classes_one_union_test_tells_apart(self):
         """A test over the union A|B carries `among`: A and B must stay apart,
         though identical — B arriving at `is A` must still answer false."""
-        test = fn("t", Return(ObjVtableEq(StackVar(PTR, "x"), class_name="A", among=("A", "B"))))
+        test = fn("t", Return(ObjectVtableEquals(StackVariable(PTR, "x"), class_name="A", among=("A", "B"))))
         a = app([obj("A"), obj("B")],
                 [allocates("fa", "A"), allocates("fb", "B"), test, entry("fa", "fb", "t")])
         self.assertEqual(["A", "B"], list(merge_identical_representations(a).objects))
@@ -185,7 +185,7 @@ class TestKeepsApart(unittest.TestCase):
     def test_stray_discriminator_read_blocks_leaf_merges(self):
         """A discriminator read outside a comparison hides which integers are
         leaf ids, so no leaf may merge."""
-        stray = fn("s", Return(VtableDiscriminator(StackVar(PTR, "x"))))
+        stray = fn("s", Return(VtableDiscriminator(StackVariable(PTR, "x"))))
         a = app([obj("R1"), obj("R2"),
                  obj("R1.a", extends=("R1",), discriminator=1),
                  obj("R2.a", extends=("R2",), discriminator=2)],

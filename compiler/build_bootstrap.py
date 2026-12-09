@@ -315,13 +315,13 @@ def main(argv: list[str]) -> int:
                          "the Python compiler is unchanged (needs -L)")
     ap.add_argument("-L", "--lib-path", dest="lib_path", metavar="DIR",
                     help="the System library's directory, for --reuse")
-    args = ap.parse_args(argv)
-    if args.refresh_references:
+    arguments = ap.parse_args(argv)
+    if arguments.refresh_references:
         return refresh_references()
-    if args.reuse and not args.lib_path:
+    if arguments.reuse and not arguments.lib_path:
         ap.error("--reuse needs -L, the System library's directory")
-    build(args.output, args.optimization_level, args.c_output,
-          args.lib_path if args.reuse else None)
+    build(arguments.output, arguments.optimization_level, arguments.c_output,
+          arguments.lib_path if arguments.reuse else None)
     return 0
 
 

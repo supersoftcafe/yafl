@@ -31,79 +31,80 @@ fun difference(left: References, right: References): References
 fun isEmpty(references: References): Bool
   ret isEmpty(references.globals) && isEmpty(references.objects) && isEmpty(references.functions)
 
-fun rparamReferences(param: RParam): References
-  fun ofAll(params: List<RParam>): References
-    ret fold(params, noReferences, (acc, value) => union(acc, rparamReferences(value)))
+fun rparamReferences(param: RValue): References
+  fun ofAll(parameters: List<RValue>): References
+    ret fold(parameters, noReferences, (acc, value) => union(acc, rparamReferences(value)))
 
   ret match(param)
-    (array: RpInitArray) => ofAll(array.values)
-    (value: RpNewStruct) => ofAll(map(value.values, (named) => named.value))
-    (value: RpNewStructTyped) => ofAll(map(value.values, (named) => named.value))
-    (invoke: RpRuntimeInvoke) => rparamReferences(invoke.parameters)
-    (pointer: RpPointerTo) => rparamReferences(pointer.value)
-    (field: RpStructField) => rparamReferences(field.structVal)
-    (virtual: RpVirtualFunction) => rparamReferences(virtual.object)
-    (field: RpObjectField) => union(rparamReferences(field.pointer), _object(field.objectName))
+    (array: InitArray) => ofAll(array.values)
+    (value: NewStruct) => ofAll(map(value.values, (named) => named.value))
+    (value: NewStructTyped) => ofAll(map(value.values, (named) => named.value))
+    (invoke: RuntimeInvoke) => rparamReferences(invoke.parameters)
+    (pointer: PointerTo) => rparamReferences(pointer.value)
+    (field: StructField) => rparamReferences(field.structValue)
+    (virtual: VirtualFunction) => rparamReferences(virtual.object)
+    (field: ObjectField) => union(rparamReferences(field.pointer), _object(field.objectName))
         |> (references) => union(references, _optional(field.index))
-    (element: RpArrayElement) => union(rparamReferences(element.pointer), rparamReferences(element.index))
+    (element: ArrayElement) => union(rparamReferences(element.pointer), rparamReferences(element.index))
         |> (references) => union(references, _object(element.objectName))
-    (offset: RpFieldOffset) => _object(offset.objectName)
-    (:RpGlobalFunction(external = *true)) => noReferences
-    (function: RpGlobalFunction) => union(References(Set(), Set(), add(Set<String>(), function.name)),
+    (offset: FieldOffset) => _object(offset.objectName)
+    (:GlobalFunction(external = *true)) => noReferences
+    (function: GlobalFunction) => union(References(Set(), Set(), add(Set<String>(), function.name)),
         _optional(function.object))
-    (global: RpGlobalVar) => References(add(Set<String>(), global.name), Set(), Set())
+    (global: GlobalVariable) => References(add(Set<String>(), global.name), Set(), Set())
     # Keeps the referenced static instance alive.
-    (staticObject: RpStaticObjectRef) => References(add(Set<String>(), staticObject.name), Set(), Set())
-    (test: RpIntEqConst) => rparamReferences(test.value)
-    (pattern: RpNullPattern) => ofAll(map(pattern.tests, (test) => test.word))
-    (discriminator: RpVtableDiscriminator) => rparamReferences(discriminator.value)
+    (staticObject: StaticObjectReference) => References(add(Set<String>(), staticObject.name), Set(), Set())
+    (test: IntegerEqualsConstant) => rparamReferences(test.value)
+    (pattern: NullPattern) => ofAll(map(pattern.tests, (test) => test.word))
+    (discriminator: VtableDiscriminator) => rparamReferences(discriminator.value)
     # Keeps the referenced class's vtable alive when dispatching on it.
-    (test: RpObjVtableEq) => match(test.className)
+    (test: ObjectVtableEquals) => match(test.className)
       (className: String) => union(rparamReferences(test.value), _object(className))
       () => rparamReferences(test.value)
-    (tagged: RpTagTask) => rparamReferences(tagged.task)
-    (wrapped: RpSyncWrap) => rparamReferences(wrapped.value)
-    (field: RpFunField) => rparamReferences(field.ffFun)
-    (made: RpMakeFun) => union(rparamReferences(made.mfCode), rparamReferences(made.mfEnv))
-    (narrowed: RpNarrowInt) => rparamReferences(narrowed.niValue)
-    (:RpString|RpInteger|RpFloat|RpStackVar|RpNullPointer|RpZeroOf) => noReferences
+    (tagged: TagTask) => rparamReferences(tagged.task)
+    (wrapped: SyncWrap) => rparamReferences(wrapped.value)
+    (field: FunctionField) => rparamReferences(field.function)
+    (made: MakeFunction) => union(rparamReferences(made.code), rparamReferences(made.environment))
+    (narrowed: NarrowInteger) => rparamReferences(narrowed.value)
+    (:StringConstant|IntegerConstant|FloatConstant|StackVariable|NullPointer|ZeroOf) => noReferences
 
-fun opReferences(op: Op): References
+fun opReferences(op: Operation): References
   ret match(op)
-    (:OpLabel|OpJump|OpReturnVoid|OpAbort|OpProfEnter|OpProfLeave) => noReferences
-    (move: OpMove) => union(rparamReferences(move.moveTarget), rparamReferences(move.moveSource))
-    (jump: OpJumpIf) => rparamReferences(jump.jumpIfCondition)
-    (call: OpCall) => union(rparamReferences(call.callFunction), rparamReferences(call.callParameters))
-        |> (references) => union(references, _optional(call.callRegister))
-    (returned: OpReturn) => rparamReferences(returned.returnValue)
-    (created: OpNewObject) => union(rparamReferences(created.newObjRegister), _object(created.newObjName))
-        |> (references) => union(references, _optional(created.newObjSize))
-    (test: OpIfTask) => union(rparamReferences(test.taskCondition), rparamReferences(test.taskSource))
-    (assertion: OpAssertNotTask) => rparamReferences(assertion.antCondition)
-    (jumpTable: OpSwitchJump) => rparamReferences(jumpTable.switchCondition)
-    (phi: OpPhi) => fold(phi.phiSources, rparamReferences(phi.phiTarget),
-        (acc, source) => union(acc, rparamReferences(source.sourceValue)))
-    (awaited: OpAwait) => union(rparamReferences(awaited.awaitRegister), rparamReferences(awaited.awaitSource))
+    (:LabelOperation|JumpOperation|ReturnVoidOperation|AbortOperation|ProfileEnterOperation|ProfileLeaveOperation) =>
+        noReferences
+    (move: MoveOperation) => union(rparamReferences(move.target), rparamReferences(move.source))
+    (jump: JumpIfOperation) => rparamReferences(jump.condition)
+    (call: CallOperation) => union(rparamReferences(call.function), rparamReferences(call.parameters))
+        |> (references) => union(references, _optional(call.register))
+    (returned: ReturnOperation) => rparamReferences(returned.value)
+    (created: NewObjectOperation) => union(rparamReferences(created.register), _object(created.name))
+        |> (references) => union(references, _optional(created.size))
+    (test: IfTaskOperation) => union(rparamReferences(test.condition), rparamReferences(test.taskSource))
+    (assertion: AssertNotTaskOperation) => rparamReferences(assertion.condition)
+    (jumpTable: SwitchJumpOperation) => rparamReferences(jumpTable.condition)
+    (phi: PhiOperation) => fold(phi.sources, rparamReferences(phi.target),
+        (acc, source) => union(acc, rparamReferences(source.value)))
+    (awaited: AwaitOperation) => union(rparamReferences(awaited.register), rparamReferences(awaited.source))
 
-fun globalReferences(global: CgGlobal): References
+fun globalReferences(global: Global): References
   fun named(name: String|None): Set<String>
     ret match(name)
       (present: String) => add(Set<String>(), present)
       () => Set<String>()
 
-  ret References(named(global.globalLazyInitFlag), named(global.globalObjectName), named(global.globalLazyInitFunction))
-      |> (references) => union(_optional(global.globalInit), references)
+  ret References(named(global.lazyInitFlag), named(global.objectName), named(global.lazyInitFunction))
+      |> (references) => union(_optional(global.init), references)
 
-fun objectReferences(object: CgObject): References
-  ret References(Set(), Set(object.objExtends), Set(map(object.objFunctions, (slot) => slot.slotGlobalName)))
+fun objectReferences(object: Object): References
+  ret References(Set(), Set(object.extends), Set(map(object.functions, (slot) => slot.globalName)))
 
-fun functionReferences(function: CgFunction): References
-  ret fold(function.fnOps, noReferences, (acc, op) => union(acc, opReferences(op)))
+fun functionReferences(function: Function): References
+  ret fold(function.operations, noReferences, (acc, op) => union(acc, opReferences(op)))
 
 fun _object(name: String): References
   ret References(Set(), add(Set<String>(), name), Set())
 
-fun _optional(param: RParam|None): References
+fun _optional(param: RValue|None): References
   ret match(param)
-    (present: RParam) => rparamReferences(present)
+    (present: RValue) => rparamReferences(present)
     () => noReferences

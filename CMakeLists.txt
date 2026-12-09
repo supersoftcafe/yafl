@@ -3,7 +3,7 @@ project(yafl_meta LANGUAGES C)
 
 # Top-level driver.  Build and install with:
 #   cmake -B build -DCMAKE_INSTALL_PREFIX=/usr/local
-#   cmake --build build -j
+#   cmake --build build -j$(nproc)
 #   cmake --build build --target yaflc
 #   cmake --install build
 #

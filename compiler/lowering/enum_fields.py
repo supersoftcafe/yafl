@@ -30,9 +30,9 @@ FieldsOf = Callable[[str], "tuple[tuple[str, t.TypeSpec], ...]"]
 def enum_registry(statements: list) -> dict[str, "s.EnumStatement"]:
     """Root name -> root EnumStatement, for every enum in this pass's world."""
     reg: dict[str, s.EnumStatement] = {}
-    for stmt in statements:
-        if isinstance(stmt, s.EnumStatement) and stmt._root_name == stmt.name:
-            reg.setdefault(stmt.name, stmt)
+    for statement in statements:
+        if isinstance(statement, s.EnumStatement) and statement._root_name == statement.name:
+            reg.setdefault(statement.name, statement)
     return reg
 
 

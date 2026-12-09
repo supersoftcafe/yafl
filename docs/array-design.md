@@ -58,7 +58,7 @@ Seq (`Segment<T>|None`, built with `SeqBuilder`) was removed in favour of
 `Array<T>`; with it went the pinned construction primitives its segments
 used (`array_builder_alloc`, `array_builder_store`, `array_builder_seal`)
 and the list-builder runtime calls (`list_builder_link`, `list_builder_slot`,
-`list_builder_seal`). The compiler's op lists (`CgFunction.fnOps`) are
+`list_builder_seal`). The compiler's op lists (`Function.fnOps`) are
 Arrays: built once per pass by `push`, then walked in order or by index.
 
 ## Tests

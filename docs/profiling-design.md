@@ -50,7 +50,7 @@ pprof `inuse_space` profile beside the massif census — see
 
 - **Compiler** (`--profile`, both compilers — port modes `cp`/`c1p`/`c2p`/`c3p`):
   numbers the non-foreign functions 0..N-1 in emission order (ASCII-sorted,
-  deterministic), injects `ProfEnter`/`ProfLeave` ops AFTER the emission
+  deterministic), injects `ProfileEnter`/`ProfileLeave` ops AFTER the emission
   cleanup chain (`Application.__gen_function` / `genFunction`) — so no
   optimisation pass ever sees them and CSE cannot coalesce a duplicated
   leave — emits the `yafl_prof_fns[]` descriptor table (name, file, line)

@@ -15,7 +15,7 @@ inlined body names its locals by inline counter), types structurally, and
 everything else literally.
 
 RUNTIME IDENTITY is only merged where nothing can observe it:
-  * An instance test (`ObjVtableEq`) observes identity only among the
+  * An instance test (`ObjectVtableEquals`) observes identity only among the
     classes that can reach it. Over a union of classes that set is the
     union's class members, which the test carries (`among`): the tested
     class must stay apart from each of them, and is otherwise free to merge
@@ -90,13 +90,13 @@ _ROLES: dict[tuple[type, str], Any] = {
     (o.SwitchJump, "cases"): (None, LABEL),
     (o.Phi, "sources"): (LABEL, None),
     (o.NewObject, "name"): OBJ,
-    (p.ObjVtableEq, "class_name"): OBJ,
+    (p.ObjectVtableEquals, "class_name"): OBJ,
     (p.ObjectField, "object_name"): OBJ,
     (p.ArrayElement, "object_name"): OBJ,
     (p.FieldOffset, "object_name"): OBJ,
     (p.GlobalFunction, "name"): FUN,
-    (p.GlobalVar, "name"): GLB,
-    (p.StaticObjectRef, "name"): GLB,
+    (p.GlobalVariable, "name"): GLB,
+    (p.StaticObjectReference, "name"): GLB,
     (o.Abort, "reason"): LIT,
     (p.RuntimeInvoke, "function"): LIT,
     (p.StructField, "field"): LIT,
@@ -104,13 +104,13 @@ _ROLES: dict[tuple[type, str], Any] = {
     (p.NewStruct, "values"): (LIT, None),
     (p.NewStructTyped, "values"): (LIT, None),
     (p.GlobalFunction, "c_symbol"): LIT,
-    (p.ObjVtableEq, "extern_symbol"): LIT,
+    (p.ObjectVtableEquals, "extern_symbol"): LIT,
     (p.VirtualFunction, "name"): LIT,
     (p.ObjectField, "field"): LIT,
     (p.ArrayElement, "field"): LIT,
     (p.FieldOffset, "field"): LIT,
     (p.ArrayElement, "length_field"): LIT,
-    (p.FunField, "part"): LIT,
+    (p.FunctionField, "part"): LIT,
 }
 
 
@@ -120,7 +120,7 @@ def _role(x: Any, f: str) -> Any:
         return LIT
     return _ROLES.get((type(x), f))
 
-# A StackVar's name is free up to renaming, except for the names whose
+# A StackVariable's name is free up to renaming, except for the names whose
 # spelling carries meaning to a later stage (ssa_validate's scratch slots,
 # the receiver, async lowering's state) — those must agree to merge.
 _FIXED_VARS = frozenset({"this", "$state", "$completed_task", "$continuation"})
@@ -279,7 +279,7 @@ class _Canon:
 
     def ty(self, x: t.Type) -> tuple:
         """A type by its own equality: a repr would also print the fields
-        equality ignores (FuncPointer.sync, a refinement)."""
+        equality ignores (FunctionPointer.sync, a refinement)."""
         ids = self.graph.type_ids
         return ("Y", ids.setdefault(x, len(ids)))
 
@@ -303,10 +303,10 @@ class _Canon:
             self.tokens.append(self.ty(x))
         elif x is None or isinstance(x, (bool, int, float, Enum)):
             self.tokens.append(x)
-        elif isinstance(x, p.StackVar):
+        elif isinstance(x, p.StackVariable):
             self.tokens.append(("V", self.var(x.name), self.ty(x.type)))
-        elif isinstance(x, p.IntEqConst) and isinstance(x.value, p.VtableDiscriminator):
-            self.tokens.append(p.IntEqConst)
+        elif isinstance(x, p.IntegerEqualsConstant) and isinstance(x.value, p.VtableDiscriminator):
+            self.tokens.append(p.IntegerEqualsConstant)
             self.tokens.append(p.VtableDiscriminator)
             self.__dataclass(x.value)
             leaf = self.graph.leaf_by_id.get(x.const_val)
@@ -324,7 +324,7 @@ class _Canon:
 
     def __dataclass(self, x: Any) -> None:
         cls = type(x)
-        if cls is p.ObjVtableEq and x.class_name is not None:
+        if cls is p.ObjectVtableEquals and x.class_name is not None:
             if x.among is None:
                 self.graph.pinned.add((OBJ, x.class_name))
             else:
@@ -466,7 +466,7 @@ class _Renamer:
         if isinstance(x, tuple):
             items = tuple(self.value(i) for i in x)
             return x if all(a is b for a, b in zip(items, x)) else items
-        if not dataclasses.is_dataclass(x) or isinstance(x, (t.Type, p.StackVar)):
+        if not dataclasses.is_dataclass(x) or isinstance(x, (t.Type, p.StackVariable)):
             return x
         cls = type(x)
         changes = {}
@@ -476,7 +476,7 @@ class _Renamer:
             new = self.name(old, role) if role in (OBJ, FUN, GLB) else self.value(old)
             if new is not old:
                 changes[f] = new
-        if isinstance(x, p.IntEqConst) and isinstance(x.value, p.VtableDiscriminator):
+        if isinstance(x, p.IntegerEqualsConstant) and isinstance(x.value, p.VtableDiscriminator):
             leaf_id = self.ids.get(x.const_val, x.const_val)
             if leaf_id != x.const_val:
                 changes["const_val"] = leaf_id

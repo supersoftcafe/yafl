@@ -10,64 +10,64 @@ import codegen.typedecl as t
 
 
 @dataclass(frozen=True)
-class RParam:
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+class RValue:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self]
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self)
 
     def get_type(self) -> t.Type:
         raise ValueError()
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return self
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(self)
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return ""
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset()
 
 
 @dataclass(frozen=True)
-class InitArray(RParam): # Only for static initialisation of array types
+class InitArray(RValue): # Only for static initialisation of array types
     member_type: t.Type
-    values: tuple[RParam, ...]
+    values: tuple[RValue, ...]
 
     def get_type(self) -> t.Type:
         return t.Array(self.member_type, len(self.values))
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] + [p for param in self.values for p in param.flatten()]
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or any(1 for v in self.values if v.test(predicate))
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return dataclasses.replace(self, values = tuple(x.rename_vars(renames) for x in self.values))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, values=tuple(x.replace_params(replacer) for x in self.values)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return "{" + ", ".join(x.to_c(type_cache) for x in self.values) + "}"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset(y for x in self.values for y in x.get_live_vars())
 
 
 @dataclass(frozen=True)
-class NewStruct(RParam): # Create a new blank instance of the defined struct
-    values: tuple[tuple[str, RParam], ...]
+class NewStruct(RValue): # Create a new blank instance of the defined struct
+    values: tuple[tuple[str, RValue], ...]
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] + [p for name, param in self.values for p in param.flatten()]
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or any(1 for _, p in self.values if p.test(predicate))
 
     def get_type(self) -> t.Struct:
@@ -76,19 +76,19 @@ class NewStruct(RParam): # Create a new blank instance of the defined struct
     def rename_vars(self, renames: dict[str, str]) -> NewStruct:
         return dataclasses.replace(self, values = tuple((name, rparam.rename_vars(renames)) for name, rparam in self.values))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, values=tuple((xn, xp.replace_params(replacer)) for xn, xp in self.values)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         xtype = self.get_type()
         type_name = xtype.declare(type_cache)
         if len(self.values) <= 2:
-            fields = ", ".join(f".{t.mangle_name(name)} = {expr.to_c(type_cache)}" for name, expr in self.values)
+            fields = ", ".join(f".{t.mangle_name(name)} = {expression.to_c(type_cache)}" for name, expression in self.values)
             return f"({type_name}){{{fields}}}"
-        fields = "".join(f"\n        .{t.mangle_name(name)} = {expr.to_c(type_cache)}," for name, expr in self.values)
+        fields = "".join(f"\n        .{t.mangle_name(name)} = {expression.to_c(type_cache)}," for name, expression in self.values)
         return f"({type_name}){{{fields}\n    }}"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset(y for xname, x in self.values for y in x.get_live_vars())
 
     def __add__(self, other: NewStruct) -> NewStruct:
@@ -96,15 +96,15 @@ class NewStruct(RParam): # Create a new blank instance of the defined struct
 
 
 @dataclass(frozen=True)
-class RuntimeInvoke(RParam):
+class RuntimeInvoke(RValue):
     function: str
-    parameters: RParam
+    parameters: RValue
     type: t.Type
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] + self.parameters.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.parameters.test(predicate)
 
     def get_type(self) -> t.Type:
@@ -113,7 +113,7 @@ class RuntimeInvoke(RParam):
     def rename_vars(self, renames: dict[str, str]) -> RuntimeInvoke:
         return dataclasses.replace(self, parameters = self.parameters.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, parameters=self.parameters.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -123,24 +123,24 @@ class RuntimeInvoke(RParam):
             raise ValueError("parameters must be a struct type")
 
         if isinstance(p, NewStruct):
-            args = ", ".join(src.to_c(type_cache) for name, src in p.values)
-            return f"{self.function}({args})"
-        args = ", ".join(f"{p.to_c(type_cache)}.{name}" for name, ftype in ptype.fields)
-        return f"{self.function}({args})"
+            arguments = ", ".join(src.to_c(type_cache) for name, src in p.values)
+            return f"{self.function}({arguments})"
+        arguments = ", ".join(f"{p.to_c(type_cache)}.{name}" for name, ftype in ptype.fields)
+        return f"{self.function}({arguments})"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.parameters.get_live_vars()
 
 
 @dataclass(frozen=True)
-class StructField(RParam):
-    struct: RParam
+class StructField(RValue):
+    struct: RValue
     field: str
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] + self.struct.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.struct.test(predicate)
 
     def get_type(self) -> t.Type:
@@ -149,7 +149,7 @@ class StructField(RParam):
             fields = xtype.fields
         elif isinstance(xtype, t.TaskWrapper):
             fields = (("value", xtype.inner), ("task", t.DataPointer()))
-        elif isinstance(xtype, t.FuncPointer):
+        elif isinstance(xtype, t.FunctionPointer):
             fields = (("o", t.DataPointer()), ("f", t.DataPointer()))
         elif isinstance(xtype, t.Str):
             fields = (("head", t.DataPointer()),)   # the only word the compiler names
@@ -163,42 +163,42 @@ class StructField(RParam):
     def rename_vars(self, renames: dict[str, str]) -> StructField:
         return dataclasses.replace(self, struct = self.struct.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, struct=self.struct.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return f"({self.struct.to_c(type_cache)}.{mangle_name(self.field)})"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.struct.get_live_vars()
 
 
 @dataclass(frozen=True)
-class FunField(RParam):
+class FunctionField(RValue):
     """One primitive of a closure value, for union slotting. A closure IS a
     struct (fun_t {f, o} — the enum-encoding principle): "f" is the code
     pointer read as a NON-GC word (the union slot is intptr_t, never
     scanned), "o" the environment as a GC pointer. The slot machinery
-    deconstructs a closure through this; MakeFun is the inverse."""
-    fun: RParam
+    deconstructs a closure through this; MakeFunction is the inverse."""
+    fun: RValue
     part: str   # "f" or "o"
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.fun.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.fun.test(predicate)
 
     def get_type(self) -> t.Type:
         if self.part == "f":
             fun_type = self.fun.get_type()
-            return t.IntPtr(nonnull=isinstance(fun_type, t.FuncPointer) and fun_type.nonnull)
+            return t.IntPointer(nonnull=isinstance(fun_type, t.FunctionPointer) and fun_type.nonnull)
         return t.DataPointer()
 
-    def rename_vars(self, renames: dict[str, str]) -> FunField:
+    def rename_vars(self, renames: dict[str, str]) -> FunctionField:
         return dataclasses.replace(self, fun=self.fun.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, fun=self.fun.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -211,62 +211,62 @@ class FunField(RParam):
         base = self.fun.to_c(type_cache)
         return f"((intptr_t)({base}).f)" if self.part == "f" else f"(({base}).o)"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.fun.get_live_vars()
 
 
 @dataclass(frozen=True)
-class NarrowInt(RParam):
+class NarrowInteger(RValue):
     """A small integer read back out of the larger union slot it was merged
     into (codegen.typedecl.compute_union_slots: truncate on read). Typed as
     the integer itself, so it is a value of that width wherever it goes — a
     call argument included, where no typed local would narrow it."""
-    value: RParam
+    value: RValue
     value_type: t.Int
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.value.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.value.test(predicate)
 
     def get_type(self) -> t.Type:
         return self.value_type
 
-    def rename_vars(self, renames: dict[str, str]) -> NarrowInt:
+    def rename_vars(self, renames: dict[str, str]) -> NarrowInteger:
         return dataclasses.replace(self, value=self.value.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, value=self.value.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return f"(({self.value_type.declare(type_cache)})({self.value.to_c(type_cache)}))"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.value.get_live_vars()
 
 
 @dataclass(frozen=True)
-class MakeFun(RParam):
+class MakeFunction(RValue):
     """Reassemble a closure from its two union-slot primitives (the inverse
-    of FunField): the non-GC code word and the GC environment pointer."""
-    code: RParam
-    env: RParam
+    of FunctionField): the non-GC code word and the GC environment pointer."""
+    code: RValue
+    env: RValue
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.code.flatten() + self.env.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.code.test(predicate) or self.env.test(predicate)
 
     def get_type(self) -> t.Type:
-        return t.FuncPointer()
+        return t.FunctionPointer()
 
-    def rename_vars(self, renames: dict[str, str]) -> MakeFun:
+    def rename_vars(self, renames: dict[str, str]) -> MakeFunction:
         return dataclasses.replace(self, code=self.code.rename_vars(renames),
                                    env=self.env.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(
             self, code=self.code.replace_params(replacer),
             env=self.env.replace_params(replacer)))
@@ -275,12 +275,12 @@ class MakeFun(RParam):
         return (f"((fun_t){{.f=(void*)({self.code.to_c(type_cache)}),"
                 f".o={self.env.to_c(type_cache)}}})")
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.code.get_live_vars() | self.env.get_live_vars()
 
 
 @dataclass(frozen=True)
-class String(RParam):
+class String(RValue):
     value: str
 
     def get_type(self) -> t.Str:
@@ -291,7 +291,7 @@ class String(RParam):
 
 
 @dataclass(frozen=True)
-class Integer(RParam):
+class Integer(RValue):
     value: int
     precision: int
 
@@ -305,7 +305,7 @@ class Integer(RParam):
 
 
 @dataclass(frozen=True)
-class Float(RParam):
+class Float(RValue):
     value: float
     precision: int
 
@@ -317,27 +317,27 @@ class Float(RParam):
 
 
 @dataclass(frozen=True)
-class IntEqConst(RParam):
+class IntegerEqualsConstant(RValue):
     """Emits `(value == const_val)` — used for $tag comparison in match arms."""
-    value: RParam
+    value: RValue
     const_val: int
 
     def get_type(self) -> t.Int:
         return t.Int(32)
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.value.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.value.test(predicate)
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return dataclasses.replace(self, value=self.value.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, value=self.value.replace_params(replacer)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.value.get_live_vars()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -348,47 +348,47 @@ class IntEqConst(RParam):
 
 
 @dataclass(frozen=True)
-class NullPattern(RParam):
+class NullPattern(RValue):
     """Emits `(w0 == 0 && w1 != 0 ...)` — a flat enum's variant test where the
     enum has no $tag and its NULL slots say which variant a value holds
     (codegen.typedecl.compute_enum_slots). `tests` pairs each slot word with
     whether it must be NULL."""
-    tests: tuple[tuple[RParam, bool], ...]
+    tests: tuple[tuple[RValue, bool], ...]
 
     def get_type(self) -> t.Int:
         return t.Int(32)
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + [x for word, _ in self.tests for x in word.flatten()]
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or any(word.test(predicate) for word, _ in self.tests)
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return dataclasses.replace(self, tests=tuple(
             (word.rename_vars(renames), is_null) for word, is_null in self.tests))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, tests=tuple(
             (word.replace_params(replacer), is_null) for word, is_null in self.tests)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset(v for word, _ in self.tests for v in word.get_live_vars())
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
-        # No outer parens, as for IntEqConst: the consumer is a JumpIf. A
+        # No outer parens, as for IntegerEqualsConstant: the consumer is a JumpIf. A
         # String slot is tested by its first word, `head`.
         return " && ".join(f"{_null_test_word(word, type_cache)} {'==' if is_null else '!='} 0"
                            for word, is_null in self.tests)
 
 
-def _null_test_word(word: RParam, type_cache: dict[t.Type, tuple[str, str]]) -> str:
+def _null_test_word(word: RValue, type_cache: dict[t.Type, tuple[str, str]]) -> str:
     c = word.to_c(type_cache)
     return f"({c}).head" if isinstance(word.get_type(), t.Str) else c
 
 
 @dataclass(frozen=True)
-class NullPointer(RParam):
+class NullPointer(RValue):
     """A null data pointer — used when boxing unit/None into a DataPointer union."""
     def get_type(self) -> t.DataPointer:
         return t.DataPointer()
@@ -398,9 +398,9 @@ class NullPointer(RParam):
 
 
 @dataclass(frozen=True)
-class StaticObjectRef(RParam):
+class StaticObjectReference(RValue):
     """The address of a STATIC object instance (`&<global>_data`), usable
-    inside another static's C initialiser. A plain GlobalVar read of the
+    inside another static's C initialiser. A plain GlobalVariable read of the
     object-pointer variable is not a C constant expression; taking the data
     struct's address is. `name` is the referenced Global's (unmangled) name;
     that Global must be a static class instance (object_name set, init
@@ -415,30 +415,30 @@ class StaticObjectRef(RParam):
 
 
 @dataclass(frozen=True)
-class VtableDiscriminator(RParam):
+class VtableDiscriminator(RValue):
     """Reads `value->vtable->discriminator` — the globally unique variant id
     stored once per TYPE in the vtable (see Object.discriminator). Complex
     enum match dispatch compares this against the arm leaves' registry ids;
     the per-instance $tag byte it replaces no longer exists. `value` must be
     a real heap object pointer (complex enum values always are)."""
-    value: RParam
+    value: RValue
 
     def get_type(self) -> t.Int:
         return t.Int(32)
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.value.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.value.test(predicate)
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return dataclasses.replace(self, value=self.value.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, value=self.value.replace_params(replacer)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.value.get_live_vars()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -449,7 +449,7 @@ class VtableDiscriminator(RParam):
 
 
 @dataclass(frozen=True)
-class ObjVtableEq(RParam):
+class ObjectVtableEquals(RValue):
     """Emits `object_is_instance(p, target)` — libyafl's tag-aware "is-a"
     test that handles NULL, tagged integer/string pointers, exact vtable
     identity, and transitive matches against the vtable's implements_array.
@@ -468,31 +468,31 @@ class ObjVtableEq(RParam):
     known. It constrains representation dedup — two classes this test
     separates must never merge — and is no part of the value: it takes no
     part in equality, and emission ignores it."""
-    value: RParam
+    value: RValue
     class_name: str | None = None
     extern_symbol: str | None = None
     among: tuple[str, ...] | None = field(default=None, compare=False)
 
     def __post_init__(self):
         if (self.class_name is None) == (self.extern_symbol is None):
-            raise ValueError("ObjVtableEq: exactly one of class_name / extern_symbol must be set")
+            raise ValueError("ObjectVtableEquals: exactly one of class_name / extern_symbol must be set")
 
     def get_type(self) -> t.Int:
         return t.Int(8)
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.value.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.value.test(predicate)
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return dataclasses.replace(self, value=self.value.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, value=self.value.replace_params(replacer)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.value.get_live_vars()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -504,20 +504,20 @@ class ObjVtableEq(RParam):
 
 
 @dataclass(frozen=True)
-class SyncWrap(RParam):
+class SyncWrap(RValue):
     """Wrap a synchronous return value in a TaskWrapper with task=NULL.
 
     Used on the sync return path of a hot-path function whose return type has
     been promoted to TaskWrapper(inner).  The caller checks .task != NULL to
     detect async; NULL means the result is in .value.
     """
-    value: RParam
+    value: RValue
     wrapper_type: t.TaskWrapper
 
     def get_type(self) -> t.TaskWrapper:
         return self.wrapper_type
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.value.flatten(is_reader)
 
     def test(self, predicate) -> bool:
@@ -526,10 +526,10 @@ class SyncWrap(RParam):
     def rename_vars(self, renames: dict[str, str]) -> SyncWrap:
         return dataclasses.replace(self, value=self.value.rename_vars(renames))
 
-    def replace_params(self, replacer) -> RParam:
+    def replace_params(self, replacer) -> RValue:
         return replacer(dataclasses.replace(self, value=self.value.replace_params(replacer)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.value.get_live_vars()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -539,7 +539,7 @@ class SyncWrap(RParam):
 
 
 @dataclass(frozen=True)
-class FieldOffset(RParam):
+class FieldOffset(RValue):
     """The byte offset of a field within its object: a constant, for a runtime
     call that must find the field in whichever copy of the object it ends up
     holding (object_pin_set, for `__builtin_pin_set__`), so an address taken
@@ -555,7 +555,7 @@ class FieldOffset(RParam):
 
 
 @dataclass(frozen=True)
-class ZeroOf(RParam):
+class ZeroOf(RValue):
     """Zero value of a specific type. Emits (TypeName){0} for struct/compound types.
 
     Use this instead of NewStruct when zero-initialising a field whose type must
@@ -573,7 +573,7 @@ class ZeroOf(RParam):
             return "((object_t*)0)"
         if isinstance(vt, t.Int):
             return "0"
-        if isinstance(vt, t.FuncPointer):
+        if isinstance(vt, t.FunctionPointer):
             return "((fun_t){0})"
         type_name = vt.declare(type_cache)
         # Empty struct: {0} is technically "excess initializers"; use {} instead.
@@ -582,7 +582,7 @@ class ZeroOf(RParam):
 
 
 @dataclass(frozen=True)
-class NewStructTyped(RParam):
+class NewStructTyped(RValue):
     """Compound literal with an explicit type — required when the inferred type of the values
     would differ from the intended container type (e.g. a DataPointer value stored in a Str slot).
 
@@ -590,7 +590,7 @@ class NewStructTyped(RParam):
     pointer slots are null-initialised for GC safety.
     """
     struct_type: t.Struct
-    values: tuple[tuple[str, RParam], ...]
+    values: tuple[tuple[str, RValue], ...]
 
     def __post_init__(self):
         expected = {name for name, _ in self.struct_type.fields}
@@ -601,19 +601,19 @@ class NewStructTyped(RParam):
     def get_type(self) -> t.Type:
         return self.struct_type
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + [p for _, v in self.values for p in v.flatten()]
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or any(v.test(predicate) for _, v in self.values)
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return dataclasses.replace(self, values=tuple((n, v.rename_vars(renames)) for n, v in self.values))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, values=tuple((n, v.replace_params(replacer)) for n, v in self.values)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset(lv for _, v in self.values for lv in v.get_live_vars())
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -625,13 +625,13 @@ class NewStructTyped(RParam):
         return f"({type_name}){{{fields}\n    }}"
 
 
-def _zero_for(field_type: t.Type) -> RParam:
-    """Return a zero-valued RParam for the given primitive slot type."""
+def _zero_for(field_type: t.Type) -> RValue:
+    """Return a zero-valued RValue for the given primitive slot type."""
     if isinstance(field_type, t.DataPointer):
         return NullPointer()
     if isinstance(field_type, t.Int):
         return Integer(0, field_type.precision)
-    if isinstance(field_type, t.IntPtr):
+    if isinstance(field_type, t.IntPointer):
         return Integer(0, 64)
     if isinstance(field_type, t.Float):
         return Float(0.0, field_type.precision)
@@ -640,7 +640,7 @@ def _zero_for(field_type: t.Type) -> RParam:
     raise ValueError(f"No zero value defined for slot type {field_type}")
 
 
-def union_struct(container: t.Struct, named_values: dict[str, RParam]) -> NewStructTyped:
+def union_struct(container: t.Struct, named_values: dict[str, RValue]) -> NewStructTyped:
     """Build an exhaustive NewStructTyped for a union slot struct, zero-filling any unspecified fields."""
     return NewStructTyped(container, tuple(
         (name, named_values[name] if name in named_values else _zero_for(field_type))
@@ -649,32 +649,32 @@ def union_struct(container: t.Struct, named_values: dict[str, RParam]) -> NewStr
 
 
 @dataclass(frozen=True)
-class TagTask(RParam):
+class TagTask(RValue):
     """Returns the correct 'this is actually a task' value for a given return type.
 
     For pointer types:    (RetType)((uintptr_t)task | PTR_TAG_TASK)
     For TaskWrapper:      (WrapperType){ .value = <zero>, .task = task }
     For struct-with-ptr:  (StructType){ .first_ptr = tagged_task, other=0... }
     """
-    task: RParam
+    task: RValue
     target_type: t.Type
 
     def get_type(self) -> t.Type:
         return self.target_type
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.task.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.task.test(predicate)
 
     def rename_vars(self, renames: dict[str, str]) -> TagTask:
         return dataclasses.replace(self, task=self.task.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, task=self.task.replace_params(replacer)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.task.get_live_vars()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -682,7 +682,7 @@ class TagTask(RParam):
         typ = self.target_type
         if isinstance(typ, t.DataPointer):
             return f"((object_t*)((uintptr_t){task_c} | PTR_TAG_TASK))"
-        if isinstance(typ, t.FuncPointer):
+        if isinstance(typ, t.FunctionPointer):
             return f"((fun_t){{.f=NULL,.o=(void*)((uintptr_t){task_c} | PTR_TAG_TASK)}})"
         if isinstance(typ, t.Str):
             return f"str_word((object_t*)((uintptr_t){task_c} | PTR_TAG_TASK))"
@@ -709,9 +709,9 @@ class TagTask(RParam):
 
 
 @dataclass(frozen=True)
-class GlobalFunction(RParam):
+class GlobalFunction(RValue):
     name: str
-    object: RParam|None = None
+    object: RValue|None = None
     external: bool = False
     c_symbol: str | None = None
     impure: bool = False
@@ -721,49 +721,49 @@ class GlobalFunction(RParam):
         if not isinstance(self.name, str):
             raise ValueError()
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] + (self.object.flatten() if self.object else [])
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or (self.object and self.object.test(predicate))
 
-    def get_type(self) -> t.FuncPointer:
-        return t.FuncPointer(sync=self.sync)
+    def get_type(self) -> t.FunctionPointer:
+        return t.FunctionPointer(sync=self.sync)
 
     def rename_vars(self, renames: dict[str, str]) -> GlobalFunction:
         return dataclasses.replace(self, object = self.object and self.object.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, object=self.object and self.object.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         f_ref = self.c_symbol if self.c_symbol else mangle_name(self.name)
         return f"((fun_t){{.f={f_ref},.o={self.object.to_c(type_cache) if self.object else 'NULL'}}})"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.object.get_live_vars() if self.object else set()
 
 
 @dataclass(frozen=True)
-class VirtualFunction(RParam):
+class VirtualFunction(RValue):
     name: str
-    object: RParam
+    object: RValue
     fast_lookup: bool = False
     sync: bool = False  # every implementation provably never suspends (lowering/sync_inference.py)
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] + self.object.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.object.test(predicate)
 
-    def get_type(self) -> t.FuncPointer:
-        return t.FuncPointer(sync=self.sync)
+    def get_type(self) -> t.FunctionPointer:
+        return t.FunctionPointer(sync=self.sync)
 
     def rename_vars(self, renames: dict[str, str]) -> VirtualFunction:
         return dataclasses.replace(self, object = self.object.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, object=self.object.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -775,18 +775,18 @@ class VirtualFunction(RParam):
         # For this to work we must pre-calculate all vtables, and have all of them available here to examine.
         return f"(vtable_lookup({self.object.to_c(type_cache)}, __FUNCTION_ID__{mangle_name(self.name)}))"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.object.get_live_vars()
 
 
 @dataclass(frozen=True)
-class PointerTo(RParam):
-    value: LParam
+class PointerTo(RValue):
+    value: LValue
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] + self.value.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.value.test(predicate)
 
     def get_type(self) -> t.DataPointer:
@@ -795,55 +795,55 @@ class PointerTo(RParam):
     def rename_vars(self, renames: dict[str, str]) -> PointerTo:
         return dataclasses.replace(self, value = self.value.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self, value=self.value.replace_params(replacer)))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return f"(object_t*)&{self.value.to_c(type_cache)}"
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.value.get_live_vars()
 
 
 @dataclass(frozen=True)
-class LParam(RParam):
+class LValue(RValue):
     type: t.Type
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return [self] if is_reader else []
 
     def get_type(self) -> t.Type:
         return self.type
 
-    def rename_vars(self, renames: dict[str, str]) -> LParam:
+    def rename_vars(self, renames: dict[str, str]) -> LValue:
         return self
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> LParam:
-        return langtools.checked_cast(LParam, replacer(self))
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> LValue:
+        return langtools.checked_cast(LValue, replacer(self))
 
     def to_c_store(self, type_cache: dict[t.Type, tuple[str, str]], value: str) ->str:
         return f"    {self.to_c(type_cache)} = {value};\n"
 
 
 @dataclass(frozen=True)
-class StackVar(LParam):
+class StackVariable(LValue):
     name: str
 
-    def rename_vars(self, renames: dict[str, str]) -> StackVar:
+    def rename_vars(self, renames: dict[str, str]) -> StackVariable:
         return dataclasses.replace(self, name = renames.get(self.name, self.name))
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
         return mangle_name(self.name)
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return frozenset({self})
 
 
 @dataclass(frozen=True)
-class GlobalVar(LParam):
+class GlobalVariable(LValue):
     name: str   # Object globals resolve to a pointer
 
-    def rename_vars(self, renames: dict[str, str]) -> GlobalVar:
+    def rename_vars(self, renames: dict[str, str]) -> GlobalVariable:
         return self
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
@@ -851,11 +851,11 @@ class GlobalVar(LParam):
 
 
 @dataclass(frozen=True)
-class ObjectField(LParam):
-    pointer: RParam
+class ObjectField(LValue):
+    pointer: RValue
     object_name: str         # Which object type
     field: str               # Which named field
-    index: RParam|None       # If 'field' is an array, this is required
+    index: RValue|None       # If 'field' is an array, this is required
     # True for a FRESH-OBJECT initialisation store: emitted straight-line after
     # the object's NewObject, before anything can publish it. Skips the write
     # barrier — sound because the field's prior value is NULL by construction
@@ -872,10 +872,10 @@ class ObjectField(LParam):
     # remains (GC_FILL_STORE_IN). Provenance: compare-excluded.
     fill: bool = dataclasses.field(default=False, compare=False)
 
-    def flatten(self, is_reader:bool=True) -> list[RParam]:
+    def flatten(self, is_reader:bool=True) -> list[RValue]:
         return ([self] if is_reader else []) + self.pointer.flatten() + (self.index.flatten() if self.index else [])
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.pointer.test(predicate) or (self.index and self.index.test(predicate))
 
     def rename_vars(self, renames: dict[str, str]) -> ObjectField:
@@ -891,8 +891,8 @@ class ObjectField(LParam):
             return f"{base}.a[{self.index.to_c(type_cache)}]"
         return base
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> LParam:
-        return langtools.checked_cast(LParam, replacer(dataclasses.replace(self, pointer=self.pointer.replace_params(replacer), index=self.index and self.index.replace_params(replacer))))
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> LValue:
+        return langtools.checked_cast(LValue, replacer(dataclasses.replace(self, pointer=self.pointer.replace_params(replacer), index=self.index and self.index.replace_params(replacer))))
 
     def to_c_store(self, type_cache: dict[t.Type, tuple[str, str]], value: str) ->str:
         pointer = self.pointer.to_c(type_cache)
@@ -909,12 +909,12 @@ class ObjectField(LParam):
 
 
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.pointer.get_live_vars() | (self.index.get_live_vars() if self.index else frozenset())
 
 
 @dataclass(frozen=True)
-class ArrayElement(RParam):
+class ArrayElement(RValue):
     """Bounds-checked read of one element from an array class's trailing storage.
 
     The storage is the 0-length `cg_t.Array` field (laid out as
@@ -931,33 +931,33 @@ class ArrayElement(RParam):
     index is in range) emits the raw indexed read: the abort branch inside a
     loop is what stops clang's vectoriser."""
     element_type: t.Type
-    pointer: RParam
+    pointer: RValue
     object_name: str
     field: str
     length_field: str
-    index: RParam
+    index: RValue
     checked: bool = True
 
-    def flatten(self, is_reader: bool = True) -> list[RParam]:
+    def flatten(self, is_reader: bool = True) -> list[RValue]:
         return [self] + self.pointer.flatten() + self.index.flatten()
 
-    def test(self, predicate: Callable[[RParam], bool]) -> bool:
+    def test(self, predicate: Callable[[RValue], bool]) -> bool:
         return predicate(self) or self.pointer.test(predicate) or self.index.test(predicate)
 
     def get_type(self) -> t.Type:
         return self.element_type
 
-    def rename_vars(self, renames: dict[str, str]) -> RParam:
+    def rename_vars(self, renames: dict[str, str]) -> RValue:
         return dataclasses.replace(self,
             pointer=self.pointer.rename_vars(renames),
             index=self.index.rename_vars(renames))
 
-    def replace_params(self, replacer: Callable[[RParam], RParam]) -> RParam:
+    def replace_params(self, replacer: Callable[[RValue], RValue]) -> RValue:
         return replacer(dataclasses.replace(self,
             pointer=self.pointer.replace_params(replacer),
             index=self.index.replace_params(replacer)))
 
-    def get_live_vars(self) -> frozenset[StackVar]:
+    def get_live_vars(self) -> frozenset[StackVariable]:
         return self.pointer.get_live_vars() | self.index.get_live_vars()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:

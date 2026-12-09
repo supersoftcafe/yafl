@@ -36,15 +36,15 @@ def _stmts_fall_through(statements: list[s.Statement]) -> bool:
     return not any(_stmt_diverges(stmt) for stmt in statements)
 
 
-def _stmt_diverges(stmt: s.Statement) -> bool:
-    if isinstance(stmt, s.ReturnStatement):
+def _stmt_diverges(statement: s.Statement) -> bool:
+    if isinstance(statement, s.ReturnStatement):
         return True
-    if isinstance(stmt, s.IfStatement):
+    if isinstance(statement, s.IfStatement):
         # Diverges only with a present else where neither branch falls through;
         # else-if chains are already folded into nested IfStatements by now.
-        return (bool(stmt.false_block)
-                and not _stmts_fall_through(stmt.true_block)
-                and not _stmts_fall_through(stmt.false_block))
+        return (bool(statement.false_block)
+                and not _stmts_fall_through(statement.true_block)
+                and not _stmts_fall_through(statement.false_block))
     return False
 
 
@@ -139,11 +139,11 @@ class BlockExpression(Expression):
         if not declared:
             return []
         referenced: set[str] = set()
-        for stmt in self.statements:
-            referenced |= u.referenced_names(stmt)
+        for statement in self.statements:
+            referenced |= u.referenced_names(statement)
         referenced |= u.referenced_names(self.value)
-        return [Error.warning(lr, f"'{g.bare_name(name)}' is never used", "unused-variable")
-                for name, lr in declared if name not in referenced]
+        return [Error.warning(line_ref, f"'{g.bare_name(name)}' is never used", "unused-variable")
+                for name, line_ref in declared if name not in referenced]
 
     def generate(self, resolver: g.Resolver) -> g.OperationBundle:
         return self.generate_to(resolver, None)
@@ -204,7 +204,7 @@ class BlockExpression(Expression):
         # statements' dead tail so the end label has no spurious predecessor —
         # the same bottom-handling the ternary does, so we never feed a Phi a
         # source for an unreachable edge (which a later pass would prune away).
-        ft_value: cg_p.RParam | None = None
+        ft_value: cg_p.RValue | None = None
         reaches_end = False
         if _stmts_fall_through(self.statements):
             vbun = self.value.generate_to(nested, slot_type).with_prefix("value")
@@ -226,7 +226,7 @@ class BlockExpression(Expression):
             return g.OperationBundle(tuple(stack_vars), tuple(ops),
                                      result_var=None, recur_sources=recur)
 
-        result_var = cg_p.StackVar(slot_type.generate(resolver), f"blockresult${tag}")
+        result_var = cg_p.StackVariable(slot_type.generate(resolver), f"blockresult${tag}")
         if reaches_end:
             fv = ft_value if ft_value is not None else cg_p.ZeroOf(result_var.get_type())
             ops.append(cg_o.Label(ft_exit))
