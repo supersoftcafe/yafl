@@ -304,8 +304,8 @@ fun _inlineFunctionCall(call: CallExpression, target: FunctionStatement, line: L
             NamedExpression(line, stmtName(parameter) + fresh.suffix, List(), None)))
     let prologue = zipFold(parameters, arguments, List<Statement>(),
         (acc, parameter, argument) => append(acc,
-            LetStatement(line, stmtName(parameter) + fresh.suffix, List(), List(), _declaredType(parameter),
-                argument.value, "", List(), inventedAt(line), false, List<Statement>())))
+            LetStatement(line, stmtName(parameter) + fresh.suffix, List<Statement>(), List(), List(), List(),
+                argument.value, _declaredType(parameter), false, "", inventedAt(line))))
     let statements = _substituteNames(_renameMatchPatterns(renamed.statements, fresh.suffix), parameterNames)
     ret _Expansion(fresh.counter, concat(prologue, statements),
         _substituteNames(_renameMatchPatterns(value, fresh.suffix), parameterNames))
@@ -402,8 +402,8 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
   fun parameterLet(acc: List<Statement>|None, parameter: Statement, argument: Expression): List<Statement>|None
     ret match(acc, bindType(parameter, argument))
       (lets: List<Statement>, bound: TypeSpec) => append(lets,
-          LetStatement(argument.lineRef, stmtName(parameter) + fresh.suffix, List(), List(), bound, argument, "",
-              List(), inventedAt(argument.lineRef), false, None))
+          LetStatement(argument.lineRef, stmtName(parameter) + fresh.suffix, None, List(), List(), List(), argument,
+              bound, false, "", inventedAt(argument.lineRef)))
       () => None
 
   fun converted(statements: List<Statement>, value: Expression, line: LineRef): Expression
@@ -686,10 +686,10 @@ fun classDeclaresNestedFns(declaration: ClassStatement): Bool
 fun _toLetLambda(function: FunctionStatement): Statement
   let callable = funType(function)
   ret match(function.body)
-    (body: Expression) => LetStatement(function.lineRef, function.name,
-        filter(function.attributes, (attribute) => attribute.name == "tail"), List(), callable,
-        LambdaExpression(function.lineRef, function.parameters, body, callable), "", List(),
-        inventedAt(function.lineRef), false, function.imports)
+    (body: Expression) => LetStatement(function.lineRef, function.name, function.imports,
+        filter(function.attributes, (attribute) => attribute.name == "tail"), List(), List(),
+        LambdaExpression(function.lineRef, function.parameters, body, callable), callable, false, "",
+        inventedAt(function.lineRef))
     () => function
 
 # The `$generic$…` tail of a specialisation's name, or "".
@@ -793,33 +793,31 @@ fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<Str
   fun field(acc: List<Statement>, name: String): List<Statement>
     ret match(get(outerVarTypes, name))
       (captured: TypeSpec) => append(acc,
-          LetStatement(line, capturedFieldName(name, line), List(), List(), captured, None, "", List(),
-              inventedAt(line), false, List<Statement>()))
+          LetStatement(line, capturedFieldName(name, line), List<Statement>(), List(), List(), List(), None, captured,
+              false, "", inventedAt(line)))
       () => acc
 
   let className = $"$mutual::class@{hash}{specSuffix}"
-  let parameter = DestructureStatement(line, "_", List(),
-      TupleSpec(line, fold(captures, List<TupleEntrySpec>(), entry)), fold(captures, List<Statement>(), field), None,
-      false)
-  let declaration = ClassStatement(line, className, listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(),
-      parameter, List(), List(), map(members, method), false, inventedAt(line), List<TypeSpec>(), List<Slot>(),
-      List<Statement>())
+  let parameter = DestructureStatement(line, "_", None, List(), List(), List(), None,
+      TupleSpec(line, fold(captures, List<TupleEntrySpec>(), entry)), false, fold(captures, List<Statement>(), field))
+  let declaration = ClassStatement(line, className, List<Statement>(),
+      listOf(Attribute("final", IntegerExpression(line, 1, 32))), List(), List(), parameter, List(),
+      map(members, method), false, inventedAt(line), List<TypeSpec>(), List<Slot>())
   # One shared instance, then one let per method: the closure object's
   # identity is stable across cross-method calls, and it is one allocation.
   let sharedName = $"$mutual::shared@{hash}{specSuffix}"
   let classType = ClassSpec(line, className, List())
   let arguments = map(captures,
       (name) => madeEntry(capturedFieldName(name, line), false, NamedExpression(line, name, List(), None)))
-  let shared = LetStatement(line, sharedName, List(), List(), classType,
-      NewExpression(line, classType, TupleExpression(line, arguments)), "", List(), inventedAt(line), false,
-      List<Statement>())
+  let shared = LetStatement(line, sharedName, List<Statement>(), List(), List(), List(),
+      NewExpression(line, classType, TupleExpression(line, arguments)), classType, false, "", inventedAt(line))
 
   fun exposed(acc: List<Statement>, member: FunctionStatement): List<Statement>
     let read = DotExpression(line, NamedExpression(line, sharedName, List(), None),
         get(methodRenames, member.name) ?? member.name)
     ret append(acc,
-        LetStatement(line, member.name, List(), List(), funType(member), read, "", List(), inventedAt(line), false,
-            List<Statement>()))
+        LetStatement(line, member.name, List<Statement>(), List(), List(), List(), read, funType(member), false, "",
+            inventedAt(line)))
 
   ret (declaration = declaration, lets = fold(members, append(List<Statement>(), shared), exposed))
 

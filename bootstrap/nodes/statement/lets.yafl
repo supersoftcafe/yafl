@@ -1,5 +1,6 @@
-# bootstrap/nodes/statement/lets.yafl — LetStatement, DestructureStatement: every question the
-# compiler asks of this node kind, in one place (Python's pyast/statement/lets.py).
+# bootstrap/nodes/statement/lets.yafl — BindingStatement and its two kinds, LetStatement and
+# DestructureStatement: every question the compiler asks of them, in one place (Python's
+# pyast/statement/lets.py).
 namespace Bootstrap::Nodes::Statement::Lets
 
 import System
@@ -130,7 +131,9 @@ fun _valueErrors(init: Expression|None, written: TypeSpec|None, resolver: Resolv
     (value: Expression) => checkExpr(value, resolver, written)
     () => noErrs()
 
-fun checkLet(binding: LetStatement, resolver: Resolver): Set<Diagnostic>
+# The rules every binding shares, a let and a destructure alike (Python's
+# BindingStatement.check).
+fun checkBinding(binding: BindingStatement, resolver: Resolver): Set<Diagnostic>
   let mismatch = _mismatchErrors(binding.defaultValue, binding.declaredType, binding.lineRef, resolver)
   if !isEmpty(mismatch)
     ret mismatch
@@ -138,18 +141,6 @@ fun checkLet(binding: LetStatement, resolver: Resolver): Set<Diagnostic>
       |> (errors) => union(errors, checkSpecOpt(binding.declaredType, resolver))
       |> (errors) => union(errors, _bindingAttributeErrors(binding.attributes, binding.lineRef, binding.defaultValue))
       |> (errors) => checkSpecs(binding.traitParameters, resolver, errors)
-
-# A destructure inherits the let rules (Python: DestructureStatement extends
-# LetStatement and does not override check).
-fun checkDestructure(destructure: DestructureStatement, resolver: Resolver): Set<Diagnostic>
-  let mismatch = _mismatchErrors(destructure.defaultValue, destructure.declaredType, destructure.lineRef, resolver)
-  if !isEmpty(mismatch)
-    ret mismatch
-
-  ret _valueErrors(destructure.defaultValue, destructure.declaredType, resolver)
-      |> (errors) => union(errors, checkSpecOpt(destructure.declaredType, resolver))
-      |> (errors) => union(errors,
-          _bindingAttributeErrors(destructure.attributes, destructure.lineRef, destructure.defaultValue))
 
 # The attribute rules every binding shares: a let, and a destructure.
 fun _bindingAttributeErrors(attrs: List<Attribute>, lineRef: LineRef, init: Expression|None): Set<Diagnostic>
@@ -197,14 +188,10 @@ fun parameterAttrErrs(parameters: Statement): Set<Diagnostic>
 
 # ── generate ────────────────────────────────────────────────────────────────
 
-# A [lazy] or [future] let: its initialiser runs on first use (a [future]'s is
-# also posted to the worker pool at bind time).
-fun isDeferredInit(variable: LetStatement): Bool
-  ret hasAttr(variable.attributes, "lazy") || hasAttr(variable.attributes, "future")
-
-# isDeferredInit for a destructure (Python's DestructureStatement inherits it).
-fun destructureIsDeferredInit(destructure: DestructureStatement): Bool
-  ret hasAttr(destructure.attributes, "lazy") || hasAttr(destructure.attributes, "future")
+# A [lazy] or [future] binding: its initialiser runs on first use (a [future]'s
+# is also posted to the worker pool at bind time).
+fun isDeferredInit(binding: BindingStatement): Bool
+  ret hasAttr(binding.attributes, "lazy") || hasAttr(binding.attributes, "future")
 
 # `[lazy]` lets are handled out-of-band by generateStatements' two-phase emission; any
 # other call site is a bug (Python raises RuntimeError).
@@ -247,7 +234,7 @@ fun genDestructure(destructure: DestructureStatement, resolver: Resolver): Opera
 
 class [final] LetCodegenOut(lcGlobals: List<Global>, lcFunctions: List<Function>)
 
-fun letGlobalCodegen(l: LetStatement, resolver: Resolver): LetCodegenOut
+fun letGlobalCodegen(l: BindingStatement, resolver: Resolver): LetCodegenOut
   # A static Lazy$<irmangle> stub whose closure points at the lifted
   # captureless init function (the lambdas pass guarantees the right-hand side
   # is a single fun_t value by now).
@@ -282,7 +269,7 @@ let _notStatic: StaticInitialiser = StaticInitialiser(None, List())
 
 # The globals that make `l` a C static, or None when it cannot be one: both the
 # predicate and the emitter. `chasing` is the cycle guard.
-fun staticGlobalPlan(l: LetStatement, resolver: Resolver, chasing: List<String>): None|List<Global>
+fun staticGlobalPlan(l: BindingStatement, resolver: Resolver, chasing: List<String>): None|List<Global>
   # A declared type still holding an unresolved NAME cannot be emitted.
   fun hasNamed(spec: TypeSpec|None): Bool
     ret match(spec)

@@ -64,20 +64,14 @@ fun scopeResolver(statement: Statement, resolver: Resolver): Resolver
   # generic type params plus the trait/operator scope. A block-scoped let gets
   # NEITHER: it never passes through here, and its compile adds none.
   ret match(statement)
-    (binding: LetStatement) => traitScope(binding.traitParameters,
+    (binding: BindingStatement) => traitScope(binding.traitParameters,
         genScope(binding.typeParameters, binding.traitParameters, scoped))
     () => scoped
 
 fun stmtImports(statement: Statement): List<Statement>
-  let group = match(statement)
-    (function: FunctionStatement) => function.imports
-    (binding: LetStatement) => binding.imports
-    (cls: ClassStatement) => cls.imports
-    (enumeration: EnumStatement) => enumeration.imports
-    (alias: TypeAliasStatement) => alias.imports
-    (declared: TraitInstanceStatement) => declared.imports
-    () => None
-  ret group ?? List<Statement>()
+  ret match(statement)
+    (named: NamedStatement) => named.imports ?? List<Statement>()
+    () => List<Statement>()
 
 # The import paths in `statements`, after `paths`, each once.
 fun importPaths(statements: List<Statement>, paths: List<String>): List<String>
@@ -108,8 +102,8 @@ fun typealiasScope(alias: TypeAliasStatement, resolver: Resolver): Resolver
 fun genScope(typeParameters: List<GenericParameter>, wheres: List<TypeSpec>, resolver: Resolver): Resolver
   fun found(gen: GenericParameter): Found
     let placeholder = GenericPlaceholderSpec(gen.lineRef, gen.name, isLinearGen(gen))
-    ret Found(gen.name, TypeAliasStatement(gen.lineRef, gen.name, List(), List(), placeholder, List(), gen.nameAt),
-        ScLocal())
+    ret Found(gen.name,
+        TypeAliasStatement(gen.lineRef, gen.name, None, List(), List(), List(), placeholder, gen.nameAt), ScLocal())
 
   ret isEmpty(typeParameters) && isEmpty(wheres) ? resolver
       : RTypes(resolver, map<GenericParameter, Found>(typeParameters, found), wheres)

@@ -26,17 +26,17 @@ fun lowerTraitInstances(statements: List<Statement>): (statements: List<Statemen
     let owner = namespacePart(declared.name)
     let prefix = owner == "" ? "" : $"{owner}::"
     let witnessName = $"_Instance${tag}"
-    let witness = ClassStatement(line, $"{prefix}{witnessName}@{tag}", List(), declared.typeParameters,
-        funParamsStmt(List(), line), listOf(declared.pattern), declared.traitParameters, declared.statements, false,
-        inventedAt(line), None, None, declared.imports)
+    let witness = ClassStatement(line, $"{prefix}{witnessName}@{tag}", declared.imports, List(),
+        declared.typeParameters, declared.traitParameters, funParamsStmt(List(), line), listOf(declared.pattern),
+        declared.statements, false, inventedAt(line), None, None)
     let ownArgs = fold(declared.typeParameters, List<TypeSpec>(),
         (acc, parameter) => append(acc, NamedSpec(line, bareOfUnique(parameter.name), List())))
     let value = CallExpression(line, NamedExpression(line, witnessName, ownArgs), TupleExpression(line, List()), None)
     let attributes = declared.ambient ? listOf(Attribute("trait", None), Attribute("ambient", None))
         : listOf(Attribute("trait", None))
-    let record = LetStatement(line, $"{prefix}_instance${tag}@{tag}", attributes, declared.typeParameters,
-        NamedSpec(line, witnessName, ownArgs), value, "", declared.traitParameters, inventedAt(line), false,
-        declared.imports)
+    let record = LetStatement(line, $"{prefix}_instance${tag}@{tag}", declared.imports, attributes,
+        declared.typeParameters, declared.traitParameters, value, NamedSpec(line, witnessName, ownArgs), false, "",
+        inventedAt(line))
     ret listOf<Statement>(witness, createConstructor(witness), record)
 
   fun step(acc: (statements: List<Statement>, changed: Bool),

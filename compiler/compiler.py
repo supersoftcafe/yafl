@@ -202,7 +202,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
             case s.FunctionStatement() as f:
                 resolver2 = g.AddScopeResolution(resolver, f.imports)
                 a.functions[f.name] = f.global_codegen(resolver2)
-            case s.LetStatement() as l:
+            case s.BindingStatement() as l:
                 resolver2 = g.AddScopeResolution(resolver, l.imports)
                 global_vars, init_funcs = l.global_codegen(resolver2)
                 # if not global_var.init:
@@ -431,7 +431,7 @@ def __stmt_scope_resolver(statement: s.Statement, glb: g.Resolver) -> g.Resolver
         # this itself (for a top-level function; an inner one adds none — see
         # FunctionStatement.compile); a top-level LetStatement has no such hook,
         # so add it here.
-        if isinstance(statement, s.LetStatement):
+        if isinstance(statement, s.BindingStatement):
             return statement._initialiser_resolver(scoped)
         return scoped
     return glb
@@ -505,7 +505,7 @@ def __collect_diagnostics(statements: list[s.Statement],
         Error(stmt.line_ref, "[future] is not supported on a global let — "
                              "it initialises at startup; use [lazy]")
         for stmt in statements
-        if isinstance(stmt, s.LetStatement) and stmt.is_future_init()]
+        if isinstance(stmt, s.BindingStatement) and stmt.is_future_init()]
     if future_global_errors:
         return future_global_errors, []
 

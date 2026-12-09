@@ -150,7 +150,8 @@ let _pipeTempPrefix = "$pipe@"
 fun lowerPipe(subject: Expression, stage: Expression): Expression
   let lineRef = stage.lineRef
   let temporary = _pipeTempPrefix + hash6(lineRef.filename, lineRef.line, lineRef.offset)
-  let binding = LetStatement(lineRef, temporary, List(), List(), None, subject, "", List(), inventedAt(lineRef))
+  let binding = LetStatement(lineRef, temporary, None, List(), List(), List(), subject, None, false, "",
+      inventedAt(lineRef))
   if placeholderCount(stage) == 1
     ret BlockExpression(lineRef, listOf(binding), _filled(stage, temporary), "")
   ret match(stage)
@@ -253,11 +254,12 @@ fun createConstructor(statement: Statement): Statement
         map<GenericParameter, TypeSpec>(cls.typeParameters,
             (generic) => GenericPlaceholderSpec(generic.lineRef, generic.name, false)))
     let fields = _paramsOf(cls.parameters)
-    let parameters = DestructureStatement(lineRef, "_", List(), None, map(fields, parameter), None)
+    let parameters = DestructureStatement(lineRef, "_", None, List(), List(), List(), None, None, false,
+        map(fields, parameter))
     let body = BlockExpression(lineRef, List(),
         NewExpression(lineRef, classType, TupleExpression(lineRef, map(fields, entry))), "")
-    ret FunctionStatement(lineRef, cls.name, List(), cls.typeParameters, parameters, body, classType,
-        cls.traitParameters, cls.nameAt, false, false, cls.imports)
+    ret FunctionStatement(lineRef, cls.name, cls.imports, List(), cls.typeParameters, cls.traitParameters, parameters,
+        body, classType, cls.nameAt, false, false)
 
   ret match(statement)
     (cls: ClassStatement) => constructor(cls)
@@ -270,14 +272,15 @@ fun createArrayAccessor(cls: ClassStatement): ClassStatement
   fun accessor(field: LetStatement, element: TypeSpec): Statement
     let lineRef = field.lineRef
     let index = hashName("index", lineRef)
-    let parameter = LetStatement(lineRef, index, List(), List(), BuiltinSpec(lineRef, "int32"), None, "", List(),
-        inventedAt(lineRef))
+    let parameter = LetStatement(lineRef, index, None, List(), List(), List(), None, BuiltinSpec(lineRef, "int32"),
+        false, "", inventedAt(lineRef))
     let body = BlockExpression(lineRef, List(),
         ArrayReadExpression(lineRef, NamedExpression(lineRef, "this", List()), NamedExpression(lineRef, index, List())),
         "")
     ret FunctionStatement(lineRef, $"{bareName(field.name)}@{hash6(lineRef.filename, lineRef.line, lineRef.offset)}r",
-        List(), List(), DestructureStatement(lineRef, "_", List(), None, listOf(parameter), None), body, element,
-        List(), field.nameAt)
+        None, List(), List(), List(),
+        DestructureStatement(lineRef, "_", None, List(), List(), List(), None, None, false, listOf(parameter)), body,
+        element, field.nameAt)
 
   # The accessor for the first array-typed field, if there is one.
   fun accessorOf(field: Statement): Statement|None
@@ -336,9 +339,9 @@ fun createEnumLeafConstructors(root: EnumStatement, imports: List<Statement>): L
     let fields = map(parameters,
         (param) => FieldArgument(letName(param), NamedExpression(lineRef, letName(param), List())))
     let body = BlockExpression(lineRef, List(), NewEnumExpression(lineRef, root.name, leaf.name, fields, generics), "")
-    ret FunctionStatement(lineRef, leaf.name, List(), root.typeParameters,
-        DestructureStatement(lineRef, "_", List(), None, parameters, None), body,
-        NamedSpec(lineRef, leaf.name, generics), List(), leaf.nameAt, false, false, imports)
+    ret FunctionStatement(lineRef, leaf.name, imports, List(), root.typeParameters, List(),
+        DestructureStatement(lineRef, "_", None, List(), List(), List(), None, None, false, parameters), body,
+        NamedSpec(lineRef, leaf.name, generics), leaf.nameAt, false, false)
 
   ret _leaves(root, root, List(), List(), leafConstructor)
 
@@ -384,12 +387,7 @@ fun fixupProgram(statements: List<Statement>): List<Statement>
 
   fun withImports(statement: Statement, group: List<Statement>): Statement
     ret match(statement)
-      (function: FunctionStatement) => with function(imports = group)
-      (binding: LetStatement) => with binding(imports = group)
-      (cls: ClassStatement) => with cls(imports = group)
-      (alias: TypeAliasStatement) => with alias(imports = group)
-      (traitInstance: TraitInstanceStatement) => with traitInstance(imports = group)
-      (enumeration: EnumStatement) => with enumeration(imports = group)
+      (named: NamedStatement) => with named(imports = group)
       () => statement
 
   fun step(fixup: _Fixup, statement: Statement): _Fixup

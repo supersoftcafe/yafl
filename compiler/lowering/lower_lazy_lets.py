@@ -77,7 +77,7 @@ def _promote_non_trivial_globals(statements: list[s.Statement]) -> list[s.Statem
     resolver = g.ResolverRoot(statements)
     out: list[s.Statement] = []
     for statement in statements:
-        if (isinstance(statement, s.LetStatement)
+        if (isinstance(statement, s.BindingStatement)
                 and not statement.is_deferred_init()
                 and statement.default_value is not None
                 and statement.declared_type is not None

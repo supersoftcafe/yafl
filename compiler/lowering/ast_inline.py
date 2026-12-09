@@ -178,14 +178,13 @@ def _rename_let_vars(statements: list[s.Statement], suffix: str) -> tuple[list[s
     identifiers. Returns (new_stmts, rename_map)."""
     rename: dict[str, str] = {}
     for statement in statements:
-        if isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement):
+        if isinstance(statement, s.LetStatement):
             rename[statement.name] = statement.name + suffix
 
     def replace(_resolver, thing):
         if isinstance(thing, e.NamedExpression) and thing.name in rename:
             return dataclasses.replace(thing, name=rename[thing.name])
-        if isinstance(thing, s.LetStatement) and not isinstance(thing, s.DestructureStatement) \
-                and thing.name in rename:
+        if isinstance(thing, s.LetStatement) and thing.name in rename:
             return dataclasses.replace(thing, name=rename[thing.name])
         return rw.UNCHANGED
 
@@ -365,7 +364,7 @@ def _try_inline_call_at_stmt(
     if isinstance(statement, s.ReturnStatement):
         call = statement.value
         def wrap(expr): return dataclasses.replace(statement, value=expr)
-    elif isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement):
+    elif isinstance(statement, s.LetStatement):
         if statement.default_value is None:
             return None
         # A deferred-init let's RHS becomes the body of a deferred
@@ -440,7 +439,7 @@ def _inline_let_bound(body: e.Expression,
     # recursively (so lets nested inside blocks, loops and match arms are caught).
     bound: set[str] = {p.name for p in params}
     def collect(_r, thing):
-        if isinstance(thing, s.LetStatement) and not isinstance(thing, s.DestructureStatement):
+        if isinstance(thing, s.LetStatement):
             bound.add(thing.name)
         return rw.UNCHANGED
     body.search_and_replace(root, collect)
@@ -449,8 +448,7 @@ def _inline_let_bound(body: e.Expression,
     def apply_rename(_r, thing):
         if isinstance(thing, e.NamedExpression) and thing.name in rename:
             return dataclasses.replace(thing, name=rename[thing.name])
-        if isinstance(thing, s.LetStatement) and not isinstance(thing, s.DestructureStatement) \
-                and thing.name in rename:
+        if isinstance(thing, s.LetStatement) and thing.name in rename:
             return dataclasses.replace(thing, name=rename[thing.name])
         return thing
     renamed = cast(e.Expression, body.search_and_replace(root, apply_rename))
@@ -565,7 +563,7 @@ def _expr_inline_function(
 
 def _binds_lambda(statement: s.Statement) -> bool:
     """`let f = <lambda>`: the only binding `_beta_reduce_expressions` acts on."""
-    return (isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement)
+    return (isinstance(statement, s.LetStatement)
             and isinstance(statement.default_value, e.LambdaExpression))
 
 
@@ -649,7 +647,6 @@ def _beta_reduce_expressions(stmts: list[s.Statement],
     new_stmts = [
         stm for stm in new_stmts
         if not (isinstance(stm, s.LetStatement)
-                and not isinstance(stm, s.DestructureStatement)
                 and stm.name in single_use_lambdas
                 and sum(_count_name_refs(other, stm.name) for other in new_stmts
                         if other is not stm) == 0)
@@ -736,7 +733,7 @@ def _free_refs(fn: s.FunctionStatement, also_exclude: set[str]) -> set[str]:
     own: set[str] = {p.name for p in fn.parameters.flatten()}
     if isinstance(fn.body, e.BlockExpression):
         for statement in fn.body.statements:
-            if isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement):
+            if isinstance(statement, s.LetStatement):
                 own.add(statement.name)
             elif isinstance(statement, s.FunctionStatement):
                 own.add(statement.name)
@@ -797,7 +794,7 @@ def _gather_outer_var_types(fn: s.FunctionStatement,
             types[p.name] = ptype
     if isinstance(fn.body, e.BlockExpression):
         for stmt in fn.body.statements:
-            if isinstance(stmt, s.LetStatement) and not isinstance(stmt, s.DestructureStatement):
+            if isinstance(stmt, s.LetStatement):
                 stype = stmt.declared_type or stmt.get_type()
                 if stype is not None:
                     types[stmt.name] = stype
@@ -952,7 +949,7 @@ def _hoist_from_body(fn: s.FunctionStatement,
     enclosing = enclosing or {}
     outer_params = {p.name for p in fn.parameters.flatten()}
     outer_lets = {statement.name for statement in body_stmts
-                  if isinstance(statement, s.LetStatement) and not isinstance(statement, s.DestructureStatement)}
+                  if isinstance(statement, s.LetStatement)}
     outer_var_names = outer_params | outer_lets | set(enclosing)
 
     nested_fns = [statement for statement in body_stmts

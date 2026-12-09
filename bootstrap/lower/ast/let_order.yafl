@@ -79,7 +79,7 @@ fun orderLets(statements: List<Statement>): List<Statement>
 # One sequence in dependency order, keeping the written order wherever it can;
 # None when that is the written order and nothing was promoted.
 fun _ordered(written: List<Statement>): List<Statement>|None
-  if !any(written, (st) => st is LetStatement || st is DestructureStatement)
+  if !any(written, (st) => st is BindingStatement)
     ret None
 
   # Promote every let on a cycle a promotion can break, until none is left.
@@ -123,8 +123,7 @@ fun _needs(statements: Array<Statement>): Array<List<Int>>
 
   fun bound(st: Statement): List<Statement>
     ret match(st)
-      (:LetStatement) => flattenParams(st)
-      (:DestructureStatement) => flattenParams(st)
+      (:BindingStatement) => flattenParams(st)
       () => List()
 
   let binder = fold(indices, Dict<String, Int>(),
@@ -157,8 +156,7 @@ fun _needs(statements: Array<Statement>): Array<List<Int>>
 
     let statement = statements[i]
     let future = match(statement)
-      (binding: LetStatement) => hasAttr(binding.attributes, "future")
-      (destructure: DestructureStatement) => hasAttr(destructure.attributes, "future")
+      (binding: BindingStatement) => hasAttr(binding.attributes, "future")
       () => false
     if _deferred(statement) && !future
       ret Set<Int>()
@@ -174,8 +172,7 @@ fun _needs(statements: Array<Statement>): Array<List<Int>>
 
 fun _deferred(statement: Statement): Bool
   ret match(statement)
-    (binding: LetStatement) => isDeferredInit(binding)
-    (destructure: DestructureStatement) => destructureIsDeferredInit(destructure)
+    (binding: BindingStatement) => isDeferredInit(binding)
     () => false
 
 # The statement marked [lazy], the attribute the [lazy] lowering acts on (a
@@ -184,7 +181,5 @@ fun _asLazy(statement: Statement): Statement
   if _deferred(statement)
     ret statement
   ret match(statement)
-    (binding: LetStatement) => with binding(attributes = append(binding.attributes, Attribute("lazy", None)))
-    (destructure: DestructureStatement) => with destructure(attributes = append(destructure.attributes,
-        Attribute("lazy", None)))
+    (binding: BindingStatement) => with binding(attributes = append(binding.attributes, Attribute("lazy", None)))
     () => statement

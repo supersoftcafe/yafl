@@ -1617,7 +1617,7 @@ def parse(tokens: list[p.Token]) -> p.Result[list[s.Statement]]:
                 current_namespace = f"{path}::"
                 block += 1
                 import_group = block_groups[block]
-            case s.FunctionStatement() | s.LetStatement() | s.TypeAliasStatement() | s.ClassStatement() | s.TraitInstanceStatement(): # Rename and add to list
+            case s.FunctionStatement() | s.BindingStatement() | s.TypeAliasStatement() | s.ClassStatement() | s.TraitInstanceStatement(): # Rename and add to list
                 # A member is a vtable slot: its signature is the interface
                 # declaration with the OWNER's type args substituted, so a
                 # member function declares no `where` clause (constraints
