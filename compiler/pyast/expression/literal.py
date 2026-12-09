@@ -31,7 +31,7 @@ class StringExpression(Expression):
     value: str
     # The literal as written, quotes and escapes included, for the formatter.
     # Never part of identity: "\x41" and "A" are the same literal.
-    spelling: str = field(default="", compare=False)
+    text: str = field(default="", compare=False)
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
         return t.BuiltinSpec(self.line_ref, "str")
@@ -61,7 +61,7 @@ class _NumericLiteral(Expression):
     precision: int = 0
     # The literal as written (radix, underscores, suffix, a char's quotes),
     # for the formatter. Never part of identity: 'A' is 65i32 (RULED 07-04).
-    spelling: str = field(default="", compare=False)
+    text: str = field(default="", compare=False)
 
     # Subclass contract.
     _KIND: ClassVar[str]               # builtin family: "int" / "float"

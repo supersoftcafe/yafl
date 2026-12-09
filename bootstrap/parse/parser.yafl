@@ -46,11 +46,11 @@ import Bootstrap::StdlibCandidates
 class [final] Ps(ts: List<Token>, fline: Int, findent: Int, srcFile: String, depth: Int, endsAtCloser: Bool)
 # A parse failure, and — when a statement list RECOVERED past it — the
 # failures found after it (`later`, in source order). See parseStmts.
-class [final] ParseFailure(hard: Bool, msg: String, line: Int, col: Int, len: Int, later: List<ParseFailure>)
+class [final] ParseFailure(hard: Bool, message: String, line: Int, column: Int, length: Int, later: List<ParseFailure>)
 
 # Every failure a ParseFailure carries: itself, then what was recovered after it.
 fun failuresOf(f: ParseFailure): List<ParseFailure>
-  ret prepend(ParseFailure(f.hard, f.msg, f.line, f.col, f.len, List()), f.later)
+  ret prepend(ParseFailure(f.hard, f.message, f.line, f.column, f.length, List()), f.later)
 
 # Many failures as ONE: the first, carrying the rest. HARD — a block that
 # reported errors has committed, and must not be re-tried as an alternative.
@@ -59,18 +59,20 @@ fun _failureOf(fs: List<ParseFailure>): ParseFailure|None
     (f: ParseFailure) => with f(hard = true, later = dropOne(fs))
     () => None
 
-fun _softFail(msg: String, ps: Ps)
+fun _softFail(message: String, ps: Ps)
   let t = _peek(ps)
-  ret ParseFailure(false, msg, t.line, t.col, tokenLength(t), List())
+  ret ParseFailure(false, message, t.line, t.column, tokenLength(t), List())
 
-fun _hardFail(msg: String, ps: Ps)
+fun _hardFail(message: String, ps: Ps)
   let t = _peek(ps)
-  ret ParseFailure(true, msg, t.line, t.col, tokenLength(t), List())
+  ret ParseFailure(true, message, t.line, t.column, tokenLength(t), List())
 
 # A hard failure at a node already parsed, rather than at the next token.
-fun _failAt(msg: String, lr: LineRef) => ParseFailure(true, msg, lr.line, lr.offset, lr.length, List())
+fun _failAt(message: String, lr: LineRef) => ParseFailure(true, message, lr.line, lr.offset, lr.length, List())
+
 # Escalate a soft failure after committing to a construct (parselib.requires).
-fun _harden(f: ParseFailure, msg: String) => f.hard ? f : ParseFailure(true, msg, f.line, f.col, f.len, List())
+fun _harden(f: ParseFailure, message: String) =>
+    f.hard ? f : ParseFailure(true, message, f.line, f.column, f.length, List())
 
 
 # ── stage threading ──────────────────────────────────────────────────────────
@@ -99,10 +101,10 @@ fun [inline] `?>`<TIn, TOut>(stage: (v: TIn|ParseFailure, rest: Ps),
 # construct, a soft failure inside it becomes hard. Wraps the STAGE rather
 # than the failure so it composes in front of the bind — `hardened(p, msg) ?>
 # (…) => …` is `p.requires(…, msg)`.
-fun [inline] _hardened<TIn>(stage: (v: TIn|ParseFailure, rest: Ps), msg: String): (v: TIn|ParseFailure, rest: Ps)
+fun [inline] _hardened<TIn>(stage: (v: TIn|ParseFailure, rest: Ps), message: String): (v: TIn|ParseFailure, rest: Ps)
   ret match(stage.v)
     (x: TIn) => stage
-    (e: ParseFailure) => (_harden(e, msg), stage.rest)
+    (e: ParseFailure) => (_harden(e, message), stage.rest)
 
 fun _crossesFence(t: Token, ps: Ps) =>
     t.line > ps.fline && t.indent <= ps.findent || ps.endsAtCloser && ps.depth == 0 && _isCloser(t)
@@ -149,12 +151,12 @@ fun _closeAngle(ps: Ps): (ok: Bool, rest: Ps)
     ret (false, ps)
   if t.text == ">"
     ret (true, _bump(ps))
-  let remainder = with t(kind = KSymbol(), text = slice(t.text, 1, length(t.text)), col = t.col + 1)
+  let remainder = with t(kind = KSymbol(), text = slice(t.text, 1, length(t.text)), column = t.column + 1)
   ret (true, with ps(ts = prepend(remainder, _bump(ps).ts)))
 
 fun _lineAt(ps: Ps)
   let t = _peek(ps)
-  ret LineRef(ps.srcFile, t.line, t.col, tokenLength(t))
+  ret LineRef(ps.srcFile, t.line, t.column, tokenLength(t))
 
 
 # ══ Types ════════════════════════════════════════════════════════════════════
@@ -694,7 +696,7 @@ fun [tail] _postfixLoop(base: Expression, ps: Ps): (v: Expression|ParseFailure, 
     let name = _peek(_bump(ps))
     if !_isIdentTok(name)
       ret (_hardFail("Must be an identifier", _bump(ps)), ps)
-    let mlr = LineRef(ps.srcFile, name.line, name.col, tokenLength(name))
+    let mlr = LineRef(ps.srcFile, name.line, name.column, tokenLength(name))
     ret _postfixLoop(DotExpression(mlr, base, name.text), _bump(_bump(ps)))
   if _atSym(ps, "[")
     let lr = _lineAt(_bump(ps))
@@ -784,11 +786,11 @@ fun _allText(ps: List<InterpolationPart>)
 
 # The column of body byte `at`: the token's own, past `$"`, plus the
 # characters before it.
-fun _bodyCol(sp: SplitCtx, at: Int) => sp.scTok.col + 2 + countChars(sp.scBody, 0, at, 0)
+fun _bodyCol(sp: SplitCtx, at: Int) => sp.scTok.column + 2 + countChars(sp.scBody, 0, at, 0)
 
-# `len` is how many characters the failure marks, from body byte `at`.
-fun _failAtBody(sp: SplitCtx, at: Int, len: Int, msg: String) => ParseFailure(true, msg, sp.scTok.line,
-    _bodyCol(sp, at), len, List())
+# `width` is how many characters the failure marks, from body byte `at`.
+fun _failAtBody(sp: SplitCtx, at: Int, width: Int, message: String) => ParseFailure(true, message, sp.scTok.line,
+    _bodyCol(sp, at), width, List())
 
 fun [tail] _splitLoop(sp: SplitCtx, i: Int, parts: List<InterpolationPart>,
     raw: String): List<InterpolationPart>|ParseFailure
@@ -813,7 +815,7 @@ fun _flushText(sp: SplitCtx, parts: List<InterpolationPart>, raw: String): List<
     ret parts
   let u = unescapeString(raw)
   if u.uErr != ""
-    ret ParseFailure(true, u.uErr, sp.scTok.line, sp.scTok.col, tokenLength(sp.scTok), List())
+    ret ParseFailure(true, u.uErr, sp.scTok.line, sp.scTok.column, tokenLength(sp.scTok), List())
   if u.uText == ""
     ret parts
   ret match(head(takeLastOne(parts)))
@@ -907,10 +909,10 @@ fun [tail] _specComma(slot: String, i: Int, depth: Int): Int
 fun _parseSlot(sp: SplitCtx, text: String, at: Int): Expression|ParseFailure
   let col0 = _bodyCol(sp, at)
   let toks = map(tokenize(text),
-      (tk) => with tk(indent = sp.scTok.indent, line = sp.scTok.line, col = col0 + tk.col - 1))
+      (tk) => with tk(indent = sp.scTok.indent, line = sp.scTok.line, column = col0 + tk.column - 1))
   ret match(_nestedInterp(toks))
     (n: Token) => ParseFailure(true, "an interpolated string inside an interpolation slot — bind it with `let` first",
-        n.line, n.col, tokenLength(n), List())
+        n.line, n.column, tokenLength(n), List())
     () => _parseSlotTokens(sp, toks)
 
 fun [tail] _nestedInterp(toks: List<Token>): Token|None
@@ -924,10 +926,10 @@ fun _parseSlotTokens(sp: SplitCtx, toks: List<Token>): Expression|ParseFailure
   let r = _parseExpr(Ps(toks, sp.scTok.line, -1, sp.scFile, 0, false))
   ret match(r.v)
     (f: ParseFailure) => f.hard ? f
-        : with f(hard = true, msg = "could not parse the interpolation slot as one expression", later = List())
+        : with f(hard = true, message = "could not parse the interpolation slot as one expression", later = List())
     (x: Expression) => _isEof(_peek(r.rest)) ? x
         : ParseFailure(true, "could not parse the interpolation slot as one expression", _peek(r.rest).line,
-            _peek(r.rest).col, tokenLength(_peek(r.rest)), List())
+            _peek(r.rest).column, tokenLength(_peek(r.rest)), List())
 
 # A char literal is its codepoint as a 32-bit integer (exactly one scalar).
 fun _charTerm(lexeme: String, lr: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -976,7 +978,7 @@ fun [tail] _namedPath(path: String, lr: LineRef, last: Token, ps: Ps): (v: Expre
     (list: List<TypeSpec>) => (NamedExpression(at, path, list), args.rest)
 
 fun _pathSpan(first: LineRef, last: Token): LineRef
-  ret last.line == first.line ? with first(length = last.col + tokenLength(last) - first.offset) : first
+  ret last.line == first.line ? with first(length = last.column + tokenLength(last) - first.offset) : first
 
 # `(` … — a lambda when `(targets) =>` parses, else a tuple expression.
 fun _parseLambdaOrParen(ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -1030,7 +1032,7 @@ fun [tail] _parseArgList(ps: Ps,
 # `x = 9`, else the start of the expression.
 fun _parseArg(ps: Ps): (v: TupleEntryExpression|ParseFailure, rest: Ps)
   let first = _peek(ps)
-  let at = LineRef(ps.srcFile, first.line, first.col, tokenLength(first))
+  let at = LineRef(ps.srcFile, first.line, first.column, tokenLength(first))
   if _atSym(ps, "*")
     let sp = _parseExpr(_bump(ps))
     ret match(sp.v)

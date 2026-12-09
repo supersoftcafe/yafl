@@ -690,7 +690,7 @@ def __to_bind_or_pipeline(result: p.Result[tuple[e.Expression, list[tuple[str, p
 def __to_negate(result: p.Result[e.Expression], tokens: list[p.Token]) -> p.Result[e.Expression]:
     expr = result.value
     if isinstance(expr, (e.IntegerExpression, e.FloatExpression)):
-        folded = dataclasses.replace(expr, value=-expr.value, spelling="-" + expr.spelling)
+        folded = dataclasses.replace(expr, value=-expr.value, text="-" + expr.text)
         return p.Result(folded, result.tokens, result.line_ref, result.errors)
     line = result.line_ref
     negated = e.CallExpression(line,

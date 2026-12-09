@@ -28,13 +28,13 @@ A pipeline `x |> f` (`PipeExpression`, lowered by `lower_pipe`) and an
 interpolated string `$"a{x}b"` (`InterpolatedStringExpression`, lowered by
 `lower_interpolation` to a `str_concat_n` over the text pieces and one `show`
 call per slot) exist only between the parser and the end of `parse()`
-(`__lower_parse_forms`). The port mirrors both (`PePipe` / `PeInterp`, lowered
+(`__lower_parse_forms`). The port mirrors both (`PipeExpression` / `InterpolatedStringExpression`, lowered
 by `lowerParseForms` in `fixupProgram`), and the port's formatter prints them
 from the tree before that lowering. `str_concat_n` checks that its operands
 are Strings, which is what type-checks a slot's `show`.
 
 A lowered call the user never wrote carries an **origin record**
-(`CallExpression.origin`, the port's `PeCall.pecOrigin`): what it was lowered
+(`CallExpression.origin`, in both compilers): what it was lowered
 from — today an interpolation slot's source text. Type checking runs after
 lowering and sees only the call (and the join it feeds); `check()` reads the
 origin to phrase the errors about that call in the user's terms (`cannot interpolate `x`: …`) at the
@@ -262,7 +262,7 @@ counter**. The same input always produces the same names, at every stage
 `OperationBundle.with_prefix`, same principle). If you find yourself wanting a
 monotonic counter for a generated name, derive a path-based name instead.
 
-A source position (`LineRef` in Python, `PLine` in the port) is more than that
+A source position (`LineRef`, in both compilers) is more than that
 hash's input: it is the file, the line, the 1-based column a token starts at,
 and the token's length in characters (#140). The length is compared like the
 other fields but is not in the hash. Every position made from source carries

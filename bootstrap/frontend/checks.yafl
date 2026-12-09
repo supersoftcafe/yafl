@@ -64,10 +64,10 @@ fun collectDiagnostics(statements: List<Statement>, r: Resolver, enabledWarnings
   # printout either. Python's __collect_diagnostics is the same single choke
   # point.
   let checks = filter(fold(statements, noErrs(), checked),
-      (err) => !err.errWarn || contains(enabledWarnings, err.errCategory))
+      (err) => !err.isWarning || contains(enabledWarnings, err.category))
   let diagnostics = wholeProgram ? withMainCount(checks) : checks
-  let warnings = filter(diagnostics, (err) => err.errWarn)
-  if !all(diagnostics, (err) => err.errWarn)
+  let warnings = filter(diagnostics, (err) => err.isWarning)
+  if !all(diagnostics, (err) => err.isWarning)
     ret Diag(diagnostics, warnings) # some real error: fail with all
   let named = _namedSpecErrors(statements, r)
   ret isEmpty(named) ? Diag(noErrs(), warnings) : Diag(named, warnings)
@@ -168,18 +168,18 @@ fun printedDiagnostics(errs: Set<Diagnostic>): String
   ret fold(sortBy(errs, errLess), "", (text, err) => $"{text}{errStr(err)}\n")
 
 fun errStr(err: Diagnostic): String
-  ret $"{err.errLine.filename}[{err.errLine.line}:{err.errLine.offset}] - {err.errWarn ? "warning: " : ""}{err.errMsg}"
+  ret $"{err.lineRef.filename}[{err.lineRef.line}:{err.lineRef.offset}] - {err.isWarning ? "warning: " : ""}{err.message}"
 
 fun errLess(a: Diagnostic, b: Diagnostic): Bool
   fun severity(err: Diagnostic): String
-    ret err.errWarn ? "warning" : "error"
+    ret err.isWarning ? "warning" : "error"
 
-  if a.errLine.filename != b.errLine.filename
-    ret a.errLine.filename < b.errLine.filename
-  if a.errLine.line != b.errLine.line
-    ret a.errLine.line < b.errLine.line
-  if a.errLine.offset != b.errLine.offset
-    ret a.errLine.offset < b.errLine.offset
-  if a.errMsg != b.errMsg
-    ret a.errMsg < b.errMsg
+  if a.lineRef.filename != b.lineRef.filename
+    ret a.lineRef.filename < b.lineRef.filename
+  if a.lineRef.line != b.lineRef.line
+    ret a.lineRef.line < b.lineRef.line
+  if a.lineRef.offset != b.lineRef.offset
+    ret a.lineRef.offset < b.lineRef.offset
+  if a.message != b.message
+    ret a.message < b.message
   ret severity(a) < severity(b)

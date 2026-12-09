@@ -265,71 +265,71 @@ class [final] GenericParameter(name: String, attributes: List<Attribute>, lineRe
 class [final] Slot(name: String, type: TypeSpec|None, provides: List<String>)
 
 enum Statement(lineRef: LineRef)
-  # isNested: a function declared inside a block is an INNER function — marked by
-  # the block's own compile (never by the parser), it establishes no trait
-  # scope of its own and inherits its owner's lexically. Part of program
-  # identity (Python's is_nested has no compare=False), so equality sees it.
-  # imports / imports / imports / imports / imports: the file's
-  # ImportGroup — every import AND namespace declaration, as ImportStatement nodes —
-  # attached by parse()'s fixup to each TOP-LEVEL named statement (synthesised
-  # constructors copy their class's / enum's). Program identity in Python (no
-  # compare=False), so equality sees it; None on nested statements.
-  enum FunctionStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
-      parameters: Statement, body: Expression|None, returnType: TypeSpec|None, traitParameters: List<TypeSpec>,
-      nameAt: LineRef, returnInferred: Bool = false, isNested: Bool = false, imports: List<Statement>|None = None,
-      # isGlobal: false when declared anywhere other than top level — in
-      # a block, or as a class / instance member. Set by whoever
-      # declares it; only a global function may carry type parameters,
-      # and that is what checkStmt asks. NOT program identity (Python's
-      # is_global is compare=False), so equality does not see it.
-      isGlobal: Bool = true)
+  # A statement that declares a name (Python's NamedStatement). Every one carries its
+  # attributes, and the name and attributes come first in each constructor.
+  enum NamedStatement(name: String, attributes: List<Attribute>)
+    # isNested: a function declared inside a block is an INNER function — marked by
+    # the block's own compile (never by the parser), it establishes no trait
+    # scope of its own and inherits its owner's lexically. Part of program
+    # identity (Python's is_nested has no compare=False), so equality sees it.
+    # imports: the file's ImportGroup — every import AND namespace declaration, as
+    # ImportStatement nodes — attached by parse()'s fixup to each TOP-LEVEL named
+    # statement (synthesised constructors copy their class's / enum's). Program
+    # identity in Python (no compare=False), so equality sees it; None on nested
+    # statements.
+    enum FunctionStatement(typeParameters: List<GenericParameter>, parameters: Statement, body: Expression|None,
+        returnType: TypeSpec|None, traitParameters: List<TypeSpec>, nameAt: LineRef, returnInferred: Bool = false,
+        isNested: Bool = false, imports: List<Statement>|None = None,
+        # isGlobal: false when declared anywhere other than top level — in
+        # a block, or as a class / instance member. Set by whoever
+        # declares it; only a global function may carry type parameters,
+        # and that is what checkStmt asks. NOT program identity (Python's
+        # is_global is compare=False), so equality does not see it.
+        isGlobal: Bool = true)
 
-  enum DestructureStatement(name: String, attributes: List<Attribute>, declaredType: TypeSpec|None,
-      targets: List<Statement>, defaultValue: Expression|None, typeInferred: Bool = false)
+    enum DestructureStatement(declaredType: TypeSpec|None, targets: List<Statement>, defaultValue: Expression|None,
+        typeInferred: Bool = false)
 
-  enum LetStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
-      declaredType: TypeSpec|None, defaultValue: Expression|None, arrayLength: String, traitParameters: List<TypeSpec>,
-      nameAt: LineRef, typeInferred: Bool = false, imports: List<Statement>|None = None)
+    enum LetStatement(typeParameters: List<GenericParameter>, declaredType: TypeSpec|None,
+        defaultValue: Expression|None, arrayLength: String, traitParameters: List<TypeSpec>, nameAt: LineRef,
+        typeInferred: Bool = false, imports: List<Statement>|None = None)
 
-  # allParents: the transitive interface closure, computed by the class's own
-  # compile. ABSENT (None) means "not worked out yet" — assignability must
-  # answer "undecided", never "no".
-  # allSlots: the vtable slot table (own callable members overriding matching
-  # parent slots), also computed by compile — one inheritance level per PASS,
-  # since a parent's own table grounded on an earlier pass. Both are program
-  # identity in Python (no compare=False), so equality sees them and the
-  # fixpoint is not settled until they are.
-  enum ClassStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
-      parameters: Statement, implements: List<TypeSpec>, traitParameters: List<TypeSpec>, statements: List<Statement>,
-      isInterface: Bool, nameAt: LineRef, allParents: List<TypeSpec>|None = None, allSlots: List<Slot>|None = None,
-      imports: List<Statement>|None = None)
+    # allParents: the transitive interface closure, computed by the class's own
+    # compile. ABSENT (None) means "not worked out yet" — assignability must
+    # answer "undecided", never "no".
+    # allSlots: the vtable slot table (own callable members overriding matching
+    # parent slots), also computed by compile — one inheritance level per PASS,
+    # since a parent's own table grounded on an earlier pass. Both are program
+    # identity in Python (no compare=False), so equality sees them and the
+    # fixpoint is not settled until they are.
+    enum ClassStatement(typeParameters: List<GenericParameter>, parameters: Statement, implements: List<TypeSpec>,
+        traitParameters: List<TypeSpec>, statements: List<Statement>, isInterface: Bool, nameAt: LineRef,
+        allParents: List<TypeSpec>|None = None, allSlots: List<Slot>|None = None, imports: List<Statement>|None = None)
 
-  enum EnumStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
-      parameters: Statement, variants: List<Statement>, hasParameterList: Bool, nameAt: LineRef,
-      rootName: String|None = None, enumSpec: TypeSpec|None = None, imports: List<Statement>|None = None)
+    enum EnumStatement(typeParameters: List<GenericParameter>, parameters: Statement, variants: List<Statement>,
+        hasParameterList: Bool, nameAt: LineRef, rootName: String|None = None, enumSpec: TypeSpec|None = None,
+        imports: List<Statement>|None = None)
 
-  enum TypeAliasStatement(name: String, attributes: List<Attribute>, typeParameters: List<GenericParameter>,
-      type: TypeSpec, traitParameters: List<TypeSpec>, nameAt: LineRef, imports: List<Statement>|None = None)
+    enum TypeAliasStatement(typeParameters: List<GenericParameter>, type: TypeSpec, traitParameters: List<TypeSpec>,
+        nameAt: LineRef, imports: List<Statement>|None = None)
+
+    # The `instance` statement as a FIRST-CLASS node (TraitInstanceStatement):
+    # survives convergence, checking, drops and linearity carrying its
+    # identity — the interface PATTERN, own type params, wheres, ambient flag
+    # and members. lower_instances.yafl lowers it to witness class + [trait]
+    # record only after checking. name is synthesized (`instance$tag`) for
+    # statement indexing only — diagnostics speak of the pattern.
+    # attributes (NamedStatement's, as on every named statement) carries NO default:
+    # the four sites that REBUILD an instance must each pass it through, and a
+    # default would let one silently swallow the attributes instead of failing to
+    # compile. ambient stays — it is the decoded `[ambient]`, not a substitute
+    # for the list (keeping only the Bool is what left the port unable to see an
+    # unknown attribute on an instance at all).
+    enum TraitInstanceStatement(ambient: Bool, typeParameters: List<GenericParameter>, pattern: TypeSpec,
+        traitParameters: List<TypeSpec>, statements: List<Statement>, imports: List<Statement>|None = None)
 
   enum ImportStatement(path: String)
   enum NamespaceStatement(path: String)
-
-  # The `instance` statement as a FIRST-CLASS node (TraitInstanceStatement):
-  # survives convergence, checking, drops and linearity carrying its
-  # identity — the interface PATTERN, own type params, wheres, ambient flag
-  # and members. lower_instances.yafl lowers it to witness class + [trait]
-  # record only after checking. name is synthesized (`instance$tag`) for
-  # statement indexing only — diagnostics speak of the pattern.
-  # attributes is second, as on ClassStatement/EnumStatement/TypeAliasStatement, and carries NO default:
-  # the four sites that REBUILD an instance must each pass it through, and a
-  # default would let one silently swallow the attributes instead of failing to
-  # compile. ambient stays — it is the decoded `[ambient]`, not a substitute
-  # for the list (keeping only the Bool is what left the port unable to see an
-  # unknown attribute on an instance at all).
-  enum TraitInstanceStatement(name: String, attributes: List<Attribute>, ambient: Bool,
-      typeParameters: List<GenericParameter>, pattern: TypeSpec, traitParameters: List<TypeSpec>,
-      statements: List<Statement>, imports: List<Statement>|None = None)
-
   # index = block_exits' per-return ordinal (0 until that stage runs).
   enum ReturnStatement(value: Expression, index: Int = 0)
   enum IfStatement(condition: Expression, trueBlock: List<Statement>, falseBlock: List<Statement>)

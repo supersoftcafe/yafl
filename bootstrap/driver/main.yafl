@@ -64,7 +64,7 @@ import Bootstrap::Types::CheckTypes
 import Bootstrap::Types::Conversions
 
 fun _dumpTokens(ts: List<Token>, out: String): String
-  ret fold(ts, out, (a, x) => $"{a}{kindName(x.kind)}|{x.indent}|{x.line}|{x.col}|{x.text}\n")
+  ret fold(ts, out, (a, x) => $"{a}{kindName(x.kind)}|{x.indent}|{x.line}|{x.column}|{x.text}\n")
 
 fun _tokensMode(text: String): (out: String, code: Int)
   ret (_dumpTokens(tokenize(text), ""), 0)
@@ -83,9 +83,9 @@ fun _hash6Line(line: String, out: String): String
   if p2 < 0
     ret out
   let file = slice(line, 0, p1)
-  let ln = System::parseInt(slice(line, p1 + 1, p2))
-  let col = System::parseInt(slice(line, p2 + 1, length(line)))
-  ret match(ln, col)
+  let lineNumber = System::parseInt(slice(line, p1 + 1, p2))
+  let column = System::parseInt(slice(line, p2 + 1, length(line)))
+  ret match(lineNumber, column)
     (a: Int, b: Int) => $"{out}{hash6(file, a, b)}\n"
     () => out
 
@@ -136,7 +136,7 @@ fun _libsDump(ls: List<Library>, out: String): String
 # `import System::Test` RESOLVES — the capability the port lacked entirely.
 fun _libsForMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: ParseFailure) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (f: ParseFailure) => ($"parse error at {f.line}:{f.column}: {f.message}\n", 1)
     (stmts: List<Statement>) => _libsForStmts(stmts)
 
 fun _libsForStmts(stmts: List<Statement>): (out: String, code: Int)
@@ -366,7 +366,7 @@ fun _triStr(x: Tri): String
 # Python compiler's converged AST — the whole of inference, checked at once.
 fun _convergeMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: ParseFailure) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (f: ParseFailure) => ($"parse error at {f.line}:{f.column}: {f.message}\n", 1)
     (stmts: List<Statement>) => _convergeDump(converge(stmts))
 
 fun _convergeDump(c: Converged): (out: String, code: Int)
@@ -969,7 +969,7 @@ fun _unitsLoopStep(st: (acc: List<Statement>, errs: Set<Diagnostic>),
   ret match(parseProgram(x.libText, x.libFileName))
     (f: ParseFailure) => (acc = st.acc,
         errs = union(st.errs,
-            Set(map(failuresOf(f), (e) => Diagnostic(LineRef(x.libFileName, e.line, e.col, e.len), e.msg)))))
+            Set(map(failuresOf(f), (e) => Diagnostic(LineRef(x.libFileName, e.line, e.column, e.length), e.message)))))
     (stmts: List<Statement>) => (acc = concat(st.acc, stmts), errs = st.errs)
 
 
@@ -1009,7 +1009,8 @@ fun _testRegistered(stmts: List<Statement>, tests: List<FunctionStatement>): Lis
   # compilers disagree byte-for-byte on identical input.
   ret match(parseProgram(_testRegistrySource(tests), "$test_main.yafl"))
     (gen: List<Statement>) => concat(_dropSourceMains(stmts, List()), gen)
-    (f: ParseFailure) => printedDiagnostics(setOf(Diagnostic(syntheticLine("$test_main.yafl", f.line, f.col), f.msg)))
+    (f: ParseFailure) => printedDiagnostics(setOf(Diagnostic(syntheticLine("$test_main.yafl", f.line, f.column),
+        f.message)))
 
 fun _testFunsOf(sts: List<Statement>, b: List<FunctionStatement>): List<FunctionStatement>
   ret fold(sts, b, _testFunsOfStep)
@@ -1194,7 +1195,7 @@ fun _cEmit(stmts: List<Statement>, mainName: String, optLevel: Int, profile: Boo
 
 fun _astMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: ParseFailure) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (f: ParseFailure) => ($"parse error at {f.line}:{f.column}: {f.message}\n", 1)
     (stmts: List<Statement>) => (dumpProgram(stmts), 0)
 
 # `eq`: the N×N structural-equality matrix over the file's top-level
@@ -1203,7 +1204,7 @@ fun _astMode(text: String): (out: String, code: Int)
 # Python says 0.
 fun _eqMode(text: String): (out: String, code: Int)
   ret match(parseProgram(text, "x"))
-    (f: ParseFailure) => ($"parse error at {f.line}:{f.col}: {f.msg}\n", 1)
+    (f: ParseFailure) => ($"parse error at {f.line}:{f.column}: {f.message}\n", 1)
     (stmts: List<Statement>) => (_eqMatrix(stmts), 0)
 
 fun _eqMatrix(stmts: List<Statement>): String

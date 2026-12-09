@@ -144,7 +144,7 @@ class TestConstructionIsAtomic(TestCase):
         skip the write barrier. An await placed at the store that reads a
         pending value would split it: the half-built object would sit in the
         heap across the suspension, be marked or even promoted, and then take
-        a young value it never records (the self-compile: a PsDestructure
+        a young value it never records (the self-compile: a DestructureStatement
         built by an inlined `with`, its target list reclaimed under it). So
         the await goes before the allocation."""
         from codegen.gen import Application
