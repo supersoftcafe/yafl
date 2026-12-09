@@ -186,7 +186,7 @@ shadows the same-named one at a later entry, so `-L` can put a work-in-progress
 Build and install `yaflc` and the `System` library from the repository root:
 ```
 cmake -B build -DCMAKE_INSTALL_PREFIX=/usr/local
-cmake --build build -j
+cmake --build build -j$(nproc)
 cmake --build build --target yaflc
 sudo cmake --install build
 ```

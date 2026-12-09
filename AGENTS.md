@@ -12,7 +12,7 @@ The Python compiler is in `compiler/`; `bootstrap/` is its port to YAFL (the sel
 **Build** the runtime, the staged `System` library (`build/stage`) and the port (`build/yaflc`), which the commands
 below use:
 ```bash
-cmake -B build && cmake --build build -j && cmake --build build --target yaflc
+cmake -B build && cmake --build build -j$(nproc) && cmake --build build --target yaflc
 ```
 
 **Run every correctness gate (build, ctest, examples):**
