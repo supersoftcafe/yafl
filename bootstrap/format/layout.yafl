@@ -87,11 +87,12 @@ enum AnchorKind
   # At top level: exactly `akBlanks` blank lines before it (two before a
   # banner comment).
   enum AkTop(akBlanks: Int)
-  # A top-level declaration in a run: the run's gap (two blank lines before
-  # a banner comment).
-  enum AkTopDecl()
-  # A statement in a block: one blank line when the source had one, unless
-  # it is the block's first.
+  # A top-level declaration in a run: the run's gap of two blank lines, or of
+  # one for the run's first (`akLeading`), under the namespace or imports; two
+  # blank lines before a banner comment.
+  enum AkTopDecl(akLeading: Bool)
+  # A statement in a block: the run's gap unless it is the block's first, or
+  # one blank line above comments in front of it when the source had one there.
   enum AkStmt(akFirst: Bool)
   # A class or enum member: the run's gap when `akGap`, else none.
   enum AkMember(akGap: Bool)
@@ -215,10 +216,11 @@ fun breakNest(brk: Doc, body: Doc, indent: Int): Doc
 fun decls(ds: List<Decl>): Doc
   ret DDecls(ds, false)
 
-# The gap between two declarations of a run: a break laid flat (nothing) when
-# both took one line, else a newline — a blank line before the lead's own.
-fun gap(): Doc
-  ret DLine("")
+# The gap between two declarations of a run: breaks laid flat (nothing) when
+# both took one line, else `blankLines` newlines — blank lines before the
+# lead's own.
+fun gap(blankLines: Int): Doc
+  ret blankLines <= 1 ? DLine("") : cat(DLine(""), gap(blankLines - 1))
 
 # The document laid out in `width` columns.
 fun render(d: Doc, width: Int): String

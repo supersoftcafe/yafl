@@ -593,19 +593,40 @@ fun _checkDeferred(variable: LetStatement, env: Dict<String, _Owed>, resolver: R
 # The statements after the `if` continue only the branches that fall through
 # (don't return), so the continuation is folded into those and merged.
 # Counted as its own scope, the continuation discharges its lets there,
-# keeping the merge over outer obligations alone.
+# keeping the merge over outer obligations alone. The `if`'s leading lets run
+# with its condition; they are seen by the branches and nothing after, so they
+# are discharged here, over each path through a branch.
 fun _countIf(branch: IfStatement, rest: List<Statement>, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
     trailing: Expression|None, errors: Set<Diagnostic>): _Counted
-  let condition = _count(branch.condition, env, scope, resolver, errors)
-  let whenTrue = _countStatementList(branch.trueBlock, None, env, blockScope(branch.trueBlock, scope), resolver,
+  let headScope = ifScope(branch, scope)
+  let lets = _countSuffix(branch.lets, env, headScope, resolver, None, List(), errors)
+  let headEnv = fold(lets.locals, env, (acc, local) => put(acc, local.name, _Value(local.spec)))
+  let condition = _count(branch.condition, headEnv, headScope, resolver, lets.counted.errors)
+  let head = _plus(lets.counted.counts, condition.counts)
+  let whenTrue = _countStatementList(branch.trueBlock, None, headEnv, blockScope(branch.trueBlock, headScope), resolver,
       condition.errors)
-  let whenFalse = _countStatementList(branch.falseBlock, None, env, blockScope(branch.falseBlock, scope), resolver,
-      whenTrue.errors)
-  let continuation = _countStatementList(rest, trailing, env, scope, resolver, whenFalse.errors)
-  let truePath = terminates(branch.trueBlock) ? whenTrue.counts : _plus(whenTrue.counts, continuation.counts)
-  let falsePath = terminates(branch.falseBlock) ? whenFalse.counts : _plus(whenFalse.counts, continuation.counts)
+  let whenFalse = _countStatementList(branch.falseBlock, None, headEnv, blockScope(branch.falseBlock, headScope),
+      resolver, whenTrue.errors)
+  let owned = Set(map(lets.locals, (local) => local.name))
+
+  # The counts of the `if`'s own lets (keep), or of everything else.
+  fun split(counts: Dict<String, Int>, keep: Bool): Dict<String, Int>
+    ret fold(keys(counts), Dict<String, Int>(),
+        (acc, key) => contains(owned, _nameOf(key)) == keep ? put(acc, key, get(counts, key) ?? 0) : acc)
+
+  fun discharged(acc: Set<Diagnostic>, local: _Local, counts: Dict<String, Int>): Set<Diagnostic>
+    ret _discharge(local.name, _leaves(local.spec, resolver, Set()), counts, local.line, false, acc)
+
+  let own = _merge(split(_plus(head, whenTrue.counts), true), split(_plus(head, whenFalse.counts), true),
+      branch.lineRef, whenFalse.errors)
+  let ownChecked = fold(lets.locals, own.errors, (acc, local) => discharged(acc, local, own.counts))
+  let continuation = _countStatementList(rest, trailing, env, scope, resolver, ownChecked)
+  let trueCounts = split(whenTrue.counts, false)
+  let falseCounts = split(whenFalse.counts, false)
+  let truePath = terminates(branch.trueBlock) ? trueCounts : _plus(trueCounts, continuation.counts)
+  let falsePath = terminates(branch.falseBlock) ? falseCounts : _plus(falseCounts, continuation.counts)
   let merged = _merge(truePath, falsePath, branch.lineRef, continuation.errors)
-  ret with merged(counts = _plus(condition.counts, merged.counts))
+  ret with merged(counts = _plus(split(head, false), merged.counts))
 
 # A path expression moves every leaf that has its path as a prefix; a path
 # that runs past a leaf (into a non-linear field) moves nothing.

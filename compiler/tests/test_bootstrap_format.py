@@ -90,6 +90,7 @@ import System
 fun use(): Int
   let total = combine(1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008,
       1000000009)
+
   ret total
 """),
 
@@ -108,6 +109,7 @@ namespace Fmt
 import System
 
 fun describeTheThingWithAVeryLongNameIndeed(first: String, second: String, third: String) => first + second
+
 
 fun wrapped(first: String, second: String, third: String, fourth: String) =>
     describeTheThingWithAVeryLongNameIndeed(first, second, third)
@@ -133,6 +135,7 @@ fun grade(score: Int): String
       : score > 75 ? "good work, well above the middle"
       : score > 50 ? "a pass"
       : "not yet"
+
   ret label
 """),
 
@@ -187,6 +190,7 @@ fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
   let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) =>
       pushAll<Op>(storesSoFarInThisFunction,
           storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
+
   ret fold(fields, built, store)
 """),
 
@@ -242,6 +246,7 @@ fun pick(xs: List<Int>): String
         (e: Int) => "int"
         () => "none"
       : "empty"
+
   ret kind
 """),
 
@@ -273,9 +278,11 @@ fun check(alpha: Bool, beta: Bool, gamma: Bool, delta: Bool): Int
       && gammaCondition(gamma, delta)
       && deltaCondition(delta, alpha) ? 0 : 1
 
+
 fun pick(alpha: Bool): String
   ret alpha ? "the first of two rather long strings, which takes up most of the line"
       : "and the second one, just as long"
+
 
 fun chomp(line: String, n: Int): String
   ret n > 0 && byteAt(line, n - 1) == '\\n'
@@ -306,6 +313,7 @@ fun [tail] scan(io: IO, path: String, lineNo: Int,
   let r = readLine(io)
   ret r
 
+
 class [final] Tally(units: Int, foreign: Int, nonUnit: Int, duplicate: Bool, seen: Set<String>, firstName: String,
     lastName: String)
 """),
@@ -331,12 +339,14 @@ import System::Containers
 fun short(xs: List<Int>): List<Int>
   ret xs |> (ys) => map(ys, (y) => y + 1)
 
+
 fun long(xs: List<Int>): List<Int>
   ret xs
       |> (ys) => map(ys, (y) => y + 1)
       |> (ys) => filter(ys, (y) => y > 10)
       |> (ys) => map(ys, (y) => y * 2)
       |> (ys) => filter(ys, (y) => y < 100)
+
 
 fun chained(xs: List<Int>): Int
   ret xs |> (ys) => map(ys, (y) => y + 1) |> (ys) => fold(ys, 0, (a, y) => a + y)
@@ -368,6 +378,7 @@ fun name(x: Int|String|None): String
     (s: String) => s
     () => "none"
 
+
 fun kind(c: Int32): String
   ret match(c)
     (
@@ -376,8 +387,8 @@ fun kind(c: Int32): String
     () => "other"
 """),
 
-    # Blank lines: one between declarations, two above a banner and one below, runs inside
-    # a block collapse to one.
+    # Blank lines come from the layout, never the source: two each side of a declaration on more
+    # than one line, two above a banner and one below; statements on one line pack together.
     "blank_lines": ("""\
 namespace Fmt
 import System
@@ -405,7 +416,6 @@ import System
 
 fun one(): Int
   let a = 1
-
   let b = 2
   ret a + b
 
@@ -415,6 +425,7 @@ fun one(): Int
 fun two(): Int
   let t = 2
   ret t
+
 
 fun three(): Int
   let t = 3
@@ -509,7 +520,7 @@ fun streamSomethingAlongTheWay<S, T, E>(source: S, initialValue: T, errorFallbac
 
     # `=> e` only when the function declares no return type and `=> e` takes at most two
     # lines, the `fun` line included; otherwise a block ending in `ret e`. A declaration on
-    # more than one line has a blank line each side, however it got there.
+    # more than one line has two blank lines each side, however it got there.
     "arrow_or_ret": ("""\
 namespace Fmt
 
@@ -531,12 +542,16 @@ import System
 fun typed(a: Int): Int
   ret a + 1
 
+
 fun short(a: Int) => a + 1
+
 
 fun two(alphaCondition: Bool, betaCondition: Bool, gammaCondition: Bool) =>
     anyOfThese(alphaCondition, betaCondition) || gammaCondition || alphaCondition && betaCondition
 
+
 fun after(a: Int) => a
+
 
 fun three(x: Int|String|None)
   ret match(x)
@@ -619,15 +634,19 @@ let [const] TWO: Int = 2
 fun three() => 3
 fun four() => ONE + 3
 
+
 fun five(): Int
   ret 5
 
+
 class Six(x: Int)
+
 
 fun seven(x: Int)
   ret match(x)
     (*0) => 0
     () => 7
+
 
 fun eight() => 8
 """),
@@ -679,11 +698,14 @@ import System
 fun both(a: Bool, b: Bool): Bool
   ret a && b
 
+
 fun either(a: Bool, b: Bool): Bool
   ret a || b
 
+
 fun isInt(x: Int|String): Bool
   ret x is Int
+
 
 fun parens(a: Int, b: Int, c: Int): Int
   ret (a + b) * c + a * b
@@ -706,6 +728,7 @@ import System
 fun f(a: Bool, b: Bool): Int
   ret a ? (b ? 1 : 2) : 3
 
+
 fun g(a: Bool, b: Bool): Int
   ret a ? 1 : b ? 2 : 3
 """),
@@ -727,6 +750,7 @@ import System
 
 fun anyOf(first: Bool, second: Bool, third: Bool): Bool
   ret first
+
 
 fun check(alphaCondition: Bool, betaCondition: Bool, gammaCondition: Bool, deltaCondition: Bool): Bool
   ret anyOf(alphaCondition, betaCondition, gammaCondition)
@@ -777,11 +801,14 @@ import System
 fun inc(a: Int): Int
   ret a + 1
 
+
 fun dbl(a: Int): Int
   ret a * 2
 
+
 fun two(a: Int): Int
   ret dbl(inc(a))
+
 
 fun three(a: Int): Int
   ret a |> dbl |> inc |> dbl
@@ -802,6 +829,75 @@ import System
 
 fun clear(a: Int, b: Int): Int
   ret a & ~b
+"""),
+
+    # Lets before a condition, a guard or a body stay where they are written, ended by `;`, and
+    # break after a `;` when the line is too long (#70). A function body of lets and a value is
+    # `=> let …; value` when that fits in two lines and no return type is declared, else a
+    # block ending in `ret`, however the source wrote it.
+    "leading_lets": ("""\
+namespace Fmt
+
+import System
+
+fun pick(y: Int): Int
+  if let doubled = y * 2; doubled > 10
+    ret doubled
+  else if let tripled = y * 3; let (high, low) = (tripled / 10, tripled % 10); high > low
+    ret tripled
+  ret match(y)
+    (whole) if let half = whole / 2; half > 5 => half
+    (whole) => let next = whole + 1; next * next
+
+fun lengthy(first: Int): Int
+  let apply = (n: Int) => let somethingRatherLong = n * 1000000001; let somethingElseLong = somethingRatherLong + 1000000002; somethingElseLong * 2
+  ret apply(first)
+
+fun small(n: Int)
+  let squared = n * n
+  ret squared + 1
+
+fun long(n: Int) => let somethingRatherLong = n * 1000000001; let somethingElseLong = somethingRatherLong + 1000000002; let andAnotherOne = somethingElseLong * 3; andAnotherOne - 1
+
+fun typed(n: Int): Int => let squared = n * n; squared * n
+""",
+"""\
+namespace Fmt
+
+import System
+
+fun pick(y: Int): Int
+  if let doubled = y * 2; doubled > 10
+    ret doubled
+  else if let tripled = y * 3; let (high, low) = (tripled / 10, tripled % 10); high > low
+    ret tripled
+
+  ret match(y)
+    (whole) if let half = whole / 2; half > 5 => half
+    (whole) => let next = whole + 1; next * next
+
+
+fun lengthy(first: Int): Int
+  let apply = (n: Int) => let somethingRatherLong = n * 1000000001;
+      let somethingElseLong = somethingRatherLong + 1000000002;
+      somethingElseLong * 2
+
+  ret apply(first)
+
+
+fun small(n: Int) => let squared = n * n; squared + 1
+
+
+fun long(n: Int)
+  let somethingRatherLong = n * 1000000001
+  let somethingElseLong = somethingRatherLong + 1000000002
+  let andAnotherOne = somethingElseLong * 3
+  ret andAnotherOne - 1
+
+
+fun typed(n: Int): Int
+  let squared = n * n
+  ret squared * n
 """),
 
     # `typealias Name: Type`, colon tight like every other.

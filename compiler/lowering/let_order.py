@@ -4,7 +4,8 @@ let before anything reads it (#183).
 YAFL does not care what order a block's lets are written in: a name resolves
 across its whole scope, so `let a = b + 1` may come before `let b = …`. Code
 generation, though, runs a scope's statements in sequence. This pass reorders
-each statement sequence — a block's statements, an `if` branch — so that the
+each statement sequence — a block's statements, an `if` branch, the lets
+leading an `if` or a match guard — so that the
 sequence it hands on is one that runs correctly.
 
 THE ORDER. The written order is kept wherever it can be. A statement moves
@@ -61,18 +62,7 @@ def order_lets(statements: list[s.Statement]) -> list[s.Statement]:
     """Every scope's statements in the program, in an order that evaluates
     each let before its readers."""
     def visit(_resolver: g.Resolver, thing: Any) -> Any:
-        if isinstance(thing, e.BlockExpression):
-            ordered = _ordered(thing.statements)
-            return rw.UNCHANGED if ordered is None else dataclasses.replace(thing, statements=ordered)
-        if isinstance(thing, s.IfStatement):
-            true_block = _ordered(thing.true_block)
-            false_block = _ordered(thing.false_block)
-            if true_block is None and false_block is None:
-                return rw.UNCHANGED
-            return dataclasses.replace(thing,
-                                       true_block=thing.true_block if true_block is None else true_block,
-                                       false_block=thing.false_block if false_block is None else false_block)
-        return rw.UNCHANGED
+        return u.rewrite_statement_scopes(thing, _ordered)
 
     root = g.ResolverRoot(statements)
     return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in statements]

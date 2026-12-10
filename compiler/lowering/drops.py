@@ -309,8 +309,8 @@ class _Inserter:
             return dataclasses.replace(tern, trueResult=dropped(tern.trueResult))
 
         def fix_match(match: m.MatchExpression):
-            if any(refs(arm.guard) for arm in match.arms):
-                raise _Bail()   # a guard runs on fall-through paths too
+            if any(refs(arm.guard) or refs_any(arm.lets) for arm in match.arms):
+                raise _Bail()   # a guard and its lets run on fall-through paths too
             if refs(match.subject):
                 if any(refs(arm.body) for arm in match.arms):
                     raise _Bail()
@@ -371,10 +371,15 @@ class _Inserter:
             return out, new_value
 
         def ensure_if(st: s.IfStatement, consumed: bool, later: bool) -> s.IfStatement:
-            if refs(st.condition):
-                if consumed or later or refs_any(st.true_block) or refs_any(st.false_block):
+            # The leading lets and the condition run on every path through the `if`.
+            head = [x for x in st.lets if refs(x)] + ([st.condition] if refs(st.condition) else [])
+            if head:
+                if (len(head) > 1 or consumed or later
+                        or refs_any(st.true_block) or refs_any(st.false_block)):
                     raise _Bail()
-                return dataclasses.replace(st, condition=fix_expr(st.condition))
+                return dataclasses.replace(st,
+                    lets=[fix_stmt(x) if refs(x) else x for x in st.lets],
+                    condition=fix_expr(st.condition) if refs(st.condition) else st.condition)
             def branch(blk: list[s.Statement]) -> list[s.Statement]:
                 terminates = _Checker._terminates(blk)
                 # A terminating branch never reaches the tail; a falling one does.

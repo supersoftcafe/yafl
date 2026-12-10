@@ -327,59 +327,84 @@ class IfStatement(Statement):
     ambiguity is an error" principle): a branch may contain anything,
     including nothing. A branch ending in `ret` exits the function;
     otherwise control falls through to the statements after the `if`.
+
+    `lets` are the lets written before the condition, `if let x = f(y); x > 0`.
+    They are evaluated when the `if` is reached, before its condition, and are
+    seen by the condition and both branches: so by every `else if` and `else`
+    after it, which folding nests in its false branch. Nothing after the `if`
+    sees them.
     """
     condition: e.Expression
     true_block: list[Statement]
     false_block: list[Statement]   # empty when there is no `else`
+    lets: list[Statement] = field(default_factory=list)
+
+    def scope(self, resolver: g.Resolver) -> g.Resolver:
+        """What the condition and both branches see: the leading lets. Every
+        pass that walks an `if` with a scope builds it here."""
+        return g.ResolverData(resolver, local_finder(self.lets)) if self.lets else resolver
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver,Any],Any]) -> Statement:
-        true_resolver = g.ResolverData(resolver, local_finder(self.true_block))
-        false_resolver = g.ResolverData(resolver, local_finder(self.false_block))
+        scope = self.scope(resolver)
+        true_resolver = g.ResolverData(scope, local_finder(self.true_block))
+        false_resolver = g.ResolverData(scope, local_finder(self.false_block))
         return rw.rewrite(self, replace, resolver,
-            condition=self.condition.search_and_replace(resolver, replace),
+            lets=rw.seq(self.lets, scope, replace),
+            condition=self.condition.search_and_replace(scope, replace),
             true_block=rw.seq(self.true_block, true_resolver, replace),
             false_block=rw.seq(self.false_block, false_resolver, replace))
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[Statement | None, list[Statement], h.Hints]:
-        new_cond, cond_glb, cond_hints = self.condition.compile(resolver, t.BuiltinSpec(self.line_ref, "bool"))
+        new_lets, lets_glb, lets_hints = compile_scoped(self.lets, resolver, func_ret_type)
+        scope = g.ResolverData(resolver, local_finder(new_lets)) if new_lets else resolver
+        new_cond, cond_glb, cond_hints = self.condition.compile(scope, t.BuiltinSpec(self.line_ref, "bool"))
 
         def compile_branch(stmts: list[Statement]) -> tuple[list[Statement], list[Statement], h.Hints]:
-            new_stmts, glbs, hints = compile_scoped(collapse_else_if(stmts), resolver, func_ret_type)
+            new_stmts, glbs, hints = compile_scoped(collapse_else_if(stmts), scope, func_ret_type)
             locals_ = {let.name for let in u.binding_lets(new_stmts)}
             return new_stmts, glbs, h.without(hints, locals_)
 
         new_true, true_glb, true_hints = compile_branch(self.true_block)
         new_false, false_glb, false_hints = compile_branch(self.false_block)
-        return dataclasses.replace(self, condition=new_cond,
+        hints = h.merge(lets_hints, cond_hints, true_hints, false_hints)
+        return dataclasses.replace(self, lets=new_lets, condition=new_cond,
                                     true_block=new_true,
                                     false_block=new_false), \
-            cond_glb + true_glb + false_glb, h.merge(cond_hints, true_hints, false_hints)
+            lets_glb + cond_glb + true_glb + false_glb, \
+            h.without(hints, {let.name for let in u.binding_lets(new_lets)})
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list[Error]:
-        errors: list[Error] = list(self.condition.check(resolver, t.BuiltinSpec(self.line_ref, "bool")))
-        cond_type = self.condition.get_type(resolver)
+        scope = self.scope(resolver)
+        errors: list[Error] = [err for x in self.lets for err in x.check(scope, func_ret_type)]
+        errors += self.condition.check(scope, t.BuiltinSpec(self.line_ref, "bool"))
+        cond_type = self.condition.get_type(scope)
         if cond_type is not None and not t.trivially_assignable_equals(
-                resolver, t.BuiltinSpec(self.line_ref, "bool"), cond_type):
+                scope, t.BuiltinSpec(self.line_ref, "bool"), cond_type):
             errors.append(Error(self.condition.line_ref, "if condition must be Bool"))
         for statements in (self.true_block, self.false_block):
-            nested = g.ResolverData(resolver, local_finder(statements))
+            nested = g.ResolverData(scope, local_finder(statements))
             for x in statements:
                 errors += x.check(nested, func_ret_type)
             errors += unevaluable_let_errors(statements, None)
+        errors += unevaluable_let_errors(self.lets, self.condition)
+        errors += unused_binding_warnings(self.lets, [*self.lets, *self.true_block, *self.false_block], [self.condition])
         return errors
 
     def generate(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> g.OperationBundle:
-        cond_bundle = self.condition.generate(resolver).with_prefix("cond")
+        scope = self.scope(resolver)
+        lets_bundle = generate_statements(self.lets, scope, func_ret_type, "L")
+        cond_bundle = self.condition.generate(scope).with_prefix("cond")
 
         def gen_branch(stmts: list[Statement], prefix: str) -> g.OperationBundle:
-            nested = g.ResolverData(resolver, local_finder(stmts))
+            nested = g.ResolverData(scope, local_finder(stmts))
             return generate_statements(stmts, nested, func_ret_type, prefix)
 
         true_bundle = gen_branch(self.true_block, "T")
         false_bundle = gen_branch(self.false_block, "F")
 
         return (
-            cond_bundle
+            lets_bundle
+            + cond_bundle
             + g.OperationBundle(operations=(
                 cg_o.JumpIf("T_branch", cond_bundle.result_var),
                 cg_o.Label("F_branch"),
@@ -402,13 +427,16 @@ class ElseIfStatement(Statement):
     `if`/`else if`/`else` sequences into nested `IfStatement`s. A surviving
     ElseIfStatement is an orphan (no preceding `if`) and `check()` reports it,
     at `keyword`: the `else`, where an orphan `else` is reported too.
-    (`line_ref` is the condition's, which the folded `IfStatement` takes.)"""
+    (`line_ref` is where an `if` would sit, which the folded `IfStatement`
+    takes.)"""
     condition: e.Expression
     body: list[Statement]
     keyword: LineRef = dataclasses.field(compare=False)
+    lets: list[Statement] = field(default_factory=list)   # as IfStatement's
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver,Any],Any]) -> Statement:
         return rw.rewrite(self, replace, resolver,
+            lets=rw.seq(self.lets, resolver, replace),
             condition=self.condition.search_and_replace(resolver, replace),
             body=rw.seq(self.body, resolver, replace))
 
@@ -458,13 +486,13 @@ def collapse_else_if(stmts: list[Statement]) -> list[Statement]:
             result.append(stmt)
             i += 1
             continue
-        chain: list[tuple[e.Expression, list[Statement], LineRef]] = []
+        chain: list[ElseIfStatement] = []
         else_body: list[Statement] | None = None
         i += 1
         while i < len(stmts):
             nxt = stmts[i]
             if isinstance(nxt, ElseIfStatement):
-                chain.append((nxt.condition, nxt.body, nxt.line_ref))
+                chain.append(nxt)
                 i += 1
             elif isinstance(nxt, ElseStatement):
                 else_body = nxt.body
@@ -476,8 +504,8 @@ def collapse_else_if(stmts: list[Statement]) -> list[Statement]:
             result.append(stmt)
             continue
         tail: list[Statement] = else_body if else_body is not None else []
-        for cond, body, line_ref in reversed(chain):
-            tail = [IfStatement(line_ref, cond, body, tail)]
+        for else_if in reversed(chain):
+            tail = [IfStatement(else_if.line_ref, else_if.condition, else_if.body, tail, lets=else_if.lets)]
         result.append(dataclasses.replace(stmt, false_block=tail))
     return result
 
@@ -543,6 +571,23 @@ def generate_statements(stmts: Sequence[Statement], resolver: g.Resolver,
                 else stmt.generate(resolver, func_ret_type))
         bundle = bundle + part.with_prefix(f"{prefix}s{i}")
     return bundle
+
+
+def unused_binding_warnings(statements: Sequence[Statement], readers: Iterable[Statement],
+                            values: Iterable[e.Expression]) -> list[Error]:
+    """No value vanishes silently: a binding `statements` declare that none of
+    `readers` and `values` reads discards its value into the ether. In a pure
+    language that is dead computation, and for an effect-carrying value
+    possibly a lost error. A `_`-prefixed name is the explicit opt-out."""
+    declared = [(let.name, let.line_ref) for let in u.binding_lets(statements)
+                if not g.bare_name(let.name).startswith("_")]
+    if not declared:
+        return []
+    referenced: set[str] = set()
+    for reader in [*readers, *values]:
+        referenced |= u.referenced_names(reader)
+    return [Error.warning(line_ref, f"'{g.bare_name(name)}' is never used", "unused-variable")
+            for name, line_ref in declared if name not in referenced]
 
 
 def unevaluable_let_errors(statements: Sequence[Statement], value: e.Expression | None) -> list[Error]:

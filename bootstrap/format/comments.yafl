@@ -50,8 +50,8 @@ fun anchorTop(lineRef: LineRef, blanks: Int): Doc
 fun anchorStmt(lineRef: LineRef, first: Bool): Doc
   ret DAnchor(lineRef.line, lineRef.offset, AkStmt(first))
 
-fun anchorTopDecl(lineRef: LineRef): Doc
-  ret DAnchor(lineRef.line, lineRef.offset, AkTopDecl())
+fun anchorTopDecl(lineRef: LineRef, leading: Bool): Doc
+  ret DAnchor(lineRef.line, lineRef.offset, AkTopDecl(leading))
 
 fun anchorMember(lineRef: LineRef, gap: Bool): Doc
   ret DAnchor(lineRef.line, lineRef.offset, AkMember(gap))
@@ -184,9 +184,11 @@ fun [tail] _takeTrailing(cs: List<Comment>, acc: List<Comment>): List<Comment>
 fun _leadDocs(k: AnchorKind, due: List<Comment>, firstLine: Int, p: Place): List<Doc>
   ret match(k)
     (t: AkTop) => _blankLines(_bannerFirst(due) ? 2 : t.akBlanks)
-    (d: AkTopDecl) => _bannerFirst(due) ? _blankLines(2) : listOf(gap())
-    (s: AkStmt) => _blankLines(!s.akFirst && _sourceBlank(firstLine, p) ? 1 : 0)
-    (m: AkMember) => m.akGap ? listOf(gap()) : List()
+    (d: AkTopDecl) => _bannerFirst(due) ? _blankLines(2) : listOf(gap(d.akLeading ? 1 : 2))
+    (s: AkStmt) => s.akFirst ? List()
+        : !isEmpty(due) && _sourceBlank(firstLine, p) ? _blankLines(1)
+        : listOf(gap(1))
+    (m: AkMember) => m.akGap ? listOf(gap(1)) : List()
     (e: AkExpr) => List()
     (i: AkItem) => List()
 

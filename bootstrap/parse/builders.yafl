@@ -482,36 +482,15 @@ fun _splitTupleDestructure(statement: Statement): List<Statement>|None
 fun _tupleParts(statement: Statement): List<Statement>
   ret _splitTupleDestructure(statement) ?? listOf(statement)
 
-# _splitTupleDestructure in every statement list below the top level: a
-# block's, an `if`'s branches and an `else`'s body.
+# _splitTupleDestructure in every statement list below the top level
+# (rewriteStatementScopes).
 fun _splitTupleDestructures(statements: List<Statement>): List<Statement>
   fun split(scope: List<Statement>): List<Statement>|None
     ret any(scope, (statement) => _splitTupleDestructure(statement) is List<Statement>)
         ? fold(scope, List<Statement>(), (collected, statement) => concat(collected, _tupleParts(statement)))
         : None
 
-  fun block(expression: Expression): Expression|None
-    ret match(expression)
-      (scope: BlockExpression) => match(split(scope.statements))
-        (parts: List<Statement>) => with scope(statements = parts)
-        () => None
-      () => None
-
-  fun branches(statement: Statement): Statement|None
-    ret match(statement)
-      (conditional: IfStatement) => match(split(conditional.trueBlock), split(conditional.falseBlock))
-        (:None, :None) => None
-        (whenTrue, whenFalse) => with conditional(trueBlock = whenTrue ?? conditional.trueBlock,
-            falseBlock = whenFalse ?? conditional.falseBlock)
-      (orElseIf: ElseIfStatement) => match(split(orElseIf.body))
-        (parts: List<Statement>) => with orElseIf(body = parts)
-        () => None
-      (orElse: ElseStatement) => match(split(orElse.body))
-        (parts: List<Statement>) => with orElse(body = parts)
-        () => None
-      () => None
-
-  ret rewriteStatements(statements, Rewrite(block, keepSpec, branches))
+  ret rewriteStatementScopes(statements, split)
 
 # A top-level destructure becomes plain global lets, so the global index finds
 # each name it binds: a holder for the whole value, keeping the destructure's

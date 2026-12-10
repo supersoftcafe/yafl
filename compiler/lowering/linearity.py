@@ -541,16 +541,33 @@ class _Checker:
             # fall through (don't return), so fold the continuation into those
             # and merge. Counting the continuation as its own scope discharges
             # its lets there, keeping the merge over outer obligations alone.
-            cond = self._count(stmt.condition, local_env, resolver)
-            t_res = g.ResolverData(resolver, s.local_finder(stmt.true_block))
-            f_res = g.ResolverData(resolver, s.local_finder(stmt.false_block))
-            t_branch = self._count_statement_list(stmt.true_block, local_env, t_res)
-            f_branch = self._count_statement_list(stmt.false_block, local_env, f_res)
+            # The `if`'s leading lets run with its condition; they are seen by
+            # the branches and nothing after, so they are discharged here, over
+            # each path through a branch.
+            scope = stmt.scope(resolver)
+            head_env = dict(local_env)
+            head_bindings: list[tuple[str, t.TypeSpec, LineRef]] = []
+            head = self._count_suffix(stmt.lets, 0, head_env, scope, None, head_bindings)
+            head += self._count(stmt.condition, head_env, scope)
+            t_res = g.ResolverData(scope, s.local_finder(stmt.true_block))
+            f_res = g.ResolverData(scope, s.local_finder(stmt.false_block))
+            t_branch = self._count_statement_list(stmt.true_block, head_env, t_res)
+            f_branch = self._count_statement_list(stmt.false_block, head_env, f_res)
+            if head_bindings:
+                owned = {(name, leaf) for name, spec, _ in head_bindings for leaf in self.leaves(spec)}
+
+                def split(counts: Counter, keep: bool) -> Counter:
+                    return Counter({k: v for k, v in counts.items() if (k in owned) == keep})
+
+                own = self._merge(split(head + t_branch, True), split(head + f_branch, True), stmt.line_ref)
+                for name, spec, line_ref in head_bindings:
+                    self._discharge(name, self.leaves(spec), own, line_ref)
+                head, t_branch, f_branch = split(head, False), split(t_branch, False), split(f_branch, False)
             cont = self._count_statement_list(stmts[i + 1:], local_env, resolver,
                                               trailing_value)
             t_path = t_branch if self._terminates(stmt.true_block) else t_branch + cont
             f_path = f_branch if self._terminates(stmt.false_block) else f_branch + cont
-            return cond + self._merge(t_path, f_path, stmt.line_ref)
+            return head + self._merge(t_path, f_path, stmt.line_ref)
 
         if isinstance(stmt, (s.ClassStatement, s.EnumStatement)):
             # A nested type declaration — check it as its own scope.

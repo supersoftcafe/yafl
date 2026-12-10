@@ -102,10 +102,14 @@ fun _printRun(run: List<Statement>, first: Bool): List<Doc>
     (st: Statement) => listOf(_printDecls(run, first))
     () => List()
 
+# Declarations laid out on one line pack together; one on more than one line
+# has two blank lines on each side. The run's first is one blank line below the
+# namespace or imports above it.
 fun _printDecls(run: List<Statement>, first: Bool): Doc
-  ret decls(fold(run, (ds = List<Decl>(), first = first),
+  ret decls(fold(run, (ds = List<Decl>(), first = first, leading = true),
       (acc, st) => (ds = append(acc.ds,
-          Decl(cat(anchorTopDecl(st.lineRef), acc.first ? nothing() : hardLine()), _printStmt(st))), first = false)).ds)
+          Decl(cat(anchorTopDecl(st.lineRef, acc.leading), acc.first ? nothing() : hardLine()), _printStmt(st))),
+          first = false, leading = false)).ds)
 
 fun _printImports(run: List<Statement>, first: Bool): List<Doc>
   let paths = sort(_dedupe(map(run, _importPath)))
@@ -152,17 +156,25 @@ fun _printStmt(st: Statement): Doc
     (r: ReturnStatement) => cat(text("ret "), _exprDoc(r.value))
     (a: ActionStatement) => _exprDoc(a.action)
     (fa: FieldAssignStatement) => cat(_exprDoc(fa.target), text(" := "), _exprDoc(fa.value))
-    (i2: IfStatement) => cat(text("if "), _exprDoc(i2.condition), _blockDoc(i2.trueBlock))
-    (ei: ElseIfStatement) => cat(text("else if "), _exprDoc(ei.condition), _blockDoc(ei.body))
+    (i2: IfStatement) => cat(text("if "), _letsThenDoc(i2.lets, i2.condition), _blockDoc(i2.trueBlock))
+    (ei: ElseIfStatement) => cat(text("else if "), _letsThenDoc(ei.lets, ei.condition), _blockDoc(ei.body))
     (el: ElseStatement) => cat(text("else"), _blockDoc(el.body))
 
-# An indented block of statements under the line that owns it. A statement other
-# than the first keeps one blank line before it when the source had one there.
+# An indented block of statements under the line that owns it: a run of
+# declarations, as members are. Those laid out on one line pack together; a
+# statement on more than one line has a blank line on each side. An `if` and
+# the `else if`s and `else` after it are one statement.
 fun _blockDoc(ss: List<Statement>): Doc
-  ret nest(2,
-      cat(fold(ss, (parts = List<Doc>(), first = true),
-          (acc, st) => (parts = concat(acc.parts,
-              listOf(anchorStmt(st.lineRef, acc.first), hardLine(), _printStmt(st))), first = false)).parts))
+  fun line(st: Statement, first: Bool): Doc
+    ret cat(anchorStmt(st.lineRef, first), hardLine())
+
+  fun added(ds: List<Decl>, st: Statement): List<Decl>
+    ret match(st, head(takeLastOne(ds)))
+      (:ElseIfStatement|ElseStatement, chain: Decl) => append(dropLastOne(ds),
+          with chain(declBody = cat(chain.declBody, line(st, true), _printStmt(st))))
+      () => append(ds, Decl(line(st, isEmpty(ds)), _printStmt(st)))
+
+  ret nest(2, decls(fold(ss, List<Decl>(), added)))
 
 # `fun [attrs] name<gens>(params): Ret where W` and its body.
 fun _printFun(f: FunctionStatement): Doc
@@ -173,12 +185,15 @@ fun _printFun(f: FunctionStatement): Doc
     (bk: BlockExpression) => _funBodyDoc(signature, f.returnType, bk)
     (other) => signature
 
-# `=> e` when the body is one value, the function declares no return type,
-# and that takes at most two lines, the `fun` line included; otherwise an
-# indented block ending in `ret e` (USER RULING #91).
+# `=> e` when the body is one value, or lets and then one value (`=> let a =
+# …; e`), the function declares no return type, and that takes at most two
+# lines, the `fun` line included; otherwise an indented block ending in
+# `ret e` (USER RULING #91). How the source wrote it makes no difference.
 fun _funBodyDoc(signature: Doc, r: TypeSpec|None, bk: BlockExpression): Doc
   let block = cat(signature, _blockDoc(_withRet(bk)))
-  ret isEmpty(bk.statements) && !_declaresType(r) ? choice(cat(signature, _arrowDoc(bk.value)), block, 2) : block
+  let lineable = all(bk.statements, (st) => st is BindingStatement) && !(bk.value is NothingExpression)
+  let body: Expression = isEmpty(bk.statements) ? bk.value : bk
+  ret lineable && !_declaresType(r) ? choice(cat(signature, _arrowDoc(body)), block, 2) : block
 
 fun _declaresType(r: TypeSpec|None): Bool
   ret match(r)
@@ -199,8 +214,11 @@ fun _unionOf(ws: List<TypeSpec>): TypeSpec
     (only: TypeSpec) => isEmpty(dropOne(ws)) ? only : CombinationSpec(syntheticLine("", 0, 0), ws)
     () => CombinationSpec(syntheticLine("", 0, 0), ws)
 
-fun _bodyDoc(bk: BlockExpression): Doc
-  ret isEmpty(bk.statements) ? _arrowDoc(bk.value) : _blockDoc(_withRet(bk))
+# Leading lets and the value after them, `let a = …; let b = …; value`: on
+# one line when it fits, else broken after each `;`, the rest four in.
+fun _letsThenDoc(lets: List<Statement>, value: Expression): Doc
+  ret isEmpty(lets) ? _exprDoc(value)
+      : group(nest(4, cat(cat(flatMap(lets, (st) => listOf(_printStmt(st), text(";"), line()))), _exprDoc(value))))
 
 # The block's statements and, unless it ends in nothing, its value as `ret`.
 fun _withRet(bk: BlockExpression): List<Statement>
@@ -735,7 +753,8 @@ fun _otherDoc(x: Expression): Doc
     (c: CallExpression) => cat(_operandDoc(c.function, _pPostfix(), true), _argsDoc(c.parameter))
     (tu: TupleExpression) => _argsDoc(x)
     (lm: LambdaExpression) => cat(_paramsRetDoc(lm.parameters, lm.returnType), _arrowDoc(lm.expression))
-    (bk: BlockExpression) => _bodyDoc(bk)
+    # A body that opens with lets: a lambda's, a match arm's or a one-line function's.
+    (bk: BlockExpression) => _letsThenDoc(bk.statements, bk.value)
     (m: MatchExpression) => _matchDoc(m)
     (bo: BuiltinOpExpression) => cat(text($"__builtin_op__<{_builtinTypeText(bo.type)}>"),
         _argsDoc(_prependArg(bo.op, bo.parameters)))
@@ -791,7 +810,7 @@ fun _matchDoc(m: MatchExpression): Doc
 
 fun _armDoc(a: MatchArm): Doc
   let guard = match(a.guard)
-    (g: Expression) => cat(text(" if "), _exprDoc(g))
+    (g: Expression) => cat(text(" if "), _letsThenDoc(a.lets, g))
     () => nothing()
   ret cat(_armHeadDoc(a), guard, _arrowDoc(a.body))
 

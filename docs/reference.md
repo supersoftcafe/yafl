@@ -86,6 +86,19 @@ let (a, b) = computePair()
 let [trait] str_point: StringablePoint = StringablePoint()
 ```
 
+A `let` is a statement: it has no value. Inside an expression it is written
+only where a statement sequence may open — before the condition of an `if` or
+an `else if`, before a match guard, and at the start of the body of a lambda,
+a match arm or a one-line function — and each is ended by `;`. See `if`,
+Lambda and `match` below for what each binds and where it is seen. A `let`
+anywhere else in an expression, such as on the right of `&&`, is a parse
+error: `&&` need not evaluate its right side, so the name could be bound to
+nothing.
+
+```yafl
+fun cube(n: Int): Int => let squared = n * n; squared * n
+```
+
 ### `fun`
 
 ```
@@ -207,15 +220,28 @@ Type variables are introduced in angle brackets after the function or interface 
 ### `if`
 
 ```
-if <condition>
+if [let <binding>; ...] <condition>
     <statements>
-else if <condition>
+else if [let <binding>; ...] <condition>
     <statements>
 else
     <statements>
 ```
 
 Runs the block whose condition holds first, or the `else` block when none does. `else if` and `else` are optional and follow at the same indent. A `ret` in a block leaves the function. A function body must still end with a `ret` of its own: an `if` and `else` that both return do not count as returning.
+
+Lets written before a condition are evaluated when control reaches that `if`
+or `else if`, before its condition. They are seen by the condition, its block
+and every `else if` and `else` after it, and by nothing after the chain. An
+`else if`'s lets are evaluated only when every condition before it was false.
+
+```yafl
+if let colour = favourite(person); colour == "red" || colour == "blue"
+    logSomething("a primary favourite")
+    ret describe(colour)
+else
+    logSomething($"not a primary favourite: {colour}")
+```
 
 ## Expressions
 
@@ -326,16 +352,19 @@ Monadic bind for `T|None` types. If `value` is `None`, the whole expression eval
 ### Lambda
 
 ```
-(<name>: <Type>, ...) => <expr>
+(<name>: <Type>, ...) => [let <binding>; ...] <expr>
 ```
 
-An anonymous function. The body is a single expression. Lambdas capture their enclosing scope. They are interchangeable with named functions.
+An anonymous function. The body is a single expression, which may open with
+lets, each ended by `;`, seen by that body alone: `(n: Int) => let squared =
+n * n; squared + 1`. Lambdas capture their enclosing scope. They are
+interchangeable with named functions.
 
 ### `match`
 
 ```
 match(<subject>)
-    (<pattern>) [if <guard>] => <result>
+    (<pattern>) [if [let <binding>; ...] <guard>] => [let <binding>; ...] <result>
     ...
     ()                       => <result>
 ```
@@ -373,6 +402,11 @@ An arm may carry a guard, `if <expr>`, evaluated after the bindings. A false
 guard falls through to the NEXT arm. To test a value in a way a pattern cannot
 express, bind it and guard the arm: `(n: Int) if n % 2 == 0`, or `(x) if
 ready(x)`.
+
+A guard may open with lets, each ended by `;`: evaluated after the bindings,
+before the guard, and seen by the guard and the arm's result, `(n: Int) if
+let half = n / 2; half > 5 => half`. An arm's result may open with lets too,
+as a lambda's body may, seen by that result alone.
 
 With a tuple subject, every entry of an arm's pattern must match for the arm
 to be taken; a failing one falls through to the next arm, so arms are tried in

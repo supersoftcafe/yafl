@@ -116,6 +116,19 @@ fun sign(n: System::Int): System::String
 
 A `ret` inside a branch leaves the function, so the usual use is an early exit. A function body still ends with a `ret` of its own: an `if` and `else` that both return do not count as returning. Where a value is wanted from a condition, use the ternary expression below.
 
+A condition may open with lets, each ended by `;`. They are evaluated when the `if` is reached, and seen by the condition, its block and every `else if` and `else` after it:
+
+```yafl
+fun shout(word: System::String): System::String
+    if let size = length(word); size > 10
+        ret "too long"
+    else
+        System::print($"{size} letters\n")
+    ret word + "!"
+```
+
+A `let` is a statement, so this, the start of a lambda's body and the start of a match arm are the only places one is written inside an expression.
+
 ## Types
 
 ### Built-in types
@@ -290,6 +303,12 @@ Lambdas are anonymous functions written inline. They can be stored in variables 
 let double = (x: System::Int) => x * 2
 ```
 
+A lambda's body is one expression, which may open with lets, each ended by `;`:
+
+```yafl
+let squarePlusOne = (x: System::Int) => let squared = x * x; squared + 1
+```
+
 Callable types use the syntax `(:ParamType):ReturnType`:
 
 ```yafl
@@ -334,7 +353,7 @@ match(divide(10, 2))
     (result)        => System::print(result)
 ```
 
-Arms are indented beneath `match`. Each arm is `(pattern) => expression`. The first matching arm is taken. A bare name always binds: `(result)` matches any value and binds it. A type follows a colon: `(n: Int)` matches only an `Int` and binds it, and `(:None)` tests the type and binds nothing. A comparison starts with `*`: `(*0)` matches a value equal to `0`.
+Arms are indented beneath `match`. Each arm is `(pattern) => expression`, and like a lambda's body the expression may open with lets. The first matching arm is taken. A bare name always binds: `(result)` matches any value and binds it. A type follows a colon: `(n: Int)` matches only an `Int` and binds it, and `(:None)` tests the type and binds nothing. A comparison starts with `*`: `(*0)` matches a value equal to `0`.
 
 ## Interfaces
 

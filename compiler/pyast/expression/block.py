@@ -126,24 +126,7 @@ class BlockExpression(Expression):
             if xtype is not None and t.trivially_assignable_equals(nested, expected_type, xtype) is False:
                 val_errs = [Error(self.value.line_ref, "Incorrect type")]
         return (stmt_errs + val_errs + s.unevaluable_let_errors(self.statements, self.value)
-                + self.__unused_binding_warnings())
-
-    def __unused_binding_warnings(self) -> list[Error]:
-        # No value vanishes silently: a block-local binding that is never read
-        # discards its value into the ether — in a pure language that is dead
-        # computation, and for an effect-carrying value possibly a lost error.
-        # A `_`-prefixed name is the explicit opt-out.
-        declared = [(let.name, let.line_ref)
-                    for let in u.binding_lets(self.statements)
-                    if not g.bare_name(let.name).startswith("_")]
-        if not declared:
-            return []
-        referenced: set[str] = set()
-        for statement in self.statements:
-            referenced |= u.referenced_names(statement)
-        referenced |= u.referenced_names(self.value)
-        return [Error.warning(line_ref, f"'{g.bare_name(name)}' is never used", "unused-variable")
-                for name, line_ref in declared if name not in referenced]
+                + s.unused_binding_warnings(self.statements, self.statements, [self.value]))
 
     def generate(self, resolver: g.Resolver) -> g.OperationBundle:
         return self.generate_to(resolver, None)

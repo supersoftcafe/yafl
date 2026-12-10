@@ -9,6 +9,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::GenFrame
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
@@ -77,21 +78,29 @@ fun compileFieldAssign(assign: FieldAssignStatement, resolver: Resolver): StmtOu
     (target: _ElementTarget) => element(target)
     () => field()
 
-# Each branch folds its OWN else-if chain before compiling (the second fold
-# site; a block's statement list is the first).
+# The leading lets compile first, in order; the condition and the branches see
+# them. Each branch folds its OWN else-if chain before compiling (the second
+# fold site; a block's statement list is the first).
 fun compileIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None): StmtOut
-  fun branch(statements: List<Statement>): StmtsOut
-    ret compileScoped(collapseElseIf(statements), resolver, retType)
+  let lets = compileScoped(conditional.lets, resolver, retType)
+  let scope = localScope(lets.slStmts, resolver)
 
-  let condition = compileExpr(conditional.condition, resolver, BuiltinSpec(conditional.lineRef, "bool"))
+  fun branch(statements: List<Statement>): StmtsOut
+    ret compileScoped(collapseElseIf(statements), scope, retType)
+
+  let condition = compileExpr(conditional.condition, scope, BuiltinSpec(conditional.lineRef, "bool"))
   let whenTrue = branch(conditional.trueBlock)
   let whenFalse = branch(conditional.falseBlock)
-  ret StmtOut(with conditional(condition = condition.eoExpr, trueBlock = whenTrue.slStmts,
+  ret StmtOut(with conditional(lets = lets.slStmts, condition = condition.eoExpr, trueBlock = whenTrue.slStmts,
       falseBlock = whenFalse.slStmts),
-      concat(condition.eoGlobals, whenTrue.slGlobals) |> (globals) => concat(globals, whenFalse.slGlobals),
+      concat(lets.slGlobals, condition.eoGlobals)
+          |> (globals) => concat(globals, whenTrue.slGlobals)
+          |> (globals) => concat(globals, whenFalse.slGlobals),
       withoutLocals(whenTrue.slHints, whenTrue.slStmts)
           |> (hints) => mergeHints(condition.eoHints, hints)
-          |> (hints) => mergeHints(hints, withoutLocals(whenFalse.slHints, whenFalse.slStmts)))
+          |> (hints) => mergeHints(hints, withoutLocals(whenFalse.slHints, whenFalse.slStmts))
+          |> (hints) => mergeHints(lets.slHints, hints)
+          |> (hints) => withoutLocals(hints, lets.slStmts))
 
 
 # ── element targets ─────────────────────────────────────────────────────────
@@ -194,18 +203,26 @@ fun checkFieldAssign(assign: FieldAssignStatement, resolver: Resolver): Set<Diag
       |> (errors) => union(errors, target())
 
 fun checkIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None): Set<Diagnostic>
+  let scope = ifScope(conditional, resolver)
+
   fun boolean(): Set<Diagnostic>
-    ret match(exprType(conditional.condition, resolver))
-      (actual: TypeSpec) if !triTrue(assignableEq(resolver, BuiltinSpec(conditional.lineRef, "bool"), actual)) =>
+    ret match(exprType(conditional.condition, scope))
+      (actual: TypeSpec) if !triTrue(assignableEq(scope, BuiltinSpec(conditional.lineRef, "bool"), actual)) =>
           oneErr(conditional.condition.lineRef, "if condition must be Bool")
       () => noErrs()
 
-  ret checkExpr(conditional.condition, resolver, BuiltinSpec(conditional.lineRef, "bool"))
+  ret branchChecks(conditional.lets, scope, retType, noErrs())
+      |> (errors) => union(errors, checkExpr(conditional.condition, scope, BuiltinSpec(conditional.lineRef, "bool")))
       |> (errors) => union(errors, boolean())
-      |> (errors) => branchChecks(conditional.trueBlock, blockScope(conditional.trueBlock, resolver), retType, errors)
+      |> (errors) => branchChecks(conditional.trueBlock, blockScope(conditional.trueBlock, scope), retType, errors)
       |> (errors) => union(errors, unevaluableLetErrors(conditional.trueBlock, None))
-      |> (errors) => branchChecks(conditional.falseBlock, blockScope(conditional.falseBlock, resolver), retType, errors)
+      |> (errors) => branchChecks(conditional.falseBlock, blockScope(conditional.falseBlock, scope), retType, errors)
       |> (errors) => union(errors, unevaluableLetErrors(conditional.falseBlock, None))
+      |> (errors) => union(errors, unevaluableLetErrors(conditional.lets, conditional.condition))
+      |> (errors) => union(errors,
+          unusedBindingWarnings(conditional.lets,
+              concat(conditional.lets, concat(conditional.trueBlock, conditional.falseBlock)),
+              listOf(conditional.condition)))
 
 
 # ── generate ────────────────────────────────────────────────────────────────
@@ -325,16 +342,20 @@ fun genRet(returned: ReturnStatement, resolver: Resolver): OperationBundle
 # prefix-relative names: withPrefix renames them per call site, exactly like
 # Python's bare "T_branch"/"F_branch"/"if_end".
 fun genIf(conditional: IfStatement, resolver: Resolver, expected: TypeSpec|None): OperationBundle
-  fun branch(statements: List<Statement>, prefix: String): OperationBundle
-    ret generateStatements(statements, localScope(statements, resolver), expected, prefix)
+  let scope = ifScope(conditional, resolver)
 
-  let condition = withPrefix(genExpr(conditional.condition, resolver), "cond")
+  fun branch(statements: List<Statement>, prefix: String): OperationBundle
+    ret generateStatements(statements, localScope(statements, scope), expected, prefix)
+
+  let lets = generateStatements(conditional.lets, scope, expected, "L")
+  let condition = withPrefix(genExpr(conditional.condition, scope), "cond")
   let whenTrue = branch(conditional.trueBlock, "T")
   let whenFalse = branch(conditional.falseBlock, "F")
   let dispatch = arrayOf<Operation>(JumpIfOperation(Dict(), "T_branch", mustResult(condition), false),
       LabelOperation(Dict(), "F_branch"))
   let between = arrayOf<Operation>(JumpOperation(Dict(), "if_end"), LabelOperation(Dict(), "T_branch"))
-  ret bundleJoin(condition, bundleOps(dispatch))
+  ret bundleJoin(lets, condition)
+      |> (joined) => bundleJoin(joined, bundleOps(dispatch))
       |> (joined) => bundleJoin(joined, whenFalse)
       |> (joined) => bundleJoin(joined, bundleOps(between))
       |> (joined) => bundleJoin(joined, whenTrue)
@@ -380,6 +401,28 @@ fun generateStatements(statements: List<Statement>, resolver: Resolver, expected
 # Like an ambiguous name, such a let is an error only where it is read: a cycle
 # that nothing outside it reads is never evaluated. Each read from outside the
 # cycle — a sibling statement, a nested scope, the block's value — is reported.
+# No value vanishes silently (unused_binding_warnings): a binding `statements`
+# declare that none of `readers` and `values` reads discards its value into
+# the ether. In a pure language that is dead computation, and for an
+# effect-carrying value possibly a lost error. A `_`-prefixed name is the
+# explicit opt-out.
+fun unusedBindingWarnings(statements: List<Statement>, readers: List<Statement>,
+    values: List<Expression>): Set<Diagnostic>
+  let declared = bindingLets(statements, List())
+  if isEmpty(declared)
+    ret noErrs()
+  let inValues = fold(values, List<String>(), (names, value) => referencedNames(value, names))
+  let referenced = Set(walkStatements(readers, emptyResolver, inValues, referencedNamesWalk).state)
+
+  fun warn(errors: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
+    ret match(statement)
+      (binding: LetStatement) if !startsWith(bareOfUnique(binding.name), "_") && !contains(referenced, binding.name) =>
+          add(errors,
+              Diagnostic(binding.lineRef, $"'{bareOfUnique(binding.name)}' is never used", true, "unused-variable"))
+      () => errors
+
+  ret fold(declared, noErrs(), warn)
+
 fun unevaluableLetErrors(statements: List<Statement>, value: Expression|None): Set<Diagnostic>
   let indexed = fold(statements, (i = 0, out = List<(i: Int, st: Statement)>()),
       (acc, st) => (i = acc.i + 1, out = append(acc.out, (i = acc.i, st = st)))).out

@@ -40,8 +40,9 @@ import Geometry::Points
 
 ## Declarations and blank lines
 
-Declarations laid out on one line pack together. One that takes more than one line has a blank line on each side.
-The same goes for the members of a class, enum or instance.
+Declarations laid out on one line pack together. One that takes more than one line has two blank lines on each side.
+The members of a class, enum or instance, and the statements of a block, follow the same rule with one blank line.
+The blank lines come from the layout alone, never from the source.
 
 ```yafl
 let [const] ORIGIN_X: Int = 0
@@ -49,8 +50,10 @@ let [const] ORIGIN_Y: Int = 0
 fun double(x: Int) => x * 2
 fun half(x: Int) => x / 2
 
+
 fun distance(a: Int, b: Int): Int
   ret a > b ? a - b : b - a
+
 
 class Point(x: Int, y: Int)
   fun sum() => x + y
@@ -72,31 +75,39 @@ fun first() => 1
 fun second() => 2
 ```
 
-Inside a block, a blank line the source had between two statements is kept (several become one). There is never
-one before a block's first statement.
+Inside a block, statements laid out on one line pack together, and one on more than one line has a blank line on each
+side, whatever the source had. A comment keeps a blank line the source had above or below it.
 
 ```yafl
 fun total(a: Int, b: Int): Int
   let x = a * 2
-
   let y = b * 3
+
+  if x > y
+    ret x
+
   ret x + y
 ```
 
 ## Function bodies: `=>` or `ret`
 
-A body that is one value is written `=> e` only when the function declares no return type and `=> e` takes at most
-two lines, the `fun` line included. Otherwise it is a block ending in `ret e`. Which way the source spelled it
-makes no difference.
+A body that is one value, or lets and then one value, is written `=> e` or `=> let a = …; e` only when the function
+declares no return type and that takes at most two lines, the `fun` line included. Otherwise it is a block ending in
+`ret e`. Which way the source wrote it makes no difference: a small block becomes one line, and a long line of lets
+becomes a block.
 
 ```yafl
 fun inc(a: Int) => a + 1
+fun square(a: Int) => let doubled = a * a; doubled + 1
+
 
 fun dec(a: Int): Int
   ret a - 1
 
+
 fun describe(alphaCondition: Bool, betaCondition: Bool, gammaCondition: Bool) =>
     anyOfThese(alphaCondition, betaCondition) || gammaCondition || alphaCondition && betaCondition
+
 
 fun kind(x: Int|String|None)
   ret match(x)
@@ -137,6 +148,7 @@ fun stored(fields: List<Field>, built: Array<Op>): Array<Op>
   let store = (storesSoFarInThisFunction: Array<Op>, parameterBeingStoredNow: Field, stateNameForTheMachine: String) =>
       pushAll<Op>(storesSoFarInThisFunction,
           storeVariable(parameterBeingStoredNow, stateNameForTheMachine, storesSoFarInThisFunction))
+
   ret fold(fields, built, store)
 ```
 
@@ -147,6 +159,7 @@ starts on, as many to a line as fit. A `where` clause that does not fit goes on 
 fun use(): Int
   let total = combine(1000000001, 1000000002, 1000000003, 1000000004, 1000000005, 1000000006, 1000000007, 1000000008,
       1000000009)
+
   ret total
 ```
 
@@ -177,9 +190,11 @@ fun check(alpha: Bool, beta: Bool, gamma: Bool, delta: Bool): Int
       && gammaCondition(gamma, delta)
       && deltaCondition(delta, alpha) ? 0 : 1
 
+
 fun pick(alpha: Bool): String
   ret alpha ? "the first of two rather long strings, which takes up most of the line"
       : "and the second one, just as long"
+
 
 fun chomp(line: String, n: Int): String
   ret n > 0 && byteAt(line, n - 1) == '\n'
@@ -197,6 +212,7 @@ fun grade(score: Int): String
       : score > 75 ? "good work, well above the middle"
       : score > 50 ? "a pass"
       : "not yet"
+
   ret label
 ```
 
@@ -212,6 +228,7 @@ fun long(xs: List<Int>): List<Int>
       |> (ys) => filter(ys, (y) => y > 10)
       |> (ys) => map(ys, (y) => y * 2)
       |> (ys) => filter(ys, (y) => y < 100)
+
 
 fun three(a: Int): Int
   ret a |> dbl |> inc |> dbl
@@ -240,11 +257,14 @@ What the parser turns into something longer comes back as what it was: `a && b`,
 fun both(a: Bool, b: Bool): Bool
   ret a && b
 
+
 fun isInt(x: Int|String): Bool
   ret x is Int
 
+
 fun parens(a: Int, b: Int, c: Int): Int
   ret (a + b) * c + a * b
+
 
 let [const] MASK: Int = 0x1F
 ```

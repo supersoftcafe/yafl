@@ -4,8 +4,9 @@
 # YAFL does not care what order a block's lets are written in: a name resolves
 # across its whole scope, so `let a = b + 1` may come before `let b = …`. Code
 # generation, though, runs a scope's statements in sequence. This pass reorders
-# each statement sequence — a block's statements, an `if` branch — so that the
-# sequence it hands on is one that runs correctly.
+# each statement sequence — a block's statements, an `if` branch, the lets
+# leading an `if` or a match guard — so that the sequence it hands on is one
+# that runs correctly.
 #
 # THE ORDER. The written order is kept wherever it can be. A statement moves
 # only when a statement written before it reads it, and then only to just
@@ -59,22 +60,7 @@ import Bootstrap::StdlibCandidates
 # Every scope's statements in the program, in an order that evaluates each let
 # before its readers.
 fun orderLets(statements: List<Statement>): List<Statement>
-  fun block(expression: Expression): Expression|None
-    ret match(expression)
-      (scope: BlockExpression) => match(_ordered(scope.statements))
-        (ordered: List<Statement>) => with scope(statements = ordered)
-        () => None
-      () => None
-
-  fun branches(statement: Statement): Statement|None
-    ret match(statement)
-      (conditional: IfStatement) => match(_ordered(conditional.trueBlock), _ordered(conditional.falseBlock))
-        (:None, :None) => None
-        (whenTrue, whenFalse) => with conditional(trueBlock = whenTrue ?? conditional.trueBlock,
-            falseBlock = whenFalse ?? conditional.falseBlock)
-      () => None
-
-  ret rewriteStatements(statements, Rewrite(block, keepSpec, branches))
+  ret rewriteStatementScopes(statements, _ordered)
 
 # One sequence in dependency order, keeping the written order wherever it can;
 # None when that is the written order and nothing was promoted.

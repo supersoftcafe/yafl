@@ -815,6 +815,17 @@ def __to_paren_expr(value: e.Expression) -> e.Expression:
     return value
 
 
+def __let_scoped(lets: list[s.Statement], expression: e.Expression) -> e.Expression:
+    """A body written with leading lets: the block that binds them for the
+    expression after them. With none, the expression itself."""
+    return e.BlockExpression(lets[0].line_ref, lets, expression) if lets else expression
+
+
+def __to_let_scoped(value: tuple[list[s.Statement], e.Expression]) -> e.Expression:
+    lets, expression = value
+    return __let_scoped(lets, expression)
+
+
 def __to_expr_lambda(result: p.Result[tuple[list[s.LetStatement], e.Expression]], tokens: list[p.Token]) -> p.Result[e.Expression]:
     parameters, expression = result.value
     params2 = s.DestructureStatement(result.line_ref, '_', None, {}, (), None, None, parameters)
@@ -874,23 +885,29 @@ def __placed_at_its_expression(build, expression=lambda value: value):
 
 
 def __condition(value):
-    return value[0]
+    return value[1]
+
+
+def __if_start(lets: list[s.Statement], at: p.LineRef) -> p.LineRef:
+    """An `if` or `else if` sits at what is written first after its keyword:
+    its first leading let, else its condition (`at`)."""
+    return lets[0].line_ref if lets else at
 
 
 __to_ret_statement = __placed_at_its_expression(lambda value, at: s.ReturnStatement(at, value))
 __to_action_statement = __placed_at_its_expression(lambda value, at: s.ActionStatement(at, value))
 __to_if_statement = __placed_at_its_expression(
-    lambda value, at: s.IfStatement(at, value[0], value[1], []), __condition)
-# An `else if`'s condition and body, with the position it sits at.
-__with_condition_start = __placed_at_its_expression(lambda value, at: (value, at), __condition)
+    lambda value, at: s.IfStatement(__if_start(value[0], at), value[1], value[2], [], lets=value[0]), __condition)
+# An `else if`'s leading lets, condition and body, with the position it sits at.
+__with_condition_start = __placed_at_its_expression(lambda value, at: (value, __if_start(value[0], at)), __condition)
 
 
 def __to_else_if_statement(result: p.Result, tokens: list[p.Token]) -> p.Result[s.ElseIfStatement]:
-    """An `else if` sits at its condition, as an `if` does (folding makes it
-    one), but also keeps its `else` keyword: an orphan is reported there, where
+    """An `else if` sits where an `if` does (folding makes it one), but also
+    keeps its `else` keyword: an orphan is reported there, where
     an orphan `else` is."""
-    (cond, body), line_ref = result.value
-    return p.Result(s.ElseIfStatement(line_ref, cond, body, tokens[0].line_ref),
+    (lets, cond, body), line_ref = result.value
+    return p.Result(s.ElseIfStatement(line_ref, cond, body, tokens[0].line_ref, lets=lets),
                     result.tokens, result.line_ref, result.errors)
 
 
@@ -1014,9 +1031,11 @@ def __to_match_entries(result: p.Result[list], tokens: list[p.Token]) -> p.Resul
                     result.errors + __entry_order_errors(result.value))
 
 
-def __to_match_arm(value: tuple[m.MatchPattern, list[e.Expression], e.Expression], line_ref: p.LineRef) -> m.MatchArm:
+def __to_match_arm(value: tuple[m.MatchPattern, list[tuple[list[s.Statement], e.Expression]], e.Expression],
+                   line_ref: p.LineRef) -> m.MatchArm:
     pattern, guard, body = value
-    return m.MatchArm(line_ref, pattern, body, guard=p.first_or_none(guard))
+    lets, condition = guard[0] if guard else ([], None)
+    return m.MatchArm(line_ref, pattern, body, guard=condition, lets=lets)
 
 
 def __to_match_expression(value: tuple[e.Expression, list[m.MatchArm]], line_ref: p.LineRef) -> m.MatchExpression:
@@ -1112,8 +1131,8 @@ def __to_function(value: tuple[dict[str, e.Expression|None], str, list[s.TypeAli
 
 
 def __to_function_oneliner(value, line_ref: p.LineRef) -> s.FunctionStatement:
-    attributes, name, generics, parameters, dtype, where_traits, expression = value
-    body = e.BlockExpression(line_ref, [], expression)
+    attributes, name, generics, parameters, dtype, where_traits, lets, expression = value
+    body = e.BlockExpression(line_ref, lets, expression)
     statement = s.FunctionStatement(
         line_ref, f"{name}@{line_ref.hash6()}", None, attributes or {}, generics,
         s.DestructureStatement(line_ref, '_', None, {}, (), None, None, parameters),
@@ -1209,6 +1228,15 @@ def parse_statement(tokens: list[p.Token]) -> p.Result[s.Statement]:
 __parse_statement = p.Parser(parse_statement)
 
 
+def parse_leading_lets(tokens: list[p.Token]) -> p.Result[list[s.Statement]]:
+    return __parse_leading_lets_any(tokens) # Real function allows recursion
+# The lets that may open an `if` or `else if` condition, a match guard, and the
+# body of a lambda, a match arm or a one-line function, each ended by `;`:
+# `if let x = f(y); x > 0`. A let is a statement, not an expression, so these
+# are the only places one is written inside an expression.
+__parse_leading_lets = p.Parser(parse_leading_lets)
+
+
 ############
 ## TypeSpecs
 
@@ -1275,7 +1303,9 @@ __parse_maybe_type_params = p.maybe(p.requires(
 __parse_expr_tuple_entry = (((p.discard_sym("*") & __parse_expression).build(__to_spread_entry))
                             | ((p.maybe(p.ident() & p.discard_sym("=")) & __parse_expression).build_from(__to_expr_tuple_entry)))
 __parse_expr_tuple = p.requires(p.sym("("), p.delimited_list(__parse_expr_tuple_entry, ",") & p.discard_sym(")"), "invalid tuple").build(__to_expr_tuple)
-__parse_lambda = (__parse_destructure_parts & p.discard_sym("=>") & __parse_expression) >> __to_expr_lambda
+# A body: its leading lets, then its value.
+__parse_body_expression = (__parse_leading_lets & __parse_expression).map(__to_let_scoped)
+__parse_lambda = (__parse_destructure_parts & p.discard_sym("=>") & __parse_body_expression) >> __to_expr_lambda
 __parse_builtin_op = p.requires(p.sym("__builtin_op__"), p.discard_sym("<") & __parse_type & p.discard_sym(">") & __parse_expr_tuple, "invalid use of __builtin_op__") >> __to_builtin_op
 __parse_pin_set = p.requires(p.sym("__builtin_pin_set__"), __parse_expr_tuple, "invalid use of __builtin_pin_set__") >> __to_pin_set
 __parse_named_fully_qualified = (__named() & p.many(p.discard_sym("::") & __named()) & __parse_maybe_type_params).map(__to_named_fully_qualified)
@@ -1299,7 +1329,7 @@ __parse_match_value = __parse_match_range | __parse_match_bound | __string()
 __parse_match_alternatives = __parse_match_value & p.many(p.discard_sym("|") & __parse_match_value)
 __parse_match_values = p.requires(p.sym("*"), __parse_match_alternatives, "expected a value to compare with after `*`")
 __parse_maybe_arm_guard = p.maybe_requires(
-    p.discard_sym("if"), __parse_expression, "missing guard expression")
+    p.discard_sym("if"), __parse_leading_lets & __parse_expression, "missing guard expression")
 
 # A match pattern, recursive all the way down:
 #   pattern := "*" values                        the value compared
@@ -1336,7 +1366,7 @@ __parse_match_pattern_any = (
 # An arm's entry list is a pattern like any other: the match's value is its
 # subject, or the tuple of its subjects.
 __parse_match_arm = p.block((__parse_match_entries.build(__to_match_pattern_entries) & __parse_maybe_arm_guard
-                             & p.discard_sym("=>") & __parse_expression).build(__to_match_arm),
+                             & p.discard_sym("=>") & __parse_body_expression).build(__to_match_arm),
                             ends_at_closer=True)
 # The subjects are a tuple, collapsing like any other: `match(x)` matches x.
 __parse_match_subject = __parse_expr_tuple.map(__to_paren_expr)
@@ -1431,7 +1461,7 @@ __parse_ret = p.block(p.requires(
 
 __parse_fun = p.block(p.requires(
     p.discard_sym("fun"),
-    (__parse_attributes & p.ident() & __parse_maybe_generic_statement & __parse_destructure_parts & __parse_maybe_colon_type & __parse_maybe_where_constraints & p.discard_sym("=>") & __parse_expression).build(__to_function_oneliner)
+    (__parse_attributes & p.ident() & __parse_maybe_generic_statement & __parse_destructure_parts & __parse_maybe_colon_type & __parse_maybe_where_constraints & p.discard_sym("=>") & __parse_leading_lets & __parse_expression).build(__to_function_oneliner)
     | (__parse_attributes & p.ident() & __parse_maybe_generic_statement & __parse_destructure_parts & __parse_maybe_colon_type & __parse_maybe_where_constraints & p.many(__parse_statement)).build(__to_function),
     "invalid function statement"))
 
@@ -1457,6 +1487,11 @@ __parse_let = p.block(p.requires(
     p.discard_sym("let"),
     __parse_let_generic | __parse_target_type_expr,
     "invalid let statement"))
+
+__parse_leading_lets_any = p.many(p.requires(
+    p.discard_sym("let"),
+    (__parse_let_generic | __parse_target_type_expr) & p.discard_sym(";"),
+    "invalid let: a let before an expression ends with `;`"))
 
 # Anonymous: attributes, optional generics, ONE interface pattern (a type),
 # optional `where`, then the member functions — a TraitInstanceStatement.
@@ -1488,12 +1523,12 @@ __parse_namespace = p.block(p.requires(
 # orphan `else`/`else if` are reported by their `check()`.
 __parse_if = p.block(p.requires(
     p.discard_sym("if"),
-    (__parse_expression & p.many(__parse_statement)) >> __to_if_statement,
+    (__parse_leading_lets & __parse_expression & p.many(__parse_statement)) >> __to_if_statement,
     "invalid if statement"))
 
 __parse_else_if = p.block(p.requires(
     p.discard_sym("else") & p.discard_sym("if"),
-    (__parse_expression & p.many(__parse_statement)) >> __with_condition_start,
+    (__parse_leading_lets & __parse_expression & p.many(__parse_statement)) >> __with_condition_start,
     "invalid else-if statement")) >> __to_else_if_statement
 
 __parse_else = p.block(p.requires(
@@ -1626,29 +1661,15 @@ def __tuple_parts(statement: s.Statement) -> list[s.Statement]:
 
 
 def __split_tuple_destructures(statements: list[s.Statement]) -> list[s.Statement]:
-    """__split_tuple_destructure in every statement list below the top level:
-    a block's, an `if`'s branches and an `else`'s body."""
+    """__split_tuple_destructure in every statement list below the top level
+    (pyast.utils.rewrite_statement_scopes)."""
     def split(scope: list[s.Statement]) -> list[s.Statement] | None:
         if all(__split_tuple_destructure(statement) is None for statement in scope):
             return None
         return [part for statement in scope for part in __tuple_parts(statement)]
 
     def visit(_resolver: g.Resolver, thing: Any) -> Any:
-        if isinstance(thing, e.BlockExpression):
-            parts = split(thing.statements)
-            return rw.UNCHANGED if parts is None else dataclasses.replace(thing, statements=parts)
-        if isinstance(thing, s.IfStatement):
-            true_block = split(thing.true_block)
-            false_block = split(thing.false_block)
-            if true_block is None and false_block is None:
-                return rw.UNCHANGED
-            return dataclasses.replace(thing,
-                                       true_block=thing.true_block if true_block is None else true_block,
-                                       false_block=thing.false_block if false_block is None else false_block)
-        if isinstance(thing, (s.ElseIfStatement, s.ElseStatement)):
-            parts = split(thing.body)
-            return rw.UNCHANGED if parts is None else dataclasses.replace(thing, body=parts)
-        return rw.UNCHANGED
+        return pyast.utils.rewrite_statement_scopes(thing, split)
 
     root = g.ResolverRoot([])
     return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in statements]

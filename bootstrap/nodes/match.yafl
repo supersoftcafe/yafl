@@ -8,12 +8,14 @@ import System::Containers
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
+import Bootstrap::Frontend::CheckStmt
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::MatchCoverage
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::Nodes::Expression
+import Bootstrap::Nodes::Statement::Control
 import Bootstrap::Resolve::Bundle
 import Bootstrap::Resolve::GetType
 import Bootstrap::Resolve::Resolver
@@ -37,13 +39,19 @@ fun checkMatch(mt: MatchExpression, resolver: Resolver, expected: TypeSpec|None)
         (o) => oneErr(a.lineRef, "a match guard must be a Bool")
     ret union(checkExpr(guard, scope, None), boolErr())
 
-  # The body and guard see every name the pattern binds.
+  # The lets, guard and body see every name the pattern binds, and the lets.
   fun armErrs(a: MatchArm): Set<Diagnostic>
     let scope = armBodyScope(a, resolver)
     let guard = match(a.guard)
       (g: Expression) => guardErrs(a, g, scope)
       () => noErrs()
+    let read = match(a.guard)
+      (g: Expression) => listOf(g, a.body)
+      () => listOf(a.body)
     ret union(union(_patternErrors(a.pattern, resolver), checkExpr(a.body, scope, expected)), guard)
+        |> (errors) => branchChecks(a.lets, scope, expected, errors)
+        |> (errors) => union(errors, unevaluableLetErrors(a.lets, a.guard))
+        |> (errors) => union(errors, unusedBindingWarnings(a.lets, a.lets, read))
 
   fun arms(vt: TypeSpec): Set<Diagnostic>
     let start = isConcrete(vt) ? union(subjectErrs, coverageWarnings(mt, vt, resolver)) : subjectErrs
@@ -269,12 +277,14 @@ fun _emArm(st0: ArmEmission, resultType: TypeSpec|None, arm: MatchArm, steps: Li
   let nextLabel = $"match_next_{idx}"
   let prefix = $"arm{idx}"
 
-  # The arm's own `if` guard, evaluated after the bindings: false falls through
-  # to the next arm.
+  # The arm's own `if` guard, evaluated after the bindings and its lets: false
+  # falls through to the next arm.
   fun guarded(st: ArmEmission, guard: Expression): ArmEmission
+    let lets = generateStatements(arm.lets, armResolver, None, $"{prefix}lets")
     let gb = genExpr(guard, armResolver) |> (b) => withPrefix(b, $"{prefix}guard")
     let passLabel = $"match_guardpass_{idx}"
-    ret _emAdd(st, gb)
+    ret _emAdd(st, lets)
+        |> (a) => _emAdd(a, gb)
         |> (a) => _emOp1(a, JumpIfOperation(Dict(), passLabel, mustResult(gb), false))
         |> (a) => _emOp1(a, JumpOperation(Dict(), nextLabel))
         |> (a) => _emOp1(a, LabelOperation(Dict(), passLabel))
