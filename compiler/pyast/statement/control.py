@@ -386,6 +386,8 @@ class IfStatement(Statement):
             for x in statements:
                 errors += x.check(nested, func_ret_type)
             errors += unevaluable_let_errors(statements, [], [])
+            errors += local_let_errors(statements)
+        errors += local_let_errors(self.lets)
         errors += unevaluable_let_errors(self.lets, [*self.true_block, *self.false_block], [self.condition])
         errors += unused_binding_warnings(self.lets, [*self.lets, *self.true_block, *self.false_block], [self.condition])
         return errors
@@ -571,6 +573,23 @@ def generate_statements(stmts: Sequence[Statement], resolver: g.Resolver,
                 else stmt.generate(resolver, func_ret_type))
         bundle = bundle + part.with_prefix(f"{prefix}s{i}")
     return bundle
+
+
+def local_let_errors(statements: Sequence[Statement]) -> list[Error]:
+    """The lets of a scope inside a function. A let is a binding, so it has a
+    value; and only a global declaration takes type parameters: a let inside
+    a function inherits the enclosing function's, as an inner function does."""
+    errors: list[Error] = []
+    for statement in statements:
+        if not isinstance(statement, BindingStatement):
+            continue
+        if statement.default_value is None:
+            errors.append(Error(statement.line_ref, "a let inside a function must have a value"))
+        if statement.type_params:
+            errors.append(Error(statement.line_ref,
+                "only a global declaration takes type parameters — a let inside a function "
+                "inherits the enclosing function's"))
+    return errors
 
 
 def unused_binding_warnings(statements: Sequence[Statement], readers: Iterable[Statement],

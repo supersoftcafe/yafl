@@ -19,4 +19,4 @@ from pyast.statement.instances import TraitInstanceStatement
 from pyast.statement.control import (
     ReturnStatement, ActionStatement, FieldAssignStatement, IfStatement, ElseIfStatement,
     ElseStatement, collapse_else_if, local_finder, compile_scoped,
-    generate_statements, unevaluable_let_errors, unused_binding_warnings)
+    generate_statements, unevaluable_let_errors, unused_binding_warnings, local_let_errors)

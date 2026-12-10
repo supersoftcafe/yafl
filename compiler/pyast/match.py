@@ -471,6 +471,7 @@ class MatchArm:
             gtype = self.guard.get_type(scope)
             if gtype is not None and not (isinstance(gtype, t.BuiltinSpec) and gtype.type_name == "bool"):
                 errors.append(Error(self.line_ref, "a match guard must be a Bool"))
+        errors += s.local_let_errors(self.lets)
         errors += s.unevaluable_let_errors(self.lets, [], [*([self.guard] if self.guard else []), self.body])
         errors += s.unused_binding_warnings(self.lets, self.lets, [*([self.guard] if self.guard else []), self.body])
         return errors

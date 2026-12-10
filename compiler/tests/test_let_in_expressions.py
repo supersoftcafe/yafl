@@ -68,6 +68,28 @@ class TestLetInExpressions(TestCase):
                          "    (n) => n\n")
         self.assertIn("test.yafl[11:5] - linear value 'r' is used inconsistently across branches", errors)
 
+    def test_a_let_without_a_value_is_reported(self):
+        # A let is a binding: inside a function, one without a value binds nothing.
+        errors = _errors("fun main(): Int\n  let x: Int\n  ret x\n")
+        self.assertIn("test.yafl[4:7] - a let inside a function must have a value", errors)
+
+    def test_a_branchs_let_without_a_value_is_reported(self):
+        errors = _errors("fun main(): Int\n  if true\n    let y: Int\n    ret y\n  ret 0\n")
+        self.assertIn("test.yafl[5:9] - a let inside a function must have a value", errors)
+
+    def test_a_leading_let_without_a_value_is_reported(self):
+        errors = _errors("fun main(): Int\n  if let x: Int; true\n    ret x\n  ret 0\n")
+        self.assertIn("test.yafl[4:10] - a let inside a function must have a value", errors)
+
+    def test_a_guards_let_without_a_value_is_reported(self):
+        errors = _errors("fun main(): Int\n  ret match(3)\n    (i) if let h: Int; h > i => h\n    (i) => i\n")
+        self.assertIn("test.yafl[5:16] - a let inside a function must have a value", errors)
+
+    def test_a_let_inside_a_function_with_type_parameters_is_reported(self):
+        errors = _errors("fun main(): Int\n  let id<T> = 1\n  ret id\n")
+        self.assertIn("test.yafl[4:7] - only a global declaration takes type parameters — a let inside a function "
+                      "inherits the enclosing function's", errors)
+
     def test_an_unused_if_let_is_reported(self):
         warnings = _warnings("fun main(): Int\n  if let x = 1; true\n    ret 1\n  ret 0\n")
         self.assertIn("test.yafl[4:10] - warning: 'x' is never used", warnings)

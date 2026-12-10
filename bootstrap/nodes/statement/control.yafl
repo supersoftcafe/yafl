@@ -216,8 +216,11 @@ fun checkIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None
       |> (errors) => union(errors, boolean())
       |> (errors) => branchChecks(conditional.trueBlock, blockScope(conditional.trueBlock, scope), retType, errors)
       |> (errors) => union(errors, unevaluableLetErrors(conditional.trueBlock, List(), List()))
+      |> (errors) => union(errors, localLetErrors(conditional.trueBlock))
       |> (errors) => branchChecks(conditional.falseBlock, blockScope(conditional.falseBlock, scope), retType, errors)
       |> (errors) => union(errors, unevaluableLetErrors(conditional.falseBlock, List(), List()))
+      |> (errors) => union(errors, localLetErrors(conditional.falseBlock))
+      |> (errors) => union(errors, localLetErrors(conditional.lets))
       |> (errors) => union(errors,
           unevaluableLetErrors(conditional.lets, concat(conditional.trueBlock, conditional.falseBlock),
               listOf(conditional.condition)))
@@ -393,6 +396,23 @@ fun generateStatements(statements: List<Statement>, resolver: Resolver, expected
         |> (b) => withPrefix(b, $"{prefix}s{i}")
 
   ret bundleJoin(each(alloc), each(statement))
+
+# The lets of a scope inside a function (local_let_errors). A let is a binding,
+# so it has a value; and only a global declaration takes type parameters: a
+# let inside a function inherits the enclosing function's, as an inner
+# function does.
+fun localLetErrors(statements: List<Statement>): Set<Diagnostic>
+  fun valued(binding: BindingStatement): Set<Diagnostic>
+    ret binding.defaultValue is None ? oneErr(binding.lineRef, "a let inside a function must have a value") : noErrs()
+
+  fun ungeneric(binding: BindingStatement): Set<Diagnostic>
+    ret isEmpty(binding.typeParameters) ? noErrs()
+        : oneErr(binding.lineRef,
+            "only a global declaration takes type parameters — a let inside a function inherits the enclosing function's")
+
+  ret fold(statements, noErrs(), (errors, statement) => match(statement)
+    (binding: BindingStatement) => union(errors, union(valued(binding), ungeneric(binding)))
+    () => errors)
 
 # No value vanishes silently (unused_binding_warnings): a binding `statements`
 # declare that none of `readers` and `values` reads discards its value into
