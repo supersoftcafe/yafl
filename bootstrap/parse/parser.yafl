@@ -889,13 +889,11 @@ class [final] SlotRead(slot: InterpolationPart, closeAt: Int)
 # string and char literals.
 fun _slotAt(split: InterpolationSplit, openAt: Int): SlotRead|ParseFailure
   let close = _slotClose(split.body, openAt + 1)
-  if close.outcome == 0
-    ret _readSlot(split, openAt, close.at)
-  if close.outcome == 1
-    ret _failAtBody(split, close.at, 1, "unterminated literal in interpolation slot")
-  if close.outcome == 2
-    ret _failAtBody(split, close.at, 1, "`{` inside an interpolation slot — write `\\{` for a literal brace")
-  ret _failAtBody(split, openAt, 1, "unterminated interpolation slot — write `\\{` for a literal brace")
+  ret match(close.outcome)
+    (*0) => _readSlot(split, openAt, close.at)
+    (*1) => _failAtBody(split, close.at, 1, "unterminated literal in interpolation slot")
+    (*2) => _failAtBody(split, close.at, 1, "`{` inside an interpolation slot — write `\\{` for a literal brace")
+    () => _failAtBody(split, openAt, 1, "unterminated interpolation slot — write `\\{` for a literal brace")
 
 # outcome: 0 the closing `}` is at `at`; 1 an unterminated literal starts at
 # `at`; 2 a `{` is at `at`; 3 no `}` before the end.
@@ -1017,15 +1015,12 @@ fun _regexTerm(lexeme: String, lineRef: LineRef, state: ParserState): (v: Expres
   ret (RegexExpression(lineRef, slice(lexeme, 3, length(lexeme) - 1)), _bump(state))
 
 fun _parseSymbolTerminal(symbol: String, state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
-  if symbol == "match"
-    ret _parseMatch(_lineAt(state), _bump(state))
-  if symbol == "__builtin_op__"
-    ret _parseBuiltinOp(_lineAt(state), _bump(state))
-  if symbol == "__builtin_pin_set__"
-    ret _parsePinSet(_bump(state))
-  if symbol == "("
-    ret _parseLambdaOrParen(state)
-  ret (_softFail("expected expression", state), state)
+  ret match(symbol)
+    (*"match") => _parseMatch(_lineAt(state), _bump(state))
+    (*"__builtin_op__") => _parseBuiltinOp(_lineAt(state), _bump(state))
+    (*"__builtin_pin_set__") => _parsePinSet(_bump(state))
+    (*"(") => _parseLambdaOrParen(state)
+    () => (_softFail("expected expression", state), state)
 
 # name(::name)* [<types>] — one NamedExpression with the joined path.
 fun _parseNamed(state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
@@ -1474,31 +1469,21 @@ fun _parseStatement(state: ParserState): (v: Statement|ParseFailure, rest: Parse
   let keyword = match(token.kind)
     (:SymbolKind) => token.text
     () => ""
-  if keyword == "class"
-    ret _parseClass(post, _bump(state), false)
-  if keyword == "interface"
-    ret _parseClass(post, _bump(state), true)
-  if keyword == "fun"
-    ret _parseFun(post, _bump(state))
-  if keyword == "let"
-    ret _parseLet(post, _bump(state))
-  if keyword == "typealias"
-    ret _parseTypealias(post, _bump(state))
-  if keyword == "instance"
-    ret _parseInstance(post, _bump(state))
-  if keyword == "import"
-    ret _parsePath(lineRef, _bump(state), false)
-  if keyword == "namespace"
-    ret _parsePath(lineRef, _bump(state), true)
-  if keyword == "ret"
-    ret _parseRet(post, _bump(state))
-  if keyword == "enum"
-    ret _parseEnum(post, _bump(state))
-  if keyword == "if"
-    ret _parseIf(lineRef, _bump(state), 0)
-  if keyword == "else"
-    ret _atSymbol(_bump(state), "if") ? _parseIf(lineRef, _bump(_bump(state)), 1) : _parseElse(lineRef, _bump(state))
-  ret _parseAction(lineRef, state)
+  ret match(keyword)
+    (*"class") => _parseClass(post, _bump(state), false)
+    (*"interface") => _parseClass(post, _bump(state), true)
+    (*"fun") => _parseFun(post, _bump(state))
+    (*"let") => _parseLet(post, _bump(state))
+    (*"typealias") => _parseTypealias(post, _bump(state))
+    (*"instance") => _parseInstance(post, _bump(state))
+    (*"import") => _parsePath(lineRef, _bump(state), false)
+    (*"namespace") => _parsePath(lineRef, _bump(state), true)
+    (*"ret") => _parseRet(post, _bump(state))
+    (*"enum") => _parseEnum(post, _bump(state))
+    (*"if") => _parseIf(lineRef, _bump(state), 0)
+    (*"else") =>
+        _atSymbol(_bump(state), "if") ? _parseIf(lineRef, _bump(_bump(state)), 1) : _parseElse(lineRef, _bump(state))
+    () => _parseAction(lineRef, state)
 
 # Where a statement placed at its expression sits (`ret`, a bare expression,
 # `if` and `else if` at their condition): a leading unary op's own token —
