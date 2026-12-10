@@ -96,7 +96,7 @@ error: `&&` need not evaluate its right side, so the name could be bound to
 nothing.
 
 ```yafl
-fun cube(n: Int): Int => let squared = n * n; squared * n
+fun cube(n: Int) => let squared = n * n; squared * n
 ```
 
 ### `fun`

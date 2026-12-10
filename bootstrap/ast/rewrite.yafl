@@ -124,22 +124,25 @@ fun rewriteStatements(statements: List<Statement>, rewrite: Rewrite): List<State
 # alone: a pass over every scope.
 fun rewriteStatementScopes(statements: List<Statement>,
     rewrite: (:List<Statement>): List<Statement>|None): List<Statement>
-  fun arm(one: MatchArm): MatchArm
+  fun arm(sofar: (arms: List<MatchArm>, changed: Bool), one: MatchArm): (arms: List<MatchArm>, changed: Bool)
     ret match(rewrite(one.lets))
-      (lets: List<Statement>) => with one(lets = lets)
-      () => one
+      (lets: List<Statement>) => (arms = append(sofar.arms, with one(lets = lets)), changed = true)
+      () => (arms = append(sofar.arms, one), changed = sofar.changed)
 
-  fun expression(x: Expression): Expression|None
-    ret match(x)
+  fun arms(matched: MatchExpression): Expression|None
+    let rewritten = fold(matched.arms, (arms = List<MatchArm>(), changed = false), arm)
+    ret rewritten.changed ? with matched(arms = rewritten.arms) : None
+
+  fun expression(node: Expression): Expression|None
+    ret match(node)
       (block: BlockExpression) => match(rewrite(block.statements))
         (rewritten: List<Statement>) => with block(statements = rewritten)
         () => None
-      (matched: MatchExpression) if any(matched.arms, (one) => !isEmpty(one.lets)) =>
-          with matched(arms = map(matched.arms, arm))
+      (matched: MatchExpression) => arms(matched)
       () => None
 
-  fun statement(st: Statement): Statement|None
-    ret match(st)
+  fun statement(node: Statement): Statement|None
+    ret match(node)
       (conditional: IfStatement) => match(rewrite(conditional.lets), rewrite(conditional.trueBlock),
           rewrite(conditional.falseBlock))
         (:None, :None, :None) => None

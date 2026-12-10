@@ -93,12 +93,15 @@ fun _walkDoc(d: Doc, p: Place): (d: Doc, p: Place)
 fun _walkDocs(ds: List<Doc>, p: Place): (ds: List<Doc>, p: Place)
   ret fold(ds, (ds = List<Doc>(), p = p), (acc, d) => _walkDoc(d, acc.p) |> (w) => (ds = append(acc.ds, w.d), p = w.p))
 
-# Both layouts hold the same anchors, so each gets the same comments; only one
-# is printed.
+# Each layout is given the comments it has a place for; only one is printed.
+# A first layout with no place for a comment the alternative places is no
+# choice at all: the alternative is printed (a function body of lets with a
+# comment among them stays a block).
 fun _walkChoice(ch: DChoice, p: Place): (d: Doc, p: Place)
   ret _walkDoc(ch.dFirst, p)
-      |> (first) => _walkDoc(ch.dAlt, p)
-      |> (alt) => (d = with ch(dFirst = first.d, dAlt = alt.d), p = alt.p)
+      |> (first) => (first, _walkDoc(ch.dAlt, p))
+      |> (first, alt) => itemCount(first.p.plComments) > itemCount(alt.p.plComments) ? alt
+          : (d = with ch(dFirst = first.d, dAlt = alt.d), p = alt.p)
 
 fun _walkDecls(ds: DDecls, p: Place): (d: Doc, p: Place)
   ret fold(ds.dDecls, (ds = List<Decl>(), p = p),

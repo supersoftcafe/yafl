@@ -125,7 +125,7 @@ class BlockExpression(Expression):
             xtype = self.value.get_type(nested)
             if xtype is not None and t.trivially_assignable_equals(nested, expected_type, xtype) is False:
                 val_errs = [Error(self.value.line_ref, "Incorrect type")]
-        return (stmt_errs + val_errs + s.unevaluable_let_errors(self.statements, self.value)
+        return (stmt_errs + val_errs + s.unevaluable_let_errors(self.statements, [], [self.value])
                 + s.unused_binding_warnings(self.statements, self.statements, [self.value]))
 
     def generate(self, resolver: g.Resolver) -> g.OperationBundle:

@@ -335,7 +335,7 @@ class _Checker:
                 for name, spec in self._linear_bindings(arm.pattern):
                     arm_env[name] = spec
                     arm_obls.append((name, self.leaves(spec)))
-                c = self._count(arm.body, arm_env, arm_resolver)
+                c = self._count_guarded_body(arm, arm_env, arm_resolver)
                 for nm, leaves in arm_obls:
                     self._discharge(nm, leaves, c, arm.line_ref)
                     for leaf in leaves:
@@ -384,6 +384,26 @@ class _Checker:
             else:
                 total += self._count(lam, env, resolver)
         return total
+
+    def _count_guarded_body(self, arm: m.MatchArm, env: dict[str, t.TypeSpec],
+                            resolver: g.Resolver) -> Counter:
+        """An arm body's counts. The lets before its guard run on two paths:
+        the guard passes and the body runs, or it fails and the next arm is
+        tried. So each linear binding they make is consumed once on both, by
+        the lets or the guard, never by the body; and is discharged here."""
+        if not arm.lets:
+            return self._count(arm.body, env, resolver)
+        lets_env = dict(env)
+        bindings: list[tuple[str, t.TypeSpec, LineRef]] = []
+        head = self._count_suffix(arm.lets, 0, lets_env, resolver, None, bindings)
+        if arm.guard is not None:
+            head += self._count(arm.guard, lets_env, resolver)
+        body = self._count(arm.body, lets_env, resolver)
+        owned = {(name, leaf) for name, spec, _ in bindings for leaf in self.leaves(spec)}
+        own = self._merge(_owned(head + body, owned), _owned(head, owned), arm.line_ref)
+        for name, spec, line_ref in bindings:
+            self._discharge(name, self.leaves(spec), own, line_ref)
+        return _not_owned(body, owned)
 
     def _linear_parameter_positions(self, fn: e.Expression) -> set[int]:
         if not isinstance(fn, e.NamedExpression):
@@ -549,25 +569,23 @@ class _Checker:
             head_bindings: list[tuple[str, t.TypeSpec, LineRef]] = []
             head = self._count_suffix(stmt.lets, 0, head_env, scope, None, head_bindings)
             head += self._count(stmt.condition, head_env, scope)
-            t_res = g.ResolverData(scope, s.local_finder(stmt.true_block))
-            f_res = g.ResolverData(scope, s.local_finder(stmt.false_block))
-            t_branch = self._count_statement_list(stmt.true_block, head_env, t_res)
-            f_branch = self._count_statement_list(stmt.false_block, head_env, f_res)
+            true_scope = g.ResolverData(scope, s.local_finder(stmt.true_block))
+            false_scope = g.ResolverData(scope, s.local_finder(stmt.false_block))
+            true_counts = self._count_statement_list(stmt.true_block, head_env, true_scope)
+            false_counts = self._count_statement_list(stmt.false_block, head_env, false_scope)
             if head_bindings:
                 owned = {(name, leaf) for name, spec, _ in head_bindings for leaf in self.leaves(spec)}
-
-                def split(counts: Counter, keep: bool) -> Counter:
-                    return Counter({k: v for k, v in counts.items() if (k in owned) == keep})
-
-                own = self._merge(split(head + t_branch, True), split(head + f_branch, True), stmt.line_ref)
+                own = self._merge(_owned(head + true_counts, owned), _owned(head + false_counts, owned),
+                                  stmt.line_ref)
                 for name, spec, line_ref in head_bindings:
                     self._discharge(name, self.leaves(spec), own, line_ref)
-                head, t_branch, f_branch = split(head, False), split(t_branch, False), split(f_branch, False)
+                head = _not_owned(head, owned)
+                true_counts, false_counts = _not_owned(true_counts, owned), _not_owned(false_counts, owned)
             cont = self._count_statement_list(stmts[i + 1:], local_env, resolver,
                                               trailing_value)
-            t_path = t_branch if self._terminates(stmt.true_block) else t_branch + cont
-            f_path = f_branch if self._terminates(stmt.false_block) else f_branch + cont
-            return head + self._merge(t_path, f_path, stmt.line_ref)
+            true_path = true_counts if self._terminates(stmt.true_block) else true_counts + cont
+            false_path = false_counts if self._terminates(stmt.false_block) else false_counts + cont
+            return head + self._merge(true_path, false_path, stmt.line_ref)
 
         if isinstance(stmt, (s.ClassStatement, s.EnumStatement)):
             # A nested type declaration — check it as its own scope.
@@ -724,3 +742,13 @@ def _resolve_path(expression: e.Expression) -> tuple[str, Path] | None:
 
 def _is_prefix(prefix: Path, full: Path) -> bool:
     return len(prefix) <= len(full) and full[:len(prefix)] == prefix
+
+
+def _owned(counts: Counter, owned: set) -> Counter:
+    """The counts of the obligations in `owned`: a scope's own bindings."""
+    return Counter({key: n for key, n in counts.items() if key in owned})
+
+
+def _not_owned(counts: Counter, owned: set) -> Counter:
+    """The counts of every obligation but those in `owned`."""
+    return Counter({key: n for key, n in counts.items() if key not in owned})

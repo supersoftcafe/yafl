@@ -107,8 +107,9 @@ fun _printRun(run: List<Statement>, first: Bool): List<Doc>
 # namespace or imports above it.
 fun _printDecls(run: List<Statement>, first: Bool): Doc
   ret decls(fold(run, (ds = List<Decl>(), first = first, leading = true),
-      (acc, st) => (ds = append(acc.ds,
-          Decl(cat(anchorTopDecl(st.lineRef, acc.leading), acc.first ? nothing() : hardLine()), _printStmt(st))),
+      (sofar, statement) => (ds = append(sofar.ds,
+          Decl(cat(anchorTopDecl(statement.lineRef, sofar.leading), sofar.first ? nothing() : hardLine()),
+              _printStmt(statement))),
           first = false, leading = false)).ds)
 
 fun _printImports(run: List<Statement>, first: Bool): List<Doc>
@@ -165,14 +166,14 @@ fun _printStmt(st: Statement): Doc
 # statement on more than one line has a blank line on each side. An `if` and
 # the `else if`s and `else` after it are one statement.
 fun _blockDoc(ss: List<Statement>): Doc
-  fun line(st: Statement, first: Bool): Doc
-    ret cat(anchorStmt(st.lineRef, first), hardLine())
+  fun line(statement: Statement, first: Bool): Doc
+    ret cat(anchorStmt(statement.lineRef, first), hardLine())
 
-  fun added(ds: List<Decl>, st: Statement): List<Decl>
-    ret match(st, head(takeLastOne(ds)))
-      (:ElseIfStatement|ElseStatement, chain: Decl) => append(dropLastOne(ds),
-          with chain(declBody = cat(chain.declBody, line(st, true), _printStmt(st))))
-      () => append(ds, Decl(line(st, isEmpty(ds)), _printStmt(st)))
+  fun added(written: List<Decl>, statement: Statement): List<Decl>
+    ret match(statement, head(takeLastOne(written)))
+      (:ElseIfStatement|ElseStatement, chain: Decl) => append(dropLastOne(written),
+          with chain(declBody = cat(chain.declBody, line(statement, true), _printStmt(statement))))
+      () => append(written, Decl(line(statement, isEmpty(written)), _printStmt(statement)))
 
   ret nest(2, decls(fold(ss, List<Decl>(), added)))
 
@@ -191,7 +192,7 @@ fun _printFun(f: FunctionStatement): Doc
 # `ret e` (USER RULING #91). How the source wrote it makes no difference.
 fun _funBodyDoc(signature: Doc, r: TypeSpec|None, bk: BlockExpression): Doc
   let block = cat(signature, _blockDoc(_withRet(bk)))
-  let lineable = all(bk.statements, (st) => st is BindingStatement) && !(bk.value is NothingExpression)
+  let lineable = all(bk.statements, (statement) => statement is BindingStatement) && !(bk.value is NothingExpression)
   let body: Expression = isEmpty(bk.statements) ? bk.value : bk
   ret lineable && !_declaresType(r) ? choice(cat(signature, _arrowDoc(body)), block, 2) : block
 
@@ -218,7 +219,8 @@ fun _unionOf(ws: List<TypeSpec>): TypeSpec
 # one line when it fits, else broken after each `;`, the rest four in.
 fun _letsThenDoc(lets: List<Statement>, value: Expression): Doc
   ret isEmpty(lets) ? _exprDoc(value)
-      : group(nest(4, cat(cat(flatMap(lets, (st) => listOf(_printStmt(st), text(";"), line()))), _exprDoc(value))))
+      : group(nest(4,
+          cat(cat(flatMap(lets, (statement) => listOf(_printStmt(statement), text(";"), line()))), _exprDoc(value))))
 
 # The block's statements and, unless it ends in nothing, its value as `ret`.
 fun _withRet(bk: BlockExpression): List<Statement>

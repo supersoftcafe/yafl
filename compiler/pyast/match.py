@@ -42,6 +42,7 @@ import pyast.resolver as g
 import pyast.statement as s
 import pyast.typespec as t
 import pyast.hints as h
+import pyast.utils as u
 from pyast import enum_tree, match_coverage, union_repr
 
 
@@ -446,7 +447,7 @@ class MatchArm:
         # step with the body's NamedExpressions, which the binding resolver
         # rewrote as the body compiled.
         bindings = _pattern_scope(self.pattern, resolver)
-        new_lets, lets_stmts, lets_hints = s.compile_scoped(self.lets, bindings, func_ret_type)
+        new_lets, lets_globals, lets_hints = s.compile_scoped(self.lets, bindings, func_ret_type)
         scope = self.__with_lets(new_lets, bindings)
         new_body, body_stmts, body_hints = self.body.compile(scope, func_ret_type)
         new_guard, guard_stmts, guard_hints = (self.guard.compile(scope, None)
@@ -454,8 +455,8 @@ class MatchArm:
         pattern, pattern_stmts, pattern_hints = _compile_pattern(self.pattern, resolver)
         arm = dataclasses.replace(self, pattern=pattern, body=new_body, guard=new_guard, lets=new_lets)
         hints = h.merge(lets_hints, body_hints, pattern_hints, guard_hints)
-        let_names = {let.name for x in new_lets for let in x.flatten()}
-        return (arm, lets_stmts + body_stmts + pattern_stmts + guard_stmts,
+        let_names = {let.name for let in u.binding_lets(new_lets)}
+        return (arm, lets_globals + body_stmts + pattern_stmts + guard_stmts,
                 h.without(hints, arm.bound_names() | let_names))
 
     def get_body_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
@@ -464,13 +465,13 @@ class MatchArm:
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list:
         scope = self.body_resolver(resolver)
         errors = _pattern_errors(self.pattern, resolver) + self.body.check(scope, func_ret_type)
-        errors += [err for x in self.lets for err in x.check(scope, func_ret_type)]
+        errors += [err for let in self.lets for err in let.check(scope, func_ret_type)]
         if self.guard is not None:
             errors += self.guard.check(scope, None)
             gtype = self.guard.get_type(scope)
             if gtype is not None and not (isinstance(gtype, t.BuiltinSpec) and gtype.type_name == "bool"):
                 errors.append(Error(self.line_ref, "a match guard must be a Bool"))
-        errors += s.unevaluable_let_errors(self.lets, self.guard)
+        errors += s.unevaluable_let_errors(self.lets, [], [*([self.guard] if self.guard else []), self.body])
         errors += s.unused_binding_warnings(self.lets, self.lets, [*([self.guard] if self.guard else []), self.body])
         return errors
 

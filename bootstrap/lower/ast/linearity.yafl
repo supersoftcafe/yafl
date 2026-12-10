@@ -450,7 +450,30 @@ fun _countArm(arm: MatchArm, env: Dict<String, _Owed>, scope: Resolver, resolver
         _discharge(binding.name, leaves, acc.counts, arm.lineRef, false, acc.errors))
 
   let armEnv = fold(bound.bindings, env, (acc, binding) => put(acc, binding.name, _Value(binding.spec)))
-  ret fold(bound.bindings, _count(arm.body, armEnv, armBodyScope(arm, scope), resolver, bound.errors), discharged)
+  ret fold(bound.bindings, _countGuardedBody(arm, armEnv, armBodyScope(arm, scope), resolver, bound.errors),
+      discharged)
+
+# An arm body's counts. The lets before its guard run on two paths: the guard
+# passes and the body runs, or it fails and the next arm is tried. So each
+# linear binding they make is consumed once on both, by the lets or the
+# guard, never by the body; and is discharged here.
+fun _countGuardedBody(arm: MatchArm, env: Dict<String, _Owed>, scope: Resolver, resolver: Resolver,
+    errors: Set<Diagnostic>): _Counted
+  if isEmpty(arm.lets)
+    ret _count(arm.body, env, scope, resolver, errors)
+  let lets = _countSuffix(arm.lets, env, scope, resolver, None, List(), errors)
+  let letsEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, _Value(local.spec)))
+  let guard = match(arm.guard)
+    (present: Expression) => _count(present, letsEnv, scope, resolver, lets.counted.errors)
+    () => _Counted(Dict(), lets.counted.errors)
+  let head = _plus(lets.counted.counts, guard.counts)
+  let body = _count(arm.body, letsEnv, scope, resolver, guard.errors)
+  let owned = Set(map(lets.locals, (local) => local.name))
+  let own = _merge(_owned(_plus(head, body.counts), owned), _owned(head, owned), arm.lineRef, body.errors)
+  let ownChecked = fold(lets.locals, own.errors,
+      (checked, local) => _discharge(local.name, _leaves(local.spec, resolver, Set()), own.counts, local.line, false,
+          checked))
+  ret _Counted(_notOwned(body.counts, owned), ownChecked)
 
 
 # ══ blocks and statement lists ══════════════════════════════════════════════
@@ -600,7 +623,7 @@ fun _countIf(branch: IfStatement, rest: List<Statement>, env: Dict<String, _Owed
     trailing: Expression|None, errors: Set<Diagnostic>): _Counted
   let headScope = ifScope(branch, scope)
   let lets = _countSuffix(branch.lets, env, headScope, resolver, None, List(), errors)
-  let headEnv = fold(lets.locals, env, (acc, local) => put(acc, local.name, _Value(local.spec)))
+  let headEnv = fold(lets.locals, env, (owed, local) => put(owed, local.name, _Value(local.spec)))
   let condition = _count(branch.condition, headEnv, headScope, resolver, lets.counted.errors)
   let head = _plus(lets.counted.counts, condition.counts)
   let whenTrue = _countStatementList(branch.trueBlock, None, headEnv, blockScope(branch.trueBlock, headScope), resolver,
@@ -608,25 +631,28 @@ fun _countIf(branch: IfStatement, rest: List<Statement>, env: Dict<String, _Owed
   let whenFalse = _countStatementList(branch.falseBlock, None, headEnv, blockScope(branch.falseBlock, headScope),
       resolver, whenTrue.errors)
   let owned = Set(map(lets.locals, (local) => local.name))
-
-  # The counts of the `if`'s own lets (keep), or of everything else.
-  fun split(counts: Dict<String, Int>, keep: Bool): Dict<String, Int>
-    ret fold(keys(counts), Dict<String, Int>(),
-        (acc, key) => contains(owned, _nameOf(key)) == keep ? put(acc, key, get(counts, key) ?? 0) : acc)
-
-  fun discharged(acc: Set<Diagnostic>, local: _Local, counts: Dict<String, Int>): Set<Diagnostic>
-    ret _discharge(local.name, _leaves(local.spec, resolver, Set()), counts, local.line, false, acc)
-
-  let own = _merge(split(_plus(head, whenTrue.counts), true), split(_plus(head, whenFalse.counts), true),
+  let own = _merge(_owned(_plus(head, whenTrue.counts), owned), _owned(_plus(head, whenFalse.counts), owned),
       branch.lineRef, whenFalse.errors)
-  let ownChecked = fold(lets.locals, own.errors, (acc, local) => discharged(acc, local, own.counts))
+  let ownChecked = fold(lets.locals, own.errors,
+      (errors, local) => _discharge(local.name, _leaves(local.spec, resolver, Set()), own.counts, local.line, false,
+          errors))
   let continuation = _countStatementList(rest, trailing, env, scope, resolver, ownChecked)
-  let trueCounts = split(whenTrue.counts, false)
-  let falseCounts = split(whenFalse.counts, false)
+  let trueCounts = _notOwned(whenTrue.counts, owned)
+  let falseCounts = _notOwned(whenFalse.counts, owned)
   let truePath = terminates(branch.trueBlock) ? trueCounts : _plus(trueCounts, continuation.counts)
   let falsePath = terminates(branch.falseBlock) ? falseCounts : _plus(falseCounts, continuation.counts)
   let merged = _merge(truePath, falsePath, branch.lineRef, continuation.errors)
-  ret with merged(counts = _plus(split(head, false), merged.counts))
+  ret with merged(counts = _plus(_notOwned(head, owned), merged.counts))
+
+# The counts of the obligations of the bindings in `owned`: a scope's own.
+fun _owned(counts: Dict<String, Int>, owned: Set<String>): Dict<String, Int>
+  ret fold(keys(counts), Dict<String, Int>(),
+      (kept, key) => contains(owned, _nameOf(key)) ? put(kept, key, get(counts, key) ?? 0) : kept)
+
+# The counts of every obligation but those of the bindings in `owned`.
+fun _notOwned(counts: Dict<String, Int>, owned: Set<String>): Dict<String, Int>
+  ret fold(keys(counts), Dict<String, Int>(),
+      (kept, key) => contains(owned, _nameOf(key)) ? kept : put(kept, key, get(counts, key) ?? 0))
 
 # A path expression moves every leaf that has its path as a prefix; a path
 # that runs past a leaf (into a non-linear field) moves nothing.

@@ -172,14 +172,17 @@ fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List
       (literal: LambdaExpression) => replaced(changed, lambdaScope(literal))
       () => (state = changed, replacement = None)
 
+  fun replacedStatement(changed: Bool, rewritten: _Statement): (state: Bool, replacement: Statement|None)
+    ret (state = changed || rewritten.changed, replacement = rewritten.changed ? rewritten.value : None)
+
   # A nested function is a function, so its parameters drop as a top-level
-  # one's do; its body is already rewritten.
+  # one's do; its body is already rewritten. An `if` drops its own lets.
   fun statements(changed: Bool, _scope: Resolver, node: Statement): (state: Bool, replacement: Statement|None)
     ret match(node)
       (function: FunctionStatement(body = body: Expression)) if !hasAttr(function.attributes, "foreign") =>
-          _withOwnParameters(inserter, function, _Expression(body, false), wheres)
-              |> (rewritten) => (state = changed || rewritten.changed,
-                  replacement = rewritten.changed ? rewritten.value : None)
+          replacedStatement(changed, _withOwnParameters(inserter, function, _Expression(body, false), wheres))
+      (conditional: IfStatement) if !isEmpty(conditional.lets) =>
+          replacedStatement(changed, _rewriteIf(inserter, conditional, wheres))
       () => (state = changed, replacement = None)
 
   let walked = walkExpression(expression, emptyResolver, false,
@@ -190,17 +193,42 @@ fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List
 # are balanced path by path.
 fun _rewriteScope(inserter: _Inserter, bindings: List<Statement>, body: Expression, wheres: List<TypeSpec>): _Expression
   let referenced = Set(referencedNames(body, List()))
-
-  fun eligible(acc: List<LetStatement>, binding: Statement): List<LetStatement>
-    ret match(binding)
-      (variable: LetStatement) if _eligible(inserter, variable, wheres) => append(acc, variable)
-      () => acc
-
-  let candidates = fold(bindings, List<LetStatement>(), eligible)
+  let candidates = _candidates(inserter, bindings, wheres)
   let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
   let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
   let dropped = isEmpty(unused) ? _Expression(body, false) : _Expression(_withDrops(body, unused), true)
   ret fold(partlyUsed, dropped, _balance)
+
+# The bindings that may drop.
+fun _candidates(inserter: _Inserter, bindings: List<Statement>, wheres: List<TypeSpec>): List<LetStatement>
+  fun eligible(candidates: List<LetStatement>, binding: Statement): List<LetStatement>
+    ret match(binding)
+      (variable: LetStatement) if _eligible(inserter, variable, wheres) => append(candidates, variable)
+      () => candidates
+
+  ret fold(bindings, List<LetStatement>(), eligible)
+
+# An `if`'s own lets. One nothing reads drops as each branch starts: nothing
+# reads it, so there is nothing to drain first. One read on some paths is
+# balanced over the branches. Nothing after the `if` sees them.
+fun _rewriteIf(inserter: _Inserter, conditional: IfStatement, wheres: List<TypeSpec>): _Statement
+  let referenced = Set(referencedInStmt(conditional, List()))
+  let candidates = _candidates(inserter, bindingLets(conditional.lets, List()), wheres)
+  let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
+  let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
+  let calls = map(unused, _dropCall)
+  let dropped = isEmpty(unused) ? (conditional = conditional, changed = false)
+      : (conditional = with conditional(trueBlock = concat(calls, conditional.trueBlock),
+          falseBlock = concat(calls, conditional.falseBlock)), changed = true)
+
+  # An `if`'s own let is held from the `if` on, and seen by nothing after it.
+  fun balanced(scope: (conditional: IfStatement, changed: Bool),
+      variable: LetStatement): (conditional: IfStatement, changed: Bool)
+    ret match(_ensureIf(scope.conditional, false, false, variable))
+      (fixed: _FixedStatement(value = rewritten: IfStatement)) if fixed.did => (conditional = rewritten, changed = true)
+      () => scope
+
+  ret fold(partlyUsed, dropped, balanced) |> (scope) => _Statement(scope.conditional, scope.changed)
 
 # A block's statements and value; any other expression is a value alone.
 fun _blockParts(body: Expression): (statements: List<Statement>, value: Expression)

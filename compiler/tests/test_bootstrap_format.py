@@ -900,6 +900,31 @@ fun typed(n: Int): Int
   ret squared * n
 """),
 
+    # A layout that has no place for a comment is never chosen: a body of lets with a comment
+    # among them stays a block, though `=> let …; value` would fit (#70).
+    "comment_keeps_block": ("""\
+namespace Fmt
+
+import System
+
+fun small(n: Int)
+  let a = n
+  # why b
+  let b = a
+  ret b
+""",
+"""\
+namespace Fmt
+
+import System
+
+fun small(n: Int)
+  let a = n
+  # why b
+  let b = a
+  ret b
+"""),
+
     # `typealias Name: Type`, colon tight like every other.
     "typealias": ("""\
 namespace Fmt

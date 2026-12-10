@@ -51,6 +51,23 @@ class TestLetInExpressions(TestCase):
         errors = _errors("fun main(): Int\n  ret match(3)\n    (i) if let h = i; h > 1 => h\n    (i) => h\n")
         self.assertIn("test.yafl[6:12] - Failed to resolve h", errors)
 
+    def test_a_cycle_among_an_ifs_lets_read_in_a_branch_is_reported(self):
+        errors = _errors("fun main(): Int\n  if let a = b + 1; let b = a + 1; true\n    ret a\n  ret 0\n")
+        self.assertIn("test.yafl[5:9] - 'a' can never be evaluated: its value needs itself, through 'b'", errors)
+
+    def test_a_cycle_among_a_guards_lets_read_in_the_arm_is_reported(self):
+        errors = _errors("fun main(): Int\n  ret match(3)\n    (i) if let a = b + i; let b = a; true => a\n"
+                         "    (i) => i\n")
+        self.assertIn("test.yafl[5:46] - 'a' can never be evaluated: its value needs itself, through 'b'", errors)
+
+    def test_a_guards_linear_let_used_by_the_body_is_reported(self):
+        # The guard may fail, so the arm's body cannot be the one to consume it.
+        errors = _errors("class [linear,final] Res(x: Int)\n  fun [terminal] fin(): None\n    ret None\n"
+                         "fun sink(r: Res): Int\n  let _ = r.fin()\n  ret 4\n"
+                         "fun main(): Int\n  ret match(3)\n    (n) if let r = Res(n); n > 1 => sink(r)\n"
+                         "    (n) => n\n")
+        self.assertIn("test.yafl[11:5] - linear value 'r' is used inconsistently across branches", errors)
+
     def test_an_unused_if_let_is_reported(self):
         warnings = _warnings("fun main(): Int\n  if let x = 1; true\n    ret 1\n  ret 0\n")
         self.assertIn("test.yafl[4:10] - warning: 'x' is never used", warnings)

@@ -135,3 +135,121 @@ fun program(): Int
 
 fun [test("a one-line function's body may open with lets")] check(): None|TestFailure
   ret assertEqInt(program(), 27, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LambdaCapturesAnIfLet
+
+import System
+import System::Test
+
+fun program(): Int
+  if let base = 10; base > 5
+    let add = (n: Int) => n + base
+    ret add(1)
+  ret 0
+
+fun [test("a lambda in an if's branch captures the if's let")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LambdaCapturesAGuardLet
+
+import System
+import System::Test
+
+fun apply(f: (:Int): Int, x: Int): Int
+  ret f(x)
+
+fun pick(value: Int): Int
+  ret match(value)
+    (n) if let base = n * 2; base > 4 => apply((m: Int) => m + base, n)
+    (n) => n
+
+fun program(): Int
+  ret pick(3) + pick(1)
+
+fun [test("a lambda in an arm's body captures the guard's let")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LetsOutOfOrder
+
+import System
+import System::Test
+
+fun guarded(value: Int): Int
+  ret match(value)
+    (n) if let doubled = half * 4; let half = n / 2; doubled > 3 => doubled
+    (n) => n
+
+fun program(): Int
+  if let total = part + 1; let part = 2; total > 2
+    ret total + guarded(4)
+  ret 0
+
+fun [test("leading lets may be written in any order, as a block's may")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LinearIfLetDrops
+
+import System
+import System::Test
+
+class [linear,final] Res(x: System::Int)
+  fun [terminal] fin(): System::None
+    ret None
+
+instance [ambient] System::Drop<Res>
+  fun drop(self: Res): System::None
+    System::print("dropped\n")
+    ret self.fin()
+
+fun sink(r: Res): System::Int
+  let _ = r.fin()
+  ret 4
+
+fun unused(flag: System::Bool): System::Int
+  if let r = Res(1); flag
+    ret 1
+  ret 2
+
+fun partly(flag: System::Bool): System::Int
+  if let r = Res(1); flag
+    ret sink(r)
+  ret 2
+
+fun program(): System::Int
+  let first = unused(true)
+  let second = unused(false)
+  let third = partly(true)
+  ret first + second + third + partly(false)
+
+fun [test("an if's linear let drops on each path that does not consume it",
+    stdout = "dropped\ndropped\ndropped\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 9, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LinearGuardLetConsumedInGuard
+
+import System
+import System::Test
+
+class [linear,final] Res(x: System::Int)
+  fun [terminal] fin(): System::None
+    ret None
+
+fun sink(r: Res): System::Int
+  let _ = r.fin()
+  ret 4
+
+fun pick(value: System::Int): System::Int
+  ret match(value)
+    (n) if let r = Res(n); sink(r) > n => 1
+    (n) => n
+
+fun program(): System::Int
+  ret pick(2) + pick(7)
+
+fun [test("a guard's linear let consumed by the guard")] check(): None|TestFailure
+  ret assertEqInt(program(), 8, "program()")

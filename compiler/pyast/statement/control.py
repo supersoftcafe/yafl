@@ -355,7 +355,7 @@ class IfStatement(Statement):
             false_block=rw.seq(self.false_block, false_resolver, replace))
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[Statement | None, list[Statement], h.Hints]:
-        new_lets, lets_glb, lets_hints = compile_scoped(self.lets, resolver, func_ret_type)
+        new_lets, lets_globals, lets_hints = compile_scoped(self.lets, resolver, func_ret_type)
         scope = g.ResolverData(resolver, local_finder(new_lets)) if new_lets else resolver
         new_cond, cond_glb, cond_hints = self.condition.compile(scope, t.BuiltinSpec(self.line_ref, "bool"))
 
@@ -370,12 +370,12 @@ class IfStatement(Statement):
         return dataclasses.replace(self, lets=new_lets, condition=new_cond,
                                     true_block=new_true,
                                     false_block=new_false), \
-            lets_glb + cond_glb + true_glb + false_glb, \
+            lets_globals + cond_glb + true_glb + false_glb, \
             h.without(hints, {let.name for let in u.binding_lets(new_lets)})
 
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list[Error]:
         scope = self.scope(resolver)
-        errors: list[Error] = [err for x in self.lets for err in x.check(scope, func_ret_type)]
+        errors: list[Error] = [err for let in self.lets for err in let.check(scope, func_ret_type)]
         errors += self.condition.check(scope, t.BuiltinSpec(self.line_ref, "bool"))
         cond_type = self.condition.get_type(scope)
         if cond_type is not None and not t.trivially_assignable_equals(
@@ -385,8 +385,8 @@ class IfStatement(Statement):
             nested = g.ResolverData(scope, local_finder(statements))
             for x in statements:
                 errors += x.check(nested, func_ret_type)
-            errors += unevaluable_let_errors(statements, None)
-        errors += unevaluable_let_errors(self.lets, self.condition)
+            errors += unevaluable_let_errors(statements, [], [])
+        errors += unevaluable_let_errors(self.lets, [*self.true_block, *self.false_block], [self.condition])
         errors += unused_binding_warnings(self.lets, [*self.lets, *self.true_block, *self.false_block], [self.condition])
         return errors
 
@@ -590,7 +590,8 @@ def unused_binding_warnings(statements: Sequence[Statement], readers: Iterable[S
             for name, line_ref in declared if name not in referenced]
 
 
-def unevaluable_let_errors(statements: Sequence[Statement], value: e.Expression | None) -> list[Error]:
+def unevaluable_let_errors(statements: Sequence[Statement], readers: Iterable[Statement],
+                           values: Iterable[e.Expression]) -> list[Error]:
     """A let whose value needs itself on every evaluation can never produce
     one: `let a = a + 1`, or `let a = b` beside `let b = a`. Only reads that
     happen on every path count (`u.names_always_read`): one inside a lambda, a
@@ -599,8 +600,9 @@ def unevaluable_let_errors(statements: Sequence[Statement], value: e.Expression 
 
     Like an ambiguous name, such a let is an error only where it is read: a
     cycle that nothing outside it reads is never evaluated. Each read from
-    outside the cycle — a sibling statement, a nested scope, the block's
-    value — is reported."""
+    outside the cycle — a sibling statement, a nested scope, and `readers` and
+    `values`, the statements and expressions beyond the sequence that see it
+    (a block's value, an `if`'s condition and branches) — is reported."""
     names: dict[str, int] = {}
     for i, stmt in enumerate(statements):
         if isinstance(stmt, BindingStatement):
@@ -621,9 +623,8 @@ def unevaluable_let_errors(statements: Sequence[Statement], value: e.Expression 
         cycle_names = {let.name for i in members if isinstance(statements[i], BindingStatement)
                        for let in statements[i].flatten()}
         written = sorted(g.bare_name(n) for n in cycle_names)
-        readers = [x for i, x in enumerate(statements) if i not in members]
-        readers += [value] if value is not None else []
-        for reader in readers:
+        outside = [statement for i, statement in enumerate(statements) if i not in members]
+        for reader in [*outside, *readers, *values]:
             for ref in u.name_references(reader, cycle_names):
                 others = [w for w in written if w != g.bare_name(ref.name)]
                 through = f", through {', '.join(repr(w) for w in others)}" if others else ""

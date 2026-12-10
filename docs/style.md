@@ -98,7 +98,7 @@ becomes a block.
 
 ```yafl
 fun inc(a: Int) => a + 1
-fun square(a: Int) => let doubled = a * a; doubled + 1
+fun squarePlusOne(a: Int) => let squared = a * a; squared + 1
 
 
 fun dec(a: Int): Int

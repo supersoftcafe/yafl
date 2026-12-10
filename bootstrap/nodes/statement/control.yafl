@@ -215,10 +215,12 @@ fun checkIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None
       |> (errors) => union(errors, checkExpr(conditional.condition, scope, BuiltinSpec(conditional.lineRef, "bool")))
       |> (errors) => union(errors, boolean())
       |> (errors) => branchChecks(conditional.trueBlock, blockScope(conditional.trueBlock, scope), retType, errors)
-      |> (errors) => union(errors, unevaluableLetErrors(conditional.trueBlock, None))
+      |> (errors) => union(errors, unevaluableLetErrors(conditional.trueBlock, List(), List()))
       |> (errors) => branchChecks(conditional.falseBlock, blockScope(conditional.falseBlock, scope), retType, errors)
-      |> (errors) => union(errors, unevaluableLetErrors(conditional.falseBlock, None))
-      |> (errors) => union(errors, unevaluableLetErrors(conditional.lets, conditional.condition))
+      |> (errors) => union(errors, unevaluableLetErrors(conditional.falseBlock, List(), List()))
+      |> (errors) => union(errors,
+          unevaluableLetErrors(conditional.lets, concat(conditional.trueBlock, conditional.falseBlock),
+              listOf(conditional.condition)))
       |> (errors) => union(errors,
           unusedBindingWarnings(conditional.lets,
               concat(conditional.lets, concat(conditional.trueBlock, conditional.falseBlock)),
@@ -392,15 +394,6 @@ fun generateStatements(statements: List<Statement>, resolver: Resolver, expected
 
   ret bundleJoin(each(alloc), each(statement))
 
-# A let whose value needs itself on every evaluation can never produce one
-# (unevaluable_let_errors): `let a = a + 1`, or `let a = b` beside `let b = a`.
-# Only reads that happen on every path count (namesAlwaysRead): one inside a
-# lambda, a branch or a match arm may never run, and a cycle through it is
-# promoted to [lazy] by the let-order pass and may well work.
-#
-# Like an ambiguous name, such a let is an error only where it is read: a cycle
-# that nothing outside it reads is never evaluated. Each read from outside the
-# cycle — a sibling statement, a nested scope, the block's value — is reported.
 # No value vanishes silently (unused_binding_warnings): a binding `statements`
 # declare that none of `readers` and `values` reads discards its value into
 # the ether. In a pure language that is dead computation, and for an
@@ -423,7 +416,19 @@ fun unusedBindingWarnings(statements: List<Statement>, readers: List<Statement>,
 
   ret fold(declared, noErrs(), warn)
 
-fun unevaluableLetErrors(statements: List<Statement>, value: Expression|None): Set<Diagnostic>
+# A let whose value needs itself on every evaluation can never produce one
+# (unevaluable_let_errors): `let a = a + 1`, or `let a = b` beside `let b = a`.
+# Only reads that happen on every path count (namesAlwaysRead): one inside a
+# lambda, a branch or a match arm may never run, and a cycle through it is
+# promoted to [lazy] by the let-order pass and may well work.
+#
+# Like an ambiguous name, such a let is an error only where it is read: a cycle
+# that nothing outside it reads is never evaluated. Each read from outside the
+# cycle — a sibling statement, a nested scope, and `readers` and `values`, the
+# statements and expressions beyond the sequence that see it (a block's value,
+# an `if`'s condition and branches) — is reported.
+fun unevaluableLetErrors(statements: List<Statement>, readers: List<Statement>,
+    values: List<Expression>): Set<Diagnostic>
   let indexed = fold(statements, (i = 0, out = List<(i: Int, st: Statement)>()),
       (acc, st) => (i = acc.i + 1, out = append(acc.out, (i = acc.i, st = st)))).out
 
@@ -468,11 +473,10 @@ fun unevaluableLetErrors(statements: List<Statement>, value: Expression|None): S
     let cycleNames = filter(indexed, (entry) => contains(members, $"{entry.i}"))
         |> (inside) => fold(inside, Set<String>(), (acc, entry) => fold(boundNames(entry.st), acc, add))
     let written = sort(map(cycleNames, bareOfUnique))
-    let readers = filter(indexed, (entry) => !contains(members, $"{entry.i}"))
-        |> (outside) => map(outside, (entry) => entry.st)
-    let inValue = match(value)
-      (x: Expression) => nameReferences(x, cycleNames)
-      () => List<NamedExpression>()
+    let outside = filter(indexed, (entry) => !contains(members, $"{entry.i}"))
+        |> (entries) => map(entries, (entry) => entry.st)
+    let inValues = fold(values, List<NamedExpression>(),
+        (refs, value) => concat(refs, nameReferences(value, cycleNames)))
 
     fun reported(errors: Set<Diagnostic>, ref: NamedExpression): Set<Diagnostic>
       let others = filter(written, (w) => w != bareOfUnique(ref.name))
@@ -482,7 +486,7 @@ fun unevaluableLetErrors(statements: List<Statement>, value: Expression|None): S
           Diagnostic(ref.lineRef,
               $"'{bareOfUnique(ref.name)}' can never be evaluated: its value needs itself{through}"))
 
-    ret fold(readers, inValue, (refs, reader) => concat(refs, nameReferences(reader, cycleNames)))
+    ret fold(concat(outside, readers), inValues, (refs, reader) => concat(refs, nameReferences(reader, cycleNames)))
         |> (refs) => fold(refs, noErrs(), reported)
 
   ret stronglyConnectedComponents(map(indexed, (entry) => $"{entry.i}"), edges)

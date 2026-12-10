@@ -815,15 +815,11 @@ def __to_paren_expr(value: e.Expression) -> e.Expression:
     return value
 
 
-def __let_scoped(lets: list[s.Statement], expression: e.Expression) -> e.Expression:
+def __to_let_scoped(value: tuple[list[s.Statement], e.Expression]) -> e.Expression:
     """A body written with leading lets: the block that binds them for the
     expression after them. With none, the expression itself."""
-    return e.BlockExpression(lets[0].line_ref, lets, expression) if lets else expression
-
-
-def __to_let_scoped(value: tuple[list[s.Statement], e.Expression]) -> e.Expression:
     lets, expression = value
-    return __let_scoped(lets, expression)
+    return e.BlockExpression(lets[0].line_ref, lets, expression) if lets else expression
 
 
 def __to_expr_lambda(result: p.Result[tuple[list[s.LetStatement], e.Expression]], tokens: list[p.Token]) -> p.Result[e.Expression]:

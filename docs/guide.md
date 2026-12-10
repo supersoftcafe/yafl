@@ -127,7 +127,7 @@ fun shout(word: System::String): System::String
     ret word + "!"
 ```
 
-A `let` is a statement, so this, the start of a lambda's body and the start of a match arm are the only places one is written inside an expression.
+A `let` is a statement, so inside an expression one is written only before the condition of an `if` or `else if`, before a match guard, and at the start of the body of a lambda, a match arm or a one-line function.
 
 ## Types
 
