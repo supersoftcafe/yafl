@@ -79,14 +79,15 @@ fun compileFieldAssign(assign: FieldAssignStatement, resolver: Resolver): StmtOu
     () => field()
 
 # The leading lets compile first, in order; the condition and the branches see
-# them. Each branch folds its OWN else-if chain before compiling (the second
-# fold site; a block's statement list is the first).
+# them. Each branch marks its functions inner, as a block does, and folds its
+# OWN else-if chain before compiling (the second fold site; a block's statement
+# list is the first).
 fun compileIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None): StmtOut
   let lets = compileScoped(conditional.lets, resolver, retType)
   let scope = localScope(lets.slStmts, resolver)
 
   fun branch(statements: List<Statement>): StmtsOut
-    ret compileScoped(collapseElseIf(statements), scope, retType)
+    ret compileScoped(collapseElseIf(innerFunctionsMarked(statements)), scope, retType)
 
   let condition = compileExpr(conditional.condition, scope, BuiltinSpec(conditional.lineRef, "bool"))
   let whenTrue = branch(conditional.trueBlock)

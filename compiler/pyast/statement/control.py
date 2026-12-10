@@ -346,13 +346,14 @@ class IfStatement(Statement):
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver,Any],Any]) -> Statement:
         scope = self.scope(resolver)
-        true_resolver = g.ResolverData(scope, local_finder(self.true_block))
-        false_resolver = g.ResolverData(scope, local_finder(self.false_block))
+        true_block, false_block = inner_functions_marked(self.true_block), inner_functions_marked(self.false_block)
+        true_resolver = g.ResolverData(scope, local_finder(true_block))
+        false_resolver = g.ResolverData(scope, local_finder(false_block))
         return rw.rewrite(self, replace, resolver,
             lets=rw.seq(self.lets, scope, replace),
             condition=self.condition.search_and_replace(scope, replace),
-            true_block=rw.seq(self.true_block, true_resolver, replace),
-            false_block=rw.seq(self.false_block, false_resolver, replace))
+            true_block=rw.seq(true_block, true_resolver, replace),
+            false_block=rw.seq(false_block, false_resolver, replace))
 
     def compile(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> tuple[Statement | None, list[Statement], h.Hints]:
         new_lets, lets_globals, lets_hints = compile_scoped(self.lets, resolver, func_ret_type)
@@ -360,7 +361,8 @@ class IfStatement(Statement):
         new_cond, cond_glb, cond_hints = self.condition.compile(scope, t.BuiltinSpec(self.line_ref, "bool"))
 
         def compile_branch(stmts: list[Statement]) -> tuple[list[Statement], list[Statement], h.Hints]:
-            new_stmts, glbs, hints = compile_scoped(collapse_else_if(stmts), scope, func_ret_type)
+            new_stmts, glbs, hints = compile_scoped(
+                collapse_else_if(inner_functions_marked(stmts)), scope, func_ret_type)
             locals_ = {let.name for let in u.binding_lets(new_stmts)}
             return new_stmts, glbs, h.without(hints, locals_)
 
@@ -381,7 +383,7 @@ class IfStatement(Statement):
         if cond_type is not None and not t.trivially_assignable_equals(
                 scope, t.BuiltinSpec(self.line_ref, "bool"), cond_type):
             errors.append(Error(self.condition.line_ref, "if condition must be Bool"))
-        for statements in (self.true_block, self.false_block):
+        for statements in (inner_functions_marked(self.true_block), inner_functions_marked(self.false_block)):
             nested = g.ResolverData(scope, local_finder(statements))
             for x in statements:
                 errors += x.check(nested, func_ret_type)
@@ -527,6 +529,16 @@ def local_finder(statements: Sequence[Statement]) -> Callable[[str], list[g.Reso
                 for fun in statements if isinstance(fun, FunctionStatement) and g.name_matches(fun.name, query)]
         return lets + funs
     return finder
+
+
+def inner_functions_marked(statements: list[Statement]) -> list[Statement]:
+    """A scope inside a function, its functions marked INNER: each establishes
+    no trait scope of its own (it carries no `where`) and inherits its owner's
+    lexically. A block and each branch of an `if` are such scopes, and never
+    top level. Idempotent."""
+    return [dataclasses.replace(x, is_nested=True, is_global=False)
+            if isinstance(x, FunctionStatement) and not x.is_nested else x
+            for x in statements]
 
 
 def compile_scoped(stmts: list[Statement], resolver: g.Resolver, func_ret_type: t.TypeSpec | None

@@ -341,6 +341,18 @@ fun compileStmts(statements: List<Statement>, resolver: Resolver, retType: TypeS
 
   ret fold(statements, StmtsOut(out, globals, noHints()), step)
 
+# control.py::inner_functions_marked. A scope inside a function, its functions
+# marked INNER: each establishes no trait scope of its own (it carries no
+# `where`) and inherits its owner's lexically. A block and each branch of an
+# `if` are such scopes, and never top level. Idempotent.
+fun innerFunctionsMarked(statements: List<Statement>): List<Statement>
+  fun marked(statement: Statement): Statement
+    ret match(statement)
+      (function: FunctionStatement) if !function.isNested => with function(isNested = true, isGlobal = false)
+      () => statement
+
+  ret map(statements, marked)
+
 # control.py::compile_scoped. A statement sequence that binds names for itself
 # (a block, an if branch) compiles in order, each statement against its earlier
 # siblings as compiled in THIS pass and the rest (itself included) as they were

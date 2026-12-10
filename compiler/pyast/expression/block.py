@@ -84,21 +84,13 @@ class BlockExpression(Expression):
     value: Expression
     tag: str | None = None
 
-    def __inner_marked(self) -> list[s.Statement]:
-        # A block is never top level, so every function declared in it is an
-        # INNER function: mark it, so it establishes no trait scope of its own
-        # (it carries no `where` and inherits the owner's lexically). Idempotent.
-        return [dataclasses.replace(x, is_nested=True, is_global=False)
-                if isinstance(x, s.FunctionStatement) and not x.is_nested else x
-                for x in self.statements]
-
     def _find_locals(self) -> Callable[[str], list[g.Resolved]]:
         return s.local_finder(self.statements)
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> Expression:
         nested = g.ResolverData(resolver, self._find_locals())
         return rw.rewrite(self, replace, resolver,
-            statements=rw.seq(self.__inner_marked(), nested, replace),
+            statements=rw.seq(s.inner_functions_marked(self.statements), nested, replace),
             value=self.value.search_and_replace(nested, replace))
 
     def get_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
@@ -109,7 +101,7 @@ class BlockExpression(Expression):
         # The statements compile in order, each seeing its earlier siblings as
         # compiled this pass (#188); the value sees the whole new block.
         new_stmts, glbs, stmt_hints = s.compile_scoped(
-            s.collapse_else_if(self.__inner_marked()), resolver, expected_type)
+            s.collapse_else_if(s.inner_functions_marked(self.statements)), resolver, expected_type)
         nested = g.ResolverData(resolver, s.local_finder(new_stmts))
         new_val, val_glbs, val_hints = self.value.compile(nested, expected_type)
         hints = h.merge(stmt_hints, val_hints)
@@ -119,7 +111,7 @@ class BlockExpression(Expression):
 
     def check(self, resolver: g.Resolver, expected_type: t.TypeSpec | None) -> list[Error]:
         nested = g.ResolverData(resolver, self._find_locals())
-        stmt_errs = [err for x in self.__inner_marked() for err in x.check(nested, expected_type)]
+        stmt_errs = [err for x in s.inner_functions_marked(self.statements) for err in x.check(nested, expected_type)]
         val_errs = self.value.check(nested, expected_type)
         if not val_errs and expected_type is not None:
             xtype = self.value.get_type(nested)
