@@ -1060,9 +1060,18 @@ def __to_builtin_spec(value: str, line_ref: p.LineRef) -> t.NamedSpec:
     return t.BuiltinSpec(line_ref, name)
 
 
-def __to_named_tuple_entry(value: tuple[str, list[t.TypeSpec], list[e.Expression]]) -> t.TupleEntrySpec:
-    name, e_type, default_expr = value
-    return t.TupleEntrySpec(name, p.first_or_none(e_type), p.first_or_none(default_expr))
+def __to_named_tuple_entry(result: p.Result[tuple[str, list[t.TypeSpec], list[e.Expression]]],
+                           tokens: list[p.Token]) -> p.Result[t.TupleEntrySpec]:
+    """A named entry of a tuple type. Without a type it is an error, reported
+    here because nothing later can tell a missing type from one not inferred
+    yet: `(Int, Int)`, two untyped entries NAMED `Int`, is easy to write for
+    the pair of Ints `(:Int, :Int)`. The entry is kept as written, so the tree
+    is still the source (the formatter prints it)."""
+    name, e_type, default_expr = result.value
+    entry = t.TupleEntrySpec(name, p.first_or_none(e_type), p.first_or_none(default_expr))
+    untyped = [] if entry.type else [p.Error(result.line_ref,
+        f"Tuple entry '{name}' has no type (an entry that is only a type is written ':{name}')")]
+    return p.Result(entry, result.tokens, result.line_ref, result.errors + untyped)
 
 
 def __to_type_only_tuple_entry(value: t.TypeSpec) -> t.TupleEntrySpec:
@@ -1212,13 +1221,13 @@ __parse_maybe_generic_spec = p.maybe(p.requires(
 
 __parse_type_builtin = (p.discard_sym("__builtin_type__") & p.discard_sym("<") & p.ident() & p.discard_sym(">")).build(__to_builtin_spec)
 __parse_type_named = (p.many(p.ident() & p.discard_sym("::")) & p.ident() & __parse_maybe_generic_spec).build_from(__to_named_spec)
-# A tuple-type entry: the colon PRECEDES the type, always. `name[: Type][=
-# default]` is a named field (type optional — inference may fill it), and
-# `:Type` is an unnamed typed field. So `(Int, Int)` is two fields NAMED
-# `Int` with no type, and `(:Int, :Int)` is the unnamed pair-of-Ints —
-# exactly the function-parameter model, applied to every tuple type.
+# A tuple-type entry: the colon PRECEDES the type, always. `name: Type[=
+# default]` is a named field and `:Type` an unnamed one. So `(:Int, :Int)` is
+# the unnamed pair-of-Ints, and `(Int, Int)` two fields NAMED `Int` with no
+# type: it parses, as the function-parameter model would, but a field without
+# a type is an error (__to_named_tuple_entry).
 __parse_type_tuple_entry = (
-      ((p.ident() & __parse_maybe_colon_type & __parse_maybe_equal_expr).map(__to_named_tuple_entry))
+      ((p.ident() & __parse_maybe_colon_type & __parse_maybe_equal_expr) >> __to_named_tuple_entry)
     | ((p.discard_sym(":") & __parse_type).map(__to_type_only_tuple_entry)))
 __parse_type_tuple_or_callable = p.requires(
     p.discard_sym("("),
