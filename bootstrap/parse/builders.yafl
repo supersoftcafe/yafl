@@ -43,11 +43,11 @@ fun bareName(name: String): String
 
 # ══ Operators (__to_call_operators) ══════════════════════════════════════════
 
-# `a op b` as `op`(a, b). The call is at `lr`, where the expression starts;
-# the operator's name is at `opLr`, where the operator is written, so each
+# `a op b` as `op`(a, b). The call is at `lineRef`, where the expression starts;
+# the operator's name is at `operatorAt`, where the operator is written, so each
 # operator of a chain is a use of its own. `a & ~b` (either way round) is
 # `&~`(a, b).
-fun foldBinary(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, lineRef: LineRef): Expression
+fun foldBinary(operator: String, operatorAt: LineRef, lhs: Expression, rhs: Expression, lineRef: LineRef): Expression
   # A `~x` operand's inner expression, when the operand is exactly the
   # complement call the unary parser built (`` `~` ``(x)).
   fun inverted(operand: Expression): Expression|None
@@ -58,15 +58,16 @@ fun foldBinary(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, line
         () => None
       () => None
 
-  if op != "&"
-    ret operatorCall(op, opLr, lhs, rhs, lineRef)
+  if operator != "&"
+    ret operatorCall(operator, operatorAt, lhs, rhs, lineRef)
   ret match(inverted(rhs), inverted(lhs))
-    (right: Expression, :Expression|None) => operatorCall("&~", opLr, lhs, right, lineRef)
-    (:None, left: Expression) => operatorCall("&~", opLr, rhs, left, lineRef)
-    () => operatorCall(op, opLr, lhs, rhs, lineRef)
+    (right: Expression, :Expression|None) => operatorCall("&~", operatorAt, lhs, right, lineRef)
+    (:None, left: Expression) => operatorCall("&~", operatorAt, rhs, left, lineRef)
+    () => operatorCall(operator, operatorAt, lhs, rhs, lineRef)
 
-fun operatorCall(op: String, opLr: LineRef, lhs: Expression, rhs: Expression, lineRef: LineRef): Expression
-  ret CallExpression(lineRef, NamedExpression(opLr, $"`{op}`", List()), twoEntryTuple(lhs, rhs, lineRef), None)
+fun operatorCall(operator: String, operatorAt: LineRef, lhs: Expression, rhs: Expression, lineRef: LineRef): Expression
+  ret CallExpression(lineRef, NamedExpression(operatorAt, $"`{operator}`", List()), twoEntryTuple(lhs, rhs, lineRef),
+      None)
 
 
 # ══ Parse forms ══════════════════════════════════════════════════════════════
@@ -112,7 +113,7 @@ fun lowerInterpolation(interpolated: InterpolatedStringExpression): Expression
 
   # The operand count rides the walk that builds the operands.
   let operands = fold(interpolated.parts, (operands = List<Expression>(), count = 0),
-      (acc, part) => (operands = append(acc.operands, operand(part)), count = acc.count + 1))
+      (built, part) => (operands = append(built.operands, operand(part)), count = built.count + 1))
   ret _concatOf(operands.operands, operands.count, interpolated.lineRef)
 
 # `count` operands joined: one of them is itself; past the runtime's cap, the
@@ -338,7 +339,7 @@ fun createEnumLeafConstructors(root: EnumStatement, imports: List<Statement>): L
     let generics = map<GenericParameter, TypeSpec>(root.typeParameters,
         (generic) => GenericPlaceholderSpec(generic.lineRef, generic.name, false))
     let fields = map(parameters,
-        (param) => FieldArgument(letName(param), NamedExpression(lineRef, letName(param), List())))
+        (parameter) => FieldArgument(letName(parameter), NamedExpression(lineRef, letName(parameter), List())))
     let body = BlockExpression(lineRef, List(), NewEnumExpression(lineRef, root.name, leaf.name, fields, generics), "")
     ret FunctionStatement(lineRef, leaf.name, imports, List(), root.typeParameters, List(),
         DestructureStatement(lineRef, "_", None, List(), List(), List(), None, None, false, parameters), body,
@@ -346,17 +347,17 @@ fun createEnumLeafConstructors(root: EnumStatement, imports: List<Statement>): L
 
   ret _leaves(root, root, List(), List(), leafConstructor)
 
-fun _leaves(root: EnumStatement, node: EnumStatement, inherited: List<Statement>, acc: List<Statement>,
+fun _leaves(root: EnumStatement, node: EnumStatement, inherited: List<Statement>, statements: List<Statement>,
     leafConstructor: (:EnumStatement, :List<Statement>): Statement): List<Statement>
   let parameters = concat(inherited, _parametersOf(node.parameters))
   if isEmpty(node.variants)
-    ret node.hasParameterList ? append(acc, leafConstructor(node, parameters)) : acc
+    ret node.hasParameterList ? append(statements, leafConstructor(node, parameters)) : statements
   fun variant(built: List<Statement>, statement: Statement): List<Statement>
     ret match(statement)
       (child: EnumStatement) => _leaves(root, child, parameters, built, leafConstructor)
       () => built
 
-  ret fold(node.variants, acc, variant)
+  ret fold(node.variants, statements, variant)
 
 
 # ══ parse()'s tail ═══════════════════════════════════════════════════════════
@@ -378,13 +379,13 @@ class [final] _Fixup(prefix: String, groups: List<List<Statement>>, group: List<
 # pool across blocks. Statements before the first namespace declaration form
 # the default block (namespace Main, no self-import).
 fun fixupProgram(statements: List<Statement>): List<Statement>
-  fun grouped(acc: (current: List<Statement>, done: List<List<Statement>>),
+  fun grouped(grouping: (current: List<Statement>, done: List<List<Statement>>),
       statement: Statement): (current: List<Statement>, done: List<List<Statement>>)
     ret match(statement)
-      (:ImportStatement) => (current = append(acc.current, statement), done = acc.done)
+      (:ImportStatement) => (current = append(grouping.current, statement), done = grouping.done)
       (space: NamespaceStatement) => (current = listOf(ImportStatement(space.lineRef, space.path)),
-          done = append(acc.done, acc.current))
-      () => acc
+          done = append(grouping.done, grouping.current))
+      () => grouping
 
   fun withImports(statement: Statement, group: List<Statement>): Statement
     ret match(statement)
@@ -486,7 +487,7 @@ fun _tupleParts(statement: Statement): List<Statement>
 fun _splitTupleDestructures(statements: List<Statement>): List<Statement>
   fun split(scope: List<Statement>): List<Statement>|None
     ret any(scope, (statement) => _splitTupleDestructure(statement) is List<Statement>)
-        ? fold(scope, List<Statement>(), (acc, statement) => concat(acc, _tupleParts(statement)))
+        ? fold(scope, List<Statement>(), (collected, statement) => concat(collected, _tupleParts(statement)))
         : None
 
   fun block(expression: Expression): Expression|None
