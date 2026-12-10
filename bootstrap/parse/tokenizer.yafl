@@ -4,7 +4,7 @@
 #
 # Rule order at each position (first match wins, as Python's rule list):
 # whitespace, `#` comment, re"regex", "string", 'char', identifier (plain or
-# `backtick`), symbols (two-byte before one-byte), number, CRAP. Keywords
+# `backtick`), symbols (two-byte before one-byte), number, unrecognised. Keywords
 # tokenise as SYMBOLS. Columns are 1-based character columns; every token on
 # a line carries the line's indent (its leading whitespace length).
 namespace Bootstrap::Parse::Tokenizer
@@ -16,36 +16,36 @@ import System::Containers
 # ══ Tokens ═══════════════════════════════════════════════════════════════════
 
 enum TokenKind
-  enum KString()
-  enum KIdent()
-  enum KSymbol()
-  enum KNumber()
-  enum KCrap()
-  enum KEof()
-  enum KChar()
-  enum KRegex()
-  enum KInterp()
+  enum StringKind()
+  enum IdentifierKind()
+  enum SymbolKind()
+  enum NumberKind()
+  enum UnrecognisedKind()
+  enum EndKind()
+  enum CharacterKind()
+  enum RegexKind()
+  enum InterpolationKind()
 
 class [final] Token(kind: TokenKind, text: String, indent: Int, line: Int, column: Int)
 # A `#` comment, which the parser never sees: the formatter puts it back by
-# position. `cmText` runs from the `#` to the end of the line; `cmTrailing`
+# position. `text` runs from the `#` to the end of the line; `trailing`
 # says code precedes it on its line.
-class [final] Comment(cmLine: Int, cmCol: Int, cmText: String, cmTrailing: Bool)
+class [final] Comment(line: Int, column: Int, text: String, trailing: Bool)
 # What the scan has produced: the tokens, and the comments beside them.
-class [final] Scanned(scToks: List<Token>, scComments: List<Comment>)
+class [final] Scanned(tokens: List<Token>, comments: List<Comment>)
 
 # Python's TokenKind names.
 fun kindName(kind: TokenKind): String
   ret match(kind)
-    (:KString) => "STRING"
-    (:KIdent) => "IDENTIFIER"
-    (:KSymbol) => "SYMBOLS"
-    (:KNumber) => "NUMBER"
-    (:KCrap) => "CRAP"
-    (:KEof) => "EOF"
-    (:KChar) => "CHAR"
-    (:KRegex) => "REGEX"
-    (:KInterp) => "INTERP"
+    (:StringKind) => "STRING"
+    (:IdentifierKind) => "IDENTIFIER"
+    (:SymbolKind) => "SYMBOLS"
+    (:NumberKind) => "NUMBER"
+    (:UnrecognisedKind) => "UNRECOGNISED"
+    (:EndKind) => "EOF"
+    (:CharacterKind) => "CHAR"
+    (:RegexKind) => "REGEX"
+    (:InterpolationKind) => "INTERP"
 
 let _keywords = listOf("ret", "let", "fun", "typealias", "where", "class", "interface", "instance")
     |> (words) => concat(words,
@@ -54,26 +54,26 @@ let _keywords = listOf("ret", "let", "fun", "typealias", "where", "class", "inte
     |> (words) => Set(words)
 
 fun tokenize(content: String): List<Token>
-  ret tokenizeWithComments(content).scToks
+  ret tokenizeWithComments(content).tokens
 
 # The tokens, ending in EOF, and every comment in source order.
 fun tokenizeWithComments(content: String): Scanned
   # The end of the file: the place the next character would be, one wide.
   fun eof(tokens: List<Token>): Token
     ret match(head(takeLastOne(tokens)))
-      (last: Token) => with last(kind = KEof(), text = "", indent = 0, column = last.column + tokenLength(last))
-      () => Token(KEof(), "", 0, 1, 1)
+      (last: Token) => with last(kind = EndKind(), text = "", indent = 0, column = last.column + tokenLength(last))
+      () => Token(EndKind(), "", 0, 1, 1)
 
   let lines = fold(splitLines(content), (scanned = Scanned(List(), List()), line = 1),
       (acc, text) => (scanned = _scanLine(text, acc.line, _wsEnd(text, 0), 0, false, acc.scanned), line = acc.line + 1))
   let scanned = lines.scanned
-  ret with scanned(scToks = append(scanned.scToks, eof(scanned.scToks)))
+  ret with scanned(tokens = append(scanned.tokens, eof(scanned.tokens)))
 
 # How many characters a token is written with, at least 1. The end-of-file
 # token has no text; it is the place the next character would be, one wide.
 fun tokenLength(token: Token): Int
   ret match(token.kind)
-    (:KEof) => 1
+    (:EndKind) => 1
     () => countChars(token.text, 0, length(token.text), 0)
 
 # Python's columns are CHARACTER columns, and hash6 hashes them, so the port
@@ -119,12 +119,12 @@ fun [tail] _scanLine(line: String, lineNo: Int, indent: Int, pos: Int, coded: Bo
   if at >= length(line)
     ret acc
   if byteAt(line, at) == '#'
-    ret with acc(scComments = append(acc.scComments, Comment(lineNo, column(at), slice(line, at, length(line)), coded)))
+    ret with acc(comments = append(acc.comments, Comment(lineNo, column(at), slice(line, at, length(line)), coded)))
   let next = _nextToken(line, at)
   let text = slice(line, at, next.stop)
-  let kind = next.kind is KIdent && contains(_keywords, text) ? KSymbol() : next.kind
+  let kind = next.kind is IdentifierKind && contains(_keywords, text) ? SymbolKind() : next.kind
   ret _scanLine(line, lineNo, indent, next.stop, true,
-      with acc(scToks = append(acc.scToks, Token(kind, text, indent, lineNo, column(at)))))
+      with acc(tokens = append(acc.tokens, Token(kind, text, indent, lineNo, column(at)))))
 
 # Past the whitespace from `pos`: Python's `[\t\v ]+`.
 fun [tail] _wsEnd(line: String, pos: Int): Int
@@ -138,7 +138,7 @@ fun [tail] _wsEnd(line: String, pos: Int): Int
 fun _nextToken(line: String, pos: Int): (kind: TokenKind, stop: Int)
   # A `backtick quoted` identifier, or -1 when the closing backtick is
   # missing on this line (Python's rule then fails and the backtick byte
-  # falls through to CRAP).
+  # falls through to unrecognised).
   fun backtickEnd(): Int
     let close = findByte(line, '`', pos + 1)
     ret close < 0 ? -1 : close + 1
@@ -152,27 +152,27 @@ fun _nextToken(line: String, pos: Int): (kind: TokenKind, stop: Int)
 
   let c = byteAt(line, pos)
   if c == '"'
-    ret (kind = KString(), stop = _quotedEnd(line, pos, '"'))
+    ret (kind = StringKind(), stop = _quotedEnd(line, pos, '"'))
   if c == '\''
-    ret (kind = KChar(), stop = _quotedEnd(line, pos, '\''))
+    ret (kind = CharacterKind(), stop = _quotedEnd(line, pos, '\''))
   if c == '$' && pos + 1 < length(line) && byteAt(line, pos + 1) == '"'
-    ret (kind = KInterp(), stop = _interpEnd(line, pos + 2))
+    ret (kind = InterpolationKind(), stop = _interpEnd(line, pos + 2))
   if _isIdentStart(c)
     let stop = _wordEnd(line, pos + 1)
     # re"...": only when the identifier scan stopped exactly at `re` and a
     # quote follows (REGEX precedes IDENTIFIER in Python's order).
     if stop == pos + 2 && slice(line, pos, stop) == "re" && stop < length(line) && byteAt(line, stop) == '"'
-      ret (kind = KRegex(), stop = _quotedEnd(line, stop, '"'))
-    ret (kind = KIdent(), stop = stop)
+      ret (kind = RegexKind(), stop = _quotedEnd(line, stop, '"'))
+    ret (kind = IdentifierKind(), stop = stop)
   if c == '`'
     let backtick = backtickEnd()
-    ret backtick >= 0 ? (kind = KIdent(), stop = backtick) : (kind = KCrap(), stop = pos + 1)
+    ret backtick >= 0 ? (kind = IdentifierKind(), stop = backtick) : (kind = UnrecognisedKind(), stop = pos + 1)
   let symbol = symbolLength()
   if symbol > 0
-    ret (kind = KSymbol(), stop = pos + symbol)
+    ret (kind = SymbolKind(), stop = pos + symbol)
   if isDigit(c)
-    ret (kind = KNumber(), stop = _numberEnd(line, pos))
-  ret (kind = KCrap(), stop = pos + 1)
+    ret (kind = NumberKind(), stop = _numberEnd(line, pos))
+  ret (kind = UnrecognisedKind(), stop = pos + 1)
 
 
 # ══ Lexeme scanners ══════════════════════════════════════════════════════════

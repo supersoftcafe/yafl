@@ -16,7 +16,7 @@ class TokenKind(Enum):
     IDENTIFIER = 2
     SYMBOLS = 3
     NUMBER = 4
-    CRAP = 5
+    UNRECOGNISED = 5
     EOF = 6
     CHAR = 7
     REGEX = 8
@@ -132,7 +132,7 @@ __kinds = [
         r"|0[oO][0-7_]+(?:[a-zA-Z]\w*)?"              # octal
         r"|\d[\d_]*(?:\.(?!\.)[\d_]*)?(?:[eE][+-]?\d[\d_]*)?(?:[a-zA-Z]\w*)?"  # decimal
     ), TokenKind.NUMBER),
-    (re.compile(r"."), TokenKind.CRAP)
+    (re.compile(r"."), TokenKind.UNRECOGNISED)
 ]
 
 

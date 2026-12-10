@@ -14,8 +14,8 @@ import Bootstrap::StdlibCandidates
 
 # ══ Strings ══════════════════════════════════════════════════════════════════
 
-# The decoded text, or the error: uErr "" is success.
-class [final] Unescaped(uText: String, uErr: String)
+# The decoded text, or the error: error "" is success.
+class [final] Unescaped(text: String, error: String)
 
 # Python's _STRING_ESCAPES. `\{` opens no slot in an interpolated string;
 # `\}` is accepted too. Both decode in plain strings as well.
@@ -99,8 +99,8 @@ fun _digitValue(c: Int32): Int32
 
 # ══ Integers ═════════════════════════════════════════════════════════════════
 
-# The value and precision (0 = bigint), or the error: ilErr "" is success.
-class [final] IntLex(ilValue: Int, ilPrecision: Int, ilErr: String)
+# The value and precision (0 = bigint), or the error: error "" is success.
+class [final] IntegerLiteral(value: Int, precision: Int, error: String)
 
 # Python's _INT_PREFIXES.
 let _intPrefixes = Dict<String, Int>()
@@ -110,16 +110,16 @@ let _intPrefixes = Dict<String, Int>()
 # The radix from a `0x`/`0b`/`0o` prefix in either case, the precision from an
 # i8/i16/i32/i64 suffix, underscores ignored. Every other character must be a
 # digit of the radix, and there must be at least one.
-fun decodeInt(lexeme: String): IntLex
-  fun [tail] digits(at: Int, stop: Int, radix: Int, value: Int, seen: Bool, precision: Int): IntLex
+fun decodeInt(lexeme: String): IntegerLiteral
+  fun [tail] digits(at: Int, stop: Int, radix: Int, value: Int, seen: Bool, precision: Int): IntegerLiteral
     if at >= stop
-      ret seen ? IntLex(value, precision, "") : IntLex(0, 0, "integer literal has no digits")
+      ret seen ? IntegerLiteral(value, precision, "") : IntegerLiteral(0, 0, "integer literal has no digits")
     let c = byteAt(lexeme, at)
     if c == '_'
       ret digits(at + 1, stop, radix, value, seen, precision)
     let digit = _isHex(c) ? Int(_digitValue(c)) : -1
     if digit < 0 || digit >= radix
-      ret IntLex(0, 0, "invalid digit in integer literal")
+      ret IntegerLiteral(0, 0, "invalid digit in integer literal")
     ret digits(at + 1, stop, radix, value * radix + digit, true, precision)
 
   let radix = length(lexeme) >= 2 ? get(_intPrefixes, slice(lexeme, 0, 2)) ?? 10 : 10
