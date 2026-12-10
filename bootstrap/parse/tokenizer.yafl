@@ -138,12 +138,12 @@ fun [tail] _whitespaceEnd(line: String, position: Int): Int
 # One token starting at `position` (not whitespace, not a comment): its kind and
 # end offset.
 fun _nextToken(line: String, position: Int): (kind: TokenKind, stop: Int)
-  # A `backtick quoted` identifier, or -1 when the closing backtick is
-  # missing on this line (Python's rule then fails and the backtick byte
-  # falls through to unrecognised).
-  fun backtickEnd(): Int
+  # A `backtick quoted` identifier; when the closing backtick is missing on
+  # this line, Python's rule fails and the backtick byte alone is
+  # unrecognised.
+  fun backtick(): (kind: TokenKind, stop: Int)
     let close = findByte(line, '`', position + 1)
-    ret close < 0 ? -1 : close + 1
+    ret close < 0 ? (kind = UnrecognisedKind(), stop = position + 1) : (kind = IdentifierKind(), stop = close + 1)
 
   # A two-byte operator, else one byte when it is a symbol byte, else 0.
   fun symbolLength(): Int
@@ -152,29 +152,29 @@ fun _nextToken(line: String, position: Int): (kind: TokenKind, stop: Int)
       (*"&&" | "||" | "==" | "|>" | "?>" | "??" | "<<" | ">>" | "!=" | "<=" | ">=" | "=>" | ":=" | "::" | "..") => 2
       () => containsByte("=%*+?-/&|^!~()[]<>.;:,", byteAt(line, position)) ? 1 : 0
 
-  let byte = byteAt(line, position)
-  if byte == '"'
-    ret (kind = StringKind(), stop = _quotedEnd(line, position, '"'))
-  if byte == '\''
-    ret (kind = CharacterKind(), stop = _quotedEnd(line, position, '\''))
-  if byte == '$' && position + 1 < length(line) && byteAt(line, position + 1) == '"'
-    ret (kind = InterpolationKind(), stop = _interpolationEnd(line, position + 2))
-  if _isIdentifierStart(byte)
-    let stop = _wordEnd(line, position + 1)
-    # re"...": only when the identifier scan stopped exactly at `re` and a
-    # quote follows (REGEX precedes IDENTIFIER in Python's order).
-    if stop == position + 2 && slice(line, position, stop) == "re" && stop < length(line) && byteAt(line, stop) == '"'
-      ret (kind = RegexKind(), stop = _quotedEnd(line, stop, '"'))
-    ret (kind = IdentifierKind(), stop = stop)
-  if byte == '`'
-    let backtick = backtickEnd()
-    ret backtick >= 0 ? (kind = IdentifierKind(), stop = backtick) : (kind = UnrecognisedKind(), stop = position + 1)
-  let symbol = symbolLength()
-  if symbol > 0
-    ret (kind = SymbolKind(), stop = position + symbol)
-  if isDigit(byte)
-    ret (kind = NumberKind(), stop = _numberEnd(line, position))
-  ret (kind = UnrecognisedKind(), stop = position + 1)
+  # An identifier, or re"…": a regex only when the identifier scan stopped
+  # exactly at `re` and a quote follows (REGEX precedes IDENTIFIER in
+  # Python's order).
+  fun word(stop: Int): (kind: TokenKind, stop: Int)
+    ret stop == position + 2 && slice(line, position, stop) == "re" && stop < length(line) && byteAt(line, stop) == '"'
+        ? (kind = RegexKind(), stop = _quotedEnd(line, stop, '"'))
+        : (kind = IdentifierKind(), stop = stop)
+
+  # A symbol, else a number, else an unrecognised byte.
+  fun symbolOrNumber(): (kind: TokenKind, stop: Int)
+    let symbol = symbolLength()
+    ret symbol > 0 ? (kind = SymbolKind(), stop = position + symbol)
+        : isDigit(byteAt(line, position)) ? (kind = NumberKind(), stop = _numberEnd(line, position))
+        : (kind = UnrecognisedKind(), stop = position + 1)
+
+  ret match(byteAt(line, position))
+    (*'"') => (kind = StringKind(), stop = _quotedEnd(line, position, '"'))
+    (*'\'') => (kind = CharacterKind(), stop = _quotedEnd(line, position, '\''))
+    (*'$') if position + 1 < length(line) && byteAt(line, position + 1) == '"' => (kind = InterpolationKind(),
+        stop = _interpolationEnd(line, position + 2))
+    (*'`') => backtick()
+    (byte) if _isIdentifierStart(byte) => word(_wordEnd(line, position + 1))
+    () => symbolOrNumber()
 
 
 # ══ Lexeme scanners ══════════════════════════════════════════════════════════
@@ -191,10 +191,10 @@ fun _quotedEnd(line: String, position: Int, quote: Int32): Int
 fun [tail] _bodyEnd(line: String, at: Int, quote: Int32): Int
   if at >= length(line)
     ret at
-  let byte = byteAt(line, at)
-  if byte == '\\'
-    ret at + 2 <= length(line) ? _bodyEnd(line, at + 2, quote) : at
-  ret byte == quote ? at + 1 : _bodyEnd(line, at + 1, quote)
+  ret match(byteAt(line, at))
+    (*'\\') => at + 2 <= length(line) ? _bodyEnd(line, at + 2, quote) : at
+    (byte) if byte == quote => at + 1
+    () => _bodyEnd(line, at + 1, quote)
 
 # `$"…"` from the first byte after its quote: the end of the lexeme, closing
 # quote included when present, as Python's INTERP pattern, greedily. Text is
@@ -205,36 +205,35 @@ fun [tail] _bodyEnd(line: String, at: Int, quote: Int32): Int
 fun [tail] _interpolationEnd(line: String, at: Int): Int
   if at >= length(line)
     ret at
-  let byte = byteAt(line, at)
-  if byte == '\\'
-    ret at + 2 <= length(line) ? _interpolationEnd(line, at + 2) : at
-  if byte == '"'
-    ret at + 1
-  ret byte == '{' ? _interpolationEnd(line, _slotEnd(line, at + 1)) : _interpolationEnd(line, at + 1)
+  ret match(byteAt(line, at))
+    (*'\\') => at + 2 <= length(line) ? _interpolationEnd(line, at + 2) : at
+    (*'"') => at + 1
+    (*'{') => _interpolationEnd(line, _slotEnd(line, at + 1))
+    () => _interpolationEnd(line, at + 1)
 
 # Past a slot's body from `at`: its `}` included when present.
 fun [tail] _slotEnd(line: String, at: Int): Int
+  # Past a literal starting at `at`, whose end is `end` (-1 when it has none).
+  fun pastLiteral(end: Int): Int
+    ret end < 0 ? at : _slotEnd(line, end)
+
   if at >= length(line)
     ret at
-  let byte = byteAt(line, at)
-  if byte == '}'
-    ret at + 1
-  if byte == '{'
-    ret at
-  if byte == '"' || byte == '\''
-    let close = _closedQuoteEnd(line, at + 1, byte)
-    ret close < 0 ? at : _slotEnd(line, close)
-  ret _slotEnd(line, at + 1)
+  ret match(byteAt(line, at))
+    (*'}') => at + 1
+    (*'{') => at
+    (quote) if quote == '"' || quote == '\'' => pastLiteral(_closedQuoteEnd(line, at + 1, quote))
+    () => _slotEnd(line, at + 1)
 
 # A literal's end past its closing `quote`, scanning from `at`; -1 when it has
 # none on this line (Python's `"(?:\\.|[^\\"])*"` cannot match).
 fun [tail] _closedQuoteEnd(line: String, at: Int, quote: Int32): Int
   if at >= length(line)
     ret -1
-  let byte = byteAt(line, at)
-  if byte == '\\'
-    ret at + 2 <= length(line) ? _closedQuoteEnd(line, at + 2, quote) : -1
-  ret byte == quote ? at + 1 : _closedQuoteEnd(line, at + 1, quote)
+  ret match(byteAt(line, at))
+    (*'\\') => at + 2 <= length(line) ? _closedQuoteEnd(line, at + 2, quote) : -1
+    (byte) if byte == quote => at + 1
+    () => _closedQuoteEnd(line, at + 1, quote)
 
 fun [tail] _wordEnd(line: String, position: Int): Int
   ret position < length(line) && (_isIdentifierStart(byteAt(line, position)) || isDigit(byteAt(line, position)))

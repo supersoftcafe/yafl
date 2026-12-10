@@ -890,27 +890,38 @@ class [final] SlotRead(slot: InterpolationPart, closeAt: Int)
 fun _slotAt(split: InterpolationSplit, openAt: Int): SlotRead|ParseFailure
   let close = _slotClose(split.body, openAt + 1)
   ret match(close.outcome)
-    (*0) => _readSlot(split, openAt, close.at)
-    (*1) => _failAtBody(split, close.at, 1, "unterminated literal in interpolation slot")
-    (*2) => _failAtBody(split, close.at, 1, "`{` inside an interpolation slot — write `\\{` for a literal brace")
-    () => _failAtBody(split, openAt, 1, "unterminated interpolation slot — write `\\{` for a literal brace")
+    (:SlotClosed) => _readSlot(split, openAt, close.at)
+    (:SlotUnterminatedLiteral) => _failAtBody(split, close.at, 1, "unterminated literal in interpolation slot")
+    (:SlotNestedBrace) => _failAtBody(split, close.at, 1,
+        "`{` inside an interpolation slot — write `\\{` for a literal brace")
+    (:SlotUnclosed) => _failAtBody(split, openAt, 1,
+        "unterminated interpolation slot — write `\\{` for a literal brace")
 
-# outcome: 0 the closing `}` is at `at`; 1 an unterminated literal starts at
-# `at`; 2 a `{` is at `at`; 3 no `}` before the end.
-class [final] SlotClose(outcome: Int, at: Int)
+# Where the scan of a slot stopped, and why.
+enum SlotOutcome
+  # Its closing `}` is at `at`.
+  enum SlotClosed()
+  # A string or char literal starting at `at` has no closing quote.
+  enum SlotUnterminatedLiteral()
+  # A `{` is at `at`.
+  enum SlotNestedBrace()
+  # No `}` before the end.
+  enum SlotUnclosed()
+
+class [final] SlotClose(outcome: SlotOutcome, at: Int)
 
 fun [tail] _slotClose(body: String, at: Int): SlotClose
+  # Past a literal starting at `at`, whose end is `end` (-1 when it has none).
+  fun pastLiteral(end: Int): SlotClose
+    ret end < 0 ? SlotClose(SlotUnterminatedLiteral(), at) : _slotClose(body, end)
+
   if at >= length(body)
-    ret SlotClose(3, at)
-  let byte = byteAt(body, at)
-  if byte == '}'
-    ret SlotClose(0, at)
-  if byte == '{'
-    ret SlotClose(2, at)
-  if byte == '"' || byte == '\''
-    let end = _skipQuoted(body, at)
-    ret end < 0 ? SlotClose(1, at) : _slotClose(body, end)
-  ret _slotClose(body, at + 1)
+    ret SlotClose(SlotUnclosed(), at)
+  ret match(byteAt(body, at))
+    (*'}') => SlotClose(SlotClosed(), at)
+    (*'{') => SlotClose(SlotNestedBrace(), at)
+    (*'"' | '\'') => pastLiteral(_skipQuoted(body, at))
+    () => _slotClose(body, at + 1)
 
 # `text[at]` opens a string or char literal: the index past its closing quote, or
 # -1 when it has none.
@@ -920,10 +931,10 @@ fun _skipQuoted(text: String, at: Int): Int
 fun [tail] _skipQuotedFrom(text: String, at: Int, quote: Int32): Int
   if at >= length(text)
     ret -1
-  let byte = byteAt(text, at)
-  if byte == '\\'
-    ret _skipQuotedFrom(text, at + 2, quote)
-  ret byte == quote ? at + 1 : _skipQuotedFrom(text, at + 1, quote)
+  ret match(byteAt(text, at))
+    (*'\\') => _skipQuotedFrom(text, at + 2, quote)
+    (byte) if byte == quote => at + 1
+    () => _skipQuotedFrom(text, at + 1, quote)
 
 # The spec is the text after the separating comma, spaces around it trimmed
 # before its escapes decode, so a written `\t` survives (parser.py).
@@ -950,19 +961,18 @@ fun _readSlot(split: InterpolationSplit, openAt: Int, close: Int): SlotRead|Pars
 # brackets and literals — or -1. An expression has no unbracketed comma of
 # its own, so nothing in it is ever mistaken for the separator.
 fun [tail] _specComma(slot: String, at: Int, depth: Int): Int
+  # Past a literal starting at `at`, whose end is `end` (-1 when it has none).
+  fun pastLiteral(end: Int): Int
+    ret end < 0 ? -1 : _specComma(slot, end, depth)
+
   if at >= length(slot)
     ret -1
-  let byte = byteAt(slot, at)
-  if byte == '"' || byte == '\''
-    let end = _skipQuoted(slot, at)
-    ret end < 0 ? -1 : _specComma(slot, end, depth)
-  if byte == '(' || byte == '['
-    ret _specComma(slot, at + 1, depth + 1)
-  if byte == ')' || byte == ']'
-    ret _specComma(slot, at + 1, depth - 1)
-  if byte == ',' && depth == 0
-    ret at
-  ret _specComma(slot, at + 1, depth)
+  ret match(byteAt(slot, at))
+    (*'"' | '\'') => pastLiteral(_skipQuoted(slot, at))
+    (*'(' | '[') => _specComma(slot, at + 1, depth + 1)
+    (*')' | ']') => _specComma(slot, at + 1, depth - 1)
+    (*',') if depth == 0 => at
+    () => _specComma(slot, at + 1, depth)
 
 # A slot's expression, tokenized and parsed alone; `at` is the body byte its
 # first character sits at, and every token moves there.
