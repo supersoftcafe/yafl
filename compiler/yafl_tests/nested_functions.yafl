@@ -560,3 +560,232 @@ fun program(): Int
 
 fun [test("a sibling of the same type")] check(): None|TestFailure
   ret assertEqInt(program(), 6, "program()")
+
+
+# A function declared in a branch of an `if` (#213) is an inner function, as one
+# at the top of the body is: it sees the branch's lets and the `if`'s leading
+# lets as well as the host's parameters and lets.
+
+namespace CompilerTests::NestedFunctions::FunctionInIfBranch
+
+import System
+import System::Test
+
+fun pick(flag: Bool, n: Int): Int
+  if flag
+    fun twice(x: Int): Int
+      ret x * 2
+
+    ret n |> (m) => twice(m)
+
+  ret n
+
+
+fun program(): Int
+  ret pick(true, 3) + pick(false, 3)
+
+
+fun [test("A function declared in an if branch captures nothing, so it goes global")] check(): None|TestFailure
+  ret assertEqInt(program(), 9, "program()")
+
+namespace CompilerTests::NestedFunctions::FunctionsInElseIfAndElse
+
+import System
+import System::Test
+
+fun scale(n: Int): Int
+  if n > 100
+    ret n
+  else if n > 10
+    fun helper(x: Int): Int
+      ret x * 10
+
+    ret helper(n)
+  else
+    fun helper(x: Int): Int
+      ret x + 1
+
+    print(String(helper(n)) + "\n")
+
+  ret 0
+
+
+fun program(): Int
+  ret scale(200) + scale(20) + scale(2)
+
+
+fun [test("Branches each declare their own helper of the same name", stdout = "3\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 400, "program()")
+
+namespace CompilerTests::NestedFunctions::BranchFunctionCapturesParameter
+
+import System
+import System::Test
+
+fun offsetAll(flag: Bool, offset: Int, n: Int): Int
+  if flag
+    fun shift(x: Int): Int
+      ret x + offset
+
+    ret shift(n) + shift(n)
+
+  ret n
+
+
+fun program(): Int
+  ret offsetAll(true, 5, 1) + offsetAll(false, 5, 1)
+
+
+fun [test("A branch function that captures a parameter")] check(): None|TestFailure
+  ret assertEqInt(program(), 13, "program()")
+
+namespace CompilerTests::NestedFunctions::BranchFunctionCapturesBranchLets
+
+import System
+import System::Test
+
+fun combine(n: Int): Int
+  if let doubled = n * 2; doubled > 0
+    let tripled = n * 3
+
+    fun add(x: Int): Int
+      ret x + doubled + tripled
+
+    ret add(1)
+
+  ret 0
+
+
+fun program(): Int
+  ret combine(2) + combine(0)
+
+
+fun [test("A branch function captures the if's leading let and a branch let")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+namespace CompilerTests::NestedFunctions::MutualRecursionInBranch
+
+import System
+import System::Test
+
+fun parity(wanted: Bool, limit: Int, n: Int): Int
+  if wanted
+    fun isEven(x: Int): Int
+      ret x < 1 ? 1 : x > limit ? 99 : isOdd(x - 1)
+
+    fun isOdd(x: Int): Int
+      ret x < 1 ? 0 : x > limit ? 99 : isEven(x - 1)
+
+    ret isEven(n)
+
+  ret 0 - 1
+
+
+fun program(): Int
+  ret parity(true, 100, 4) + parity(true, 100, 3) + parity(false, 100, 4)
+
+
+fun [test("Mutually recursive capturing functions in a branch")] check(): None|TestFailure
+  ret assertEqInt(program(), 0, "program()")
+
+namespace CompilerTests::NestedFunctions::BranchInsideBranch
+
+import System
+import System::Test
+
+fun nest(a: Bool, b: Bool, n: Int): Int
+  if a
+    let base = n * 10
+
+    if b
+      fun add(x: Int): Int
+        ret x + base
+
+      ret add(n)
+
+    ret base
+
+  ret n
+
+
+fun program(): Int
+  ret nest(true, true, 2) + nest(true, false, 2) + nest(false, true, 2)
+
+
+fun [test("A function in an inner if branch captures a let of the outer branch")] check(): None|TestFailure
+  ret assertEqInt(program(), 44, "program()")
+
+namespace CompilerTests::NestedFunctions::MemberBranchFunctionReadsField
+
+import System
+import System::Test
+
+class Counter(base: Int)
+  fun addTo(useBase: Bool, x: Int): Int
+    if useBase
+      fun addBase(y: Int): Int
+        ret y + base
+
+      ret addBase(x)
+
+    ret x
+
+
+fun program(): Int
+  ret Counter(10).addTo(true, 5) + Counter(10).addTo(false, 5)
+
+
+fun [test("A member's branch function that reads a field")] check(): None|TestFailure
+  ret assertEqInt(program(), 20, "program()")
+
+namespace CompilerTests::NestedFunctions::NestedFunctionCapturesDestructuredLet
+
+import System
+import System::Test
+
+fun pair(n: Int): (:Int, :Int)
+  ret (n, n * 2)
+
+
+fun use(n: Int): Int
+  let (a, b) = pair(n)
+
+  fun add(x: Int): Int
+    ret x + a + b
+
+  ret add(1)
+
+
+fun program(): Int
+  ret use(3)
+
+
+fun [test("A nested function captures the targets of a destructure")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+namespace CompilerTests::NestedFunctions::MutualRecursionCallsAClosureSibling
+
+import System
+import System::Test
+
+fun outer(bound: Int, n: Int): Int
+  let limit = bound + 0
+
+  fun isEven(x: Int): Int
+    ret x < 1 ? clamp(100) : isOdd(x - 1)
+
+  fun isOdd(x: Int): Int
+    ret x < 1 ? 0 : isEven(x - 1)
+
+  fun clamp(x: Int): Int
+    ret x > limit ? limit : x
+
+  ret isEven(n)
+
+
+fun program(): Int
+  ret outer(7, 4)
+
+
+fun [test("Mutually recursive closures call a closure beside them, which they capture")] check(): None|TestFailure
+  ret assertEqInt(program(), 7, "program()")

@@ -1,8 +1,8 @@
 """Hoist nested FunctionStatements out of function bodies — its own pipeline
 stage, run BEFORE tail_loop.
 
-Nested function declarations live at the top of their host's body block. The
-tail-to-loop rewrite wraps the whole body (declarations included) inside a
+Nested function declarations live in the scopes of their host's body: the body
+block and the branches of its `if`s. The tail-to-loop rewrite wraps the whole body (declarations included) inside a
 LoopExpression, after which nothing scanning body statements can see them —
 running the hoist first means a [tail] host's helpers are already gone: a
 non-capturing helper is a global by then, and a capturing one is a

@@ -32,19 +32,13 @@ import Bootstrap::Types::Generate
 # the block's own type is the value's. Its lets are in scope for its
 # statements and for its value.
 fun compileBlock(bk: BlockExpression, outer: Resolver, expected: None|TypeSpec): ExprOut
-  # A block is never top level, so every function declared in it is an INNER
-  # function: marked (idempotently), it establishes no trait scope of its own.
-  fun markInner(st: Statement): Statement
-    ret match(st)
-      (f: FunctionStatement) if !f.isNested => with f(isNested = true, isGlobal = false)
-      (o: Statement) => o
-  # Then any else-if chains among the statements fold (each if's branches fold
-  # their own).
+  # Its functions are marked inner, then any else-if chains among the
+  # statements fold (each if's branches fold their own).
   # Every statement receives the block's expected type: that is how a `ret`
   # inside an if branch sees the function's return type. The statements compile
   # in order, each seeing its earlier siblings as compiled this pass (#188); the
   # value sees the whole new block.
-  let ss = map(bk.statements, markInner)
+  let ss = innerFunctionsMarked(bk.statements)
       |> (marked) => collapseElseIf(marked)
       |> (stmts) => compileScoped(stmts, outer, expected)
   let value = compileExpr(bk.value, blockScope(ss.slStmts, outer), expected)
