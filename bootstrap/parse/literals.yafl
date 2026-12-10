@@ -14,8 +14,8 @@ import Bootstrap::StdlibCandidates
 
 # ══ Strings ══════════════════════════════════════════════════════════════════
 
-# The decoded text, or the error: uErr "" is success.
-class [final] Unescaped(uText: String, uErr: String)
+# The decoded text, or the error: error "" is success.
+class [final] Unescaped(text: String, error: String)
 
 # Python's _STRING_ESCAPES. `\{` opens no slot in an interpolated string;
 # `\}` is accepted too. Both decode in plain strings as well.
@@ -33,8 +33,8 @@ fun unescapeString(raw: String): Unescaped
 fun [tail] _unescaped(raw: String, at: Int, decoded: String): Unescaped
   if at >= length(raw)
     ret Unescaped(decoded, "")
-  let c = byteAt(raw, at)
-  if c != '\\'
+  let byte = byteAt(raw, at)
+  if byte != '\\'
     ret _unescaped(raw, at + 1, decoded + slice(raw, at, at + 1))
   if at + 1 >= length(raw)
     ret Unescaped("", "dangling backslash in string literal")
@@ -82,25 +82,25 @@ fun [tail] _allHex(text: String, at: Int, stop: Int): Bool
 fun _hexValue(text: String, at: Int, stop: Int): Int32
   ret _hexFrom(text, at, stop, 0i32)
 
-fun [tail] _hexFrom(text: String, at: Int, stop: Int, acc: Int32): Int32
-  ret at >= stop ? acc : _hexFrom(text, at + 1, stop, acc * 16i32 + _digitValue(byteAt(text, at)))
+fun [tail] _hexFrom(text: String, at: Int, stop: Int, value: Int32): Int32
+  ret at >= stop ? value : _hexFrom(text, at + 1, stop, value * 16i32 + _digitValue(byteAt(text, at)))
 
-fun _isHex(c: Int32): Bool
-  ret match(c)
+fun _isHex(byte: Int32): Bool
+  ret match(byte)
     (*'0' .. '9' | 'a' .. 'f' | 'A' .. 'F') => true
     () => false
 
 # A hex digit's value (either case).
-fun _digitValue(c: Int32): Int32
-  if c <= '9'
-    ret c - '0'
-  ret c <= 'F' ? c - 'A' + 10i32 : c - 'a' + 10i32
+fun _digitValue(byte: Int32): Int32
+  if byte <= '9'
+    ret byte - '0'
+  ret byte <= 'F' ? byte - 'A' + 10i32 : byte - 'a' + 10i32
 
 
 # ══ Integers ═════════════════════════════════════════════════════════════════
 
-# The value and precision (0 = bigint), or the error: ilErr "" is success.
-class [final] IntLex(ilValue: Int, ilPrecision: Int, ilErr: String)
+# The value and precision (0 = bigint), or the error: error "" is success.
+class [final] IntegerLiteral(value: Int, precision: Int, error: String)
 
 # Python's _INT_PREFIXES.
 let _intPrefixes = Dict<String, Int>()
@@ -110,16 +110,16 @@ let _intPrefixes = Dict<String, Int>()
 # The radix from a `0x`/`0b`/`0o` prefix in either case, the precision from an
 # i8/i16/i32/i64 suffix, underscores ignored. Every other character must be a
 # digit of the radix, and there must be at least one.
-fun decodeInt(lexeme: String): IntLex
-  fun [tail] digits(at: Int, stop: Int, radix: Int, value: Int, seen: Bool, precision: Int): IntLex
+fun decodeInt(lexeme: String): IntegerLiteral
+  fun [tail] digits(at: Int, stop: Int, radix: Int, value: Int, seen: Bool, precision: Int): IntegerLiteral
     if at >= stop
-      ret seen ? IntLex(value, precision, "") : IntLex(0, 0, "integer literal has no digits")
-    let c = byteAt(lexeme, at)
-    if c == '_'
+      ret seen ? IntegerLiteral(value, precision, "") : IntegerLiteral(0, 0, "integer literal has no digits")
+    let byte = byteAt(lexeme, at)
+    if byte == '_'
       ret digits(at + 1, stop, radix, value, seen, precision)
-    let digit = _isHex(c) ? Int(_digitValue(c)) : -1
+    let digit = _isHex(byte) ? Int(_digitValue(byte)) : -1
     if digit < 0 || digit >= radix
-      ret IntLex(0, 0, "invalid digit in integer literal")
+      ret IntegerLiteral(0, 0, "invalid digit in integer literal")
     ret digits(at + 1, stop, radix, value * radix + digit, true, precision)
 
   let radix = length(lexeme) >= 2 ? get(_intPrefixes, slice(lexeme, 0, 2)) ?? 10 : 10
@@ -142,10 +142,10 @@ fun validFloat(lexeme: String): Bool
     ret at < length(lexeme) && isDigitOrUnderscore(byteAt(lexeme, at)) ? digitRun(at + 1) : at
 
   fun exponent(at: Int): Bool
-    let c = byteAt(lexeme, at)
+    let byte = byteAt(lexeme, at)
     let signed = at + 1 < length(lexeme) && (byteAt(lexeme, at + 1) == '+' || byteAt(lexeme, at + 1) == '-')
     let digitsFrom = signed ? at + 2 : at + 1
-    ret (c == 'e' || c == 'E')
+    ret (byte == 'e' || byte == 'E')
         && digitsFrom < length(lexeme)
         && isDigit(byteAt(lexeme, digitsFrom))
         && digitRun(digitsFrom) == length(lexeme)

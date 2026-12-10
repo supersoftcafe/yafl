@@ -121,7 +121,7 @@ fun _fillStep(f: DFill, acc: (done: List<Doc>, run: List<Doc>, p: Place),
   # after its opening, so they start a line, and so does the item.
   if isEmpty(acc.run) && isEmpty(acc.done)
     let ahead = _dueBefore(_leadingAnchor(item), acc.p.plComments)
-    if !isEmpty(ahead) && !any(ahead, (c) => c.cmTrailing)
+    if !isEmpty(ahead) && !any(ahead, (c) => c.trailing)
       let p1 = with acc.p(plComments = drop(acc.p.plComments, itemCount(ahead)), plStarted = true)
       let lead = cat(brokenLine(), _itemCommentsDoc(ahead, p1))
       ret _walkDoc(item, p1) |> (w) => (done = listOf(lead), run = listOf(w.d), p = w.p)
@@ -149,7 +149,7 @@ fun _dueBefore(a: DAnchor|None, cs: List<Comment>): List<Comment>
 
 fun [tail] _takeWhileBefore(cs: List<Comment>, line: Int, col: Int, acc: List<Comment>): List<Comment>
   ret match(head(cs))
-    (c: Comment) if c.cmLine < line || c.cmLine == line && c.cmCol < col => _takeWhileBefore(dropOne(cs), line, col,
+    (c: Comment) if c.line < line || c.line == line && c.column < col => _takeWhileBefore(dropOne(cs), line, col,
         append(acc, c))
     () => acc
 
@@ -164,7 +164,7 @@ fun _atAnchor(a: DAnchor, p: Place): (d: Doc, p: Place)
   let trailing = p.plStarted && !_isItem(a.aKind) ? _takeTrailing(due, List()) : List<Comment>()
   let own = drop(due, itemCount(trailing))
   let firstLine = match(head(own))
-    (c: Comment) => c.cmLine
+    (c: Comment) => c.line
     () => a.aLine
   let p2 = with p(plComments = drop(p.plComments, itemCount(due)))
   let lead = p.plStarted ? _leadDocs(a.aKind, own, firstLine, p) : List<Doc>()
@@ -177,7 +177,7 @@ fun _atAnchor(a: DAnchor, p: Place): (d: Doc, p: Place)
 # The trailing comments at the front of a run.
 fun [tail] _takeTrailing(cs: List<Comment>, acc: List<Comment>): List<Comment>
   ret match(head(cs))
-    (c: Comment) if c.cmTrailing => _takeTrailing(dropOne(cs), append(acc, c))
+    (c: Comment) if c.trailing => _takeTrailing(dropOne(cs), append(acc, c))
     () => acc
 
 # The blank lines before whatever comes first at an anchor.
@@ -192,7 +192,7 @@ fun _leadDocs(k: AnchorKind, due: List<Comment>, firstLine: Int, p: Place): List
 
 fun _bannerFirst(due: List<Comment>): Bool
   ret match(head(due))
-    (c: Comment) => _isBanner(c) && !c.cmTrailing
+    (c: Comment) => _isBanner(c) && !c.trailing
     () => false
 
 fun _blankLines(n: Int): List<Doc>
@@ -216,16 +216,16 @@ fun _commentsDoc(cs: List<Comment>, p: Place): Doc
 # (trailing) or starts one of its own; at the very top of the file each is a
 # line of its own, ended.
 fun _commentDoc(c: Comment, p: Place, first: Bool): List<Doc>
-  let body = text(trimEnd(c.cmText))
-  if c.cmTrailing && p.plStarted
+  let body = text(trimEnd(c.text))
+  if c.trailing && p.plStarted
     ret listOf(text(" "), body, DBroken())
-  let gap = !first && _sourceBlank(c.cmLine, p) ? listOf(brokenLine()) : List<Doc>()
+  let gap = !first && _sourceBlank(c.line, p) ? listOf(brokenLine()) : List<Doc>()
   ret p.plStarted ? concat(gap, listOf(brokenLine(), body)) : concat(gap, listOf(body, brokenLine()))
 
 # Comments at the start of a list item: each a line of its own, ended, so
 # the item starts the line after them.
 fun _itemCommentsDoc(cs: List<Comment>, p: Place): Doc
-  ret cat(flatMap(cs, (c) => listOf(text(trimEnd(c.cmText)), brokenLine())))
+  ret cat(flatMap(cs, (c) => listOf(text(trimEnd(c.text)), brokenLine())))
 
 # Comments after the last anchor: the end of the file.
 fun _tailComments(p: Place): Doc
@@ -235,7 +235,7 @@ fun _tailComments(p: Place): Doc
 # ── helpers ──────────────────────────────────────────────────────────────────
 
 fun _isBanner(c: Comment): Bool
-  ret startsWith(c.cmText, "# ──") || startsWith(c.cmText, "# ══")
+  ret startsWith(c.text, "# ──") || startsWith(c.text, "# ══")
 
 fun _isTop(k: AnchorKind): Bool
   ret match(k)
