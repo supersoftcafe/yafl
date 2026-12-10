@@ -41,9 +41,14 @@ import Bootstrap::StdlibCandidates
 # `endsAtCloser`, so does a closing bracket the block did not open — `depth`
 # counts the brackets opened since the fence was set (parselib.block's
 # `ends_at_closer`). A match arm is such a block, so the bracket closing
-# around a multi-line match ends its last arm (#77).
+# around a multi-line match ends its last arm (#77). `errors` are what is wrong
+# in what parsed so far (an untyped tuple-type entry): the tree is still built,
+# as Python's Result carries a value and its errors together. Backtracking
+# resumes from an earlier state, so an abandoned alternative's errors go with it.
 
-class [final] Ps(ts: List<Token>, fline: Int, findent: Int, srcFile: String, depth: Int, endsAtCloser: Bool)
+class [final] Ps(ts: List<Token>, fline: Int, findent: Int, srcFile: String, depth: Int, endsAtCloser: Bool,
+    errors: List<ParseFailure>)
+
 # A parse failure, and — when a statement list RECOVERED past it — the
 # failures found after it (`later`, in source order). See parseStmts.
 class [final] ParseFailure(hard: Bool, message: String, line: Int, column: Int, length: Int, later: List<ParseFailure>)
@@ -245,6 +250,19 @@ fun _parseTypeGroupedTail(ps: Ps): (v: TypeSpec|ParseFailure, rest: Ps)
 
 # entry = name [":" type] ["=" expr]  |  ":" type      (colon precedes type)
 fun _parseTypeEntry(ps: Ps): (v: TupleEntrySpec|ParseFailure, rest: Ps)
+  # A named entry without a type is an error, reported here because nothing
+  # later can tell a missing type from one not inferred yet: `(Int, Int)`, two
+  # untyped entries NAMED `Int`, is easy to write for the pair of Ints
+  # `(:Int, :Int)`. The entry is kept as written, so the tree is still the
+  # source (the formatter prints it).
+  fun typeWritten(name: Token, type: TypeSpec|None, rest: Ps): Ps
+    ret match(type)
+      (:TypeSpec) => rest
+      () => with rest(errors = append(rest.errors,
+          ParseFailure(true,
+              $"Tuple entry '{name.text}' has no type (an entry that is only a type is written ':{name.text}')",
+              name.line, name.column, tokenLength(name), List())))
+
   if _atSym(ps, ":")
     let u = _parseType(_bump(ps))
     ret match(u.v)
@@ -257,7 +275,7 @@ fun _parseTypeEntry(ps: Ps): (v: TupleEntrySpec|ParseFailure, rest: Ps)
   let ty = _parseMaybeColonType(afterName)
   ret match(ty.v)
     (f: ParseFailure) => (f, ty.rest)
-    (opt: TypeSpec|None) => _typeEntryDefault(name.text, opt, ty.rest)
+    (opt: TypeSpec|None) => _typeEntryDefault(name.text, opt, typeWritten(name, opt, ty.rest))
 
 fun _typeEntryDefault(name: String, ty: TypeSpec|None, ps: Ps): (v: TupleEntrySpec|ParseFailure, rest: Ps)
   if !_atSym(ps, "=")
@@ -926,13 +944,15 @@ fun [tail] _nestedInterp(toks: List<Token>): Token|None
     () => None
 
 fun _parseSlotTokens(sp: SplitCtx, toks: List<Token>): Expression|ParseFailure
-  let r = _parseExpr(Ps(toks, sp.scTok.line, -1, sp.scFile, 0, false))
+  let r = _parseExpr(Ps(toks, sp.scTok.line, -1, sp.scFile, 0, false, List()))
   ret match(r.v)
     (f: ParseFailure) => f.hard ? f
         : with f(hard = true, message = "could not parse the interpolation slot as one expression", later = List())
-    (x: Expression) => _isEof(_peek(r.rest)) ? x
-        : ParseFailure(true, "could not parse the interpolation slot as one expression", _peek(r.rest).line,
-            _peek(r.rest).column, tokenLength(_peek(r.rest)), List())
+    (x: Expression) => match(_failureOf(r.rest.errors))
+      (f: ParseFailure) => f
+      () => _isEof(_peek(r.rest)) ? x
+          : ParseFailure(true, "could not parse the interpolation slot as one expression", _peek(r.rest).line,
+              _peek(r.rest).column, tokenLength(_peek(r.rest)), List())
 
 # A char literal is its codepoint as a 32-bit integer (exactly one scalar).
 fun _charTerm(lexeme: String, lineRef: LineRef, ps: Ps): (v: Expression|ParseFailure, rest: Ps)
@@ -1351,8 +1371,12 @@ fun bareOf(name: String)
 # Nothing), mirroring __to_function / __to_function_oneliner.
 
 # Re-fence back to the enclosing block after a nested one.
-fun _blockExit(inner: Ps, outer: Ps) => Ps(inner.ts, outer.fline, outer.findent, outer.srcFile, outer.depth,
-    outer.endsAtCloser)
+fun _blockExit(inner: Ps, outer: Ps) => with outer(ts = inner.ts, errors = inner.errors)
+
+# Past a statement that failed, or left tokens in its block, from its start:
+# the errors found in it before then are kept, as Python keeps a failed item's.
+fun _skipFailed(start: Ps, reached: Ps): Ps
+  ret _skipBlock(with start(errors = reached.errors))
 
 # ERROR RECOVERY. A statement that fails — or parses but leaves tokens in its
 # block — is recorded and SKIPPED: parsing resumes at the next statement, the
@@ -1376,9 +1400,9 @@ fun [tail] _stmtsLoop(ps: Ps, acc: List<Statement>,
   let inner = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = false)
   let s = _parseStmt(inner)
   ret match(s.v)
-    (f: ParseFailure) => _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errors, failuresOf(f)))
+    (f: ParseFailure) => _stmtsLoop(_blockExit(_skipFailed(inner, s.rest), ps), acc, concat(errors, failuresOf(f)))
     (st: Statement) => !_isEof(_peek(s.rest))
-        ? _stmtsLoop(_blockExit(_skipBlock(inner), ps), acc,
+        ? _stmtsLoop(_blockExit(_skipFailed(inner, s.rest), ps), acc,
             concat(errors, listOf(_hardFail("extra unexpected characters", s.rest))))
         : _stmtsLoop(_blockExit(s.rest, ps), append(acc, st), errors)
 
@@ -1728,35 +1752,39 @@ fun [tail] _variantsLoop(ps: Ps, acc: List<Statement>,
   let inner = with ps(fline = t.line, findent = t.indent, depth = 0, endsAtCloser = false)
   let v = _parseEnum(_lineAt(_bump(inner)), _bump(inner))
   ret match(v.v)
-    (f: ParseFailure) => _variantsLoop(_blockExit(_skipBlock(inner), ps), acc, concat(errors, failuresOf(f)))
+    (f: ParseFailure) => _variantsLoop(_blockExit(_skipFailed(inner, v.rest), ps), acc, concat(errors, failuresOf(f)))
     (st: Statement) => !_isEof(_peek(v.rest))
-        ? _variantsLoop(_blockExit(_skipBlock(inner), ps), acc,
+        ? _variantsLoop(_blockExit(_skipFailed(inner, v.rest), ps), acc,
             concat(errors, listOf(_hardFail("extra unexpected characters", v.rest))))
         : _variantsLoop(_blockExit(v.rest, ps), append(acc, st), errors)
 
 
 # ══ Top level ════════════════════════════════════════════════════════════════
 
-# Every failure in the file, or the program. A failure carries the rest in
-# `later` (failuresOf lists them all, in source order).
+# Every error in the file, or the program. A failure carries the rest in
+# `later` (failuresOf lists them all).
 fun parseProgram(src: String, filename: String): List<Statement>|ParseFailure
   ret match(parseSource(src, filename))
     (f: ParseFailure) => f
-    (p: ParsedSource) => fixupProgram(p.srcStmts)
+    (p: ParsedSource) => match(_failureOf(p.errors))
+      (f: ParseFailure) => f
+      () => fixupProgram(p.srcStmts)
 
 # The file as the parser read it, before fixupProgram — namespaces and imports
 # still in place, pipelines not yet lowered, nothing generated — with its
-# comments beside it. What the formatter prints.
-class [final] ParsedSource(srcStmts: List<Statement>, srcComments: List<Comment>)
+# comments beside it. What the formatter prints. `errors` are what is wrong in
+# a file that could still be read as written: the program cannot be compiled,
+# but its tree can be printed.
+class [final] ParsedSource(srcStmts: List<Statement>, srcComments: List<Comment>, errors: List<ParseFailure>)
 
+# The file's tree and its errors; a failure when it cannot be read at all.
 fun parseSource(src: String, filename: String): ParsedSource|ParseFailure
   let sc = tokenizeWithComments(src)
-  let r = _parseStmts(Ps(sc.scToks, 0, -1, filename, 0, false), List())
+  let r = _parseStmts(Ps(sc.scToks, 0, -1, filename, 0, false, List()), List())
   ret match(r.v)
-    (f: ParseFailure) => f
-    (statements: List<Statement>) => match(_failureOf(_memberSignatureViolations(statements, List())))
-      (f2: ParseFailure) => f2
-      () => ParsedSource(statements, sc.scComments)
+    (f: ParseFailure) => with f(later = concat(f.later, r.rest.errors))
+    (statements: List<Statement>) => ParsedSource(statements, sc.scComments,
+        concat(r.rest.errors, _memberSignatureViolations(statements, List())))
 
 # A member is a vtable slot: its signature is the interface declaration with
 # the OWNER's type args substituted, so a member function declares no `where`

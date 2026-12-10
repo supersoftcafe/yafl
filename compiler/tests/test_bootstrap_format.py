@@ -898,6 +898,14 @@ class TestBootstrapFormat(TimedTestCase):
         self.assertEqual(broken, path.read_text())
         self.assertEqual(_RULES["ret_only"][1], other.read_text(), "the other files are still formatted")
 
+    def test_a_file_that_parses_with_errors_is_formatted_as_written(self):
+        """`(Int, Int)` is a tuple type of two untyped entries named `Int`:
+        an error (#201), but one in a tree the parser could build, so the
+        formatter prints that tree as written."""
+        src = "namespace Fmt\n\nfun pair(n: Int): (Int,Int)\n  ret (n, 1)\n"
+        self.assertEqual("namespace Fmt\n\nfun pair(n: Int): (Int, Int)\n  ret (n, 1)\n",
+                         self._format("untyped.yafl", src))
+
     def test_help_lists_the_formatter_options(self):
         r = self._run("-h")
         self.assertEqual(0, r.returncode)
