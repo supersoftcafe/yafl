@@ -134,21 +134,6 @@ fun _splitDeferredDestructures(statements: List<Statement>): List<Statement>
       ret None
     ret fold(scope, List<Statement>(), (parts, statement) => concat(parts, split(statement)))
 
-  fun block(expression: Expression): Expression|None
-    ret match(expression)
-      (scope: BlockExpression) => match(splitAll(scope.statements))
-        (parts: List<Statement>) => with scope(statements = parts)
-        () => None
-      () => None
-
-  fun branches(statement: Statement): Statement|None
-    ret match(statement)
-      (conditional: IfStatement) => match(splitAll(conditional.trueBlock), splitAll(conditional.falseBlock))
-        (:None, :None) => None
-        (whenTrue, whenFalse) => with conditional(trueBlock = whenTrue ?? conditional.trueBlock,
-            falseBlock = whenFalse ?? conditional.falseBlock)
-      () => None
-
   # A top-level destructure never gets here: the parser splits it into plain
   # global lets.
-  ret rewriteStatements(statements, Rewrite(block, keepSpec, branches))
+  ret rewriteStatementScopes(statements, splitAll)

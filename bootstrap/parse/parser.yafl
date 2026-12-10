@@ -656,8 +656,8 @@ fun _parseIsTail(lhs: Expression, state: ParserState): (v: Expression|ParseFailu
 fun _isDesugar(lhs: Expression, negative: Bool, type: TypeSpec|None)
   let lineRef = lhs.lineRef
   # Two arms: the typed one, then the catch-all — match order is semantics.
-  let arms = listOf(MatchArm(typedPattern("", type, lineRef), BoolExpression(lineRef, !negative), None, lineRef),
-      MatchArm(wildcard(lineRef), BoolExpression(lineRef, negative), None, lineRef))
+  let arms = listOf(MatchArm(typedPattern("", type, lineRef), BoolExpression(lineRef, !negative), None, lineRef,
+      List()), MatchArm(wildcard(lineRef), BoolExpression(lineRef, negative), None, lineRef, List()))
   ret MatchExpression(lineRef, lhs, arms)
 
 # One left-associative binary level over an op set: builds the `` `op` ``
@@ -1082,10 +1082,44 @@ fun _collapseParen(expression: Expression)
 
 fun _parseLambdaBody(parameters: List<Statement>, lineRef: LineRef, inner: LineRef,
     state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
-  ret _hardened(_parseExpression(state), "missing lambda body")
+  ret _parseBodyExpression(state, "missing lambda body")
       ?> (expression: Expression, rest: ParserState) => (LambdaExpression(lineRef,
           DestructureStatement(inner, "_", None, List(), List(), List(), None, None, false, parameters), expression),
           rest)
+
+# ── leading lets ────────────────────────────────────────────────────────────
+# The lets that may open an `if` or `else if` condition, a match guard, and the
+# body of a lambda, a match arm or a one-line function, each ended by `;`:
+# `if let x = f(y); x > 0` (parser.py __parse_leading_lets). A let is a
+# statement, not an expression, so these are the only places one is written
+# inside an expression.
+fun [tail] _parseLeadingLets(state: ParserState,
+    lets: List<Statement>): (v: List<Statement>|ParseFailure, rest: ParserState)
+  if !_atSymbol(state, "let")
+    ret (lets, state)
+  let parsed = _parseLeadingLet(_bump(state))
+  ret match(parsed.v)
+    (failure: ParseFailure) => (failure, parsed.rest)
+    (statement: Statement) => _parseLeadingLets(parsed.rest, append(lets, statement))
+
+# One leading let, past its `let`, and the `;` that ends it.
+fun _parseLeadingLet(state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+  let message = "invalid let: a let before an expression ends with `;`"
+  ret _hardened(_parseLet(_lineAt(state), state), message)
+      ?> (statement: Statement, rest: ParserState) =>
+          _atSymbol(rest, ";") ? (statement, _bump(rest)) : (_hardFail(message, state), rest)
+
+# A body: its leading lets, then its value — the block that binds them for the
+# value, or with none the value itself (parser.py __parse_body_expression).
+fun _parseBodyExpression(state: ParserState, message: String): (v: Expression|ParseFailure, rest: ParserState)
+  fun scoped(lets: List<Statement>, value: Expression): Expression
+    ret match(head(lets))
+      (first: Statement) => BlockExpression(first.lineRef, lets, value, "")
+      () => value
+
+  ret _hardened(_parseLeadingLets(state, List()), message)
+      ?> (lets: List<Statement>, rest: ParserState) => _hardened(_parseExpression(rest), message)
+      ?> (value: Expression, after: ParserState) => (scoped(lets, value), after)
 
 fun _parseTupleTerm(state: ParserState): (v: Expression|ParseFailure, rest: ParserState)
   if !_atSymbol(state, "(")
@@ -1247,22 +1281,17 @@ fun _parseArm(state: ParserState): (v: MatchArm|ParseFailure, rest: ParserState)
 fun _parseArmTail(pattern: MatchPattern, lineRef: LineRef,
     state: ParserState): (v: MatchArm|ParseFailure, rest: ParserState)
   if _atSymbol(state, "if")
-    ret state
-        |> _bump
-        |> _parseExpression
-        |> (parsed) => _hardened(parsed, "missing guard expression")
-        ?> (guard: Expression, rest: ParserState) => _armBody(pattern, guard, lineRef, rest)
-  ret _armBody(pattern, None, lineRef, state)
+    ret _hardened(_parseLeadingLets(_bump(state), List()), "missing guard expression")
+        ?> (lets: List<Statement>, rest: ParserState) => _hardened(_parseExpression(rest), "missing guard expression")
+        ?> (guard: Expression, after: ParserState) => _armBody(pattern, guard, lets, lineRef, after)
+  ret _armBody(pattern, None, List(), lineRef, state)
 
-fun _armBody(pattern: MatchPattern, guard: Expression|None, lineRef: LineRef,
+fun _armBody(pattern: MatchPattern, guard: Expression|None, lets: List<Statement>, lineRef: LineRef,
     state: ParserState): (v: MatchArm|ParseFailure, rest: ParserState)
   if !_atSymbol(state, "=>")
     ret (_hardFail("expected '=>' in match arm", state), state)
-  ret state
-      |> _bump
-      |> _parseExpression
-      |> (parsed) => _hardened(parsed, "missing match arm body")
-      ?> (expression: Expression, rest: ParserState) => (MatchArm(pattern, expression, guard, lineRef), rest)
+  ret _parseBodyExpression(_bump(state), "missing match arm body")
+      ?> (expression: Expression, rest: ParserState) => (MatchArm(pattern, expression, guard, lineRef, lets), rest)
 
 # A match pattern, recursive all the way down (parser.py __parse_match_pattern):
 #   pattern := "*" values                        the value compared
@@ -1530,20 +1559,32 @@ fun _parseRet(lineRef: LineRef, state: ParserState): (v: Statement|ParseFailure,
 # `keywordAt` is where the statement's keyword is (`if`, or the `else` of `else if`); the
 # statement itself sits at its condition.
 fun _parseIf(keywordAt: LineRef, state: ParserState, branchKind: Int): (v: Statement|ParseFailure, rest: ParserState)
-  ret _hardened(_parseExpression(state), "invalid if statement")
-      ?> (condition: Expression, rest: ParserState) => _parseIfBody(condition, branchKind,
-          _statementExpressionStart(state, condition), keywordAt, rest)
+  ret _hardened(_parseLeadingLets(state, List()), "invalid if statement")
+      ?> (lets: List<Statement>, rest: ParserState) => _parseIfCondition(lets, keywordAt, rest, branchKind)
 
-fun _parseIfBody(condition: Expression, branchKind: Int, lineRef: LineRef, keywordAt: LineRef,
+fun _parseIfCondition(lets: List<Statement>, keywordAt: LineRef, state: ParserState,
+    branchKind: Int): (v: Statement|ParseFailure, rest: ParserState)
+  ret _hardened(_parseExpression(state), "invalid if statement")
+      ?> (condition: Expression, rest: ParserState) => _parseIfBody(lets, condition, branchKind,
+          _ifStart(lets, _statementExpressionStart(state, condition)), keywordAt, rest)
+
+# An `if` or `else if` sits at what is written first after its keyword: its
+# first leading let, else its condition (parser.py __if_start).
+fun _ifStart(lets: List<Statement>, conditionAt: LineRef): LineRef
+  ret match(head(lets))
+    (first: Statement) => first.lineRef
+    () => conditionAt
+
+fun _parseIfBody(lets: List<Statement>, condition: Expression, branchKind: Int, lineRef: LineRef, keywordAt: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
   ret _parseStatements(state, List())
-      ?> (body: List<Statement>, rest: ParserState) => _ifStatementOf(condition, body, branchKind, lineRef, keywordAt,
-          rest)
+      ?> (body: List<Statement>, rest: ParserState) => _ifStatementOf(lets, condition, body, branchKind, lineRef,
+          keywordAt, rest)
 
-fun _ifStatementOf(condition: Expression, body: List<Statement>, branchKind: Int, lineRef: LineRef, keywordAt: LineRef,
-    rest: ParserState): (v: Statement|ParseFailure, rest: ParserState)
-  ret branchKind == 0 ? (IfStatement(lineRef, condition, body, List()), rest)
-      : (ElseIfStatement(lineRef, condition, body, keywordAt), rest)
+fun _ifStatementOf(lets: List<Statement>, condition: Expression, body: List<Statement>, branchKind: Int,
+    lineRef: LineRef, keywordAt: LineRef, rest: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+  ret branchKind == 0 ? (IfStatement(lineRef, condition, body, List(), lets), rest)
+      : (ElseIfStatement(lineRef, condition, body, keywordAt, lets), rest)
 
 # An `else` sits at its keyword: it has no condition to place it, as an `if`
 # or `else if` has, so an orphan is reported where it is written.
@@ -1690,19 +1731,18 @@ fun functionParametersStatement(parameters: List<Statement>, lineRef: LineRef) =
 fun _parseFunBody(attributes: List<Attribute>, name: String, nameAt: LineRef, generics: List<GenericParameter>,
     parameters: List<Statement>, returnType: TypeSpec|None, constraints: List<TypeSpec>, lineRef: LineRef,
     state: ParserState): (v: Statement|ParseFailure, rest: ParserState)
+  fun function(body: Expression|None): Statement
+    ret FunctionStatement(lineRef, hashName(name, lineRef), None, attributes, generics, constraints,
+        functionParametersStatement(parameters, lineRef), body, returnType, nameAt)
+
   if _atSymbol(state, "=>")
-    let parsedExpression = _parseExpression(_bump(state))
-    ret match(parsedExpression.v)
-      (failure: ParseFailure) => (_harden(failure, "invalid function statement"), parsedExpression.rest)
-      (value: Expression) => (FunctionStatement(lineRef, hashName(name, lineRef), None, attributes, generics,
-          constraints, functionParametersStatement(parameters, lineRef), BlockExpression(lineRef, List(), value, ""),
-          returnType, nameAt), parsedExpression.rest)
+    ret _hardened(_parseLeadingLets(_bump(state), List()), "invalid function statement")
+        ?> (lets: List<Statement>, rest: ParserState) => _hardened(_parseExpression(rest), "invalid function statement")
+        ?> (value: Expression, after: ParserState) => (function(BlockExpression(lineRef, lets, value, "")), after)
   let parsedBody = _parseStatements(state, List())
   ret match(parsedBody.v)
     (failure: ParseFailure) => (failure, parsedBody.rest)
-    (body: List<Statement>) => (FunctionStatement(lineRef, hashName(name, lineRef), None, attributes, generics,
-        constraints, functionParametersStatement(parameters, lineRef), _funBlock(body, lineRef), returnType, nameAt),
-        parsedBody.rest)
+    (body: List<Statement>) => (function(_funBlock(body, lineRef)), parsedBody.rest)
 
 # __to_function: a trailing ReturnStatement becomes the block VALUE; any other
 # ending gives a Nothing value; an EMPTY body means no body at all (interface

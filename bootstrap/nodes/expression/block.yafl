@@ -62,23 +62,12 @@ fun checkBlock(bk: BlockExpression, outer: Resolver, expected: TypeSpec|None): S
           oneErr(bk.value.lineRef, "Incorrect type")
       (want, got) => noErrs()
 
-  # No value vanishes silently: a block-local binding never read discards its
-  # value. A `_`-prefixed name is the explicit opt-out.
-  fun unused(): Set<Diagnostic>
-    let declared = bindingLets(bk.statements, List())
-    if isEmpty(declared)
-      ret noErrs()
-    let inValue = referencedNames(bk.value, List())
-    let referenced = walkStatements(bk.statements, emptyResolver, inValue, referencedNamesWalk).state
-    fun warn(errors: Set<Diagnostic>, st: Statement): Set<Diagnostic>
-      ret match(st)
-        (l: LetStatement) if !startsWith(bareOfUnique(l.name), "_") && !contains(referenced, l.name) => add(errors,
-            Diagnostic(l.lineRef, $"'{bareOfUnique(l.name)}' is never used", true, "unused-variable"))
-        (o: Statement) => errors
-    ret fold(declared, noErrs(), warn)
-
   ret union(stmtErrs,
-      union(valueErrs, union(typeErrs(), union(unevaluableLetErrors(bk.statements, bk.value), unused()))))
+      union(valueErrs,
+          union(typeErrs(),
+              union(localLetErrors(bk.statements),
+                  union(unevaluableLetErrors(bk.statements, List(), listOf(bk.value)),
+                      unusedBindingWarnings(bk.statements, bk.statements, listOf(bk.value)))))))
 
 
 # ── generate ────────────────────────────────────────────────────────────────

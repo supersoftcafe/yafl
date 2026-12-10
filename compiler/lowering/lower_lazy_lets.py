@@ -45,6 +45,7 @@ from langtools import checked_cast
 import pyast.expression as e
 import pyast.statement as s
 import pyast.resolver as g
+import pyast.utils as u
 import pyast.typespec as t
 
 
@@ -124,18 +125,7 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
         return [part for statement in scope for part in split(statement)]
 
     def visit(_resolver: g.Resolver, thing: Any) -> Any:
-        if isinstance(thing, e.BlockExpression):
-            parts = split_all(thing.statements)
-            return rw.UNCHANGED if parts is None else dataclasses.replace(thing, statements=parts)
-        if isinstance(thing, s.IfStatement):
-            true_block = split_all(thing.true_block)
-            false_block = split_all(thing.false_block)
-            if true_block is None and false_block is None:
-                return rw.UNCHANGED
-            return dataclasses.replace(thing,
-                                       true_block=thing.true_block if true_block is None else true_block,
-                                       false_block=thing.false_block if false_block is None else false_block)
-        return rw.UNCHANGED
+        return u.rewrite_statement_scopes(thing, split_all)
 
     # A top-level destructure never gets here: the parser splits it into
     # plain global lets.

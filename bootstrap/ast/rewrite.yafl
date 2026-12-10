@@ -116,6 +116,48 @@ fun _rewriteWalk(rewrite: Rewrite): Walk<Bool>
 fun rewriteStatements(statements: List<Statement>, rewrite: Rewrite): List<Statement>
   ret _walkStatements(statements, emptyResolver, false, _rewriteWalk(rewrite)).result
 
+# `statements` with `rewrite` applied to each statement sequence in them that
+# is a scope of its own: a block's statements, an `if`'s leading lets and each
+# of its branches, an unfolded `else if`'s leading lets and body and an
+# `else`'s body, a match arm's leading lets (pyast/utils.py
+# rewrite_statement_scopes). `rewrite` answers None for a sequence it leaves
+# alone: a pass over every scope.
+fun rewriteStatementScopes(statements: List<Statement>,
+    rewrite: (:List<Statement>): List<Statement>|None): List<Statement>
+  fun arm(sofar: (arms: List<MatchArm>, changed: Bool), one: MatchArm): (arms: List<MatchArm>, changed: Bool)
+    ret match(rewrite(one.lets))
+      (lets: List<Statement>) => (arms = append(sofar.arms, with one(lets = lets)), changed = true)
+      () => (arms = append(sofar.arms, one), changed = sofar.changed)
+
+  fun arms(matched: MatchExpression): Expression|None
+    let rewritten = fold(matched.arms, (arms = List<MatchArm>(), changed = false), arm)
+    ret rewritten.changed ? with matched(arms = rewritten.arms) : None
+
+  fun expression(node: Expression): Expression|None
+    ret match(node)
+      (block: BlockExpression) => match(rewrite(block.statements))
+        (rewritten: List<Statement>) => with block(statements = rewritten)
+        () => None
+      (matched: MatchExpression) => arms(matched)
+      () => None
+
+  fun statement(node: Statement): Statement|None
+    ret match(node)
+      (conditional: IfStatement) => match(rewrite(conditional.lets), rewrite(conditional.trueBlock),
+          rewrite(conditional.falseBlock))
+        (:None, :None, :None) => None
+        (lets, whenTrue, whenFalse) => with conditional(lets = lets ?? conditional.lets,
+            trueBlock = whenTrue ?? conditional.trueBlock, falseBlock = whenFalse ?? conditional.falseBlock)
+      (orElseIf: ElseIfStatement) => match(rewrite(orElseIf.lets), rewrite(orElseIf.body))
+        (:None, :None) => None
+        (lets, body) => with orElseIf(lets = lets ?? orElseIf.lets, body = body ?? orElseIf.body)
+      (orElse: ElseStatement) => match(rewrite(orElse.body))
+        (body: List<Statement>) => with orElse(body = body)
+        () => None
+      () => None
+
+  ret rewriteStatements(statements, Rewrite(expression, keepSpec, statement))
+
 fun rewriteStatement(statement: Statement, rewrite: Rewrite): Statement
   ret _walkStatement(statement, emptyResolver, false, _rewriteWalk(rewrite)).result
 
@@ -274,23 +316,32 @@ fun _walkStatementChildren<S>(statement: Statement, resolver: Resolver, own: Res
         |> (target, value) => (state = value.state,
             result = with assignment(target = target.result, value = value.result),
             changed = target.changed || value.changed)
-    (conditional: IfStatement) => _walkExpression(conditional.condition, resolver, state, walk)
-        |> (condition) => (condition,
-            _walkStatements(conditional.trueBlock, localScope(conditional.trueBlock, resolver), condition.state, walk))
-        |> (condition, whenTrue) => (condition, whenTrue,
-            _walkStatements(conditional.falseBlock, localScope(conditional.falseBlock, resolver), whenTrue.state, walk))
-        |> (condition, whenTrue, whenFalse) => (state = whenFalse.state,
-            result = with conditional(condition = condition.result, trueBlock = whenTrue.result,
-                falseBlock = whenFalse.result), changed = condition.changed || whenTrue.changed || whenFalse.changed)
-    (elseIf: ElseIfStatement) => _walkExpression(elseIf.condition, resolver, state, walk)
-        |> (condition) => (condition, _walkStatements(elseIf.body, resolver, condition.state, walk))
-        |> (condition, body) => (state = body.state,
-            result = with elseIf(condition = condition.result, body = body.result),
-            changed = condition.changed || body.changed)
+    (conditional: IfStatement) => _walkIf(conditional, ifScope(conditional, resolver), state, walk)
+    (elseIf: ElseIfStatement) => _walkStatements(elseIf.lets, resolver, state, walk)
+        |> (lets) => (lets, _walkExpression(elseIf.condition, resolver, lets.state, walk))
+        |> (lets, condition) => (lets, condition, _walkStatements(elseIf.body, resolver, condition.state, walk))
+        |> (lets, condition, body) => (state = body.state,
+            result = with elseIf(lets = lets.result, condition = condition.result, body = body.result),
+            changed = lets.changed || condition.changed || body.changed)
     (otherwise: ElseStatement) => _walkStatements(otherwise.body, resolver, state, walk)
         |> (body) => (state = body.state, result = with otherwise(body = body.result), changed = body.changed)
     (:ImportStatement) => (state = state, result = statement, changed = false)
     (:NamespaceStatement) => (state = state, result = statement, changed = false)
+
+# IfStatement.search_and_replace: its leading lets, its condition and its
+# branches, all in `scope`, which holds the leading lets (control.yafl ifScope).
+fun _walkIf<S>(conditional: IfStatement, scope: Resolver, state: S,
+    walk: Walk<S>): (state: S, result: Statement, changed: Bool)
+  ret _walkStatements(conditional.lets, scope, state, walk)
+      |> (lets) => (lets, _walkExpression(conditional.condition, scope, lets.state, walk))
+      |> (lets, condition) => (lets, condition,
+          _walkStatements(conditional.trueBlock, localScope(conditional.trueBlock, scope), condition.state, walk))
+      |> (lets, condition, whenTrue) => (lets, condition, whenTrue,
+          _walkStatements(conditional.falseBlock, localScope(conditional.falseBlock, scope), whenTrue.state, walk))
+      |> (lets, condition, whenTrue, whenFalse) => (state = whenFalse.state,
+          result = with conditional(lets = lets.result, condition = condition.result, trueBlock = whenTrue.result,
+              falseBlock = whenFalse.result),
+          changed = lets.changed || condition.changed || whenTrue.changed || whenFalse.changed)
 
 # EnumStatement.search_and_replace: its spec first (a replacement that is not
 # an enum spec becomes None), then params and variants in the generic scope.
@@ -437,16 +488,18 @@ fun _walkBlock<S>(block: BlockExpression, blockResolver: Resolver, state: S,
           result = with block(statements = statements.result, value = value.result),
           changed = statements.changed || value.changed)
 
-# MatchArm: its pattern sees the match's scope; its body and guard see every
-# name the pattern binds.
+# MatchArm: its pattern sees the match's scope; its lets, body and guard see
+# every name the pattern binds, and its lets.
 fun _walkArm<S>(state: S, arm: MatchArm, resolver: Resolver, walk: Walk<S>): (state: S, result: MatchArm, changed: Bool)
   let pattern = _walkPattern(state, arm.pattern, resolver, walk)
   let patterned = with arm(pattern = pattern.result)
   let bodyScope = armBodyScope(patterned, resolver)
-  ret _walkExpression(patterned.body, bodyScope, pattern.state, walk)
-      |> (body) => (body, _walkExpressionOptional(patterned.guard, bodyScope, body.state, walk))
-      |> (body, guard) => (state = guard.state, result = with patterned(body = body.result, guard = guard.result),
-          changed = pattern.changed || body.changed || guard.changed)
+  ret _walkStatements(patterned.lets, bodyScope, pattern.state, walk)
+      |> (lets) => (lets, _walkExpression(patterned.body, bodyScope, lets.state, walk))
+      |> (lets, body) => (lets, body, _walkExpressionOptional(patterned.guard, bodyScope, body.state, walk))
+      |> (lets, body, guard) => (state = guard.state,
+          result = with patterned(lets = lets.result, body = body.result, guard = guard.result),
+          changed = pattern.changed || lets.changed || body.changed || guard.changed)
 
 # A pattern: each field read (under the binding it reads) and field pattern,
 # then its types and its comparison — its values are source only (MatchPattern)

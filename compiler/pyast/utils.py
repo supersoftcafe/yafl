@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import Iterable
+from typing import Any, Callable, Iterable
 from parsing.tokenizer import LineRef
 import pyast.expression as e
 import pyast.resolver as g
+import pyast.rewrite as rw
 import pyast.statement as s
 import pyast.typespec as t
 
@@ -174,6 +175,45 @@ def _without_parts(node: "e.Expression | s.Statement", conditional: bool) -> "e.
             return dataclasses.replace(thing, true_block=[], false_block=[])
         return thing
     return node.search_and_replace(None, cut)
+
+
+def rewrite_statement_scopes(thing: Any, rewrite: "Callable[[list[s.Statement]], list[s.Statement] | None]") -> Any:
+    """`thing` with `rewrite` applied to each statement sequence it holds that
+    is a scope of its own: a block's statements, an `if`'s leading lets and
+    each of its branches, an unfolded `else if`'s leading lets and body and an
+    `else`'s body, a match arm's leading lets. `rewrite` answers None
+    for a sequence it leaves alone, and this answers `rw.UNCHANGED` when every
+    one is: a `search_and_replace` visitor for a pass over every scope."""
+    from pyast.match import MatchExpression
+
+    def rewritten(statements: "list[s.Statement]") -> "list[s.Statement]":
+        new = rewrite(statements)
+        return statements if new is None else new
+
+    if isinstance(thing, e.BlockExpression):
+        statements = rewritten(thing.statements)
+        return rw.UNCHANGED if statements is thing.statements else dataclasses.replace(thing, statements=statements)
+    if isinstance(thing, s.IfStatement):
+        lets, true_block, false_block = (rewritten(thing.lets), rewritten(thing.true_block),
+                                         rewritten(thing.false_block))
+        if lets is thing.lets and true_block is thing.true_block and false_block is thing.false_block:
+            return rw.UNCHANGED
+        return dataclasses.replace(thing, lets=lets, true_block=true_block, false_block=false_block)
+    if isinstance(thing, s.ElseIfStatement):
+        lets, body = rewritten(thing.lets), rewritten(thing.body)
+        if lets is thing.lets and body is thing.body:
+            return rw.UNCHANGED
+        return dataclasses.replace(thing, lets=lets, body=body)
+    if isinstance(thing, s.ElseStatement):
+        body = rewritten(thing.body)
+        return rw.UNCHANGED if body is thing.body else dataclasses.replace(thing, body=body)
+    if isinstance(thing, MatchExpression):
+        arms = [dataclasses.replace(arm, lets=lets) if (lets := rewritten(arm.lets)) is not arm.lets else arm
+                for arm in thing.arms]
+        if all(new is old for new, old in zip(arms, thing.arms)):
+            return rw.UNCHANGED
+        return dataclasses.replace(thing, arms=arms)
+    return rw.UNCHANGED
 
 
 def binding_lets(statements: "list[s.Statement]") -> "list[s.LetStatement]":

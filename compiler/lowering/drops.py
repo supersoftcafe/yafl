@@ -162,6 +162,8 @@ class _Inserter:
         def visit(_, thing):
             if isinstance(thing, e.BlockExpression):
                 return self.__rewrite_block(thing, fn_trait_params)
+            if isinstance(thing, s.IfStatement) and thing.lets:
+                return self.__rewrite_if(thing, fn_trait_params)
             if isinstance(thing, e.LambdaExpression):
                 return self.__rewrite_lambda(thing, fn_trait_params)
             if isinstance(thing, s.FunctionStatement):
@@ -194,6 +196,23 @@ class _Inserter:
         for let in self.__partially_used_droppable(lets, referenced, fn_trait_params):
             block = self.__balance(block, let)
         return block
+
+    def __rewrite_if(self, statement: s.IfStatement,
+                     fn_trait_params: tuple[t.TypeSpec, ...]) -> s.IfStatement:
+        """An `if`'s own lets. One nothing reads drops as each branch starts:
+        nothing reads it, so there is nothing to drain first. One read on some
+        paths is balanced over the branches. Nothing after the `if` sees them."""
+        lets = u.binding_lets(statement.lets)
+        referenced = u.referenced_names(statement)
+        drops = self.__unused_droppable(lets, referenced, fn_trait_params)
+        if drops:
+            self.changed = True
+            calls = [self.__drop_call(let) for let in drops]
+            statement = dataclasses.replace(statement, true_block=calls + statement.true_block,
+                                            false_block=calls + statement.false_block)
+        for let in self.__partially_used_droppable(lets, referenced, fn_trait_params):
+            statement = self.__balance(statement, let)
+        return statement
 
     def __rewrite_lambda(self, lam: e.LambdaExpression,
                          fn_trait_params: tuple[t.TypeSpec, ...]) -> e.LambdaExpression:
@@ -258,12 +277,13 @@ class _Inserter:
 
     # ── path-level balancing ──────────────────────────────────────────────
 
-    def __balance(self, body: e.Expression, let: s.LetStatement) -> e.Expression:
+    def __balance(self, body: e.Expression | s.IfStatement, let: s.LetStatement) -> e.Expression | s.IfStatement:
         """`body`'s scope references droppable `let` on SOME paths: insert a
         drop on each path that abandons it, so every path consumes it exactly
         once (the linearity checker's merge rule). Anything outside that shape
         — double use, a reference under a lambda or a match guard — bails out
-        unchanged, keeping the checker's error."""
+        unchanged, keeping the checker's error. `body` is a function's,
+        lambda's or block's body, or an `if` whose own let `let` is."""
         name = let.name
         did = [False]
 
@@ -309,8 +329,8 @@ class _Inserter:
             return dataclasses.replace(tern, trueResult=dropped(tern.trueResult))
 
         def fix_match(match: m.MatchExpression):
-            if any(refs(arm.guard) for arm in match.arms):
-                raise _Bail()   # a guard runs on fall-through paths too
+            if any(refs(arm.guard) or refs_any(arm.lets) for arm in match.arms):
+                raise _Bail()   # a guard and its lets run on fall-through paths too
             if refs(match.subject):
                 if any(refs(arm.body) for arm in match.arms):
                     raise _Bail()
@@ -371,10 +391,15 @@ class _Inserter:
             return out, new_value
 
         def ensure_if(st: s.IfStatement, consumed: bool, later: bool) -> s.IfStatement:
-            if refs(st.condition):
-                if consumed or later or refs_any(st.true_block) or refs_any(st.false_block):
+            # The leading lets and the condition run on every path through the `if`.
+            head = [let for let in st.lets if refs(let)] + ([st.condition] if refs(st.condition) else [])
+            if head:
+                if (len(head) > 1 or consumed or later
+                        or refs_any(st.true_block) or refs_any(st.false_block)):
                     raise _Bail()
-                return dataclasses.replace(st, condition=fix_expr(st.condition))
+                return dataclasses.replace(st,
+                    lets=[fix_stmt(let) if refs(let) else let for let in st.lets],
+                    condition=fix_expr(st.condition) if refs(st.condition) else st.condition)
             def branch(blk: list[s.Statement]) -> list[s.Statement]:
                 terminates = _Checker._terminates(blk)
                 # A terminating branch never reaches the tail; a falling one does.
@@ -392,6 +417,18 @@ class _Inserter:
             if true_block is st.true_block and false_block is st.false_block:
                 return st
             return dataclasses.replace(st, true_block=true_block, false_block=false_block)
+
+        if isinstance(body, s.IfStatement):
+            # An `if`'s own let is held from the `if` on, and seen by nothing
+            # after it.
+            try:
+                balanced = ensure_if(body, consumed=False, later=False)
+            except _Bail:
+                return body
+            if not did[0]:
+                return body
+            self.changed = True
+            return balanced
 
         statements = list(body.statements) if isinstance(body, e.BlockExpression) else []
         value = body.value if isinstance(body, e.BlockExpression) else body

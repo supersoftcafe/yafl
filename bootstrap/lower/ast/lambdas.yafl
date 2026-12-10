@@ -260,10 +260,14 @@ fun _pathsInStatement(statement: Statement, path: List<String>,
     (assignment: FieldAssignStatement) => _pathsInExpression(assignment.value, path,
         _pathsInExpression(assignment.target, path, acc))
     (branch: IfStatement) => acc
+        |> (paths) => _pathsInStatements(branch.lets, path, paths)
         |> (paths) => _pathsInExpression(branch.condition, path, paths)
         |> (paths) => _pathsInStatements(branch.trueBlock, path, paths)
         |> (paths) => _pathsInStatements(branch.falseBlock, path, paths)
-    (branch: ElseIfStatement) => _pathsInStatements(branch.body, path, _pathsInExpression(branch.condition, path, acc))
+    (branch: ElseIfStatement) => acc
+        |> (paths) => _pathsInStatements(branch.lets, path, paths)
+        |> (paths) => _pathsInExpression(branch.condition, path, paths)
+        |> (paths) => _pathsInStatements(branch.body, path, paths)
     (branch: ElseStatement) => _pathsInStatements(branch.body, path, acc)
     (:ImportStatement|NamespaceStatement) => acc
 
@@ -332,6 +336,7 @@ fun _pathsInExpressionOption(expression: Expression|None, path: List<String>,
 fun _pathsInArm(arm: MatchArm, path: List<String>, acc: Dict<LineRef, List<String>>): Dict<LineRef, List<String>>
   ret acc
       |> (paths) => _pathsInPattern(arm.pattern, path, paths)
+      |> (paths) => _pathsInStatements(arm.lets, path, paths)
       |> (paths) => _pathsInExpression(arm.body, path, paths)
       |> (paths) => _pathsInExpressionOption(arm.guard, path, paths)
 

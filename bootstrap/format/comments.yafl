@@ -50,8 +50,8 @@ fun anchorTop(lineRef: LineRef, blanks: Int): Doc
 fun anchorStmt(lineRef: LineRef, first: Bool): Doc
   ret DAnchor(lineRef.line, lineRef.offset, AkStmt(first))
 
-fun anchorTopDecl(lineRef: LineRef): Doc
-  ret DAnchor(lineRef.line, lineRef.offset, AkTopDecl())
+fun anchorTopDecl(lineRef: LineRef, leading: Bool): Doc
+  ret DAnchor(lineRef.line, lineRef.offset, AkTopDecl(leading))
 
 fun anchorMember(lineRef: LineRef, gap: Bool): Doc
   ret DAnchor(lineRef.line, lineRef.offset, AkMember(gap))
@@ -93,12 +93,15 @@ fun _walkDoc(d: Doc, p: Place): (d: Doc, p: Place)
 fun _walkDocs(ds: List<Doc>, p: Place): (ds: List<Doc>, p: Place)
   ret fold(ds, (ds = List<Doc>(), p = p), (acc, d) => _walkDoc(d, acc.p) |> (w) => (ds = append(acc.ds, w.d), p = w.p))
 
-# Both layouts hold the same anchors, so each gets the same comments; only one
-# is printed.
+# Each layout is given the comments it has a place for; only one is printed.
+# A first layout with no place for a comment the alternative places is no
+# choice at all: the alternative is printed (a function body of lets with a
+# comment among them stays a block).
 fun _walkChoice(ch: DChoice, p: Place): (d: Doc, p: Place)
   ret _walkDoc(ch.dFirst, p)
-      |> (first) => _walkDoc(ch.dAlt, p)
-      |> (alt) => (d = with ch(dFirst = first.d, dAlt = alt.d), p = alt.p)
+      |> (first) => (first, _walkDoc(ch.dAlt, p))
+      |> (first, alt) => itemCount(first.p.plComments) > itemCount(alt.p.plComments) ? alt
+          : (d = with ch(dFirst = first.d, dAlt = alt.d), p = alt.p)
 
 fun _walkDecls(ds: DDecls, p: Place): (d: Doc, p: Place)
   ret fold(ds.dDecls, (ds = List<Decl>(), p = p),
@@ -184,9 +187,11 @@ fun [tail] _takeTrailing(cs: List<Comment>, acc: List<Comment>): List<Comment>
 fun _leadDocs(k: AnchorKind, due: List<Comment>, firstLine: Int, p: Place): List<Doc>
   ret match(k)
     (t: AkTop) => _blankLines(_bannerFirst(due) ? 2 : t.akBlanks)
-    (d: AkTopDecl) => _bannerFirst(due) ? _blankLines(2) : listOf(gap())
-    (s: AkStmt) => _blankLines(!s.akFirst && _sourceBlank(firstLine, p) ? 1 : 0)
-    (m: AkMember) => m.akGap ? listOf(gap()) : List()
+    (d: AkTopDecl) => _bannerFirst(due) ? _blankLines(2) : listOf(gap(d.akLeading ? 1 : 2))
+    (s: AkStmt) => s.akFirst ? List()
+        : !isEmpty(due) && _sourceBlank(firstLine, p) ? _blankLines(1)
+        : listOf(gap(1))
+    (m: AkMember) => m.akGap ? listOf(gap(1)) : List()
     (e: AkExpr) => List()
     (i: AkItem) => List()
 

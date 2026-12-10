@@ -1,0 +1,255 @@
+# Lets inside expressions (#70): a let is a statement, so it is written only
+# where a statement sequence may open — before the condition of an `if` or an
+# `else if`, before a match guard, and at the start of the body of a lambda, a
+# match arm or a one-line function — each ended by `;`.
+#
+# An `if`'s lets are evaluated when the `if` is reached, before its condition,
+# and are seen by the condition, its body and every `else if` and `else` after
+# it. A guard's lets are seen by the guard and the arm's body. A body's lets
+# are seen by that body alone.
+#
+# One namespace per test: each program as written, its `main` renamed
+# `program`, checked by the [test] beside it.
+
+namespace CompilerTests::LetInExpressions::IfLetSeenByBodyAndElse
+
+import System
+import System::Test
+
+fun classify(y: Int): Int
+  if let doubled = y * 2; doubled > 10
+    ret doubled
+  else
+    print("small " + String(doubled) + "\n")
+  ret 0 - y
+
+fun program(): Int
+  ret classify(6) + classify(2)
+
+fun [test("an if's let is seen by its body and its else", stdout = "small 4\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetInExpressions::ElseIfLetOnlyWhenReached
+
+import System
+import System::Test
+
+fun noisy(n: Int): Int
+  print("noisy " + String(n) + "\n")
+  ret n
+
+fun pick(y: Int): Int
+  if y > 0
+    ret y
+  else if let seen = noisy(y); seen == 0
+    ret 100
+  else
+    print("else sees " + String(seen) + "\n")
+  ret y
+
+fun program(): Int
+  let first = pick(5)
+  let second = pick(0)
+  ret first + second + pick(0 - 3)
+
+fun [test("an else if's let is evaluated only when control reaches it, and seen by the else after it",
+    stdout = "noisy 0\nnoisy -3\nelse sees -3\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 102, "program()")
+
+
+namespace CompilerTests::LetInExpressions::SeveralLetsAndADestructure
+
+import System
+import System::Test
+
+fun digits(n: Int): (:Int, :Int)
+  ret (n / 10, n % 10)
+
+fun program(): Int
+  if let (tens, units) = digits(47); let sum = tens + units; sum > 10
+    ret sum
+  ret 0
+
+fun [test("an if takes several lets, a destructure among them")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LambdaLet
+
+import System
+import System::Test
+
+fun program(): Int
+  let squarePlusOne = (n: Int) => let squared = n * n; squared + 1
+  let piped = 4 |> (n) => let next = n + 1; next * next
+  ret squarePlusOne(3) + piped
+
+fun [test("a lambda's body may open with lets")] check(): None|TestFailure
+  ret assertEqInt(program(), 35, "program()")
+
+
+namespace CompilerTests::LetInExpressions::MatchArmLet
+
+import System
+import System::Test
+
+fun area(value: Int|None): Int
+  ret match(value)
+    (side: Int) => let squared = side * side; squared * 3
+    (:None) => 0
+
+fun program(): Int
+  ret area(2) + area(None)
+
+fun [test("a match arm's body may open with lets")] check(): None|TestFailure
+  ret assertEqInt(program(), 12, "program()")
+
+
+namespace CompilerTests::LetInExpressions::GuardLet
+
+import System
+import System::Test
+
+fun bucket(value: Int): Int
+  ret match(value)
+    (whole) if let half = whole / 2; half > 5 => half
+    (whole) => whole
+
+fun program(): Int
+  ret bucket(20) + bucket(4)
+
+fun [test("a guard's lets are seen by the guard and the arm's body")] check(): None|TestFailure
+  ret assertEqInt(program(), 14, "program()")
+
+
+namespace CompilerTests::LetInExpressions::OneLineFunctionLet
+
+import System
+import System::Test
+
+fun cube(n: Int) => let squared = n * n; squared * n
+
+fun program(): Int
+  ret cube(3)
+
+fun [test("a one-line function's body may open with lets")] check(): None|TestFailure
+  ret assertEqInt(program(), 27, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LambdaCapturesAnIfLet
+
+import System
+import System::Test
+
+fun program(): Int
+  if let base = 10; base > 5
+    let add = (n: Int) => n + base
+    ret add(1)
+  ret 0
+
+fun [test("a lambda in an if's branch captures the if's let")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LambdaCapturesAGuardLet
+
+import System
+import System::Test
+
+fun apply(f: (:Int): Int, x: Int): Int
+  ret f(x)
+
+fun pick(value: Int): Int
+  ret match(value)
+    (n) if let base = n * 2; base > 4 => apply((m: Int) => m + base, n)
+    (n) => n
+
+fun program(): Int
+  ret pick(3) + pick(1)
+
+fun [test("a lambda in an arm's body captures the guard's let")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LetsOutOfOrder
+
+import System
+import System::Test
+
+fun guarded(value: Int): Int
+  ret match(value)
+    (n) if let doubled = half * 4; let half = n / 2; doubled > 3 => doubled
+    (n) => n
+
+fun program(): Int
+  if let total = part + 1; let part = 2; total > 2
+    ret total + guarded(4)
+  ret 0
+
+fun [test("leading lets may be written in any order, as a block's may")] check(): None|TestFailure
+  ret assertEqInt(program(), 11, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LinearIfLetDrops
+
+import System
+import System::Test
+
+class [linear,final] Res(x: System::Int)
+  fun [terminal] fin(): System::None
+    ret None
+
+instance [ambient] System::Drop<Res>
+  fun drop(self: Res): System::None
+    System::print("dropped\n")
+    ret self.fin()
+
+fun sink(r: Res): System::Int
+  let _ = r.fin()
+  ret 4
+
+fun unused(flag: System::Bool): System::Int
+  if let r = Res(1); flag
+    ret 1
+  ret 2
+
+fun partly(flag: System::Bool): System::Int
+  if let r = Res(1); flag
+    ret sink(r)
+  ret 2
+
+fun program(): System::Int
+  let first = unused(true)
+  let second = unused(false)
+  let third = partly(true)
+  ret first + second + third + partly(false)
+
+fun [test("an if's linear let drops on each path that does not consume it",
+    stdout = "dropped\ndropped\ndropped\n")] check(): None|TestFailure
+  ret assertEqInt(program(), 9, "program()")
+
+
+namespace CompilerTests::LetInExpressions::LinearGuardLetConsumedInGuard
+
+import System
+import System::Test
+
+class [linear,final] Res(x: System::Int)
+  fun [terminal] fin(): System::None
+    ret None
+
+fun sink(r: Res): System::Int
+  let _ = r.fin()
+  ret 4
+
+fun pick(value: System::Int): System::Int
+  ret match(value)
+    (n) if let r = Res(n); sink(r) > n => 1
+    (n) => n
+
+fun program(): System::Int
+  ret pick(2) + pick(7)
+
+fun [test("a guard's linear let consumed by the guard")] check(): None|TestFailure
+  ret assertEqInt(program(), 8, "program()")

@@ -172,14 +172,17 @@ fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List
       (literal: LambdaExpression) => replaced(changed, lambdaScope(literal))
       () => (state = changed, replacement = None)
 
+  fun replacedStatement(changed: Bool, rewritten: _Statement): (state: Bool, replacement: Statement|None)
+    ret (state = changed || rewritten.changed, replacement = rewritten.changed ? rewritten.value : None)
+
   # A nested function is a function, so its parameters drop as a top-level
-  # one's do; its body is already rewritten.
+  # one's do; its body is already rewritten. An `if` drops its own lets.
   fun statements(changed: Bool, _scope: Resolver, node: Statement): (state: Bool, replacement: Statement|None)
     ret match(node)
       (function: FunctionStatement(body = body: Expression)) if !hasAttr(function.attributes, "foreign") =>
-          _withOwnParameters(inserter, function, _Expression(body, false), wheres)
-              |> (rewritten) => (state = changed || rewritten.changed,
-                  replacement = rewritten.changed ? rewritten.value : None)
+          replacedStatement(changed, _withOwnParameters(inserter, function, _Expression(body, false), wheres))
+      (conditional: IfStatement) if !isEmpty(conditional.lets) =>
+          replacedStatement(changed, _rewriteIf(inserter, conditional, wheres))
       () => (state = changed, replacement = None)
 
   let walked = walkExpression(expression, emptyResolver, false,
@@ -190,17 +193,42 @@ fun _rewriteExpression(inserter: _Inserter, expression: Expression, wheres: List
 # are balanced path by path.
 fun _rewriteScope(inserter: _Inserter, bindings: List<Statement>, body: Expression, wheres: List<TypeSpec>): _Expression
   let referenced = Set(referencedNames(body, List()))
-
-  fun eligible(acc: List<LetStatement>, binding: Statement): List<LetStatement>
-    ret match(binding)
-      (variable: LetStatement) if _eligible(inserter, variable, wheres) => append(acc, variable)
-      () => acc
-
-  let candidates = fold(bindings, List<LetStatement>(), eligible)
+  let candidates = _candidates(inserter, bindings, wheres)
   let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
   let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
   let dropped = isEmpty(unused) ? _Expression(body, false) : _Expression(_withDrops(body, unused), true)
   ret fold(partlyUsed, dropped, _balance)
+
+# The bindings that may drop.
+fun _candidates(inserter: _Inserter, bindings: List<Statement>, wheres: List<TypeSpec>): List<LetStatement>
+  fun eligible(candidates: List<LetStatement>, binding: Statement): List<LetStatement>
+    ret match(binding)
+      (variable: LetStatement) if _eligible(inserter, variable, wheres) => append(candidates, variable)
+      () => candidates
+
+  ret fold(bindings, List<LetStatement>(), eligible)
+
+# An `if`'s own lets. One nothing reads drops as each branch starts: nothing
+# reads it, so there is nothing to drain first. One read on some paths is
+# balanced over the branches. Nothing after the `if` sees them.
+fun _rewriteIf(inserter: _Inserter, conditional: IfStatement, wheres: List<TypeSpec>): _Statement
+  let referenced = Set(referencedInStmt(conditional, List()))
+  let candidates = _candidates(inserter, bindingLets(conditional.lets, List()), wheres)
+  let unused = filter(candidates, (variable) => !contains(referenced, variable.name))
+  let partlyUsed = filter(candidates, (variable) => contains(referenced, variable.name))
+  let calls = map(unused, _dropCall)
+  let dropped = isEmpty(unused) ? (conditional = conditional, changed = false)
+      : (conditional = with conditional(trueBlock = concat(calls, conditional.trueBlock),
+          falseBlock = concat(calls, conditional.falseBlock)), changed = true)
+
+  # An `if`'s own let is held from the `if` on, and seen by nothing after it.
+  fun balanced(scope: (conditional: IfStatement, changed: Bool),
+      variable: LetStatement): (conditional: IfStatement, changed: Bool)
+    ret match(_ensureIf(scope.conditional, false, false, variable))
+      (fixed: _FixedStatement(value = rewritten: IfStatement)) if fixed.did => (conditional = rewritten, changed = true)
+      () => scope
+
+  ret fold(partlyUsed, dropped, balanced) |> (scope) => _Statement(scope.conditional, scope.changed)
 
 # A block's statements and value; any other expression is a value alone.
 fun _blockParts(body: Expression): (statements: List<Statement>, value: Expression)
@@ -336,15 +364,35 @@ fun _ensureIf(branch: IfStatement, consumed: Bool, later: Bool, variable: LetSta
       ret _refersAny(block, name) ? None : _Balanced(block, None, false)
     ret _ensureStatements(block, None, false, variable, _Path(List(), false, false))
 
-  # The condition consumed it; any branch re-use is the checker's error.
-  if _refers(branch.condition, name)
-    if consumed || later || _refersAny(branch.trueBlock, name) || _refersAny(branch.falseBlock, name)
+  # The leading lets and the condition run on every path through the `if`. One
+  # of them consumed it; any other use is the checker's error.
+  let inLets = filter(branch.lets, (statement) => _refersStatement(statement, name))
+  let inCondition = _refers(branch.condition, name)
+  if inCondition || !isEmpty(inLets)
+    let several = sizeAtLeast(inLets, inCondition ? 1 : 2)
+    if several || consumed || later || _refersAny(branch.trueBlock, name) || _refersAny(branch.falseBlock, name)
       ret None
-    ret _fixExpression(branch.condition, variable)
-        ?> (fixed: _FixedExpression) => _FixedStatement(with branch(condition = fixed.value), fixed.did)
+    ret _fixHead(branch, variable)
   ret match(ensured(branch.trueBlock), ensured(branch.falseBlock))
     (whenTrue: _Balanced, whenFalse: _Balanced) => _FixedStatement(with branch(trueBlock = whenTrue.statements,
         falseBlock = whenFalse.statements), whenTrue.did || whenFalse.did)
+    () => None
+
+# The one part of an `if`'s head — its condition or one of its leading lets —
+# that consumes the binding, fixed.
+fun _fixHead(branch: IfStatement, variable: LetStatement): _FixedStatement|None
+  fun fixedLet(at: Int): _FixedStatement|None
+    ret match(head(drop(branch.lets, at)))
+      (statement: Statement) => _fixStatement(statement, variable)
+          ?> (fixed: _FixedStatement) => _FixedStatement(with branch(lets = concat(take(branch.lets, at),
+              prepend(fixed.value, drop(branch.lets, at + 1)))), fixed.did)
+      () => None
+
+  if _refers(branch.condition, variable.name)
+    ret _fixExpression(branch.condition, variable)
+        ?> (fixed: _FixedExpression) => _FixedStatement(with branch(condition = fixed.value), fixed.did)
+  ret match(findIndex(branch.lets, (statement) => _refersStatement(statement, variable.name)))
+    (at: Int) => fixedLet(at)
     () => None
 
 fun _ensureEnd(value: Expression|None, continues: Bool, variable: LetStatement, path: _Path): _Balanced|None
@@ -414,8 +462,9 @@ fun _fixing(variable: LetStatement): Walk<_Fixing>
     ret _refers(arm.body, name)
 
   fun matched(state: _Fixing, choice: MatchExpression): (state: _Fixing, replacement: Expression|None)
-    # A guard runs on fall-through paths too; keep the checker's error.
-    if any(choice.arms, (arm) => _refersOption(arm.guard, name))
+    # A guard and its lets run on fall-through paths too; keep the checker's
+    # error.
+    if any(choice.arms, (arm) => _refersOption(arm.guard, name) || _refersAny(arm.lets, name))
       ret misfit()
     if _refers(choice.subject, name)
       ret any(choice.arms, consuming) ? misfit() : unchanged(state)

@@ -42,6 +42,7 @@ import pyast.resolver as g
 import pyast.statement as s
 import pyast.typespec as t
 import pyast.hints as h
+import pyast.utils as u
 from pyast import enum_tree, match_coverage, union_repr
 
 
@@ -393,11 +394,17 @@ def _pattern_errors(pattern: MatchPattern, resolver: g.Resolver) -> list[Error]:
 class MatchArm:
     """One arm: the pattern its match's value is matched against, an optional
     `guard` — evaluated after the bindings; a False guard falls through to the
-    NEXT arm, and a guarded arm covers nothing — and the body."""
+    NEXT arm, and a guarded arm covers nothing — and the body.
+
+    `lets` are the lets written before the guard, `(i) if let h = i / 2; h > 5
+    => h`: evaluated after the bindings, before the guard, and seen by the
+    guard and the body. (Lets written before the body are the body's own: it
+    is a block.)"""
     line_ref: LineRef
     pattern: MatchPattern
     body: e.Expression
     guard: e.Expression | None = None
+    lets: list[s.Statement] = field(default_factory=list)
 
     def bound_names(self) -> set[str]:
         """Every name the arm's pattern binds, at any depth."""
@@ -409,16 +416,23 @@ class MatchArm:
         return dataclasses.replace(self, pattern=_renamed_pattern(self.pattern, renames))
 
     def body_resolver(self, resolver: g.Resolver) -> g.Resolver:
-        """What the arm's body and guard see: every name its pattern binds.
-        Every pass that walks an arm body with a scope builds it here."""
-        return _pattern_scope(self.pattern, resolver)
+        """What the arm's lets, guard and body see: every name its pattern
+        binds, and its lets. Every pass that walks an arm body with a scope
+        builds it here."""
+        return self.__with_lets(self.lets, _pattern_scope(self.pattern, resolver))
+
+    @staticmethod
+    def __with_lets(lets: list[s.Statement], resolver: g.Resolver) -> g.Resolver:
+        return g.ResolverData(resolver, s.local_finder(lets)) if lets else resolver
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver, Any], Any]) -> MatchArm:
         pattern = _rewritten_pattern(self.pattern, resolver, replace)
         arm = self if pattern is rw.UNCHANGED else dataclasses.replace(self, pattern=pattern)
+        scope = arm.body_resolver(resolver)
         rebuilt = rw.rebuild(arm,
-            body=arm.body.search_and_replace(arm.body_resolver(resolver), replace),
-            guard=rw.opt(arm.guard, arm.body_resolver(resolver), replace))
+            lets=rw.seq(arm.lets, scope, replace),
+            body=arm.body.search_and_replace(scope, replace),
+            guard=rw.opt(arm.guard, scope, replace))
         if rebuilt is rw.UNCHANGED:
             return rw.UNCHANGED if pattern is rw.UNCHANGED else arm
         return rebuilt
@@ -432,14 +446,18 @@ class MatchArm:
         # then never settles.) Each name is renamed to its unique form, in
         # step with the body's NamedExpressions, which the binding resolver
         # rewrote as the body compiled.
-        scope = self.body_resolver(resolver)
+        bindings = _pattern_scope(self.pattern, resolver)
+        new_lets, lets_globals, lets_hints = s.compile_scoped(self.lets, bindings, func_ret_type)
+        scope = self.__with_lets(new_lets, bindings)
         new_body, body_stmts, body_hints = self.body.compile(scope, func_ret_type)
         new_guard, guard_stmts, guard_hints = (self.guard.compile(scope, None)
                                                if self.guard else (None, [], {}))
         pattern, pattern_stmts, pattern_hints = _compile_pattern(self.pattern, resolver)
-        arm = dataclasses.replace(self, pattern=pattern, body=new_body, guard=new_guard)
-        hints = h.merge(body_hints, pattern_hints, guard_hints)
-        return arm, body_stmts + pattern_stmts + guard_stmts, h.without(hints, arm.bound_names())
+        arm = dataclasses.replace(self, pattern=pattern, body=new_body, guard=new_guard, lets=new_lets)
+        hints = h.merge(lets_hints, body_hints, pattern_hints, guard_hints)
+        let_names = {let.name for let in u.binding_lets(new_lets)}
+        return (arm, lets_globals + body_stmts + pattern_stmts + guard_stmts,
+                h.without(hints, arm.bound_names() | let_names))
 
     def get_body_type(self, resolver: g.Resolver) -> t.TypeSpec | None:
         return self.body.get_type(self.body_resolver(resolver))
@@ -447,11 +465,15 @@ class MatchArm:
     def check(self, resolver: g.Resolver, func_ret_type: t.TypeSpec | None) -> list:
         scope = self.body_resolver(resolver)
         errors = _pattern_errors(self.pattern, resolver) + self.body.check(scope, func_ret_type)
+        errors += [err for let in self.lets for err in let.check(scope, func_ret_type)]
         if self.guard is not None:
             errors += self.guard.check(scope, None)
             gtype = self.guard.get_type(scope)
             if gtype is not None and not (isinstance(gtype, t.BuiltinSpec) and gtype.type_name == "bool"):
                 errors.append(Error(self.line_ref, "a match guard must be a Bool"))
+        errors += s.local_let_errors(self.lets)
+        errors += s.unevaluable_let_errors(self.lets, [], [*([self.guard] if self.guard else []), self.body])
+        errors += s.unused_binding_warnings(self.lets, self.lets, [*([self.guard] if self.guard else []), self.body])
         return errors
 
 
@@ -635,10 +657,11 @@ class _Emitter:
     # -- internals ------------------------------------------------------------
 
     def __guard(self, arm: MatchArm, arm_resolver: g.Resolver, idx: int, next_label: str) -> None:
-        """The arm's `if` guard, evaluated after the bindings: False falls
-        through to the next arm. No-op for an unguarded arm."""
+        """The arm's `if` guard, evaluated after the bindings and its lets:
+        False falls through to the next arm. No-op for an unguarded arm."""
         if arm.guard is None:
             return
+        self.add(s.generate_statements(arm.lets, arm_resolver, None, f"arm{idx}lets"))
         gb = arm.guard.generate(arm_resolver).with_prefix(f"arm{idx}guard")
         self.add(gb)
         pass_label = f"match_guardpass_{idx}"

@@ -297,14 +297,16 @@ class [final] ArmOut(a1Arm: MatchArm, a1Globals: List<Statement>, a1Hints: Dict<
 # unique form, in step with the body's references, which the binding scope
 # rewrote as the body compiled.
 fun _compileArm(written: MatchArm, resolver: Resolver, expected: TypeSpec|None): ArmOut
-  let scope = armBodyScope(written, resolver)
+  let bindings = _patternScope(written.pattern, resolver)
+  let lets = compileScoped(written.lets, bindings, expected)
+  let scope = localScope(lets.slStmts, bindings)
   let body = compileExpr(written.body, scope, expected)
   let guard = compileExprOpt(written.guard, scope, None)
   let pattern = _compilePattern(written.pattern, resolver)
-  let arm = with written(pattern = pattern.poPattern, body = body.eoExpr, guard = exprOf(guard))
-  ret ArmOut(arm, concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard))),
-      hintsWithout(mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))), patternNames(arm.pattern),
-          Set()))
+  let arm = with written(pattern = pattern.poPattern, body = body.eoExpr, guard = exprOf(guard), lets = lets.slStmts)
+  ret ArmOut(arm, concat(lets.slGlobals, concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard)))),
+      mergeHints(lets.slHints, mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))))
+          |> (hints) => withoutLocals(hintsWithout(hints, patternNames(arm.pattern), Set()), lets.slStmts))
 
 
 # ── Patterns ────────────────────────────────────────────────────────────────
@@ -487,11 +489,11 @@ fun renamedPattern(p: MatchPattern, renames: Dict<String, String>): MatchPattern
   ret with p(name = get(renames, p.name) ?? p.name,
       fields = map(p.fields, (f) => with f(pattern = renamedPattern(f.pattern, renames))))
 
-# What an arm's body and guard see: every name its pattern binds (match.py
-# MatchArm.body_resolver). Every pass that walks an arm body with a scope
-# builds it here.
+# What an arm's lets, guard and body see: every name its pattern binds, and its
+# lets (match.py MatchArm.body_resolver). Every pass that walks an arm body
+# with a scope builds it here.
 fun armBodyScope(arm: MatchArm, resolver: Resolver): Resolver
-  ret _patternScope(arm.pattern, resolver)
+  ret localScope(arm.lets, _patternScope(arm.pattern, resolver))
 
 # `resolver` with every name the pattern binds: its own, at its type (or its value's),
 # and each field pattern's.

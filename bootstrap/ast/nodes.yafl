@@ -222,7 +222,12 @@ class [final] MatchField(field: String, pattern: MatchPattern, lineRef: LineRef,
 # One arm (match.py MatchArm): the pattern its match's value is matched
 # against, the body, and an optional guard — evaluated after the bindings; a
 # false guard falls through to the next arm, and a guarded arm covers nothing.
-class [final] MatchArm(pattern: MatchPattern, body: Expression, guard: Expression|None, lineRef: LineRef)
+# lets are the lets written before the guard, `(i) if let h = i / 2; h > 5 =>
+# h`: evaluated after the bindings, before the guard, and seen by the guard
+# and the body. (Lets written before the body are the body's own: it is a
+# block.)
+class [final] MatchArm(pattern: MatchPattern, body: Expression, guard: Expression|None, lineRef: LineRef,
+    lets: List<Statement>)
 
 # A pattern binding nothing, testing nothing: what `()` and `_` are.
 fun wildcard(lineRef: LineRef): MatchPattern
@@ -334,10 +339,16 @@ enum Statement(lineRef: LineRef)
   enum NamespaceStatement(path: String)
   # index = block_exits' per-return ordinal (0 until that stage runs).
   enum ReturnStatement(value: Expression, index: Int = 0)
-  enum IfStatement(condition: Expression, trueBlock: List<Statement>, falseBlock: List<Statement>)
-  # lineRef is the condition's, as IfStatement's is (folding makes it one);
-  # keyword is the `else`, where an orphan is reported (as ElseStatement is).
-  enum ElseIfStatement(condition: Expression, body: List<Statement>, keyword: LineRef)
+  # lets are the lets written before the condition, `if let x = f(y); x > 0`:
+  # evaluated when the `if` is reached, before its condition, and seen by the
+  # condition and both branches — so by every `else if` and `else` after it,
+  # which folding nests in its false branch (control.py IfStatement).
+  enum IfStatement(condition: Expression, trueBlock: List<Statement>, falseBlock: List<Statement>,
+      lets: List<Statement>)
+  # lineRef is where an `if` would sit, as IfStatement's is (folding makes it
+  # one); keyword is the `else`, where an orphan is reported (as ElseStatement
+  # is); lets are as IfStatement's.
+  enum ElseIfStatement(condition: Expression, body: List<Statement>, keyword: LineRef, lets: List<Statement>)
   enum ElseStatement(body: List<Statement>)
   enum ActionStatement(action: Expression)
   # `subject.field := value`: a store into a field of a [pinnable] or [mutable]

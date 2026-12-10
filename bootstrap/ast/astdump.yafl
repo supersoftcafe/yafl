@@ -206,7 +206,8 @@ fun _dumpArms(arms: List<MatchArm>, depth: Int, out: String) => fold(arms, out, 
 fun _dumpArm(a: MatchArm, depth: Int, out: String)
   let lits = _dumpPattern(a.pattern, depth + 1, _dLine(out, depth, "Arm", a.lineRef, ""))
   let guarded = match(a.guard)
-    (g2: Expression) => _dumpExpr(g2, depth + 2, _dLine(lits, depth + 1, "Guard", a.lineRef, ""))
+    (g2: Expression) => _dumpExpr(g2, depth + 2,
+        _dumpStmts(a.lets, depth + 2, _dLine(lits, depth + 1, "Guard", a.lineRef, "")))
     () => lits
   ret _dumpExpr(a.body, depth + 1, guarded)
 
@@ -255,10 +256,12 @@ fun _dumpStmt(st: Statement, depth: Int, out: String)
         $"{ta.name}|{_gensStr(ta.typeParameters)}|{_tyOf(ta.type)}")
     (r: ReturnStatement) => _dumpExpr(r.value, depth + 1, _dLine(out, depth, "Ret", r.lineRef, String(r.index)))
     (i2: IfStatement) => _dLine(out, depth, "If", i2.lineRef, "")
+        |> (s0) => _dumpStmts(i2.lets, depth + 1, s0)
         |> (s1) => _dumpExpr(i2.condition, depth + 1, s1)
         |> (s2) => _dumpStmts(i2.trueBlock, depth + 1, s2)
         |> (s3) => _dumpStmts(i2.falseBlock, depth + 1, s3)
     (ei: ElseIfStatement) => _dLine(out, depth, "ElseIf", ei.lineRef, "")
+        |> (s0) => _dumpStmts(ei.lets, depth + 1, s0)
         |> (s1) => _dumpExpr(ei.condition, depth + 1, s1)
         |> (s2) => _dumpStmts(ei.body, depth + 1, s2)
     (el: ElseStatement) => _dLine(out, depth, "Else", el.lineRef, "") |> (s1) => _dumpStmts(el.body, depth + 1, s1)

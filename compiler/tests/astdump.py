@@ -147,6 +147,8 @@ def dump(statements) -> str:
                 walk_pattern(arm.pattern, depth + 2)
                 if arm.guard is not None:
                     line(depth + 2, "Guard", arm, "")
+                    for let in arm.lets:
+                        walk_stmt(let, depth + 3)
                     walk_expr(arm.guard, depth + 3)
                 walk_expr(arm.body, depth + 2)
         elif isinstance(x, e.BuiltinOpExpression):
@@ -250,6 +252,8 @@ def dump(statements) -> str:
             walk_expr(st.value, depth + 1)
         elif isinstance(st, s.IfStatement):
             line(depth, "If", st, "")
+            for let in st.lets:
+                walk_stmt(let, depth + 1)
             walk_expr(st.condition, depth + 1)
             for b in st.true_block:
                 walk_stmt(b, depth + 1)
@@ -257,6 +261,8 @@ def dump(statements) -> str:
                 walk_stmt(b, depth + 1)
         elif isinstance(st, s.ElseIfStatement):
             line(depth, "ElseIf", st, "")
+            for let in st.lets:
+                walk_stmt(let, depth + 1)
             walk_expr(st.condition, depth + 1)
             for b in st.body:
                 walk_stmt(b, depth + 1)
