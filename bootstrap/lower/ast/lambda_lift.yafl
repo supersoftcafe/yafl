@@ -16,7 +16,7 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ir::Ops
-import Bootstrap::Lower::Ast::AstInline
+import Bootstrap::Lower::Ast::HoistNested
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
@@ -34,7 +34,7 @@ fun liftCapturedCalls(statements: List<Statement>): List<Statement>
   fun lifted(statement: Statement): Statement
     ret match(statement)
       (function: FunctionStatement) => _liftInFunction(function)
-      (declaration: ClassStatement) if classDeclaresNestedFns(declaration) =>
+      (declaration: ClassStatement) if classDeclaresNestedFunctions(declaration) =>
           with declaration(statements = map(declaration.statements, member))
       () => statement
 
@@ -76,9 +76,11 @@ fun _lifted(function: FunctionStatement, body: List<Statement>): Statement
   let siblings = Set(names)
   let parameters = fold(flattenParams(function.parameters), Dict<String, LetStatement>(), parameter)
   let captures = fold(nested, Dict<String, Set<String>>(),
-      (acc, helper) => put(acc, helper.name, filter(freeRefs(helper, siblings), (name) => contains(parameters, name))))
+      (acc, helper) => put(acc, helper.name,
+          filter(freeReferences(helper, siblings), (name) => contains(parameters, name))))
   let calls = fold(nested, Dict<String, List<String>>(),
-      (acc, helper) => put(acc, helper.name, sort(filter(freeRefs(helper, Set()), (name) => contains(siblings, name)))))
+      (acc, helper) => put(acc, helper.name,
+          sort(filter(freeReferences(helper, Set()), (name) => contains(siblings, name)))))
   let sccs = stronglyConnectedComponents(names, calls)
   let sccOf = fold(sccs, (sccOf = Dict<String, Int>(), index = 0),
       (acc, scc) => (sccOf = fold(scc, acc.sccOf, (inner, name) => put(inner, name, acc.index)),

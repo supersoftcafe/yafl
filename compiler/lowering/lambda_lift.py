@@ -28,7 +28,7 @@ same argument works at each hop). Conditions, all conservative:
 
 Runs BEFORE tail_loop: self-calls must still be calls (afterwards they are
 `recur`, whose bindings don't include the new parameters). After the lift
-the functions are capture-free, so ast_inline's hoist takes its existing
+the functions are capture-free, so the hoist (hoist_nested) takes its existing
 global path and no closure class is ever built.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ import pyast.statement as s
 import pyast.expression as e
 import pyast.resolver as g
 from langtools import checked_cast, strongly_connected_components
-from lowering.ast_inline import _free_refs, _class_declares_nested_fns
+from lowering.hoist_nested import free_references, class_declares_nested_functions
 
 
 def __call_args(call: e.CallExpression) -> list[e.TupleEntryExpression]:
@@ -88,9 +88,9 @@ def __lift_in_function(fn: s.FunctionStatement) -> s.FunctionStatement:
 
     params_by_name = {p.name: p for p in fn.parameters.flatten()}
     sibling_names = set(nested)
-    captures = {name: _free_refs(nf, sibling_names) & set(params_by_name)
+    captures = {name: free_references(nf, sibling_names) & set(params_by_name)
                 for name, nf in nested.items()}
-    calls = {name: _free_refs(nf, set()) & sibling_names
+    calls = {name: free_references(nf, set()) & sibling_names
              for name, nf in nested.items()}
     total_refs, call_refs = __reference_counts(fn.body, sibling_names)
 
@@ -149,7 +149,7 @@ def __lift_in_statement(statement: s.Statement) -> s.Statement:
     # implicit, and the hoist makes the helper a sibling member to keep it so.
     if isinstance(statement, s.FunctionStatement):
         return __lift_in_function(statement)
-    if isinstance(statement, s.ClassStatement) and _class_declares_nested_fns(statement):
+    if isinstance(statement, s.ClassStatement) and class_declares_nested_functions(statement):
         return dataclasses.replace(statement, statements=[
             __lift_in_function(member) if isinstance(member, s.FunctionStatement) else member
             for member in statement.statements])
