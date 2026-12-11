@@ -128,6 +128,12 @@ def main():
         # the failure rather than silently using a stale output file.
         sys.exit(1)
 
+    if not (arguments.c or arguments.a or arguments.o):
+        # Nothing was asked for, so nothing is written: without a word, a new
+        # user cannot tell that from nothing happening.
+        print(_NO_OUTPUT_HINT, file=sys.stderr)
+        return
+
     if arguments.c:
         try:
             with open(arguments.c, "w", encoding="utf-8") as f:
@@ -159,6 +165,9 @@ def main():
             print("Compilation failed:")
             print(error)
             sys.exit(1)
+
+
+_NO_OUTPUT_HINT = "note: compiled, but nothing written: add -o <file> for an executable"
 
 
 class _Unreadable(Exception):

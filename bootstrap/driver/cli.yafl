@@ -172,13 +172,19 @@ fun [impure] _cliResult(s: CliScan, b: ProjectBuild): Int|IOError
         () => 1 # unreachable: a successful build carries its spec
 
 # -c writes the C as emitted; -a then -o run clang over it, in main.py's order.
+# With none of them asked for nothing is written, and the user is told how to
+# get a program: without a word, that cannot be told from nothing happening.
 fun _cliOutputs(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
+  if s.csC is None && s.csAsm is None && s.csOut is None
+    ret exitWithErr(_noOutputHint, 0)
   let cWritten = match(s.csC)
     (path: String) => writeParts(path, outs)
     () => None
   ret match(cWritten)
     (why: String) => exitWithErr($"error: {why}\n", 1)
     () => _cliClang(s, outs, spec)
+
+let _noOutputHint = "note: compiled, but nothing written: add -o <file> for an executable\n"
 
 fun _cliClang(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
   if s.csAsm is None && s.csOut is None

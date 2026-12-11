@@ -597,6 +597,22 @@ class TestBootstrapCli(TimedTestCase):
         rc, out, _ = self._both("--test", "none.yafl")
         self.assertEqual(1, rc)
 
+    # ── no output asked for ─────────────────────────────────────────────────
+
+    # A compile that succeeds with none of -o, -c and -a writes nothing, which a
+    # new user cannot tell from nothing happening: say how to get a program.
+    _NO_OUTPUT_HINT = "note: compiled, but nothing written: add -o <file> for an executable\n"
+
+    def test_no_output_says_how_to_get_one(self):
+        self._write("hello.yafl", _HELLO)
+        rc, out, err = self._both("hello.yafl")
+        self.assertEqual((0, "", self._NO_OUTPUT_HINT), (rc, out, err))
+
+    def test_an_output_asked_for_needs_no_hint(self):
+        self._write("hello.yafl", _HELLO)
+        rc, _, err = self._both("-c", "hello.c", "hello.yafl")
+        self.assertEqual((0, ""), (rc, err))
+
     # ── linking: the same program ───────────────────────────────────────────
 
     def test_binaries_behave_the_same(self):
