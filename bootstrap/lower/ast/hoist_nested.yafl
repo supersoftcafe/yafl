@@ -153,9 +153,13 @@ fun _hoistFunction(host: FunctionStatement,
   # suffix the class's own methods carry: without it every instantiation's
   # helper has one name, and where the class's fields do not mention T one
   # instantiation's helper answered for all of them.
-  let suffix = match(thisType)
-    (:TypeSpec) => _memberSpecializationSuffix(host.name)
-    () => _specializationSuffix(host.name)
+  let specialisationSuffix = match(thisType)
+    (:TypeSpec) => _memberSpecialisationSuffix(host.name)
+    () => _specialisationSuffix(host.name)
+
+  # A hoisted function's name, with the specialisation's suffix once.
+  fun specialised(name: String): String
+    ret specialisationSuffix != "" && !endsWith(name, specialisationSuffix) ? name + specialisationSuffix : name
 
   # The variables a scope binds, each with its type where it has one, added to
   # those in scope around it.
@@ -251,9 +255,9 @@ fun _hoistFunction(host: FunctionStatement,
     # PARAMETERS in scope as well as its receiver, and a helper using one would
     # lose it at global scope (`fun outOfRange(): T` inside RRBTree's `at`). It
     # does not force a closure: a sibling member is handed the receiver.
-    let needsThis = needing(match(thisType)
+    let needsThis = match(thisType)
       (:TypeSpec) => names
-      () => Set<String>())
+      () => Set<String>()
 
     # Settled BEFORE anything is built, because this redirect changes the
     # bodies the other strategies are handed: a closure-bound helper calling a
@@ -262,8 +266,7 @@ fun _hoistFunction(host: FunctionStatement,
     fun member(members: Dict<String, String>, function: FunctionStatement): Dict<String, String>
       if !contains(needsThis, function.name) || contains(needsClosure, function.name)
         ret members
-      ret put(members, function.name,
-          suffix != "" && !endsWith(function.name, suffix) ? function.name + suffix : function.name)
+      ret put(members, function.name, specialised(function.name))
 
     let toMember = fold(functions, Dict<String, String>(), member)
     let redirected = isEmpty(toMember) ? statements : _rewriteForClassMethod(statements, toMember)
@@ -308,15 +311,17 @@ fun _hoistFunction(host: FunctionStatement,
 
     # The function loses the host's lexical trait scope, so the host's `where`
     # becomes explicit on it (an inner function has none of its own), and it
-    # now establishes its own scope. It is hoisted out of in turn by
-    # hoistNestedFunctions, carrying these traits down.
+    # now establishes its own scope. Only the hoist itself reads it again:
+    # hoistNestedFunctions hoists out of this function in turn, and its own
+    # globals take the same `where`.
     fun toGlobal(state: _Hoisted, group: List<String>): (state: _Hoisted, statements: List<Statement>)
-      fun moved(sofar: _Hoisted, function: FunctionStatement): _Hoisted
-        let global = with function(traitParameters = host.traitParameters, isNested = false)
-        if suffix != "" && !endsWith(function.name, suffix)
-          ret with sofar(renames = put(sofar.renames, function.name, function.name + suffix),
-              hoisted = append(sofar.hoisted, with global(name = function.name + suffix)))
-        ret with sofar(hoisted = append(sofar.hoisted, global))
+      fun moved(progress: _Hoisted, function: FunctionStatement): _Hoisted
+        let global = with function(name = specialised(function.name), traitParameters = host.traitParameters,
+            isNested = false)
+        let hoisted = with progress(hoisted = append(progress.hoisted, global))
+        if global.name == function.name
+          ret hoisted
+        ret with hoisted(renames = put(hoisted.renames, function.name, global.name))
 
       ret (state = fold(fold(group, List(), known), state, moved), statements = List<Statement>())
 
@@ -329,7 +334,7 @@ fun _hoistFunction(host: FunctionStatement,
               |> (out) => (state = out.state, functions = append(progress.functions, out.function)))
       if !sizeAtLeast(members.functions, 2)
         ret (state = members.state, statements = map(members.functions, _toLetLambda))
-      let coalesced = _coalesceMutualScc(members.functions, variables, suffix)
+      let coalesced = _coalesceMutualGroup(members.functions, variables, specialisationSuffix)
       ret (state = with members.state(hoisted = append(members.state.hoisted, coalesced.declaration)),
           statements = coalesced.lets)
 
@@ -391,14 +396,14 @@ fun _toLetLambda(function: FunctionStatement): Statement
     () => function
 
 # The `$generic$…` tail of a specialisation's name, or "".
-fun _specializationSuffix(name: String): String
+fun _specialisationSuffix(name: String): String
   let at = indexOf(name, "$generic$", 0)
   ret at < 0 ? "" : slice(name, at, length(name))
 
 # The `@type-signature` monomorphisation appends to a generic class's own
 # methods — everything from the member's SECOND '@' (the signature may itself
 # contain '@') — or "" for a member of a class that is not a specialisation.
-fun _memberSpecializationSuffix(name: String): String
+fun _memberSpecialisationSuffix(name: String): String
   let first = indexOf(name, "@", 0)
   let second = first < 0 ? -1 : indexOf(name, "@", first + 1)
   ret second < 0 ? "" : slice(name, second, length(name))
@@ -430,8 +435,8 @@ fun _throughThis(thisTarget: Dict<String, String>): Walk<Bool>
 # at construction — so every cross-call routes through `this`, and the one
 # shared object owns all the captures. Returns the class and the lets that
 # expose each method under its original name.
-fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<String, TypeSpec>,
-    specSuffix: String): (declaration: Statement, lets: List<Statement>)
+fun _coalesceMutualGroup(members: List<FunctionStatement>, variables: Dict<String, TypeSpec>,
+    specialisationSuffix: String): (declaration: Statement, lets: List<Statement>)
   let line = match(head(members))
     (first: FunctionStatement) => first.lineRef
     () => syntheticLine("$mutual", 1, 1)
@@ -443,11 +448,11 @@ fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<Str
   # be a function of what is captured, not of the order members are visited.
   let captures = sort(fold(members, Set<String>(),
       (found, member) => union(found,
-          filter(freeReferences(member, memberNames), (name) => contains(outerVarTypes, name)))))
+          filter(freeReferences(member, memberNames), (name) => contains(variables, name)))))
   # Each method takes a class-unique name, so its symbol cannot collide with
   # the let that keeps the original name in the host's body.
   let methodRenames = fold(members, Dict<String, String>(),
-      (renames, member) => put(renames, member.name, $"$mut::{member.name}@{hash}{specSuffix}"))
+      (renames, member) => put(renames, member.name, $"$mut::{member.name}@{hash}{specialisationSuffix}"))
   # A captured `this` is a field like any other, but not one named `this`:
   # that name is taken in every method of the class made here.
   let thisTarget = fold(keys(methodRenames),
@@ -461,18 +466,18 @@ fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<Str
     ret with member(name = get(methodRenames, member.name) ?? member.name, body = body)
 
   fun entry(entries: List<TupleEntrySpec>, name: String): List<TupleEntrySpec>
-    ret match(get(outerVarTypes, name))
+    ret match(get(variables, name))
       (captured: TypeSpec) => append(entries, TupleEntrySpec(capturedFieldName(name, line), captured, None))
       () => entries
 
   fun field(fields: List<Statement>, name: String): List<Statement>
-    ret match(get(outerVarTypes, name))
+    ret match(get(variables, name))
       (captured: TypeSpec) => append(fields,
           LetStatement(line, capturedFieldName(name, line), List<Statement>(), List(), List(), List(), None, captured,
               false, "", inventedAt(line)))
       () => fields
 
-  let className = $"$mutual::class@{hash}{specSuffix}"
+  let className = $"$mutual::class@{hash}{specialisationSuffix}"
   let parameter = DestructureStatement(line, "_", None, List(), List(), List(), None,
       TupleSpec(line, fold(captures, List<TupleEntrySpec>(), entry)), false, fold(captures, List<Statement>(), field))
   let declaration = ClassStatement(line, className, List<Statement>(),
@@ -480,7 +485,7 @@ fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<Str
       map(members, method), false, inventedAt(line), List<TypeSpec>(), List<Slot>())
   # One shared instance, then one let per method: the closure object's
   # identity is stable across cross-method calls, and it is one allocation.
-  let sharedName = $"$mutual::shared@{hash}{specSuffix}"
+  let sharedName = $"$mutual::shared@{hash}{specialisationSuffix}"
   let classType = ClassSpec(line, className, List())
   let arguments = map(captures,
       (name) => madeEntry(capturedFieldName(name, line), false, NamedExpression(line, name, List(), None)))

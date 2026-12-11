@@ -162,8 +162,13 @@ def _hoist_function(host: s.FunctionStatement,
     # instantiation's helper has the same name, and where the class's fields
     # do not mention T (one value struct for every instantiation) one
     # instantiation's helper answered for all of them.
-    spec_suffix = (_member_specialization_suffix(host.name) if this_type is not None
-                   else _specialization_suffix(host.name))
+    specialisation_suffix = (_member_specialisation_suffix(host.name) if this_type is not None
+                             else _specialisation_suffix(host.name))
+
+    def specialised(name: str) -> str:
+        # A hoisted function's name, with the specialisation's suffix once.
+        return (name + specialisation_suffix if specialisation_suffix and not name.endswith(specialisation_suffix)
+                else name)
     hoisted: list[s.Statement] = []
     class_hoisted: list[s.FunctionStatement] = []
     renames: dict[str, str] = {}
@@ -201,10 +206,12 @@ def _hoist_function(host: s.FunctionStatement,
 
     def hoist_if(conditional: s.IfStatement, visible: dict[str, t.TypeSpec | None]) -> s.Statement:
         # An `if`'s branches are scopes of their own, inside its leading lets.
+        # A branch's redirect to class members is dropped: nothing outside the
+        # branch can name its functions, and inside it the redirect is done.
         inside = bound(visible, conditional.lets)
-        return dataclasses.replace(conditional,
-                                   true_block=hoist_scope(conditional.true_block, inside)[0],
-                                   false_block=hoist_scope(conditional.false_block, inside)[0])
+        true_block, _ = hoist_scope(conditional.true_block, inside)
+        false_block, _ = hoist_scope(conditional.false_block, inside)
+        return dataclasses.replace(conditional, true_block=true_block, false_block=false_block)
 
     def settle_functions(statements: list[s.Statement],
                          visible: dict[str, t.TypeSpec | None]) -> tuple[list[s.Statement], dict[str, str]]:
@@ -224,9 +231,10 @@ def _hoist_function(host: s.FunctionStatement,
             # first, so one pass settles every group.
             needy: set[str] = set()
             for group in groups:
-                if any(name in direct or any(callee not in group and callee in needy for callee in calls[name])
+                own = set(group)
+                if any(name in direct or any(callee not in own and callee in needy for callee in calls[name])
                        for name in group):
-                    needy |= set(group)
+                    needy |= own
             return needy
 
         # A capture is a free reference to a variable in scope; a sibling is
@@ -239,15 +247,14 @@ def _hoist_function(host: s.FunctionStatement,
         # using one would lose it at global scope: `fun outOfRange(): T` inside
         # RRBTree's `at` names no receiver but is not a global function. It
         # does not force a closure: a sibling member is handed the receiver.
-        needs_this = needing(names if this_type is not None else set())
+        needs_this = names if this_type is not None else set()
 
         # Settled BEFORE anything is built, because this redirect changes the
         # bodies the other strategies are handed: a closure-bound helper that
         # calls a class-hoisted sibling reaches it through a captured `this`,
         # which exists only if the `this` reference is in its body when its
         # captures are taken.
-        to_member = {function.name: (function.name + spec_suffix
-                                     if spec_suffix and not function.name.endswith(spec_suffix) else function.name)
+        to_member = {function.name: specialised(function.name)
                      for function in functions if function.name in needs_this and function.name not in needs_closure}
         if to_member:
             statements = [cast(s.Statement, _rewrite_for_class_method(statement, to_member))
@@ -280,13 +287,14 @@ def _hoist_function(host: s.FunctionStatement,
         def to_global(group: list[str]) -> list[s.Statement]:
             # The function loses the host's lexical trait scope, so the host's
             # `where` becomes explicit on it (an inner function has none of its
-            # own), and it now establishes its own scope. It is hoisted out of
-            # in turn by hoist_nested_functions, carrying these traits down.
+            # own), and it now establishes its own scope. Only the hoist itself
+            # reads it again: hoist_nested_functions hoists out of this function
+            # in turn, and its own globals take the same `where`.
             for name in group:
-                moved = dataclasses.replace(by_name[name], is_nested=False, trait_params=host.trait_params)
-                if spec_suffix and not name.endswith(spec_suffix):
-                    renames[name] = name + spec_suffix
-                    moved = dataclasses.replace(moved, name=name + spec_suffix)
+                moved = dataclasses.replace(by_name[name], name=specialised(name), is_nested=False,
+                                            trait_params=host.trait_params)
+                if moved.name != name:
+                    renames[name] = moved.name
                 hoisted.append(moved)
             return []
 
@@ -297,7 +305,7 @@ def _hoist_function(host: s.FunctionStatement,
             members = [hoist_body(by_name[name], inside) for name in group]
             if len(members) == 1:
                 return [_to_let_lambda(members[0])]
-            declaration, lets = _coalesce_mutual_scc(members, variables, spec_suffix)
+            declaration, lets = _coalesce_mutual_group(members, variables, specialisation_suffix)
             hoisted.append(declaration)
             return lets
 
@@ -352,13 +360,13 @@ def _to_let_lambda(function: s.FunctionStatement) -> s.LetStatement:
                           type_params=(), default_value=closure, declared_type=callable_type)
 
 
-def _specialization_suffix(name: str) -> str:
+def _specialisation_suffix(name: str) -> str:
     """The '$generic$…' tail of a specialisation's name, or ''."""
     at = name.find('$generic$')
     return name[at:] if at >= 0 else ''
 
 
-def _member_specialization_suffix(name: str) -> str:
+def _member_specialisation_suffix(name: str) -> str:
     """The `@type-signature` monomorphisation appends to a generic class's own
     methods (generics.py) — everything after the member's `name@hash` — or ''
     for a member of a class that is not a specialisation. The signature may
@@ -380,9 +388,9 @@ def _rewrite_for_class_method(body: Any, this_target: dict[str, str]) -> Any:
     return body.search_and_replace(g.ResolverRoot([]), visit)
 
 
-def _coalesce_mutual_scc(members: list[s.FunctionStatement],
-                         outer_var_types: dict[str, t.TypeSpec],
-                         spec_suffix: str) -> tuple[s.ClassStatement, list[s.LetStatement]]:
+def _coalesce_mutual_group(members: list[s.FunctionStatement],
+                         variables: dict[str, t.TypeSpec],
+                         specialisation_suffix: str) -> tuple[s.ClassStatement, list[s.LetStatement]]:
     """Pack a strongly-connected group of mutually-recursive capturing
     nested functions into a single class with one method per function.
 
@@ -411,7 +419,7 @@ def _coalesce_mutual_scc(members: list[s.FunctionStatement],
     capture_names = {reference
                      for member in members
                      for reference in free_references(member, member_names)
-                     if reference in outer_var_types}
+                     if reference in variables}
     # A captured `this` — the group lives inside a class member — becomes an
     # ordinary field, but not one written `this`: that name is taken inside
     # every method body of the class being synthesised here. The field is
@@ -419,14 +427,14 @@ def _coalesce_mutual_scc(members: list[s.FunctionStatement],
     # two names are carried separately from here on.
     field_names = {name: u.capture_field_name(name, line_ref) for name in capture_names}
     capture_sources = sorted(capture_names)
-    union_captures = [(field_names[name], outer_var_types[name]) for name in capture_sources]
+    union_captures = [(field_names[name], variables[name]) for name in capture_sources]
 
     # Give each method a class-unique name distinct from the original nested
     # function's name. The let-binding in the parent body keeps the original
     # name (so callers in the host's body still resolve), while the class
     # method's C symbol won't collide with the local variable for that
     # let-binding.
-    method_renames = {member.name: f"$mut::{member.name}@{line_ref.hash6()}" + spec_suffix
+    method_renames = {member.name: f"$mut::{member.name}@{line_ref.hash6()}" + specialisation_suffix
                       for member in members}
     this_target = dict(field_names)
     this_target.update(method_renames)
@@ -437,7 +445,7 @@ def _coalesce_mutual_scc(members: list[s.FunctionStatement],
                                    body=_rewrite_for_class_method(member.body, this_target))
                for member in members]
 
-    class_name = f"$mutual::class@{line_ref.hash6()}" + spec_suffix
+    class_name = f"$mutual::class@{line_ref.hash6()}" + specialisation_suffix
     fields = [s.LetStatement(line_ref, name, _EMPTY_IMPORTS, {}, (), None, captured)
               for name, captured in union_captures]
     fields_type = t.TupleSpec(line_ref, [t.TupleEntrySpec(name, captured) for name, captured in union_captures])
@@ -449,7 +457,7 @@ def _coalesce_mutual_scc(members: list[s.FunctionStatement],
     # One shared instance, then one let-binding per method. Sharing keeps the
     # closure object's identity stable across cross-method calls; cheaper too
     # — a single allocation.
-    shared_name = f"$mutual::shared@{line_ref.hash6()}" + spec_suffix
+    shared_name = f"$mutual::shared@{line_ref.hash6()}" + specialisation_suffix
     arguments = [e.TupleEntryExpression.invented(field_names[source], e.NamedExpression(line_ref, source))
                  for source in capture_sources]
     class_type = t.ClassSpec(line_ref, class_name)
