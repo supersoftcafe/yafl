@@ -16,32 +16,32 @@ def main():
 
     # Mutually exclusive optimisation levels
     parser.add_argument(
-        "-O", choices=["0", "1", "2", "3"],
+        "-O", choices=["0", "1", "2", "3"], dest="optimisation_level",
         help="Optimisation level", metavar="LEVEL",
         default="0",
     )
 
     # Optional -a flag
     parser.add_argument(
-        "-a", metavar="OUTFILE",
+        "-a", metavar="OUTFILE", dest="assembly_output",
         help="Assembly output"
     )
 
     # Optional -c flag
     parser.add_argument(
-        "-c", metavar="OUTFILE",
+        "-c", metavar="OUTFILE", dest="c_output",
         help="C output"
     )
 
     # Output file
     parser.add_argument(
-        "-o", metavar="OUTFILE",
+        "-o", metavar="OUTFILE", dest="executable_output",
         help="Output file name"
     )
 
     # Extra library search paths (highest precedence), repeatable.
     parser.add_argument(
-        "-L", "--lib-path", dest="lib_path", action="append", metavar="DIR",
+        "-L", "--lib-path", dest="library_paths", action="append", metavar="DIR",
         help="Additional library search path (repeatable)"
     )
 
@@ -57,7 +57,7 @@ def main():
     # every optional one. Repeatable; applied left to right over the default
     # set (see warning_flags.py for the registry and semantics).
     parser.add_argument(
-        "-W", action="append", dest="W", default=[], metavar="WARNING",
+        "-W", action="append", dest="warnings", default=[], metavar="WARNING",
         help="Enable/disable a warning: -Wname, -Wall, -Wno-name"
     )
 
@@ -94,28 +94,28 @@ def main():
         help="Input .yafl file(s), or a project directory"
     )
 
-    arguments = parser.parse_args()
+    options = parser.parse_args()
 
     try:
-        enabled_warnings = warning_flags.resolve_enabled_warnings(arguments.W)
+        enabled_warnings = warning_flags.resolve_enabled_warnings(options.warnings)
     except ValueError as e:
         parser.error(str(e))
 
     try:
-        files = _gather_inputs(arguments.files)
+        files = _gather_inputs(options.files)
     except _Unreadable as e:
         print(f"error: {e}: cannot be read", file=sys.stderr)
         sys.exit(1)
     try:
         c_code, link_spec, warnings = c.compile_project(
             files, use_stdlib=True, just_testing=False,
-            optimization_level=int(arguments.O),
-            lib_paths=arguments.lib_path,
-            profile=arguments.profile,
-            test_mode=arguments.test,
+            optimization_level=int(options.optimisation_level),
+            lib_paths=options.library_paths,
+            profile=options.profile,
+            test_mode=options.test,
             enabled_warnings=enabled_warnings,
-            optimiser=c.OptimiserOptions(arguments.inline_threshold, not arguments.no_literal_discovery,
-                                         arguments.literal_step_budget))
+            optimiser=c.OptimiserOptions(options.inline_threshold, not options.no_literal_discovery,
+                                         options.literal_step_budget))
     except libraries.LibraryError as e:
         # Printed where compile_project prints its diagnostics, as the port does.
         print(f"error:{e}")
@@ -128,12 +128,18 @@ def main():
         # the failure rather than silently using a stale output file.
         sys.exit(1)
 
-    if arguments.c:
+    if not (options.c_output or options.assembly_output or options.executable_output):
+        # Nothing was asked for, so nothing is written: without a word, a new
+        # user cannot tell that from nothing happening.
+        print(_NO_OUTPUT_HINT, file=sys.stderr)
+        return
+
+    if options.c_output:
         try:
-            with open(arguments.c, "w", encoding="utf-8") as f:
+            with open(options.c_output, "w", encoding="utf-8") as f:
                 f.write(c_code)
         except OSError:
-            print(f"error: {arguments.c}: cannot be written", file=sys.stderr)
+            print(f"error: {options.c_output}: cannot be written", file=sys.stderr)
             sys.exit(1)
 
     include_args, link_inputs = _include_args(link_spec), _link_inputs(link_spec)
@@ -143,22 +149,25 @@ def main():
     # dropped (--gc-sections, enabled by the runtime's per-function sections) and
     # the binary stripped. function/data-sections on the compile let the user
     # program's own unused code be collected too.
-    debug = int(arguments.O) == 0
+    debug = int(options.optimisation_level) == 0
     common = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections"]
     common += ["-g"] if debug else []
-    common += ["-DNDEBUG"] if int(arguments.O) >= 2 else []   # -O2+: the asserts go
+    common += ["-DNDEBUG"] if int(options.optimisation_level) >= 2 else []   # -O2+: the asserts go
     release_link = [] if debug else ["-Wl,--gc-sections", "-Wl,-s"]
 
-    if arguments.a:
-        _run_clang(["clang", *common, "-x", "c", "-", f"-O{arguments.O}", *include_args, "-S", "-o", arguments.a], c_code)
+    if options.assembly_output:
+        _run_clang(["clang", *common, "-x", "c", "-", f"-O{options.optimisation_level}", *include_args, "-S", "-o", options.assembly_output], c_code)
 
-    if arguments.o:
-        error = clang_units.build(c_code, [*common, f"-O{arguments.O}", *include_args],
-                                  [*link_inputs, *release_link], arguments.o)
+    if options.executable_output:
+        error = clang_units.build(c_code, [*common, f"-O{options.optimisation_level}", *include_args],
+                                  [*link_inputs, *release_link], options.executable_output)
         if error is not None:
             print("Compilation failed:")
             print(error)
             sys.exit(1)
+
+
+_NO_OUTPUT_HINT = "note: compiled, but nothing written: add -o <file> for an executable"
 
 
 class _Unreadable(Exception):
