@@ -46,235 +46,291 @@ import Bootstrap::Types::Algebra
 # ── entry ────────────────────────────────────────────────────────────────────
 
 fun cliMain(argv: List<String>): Int|IOError
-  let line = _commandLine(_progName())
-  ret match(parse(line, argv, freshScan))
-    (e: ArgError) => _usageError(line, e)
-    (s: CliScan) => s.csHelp ? exitWithOut(help(line, terminalWidth(), wantColour(false)), 0)
-        : s.csLsp ? lspMain()
-        : match(resolveEnabledWarnings(s.csWarns))
-          (werr: WrErr) => _usageError(line, Invalid(werr.wrMessage))
-          (ok: WrOk) => s.csFormat || s.csFormatCheck ? cliFormat(s) : _cliCompile(s, ok.wrEnabled)
+  let line = _commandLine(_programName())
 
-fun [impure] _usageError(line: Args<CliScan>, e: ArgError): Int|IOError
-  ret exitWithErr(message(line, e, terminalWidth(), wantColour(true)), 2)
+  ret match(parse(line, argv, defaultOptions))
+    (error: ArgError) => _usageError(line, error)
+    (options: CompilerOptions) => options.showHelp ? exitWithOut(help(line, terminalWidth(), wantColour(false)), 0)
+        : options.lsp ? lspMain()
+        : match(resolveEnabledWarnings(options.warnings))
+          (invalid: WrErr) => _usageError(line, Invalid(invalid.wrMessage))
+          (valid: WrOk) =>
+              options.format || options.formatCheck ? cliFormat(options) : _cliCompile(options, valid.wrEnabled)
 
-fun _progName() => baseName(argv0())
+
+fun [impure] _usageError(line: Args<CompilerOptions>, error: ArgError): Int|IOError
+  ret exitWithErr(message(line, error, terminalWidth(), wantColour(true)), 2)
+
+
+fun _programName() => baseName(argv0())
 
 
 # ── the command line (main.py's ArgumentParser) ──────────────────────────────
 # What it asked for. Repeated -O/-a/-c/-o: the last one wins; -L and -W append.
 
-class [final] CliScan(csHelp: Bool, csOpt: Int, csAsm: String|None, csC: String|None, csOut: String|None,
-    csLibs: List<String>, csProfile: Bool, csWarns: List<String>, csTest: Bool, csThreshold: Int, csNoLiterals: Bool,
-    csStepBudget: Int, csFiles: List<String>, csFormat: Bool, csFormatCheck: Bool, csLsp: Bool)
+class [final] CompilerOptions(showHelp: Bool, optimisationLevel: Int, assemblyOutput: String|None, cOutput: String|None,
+    executableOutput: String|None, libraryPaths: List<String>, profile: Bool, warnings: List<String>, test: Bool,
+    inlineThreshold: Int, noLiteralDiscovery: Bool, literalStepBudget: Int, files: List<String>, format: Bool,
+    formatCheck: Bool, lsp: Bool)
 
-let freshScan = CliScan(false, 0, None, None, None, List(), false, List(), false,
+
+let defaultOptions = CompilerOptions(false, 0, None, None, None, List(), false, List(), false,
     Bootstrap::Lower::Ir::Inlining::cutoffComplexity, false, Bootstrap::Lower::Ir::LiteralDiscovery::stepLimit, List(),
     false, false, false)
 
+
 # The arguments, in the order main.py declares them (argparse adds -h first).
-fun _commandLine(prog: String): Args<CliScan>
-  ret Args(prog, "My compiler-like tool",
-      List<Arg<CliScan>>()
-          |> (l) => append(l,
-              Stop(listOf("-h", "--help"), "show this help message and exit", (s: CliScan) => with s(csHelp = true)))
-          |> (l) => append(l, Value(listOf("-O"), "LEVEL", "Optimisation level", _setLevel))
-          |> (l) => append(l,
-              Value(listOf("-a"), "OUTFILE", "Assembly output", (s: CliScan, v: String) => with s(csAsm = v)))
-          |> (l) => append(l, Value(listOf("-c"), "OUTFILE", "C output", (s: CliScan, v: String) => with s(csC = v)))
-          |> (l) => append(l,
-              Value(listOf("-o"), "OUTFILE", "Output file name", (s: CliScan, v: String) => with s(csOut = v)))
-          |> (l) => append(l,
-              Value(listOf("-L", "--lib-path"), "DIR", "Additional library search path (repeatable)",
-                  (s: CliScan, v: String) => with s(csLibs = append(s.csLibs, v))))
-          |> (l) => append(l,
+fun _commandLine(program: String): Args<CompilerOptions>
+  ret Args(program, "My compiler-like tool",
+      List<Arg<CompilerOptions>>()
+          |> (declared) => append(declared,
+              Stop(listOf("-h", "--help"), "show this help message and exit",
+                  (options: CompilerOptions) => with options(showHelp = true)))
+          |> (declared) => append(declared, Value(listOf("-O"), "LEVEL", "Optimisation level", _setLevel))
+          |> (declared) => append(declared,
+              Value(listOf("-a"), "OUTFILE", "Assembly output",
+                  (options: CompilerOptions, path: String) => with options(assemblyOutput = path)))
+          |> (declared) => append(declared,
+              Value(listOf("-c"), "OUTFILE", "C output",
+                  (options: CompilerOptions, path: String) => with options(cOutput = path)))
+          |> (declared) => append(declared,
+              Value(listOf("-o"), "OUTFILE", "Output file name",
+                  (options: CompilerOptions, path: String) => with options(executableOutput = path)))
+          |> (declared) => append(declared,
+              Value(listOf("-L", "--lib-path"), "DIR", "Additional library search path (repeatable)", _addLibraryPath))
+          |> (declared) => append(declared,
               Flag(listOf("--profile"), "Instrument for profiling; the binary writes callgrind.out.<pid> at exit",
-                  (s: CliScan) => with s(csProfile = true)))
-          |> (l) => append(l,
-              Value(listOf("-W"), "WARNING", "Enable/disable a warning: -Wname, -Wall, -Wno-name",
-                  (s: CliScan, v: String) => with s(csWarns = append(s.csWarns, v))))
-          |> (l) => append(l,
+                  (options: CompilerOptions) => with options(profile = true)))
+          |> (declared) => append(declared,
+              Value(listOf("-W"), "WARNING", "Enable/disable a warning: -Wname, -Wall, -Wno-name", _addWarning))
+          |> (declared) => append(declared,
               Flag(listOf("--test"), "Build a unit-test binary from the [test] functions",
-                  (s: CliScan) => with s(csTest = true)))
-          |> (l) => append(l,
+                  (options: CompilerOptions) => with options(test = true)))
+          |> (declared) => append(declared,
               Value(listOf("--inline-threshold"), "OPS",
                   "Inline functions of fewer than OPS ops at -O2 and above (default 5)", _setThreshold))
-          |> (l) => append(l,
+          |> (declared) => append(declared,
               Flag(listOf("--no-literal-discovery"),
                   "Do not run constant calls at compile time (literal discovery, -O1 and above)",
-                  (s: CliScan) => with s(csNoLiterals = true)))
-          |> (l) => append(l,
+                  (options: CompilerOptions) => with options(noLiteralDiscovery = true)))
+          |> (declared) => append(declared,
               Value(listOf("--literal-step-budget"), "STEPS",
                   "Run a constant call at compile time for at most STEPS operations (literal discovery; default 10000)",
                   _setStepBudget))
           # The formatter (#91, driver/format.yafl): instead of compiling, put the
           # files in the language's one layout, or report the ones that are not.
-          |> (l) => append(l,
+          |> (declared) => append(declared,
               Flag(listOf("--format"), "Rewrite the files in the language's one layout instead of compiling",
-                  (s: CliScan) => with s(csFormat = true)))
-          |> (l) => append(l,
+                  (options: CompilerOptions) => with options(format = true)))
+          |> (declared) => append(declared,
               Flag(listOf("--format-check"), "List the files not in that layout, and fail if there are any",
-                  (s: CliScan) => with s(csFormatCheck = true)))
+                  (options: CompilerOptions) => with options(formatCheck = true)))
           # The language server (#26, lsp/server.yafl): ends the scan, like -h, so it
           # needs no files. Only in this compiler: Python has no server.
-          |> (l) => append(l,
+          |> (declared) => append(declared,
               Stop(listOf("--lsp"), "Serve the Language Server Protocol on stdin and stdout",
-                  (s: CliScan) => with s(csLsp = true)))
-          |> (l) => append(l,
+                  (options: CompilerOptions) => with options(lsp = true)))
+          |> (declared) => append(declared,
               Positional("files", AtLeastOne(), "Input .yafl file(s), or a project directory",
-                  (s: CliScan, vs: List<String>) => with s(csFiles = vs))))
+                  (options: CompilerOptions, paths: List<String>) => with options(files = paths))))
+
 
 # `choices=["0", "1", "2", "3"]`
-fun _setLevel(s: CliScan, v: String): CliScan|String
-  ret v == "0" || v == "1" || v == "2" || v == "3" ? with s(csOpt = parseInt(v) ?? 0)
-      : $"invalid choice: {pyRepr(v)} (choose from '0', '1', '2', '3')"
+fun _setLevel(options: CompilerOptions, level: String): CompilerOptions|String
+  ret level == "0" || level == "1" || level == "2" || level == "3"
+      ? with options(optimisationLevel = parseInt(level) ?? 0)
+      : $"invalid choice: {pyRepr(level)} (choose from '0', '1', '2', '3')"
+
+
+# `action="append"`
+fun _addLibraryPath(options: CompilerOptions, path: String): CompilerOptions|String
+  ret with options(libraryPaths = append(options.libraryPaths, path))
+
+
+# `action="append"`
+fun _addWarning(options: CompilerOptions, warning: String): CompilerOptions|String
+  ret with options(warnings = append(options.warnings, warning))
+
 
 # `type=int`
-fun _setThreshold(s: CliScan, v: String): CliScan|String
-  ret match(pyInt(v))
-    (n: Int) => with s(csThreshold = n)
-    () => $"invalid int value: {pyRepr(v)}"
+fun _setThreshold(options: CompilerOptions, threshold: String): CompilerOptions|String
+  ret match(pyInt(threshold))
+    (operations: Int) => with options(inlineThreshold = operations)
+    () => $"invalid int value: {pyRepr(threshold)}"
+
 
 # `type=int`
-fun _setStepBudget(s: CliScan, v: String): CliScan|String
-  ret match(pyInt(v))
-    (n: Int) => with s(csStepBudget = n)
-    () => $"invalid int value: {pyRepr(v)}"
+fun _setStepBudget(options: CompilerOptions, budget: String): CompilerOptions|String
+  ret match(pyInt(budget))
+    (steps: Int) => with options(literalStepBudget = steps)
+    () => $"invalid int value: {pyRepr(budget)}"
 
 
 # ── compile (main.py's body) ─────────────────────────────────────────────────
 
-fun _cliCompile(s: CliScan, enabled: Set<String>): Int|IOError
-  ret match(_gatherInputs(s.csFiles))
+fun _cliCompile(options: CompilerOptions, enabled: Set<String>): Int|IOError
+  ret match(_gatherInputs(options.files))
     (why: String) => exitWithErr($"error: {why}\n", 1)
-    (srcs: List<LibSource>) => match(parseUnits(srcs))
-      (pe: LoadErrors) => exitWithOut(printedDiagnostics(pe.peErrs), 1)
-      (user: List<Statement>) => _cliBuild(s, enabled, user)
+    (sources: List<LibSource>) => match(parseUnits(sources))
+      (failed: LoadErrors) => exitWithOut(printedDiagnostics(failed.peErrs), 1)
+      (parsed: List<Statement>) => _cliBuild(options, enabled, parsed)
 
-fun _cliBuild(s: CliScan, enabled: Set<String>, parsed: List<Statement>): Int|IOError
-  let user = s.csTest ? testProgram(parsed) : parsed
-  ret match(user)
+
+fun _cliBuild(options: CompilerOptions, enabled: Set<String>, parsed: List<Statement>): Int|IOError
+  ret match(options.test ? testProgram(parsed) : parsed)
     (why: String) => exitWithOut(why, 1)
-    (u: List<Statement>) => projectBuild(u, s.csLibs, s.csOpt, s.csProfile, enabled,
-        OptimiserOptions(s.csThreshold, !s.csNoLiterals, s.csStepBudget))
-        |> (b) => _cliEmit(s, b)
+    (program: List<Statement>) => projectBuild(program, options.libraryPaths, options.optimisationLevel,
+        options.profile, enabled,
+        OptimiserOptions(options.inlineThreshold, !options.noLiteralDiscovery, options.literalStepBudget))
+        |> (build) => _cliEmit(options, build)
+
 
 # `for w in sorted(set(warnings)): print(w, file=sys.stderr)`, then a failed
 # compile exits 1 with its diagnostics on stdout, as compile_project printed them.
 # Warnings that cannot be written end the run there, with their error.
-fun [impure] _cliEmit(s: CliScan, b: ProjectBuild): Int|IOError
-  ret written(stderr(), b.pbWarns) ?> (n: Int) => _cliResult(s, b)
+fun [impure] _cliEmit(options: CompilerOptions, build: ProjectBuild): Int|IOError
+  ret written(stderr(), build.pbWarns) ?> (code: Int) => _cliResult(options, build)
 
-fun [impure] _cliResult(s: CliScan, b: ProjectBuild): Int|IOError
-  ret b.pbCode != 0 ? exitWithOut(join(b.pbOuts, ""), 1)
-      : match(b.pbSpec)
-        (spec: LinkSpec) => _cliOutputs(s, b.pbOuts, spec)
+
+fun [impure] _cliResult(options: CompilerOptions, build: ProjectBuild): Int|IOError
+  ret build.pbCode != 0 ? exitWithOut(join(build.pbOuts, ""), 1)
+      : match(build.pbSpec)
+        (spec: LinkSpec) => _cliOutputs(options, build.pbOuts, spec)
         () => 1 # unreachable: a successful build carries its spec
+
 
 # -c writes the C as emitted; -a then -o run clang over it, in main.py's order.
 # With none of them asked for nothing is written, and the user is told how to
 # get a program: without a word, that cannot be told from nothing happening.
-fun _cliOutputs(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
-  if s.csC is None && s.csAsm is None && s.csOut is None
+fun _cliOutputs(options: CompilerOptions, parts: List<String>, spec: LinkSpec): Int|IOError
+  if options.cOutput is None && options.assemblyOutput is None && options.executableOutput is None
     ret exitWithErr(_noOutputHint, 0)
-  let cWritten = match(s.csC)
-    (path: String) => writeParts(path, outs)
+
+  let cWritten = match(options.cOutput)
+    (path: String) => writeParts(path, parts)
     () => None
+
   ret match(cWritten)
     (why: String) => exitWithErr($"error: {why}\n", 1)
-    () => _cliClang(s, outs, spec)
+    () => _cliClang(options, parts, spec)
+
 
 let _noOutputHint = "note: compiled, but nothing written: add -o <file> for an executable\n"
 
-fun _cliClang(s: CliScan, outs: List<String>, spec: LinkSpec): Int|IOError
-  if s.csAsm is None && s.csOut is None
+
+fun _cliClang(options: CompilerOptions, parts: List<String>, spec: LinkSpec): Int|IOError
+  if options.assemblyOutput is None && options.executableOutput is None
     ret 0
+
   ret match(tempDir())
-    (tmp: String) => match(writeParts($"{tmp}/out.c", outs))
+    (temporary: String) => match(writeParts($"{temporary}/out.c", parts))
       (why: String) => exitWithErr($"error: {why}\n", 1)
-      () => _cliClangRuns(s, tmp, $"{tmp}/out.c", spec, _unitCount(outs))
+      () => _cliClangRuns(options, temporary, $"{temporary}/out.c", spec, _unitCount(parts))
     () => exitWithErr("error: the process temp folder cannot be created\n", 1)
 
-fun _cliClangRuns(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
-  let asm: Int|IOError = match(s.csAsm)
-    (a: String) => _runClang(concat(_clangCompileArgs(s, cFile, spec), listOf("-S", "-o", a)))
-    () => 0
-  ret asm ?> (code: Int) => code != 0 ? code : _cliLink(s, tmp, cFile, spec, units)
 
-fun _cliLink(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
-  ret match(s.csOut)
-    (o: String) => units == 1
-        ? _runClang(_clangCompileArgs(s, cFile, spec)
-            |> (arguments) => concat(arguments, _linkInputs(spec))
-            |> (arguments) => concat(arguments, _releaseLink(s.csOpt))
-            |> (arguments) => concat(arguments, listOf("-o", o)))
-        : _cliClangUnits(s, tmp, cFile, spec, units, o)
+fun _cliClangRuns(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
+  let assembly: Int|IOError = match(options.assemblyOutput)
+    (path: String) => _runClang(concat(_clangCompileArgs(options, cFile, spec), listOf("-S", "-o", path)))
     () => 0
+
+  ret assembly ?> (code: Int) => code != 0 ? code : _cliLink(options, temporary, cFile, spec, units)
+
+
+fun _cliLink(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
+  ret match(options.executableOutput)
+    (path: String) => units == 1
+        ? _runClang(_clangCompileArgs(options, cFile, spec)
+            |> (arguments) => concat(arguments, _linkInputs(spec))
+            |> (arguments) => concat(arguments, _releaseLink(options.optimisationLevel))
+            |> (arguments) => concat(arguments, listOf("-o", path)))
+        : _cliClangUnits(options, temporary, cFile, spec, units, path)
+    () => 0
+
 
 # The C is one text that clang also compiles as K units (codegen/gen.yafl):
 # K clangs at once, then one link. A fixed rule (clang_units.py), not a probe of
-# the machine: below unitBytes the shared header is not worth repeating.
-fun _unitBytes() => 4 * 1024 * 1024
-fun _maxUnits() => 4
+# the machine: below _unitBytes the shared header is not worth repeating.
+let _unitBytes = 4 * 1024 * 1024
+let _maxUnits = 4
 
-fun _unitCount(outs: List<String>): Int
-  let bytes = fold(outs, 0, (n, p) => n + length(p))
-  let k = bytes / _unitBytes()
-  ret k < 1 ? 1 : k > _maxUnits() ? _maxUnits() : k
 
-fun _unitObject(tmp: String, i: Int) => $"{tmp}/unit{i}.o"
+fun _unitCount(parts: List<String>): Int
+  let bytes = fold(parts, 0, (total, part) => total + length(part))
+  let units = bytes / _unitBytes
+  ret units < 1 ? 1 : units > _maxUnits ? _maxUnits : units
+
+
+fun _unitObject(temporary: String, unit: Int) => $"{temporary}/unit{unit}.o"
+
 
 # `[*compile_args, -DYAFL_UNITS=K, -DYAFL_UNIT=i, -c, source, -o, obj]`
-fun _unitArgs(s: CliScan, cFile: String, spec: LinkSpec, tmp: String, units: Int, i: Int): List<String>
-  ret concat(concat(_commonFlags(s.csOpt), prepend($"-O{s.csOpt}", map(spec.specIncludeDirs, (d) => $"-I{d}"))),
+fun _unitArgs(options: CompilerOptions, cFile: String, spec: LinkSpec, temporary: String, units: Int,
+    unit: Int): List<String>
+  ret concat(concat(_commonFlags(options.optimisationLevel),
+      prepend($"-O{options.optimisationLevel}", map(spec.specIncludeDirs, (directory) => $"-I{directory}"))),
       prepend($"-DYAFL_UNITS={units}",
-          prepend($"-DYAFL_UNIT={i}", prepend("-c", prepend(cFile, prepend("-o", listOf(_unitObject(tmp, i))))))))
+          prepend($"-DYAFL_UNIT={unit}",
+              prepend("-c", prepend(cFile, prepend("-o", listOf(_unitObject(temporary, unit))))))))
+
 
 # powerMap calls the clangs on workers of their own and joins the results in
 # order, so the K compiles overlap; the first failure is reported.
-fun _cliClangUnits(s: CliScan, tmp: String, cFile: String, spec: LinkSpec, units: Int, o: String): Int|IOError
+fun _cliClangUnits(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int,
+    path: String): Int|IOError
   let runs = powerMap(_unitIndices(units, 0, List()),
-      (i) => System::IO::run("clang", _unitArgs(s, cFile, spec, tmp, units, i)))
+      (unit) => System::IO::run("clang", _unitArgs(options, cFile, spec, temporary, units, unit)))
+
   ret match(_unitFailure(runs))
     (why: String) => exitWithOut($"Compilation failed:\n{why}\n", 1)
-    () => _runClang(_unitObjects(tmp, units, 0, List())
+    () => _runClang(_unitObjects(temporary, units, 0, List())
         |> (arguments) => concat(arguments, _linkInputs(spec))
-        |> (arguments) => concat(arguments, _releaseLink(s.csOpt))
-        |> (arguments) => concat(arguments, listOf("-o", o)))
+        |> (arguments) => concat(arguments, _releaseLink(options.optimisationLevel))
+        |> (arguments) => concat(arguments, listOf("-o", path)))
 
-fun [tail] _unitIndices(units: Int, i: Int, acc: List<Int>): List<Int>
-  ret i >= units ? acc : _unitIndices(units, i + 1, append(acc, i))
 
-fun [tail] _unitObjects(tmp: String, units: Int, i: Int, acc: List<String>): List<String>
-  ret i >= units ? acc : _unitObjects(tmp, units, i + 1, append(acc, _unitObject(tmp, i)))
+fun [tail] _unitIndices(units: Int, unit: Int, indices: List<Int>): List<Int>
+  ret unit >= units ? indices : _unitIndices(units, unit + 1, append(indices, unit))
 
-fun _unitFailure(rs: List<ProcessResult|IOError>): String|None
-  ret match(firstWhere(rs, _unitFailed))
-    (e: IOError) => "clang could not be started"
-    (r: ProcessResult) => r.err
+
+fun [tail] _unitObjects(temporary: String, units: Int, unit: Int, objects: List<String>): List<String>
+  ret unit >= units ? objects : _unitObjects(temporary, units, unit + 1, append(objects, _unitObject(temporary, unit)))
+
+
+fun _unitFailure(results: List<ProcessResult|IOError>): String|None
+  ret match(firstWhere(results, _unitFailed))
+    (:IOError) => "clang could not be started"
+    (result: ProcessResult) => result.err
     () => None
 
-fun _unitFailed(r: ProcessResult|IOError): Bool
-  ret match(r)
-    (e: IOError) => true
-    (p: ProcessResult) => p.exitCode != 0
+
+fun _unitFailed(result: ProcessResult|IOError): Bool
+  ret match(result)
+    (:IOError) => true
+    (process: ProcessResult) => process.exitCode != 0
+
 
 # `[*common, "-x", "c", "-", f"-O{O}", *include_args]` — `cFile` where Python
 # writes `-` for stdin.
-fun _clangCompileArgs(s: CliScan, cFile: String, spec: LinkSpec): List<String>
-  ret concat(concat(_commonFlags(s.csOpt), prepend("-x", prepend("c", prepend(cFile, listOf($"-O{s.csOpt}"))))),
-      map(spec.specIncludeDirs, (d) => $"-I{d}"))
+fun _clangCompileArgs(options: CompilerOptions, cFile: String, spec: LinkSpec): List<String>
+  ret concat(concat(_commonFlags(options.optimisationLevel),
+      prepend("-x", prepend("c", prepend(cFile, listOf($"-O{options.optimisationLevel}"))))),
+      map(spec.specIncludeDirs, (directory) => $"-I{directory}"))
+
 
 # -O0 is a debug build: full debug info, nothing stripped. Any optimisation
 # level is a release build. -O2+ drops the asserts.
-fun _commonFlags(o: Int): List<String>
+fun _commonFlags(level: Int): List<String>
   let base = prepend("-std=c11",
       prepend("-Wall",
           prepend("-Wextra", prepend("-Werror", prepend("-ffunction-sections", listOf("-fdata-sections"))))))
-  ret concat(concat(base, o == 0 ? listOf("-g") : List()), o >= 2 ? listOf("-DNDEBUG") : List())
 
-fun _releaseLink(o: Int): List<String>
-  ret o == 0 ? List() : prepend("-Wl,--gc-sections", listOf("-Wl,-s"))
+  ret concat(concat(base, level == 0 ? listOf("-g") : List()), level >= 2 ? listOf("-DNDEBUG") : List())
+
+
+fun _releaseLink(level: Int): List<String>
+  ret level == 0 ? List() : prepend("-Wl,--gc-sections", listOf("-Wl,-s"))
+
 
 # LINKING only — never with -S, where -Werror turns every unused linker input
 # into an error. The static archives go after `-x none` (so clang reads them as
@@ -283,38 +339,43 @@ fun _linkInputs(spec: LinkSpec): List<String>
   let statics = isEmpty(spec.specStaticLibs) ? List() : prepend("-x", prepend("none", spec.specStaticLibs))
   ret concat(statics, prepend("-lpthread", prepend("-lm", listOf("-ldl"))))
 
+
 # `_run_clang`: on failure, "Compilation failed:" and clang's stderr, on stdout.
-fun _runClang(argv: List<String>): Int|IOError
-  ret match(System::IO::run("clang", argv))
-    (e: IOError) => exitWithOut("Compilation failed:\nclang could not be started\n", 1)
-    (r: ProcessResult) => r.exitCode == 0 ? 0 : exitWithOut($"Compilation failed:\n{r.err}\n", 1)
+fun _runClang(arguments: List<String>): Int|IOError
+  ret match(System::IO::run("clang", arguments))
+    (:IOError) => exitWithOut("Compilation failed:\nclang could not be started\n", 1)
+    (result: ProcessResult) => result.exitCode == 0 ? 0 : exitWithOut($"Compilation failed:\n{result.err}\n", 1)
 
 
 # ── inputs (main.py _gather_inputs) ──────────────────────────────────────────
 # ONE directory argument is a project: every `.yafl` under it, recursively,
 # named by its path relative to that directory. Otherwise each argument is a
-# file named by its BASENAME (`unit_name(p, p.parent)`). Paths are spelled as
-# pathlib spells them (pathStr), in messages and in the units' file names.
+# file named by its BASENAME (`unit_name(p, p.parent)`). Paths are written as
+# pathlib writes them (pathStr), in messages and in the units' file names.
 
 fun _gatherInputs(given: List<String>): List<LibSource>|String
-  let paths = map(given, (p: String) => pathStr(p))
+  let paths = map(given, (path: String) => pathStr(path))
+
   ret !isEmpty(paths) && !sizeAtLeast(paths, 2) && isDirectory(head(paths) ?? "") ? _projectInputs(head(paths) ?? "")
       : _fileInputs(paths, List())
+
 
 fun _projectInputs(root: String): List<LibSource>|String
   ret match(yaflPaths(root, List()))
     (why: String) => why
-    (ps: List<String>) => readSources(root, sortByUnitName(root, ps))
+    (paths: List<String>) => readSources(root, sortByUnitName(root, paths))
+
 
 # The first file that cannot be read stops the walk with its message.
-fun _fileInputs(ps: List<String>, b: List<LibSource>): List<LibSource>|String
-  ret foldWhile<String, List<LibSource>|String>(ps, b, _fileInput, (acc) => acc is List<LibSource>)
+fun _fileInputs(paths: List<String>, sources: List<LibSource>): List<LibSource>|String
+  ret foldWhile<String, List<LibSource>|String>(paths, sources, _fileInput, (read) => read is List<LibSource>)
 
-fun _fileInput(acc: List<LibSource>|String, p: String): List<LibSource>|String
-  ret match(acc)
-    (srcs: List<LibSource>) => match(readWholeFile(p))
-      (e: IOError) => $"{p}: cannot be read"
-      (t: String) => append(srcs, LibSource(baseName(p), t))
+
+fun _fileInput(read: List<LibSource>|String, path: String): List<LibSource>|String
+  ret match(read)
+    (sources: List<LibSource>) => match(readWholeFile(path))
+      (:IOError) => $"{path}: cannot be read"
+      (text: String) => append(sources, LibSource(baseName(path), text))
     (why: String) => why
 
 
@@ -325,34 +386,39 @@ fun _fileInput(acc: List<LibSource>|String, p: String): List<LibSource>|String
 # that steps outside the effect rules, not program output. Output that cannot
 # be written is the run's error instead, carried to `exited`.
 fun [impure] exitWithOut(text: String, code: Int): Int|IOError
-  ret written(stdout(), text) ?> (n: Int) => code
+  ret written(stdout(), text) ?> (count: Int) => code
+
 
 fun [impure] exitWithErr(text: String, code: Int): Int|IOError
-  ret written(stderr(), text) ?> (n: Int) => code
+  ret written(stderr(), text) ?> (count: Int) => code
+
 
 # `text` to `io`, then `io` closed. A stream may take a write and refuse it
 # only at the close (stdout to a full disk), so the close counts as much as
 # the write.
 fun written(io: IO, text: String): Int|IOError
-  ret writeAll(io, text) |> (w) => closed(w)
+  ret writeAll(io, text) |> (write) => closed(write)
+
 
 # The fragments to `io` in order, stopping at the first that fails.
-fun writeEach(io: IO, ps: List<String>): (io: IO, v: Int|IOError)
+fun writeEach(io: IO, parts: List<String>): (io: IO, v: Int|IOError)
   let start: (io: IO, v: Int|IOError) = (io = io, v = 0)
-  ret fold(ps, start, (w, p) => w ?> (io2, n) => writeAll(io2, p))
+  ret fold(parts, start, (write, part) => write ?> (stream, count) => writeAll(stream, part))
+
 
 # The exit code a run ends with: its own, or 1 if its output failed. The one
 # place an error becomes a code: `main`.
-fun exited(r: Int|IOError): Int
-  ret match(r)
-    (e: IOError) => 1
+fun exited(outcome: Int|IOError): Int
+  ret match(outcome)
+    (:IOError) => 1
     (code: Int) => code
+
 
 # The C, fragment by fragment, into `path` (created or truncated, like
 # `open(path, "w")`). None on success, else why it failed.
 fun writeParts(path: String, parts: List<String>): String|None
   ret match(create(path))
-    (e: IOError) => $"{path}: cannot be written"
-    (io: IO) => match(writeEach(io, parts) |> (w) => closed(w))
-      (e2: IOError) => $"{path}: cannot be written"
-      (n: Int) => None
+    (:IOError) => $"{path}: cannot be written"
+    (io: IO) => match(writeEach(io, parts) |> (write) => closed(write))
+      (:IOError) => $"{path}: cannot be written"
+      (:Int) => None
