@@ -109,6 +109,44 @@ fun main(): System::Int
   ret live(3)
 """
 
+# The same helpers declared in an `if` branch (#213): the hoist makes each a
+# let-bound lambda in the branch, where the lowering must still find it.
+_CAPTURING_LET_TAIL_IN_BRANCH = """\
+import System
+
+fun live(enabled: System::Bool, limit: System::Int): System::Int
+  if enabled
+    let count = limit
+
+    fun [tail] sweep(index: System::Int, total: System::Int): System::Int
+      ret index < 0 ? total : sweep(index - 1, total + count)
+
+    ret sweep(count - 1, 0)
+
+  ret 0
+
+fun main(): System::Int
+  ret live(true, 10000000) > 0 ? 0 : 1
+"""
+
+_CAPTURING_LET_NON_TAIL_IN_BRANCH = """\
+import System
+
+fun live(enabled: System::Bool, limit: System::Int): System::Int
+  if enabled
+    let count = limit
+
+    fun [tail] sweep(index: System::Int): System::Int
+      ret index < 0 ? 0 : count + sweep(index - 1)
+
+    ret sweep(count - 1)
+
+  ret 0
+
+fun main(): System::Int
+  ret live(true, 3)
+"""
+
 
 class TestTailLoop(TestCase):
     def test_tail_lowers_to_loop_no_trampoline(self):
@@ -186,6 +224,19 @@ fun main(): System::Int
             "t.yafl[5:7] - [tail] function has a call to itself in a non-tail position; "
             "[tail] requires every self-call to be in tail position\n",
             compile_errors(_CAPTURING_LET_NESTED_NON_TAIL, "t.yafl"))
+
+
+    def test_nested_tail_in_a_branch_lowers_to_loop(self):
+        ccode = compile_c(_CAPTURING_LET_TAIL_IN_BRANCH, "t.yafl")
+        self.assertTrue(ccode, "nested [tail] in an if branch should compile")
+        self.assertIn("loophead", ccode, "expected a back-edge loop label")
+
+
+    def test_nested_tail_in_a_branch_non_tail_self_call_is_an_error(self):
+        self.assertEqual(
+            "t.yafl[7:9] - [tail] function has a call to itself in a non-tail position; "
+            "[tail] requires every self-call to be in tail position\n",
+            compile_errors(_CAPTURING_LET_NON_TAIL_IN_BRANCH, "t.yafl"))
 
 
 # The self-call sits in the FINAL LAMBDA of a pipeline, not directly in the

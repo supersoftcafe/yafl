@@ -789,3 +789,103 @@ fun program(): Int
 
 fun [test("Mutually recursive closures call a closure beside them, which they capture")] check(): None|TestFailure
   ret assertEqInt(program(), 7, "program()")
+
+namespace CompilerTests::NestedFunctions::BranchFunctionCallsAnOuterClosure
+
+import System
+import System::Test
+
+fun total(limit: Int, n: Int): Int
+  let base = limit * 2
+
+  fun capped(x: Int): Int
+    ret x > base ? base : x
+
+  if n > 0
+    fun step(x: Int): Int
+      ret capped(x) + 1
+
+    ret step(n)
+
+  ret 0
+
+
+fun program(): Int
+  ret total(5, 3) + total(5, 30) + total(5, 0)
+
+
+fun [test("A branch function calls a closure declared further out, which it captures")] check(): None|TestFailure
+  ret assertEqInt(program(), 15, "program()")
+
+namespace CompilerTests::NestedFunctions::BranchFunctionInsideAClosure
+
+import System
+import System::Test
+
+fun outerSum(start: Int, n: Int): Int
+  let offset = start + 0
+
+  fun helper(x: Int): Int
+    if x > 0
+      fun shift(y: Int): Int
+        ret y + offset
+
+      ret shift(x)
+
+    ret x
+
+  ret helper(n) + helper(0 - n)
+
+
+fun program(): Int
+  ret outerSum(10, 3) + outerSum(1, 0)
+
+
+fun [test("A branch function inside a closure captures the host's let")] check(): None|TestFailure
+  ret assertEqInt(program(), 10, "program()")
+
+namespace CompilerTests::NestedFunctions::BranchFunctionInAGenericHost
+
+import System
+import System::Test
+
+fun twice<T>(flag: Bool, x: T): T where BasicPlus<T>
+  if flag
+    fun double(y: T): T
+      ret y + y
+
+    ret double(x)
+
+  ret x
+
+
+fun program(): Int
+  ret twice<Int>(true, 4) + twice<Int>(false, 4)
+
+
+fun [test("A branch function in a generic host with a where clause")] check(): None|TestFailure
+  ret assertEqInt(program(), 12, "program()")
+
+namespace CompilerTests::NestedFunctions::TailFunctionInABranch
+
+import System
+import System::Test
+
+fun live(enabled: Bool, limit: Int): Int
+  if enabled
+    let count = limit
+
+    fun [tail] sweep(index: Int, total: Int): Int
+      ret index < 0 ? total : sweep(index - 1, total + count)
+
+    ret sweep(count - 1, 0)
+
+  ret 0
+
+
+fun program(): Int
+  ret live(true, 10000000) == 100000000000000 ? 1 : 0
+
+
+fun [test("A [tail] function in a branch that captures a let is a loop")] check(): None|TestFailure
+  ret assertEqInt(program(), 1, "program()")

@@ -18,63 +18,72 @@ import Bootstrap::Ast::Rewrite
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
-# The statements in program order, and the errors found, a set.
+# The statements in program order, and the errors found, a set. Every [tail]
+# function is lowered wherever it is declared: at top level, as a class member,
+# or in any statement scope of a body — a block, a branch of an `if`, a match
+# arm's lets — which the shared scope walk reaches, innermost first, so a
+# function nested in another is lowered before it.
 fun lowerTailLoops(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
-  ret fold(statements, (statements = List<Statement>(), errors = Set<Diagnostic>()), _transformed)
+  let scoped = walkStatementScopes(statements, Set<Diagnostic>(), _lowerScope)
+  let top = _lowerAll(scoped.state, scoped.result)
+  ret (statements = top.statements ?? scoped.result, errors = top.errors)
 
-fun _transformed(acc: (statements: List<Statement>, errors: Set<Diagnostic>),
-    statement: Statement): (statements: List<Statement>, errors: Set<Diagnostic>)
-  let one = _transform(statement)
-  ret (statements = append(acc.statements, one.statement), errors = union(acc.errors, one.errors))
+# One scope of the walk: its statements lowered, or None when none was [tail].
+fun _lowerScope(errors: Set<Diagnostic>,
+    statements: List<Statement>): (state: Set<Diagnostic>, statements: List<Statement>|None)
+  let lowered = _lowerAll(errors, statements)
+  ret (state = lowered.errors, statements = lowered.statements)
 
-# Nested functions and class members first (bottom-up), so a [tail] function
-# nested inside another is lowered too.
-fun _transform(statement: Statement): (statement: Statement, errors: Set<Diagnostic>)
-  fun function(declared: FunctionStatement): (statement: Statement, errors: Set<Diagnostic>)
-    let inner = match(declared.body)
-      (body: BlockExpression) => _transformBlock(body)
-      () => (block = declared.body, errors = Set<Diagnostic>())
-    let transformed = with declared(body = inner.block)
-    ret match(transformed.body)
-      (body: Expression) if hasAttr(declared.attributes, "tail") => lowered(transformed, body, inner.errors)
-      () => (statement = transformed, errors = inner.errors)
+# Each of `statements` lowered when it is [tail], or None when none was.
+fun _lowerAll(errors: Set<Diagnostic>,
+    statements: List<Statement>): (errors: Set<Diagnostic>, statements: List<Statement>|None)
+  fun step(sofar: (errors: Set<Diagnostic>, statements: List<Statement>, changed: Bool),
+      statement: Statement): (errors: Set<Diagnostic>, statements: List<Statement>, changed: Bool)
+    let one = _lower(sofar.errors, statement)
+    ret match(one.statement)
+      (lowered: Statement) => (errors = one.errors, statements = append(sofar.statements, lowered), changed = true)
+      () => (errors = one.errors, statements = append(sofar.statements, statement), changed = sofar.changed)
 
-  fun lowered(declared: FunctionStatement, body: Expression,
-      errors: Set<Diagnostic>): (statement: Statement, errors: Set<Diagnostic>)
+  let all = fold(statements, (errors = errors, statements = List<Statement>(), changed = false), step)
+  if !all.changed
+    ret (errors = all.errors, statements = None)
+  ret (errors = all.errors, statements = all.statements)
+
+# One declaration lowered when it is [tail], the scopes inside it already done,
+# or None when it is not: a function, each member of a class, or a capturing
+# nested function, which the hoist (run before this pass) made a let-bound
+# lambda, keeping its [tail] on the let.
+fun _lower(errors: Set<Diagnostic>, statement: Statement): (errors: Set<Diagnostic>, statement: Statement|None)
+  fun function(declared: FunctionStatement, body: Expression): (errors: Set<Diagnostic>, statement: Statement|None)
+    if !hasAttr(declared.attributes, "tail")
+      ret (errors = errors, statement = None)
     let loop = _lowerBody(declared.name, declared.lineRef, declared.parameters, body, errors)
     ret match(loop.body)
-      (looped: Expression) => (statement = with declared(attributes = _withoutTail(declared.attributes), body = looped),
-          errors = loop.errors)
-      () => (statement = declared, errors = loop.errors)
+      (looped: Expression) => (errors = loop.errors,
+          statement = with declared(attributes = _withoutTail(declared.attributes), body = looped))
+      () => (errors = loop.errors, statement = None)
 
-  fun members(owner: ClassStatement): (statement: Statement, errors: Set<Diagnostic>)
-    let inner = fold(owner.statements, (statements = List<Statement>(), errors = Set<Diagnostic>()), _transformed)
-    ret (statement = with owner(statements = inner.statements), errors = inner.errors)
+  fun members(owner: ClassStatement): (errors: Set<Diagnostic>, statement: Statement|None)
+    let lowered = _lowerAll(errors, owner.statements)
+    ret match(lowered.statements)
+      (rewritten: List<Statement>) => (errors = lowered.errors, statement = with owner(statements = rewritten))
+      () => (errors = lowered.errors, statement = None)
 
-  # A capturing nested function, which the hoist (run before this pass) made a
-  # let-bound lambda, keeping its [tail] on the let.
-  fun bound(binding: LetStatement, closure: LambdaExpression): (statement: Statement, errors: Set<Diagnostic>)
-    let inner = match(closure.expression)
-      (body: BlockExpression) => _transformBlock(body)
-      () => (block = closure.expression, errors = Set<Diagnostic>())
-    let transformed = with closure(expression = inner.block)
-    let loop = hasAttr(binding.attributes, "tail")
-        ? _lowerBody(binding.name, binding.lineRef, closure.parameters, transformed.expression, inner.errors)
-        : (body = None, errors = inner.errors)
+  fun bound(binding: LetStatement, closure: LambdaExpression): (errors: Set<Diagnostic>, statement: Statement|None)
+    if !hasAttr(binding.attributes, "tail")
+      ret (errors = errors, statement = None)
+    let loop = _lowerBody(binding.name, binding.lineRef, closure.parameters, closure.expression, errors)
     ret match(loop.body)
-      (looped: Expression) => (statement = with binding(attributes = _withoutTail(binding.attributes),
-          defaultValue = with transformed(expression = looped)), errors = loop.errors)
-      () => (statement = with binding(defaultValue = transformed), errors = loop.errors)
+      (looped: Expression) => (errors = loop.errors,
+          statement = with binding(attributes = _withoutTail(binding.attributes),
+              defaultValue = with closure(expression = looped)))
+      () => (errors = loop.errors, statement = None)
 
   ret match(statement)
-    (declared: FunctionStatement) => function(declared)
+    (declared: FunctionStatement(body = body: Expression)) => function(declared, body)
     (owner: ClassStatement) => members(owner)
     (binding: LetStatement(defaultValue = closure: LambdaExpression)) => bound(binding, closure)
-    () => (statement = statement, errors = Set<Diagnostic>())
-
-fun _transformBlock(block: BlockExpression): (block: Expression, errors: Set<Diagnostic>)
-  let inner = fold(block.statements, (statements = List<Statement>(), errors = Set<Diagnostic>()), _transformed)
-  ret (block = with block(statements = inner.statements), errors = inner.errors)
+    () => (errors = errors, statement = None)
 
 fun _withoutTail(attributes: List<Attribute>): List<Attribute>
   ret filter(attributes, (attribute) => attribute.name != "tail")

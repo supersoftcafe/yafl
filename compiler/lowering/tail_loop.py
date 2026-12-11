@@ -45,49 +45,52 @@ import pyast.expression as e
 import pyast.match as m
 import pyast.statement as s
 import pyast.resolver as g
+import pyast.utils as u
 
 
 def lower_tail_loops(statements: list[s.Statement], resolver: g.Resolver) -> tuple[list[s.Statement], list[Error]]:
+    """Every `[tail]` function lowered, wherever it is declared: at top level,
+    as a class member, or in any statement scope of a body — a block, a branch
+    of an `if`, a match arm's lets — which the shared scope walk reaches,
+    innermost first, so a function nested in another is lowered before it."""
     errors: list[Error] = []
-    lowered = [_transform(statement, resolver, errors) for statement in statements]
+
+    def lower_scope(statements: list[s.Statement]) -> list[s.Statement] | None:
+        lowered = [_lower(statement, resolver, errors) for statement in statements]
+        return None if all(new is old for new, old in zip(lowered, statements)) else lowered
+
+    def visit(_resolver: g.Resolver, thing):
+        return u.rewrite_statement_scopes(thing, lower_scope)
+
+    lowered = [_lower(rw.resolved(statement.search_and_replace(resolver, visit), statement), resolver, errors)
+               for statement in statements]
     return lowered, errors
 
 
-def _transform(statement: s.Statement, resolver: g.Resolver, errors: list[Error]) -> s.Statement:
-    # Recurse into nested functions and class members first (bottom-up), so a
-    # `[tail]` function nested inside another is lowered too.
+def _lower(statement: s.Statement, resolver: g.Resolver, errors: list[Error]) -> s.Statement:
+    """One declaration lowered when it is `[tail]`, the scopes inside it already
+    done: a function, each member of a class, or a capturing nested function,
+    which the hoist (run before this pass) made a let-bound lambda, keeping its
+    `[tail]` on the let."""
     if isinstance(statement, s.FunctionStatement):
-        if isinstance(statement.body, e.BlockExpression):
-            statement = dataclasses.replace(statement, body=_transform_block(statement.body, resolver, errors))
         if "tail" not in statement.attributes or statement.body is None:
             return statement
         body = _lower_body(statement.name, statement.line_ref, statement.parameters, statement.body, resolver, errors)
         return statement if body is None else dataclasses.replace(
             statement, body=body, attributes=_without_tail(statement.attributes))
     if isinstance(statement, s.ClassStatement):
-        return dataclasses.replace(statement,
-            statements=[_transform(m_, resolver, errors) for m_ in statement.statements])
-    if isinstance(statement, s.LetStatement) and isinstance(statement.default_value, e.LambdaExpression):
-        # A capturing nested function, which the hoist (run before this pass)
-        # made a let-bound lambda, keeping its `[tail]` on the let.
+        members = [_lower(member, resolver, errors) for member in statement.statements]
+        return statement if all(new is old for new, old in zip(members, statement.statements)) \
+            else dataclasses.replace(statement, statements=members)
+    if (isinstance(statement, s.LetStatement) and isinstance(statement.default_value, e.LambdaExpression)
+            and "tail" in statement.attributes):
         closure = statement.default_value
-        if isinstance(closure.expression, e.BlockExpression):
-            closure = dataclasses.replace(
-                closure, expression=_transform_block(closure.expression, resolver, errors))
-        if "tail" in statement.attributes:
-            body = _lower_body(statement.name, statement.line_ref, closure.parameters, closure.expression,
-                               resolver, errors)
-            if body is not None:
-                return dataclasses.replace(statement, default_value=dataclasses.replace(closure, expression=body),
-                                           attributes=_without_tail(statement.attributes))
-        return dataclasses.replace(statement, default_value=closure)
+        body = _lower_body(statement.name, statement.line_ref, closure.parameters, closure.expression,
+                           resolver, errors)
+        return statement if body is None else dataclasses.replace(
+            statement, default_value=dataclasses.replace(closure, expression=body),
+            attributes=_without_tail(statement.attributes))
     return statement
-
-
-def _transform_block(block: e.BlockExpression, resolver: g.Resolver,
-                     errors: list[Error]) -> e.BlockExpression:
-    return dataclasses.replace(block,
-        statements=[_transform(st, resolver, errors) for st in block.statements])
 
 
 def _without_tail(attributes: dict[str, e.Expression]) -> dict[str, e.Expression]:
