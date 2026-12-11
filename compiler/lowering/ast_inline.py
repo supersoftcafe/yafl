@@ -794,8 +794,8 @@ def _coalesce_mutual_scc(scc_fns: list[s.FunctionStatement],
     scc_names = {fn.name for fn in scc_fns}
     line_ref = scc_fns[0].line_ref
 
-    # Union captures: every outer var referenced by any SCC member — a helper
-    # beside the SCC that is itself a closure among them.
+    # Union captures: every variable in scope that a member reads, a
+    # closure-bound helper beside the group included.
     #
     # Ordered by the CAPTURED name, not by encounter — and by the captured name
     # even where the field is renamed below, so that the order is a function of
@@ -946,25 +946,31 @@ def _hoist_from_body(fn: s.FunctionStatement,
     hoisted: list[s.Statement] = []
     class_hoisted: list[s.FunctionStatement] = []
 
-    def bound(statements: list[s.Statement]) -> dict[str, t.TypeSpec | None]:
-        # The variables a scope binds, each with its type where it has one.
-        return {let.name: let.declared_type for let in u.binding_lets(statements)}
-
-    def hoist_branches(statement: s.Statement, visible: dict[str, t.TypeSpec | None]) -> s.Statement:
-        # An `if`'s branches are scopes of their own, inside its leading lets.
-        if not isinstance(statement, s.IfStatement):
-            return statement
-        visible = visible | bound(statement.lets)
-        return dataclasses.replace(statement,
-                                   true_block=hoist_scope(statement.true_block, visible),
-                                   false_block=hoist_scope(statement.false_block, visible))
+    def bound(visible: dict[str, t.TypeSpec | None],
+              statements: list[s.Statement]) -> dict[str, t.TypeSpec | None]:
+        # The variables a scope binds, each with its type where it has one,
+        # added to those in scope around it.
+        return visible | {let.name: let.declared_type for let in u.binding_lets(statements)}
 
     def hoist_scope(statements: list[s.Statement],
                     visible: dict[str, t.TypeSpec | None]) -> list[s.Statement]:
-        visible = visible | bound(statements)
-        settled = settle_functions(statements, visible)
-        visible = visible | bound(settled)   # closure-bound helpers are lets now
-        return [hoist_branches(statement, visible) for statement in settled]
+        # One scope: its own functions settled, then the scopes inside it.
+        in_scope = bound(visible, statements)
+        settled = settle_functions(statements, in_scope)
+        around = bound(in_scope, settled)   # closure-bound helpers are lets now
+        return [hoist_branches(statement, around) for statement in settled]
+
+    def hoist_branches(statement: s.Statement, visible: dict[str, t.TypeSpec | None]) -> s.Statement:
+        # A statement of a scope whose functions are settled, with the scopes
+        # inside it hoisted in turn.
+        return hoist_if(statement, visible) if isinstance(statement, s.IfStatement) else statement
+
+    def hoist_if(conditional: s.IfStatement, visible: dict[str, t.TypeSpec | None]) -> s.Statement:
+        # An `if`'s branches are scopes of their own, inside its leading lets.
+        inside = bound(visible, conditional.lets)
+        return dataclasses.replace(conditional,
+                                   true_block=hoist_scope(conditional.true_block, inside),
+                                   false_block=hoist_scope(conditional.false_block, inside))
 
     def settle_functions(statements: list[s.Statement],
                          visible: dict[str, t.TypeSpec | None]) -> list[s.Statement]:
@@ -973,15 +979,15 @@ def _hoist_from_body(fn: s.FunctionStatement,
                       if isinstance(statement, s.FunctionStatement) and isinstance(statement.body, e.BlockExpression)]
         if not nested_fns:
             return statements
-        sibling_fn_names = {nf.name for nf in nested_fns}
-        nested_by_name = {nf.name: nf for nf in nested_fns}
+        sibling_fn_names = {nested.name for nested in nested_fns}
+        nested_by_name = {nested.name: nested for nested in nested_fns}
 
         # Sibling-call edges
-        sibling_calls = {nf.name: _free_refs(nf, set()) & sibling_fn_names for nf in nested_fns}
+        sibling_calls = {nested.name: _free_refs(nested, set()) & sibling_fn_names for nested in nested_fns}
 
         # What each nested fn reaches OUTSIDE its own siblings — asked twice below,
         # so walked once here.
-        outer_refs = {nf.name: _free_refs(nf, sibling_fn_names) for nf in nested_fns}
+        outer_refs = {nested.name: _free_refs(nested, sibling_fn_names) for nested in nested_fns}
 
         # Direct captures: a free reference to a variable in scope (excluding
         # sibling names, which can't be captures because they're co-resident).
@@ -995,11 +1001,11 @@ def _hoist_from_body(fn: s.FunctionStatement,
         # RRBTree's `at` names no receiver but is not a global function.
         # Tracked apart from the captures above because it does not force a
         # closure: a sibling member is handed the receiver by the class.
-        direct_this = {nf.name for nf in nested_fns} if this_type is not None else set()
+        direct_this = {nested.name for nested in nested_fns} if this_type is not None else set()
 
         # SCCs in reverse topological order (callees first).
-        sccs = strongly_connected_components([nf.name for nf in nested_fns], sibling_calls)
-        scc_index = {n: i for i, scc in enumerate(sccs) for n in scc}
+        sccs = strongly_connected_components([nested.name for nested in nested_fns], sibling_calls)
+        scc_index = {name: group for group, scc in enumerate(sccs) for name in scc}
 
         # Propagate "needs closure" along sibling-call edges: an SCC needs a
         # closure when any member directly captures, or when any sibling call
@@ -1009,22 +1015,22 @@ def _hoist_from_body(fn: s.FunctionStatement,
         # a sibling member, or the call has no receiver to make.
         scc_needs_closure = [False] * len(sccs)
         scc_needs_this = [False] * len(sccs)
-        for i, scc in enumerate(sccs):
-            scc_needs_closure[i] = any(n in direct_captures for n in scc)
-            scc_needs_this[i] = any(n in direct_this for n in scc)
-            for n in scc:
-                for callee in sibling_calls[n]:
+        for group, scc in enumerate(sccs):
+            scc_needs_closure[group] = any(name in direct_captures for name in scc)
+            scc_needs_this[group] = any(name in direct_this for name in scc)
+            for name in scc:
+                for callee in sibling_calls[name]:
                     callee_scc = scc_index[callee]
-                    if callee_scc == i:
+                    if callee_scc == group:
                         continue
-                    scc_needs_closure[i] = scc_needs_closure[i] or scc_needs_closure[callee_scc]
-                    scc_needs_this[i] = scc_needs_this[i] or scc_needs_this[callee_scc]
+                    scc_needs_closure[group] = scc_needs_closure[group] or scc_needs_closure[callee_scc]
+                    scc_needs_this[group] = scc_needs_this[group] or scc_needs_this[callee_scc]
 
         # The types of the fields of a closure class: every typed variable in
         # scope, `this` included inside a class member — implicit rather than
         # declared, so its type comes from the owning class.
         outer_var_types = ({**({"this": this_type} if this_type is not None else {}),
-                            **{name: ty for name, ty in visible.items() if ty is not None}}
+                            **{name: declared for name, declared in visible.items() if declared is not None}}
                            if any(scc_needs_closure) else {})
 
         # Settled BEFORE anything is built, because the redirect changes the bodies
@@ -1033,8 +1039,8 @@ def _hoist_from_body(fn: s.FunctionStatement,
         # capture only exists if the `this` reference is already in its body when
         # the capture set is computed.
         scope_to_member: dict[str, str] = {}
-        for i, scc in enumerate(sccs):
-            if scc_needs_closure[i] or not scc_needs_this[i]:
+        for group, scc in enumerate(sccs):
+            if scc_needs_closure[group] or not scc_needs_this[group]:
                 continue
             for name in scc:
                 scope_to_member[name] = (name + spec_suffix
@@ -1042,25 +1048,25 @@ def _hoist_from_body(fn: s.FunctionStatement,
                                          else name)
         if scope_to_member:
             to_member.update(scope_to_member)
-            statements = [cast(s.Statement, _rewrite_for_class_method(st, scope_to_member))
-                          for st in statements]
-            nested_fns = [st for st in statements
-                          if isinstance(st, s.FunctionStatement) and isinstance(st.body, e.BlockExpression)]
-            nested_by_name = {nf.name: nf for nf in nested_fns}
+            statements = [cast(s.Statement, _rewrite_for_class_method(statement, scope_to_member))
+                          for statement in statements]
+            nested_fns = [statement for statement in statements
+                          if isinstance(statement, s.FunctionStatement) and isinstance(statement.body, e.BlockExpression)]
+            nested_by_name = {nested.name: nested for nested in nested_fns}
 
         new_body: list[s.Statement] = []
         processed_scc: set[int] = set()
 
         # The helpers that become closures (let-bound lambdas): a closure beside
         # them captures them as it does a variable.
-        closure_helpers = {nf.name: nf.get_type() for nf in nested_fns
-                           if scc_needs_closure[scc_index[nf.name]]}
+        closure_helpers = {nested.name: nested.get_type() for nested in nested_fns
+                           if scc_needs_closure[scc_index[nested.name]]}
 
         # What a closure-bound helper's own nested functions see from out here:
         # every variable in scope at this level, and the closure-bound helpers
         # beside it. `this` is not passed down: a helper reaching it goes to
         # class scope by the existing route.
-        inner_env = {name: ty for name, ty in outer_var_types.items() if name != "this"} | closure_helpers
+        inner_env = {name: declared for name, declared in outer_var_types.items() if name != "this"} | closure_helpers
 
         def hoist_inside(member: s.FunctionStatement) -> s.FunctionStatement:
             inner, inner_hoisted, inner_class = _hoist_one_function(
@@ -1076,13 +1082,13 @@ def _hoist_from_body(fn: s.FunctionStatement,
             if statement.name not in scc_index:
                 new_body.append(statement)
                 continue
-            idx = scc_index[statement.name]
-            if idx in processed_scc:
+            group = scc_index[statement.name]
+            if group in processed_scc:
                 continue
-            processed_scc.add(idx)
-            scc_member_fns = [nested_by_name[n] for n in sccs[idx]]
+            processed_scc.add(group)
+            scc_member_fns = [nested_by_name[name] for name in sccs[group]]
 
-            if not scc_needs_closure[idx] and scc_needs_this[idx]:
+            if not scc_needs_closure[group] and scc_needs_this[group]:
                 # To CLASS scope. A member declares no trait scope of its own — it
                 # compiles under the owner class's `where`, the very clause fn was
                 # resolved against — so unlike the global case there is nothing to
@@ -1092,7 +1098,7 @@ def _hoist_from_body(fn: s.FunctionStatement,
                     dataclasses.replace(member, name=to_member[member.name],
                                         is_nested=False, trait_params=())
                     for member in scc_member_fns)
-            elif not scc_needs_closure[idx]:
+            elif not scc_needs_closure[group]:
                 # To top level: the function loses the owner's lexical trait scope,
                 # so make the owner's `where` explicit on it (an inner function has
                 # none of its own), and it now establishes its own scope. Deeper
@@ -1110,13 +1116,13 @@ def _hoist_from_body(fn: s.FunctionStatement,
             elif len(scc_member_fns) == 1:
                 new_body.append(_to_let_lambda(hoist_inside(scc_member_fns[0])))
             else:
-                cls, lets = _coalesce_mutual_scc([hoist_inside(m) for m in scc_member_fns],
+                declaration, lets = _coalesce_mutual_scc([hoist_inside(member) for member in scc_member_fns],
                                                   outer_var_types | closure_helpers, spec_suffix)
-                hoisted.append(cls)
+                hoisted.append(declaration)
                 new_body.extend(lets)
         return new_body
 
-    body = hoist_scope(list(fn.body.statements), dict(enclosing or {}) | bound(fn.parameters.flatten()))
+    body = hoist_scope(list(fn.body.statements), bound(dict(enclosing or {}), fn.parameters.flatten()))
     return _HoistResult(body, hoisted, class_hoisted, renames, to_member)
 
 
@@ -1166,9 +1172,10 @@ def _class_declares_nested_fns(cls: s.ClassStatement) -> bool:
     block and the branches of its `if`s: a function nested deeper can only
     live inside one declared there."""
     def declares(statements: list[s.Statement]) -> bool:
-        return any(isinstance(st, s.FunctionStatement)
-                   or isinstance(st, s.IfStatement) and (declares(st.true_block) or declares(st.false_block))
-                   for st in statements)
+        return any(isinstance(statement, s.FunctionStatement)
+                   or isinstance(statement, s.IfStatement)
+                   and (declares(statement.true_block) or declares(statement.false_block))
+                   for statement in statements)
     return any(isinstance(member, s.FunctionStatement)
                and isinstance(member.body, e.BlockExpression)
                and declares(member.body.statements)

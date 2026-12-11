@@ -755,8 +755,8 @@ fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<Str
     () => syntheticLine("$mutual", 1, 1)
   let hash = hash6(line.filename, line.line, line.offset)
   let memberNames = Set(map(members, (member) => member.name))
-  # Every outer variable any member reads — a helper beside the group that is
-  # itself a closure among them — in CAPTURED-name order: it becomes
+  # Every variable in scope that a member reads, a closure-bound helper beside
+  # the group included, in CAPTURED-name order: it becomes
   # the class's field order and its construction's argument order, so it must
   # be a function of what is captured, not of the order members are visited.
   let captures = sort(fold(members, Set<String>(),
@@ -821,11 +821,6 @@ fun _coalesceMutualScc(members: List<FunctionStatement>, outerVarTypes: Dict<Str
 class [final] _HoistResult(body: List<Statement>, hoisted: List<Statement>, classHoisted: List<Statement>,
     renames: Dict<String, String>, toMember: Dict<String, String>)
 
-# The hoist's progress through a body: the result so far, and the members of
-# the groups already handled at an earlier member's position.
-class [final] _Hoisting(body: List<Statement>, hoisted: List<Statement>, classHoisted: List<Statement>,
-    renames: Dict<String, String>, processed: Set<String>)
-
 # The nested functions of a body, and how each strongly connected group of
 # them is hoisted. A function may be declared in any scope of the body: the
 # body block itself, or a branch of an `if` in it, however deep (#213). The
@@ -871,42 +866,42 @@ fun _hoistFromBody(function: FunctionStatement, body: BlockExpression, thisType:
   # The variables a scope binds, each with its type where it has one, added to
   # those in scope around it.
   fun bound(visible: Dict<String, TypeSpec|None>, statements: List<Statement>): Dict<String, TypeSpec|None>
-    fun binding(acc: Dict<String, TypeSpec|None>, statement: Statement): Dict<String, TypeSpec|None>
+    fun binding(types: Dict<String, TypeSpec|None>, statement: Statement): Dict<String, TypeSpec|None>
       ret match(statement)
-        (variable: LetStatement) => put(acc, variable.name, variable.declaredType)
-        () => acc
+        (variable: LetStatement) => put(types, variable.name, variable.declaredType)
+        () => types
 
     ret fold(bindingLets(statements, List()), visible, binding)
 
   # One scope: its own functions settled, then the scopes inside it.
-  fun hoistScope(acc: _HoistResult, statements: List<Statement>, visible: Dict<String, TypeSpec|None>): _HoistResult
+  fun hoistScope(result: _HoistResult, statements: List<Statement>, visible: Dict<String, TypeSpec|None>): _HoistResult
     let inScope = bound(visible, statements)
-    let settled = settleFunctions(acc, statements, inScope)
+    let settled = settleFunctions(result, statements, inScope)
     # Closure-bound helpers are lets now.
     let around = bound(inScope, settled.body)
     ret fold(settled.body, with settled(body = List()), (state, statement) => hoistBranches(state, statement, around))
 
   # A statement of a scope whose functions are settled, with the scopes inside
   # it hoisted in turn.
-  fun hoistBranches(acc: _HoistResult, statement: Statement, visible: Dict<String, TypeSpec|None>): _HoistResult
+  fun hoistBranches(result: _HoistResult, statement: Statement, visible: Dict<String, TypeSpec|None>): _HoistResult
     ret match(statement)
-      (conditional: IfStatement) => hoistIf(acc, conditional, visible)
-      () => with acc(body = append(acc.body, statement))
+      (conditional: IfStatement) => hoistIf(result, conditional, visible)
+      () => with result(body = append(result.body, statement))
 
   # An `if`'s branches are scopes of their own, inside its leading lets.
-  fun hoistIf(acc: _HoistResult, conditional: IfStatement, visible: Dict<String, TypeSpec|None>): _HoistResult
+  fun hoistIf(result: _HoistResult, conditional: IfStatement, visible: Dict<String, TypeSpec|None>): _HoistResult
     let inside = bound(visible, conditional.lets)
-    let whenTrue = hoistScope(acc, conditional.trueBlock, inside)
+    let whenTrue = hoistScope(result, conditional.trueBlock, inside)
     let whenFalse = hoistScope(whenTrue, conditional.falseBlock, inside)
-    ret with whenFalse(body = append(acc.body,
+    ret with whenFalse(body = append(result.body,
         with conditional(trueBlock = whenTrue.body, falseBlock = whenFalse.body)))
 
   # One scope's own functions, hoisted or bound as closures.
-  fun settleFunctions(acc: _HoistResult, statements: List<Statement>,
+  fun settleFunctions(result: _HoistResult, statements: List<Statement>,
       visible: Dict<String, TypeSpec|None>): _HoistResult
     let nested = _nestedFunctions(statements)
     if isEmpty(nested)
-      ret with acc(body = statements)
+      ret with result(body = statements)
     let siblingNames = Set(map(nested, (one) => one.name))
     let siblingCalls = fold(nested, Dict<String, List<String>>(),
         (calls, one) => put(calls, one.name,
@@ -945,18 +940,15 @@ fun _hoistFromBody(function: FunctionStatement, body: BlockExpression, thisType:
     # The types of the fields of a closure class: every typed variable in
     # scope, `this` included inside a class member — implicit rather than
     # declared, so typed by its class.
-    fun closureFieldTypes(): Dict<String, TypeSpec>
-      fun typed(types: Dict<String, TypeSpec>, name: String): Dict<String, TypeSpec>
-        ret match(get(visible, name))
-          (declared: TypeSpec) => put(types, name, declared)
-          () => types
+    fun typed(types: Dict<String, TypeSpec>, name: String): Dict<String, TypeSpec>
+      ret match(get(visible, name))
+        (declared: TypeSpec) => put(types, name, declared)
+        () => types
 
-      let receiver = match(thisType)
-        (receiverType: TypeSpec) => put(Dict<String, TypeSpec>(), "this", receiverType)
-        () => Dict<String, TypeSpec>()
-      ret fold(keys(visible), receiver, typed)
-
-    let outerVarTypes = isEmpty(needsClosure) ? Dict<String, TypeSpec>() : closureFieldTypes()
+    let receiver = match(thisType)
+      (receiverType: TypeSpec) => put(Dict<String, TypeSpec>(), "this", receiverType)
+      () => Dict<String, TypeSpec>()
+    let outerVarTypes = isEmpty(needsClosure) ? Dict<String, TypeSpec>() : fold(keys(visible), receiver, typed)
     # Settled BEFORE anything is built, because this redirect changes the bodies
     # the other strategies are handed: a closure-bound helper calling a
     # class-hoisted sibling reaches it through a captured `this`, which exists
@@ -974,24 +966,31 @@ fun _hoistFromBody(function: FunctionStatement, body: BlockExpression, thisType:
         (byName, one) => put(byName, one.name, one))
     let sccOf = fold(sccs, Dict<String, List<String>>(),
         (byName, scc) => fold(scc, byName, (inner, name) => put(inner, name, scc)))
-    # The helpers that become closures (let-bound lambdas) added to `types`: a
-    # closure beside them captures them as it does a variable.
-    fun withClosureHelpers(types: Dict<String, TypeSpec>): Dict<String, TypeSpec>
-      ret fold(_nestedFunctions(redirected), types,
-          (env, one) => contains(needsClosure, one.name) ? put(env, one.name, funType(one)) : env)
+    # `types` with every entry of `more` added.
+    fun merged(types: Dict<String, TypeSpec>, more: Dict<String, TypeSpec>): Dict<String, TypeSpec>
+      fun added(sofar: Dict<String, TypeSpec>, name: String): Dict<String, TypeSpec>
+        ret match(get(more, name))
+          (entry: TypeSpec) => put(sofar, name, entry)
+          () => sofar
 
+      ret fold(keys(more), types, added)
+
+    # The helpers that become closures (let-bound lambdas): a closure beside
+    # them captures them as it does a variable.
+    let closureHelpers = fold(_nestedFunctions(redirected), Dict<String, TypeSpec>(),
+        (helpers, one) => contains(needsClosure, one.name) ? put(helpers, one.name, funType(one)) : helpers)
     # What a closure-bound helper's own nested functions see from out here:
     # every variable in scope at this level, and the closure-bound helpers
     # beside it. `this` is not passed down: a helper reaching it goes to class
     # scope by the route above.
-    let innerEnv = withClosureHelpers(remove(outerVarTypes, "this"))
+    let innerEnv = merged(remove(outerVarTypes, "this"), closureHelpers)
 
-    fun hoistInside(state: _Hoisting, one: FunctionStatement): (acc: _Hoisting, function: FunctionStatement)
+    fun hoistInside(state: _HoistResult, one: FunctionStatement): (result: _HoistResult, function: FunctionStatement)
       let out = _hoistOneFunction(one, thisType, innerEnv, suffix)
-      ret (acc = with state(hoisted = concat(state.hoisted, out.hoisted),
+      ret (result = with state(hoisted = concat(state.hoisted, out.hoisted),
           classHoisted = concat(state.classHoisted, out.classHoisted)), function = out.function)
 
-    fun toGlobal(state: _Hoisting, one: FunctionStatement): _Hoisting
+    fun toGlobal(state: _HoistResult, one: FunctionStatement): _HoistResult
       # The function loses its host's lexical trait scope, so the host's
       # `where` becomes explicit on it.
       let moved = with one(traitParameters = function.traitParameters, isNested = false)
@@ -1003,47 +1002,54 @@ fun _hoistFromBody(function: FunctionStatement, body: BlockExpression, thisType:
     # A member declares no trait scope of its own: it compiles under its class's
     # `where`, the clause its host was resolved against. Nor is its name a
     # rename: the redirect above already rewrote every reference.
-    fun toClass(state: _Hoisting, one: FunctionStatement): _Hoisting
+    fun toClass(state: _HoistResult, one: FunctionStatement): _HoistResult
       ret with state(classHoisted = append(state.classHoisted,
           with one(name = get(toMember, one.name) ?? one.name, traitParameters = List(), isNested = false)))
 
-    fun closures(state: _Hoisting, members: List<FunctionStatement>): _Hoisting
-      let inside = fold(members, (acc = state, functions = List<FunctionStatement>()),
-          (progress, one) => hoistInside(progress.acc, one)
-              |> (out) => (acc = out.acc, functions = append(progress.functions, out.function)))
+    fun closures(state: _HoistResult, members: List<FunctionStatement>): _HoistResult
+      let inside = fold(members, (result = state, functions = List<FunctionStatement>()),
+          (progress, one) => hoistInside(progress.result, one)
+              |> (out) => (result = out.result, functions = append(progress.functions, out.function)))
       ret match(head(inside.functions))
-        (only: FunctionStatement) if !sizeAtLeast(inside.functions, 2) => with inside.acc(body = append(inside.acc.body,
-            _toLetLambda(only)))
-        () => _coalesceMutualScc(inside.functions, withClosureHelpers(outerVarTypes), suffix)
-            |> (coalesced) => with inside.acc(body = concat(inside.acc.body, coalesced.lets),
-                hoisted = append(inside.acc.hoisted, coalesced.declaration))
+        (only: FunctionStatement) if !sizeAtLeast(inside.functions, 2) =>
+            with inside.result(body = append(inside.result.body, _toLetLambda(only)))
+        () => _coalesceMutualScc(inside.functions, merged(outerVarTypes, closureHelpers), suffix)
+            |> (coalesced) => with inside.result(body = concat(inside.result.body, coalesced.lets),
+                hoisted = append(inside.result.hoisted, coalesced.declaration))
 
-    fun group(state: _Hoisting, scc: List<String>): _Hoisting
+    # The hoist's progress through the scope: the result so far, and the
+    # members of the groups already handled at an earlier member's position.
+    fun group(progress: (result: _HoistResult, processed: Set<String>),
+        scc: List<String>): (result: _HoistResult, processed: Set<String>)
       fun known(found: List<FunctionStatement>, name: String): List<FunctionStatement>
         ret match(get(nestedByName, name))
           (one: FunctionStatement) => append(found, one)
           () => found
 
       let members = fold(scc, List<FunctionStatement>(), known)
-      let processed = with state(processed = union(state.processed, Set(scc)))
+      let processed = union(progress.processed, Set(scc))
       # A group shares its needs, so any member answers for all.
       if any(scc, (name) => contains(needsClosure, name))
-        ret closures(processed, members)
+        ret (result = closures(progress.result, members), processed = processed)
       if any(scc, (name) => contains(needsThis, name))
-        ret fold(members, processed, toClass)
-      ret fold(members, processed, toGlobal)
+        ret (result = fold(members, progress.result, toClass), processed = processed)
+      ret (result = fold(members, progress.result, toGlobal), processed = processed)
 
     # Each group is handled at its first member's position.
-    fun step(state: _Hoisting, statement: Statement): _Hoisting
+    fun step(progress: (result: _HoistResult, processed: Set<String>),
+        statement: Statement): (result: _HoistResult, processed: Set<String>)
+      let kept = (result = with progress.result(body = append(progress.result.body, statement)),
+          processed = progress.processed)
       ret match(statement)
         (one: FunctionStatement(body = :BlockExpression)) => match(get(sccOf, one.name))
-          (scc: List<String>) => contains(state.processed, one.name) ? state : group(state, scc)
-          () => with state(body = append(state.body, statement))
-        () => with state(body = append(state.body, statement))
+          (scc: List<String>) => contains(progress.processed, one.name) ? progress : group(progress, scc)
+          () => kept
+        () => kept
 
-    let done = fold(redirected, _Hoisting(List(), acc.hoisted, acc.classHoisted, acc.renames, Set()), step)
-    ret _HoistResult(done.body, done.hoisted, done.classHoisted, done.renames,
-        fold(keys(toMember), acc.toMember, (members, name) => put(members, name, get(toMember, name) ?? name)))
+    let start = with result(body = List(),
+        toMember = fold(keys(toMember), result.toMember,
+            (members, name) => put(members, name, get(toMember, name) ?? name)))
+    ret fold(redirected, (result = start, processed = Set<String>()), step).result
 
   let enclosed = fold(keys(enclosing), Dict<String, TypeSpec|None>(),
       (visible, name) => put(visible, name, get(enclosing, name)))

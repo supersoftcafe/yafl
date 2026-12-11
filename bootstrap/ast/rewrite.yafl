@@ -124,39 +124,70 @@ fun rewriteStatements(statements: List<Statement>, rewrite: Rewrite): List<State
 # alone: a pass over every scope.
 fun rewriteStatementScopes(statements: List<Statement>,
     rewrite: (:List<Statement>): List<Statement>|None): List<Statement>
-  fun arm(sofar: (arms: List<MatchArm>, changed: Bool), one: MatchArm): (arms: List<MatchArm>, changed: Bool)
-    ret match(rewrite(one.lets))
-      (lets: List<Statement>) => (arms = append(sofar.arms, with one(lets = lets)), changed = true)
-      () => (arms = append(sofar.arms, one), changed = sofar.changed)
+  ret walkStatementScopes(statements, false, (state, scope) => (state = state, statements = rewrite(scope))).result
 
-  fun arms(matched: MatchExpression): Expression|None
-    let rewritten = fold(matched.arms, (arms = List<MatchArm>(), changed = false), arm)
-    ret rewritten.changed ? with matched(arms = rewritten.arms) : None
+# rewriteStatementScopes with a state threaded through every scope, innermost
+# first: a pass over every scope that also collects something, its errors say.
+fun walkStatementScopes<S>(statements: List<Statement>, state: S,
+    rewrite: (:S, :List<Statement>): (state: S, statements: List<Statement>|None)): (state: S, result: List<Statement>)
+  fun arm(sofar: (state: S, arms: List<MatchArm>, changed: Bool),
+      one: MatchArm): (state: S, arms: List<MatchArm>, changed: Bool)
+    let lets = rewrite(sofar.state, one.lets)
+    ret match(lets.statements)
+      (rewritten: List<Statement>) => (state = lets.state, arms = append(sofar.arms, with one(lets = rewritten)),
+          changed = true)
+      () => (state = lets.state, arms = append(sofar.arms, one), changed = sofar.changed)
 
-  fun expression(node: Expression): Expression|None
+  fun arms(current: S, matched: MatchExpression): (state: S, replacement: Expression|None)
+    let rewritten = fold(matched.arms, (state = current, arms = List<MatchArm>(), changed = false), arm)
+    if !rewritten.changed
+      ret (state = rewritten.state, replacement = None)
+    ret (state = rewritten.state, replacement = with matched(arms = rewritten.arms))
+
+  fun block(current: S, scope: BlockExpression): (state: S, replacement: Expression|None)
+    let rewritten = rewrite(current, scope.statements)
+    ret match(rewritten.statements)
+      (statements: List<Statement>) => (state = rewritten.state, replacement = with scope(statements = statements))
+      () => (state = rewritten.state, replacement = None)
+
+  fun expression(current: S, _resolver: Resolver, node: Expression): (state: S, replacement: Expression|None)
     ret match(node)
-      (block: BlockExpression) => match(rewrite(block.statements))
-        (rewritten: List<Statement>) => with block(statements = rewritten)
-        () => None
-      (matched: MatchExpression) => arms(matched)
-      () => None
+      (scope: BlockExpression) => block(current, scope)
+      (matched: MatchExpression) => arms(current, matched)
+      () => (state = current, replacement = None)
 
-  fun statement(node: Statement): Statement|None
+  fun conditional(current: S, node: IfStatement): (state: S, replacement: Statement|None)
+    let lets = rewrite(current, node.lets)
+    let whenTrue = rewrite(lets.state, node.trueBlock)
+    let whenFalse = rewrite(whenTrue.state, node.falseBlock)
+    ret match(lets.statements, whenTrue.statements, whenFalse.statements)
+      (:None, :None, :None) => (state = whenFalse.state, replacement = None)
+      (rewrittenLets, rewrittenTrue, rewrittenFalse) => (state = whenFalse.state,
+          replacement = with node(lets = rewrittenLets ?? node.lets, trueBlock = rewrittenTrue ?? node.trueBlock,
+              falseBlock = rewrittenFalse ?? node.falseBlock))
+
+  fun elseIf(current: S, node: ElseIfStatement): (state: S, replacement: Statement|None)
+    let lets = rewrite(current, node.lets)
+    let body = rewrite(lets.state, node.body)
+    ret match(lets.statements, body.statements)
+      (:None, :None) => (state = body.state, replacement = None)
+      (rewrittenLets, rewrittenBody) => (state = body.state,
+          replacement = with node(lets = rewrittenLets ?? node.lets, body = rewrittenBody ?? node.body))
+
+  fun orElse(current: S, node: ElseStatement): (state: S, replacement: Statement|None)
+    let body = rewrite(current, node.body)
+    ret match(body.statements)
+      (rewritten: List<Statement>) => (state = body.state, replacement = with node(body = rewritten))
+      () => (state = body.state, replacement = None)
+
+  fun statement(current: S, _resolver: Resolver, node: Statement): (state: S, replacement: Statement|None)
     ret match(node)
-      (conditional: IfStatement) => match(rewrite(conditional.lets), rewrite(conditional.trueBlock),
-          rewrite(conditional.falseBlock))
-        (:None, :None, :None) => None
-        (lets, whenTrue, whenFalse) => with conditional(lets = lets ?? conditional.lets,
-            trueBlock = whenTrue ?? conditional.trueBlock, falseBlock = whenFalse ?? conditional.falseBlock)
-      (orElseIf: ElseIfStatement) => match(rewrite(orElseIf.lets), rewrite(orElseIf.body))
-        (:None, :None) => None
-        (lets, body) => with orElseIf(lets = lets ?? orElseIf.lets, body = body ?? orElseIf.body)
-      (orElse: ElseStatement) => match(rewrite(orElse.body))
-        (body: List<Statement>) => with orElse(body = body)
-        () => None
-      () => None
+      (branching: IfStatement) => conditional(current, branching)
+      (branching: ElseIfStatement) => elseIf(current, branching)
+      (branching: ElseStatement) => orElse(current, branching)
+      () => (state = current, replacement = None)
 
-  ret rewriteStatements(statements, Rewrite(expression, keepSpec, statement))
+  ret walkStatements(statements, emptyResolver, state, Walk<S>(expression, statement, unchangedSpec<S>))
 
 fun rewriteStatement(statement: Statement, rewrite: Rewrite): Statement
   ret _walkStatement(statement, emptyResolver, false, _rewriteWalk(rewrite)).result
