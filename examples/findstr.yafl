@@ -21,6 +21,7 @@ import System
 import System::Args
 import System::Containers
 import System::IO
+import System::Test
 
 # A path the walk or the search couldn't read. The errors travel in the result
 # list alongside the matches, so they keep their place in walk order and none
@@ -170,3 +171,35 @@ fun main(): System::Int
   ret match(parse(commandLine(), args(), Options(false, "", ".")))
     (e: ArgError) => wrong(e)
     (o: Options) => o.help ? showHelp() : writeResults(searchFiles(o.needle, gatherFiles(o.path)))
+
+
+# ── tests ─────────────────────────────────────────────────────────────────────
+# `[test]` functions live beside the code they check. A normal build never
+# reaches them, so they cost nothing in the program; `yaflc --test` builds a
+# binary that runs them instead of `main`.
+
+fun [test("the path defaults to the current directory")] pathDefaultsToHere(): None|TestFailure
+  ret match(parse(commandLine(), listOf("needle"), Options(false, "", ".")))
+    (o: Options) => assertEqStr(o.needle, "needle", "needle")
+        ?> (n: None) => assertEqStr(o.path, ".", "path")
+    (e: ArgError) => fail("a substring alone is not a usage error")
+
+fun [test("a second argument is the path")] secondArgumentIsThePath(): None|TestFailure
+  ret match(parse(commandLine(), listOf("needle", "src"), Options(false, "", ".")))
+    (o: Options) => assertEqStr(o.path, "src", "path")
+    (e: ArgError) => fail("a substring and a path are not a usage error")
+
+fun [test("-h asks for help")] dashHAsksForHelp(): None|TestFailure
+  ret match(parse(commandLine(), listOf("-h"), Options(false, "", ".")))
+    (o: Options) => assertTrue(o.help, "help")
+    (e: ArgError) => fail("-h is not a usage error")
+
+fun [test("no substring is a usage error")] noSubstringIsAUsageError(): None|TestFailure
+  ret match(parse(commandLine(), List<String>(), Options(false, "", ".")))
+    (o: Options) => fail("a missing substring was accepted")
+    (e: ArgError) => None
+
+fun [test("a path that cannot be read is reported, not fatal")] unreadablePathIsReported(): None|TestFailure
+  let found = gatherFiles("/no/such/path/for/findstr")
+  ret assertTrue(sizeAtMost(found, 1), "one entry")
+      ?> (n: None) => assertTrue(head(found) is FileError, "the entry is the error")
