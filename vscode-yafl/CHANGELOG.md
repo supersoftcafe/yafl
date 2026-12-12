@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Tests in the Test Explorer: `[test]` functions are listed and run from the
+  editor, the test binary rebuilt only when the program has changed.
+  Settings `yafl.test.saveBeforeRun` and `yafl.test.buildArguments`.
+
 ## 0.2.0
 
 - A language client: `.yafl` documents are served by `yaflc --lsp`, which
