@@ -941,6 +941,49 @@ import System
 typealias Count: Int
 """),
 
+    # A `namespace` after the first has three blank lines above it, whatever the declaration before it looked
+    # like, and above its comment when it has one (#216); nothing above the first, even under a comment.
+    "namespace_gap": ("""\
+# The header.
+namespace One
+
+import System
+
+fun long(): Int
+  ret 1
+
+typealias Count: Int
+# About two.
+namespace Two
+
+import System
+
+fun other(): Int
+  ret 3
+""",
+"""\
+# The header.
+namespace One
+
+import System
+
+fun long(): Int
+  ret 1
+
+
+typealias Count: Int
+
+
+
+# About two.
+namespace Two
+
+import System
+
+fun other(): Int
+  ret 3
+"""),
+
 }
 
 

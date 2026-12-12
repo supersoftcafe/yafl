@@ -36,7 +36,7 @@ import Bootstrap::Parse::Tokenizer
 # `d` with `comments` placed and blank lines decided. `blanks` holds the
 # numbers of the source's blank lines.
 fun placeComments(d: Doc, comments: List<Comment>, blanks: Set<Int>): Doc
-  let w = _walkDoc(d, Place(comments, false, blanks))
+  let w = _walkDoc(d, Place(comments, blanks))
   ret cat(w.d, _tailComments(w.p))
 
 # The numbers of the lines that hold nothing but whitespace.
@@ -67,13 +67,12 @@ fun anchored(lineRef: LineRef, d: Doc): Doc
 
 # ── the walk ─────────────────────────────────────────────────────────────────
 
-# The walk's state: the comments still to place, whether any text has been
-# written yet, and the source's blank lines.
-class [final] Place(plComments: List<Comment>, plStarted: Bool, plBlanks: Set<Int>)
+# The walk's state: the comments still to place and the source's blank lines.
+class [final] Place(plComments: List<Comment>, plBlanks: Set<Int>)
 
 fun _walkDoc(d: Doc, p: Place): (d: Doc, p: Place)
   ret match(d)
-    (t: DText) => (d = d, p = t.dText == "" ? p : with p(plStarted = true))
+    (t: DText) => (d = d, p = p)
     (n: DNest) => _walkDoc(n.dBody, p) |> (w) => (d = with n(dBody = w.d), p = w.p)
     (bl: DBlock) => _walkDoc(bl.dBlockBody, p) |> (w) => (d = with bl(dBlockBody = w.d), p = w.p)
     (g: DGroup) => _walkDoc(g.dGroupBody, p) |> (w) => (d = DGroup(w.d), p = w.p)
@@ -125,7 +124,7 @@ fun _fillStep(f: DFill, acc: (done: List<Doc>, run: List<Doc>, p: Place),
   if isEmpty(acc.run) && isEmpty(acc.done)
     let ahead = _dueBefore(_leadingAnchor(item), acc.p.plComments)
     if !isEmpty(ahead) && !any(ahead, (c) => c.trailing)
-      let p1 = with acc.p(plComments = drop(acc.p.plComments, itemCount(ahead)), plStarted = true)
+      let p1 = with acc.p(plComments = drop(acc.p.plComments, itemCount(ahead)))
       let lead = cat(brokenLine(), _itemCommentsDoc(ahead, p1))
       ret _walkDoc(item, p1) |> (w) => (done = listOf(lead), run = listOf(w.d), p = w.p)
   let due = isEmpty(acc.run) ? List<Comment>() : _dueBefore(_leadingAnchor(item), acc.p.plComments)
@@ -164,18 +163,18 @@ fun _atAnchor(a: DAnchor, p: Place): (d: Doc, p: Place)
   # Trailing comments end the line above, so they come before any blank line.
   # At a list item's start there is no line above to end: they take lines of
   # their own like the rest.
-  let trailing = p.plStarted && !_isItem(a.aKind) ? _takeTrailing(due, List()) : List<Comment>()
+  let trailing = !_isItem(a.aKind) ? _takeTrailing(due, List()) : List<Comment>()
   let own = drop(due, itemCount(trailing))
   let firstLine = match(head(own))
     (c: Comment) => c.line
     () => a.aLine
   let p2 = with p(plComments = drop(p.plComments, itemCount(due)))
-  let lead = p.plStarted ? _leadDocs(a.aKind, own, firstLine, p) : List<Doc>()
+  let lead = _leadDocs(a.aKind, own, firstLine, p)
   let between = isEmpty(own) ? List<Doc>()
       : _isItem(a.aKind) ? listOf(_itemCommentsDoc(own, p2))
       : listOf(_commentsDoc(own, p2), _afterComments(a, own, p2))
   ret (d = cat(concat(prepend(_commentsDoc(trailing, p2), lead), between)),
-      p = with p2(plStarted = p.plStarted || !isEmpty(due)))
+      p = p2)
 
 # The trailing comments at the front of a run.
 fun [tail] _takeTrailing(cs: List<Comment>, acc: List<Comment>): List<Comment>
@@ -217,15 +216,13 @@ fun _commentsDoc(cs: List<Comment>, p: Place): Doc
   ret cat(fold(cs, (parts = List<Doc>(), first = true),
       (acc, c) => (parts = concat(acc.parts, _commentDoc(c, p, acc.first)), first = false)).parts)
 
-# Once text has been written, a comment either ends the current line
-# (trailing) or starts one of its own; at the very top of the file each is a
-# line of its own, ended.
+# A comment either ends the current line (trailing) or starts one of its own.
 fun _commentDoc(c: Comment, p: Place, first: Bool): List<Doc>
   let body = text(trimEnd(c.text))
-  if c.trailing && p.plStarted
+  if c.trailing
     ret listOf(text(" "), body, DBroken())
   let gap = !first && _sourceBlank(c.line, p) ? listOf(brokenLine()) : List<Doc>()
-  ret p.plStarted ? concat(gap, listOf(brokenLine(), body)) : concat(gap, listOf(body, brokenLine()))
+  ret concat(gap, listOf(brokenLine(), body))
 
 # Comments at the start of a list item: each a line of its own, ended, so
 # the item starts the line after them.

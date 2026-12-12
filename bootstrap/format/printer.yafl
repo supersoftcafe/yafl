@@ -52,15 +52,17 @@ fun formatSourceIn(src: String, filename: String, width: Int): String|ParseFailu
     (f: ParseFailure) => f
     (p: ParsedSource) => _printFile(p.statements)
         |> (d) => placeComments(d, p.comments, blankLinesOf(src))
-        |> (d) => $"{render(d, width)}\n"
+        |> (d) => $"{trim(render(d, width))}\n"
 
 
 # ── the file ─────────────────────────────────────────────────────────────────
 # Top level: the namespace, the imports and the declarations, each separated
-# from what came before by one blank line; within a run of declarations, ones
-# laid out on one line pack together, as members do. A run of imports has no
-# blank lines but one between the `System` imports and the rest. The imports
-# of a run are sorted, `System` first, and duplicates dropped.
+# from what came before by one blank line, except a namespace, which has three
+# above it (the first one's are trimmed off with the rest of the text's ends);
+# within a run of declarations, ones laid out on one line pack together, as
+# members do. A run of imports has no blank lines but one between the `System`
+# imports and the rest. The imports of a run are sorted, `System` first, and
+# duplicates dropped.
 
 fun _printFile(ss: List<Statement>): Doc
   ret cat(fold(_topRuns(ss), (parts = List<Doc>(), first = true),
@@ -97,8 +99,7 @@ fun _isNamespace(st: Statement): Bool
 fun _printRun(run: List<Statement>, first: Bool): List<Doc>
   ret match(head(run))
     (i: ImportStatement) => _printImports(run, first)
-    (n: NamespaceStatement) => listOf(anchorTop(n.lineRef, first ? 0 : 1), first ? nothing() : hardLine(),
-        _printStmt(n))
+    (n: NamespaceStatement) => listOf(anchorTop(n.lineRef, 3), hardLine(), _printStmt(n))
     (st: Statement) => listOf(_printDecls(run, first))
     () => List()
 
