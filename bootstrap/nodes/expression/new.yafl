@@ -34,8 +34,8 @@ fun compileNew(nw: NewExpression, resolver: Resolver, expected: TypeSpec|None): 
       (o: TypeSpec) => None
   let ty = compileSpec(nw.type, resolver)
   let arg = compileExpr(nw.parameter, resolver, paramsTuple(ty.soSpec))
-  ret with arg(eoExpr = converted(with nw(type = ty.soSpec, parameter = arg.eoExpr), expected, resolver),
-      eoGlobals = concat(ty.soGlobals, arg.eoGlobals))
+  ret with arg(expression = converted(with nw(type = ty.soSpec, parameter = arg.expression), expected, resolver),
+      globals = concat(ty.soGlobals, arg.globals))
 
 fun checkNew(nw: NewExpression, resolver: Resolver): Set<Diagnostic>
   let sub = union(checkSpec(nw.type, resolver), checkExpr(nw.parameter, resolver, None))
@@ -62,8 +62,8 @@ fun compileNewEnum(ne: NewEnumExpression, resolver: Resolver, expected: TypeSpec
     () => List<Statement>()
   let out = fold(ne.fieldArguments, (args = List<FieldArgument>(), globals = List<Statement>(), hints = noHints()),
       (st, fa) => compileExpr(fa.value, resolver, letTypeOf(letNamed(leafFields, fa.name)))
-          |> (o) => (args = append(st.args, with fa(value = o.eoExpr)), globals = concat(st.globals, o.eoGlobals),
-              hints = mergeHints(st.hints, o.eoHints)))
+          |> (o) => (args = append(st.args, with fa(value = o.expression)), globals = concat(st.globals, o.globals),
+              hints = mergeHints(st.hints, o.hints)))
   ret ExprOut(converted(with ne(fieldArguments = out.args), expected, resolver), out.globals, out.hints)
 
 # A construction builds exactly one variant, so its type is the LEAF — read

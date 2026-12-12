@@ -55,7 +55,7 @@ fun compileLet(binding: LetStatement, resolver: Resolver): StmtOut
 
 fun _initType(init: ExprOut|None, resolver: Resolver): TypeSpec|None
   ret match(init)
-    (compiled: ExprOut) => exprType(compiled.eoExpr, resolver)
+    (compiled: ExprOut) => exprType(compiled.expression, resolver)
     () => None
 
 # A destructure propagates the parent tuple's entry types onto its targets: a
@@ -73,7 +73,7 @@ fun compileDestructure(destructure: DestructureStatement, resolver: Resolver): S
   let declared = destructureHasDeclaredType(destructure)
   # An initialiser that cannot say all it will yet is not stored (compileLet).
   let settled = match(init)
-    (compiled: ExprOut) => !isUnsettled(compiled.eoHints)
+    (compiled: ExprOut) => !isUnsettled(compiled.hints)
     () => false
   let finalType = settled ? inferType(declaredType, _initType(init, resolver), declared, resolver) : declaredType
 
@@ -95,11 +95,11 @@ fun compileDestructure(destructure: DestructureStatement, resolver: Resolver): S
         adopted)
     () => destructure.targets
   let targets = compileStmts(refined, resolver, None, List(), List())
-  ret StmtOut(with destructure(declaredType = finalType, targets = targets.slStmts, defaultValue = exprOf(init),
+  ret StmtOut(with destructure(declaredType = finalType, targets = targets.statements, defaultValue = exprOf(init),
       typeInferred = settled && !declared || destructure.typeInferred),
       globalsOfSpec(ty)
           |> (globals) => concat(globalsOf(init), globals)
-          |> (globals) => concat(globals, targets.slGlobals), mergeHints(hintsOf(init), targets.slHints))
+          |> (globals) => concat(globals, targets.globals), mergeHints(hintsOf(init), targets.hints))
 
 
 # ── check ───────────────────────────────────────────────────────────────────

@@ -25,20 +25,20 @@ import Bootstrap::Driver::Toml
 import Bootstrap::Driver::Zip
 import Bootstrap::StdlibCandidates
 
-class [final] LibSource(libFileName: String, libText: String)
+class [final] LibSource(fileName: String, text: String)
 
-class [final] LibManifest(libName: String, libNamespaces: List<String>, libHeaders: List<String>,
-    libStaticLibs: List<String>)
+class [final] LibManifest(name: String, namespaces: List<String>, headers: List<String>,
+    staticLibraries: List<String>)
 
-# `libNative`: the include directories and archives, given outright, for a
+# `nativePaths`: the include directories and archives, given outright, for a
 # library whose pieces do not sit under one root — the build tree's System
-# library (devSystemLibrary). None: they are found under `libRoot`.
-class [final] Library(libManifest: LibManifest, libRoot: String, libIsZip: Bool, libSources: List<LibSource>,
-    libNative: NativePaths|None = None)
+# library (devSystemLibrary). None: they are found under `root`.
+class [final] Library(manifest: LibManifest, root: String, isZip: Bool, sources: List<LibSource>,
+    nativePaths: NativePaths|None = None)
 
 enum LibResult
-  enum LibsOk(libsFound: List<Library>)
-  enum LibsErr(libsWhy: String)
+  enum LibsOk(libraries: List<Library>)
+  enum LibsErr(reason: String)
 
 
 # ── manifests ───────────────────────────────────────────────────────────────
@@ -48,7 +48,7 @@ enum LibResult
 
 fun _parseManifest(text: String, origin: String): LibManifest|String
   ret match(parseToml(text))
-    (e: TomlErr) => $"{origin}: invalid manifest TOML at line {e.tomlLine}: {e.tomlMessage}"
+    (e: TomlErr) => $"{origin}: invalid manifest TOML at line {e.line}: {e.message}"
     (ok: TomlOk) => _manifestFrom(ok.entries, origin)
 
 fun _manifestFrom(entries: List<TomlEntry>, origin: String): LibManifest|String
@@ -185,12 +185,12 @@ fun _readZipLibrary(path: String): Library|String
   ret match(readWholeFile(path))
     (e: IOError) => $"{path}: cannot be read"
     (bytes: String) => match(readZip(bytes))
-      (e: ZipErr) => $"{path}: {e.zipWhy}"
-      (z: ZipOk) => _zipLibraryFrom(z.zipEntries, path)
+      (e: ZipErr) => $"{path}: {e.reason}"
+      (z: ZipOk) => _zipLibraryFrom(z.entries, path)
 
 fun _zipLibraryFrom(entries: List<ZipEntry>, path: String): Library|String
   ret match(zipFind(entries, "yafl.toml"))
-    (e: ZipEntry) => match(_parseManifest(e.zipBody, $"{path}!yafl.toml"))
+    (e: ZipEntry) => match(_parseManifest(e.body, $"{path}!yafl.toml"))
       (why: String) => why
       (m: LibManifest) => Library(m, path, true, _zipSources(entries))
     () => $"{path}: .yl has no yafl.toml"
@@ -199,10 +199,10 @@ fun _zipSources(entries: List<ZipEntry>): List<LibSource>
   ret _zipSrcLoop(_sortEntries(entries), List())
 
 fun _zipSrcLoop(es: List<ZipEntry>, b: List<LibSource>): List<LibSource>
-  ret fold(es, b, (a, x) => endsWith(x.zipName, ".yafl") ? append(a, LibSource(x.zipName, x.zipBody)) : a)
+  ret fold(es, b, (a, x) => endsWith(x.name, ".yafl") ? append(a, LibSource(x.name, x.body)) : a)
 
 fun _sortEntries(entries: List<ZipEntry>): List<ZipEntry>
-  ret sortBy(entries, (a, b) => a.zipName < b.zipName)
+  ret sortBy(entries, (a, b) => a.name < b.name)
 
 # `path` with the `root/` prefix removed — the unit's name. Every collected
 # path is built as `root + "/" + ...` by `yaflPaths`, so the prefix is exactly
@@ -278,7 +278,7 @@ fun availableLibraries(extra: List<String>): LibResult
   ret match(discoverLibraries(searchPaths(extra)))
     (e: LibsErr) => e
     (ok: LibsOk) => match(_devRoot())
-      (root: String) => _withDevLibraries(root, ok.libsFound)
+      (root: String) => _withDevLibraries(root, ok.libraries)
       () => ok
 
 fun _devRoot(): String|None
@@ -288,7 +288,7 @@ fun _devRoot(): String|None
 
 fun _withDevLibraries(root: String, found: List<Library>): LibResult
   let owned = fold<Library, List<String>>(found, List(),
-      (acc: List<String>, l: Library) => concat(acc, l.libManifest.libNamespaces))
+      (acc: List<String>, l: Library) => concat(acc, l.manifest.namespaces))
   ret match(contains(owned, "System") ? None : _devSystemLibrary(root))
     (why: String) => LibsErr(why)
     (sys: Library) => _withDevLibs(root, concat(found, listOf(sys)), owned)
@@ -299,13 +299,13 @@ fun _withDevLibraries(root: String, found: List<Library>): LibResult
 fun _withDevLibs(root: String, libs: List<Library>, owned: List<String>): LibResult
   ret match(discoverLibraries(listOf($"{root}/compiler/libs")))
     (e: LibsErr) => e
-    (ok: LibsOk) => LibsOk(_devLibsLoop(ok.libsFound, libs, owned))
+    (ok: LibsOk) => LibsOk(_devLibsLoop(ok.libraries, libs, owned))
 
 fun [tail] _devLibsLoop(ds: List<Library>, libs: List<Library>, owned: List<String>): List<Library>
   ret match(head(ds))
     (v: Library) =>
-        any(v.libManifest.libNamespaces, (n: String) => contains(owned, n)) ? _devLibsLoop(dropOne(ds), libs, owned)
-        : _devLibsLoop(dropOne(ds), concat(libs, listOf(v)), concat(owned, v.libManifest.libNamespaces))
+        any(v.manifest.namespaces, (n: String) => contains(owned, n)) ? _devLibsLoop(dropOne(ds), libs, owned)
+        : _devLibsLoop(dropOne(ds), concat(libs, listOf(v)), concat(owned, v.manifest.namespaces))
     () => libs
 
 # `dev_system_library`: every `.yafl` under `compiler/stdlib`, named relative to
@@ -354,7 +354,7 @@ fun _partsLess(a: List<String>, b: List<String>): Bool
 # when there are none.
 fun _sourceNamespaces(srcs: List<LibSource>): List<String>
   let found = sort(Set(fold<LibSource, List<String>>(srcs, List(),
-      (acc: List<String>, src: LibSource) => concat(acc, _textNamespaces(src.libText)))))
+      (acc: List<String>, src: LibSource) => concat(acc, _textNamespaces(src.text)))))
   ret isEmpty(found) ? listOf("System") : found
 
 fun _textNamespaces(text: String): List<String>
@@ -429,13 +429,13 @@ fun [tail] _discoverInto(rest: List<String>, base: String, ns: List<String>, see
         : match(_readEntry($"{base}/{v}"))
           (why: String) => LibsErr(why)
           (lib: Library) => _discoverInto(rest, base, dropOne(ns), concat(seen, listOf($"{base}/{v}")), shadow,
-              _isShadow(lib, shadow) || lib.libManifest.libName == UNNAMED ? here
-                  : concat(here, listOf(lib.libManifest.libName)), _isShadow(lib, shadow) ? acc : append(acc, lib))
+              _isShadow(lib, shadow) || lib.manifest.name == UNNAMED ? here
+                  : concat(here, listOf(lib.manifest.name)), _isShadow(lib, shadow) ? acc : append(acc, lib))
           (:None) => _discoverInto(rest, base, dropOne(ns), seen, shadow, here, acc)
     (:None) => _discoverLoop(rest, seen, concat(shadow, here), acc)
 
 fun _isShadow(lib: Library, shadow: List<String>): Bool
-  ret lib.libManifest.libName != UNNAMED && contains(shadow, lib.libManifest.libName)
+  ret lib.manifest.name != UNNAMED && contains(shadow, lib.manifest.name)
 
 # Dispatch on WHAT THE ENTRY IS, not on its name: `_read_library_at` tests
 # `is_dir()` first and requires `is_file()` for the `.yl` branch. Keying on the
@@ -454,7 +454,7 @@ fun _readEntry(path: String): None|Library|String
 # error, not last-one-wins: the alternative is a program whose meaning depends
 # on which directory was scanned first.
 
-class [final] NsEntry(nsName: String, nsLib: Library)
+class [final] NsEntry(name: String, library: Library)
 
 # A plain List accumulator, NOT a ListBuilder: the collision check has to READ
 # what has been indexed so far, and a builder is write-only. With a builder the
@@ -466,18 +466,18 @@ fun namespaceIndex(libs: List<Library>): List<NsEntry>|String
 
 fun _nsIndexLoop(ls: List<Library>, acc: List<NsEntry>): List<NsEntry>|String
   ret match(head(ls))
-    (v: Library) => match(_nsAddAll(v, v.libManifest.libNamespaces, acc))
+    (v: Library) => match(_nsAddAll(v, v.manifest.namespaces, acc))
       (why: String) => why
       (a2: List<NsEntry>) => _nsIndexLoop(dropOne(ls), a2)
     () => acc
 
-# Compares libRoot, where namespace_index compares object identity: one library
+# Compares root, where namespace_index compares object identity: one library
 # is free to declare a namespace twice, two libraries are not.
 fun _nsAddAll(lib: Library, ns: List<String>, acc: List<NsEntry>): List<NsEntry>|String
   ret match(head(ns))
     (v: String) => match(nsLookup(acc, v))
-      (other: Library) => other.libRoot == lib.libRoot ? _nsAddAll(lib, dropOne(ns), acc)
-          : $"namespace '{v}' is declared by two libraries: '{other.libManifest.libName}' and '{lib.libManifest.libName}'"
+      (other: Library) => other.root == lib.root ? _nsAddAll(lib, dropOne(ns), acc)
+          : $"namespace '{v}' is declared by two libraries: '{other.manifest.name}' and '{lib.manifest.name}'"
       () => _nsAddAll(lib, dropOne(ns), concat(acc, listOf(NsEntry(v, lib))))
     () => acc
 
@@ -485,8 +485,8 @@ fun nsLookup(index: List<NsEntry>, name: String): None|Library
   ret _nsSeek(index, name)
 
 fun _nsSeek(es: List<NsEntry>, name: String): None|Library
-  ret match(firstWhere(es, (x) => x.nsName == name))
-    (x: NsEntry) => x.nsLib
+  ret match(firstWhere(es, (x) => x.name == name))
+    (x: NsEntry) => x.library
     () => None
 
 
@@ -526,12 +526,12 @@ fun _dedupe(xs: List<String>): List<String>
 # to a fixpoint. Loading is per-LIBRARY, and `trim` drops whatever the program
 # does not reach, so over-loading costs compile time and not correctness.
 
-class [final] LoadStep(stepSources: List<LibSource>, stepLibs: List<Library>)
+class [final] LoadStep(sources: List<LibSource>, libraries: List<Library>)
 
 # `already` holds libRoots, NOT manifest names. compile_project keys on
 # `id(lib)`, and a manifest name is neither unique nor even always present —
 # every manifest without a `name` key defaults to the same "unnamed", so two of
-# them collided and the second library was never loaded. libRoot is the
+# them collided and the second library was never loaded. root is the
 # discovered path, which is unique per library by construction.
 fun loadReferenced(index: List<NsEntry>, wanted: List<String>, already: List<String>): LoadStep
   ret _loadLoop(wanted, index, already, List(), List())
@@ -540,8 +540,8 @@ fun [tail] _loadLoop(ns: List<String>, index: List<NsEntry>, already: List<Strin
     libs: List<Library>): LoadStep
   ret match(head(ns))
     (v: String) => match(nsLookup(index, v))
-      (lib: Library) => contains(already, lib.libRoot) ? _loadLoop(dropOne(ns), index, already, srcs, libs)
-          : _loadLoop(dropOne(ns), index, prepend(lib.libRoot, already), concat(srcs, lib.libSources),
+      (lib: Library) => contains(already, lib.root) ? _loadLoop(dropOne(ns), index, already, srcs, libs)
+          : _loadLoop(dropOne(ns), index, prepend(lib.root, already), concat(srcs, lib.sources),
               append(libs, lib))
       () => _loadLoop(dropOne(ns), index, already, srcs, libs)
     () => LoadStep(srcs, libs)
@@ -558,30 +558,30 @@ fun [tail] _loadLoop(ns: List<String>, index: List<NsEntry>, already: List<Strin
 # exits, so nothing is shared with, or cached for, any other compile.
 
 enum NativeDir
-  enum NativeOk(ndPath: String)
-  enum NativeErr(ndWhy: String)
+  enum NativeOk(path: String)
+  enum NativeErr(reason: String)
 
 fun _materialisedNativeDir(lib: Library): NativeDir
-  ret !lib.libIsZip ? NativeOk(lib.libRoot)
-      : isEmpty(lib.libManifest.libHeaders) && isEmpty(lib.libManifest.libStaticLibs) ? NativeOk(
+  ret !lib.isZip ? NativeOk(lib.root)
+      : isEmpty(lib.manifest.headers) && isEmpty(lib.manifest.staticLibraries) ? NativeOk(
           # Nothing native to extract: no read, no hash, no directory.
-          lib.libRoot)
-      : match(readWholeFile(lib.libRoot))
-        (e: IOError) => NativeErr($"{lib.libRoot}: cannot be read")
+          lib.root)
+      : match(readWholeFile(lib.root))
+        (e: IOError) => NativeErr($"{lib.root}: cannot be read")
         (bytes: String) => _extractNative(lib, bytes)
 
 fun _extractNative(lib: Library, bytes: String): NativeDir
   ret match(tempDir())
     (base: String) => _extractUnder(lib, bytes, base)
-    () => NativeErr($"{lib.libRoot}: the process temp folder cannot be created")
+    () => NativeErr($"{lib.root}: the process temp folder cannot be created")
 
 fun _extractUnder(lib: Library, bytes: String, base: String): NativeDir
-  let dir = $"{base}/libs/{lib.libManifest.libName}"
+  let dir = $"{base}/libs/{lib.manifest.name}"
   ret match(makeDirs(dir))
     (e: IOError) => NativeErr($"{dir}: cannot be created")
     () => match(readZip(bytes))
-      (e2: ZipErr) => NativeErr($"{lib.libRoot}: {e2.zipWhy}")
-      (z: ZipOk) => _extractEach(concat(lib.libManifest.libHeaders, lib.libManifest.libStaticLibs), z.zipEntries, lib,
+      (e2: ZipErr) => NativeErr($"{lib.root}: {e2.reason}")
+      (z: ZipOk) => _extractEach(concat(lib.manifest.headers, lib.manifest.staticLibraries), z.entries, lib,
           dir)
 
 # `if not dest.exists()` — within one process an entry already extracted is not
@@ -591,10 +591,10 @@ fun [tail] _extractEach(rels: List<String>, entries: List<ZipEntry>, lib: Librar
     (v: String) => $"{dir}/{v}"
         |> (dest) => exists(dest) ? _extractEach(dropOne(rels), entries, lib, dir)
             : match(zipFind(entries, v))
-              (e: ZipEntry) => match(writeWholeFile(dest, e.zipBody))
+              (e: ZipEntry) => match(writeWholeFile(dest, e.body))
                 (why: String) => NativeErr(why)
                 () => _extractEach(dropOne(rels), entries, lib, dir)
-              () => NativeErr($"{lib.libRoot}: declares \"{v}\" but the archive has no such entry")
+              () => NativeErr($"{lib.root}: declares \"{v}\" but the archive has no such entry")
     () => NativeOk(dir)
 
 fun writeWholeFile(path: String, body: String): None|String
@@ -637,37 +637,37 @@ class [final] LinkSpec(headers: List<String>, includeDirectories: List<String>, 
 fun linkSpecFor(libs: List<Library>): LinkSpec|String
   ret match(_gatherNative(libs, List(), List()))
     (why: String) => why
-    (n: NativePaths) => LinkSpec(_dedupeStable(_gatherHeaders(libs, List())), _dedupeStable(n.npIncludes),
-        _dedupeStable(n.npStatics))
+    (n: NativePaths) => LinkSpec(_dedupeStable(_gatherHeaders(libs, List())), _dedupeStable(n.includeDirectories),
+        _dedupeStable(n.staticLibraries))
 
-class [final] NativePaths(npIncludes: List<String>, npStatics: List<String>)
+class [final] NativePaths(includeDirectories: List<String>, staticLibraries: List<String>)
 
 fun _gatherHeaders(ls: List<Library>, b: List<String>): List<String>
-  ret fold(ls, b, (a, x) => concat(a, map(x.libManifest.libHeaders, baseName)))
+  ret fold(ls, b, (a, x) => concat(a, map(x.manifest.headers, baseName)))
 
 # Include dirs and archive paths both hang off the materialised directory, so
 # they are gathered together — one extraction per library, not two.
 fun [tail] _gatherNative(ls: List<Library>, incs: List<String>, statics: List<String>): NativePaths|String
   ret match(head(ls))
-    (v: Library) => isEmpty(v.libManifest.libHeaders) && isEmpty(v.libManifest.libStaticLibs)
+    (v: Library) => isEmpty(v.manifest.headers) && isEmpty(v.manifest.staticLibraries)
         ? _gatherNative(dropOne(ls), incs, statics)
-        : match(v.libNative)
-          (np: NativePaths) => _gatherNative(dropOne(ls), concat(incs, np.npIncludes), concat(statics, np.npStatics))
+        : match(v.nativePaths)
+          (np: NativePaths) => _gatherNative(dropOne(ls), concat(incs, np.includeDirectories), concat(statics, np.staticLibraries))
           () => _gatherNativeUnder(dropOne(ls), v, incs, statics)
     () => NativePaths(incs, statics)
 
 fun _gatherNativeUnder(rest: List<Library>, lib: Library, incs: List<String>, statics: List<String>): NativePaths|String
   ret match(_materialisedNativeDir(lib))
-    (e: NativeErr) => e.ndWhy
-    (ok: NativeOk) => _gatherNative(rest, concat(incs, _includeDirsUnder(ok.ndPath, lib)),
-        concat(statics, map(lib.libManifest.libStaticLibs, (s) => $"{ok.ndPath}/{s}")))
+    (e: NativeErr) => e.reason
+    (ok: NativeOk) => _gatherNative(rest, concat(incs, _includeDirsUnder(ok.path, lib)),
+        concat(statics, map(lib.manifest.staticLibraries, (s) => $"{ok.path}/{s}")))
 
 # `sorted({(base / h).parent for h in headers})` — a header may sit in a
 # sub-directory, and it is that directory the C compiler needs on -I, not the
 # header. A SET then sorted: two headers in one directory contribute it once.
 fun _includeDirsUnder(base: String, lib: Library): List<String>
-  ret isEmpty(lib.libManifest.libHeaders) ? List()
-      : sort(Set(map(lib.libManifest.libHeaders, (h) => _dirOf($"{base}/{h}"))))
+  ret isEmpty(lib.manifest.headers) ? List()
+      : sort(Set(map(lib.manifest.headers, (h) => _dirOf($"{base}/{h}"))))
 
 # Order-preserving, unlike `dedupe`: see the banner above.
 fun _dedupeStable(xs: List<String>): List<String>

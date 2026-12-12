@@ -35,7 +35,7 @@ class [final] TomlEntry(key: String, values: List<String>, isArray: Bool)
 
 enum TomlResult
   enum TomlOk(entries: List<TomlEntry>)
-  enum TomlErr(tomlMessage: String, tomlLine: Int)
+  enum TomlErr(message: String, line: Int)
 
 fun parseToml(text: String): TomlResult
   ret _tomlLines(splitLines(text), 1, Set(), List())
@@ -52,17 +52,17 @@ enum LineOut
   # GROUP of leaves (the LiteralExpression/LoweredExpression shape), not a leaf, so matching it
   # covers nothing and constructing it does not resolve.
   enum LineSkip() # blank, or nothing but a comment
-  enum LineEntry(loEntry: TomlEntry, loRest: List<String>, loCount: Int)
-  enum LineErr(loWhy: String)
+  enum LineEntry(entry: TomlEntry, rest: List<String>, lineCount: Int)
+  enum LineErr(reason: String)
 
 # `seen` answers membership only: a Set, so a many-key manifest stays linear.
-# A cursor over the lines: one logical line may consume several (`loRest`).
+# A cursor over the lines: one logical line may consume several (`rest`).
 fun [tail] _tomlLines(ls: List<String>, n: Int, seen: Set<String>, acc: List<TomlEntry>): TomlResult
   ret match(head(ls))
     (line: String) => match(_tomlLine(line, dropOne(ls), seen))
       (s: LineSkip) => _tomlLines(dropOne(ls), n + 1, seen, acc)
-      (e: LineErr) => TomlErr(e.loWhy, n)
-      (en: LineEntry) => _tomlLines(en.loRest, n + en.loCount, add(seen, en.loEntry.key), append(acc, en.loEntry))
+      (e: LineErr) => TomlErr(e.reason, n)
+      (en: LineEntry) => _tomlLines(en.rest, n + en.lineCount, add(seen, en.entry.key), append(acc, en.entry))
     () => TomlOk(acc)
 
 fun _tomlLine(line: String, rest: List<String>, seen: Set<String>): LineOut
@@ -81,9 +81,9 @@ fun _tomlLine(line: String, rest: List<String>, seen: Set<String>): LineOut
   # An array may span lines, so the VALUE is a logical line: physical lines
   # joined until the brackets balance.
   let joined = _joinArray(trimStart(slice(bare, eq + 1, length(bare))), rest, 1)
-  ret match(_tomlValue(joined.llText))
-    (e: TomlBad) => LineErr(e.badWhy)
-    (g: TomlGood) => LineEntry(TomlEntry(key, g.goodValues, g.goodIsArray), joined.llRest, joined.llCount)
+  ret match(_tomlValue(joined.text))
+    (e: TomlBad) => LineErr(e.reason)
+    (g: TomlGood) => LineEntry(TomlEntry(key, g.values, g.isArray), joined.rest, joined.lineCount)
 
 # tomllib accepts a quoted key (`"name" = "x"`); keeping the quotes made the
 # key literally `"name"`, so the lookup missed and the field silently took its
@@ -92,7 +92,7 @@ fun _tomlKey(raw: String): String
   ret length(raw) >= 2 && byteAt(raw, 0) == '"' && byteAt(raw, length(raw) - 1) == '"' ? slice(raw, 1, length(raw) - 1)
       : raw
 
-class [final] LogicalLine(llText: String, llRest: List<String>, llCount: Int)
+class [final] LogicalLine(text: String, rest: List<String>, lineCount: Int)
 
 # `namespaces = [\n  "A",\n]` is the commonest way to write a long array, and
 # rejecting it as "unterminated array" would have been a divergence from
@@ -139,8 +139,8 @@ fun [tail] _commentAt(s: String, at: Int, inStr: Bool): Int
     () => _commentAt(s, at + 1, inStr)
 
 enum TomlValue
-  enum TomlGood(goodValues: List<String>, goodIsArray: Bool)
-  enum TomlBad(badWhy: String)
+  enum TomlGood(values: List<String>, isArray: Bool)
+  enum TomlBad(reason: String)
 
 fun _tomlValue(rhs: String): TomlValue
   if length(rhs) == 0
@@ -149,9 +149,9 @@ fun _tomlValue(rhs: String): TomlValue
 
 fun _tomlScalar(rhs: String): TomlValue
   ret match(_quotedAt(rhs, 0))
-    (q: QuoteOk) => trimStart(slice(rhs, q.qEnd, length(rhs))) == "" ? TomlGood(prepend(q.qText, List()), false)
+    (q: QuoteOk) => trimStart(slice(rhs, q.end, length(rhs))) == "" ? TomlGood(prepend(q.text, List()), false)
         : TomlBad("trailing text after value")
-    (b: QuoteBad) => TomlBad(b.qWhy)
+    (b: QuoteBad) => TomlBad(b.reason)
 
 fun _tomlArray(rhs: String): TomlValue
   ret _arrayItems(rhs, 1, false, List())
@@ -172,8 +172,8 @@ fun [tail] _arrayItems(s: String, at: Int, needSep: Bool, b: List<String>): Toml
   if needSep
     ret TomlBad("expected `,` between array values")
   ret match(_quotedAt(s, i))
-    (q: QuoteOk) => _arrayItems(s, q.qEnd, true, append(b, q.qText))
-    (e: QuoteBad) => TomlBad(e.qWhy)
+    (q: QuoteOk) => _arrayItems(s, q.end, true, append(b, q.text))
+    (e: QuoteBad) => TomlBad(e.reason)
 
 fun [tail] _skipBlanks(s: String, at: Int): Int
   ret at < length(s) && (byteAt(s, at) == ' ' || byteAt(s, at) == '\t') ? _skipBlanks(s, at + 1) : at
@@ -186,8 +186,8 @@ fun [tail] _skipBlanks(s: String, at: Int): Int
 # mangling.
 
 enum QuoteRes
-  enum QuoteOk(qText: String, qEnd: Int)
-  enum QuoteBad(qWhy: String)
+  enum QuoteOk(text: String, end: Int)
+  enum QuoteBad(reason: String)
 
 fun _quotedAt(s: String, at: Int): QuoteRes
   let i = _skipBlanks(s, at)

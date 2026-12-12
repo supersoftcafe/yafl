@@ -68,7 +68,7 @@ fun _programName() => baseName(argv0())
 # ── the command line (main.py's ArgumentParser) ──────────────────────────────
 # What it asked for. Repeated -O/-a/-c/-o: the last one wins; -L and -W append.
 
-class [final] CompilerOptions(showHelp: Bool, optimisationLevel: Int, assemblyOutput: String|None, cOutput: String|None,
+class [final] CompilerOptions(showHelp: Bool, optimisationLevel: Int, assemblyOutput: String|None, cOutputPath: String|None,
     executableOutput: String|None, libraryPaths: List<String>, profile: Bool, warnings: List<String>, test: Bool,
     inlineThreshold: Int, noLiteralDiscovery: Bool, literalStepBudget: Int, files: List<String>, format: Bool,
     formatCheck: Bool, lsp: Bool)
@@ -92,7 +92,7 @@ fun _commandLine(program: String): Args<CompilerOptions>
                   (options: CompilerOptions, path: String) => with options(assemblyOutput = path)))
           |> (declared) => append(declared,
               Value(listOf("-c"), "OUTFILE", "C output",
-                  (options: CompilerOptions, path: String) => with options(cOutput = path)))
+                  (options: CompilerOptions, path: String) => with options(cOutputPath = path)))
           |> (declared) => append(declared,
               Value(listOf("-o"), "OUTFILE", "Output file name",
                   (options: CompilerOptions, path: String) => with options(executableOutput = path)))
@@ -203,10 +203,10 @@ fun [impure] _cliResult(options: CompilerOptions, build: ProjectBuild): Int|IOEr
 # With none of them asked for nothing is written, and the user is told how to
 # get a program: without a word, that cannot be told from nothing happening.
 fun _cliOutputs(options: CompilerOptions, parts: List<String>, spec: LinkSpec): Int|IOError
-  if options.cOutput is None && options.assemblyOutput is None && options.executableOutput is None
+  if options.cOutputPath is None && options.assemblyOutput is None && options.executableOutput is None
     ret exitWithErr(_noOutputHint, 0)
 
-  let cWritten = match(options.cOutput)
+  let cWritten = match(options.cOutputPath)
     (path: String) => writeParts(path, parts)
     () => None
 
