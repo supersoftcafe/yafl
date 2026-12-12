@@ -25,8 +25,8 @@ compiler and two to the client.
 ## Tests
 
 `yafl/tests` takes no parameters and answers `{edit, tests}`. `tests` is every
-`[test]` function in the program, in id order, which is the order the test
-binary runs them:
+`[test]` function in the program, in id order (the binary runs them in file
+order):
 
 ```
 {"id": "Demo::addition", "description": "adds",
@@ -54,9 +54,10 @@ replaces the file; a save reports itself this way, and must not make the binary
 stale. The number starts again at 0 with each server, so a client drops what it
 built when the server restarts.
 
-The client saves what is unsaved before it builds: the compiler reads the disk
-and the server reads the documents, and a binary built from the disk alone
-would run text the editor has moved on from.
+The client always saves what is unsaved before it builds: the compiler reads
+the disk and the server reads the documents. A binary built from a disk that
+lags a document would be taken for current once the document is saved, since
+a save is no edit. A document that cannot be saved stops the run.
 
 ## Positions
 

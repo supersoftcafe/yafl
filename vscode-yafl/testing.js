@@ -17,8 +17,14 @@ const { spawn } = require("child_process");
 
 // The test binary of a workspace: built when the program has changed since the
 // last build, and kept otherwise. `save()` saves what the editor holds unsaved,
-// since the compiler reads the disk; `ask()` is the server's `yafl/tests`
-// answer; `build()` compiles the binary and answers `{ok, path, output}`.
+// since the compiler reads the disk, and answers why it could not, if it could
+// not; `ask()` is the server's `yafl/tests` answer; `build()` compiles the
+// binary and answers `{ok, path, output}`.
+//
+// The unsaved text is always saved first, never optionally: the server counts
+// a save as no edit (the document's text already replaced the file), so a
+// binary built from a disk that lagged the document would be taken for current
+// after the save.
 class TestBinary {
     constructor({ save, ask, build }) {
         this.save = save;
@@ -34,8 +40,9 @@ class TestBinary {
         this.built = null;
     }
 
-    // The tests, and the binary that runs them: `{path, tests}`; or
-    // `{failure, tests}` with the compiler's output when it does not build.
+    // The tests, and the binary that runs them: `{path, tests}`; or `{failure}`
+    // with why the text could not be saved, or `{failure, tests}` with the
+    // compiler's output when it does not build.
     ensure() {
         const turn = this.queue.then(() => this.current());
         this.queue = turn.catch(() => undefined);
@@ -43,7 +50,10 @@ class TestBinary {
     }
 
     async current() {
-        await this.save();
+        const unsaved = await this.save();
+        if (unsaved !== undefined) {
+            return { failure: unsaved };
+        }
         const answer = await this.ask();
         if (this.built && this.built.edit === answer.edit) {
             return { path: this.built.path, tests: answer.tests };
@@ -64,23 +74,32 @@ class TestBinary {
 
 // ── the tree ─────────────────────────────────────────────────────────────────
 
+// The id of a namespace's group. A test's id is a name the compiler wrote and
+// starts with a letter; `@` starts no name, so a group never takes the id of a
+// test, as `A::b` the function and `A::b::c` in a namespace `A::b` would
+// otherwise.
+function groupId(path) {
+    return `@${path}`;
+}
+
 // The tests as a tree of namespaces, from ids such as `Demo::Json::roundTrips`:
-// `{id, label, test, children}` where `id` is the path so far, `test` the
-// server's entry when a test ends there, and `children` in id order.
+// `{id, label, test, children}`, where `test` is the server's entry for a test
+// and null for a namespace, and a test has no children. Within a namespace the
+// nodes are in the order the tests come.
 function treeOf(tests) {
     const root = { children: new Map() };
     for (const test of tests) {
         const labels = test.id.split("::");
+        const namespaces = labels.slice(0, -1);
         let node = root;
-        labels.forEach((label, depth) => {
-            if (!node.children.has(label)) {
-                node.children.set(label, {
-                    id: labels.slice(0, depth + 1).join("::"), label, test: null, children: new Map(),
-                });
+        namespaces.forEach((label, depth) => {
+            const id = groupId(namespaces.slice(0, depth + 1).join("::"));
+            if (!node.children.has(id)) {
+                node.children.set(id, { id, label, test: null, children: new Map() });
             }
-            node = node.children.get(label);
+            node = node.children.get(id);
         });
-        node.test = test;
+        node.children.set(test.id, { id: test.id, label: labels[labels.length - 1], test, children: new Map() });
     }
     return finished(root).children;
 }

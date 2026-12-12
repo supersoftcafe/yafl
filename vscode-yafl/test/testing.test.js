@@ -13,7 +13,7 @@ const { TestBinary, treeOf, LineSplitter, eventOf, runTests, buildTests } = requ
 function fixture(state, { builds = [] } = {}) {
     const log = [];
     const binary = new TestBinary({
-        save: async () => { log.push("save"); },
+        save: async () => { log.push("save"); return state.unsaved; },
         ask: async () => { log.push(`ask ${state.edit}`); return { edit: state.edit, tests: [{ id: "A::t" }] }; },
         build: async () => {
             log.push(`build ${state.edit}`);
@@ -88,14 +88,34 @@ test("a restarted server's numbers are not the old ones", async () => {
     assert.equal(log.filter((line) => line.startsWith("build")).length, 2);
 });
 
+test("text that cannot be saved is not built, and the server is not asked", async () => {
+    const state = { edit: 1, unsaved: "main.yafl could not be saved" };
+    const { binary, log } = fixture(state);
+    const refused = await binary.ensure();
+    assert.equal(refused.failure, "main.yafl could not be saved");
+    assert.deepEqual(log, ["save"]);
+    state.unsaved = undefined;
+    assert.equal((await binary.ensure()).path, "/bin/tests");
+});
+
 test("tests form a tree of namespaces", () => {
     const tree = treeOf([{ id: "A::B::one" }, { id: "A::B::two" }, { id: "A::three" }, { id: "Top" }]);
-    assert.deepEqual(tree.map((node) => node.id), ["A", "Top"]);
+    assert.deepEqual(tree.map((node) => node.id), ["@A", "Top"]);
     const [first, top] = tree;
-    assert.deepEqual(first.children.map((node) => node.id), ["A::B", "A::three"]);
-    assert.deepEqual(first.children[0].children.map((node) => [node.id, node.label]), [["A::B::one", "one"], ["A::B::two", "two"]]);
+    assert.deepEqual(first.children.map((node) => node.id), ["@A::B", "A::three"]);
+    assert.deepEqual(first.children[0].children.map((node) => [node.id, node.label]),
+        [["A::B::one", "one"], ["A::B::two", "two"]]);
     assert.equal(first.test, null);
     assert.equal(top.test.id, "Top");
+    assert.deepEqual(top.children, []);
+});
+
+test("a test and a namespace of the same name are both there", () => {
+    const [group] = treeOf([{ id: "A::b" }, { id: "A::b::c" }]);
+    assert.deepEqual(group.children.map((node) => [node.id, node.label, node.children.length]),
+        [["A::b", "b", 0], ["@A::b", "b", 1]]);
+    assert.equal(group.children[0].test.id, "A::b");
+    assert.equal(group.children[1].test, null);
 });
 
 test("lines are whole whatever the chunks", () => {

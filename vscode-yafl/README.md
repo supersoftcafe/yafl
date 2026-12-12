@@ -10,8 +10,8 @@ Language support for [YAFL](../README.md) source files (`.yafl`):
 
 - **Tests in the Test Explorer** (`testing.js`) — each `[test]` function is
   listed (the server's `yafl/tests`) and runs from the Testing view or the
-  gutter beside it. A run saves the unsaved `.yafl` documents
-  (`yafl.test.saveBeforeRun`), builds the test binary with
+  gutter beside it. A run saves the unsaved `.yafl` documents (a document that
+  cannot be saved stops the run), builds the test binary with
   `yaflc --test -o <storage> <folder>` only when the program has changed since
   the last build (the server numbers every edit), and streams the binary's
   `--format json` events into the results. A build that fails shows the

@@ -4,7 +4,7 @@
 
 - Tests in the Test Explorer: `[test]` functions are listed and run from the
   editor, the test binary rebuilt only when the program has changed.
-  Settings `yafl.test.saveBeforeRun` and `yafl.test.buildArguments`.
+  Setting `yafl.test.buildArguments`.
 
 ## 0.2.0
 
