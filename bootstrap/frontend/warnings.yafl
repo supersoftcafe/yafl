@@ -17,35 +17,35 @@ let knownWarnings: Set<String> = setOf("unused-parameter", "unused-variable", "d
 # defaults off; everything else defaults on.
 let defaultEnabledWarnings: Set<String> = filter(knownWarnings, (name) => name != "unused-parameter")
 
-enum WarnResolve
-  enum WrOk(wrEnabled: Set<String>)
-  enum WrErr(wrMessage: String)
+enum WarningResolution
+  enum ResolvedWarnings(enabledWarnings: Set<String>)
+  enum InvalidWarning(message: String)
 
 # `flags` are the raw -W tokens with the leading "-W" stripped (e.g. "all",
 # "unused-parameter", "no-fragile-base"), in argv order, applied left to right
-# starting from the default set. An unknown name resolves to `WrErr`, and the
+# starting from the default set. An unknown name resolves to `InvalidWarning`, and the
 # first error stops the walk.
-fun resolveEnabledWarnings(flags: List<String>): WarnResolve
-  fun enabled(current: Set<String>, name: String): WarnResolve
-    ret contains(knownWarnings, name) ? WrOk(add(current, name)) : WrErr($"unknown warning '-W{name}'")
+fun resolveEnabledWarnings(flags: List<String>): WarningResolution
+  fun enabled(current: Set<String>, name: String): WarningResolution
+    ret contains(knownWarnings, name) ? ResolvedWarnings(add(current, name)) : InvalidWarning($"unknown warning '-W{name}'")
 
-  fun disabled(current: Set<String>, name: String): WarnResolve
-    ret contains(knownWarnings, name) ? WrOk(remove(current, name)) : WrErr($"unknown warning '-Wno-{name}'")
+  fun disabled(current: Set<String>, name: String): WarningResolution
+    ret contains(knownWarnings, name) ? ResolvedWarnings(remove(current, name)) : InvalidWarning($"unknown warning '-Wno-{name}'")
 
-  fun applied(acc: WarnResolve, flag: String): WarnResolve
+  fun applied(acc: WarningResolution, flag: String): WarningResolution
     ret match(acc)
-      (ok: WrOk) => flag == "all" ? WrOk(knownWarnings)
-          : startsWith(flag, "no-") ? disabled(ok.wrEnabled, slice(flag, 3, length(flag)))
-          : enabled(ok.wrEnabled, flag)
-      (error: WrErr) => error
+      (ok: ResolvedWarnings) => flag == "all" ? ResolvedWarnings(knownWarnings)
+          : startsWith(flag, "no-") ? disabled(ok.enabledWarnings, slice(flag, 3, length(flag)))
+          : enabled(ok.enabledWarnings, flag)
+      (error: InvalidWarning) => error
 
-  ret foldWhile<String, WarnResolve>(flags, WrOk(defaultEnabledWarnings), applied, (result) => result is WrOk)
+  ret foldWhile<String, WarningResolution>(flags, ResolvedWarnings(defaultEnabledWarnings), applied, (result) => result is ResolvedWarnings)
 
 # The mode word is argv's head (see main's modeOf); this CLI's entire flag
 # surface is everything after it, so every remaining token must be a `-Wname`
 # token, as main.py's argparse `-W` short-option attached value (`-Wall` gives
 # W="all").
-fun resolveEnabledWarningsFromArgv(argvTail: List<String>): WarnResolve
+fun resolveEnabledWarningsFromArgv(argvTail: List<String>): WarningResolution
   ret match(firstWhere(argvTail, (token) => !startsWith(token, "-W")))
-    (bad: String) => WrErr($"unrecognised argument '{bad}'")
+    (bad: String) => InvalidWarning($"unrecognised argument '{bad}'")
     () => resolveEnabledWarnings(map(argvTail, (token) => slice(token, 2, length(token))))

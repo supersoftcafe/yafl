@@ -165,7 +165,7 @@ fun _libsFrontier(frontier: List<Statement>, idx: List<NsEntry>, already: List<S
   let step = loadReferenced(idx, candidateNamespaces(declaredImports(frontier), qualifiedRefs(frontier)), already)
   ret isEmpty(step.stepLibs) ? found
       : match(parseLibraries(step.stepLibs, List()))
-        (pe: LoadErrors) => printedDiagnostics(pe.peErrs)
+        (pe: LoadErrors) => printedDiagnostics(pe.diagnostics)
         (next: List<List<Statement>>) => _libsFrontier(flatMap(next, (l) => l), idx,
             concat(already, map(step.stepLibs, (l) => l.libRoot)), concat(found, step.stepLibs))
 
@@ -730,19 +730,19 @@ fun _projectTestMode(text: String, optLevel: Int, profile: Bool,
 fun _projectCompile(user: List<Statement>, optLevel: Int, profile: Bool,
     enabledWarnings: Set<String>): (outs: List<String>, code: Int, warns: String)
   ret projectBuild(user, List(), optLevel, profile, enabledWarnings, optimiserDefaults)
-      |> (b) => (b.pbOuts, b.pbCode, b.pbWarns)
+      |> (b) => (b.outputs, b.exitCode, b.printedWarnings)
 
 # compile_project's whole result: the C (or the printed diagnostics), the exit
 # code, the warnings, and the LinkSpec the caller links against — None when the
 # compile failed before the libraries were settled.
-class [final] ProjectBuild(pbOuts: List<String>, pbCode: Int, pbWarns: String, pbSpec: LinkSpec|None)
+class [final] ProjectBuild(outputs: List<String>, exitCode: Int, printedWarnings: String, linkSpec: LinkSpec|None)
 
 # `extra` is compile_project's `lib_paths`: searched BEFORE YAFL_PATH.
 fun projectBuild(user: List<Statement>, extra: List<String>, optLevel: Int, profile: Bool, enabledWarnings: Set<String>,
     inl: OptimiserOptions): ProjectBuild
   ret match(timed("compile", "libraries", () => _loadProject(user, extra)))
     (why: String) => ProjectBuild(listOf($"error:{why}\n"), 1, "", None)
-    (pe: LoadErrors) => ProjectBuild(listOf(printedDiagnostics(pe.peErrs)), 1, "", None)
+    (pe: LoadErrors) => ProjectBuild(listOf(printedDiagnostics(pe.diagnostics)), 1, "", None)
     (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
       (why2: String) => ProjectBuild(listOf($"error:{why2}\n"), 1, "", None)
       (spec: LinkSpec) =>
@@ -757,7 +757,7 @@ fun projectBuild(user: List<Statement>, extra: List<String>, optLevel: Int, prof
 # the ABI baseline and must lead, and must not appear twice if a manifest also
 # declares it (the shipped System library does).
 fun _projectHeaders(spec: LinkSpec): List<String>
-  ret concat(_baseHeaders(), filter(spec.specHeaders, (h) => h != "yafl.h"))
+  ret concat(_baseHeaders(), filter(spec.headers, (h) => h != "yafl.h"))
 
 # compile_project RETURNS the LinkSpec alongside the C — the caller needs the
 # `-I` directories and the archives to link, and for a `.yl` those only exist
@@ -772,11 +772,11 @@ fun _linkSpecMode(text: String): (out: String, code: Int)
 fun _linkSpecFor2(user: List<Statement>): (out: String, code: Int)
   ret match(_loadProject(user, List()))
     (why: String) => ($"error:{why}\n", 1)
-    (pe: LoadErrors) => (printedDiagnostics(pe.peErrs), 1)
+    (pe: LoadErrors) => (printedDiagnostics(pe.diagnostics), 1)
     (pr: ProjectLoad) => match(linkSpecFor(pr.plLibs))
       (why2: String) => ($"error:{why2}\n", 1)
       (spec: LinkSpec) =>
-          ($"headers={join(_projectHeaders(spec), ",")}\nincludes={join(spec.specIncludeDirs, ",")}\nstatics={join(spec.specStaticLibs, ",")}\n",
+          ($"headers={join(_projectHeaders(spec), ",")}\nincludes={join(spec.includeDirectories, ",")}\nstatics={join(spec.staticLibraries, ",")}\n",
               0)
 
 # plLayers: each loaded library's statements, one list per library — in load
@@ -958,7 +958,7 @@ fun _parseLibrary(acc: List<List<Statement>>|LoadErrors, l: Library): LoadErrors
 
 # Diagnostics from loading a program and its libraries: parse errors, and
 # declarations in a namespace their library does not own (#136, rule 1).
-class [final] LoadErrors(peErrs: Set<Diagnostic>)
+class [final] LoadErrors(diagnostics: Set<Diagnostic>)
 
 fun parseUnits(srcs: List<LibSource>): List<Statement>|LoadErrors
   ret _unitsLoop(sortBy(srcs, (a, b) => a.libFileName < b.libFileName), List(), Set())
@@ -1247,8 +1247,8 @@ fun _runStage(text: String, argv: List<String>): Int|IOError
   # only, for now (see warnings.yafl). Validated up front, for every mode,
   # the same way argparse validates main.py's flags before dispatch.
   ret match(resolveEnabledWarningsFromArgv(dropOne(argv)))
-    (err: WrErr) => exitWithErr($"{err.wrMessage}\n", 2)
-    (ok: WrOk) => _runMode(mode, text, ok.wrEnabled)
+    (err: InvalidWarning) => exitWithErr($"{err.message}\n", 2)
+    (ok: ResolvedWarnings) => _runMode(mode, text, ok.enabledWarnings)
 
 fun _runMode(mode: String, text: String, enabledWarnings: Set<String>): Int|IOError
   # compile_project: libraries are DISCOVERED from the search path. The --test

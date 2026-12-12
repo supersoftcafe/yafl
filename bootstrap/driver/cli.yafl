@@ -53,9 +53,9 @@ fun cliMain(argv: List<String>): Int|IOError
     (options: CompilerOptions) => options.showHelp ? exitWithOut(help(line, terminalWidth(), wantColour(false)), 0)
         : options.lsp ? lspMain()
         : match(resolveEnabledWarnings(options.warnings))
-          (invalid: WrErr) => _usageError(line, Invalid(invalid.wrMessage))
-          (valid: WrOk) =>
-              options.format || options.formatCheck ? cliFormat(options) : _cliCompile(options, valid.wrEnabled)
+          (invalid: InvalidWarning) => _usageError(line, Invalid(invalid.message))
+          (valid: ResolvedWarnings) =>
+              options.format || options.formatCheck ? cliFormat(options) : _cliCompile(options, valid.enabledWarnings)
 
 
 fun [impure] _usageError(line: Args<CompilerOptions>, error: ArgError): Int|IOError
@@ -172,7 +172,7 @@ fun _cliCompile(options: CompilerOptions, enabled: Set<String>): Int|IOError
   ret match(_gatherInputs(options.files))
     (why: String) => exitWithErr($"error: {why}\n", 1)
     (sources: List<LibSource>) => match(parseUnits(sources))
-      (failed: LoadErrors) => exitWithOut(printedDiagnostics(failed.peErrs), 1)
+      (failed: LoadErrors) => exitWithOut(printedDiagnostics(failed.diagnostics), 1)
       (parsed: List<Statement>) => _cliBuild(options, enabled, parsed)
 
 
@@ -189,13 +189,13 @@ fun _cliBuild(options: CompilerOptions, enabled: Set<String>, parsed: List<State
 # compile exits 1 with its diagnostics on stdout, as compile_project printed them.
 # Warnings that cannot be written end the run there, with their error.
 fun [impure] _cliEmit(options: CompilerOptions, build: ProjectBuild): Int|IOError
-  ret written(stderr(), build.pbWarns) ?> (code: Int) => _cliResult(options, build)
+  ret written(stderr(), build.printedWarnings) ?> (code: Int) => _cliResult(options, build)
 
 
 fun [impure] _cliResult(options: CompilerOptions, build: ProjectBuild): Int|IOError
-  ret build.pbCode != 0 ? exitWithOut(join(build.pbOuts, ""), 1)
-      : match(build.pbSpec)
-        (spec: LinkSpec) => _cliOutputs(options, build.pbOuts, spec)
+  ret build.exitCode != 0 ? exitWithOut(join(build.outputs, ""), 1)
+      : match(build.linkSpec)
+        (spec: LinkSpec) => _cliOutputs(options, build.outputs, spec)
         () => 1 # unreachable: a successful build carries its spec
 
 
@@ -268,7 +268,7 @@ fun _unitObject(temporary: String, unit: Int) => $"{temporary}/unit{unit}.o"
 fun _unitArgs(options: CompilerOptions, cFile: String, spec: LinkSpec, temporary: String, units: Int,
     unit: Int): List<String>
   ret concat(concat(_commonFlags(options.optimisationLevel),
-      prepend($"-O{options.optimisationLevel}", map(spec.specIncludeDirs, (directory) => $"-I{directory}"))),
+      prepend($"-O{options.optimisationLevel}", map(spec.includeDirectories, (directory) => $"-I{directory}"))),
       prepend($"-DYAFL_UNITS={units}",
           prepend($"-DYAFL_UNIT={unit}",
               prepend("-c", prepend(cFile, prepend("-o", listOf(_unitObject(temporary, unit))))))))
@@ -315,7 +315,7 @@ fun _unitFailed(result: ProcessResult|IOError): Bool
 fun _clangCompileArgs(options: CompilerOptions, cFile: String, spec: LinkSpec): List<String>
   ret concat(concat(_commonFlags(options.optimisationLevel),
       prepend("-x", prepend("c", prepend(cFile, listOf($"-O{options.optimisationLevel}"))))),
-      map(spec.specIncludeDirs, (directory) => $"-I{directory}"))
+      map(spec.includeDirectories, (directory) => $"-I{directory}"))
 
 
 # -O0 is a debug build: full debug info, nothing stripped. Any optimisation
@@ -336,7 +336,7 @@ fun _releaseLink(level: Int): List<String>
 # into an error. The static archives go after `-x none` (so clang reads them as
 # libraries, not C), then the system libraries the runtime needs.
 fun _linkInputs(spec: LinkSpec): List<String>
-  let statics = isEmpty(spec.specStaticLibs) ? List() : prepend("-x", prepend("none", spec.specStaticLibs))
+  let statics = isEmpty(spec.staticLibraries) ? List() : prepend("-x", prepend("none", spec.staticLibraries))
   ret concat(statics, prepend("-lpthread", prepend("-lm", listOf("-ldl"))))
 
 

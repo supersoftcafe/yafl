@@ -40,21 +40,21 @@ fun _formatPaths(given: List<String>): List<String>|String
 # What the run found: the files whose layout differed (rewritten, or listed
 # under --format-check), and the problems — a file that could not be read,
 # parsed or written.
-class [final] FormatTally(ftChanged: List<String>, ftProblems: List<String>)
+class [final] FormatTally(changedFiles: List<String>, problems: List<String>)
 
 fun _formatOne(t: FormatTally, path: String, checkOnly: Bool): FormatTally
   ret match(readWholeFile(path))
-    (e: IOError) => with t(ftProblems = append(t.ftProblems, $"{path}: cannot be read"))
+    (e: IOError) => with t(problems = append(t.problems, $"{path}: cannot be read"))
     (src: String) => match(formatSource(src, path))
-      (f: ParseFailure) => with t(ftProblems = append(t.ftProblems, _failureText(path, f)))
+      (f: ParseFailure) => with t(problems = append(t.problems, _failureText(path, f)))
       (out: String) => out == src ? t : _formatChanged(t, path, out, checkOnly)
 
 fun _formatChanged(t: FormatTally, path: String, out: String, checkOnly: Bool): FormatTally
   if checkOnly
-    ret with t(ftChanged = append(t.ftChanged, path))
+    ret with t(changedFiles = append(t.changedFiles, path))
   ret match(writeParts(path, listOf(out)))
-    (why: String) => with t(ftProblems = append(t.ftProblems, why))
-    () => with t(ftChanged = append(t.ftChanged, path))
+    (why: String) => with t(problems = append(t.problems, why))
+    () => with t(changedFiles = append(t.changedFiles, path))
 
 fun _failureText(path: String, f: ParseFailure): String
   ret $"{path}[{f.line}:{f.column}] - {f.message}"
@@ -63,7 +63,7 @@ fun _failureText(path: String, f: ParseFailure): String
 # --format succeeds unless a file could not be handled. Problems go to stderr
 # before the list goes to stdout; the first that cannot be written ends it.
 fun [impure] _formatReport(t: FormatTally, checkOnly: Bool): Int|IOError
-  let problems = join(map(t.ftProblems, (p) => $"{p}\n"), "")
-  let listed = checkOnly ? join(map(t.ftChanged, (p) => $"{p}\n"), "") : ""
-  let code = problems != "" || checkOnly && !isEmpty(t.ftChanged) ? 1 : 0
+  let problems = join(map(t.problems, (p) => $"{p}\n"), "")
+  let listed = checkOnly ? join(map(t.changedFiles, (p) => $"{p}\n"), "") : ""
+  let code = problems != "" || checkOnly && !isEmpty(t.changedFiles) ? 1 : 0
   ret written(stderr(), problems) ?> (n: Int) => written(stdout(), listed) ?> (n: Int) => code
