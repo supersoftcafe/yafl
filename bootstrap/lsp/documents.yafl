@@ -31,6 +31,22 @@ fun changed(sv: Server, parameters: JsonValue): Server
     (unit: String, t: String) => recorded(sv, unit, t)
     (u, t) => sv
 
+# Files changed on disk, which the editor did not send: a checkout, another
+# tool. The next analysis reads the disk again, so a change to a unit the
+# program has is an edit. A unit an open document holds is not: that text
+# replaces the file, so a save, which the client reports as a change on disk,
+# changes nothing the program is made of.
+fun watched(sv: Server, parameters: JsonValue): Server
+  let changes = match(field(parameters, "changes"))
+    (array: JsonArr) => array.elements
+    () => List<JsonValue>()
+  ret any(changes, (change) => _changesProgram(sv, change)) ? with sv(svEdits = sv.svEdits + 1) : sv
+
+fun _changesProgram(sv: Server, change: JsonValue): Bool
+  ret match(unitOfUri(sv, stringField(change, "uri") ?? ""))
+    (unit: String) => get(sv.svDocs, unit) is None
+    () => false
+
 fun closed(sv: Server, parameters: JsonValue): Server
   ret match(_unitIn(sv, field(parameters, "textDocument") ?? JsonNull()))
     (unit: String) => with sv(svDocs = remove(sv.svDocs, unit), svEdits = sv.svEdits + 1)

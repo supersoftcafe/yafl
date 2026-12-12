@@ -10,7 +10,7 @@ import json
 import subprocess
 
 from tests.testutil import TimedTestCase as TestCase
-from tests.testutil import shared_bootstrap_binary
+from tests.testutil import run_compiler, shared_bootstrap_binary
 
 
 def _frame(message: dict, extra_headers: bytes = b"") -> bytes:
@@ -828,3 +828,132 @@ class TestLibraryWorkspace(_Workspace):
         # The first statement of System is where a program would be told off.
         self.assertEqual([], self._items("System/abort.yafl"))
 
+
+
+class TestTestDiscovery(_Workspace):
+    """`yafl/tests`: the program's `[test]` functions, found without building
+    anything, with the number of the edit they were found at. An editor builds
+    its test binary when that number is not the one the binary was built from."""
+
+    _TESTS = ("namespace Demo\nimport System\nimport System::Test\n\n"
+              "fun [test(\"adds\")] addition(): None|TestFailure\n"
+              "  ret assertEqInt(1 + 1, 2, \"sum\")\n\n"
+              "fun helper(): Int\n"
+              "  ret 1\n\n"
+              "fun [test] another(): None|TestFailure\n"
+              "  ret assertEqInt(helper(), 1, \"helper\")\n")
+
+    def _session(self, *messages: dict) -> dict:
+        """Each reply's result, by request id."""
+        return {r["id"]: r.get("result") for r in self._replies(*messages)}
+
+    @staticmethod
+    def _ids(result: dict) -> list:
+        return [t["id"] for t in result["tests"]]
+
+    def test_the_test_functions_are_listed_in_id_order(self):
+        self._write("main.yafl", self._TESTS)
+        got = self._session(_request(2, "yafl/tests"))[2]
+        self.assertEqual(["Demo::addition", "Demo::another"], self._ids(got))
+        first, second = got["tests"]
+        self.assertEqual("adds", first["description"])
+        self.assertEqual("", second["description"])
+        self.assertEqual(self._uri("main.yafl"), first["uri"])
+        # The range is the function's name, as a definition would point at it.
+        self.assertEqual({"start": {"line": 4, "character": 19}, "end": {"line": 4, "character": 27}},
+                         first["range"])
+
+    def test_a_program_with_no_tests_lists_none(self):
+        self._write("main.yafl", "namespace Demo\nimport System\n\nfun main(): Int\n  ret 0\n")
+        self.assertEqual([], self._session(_request(2, "yafl/tests"))[2]["tests"])
+
+    def test_tests_come_from_every_file(self):
+        self._write("main.yafl", self._TESTS)
+        self._write("more/extra.yafl", self._TESTS.replace("Demo", "Extra"))
+        got = self._session(_request(2, "yafl/tests"))[2]
+        self.assertEqual(["Demo::addition", "Demo::another", "Extra::addition", "Extra::another"],
+                         self._ids(got))
+        self.assertEqual(self._uri("more/extra.yafl"), got["tests"][2]["uri"])
+
+    def test_an_open_document_replaces_the_file(self):
+        self._write("main.yafl", self._TESTS)
+        edited = self._TESTS + "\nfun [test] third(): None|TestFailure\n  ret None\n"
+        got = self._session(
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": self._uri("main.yafl"), "languageId": "yafl", "version": 1, "text": edited}}),
+            _request(2, "yafl/tests"))[2]
+        self.assertEqual(["Demo::addition", "Demo::another", "Demo::third"], self._ids(got))
+
+    def test_each_edit_changes_the_number(self):
+        self._write("main.yafl", self._TESTS)
+        uri = self._uri("main.yafl")
+        replies = self._replies(
+            _request(2, "yafl/tests"),
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "yafl", "version": 1, "text": self._TESTS}}),
+            _request(3, "yafl/tests"),
+            _request(4, "yafl/tests"),
+            _notification("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
+                                                     "contentChanges": [{"text": self._TESTS + "\n"}]}),
+            _request(5, "yafl/tests"),
+            _notification("textDocument/didClose", {"textDocument": {"uri": uri}}),
+            _request(6, "yafl/tests"))
+        edits = {r["id"]: r["result"]["edit"] for r in replies if r["id"] in (2, 3, 4, 5, 6)}
+        self.assertLess(edits[2], edits[3])      # opening a document is an edit
+        self.assertEqual(edits[3], edits[4])     # asking again is not
+        self.assertLess(edits[4], edits[5])      # a change is
+        self.assertLess(edits[5], edits[6])      # and so is a close
+
+    def test_a_file_changed_on_disk_is_an_edit(self):
+        # A change the editor never sent (a checkout, another tool) arrives as
+        # a watched-file notification, and the next answer reads the disk again.
+        self._write("main.yafl", self._TESTS)
+        p = subprocess.Popen([shared_bootstrap_binary(), "--lsp"], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with p:
+            try:
+                _ask(p, _request(1, "initialize", {"rootUri": self.root.as_uri(), "capabilities": {}}))
+                p.stdin.write(_frame(_notification("initialized")))
+                before = _ask(p, _request(2, "yafl/tests"))["result"]
+                self._write("main.yafl", self._TESTS + "\nfun [test] third(): None|TestFailure\n  ret None\n")
+                p.stdin.write(_frame(_notification("workspace/didChangeWatchedFiles", {
+                    "changes": [{"uri": self._uri("main.yafl"), "type": 2}]})))
+                after = _ask(p, _request(3, "yafl/tests"))["result"]
+            finally:
+                p.kill()
+        self.assertEqual(2, len(before["tests"]))
+        self.assertEqual(3, len(after["tests"]))
+        self.assertLess(before["edit"], after["edit"])
+
+    def test_the_ids_are_the_ones_the_test_binary_lists(self):
+        # What an editor asks the binary to run is named by the server's ids.
+        self._write("main.yafl", self._TESTS)
+        self._write("more/extra.yafl", self._TESTS.replace("Demo", "Extra"))
+        built = run_compiler(["--test", "-o", str(self.root.parent / "tests"), str(self.root)], self.root.parent)
+        self.assertEqual(0, built.returncode, built.stdout + built.stderr)
+        listed = subprocess.run([str(self.root.parent / "tests"), "--list", "--format", "json"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        binary_ids = [json.loads(line)["id"] for line in listed.stdout.splitlines() if line]
+        self.assertEqual(sorted(binary_ids), self._ids(self._session(_request(2, "yafl/tests"))[2]))
+
+    def test_a_watched_change_to_an_open_document_is_not_an_edit(self):
+        # An open document's text replaces the file, so the file changing (a
+        # save, say) changes nothing the program is made of.
+        self._write("main.yafl", self._TESTS)
+        uri = self._uri("main.yafl")
+        replies = self._replies(
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "yafl", "version": 1, "text": self._TESTS}}),
+            _request(2, "yafl/tests"),
+            _notification("workspace/didChangeWatchedFiles", {"changes": [{"uri": uri, "type": 2}]}),
+            _request(3, "yafl/tests"))
+        edits = {r["id"]: r["result"]["edit"] for r in replies if r["id"] in (2, 3)}
+        self.assertEqual(edits[2], edits[3])
+
+    def test_a_program_that_does_not_parse_lists_no_tests(self):
+        # The diagnostics say why; the number still moves with the edits.
+        self._write("main.yafl", "namespace Demo\nfun [test\n")
+        got = self._session(_request(2, "yafl/tests"))[2]
+        self.assertEqual([], got["tests"])
+        self.assertIn("edit", got)

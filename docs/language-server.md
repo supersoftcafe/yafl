@@ -16,10 +16,45 @@ the flag: the Python compiler does not serve.
 | `textDocument/references` | Every use of that name in the program, with its declaration when the client asks for it. |
 | `textDocument/formatting` | The open document in the layout `yaflc --format` gives it (`docs/style.md`), as one edit. Text that does not parse is an error reply, located. |
 | `textDocument/rangeFormatting` | The statements the selection touches, in the innermost block holding it (declarations at the top level, statements of a function body or an `if`), formatted at that depth; nothing else changes. |
+| `yafl/tests` | Not part of the protocol: the program's `[test]` functions, for a client that builds and runs them (below). |
 
 Documents are synchronised whole on every change. Positions are UTF-16 units,
 the protocol's default: a character beyond U+FFFF is one column to the
 compiler and two to the client.
+
+## Tests
+
+`yafl/tests` takes no parameters and answers `{edit, tests}`. `tests` is every
+`[test]` function in the program, in id order, which is the order the test
+binary runs them:
+
+```
+{"id": "Demo::addition", "description": "adds",
+ "uri": "file:///work/main.yafl", "range": {…}}
+```
+
+The `id` is the name `yaflc --test` builds into the binary's registry, so it is
+what `--list`, `--filter` and the run's `test_end` events call the test; the
+`range` is the function's name. They come from the analysis, so listing them
+builds nothing, and they are there while the program has type errors. A program
+that does not parse has none.
+
+`edit` numbers the edit the answer is of: every `didOpen`, `didChange` and
+`didClose` counts one, and so does a change to a file on disk the editor has
+not got open. A client that builds a test binary keeps the number, and builds
+again only when a later answer carries another. The compiler keeps no cache and
+hashes nothing: this server is the one that is told when the program changes.
+
+A change on disk reaches the server as `workspace/didChangeWatchedFiles`, which
+the client sends when its extension watches `**/*.yafl`. One that names a file
+an open document holds is not an edit, since the document's text already
+replaces the file; a save reports itself this way, and must not make the binary
+stale. The number starts again at 0 with each server, so a client drops what it
+built when the server restarts.
+
+The client saves what is unsaved before it builds: the compiler reads the disk
+and the server reads the documents, and a binary built from the disk alone
+would run text the editor has moved on from.
 
 ## Positions
 

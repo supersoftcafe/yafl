@@ -34,6 +34,7 @@ import Bootstrap::Lsp::Formatting
 import Bootstrap::Lsp::Framing
 import Bootstrap::Lsp::Navigation
 import Bootstrap::Lsp::Protocol
+import Bootstrap::Lsp::Tests
 import Bootstrap::Lsp::Workspace
 import Bootstrap::Types::CheckTypes
 
@@ -56,9 +57,10 @@ class [final] Server(svPhase: Phase, svRoot: String|None, svDocs: Dict<String, S
 
 # An analysis: the edit it is of, what it found, and the text of every unit
 # it read, which its positions are counted in. rpUses and rpPlaces: the
-# program's uses of names and its declarations (navigation.yafl).
+# program's uses of names and its declarations (navigation.yafl); rpTests: its
+# `[test]` functions (tests.yafl).
 class [final] Report(rpEdit: Int, rpErrs: Set<Diagnostic>, rpTexts: Dict<String, String>, rpUses: Uses,
-    rpPlaces: Dict<String, Place>)
+    rpPlaces: Dict<String, Place>, rpTests: List<TestEntry>)
 
 fun _freshServer(): Server
   ret Server(Waiting(), None, Dict(), 0, None, None)
@@ -112,6 +114,7 @@ let analysisAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:
     |> (d) => put(d, "textDocument/diagnostic", diagnosticReply)
     |> (d) => put(d, "textDocument/definition", definitionReply)
     |> (d) => put(d, "textDocument/references", referencesReply)
+    |> (d) => put(d, "yafl/tests", testsReply)
 
 # The requests answered from a document's text alone, with no analysis.
 let textAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:Server, :Request): String>()
@@ -125,6 +128,7 @@ fun _notification(sv: Server, nt: Notification): (:Server, :Next<List<String>>)
     (*"textDocument/didOpen") => _replying(opened(sv, nt.ntParams), List())
     (*"textDocument/didChange") => _replying(changed(sv, nt.ntParams), List())
     (*"textDocument/didClose") => _replying(closed(sv, nt.ntParams), List())
+    (*"workspace/didChangeWatchedFiles") => _replying(watched(sv, nt.ntParams), List())
     (other) => _replying(sv, List())
 
 # The workspace folder: the first of `workspaceFolders`, else `rootUri`.
@@ -194,7 +198,7 @@ fun _analysed(sv: Server, cp: Captured): Server
   ret match(cp.cpSrcs)
     (srcs: List<LibSource>) => _reanalysed(_withLibraries(sv, cp), srcs)
     (why: String) => with sv(svReport = Report(sv.svEdits, setOf(Diagnostic(syntheticLine("", 1, 1), why)), Dict(),
-        noUses(), Dict()))
+        noUses(), Dict(), List()))
     () => sv
 
 fun _withLibraries(sv: Server, cp: Captured): Server
@@ -209,7 +213,7 @@ fun _reanalysed(sv: Server, srcs: List<LibSource>): Server
     (l: Libraries, n) => examined(Set())
     (f: LibraryFailure, root) => examined(failureDiagnostics(f))
     (n, root) => examined(setOf(Diagnostic(syntheticLine("", 1, 1), "the libraries were not read")))
-  ret with sv(svReport = Report(sv.svEdits, found.exErrs, texts, found.exUses, found.exPlaces))
+  ret with sv(svReport = Report(sv.svEdits, found.exErrs, texts, found.exUses, found.exPlaces, found.exTests))
 
 fun _defaultWarnings(): Set<String>
   ret match(resolveEnabledWarnings(List()))

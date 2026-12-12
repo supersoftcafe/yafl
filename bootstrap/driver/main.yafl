@@ -996,7 +996,7 @@ fun _testCompile(stmts: List<Statement>, optLevel: Int, profile: Bool,
 # compile_project's `if test_mode:` block: the user's statements minus any
 # source `main`, plus the synthesised registry main — or the printed failure.
 fun testProgram(statements: List<Statement>): List<Statement>|String
-  let tests = _testFunsOf(statements, List())
+  let tests = testFunctions(statements)
   ret isEmpty(tests)
       # A test binary with nothing in it must NOT be built and exit 0 — that is a
       # green run reporting coverage it does not have. Printed as Python prints
@@ -1014,13 +1014,15 @@ fun _testRegistered(statements: List<Statement>, tests: List<FunctionStatement>)
     (f: ParseFailure) => printedDiagnostics(setOf(Diagnostic(syntheticLine("$test_main.yafl", f.line, f.column),
         f.message)))
 
-fun _testFunsOf(sts: List<Statement>, b: List<FunctionStatement>): List<FunctionStatement>
-  ret fold(sts, b, _testFunsOfStep)
+# The `[test]` functions as written, in file order: the registry's rows, and
+# the language server's list of tests.
+fun testFunctions(statements: List<Statement>): List<FunctionStatement>
+  ret fold(statements, List<FunctionStatement>(), _withTestFunction)
 
-fun _testFunsOfStep(a: List<FunctionStatement>, x: Statement): List<FunctionStatement>
-  ret match(x)
-    (f: FunctionStatement) => hasAttr(f.attributes, "test") ? append(a, f) : a
-    (o: Statement) => a
+fun _withTestFunction(found: List<FunctionStatement>, statement: Statement): List<FunctionStatement>
+  ret match(statement)
+    (function: FunctionStatement) => hasAttr(function.attributes, "test") ? append(found, function) : found
+    (other: Statement) => found
 
 # The user's own main is IGNORED under --test, not an error: you want to test a
 # program that has one. Matched as WRITTEN, before types resolve.
@@ -1074,7 +1076,7 @@ fun _testRegistryRow(f: FunctionStatement, i: Int): String
   let q = simpleName(f.name)
   let file = _escapeForSource(Bootstrap::Driver::Libraries::baseName(f.lineRef.filename))
   ret $"  let b{i + 1} = System::Containers::append<System::Test::TestCase>(b{i}, "
-      + $"System::Test::TestCase(\"{_escapeForSource(q)}\", \"{_escapeForSource(_testDescriptionOf(f))}\", "
+      + $"System::Test::TestCase(\"{_escapeForSource(q)}\", \"{_escapeForSource(testDescription(f))}\", "
       + $"\"{file}\", {f.lineRef.line}, {_expectedStdoutSource(f)}, () => {q}()))\n"
 
 # Escape for embedding in a GENERATED YAFL string literal, byte by byte:
@@ -1101,7 +1103,7 @@ fun _escByte(c: Int32): String
   ret asciiToString(c)
 
 # A shape of `[test]` check() will reject still gets a row; its error is reported.
-fun _testDescriptionOf(f: FunctionStatement): String
+fun testDescription(f: FunctionStatement): String
   ret match(testAttrParts(attrValueOf(f.attributes, "test")))
     (ta: TestAttr) => ta.description
     () => ""

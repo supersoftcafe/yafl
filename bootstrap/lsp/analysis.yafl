@@ -24,6 +24,7 @@ import Bootstrap::Frontend::Checks
 import Bootstrap::Frontend::Converge
 import Bootstrap::Lower::Ast::Regexes
 import Bootstrap::Lsp::Navigation
+import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
@@ -148,12 +149,17 @@ fun _baseOf(layers: List<List<Statement>>): RRoot|None
 # ── the program ──────────────────────────────────────────────────────────────
 
 # What an analysis finds: every diagnostic, errors and warnings together,
-# each carrying the unit it is in; every use of a name in the program; and
-# the program's declarations, by unique name.
-class [final] Examined(exErrs: Set<Diagnostic>, exUses: Uses, exPlaces: Dict<String, Place>)
+# each carrying the unit it is in; every use of a name in the program; the
+# program's declarations, by unique name; and its `[test]` functions.
+class [final] Examined(exErrs: Set<Diagnostic>, exUses: Uses, exPlaces: Dict<String, Place>,
+    exTests: List<TestEntry>)
+
+# A `[test]` function: the id the test binary reports it by, its description,
+# and where its name is written (the unit is in the line reference).
+class [final] TestEntry(teId: String, teDescription: String, teAt: LineRef)
 
 fun examined(errors: Set<Diagnostic>): Examined
-  ret Examined(errors, noUses(), Dict())
+  ret Examined(errors, noUses(), Dict(), List())
 
 # The program in `root`, as `srcs` give its units.
 fun examinedProgram(libs: Libraries, root: String, srcs: List<LibSource>, enabled: Set<String>): Examined
@@ -191,7 +197,13 @@ fun indexed(libs: Libraries, root: String, parsed: List<Statement>, converged: L
     errors: Set<Diagnostic>): Examined
   let resolver = rootResolver(converged, libs.lbBase)
   ret Examined(errors, uses(converged, parsed, resolver),
-      declarations(converged, (unit: String) => $"{root}/{unit}", Dict()))
+      declarations(converged, (unit: String) => $"{root}/{unit}", Dict()), testEntries(parsed))
+
+# The program's tests, as the registry of a `--test` build names them: the
+# parsed statements, so the ids are those the test binary lists.
+fun testEntries(parsed: List<Statement>): List<TestEntry>
+  ret map(testFunctions(parsed), (function) => TestEntry(simpleName(function.name), testDescription(function),
+      statementNameAt(function)))
 
 # The program owns every namespace that no library lists (placedProject).
 fun _programOwner(idx: List<NsEntry>): Owner
