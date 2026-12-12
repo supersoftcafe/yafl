@@ -26,8 +26,9 @@ already in the layout, so a change to the formatter that is not also made here f
 
 ## The file
 
-The namespace, then the imports, then the declarations, each separated by one blank line. Imports are sorted and
-duplicates dropped, the `System` ones first, with one blank line between them and the rest.
+The namespace, then the imports, then the declarations, each separated by one blank line. A further `namespace` in the
+same file has three blank lines above it. Imports are sorted and duplicates dropped, the `System` ones first, with one
+blank line between them and the rest.
 
 ```yafl
 namespace Shapes
