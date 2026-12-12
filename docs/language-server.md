@@ -36,8 +36,10 @@ binary runs them:
 The `id` is the name `yaflc --test` builds into the binary's registry, so it is
 what `--list`, `--filter` and the run's `test_end` events call the test; the
 `range` is the function's name. They come from the analysis, so listing them
-builds nothing, and they are there while the program has type errors. A program
-that does not parse has none.
+builds nothing, and they are there while the program has type errors. While
+the text does not parse, the list is the last one that did, so an editor's tree
+does not empty mid-edit (its ranges are those of that text); a program that
+never parsed has none.
 
 `edit` numbers the edit the answer is of: every `didOpen`, `didChange` and
 `didClose` counts one, and so does a change to a file on disk the editor has

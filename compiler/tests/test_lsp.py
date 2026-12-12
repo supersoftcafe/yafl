@@ -951,9 +951,27 @@ class TestTestDiscovery(_Workspace):
         edits = {r["id"]: r["result"]["edit"] for r in replies if r["id"] in (2, 3)}
         self.assertEqual(edits[2], edits[3])
 
-    def test_a_program_that_does_not_parse_lists_no_tests(self):
-        # The diagnostics say why; the number still moves with the edits.
+    def test_a_program_that_never_parsed_lists_no_tests(self):
         self._write("main.yafl", "namespace Demo\nfun [test\n")
         got = self._session(_request(2, "yafl/tests"))[2]
         self.assertEqual([], got["tests"])
         self.assertIn("edit", got)
+
+    def test_a_program_that_stops_parsing_keeps_the_tests_it_had(self):
+        # Mid-edit text does not empty the explorer: the last list that parsed
+        # stands, under the edit number of the text that did not.
+        self._write("main.yafl", self._TESTS)
+        uri = self._uri("main.yafl")
+        replies = self._replies(
+            _request(2, "yafl/tests"),
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": uri, "languageId": "yafl", "version": 1, "text": self._TESTS + "\nfun [test\n"}}),
+            _request(3, "yafl/tests"),
+            _notification("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
+                                                     "contentChanges": [{"text": self._TESTS.replace("addition", "sum")}]}),
+            _request(4, "yafl/tests"))
+        got = {r["id"]: r["result"] for r in replies if r["id"] in (2, 3, 4)}
+        self.assertEqual(["Demo::addition", "Demo::another"], self._ids(got[2]))
+        self.assertEqual(["Demo::addition", "Demo::another"], self._ids(got[3]))
+        self.assertLess(got[2]["edit"], got[3]["edit"])
+        self.assertEqual(["Demo::another", "Demo::sum"], self._ids(got[4]))   # parsed again: the new list

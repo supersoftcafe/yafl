@@ -58,7 +58,8 @@ class [final] Server(svPhase: Phase, svRoot: String|None, svDocs: Dict<String, S
 # An analysis: the edit it is of, what it found, and the text of every unit
 # it read, which its positions are counted in. rpUses and rpPlaces: the
 # program's uses of names and its declarations (navigation.yafl); rpTests: its
-# `[test]` functions (tests.yafl).
+# `[test]` functions (tests.yafl), or those of the last analysis that found
+# any, while the program does not parse.
 class [final] Report(rpEdit: Int, rpErrs: Set<Diagnostic>, rpTexts: Dict<String, String>, rpUses: Uses,
     rpPlaces: Dict<String, Place>, rpTests: List<TestEntry>)
 
@@ -198,7 +199,7 @@ fun _analysed(sv: Server, cp: Captured): Server
   ret match(cp.cpSrcs)
     (srcs: List<LibSource>) => _reanalysed(_withLibraries(sv, cp), srcs)
     (why: String) => with sv(svReport = Report(sv.svEdits, setOf(Diagnostic(syntheticLine("", 1, 1), why)), Dict(),
-        noUses(), Dict(), List()))
+        noUses(), Dict(), _keptTests(sv)))
     () => sv
 
 fun _withLibraries(sv: Server, cp: Captured): Server
@@ -213,7 +214,15 @@ fun _reanalysed(sv: Server, srcs: List<LibSource>): Server
     (l: Libraries, n) => examined(Set())
     (f: LibraryFailure, root) => examined(failureDiagnostics(f))
     (n, root) => examined(setOf(Diagnostic(syntheticLine("", 1, 1), "the libraries were not read")))
-  ret with sv(svReport = Report(sv.svEdits, found.exErrs, texts, found.exUses, found.exPlaces, found.exTests))
+  ret with sv(svReport = Report(sv.svEdits, found.exErrs, texts, found.exUses, found.exPlaces,
+      found.exTests ?? _keptTests(sv)))
+
+# The tests of the analysis before: text that does not parse has none to
+# give, and an editor's list of tests should not empty while it is typed.
+fun _keptTests(sv: Server): List<TestEntry>
+  ret match(sv.svReport)
+    (r: Report) => r.rpTests
+    () => List()
 
 fun _defaultWarnings(): Set<String>
   ret match(resolveEnabledWarnings(List()))
