@@ -28,17 +28,17 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
 # Who declares a layer. A library owns the namespaces its manifest lists; the
-# program (`owLibrary` None) owns every namespace that no library lists,
-# `owNamespaces` then holding the libraries' ones.
-class [final] Owner(owLibrary: String|None, owNamespaces: Set<String>)
+# program (`library` None) owns every namespace that no library lists,
+# `namespaces` then holding the libraries' ones.
+class [final] Owner(library: String|None, namespaces: Set<String>)
 
 fun _owns(o: Owner, ns: String): Bool
-  ret match(o.owLibrary)
-    (lib: String) => contains(o.owNamespaces, ns)
-    () => !contains(o.owNamespaces, ns)
+  ret match(o.library)
+    (lib: String) => contains(o.namespaces, ns)
+    () => !contains(o.namespaces, ns)
 
 fun _described(o: Owner): String
-  ret match(o.owLibrary)
+  ret match(o.library)
     (lib: String) => $"library '{lib}'"
     () => "the program"
 
@@ -50,21 +50,21 @@ fun _described(o: Owner): String
 fun libraryNamespaceErrors(library: String, namespaces: Set<String>, statements: List<Statement>): Set<Diagnostic>
   ret _firstPerNamespace(statements)
       |> (firsts) => fold(firsts, Set<Diagnostic>(),
-          (acc, f) => contains(namespaces, f.fnNs) ? acc
-              : add(acc, Diagnostic(f.fnStmt.lineRef, $"'{f.fnNs}' is not a namespace of library '{library}'")))
+          (acc, f) => contains(namespaces, f.namespaceName) ? acc
+              : add(acc, Diagnostic(f.statement.lineRef, $"'{f.namespaceName}' is not a namespace of library '{library}'")))
 
 # The program's statements in a namespace a library lists (`listed`:
 # namespace -> library name): one error per namespace, at its first.
 fun programNamespaceErrors(listed: Dict<String, String>, statements: List<Statement>): Set<Diagnostic>
   ret _firstPerNamespace(statements)
-      |> (firsts) => fold(firsts, Set<Diagnostic>(), (acc, f) => _listedError(acc, f, get(listed, f.fnNs)))
+      |> (firsts) => fold(firsts, Set<Diagnostic>(), (acc, f) => _listedError(acc, f, get(listed, f.namespaceName)))
 
 fun _listedError(acc: Set<Diagnostic>, f: FirstInNs, library: String|None): Set<Diagnostic>
   ret match(library)
-    (lib: String) => add(acc, Diagnostic(f.fnStmt.lineRef, $"namespace '{f.fnNs}' belongs to library '{lib}'"))
+    (lib: String) => add(acc, Diagnostic(f.statement.lineRef, $"namespace '{f.namespaceName}' belongs to library '{lib}'"))
     () => acc
 
-class [final] FirstInNs(fnNs: String, fnStmt: Statement)
+class [final] FirstInNs(namespaceName: String, statement: Statement)
 
 # In statement order; a namespace's entry is its FIRST named statement.
 fun _firstPerNamespace(statements: List<Statement>): List<FirstInNs>

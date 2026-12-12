@@ -46,7 +46,7 @@ import Bootstrap::Types::Conversions
 
 # The result of compiling an expression: the rewritten node, the globals its
 # compilation created, and the hints it learned (hints.yafl).
-class [final] ExprOut(eoExpr: Expression, eoGlobals: List<Statement>, eoHints: Dict<String, List<Hint>>)
+class [final] ExprOut(expression: Expression, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 fun noGlobals(x: Expression): ExprOut
   ret ExprOut(x, List(), noHints())
@@ -62,7 +62,7 @@ fun converted(x: Expression, expected: TypeSpec|None, resolver: Resolver): Expre
     () => x
 
 fun convertedOut(out: ExprOut, expected: TypeSpec|None, resolver: Resolver): ExprOut
-  ret with out(eoExpr = converted(out.eoExpr, expected, resolver))
+  ret with out(expression = converted(out.expression, expected, resolver))
 
 
 # ── the pass ────────────────────────────────────────────────────────────────
@@ -116,8 +116,8 @@ fun _compileEntries(units: List<TupleEntryExpression>, resolver: Resolver, slots
   fun step(acc: (next: Int, out: _Entries), unit: TupleEntryExpression): (next: Int, out: _Entries)
     let value = compileExpr(unit.value, resolver, entryAt(slots, acc.next))
     ret (next = acc.next + 1,
-        out = _Entries(append(acc.out.entries, with unit(value = value.eoExpr)),
-            concat(acc.out.globals, value.eoGlobals), mergeHints(acc.out.hints, value.eoHints)))
+        out = _Entries(append(acc.out.entries, with unit(value = value.expression)),
+            concat(acc.out.globals, value.globals), mergeHints(acc.out.hints, value.hints)))
 
   let walked = fold(units, (next = 0, out = _Entries(List(), List(), noHints())), step)
   ret walked.out
@@ -207,7 +207,7 @@ fun _expandSpreads(tuple: TupleExpression, resolver: Resolver, expected: TypeSpe
       part)
   let out = compileExpr(BlockExpression(tuple.lineRef, parts.binders, with tuple(expressions = parts.entries), ""),
       resolver, expected)
-  ret with out(eoGlobals = concat(compiled.globals, out.eoGlobals))
+  ret with out(globals = concat(compiled.globals, out.globals))
 
 fun isTupleSpec(sp: TypeSpec|None): Bool
   ret sp is TupleSpec
@@ -282,11 +282,11 @@ fun compileMatch(mt: MatchExpression, resolver: Resolver, expected: TypeSpec|Non
       () => None
 
   let subj = compileExpr(mt.subject, resolver, None)
-  let arms = compileArms(mt.arms, resolver, exprType(subj.eoExpr, resolver), expected)
-  ret ExprOut(with mt(subject = subj.eoExpr, arms = arms.aoArms), concat(subj.eoGlobals, arms.aoGlobals),
-      mergeHints(subj.eoHints, mergeHints(arms.aoHints, armHints(resolver, subj.eoExpr, arms.aoArms))))
+  let arms = compileArms(mt.arms, resolver, exprType(subj.expression, resolver), expected)
+  ret ExprOut(with mt(subject = subj.expression, arms = arms.arms), concat(subj.globals, arms.globals),
+      mergeHints(subj.hints, mergeHints(arms.hints, armHints(resolver, subj.expression, arms.arms))))
 
-class [final] ArmsOut(aoArms: List<MatchArm>, aoGlobals: List<Statement>, aoHints: Dict<String, List<Hint>>)
+class [final] ArmsOut(arms: List<MatchArm>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 class [final] ArmOut(a1Arm: MatchArm, a1Globals: List<Statement>, a1Hints: Dict<String, List<Hint>>)
 
 # The body and the guard compile in the scope the pattern had when this pass
@@ -299,14 +299,14 @@ class [final] ArmOut(a1Arm: MatchArm, a1Globals: List<Statement>, a1Hints: Dict<
 fun _compileArm(written: MatchArm, resolver: Resolver, expected: TypeSpec|None): ArmOut
   let bindings = _patternScope(written.pattern, resolver)
   let lets = compileScoped(written.lets, bindings, expected)
-  let scope = localScope(lets.slStmts, bindings)
+  let scope = localScope(lets.statements, bindings)
   let body = compileExpr(written.body, scope, expected)
   let guard = compileExprOpt(written.guard, scope, None)
   let pattern = _compilePattern(written.pattern, resolver)
-  let arm = with written(pattern = pattern.poPattern, body = body.eoExpr, guard = exprOf(guard), lets = lets.slStmts)
-  ret ArmOut(arm, concat(lets.slGlobals, concat(body.eoGlobals, concat(pattern.poGlobals, globalsOf(guard)))),
-      mergeHints(lets.slHints, mergeHints(body.eoHints, mergeHints(pattern.poHints, hintsOf(guard))))
-          |> (hints) => withoutLocals(hintsWithout(hints, patternNames(arm.pattern), Set()), lets.slStmts))
+  let arm = with written(pattern = pattern.pattern, body = body.expression, guard = exprOf(guard), lets = lets.statements)
+  ret ArmOut(arm, concat(lets.globals, concat(body.globals, concat(pattern.globals, globalsOf(guard)))),
+      mergeHints(lets.hints, mergeHints(body.hints, mergeHints(pattern.hints, hintsOf(guard))))
+          |> (hints) => withoutLocals(hintsWithout(hints, patternNames(arm.pattern), Set()), lets.statements))
 
 
 # ── Patterns ────────────────────────────────────────────────────────────────
@@ -331,7 +331,7 @@ fun patUniqueName(p: MatchPattern): String
   ret !bindsName(p.name) || contains(p.name, "@arm") ? p.name
       : $"{p.name}@arm{hash6(p.lineRef.filename, p.lineRef.line, p.lineRef.offset)}"
 
-class [final] FieldSlot(fsName: String, fsIndex: Int|None)
+class [final] FieldSlot(name: String, index: Int|None)
 
 # The fields a POSITIONAL entry walks, in declaration order — the order the
 # value is built in. None while the type is unresolved, or when it has no
@@ -350,7 +350,7 @@ fun fieldOrder(own: TypeSpec|None, resolver: Resolver): List<FieldSlot>|None
       () => None
     () => None
 
-class [final] PatOut(poPattern: MatchPattern, poGlobals: List<Statement>, poHints: Dict<String, List<Hint>>)
+class [final] PatOut(pattern: MatchPattern, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 # `*v` compares the value with `v`, a literal or a name (a global, a constant,
 # a local or a parameter); `*lo .. hi` tests a range; `|` separates
@@ -408,7 +408,7 @@ fun _compilePattern(p0: MatchPattern, resolver: Resolver): PatOut
   # before, or a new one.
   fun compiledTest(p: MatchPattern, holder: Resolver, globals: List<Statement>): PatOut
     let test = compileExpr(p.test ?? comparison(p), holder, None)
-    ret PatOut(with p(test = test.eoExpr), concat(globals, test.eoGlobals), test.eoHints)
+    ret PatOut(with p(test = test.expression), concat(globals, test.globals), test.hints)
 
   # The comparison over the pattern's binding `x`: `x == a ? true : (lo <= x ?
   # x <= hi : false)`, one alternative after another. What it adds is made up at
@@ -455,17 +455,17 @@ fun _compilePattern(p0: MatchPattern, resolver: Resolver): PatOut
       ret DotExpression(f.lineRef, base, f.field)
     ret match(fieldOrder(own, resolver))
       (order: List<FieldSlot>) => match(head(drop(order, position)))
-        (slot: FieldSlot) => DotExpression(f.lineRef, base, slot.fsName, slot.fsIndex)
+        (slot: FieldSlot) => DotExpression(f.lineRef, base, slot.name, slot.index)
         () => None
       () => None
 
   fun compileField(acc: (fields: List<MatchField>, globals: List<Statement>, hints: Dict<String, List<Hint>>),
       f: MatchField, read0: Expression, holder: Resolver)
     let read = compileExpr(read0, holder, None)
-    let inner = _compilePattern(with f.pattern(valueType = exprType(read.eoExpr, holder)), holder)
-    ret (fields = append(acc.fields, with f(read = read.eoExpr, pattern = inner.poPattern)),
-        globals = concat(acc.globals, concat(read.eoGlobals, inner.poGlobals)),
-        hints = mergeHints(acc.hints, mergeHints(read.eoHints, inner.poHints)))
+    let inner = _compilePattern(with f.pattern(valueType = exprType(read.expression, holder)), holder)
+    ret (fields = append(acc.fields, with f(read = read.expression, pattern = inner.pattern)),
+        globals = concat(acc.globals, concat(read.globals, inner.globals)),
+        hints = mergeHints(acc.hints, mergeHints(read.hints, inner.hints)))
 
   let p1 = withValueTypeParams(p0, resolver)
   let ty = compileSpecOpt(p1.typeSpec, resolver)
@@ -477,9 +477,9 @@ fun _compilePattern(p0: MatchPattern, resolver: Resolver): PatOut
   let base = tested ? compiledTest(p, holder, globalsOfSpec(ty)) : PatOut(p, globalsOfSpec(ty), noHints())
   if isEmpty(p.fields)
     ret base
-  let fs = fold(p.fields, (i = 0, acc = (fields = List<MatchField>(), globals = base.poGlobals, hints = base.poHints)),
-      (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, base.poPattern, holder, resolver))).acc
-  ret PatOut(with base.poPattern(fields = fs.fields), fs.globals, fs.hints)
+  let fs = fold(p.fields, (i = 0, acc = (fields = List<MatchField>(), globals = base.globals, hints = base.hints)),
+      (st, f) => (i = st.i + 1, acc = compileFieldStep(st.acc, f, st.i, base.pattern, holder, resolver))).acc
+  ret PatOut(with base.pattern(fields = fs.fields), fs.globals, fs.hints)
 
 fun patternNames(p: MatchPattern): Set<String>
   ret fold(p.fields, bindsName(p.name) ? add(Set<String>(), p.name) : Set<String>(),

@@ -32,8 +32,8 @@ import Bootstrap::Types::CheckTypes
 # The variants of a value, in canonical order and as a set to look them up in,
 # a printable label for each, and those no value inhabits (an uncovered one is
 # not missing).
-class [final] Space(spKeys: List<String>, spKeySet: Set<String>, spLabels: Dict<String, String>,
-    spUninhabited: Set<String>)
+class [final] Space(keys: List<String>, keySet: Set<String>, labels: Dict<String, String>,
+    uninhabited: Set<String>)
 
 
 # ── the walk ────────────────────────────────────────────────────────────────
@@ -42,7 +42,7 @@ class [final] Space(spKeys: List<String>, spKeySet: Set<String>, spLabels: Dict<
 # takes — for a match the check can follow, and nothing otherwise.
 fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, resolver: Resolver): Set<Diagnostic>
   fun walkArms(mt: MatchExpression, vt: TypeSpec, sp: Space, resolver: Resolver): Set<Diagnostic>
-    let walked = fold(mt.arms, (left = Set(sp.spKeys), warnings = noErrs()),
+    let walked = fold(mt.arms, (left = Set(sp.keys), warnings = noErrs()),
         (st, a) => walkArm(st, a, vt, sp, resolver))
     ret union(walked.warnings, missingWarnings(mt, sp, walked.left))
 
@@ -50,8 +50,8 @@ fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, resolver: Resolver): Set
       resolver: Resolver)
     let taken = match(a.pattern.typeSpec)
       (pt: TypeSpec) => _typeCovers(pt, vt, sp, resolver)
-      () => Set(sp.spKeys)
-    let reachable = any(sp.spKeys, (k) => contains(taken, k) && contains(st.left, k))
+      () => Set(sp.keys)
+    let reachable = any(sp.keys, (k) => contains(taken, k) && contains(st.left, k))
     ret (left = filter(st.left, (k) => !contains(taken, k)),
         warnings = reachable ? st.warnings
             : add(st.warnings,
@@ -59,7 +59,7 @@ fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, resolver: Resolver): Set
                     "unreachable-arm")))
 
   fun missingWarnings(mt: MatchExpression, sp: Space, left: Set<String>): Set<Diagnostic>
-    let missing = filter(sp.spKeys, (k) => contains(left, k) && !contains(sp.spUninhabited, k))
+    let missing = filter(sp.keys, (k) => contains(left, k) && !contains(sp.uninhabited, k))
     if isEmpty(missing)
       ret noErrs()
     let n = fold(missing, 0, (c, k) => c + 1)
@@ -69,7 +69,7 @@ fun coverageWarnings(mt: MatchExpression, vt: TypeSpec, resolver: Resolver): Set
         Diagnostic(mt.lineRef, $"non-exhaustive match; missing: {shown}{more}", true, "non-exhaustive-match"))
 
   fun labelOf(sp: Space, key: String): String
-    ret get(sp.spLabels, key) ?? key
+    ret get(sp.labels, key) ?? key
 
   # An arm the check can follow: unguarded, comparing nothing, and with field
   # patterns that cannot fail — the else arm or a plain type test.
@@ -96,8 +96,8 @@ fun space(vt: TypeSpec, resolver: Resolver): Space|None
   ret match(vt)
     (e2: EnumSpec) => _flatSpace(sort(e2.validLeafNames), sort(e2.validLeafNames), Set())
     (cm: CombinationSpec) => match(_unionVariants(cm, resolver))
-      (members: List<Member>) => _flatSpace(map(members, (m) => m.mUid), map(members, (m) => m.mName),
-          Set(map(filter(members, (m) => isUninhabited(m.mSpec)), (m) => m.mUid)))
+      (members: List<Member>) => _flatSpace(map(members, (m) => m.uid), map(members, (m) => m.name),
+          Set(map(filter(members, (m) => isUninhabited(m.typeSpec)), (m) => m.uid)))
       () => None
     (o: TypeSpec) => None
 
@@ -112,13 +112,13 @@ fun _typeCovers(pt: TypeSpec, vt: TypeSpec, sp: Space, resolver: Resolver): Set<
         (acc, m) => union(acc, _typeCovers(m, vt, sp, resolver)))
     (o: TypeSpec) => match(vt)
       (e2: EnumSpec) => match(pt)
-        (pe: EnumSpec) => Set(filter(sp.spKeys, (k) => contains(pe.validLeafNames, k)))
+        (pe: EnumSpec) => Set(filter(sp.keys, (k) => contains(pe.validLeafNames, k)))
         (x: TypeSpec) => Set<String>()
       (cm2: CombinationSpec) => match(_unionVariants(cm2, resolver))
         (members: List<Member>) => members
             |> (ms) => filter(ms,
-                (m) => contains(sp.spKeySet, m.mUid) && triTrue(assignableFrom(resolver, pt, m.mSpec)))
-            |> (ms) => Set(map(ms, (m) => m.mUid))
+                (m) => contains(sp.keySet, m.uid) && triTrue(assignableFrom(resolver, pt, m.typeSpec)))
+            |> (ms) => Set(map(ms, (m) => m.uid))
         () => Set<String>()
       (x: TypeSpec) => Set<String>()
 
@@ -155,9 +155,9 @@ fun _fieldsIrrefutable(p: MatchPattern, resolver: Resolver): Bool
 # an ENUM member stands for its variants, one entry each — an arm may name
 # some of them (`EOFError` within `String|IOError`). A member not yet
 # resolved (no uid) defers the whole check to a later pass.
-# mUid: the entry's key (the member's uid, plus `/variant` for an enum's);
-# mName: its printable name; mSpec: what an arm must accept.
-class [final] Member(mUid: String, mName: String, mSpec: TypeSpec)
+# uid: the entry's key (the member's uid, plus `/variant` for an enum's);
+# name: its printable name; typeSpec: what an arm must accept.
+class [final] Member(uid: String, name: String, typeSpec: TypeSpec)
 
 fun _unionVariants(cm: CombinationSpec, resolver: Resolver): List<Member>|None
   # Every member's entries, or None while some member's variants do not
