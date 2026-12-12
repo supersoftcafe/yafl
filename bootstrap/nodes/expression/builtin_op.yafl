@@ -35,7 +35,7 @@ fun compileBuiltinOp(op: BuiltinOpExpression, resolver: Resolver, expected: Type
   # The declared type may be a full spec (new_pinned's T): compiled so its
   # name resolves like any declared type.
   let ty = compileSpec(op.type, resolver)
-  let out = with op(type = ty.soSpec, parameters = params.eoExpr)
+  let out = with op(type = ty.soSpec, parameters = params.expression)
 
   fun compared(name: String, a: Int, b: Int): Expression
     ret BoolExpression(out.lineRef, name == "integer_test_eq" ? a == b : name == "integer_test_lt" ? a < b : a > b)
@@ -64,10 +64,10 @@ fun compileBuiltinOp(op: BuiltinOpExpression, resolver: Resolver, expected: Type
           operands(name, tp.expressions)
       (t, p) => None
 
-  let globals = concat(params.eoGlobals, ty.soGlobals)
+  let globals = concat(params.globals, ty.soGlobals)
   ret match(folded())
-    (b: Expression) => with params(eoExpr = b, eoGlobals = globals)
-    () => with params(eoExpr = converted(out, expected, resolver), eoGlobals = globals)
+    (b: Expression) => with params(expression = b, globals = globals)
+    () => with params(expression = converted(out, expected, resolver), globals = globals)
 
 fun checkBuiltinOp(op: BuiltinOpExpression, resolver: Resolver): Set<Diagnostic>
   # str_concat_n joins Strings: every operand after the count must be one. An
@@ -105,10 +105,10 @@ fun _builtinOpName(nameExpr: Expression): String
 fun compilePinSet(ps: PinSetExpression, resolver: Resolver, expected: TypeSpec|None): ExprOut
   let subject = compileExpr(ps.subject, resolver, None)
   let target = compileExpr(ps.target, resolver, None)
-  let value = compileExpr(ps.value, resolver, exprType(target.eoExpr, resolver))
-  let out = with ps(subject = subject.eoExpr, target = target.eoExpr, value = value.eoExpr)
-  ret ExprOut(converted(out, expected, resolver), concat(subject.eoGlobals, concat(target.eoGlobals, value.eoGlobals)),
-      mergeHints(subject.eoHints, mergeHints(target.eoHints, value.eoHints)))
+  let value = compileExpr(ps.value, resolver, exprType(target.expression, resolver))
+  let out = with ps(subject = subject.expression, target = target.expression, value = value.expression)
+  ret ExprOut(converted(out, expected, resolver), concat(subject.globals, concat(target.globals, value.globals)),
+      mergeHints(subject.hints, mergeHints(target.hints, value.hints)))
 
 let _pinSetWhat: String = "'__builtin_pin_set__'"
 

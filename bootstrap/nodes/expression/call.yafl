@@ -31,18 +31,18 @@ fun compileCall(c: CallExpression, resolver: Resolver, expected: None|TypeSpec):
     let callee = compileExpr(c.function, resolver, CallableSpec(c.lineRef, tp, expected))
     # The callee pinned just now: give the open arguments its parameter types.
     fun again(first: ExprOut, second: ExprOut): ExprOut
-      ret with second(eoGlobals = concat(first.eoGlobals, second.eoGlobals))
+      ret with second(globals = concat(first.globals, second.globals))
     fun retried(): ExprOut
-      ret match(_paramShapeOf(_calleeType(callee.eoExpr, arg.eoExpr, resolver)))
-        (pinned: TypeSpec) if before is None && !isConcrete(tp) => again(arg, compileExpr(arg.eoExpr, resolver, pinned))
+      ret match(_paramShapeOf(_calleeType(callee.expression, arg.expression, resolver)))
+        (pinned: TypeSpec) if before is None && !isConcrete(tp) => again(arg, compileExpr(arg.expression, resolver, pinned))
         (pinned) => arg
     let args = retried()
-    ret ExprOut(converted(with c(function = callee.eoExpr, parameter = args.eoExpr), expected, resolver),
-        concat(callee.eoGlobals, args.eoGlobals), mergeHints(callee.eoHints, args.eoHints))
+    ret ExprOut(converted(with c(function = callee.expression, parameter = args.expression), expected, resolver),
+        concat(callee.globals, args.globals), mergeHints(callee.hints, args.hints))
 
-  ret match(exprType(arg.eoExpr, resolver))
+  ret match(exprType(arg.expression, resolver))
     (tp: TupleSpec) => shaped(tp)
-    () => with arg(eoExpr = with c(parameter = arg.eoExpr))
+    () => with arg(expression = with c(parameter = arg.expression))
 
 fun _paramShapeOf(ft: TypeSpec|None): None|TypeSpec
   ret match(ft)

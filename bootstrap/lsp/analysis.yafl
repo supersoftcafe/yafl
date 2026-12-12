@@ -50,10 +50,10 @@ fun _libraryFailure(why: String): LibraryFailure
 # be. `folders`: the folder holding each library's files, by library root.
 fun librariesFrom(found: LibResult, folders: Dict<String, String>): Libraries|LibraryFailure
   ret match(found)
-    (e: LibsErr) => _libraryFailure(e.libsWhy)
-    (ok: LibsOk) => match(namespaceIndex(ok.libsFound))
+    (e: LibsErr) => _libraryFailure(e.reason)
+    (ok: LibsOk) => match(namespaceIndex(ok.libraries))
       (why: String) => _libraryFailure(why)
-      (idx: List<NsEntry>) => _parsedLibraries(ok.libsFound, idx, folders)
+      (idx: List<NsEntry>) => _parsedLibraries(ok.libraries, idx, folders)
 
 fun _parsedLibraries(libs: List<Library>, idx: List<NsEntry>, folders: Dict<String, String>): Libraries|LibraryFailure
   ret match(parseLibraries(libs, List()))
@@ -64,12 +64,12 @@ fun _parsedLibraries(libs: List<Library>, idx: List<NsEntry>, folders: Dict<Stri
 
 fun _convergedLibraries(ordered: List<Loaded>, idx: List<NsEntry>,
     folders: Dict<String, String>): Libraries|LibraryFailure
-  let rx = fixGlobalRegexes(map(ordered, (x) => x.ldStmts), map(ordered, (x) => _libraryName(x.ldLib)))
+  let rx = fixGlobalRegexes(map(ordered, (x) => x.statements), map(ordered, (x) => _libraryName(x.library)))
   if !isEmpty(rx.errors)
     ret LibraryFailure("an installed library has an invalid regex", rx.errors)
   ret match(convergeLayers(rx.layers, None, List()))
     (converged: List<List<Statement>>) => _checkedLibraries(ordered, converged, idx, folders)
-    (d: CvDiverged) => LibraryFailure("the installed libraries do not converge", d.cvErrs)
+    (d: CvDiverged) => LibraryFailure("the installed libraries do not converge", d.errors)
 
 # Rule 2 (#136), no orphan instances, then the check phase, once, on every
 # library, as a compile runs them. Libraries are not a program: there is no
@@ -77,14 +77,14 @@ fun _convergedLibraries(ordered: List<Loaded>, idx: List<NsEntry>,
 # library's warnings are its author's to see, not its user's.
 fun _checkedLibraries(ordered: List<Loaded>, converged: List<List<Statement>>, idx: List<NsEntry>,
     folders: Dict<String, String>): Libraries|LibraryFailure
-  let owners = map(ordered, (x) => libraryOwner(x.ldLib))
+  let owners = map(ordered, (x) => libraryOwner(x.library))
   let orphans = zipFold(owners, converged, Set<Diagnostic>(), (acc, o, l) => union(acc, orphanErrors(o, l)))
   if !isEmpty(orphans)
     ret LibraryFailure("an installed library declares an orphan instance", orphans)
   ret match(checkedLayer(flatMap(converged, (l) => l), None, Set<String>(), false))
-    (ok: AnOk) => Libraries(converged, owners, _baseOf(converged), rootResolver(ok.anStmts, None), idx,
+    (ok: AnOk) => Libraries(converged, owners, _baseOf(converged), rootResolver(ok.statements, None), idx,
         _libraryPlaces(ordered, converged, folders), _libraryTexts(ordered, folders))
-    (f: AnFailed) => LibraryFailure("the installed libraries do not pass their checks", f.anErrs)
+    (f: AnFailed) => LibraryFailure("the installed libraries do not pass their checks", f.errors)
 
 # What an analysis reports when the libraries cannot be loaded: in every
 # document, each error with where it is, since a library's file is not one the
@@ -95,22 +95,22 @@ fun failureDiagnostics(f: LibraryFailure): Set<Diagnostic>
       : Set(map(sortBy(f.lfErrs, errLess), (e) => Diagnostic(syntheticLine("", 1, 1), $"{why}: {errStr(e)}")))
 
 fun _libraryName(l: Library): String|None
-  ret l.libManifest.libName
+  ret l.manifest.name
 
 fun _libraryPlaces(ordered: List<Loaded>, converged: List<List<Statement>>,
     folders: Dict<String, String>): Dict<String, Place>
   ret zipFold(ordered, converged, Dict<String, Place>(),
-      (d: Dict<String, Place>, x: Loaded, layer: List<Statement>) => match(get(folders, x.ldLib.libRoot))
+      (d: Dict<String, Place>, x: Loaded, layer: List<Statement>) => match(get(folders, x.library.root))
         (dir: String) => declarations(layer, (unit: String) => $"{dir}/{unit}", d)
         () => d)
 
 fun _libraryTexts(ordered: List<Loaded>, folders: Dict<String, String>): Dict<String, String>
-  ret fold(ordered, Dict<String, String>(), (d: Dict<String, String>, x: Loaded) => match(get(folders, x.ldLib.libRoot))
-    (dir: String) => fold(x.ldLib.libSources, d, (d2: Dict<String, String>, src: LibSource) => _withText(d2, dir, src))
+  ret fold(ordered, Dict<String, String>(), (d: Dict<String, String>, x: Loaded) => match(get(folders, x.library.root))
+    (dir: String) => fold(x.library.sources, d, (d2: Dict<String, String>, src: LibSource) => _withText(d2, dir, src))
     () => d)
 
 fun _withText(d: Dict<String, String>, dir: String, src: LibSource): Dict<String, String>
-  ret put(d, $"{dir}/{src.libFileName}", src.libText)
+  ret put(d, $"{dir}/{src.fileName}", src.text)
 
 
 # ── where a library's files are ──────────────────────────────────────────────
@@ -123,22 +123,22 @@ fun _withText(d: Dict<String, String>, dir: String, src: LibSource): Dict<String
 # sources cannot be written out has none.
 fun libraryFolders(libs: List<Library>): Dict<String, String>
   ret fold(libs, Dict<String, String>(), (d: Dict<String, String>, l: Library) => match(_sourceFolder(l))
-    (dir: String) => put(d, l.libRoot, dir)
+    (dir: String) => put(d, l.root, dir)
     () => d)
 
 fun _sourceFolder(lib: Library): String|None
-  if !lib.libIsZip
-    ret lib.libRoot
+  if !lib.isZip
+    ret lib.root
   ret match(tempDir())
-    (base: String) => _writtenSources(lib, $"{base}/libs/{lib.libManifest.libName}")
+    (base: String) => _writtenSources(lib, $"{base}/libs/{lib.manifest.name}")
     () => None
 
 fun _writtenSources(lib: Library, dir: String): String|None
-  let failed = fold(lib.libSources, false, (f: Bool, src: LibSource) => f || !_writtenOut(dir, src))
+  let failed = fold(lib.sources, false, (f: Bool, src: LibSource) => f || !_writtenOut(dir, src))
   ret failed ? None : dir
 
 fun _writtenOut(dir: String, src: LibSource): Bool
-  ret writeWholeFile($"{dir}/{src.libFileName}", src.libText) is None
+  ret writeWholeFile($"{dir}/{src.fileName}", src.text) is None
 
 # The root over every layer, each on the ones beneath it.
 fun _baseOf(layers: List<List<Statement>>): RRoot|None
@@ -171,8 +171,8 @@ fun _programExamined(libs: Libraries, root: String, stmts: List<Statement>, enab
   if !isEmpty(rx.errors)
     ret examined(rx.errors)
   ret match(converge(head(rx.layers) ?? List(), libs.lbBase))
-    (ok: CvOk) => indexed(libs, root, stmts, ok.cvStatements, _programDiagnostics(libs, ok.cvStatements, enabled))
-    (d: CvDiverged) => indexed(libs, root, stmts, d.cvLast, d.cvErrs)
+    (ok: CvOk) => indexed(libs, root, stmts, ok.statements, _programDiagnostics(libs, ok.statements, enabled))
+    (d: CvDiverged) => indexed(libs, root, stmts, d.lastStatements, d.errors)
 
 # Rule 2 (#136), no orphan instances, then the check phase: on the program's
 # converged statements alone, resolving against the checked libraries. The
@@ -182,8 +182,8 @@ fun _programDiagnostics(libs: Libraries, converged: List<Statement>, enabled: Se
   if !isEmpty(orphans)
     ret orphans
   ret match(checkedLayer(converged, libs.lbChecked, enabled, false))
-    (ok: AnOk) => ok.anWarns
-    (f: AnFailed) => union(f.anErrs, f.anWarns)
+    (ok: AnOk) => ok.warnings
+    (f: AnFailed) => union(f.errors, f.warnings)
 
 # The diagnostics, with the program's uses and declarations: from the
 # converged statements, and the type names from the parsed ones.
@@ -195,4 +195,4 @@ fun indexed(libs: Libraries, root: String, parsed: List<Statement>, converged: L
 
 # The program owns every namespace that no library lists (placedProject).
 fun _programOwner(idx: List<NsEntry>): Owner
-  ret Owner(None, Set(map(idx, (e) => e.nsName)))
+  ret Owner(None, Set(map(idx, (e) => e.name)))

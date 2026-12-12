@@ -42,8 +42,8 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::CompileTypes
 
-class [final] StmtOut(soStmt: Statement|None, soExtra: List<Statement>, soHints: Dict<String, List<Hint>>)
-class [final] StmtsOut(slStmts: List<Statement>, slGlobals: List<Statement>, slHints: Dict<String, List<Hint>>)
+class [final] StmtOut(statement: Statement|None, extraStatements: List<Statement>, hints: Dict<String, List<Hint>>)
+class [final] StmtsOut(statements: List<Statement>, globals: List<Statement>, hints: Dict<String, List<Hint>>)
 
 
 # ── the inference core ──────────────────────────────────────────────────────
@@ -166,8 +166,8 @@ fun compileClass(cls: ClassStatement, outer: Resolver): StmtOut
       genScope(cls.typeParameters, cls.traitParameters, RClassBody(outer, cls)), None, List(), List())
   ret StmtOut(with cls(parameters = stmtOr(params, cls.parameters),
       implements = map<FoundClass, TypeSpec>(inherited, (found) => found.fcSpec), traitParameters = wheres.psSpecs,
-      statements = stripOwnerWheres(members.slStmts, cls.traitParameters), allParents = allParents, allSlots = slots),
-      concat(params.soExtra, concat(wheres.psGlobals, members.slGlobals)), noHints())
+      statements = stripOwnerWheres(members.statements, cls.traitParameters), allParents = allParents, allSlots = slots),
+      concat(params.extraStatements, concat(wheres.psGlobals, members.globals)), noHints())
 
 # Every member is marked NOT GLOBAL; the owner's clause is grafted on as well
 # when it has one. The marking is unconditional because the rule it feeds (only
@@ -204,9 +204,9 @@ fun compileEnum(enumeration: EnumStatement, outer: Resolver): StmtOut
   let derived = derivesEquality(r, enumeration.name)
       ? listOf(Bootstrap::Lower::Ast::DeriveEq::derivedInstance(enumeration))
       : List<Statement>()
-  let compiled = with enumeration(parameters = stmtOr(params, enumeration.parameters), variants = variants.slStmts,
+  let compiled = with enumeration(parameters = stmtOr(params, enumeration.parameters), variants = variants.statements,
       rootName = None, enumSpec = None)
-  ret StmtOut(layoutEnum(compiled), concat(concat(params.soExtra, variants.slGlobals), derived), noHints())
+  ret StmtOut(layoutEnum(compiled), concat(concat(params.extraStatements, variants.globals), derived), noHints())
 
 # _assign_specs: the root name, the SHARED all-leaves, each node's OWN
 # valid-leaf subset and its path from the root, onto the root and every variant.
@@ -336,8 +336,8 @@ fun compileStmts(statements: List<Statement>, resolver: Resolver, retType: TypeS
     globals: List<Statement>): StmtsOut
   fun step(acc: StmtsOut, statement: Statement): StmtsOut
     let one = compileStmt(statement, resolver, retType)
-    ret StmtsOut(addStmt(acc.slStmts, one.soStmt), concat(acc.slGlobals, one.soExtra),
-        mergeHints(acc.slHints, one.soHints))
+    ret StmtsOut(addStmt(acc.statements, one.statement), concat(acc.globals, one.extraStatements),
+        mergeHints(acc.hints, one.hints))
 
   ret fold(statements, StmtsOut(out, globals, noHints()), step)
 
@@ -364,10 +364,10 @@ fun innerFunctionsMarked(statements: List<Statement>): List<Statement>
 fun compileScoped(statements: List<Statement>, outer: Resolver, retType: TypeSpec|None): StmtsOut
   fun [tail] next(rest: List<Statement>, acc: StmtsOut): StmtsOut
     ret match(head(rest))
-      (statement: Statement) => compileStmt(statement, blockScope(concat(acc.slStmts, rest), outer), retType)
+      (statement: Statement) => compileStmt(statement, blockScope(concat(acc.statements, rest), outer), retType)
           |> (one) => next(dropOne(rest),
-              StmtsOut(addStmt(acc.slStmts, one.soStmt), concat(acc.slGlobals, one.soExtra),
-                  mergeHints(acc.slHints, one.soHints)))
+              StmtsOut(addStmt(acc.statements, one.statement), concat(acc.globals, one.extraStatements),
+                  mergeHints(acc.hints, one.hints)))
       () => acc
 
   ret next(statements, StmtsOut(List(), List(), noHints()))
@@ -384,17 +384,17 @@ fun compileExprOpt(x: Expression|None, resolver: Resolver, expected: TypeSpec|No
 
 fun exprOf(out: ExprOut|None): Expression|None
   ret match(out)
-    (present: ExprOut) => present.eoExpr
+    (present: ExprOut) => present.expression
     () => None
 
 fun globalsOf(out: ExprOut|None): List<Statement>
   ret match(out)
-    (present: ExprOut) => present.eoGlobals
+    (present: ExprOut) => present.globals
     () => List()
 
 fun hintsOf(out: ExprOut|None): Dict<String, List<Hint>>
   ret match(out)
-    (present: ExprOut) => present.eoHints
+    (present: ExprOut) => present.hints
     () => noHints()
 
 fun specOf(out: SpecOut|None): TypeSpec|None
@@ -408,4 +408,4 @@ fun globalsOfSpec(out: SpecOut|None): List<Statement>
     () => List()
 
 fun stmtOr(out: StmtOut, fallback: Statement): Statement
-  ret out.soStmt ?? fallback
+  ret out.statement ?? fallback

@@ -45,7 +45,7 @@ fun compileLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None
         (o: TypeSpec) => noHints()
       () => noHints()
 
-  let newParams = inferredParams(stmtOr(params, lm.parameters), mergeHints(body.eoHints, passed()), r)
+  let newParams = inferredParams(stmtOr(params, lm.parameters), mergeHints(body.hints, passed()), r)
 
   # Prefer the expected result when the body's type fits it: the lambda widens
   # via boxing and the call's parameter check sees matching types.
@@ -60,11 +60,11 @@ fun compileLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None
     let compiled = paramsTuple(newParams)
     ret uid(compiled) != "" ? compiled : paramsTuple(lm.parameters)
 
-  let rewritten = with lm(parameters = newParams, expression = body.eoExpr,
-      returnType = CallableSpec(lm.lineRef, reported(), result(exprType(body.eoExpr, r))))
+  let rewritten = with lm(parameters = newParams, expression = body.expression,
+      returnType = CallableSpec(lm.lineRef, reported(), result(exprType(body.expression, r))))
   let own = letNames(flattenParams(lm.parameters))
   # A lambda flowing into a union is converted there, like any expression.
-  ret ExprOut(rewritten, concat(params.soExtra, body.eoGlobals), hintsWithout(body.eoHints, own, Set()))
+  ret ExprOut(rewritten, concat(params.extraStatements, body.globals), hintsWithout(body.hints, own, Set()))
       |> (out) => convertedOut(out, expected, outer)
 
 fun checkLambda(lm: LambdaExpression, outer: Resolver, expected: TypeSpec|None): Set<Diagnostic>

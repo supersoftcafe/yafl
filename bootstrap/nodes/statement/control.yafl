@@ -36,11 +36,11 @@ import Bootstrap::Types::Generate
 # type reaches every tail of the body.
 fun compileRet(returned: ReturnStatement, resolver: Resolver, retType: TypeSpec|None): StmtOut
   let value = compileExpr(returned.value, resolver, retType)
-  ret StmtOut(with returned(value = value.eoExpr), value.eoGlobals, value.eoHints)
+  ret StmtOut(with returned(value = value.expression), value.globals, value.hints)
 
 fun compileAction(action: ActionStatement, resolver: Resolver): StmtOut
   let value = compileExpr(action.action, resolver, None)
-  ret StmtOut(with action(action = value.eoExpr), value.eoGlobals, value.eoHints)
+  ret StmtOut(with action(action = value.expression), value.globals, value.hints)
 
 # The value is received by the FIELD's type, so a narrower value converts into a
 # wider slot (a Node into a `Node|None`, a bare None into the union's empty
@@ -55,24 +55,24 @@ fun compileFieldAssign(assign: FieldAssignStatement, resolver: Resolver): StmtOu
 
     fun call(): Expression
       ret match(target.call.parameter)
-        (tuple: TupleExpression) => with target.call(function = with target.dot(base = base.eoExpr),
-            parameter = with tuple(expressions = map(tuple.expressions, (entry) => with entry(value = index.eoExpr))))
+        (tuple: TupleExpression) => with target.call(function = with target.dot(base = base.expression),
+            parameter = with tuple(expressions = map(tuple.expressions, (entry) => with entry(value = index.expression))))
         () => target.call # unreachable: an element target's argument is a tuple
 
-    let compiled = match(_arrayClassOf(base.eoExpr, resolver))
+    let compiled = match(_arrayClassOf(base.expression, resolver))
       (cls: ClassStatement) if _isArrayFieldNamed(cls, target.dot.member) => ArrayReadExpression(target.call.lineRef,
-          base.eoExpr, index.eoExpr)
+          base.expression, index.expression)
       () => call()
     let value = compileExpr(assign.value, resolver, exprType(compiled, resolver))
-    ret StmtOut(with assign(target = compiled, value = value.eoExpr),
-        concat(base.eoGlobals, index.eoGlobals) |> (globals) => concat(globals, value.eoGlobals),
-        mergeHints(base.eoHints, index.eoHints) |> (hints) => mergeHints(hints, value.eoHints))
+    ret StmtOut(with assign(target = compiled, value = value.expression),
+        concat(base.globals, index.globals) |> (globals) => concat(globals, value.globals),
+        mergeHints(base.hints, index.hints) |> (hints) => mergeHints(hints, value.hints))
 
   fun field(): StmtOut
     let target = compileExpr(assign.target, resolver, None)
-    let value = compileExpr(assign.value, resolver, exprType(target.eoExpr, resolver))
-    ret StmtOut(with assign(target = target.eoExpr, value = value.eoExpr), concat(target.eoGlobals, value.eoGlobals),
-        mergeHints(target.eoHints, value.eoHints))
+    let value = compileExpr(assign.value, resolver, exprType(target.expression, resolver))
+    ret StmtOut(with assign(target = target.expression, value = value.expression), concat(target.globals, value.globals),
+        mergeHints(target.hints, value.hints))
 
   ret match(_elementTarget(assign.target))
     (target: _ElementTarget) => element(target)
@@ -84,7 +84,7 @@ fun compileFieldAssign(assign: FieldAssignStatement, resolver: Resolver): StmtOu
 # list is the first).
 fun compileIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|None): StmtOut
   let lets = compileScoped(conditional.lets, resolver, retType)
-  let scope = localScope(lets.slStmts, resolver)
+  let scope = localScope(lets.statements, resolver)
 
   fun branch(statements: List<Statement>): StmtsOut
     ret compileScoped(collapseElseIf(innerFunctionsMarked(statements)), scope, retType)
@@ -92,16 +92,16 @@ fun compileIf(conditional: IfStatement, resolver: Resolver, retType: TypeSpec|No
   let condition = compileExpr(conditional.condition, scope, BuiltinSpec(conditional.lineRef, "bool"))
   let whenTrue = branch(conditional.trueBlock)
   let whenFalse = branch(conditional.falseBlock)
-  ret StmtOut(with conditional(lets = lets.slStmts, condition = condition.eoExpr, trueBlock = whenTrue.slStmts,
-      falseBlock = whenFalse.slStmts),
-      concat(lets.slGlobals, condition.eoGlobals)
-          |> (globals) => concat(globals, whenTrue.slGlobals)
-          |> (globals) => concat(globals, whenFalse.slGlobals),
-      withoutLocals(whenTrue.slHints, whenTrue.slStmts)
-          |> (hints) => mergeHints(condition.eoHints, hints)
-          |> (hints) => mergeHints(hints, withoutLocals(whenFalse.slHints, whenFalse.slStmts))
-          |> (hints) => mergeHints(lets.slHints, hints)
-          |> (hints) => withoutLocals(hints, lets.slStmts))
+  ret StmtOut(with conditional(lets = lets.statements, condition = condition.expression, trueBlock = whenTrue.statements,
+      falseBlock = whenFalse.statements),
+      concat(lets.globals, condition.globals)
+          |> (globals) => concat(globals, whenTrue.globals)
+          |> (globals) => concat(globals, whenFalse.globals),
+      withoutLocals(whenTrue.hints, whenTrue.statements)
+          |> (hints) => mergeHints(condition.hints, hints)
+          |> (hints) => mergeHints(hints, withoutLocals(whenFalse.hints, whenFalse.statements))
+          |> (hints) => mergeHints(lets.hints, hints)
+          |> (hints) => withoutLocals(hints, lets.statements))
 
 
 # ── element targets ─────────────────────────────────────────────────────────
