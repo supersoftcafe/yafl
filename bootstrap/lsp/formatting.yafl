@@ -29,52 +29,53 @@ import Bootstrap::StdlibCandidates
 # ── API ──────────────────────────────────────────────────────────────────────
 
 # The whole document, as one edit; no edits when it is already formatted.
-fun formattingReply(sv: Server, rq: Request): String
-  ret match(_document(sv, rq.rqParams))
-    (doc: (unit: String, text: String)) => match(formatSource(doc.text, doc.unit))
-      (f: ParseFailure) => _failed(rq, f, 0)
-      (out: String) => resultReply(rq.rqId, JsonArr(out == doc.text ? List() : listOf(_wholeEdit(doc.text, out))))
-    () => resultReply(rq.rqId, JsonNull())
+fun formattingReply(server: Server, request: Request): String
+  ret match(_document(server, request.parameters))
+    (document: (unit: String, text: String)) => match(formatSource(document.text, document.unit))
+      (failure: ParseFailure) => _failed(request, failure, 0)
+      (formatted: String) => resultReply(request.id,
+          JsonArr(formatted == document.text ? List() : listOf(_wholeEdit(document.text, formatted))))
+    () => resultReply(request.id, JsonNull())
 
 # The statements the selection touches, as one edit.
-fun rangeFormattingReply(sv: Server, rq: Request): String
-  let range = field(rq.rqParams, "range") ?? JsonNull()
+fun rangeFormattingReply(server: Server, request: Request): String
+  let range = field(request.parameters, "range") ?? JsonNull()
   let from = intField(field(range, "start") ?? JsonNull(), "line") ?? 0
   let end = field(range, "end") ?? JsonNull()
   let to = intField(end, "line") ?? from
   # A selection ending at the start of a line does not touch that line.
   let last = to > from && (intField(end, "character") ?? -1) == 0 ? to - 1 : to
-  ret match(_document(sv, rq.rqParams))
-    (doc: (unit: String, text: String)) => match(parseSource(doc.text, doc.unit))
-      (f: ParseFailure) => _failed(rq, f, 0)
-      (p: ParsedSource) => _selected(rq, doc.unit, doc.text, p.statements, from + 1, last + 1)
-    () => resultReply(rq.rqId, JsonNull())
+  ret match(_document(server, request.parameters))
+    (document: (unit: String, text: String)) => match(parseSource(document.text, document.unit))
+      (failure: ParseFailure) => _failed(request, failure, 0)
+      (parsed: ParsedSource) => _selected(request, document.unit, document.text, parsed.statements, from + 1, last + 1)
+    () => resultReply(request.id, JsonNull())
 
 
 # ── the document ─────────────────────────────────────────────────────────────
 
 # The open document the request names: its unit and its text.
-fun _document(sv: Server, parameters: JsonValue): (unit: String, text: String)|None
+fun _document(server: Server, parameters: JsonValue): (unit: String, text: String)|None
   let uri = stringField(field(parameters, "textDocument") ?? JsonNull(), "uri") ?? ""
-  ret match(unitOfUri(sv, uri))
-    (unit: String) => match(get(sv.svDocs, unit))
+  ret match(unitOfUri(server, uri))
+    (unit: String) => match(get(server.documents, unit))
       (text: String) => (unit = unit, text = text)
       () => None
     () => None
 
 # A failure to parse, its line moved by `offset` lines.
-fun _failed(rq: Request, f: ParseFailure, offset: Int): String
-  ret errorReply(rq.rqId, requestFailedCode, $"[{f.line + offset}:{f.column}] {f.message}")
+fun _failed(request: Request, failure: ParseFailure, offset: Int): String
+  ret errorReply(request.id, requestFailedCode, $"[{failure.line + offset}:{failure.column}] {failure.message}")
 
-fun _wholeEdit(text: String, out: String): JsonValue
+fun _wholeEdit(text: String, formatted: String): JsonValue
   let rows = split(text, "\n")
   let lastRow = _count(rows) - 1
-  let lastChars = _count(codepoints(head(takeLastOne(rows)) ?? ""))
-  ret _edit(_position(0, 0), lspPosition(text, lastRow + 1, lastChars + 1), out)
+  let lastCharacters = _count(codepoints(head(takeLastOne(rows)) ?? ""))
+  ret _edit(_position(0, 0), lspPosition(text, lastRow + 1, lastCharacters + 1), formatted)
 
-fun _edit(start: JsonValue, end: JsonValue, out: String): JsonValue
+fun _edit(start: JsonValue, end: JsonValue, replacement: String): JsonValue
   ret JsonObj(listOf(JsonPair("range", JsonObj(listOf(JsonPair("start", start), JsonPair("end", end)))),
-      JsonPair("newText", JsonStr(out))))
+      JsonPair("newText", JsonStr(replacement))))
 
 fun _position(row: Int, character: Int): JsonValue
   ret JsonObj(listOf(JsonPair("line", JsonInt(row)), JsonPair("character", JsonInt(character))))
@@ -84,7 +85,7 @@ fun _position(row: Int, character: Int): JsonValue
 
 # A statement where it starts, with the blocks of statements inside it: a
 # function's body, an `if`'s branches.
-class [final] _Item(itLine: Int, itBlocks: List<List<_Item>>)
+class [final] _Item(line: Int, blocks: List<List<_Item>>)
 
 fun _items(statements: List<Statement>): List<_Item>
   ret map(statements, _item)
@@ -94,7 +95,7 @@ fun _item(statement: Statement): _Item
     (function: FunctionStatement(body = body: BlockExpression)) => _Item(statement.lineRef.line,
         listOf(_bodyItems(body)))
     (branch: IfStatement) => _Item(statement.lineRef.line,
-        filter(listOf(_items(branch.trueBlock), _items(branch.falseBlock)), (b) => !isEmpty(b)))
+        filter(listOf(_items(branch.trueBlock), _items(branch.falseBlock)), (block) => !isEmpty(block)))
     () => _Item(statement.lineRef.line, List())
 
 # A body's statements, and its `ret` when it has one after them.
@@ -102,61 +103,62 @@ fun _bodyItems(body: BlockExpression): List<_Item>
   let statements = _items(body.statements)
   let value = expressionStart(body.value).line
   let after = match(head(takeLastOne(statements)))
-    (lastItem: _Item) => value > lastItem.itLine
+    (lastItem: _Item) => value > lastItem.line
     () => value > 0
   ret after ? append(statements, _Item(value, List())) : statements
 
 # The lines, from 1, the touched statements span; None when the selection
 # touches none.
 fun _span(items: List<_Item>, end: Int, rows: List<String>, from: Int, to: Int): (first: Int, last: Int)|None
-  let starts = map(items, (i) => i.itLine)
+  let starts = map(items, (item) => item.line)
   let stops = zipMap(starts, append(dropOne(starts), end + 1), (start, next) => _trimmed(rows, start, next - 1))
-  let touched = filter(_indices(items), (i) => forceNth(starts, i) <= to && forceNth(stops, i) >= from)
-  fun inside(i: Int): (first: Int, last: Int)|None
-    let stop = forceNth(stops, i)
-    ret firstSome(forceNth(items, i).itBlocks, (block) => match(head(block))
-      (first: _Item) if first.itLine <= from && to <= stop => _span(block, stop, rows, from, to)
+  let touched = filter(_indices(items), (index) => forceNth(starts, index) <= to && forceNth(stops, index) >= from)
+  fun inside(index: Int): (first: Int, last: Int)|None
+    let stop = forceNth(stops, index)
+    ret firstSome(forceNth(items, index).blocks, (block) => match(head(block))
+      (first: _Item) if first.line <= from && to <= stop => _span(block, stop, rows, from, to)
       () => None)
   ret match(head(touched), head(takeLastOne(touched)))
     (one: Int, other: Int) if one == other =>
         inside(one) ?? (first = forceNth(starts, one), last = forceNth(stops, one))
     (one: Int, other: Int) => (first = forceNth(starts, one), last = forceNth(stops, other))
-    (o, t) => None
+    (none, nothing) => None
 
 # The last line of a span from `start` to `stop`, blank lines at its end left
 # to what follows.
 fun [tail] _trimmed(rows: List<String>, start: Int, stop: Int): Int
   ret stop > start && trimStart(forceNth(rows, stop - 1)) == "" ? _trimmed(rows, start, stop - 1) : stop
 
-fun _indices<T>(xs: List<T>): List<Int>
-  ret fold(xs, List<Int>(), (acc, x) => append(acc, _count(acc)))
+fun _indices<T>(items: List<T>): List<Int>
+  ret fold(items, List<Int>(), (indices, item) => append(indices, _count(indices)))
 
-fun _selected(rq: Request, unit: String, text: String, statements: List<Statement>, from: Int, to: Int): String
+fun _selected(request: Request, unit: String, text: String, statements: List<Statement>, from: Int,
+    to: Int): String
   let rows = split(text, "\n")
   ret match(_span(_items(statements), _count(rows), rows, from, to))
-    (span: (first: Int, last: Int)) => _spanReply(rq, unit, rows, span.first, span.last)
-    () => resultReply(rq.rqId, JsonArr(List()))
+    (span: (first: Int, last: Int)) => _spanReply(request, unit, rows, span.first, span.last)
+    () => resultReply(request.id, JsonArr(List()))
 
 # The span's lines formatted at their block's depth: a block's statements as
 # the body of a function, which is then taken off again.
-fun _spanReply(rq: Request, unit: String, rows: List<String>, first: Int, last: Int): String
+fun _spanReply(request: Request, unit: String, rows: List<String>, first: Int, last: Int): String
   let lines = _slice(rows, first - 1, last)
-  let original = join(map(lines, (l) => $"{l}\n"), "")
+  let original = join(map(lines, (line) => $"{line}\n"), "")
   let indent = length(forceNth(rows, first - 1)) - length(trimStart(forceNth(rows, first - 1)))
   let formatted = indent == 0 ? formatSourceIn(original, unit, 120) : _nested(lines, indent, unit)
   ret match(formatted)
-    (f: ParseFailure) => _failed(rq, f, first - (indent == 0 ? 1 : 2))
-    (out: String) => resultReply(rq.rqId,
-        JsonArr(out == original ? List() : listOf(_edit(_position(first - 1, 0), _position(last, 0), out))))
+    (failure: ParseFailure) => _failed(request, failure, first - (indent == 0 ? 1 : 2))
+    (text: String) => resultReply(request.id,
+        JsonArr(text == original ? List() : listOf(_edit(_position(first - 1, 0), _position(last, 0), text))))
 
 fun _nested(lines: List<String>, indent: Int, unit: String): String|ParseFailure
-  let body = map(lines, (l) => trimStart(l) == "" ? "" : $"  {_dedented(l, indent)}")
+  let body = map(lines, (line) => trimStart(line) == "" ? "" : $"  {_dedented(line, indent)}")
   let source = join(prepend("fun __fragment__(): None", body), "\n") + "\n"
   ret match(formatSourceIn(source, unit, 120 - indent + 2))
-    (f: ParseFailure) => f
-    (out: String) => split(out, "\n")
+    (failure: ParseFailure) => failure
+    (text: String) => split(text, "\n")
         |> (outRows) => _slice(outRows, 1, _count(outRows) - 1)
-        |> (bodyRows) => join(map(bodyRows, (l) => _reindented(l, indent)), "")
+        |> (bodyRows) => join(map(bodyRows, (line) => _reindented(line, indent)), "")
 
 # A formatted body line back at the block's depth.
 fun _reindented(line: String, indent: Int): String
@@ -167,13 +169,14 @@ fun _dedented(line: String, indent: Int): String
   let spaces = length(line) - length(trimStart(line))
   ret slice(line, spaces < indent ? spaces : indent, length(line))
 
-fun _count<T>(xs: List<T>): Int
-  ret fold(xs, 0, (n, x) => n + 1)
+fun _count<T>(items: List<T>): Int
+  ret fold(items, 0, (count, item) => count + 1)
 
-fun _spaces(n: Int): String
-  ret fold(range(0, n), "", (acc, i) => $"{acc} ")
+fun _spaces(count: Int): String
+  ret fold(range(0, count), "", (spaces, index) => $"{spaces} ")
 
 # Rows `from` (from 0) up to `to`, exclusive.
 fun _slice(rows: List<String>, from: Int, to: Int): List<String>
-  ret fold(rows, (i = 0, out = List<String>()),
-      (acc, row) => (i = acc.i + 1, out = acc.i >= from && acc.i < to ? append(acc.out, row) : acc.out)).out
+  ret fold(rows, (index = 0, kept = List<String>()),
+      (state, row) => (index = state.index + 1,
+          kept = state.index >= from && state.index < to ? append(state.kept, row) : state.kept)).kept

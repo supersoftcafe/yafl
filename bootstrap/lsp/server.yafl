@@ -34,6 +34,7 @@ import Bootstrap::Lsp::Formatting
 import Bootstrap::Lsp::Framing
 import Bootstrap::Lsp::Navigation
 import Bootstrap::Lsp::Protocol
+import Bootstrap::Lsp::Tests
 import Bootstrap::Lsp::Workspace
 import Bootstrap::Types::CheckTypes
 
@@ -44,21 +45,23 @@ enum Phase
   enum Waiting() # before `initialize`
   enum Running()
   enum ShutDown() # after `shutdown`, waiting for `exit`
-  enum Exited(exCode: Int) # after `exit`, with the session's exit code
+  enum Exited(code: Int) # after `exit`, with the session's exit code
 
-# svRoot: the workspace folder, the program's root. svDocs: the text of each
-# open document, by unit name. svEdits counts the edits so far, and an analysis is
-# of the edit it was made after. svLibs: the libraries once loaded, or why
+# root: the workspace folder, the program's root. documents: the text of each
+# open document, by unit name. edits counts the edits so far, and an analysis is
+# of the edit it was made after. libraries: the libraries once loaded, or why
 # they could not be; a failure is tried again on the next analysis, so a
 # library fixed meanwhile is picked up.
-class [final] Server(svPhase: Phase, svRoot: String|None, svDocs: Dict<String, String>, svEdits: Int,
-    svLibs: Libraries|LibraryFailure|None, svReport: Report|None)
+class [final] Server(phase: Phase, root: String|None, documents: Dict<String, String>, edits: Int,
+    libraries: Libraries|LibraryFailure|None, report: Report|None)
 
 # An analysis: the edit it is of, what it found, and the text of every unit
-# it read, which its positions are counted in. rpUses and rpPlaces: the
-# program's uses of names and its declarations (navigation.yafl).
-class [final] Report(rpEdit: Int, rpErrs: Set<Diagnostic>, rpTexts: Dict<String, String>, rpUses: Uses,
-    rpPlaces: Dict<String, Place>)
+# it read, which its positions are counted in. uses and places: the
+# program's uses of names and its declarations (navigation.yafl); tests: its
+# `[test]` functions (tests.yafl), or those of the last analysis that found
+# any, while the program does not parse.
+class [final] Report(edit: Int, errors: Set<Diagnostic>, texts: Dict<String, String>, uses: Uses,
+    places: Dict<String, Place>, tests: List<TestEntry>)
 
 fun _freshServer(): Server
   ret Server(Waiting(), None, Dict(), 0, None, None)
@@ -66,66 +69,70 @@ fun _freshServer(): Server
 # What an analysis reads from disk: the installed libraries, when they have
 # not been read yet, with the folder holding each one's files; and the
 # program's sources. None when a message needs no analysis.
-class [final] Captured(cpLibs: LibResult|None, cpFolders: Dict<String, String>, cpSrcs: List<LibSource>|String|None)
+class [final] Captured(libraries: LibResult|None, folders: Dict<String, String>, sources: List<LibSource>|String|None)
 
 
 # ── the step ─────────────────────────────────────────────────────────────────
 
 # The state after a message, and its replies; Done() when it ends the session.
-fun step(sv: Server, cp: Captured, m: Message): (:Server, :Next<List<String>>)
-  ret match(m)
-    (rq: Request) => request(sv, cp, rq)
-    (nt: Notification) => _notification(sv, nt)
-    (cr: ClientReply) => _replying(sv, List())
-    (mf: Malformed) => _replying(sv, _repliesOf(mf.mfReply))
+fun step(server: Server, capture: Captured, message: Message): (:Server, :Next<List<String>>)
+  ret match(message)
+    (incoming: Request) => request(server, capture, incoming)
+    (notification: Notification) => _notification(server, notification)
+    (clientReply: ClientReply) => _replying(server, List())
+    (malformed: Malformed) => _replying(server, _repliesOf(malformed.reply))
 
-fun _replying(sv: Server, replies: List<String>): (:Server, :Next<List<String>>)
-  ret (sv, More<List<String>>(replies))
+fun _replying(server: Server, replies: List<String>): (:Server, :Next<List<String>>)
+  ret (server, More<List<String>>(replies))
 
 fun _repliesOf(reply: String|None): List<String>
   ret match(reply)
-    (r: String) => listOf(r)
+    (text: String) => listOf(text)
     () => List()
 
-fun request(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>)
-  ret match(sv.svPhase)
-    (w: Waiting) => rq.rqMethod == "initialize"
-        ? _replying(with sv(svPhase = Running(), svRoot = _workspaceRoot(rq.rqParams)),
-            listOf(resultReply(rq.rqId, _initializeResult())))
-        : _replying(sv, listOf(errorReply(rq.rqId, serverNotInitializedCode(), "the server is not initialized")))
-    (r: Running) => _running(sv, cp, rq)
-    (other) => _replying(sv, listOf(errorReply(rq.rqId, invalidRequestCode(), "the server is shutting down")))
+fun request(server: Server, capture: Captured, request: Request): (:Server, :Next<List<String>>)
+  ret match(server.phase)
+    (waiting: Waiting) => request.method == "initialize"
+        ? _replying(with server(phase = Running(), root = _workspaceRoot(request.parameters)),
+            listOf(resultReply(request.id, _initializeResult())))
+        : _replying(server,
+            listOf(errorReply(request.id, serverNotInitializedCode(), "the server is not initialized")))
+    (running: Running) => _running(server, capture, request)
+    (other) => _replying(server, listOf(errorReply(request.id, invalidRequestCode(), "the server is shutting down")))
 
-fun _running(sv: Server, cp: Captured, rq: Request): (:Server, :Next<List<String>>)
-  ret match(get(analysisAnswers, rq.rqMethod), get(textAnswers, rq.rqMethod))
-    (answer: (:Server, :Request): String, t) => _analysed(sv, cp)
-        |> (fresh) => _replying(fresh, listOf(answer(fresh, rq)))
-    (a, answer: (:Server, :Request): String) => _replying(sv, listOf(answer(sv, rq)))
-    (a, t) =>
-        rq.rqMethod == "shutdown" ? _replying(with sv(svPhase = ShutDown()), listOf(resultReply(rq.rqId, JsonNull())))
-        : _replying(sv, listOf(errorReply(rq.rqId, methodNotFoundCode(), $"unknown method: {rq.rqMethod}")))
+fun _running(server: Server, capture: Captured, request: Request): (:Server, :Next<List<String>>)
+  ret match(get(analysisAnswers, request.method), get(textAnswers, request.method))
+    (answer: (:Server, :Request): String, textAnswer) => _analysed(server, capture)
+        |> (fresh) => _replying(fresh, listOf(answer(fresh, request)))
+    (analysisAnswer, answer: (:Server, :Request): String) => _replying(server, listOf(answer(server, request)))
+    (analysisAnswer, textAnswer) =>
+        request.method == "shutdown"
+        ? _replying(with server(phase = ShutDown()), listOf(resultReply(request.id, JsonNull())))
+        : _replying(server, listOf(errorReply(request.id, methodNotFoundCode(), $"unknown method: {request.method}")))
 
 # The requests answered from an analysis, each with how. The one list: a
 # request named here is analysed first, so no answer comes from text older
 # than the request.
 let analysisAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:Server, :Request): String>()
-    |> (d) => put(d, "textDocument/diagnostic", diagnosticReply)
-    |> (d) => put(d, "textDocument/definition", definitionReply)
-    |> (d) => put(d, "textDocument/references", referencesReply)
+    |> (answers) => put(answers, "textDocument/diagnostic", diagnosticReply)
+    |> (answers) => put(answers, "textDocument/definition", definitionReply)
+    |> (answers) => put(answers, "textDocument/references", referencesReply)
+    |> (answers) => put(answers, "yafl/tests", testsReply)
 
 # The requests answered from a document's text alone, with no analysis.
 let textAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:Server, :Request): String>()
-    |> (d) => put(d, "textDocument/formatting", formattingReply)
-    |> (d) => put(d, "textDocument/rangeFormatting", rangeFormattingReply)
+    |> (answers) => put(answers, "textDocument/formatting", formattingReply)
+    |> (answers) => put(answers, "textDocument/rangeFormatting", rangeFormattingReply)
 
 # Notifications get no reply. Unknown ones are ignored, as the protocol asks.
-fun _notification(sv: Server, nt: Notification): (:Server, :Next<List<String>>)
-  ret match(nt.ntMethod)
-    (*"exit") => (with sv(svPhase = Exited(sv.svPhase is ShutDown ? 0 : 1)), Done<List<String>>())
-    (*"textDocument/didOpen") => _replying(opened(sv, nt.ntParams), List())
-    (*"textDocument/didChange") => _replying(changed(sv, nt.ntParams), List())
-    (*"textDocument/didClose") => _replying(closed(sv, nt.ntParams), List())
-    (other) => _replying(sv, List())
+fun _notification(server: Server, notification: Notification): (:Server, :Next<List<String>>)
+  ret match(notification.method)
+    (*"exit") => (with server(phase = Exited(server.phase is ShutDown ? 0 : 1)), Done<List<String>>())
+    (*"textDocument/didOpen") => _replying(opened(server, notification.parameters), List())
+    (*"textDocument/didChange") => _replying(changed(server, notification.parameters), List())
+    (*"textDocument/didClose") => _replying(closed(server, notification.parameters), List())
+    (*"workspace/didChangeWatchedFiles") => _replying(watched(server, notification.parameters), List())
+    (other) => _replying(server, List())
 
 # The workspace folder: the first of `workspaceFolders`, else `rootUri`.
 fun _workspaceRoot(parameters: JsonValue): String|None
@@ -163,78 +170,87 @@ fun _initializeResult(): JsonValue
 
 # ── analysis, on demand ──────────────────────────────────────────────────────
 
-# Whether handling `m` analyses: a request that answers from an analysis,
+# Whether handling `message` analyses: a request that answers from an analysis,
 # while running, when the stored analysis is older than the latest edit.
-fun _needsAnalysis(sv: Server, m: Message): Bool
-  ret match(sv.svPhase, m)
-    (r: Running, rq: Request) => get(analysisAnswers, rq.rqMethod) !is None && !_isFresh(sv)
-    (p, other) => false
+fun _needsAnalysis(server: Server, message: Message): Bool
+  ret match(server.phase, message)
+    (running: Running, request: Request) => get(analysisAnswers, request.method) !is None && !_isFresh(server)
+    (phase, other) => false
 
-fun _isFresh(sv: Server): Bool
-  ret match(sv.svReport)
-    (r: Report) => r.rpEdit == sv.svEdits
+fun _isFresh(server: Server): Bool
+  ret match(server.report)
+    (report: Report) => report.edit == server.edits
     () => false
 
-# What the analysis `m` needs reads from disk, if it needs one.
-fun captured(sv: Server, m: Message): Captured
-  if !_needsAnalysis(sv, m)
+# What the analysis `message` needs reads from disk, if it needs one.
+fun captured(server: Server, message: Message): Captured
+  if !_needsAnalysis(server, message)
     ret Captured(None, Dict(), None)
-  let libs = sv.svLibs is Libraries ? None : installedLibraries(sv.svRoot)
-  let folders = match(libs)
+  let libraries = server.libraries is Libraries ? None : installedLibraries(server.root)
+  let folders = match(libraries)
     (ok: LibsOk) => libraryFolders(ok.libraries)
     (other) => Dict<String, String>()
-  ret match(sv.svRoot)
-    (root: String) => Captured(libs, folders, programSources(root, sv.svDocs))
-    () => Captured(libs, folders, List<LibSource>())
+  ret match(server.root)
+    (root: String) => Captured(libraries, folders, programSources(root, server.documents))
+    () => Captured(libraries, folders, List<LibSource>())
 
 # The server with an analysis of its latest edit, when the sources for one
 # were captured; else as it is. A workspace that cannot be listed is the
 # analysis's one error, as it is a compile's.
-fun _analysed(sv: Server, cp: Captured): Server
-  ret match(cp.cpSrcs)
-    (srcs: List<LibSource>) => _reanalysed(_withLibraries(sv, cp), srcs)
-    (why: String) => with sv(svReport = Report(sv.svEdits, setOf(Diagnostic(syntheticLine("", 1, 1), why)), Dict(),
-        noUses(), Dict()))
-    () => sv
+fun _analysed(server: Server, capture: Captured): Server
+  ret match(capture.sources)
+    (sources: List<LibSource>) => _reanalysed(_withLibraries(server, capture), sources)
+    (why: String) => with server(report = Report(server.edits,
+        setOf(Diagnostic(syntheticLine("", 1, 1), why)), Dict(), noUses(), Dict(), _keptTests(server)))
+    () => server
 
-fun _withLibraries(sv: Server, cp: Captured): Server
-  ret match(cp.cpLibs)
-    (r: LibResult) => with sv(svLibs = librariesFrom(r, cp.cpFolders))
-    () => sv
+fun _withLibraries(server: Server, capture: Captured): Server
+  ret match(capture.libraries)
+    (result: LibResult) => with server(libraries = librariesFrom(result, capture.folders))
+    () => server
 
-fun _reanalysed(sv: Server, srcs: List<LibSource>): Server
-  let texts = fold(srcs, Dict<String, String>(), (d, x) => put(d, x.fileName, x.text))
-  let found = match(sv.svLibs, sv.svRoot)
-    (l: Libraries, root: String) => examinedProgram(l, root, srcs, _defaultWarnings())
-    (l: Libraries, n) => examined(Set())
-    (f: LibraryFailure, root) => examined(failureDiagnostics(f))
-    (n, root) => examined(setOf(Diagnostic(syntheticLine("", 1, 1), "the libraries were not read")))
-  ret with sv(svReport = Report(sv.svEdits, found.exErrs, texts, found.exUses, found.exPlaces))
+fun _reanalysed(server: Server, sources: List<LibSource>): Server
+  let texts = fold(sources, Dict<String, String>(),
+      (dictionary, source) => put(dictionary, source.fileName, source.text))
+  let found = match(server.libraries, server.root)
+    (libraries: Libraries, root: String) => examinedProgram(libraries, root, sources, _defaultWarnings())
+    (libraries: Libraries, none) => examined(Set())
+    (failure: LibraryFailure, root) => examined(failureDiagnostics(failure))
+    (none, root) => examined(setOf(Diagnostic(syntheticLine("", 1, 1), "the libraries were not read")))
+  ret with server(report = Report(server.edits, found.errors, texts, found.uses, found.places,
+      found.tests ?? _keptTests(server)))
+
+# The tests of the analysis before: text that does not parse has none to
+# give, and an editor's list of tests should not empty while it is typed.
+fun _keptTests(server: Server): List<TestEntry>
+  ret match(server.report)
+    (report: Report) => report.tests
+    () => List()
 
 fun _defaultWarnings(): Set<String>
   ret match(resolveEnabledWarnings(List()))
-    (ok: ResolvedWarnings) => ok.enabledWarnings
-    (e: InvalidWarning) => Set()
+    (resolved: ResolvedWarnings) => resolved.enabledWarnings
+    (invalid: InvalidWarning) => Set()
 
 
 # ── the session ──────────────────────────────────────────────────────────────
 
 fun [impure] lspMain(): Int|IOError
-  let s = serve(stdin(), stdout(), _freshServer(), _readDecoded, captured, step, writeMessage)
-  ret _closeBoth(s.input, s.output, _exitCode(s.state, s.failure))
+  let session = serve(stdin(), stdout(), _freshServer(), _readDecoded, captured, step, writeMessage)
+  ret _closeBoth(session.input, session.output, _exitCode(session.state, session.failure))
 
 fun _readDecoded(io: IO): (:IO, :Next<Message>)
-  let r = readMessage(io)
-  ret match(r.v)
-    (m: More<String>) => (r.io, More<Message>(decodeMessage(m.value)))
-    (d: Done<String>) => (r.io, Done<Message>())
-    (f: Failed<String>) => (r.io, Failed<Message>(f.why))
+  let incoming = readMessage(io)
+  ret match(incoming.v)
+    (more: More<String>) => (incoming.io, More<Message>(decodeMessage(more.value)))
+    (done: Done<String>) => (incoming.io, Done<Message>())
+    (failed: Failed<String>) => (incoming.io, Failed<Message>(failed.why))
 
 # 0 only for an `exit` after `shutdown`.
-fun _exitCode(sv: Server, failure: String|None): Int
-  ret match(sv.svPhase, failure)
-    (x: Exited, n: None) => x.exCode
-    (p, f) => 1
+fun _exitCode(server: Server, failure: String|None): Int
+  ret match(server.phase, failure)
+    (exited: Exited, none: None) => exited.code
+    (phase, why) => 1
 
 # Both handles are released; a close that fails is the session's error.
 fun _closeBoth(input: IO, output: IO, code: Int): Int|IOError

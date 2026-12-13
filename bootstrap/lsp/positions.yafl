@@ -9,56 +9,59 @@ import System
 import System::Containers
 import System::Json
 
-# The position of the compiler's (line, col) in `text`.
-fun lspPosition(text: String, line: Int, col: Int): JsonValue
+# The position of the compiler's (line, column) in `text`.
+fun lspPosition(text: String, line: Int, column: Int): JsonValue
   let row = line > 0 ? line - 1 : 0
   ret JsonObj(listOf(JsonPair("line", JsonInt(row)),
-      JsonPair("character", JsonInt(_utf16Units(text, lineStart(text, row, 0), col - 1, 0)))))
+      JsonPair("character", JsonInt(_utf16Units(text, lineStart(text, row, 0), column - 1, 0)))))
 
 # The byte offset where line `row` (from 0) starts; the end of the text when
 # there are fewer lines.
-fun [tail] lineStart(text: String, row: Int, off: Int): Int
+fun [tail] lineStart(text: String, row: Int, offset: Int): Int
   if row <= 0
-    ret off
-  let nl = findByte(text, '\n', off)
-  ret nl < 0 ? length(text) : lineStart(text, row - 1, nl + 1)
+    ret offset
+  let newline = findByte(text, '\n', offset)
+  ret newline < 0 ? length(text) : lineStart(text, row - 1, newline + 1)
 
-# The UTF-16 units in the first `chars` characters from `off`, stopping at the
-# end of the line.
-fun [tail] _utf16Units(text: String, off: Int, chars: Int, acc: Int): Int
-  if chars <= 0
-    ret acc
-  ret match(decode(text, off))
-    (d: (cp: Int32, next: Int)) =>
-        d.cp == '\n' ? acc : _utf16Units(text, d.next, chars - 1, acc + (d.cp >= 0x10000i32 ? 2 : 1))
-    () => acc
+# The UTF-16 units in the first `characters` characters from `offset`, stopping
+# at the end of the line.
+fun [tail] _utf16Units(text: String, offset: Int, characters: Int, counted: Int): Int
+  if characters <= 0
+    ret counted
+  ret match(decode(text, offset))
+    (decoded: (cp: Int32, next: Int)) =>
+        decoded.cp == '\n' ? counted
+        : _utf16Units(text, decoded.next, characters - 1, counted + (decoded.cp >= 0x10000i32 ? 2 : 1))
+    () => counted
 
-# The range of `length` characters from the compiler's (line, col).
-fun lspRange(text: String, line: Int, col: Int, length: Int): JsonValue
-  ret JsonObj(listOf(JsonPair("start", lspPosition(text, line, col)),
-      JsonPair("end", lspPosition(text, line, col + length))))
+# The range of `length` characters from the compiler's (line, column).
+fun lspRange(text: String, line: Int, column: Int, length: Int): JsonValue
+  ret JsonObj(listOf(JsonPair("start", lspPosition(text, line, column)),
+      JsonPair("end", lspPosition(text, line, column + length))))
 
 # The compiler's column of the character `units` UTF-16 units into line `row`
 # (from 0): the inverse of lspPosition.
 fun compilerColumn(text: String, row: Int, units: Int): Int
   ret _charsIn(text, lineStart(text, row, 0), units, 1)
 
-fun [tail] _charsIn(text: String, off: Int, units: Int, col: Int): Int
+fun [tail] _charsIn(text: String, offset: Int, units: Int, column: Int): Int
   if units <= 0
-    ret col
-  ret match(decode(text, off))
-    (d: (cp: Int32, next: Int)) =>
-        d.cp == '\n' ? col : _charsIn(text, d.next, units - (d.cp >= 0x10000i32 ? 2 : 1), col + 1)
-    () => col
+    ret column
+  ret match(decode(text, offset))
+    (decoded: (cp: Int32, next: Int)) =>
+        decoded.cp == '\n' ? column
+        : _charsIn(text, decoded.next, units - (decoded.cp >= 0x10000i32 ? 2 : 1), column + 1)
+    () => column
 
 
 # ── characters in the text ───────────────────────────────────────────────────
 
-# The byte offset `chars` characters after `off`, stopping at the end of the
-# line.
-fun [tail] charOffset(text: String, off: Int, chars: Int): Int
-  if chars <= 0
-    ret off
-  ret match(decode(text, off))
-    (d: (cp: Int32, next: Int)) => d.cp == '\n' ? off : charOffset(text, d.next, chars - 1)
-    () => off
+# The byte offset `characters` characters after `offset`, stopping at the end of
+# the line.
+fun [tail] charOffset(text: String, offset: Int, characters: Int): Int
+  if characters <= 0
+    ret offset
+  ret match(decode(text, offset))
+    (decoded: (cp: Int32, next: Int)) =>
+        decoded.cp == '\n' ? offset : charOffset(text, decoded.next, characters - 1)
+    () => offset

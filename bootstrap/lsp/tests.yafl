@@ -1,0 +1,39 @@
+# bootstrap/lsp/tests.yafl — `yafl/tests`, the program's `[test]` functions.
+#
+# The reply is `{edit, tests}`. `tests` is every `[test]` function, in id order
+# (a stable order for a client's tree; the binary runs them in file order),
+# each with the id the binary reports it by, its description, and where its
+# name is written. They come from the
+# analysis, so nothing is built to list them, and a program that does not
+# compile still has them, unless it does not parse.
+#
+# `edit` is the number of the edit the answer is of. A client that builds a
+# test binary records it, and builds another only when it is not the number
+# the next answer carries: the server already knows when the program changed,
+# so nothing is hashed and the compiler keeps no cache.
+
+namespace Bootstrap::Lsp::Tests
+
+import System
+import System::Containers
+import System::Json
+
+import Bootstrap::Lsp::Analysis
+import Bootstrap::Lsp::Positions
+import Bootstrap::Lsp::Protocol
+import Bootstrap::Lsp::Server
+import Bootstrap::Lsp::Workspace
+
+fun testsReply(server: Server, request: Request): String
+  fun testItem(report: Report, root: String, test: TestEntry): JsonValue
+    let at = test.at
+    ret JsonObj(listOf(JsonPair("id", JsonStr(test.id)), JsonPair("description", JsonStr(test.description)),
+        JsonPair("uri", JsonStr(pathUri($"{root}/{at.filename}"))),
+        JsonPair("range", lspRange(get(report.texts, at.filename) ?? "", at.line, at.offset, at.length))))
+
+  let tests = match(server.report, server.root)
+    (report: Report, root: String) => map(sortBy(report.tests, (left, right) => left.id < right.id),
+        (test) => testItem(report, root, test))
+    (report, root) => List<JsonValue>()
+  ret resultReply(request.id,
+      JsonObj(listOf(JsonPair("edit", JsonInt(server.edits)), JsonPair("tests", JsonArr(tests)))))

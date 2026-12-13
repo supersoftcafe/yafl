@@ -8,6 +8,17 @@ Language support for [YAFL](../README.md) source files (`.yafl`):
   definition; and find references, into the libraries too. The compiler to run
   is the `yafl.server.path` setting, `yaflc` on `PATH` by default.
 
+- **Tests in the Test Explorer** (`testing.js`) — each `[test]` function is
+  listed (the server's `yafl/tests`) and runs from the Testing view or the
+  gutter beside it. A run saves the unsaved `.yafl` documents (a document that
+  cannot be saved stops the run), builds the test binary with
+  `yaflc --test -o <storage> <folder>` only when the program has changed since
+  the last build (the server numbers every edit), and streams the binary's
+  `--format json` events into the results. A build that fails shows the
+  compiler's diagnostics in the run output. `yafl.test.buildArguments` adds
+  compiler arguments, such as `-O 0`. `npm test` runs the logic's own tests
+  without VS Code.
+
 - **Syntax highlighting** — a TextMate grammar (`syntaxes/yafl.tmLanguage.json`)
   kept in step with the compiler tokenizer (`compiler/parsing/tokenizer.py`):
   keywords, `#` comments, string / char / `re"..."` regex literals, numeric

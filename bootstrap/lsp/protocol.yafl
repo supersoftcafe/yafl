@@ -15,26 +15,26 @@ import System::Json
 import Bootstrap::StdlibCandidates
 
 enum Message
-  enum Request(rqId: JsonValue, rqMethod: String, rqParams: JsonValue)
-  enum Notification(ntMethod: String, ntParams: JsonValue)
+  enum Request(id: JsonValue, method: String, parameters: JsonValue)
+  enum Notification(method: String, parameters: JsonValue)
   enum ClientReply()
   # A body that is not a message: its reply, when one can be addressed.
-  enum Malformed(mfReply: String|None)
+  enum Malformed(reply: String|None)
 
 fun decodeMessage(body: String): Message
   ret match(parse(body))
-    (e: JsonParseError) => Malformed(errorReply(JsonNull(), _parseErrorCode(), "the message is not JSON"))
-    (v: JsonValue) => _decodeValue(v)
+    (error: JsonParseError) => Malformed(errorReply(JsonNull(), _parseErrorCode(), "the message is not JSON"))
+    (value: JsonValue) => _decodeValue(value)
 
-fun _decodeValue(v: JsonValue): Message
-  ret match(field(v, "method"))
-    (m: JsonStr) => match(field(v, "id"))
-      (id: JsonValue) => Request(id, m.strValue, field(v, "params") ?? JsonNull())
-      () => Notification(m.strValue, field(v, "params") ?? JsonNull())
-    (o: JsonValue) => match(field(v, "id"))
+fun _decodeValue(value: JsonValue): Message
+  ret match(field(value, "method"))
+    (method: JsonStr) => match(field(value, "id"))
+      (id: JsonValue) => Request(id, method.strValue, field(value, "params") ?? JsonNull())
+      () => Notification(method.strValue, field(value, "params") ?? JsonNull())
+    (other: JsonValue) => match(field(value, "id"))
       (id: JsonValue) => Malformed(errorReply(id, invalidRequestCode(), "the method is not a string"))
       () => Malformed(None)
-    () => match(field(v, "id"))
+    () => match(field(value, "id"))
       (id: JsonValue) => ClientReply()
       () => Malformed(None)
 
@@ -65,21 +65,21 @@ let requestFailedCode = -32803
 
 # ── reading JSON ─────────────────────────────────────────────────────────────
 
-# The value under `key` in an object; None when `v` is not an object or has
+# The value under `key` in an object; None when `value` is not an object or has
 # no such key.
-fun field(v: JsonValue, key: String): JsonValue|None
-  ret match(v)
-    (o: JsonObj) => match(firstWhere(o.pairs, (p) => p.key == key))
-      (p: JsonPair) => p.value
+fun field(value: JsonValue, key: String): JsonValue|None
+  ret match(value)
+    (object: JsonObj) => match(firstWhere(object.pairs, (pair) => pair.key == key))
+      (found: JsonPair) => found.value
       () => None
-    (x: JsonValue) => None
+    (other: JsonValue) => None
 
-fun stringField(v: JsonValue, key: String): String|None
-  ret match(field(v, key))
-    (s: JsonStr) => s.strValue
+fun stringField(value: JsonValue, key: String): String|None
+  ret match(field(value, key))
+    (string: JsonStr) => string.strValue
     () => None
 
-fun intField(v: JsonValue, key: String): Int|None
-  ret match(field(v, key))
-    (i: JsonInt) => i.intValue
+fun intField(value: JsonValue, key: String): Int|None
+  ret match(field(value, key))
+    (integer: JsonInt) => integer.intValue
     () => None

@@ -22,25 +22,25 @@ import System::Server
 # ── reading ──────────────────────────────────────────────────────────────────
 
 fun readMessage(io: IO): (io: IO, v: Next<String>)
-  let h = _readHeaders(io, None, true)
-  ret match(h.v)
-    (n: Int) => _readBody(h.io, n, "")
-    (x: Next<String>) => (h.io, x)
+  let headers = _readHeaders(io, None, true)
+  ret match(headers.v)
+    (length: Int) => _readBody(headers.io, length, "")
+    (ended: Next<String>) => (headers.io, ended)
 
 # Header lines up to the empty line that ends them: the Content-Length, or
 # why there is none. `first`: nothing of this message has been read yet, so
 # the end of the stream here is a clean end.
 fun [tail] _readHeaders(io: IO, declared: Int|None, first: Bool): (io: IO, v: Int|Next<String>)
-  let r = readLine(io, 8192)
-  ret match(r.v)
-    (e: EOFError) => (r.io, first ? Done<String>() : Failed<String>("the stream ended inside a header"))
-    (e: IOError) => (r.io, Failed<String>("the header cannot be read"))
-    (line: String) => trimEnd(line) == "" ? (r.io, _headersEnd(declared))
-        : _readHeaders(r.io, _headerLength(trimEnd(line), declared), false)
+  let read = readLine(io, 8192)
+  ret match(read.v)
+    (eof: EOFError) => (read.io, first ? Done<String>() : Failed<String>("the stream ended inside a header"))
+    (error: IOError) => (read.io, Failed<String>("the header cannot be read"))
+    (line: String) => trimEnd(line) == "" ? (read.io, _headersEnd(declared))
+        : _readHeaders(read.io, _headerLength(trimEnd(line), declared), false)
 
 fun _headersEnd(declared: Int|None): Int|Next<String>
   ret match(declared)
-    (n: Int) => n
+    (length: Int) => length
     () => Failed<String>("a message has no Content-Length")
 
 # A header's name is not case-sensitive (`content-length:` is the same header).
@@ -50,24 +50,25 @@ fun _headerLength(line: String, declared: Int|None): Int|None
       ? parseInt(trim(slice(line, colon + 1, length(line))))
       : declared
 
-fun [tail] _sameIgnoringCase(a: String, b: String, i: Int): Bool
-  if length(a) != length(b)
+fun [tail] _sameIgnoringCase(left: String, right: String, at: Int): Bool
+  if length(left) != length(right)
     ret false
-  if i >= length(a)
+  if at >= length(left)
     ret true
-  ret lowered(System::byteAt(a, i)) == lowered(System::byteAt(b, i)) && _sameIgnoringCase(a, b, i + 1)
+  ret lowered(System::byteAt(left, at)) == lowered(System::byteAt(right, at))
+      && _sameIgnoringCase(left, right, at + 1)
 
-fun lowered(c: Int32): Int32
-  ret c >= 'A' && c <= 'Z' ? c + 32i32 : c
+fun lowered(character: Int32): Int32
+  ret character >= 'A' && character <= 'Z' ? character + 32i32 : character
 
-# Exactly `n` bytes: a read may return fewer than it was asked for.
-fun [tail] _readBody(io: IO, n: Int, acc: String): (io: IO, v: Next<String>)
-  if length(acc) >= n
-    ret (io, More<String>(acc))
-  let r = io.read(n - length(acc))
-  ret match(r.v)
-    (part: String) => _readBody(r.io, n, acc + part)
-    (e: IOError) => (r.io, Failed<String>("the stream ended inside a message"))
+# Exactly `size` bytes: a read may return fewer than it was asked for.
+fun [tail] _readBody(io: IO, size: Int, body: String): (io: IO, v: Next<String>)
+  if length(body) >= size
+    ret (io, More<String>(body))
+  let read = io.read(size - length(body))
+  ret match(read.v)
+    (part: String) => _readBody(read.io, size, body + part)
+    (error: IOError) => (read.io, Failed<String>("the stream ended inside a message"))
 
 
 # ── writing ──────────────────────────────────────────────────────────────────
@@ -75,13 +76,13 @@ fun [tail] _readBody(io: IO, n: Int, acc: String): (io: IO, v: Next<String>)
 # Why the message cannot be written, if it cannot. It is flushed: the client
 # waits for it before it sends more.
 fun writeMessage(io: IO, body: String): (io: IO, v: String|None)
-  let w = writeAll(io, $"Content-Length: {length(body)}\r\n\r\n{body}")
-  ret match(w.v)
-    (n: Int) => flushed(w.io)
-    (e: IOError) => (w.io, "the reply cannot be written")
+  let written = writeAll(io, $"Content-Length: {length(body)}\r\n\r\n{body}")
+  ret match(written.v)
+    (count: Int) => flushed(written.io)
+    (error: IOError) => (written.io, "the reply cannot be written")
 
 fun flushed(io: IO): (io: IO, v: String|None)
-  let f = io.flush()
-  ret match(f.v)
-    (e: IOError) => (f.io, "the reply cannot be sent")
-    () => (f.io, None)
+  let flush = io.flush()
+  ret match(flush.v)
+    (error: IOError) => (flush.io, "the reply cannot be sent")
+    () => (flush.io, None)
