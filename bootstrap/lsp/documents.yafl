@@ -14,22 +14,23 @@ import Bootstrap::Lsp::Protocol
 import Bootstrap::Lsp::Server
 import Bootstrap::Lsp::Workspace
 
-fun opened(sv: Server, parameters: JsonValue): Server
-  let doc = field(parameters, "textDocument") ?? JsonNull()
-  ret match(_unitIn(sv, doc), stringField(doc, "text"))
-    (unit: String, text: String) => recorded(sv, unit, text)
-    (u, t) => sv
+fun opened(server: Server, parameters: JsonValue): Server
+  let document = field(parameters, "textDocument") ?? JsonNull()
+  ret match(_unitIn(server, document), stringField(document, "text"))
+    (unit: String, text: String) => recorded(server, unit, text)
+    (unit, text) => server
 
 # Full sync: each change carries the whole text, and the last one is the
 # document now.
-fun changed(sv: Server, parameters: JsonValue): Server
-  let doc = field(parameters, "textDocument") ?? JsonNull()
+fun changed(server: Server, parameters: JsonValue): Server
+  let document = field(parameters, "textDocument") ?? JsonNull()
   let text = match(field(parameters, "contentChanges"))
-    (changes: JsonArr) => fold<JsonValue, String|None>(changes.elements, None, (t, c) => stringField(c, "text") ?? t)
+    (changes: JsonArr) => fold<JsonValue, String|None>(changes.elements, None,
+        (text, change) => stringField(change, "text") ?? text)
     () => None
-  ret match(_unitIn(sv, doc), text)
-    (unit: String, t: String) => recorded(sv, unit, t)
-    (u, t) => sv
+  ret match(_unitIn(server, document), text)
+    (unit: String, newText: String) => recorded(server, unit, newText)
+    (unit, newText) => server
 
 # Files changed on disk, which the editor did not send: a checkout, another
 # tool. The next analysis reads the disk again, so a change to a unit the
@@ -39,27 +40,27 @@ fun changed(sv: Server, parameters: JsonValue): Server
 fun watched(server: Server, parameters: JsonValue): Server
   fun changesProgram(change: JsonValue): Bool
     ret match(unitOfUri(server, stringField(change, "uri") ?? ""))
-      (unit: String) => get(server.svDocs, unit) is None
+      (unit: String) => get(server.documents, unit) is None
       () => false
 
   let changes = match(field(parameters, "changes"))
     (array: JsonArr) => array.elements
     () => List<JsonValue>()
-  ret any(changes, changesProgram) ? with server(svEdits = server.svEdits + 1) : server
+  ret any(changes, changesProgram) ? with server(edits = server.edits + 1) : server
 
-fun closed(sv: Server, parameters: JsonValue): Server
-  ret match(_unitIn(sv, field(parameters, "textDocument") ?? JsonNull()))
-    (unit: String) => with sv(svDocs = remove(sv.svDocs, unit), svEdits = sv.svEdits + 1)
-    () => sv
+fun closed(server: Server, parameters: JsonValue): Server
+  ret match(_unitIn(server, field(parameters, "textDocument") ?? JsonNull()))
+    (unit: String) => with server(documents = remove(server.documents, unit), edits = server.edits + 1)
+    () => server
 
-fun recorded(sv: Server, unit: String, text: String): Server
-  ret with sv(svDocs = put(sv.svDocs, unit, text), svEdits = sv.svEdits + 1)
+fun recorded(server: Server, unit: String, text: String): Server
+  ret with server(documents = put(server.documents, unit, text), edits = server.edits + 1)
 
 # The unit a `textDocument` names, when it lies in the workspace.
-fun _unitIn(sv: Server, doc: JsonValue): String|None
-  ret unitOfUri(sv, stringField(doc, "uri") ?? "")
+fun _unitIn(server: Server, document: JsonValue): String|None
+  ret unitOfUri(server, stringField(document, "uri") ?? "")
 
-fun unitOfUri(sv: Server, uri: String): String|None
-  ret match(sv.svRoot)
+fun unitOfUri(server: Server, uri: String): String|None
+  ret match(server.root)
     (root: String) => unitOf(root, uri)
     () => None
