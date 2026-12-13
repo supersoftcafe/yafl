@@ -224,16 +224,34 @@ class Application:
                 f"{rows}\n"
                 f"}};\n")
 
+    def __lazy_holders(self) -> list[str]:
+        """The C symbols of the functions that resume a suspended stub
+        initialiser (`lazy_init$<T>$async`): the runtime finds a lazy value
+        that waits for itself by them (yafllib lazy.c)."""
+        return [mangle_name(name) for name, f in self.functions.items()
+                if name.startswith("lazy_init$") and name.endswith("$async") and not f.foreign_symbol]
+
+    def __gen_lazy_holder_table(self, holders: list[str]) -> str:
+        rows = ",\n".join(f"    (const void*){symbol}" for symbol in holders)
+        return (f"static const void* const yafl_lazy_holders[{len(holders)}] = {{\n"
+                f"{rows}\n"
+                f"}};\n")
+
     def __declare_main(self) -> str:
         # --profile: init BEFORE thread_start, so the profiler precedes every
         # worker registration and every instrumented call.
         n_prof = sum(1 for f in self.functions.values() if not f.foreign_symbol)
         prof_init = (f"    yafl_prof_init(yafl_prof_fns, {n_prof}u);\n"
                      if self.profile else "")
+        # The lazy values' holders likewise, before any worker looks for one.
+        n_holders = len(self.__lazy_holders())
+        holders_init = (f"    lazy_register_holders(yafl_lazy_holders, {n_holders}u);\n"
+                        if n_holders else "")
         return ("int main(int argc, char** argv) {\n"
                 "    _yafl_argc = argc;\n"
                 "    _yafl_argv = argv;\n"
                 f"{prof_init}"
+                f"{holders_init}"
                 "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
                 "    thread_start(__entrypoint__);\n"
                 "    return 0;\n"
@@ -278,6 +296,9 @@ class Application:
         # only named C types so it can never touch the type cache.
         if prof_ids is not None:
             self.__variables.append(self.__gen_prof_table(prof_ids))
+        holders = self.__lazy_holders()
+        if holders:
+            self.__variables.append(self.__gen_lazy_holder_table(holders))
 
         # Generated code is held to -Wall -Wextra -Werror, but two warning
         # families are inherent to the lowering and not defects (verified):

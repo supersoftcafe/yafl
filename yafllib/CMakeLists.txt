@@ -283,6 +283,13 @@ set_tests_properties(test_gc_late_pin_race_unstamped PROPERTIES ENVIRONMENT "YAF
 # which hooks that window.
 add_yafl_test(test_lazy_runner)
 target_compile_definitions(test_lazy_runner PRIVATE YAFL_LAZY_RACE_PROBE=1)
+# test_lazy_deadlock: the check that finds a lazy value waiting for itself, over
+# tasks and frames built by hand: a cycle, a cycle across two stubs, a wait
+# that is not one, and a frame that holds a stub without releasing it. Builds
+# its own lazy.c with YAFL_LAZY_DEADLOCK_PROBE, which reports a cycle to the
+# test instead of exiting.
+add_yafl_test(test_lazy_deadlock)
+target_compile_definitions(test_lazy_deadlock PRIVATE YAFL_LAZY_DEADLOCK_PROBE=1)
 # test_gc_start_handshake: stepped, with a declared peer thread. The cycle
 # opens only once every thread has acknowledged it at a safe point, so a
 # store whose barrier read the flag down cannot land after a scan.

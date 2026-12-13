@@ -1547,6 +1547,21 @@ EXPORT object_t* lazy_acquire(object_t* self, object_t* flag_field);
 // complete — lazy_acquire then re-tests. (lazy.c)
 EXPORT bool lazy_enqueue_waiter(object_t* flag_field, object_t* waiter);
 
+// A parked waiter: a task that lazy_release completes, kept on a registry so
+// that lazy_deadlock_check can find the ones that never will be. (lazy.c)
+EXPORT object_t* lazy_wait_create(void);
+
+// A worker that has nothing to run calls this before it sleeps: if a parked
+// lazy waiter waits, through any chain of tasks, on itself, it reports the
+// cycle and exits with status 1. (lazy.c)
+EXPORT void lazy_deadlock_check(void);
+EXTERN void declare_roots_lazy(void(*)(object_t**));
+
+// The compiled program's `lazy_init$<T>` resume functions, `count` of them,
+// told to the runtime before any worker starts: a suspended frame whose
+// continuation is one of them is running a stub's initialiser. (lazy.c)
+EXPORT void lazy_register_holders(const void* const* resumes, size_t count);
+
 // Mark the gate at *flag_field complete and complete every queued waiter
 // (lazy.c). Called by the holder once the value is stored.
 EXPORT object_t* lazy_release(object_t* self, object_t* flag_field);

@@ -4,7 +4,8 @@ import codegen.typedecl as t
 from codegen.gen import Application
 
 import lowering.lazy_thunks as lt
-from codegen.ops import Return
+from codegen.ir import InlineMode
+from codegen.ops import Call, Return
 
 
 class TestLazyThunks(TestCase):
@@ -33,6 +34,23 @@ class TestLazyThunks(TestCase):
         self.assertEqual(tuple(n for n, _ in fn.params.fields), ("this",))
         self.assertEqual(1, sum(isinstance(op, Return) for op in fn.ops))
 
+    def test_init_function_is_never_inlined(self):
+        """A frame of the initialiser must stay a frame of its own: the
+        runtime finds a lazy value that waits for itself by the function that
+        resumes it (lazy.c), so folding it into the fetch would hide it."""
+        fn = lt.make_init_function(t.DataPointer())
+        self.assertEqual(fn.name, "lazy_init$ptr")
+        self.assertIs(fn.inline, InlineMode.NEVER)
+        self.assertEqual(fn.result, t.DataPointer())
+        self.assertEqual(1, sum(isinstance(op, Return) for op in fn.ops))
+        self.assertEqual(2, sum(isinstance(op, Call) for op in fn.ops))   # the closure, then the release
+
+    def test_the_fetch_leaves_the_initialiser_to_a_function_of_its_own(self):
+        fn = lt.make_fetch_function(t.DataPointer())
+        names = [op.function.name for op in fn.ops
+                 if isinstance(op, Call) and hasattr(op.function, "name")]
+        self.assertIn("lazy_init$ptr", names)
+
     def test_fetch_function_int32_declares_value_type(self):
         """async_lower, not the fetch, wraps a non-pointer result."""
         fn = lt.make_fetch_function(t.Int(32))
@@ -60,15 +78,17 @@ class TestLazyThunks(TestCase):
         cls2 = lt.ensure_lazy_machinery(app, t.DataPointer())
         self.assertEqual(cls1, cls2)
         self.assertEqual(cls1, "Lazy$ptr")
-        # One object (the stub), four functions (fetch, the [future] worker
-        # runner, and the runtime's two gate functions).
+        # One object (the stub), five functions (fetch, the initialiser it
+        # calls, the [future] worker runner, and the runtime's two gate
+        # functions).
         self.assertIn("Lazy$ptr",       app.objects)
         self.assertIn("lazy_fetch$ptr", app.functions)
+        self.assertIn("lazy_init$ptr",  app.functions)
         self.assertIn("future_run$ptr", app.functions)
         self.assertIn("lazy_acquire",   app.functions)
         self.assertIn("lazy_release",   app.functions)
         self.assertEqual(len(app.objects),   1)
-        self.assertEqual(len(app.functions), 4)
+        self.assertEqual(len(app.functions), 5)
 
     def test_unsupported_value_type_raises(self):
         # An Int of non-standard precision has no lazy mangle (FunctionPointer is

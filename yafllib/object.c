@@ -2409,6 +2409,7 @@ static NOINLINE_DEBUG enum gc_stage gc_fsa_scan_roots() {
     // which that store's barrier shaded.
     declare_roots_yafl(atomic_gc_object_seen_by_field);
     declare_roots_thread(atomic_gc_object_seen_by_field);
+    declare_roots_lazy(atomic_gc_object_seen_by_field);
 
     // The carded old objects are roots of a minor (late writes made before
     // their writer's scan among them).

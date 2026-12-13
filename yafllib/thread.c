@@ -241,7 +241,11 @@ static NOINLINE void _thread_work(void* param) {
             continue;
         }
 
-        // Nothing to do.  Wait on our own queue.
+        // Nothing to do. A program that has deadlocked on a lazy value gets here
+        // with nothing left to run (lazy.c).
+        lazy_deadlock_check();
+
+        // Wait on our own queue.
         _queue_wait_for_work(queue);
     }
 }
