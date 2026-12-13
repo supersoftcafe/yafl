@@ -133,8 +133,8 @@ test("a line that is not an event is text", () => {
     assert.deepEqual(eventOf("segmentation fault"), { event: "text", text: "segmentation fault" });
 });
 
-// A process that writes `out`, then closes with `code`.
-function fakeProcess(out, code, err = "") {
+// A process that writes `output`, then closes with `code`.
+function fakeProcess(output, code, errorOutput = "") {
     return (command, args) => {
         const child = new EventEmitter();
         child.command = command;
@@ -143,8 +143,8 @@ function fakeProcess(out, code, err = "") {
         child.stderr = new PassThrough();
         child.kill = () => {};
         setImmediate(() => {
-            child.stdout.write(out);
-            child.stderr.write(err);
+            child.stdout.write(output);
+            child.stderr.write(errorOutput);
             child.stdout.end();
             child.stderr.end();
             setImmediate(() => child.emit("close", code));
