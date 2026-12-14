@@ -207,16 +207,25 @@ the archive embedded inside it. Build it from the repository root — the
 cmake -B build
 cmake --build build --target installer  # -> build/package/yafl-linux-<arch>.sh
 ```
-Copy the script to the machine it is for and run it; it installs under
-`~/.local` unless told otherwise:
+Copy the script to the machine it is for and run it with `--install`; it
+installs under `~/.local` unless told otherwise. Run without `--install` it
+prints the help and does nothing:
 ```
-sh yafl-linux-<arch>.sh                # or: sh yafl-linux-<arch>.sh --prefix /usr/local
+sh yafl-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
 ```
-Add the prefix's `bin` directory to your `PATH` to run `yaflc`; it finds the
-System library under its own install prefix. Compiling needs clang or gcc on
-`PATH`, which the script warns about if neither is there. The script is built
-for the architecture of the machine that built it, so build it on each target
-architecture — or install from source.
+Two more options:
+* `--add-path` puts `<prefix>/bin` on the `PATH` in your shell config
+  (`~/.bashrc`, `~/.zshrc`, …, detected from `$SHELL`); the script also prints
+  a note about it when the prefix's `bin` is not on your `PATH`.
+* `--with-skills` installs a YAFL skill — language syntax and compiler usage —
+  into the agent skill folders it finds (`~/.claude/skills`,
+  `~/.config/opencode/skills`, `~/.agents/skills`). Without the option it names
+  any folders it finds, so you can run the script again with it.
+
+`yaflc` finds the System library under its own install prefix. Compiling needs
+clang or gcc on `PATH`, which the script warns about if neither is there. The
+script is built for the architecture of the machine that built it, so build it
+on each target architecture — or install from source.
 
 ### Running the tests
 

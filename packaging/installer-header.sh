@@ -3,26 +3,73 @@
 #
 # This file is a shell script with a gzipped tarball embedded after it, past
 # the marker line at the end: running it unpacks that archive and installs
-# what it holds.
+# what it holds. Nothing is installed unless --install is passed; run without
+# it the script prints the help below.
 #
-#   ./yafl-linux-<arch>.sh [--prefix DIR]
+#   ./yafl-linux-<arch>.sh --install [--prefix DIR] [--add-path] [--with-skills]
 #
-# --prefix DIR   install under DIR (default: ~/.local)
+# --install        install yaflc and the System library (required)
+# --prefix DIR     install under DIR (default: ~/.local)
+# --add-path       put <prefix>/bin on the PATH in the user's shell config
+#                  (~/.bashrc, ~/.zshrc, ... — detected from $SHELL)
+# --with-skills    install the YAFL skill into the agent skill folders that
+#                  exist (~/.claude/skills, ~/.config/opencode/skills,
+#                  ~/.agents/skills)
+# -h, -?, --help   print this help
 #
 # Under the prefix it lays down bin/yaflc and lib/yafl/ — the self-contained
 # System library (system.yl bundles yafl.h and libyafl.a). yaflc then finds
 # the library under its own prefix; override with the YAFL_PATH environment
-# variable. POSIX sh, and the only tools it needs are sh, tail, tar and gzip.
-# Compiling programs afterwards needs clang or gcc on PATH: yaflc finds it at
-# runtime, clang preferred, gcc the fallback.
+# variable. Compiling programs afterwards needs clang or gcc on PATH: yaflc
+# finds it at runtime, clang preferred, gcc the fallback.
 
 set -e
 
-MARKER='#__YAFL_INSTALLER_PAYLOAD__'
+# ── the tools this script needs, first ────────────────────────────────────────
+# Everything below runs on these: to find and unpack the embedded archive, and
+# to install and report. A machine missing one would fail midway through an
+# install, so check once, up front, and say what is missing.
+missing=""
+for tool in grep cut tail tar gzip mktemp cp mkdir rm basename dirname; do
+    command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"
+done
+if [ -n "$missing" ]; then
+    echo "installer: missing required tools:$missing" >&2
+    echo "         these are needed to unpack the embedded archive." >&2
+    exit 1
+fi
 
+# ── the help ──────────────────────────────────────────────────────────────────
+usage() {
+    cat <<USAGE
+yafl — the self-installing compiler
+
+usage: $0 --install [options]
+
+  --install        install yaflc and the System library (required)
+  --prefix DIR     install under DIR (default: ~/.local)
+  --add-path       put <prefix>/bin on the PATH in the shell config
+                   (~/.bashrc, ~/.zshrc, ... — detected from \$SHELL)
+  --with-skills    install the YAFL skill into the agent skill folders
+                   that exist (~/.claude/skills, ~/.config/opencode/skills,
+                   ~/.agents/skills)
+  -h, -?, --help   print this help
+
+The script needs nothing but sh, tar and gzip. Compiling YAFL programs
+afterwards needs clang or gcc on PATH; yaflc finds it at runtime.
+USAGE
+}
+
+# ── the arguments ─────────────────────────────────────────────────────────────
+INSTALL=no
 PREFIX=""
+ADD_PATH=no
+WITH_SKILLS=no
 while [ $# -gt 0 ]; do
     case "$1" in
+        --install)
+            INSTALL=yes
+            shift ;;
         --prefix)
             if [ $# -lt 2 ] || [ -z "$2" ]; then
                 echo "installer: --prefix needs a directory" >&2
@@ -37,15 +84,30 @@ while [ $# -gt 0 ]; do
                 exit 1
             fi
             shift ;;
-        -h|--help)
-            echo "usage: $0 [--prefix DIR]"
+        --add-path)
+            ADD_PATH=yes
+            shift ;;
+        --with-skills)
+            WITH_SKILLS=yes
+            shift ;;
+        # -? must be matched literally: in a case pattern ? is a wildcard.
+        -h|-\?|--help)
+            usage
             exit 0 ;;
         *)
             echo "installer: unknown argument: $1" >&2
-            echo "usage: $0 [--prefix DIR]" >&2
+            usage >&2
             exit 1 ;;
     esac
 done
+
+# Nothing is installed unless asked: without --install, the help is the whole
+# of what the script does.
+if [ "$INSTALL" != yes ]; then
+    usage
+    exit 0
+fi
+
 if [ -z "$PREFIX" ]; then
     if [ -z "$HOME" ]; then
         echo "installer: \$HOME is not set; give --prefix DIR" >&2
@@ -54,8 +116,10 @@ if [ -z "$PREFIX" ]; then
     PREFIX="$HOME/.local"
 fi
 
+# ── find the embedded archive and unpack it ───────────────────────────────────
 # The archive is embedded in this file, so $0 must be that file: running the
 # script through a pipe (curl | sh) leaves nothing to unpack.
+MARKER='#__YAFL_INSTALLER_PAYLOAD__'
 SELF="$0"
 case "$SELF" in
     */*) ;;
@@ -89,12 +153,75 @@ if [ ! -f "$WORK/bin/yaflc" ]; then
     exit 1
 fi
 
+# ── install ───────────────────────────────────────────────────────────────────
 mkdir -p "$PREFIX/bin" "$PREFIX/lib"
 cp "$WORK/bin/yaflc" "$PREFIX/bin/yaflc"
 rm -rf "$PREFIX/lib/yafl"
 cp -R "$WORK/lib/yafl" "$PREFIX/lib/"
 echo "installed yaflc to $PREFIX/bin/yaflc"
 
+# ── --add-path: the PATH line in the user's shell config ──────────────────────
+# The file is detected from $SHELL; the line is added once and never twice.
+if [ "$ADD_PATH" = yes ]; then
+    if [ -z "$HOME" ]; then
+        echo "installer: --add-path needs \$HOME to be set" >&2
+    else
+        shell_name=$(basename "${SHELL:-sh}")
+        case "$shell_name" in
+            bash) rc="$HOME/.bashrc" ;;
+            zsh)  rc="$HOME/.zshrc" ;;
+            fish) rc="$HOME/.config/fish/config.fish" ;;
+            *)    rc="$HOME/.profile" ;;
+        esac
+        bin_dir="$PREFIX/bin"
+        if [ -f "$rc" ] && grep -qF "$bin_dir" "$rc"; then
+            echo "$bin_dir is already named in $rc"
+        else
+            mkdir -p "$(dirname "$rc")"
+            case "$shell_name" in
+                fish)
+                    printf '\nfish_add_path "%s"  # added by the yafl installer\n' "$bin_dir" >> "$rc" ;;
+                *)
+                    printf '\nexport PATH="%s:$PATH"  # added by the yafl installer\n' "$bin_dir" >> "$rc" ;;
+            esac
+            echo "added $bin_dir to the PATH in $rc"
+        fi
+    fi
+fi
+
+# ── --with-skills: the YAFL skill for the agents that look for skills ─────────
+# Claude and OpenCode both read ~/.claude/skills and ~/.config/opencode/skills
+# (OpenCode also reads ~/.agents/skills). With the option the skill is copied
+# into every folder that exists; without it, folders that exist are named, so
+# the user knows they can run the script again with --with-skills.
+skill_src="$WORK/share/yafl/skills/yafl"
+if [ "$WITH_SKILLS" = yes ] && [ ! -d "$skill_src" ]; then
+    echo "installer: the archive holds no YAFL skill; none installed." >&2
+fi
+skill_installed=no
+for dir in "$HOME/.claude/skills" "$HOME/.config/opencode/skills" "$HOME/.agents/skills"; do
+    if [ ! -d "$dir" ]; then
+        continue
+    fi
+    if [ "$WITH_SKILLS" = yes ]; then
+        if [ -d "$skill_src" ]; then
+            rm -rf "$dir/yafl"
+            cp -R "$skill_src" "$dir/yafl"
+            echo "installed the YAFL skill to $dir/yafl"
+            skill_installed=yes
+        fi
+    else
+        echo "note: $dir exists — run this script again with --with-skills"
+        echo "      to install the YAFL skill there."
+    fi
+done
+if [ "$WITH_SKILLS" = yes ] && [ "$skill_installed" = no ]; then
+    echo "note: no agent skill folders found (~/.claude/skills,"
+    echo "      ~/.config/opencode/skills, ~/.agents/skills);"
+    echo "      the YAFL skill was not installed."
+fi
+
+# ── what the user should do next ──────────────────────────────────────────────
 # yaflc turns the C it emits into a program with a C compiler: clang is
 # preferred, gcc compiles the same C. Warn now if neither is on PATH, so the
 # failure surfaces at install rather than at the first compile.
@@ -105,7 +232,9 @@ fi
 
 case ":$PATH:" in
     *":$PREFIX/bin:"*) ;;
-    *) echo "note: add $PREFIX/bin to your PATH to run yaflc." ;;
+    *)
+        echo "note: add $PREFIX/bin to your PATH to run yaflc, or run this"
+        echo "      script again with --add-path to do it for you." ;;
 esac
 
 exit 0
