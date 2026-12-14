@@ -197,26 +197,25 @@ the first time. This installs `yaflc` to `<prefix>/bin` and the `System` library
 to `<prefix>/lib/yafl/system.yl`; nothing is written to `<prefix>/include` or the
 `<prefix>/lib` root. The build hasn't been tested on Windows or MacOS yet.
 
-### Install from a release tarball
+### Install from a self-installing script
 
-For Linux users who would rather not build from source, a relocatable,
-per-architecture tarball holds `yaflc` and the self-contained System library.
-Build it from the repository root — the `yaflc` target is the ~20-minute build
-described above:
+For Linux users who would rather not build from source, one self-installing
+script holds `yaflc` and the self-contained System library: a shell script with
+the archive embedded inside it. Build it from the repository root — the
+`yaflc` target is the ~20-minute build described above:
 ```
 cmake -B build
-cmake --build build --target tarball     # -> build/package/yafl-linux-<arch>.tar.gz
+cmake --build build --target installer  # -> build/package/yafl-linux-<arch>.sh
 ```
-Extract it and run the install script, which defaults to `~/.local`:
+Copy the script to the machine it is for and run it; it installs under
+`~/.local` unless told otherwise:
 ```
-tar xzf yafl-linux-<arch>.tar.gz
-cd yafl-linux-<arch>
-./install.sh                            # or: ./install.sh --prefix /usr/local
+sh yafl-linux-<arch>.sh                # or: sh yafl-linux-<arch>.sh --prefix /usr/local
 ```
 Add the prefix's `bin` directory to your `PATH` to run `yaflc`; it finds the
 System library under its own install prefix. Compiling needs clang or gcc on
-`PATH`, which the install script warns about if neither is there. The tarball
-is built for the architecture it was made on, so build it on each target
+`PATH`, which the script warns about if neither is there. The script is built
+for the architecture of the machine that built it, so build it on each target
 architecture — or install from source.
 
 ### Running the tests

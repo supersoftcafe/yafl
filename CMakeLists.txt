@@ -71,30 +71,33 @@ add_custom_target(yaflc
 add_dependencies(yaflc yafl_static package_system_library stage_system_test)
 install(PROGRAMS ${YAFLC_BIN} DESTINATION bin)
 
-# ── The distributable tarball ──────────────────────────────────────────────────
-# A relocatable per-architecture tarball for Linux users: the yaflc binary, the
-# self-contained System library (system.yl bundles yafl.h and libyafl.a),
-# System::Test, and an install script. Only on request, not part of ALL — it
-# depends on yaflc, a ~20-minute build:
-#   cmake --build build --target tarball    ->  build/package/yafl-linux-<arch>.tar.gz
-# Extract it and run ./install.sh (default prefix ~/.local) to install; the
-# installed yaflc finds the System library under its own prefix.
+# ── The self-installing script ─────────────────────────────────────────────────
+# One relocatable file for Linux users: a shell script with the tarball —
+# yaflc and the self-contained System library (system.yl bundles yafl.h and
+# libyafl.a) — embedded after it. Only on request, not part of ALL: it depends
+# on yaflc, a ~20-minute build:
+#   cmake --build build --target installer    ->  build/package/yafl-linux-<arch>.sh
+# Run the script to install (default prefix ~/.local); the installed yaflc
+# finds the System library under its own prefix.
 set(YAFL_PACKAGE_DIR ${CMAKE_BINARY_DIR}/package)
 set(YAFL_PACKAGE_NAME yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
-add_custom_target(tarball
+add_custom_target(installer
     COMMAND ${CMAKE_COMMAND} -E rm -rf ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
     COMMAND ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR}
             --prefix ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
-    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/packaging/install.sh
-            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/install.sh
-    # chdir rather than WORKING_DIRECTORY: the package dir may not exist yet
-    # when the shell starts, and `cd` into a missing directory fails before
-    # the tar command (which creates it) ever runs.
-    COMMAND ${CMAKE_COMMAND} -E chdir ${YAFL_PACKAGE_DIR}
-            ${CMAKE_COMMAND} -E tar czf ${YAFL_PACKAGE_NAME}.tar.gz ${YAFL_PACKAGE_NAME}
+    # The archive holds bin/ and lib/ at its root, packed from inside the
+    # staging dir. chdir rather than WORKING_DIRECTORY: the package dir may
+    # not exist when the shell starts, and `cd` into a missing directory
+    # fails before the tar command (which creates it) ever runs.
+    COMMAND ${CMAKE_COMMAND} -E chdir ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+            ${CMAKE_COMMAND} -E tar czf ${YAFL_PACKAGE_DIR}/payload.tar.gz bin lib
+    COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/make_installer.sh
+            ${CMAKE_SOURCE_DIR}/packaging/installer-header.sh
+            ${YAFL_PACKAGE_DIR}/payload.tar.gz
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}.sh
     DEPENDS yaflc package_system_library stage_system_test
-    COMMENT "Packaging the distributable tarball")
+    COMMENT "Packaging the self-installing script")
 
 # ── Tests ─────────────────────────────────────────────────────────────────────
 # The Python compiler suite is registered as a CTest test, run against the
