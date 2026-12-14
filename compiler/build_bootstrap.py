@@ -2,7 +2,8 @@
 
 `bootstrap/**/*.yafl` is the YAFL compiler written in YAFL. Running it means
 turning it into an executable: the PYTHON compiler emits ~96 MB of C from those
-sources, and clang links that into one binary. That takes about ten minutes.
+sources, and a C compiler (clang or gcc) links that into one binary. That takes
+about ten minutes.
 
 This is a BUILD step, deliberately separate from the tests. It used to happen
 lazily inside `shared_bootstrap_binary()`, the first test to ask for it paying
@@ -50,7 +51,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-import clang_units
+import c_compiler
+import c_units
 
 _HERE = Path(__file__).resolve().parent          # .../compiler
 _REPO = _HERE.parent
@@ -152,7 +154,7 @@ def _port_emit(binary: Path, optimization_level: int, lib_path: str) -> str:
 
 
 def _link_argv() -> tuple[list[str], list[str]]:
-    """(compile flags, link flags) for clang.
+    """(compile flags, link flags) for the C compiler.
 
     -O2, not -O0: this binary is EXECUTED by ~25 test modules, once
     per corpus file per mode. The emitted C is identical either way — only
@@ -168,9 +170,12 @@ def _link(c_code: str, out: Path) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp")
     compile_args, link_args = _link_argv()
-    error = clang_units.build(c_code, compile_args, link_args, str(tmp), timeout=1800)
+    compiler = c_compiler.find()
+    if compiler is None:
+        raise SystemExit("no C compiler found: install clang or gcc")
+    error = c_units.build(c_code, compile_args, link_args, str(tmp), compiler, timeout=1800)
     if error is not None:
-        raise SystemExit(f"clang failed:\n{error[:4000]}")
+        raise SystemExit(f"{compiler} failed:\n{error[:4000]}")
     tmp.replace(out)                 # atomic: readers see whole file or none
 
 
@@ -303,7 +308,7 @@ def main(argv: list[str]) -> int:
                     help="YAFL optimisation level for the port build (default: 1). "
                          "This selects WHICH COMPILER PIPELINE the port went "
                          "through, so it changes what is under test — unlike "
-                         "the clang level it is not a free speed dial.")
+                         "the C compiler's optimisation level it is not a free speed dial.")
     ap.add_argument("--c-output", type=Path,
                     help="also write the emitted C here")
     ap.add_argument("--refresh-references", action="store_true",

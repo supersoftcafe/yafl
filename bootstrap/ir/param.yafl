@@ -506,16 +506,27 @@ fun toC(param: RValue, cache: TypeCache): (text: String, cache: TypeCache)
     let env = toC(make.environment, code.cache)
     ret (text = $"((fun_t)\{.f=(void*)({code.text}),.o={env.text}})", cache = env.cache)
 
-  # No outer parentheses, as for IntegerEqualsConstant: the consumer is a JumpIf.
+  # No outer parentheses around the whole pattern, as for IntegerEqualsConstant:
+  # the consumer is a JumpIf.
   fun nullPattern(pattern: NullPattern): (text: String, cache: TypeCache)
-    # A String slot is tested by its first word, `head`.
+    # A String slot is tested by its first word, `head`. A word can itself be a
+    # comparison (IntegerEqualsConstant), so each word is parenthesised here:
+    # GCC rejects `a == 0 == 0` under -Wparentheses.
     fun step(acc: (text: String, cache: TypeCache), nullTest: NullPatternTest): (text: String, cache: TypeCache)
       let word = toC(nullTest.word, acc.cache)
-      let tested = getType(nullTest.word) is StringType ? $"({word.text}).head" : word.text
+      let tested = getType(nullTest.word) is StringType ? $"({word.text}).head" : $"({word.text})"
       ret (text = acc.text + (acc.text == "" ? "" : " && ") + tested + (nullTest.isNull ? " == 0" : " != 0"),
           cache = word.cache)
 
     ret fold(pattern.tests, (text = "", cache = cache), step)
+
+  # The value can itself be a comparison — a member tested by elimination wraps
+  # a unit member's own `word == 0` guard — so parenthesise it: GCC rejects
+  # `a == 0 == 0` under -Wparentheses.
+  fun integerEqualsConstant(compare: IntegerEqualsConstant): (text: String, cache: TypeCache)
+    let value = toC(compare.value, cache)
+    let inner = compare.value is IntegerEqualsConstant ? $"({value.text})" : value.text
+    ret (text = inner + $" == {compare.constant}", cache = value.cache)
 
   fun vtableEq(instanceTest: ObjectVtableEquals): (text: String, cache: TypeCache)
     let target = match(instanceTest.className)
@@ -610,7 +621,7 @@ fun toC(param: RValue, cache: TypeCache): (text: String, cache: TypeCache)
     (integer: IntegerConstant(precision = *0)) => (text = bigintLiteral(integer.value), cache = cache)
     (integer: IntegerConstant) => initialise(IntType(integer.precision), IntStatic(integer.value), cache)
     (floating: FloatConstant) => initialise(FloatType(floating.precision), FloatStatic(floating.value), cache)
-    (compare: IntegerEqualsConstant) => around(compare.value, "", $" == {compare.constant}")
+    (compare: IntegerEqualsConstant) => integerEqualsConstant(compare)
     (pattern: NullPattern) => nullPattern(pattern)
     (:NullPointer) => (text = "((object_t*)0)", cache = cache)
     (ref: StaticObjectReference) => (text = $"((object_t*)&{mangleName(ref.name)}_data)", cache = cache)

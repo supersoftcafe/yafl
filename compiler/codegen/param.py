@@ -341,10 +341,16 @@ class IntegerEqualsConstant(RValue):
         return self.value.get_live_vars()
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
+        # The value can itself be a comparison — a member tested by elimination
+        # wraps a unit member's own `word == 0` guard — so parenthesise it:
+        # GCC rejects `a == 0 == 0` under -Wparentheses.
+        value = self.value.to_c(type_cache)
+        if isinstance(self.value, IntegerEqualsConstant):
+            value = f"({value})"
         # No outer parens: the only consumer is a JumpIf, which already wraps the
         # condition in `if (...)` / `!(...)`. Wrapping here too produces
         # `if ((x == 0))`, which clang flags as -Wparentheses-equality.
-        return f"{self.value.to_c(type_cache)} == {self.const_val}"
+        return f"{value} == {self.const_val}"
 
 
 @dataclass(frozen=True)
@@ -376,15 +382,17 @@ class NullPattern(RValue):
         return frozenset(v for word, _ in self.tests for v in word.get_live_vars())
 
     def to_c(self, type_cache: dict[t.Type, tuple[str, str]]) -> str:
-        # No outer parens, as for IntegerEqualsConstant: the consumer is a JumpIf. A
-        # String slot is tested by its first word, `head`.
+        # No outer parens around the whole pattern: the consumer is a JumpIf. A
+        # word can itself be a comparison (IntegerEqualsConstant), so each word
+        # is parenthesised here: GCC rejects `a == 0 == 0` under -Wparentheses.
+        # A String slot is tested by its first word, `head`.
         return " && ".join(f"{_null_test_word(word, type_cache)} {'==' if is_null else '!='} 0"
                            for word, is_null in self.tests)
 
 
 def _null_test_word(word: RValue, type_cache: dict[t.Type, tuple[str, str]]) -> str:
     c = word.to_c(type_cache)
-    return f"({c}).head" if isinstance(word.get_type(), t.Str) else c
+    return f"({c}).head" if isinstance(word.get_type(), t.Str) else f"({c})"
 
 
 @dataclass(frozen=True)

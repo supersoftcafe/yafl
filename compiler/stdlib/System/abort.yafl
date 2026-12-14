@@ -8,7 +8,10 @@ fun [foreign("sys_abort"), impure, sync] _abortWith(message: System::String): Sy
 # is a value in the result, never this.
 #
 # It never returns, so it is typed as whatever the caller needs: an arm that
-# cannot happen says so, and what it would mean if it did.
-fun [impure] abort<T>(message: System::String): T
+# cannot happen says so, and what it would mean if it did. The body is a
+# `[tail]` loop: the call below exits, and the self-call is the loop's back-edge,
+# so the "value of T" is never actually built — and the emitted C is a loop, not
+# a self-recursive call (which GCC's -Winfinite-recursion rejects).
+fun [impure, tail] abort<T>(message: System::String): T
   _abortWith(message)
   ret abort<T>(message)

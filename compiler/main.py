@@ -7,7 +7,8 @@ import argparse
 import re
 
 import libraries
-import clang_units
+import c_compiler
+import c_units
 import warning_flags
 
 
@@ -155,12 +156,19 @@ def main():
     common += ["-DNDEBUG"] if int(options.optimisation_level) >= 2 else []   # -O2+: the asserts go
     release_link = [] if debug else ["-Wl,--gc-sections", "-Wl,-s"]
 
+    compiler = None
+    if options.assembly_output or options.executable_output:
+        compiler = c_compiler.find()
+        if compiler is None:
+            print("error: no C compiler found: install clang or gcc", file=sys.stderr)
+            sys.exit(1)
+
     if options.assembly_output:
-        _run_clang(["clang", *common, "-x", "c", "-", f"-O{options.optimisation_level}", *include_args, "-S", "-o", options.assembly_output], c_code)
+        _run_c_compiler([compiler, *common, "-x", "c", "-", f"-O{options.optimisation_level}", *include_args, "-S", "-o", options.assembly_output], c_code)
 
     if options.executable_output:
-        error = clang_units.build(c_code, [*common, f"-O{options.optimisation_level}", *include_args],
-                                  [*link_inputs, *release_link], options.executable_output)
+        error = c_units.build(c_code, [*common, f"-O{options.optimisation_level}", *include_args],
+                              [*link_inputs, *release_link], options.executable_output, compiler)
         if error is not None:
             print("Compilation failed:")
             print(error)
@@ -193,7 +201,7 @@ def _read(path: Path, root: Path):
 
 
 def _include_args(link_spec) -> list[str]:
-    """clang flags to COMPILE against the loaded libraries: each include dir."""
+    """C compiler flags to COMPILE against the loaded libraries: each include dir."""
     return [f"-I{d}" for d in link_spec.include_dirs] if link_spec is not None else []
 
 
@@ -212,8 +220,13 @@ def _link_inputs(link_spec) -> list[str]:
     return arguments
 
 
-def _run_clang(argv: list[str], c_code: str) -> None:
-    result = subprocess.run(argv, input=c_code, text=True, capture_output=True)
+def _run_c_compiler(argv: list[str], c_code: str) -> None:
+    try:
+        result = subprocess.run(argv, input=c_code, text=True, capture_output=True)
+    except OSError:
+        print("Compilation failed:")
+        print(f"{argv[0]} could not be started")
+        sys.exit(1)
     if result.returncode != 0:
         print("Compilation failed:")
         print(result.stderr)
