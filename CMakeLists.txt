@@ -80,7 +80,8 @@ install(PROGRAMS ${YAFLC_BIN} DESTINATION bin)
 # Run the script with --install to install (default prefix ~/.local); the
 # installed yaflc finds the System library under its own prefix. --add-path
 # puts the prefix's bin on the PATH in the shell config; --with-skills
-# installs the YAFL skill (packaging/skills) into agent skill folders found.
+# installs the YAFL skill (packaging/skills) for the agent harnesses found
+# (~/.claude, ~/.config/opencode, ~/.agents).
 set(YAFL_PACKAGE_DIR ${CMAKE_BINARY_DIR}/package)
 set(YAFL_PACKAGE_NAME yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
 add_custom_target(installer

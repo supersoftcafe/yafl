@@ -218,9 +218,11 @@ Two more options:
   (`~/.bashrc`, `~/.zshrc`, …, detected from `$SHELL`); the script also prints
   a note about it when the prefix's `bin` is not on your `PATH`.
 * `--with-skills` installs a YAFL skill — language syntax and compiler usage —
-  into the agent skill folders it finds (`~/.claude/skills`,
-  `~/.config/opencode/skills`, `~/.agents/skills`). Without the option it names
-  any folders it finds, so you can run the script again with it.
+  for the agent harnesses it finds: Claude Code (`~/.claude`), OpenCode
+  (`~/.config/opencode`) and the shared `~/.agents` directory. A harness is
+  found by its config directory, and the skill's `skills` directory is created
+  if the harness has none yet. Without the option it names the harnesses it
+  finds, so you can run the script again with it.
 
 `yaflc` finds the System library under its own install prefix. Compiling needs
 clang or gcc on `PATH`, which the script warns about if neither is there. The

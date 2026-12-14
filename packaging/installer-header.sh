@@ -12,9 +12,9 @@
 # --prefix DIR     install under DIR (default: ~/.local)
 # --add-path       put <prefix>/bin on the PATH in the user's shell config
 #                  (~/.bashrc, ~/.zshrc, ... — detected from $SHELL)
-# --with-skills    install the YAFL skill into the agent skill folders that
-#                  exist (~/.claude/skills, ~/.config/opencode/skills,
-#                  ~/.agents/skills)
+# --with-skills    install the YAFL skill for the agent harnesses found
+#                  (Claude Code: ~/.claude, OpenCode: ~/.config/opencode,
+#                  the shared ~/.agents directory)
 # -h, -?, --help   print this help
 #
 # Under the prefix it lays down bin/yaflc and lib/yafl/ — the self-contained
@@ -50,9 +50,9 @@ usage: $0 --install [options]
   --prefix DIR     install under DIR (default: ~/.local)
   --add-path       put <prefix>/bin on the PATH in the shell config
                    (~/.bashrc, ~/.zshrc, ... — detected from \$SHELL)
-  --with-skills    install the YAFL skill into the agent skill folders
-                   that exist (~/.claude/skills, ~/.config/opencode/skills,
-                   ~/.agents/skills)
+  --with-skills    install the YAFL skill for the agent harnesses found
+                   (Claude Code: ~/.claude, OpenCode: ~/.config/opencode,
+                   the shared ~/.agents directory)
   -h, -?, --help   print this help
 
 The script needs nothing but sh, tar and gzip. Compiling YAFL programs
@@ -189,36 +189,48 @@ if [ "$ADD_PATH" = yes ]; then
     fi
 fi
 
-# ── --with-skills: the YAFL skill for the agents that look for skills ─────────
-# Claude and OpenCode both read ~/.claude/skills and ~/.config/opencode/skills
-# (OpenCode also reads ~/.agents/skills). With the option the skill is copied
-# into every folder that exists; without it, folders that exist are named, so
-# the user knows they can run the script again with --with-skills.
+# ── --with-skills: the YAFL skill for the agent harnesses found ───────────────
+# A harness is found by its config directory: Claude Code keeps its config in
+# ~/.claude, OpenCode's in ~/.config/opencode (or $XDG_CONFIG_HOME/opencode),
+# and ~/.agents is the shared agents directory harnesses read for skills.
+# Where a harness keeps skills is not where it keeps its config, so the skill
+# directory is created when installing into a harness that has none yet.
+# Without the option, a harness found without the skill is named, so the user
+# knows they can run the script again with --with-skills.
 skill_src="$WORK/share/yafl/skills/yafl"
 if [ "$WITH_SKILLS" = yes ] && [ ! -d "$skill_src" ]; then
     echo "installer: the archive holds no YAFL skill; none installed." >&2
 fi
 skill_installed=no
-for dir in "$HOME/.claude/skills" "$HOME/.config/opencode/skills" "$HOME/.agents/skills"; do
-    if [ ! -d "$dir" ]; then
+xdg_config="${XDG_CONFIG_HOME:-$HOME/.config}"
+# Each harness: name | config directory | skills directory.
+set -- "claude|$HOME/.claude|$HOME/.claude/skills" \
+       "opencode|$xdg_config/opencode|$xdg_config/opencode/skills" \
+       "the agents directory|$HOME/.agents|$HOME/.agents/skills"
+for entry in "$@"; do
+    name=${entry%%|*}
+    rest=${entry#*|}
+    config_dir=${rest%%|*}
+    skills_dir=${rest#*|}
+    if [ ! -d "$config_dir" ] && [ ! -d "$skills_dir" ]; then
         continue
     fi
     if [ "$WITH_SKILLS" = yes ]; then
         if [ -d "$skill_src" ]; then
-            rm -rf "$dir/yafl"
-            cp -R "$skill_src" "$dir/yafl"
-            echo "installed the YAFL skill to $dir/yafl"
+            mkdir -p "$skills_dir"
+            rm -rf "$skills_dir/yafl"
+            cp -R "$skill_src" "$skills_dir/yafl"
+            echo "installed the YAFL skill for $name at $skills_dir/yafl"
             skill_installed=yes
         fi
-    else
-        echo "note: $dir exists — run this script again with --with-skills"
-        echo "      to install the YAFL skill there."
+    elif [ ! -d "$skills_dir/yafl" ]; then
+        echo "note: $name found ($config_dir) — run this script again with"
+        echo "      --with-skills to install the YAFL skill for it."
     fi
 done
 if [ "$WITH_SKILLS" = yes ] && [ "$skill_installed" = no ]; then
-    echo "note: no agent skill folders found (~/.claude/skills,"
-    echo "      ~/.config/opencode/skills, ~/.agents/skills);"
-    echo "      the YAFL skill was not installed."
+    echo "note: no agent harness found (~/.claude, ~/.config/opencode,"
+    echo "      ~/.agents); the YAFL skill was not installed."
 fi
 
 # ── what the user should do next ──────────────────────────────────────────────
