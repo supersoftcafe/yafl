@@ -172,7 +172,9 @@ Requirements.
 * Python 3.12+ (the compiler uses PEP 695 generics and `tomllib`)
 * PyInstaller — `pip install -r compiler/requirements.txt` (build-time only; it packages the Python compiler for the test protocol)
 * CMake
-* A C compiler like gcc, clang or msvc
+* A C compiler: clang or gcc. `yaflc` finds it at runtime — clang is preferred,
+  gcc is the fallback, and either compiles the same C. When neither can run,
+  `yaflc` says `no C compiler found: install clang or gcc`.
 
 The compiler is `yaflc`, written in YAFL. The Python compiler in `compiler/`
 builds it and is for local use only: it is not installed. Installing also lays
@@ -194,6 +196,28 @@ The `yaflc` target is the Python compiler building `yaflc`, which takes a while
 the first time. This installs `yaflc` to `<prefix>/bin` and the `System` library
 to `<prefix>/lib/yafl/system.yl`; nothing is written to `<prefix>/include` or the
 `<prefix>/lib` root. The build hasn't been tested on Windows or MacOS yet.
+
+### Install from a release tarball
+
+For Linux users who would rather not build from source, a relocatable,
+per-architecture tarball holds `yaflc` and the self-contained System library.
+Build it from the repository root — the `yaflc` target is the ~20-minute build
+described above:
+```
+cmake -B build
+cmake --build build --target tarball     # -> build/package/yafl-linux-<arch>.tar.gz
+```
+Extract it and run the install script, which defaults to `~/.local`:
+```
+tar xzf yafl-linux-<arch>.tar.gz
+cd yafl-linux-<arch>
+./install.sh                            # or: ./install.sh --prefix /usr/local
+```
+Add the prefix's `bin` directory to your `PATH` to run `yaflc`; it finds the
+System library under its own install prefix. Compiling needs clang or gcc on
+`PATH`, which the install script warns about if neither is there. The tarball
+is built for the architecture it was made on, so build it on each target
+architecture — or install from source.
 
 ### Running the tests
 
