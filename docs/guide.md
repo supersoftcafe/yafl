@@ -23,8 +23,8 @@ Walking through this line by line:
 
 - `namespace Test` — declares that everything in this file belongs to the `Test` namespace.
 - `import System` — brings the `System` namespace into scope, so its names can be used unqualified (`println`) where unambiguous. Fully qualified names like `System::String` resolve with or without an import; visibility is otherwise strict — a file sees its own namespace and what it imports, nothing more.
-- `fun createMessage(...)` — a function declaration. Parameter types and the return type are explicitly written. `ret` is the return keyword.
-- `let message: System::String = ...` — a top-level value binding. The type annotation is always required.
+- `fun createMessage(...)` — a function declaration. Parameter types are always written; the return type may be omitted — it is inferred from the `ret` statements — and is written here for explicitness. `ret` is the return keyword.
+- `let message: System::String = ...` — a top-level value binding. The type annotation is optional; the type is inferred from the value.
 - `fun main(): System::Int` — the program entry point. It must take no parameters and return `System::Int`.
 - `System::print(message)` — calls a function from the System module. Its return value is discarded.
 - `ret 0` — returns zero as the exit code.
@@ -53,11 +53,11 @@ import System
 import System::IO
 ```
 
-After importing `System`, you use qualified names such as `System::String`, `System::print`. The `import` statement does not pull names into the unqualified scope — you always write the namespace prefix.
+After importing `System`, its names resolve unqualified — `String`, `print` — or qualified, `System::String`, `System::print`; both resolve. The examples below write the qualified form for explicitness.
 
 ## Declaring values
 
-Values are declared with `let`. Type annotations are always required:
+Values are declared with `let`. Type annotations are optional — the type is inferred from the value — and are written below for explicitness:
 
 ```yafl
 let greeting: System::String = "Hello, world"
@@ -245,7 +245,7 @@ Standard operators available on `System::Int`:
 | `%` | Remainder |
 | `<` | Less than |
 | `>` | Greater than |
-| `=` | Equality |
+| `==` | Equality |
 
 The `+` operator is also defined on `System::String` for concatenation.
 
@@ -334,8 +334,10 @@ A union type allows a value to be one of several types, separated by `|`:
 
 ```yafl
 fun divide(a: System::Int, b: System::Int): System::Int|System::None
-    ret b = 0 ? None : a / b
+    ret b == 0 ? None : a / b
 ```
+
+The return type is usually left out — it is inferred from the `ret` statements — but a function whose returns differ in type must state the result, as `divide` does here; an inferred return cannot be a union.
 
 Union types are commonly used for:
 

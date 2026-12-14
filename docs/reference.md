@@ -78,7 +78,7 @@ let (<name1>, <name2>, ...) = <expr>
 let [trait] <name>: <ImplClass> = <expr>
 ```
 
-Binds a name to a value. Type annotations are required in the plain and destructuring forms. The `[trait]` form registers a class instance as a trait implementation for interface dispatch. Top-level `let` bindings are lazily initialised.
+Binds a name to a value. Type annotations are optional in the plain and destructuring forms — the type is inferred from the value. The `[trait]` form registers a class instance as a trait implementation for interface dispatch. Top-level `let` bindings are lazily initialised.
 
 ```yafl
 let x: System::Int = 42
@@ -551,7 +551,7 @@ Import with `import System`. All names below are qualified as `System::<Name>`.
 | Name | Extends | Methods |
 |------|---------|---------|
 | `System::BasicPlus<T>` | — | `` `+`(left: T, right: T): T `` |
-| `System::BasicMath<T>` | `BasicPlus<T>` | `` `*` ``, `` `-` `` (unary and binary), `` `/` ``, `` `%` ``, `` `<` ``, `` `>` ``, `` `=` `` |
+| `System::BasicMath<T>` | `BasicPlus<T>` | `` `*` ``, `` `-` `` (unary and binary), `` `/` ``, `` `%` ``, `` `<` ``, `` `>` ``, `` `==` `` |
 
 `System::Int` and `System::String` have built-in trait instances registered for these interfaces.
 
