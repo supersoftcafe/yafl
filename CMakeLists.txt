@@ -81,7 +81,8 @@ install(PROGRAMS ${YAFLC_BIN} DESTINATION bin)
 # installed yaflc finds the System library under its own prefix. --add-path
 # puts the prefix's bin on the PATH in the shell config; --with-skills
 # installs the YAFL skill (packaging/skills) for the agent harnesses found
-# (~/.claude, ~/.config/opencode, ~/.agents).
+# (~/.claude, ~/.config/opencode, ~/.agents); --with-vscode installs the VS
+# Code extension (vscode-yafl/) when ~/.vscode is present.
 set(YAFL_PACKAGE_DIR ${CMAKE_BINARY_DIR}/package)
 set(YAFL_PACKAGE_NAME yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
 add_custom_target(installer
@@ -91,10 +92,15 @@ add_custom_target(installer
             --prefix ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
     # The YAFL skill travels in the archive for --with-skills; it is not part
     # of the from-source install, so it is staged here rather than by an
-    # install() rule.
+    # install() rule. The VS Code extension travels likewise for
+    # --with-vscode; stage_vscode.sh installs its npm dependencies at package
+    # time, so the target machine needs no Node.js.
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/packaging/skills
             ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/share/yafl/skills
+    COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/stage_vscode.sh
+            ${CMAKE_SOURCE_DIR}/vscode-yafl
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/share/yafl/vscode
     # The archive holds bin/, lib/ and share/ at its root, packed from inside
     # the staging dir. chdir rather than WORKING_DIRECTORY: the package dir
     # may not exist when the shell starts, and `cd` into a missing directory

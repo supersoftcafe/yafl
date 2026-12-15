@@ -15,6 +15,9 @@
 # --with-skills    install the YAFL skill for the agent harnesses found
 #                  (Claude Code: ~/.claude, OpenCode: ~/.config/opencode,
 #                  the shared ~/.agents directory)
+# --with-vscode    install the YAFL VS Code extension — a language client
+#                  for yaflc --lsp with a syntax grammar — when VS Code
+#                  is present (~/.vscode)
 # -h, -?, --help   print this help
 #
 # Under the prefix it lays down bin/yaflc and lib/yafl/ — the self-contained
@@ -53,6 +56,9 @@ usage: $0 --install [options]
   --with-skills    install the YAFL skill for the agent harnesses found
                    (Claude Code: ~/.claude, OpenCode: ~/.config/opencode,
                    the shared ~/.agents directory)
+  --with-vscode    install the YAFL VS Code extension — a language client
+                   for yaflc --lsp with a syntax grammar — when VS Code
+                   is present (~/.vscode)
   -h, -?, --help   print this help
 
 The script needs nothing but sh, tar and gzip. Compiling YAFL programs
@@ -65,6 +71,7 @@ INSTALL=no
 PREFIX=""
 ADD_PATH=no
 WITH_SKILLS=no
+WITH_VSCODE=no
 while [ $# -gt 0 ]; do
     case "$1" in
         --install)
@@ -89,6 +96,9 @@ while [ $# -gt 0 ]; do
             shift ;;
         --with-skills)
             WITH_SKILLS=yes
+            shift ;;
+        --with-vscode)
+            WITH_VSCODE=yes
             shift ;;
         # -? must be matched literally: in a case pattern ? is a wildcard.
         -h|-\?|--help)
@@ -231,6 +241,35 @@ done
 if [ "$WITH_SKILLS" = yes ] && [ "$skill_installed" = no ]; then
     echo "note: no agent harness found (~/.claude, ~/.config/opencode,"
     echo "      ~/.agents); the YAFL skill was not installed."
+fi
+
+# ── --with-vscode: the YAFL extension for VS Code ─────────────────────────────
+# The extension is a language client for `yaflc --lsp` with a syntax grammar,
+# shipped in the archive under share/ with its npm dependencies, so the target
+# machine needs no Node.js. VS Code is found by its ~/.vscode directory; with
+# the option the extension is copied into ~/.vscode/extensions, the folder
+# VS Code loads extensions from, under the name yafl-<version>. Without the
+# option, its presence is noted with the offer to run the script again.
+vscode_src="$WORK/share/yafl/vscode"
+if [ "$WITH_VSCODE" = yes ]; then
+    if [ -d "$HOME/.vscode" ] && [ -d "$vscode_src" ]; then
+        ext_version=$(grep -m1 '"version"' "$vscode_src/package.json" |
+            sed 's/.*: *"\([^"]*\)".*/\1/')
+        mkdir -p "$HOME/.vscode/extensions"
+        rm -rf "$HOME/.vscode/extensions/yafl-$ext_version"
+        cp -R "$vscode_src" "$HOME/.vscode/extensions/yafl-$ext_version"
+        echo "installed the YAFL VS Code extension at"
+        echo "      $HOME/.vscode/extensions/yafl-$ext_version"
+        echo "note: run 'Developer: Reload Window' in VS Code to load it."
+    else
+        echo "note: VS Code not found (~/.vscode); the extension was not installed."
+    fi
+else
+    if [ -d "$HOME/.vscode" ] &&
+       ! ls -d "$HOME/.vscode"/extensions/yafl-* >/dev/null 2>&1; then
+        echo "note: VS Code found (~/.vscode) — run this script again with"
+        echo "      --with-vscode to install the YAFL language extension."
+    fi
 fi
 
 # ── what the user should do next ──────────────────────────────────────────────

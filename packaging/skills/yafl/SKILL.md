@@ -22,8 +22,8 @@ namespace Hello
 import System
 
 fun main()
-    print("Hello, world!\n")
-    ret 0
+  print("Hello, world!\n")
+  ret 0
 ```
 
 Build and run it:
@@ -32,7 +32,8 @@ Build and run it:
 yaflc -o hello hello.yafl && ./hello
 ```
 
-- Indentation is the block structure: no braces, no semicolons, no `end`.
+- Indentation is the block structure: two spaces per level, no braces, no
+  semicolons, no `end`.
 - `#` starts a comment.
 - Every file declares one namespace at the top; names qualify as `Namespace::Name`.
 - `import System` brings System's names into scope unqualified: `print`, not
@@ -52,6 +53,7 @@ yaflc -o hello hello.yafl && ./hello
   when it aids reading.
 - **`let` annotations are optional**, inferred from the value; when you write
   one, use the short name.
+- **Blocks are indented two spaces** per level.
 - **Don't name your own functions after System names** (`show`, `print`,
   `String`, …). System defines `show` conversions for every type; a
   same-signature `show` of your own makes calls unresolvable.
@@ -90,7 +92,13 @@ no `char` type). `typealias UserId : Int` names an existing type.
 
 ```yafl
 fun add(a: Int, b: Int)
-    ret a + b
+  ret a + b
+```
+
+A function whose body is a single expression is written on one line:
+
+```yafl
+fun addTwoNumbers(a: Int, b: Int) => a + b
 ```
 
 Overloading by parameter type is allowed (but never over a System name — see
@@ -99,11 +107,11 @@ ends with its own `ret`:
 
 ```yafl
 fun sign(n: Int)
-    if n < 0
-        ret "negative"
-    else if n == 0
-        ret "zero"
-    ret "positive"
+  if n < 0
+    ret "negative"
+  else if n == 0
+    ret "zero"
+  ret "positive"
 ```
 
 Equality is `==`, not `=`. The ternary expression is `cond ? then : else`. A
@@ -124,15 +132,41 @@ Failure is a union type you `match` on — never an exception:
 
 ```yafl
 fun divide(a: Int, b: Int): Int|None   # two result types: spelled out
-    ret b == 0 ? None : a / b
+  ret b == 0 ? None : a / b
 
 match(divide(10, 2))
-    (:None) => print("division by zero\n")
-    (result: Int) => print(result)
+  (:None) => print("division by zero\n")
+  (result: Int) => print(result)
 ```
 
-Arms are `(pattern) => expression`: `(:None)` tests a type and binds nothing,
-`(n: Int)` matches and binds, `(*0)` compares, a bare `(name)` always binds.
+Arms are `(pattern) => expression`, indented beneath the `match`; the first
+matching arm is taken. A bare name always binds: `(result)` matches any value
+and binds it. A type follows a colon: `(n: Int)` matches only an `Int` and binds
+it, and `(:None)` tests the type and binds nothing. `()` matches anything and
+binds nothing — the catch-all.
+
+`match` takes several subjects, and arms can compare values and destructure
+classes:
+
+```yafl
+match(a, b)                        # one arm per shape of the pair
+  (:Int, :String) => 1
+  (:String, :Int) => 2
+  () => 3
+
+match(name)                       # * compares a value
+  (*"Red") => 1
+  (*"Blue") => 2
+  (*"Green") => 3
+  () => -1
+
+match(shape)                      # a class, destructured
+  (:Colour(red, green, blue)) => red + green + blue
+  (:Shape(size=size)) => size     # a named field, bound with a type if wanted
+```
+
+Arms are checked statically: one whose type can never match the subject is an
+error, and a catch-all left with nothing to catch warns.
 
 ## Pipeline and bind
 
@@ -153,51 +187,54 @@ String interpolation is `$"text {expr} more"`.
 
 ## Classes and interfaces
 
-Classes are product types; `[final]` prevents subclassing and enables direct
-dispatch:
+Classes are product types; they cannot be sub-classed. A copy of a class value
+with some fields changed is a `with` expression — preferred over
+re-constructing, because it avoids heap allocations when nothing has changed:
 
 ```yafl
-class [final] Point(x: Int, y: Int)
+class Shape(size: Int, name: String)
 
-interface Stringable<T>
-    fun toString(t: T): String
-
-class PointStringable() : Stringable<Point>
-    fun toString(t: Point): String
-        ret "(" + String(t.x) + ", " + String(t.y) + ")"
-
-let [trait] point_stringable: PointStringable = PointStringable()
+fun adjustShape(shape: Shape)
+  ret with shape(size=27)
 ```
 
-Interfaces (traits) are nominal: a class implements one only by naming it.
-Generics constrain with `where`; instances register with `let [trait]`:
+Interfaces describe the functionality a type must provide; an implementation is
+registered with `instance [ambient]`, and its methods then resolve on values of
+that type:
 
 ```yafl
-fun printValue<T>(value: T) where Stringable<T>
-    print(toString(value))
-    ret None
+interface Describable<T>
+  fun describe(value: T): String
+
+instance [ambient] Describable<Int>
+  fun describe(value: Int): String
+    ret "an int"
 ```
+
+Interfaces extend interfaces (`interface BasicCompare<T> : BasicEquality<T>`);
+generic functions constrain with `where`, and generic types are written with
+their arguments (`List<Int>`).
 
 ## Attributes
 
 Square brackets annotate declarations: `[impure]` (observable side effects),
-`[sync]` (safe from any thread), `[tail]` (self-recursion becomes a loop),
-`[inline(always)]`, `[foreign("c_symbol")]` (binds to a C symbol), `[final]` on
-classes, `[linear]` on IO-like types (used exactly once). Combine them:
-`[impure, sync]`.
+`[tail]` (self-recursion becomes a loop), `[inline(always)]`,
+`[foreign("c_symbol")]` (binds to a C symbol), `[linear]` on IO-like types
+(used exactly once). Combine them: `[impure, tail]`.
 
 ## IO
 
-IO lives in `System::IO` (`import System::IO`). A handle is `[linear]`: methods
-that leave it open hand it back in a tuple, errors come back as values:
+IO lives in `System::IO` (`import System::IO`; its names then resolve
+unqualified). A handle is `[linear]`: methods that leave it open hand it back in
+a tuple, errors come back as values:
 
 ```yafl
-fun slurp(): String|System::IO::IOError
-    let r = System::IO::readAll(System::IO::stdin())
-    let closed = r.io.close()
-    ret match(closed)
-        (e: System::IO::IOError) => e
-        (_: System::None)       => r.v
+fun slurp(): String|IOError
+  let r = readAll(stdin())
+  let closed = r.io.close()
+  ret match(closed)
+    (e: IOError) => e
+    (_: None) => r.v
 ```
 
 `withFile(open_read(path), use)` opens, runs `use`, and closes on every path.
@@ -226,13 +263,3 @@ yaflc -o hello hello.yafl      # compile and link; -O0 unless told otherwise
 - `yaflc --test dir/` builds and runs `[test]` folders; a test's program keeps
   printing and the test declares the expected stdout.
   `yaflc --format-check file.yafl` checks layout.
-
-## Where to look next
-
-In a yafl checkout:
-
-- `docs/guide.md` — the full language guide; `docs/reference.md` — a precise
-  listing
-- `examples/` — complete programs: a ray tracer, a Lisp interpreter, a JSON
-  pretty-printer, a spell checker
-- `compiler/stdlib/` — the System standard library

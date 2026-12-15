@@ -213,7 +213,7 @@ prints the help and does nothing:
 ```
 sh yafl-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
 ```
-Two more options:
+More options:
 * `--add-path` puts `<prefix>/bin` on the `PATH` in your shell config
   (`~/.bashrc`, `~/.zshrc`, …, detected from `$SHELL`); the script also prints
   a note about it when the prefix's `bin` is not on your `PATH`.
@@ -223,6 +223,11 @@ Two more options:
   found by its config directory, and the skill's `skills` directory is created
   if the harness has none yet. Without the option it names the harnesses it
   finds, so you can run the script again with it.
+* `--with-vscode` installs the YAFL VS Code extension — a language client for
+  `yaflc --lsp` with a syntax grammar — when VS Code is present (`~/.vscode`),
+  into `~/.vscode/extensions`; reload the window in VS Code afterwards. The
+  extension's dependencies travel in the script, so the target machine needs no
+  Node.js. Without the option it names VS Code when it finds it.
 
 `yaflc` finds the System library under its own install prefix. Compiling needs
 clang or gcc on `PATH`, which the script warns about if neither is there. The
