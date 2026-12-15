@@ -70,10 +70,11 @@ fun makeFetchFunction(valueType: CType): Function
       _gateCall(_acquire, false, PointerTo(flagField), acquired),
       # Complete now: another caller held the gate, and this one waited.
       JumpIfOperation(Dict(), "$done", isComplete, false))
-  # This caller holds the gate: the initialiser stores the value.
+  # This caller holds the gate: a tail call, so that a suspended initialiser
+  # costs no frame of the fetch's own.
   let initialised = arrayOf<Operation>(CallOperation(Dict(),
       GlobalFunction(initFunctionName(valueType), this, false, None, false, false), NewStruct(List()), value, false,
-      false, None))
+      false, None), ReturnOperation(Dict(), value))
   let done = arrayOf<Operation>(LabelOperation(Dict(), "$done"), ReturnOperation(Dict(), valueField))
   let locals = listOf(StructMember("value", valueType), StructMember("acquired", _none))
   let ops = gate |> (built) => pushAll<Operation>(built, initialised) |> (built) => pushAll<Operation>(built, done)

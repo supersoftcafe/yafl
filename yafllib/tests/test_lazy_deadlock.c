@@ -14,6 +14,9 @@
 //                nothing: not found
 //   not a holder a frame that merely holds the stub does not release it: not
 //                found
+//   bounded      completed waiters do not stay on the registry
+//   lost race    a waiter the holder's release beat to the gate is never
+//                registered, so it cannot stay there pending for good
 
 #include "../yafl.h"
 #include <stdio.h>
@@ -48,7 +51,16 @@ static void other_resume(object_t* frame, object_t* task)  { (void)frame; (void)
 static const void* const HOLDERS[1] = { (const void*)holder_resume };
 
 static int g_found;
-void lazy_test_deadlock_probe(int length) { (void)length; g_found++; }
+static int g_length;
+void lazy_test_deadlock_probe(int length) { g_found++; g_length = length; }
+
+// Armed by a test: release this gate in the window before the waiter is queued.
+static object_t* g_release_before_enqueue;
+void lazy_test_before_enqueue(object_t* flag_field) {
+    if (g_release_before_enqueue != flag_field) return;
+    g_release_before_enqueue = NULL;
+    lazy_release(NULL, flag_field);
+}
 
 static roots_declaration_func_t _prev;
 static object_t* _roots[64];
@@ -107,6 +119,7 @@ static void test_cycle(void) {
     forcing->my_task = (object_t*)closure;
     task_t* waiter = park(stub, forcing, other_resume);
     if (found_in() == 0) fail("cycle: a stub that waits for itself was not found");
+    if (g_length != 1) fail("cycle: the cycle is not the one stub");
     finish(&waiter, 1);
 }
 
@@ -126,6 +139,7 @@ static void test_across(void) {
     if (found_in() != 0) fail("across: found before the cycle was closed");
     task_t* waiting_on_a = park(a, in_b, other_resume);
     if (found_in() == 0) fail("across: two stubs that wait for each other were not found");
+    if (g_length != 2) fail("across: the cycle is not the two stubs");
     task_t* both[2] = { waiting_on_a, waiting_on_b };
     finish(both, 2);
 }
@@ -177,6 +191,15 @@ static void test_registry_is_bounded(void) {
     if (lazy_test_registry_size() > 2 * 1024) fail("registry: completed waiters were never unlinked");
 }
 
+static void test_lost_race(void) {
+    lazy_thunk_t* stub = new_stub();
+    hold(stub, new_frame(), new_task());
+    int before = lazy_test_registry_size();
+    g_release_before_enqueue = (object_t*)&stub->flag;
+    if (lazy_acquire(NULL, (object_t*)&stub->flag) != NULL) fail("lost race: a released gate did not let the caller on");
+    if (lazy_test_registry_size() != before) fail("lost race: a waiter never queued was registered");
+}
+
 static fun_t _exit_cont;
 static void _entrypoint(object_t* self, fun_t cont) {
     (void)self; _exit_cont = cont;
@@ -186,6 +209,7 @@ static void _entrypoint(object_t* self, fun_t cont) {
     test_waiting();
     test_not_a_holder();
     test_registry_is_bounded();
+    test_lost_race();
     printf("test_lazy_deadlock: OK\n");
     fflush(stdout);
     ((void(*)(object_t*,object_t*))_exit_cont.f)(_exit_cont.o, integer_from_int32(0));

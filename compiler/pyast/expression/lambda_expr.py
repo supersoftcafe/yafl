@@ -27,6 +27,10 @@ class LambdaExpression(Expression):
     parameters: s.DestructureStatement
     expression: Expression
     return_type: t.CallableSpec | None = None
+    # The `[lazy]` or `[future]` value this lambda computes, as written, when
+    # lower_lazy_lets made it the value's initialiser: the function it becomes
+    # carries the name, so the runtime can name a value that waits for itself.
+    initialises: str | None = None
 
     def _find_locals(self, query: str) -> list[g.Resolved[s.DataStatement]]:
         p = [g.Resolved(let.name, let, g.ResolvedScope.LOCAL)

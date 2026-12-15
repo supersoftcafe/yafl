@@ -194,6 +194,7 @@ def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:
                 return_type = t.CallableSpec(thing.line_ref,
                                              t.TupleSpec(thing.line_ref, []),
                                              T),
+                initialises = g.simple_name(thing.name),
             )
             return dataclasses.replace(thing, default_value=wrapped)
         return rw.UNCHANGED

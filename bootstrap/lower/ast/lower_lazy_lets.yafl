@@ -60,10 +60,10 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
         () => None
       () => None
 
-  fun thunk(line: LineRef, value: Expression, declared: TypeSpec): Expression
+  fun thunk(line: LineRef, value: Expression, declared: TypeSpec, name: String): Expression
     let parameters = DestructureStatement(line, "_", None, List(), List(), List(), None, TupleSpec(line, List()), false,
         List())
-    ret LambdaExpression(line, parameters, value, CallableSpec(line, TupleSpec(line, List()), declared))
+    ret LambdaExpression(line, parameters, value, CallableSpec(line, TupleSpec(line, List()), declared), name)
 
   # EVERY deferred initialiser becomes a nullary `() => value` thunk, so
   # forcing runs it once and memoises the value — a lambda value too, whose
@@ -73,7 +73,7 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
     ret match(statement)
       (variable: LetStatement(defaultValue = value: Expression,
           declaredType = declared: TypeSpec)) if isDeferredInit(variable) =>
-          with variable(defaultValue = thunk(variable.lineRef, value, declared))
+          with variable(defaultValue = thunk(variable.lineRef, value, declared, simpleName(variable.name)))
       () => None
 
   if isEmpty(lazies)

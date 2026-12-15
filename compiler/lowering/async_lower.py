@@ -849,6 +849,8 @@ def __create_state_object(fn: Function, state_name: str,
     inline_ptr = tuple((n, t) for n, t in layout.slot_fields if t.has_pointers)
     non_ptr    = tuple((n, t) for n, t in layout.slot_fields if not t.has_pointers)
 
+    # The runtime relies on this header: yafllib lazy.c climbs a suspended
+    # flow by reading a frame's second word as its own task.
     heap_fields: tuple[tuple[str, Type], ...] = (
         ("type",    DataPointer()),   # vtable (required first field)
         ("my_task", DataPointer()),   # our task (what we're fulfilling)

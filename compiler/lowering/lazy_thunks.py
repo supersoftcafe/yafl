@@ -201,8 +201,10 @@ def make_fetch_function(value_type: Type) -> Function:
         _gate_call(ACQUIRE, False, PointerTo(flag_f), acquired),
         # Complete now: another caller held the gate, and this one waited.
         JumpIf("$done", is_complete),
-        # This caller holds the gate: the initialiser stores the value.
+        # This caller holds the gate: a tail call, so that a suspended
+        # initialiser costs no frame of the fetch's own.
         Call(GlobalFunction(init_function_name(value_type), this), NewStruct(()), value),
+        Return(value),
         Label("$done"),
         Return(value_f),
     )

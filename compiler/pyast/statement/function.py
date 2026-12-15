@@ -202,6 +202,13 @@ class FunctionStatement(DataStatement):
         placeholders = {tp.name for tp in self.type_params}
         return new_self, globals, h.without(body_hints, own, placeholders)
 
+    def __lazy_value(self) -> str:
+        """The value this function initialises, when it is a `[lazy]` or
+        `[future]` value's initialiser (lowering/lambdas.py marks it); ""
+        otherwise."""
+        marked = self.attributes.get("lazy_value")
+        return marked.value if isinstance(marked, e.StringExpression) else ""
+
     def inline_mode(self) -> cg_ir.InlineMode | None:
         """The `[inline]` attribute: AUTO unmarked, EARLY for `[inline]`, ALWAYS
         for `[inline(always)]`, NEVER for `[inline(never)]` — and None for any
@@ -407,4 +414,5 @@ class FunctionStatement(DataStatement):
             inline = self.inline_mode() or cg_ir.InlineMode.AUTO,
             source_file = self.line_ref.filename,
             source_line = self.line_ref.line,
+            lazy_value = self.__lazy_value(),
         )

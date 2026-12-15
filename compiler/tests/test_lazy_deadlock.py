@@ -1,16 +1,19 @@
 """A `[lazy]` value forced while it is being initialised (#199).
 
 The initialiser waits for a value only it can produce, so the process used to
-hang, and ignored SIGTERM. The runtime now finds the cycle when a worker goes
-idle (yafllib lazy.c) and aborts, naming it. These tests run whole programs, so
-they need a process of their own and a deadline: a hang is the failure they
-exist to catch. A lazy value that is only waited on, however long, must not be
-reported.
+hang. The runtime now finds the cycle when a worker goes idle (yafllib lazy.c)
+and exits with status 1, naming the values. These tests check an exit status
+and stderr, so they run whole programs, each with a deadline: a hang is the
+failure they exist to catch. That a value only waited on is not reported is
+a `[test]` (compiler/yafl_tests/lazy_waits.yafl) and the runtime's own test
+(yafllib/tests/test_lazy_deadlock.c).
 """
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
+import time
 
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import compile_to_binary, _RUN_ENV
@@ -61,20 +64,28 @@ fun main(): Int
   ret first
 """
 
-# Many tasks wait on one slow initialiser: waiting is not a cycle.
-_ONLY_WAITING = """\
+# Two values, each needed by the other's initialiser.
+_TWO_VALUES = """\
 namespace P4
 import System
 import System::Containers
-import System::IO
 
-let [lazy] shared: Int = stat(".") is FileInfo ? 1 : 0
-
-fun use(n: Int): Int
-  ret shared + n
+let [lazy] left: Int = sizeAtMost(args(), 4) ? right + 1 : 0
+let [lazy] right: Int = left + 1
 
 fun main(): Int
-  ret fold(powerMap(listOf(1, 2, 3, 4, 5, 6, 7, 8), use), 0, (total, each) => total + each)
+  ret left
+"""
+
+# A program that waits for ever on input that never comes, and is not
+# deadlocked: SIGTERM must end it as it ends any process.
+_WAITS_FOR_INPUT = """\
+namespace P5
+import System
+import System::IO
+
+fun main(): Int
+  ret readLine(stdin()).v is String ? 0 : 1
 """
 
 
@@ -90,21 +101,37 @@ class TestLazyDeadlock(TestCase):
         finally:
             os.unlink(binary)
 
-    def _aborts_naming_the_cycle(self, source: str) -> None:
+    def _aborts_naming(self, source: str, *values: str) -> None:
         run = self._run(source)
-        self.assertGreater(run.returncode, 0, run.stderr)
-        self.assertIn("deadlock", run.stderr)
+        self.assertEqual(1, run.returncode, run.stderr)
+        self.assertIn("yafl: deadlock:", run.stderr)
+        for value in values:
+            self.assertIn(f"  {value} (test.yafl:", run.stderr)
 
     def test_a_lazy_value_forced_inside_its_own_initialiser(self):
-        self._aborts_naming_the_cycle(_SAME_STACK)
+        self._aborts_naming(_SAME_STACK, "a")
 
     def test_the_same_after_the_initialiser_has_suspended(self):
-        self._aborts_naming_the_cycle(_AFTER_SUSPENSION)
+        self._aborts_naming(_AFTER_SUSPENSION, "a")
 
     def test_a_cycle_through_another_function(self):
-        self._aborts_naming_the_cycle(_THROUGH_A_FUNCTION)
+        self._aborts_naming(_THROUGH_A_FUNCTION, "P3::first")
 
-    def test_waiting_for_a_slow_initialiser_is_not_a_cycle(self):
-        run = self._run(_ONLY_WAITING)
-        self.assertEqual(8 + 36, run.returncode, run.stderr)
-        self.assertNotIn("deadlock", run.stderr)
+    def test_two_values_that_need_each_other(self):
+        self._aborts_naming(_TWO_VALUES, "P4::left", "P4::right")
+
+    def test_sigterm_ends_a_program_that_waits(self):
+        binary = compile_to_binary(_WAITS_FOR_INPUT)
+        try:
+            with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, env=_RUN_ENV) as process:
+                time.sleep(1)   # not for correctness: it only lets main reach its read
+                process.terminate()
+                try:
+                    process.wait(timeout=_DEADLINE)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    self.fail("SIGTERM did not end the program")
+                self.assertEqual(-signal.SIGTERM, process.returncode)
+        finally:
+            os.unlink(binary)

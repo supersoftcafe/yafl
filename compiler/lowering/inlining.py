@@ -10,9 +10,9 @@ import pyast.resolver as g
 import pyast.typespec as t
 import lowering.trim as trim
 from codegen.typedecl import Type, Struct
-from codegen.ops import Call, Operation, Move, Label, Return, Jump
+from codegen.ops import Call, Operation, Move, Label, Return, Jump, Phi
 from codegen.gen import Application
-from codegen.param import GlobalFunction, NewStruct, StackVariable
+from codegen.param import GlobalFunction, NewStruct, RValue, StackVariable
 from codegen.ir import Function, InlineMode
 
 from langtools import checked_cast
@@ -78,12 +78,24 @@ def __do_inlining(fn: Function, others: dict[str, Function], recursive: frozense
         # re-reading what was emitted: when its first Return is its last op,
         # that Return is its only one and control falls out of it — no Jump,
         # and no Label. Otherwise every Return jumps to the Label after the body.
+        # A callee with several Returns whose value the caller keeps meets
+        # them in a Phi there: one Move per Return would define the register
+        # once per Return, and the caller is in SSA form. Each Return then
+        # becomes a Label of its own, the edge the Phi names, and the Jump.
         first_return = next((i for i, t in enumerate(target.ops) if isinstance(t, Return)), None)
         falls_out = first_return == len(target.ops) - 1
+        joins = (op.register is not None
+                 and sum(isinstance(target_op, Return) for target_op in target.ops) > 1)
+        sources: list[tuple[str, RValue]] = []
 
         # Insert the target code, renaming every variable use
         for target_op in target.ops:
-            if isinstance(target_op, Return):
+            if isinstance(target_op, Return) and joins:
+                edge = f"{end_label}${len(sources)}"
+                sources.append((edge, target_op.value.rename_vars(renames)))
+                new_ops.append(Label(edge))
+                new_ops.append(end_jump)
+            elif isinstance(target_op, Return):
                 # Replace every return with a Move and jump to an end label
                 if op.register:
                     new_ops.append(Move(op.register, target_op.value.rename_vars(renames)))
@@ -98,6 +110,8 @@ def __do_inlining(fn: Function, others: dict[str, Function], recursive: frozense
 
         if first_return is not None and not falls_out:
             new_ops.append(Label(end_label))  # The Returns' jump target
+        if joins:
+            new_ops.append(Phi(op.register, tuple(sources)))
 
     for index, old_op in enumerate(fn.ops):
         replace_op_with_func(old_op, f"{tag}${index}")

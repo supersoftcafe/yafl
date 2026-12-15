@@ -43,6 +43,8 @@ class Function:
                                 # (lowering/future_functions.py). Never inlined: the body is the unit.
     source_file: str = ""       # --profile descriptors; "" / 0 for synthesised functions
     source_line: int = 0        # (their names self-describe: $async, lazy_*, __entrypoint__).
+    lazy_value: str = ""        # the `[lazy]`/`[future]` value it initialises, as written
+                                # (lowering/lambdas.py); "" for any other function.
 
     def __post_init__(self):
         if len(self.params.fields) == 0:

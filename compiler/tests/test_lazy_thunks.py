@@ -26,13 +26,21 @@ class TestLazyThunks(TestCase):
 
     def test_fetch_function_basic_shape(self):
         """The fetch is ordinary pre-async code: async_lower converts it like
-        any function, so it declares the value type and has one Return."""
+        any function, so it declares the value type."""
         fn = lt.make_fetch_function(t.DataPointer())
         self.assertEqual(fn.name, "lazy_fetch$ptr")
         self.assertEqual(fn.result, t.DataPointer())
         self.assertFalse(fn.bypass_async)
         self.assertEqual(tuple(n for n, _ in fn.params.fields), ("this",))
-        self.assertEqual(1, sum(isinstance(op, Return) for op in fn.ops))
+
+    def test_the_fetch_tail_calls_the_initialiser(self):
+        """The initialiser's result is the fetch's: a suspended initialiser
+        costs no frame of the fetch's own."""
+        fn = lt.make_fetch_function(t.DataPointer())
+        index = next(i for i, op in enumerate(fn.ops)
+                     if isinstance(op, Call) and getattr(op.function, "name", "") == "lazy_init$ptr")
+        self.assertIsInstance(fn.ops[index + 1], Return)
+        self.assertEqual(fn.ops[index].register, fn.ops[index + 1].value)
 
     def test_init_function_is_never_inlined(self):
         """A frame of the initialiser must stay a frame of its own: the
@@ -44,12 +52,6 @@ class TestLazyThunks(TestCase):
         self.assertEqual(fn.result, t.DataPointer())
         self.assertEqual(1, sum(isinstance(op, Return) for op in fn.ops))
         self.assertEqual(2, sum(isinstance(op, Call) for op in fn.ops))   # the closure, then the release
-
-    def test_the_fetch_leaves_the_initialiser_to_a_function_of_its_own(self):
-        fn = lt.make_fetch_function(t.DataPointer())
-        names = [op.function.name for op in fn.ops
-                 if isinstance(op, Call) and hasattr(op.function, "name")]
-        self.assertIn("lazy_init$ptr", names)
 
     def test_fetch_function_int32_declares_value_type(self):
         """async_lower, not the fetch, wraps a non-pointer result."""

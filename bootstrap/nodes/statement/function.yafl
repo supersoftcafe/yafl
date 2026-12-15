@@ -340,7 +340,14 @@ fun funGlobalCodegen(f: FunctionStatement, outer: Resolver): Function
 
   let params = concat(listOf(StructMember("this", DataPointerType(false))),
       map(targets(), (t) => StructMember(stmtName(t), specGenerateOpt(targetType(t), bodyR))))
+  # The value it initialises, when it is a `[lazy]` or `[future]` value's
+  # initialiser (lower/ast/lambdas.yafl marks it); "" otherwise.
+  fun lazyValue(): String
+    ret match(attrValueOf(f.attributes, "lazy_value"))
+      (marked: StringExpression) => marked.value
+      () => ""
+
   let vars = map(bundle.stackVariables, (sv) => StructMember(stackVarName(sv), getType(sv)))
   ret Function(f.name, StructType(params), specGenerateOpt(f.returnType, bodyR), StructType(vars), bundle.operations,
       f.name, foreignSymbol(f), hasAttr(f.attributes, "sync"), hasAttr(f.attributes, "tail"), false, inlineMode(),
-      f.lineRef.filename, f.lineRef.line, hasAttr(f.attributes, "future"))
+      f.lineRef.filename, f.lineRef.line, hasAttr(f.attributes, "future"), lazyValue())

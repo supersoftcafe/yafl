@@ -1,0 +1,27 @@
+# `[lazy]` values that many tasks wait for (#199). The runtime looks for a value
+# that waits for itself when a worker goes idle, and exits if it finds one; a
+# value that is only slow to compute is not one, and these programs must finish.
+# (A value that does wait for itself is compiler/tests/test_lazy_deadlock.py,
+# which checks the exit status and the report.)
+#
+# One namespace per test: each program as written, its `main` renamed
+# `program`, checked by the [test] beside it.
+
+namespace CompilerTests::LazyWaits::ManyTasksWaitForOneSlowValue
+
+import System
+import System::Containers
+import System::IO
+import System::Test
+
+# Its initialiser suspends on IO, so tasks that force it meanwhile park on it.
+let [lazy] shared: Int = stat(".") is FileInfo ? 1 : 0
+
+fun use(n: Int): Int
+  ret shared + n
+
+fun program(): Int
+  ret fold(powerMap(listOf(1, 2, 3, 4, 5, 6, 7, 8), use), 0, (total, each) => total + each)
+
+fun [test("many tasks waiting for one slow value is not a deadlock")] check(): None|TestFailure
+  ret assertEqInt(program(), 44, "program()")

@@ -50,8 +50,11 @@ fun _doInlining(function: Function, app: Application, recursive: Set<String>, po
   # and the end Label after it. Except: when the callee's first Return is its
   # last op, that Return is its only one and control simply falls out of it,
   # so it emits no Jump and the splice no Label. Decided from the callee,
-  # before emitting, so the splice never re-reads what it emitted. Python
-  # does the same.
+  # before emitting, so the splice never re-reads what it emitted. A callee
+  # with several Returns whose value the caller keeps meets them in a Phi
+  # after the end Label: a Move per Return would define the register once per
+  # Return, and the caller is in SSA form. Each Return then becomes a Label of
+  # its own, the edge the Phi names, and the Jump. Python does the same.
   fun splice(found: _Candidate, uniqueId: String, acc: _Inlined): _Inlined
     let target = found.target
     let parameters = structFieldsOrEmpty(target.parameters)
@@ -65,12 +68,18 @@ fun _doInlining(function: Function, app: Application, recursive: Set<String>, po
     let fallsOut = match(firstReturn)
       (index: Int) => index == size(target.operations) - 1
       () => false
-    let ops = thisCapture(found, prefix, fields, acc.ops)
+    let returns = fold(target.operations, 0, (count, op) => op is ReturnOperation ? count + 1 : count)
+    let joins = found.call.register !is None && returns > 1
+    let spliced = thisCapture(found, prefix, fields, acc.ops)
         |> (captured) => paramMoves(found.arguments.values, dropOne(parameters), prefix, fields, captured)
-        |> (moved) => fold(target.operations, moved,
-            (body, op) => bodyOp(op, found.call, renames, endLabel, fallsOut, body))
-        |> (spliced) =>
-            firstReturn is None || fallsOut ? spliced : push<Operation>(spliced, LabelOperation(Dict(), endLabel))
+        |> (moved) => fold(target.operations, _Splice(moved, List(), 0),
+            (body, op) => bodyOp(op, found.call, renames, endLabel, fallsOut, joins, body))
+    let ended = firstReturn is None || fallsOut
+        ? spliced.ops
+        : push<Operation>(spliced.ops, LabelOperation(Dict(), endLabel))
+    let ops = match(found.call.register)
+      (register: RValue) if joins => push<Operation>(ended, PhiOperation(Dict(), register, spliced.sources))
+      () => ended
     ret _Inlined(ops, concat(acc.vars, map(fields, (field) => with field(name = prefix + field.name))))
 
   # The index of the callee's first Return, if it has one.
@@ -104,13 +113,17 @@ fun _doInlining(function: Function, app: Application, recursive: Set<String>, po
             MoveOperation(Dict(), mappedVar(fields, param.name, prefix), arg.value, false)))
 
   fun bodyOp(op: Operation, call: CallOperation, renames: Dict<String, String>, endLabel: String, fallsOut: Bool,
-      ops: Array<Operation>): Array<Operation>
+      joins: Bool, body: _Splice): _Splice
     ret match(op)
-      (returned: ReturnOperation) => returnMove(returned, call, renames, ops)
-          |> (moved) => fallsOut ? moved : push<Operation>(moved, JumpOperation(Dict(), endLabel))
-      (tailCall: CallOperation(musttail = *true)) => push<Operation>(ops,
-          opRenameVars(with tailCall(musttail = false), renames))
-      () => push<Operation>(ops, opRenameVars(op, renames))
+      (returned: ReturnOperation) if joins => $"{endLabel}${body.edges}"
+          |> (edge) => _Splice(push<Operation>(push<Operation>(body.ops, LabelOperation(Dict(), edge)),
+              JumpOperation(Dict(), endLabel)),
+              append(body.sources, PhiSource(edge, renameVars(returned.value, renames))), body.edges + 1)
+      (returned: ReturnOperation) => returnMove(returned, call, renames, body.ops)
+          |> (moved) => with body(ops = fallsOut ? moved : push<Operation>(moved, JumpOperation(Dict(), endLabel)))
+      (tailCall: CallOperation(musttail = *true)) => with body(ops = push<Operation>(body.ops,
+          opRenameVars(with tailCall(musttail = false), renames)))
+      () => with body(ops = push<Operation>(body.ops, opRenameVars(op, renames)))
 
   fun returnMove(returned: ReturnOperation, call: CallOperation, renames: Dict<String, String>,
       ops: Array<Operation>): Array<Operation>
@@ -132,6 +145,9 @@ fun _doInlining(function: Function, app: Application, recursive: Set<String>, po
 # The ops are appended in place, and a splice never looks back at what was
 # emitted before it: how it ends is decided from the callee.
 class [final] _Inlined(ops: Array<Operation>, vars: List<StructMember>)
+# One callee body being spliced: the ops so far, and the edges a Phi meets its
+# Returns at, and how many (none unless the Returns join).
+class [final] _Splice(ops: Array<Operation>, sources: List<PhiSource>, edges: Int)
 # A call every structural guard passes: the call, its function, its
 # arguments and the function it calls.
 class [final] _Candidate(call: CallOperation, global: GlobalFunction, arguments: NewStruct, target: Function)

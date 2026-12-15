@@ -38,6 +38,33 @@ fun genApplication(app: Application, headers: List<String>, profile: Bool): (par
     let opening = $"\n\n#if !defined(YAFL_UNITS) || {acc.index} % YAFL_UNITS == YAFL_UNIT\n"
     ret (parts = append(append(append(acc.parts, opening), join(chunk, "\n")), "\n#endif"), index = acc.index + 1)
 
+  # The lazy machinery's tables (yafllib lazy.c): the functions that resume a
+  # suspended stub initialiser, `lazy_init$<T>$async`, by which the runtime
+  # finds a lazy value that waits for itself; and each value's initialiser,
+  # with the value's name as written and where it is declared, by which it
+  # names one.
+  fun lazyHolders(functions: List<Function>): List<String>
+    ret filter(functions, (function) => startsWith(function.name, "lazy_init$") && endsWith(function.name, "$async")
+            && function.foreignSymbol is None)
+        |> (holders) => map(holders, (function) => mangleName(function.name))
+
+  fun lazyValues(functions: List<Function>): List<Function>
+    ret filter(functions, (function) => function.lazyValue != "" && !endsWith(function.name, "$async")
+        && function.foreignSymbol is None)
+
+  fun lazyTables(holders: List<String>, values: List<Function>, holderCount: Int, valueCount: Int): List<String>
+    let holderRows = map(holders, (symbol) => $"    (const void*){symbol}")
+    let valueRows = map(values,
+        (function) => $"    \{ (const void*){mangleName(function.name)}, {_cString(function.lazyValue)}, "
+            + $"{_cString(function.sourceFile)}, {function.sourceLine} }")
+    let holderTable = holderCount == 0
+        ? List<String>()
+        : listOf($"static const void* const yafl_lazy_holders[{holderCount}] = \{\n{join(holderRows, ",\n")}\n};\n")
+    let valueTable = valueCount == 0
+        ? List<String>()
+        : listOf($"static const lazy_value_t yafl_lazy_values[{valueCount}] = \{\n{join(valueRows, ",\n")}\n};\n")
+    ret concat(holderTable, valueTable)
+
   let entryErrors = _entryPointErrors(app)
   if !isEmpty(entryErrors)
     ret (parts = List(), errors = entryErrors)
@@ -61,18 +88,19 @@ fun genApplication(app: Application, headers: List<String>, profile: Bool): (par
   let profiled = profile
       ? with emitted(variables = append(emitted.variables, _genProfTable(appFunctions(app), functions.next)))
       : emitted
-  let holders = _lazyHolders(appFunctions(app))
+  let holders = lazyHolders(appFunctions(app))
+  let values = lazyValues(appFunctions(app))
   let holderCount = fold(holders, 0, (count, _holder) => count + 1)
-  let sections = holderCount == 0
-      ? profiled
-      : with profiled(variables = append(profiled.variables, _genLazyHolderTable(holders, holderCount)))
+  let valueCount = fold(values, 0, (count, _value) => count + 1)
+  let sections = with profiled(variables = concat(profiled.variables,
+      lazyTables(holders, values, holderCount, valueCount)))
   # Explicit separator parts: "\n" between the items of a section, "\n\n"
   # between sections, so the parts join to the text.
   let parts = concat(concat(concat(listOf(map(headers, (header) => $"#include <{header}>"), listOf(_diagnostics),
       listOf(_genFunctionIds(lookups.methodIds))),
       listOf(sections.cache.typedefs, sections.typedefs, sections.forwards)),
       listOf(listOf("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), List<String>(), sections.variables)),
-      listOf(listOf(_declareRoots(sections.gcRoots)), listOf(_declareMain(profile, functions.next, holderCount)),
+      listOf(listOf(_declareRoots(sections.gcRoots)), listOf(_declareMain(profile, functions.next, holderCount, valueCount)),
           listOf("#endif")))
       |> (all) => fold(all, (parts = List<String>(), first = true),
           (acc, section) => (parts = _joined(section, acc.first ? acc.parts : append(acc.parts, "\n\n")),
@@ -259,38 +287,29 @@ fun _declareRoots(roots: List<String>): String
 
 # --profile: init BEFORE thread_start, so the profiler precedes every worker
 # registration and every instrumented call.
-fun _declareMain(profile: Bool, profiled: Int, holders: Int): String
+fun _declareMain(profile: Bool, profiled: Int, holderCount: Int, valueCount: Int): String
   ret "int main(int argc, char** argv) \{\n"
       + "    _yafl_argc = argc;\n"
       + "    _yafl_argv = argv;\n"
       + (profile ? $"    yafl_prof_init(yafl_prof_fns, {profiled}u);\n" : "")
-      # The lazy values' holders likewise, before any worker looks for one.
-      + (holders > 0 ? $"    lazy_register_holders(yafl_lazy_holders, {holders}u);\n" : "")
+      # The lazy values' holders and names likewise, before any worker looks
+      # for a value that waits for itself.
+      + (holderCount > 0 ? $"    lazy_register_holders(yafl_lazy_holders, {holderCount}u);\n" : "")
+      + (valueCount > 0 ? $"    lazy_register_values(yafl_lazy_values, {valueCount}u);\n" : "")
       + "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
       + "    thread_start(__entrypoint__);\n"
       + "    return 0;\n"
       + "}\n"
 
-# The C symbols of the functions that resume a suspended stub initialiser
-# (`lazy_init$<T>$async`): the runtime finds a lazy value that waits for itself
-# by them (yafllib lazy.c).
-fun _lazyHolders(functions: List<Function>): List<String>
-  ret filter(functions, (function) => startsWith(function.name, "lazy_init$") && endsWith(function.name, "$async")
-          && function.foreignSymbol is None)
-      |> (holders) => map(holders, (function) => mangleName(function.name))
-
-fun _genLazyHolderTable(holders: List<String>, count: Int): String
-  let rows = map(holders, (symbol) => $"    (const void*){symbol}")
-  ret $"static const void* const yafl_lazy_holders[{count}] = \{\n{join(rows, ",\n")}\n};\n"
+# `text` as a C string literal: backslashes and quotes escaped.
+fun _cString(text: String): String
+  let escaped = join(split(text, "\\"), "\\\\") |> (slashed) => join(split(slashed, "\""), "\\\"")
+  ret $"\"{escaped}\""
 
 # --profile: the id -> (name, file, line) table handed to yafl_prof_init, in
 # id order.
 fun _genProfTable(functions: List<Function>, profiled: Int): String
-  fun cString(text: String): String
-    let escaped = join(split(text, "\\"), "\\\\") |> (t) => join(split(t, "\""), "\\\"")
-    ret $"\"{escaped}\""
-
   let rows = filter(functions, (function) => function.foreignSymbol is None)
       |> (profiledFunctions) => map(profiledFunctions,
-          (function) => $"    \{ {cString(function.name)}, {cString(function.sourceFile)}, {function.sourceLine} }")
+          (function) => $"    \{ {_cString(function.name)}, {_cString(function.sourceFile)}, {function.sourceLine} }")
   ret $"static const yafl_prof_fn_t yafl_prof_fns[{profiled}] = \{\n{join(rows, ",\n")}\n};\n"

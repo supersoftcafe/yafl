@@ -11,103 +11,8 @@
 
 #define LAZY_DONE ((object_t*)1)
 
-
-// ── Parked waiters, and the deadlock they can make ───────────────────────────
-// A caller that finds the gate held parks on a waiter task, which the holder
-// completes in lazy_release. If the holder is itself waiting, through any
-// chain of tasks, on that caller, nobody ever completes the waiter. The
-// compilers cannot rule it out: whether a `[lazy]` value forces itself can
-// depend on data (check() rejects only a cycle that holds on every path).
-//
-// Finding it is a last resort, and costs the program nothing until a force
-// actually parks. Each waiter is made a `lazy_wait_t` and put on a registry; a
-// worker about to sleep (thread.c) calls lazy_deadlock_check, which walks, from
-// every parked waiter, what has to complete before the waiter's continuation
-// can run:
-//
-//   task -> the frame that registered on it (callback.o, an async state
-//           object whose type name ends in `$state`) -> that frame's own task
-//           (its second word, my_task)
-//   a holder frame -> also every waiter on its stub, which its release
-//           completes. The holder is the frame of `lazy_init$<T>`, the
-//           function that runs a stub's initialiser; frames are told by the
-//           function that resumes them (callback.f), since frames of different
-//           functions with one layout share a type, and its name. The
-//           compilers hand the runtime those functions (lazy_register_holders).
-//
-// A task met twice on one path is a cycle, and every task on it is pending, so
-// none can ever complete: a real deadlock. The walk needs no quiet moment. A
-// frame is blocked only once it has suspended, and suspending registers its
-// link, so the links of a finished cycle exist; one still being formed is only
-// a cycle missed until the next check, never one that is wrongly found.
-//
-// The registry is a stack of waiters (root `_waiting`), pushed by
-// lazy_acquire. Completed ones stay on it until a check, the only remover,
-// unlinks them.
-
-typedef struct lazy_wait {
-    task_t                        task;         // first: a waiter is a task
-    _Atomic(struct lazy_wait*)    registered;   // the next waiter on the registry
-} lazy_wait_t;
-
-VTABLE_DECLARE_STRUCT(lazy_wait_vtable, 0);
-HIDDEN struct lazy_wait_vtable LAZY_WAIT_VTABLE = {
-    .object_size              = sizeof(lazy_wait_t),
-    .array_el_size            = 0,
-    .object_pointer_locations = maskof(lazy_wait_t, .task.callback.o)
-                              | maskof(lazy_wait_t, .task.next)
-                              | maskof(lazy_wait_t, .registered),
-    .array_el_pointer_locations = 0,
-    .functions_mask           = 0,
-    .array_len_offset         = 0,
-    .is_mutable               = 1,
-    .name                     = "lazy_wait",
-    .implements_array         = VTABLE_IMPLEMENTS(0),
-};
-
-static _Atomic(lazy_wait_t*) _waiting;
-
-EXPORT void declare_roots_lazy(void(*declare)(object_t**)) {
-    declare((object_t**)&_waiting);
-}
-
-static pthread_mutex_t _check_lock = PTHREAD_MUTEX_INITIALIZER;
-static void _prune(void);
-
-// Completed waiters stay on the registry until a check unlinks them, and a
-// program whose workers never go idle never checks: every this many waiters
-// the one that makes it prunes, so the registry stays near the size of what is
-// parked.
-#define PRUNE_EVERY 1024
-static _Atomic(uint32_t) _registered_count;
-
-// A waiter, already on the registry: a check may meet it before the caller has
-// queued it on the stub or registered its continuation, and skips it then.
-EXPORT object_t* lazy_wait_create(void) {
-    lazy_wait_t* waiter = (lazy_wait_t*)object_create((vtable_t*)&LAZY_WAIT_VTABLE);
-    task_init((object_t*)waiter);
-    lazy_wait_t* expected = atomic_load(&_waiting);
-    do {
-        atomic_store(&waiter->registered, expected);   // not yet visible: a plain store
-    } while (!GC_CAS(_waiting, &expected, waiter));
-    if (atomic_fetch_add(&_registered_count, 1) % PRUNE_EVERY == PRUNE_EVERY - 1
-            && pthread_mutex_trylock(&_check_lock) == 0) {
-        _prune();
-        pthread_mutex_unlock(&_check_lock);
-    }
-    return (object_t*)waiter;
-}
-
-#ifdef YAFL_LAZY_DEADLOCK_PROBE
-// Test-only: how many waiters the registry holds.
-int lazy_test_registry_size(void) {
-    int size = 0;
-    for (lazy_wait_t* waiter = atomic_load(&_waiting); waiter != NULL; waiter = atomic_load(&waiter->registered))
-        ++size;
-    return size;
-}
-#endif
-
+static object_t* lazy_wait_create(object_t* flag_field);
+static void      lazy_wait_register(object_t* waiter);
 
 EXPORT bool lazy_enqueue_waiter(object_t* flag_field, object_t* waiter_obj) {
     _Atomic(object_t*)* flag = (_Atomic(object_t*)*)flag_field;
@@ -157,9 +62,18 @@ EXPORT object_t* lazy_acquire(object_t* self, object_t* flag_field) {
         // is garbage like any other. Completed already, by a release since the
         // enqueue, its continuation is simply queued at once (task_on_complete).
         if (waiter == NULL)
-            waiter = lazy_wait_create();
-        if (lazy_enqueue_waiter(flag_field, waiter))
+            waiter = lazy_wait_create(flag_field);
+#ifdef YAFL_LAZY_DEADLOCK_PROBE
+        // Test-only hook (tests/test_lazy_deadlock.c): the window in which the
+        // holder can release before this waiter is queued.
+        { extern void lazy_test_before_enqueue(object_t*); lazy_test_before_enqueue(flag_field); }
+#endif
+        if (lazy_enqueue_waiter(flag_field, waiter)) {
+            // Registered only once it is a waiter: one the gate never took
+            // would stay pending, and on the registry, for good.
+            lazy_wait_register(waiter);
             return (object_t*)((uintptr_t)waiter | PTR_TAG_TASK);
+        }
     }
 }
 
@@ -204,7 +118,165 @@ EXPORT object_t* future_post(fun_t cb) {
 }
 
 
-// ── The check ────────────────────────────────────────────────────────────────
+// ── A lazy value that waits for itself ──────────────────────────────────────
+// A caller that finds the gate held parks on a waiter, which the holder
+// completes in lazy_release. If the holder is waiting, through any chain of
+// tasks, on that same caller, the waiter is never completed and the program
+// hangs. The compilers cannot rule it out: whether an initialiser forces its
+// own value can depend on data (check() rejects only a cycle on every path).
+//
+// Finding it is a last resort, and costs nothing until a force parks. Each
+// parked waiter is a `lazy_wait`, kept on a registry. A worker with nothing to
+// run calls lazy_deadlock_check before it sleeps.
+//
+// The check reads only what suspension writes anyway; nothing extra is passed
+// or stored on any call:
+//   * a task's continuation: `callback`, which task_on_complete stores. Its
+//     `o` is the suspended frame, an async state object (a type whose name
+//     ends in `$state`), and the frame's second word is the frame's own task,
+//     `my_task` (async_lower's state object header);
+//   * whether that frame is running a stub's initialiser: then `callback.f` is
+//     a `lazy_init$<T>$async`, which the compiled program registers
+//     (lazy_register_holders). Frames of different functions with one layout
+//     share a state type, so a frame cannot be told by its type.
+// Following continuation and own task from a waiter climbs its flow: the
+// frames that cannot finish before the waiter is completed. Every stub held by
+// a frame on that climb cannot complete before the waiter does.
+//
+// So the check is a fixed point over the parked waiters. A waiter is resolved
+// once nothing that its stub's completion needs is an unresolved waiter's flow;
+// each round resolves every waiter no unresolved flow climbs through the holder
+// of. Those left when a round resolves none wait, around a cycle, on one
+// another: every link read is a "cannot finish before", so the cycle is real.
+// A link not formed yet only delays the finding; a frame is blocked only once
+// it has suspended, and suspending stores its link.
+//
+// The check's state lives in the waiters, and the climbs are walks along
+// links: no allocation, no recursion and no limit.
+
+typedef struct lazy_wait {
+    task_t                     task;         // first: a waiter is a task
+    _Atomic(struct lazy_wait*) registered;   // the next waiter on the registry
+    object_t*                  stub;         // the stub it waits on
+    int32_t                    unresolved;   // the check's, under _check_lock
+    int32_t                    blocked;      // the check's, under _check_lock
+} lazy_wait_t;
+
+VTABLE_DECLARE_STRUCT(lazy_wait_vtable, 0);
+HIDDEN struct lazy_wait_vtable LAZY_WAIT_VTABLE = {
+    .object_size              = sizeof(lazy_wait_t),
+    .array_el_size            = 0,
+    .object_pointer_locations = maskof(lazy_wait_t, .task.callback.o)
+                              | maskof(lazy_wait_t, .task.next)
+                              | maskof(lazy_wait_t, .registered)
+                              | maskof(lazy_wait_t, .stub),
+    .array_el_pointer_locations = 0,
+    .functions_mask           = 0,
+    .array_len_offset         = 0,
+    .is_mutable               = 1,
+    .name                     = "lazy_wait",
+    .implements_array         = VTABLE_IMPLEMENTS(0),
+};
+
+
+// ── The registry ─────────────────────────────────────────────────────────────
+// A stack of waiters (root `_waiting`), pushed once each is queued on its
+// stub. Completed waiters are unlinked under _check_lock: by each check, and
+// every PRUNE_EVERY registrations, so a program whose workers never go idle
+// does not keep them.
+
+static _Atomic(lazy_wait_t*) _waiting;
+static pthread_mutex_t       _check_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic(uint32_t)     _registered_count;
+
+#define PRUNE_EVERY 1024
+
+EXPORT void declare_roots_lazy(void(*declare)(object_t**)) {
+    declare((object_t**)&_waiting);
+}
+
+// The stub a gate belongs to: the flag is its second word.
+static object_t* _stub_of_flag(object_t* flag_field) {
+    return (object_t*)((char*)flag_field - offsetof(lazy_thunk_t, flag));
+}
+
+static object_t* lazy_wait_create(object_t* flag_field) {
+    lazy_wait_t* waiter = (lazy_wait_t*)object_create((vtable_t*)&LAZY_WAIT_VTABLE);
+    task_init((object_t*)waiter);
+    waiter->stub = _stub_of_flag(flag_field);   // not yet visible: a plain store
+    return (object_t*)waiter;
+}
+
+static bool _completed(lazy_wait_t* waiter) {
+    return atomic_load(&waiter->task.state) == TASK_COMPLETE;
+}
+
+// Unlink the completed waiters, under _check_lock. Only the head races, with a
+// push; an interior link has no other writer. An unlinked waiter drops its own
+// link, so one still referenced elsewhere keeps nothing after it alive.
+static void _prune(void) {
+    for (;;) {
+        lazy_wait_t* head = atomic_load(&_waiting);
+        if (head == NULL || !_completed(head))
+            break;
+        lazy_wait_t* expected = head;
+        if (GC_CAS(_waiting, &expected, atomic_load(&head->registered)))
+            GC_STORE_MUTABLE_IN(head, head->registered, 1, NULL);
+    }
+    for (lazy_wait_t* before = atomic_load(&_waiting); before != NULL; ) {
+        lazy_wait_t* waiter = atomic_load(&before->registered);
+        if (waiter != NULL && _completed(waiter)) {
+            GC_STORE_MUTABLE_IN(before, before->registered, 1, atomic_load(&waiter->registered));
+            GC_STORE_MUTABLE_IN(waiter, waiter->registered, 1, NULL);
+        } else {
+            before = waiter;
+        }
+    }
+}
+
+static void lazy_wait_register(object_t* waiter_object) {
+    lazy_wait_t* waiter = (lazy_wait_t*)waiter_object;
+    lazy_wait_t* expected = atomic_load(&_waiting);
+    do {
+        atomic_store(&waiter->registered, expected);   // not yet on the registry: a plain store
+    } while (!GC_CAS(_waiting, &expected, waiter));
+    if (atomic_fetch_add(&_registered_count, 1) % PRUNE_EVERY == PRUNE_EVERY - 1
+            && pthread_mutex_trylock(&_check_lock) == 0) {
+        _prune();
+        pthread_mutex_unlock(&_check_lock);
+    }
+}
+
+#ifdef YAFL_LAZY_DEADLOCK_PROBE
+// Test-only: how many waiters the registry holds.
+int lazy_test_registry_size(void) {
+    int size = 0;
+    for (lazy_wait_t* waiter = atomic_load(&_waiting); waiter != NULL; waiter = atomic_load(&waiter->registered))
+        ++size;
+    return size;
+}
+#endif
+
+
+// ── What the compiled program registers ─────────────────────────────────────
+
+static const void* const*  _holders;        // the lazy_init$<T>$async functions
+static size_t              _holder_count;
+static const lazy_value_t* _values;         // each lazy value's initialiser, and its name
+static size_t              _value_count;
+
+EXPORT void lazy_register_holders(const void* const* resumes, size_t count) {
+    _holders      = resumes;
+    _holder_count = count;
+}
+
+EXPORT void lazy_register_values(const lazy_value_t* values, size_t count) {
+    _values      = values;
+    _value_count = count;
+}
+
+
+// ── Climbing a flow ──────────────────────────────────────────────────────────
 
 static bool _has_prefix(const char* text, const char* prefix) {
     return strncmp(text, prefix, strlen(prefix)) == 0;
@@ -223,54 +295,55 @@ static const char* _type_name(object_t* word) {
     return object_get_vtable(word)->name;
 }
 
-// An async state frame is `<fn>$state`: its header is (vtable, my_task).
-static bool _is_frame(object_t* word) {
-    const char* name = _type_name(word);
-    return name != NULL && _has_suffix(name, "$state");
-}
-
-static bool _is_task_object(object_t* word) {
+// Task types are the runtime's (`task`, `task_obj`, `task_str`, task.c), the
+// compilers' result subtypes (`task$<T>`, lowering/task_abi.py), and waiters.
+static bool _is_task(object_t* word) {
     const char* name = _type_name(word);
     return name != NULL && (_has_prefix(name, "task") || strcmp(name, "lazy_wait") == 0);
 }
 
-// The functions that resume the frames of stub initialisers, as the compiled
-// program hands them over before any worker starts.
-static const void* const* _holders;
-static size_t             _holder_count;
-
-EXPORT void lazy_register_holders(const void* const* resumes, size_t count) {
-    _holders      = resumes;
-    _holder_count = count;
-}
-
 static bool _is_holder(fun_t callback) {
     for (size_t index = 0; index < _holder_count; ++index)
-        if (_holders[index] == (const void*)callback.f) return true;
+        if (_holders[index] == (const void*)callback.f)
+            return true;
     return false;
 }
 
-// The frame that will run when `task` completes, or NULL.
+// The suspended frame that runs when `task` completes, or NULL.
 static object_t* _continuation_of(task_t* task) {
     if (atomic_load(&task->state) != TASK_CALLBACK)
         return NULL;
     object_t* frame = task->callback.o;
-    return _is_frame(frame) ? frame : NULL;
+    const char* name = _type_name(frame);
+    return name != NULL && _has_suffix(name, "$state") ? frame : NULL;
 }
 
-// The stub whose initialiser a holder frame is running: the one pointer it
-// holds that is a `Lazy$<T>`.
-static lazy_thunk_t* _stub_of(object_t* frame) {
+// The frame's own task: the next step of the climb, or NULL at its top.
+static task_t* _own_task(object_t* frame) {
+    object_t* own = ((object_t**)frame)[1];
+    return _is_task(own) ? (task_t*)own : NULL;
+}
+
+static task_t* _step(task_t* task) {
+    if (task == NULL)
+        return NULL;
+    object_t* frame = _continuation_of(task);
+    return frame == NULL ? NULL : _own_task(frame);
+}
+
+// The stub a holder frame is initialising: the one pointer it holds to a
+// `Lazy$<T>` (lazy_init's `this`).
+static object_t* _stub_held_by(object_t* frame) {
     vtable_t* vtable = object_get_vtable(frame);
     object_t** words = (object_t**)frame;
     size_t fixed = vtable->object_size / sizeof(object_t*);
     for (size_t slot = 0; slot < fixed; ++slot) {
         bool mapped = slot < 64 ? (vtable->object_pointer_locations >> slot) & 1
-                                : vtable->object_pointer_masks
+                                : vtable->object_pointer_masks != NULL
                                   && (vtable->object_pointer_masks[slot / 64] >> (slot % 64)) & 1;
         const char* held = mapped ? _type_name(gc_ref(words[slot])) : NULL;
         if (held != NULL && _has_prefix(held, "Lazy$"))
-            return (lazy_thunk_t*)words[slot];
+            return words[slot];
     }
     if (vtable->array_len_offset != 0) {
         uint32_t length = *(uint32_t*)((char*)frame + vtable->array_len_offset);
@@ -278,123 +351,236 @@ static lazy_thunk_t* _stub_of(object_t* frame) {
         for (uint32_t index = 0; index < length; ++index) {
             const char* held = _type_name(gc_ref(array[index]));
             if (held != NULL && _has_prefix(held, "Lazy$"))
-                return (lazy_thunk_t*)array[index];
+                return array[index];
         }
     }
     return NULL;
 }
 
-#define WALK_LIMIT 4096
+// Each stub held on the climb from `start`, to `visit`. A climb is a chain of
+// single links, so it needs no memory; one that loops (which a well-formed
+// program cannot make) is cut where the second pointer, at twice the pace,
+// meets the first.
+static void _climb(task_t* start, void(*visit)(object_t* stub, void* context), void* context) {
+    task_t* ahead = start;
+    for (task_t* task = start; task != NULL; task = _step(task)) {
+        object_t* frame = _continuation_of(task);
+        if (frame == NULL)
+            return;
+        if (_is_holder(task->callback)) {
+            object_t* stub = _stub_held_by(frame);
+            if (stub != NULL)
+                visit(stub, context);
+        }
+        ahead = _step(_step(ahead));
+        if (ahead != NULL && ahead == _step(task))
+            return;
+    }
+}
+
+
+// ── The fixed point ──────────────────────────────────────────────────────────
+
+#define EACH_WAITER(waiter) \
+    for (lazy_wait_t* waiter = atomic_load(&_waiting); waiter != NULL; waiter = atomic_load(&waiter->registered))
+
+// The waiters on `stub` (lazy_release's chain) cannot complete before the
+// climb's waiter: they are blocked.
+static void _block_waiters_of(object_t* stub, void* context) {
+    (void)context;
+    object_t* flag = (object_t*)atomic_load(&((lazy_thunk_t*)stub)->flag);
+    if (flag == NULL || flag == LAZY_DONE || flag == LAZY_HELD)
+        return;
+    for (task_t* task = (task_t*)flag; task != NULL; task = atomic_load(&task->next))
+        if (object_get_vtable((object_t*)task) == (vtable_t*)&LAZY_WAIT_VTABLE)
+            ((lazy_wait_t*)task)->blocked = 1;
+}
+
+// Resolve what can be; answer how many waiters are left.
+static int _settle(void) {
+    EACH_WAITER(waiter)
+        waiter->unresolved = !_completed(waiter);
+    for (;;) {
+        EACH_WAITER(waiter)
+            waiter->blocked = 0;
+        EACH_WAITER(waiter)
+            if (waiter->unresolved)
+                _climb(&waiter->task, _block_waiters_of, NULL);
+        bool changed = false;
+        EACH_WAITER(waiter)
+            if (waiter->unresolved && !waiter->blocked) {
+                waiter->unresolved = 0;
+                changed = true;
+            }
+        if (!changed)
+            break;
+    }
+    int left = 0;
+    EACH_WAITER(waiter)
+        left += waiter->unresolved;
+    return left;
+}
+
+
+// ── The report ───────────────────────────────────────────────────────────────
+// The cycle is read off the unresolved waiters: each is blocked by one whose
+// flow holds the stub it waits on, the next round the cycle. Between the two,
+// that flow may be computing other values nested in that stub's initialiser,
+// which wait in turn; they are named in between, outermost first. Nothing is
+// stored: each is found again by climbing.
 
 typedef struct {
-    task_t* path[WALK_LIMIT];     // the tasks being walked, outermost first
-    task_t* done[WALK_LIMIT];     // the tasks walked out of, none of them on a cycle
-    int     depth, finished;
-    int     cycle;                // where on the path the cycle begins
-} walk_t;
+    object_t* until;    // the climb stops at this stub
+    int       wanted;   // the index of the stub to find, or -1 to count them
+    int       seen;     // how many stubs the climb has passed, short of `until`
+    bool      stopped;  // reached `until`
+    object_t* found;
+} climb_count_t;
 
-static bool _on(task_t** tasks, int count, task_t* task) {
-    for (int index = 0; index < count; ++index)
-        if (tasks[index] == task) return true;
-    return false;
-}
-
-static bool _walk(walk_t* walk, task_t* task);
-
-// A waiter chain, as lazy_release walks it: tasks linked by `next`, ending at
-// NULL, behind a flag that is LAZY_HELD, LAZY_DONE or the first waiter.
-static bool _walk_waiters(walk_t* walk, lazy_thunk_t* stub) {
-    object_t* flag = (object_t*)atomic_load(&stub->flag);
-    if (flag == NULL || flag == LAZY_DONE || flag == LAZY_HELD)
-        return false;
-    for (task_t* waiter = (task_t*)flag; waiter != NULL; waiter = atomic_load(&waiter->next))
-        if (_walk(walk, waiter)) return true;
-    return false;
-}
-
-static bool _walk(walk_t* walk, task_t* task) {
-    if (_on(walk->path, walk->depth, task)) {
-        for (walk->cycle = 0; walk->path[walk->cycle] != task; ++walk->cycle) {}
-        return true;
+static void _count_until(object_t* stub, void* context) {
+    climb_count_t* count = (climb_count_t*)context;
+    if (count->stopped)
+        return;
+    if (stub == count->until) {
+        count->stopped = true;
+        return;
     }
-    if (_on(walk->done, walk->finished, task) || walk->depth == WALK_LIMIT)
-        return false;
-    walk->path[walk->depth++] = task;
-    object_t* frame = _continuation_of(task);
-    if (frame != NULL) {
-        object_t* own = ((object_t**)frame)[1];
-        if (_is_task_object(own) && _walk(walk, (task_t*)own)) return true;
-        lazy_thunk_t* stub = _is_holder(task->callback) ? _stub_of(frame) : NULL;
-        if (stub != NULL && _walk_waiters(walk, stub)) return true;
-    }
-    --walk->depth;
-    if (walk->finished < WALK_LIMIT)
-        walk->done[walk->finished++] = task;
-    return false;
+    if (count->seen == count->wanted)
+        count->found = stub;
+    ++count->seen;
 }
 
-// Frames of different functions with one layout share a type and its name, so
-// a name says what the frame holds, not which function it is: the holders are
-// the one kind told apart, by their resume function.
-static void _report(walk_t* walk) {
+// A waiter left unresolved whose flow holds the stub `waiter` waits on.
+static lazy_wait_t* _next_around(lazy_wait_t* waiter) {
+    EACH_WAITER(other) {
+        if (!other->unresolved)
+            continue;
+        climb_count_t count = { waiter->stub, -1, 0, false, NULL };
+        _climb(&other->task, _count_until, &count);
+        if (count.stopped)
+            return other;
+    }
+    return NULL;
+}
+
+// The values the flow of `next` is computing inside `stub`'s initialiser,
+// innermost first: index 0 is the one nearest `next`'s own wait.
+static int _nested_count(lazy_wait_t* next, object_t* stub) {
+    climb_count_t count = { stub, -1, 0, false, NULL };
+    _climb(&next->task, _count_until, &count);
+    return count.seen;
+}
+
+static object_t* _nested_at(lazy_wait_t* next, object_t* stub, int index) {
+    climb_count_t count = { stub, index, 0, false, NULL };
+    _climb(&next->task, _count_until, &count);
+    return count.found;
+}
+
+// Each value round the cycle, in order, to `name`: the value a waiter waits
+// for, then the ones nested inside it down to the next waiter. Answers how
+// many there are.
+static int _round_the_cycle(lazy_wait_t* start, int waiters, void(*name)(object_t* stub)) {
+    int values = 0;
+    lazy_wait_t* waiter = start;
+    for (int step = 0; step < waiters && waiter != NULL; ++step) {
+        if (name != NULL) name(waiter->stub);
+        ++values;
+        lazy_wait_t* next = _next_around(waiter);
+        if (next == NULL)
+            break;
+        for (int index = _nested_count(next, waiter->stub) - 1; index >= 0; --index) {
+            if (name != NULL) name(_nested_at(next, waiter->stub, index));
+            ++values;
+        }
+        waiter = next;
+    }
+    return values;
+}
+
+// How many waiters the cycle through `start` has.
+static int _cycle_length(lazy_wait_t* start, int left) {
+    int length = 0;
+    lazy_wait_t* waiter = start;
+    do {
+        ++length;
+        waiter = _next_around(waiter);
+    } while (waiter != NULL && waiter != start && length <= left);
+    return length;
+}
+
+#ifndef YAFL_LAZY_DEADLOCK_PROBE
+static void _describe(object_t* stub) {
+    fun_t initialiser = ((lazy_thunk_t*)stub)->closure;
+    for (size_t index = 0; index < _value_count; ++index) {
+        if (_values[index].initialiser == (const void*)initialiser.f) {
+            fprintf(stderr, "  %s (%s:%d)\n", _values[index].name, _values[index].file, (int)_values[index].line);
+            return;
+        }
+    }
+    fprintf(stderr, "  a lazy value whose initialiser is not known\n");
+}
+#endif
+
+// Every unresolved waiter is blocked by another, so stepping from one as many
+// times as there are of them lands on the cycle.
+static void _report(int left) {
+    lazy_wait_t* start = NULL;
+    EACH_WAITER(waiter)
+        if (waiter->unresolved && start == NULL)
+            start = waiter;
+    for (int step = 0; step < left && start != NULL; ++step)
+        start = _next_around(start);
+    if (start == NULL)
+        return;
+    int waiters = _cycle_length(start, left);
+    int values = _round_the_cycle(start, waiters, NULL);
 #ifdef YAFL_LAZY_DEADLOCK_PROBE
     // Test-only hook (tests/test_lazy_deadlock.c), compiled into that target
-    // alone: told the cycle's length instead of exiting.
-    { extern void lazy_test_deadlock_probe(int); lazy_test_deadlock_probe(walk->depth - walk->cycle); }
+    // alone: told how many values the cycle has, instead of exiting.
+    { extern void lazy_test_deadlock_probe(int); lazy_test_deadlock_probe(values); }
 #else
-    fprintf(stderr, "yafl: deadlock: a lazy value cannot be computed, because computing it waits for itself\n");
-    for (int index = walk->cycle; index < walk->depth; ++index) {
-        task_t* task = walk->path[index];
-        object_t* frame = _continuation_of(task);
-        if (frame != NULL && _is_holder(task->callback))
-            fprintf(stderr, "  initialising a lazy value\n");
-        else
-            fprintf(stderr, "  waiting in a frame of type %s\n", frame != NULL ? object_get_vtable(frame)->name : "-");
-    }
+    fprintf(stderr, values == 1
+        ? "yafl: deadlock: computing this lazy value waits for the value itself:\n"
+        : "yafl: deadlock: computing each of these lazy values waits for the next, and the last for the first:\n");
+    _round_the_cycle(start, waiters, _describe);
     fflush(stderr);
     exit(1);
 #endif
 }
 
-static bool _completed(lazy_wait_t* waiter) {
-    return atomic_load(&waiter->task.state) == TASK_COMPLETE;
-}
 
-// Unlink the completed waiters. Only a check removes, so only the head races
-// (with a push); an interior link has no other writer.
-static void _prune(void) {
-    for (;;) {
-        lazy_wait_t* head = atomic_load(&_waiting);
-        if (head == NULL || !_completed(head)) break;
-        lazy_wait_t* expected = head;
-        if (GC_CAS(_waiting, &expected, atomic_load(&head->registered))) continue;
-    }
-    for (lazy_wait_t* before = atomic_load(&_waiting); before != NULL; ) {
-        lazy_wait_t* waiter = atomic_load(&before->registered);
-        if (waiter != NULL && _completed(waiter))
-            GC_STORE_MUTABLE_IN(before, before->registered, 1, atomic_load(&waiter->registered));
-        else
-            before = waiter;
-    }
-}
-
-// Called by a worker that has found nothing to run and is about to sleep: the
+// ── The check ────────────────────────────────────────────────────────────────
+// Called by a worker that has found nothing to run, just before it sleeps: the
 // moment a program that has deadlocked has nothing left to do. A program with
 // no parked waiter pays one load.
+//
+// No request is lost: a worker that finds the lock taken waits for it, and then
+// runs a check of its own unless one has started since it asked. A check that
+// started after a request also started after every link the requesting worker
+// made.
+//
+// The walk reads heap objects with no safe point inside it, and none may be
+// added. That is safe because everything it reads was reachable when read,
+// through the `_waiting` root or through words read along the way, so it is in
+// the current collection's snapshot or was allocated during it, and survives
+// that collection; and no new collection can open without this thread's
+// handshake at a safe point.
+
+static _Atomic(uint32_t) _check_requests;
+static uint32_t          _checks_started;   // under _check_lock
+
 EXPORT void lazy_deadlock_check(void) {
     if (atomic_load_explicit(&_waiting, memory_order_relaxed) == NULL)
         return;
-    if (pthread_mutex_trylock(&_check_lock) != 0)
-        return;
-    _prune();
-    walk_t* walk = malloc(sizeof(walk_t));
-    if (walk != NULL) {
-        for (lazy_wait_t* waiter = atomic_load(&_waiting); waiter != NULL; waiter = atomic_load(&waiter->registered)) {
-            walk->depth = walk->finished = 0;
-            if (!_completed(waiter) && _walk(walk, &waiter->task))
-                _report(walk);
-        }
-        free(walk);
+    uint32_t mine = atomic_fetch_add(&_check_requests, 1) + 1;
+    pthread_mutex_lock(&_check_lock);
+    if ((int32_t)(_checks_started - mine) < 0) {
+        _checks_started = atomic_load(&_check_requests);
+        _prune();
+        int left = _settle();
+        if (left > 0)
+            _report(left);
     }
     pthread_mutex_unlock(&_check_lock);
 }

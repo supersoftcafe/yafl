@@ -151,7 +151,10 @@ def __create_function_from_lambda(lmd: e.LambdaExpression, nme: str, xpr: e.Expr
     line_ref = lmd.line_ref
     return_type = checked_cast(t.CallableSpec, lmd.return_type).result
     body = e.BlockExpression(line_ref, [], xpr)
-    function = s.FunctionStatement(line_ref, nme, __empty_imports, {}, (), lmd.parameters, body, return_type)
+    # An initialiser keeps the name of the value it computes (lazy_value).
+    attributes: dict[str, e.Expression | None] = (
+        {"lazy_value": e.StringExpression(line_ref, lmd.initialises)} if lmd.initialises is not None else {})
+    function = s.FunctionStatement(line_ref, nme, __empty_imports, attributes, (), lmd.parameters, body, return_type)
     return function
 
 
