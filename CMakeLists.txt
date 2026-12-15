@@ -71,6 +71,49 @@ add_custom_target(yaflc
 add_dependencies(yaflc yafl_static package_system_library stage_system_test)
 install(PROGRAMS ${YAFLC_BIN} DESTINATION bin)
 
+# ── The self-installing script ─────────────────────────────────────────────────
+# One relocatable file for Linux users: a shell script with the tarball —
+# yaflc and the self-contained System library (system.yl bundles yafl.h and
+# libyafl.a) — embedded after it. Only on request, not part of ALL: it depends
+# on yaflc, a ~20-minute build:
+#   cmake --build build --target installer    ->  build/package/yafl-linux-<arch>.sh
+# Run the script with --install to install (default prefix ~/.local); the
+# installed yaflc finds the System library under its own prefix. --add-path
+# puts the prefix's bin on the PATH in the shell config; --with-skills
+# installs the YAFL skill (packaging/skills) for the agent harnesses found
+# (~/.claude, ~/.config/opencode, ~/.agents); --with-vscode installs the VS
+# Code extension (vscode-yafl/) when ~/.vscode is present.
+set(YAFL_PACKAGE_DIR ${CMAKE_BINARY_DIR}/package)
+set(YAFL_PACKAGE_NAME yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
+add_custom_target(installer
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+    COMMAND ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR}
+            --prefix ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+    # The YAFL skill travels in the archive for --with-skills; it is not part
+    # of the from-source install, so it is staged here rather than by an
+    # install() rule. The VS Code extension travels likewise for
+    # --with-vscode; stage_vscode.sh installs its npm dependencies at package
+    # time, so the target machine needs no Node.js.
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_SOURCE_DIR}/packaging/skills
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/share/yafl/skills
+    COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/stage_vscode.sh
+            ${CMAKE_SOURCE_DIR}/vscode-yafl
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/share/yafl/vscode
+    # The archive holds bin/, lib/ and share/ at its root, packed from inside
+    # the staging dir. chdir rather than WORKING_DIRECTORY: the package dir
+    # may not exist when the shell starts, and `cd` into a missing directory
+    # fails before the tar command (which creates it) ever runs.
+    COMMAND ${CMAKE_COMMAND} -E chdir ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+            ${CMAKE_COMMAND} -E tar czf ${YAFL_PACKAGE_DIR}/payload.tar.gz bin lib share
+    COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/make_installer.sh
+            ${CMAKE_SOURCE_DIR}/packaging/installer-header.sh
+            ${YAFL_PACKAGE_DIR}/payload.tar.gz
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}.sh
+    DEPENDS yaflc package_system_library stage_system_test
+    COMMENT "Packaging the self-installing script")
+
 # ── Tests ─────────────────────────────────────────────────────────────────────
 # The Python compiler suite is registered as a CTest test, run against the
 # runtime archive THIS build produced (via YAFL_LIBYAFL_A) so it never picks up a

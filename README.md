@@ -172,7 +172,9 @@ Requirements.
 * Python 3.12+ (the compiler uses PEP 695 generics and `tomllib`)
 * PyInstaller — `pip install -r compiler/requirements.txt` (build-time only; it packages the Python compiler for the test protocol)
 * CMake
-* A C compiler like gcc, clang or msvc
+* A C compiler: clang or gcc. `yaflc` finds it at runtime — clang is preferred,
+  gcc is the fallback, and either compiles the same C. When neither can run,
+  `yaflc` says `no C compiler found: install clang or gcc`.
 
 The compiler is `yaflc`, written in YAFL. The Python compiler in `compiler/`
 builds it and is for local use only: it is not installed. Installing also lays
@@ -194,6 +196,43 @@ The `yaflc` target is the Python compiler building `yaflc`, which takes a while
 the first time. This installs `yaflc` to `<prefix>/bin` and the `System` library
 to `<prefix>/lib/yafl/system.yl`; nothing is written to `<prefix>/include` or the
 `<prefix>/lib` root. The build hasn't been tested on Windows or MacOS yet.
+
+### Install from a self-installing script
+
+For Linux users who would rather not build from source, one self-installing
+script holds `yaflc` and the self-contained System library: a shell script with
+the archive embedded inside it. Build it from the repository root — the
+`yaflc` target is the ~20-minute build described above:
+```
+cmake -B build
+cmake --build build --target installer  # -> build/package/yafl-linux-<arch>.sh
+```
+Copy the script to the machine it is for and run it with `--install`; it
+installs under `~/.local` unless told otherwise. Run without `--install` it
+prints the help and does nothing:
+```
+sh yafl-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
+```
+More options:
+* `--add-path` puts `<prefix>/bin` on the `PATH` in your shell config
+  (`~/.bashrc`, `~/.zshrc`, …, detected from `$SHELL`); the script also prints
+  a note about it when the prefix's `bin` is not on your `PATH`.
+* `--with-skills` installs a YAFL skill — language syntax and compiler usage —
+  for the agent harnesses it finds: Claude Code (`~/.claude`), OpenCode
+  (`~/.config/opencode`) and the shared `~/.agents` directory. A harness is
+  found by its config directory, and the skill's `skills` directory is created
+  if the harness has none yet. Without the option it names the harnesses it
+  finds, so you can run the script again with it.
+* `--with-vscode` installs the YAFL VS Code extension — a language client for
+  `yaflc --lsp` with a syntax grammar — when VS Code is present (`~/.vscode`),
+  into `~/.vscode/extensions`; reload the window in VS Code afterwards. The
+  extension's dependencies travel in the script, so the target machine needs no
+  Node.js. Without the option it names VS Code when it finds it.
+
+`yaflc` finds the System library under its own install prefix. Compiling needs
+clang or gcc on `PATH`, which the script warns about if neither is there. The
+script is built for the architecture of the machine that built it, so build it
+on each target architecture — or install from source.
 
 ### Running the tests
 

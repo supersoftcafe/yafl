@@ -6,7 +6,7 @@
 #              [--no-literal-discovery] [--literal-step-budget STEPS]
 #              files [files ...]
 #
-# Same arguments, same errors, same exit codes, same C, same clang command. The
+# Same arguments, same errors, same exit codes, same C, same C compiler command. The
 # port used to have no command line at all — it read a pre-assembled `#FILE#`
 # stream on stdin and Python drove it, which is not a compiler. The stage modes
 # the test harness diffs live behind `--stage` (main.yafl), never here.
@@ -17,7 +17,7 @@
 # later one is unrecognised; long options match by unique prefix; `-Ox`,
 # `-O=x`, `--lib-path=x` carry their value inline; `-hxyz` is a cluster.
 #
-# ONE deliberate difference: Python pipes the C to clang on stdin; the runtime's
+# ONE deliberate difference: Python pipes the C to the C compiler on stdin; the runtime's
 # spawn connects a child's stdin to /dev/null, so the port writes the C to a
 # file in its private temp folder and names that file instead.
 
@@ -199,7 +199,7 @@ fun [impure] _cliResult(options: CompilerOptions, build: ProjectBuild): Int|IOEr
         () => 1 # unreachable: a successful build carries its spec
 
 
-# -c writes the C as emitted; -a then -o run clang over it, in main.py's order.
+# -c writes the C as emitted; -a then -o run the C compiler over it, in main.py's order.
 # With none of them asked for nothing is written, and the user is told how to
 # get a program: without a word, that cannot be told from nothing happening.
 fun _cliOutputs(options: CompilerOptions, parts: List<String>, spec: LinkSpec): Int|IOError
@@ -212,44 +212,59 @@ fun _cliOutputs(options: CompilerOptions, parts: List<String>, spec: LinkSpec): 
 
   ret match(cWritten)
     (why: String) => exitWithErr($"error: {why}\n", 1)
-    () => _cliClang(options, parts, spec)
+    () => _cliCCompiler(options, parts, spec)
 
 
 let _noOutputHint = "note: compiled, but nothing written: add -o <file> for an executable\n"
 
 
-fun _cliClang(options: CompilerOptions, parts: List<String>, spec: LinkSpec): Int|IOError
+# -a and -o need a C compiler. clang is preferred; gcc compiles the same C.
+# A candidate counts only when `--version` succeeds, so a broken program
+# earlier on PATH does not hide a working one later.
+fun _cliCCompiler(options: CompilerOptions, parts: List<String>, spec: LinkSpec): Int|IOError
+  fun works(program: String): Bool
+    ret match(System::IO::run(program, listOf("--version")))
+      (:IOError) => false
+      (result: ProcessResult) => result.exitCode == 0
+
+  fun findCompiler(): String|None
+    ret works("clang") ? "clang" : works("gcc") ? "gcc" : None
+
   if options.assemblyOutput is None && options.executableOutput is None
     ret 0
 
-  ret match(tempDir())
-    (temporary: String) => match(writeParts($"{temporary}/out.c", parts))
-      (why: String) => exitWithErr($"error: {why}\n", 1)
-      () => _cliClangRuns(options, temporary, $"{temporary}/out.c", spec, _unitCount(parts))
-    () => exitWithErr("error: the process temp folder cannot be created\n", 1)
+  ret match(findCompiler())
+    (compiler: String) => match(tempDir())
+      (temporary: String) => match(writeParts($"{temporary}/out.c", parts))
+        (why: String) => exitWithErr($"error: {why}\n", 1)
+        () => _cliCCompilerRuns(options, temporary, $"{temporary}/out.c", spec, _unitCount(parts), compiler)
+      () => exitWithErr("error: the process temp folder cannot be created\n", 1)
+    () => exitWithErr("error: no C compiler found: install clang or gcc\n", 1)
 
 
-fun _cliClangRuns(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
+fun _cliCCompilerRuns(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int,
+    compiler: String): Int|IOError
   let assembly: Int|IOError = match(options.assemblyOutput)
-    (path: String) => _runClang(concat(_clangCompileArgs(options, cFile, spec), listOf("-S", "-o", path)))
+    (path: String) => _runCCompiler(compiler, concat(_cCompilerArgs(options, cFile, spec), listOf("-S", "-o", path)))
     () => 0
 
-  ret assembly ?> (code: Int) => code != 0 ? code : _cliLink(options, temporary, cFile, spec, units)
+  ret assembly ?> (code: Int) => code != 0 ? code : _cliLink(options, temporary, cFile, spec, units, compiler)
 
 
-fun _cliLink(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int): Int|IOError
+fun _cliLink(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int,
+    compiler: String): Int|IOError
   ret match(options.executableOutput)
     (path: String) => units == 1
-        ? _runClang(_clangCompileArgs(options, cFile, spec)
+        ? _runCCompiler(compiler, _cCompilerArgs(options, cFile, spec)
             |> (arguments) => concat(arguments, _linkInputs(spec))
             |> (arguments) => concat(arguments, _releaseLink(options.optimisationLevel))
             |> (arguments) => concat(arguments, listOf("-o", path)))
-        : _cliClangUnits(options, temporary, cFile, spec, units, path)
+        : _cliCCompilerUnits(options, temporary, cFile, spec, units, path, compiler)
     () => 0
 
 
-# The C is one text that clang also compiles as K units (codegen/gen.yafl):
-# K clangs at once, then one link. A fixed rule (clang_units.py), not a probe of
+# The C is one text a C compiler also compiles as K units (codegen/gen.yafl):
+# K compilers at once, then one link. A fixed rule (c_units.py), not a probe of
 # the machine: below _unitBytes the shared header is not worth repeating.
 let _unitBytes = 4 * 1024 * 1024
 let _maxUnits = 4
@@ -274,16 +289,16 @@ fun _unitArgs(options: CompilerOptions, cFile: String, spec: LinkSpec, temporary
               prepend("-c", prepend(cFile, prepend("-o", listOf(_unitObject(temporary, unit))))))))
 
 
-# powerMap calls the clangs on workers of their own and joins the results in
+# powerMap calls the compilers on workers of their own and joins the results in
 # order, so the K compiles overlap; the first failure is reported.
-fun _cliClangUnits(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int,
-    path: String): Int|IOError
+fun _cliCCompilerUnits(options: CompilerOptions, temporary: String, cFile: String, spec: LinkSpec, units: Int,
+    path: String, compiler: String): Int|IOError
   let runs = powerMap(_unitIndices(units, 0, List()),
-      (unit) => System::IO::run("clang", _unitArgs(options, cFile, spec, temporary, units, unit)))
+      (unit) => System::IO::run(compiler, _unitArgs(options, cFile, spec, temporary, units, unit)))
 
   ret match(_unitFailure(runs))
     (why: String) => exitWithOut($"Compilation failed:\n{why}\n", 1)
-    () => _runClang(_unitObjects(temporary, units, 0, List())
+    () => _runCCompiler(compiler, _unitObjects(temporary, units, 0, List())
         |> (arguments) => concat(arguments, _linkInputs(spec))
         |> (arguments) => concat(arguments, _releaseLink(options.optimisationLevel))
         |> (arguments) => concat(arguments, listOf("-o", path)))
@@ -299,7 +314,7 @@ fun [tail] _unitObjects(temporary: String, units: Int, unit: Int, objects: List<
 
 fun _unitFailure(results: List<ProcessResult|IOError>): String|None
   ret match(firstWhere(results, _unitFailed))
-    (:IOError) => "clang could not be started"
+    (:IOError) => "the C compiler could not be started"
     (result: ProcessResult) => result.err
     () => None
 
@@ -312,7 +327,7 @@ fun _unitFailed(result: ProcessResult|IOError): Bool
 
 # `[*common, "-x", "c", "-", f"-O{O}", *include_args]` — `cFile` where Python
 # writes `-` for stdin.
-fun _clangCompileArgs(options: CompilerOptions, cFile: String, spec: LinkSpec): List<String>
+fun _cCompilerArgs(options: CompilerOptions, cFile: String, spec: LinkSpec): List<String>
   ret concat(concat(_commonFlags(options.optimisationLevel),
       prepend("-x", prepend("c", prepend(cFile, listOf($"-O{options.optimisationLevel}"))))),
       map(spec.includeDirectories, (directory) => $"-I{directory}"))
@@ -333,17 +348,18 @@ fun _releaseLink(level: Int): List<String>
 
 
 # LINKING only — never with -S, where -Werror turns every unused linker input
-# into an error. The static archives go after `-x none` (so clang reads them as
+# into an error. The static archives go after `-x none` (so the C compiler reads them as
 # libraries, not C), then the system libraries the runtime needs.
 fun _linkInputs(spec: LinkSpec): List<String>
   let statics = isEmpty(spec.staticLibraries) ? List() : prepend("-x", prepend("none", spec.staticLibraries))
   ret concat(statics, prepend("-lpthread", prepend("-lm", listOf("-ldl"))))
 
 
-# `_run_clang`: on failure, "Compilation failed:" and clang's stderr, on stdout.
-fun _runClang(arguments: List<String>): Int|IOError
-  ret match(System::IO::run("clang", arguments))
-    (:IOError) => exitWithOut("Compilation failed:\nclang could not be started\n", 1)
+# `_run_c_compiler`: on failure, "Compilation failed:" and the compiler's
+# stderr, on stdout.
+fun _runCCompiler(compiler: String, arguments: List<String>): Int|IOError
+  ret match(System::IO::run(compiler, arguments))
+    (:IOError) => exitWithOut("Compilation failed:\nthe C compiler could not be started\n", 1)
     (result: ProcessResult) => result.exitCode == 0 ? 0 : exitWithOut($"Compilation failed:\n{result.err}\n", 1)
 
 

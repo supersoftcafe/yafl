@@ -39,6 +39,17 @@ fun main(): System::Int
   ret 0
 """
 
+# A program that instantiates System::abort. The generated abort must be a
+# [tail] loop, not a self-recursive call — GCC's -Werror=infinite-recursion
+# rejects the latter, clang does not. See test_abort_compiles_with_gcc.
+_ABORT = """\
+import System
+
+fun main(): System::Int
+  let x: System::Int = System::abort<System::Int>("boom")
+  ret x
+"""
+
 # Something for each inline option to change: a mid-sized helper called
 # twice, and a function called once.
 _CONSTANT_REGEX = """\
@@ -229,18 +240,18 @@ class TestBootstrapCli(TimedTestCase):
             env.pop(k, None)
         return env
 
-    def _run(self, argv: list[str], prog: str) -> tuple[int, str, str]:
-        r = subprocess.run(argv, cwd=self.dir, env=self._env(), capture_output=True,
-                           text=True, timeout=1800)
+    def _run(self, argv: list[str], prog: str, env: dict | None = None) -> tuple[int, str, str]:
+        r = subprocess.run(argv, cwd=self.dir, env=env if env is not None else self._env(),
+                           capture_output=True, text=True, timeout=1800)
         # The program's name is the one thing that legitimately differs.
         return (r.returncode, r.stdout.replace(prog, "PROG"),
                 r.stderr.replace(prog, "PROG"))
 
-    def _both(self, *args: str, libs: bool = True) -> tuple[int, str, str]:
+    def _both(self, *args: str, libs: bool = True, env: dict | None = None) -> tuple[int, str, str]:
         """Run both compilers; assert they agree; return Python's result."""
         lib_args = ["-L", str(self.libs)] if libs else []
-        py = self._run([sys.executable, str(_MAIN), *lib_args, *args], "main.py")
-        port = self._run([self.binary, *lib_args, *args], Path(self.binary).name)
+        py = self._run([sys.executable, str(_MAIN), *lib_args, *args], "main.py", env=env)
+        port = self._run([self.binary, *lib_args, *args], Path(self.binary).name, env=env)
         self.assertEqual(py[0], port[0], f"exit codes differ\npython: {py}\nport:   {port}")
         self.assertEqual(py[1], port[1], "stdout differs")
         self.assertEqual(py[2], port[2], "stderr differs")
@@ -635,6 +646,47 @@ class TestBootstrapCli(TimedTestCase):
         rc, out, _ = self._both("-o", "no/such/dir/out", "hello.yafl")
         self.assertEqual(1, rc)
         self.assertTrue(out.startswith("Compilation failed:"))
+
+    # ── the C compiler is chosen at runtime ─────────────────────────────────
+    #
+    # yaflc prefers clang but falls back to gcc. A broken clang earlier on PATH
+    # must not stop a working gcc from being used; when neither can run, the
+    # error names both.
+
+    def _shim_path(self, *names: str) -> str:
+        """A PATH whose first entry holds `names` as programs that exit 127."""
+        shim = self.dir / "shim"
+        shim.mkdir(exist_ok=True)
+        for name in names:
+            path = shim / name
+            path.write_text("#!/bin/sh\nexit 127\n")
+            path.chmod(0o755)
+        return f"{shim}{os.pathsep}{os.environ['PATH']}"
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc is not installed")
+    def test_builds_with_gcc_when_clang_is_unusable(self):
+        self._write("hello.yafl", _HELLO)
+        env = {**self._env(), "PATH": self._shim_path("clang")}
+        rc, out, err = self._both("-o", "out.bin", "hello.yafl", env=env)
+        self.assertEqual(0, rc, out + err)
+
+    def test_no_c_compiler_is_reported(self):
+        self._write("hello.yafl", _HELLO)
+        env = {**self._env(), "PATH": self._shim_path("clang", "gcc")}
+        rc, out, err = self._both("-o", "out.bin", "hello.yafl", env=env)
+        self.assertEqual(1, rc)
+        self.assertIn("no C compiler found", err)
+
+    @unittest.skipUnless(shutil.which("gcc"), "gcc is not installed")
+    def test_abort_compiles_with_gcc(self):
+        # System::abort's generated C must not be a self-recursive call: GCC's
+        # -Werror=infinite-recursion rejects that, clang does not enable it.
+        # abort is a [tail] loop, so GCC accepts it. Without the [tail] the
+        # build fails here with "infinite recursion detected".
+        self._write("aborter.yafl", _ABORT)
+        env = {**self._env(), "PATH": self._shim_path("clang")}
+        rc, out, err = self._both("-o", "out.bin", "aborter.yafl", env=env)
+        self.assertEqual(0, rc, out + err)
 
     def test_unwritable_c_output(self):
         self._write("hello.yafl", _HELLO)
