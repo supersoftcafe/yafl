@@ -136,7 +136,7 @@ EXPORT object_t* future_post(fun_t cb) {
 //     ends in `$state`), and the frame's second word is the frame's own task,
 //     `my_task` (async_lower's state object header);
 //   * whether that frame is running a stub's initialiser: then `callback.f` is
-//     a `lazy_init$<T>$async`, which the compiled program registers
+//     a `lazy_initialise$<T>$async`, which the compiled program registers
 //     (lazy_register_holders). Frames of different functions with one layout
 //     share a state type, so a frame cannot be told by its type.
 // Following continuation and own task from a waiter climbs its flow: the
@@ -260,7 +260,7 @@ int lazy_test_registry_size(void) {
 
 // ── What the compiled program registers ─────────────────────────────────────
 
-static const void* const*  _holders;        // the lazy_init$<T>$async functions
+static const void* const*  _holders;        // the lazy_initialise$<T>$async functions
 static size_t              _holder_count;
 static const lazy_value_t* _values;         // each lazy value's initialiser, and its name
 static size_t              _value_count;
@@ -309,13 +309,15 @@ static bool _is_holder(fun_t callback) {
     return false;
 }
 
-// The suspended frame that runs when `task` completes, or NULL.
-static object_t* _continuation_of(task_t* task) {
+// What runs when `task` completes, when that is a suspended frame (`o`), or
+// nothing. Read once, so that its function and its frame are one pair.
+static fun_t _continuation_of(task_t* task) {
+    fun_t nothing = { NULL, NULL };
     if (atomic_load(&task->state) != TASK_CALLBACK)
-        return NULL;
-    object_t* frame = task->callback.o;
-    const char* name = _type_name(frame);
-    return name != NULL && _has_suffix(name, "$state") ? frame : NULL;
+        return nothing;
+    fun_t continuation = task->callback;
+    const char* name = _type_name(continuation.o);
+    return name != NULL && _has_suffix(name, "$state") ? continuation : nothing;
 }
 
 // The frame's own task: the next step of the climb, or NULL at its top.
@@ -327,12 +329,12 @@ static task_t* _own_task(object_t* frame) {
 static task_t* _step(task_t* task) {
     if (task == NULL)
         return NULL;
-    object_t* frame = _continuation_of(task);
+    object_t* frame = _continuation_of(task).o;
     return frame == NULL ? NULL : _own_task(frame);
 }
 
 // The stub a holder frame is initialising: the one pointer it holds to a
-// `Lazy$<T>` (lazy_init's `this`).
+// `Lazy$<T>` (lazy_initialise's `this`).
 static object_t* _stub_held_by(object_t* frame) {
     vtable_t* vtable = object_get_vtable(frame);
     object_t** words = (object_t**)frame;
@@ -341,17 +343,19 @@ static object_t* _stub_held_by(object_t* frame) {
         bool mapped = slot < 64 ? (vtable->object_pointer_locations >> slot) & 1
                                 : vtable->object_pointer_masks != NULL
                                   && (vtable->object_pointer_masks[slot / 64] >> (slot % 64)) & 1;
-        const char* held = mapped ? _type_name(gc_ref(words[slot])) : NULL;
+        object_t* word = mapped ? gc_ref(words[slot]) : NULL;
+        const char* held = _type_name(word);
         if (held != NULL && _has_prefix(held, "Lazy$"))
-            return words[slot];
+            return word;
     }
     if (vtable->array_len_offset != 0) {
         uint32_t length = *(uint32_t*)((char*)frame + vtable->array_len_offset);
         object_t** array = (object_t**)((char*)frame + vtable->object_size);
         for (uint32_t index = 0; index < length; ++index) {
-            const char* held = _type_name(gc_ref(array[index]));
+            object_t* word = gc_ref(array[index]);
+            const char* held = _type_name(word);
             if (held != NULL && _has_prefix(held, "Lazy$"))
-                return array[index];
+                return word;
         }
     }
     return NULL;
@@ -364,11 +368,11 @@ static object_t* _stub_held_by(object_t* frame) {
 static void _climb(task_t* start, void(*visit)(object_t* stub, void* context), void* context) {
     task_t* ahead = start;
     for (task_t* task = start; task != NULL; task = _step(task)) {
-        object_t* frame = _continuation_of(task);
-        if (frame == NULL)
+        fun_t continuation = _continuation_of(task);
+        if (continuation.o == NULL)
             return;
-        if (_is_holder(task->callback)) {
-            object_t* stub = _stub_held_by(frame);
+        if (_is_holder(continuation)) {
+            object_t* stub = _stub_held_by(continuation.o);
             if (stub != NULL)
                 visit(stub, context);
         }
@@ -555,6 +559,13 @@ static void _report(int left) {
 // moment a program that has deadlocked has nothing left to do. A program with
 // no parked waiter pays one load.
 //
+// That load is sequentially consistent, as are the reads of task states in the
+// check: the last two workers to go idle may each have just made a link — one
+// pushing the first waiter, the other suspending the frame that closes the
+// cycle — and then read what the other wrote. With a weaker load both could
+// read the old value (the store-buffering case), and neither check would find
+// the cycle.
+//
 // No request is lost: a worker that finds the lock taken waits for it, and then
 // runs a check of its own unless one has started since it asked. A check that
 // started after a request also started after every link the requesting worker
@@ -571,7 +582,7 @@ static _Atomic(uint32_t) _check_requests;
 static uint32_t          _checks_started;   // under _check_lock
 
 EXPORT void lazy_deadlock_check(void) {
-    if (atomic_load_explicit(&_waiting, memory_order_relaxed) == NULL)
+    if (atomic_load(&_waiting) == NULL)
         return;
     uint32_t mine = atomic_fetch_add(&_check_requests, 1) + 1;
     pthread_mutex_lock(&_check_lock);

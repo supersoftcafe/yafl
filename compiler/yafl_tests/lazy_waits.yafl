@@ -10,18 +10,25 @@
 namespace CompilerTests::LazyWaits::ManyTasksWaitForOneSlowValue
 
 import System
-import System::Containers
 import System::IO
 import System::Test
 
-# Its initialiser suspends on IO, so tasks that force it meanwhile park on it.
-let [lazy] shared: Int = stat(".") is FileInfo ? 1 : 0
-
-fun use(n: Int): Int
-  ret shared + n
-
+# A value whose initialiser suspends on IO, three times over, forced by four
+# [future] lets, each started on a worker at once: those that force it while
+# it is held park on it (on the gates of this value and of the futures, five
+# tasks parked in each of ten runs tried). Whether a given one parks is up to the
+# scheduler, so the test passes either way; the runtime's own test
+# (yafllib/tests/test_lazy_deadlock.c) is the one that does not depend on it.
+# The value is a local: a global's initialiser has run before anything forces
+# it.
 fun program(): Int
-  ret fold(powerMap(listOf(1, 2, 3, 4, 5, 6, 7, 8), use), 0, (total, each) => total + each)
+  let [lazy] shared: Int = stat(".") is FileInfo && stat("..") is FileInfo && stat("/") is FileInfo ? 1 : 0
+  let [future] first: Int = shared + 1
+  let [future] second: Int = shared + 2
+  let [future] third: Int = shared + 3
+  let [future] fourth: Int = shared + 4
+  ret first + second + third + fourth
+
 
 fun [test("many tasks waiting for one slow value is not a deadlock")] check(): None|TestFailure
-  ret assertEqInt(program(), 44, "program()")
+  ret assertEqInt(program(), 14, "program()")

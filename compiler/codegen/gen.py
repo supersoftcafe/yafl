@@ -220,13 +220,13 @@ class Application:
         """--profile: the id -> (name, file, line) descriptor table handed to
         yafl_prof_init. Ordered by id (the dict preserves numbering order)."""
         rows = ",\n".join(
-            f"    {{ {_c_string(name)}, {_c_string(f.source_file)}, {f.source_line} }}"
-            for name, f in ((n, self.functions[n]) for n in prof_ids))
+            f"    {{ {_c_string(name)}, {_c_string(function.source_file)}, {function.source_line} }}"
+            for name, function in ((name, self.functions[name]) for name in prof_ids))
         return (f"static const yafl_prof_fn_t yafl_prof_fns[{len(prof_ids)}] = {{\n"
                 f"{rows}\n"
                 f"}};\n")
 
-    def __declare_main(self, holder_count: int, value_count: int) -> str:
+    def __declare_main(self, has_holders: bool, has_values: bool) -> str:
         # --profile: init BEFORE thread_start, so the profiler precedes every
         # worker registration and every instrumented call.
         n_prof = sum(1 for f in self.functions.values() if not f.foreign_symbol)
@@ -234,16 +234,18 @@ class Application:
                      if self.profile else "")
         # The lazy values' holders and names likewise, before any worker looks
         # for a value that waits for itself.
-        holders_init = (f"    lazy_register_holders(yafl_lazy_holders, {holder_count}u);\n"
-                        if holder_count else "")
-        values_init = (f"    lazy_register_values(yafl_lazy_values, {value_count}u);\n"
-                       if value_count else "")
+        register_holders = (
+            "    lazy_register_holders(yafl_lazy_holders, sizeof yafl_lazy_holders / sizeof yafl_lazy_holders[0]);\n"
+            if has_holders else "")
+        register_values = (
+            "    lazy_register_values(yafl_lazy_values, sizeof yafl_lazy_values / sizeof yafl_lazy_values[0]);\n"
+            if has_values else "")
         return ("int main(int argc, char** argv) {\n"
                 "    _yafl_argc = argc;\n"
                 "    _yafl_argv = argv;\n"
                 f"{prof_init}"
-                f"{holders_init}"
-                f"{values_init}"
+                f"{register_holders}"
+                f"{register_values}"
                 "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
                 "    thread_start(__entrypoint__);\n"
                 "    return 0;\n"
@@ -289,23 +291,23 @@ class Application:
         if prof_ids is not None:
             self.__variables.append(self.__gen_prof_table(prof_ids))
         # The lazy machinery's tables (yafllib lazy.c): the functions that
-        # resume a suspended stub initialiser, `lazy_init$<T>$async`, by which
+        # resume a suspended stub initialiser, `lazy_initialise$<T>$async`, by which
         # the runtime finds a lazy value that waits for itself; and each
         # value's initialiser, with the value's name as written and where it is
         # declared, by which it names one.
         holders = [mangle_name(name) for name, function in self.functions.items()
-                   if name.startswith("lazy_init$") and name.endswith("$async") and not function.foreign_symbol]
+                   if name.startswith("lazy_initialise$") and name.endswith("$async") and not function.foreign_symbol]
         values = [(mangle_name(name), function) for name, function in self.functions.items()
                   if function.lazy_value and not name.endswith("$async") and not function.foreign_symbol]
         if holders:
             rows = ",\n".join(f"    (const void*){symbol}" for symbol in holders)
-            self.__variables.append(f"static const void* const yafl_lazy_holders[{len(holders)}] = {{\n{rows}\n}};\n")
+            self.__variables.append(f"static const void* const yafl_lazy_holders[] = {{\n{rows}\n}};\n")
         if values:
             rows = ",\n".join(
                 f"    {{ (const void*){symbol}, {_c_string(function.lazy_value)}, "
                 f"{_c_string(function.source_file)}, {function.source_line} }}"
                 for symbol, function in values)
-            self.__variables.append(f"static const lazy_value_t yafl_lazy_values[{len(values)}] = {{\n{rows}\n}};\n")
+            self.__variables.append(f"static const lazy_value_t yafl_lazy_values[] = {{\n{rows}\n}};\n")
 
         # Generated code is held to -Wall -Wextra -Werror, but two warning
         # families are inherent to the lowering and not defects (verified):
@@ -347,7 +349,7 @@ class Application:
             list(self.__vtables),
             list(self.__variables),
             [self.__declare_roots()],
-            [self.__declare_main(len(holders), len(values))],
+            [self.__declare_main(bool(holders), bool(values))],
             ["#endif"],
         ]
         parts: list[str] = []

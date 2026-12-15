@@ -1555,7 +1555,7 @@ EXTERN void declare_roots_lazy(void(*)(object_t**));
 
 // What the compiled program tells the runtime before any worker starts, so
 // that the check can find and name a lazy value that waits for itself (lazy.c):
-// its `lazy_init$<T>$async` functions, which resume a suspended stub
+// its `lazy_initialise$<T>$async` functions, which resume a suspended stub
 // initialiser, and each lazy value's initialiser function, with the value's
 // name as written and where it is declared.
 typedef struct {

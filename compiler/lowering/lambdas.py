@@ -147,14 +147,17 @@ def __redirect_references_to_class(xpr: e.Expression, cpt: list[tuple[str, t.Typ
     return rw.resolved(xpr.search_and_replace(g.ResolverRoot([]), redirect_reference), xpr)
 
 
-def __create_function_from_lambda(lmd: e.LambdaExpression, nme: str, xpr: e.Expression, cpt: list[tuple[str, t.TypeSpec]]) -> s.FunctionStatement:
-    line_ref = lmd.line_ref
-    return_type = checked_cast(t.CallableSpec, lmd.return_type).result
-    body = e.BlockExpression(line_ref, [], xpr)
+def __create_function_from_lambda(lambda_expression: e.LambdaExpression, name: str, expression: e.Expression,
+                                  captures: list[tuple[str, t.TypeSpec]]) -> s.FunctionStatement:
+    line_ref = lambda_expression.line_ref
+    return_type = checked_cast(t.CallableSpec, lambda_expression.return_type).result
+    body = e.BlockExpression(line_ref, [], expression)
     # An initialiser keeps the name of the value it computes (lazy_value).
+    initialises = lambda_expression.initialises
     attributes: dict[str, e.Expression | None] = (
-        {"lazy_value": e.StringExpression(line_ref, lmd.initialises)} if lmd.initialises is not None else {})
-    function = s.FunctionStatement(line_ref, nme, __empty_imports, attributes, (), lmd.parameters, body, return_type)
+        {"lazy_value": e.StringExpression(line_ref, initialises)} if initialises is not None else {})
+    function = s.FunctionStatement(line_ref, name, __empty_imports, attributes, (), lambda_expression.parameters,
+                                   body, return_type)
     return function
 
 

@@ -36,22 +36,24 @@ class TestLazyThunks(TestCase):
     def test_the_fetch_tail_calls_the_initialiser(self):
         """The initialiser's result is the fetch's: a suspended initialiser
         costs no frame of the fetch's own."""
-        fn = lt.make_fetch_function(t.DataPointer())
-        index = next(i for i, op in enumerate(fn.ops)
-                     if isinstance(op, Call) and getattr(op.function, "name", "") == "lazy_init$ptr")
-        self.assertIsInstance(fn.ops[index + 1], Return)
-        self.assertEqual(fn.ops[index].register, fn.ops[index + 1].value)
+        fetch = lt.make_fetch_function(t.DataPointer())
+        position = next(index for index, operation in enumerate(fetch.ops)
+                        if isinstance(operation, Call)
+                        and getattr(operation.function, "name", "") == "lazy_initialise$ptr")
+        self.assertIsInstance(fetch.ops[position + 1], Return)
+        self.assertEqual(fetch.ops[position].register, fetch.ops[position + 1].value)
 
-    def test_init_function_is_never_inlined(self):
+    def test_initialise_function_is_never_inlined(self):
         """A frame of the initialiser must stay a frame of its own: the
         runtime finds a lazy value that waits for itself by the function that
         resumes it (lazy.c), so folding it into the fetch would hide it."""
-        fn = lt.make_init_function(t.DataPointer())
-        self.assertEqual(fn.name, "lazy_init$ptr")
-        self.assertIs(fn.inline, InlineMode.NEVER)
-        self.assertEqual(fn.result, t.DataPointer())
-        self.assertEqual(1, sum(isinstance(op, Return) for op in fn.ops))
-        self.assertEqual(2, sum(isinstance(op, Call) for op in fn.ops))   # the closure, then the release
+        initialise = lt.make_initialise_function(t.DataPointer())
+        self.assertEqual(initialise.name, "lazy_initialise$ptr")
+        self.assertIs(initialise.inline, InlineMode.NEVER)
+        self.assertEqual(initialise.result, t.DataPointer())
+        self.assertEqual(1, sum(isinstance(operation, Return) for operation in initialise.ops))
+        # the closure, then the release
+        self.assertEqual(2, sum(isinstance(operation, Call) for operation in initialise.ops))
 
     def test_fetch_function_int32_declares_value_type(self):
         """async_lower, not the fetch, wraps a non-pointer result."""
@@ -85,7 +87,7 @@ class TestLazyThunks(TestCase):
         # functions).
         self.assertIn("Lazy$ptr",       app.objects)
         self.assertIn("lazy_fetch$ptr", app.functions)
-        self.assertIn("lazy_init$ptr",  app.functions)
+        self.assertIn("lazy_initialise$ptr", app.functions)
         self.assertIn("future_run$ptr", app.functions)
         self.assertIn("lazy_acquire",   app.functions)
         self.assertIn("lazy_release",   app.functions)

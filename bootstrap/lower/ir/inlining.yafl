@@ -25,16 +25,16 @@ let cutoffComplexity = 5
 # ── the engine ───────────────────────────────────────────────────────────────
 
 # Inline the eligible call sites in `function`. The inlined-name uniquifier is
-# the fixpoint EPOCH (in `tag`), not the op count: distinct per round by
+# the fixpoint EPOCH (in `tag`), not the operation count: distinct per round by
 # construction, and never a calculated length. Python mirrors this exactly.
-fun _doInlining(function: Function, app: Application, recursive: Set<String>, policy: (:Function): Bool,
+fun _doInlining(function: Function, application: Application, recursive: Set<String>, policy: (:Function): Bool,
     tag: String): Function
   # The call's target, when every structural guard passes and the policy
   # takes it.
-  fun candidate(op: Operation): _Candidate|None
-    ret match(op)
+  fun candidate(operation: Operation): _Candidate|None
+    ret match(operation)
       (call: CallOperation(function = global: GlobalFunction, parameters = arguments: NewStruct, musttail = *false)) =>
-          match(appFunction(app, global.name))
+          match(appFunction(application, global.name))
             # A [future] body is the unit a worker runs: inlined, its entry yield
             # would hand the rest of the CALLER over instead.
             (target: Function(future = *false)) if inlinable(target) => _Candidate(call, global, arguments, target)
@@ -44,110 +44,113 @@ fun _doInlining(function: Function, app: Application, recursive: Set<String>, po
   fun inlinable(target: Function): Bool
     ret !isEmpty(target.operations) && !contains(recursive, target.name) && policy(target)
 
-  # Fresh inl<id>$-prefixed stack vars for the callee's parameters and locals,
-  # label renames, `this` captured, param Moves, then the body with every
+  # Fresh inl<id>$-prefixed stack variables for the callee's parameters and locals,
+  # label renames, `this` captured, parameter Moves, then the body with every
   # Return replaced by Move(register)+Jump(end) and musttail flags cleared,
   # and the end Label after it. Except: when the callee's first Return is its
-  # last op, that Return is its only one and control simply falls out of it,
+  # last operation, that Return is its only one and control simply falls out of it,
   # so it emits no Jump and the splice no Label. Decided from the callee,
   # before emitting, so the splice never re-reads what it emitted. A callee
   # with several Returns whose value the caller keeps meets them in a Phi
   # after the end Label: a Move per Return would define the register once per
   # Return, and the caller is in SSA form. Each Return then becomes a Label of
   # its own, the edge the Phi names, and the Jump. Python does the same.
-  fun splice(found: _Candidate, uniqueId: String, acc: _Inlined): _Inlined
+  fun splice(found: _Candidate, uniqueId: String, inlined: _Inlined): _Inlined
     let target = found.target
     let parameters = structFieldsOrEmpty(target.parameters)
     let fields = concat(parameters, structFieldsOrEmpty(target.stackVariables))
     let prefix = $"inl{uniqueId}$"
     # A local's new name wins over a Label's of the same name.
     let renames = fold(fields, labelRenames(target.operations, prefix),
-        (acc, field) => put(acc, field.name, prefix + field.name))
+        (renamed, field) => put(renamed, field.name, prefix + field.name))
     let endLabel = $"inl{uniqueId}end"
     let firstReturn = firstReturnFrom(target.operations, 0)
     let fallsOut = match(firstReturn)
       (index: Int) => index == size(target.operations) - 1
       () => false
-    let returns = fold(target.operations, 0, (count, op) => op is ReturnOperation ? count + 1 : count)
+    let returns = fold(target.operations, 0, (count, operation) => operation is ReturnOperation ? count + 1 : count)
     let joins = found.call.register !is None && returns > 1
-    let spliced = thisCapture(found, prefix, fields, acc.ops)
-        |> (captured) => paramMoves(found.arguments.values, dropOne(parameters), prefix, fields, captured)
-        |> (moved) => fold(target.operations, _Splice(moved, List(), 0),
-            (body, op) => bodyOp(op, found.call, renames, endLabel, fallsOut, joins, body))
+    let spliced = thisCapture(found, prefix, fields, inlined.operations)
+        |> (captured) => parameterMoves(found.arguments.values, dropOne(parameters), prefix, fields, captured)
+        |> (moved) => fold(target.operations, _Splice(moved, List()),
+            (body, operation) => bodyOperation(operation, found.call, renames, endLabel, fallsOut, joins, body))
     let ended = firstReturn is None || fallsOut
-        ? spliced.ops
-        : push<Operation>(spliced.ops, LabelOperation(Dict(), endLabel))
-    let ops = match(found.call.register)
+        ? spliced.operations
+        : push<Operation>(spliced.operations, LabelOperation(Dict(), endLabel))
+    let operations = match(found.call.register)
       (register: RValue) if joins => push<Operation>(ended, PhiOperation(Dict(), register, spliced.sources))
       () => ended
-    ret _Inlined(ops, concat(acc.vars, map(fields, (field) => with field(name = prefix + field.name))))
+    ret _Inlined(operations, concat(inlined.variables, map(fields, (field) => with field(name = prefix + field.name))))
 
   # The index of the callee's first Return, if it has one.
-  fun [tail] firstReturnFrom(ops: Array<Operation>, index: Int): Int|None
-    ret sizeAtMost(ops, index) ? None : ops[index] is ReturnOperation ? index : firstReturnFrom(ops, index + 1)
+  fun [tail] firstReturnFrom(operations: Array<Operation>, index: Int): Int|None
+    ret sizeAtMost(operations, index)
+        ? None
+        : operations[index] is ReturnOperation ? index : firstReturnFrom(operations, index + 1)
 
-  fun labelRenames(ops: Array<Operation>, prefix: String): Dict<String, String>
-    ret fold(ops, Dict<String, String>(), (renames, op) => match(op)
+  fun labelRenames(operations: Array<Operation>, prefix: String): Dict<String, String>
+    ret fold(operations, Dict<String, String>(), (renames, operation) => match(operation)
       (label: LabelOperation) => put(renames, label.name, prefix + label.name)
       () => renames)
 
-  # The renamed StackVariable for a callee param or local: its declared type and
+  # The renamed StackVariable for a callee parameter or local: its declared type and
   # the fresh inl<id>$ name.
-  fun mappedVar(fields: List<StructMember>, name: String, prefix: String): RValue
+  fun mappedVariable(fields: List<StructMember>, name: String, prefix: String): RValue
     ret match(firstWhere(fields, (field) => field.name == name))
       (field: StructMember) => StackVariable(field.type, prefix + name)
-      () => StackVariable(VoidType(), prefix + name) # unreachable: every param name is a field
+      () => StackVariable(VoidType(), prefix + name) # unreachable: every parameter name is a field
 
-  # A bound call's object is the callee's first param, `this`.
+  # A bound call's object is the callee's first parameter, `this`.
   fun thisCapture(found: _Candidate, prefix: String, fields: List<StructMember>,
-      ops: Array<Operation>): Array<Operation>
+      operations: Array<Operation>): Array<Operation>
     ret match(found.global.object, head(structFieldsOrEmpty(found.target.parameters)))
-      (object: RValue, this: StructMember) => push<Operation>(ops,
-          MoveOperation(Dict(), mappedVar(fields, this.name, prefix), object, false))
-      () => ops
+      (object: RValue, this: StructMember) => push<Operation>(operations,
+          MoveOperation(Dict(), mappedVariable(fields, this.name, prefix), object, false))
+      () => operations
 
-  fun paramMoves(arguments: List<NamedValue>, parameters: List<StructMember>, prefix: String,
-      fields: List<StructMember>, ops: Array<Operation>): Array<Operation>
-    ret zipFold(arguments, parameters, ops,
-        (out, arg, param) => push<Operation>(out,
-            MoveOperation(Dict(), mappedVar(fields, param.name, prefix), arg.value, false)))
+  fun parameterMoves(arguments: List<NamedValue>, parameters: List<StructMember>, prefix: String,
+      fields: List<StructMember>, operations: Array<Operation>): Array<Operation>
+    ret zipFold(arguments, parameters, operations,
+        (moved, argument, parameter) => push<Operation>(moved,
+            MoveOperation(Dict(), mappedVariable(fields, parameter.name, prefix), argument.value, false)))
 
-  fun bodyOp(op: Operation, call: CallOperation, renames: Dict<String, String>, endLabel: String, fallsOut: Bool,
-      joins: Bool, body: _Splice): _Splice
-    ret match(op)
-      (returned: ReturnOperation) if joins => $"{endLabel}${body.edges}"
-          |> (edge) => _Splice(push<Operation>(push<Operation>(body.ops, LabelOperation(Dict(), edge)),
+  fun bodyOperation(operation: Operation, call: CallOperation, renames: Dict<String, String>, endLabel: String,
+      fallsOut: Bool, joins: Bool, body: _Splice): _Splice
+    ret match(operation)
+      (returned: ReturnOperation) if joins => $"{endLabel}${fold(body.sources, 0, (count, source) => count + 1)}"
+          |> (edge) => _Splice(push<Operation>(push<Operation>(body.operations, LabelOperation(Dict(), edge)),
               JumpOperation(Dict(), endLabel)),
-              append(body.sources, PhiSource(edge, renameVars(returned.value, renames))), body.edges + 1)
-      (returned: ReturnOperation) => returnMove(returned, call, renames, body.ops)
-          |> (moved) => with body(ops = fallsOut ? moved : push<Operation>(moved, JumpOperation(Dict(), endLabel)))
-      (tailCall: CallOperation(musttail = *true)) => with body(ops = push<Operation>(body.ops,
+              append(body.sources, PhiSource(edge, renameVars(returned.value, renames))))
+      (returned: ReturnOperation) => returnMove(returned, call, renames, body.operations)
+          |> (moved) => with body(operations = fallsOut ? moved
+              : push<Operation>(moved, JumpOperation(Dict(), endLabel)))
+      (tailCall: CallOperation(musttail = *true)) => with body(operations = push<Operation>(body.operations,
           opRenameVars(with tailCall(musttail = false), renames)))
-      () => with body(ops = push<Operation>(body.ops, opRenameVars(op, renames)))
+      () => with body(operations = push<Operation>(body.operations, opRenameVars(operation, renames)))
 
   fun returnMove(returned: ReturnOperation, call: CallOperation, renames: Dict<String, String>,
-      ops: Array<Operation>): Array<Operation>
+      operations: Array<Operation>): Array<Operation>
     ret match(call.register)
-      (register: RValue) => push<Operation>(ops,
+      (register: RValue) => push<Operation>(operations,
           MoveOperation(Dict(), register, renameVars(returned.value, renames), false))
-      () => ops
+      () => operations
 
   if function.name == "__entrypoint__" || function.bypassAsync
     ret function
   let out = fold(function.operations, (index = 0, inlined = _Inlined(Array<Operation>(), List())),
-      (acc, op) => (index = acc.index + 1, inlined = match(candidate(op))
-        (found: _Candidate) => splice(found, $"{tag}${acc.index}", acc.inlined)
-        () => with acc.inlined(ops = push<Operation>(acc.inlined.ops, op))))
-  ret with function(operations = out.inlined.ops,
-      stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), out.inlined.vars)))
+      (state, operation) => (index = state.index + 1, inlined = match(candidate(operation))
+        (found: _Candidate) => splice(found, $"{tag}${state.index}", state.inlined)
+        () => with state.inlined(operations = push<Operation>(state.inlined.operations, operation))))
+  ret with function(operations = out.inlined.operations,
+      stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables), out.inlined.variables)))
 
-# The rewritten op stream and the extra stack slots the inlined bodies need.
-# The ops are appended in place, and a splice never looks back at what was
+# The rewritten operations and the extra stack slots the inlined bodies need.
+# The operations are appended in place, and a splice never looks back at what was
 # emitted before it: how it ends is decided from the callee.
-class [final] _Inlined(ops: Array<Operation>, vars: List<StructMember>)
-# One callee body being spliced: the ops so far, and the edges a Phi meets its
-# Returns at, and how many (none unless the Returns join).
-class [final] _Splice(ops: Array<Operation>, sources: List<PhiSource>, edges: Int)
+class [final] _Inlined(operations: Array<Operation>, variables: List<StructMember>)
+# One callee body being spliced: the operations so far, and the edges a Phi
+# meets its Returns at (none unless the Returns join), numbered in order.
+class [final] _Splice(operations: Array<Operation>, sources: List<PhiSource>)
 # A call every structural guard passes: the call, its function, its
 # arguments and the function it calls.
 class [final] _Candidate(call: CallOperation, global: GlobalFunction, arguments: NewStruct, target: Function)
@@ -155,7 +158,7 @@ class [final] _Candidate(call: CallOperation, global: GlobalFunction, arguments:
 
 # ── the pass ─────────────────────────────────────────────────────────────────
 
-fun inlineSmallFunctions(app: Application, inlineAlways: Bool, epoch: Int, cutoff: Int): Application
+fun inlineSmallFunctions(application: Application, inlineAlways: Bool, epoch: Int, cutoff: Int): Application
   # Inline a small function (under the cutoff) always; inline an
   # `[inline(always)]` target regardless of size only when `inlineAlways` is
   # set (-O3); never inline an `[inline(never)]` target. The recursion and
@@ -166,6 +169,7 @@ fun inlineSmallFunctions(app: Application, inlineAlways: Bool, epoch: Int, cutof
       (:InlineAlways) => inlineAlways || !sizeAtLeast(target.operations, cutoff)
       (:InlineAuto|InlineEarly) => !sizeAtLeast(target.operations, cutoff)
 
-  let recursive = recursiveFunctions(app)
-  ret appWithFunctions(app,
-      powerMap(appFunctions(app), (function) => _doInlining(function, app, recursive, policy, $"s{epoch}")))
+  let recursive = recursiveFunctions(application)
+  ret appWithFunctions(application,
+      powerMap(appFunctions(application),
+          (function) => _doInlining(function, application, recursive, policy, $"s{epoch}")))

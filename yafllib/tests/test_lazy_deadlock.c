@@ -50,23 +50,23 @@ static void holder_resume(object_t* frame, object_t* task) { (void)frame; (void)
 static void other_resume(object_t* frame, object_t* task)  { (void)frame; (void)task; }
 static const void* const HOLDERS[1] = { (const void*)holder_resume };
 
-static int g_found;
-static int g_length;
-void lazy_test_deadlock_probe(int length) { g_found++; g_length = length; }
+static int cycles_found;
+static int cycle_length;
+void lazy_test_deadlock_probe(int length) { cycles_found++; cycle_length = length; }
 
 // Armed by a test: release this gate in the window before the waiter is queued.
-static object_t* g_release_before_enqueue;
+static object_t* release_before_enqueue;
 void lazy_test_before_enqueue(object_t* flag_field) {
-    if (g_release_before_enqueue != flag_field) return;
-    g_release_before_enqueue = NULL;
+    if (release_before_enqueue != flag_field) return;
+    release_before_enqueue = NULL;
     lazy_release(NULL, flag_field);
 }
 
-static roots_declaration_func_t _prev;
+static roots_declaration_func_t previous_roots;
 static object_t* _roots[64];
 static int       _root_count;
-static void _decl(void(*declare)(object_t**)) {
-    _prev(declare);
+static void declare_test_roots(void(*declare)(object_t**)) {
+    previous_roots(declare);
     for (int index = 0; index < _root_count; ++index) declare(&_roots[index]);
 }
 static object_t* keep(object_t* object) { _roots[_root_count++] = object; return object; }
@@ -102,10 +102,10 @@ static void finish(task_t** tasks, int count) {
     for (int index = 0; index < count; ++index) task_complete((object_t*)tasks[index]);
 }
 
-static int found_in(void) {
-    g_found = 0;
+static int cycles_a_check_finds(void) {
+    cycles_found = 0;
     lazy_deadlock_check();
-    return g_found;
+    return cycles_found;
 }
 
 static void test_cycle(void) {
@@ -118,29 +118,29 @@ static void test_cycle(void) {
     frame_t* forcing = new_frame();
     forcing->my_task = (object_t*)closure;
     task_t* waiter = park(stub, forcing, other_resume);
-    if (found_in() == 0) fail("cycle: a stub that waits for itself was not found");
-    if (g_length != 1) fail("cycle: the cycle is not the one stub");
+    if (cycles_a_check_finds() == 0) fail("cycle: a stub that waits for itself was not found");
+    if (cycle_length != 1) fail("cycle: the cycle is not the one stub");
     finish(&waiter, 1);
 }
 
 static void test_across(void) {
-    lazy_thunk_t* a = new_stub();
-    lazy_thunk_t* b = new_stub();
-    frame_t* holder_a = new_frame();
-    frame_t* holder_b = new_frame();
-    task_t* closure_a = new_task();
-    task_t* closure_b = new_task();
-    hold(a, holder_a, closure_a);
-    hold(b, holder_b, closure_b);
-    // A's closure forces B, and B's closure forces A.
-    frame_t* in_a = new_frame();  in_a->my_task = (object_t*)closure_a;
-    frame_t* in_b = new_frame();  in_b->my_task = (object_t*)closure_b;
-    task_t* waiting_on_b = park(b, in_a, other_resume);
-    if (found_in() != 0) fail("across: found before the cycle was closed");
-    task_t* waiting_on_a = park(a, in_b, other_resume);
-    if (found_in() == 0) fail("across: two stubs that wait for each other were not found");
-    if (g_length != 2) fail("across: the cycle is not the two stubs");
-    task_t* both[2] = { waiting_on_a, waiting_on_b };
+    lazy_thunk_t* first = new_stub();
+    lazy_thunk_t* second = new_stub();
+    frame_t* first_holder = new_frame();
+    frame_t* second_holder = new_frame();
+    task_t* first_closure = new_task();
+    task_t* second_closure = new_task();
+    hold(first, first_holder, first_closure);
+    hold(second, second_holder, second_closure);
+    // The first's closure forces the second, and the second's the first.
+    frame_t* inside_first = new_frame();  inside_first->my_task = (object_t*)first_closure;
+    frame_t* inside_second = new_frame();  inside_second->my_task = (object_t*)second_closure;
+    task_t* waiting_on_second = park(second, inside_first, other_resume);
+    if (cycles_a_check_finds() != 0) fail("across: found before the cycle was closed");
+    task_t* waiting_on_first = park(first, inside_second, other_resume);
+    if (cycles_a_check_finds() == 0) fail("across: two stubs that wait for each other were not found");
+    if (cycle_length != 2) fail("across: the cycle is not the two stubs");
+    task_t* both[2] = { waiting_on_first, waiting_on_second };
     finish(both, 2);
 }
 
@@ -153,7 +153,7 @@ static void test_waiting(void) {
     frame_t* unrelated = new_frame();
     unrelated->my_task = (object_t*)new_task();
     task_t* waiter = park(stub, unrelated, other_resume);
-    if (found_in() != 0) fail("waiting: a wait on a slow stub was reported");
+    if (cycles_a_check_finds() != 0) fail("waiting: a wait on a slow stub was reported");
     finish(&waiter, 1);
 }
 
@@ -172,7 +172,7 @@ static void test_not_a_holder(void) {
     frame_t* forcing = new_frame();
     forcing->my_task = (object_t*)other;
     task_t* waiter = park(stub, forcing, other_resume);
-    if (found_in() != 0) fail("not a holder: a frame that merely holds the stub was taken for its holder");
+    if (cycles_a_check_finds() != 0) fail("not a holder: a frame that merely holds the stub was taken for its holder");
     finish(&waiter, 1);
 }
 
@@ -195,14 +195,14 @@ static void test_lost_race(void) {
     lazy_thunk_t* stub = new_stub();
     hold(stub, new_frame(), new_task());
     int before = lazy_test_registry_size();
-    g_release_before_enqueue = (object_t*)&stub->flag;
+    release_before_enqueue = (object_t*)&stub->flag;
     if (lazy_acquire(NULL, (object_t*)&stub->flag) != NULL) fail("lost race: a released gate did not let the caller on");
     if (lazy_test_registry_size() != before) fail("lost race: a waiter never queued was registered");
 }
 
-static fun_t _exit_cont;
-static void _entrypoint(object_t* self, fun_t cont) {
-    (void)self; _exit_cont = cont;
+static fun_t exit_continuation;
+static void _entrypoint(object_t* self, fun_t continuation) {
+    (void)self; exit_continuation = continuation;
     lazy_register_holders(HOLDERS, 1);
     test_cycle();
     test_across();
@@ -212,11 +212,11 @@ static void _entrypoint(object_t* self, fun_t cont) {
     test_lost_race();
     printf("test_lazy_deadlock: OK\n");
     fflush(stdout);
-    ((void(*)(object_t*,object_t*))_exit_cont.f)(_exit_cont.o, integer_from_int32(0));
+    ((void(*)(object_t*,object_t*))exit_continuation.f)(exit_continuation.o, integer_from_int32(0));
 }
 
 int main(void) {
-    _prev = add_roots_declaration_func(_decl);
+    previous_roots = add_roots_declaration_func(declare_test_roots);
     thread_start(_entrypoint);
     return 0;
 }

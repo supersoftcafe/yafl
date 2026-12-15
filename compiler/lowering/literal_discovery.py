@@ -101,7 +101,7 @@ DATA_LIMIT = 64 * 1024    # bytes of new static data per evaluated call
 
 _STUB_PREFIX = "Lazy$"
 _FETCH_PREFIX = "lazy_fetch$"
-_INIT_PREFIX = "lazy_init$"
+_INITIALISE_PREFIX = "lazy_initialise$"
 _STATIC_PREFIX = "$literal$"
 
 
@@ -1128,7 +1128,7 @@ def _constant_args(machine: Machine, ps: RValue, consts: Constants) -> list | No
 
 def skipped(name: str) -> bool:
     """Machinery whose calls are never candidates."""
-    return (name.startswith(_FETCH_PREFIX) or name.startswith(_INIT_PREFIX) or name.startswith("future_run$")
+    return (name.startswith(_FETCH_PREFIX) or name.startswith(_INITIALISE_PREFIX) or name.startswith("future_run$")
             or name in ("__entrypoint__", lowering.eager_globals.START))
 
 

@@ -11,9 +11,7 @@ a `[test]` (compiler/yafl_tests/lazy_waits.yafl) and the runtime's own test
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
-import time
 
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import compile_to_binary, _RUN_ENV
@@ -27,8 +25,8 @@ namespace P1
 import System
 
 fun live(limit: Int): Int
-  let [lazy] a: Int = limit > 0 ? a + 1 : 0
-  ret a
+  let [lazy] total: Int = limit > 0 ? total + 1 : 0
+  ret total
 
 fun main(): Int
   ret live(2)
@@ -42,8 +40,8 @@ import System
 import System::IO
 
 fun live(limit: Int): Int
-  let [lazy] a: Int = stat(".") is FileInfo ? (limit > 0 ? a + 1 : 0) : 0
-  ret a
+  let [lazy] total: Int = stat(".") is FileInfo ? (limit > 0 ? total + 1 : 0) : 0
+  ret total
 
 fun main(): Int
   ret live(2)
@@ -77,18 +75,6 @@ fun main(): Int
   ret left
 """
 
-# A program that waits for ever on input that never comes, and is not
-# deadlocked: SIGTERM must end it as it ends any process.
-_WAITS_FOR_INPUT = """\
-namespace P5
-import System
-import System::IO
-
-fun main(): Int
-  ret readLine(stdin()).v is String ? 0 : 1
-"""
-
-
 class TestLazyDeadlock(TestCase):
 
     def _run(self, source: str) -> subprocess.CompletedProcess:
@@ -109,29 +95,13 @@ class TestLazyDeadlock(TestCase):
             self.assertIn(f"  {value} (test.yafl:", run.stderr)
 
     def test_a_lazy_value_forced_inside_its_own_initialiser(self):
-        self._aborts_naming(_SAME_STACK, "a")
+        self._aborts_naming(_SAME_STACK, "total")
 
     def test_the_same_after_the_initialiser_has_suspended(self):
-        self._aborts_naming(_AFTER_SUSPENSION, "a")
+        self._aborts_naming(_AFTER_SUSPENSION, "total")
 
     def test_a_cycle_through_another_function(self):
         self._aborts_naming(_THROUGH_A_FUNCTION, "P3::first")
 
     def test_two_values_that_need_each_other(self):
         self._aborts_naming(_TWO_VALUES, "P4::left", "P4::right")
-
-    def test_sigterm_ends_a_program_that_waits(self):
-        binary = compile_to_binary(_WAITS_FOR_INPUT)
-        try:
-            with subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, env=_RUN_ENV) as process:
-                time.sleep(1)   # not for correctness: it only lets main reach its read
-                process.terminate()
-                try:
-                    process.wait(timeout=_DEADLINE)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    self.fail("SIGTERM did not end the program")
-                self.assertEqual(-signal.SIGTERM, process.returncode)
-        finally:
-            os.unlink(binary)

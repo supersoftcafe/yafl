@@ -22,104 +22,106 @@ from pyast.statement import ImportGroup
 CUTOFF_COMPLEXITY = 5
 
 
-def __do_inlining(fn: Function, others: dict[str, Function], recursive: frozenset[str],
+def __do_inlining(function: Function, others: dict[str, Function], recursive: frozenset[str],
                   should_inline: Callable[[Function], bool], tag: str) -> Function:
-    """Inline eligible call sites within `fn`. The structural guards (must be a
-    direct call to an internal global function with struct args, not
+    """Inline eligible call sites within `function`. The structural guards (must be a
+    direct call to an internal global function with struct arguments, not
     `recursive` — trim.recursive_functions, which covers a self-call — not
     musttail, target non-empty and not `[future]`) are fixed; the policy
     `should_inline(target)` decides *which* eligible targets to pull in — the
-    size cutoff, or `[inline(always)]`. `fn` is never an inlining SINK if it is `__entrypoint__` or
-    `bypass_async`: async_lower passes those through untouched, so a suspending
+    size cutoff, or `[inline(always)]`. `function` is never an inlining SINK
+    if it is `__entrypoint__` or `bypass_async`: async_lower passes those through untouched, so a suspending
     body inlined into them would never get its state machine."""
-    new_ops: list[Operation] = []
-    new_vars: list[tuple[str, Type]] = []
+    new_operations: list[Operation] = []
+    new_variables: list[tuple[str, Type]] = []
 
     # __entrypoint__ / bypass_async functions are emitted as-is by async_lower
     # (no IS_TASK insertion, no state machine), so nothing may be inlined into
     # them — a suspending callee would be left un-lowered at codegen.
-    if fn.name == "__entrypoint__" or fn.bypass_async:
-        return fn
+    if function.name == "__entrypoint__" or function.bypass_async:
+        return function
 
-    def replace_op_with_func(op: Operation, unique_id: str):
-        if (not isinstance(op, Call) or
-                not isinstance(op.function, GlobalFunction) or
-                not isinstance(op.parameters, NewStruct) or
-                op.function.name in recursive or op.musttail or
-                op.function.name not in others or
-                not (target := others[op.function.name]).ops or
+    def replace_with_body(operation: Operation, unique_id: str):
+        if (not isinstance(operation, Call) or
+                not isinstance(operation.function, GlobalFunction) or
+                not isinstance(operation.parameters, NewStruct) or
+                operation.function.name in recursive or operation.musttail or
+                operation.function.name not in others or
+                not (target := others[operation.function.name]).ops or
                 # A [future] body is the unit a worker runs: inlined, its
                 # entry yield would hand the rest of the CALLER over instead.
                 target.future or
                 # The size cutoff / `[inline(always)]` decision.
                 not should_inline(target)):
-            new_ops.append(op)
+            new_operations.append(operation)
             return # Not a candidate for inlining
 
-        # For each param and stack_var, create a new stack_var with a unique name
-        variable_mapping: dict[str, StackVariable] =\
-            {name: StackVariable(type, f"inl{unique_id}${name}") for name, type in (target.params + target.stack_vars).fields}
+        # Each parameter and local of the callee becomes a local with a unique name
+        variable_mapping: dict[str, StackVariable] = {
+            name: StackVariable(type, f"inl{unique_id}${name}")
+            for name, type in (target.params + target.stack_vars).fields}
         renames: dict[str, str] =\
-            {name: sv.name for name, sv in variable_mapping.items()} |\
+            {name: variable.name for name, variable in variable_mapping.items()} |\
             {label.name: f"inl{unique_id}${label.name}" for label in target.ops if isinstance(label, Label)}
-        new_vars.extend((sv.name, sv.type) for sv in variable_mapping.values())
+        new_variables.extend((variable.name, variable.type) for variable in variable_mapping.values())
 
         # Capture 'this'
-        if op.function.object:
-            new_ops.append(Move(variable_mapping[target.params.fields[0][0]], op.function.object))
+        if operation.function.object:
+            new_operations.append(Move(variable_mapping[target.params.fields[0][0]], operation.function.object))
 
         # Convert each call parameter to a Move into the parameter variables.
-        for (_, value), (param_name, _) in zip(op.parameters.values, target.params.fields[1:]):
-            new_ops.append(Move(variable_mapping[param_name], value))
+        for (_, value), (parameter_name, _) in zip(operation.parameters.values, target.params.fields[1:]):
+            new_operations.append(Move(variable_mapping[parameter_name], value))
 
         end_label = f"inl{unique_id}end"
         end_jump = Jump(end_label)
         # How the splice ends, decided from the callee rather than by
-        # re-reading what was emitted: when its first Return is its last op,
-        # that Return is its only one and control falls out of it — no Jump,
+        # re-reading what was emitted: when its first Return is its last
+        # operation, that Return is its only one and control falls out of it — no Jump,
         # and no Label. Otherwise every Return jumps to the Label after the body.
         # A callee with several Returns whose value the caller keeps meets
         # them in a Phi there: one Move per Return would define the register
         # once per Return, and the caller is in SSA form. Each Return then
         # becomes a Label of its own, the edge the Phi names, and the Jump.
-        first_return = next((i for i, t in enumerate(target.ops) if isinstance(t, Return)), None)
+        first_return = next((index for index, target_operation in enumerate(target.ops)
+                             if isinstance(target_operation, Return)), None)
         falls_out = first_return == len(target.ops) - 1
-        joins = (op.register is not None
-                 and sum(isinstance(target_op, Return) for target_op in target.ops) > 1)
+        joins = (operation.register is not None
+                 and sum(isinstance(target_operation, Return) for target_operation in target.ops) > 1)
         sources: list[tuple[str, RValue]] = []
 
         # Insert the target code, renaming every variable use
-        for target_op in target.ops:
-            if isinstance(target_op, Return) and joins:
+        for target_operation in target.ops:
+            if isinstance(target_operation, Return) and joins:
                 edge = f"{end_label}${len(sources)}"
-                sources.append((edge, target_op.value.rename_vars(renames)))
-                new_ops.append(Label(edge))
-                new_ops.append(end_jump)
-            elif isinstance(target_op, Return):
+                sources.append((edge, target_operation.value.rename_vars(renames)))
+                new_operations.append(Label(edge))
+                new_operations.append(end_jump)
+            elif isinstance(target_operation, Return):
                 # Replace every return with a Move and jump to an end label
-                if op.register:
-                    new_ops.append(Move(op.register, target_op.value.rename_vars(renames)))
+                if operation.register:
+                    new_operations.append(Move(operation.register, target_operation.value.rename_vars(renames)))
                 if not falls_out:
-                    new_ops.append(end_jump)
-            elif isinstance(target_op, Call) and target_op.musttail:
+                    new_operations.append(end_jump)
+            elif isinstance(target_operation, Call) and target_operation.musttail:
                 # Replace every musttail=True with musttail=False
-                new_ops.append(dataclasses.replace(target_op, musttail=False).rename_vars(renames))
+                new_operations.append(dataclasses.replace(target_operation, musttail=False).rename_vars(renames))
             else:
                 # Just rename the variable references
-                new_ops.append(target_op.rename_vars(renames))
+                new_operations.append(target_operation.rename_vars(renames))
 
         if first_return is not None and not falls_out:
-            new_ops.append(Label(end_label))  # The Returns' jump target
+            new_operations.append(Label(end_label))  # The Returns' jump target
         if joins:
-            new_ops.append(Phi(op.register, tuple(sources)))
+            new_operations.append(Phi(operation.register, tuple(sources)))
 
-    for index, old_op in enumerate(fn.ops):
-        replace_op_with_func(old_op, f"{tag}${index}")
-    stack_vars = fn.stack_vars+Struct(fields=tuple(new_vars))
-    return dataclasses.replace(fn, ops=tuple(new_ops), stack_vars=stack_vars)
+    for index, old_operation in enumerate(function.ops):
+        replace_with_body(old_operation, f"{tag}${index}")
+    stack_variables = function.stack_vars + Struct(fields=tuple(new_variables))
+    return dataclasses.replace(function, ops=tuple(new_operations), stack_vars=stack_variables)
 
 
-def inline_small_functions(app: Application, inline_always: bool = True, epoch: int = 0,
+def inline_small_functions(application: Application, inline_always: bool = True, epoch: int = 0,
                            cutoff: int = CUTOFF_COMPLEXITY) -> Application:
     # Inline a small function (under the cutoff) always; inline an
     # `[inline(always)]` target regardless of size only when `inline_always` is
@@ -132,7 +134,9 @@ def inline_small_functions(app: Application, inline_always: bool = True, epoch: 
             return False
         return (len(target.ops) < cutoff
                 or (inline_always and target.inline is InlineMode.ALWAYS))
-    recursive = trim.recursive_functions(app)
-    functions: dict[str, Function] = {name: __do_inlining(func, app.functions, recursive, policy, f"s{epoch}") for name, func in app.functions.items()}
-    return dataclasses.replace(app, functions=functions)
+    recursive = trim.recursive_functions(application)
+    functions: dict[str, Function] = {
+        name: __do_inlining(function, application.functions, recursive, policy, f"s{epoch}")
+        for name, function in application.functions.items()}
+    return dataclasses.replace(application, functions=functions)
 

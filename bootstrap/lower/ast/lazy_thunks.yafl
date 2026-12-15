@@ -1,5 +1,5 @@
 # lowering/lazy_thunks.py: the lazy thunk machinery. Per unique IR value type
-# T: the stub class Lazy$<mangle>, the lazy_fetch$ and lazy_init$ functions and
+# T: the stub class Lazy$<mangle>, the lazy_fetch$ and lazy_initialise$ functions and
 # the [future] worker runner, plus the runtime's two gate functions. See the Python module
 # docstring for the stub layout and the fetch protocol; the op sequences here
 # are 1:1 with it.
@@ -73,13 +73,15 @@ fun makeFetchFunction(valueType: CType): Function
   # This caller holds the gate: a tail call, so that a suspended initialiser
   # costs no frame of the fetch's own.
   let initialised = arrayOf<Operation>(CallOperation(Dict(),
-      GlobalFunction(initFunctionName(valueType), this, false, None, false, false), NewStruct(List()), value, false,
-      false, None), ReturnOperation(Dict(), value))
+      GlobalFunction(initialiseFunctionName(valueType), this, false, None, false, false), NewStruct(List()), value,
+      false, false, None), ReturnOperation(Dict(), value))
   let done = arrayOf<Operation>(LabelOperation(Dict(), "$done"), ReturnOperation(Dict(), valueField))
   let locals = listOf(StructMember("value", valueType), StructMember("acquired", _none))
-  let ops = gate |> (built) => pushAll<Operation>(built, initialised) |> (built) => pushAll<Operation>(built, done)
+  let operations = gate
+      |> (built) => pushAll<Operation>(built, initialised)
+      |> (built) => pushAll<Operation>(built, done)
   ret Function(fetchFunctionName(valueType), StructType(listOf(StructMember("this", DataPointerType(false)))),
-      valueType, StructType(locals), ops, $"lazy fetch for {irMangle(valueType)}", None, false, false, false,
+      valueType, StructType(locals), operations, $"lazy fetch for {irMangle(valueType)}", None, false, false, false,
       InlineAuto())
 
 
@@ -88,7 +90,7 @@ fun makeFetchFunction(valueType: CType): Function
 # holder: the runtime finds a lazy value that waits for itself by the function
 # that resumes it (yafllib lazy.c).
 
-fun makeInitFunction(valueType: CType): Function
+fun makeInitialiseFunction(valueType: CType): Function
   let stub = stubClassName(valueType)
   let this = StackVariable(DataPointerType(false), "this")
   let closure = StackVariable(FunctionPointerType(false, false), "closure")
@@ -97,16 +99,16 @@ fun makeInitFunction(valueType: CType): Function
   let flagField = ObjectField(DataPointerType(false), this, stub, "flag", None, false, false)
   let closureField = ObjectField(FunctionPointerType(false, false), this, stub, "closure", None, false, false)
   let valueField = ObjectField(valueType, this, stub, "value", None, false, false)
-  let ops = arrayOf<Operation>(MoveOperation(Dict(), closure, closureField, false),
+  let operations = arrayOf<Operation>(MoveOperation(Dict(), closure, closureField, false),
       CallOperation(Dict(), closure, NewStruct(List()), value, false, false, None),
       MoveOperation(Dict(), valueField, value, false),
       MoveOperation(Dict(), closureField, ZeroOf(FunctionPointerType(false, false)), false),
       _gateCall(_release, true, PointerTo(flagField), released), ReturnOperation(Dict(), value))
   let locals = listOf(StructMember("closure", FunctionPointerType(false, false)), StructMember("value", valueType),
       StructMember("released", _none))
-  ret Function(initFunctionName(valueType), StructType(listOf(StructMember("this", DataPointerType(false)))),
-      valueType, StructType(locals), ops, $"lazy init for {irMangle(valueType)}", None, false, false, false,
-      InlineNever())
+  ret Function(initialiseFunctionName(valueType), StructType(listOf(StructMember("this", DataPointerType(false)))),
+      valueType, StructType(locals), operations, $"lazy initialiser for {irMangle(valueType)}", None, false, false,
+      false, InlineNever())
 
 
 # ══ the [future] worker runner ══════════════════════════════════════════════
@@ -135,5 +137,5 @@ fun makeFutureRunnerFunction(valueType: CType): Function
 # fetch, the initialiser and the runner for one value type. The driver adds each one absent.
 fun lazyMachinery(valueType: CType): (objects: List<Object>, functions: List<Function>)
   let functions = listOf(makeGateFunction(_acquire, false), makeGateFunction(_release, true),
-      makeFetchFunction(valueType), makeInitFunction(valueType), makeFutureRunnerFunction(valueType))
+      makeFetchFunction(valueType), makeInitialiseFunction(valueType), makeFutureRunnerFunction(valueType))
   ret (objects = listOf(makeStubObject(valueType)), functions = functions)

@@ -356,7 +356,7 @@ this is the collected summary. **AST-level**, after the fixpoint and checks:
 | `name$async` | the state-machine half of a suspended function | `lowering/async_lower.py` |
 | `$asynccommon`, `$state`, `$sv_*` | async-lowering internals (shared cold path, state object, synthesised stack vars) | `lowering/async_lower.py` |
 | `Lazy$<irmangle>` | per-IR-type lazy thunk stub class | `lowering/lazy_thunks.py` |
-| `lazy_fetch$<irmangle>`, `lazy_init$<irmangle>` | the force of a stub, and the initialiser (never inlined) that the one caller holding its gate tail-calls. The runtime finds a lazy value that waits for itself by the function that resumes a suspended `lazy_init` frame, and names it by its initialiser: `codegen/gen.py` hands it `yafl_lazy_holders` and `yafl_lazy_values` (the latter from each initialiser's `Function.lazy_value`) — see `yafllib/lazy.c` | `lowering/lazy_thunks.py` |
+| `lazy_fetch$<irmangle>`, `lazy_initialise$<irmangle>` | the force of a stub, and the initialiser (never inlined) that the one caller holding its gate tail-calls. The runtime finds a lazy value that waits for itself by the function that resumes a suspended `lazy_initialise` frame, and names it by its initialiser: `codegen/gen.py` hands it `yafl_lazy_holders` and `yafl_lazy_values` (the latter from each initialiser's `Function.lazy_value`) — see `yafllib/lazy.c` | `lowering/lazy_thunks.py` |
 | `$tag`, `$s0…` | by-value tagged-union struct fields | `pyast/union_repr.py` / `codegen/typedecl.py` |
 | `$pipe@Ab12Cd` | the capture-avoiding intermediate a `\|>`-lambda beta-block binds its argument to | parser (`__to_pipeline`) |
 | `$drop_keep@Ab12Cd` | a drop-wrapped scope's saved result (computed before the drops run) | `lowering/drops.py` |

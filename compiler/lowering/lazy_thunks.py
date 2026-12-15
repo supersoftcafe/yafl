@@ -25,7 +25,7 @@ The runtime owns the gate (yafllib lazy.c): two foreign functions,
 `lazy_acquire`, which may suspend, and `lazy_release`, which never does.
 The fetch is ordinary pre-async code — async_lower makes each call that
 may suspend a suspension point, as anywhere else. The caller that holds the
-gate runs the initialiser in a function of its own, `lazy_init$<mangle>`,
+gate runs the initialiser in a function of its own, `lazy_initialise$<mangle>`,
 never inlined: its suspended frame is how the runtime tells the holder of a
 stub from a caller waiting on it, when it looks for a stub that waits for
 itself (lazy.c, lazy_deadlock_check):
@@ -34,11 +34,11 @@ itself (lazy.c, lazy_deadlock_check):
         if lazy_global_init_complete(this.flag): goto done
         lazy_acquire(&this.flag)              -- holds the gate, or waits
         if lazy_global_init_complete(this.flag): goto done
-        lazy_init$<mangle>(this)              -- this caller holds the gate
+        lazy_initialise$<mangle>(this)              -- this caller holds the gate
     done:
         return this.value
 
-    lazy_init$<mangle>(this) -> T:
+    lazy_initialise$<mangle>(this) -> T:
         value = this.closure()
         this.value = value
         this.closure = {NULL, NULL}
@@ -109,7 +109,7 @@ def _ir_mangle(t: Type) -> str:
 
 def stub_class_name(t: Type)        -> str: return f"Lazy${_ir_mangle(t)}"
 def fetch_function_name(t: Type)    -> str: return f"lazy_fetch${_ir_mangle(t)}"
-def init_function_name(t: Type)     -> str: return f"lazy_init${_ir_mangle(t)}"
+def initialise_function_name(value_type: Type) -> str: return f"lazy_initialise${_ir_mangle(value_type)}"
 def future_runner_name(t: Type)     -> str: return f"future_run${_ir_mangle(t)}"
 
 
@@ -185,28 +185,28 @@ def make_stub_object(value_type: Type) -> Object:
 # ─── Fetch function ────────────────────────────────────────────────────────
 
 def make_fetch_function(value_type: Type) -> Function:
-    cls      = stub_class_name(value_type)
+    stub     = stub_class_name(value_type)
     this     = StackVariable(DataPointer(), "this")
     value    = StackVariable(value_type,    "value")
     acquired = StackVariable(_NONE,         "acquired")
 
-    flag_f    = ObjectField(DataPointer(), this, cls, "flag",    None)
-    value_f   = ObjectField(value_type,    this, cls, "value",   None)
+    flag_field  = ObjectField(DataPointer(), this, stub, "flag",  None)
+    value_field = ObjectField(value_type,    this, stub, "value", None)
 
     is_complete = RuntimeInvoke("lazy_global_init_complete",
-                                NewStruct((("p", flag_f),)), Int(32))
+                                NewStruct((("p", flag_field),)), Int(32))
 
-    ops: tuple[Operation, ...] = (
+    operations: tuple[Operation, ...] = (
         JumpIf("$done", is_complete),
-        _gate_call(ACQUIRE, False, PointerTo(flag_f), acquired),
+        _gate_call(ACQUIRE, False, PointerTo(flag_field), acquired),
         # Complete now: another caller held the gate, and this one waited.
         JumpIf("$done", is_complete),
         # This caller holds the gate: a tail call, so that a suspended
         # initialiser costs no frame of the fetch's own.
-        Call(GlobalFunction(init_function_name(value_type), this), NewStruct(()), value),
+        Call(GlobalFunction(initialise_function_name(value_type), this), NewStruct(()), value),
         Return(value),
         Label("$done"),
-        Return(value_f),
+        Return(value_field),
     )
 
     return Function(
@@ -217,38 +217,38 @@ def make_fetch_function(value_type: Type) -> Function:
             ("value",    value_type),
             ("acquired", _NONE),
         )),
-        ops=ops,
+        ops=operations,
         comment=f"lazy fetch for {_ir_mangle(value_type)}",
     )
 
 
-# ─── Init function ─────────────────────────────────────────────────────────
+# ─── Initialise function ─────────────────────────────────────────────────────────
 
-def make_init_function(value_type: Type) -> Function:
+def make_initialise_function(value_type: Type) -> Function:
     """The initialiser of a stub, run by the one caller that holds its gate.
     Kept apart from the fetch, and never inlined, so that a frame of it is
     exactly a holder (see the module docstring)."""
-    cls      = stub_class_name(value_type)
+    stub     = stub_class_name(value_type)
     this     = StackVariable(DataPointer(), "this")
     closure  = StackVariable(FunctionPointer(), "closure")
     value    = StackVariable(value_type,    "value")
     released = StackVariable(_NONE,         "released")
 
-    flag_f    = ObjectField(DataPointer(), this, cls, "flag",    None)
-    closure_f = ObjectField(FunctionPointer(), this, cls, "closure", None)
-    value_f   = ObjectField(value_type,    this, cls, "value",   None)
+    flag_field    = ObjectField(DataPointer(),     this, stub, "flag",    None)
+    closure_field = ObjectField(FunctionPointer(), this, stub, "closure", None)
+    value_field   = ObjectField(value_type,        this, stub, "value",   None)
 
-    ops: tuple[Operation, ...] = (
-        Move(closure, closure_f),
+    operations: tuple[Operation, ...] = (
+        Move(closure, closure_field),
         Call(closure, NewStruct(()), value),
-        Move(value_f, value),
-        Move(closure_f, ZeroOf(FunctionPointer())),
-        _gate_call(RELEASE, True, PointerTo(flag_f), released),
+        Move(value_field, value),
+        Move(closure_field, ZeroOf(FunctionPointer())),
+        _gate_call(RELEASE, True, PointerTo(flag_field), released),
         Return(value),
     )
 
     return Function(
-        name=init_function_name(value_type),
+        name=initialise_function_name(value_type),
         params=Struct((("this", DataPointer()),)),
         result=value_type,
         stack_vars=Struct((
@@ -256,8 +256,8 @@ def make_init_function(value_type: Type) -> Function:
             ("value",    value_type),
             ("released", _NONE),
         )),
-        ops=ops,
-        comment=f"lazy init for {_ir_mangle(value_type)}",
+        ops=operations,
+        comment=f"lazy initialiser for {_ir_mangle(value_type)}",
         inline=InlineMode.NEVER,
     )
 
@@ -308,14 +308,14 @@ def ensure_lazy_machinery(app: Application, value_type: Type) -> str:
     """Idempotently add the stub class, the fetch and the `[future]` runner
     for `value_type`, and the runtime's gate functions.  Returns the stub
     class name."""
-    cls = stub_class_name(value_type)
-    if cls in app.objects:
-        return cls
+    stub = stub_class_name(value_type)
+    if stub in app.objects:
+        return stub
     for symbol, sync in ((ACQUIRE, False), (RELEASE, True)):
         if symbol not in app.functions:
             app.functions[symbol] = make_gate_function(symbol, sync)
-    app.objects[cls]                               = make_stub_object(value_type)
+    app.objects[stub] = make_stub_object(value_type)
     app.functions[fetch_function_name(value_type)] = make_fetch_function(value_type)
-    app.functions[init_function_name(value_type)]  = make_init_function(value_type)
-    app.functions[future_runner_name(value_type)]  = make_future_runner_function(value_type)
-    return cls
+    app.functions[initialise_function_name(value_type)] = make_initialise_function(value_type)
+    app.functions[future_runner_name(value_type)] = make_future_runner_function(value_type)
+    return stub
