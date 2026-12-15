@@ -48,6 +48,11 @@ target_compile_definitions(yafl_static PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
 # Per-function/data sections so a program linking the archive can drop the
 # runtime functions it never reaches (clang -Wl,--gc-sections at link time).
 target_compile_options(yafl_static PRIVATE -ffunction-sections -fdata-sections)
+# Position-independent code: gcc on Ubuntu and Debian builds PIE executables
+# by default, and a non-PIC archive fails to link into one (R_X86_64_32
+# relocations "can not be used when making a PIE object"). The archive ships
+# inside system.yl, so it has to link everywhere the installer goes.
+target_compile_options(yafl_static PRIVATE -fPIC)
 
 # Create executable with main.c
 add_executable(yafl_exec main.c ${SRC_FILES})
