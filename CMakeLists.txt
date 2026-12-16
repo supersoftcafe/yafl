@@ -101,6 +101,15 @@ add_custom_target(installer
     COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/stage_vscode.sh
             ${CMAKE_SOURCE_DIR}/vscode-yafl
             ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/share/yafl/vscode
+    # The archive ships the STRIPPED yaflc (#229): the port is linked with -g
+    # so the copy in the build tree stays debuggable — CI reads core dumps
+    # against it — but the debug info describes the port's own generated C, and
+    # the YAFL sources it came from are in the repository anyway; it made the
+    # packaged binary nearly five times the size it needs to be (30.7 MB
+    # against 6.6 MB). Only the staged copy is stripped; the build tree's keeps
+    # its -g.
+    COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/strip_for_package.sh
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/bin/yaflc
     # The archive holds bin/, lib/ and share/ at its root, packed from inside
     # the staging dir. chdir rather than WORKING_DIRECTORY: the package dir
     # may not exist when the shell starts, and `cd` into a missing directory
