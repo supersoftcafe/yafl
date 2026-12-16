@@ -726,68 +726,113 @@ HIDDEN struct spawn_result_vtable SPAWN_RESULT_VTABLE = {
 };
 
 
-// Finisher (worker): wrap the captured bytes into Strings and free the
-// non-GC scratch.  The container is rooted via task.result *before* the
-// Strings are allocated, so a GC during str_from_bytes cannot collect it.
+// The running subprocess (io_internal.h). is_mutable=1: the IO thread holds
+// raw pointers into it across syscalls, so its page must not be compacted.
+// The mask covers the first job and the two captured Strings.
+HIDDEN struct spawn_vtable SPAWN_VTABLE = {
+    .object_size                = offsetof(spawn_t, arguments),
+    .array_el_size              = sizeof(char),
+    .object_pointer_locations   = maskof(spawn_t, .origin)
+                                | maskof(spawn_t, .output.head)
+                                | maskof(spawn_t, .error_output.head),
+    .array_el_pointer_locations = 0,
+    .functions_mask             = 0,
+    .array_len_offset           = offsetof(spawn_t, length),
+    .is_mutable                 = 1,
+    .name                       = "spawn",
+    .implements_array           = VTABLE_IMPLEMENTS(0),
+};
+
+
+// Finisher (worker), once per IO_OP_SPAWN round: append the round's chunks to
+// the captured Strings, then either dispatch the next round or, once the
+// child has been reaped, resolve the first job's task — the one the caller
+// awaits — with the result.
 static void _spawn_finish(io_job_t* job) {
-    spawn_aux_t* sx = job->spawn;
-    object_t* result;
+    spawn_t* spawn = job->spawn;
     if (job->raw_result < 0) {
-        result = integer_from_int32_noalloc(job->raw_result);
-    } else {
-        spawn_result_t* sr = (spawn_result_t*)object_create((vtable_t*)&SPAWN_RESULT_VTABLE);
-        sr->exit_code = sx->exit_code;
-        GC_STORE_MUTABLE_IN(job, job->task.result, 1, str_word((object_t*)sr));   // root sr before allocating Strings
-        str_t out = str_from_bytes((uint8_t*)sx->out, sx->out_len);
-        // Publish: sr is marked-seen but not necessarily WALKED this cycle.
-        GC_STORE_PUBLISH_IN(sr, sr->out, 1, out);
-        str_t err = str_from_bytes((uint8_t*)sx->err, sx->err_len);
-        GC_STORE_PUBLISH_IN(sr, sr->err, 1, err);
-        result = (object_t*)sr;
+        _io_resolve(spawn->origin, str_word(integer_from_int32_noalloc(job->raw_result)));
+        return;
     }
-    free(sx->packed);
-    free(sx->argv);
-    free(sx->out);
-    free(sx->err);
-    free(sx);
-    job->spawn = NULL;
-    _io_resolve(job, str_word(result));
+    // The chunks sit in `spawn`, on a page that never moves: appended in place.
+    str_t output = str_append_bytes(spawn->output,
+        (uint8_t*)spawn->output_chunk, spawn->output_chunk_length);
+    GC_STORE_MUTABLE_IN(spawn, spawn->output, 1, output);
+    str_t error_output = str_append_bytes(spawn->error_output,
+        (uint8_t*)spawn->error_chunk, spawn->error_chunk_length);
+    GC_STORE_MUTABLE_IN(spawn, spawn->error_output, 1, error_output);
+
+    if (!spawn->finished) {
+        io_job_t* next = _io_job_alloc(IO_OP_SPAWN, NULL, _spawn_finish);
+        GC_STORE_MUTABLE_IN(next, next->spawn, 1, spawn);
+        _io_enqueue(next);
+        return;
+    }
+    spawn_result_t* result = (spawn_result_t*)object_create((vtable_t*)&SPAWN_RESULT_VTABLE);
+    result->exit_code = spawn->exit_code;
+    // Publish: result is marked-seen but not necessarily WALKED this cycle.
+    GC_STORE_PUBLISH_IN(result, result->out, 1, spawn->output);
+    GC_STORE_PUBLISH_IN(result, result->err, 1, spawn->error_output);
+    _io_resolve(spawn->origin, str_word((object_t*)result));
 }
 
 
-// Worker entry.  `packed` is program + args joined by NUL bytes (the YAFL
-// side builds it).  We copy `packed` into a stable malloc buffer and point argv
-// entries at it — the NUL separators double as the C-string terminators each
-// argv element needs.  argc is derived here as the separator count plus one (a
-// NUL never appears inside an element, so the count is exact), sparing the YAFL
-// side an O(n) list length.  Returns the async task; spawn/exec failure resolves
-// to a negative errno (→ IOError), while a non-zero child exit is a *success*
-// carried in the result.
+// The number of NUL-separated elements in `packed`: its NUL count plus one (a
+// NUL never appears inside an element, so the count is exact). Read through a
+// stack buffer, a chunk at a time.
+static int32_t _count_arguments(str_t packed) {
+    uint8_t chunk[256];
+    int32_t length = str_length(packed);
+    int32_t count = 1;
+    for (int32_t from = 0; from < length; from += (int32_t)sizeof chunk) {
+        int32_t taken = length - from < (int32_t)sizeof chunk ? length - from : (int32_t)sizeof chunk;
+        str_copy_range(packed, from, taken, chunk);
+        for (int32_t index = 0; index < taken; index++) if (chunk[index] == 0) count++;
+    }
+    return count;
+}
+
+// Worker entry.  `packed` is program + arguments joined by NUL bytes (the YAFL
+// side builds it).  The bytes are copied into the spawn object after its argv
+// table, and the table points into them — the NUL separators double as the
+// C-string terminators each element needs.  Counting the elements here spares
+// the YAFL side an O(n) list length.  Returns the task of the first job;
+// spawn/exec failure resolves it to a negative errno (→ IOError), while a
+// non-zero child exit is a *success* carried in the result.
 EXPORT object_t* process_run(object_t* self, str_t packed) {
     (void)self;
 
-    int32_t len = str_length(packed);
-    spawn_aux_t* sx = (spawn_aux_t*)calloc(1, sizeof(spawn_aux_t));
-    sx->packed = (char*)malloc((size_t)len + 1);
-    str_copy_bytes(packed, (uint8_t*)sx->packed);
-    sx->packed[len] = 0;
+    int32_t length = str_length(packed);
+    int32_t argument_count = _count_arguments(packed);
+    size_t  table_size = ((size_t)argument_count + 1) * sizeof(char*);
+    spawn_t* spawn = (spawn_t*)array_create((vtable_t*)&SPAWN_VTABLE,
+                                            (int32_t)(table_size + (size_t)length + 1), false);
+    // array_create zeroes the header (every field but `arguments`); these
+    // are the fields whose start is not zero. The Strings are inline values,
+    // so the stores need no barrier.
+    spawn->output         = str_from_bytes(NULL, 0);
+    spawn->error_output   = str_from_bytes(NULL, 0);
+    spawn->argument_count = argument_count;
+    spawn->output_pipe    = -1;
+    spawn->error_pipe     = -1;
 
-    int32_t argc = 1;
-    for (int32_t i = 0; i < len; i++) if (sx->packed[i] == 0) argc++;
-    sx->argc = argc;
-    sx->argv = (char**)calloc((size_t)argc + 1, sizeof(char*));
+    char** argv  = (char**)spawn->arguments;
+    char*  bytes = spawn->arguments + table_size;
+    str_copy_bytes(packed, (uint8_t*)bytes);
+    bytes[length] = 0;
 
     // Split on NUL: argv[0] is the program, each following element starts one
-    // byte after the next separator.  Stop once we have argc entries.
-    int32_t idx = 0;
-    sx->argv[idx++] = sx->packed;
-    for (int32_t i = 0; i < len && idx < argc; i++) {
-        if (sx->packed[i] == 0) sx->argv[idx++] = &sx->packed[i + 1];
+    // byte after the next separator.  Stop once we have argument_count entries.
+    int32_t index = 0;
+    argv[index++] = bytes;
+    for (int32_t position = 0; position < length && index < argument_count; position++) {
+        if (bytes[position] == 0) argv[index++] = &bytes[position + 1];
     }
-    sx->argv[argc] = NULL;
+    argv[argument_count] = NULL;
 
     io_job_t* job = _io_job_alloc(IO_OP_SPAWN, NULL, _spawn_finish);
-    job->spawn = sx;
+    GC_STORE_MUTABLE_IN(job, job->spawn, 1, spawn);
+    GC_STORE_MUTABLE_IN(spawn, spawn->origin, 1, job);
     _io_enqueue(job);
     return _io_as_task(job);
 }

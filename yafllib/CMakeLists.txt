@@ -30,34 +30,52 @@ set(SRC_FILES
     mmap.c
 )
 
+# The diagnostics — the profiler, the heap profiler and the heap hunt — take
+# their memory from libc's allocator, which the rest of the runtime does not
+# call directly (#231). OFF builds the runtime for a target without a libc heap (an
+# embedded system): they become stubs (see YAFL_DIAGNOSTICS in yafl.h).
+option(YAFL_DIAGNOSTICS "Build the profiler, heap profiler and heap hunt (they use libc's allocator)" ON)
+# Every target that compiles the runtime's sources gets it, tests included.
+set(YAFL_DIAGNOSTICS_DEFINITION YAFL_DIAGNOSTICS=$<BOOL:${YAFL_DIAGNOSTICS}>)
+
 # Static library only — programs link the runtime statically, so there is no
 # shared libyafl.so. The shipped runtime is held to a clean -Wall -Wextra -Werror
 # bar under strict ISO C. main.c and the C test harnesses are held to the SAME
 # bar: leaving them ungated let warnings accumulate silently, and each one that
 # did turned out to mark a real defect (a discarded assertion, a main that never
 # published argv, a `^` mis-parsed inside a `|`).
-add_library(yafl_static STATIC ${SRC_FILES})
+#
+# add_yafl_runtime: the runtime archive as it ships, with `diagnostics` as
+# YAFL_DIAGNOSTICS. One definition, so the archive test_no_libc_allocator
+# checks is built exactly like the shipped one.
+function(add_yafl_runtime name diagnostics)
+    add_library(${name} STATIC ${SRC_FILES})
+    target_link_libraries(${name} PRIVATE m)
+    target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(${name} PRIVATE YAFL_DIAGNOSTICS=${diagnostics})
+    # The shipped runtime is optimised (-O3) so every program that links it is fast
+    # and small, regardless of build type.
+    target_compile_options(${name} PRIVATE -O3)
+    # Optimised, so NDEBUG too: no asserts ship. A Debug configuration keeps them.
+    target_compile_definitions(${name} PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
+    # Per-function/data sections so a program linking the archive can drop the
+    # runtime functions it never reaches (clang -Wl,--gc-sections at link time).
+    target_compile_options(${name} PRIVATE -ffunction-sections -fdata-sections)
+    # Position-independent code: gcc on Ubuntu and Debian builds PIE executables
+    # by default, and a non-PIC archive fails to link into one (R_X86_64_32
+    # relocations "can not be used when making a PIE object"). The archive ships
+    # inside system.yl, so it has to link everywhere the installer goes.
+    target_compile_options(${name} PRIVATE -fPIC)
+endfunction()
+
+add_yafl_runtime(yafl_static $<BOOL:${YAFL_DIAGNOSTICS}>)
 set_target_properties(yafl_static PROPERTIES OUTPUT_NAME yafl)
-target_link_libraries(yafl_static PRIVATE m)
-target_compile_options(yafl_static PRIVATE -Wall -Wextra -Werror)
-# The shipped runtime is optimised (-O3) so every program that links it is fast
-# and small, regardless of build type.
-target_compile_options(yafl_static PRIVATE -O3)
-# Optimised, so NDEBUG too: no asserts ship. A Debug configuration keeps them.
-target_compile_definitions(yafl_static PRIVATE $<$<NOT:$<CONFIG:Debug>>:NDEBUG>)
-# Per-function/data sections so a program linking the archive can drop the
-# runtime functions it never reaches (clang -Wl,--gc-sections at link time).
-target_compile_options(yafl_static PRIVATE -ffunction-sections -fdata-sections)
-# Position-independent code: gcc on Ubuntu and Debian builds PIE executables
-# by default, and a non-PIC archive fails to link into one (R_X86_64_32
-# relocations "can not be used when making a PIE object"). The archive ships
-# inside system.yl, so it has to link everywhere the installer goes.
-target_compile_options(yafl_static PRIVATE -fPIC)
 
 # Create executable with main.c
 add_executable(yafl_exec main.c ${SRC_FILES})
 target_link_libraries(yafl_exec PRIVATE m)
 target_compile_options(yafl_exec PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(yafl_exec PRIVATE ${YAFL_DIAGNOSTICS_DEFINITION})
 
 # The runtime is NOT installed to the C standard locations (lib/, include/).
 # It ships only inside the System library at ${prefix}/lib/yafl/system.yl, which the
@@ -98,6 +116,7 @@ function(add_yafl_test name)
     target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(${name} PRIVATE m)
     target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
+    target_compile_definitions(${name} PRIVATE ${YAFL_DIAGNOSTICS_DEFINITION})
     add_test(NAME ${name} COMMAND ${name})
     # Run every C test with heap poisoning on: reclaimed objects are wiped with
     # 0x42 and the scanner aborts on any live->reclaimed edge, so a GC
@@ -105,6 +124,15 @@ function(add_yafl_test name)
     # reading stale memory. Production default is off (YAFL_GC_POISON unset).
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1")
 endfunction()
+
+# test_no_libc_allocator: the runtime as an embedded build has it — without
+# diagnostics — calls none of libc's allocator (#231). nm lists each object's
+# undefined symbols; any allocator entry point among them fails the test.
+# ctest never builds, so the archive is part of the default build.
+add_yafl_runtime(yafl_no_diagnostics 0)
+add_test(NAME test_no_libc_allocator
+         COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:yafl_no_diagnostics>
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/no_libc_allocator.cmake)
 
 add_yafl_test(test_integer)
 add_yafl_test(test_str)

@@ -6,7 +6,6 @@
 #include "prof.h"
 #include "heapprof.h"
 #include "tempdir.h"
-#include <malloc.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <string.h>
@@ -4113,10 +4112,9 @@ EXPORT object_t* sys_argc(object_t* self) {
 // to YAFL.
 EXPORT str_t sys_getenv(object_t* self, str_t name) {
     (void)self;
-    char buf[256], *heap;
-    const char* v = getenv(str_cstr(name, buf, (int32_t)sizeof buf, &heap));
-    free(heap);
-    return v == NULL || *v == 0 ? str_word(NULL) : str_from_cstr(v);
+    char buffer[256];
+    const char* value = getenv(str_cstr(name, buffer, (int32_t)sizeof buffer));
+    return value == NULL || *value == 0 ? str_word(NULL) : str_from_cstr(value);
 }
 
 // System::abort: the program has found itself in a state it cannot continue
@@ -4125,9 +4123,9 @@ EXPORT str_t sys_getenv(object_t* self, str_t name) {
 // promises is never produced.
 EXPORT object_t* sys_abort(object_t* self, str_t message) {
     (void)self;
-    char buf[1024], *heap;
+    char buffer[1024];
     fflush(stdout);   // what the program had already said comes first
-    fprintf(stderr, "%s\n", str_cstr(message, buf, (int32_t)sizeof buf, &heap));
+    fprintf(stderr, "%s\n", str_cstr(message, buffer, (int32_t)sizeof buffer));
     fflush(stderr);
     // _exit skips atexit, so the process temp folder is removed here.
     yafl_tempdir_cleanup();

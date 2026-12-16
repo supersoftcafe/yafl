@@ -37,6 +37,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#if YAFL_DIAGNOSTICS
+
 // Older glibc spells the sigevent thread-id member through an internal union;
 // the POSIX-ish name appeared later. Map it if this libc predates the alias.
 #ifndef sigev_notify_thread_id
@@ -689,3 +691,21 @@ HIDDEN void yafl_prof_dump(void) {
                         "caller — edge table full\n",
                 (unsigned long long)edges_degraded);
 }
+
+
+#else   // YAFL_DIAGNOSTICS: built without diagnostics (see yafl.h)
+
+bool yafl_prof_enabled = false;
+thread_local yafl_prof_tl_t yafl_prof_tl;   // never registered: enter/leave return at once
+
+EXPORT void yafl_prof_init(const yafl_prof_fn_t* functions, uint32_t function_count) {
+    (void)functions; (void)function_count;
+    fprintf(stderr, "[yafl] profiler: this runtime was built without diagnostics; "
+                    "no profile is written\n");
+}
+EXPORT void yafl_prof_edge(uint32_t callee, uint32_t caller) { (void)callee; (void)caller; }
+HIDDEN void yafl_prof_thread_init(void) { }
+HIDDEN void yafl_prof_runtime_push(uint32_t reserved_id) { (void)reserved_id; }
+HIDDEN void yafl_prof_runtime_pop(void) { }
+
+#endif  // YAFL_DIAGNOSTICS

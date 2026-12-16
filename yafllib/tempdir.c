@@ -4,6 +4,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -11,6 +12,9 @@
 
 static pthread_once_t _tempdir_once = PTHREAD_ONCE_INIT;
 static char*          _tempdir_path;      // NULL until created, or on failure
+// The path's storage: static, as it lives as long as the process and the
+// runtime calls none of libc's allocator directly (#231).
+static char           _tempdir_storage[PATH_MAX];
 static pid_t          _tempdir_owner;     // the pid that created it
 static pthread_mutex_t _tempdir_cleanup_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -28,19 +32,16 @@ static const char* _base_dir(void) {
 
 static void _tempdir_create(void) {
     const char* base = _base_dir();
-    size_t blen = strlen(base);
-    while (blen > 1 && base[blen - 1] == '/') blen--;   // "/tmp/" -> "/tmp"
+    size_t base_length = strlen(base);
+    while (base_length > 1 && base[base_length - 1] == '/') base_length--;   // "/tmp/" -> "/tmp"
 
     // "<base>/yafl-<pid>-XXXXXX": the pid makes a stray folder traceable to
     // its process; mkdtemp's suffix makes it unique even across pid reuse.
-    size_t size = blen + 64;
-    char* path = malloc(size);
-    if (path == NULL) return;
-    snprintf(path, size, "%.*s/yafl-%ld-XXXXXX", (int)blen, base, (long)getpid());
-    if (mkdtemp(path) == NULL) {   // creates with mode 0700
-        free(path);
-        return;
-    }
+    char* path = _tempdir_storage;
+    int written = snprintf(path, sizeof _tempdir_storage, "%.*s/yafl-%ld-XXXXXX",
+                           (int)base_length, base, (long)getpid());
+    if (written < 0 || (size_t)written >= sizeof _tempdir_storage) return;   // too long: no folder
+    if (mkdtemp(path) == NULL) return;   // creates with mode 0700
     _tempdir_owner = getpid();
     _tempdir_path  = path;
     atexit(yafl_tempdir_cleanup);
@@ -82,8 +83,8 @@ HIDDEN void yafl_tempdir_cleanup(void) {
         int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
         if (dfd >= 0) _remove_contents(dfd);
         rmdir(path);
-        // The string stays allocated: a thread still running during exit may
-        // have just been handed it by yafl_tempdir.
+        // The path stays set: a thread still running during exit may have
+        // just been handed it by yafl_tempdir.
     }
     pthread_mutex_unlock(&_tempdir_cleanup_lock);
 }

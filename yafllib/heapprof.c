@@ -23,6 +23,8 @@
 #include "yafl.h"
 #include "prof.h"
 
+#if YAFL_DIAGNOSTICS
+
 bool yafl_heapprof_enabled = false;
 bool yafl_heapprof_sample_enabled = false;
 
@@ -816,3 +818,27 @@ void yafl_heapprof_dump(void) {
     }
     yafl_heapprof_enabled = false;
 }
+
+
+#else   // YAFL_DIAGNOSTICS: built without diagnostics (see yafl.h)
+
+bool yafl_heapprof_enabled = false;
+bool yafl_heapprof_sample_enabled = false;
+
+void yafl_heapprof_init(void) {
+    if (getenv("YAFL_HEAPPROF") != NULL)
+        fprintf(stderr, "[HEAPPROF] this runtime was built without diagnostics; "
+                        "no heap profile is written\n");
+}
+void yafl_heapprof_thread_init(void) { }
+void yafl_heapprof_census(const struct vtable *vtable, size_t bytes) { (void)vtable; (void)bytes; }
+void yafl_heapprof_cycle_end(size_t in_use_bytes, size_t reserved_bytes) {
+    (void)in_use_bytes; (void)reserved_bytes;
+}
+void yafl_heapprof_sample_alloc(void *address, size_t object_bytes, size_t acquired_bytes) {
+    (void)address; (void)object_bytes; (void)acquired_bytes;
+}
+void yafl_heapprof_sample_forwarded(void *old_address, void *new_address) { (void)old_address; (void)new_address; }
+void yafl_heapprof_sample_sweep(void) { }
+
+#endif  // YAFL_DIAGNOSTICS

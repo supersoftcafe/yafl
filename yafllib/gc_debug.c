@@ -7,6 +7,8 @@
 #include <sys/mman.h>
 #include <pthread.h>
 
+#if YAFL_DIAGNOSTICS
+
 // --- Heap hunt (YAFL_GC_HUNT, diagnostics only) ------------------------------
 //
 // Post-mortem retention analysis, printed at exit alongside the stats when
@@ -224,6 +226,15 @@ void gc_hunt_run(void) {
     free(_hunt_members);
     free(_hunt_pointed);
 }
+
+#else   // YAFL_DIAGNOSTICS: built without diagnostics (see yafl.h)
+
+void gc_hunt_run(void) {
+    if (getenv("YAFL_GC_HUNT"))
+        fprintf(stderr, "[HUNT] this runtime was built without diagnostics\n");
+}
+
+#endif  // YAFL_DIAGNOSTICS
 
 
 // Debug (YAFL_GC_POISON): catch a use-after-free cleanly — a live object being
