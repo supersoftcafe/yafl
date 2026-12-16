@@ -224,10 +224,12 @@ More options:
   if the harness has none yet. Without the option it names the harnesses it
   finds, so you can run the script again with it.
 * `--with-vscode` installs the YAFL VS Code extension — a language client for
-  `yaflc --lsp` with a syntax grammar — when VS Code is present (`~/.vscode`),
-  into `~/.vscode/extensions`; reload the window in VS Code afterwards. The
-  extension's dependencies travel in the script, so the target machine needs no
-  Node.js. Without the option it names VS Code when it finds it.
+  `yaflc --lsp` with a syntax grammar — with VS Code's own
+  `code --install-extension`, when `code` is on `PATH`; reload the window in VS
+  Code afterwards. The extension carries YAFL's version, and its dependencies
+  travel in the script, so the target machine needs no Node.js. The package
+  stays under the prefix (`share/yafl/yafl-<version>.vsix`) to install later.
+  Without the option it names VS Code when it finds it.
 
 `yaflc` finds the System library under its own install prefix. Compiling needs
 clang or gcc on `PATH`, which the script warns about if neither is there. The
@@ -367,7 +369,7 @@ cmake -S vscode-yafl -B vscode-yafl/build
 cmake --build vscode-yafl/build --target install-extension
 ```
 `install-extension` installs the client's npm dependencies (needs Node.js), then
-symlinks `vscode-yafl/` into `~/.vscode/extensions/yafl-0.2.0` (override the
+symlinks `vscode-yafl/` into `~/.vscode/extensions/yafl-0.0.0` (override the
 parent directory with `-DYAFL_VSCODE_EXTENSIONS_DIR=...`); run
 **Developer: Reload Window** in VS Code afterwards. Because it is a symlink,
 later edits take effect on the next reload with no rebuild. Other targets:

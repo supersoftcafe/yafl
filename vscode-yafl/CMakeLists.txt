@@ -12,7 +12,11 @@ project(vscode-yafl NONE)
 # extensions directory, so edits are live after "Developer: Reload Window" with
 # no rebuild.
 
-# The version is package.json's, the one place it is written.
+# The source's package.json holds 0.0.0: a development copy. The extension
+# carries YAFL's version (#228) only when it is packaged (package-vsix below,
+# and the installer), which writes the version into a staged copy. The
+# symlink install-extension makes is to the source itself, so it is
+# yafl-0.0.0.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/package.json" _package)
 string(JSON EXT_VERSION GET "${_package}" version)
 set(EXT_ID "yafl-${EXT_VERSION}")
@@ -51,17 +55,15 @@ add_custom_target(uninstall-extension
     COMMAND "${CMAKE_COMMAND}" -E echo "Removed ${_link}"
     VERBATIM)
 
-find_program(NPX_EXECUTABLE npx)
-if(NPX_EXECUTABLE AND NPM_EXECUTABLE)
-    add_custom_target(package-vsix
-        COMMAND "${NPM_EXECUTABLE}" ci --no-fund --no-audit
-        COMMAND "${NPX_EXECUTABLE}" --yes @vscode/vsce package
-                -o "${CMAKE_CURRENT_BINARY_DIR}/vscode-yafl-${EXT_VERSION}.vsix"
-        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-        VERBATIM)
-else()
-    add_custom_target(package-vsix
-        COMMAND "${CMAKE_COMMAND}" -E echo
-                "npm and npx not found: install Node.js to build a .vsix"
-        VERBATIM)
-endif()
+# package-vsix: build/yafl-<version>.vsix, the extension as the installer ships
+# it, with YAFL's version written in and its dependencies included. The
+# version is read from git by the runtime's version.cmake; stage_vscode.sh
+# does the rest.
+set(_repository "${CMAKE_CURRENT_SOURCE_DIR}/..")
+add_custom_target(package-vsix
+    COMMAND "${CMAKE_COMMAND}" -DSOURCE_DIR=${_repository}/yafllib
+            -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/version
+            -P ${_repository}/yafllib/version.cmake
+    COMMAND sh ${_repository}/packaging/stage_vscode.sh "${CMAKE_CURRENT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_BINARY_DIR}/version/yafl_version.txt" "${CMAKE_CURRENT_BINARY_DIR}"
+    VERBATIM)

@@ -1,19 +1,48 @@
 #!/bin/sh
-# stage_vscode.sh — stage the VS Code extension for the installer.
+# stage_vscode.sh — package the VS Code extension, with YAFL's version, as a
+# .vsix for the installer and for `cmake --build vscode-yafl/build --target
+# package-vsix`.
 #
-#   stage_vscode.sh VSCODE_SRC STAGE_DIR
+#   stage_vscode.sh VSCODE_SRC VERSION_FILE OUTPUT_DIR   ->  OUTPUT_DIR/yafl-<version>.vsix
 #
-# The extension's language client needs its npm dependencies at run time, so
-# they are installed here, at package time, and travel inside the archive: the
-# machine the installer runs on needs no Node.js. The extension's build/ (a
-# developer CMake tree) is left out; everything else goes as it stands.
+# The extension carries YAFL's version (#228), read from VERSION_FILE
+# (yafllib/version.cmake writes it): the source's package.json holds 0.0.0, a
+# development copy, and the version is written into a staged copy before it is
+# packaged. A .vsix is what VS Code installs itself (`code --install-extension`),
+# so it names the extension's folder, records the install and replaces an older
+# version. The language client's npm dependencies are installed here and travel
+# inside the .vsix, so the machine it is installed on needs no Node.js. The
+# extension's build/ (a developer CMake tree) is left out.
 set -e
 src="$1"
-dst="$2"
-if [ ! -d "$src/node_modules" ]; then
-    (cd "$src" && npm ci)
+version=$(cat "$2")
+out="$3"
+if [ -z "$version" ]; then
+    echo "stage_vscode.sh: $2 holds no version" >&2
+    exit 1
 fi
-rm -rf "$dst"
-mkdir -p "$dst"
-cp -R "$src/." "$dst/"
-rm -rf "$dst/build"
+for tool in node npm npx; do
+    if ! command -v "$tool" >/dev/null 2>&1; then
+        echo "stage_vscode.sh: $tool not found: Node.js is needed to package the extension" >&2
+        exit 1
+    fi
+done
+mkdir -p "$out"
+out=$(cd "$out" && pwd)   # absolute: the packaging below runs in the staged copy
+staged="$out/vscode-staged"
+rm -rf "$staged"
+mkdir -p "$staged"
+cp -R "$src/." "$staged/"
+rm -rf "$staged/build"
+cd "$staged"
+npm ci --no-fund --no-audit >/dev/null
+YAFL_VERSION="$version" node -e '
+    const fs = require("fs");
+    const manifest = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    manifest.version = process.env.YAFL_VERSION;
+    fs.writeFileSync("package.json", JSON.stringify(manifest, null, 4) + "\n");
+'
+npx --yes @vscode/vsce package -o "$out/yafl-$version.vsix" >/dev/null
+cd - >/dev/null
+rm -rf "$staged"
+echo "$out/yafl-$version.vsix"

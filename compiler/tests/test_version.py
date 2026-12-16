@@ -4,7 +4,8 @@ yafllib/version.cmake turns `git describe` into <major>.<minor>.<count>+<commit>
 — the newest v<major>.<minor> tag, the commits since it, the commit — and
 writes it as a C header for the runtime and as text for the installer's name.
 packaging/make_installer.sh names the self-installing script with it and fills
-in its --version. `yaflc --version` itself is tested with the rest of the
+in its --version, and the script hands the extension, packaged with the same
+version, to VS Code's own installer. `yaflc --version` itself is tested with the rest of the
 port's command line (test_bootstrap_cli.py).
 
 Each case builds a small git repository of its own, so the version is known
@@ -24,6 +25,10 @@ _ROOT = Path(__file__).resolve().parents[2]
 _VERSION_SCRIPT = _ROOT / "yafllib" / "version.cmake"
 _MAKE_INSTALLER = _ROOT / "packaging" / "make_installer.sh"
 _INSTALLER_HEADER = _ROOT / "packaging" / "installer-header.sh"
+
+# What the self-installing script runs, for a PATH that holds nothing else.
+_INSTALLER_TOOLS = ("sh", "grep", "cut", "tail", "tar", "gzip", "mktemp", "cp", "mkdir", "rm",
+                    "basename", "dirname", "cat", "chmod", "sed", "ls", "printf")
 
 # A fixed identity and clock for the commits the tests make, so nothing is
 # read from the user's git configuration.
@@ -157,6 +162,82 @@ class InstallerNameTest(unittest.TestCase):
             self.assertNotEqual(0, result.returncode)
             self.assertIn("no version", result.stderr)
 
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("tar"), "needs sh and tar")
+class InstallerVsCodeTest(unittest.TestCase):
+    """--with-vscode hands the versioned .vsix to VS Code's own installer,
+    `code --install-extension`, which names the extension's folder, records
+    the install and replaces an older version. A stand-in `code` on PATH
+    records what it was asked to do."""
+
+    _VERSION = "1.2.3+abcdef12"
+
+    def setUp(self):
+        self._directory = tempfile.TemporaryDirectory()
+        self.root = Path(self._directory.name)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.prefix = self.root / "prefix"
+        # PATH holds only the tools the script needs, linked here, so the
+        # machine's own `code` is never found: it must not be run.
+        self.tools = self.root / "tools"
+        self.tools.mkdir()
+        for tool in _INSTALLER_TOOLS:
+            found = shutil.which(tool)
+            if found:
+                (self.tools / tool).symlink_to(found)
+        self.script = self._installer()
+
+    def tearDown(self):
+        self._directory.cleanup()
+
+    def _installer(self) -> Path:
+        content = self.root / "content"
+        (content / "bin").mkdir(parents=True)
+        (content / "bin" / "yaflc").write_text("")
+        (content / "lib" / "yafl").mkdir(parents=True)
+        (content / "share" / "yafl").mkdir(parents=True)
+        (content / "share" / "yafl" / f"yafl-{self._VERSION}.vsix").write_text("a vsix")
+        payload = self.root / "payload.tar.gz"
+        with tarfile.open(payload, "w:gz") as archive:
+            for folder in ("bin", "lib", "share"):
+                archive.add(content / folder, arcname=folder)
+        version_file = self.root / "yafl_version.txt"
+        version_file.write_text(self._VERSION + "\n")
+        made = subprocess.run(["sh", str(_MAKE_INSTALLER), str(_INSTALLER_HEADER), str(payload),
+                               str(version_file), str(self.root), "x86_64"],
+                              capture_output=True, text=True, timeout=60, check=True)
+        return Path(made.stdout.strip())
+
+    def _install(self, *options: str, with_code: bool) -> subprocess.CompletedProcess:
+        if with_code:
+            code = self.tools / "code"
+            code.write_text(f'#!/bin/sh\necho "$@" >> "{self.root}/code-calls"\n')
+            code.chmod(0o755)
+        return subprocess.run(["sh", str(self.script), "--install", "--prefix", str(self.prefix), *options],
+                              capture_output=True, text=True, timeout=60,
+                              env={"HOME": str(self.home), "PATH": str(self.tools), "SHELL": "/bin/sh"})
+
+    def test_code_installs_the_versioned_package(self):
+        ran = self._install("--with-vscode", with_code=True)
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        kept = self.prefix / "share" / "yafl" / f"yafl-{self._VERSION}.vsix"
+        self.assertTrue(kept.is_file(), "the package is kept under the prefix")
+        calls = (self.root / "code-calls").read_text()
+        self.assertEqual(f"--install-extension {kept} --force\n", calls)
+        self.assertIn(f"installed the YAFL VS Code extension {self._VERSION}", ran.stdout)
+
+    def test_without_code_the_command_is_named(self):
+        ran = self._install("--with-vscode", with_code=False)
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        kept = self.prefix / "share" / "yafl" / f"yafl-{self._VERSION}.vsix"
+        self.assertIn(f"code --install-extension {kept}", ran.stdout)
+
+    def test_without_the_option_code_is_not_run(self):
+        ran = self._install(with_code=True)
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        self.assertFalse((self.root / "code-calls").exists())
+        self.assertIn("--with-vscode", ran.stdout)
 
 if __name__ == "__main__":
     unittest.main()

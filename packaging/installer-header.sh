@@ -16,8 +16,8 @@
 #                  (Claude Code: ~/.claude, OpenCode: ~/.config/opencode,
 #                  the shared ~/.agents directory)
 # --with-vscode    install the YAFL VS Code extension — a language client
-#                  for yaflc --lsp with a syntax grammar — when VS Code
-#                  is present (~/.vscode)
+#                  for yaflc --lsp with a syntax grammar — with VS Code's
+#                  `code` command, when it is on PATH
 # --version        print the YAFL version this script installs
 # -h, -?, --help   print this help
 #
@@ -61,8 +61,8 @@ usage: $0 --install [options]
                    (Claude Code: ~/.claude, OpenCode: ~/.config/opencode,
                    the shared ~/.agents directory)
   --with-vscode    install the YAFL VS Code extension — a language client
-                   for yaflc --lsp with a syntax grammar — when VS Code
-                   is present (~/.vscode)
+                   for yaflc --lsp with a syntax grammar — with VS Code's
+                   \`code\` command, when it is on PATH
   --version        print the YAFL version this script installs
   -h, -?, --help   print this help
 
@@ -253,31 +253,35 @@ fi
 
 # ── --with-vscode: the YAFL extension for VS Code ─────────────────────────────
 # The extension is a language client for `yaflc --lsp` with a syntax grammar,
-# shipped in the archive under share/ with its npm dependencies, so the target
-# machine needs no Node.js. VS Code is found by its ~/.vscode directory; with
-# the option the extension is copied into ~/.vscode/extensions, the folder
-# VS Code loads extensions from, under the name yafl-<version>. Without the
-# option, its presence is noted with the offer to run the script again.
-vscode_src="$WORK/share/yafl/vscode"
+# shipped as a .vsix with its npm dependencies inside, so the target machine
+# needs no Node.js. It carries YAFL's version (#228), and is always kept under
+# the prefix, share/yafl/yafl-<version>.vsix, so it can be installed later.
+# With the option, VS Code installs it itself (`code --install-extension`),
+# which names its folder, records the install and replaces an older version.
+# Without the option, VS Code's presence is noted with the offer to run the
+# script again.
+vsix_name="yafl-$YAFL_VERSION.vsix"
+if [ -f "$WORK/share/yafl/$vsix_name" ]; then
+    mkdir -p "$PREFIX/share/yafl"
+    rm -f "$PREFIX"/share/yafl/yafl-*.vsix
+    cp "$WORK/share/yafl/$vsix_name" "$PREFIX/share/yafl/$vsix_name"
+fi
+vsix="$PREFIX/share/yafl/$vsix_name"
 if [ "$WITH_VSCODE" = yes ]; then
-    if [ -d "$HOME/.vscode" ] && [ -d "$vscode_src" ]; then
-        ext_version=$(grep -m1 '"version"' "$vscode_src/package.json" |
-            sed 's/.*: *"\([^"]*\)".*/\1/')
-        mkdir -p "$HOME/.vscode/extensions"
-        rm -rf "$HOME/.vscode/extensions/yafl-$ext_version"
-        cp -R "$vscode_src" "$HOME/.vscode/extensions/yafl-$ext_version"
-        echo "installed the YAFL VS Code extension at"
-        echo "      $HOME/.vscode/extensions/yafl-$ext_version"
+    if ! command -v code >/dev/null 2>&1; then
+        echo "note: VS Code's \`code\` command is not on PATH; the extension was not"
+        echo "      installed. Install it later with:"
+        echo "      code --install-extension $vsix"
+    elif code --install-extension "$vsix" --force >/dev/null 2>&1; then
+        echo "installed the YAFL VS Code extension $YAFL_VERSION"
         echo "note: run 'Developer: Reload Window' in VS Code to load it."
     else
-        echo "note: VS Code not found (~/.vscode); the extension was not installed."
+        echo "warning: VS Code could not install the extension; try:" >&2
+        echo "         code --install-extension $vsix" >&2
     fi
-else
-    if [ -d "$HOME/.vscode" ] &&
-       ! ls -d "$HOME/.vscode"/extensions/yafl-* >/dev/null 2>&1; then
-        echo "note: VS Code found (~/.vscode) — run this script again with"
-        echo "      --with-vscode to install the YAFL language extension."
-    fi
+elif command -v code >/dev/null 2>&1; then
+    echo "note: VS Code found — run this script again with --with-vscode to"
+    echo "      install the YAFL language extension."
 fi
 
 # ── what the user should do next ──────────────────────────────────────────────

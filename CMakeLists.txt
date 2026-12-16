@@ -94,14 +94,16 @@ add_custom_target(installer
     # The YAFL skill travels in the archive for --with-skills; it is not part
     # of the from-source install, so it is staged here rather than by an
     # install() rule. The VS Code extension travels likewise for
-    # --with-vscode; stage_vscode.sh installs its npm dependencies at package
-    # time, so the target machine needs no Node.js.
+    # --with-vscode, as a .vsix with YAFL's version (#228); stage_vscode.sh
+    # packages it with its npm dependencies, so the target machine needs no
+    # Node.js.
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/packaging/skills
             ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/share/yafl/skills
     COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/stage_vscode.sh
             ${CMAKE_SOURCE_DIR}/vscode-yafl
-            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/share/yafl/vscode
+            ${CMAKE_BINARY_DIR}/yafllib/version/yafl_version.txt
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/share/yafl
     # The archive ships the STRIPPED yaflc (#229): the port is linked with -g
     # so the copy in the build tree stays debuggable — CI reads core dumps
     # against it — but the debug info describes the port's own generated C, and
