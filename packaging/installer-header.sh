@@ -258,14 +258,8 @@ fi
 # the prefix, share/yafl/yafl-<version>.vsix, so it can be installed later.
 # With the option, VS Code installs it itself (`code --install-extension`),
 # which names its folder, records the install and replaces an older version.
-# Installers before #228 copied the extension to a folder of their own,
-# ~/.vscode/extensions/yafl-<version>, and the development link
-# (vscode-yafl's install-extension) has the same form: VS Code loads the
-# higher version of two copies, so such a folder could shadow the version
-# installed now, and it is removed. The folders VS Code makes are named
-# yafl.yafl-<version>, and are left to it. Without the option, VS Code's
-# presence is noted with the offer to run the script again, unless the
-# extension is installed already.
+# Without the option, VS Code's presence is noted with the offer to run the
+# script again, unless the extension is installed already.
 vsix_name="yafl-$YAFL_VERSION.vsix"
 if [ -f "$WORK/share/yafl/$vsix_name" ]; then
     mkdir -p "$PREFIX/share/yafl"
@@ -279,7 +273,6 @@ if [ "$WITH_VSCODE" = yes ]; then
         echo "      installed. Install it later with:"
         echo "      code --install-extension $vsix"
     elif vscode_output=$(code --install-extension "$vsix" --force 2>&1); then
-        rm -rf "$HOME"/.vscode/extensions/yafl-[0-9]*
         echo "installed the YAFL VS Code extension $YAFL_VERSION"
         echo "note: run 'Developer: Reload Window' in VS Code to load it."
     else

@@ -271,19 +271,6 @@ class InstallerVsCodeTest(unittest.TestCase):
         kept = self.prefix / "share" / "yafl" / f"yafl-{self._VERSION}.vsix"
         self.assertIn(f"code --install-extension {kept}", ran.stdout)
 
-    def test_an_older_copy_is_removed(self):
-        # Installers before #228 copied the extension to yafl-<version>, a
-        # folder VS Code has no record of, and the development link has the
-        # same form. VS Code loads the higher version of two copies, so an
-        # old yafl-0.2.0 would shadow the 0.1.N installed now. Folders VS
-        # Code made itself (yafl.yafl-<version>) are its own to manage.
-        extensions = self.home / ".vscode" / "extensions"
-        (extensions / "yafl-0.2.0").mkdir(parents=True)
-        (extensions / "yafl.yafl-0.1.0").mkdir()
-        ran = self._install("--with-vscode", with_code=True)
-        self.assertEqual(0, ran.returncode, ran.stderr)
-        self.assertEqual(["yafl.yafl-0.1.0"], sorted(entry.name for entry in extensions.iterdir()))
-
     def test_a_failed_install_gives_vs_codes_reason(self):
         ran = self._install("--with-vscode", with_code=True, failing=True)
         self.assertEqual(0, ran.returncode, ran.stderr)

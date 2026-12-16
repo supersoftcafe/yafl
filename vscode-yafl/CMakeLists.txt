@@ -19,13 +19,11 @@ project(vscode-yafl NONE)
 # yafl-0.0.0.
 #
 # VS Code loads the higher version of two copies of an extension, so the link
-# would lose to a packaged extension installed by VS Code (yafl.yafl-0.1.N),
-# and an older copy of either kind would shadow it. install-extension removes
-# them first: the packaged one with `code --uninstall-extension`, and any
-# yafl-<version> folder or link (the older installers' copies and earlier
-# links). Whichever was set up most recently, the link or the installer's
-# extension, is the one VS Code loads. Removing the link before VS Code's
-# uninstall means VS Code is never asked to remove a folder that is this
+# would lose to a packaged extension installed by VS Code (yafl.yafl-0.1.N).
+# install-extension uninstalls that one first (`code --uninstall-extension`),
+# so whichever was set up most recently, the link or the installer's
+# extension, is the one VS Code loads. The link is removed before VS Code's
+# uninstall, so VS Code is never asked to remove a folder that is this
 # source.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/package.json" _package)
 string(JSON EXT_VERSION GET "${_package}" version)
@@ -49,9 +47,6 @@ else()
                 "npm not found: installing without the language client's dependencies")
 endif()
 
-# Every yafl-<version> folder or link: older copies, and the link itself.
-set(_remove_copies COMMAND sh -c "rm -rf \"$1\"/yafl-[0-9]*" sh "${YAFL_VSCODE_EXTENSIONS_DIR}")
-
 # The extension VS Code installed from a .vsix, if there is one.
 if(CODE_EXECUTABLE)
     set(_uninstall_packaged COMMAND sh -c "\"$1\" --uninstall-extension yafl.yafl >/dev/null 2>&1 || true"
@@ -63,7 +58,7 @@ endif()
 add_custom_target(install-extension
     ${_npm_ci}
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${YAFL_VSCODE_EXTENSIONS_DIR}"
-    ${_remove_copies}
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_link}"
     ${_uninstall_packaged}
     COMMAND "${CMAKE_COMMAND}" -E create_symlink
             "${CMAKE_CURRENT_SOURCE_DIR}" "${_link}"
@@ -74,8 +69,8 @@ add_custom_target(install-extension
     VERBATIM)
 
 add_custom_target(uninstall-extension
-    ${_remove_copies}
-    COMMAND "${CMAKE_COMMAND}" -E echo "Removed every yafl-<version> link or copy from ${YAFL_VSCODE_EXTENSIONS_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -rf "${_link}"
+    COMMAND "${CMAKE_COMMAND}" -E echo "Removed ${_link}"
     VERBATIM)
 
 # package-vsix: build/yafl-<version>.vsix, the extension as the installer ships

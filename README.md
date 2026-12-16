@@ -374,9 +374,9 @@ cmake --build vscode-yafl/build --target install-extension
 symlinks `vscode-yafl/` into `~/.vscode/extensions/yafl-0.0.0` (override the
 parent directory with `-DYAFL_VSCODE_EXTENSIONS_DIR=...`); run
 **Developer: Reload Window** in VS Code afterwards. Because it is a symlink,
-later edits take effect on the next reload with no rebuild. It first removes
-the extension the self-installing script installed, and any older copy, so the
-link is what VS Code loads; running the installer with `--with-vscode` again
+later edits take effect on the next reload with no rebuild. It first uninstalls
+the extension the self-installing script installed, so the link is what VS
+Code loads; running the installer with `--with-vscode` again
 puts the installed extension back. Other targets: `uninstall-extension`, and
 `package-vsix` to build a `.vsix` with `@vscode/vsce` (a development
 dependency, pinned by `package-lock.json`). See `vscode-yafl/README.md` for details.
