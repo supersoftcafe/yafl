@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <dirent.h>
 #include <limits.h>
+#include <sys/types.h>
 
 // Per-handle buffer size.  Sized so that one buffer comfortably holds an
 // open path (paths up to PATH_MAX are 4 KiB on Linux) and the bulk of
@@ -54,7 +55,7 @@ typedef enum {
     IO_OP_DIR_OPEN,     // opendir(dir->path_buf); writes dir->dirp
     IO_OP_DIR_NEXT,     // readdir(dir->dirp); writes dir->entry_buf or dir->entry_eof
     IO_OP_DIR_CLOSE,    // closedir(dir->dirp); clears dir->dirp
-    IO_OP_SPAWN,        // posix_spawnp(job->spawn->argv); captures out/err + exit
+    IO_OP_SPAWN,        // posix_spawnp(job->spawn) if not yet launched; one chunk of out/err; reap at EOF
 } io_op_t;
 
 // FileInfo struct exposed to YAFL via the [foreign,final] _FileInfo class
@@ -94,23 +95,44 @@ VTABLE_DECLARE_STRUCT(dir_vtable, 0);
 HIDDEN extern struct dir_vtable DIR_VTABLE;
 
 
-// Subprocess scratch.  All non-GC: the IO thread builds argv on the worker
-// before dispatch, then captures the child's stdout/stderr into growable
-// malloc buffers (malloc, not the GC allocator, is allowed on the IO thread).
-// The finisher copies the captured bytes into GC Strings and frees all of
-// this.  `packed` owns the argv backing store; the argv entries point into it.
-typedef struct spawn_aux {
-    char*   packed;     // malloc copy of the NUL-separated argv buffer
-    char**  argv;       // malloc, argc+1 entries (NULL-terminated), into `packed`
-    int32_t argc;
-    int32_t exit_code;  // child exit status, or -signal if signalled
-    char*   out;        // growable capture of stdout
-    int32_t out_len;
-    int32_t out_cap;
-    char*   err;        // growable capture of stderr
-    int32_t err_len;
-    int32_t err_cap;
-} spawn_aux_t;
+// A running subprocess: the state the IO thread and the workers share, from
+// launch to the result. A GC object on an is_mutable page, so it never moves:
+// the IO thread holds raw pointers into it (the argument table, the chunk
+// buffers) across syscalls, like io_t.buf. The IO thread allocates nothing
+// (IO threads must not touch the GC, and #231 took libc's allocator out of the
+// runtime), so the child's output is drained a chunk at a time: each
+// IO_OP_SPAWN job launches the child if it has not started, fills the two
+// chunks from one poll, and posts back; its finisher, on a worker, appends the
+// chunks to `output` and `error_output` and dispatches the next job, until
+// both pipes are closed and the child has been reaped.
+//
+// Variable length: `arguments` holds argument_count+1 pointers (the
+// NULL-terminated argv), then the NUL-separated program and arguments they
+// point into. GC pointer fields come first, within the 64 words the pointer
+// mask covers.
+enum { SPAWN_CHUNK = 4096 };   // bytes per stream per round trip
+typedef struct spawn {
+    object_t        parent;
+    struct io_job*  origin;           // GC: the first job, whose task the caller awaits
+    str_t           output;           // GC: stdout captured so far (workers only)
+    str_t           error_output;     // GC: stderr captured so far (workers only)
+    int32_t         length;           // bytes in `arguments` (array_len_offset)
+    int32_t         argument_count;   // program included
+    int32_t         exit_code;        // child exit status, or -signal if signalled
+    bool            launched;         // IO thread: the child has been spawned
+    bool            finished;         // IO thread: both pipes closed, child reaped
+    pid_t           process_id;
+    int             output_pipe;      // read end of the child's stdout, -1 once closed
+    int             error_pipe;       // read end of the child's stderr, -1 once closed
+    int32_t         output_chunk_length;   // bytes the IO thread put in output_chunk this round
+    int32_t         error_chunk_length;
+    char            output_chunk[SPAWN_CHUNK];
+    char            error_chunk[SPAWN_CHUNK];
+    _Alignas(char*) char arguments[];
+} spawn_t;
+
+VTABLE_DECLARE_STRUCT(spawn_vtable, 0);
+HIDDEN extern struct spawn_vtable SPAWN_VTABLE;
 
 
 // Result of a finished subprocess, exposed to YAFL via the [foreign,final]
@@ -145,7 +167,7 @@ typedef struct io_job {
 
     io_op_t                 op;
     void                    (*finisher)(struct io_job*);  // non-GC: runs on worker after IO
-    struct spawn_aux*       spawn;             // non-GC: SPAWN scratch, NULL otherwise
+    struct spawn*           spawn;             // GC: SPAWN state, NULL otherwise
     char                    open_mode[4];      // "r", "w", "a"
     int32_t                 caller_length;     // REFILL: caller's requested length
     int32_t                 raw_result;        // bytes moved, 0 for EOF, -errno on failure

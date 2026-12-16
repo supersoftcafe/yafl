@@ -33,7 +33,8 @@ HIDDEN struct io_job_vtable IO_JOB_VTABLE = {
                               | maskof(io_job_t, .io)
                               | maskof(io_job_t, .completion_task)
                               | maskof(io_job_t, .fs_aux)
-                              | maskof(io_job_t, .dir),
+                              | maskof(io_job_t, .dir)
+                              | maskof(io_job_t, .spawn),
     .array_el_pointer_locations = 0,
     .functions_mask           = 0,
     .array_len_offset         = 0,
@@ -83,24 +84,6 @@ static io_job_t* _io_dequeue(void) {
 }
 
 
-// Append `n` bytes to a growable malloc buffer, doubling capacity as needed.
-// Non-GC memory, so this is safe to call on the IO thread.
-static void _spawn_append(char** buf, int32_t* len, int32_t* cap,
-                          const char* data, int32_t n) {
-    if (*len + n > *cap) {
-        int32_t newcap = *cap ? *cap : 4096;
-        while (*len + n > newcap) newcap *= 2;
-        *buf = (char*)realloc(*buf, (size_t)newcap);
-        *cap = newcap;
-    }
-    memcpy(*buf + *len, data, (size_t)n);
-    *len += n;
-}
-
-
-// Run the child to completion, capturing stdout/stderr in full and the exit
-// status.  stdin is /dev/null.  poll() drains both pipes concurrently so a
-// child that fills one pipe while we are reading the other cannot deadlock.
 // Create a pipe whose ends are CLOSE-ON-EXEC.
 //
 // Without this, a child spawned CONCURRENTLY by another IO thread inherits this
@@ -134,83 +117,97 @@ static int _pipe_cloexec(int fds[2]) {
 
 // Held across pipe creation AND posix_spawn, so no child is ever created while
 // another thread's descriptors sit briefly un-flagged. It serialises the
-// LAUNCH only — microseconds — not the child's lifetime, which is what the
-// poll loop below waits out with the lock released.
+// LAUNCH only — microseconds — not the child's lifetime, which the drain
+// rounds below wait out with the lock released.
 static pthread_mutex_t _spawn_launch_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void _io_run_spawn(io_job_t* job) {
-    spawn_aux_t* sx = job->spawn;
-    int out_pipe[2] = { -1, -1 };
-    int err_pipe[2] = { -1, -1 };
+// Launch the child with its stdout and stderr on pipes, stdin /dev/null.
+// Returns 0, or a negative errno with nothing left open.
+static int32_t _spawn_launch(spawn_t* spawn) {
+    int output_pipe[2] = { -1, -1 };
+    int error_pipe[2]  = { -1, -1 };
     pthread_mutex_lock(&_spawn_launch_lock);
-    if (_pipe_cloexec(out_pipe) != 0 || _pipe_cloexec(err_pipe) != 0) {
-        job->raw_result = -errno;
-        if (out_pipe[0] >= 0) { close(out_pipe[0]); close(out_pipe[1]); }
-        if (err_pipe[0] >= 0) { close(err_pipe[0]); close(err_pipe[1]); }
+    if (_pipe_cloexec(output_pipe) != 0 || _pipe_cloexec(error_pipe) != 0) {
+        int32_t result = -errno;
+        if (output_pipe[0] >= 0) { close(output_pipe[0]); close(output_pipe[1]); }
+        if (error_pipe[0] >= 0)  { close(error_pipe[0]);  close(error_pipe[1]); }
         pthread_mutex_unlock(&_spawn_launch_lock);
-        return;
+        return result;
     }
 
-    posix_spawn_file_actions_t fa;
-    posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_adddup2(&fa, out_pipe[1], 1);
-    posix_spawn_file_actions_adddup2(&fa, err_pipe[1], 2);
-    posix_spawn_file_actions_addclose(&fa, out_pipe[0]);
-    posix_spawn_file_actions_addclose(&fa, out_pipe[1]);
-    posix_spawn_file_actions_addclose(&fa, err_pipe[0]);
-    posix_spawn_file_actions_addclose(&fa, err_pipe[1]);
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&actions, output_pipe[1], 1);
+    posix_spawn_file_actions_adddup2(&actions, error_pipe[1], 2);
+    posix_spawn_file_actions_addclose(&actions, output_pipe[0]);
+    posix_spawn_file_actions_addclose(&actions, output_pipe[1]);
+    posix_spawn_file_actions_addclose(&actions, error_pipe[0]);
+    posix_spawn_file_actions_addclose(&actions, error_pipe[1]);
 
-    pid_t pid;
-    int rc = posix_spawnp(&pid, sx->argv[0], &fa, NULL, sx->argv, environ);
-    posix_spawn_file_actions_destroy(&fa);
-    close(out_pipe[1]);
-    close(err_pipe[1]);
+    char** argv = (char**)spawn->arguments;
+    int spawn_error = posix_spawnp(&spawn->process_id, argv[0], &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(output_pipe[1]);
+    close(error_pipe[1]);
     // Launch done: everything this thread created is now either close-on-exec
     // or closed, so another thread may safely spawn. The child's LIFETIME is
-    // waited out below with the lock released.
+    // drained a chunk per job with the lock released.
     pthread_mutex_unlock(&_spawn_launch_lock);
-    if (rc != 0) {
-        close(out_pipe[0]);
-        close(err_pipe[0]);
-        job->raw_result = -rc;   // posix_spawnp returns an errno value
-        return;
+    if (spawn_error != 0) {
+        close(output_pipe[0]);
+        close(error_pipe[0]);
+        return -spawn_error;   // posix_spawnp returns an errno value
     }
+    spawn->output_pipe = output_pipe[0];
+    spawn->error_pipe  = error_pipe[0];
+    spawn->launched    = true;
+    return 0;
+}
 
-    struct pollfd fds[2];
-    fds[0].fd = out_pipe[0]; fds[0].events = POLLIN;
-    fds[1].fd = err_pipe[0]; fds[1].events = POLLIN;
-    int open_count = 2;
-    char tmp[4096];
-    while (open_count > 0) {
-        if (poll(fds, 2, -1) < 0) {
-            if (errno == EINTR) continue;
-            break;
+// One round of draining: poll both open pipes (poll, not one read after the
+// other, so a child that fills one pipe while we wait on the other cannot
+// deadlock) and read once from each that is ready into its chunk. A pipe at
+// EOF or in error is closed; once both are, the child is reaped.
+static void _spawn_drain(spawn_t* spawn) {
+    spawn->output_chunk_length = 0;
+    spawn->error_chunk_length  = 0;
+    struct pollfd watched[2] = {
+        { .fd = spawn->output_pipe, .events = POLLIN },   // a negative fd is skipped
+        { .fd = spawn->error_pipe,  .events = POLLIN },
+    };
+    char*    chunks[2]  = { spawn->output_chunk, spawn->error_chunk };
+    int32_t* lengths[2] = { &spawn->output_chunk_length, &spawn->error_chunk_length };
+    int*     pipes[2]   = { &spawn->output_pipe, &spawn->error_pipe };
+    int ready;
+    do ready = poll(watched, 2, -1); while (ready < 0 && errno == EINTR);
+    for (int stream = 0; stream < 2; stream++) {
+        if (watched[stream].fd < 0 || (ready > 0 && watched[stream].revents == 0)) continue;
+        ssize_t taken = -1;                // poll failed: both pipes are done
+        if (ready > 0) {
+            do taken = read(watched[stream].fd, chunks[stream], SPAWN_CHUNK); while (taken < 0 && errno == EINTR);
         }
-        for (int i = 0; i < 2; i++) {
-            if (fds[i].fd < 0 || fds[i].revents == 0) continue;
-            ssize_t n = read(fds[i].fd, tmp, sizeof tmp);
-            if (n > 0) {
-                if (i == 0) _spawn_append(&sx->out, &sx->out_len, &sx->out_cap, tmp, (int32_t)n);
-                else        _spawn_append(&sx->err, &sx->err_len, &sx->err_cap, tmp, (int32_t)n);
-            } else if (n < 0 && errno == EINTR) {
-                continue;
-            } else {                       // EOF (0) or hard error: this fd is done
-                close(fds[i].fd);
-                fds[i].fd = -1;
-                open_count--;
-            }
+        if (taken > 0) {
+            *lengths[stream] = (int32_t)taken;
+        } else {                       // EOF (0) or hard error: this pipe is done
+            close(watched[stream].fd);
+            *pipes[stream] = -1;
         }
     }
-    if (fds[0].fd >= 0) close(fds[0].fd);
-    if (fds[1].fd >= 0) close(fds[1].fd);
+    if (spawn->output_pipe >= 0 || spawn->error_pipe >= 0) return;
 
     int status = 0;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) { }
-    if (WIFEXITED(status))        sx->exit_code = WEXITSTATUS(status);
-    else if (WIFSIGNALED(status)) sx->exit_code = -WTERMSIG(status);
-    else                          sx->exit_code = -1;
-    job->raw_result = 0;
+    while (waitpid(spawn->process_id, &status, 0) < 0 && errno == EINTR) { }
+    if (WIFEXITED(status))        spawn->exit_code = WEXITSTATUS(status);
+    else if (WIFSIGNALED(status)) spawn->exit_code = -WTERMSIG(status);
+    else                          spawn->exit_code = -1;
+    spawn->finished = true;
+}
+
+static void _io_run_spawn(io_job_t* job) {
+    spawn_t* spawn = job->spawn;
+    job->raw_result = spawn->launched ? 0 : _spawn_launch(spawn);
+    if (job->raw_result == 0) _spawn_drain(spawn);
 }
 
 

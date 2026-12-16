@@ -426,14 +426,13 @@ TEST_END()
 TEST(c_strings_in_and_out)
     ASSERT(same(str_from_cstr("from C"), "from C"));
     str_t t = mk_tailed("0123456789abcdef", "xy");
-    char small[8], *heap;
-    /* too long for the buffer: a heap copy, NUL-terminated */
-    char* c = str_cstr(t, small, (int32_t)sizeof small, &heap);
-    ASSERT(heap != NULL && c == heap && strcmp(c, "0123456789abcdefxy") == 0);
-    free(heap);
+    char small[8];
+    /* too long for the buffer: a copy on the GC heap, NUL-terminated */
+    char* c = str_cstr(t, small, (int32_t)sizeof small);
+    ASSERT(c != small && strcmp(c, "0123456789abcdefxy") == 0);
     /* fits: the caller's buffer */
-    c = str_cstr(S("hi"), small, (int32_t)sizeof small, &heap);
-    ASSERT(heap == NULL && c == small && strcmp(c, "hi") == 0);
+    c = str_cstr(S("hi"), small, (int32_t)sizeof small);
+    ASSERT(c == small && strcmp(c, "hi") == 0);
     /* truncating copy-out keeps size-1 bytes and terminates */
     char buf[5];
     ASSERT(str_copy_cstr(t, buf, (int32_t)sizeof buf) == 4 && strcmp(buf, "0123") == 0);

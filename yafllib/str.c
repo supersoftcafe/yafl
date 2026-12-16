@@ -309,13 +309,26 @@ EXPORT void str_copy_bytes(str_t s, uint8_t* dst) {
     str_copy_range(s, 0, str_length(s), dst);
 }
 
-EXPORT char* str_cstr(str_t s, char* buf, int32_t size, char** heap) {
-    int32_t len = str_length(s);
-    *heap = NULL;
-    char* out = len < size ? buf : (*heap = malloc((size_t)len + 1));
-    str_copy_bytes(s, (uint8_t*)out);
-    out[len] = 0;
+// A contiguous, NUL-terminated copy of `g` in a fresh head buffer on the GC
+// heap: buf_alloc writes the terminator. The runtime takes no memory from
+// libc's allocator (#231), so a copy too long for the caller's stack buffer
+// lives here instead. Worker threads only. The caller holds the result as a
+// plain C pointer: the conservative stack scan resolves it to its object
+// (interior pointers included) and pins the page, so the copy neither dies
+// nor moves while the caller uses it, and needs no free.
+static uint8_t* gc_copy(segs_t g) {
+    int32_t len = segs_len(g);
+    uint8_t* out = head_bytes(buf_alloc(len, false));
+    segs_copy(g, 0, len, out);
     return out;
+}
+
+EXPORT char* str_cstr(str_t s, char* buffer, int32_t size) {
+    int32_t length = str_length(s);
+    if (length >= size) return (char*)gc_copy(segs_of(&s));
+    str_copy_bytes(s, (uint8_t*)buffer);
+    buffer[length] = 0;
+    return buffer;
 }
 
 EXPORT int32_t str_copy_cstr(str_t s, char* buf, int32_t size) {
@@ -454,37 +467,37 @@ EXPORT object_t* str_index_of(str_t s, str_t needle, object_t* o_from) {
     int32_t from = int32_arg(o_from, &overflow);
     if (overflow) return integer_from_int32(-1);
     if (from < 0) from = 0;
-    segs_t g = segs_of(&s), gn = segs_of(&needle);
-    int32_t sl = segs_len(g), nl = segs_len(gn);
-    if (nl == 0) return integer_from_int32(from <= sl ? from : sl);
-    if (from > sl || sl - from < nl) return integer_from_int32(-1);
+    segs_t g = segs_of(&s), needle_segments = segs_of(&needle);
+    int32_t sl = segs_len(g), needle_length = segs_len(needle_segments);
+    if (needle_length == 0) return integer_from_int32(from <= sl ? from : sl);
+    if (from > sl || sl - from < needle_length) return integer_from_int32(-1);
 
     // The needle, contiguous (it is almost always inline or tail-less).
     uint8_t local[64];
-    uint8_t* nbuf = nl <= (int32_t)sizeof local ? local : malloc((size_t)nl);
-    segs_copy(gn, 0, nl, nbuf);
+    uint8_t* needle_bytes = local;
+    if (needle_length <= (int32_t)sizeof local) segs_copy(needle_segments, 0, needle_length, local);
+    else needle_bytes = gc_copy(needle_segments);   // GC heap: see gc_copy
 
     int32_t found = -1;
     // Matches wholly inside the first segment: memchr for the first byte.
-    int32_t last_a = g.na - nl;
+    int32_t last_a = g.na - needle_length;
     for (int32_t i = from; i <= last_a; ) {
-        const uint8_t* hit = memchr(g.a + i, nbuf[0], (size_t)(last_a - i + 1));
+        const uint8_t* hit = memchr(g.a + i, needle_bytes[0], (size_t)(last_a - i + 1));
         if (hit == NULL) break;
         i = (int32_t)(hit - g.a);
-        if (memcmp(g.a + i, nbuf, (size_t)nl) == 0) { found = i; break; }
+        if (memcmp(g.a + i, needle_bytes, (size_t)needle_length) == 0) { found = i; break; }
         ++i;
     }
-    // Matches reaching into the tail (at most nl + tail candidates).
+    // Matches reaching into the tail (at most needle_length + tail candidates).
     if (found < 0) {
         int32_t lo = from > last_a + 1 ? from : last_a + 1;
         if (lo < 0) lo = 0;
-        for (int32_t i = lo; i <= sl - nl && found < 0; i++) {
+        for (int32_t i = lo; i <= sl - needle_length && found < 0; i++) {
             int32_t k = 0;
-            while (k < nl && seg_at(g, i + k) == nbuf[k]) k++;
-            if (k == nl) found = i;
+            while (k < needle_length && seg_at(g, i + k) == needle_bytes[k]) k++;
+            if (k == needle_length) found = i;
         }
     }
-    if (nbuf != local) free(nbuf);
     return integer_from_int32(found);
 }
 
@@ -511,17 +524,16 @@ HIDDEN void _build_codepoint_set(const char* accept, int32_t accept_len,
 // The set over `accept`'s bytes, read in place when they are one run (an
 // inline value, or a head with no tail) — the set keeps pointing at them for
 // its non-ASCII probe, and `*accept` outlives the scan. Only a tailed value is
-// gathered, into `scratch` or a heap copy left in `*owned` for the caller.
-static void build_set(str_t* accept, codepoint_set* set, uint8_t* scratch, int32_t cap, uint8_t** owned) {
-    segs_t ga = segs_of(accept);
-    int32_t al = segs_len(ga);
-    const uint8_t* bytes = ga.a;
-    if (ga.nb != 0) {
-        uint8_t* buf = al <= cap ? scratch : (*owned = malloc((size_t)al));
-        segs_copy(ga, 0, al, buf);
-        bytes = buf;
+// gathered, into `scratch` or a copy on the GC heap (see gc_copy).
+static void build_set(str_t* accept, codepoint_set* set, uint8_t* scratch, int32_t cap) {
+    segs_t accept_segments = segs_of(accept);
+    int32_t accept_length = segs_len(accept_segments);
+    const uint8_t* bytes = accept_segments.a;
+    if (accept_segments.nb != 0) {
+        if (accept_length <= cap) { segs_copy(accept_segments, 0, accept_length, scratch); bytes = scratch; }
+        else bytes = gc_copy(accept_segments);
     }
-    _build_codepoint_set((const char*)bytes, al, set);
+    _build_codepoint_set((const char*)bytes, accept_length, set);
 }
 
 static object_t* scan_any(str_t s, str_t accept, object_t* o_from, bool want_member) {
@@ -533,9 +545,9 @@ static object_t* scan_any(str_t s, str_t accept, object_t* o_from, bool want_mem
     if (from < 0) from = 0;
     if (from >= len) return integer_from_int32(len);
 
-    uint8_t scratch[64], *owned = NULL;
+    uint8_t scratch[64];
     codepoint_set set;
-    build_set(&accept, &set, scratch, sizeof scratch, &owned);
+    build_set(&accept, &set, scratch, sizeof scratch);
 
     int32_t result = len, cp;
     int want = want_member ? 1 : 0;
@@ -549,7 +561,6 @@ static object_t* scan_any(str_t s, str_t accept, object_t* o_from, bool want_mem
         if (_codepoint_in_set(cp, &set) == want) { result = i; break; }
         i += w;
     }
-    if (owned) free(owned);
     return integer_from_int32(result);
 }
 
@@ -661,25 +672,23 @@ EXPORT str_t str_from_float64(double v)  { return formatted("%.17g", v); }
 // NaN on any failure (empty, leftover characters) — callers wrap the result
 // into Float|None by testing for NaN.
 EXPORT double str_parse_float64(str_t s) {
-    int32_t len = str_length(s);
-    if (len <= 0) return NAN;
-    char buf[64], *heap;
-    char* src = str_cstr(s, buf, (int32_t)sizeof buf, &heap);
+    int32_t length = str_length(s);
+    if (length <= 0) return NAN;
+    char buffer[64];
+    char* text = str_cstr(s, buffer, (int32_t)sizeof buffer);
     char* end = NULL;
-    double v = strtod(src, &end);
-    bool whole = end == src + len;
-    free(heap);
-    return whole ? v : NAN;
+    double value = strtod(text, &end);
+    bool whole = end == text + length;
+    return whole ? value : NAN;
 }
 
 EXPORT float str_parse_float32(str_t s) {
-    int32_t len = str_length(s);
-    if (len <= 0) return NAN;
-    char buf[64], *heap;
-    char* src = str_cstr(s, buf, (int32_t)sizeof buf, &heap);
+    int32_t length = str_length(s);
+    if (length <= 0) return NAN;
+    char buffer[64];
+    char* text = str_cstr(s, buffer, (int32_t)sizeof buffer);
     char* end = NULL;
-    float v = strtof(src, &end);
-    bool whole = end == src + len;
-    free(heap);
-    return whole ? v : NAN;
+    float value = strtof(text, &end);
+    bool whole = end == text + length;
+    return whole ? value : NAN;
 }

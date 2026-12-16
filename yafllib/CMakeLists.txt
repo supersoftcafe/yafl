@@ -30,6 +30,12 @@ set(SRC_FILES
     mmap.c
 )
 
+# The diagnostics — the profiler, the heap profiler and the heap hunt — take
+# their memory from libc's allocator, which the rest of the runtime does not
+# use (#231). OFF builds the runtime for a target without a libc heap (an
+# embedded system): they become stubs (see YAFL_DIAGNOSTICS in yafl.h).
+option(YAFL_DIAGNOSTICS "Build the profiler, heap profiler and heap hunt (they use libc's allocator)" ON)
+
 # Static library only — programs link the runtime statically, so there is no
 # shared libyafl.so. The shipped runtime is held to a clean -Wall -Wextra -Werror
 # bar under strict ISO C. main.c and the C test harnesses are held to the SAME
@@ -40,6 +46,7 @@ add_library(yafl_static STATIC ${SRC_FILES})
 set_target_properties(yafl_static PROPERTIES OUTPUT_NAME yafl)
 target_link_libraries(yafl_static PRIVATE m)
 target_compile_options(yafl_static PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(yafl_static PRIVATE YAFL_DIAGNOSTICS=$<BOOL:${YAFL_DIAGNOSTICS}>)
 # The shipped runtime is optimised (-O3) so every program that links it is fast
 # and small, regardless of build type.
 target_compile_options(yafl_static PRIVATE -O3)
@@ -58,6 +65,7 @@ target_compile_options(yafl_static PRIVATE -fPIC)
 add_executable(yafl_exec main.c ${SRC_FILES})
 target_link_libraries(yafl_exec PRIVATE m)
 target_compile_options(yafl_exec PRIVATE -Wall -Wextra -Werror)
+target_compile_definitions(yafl_exec PRIVATE YAFL_DIAGNOSTICS=$<BOOL:${YAFL_DIAGNOSTICS}>)
 
 # The runtime is NOT installed to the C standard locations (lib/, include/).
 # It ships only inside the System library at ${prefix}/lib/yafl/system.yl, which the
@@ -105,6 +113,17 @@ function(add_yafl_test name)
     # reading stale memory. Production default is off (YAFL_GC_POISON unset).
     set_tests_properties(${name} PROPERTIES ENVIRONMENT "YAFL_GC_POISON=1")
 endfunction()
+
+# test_no_libc_allocator: the runtime as an embedded build has it — without
+# diagnostics — calls none of libc's allocator (#231). nm lists each object's
+# undefined symbols; any allocator entry point among them fails the test.
+# ctest never builds, so the archive is part of the default build.
+add_library(yafl_no_diagnostics STATIC ${SRC_FILES})
+target_compile_options(yafl_no_diagnostics PRIVATE -Wall -Wextra -Werror -O3)
+target_compile_definitions(yafl_no_diagnostics PRIVATE NDEBUG YAFL_DIAGNOSTICS=0)
+add_test(NAME test_no_libc_allocator
+         COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:yafl_no_diagnostics>
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/no_libc_allocator.cmake)
 
 add_yafl_test(test_integer)
 add_yafl_test(test_str)
