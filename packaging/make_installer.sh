@@ -9,7 +9,9 @@
 # The version (#228) is read from VERSION_FILE (yafllib/version.cmake writes
 # it at build time): it fills the header's @YAFL_VERSION@, for the script's
 # --version and help, and names the script, yafl-<version>-linux-<arch>.sh in
-# OUTPUT_DIR, so two builds never share a name.
+# OUTPUT_DIR, so two builds never share a name. Every commit is a new
+# version, so the script an earlier build left for the same architecture is
+# removed first.
 #
 #   make_installer.sh HEADER PAYLOAD VERSION_FILE OUTPUT_DIR ARCH
 set -e
@@ -19,6 +21,7 @@ if [ -z "$version" ]; then
     exit 1
 fi
 output="$4/yafl-$version-linux-$5.sh"
+rm -f "$4"/yafl-*-linux-"$5".sh
 # The version is digits, dots, letters and +: nothing sed's replacement would
 # read as special.
 sed "s/@YAFL_VERSION@/$version/" "$1" > "$output"

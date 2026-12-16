@@ -62,7 +62,8 @@ python -m unittest tests.test_parser.Test.test_parse_simple_named_type
 python compiler/main.py [-O 0|1|2|3] [--profile] [-c out.c] [-a out.s] [-o binary] [-L libdir] [--test] input.yafl|dir
 build/yaflc [-O 0|1|2|3] ... (identical arguments; finds System via -L or YAFL_PATH, e.g. -L build/stage)
 ```
-`build/yaflc` also has `--format` and `--format-check` (layout per `docs/style.md`); the Python compiler does not.
+`build/yaflc` also has `--format` and `--format-check` (layout per `docs/style.md`) and `--version`; the Python compiler
+does not, as it only builds the port.
 Output is C code piped through `clang` (requires `libyafl` at link time). Use `-c` to emit C without linking. `--profile` instruments the whole program (exact call counters + sampled CPU time; the binary writes `callgrind.out.<pid>` + `.folded` at exit — see `docs/profiling-design.md`). Heap profiling: `YAFL_HEAPPROF=<path>` makes any binary write a live-heap census (massif format); adding `YAFL_HEAPPROF_SAMPLE=<bytes>` in a `--profile` binary also writes a pprof `inuse_space` profile by allocation site — see `docs/heap-profiling-design.md`.
 
 ## Architecture

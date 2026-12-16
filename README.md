@@ -240,13 +240,15 @@ on each target architecture — or install from source.
 
 `yaflc --version` prints the version it was built as, and so does the
 self-installing script. A version is `<major>.<minor>.<count>+<commit>`: the
-newest `v<major>.<minor>` tag before the build, the number of commits since it,
-and the commit itself — `0.1.12+60541848` is the twelfth commit after `v0.1`.
+nearest `v<major>.<minor>` tag reachable from the commit, the number of commits
+since it, and the commit itself — `0.1.12+1a2b3c4d` is the twelfth commit after
+`v0.1`.
 A build from a tree with uncommitted changes ends in `.modified`. Every commit
 is a new version, so nothing needs bumping; a new `v<major>.<minor>` tag starts
 the count again. The version is read from git when the runtime is built
 (`yafllib/version.cmake`), so a build from a copy with no git history is
-`0.0.0+unknown`.
+`0.0.0+unknown`; a checkout git cannot describe, or whose nearest `v` tag is
+of another form, stops the build with the reason.
 
 ### Running the tests
 
@@ -372,7 +374,10 @@ cmake --build vscode-yafl/build --target install-extension
 symlinks `vscode-yafl/` into `~/.vscode/extensions/yafl-0.0.0` (override the
 parent directory with `-DYAFL_VSCODE_EXTENSIONS_DIR=...`); run
 **Developer: Reload Window** in VS Code afterwards. Because it is a symlink,
-later edits take effect on the next reload with no rebuild. Other targets:
-`uninstall-extension`, and `package-vsix` to build a `.vsix` via
-`npx @vscode/vsce`. See `vscode-yafl/README.md` for details.
+later edits take effect on the next reload with no rebuild. It first removes
+the extension the self-installing script installed, and any older copy, so the
+link is what VS Code loads; running the installer with `--with-vscode` again
+puts the installed extension back. Other targets: `uninstall-extension`, and
+`package-vsix` to build a `.vsix` with `@vscode/vsce` (a development
+dependency, pinned by `package-lock.json`). See `vscode-yafl/README.md` for details.
 

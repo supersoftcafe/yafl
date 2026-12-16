@@ -12,11 +12,14 @@
 # so it names the extension's folder, records the install and replaces an older
 # version. The language client's npm dependencies are installed here and travel
 # inside the .vsix, so the machine it is installed on needs no Node.js. The
-# extension's build/ (a developer CMake tree) is left out.
+# packager, @vscode/vsce, is a development dependency pinned by
+# package-lock.json, so the same commit always packages the same way, and is
+# left out of the .vsix. The extension's build/ (a developer CMake tree) and
+# its node_modules (installed again here, from the lock file) are not copied.
 set -e
-src="$1"
+source="$1"
 version=$(cat "$2")
-out="$3"
+output_dir="$3"
 if [ -z "$version" ]; then
     echo "stage_vscode.sh: $2 holds no version" >&2
     exit 1
@@ -27,13 +30,13 @@ for tool in node npm npx; do
         exit 1
     fi
 done
-mkdir -p "$out"
-out=$(cd "$out" && pwd)   # absolute: the packaging below runs in the staged copy
-staged="$out/vscode-staged"
+mkdir -p "$output_dir"
+output_dir=$(cd "$output_dir" && pwd)   # absolute: the packaging below runs in the staged copy
+staged="$output_dir/vscode-staged"
 rm -rf "$staged"
 mkdir -p "$staged"
-cp -R "$src/." "$staged/"
-rm -rf "$staged/build"
+cp -R "$source/." "$staged/"
+rm -rf "$staged/build" "$staged/node_modules"
 cd "$staged"
 npm ci --no-fund --no-audit >/dev/null
 YAFL_VERSION="$version" node -e '
@@ -42,7 +45,7 @@ YAFL_VERSION="$version" node -e '
     manifest.version = process.env.YAFL_VERSION;
     fs.writeFileSync("package.json", JSON.stringify(manifest, null, 4) + "\n");
 '
-npx --yes @vscode/vsce package -o "$out/yafl-$version.vsix" >/dev/null
+npx --no vsce package -o "$output_dir/yafl-$version.vsix" >/dev/null
 cd - >/dev/null
 rm -rf "$staged"
-echo "$out/yafl-$version.vsix"
+echo "$output_dir/yafl-$version.vsix"

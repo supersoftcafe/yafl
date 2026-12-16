@@ -57,12 +57,20 @@ cmake --build vscode-yafl/build --target install-extension
 afterwards. Because it is a symlink, later edits take effect on the next reload
 with no rebuild.
 
+VS Code loads the higher version of two copies of an extension, and the link is
+`0.0.0`, so `install-extension` first removes the copies that would win over
+it: the extension the self-installing script installed (`code
+--uninstall-extension yafl.yafl`) and any older `yafl-<version>` folder or
+link. Whichever was set up most recently, the link or the installed extension,
+is the one VS Code loads: run the installer with `--with-vscode` again to go
+back to the installed extension.
+
 Other targets:
 
 | Target                 | Effect                                                        |
 |------------------------|-------------------------------------------------------------|
-| `uninstall-extension`  | Remove the symlink.                                          |
-| `package-vsix`         | Build `yafl-<version>.vsix`, YAFL's version written in, dependencies included, via `npx @vscode/vsce`. |
+| `uninstall-extension`  | Remove the symlink, and any older `yafl-<version>` copy.     |
+| `package-vsix`         | Build `yafl-<version>.vsix`, YAFL's version written in, dependencies included, with `@vscode/vsce` (a development dependency, pinned by `package-lock.json`). |
 
 ## Version
 

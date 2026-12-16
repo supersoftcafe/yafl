@@ -366,13 +366,13 @@ class TestBootstrapCli(TimedTestCase):
         # (yafllib/version.cmake) and stops, like -h, needing no files. The
         # Python compiler only builds the port and is never released, so it
         # has no --version (USER RULING #228).
-        rc, out, err = self._run_plain([self.binary, "--version"])
-        self.assertEqual((0, ""), (rc, err))
-        program, _, version = out.partition(" ")
+        status, output, error = self._run_plain([self.binary, "--version"])
+        self.assertEqual((0, ""), (status, error))
+        program, _, version = output.partition(" ")
         self.assertEqual(Path(self.binary).name, program, "named as it was run")
         self.assertRegex(version, r"^\d+\.\d+\.\d+\+[0-9a-z]+(\.modified)?\n$")
-        rc, out, err = self._run_plain([self.binary, "-h"])
-        self.assertIn("--version", out, "-h lists --version")
+        status, output, error = self._run_plain([self.binary, "-h"])
+        self.assertIn("--version", output, "-h lists --version")
 
     def test_no_colour_unless_asked(self):
         # Output to a pipe is plain, and NO_COLOR keeps it plain even when

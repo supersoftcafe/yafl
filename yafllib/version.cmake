@@ -5,32 +5,55 @@
 #
 #   cmake -DSOURCE_DIR=<repository> -DOUTPUT_DIR=<dir> -P version.cmake
 #
-# The version is <major>.<minor>.<count>+<commit>: the newest v<major>.<minor>
+# The version is <major>.<minor>.<count>+<commit>: the nearest v<major>.<minor>
 # tag reachable from HEAD, the number of commits since it, and the commit's
 # abbreviated hash. A tree with uncommitted changes adds ".modified", so a
 # build that is not exactly a commit never passes for one. With no tag in
-# reach (a shallow clone) it is 0.0.0+<commit>; with no git history at all,
+# reach (a shallow clone) it is 0.0.0+<commit>; with no repository at all,
 # 0.0.0+unknown.
 #
 # Each file is rewritten only when the version changes, so an unchanged
 # version rebuilds nothing.
 
-execute_process(
-    COMMAND git describe --tags --match "v[0-9]*.[0-9]*" --long --dirty --abbrev=8 --always
-    WORKING_DIRECTORY "${SOURCE_DIR}"
-    OUTPUT_VARIABLE described
-    RESULT_VARIABLE status
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
-
+# 0.0.0+unknown only when there is no repository to read: git missing, or a
+# source tree that is not a checkout (an unpacked archive). Any other trouble
+# (a tag that is not v<major>.<minor>, a repository git refuses or cannot
+# describe) stops the build with git's reason, so a build from a checkout
+# never calls itself 0.0.0+unknown.
+find_program(GIT_EXECUTABLE git)
 set(version "0.0.0+unknown")
-if(status EQUAL 0)
-    if(described MATCHES "^v([0-9]+)\\.([0-9]+)-([0-9]+)-g([0-9a-f]+)(-dirty)?$")
+if(GIT_EXECUTABLE)
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" rev-parse --is-inside-work-tree
+        WORKING_DIRECTORY "${SOURCE_DIR}"
+        OUTPUT_VARIABLE inside
+        ERROR_VARIABLE problem
+        RESULT_VARIABLE status
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT status EQUAL 0 AND NOT problem MATCHES "not a git repository")
+        message(FATAL_ERROR "version.cmake: git cannot read ${SOURCE_DIR}: ${problem}")
+    endif()
+endif()
+
+if(inside STREQUAL "true")
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" describe --tags --match "v[0-9]*.[0-9]*" --long --dirty --abbrev=8 --always
+        WORKING_DIRECTORY "${SOURCE_DIR}"
+        OUTPUT_VARIABLE described
+        ERROR_VARIABLE problem
+        RESULT_VARIABLE status
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT status EQUAL 0)
+        message(FATAL_ERROR "version.cmake: git describe failed in ${SOURCE_DIR}: ${problem}")
+    elseif(described MATCHES "^v([0-9]+)\\.([0-9]+)-([0-9]+)-g([0-9a-f]+)(-dirty)?$")
         set(version "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}+${CMAKE_MATCH_4}")
         set(modified "${CMAKE_MATCH_5}")
     elseif(described MATCHES "^([0-9a-f]+)(-dirty)?$")
         set(version "0.0.0+${CMAKE_MATCH_1}")
         set(modified "${CMAKE_MATCH_2}")
+    else()
+        message(FATAL_ERROR "version.cmake: git describe gave '${described}', which is not "
+            "v<major>.<minor>-<count>-g<commit>: is the nearest v* tag of another form?")
     endif()
     if(modified)
         string(APPEND version ".modified")
