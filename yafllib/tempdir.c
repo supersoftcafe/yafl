@@ -13,7 +13,7 @@
 static pthread_once_t _tempdir_once = PTHREAD_ONCE_INIT;
 static char*          _tempdir_path;      // NULL until created, or on failure
 // The path's storage: static, as it lives as long as the process and the
-// runtime takes no memory from libc's allocator (#231).
+// runtime calls none of libc's allocator directly (#231).
 static char           _tempdir_storage[PATH_MAX];
 static pid_t          _tempdir_owner;     // the pid that created it
 static pthread_mutex_t _tempdir_cleanup_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -38,9 +38,9 @@ static void _tempdir_create(void) {
     // "<base>/yafl-<pid>-XXXXXX": the pid makes a stray folder traceable to
     // its process; mkdtemp's suffix makes it unique even across pid reuse.
     char* path = _tempdir_storage;
-    int n = snprintf(path, sizeof _tempdir_storage, "%.*s/yafl-%ld-XXXXXX",
-                     (int)base_length, base, (long)getpid());
-    if (n < 0 || (size_t)n >= sizeof _tempdir_storage) return;   // too long: no folder
+    int written = snprintf(path, sizeof _tempdir_storage, "%.*s/yafl-%ld-XXXXXX",
+                           (int)base_length, base, (long)getpid());
+    if (written < 0 || (size_t)written >= sizeof _tempdir_storage) return;   // too long: no folder
     if (mkdtemp(path) == NULL) return;   // creates with mode 0700
     _tempdir_owner = getpid();
     _tempdir_path  = path;

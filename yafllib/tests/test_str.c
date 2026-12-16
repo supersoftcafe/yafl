@@ -255,6 +255,26 @@ TEST(index_of_straddles_join)
     ASSERT(int32_from_integer(str_index_of(t, S(""), integer_from_int32(3))) == 3);
 TEST_END()
 
+/* A needle over 64 bytes, matched across the subject's join: read in place
+ * when it is one run, gathered into a copy on the GC heap when tailed. */
+TEST(index_of_long_needle)
+    uint8_t digits[100];
+    for (int position = 0; position < 100; position++) digits[position] = (uint8_t)('0' + position % 10);
+    str_t subject = str_append(str_from_bytes(digits, 100), S("WXYZ"));
+    ASSERT(tail_len(subject) == 4);
+    str_t tailed = str_append(str_from_bytes(digits + 30, 70), S("WX"));
+    ASSERT(tail_len(tailed) == 2);
+    ASSERT(int32_from_integer(str_index_of(subject, tailed, integer_from_int32(0))) == 30);
+    uint8_t joined[72];
+    memcpy(joined, digits + 30, 70); joined[70] = 'W'; joined[71] = 'X';
+    str_t one_run = str_from_bytes(joined, 72);
+    ASSERT(tail_len(one_run) == 0);
+    ASSERT(int32_from_integer(str_index_of(subject, one_run, integer_from_int32(0))) == 30);
+    str_t missing = str_append(str_from_bytes(digits + 30, 70), S("WQ"));
+    ASSERT(tail_len(missing) == 2);
+    ASSERT(int32_from_integer(str_index_of(subject, missing, integer_from_int32(0))) == -1);
+TEST_END()
+
 TEST(codepoint_straddles_join)
     /* 16-byte head ending in 0xC3, tail starts with 0xA9: "é" across the join */
     uint8_t head[16]; memset(head, 'a', 15); head[15] = 0xC3;
@@ -280,8 +300,8 @@ TEST_END()
 /* find/skip_any take a set of CODEPOINTS: multi-byte members and non-members
  * are whole characters, results land on codepoint boundaries, and a malformed
  * byte is never a member. The accept set is read three ways — in place (one
- * run), gathered from a tail into scratch, gathered into a heap copy (> 64
- * bytes) — and its ASCII members straddle both words of the bitmap. */
+ * run), gathered from a tail into scratch, gathered into a copy on the GC
+ * heap (> 64 bytes) — and its ASCII members straddle both words of the bitmap. */
 TEST(find_and_skip_any_unicode)
     str_t s = S("a\xC3\xA9\xE2\x82\xAC" "b~?@");        /* a é € b ~ ? @ : 10 bytes */
     ASSERT(int32_from_integer(str_find_any(s, S("\xE2\x82\xAC"), integer_from_int32(0))) == 3);
@@ -305,7 +325,7 @@ TEST(find_and_skip_any_unicode)
     str_t acc = mk_tailed("0123456789ABCDEF", "\xE2\x82\xAC");
     ASSERT(tail_len(acc) == 3);
     ASSERT(int32_from_integer(str_find_any(s, acc, integer_from_int32(0))) == 3);
-    /* > 64 bytes: in place as one run, and gathered into a heap copy */
+    /* > 64 bytes: in place as one run, and gathered into a copy on the GC heap */
     uint8_t xs[72]; memset(xs, 'x', 70); xs[70] = 0xC3; xs[71] = 0xA9;
     str_t long_run = str_from_bytes(xs, 72);
     ASSERT(tail_len(long_run) == 0);
@@ -428,11 +448,11 @@ TEST(c_strings_in_and_out)
     str_t t = mk_tailed("0123456789abcdef", "xy");
     char small[8];
     /* too long for the buffer: a copy on the GC heap, NUL-terminated */
-    char* c = str_cstr(t, small, (int32_t)sizeof small);
-    ASSERT(c != small && strcmp(c, "0123456789abcdefxy") == 0);
+    char* text = str_cstr(t, small, (int32_t)sizeof small);
+    ASSERT(text != small && strcmp(text, "0123456789abcdefxy") == 0);
     /* fits: the caller's buffer */
-    c = str_cstr(S("hi"), small, (int32_t)sizeof small);
-    ASSERT(c == small && strcmp(c, "hi") == 0);
+    text = str_cstr(S("hi"), small, (int32_t)sizeof small);
+    ASSERT(text == small && strcmp(text, "hi") == 0);
     /* truncating copy-out keeps size-1 bytes and terminates */
     char buf[5];
     ASSERT(str_copy_cstr(t, buf, (int32_t)sizeof buf) == 4 && strcmp(buf, "0123") == 0);
@@ -476,6 +496,7 @@ static void run_tests(object_t* _, fun_t continuation) {
     RUN(byte_at_across_join);
     RUN(find_byte_in_tail);
     RUN(index_of_straddles_join);
+    RUN(index_of_long_needle);
     RUN(codepoint_straddles_join);
     RUN(find_and_skip_any_across_join);
     RUN(find_and_skip_any_unicode);

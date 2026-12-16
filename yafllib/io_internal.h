@@ -98,13 +98,13 @@ HIDDEN extern struct dir_vtable DIR_VTABLE;
 // A running subprocess: the state the IO thread and the workers share, from
 // launch to the result. A GC object on an is_mutable page, so it never moves:
 // the IO thread holds raw pointers into it (the argument table, the chunk
-// buffers) across syscalls, like io_t.buf. The IO thread allocates nothing
-// (IO threads must not touch the GC, and #231 took libc's allocator out of the
-// runtime), so the child's output is drained a chunk at a time: each
-// IO_OP_SPAWN job launches the child if it has not started, fills the two
-// chunks from one poll, and posts back; its finisher, on a worker, appends the
-// chunks to `output` and `error_output` and dispatches the next job, until
-// both pipes are closed and the child has been reaped.
+// buffers) across syscalls, like io_t.buf. The IO thread must not touch the
+// GC, and #231 took the runtime's own calls to libc's allocator away, so the
+// child's output is drained a chunk at a time: each IO_OP_SPAWN job launches
+// the child if it has not started, fills the two chunks from one poll, and
+// posts back; its finisher, on a worker, appends the chunks to `output` and
+// `error_output` and dispatches the next job, until both pipes are closed and
+// the child has been reaped.
 //
 // Variable length: `arguments` holds argument_count+1 pointers (the
 // NULL-terminated argv), then the NUL-separated program and arguments they

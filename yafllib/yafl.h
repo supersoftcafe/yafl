@@ -822,8 +822,8 @@ INLINE void *object_new(vtable_t *vtable, bool pinned) {
 // The profiler (prof.c), the heap profiler (heapprof.c) and the heap hunt
 // (gc_debug.c) take their working memory from libc's allocator: allocating it
 // from the managed heap would perturb the heap they measure. The rest of the
-// runtime takes none (#231), so a build for a target without a libc heap
-// (an embedded system) leaves them out: CMake's YAFL_DIAGNOSTICS=OFF defines
+// runtime calls none of libc's allocator directly (#231), so a build for a
+// target without a libc heap (an embedded system) leaves them out: CMake's YAFL_DIAGNOSTICS=OFF defines
 // this as 0, and each keeps its entry points as stubs that say, when asked
 // for, that the runtime was built without them — so a --profile program still
 // links.
@@ -2210,11 +2210,11 @@ EXTERN str_t     str_from_cstr(const char* cstr);
 EXTERN void      str_copy_range(str_t s, int32_t from, int32_t n, uint8_t* dst);
 // Copy all str_length(s) bytes of `s` to `dst`.
 EXTERN void      str_copy_bytes(str_t s, uint8_t* dst);
-// `s` as a NUL-terminated C string (for fopen, getenv, …): in `buffer` when it
+// `text` as a NUL-terminated C string (for fopen, getenv, …): in `buffer` when it
 // fits, else in a copy on the GC heap that needs no free (worker threads only;
 // it lives while the caller holds the pointer). Embedded NULs are the caller's
 // concern.
-EXTERN char*     str_cstr(str_t s, char* buffer, int32_t size);
+EXTERN char*     str_cstr(str_t text, char* buffer, int32_t size);
 // At most size-1 bytes of `s` into `buf`, NUL-terminated (truncating); the
 // number of bytes copied.
 EXTERN int32_t   str_copy_cstr(str_t s, char* buf, int32_t size);
@@ -2273,6 +2273,9 @@ INLINE str_t     str_append(str_t a, str_t b) {
     return str_append_slow(a, b);
 }
 EXTERN str_t     str_concat_n(int32_t count, ...);
+// `a` followed by `length` bytes at `data`, copied once. `data` must stay
+// where it is during the call: a stack buffer, or an object the caller holds.
+EXTERN str_t     str_append_bytes(str_t a, const uint8_t* data, int32_t length);
 EXTERN int       str_compare(str_t a, str_t b);
 INLINE bool      str_eq(str_t a, str_t b) {
     // The same 16 bytes are the same string: for inline values that is the

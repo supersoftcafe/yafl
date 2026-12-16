@@ -754,11 +754,12 @@ static void _spawn_finish(io_job_t* job) {
         _io_resolve(spawn->origin, str_word(integer_from_int32_noalloc(job->raw_result)));
         return;
     }
-    str_t output = str_append(spawn->output,
-        str_from_bytes((uint8_t*)spawn->output_chunk, spawn->output_chunk_length));
+    // The chunks sit in `spawn`, on a page that never moves: appended in place.
+    str_t output = str_append_bytes(spawn->output,
+        (uint8_t*)spawn->output_chunk, spawn->output_chunk_length);
     GC_STORE_MUTABLE_IN(spawn, spawn->output, 1, output);
-    str_t error_output = str_append(spawn->error_output,
-        str_from_bytes((uint8_t*)spawn->error_chunk, spawn->error_chunk_length));
+    str_t error_output = str_append_bytes(spawn->error_output,
+        (uint8_t*)spawn->error_chunk, spawn->error_chunk_length);
     GC_STORE_MUTABLE_IN(spawn, spawn->error_output, 1, error_output);
 
     if (!spawn->finished) {

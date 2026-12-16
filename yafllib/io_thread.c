@@ -168,7 +168,10 @@ static int32_t _spawn_launch(spawn_t* spawn) {
 // One round of draining: poll both open pipes (poll, not one read after the
 // other, so a child that fills one pipe while we wait on the other cannot
 // deadlock) and read once from each that is ready into its chunk. A pipe at
-// EOF or in error is closed; once both are, the child is reaped.
+// EOF or in error is closed; once both are, the child is reaped. One read
+// takes all the pipe holds, up to a chunk, so a round collects every line
+// written since the last: 3000 lines on each stream measured 900 to 1800
+// rounds, not 6000, and reading on until the pipes were empty changed nothing.
 static void _spawn_drain(spawn_t* spawn) {
     spawn->output_chunk_length = 0;
     spawn->error_chunk_length  = 0;
