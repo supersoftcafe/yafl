@@ -361,6 +361,19 @@ class TestBootstrapCli(TimedTestCase):
                     for option in self._OPTIONS:
                         self.assertIn(option, out, f"{name}: -h lists {option}")
 
+    def test_version_is_the_ports_alone(self):
+        # #228: `yaflc --version` prints the version stamped into the runtime
+        # (yafllib/version.cmake) and stops, like -h, needing no files. The
+        # Python compiler only builds the port and is never released, so it
+        # has no --version (USER RULING #228).
+        rc, out, err = self._run_plain([self.binary, "--version"])
+        self.assertEqual((0, ""), (rc, err))
+        program, _, version = out.partition(" ")
+        self.assertEqual(Path(self.binary).name, program, "named as it was run")
+        self.assertRegex(version, r"^\d+\.\d+\.\d+\+[0-9a-z]+(\.modified)?\n$")
+        rc, out, err = self._run_plain([self.binary, "-h"])
+        self.assertIn("--version", out, "-h lists --version")
+
     def test_no_colour_unless_asked(self):
         # Output to a pipe is plain, and NO_COLOR keeps it plain even when
         # colour is forced. (Python before 3.14 never colours its help.)

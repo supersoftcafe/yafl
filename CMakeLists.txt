@@ -76,7 +76,7 @@ install(PROGRAMS ${YAFLC_BIN} DESTINATION bin)
 # yaflc and the self-contained System library (system.yl bundles yafl.h and
 # libyafl.a) — embedded after it. Only on request, not part of ALL: it depends
 # on yaflc, a ~20-minute build:
-#   cmake --build build --target installer    ->  build/package/yafl-linux-<arch>.sh
+#   cmake --build build --target installer    ->  build/package/yafl-<version>-linux-<arch>.sh
 # Run the script with --install to install (default prefix ~/.local); the
 # installed yaflc finds the System library under its own prefix. --add-path
 # puts the prefix's bin on the PATH in the shell config; --with-skills
@@ -84,12 +84,13 @@ install(PROGRAMS ${YAFLC_BIN} DESTINATION bin)
 # (~/.claude, ~/.config/opencode, ~/.agents); --with-vscode installs the VS
 # Code extension (vscode-yafl/) when ~/.vscode is present.
 set(YAFL_PACKAGE_DIR ${CMAKE_BINARY_DIR}/package)
-set(YAFL_PACKAGE_NAME yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
+# The folder the archive is staged in; the script itself is named by make_installer.sh.
+set(YAFL_PACKAGE_STAGING yafl-linux-${CMAKE_SYSTEM_PROCESSOR})
 add_custom_target(installer
-    COMMAND ${CMAKE_COMMAND} -E rm -rf ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
     COMMAND ${CMAKE_COMMAND} --install ${CMAKE_BINARY_DIR}
-            --prefix ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+            --prefix ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
     # The YAFL skill travels in the archive for --with-skills; it is not part
     # of the from-source install, so it is staged here rather than by an
     # install() rule. The VS Code extension travels likewise for
@@ -97,10 +98,10 @@ add_custom_target(installer
     # time, so the target machine needs no Node.js.
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             ${CMAKE_SOURCE_DIR}/packaging/skills
-            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/share/yafl/skills
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/share/yafl/skills
     COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/stage_vscode.sh
             ${CMAKE_SOURCE_DIR}/vscode-yafl
-            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/share/yafl/vscode
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/share/yafl/vscode
     # The archive ships the STRIPPED yaflc (#229): the port is linked with -g
     # so the copy in the build tree stays debuggable — CI reads core dumps
     # against it — but the debug info describes the port's own generated C, and
@@ -109,17 +110,20 @@ add_custom_target(installer
     # against 6.6 MB). Only the staged copy is stripped; the build tree's keeps
     # its -g.
     COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/strip_for_package.sh
-            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}/bin/yaflc
+            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}/bin/yaflc
     # The archive holds bin/, lib/ and share/ at its root, packed from inside
     # the staging dir. chdir rather than WORKING_DIRECTORY: the package dir
     # may not exist when the shell starts, and `cd` into a missing directory
     # fails before the tar command (which creates it) ever runs.
-    COMMAND ${CMAKE_COMMAND} -E chdir ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}
+    COMMAND ${CMAKE_COMMAND} -E chdir ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_STAGING}
             ${CMAKE_COMMAND} -E tar czf ${YAFL_PACKAGE_DIR}/payload.tar.gz bin lib share
+    # The script is named with the version (#228), read from the file the
+    # runtime's build wrote it to: yafl-<version>-linux-<arch>.sh.
     COMMAND sh ${CMAKE_SOURCE_DIR}/packaging/make_installer.sh
             ${CMAKE_SOURCE_DIR}/packaging/installer-header.sh
             ${YAFL_PACKAGE_DIR}/payload.tar.gz
-            ${YAFL_PACKAGE_DIR}/${YAFL_PACKAGE_NAME}.sh
+            ${CMAKE_BINARY_DIR}/yafllib/version/yafl_version.txt
+            ${YAFL_PACKAGE_DIR} ${CMAKE_SYSTEM_PROCESSOR}
     DEPENDS yaflc package_system_library stage_system_test
     COMMENT "Packaging the self-installing script")
 

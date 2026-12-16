@@ -6,14 +6,27 @@
 # a header that does not end in a newline gets one first — without it the
 # marker line runs into the archive and the script cannot find its payload.
 #
-#   make_installer.sh HEADER PAYLOAD OUTPUT
+# The version (#228) is read from VERSION_FILE (yafllib/version.cmake writes
+# it at build time): it fills the header's @YAFL_VERSION@, for the script's
+# --version and help, and names the script, yafl-<version>-linux-<arch>.sh in
+# OUTPUT_DIR, so two builds never share a name.
+#
+#   make_installer.sh HEADER PAYLOAD VERSION_FILE OUTPUT_DIR ARCH
 set -e
+version=$(cat "$3")
+if [ -z "$version" ]; then
+    echo "make_installer.sh: $3 holds no version" >&2
+    exit 1
+fi
+output="$4/yafl-$version-linux-$5.sh"
+# The version is digits, dots, letters and +: nothing sed's replacement would
+# read as special.
+sed "s/@YAFL_VERSION@/$version/" "$1" > "$output"
 # tail -c 1 prints the header's last byte; command substitution strips a
 # trailing newline, so a non-empty result means the file ends without one.
 if [ -n "$(tail -c 1 "$1")" ]; then
-    { cat "$1"; printf '\n'; } > "$3"
-else
-    cat "$1" > "$3"
+    printf '\n' >> "$output"
 fi
-cat "$2" >> "$3"
-chmod +x "$3"
+cat "$2" >> "$output"
+chmod +x "$output"
+echo "$output"

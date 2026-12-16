@@ -6,7 +6,7 @@
 # what it holds. Nothing is installed unless --install is passed; run without
 # it the script prints the help below.
 #
-#   ./yafl-linux-<arch>.sh --install [--prefix DIR] [--add-path] [--with-skills]
+#   ./yafl-<version>-linux-<arch>.sh --install [--prefix DIR] [--add-path] [--with-skills]
 #
 # --install        install yaflc and the System library (required)
 # --prefix DIR     install under DIR (default: ~/.local)
@@ -18,6 +18,7 @@
 # --with-vscode    install the YAFL VS Code extension — a language client
 #                  for yaflc --lsp with a syntax grammar — when VS Code
 #                  is present (~/.vscode)
+# --version        print the YAFL version this script installs
 # -h, -?, --help   print this help
 #
 # Under the prefix it lays down bin/yaflc and lib/yafl/ — the self-contained
@@ -27,6 +28,9 @@
 # finds it at runtime, clang preferred, gcc the fallback.
 
 set -e
+
+# The YAFL version this script installs, filled in by make_installer.sh.
+YAFL_VERSION="@YAFL_VERSION@"
 
 # ── the tools this script needs, first ────────────────────────────────────────
 # Everything below runs on these: to find and unpack the embedded archive, and
@@ -45,7 +49,7 @@ fi
 # ── the help ──────────────────────────────────────────────────────────────────
 usage() {
     cat <<USAGE
-yafl — the self-installing compiler
+yafl $YAFL_VERSION — the self-installing compiler
 
 usage: $0 --install [options]
 
@@ -59,6 +63,7 @@ usage: $0 --install [options]
   --with-vscode    install the YAFL VS Code extension — a language client
                    for yaflc --lsp with a syntax grammar — when VS Code
                    is present (~/.vscode)
+  --version        print the YAFL version this script installs
   -h, -?, --help   print this help
 
 The script needs nothing but sh, tar and gzip. Compiling YAFL programs
@@ -100,6 +105,9 @@ while [ $# -gt 0 ]; do
         --with-vscode)
             WITH_VSCODE=yes
             shift ;;
+        --version)
+            echo "yafl $YAFL_VERSION"
+            exit 0 ;;
         # -? must be matched literally: in a case pattern ? is a wildcard.
         -h|-\?|--help)
             usage

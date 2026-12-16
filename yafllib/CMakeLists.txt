@@ -28,6 +28,7 @@ set(SRC_FILES
     yafl.c
     lazy.c
     mmap.c
+    version.c
 )
 
 # The diagnostics — the profiler, the heap profiler and the heap hunt — take
@@ -37,6 +38,19 @@ set(SRC_FILES
 option(YAFL_DIAGNOSTICS "Build the profiler, heap profiler and heap hunt (they use libc's allocator)" ON)
 # Every target that compiles the runtime's sources gets it, tests included.
 set(YAFL_DIAGNOSTICS_DEFINITION YAFL_DIAGNOSTICS=$<BOOL:${YAFL_DIAGNOSTICS}>)
+
+# The YAFL version (#228), from git: version.cmake writes it into
+# yafl_version.h for version.c, and into yafl_version.txt for the installer's
+# name (the top-level CMakeLists). It runs on every build (a custom target is
+# always out of date) and rewrites the header only when the version changed,
+# so a new commit is never missed and an unchanged one rebuilds nothing.
+set(YAFL_VERSION_DIR ${CMAKE_CURRENT_BINARY_DIR}/version)
+add_custom_target(yafl_version
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+            -DOUTPUT_DIR=${YAFL_VERSION_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/version.cmake
+    BYPRODUCTS ${YAFL_VERSION_DIR}/yafl_version.h ${YAFL_VERSION_DIR}/yafl_version.txt
+    COMMENT "Reading the YAFL version from git")
 
 # Static library only — programs link the runtime statically, so there is no
 # shared libyafl.so. The shipped runtime is held to a clean -Wall -Wextra -Werror
@@ -50,6 +64,8 @@ set(YAFL_DIAGNOSTICS_DEFINITION YAFL_DIAGNOSTICS=$<BOOL:${YAFL_DIAGNOSTICS}>)
 # checks is built exactly like the shipped one.
 function(add_yafl_runtime name diagnostics)
     add_library(${name} STATIC ${SRC_FILES})
+    add_dependencies(${name} yafl_version)
+    target_include_directories(${name} PRIVATE ${YAFL_VERSION_DIR})
     target_link_libraries(${name} PRIVATE m)
     target_compile_options(${name} PRIVATE -Wall -Wextra -Werror)
     target_compile_definitions(${name} PRIVATE YAFL_DIAGNOSTICS=${diagnostics})
@@ -73,6 +89,8 @@ set_target_properties(yafl_static PROPERTIES OUTPUT_NAME yafl)
 
 # Create executable with main.c
 add_executable(yafl_exec main.c ${SRC_FILES})
+add_dependencies(yafl_exec yafl_version)
+target_include_directories(yafl_exec PRIVATE ${YAFL_VERSION_DIR})
 target_link_libraries(yafl_exec PRIVATE m)
 target_compile_options(yafl_exec PRIVATE -Wall -Wextra -Werror)
 target_compile_definitions(yafl_exec PRIVATE ${YAFL_DIAGNOSTICS_DEFINITION})

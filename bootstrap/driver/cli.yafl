@@ -1,7 +1,7 @@
 # bootstrap/driver/cli.yafl — the compiler's COMMAND LINE: compiler/main.py,
 # ported flag for flag.
 #
-#   yaflc [-h] [-O LEVEL] [-a OUTFILE] [-c OUTFILE] [-o OUTFILE] [-L DIR]
+#   yaflc [-h] [--version] [-O LEVEL] [-a OUTFILE] [-c OUTFILE] [-o OUTFILE] [-L DIR]
 #              [--profile] [-W WARNING] [--test] [--inline-threshold OPS]
 #              [--no-literal-discovery] [--literal-step-budget STEPS]
 #              files [files ...]
@@ -51,6 +51,7 @@ fun cliMain(argv: List<String>): Int|IOError
   ret match(parse(line, argv, defaultOptions))
     (error: ArgError) => _usageError(line, error)
     (options: CompilerOptions) => options.showHelp ? exitWithOut(help(line, terminalWidth(), wantColour(false)), 0)
+        : options.showVersion ? exitWithOut($"{_programName()} {yaflVersion}\n", 0)
         : options.lsp ? lspMain()
         : match(resolveEnabledWarnings(options.warnings))
           (invalid: InvalidWarning) => _usageError(line, Invalid(invalid.message))
@@ -68,13 +69,13 @@ fun _programName() => baseName(argv0())
 # ── the command line (main.py's ArgumentParser) ──────────────────────────────
 # What it asked for. Repeated -O/-a/-c/-o: the last one wins; -L and -W append.
 
-class [final] CompilerOptions(showHelp: Bool, optimisationLevel: Int, assemblyOutput: String|None, cOutputPath: String|None,
-    executableOutput: String|None, libraryPaths: List<String>, profile: Bool, warnings: List<String>, test: Bool,
-    inlineThreshold: Int, noLiteralDiscovery: Bool, literalStepBudget: Int, files: List<String>, format: Bool,
-    formatCheck: Bool, lsp: Bool)
+class [final] CompilerOptions(showHelp: Bool, showVersion: Bool, optimisationLevel: Int, assemblyOutput: String|None,
+    cOutputPath: String|None, executableOutput: String|None, libraryPaths: List<String>, profile: Bool,
+    warnings: List<String>, test: Bool, inlineThreshold: Int, noLiteralDiscovery: Bool, literalStepBudget: Int,
+    files: List<String>, format: Bool, formatCheck: Bool, lsp: Bool)
 
 
-let defaultOptions = CompilerOptions(false, 0, None, None, None, List(), false, List(), false,
+let defaultOptions = CompilerOptions(false, false, 0, None, None, None, List(), false, List(), false,
     Bootstrap::Lower::Ir::Inlining::cutoffComplexity, false, Bootstrap::Lower::Ir::LiteralDiscovery::stepLimit, List(),
     false, false, false)
 
@@ -86,6 +87,11 @@ fun _commandLine(program: String): Args<CompilerOptions>
           |> (declared) => append(declared,
               Stop(listOf("-h", "--help"), "show this help message and exit",
                   (options: CompilerOptions) => with options(showHelp = true)))
+          # The version (#228): ends the scan, like -h. Only in this compiler:
+          # the Python one exists to build this one, and is never released.
+          |> (declared) => append(declared,
+              Stop(listOf("--version"), "show the version and exit",
+                  (options: CompilerOptions) => with options(showVersion = true)))
           |> (declared) => append(declared, Value(listOf("-O"), "LEVEL", "Optimisation level", _setLevel))
           |> (declared) => append(declared,
               Value(listOf("-a"), "OUTFILE", "Assembly output",

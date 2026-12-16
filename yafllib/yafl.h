@@ -2230,6 +2230,8 @@ EXTERN object_t* sys_terminal_columns(object_t* self);
 // exit (tempdir.c).
 EXTERN str_t     sys_tempdir(object_t* self);               // String|None
 EXTERN str_t     sys_exe_path(object_t* self);              // String|None
+// The YAFL version this runtime was built as (version.c): <major>.<minor>.<commits>+<commit>.
+EXTERN str_t     sys_yafl_version(object_t* self);
 
 // task_str_t: task subtype whose result is a String value, or a union that
 // shares its representation (the compiler's "task_str"). result.head sits at

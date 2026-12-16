@@ -205,13 +205,13 @@ the archive embedded inside it. Build it from the repository root — the
 `yaflc` target is the ~20-minute build described above:
 ```
 cmake -B build
-cmake --build build --target installer  # -> build/package/yafl-linux-<arch>.sh
+cmake --build build --target installer  # -> build/package/yafl-<version>-linux-<arch>.sh
 ```
 Copy the script to the machine it is for and run it with `--install`; it
 installs under `~/.local` unless told otherwise. Run without `--install` it
 prints the help and does nothing:
 ```
-sh yafl-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
+sh yafl-<version>-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
 ```
 More options:
 * `--add-path` puts `<prefix>/bin` on the `PATH` in your shell config
@@ -233,6 +233,18 @@ More options:
 clang or gcc on `PATH`, which the script warns about if neither is there. The
 script is built for the architecture of the machine that built it, so build it
 on each target architecture — or install from source.
+
+### Versions
+
+`yaflc --version` prints the version it was built as, and so does the
+self-installing script. A version is `<major>.<minor>.<count>+<commit>`: the
+newest `v<major>.<minor>` tag before the build, the number of commits since it,
+and the commit itself — `0.1.12+60541848` is the twelfth commit after `v0.1`.
+A build from a tree with uncommitted changes ends in `.modified`. Every commit
+is a new version, so nothing needs bumping; a new `v<major>.<minor>` tag starts
+the count again. The version is read from git when the runtime is built
+(`yafllib/version.cmake`), so a build from a copy with no git history is
+`0.0.0+unknown`.
 
 ### Running the tests
 
