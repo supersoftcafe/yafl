@@ -1,9 +1,10 @@
-"""bootstrap/hashes.yafl — LineRef.hash6 ported to YAFL (full MD5 + base64 +
-alphanumeric filter). Every `name@hash6` in the ported compiler must equal
-the Python compiler's byte for byte, so this diffs the two over hundreds of
-(filename, line, col) triples: every declaration site in the corpus plus
-randomised cases covering multi-block MD5 inputs and boundary lengths
-(55/56/57 bytes — the padding split points).
+"""bootstrap/hashes.yafl — LineRef.hash6 in the port: the runtime's MD5 and
+base64 (yafllib/hash.c), and the port's alphanumeric filter. Every
+`name@hash6` in the ported compiler must equal the Python compiler's byte for
+byte, so this diffs the two over hundreds of (filename, line, col) triples:
+every declaration site in the corpus plus randomised cases covering
+multi-block MD5 inputs and boundary lengths (55/56/57 bytes — the padding
+split points).
 """
 from __future__ import annotations
 

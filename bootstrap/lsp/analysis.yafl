@@ -19,6 +19,8 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::Specs
 import Bootstrap::Driver::Libraries
 import Bootstrap::Driver::LibraryRules
 import Bootstrap::Driver::Main
@@ -231,22 +233,29 @@ fun isEdited(known: Known, unit: String): Bool
 fun outcomeFor(known: Known, unit: String): Outcome
   ret isEdited(known, unit) ? known.edited : known.baseline
 
-# The diagnostics in `unit`, with those in no file, which every unit shows.
+# The diagnostics in `unit`, with those in no file, which every unit shows:
+# every one the latest analysis found there, and, in a unit not edited since,
+# every one the baseline found.
 fun knownErrors(known: Known, unit: String): Set<Diagnostic>
+  fun shown(error: Diagnostic): Bool
+    ret error.lineRef.filename == unit || error.lineRef.filename == ""
+
   fun nowhere(error: Diagnostic): Bool
     ret error.lineRef.filename == ""
 
-  ret filter(outcomeFor(known, unit).errors, (error) => error.lineRef.filename == unit)
-      |> (inUnit) => union(inUnit, union(filter(known.baseline.errors, nowhere), filter(known.edited.errors, nowhere)))
+  let fromBaseline = isEdited(known, unit) ? filter(known.baseline.errors, nowhere)
+      : filter(known.baseline.errors, shown)
+  ret union(filter(known.edited.errors, shown), fromBaseline)
 
 
 # ── a whole analysis ─────────────────────────────────────────────────────────
 
-# The program as the last whole analysis left it: each unit's text then, and
-# its statements converged and prepared for the checks, by unit; and what was
-# found. A statement's unit is the file its line reference names; the regex
-# globals, which are in no unit, are never edited.
-class [final] Baseline(texts: Dict<String, String>, converged: Dict<String, List<Statement>>,
+# The program as the last whole analysis left it: each unit as parsed then,
+# and its statements converged and prepared for the checks, by unit; and what
+# was found. A statement's unit is the file its line reference names; the
+# regex globals are the unit `$regexes` (fixGlobalRegexes), which is never
+# edited.
+class [final] Baseline(units: Dict<String, ParsedUnit>, converged: Dict<String, List<Statement>>,
     prepared: Dict<String, List<Statement>>, outcome: Outcome)
 
 # A whole analysis: what it found, and the baseline it leaves when the program
@@ -255,11 +264,6 @@ class [final] Examined(outcome: Outcome, baseline: Baseline|None)
 
 # The whole program, on the libraries.
 fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, ParsedUnit>, enabled: Set<String>): Examined
-  fun texts(): Dict<String, String>
-    ret fold(keys(units), Dict<String, String>(), (found: Dict<String, String>, unit: String) => match(get(units, unit))
-      (parsed: ParsedUnit) => put(found, unit, parsed.text)
-      () => found)
-
   fun byUnit(statements: List<Statement>): Dict<String, List<Statement>>
     ret fold(statements, Dict<String, List<Statement>>(),
         (found: Dict<String, List<Statement>>, statement: Statement) => put(found, statement.lineRef.filename,
@@ -267,7 +271,7 @@ fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, Pars
 
   fun baselineOf(layer: LayerOutcome): Baseline|None
     ret match(layer.statements)
-      (statements: LayerStatements) => Baseline(texts(), byUnit(statements.converged), byUnit(statements.prepared),
+      (statements: LayerStatements) => Baseline(units, byUnit(statements.converged), byUnit(statements.prepared),
           layer.outcome)
       () => None
 
@@ -283,14 +287,15 @@ fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, Pars
 # The units edited since the baseline: changed, added, or gone.
 fun editedUnits(baseline: Baseline, units: Dict<String, ParsedUnit>): Set<String>
   fun isChanged(unit: String): Bool
-    ret match(get(baseline.texts, unit), get(units, unit))
-      (before: String, now: ParsedUnit) => before != now.text
+    ret match(get(baseline.units, unit), get(units, unit))
+      (before: ParsedUnit, now: ParsedUnit) => before.text != now.text
       (before, now) => true
 
-  ret filter(union(keys(baseline.texts), keys(units)), isChanged)
+  ret filter(union(keys(baseline.units), keys(units)), isChanged)
 
 # The units `edited`, analysed on the baseline's others: converged on their
-# converged statements, checked on their prepared ones.
+# converged statements, checked on their prepared ones. Each edited unit's
+# declarations keep the names the baseline gave them (baselineNames).
 fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units: Dict<String, ParsedUnit>,
     edited: Set<String>, enabled: Set<String>): Outcome
   # Every statement of the units not edited, unit by unit in name order.
@@ -298,15 +303,127 @@ fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units:
     ret sort(filter(keys(byUnit), (unit) => !contains(edited, unit)))
         |> (kept) => flatMap(kept, (unit) => get(byUnit, unit) ?? List())
 
-  ret match(statementsOf(units, sort(filter(edited, (unit) => contains(units, unit)))))
-    (errors: Set<Diagnostic>) => outcomeOf(errors)
-    (statements: List<Statement>) => _layerExamined(libraries, root, statements,
-        rootResolver(others(baseline.converged), libraries.base),
-        rootResolver(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
+  # `unit` as edited, its declarations named as the baseline named them.
+  fun renamed(found: Dict<String, ParsedUnit>, unit: String): Dict<String, ParsedUnit>
+    ret match(get(baseline.units, unit), get(found, unit))
+      (:ParsedUnit(parsed = earlier: List<Statement>), now: ParsedUnit(parsed = latest: List<Statement>)) => put(found,
+          unit, with now(parsed = baselineNames(earlier, latest)))
+      () => found
+
+  ret fold(edited, units, renamed)
+      |> (current) => statementsOf(current, sort(filter(edited, (unit) => contains(current, unit))))
+      |> (parsed) => match(parsed)
+        (errors: Set<Diagnostic>) => outcomeOf(errors)
+        (statements: List<Statement>) => _layerExamined(libraries, root, statements,
+            rootResolver(others(baseline.converged), libraries.base),
+            rootResolver(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
 
 # The edited units' regex literals become globals of their own layer, named
 # apart from the baseline's (fixGlobalRegexes), as a library's are.
 let _editedRegexOwner: String = "$edited"
+
+
+# ── the baseline's names ─────────────────────────────────────────────────────
+# A declaration's unique name says where it is written (`name@hash6`), so an
+# edit that moves a declaration renames it, while the baseline's other units
+# still name it as it was. An edited unit's declarations take back the
+# baseline's names: those other units can name, which are those of its top
+# level, enum variants included, and the fields and members of its classes and
+# enums. The n-th declaration of a name in a declaration is the n-th of that
+# name there before. A name declared more or fewer times there than before
+# keeps its new names until the next whole analysis, since which is which is
+# not known.
+
+# The names declared so far: each distinct one, in the order first declared,
+# by the declaration it is in and its name with the hash cut.
+class [final] _Declarations(names: Dict<String, List<String>>, seen: Set<String>)
+
+# `latest`, a unit as parsed now, its declarations named as in `earlier`, the
+# same unit as the baseline parsed it.
+fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<Statement>
+  # A class's constructor has its class's name, and an enum leaf's its leaf's,
+  # so each is a name already seen.
+  fun declared(statements: List<Statement>): Dict<String, List<String>>
+    fun recorded(found: _Declarations, owner: String, name: String): _Declarations
+      let key = $"{owner}/{bareName(name)}"
+      ret contains(found.seen, name) ? found
+          : with found(names = put(found.names, key, append(get(found.names, key) ?? List(), name)),
+              seen = add(found.seen, name))
+
+    # The fields of a class or of an enum's level.
+    fun fields(found: _Declarations, owner: String, parameters: Statement): _Declarations
+      ret match(parameters)
+        (destructure: DestructureStatement) => fold(destructure.targets, found,
+            (inner, field) => declaration(inner, owner, field))
+        () => found
+
+    fun declaration(found: _Declarations, owner: String, statement: Statement): _Declarations
+      ret match(statement)
+        (enumeration: EnumStatement) => recorded(found, owner, enumeration.name)
+            |> (named) => fields(named, bareName(enumeration.name), enumeration.parameters)
+            |> (withFields) => fold(enumeration.variants, withFields,
+                (inner, variant) => declaration(inner, owner, variant))
+        (cls: ClassStatement) => recorded(found, owner, cls.name)
+            |> (named) => fields(named, bareName(cls.name), cls.parameters)
+            |> (withFields) => fold(cls.statements, withFields,
+                (inner, member) => declaration(inner, bareName(cls.name), member))
+        (named: NamedStatement) => recorded(found, owner, named.name)
+        () => found
+
+    ret fold(statements, _Declarations(Dict(), Set()), (found, statement) => declaration(found, "", statement)).names
+
+  # Each name now that the baseline wrote otherwise, to the baseline's.
+  fun renames(before: Dict<String, List<String>>, now: Dict<String, List<String>>): Dict<String, String>
+    fun [tail] sameLength(first: List<String>, second: List<String>): Bool
+      ret isEmpty(first) || isEmpty(second) ? isEmpty(first) && isEmpty(second)
+          : sameLength(dropOne(first), dropOne(second))
+
+    ret fold(keys(now), Dict<String, String>(),
+        (found: Dict<String, String>, key: String) => match(get(before, key), get(now, key))
+          (earlierNames: List<String>, latestNames: List<String>) if sameLength(earlierNames, latestNames) =>
+              zipFold(latestNames, earlierNames, found,
+                  (pairs: Dict<String, String>, name: String, kept: String) =>
+                      name == kept ? pairs : put(pairs, name, kept))
+          () => found)
+
+  # Where the parser writes a declaration's unique name: the declaration; a
+  # class constructor's type and the entries of the value it makes; an enum
+  # leaf constructor's type, and the value it makes with its fields.
+  fun renamed(names: Dict<String, String>): List<Statement>
+    fun baselineName(name: String): String
+      ret get(names, name) ?? name
+
+    fun entry(item: TupleEntryExpression): TupleEntryExpression
+      ret with item(name = baselineName(item.name))
+
+    fun argument(item: FieldArgument): FieldArgument
+      ret with item(name = baselineName(item.name))
+
+    fun statement(found: Statement): Statement|None
+      ret match(found)
+        (named: NamedStatement) if contains(names, named.name) => with named(name = baselineName(named.name))
+        () => None
+
+    fun spec(found: TypeSpec): TypeSpec|None
+      ret match(found)
+        (named: NamedSpec) if contains(names, named.name) => with named(name = baselineName(named.name))
+        (classType: ClassSpec) if contains(names, classType.name) => with classType(name = baselineName(classType.name))
+        () => None
+
+    fun expression(found: Expression): Expression|None
+      ret match(found)
+        (named: NamedExpression) if contains(names, named.name) => with named(name = baselineName(named.name))
+        (tuple: TupleExpression) if any(tuple.expressions, (item) => contains(names, item.name)) =>
+            with tuple(expressions = map(tuple.expressions, entry))
+        (made: NewEnumExpression) if contains(names, made.rootName) || contains(names, made.leafName)
+            || any(made.fieldArguments, (item) => contains(names, item.name)) =>
+            with made(rootName = baselineName(made.rootName), leafName = baselineName(made.leafName),
+                fieldArguments = map(made.fieldArguments, argument))
+        () => None
+
+    ret isEmpty(names) ? latest : rewriteStatements(latest, Rewrite(expression, spec, statement))
+
+  ret renamed(renames(declared(earlier), declared(latest)))
 
 
 # ── one layer ────────────────────────────────────────────────────────────────

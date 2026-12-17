@@ -152,9 +152,8 @@ the baseline's other files, as the program is on the libraries, so an edit
 costs what its files cost, not what the program does. Every file not edited
 keeps what the baseline found in it: its diagnostics, its uses of names and its
 declarations. So an edit that breaks another file shows there only at the next
-whole analysis, and a reference from another file to a declaration whose
-position moved is found again then too. The editor asks for one with the
-command **YAFL: Analyse the Whole Workspace**. A client that can refresh
+whole analysis. The editor asks for one with the command **YAFL: Analyse the
+Whole Workspace**. A client that can refresh
 (`workspace.diagnostics.refreshSupport`) is then sent
 `workspace/diagnostic/refresh`, the one request the server makes, so that it
 pulls every document's diagnostics again.
@@ -162,8 +161,16 @@ pulls every document's diagnostics again.
 A whole analysis that stops before the checks (the program does not parse,
 declares into a library's namespace, has an invalid regular expression, or
 does not converge) leaves no baseline, and the next analysis is of the whole
-program again. Each file is parsed only when
-its text has changed.
+program again. Each file is parsed only when its text has changed.
+
+A declaration's unique name is where it is written, so an edit that moves one
+renames it, while the files not edited still use the name the baseline gave
+it. An edited file's top-level declarations, enum variants included, take
+back the baseline's names: the n-th declaration of a name is the n-th of that
+name in the baseline. Where a name is now declared more or fewer times than in
+the baseline (an overload added or removed), its declarations keep their new
+names, and the other files' uses of them are out of date until the next whole
+analysis.
 
 Navigation needs no index of its own. Every declaration's name is unique from
 the parse on (`name@hash`, the hash taken from where it is declared), and

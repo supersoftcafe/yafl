@@ -10,7 +10,7 @@ Language support for [YAFL](../README.md) source files (`.yafl`):
   type, only the files edited since the last whole analysis are analysed
   again, so what an edit does to another file shows after the command
   **YAFL: Analyse the Whole Workspace** (the server's `yafl/analyse`). The
-  whole workspace is analysed when the server starts.
+  whole workspace is analysed the first time the server needs an analysis.
 
 - **Tests in the Test Explorer** (`testing.js`) — each `[test]` function is
   listed (the server's `yafl/tests`) and runs from the Testing view or the

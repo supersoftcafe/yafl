@@ -20,23 +20,24 @@ import System::Containers
 # ── hash6: base64(md5("file:line:col")), alphanumerics only, first six ──────
 
 fun hash6(filename: String, line: Int, column: Int): String
+  fun isAlphanumeric(character: Int32): Bool
+    ret match(character)
+      (*'0' .. '9' | 'a' .. 'z' | 'A' .. 'Z') => true
+      () => false
+
+  # The first `left` alphanumeric characters of `text` from `at`, after
+  # `taken`.
+  fun [tail] takeAlphanumerics(text: String, at: Int, left: Int, taken: String): String
+    if left == 0 || at >= length(text)
+      ret taken
+    ret isAlphanumeric(byteAt(text, at)) ? takeAlphanumerics(text, at + 1, left - 1, taken + slice(text, at, at + 1))
+        : takeAlphanumerics(text, at + 1, left, taken)
+
   ret takeAlphanumerics(md5Base64($"{filename}:{line}:{column}"), 0, 6, "")
 
 # Standard base64, with padding, of the 16-byte MD5 digest of `message`'s
 # UTF-8 bytes: Python's base64.b64encode(hashlib.md5(message).digest()).
 fun [foreign("hash_md5_base64"), sync] md5Base64(message: String): String
-
-fun isAlphanumeric(character: Int32): Bool
-  ret match(character)
-    (*'0' .. '9' | 'a' .. 'z' | 'A' .. 'Z') => true
-    () => false
-
-# The first `left` alphanumeric characters of `text` from `at`, after `taken`.
-fun [tail] takeAlphanumerics(text: String, at: Int, left: Int, taken: String): String
-  if left == 0 || at >= length(text)
-    ret taken
-  ret isAlphanumeric(byteAt(text, at)) ? takeAlphanumerics(text, at + 1, left - 1, taken + slice(text, at, at + 1))
-      : takeAlphanumerics(text, at + 1, left, taken)
 
 
 # ── 32-bit helpers ───────────────────────────────────────────────────────────
@@ -51,18 +52,6 @@ fun not32(value: Int): Int
 
 fun rotateLeft32(value: Int, count: Int): Int
   ret (value << count | value >> 32 - count) & mask32
-
-# The 32-bit value of the 8 hex characters at `at`: one entry of a packed
-# table.
-fun hexWordAt(text: String, at: Int): Int
-  fun [tail] digits(from: Int, left: Int, total: Int): Int
-    if left == 0
-      ret total
-    let character = byteAt(text, from)
-    let digit = character <= '9' ? Int(character - '0') : Int(character - 'a') + 10
-    ret digits(from + 1, left - 1, total * 16 + digit)
-
-  ret digits(at, 8, 0)
 
 # The length of a message padded for SHA1 and SHA256: the bytes, 0x80, zeros,
 # and the 8-byte bit length, to a multiple of 64.
@@ -172,7 +161,7 @@ fun sha1Hex(msg: String): String
 # 64-entry K table, and a schedule built from rotate-RIGHT mixes. ────────────
 
 # K[i] = first 32 bits of the fractional part of the cube root of the i'th
-# prime, packed as 64 x 8 hex chars, read by hexWordAt.
+# prime, packed as 64 x 8 hex chars, read by sha256K0f.
 let sha256K = "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5"
     + "d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174"
     + "e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da"
@@ -182,8 +171,16 @@ let sha256K = "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5"
     + "19a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3"
     + "748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
 
+# K[i]: the 32-bit value of its 8 hex characters.
 fun sha256K0f(i: Int): Int
-  ret hexWordAt(sha256K, i * 8)
+  fun [tail] digits(from: Int, left: Int, total: Int): Int
+    if left == 0
+      ret total
+    let character = byteAt(sha256K, from)
+    let digit = character <= '9' ? Int(character - '0') : Int(character - 'a') + 10
+    ret digits(from + 1, left - 1, total * 16 + digit)
+
+  ret digits(i * 8, 8, 0)
 
 fun rotr32(x: Int, c: Int): Int
   ret (x >> c | x << 32 - c) & mask32

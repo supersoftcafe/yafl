@@ -328,7 +328,7 @@ class TestDiagnostics(_Workspace):
     _HELPER = "namespace Main\nimport System\nfun helper(): Int\n  ret 0\n"
     _NO_HELPER = "namespace Main\nimport System\nfun other(): Int\n  ret 0\n"
 
-    def test_an_edit_reaches_another_file_at_the_next_full_analysis(self):
+    def test_an_edit_reaches_another_file_at_the_next_whole_analysis(self):
         # Only the edited file is analysed again: main.yafl keeps what the
         # first analysis, of the whole program, found in it, until the client
         # asks for another.
@@ -392,6 +392,30 @@ class TestDiagnostics(_Workspace):
         self.assertIn("Sized", messages)
         self.assertIn("helper", messages)
 
+    def test_declarations_moved_in_an_edited_file_keep_their_names(self):
+        # A declaration's unique name is where it is written. The other file
+        # names the class, the interface and the enum as the whole analysis
+        # found them, before the edit moved each of them down a line.
+        shapes = ("namespace Main\nimport System\n"
+                  "class [final] Point(x: Int)\n"
+                  "interface Sized\n  fun size(): Int\n"
+                  "enum Colour\n  enum Red()\n  enum Shade(level: Int)\n"
+                  "fun measure(item: Sized): Int\n  ret item.size()\n")
+        self._write("main.yafl", "namespace Main\nimport System\n"
+                                 "fun origin(): Point\n  ret Point(0)\n"
+                                 "fun dark(): Colour\n  ret Shade(9)\n"
+                                 "class [final] Box(count: Int) : Sized\n  fun size(): Int\n    ret count\n"
+                                 "fun main(): Int\n  ret origin().x + measure(Box(1))\n")
+        self._write("lib/shapes.yafl", shapes)
+        moved = shapes.replace("import System\n", "import System\n\n") + (
+            "fun again(): Int\n  ret origin().x + measure(Box(2)) + match(dark())\n"
+            "    (shade: Shade) => shade.level\n    () => 0\n")
+        items = self._session(self._pull(2, "lib/shapes.yafl"),
+                              self._open("lib/shapes.yafl", moved),
+                              self._pull(3, "lib/shapes.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual([], items[3])
+
     def test_a_new_file_is_analysed(self):
         self._write("main.yafl", self._CLEAN)
         items = self._session(self._pull(2, "main.yafl"),
@@ -416,7 +440,7 @@ class TestDiagnostics(_Workspace):
         self.assertEqual([], items[3])
         self.assertIn("invalid regex", " ".join(message for *_, message in self._summary(items[4])))
 
-    def test_a_full_analysis_asks_the_client_to_pull_again(self):
+    def test_a_whole_analysis_asks_the_client_to_pull_again(self):
         # Only a client that says it can refresh is asked.
         self._write("main.yafl", self._CLEAN)
         refreshing = {"workspace": {"diagnostics": {"refreshSupport": True}}}
@@ -619,6 +643,42 @@ class TestNavigation(_Workspace):
         self.assertEqual(sorted(before), sorted(self._where(location) for location in got[2]))
         self.assertEqual(sorted(before + [(main, 9, "helper")]), sorted(self._where(location) for location in got[3]))
         self.assertEqual((helper, 3, "helper"), self._where(got[4]))
+
+    def test_a_declaration_moved_in_an_edited_file_is_found_where_it_is_now(self):
+        point_text = "namespace Main\nimport System\nclass [final] Point(x: Int)\n"
+        self._write("main.yafl", "namespace Main\nimport System\nfun origin(): Point\n  ret Point(0)\n")
+        self._write("lib/point.yafl", point_text)
+        point = self._uri("lib/point.yafl")
+        got = self._session(
+            self._at(2, "textDocument/definition", "main.yafl", 2, 14),
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": point, "languageId": "yafl", "version": 1,
+                "text": point_text.replace("import System\n", "import System\n\n")}}),
+            self._at(3, "textDocument/definition", "main.yafl", 2, 14))
+        # Where the open document has it: the file on disk is as it was.
+        self.assertEqual((point, 2, "Point"), self._where(got[2]))
+        self.assertEqual((point, 3, 14), (got[3]["uri"], got[3]["range"]["start"]["line"],
+                                          got[3]["range"]["start"]["character"]))
+
+    def test_the_members_of_a_class_moved_in_an_edited_file_keep_their_uses(self):
+        # The other file's uses name the field and the method as the whole
+        # analysis found them, before the edit moved the class down a line.
+        point_text = ("namespace Main\nimport System\nclass [final] Point(x: Int)\n"
+                      "  fun twice(): Int\n    ret x * 2\n")
+        self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n"
+                                 "  let p = Point(1)\n  ret p.x + p.twice()\n")
+        self._write("lib/point.yafl", point_text)
+        point, main = self._uri("lib/point.yafl"), self._uri("main.yafl")
+        moved = point_text.replace("import System\n", "import System\n\n")
+        got = self._session(
+            self._at(2, "textDocument/definition", "main.yafl", 4, 8),
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": point, "languageId": "yafl", "version": 1, "text": moved}}),
+            self._at(3, "textDocument/references", "lib/point.yafl", 3, 20, context={"includeDeclaration": False}),
+            self._at(4, "textDocument/references", "lib/point.yafl", 4, 6, context={"includeDeclaration": False}))
+        self.assertEqual((point, 2, "x"), self._where(got[2]))
+        self.assertIn((main, 4, "x"), [self._where(location) for location in got[3]])
+        self.assertEqual([(main, 4, "twice")], [self._where(location) for location in got[4]])
 
     def test_a_qualified_name_is_the_end_of_its_path(self):
         text = "namespace Main\nimport System\nfun main(): Int\n  ret System::length(\"ab\")\n"
