@@ -728,6 +728,18 @@ def __checked_layer(new_statements: list[s.Statement], base: g.ResolverRoot | No
     language server checks its libraries once and its program on them). A
     compile has none. `whole_program`: whether the statements are one program
     to build, which has exactly one main (__collect_diagnostics)."""
+    new_statements, resolver = __prepared_layer(new_statements, base)
+    return __checked_program(new_statements, resolver, enabled_warnings, whole_program)
+
+
+def __prepared_layer(new_statements: list[s.Statement], base: g.ResolverRoot | None
+                     ) -> tuple[list[s.Statement], g.Resolver]:
+    """The statements as the checks take them: global lambdas lowered to
+    functions and the affine drops in, converged again when the drops changed
+    anything; and the resolver the checks use, which is the one over the
+    statements as they came in unless the drops converged them again. The
+    port's language server keeps a program's statements, so that a later
+    analysis of the files edited since can check them on the rest (#235)."""
     resolver = g.ResolverRoot(new_statements, base)
 
     # A global `let` holding a lambda is a function by another name — rewrite
@@ -742,7 +754,7 @@ def __checked_layer(new_statements: list[s.Statement], base: g.ResolverRoot | No
     new_statements, dropped = lowering.drops.insert_drops(new_statements, base)
     if dropped:
         new_statements, resolver, _passes = __converge(new_statements, base)
-    return __checked_program(new_statements, resolver, enabled_warnings, whole_program)
+    return new_statements, resolver
 
 
 def __checked_program(new_statements: list[s.Statement], resolver: g.Resolver,

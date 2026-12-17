@@ -9,14 +9,19 @@
 # converged libraries, and runs the check phase on it alone, on the checked
 # libraries: what a compile does to every layer at once (`analyse`), done to
 # the one layer that changes. A program that does not parse gets its parse
-# errors and nothing more.
+# errors and nothing more. Once a whole analysis has converged the program,
+# later analyses re-analyse only the units edited since, as a layer on the
+# rest (#235).
 
 namespace Bootstrap::Lsp::Analysis
 
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::Specs
 import Bootstrap::Driver::Libraries
 import Bootstrap::Driver::LibraryRules
 import Bootstrap::Driver::Main
@@ -155,60 +160,318 @@ fun _baseOf(layers: List<List<Statement>>): RRoot|None
 
 
 # ── the program ──────────────────────────────────────────────────────────────
+# A WHOLE analysis parses, converges and checks every unit of the program, on
+# the libraries. It runs when the server has nothing to start from, and when
+# the client asks for one (`yafl/analyse`). It leaves a BASELINE: each unit's
+# text then, and its statements converged and prepared for the checks.
+#
+# Every other analysis re-analyses only the units EDITED since the baseline:
+# those whose text is not the baseline's, those added and those gone. They
+# converge and are checked as a layer of their own, on the baseline's other
+# units, as the program is on the libraries; every other unit keeps what the
+# baseline found in it. So an edit's effect on a unit not edited shows at the
+# next whole analysis (#235).
+#
+# Parsing is per unit, and a unit whose text has not changed is not parsed
+# again.
 
-# What an analysis finds: every diagnostic, errors and warnings together,
-# each carrying the unit it is in; every use of a name in the program; the
-# program's declarations, by unique name; and its `[test]` functions, or None
-# when the program did not get far enough to say (it does not parse).
-class [final] Examined(errors: Set<Diagnostic>, uses: Uses, places: Dict<String, Place>,
-    tests: List<TestEntry>|None)
+# A unit as last parsed: its text, and its statements or its parse errors.
+class [final] ParsedUnit(text: String, parsed: List<Statement>|Set<Diagnostic>)
+
+# Every unit of `sources`, parsed again only when its text is not the one
+# `cache` holds for it.
+fun parsedUnits(cache: Dict<String, ParsedUnit>, sources: List<LibSource>): Dict<String, ParsedUnit>
+  fun parsedUnit(source: LibSource): ParsedUnit
+    ret match(get(cache, source.fileName))
+      (cached: ParsedUnit) if cached.text == source.text => cached
+      () => ParsedUnit(source.text, parseUnit(source))
+
+  ret fold(sources, Dict<String, ParsedUnit>(),
+      (units: Dict<String, ParsedUnit>, source: LibSource) => put(units, source.fileName, parsedUnit(source)))
+
+# The statements of the units `names`, in that order; or every parse error
+# among them.
+fun statementsOf(units: Dict<String, ParsedUnit>, names: List<String>): List<Statement>|Set<Diagnostic>
+  fun added(found: (statements: List<Statement>, errors: Set<Diagnostic>),
+      name: String): (statements: List<Statement>, errors: Set<Diagnostic>)
+    ret match(get(units, name))
+      (unit: ParsedUnit) => match(unit.parsed)
+        (statements: List<Statement>) => (statements = concat(found.statements, statements), errors = found.errors)
+        (failures: Set<Diagnostic>) => (statements = found.statements, errors = union(found.errors, failures))
+      () => found
+
+  ret fold(names, (statements = List<Statement>(), errors = Set<Diagnostic>()), added)
+      |> (found) => isEmpty(found.errors) ? found.statements : found.errors
+
+# The program's statements: every unit's, in unit-name order, as a compile
+# parses them (parseUnits).
+fun programStatements(units: Dict<String, ParsedUnit>): List<Statement>|Set<Diagnostic>
+  ret statementsOf(units, sort(keys(units)))
+
+
+# ── what an analysis finds ───────────────────────────────────────────────────
+
+# What analysing some units found: every diagnostic, errors and warnings
+# together, each carrying the unit it is in; every use of a name; and the
+# declarations, by unique name.
+class [final] Outcome(errors: Set<Diagnostic>, uses: Uses, places: Dict<String, Place>)
+
+fun outcomeOf(errors: Set<Diagnostic>): Outcome
+  ret Outcome(errors, noUses(), Dict())
+
+# What is known of the program: what the baseline found, for the units not
+# edited since; and what the latest analysis found, for those that were.
+class [final] Known(baseline: Outcome, edited: Outcome, editedUnits: Set<String>)
+
+# What one analysis found, with nothing edited since.
+fun knownAlone(outcome: Outcome): Known
+  ret Known(outcome, outcomeOf(Set()), Set())
+
+fun isEdited(known: Known, unit: String): Bool
+  ret contains(known.editedUnits, unit)
+
+# The outcome that speaks for `unit`.
+fun outcomeFor(known: Known, unit: String): Outcome
+  ret isEdited(known, unit) ? known.edited : known.baseline
+
+# The diagnostics in `unit`, with those in no file, which every unit shows:
+# every one the latest analysis found there, and, in a unit not edited since,
+# every one the baseline found.
+fun knownErrors(known: Known, unit: String): Set<Diagnostic>
+  fun shown(error: Diagnostic): Bool
+    ret error.lineRef.filename == unit || error.lineRef.filename == ""
+
+  fun nowhere(error: Diagnostic): Bool
+    ret error.lineRef.filename == ""
+
+  let fromBaseline = isEdited(known, unit) ? filter(known.baseline.errors, nowhere)
+      : filter(known.baseline.errors, shown)
+  ret union(filter(known.edited.errors, shown), fromBaseline)
+
+
+# ── a whole analysis ─────────────────────────────────────────────────────────
+
+# The program as the last whole analysis left it: each unit as parsed then,
+# and its statements converged and prepared for the checks, by unit; and what
+# was found. A statement's unit is the file its line reference names; the
+# regex globals are the unit `$regexes` (fixGlobalRegexes), which is never
+# edited.
+class [final] Baseline(units: Dict<String, ParsedUnit>, converged: Dict<String, List<Statement>>,
+    prepared: Dict<String, List<Statement>>, outcome: Outcome)
+
+# A whole analysis: what it found, and the baseline it leaves when the program
+# converged.
+class [final] Examined(outcome: Outcome, baseline: Baseline|None)
+
+# The whole program, on the libraries.
+fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, ParsedUnit>, enabled: Set<String>): Examined
+  fun byUnit(statements: List<Statement>): Dict<String, List<Statement>>
+    ret fold(statements, Dict<String, List<Statement>>(),
+        (found: Dict<String, List<Statement>>, statement: Statement) => put(found, statement.lineRef.filename,
+            append(get(found, statement.lineRef.filename) ?? List(), statement)))
+
+  fun baselineOf(layer: LayerOutcome): Baseline|None
+    ret match(layer.statements)
+      (statements: LayerStatements) => Baseline(units, byUnit(statements.converged), byUnit(statements.prepared),
+          layer.outcome)
+      () => None
+
+  ret match(programStatements(units))
+    (errors: Set<Diagnostic>) => Examined(outcomeOf(errors), None)
+    (statements: List<Statement>) => _layerExamined(libraries, root, statements, libraries.base, libraries.checked,
+        None, enabled)
+        |> (layer) => Examined(layer.outcome, baselineOf(layer))
+
+
+# ── the edited units ─────────────────────────────────────────────────────────
+
+# The units edited since the baseline: changed, added, or gone.
+fun editedUnits(baseline: Baseline, units: Dict<String, ParsedUnit>): Set<String>
+  fun isChanged(unit: String): Bool
+    ret match(get(baseline.units, unit), get(units, unit))
+      (before: ParsedUnit, now: ParsedUnit) => before.text != now.text
+      (before, now) => true
+
+  ret filter(union(keys(baseline.units), keys(units)), isChanged)
+
+# The units `edited`, analysed on the baseline's others: converged on their
+# converged statements, checked on their prepared ones. Each edited unit's
+# declarations keep the names the baseline gave them (baselineNames).
+fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units: Dict<String, ParsedUnit>,
+    edited: Set<String>, enabled: Set<String>): Outcome
+  # Every statement of the units not edited, unit by unit in name order.
+  fun others(byUnit: Dict<String, List<Statement>>): List<Statement>
+    ret sort(filter(keys(byUnit), (unit) => !contains(edited, unit)))
+        |> (kept) => flatMap(kept, (unit) => get(byUnit, unit) ?? List())
+
+  # `unit` as edited, its declarations named as the baseline named them.
+  fun renamed(found: Dict<String, ParsedUnit>, unit: String): Dict<String, ParsedUnit>
+    ret match(get(baseline.units, unit), get(found, unit))
+      (:ParsedUnit(parsed = earlier: List<Statement>), now: ParsedUnit(parsed = latest: List<Statement>)) => put(found,
+          unit, with now(parsed = baselineNames(earlier, latest)))
+      () => found
+
+  ret fold(edited, units, renamed)
+      |> (current) => statementsOf(current, sort(filter(edited, (unit) => contains(current, unit))))
+      |> (parsed) => match(parsed)
+        (errors: Set<Diagnostic>) => outcomeOf(errors)
+        (statements: List<Statement>) => _layerExamined(libraries, root, statements,
+            rootResolver(others(baseline.converged), libraries.base),
+            rootResolver(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
+
+# The edited units' regex literals become globals of their own layer, named
+# apart from the baseline's (fixGlobalRegexes), as a library's are.
+let _editedRegexOwner: String = "$edited"
+
+
+# ── the baseline's names ─────────────────────────────────────────────────────
+# A declaration's unique name says where it is written (`name@hash6`), so an
+# edit that moves a declaration renames it, while the baseline's other units
+# still name it as it was. An edited unit's declarations take back the
+# baseline's names: those other units can name, which are those of its top
+# level, enum variants included, and the fields and members of its classes and
+# enums. The n-th declaration of a name in a declaration is the n-th of that
+# name there before. A name declared more or fewer times there than before
+# keeps its new names until the next whole analysis, since which is which is
+# not known.
+
+# The names declared so far: each distinct one, in the order first declared,
+# by the declaration it is in and its name with the hash cut.
+class [final] _Declarations(names: Dict<String, List<String>>, seen: Set<String>)
+
+# `latest`, a unit as parsed now, its declarations named as in `earlier`, the
+# same unit as the baseline parsed it.
+fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<Statement>
+  # A class's constructor has its class's name, and an enum leaf's its leaf's,
+  # so each is a name already seen.
+  fun declared(statements: List<Statement>): Dict<String, List<String>>
+    fun recorded(found: _Declarations, owner: String, name: String): _Declarations
+      let key = $"{owner}/{bareName(name)}"
+      ret contains(found.seen, name) ? found
+          : with found(names = put(found.names, key, append(get(found.names, key) ?? List(), name)),
+              seen = add(found.seen, name))
+
+    # The fields of a class or of an enum's level.
+    fun fields(found: _Declarations, owner: String, parameters: Statement): _Declarations
+      ret match(parameters)
+        (destructure: DestructureStatement) => fold(destructure.targets, found,
+            (inner, field) => declaration(inner, owner, field))
+        () => found
+
+    fun declaration(found: _Declarations, owner: String, statement: Statement): _Declarations
+      ret match(statement)
+        (enumeration: EnumStatement) => recorded(found, owner, enumeration.name)
+            |> (named) => fields(named, bareName(enumeration.name), enumeration.parameters)
+            |> (withFields) => fold(enumeration.variants, withFields,
+                (inner, variant) => declaration(inner, owner, variant))
+        (classStatement: ClassStatement) => recorded(found, owner, classStatement.name)
+            |> (named) => fields(named, bareName(classStatement.name), classStatement.parameters)
+            |> (withFields) => fold(classStatement.statements, withFields,
+                (inner, member) => declaration(inner, bareName(classStatement.name), member))
+        (named: NamedStatement) => recorded(found, owner, named.name)
+        () => found
+
+    ret fold(statements, _Declarations(Dict(), Set()), (found, statement) => declaration(found, "", statement)).names
+
+  # Each name now that the baseline wrote otherwise, to the baseline's.
+  fun renames(before: Dict<String, List<String>>, now: Dict<String, List<String>>): Dict<String, String>
+    ret fold(keys(now), Dict<String, String>(),
+        (found: Dict<String, String>, key: String) => match(get(before, key), get(now, key))
+          (earlierNames: List<String>, latestNames: List<String>) if sameLen(earlierNames, latestNames) =>
+              zipFold(latestNames, earlierNames, found,
+                  (pairs: Dict<String, String>, name: String, kept: String) =>
+                      name == kept ? pairs : put(pairs, name, kept))
+          () => found)
+
+  # Where the parser writes a declaration's unique name: the declaration; a
+  # class constructor's type and the entries of the value it makes; an enum
+  # leaf constructor's type, and the value it makes with its fields.
+  fun renamed(names: Dict<String, String>): List<Statement>
+    fun baselineName(name: String): String
+      ret get(names, name) ?? name
+
+    fun entry(item: TupleEntryExpression): TupleEntryExpression
+      ret with item(name = baselineName(item.name))
+
+    fun argument(item: FieldArgument): FieldArgument
+      ret with item(name = baselineName(item.name))
+
+    fun statement(found: Statement): Statement|None
+      ret match(found)
+        (named: NamedStatement) if contains(names, named.name) => with named(name = baselineName(named.name))
+        () => None
+
+    fun spec(found: TypeSpec): TypeSpec|None
+      ret match(found)
+        (named: NamedSpec) if contains(names, named.name) => with named(name = baselineName(named.name))
+        (classType: ClassSpec) if contains(names, classType.name) => with classType(name = baselineName(classType.name))
+        () => None
+
+    fun expression(found: Expression): Expression|None
+      ret match(found)
+        (named: NamedExpression) if contains(names, named.name) => with named(name = baselineName(named.name))
+        (tuple: TupleExpression) if any(tuple.expressions, (item) => contains(names, item.name)) =>
+            with tuple(expressions = map(tuple.expressions, entry))
+        (made: NewEnumExpression) if contains(names, made.rootName) || contains(names, made.leafName)
+            || any(made.fieldArguments, (item) => contains(names, item.name)) =>
+            with made(rootName = baselineName(made.rootName), leafName = baselineName(made.leafName),
+                fieldArguments = map(made.fieldArguments, argument))
+        () => None
+
+    ret isEmpty(names) ? latest : rewriteStatements(latest, Rewrite(expression, spec, statement))
+
+  ret renamed(renames(declared(earlier), declared(latest)))
+
+
+# ── one layer ────────────────────────────────────────────────────────────────
+
+# A layer's statements, converged and then prepared for the checks.
+class [final] LayerStatements(converged: List<Statement>, prepared: List<Statement>)
+
+# What analysing a layer found; and its statements, when it converged.
+class [final] LayerOutcome(outcome: Outcome, statements: LayerStatements|None)
+
+# The layer `statements`, converged on `convergedBeneath` and checked on
+# `checkedBeneath`. Rule 1 (#136) first: the layer declares into no namespace
+# a library lists. `regexOwner` names the layer's regex globals.
+fun _layerExamined(libraries: Libraries, root: String, statements: List<Statement>, convergedBeneath: RRoot|None,
+    checkedBeneath: RRoot|None, regexOwner: String|None, enabled: Set<String>): LayerOutcome
+  # Rule 2 (#136), no orphan instances, then the check phase: on the layer's
+  # prepared statements alone, resolving against those beneath. The folder may
+  # hold several programs (examples/), so mains are not counted.
+  fun diagnostics(converged: List<Statement>, prepared: List<Statement>): Set<Diagnostic>
+    let orphans = orphanErrors(_programOwner(libraries.index), converged)
+    if !isEmpty(orphans)
+      ret orphans
+    ret match(checkedProgram(prepared, checkedBeneath, enabled, false))
+      (ok: AnOk) => ok.warnings
+      (failed: AnFailed) => union(failed.errors, failed.warnings)
+
+  # The diagnostics, with the layer's uses and declarations: from the converged
+  # statements, and the type names from the parsed ones.
+  fun indexed(converged: List<Statement>, errors: Set<Diagnostic>): Outcome
+    ret Outcome(errors, uses(converged, statements, rootResolver(converged, convergedBeneath)),
+        declarations(converged, (unit: String) => $"{root}/{unit}", Dict()))
+
+  let misplaced = programNamespaceErrors(listedNamespaces(libraries.index), statements)
+  if !isEmpty(misplaced)
+    ret LayerOutcome(outcomeOf(misplaced), None)
+  let regexes = fixGlobalRegexes(listOf(statements), listOf<String|None>(regexOwner))
+  if !isEmpty(regexes.errors)
+    ret LayerOutcome(outcomeOf(regexes.errors), None)
+  ret match(converge(head(regexes.layers) ?? List(), convergedBeneath))
+    (ok: CvOk) => match(preparedLayer(ok.statements, checkedBeneath))
+      (prepared: List<Statement>) => LayerOutcome(indexed(ok.statements, diagnostics(ok.statements, prepared)),
+          LayerStatements(ok.statements, prepared))
+      (diverged: CvDiverged) => LayerOutcome(indexed(ok.statements, diverged.errors), None)
+    (diverged: CvDiverged) => LayerOutcome(indexed(diverged.lastStatements, diverged.errors), None)
+
+
+# ── tests ────────────────────────────────────────────────────────────────────
 
 # A `[test]` function: the id the test binary reports it by, its description,
 # and where its name is written (the unit is in the line reference).
 class [final] TestEntry(id: String, description: String, at: LineRef)
-
-fun examined(errors: Set<Diagnostic>): Examined
-  ret Examined(errors, noUses(), Dict(), None)
-
-# The program in `root`, as `sources` give its units.
-fun examinedProgram(libraries: Libraries, root: String, sources: List<LibSource>, enabled: Set<String>): Examined
-  ret match(parseUnits(sources))
-    (loadErrors: LoadErrors) => examined(loadErrors.diagnostics)
-    (statements: List<Statement>) => _programExamined(libraries, root, statements, enabled)
-
-# Rule 1 (#136) first: the program declares into no namespace a library lists.
-# Then the program converges on the libraries, and is checked on them.
-fun _programExamined(libraries: Libraries, root: String, statements: List<Statement>,
-    enabled: Set<String>): Examined
-  let misplaced = programNamespaceErrors(listedNamespaces(libraries.index), statements)
-  if !isEmpty(misplaced)
-    ret examined(misplaced)
-  let regexes = fixGlobalRegexes(listOf(statements), listOf<String|None>(None))
-  if !isEmpty(regexes.errors)
-    ret examined(regexes.errors)
-  ret match(converge(head(regexes.layers) ?? List(), libraries.base))
-    (ok: CvOk) => indexed(libraries, root, statements, ok.statements,
-        _programDiagnostics(libraries, ok.statements, enabled))
-    (diverged: CvDiverged) => indexed(libraries, root, statements, diverged.lastStatements, diverged.errors)
-
-# Rule 2 (#136), no orphan instances, then the check phase: on the program's
-# converged statements alone, resolving against the checked libraries. The
-# folder may hold several programs (examples/), so mains are not counted.
-fun _programDiagnostics(libraries: Libraries, converged: List<Statement>, enabled: Set<String>): Set<Diagnostic>
-  let orphans = orphanErrors(_programOwner(libraries.index), converged)
-  if !isEmpty(orphans)
-    ret orphans
-  ret match(checkedLayer(converged, libraries.checked, enabled, false))
-    (ok: AnOk) => ok.warnings
-    (failed: AnFailed) => union(failed.errors, failed.warnings)
-
-# The diagnostics, with the program's uses and declarations: from the
-# converged statements, and the type names from the parsed ones.
-fun indexed(libraries: Libraries, root: String, parsed: List<Statement>, converged: List<Statement>,
-    errors: Set<Diagnostic>): Examined
-  let resolver = rootResolver(converged, libraries.base)
-  ret Examined(errors, uses(converged, parsed, resolver),
-      declarations(converged, (unit: String) => $"{root}/{unit}", Dict()), testEntries(parsed))
 
 # The program's tests, as the registry of a `--test` build names them: the
 # parsed statements, so the ids are those the test binary lists.

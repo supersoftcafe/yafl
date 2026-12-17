@@ -17,6 +17,7 @@ the flag: the Python compiler does not serve.
 | `textDocument/formatting` | The open document in the layout `yaflc --format` gives it (`docs/style.md`), as one edit. Text that does not parse is an error reply, located. |
 | `textDocument/rangeFormatting` | The statements the selection touches, in the innermost block holding it (declarations at the top level, statements of a function body or an `if`), formatted at that depth; nothing else changes. |
 | `yafl/tests` | Not part of the protocol: the program's `[test]` functions, for a client that builds and runs them (below). |
+| `yafl/analyse` | Not part of the protocol: the whole program analysed again (below). The reply, `null`, comes when it is done. |
 
 Documents are synchronised whole on every change. Positions are UTF-16 units,
 the protocol's default: a character beyond U+FFFF is one column to the
@@ -128,8 +129,7 @@ the libraries beneath it leave out:
 A library that merely declares a namespace the folder also declares is kept,
 so the rule that a program may not declare into a namespace a library lists
 still reports the clash. Opening `compiler/stdlib` in the editor this way
-analyses it as `System` with the installed `System` out of the way, and takes
-about two seconds after each edit, since the whole folder converges again.
+analyses it as `System` with the installed `System` out of the way.
 The manifest is read once when the server starts, with the libraries.
 
 ## Analysis
@@ -143,8 +143,39 @@ An analysis is a compile's front end: parse, converge, and the checks that
 follow, stopping before lowering. Every error a program can have is found by
 then; one found later is a compiler bug, not something to show the user.
 
+The first analysis is of the whole program, and so is one the client asks for
+with `yafl/analyse`. It leaves a baseline: each file's text, and its
+statements converged and prepared for the checks. Every other analysis is of
+the files edited since: those whose text is not the baseline's, and those
+added or removed. They converge and are checked as a layer of their own, on
+the baseline's other files, as the program is on the libraries, so an edit
+costs what its files cost, not what the program does. Every file not edited
+keeps what the baseline found in it: its diagnostics, its uses of names and its
+declarations. So an edit that breaks another file shows there only at the next
+whole analysis. The editor asks for one with the command **YAFL: Analyse the
+Whole Workspace**. A client that can refresh
+(`workspace.diagnostics.refreshSupport`) is then sent
+`workspace/diagnostic/refresh`, the one request the server makes, so that it
+pulls every document's diagnostics again.
+
+A whole analysis that stops before the checks (the program does not parse,
+declares into a library's namespace, has an invalid regular expression, or
+does not converge) leaves no baseline, and the next analysis is of the whole
+program again. Each file is parsed only when its text has changed.
+
+A declaration's unique name is where it is written, so an edit that moves one
+renames it, while the files not edited still use the name the baseline gave
+it. An edited file's declarations that other files can name (its top level,
+enum variants included, and the fields and members of its classes and enums)
+take back the baseline's names: the n-th declaration of a name in a
+declaration is the n-th of that name there in the baseline. Where a name is
+now declared more or fewer times than in the baseline (an overload added or
+removed), its declarations keep their new names, and the other files' uses of
+them are out of date until the next whole analysis.
+
 Navigation needs no index of its own. Every declaration's name is unique from
-the parse on (`name@hash`, the hash taken from where it is declared), and
+the parse on (`name@hash`, the hash taken from where it is declared or, in a
+file edited since the last whole analysis, from where it was then), and
 convergence resolves each name the program uses to the one it means. So the
 declarations by unique name, and every use in the converged program, are the
 whole index.

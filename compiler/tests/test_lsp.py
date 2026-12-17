@@ -74,8 +74,8 @@ class _Workspace(TestCase):
     def _uri(self, unit: str) -> str:
         return (self.root / unit).as_uri()
 
-    def _replies(self, *messages: dict, env: dict | None = None) -> list[dict]:
-        stream = [_request(1, "initialize", {"rootUri": self.root.as_uri(), "capabilities": {}}),
+    def _replies(self, *messages: dict, env: dict | None = None, capabilities: dict | None = None) -> list[dict]:
+        stream = [_request(1, "initialize", {"rootUri": self.root.as_uri(), "capabilities": capabilities or {}}),
                   _notification("initialized"), *messages,
                   _request(99, "shutdown"), _notification("exit")]
         p = _serve(b"".join(_frame(m) for m in stream), timeout=300, env=env)
@@ -322,14 +322,135 @@ class TestDiagnostics(_Workspace):
         covered = [c for m, c in self._covered(items, text)]
         self.assertIn("{v}", covered, items)
 
-    def test_an_edit_in_one_file_changes_another(self):
-        self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n  ret helper()\n")
-        self._write("lib/helper.yafl", "namespace Main\nimport System\nfun helper(): Int\n  ret 0\n")
+    # ── the units edited since the last whole analysis (#235) ──
+
+    _CALLS_HELPER = "namespace Main\nimport System\nfun main(): Int\n  ret helper()\n"
+    _HELPER = "namespace Main\nimport System\nfun helper(): Int\n  ret 0\n"
+    _NO_HELPER = "namespace Main\nimport System\nfun other(): Int\n  ret 0\n"
+
+    def test_an_edit_reaches_another_file_at_the_next_whole_analysis(self):
+        # Only the edited file is analysed again: main.yafl keeps what the
+        # first analysis, of the whole program, found in it, until the client
+        # asks for another.
+        self._write("main.yafl", self._CALLS_HELPER)
+        self._write("lib/helper.yafl", self._HELPER)
         items = self._session(self._pull(2, "main.yafl"),
-                              self._open("lib/helper.yafl", "namespace Main\nimport System\nfun other(): Int\n  ret 0\n"),
+                              self._open("lib/helper.yafl", self._NO_HELPER),
+                              self._pull(3, "main.yafl"),
+                              self._pull(4, "lib/helper.yafl"),
+                              _request(5, "yafl/analyse"),
+                              self._pull(6, "main.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual([], items[3])
+        self.assertEqual([], items[4])
+        self.assertIn("Failed to resolve helper", " ".join(message for *_, message in self._summary(items[6])))
+
+    def test_an_edited_file_is_analysed_on_the_others(self):
+        self._write("main.yafl", self._CALLS_HELPER)
+        self._write("lib/helper.yafl", self._HELPER)
+        items = self._session(self._pull(2, "main.yafl"),
+                              self._open("main.yafl", "namespace Main\nimport System\nfun main(): Int\n"
+                                                      "  ret helper() + nosuch\n"),
                               self._pull(3, "main.yafl"))
         self.assertEqual([], items[2])
-        self.assertIn("Failed to resolve helper", " ".join(m for *_, m in self._summary(items[3])))
+        self.assertEqual([(3, 17, 1, "Failed to resolve nosuch")], self._summary(items[3]))
+
+    def test_overloads_in_the_other_files_are_seen(self):
+        # One namespace across the edited file and the rest: the overloads of
+        # both are candidates, and the right one is chosen for each call.
+        self._write("main.yafl", self._CLEAN)
+        self._write("lib/twice.yafl", "namespace Main\nimport System\n"
+                                      "fun twice(value: Int): Int\n  ret value * 2\n"
+                                      "fun twice(value: String): String\n  ret value + value\n")
+        edited = ("namespace Main\nimport System\n"
+                  "fun twice(value: Bool): Bool\n  ret value\n"
+                  "fun main(): Int\n  ret twice(1) + length(twice(\"a\")) + (twice(true) ? 1 : 0)\n")
+        items = self._session(self._pull(2, "main.yafl"), self._open("main.yafl", edited),
+                              self._pull(3, "main.yafl"))
+        self.assertEqual([], items[3])
+
+    def test_a_declaration_gone_from_an_edited_file_breaks_nothing_else(self):
+        # The other file's statements still name what was taken away; they are
+        # not analysed again, and nothing fails until the next whole analysis
+        # reports them.
+        self._write("main.yafl", "namespace Main\nimport System\n"
+                                 "class [final] Box(count: Int) : Sized\n  fun size(): Int\n    ret count\n"
+                                 "fun main(): Int\n  ret Box(1).size() + helper()\n")
+        self._write("lib/shapes.yafl", "namespace Main\nimport System\n"
+                                       "interface Sized\n  fun size(): Int\n"
+                                       "fun helper(): Int\n  ret 0\n")
+        items = self._session(self._pull(2, "main.yafl"),
+                              self._open("lib/shapes.yafl", "namespace Main\nimport System\n"),
+                              self._pull(3, "lib/shapes.yafl"),
+                              self._pull(4, "main.yafl"),
+                              _request(5, "yafl/analyse"),
+                              self._pull(6, "main.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual([], items[3])
+        self.assertEqual([], items[4])
+        messages = " ".join(message for *_, message in self._summary(items[6]))
+        self.assertIn("Sized", messages)
+        self.assertIn("helper", messages)
+
+    def test_declarations_moved_in_an_edited_file_keep_their_names(self):
+        # A declaration's unique name is where it is written. The other file
+        # names the class, the interface and the enum as the whole analysis
+        # found them, before the edit moved each of them down a line.
+        shapes = ("namespace Main\nimport System\n"
+                  "class [final] Point(x: Int)\n"
+                  "interface Sized\n  fun size(): Int\n"
+                  "enum Colour\n  enum Red()\n  enum Shade(level: Int)\n"
+                  "fun measure(item: Sized): Int\n  ret item.size()\n")
+        self._write("main.yafl", "namespace Main\nimport System\n"
+                                 "fun origin(): Point\n  ret Point(0)\n"
+                                 "fun dark(): Colour\n  ret Shade(9)\n"
+                                 "class [final] Box(count: Int) : Sized\n  fun size(): Int\n    ret count\n"
+                                 "fun main(): Int\n  ret origin().x + measure(Box(1))\n")
+        self._write("lib/shapes.yafl", shapes)
+        moved = shapes.replace("import System\n", "import System\n\n") + (
+            "fun again(): Int\n  ret origin().x + measure(Box(2)) + match(dark())\n"
+            "    (shade: Shade) => shade.level\n    () => 0\n")
+        items = self._session(self._pull(2, "lib/shapes.yafl"),
+                              self._open("lib/shapes.yafl", moved),
+                              self._pull(3, "lib/shapes.yafl"))
+        self.assertEqual([], items[2])
+        self.assertEqual([], items[3])
+
+    def test_a_new_file_is_analysed(self):
+        self._write("main.yafl", self._CLEAN)
+        items = self._session(self._pull(2, "main.yafl"),
+                              self._open("extra.yafl", "namespace Main\nimport System\nfun extra(): Int\n  ret nosuch\n"),
+                              self._pull(3, "extra.yafl"))
+        self.assertIn((3, 6, 1, "Failed to resolve nosuch"), self._summary(items[3]))
+
+    def test_regular_expressions_in_an_edited_file(self):
+        # The edited file's patterns are globals of its own, apart from the
+        # other files' (which share one of them), and an invalid one is found.
+        self._write("main.yafl", self._CLEAN)
+        self._write("lib/patterns.yafl", "namespace Main\nimport System\n"
+                                         "fun digits(text: String): Bool\n  ret matches(re\"[0-9]+\", text)\n")
+        edited = ("namespace Main\nimport System\n"
+                  "fun letters(text: String): Bool\n  ret matches(re\"[a-z]+\", text) || matches(re\"[0-9]+\", text)\n"
+                  "fun main(): Int\n  ret letters(\"a\") && digits(\"1\") ? 0 : 1\n")
+        items = self._session(self._pull(2, "main.yafl"),
+                              self._open("main.yafl", edited),
+                              self._pull(3, "main.yafl"),
+                              self._change("main.yafl", edited.replace("[a-z]+", "[a-z"), 2),
+                              self._pull(4, "main.yafl"))
+        self.assertEqual([], items[3])
+        self.assertIn("invalid regex", " ".join(message for *_, message in self._summary(items[4])))
+
+    def test_a_whole_analysis_asks_the_client_to_pull_again(self):
+        # Only a client that says it can refresh is asked.
+        self._write("main.yafl", self._CLEAN)
+        refreshing = {"workspace": {"diagnostics": {"refreshSupport": True}}}
+        asked = [reply for reply in self._replies(_request(2, "yafl/analyse"), capabilities=refreshing)
+                 if reply.get("method") == "workspace/diagnostic/refresh"]
+        not_asked = [reply for reply in self._replies(_request(2, "yafl/analyse"))
+                     if reply.get("method") == "workspace/diagnostic/refresh"]
+        self.assertEqual(1, len(asked))
+        self.assertIn("id", asked[0])
+        self.assertEqual([], not_asked)
 
     def test_every_folder_in_the_workspace_is_the_program(self):
         # As `yaflc <folder>` compiles it: a nested folder is part of the
@@ -502,6 +623,62 @@ class TestNavigation(_Workspace):
                          sorted(self._where(x) for x in got[2]))
         self.assertEqual(sorted([(main, 5, "helper"), (main, 7, "helper")]),
                          sorted(self._where(x) for x in got[3]))
+
+    def test_references_from_an_edited_file_and_the_others(self):
+        # main.yafl is opened as it was, which the whole analysis reads, then
+        # closed: its file on disk, with one more use of helper, is the edit.
+        self._write("main.yafl", self._MAIN + "fun more(): Int\n  ret helper()\n")
+        self._write("lib/helper.yafl", self._HELPER + "fun again(): Int\n  ret helper()\n")
+        main, helper = self._uri("main.yafl"), self._uri("lib/helper.yafl")
+        got = self._session(
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": main, "languageId": "yafl", "version": 1, "text": self._MAIN}}),
+            self._at(2, "textDocument/references", "lib/helper.yafl", 3, 5,
+                     context={"includeDeclaration": True}),
+            _notification("textDocument/didClose", {"textDocument": {"uri": main}}),
+            self._at(3, "textDocument/references", "lib/helper.yafl", 3, 5,
+                     context={"includeDeclaration": True}),
+            self._at(4, "textDocument/definition", "main.yafl", 9, 6))
+        before = [(helper, 3, "helper"), (helper, 6, "helper"), (main, 5, "helper"), (main, 7, "helper")]
+        self.assertEqual(sorted(before), sorted(self._where(location) for location in got[2]))
+        self.assertEqual(sorted(before + [(main, 9, "helper")]), sorted(self._where(location) for location in got[3]))
+        self.assertEqual((helper, 3, "helper"), self._where(got[4]))
+
+    def test_a_declaration_moved_in_an_edited_file_is_found_where_it_is_now(self):
+        point_text = "namespace Main\nimport System\nclass [final] Point(x: Int)\n"
+        self._write("main.yafl", "namespace Main\nimport System\nfun origin(): Point\n  ret Point(0)\n")
+        self._write("lib/point.yafl", point_text)
+        point = self._uri("lib/point.yafl")
+        got = self._session(
+            self._at(2, "textDocument/definition", "main.yafl", 2, 14),
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": point, "languageId": "yafl", "version": 1,
+                "text": point_text.replace("import System\n", "import System\n\n")}}),
+            self._at(3, "textDocument/definition", "main.yafl", 2, 14))
+        # Where the open document has it: the file on disk is as it was.
+        self.assertEqual((point, 2, "Point"), self._where(got[2]))
+        self.assertEqual((point, 3, 14), (got[3]["uri"], got[3]["range"]["start"]["line"],
+                                          got[3]["range"]["start"]["character"]))
+
+    def test_the_members_of_a_class_moved_in_an_edited_file_keep_their_uses(self):
+        # The other file's uses name the field and the method as the whole
+        # analysis found them, before the edit moved the class down a line.
+        point_text = ("namespace Main\nimport System\nclass [final] Point(x: Int)\n"
+                      "  fun twice(): Int\n    ret x * 2\n")
+        self._write("main.yafl", "namespace Main\nimport System\nfun main(): Int\n"
+                                 "  let p = Point(1)\n  ret p.x + p.twice()\n")
+        self._write("lib/point.yafl", point_text)
+        point, main = self._uri("lib/point.yafl"), self._uri("main.yafl")
+        moved = point_text.replace("import System\n", "import System\n\n")
+        got = self._session(
+            self._at(2, "textDocument/definition", "main.yafl", 4, 8),
+            _notification("textDocument/didOpen", {"textDocument": {
+                "uri": point, "languageId": "yafl", "version": 1, "text": moved}}),
+            self._at(3, "textDocument/references", "lib/point.yafl", 3, 20, context={"includeDeclaration": False}),
+            self._at(4, "textDocument/references", "lib/point.yafl", 4, 6, context={"includeDeclaration": False}))
+        self.assertEqual((point, 2, "x"), self._where(got[2]))
+        self.assertIn((main, 4, "x"), [self._where(location) for location in got[3]])
+        self.assertEqual([(main, 4, "twice")], [self._where(location) for location in got[4]])
 
     def test_a_qualified_name_is_the_end_of_its_path(self):
         text = "namespace Main\nimport System\nfun main(): Int\n  ret System::length(\"ab\")\n"

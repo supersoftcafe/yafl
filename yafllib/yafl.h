@@ -2232,6 +2232,8 @@ EXTERN str_t     sys_tempdir(object_t* self);               // String|None
 EXTERN str_t     sys_exe_path(object_t* self);              // String|None
 // The YAFL version this runtime was built as (version.c): <major>.<minor>.<commits>+<commit>.
 EXTERN str_t     sys_yafl_version(object_t* self);
+// Base64 of the MD5 digest of a string's bytes (hash.c), for the compiler's names.
+EXTERN str_t     hash_md5_base64(object_t* self, str_t message);
 
 // task_str_t: task subtype whose result is a String value, or a union that
 // shares its representation (the compiler's "task_str"). result.head sits at

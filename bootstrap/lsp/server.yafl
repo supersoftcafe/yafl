@@ -14,7 +14,10 @@
 #
 # Analysis is LAZY: an edit only replaces text. A request that needs an
 # analysis newer than the stored one runs it first, so a burst of edits costs
-# one analysis, and no answer comes from text older than the request.
+# one analysis, and no answer comes from text older than the request. The
+# first analysis is of the whole program; later ones re-analyse the units
+# edited since, until the client asks for the whole program again
+# (`yafl/analyse`, analysis.yafl).
 
 namespace Bootstrap::Lsp::Server
 
@@ -51,20 +54,22 @@ enum Phase
 # open document, by unit name. edits counts the edits so far, and an analysis is
 # of the edit it was made after. libraries: the libraries once loaded, or why
 # they could not be; a failure is tried again on the next analysis, so a
-# library fixed meanwhile is picked up.
+# library fixed meanwhile is picked up. units: every unit as last parsed.
+# baseline: what the last whole analysis left, which later ones re-analyse
+# edited units on. refreshes: whether the client can be asked to pull its
+# diagnostics again.
 class [final] Server(phase: Phase, root: String|None, documents: Dict<String, String>, edits: Int,
-    libraries: Libraries|LibraryFailure|None, report: Report|None)
+    libraries: Libraries|LibraryFailure|None, report: Report|None, units: Dict<String, ParsedUnit>,
+    baseline: Baseline|None, refreshes: Bool)
 
-# An analysis: the edit it is of, what it found, and the text of every unit
-# it read, which its positions are counted in. uses and places: the
-# program's uses of names and its declarations (navigation.yafl); tests: its
-# `[test]` functions (tests.yafl), or those of the last analysis that found
-# any, while the program does not parse.
-class [final] Report(edit: Int, errors: Set<Diagnostic>, texts: Dict<String, String>, uses: Uses,
-    places: Dict<String, Place>, tests: List<TestEntry>)
+# An analysis: the edit it is of, the text of every unit it read, which
+# positions are counted in, and what is known of the program: diagnostics,
+# uses of names and declarations (navigation.yafl); tests: its `[test]`
+# functions (tests.yafl), or those of the last analysis that found any, while
+# the program does not parse.
+class [final] Report(edit: Int, texts: Dict<String, String>, known: Known, tests: List<TestEntry>)
 
-fun _freshServer(): Server
-  ret Server(Waiting(), None, Dict(), 0, None, None)
+let _freshServer: Server = Server(Waiting(), None, Dict(), 0, None, None, Dict(), None, false)
 
 # What an analysis reads from disk: the installed libraries, when they have
 # not been read yet, with the folder holding each one's files; and the
@@ -91,16 +96,36 @@ fun _repliesOf(reply: String|None): List<String>
     () => List()
 
 fun request(server: Server, capture: Captured, request: Request): (:Server, :Next<List<String>>)
+  # Whether the client takes `workspace/diagnostic/refresh`: its
+  # capabilities.workspace.diagnostics.refreshSupport.
+  fun canRefresh(parameters: JsonValue): Bool
+    fun under(value: JsonValue, key: String): JsonValue
+      ret field(value, key) ?? JsonNull()
+
+    ret fold(listOf("capabilities", "workspace", "diagnostics", "refreshSupport"), parameters, under) is JsonTrue
+
   ret match(server.phase)
     (waiting: Waiting) => request.method == "initialize"
-        ? _replying(with server(phase = Running(), root = _workspaceRoot(request.parameters)),
-            listOf(resultReply(request.id, _initializeResult())))
-        : _replying(server,
-            listOf(errorReply(request.id, serverNotInitializedCode(), "the server is not initialized")))
+        ? _replying(with server(phase = Running(), root = _workspaceRoot(request.parameters),
+            refreshes = canRefresh(request.parameters)), listOf(resultReply(request.id, _initializeResult())))
+        : _replying(server, listOf(errorReply(request.id, serverNotInitializedCode(), "the server is not initialized")))
     (running: Running) => _running(server, capture, request)
     (other) => _replying(server, listOf(errorReply(request.id, invalidRequestCode(), "the server is shutting down")))
 
 fun _running(server: Server, capture: Captured, request: Request): (:Server, :Next<List<String>>)
+  # A whole analysis is answered when it is done. A client that can refresh is
+  # then asked to pull every document's diagnostics again, since the analysis
+  # can change any of them.
+  fun wholeAnalysisReplies(analysed: Server): List<String>
+    let reply = resultReply(request.id, JsonNull())
+    ret analysed.refreshes
+        ? listOf(reply,
+            serverRequest(JsonStr($"refresh after {stringify(request.id, false)}"), "workspace/diagnostic/refresh"))
+        : listOf(reply)
+
+  if request.method == wholeAnalysisMethod
+    ret _analysed(with server(baseline = None), capture)
+        |> (fresh) => _replying(fresh, wholeAnalysisReplies(fresh))
   ret match(get(analysisAnswers, request.method), get(textAnswers, request.method))
     (answer: (:Server, :Request): String, textAnswer) => _analysed(server, capture)
         |> (fresh) => _replying(fresh, listOf(answer(fresh, request)))
@@ -118,6 +143,10 @@ let analysisAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:
     |> (answers) => put(answers, "textDocument/definition", definitionReply)
     |> (answers) => put(answers, "textDocument/references", referencesReply)
     |> (answers) => put(answers, "yafl/tests", testsReply)
+
+# The request for a whole analysis: the program analysed again, and a new
+# baseline (analysis.yafl).
+let wholeAnalysisMethod = "yafl/analyse"
 
 # The requests answered from a document's text alone, with no analysis.
 let textAnswers: Dict<String, (:Server, :Request): String> = Dict<String, (:Server, :Request): String>()
@@ -176,7 +205,8 @@ fun _initializeResult(): JsonValue
 # while running, when the stored analysis is older than the latest edit.
 fun _needsAnalysis(server: Server, message: Message): Bool
   ret match(server.phase, message)
-    (running: Running, request: Request) => get(analysisAnswers, request.method) !is None && !_isFresh(server)
+    (running: Running, request: Request) =>
+        request.method == wholeAnalysisMethod || get(analysisAnswers, request.method) !is None && !_isFresh(server)
     (phase, other) => false
 
 fun _isFresh(server: Server): Bool
@@ -202,8 +232,8 @@ fun captured(server: Server, message: Message): Captured
 fun _analysed(server: Server, capture: Captured): Server
   ret match(capture.sources)
     (sources: List<LibSource>) => _reanalysed(_withLibraries(server, capture), sources)
-    (why: String) => with server(report = Report(server.edits,
-        setOf(Diagnostic(syntheticLine("", 1, 1), why)), Dict(), noUses(), Dict(), _keptTests(server)))
+    (why: String) => with server(report = Report(server.edits, Dict(),
+        _onlyErrors(setOf(Diagnostic(syntheticLine("", 1, 1), why))), _keptTests(server)))
     () => server
 
 fun _withLibraries(server: Server, capture: Captured): Server
@@ -212,15 +242,35 @@ fun _withLibraries(server: Server, capture: Captured): Server
     () => server
 
 fun _reanalysed(server: Server, sources: List<LibSource>): Server
+  # With no baseline, the whole program, which leaves one; with one, the units
+  # edited since it, on the rest.
+  fun programAnalysed(libraries: Libraries, root: String,
+      units: Dict<String, ParsedUnit>): (known: Known, baseline: Baseline|None)
+    ret match(server.baseline)
+      (kept: Baseline) => editedUnits(kept, units)
+          |> (edited) => (known = Known(kept.outcome,
+              isEmpty(edited) ? outcomeOf(Set())
+                  : examinedEdits(libraries, root, kept, units, edited, _defaultWarnings), edited), baseline = kept)
+      () => examinedProgram(libraries, root, units, _defaultWarnings)
+          |> (whole) => (known = knownAlone(whole.outcome), baseline = whole.baseline)
+
   let texts = fold(sources, Dict<String, String>(),
       (dictionary, source) => put(dictionary, source.fileName, source.text))
+  let units = parsedUnits(server.units, sources)
+  let tests = match(programStatements(units))
+    (statements: List<Statement>) => testEntries(statements)
+    (errors: Set<Diagnostic>) => _keptTests(server)
   let found = match(server.libraries, server.root)
-    (libraries: Libraries, root: String) => examinedProgram(libraries, root, sources, _defaultWarnings())
-    (libraries: Libraries, none) => examined(Set())
-    (failure: LibraryFailure, root) => examined(failureDiagnostics(failure))
-    (none, root) => examined(setOf(Diagnostic(syntheticLine("", 1, 1), "the libraries were not read")))
-  ret with server(report = Report(server.edits, found.errors, texts, found.uses, found.places,
-      found.tests ?? _keptTests(server)))
+    (libraries: Libraries, root: String) => programAnalysed(libraries, root, units)
+    (libraries: Libraries, none) => (known = _onlyErrors(Set()), baseline = server.baseline)
+    (failure: LibraryFailure, root) => (known = _onlyErrors(failureDiagnostics(failure)), baseline = None)
+    (none, root) => (known = _onlyErrors(setOf(Diagnostic(syntheticLine("", 1, 1), "the libraries were not read"))),
+        baseline = None)
+  ret with server(units = units, baseline = found.baseline, report = Report(server.edits, texts, found.known, tests))
+
+# What is known when an analysis found only `errors`.
+fun _onlyErrors(errors: Set<Diagnostic>): Known
+  ret knownAlone(outcomeOf(errors))
 
 # The tests of the analysis before: text that does not parse has none to
 # give, and an editor's list of tests should not empty while it is typed.
@@ -229,16 +279,15 @@ fun _keptTests(server: Server): List<TestEntry>
     (report: Report) => report.tests
     () => List()
 
-fun _defaultWarnings(): Set<String>
-  ret match(resolveEnabledWarnings(List()))
-    (resolved: ResolvedWarnings) => resolved.enabledWarnings
-    (invalid: InvalidWarning) => Set()
+let _defaultWarnings: Set<String> = match(resolveEnabledWarnings(List()))
+  (resolved: ResolvedWarnings) => resolved.enabledWarnings
+  (invalid: InvalidWarning) => Set()
 
 
 # ── the session ──────────────────────────────────────────────────────────────
 
 fun [impure] lspMain(): Int|IOError
-  let session = serve(stdin(), stdout(), _freshServer(), _readDecoded, captured, step, writeMessage)
+  let session = serve(stdin(), stdout(), _freshServer, _readDecoded, captured, step, writeMessage)
   ret _closeBoth(session.input, session.output, _exitCode(session.state, session.failure))
 
 fun _readDecoded(io: IO): (:IO, :Next<Message>)

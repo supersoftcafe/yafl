@@ -6,7 +6,11 @@ Language support for [YAFL](../README.md) source files (`.yafl`):
   server: `yaflc --lsp`, started for the workspace when a `.yafl` file opens.
   It gives every error and warning a compile would, as you type; go to
   definition; and find references, into the libraries too. The compiler to run
-  is the `yafl.server.path` setting, `yaflc` on `PATH` by default.
+  is the `yafl.server.path` setting, `yaflc` on `PATH` by default. As you
+  type, only the files edited since the last whole analysis are analysed
+  again, so what an edit does to another file shows after the command
+  **YAFL: Analyse the Whole Workspace** (the server's `yafl/analyse`). The
+  whole workspace is analysed the first time the server needs an analysis.
 
 - **Tests in the Test Explorer** (`testing.js`) — each `[test]` function is
   listed (the server's `yafl/tests`) and runs from the Testing view or the

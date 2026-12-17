@@ -221,16 +221,26 @@ fun _useAtCursor(server: Server, report: Report, parameters: JsonValue): Use|Non
 fun _useIn(report: Report, unit: String, row: Int, units: Int): Use|None
   let text = get(report.texts, unit) ?? ""
   let column = compilerColumn(text, row, units)
-  ret firstWhere(get(report.uses.byLine, _lineKey(unit, row + 1)) ?? List(), (use) => covers(text, use, column))
+  ret firstWhere(get(outcomeFor(report.known, unit).uses.byLine, _lineKey(unit, row + 1)) ?? List(),
+      (use) => covers(text, use, column))
 
 fun covers(text: String, use: Use, column: Int): Bool
   ret match(_nameIn(text, use.at, use.key))
     (named: LineRef) => column >= named.offset && column < named.offset + named.length
     () => false
 
-# The declaration `key` names, in the program or a library.
+# The declaration `key` names, in the program or a library. One in the
+# program is in an edited unit, or in the baseline when its unit was not
+# edited.
 fun _placeOf(server: Server, report: Report, key: String): Place|None
-  ret match(get(report.places, key))
+  fun inProgram(known: Known): Place|None
+    ret match(get(known.edited.places, key))
+      (place: Place) => place
+      () => match(get(known.baseline.places, key))
+        (place: Place) if !isEdited(known, place.at.filename) => place
+        () => None
+
+  ret match(inProgram(report.known))
     (place: Place) => place
     () => match(server.libraries)
       (libraries: Libraries) => get(libraries.places, key)
@@ -280,12 +290,17 @@ fun referencesReply(server: Server, request: Request): String
   ret resultReply(request.id, JsonArr(map(found, _spotLocation)))
 
 # A declaration in the program is a use of itself, so it is among the uses;
-# one in a library is not.
+# one in a library is not. The uses are the edited units', and the
+# baseline's in the units not edited.
 fun references(server: Server, report: Report, key: String, withDeclaration: Bool): List<Spot>
+  fun usesIn(known: Known): List<Use>
+    ret filter(get(known.baseline.uses.byKey, key) ?? List(), (use) => !isEdited(known, use.at.filename))
+        |> (kept) => concat(kept, get(known.edited.uses.byKey, key) ?? List())
+
   let declaration = match(_placeOf(server, report, key))
     (place: Place) => _placeSpot(server, report, place, key)
     () => None
-  let used = fold(get(report.uses.byKey, key) ?? List(), List<Spot>(),
+  let used = fold(usesIn(report.known), List<Spot>(),
       (spots: List<Spot>, use: Use) => _spotted(spots, _useSpot(server, report, use)))
   let everything = match(declaration)
     (declared: Spot) => withDeclaration ? append(used, declared) : filter(used, (spot) => !_sameSpot(spot, declared))

@@ -27,7 +27,18 @@ function activate(context) {
         });
     const started = client.start();
     context.subscriptions.push(testExplorer(context, compiler));
+    context.subscriptions.push(vscode.commands.registerCommand("yafl.analyseWorkspace", analyseWorkspace));
     return started;
+}
+
+// As the documents change, the server analyses again only the files edited
+// since its last whole analysis, which it runs when it starts. This asks it
+// for another: every file analysed again, so what an edit did to the others
+// shows. The server then asks the editor to pull diagnostics again.
+function analyseWorkspace() {
+    return vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: "YAFL: analysing the whole workspace" },
+        () => client.sendRequest("yafl/analyse"));
 }
 
 function deactivate() {

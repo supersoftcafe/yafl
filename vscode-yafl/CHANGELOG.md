@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Only the files edited since the last whole analysis are analysed as you
+  type; the command **YAFL: Analyse the Whole Workspace** analyses every file
+  again. An edit to a large workspace is answered in about a second.
+
 - The extension carries YAFL's version, the one `yaflc --version` prints,
   from YAFL 0.1 on; the entries below are its own earlier numbering. The
   self-installing script installs it with `code --install-extension`.

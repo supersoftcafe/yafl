@@ -663,11 +663,20 @@ fun _checkConverged(converged: List<List<Statement>>, owners: List<Owner>, enabl
 # program to build, which has exactly one main (collectDiagnostics).
 fun checkedLayer(statements: List<Statement>, base: RRoot|None, enabledWarnings: Set<String>,
     wholeProgram: Bool): Analysis
+  ret match(preparedLayer(statements, base))
+    (prepared: List<Statement>) => checkedProgram(prepared, base, enabledWarnings, wholeProgram)
+    (diverged: CvDiverged) => AnFailed(diverged.errors, noErrs(), 2)
+
+# The statements as the checks take them: global lambdas lowered to functions
+# and the affine drops in, converged again when the drops changed anything.
+# The language server keeps a program's, so that a later analysis of the units
+# edited since can check them on top of the rest (#235).
+fun preparedLayer(statements: List<Statement>, base: RRoot|None): List<Statement>|CvDiverged
   let lowered = lowerLambdaGlobals(statements)
-  let d0 = insertDrops(lowered, rootResolver(lowered, base))
-  ret match(d0.changed ? converge(d0.statements, base) : CvOk(d0.statements, 0))
-    (ok: CvOk) => _checkedProgram(ok.statements, base, enabledWarnings, wholeProgram)
-    (dv: CvDiverged) => AnFailed(dv.errors, noErrs(), 2)
+  let dropped = insertDrops(lowered, rootResolver(lowered, base))
+  ret match(dropped.changed ? converge(dropped.statements, base) : CvOk(dropped.statements, 0))
+    (ok: CvOk) => ok.statements
+    (diverged: CvDiverged) => diverged
 
 # The CHECK PHASE, at compiler.py's exact position (after the drops
 # re-convergence): `failures, warnings = __collect_diagnostics(...)` then
@@ -682,7 +691,7 @@ fun checkedLayer(statements: List<Statement>, base: RRoot|None, enabledWarnings:
 # System::nosuchname` compiled to C and exited 0 where Python printed "Failed
 # to resolve" and exited 1. Byte-identical output means nothing if the two
 # compilers disagree about which programs are legal.
-fun _checkedProgram(statements: List<Statement>, base: RRoot|None, enabledWarnings: Set<String>,
+fun checkedProgram(statements: List<Statement>, base: RRoot|None, enabledWarnings: Set<String>,
     wholeProgram: Bool): Analysis
   let r = rootResolver(statements, base)
   let d = collectDiagnostics(statements, r, enabledWarnings, wholeProgram)
@@ -960,19 +969,23 @@ fun _parseLibrary(acc: List<List<Statement>>|LoadErrors, l: Library): LoadErrors
 # declarations in a namespace their library does not own (#136, rule 1).
 class [final] LoadErrors(diagnostics: Set<Diagnostic>)
 
-fun parseUnits(srcs: List<LibSource>): List<Statement>|LoadErrors
-  ret _unitsLoop(sortBy(srcs, (a, b) => a.fileName < b.fileName), List(), Set())
+fun parseUnits(sources: List<LibSource>): List<Statement>|LoadErrors
+  fun withUnit(found: (statements: List<Statement>, errors: Set<Diagnostic>),
+      source: LibSource): (statements: List<Statement>, errors: Set<Diagnostic>)
+    ret match(parseUnit(source))
+      (failures: Set<Diagnostic>) => (statements = found.statements, errors = union(found.errors, failures))
+      (parsed: List<Statement>) => (statements = concat(found.statements, parsed), errors = found.errors)
 
-fun _unitsLoop(ss: List<LibSource>, acc: List<Statement>, errors: Set<Diagnostic>): List<Statement>|LoadErrors
-  ret fold(ss, (acc = acc, errors = errors), _unitsLoopStep) |> (r) => isEmpty(r.errors) ? r.acc : LoadErrors(r.errors)
+  ret sortBy(sources, (first, second) => first.fileName < second.fileName)
+      |> (sorted) => fold(sorted, (statements = List<Statement>(), errors = Set<Diagnostic>()), withUnit)
+      |> (found) => isEmpty(found.errors) ? found.statements : LoadErrors(found.errors)
 
-fun _unitsLoopStep(st: (acc: List<Statement>, errors: Set<Diagnostic>),
-    x: LibSource): (acc: List<Statement>, errors: Set<Diagnostic>)
-  ret match(parseProgram(x.text, x.fileName))
-    (f: ParseFailure) => (acc = st.acc,
-        errors = union(st.errors,
-            Set(map(failuresOf(f), (e) => Diagnostic(LineRef(x.fileName, e.line, e.column, e.length), e.message)))))
-    (statements: List<Statement>) => (acc = concat(st.acc, statements), errors = st.errors)
+# One unit's statements, or its parse errors, each where it is in the unit.
+fun parseUnit(source: LibSource): List<Statement>|Set<Diagnostic>
+  ret match(parseProgram(source.text, source.fileName))
+    (failure: ParseFailure) => Set(map(failuresOf(failure),
+        (error) => Diagnostic(LineRef(source.fileName, error.line, error.column, error.length), error.message)))
+    (statements: List<Statement>) => statements
 
 
 # ── --test: build a TEST binary from the [test] functions ────────────────────
