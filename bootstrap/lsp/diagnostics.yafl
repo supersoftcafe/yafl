@@ -1,6 +1,7 @@
 # bootstrap/lsp/diagnostics.yafl — `textDocument/diagnostic` (#26): the
 # client asks for one document's diagnostics, and gets every error and
-# warning the latest analysis found in it.
+# warning known in it: from the latest analysis when it is a unit edited since
+# the last whole one, else from that (analysis.yafl).
 #
 # A diagnostic's range is the token the compiler points at: a position says
 # how long it is (#140). A position with no length, one the compiler made up,
@@ -15,6 +16,7 @@ import System::Containers
 import System::Json
 
 import Bootstrap::Frontend::Checks
+import Bootstrap::Lsp::Analysis
 import Bootstrap::Lsp::Positions
 import Bootstrap::Lsp::Protocol
 import Bootstrap::Lsp::Server
@@ -32,8 +34,7 @@ fun diagnosticReply(server: Server, request: Request): String
 
 fun _itemsFor(report: Report, unit: String): List<JsonValue>
   let text = get(report.texts, unit) ?? ""
-  ret sortBy(filter(report.errors, (error) => error.lineRef.filename == unit || error.lineRef.filename == ""), errLess)
-      |> (errors) => map(errors, (error) => _diagnostic(text, error))
+  ret sortBy(knownErrors(report.known, unit), errLess) |> (errors) => map(errors, (error) => _diagnostic(text, error))
 
 fun _diagnostic(text: String, error: Diagnostic): JsonValue
   let at = error.lineRef
