@@ -506,7 +506,9 @@ class EnumSpec(TypeSpec):
     path: tuple[str, ...] = field(default=())
 
     def is_concrete(self) -> bool:
-        return '@' in self.root_name
+        # Its arguments too, as a ClassSpec's: `List<_N<T>>` with `_N<T>` not
+        # yet resolved still names something unresolved.
+        return '@' in self.root_name and all(argument.is_concrete() for argument in self.type_params)
 
     def descends_from(self, other: EnumSpec) -> bool:
         """True when this level is `other` or below it in the same enum: a

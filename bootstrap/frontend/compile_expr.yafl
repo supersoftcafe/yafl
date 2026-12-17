@@ -505,14 +505,15 @@ fun ownBinding(p: MatchPattern, resolver: Resolver): Resolver
   ret bindingScopeAt(p, ownType(p), resolver)
 
 # One binder in a fresh scope: the pattern's name at `ty`, found by that name
-# or by the name as written (match.py _binding_resolver); nothing for no name,
-# `_`, or no type.
+# or by the name as written (match.py _binding_resolver); nothing for no name
+# or `_`. A binding whose type is not known yet (an untyped field binding,
+# before the field's type resolves) is bound all the same, at no type, as an
+# untyped lambda parameter is: it hides an outer name from the first pass on.
+# Otherwise a reference resolves to the outer name meanwhile, and once resolved
+# it is never looked up again (#240).
 fun bindingScopeAt(p: MatchPattern, ty: TypeSpec|None, resolver: Resolver): Resolver
-  ret match(ty)
-    (sp: TypeSpec) if bindsName(p.name) => LetStatement(p.lineRef, patUniqueName(p), None, List(), List(), List(), None,
-        sp, false, "", p.nameAt)
-        |> (binding) => RData(resolver, listOf(Found(patUniqueName(p), binding, ScLocal())))
-    () => resolver
+  let binding = LetStatement(p.lineRef, patUniqueName(p), None, List(), List(), List(), None, ty, false, "", p.nameAt)
+  ret bindsName(p.name) ? RData(resolver, listOf(Found(patUniqueName(p), binding, ScLocal()))) : resolver
 
 
 # ── `__builtin_op__`: the operation's name ──────────────────────────────────

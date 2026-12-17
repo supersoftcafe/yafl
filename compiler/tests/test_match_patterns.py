@@ -163,6 +163,20 @@ class TestMatchPatternsAccepted(TestCase):
                                      "  (x) if x > 3 => 1\n"
                                      "  ()           => 2\n"))
 
+    def test_a_field_binding_named_like_a_function_hides_it(self):
+        # #240: `lo = env` binds at the field's type, which the first pass does
+        # not know yet. The name is in scope from the start all the same, so it
+        # hides `System::env` in the arm, as a parameter or a let would.
+        self.assertEqual("", _errors("fun f(n: Node): Int => match(n)\n"
+                                     "  (:Chr(lo = env)) => g(env)\n"
+                                     "  ()               => 0\n"
+                                     "fun g(v: Int): Int => v\n"))
+
+    def test_a_tuple_binding_named_like_a_function_hides_it(self):
+        self.assertEqual("", _errors("fun f(n: Node): Int => g((1, 2))\n"
+                                     "fun g(v: (:Int, :Int)): Int => match(v)\n"
+                                     "  ((env, _)) => env\n"))
+
     def test_fields_that_test_nothing_cover_their_type(self):
         # Fields that only bind cannot fail: each arm covers its type, and the
         # match is checked and found complete.
