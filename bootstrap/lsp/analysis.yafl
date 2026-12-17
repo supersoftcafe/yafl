@@ -18,6 +18,7 @@ namespace Bootstrap::Lsp::Analysis
 import System
 import System::Containers
 
+import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
@@ -363,10 +364,10 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
             |> (named) => fields(named, bareName(enumeration.name), enumeration.parameters)
             |> (withFields) => fold(enumeration.variants, withFields,
                 (inner, variant) => declaration(inner, owner, variant))
-        (cls: ClassStatement) => recorded(found, owner, cls.name)
-            |> (named) => fields(named, bareName(cls.name), cls.parameters)
-            |> (withFields) => fold(cls.statements, withFields,
-                (inner, member) => declaration(inner, bareName(cls.name), member))
+        (classStatement: ClassStatement) => recorded(found, owner, classStatement.name)
+            |> (named) => fields(named, bareName(classStatement.name), classStatement.parameters)
+            |> (withFields) => fold(classStatement.statements, withFields,
+                (inner, member) => declaration(inner, bareName(classStatement.name), member))
         (named: NamedStatement) => recorded(found, owner, named.name)
         () => found
 
@@ -374,13 +375,9 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
 
   # Each name now that the baseline wrote otherwise, to the baseline's.
   fun renames(before: Dict<String, List<String>>, now: Dict<String, List<String>>): Dict<String, String>
-    fun [tail] sameLength(first: List<String>, second: List<String>): Bool
-      ret isEmpty(first) || isEmpty(second) ? isEmpty(first) && isEmpty(second)
-          : sameLength(dropOne(first), dropOne(second))
-
     ret fold(keys(now), Dict<String, String>(),
         (found: Dict<String, String>, key: String) => match(get(before, key), get(now, key))
-          (earlierNames: List<String>, latestNames: List<String>) if sameLength(earlierNames, latestNames) =>
+          (earlierNames: List<String>, latestNames: List<String>) if sameLen(earlierNames, latestNames) =>
               zipFold(latestNames, earlierNames, found,
                   (pairs: Dict<String, String>, name: String, kept: String) =>
                       name == kept ? pairs : put(pairs, name, kept))

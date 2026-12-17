@@ -69,8 +69,7 @@ class [final] Server(phase: Phase, root: String|None, documents: Dict<String, St
 # the program does not parse.
 class [final] Report(edit: Int, texts: Dict<String, String>, known: Known, tests: List<TestEntry>)
 
-fun _freshServer(): Server
-  ret Server(Waiting(), None, Dict(), 0, None, None, Dict(), None, false)
+let _freshServer: Server = Server(Waiting(), None, Dict(), 0, None, None, Dict(), None, false)
 
 # What an analysis reads from disk: the installed libraries, when they have
 # not been read yet, with the folder holding each one's files; and the
@@ -251,8 +250,8 @@ fun _reanalysed(server: Server, sources: List<LibSource>): Server
       (kept: Baseline) => editedUnits(kept, units)
           |> (edited) => (known = Known(kept.outcome,
               isEmpty(edited) ? outcomeOf(Set())
-                  : examinedEdits(libraries, root, kept, units, edited, _defaultWarnings()), edited), baseline = kept)
-      () => examinedProgram(libraries, root, units, _defaultWarnings())
+                  : examinedEdits(libraries, root, kept, units, edited, _defaultWarnings), edited), baseline = kept)
+      () => examinedProgram(libraries, root, units, _defaultWarnings)
           |> (whole) => (known = knownAlone(whole.outcome), baseline = whole.baseline)
 
   let texts = fold(sources, Dict<String, String>(),
@@ -280,16 +279,15 @@ fun _keptTests(server: Server): List<TestEntry>
     (report: Report) => report.tests
     () => List()
 
-fun _defaultWarnings(): Set<String>
-  ret match(resolveEnabledWarnings(List()))
-    (resolved: ResolvedWarnings) => resolved.enabledWarnings
-    (invalid: InvalidWarning) => Set()
+let _defaultWarnings: Set<String> = match(resolveEnabledWarnings(List()))
+  (resolved: ResolvedWarnings) => resolved.enabledWarnings
+  (invalid: InvalidWarning) => Set()
 
 
 # ── the session ──────────────────────────────────────────────────────────────
 
 fun [impure] lspMain(): Int|IOError
-  let session = serve(stdin(), stdout(), _freshServer(), _readDecoded, captured, step, writeMessage)
+  let session = serve(stdin(), stdout(), _freshServer, _readDecoded, captured, step, writeMessage)
   ret _closeBoth(session.input, session.output, _exitCode(session.state, session.failure))
 
 fun _readDecoded(io: IO): (:IO, :Next<Message>)

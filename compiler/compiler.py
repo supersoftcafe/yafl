@@ -736,7 +736,9 @@ def __prepared_layer(new_statements: list[s.Statement], base: g.ResolverRoot | N
                      ) -> tuple[list[s.Statement], g.Resolver]:
     """The statements as the checks take them: global lambdas lowered to
     functions and the affine drops in, converged again when the drops changed
-    anything. The port's language server keeps a program's, so that a later
+    anything; and the resolver the checks use, which is the one over the
+    statements as they came in unless the drops converged them again. The
+    port's language server keeps a program's statements, so that a later
     analysis of the files edited since can check them on the rest (#235)."""
     resolver = g.ResolverRoot(new_statements, base)
 

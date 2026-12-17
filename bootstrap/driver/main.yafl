@@ -969,19 +969,16 @@ fun _parseLibrary(acc: List<List<Statement>>|LoadErrors, l: Library): LoadErrors
 # declarations in a namespace their library does not own (#136, rule 1).
 class [final] LoadErrors(diagnostics: Set<Diagnostic>)
 
-fun parseUnits(srcs: List<LibSource>): List<Statement>|LoadErrors
-  ret _unitsLoop(sortBy(srcs, (a, b) => a.fileName < b.fileName), List(), Set())
+fun parseUnits(sources: List<LibSource>): List<Statement>|LoadErrors
+  fun withUnit(found: (statements: List<Statement>, errors: Set<Diagnostic>),
+      source: LibSource): (statements: List<Statement>, errors: Set<Diagnostic>)
+    ret match(parseUnit(source))
+      (failures: Set<Diagnostic>) => (statements = found.statements, errors = union(found.errors, failures))
+      (parsed: List<Statement>) => (statements = concat(found.statements, parsed), errors = found.errors)
 
-fun _unitsLoop(sources: List<LibSource>, statements: List<Statement>,
-    errors: Set<Diagnostic>): List<Statement>|LoadErrors
-  ret fold(sources, (statements = statements, errors = errors), _unitsLoopStep)
+  ret sortBy(sources, (first, second) => first.fileName < second.fileName)
+      |> (sorted) => fold(sorted, (statements = List<Statement>(), errors = Set<Diagnostic>()), withUnit)
       |> (found) => isEmpty(found.errors) ? found.statements : LoadErrors(found.errors)
-
-fun _unitsLoopStep(state: (statements: List<Statement>, errors: Set<Diagnostic>),
-    source: LibSource): (statements: List<Statement>, errors: Set<Diagnostic>)
-  ret match(parseUnit(source))
-    (found: Set<Diagnostic>) => (statements = state.statements, errors = union(state.errors, found))
-    (parsed: List<Statement>) => (statements = concat(state.statements, parsed), errors = state.errors)
 
 # One unit's statements, or its parse errors, each where it is in the unit.
 fun parseUnit(source: LibSource): List<Statement>|Set<Diagnostic>

@@ -165,15 +165,17 @@ program again. Each file is parsed only when its text has changed.
 
 A declaration's unique name is where it is written, so an edit that moves one
 renames it, while the files not edited still use the name the baseline gave
-it. An edited file's top-level declarations, enum variants included, take
-back the baseline's names: the n-th declaration of a name is the n-th of that
-name in the baseline. Where a name is now declared more or fewer times than in
-the baseline (an overload added or removed), its declarations keep their new
-names, and the other files' uses of them are out of date until the next whole
-analysis.
+it. An edited file's declarations that other files can name (its top level,
+enum variants included, and the fields and members of its classes and enums)
+take back the baseline's names: the n-th declaration of a name in a
+declaration is the n-th of that name there in the baseline. Where a name is
+now declared more or fewer times than in the baseline (an overload added or
+removed), its declarations keep their new names, and the other files' uses of
+them are out of date until the next whole analysis.
 
 Navigation needs no index of its own. Every declaration's name is unique from
-the parse on (`name@hash`, the hash taken from where it is declared), and
+the parse on (`name@hash`, the hash taken from where it is declared or, in a
+file edited since the last whole analysis, from where it was then), and
 convergence resolves each name the program uses to the one it means. So the
 declarations by unique name, and every use in the converged program, are the
 whole index.
