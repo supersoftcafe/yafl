@@ -82,8 +82,12 @@ def _binding_resolver(resolver: g.Resolver, pattern: "MatchPattern",
     """`resolver` with the pattern's name bound at `bound_type`: a LOCAL let
     under the pattern's unique name, found by that name or by the name as
     written (the first compile pass on a body). No-op when the pattern binds
-    nothing or there is no type to bind at."""
-    if not _bound(pattern.name) or bound_type is None:
+    nothing. A binding whose type is not known yet (an untyped field binding,
+    before the field's type resolves) is bound all the same, at no type, as an
+    untyped lambda parameter is: it hides an outer name from the first pass on.
+    Otherwise a reference resolves to the outer name meanwhile, and once
+    resolved it is never looked up again (#240)."""
+    if not _bound(pattern.name):
         return resolver
     unique = _unique_name(pattern)
 
