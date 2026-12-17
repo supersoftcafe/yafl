@@ -1,176 +1,89 @@
-# bootstrap/hashes.yafl — MD5 and LineRef.hash6, ported from the Python
-# compiler (hashlib.md5 + base64 + alphanumeric filter, first six chars).
-# Every `name@hash6` unique name in the ported compiler must match the Python
-# compiler byte for byte, so this is a full RFC 1321 MD5 over the
-# "filename:line:col" string, then standard base64, then the filter.
+# bootstrap/hashes.yafl — LineRef.hash6, and the SHA1 and SHA256 the port
+# needs to match the Python compiler's hashlib byte for byte.
 #
-# All 32-bit arithmetic runs in Int with an explicit `& 0xffffffff` mask
-# after every add/rotate. The K and s tables are packed into constant
-# strings (8 hex chars / 2 decimal digits per entry) and indexed on demand.
+# hash6 is Python's: base64 of the MD5 of "filename:line:col", alphanumerics
+# only, the first six. Every `name@hash6` unique name in the ported compiler
+# must match the Python compiler's, and every analysis mints thousands of
+# them, so the MD5 and its base64 come from the runtime (yafllib/hash.c), as
+# Python's come from hashlib's C (#235). The filter is here, as it is in
+# Python.
+#
+# SHA1 and SHA256 run in YAFL: all 32-bit arithmetic is in Int with an
+# explicit `& 0xffffffff` mask after every add/rotate, and the SHA256 K table
+# is packed into a constant string (8 hex chars per entry), indexed on demand.
 namespace Bootstrap::StdlibCandidates
 
 import System
 import System::Containers
 
-let mask32 = 4294967295
 
+# ── hash6: base64(md5("file:line:col")), alphanumerics only, first six ──────
 
-# ── tables ───────────────────────────────────────────────────────────────────
+fun hash6(filename: String, line: Int, column: Int): String
+  ret takeAlphanumerics(md5Base64($"{filename}:{line}:{column}"), 0, 6, "")
 
-# K[i] = floor(abs(sin(i+1)) * 2^32), packed as 64 x 8 hex chars.
-let md5K = "d76aa478e8c7b756242070dbc1bdceeef57c0faf4787c62aa8304613fd469501"
-    + "698098d88b44f7afffff5bb1895cd7be6b901122fd987193a679438e49b40821"
-    + "f61e2562c040b340265e5a51e9b6c7aad62f105d02441453d8a1e681e7d3fbc8"
-    + "21e1cde6c33707d6f4d50d87455a14eda9e3e905fcefa3f8676f02d98d2a4c8a"
-    + "fffa39428771f6816d9d6122fde5380ca4beea444bdecfa9f6bb4b60bebfbc70"
-    + "289b7ec6eaa127fad4ef308504881d05d9d4d039e6db99e51fa27cf8c4ac5665"
-    + "f4292244432aff97ab9423a7fc93a039655b59c38f0ccc92ffeff47d85845dd1"
-    + "6fa87e4ffe2ce6e0a30143144e0811a1f7537e82bd3af2352ad7d2bbeb86d391"
+# Standard base64, with padding, of the 16-byte MD5 digest of `message`'s
+# UTF-8 bytes: Python's base64.b64encode(hashlib.md5(message).digest()).
+fun [foreign("hash_md5_base64"), sync] md5Base64(message: String): String
 
-# Per-round left-rotate amounts, packed as 64 x 2 decimal digits.
-let md5S = "07121722071217220712172207121722"
-    + "05091420050914200509142005091420"
-    + "04111623041116230411162304111623"
-    + "06101521061015210610152106101521"
+fun isAlphanumeric(character: Int32): Bool
+  ret match(character)
+    (*'0' .. '9' | 'a' .. 'z' | 'A' .. 'Z') => true
+    () => false
 
-fun kOf(i: Int): Int
-  ret hex8(md5K, i * 8)
-
-fun sOf(i: Int): Int
-  ret digit(md5S, i * 2) * 10 + digit(md5S, i * 2 + 1)
-
-fun digit(s: String, at: Int): Int
-  ret Int(byteAt(s, at) - '0')
-
-fun [tail] hex8Loop(s: String, at: Int, left: Int, acc: Int): Int
-  if left == 0
-    ret acc
-  let c = byteAt(s, at)
-  let v = c <= '9' ? Int(c - '0') : Int(c - 'a') + 10
-  ret hex8Loop(s, at + 1, left - 1, acc * 16 + v)
-
-fun hex8(s: String, at: Int): Int
-  ret hex8Loop(s, at, 8, 0)
+# The first `left` alphanumeric characters of `text` from `at`, after `taken`.
+fun [tail] takeAlphanumerics(text: String, at: Int, left: Int, taken: String): String
+  if left == 0 || at >= length(text)
+    ret taken
+  ret isAlphanumeric(byteAt(text, at)) ? takeAlphanumerics(text, at + 1, left - 1, taken + slice(text, at, at + 1))
+      : takeAlphanumerics(text, at + 1, left, taken)
 
 
 # ── 32-bit helpers ───────────────────────────────────────────────────────────
 
-fun add32(a: Int, b: Int): Int
-  ret a + b & mask32
+let mask32 = 4294967295
 
-fun not32(a: Int): Int
-  ret a ^ mask32
+fun add32(first: Int, second: Int): Int
+  ret first + second & mask32
 
-fun rotl32(x: Int, c: Int): Int
-  ret (x << c | x >> 32 - c) & mask32
+fun not32(value: Int): Int
+  ret value ^ mask32
 
+fun rotateLeft32(value: Int, count: Int): Int
+  ret (value << count | value >> 32 - count) & mask32
 
-# ── message access: source bytes, 0x80, zero padding, 8-byte LE bit length ──
+# The 32-bit value of the 8 hex characters at `at`: one entry of a packed
+# table.
+fun hexWordAt(text: String, at: Int): Int
+  fun [tail] digits(from: Int, left: Int, total: Int): Int
+    if left == 0
+      ret total
+    let character = byteAt(text, from)
+    let digit = character <= '9' ? Int(character - '0') : Int(character - 'a') + 10
+    ret digits(from + 1, left - 1, total * 16 + digit)
 
-fun paddedLen(msgLen: Int): Int
-  let rem = (msgLen + 1) % 64
-  let zeros = rem <= 56 ? 56 - rem : 120 - rem
-  ret msgLen + 1 + zeros + 8
+  ret digits(at, 8, 0)
 
-# `len` is length(msg) computed ONCE per digest — length() walks UTF-8, so
-# calling it per byte made padding O(n^2).
-fun messageByte(msg: String, len: Int, idx: Int): Int
-  if idx < len
-    ret Int(byteAt(msg, idx))
-  if idx == len
-    ret 128
-  let total = paddedLen(len)
-  if idx < total - 8
-    ret 0
-  ret len * 8 >> (idx - (total - 8)) * 8 & 255
-
-# Little-endian 32-bit word j (0..15) of the 64-byte chunk at `base`.
-fun wordOf(msg: String, len: Int, base: Int, j: Int): Int
-  let at = base + j * 4
-  ret messageByte(msg, len, at)
-      | messageByte(msg, len, at + 1) << 8
-      | messageByte(msg, len, at + 2) << 16
-      | messageByte(msg, len, at + 3) << 24
-
-
-# ── the 64-round core ────────────────────────────────────────────────────────
-
-class [final] Md5State(sa: Int, sb: Int, sc: Int, sd: Int)
-
-fun [tail] rounds(msg: String, len: Int, base: Int, i: Int, a: Int, b: Int, c: Int, d: Int): Md5State
-  if i == 64
-    ret Md5State(a, b, c, d)
-  let f0 = i < 16 ? b & c | not32(b) & d : i < 32 ? d & b | not32(d) & c : i < 48 ? b ^ c ^ d : c ^ (b | not32(d))
-  let g = i < 16 ? i : i < 32 ? (5 * i + 1) % 16 : i < 48 ? (3 * i + 5) % 16 : 7 * i % 16
-  let f1 = add32(add32(add32(f0, a), kOf(i)), wordOf(msg, len, base, g))
-  ret rounds(msg, len, base, i + 1, d, add32(b, rotl32(f1, sOf(i))), b, c)
-
-fun [tail] chunks(msg: String, len: Int, base: Int, total: Int, st: Md5State): Md5State
-  if base >= total
-    ret st
-  let r = rounds(msg, len, base, 0, st.sa, st.sb, st.sc, st.sd)
-  ret chunks(msg, len, base + 64, total,
-      Md5State(add32(st.sa, r.sa), add32(st.sb, r.sb), add32(st.sc, r.sc), add32(st.sd, r.sd)))
-
-# The 16 digest bytes: a0 b0 c0 d0, each little-endian.
-fun md5DigestByte(st: Md5State, i: Int): Int
-  let word = i < 4 ? st.sa : i < 8 ? st.sb : i < 12 ? st.sc : st.sd
-  ret word >> i % 4 * 8 & 255
-
-fun md5(msg: String): Md5State
-  let len = length(msg)
-  ret chunks(msg, len, 0, paddedLen(len), Md5State(1732584193, 4023233417, 2562383102, 271733878))
-
-
-# ── base64 of the 16-byte digest (24 chars, standard alphabet + padding) ─────
-
-let b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-fun b64Char(v: Int): String
-  ret slice(b64Alphabet, v, v + 1)
-
-fun [tail] b64Groups(st: Md5State, i: Int, acc: String): String
-  if i >= 16
-    ret acc
-  let b0 = md5DigestByte(st, i)
-  let b1 = i + 1 < 16 ? md5DigestByte(st, i + 1) : 0
-  let b2 = i + 2 < 16 ? md5DigestByte(st, i + 2) : 0
-  let third = i + 1 < 16 ? b64Char((b1 & 15) << 2 | b2 >> 6) : "="
-  let fourth = i + 2 < 16 ? b64Char(b2 & 63) : "="
-  let quad = $"{b64Char(b0 >> 2)}{b64Char((b0 & 3) << 4 | b1 >> 4)}{third}{fourth}"
-  ret b64Groups(st, i + 3, acc + quad)
-
-
-# ── hash6: base64(md5("file:line:col")), alphanumerics only, first six ──────
-
-fun isAlnumByte(c: Int32): Bool
-  ret match(c)
-    (*'0' .. '9' | 'a' .. 'z' | 'A' .. 'Z') => true
-    () => false
-
-fun [tail] takeAlnum(s: String, at: Int, left: Int, acc: String): String
-  if left == 0 || at >= length(s)
-    ret acc
-  let c = byteAt(s, at)
-  ret isAlnumByte(c) ? takeAlnum(s, at + 1, left - 1, acc + slice(s, at, at + 1)) : takeAlnum(s, at + 1, left, $"{acc}")
-
-fun hash6(filename: String, line: Int, col: Int): String
-  let b64 = b64Groups(md5($"{filename}:{line}:{col}"), 0, "")
-  ret takeAlnum(b64, 0, 6, "")
+# The length of a message padded for SHA1 and SHA256: the bytes, 0x80, zeros,
+# and the 8-byte bit length, to a multiple of 64.
+fun paddedLength(messageLength: Int): Int
+  let remainder = (messageLength + 1) % 64
+  let zeros = remainder <= 56 ? 56 - remainder : 120 - remainder
+  ret messageLength + 1 + zeros + 8
 
 
 # ── SHA1 (RFC 3174) — Python's lazy_thunks._ir_mangle hashes struct field
 # signatures with hashlib.sha1(...).hexdigest()[:16]; irMangle needs the
-# byte-identical digest. Same 64-byte block structure as MD5 but BIG-endian
-# words, BIG-endian bit length, 5-word state and an 80-entry schedule. ────────
+# byte-identical digest: 64-byte blocks of BIG-endian words, a BIG-endian
+# bit length, a 5-word state and an 80-entry schedule. ──────────────────────
 
-# Same padding layout as MD5; only the trailing 8 length bytes flip to BE.
+# The message's bytes, 0x80, zero padding, then the bit length big-endian.
 fun sha1MessageByte(msg: String, len: Int, idx: Int): Int
   if idx < len
     ret Int(byteAt(msg, idx))
   if idx == len
     ret 128
-  let total = paddedLen(len)
+  let total = paddedLength(len)
   if idx < total - 8
     ret 0
   ret len * 8 >> (total - 1 - idx) * 8 & 255
@@ -193,7 +106,7 @@ fun [tail] sha1Schedule(msg: String, len: Int, base: Int, t: Int, recent: List<I
   if t == 80
     ret acc
   let w = t < 16 ? sha1WordOf(msg, len, base, t)
-      : rotl32(tapAt(recent, 2) ^ tapAt(recent, 7) ^ tapAt(recent, 13) ^ tapAt(recent, 15), 1)
+      : rotateLeft32(tapAt(recent, 2) ^ tapAt(recent, 7) ^ tapAt(recent, 13) ^ tapAt(recent, 15), 1)
   ret sha1Schedule(msg, len, base, t + 1, prepend(w, recent), append(acc, w))
 
 fun tapAt(c: List<Int>, k: Int): Int
@@ -209,8 +122,8 @@ fun [tail] sha1Rounds(ws: List<Int>, i: Int, a: Int, b: Int, c: Int, d: Int, e: 
   let rest = dropOne(ws)
   let f0 = i < 20 ? b & c | not32(b) & d : i < 40 ? b ^ c ^ d : i < 60 ? b & c | b & d | c & d : b ^ c ^ d
   let k = i < 20 ? 1518500249 : i < 40 ? 1859775393 : i < 60 ? 2400959708 : 3395469782
-  let temp = add32(add32(add32(add32(rotl32(a, 5), f0), e), k), wv)
-  ret sha1Rounds(rest, i + 1, temp, a, rotl32(b, 30), c, d)
+  let temp = add32(add32(add32(add32(rotateLeft32(a, 5), f0), e), k), wv)
+  ret sha1Rounds(rest, i + 1, temp, a, rotateLeft32(b, 30), c, d)
 
 fun [tail] sha1Chunks(msg: String, len: Int, base: Int, total: Int, st: Sha1State): Sha1State
   if base >= total
@@ -221,7 +134,7 @@ fun [tail] sha1Chunks(msg: String, len: Int, base: Int, total: Int, st: Sha1Stat
 
 fun sha1(msg: String): Sha1State
   let len = length(msg)
-  ret sha1Chunks(msg, len, 0, paddedLen(len), Sha1State(1732584193, 4023233417, 2562383102, 271733878, 3285377520))
+  ret sha1Chunks(msg, len, 0, paddedLength(len), Sha1State(1732584193, 4023233417, 2562383102, 271733878, 3285377520))
 
 # hexdigest: 5 words big-endian, two lowercase hex chars per byte (40 chars).
 let hexAlphabet = "0123456789abcdef"
@@ -254,12 +167,12 @@ fun sha1Hex(msg: String): String
 # never wrote.
 #
 # Shares SHA1's padding wholesale — both are Merkle-Damgard with a BIG-ENDIAN
-# 64-bit bit length, so `paddedLen`, `sha1MessageByte` and `sha1WordOf` are the
+# 64-bit bit length, so `paddedLength`, `sha1MessageByte` and `sha1WordOf` are the
 # same functions here, not copies. What differs: 8 state words, 64 rounds, a
 # 64-entry K table, and a schedule built from rotate-RIGHT mixes. ────────────
 
 # K[i] = first 32 bits of the fractional part of the cube root of the i'th
-# prime, packed as 64 x 8 hex chars (the md5K layout, read by the same hex8).
+# prime, packed as 64 x 8 hex chars, read by hexWordAt.
 let sha256K = "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5"
     + "d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174"
     + "e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da"
@@ -270,7 +183,7 @@ let sha256K = "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5"
     + "748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
 
 fun sha256K0f(i: Int): Int
-  ret hex8(sha256K, i * 8)
+  ret hexWordAt(sha256K, i * 8)
 
 fun rotr32(x: Int, c: Int): Int
   ret (x >> c | x << 32 - c) & mask32
@@ -318,7 +231,7 @@ fun [tail] sha256Chunks(msg: String, len: Int, base: Int, total: Int, st: Sha256
 
 fun sha256(msg: String): Sha256State
   let len = length(msg)
-  ret sha256Chunks(msg, len, 0, paddedLen(len),
+  ret sha256Chunks(msg, len, 0, paddedLength(len),
       Sha256State(1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225))
 
 fun sha256StateWord(st: Sha256State, i: Int): Int
