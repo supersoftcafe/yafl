@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The extension carries YAFL's version, the one `yaflc --version` prints,
+  from YAFL 0.1 on; the entries below are its own earlier numbering. The
+  self-installing script installs it with `code --install-extension`.
+
 - Tests in the Test Explorer: `[test]` functions are listed and run from the
   editor, the test binary rebuilt only when the program has changed.
   Setting `yafl.test.buildArguments`.

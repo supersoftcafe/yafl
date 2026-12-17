@@ -98,6 +98,10 @@ class TestLifecycle(TestCase):
         self.assertEqual(0, code)
         self.assertEqual([1, 2], [r["id"] for r in replies])
         self.assertEqual("utf-16", replies[0]["result"]["capabilities"]["positionEncoding"])
+        # The server names itself and its version (#228): the version yaflc --version prints.
+        server_info = replies[0]["result"]["serverInfo"]
+        self.assertEqual("yaflc", server_info["name"])
+        self.assertRegex(server_info["version"], r"^\d+\.\d+\.\d+\+[0-9a-z]+(\.modified)?$")
         self.assertIsNone(replies[1]["result"])
 
     def test_requests_before_initialize_are_refused(self):

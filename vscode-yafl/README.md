@@ -52,17 +52,32 @@ cmake --build vscode-yafl/build --target install-extension
 
 `install-extension` installs the client's npm dependencies (`npm ci`, from
 `package-lock.json`; needs Node.js), then symlinks this directory into
-`~/.vscode/extensions/yafl-0.2.0` (override the parent with
+`~/.vscode/extensions/yafl-0.0.0` (override the parent with
 `-DYAFL_VSCODE_EXTENSIONS_DIR=...`). Run **Developer: Reload Window** in VS Code
 afterwards. Because it is a symlink, later edits take effect on the next reload
 with no rebuild.
+
+VS Code loads the higher version of two copies of an extension, and the link is
+`0.0.0`, so `install-extension` first uninstalls the extension the
+self-installing script installed (`code --uninstall-extension yafl.yafl`).
+Whichever was set up most recently, the link or the installed extension,
+is the one VS Code loads: run the installer with `--with-vscode` again to go
+back to the installed extension.
 
 Other targets:
 
 | Target                 | Effect                                                        |
 |------------------------|-------------------------------------------------------------|
 | `uninstall-extension`  | Remove the symlink.                                          |
-| `package-vsix`         | Build `vscode-yafl-0.2.0.vsix`, dependencies included, via `npx @vscode/vsce`. |
+| `package-vsix`         | Build `yafl-<version>.vsix`, YAFL's version written in, dependencies included, with `@vscode/vsce` (a development dependency, pinned by `package-lock.json`). |
+
+## Version
+
+The extension carries YAFL's version (`yaflc --version`): a packaged
+extension, from `package-vsix` or the self-installing script, has it written
+into its `package.json`. The source's `package.json` holds `0.0.0`, which
+marks a development copy, so the symlink `install-extension` makes is
+`yafl-0.0.0`.
 
 ## Possible future work
 

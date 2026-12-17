@@ -205,13 +205,13 @@ the archive embedded inside it. Build it from the repository root — the
 `yaflc` target is the ~20-minute build described above:
 ```
 cmake -B build
-cmake --build build --target installer  # -> build/package/yafl-linux-<arch>.sh
+cmake --build build --target installer  # -> build/package/yafl-<version>-linux-<arch>.sh
 ```
 Copy the script to the machine it is for and run it with `--install`; it
 installs under `~/.local` unless told otherwise. Run without `--install` it
 prints the help and does nothing:
 ```
-sh yafl-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
+sh yafl-<version>-linux-<arch>.sh --install     # or: ... --install --prefix /usr/local
 ```
 More options:
 * `--add-path` puts `<prefix>/bin` on the `PATH` in your shell config
@@ -224,15 +224,31 @@ More options:
   if the harness has none yet. Without the option it names the harnesses it
   finds, so you can run the script again with it.
 * `--with-vscode` installs the YAFL VS Code extension — a language client for
-  `yaflc --lsp` with a syntax grammar — when VS Code is present (`~/.vscode`),
-  into `~/.vscode/extensions`; reload the window in VS Code afterwards. The
-  extension's dependencies travel in the script, so the target machine needs no
-  Node.js. Without the option it names VS Code when it finds it.
+  `yaflc --lsp` with a syntax grammar — with VS Code's own
+  `code --install-extension`, when `code` is on `PATH`; reload the window in VS
+  Code afterwards. The extension carries YAFL's version, and its dependencies
+  travel in the script, so the target machine needs no Node.js. The package
+  stays under the prefix (`share/yafl/yafl-<version>.vsix`) to install later.
+  Without the option it names VS Code when it finds it.
 
 `yaflc` finds the System library under its own install prefix. Compiling needs
 clang or gcc on `PATH`, which the script warns about if neither is there. The
 script is built for the architecture of the machine that built it, so build it
 on each target architecture — or install from source.
+
+### Versions
+
+`yaflc --version` prints the version it was built as, and so does the
+self-installing script. A version is `<major>.<minor>.<count>+<commit>`: the
+nearest `v<major>.<minor>` tag reachable from the commit, the number of commits
+since it, and the commit itself — `0.1.12+1a2b3c4d` is the twelfth commit after
+`v0.1`.
+A build from a tree with uncommitted changes ends in `.modified`. Every commit
+is a new version, so nothing needs bumping; a new `v<major>.<minor>` tag starts
+the count again. The version is read from git when the runtime is built
+(`yafllib/version.cmake`), so a build from a copy with no git history is
+`0.0.0+unknown`; a checkout git cannot describe, or whose nearest `v` tag is
+of another form, stops the build with the reason.
 
 ### Running the tests
 
@@ -355,10 +371,13 @@ cmake -S vscode-yafl -B vscode-yafl/build
 cmake --build vscode-yafl/build --target install-extension
 ```
 `install-extension` installs the client's npm dependencies (needs Node.js), then
-symlinks `vscode-yafl/` into `~/.vscode/extensions/yafl-0.2.0` (override the
+symlinks `vscode-yafl/` into `~/.vscode/extensions/yafl-0.0.0` (override the
 parent directory with `-DYAFL_VSCODE_EXTENSIONS_DIR=...`); run
 **Developer: Reload Window** in VS Code afterwards. Because it is a symlink,
-later edits take effect on the next reload with no rebuild. Other targets:
-`uninstall-extension`, and `package-vsix` to build a `.vsix` via
-`npx @vscode/vsce`. See `vscode-yafl/README.md` for details.
+later edits take effect on the next reload with no rebuild. It first uninstalls
+the extension the self-installing script installed, so the link is what VS
+Code loads; running the installer with `--with-vscode` again
+puts the installed extension back. Other targets: `uninstall-extension`, and
+`package-vsix` to build a `.vsix` with `@vscode/vsce` (a development
+dependency, pinned by `package-lock.json`). See `vscode-yafl/README.md` for details.
 
