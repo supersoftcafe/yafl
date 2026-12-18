@@ -1489,7 +1489,7 @@ EXTERN void thread_work_post(object_t* task);
 EXTERN object_t* thread_work_post_parallel(object_t* task);
 // Advisory backpressure: true while the runnable backlog is small enough that
 // [future]s should fork; false asks them to evaluate in place.
-// Threshold = YAFL_TASK_BACKLOG (default 4) queued tasks per worker.
+// Threshold = YAFL_TASK_BACKLOG (default 1024) queued tasks per worker.
 EXTERN bool thread_work_accepting(void);
 // Create an ad-hoc dispatch task from a fun_t and post it to the current thread.
 // Returns NULL; the object_t* return makes the symbol usable from the YAFL
