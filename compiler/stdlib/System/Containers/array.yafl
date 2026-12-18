@@ -306,3 +306,24 @@ instance<T> Stream<ArrayStream<T>, T, Never>
       ? (ArrayStream<T>(self._asArr, self._asAt + 1i32),
          Ok<T | None, Never>(_at<T>(self._asArr, self._asAt)))
       : (self, Ok<T | None, Never>(None))
+
+
+
+# ── parallel fold ───────────────────────────────────────────────────────────
+
+# The engine under powerMap, powerFlatMap and powerFold: `transform` makes one
+# element's part and `combine` joins two parts, left then right, so an
+# order-keeping combine keeps the elements' order. The range halves until one
+# element is left, every part a task of its own, so the tasks nest only
+# log2(n) deep. `zero` is the result for no elements.
+fun [inline(never)] _powerFold<T, U>(items: Array<T>, zero: U, transform: (:T): U, combine: (:U, :U): U): U
+  fun [future] part(low: Int, high: Int): U
+    if high - low == 1
+      ret transform(`[]`<T>(items, low))
+
+    let middle = (low + high) / 2
+    let left = part(low, middle)
+    let right = part(middle, high)
+    ret combine(left, right)
+
+  ret isEmpty<T>(items) ? zero : part(0, size<T>(items))

@@ -75,8 +75,8 @@ static _Atomic(int_fast32_t) _queued_count = 0;
 static int_fast32_t          _backlog_limit = 0;   // set in _thread_init
 
 // Advisory backpressure signal for [future] functions and lets: true
-// while the runnable backlog is below YAFL_TASK_BACKLOG (default 4) tasks per
-// worker — room for one more. YAFL_TASK_BACKLOG=0 never accepts: every fork
+// while the runnable backlog is below YAFL_TASK_BACKLOG (default 1024) tasks
+// per worker — room for one more. YAFL_TASK_BACKLOG=0 never accepts: every fork
 // evaluates in place.
 // Callers fork new parallel work when it returns true and fall back to plain
 // chained evaluation when it returns false. Purely advisory — a stale answer
@@ -264,11 +264,13 @@ static void _thread_init() {
     intptr_t thread_count = _detect_thread_count();
     _thread_countdown_to_gc_start = thread_count;
 
-    // Backpressure threshold: YAFL_TASK_BACKLOG (default 4) queued tasks per
-    // worker. At this, thread_work_accepting() asks [future]s to evaluate in
-    // place instead of forking; 0 means always.
+    // Backpressure threshold: YAFL_TASK_BACKLOG (default 1024) queued tasks
+    // per worker. At this, thread_work_accepting() asks [future]s to evaluate
+    // in place instead of forking; 0 means always. The default is high so that
+    // a powerMap, which makes a task of every element, posts them rather than
+    // running most of them in place.
     {
-        int_fast32_t per_worker = 4;
+        int_fast32_t per_worker = 1024;
         const char* env = getenv("YAFL_TASK_BACKLOG");
         if (env && *env) {
             char* end;

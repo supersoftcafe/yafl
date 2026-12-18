@@ -26,15 +26,15 @@ import pyast.utils as u
 
 
 def lower_trait_instances(statements: list[s.Statement]) -> tuple[list[s.Statement], bool]:
-    out: list[s.Statement] = []
-    changed = False
-    for st in statements:
-        if isinstance(st, s.TraitInstanceStatement):
-            out.extend(__lower(st))
-            changed = True
-        else:
-            out.append(st)
-    return (out, changed)
+    def lowered(statement: s.Statement) -> tuple[list[s.Statement], bool]:
+        if isinstance(statement, s.TraitInstanceStatement):
+            return __lower(statement), True
+        return [statement], False
+
+    # Each statement on its own, the parts joined in statement order, as the
+    # port runs them on tasks of their own (bootstrap/lower/ast/lower_instances.yafl).
+    parts = [lowered(statement) for statement in statements]
+    return ([statement for part, _ in parts for statement in part], any(changed for _, changed in parts))
 
 
 def __lower(inst: s.TraitInstanceStatement) -> list[s.Statement]:

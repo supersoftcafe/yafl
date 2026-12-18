@@ -1382,13 +1382,16 @@ fun _withoutSavedVars(function: Function): Function
 # ══ the driver ══════════════════════════════════════════════════════════════
 
 fun lowerAsync(app: Application): Application
-  fun converted(acc: _Converted, function: Function): _Converted
-    let one = _convertFunctionToTaskConvention(function)
-    ret with acc(functions = concat(acc.functions, one.functions), objects = concat(acc.objects, one.objects))
+  # Each function converted on a task of its own, the parts joined in function
+  # order: one function's conversion does not read another's.
+  let parts = powerMap(appFunctions(app), _convertFunctionToTaskConvention)
 
-  let together = fold(appFunctions(app), _Converted(List(), List()), converted)
-  let functions = map(together.functions, (function) => function |> _zeroInitUnwrittenSaves |> _withoutSavedVars)
-  let lowered = fold(together.objects, appOf(functions, appObjects(app), appGlobals(app)), appPutObject)
+  let functions = flatMap(parts, (part) => part.functions)
+      |> (converted) => powerMap(converted, (function) => function |> _zeroInitUnwrittenSaves |> _withoutSavedVars)
+
+  let lowered = fold(flatMap(parts, (part) => part.objects), appOf(functions, appObjects(app), appGlobals(app)),
+      appPutObject)
+
   # The subtypes are collected once the return types are final. Python's
   # `task_subtypes | objects`: the app's own wins a name collision, as
   # lazy_thunks pre-registers subtypes under the same names. Never flip it.

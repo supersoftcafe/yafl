@@ -113,8 +113,13 @@ fun _rewriteWalk(rewrite: Rewrite): Walk<Bool>
       (state, _resolver, statement) => (state = state, replacement = rewrite.onStatement(statement)),
       (state, _resolver, spec) => (state = state, replacement = rewrite.onSpec(spec)))
 
+# Each top-level statement is rewritten on a task of its own: a rewrite carries
+# no state from one statement to the next. When nothing changed, the list
+# itself comes back, as a walk of the list would give it.
 fun rewriteStatements(statements: List<Statement>, rewrite: Rewrite): List<Statement>
-  ret _walkStatements(statements, emptyResolver, false, _rewriteWalk(rewrite)).result
+  let walk = _rewriteWalk(rewrite)
+  let walked = powerMap(statements, (statement) => _walkStatement(statement, emptyResolver, false, walk))
+  ret any(walked, (one) => one.changed) ? map(walked, (one) => one.result) : statements
 
 # `statements` with `rewrite` applied to each statement sequence in them that
 # is a scope of its own: a block's statements, an `if`'s leading lets and each

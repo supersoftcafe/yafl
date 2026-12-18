@@ -39,10 +39,13 @@ fun lowerTraitInstances(statements: List<Statement>): (statements: List<Statemen
         inventedAt(line))
     ret listOf<Statement>(witness, createConstructor(witness), record)
 
-  fun step(acc: (statements: List<Statement>, changed: Bool),
-      statement: Statement): (statements: List<Statement>, changed: Bool)
+  # One statement's lowering, and whether it changed.
+  fun loweredStatement(statement: Statement): (statements: List<Statement>, changed: Bool)
     ret match(statement)
-      (declared: TraitInstanceStatement) => (statements = concat(acc.statements, lowered(declared)), changed = true)
-      () => (statements = append(acc.statements, statement), changed = acc.changed)
+      (declared: TraitInstanceStatement) => (statements = lowered(declared), changed = true)
+      () => (statements = listOf(statement), changed = false)
 
-  ret fold(statements, (statements = List<Statement>(), changed = false), step)
+  # Each statement lowered on a task of its own, the parts joined in statement
+  # order: one statement's lowering does not read another's.
+  let parts = powerMap(statements, loweredStatement)
+  ret (statements = flatMap(parts, (part) => part.statements), changed = any(parts, (part) => part.changed))

@@ -41,7 +41,6 @@ from parsing.parselib import Error
 
 def lower_hashed(statements: list[s.Statement]) -> tuple[list[s.Statement], list[Error], bool]:
     resolver = g.ResolverRoot(statements)
-    errors: list[Error] = []
 
     def is_hashed_type(spec: t.TypeSpec | None) -> bool:
         # ANY enum type: every boxed enum now carries the slot by default,
@@ -51,55 +50,46 @@ def lower_hashed(statements: list[s.Statement]) -> tuple[list[s.Statement], list
         # the root or any variant.
         return isinstance(spec, t.EnumSpec)
 
-    out: list[s.Statement] = []
-    changed = False
-    for st in statements:
-        if isinstance(st, s.FunctionStatement) and "refeq" in st.attributes:
-            params = st.parameters.flatten()
-            ok_types = (len(params) == 2
-                        and is_hashed_type(params[0].declared_type)
-                        and is_hashed_type(params[1].declared_type)
-                        and isinstance(params[0].declared_type, t.EnumSpec)
-                        and isinstance(params[1].declared_type, t.EnumSpec)
-                        and params[0].declared_type.root_name == params[1].declared_type.root_name)
-            if not ok_types:
-                errors.append(Error(st.line_ref,
+    def lowered(statement: s.Statement) -> tuple[list[s.Statement], list[Error], bool]:
+        if isinstance(statement, s.FunctionStatement) and "refeq" in statement.attributes:
+            parameters = statement.parameters.flatten()
+            one_enum = (len(parameters) == 2
+                        and is_hashed_type(parameters[0].declared_type)
+                        and is_hashed_type(parameters[1].declared_type)
+                        and isinstance(parameters[0].declared_type, t.EnumSpec)
+                        and isinstance(parameters[1].declared_type, t.EnumSpec)
+                        and parameters[0].declared_type.root_name == parameters[1].declared_type.root_name)
+            if not one_enum:
+                return [statement], [Error(statement.line_ref,
                     "a [refeq] function must take two parameters of one enum "
                     "type — the shortcut is an identity compare, meaningful "
-                    "when the representation is boxed"))
-                out.append(st)
-                continue
-            rt = st.return_type
-            if not (isinstance(rt, t.BuiltinSpec) and rt.type_name == "bool"):
-                errors.append(Error(st.line_ref,
-                    "a [refeq] function must return Bool"))
-                out.append(st)
-                continue
-            out.extend(__split_refeq(st, params[0], params[1]))
-            changed = True
-            continue
-        if not (isinstance(st, s.FunctionStatement) and "hashed" in st.attributes):
-            out.append(st)
-            continue
+                    "when the representation is boxed")], False
+            result_type = statement.return_type
+            if not (isinstance(result_type, t.BuiltinSpec) and result_type.type_name == "bool"):
+                return [statement], [Error(statement.line_ref,
+                    "a [refeq] function must return Bool")], False
+            return __split_refeq(statement, parameters[0], parameters[1]), [], True
+        if not (isinstance(statement, s.FunctionStatement) and "hashed" in statement.attributes):
+            return [statement], [], False
 
-        params = st.parameters.flatten()
-        rt = st.return_type
-        if len(params) != 1 or not is_hashed_type(params[0].declared_type):
-            errors.append(Error(st.line_ref,
+        parameters = statement.parameters.flatten()
+        result_type = statement.return_type
+        if len(parameters) != 1 or not is_hashed_type(parameters[0].declared_type):
+            return [statement], [Error(statement.line_ref,
                 "a [hashed] function must take exactly one parameter of an "
-                "enum type — the cache lives in that value when it is boxed"))
-            out.append(st)
-            continue
-        if not (isinstance(rt, t.BuiltinSpec) and rt.type_name == "int32"):
-            errors.append(Error(st.line_ref,
+                "enum type — the cache lives in that value when it is boxed")], False
+        if not (isinstance(result_type, t.BuiltinSpec) and result_type.type_name == "int32"):
+            return [statement], [Error(statement.line_ref,
                 "a [hashed] function must return Int32 — the cache slot is "
-                "one machine word"))
-            out.append(st)
-            continue
+                "one machine word")], False
+        return __split(statement, parameters[0]), [], True
 
-        out.extend(__split(st, params[0]))
-        changed = True
-    return out, errors, changed
+    # Each statement on its own, the parts joined in statement order, as the
+    # port runs them on tasks of their own (bootstrap/lower/ast/hashed.yafl).
+    parts = [lowered(statement) for statement in statements]
+    return ([lowered_statement for part, _, _ in parts for lowered_statement in part],
+            [error for _, part_errors, _ in parts for error in part_errors],
+            any(changed for _, _, changed in parts))
 
 
 def __split(fn: s.FunctionStatement, param: s.LetStatement) -> list[s.Statement]:

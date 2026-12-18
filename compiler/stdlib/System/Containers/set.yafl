@@ -126,12 +126,13 @@ fun [tail] _noLonger<T>(a: List<T>, b: List<T>): Bool
   ret isEmpty<T>(a) || (!isEmpty<T>(b) && _noLonger<T>(dropOne<T>(a), dropOne<T>(b)))
 
 
-# Every member of both: one insert per member of the SMALLER set, into the
-# larger, skipping a member already there so its structure is kept.
+# Every member of both: one insert per member of the smaller set, into the
+# larger, skipping a member already there so its structure is kept. Smaller
+# by tree height, which every node holds, rather than by size, which walks
+# both trees: a fold that grows a set by union would otherwise be quadratic.
 fun union<T>(a: Set<T>, b: Set<T>): Set<T> where BasicEquality<T>
-  ret size<T>(b) <= size<T>(a)
-    ? _setAddAbsent<T>(a, _dictKeyList<T,()>(b._d))
-    : _setAddAbsent<T>(b, _dictKeyList<T,()>(a._d))
+  ret _dict_height<T, ()>(b._d) <= _dict_height<T, ()>(a._d) ? _setAddAbsent<T>(a, _dictKeyList<T, ()>(b._d))
+      : _setAddAbsent<T>(b, _dictKeyList<T, ()>(a._d))
 
 fun _setAddAbsent<T>(into: Set<T>, members: List<T>): Set<T> where BasicEquality<T>
   ret fold<T, Set<T> >(members, into, (acc: Set<T>, x: T) => contains<T>(acc, x) ? acc : add<T>(acc, x))
@@ -171,3 +172,11 @@ fun _setDrain<T>(s: Set<T>): List<T>
 # contract.
 fun fold<T, [linear] U>(s: Set<T>, init: U, f: (:U, :T): U): U
   ret fold<T,U>(_dictKeyList<T,()>(s._d), init, f)
+
+
+# A reduction with every member on a task of its own, for members that carry
+# real work: a member's task costs more than a cheap step. `transform` makes
+# one member's part and `combine` joins two parts; like fold's step, `combine`
+# must not care about order. `zero` is the result for no members.
+fun [future, inline(never)] powerFold<T, U>(members: Set<T>, zero: U, transform: (:T): U, combine: (:U, :U): U): U
+  ret _powerFold<T, U>(pushAll<T>(Array<T>(), _dictKeyList<T, ()>(members._d)), zero, transform, combine)

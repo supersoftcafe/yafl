@@ -125,3 +125,11 @@ fun fold<T, [linear] U>(bag: Bag<T>, init: U, op: (:U, :T): U): U
       (n: _BagNode<T>) => reduceNode(n._next, op(acc, n._value))
       () => acc
   ret reduceNode(bag._front, init)
+
+
+# A reduction with every element on a task of its own; as Set's powerFold,
+# `transform` makes one element's part and `combine`, which must not care
+# about order, joins two parts.
+fun [future, inline(never)] powerFold<T, U>(bag: Bag<T>, zero: U, transform: (:T): U, combine: (:U, :U): U): U
+  let items = fold<T, Array<T>>(bag, Array<T>(), (gathered: Array<T>, value: T) => append<T>(gathered, value))
+  ret _powerFold<T, U>(items, zero, transform, combine)

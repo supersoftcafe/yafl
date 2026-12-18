@@ -197,34 +197,46 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
                     optimiser: OptimiserOptions = OptimiserOptions()) -> list[str]:
     a = Application(headers=headers, profile=profile)
     resolver = g.ResolverDiscriminators(g.ResolverRoot(statements), union_discriminators or {}, optimization_level=optimization_level)
-    for statement in statements:
+
+    def codegen_statement(statement: s.Statement, resolver: g.Resolver) -> Application:
+        """One statement's IR: its functions, objects and globals, in an
+        application of its own."""
+        part = Application()
         match statement:
-            case s.FunctionStatement() as f:
-                resolver2 = g.AddScopeResolution(resolver, f.imports)
-                a.functions[f.name] = f.global_codegen(resolver2)
-            case s.BindingStatement() as l:
-                resolver2 = g.AddScopeResolution(resolver, l.imports)
-                global_vars, init_funcs = l.global_codegen(resolver2)
-                # if not global_var.init:
-                #     raise ValueError("Only literal global variables are supported so far. Dynamic initialisation is tbd.")
-                for gv in global_vars:
-                    a.globals[gv.name] = gv
-                for fn in init_funcs:
-                    a.functions[fn.name] = fn
-            case s.ClassStatement() as c:
-                resolver2 = g.AddScopeResolution(resolver, c.imports)
-                xclass, functions = c.global_codegen(resolver2)
-                a.objects[c.name] = xclass
-                for function in functions:
-                    a.functions[function.name] = function
-            case s.TypeAliasStatement() as t:
+            case s.FunctionStatement() as function:
+                scoped = g.AddScopeResolution(resolver, function.imports)
+                part.functions[function.name] = function.global_codegen(scoped)
+            case s.BindingStatement() as binding:
+                scoped = g.AddScopeResolution(resolver, binding.imports)
+                variables, initialisers = binding.global_codegen(scoped)
+                for variable in variables:
+                    part.globals[variable.name] = variable
+                for initialiser in initialisers:
+                    part.functions[initialiser.name] = initialiser
+            case s.ClassStatement() as declaration:
+                scoped = g.AddScopeResolution(resolver, declaration.imports)
+                class_object, methods = declaration.global_codegen(scoped)
+                part.objects[declaration.name] = class_object
+                for method in methods:
+                    part.functions[method.name] = method
+            case s.TypeAliasStatement():
                 pass
-            case s.EnumStatement() as en:
-                resolver2 = g.AddScopeResolution(resolver, en.imports)
-                for obj in en.global_codegen(resolver2):
-                    a.objects[obj.name] = obj
+            case s.EnumStatement() as enumeration:
+                scoped = g.AddScopeResolution(resolver, enumeration.imports)
+                for enum_object in enumeration.global_codegen(scoped):
+                    part.objects[enum_object.name] = enum_object
             case _:
                 raise ValueError(f"Unexpected type {type(statement)}")
+        return part
+
+    # Each statement's IR is built into an application of its own and the parts
+    # merged in statement order, as the port builds them on tasks of their own
+    # (bootstrap/codegen/create_c_code.yafl): each kind then lies in the order
+    # one walk over the statements would give it.
+    for part in [codegen_statement(statement, resolver) for statement in statements]:
+        a.objects.update(part.objects)
+        a.globals.update(part.globals)
+        a.functions.update(part.functions)
 
     a.functions["__entrypoint__"] = __create_entry_point(main)
     a.union_discriminators = union_discriminators or {}
