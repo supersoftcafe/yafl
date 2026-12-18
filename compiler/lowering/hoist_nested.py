@@ -50,8 +50,8 @@ def hoist_nested_functions(statements: list[s.Statement]) -> list[s.Statement]:
         if isinstance(statement, s.FunctionStatement) and isinstance(statement.body, e.BlockExpression):
             # A free function has no receiver, so nothing can be class-hoisted
             # out of it and the third part comes back empty.
-            function, functions, _ = _hoist_function(statement, None)
-            return function, functions
+            function, hoisted_functions, _ = _hoist_function(statement, None)
+            return function, hoisted_functions
         if isinstance(statement, s.ClassStatement):
             return _hoist_in_class(statement)
         return statement, []

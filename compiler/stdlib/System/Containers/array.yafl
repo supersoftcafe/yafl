@@ -308,15 +308,19 @@ instance<T> Stream<ArrayStream<T>, T, Never>
       : (self, Ok<T | None, Never>(None))
 
 
-# The parallel fold under powerMap, powerFlatMap and powerFold. The range
-# halves until one element is left, every part a task of its own, so the
-# tasks nest only log2(n) deep: `step` folds one element into `zero`, and
-# `combine` joins two parts, left then right, so an order-keeping combine
-# keeps the elements' order.
-fun [inline(never)] _powerFold<T,U>(items: Array<T>, zero: U, step: (:U, :T): U, combine: (:U, :U): U): U
+
+# ── parallel fold ───────────────────────────────────────────────────────────
+
+# The engine under powerMap, powerFlatMap and powerFold: `transform` makes one
+# element's part and `combine` joins two parts, left then right, so an
+# order-keeping combine keeps the elements' order. The range halves until one
+# element is left, every part a task of its own, so the tasks nest only
+# log2(n) deep. `zero` is the result for no elements.
+fun [inline(never)] _powerFold<T, U>(items: Array<T>, zero: U, transform: (:T): U, combine: (:U, :U): U): U
   fun [future] part(low: Int, high: Int): U
     if high - low == 1
-      ret step(zero, `[]`<T>(items, low))
+      ret transform(`[]`<T>(items, low))
+
     let middle = (low + high) / 2
     let left = part(low, middle)
     let right = part(middle, high)

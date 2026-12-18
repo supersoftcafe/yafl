@@ -62,46 +62,49 @@ fun lowerHashed(statements: List<Statement>): (statements: List<Statement>, erro
       () => false
 
   # The function kept as it was, with an error.
-  fun rejected(acc: _Lowering, function: FunctionStatement, message: String): _Lowering
-    ret with acc(statements = append(acc.statements, function),
-        errors = add(acc.errors, Diagnostic(function.lineRef, message)))
+  fun rejected(function: FunctionStatement, message: String): _Lowering
+    ret _Lowering(listOf<Statement>(function), setOf(Diagnostic(function.lineRef, message)), false)
 
   # The wrapper precedes the raw body it delegates to.
-  fun split(acc: _Lowering, halves: (wrap: Statement, raw: Statement)): _Lowering
-    ret with acc(statements = append(append(acc.statements, halves.wrap), halves.raw), changed = true)
+  fun split(halves: (wrap: Statement, raw: Statement)): _Lowering
+    ret _Lowering(listOf(halves.wrap, halves.raw), Set(), true)
 
-  fun refeq(acc: _Lowering, function: FunctionStatement): _Lowering
+  fun refeq(function: FunctionStatement): _Lowering
     let parameters = flattenParams(function.parameters)
     if !oneEnum(parameters)
-      ret rejected(acc, function,
+      ret rejected(function,
           "a [refeq] function must take two parameters of one enum type — the shortcut is an identity compare, meaningful when the representation is boxed")
-    if !returns(function.returnType, "bool")
-      ret rejected(acc, function, "a [refeq] function must return Bool")
-    ret split(acc, _splitRefeq(function, nameOf(head(parameters)), parameters |> dropOne |> head |> nameOf))
 
-  fun hashed(acc: _Lowering, function: FunctionStatement): _Lowering
+    if !returns(function.returnType, "bool")
+      ret rejected(function, "a [refeq] function must return Bool")
+
+    ret split(_splitRefeq(function, nameOf(head(parameters)), parameters |> dropOne |> head |> nameOf))
+
+  fun hashed(function: FunctionStatement): _Lowering
     let parameters = flattenParams(function.parameters)
     if !exactly(parameters, 1) || !(parameters |> head |> declaredType |> isHashedType)
-      ret rejected(acc, function,
+      ret rejected(function,
           "a [hashed] function must take exactly one parameter of an enum type — the cache lives in that value when it is boxed")
+
     if !returns(function.returnType, "int32")
-      ret rejected(acc, function, "a [hashed] function must return Int32 — the cache slot is one machine word")
-    ret split(acc, _split(function, nameOf(head(parameters))))
+      ret rejected(function, "a [hashed] function must return Int32 — the cache slot is one machine word")
 
-  fun lowered(acc: _Lowering, statement: Statement): _Lowering
+    ret split(_split(function, nameOf(head(parameters))))
+
+  # One statement's lowering: its statements, its errors, and whether it changed.
+  fun lowered(statement: Statement): _Lowering
     ret match(statement)
-      (function: FunctionStatement) if hasAttr(function.attributes, "refeq") => refeq(acc, function)
-      (function: FunctionStatement) if hasAttr(function.attributes, "hashed") => hashed(acc, function)
-      () => with acc(statements = append(acc.statements, statement))
+      (function: FunctionStatement) if hasAttr(function.attributes, "refeq") => refeq(function)
+      (function: FunctionStatement) if hasAttr(function.attributes, "hashed") => hashed(function)
+      () => _Lowering(listOf(statement), Set(), false)
 
-  # Each statement on a task of its own, from an empty start, the parts joined
-  # in statement order: one statement's lowering does not read another's.
-  let empty = _Lowering(List(), Set(), false)
-  let done = powerMap(statements, (statement) => lowered(empty, statement))
-      |> (parts) => fold(parts, empty,
-          (whole, part) => with whole(statements = concat(whole.statements, part.statements),
-              errors = union(whole.errors, part.errors), changed = whole.changed || part.changed))
-  ret (statements = done.statements, errors = done.errors, changed = done.changed)
+  # Each statement lowered on a task of its own, the parts joined in statement
+  # order: one statement's lowering does not read another's.
+  let parts = powerMap(statements, lowered)
+
+  ret (statements = flatMap(parts, (part) => part.statements),
+      errors = fold(parts, Set<Diagnostic>(), (errors, part) => union(errors, part.errors)),
+      changed = any(parts, (part) => part.changed))
 
 # [hashed]: the wrap keeps the original name and consults the cache; the
 # original body moves to f$hraw.

@@ -78,18 +78,20 @@ let _staticRoundLimit = 4
 fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel: Int,
     discriminators: Dict<String, Int>, headers: List<String>, profile: Bool,
     optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
-  fun codegenStatement(app: Application, statement: Statement, resolver: Resolver): Application
+  # One statement's IR: its functions, objects and globals, in an application
+  # of its own.
+  fun codegenStatement(statement: Statement, resolver: Resolver): Application
     let scoped = scopeResolver(statement, resolver)
     ret match(statement)
-      (function: FunctionStatement) => appPutFunction(app, funGlobalCodegen(function, scoped))
+      (function: FunctionStatement) => appPutFunction(emptyApp, funGlobalCodegen(function, scoped))
       (binding: BindingStatement) => letGlobalCodegen(binding, scoped)
-          |> (out) => fold(out.lcFunctions, fold(out.lcGlobals, app, appPutGlobal), appPutFunction)
+          |> (out) => fold(out.lcFunctions, fold(out.lcGlobals, emptyApp, appPutGlobal), appPutFunction)
       (definition: ClassStatement) => classGlobalCodegen(definition, scoped)
-          |> (out) => fold(out.ccFunctions, appPutObject(app, out.ccObject), appPutFunction)
-      (enumeration: EnumStatement) => fold(enumGlobalCodegen(enumeration, scoped), app, appPutObject)
-      (:TypeAliasStatement|ImportStatement|NamespaceStatement) => app
+          |> (out) => fold(out.ccFunctions, appPutObject(emptyApp, out.ccObject), appPutFunction)
+      (enumeration: EnumStatement) => fold(enumGlobalCodegen(enumeration, scoped), emptyApp, appPutObject)
+      (:TypeAliasStatement|ImportStatement|NamespaceStatement) => emptyApp
       # Unreachable: the top level holds declarations only.
-      (:Statement) => app
+      (:Statement) => emptyApp
 
   let breakers = computeBreakers(statements)
   # The per-leaf value-struct threshold (the enum-encoding principle), for
@@ -99,6 +101,7 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
   # Codegen compiles no enum, so it never asks the derived-equality analysis.
   let resolver = RRoot((root) => contains(breakers, root), (_name) => false, indexed, discriminators, optimisationLevel,
       None, boxedLeaves, mergedMembersTable(indexed))
+
   # Each statement's IR is built on a task of its own, into an application of
   # its own, and the parts merged in statement order: each kind (objects,
   # globals, functions) then lies in the order one walk over the statements
@@ -111,7 +114,7 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
 
   # [future] functions open with the runtime's future_yield.
   let built = timed("codegen", "ir_build",
-      () => powerMap(statements, (statement) => codegenStatement(emptyApp, statement, resolver))
+      () => powerMap(statements, (statement) => codegenStatement(statement, resolver))
           |> (parts) => fold(parts, emptyApp, merged))
       |> (app) => appPutFunction(app, _createEntryPoint(mainName))
       |> (app) => _ensureLazyMachinery(app, statements, resolver)

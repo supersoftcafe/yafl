@@ -127,8 +127,9 @@ fun fold<T, [linear] U>(bag: Bag<T>, init: U, op: (:U, :T): U): U
   ret reduceNode(bag._front, init)
 
 
-# fold, every element on a task of its own; as Set's powerFold, `combine`
-# joins two partial results and `zero` is its identity.
-fun powerFold<T,U>(bag: Bag<T>, zero: U, step: (:U, :T): U, combine: (:U, :U): U): U
+# A reduction with every element on a task of its own; as Set's powerFold,
+# `transform` makes one element's part and `combine`, which must not care
+# about order, joins two parts.
+fun [future, inline(never)] powerFold<T, U>(bag: Bag<T>, zero: U, transform: (:T): U, combine: (:U, :U): U): U
   let items = fold<T, Array<T>>(bag, Array<T>(), (gathered: Array<T>, value: T) => append<T>(gathered, value))
-  ret _powerFold<T,U>(items, zero, step, combine)
+  ret _powerFold<T, U>(items, zero, transform, combine)

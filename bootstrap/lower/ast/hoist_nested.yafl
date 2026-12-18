@@ -36,23 +36,22 @@ import Bootstrap::StdlibCandidates
 # or a class member's alike — and then the functions hoisted out of those in
 # turn, so a function nested inside a nested one is hoisted too.
 fun hoistNestedFunctions(statements: List<Statement>): List<Statement>
-  fun hoisted(progress: (result: List<Statement>, extra: List<Statement>),
-      statement: Statement): (result: List<Statement>, extra: List<Statement>)
+  # One statement with its nested functions hoisted out, and those functions.
+  fun hoisted(statement: Statement): (result: Statement, extra: List<Statement>)
     ret match(statement)
       # A free function has no receiver, so nothing is class-hoisted out of it.
       (function: FunctionStatement(body = :BlockExpression)) => _hoistFunction(function, None)
-          |> (out) => (result = append(progress.result, out.function), extra = concat(progress.extra, out.hoisted))
+          |> (out) => (result = out.function, extra = out.hoisted)
       (declaration: ClassStatement) => _hoistInClass(declaration)
-          |> (out) => (result = append(progress.result, out.declaration), extra = concat(progress.extra, out.hoisted))
-      () => (result = append(progress.result, statement), extra = progress.extra)
+          |> (out) => (result = out.declaration, extra = out.hoisted)
+      () => (result = statement, extra = List<Statement>())
 
-  # Each statement on a task of its own, from an empty start, the parts joined
-  # in statement order: one statement's lowering does not read another's.
-  let empty = (result = List<Statement>(), extra = List<Statement>())
-  let out = powerMap(statements, (statement) => hoisted(empty, statement))
-      |> (parts) => fold(parts, empty,
-          (whole, part) => (result = concat(whole.result, part.result), extra = concat(whole.extra, part.extra)))
-  ret isEmpty(out.extra) ? out.result : concat(out.result, hoistNestedFunctions(out.extra))
+  # Each statement hoisted on a task of its own, the parts joined in statement
+  # order: one statement's hoisting does not read another's.
+  let parts = powerMap(statements, hoisted)
+  let result = map(parts, (part) => part.result)
+  let extra = flatMap(parts, (part) => part.extra)
+  ret isEmpty(extra) ? result : concat(result, hoistNestedFunctions(extra))
 
 
 # ══ shared with lambda_lift ═════════════════════════════════════════════════

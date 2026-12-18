@@ -44,32 +44,29 @@ fun insertDrops(statements: List<Statement>, resolver: Resolver): (statements: L
     () => None
   let inserter = _Inserter(resolver, dropName, _dropInstances(resolver, dropName))
 
-  fun kept(acc: _Statements, rewritten: _Statement): _Statements
-    ret _Statements(append(acc.statements, rewritten.value), acc.changed || rewritten.changed)
-
-  fun member(acc: _Statements, statement: Statement): _Statements
+  fun member(statement: Statement): _Statement
     ret match(statement)
-      (function: FunctionStatement) => kept(acc, _rewriteFunction(inserter, function))
-      () => kept(acc, _Statement(statement, false))
+      (function: FunctionStatement) => _rewriteFunction(inserter, function)
+      () => _Statement(statement, false)
 
   fun members(statements: List<Statement>): _Statements
-    ret fold(statements, _Statements(List(), false), member)
+    ret fold(statements, _Statements(List(), false),
+        (done, statement) => member(statement)
+            |> (rewritten) => _Statements(append(done.statements, rewritten.value), done.changed || rewritten.changed))
 
-  fun rewritten(acc: _Statements, statement: Statement): _Statements
+  fun rewritten(statement: Statement): _Statement
     ret match(statement)
       (declaration: ClassStatement) => members(declaration.statements)
-          |> (inner) => kept(acc, _Statement(with declaration(statements = inner.statements), inner.changed))
+          |> (inner) => _Statement(with declaration(statements = inner.statements), inner.changed)
       (written: TraitInstanceStatement) => members(written.statements)
-          |> (inner) => kept(acc, _Statement(with written(statements = inner.statements), inner.changed))
-      () => member(acc, statement)
+          |> (inner) => _Statement(with written(statements = inner.statements), inner.changed)
+      () => member(statement)
 
-  # Each statement on a task of its own, from an empty start, the parts joined
-  # in statement order: one statement's lowering does not read another's.
-  let empty = _Statements(List(), false)
-  let done = powerMap(statements, (statement) => rewritten(empty, statement))
-      |> (parts) => fold(parts, empty,
-          (whole, part) => _Statements(concat(whole.statements, part.statements), whole.changed || part.changed))
-  ret (statements = done.statements, changed = done.changed)
+  # Each statement rewritten on a task of its own: one statement's drops do not
+  # read another's (Python's insert_drops, statement by statement).
+  let parts = powerMap(statements, rewritten)
+
+  ret (statements = map(parts, (part) => part.value), changed = any(parts, (part) => part.changed))
 
 
 # ══ droppability ════════════════════════════════════════════════════════════

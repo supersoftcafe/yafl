@@ -193,47 +193,47 @@ _LITERAL_ROUND_LIMIT = 8
 _STATIC_ROUND_LIMIT = 4
 
 
-def __codegen_statement(statement: s.Statement, resolver: g.Resolver) -> Application:
-    """One statement's IR: its functions, objects and globals, in an
-    application of its own."""
-    part = Application()
-    match statement:
-        case s.FunctionStatement() as function:
-            scoped = g.AddScopeResolution(resolver, function.imports)
-            part.functions[function.name] = function.global_codegen(scoped)
-        case s.BindingStatement() as binding:
-            scoped = g.AddScopeResolution(resolver, binding.imports)
-            variables, initialisers = binding.global_codegen(scoped)
-            for variable in variables:
-                part.globals[variable.name] = variable
-            for initialiser in initialisers:
-                part.functions[initialiser.name] = initialiser
-        case s.ClassStatement() as declaration:
-            scoped = g.AddScopeResolution(resolver, declaration.imports)
-            class_object, methods = declaration.global_codegen(scoped)
-            part.objects[declaration.name] = class_object
-            for method in methods:
-                part.functions[method.name] = method
-        case s.TypeAliasStatement():
-            pass
-        case s.EnumStatement() as enumeration:
-            scoped = g.AddScopeResolution(resolver, enumeration.imports)
-            for enum_object in enumeration.global_codegen(scoped):
-                part.objects[enum_object.name] = enum_object
-        case _:
-            raise ValueError(f"Unexpected type {type(statement)}")
-    return part
-
-
 def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, just_testing = False, optimization_level: int = 0, union_discriminators: dict[str, int] | None = None, headers: tuple[str, ...] = ("yafl.h",), profile: bool = False,
                     optimiser: OptimiserOptions = OptimiserOptions()) -> list[str]:
     a = Application(headers=headers, profile=profile)
     resolver = g.ResolverDiscriminators(g.ResolverRoot(statements), union_discriminators or {}, optimization_level=optimization_level)
+
+    def codegen_statement(statement: s.Statement, resolver: g.Resolver) -> Application:
+        """One statement's IR: its functions, objects and globals, in an
+        application of its own."""
+        part = Application()
+        match statement:
+            case s.FunctionStatement() as function:
+                scoped = g.AddScopeResolution(resolver, function.imports)
+                part.functions[function.name] = function.global_codegen(scoped)
+            case s.BindingStatement() as binding:
+                scoped = g.AddScopeResolution(resolver, binding.imports)
+                variables, initialisers = binding.global_codegen(scoped)
+                for variable in variables:
+                    part.globals[variable.name] = variable
+                for initialiser in initialisers:
+                    part.functions[initialiser.name] = initialiser
+            case s.ClassStatement() as declaration:
+                scoped = g.AddScopeResolution(resolver, declaration.imports)
+                class_object, methods = declaration.global_codegen(scoped)
+                part.objects[declaration.name] = class_object
+                for method in methods:
+                    part.functions[method.name] = method
+            case s.TypeAliasStatement():
+                pass
+            case s.EnumStatement() as enumeration:
+                scoped = g.AddScopeResolution(resolver, enumeration.imports)
+                for enum_object in enumeration.global_codegen(scoped):
+                    part.objects[enum_object.name] = enum_object
+            case _:
+                raise ValueError(f"Unexpected type {type(statement)}")
+        return part
+
     # Each statement's IR is built into an application of its own and the parts
     # merged in statement order, as the port builds them on tasks of their own
     # (bootstrap/codegen/create_c_code.yafl): each kind then lies in the order
     # one walk over the statements would give it.
-    for part in [__codegen_statement(statement, resolver) for statement in statements]:
+    for part in [codegen_statement(statement, resolver) for statement in statements]:
         a.objects.update(part.objects)
         a.globals.update(part.globals)
         a.functions.update(part.functions)
