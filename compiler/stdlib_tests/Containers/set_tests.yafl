@@ -115,3 +115,49 @@ fun [test("setOf of 8 values")] setOf8(): None|TestFailure
     let s = setOf(1, 2, 3, 4, 5, 6, 7, 8)
     ret assertEqInt(size(s), 8, "size")
      ?? assertTrue(fold(listOf(1, 2, 3, 4, 5, 6, 7, 8), true, (ok: Bool, x: Int) => ok && contains(s, x)), "members")
+
+
+# ── union ───────────────────────────────────────────────────────────────────
+
+# The set 1..last.
+fun _upTo(last: Int): Set<Int>
+    ret _filled(Set<Int>(), 1, last)
+
+fun [tail] _filled(members: Set<Int>, next: Int, last: Int): Set<Int>
+    ret next > last ? members : _filled(add(members, next), next + 1, last)
+
+# Does `members` hold every one of first..last?
+fun [tail] _holds(members: Set<Int>, first: Int, last: Int): Bool
+    ret first > last || (contains(members, first) && _holds(members, first + 1, last))
+
+fun [test("union holds every member whichever side is larger")] unionEitherSide(): None|TestFailure
+    let large = _upTo(100)
+    let small = add(add(Set<Int>(), 200), 201)
+    ret assertEqInt(size(union(large, small)), 102, "larger on the left")
+     ?? assertEqInt(size(union(small, large)), 102, "larger on the right")
+     ?? assertTrue(_holds(union(small, large), 1, 100) && _holds(union(small, large), 200, 201), "members")
+
+fun [test("union with an empty set is the other set")] unionEmpty(): None|TestFailure
+    ret assertEqInt(size(union(_ints3(), Set<Int>())), 3, "empty on the right")
+     ?? assertEqInt(size(union(Set<Int>(), _ints3())), 3, "empty on the left")
+
+fun [test("union counts a shared member once")] unionOverlap(): None|TestFailure
+    let other = add(add(Set<Int>(), 3), 4)
+    ret assertEqInt(size(union(_ints3(), other)), 4, "3 shared")
+
+
+# ── powerFold ───────────────────────────────────────────────────────────────
+
+fun [test("powerFold sums every member")] powerFoldSum(): None|TestFailure
+    ret assertEqInt(powerFold(_upTo(1000), 0, (sum: Int, member: Int) => sum + member, (left: Int, right: Int) => left + right),
+        500500, "sum of 1..1000")
+
+fun [test("powerFold builds a set through its combine")] powerFoldIntoSet(): None|TestFailure
+    let evens = powerFold(_upTo(100), Set<Int>(), (found: Set<Int>, member: Int) => member % 2 == 0 ? add(found, member) : found,
+        (left: Set<Int>, right: Set<Int>) => union(left, right))
+    ret assertEqInt(size(evens), 50, "fifty evens")
+     ?? assertTrue(contains(evens, 100) && !contains(evens, 99), "members")
+
+fun [test("powerFold of an empty set is zero")] powerFoldEmpty(): None|TestFailure
+    ret assertEqInt(powerFold(Set<Int>(), 7, (sum: Int, member: Int) => sum + member, (left: Int, right: Int) => left + right), 7,
+        "zero")

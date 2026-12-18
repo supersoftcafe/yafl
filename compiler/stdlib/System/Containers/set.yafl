@@ -126,10 +126,12 @@ fun [tail] _noLonger<T>(a: List<T>, b: List<T>): Bool
   ret isEmpty<T>(a) || (!isEmpty<T>(b) && _noLonger<T>(dropOne<T>(a), dropOne<T>(b)))
 
 
-# Every member of both: one insert per member of the SMALLER set, into the
-# larger, skipping a member already there so its structure is kept.
+# Every member of both: one insert per member of the smaller set, into the
+# larger, skipping a member already there so its structure is kept. Smaller
+# by tree height, which every node holds, rather than by size, which walks
+# both trees: a fold that grows a set by union would otherwise be quadratic.
 fun union<T>(a: Set<T>, b: Set<T>): Set<T> where BasicEquality<T>
-  ret size<T>(b) <= size<T>(a)
+  ret _dict_height<T,()>(b._d) <= _dict_height<T,()>(a._d)
     ? _setAddAbsent<T>(a, _dictKeyList<T,()>(b._d))
     : _setAddAbsent<T>(b, _dictKeyList<T,()>(a._d))
 
@@ -171,3 +173,11 @@ fun _setDrain<T>(s: Set<T>): List<T>
 # contract.
 fun fold<T, [linear] U>(s: Set<T>, init: U, f: (:U, :T): U): U
   ret fold<T,U>(_dictKeyList<T,()>(s._d), init, f)
+
+
+# fold, every member on a task of its own, for a fold whose members carry real
+# work: a member's task costs more than a cheap step. `combine` joins two
+# partial results and, like `step`, must not care about order; `zero` is its
+# identity and starts every part.
+fun powerFold<T,U>(members: Set<T>, zero: U, step: (:U, :T): U, combine: (:U, :U): U): U
+  ret _powerFold<T,U>(pushAll<T>(Array<T>(), _dictKeyList<T,()>(members._d)), zero, step, combine)

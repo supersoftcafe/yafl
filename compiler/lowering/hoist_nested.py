@@ -46,21 +46,21 @@ def hoist_nested_functions(statements: list[s.Statement]) -> list[s.Statement]:
     """Every function still nested in a function body hoisted — a free
     function's or a class member's alike — and then the functions hoisted out
     of those in turn, so a function nested inside a nested one is hoisted too."""
-    result: list[s.Statement] = []
-    extra: list[s.Statement] = []
-    for statement in statements:
+    def hoisted(statement: s.Statement) -> tuple[s.Statement, list[s.Statement]]:
         if isinstance(statement, s.FunctionStatement) and isinstance(statement.body, e.BlockExpression):
             # A free function has no receiver, so nothing can be class-hoisted
             # out of it and the third part comes back empty.
-            function, hoisted, _ = _hoist_function(statement, None)
-            result.append(function)
-            extra.extend(hoisted)
-        elif isinstance(statement, s.ClassStatement):
-            declaration, hoisted = _hoist_in_class(statement)
-            result.append(declaration)
-            extra.extend(hoisted)
-        else:
-            result.append(statement)
+            function, functions, _ = _hoist_function(statement, None)
+            return function, functions
+        if isinstance(statement, s.ClassStatement):
+            return _hoist_in_class(statement)
+        return statement, []
+
+    # Each statement on its own, the parts joined in statement order, as the
+    # port runs them on tasks of their own (bootstrap/lower/ast/hoist_nested.yafl).
+    parts = [hoisted(statement) for statement in statements]
+    result = [statement for statement, _ in parts]
+    extra = [function for _, functions in parts for function in functions]
     return result + hoist_nested_functions(extra) if extra else result
 
 

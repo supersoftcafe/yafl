@@ -99,9 +99,20 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
   # Codegen compiles no enum, so it never asks the derived-equality analysis.
   let resolver = RRoot((root) => contains(breakers, root), (_name) => false, indexed, discriminators, optimisationLevel,
       None, boxedLeaves, mergedMembersTable(indexed))
+  # Each statement's IR is built on a task of its own, into an application of
+  # its own, and the parts merged in statement order: each kind (objects,
+  # globals, functions) then lies in the order one walk over the statements
+  # would give it, a name met again keeping its first place.
+  fun merged(app: Application, part: Application): Application
+    ret app
+        |> (current) => fold(appObjects(part), current, appPutObject)
+        |> (current) => fold(appGlobals(part), current, appPutGlobal)
+        |> (current) => fold(appFunctions(part), current, appPutFunction)
+
   # [future] functions open with the runtime's future_yield.
   let built = timed("codegen", "ir_build",
-      () => fold(statements, emptyApp, (app, statement) => codegenStatement(app, statement, resolver)))
+      () => powerMap(statements, (statement) => codegenStatement(emptyApp, statement, resolver))
+          |> (parts) => fold(parts, emptyApp, merged))
       |> (app) => appPutFunction(app, _createEntryPoint(mainName))
       |> (app) => _ensureLazyMachinery(app, statements, resolver)
       |> (app) => addFutureEntries(app)

@@ -45,4 +45,10 @@ fun lowerTraitInstances(statements: List<Statement>): (statements: List<Statemen
       (declared: TraitInstanceStatement) => (statements = concat(acc.statements, lowered(declared)), changed = true)
       () => (statements = append(acc.statements, statement), changed = acc.changed)
 
-  ret fold(statements, (statements = List<Statement>(), changed = false), step)
+  # Each statement on a task of its own, from an empty start, the parts joined
+  # in statement order: one statement's lowering does not read another's.
+  let empty = (statements = List<Statement>(), changed = false)
+  ret powerMap(statements, (statement) => step(empty, statement))
+      |> (parts) => fold(parts, empty,
+          (whole, part) => (statements = concat(whole.statements, part.statements),
+              changed = whole.changed || part.changed))

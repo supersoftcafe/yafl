@@ -63,7 +63,12 @@ fun insertDrops(statements: List<Statement>, resolver: Resolver): (statements: L
           |> (inner) => kept(acc, _Statement(with written(statements = inner.statements), inner.changed))
       () => member(acc, statement)
 
-  let done = fold(statements, _Statements(List(), false), rewritten)
+  # Each statement on a task of its own, from an empty start, the parts joined
+  # in statement order: one statement's lowering does not read another's.
+  let empty = _Statements(List(), false)
+  let done = powerMap(statements, (statement) => rewritten(empty, statement))
+      |> (parts) => fold(parts, empty,
+          (whole, part) => _Statements(concat(whole.statements, part.statements), whole.changed || part.changed))
   ret (statements = done.statements, changed = done.changed)
 
 

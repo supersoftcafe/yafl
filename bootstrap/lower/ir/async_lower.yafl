@@ -1382,12 +1382,15 @@ fun _withoutSavedVars(function: Function): Function
 # ══ the driver ══════════════════════════════════════════════════════════════
 
 fun lowerAsync(app: Application): Application
-  fun converted(acc: _Converted, function: Function): _Converted
-    let one = _convertFunctionToTaskConvention(function)
-    ret with acc(functions = concat(acc.functions, one.functions), objects = concat(acc.objects, one.objects))
+  # Each function converted on a task of its own, the parts joined in function
+  # order: one function's conversion does not read another's.
+  fun joined(whole: _Converted, part: _Converted): _Converted
+    ret with whole(functions = concat(whole.functions, part.functions), objects = concat(whole.objects, part.objects))
 
-  let together = fold(appFunctions(app), _Converted(List(), List()), converted)
-  let functions = map(together.functions, (function) => function |> _zeroInitUnwrittenSaves |> _withoutSavedVars)
+  let together = powerMap(appFunctions(app), _convertFunctionToTaskConvention)
+      |> (parts) => fold(parts, _Converted(List(), List()), joined)
+
+  let functions = powerMap(together.functions, (function) => function |> _zeroInitUnwrittenSaves |> _withoutSavedVars)
   let lowered = fold(together.objects, appOf(functions, appObjects(app), appGlobals(app)), appPutObject)
   # The subtypes are collected once the return types are final. Python's
   # `task_subtypes | objects`: the app's own wins a name collision, as

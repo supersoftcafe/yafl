@@ -94,7 +94,13 @@ fun lowerHashed(statements: List<Statement>): (statements: List<Statement>, erro
       (function: FunctionStatement) if hasAttr(function.attributes, "hashed") => hashed(acc, function)
       () => with acc(statements = append(acc.statements, statement))
 
-  let done = fold(statements, _Lowering(List(), Set(), false), lowered)
+  # Each statement on a task of its own, from an empty start, the parts joined
+  # in statement order: one statement's lowering does not read another's.
+  let empty = _Lowering(List(), Set(), false)
+  let done = powerMap(statements, (statement) => lowered(empty, statement))
+      |> (parts) => fold(parts, empty,
+          (whole, part) => with whole(statements = concat(whole.statements, part.statements),
+              errors = union(whole.errors, part.errors), changed = whole.changed || part.changed))
   ret (statements = done.statements, errors = done.errors, changed = done.changed)
 
 # [hashed]: the wrap keeps the original name and consults the cache; the

@@ -46,7 +46,12 @@ fun hoistNestedFunctions(statements: List<Statement>): List<Statement>
           |> (out) => (result = append(progress.result, out.declaration), extra = concat(progress.extra, out.hoisted))
       () => (result = append(progress.result, statement), extra = progress.extra)
 
-  let out = fold(statements, (result = List<Statement>(), extra = List<Statement>()), hoisted)
+  # Each statement on a task of its own, from an empty start, the parts joined
+  # in statement order: one statement's lowering does not read another's.
+  let empty = (result = List<Statement>(), extra = List<Statement>())
+  let out = powerMap(statements, (statement) => hoisted(empty, statement))
+      |> (parts) => fold(parts, empty,
+          (whole, part) => (result = concat(whole.result, part.result), extra = concat(whole.extra, part.extra)))
   ret isEmpty(out.extra) ? out.result : concat(out.result, hoistNestedFunctions(out.extra))
 
 
