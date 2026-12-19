@@ -105,6 +105,8 @@ def __apply(fn: Function, splittable: dict[str, _Split]) -> Function:
                 return fl
         return p
 
+    # No two splits share a definition: each is defined by a Move or a Call, and
+    # either writes one local.
     by_def: dict[int, _Split] = {sp.def_index: sp for sp in splittable.values()}
     new_ops: list[Operation] = []
     for i, op in enumerate(fn.ops):

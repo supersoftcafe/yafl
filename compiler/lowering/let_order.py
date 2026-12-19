@@ -132,17 +132,21 @@ def _needs(stmts: list[s.Statement]) -> list[list[int]]:
         return found
 
     def running(i: int) -> set[int]:
+        def bound(names: set[str]) -> set[int]:
+            """The statements that bind the names."""
+            return {binder[name] for name in names if name in binder}
+
         stmt = stmts[i]
         if _deferred(stmt) and not (isinstance(stmt, s.BindingStatement) and stmt.is_future_init()):
             return set()
         start = reads[i] if _deferred(stmt) else now[i]
         seen: set[int] = set()
-        todo = [binder[n] for n in start if n in binder]
+        todo = bound(start)
         while todo:
             v = todo.pop()
             if v not in seen:
                 seen.add(v)
-                todo += [binder[n] for n in reads[v] if n in binder]
+                todo |= bound(reads[v])
         return {v for v in seen if v != i and _deferred(stmts[v])}
 
     return [sorted(building(i) | running(i)) for i in range(len(stmts))]
