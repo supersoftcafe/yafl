@@ -97,6 +97,9 @@ def _count_global_refs(app: Application) -> tuple[dict[str, int], dict[str, str]
     self-host, the four `convert_static_objects_pass` rounds were 1777s of a
     2586s compile (69%). This sweep already visits every op, so recording the
     first function costs nothing extra and makes the lookup O(1).
+
+    Each function's ops are counted on their own and the counts merged in
+    function order, as the port counts each on a task of its own.
     """
     counts: dict[str, int] = {}
     first_fn: dict[str, str] = {}
@@ -104,14 +107,20 @@ def _count_global_refs(app: Application) -> tuple[dict[str, int], dict[str, str]
     def _add(name: str) -> None:
         counts[name] = counts.get(name, 0) + 1
 
-    for fn_name, fn in app.functions.items():
-        for op in fn.ops:
+    def counted(function: Function) -> dict[str, int]:
+        found: dict[str, int] = {}
+        for op in function.ops:
             for name in _globals_read_by_op(op):
-                _add(name)
-                # FIRST in iteration order — the same function the old
-                # per-candidate scan would have stopped at.
-                if name not in first_fn:
-                    first_fn[name] = fn_name
+                found[name] = found.get(name, 0) + 1
+        return found
+
+    for fn_name, fn in app.functions.items():
+        for name, count in counted(fn).items():
+            counts[name] = counts.get(name, 0) + count
+            # FIRST in iteration order — the same function the old
+            # per-candidate scan would have stopped at.
+            if name not in first_fn:
+                first_fn[name] = fn_name
 
     for g in app.globals.values():
         if g.init:
