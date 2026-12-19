@@ -47,7 +47,7 @@ class Function:
     # from this function, so the next continues from there: they are named
     # after the function (`$si$<digest of its name>$N`), not numbered across
     # the program, so no function waits on another. Bookkeeping, not identity.
-    statics: int = field(default=0, compare=False)
+    statics_made: int = field(default=0, compare=False)
 
     def __post_init__(self):
         if len(self.params.fields) == 0:

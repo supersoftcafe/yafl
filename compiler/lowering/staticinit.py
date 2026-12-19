@@ -10,6 +10,9 @@ from codegen.ir import Function, Global
 from codegen.ops import Operation, NewObject, Move, JumpIf, Call
 from codegen.param import RValue, StackVariable, GlobalVariable, ObjectField, NewStruct, Integer, String
 
+# The start of a promoted static's name; static_name_start completes it.
+_PROMOTED_PREFIX = "$si$"
+
 
 def _promote_one_function(fn: Function, app: Application) -> tuple[Function, list[Global]]:
     """Stage 2 of literal discovery (lowering/literal_discovery.py): each
@@ -28,9 +31,9 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
     new_globals: list[Global] = []
     promoted: dict[str, RValue] = {}
     # The statics are named after the function, `$si$<digest>$N`, N its own
-    # count (Function.statics), carried from round to round.
-    counter = [fn.statics]
-    prefix = ld.static_name_start("$si$", fn.name)
+    # count (Function.statics_made), carried from round to round.
+    counter = [fn.statics_made]
+    prefix = ld.static_name_start(_PROMOTED_PREFIX, fn.name)
     for name in consts.builds:
         start = counter[0]
         emitter = ld.Emitter(machine, counter, known, prefix)
@@ -53,7 +56,7 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
             continue
         else:
             ops.append(op)
-    return dataclasses.replace(fn, ops=tuple(ops), statics=counter[0]), new_globals
+    return dataclasses.replace(fn, ops=tuple(ops), statics_made=counter[0]), new_globals
 
 
 def promote_static_objects(app: Application) -> Application:
@@ -254,7 +257,7 @@ def resolve_flat_struct_global_inits(app: Application) -> Application:
     for name, g in app.globals.items():
         if g.object_name is not None or g.lazy_init_function or not isinstance(g.init, NewStruct):
             continue
-        emitter = ld.Emitter(machine, [0], {}, ld.static_name_start("$si$", name))
+        emitter = ld.Emitter(machine, [0], {}, ld.static_name_start(_PROMOTED_PREFIX, name))
         try:
             resolved = _resolved_constants(g.init, machine, emitter)
         except ld.Stop:

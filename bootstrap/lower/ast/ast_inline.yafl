@@ -40,7 +40,7 @@ let _maxIterations = 10
 
 # Function inlining and lambda beta-reduction to a fixpoint, then block
 # values flattened. Each function counts the suffixes its inlines make
-# ($inl1, $inl2, …) in its own `inlined`, so the names are the same in both
+# ($inl1, $inl2, …) in its own `inlineSuffixes`, so the names are the same in both
 # compilers whatever order the functions are rewritten in.
 fun inlineAst(statements: List<Statement>): List<Statement>
   ret _flattenBlockValues(_inlineRounds(statements, 0))
@@ -102,18 +102,6 @@ fun _countNameRefs(statement: Statement, name: String): Int
 
   ret foldStatement(statement, nested, expression, 0)
 
-# Every name that is a key of `mapping` replaced by its expression.
-fun _substituteNames(statements: List<Statement>, mapping: Dict<String, Expression>): List<Statement>
-  ret rewriteStatements(statements, onExpressions((node) => _substituted(node, mapping)))
-
-fun _substituteNames(expression: Expression, mapping: Dict<String, Expression>): Expression
-  ret rewriteExpression(expression, onExpressions((node) => _substituted(node, mapping)))
-
-fun _substituted(node: Expression, mapping: Dict<String, Expression>): Expression|None
-  ret match(node)
-    (name: NamedExpression) => get(mapping, name.name)
-    () => None
-
 # A name renamed by `renames`.
 fun _renamedName(node: Expression, renames: Dict<String, String>): Expression|None
   ret match(node)
@@ -134,11 +122,6 @@ fun _renamedLet(statement: Statement, renames: Dict<String, String>): Statement|
 # name (the `x` in `?>`) is never captured where the inlined body lands beside
 # a binding of the same name. Every pattern binds, at every position and
 # depth: miss one and each inlined copy defines the same stack variable again.
-fun _renameMatchPatterns(statements: List<Statement>, suffix: String): List<Statement>
-  let renames = _patternRenames(foldStatements(statements, _noNames, _patternNamesIn, Set<String>()), suffix)
-  ret isEmpty(renames) ? statements
-      : rewriteStatements(statements, onExpressions((node) => _patternRenamed(node, renames)))
-
 fun _renameMatchPatterns(expression: Expression, suffix: String): Expression
   let renames = _patternRenames(foldExpression(expression, _noNames, _patternNamesIn, Set<String>()), suffix)
   ret isEmpty(renames) ? expression
@@ -161,22 +144,28 @@ fun _patternRenamed(node: Expression, renames: Dict<String, String>): Expression
         (arm) => with arm(pattern = renamedPattern(arm.pattern, renames))))
     () => _renamedName(node, renames)
 
-# Every let at the top of `statements` renamed by appending `suffix` — its
-# binding and its uses at any depth — so inlining one function at two sites
-# defines no name twice.
-fun _renameLetVars(statements: List<Statement>,
-    suffix: String): (statements: List<Statement>, renames: Dict<String, String>)
-  fun renaming(acc: Dict<String, String>, statement: Statement): Dict<String, String>
+# `body` with every name it binds renamed by appending `suffix`, at the
+# binding and at every use: `parameters`, every let at any depth (in blocks,
+# loops and match arms) and every match pattern.
+#
+# Each function counts its own suffixes, so a body arrives carrying names its
+# own inlining made (`value$inl1`), which the host may have made too. Renamed
+# whole, every name inlining puts into a host ends in one of the host's own
+# suffixes, each used once, so no two are the same (#246).
+fun _renameBoundNames(body: Expression, parameters: Set<String>, suffix: String): Expression
+  fun boundLet(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
-      (variable: LetStatement) => put(acc, variable.name, variable.name + suffix)
-      () => acc
+      (variable: LetStatement) => add(names, variable.name)
+      () => names
 
-  let renames = fold(statements, Dict<String, String>(), renaming)
-  if isEmpty(renames)
-    ret (statements = statements, renames = renames)
-  let renamed = rewriteStatements(statements,
+  fun noExpressions(names: Set<String>, _node: Expression): Set<String>
+    ret names
+
+  let renames = foldExpression(body, boundLet, noExpressions, parameters)
+      |> (bound) => fold(bound, Dict<String, String>(), (renaming, name) => put(renaming, name, name + suffix))
+  ret rewriteExpression(body,
       Rewrite((node) => _renamedName(node, renames), keepSpec, (statement) => _renamedLet(statement, renames)))
-  ret (statements = renamed, renames = renames)
+      |> (expression) => _renameMatchPatterns(expression, suffix)
 
 
 # ══ inlinability ════════════════════════════════════════════════════════════
@@ -270,7 +259,7 @@ fun [tail] _reaches(stack: List<String>, start: String, edges: Dict<String, List
 
 # ══ function inlining at statement position ═════════════════════════════════
 
-# Python's module counter, set from each function's `inlined` as it is
+# Python's _Suffixes, started from each function's `inlineSuffixes` as it is
 # rewritten: `$inl1`, `$inl2`, … minted in operation order within one
 # function, across the whole fixpoint, threaded here as an Int.
 fun _freshSuffix(counter: Int): (counter: Int, suffix: String)
@@ -290,24 +279,17 @@ class [final] _Expansion(counter: Int, statements: List<Statement>, value: Expre
 fun _inlineFunctionCall(call: CallExpression, target: FunctionStatement, line: LineRef, counter: Int): _Expansion|None
   let parameters = flattenParams(target.parameters)
 
-  fun expanded(body: BlockExpression, arguments: List<TupleEntryExpression>): _Expansion
+  fun expanded(body: BlockExpression, arguments: List<TupleEntryExpression>): _Expansion|None
     let fresh = _freshSuffix(counter)
-    # The body's lets and match patterns renamed; its value takes the same
-    # renames.
-    let renamed = _renameLetVars(body.statements, fresh.suffix)
-    let letNames = fold(keys(renamed.renames), Dict<String, Expression>(),
-        (acc, old) => put(acc, old, NamedExpression(line, get(renamed.renames, old) ?? old, List(), None)))
-    let value = isEmpty(renamed.renames) ? body.value : _substituteNames(body.value, letNames)
-    let parameterNames = fold(parameters, Dict<String, Expression>(),
-        (acc, parameter) => put(acc, stmtName(parameter),
-            NamedExpression(line, stmtName(parameter) + fresh.suffix, List(), None)))
+    # Each parameter becomes a let holding its argument, under the name the
+    # renamed body already uses for it.
     let prologue = zipFold(parameters, arguments, List<Statement>(),
-        (acc, parameter, argument) => append(acc,
+        (lets, parameter, argument) => append(lets,
             LetStatement(line, stmtName(parameter) + fresh.suffix, List<Statement>(), List(), List(), List(),
                 argument.value, _declaredType(parameter), false, "", inventedAt(line))))
-    let statements = _substituteNames(_renameMatchPatterns(renamed.statements, fresh.suffix), parameterNames)
-    ret _Expansion(fresh.counter, concat(prologue, statements),
-        _substituteNames(_renameMatchPatterns(value, fresh.suffix), parameterNames))
+    ret match(_renameBoundNames(body, Set(map(parameters, stmtName)), fresh.suffix))
+      (renamed: BlockExpression) => _Expansion(fresh.counter, concat(prologue, renamed.statements), renamed.value)
+      () => None
 
   ret match(target.body, call.parameter)
     (body: BlockExpression, arguments: TupleExpression) if sameLen(arguments.expressions, parameters) => expanded(body,
@@ -374,19 +356,7 @@ fun _inlineLetBound(body: Expression, parameters: List<Statement>, arguments: Li
     ret None
   let fresh = _freshSuffix(counter)
 
-  fun boundLet(names: Set<String>, statement: Statement): Set<String>
-    ret match(statement)
-      (variable: LetStatement) => add(names, variable.name)
-      () => names
-
-  fun noExpressions(names: Set<String>, _node: Expression): Set<String>
-    ret names
-
-  let renames = foldExpression(body, boundLet, noExpressions, Set(map(parameters, stmtName)))
-      |> (bound) => fold(bound, Dict<String, String>(), (acc, name) => put(acc, name, name + fresh.suffix))
-  let renamed = rewriteExpression(body,
-      Rewrite((node) => _renamedName(node, renames), keepSpec, (statement) => _renamedLet(statement, renames)))
-      |> (expression) => _renameMatchPatterns(expression, fresh.suffix)
+  let renamed = _renameBoundNames(body, Set(map(parameters, stmtName)), fresh.suffix)
 
   # The let takes the parameter's declared type — for a specialisation, the
   # concrete one, where the argument's inferred type can still be the pruned
@@ -606,13 +576,13 @@ fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, Function
 
   fun rewritten(body: BlockExpression): _Rewritten
     # Pass 1: statement-level function inlining.
-    let first = fold(_blockAsStatements(body), _Progress(function.inlined, List(), false), inlined)
+    let first = fold(_blockAsStatements(body), _Progress(function.inlineSuffixes, List(), false), inlined)
     # Pass 2: beta-reduction and expression-position inlining.
     let second = _betaReduceExpressions(first.statements, catalog, resolver, first.counter)
     if !first.changed && eqStmts(second.statements, first.statements)
       ret _Rewritten(function, false)
     ret match(_blockFromStatements(body, second.statements))
-      (block: BlockExpression) => _Rewritten(with function(body = block, inlined = second.counter), true)
+      (block: BlockExpression) => _Rewritten(with function(body = block, inlineSuffixes = second.counter), true)
       () => _Rewritten(function, false)
 
   ret match(function.body)

@@ -261,6 +261,13 @@ counter**. The same input always produces the same names, at every stage
 (IR variable names get structural *path* prefixes via
 `OperationBundle.with_prefix`, same principle). If you find yourself wanting a
 monotonic counter for a generated name, derive a path-based name instead.
+Names made later follow the same rule, by owner or by value, so that no
+function's names wait on another's (#246): AST inlining counts the `$inl`
+suffixes within each function (`FunctionStatement.inline_suffixes`), renaming
+every name an inlined body binds; a static object is named after the function
+or global it comes from (`$si$` / `$literal$` + a digest of that name + the
+owner's own count, `Function.statics_made`); and a bigint or string literal
+after a digest of its value.
 
 A source position (`LineRef`, in both compilers) is more than that
 hash's input: it is the file, the line, the 1-based column a token starts at,

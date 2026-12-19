@@ -20,6 +20,9 @@ import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::Lower::Ir::Trim
 import Bootstrap::StdlibCandidates
 
+# The start of a promoted static's name; staticNameStart completes it.
+let _promotedPrefix = "$si$"
+
 
 # ── promotion ───────────────────────────────────────────────────────────────
 
@@ -33,8 +36,8 @@ import Bootstrap::StdlibCandidates
 # trimmed to its length first, as compaction would).
 fun _promoteOneFunction(app: Application, function: Function): (function: Function, globals: List<Global>)
   # The statics are named after the function, `$si$<digest>$N`, N its own
-  # count (Function.statics), carried from round to round.
-  let prefix = staticNameStart("$si$", function.name)
+  # count (Function.staticsMade), carried from round to round.
+  let prefix = staticNameStart(_promotedPrefix, function.name)
 
   # A construction's value emitted as statics, or, if it cannot be, nothing
   # promoted.
@@ -58,14 +61,14 @@ fun _promoteOneFunction(app: Application, function: Function): (function: Functi
 
   let discovered = constantsOf(app, emptyState, function.operations)
   let out = fold(constructions(function.operations, assignedOnce(function.operations)),
-      _Promotions(Dict(), function.statics, List(), Dict()),
+      _Promotions(Dict(), function.staticsMade, List(), Dict()),
       (acc, construction) => match(get(discovered.constants.values, construction.register))
         (value: Value) => promote(acc, discovered.state, construction.register, value)
         () => acc)
   if isEmpty(out.promoted)
     ret (function, List())
   let ops = fold(function.operations, Array<Operation>(), (acc, op) => rewritten(acc, op, out.promoted))
-  ret (with function(operations = ops, statics = out.counter), out.globals)
+  ret (with function(operations = ops, staticsMade = out.counter), out.globals)
 
 # known: the statics emitted so far, by heap id. promoted: each promoted
 # construction's register and the static it now loads.
@@ -251,27 +254,30 @@ fun convertStaticObjectsPass(app: Application): Application
 # ── flat-struct global inits ────────────────────────────────────────────────
 
 # `value` with each global it reads replaced by that global's constant
-# (literal discovery's reading of it); Stop when one has none.
-fun _resolvedConstants(value: RValue, app: Application, prefix: String): RValue|Stop
+# (literal discovery's reading of it), and `emitter` after emitting them, as
+# Python's one emitter per global; Stop when one has none.
+fun _resolvedConstants(value: RValue, app: Application, emitter: Emitter): Emitted|Stop
   ret match(value)
     (global: GlobalVariable) => globalValue(app, global.name)
-        ?> (constant: Value) => emit(app, emptyState, newEmitter(Dict(), 0, prefix), constant, global.type, true)
-        ?> (out: Emitted) => out.param
-    (struct: NewStruct) => fold<NamedValue, List<NamedValue>|Stop>(struct.values, List<NamedValue>(),
-        (acc: List<NamedValue>|Stop, named) => acc
-            ?> (resolved: List<NamedValue>) => _resolvedConstants(named.value, app, prefix)
-            ?> (constant: RValue) => append(resolved, with named(value = constant)))
-        ?> (values: List<NamedValue>) => NewStruct(values)
-    (:IntegerConstant|StringConstant) => value
+        ?> (constant: Value) => emit(app, emptyState, emitter, constant, global.type, true)
+    (struct: NewStruct) => fold<NamedValue, _ResolvedFields|Stop>(struct.values, _ResolvedFields(emitter, List()),
+        (done: _ResolvedFields|Stop, named) => done
+            ?> (fields: _ResolvedFields) => _resolvedConstants(named.value, app, fields.emitter)
+            ?> (out: Emitted) => _ResolvedFields(out.emitter, append(fields.values, with named(value = out.param))))
+        ?> (fields: _ResolvedFields) => Emitted(fields.emitter, NewStruct(fields.values))
+    (:IntegerConstant|StringConstant) => Emitted(emitter, value)
     () => Stop(opaque)
+
+# A struct's fields resolved so far, and the emitter after them.
+class [final] _ResolvedFields(emitter: Emitter, values: List<NamedValue>)
 
 # Resolve GlobalVariable refs in flat-struct global inits to their constants.
 fun resolveFlatStructGlobalInits(app: Application): Application
   fun resolved(global: Global): Global
     ret match(global)
       (:Global(objectName = :None, lazyInitFunction = :None, init = init: NewStruct)) => match(_resolvedConstants(init,
-          app, staticNameStart("$si$", global.name)))
-        (constants: RValue) => with global(init = constants)
+          app, newEmitter(Dict(), 0, staticNameStart(_promotedPrefix, global.name))))
+        (out: Emitted) => with global(init = out.param)
         (:Stop) => global
       () => global
 

@@ -71,15 +71,15 @@ class LineRef:
         return digest(f"{self.filename}:{self.line}:{self.offset}")[:6]
 
 
+_ALPHANUMERIC = frozenset(string.ascii_letters + string.digits)
+
+
 def digest(text: str) -> str:
     """The alphanumeric characters of the base64 MD5 of `text`, about 120 bits:
     a name derived from content, or from a name already unique, short enough
     to read and too long to collide."""
     encoded = base64.b64encode(hashlib.md5(text.encode()).digest()).decode()
     return "".join(character for character in encoded if character in _ALPHANUMERIC)
-
-
-_ALPHANUMERIC = frozenset(string.ascii_letters + string.digits)
 
 
 @dataclass(frozen=True)

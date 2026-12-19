@@ -117,7 +117,7 @@ def static_name_start(kind: str, owner: str) -> str:
     return f"{kind}{digest(owner)}$"
 
 
-def literal_name(literal: RValue) -> str:
+def literal_name(literal: Integer | String) -> str:
     """The global that holds bigint or string literal `literal`, named by its value:
     every function, and every pass, that needs the same literal arrives at the
     same global, whatever the order."""
@@ -1153,11 +1153,10 @@ class Builder(Emitter):
     already builds — earlier in the same block, so its register holds it here
     — and the run did not write, whose register it reuses."""
     def __init__(self, machine: Machine, counter: list[int], consts: Constants,
-                 prefix: str, variable_prefix: str, first: int, available: set[str]):
+                 prefix: str, first: int, available: set[str]):
         super().__init__(machine, counter, {}, prefix)
         self.consts = consts
         self.available = available
-        self.var_prefix = variable_prefix
         self.first = first
         self.ops: list = []
         self.vars: list[tuple[str, Type]] = []
@@ -1199,7 +1198,7 @@ class Builder(Emitter):
         elem = obj.fields.fields[-1]
         item_values = ([self.value(x, elem[1].type, False) for x in items]
                        if items is not None and isinstance(elem[1], Array) else None)
-        reg = StackVariable(DataPointer(nonnull=True), f"{self.var_prefix}{self.first + len(self.vars)}")
+        reg = StackVariable(DataPointer(nonnull=True), f"{_VARIABLE_PREFIX}{self.first + len(self.vars)}")
         self.vars.append((reg.name, reg.type))
         self.ops.append(NewObject(o.cls, reg, None if item_values is None else Integer(len(item_values), 32)))
         for fname, ftype, rp in values:
@@ -1303,7 +1302,7 @@ class _Stage1:
         consts = Constants(self.machine, ops)
         # Stage 1 runs in rounds (compiler.py): each numbers the function's
         # statics, and its new variables, on from the last round's.
-        self.counter = [fn.statics]
+        self.counter = [fn.statics_made]
         self.prefix = static_name_start(_STATIC_PREFIX, name)
         self.new_vars: list[tuple[str, Type]] = []
         self.var_base = _next_index(dict(fn.stack_vars.fields), _VARIABLE_PREFIX)
@@ -1346,7 +1345,7 @@ class _Stage1:
         if changed:
             stack_vars = dataclasses.replace(fn.stack_vars, fields=fn.stack_vars.fields + tuple(self.new_vars))
             fn = dataclasses.replace(fn, ops=tuple(_drop_dead_constructions(out)), stack_vars=stack_vars,
-                                     statics=self.counter[0])
+                                     statics_made=self.counter[0])
             if exits:
                 # The exits the runs did not take are unreached now: strip
                 # them, and the joins they fed are copies for the next round.
@@ -1532,8 +1531,8 @@ class _Stage1:
     def builder_for(self, consts: Constants, available: set[str]) -> "Builder":
         """A Builder writing a value back into the function being folded, its
         variables numbered on from those already added."""
-        return Builder(self.machine, self.counter, consts, self.prefix, _VARIABLE_PREFIX,
-                       self.var_base + len(self.new_vars), available)
+        return Builder(self.machine, self.counter, consts, self.prefix, self.var_base + len(self.new_vars),
+                       available)
 
     def commit_into(self, builder: "Builder", filled: dict[str, Global], consts: Constants,
                available: set[str]) -> None:

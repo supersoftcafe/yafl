@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import dataclasses
 import pyast.rewrite as rw
-from typing import Any, cast
+from typing import Any
 
 import pyast.expression as e
 import pyast.match as m
@@ -107,25 +107,7 @@ def _count_name_refs(obj: Any, name: str) -> int:
     return count[0]
 
 
-def _substitute_names(obj: Any, mapping: dict[str, e.Expression]) -> Any:
-    """Replace every NamedExpression whose name is a key in `mapping` with the
-    corresponding expression. Works over Expression, Statement, MatchArm, and
-    lists of Statement."""
-    def replace(_resolver, thing):
-        if isinstance(thing, e.NamedExpression) and thing.name in mapping:
-            return mapping[thing.name]
-        return rw.UNCHANGED
-
-    resolver = g.ResolverRoot([])
-    if isinstance(obj, list):
-        return [rw.resolved(item.search_and_replace(resolver, replace), item) if isinstance(item, s.Statement) else item
-                for item in obj]
-    if isinstance(obj, (s.Statement, e.Expression, m.MatchArm)):
-        return rw.resolved(obj.search_and_replace(resolver, replace), obj)
-    return obj
-
-
-def _rename_match_patterns(body: "e.Expression | list[s.Statement]", suffix: str) -> "e.Expression | list[s.Statement]":
+def _rename_match_patterns(body: e.Expression, suffix: str) -> e.Expression:
     """Rename all match arm pattern variables in body by appending suffix.
 
     Prevents pattern variable names (e.g., the `x` in `?>`) from being captured
@@ -144,11 +126,7 @@ def _rename_match_patterns(body: "e.Expression | list[s.Statement]", suffix: str
         return rw.UNCHANGED
 
     resolver = g.ResolverRoot([])
-    if isinstance(body, list):
-        for statement in body:
-            statement.search_and_replace(resolver, _collect)
-    else:
-        body.search_and_replace(resolver, _collect)
+    body.search_and_replace(resolver, _collect)
 
     if not bound:
         return body
@@ -165,19 +143,29 @@ def _rename_match_patterns(body: "e.Expression | list[s.Statement]", suffix: str
                 return dataclasses.replace(thing, arms=new_arms)
         return rw.UNCHANGED
 
-    if isinstance(body, list):
-        return [rw.resolved(statement.search_and_replace(resolver, _rename), statement) for statement in body]
     return rw.resolved(body.search_and_replace(resolver, _rename), body)
 
 
-def _rename_let_vars(statements: list[s.Statement], suffix: str) -> tuple[list[s.Statement], dict[str, str]]:
-    """Rename every let-bound name in `statements` by appending `suffix`, so that
-    inlining the same function at two sites doesn't create duplicate
-    identifiers. Returns (new_stmts, rename_map)."""
-    rename: dict[str, str] = {}
-    for statement in statements:
-        if isinstance(statement, s.LetStatement):
-            rename[statement.name] = statement.name + suffix
+def _rename_bound_names(body: e.Expression, parameters: set[str], suffix: str) -> e.Expression:
+    """`body` with every name it binds renamed by appending `suffix`, at the
+    binding and at every use: `parameters`, every let at any depth (in blocks,
+    loops and match arms) and every match pattern.
+
+    Each function counts its own suffixes, so a body arrives carrying names its
+    own inlining made (`value$inl1`), which the host may have made too. Renamed
+    whole, every name inlining puts into a host ends in one of the host's own
+    suffixes, each used once, so no two are the same (#246). A `LoopExpression`
+    holds the names it carries as strings and renames them in its own
+    `search_and_replace`."""
+    root = g.ResolverRoot([])
+    bound: set[str] = set(parameters)
+
+    def collect(_resolver, thing):
+        if isinstance(thing, s.LetStatement):
+            bound.add(thing.name)
+        return rw.UNCHANGED
+    body.search_and_replace(root, collect)
+    rename = {name: name + suffix for name in bound}
 
     def replace(_resolver, thing):
         if isinstance(thing, e.NamedExpression) and thing.name in rename:
@@ -185,10 +173,8 @@ def _rename_let_vars(statements: list[s.Statement], suffix: str) -> tuple[list[s
         if isinstance(thing, s.LetStatement) and thing.name in rename:
             return dataclasses.replace(thing, name=rename[thing.name])
         return rw.UNCHANGED
-
-    resolver = g.ResolverRoot([])
-    new_stmts = [rw.resolved(stm.search_and_replace(resolver, replace), stm) for stm in statements]
-    return new_stmts, rename
+    renamed = rw.resolved(body.search_and_replace(root, replace), body)
+    return _rename_match_patterns(renamed, suffix)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -288,22 +274,25 @@ def _reaches_self(start: str, edges: dict[str, set[str]]) -> bool:
 # Stage 1 — function inlining at statement positions
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The suffixes made so far in the function being rewritten: _rewrite_function
-# starts it from the function's own count (FunctionStatement.inlined) and
-# stores it back, so `$inl1`, `$inl2`, … count within each function. The port
-# threads it as an Int.
-_inline_counter = [0]
+class _Suffixes:
+    """The `$inl` suffixes made in the function being rewritten. _rewrite_function
+    starts one from the function's own count (FunctionStatement.inline_suffixes),
+    passes it down to each inline, and stores the count back, so `$inl1`,
+    `$inl2`, … count within each function. The port threads the count as an Int."""
 
+    def __init__(self, count: int):
+        self.count = count
 
-def _fresh_suffix() -> str:
-    _inline_counter[0] += 1
-    return f"$inl{_inline_counter[0]}"
+    def fresh(self) -> str:
+        self.count += 1
+        return f"$inl{self.count}"
 
 
 def _inline_function_call(
         call: e.CallExpression,
         target: s.FunctionStatement,
-        line_ref: LineRef) -> tuple[list[s.Statement], e.Expression] | None:
+        line_ref: LineRef,
+        suffixes: _Suffixes) -> tuple[list[s.Statement], e.Expression] | None:
     """Expand a call to `target` into (prologue statements, final value expr).
 
     The prologue consists of lets that bind each parameter to its argument,
@@ -320,47 +309,23 @@ def _inline_function_call(
     if len(arguments) != len(parameters):
         return None
 
-    suffix = _fresh_suffix()
+    suffix = suffixes.fresh()
+    renamed = _rename_bound_names(target.body, {parameter.name for parameter in parameters}, suffix)
+    assert isinstance(renamed, e.BlockExpression)
 
-    # Clone body statements with renamed lets AND match arm patterns.
-    body_stmts, let_rename = _rename_let_vars(list(target.body.statements), suffix)
-    body_stmts = cast(list[s.Statement], _rename_match_patterns(body_stmts, suffix))
-
-    # Apply the same renames to the body value expression.
-    body_value: e.Expression = target.body.value
-    if let_rename:
-        body_value = _substitute_names(body_value,
-            {old: e.NamedExpression(line_ref, new) for old, new in let_rename.items()})
-    body_value = cast(e.Expression, _rename_match_patterns(body_value, suffix))
-
-    # Build the param → argument mapping.
-    param_subst: dict[str, e.Expression] = {}
-    prologue: list[s.Statement] = []
-    for param, arg in zip(parameters, arguments):
-        new_param_name = param.name + suffix
-        param_subst[param.name] = e.NamedExpression(line_ref, new_param_name)
-        prologue.append(s.LetStatement(
-            line_ref,
-            new_param_name,
-            _EMPTY_IMPORTS,
-            {},
-            (),
-            arg,
-            param.declared_type,
-        ))
-
-    # Apply param substitutions to the body.
-    body_stmts = cast(list[s.Statement], _substitute_names(body_stmts, param_subst))
-    body_value = cast(e.Expression, _substitute_names(body_value, param_subst))
-
-    prologue.extend(body_stmts)
-    return prologue, body_value
+    # Each parameter becomes a let holding its argument, under the name the
+    # renamed body already uses for it.
+    prologue: list[s.Statement] = [
+        s.LetStatement(line_ref, parameter.name + suffix, _EMPTY_IMPORTS, {}, (), argument, parameter.declared_type)
+        for parameter, argument in zip(parameters, arguments)]
+    return prologue + list(renamed.statements), renamed.value
 
 
 def _try_inline_call_at_stmt(
         statement: s.Statement,
         catalog: dict[str, s.FunctionStatement],
-        currently_inlining: set[str]) -> list[s.Statement] | None:
+        currently_inlining: set[str],
+        suffixes: _Suffixes) -> list[s.Statement] | None:
     """Inline when statement's top-level expression is a direct call to a catalog
     function. Returns the replacement list or None if no inline happened."""
     if isinstance(statement, s.ReturnStatement):
@@ -393,7 +358,7 @@ def _try_inline_call_at_stmt(
         return None
     target = catalog[target_name]
 
-    result = _inline_function_call(call, target, statement.line_ref)
+    result = _inline_function_call(call, target, statement.line_ref, suffixes)
     if result is None:
         return None
     prologue, final_expr = result
@@ -416,7 +381,8 @@ def _inline_let_bound(body: e.Expression,
                       params: list[s.LetStatement],
                       arguments: list[e.Expression],
                       return_type: "t.TypeSpec | None",
-                      resolver: "g.Resolver | None") -> e.Expression | None:
+                      resolver: "g.Resolver | None",
+                      suffixes: _Suffixes) -> e.Expression | None:
     """Inline a function/lambda by binding each parameter to a `let` holding its
     argument, then running the (alpha-renamed) body.
 
@@ -434,27 +400,8 @@ def _inline_let_bound(body: e.Expression,
     if len(params) != len(arguments):
         return None
 
-    suffix = _fresh_suffix()
-    root = g.ResolverRoot([])
-
-    # Every name the body binds: the parameters plus every let, collected
-    # recursively (so lets nested inside blocks, loops and match arms are caught).
-    bound: set[str] = {p.name for p in params}
-    def collect(_r, thing):
-        if isinstance(thing, s.LetStatement):
-            bound.add(thing.name)
-        return rw.UNCHANGED
-    body.search_and_replace(root, collect)
-    rename = {n: n + suffix for n in bound}
-
-    def apply_rename(_r, thing):
-        if isinstance(thing, e.NamedExpression) and thing.name in rename:
-            return dataclasses.replace(thing, name=rename[thing.name])
-        if isinstance(thing, s.LetStatement) and thing.name in rename:
-            return dataclasses.replace(thing, name=rename[thing.name])
-        return thing
-    renamed = cast(e.Expression, body.search_and_replace(root, apply_rename))
-    renamed = cast(e.Expression, _rename_match_patterns(renamed, suffix))
+    suffix = suffixes.fresh()
+    renamed = _rename_bound_names(body, {parameter.name for parameter in params}, suffix)
 
     if isinstance(renamed, e.BlockExpression):
         body_stmts: list[s.Statement] = list(renamed.statements)
@@ -528,7 +475,8 @@ def _flatten_block_values(statements: list[s.Statement]) -> list[s.Statement]:
 
 
 def _beta_reduce_lambda(lambda_expr: e.LambdaExpression,
-                        arguments: list[e.Expression]) -> e.Expression | None:
+                        arguments: list[e.Expression],
+                        suffixes: _Suffixes) -> e.Expression | None:
     """Inline a lambda application by binding its parameters to lets (see
     `_inline_let_bound`).
 
@@ -548,19 +496,20 @@ def _beta_reduce_lambda(lambda_expr: e.LambdaExpression,
             return None
     ret_t = (lambda_expr.return_type.result
              if isinstance(lambda_expr.return_type, t.CallableSpec) else None)
-    return _inline_let_bound(lambda_expr.expression, params, arguments, ret_t, None)
+    return _inline_let_bound(lambda_expr.expression, params, arguments, ret_t, None, suffixes)
 
 
 def _expr_inline_function(
         target: s.FunctionStatement,
         arguments: list[e.Expression],
-        resolver: "g.Resolver | None" = None) -> e.Expression | None:
+        resolver: "g.Resolver | None",
+        suffixes: _Suffixes) -> e.Expression | None:
     """Inline `target` at expression position by binding its parameters to lets
     (see `_inline_let_bound`)."""
     if not isinstance(target.body, e.BlockExpression):
         return None
     return _inline_let_bound(target.body, list(target.parameters.flatten()),
-                             arguments, target.return_type, resolver)
+                             arguments, target.return_type, resolver, suffixes)
 
 
 def _binds_lambda(statement: s.Statement) -> bool:
@@ -586,7 +535,8 @@ def _single_use_lambdas(stmts: list[s.Statement]) -> dict[str, e.LambdaExpressio
 
 def _beta_reduce_expressions(stmts: list[s.Statement],
                              catalog_for_expr_inline: dict[str, s.FunctionStatement],
-                             global_resolver: "g.Resolver | None" = None) -> list[s.Statement]:
+                             global_resolver: "g.Resolver | None",
+                             suffixes: _Suffixes) -> list[s.Statement]:
     """Apply lambda beta-reduction throughout statements. Two cases:
        (a) `(lambda)(arguments)` — IIFE.
        (b) `f(arguments)` where f is a let-bound lambda used once and not
@@ -610,7 +560,7 @@ def _beta_reduce_expressions(stmts: list[s.Statement],
             if not any(_binds_lambda(st) for st in thing.statements):
                 return rw.UNCHANGED
             inner = list(thing.statements) + [s.ReturnStatement(thing.value.line_ref, thing.value)]
-            reduced = _beta_reduce_expressions(inner, catalog_for_expr_inline, global_resolver)
+            reduced = _beta_reduce_expressions(inner, catalog_for_expr_inline, global_resolver, suffixes)
             if reduced and isinstance(reduced[-1], s.ReturnStatement):
                 return dataclasses.replace(thing, statements=reduced[:-1], value=reduced[-1].value)
             return thing
@@ -618,7 +568,7 @@ def _beta_reduce_expressions(stmts: list[s.Statement],
         if isinstance(thing, e.CallExpression) and isinstance(thing.function, e.LambdaExpression):
             if isinstance(thing.parameter, e.TupleExpression):
                 arguments = [te.value for te in thing.parameter.expressions]
-                reduced = _beta_reduce_lambda(thing.function, arguments)
+                reduced = _beta_reduce_lambda(thing.function, arguments, suffixes)
                 if reduced is not None:
                     return reduced
         # Let-bound single-use lambda
@@ -626,7 +576,7 @@ def _beta_reduce_expressions(stmts: list[s.Statement],
             lam = single_use_lambdas.get(thing.function.name)
             if lam is not None and isinstance(thing.parameter, e.TupleExpression):
                 arguments = [te.value for te in thing.parameter.expressions]
-                reduced = _beta_reduce_lambda(lam, arguments)
+                reduced = _beta_reduce_lambda(lam, arguments, suffixes)
                 if reduced is not None:
                     return reduced
         # Catalog function with pure-return body + all-cheap arguments: substitute
@@ -636,7 +586,7 @@ def _beta_reduce_expressions(stmts: list[s.Statement],
             target = catalog_for_expr_inline.get(thing.function.name)
             if target is not None and isinstance(thing.parameter, e.TupleExpression):
                 arguments = [te.value for te in thing.parameter.expressions]
-                reduced = _expr_inline_function(target, arguments, _resolver)
+                reduced = _expr_inline_function(target, arguments, _resolver, suffixes)
                 if reduced is not None:
                     return reduced
         return rw.UNCHANGED
@@ -669,7 +619,7 @@ def _rewrite_function(fn: s.FunctionStatement,
 
     changed = False
     currently_inlining = {fn.name}
-    _inline_counter[0] = fn.inlined
+    suffixes = _Suffixes(fn.inline_suffixes)
 
     # Temporarily represent the body as a flat list ending with a ReturnStatement
     # so the existing statement-level inlining logic can work unchanged.
@@ -679,7 +629,7 @@ def _rewrite_function(fn: s.FunctionStatement,
     # Pass 1: statement-level function inlining.
     new_stmts: list[s.Statement] = []
     for stmt in stmts:
-        replaced = _try_inline_call_at_stmt(stmt, catalog, currently_inlining)
+        replaced = _try_inline_call_at_stmt(stmt, catalog, currently_inlining, suffixes)
         if replaced is not None:
             new_stmts.extend(replaced)
             changed = True
@@ -689,7 +639,7 @@ def _rewrite_function(fn: s.FunctionStatement,
 
     # Pass 2: beta-reduce lambdas (IIFE + let-bound single-use) and
     # expression-position inlining of catalog functions.
-    reduced = _beta_reduce_expressions(stmts, catalog, global_resolver)
+    reduced = _beta_reduce_expressions(stmts, catalog, global_resolver, suffixes)
     if reduced != stmts:
         changed = True
         stmts = reduced
@@ -701,7 +651,7 @@ def _rewrite_function(fn: s.FunctionStatement,
     assert isinstance(stmts[-1], s.ReturnStatement)
     new_value = stmts[-1].value
     new_body = dataclasses.replace(fn.body, statements=stmts[:-1], value=new_value)
-    return dataclasses.replace(fn, body=new_body, inlined=_inline_counter[0]), True
+    return dataclasses.replace(fn, body=new_body, inline_suffixes=suffixes.count), True
 
 
 # ─────────────────────────────────────────────────────────────────────────────

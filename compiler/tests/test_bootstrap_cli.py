@@ -69,6 +69,10 @@ namespace Main
 
 import System
 
+# Read at run time, so the calls stay in the C for the threshold to change:
+# a program of constants is computed whole, whatever the threshold.
+fun [foreign("sys_argc"), sync] argumentCount(): Int
+
 # Called twice: inlined only under a generous threshold.
 fun mix(a: Int, b: Int): Int
   let c = a * 3 + b
@@ -84,7 +88,7 @@ fun report(n: Int): Int
   let c = b * b % 977 + a
   ret c - b + a * 2
 
-fun main(): Int => report(41) % 100
+fun main(): Int => report(argumentCount() + 40) % 100
 """
 
 _TWO_A = """\

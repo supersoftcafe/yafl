@@ -1308,9 +1308,9 @@ class [final] Emitter(literals: Set<String>, knownStatics: Dict<Int, String>, st
 # is a literal the function already builds and the run did not write, whose
 # register it reuses. The shapes the objects take are applied to the heap
 # only once the whole value is written.
-class [final] _Builder(registers: Dict<Int, String>, available: Set<String>, written: Set<Int>, prefix: String,
-    firstVar: Int, ops: List<Operation>, vars: List<StructMember>, built: Dict<Int, RValue>,
-    objects: List<_BuiltObject>, shaped: List<_BuiltObject>, shapes: Dict<Int, _HeapObject>, stores: Int)
+class [final] _Builder(registers: Dict<Int, String>, available: Set<String>, written: Set<Int>, firstVar: Int,
+    ops: List<Operation>, vars: List<StructMember>, built: Dict<Int, RValue>, objects: List<_BuiltObject>,
+    shaped: List<_BuiltObject>, shapes: Dict<Int, _HeapObject>, stores: Int)
 
 class [final] _BuiltObject(register: String, id: Int)
 class [final] Emitted(emitter: Emitter, param: RValue)
@@ -1502,8 +1502,7 @@ fun _withBuilder(emitter: Emitter, builder: _Builder): Emitter
   ret with emitter(builder = builder)
 
 fun _builderOf(emitter: Emitter): _Builder
-  ret emitter.builder
-      ?? _Builder(Dict(), Set<String>(), Set(), "", 0, List(), List(), Dict(), List(), List(), Dict(), 0)
+  ret emitter.builder ?? _Builder(Dict(), Set<String>(), Set(), 0, List(), List(), Dict(), List(), List(), Dict(), 0)
 
 class [final] _FieldValue(name: String, type: CType, param: RValue)
 class [final] _EmittedFields(emitter: Emitter, values: List<_FieldValue>)
@@ -1536,7 +1535,7 @@ fun _buildItems(app: Application, state: RunState, fields: _EmittedFields, id: I
 fun _buildOps(emitter: Emitter, id: Int, shaped: _HeapObject, values: List<_FieldValue>, last: StructMember,
     element: CType, items: List<RValue>, isArray: Bool): Emitted|Stop
   let builder = _builderOf(emitter)
-  let register = StackVariable(DataPointerType(true), builder.prefix + String(builder.firstVar + _count(builder.vars)))
+  let register = StackVariable(DataPointerType(true), _variablePrefix + String(builder.firstVar + _count(builder.vars)))
   let n = _count(items)
   let newOp = NewObjectOperation(Dict(), shaped.className, register, isArray ? IntegerConstant(n, 32) : None, false)
   let fieldOps = fold(values, append<Operation>(builder.ops, newOp),
@@ -1634,14 +1633,14 @@ fun _foldFunction(pass: _Pass, name: String): _Pass
   # statics, and its new variables, on from the last round's.
   let base = _nextIndex(map(structFieldsOrEmpty(function.stackVariables), (field) => field.name), _variablePrefix)
   let start = _FoldAcc(with pass(state = known.state), Array<Operation>(), known.constants, List(), false,
-      Set<String>(), base, function.statics, staticNameStart(staticPrefix, name))
+      Set<String>(), base, function.staticsMade, staticNameStart(staticPrefix, name))
   let folded = _foldOps(start, function, _jumpsIn(function.operations), 0, "", List())
   let result = folded.acc
   if !result.changed
     ret result.pass
   let stackVars = StructType(concat(structFieldsOrEmpty(function.stackVariables), result.vars))
   let ops = _rejoined(result.ops, folded.exits) |> (rejoined) => _dropDead(rejoined)
-  let rewritten = with function(operations = ops, stackVariables = stackVars, statics = result.counter)
+  let rewritten = with function(operations = ops, stackVariables = stackVars, staticsMade = result.counter)
   if !sizeAtLeast(folded.exits, 1)
     ret with result.pass(app = appPutFunction(result.pass.app, rewritten))
   # The exits the runs did not take are unreached now: strip them, and the
@@ -1937,8 +1936,8 @@ fun _fillOne(app: Application, state: RunState, done: _Filled, fill: _Fill): _Fi
 # _Stage1.builder_for), its variables numbered on from those already added;
 # `written`, the objects the run wrote.
 fun _builderFor(acc: _FoldAcc, written: Set<Int>): Emitter
-  let builder = _Builder(acc.constants.registers, acc.available, written, _variablePrefix,
-      acc.varBase + _count(acc.vars), List(), List(), Dict(), List(), List(), Dict(), 0)
+  let builder = _Builder(acc.constants.registers, acc.available, written, acc.varBase + _count(acc.vars), List(),
+      List(), Dict(), List(), List(), Dict(), 0)
   ret with newEmitter(Dict(), acc.counter, acc.prefix)(builder = builder)
 
 fun _commitBuild(acc: _FoldAcc, call: CallOperation, out: Emitted): _FoldAcc

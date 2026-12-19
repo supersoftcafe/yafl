@@ -1,0 +1,33 @@
+# Inlining a function at a statement renames every let its body binds, at
+# every depth, with the host's fresh `$inl` suffix (#246).
+#
+# Each function counts its own `$inl` suffixes, so a body already carries
+# names made by its own inlining (`value$inl1`) that the host may have made
+# too. Renaming only the body's top-level lets let those nested names into
+# the host unchanged: here `later`, reduced in the first round, leaves
+# `both(a)` for the second, where both's inlined halves met the half that
+# `main` had inlined itself, and SSA found `value$inl1` defined twice.
+#
+# One namespace per test: each program as written, its `main` renamed
+# `program`, checked by the [test] beside it.
+
+namespace CompilerTests::InlineNestedNames::NestedLetsOfAnInlinedBodyAreRenamed
+
+import System
+import System::Test
+
+fun [inline] half(value: Int): Int
+  ret value / 2
+
+fun [inline] both(value: Int): Int
+  ret half(value) + half(value + 2)
+
+fun program(): Int
+  let x = 100
+  let a = half(x)
+  let later = () => both(a)
+  let b = later()
+  ret a + b
+
+fun [test("nested lets of an inlined body are renamed")] check(): None|TestFailure
+  ret assertEqInt(program(), 101, "program()")

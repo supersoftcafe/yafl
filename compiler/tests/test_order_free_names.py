@@ -42,8 +42,9 @@ fun [inline(never)] noise(): Int
 """
 
 # Ahead of `subject`, inlines `thrice` and a lambda, promotes a list to
-# statics and computes a string literal: every counter the names once came
-# from moves on before `subject` is reached. Its values differ from
+# statics and computes literals (the label, and its length): every counter
+# the names once came from moves on before `subject` is reached. Undoing the
+# naming of any one kind alone fails the test. Its values differ from
 # `subject`'s, so no literal is shared between the two.
 _BUSY_NOISE = """namespace Noise
 
@@ -56,8 +57,8 @@ fun thrice(value: Int): Int
   ret value * 3
 
 fun [inline(never)] noise(): Int
-  let label = "noise " + String(thrice(argumentCount() + 14))
-  let numbers = append(listOf(7, 8, 9), thrice(length(label)))
+  let label = "noise " + String(thrice(14))
+  let numbers = append(listOf(7, 8, 9), thrice(length(label) + argumentCount()))
   ret fold(numbers, 12345678901234567890123456789, (total: Int, item: Int) => total + item * 2)
 """
 
@@ -72,9 +73,9 @@ fun main(): Int
 
 def _subject_c(noise: str) -> str:
     """The C function `subject` compiles to at -O2, with `noise` ahead of it."""
-    c = compile_c([("noise.yafl", noise), ("subject.yafl", _SUBJECT), ("main.yafl", _MAIN)],
-                  optimization_level=2)
-    found = re.search(r"\nobject_t\* Subject__subject_\w+\(object_t\* this[^)]*\)\n\{.*?\n\}\n", c, re.S)
+    program = compile_c([("noise.yafl", noise), ("subject.yafl", _SUBJECT), ("main.yafl", _MAIN)],
+                        optimization_level=2)
+    found = re.search(r"\nobject_t\* Subject__subject_\w+\(object_t\* this[^)]*\)\n\{.*?\n\}\n", program, re.S)
     assert found, "subject's C function is missing"
     return found.group(0)
 
@@ -86,10 +87,10 @@ class Test(unittest.TestCase):
     def test_subject_makes_every_kind_of_name(self):
         # The comparison above means something only if `subject` has names
         # of each kind for the noise to move.
-        c = _subject_c(_QUIET_NOISE)
-        self.assertRegex(c, r"_inl\d+", "an inlined local")
-        self.assertRegex(c, r"_si_\w+", "a promoted static")
-        self.assertRegex(c, r"_literal_\w+", "a computed literal")
+        subject = _subject_c(_QUIET_NOISE)
+        self.assertRegex(subject, r"_inl\d+", "an inlined local")
+        self.assertRegex(subject, r"_si_\w+", "a promoted static")
+        self.assertRegex(subject, r"_literal_\w+", "a computed literal")
 
 
 if __name__ == '__main__':

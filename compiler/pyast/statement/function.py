@@ -125,7 +125,7 @@ class FunctionStatement(DataStatement):
     # function, which is all they need be (every name built from an inlined
     # local carries the enclosing function's name), and no function waits on
     # another to learn its next one. Bookkeeping, not identity.
-    inlined: int = dataclasses.field(default=0, compare=False)
+    inline_suffixes: int = dataclasses.field(default=0, compare=False)
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver,Any],Any]) -> Statement:
         nested_resolver = self.__body_resolver(resolver)
