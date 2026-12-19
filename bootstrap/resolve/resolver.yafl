@@ -31,9 +31,12 @@ import Bootstrap::Types::Assignability
 # ── names ───────────────────────────────────────────────────────────────────
 # A unique name is `path::name@hash`; queries are written without the hash.
 
+# This and lastSep run for every candidate of every lookup, so each searches
+# in C (findByte, indexOf) rather than a byte at a time.
 fun simpleName(name: String): String
-  fun [tail] lastAt(at: Int, best: Int): Int
-    ret at >= length(name) ? best : lastAt(at + 1, byteAt(name, at) == '@' ? at : best)
+  fun [tail] lastAt(from: Int, best: Int): Int
+    let at = findByte(name, '@', from)
+    ret at < 0 ? best : lastAt(at + 1, at)
 
   let at = lastAt(0, -1)
   ret at < 0 ? name : slice(name, 0, at)
@@ -46,9 +49,8 @@ fun bareOfUnique(name: String): String
 
 # The position of the last "::" from `at`, or `best`.
 fun [tail] lastSep(text: String, at: Int, best: Int): Int
-  if at + 1 >= length(text)
-    ret best
-  ret lastSep(text, at + 1, byteAt(text, at) == ':' && byteAt(text, at + 1) == ':' ? at : best)
+  let found = indexOf(text, "::", at)
+  ret found < 0 ? best : lastSep(text, found + 1, found)
 
 # Everything before the LAST '::' (Python name.rpartition('::')[0]).
 fun namespacePart(name: String): String

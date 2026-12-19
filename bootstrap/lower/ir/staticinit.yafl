@@ -77,12 +77,12 @@ class [final] _Promotions(known: Dict<Int, String>, counter: Int, globals: List<
 # Python merge order: globals = {**all_new_globals, **app.globals} — the NEW
 # globals come FIRST in iteration order, then the old (order matters for
 # emission). Functions stay in app order, and the globals each one promoted
-# follow it: both orders are emission order.
+# follow it: both orders are emission order. Each function is promoted on a
+# task of its own, as its statics are named after it (#246).
 fun promoteStaticObjects(app: Application): Application
-  let out = fold(appFunctions(app), (functions = List<Function>(), globals = List<Global>()),
-      (done, function) => _promoteOneFunction(app, function)
-          |> (one) => (functions = append(done.functions, one.function), globals = concat(done.globals, one.globals)))
-  ret appOf(out.functions, appObjects(app), concat(out.globals, appGlobals(app)))
+  let promoted = powerMap(appFunctions(app), (function) => _promoteOneFunction(app, function))
+  ret appOf(map(promoted, (one) => one.function), appObjects(app),
+      concat(flatMap(promoted, (one) => one.globals), appGlobals(app)))
 
 
 # ── single-use global inlining ──────────────────────────────────────────────
@@ -109,7 +109,8 @@ fun _globalNames(parameters: List<RValue>): List<String>
     () => names)
 
 # Reference counts per global name, AND the first function whose ops mention
-# each name — both from ONE sweep.
+# each name — both from ONE sweep. Each function's ops are counted on a task of
+# its own, and the counts merged in function order.
 #
 # The first-function index exists so inlineSingleUseGlobals does not re-scan
 # the whole application per candidate global. That search was globals x
@@ -132,11 +133,18 @@ fun _countGlobalRefs(app: Application): _References
       (flag: String) => bumpCount(withInit, flag)
       () => withInit
 
-  let fromOps = fold(appFunctions(app), _References(Dict(), Dict()),
-      (acc, function) => fold(function.operations, acc,
-          (opAcc, op) => fold(_globalsReadByOp(op), opAcc,
-              (nameAcc, name) => _References(bumpCount(nameAcc.counts, name),
-                  firstSeen(nameAcc.firstFunction, name, function.name)))))
+  fun counted(function: Function): (name: String, counts: Dict<String, Int>)
+    ret (name = function.name,
+        counts = fold(function.operations, Dict<String, Int>(),
+            (counts, op) => fold(_globalsReadByOp(op), counts, bumpCount)))
+
+  # One function's counts added in.
+  fun merged(references: _References, one: (name: String, counts: Dict<String, Int>)): _References
+    ret fold(keys(one.counts), references,
+        (found, name) => _References(put(found.counts, name, countOf(found.counts, name) + countOf(one.counts, name)),
+            firstSeen(found.firstFunction, name, one.name)))
+
+  let fromOps = fold(powerMap(appFunctions(app), counted), _References(Dict(), Dict()), merged)
   ret with fromOps(counts = fold(appGlobals(app), fromOps.counts, countGlobal))
 
 class [final] _References(counts: Dict<String, Int>, firstFunction: Dict<String, String>)
