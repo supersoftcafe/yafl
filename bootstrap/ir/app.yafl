@@ -2,9 +2,9 @@
 # functions, objects and globals (the C emission half is Codegen::Gen).
 #
 # Python keys each by name in an insertion-ordered dict, and C emission
-# follows that order. Here each is a Dict by name, beside a Dict of the
-# sequence number each name was first given: a put is O(log n), and the
-# ordered views sort once.
+# follows that order. Here each is a Dict by name, beside the names in the
+# order they were first put: a put is O(log n), and an ordered view walks the
+# names.
 namespace Bootstrap::Ir::App
 
 import System
@@ -16,10 +16,9 @@ import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
 class [final] Application(functions: Dict<String, Function>, objects: Dict<String, Object>,
-    globals: Dict<String, Global>, functionOrder: Dict<String, Int>, objectOrder: Dict<String, Int>,
-    globalOrder: Dict<String, Int>, next: Int)
+    globals: Dict<String, Global>, functionNames: List<String>, objectNames: List<String>, globalNames: List<String>)
 
-let emptyApp = Application(Dict(), Dict(), Dict(), Dict(), Dict(), Dict(), 0)
+let emptyApp = Application(Dict(), Dict(), Dict(), List(), List(), List())
 
 fun appOf(functions: List<Function>, objects: List<Object>, globals: List<Global>): Application
   ret fold(functions, emptyApp, appPutFunction)
@@ -30,40 +29,36 @@ fun appOf(functions: List<Function>, objects: List<Object>, globals: List<Global
 # ── ordered views ────────────────────────────────────────────────────────────
 
 fun appFunctions(app: Application): List<Function>
-  ret _ordered(app.functions, app.functionOrder)
+  ret _ordered(app.functions, app.functionNames)
 
 fun appObjects(app: Application): List<Object>
-  ret _ordered(app.objects, app.objectOrder)
+  ret _ordered(app.objects, app.objectNames)
 
 fun appGlobals(app: Application): List<Global>
-  ret _ordered(app.globals, app.globalOrder)
+  ret _ordered(app.globals, app.globalNames)
 
 # The values in the order their names were first put.
-fun _ordered<T>(index: Dict<String, T>, order: Dict<String, Int>): List<T>
-  ret sortBy(keys(index), (left, right) => (get(order, left) ?? 0) < (get(order, right) ?? 0))
-      |> (names) => flatMap(names, (name) => listOfSome(get(index, name)))
+fun _ordered<T>(index: Dict<String, T>, names: List<String>): List<T>
+  ret flatMap(names, (name) => listOfSome(get(index, name)))
 
 
 # ── insertion ────────────────────────────────────────────────────────────────
-# A name keeps the sequence number it was first given: replacing an entry
-# keeps its place in the emission order, as a Python dict does, which the
-# passes that rewrite functions rely on. Only a new name takes the next
-# number.
+# A name keeps the place it was first given: replacing an entry keeps its
+# place in the emission order, as a Python dict does, which the passes that
+# rewrite functions rely on. Only a new name goes on the end.
 
 fun appPutFunction(app: Application, function: Function): Application
   let added = with app(functions = put(app.functions, function.name, function))
-  ret contains(app.functionOrder, function.name) ? added
-      : with added(functionOrder = put(app.functionOrder, function.name, app.next), next = app.next + 1)
+  ret contains(app.functions, function.name) ? added
+      : with added(functionNames = append(app.functionNames, function.name))
 
 fun appPutObject(app: Application, object: Object): Application
   let added = with app(objects = put(app.objects, object.name, object))
-  ret contains(app.objectOrder, object.name) ? added
-      : with added(objectOrder = put(app.objectOrder, object.name, app.next), next = app.next + 1)
+  ret contains(app.objects, object.name) ? added : with added(objectNames = append(app.objectNames, object.name))
 
 fun appPutGlobal(app: Application, global: Global): Application
   let added = with app(globals = put(app.globals, global.name, global))
-  ret contains(app.globalOrder, global.name) ? added
-      : with added(globalOrder = put(app.globalOrder, global.name, app.next), next = app.next + 1)
+  ret contains(app.globals, global.name) ? added : with added(globalNames = append(app.globalNames, global.name))
 
 # An object put only when its name is new: the app's own wins a collision
 # (Python's `new | app.objects`).
@@ -72,13 +67,13 @@ fun appPutObjectIfAbsent(app: Application, object: Object): Application
 
 # Wholesale replacement: the new list's order becomes the emission order.
 fun appWithFunctions(app: Application, functions: List<Function>): Application
-  ret fold(functions, with app(functions = Dict(), functionOrder = Dict()), appPutFunction)
+  ret fold(functions, with app(functions = Dict(), functionNames = List()), appPutFunction)
 
 fun appWithObjects(app: Application, objects: List<Object>): Application
-  ret fold(objects, with app(objects = Dict(), objectOrder = Dict()), appPutObject)
+  ret fold(objects, with app(objects = Dict(), objectNames = List()), appPutObject)
 
 fun appWithGlobals(app: Application, globals: List<Global>): Application
-  ret fold(globals, with app(globals = Dict(), globalOrder = Dict()), appPutGlobal)
+  ret fold(globals, with app(globals = Dict(), globalNames = List()), appPutGlobal)
 
 
 # ── lookups ──────────────────────────────────────────────────────────────────
