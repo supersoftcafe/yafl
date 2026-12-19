@@ -43,12 +43,11 @@ import pyast.utils as u
 from lowering.linearity import _Checker
 
 
-def insert_drops(statements: list[s.Statement], base: g.ResolverRoot | None = None
-                 ) -> tuple[list[s.Statement], bool]:
-    """Rewrite `statements`, appending scope-exit `drop(x)` calls for unused
-    droppable linear bindings. `base`: the statements beneath them, already
-    through this, that they resolve against. Returns (new_statements, changed)."""
-    resolver = g.ResolverRoot(statements, base)
+def insert_drops(statements: list[s.Statement], resolver: g.Resolver) -> tuple[list[s.Statement], bool]:
+    """Rewrite `statements`, one file's, appending scope-exit `drop(x)` calls
+    for unused droppable linear bindings. `resolver`: the program's, these
+    statements and those beneath them included. Returns (new_statements,
+    changed)."""
     inserter = _Inserter(resolver)
     new_statements = [inserter.rewrite_toplevel(statement) for statement in statements]
     return (new_statements, True) if inserter.changed else (statements, False)

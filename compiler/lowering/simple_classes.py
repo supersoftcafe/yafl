@@ -27,6 +27,7 @@ import pyast.statement as s
 import pyast.expression as e
 import pyast.typespec as t
 import pyast.resolver as g
+from pyast.source_files import SourceFile, each_file, program_statements
 
 from langtools import checked_cast
 from pyast.statement import ImportGroup
@@ -406,18 +407,22 @@ def __build_replace_fn(
     return replace_fn
 
 
-def lower_simple_classes(statements: list[s.Statement]) -> list[s.Statement]:
+def lower_simple_classes(files: list[SourceFile]) -> list[SourceFile]:
+    """Across the program, since whether a class is simple depends on every
+    use of it. Each file's simple classes become tuples, their methods lifted
+    to the end of that file."""
     # NOTE (all_fields removal, phase B): this pass's walks stay on STORED
     # fields until the removal commit — its FIXPOINT machinery compares
     # stored state for convergence, and a mixed stored/derived regime
     # defeats the identity short-circuits (caught by the dense-enum-graph
     # scaling canary at 150s CPU). Fixpoint-coupled walkers convert
     # ATOMICALLY when the stored field dies.
+    statements = program_statements(files)
     resolver = g.ResolverRoot(statements)
 
     simple_classes, _ = __find_simple_classes(statements)
     if not simple_classes:
-        return statements
+        return files
 
     simple_tuple_specs = __build_tuple_specs(simple_classes)
     simple_tuple_specs = __lower_nested_field_types(simple_classes, simple_tuple_specs, resolver)
@@ -425,14 +430,15 @@ def lower_simple_classes(statements: list[s.Statement]) -> list[s.Statement]:
     simple_classes, simple_tuple_specs = __exclude_standalone_method_refs(
         simple_classes, simple_tuple_specs, statements, resolver)
     if not simple_classes:
-        return statements
+        return files
 
     simple_classes, simple_tuple_specs = __exclude_union_collisions(
         simple_classes, simple_tuple_specs, statements, resolver)
     if not simple_classes:
-        return statements
+        return files
 
-    statements = __fields_by_position(statements, simple_classes, resolver)
+    files = each_file(files, lambda file_statements: __fields_by_position(file_statements, simple_classes, resolver))
+    statements = program_statements(files)
     by_name = {statement.name: statement for statement in statements if isinstance(statement, s.ClassStatement)}
     simple_classes = {name: by_name[name] for name in simple_classes}
 
@@ -445,13 +451,17 @@ def lower_simple_classes(statements: list[s.Statement]) -> list[s.Statement]:
     replace_fn = __build_replace_fn(simple_classes, simple_tuple_specs, tuple_id_to_class,
                                     __method_owners(simple_classes))
 
-    # Lift each method to a top-level free function
-    lifted_pre: list[s.FunctionStatement] = [
-        __lift_method(cls_name, simple_tuple_specs[cls_name], method)
-        for cls_name, cls in simple_classes.items()
-        for method in cls.statements
-        if isinstance(method, s.FunctionStatement)
-    ]
+    # Lift each method to a top-level free function, at the end of its
+    # class's file, in the order the classes are declared there.
+    def lifted_in(file_statements: list[s.Statement]) -> list[s.Statement]:
+        return [__lift_method(declaration.name, simple_tuple_specs[declaration.name], method)
+                for declaration in file_statements
+                if isinstance(declaration, s.ClassStatement) and declaration.name in simple_classes
+                for method in simple_classes[declaration.name].statements
+                if isinstance(method, s.FunctionStatement)]
+
+    lifted_files = [(file, lifted_in(file.statements)) for file in files]
+    lifted_pre = [lifted for _file, lifted_methods in lifted_files for lifted in lifted_methods]
 
     # The rewrite must resolve the type of a receiver that is *itself* a lifted
     # method call — e.g. the chained `a.m().n()`, where rewriting `.n` needs the
@@ -462,17 +472,16 @@ def lower_simple_classes(statements: list[s.Statement]) -> list[s.Statement]:
     rewrite_resolver = g.ResolverRoot(statements + lifted_pre)
 
     # Rewrite all non-simple-class statements, then the lifted methods
-    new_statements = [
-        rw.resolved(statement.search_and_replace(rewrite_resolver, replace_fn), statement)
-        for statement in statements
-        if not (isinstance(statement, s.ClassStatement) and statement.name in simple_classes)
-    ]
-    lifted_final = [
-        rw.resolved(lifted.search_and_replace(rewrite_resolver, replace_fn), lifted) for lifted in lifted_pre
-    ]
+    def rewritten(file: SourceFile, lifted_methods: list[s.Statement]) -> SourceFile:
+        kept = [rw.resolved(statement.search_and_replace(rewrite_resolver, replace_fn), statement)
+                for statement in file.statements
+                if not (isinstance(statement, s.ClassStatement) and statement.name in simple_classes)]
+        lifted_final = [rw.resolved(lifted.search_and_replace(rewrite_resolver, replace_fn), lifted)
+                        for lifted in lifted_methods]
+        return dataclasses.replace(file, statements=kept + lifted_final)
 
     # EnumSpec.search_and_replace skips all_fields to avoid infinite recursion
     # on self-referential enums; the main pass above therefore leaves stale
     # ClassSpec entries in complex enums' all_fields.  Fix them now so that the
     # C struct fields match the flat-struct types used elsewhere.
-    return new_statements + lifted_final
+    return [rewritten(file, lifted_methods) for file, lifted_methods in lifted_files]

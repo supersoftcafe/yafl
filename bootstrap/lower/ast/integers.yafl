@@ -8,9 +8,12 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 
-fun fixGlobalIntegers(statements: List<Statement>): List<Statement>
+# Across the program, so that one value is one global: each file's literals
+# rewritten, and the globals' own file ahead of the rest.
+fun fixGlobalIntegers(files: List<SourceFile>): List<SourceFile>
   fun unchanged(acc: Set<Int>, _statement: Statement): Set<Int>
     ret acc
 
@@ -21,14 +24,14 @@ fun fixGlobalIntegers(statements: List<Statement>): List<Statement>
 
   # Sorted before numbering: the names are value-derived and never collide,
   # but the $integers line refs (index + 1) must not depend on set order.
-  let values = sort(foldStatements(statements, unchanged, found, Set<Int>()))
+  let values = sort(foldStatements(programStatements(files), unchanged, found, Set<Int>()))
   let indices = fold(values, Dict<Int, Int>(), (acc, value) => put(acc, value, size(acc)))
 
   fun named(value: Int): String
     ret value < 0 ? $"$integers::integer@n{0 - value}" : $"$integers::integer@p{value}"
 
   fun lineOf(index: Int): LineRef
-    ret syntheticLine("$integers", index + 1, 1)
+    ret syntheticLine(_integerFile, index + 1, 1)
 
   fun created(value: Int, index: Int): Statement
     let line = lineOf(index)
@@ -42,7 +45,10 @@ fun fixGlobalIntegers(statements: List<Statement>): List<Statement>
       () => None
 
   if isEmpty(values)
-    ret statements
+    ret files
   let globals = fold(values, (globals = List<Statement>(), index = 0),
       (acc, value) => (globals = append(acc.globals, created(value, acc.index)), index = acc.index + 1)).globals
-  ret concat(globals, rewriteStatements(statements, onExpressions(replaced)))
+  ret prepend(SourceFile(_integerFile, globals),
+      eachFile(files, (statements) => rewriteStatements(statements, onExpressions(replaced))))
+
+let _integerFile = "$integers"

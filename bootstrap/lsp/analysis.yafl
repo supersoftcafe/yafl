@@ -20,6 +20,7 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::Specs
 import Bootstrap::Driver::Libraries
@@ -43,7 +44,7 @@ import Bootstrap::Types::CheckTypes
 # places: their declarations by unique name; texts: the text of each of
 # their files, by path. A library's files are in its folder, or, for one read
 # from a `.yl`, wherever its sources were written out (sourceFolder).
-class [final] Libraries(layers: List<List<Statement>>, owners: List<Owner>, base: RRoot|None,
+class [final] Libraries(layers: List<List<SourceFile>>, owners: List<Owner>, base: RRoot|None,
     checked: RRoot|None, index: List<NsEntry>, places: Dict<String, Place>, texts: Dict<String, String>)
 
 # Why the libraries cannot be loaded, and the diagnostics that say where.
@@ -65,34 +66,34 @@ fun _parsedLibraries(libraries: List<Library>, index: List<NsEntry>,
     folders: Dict<String, String>): Libraries|LibraryFailure
   ret match(parseLibraries(libraries, List()))
     (loadErrors: LoadErrors) => LibraryFailure("an installed library does not parse", loadErrors.diagnostics)
-    (layers: List<List<Statement>>) => match(libraryLayers(libraries, layers, index))
+    (layers: List<List<SourceFile>>) => match(libraryLayers(libraries, layers, index))
       (why: String) => _libraryFailure(why)
       (ordered: List<Loaded>) => _convergedLibraries(ordered, index, folders)
 
 fun _convergedLibraries(ordered: List<Loaded>, index: List<NsEntry>,
     folders: Dict<String, String>): Libraries|LibraryFailure
-  let regexes = fixGlobalRegexes(map(ordered, (entry) => entry.statements),
+  let regexes = fixGlobalRegexes(map(ordered, (entry) => entry.files),
       map(ordered, (entry) => _libraryName(entry.library)))
   if !isEmpty(regexes.errors)
     ret LibraryFailure("an installed library has an invalid regex", regexes.errors)
   ret match(convergeLayers(regexes.layers, None, List()))
-    (converged: List<List<Statement>>) => _checkedLibraries(ordered, converged, index, folders)
+    (converged: List<List<SourceFile>>) => _checkedLibraries(ordered, converged, index, folders)
     (diverged: CvDiverged) => LibraryFailure("the installed libraries do not converge", diverged.errors)
 
 # Rule 2 (#136), no orphan instances, then the check phase, once, on every
 # library, as a compile runs them. Libraries are not a program: there is no
 # main to count. Only errors stop them: no warnings are enabled, since a
 # library's warnings are its author's to see, not its user's.
-fun _checkedLibraries(ordered: List<Loaded>, converged: List<List<Statement>>, index: List<NsEntry>,
+fun _checkedLibraries(ordered: List<Loaded>, converged: List<List<SourceFile>>, index: List<NsEntry>,
     folders: Dict<String, String>): Libraries|LibraryFailure
   let owners = map(ordered, (entry) => libraryOwner(entry.library))
   let orphans = zipFold(owners, converged, Set<Diagnostic>(),
-      (found, owner, layer) => union(found, orphanErrors(owner, layer)))
+      (found, owner, layer) => union(found, orphanErrors(owner, programStatements(layer))))
   if !isEmpty(orphans)
     ret LibraryFailure("an installed library declares an orphan instance", orphans)
   ret match(checkedLayer(flatMap(converged, (layer) => layer), None, Set<String>(), false))
-    (ok: AnOk) => Libraries(converged, owners, _baseOf(converged), rootResolver(ok.statements, None), index,
-        _libraryPlaces(ordered, converged, folders), _libraryTexts(ordered, folders))
+    (ok: AnOk) => Libraries(converged, owners, _baseOf(converged), rootResolver(programStatements(ok.files), None),
+        index, _libraryPlaces(ordered, converged, folders), _libraryTexts(ordered, folders))
     (failed: AnFailed) => LibraryFailure("the installed libraries do not pass their checks", failed.errors)
 
 # What an analysis reports when the libraries cannot be loaded: in every
@@ -107,11 +108,11 @@ fun failureDiagnostics(failure: LibraryFailure): Set<Diagnostic>
 fun _libraryName(library: Library): String|None
   ret library.manifest.name
 
-fun _libraryPlaces(ordered: List<Loaded>, converged: List<List<Statement>>,
+fun _libraryPlaces(ordered: List<Loaded>, converged: List<List<SourceFile>>,
     folders: Dict<String, String>): Dict<String, Place>
   ret zipFold(ordered, converged, Dict<String, Place>(),
-      (places: Dict<String, Place>, entry: Loaded, layer: List<Statement>) => match(get(folders, entry.library.root))
-        (directory: String) => declarations(layer, (unit: String) => $"{directory}/{unit}", places)
+      (places: Dict<String, Place>, entry: Loaded, layer: List<SourceFile>) => match(get(folders, entry.library.root))
+        (directory: String) => declarations(programStatements(layer), (unit: String) => $"{directory}/{unit}", places)
         () => places)
 
 fun _libraryTexts(ordered: List<Loaded>, folders: Dict<String, String>): Dict<String, String>
@@ -155,8 +156,8 @@ fun _writtenOut(directory: String, source: LibSource): Bool
   ret writeWholeFile($"{directory}/{source.fileName}", source.text) is None
 
 # The root over every layer, each on the ones beneath it.
-fun _baseOf(layers: List<List<Statement>>): RRoot|None
-  ret fold<List<Statement>, RRoot|None>(layers, None, (base, layer) => rootResolver(layer, base))
+fun _baseOf(layers: List<List<SourceFile>>): RRoot|None
+  ret fold<List<SourceFile>, RRoot|None>(layers, None, (base, layer) => rootResolver(programStatements(layer), base))
 
 
 # ── the program ──────────────────────────────────────────────────────────────
@@ -189,24 +190,24 @@ fun parsedUnits(cache: Dict<String, ParsedUnit>, sources: List<LibSource>): Dict
   ret fold(sources, Dict<String, ParsedUnit>(),
       (units: Dict<String, ParsedUnit>, source: LibSource) => put(units, source.fileName, parsedUnit(source)))
 
-# The statements of the units `names`, in that order; or every parse error
-# among them.
-fun statementsOf(units: Dict<String, ParsedUnit>, names: List<String>): List<Statement>|Set<Diagnostic>
-  fun added(found: (statements: List<Statement>, errors: Set<Diagnostic>),
-      name: String): (statements: List<Statement>, errors: Set<Diagnostic>)
+# The units `names` as files, in that order; or every parse error among them.
+fun filesOf(units: Dict<String, ParsedUnit>, names: List<String>): List<SourceFile>|Set<Diagnostic>
+  fun added(found: (files: List<SourceFile>, errors: Set<Diagnostic>),
+      name: String): (files: List<SourceFile>, errors: Set<Diagnostic>)
     ret match(get(units, name))
       (unit: ParsedUnit) => match(unit.parsed)
-        (statements: List<Statement>) => (statements = concat(found.statements, statements), errors = found.errors)
-        (failures: Set<Diagnostic>) => (statements = found.statements, errors = union(found.errors, failures))
+        (statements: List<Statement>) => (files = append(found.files, SourceFile(name, statements)),
+            errors = found.errors)
+        (failures: Set<Diagnostic>) => (files = found.files, errors = union(found.errors, failures))
       () => found
 
-  ret fold(names, (statements = List<Statement>(), errors = Set<Diagnostic>()), added)
-      |> (found) => isEmpty(found.errors) ? found.statements : found.errors
+  ret fold(names, (files = List<SourceFile>(), errors = Set<Diagnostic>()), added)
+      |> (found) => isEmpty(found.errors) ? found.files : found.errors
 
-# The program's statements: every unit's, in unit-name order, as a compile
-# parses them (parseUnits).
-fun programStatements(units: Dict<String, ParsedUnit>): List<Statement>|Set<Diagnostic>
-  ret statementsOf(units, sort(keys(units)))
+# The program's files: every unit, in unit-name order, as a compile parses them
+# (parseUnits).
+fun programFiles(units: Dict<String, ParsedUnit>): List<SourceFile>|Set<Diagnostic>
+  ret filesOf(units, sort(keys(units)))
 
 
 # ── what an analysis finds ───────────────────────────────────────────────────
@@ -253,9 +254,8 @@ fun knownErrors(known: Known, unit: String): Set<Diagnostic>
 
 # The program as the last whole analysis left it: each unit as parsed then,
 # and its statements converged and prepared for the checks, by unit; and what
-# was found. A statement's unit is the file its line reference names; the
-# regex globals are the unit `$regexes` (fixGlobalRegexes), which is never
-# edited.
+# was found. The regex globals are the unit `$regexes` (fixGlobalRegexes),
+# which is never edited.
 class [final] Baseline(units: Dict<String, ParsedUnit>, converged: Dict<String, List<Statement>>,
     prepared: Dict<String, List<Statement>>, outcome: Outcome)
 
@@ -265,21 +265,19 @@ class [final] Examined(outcome: Outcome, baseline: Baseline|None)
 
 # The whole program, on the libraries.
 fun examinedProgram(libraries: Libraries, root: String, units: Dict<String, ParsedUnit>, enabled: Set<String>): Examined
-  fun byUnit(statements: List<Statement>): Dict<String, List<Statement>>
-    ret fold(statements, Dict<String, List<Statement>>(),
-        (found: Dict<String, List<Statement>>, statement: Statement) => put(found, statement.lineRef.filename,
-            append(get(found, statement.lineRef.filename) ?? List(), statement)))
+  fun byUnit(files: List<SourceFile>): Dict<String, List<Statement>>
+    ret fold(files, Dict<String, List<Statement>>(),
+        (found: Dict<String, List<Statement>>, file: SourceFile) => put(found, file.name, file.statements))
 
   fun baselineOf(layer: LayerOutcome): Baseline|None
-    ret match(layer.statements)
-      (statements: LayerStatements) => Baseline(units, byUnit(statements.converged), byUnit(statements.prepared),
-          layer.outcome)
+    ret match(layer.files)
+      (files: LayerFiles) => Baseline(units, byUnit(files.converged), byUnit(files.prepared), layer.outcome)
       () => None
 
-  ret match(programStatements(units))
+  ret match(programFiles(units))
     (errors: Set<Diagnostic>) => Examined(outcomeOf(errors), None)
-    (statements: List<Statement>) => _layerExamined(libraries, root, statements, libraries.base, libraries.checked,
-        None, enabled)
+    (files: List<SourceFile>) => _layerExamined(libraries, root, files, libraries.base, libraries.checked, None,
+        enabled)
         |> (layer) => Examined(layer.outcome, baselineOf(layer))
 
 
@@ -312,10 +310,10 @@ fun examinedEdits(libraries: Libraries, root: String, baseline: Baseline, units:
       () => found
 
   ret fold(edited, units, renamed)
-      |> (current) => statementsOf(current, sort(filter(edited, (unit) => contains(current, unit))))
+      |> (current) => filesOf(current, sort(filter(edited, (unit) => contains(current, unit))))
       |> (parsed) => match(parsed)
         (errors: Set<Diagnostic>) => outcomeOf(errors)
-        (statements: List<Statement>) => _layerExamined(libraries, root, statements,
+        (files: List<SourceFile>) => _layerExamined(libraries, root, files,
             rootResolver(others(baseline.converged), libraries.base),
             rootResolver(others(baseline.prepared), libraries.checked), _editedRegexOwner, enabled).outcome
 
@@ -425,22 +423,24 @@ fun baselineNames(earlier: List<Statement>, latest: List<Statement>): List<State
 
 # ── one layer ────────────────────────────────────────────────────────────────
 
-# A layer's statements, converged and then prepared for the checks.
-class [final] LayerStatements(converged: List<Statement>, prepared: List<Statement>)
+# A layer's files, converged and then prepared for the checks.
+class [final] LayerFiles(converged: List<SourceFile>, prepared: List<SourceFile>)
 
-# What analysing a layer found; and its statements, when it converged.
-class [final] LayerOutcome(outcome: Outcome, statements: LayerStatements|None)
+# What analysing a layer found; and its files, when it converged.
+class [final] LayerOutcome(outcome: Outcome, files: LayerFiles|None)
 
-# The layer `statements`, converged on `convergedBeneath` and checked on
+# The layer `files`, converged on `convergedBeneath` and checked on
 # `checkedBeneath`. Rule 1 (#136) first: the layer declares into no namespace
 # a library lists. `regexOwner` names the layer's regex globals.
-fun _layerExamined(libraries: Libraries, root: String, statements: List<Statement>, convergedBeneath: RRoot|None,
+fun _layerExamined(libraries: Libraries, root: String, files: List<SourceFile>, convergedBeneath: RRoot|None,
     checkedBeneath: RRoot|None, regexOwner: String|None, enabled: Set<String>): LayerOutcome
+  let statements = programStatements(files)
+
   # Rule 2 (#136), no orphan instances, then the check phase: on the layer's
-  # prepared statements alone, resolving against those beneath. The folder may
-  # hold several programs (examples/), so mains are not counted.
-  fun diagnostics(converged: List<Statement>, prepared: List<Statement>): Set<Diagnostic>
-    let orphans = orphanErrors(_programOwner(libraries.index), converged)
+  # prepared files alone, resolving against those beneath. The folder may hold
+  # several programs (examples/), so mains are not counted.
+  fun diagnostics(converged: List<SourceFile>, prepared: List<SourceFile>): Set<Diagnostic>
+    let orphans = orphanErrors(_programOwner(libraries.index), programStatements(converged))
     if !isEmpty(orphans)
       ret orphans
     ret match(checkedProgram(prepared, checkedBeneath, enabled, false))
@@ -449,22 +449,23 @@ fun _layerExamined(libraries: Libraries, root: String, statements: List<Statemen
 
   # The diagnostics, with the layer's uses and declarations: from the converged
   # statements, and the type names from the parsed ones.
-  fun indexed(converged: List<Statement>, errors: Set<Diagnostic>): Outcome
+  fun indexed(convergedFiles: List<SourceFile>, errors: Set<Diagnostic>): Outcome
+    let converged = programStatements(convergedFiles)
     ret Outcome(errors, uses(converged, statements, rootResolver(converged, convergedBeneath)),
         declarations(converged, (unit: String) => $"{root}/{unit}", Dict()))
 
   let misplaced = programNamespaceErrors(listedNamespaces(libraries.index), statements)
   if !isEmpty(misplaced)
     ret LayerOutcome(outcomeOf(misplaced), None)
-  let regexes = fixGlobalRegexes(listOf(statements), listOf<String|None>(regexOwner))
+  let regexes = fixGlobalRegexes(listOf(files), listOf<String|None>(regexOwner))
   if !isEmpty(regexes.errors)
     ret LayerOutcome(outcomeOf(regexes.errors), None)
   ret match(converge(head(regexes.layers) ?? List(), convergedBeneath))
-    (ok: CvOk) => match(preparedLayer(ok.statements, checkedBeneath))
-      (prepared: List<Statement>) => LayerOutcome(indexed(ok.statements, diagnostics(ok.statements, prepared)),
-          LayerStatements(ok.statements, prepared))
-      (diverged: CvDiverged) => LayerOutcome(indexed(ok.statements, diverged.errors), None)
-    (diverged: CvDiverged) => LayerOutcome(indexed(diverged.lastStatements, diverged.errors), None)
+    (ok: CvOk) => match(preparedLayer(ok.files, checkedBeneath))
+      (prepared: List<SourceFile>) => LayerOutcome(indexed(ok.files, diagnostics(ok.files, prepared)),
+          LayerFiles(ok.files, prepared))
+      (diverged: CvDiverged) => LayerOutcome(indexed(ok.files, diverged.errors), None)
+    (diverged: CvDiverged) => LayerOutcome(indexed(diverged.lastFiles, diverged.errors), None)
 
 
 # ── tests ────────────────────────────────────────────────────────────────────

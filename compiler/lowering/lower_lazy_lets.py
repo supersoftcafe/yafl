@@ -47,6 +47,7 @@ import pyast.statement as s
 import pyast.resolver as g
 import pyast.utils as u
 import pyast.typespec as t
+from pyast.source_files import SourceFile, each_file, program_statements
 
 
 def _make_empty_lambda_params(line_ref) -> s.DestructureStatement:
@@ -71,11 +72,10 @@ def _is_literal_init(statement: s.LetStatement, resolver: g.Resolver) -> bool:
     return statement.static_global_plan(resolver) is not None
 
 
-def _promote_non_trivial_globals(statements: list[s.Statement]) -> list[s.Statement]:
+def _promote_non_trivial_globals(statements: list[s.Statement], resolver: g.Resolver) -> list[s.Statement]:
     """Auto-mark every top-level let whose init can't be emitted as a
     direct C static (per `_is_trivial_expr`) as `[lazy]`, so it routes
-    through the lazy-thunk framework instead."""
-    resolver = g.ResolverRoot(statements)
+    through the lazy-thunk framework instead. `resolver`: the program's."""
     out: list[s.Statement] = []
     for statement in statements:
         if (isinstance(statement, s.BindingStatement)
@@ -133,14 +133,18 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
     return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in statements]
 
 
-def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:
+def lower_lazy_lets(files: list[SourceFile]) -> list[SourceFile]:
     """Rewrite every `[lazy]` let and its reference sites.  Auto-promotes
     non-literal top-level lets to `[lazy]` so all non-trivial globals
-    run through the same framework as user-marked lazies.
+    run through the same framework as user-marked lazies. Across the
+    program: a file may read another's deferred lets.
 
-    Returns a new statement list (input is not mutated)."""
+    Returns new files (input is not mutated)."""
 
-    statements = _split_deferred_destructures(_promote_non_trivial_globals(statements))
+    resolver = g.ResolverRoot(program_statements(files))
+    files = each_file(files, lambda statements: _split_deferred_destructures(
+        _promote_non_trivial_globals(statements, resolver)))
+    statements = program_statements(files)
 
     # Pass 1 — collect the unique name + declared type of every `[lazy]` let
     # reachable from `statements`.  After compile() local names are
@@ -159,7 +163,7 @@ def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:
         stmt.search_and_replace(root, _collect)
 
     if not lazy_lets:
-        return statements
+        return files
 
     # Pass 2 — rewrite references to LazyExpression and wrap each `[lazy]`
     # let's RHS in a `()=>expr` lambda.  Bottom-up traversal: inner
@@ -198,4 +202,5 @@ def lower_lazy_lets(statements: list[s.Statement]) -> list[s.Statement]:
             return dataclasses.replace(thing, default_value=wrapped)
         return rw.UNCHANGED
 
-    return [rw.resolved(stmt.search_and_replace(root, _rewrite), stmt) for stmt in statements]
+    return each_file(files, lambda statements: [rw.resolved(statement.search_and_replace(root, _rewrite), statement)
+                                                for statement in statements])

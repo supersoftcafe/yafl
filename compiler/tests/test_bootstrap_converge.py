@@ -51,7 +51,7 @@ _CORPUS = stdlib_files() \
 # historically missed (the audit's regression pressure) — each was added RED
 # against the port of its day and pinned green by the fix.
 
-_CONVERGE = c.__dict__["__converge"]
+from tests.pipeline import converged
 
 # WHOLE-PROGRAM entries: the per-file corpus can never exercise cross-file
 # resolution (trait providers in another file, overloads spread over files,
@@ -96,7 +96,7 @@ class TestBootstrapConverge(TestCase):
     def _python_converged(self, text: str):
         result = parse(tokenize(text, "x"))
         self.assertFalse(result.errors, "python parse errors")
-        statements, _resolver, passes = _CONVERGE(result.value)
+        statements, _resolver, passes = converged(result.value)
         return statements, passes
 
     def test_converged_ast_matches_python(self):

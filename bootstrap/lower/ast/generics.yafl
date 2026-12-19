@@ -19,6 +19,7 @@ import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Identity
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Frontend::CompileStmt
@@ -34,12 +35,12 @@ import Bootstrap::Types::Assignability
 import Bootstrap::Types::CheckTypes
 
 # The program with every generic made concrete, or the original program and
-# the errors that stopped it.
-fun convertGenericToConcrete(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
-  let converted = _convertGenericsIterative(statements)
+# the errors that stopped it. A specialisation belongs to its generic's file.
+fun convertGenericToConcrete(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<Diagnostic>)
+  let converted = _convertGenericsIterative(files)
   if !isEmpty(converted.errors)
-    ret (statements = statements, errors = converted.errors)
-  ret (statements = _resolveTraitReferences(converted.statements), errors = Set())
+    ret (files = files, errors = converted.errors)
+  ret (files = _resolveTraitReferences(converted.files), errors = Set())
 
 
 # ══ instantiation requests ══════════════════════════════════════════════════
@@ -348,8 +349,11 @@ fun _kind(statement: Statement): String
 # in the order of the statements and then of the SORTED requests — by name,
 # the arguments' uids, then their deep spellings: uid collapses id-less
 # specs, and a tie left to hash order is unreproducible. A specialisation
-# made in an earlier round is not made again.
-fun _createSpecializedStatements(statements: List<Statement>, found: _Found): List<Statement>
+# made in an earlier round is not made again. Each file's specialisations, in
+# file order: a specialisation belongs to its generic's file.
+fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<List<Statement>>
+  let statements = programStatements(files)
+
   fun formal(acc: Dict<String, List<String>>, statement: Statement): Dict<String, List<String>>
     ret match(statement)
       (enumeration: EnumStatement) if !isEmpty(enumeration.typeParameters) => put(acc, enumeration.name,
@@ -393,7 +397,7 @@ fun _createSpecializedStatements(statements: List<Statement>, found: _Found): Li
 
   let existing = fold(statements, Set<String>(),
       (keys, statement) => add(keys, $"{stmtName(statement)}\t{_kind(statement)}"))
-  ret fold(statements, (keys = existing, made = List<Statement>()), generic).made
+  ret powerMap(files, (file) => fold(file.statements, (keys = existing, made = List<Statement>()), generic).made)
 
 # Python's tuple `<` over strings.
 fun [tail] _stringsBefore(a: List<String>, b: List<String>): Bool
@@ -713,20 +717,23 @@ fun _genericInstanceRefs(providers: List<_Provider>, constraints: Dict<String, C
 let _maxMonoRounds = 64
 
 # Converts generics round by round until no new specialisation is made.
-fun _convertGenericsIterative(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
-  ret _monoRound(statements, 0, Set(), Dict(), Dict())
+fun _convertGenericsIterative(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<Diagnostic>)
+  ret _monoRound(files, 0, Set(), Dict(), Dict())
 
 # One round. `specializedEnums` is every specialised enum so far, rebuilt
 # after every redirect: a specialised enum's fields may name another
 # specialised enum made in a later round (Dict's DictNode.bucket:
 # _DictBucket<K,V>). `seenConstraints` and `seenMonoRefs` accumulate across
 # rounds, so a generic instance is discharged once its constraint first
-# appears and a mangled name in a constraint can be re-inflated.
-fun [tail] _monoRound(statements: List<Statement>, round: Int, specializedEnums: Set<String>,
+# appears and a mangled name in a constraint can be re-inflated. The requests
+# are the program's as the round began; each file then makes its own
+# specialisations and redirects its own references.
+fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set<String>,
     seenConstraints: Dict<String, ClassSpec>,
-    seenMonoRefs: Dict<String, _Request>): (statements: List<Statement>, errors: Set<Diagnostic>)
+    seenMonoRefs: Dict<String, _Request>): (files: List<SourceFile>, errors: Set<Diagnostic>)
+  let statements = programStatements(files)
   if round >= _maxMonoRounds
-    ret (statements = statements, errors = _runawayErrors(statements, seenMonoRefs))
+    ret (files = files, errors = _runawayErrors(statements, seenMonoRefs))
   # Step 1: every concrete instantiation.
   let found = _findConcreteInstantiations(statements)
   let monoRefs = _mergeRefs(seenMonoRefs, _mergeRefs(found.data, found.types))
@@ -748,30 +755,37 @@ fun [tail] _monoRound(statements: List<Statement>, round: Int, specializedEnums:
       _genericInstanceRefs(_genericInstanceProviders(statements, resolver), constraints, monoRefs,
           _concreteInstanceInterfaces(statements, resolver))))
   if isEmpty(requested.data) && isEmpty(requested.types)
-    ret (statements = _pruneUnusedGenerics(statements), errors = Set())
-  # Step 2: the specialisations.
-  let specialized = _createSpecializedStatements(statements, requested)
+    ret (files = eachFile(files, _pruneUnusedGenerics), errors = Set())
+  # Step 2: the specialisations, each file's.
+  let made = _createSpecializedStatements(files, requested)
+  let specialized = flatMap(made, (specialisations) => specialisations)
   # Step 2b: a new specialisation may carry concrete references that arose
   # from substitution (get$generic$bigint_bigint's match arm now names
   # Dict<bigint, bigint>), which no request names: they join the redirect,
   # but only when their specialisation already exists, so nothing is made
   # early.
   let refs = isEmpty(specialized) ? requested : _withExtraRefs(requested, specialized, statements)
-  # Step 3: the redirect, over ALL statements, the new ones included: a
-  # specialisation from the PREVIOUS round may carry references that only
-  # became concrete after its substitution.
-  let redirected = _replaceConcreteReferences(concat(statements, specialized), refs)
-  # Step 4: every specialised enum's spec rebuilt, as its fields' redirects
-  # land.
   fun enumName(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
       (enumeration: EnumStatement) => add(names, enumeration.name)
       () => names
 
   let enums = fold(specialized, specializedEnums, enumName)
-  let finalized = isEmpty(enums) ? redirected : _finalizeSpecializedEnumSpecs(redirected, enums)
+
+  # Step 3: the redirect, over ALL of a file's statements, its new ones
+  # included: a specialisation from the PREVIOUS round may carry references
+  # that only became concrete after its substitution. Step 4: every
+  # specialised enum's spec rebuilt, as its fields' redirects land.
+  fun redirected(one: (file: SourceFile, made: List<Statement>)): SourceFile
+    let file = one.file
+    let rewritten = _replaceConcreteReferences(concat(file.statements, one.made), refs)
+    ret with file(statements = isEmpty(enums) ? rewritten : _finalizeSpecializedEnumSpecs(rewritten, enums))
+
+  let finalized = powerMap(
+      zipMap(files, made, (file: SourceFile, specialisations: List<Statement>) => (file = file, made = specialisations)),
+      redirected)
   if isEmpty(specialized)
-    ret (statements = _pruneUnusedGenerics(finalized), errors = Set())
+    ret (files = eachFile(finalized, _pruneUnusedGenerics), errors = Set())
   ret _monoRound(finalized, round + 1, enums, constraints, monoRefs)
 
 fun _withExtraRefs(requested: _Found, specialized: List<Statement>, statements: List<Statement>): _Found
@@ -915,8 +929,8 @@ class [final] _Reported(seen: Set<String>, errors: Set<Diagnostic>)
 # Add<Int>`) becomes `AddInt.+`, so codegen sees a normal method call, and
 # discoverGlobalFunctionCalls makes the vtable dispatch direct where only one
 # implementation exists.
-fun _resolveTraitReferences(statements: List<Statement>): List<Statement>
-  let resolver = rootResolver(statements)
+fun _resolveTraitReferences(files: List<SourceFile>): List<SourceFile>
+  let resolver = rootResolver(programStatements(files))
   let traits = traitLets(resolver)
 
   fun redirected(name: NamedExpression, scope: Resolver): Expression|None
@@ -933,8 +947,8 @@ fun _resolveTraitReferences(statements: List<Statement>): List<Statement>
       (name: NamedExpression) => (state = state, replacement = redirected(name, scope))
       () => (state = state, replacement = None)
 
-  ret walkStatements(statements, resolver, false,
-      Walk<Bool>(expression, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
+  ret eachFile(files, (statements) => walkStatements(statements, resolver, false,
+      Walk<Bool>(expression, unchangedStatement<Bool>, unchangedSpec<Bool>)).result)
 
 # `provider.method` for the provider's concrete method of the name's simple
 # name. It must match the interface method's concrete type — even when it is

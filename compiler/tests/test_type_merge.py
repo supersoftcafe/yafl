@@ -22,6 +22,7 @@ from parsing.tokenizer import LineRef, tokenize
 from tests.testutil import TimedTestCase as TestCase
 
 import compiler as c
+from tests.pipeline import converged
 
 lr = LineRef.synthetic("m", 0, 0)
 INT = t.BuiltinSpec(lr, "bigint")
@@ -234,7 +235,7 @@ class TestHierarchy(TestCase):
 
     @classmethod
     def setUpClass(cls):
-        statements, resolver, _passes = c.__dict__["__converge"](parse(tokenize(_HIERARCHY, "h")).value)
+        statements, resolver, _passes = converged(parse(tokenize(_HIERARCHY, "h")).value)
         cls.resolver = resolver
         names = {st.name.split("@")[0]: st.name for st in statements if isinstance(st, s.ClassStatement)}
         cls.car, cls.auto = names["H::Car"], names["H::Automobile"]
@@ -276,7 +277,7 @@ class TestCommonParentAtDepth(TestCase):
 
     @classmethod
     def setUpClass(cls):
-        statements, resolver, _passes = c.__dict__["__converge"](parse(tokenize(_DEEP, "d")).value)
+        statements, resolver, _passes = converged(parse(tokenize(_DEEP, "d")).value)
         cls.resolver = resolver
         root = next(st for st in statements if isinstance(st, s.EnumStatement))
         specs = {}
@@ -308,7 +309,7 @@ class TestRefineFillsAMissingArgumentList(TestCase):
 
     @classmethod
     def setUpClass(cls):
-        statements, resolver, _passes = c.__dict__["__converge"](parse(tokenize(_GENERIC, "gb")).value)
+        statements, resolver, _passes = converged(parse(tokenize(_GENERIC, "gb")).value)
         cls.resolver = resolver
         box = next(st for st in statements if isinstance(st, s.EnumStatement))
         cls.bare = box.get_type()

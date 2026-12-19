@@ -263,23 +263,22 @@ def __scan_function_and_export_lambdas(statement: s.Statement, all_statements_re
     return statement, exported_statements
 
 
-def __convert_lambdas_to_functions(statements: list[s.Statement],
-                                   taken_names: set[str] | None = None) -> list[s.Statement]:
-    # Index the collection once; every statement's scan reuses it.
+def __convert_lambdas_to_functions(statements: list[s.Statement], all_statements_resolver: g.Resolver,
+                                   taken_names: set[str]) -> list[s.Statement]:
     # `taken_names` spans the nested-lambda recursion so a later round can
-    # never re-mint an earlier round's class name.
-    if taken_names is None:
-        taken_names = set()
-    all_statements_resolver = g.ResolverRoot(g.as_statements(statements))
+    # never re-mint an earlier round's class name. The exports follow the
+    # rewritten statements, converted in their turn against a resolver over
+    # the exports.
     tmp_result = [__scan_function_and_export_lambdas(stm, all_statements_resolver, taken_names) for stm in statements]
     statements, new_statements = zip(*tmp_result) if tmp_result else ([], [])
     statements = [x for x in statements if x is not None]
     new_statements = [x for lst in new_statements for x in lst]
     if new_statements:
-        statements = statements + __convert_lambdas_to_functions(new_statements, taken_names)
+        statements = statements + __convert_lambdas_to_functions(
+            new_statements, g.ResolverRoot(g.as_statements(new_statements)), taken_names)
     return statements
 
 
-def convert_lambdas_to_functions(statements: list[s.Statement]) -> list[s.Statement]:
-    statements = __convert_lambdas_to_functions(statements)
-    return statements
+def convert_lambdas_to_functions(statements: list[s.Statement], resolver: g.Resolver) -> list[s.Statement]:
+    """One file's statements; `resolver`, the program's."""
+    return __convert_lambdas_to_functions(statements, resolver, set())

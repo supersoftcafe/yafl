@@ -18,19 +18,21 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Resolve::Resolver
 
-fun inlineConstants(statements: List<Statement>): List<Statement>
+# Every const let's name in `statements`, the program's, and its literal value.
+fun constantValues(statements: List<Statement>): Dict<String, Expression>
   fun isLiteral(expression: Expression): Bool
     ret expression is IntegerExpression|FloatExpression|StringExpression|BoolExpression
 
-  # Every const let's name → its literal value.
   fun collected(constants: Dict<String, Expression>, statement: Statement): Dict<String, Expression>
     ret match(statement)
       (binding: LetStatement(defaultValue = value: Expression)) if hasAttr(binding.attributes, "const")
           && isLiteral(value) => put(constants, binding.name, value)
       () => constants
 
-  let constants = fold(statements, Dict<String, Expression>(), collected)
+  ret fold(statements, Dict<String, Expression>(), collected)
 
+# One file's statements with the program's `constants` inlined.
+fun inlineConstants(statements: List<Statement>, constants: Dict<String, Expression>): List<Statement>
   # The literal, re-stamped with the reference's line, everything else kept.
   fun restamped(literal: Expression, line: LineRef): Expression
     ret match(literal)

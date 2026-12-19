@@ -6,6 +6,7 @@ import pyast.statement as s
 import pyast.expression as e
 
 import pyast.resolver as g
+from pyast.source_files import SourceFile, each_file, program_statements
 import pyast.typespec as t
 import pyast.rewrite as rw
 
@@ -13,7 +14,12 @@ from pyast.statement import ImportGroup
 from parsing.tokenizer import LineRef
 
 
-def fix_global_strings(statements: list[s.Statement]) -> list[s.Statement]:
+_STRING_FILE = "$strings"
+
+
+def fix_global_strings(files: list[SourceFile]) -> list[SourceFile]:
+    """Across the program, so that one value is one global: each file's
+    literals rewritten, and the globals' own file ahead of the rest."""
     # Find all string literals
     def find_all_string_literals(statements: list[s.Statement]) -> set[str]:
         all_string_literals: set[str] = set()
@@ -24,11 +30,13 @@ def fix_global_strings(statements: list[s.Statement]) -> list[s.Statement]:
         for x in statements:
             x.search_and_replace(g.ResolverRoot([]), find_string_literal)
         return all_string_literals
-    all_string_literals = find_all_string_literals(statements)
+    all_string_literals = find_all_string_literals(program_statements(files))
+    if not all_string_literals:
+        return files
 
     # Create global 'let' declarations for each unique string literal
     def create_string(index: int, value: str) -> s.LetStatement:
-        line_ref = LineRef.synthetic("$strings", index + 1, 1)
+        line_ref = LineRef.synthetic(_STRING_FILE, index + 1, 1)
         return s.LetStatement(line_ref, f"$strings::string@{index}",
                               ImportGroup(()), {}, (),
                               e.StringExpression(line_ref, value),
@@ -46,7 +54,7 @@ def fix_global_strings(statements: list[s.Statement]) -> list[s.Statement]:
         if isinstance(thing, e.StringExpression):
             return global_references[thing.value]
         return thing
-    statements = [x.search_and_replace(g.ResolverRoot([]), replace_string_expression) for x in statements]
-
-    # Return everything
-    return list(global_statements.values()) + statements
+    root = g.ResolverRoot([])
+    rewritten = each_file(files, lambda statements: [statement.search_and_replace(root, replace_string_expression)
+                                                     for statement in statements])
+    return [SourceFile(_STRING_FILE, list(global_statements.values()))] + rewritten

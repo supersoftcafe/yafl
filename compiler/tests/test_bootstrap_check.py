@@ -19,11 +19,10 @@ from pathlib import Path
 
 import compiler as c
 import lowering.linearity
-import lowering.lambda_globals
-import lowering.drops
 import warning_flags as wf
-from parsing.tokenizer import tokenize
-from parsing.parser import parse
+import pyast.resolver as g
+from pyast.source_files import program_statements
+from tests.pipeline import prepared
 
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import _RUN_ENV, _CLANG_BUILD_FLAGS, _STATIC_LINK
@@ -33,7 +32,6 @@ _BOOTSTRAP = _REPO / "bootstrap"
 _CORPUS_DIR = Path(__file__).parent / "corpus_check"
 _CORPUS = sorted(_CORPUS_DIR.glob("*.yafl"))
 
-_CONVERGE = c.__dict__["__converge"]
 _DIAGNOSE = c.__dict__["__collect_diagnostics"]
 
 
@@ -56,18 +54,13 @@ class TestBootstrapCheck(TestCase):
                                 extra="|".join(warn_flags))
 
     def _python_diagnostics_uncached(self, text: str, warn_flags: tuple[str, ...] = ()) -> str:
-        result = parse(tokenize(text, "x"))
-        self.assertFalse(result.errors, "python parse errors")
         # A fixpoint that never settles reports the declarations that flip —
         # the driver prints those and stops, so the contract compares them.
         try:
-            statements, resolver, _passes = _CONVERGE(result.value)
-            statements = lowering.lambda_globals.lower_lambda_globals(statements)
-            statements, dropped = lowering.drops.insert_drops(statements)
-            if dropped:
-                statements, resolver, _p2 = _CONVERGE(statements)
+            statements = program_statements(prepared(text))
         except c.ConvergenceError as unsettled:
             return "".join(f"{e}\n" for e in sorted(set(unsettled.errors)))
+        resolver = g.ResolverRoot(statements)
         enabled_warnings = wf.resolve_enabled_warnings(list(warn_flags))
         failures, warnings = _DIAGNOSE(statements, resolver, enabled_warnings)
         if not failures:

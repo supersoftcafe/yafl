@@ -16,7 +16,7 @@ from parsing.parser import parse
 from parsing.tokenizer import tokenize
 from tests.testutil import TimedTestCase as TestCase
 
-_CONVERGE = c.__dict__["__converge"]
+from tests.pipeline import converged
 
 _PRELUDE = """
 namespace Chain
@@ -44,7 +44,7 @@ def _pipeline(depth: int) -> str:
 def _passes(text: str) -> int:
     result = parse(tokenize(text, "x"))
     assert not result.errors, result.errors
-    _statements, _resolver, passes = _CONVERGE(result.value)
+    _statements, _resolver, passes = converged(result.value)
     return passes
 
 

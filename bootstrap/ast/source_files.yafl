@@ -1,0 +1,39 @@
+# bootstrap/ast/source_files.yafl — the program as its source files (#253),
+# ported from pyast/source_files.py.
+#
+# Every stage takes the program as a list of source files, from the parse
+# onward, and works on it file by file. Within a pass a file sees its own work
+# as it goes, and the rest of the program as it stood when the pass began. A
+# statement belongs to the file it came from: what a pass makes from a file's
+# statements (a lambda's function, a hoisted helper) is that file's too.
+namespace Bootstrap::Ast::SourceFiles
+
+import System
+import System::Containers
+
+import Bootstrap::Ast::Nodes
+
+# `name`: the file's path as its statements' lines record it, relative to its
+# library's root, or a name of the compiler's own (`$regexes`) for statements
+# no source file holds.
+class [final] SourceFile(name: String, statements: List<Statement>)
+
+# Every statement of the program, file by file.
+fun programStatements(files: List<SourceFile>): List<Statement>
+  ret flatMap(files, (file) => file.statements)
+
+# Each file's statements through `lowering`, the files on tasks of their own.
+# A lowering sees one file's statements, and the rest of the program only
+# through what it was handed when the pass began.
+fun eachFile(files: List<SourceFile>, lowering: (:List<Statement>): List<Statement>): List<SourceFile>
+  ret powerMap(files, (file) => with file(statements = lowering(file.statements)))
+
+# eachFile for a lowering that also reports something of each file, such as
+# its errors or whether it changed: the files, and the reports in file order.
+fun eachFileReporting<R>(files: List<SourceFile>,
+    lowering: (:List<Statement>): (statements: List<Statement>, report: R)): (files: List<SourceFile>, reports: List<R>)
+  let lowered = powerMap(files, (file: SourceFile) => lowering(file.statements)
+      |> (out: (statements: List<Statement>, report: R)) => (file = with file(statements = out.statements),
+          report = out.report))
+  ret (files = map(lowered, (one: (file: SourceFile, report: R)) => one.file),
+      reports = map(lowered, (one: (file: SourceFile, report: R)) => one.report))

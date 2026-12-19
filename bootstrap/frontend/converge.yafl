@@ -11,7 +11,8 @@
 # Each pass builds a FRESH resolver over the current statements: a pass can
 # create new global statements (a lambda becomes a function, a literal becomes
 # an interned global), and those must be visible to the next pass. Nothing is
-# mutated; every pass produces a new statement list.
+# mutated; every pass produces new files (#253): each file's statements, and
+# what they created beside themselves.
 #
 # Failure to converge is a COMPILER BUG, not a program error — it means some
 # compile() is not idempotent, rewriting its node differently every time it is
@@ -24,6 +25,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CompileStmt
@@ -45,17 +47,17 @@ let _cycleClue = "Compile loop cycles without settling. This is a compiler bug �
 let _limitClue = $"Compile loop failed to converge after {_maxCompileIterations} iterations. This is a compiler bug — a compile() pass is not idempotent."
 
 enum Converged
-  enum CvOk(statements: List<Statement>, passes: Int)
-  enum CvDiverged(lastStatements: List<Statement>, errors: Set<Diagnostic>)
+  enum CvOk(files: List<SourceFile>, passes: Int)
+  enum CvDiverged(lastFiles: List<SourceFile>, errors: Set<Diagnostic>)
 
-fun converge(statements: List<Statement>): Converged
-  ret converge(statements, None)
+fun converge(files: List<SourceFile>): Converged
+  ret converge(files, None)
 
-# `base`, when given, is the root of the libraries beneath these statements,
-# converged already (#136): each pass's root sits on it, and only `statements`
+# `base`, when given, is the root of the libraries beneath these files,
+# converged already (#136): each pass's root sits on it, and only `files`
 # compile and are compared.
-fun converge(statements: List<Statement>, base: RRoot|None): Converged
-  ret _convergeFrom(statements, statements, statements, 1, 1, 0, base)
+fun converge(files: List<SourceFile>, base: RRoot|None): Converged
+  ret _convergeFrom(files, files, files, 1, 1, 0, base)
 
 # Inference can CYCLE: two parameters each narrow to what the other's previous
 # answer allows, then both widen when those answers disagree, for ever. Brent's
@@ -63,31 +65,44 @@ fun converge(statements: List<Statement>, base: RRoot|None): Converged
 # once the hare has travelled `window` passes the tortoise jumps to it and the
 # window doubles, so a cycle of ANY period closes against it. The two
 # consecutive trees then name what flips.
-fun [tail] _convergeFrom(statements: List<Statement>, previous: List<Statement>, snapshot: List<Statement>, pass: Int,
+fun [tail] _convergeFrom(files: List<SourceFile>, previous: List<SourceFile>, snapshot: List<SourceFile>, pass: Int,
     window: Int, distance: Int, base: RRoot|None): Converged
+  fun same(these: List<SourceFile>, those: List<SourceFile>): Bool
+    ret eqStmts(programStatements(these), programStatements(those))
+
+  fun flipped(before: List<SourceFile>, after: List<SourceFile>, otherwise: String): Set<Diagnostic>
+    ret _flipErrs(programStatements(before), programStatements(after), otherwise)
+
   if pass > _maxCompileIterations
-    ret CvDiverged(statements, _flipErrs(previous, statements, _limitClue))
-  let next = _compilePass(statements, base)
-  if eqStmts(next, statements)
+    ret CvDiverged(files, flipped(previous, files, _limitClue))
+  let next = _compilePass(files, base)
+  if same(next, files)
     ret CvOk(next, pass)
   # The watch costs a whole-tree comparison per pass, so it starts only once
   # settling has plainly failed: the tortoise trails the newest tree until then,
   # and a program that converges never pays for it at all.
   if pass < _cycleWatchFrom
-    ret _convergeFrom(next, statements, next, pass + 1, 1, 0, base)
-  ret eqStmts(next, snapshot) ? CvDiverged(next, _flipErrs(statements, next, _cycleClue))
-      : distance + 1 == window ? _convergeFrom(next, statements, next, pass + 1, window * 2, 0, base)
-      : _convergeFrom(next, statements, snapshot, pass + 1, window, distance + 1, base)
+    ret _convergeFrom(next, files, next, pass + 1, 1, 0, base)
+  ret same(next, snapshot) ? CvDiverged(next, flipped(files, next, _cycleClue))
+      : distance + 1 == window ? _convergeFrom(next, files, next, pass + 1, window * 2, 0, base)
+      : _convergeFrom(next, files, snapshot, pass + 1, window, distance + 1, base)
 
-# One pass: every statement compiles against a resolver over the CURRENT set,
-# and the extra statements it creates join the set for the next pass. No
-# statement sees another's output within a pass, so they compile in parallel.
-# Each statement's own output, then whatever it hoisted out beside itself, is
-# the program's statement order.
-fun _compilePass(statements: List<Statement>, base: RRoot|None): List<Statement>
-  let r = rootResolver(statements, base)
-  ret powerMap(statements, (statement: Statement) => compileStmt(statement, scopeResolver(statement, r), None))
-      |> (outs) => fold(outs, List<Statement>(), (acc, out) => concat(addStmt(acc, out.statement), out.extraStatements))
+# One pass: every statement compiles against a resolver over the CURRENT
+# files, and the extra statements it creates join its file for the next pass.
+# No statement sees another's output within a pass, so they compile in
+# parallel. Each statement's own output, then whatever it hoisted out beside
+# itself, is the file's statement order.
+fun _compilePass(files: List<SourceFile>, base: RRoot|None): List<SourceFile>
+  let resolver = rootResolver(programStatements(files), base)
+
+  fun compiled(file: SourceFile): SourceFile
+    ret powerMap(file.statements,
+        (statement: Statement) => compileStmt(statement, scopeResolver(statement, resolver), None))
+        |> (outs) => fold(outs, List<Statement>(),
+            (done, out) => concat(addStmt(done, out.statement), out.extraStatements))
+        |> (statements) => with file(statements = statements)
+
+  ret powerMap(files, compiled)
 
 
 # ── what flips ───────────────────────────────────────────────────────────────

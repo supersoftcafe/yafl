@@ -26,6 +26,7 @@ from __future__ import annotations
 
 
 import compiler as c
+from tests.pipeline import converged
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import TimedTestCase
 from tests.testutil import compile_errors
@@ -217,7 +218,7 @@ class TestHintLocality(TimedTestCase):
                "fun twice(n: System::Int): System::Int\n  ret n\n"
                "fun use(v): System::Int\n  ret take(v) + twice(v)\n")
         text = "".join(p.read_text() for p in stdlib_files()) + src
-        statements, resolver, _ = c.__dict__["__converge"](parse(tokenize(text, "x")).value)
+        statements, resolver, _ = converged(parse(tokenize(text, "x")).value)
         use = next(st for st in statements
                    if isinstance(st, s.FunctionStatement) and "::use@" in st.name)
         found = []
@@ -303,7 +304,7 @@ class TestVerdictMergesItsBounds(TimedTestCase):
         from parsing.parser import parse
         from parsing.tokenizer import tokenize
         source = "namespace G\nenum Box<T>\n  enum Full(value: T)\n  enum Empty()\n"
-        statements, resolver, _passes = c.__dict__["__converge"](parse(tokenize(source, "vb")).value)
+        statements, resolver, _passes = converged(parse(tokenize(source, "vb")).value)
         bare = next(x for x in statements if isinstance(x, st.EnumStatement)).get_type()
         of_int = t.EnumSpec(bare.line_ref, bare.root_name, bare.valid_leaf_names, bare.all_leaf_names,
                             type_params=(t.BuiltinSpec(bare.line_ref, "bigint"),))

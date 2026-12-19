@@ -23,6 +23,7 @@ from pathlib import Path
 import compiler as c
 import pyast.resolver as g
 import pyast.statement as s
+from pyast.source_files import program_statements
 from tests.astdump import dump
 from tests.testutil import stdlib_files, stdlib_unit_name
 from tests.testutil import TimedTestCase as TestCase
@@ -103,10 +104,12 @@ fun main(): System::Int
 """
 
 
-def _parsed(inputs: list[c.Input]):
-    statements, errors = _PARSE(inputs)
+def _converged(inputs: list[c.Input], base: g.ResolverRoot | None = None):
+    """The statements of `inputs`, parsed and converged on `base`."""
+    files, errors = _PARSE(inputs)
     assert not errors, errors
-    return statements
+    converged, _resolver, _passes = _CONVERGE(files, base)
+    return program_statements(converged)
 
 
 class TestLayeredConverge(TestCase):
@@ -116,7 +119,7 @@ class TestLayeredConverge(TestCase):
     @classmethod
     def setUpClass(cls):
         cls.lib = [c.Input(p.read_text(), stdlib_unit_name(p)) for p in stdlib_files()]
-        cls.lib_converged, _, _ = _CONVERGE(_parsed(cls.lib))
+        cls.lib_converged = _converged(cls.lib)
         cls.base = g.ResolverRoot(cls.lib_converged)
 
     def test_layered_matches_merged(self):
@@ -128,8 +131,8 @@ class TestLayeredConverge(TestCase):
         for name, text in sources.items():
             with self.subTest(program=name):
                 program = c.Input(text, "prog.yafl")
-                merged, _, _ = _CONVERGE(_parsed(self.lib + [program]))
-                app, _, _ = _CONVERGE(_parsed([program]), self.base)
+                merged = _converged(self.lib + [program])
+                app = _converged([program], self.base)
                 # The dump first, for a readable first difference; then the
                 # trees themselves, because the dump does not print every
                 # field (an enum type's arguments, for one).
@@ -150,9 +153,9 @@ class TestLayeredConverge(TestCase):
         top = c.Input("namespace Main\nimport System\nimport Lib\n"
                       "enum Host\n  enum Hold(hPay: Pay1)\n  enum Empty1()\n"
                       "fun main(): System::Int\n  ret 0\n", "prog.yafl")
-        merged, _, _ = _CONVERGE(_parsed(self.lib + [middle, top]))
-        lib_layer, _, _ = _CONVERGE(_parsed([middle]), self.base)
-        app, _, _ = _CONVERGE(_parsed([top]), g.ResolverRoot(lib_layer, self.base))
+        merged = _converged(self.lib + [middle, top])
+        lib_layer = _converged([middle], self.base)
+        app = _converged([top], g.ResolverRoot(lib_layer, self.base))
         self.assertEqual(dump(merged).splitlines(),
                          (dump(self.lib_converged) + dump(lib_layer) + dump(app)).splitlines())
         self.assertTrue(merged == self.lib_converged + lib_layer + app)

@@ -16,6 +16,7 @@ Runtime behaviour is checked by compiler/yafl_tests/regex.yafl.
 from __future__ import annotations
 
 
+from pyast.source_files import program_statements
 from tests.testutil import TimedTestCase as TestCase
 from tests.testutil import compile_c
 from tests.testutil import compile_errors
@@ -79,7 +80,7 @@ let word   = re"[a-z]+"
 
 
 def _layer_names(layer) -> list[str]:
-    return [st.name for st in layer if st.name.startswith("$regexes::")]
+    return [statement.name for statement in program_statements(layer) if statement.name.startswith("$regexes::")]
 
 
 class TestRegexGlobalsPerLayer(TestCase):

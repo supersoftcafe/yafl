@@ -13,6 +13,7 @@ import System::IO
 import System::Uri
 
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Driver::Libraries
 import Bootstrap::Driver::Main
 import Bootstrap::Driver::References
@@ -99,8 +100,8 @@ fun _beneath(found: LibResult, folderLibrary: Library): LibResult
     (failure: LibsErr) => failure
     (ok: LibsOk) => match(parseLibraries(ok.libraries, List()))
       (loadErrors: LoadErrors) => ok
-      (layers: List<List<Statement>>) => zipMap(ok.libraries, layers,
-          (library: Library, statements: List<Statement>) => Loaded(library, statements))
+      (layers: List<List<SourceFile>>) => zipMap(ok.libraries, layers,
+          (library: Library, files: List<SourceFile>) => Loaded(library, files))
           |> (loaded) => partition(loaded, (entry: Loaded) => _isShadowedBy(folderLibrary, entry.library))
           |> (split) => _withoutBuiltOn(split.no,
               Set(concat(folderLibrary.manifest.namespaces,
@@ -121,6 +122,7 @@ fun _withoutBuiltOn(loaded: List<Loaded>, gone: Set<String>): List<Loaded>
 # A library that declares a namespace in `gone` is not built on it but clashes
 # with it, which the program's check reports.
 fun _referencesAny(entry: Loaded, gone: Set<String>): Bool
+  let statements = programStatements(entry.files)
   ret !any(entry.library.manifest.namespaces, (name: String) => contains(gone, name))
-      && any(candidateNamespaces(declaredImports(entry.statements), qualifiedRefs(entry.statements)),
+      && any(candidateNamespaces(declaredImports(statements), qualifiedRefs(statements)),
           (name: String) => contains(gone, name))

@@ -30,8 +30,8 @@ import pyast.typespec as t
 from pyast.expression.conversion import matching_tuple_variant
 
 
-def erase_field_names(statements: list[s.Statement]) -> list[s.Statement]:
-    resolver = g.ResolverRoot(statements)
+def erase_field_names(statements: list[s.Statement], resolver: g.Resolver) -> list[s.Statement]:
+    """One file's statements; `resolver`, the program's."""
     positioned = [rw.resolved(statement.search_and_replace(resolver, __by_position), statement)
                   for statement in statements]
     return [rw.resolved(statement.search_and_replace(resolver, __unnamed), statement)

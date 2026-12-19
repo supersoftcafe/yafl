@@ -23,13 +23,16 @@ def _is_literal(expression: e.Expression | None) -> bool:
     return isinstance(expression, (e.IntegerExpression, e.FloatExpression, e.StringExpression, e.BoolExpression))
 
 
-def inline_constants(statements: list[s.Statement]) -> list[s.Statement]:
-    # Collect every const let's unique name → literal value.
-    const_values: dict[str, e.Expression] = {}
-    for stmt in statements:
-        if isinstance(stmt, s.LetStatement) and "const" in stmt.attributes and _is_literal(stmt.default_value):
-            const_values[stmt.name] = stmt.default_value
+def constant_values(statements: list[s.Statement]) -> dict[str, e.Expression]:
+    """Every const let's unique name in `statements`, the program's, and its
+    literal value."""
+    return {statement.name: statement.default_value for statement in statements
+            if isinstance(statement, s.LetStatement) and "const" in statement.attributes
+            and _is_literal(statement.default_value)}
 
+
+def inline_constants(statements: list[s.Statement], const_values: dict[str, e.Expression]) -> list[s.Statement]:
+    """One file's statements with the program's `const_values` inlined."""
     if not const_values:
         return statements
 

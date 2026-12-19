@@ -25,6 +25,7 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Ir::Ops
 import Bootstrap::Nodes::Expression
@@ -34,19 +35,25 @@ import Bootstrap::Resolve::Resolver
 # The simple classes by name, and the flat tuple each becomes.
 class [final] _Simple(classes: Dict<String, ClassStatement>, specs: Dict<String, TypeSpec>)
 
-fun lowerSimpleClasses(statements: List<Statement>): List<Statement>
+# Across the program, since whether a class is simple depends on every use of
+# it. Each file's simple classes become tuples, their methods lifted to the
+# end of that file.
+fun lowerSimpleClasses(files: List<SourceFile>): List<SourceFile>
+  let statements = programStatements(files)
   let resolver = rootResolver(statements)
   let found = _findSimpleClasses(statements)
   if isEmpty(found)
-    ret statements
+    ret files
   let candidates = _Simple(found, _lowerNestedFieldTypes(found, _buildTupleSpecs(found)))
   let called = _excludeStandaloneMethodRefs(candidates, statements, resolver)
   if isEmpty(called.classes)
-    ret statements
+    ret files
   let settled = _excludeUnionCollisions(called, statements)
   if isEmpty(settled.classes)
-    ret statements
-  let positioned = _fieldsByPosition(statements, settled.classes, resolver)
+    ret files
+  let positionedFiles = eachFile(files,
+      (fileStatements) => _fieldsByPosition(fileStatements, settled.classes, resolver))
+  let positioned = programStatements(positionedFiles)
 
   # The candidates as the positioned statements now declare them, in
   # declaration order: the lifted methods are EMITTED in that order, as
@@ -81,15 +88,31 @@ fun lowerSimpleClasses(statements: List<Statement>): List<Statement>
       (declaration: ClassStatement, tupleSpec: TypeSpec) => liftedMembers(acc, name, declaration, tupleSpec)
       () => acc
 
+  # A file's simple classes' methods, lifted, in the order the classes are
+  # declared.
+  fun liftedIn(fileStatements: List<Statement>): List<Statement>
+    fun declaredHere(methods: List<Statement>, statement: Statement): List<Statement>
+      ret match(statement)
+        (declaration: ClassStatement) => lifted(methods, declaration.name)
+        () => methods
+
+    ret fold(fileStatements, List<Statement>(), declaredHere)
+
   let replacing = _replacing(simple, fold(byName.order, Dict<String, String>(), shaped), _methodOwners(simple.classes))
-  let liftedMethods = fold(byName.order, List<Statement>(), lifted)
+  let liftedFiles = map(positionedFiles, (file: SourceFile) => (file = file, lifted = liftedIn(file.statements)))
   # The rewrite must resolve the type of a receiver that is ITSELF a lifted
   # method call — the chained `a.m().n()` — so its resolver knows the lifted
   # functions, still carrying their class return types.
-  let rewriteResolver = rootResolver(concat(positioned, liftedMethods))
-  let kept = filter(positioned, (statement) => !_isSimpleDeclaration(statement, simple.classes))
-  ret concat(walkStatements(kept, rewriteResolver, false, replacing).result,
-      walkStatements(liftedMethods, rewriteResolver, false, replacing).result)
+  let rewriteResolver = rootResolver(concat(positioned,
+      flatMap(liftedFiles, (one: (file: SourceFile, lifted: List<Statement>)) => one.lifted)))
+
+  fun rewritten(one: (file: SourceFile, lifted: List<Statement>)): SourceFile
+    let kept = filter(one.file.statements, (statement) => !_isSimpleDeclaration(statement, simple.classes))
+    let file = one.file
+    ret with file(statements = concat(walkStatements(kept, rewriteResolver, false, replacing).result,
+        walkStatements(one.lifted, rewriteResolver, false, replacing).result))
+
+  ret powerMap(liftedFiles, rewritten)
 
 fun _isSimpleDeclaration(statement: Statement, classes: Dict<String, ClassStatement>): Bool
   ret match(statement)
