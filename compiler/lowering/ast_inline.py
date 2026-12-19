@@ -672,13 +672,15 @@ def inline_ast(statements: list[s.Statement], optimization_level: int = 0) -> li
     # Nested functions were hoisted by the lowering/hoist_nested.py stage
     # (before tail_loop); bodies here contain no FunctionStatements.
     current = list(statements)
+    # A round rewrites bodies only, never a declaration, so one resolver
+    # serves every round.
+    global_resolver = g.ResolverRoot(current)
     for _ in range(_MAX_ITERATIONS):
         catalog = _build_catalog(current, optimization_level)
         if not catalog:
             break
-        global_resolver = g.ResolverRoot(current)
 
-        # Each function reads only the round's catalog and resolver, and
+        # Each function reads only the round's catalog and the resolver, and
         # numbers its own suffixes: the port rewrites each on a task of its own.
         def rewritten(statement: s.Statement) -> tuple[s.Statement, bool]:
             if isinstance(statement, s.FunctionStatement):
