@@ -135,10 +135,11 @@ fun _needs(statements: Array<Statement>): Array<List<Int>>
     ret fold(reads[i], Set<Int>(), needed)
 
   fun running(i: Int): Set<Int>
-    fun binding(acc: List<Int>, name: String): List<Int>
-      ret match(get(binder, name))
-        (v: Int) => append(acc, v)
-        () => acc
+    # The statements that bind the names.
+    fun bound(names: Set<String>): Set<Int>
+      ret fold(names, Set<Int>(), (statementsFound, name) => match(get(binder, name))
+        (v: Int) => add(statementsFound, v)
+        () => statementsFound)
 
     let statement = statements[i]
     let future = match(statement)
@@ -148,10 +149,10 @@ fun _needs(statements: Array<Statement>): Array<List<Int>>
       ret Set<Int>()
 
     fun reached(seen: Set<Int>, v: Int): Set<Int>
-      ret contains(seen, v) ? seen : fold(fold(reads[v], List<Int>(), binding), add(seen, v), reached)
+      ret contains(seen, v) ? seen : fold(bound(reads[v]), add(seen, v), reached)
 
     let start = _deferred(statement) ? reads[i] : now[i]
-    ret fold(fold(start, List<Int>(), binding), Set<Int>(), reached)
+    ret fold(bound(start), Set<Int>(), reached)
         |> (seen) => filter(seen, (v) => v != i && _deferred(statements[v]))
 
   ret fold(indices, Array<List<Int>>(), (acc, i) => push(acc, sort(union(building(i), running(i)))))
