@@ -120,6 +120,12 @@ class FunctionStatement(DataStatement):
     # metadata, not identity (two functions equal but for it are the same
     # function, so monomorphisation must not split on it).
     return_inferred: bool = dataclasses.field(default=False, compare=False)
+    # How many `$inl` suffixes AST inlining has made in this function's body, so
+    # the next continues from there: the suffixes are unique within the
+    # function, which is all they need be (every name built from an inlined
+    # local carries the enclosing function's name), and no function waits on
+    # another to learn its next one. Bookkeeping, not identity.
+    inlined: int = dataclasses.field(default=0, compare=False)
 
     def search_and_replace(self, resolver: g.Resolver, replace: Callable[[g.Resolver,Any],Any]) -> Statement:
         nested_resolver = self.__body_resolver(resolver)

@@ -288,6 +288,10 @@ def _reaches_self(start: str, edges: dict[str, set[str]]) -> bool:
 # Stage 1 — function inlining at statement positions
 # ─────────────────────────────────────────────────────────────────────────────
 
+# The suffixes made so far in the function being rewritten: _rewrite_function
+# starts it from the function's own count (FunctionStatement.inlined) and
+# stores it back, so `$inl1`, `$inl2`, … count within each function. The port
+# threads it as an Int.
 _inline_counter = [0]
 
 
@@ -665,6 +669,7 @@ def _rewrite_function(fn: s.FunctionStatement,
 
     changed = False
     currently_inlining = {fn.name}
+    _inline_counter[0] = fn.inlined
 
     # Temporarily represent the body as a flat list ending with a ReturnStatement
     # so the existing statement-level inlining logic can work unchanged.
@@ -696,7 +701,7 @@ def _rewrite_function(fn: s.FunctionStatement,
     assert isinstance(stmts[-1], s.ReturnStatement)
     new_value = stmts[-1].value
     new_body = dataclasses.replace(fn.body, statements=stmts[:-1], value=new_value)
-    return dataclasses.replace(fn, body=new_body), True
+    return dataclasses.replace(fn, body=new_body, inlined=_inline_counter[0]), True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -714,7 +719,6 @@ def inline_ast(statements: list[s.Statement], optimization_level: int = 0) -> li
     gated at -O2+ (see _is_inlinable_function); lambda beta-reduction runs at all
     levels regardless.
     """
-    _inline_counter[0] = 0
     # Nested functions were hoisted by the lowering/hoist_nested.py stage
     # (before tail_loop); bodies here contain no FunctionStatements.
     current = list(statements)

@@ -39,17 +39,14 @@ let _sizeThreshold = 10
 let _maxIterations = 10
 
 # Function inlining and lambda beta-reduction to a fixpoint, then block
-# values flattened. The suffix counter starts at zero for each run, so the
-# names the inlines mint ($inl1, $inl2, …) are the same in both compilers.
+# values flattened. Each function counts the suffixes its inlines make
+# ($inl1, $inl2, …) in its own `inlined`, so the names are the same in both
+# compilers whatever order the functions are rewritten in.
 fun inlineAst(statements: List<Statement>): List<Statement>
-  ret _flattenBlockValues(_inlineRounds(statements, 0, 0))
-
-# Statements rewritten so far, the suffix counter, and whether anything
-# changed.
-class [final] _Progress(counter: Int, statements: List<Statement>, changed: Bool)
+  ret _flattenBlockValues(_inlineRounds(statements, 0))
 
 # Rounds until nothing is inlinable or a round changes nothing.
-fun [tail] _inlineRounds(statements: List<Statement>, round: Int, counter: Int): List<Statement>
+fun [tail] _inlineRounds(statements: List<Statement>, round: Int): List<Statement>
   if round >= _maxIterations
     ret statements
   let catalog = _buildCatalog(statements)
@@ -57,14 +54,15 @@ fun [tail] _inlineRounds(statements: List<Statement>, round: Int, counter: Int):
     ret statements
   let resolver = rootResolver(statements)
 
-  fun rewritten(acc: _Progress, statement: Statement): _Progress
+  fun rewritten(done: (statements: List<Statement>, changed: Bool),
+      statement: Statement): (statements: List<Statement>, changed: Bool)
     ret match(statement)
-      (function: FunctionStatement) => _rewriteFunction(function, catalog, resolver, acc.counter)
-          |> (out) => _Progress(out.counter, append(acc.statements, out.function), acc.changed || out.changed)
-      () => with acc(statements = append(acc.statements, statement))
+      (function: FunctionStatement) => _rewriteFunction(function, catalog, resolver)
+          |> (out) => (statements = append(done.statements, out.function), changed = done.changed || out.changed)
+      () => (statements = append(done.statements, statement), changed = done.changed)
 
-  let out = fold(statements, _Progress(counter, List(), false), rewritten)
-  ret out.changed ? _inlineRounds(out.statements, round + 1, out.counter) : out.statements
+  let out = fold(statements, (statements = List<Statement>(), changed = false), rewritten)
+  ret out.changed ? _inlineRounds(out.statements, round + 1) : out.statements
 
 
 # ══ node counting, references, substitution ═════════════════════════════════
@@ -272,8 +270,9 @@ fun [tail] _reaches(stack: List<String>, start: String, edges: Dict<String, List
 
 # ══ function inlining at statement position ═════════════════════════════════
 
-# Python's module counter, reset by inline_ast: `$inl1`, `$inl2`, … minted in
-# operation order across the whole fixpoint, threaded here as an Int.
+# Python's module counter, set from each function's `inlined` as it is
+# rewritten: `$inl1`, `$inl2`, … minted in operation order within one
+# function, across the whole fixpoint, threaded here as an Int.
 fun _freshSuffix(counter: Int): (counter: Int, suffix: String)
   ret (counter = counter + 1, suffix = $"$inl{counter + 1}")
 
@@ -590,12 +589,16 @@ fun [tail] _mergedBlock(block: BlockExpression, merged: List<Statement>, value: 
 
 # ══ function-body rewriting ═════════════════════════════════════════════════
 
-class [final] _Rewritten(counter: Int, function: FunctionStatement, changed: Bool)
+class [final] _Rewritten(function: FunctionStatement, changed: Bool)
+
+# Statements rewritten so far, the suffix counter, and whether anything
+# changed.
+class [final] _Progress(counter: Int, statements: List<Statement>, changed: Bool)
 
 # Inlining within one function's body, held as statements ending in a `ret`
 # of its value so statement-position inlining reaches the value too.
-fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, FunctionStatement>, resolver: Resolver,
-    counter: Int): _Rewritten
+fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, FunctionStatement>,
+    resolver: Resolver): _Rewritten
   fun inlined(acc: _Progress, statement: Statement): _Progress
     ret match(_tryInlineCallAtStmt(statement, catalog, function.name, acc.counter))
       (replaced: _Statements) => _Progress(replaced.counter, concat(acc.statements, replaced.statements), true)
@@ -603,15 +606,15 @@ fun _rewriteFunction(function: FunctionStatement, catalog: Dict<String, Function
 
   fun rewritten(body: BlockExpression): _Rewritten
     # Pass 1: statement-level function inlining.
-    let first = fold(_blockAsStatements(body), _Progress(counter, List(), false), inlined)
+    let first = fold(_blockAsStatements(body), _Progress(function.inlined, List(), false), inlined)
     # Pass 2: beta-reduction and expression-position inlining.
     let second = _betaReduceExpressions(first.statements, catalog, resolver, first.counter)
     if !first.changed && eqStmts(second.statements, first.statements)
-      ret _Rewritten(second.counter, function, false)
+      ret _Rewritten(function, false)
     ret match(_blockFromStatements(body, second.statements))
-      (block: BlockExpression) => _Rewritten(second.counter, with function(body = block), true)
-      () => _Rewritten(second.counter, function, false)
+      (block: BlockExpression) => _Rewritten(with function(body = block, inlined = second.counter), true)
+      () => _Rewritten(function, false)
 
   ret match(function.body)
     (body: BlockExpression) => rewritten(body)
-    () => _Rewritten(counter, function, false)
+    () => _Rewritten(function, false)

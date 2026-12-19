@@ -4,10 +4,6 @@
 # constants (resolveFlatStructGlobalInits). Both read constants, and write
 # statics, with literal discovery's interpreter and emitter
 # (literal_discovery.yafl): one model of what a constant is.
-#
-# PYTHON QUIRK MIRRORED: `_si_counter` is module-level, so $si$N numbering is
-# GLOBAL across all functions and all four pass rounds, starting at 0 per
-# compile. The port threads the counter explicitly.
 namespace Bootstrap::Lower::Ir::StaticInit
 
 import System
@@ -35,13 +31,15 @@ import Bootstrap::StdlibCandidates
 # children first, in op order. Its emitter writes the statics: never a pinned
 # object, never a [pinnable] one unless its class is [shareable] (an array is
 # trimmed to its length first, as compaction would).
-fun _promoteOneFunction(app: Application, function: Function,
-    counter: Int): (function: Function, globals: List<Global>, counter: Int)
+fun _promoteOneFunction(app: Application, function: Function): (function: Function, globals: List<Global>)
+  # The statics are named after the function, `$si$<digest>$N`, N its own
+  # count (Function.statics), carried from round to round.
+  let prefix = staticNameStart("$si$", function.name)
+
   # A construction's value emitted as statics, or, if it cannot be, nothing
   # promoted.
   fun promote(acc: _Promotions, state: RunState, register: String, value: Value): _Promotions
-    ret match(emit(app, state, newEmitter(acc.known, acc.counter, "$si$", Dict()), value, DataPointerType(false),
-        false))
+    ret match(emit(app, state, newEmitter(acc.known, acc.counter, prefix), value, DataPointerType(false), false))
       (out: Emitted) => _Promotions(fold(keys(out.emitter.statics), acc.known,
           (known, id) => put(known, id, get(out.emitter.statics, id) ?? "")), out.emitter.counter,
           concat(acc.globals, out.emitter.globals), put(acc.promoted, register, out.param))
@@ -60,14 +58,14 @@ fun _promoteOneFunction(app: Application, function: Function,
 
   let discovered = constantsOf(app, emptyState, function.operations)
   let out = fold(constructions(function.operations, assignedOnce(function.operations)),
-      _Promotions(Dict(), counter, List(), Dict()),
+      _Promotions(Dict(), function.statics, List(), Dict()),
       (acc, construction) => match(get(discovered.constants.values, construction.register))
         (value: Value) => promote(acc, discovered.state, construction.register, value)
         () => acc)
   if isEmpty(out.promoted)
-    ret (function, List(), counter)
+    ret (function, List())
   let ops = fold(function.operations, Array<Operation>(), (acc, op) => rewritten(acc, op, out.promoted))
-  ret (with function(operations = ops), out.globals, out.counter)
+  ret (with function(operations = ops, statics = out.counter), out.globals)
 
 # known: the statics emitted so far, by heap id. promoted: each promoted
 # construction's register and the static it now loads.
@@ -77,12 +75,11 @@ class [final] _Promotions(known: Dict<Int, String>, counter: Int, globals: List<
 # globals come FIRST in iteration order, then the old (order matters for
 # emission). Functions stay in app order, and the globals each one promoted
 # follow it: both orders are emission order.
-fun promoteStaticObjects(app: Application, counter: Int): (app: Application, counter: Int)
-  let out = fold(appFunctions(app), (functions = List<Function>(), globals = List<Global>(), counter = counter),
-      (acc, function) => _promoteOneFunction(app, function, acc.counter)
-          |> (one) => (functions = append(acc.functions, one.function), globals = concat(acc.globals, one.globals),
-              counter = one.counter))
-  ret (appOf(out.functions, appObjects(app), concat(out.globals, appGlobals(app))), out.counter)
+fun promoteStaticObjects(app: Application): Application
+  let out = fold(appFunctions(app), (functions = List<Function>(), globals = List<Global>()),
+      (done, function) => _promoteOneFunction(app, function)
+          |> (one) => (functions = append(done.functions, one.function), globals = concat(done.globals, one.globals)))
+  ret appOf(out.functions, appObjects(app), concat(out.globals, appGlobals(app)))
 
 
 # ── single-use global inlining ──────────────────────────────────────────────
@@ -244,28 +241,25 @@ class [final] _Fold(staticName: String, functionName: String, targetName: String
 
 # One iteration of: promote constructions → settle globals whose initialiser
 # is now a constant → inline single-use globals → trim.
-fun convertStaticObjectsPass(app: Application, counter: Int): (app: Application, counter: Int)
-  let promoted = promoteStaticObjects(app, counter)
-  let converted = promoted.app
-      |> (promotedApp) => settleGlobals(promotedApp)
+fun convertStaticObjectsPass(app: Application): Application
+  ret promoteStaticObjects(app)
+      |> (promoted) => settleGlobals(promoted)
       |> (settled) => inlineSingleUseGlobals(settled)
       |> (inlined) => removedUnusedStuff(inlined)
-  ret (converted, promoted.counter)
 
 
 # ── flat-struct global inits ────────────────────────────────────────────────
 
 # `value` with each global it reads replaced by that global's constant
 # (literal discovery's reading of it); Stop when one has none.
-fun _resolvedConstants(value: RValue, app: Application): RValue|Stop
+fun _resolvedConstants(value: RValue, app: Application, prefix: String): RValue|Stop
   ret match(value)
     (global: GlobalVariable) => globalValue(app, global.name)
-        ?> (constant: Value) => emit(app, emptyState, newEmitter(Dict(), 0, staticPrefix, Dict()), constant,
-            global.type, true)
+        ?> (constant: Value) => emit(app, emptyState, newEmitter(Dict(), 0, prefix), constant, global.type, true)
         ?> (out: Emitted) => out.param
     (struct: NewStruct) => fold<NamedValue, List<NamedValue>|Stop>(struct.values, List<NamedValue>(),
         (acc: List<NamedValue>|Stop, named) => acc
-            ?> (resolved: List<NamedValue>) => _resolvedConstants(named.value, app)
+            ?> (resolved: List<NamedValue>) => _resolvedConstants(named.value, app, prefix)
             ?> (constant: RValue) => append(resolved, with named(value = constant)))
         ?> (values: List<NamedValue>) => NewStruct(values)
     (:IntegerConstant|StringConstant) => value
@@ -276,7 +270,7 @@ fun resolveFlatStructGlobalInits(app: Application): Application
   fun resolved(global: Global): Global
     ret match(global)
       (:Global(objectName = :None, lazyInitFunction = :None, init = init: NewStruct)) => match(_resolvedConstants(init,
-          app))
+          app, staticNameStart("$si$", global.name)))
         (constants: RValue) => with global(init = constants)
         (:Stop) => global
       () => global

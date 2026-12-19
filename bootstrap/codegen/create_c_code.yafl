@@ -251,7 +251,7 @@ fun [tail] _inlineRounds(app: Application, round: Int, previous: Application|Non
 fun _optimiseLevelOne(app: Application, optimiser: OptimiserOptions): Application
   ret timed("o1", "bounds_elim", () => eliminateProvableBoundsChecks(app))
       |> (bounded) => timed("o1", "deadstores.1", () => removedUnusedStuff(eliminateDeadStores(bounded)))
-      |> (stored) => _literalPasses(stored, optimiser, 0, 0)
+      |> (stored) => _literalPasses(stored, optimiser, 0)
       |> (literals) => timed("o1", "deadstores.2", () => removedUnusedStuff(eliminateDeadStores(literals)))
 
 # Literal discovery (#159), stage 1: a call whose arguments are literals is
@@ -260,16 +260,16 @@ fun _optimiseLevelOne(app: Application, optimiser: OptimiserOptions): Applicatio
 # a construction of literals becomes a static global, and a global whose
 # initialiser is now a constant settles. A settled global is a constant for
 # every initialiser and call that reads it (#169), so both stages run again
-# while globals settle. The $si$N counter threads across the passes.
-fun [tail] _literalPasses(app: Application, optimiser: OptimiserOptions, counter: Int, pass: Int): Application
+# while globals settle.
+fun [tail] _literalPasses(app: Application, optimiser: OptimiserOptions, pass: Int): Application
   let lazy = lazyGlobals(app)
   let called = optimiser.literalDiscovery
       ? timed("o1", $"literal_calls.{pass}", () => _literalRounds(app, optimiser.stepBudget, 0))
       : app
-  let statics = timed("o1", $"static_rounds.{pass}", () => _staticRounds(called, 0, counter))
-  ret optimiser.literalDiscovery && pass + 1 < _literalPassLimit && lazyGlobals(statics.app) < lazy
-      ? _literalPasses(statics.app, optimiser, statics.counter, pass + 1)
-      : statics.app
+  let statics = timed("o1", $"static_rounds.{pass}", () => _staticRounds(called, 0))
+  ret optimiser.literalDiscovery && pass + 1 < _literalPassLimit && lazyGlobals(statics) < lazy
+      ? _literalPasses(statics, optimiser, pass + 1)
+      : statics
 
 # Stage 1, then each branch on a constant it computed decided (#165): that,
 # or a loop it ran leaving its other exits unreached, can make a joined value
@@ -281,11 +281,10 @@ fun [tail] _literalRounds(app: Application, budget: Int, round: Int): Applicatio
       ? _literalRounds(branches.app, budget, round + 1)
       : branches.app
 
-fun [tail] _staticRounds(app: Application, round: Int, counter: Int): (app: Application, counter: Int)
+fun [tail] _staticRounds(app: Application, round: Int): Application
   if round >= _staticRoundLimit
-    ret (app = app, counter = counter)
-  let out = timed("o1", "static_round", () => convertStaticObjectsPass(app, counter))
-  ret _staticRounds(out.app, round + 1, out.counter)
+    ret app
+  ret _staticRounds(timed("o1", "static_round", () => convertStaticObjectsPass(app)), round + 1)
 
 # -O1 and up, before async lowering: branch threading, copy propagation and
 # the known-value folds, each unlocking the next, until the shape stops

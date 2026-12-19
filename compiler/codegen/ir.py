@@ -43,6 +43,11 @@ class Function:
                                 # (lowering/future_functions.py). Never inlined: the body is the unit.
     source_file: str = ""       # --profile descriptors; "" / 0 for synthesised functions
     source_line: int = 0        # (their names self-describe: $async, lazy_*, __entrypoint__).
+    # How many static globals literal discovery and static promotion have made
+    # from this function, so the next continues from there: they are named
+    # after the function (`$si$<digest of its name>$N`), not numbered across
+    # the program, so no function waits on another. Bookkeeping, not identity.
+    statics: int = field(default=0, compare=False)
 
     def __post_init__(self):
         if len(self.params.fields) == 0:
