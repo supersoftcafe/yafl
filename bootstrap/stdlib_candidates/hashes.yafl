@@ -1,8 +1,8 @@
-# bootstrap/hashes.yafl — LineRef.hash6, and the SHA1 and SHA256 the port
-# needs to match the Python compiler's hashlib byte for byte.
+# bootstrap/hashes.yafl — LineRef.hash6 and digest, and the SHA1 and SHA256
+# the port needs to match the Python compiler's hashlib byte for byte.
 #
 # hash6 is Python's: base64 of the MD5 of "filename:line:col", alphanumerics
-# only, the first six. Every `name@hash6` unique name in the ported compiler
+# only, the first six; digest keeps them all. Every `name@hash6` unique name in the ported compiler
 # must match the Python compiler's, and every analysis mints thousands of
 # them, so the MD5 and its base64 come from the runtime (yafllib/hash.c), as
 # Python's come from hashlib's C (#235). The filter is here, as it is in
@@ -17,23 +17,28 @@ import System
 import System::Containers
 
 
-# ── hash6: base64(md5("file:line:col")), alphanumerics only, first six ──────
+# ── hash6 and digest: base64(md5(text)), alphanumerics only ────────────────
 
 fun hash6(filename: String, line: Int, column: Int): String
+  ret slice(digest($"{filename}:{line}:{column}"), 0, 6)
+
+# The alphanumeric characters of the base64 MD5 of `text`, about 120 bits: a
+# name derived from content, or from a name already unique, short enough to
+# read and too long to collide (Python's parsing.tokenizer.digest).
+fun digest(text: String): String
   fun isAlphanumeric(character: Int32): Bool
     ret match(character)
       (*'0' .. '9' | 'a' .. 'z' | 'A' .. 'Z') => true
       () => false
 
-  # The first `left` alphanumeric characters of `text` from `at`, after
-  # `taken`.
-  fun [tail] takeAlphanumerics(text: String, at: Int, left: Int, taken: String): String
-    if left == 0 || at >= length(text)
+  # The alphanumeric characters of `encoded` from `at`, after `taken`.
+  fun [tail] alphanumerics(encoded: String, at: Int, taken: String): String
+    if at >= length(encoded)
       ret taken
-    ret isAlphanumeric(byteAt(text, at)) ? takeAlphanumerics(text, at + 1, left - 1, taken + slice(text, at, at + 1))
-        : takeAlphanumerics(text, at + 1, left, taken)
+    ret isAlphanumeric(byteAt(encoded, at)) ? alphanumerics(encoded, at + 1, taken + slice(encoded, at, at + 1))
+        : alphanumerics(encoded, at + 1, taken)
 
-  ret takeAlphanumerics(md5Base64($"{filename}:{line}:{column}"), 0, 6, "")
+  ret alphanumerics(md5Base64(text), 0, "")
 
 # Standard base64, with padding, of the 16-byte MD5 digest of `message`'s
 # UTF-8 bytes: Python's base64.b64encode(hashlib.md5(message).digest()).

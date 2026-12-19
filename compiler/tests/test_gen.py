@@ -134,10 +134,10 @@ class TestPromoteStaticObjectsCounter(TestCase):
         """promote_static_objects must not crash when a global name starts with '$si$'
         but has a non-numeric suffix.
 
-        The old implementation parsed existing global names with
+        An old implementation parsed existing global names with
         int(n.split("$si$")[1]), which raises ValueError for any name like
-        '$si$bogus'.  The fix replaces the name-parsing counter with a
-        module-level itertools.count() that never inspects global names.
+        '$si$bogus'. Promoted statics are now named after their function and
+        its own count (Function.statics_made), never by reading global names.
         """
         from codegen.ir import Global
 

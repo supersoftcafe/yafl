@@ -65,6 +65,27 @@ let stepLimit = 10000 # by default (--literal-step-budget)
 let _depthLimit = 200
 let _dataLimit = 65536
 let staticPrefix = "$literal$"
+# The variables a fold adds to its function.
+let _variablePrefix = "$lit$"
+
+
+# ── names of what is emitted ─────────────────────────────────────────────────
+# Named after where they come from or what they are, never numbered across the
+# program, so that no function's names wait on another's (#246).
+
+# The start of the name of each static made from `owner` (a function, or a
+# lazy global's stub): `kind`, then a digest of the owner's unique name, so
+# two owners never share a name; the owner's own count completes it.
+fun staticNameStart(kind: String, owner: String): String
+  ret $"{kind}{digest(owner)}$"
+
+# The global that holds bigint or string literal `param`, named by its value:
+# every function, and every pass, that needs the same literal arrives at the
+# same global, whatever the order.
+fun literalName(param: IntegerConstant|StringConstant): String
+  ret match(param)
+    (integer: IntegerConstant) => $"{staticPrefix}i{digest(String(integer.value))}"
+    (text: StringConstant) => $"{staticPrefix}s{digest(text.value)}"
 
 
 # ── why a run stopped ────────────────────────────────────────────────────────
@@ -1275,20 +1296,21 @@ fun _fetchStub(function: RValue): String|None
 
 # Names each object it makes static (pre-order), and holds their globals in
 # the order Python's dict receives them: each after the objects it points at.
-# knownLiterals and knownStatics: the literal globals and statics there were
-# already; literals and statics: those this emitter made.
-class [final] Emitter(knownLiterals: Dict<String, String>, literals: Dict<String, String>,
-    knownStatics: Dict<Int, String>, statics: Dict<Int, String>, counter: Int, globals: List<Global>, prefix: String,
-    builder: _Builder|None)
+# literals: the literal globals this emitter made, by name (Python's
+# self.globals is a dict). knownStatics: the statics there were already;
+# statics: those this emitter made, each named `prefix` (staticNameStart) and
+# the next of `counter`, the owner's count.
+class [final] Emitter(literals: Set<String>, knownStatics: Dict<Int, String>, statics: Dict<Int, String>, counter: Int,
+    globals: List<Global>, prefix: String, builder: _Builder|None)
 
 # Writing a value back into code (Python's Builder): each object a
 # construction — a NewObject and its fresh stores, children first — unless it
 # is a literal the function already builds and the run did not write, whose
 # register it reuses. The shapes the objects take are applied to the heap
 # only once the whole value is written.
-class [final] _Builder(registers: Dict<Int, String>, available: Set<String>, written: Set<Int>, prefix: String,
-    firstVar: Int, ops: List<Operation>, vars: List<StructMember>, built: Dict<Int, RValue>,
-    objects: List<_BuiltObject>, shaped: List<_BuiltObject>, shapes: Dict<Int, _HeapObject>, stores: Int)
+class [final] _Builder(registers: Dict<Int, String>, available: Set<String>, written: Set<Int>, firstVar: Int,
+    ops: List<Operation>, vars: List<StructMember>, built: Dict<Int, RValue>, objects: List<_BuiltObject>,
+    shaped: List<_BuiltObject>, shapes: Dict<Int, _HeapObject>, stores: Int)
 
 class [final] _BuiltObject(register: String, id: Int)
 class [final] Emitted(emitter: Emitter, param: RValue)
@@ -1296,9 +1318,8 @@ class [final] _Named(emitter: Emitter, name: String)
 class [final] _EmittedValues(emitter: Emitter, values: List<NamedValue>)
 class [final] _EmittedItems(emitter: Emitter, items: List<RValue>)
 
-fun newEmitter(knownStatics: Dict<Int, String>, counter: Int, prefix: String,
-    knownLiterals: Dict<String, String>): Emitter
-  ret Emitter(knownLiterals, Dict(), knownStatics, Dict(), counter, List(), prefix, None)
+fun newEmitter(knownStatics: Dict<Int, String>, counter: Int, prefix: String): Emitter
+  ret Emitter(Set(), knownStatics, Dict(), counter, List(), prefix, None)
 
 fun _structFields(valueType: CType): List<StructMember>|None
   ret match(valueType)
@@ -1315,7 +1336,11 @@ fun emit(app: Application, state: RunState, emitter: Emitter, value: Value, valu
     (atom: Atom, _) if inStatic => Emitted(emitter, atom.param)
     (:Atom(home = home: String), _) => Emitted(emitter,
         GlobalVariable((appGlobal(app, home) ?? Global("", VoidType(), None, None, None, None)).type, home))
-    (atom: Atom, _) => _needsHome(atom.param) ? _literal(emitter, atom.param) : Emitted(emitter, atom.param)
+    # A bigint or a string literal needs a global for code to read it from.
+    (atom: Atom, _) => match(atom.param)
+      (integer: IntegerConstant(precision = *0)) => _literal(emitter, integer)
+      (text: StringConstant) => _literal(emitter, text)
+      (param: RValue) => Emitted(emitter, param)
     (:NullValue, _) => Emitted(emitter, valueType is DataPointerType ? NullPointer() : ZeroOf(valueType))
     (ref: StaticRef, _) => Emitted(emitter, _refOf(ref.name, inStatic))
     # An object already made static (a fill, or what a fill holds) is emitted
@@ -1343,32 +1368,15 @@ fun emit(app: Application, state: RunState, emitter: Emitter, value: Value, valu
       () => Stop(opaque)
     () => Stop(opaque)
 
-# Whether a constant needs a global for code to read it from: a bigint or a
-# string literal.
-fun _needsHome(param: RValue): Bool
-  ret match(param)
-    (:StringConstant) => true
-    (:IntegerConstant(precision = *0)) => true
-    () => false
-
-fun _literalKey(param: RValue): String
-  ret match(param)
-    (i: IntegerConstant) => $"i:{i.value}"
-    (text: StringConstant) => $"s:{text.value}"
-    () => ""
-
 # A global holding bigint or string literal `param`, for code to read.
-fun _literal(emitter: Emitter, param: RValue): Emitted
-  let key = _literalKey(param)
-  ret match(get(emitter.knownLiterals, key) ?? get(emitter.literals, key))
-    (name: String) => Emitted(emitter, GlobalVariable(getType(param), name))
-    () => _newLiteral(emitter, param, key)
+fun _literal(emitter: Emitter, param: IntegerConstant|StringConstant): Emitted
+  let name = literalName(param)
+  let read = GlobalVariable(getType(param), name)
+  if contains(emitter.literals, name)
+    ret Emitted(emitter, read)
 
-fun _newLiteral(emitter: Emitter, param: RValue, key: String): Emitted
-  let name = emitter.prefix + String(emitter.counter)
   let global = Global(name, getType(param), param, None, None, None)
-  ret Emitted(with emitter(counter = emitter.counter + 1, literals = put(emitter.literals, key, name),
-      globals = append(emitter.globals, global)), GlobalVariable(getType(param), name))
+  ret Emitted(with emitter(literals = add(emitter.literals, name), globals = append(emitter.globals, global)), read)
 
 fun _refOf(name: String, inStatic: Bool): RValue
   ret inStatic ? StaticObjectReference(name) : GlobalVariable(DataPointerType(false), name)
@@ -1494,8 +1502,7 @@ fun _withBuilder(emitter: Emitter, builder: _Builder): Emitter
   ret with emitter(builder = builder)
 
 fun _builderOf(emitter: Emitter): _Builder
-  ret emitter.builder
-      ?? _Builder(Dict(), Set<String>(), Set(), "", 0, List(), List(), Dict(), List(), List(), Dict(), 0)
+  ret emitter.builder ?? _Builder(Dict(), Set<String>(), Set(), 0, List(), List(), Dict(), List(), List(), Dict(), 0)
 
 class [final] _FieldValue(name: String, type: CType, param: RValue)
 class [final] _EmittedFields(emitter: Emitter, values: List<_FieldValue>)
@@ -1528,7 +1535,7 @@ fun _buildItems(app: Application, state: RunState, fields: _EmittedFields, id: I
 fun _buildOps(emitter: Emitter, id: Int, shaped: _HeapObject, values: List<_FieldValue>, last: StructMember,
     element: CType, items: List<RValue>, isArray: Bool): Emitted|Stop
   let builder = _builderOf(emitter)
-  let register = StackVariable(DataPointerType(true), builder.prefix + String(builder.firstVar + _count(builder.vars)))
+  let register = StackVariable(DataPointerType(true), _variablePrefix + String(builder.firstVar + _count(builder.vars)))
   let n = _count(items)
   let newOp = NewObjectOperation(Dict(), shaped.className, register, isArray ? IntegerConstant(n, 32) : None, false)
   let fieldOps = fold(values, append<Operation>(builder.ops, newOp),
@@ -1559,7 +1566,7 @@ fun [tail] _itemOps(items: List<RValue>, register: RValue, className: String, fi
 
 # One pass over the program's functions. looped: whether a loop of a
 # function's own code was run, so that another round may find more.
-class [final] _Pass(app: Application, state: RunState, counter: Int, literals: Dict<String, String>, looped: Bool)
+class [final] _Pass(app: Application, state: RunState, looped: Bool)
 class [final] _Candidate(callee: Function, arguments: List<Value>)
 
 # Machinery whose calls are never candidates.
@@ -1572,19 +1579,16 @@ fun skipped(name: String): Bool
 # more. A run of more than `budget` operations stops, and its call stays.
 fun foldLiteralCalls(app: Application, budget: Int): (app: Application, looped: Bool)
   let names = map(appFunctions(app), (f) => f.name)
-  # Stage 1 runs in rounds (create_c_code): each numbers its statics, and each
-  # function's new variables, on from the last round's.
-  let first = _nextIndex(map(appGlobals(app), (global) => global.name), staticPrefix)
-  let out = fold(names, (pass = _Pass(app, with emptyState(budget = budget), first, Dict(), false), index = 0),
-      (acc, name) => (pass = skipped(name) ? acc.pass : _foldFunction(acc.pass, name, acc.index),
-          index = acc.index + 1))
-  ret (out.pass.app, out.pass.looped)
+  let out = fold(names, _Pass(app, with emptyState(budget = budget), false),
+      (pass, name) => skipped(name) ? pass : _foldFunction(pass, name))
+  ret (out.app, out.looped)
 
 # available: the constructions built earlier in the current block — there,
 # and only there, their registers are certain to hold them. varBase: where
-# this round numbers the function's new variables from.
+# this round numbers the function's new variables from. counter and prefix:
+# the function's count of statics and the start of their names.
 class [final] _FoldAcc(pass: _Pass, ops: Array<Operation>, constants: Constants, vars: List<StructMember>,
-    changed: Bool, available: Set<String>, varBase: Int)
+    changed: Bool, available: Set<String>, varBase: Int, counter: Int, prefix: String)
 
 # Each run of Phis of one edge (a block with one predecessor left) as the
 # Moves they are. Phis read their sources together, so a run is turned into
@@ -1622,19 +1626,21 @@ fun _digitsMax(rest: String, highest: Int): Int
     (k: Int) if k >= 0 && String(k) == rest && k > highest => k
     () => highest
 
-fun _foldFunction(pass: _Pass, name: String, index: Int): _Pass
+fun _foldFunction(pass: _Pass, name: String): _Pass
   let function = appFunctionNamed(pass.app, name)
   let known = constantsOf(pass.app, pass.state, function.operations)
-  let base = _nextIndex(map(structFieldsOrEmpty(function.stackVariables), (f) => f.name), $"$lit{index}$")
+  # Stage 1 runs in rounds (create_c_code): each numbers the function's
+  # statics, and its new variables, on from the last round's.
+  let base = _nextIndex(map(structFieldsOrEmpty(function.stackVariables), (field) => field.name), _variablePrefix)
   let start = _FoldAcc(with pass(state = known.state), Array<Operation>(), known.constants, List(), false,
-      Set<String>(), base)
-  let folded = _foldOps(start, function, _jumpsIn(function.operations), 0, index, "", List())
+      Set<String>(), base, function.staticsMade, staticNameStart(staticPrefix, name))
+  let folded = _foldOps(start, function, _jumpsIn(function.operations), 0, "", List())
   let result = folded.acc
   if !result.changed
     ret result.pass
   let stackVars = StructType(concat(structFieldsOrEmpty(function.stackVariables), result.vars))
   let ops = _rejoined(result.ops, folded.exits) |> (rejoined) => _dropDead(rejoined)
-  let rewritten = with function(operations = ops, stackVariables = stackVars)
+  let rewritten = with function(operations = ops, stackVariables = stackVars, staticsMade = result.counter)
   if !sizeAtLeast(folded.exits, 1)
     ret with result.pass(app = appPutFunction(result.pass.app, rewritten))
   # The exits the runs did not take are unreached now: strip them, and the
@@ -1656,26 +1662,26 @@ class [final] _Looped(acc: _FoldAcc, next: Int, exit: _LoopExit)
 
 # The ops in order, `block` the current block's label: a loop of the
 # function's own code is run whole (_foldLoop), any other op as before.
-fun [tail] _foldOps(acc: _FoldAcc, function: Function, jumps: Dict<String, List<Int>>, i: Int, index: Int,
-    block: String, exits: List<_LoopExit>): _Folded
+fun [tail] _foldOps(acc: _FoldAcc, function: Function, jumps: Dict<String, List<Int>>, i: Int, block: String,
+    exits: List<_LoopExit>): _Folded
   if i >= size(function.operations)
     ret _Folded(acc, exits)
   let op = function.operations[i]
   let loop = match(op)
-    (:LabelOperation) => _foldLoop(acc, function, jumps, i, index, block)
+    (:LabelOperation) => _foldLoop(acc, function, jumps, i, block)
     () => None
   ret match(loop, op)
     # The loop's head now labels its values.
-    (looped: _Looped, _) => _foldOps(looped.acc, function, jumps, looped.next, index, looped.exit.head,
+    (looped: _Looped, _) => _foldOps(looped.acc, function, jumps, looped.next, looped.exit.head,
         append(exits, looped.exit))
     (_, label: LabelOperation) => _foldOps(with acc(ops = push(acc.ops, op), available = Set<String>()), function,
-        jumps, i + 1, index, label.name, exits)
-    () => _foldOps(_foldOp(acc, op, index), function, jumps, i + 1, index, block, exits)
+        jumps, i + 1, label.name, exits)
+    () => _foldOps(_foldOp(acc, op), function, jumps, i + 1, block, exits)
 
-fun _foldOp(acc: _FoldAcc, op: Operation, index: Int): _FoldAcc
+fun _foldOp(acc: _FoldAcc, op: Operation): _FoldAcc
   ret match(op)
-    (call: CallOperation) => _foldCall(acc, call, index)
-    (store: MoveOperation) => _foldInvoke(acc, store, index) ?? with acc(ops = push(acc.ops, op))
+    (call: CallOperation) => _foldCall(acc, call)
+    (store: MoveOperation) => _foldInvoke(acc, store) ?? with acc(ops = push(acc.ops, op))
     (:NewObjectOperation(register = register: StackVariable)) => with acc(ops = push(acc.ops, op),
         available = add(acc.available, register.name))
     () => with acc(ops = push(acc.ops, op))
@@ -1697,25 +1703,25 @@ fun _candidateArgs(pass: _Pass, call: CallOperation, constants: Constants): _Can
       () => None
     () => None
 
-fun _foldCall(acc: _FoldAcc, call: CallOperation, index: Int): _FoldAcc
+fun _foldCall(acc: _FoldAcc, call: CallOperation): _FoldAcc
   ret match(_candidateArgs(acc.pass, call, acc.constants))
-    (candidate: _Candidate) => _runCall(acc, call, candidate, index)
+    (candidate: _Candidate) => _runCall(acc, call, candidate)
     () => with acc(ops = push(acc.ops, call))
 
 # Run the call; on success write its value back as constructions, ending in
 # the Move into the call's register.
-fun _runCall(acc: _FoldAcc, call: CallOperation, candidate: _Candidate, index: Int): _FoldAcc
+fun _runCall(acc: _FoldAcc, call: CallOperation, candidate: _Candidate): _FoldAcc
   let pass = acc.pass
   let start = with _freshRun(pass.state)(runFirst = pass.state.nextId)
   ret match(_call(pass.app, start, 0, candidate.callee.name, NullValue(), candidate.arguments))
     (returned: _Returned) => _writeBack(with acc(pass = with pass(state = with returned.state(runFirst = -1))), call,
-        candidate, index, returned)
+        candidate, returned)
     (stopped: _Stopped) => with acc(pass = with pass(state = with stopped.state(runFirst = -1)),
         ops = push(acc.ops, call))
 
-fun _writeBack(acc: _FoldAcc, call: CallOperation, candidate: _Candidate, index: Int, returned: _Returned): _FoldAcc
+fun _writeBack(acc: _FoldAcc, call: CallOperation, candidate: _Candidate, returned: _Returned): _FoldAcc
   let pass = acc.pass
-  let emitter = _builderFor(acc, returned.state.written, index)
+  let emitter = _builderFor(acc, returned.state.written)
   let emitted = _emitFills(pass.app, returned.state, emitter)
       ?> (filled: Emitter) => emit(pass.app, returned.state, filled, returned.value, candidate.callee.result, false)
   ret match(emitted)
@@ -1728,21 +1734,21 @@ fun _writeBack(acc: _FoldAcc, call: CallOperation, candidate: _Candidate, index:
 # A runtime operation on constants in the code itself (joining strings, an
 # interpolation): its value, when it is a constant the interpreter carries
 # whole, becomes a literal.
-fun _foldInvoke(acc: _FoldAcc, store: MoveOperation, index: Int): _FoldAcc|None
+fun _foldInvoke(acc: _FoldAcc, store: MoveOperation): _FoldAcc|None
   ret match(store.source, store.target)
     (:RuntimeInvoke(function = *"object_pin_set" | "object_unpin"), _) => None
-    (invoke: RuntimeInvoke, :StackVariable) => _invokeValue(acc, store, invoke, index)
+    (invoke: RuntimeInvoke, :StackVariable) => _invokeValue(acc, store, invoke)
     () => None
 
-fun _invokeValue(acc: _FoldAcc, store: MoveOperation, invoke: RuntimeInvoke, index: Int): _FoldAcc|None
+fun _invokeValue(acc: _FoldAcc, store: MoveOperation, invoke: RuntimeInvoke): _FoldAcc|None
   let pass = acc.pass
   ret match(evaluate(pass.app, _freshRun(pass.state), ConstantsEnv(acc.constants, Set<String>()), invoke))
-    (atom: Atom) => _invokeEmit(acc, store, atom, index)
+    (atom: Atom) => _invokeEmit(acc, store, atom)
     () => None
 
-fun _invokeEmit(acc: _FoldAcc, store: MoveOperation, atom: Atom, index: Int): _FoldAcc|None
+fun _invokeEmit(acc: _FoldAcc, store: MoveOperation, atom: Atom): _FoldAcc|None
   let pass = acc.pass
-  let emitter = _builderFor(acc, Set(), index)
+  let emitter = _builderFor(acc, Set())
   ret match(emit(pass.app, pass.state, emitter, atom, getType(store.target), false))
     (out: Emitted) => _commitInto(acc, store.target, with store(source = out.param), out)
     () => None
@@ -1757,8 +1763,7 @@ fun _invokeEmit(acc: _FoldAcc, store: MoveOperation, atom: Atom, index: Int): _F
 # the code after it reads), then a jump to where it left — its own block, so
 # the block it was entered from keeps every edge it had; the index after the
 # loop; and what the Phis that named its blocks need rewritten. Else None.
-fun _foldLoop(acc: _FoldAcc, function: Function, jumps: Dict<String, List<Int>>, i: Int, index: Int,
-    block: String): _Looped|None
+fun _foldLoop(acc: _FoldAcc, function: Function, jumps: Dict<String, List<Int>>, i: Int, block: String): _Looped|None
   let ops = function.operations
   let headLabel = match(ops[i])
     (label: LabelOperation) => label.name
@@ -1783,7 +1788,7 @@ fun _foldLoop(acc: _FoldAcc, function: Function, jumps: Dict<String, List<Int>>,
   ret match(_runRegion(pass.app, _freshRun(pass.state), region, acc.constants, block))
     # Off its end into the next block's code (no label to jump to): refused.
     (left: _Left) => _loopTarget(ops, end, left)
-        |> (target) => target == "" ? None : _loopValues(acc, function, i, end, index, headLabel, inside, left, target)
+        |> (target) => target == "" ? None : _loopValues(acc, function, i, end, headLabel, inside, left, target)
     () => None
 
 fun _jumpsTo(op: Operation, label: String): Bool
@@ -1807,7 +1812,7 @@ fun _stackNames(parameters: List<RValue>): Set<String>
 
 # What the run left, as the code after the loop reads it: written back as one
 # struct of its values, in name order, then a jump to where it left.
-fun _loopValues(acc: _FoldAcc, function: Function, i: Int, end: Int, index: Int, headLabel: String, inside: Set<String>,
+fun _loopValues(acc: _FoldAcc, function: Function, i: Int, end: Int, headLabel: String, inside: Set<String>,
     left: _Left, target: String): _Looped|None
   let ops = function.operations
   let outside = filter(_range(0, size(ops)), (j) => j < i || j >= end)
@@ -1831,7 +1836,7 @@ fun _loopValues(acc: _FoldAcc, function: Function, i: Int, end: Int, index: Int,
     ret None
   let shape = StructType(map(live, (name) => StructMember(name, get(types, name) ?? VoidType())))
   let pass = acc.pass
-  let emitter = _builderFor(acc, left.state.written, index)
+  let emitter = _builderFor(acc, left.state.written)
   let packed = StructValue(live,
       fold(live, Dict<String, Value>(), (d, name) => put(d, name, get(left.vars, name) ?? NoValue())))
   let emitted = _emitFills(pass.app, left.state, emitter)
@@ -1927,13 +1932,13 @@ fun _fillOne(app: Application, state: RunState, done: _Filled, fill: _Fill): _Fi
 
 # ── stage 1: keeping a fold ──────────────────────────────────────────────────
 
-# An emitter writing a value back into function `index` (Python's
+# An emitter writing a value back into the function being folded (Python's
 # _Stage1.builder_for), its variables numbered on from those already added;
 # `written`, the objects the run wrote.
-fun _builderFor(acc: _FoldAcc, written: Set<Int>, index: Int): Emitter
-  let builder = _Builder(acc.constants.registers, acc.available, written, $"$lit{index}$",
-      acc.varBase + _count(acc.vars), List(), List(), Dict(), List(), List(), Dict(), 0)
-  ret with newEmitter(Dict(), acc.pass.counter, staticPrefix, acc.pass.literals)(builder = builder)
+fun _builderFor(acc: _FoldAcc, written: Set<Int>): Emitter
+  let builder = _Builder(acc.constants.registers, acc.available, written, acc.varBase + _count(acc.vars), List(),
+      List(), Dict(), List(), List(), Dict(), 0)
+  ret with newEmitter(Dict(), acc.counter, acc.prefix)(builder = builder)
 
 fun _commitBuild(acc: _FoldAcc, call: CallOperation, out: Emitted): _FoldAcc
   let register = call.register ?? NullPointer()
@@ -1947,16 +1952,15 @@ fun _commitInto(acc: _FoldAcc, register: RValue, last: Operation, out: Emitted):
   let ops = push(fold(builder.ops, acc.ops, (built, op) => push(built, op)), last)
   ret _committed(acc, out.emitter, ops, constants)
 
-# The fold kept: the emitter's globals, literals and shapes taken into the
-# pass, and `ops` and `constants` the function's from here on.
+# The fold kept: the emitter's globals and shapes taken into the pass, its
+# count of statics the function's, and `ops` and `constants` the function's
+# from here on.
 fun _committed(acc: _FoldAcc, emitter: Emitter, ops: Array<Operation>, constants: Constants): _FoldAcc
   let pass = acc.pass
   let builder = _builderOf(emitter)
-  let literals = fold(keys(emitter.literals), pass.literals,
-      (known, key) => put(known, key, get(emitter.literals, key) ?? ""))
   ret with acc(pass = with pass(app = fold(emitter.globals, pass.app, appPutGlobal),
-      state = _applyShapes(pass.state, builder, emitter.statics), counter = emitter.counter, literals = literals),
-      ops = ops, constants = constants, vars = concat(acc.vars, builder.vars), changed = true,
+      state = _applyShapes(pass.state, builder, emitter.statics)), counter = emitter.counter, ops = ops,
+      constants = constants, vars = concat(acc.vars, builder.vars), changed = true,
       available = fold(builder.objects, acc.available, (names, object) => add(names, object.register)))
 
 # The objects the builder built are literals, each in its register.
@@ -2058,38 +2062,36 @@ fun settleGlobals(app: Application): Application
       |> (globals) => map(globals, (global) => global.name)
       |> (stubs) => sort(stubs)
   # A constant that needs literal globals of its own (a computed string)
-  # brings them, numbered on from the app's; an object stays for stage 2.
-  let first = _nextIndex(map(appGlobals(app), (global) => global.name), staticPrefix)
-  let out = fold(names, (settled = Dict<String, RValue>(), counter = first, globals = List<Global>()),
-      (acc, name) => match(_settleOne(app, name, acc.counter))
-        (got: Emitted) => (settled = put(acc.settled, name, got.param), counter = got.emitter.counter,
-            globals = concat(acc.globals, got.emitter.globals))
-        () => acc)
+  # brings them, named by their values; an object stays for stage 2.
+  let out = fold(names, (settled = Dict<String, RValue>(), globals = List<Global>()),
+      (done, name) => match(_settleOne(app, name))
+        (got: Emitted) => (settled = put(done.settled, name, got.param),
+            globals = concat(done.globals, got.emitter.globals))
+        () => done)
   if isEmpty(out.settled)
     ret app
   ret fold(out.globals, app, appPutGlobal)
       |> (withGlobals) => fold(appFunctions(withGlobals), withGlobals,
           (acc, function) => _settleIn(acc, function, out.settled))
 
-fun _settleOne(app: Application, stub: String, counter: Int): Emitted|None
+fun _settleOne(app: Application, stub: String): Emitted|None
   ret match(_closureOf(app, stub) ?> (name: String) => appFunction(app, name))
-    (function: Function) => _settleFunction(app, function, counter)
+    (function: Function) => _settleFunction(app, function, staticNameStart(staticPrefix, stub))
     () => None
 
-fun _settleFunction(app: Application, function: Function, counter: Int): Emitted|None
+fun _settleFunction(app: Application, function: Function, prefix: String): Emitted|None
   if !fold(function.operations, true, (ok, op) => ok && (op is MoveOperation || op is ReturnOperation))
       || size(function.operations) == 0
     ret None
   ret match(function.operations[size(function.operations) - 1])
-    (returnOp: ReturnOperation) => _settleValue(app, function, returnOp, counter)
+    (returnOp: ReturnOperation) => _settleValue(app, function, returnOp, prefix)
     () => None
 
-fun _settleValue(app: Application, function: Function, returnOp: ReturnOperation, counter: Int): Emitted|None
+fun _settleValue(app: Application, function: Function, returnOp: ReturnOperation, prefix: String): Emitted|None
   let known = constantsOf(app, emptyState, function.operations)
   ret match(evaluate(app, known.state, ConstantsEnv(known.constants, Set<String>()), returnOp.value))
     (:HeapRef) => None
-    (value: Value) => match(emit(app, known.state, newEmitter(Dict(), counter, staticPrefix, Dict()), value,
-        function.result, false))
+    (value: Value) => match(emit(app, known.state, newEmitter(Dict(), 0, prefix), value, function.result, false))
       (out: Emitted) if _settles(out.param) => out
       () => None
     () => None

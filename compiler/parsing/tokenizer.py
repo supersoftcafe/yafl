@@ -68,18 +68,18 @@ class LineRef:
 
     def hash6(self) -> str:
         # Hash the place only (file, line, column): the length is not part of a name
-        source = f"{self.filename}:{self.line}:{self.offset}"
+        return digest(f"{self.filename}:{self.line}:{self.offset}")[:6]
 
-        # Generate bytes hash
-        hash_bytes = hashlib.md5(source.encode()).digest()
 
-        # Convert to base64 to get alphanumeric chars
-        b64 = base64.b64encode(hash_bytes).decode()
+_ALPHANUMERIC = frozenset(string.ascii_letters + string.digits)
 
-        # Filter to only alphanumeric and take first 6
-        valid_chars = string.ascii_letters + string.digits
-        hash_str = ''.join(c for c in b64 if c in valid_chars)
-        return hash_str[:6]
+
+def digest(text: str) -> str:
+    """The alphanumeric characters of the base64 MD5 of `text`, about 120 bits:
+    a name derived from content, or from a name already unique, short enough
+    to read and too long to collide."""
+    encoded = base64.b64encode(hashlib.md5(text.encode()).digest()).decode()
+    return "".join(character for character in encoded if character in _ALPHANUMERIC)
 
 
 @dataclass(frozen=True)

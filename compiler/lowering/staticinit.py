@@ -10,18 +10,8 @@ from codegen.ir import Function, Global
 from codegen.ops import Operation, NewObject, Move, JumpIf, Call
 from codegen.param import RValue, StackVariable, GlobalVariable, ObjectField, NewStruct, Integer, String
 
-
-_si_counter = [0]
-
-
-def reset_si_counter() -> None:
-    """Restart $si$N numbering. Called once per __create_c_code, so the
-    emitted names depend only on the program being compiled — not on how many
-    compiles this process ran before (a reused test-pool worker previously
-    leaked the counter across files, making the -O1 output compile-order
-    dependent). The bootstrap port threads its counter from 0 per compile;
-    this keeps the reference implementation identical."""
-    _si_counter[0] = 0
+# The start of a promoted static's name; static_name_start completes it.
+_PROMOTED_PREFIX = "$si$"
 
 
 def _promote_one_function(fn: Function, app: Application) -> tuple[Function, list[Global]]:
@@ -40,13 +30,17 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
     known: dict[int, str] = {}
     new_globals: list[Global] = []
     promoted: dict[str, RValue] = {}
+    # The statics are named after the function, `$si$<digest>$N`, N its own
+    # count (Function.statics_made), carried from round to round.
+    counter = [fn.statics_made]
+    prefix = ld.static_name_start(_PROMOTED_PREFIX, fn.name)
     for name in consts.builds:
-        start = _si_counter[0]
-        emitter = ld.Emitter(machine, _si_counter, known, prefix="$si$")
+        start = counter[0]
+        emitter = ld.Emitter(machine, counter, known, prefix)
         try:
             value = emitter.value(consts[name], DataPointer(), False)
         except ld.Stop:
-            _si_counter[0] = start
+            counter[0] = start
             continue
         known.update(emitter.names)
         new_globals.extend(emitter.globals.values())
@@ -62,7 +56,7 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
             continue
         else:
             ops.append(op)
-    return dataclasses.replace(fn, ops=tuple(ops)), new_globals
+    return dataclasses.replace(fn, ops=tuple(ops), statics_made=counter[0]), new_globals
 
 
 def promote_static_objects(app: Application) -> Application:
@@ -259,11 +253,11 @@ def _resolved_constants(val: RValue, machine: "ld.Machine", emitter: "ld.Emitter
 def resolve_flat_struct_global_inits(app: Application) -> Application:
     """Resolve GlobalVariable refs in flat-struct global inits to their constants."""
     machine = ld.Machine(app)
-    emitter = ld.Emitter(machine, [0], {})
     updated: dict[str, Global] = {}
     for name, g in app.globals.items():
         if g.object_name is not None or g.lazy_init_function or not isinstance(g.init, NewStruct):
             continue
+        emitter = ld.Emitter(machine, [0], {}, ld.static_name_start(_PROMOTED_PREFIX, name))
         try:
             resolved = _resolved_constants(g.init, machine, emitter)
         except ld.Stop:
