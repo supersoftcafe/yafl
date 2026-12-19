@@ -45,7 +45,9 @@ let _maxIterations = 10
 fun inlineAst(statements: List<Statement>): List<Statement>
   ret _flattenBlockValues(_inlineRounds(statements, 0))
 
-# Rounds until nothing is inlinable or a round changes nothing.
+# Rounds until nothing is inlinable or a round changes nothing. Within a round
+# each function is rewritten on a task of its own: it reads only the round's
+# catalog and resolver, and numbers its own suffixes.
 fun [tail] _inlineRounds(statements: List<Statement>, round: Int): List<Statement>
   if round >= _maxIterations
     ret statements
@@ -54,15 +56,15 @@ fun [tail] _inlineRounds(statements: List<Statement>, round: Int): List<Statemen
     ret statements
   let resolver = rootResolver(statements)
 
-  fun rewritten(done: (statements: List<Statement>, changed: Bool),
-      statement: Statement): (statements: List<Statement>, changed: Bool)
+  fun rewritten(statement: Statement): (statement: Statement, changed: Bool)
     ret match(statement)
       (function: FunctionStatement) => _rewriteFunction(function, catalog, resolver)
-          |> (out) => (statements = append(done.statements, out.function), changed = done.changed || out.changed)
-      () => (statements = append(done.statements, statement), changed = done.changed)
+          |> (out) => (statement = out.function, changed = out.changed)
+      () => (statement = statement, changed = false)
 
-  let out = fold(statements, (statements = List<Statement>(), changed = false), rewritten)
-  ret out.changed ? _inlineRounds(out.statements, round + 1) : out.statements
+  let out = powerMap(statements, rewritten)
+  let next = map(out, (one) => one.statement)
+  ret any(out, (one) => one.changed) ? _inlineRounds(next, round + 1) : next
 
 
 # ══ node counting, references, substitution ═════════════════════════════════
