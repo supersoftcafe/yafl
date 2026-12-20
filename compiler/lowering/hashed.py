@@ -35,13 +35,13 @@ import dataclasses
 import pyast.expression as e
 import pyast.statement as s
 import pyast.typespec as t
-import pyast.resolver as g
 from parsing.parselib import Error
+from pyast.source_files import SourceFile, each_file_reporting
 
 
-def lower_hashed(statements: list[s.Statement]) -> tuple[list[s.Statement], list[Error], bool]:
-    resolver = g.ResolverRoot(statements)
-
+def lower_hashed(files: list[SourceFile]) -> tuple[list[SourceFile], list[Error], bool]:
+    """The files with every `[hashed]` and `[refeq]` function split, the
+    errors, and whether anything changed."""
     def is_hashed_type(spec: t.TypeSpec | None) -> bool:
         # ANY enum type: every boxed enum now carries the slot by default,
         # and the three internals are representation-aware at codegen, so a
@@ -84,12 +84,17 @@ def lower_hashed(statements: list[s.Statement]) -> tuple[list[s.Statement], list
                 "one machine word")], False
         return __split(statement, parameters[0]), [], True
 
-    # Each statement on its own, the parts joined in statement order, as the
-    # port runs them on tasks of their own (bootstrap/lower/ast/hashed.yafl).
-    parts = [lowered(statement) for statement in statements]
-    return ([lowered_statement for part, _, _ in parts for lowered_statement in part],
-            [error for _, part_errors, _ in parts for error in part_errors],
-            any(changed for _, _, changed in parts))
+    def lowered_file(statements: list[s.Statement]) -> tuple[list[s.Statement], tuple[list[Error], bool]]:
+        """One file: each statement on its own, the parts joined in statement
+        order, as the port runs them on tasks of their own."""
+        parts = [lowered(statement) for statement in statements]
+        return ([lowered_statement for part, _, _ in parts for lowered_statement in part],
+                ([error for _, part_errors, _ in parts for error in part_errors],
+                 any(changed for _, _, changed in parts)))
+
+    files, reports = each_file_reporting(files, lowered_file)
+    return (files, [error for errors, _changed in reports for error in errors],
+            any(changed for _errors, changed in reports))
 
 
 def __split(fn: s.FunctionStatement, param: s.LetStatement) -> list[s.Statement]:

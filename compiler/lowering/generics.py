@@ -9,7 +9,7 @@ import pyast.statement as s
 import pyast.expression as e
 
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, program_statements, root_resolver_of_files
+from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
 import pyast.typespec as t
 
 from langtools import checked_cast
@@ -610,7 +610,6 @@ def __collect_concrete_constraints(statements: list[s.Statement]) -> dict[TypeId
     Keyed by the constraint's TOTAL spelling (not identity_of — is_concrete()
     deliberately counts a bare placeholder as concrete, so a constraint may
     carry one and must still be kept distinct, not collapsed onto None)."""
-    resolver = g.ResolverRoot(statements)
     found: dict[TypeId, t.ClassSpec] = {}
     def collect(_, thing):
         if isinstance(thing, s.NamedStatement):
@@ -625,8 +624,9 @@ def __collect_concrete_constraints(statements: list[s.Statement]) -> dict[TypeId
                 and thing.resolved_trait_scope.is_concrete()):
             found.setdefault(spelling_of(thing.resolved_trait_scope), thing.resolved_trait_scope)
         return rw.UNCHANGED
-    for st in statements:
-        st.search_and_replace(resolver, collect)
+    # Nothing is resolved by name, so the walk needs no resolver of the program.
+    for statement in statements:
+        statement.search_and_replace(g.ResolverRoot([]), collect)
     return found
 
 
@@ -910,7 +910,7 @@ def __convert_generics_iterative(files: list[SourceFile]) -> "tuple[list[SourceF
                 rewritten = __finalize_specialized_enum_specs(rewritten, all_specialized_enum_names)
             return dataclasses.replace(file, statements=rewritten)
 
-        files = [redirected(file, specialisations) for file, specialisations in zip(files, made)]
+        files = each_file_with(files, made, redirected)
 
         if not specialized:
             # No new specialisations were needed; refs have been redirected.
@@ -984,7 +984,7 @@ def __trait_display(spec: t.ClassSpec) -> str:
     return base
 
 
-def report_undischarged_traits(statements: list[s.Statement]) -> "list":
+def report_undischarged_traits(files: list[SourceFile]) -> "list":
     """Post-monomorphisation guard, the counterpart of
     report_unresolved_generic_calls for TRAIT scope.
 
@@ -1000,7 +1000,7 @@ def report_undischarged_traits(statements: list[s.Statement]) -> "list":
     exactly what would have crashed."""
     from parsing.parselib import Error
     errors: list[Error] = []
-    resolver = g.ResolverRoot(statements)
+    resolver = root_resolver_of_files(files)
     traits = resolver.get_traits()
     seen: set[str] = set()
 
@@ -1033,7 +1033,7 @@ def report_undischarged_traits(statements: list[s.Statement]) -> "list":
                   f"(needed by `{method}`) — the choice is ambiguous")))
         return rw.UNCHANGED
 
-    for statement in statements:
+    for statement in program_statements(files):
         if getattr(statement, "type_params", None):
             continue  # a surviving generic template: its TRAIT refs are legitimately
                       # unbound, exactly as report_unresolved_generic_calls assumes
@@ -1147,7 +1147,7 @@ def _concrete_interface_method_type(r: g.Resolver, trait_spec: t.ClassSpec, name
     return rw.resolved(iface_type.search_and_replace(r, sub), iface_type)
 
 
-def report_unresolved_generic_calls(statements: list[s.Statement]) -> "list":
+def report_unresolved_generic_calls(files: list[SourceFile]) -> "list":
     """Post-monomorphisation guard: a reference from NON-generic code to a
     still-generic function means call-site inference could not ground its type
     arguments (nothing in the arguments or the expected type mentioned them).
@@ -1157,7 +1157,7 @@ def report_unresolved_generic_calls(statements: list[s.Statement]) -> "list":
     from parsing.parselib import Error
     from pyast.expression.access import NamedExpression
     errors: list[Error] = []
-    resolver = g.ResolverRoot(statements)
+    resolver = root_resolver_of_files(files)
 
     def scan(res: g.Resolver, thing):
         if not isinstance(thing, NamedExpression):
@@ -1185,7 +1185,7 @@ def report_unresolved_generic_calls(statements: list[s.Statement]) -> "list":
                 f"`{name}` here — write them explicitly: {name}<...>(...)"))
         return rw.UNCHANGED
 
-    for statement in statements:
+    for statement in program_statements(files):
         if getattr(statement, "type_params", None):
             continue  # a surviving generic template: its body is legitimately generic
         statement.search_and_replace(resolver, scan)

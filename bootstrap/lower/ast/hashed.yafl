@@ -23,6 +23,7 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Parse::Builders
 import Bootstrap::Resolve::Resolver
@@ -32,7 +33,9 @@ import Bootstrap::Types::CheckTypes
 # changed.
 class [final] _Lowering(statements: List<Statement>, errors: Set<Diagnostic>, changed: Bool)
 
-fun lowerHashed(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>, changed: Bool)
+# The files with every `[hashed]` and `[refeq]` function split, the errors as a
+# set, and whether anything changed.
+fun lowerHashed(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<Diagnostic>, changed: Bool)
   # ANY enum type: every boxed enum carries the slot by default, and the three
   # internals are representation-aware at codegen, so a value-repr enum simply
   # never caches (peek is constant 0) and never identity-matches (ref_eq is
@@ -98,13 +101,19 @@ fun lowerHashed(statements: List<Statement>): (statements: List<Statement>, erro
       (function: FunctionStatement) if hasAttr(function.attributes, "hashed") => hashed(function)
       () => _Lowering(listOf(statement), Set(), false)
 
-  # Each statement lowered on a task of its own, the parts joined in statement
-  # order: one statement's lowering does not read another's.
-  let parts = powerMap(statements, lowered)
+  # One file: each statement lowered on a task of its own, the parts joined in
+  # statement order, as one statement's lowering does not read another's.
+  fun loweredFile(statements: List<Statement>): (statements: List<Statement>,
+      report: (errors: Set<Diagnostic>, changed: Bool))
+    let parts = powerMap(statements, lowered)
+    ret (statements = flatMap(parts, (part) => part.statements),
+        report = (errors = fold(parts, Set<Diagnostic>(), (errors, part) => union(errors, part.errors)),
+            changed = any(parts, (part) => part.changed)))
 
-  ret (statements = flatMap(parts, (part) => part.statements),
-      errors = fold(parts, Set<Diagnostic>(), (errors, part) => union(errors, part.errors)),
-      changed = any(parts, (part) => part.changed))
+  let lowering = eachFileReporting(files, loweredFile)
+  ret (files = lowering.files,
+      errors = fold(lowering.reports, Set<Diagnostic>(), (errors, report) => union(errors, report.errors)),
+      changed = any(lowering.reports, (report) => report.changed))
 
 # [hashed]: the wrap keeps the original name and consults the cache; the
 # original body moves to f$hraw.

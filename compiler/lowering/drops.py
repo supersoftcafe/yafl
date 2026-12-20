@@ -41,16 +41,23 @@ import pyast.typespec as t
 import pyast.resolver as g
 import pyast.utils as u
 from lowering.linearity import _Checker
+from pyast.source_files import SourceFile, each_file_reporting, root_resolver_of_files
 
 
-def insert_drops(statements: list[s.Statement], resolver: g.Resolver) -> tuple[list[s.Statement], bool]:
-    """Rewrite `statements`, one file's, appending scope-exit `drop(x)` calls
-    for unused droppable linear bindings. `resolver`: the program's, these
-    statements and those beneath them included. Returns (new_statements,
-    changed)."""
-    inserter = _Inserter(resolver)
-    new_statements = [inserter.rewrite_toplevel(statement) for statement in statements]
-    return (new_statements, True) if inserter.changed else (statements, False)
+def insert_drops(files: list[SourceFile], base: g.ResolverRoot | None) -> tuple[list[SourceFile], bool]:
+    """The files with scope-exit `drop(x)` calls appended for unused droppable
+    linear bindings, and whether there was one. `base`: the layers beneath,
+    which these files resolve against."""
+    resolver = root_resolver_of_files(files, base)
+
+    def dropped_file(statements: list[s.Statement]) -> tuple[list[s.Statement], bool]:
+        """One file, statement by statement."""
+        inserter = _Inserter(resolver)
+        new_statements = [inserter.rewrite_toplevel(statement) for statement in statements]
+        return (new_statements, True) if inserter.changed else (statements, False)
+
+    files, reports = each_file_reporting(files, dropped_file)
+    return files, any(reports)
 
 
 class _Inserter:

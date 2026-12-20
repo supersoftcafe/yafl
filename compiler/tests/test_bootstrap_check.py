@@ -18,10 +18,7 @@ import tempfile
 from pathlib import Path
 
 import compiler as c
-import lowering.linearity
 import warning_flags as wf
-import pyast.resolver as g
-from pyast.source_files import program_statements
 from tests.pipeline import prepared
 
 from tests.testutil import TimedTestCase as TestCase
@@ -32,7 +29,7 @@ _BOOTSTRAP = _REPO / "bootstrap"
 _CORPUS_DIR = Path(__file__).parent / "corpus_check"
 _CORPUS = sorted(_CORPUS_DIR.glob("*.yafl"))
 
-_DIAGNOSE = c.__dict__["__collect_diagnostics"]
+_CHECKED_PROGRAM = c.__dict__["__checked_program"]
 
 
 class TestBootstrapCheck(TestCase):
@@ -57,19 +54,13 @@ class TestBootstrapCheck(TestCase):
         # A fixpoint that never settles reports the declarations that flip —
         # the driver prints those and stops, so the contract compares them.
         try:
-            statements = program_statements(prepared(text))
+            files = prepared(text)
         except c.ConvergenceError as unsettled:
             return "".join(f"{e}\n" for e in sorted(set(unsettled.errors)))
-        resolver = g.ResolverRoot(statements)
-        enabled_warnings = wf.resolve_enabled_warnings(list(warn_flags))
-        failures, warnings = _DIAGNOSE(statements, resolver, enabled_warnings)
-        if not failures:
-            # Mirror the driver: linearity runs only on a clean check phase,
-            # and its errors return ALONE.
-            linearity_errors = lowering.linearity.check_linearity(statements, resolver)
-            if linearity_errors:
-                failures = linearity_errors
-        printed = failures if failures else warnings
+        # The driver's own check phase: linearity runs only on a clean check,
+        # and its errors print ALONE.
+        checked = _CHECKED_PROGRAM(files, None, wf.resolve_enabled_warnings(list(warn_flags)), True)
+        printed = checked.errors if isinstance(checked, c._Failed) else checked.warnings
         return "".join(f"{e}\n" for e in sorted(set(printed)))
 
     def test_diagnostics_match_python(self):

@@ -13,6 +13,7 @@ import pyast.utils as u
 from langtools import checked_cast
 from parsing.tokenizer import LineRef
 from pyast.statement import ImportGroup
+from pyast.source_files import SourceFile, each_file, root_resolver_of_files
 
 
 
@@ -279,9 +280,10 @@ def __convert_lambdas_to_functions(statements: list[s.Statement], all_statements
     return statements
 
 
-def convert_lambdas_to_functions(statements: list[s.Statement], resolver: g.Resolver) -> list[s.Statement]:
-    """One file's statements; `resolver`, the program's. Each file starts its
-    own set of taken names: a name is prefixed by the path of the function the
-    lambda sits in, and that function is in one file, so two files never mint
-    the same name."""
-    return __convert_lambdas_to_functions(statements, resolver, set())
+def convert_lambdas_to_functions(files: list[SourceFile]) -> list[SourceFile]:
+    """The files with every lambda a function. Each file starts its own set of
+    taken names: a name is prefixed by the path of the function the lambda sits
+    in, and that function is in one file, so two files never mint the same
+    name."""
+    resolver = root_resolver_of_files(files)
+    return each_file(files, lambda statements: __convert_lambdas_to_functions(statements, resolver, set()))

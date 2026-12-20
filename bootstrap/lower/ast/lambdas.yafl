@@ -26,6 +26,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Parse::Builders
@@ -34,12 +35,12 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 
-# One file's statements; `resolver`, the program's. Each file starts its own
-# set of taken names: a name is prefixed by the path of the function the lambda
-# sits in, and that function is in one file, so two files never mint the same
-# name.
-fun convertLambdasToFunctions(statements: List<Statement>, resolver: Resolver): List<Statement>
-  ret _convertLambdasToFunctions(statements, resolver, Set())
+# The files with every lambda a function. Each file starts its own set of taken
+# names: a name is prefixed by the path of the function the lambda sits in, and
+# that function is in one file, so two files never mint the same name.
+fun convertLambdasToFunctions(files: List<SourceFile>): List<SourceFile>
+  let resolver = rootResolverOfFiles(files, None)
+  ret eachFile(files, (statements) => _convertLambdasToFunctions(statements, resolver, Set()))
 
 # The exports so far, in order, and every class name minted so far.
 class [final] _Scan(exports: List<Statement>, taken: Set<String>)

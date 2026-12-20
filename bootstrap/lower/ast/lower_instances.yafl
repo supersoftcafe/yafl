@@ -8,14 +8,15 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Parse::Builders
 import Bootstrap::Parse::Parser
 import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 
-# The statements with every instance lowered, and whether there was one.
-fun lowerTraitInstances(statements: List<Statement>): (statements: List<Statement>, changed: Bool)
+# The files with every instance lowered, and whether there was one.
+fun lowerTraitInstances(files: List<SourceFile>): (files: List<SourceFile>, changed: Bool)
   # The witness CLASS holds the members and implements the pattern under the
   # instance's `where` clause; the `[trait]` record let (`ambient` when opted
   # in) is declared as the witness over the instance's own parameters. Names
@@ -45,7 +46,11 @@ fun lowerTraitInstances(statements: List<Statement>): (statements: List<Statemen
       (declared: TraitInstanceStatement) => (statements = lowered(declared), changed = true)
       () => (statements = listOf(statement), changed = false)
 
-  # Each statement lowered on a task of its own, the parts joined in statement
-  # order: one statement's lowering does not read another's.
-  let parts = powerMap(statements, loweredStatement)
-  ret (statements = flatMap(parts, (part) => part.statements), changed = any(parts, (part) => part.changed))
+  # One file: each statement lowered on a task of its own, the parts joined in
+  # statement order, as one statement's lowering does not read another's.
+  fun loweredFile(statements: List<Statement>): (statements: List<Statement>, report: Bool)
+    let parts = powerMap(statements, loweredStatement)
+    ret (statements = flatMap(parts, (part) => part.statements), report = any(parts, (part) => part.changed))
+
+  let lowering = eachFileReporting(files, loweredFile)
+  ret (files = lowering.files, changed = any(lowering.reports, (changed) => changed))

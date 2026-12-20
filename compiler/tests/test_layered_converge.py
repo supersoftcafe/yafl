@@ -108,7 +108,7 @@ def _converged(inputs: list[c.Input], base: g.ResolverRoot | None = None):
     """The statements of `inputs`, parsed and converged on `base`."""
     files, errors = _PARSE(inputs)
     assert not errors, errors
-    converged, _resolver, _passes = _CONVERGE(files, base)
+    converged, _passes = _CONVERGE(files, base)
     return program_statements(converged)
 
 

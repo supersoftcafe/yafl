@@ -44,5 +44,6 @@ def assign_block_exits(statements: list[s.Statement]) -> list[s.Statement]:
             return dataclasses.replace(thing, index=n)
         return rw.UNCHANGED
 
-    resolver = g.ResolverRoot(statements)
-    return [rw.resolved(statement.search_and_replace(resolver, stamp), statement) for statement in statements]
+    # Nothing is resolved by name.
+    return [rw.resolved(statement.search_and_replace(g.ResolverRoot([]), stamp), statement)
+            for statement in statements]

@@ -46,25 +46,35 @@ import pyast.match as m
 import pyast.statement as s
 import pyast.resolver as g
 import pyast.utils as u
+from pyast.source_files import SourceFile, each_file_reporting
 
 
-def lower_tail_loops(statements: list[s.Statement], resolver: g.Resolver) -> tuple[list[s.Statement], list[Error]]:
-    """Every `[tail]` function lowered, wherever it is declared: at top level,
-    as a class member, or in any statement scope of a body — a block, a branch
-    of an `if`, a match arm's lets — which the shared scope walk reaches,
-    innermost first, so a function nested in another is lowered before it."""
-    errors: list[Error] = []
+def lower_tail_loops(files: list[SourceFile]) -> tuple[list[SourceFile], list[Error]]:
+    """The files, and the errors found. Every `[tail]` function is lowered,
+    wherever it is declared: at top level, as a class member, or in any
+    statement scope of a body — a block, a branch of an `if`, a match arm's
+    lets — which the shared scope walk reaches, innermost first, so a function
+    nested in another is lowered before it. Nothing is resolved by name, so the
+    walks need no resolver of the program."""
+    resolver = g.ResolverRoot([])
 
-    def lower_scope(statements: list[s.Statement]) -> list[s.Statement] | None:
-        lowered = [_lower(statement, resolver, errors) for statement in statements]
-        return None if all(new is old for new, old in zip(lowered, statements)) else lowered
+    def lowered_file(statements: list[s.Statement]) -> tuple[list[s.Statement], list[Error]]:
+        """One file's statements, and its errors."""
+        errors: list[Error] = []
 
-    def visit(_resolver: g.Resolver, thing):
-        return u.rewrite_statement_scopes(thing, lower_scope)
+        def lower_scope(scope: list[s.Statement]) -> list[s.Statement] | None:
+            lowered = [_lower(statement, resolver, errors) for statement in scope]
+            return None if all(new is old for new, old in zip(lowered, scope)) else lowered
 
-    lowered = [_lower(rw.resolved(statement.search_and_replace(resolver, visit), statement), resolver, errors)
-               for statement in statements]
-    return lowered, errors
+        def visit(_resolver: g.Resolver, thing):
+            return u.rewrite_statement_scopes(thing, lower_scope)
+
+        lowered = [_lower(rw.resolved(statement.search_and_replace(resolver, visit), statement), resolver, errors)
+                   for statement in statements]
+        return lowered, errors
+
+    files, reports = each_file_reporting(files, lowered_file)
+    return files, [error for errors in reports for error in errors]
 
 
 def _lower(statement: s.Statement, resolver: g.Resolver, errors: list[Error]) -> s.Statement:

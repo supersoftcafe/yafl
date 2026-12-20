@@ -471,8 +471,9 @@ def _flatten_block_values(statements: list[s.Statement]) -> list[s.Statement]:
             if changed:
                 return dataclasses.replace(thing, statements=merged, value=value)
         return rw.UNCHANGED
-    resolver = g.ResolverRoot(statements)
-    return [rw.resolved(stmt.search_and_replace(resolver, flatten), stmt) for stmt in statements]
+    # Nothing is resolved by name.
+    return [rw.resolved(statement.search_and_replace(g.ResolverRoot([]), flatten), statement)
+            for statement in statements]
 
 
 def _beta_reduce_lambda(lambda_expr: e.LambdaExpression,

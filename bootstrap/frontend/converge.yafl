@@ -13,8 +13,9 @@
 # an interned global), and those must be visible to the next pass. Nothing is
 # mutated; every pass produces new files (#253): each file's statements, and
 # what they created beside themselves. A file is a task of its own, which also
-# indexes what it made, so all that is left between passes is to merge those
-# indexes and decide whether to go on.
+# indexes what it made (a file the pass left alone keeps the index it had), so
+# all that is left between passes is to merge those indexes and decide whether
+# to go on.
 #
 # Failure to converge is a COMPILER BUG, not a program error — it means some
 # compile() is not idempotent, rewriting its node differently every time it is
@@ -59,12 +60,12 @@ fun converge(files: List<SourceFile>): Converged
 # converged already (#136): each pass's root sits on it, and only `files`
 # compile and are compared.
 fun converge(files: List<SourceFile>, base: RRoot|None): Converged
-  ret _convergeFrom(files, rootResolverOfFiles(files, base), files, _CycleWatch(files, 1, 0), 1, base)
+  let indexes = powerMap(files, (file) => indexStatements(file.statements))
+  ret _convergeFrom(files, indexes, files, _CycleWatch(files, 1, 0), 1, base)
 
 # What one pass makes of one file: the file, its index for the next pass's
-# resolver, whether the pass changed it, and whether it is back to the cycle
-# watch's snapshot of it.
-class [final] _FilePass(file: SourceFile, index: Statements, changed: Bool, repeated: Bool)
+# resolver, and whether the pass changed it.
+class [final] _FilePass(file: SourceFile, index: Statements, changed: Bool)
 
 # Inference can CYCLE: two parameters each narrow to what the other's previous
 # answer allows, then both widen when those answers disagree, for ever. Brent's
@@ -74,12 +75,14 @@ class [final] _FilePass(file: SourceFile, index: Statements, changed: Bool, repe
 # consecutive trees then name what flips.
 class [final] _CycleWatch(snapshot: List<SourceFile>, window: Int, distance: Int)
 
-# One pass, then the bookkeeping for the next. Each file is a task of its own:
-# it compiles against `resolver`, the program as the pass began, and indexes
-# what it made; the next pass's resolver is those indexes merged. The program
-# has settled when no file changed.
-fun [tail] _convergeFrom(files: List<SourceFile>, resolver: RRoot, previous: List<SourceFile>, watch: _CycleWatch,
-    pass: Int, base: RRoot|None): Converged
+# One pass, then the bookkeeping for the next. `indexes`: each file's, in file
+# order. Each file is a task of its own: it compiles against the resolver over
+# the program as the pass began, and indexes what it made; the next pass's
+# resolver is those indexes merged. The program has settled when no file
+# changed.
+fun [tail] _convergeFrom(files: List<SourceFile>, indexes: List<Statements>, previous: List<SourceFile>,
+    watch: _CycleWatch, pass: Int, base: RRoot|None): Converged
+  let resolver = rootResolverOfIndexes(indexes, base)
   # The watch costs a comparison per file per pass, so it starts only once
   # settling has plainly failed: the tortoise trails the newest tree until then,
   # and a program that converges never pays for it at all.
@@ -87,17 +90,23 @@ fun [tail] _convergeFrom(files: List<SourceFile>, resolver: RRoot, previous: Lis
 
   # One file through the pass. Every statement compiles on a task of its own,
   # and none sees another's output; each statement's own output, then whatever
-  # it created beside itself, is the file's statement order.
-  fun passed(file: SourceFile, earlier: SourceFile): _FilePass
+  # it created beside itself, is the file's statement order. A file the pass
+  # did not change keeps its index.
+  fun filePass(file: SourceFile, index: Statements): _FilePass
     let statements = powerMap(file.statements,
         (statement: Statement) => compileStmt(statement, scopeResolver(statement, resolver), None))
         |> (outs) => fold(outs, List<Statement>(),
             (done, out) => concat(addStmt(done, out.statement), out.extraStatements))
-    ret _FilePass(with file(statements = statements), indexStatements(statements),
-        !eqStmts(statements, file.statements), watching && eqStmts(statements, earlier.statements))
+    ret eqStmts(statements, file.statements) ? _FilePass(with file(statements = statements), index, false)
+        : _FilePass(with file(statements = statements), indexStatements(statements), true)
+
+  # Whether the pass has brought the program back to the watch's snapshot.
+  fun repeats(next: List<SourceFile>): Bool
+    ret zipFold<SourceFile, SourceFile, Bool>(next, watch.snapshot, true,
+        (same, file, earlier) => same && eqStmts(file.statements, earlier.statements))
 
   # The watch for the next pass, once this one has moved the program to `next`.
-  fun moved(next: List<SourceFile>): _CycleWatch
+  fun nextWatch(next: List<SourceFile>): _CycleWatch
     ret !watching ? _CycleWatch(next, 1, 0)
         : watch.distance + 1 == watch.window ? _CycleWatch(next, watch.window * 2, 0)
         : with watch(distance = watch.distance + 1)
@@ -107,16 +116,13 @@ fun [tail] _convergeFrom(files: List<SourceFile>, resolver: RRoot, previous: Lis
 
   if pass > _maxCompileIterations
     ret CvDiverged(files, flipped(previous, files, _limitClue))
-  let outcomes = zipMap(files, watch.snapshot,
-      (file: SourceFile, earlier: SourceFile) => (file = file, earlier = earlier))
-      |> (pairs) => powerMap(pairs, (pair: (file: SourceFile, earlier: SourceFile)) => passed(pair.file, pair.earlier))
+  let outcomes = eachFileWith(files, indexes, filePass)
   let next = map(outcomes, (outcome) => outcome.file)
   if !any(outcomes, (outcome) => outcome.changed)
     ret CvOk(next, pass)
-  if all(outcomes, (outcome) => outcome.repeated)
+  if watching && repeats(next)
     ret CvDiverged(next, flipped(files, next, _cycleClue))
-  ret _convergeFrom(next, rootResolverOfIndexes(map(outcomes, (outcome) => outcome.index), base), files, moved(next),
-      pass + 1, base)
+  ret _convergeFrom(next, map(outcomes, (outcome) => outcome.index), files, nextWatch(next), pass + 1, base)
 
 
 # ── what flips ───────────────────────────────────────────────────────────────

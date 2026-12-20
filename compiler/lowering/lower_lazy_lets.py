@@ -128,9 +128,9 @@ def _split_deferred_destructures(statements: list[s.Statement]) -> list[s.Statem
         return u.rewrite_statement_scopes(thing, split_all)
 
     # A top-level destructure never gets here: the parser splits it into
-    # plain global lets.
-    root = g.ResolverRoot(statements)
-    return [rw.resolved(statement.search_and_replace(root, visit), statement) for statement in statements]
+    # plain global lets. Nothing is resolved by name.
+    return [rw.resolved(statement.search_and_replace(g.ResolverRoot([]), visit), statement)
+            for statement in statements]
 
 
 def lower_lazy_lets(files: list[SourceFile]) -> list[SourceFile]:
@@ -158,9 +158,11 @@ def lower_lazy_lets(files: list[SourceFile]) -> list[SourceFile]:
             lazy_lets[thing.name] = thing.declared_type
         return rw.UNCHANGED
 
-    root = g.ResolverRoot(statements)
-    for stmt in statements:
-        stmt.search_and_replace(root, _collect)
+    # Nothing below is resolved by name, so the walks need no resolver of the
+    # program.
+    root = g.ResolverRoot([])
+    for statement in statements:
+        statement.search_and_replace(root, _collect)
 
     if not lazy_lets:
         return files

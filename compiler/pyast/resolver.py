@@ -526,23 +526,19 @@ class Statements:
 
     __hash__ = None  # ordered contents are the identity; not hashable
 
-    def __add__(self, other: "Iterable[s.Statement]") -> "Statements":
-        return Statements(self._ordered + tuple(other))
+    @staticmethod
+    def merged(into: "Statements", index: "Statements") -> "Statements":
+        """`into` then `index`, assembled from the two indexes' tables, not
+        walked again: the index one walk over both their statements builds. A
+        bucket lists its declarations in statement order, so the merged bucket
+        is the two buckets one after the other; every other table is keyed by
+        name."""
+        def buckets(one: tuple, other: tuple) -> tuple:
+            return one + other
 
+        def bare_views(one: dict, other: dict) -> dict:
+            return _merged_table(one, other, _join)
 
-def merge_indexes(indexes: "Sequence[Statements]") -> Statements:
-    """Files' indexes as one, in file order: the index one walk over all their
-    statements builds. A bucket lists its declarations in statement order, so
-    the merged bucket is the files' buckets one after another; every other
-    table is keyed by name."""
-    def buckets(one: tuple, other: tuple) -> tuple:
-        return one + other
-
-    def bare_views(one: dict, other: dict) -> dict:
-        return _merged_table(one, other, _join)
-
-    def merged(into: Statements, index: Statements) -> Statements:
-        # Assembled from the two indexes' tables, not walked again.
         joined = object.__new__(Statements)
         joined._ordered = into._ordered + index._ordered
         joined._index = _merged_table(into._index, index._index, buckets)
@@ -554,18 +550,30 @@ def merge_indexes(indexes: "Sequence[Statements]") -> Statements:
         joined._bare_data = _merged_table(into._bare_data, index._bare_data, bare_views)
         return joined
 
+    def __add__(self, other: "Iterable[s.Statement]") -> "Statements":
+        return Statements(self._ordered + tuple(other))
+
+
+def index_statements(statements: "Iterable[s.Statement]") -> Statements:
+    """One file's index."""
+    return Statements(statements)
+
+
+def merge_indexes(indexes: "Sequence[Statements]") -> Statements:
+    """Files' indexes as one, in file order: the index one walk over all their
+    statements builds."""
     if not indexes:
         return Statements(())
     result = indexes[0]
     for index in indexes[1:]:
-        result = merged(result, index)
+        result = Statements.merged(result, index)
     return result
 
 
 def _merged_table(into: dict, more: dict, combine: Callable) -> dict:
     """`into` with `more`'s entries added; a key both hold keeps `combine` of
-    the two, `into`'s first. merge_indexes' alone, but top-level as the port's
-    must be: only a global declaration may be generic (declare `<V>`)."""
+    the two, `into`'s first. Statements.merged's alone, but top-level as the
+    port's must be: only a global declaration may be generic (declare `<V>`)."""
     table = dict(into)
     for key, value in more.items():
         table[key] = combine(table[key], value) if key in table else value

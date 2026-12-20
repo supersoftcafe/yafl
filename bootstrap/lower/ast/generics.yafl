@@ -780,14 +780,11 @@ fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set
   # included: a specialisation from the PREVIOUS round may carry references
   # that only became concrete after its substitution. Step 4: every
   # specialised enum's spec rebuilt, as its fields' redirects land.
-  fun redirected(one: (file: SourceFile, made: List<Statement>)): SourceFile
-    let file = one.file
-    let rewritten = _replaceConcreteReferences(concat(file.statements, one.made), refs)
+  fun redirected(file: SourceFile, specialisations: List<Statement>): SourceFile
+    let rewritten = _replaceConcreteReferences(concat(file.statements, specialisations), refs)
     ret with file(statements = isEmpty(enums) ? rewritten : _finalizeSpecializedEnumSpecs(rewritten, enums))
 
-  let finalized = powerMap(
-      zipMap(files, made, (file: SourceFile, specialisations: List<Statement>) => (file = file, made = specialisations)),
-      redirected)
+  let finalized = eachFileWith(files, made, redirected)
   if isEmpty(specialized)
     ret (files = eachFile(finalized, _pruneUnusedGenerics), errors = Set())
   ret _monoRound(finalized, round + 1, enums, constraints, monoRefs)
@@ -894,8 +891,8 @@ fun _traitDisplay(spec: ClassSpec): String
 # site, naming the constraint, once per constraint: a single missing
 # instance otherwise reports once per `==`/`hashOf` call inside the
 # monomorphised container.
-fun reportUndischargedTraits(statements: List<Statement>): Set<Diagnostic>
-  let resolver = rootResolver(statements)
+fun reportUndischargedTraits(files: List<SourceFile>): Set<Diagnostic>
+  let resolver = rootResolverOfFiles(files, None)
   let traits = traitLets(resolver)
 
   fun reported(acc: _Reported, name: NamedExpression, traitSpec: ClassSpec): _Reported
@@ -921,7 +918,7 @@ fun reportUndischargedTraits(statements: List<Statement>): Set<Diagnostic>
 
   let walk = Walk<_Reported>(expression, unchangedStatement<_Reported>, unchangedSpec<_Reported>)
   # A surviving generic template's TRAIT references are legitimately unbound.
-  ret fold(statements, _Reported(Set(), Set()),
+  ret fold(programStatements(files), _Reported(Set(), Set()),
       (progress, statement) =>
           isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, progress, walk).state : progress).errors
 
@@ -1014,8 +1011,8 @@ fun _concreteInterfaceMethodType(scope: Resolver, traitSpec: ClassSpec, name: St
 # arguments (nothing in the arguments or the expected type mentioned them).
 # Reported at the use site — the alternative is a crash deep in codegen once
 # the pruned template's type comes back None.
-fun reportUnresolvedGenericCalls(statements: List<Statement>): Set<Diagnostic>
-  let resolver = rootResolver(statements)
+fun reportUnresolvedGenericCalls(files: List<SourceFile>): Set<Diagnostic>
+  let resolver = rootResolverOfFiles(files, None)
 
   fun unresolved(name: NamedExpression, scope: Resolver): Bool
     let found = findData(scope, name.name)
@@ -1043,6 +1040,6 @@ fun reportUnresolvedGenericCalls(statements: List<Statement>): Set<Diagnostic>
 
   let walk = Walk<Set<Diagnostic>>(expression, unchangedStatement<Set<Diagnostic>>, unchangedSpec<Set<Diagnostic>>)
   # A surviving generic template's body is legitimately generic.
-  ret fold(statements, Set<Diagnostic>(),
+  ret fold(programStatements(files), Set<Diagnostic>(),
       (errors, statement) =>
           isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, errors, walk).state : errors)

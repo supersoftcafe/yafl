@@ -77,24 +77,25 @@ emission machinery.
 onward (#253), and a pass takes each file on its own:
 
 ```python
-resolver = root_resolver_of_files(files, base)
+indexes = [index_statements(file.statements) for file in files]
 for passes in range(1, _MAX_COMPILE_ITERATIONS + 1):
-    outcomes = [passed(file, earlier) for file, earlier in zip(files, snapshot)]
+    resolver = root_resolver_of_indexes(indexes, base)
+    outcomes = each_file_with(files, indexes, lambda file, index: file_pass(resolver, file, index))
     if not any(outcome.changed for outcome in outcomes):
         return ...
     ...                                    # the cycle watch's bookkeeping
     files = [outcome.file for outcome in outcomes]
-    resolver = root_resolver_of_indexes([outcome.index for outcome in outcomes], base)
+    indexes = [outcome.index for outcome in outcomes]
 ```
 
-`passed` is the whole of a pass for one file: it compiles each of the file's
-statements against `resolver` — the program as the pass began — reports
-whether that changed the file (and, once the cycle watch is on, whether the
-file is back to the watch's snapshot), and indexes what it made. What is left
-between passes is bookkeeping: merge the files' indexes into the next pass's
-resolver (`merge_indexes`, in file order, which is the index one walk over
-every statement would build), and decide whether to go on. In the port each
-file is a task of its own, and so is each statement within it.
+`file_pass` is the whole of a pass for one file: it compiles each of the
+file's statements against `resolver` — the program as the pass began — reports
+whether that changed the file, and indexes what it made; a file the pass left
+alone keeps the index it had. What is left between passes is bookkeeping:
+merge the files' indexes into the next pass's resolver (`merge_indexes`, in
+file order, which is the index one walk over every statement would build), and
+decide whether to go on. In the port each file is a task of its own, and so is
+each statement within it.
 
 Each pass rewrites every statement once; the loop stops when a whole pass
 changes nothing. There is no dependency ordering and no "phases" — a node that
@@ -141,9 +142,10 @@ and must fail loudly, not be papered over at emission time.
 Two further consequences a newcomer must internalise:
 
 **Statement equality is the termination test.** Each file's
-`statements != file.statements` is ordinary dataclass `==`. Therefore every field participating in equality is
-part of "program identity", and every field excluded with `compare=False` is
-declaring *"changes to me must not keep the loop spinning"*. Excluding a field
+`statements == file.statements` is ordinary dataclass `==`. Therefore every
+field participating in equality is part of "program identity", and every field
+excluded with `compare=False` is declaring *"changes to me must not keep the
+loop spinning"*. Excluding a field
 is a convergence-contract decision, not a style choice — each such field
 carries a comment saying why.
 
@@ -257,10 +259,12 @@ have — look for that instead.
 
 A `Resolver` answers `find_type(name)` / `find_data(name)` and a few context
 queries. `ResolverRoot` indexes the top-level statements: each file is indexed
-on its own (`Statements`, the port's `indexStatements`) and the files' indexes
-merged in file order (`merge_indexes`), which `root_resolver_of_files` does in
-one call. The whole-program analyses a root answers (which enums are complex,
-which derive equality) are computed the first time something asks. Every
+on its own (`index_statements`) and the files' indexes merged in file order
+(`merge_indexes`), which `root_resolver_of_files` does in one call. The
+whole-program analyses a root answers (which enums are complex, which derive
+equality) are computed the first time something asks in Python, and when the
+root is built in the port, where a lazy value would make every caller wait on
+it as a task. Every
 scope the compiler enters adds ONE delegating layer that overrides exactly the
 aspect it changes and forwards the rest:
 

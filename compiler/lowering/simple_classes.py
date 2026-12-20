@@ -27,7 +27,7 @@ import pyast.statement as s
 import pyast.expression as e
 import pyast.typespec as t
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, program_statements
+from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
 
 from langtools import checked_cast
 from pyast.statement import ImportGroup
@@ -418,7 +418,7 @@ def lower_simple_classes(files: list[SourceFile]) -> list[SourceFile]:
     # scaling canary at 150s CPU). Fixpoint-coupled walkers convert
     # ATOMICALLY when the stored field dies.
     statements = program_statements(files)
-    resolver = g.ResolverRoot(statements)
+    resolver = root_resolver_of_files(files)
 
     simple_classes, _ = __find_simple_classes(statements)
     if not simple_classes:
@@ -460,8 +460,7 @@ def lower_simple_classes(files: list[SourceFile]) -> list[SourceFile]:
                 for method in simple_classes[declaration.name].statements
                 if isinstance(method, s.FunctionStatement)]
 
-    lifted_files = [(file, lifted_in(file.statements)) for file in files]
-    lifted_pre = [lifted for _file, lifted_methods in lifted_files for lifted in lifted_methods]
+    lifted_by_file = [lifted_in(file.statements) for file in files]
 
     # The rewrite must resolve the type of a receiver that is *itself* a lifted
     # method call — e.g. the chained `a.m().n()`, where rewriting `.n` needs the
@@ -469,7 +468,9 @@ def lower_simple_classes(files: list[SourceFile]) -> list[SourceFile]:
     # used for the rewrite must know the lifted free functions. They still carry
     # their pre-rewrite ClassSpec return types here, which is exactly what the
     # method-call rewrite matches on to recognise the next call in the chain.
-    rewrite_resolver = g.ResolverRoot(statements + lifted_pre)
+    # Each file's are its own, after its statements.
+    rewrite_resolver = root_resolver_of_files(each_file_with(
+        files, lifted_by_file, lambda file, methods: dataclasses.replace(file, statements=file.statements + methods)))
 
     # Rewrite all non-simple-class statements, then the lifted methods
     def rewritten(file: SourceFile, lifted_methods: list[s.Statement]) -> SourceFile:
@@ -484,4 +485,4 @@ def lower_simple_classes(files: list[SourceFile]) -> list[SourceFile]:
     # on self-referential enums; the main pass above therefore leaves stale
     # ClassSpec entries in complex enums' all_fields.  Fix them now so that the
     # C struct fields match the flat-struct types used elsewhere.
-    return [rewritten(file, lifted_methods) for file, lifted_methods in lifted_files]
+    return each_file_with(files, lifted_by_file, rewritten)

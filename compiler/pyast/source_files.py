@@ -5,6 +5,14 @@ onward, and works on it file by file. Within a pass a file sees its own work as
 it goes, and the rest of the program as it stood when the pass began. A
 statement belongs to the file it came from: what a pass makes from a file's
 statements (a lambda's function, a hoisted helper) is that file's too.
+
+A lowering takes one of two shapes. One that needs nothing but a file's own
+statements takes them, and the driver runs it over the files with each_file.
+One that reads anything of the rest of the program (a resolver, a table of
+every file's declarations) or reports something (errors, whether it changed
+anything) takes the files and returns them, with its report: it builds what it
+reads of the program itself, and runs its per-file work with each_file,
+each_file_reporting or each_file_with.
 """
 from __future__ import annotations
 
@@ -15,6 +23,7 @@ import pyast.resolver as g
 import pyast.statement as s
 
 R = TypeVar("R")
+X = TypeVar("X")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -50,7 +59,13 @@ def each_file_reporting(files: list[SourceFile],
             [report for _file, (_statements, report) in lowered])
 
 
+def each_file_with(files: list[SourceFile], extras: list[X], work: Callable[[SourceFile, X], R]) -> list[R]:
+    """Each file with its counterpart in `extras`, one per file in file order,
+    through `work`: the results in file order."""
+    return [work(file, extra) for file, extra in zip(files, extras, strict=True)]
+
+
 def root_resolver_of_files(files: list[SourceFile], base: g.ResolverRoot | None = None) -> g.ResolverRoot:
     """The root resolver over `files`: each file indexed on its own, and the
     indexes merged in file order."""
-    return g.root_resolver_of_indexes([g.Statements(file.statements) for file in files], base)
+    return g.root_resolver_of_indexes([g.index_statements(file.statements) for file in files], base)

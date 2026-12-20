@@ -40,7 +40,7 @@ class [final] _Simple(classes: Dict<String, ClassStatement>, specs: Dict<String,
 # end of that file.
 fun lowerSimpleClasses(files: List<SourceFile>): List<SourceFile>
   let statements = programStatements(files)
-  let resolver = rootResolver(statements)
+  let resolver = rootResolverOfFiles(files, None)
   let found = _findSimpleClasses(statements)
   if isEmpty(found)
     ret files
@@ -99,20 +99,23 @@ fun lowerSimpleClasses(files: List<SourceFile>): List<SourceFile>
     ret fold(fileStatements, List<Statement>(), declaredHere)
 
   let replacing = _replacing(simple, fold(byName.order, Dict<String, String>(), shaped), _methodOwners(simple.classes))
-  let liftedFiles = map(positionedFiles, (file: SourceFile) => (file = file, lifted = liftedIn(file.statements)))
+  let liftedByFile = map(positionedFiles, (file: SourceFile) => liftedIn(file.statements))
   # The rewrite must resolve the type of a receiver that is ITSELF a lifted
   # method call — the chained `a.m().n()` — so its resolver knows the lifted
-  # functions, still carrying their class return types.
-  let rewriteResolver = rootResolver(concat(positioned,
-      flatMap(liftedFiles, (one: (file: SourceFile, lifted: List<Statement>)) => one.lifted)))
+  # functions, still carrying their class return types. Each file's are its
+  # own, after its statements.
+  let rewriteResolver = eachFileWith(positionedFiles, liftedByFile,
+      (file: SourceFile, methods: List<Statement>) => with file(statements = concat(file.statements, methods)))
+      |> (withMethods) => rootResolverOfFiles(withMethods, None)
 
-  fun rewritten(one: (file: SourceFile, lifted: List<Statement>)): SourceFile
-    let kept = filter(one.file.statements, (statement) => !_isSimpleDeclaration(statement, simple.classes))
-    let file = one.file
+  # A file's statements but its simple classes, then its lifted methods, all
+  # rewritten.
+  fun rewritten(file: SourceFile, methods: List<Statement>): SourceFile
+    let kept = filter(file.statements, (statement) => !_isSimpleDeclaration(statement, simple.classes))
     ret with file(statements = concat(walkStatements(kept, rewriteResolver, false, replacing).result,
-        walkStatements(one.lifted, rewriteResolver, false, replacing).result))
+        walkStatements(methods, rewriteResolver, false, replacing).result))
 
-  ret powerMap(liftedFiles, rewritten)
+  ret eachFileWith(positionedFiles, liftedByFile, rewritten)
 
 fun _isSimpleDeclaration(statement: Statement, classes: Dict<String, ClassStatement>): Bool
   ret match(statement)

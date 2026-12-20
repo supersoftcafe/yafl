@@ -86,7 +86,7 @@ import pyast.resolver as g
 import pyast.typespec as t
 import pyast.rewrite as rw
 import pyast.hints as hints
-from pyast.source_files import SourceFile, each_file, each_file_reporting, program_statements, root_resolver_of_files
+from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
 from dataclasses import dataclass, fields
 
 from parsing.tokenizer import tokenize, LineRef
@@ -478,12 +478,11 @@ _CYCLE_WATCH_FROM = 20
 _TEST_REGISTRY_CHUNK = 16
 
 
-def __check_untyped_params(statements: list[s.Statement]) -> list[Error]:
+def __check_untyped_params(statements: list[s.Statement], resolver: g.Resolver) -> list[Error]:
     """After the compile loop converges, a parameter that still has no type is one
     the BODY's uses never determined: no use pinned it, or more than one answer
     fits. Both are the same diagnostic — the body is the only evidence there is
     (callers never supply parameter types), so the clue names what was found."""
-    resolver = g.ResolverRoot(statements)
     errors: list[Error] = []
     for statement in statements:
         if isinstance(statement, s.FunctionStatement):
@@ -506,7 +505,7 @@ def __collect_diagnostics(statements: list[s.Statement],
     # A non-generic parameter left untyped after convergence is uninferable —
     # surface it (with call-site clues) before the check phase, where it would
     # otherwise show up as a confusing downstream "Failed to resolve" instead.
-    untyped_errors = __check_untyped_params(statements)
+    untyped_errors = __check_untyped_params(statements, resolver)
     if untyped_errors:
         return untyped_errors, []
 
@@ -629,69 +628,82 @@ class ConvergenceError(RuntimeError):
 @dataclasses.dataclass(frozen=True)
 class _FilePass:
     """What one pass makes of one file: the file, its index for the next
-    pass's resolver, whether the pass changed it, and whether it is back to
-    the cycle watch's snapshot of it."""
+    pass's resolver, and whether the pass changed it."""
     file: SourceFile
     index: g.Statements
     changed: bool
-    repeated: bool
 
 
-def __converge(files: list[SourceFile], base: g.ResolverRoot | None = None
-               ) -> tuple[list[SourceFile], g.Resolver, int]:
+@dataclasses.dataclass(frozen=True)
+class _CycleWatch:
+    """Inference can CYCLE: two parameters each narrow to what the other's
+    previous answer allows, then both widen when those answers disagree, for
+    ever. Brent's detection finds that with ONE retained tree: `snapshot` is
+    the tortoise, and once the hare has travelled `window` passes the tortoise
+    jumps to it and the window doubles, so a cycle of ANY period closes
+    against it. The two consecutive trees then name what flips."""
+    snapshot: list[SourceFile]
+    window: int
+    distance: int
+
+
+def __converge(files: list[SourceFile], base: g.ResolverRoot | None = None) -> tuple[list[SourceFile], int]:
     """Run the compile fixpoint: rewrite every statement until a whole pass
     changes nothing. `base`, when given, is the root of the libraries beneath
     these files, converged already (#136): each pass's root sits on it, and
-    only `files` compile and are compared. Returns the converged files, the
-    final resolver and the number of passes taken (the bootstrap contract pins
-    the port to the same count — a port that reached the same answer in a
-    different number of passes is doing more or less per pass than this
-    compiler).
+    only `files` compile and are compared. Returns the converged files and the
+    number of passes taken (the bootstrap contract pins the port to the same
+    count — a port that reached the same answer in a different number of
+    passes is doing more or less per pass than this compiler).
 
     Each file goes through a pass on its own (#253): it compiles against the
     resolver over the program as the pass began, and indexes what it made; the
     next pass's resolver is those indexes merged. The program has settled when
-    no file changed.
-
-    Inference can also CYCLE: two parameters each narrow to what the other's
-    previous answer allows, then both widen when those answers disagree, for
-    ever. Brent's cycle detection catches the repeat with a single snapshot —
-    the tortoise moves to the current tree whenever the hare has travelled the
-    window, and the window doubles — so any period is found, not just the
-    short ones. The two consecutive trees then name what flips."""
-    def passed(file: SourceFile, earlier: SourceFile) -> _FilePass:
+    no file changed."""
+    def file_pass(resolver: g.Resolver, file: SourceFile, index: g.Statements) -> _FilePass:
         """One file through the pass: each statement's output, then what it
-        created beside itself, is the file's statement order."""
+        created beside itself, is the file's statement order. A file the pass
+        did not change keeps its index."""
         statements = [output for statement in file.statements for output in __compile(statement, resolver, None)]
-        return _FilePass(dataclasses.replace(file, statements=statements), g.Statements(statements),
-                         statements != file.statements, watching and statements == earlier.statements)
+        if statements == file.statements:
+            return _FilePass(dataclasses.replace(file, statements=statements), index, False)
+        return _FilePass(dataclasses.replace(file, statements=statements), g.index_statements(statements), True)
 
-    resolver = root_resolver_of_files(files, base)
-    snapshot, window, distance = files, 1, 0
+    def repeats(watch: _CycleWatch, next_files: list[SourceFile]) -> bool:
+        """Whether the pass has brought the program back to the watch's
+        snapshot."""
+        return all(file.statements == earlier.statements for file, earlier in zip(next_files, watch.snapshot))
+
+    def next_watch(watch: _CycleWatch, watching: bool, next_files: list[SourceFile]) -> _CycleWatch:
+        """The watch for the next pass, once this one has moved the program to
+        `next_files`."""
+        if not watching:
+            return _CycleWatch(next_files, 1, 0)
+        if watch.distance + 1 == watch.window:
+            return _CycleWatch(next_files, watch.window * 2, 0)
+        return dataclasses.replace(watch, distance=watch.distance + 1)
+
+    indexes = [g.index_statements(file.statements) for file in files]
+    watch = _CycleWatch(files, 1, 0)
     previous = files
     for passes in range(1, _MAX_COMPILE_ITERATIONS + 1):
+        resolver = g.root_resolver_of_indexes(indexes, base)
         # The watch costs a comparison per file per pass, so it starts only
         # once settling has plainly failed: the tortoise trails the newest
         # tree until then, and a program that converges (the port itself
         # takes 15) never pays for it at all.
         watching = passes >= _CYCLE_WATCH_FROM
-        outcomes = [passed(file, earlier) for file, earlier in zip(files, snapshot)]
-        new_files = [outcome.file for outcome in outcomes]
+        outcomes = each_file_with(files, indexes, lambda file, index: file_pass(resolver, file, index))
+        next_files = [outcome.file for outcome in outcomes]
         if not any(outcome.changed for outcome in outcomes):
-            return new_files, resolver, passes
-        if all(outcome.repeated for outcome in outcomes):
+            return next_files, passes
+        if watching and repeats(watch, next_files):
             raise ConvergenceError(__flip_errors(
-                program_statements(files), program_statements(new_files),
+                program_statements(files), program_statements(next_files),
                 "Compile loop cycles without settling. This is a compiler bug — "
                 "a compile() pass is not idempotent."))
-        if not watching:
-            snapshot, window, distance = new_files, 1, 0
-        elif distance + 1 == window:
-            snapshot, window, distance = new_files, window * 2, 0
-        else:
-            distance += 1
-        previous, files = files, new_files
-        resolver = g.root_resolver_of_indexes([outcome.index for outcome in outcomes], base)
+        watch = next_watch(watch, watching, next_files)
+        previous, files, indexes = files, next_files, [outcome.index for outcome in outcomes]
     raise ConvergenceError(__flip_errors(
         program_statements(previous), program_statements(files),
         f"Compile loop failed to converge after {_MAX_COMPILE_ITERATIONS} iterations. "
@@ -705,7 +717,7 @@ def __converge_layers(layers: list[list[SourceFile]]) -> list[list[SourceFile]]:
     base: g.ResolverRoot | None = None
     out: list[list[SourceFile]] = []
     for layer in layers:
-        converged, _resolver, _passes = __converge(layer, base)
+        converged, _passes = __converge(layer, base)
         base = root_resolver_of_files(converged, base)
         out.append(converged)
     return out
@@ -766,20 +778,15 @@ def __checked_layer(files: list[SourceFile], base: g.ResolverRoot | None,
     language server checks its libraries once and its program on them). A
     compile has none. `whole_program`: whether the statements are one program
     to build, which has exactly one main (__collect_diagnostics)."""
-    files, resolver = __prepared_layer(files, base)
-    return __checked_program(files, resolver, enabled_warnings, whole_program)
+    return __checked_program(__prepared_layer(files, base), base, enabled_warnings, whole_program)
 
 
-def __prepared_layer(files: list[SourceFile], base: g.ResolverRoot | None
-                     ) -> tuple[list[SourceFile], g.Resolver]:
+def __prepared_layer(files: list[SourceFile], base: g.ResolverRoot | None) -> list[SourceFile]:
     """The files as the checks take them: global lambdas lowered to
     functions and the affine drops in, converged again when the drops changed
-    anything; and the resolver the checks use, which is the one over the
-    statements as they came in unless the drops converged them again. The
-    port's language server keeps a program's files, so that a later analysis
-    of the files edited since can check them on the rest (#235)."""
-    resolver = root_resolver_of_files(files, base)
-
+    anything. The port's language server keeps a program's files, so that a
+    later analysis of the files edited since can check them on the rest
+    (#235)."""
     # A global `let` holding a lambda is a function by another name — rewrite
     # it to one now that inference is done (every lambda is fully typed), so
     # it compiles as an ordinary function rather than a lazy fun_t global.
@@ -789,20 +796,19 @@ def __prepared_layer(files: list[SourceFile], base: g.ResolverRoot | None
     # instance is consumed by an inserted scope-exit `drop(x)` (see
     # lowering/drops.py). Needs converged types to decide, and a re-convergence
     # afterwards so the inserted calls resolve like ordinary code.
-    drops_resolver = root_resolver_of_files(files, base)
-    files, dropped = each_file_reporting(
-        files, lambda statements: lowering.drops.insert_drops(statements, drops_resolver))
-    if any(dropped):
-        files, resolver, _passes = __converge(files, base)
-    return files, resolver
+    files, dropped = lowering.drops.insert_drops(files, base)
+    if dropped:
+        files, _passes = __converge(files, base)
+    return files
 
 
-def __checked_program(files: list[SourceFile], resolver: g.Resolver,
+def __checked_program(files: list[SourceFile], base: g.ResolverRoot | None,
                       enabled_warnings: frozenset[str], whole_program: bool) -> _Analysed | _Failed:
     """The check phase, after the drops re-convergence: diagnostics, then
     linearity on a clean check. Once the diagnostics pass, their warnings
     ride along whatever fails later."""
     new_statements = program_statements(files)
+    resolver = root_resolver_of_files(files, base)
     failures, warnings = __collect_diagnostics(new_statements, resolver, enabled_warnings, whole_program)
     if failures:
         return _Failed(failures, [])
@@ -836,31 +842,25 @@ def __iterate_and_compile(layers: list[list[SourceFile]],
     # [hashed] functions split into wrapper + $hraw sibling — needs converged
     # types (the parameter's EnumSpec), and must precede monomorphisation so
     # generic callers monomorphise against the WRAPPER.
-    def hashed_file(statements: list[s.Statement]) -> tuple[list[s.Statement], tuple[list[Error], bool]]:
-        lowered, errors, changed = lowering.hashed.lower_hashed(statements)
-        return lowered, (errors, changed)
-
-    files, hashed = each_file_reporting(files, hashed_file)
-    hashed_errors = [error for errors, _changed in hashed for error in errors]
+    files, hashed_errors, hashed = lowering.hashed.lower_hashed(files)
     if hashed_errors:
         return _Failed(hashed_errors, warnings)
-    if any(changed for _errors, changed in hashed):
-        files, resolver, _passes = __converge(files)
+    if hashed:
+        files, _passes = __converge(files)
 
     # Lower first-class trait instances to witness class + [trait] record —
     # AFTER every user-facing phase (diagnostics/linearity spoke of the
     # instance), BEFORE monomorphisation (which discharges against the
     # record lets). Re-converge so the new statements resolve.
-    files, lowered = each_file_reporting(files, lowering.instances.lower_trait_instances)
-    if any(lowered):
-        files, resolver, _passes = __converge(files)
+    files, lowered = lowering.instances.lower_trait_instances(files)
+    if lowered:
+        files, _passes = __converge(files)
 
     # Tuple field names are sugar for the program as written, which ends
     # here: each becomes the position it meant, and from monomorphisation on —
     # where instances are shared by call sites that named their tuples
     # differently — a tuple has no field names to consult.
-    resolver = root_resolver_of_files(files)
-    files = each_file(files, lambda statements: lowering.field_names.erase_field_names(statements, resolver))
+    files = lowering.field_names.erase_field_names(files)
 
     # All ok so let's create some C code
     files, poly_errors = lowering.generics.convert_generic_to_concrete(files)
@@ -869,13 +869,13 @@ def __iterate_and_compile(layers: list[list[SourceFile]],
     # Any surviving reference from non-generic code to a generic template means
     # inference could not ground the call's type arguments: a compile error at
     # the use site, never a codegen crash.
-    generic_call_errors = lowering.generics.report_unresolved_generic_calls(program_statements(files))
+    generic_call_errors = lowering.generics.report_unresolved_generic_calls(files)
     if generic_call_errors:
         return _Failed(generic_call_errors, warnings)
     # Same guard for TRAIT scope: a constraint that found no single provider
     # is a compile error naming the constraint, never a codegen crash naming
     # one of its methods.
-    trait_errors = lowering.generics.report_undischarged_traits(program_statements(files))
+    trait_errors = lowering.generics.report_undischarged_traits(files)
     if trait_errors:
         return _Failed(trait_errors, warnings)
     # Monomorphisation re-enters the compile fixpoint: a conversion inside a
@@ -885,14 +885,13 @@ def __iterate_and_compile(layers: list[list[SourceFile]],
     # node-owns-its-conversion step every ground node already ran during the
     # main converge. Sits before tail-loop lowering so a recursive call's boxed
     # arguments carry over to the loop back-edge.
-    files, resolver, _passes = __converge(files)
+    files, _passes = __converge(files)
     # Validates the enum-name resolution the breaker analysis relies on: an
     # ambiguous suffix match is an error rather than first-insertion-wins.
     _statements, enum_ref_errors = lowering.complex_enums.mark_complex_enums(program_statements(files))
     if enum_ref_errors:
         return _Failed(enum_ref_errors, warnings)
-    constants = lowering.constants.constant_values(program_statements(files))
-    files = each_file(files, lambda statements: lowering.constants.inline_constants(statements, constants))
+    files = lowering.constants.inline_constants(files)
     # `[tail]` self-recursion → loop. Runs before inlining / closure conversion,
     # while every self-call is still a direct, name-resolved call so the
     # recursion is detectable. Nested `[tail]` functions are lowered too; a
@@ -909,10 +908,9 @@ def __iterate_and_compile(layers: list[list[SourceFile]],
     # inside it is invisible to every later body scan (it would reach codegen
     # still LOCAL-scoped). Capturing helpers become lambda-lets that ride
     # into the loop and capture per iteration.
-    files, tail_errors = each_file_reporting(files, lambda statements: lowering.tail_loop.lower_tail_loops(
-        lowering.hoist_nested.hoist_nested_functions(lowering.lambda_lift.lift_captured_calls(statements)),
-        resolver))
-    tail_errors = [error for errors in tail_errors for error in errors]
+    files = each_file(files, lowering.lambda_lift.lift_captured_calls)
+    files = each_file(files, lowering.hoist_nested.hoist_nested_functions)
+    files, tail_errors = lowering.tail_loop.lower_tail_loops(files)
     if tail_errors:
         return _Failed(tail_errors, warnings)
     files = lowering.ast_inline.inline_ast(files, optimization_level)
@@ -927,9 +925,7 @@ def __iterate_and_compile(layers: list[list[SourceFile]],
     # to LazyExpression.  Must run before lambdas so the synthesised
     # closure goes through normal closure conversion.
     files = lowering.lower_lazy_lets.lower_lazy_lets(files)
-    lambdas_resolver = root_resolver_of_files(files)
-    files = each_file(files, lambda statements: lowering.lambdas.convert_lambdas_to_functions(
-        statements, lambdas_resolver))
+    files = lowering.lambdas.convert_lambdas_to_functions(files)
     files = lowering.simple_classes.lower_simple_classes(files)
     # Stamp every block/return with its exit identifiers, last — after every
     # pass that can create or copy blocks — so each block instance is unique.

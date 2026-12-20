@@ -23,18 +23,24 @@ import pyast.expression as e
 import pyast.statement as s
 import pyast.typespec as t
 import pyast.utils as u
+from pyast.source_files import SourceFile, each_file_reporting
 
 
-def lower_trait_instances(statements: list[s.Statement]) -> tuple[list[s.Statement], bool]:
+def lower_trait_instances(files: list[SourceFile]) -> tuple[list[SourceFile], bool]:
+    """The files with every instance lowered, and whether there was one."""
     def lowered(statement: s.Statement) -> tuple[list[s.Statement], bool]:
         if isinstance(statement, s.TraitInstanceStatement):
             return __lower(statement), True
         return [statement], False
 
-    # Each statement on its own, the parts joined in statement order, as the
-    # port runs them on tasks of their own (bootstrap/lower/ast/lower_instances.yafl).
-    parts = [lowered(statement) for statement in statements]
-    return ([statement for part, _ in parts for statement in part], any(changed for _, changed in parts))
+    def lowered_file(statements: list[s.Statement]) -> tuple[list[s.Statement], bool]:
+        """One file: each statement on its own, the parts joined in statement
+        order, as the port runs them on tasks of their own."""
+        parts = [lowered(statement) for statement in statements]
+        return [statement for part, _ in parts for statement in part], any(changed for _, changed in parts)
+
+    files, reports = each_file_reporting(files, lowered_file)
+    return files, any(reports)
 
 
 def __lower(inst: s.TraitInstanceStatement) -> list[s.Statement]:
