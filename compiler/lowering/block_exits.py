@@ -7,8 +7,10 @@ label, the per-return exit labels, and the per-return value vars to survive
 `with_prefix` matched, they embed a unique '@'-bearing tag — the same trick
 `LoopExpression` uses for its head label.
 
-This pass stamps every `BlockExpression` with a unique tag and every
-`ReturnStatement` with a unique index. It runs once, late — after every AST
+This pass stamps every `BlockExpression` with a tag and every
+`ReturnStatement` with an index, each unique within its file: the labels are
+function-local, a function sits in one file, and the IR inliner renames them
+when it copies a body. It runs once, late — after every AST
 pass that creates or copies blocks (inlining, [tail]-loop lowering, lambda
 lifting, class lowering) — so each block instance, including inlined copies of
 the same source body, gets its own tag and a copied early return is scoped to

@@ -373,13 +373,15 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
       ret false
     ret _stringsBefore(map(a.arguments, _deepId), map(b.arguments, _deepId))
 
+  # Each generic's requests, found by its name, in the sorted order.
   let requests = sortBy(values(_mergeRefs(found.data, found.types)), before)
+      |> (sorted) => groupBy(sorted, (request: _Request) => request.name)
 
-  fun specialised(acc: (keys: Set<String>, made: List<Statement>), statement: Statement,
+  fun specialised(done: (keys: Set<String>, made: List<Statement>), statement: Statement,
       request: _Request): (keys: Set<String>, made: List<Statement>)
     let key = $"{_createUniqueName(request.name, request.arguments)}\t{_kind(statement)}"
-    if request.name != stmtName(statement) || contains(acc.keys, key)
-      ret acc
+    if contains(done.keys, key)
+      ret done
     let made = match(_createSpecializedVersion(statement, request.arguments, formals))
       # The VARIANT tree takes the same suffix: the redirect mangles leaf
       # names inside every enum spec it visits, and every enum-spec rebuild
@@ -388,12 +390,14 @@ fun _createSpecializedStatements(files: List<SourceFile>, found: _Found): List<L
       # at emit).
       (enumeration: EnumStatement) => layoutEnum(_renameVariantTree(enumeration, request.arguments))
       (other: Statement) => other
-    ret (keys = add(acc.keys, key), made = append(acc.made, made))
+    ret (keys = add(done.keys, key), made = append(done.made, made))
 
-  fun generic(acc: (keys: Set<String>, made: List<Statement>),
+  fun generic(done: (keys: Set<String>, made: List<Statement>),
       statement: Statement): (keys: Set<String>, made: List<Statement>)
-    ret isEmpty(stmtGens(statement)) ? acc
-        : fold(requests, acc, (inner, request) => specialised(inner, statement, request))
+    ret isEmpty(stmtGens(statement)) ? done
+        : match(get(requests, stmtName(statement)))
+          (named: List<_Request>) => fold(named, done, (inner, request) => specialised(inner, statement, request))
+          () => done
 
   let existing = fold(statements, Set<String>(),
       (keys, statement) => add(keys, $"{stmtName(statement)}\t{_kind(statement)}"))
@@ -740,7 +744,7 @@ fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set
   # Step 1b: generic trait instances are selected by constraint discharge,
   # not by an explicit reference: the constraints seen so far seed
   # witness-let requests.
-  let resolver = rootResolver(statements)
+  let resolver = rootResolverOfFiles(files, None)
   # A first-wins merge, as _mergeRefs.
   fun mergedConstraints(base: Dict<String, ClassSpec>, extra: Dict<String, ClassSpec>): Dict<String, ClassSpec>
     fun merged(acc: Dict<String, ClassSpec>, key: String): Dict<String, ClassSpec>
@@ -930,7 +934,7 @@ class [final] _Reported(seen: Set<String>, errors: Set<Diagnostic>)
 # discoverGlobalFunctionCalls makes the vtable dispatch direct where only one
 # implementation exists.
 fun _resolveTraitReferences(files: List<SourceFile>): List<SourceFile>
-  let resolver = rootResolver(programStatements(files))
+  let resolver = rootResolverOfFiles(files, None)
   let traits = traitLets(resolver)
 
   fun redirected(name: NamedExpression, scope: Resolver): Expression|None

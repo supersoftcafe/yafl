@@ -483,22 +483,22 @@ fun _monomorphised(files: List<SourceFile>): List<SourceFile>|PmText
     ret PmText(printedDiagnostics(errors), 0)
   ret match(any(hashed.reports, (report) => report.changed) ? converge(hashed.files) : CvOk(hashed.files, 0))
     (ok: CvOk) => _instancesLowered(ok.files)
-    (dv: CvDiverged) => PmText(printedDiagnostics(dv.errors), 2)
+    (diverged: CvDiverged) => PmText(printedDiagnostics(diverged.errors), 2)
 
 fun _instancesLowered(files: List<SourceFile>): List<SourceFile>|PmText
   let lowered = eachFileReporting<Bool>(files,
       (statements) => lowerTraitInstances(statements) |> (out) => (statements = out.statements, report = out.changed))
   ret match(any(lowered.reports, (changed) => changed) ? converge(lowered.files) : CvOk(lowered.files, 0))
     (ok: CvOk) => _genericsLowered(ok.files)
-    (dv: CvDiverged) => PmText(printedDiagnostics(dv.errors), 2)
+    (diverged: CvDiverged) => PmText(printedDiagnostics(diverged.errors), 2)
 
 fun _genericsLowered(files: List<SourceFile>): List<SourceFile>|PmText
-  let resolver = rootResolver(programStatements(files))
-  let it = convertGenericToConcrete(eachFile(files, (statements) => eraseFieldNames(statements, resolver)))
-  if !isEmpty(it.errors)
-    ret PmText(printedDiagnostics(it.errors), 0)
-  let unresolved = reportUnresolvedGenericCalls(programStatements(it.files))
-  ret isEmpty(unresolved) ? it.files : PmText(printedDiagnostics(unresolved), 0)
+  let resolver = rootResolverOfFiles(files, None)
+  let monomorphised = convertGenericToConcrete(eachFile(files, (statements) => eraseFieldNames(statements, resolver)))
+  if !isEmpty(monomorphised.errors)
+    ret PmText(printedDiagnostics(monomorphised.errors), 0)
+  let unresolved = reportUnresolvedGenericCalls(programStatements(monomorphised.files))
+  ret isEmpty(unresolved) ? monomorphised.files : PmText(printedDiagnostics(unresolved), 0)
 
 fun _postmonoRes4(files: List<SourceFile>): PmRes
   # Same guard for TRAIT scope, at the same point compiler.py has it: a
@@ -507,15 +507,16 @@ fun _postmonoRes4(files: List<SourceFile>): PmRes
   let undischarged = reportUndischargedTraits(programStatements(files))
   if !isEmpty(undischarged)
     ret PmText(printedDiagnostics(undischarged), 0)
+
+  # The program's constants inlined into every file.
+  fun constantsInlined(converged: List<SourceFile>): List<SourceFile>
+    let constants = constantValues(programStatements(converged))
+    ret eachFile(converged, (statements) => inlineConstants(statements, constants))
+
   ret match(converge(files))
     (ok: CvOk) => markComplexEnums(programStatements(ok.files)).errors
-        |> (errors) => isEmpty(errors) ? PmOk(_constantsInlined(ok.files)) : PmText(printedDiagnostics(errors), 1)
-    (dv: CvDiverged) => PmText(printedDiagnostics(dv.errors), 2)
-
-# The program's constants inlined into every file.
-fun _constantsInlined(files: List<SourceFile>): List<SourceFile>
-  let constants = constantValues(programStatements(files))
-  ret eachFile(files, (statements) => inlineConstants(statements, constants))
+        |> (errors) => isEmpty(errors) ? PmOk(constantsInlined(ok.files)) : PmText(printedDiagnostics(errors), 1)
+    (diverged: CvDiverged) => PmText(printedDiagnostics(diverged.errors), 2)
 
 fun _postmonoMode(text: String): (out: String, code: Int)
   ret match(_postmonoRes(text))
@@ -531,17 +532,20 @@ fun _stageMode(text: String, stage: (:List<SourceFile>): List<SourceFile>): (out
     (tx: PmText) => (tx.output, tx.exitCode)
 
 fun _stageDump(files: List<SourceFile>, stage: (:List<SourceFile>): List<SourceFile>): (out: String, code: Int)
-  let tl = _tailLowering(files)
-  if !isEmpty(tl.errors)
-    ret (printedDiagnostics(tl.errors), 0)
-  let dumped = tl.files |> stage |> programStatements |> dumpProgram
+  let tailLowered = _tailLowering(files)
+  if !isEmpty(tailLowered.errors)
+    ret (printedDiagnostics(tailLowered.errors), 0)
+  let dumped = tailLowered.files |> stage |> programStatements |> dumpProgram
   ret (dumped, 0)
 
 # lambda_lift → hoist_nested → tail_loop: the first AST lowering after
 # monomorphisation, and the only one that can fail.
 fun _tailLowering(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<Diagnostic>)
   let lowered = eachFileReporting<Set<Diagnostic>>(files,
-      (statements) => statements |> liftCapturedCalls |> hoistNestedFunctions |> lowerTailLoops
+      (statements) => statements
+          |> liftCapturedCalls
+          |> hoistNestedFunctions
+          |> lowerTailLoops
           |> (out) => (statements = out.statements, report = out.errors))
   ret (files = lowered.files,
       errors = fold(lowered.reports, Set<Diagnostic>(), (errors, found) => union(errors, found)))
@@ -560,29 +564,41 @@ fun _inlineStage(files: List<SourceFile>): List<SourceFile>
 
 # literals: string and bigint literal hoisting.
 fun _literalsStage(files: List<SourceFile>): List<SourceFile>
-  ret _inlineStage(files) |> fixGlobalStrings |> fixGlobalIntegers
+  ret files
+      |> _inlineStage
+      |> fixGlobalStrings
+      |> fixGlobalIntegers
 
 # lazy: the let order, then the deferred-init lowering.
 fun _lazyStage(files: List<SourceFile>): List<SourceFile>
-  ret eachFile(_literalsStage(files), orderLets) |> lowerLazyLets
+  ret files
+      |> _literalsStage
+      |> (literals) => eachFile(literals, orderLets)
+      |> lowerLazyLets
 
 # lambdas: closure conversion — every LambdaExpression becomes a top-level
 # function (or a [final] closure class + constructor call when it captures).
 fun _lambdasStage(files: List<SourceFile>): List<SourceFile>
-  ret _lazyStage(files) |> _lambdasConverted
+  ret files
+      |> _lazyStage
+      |> _lambdasConverted
 
 fun _lambdasConverted(files: List<SourceFile>): List<SourceFile>
-  let resolver = rootResolver(programStatements(files))
+  let resolver = rootResolverOfFiles(files, None)
   ret eachFile(files, (statements) => convertLambdasToFunctions(statements, resolver))
 
 # simple: flat-struct lowering — qualifying classes become bare tuples + free
 # functions.
 fun _simpleStage(files: List<SourceFile>): List<SourceFile>
-  ret _lambdasStage(files) |> lowerSimpleClasses
+  ret files
+      |> _lambdasStage
+      |> lowerSimpleClasses
 
 # exits: every block and return stamped with its exit identifiers.
 fun _exitsStage(files: List<SourceFile>): List<SourceFile>
-  ret eachFile(_simpleStage(files), assignBlockExits)
+  ret files
+      |> _simpleStage
+      |> (simple) => eachFile(simple, assignBlockExits)
 
 # yafl.h is the runtime ABI baseline — the entrypoint references it — so it is
 # always included and loaded libraries append their own.
@@ -609,8 +625,7 @@ fun [tail] convergeLayers(layers: List<List<SourceFile>>, base: RRoot|None,
     converged: List<List<SourceFile>>): List<List<SourceFile>>|CvDiverged
   ret match(head(layers))
     (layer: List<SourceFile>) => match(converge(layer, base))
-      (ok: CvOk) => convergeLayers(dropOne(layers), rootResolver(programStatements(ok.files), base),
-          append(converged, ok.files))
+      (ok: CvOk) => convergeLayers(dropOne(layers), rootResolverOfFiles(ok.files, base), append(converged, ok.files))
       (diverged: CvDiverged) => diverged
     () => converged
 
@@ -671,7 +686,7 @@ fun checkedLayer(files: List<SourceFile>, base: RRoot|None, enabledWarnings: Set
 # edited since can check them on top of the rest (#235).
 fun preparedLayer(files: List<SourceFile>, base: RRoot|None): List<SourceFile>|CvDiverged
   let lowered = eachFile(files, lowerLambdaGlobals)
-  let resolver = rootResolver(programStatements(lowered), base)
+  let resolver = rootResolverOfFiles(lowered, base)
   let dropped = eachFileReporting<Bool>(lowered, (statements) => insertDrops(statements, resolver)
       |> (out) => (statements = out.statements, report = out.changed))
   ret match(any(dropped.reports, (changed) => changed) ? converge(dropped.files, base) : CvOk(dropped.files, 0))
@@ -694,14 +709,14 @@ fun preparedLayer(files: List<SourceFile>, base: RRoot|None): List<SourceFile>|C
 fun checkedProgram(files: List<SourceFile>, base: RRoot|None, enabledWarnings: Set<String>,
     wholeProgram: Bool): Analysis
   let statements = programStatements(files)
-  let r = rootResolver(statements, base)
-  let d = collectDiagnostics(statements, r, enabledWarnings, wholeProgram)
-  if !isEmpty(d.failures)
-    ret AnFailed(d.failures, noErrs(), 1)
-  let lin = checkLinearity(statements, r)
-  if !isEmpty(lin)
-    ret AnFailed(lin, d.warnings, 1)
-  ret AnOk(files, d.warnings)
+  let resolver = rootResolverOfFiles(files, base)
+  let diagnostics = collectDiagnostics(statements, resolver, enabledWarnings, wholeProgram)
+  if !isEmpty(diagnostics.failures)
+    ret AnFailed(diagnostics.failures, noErrs(), 1)
+  let linearity = checkLinearity(statements, resolver)
+  if !isEmpty(linearity)
+    ret AnFailed(linearity, diagnostics.warnings, 1)
+  ret AnOk(files, diagnostics.warnings)
 
 # The compile path: the analysis, then the rest of the pipeline on AnOk.
 fun _convergeToPostmono(layers: List<List<SourceFile>>, owners: List<Owner>, enabledWarnings: Set<String>): GatedResult
@@ -1184,10 +1199,10 @@ fun _partText(parts: Dict<String, String>, name: String): String
 
 fun _cStage(files: List<SourceFile>, optLevel: Int, profile: Bool, headers: List<String>,
     inl: OptimiserOptions): (outs: List<String>, code: Int)
-  let tl = timed("lower", "lift+hoist+tail", () => _tailLowering(files))
-  if !isEmpty(tl.errors)
-    ret (prepend(printedDiagnostics(tl.errors), List()), 1)
-  let lowered = timed("lower", "ast_inline+literals", () => _literalsStage(tl.files))
+  let tailLowered = timed("lower", "lift+hoist+tail", () => _tailLowering(files))
+  if !isEmpty(tailLowered.errors)
+    ret (prepend(printedDiagnostics(tailLowered.errors), List()), 1)
+  let lowered = timed("lower", "ast_inline+literals", () => _literalsStage(tailLowered.files))
   let final = timed("lower", "let_order", () => eachFile(lowered, orderLets))
       |> (ordered) => timed("lower", "lazy_lets", () => lowerLazyLets(ordered))
       |> (lazy) => timed("lower", "lambdas", () => _lambdasConverted(lazy))
@@ -1195,7 +1210,7 @@ fun _cStage(files: List<SourceFile>, optLevel: Int, profile: Bool, headers: List
       |> (simple) => timed("lower", "block_exits", () => eachFile(simple, assignBlockExits))
       |> programStatements
   ret match(_cFindMain(final))
-    (nm: String) => _cEmit(final, nm, optLevel, profile, headers, inl)
+    (mainName: String) => _cEmit(final, mainName, optLevel, profile, headers, inl)
     () => (prepend("No main function found\n", List()), 1)
 
 # __is_main_function: the name must contain a NAMESPACED "::main@" (a bare

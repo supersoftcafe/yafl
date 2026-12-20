@@ -44,8 +44,8 @@ def inline_constants(statements: list[s.Statement], const_values: dict[str, e.Ex
             return dataclasses.replace(literal, line_ref=thing.line_ref)
         return rw.UNCHANGED
 
-    # One indexed collection for the whole pass — the resolver reads its
-    # prebuilt index instead of rebuilding it per statement (was O(n^2)).
+    # One indexed collection for the file — the resolver reads its prebuilt
+    # index instead of rebuilding it per statement (was O(n^2)).
     resolver = g.ResolverRoot(g.as_statements(statements))
     rewritten: list[s.Statement] = []
     for stmt in statements:

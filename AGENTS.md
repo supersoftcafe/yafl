@@ -92,6 +92,10 @@ Paths below are under `compiler/`.
 - `expression/` — Expression nodes, same one-kind-per-submodule layout.
 - `typespec/` — The type system: `specs.py` (representations: `BuiltinSpec`, `NamedSpec`, `TupleSpec`, `CombinationSpec`, `CallableSpec`, `ClassSpec`, `GenericPlaceholderSpec`) and `algebra.py` (`merge` — the one directional type merge, docs/type-merge-design.md — `refine`, `pattern_binding`, `substitute_placeholders`, `solve_trait_constraint`).
 - `resolver.py` — Name resolution (`Resolver`, `ResolverRoot`, `AddScopeResolution`, `OperationBundle`).
+- `source_files.py` — The program as its source files (`SourceFile`, `program_statements`, `each_file`,
+  `each_file_reporting`, `root_resolver_of_files`): every stage from the parse to the end of AST lowering takes and
+  returns a list of files, each lowering works on one file's statements, and a root resolver is the files' own
+  indexes merged (#253).
 
 **`lowering/`** — transformation passes; the full ordered list with each pass's
 ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in the order they run:

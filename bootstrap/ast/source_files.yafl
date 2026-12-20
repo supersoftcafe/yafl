@@ -12,6 +12,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ast::Nodes
+import Bootstrap::Resolve::Resolver
 
 # `name`: the file's path as its statements' lines record it, relative to its
 # library's root, or a name of the compiler's own (`$regexes`) for statements
@@ -37,3 +38,9 @@ fun eachFileReporting<R>(files: List<SourceFile>,
           report = out.report))
   ret (files = map(lowered, (one: (file: SourceFile, report: R)) => one.file),
       reports = map(lowered, (one: (file: SourceFile, report: R)) => one.report))
+
+# The root resolver over `files`: each file indexed on a task of its own, and
+# the indexes merged in file order.
+fun rootResolverOfFiles(files: List<SourceFile>, base: RRoot|None): RRoot
+  ret powerMap(files, (file) => indexStatements(file.statements))
+      |> (indexes) => rootResolverOfIndexes(indexes, base)

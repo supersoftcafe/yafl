@@ -59,8 +59,8 @@ from langtools import strongly_connected_components
 
 
 def order_lets(statements: list[s.Statement]) -> list[s.Statement]:
-    """Every scope's statements in the program, in an order that evaluates
-    each let before its readers."""
+    """Every scope's statements in one file, in an order that evaluates each
+    let before its readers."""
     def visit(_resolver: g.Resolver, thing: Any) -> Any:
         return u.rewrite_statement_scopes(thing, _ordered)
 

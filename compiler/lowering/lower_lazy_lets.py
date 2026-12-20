@@ -47,7 +47,7 @@ import pyast.statement as s
 import pyast.resolver as g
 import pyast.utils as u
 import pyast.typespec as t
-from pyast.source_files import SourceFile, each_file, program_statements
+from pyast.source_files import SourceFile, each_file, program_statements, root_resolver_of_files
 
 
 def _make_empty_lambda_params(line_ref) -> s.DestructureStatement:
@@ -141,7 +141,7 @@ def lower_lazy_lets(files: list[SourceFile]) -> list[SourceFile]:
 
     Returns new files (input is not mutated)."""
 
-    resolver = g.ResolverRoot(program_statements(files))
+    resolver = root_resolver_of_files(files)
     files = each_file(files, lambda statements: _split_deferred_destructures(
         _promote_non_trivial_globals(statements, resolver)))
     statements = program_statements(files)

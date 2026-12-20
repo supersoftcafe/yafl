@@ -37,7 +37,7 @@ from typing import Any
 import pyast.expression as e
 import pyast.match as m
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, each_file_reporting, program_statements
+from pyast.source_files import SourceFile, each_file, each_file_reporting, program_statements, root_resolver_of_files
 import pyast.statement as s
 import pyast.typespec as t
 
@@ -675,7 +675,7 @@ def inline_ast(files: list[SourceFile], optimization_level: int = 0) -> list[Sou
     current = files
     # A round rewrites bodies only, never a declaration, so one resolver
     # serves every round.
-    global_resolver = g.ResolverRoot(program_statements(current))
+    global_resolver = root_resolver_of_files(current)
     for _ in range(_MAX_ITERATIONS):
         # The program as the round began: a function inlines what every file
         # held then.

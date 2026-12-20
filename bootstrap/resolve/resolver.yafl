@@ -168,10 +168,15 @@ fun hasAttr(attributes: List<Attribute>, name: String): Bool
 # Built ONCE per statement set: name-prefix to statements, plus the
 # collection-wide scans the resolver needs. A changed statement set is a NEW
 # index, so there is never a stale one to reason about across passes.
+#
+# A program is indexed file by file (#253), each file on its own, and the
+# files' indexes merged in file order (mergeIndexes): the merge is the index
+# one walk over every statement would build.
 
 # stAmbient/stAmbientBlocked: the `instance [ambient]` PATTERNS — (own
 # namespace, interface spec, instance-owned placeholder names) — plus whether
-# any witness is still unresolved, PRECOMPUTED once per pass here. Rebuilding
+# any witness is still unresolved, PRECOMPUTED once per pass by the root over
+# every file's instances; a file's own index leaves them empty. Rebuilding
 # witness lookups per QUERY made resolution cost scale with the instance
 # count (self-compile 18→47 min before this memo).
 class [final] AmbEntry(amNs: List<String>, amSpec: TypeSpec, amOwn: List<String>)
@@ -198,13 +203,14 @@ class [final] Statements(stOrdered: List<Statement>, stIndex: Dict<String, List<
     stDataIdx: Dict<String, Findings>, stBareTypes: Dict<String, Dict<String, Findings>>,
     stBareData: Dict<String, Dict<String, Findings>>, stMembers: Dict<String, MemberIdx>)
 
+# A whole statement set's index, the ambient patterns included: for a reader
+# that builds its own root over statements it already holds.
 fun buildStatements(statements: List<Statement>): Statements
-  ret buildStatements(statements, None)
+  ret _withAmbient(None, indexStatements(statements))
 
-# A layer's index (#136): everything is this layer's own, except the ambient
-# patterns, which continue the base's: the deduplicated list one index over the
-# combined statements would hold.
-fun buildStatements(statements: List<Statement>, base: RRoot|None): Statements
+# One file's index: everything but the ambient patterns, which only a root
+# computes.
+fun indexStatements(statements: List<Statement>): Statements
   fun addKeys(index: Dict<String, List<Statement>>, names: List<String>,
       statement: Statement): Dict<String, List<Statement>>
     # Declaration order within a bucket: it is the candidate order overload
@@ -251,10 +257,8 @@ fun buildStatements(statements: List<Statement>, base: RRoot|None): Statements
   let names = sort(keys(walked.stIndex))
   let types = _kindIndex(names, walked.stIndex, true)
   let data = _kindIndex(names, walked.stIndex, false)
-  ret _withAmbient(base, walked)
-      |> (ambient) => with ambient(stTypesIdx = types, stDataIdx = data, stBareTypes = _bareView(names, types),
-          stBareData = _bareView(names, data),
-          stMembers = fold(walked.stOrdered, Dict<String, MemberIdx>(), memberIndex))
+  ret with walked(stTypesIdx = types, stDataIdx = data, stBareTypes = _bareView(names, types),
+      stBareData = _bareView(names, data), stMembers = fold(walked.stOrdered, Dict<String, MemberIdx>(), memberIndex))
 
 fun _indexVariants(acc: Statements, variants: List<Statement>): Statements
   ret fold(variants, acc, _indexVariant)
@@ -296,6 +300,45 @@ fun _bareView(names: List<String>, kind: Dict<String, Findings>): Dict<String, D
 
   # Hashed names are never scope-retried, so only @-free keys are viewed.
   ret fold(names, Dict<String, Dict<String, Findings>>(), (acc, key) => contains(key, "@") ? acc : add(acc, key))
+
+# Files' indexes as one, in file order: the index one walk over all their
+# statements builds. A bucket lists its declarations in statement order, so
+# the merged bucket is the files' buckets one after another; every other table
+# is keyed by name, and a class met again replaces the earlier, as a later put
+# does in one walk.
+fun mergeIndexes(indexes: List<Statements>): Statements
+  fun buckets(one: List<Statement>, other: List<Statement>): List<Statement>
+    ret concat(one, other)
+
+  fun bareViews(one: Dict<String, Findings>, other: Dict<String, Findings>): Dict<String, Findings>
+    ret _mergedTable(one, other, addFindings)
+
+  fun merged(into: Statements, index: Statements): Statements
+    ret with into(stOrdered = concat(into.stOrdered, index.stOrdered),
+        stIndex = _mergedTable(into.stIndex, index.stIndex, buckets),
+        stTraits = concat(into.stTraits, index.stTraits), stInstances = concat(into.stInstances, index.stInstances),
+        stTypesIdx = _mergedTable(into.stTypesIdx, index.stTypesIdx, addFindings),
+        stDataIdx = _mergedTable(into.stDataIdx, index.stDataIdx, addFindings),
+        stBareTypes = _mergedTable(into.stBareTypes, index.stBareTypes, bareViews),
+        stBareData = _mergedTable(into.stBareData, index.stBareData, bareViews),
+        stMembers = _mergedTable(into.stMembers, index.stMembers, (_earlier: MemberIdx, later: MemberIdx) => later))
+
+  ret match(head(indexes))
+    (first: Statements) => fold(dropOne(indexes), first, merged)
+    () => indexStatements(List())
+
+# `into` with `more`'s entries added; a key both hold keeps `combine` of the
+# two, `into`'s first. mergeIndexes' alone, but top-level: only a global
+# declaration may be generic (declare `<V>`).
+fun _mergedTable<V>(into: Dict<String, V>, more: Dict<String, V>, combine: (:V, :V): V): Dict<String, V>
+  fun added(table: Dict<String, V>, key: String): Dict<String, V>
+    ret match(get(more, key))
+      (value: V) => put(table, key, match(get(table, key))
+        (earlier: V) => combine(earlier, value)
+        () => value)
+      () => table
+
+  ret fold(keys(more), into, added)
 
 
 # ── ambient patterns ────────────────────────────────────────────────────────
@@ -381,7 +424,7 @@ enum Resolver
   # rrDerivesEq: the per-pass derived-equality analysis (Python
   # ResolverRoot.derives_equality's lazy set) — which top-level enums bring a
   # derived BasicEquality instance on this pass. Like rrComplex, a closure over
-  # a lazy value, so a pass that never compiles an enum never computes it.
+  # a set the root computes when it is built (_rootResolver says why not lazily).
   enum RRoot(rrComplex: (:String): Bool, rrDerivesEq: (:String): Bool, rrStmts: Statements,
       rrDiscriminators: Dict<String, Int>|None = None, rrOptLevel: Int = 0,
       rrEnumFields: Dict<String, List<EnumFieldSpec>>|None = None, rrBoxedLeaves: Set<String>|None = None,
@@ -453,11 +496,22 @@ fun rootResolver(statements: List<Statement>): RRoot
   ret rootResolver(statements, None)
 
 # A root on a BASE root (#136; Python ResolverRoot(statements, base)): the
-# libraries beneath, converged already and never rebuilt. The per-statement
-# tables hold this layer's own and fall back to the base; the whole-program
-# analyses (breakers, derived equality) read every layer's statements, the
-# program a single root would see.
+# libraries beneath, converged already and never rebuilt.
 fun rootResolver(statements: List<Statement>, base: RRoot|None): RRoot
+  ret _rootResolver(indexStatements(statements), base)
+
+# The root over a program indexed file by file (#253; Python
+# root_resolver_of_indexes): the files' indexes, in file order.
+fun rootResolverOfIndexes(indexes: List<Statements>, base: RRoot|None): RRoot
+  ret _rootResolver(mergeIndexes(indexes), base)
+
+# The per-statement tables hold this layer's own and fall back to the base; the
+# whole-program analyses (breakers, derived equality) read every layer's
+# statements, the program a single root would see. They are computed here, up
+# front, where Python's are lazy: reading a `[lazy]` let may suspend, which made
+# every caller of isComplexRoot and derivesEquality asynchronous and cost ~10 s
+# of CPU per self-compile, where computing both costs ~0.15 s in all.
+fun _rootResolver(own: Statements, base: RRoot|None): RRoot
   # Every root enum's derived fields, once per pass (the stAmbient pattern:
   # resolver-path readers asked ~938k times per self-compile otherwise).
   fun enumFields(acc: Dict<String, List<EnumFieldSpec>>, statement: Statement): Dict<String, List<EnumFieldSpec>>
@@ -465,7 +519,7 @@ fun rootResolver(statements: List<Statement>, base: RRoot|None): RRoot
       (enumeration: EnumStatement) if efIsRoot(enumeration) => put(acc, enumeration.name, deriveAllFields(enumeration))
       () => acc
 
-  let indexed = buildStatements(statements, base)
+  let indexed = _withAmbient(base, own)
   # The derived-equality analysis reads only type lookups, so a plain root over
   # the same index serves it (the full root cannot name itself here).
   let plain = RRoot((root) => false, (name) => false, indexed, None, 0, None, None, None, base)
@@ -473,7 +527,8 @@ fun rootResolver(statements: List<Statement>, base: RRoot|None): RRoot
   let breakers = computeBreakers(program)
   let derivable = derivableEnums(program, plain)
   ret RRoot((root) => contains(breakers, root), (name) => contains(derivable, name), indexed, None, 0,
-      fold(statements, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(indexed, base), base)
+      fold(indexed.stOrdered, Dict<String, List<EnumFieldSpec>>(), enumFields), None, mergedMembersTable(indexed, base),
+      base)
 
 fun findType(resolver: Resolver, query: String): Findings
   ret match(resolver)

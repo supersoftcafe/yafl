@@ -2,9 +2,11 @@
 for the tests that compare the port's `--stage` dumps with it.
 
 The program is a list of source files from parse onward (#253); a test's text
-is one file, named "x" as the port names standard input. Each stage is what
-compiler.py's `__iterate_and_compile` runs, in its order, so the parity tests
-share one copy of that order instead of keeping their own.
+is one file, named "x" as the port names standard input. The stages are
+compiler.py's `__iterate_and_compile` from convergence to block exits, in its
+order and with its error checks; the check phase is left out, as the port's
+dump modes leave it out. The parity tests share this one copy of the order
+instead of keeping their own.
 """
 from __future__ import annotations
 
@@ -105,8 +107,13 @@ def python_stage(text: str, stage: str) -> str:
     if stop == STAGES.index("generics"):
         return dumped(files)
 
+    undischarged = lowering.generics.report_undischarged_traits(program_statements(files))
+    if undischarged:
+        return printed(undischarged)
     files, resolver, _passes = _CONVERGE(files)
-    lowering.complex_enums.mark_complex_enums(program_statements(files))
+    _statements, enum_errors = lowering.complex_enums.mark_complex_enums(program_statements(files))
+    if enum_errors:
+        return printed(enum_errors)
     constants = lowering.constants.constant_values(program_statements(files))
     files = each_file(files, lambda statements: lowering.constants.inline_constants(statements, constants))
     if stop == STAGES.index("postmono"):

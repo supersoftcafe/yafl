@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Callable, TypeVar
 
+import pyast.resolver as g
 import pyast.statement as s
 
 R = TypeVar("R")
@@ -47,3 +48,9 @@ def each_file_reporting(files: list[SourceFile],
     lowered = [(file, lowering(file.statements)) for file in files]
     return ([dataclasses.replace(file, statements=statements) for file, (statements, _report) in lowered],
             [report for _file, (_statements, report) in lowered])
+
+
+def root_resolver_of_files(files: list[SourceFile], base: g.ResolverRoot | None = None) -> g.ResolverRoot:
+    """The root resolver over `files`: each file indexed on its own, and the
+    indexes merged in file order."""
+    return g.root_resolver_of_indexes([g.Statements(file.statements) for file in files], base)

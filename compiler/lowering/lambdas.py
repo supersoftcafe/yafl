@@ -280,5 +280,8 @@ def __convert_lambdas_to_functions(statements: list[s.Statement], all_statements
 
 
 def convert_lambdas_to_functions(statements: list[s.Statement], resolver: g.Resolver) -> list[s.Statement]:
-    """One file's statements; `resolver`, the program's."""
+    """One file's statements; `resolver`, the program's. Each file starts its
+    own set of taken names: a name is prefixed by the path of the function the
+    lambda sits in, and that function is in one file, so two files never mint
+    the same name."""
     return __convert_lambdas_to_functions(statements, resolver, set())
