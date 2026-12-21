@@ -18,26 +18,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-import compiler as c
-import lowering.complex_enums
-import lowering.constants
-import lowering.drops
-import lowering.instances
-import lowering.hashed
-import lowering.field_names
-import lowering.generics
-import lowering.ast_inline
-import lowering.integers
-import lowering.let_order
-import lowering.lower_lazy_lets
-import lowering.strings
-import lowering.hoist_nested
-import lowering.lambda_globals
-import lowering.lambda_lift
-import lowering.tail_loop
-from parsing.tokenizer import tokenize
-from parsing.parser import parse
-from tests.astdump import dump
+from tests.pipeline import python_stage
 
 from tests.testutil import stdlib_files, TimedTestCase as TestCase
 from tests.testutil import _RUN_ENV, _CLANG_BUILD_FLAGS, _STATIC_LINK
@@ -49,8 +30,6 @@ _CORPUS = stdlib_files() \
     + sorted((_REPO / "examples").glob("*.yafl")) \
     + sorted((_REPO / "bootstrap").rglob("*.yafl")) \
     + sorted((Path(__file__).parent / "corpus_converge").glob("*.yafl"))
-
-_CONVERGE = c.__dict__["__converge"]
 
 
 class TestBootstrapLazy(TestCase):
@@ -71,47 +50,7 @@ class TestBootstrapLazy(TestCase):
                                 lambda: self._python_lazy_uncached(text))
 
     def _python_lazy_uncached(self, text: str) -> str:
-        result = parse(tokenize(text, "x"))
-        self.assertFalse(result.errors, "python parse errors")
-        statements, _resolver, _passes = _CONVERGE(result.value)
-        statements = lowering.lambda_globals.lower_lambda_globals(statements)
-        statements, dropped = lowering.drops.insert_drops(statements)
-        if dropped:
-            statements, _resolver, _p2 = _CONVERGE(statements)
-        # Lower first-class `instance` statements before monomorphisation, as
-        # compiler.py does — the port's dump modes all run through postmonoRes,
-        # which includes it. Omitting it here made every stdlib file that
-        # declares an `instance` (complex, float, traits, …) diverge.
-        # [hashed] split before instance lowering, as compiler.py does.
-        statements, _herrs, _hchanged = lowering.hashed.lower_hashed(statements)
-        if _herrs:
-            return "".join(f"{e}\n" for e in sorted(set(str(x) for x in _herrs)))
-        if _hchanged:
-            statements, _resolver, _ph = _CONVERGE(statements)
-        statements, lowered = lowering.instances.lower_trait_instances(statements)
-        if lowered:
-            statements, _resolver, _p3b = _CONVERGE(statements)
-        statements, poly_errors = lowering.generics.convert_generic_to_concrete(
-            lowering.field_names.erase_field_names(statements))
-        if poly_errors:
-            return "".join(f"{e}\n" for e in sorted(set(poly_errors)))
-        unresolved = lowering.generics.report_unresolved_generic_calls(statements)
-        if unresolved:
-            return "".join(f"{e}\n" for e in sorted(set(unresolved)))
-        statements, resolver3, _p3 = _CONVERGE(statements)
-        statements, _enum_ref_errors = lowering.complex_enums.mark_complex_enums(statements)
-        statements = lowering.constants.inline_constants(statements)
-        statements = lowering.lambda_lift.lift_captured_calls(statements)
-        statements = lowering.hoist_nested.hoist_nested_functions(statements)
-        statements, tail_errors = lowering.tail_loop.lower_tail_loops(statements, resolver3)
-        if tail_errors:
-            return "".join(f"{e}\n" for e in sorted(set(tail_errors)))
-        statements = lowering.ast_inline.inline_ast(statements, 1)
-        statements = lowering.strings.fix_global_strings(statements)
-        statements = lowering.integers.fix_global_integers(statements)
-        statements = lowering.let_order.order_lets(statements)
-        statements = lowering.lower_lazy_lets.lower_lazy_lets(statements)
-        return dump(statements)
+        return python_stage(text, "lazy")
 
     def test_lazy_ast_matches_python(self):
         for path in _CORPUS:

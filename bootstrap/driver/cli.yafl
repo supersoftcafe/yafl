@@ -30,6 +30,7 @@ import System::IO
 
 import Bootstrap::Ast::AstDump
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Codegen::CreateCCode
 import Bootstrap::Driver::CliFormat
 import Bootstrap::Driver::Format
@@ -179,13 +180,13 @@ fun _cliCompile(options: CompilerOptions, enabled: Set<String>): Int|IOError
     (why: String) => exitWithErr($"error: {why}\n", 1)
     (sources: List<LibSource>) => match(parseUnits(sources))
       (failed: LoadErrors) => exitWithOut(printedDiagnostics(failed.diagnostics), 1)
-      (parsed: List<Statement>) => _cliBuild(options, enabled, parsed)
+      (parsed: List<SourceFile>) => _cliBuild(options, enabled, parsed)
 
 
-fun _cliBuild(options: CompilerOptions, enabled: Set<String>, parsed: List<Statement>): Int|IOError
+fun _cliBuild(options: CompilerOptions, enabled: Set<String>, parsed: List<SourceFile>): Int|IOError
   ret match(options.test ? testProgram(parsed) : parsed)
     (why: String) => exitWithOut(why, 1)
-    (program: List<Statement>) => projectBuild(program, options.libraryPaths, options.optimisationLevel,
+    (program: List<SourceFile>) => projectBuild(program, options.libraryPaths, options.optimisationLevel,
         options.profile, enabled,
         OptimiserOptions(options.inlineThreshold, !options.noLiteralDiscovery, options.literalStepBudget))
         |> (build) => _cliEmit(options, build)

@@ -9,6 +9,7 @@ import pyast.statement as s
 import pyast.expression as e
 
 import pyast.resolver as g
+from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
 import pyast.typespec as t
 
 from langtools import checked_cast
@@ -390,20 +391,22 @@ def __rebuild_enum_spec(statement: s.EnumStatement) -> s.EnumStatement:
 
 
 def __create_specialized_statements(
-    statements: list[s.Statement],
+    files: list[SourceFile],
     data_refs: InstanceRefs,
     type_refs: InstanceRefs
-) -> list[s.Statement]:
+) -> list[list[s.Statement]]:
     """
     Create specialized versions for all NamedStatements that match the concrete instantiations.
-    Keep original generic statements (they'll be pruned later).
+    Keep original generic statements (they'll be pruned later). Each file's
+    specialisations, in file order: a specialisation belongs to its generic's
+    file.
     """
-    specialized: list[s.Statement] = []
+    statements = program_statements(files)
     # Template formals for identity completion: root -> the declaration's
     # formal placeholder specs, in order.
-    template_formals = {st.name: tuple(tp.get_type() for tp in st.type_params)
-                        for st in statements
-                        if isinstance(st, s.EnumStatement) and st.type_params}
+    template_formals = {statement.name: tuple(parameter.get_type() for parameter in statement.type_params)
+                        for statement in statements
+                        if isinstance(statement, s.EnumStatement) and statement.type_params}
     # Tie-break beyond the uid spelling with the DEEP structural spelling:
     # uid collapses id-less specs, and a hash-order tie is unreproducible in
     # the bootstrap port (the last source of whole-compiler C divergence).
@@ -412,42 +415,52 @@ def __create_specialized_statements(
                       key=lambda item: (item[0],
                                         tuple(tp.as_unique_id_str() or "" for tp in item[1]),
                                         tuple(__deep_id(tp) for tp in item[1])))
+    # Each generic's requests, found by its name, in the sorted order.
+    requests: dict[str, list] = {}
+    for name, type_args in all_refs:
+        requests.setdefault(name, []).append(type_args)
     # Dedup by (specialised name, statement kind), not name alone: a class and
     # its synthesised constructor share a name, so both want the same specialised
     # name and must each be produced. (Simple classes hide this — they're
     # flattened away later — but an array class is never flattened, so its
     # constructor would otherwise be dropped and the call resolve to nothing.)
-    existing_keys = {(stmt.name, type(stmt).__name__) for stmt in statements}
+    existing = {(statement.name, type(statement).__name__) for statement in statements}
 
-    for stmt in statements:
-        if isinstance(stmt, s.NamedStatement) and stmt.type_params:
-            # Find all concrete instantiations for this generic
-            for n, type_args in all_refs:
-                if n == stmt.name:
-                    new_name = __create_unique_name(stmt.name, type_args)
-                    key = (new_name, type(stmt).__name__)
-                    if key in existing_keys:
-                        continue  # already specialized in a prior iteration
-                    specialized_stmt = __create_specialized_version(stmt, type_args,
-                                                                    template_formals)
-                    # For enum statements, rename the cloned VARIANT tree with
-                    # the same $generic$ suffix — the redirect pass mangles
-                    # leaf names inside every EnumSpec it visits, so the
-                    # statements those names refer to must match, and
-                    # _collect_leaf_names (which every _enum_spec rebuild
-                    # calls) reads the variant statement names. Leaving them
-                    # un-mangled baked ORIGINAL leaf names under the MANGLED
-                    # root, and that stale spec (served by
-                    # NewEnumExpression.get_type) failed assignability against
-                    # the correctly-mangled view — a specialised enum value
-                    # silently skipped its union boxing at emit.
-                    if isinstance(specialized_stmt, s.EnumStatement):
-                        specialized_stmt = __rename_variant_tree(specialized_stmt, type_args)
-                        specialized_stmt = __rebuild_enum_spec(specialized_stmt)
-                    specialized.append(specialized_stmt)
-                    existing_keys.add(key)  # prevent duplicate in the same iteration
+    def specialized_in(file_statements: list[s.Statement]) -> list[s.Statement]:
+        """The specialisations of the generics among one file's statements."""
+        existing_keys = set(existing)
+        specialized: list[s.Statement] = []
+        for statement in file_statements:
+            if not (isinstance(statement, s.NamedStatement) and statement.type_params):
+                continue
+            # Every concrete instantiation of this generic
+            for type_args in requests.get(statement.name, ()):
+                new_name = __create_unique_name(statement.name, type_args)
+                key = (new_name, type(statement).__name__)
+                if key in existing_keys:
+                    continue  # already specialized in a prior iteration
+                specialisation = __create_specialized_version(statement, type_args,
+                                                              template_formals)
+                # For enum statements, rename the cloned VARIANT tree with
+                # the same $generic$ suffix — the redirect pass mangles
+                # leaf names inside every EnumSpec it visits, so the
+                # statements those names refer to must match, and
+                # _collect_leaf_names (which every _enum_spec rebuild
+                # calls) reads the variant statement names. Leaving them
+                # un-mangled baked ORIGINAL leaf names under the MANGLED
+                # root, and that stale spec (served by
+                # NewEnumExpression.get_type) failed assignability against
+                # the correctly-mangled view — a specialised enum value
+                # silently skipped its union boxing at emit.
+                if isinstance(specialisation, s.EnumStatement):
+                    specialisation = __rename_variant_tree(specialisation, type_args)
+                    specialisation = __rebuild_enum_spec(specialisation)
+                specialized.append(specialisation)
+                existing_keys.add(key)  # prevent duplicate in the same iteration
 
-    return specialized
+        return specialized
+
+    return [specialized_in(file.statements) for file in files]
 
 
 def __replace_concrete_references(
@@ -551,7 +564,7 @@ def __finalize_specialized_enum_specs(statements: list[s.Statement], specialized
 
 
 def __generic_instance_providers(
-    statements: list[s.Statement]
+    statements: list[s.Statement], resolver: g.Resolver
 ) -> list[tuple[s.LetStatement, t.ClassSpec]]:
     """Generic trait INSTANCES, each paired with the trait pattern it implements
     expressed over the witness LET's placeholders.
@@ -562,7 +575,6 @@ def __generic_instance_providers(
     It is selected by constraint discharge: when some monomorphised `where`-clause
     needs `Box<Wrap<Leaf,Int>,Int>`, unifying it against the pattern recovers
     S=Leaf/T=Int (see __generic_instance_refs)."""
-    resolver = g.ResolverRoot(statements)
     providers: list[tuple[s.LetStatement, t.ClassSpec]] = []
     for st in statements:
         if not (isinstance(st, s.LetStatement) and st.type_params and 'trait' in st.attributes):
@@ -598,7 +610,6 @@ def __collect_concrete_constraints(statements: list[s.Statement]) -> dict[TypeId
     Keyed by the constraint's TOTAL spelling (not identity_of — is_concrete()
     deliberately counts a bare placeholder as concrete, so a constraint may
     carry one and must still be kept distinct, not collapsed onto None)."""
-    resolver = g.ResolverRoot(statements)
     found: dict[TypeId, t.ClassSpec] = {}
     def collect(_, thing):
         if isinstance(thing, s.NamedStatement):
@@ -613,8 +624,9 @@ def __collect_concrete_constraints(statements: list[s.Statement]) -> dict[TypeId
                 and thing.resolved_trait_scope.is_concrete()):
             found.setdefault(spelling_of(thing.resolved_trait_scope), thing.resolved_trait_scope)
         return rw.UNCHANGED
-    for st in statements:
-        st.search_and_replace(resolver, collect)
+    # Nothing is resolved by name, so the walk needs no resolver of the program.
+    for statement in statements:
+        statement.search_and_replace(g.ResolverRoot([]), collect)
     return found
 
 
@@ -667,7 +679,7 @@ def __mangled_from_spec(spec: t.TypeSpec) -> t.TypeSpec:
     return spec
 
 
-def __concrete_instance_interfaces(statements: list[s.Statement]) -> list[t.ClassSpec]:
+def __concrete_instance_interfaces(statements: list[s.Statement], resolver: g.Resolver) -> list[t.ClassSpec]:
     """The concrete interface(s) implemented by each NON-generic `[trait]`
     instance — e.g. `let [trait] _one: _OneStream` implements
     `Stream<One, Int, Never>`.
@@ -676,7 +688,6 @@ def __concrete_instance_interfaces(statements: list[s.Statement]) -> list[t.Clas
     generic instance's `where` constraints against, to pin down a type parameter
     the interface match alone left unbound. Only non-generic instances are
     collected; a generic one has nothing concrete to offer yet."""
-    resolver = g.ResolverRoot(statements)
     out: list[t.ClassSpec] = []
     for st in statements:
         if not (isinstance(st, s.LetStatement) and 'trait' in st.attributes and not st.type_params):
@@ -805,7 +816,7 @@ def __generic_instance_refs(
 _MAX_MONO_ROUNDS = 64
 
 
-def __convert_generics_iterative(statements: list[s.Statement]) -> "tuple[list[s.Statement], list]":
+def __convert_generics_iterative(files: list[SourceFile]) -> "tuple[list[SourceFile], list]":
     """
     Iteratively convert generics to concrete specialized versions.
     Keeps iterating until no new specialized statements are created — or until
@@ -831,6 +842,9 @@ def __convert_generics_iterative(statements: list[s.Statement]) -> "tuple[list[s
     seen_mono_refs: InstanceRefs = {}
 
     for _round in range(_MAX_MONO_ROUNDS):
+        # The requests are the program's as the round began; each file then
+        # makes its own specialisations and redirects its own references.
+        statements = program_statements(files)
         # Step 1: Find all concrete instantiations
         data_refs, type_refs = __find_concrete_instantiations(statements)
         seen_mono_refs = __merge_refs(seen_mono_refs, __merge_refs(data_refs, type_refs))
@@ -838,11 +852,12 @@ def __convert_generics_iterative(statements: list[s.Statement]) -> "tuple[list[s
         # Step 1b: Generic trait instances are selected by constraint discharge,
         # not by an explicit type-param reference. Discharge the constraints seen
         # so far against the generic instances, seeding witness-let refs.
+        resolver = root_resolver_of_files(files)
         for k, v in __collect_concrete_constraints(statements).items():
             seen_constraints.setdefault(k, v)
         data_refs = __merge_refs(data_refs, __generic_instance_refs(
-            __generic_instance_providers(statements), seen_constraints, seen_mono_refs,
-            __concrete_instance_interfaces(statements)))
+            __generic_instance_providers(statements, resolver), seen_constraints, seen_mono_refs,
+            __concrete_instance_interfaces(statements, resolver)))
 
         if not data_refs and not type_refs:
             # No concrete instantiations found - we're done iterating
@@ -850,8 +865,10 @@ def __convert_generics_iterative(statements: list[s.Statement]) -> "tuple[list[s
 
 
 
-        # Step 2: Create specialized versions for matching NamedStatements
-        specialized = __create_specialized_statements(statements, data_refs, type_refs)
+        # Step 2: Create specialized versions for matching NamedStatements,
+        # each file's.
+        made = __create_specialized_statements(files, data_refs, type_refs)
+        specialized = [statement for specialisations in made for statement in specialisations]
 
         # Step 2b: Scan newly-created specialized statements for extra concrete refs
         # that arose from type substitution.  Example: when get$generic$bigint_bigint is
@@ -872,23 +889,28 @@ def __convert_generics_iterative(statements: list[s.Statement]) -> "tuple[list[s
                 data_refs = __merge_refs(data_refs, extra_data)
                 type_refs = __merge_refs(type_refs, extra_type)
 
-        # Step 3: Replace concrete references with specialized names in ALL statements
-        # (including newly specialized ones).  We do this even when `specialized` is
-        # empty because a specialized statement created in the *previous* iteration
-        # may carry un-redirected refs (e.g. ClassSpec<bigint> in trait_params that
-        # only became concrete after K was substituted).  The redirect is cheap;
-        # skipping it causes LookupError in __resolve_trait_references.
-        statements = __replace_concrete_references(statements + specialized, data_refs, type_refs)
+        new_enum_names = {statement.name for statement in specialized if isinstance(statement, s.EnumStatement)}
+        all_specialized_enum_names |= new_enum_names
 
+        # Step 3: Replace concrete references with specialized names in ALL of
+        # a file's statements (including its newly specialized ones).  We do
+        # this even when `specialized` is empty because a specialized statement
+        # created in the *previous* iteration may carry un-redirected refs (e.g.
+        # ClassSpec<bigint> in trait_params that only became concrete after K
+        # was substituted).  The redirect is cheap; skipping it causes
+        # LookupError in __resolve_trait_references.
         # Step 4: Rebuild _enum_spec for ALL specialized enum statements now that
         # variant parameter types may have been redirected to concrete names.
         # We rebuild every known specialized enum (not just this iteration's new
         # ones) so that cross-enum field references (e.g. Dict.bucket pointing
         # to _DictBucket$generic$…) get updated as soon as the redirect lands.
-        new_enum_names = {stmt.name for stmt in specialized if isinstance(stmt, s.EnumStatement)}
-        all_specialized_enum_names |= new_enum_names
-        if all_specialized_enum_names:
-            statements = __finalize_specialized_enum_specs(statements, all_specialized_enum_names)
+        def redirected(file: SourceFile, specialisations: list[s.Statement]) -> SourceFile:
+            rewritten = __replace_concrete_references(file.statements + specialisations, data_refs, type_refs)
+            if all_specialized_enum_names:
+                rewritten = __finalize_specialized_enum_specs(rewritten, all_specialized_enum_names)
+            return dataclasses.replace(file, statements=rewritten)
+
+        files = each_file_with(files, made, redirected)
 
         if not specialized:
             # No new specialisations were needed; refs have been redirected.
@@ -904,25 +926,23 @@ def __convert_generics_iterative(statements: list[s.Statement]) -> "tuple[list[s
         from collections import Counter
         counts = Counter(n for n, _ in seen_mono_refs)
         offenders = sorted(n for n, cnt in counts.items() if cnt >= _MAX_MONO_ROUNDS // 2)
-        by_name = {stmt.name: stmt for stmt in statements}
+        by_name = {statement.name: statement for statement in program_statements(files)}
         if offenders:
-            return statements, [Error(
+            return files, [Error(
                 by_name[n].line_ref if n in by_name else LineRef.synthetic("$generics", 1, 1),
                 f"polymorphic recursion: `{g.simple_name(g.bare_name(n))}` is "
                 f"instantiated at ever-deeper type arguments ({counts[n]} distinct "
                 f"instantiations without stabilising) — a recursive call must use "
                 f"the function's own type parameters, not a compound of them "
                 f"(e.g. Wrap<T>)") for n in offenders]
-        return statements, [Error(LineRef.synthetic("$generics", 1, 1),
+        return files, [Error(LineRef.synthetic("$generics", 1, 1),
             f"generic instantiation did not stabilise after {_MAX_MONO_ROUNDS} "
             f"rounds — likely polymorphic recursion through mutually recursive "
             f"generics; recursive calls must use the functions' own type "
             f"parameters")]
 
     # After iterations are stable, prune unused generics
-    statements = __prune_unused_generics(statements)
-
-    return statements, []
+    return each_file(files, __prune_unused_generics), []
 
 
 def __implements_trait(resolver: g.Resolver, tr: s.LetStatement,
@@ -964,7 +984,7 @@ def __trait_display(spec: t.ClassSpec) -> str:
     return base
 
 
-def report_undischarged_traits(statements: list[s.Statement]) -> "list":
+def report_undischarged_traits(files: list[SourceFile]) -> "list":
     """Post-monomorphisation guard, the counterpart of
     report_unresolved_generic_calls for TRAIT scope.
 
@@ -980,7 +1000,7 @@ def report_undischarged_traits(statements: list[s.Statement]) -> "list":
     exactly what would have crashed."""
     from parsing.parselib import Error
     errors: list[Error] = []
-    resolver = g.ResolverRoot(statements)
+    resolver = root_resolver_of_files(files)
     traits = resolver.get_traits()
     seen: set[str] = set()
 
@@ -1013,7 +1033,7 @@ def report_undischarged_traits(statements: list[s.Statement]) -> "list":
                   f"(needed by `{method}`) — the choice is ambiguous")))
         return rw.UNCHANGED
 
-    for statement in statements:
+    for statement in program_statements(files):
         if getattr(statement, "type_params", None):
             continue  # a surviving generic template: its TRAIT refs are legitimately
                       # unbound, exactly as report_unresolved_generic_calls assumes
@@ -1021,7 +1041,7 @@ def report_undischarged_traits(statements: list[s.Statement]) -> "list":
     return errors
 
 
-def __resolve_trait_references(statements: list[s.Statement]) -> list[s.Statement]:
+def __resolve_trait_references(files: list[SourceFile]) -> list[SourceFile]:
     """
     After monomorphization, replace TRAIT-scope function references with DotExpressions
     on the concrete [trait] provider instance.
@@ -1034,7 +1054,7 @@ def __resolve_trait_references(statements: list[s.Statement]) -> list[s.Statemen
     method call.  discover_global_function_calls then optimises the vtable dispatch to
     a direct call where only one implementation exists.
     """
-    resolver = g.ResolverRoot(statements)
+    resolver = root_resolver_of_files(files)
     traits = resolver.get_traits()
 
     def implements_trait(tr: s.LetStatement, trait_spec: t.ClassSpec) -> bool:
@@ -1101,7 +1121,8 @@ def __resolve_trait_references(statements: list[s.Statement]) -> list[s.Statemen
         provider_expr = e.NamedExpression(thing.line_ref, provider.name)
         return e.DotExpression(thing.line_ref, provider_expr, method_datas[0].unique_name)
 
-    return [rw.resolved(stmt.search_and_replace(resolver, redirect), stmt) for stmt in statements]
+    return each_file(files, lambda statements: [rw.resolved(statement.search_and_replace(resolver, redirect), statement)
+                                                for statement in statements])
 
 
 def _concrete_interface_method_type(r: g.Resolver, trait_spec: t.ClassSpec, name: str) -> t.TypeSpec | None:
@@ -1126,7 +1147,7 @@ def _concrete_interface_method_type(r: g.Resolver, trait_spec: t.ClassSpec, name
     return rw.resolved(iface_type.search_and_replace(r, sub), iface_type)
 
 
-def report_unresolved_generic_calls(statements: list[s.Statement]) -> "list":
+def report_unresolved_generic_calls(files: list[SourceFile]) -> "list":
     """Post-monomorphisation guard: a reference from NON-generic code to a
     still-generic function means call-site inference could not ground its type
     arguments (nothing in the arguments or the expected type mentioned them).
@@ -1136,7 +1157,7 @@ def report_unresolved_generic_calls(statements: list[s.Statement]) -> "list":
     from parsing.parselib import Error
     from pyast.expression.access import NamedExpression
     errors: list[Error] = []
-    resolver = g.ResolverRoot(statements)
+    resolver = root_resolver_of_files(files)
 
     def scan(res: g.Resolver, thing):
         if not isinstance(thing, NamedExpression):
@@ -1164,14 +1185,14 @@ def report_unresolved_generic_calls(statements: list[s.Statement]) -> "list":
                 f"`{name}` here — write them explicitly: {name}<...>(...)"))
         return rw.UNCHANGED
 
-    for statement in statements:
+    for statement in program_statements(files):
         if getattr(statement, "type_params", None):
             continue  # a surviving generic template: its body is legitimately generic
         statement.search_and_replace(resolver, scan)
     return errors
 
 
-def convert_generic_to_concrete(statements: list[s.Statement]) -> "tuple[list[s.Statement], list]":
+def convert_generic_to_concrete(files: list[SourceFile]) -> "tuple[list[SourceFile], list]":
     """
     Monomorphization pass: Convert generic statements to concrete specialized versions.
 
@@ -1203,8 +1224,7 @@ def convert_generic_to_concrete(statements: list[s.Statement]) -> "tuple[list[s.
     Second iteration finds helper<Int>, creates helper$generic$int32.
     Third iteration finds no new instantiations, prunes original generics.
     """
-    converted, errors = __convert_generics_iterative(statements)
+    converted, errors = __convert_generics_iterative(files)
     if errors:
-        return statements, errors
-    resolved = __resolve_trait_references(converted)
-    return resolved, []
+        return files, errors
+    return __resolve_trait_references(converted), []

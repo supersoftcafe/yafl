@@ -11,6 +11,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Ir::Ir
 import Bootstrap::Nodes::Statement::Lets
@@ -20,8 +21,9 @@ import Bootstrap::Types::CheckTypes
 
 # ══ the lowering ════════════════════════════════════════════════════════════
 
-fun lowerLazyLets(statements: List<Statement>): List<Statement>
-  let resolver = rootResolver(statements)
+# Across the program: a file may read another's deferred lets.
+fun lowerLazyLets(files: List<SourceFile>): List<SourceFile>
+  let resolver = rootResolverOfFiles(files, None)
 
   # THE decision is staticGlobalPlan, the routine the static emitter uses, so
   # promotion and emission can never disagree.
@@ -50,8 +52,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
   fun unchanged(acc: Dict<String, TypeSpec>, _expression: Expression): Dict<String, TypeSpec>
     ret acc
 
-  let promotedStatements = powerMap(statements, promoted) |> _splitDeferredDestructures
-  let lazies = foldStatements(promotedStatements, collected, unchanged, Dict<String, TypeSpec>())
+  let promotedFiles = eachFile(files, (statements) => powerMap(statements, promoted) |> _splitDeferredDestructures)
+  let lazies = foldStatements(programStatements(promotedFiles), collected, unchanged, Dict<String, TypeSpec>())
 
   fun reference(expression: Expression): Expression|None
     ret match(expression)
@@ -77,8 +79,8 @@ fun lowerLazyLets(statements: List<Statement>): List<Statement>
       () => None
 
   if isEmpty(lazies)
-    ret promotedStatements
-  ret rewriteStatements(promotedStatements, Rewrite(reference, keepSpec, wrapped))
+    ret promotedFiles
+  ret eachFile(promotedFiles, (statements) => rewriteStatements(statements, Rewrite(reference, keepSpec, wrapped)))
 
 # A deferred value is one slot, so every deferred destructure — in a block or
 # an `if` branch — becomes simple deferred lets

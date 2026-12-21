@@ -72,22 +72,37 @@ emission machinery.
 
 ## 2. The compile fixpoint
 
-`compiler.py::__iterate_and_compile` is the heart:
+`compiler.py::__converge` is the heart (the port's `converge`, in
+`frontend/converge.yafl`). The program is a list of source files from the parse
+onward (#253), and a pass takes each file on its own:
 
 ```python
-for iteration_count in range(1, _MAX_COMPILE_ITERATIONS + 1):
-    resolver = g.ResolverRoot(statements)
-    new_statements = [x for stmt in statements for x in __compile(stmt, resolver, None)]
-    if new_statements == statements:
-        break
-    statements = new_statements
+indexes = [index_statements(file.statements) for file in files]
+for passes in range(1, _MAX_COMPILE_ITERATIONS + 1):
+    resolver = root_resolver_of_indexes(indexes, base)
+    outcomes = each_file_with(files, indexes, lambda file, index: file_pass(resolver, file, index))
+    if not any(outcome.changed for outcome in outcomes):
+        return ...
+    ...                                    # the cycle watch's bookkeeping
+    files = [outcome.file for outcome in outcomes]
+    indexes = [outcome.index for outcome in outcomes]
 ```
+
+`file_pass` is the whole of a pass for one file: it compiles each of the
+file's statements against `resolver` — the program as the pass began — reports
+whether that changed the file, and indexes what it made; a file the pass left
+alone keeps the index it had. What is left between passes is bookkeeping:
+merge the files' indexes into the next pass's resolver (`merge_indexes`, in
+file order, which is the index one walk over every statement would build), and
+decide whether to go on. In the port each file is a task of its own, and so is
+each statement within it.
 
 Each pass rewrites every statement once; the loop stops when a whole pass
 changes nothing. There is no dependency ordering and no "phases" — a node that
 cannot make progress this pass (a name that doesn't resolve yet, a generic
 argument still unknown) simply returns itself unchanged and tries again next
-pass, when some other node's progress may have unblocked it.
+pass, when some other node's progress may have unblocked it. No statement sees
+another's output within a pass, in its own file or any other.
 
 **A fixpoint that never settles is usually the PROGRAM's problem.** Two
 parameters can chase each other: each `match` arm is a narrow lower bound for
@@ -97,9 +112,9 @@ answers disagree, for ever. The loop watches for that with Brent's cycle
 detection — one retained tree (the tortoise), which the hare jumps to whenever
 it has travelled the current window, the window doubling each time — so a
 cycle of any period closes against it, not merely period 2. The watch starts
-at `_CYCLE_WATCH_FROM` passes, because the comparison it costs is a whole-tree
-walk and anything still moving that late is not settling (the port itself
-converges in 15).
+at `_CYCLE_WATCH_FROM` passes, because the comparison it costs is a walk of
+every file and anything still moving that late is not settling (the port
+itself converges in 15).
 
 On a repeat, the two consecutive trees are walked in lockstep and every
 INFERRED declaration whose type differs is reported against its own line:
@@ -126,10 +141,11 @@ and must fail loudly, not be papered over at emission time.
 
 Two further consequences a newcomer must internalise:
 
-**Statement equality is the termination test.** `new_statements == statements`
-is ordinary dataclass `==`. Therefore every field participating in equality is
-part of "program identity", and every field excluded with `compare=False` is
-declaring *"changes to me must not keep the loop spinning"*. Excluding a field
+**Statement equality is the termination test.** Each file's
+`statements == file.statements` is ordinary dataclass `==`. Therefore every
+field participating in equality is part of "program identity", and every field
+excluded with `compare=False` is declaring *"changes to me must not keep the
+loop spinning"*. Excluding a field
 is a convergence-contract decision, not a style choice — each such field
 carries a comment saying why.
 
@@ -242,9 +258,15 @@ have — look for that instead.
 ## 4. Name resolution — the resolver onion
 
 A `Resolver` answers `find_type(name)` / `find_data(name)` and a few context
-queries. `ResolverRoot` indexes the top-level statements; every scope the
-compiler enters adds ONE delegating layer that overrides exactly the aspect it
-changes and forwards the rest:
+queries. `ResolverRoot` indexes the top-level statements: each file is indexed
+on its own (`index_statements`) and the files' indexes merged in file order
+(`merge_indexes`), which `root_resolver_of_files` does in one call. The
+whole-program analyses a root answers (which enums are complex, which derive
+equality) are computed the first time something asks in Python, and when the
+root is built in the port, where a lazy value would make every caller wait on
+it as a task. Every
+scope the compiler enters adds ONE delegating layer that overrides exactly the
+aspect it changes and forwards the rest:
 
 - `AddScopeResolution` — a statement's imports (`System::` prefixes).
 - `ResolverType` — a generic declaration's type parameters.

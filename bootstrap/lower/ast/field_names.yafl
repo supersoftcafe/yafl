@@ -25,6 +25,7 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Nodes::Expression
 import Bootstrap::Nodes::Statement::Function
@@ -35,7 +36,8 @@ import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Assignability
 import Bootstrap::Types::Conversions
 
-fun eraseFieldNames(statements: List<Statement>): List<Statement>
+# The files with every tuple field name erased.
+fun eraseFieldNames(files: List<SourceFile>): List<SourceFile>
   # A tuple field read takes its position.
   fun positionOf(dot: DotExpression, entries: List<TupleEntrySpec>): Int
     ret match(findIndex(entries, (entry) => entry.name == dot.member))
@@ -70,9 +72,14 @@ fun eraseFieldNames(statements: List<Statement>): List<Statement>
           with tuple(expressions = map(tuple.expressions, (entry) => with entry(name = "")))
       () => None
 
-  ret walkStatements(statements, rootResolver(statements), false,
-      Walk<Bool>(byPosition, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
-      |> (positioned) => rewriteStatements(positioned, Rewrite(unnamedValue, unnamedType, keepStatement))
+  # One file's statements; `resolver`, the program's.
+  fun erased(resolver: Resolver, statements: List<Statement>): List<Statement>
+    ret walkStatements(statements, resolver, false,
+        Walk<Bool>(byPosition, unchangedStatement<Bool>, unchangedSpec<Bool>)).result
+        |> (positioned) => rewriteStatements(positioned, Rewrite(unnamedValue, unnamedType, keepStatement))
+
+  let resolver = rootResolverOfFiles(files, None)
+  ret eachFile(files, (statements) => erased(resolver, statements))
 
 # The tuple inside `target` that a `source` tuple's fields bind to, the way
 # the conversion engine finds it: the target itself, the tuple variant of a

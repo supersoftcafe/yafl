@@ -28,6 +28,7 @@ from pathlib import Path
 
 import libraries
 
+from pyast.source_files import program_statements
 from tests.testutil import TimedTestCase as TestCase
 
 _REPO = Path(__file__).parent.parent.parent
@@ -282,9 +283,9 @@ class TestBootstrapLibraries(TestCase):
         """
         import compiler as c
         tokenize_and_parse = getattr(c, "__tokenize_and_parse")
-        stmts, errors = tokenize_and_parse([c.Input(src, "x")])
+        files, errors = tokenize_and_parse([c.Input(src, "x")])
         self.assertFalse(errors, errors)
-        return c._candidate_namespaces(stmts)
+        return c._candidate_namespaces(program_statements(files))
 
     def test_TRANSITIVE_loading_follows_what_was_just_loaded(self):
         """The worklist is a fixpoint: a loaded library's own imports count.

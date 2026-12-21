@@ -28,6 +28,7 @@ from typing import Any
 import pyast.statement as s
 import pyast.expression as e
 import pyast.resolver as g
+from pyast.source_files import SourceFile, each_file, program_statements
 import pyast.typespec as t
 import pyast.rewrite as rw
 
@@ -125,8 +126,8 @@ def _validate(pattern: str) -> str | None:
     return None
 
 
-def fix_global_regexes(layers: list[list[s.Statement]],
-                       libraries: list[str | None]) -> tuple[list[list[s.Statement]], list[Error]]:
+def fix_global_regexes(layers: list[list[SourceFile]],
+                       libraries: list[str | None]) -> tuple[list[list[SourceFile]], list[Error]]:
     """`layers`: the program's layers (#136); `libraries`, the library that
     declares each (None: the program). Each layer's literals become globals
     of that layer, so a layer never changes because another one did (#26)."""
@@ -140,7 +141,11 @@ def __rx_name(library: str | None, index: int) -> str:
     return f"$regexes::regex@{index}" if library is None else f"$regexes::regex@{library}@{index}"
 
 
-def __rx_layer(layer: list[s.Statement], library: str | None) -> tuple[list[s.Statement], list[Error]]:
+# The globals' own file, ahead of the layer's: no source file holds them.
+_REGEX_FILE = "$regexes"
+
+
+def __rx_layer(layer: list[SourceFile], library: str | None) -> tuple[list[SourceFile], list[Error]]:
     # Collect every regex literal (with a line_ref for error reporting).
     found: dict[str, LineRef] = {}
 
@@ -149,8 +154,8 @@ def __rx_layer(layer: list[s.Statement], library: str | None) -> tuple[list[s.St
             found.setdefault(thing.pattern, thing.line_ref)
         return rw.UNCHANGED
 
-    for x in layer:
-        x.search_and_replace(g.ResolverRoot([]), collect)
+    for statement in program_statements(layer):
+        statement.search_and_replace(g.ResolverRoot([]), collect)
     if not found:
         return layer, []
 
@@ -163,12 +168,12 @@ def __rx_layer(layer: list[s.Statement], library: str | None) -> tuple[list[s.St
     # One global per distinct pattern. Sorted before numbering, like
     # $strings — set/dict order must never reach name generation.
     def create_global(index: int, pattern: str) -> s.LetStatement:
-        lr = LineRef.synthetic("$regexes", index + 1, 1)
-        init = e.CallExpression(lr,
-            e.NamedExpression(lr, "System::Regex"),
-            e.TupleExpression(lr, [e.TupleEntryExpression.invented(None, e.StringExpression(lr, pattern))]))
-        return s.LetStatement(lr, __rx_name(library, index), ImportGroup(()), {}, (),
-                              init, t.NamedSpec(lr, "System::Regex"))
+        line = LineRef.synthetic(_REGEX_FILE, index + 1, 1)
+        init = e.CallExpression(line,
+            e.NamedExpression(line, "System::Regex"),
+            e.TupleExpression(line, [e.TupleEntryExpression.invented(None, e.StringExpression(line, pattern))]))
+        return s.LetStatement(line, __rx_name(library, index), ImportGroup(()), {}, (),
+                              init, t.NamedSpec(line, "System::Regex"))
 
     global_statements = {pattern: create_global(index, pattern)
                          for index, pattern in enumerate(sorted(found))}
@@ -180,4 +185,7 @@ def __rx_layer(layer: list[s.Statement], library: str | None) -> tuple[list[s.St
             return references[thing.pattern]
         return thing
 
-    return list(global_statements.values()) + [x.search_and_replace(g.ResolverRoot([]), replace) for x in layer], []
+    root = g.ResolverRoot([])
+    rewritten = each_file(layer, lambda statements: [statement.search_and_replace(root, replace)
+                                                     for statement in statements])
+    return [SourceFile(_REGEX_FILE, list(global_statements.values()))] + rewritten, []

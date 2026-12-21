@@ -427,6 +427,10 @@ class Statements:
 
     A changed statement set is a *new* `Statements` built from the new
     contents, so there is never a stale index to reason about across passes.
+
+    A program is indexed file by file (#253), each file on its own, and the
+    files' indexes merged in file order (`merge_indexes`): the merge is the
+    index one walk over every statement would build.
     """
     __slots__ = ("_ordered", "_index", "_types_index", "_data_index",
                  "_bare_types", "_bare_data", "traits", "instances")
@@ -522,8 +526,58 @@ class Statements:
 
     __hash__ = None  # ordered contents are the identity; not hashable
 
+    @staticmethod
+    def merged(into: "Statements", index: "Statements") -> "Statements":
+        """`into` then `index`, assembled from the two indexes' tables, not
+        walked again: the index one walk over both their statements builds. A
+        bucket lists its declarations in statement order, so the merged bucket
+        is the two buckets one after the other; every other table is keyed by
+        name."""
+        def buckets(one: tuple, other: tuple) -> tuple:
+            return one + other
+
+        def bare_views(one: dict, other: dict) -> dict:
+            return _merged_table(one, other, _join)
+
+        joined = object.__new__(Statements)
+        joined._ordered = into._ordered + index._ordered
+        joined._index = _merged_table(into._index, index._index, buckets)
+        joined.traits = into.traits + index.traits
+        joined.instances = into.instances + index.instances
+        joined._types_index = _merged_table(into._types_index, index._types_index, _join)
+        joined._data_index = _merged_table(into._data_index, index._data_index, _join)
+        joined._bare_types = _merged_table(into._bare_types, index._bare_types, bare_views)
+        joined._bare_data = _merged_table(into._bare_data, index._bare_data, bare_views)
+        return joined
+
     def __add__(self, other: "Iterable[s.Statement]") -> "Statements":
         return Statements(self._ordered + tuple(other))
+
+
+def index_statements(statements: "Iterable[s.Statement]") -> Statements:
+    """One file's index."""
+    return Statements(statements)
+
+
+def merge_indexes(indexes: "Sequence[Statements]") -> Statements:
+    """Files' indexes as one, in file order: the index one walk over all their
+    statements builds."""
+    if not indexes:
+        return Statements(())
+    result = indexes[0]
+    for index in indexes[1:]:
+        result = Statements.merged(result, index)
+    return result
+
+
+def _merged_table(into: dict, more: dict, combine: Callable) -> dict:
+    """`into` with `more`'s entries added; a key both hold keeps `combine` of
+    the two, `into`'s first. Statements.merged's alone, but top-level as the
+    port's must be: only a global declaration may be generic (declare `<V>`)."""
+    table = dict(into)
+    for key, value in more.items():
+        table[key] = combine(table[key], value) if key in table else value
+    return table
 
 
 def _under(by_ns: "dict[str, Findings] | None", scopes: tuple) -> "Findings":
@@ -581,8 +635,9 @@ class ResolverRoot(Resolver):
         self.__enum_fields: dict[str, tuple] = {}
         # Lazy breaker analysis (derived is_complex) — computed once per
         # resolver from its own statements, the same lifetime as every other
-        # per-pass cache. The port mirrors with a memoized closure carried by
-        # RRoot (mechanism parity).
+        # per-pass cache. The port computes it when the root is built: reading
+        # a `[lazy]` there may suspend, which costs more than the analysis
+        # (resolver.yafl's _rootResolver).
         self.__breakers = None
         # Lazy per-leaf threshold analysis (derived is_boxed_leaf) — same
         # lifetime and safety argument as the breaker set it builds on.
@@ -785,6 +840,12 @@ class ResolverRoot(Resolver):
                 own = tuple(p.name for p in inst.type_params)
                 entries.append((ns, pat, own))
         return entries, blocked
+
+
+def root_resolver_of_indexes(indexes: "Sequence[Statements]", base: "ResolverRoot | None" = None) -> "ResolverRoot":
+    """The root over a program indexed file by file (#253): the files'
+    indexes, in file order."""
+    return ResolverRoot(merge_indexes(indexes), base)
 
 
 class AddScopeResolution(DelegatingResolver):

@@ -36,8 +36,8 @@ class TestApplicationDiscriminatorPreservation(TestCase):
         self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
 
     def test_lower_lazy_lets_preserves_discriminators(self):
-        result = lowering.lower_lazy_lets.lower_lazy_lets([])  # statement-list pass; empty input is fine
-        self.assertEqual(result, [])  # sanity: no statements in, no statements out
+        result = lowering.lower_lazy_lets.lower_lazy_lets([])  # a pass over files; no files is fine
+        self.assertEqual(result, [])  # sanity: no files in, no files out
 
     def test_async_lower_preserves_discriminators(self):
         result = async_lower.lower_async(self._app_with_discriminators())

@@ -15,6 +15,7 @@ from parsing.tokenizer import tokenize
 import parsing.parser as parser
 import pyast.typespec as t
 import pyast.statement as s
+from pyast.source_files import SourceFile, program_statements
 import lowering.simple_classes as simple_classes
 
 from tests.testutil import TimedTestCase as TestCase
@@ -111,7 +112,7 @@ class TestArrayClassNeverFlattened(TestCase):
     def test_two_field_array_class_survives_lowering(self):
         cls = parser.parse_statement(
             tokenize("class [final] CustomArray(length: Int32, array: Int32[length])\n", "f")).value
-        out = simple_classes.lower_simple_classes([cls])
+        out = program_statements(simple_classes.lower_simple_classes([SourceFile("f", [cls])]))
         self.assertTrue(any(isinstance(x, s.ClassStatement) for x in out),
                         "array class must not be flattened to a struct")
 
@@ -119,7 +120,7 @@ class TestArrayClassNeverFlattened(TestCase):
         # Control: an ordinary 2-field class IS flattened away, so the guard
         # above is what keeps the array class, not some unrelated condition.
         cls = parser.parse_statement(tokenize("class Point(x: Int32, y: Int32)\n", "f")).value
-        out = simple_classes.lower_simple_classes([cls])
+        out = program_statements(simple_classes.lower_simple_classes([SourceFile("f", [cls])]))
         self.assertFalse(any(isinstance(x, s.ClassStatement) for x in out),
                          "a plain small class should be flattened to a struct")
 

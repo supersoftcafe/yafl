@@ -18,6 +18,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Lower::Ast::Linearity
@@ -38,7 +39,10 @@ class [final] _Expression(value: Expression, changed: Bool)
 class [final] _Statement(value: Statement, changed: Bool)
 class [final] _Statements(statements: List<Statement>, changed: Bool)
 
-fun insertDrops(statements: List<Statement>, resolver: Resolver): (statements: List<Statement>, changed: Bool)
+# The files with the drops in, and whether there was one. `base`: the layers
+# beneath, which these files resolve against.
+fun insertDrops(files: List<SourceFile>, base: RRoot|None): (files: List<SourceFile>, changed: Bool)
+  let resolver = rootResolverOfFiles(files, base)
   let dropName = match(soleItem(findType(resolver, "System::Drop")))
     (found: Found) => stmtName(found.statement)
     () => None
@@ -62,11 +66,14 @@ fun insertDrops(statements: List<Statement>, resolver: Resolver): (statements: L
           |> (inner) => _Statement(with written(statements = inner.statements), inner.changed)
       () => member(statement)
 
-  # Each statement rewritten on a task of its own: one statement's drops do not
-  # read another's (Python's insert_drops, statement by statement).
-  let parts = powerMap(statements, rewritten)
+  # One file: each statement rewritten on a task of its own, as one statement's
+  # drops do not read another's (Python's insert_drops, statement by statement).
+  fun droppedFile(statements: List<Statement>): (statements: List<Statement>, report: Bool)
+    let parts = powerMap(statements, rewritten)
+    ret (statements = map(parts, (part) => part.value), report = any(parts, (part) => part.changed))
 
-  ret (statements = map(parts, (part) => part.value), changed = any(parts, (part) => part.changed))
+  let dropped = eachFileReporting(files, droppedFile)
+  ret (files = dropped.files, changed = any(dropped.reports, (changed) => changed))
 
 
 # ══ droppability ════════════════════════════════════════════════════════════

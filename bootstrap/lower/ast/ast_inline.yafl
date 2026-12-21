@@ -21,6 +21,7 @@ import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
@@ -42,19 +43,21 @@ let _maxIterations = 10
 # values flattened. Each function counts the suffixes its inlines make
 # ($inl1, $inl2, …) in its own `inlineSuffixes`, so the names are the same in both
 # compilers whatever order the functions are rewritten in.
-fun inlineAst(statements: List<Statement>): List<Statement>
-  ret _flattenBlockValues(_inlineRounds(statements, rootResolver(statements), 0))
+fun inlineAst(files: List<SourceFile>): List<SourceFile>
+  ret _inlineRounds(files, rootResolverOfFiles(files, None), 0)
+      |> (inlined) => eachFile(inlined, _flattenBlockValues)
 
-# Rounds until nothing is inlinable or a round changes nothing. Within a round
-# each function is rewritten on a task of its own: it reads only the round's
-# catalog and the resolver, and numbers its own suffixes. A round rewrites
-# bodies only, never a declaration, so one resolver serves every round.
-fun [tail] _inlineRounds(statements: List<Statement>, resolver: Resolver, round: Int): List<Statement>
+# Rounds until nothing is inlinable or a round changes nothing. A round's
+# catalog is the program as the round began. Within a round each function is
+# rewritten on a task of its own: it reads only the catalog and the resolver,
+# and numbers its own suffixes. A round rewrites bodies only, never a
+# declaration, so one resolver serves every round.
+fun [tail] _inlineRounds(files: List<SourceFile>, resolver: Resolver, round: Int): List<SourceFile>
   if round >= _maxIterations
-    ret statements
-  let catalog = _buildCatalog(statements)
+    ret files
+  let catalog = _buildCatalog(programStatements(files))
   if isEmpty(catalog)
-    ret statements
+    ret files
 
   fun rewritten(statement: Statement): (statement: Statement, changed: Bool)
     ret match(statement)
@@ -62,9 +65,12 @@ fun [tail] _inlineRounds(statements: List<Statement>, resolver: Resolver, round:
           |> (out) => (statement = out.function, changed = out.changed)
       () => (statement = statement, changed = false)
 
-  let out = powerMap(statements, rewritten)
-  let next = map(out, (one) => one.statement)
-  ret any(out, (one) => one.changed) ? _inlineRounds(next, resolver, round + 1) : next
+  fun rewrittenFile(statements: List<Statement>): (statements: List<Statement>, report: Bool)
+    let out = powerMap(statements, rewritten)
+    ret (statements = map(out, (one) => one.statement), report = any(out, (one) => one.changed))
+
+  let next = eachFileReporting(files, rewrittenFile)
+  ret any(next.reports, (changed) => changed) ? _inlineRounds(next.files, resolver, round + 1) : next.files
 
 
 # ══ node counting, references, substitution ═════════════════════════════════

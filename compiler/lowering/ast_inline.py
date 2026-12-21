@@ -37,6 +37,7 @@ from typing import Any
 import pyast.expression as e
 import pyast.match as m
 import pyast.resolver as g
+from pyast.source_files import SourceFile, each_file, each_file_reporting, program_statements, root_resolver_of_files
 import pyast.statement as s
 import pyast.typespec as t
 
@@ -470,8 +471,9 @@ def _flatten_block_values(statements: list[s.Statement]) -> list[s.Statement]:
             if changed:
                 return dataclasses.replace(thing, statements=merged, value=value)
         return rw.UNCHANGED
-    resolver = g.ResolverRoot(statements)
-    return [rw.resolved(stmt.search_and_replace(resolver, flatten), stmt) for stmt in statements]
+    # Nothing is resolved by name.
+    return [rw.resolved(statement.search_and_replace(g.ResolverRoot([]), flatten), statement)
+            for statement in statements]
 
 
 def _beta_reduce_lambda(lambda_expr: e.LambdaExpression,
@@ -661,7 +663,7 @@ def _rewrite_function(fn: s.FunctionStatement,
 _MAX_ITERATIONS = 10
 
 
-def inline_ast(statements: list[s.Statement], optimization_level: int = 0) -> list[s.Statement]:
+def inline_ast(files: list[SourceFile], optimization_level: int = 0) -> list[SourceFile]:
     """Run function inlining and lambda beta-reduction to fixpoint.
 
     Runs before lambda lifting so that lambdas inlined away here never
@@ -671,12 +673,14 @@ def inline_ast(statements: list[s.Statement], optimization_level: int = 0) -> li
     """
     # Nested functions were hoisted by the lowering/hoist_nested.py stage
     # (before tail_loop); bodies here contain no FunctionStatements.
-    current = list(statements)
+    current = files
     # A round rewrites bodies only, never a declaration, so one resolver
     # serves every round.
-    global_resolver = g.ResolverRoot(current)
+    global_resolver = root_resolver_of_files(current)
     for _ in range(_MAX_ITERATIONS):
-        catalog = _build_catalog(current, optimization_level)
+        # The program as the round began: a function inlines what every file
+        # held then.
+        catalog = _build_catalog(program_statements(current), optimization_level)
         if not catalog:
             break
 
@@ -687,10 +691,13 @@ def inline_ast(statements: list[s.Statement], optimization_level: int = 0) -> li
                 return _rewrite_function(statement, catalog, global_resolver)
             return statement, False
 
-        out = [rewritten(statement) for statement in current]
-        current = [statement for statement, _ in out]
-        if not any(changed for _, changed in out):
+        def rewritten_file(statements: list[s.Statement]) -> tuple[list[s.Statement], bool]:
+            out = [rewritten(statement) for statement in statements]
+            return [statement for statement, _ in out], any(changed for _, changed in out)
+
+        current, changed = each_file_reporting(current, rewritten_file)
+        if not any(changed):
             break
     # Normalise away block-valued blocks created by let-bound inlining, so
     # nested blocks don't collide on their `s{i}` generation prefixes.
-    return _flatten_block_values(current)
+    return each_file(current, _flatten_block_values)

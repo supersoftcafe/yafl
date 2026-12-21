@@ -11,7 +11,11 @@
 # Each pass builds a FRESH resolver over the current statements: a pass can
 # create new global statements (a lambda becomes a function, a literal becomes
 # an interned global), and those must be visible to the next pass. Nothing is
-# mutated; every pass produces a new statement list.
+# mutated; every pass produces new files (#253): each file's statements, and
+# what they created beside themselves. A file is a task of its own, which also
+# indexes what it made (a file the pass left alone keeps the index it had), so
+# all that is left between passes is to merge those indexes and decide whether
+# to go on.
 #
 # Failure to converge is a COMPILER BUG, not a program error — it means some
 # compile() is not idempotent, rewriting its node differently every time it is
@@ -24,6 +28,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Equality
 import Bootstrap::Ast::Nodes
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CompileStmt
@@ -45,17 +50,22 @@ let _cycleClue = "Compile loop cycles without settling. This is a compiler bug �
 let _limitClue = $"Compile loop failed to converge after {_maxCompileIterations} iterations. This is a compiler bug — a compile() pass is not idempotent."
 
 enum Converged
-  enum CvOk(statements: List<Statement>, passes: Int)
-  enum CvDiverged(lastStatements: List<Statement>, errors: Set<Diagnostic>)
+  enum CvOk(files: List<SourceFile>, passes: Int)
+  enum CvDiverged(lastFiles: List<SourceFile>, errors: Set<Diagnostic>)
 
-fun converge(statements: List<Statement>): Converged
-  ret converge(statements, None)
+fun converge(files: List<SourceFile>): Converged
+  ret converge(files, None)
 
-# `base`, when given, is the root of the libraries beneath these statements,
-# converged already (#136): each pass's root sits on it, and only `statements`
+# `base`, when given, is the root of the libraries beneath these files,
+# converged already (#136): each pass's root sits on it, and only `files`
 # compile and are compared.
-fun converge(statements: List<Statement>, base: RRoot|None): Converged
-  ret _convergeFrom(statements, statements, statements, 1, 1, 0, base)
+fun converge(files: List<SourceFile>, base: RRoot|None): Converged
+  let indexes = powerMap(files, (file) => indexStatements(file.statements))
+  ret _convergeFrom(files, indexes, files, _CycleWatch(files, 1, 0), 1, base)
+
+# What one pass makes of one file: the file, its index for the next pass's
+# resolver, and whether the pass changed it.
+class [final] _FilePass(file: SourceFile, index: Statements, changed: Bool)
 
 # Inference can CYCLE: two parameters each narrow to what the other's previous
 # answer allows, then both widen when those answers disagree, for ever. Brent's
@@ -63,31 +73,56 @@ fun converge(statements: List<Statement>, base: RRoot|None): Converged
 # once the hare has travelled `window` passes the tortoise jumps to it and the
 # window doubles, so a cycle of ANY period closes against it. The two
 # consecutive trees then name what flips.
-fun [tail] _convergeFrom(statements: List<Statement>, previous: List<Statement>, snapshot: List<Statement>, pass: Int,
-    window: Int, distance: Int, base: RRoot|None): Converged
-  if pass > _maxCompileIterations
-    ret CvDiverged(statements, _flipErrs(previous, statements, _limitClue))
-  let next = _compilePass(statements, base)
-  if eqStmts(next, statements)
-    ret CvOk(next, pass)
-  # The watch costs a whole-tree comparison per pass, so it starts only once
+class [final] _CycleWatch(snapshot: List<SourceFile>, window: Int, distance: Int)
+
+# One pass, then the bookkeeping for the next. `indexes`: each file's, in file
+# order. Each file is a task of its own: it compiles against the resolver over
+# the program as the pass began, and indexes what it made; the next pass's
+# resolver is those indexes merged. The program has settled when no file
+# changed.
+fun [tail] _convergeFrom(files: List<SourceFile>, indexes: List<Statements>, previous: List<SourceFile>,
+    watch: _CycleWatch, pass: Int, base: RRoot|None): Converged
+  let resolver = rootResolverOfIndexes(indexes, base)
+  # The watch costs a comparison per file per pass, so it starts only once
   # settling has plainly failed: the tortoise trails the newest tree until then,
   # and a program that converges never pays for it at all.
-  if pass < _cycleWatchFrom
-    ret _convergeFrom(next, statements, next, pass + 1, 1, 0, base)
-  ret eqStmts(next, snapshot) ? CvDiverged(next, _flipErrs(statements, next, _cycleClue))
-      : distance + 1 == window ? _convergeFrom(next, statements, next, pass + 1, window * 2, 0, base)
-      : _convergeFrom(next, statements, snapshot, pass + 1, window, distance + 1, base)
+  let watching = pass >= _cycleWatchFrom
 
-# One pass: every statement compiles against a resolver over the CURRENT set,
-# and the extra statements it creates join the set for the next pass. No
-# statement sees another's output within a pass, so they compile in parallel.
-# Each statement's own output, then whatever it hoisted out beside itself, is
-# the program's statement order.
-fun _compilePass(statements: List<Statement>, base: RRoot|None): List<Statement>
-  let r = rootResolver(statements, base)
-  ret powerMap(statements, (statement: Statement) => compileStmt(statement, scopeResolver(statement, r), None))
-      |> (outs) => fold(outs, List<Statement>(), (acc, out) => concat(addStmt(acc, out.statement), out.extraStatements))
+  # One file through the pass. Every statement compiles on a task of its own,
+  # and none sees another's output; each statement's own output, then whatever
+  # it created beside itself, is the file's statement order. A file the pass
+  # did not change keeps its index.
+  fun filePass(file: SourceFile, index: Statements): _FilePass
+    let statements = powerMap(file.statements,
+        (statement: Statement) => compileStmt(statement, scopeResolver(statement, resolver), None))
+        |> (outs) => fold(outs, List<Statement>(),
+            (done, out) => concat(addStmt(done, out.statement), out.extraStatements))
+    ret eqStmts(statements, file.statements) ? _FilePass(with file(statements = statements), index, false)
+        : _FilePass(with file(statements = statements), indexStatements(statements), true)
+
+  # Whether the pass has brought the program back to the watch's snapshot.
+  fun repeats(next: List<SourceFile>): Bool
+    ret zipFold<SourceFile, SourceFile, Bool>(next, watch.snapshot, true,
+        (same, file, earlier) => same && eqStmts(file.statements, earlier.statements))
+
+  # The watch for the next pass, once this one has moved the program to `next`.
+  fun nextWatch(next: List<SourceFile>): _CycleWatch
+    ret !watching ? _CycleWatch(next, 1, 0)
+        : watch.distance + 1 == watch.window ? _CycleWatch(next, watch.window * 2, 0)
+        : with watch(distance = watch.distance + 1)
+
+  fun flipped(before: List<SourceFile>, after: List<SourceFile>, otherwise: String): Set<Diagnostic>
+    ret _flipErrs(programStatements(before), programStatements(after), otherwise)
+
+  if pass > _maxCompileIterations
+    ret CvDiverged(files, flipped(previous, files, _limitClue))
+  let outcomes = eachFileWith(files, indexes, filePass)
+  let next = map(outcomes, (outcome) => outcome.file)
+  if !any(outcomes, (outcome) => outcome.changed)
+    ret CvOk(next, pass)
+  if watching && repeats(next)
+    ret CvDiverged(next, flipped(files, next, _cycleClue))
+  ret _convergeFrom(next, map(outcomes, (outcome) => outcome.index), files, nextWatch(next), pass + 1, base)
 
 
 # ── what flips ───────────────────────────────────────────────────────────────

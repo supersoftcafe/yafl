@@ -22,20 +22,21 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Types::CheckTypes
 
 # `layers`: the program's layers (#136); `libraries`: the library that
 # declares each (None: the program). Each layer's literals become globals of
 # that layer, so a layer never changes because another one did (#26).
-fun fixGlobalRegexes(layers: List<List<Statement>>,
-    libraries: List<String|None>): (layers: List<List<Statement>>, errors: Set<Diagnostic>)
-  let results = zipFold(layers, libraries, List<(layer: List<Statement>, errors: Set<Diagnostic>)>(),
+fun fixGlobalRegexes(layers: List<List<SourceFile>>,
+    libraries: List<String|None>): (layers: List<List<SourceFile>>, errors: Set<Diagnostic>)
+  let results = zipFold(layers, libraries, List<(layer: List<SourceFile>, errors: Set<Diagnostic>)>(),
       (acc, layer, library) => append(acc, _rxLayer(layer, library)))
   ret (layers = map(results, (result) => result.layer),
       errors = fold(results, Set<Diagnostic>(), (acc, result) => union(acc, result.errors)))
 
-fun _rxLayer(layer: List<Statement>, library: String|None): (layer: List<Statement>, errors: Set<Diagnostic>)
+fun _rxLayer(layer: List<SourceFile>, library: String|None): (layer: List<SourceFile>, errors: Set<Diagnostic>)
   fun unchanged(acc: Dict<String, LineRef>, _statement: Statement): Dict<String, LineRef>
     ret acc
 
@@ -46,7 +47,7 @@ fun _rxLayer(layer: List<Statement>, library: String|None): (layer: List<Stateme
       (literal: RegexExpression) if !contains(acc, literal.pattern) => put(acc, literal.pattern, literal.lineRef)
       () => acc
 
-  let found = foldStatements(layer, unchanged, collected, Dict<String, LineRef>())
+  let found = foldStatements(programStatements(layer), unchanged, collected, Dict<String, LineRef>())
   # Sorted before numbering, like $strings: discovery order must never reach
   # the generated names.
   let patterns = sort(keys(found))
@@ -66,7 +67,7 @@ fun _rxLayer(layer: List<Statement>, library: String|None): (layer: List<Stateme
       () => $"$regexes::regex@{index}"
 
   fun lineOf(index: Int): LineRef
-    ret syntheticLine("$regexes", index + 1, 1)
+    ret syntheticLine(_regexFile, index + 1, 1)
 
   fun created(pattern: String, index: Int): Statement
     let line = lineOf(index)
@@ -87,7 +88,11 @@ fun _rxLayer(layer: List<Statement>, library: String|None): (layer: List<Stateme
     ret (layer = layer, errors = errors)
   let globals = fold(patterns, (globals = List<Statement>(), index = 0),
       (acc, pattern) => (globals = append(acc.globals, created(pattern, acc.index)), index = acc.index + 1)).globals
-  ret (layer = concat(globals, rewriteStatements(layer, onExpressions(replaced))), errors = Set<Diagnostic>())
+  let rewritten = eachFile(layer, (statements) => rewriteStatements(statements, onExpressions(replaced)))
+  ret (layer = prepend(SourceFile(_regexFile, globals), rewritten), errors = Set<Diagnostic>())
+
+# The globals' own file, ahead of the layer's: no source file holds them.
+let _regexFile = "$regexes"
 
 
 # ══ the v1 grammar ══════════════════════════════════════════════════════════

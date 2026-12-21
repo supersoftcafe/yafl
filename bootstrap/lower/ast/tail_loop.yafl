@@ -15,18 +15,25 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Resolve::Resolver
 import Bootstrap::Types::CheckTypes
 
-# The statements in program order, and the errors found, a set. Every [tail]
+# The files, and the errors found, a set. Every [tail]
 # function is lowered wherever it is declared: at top level, as a class member,
 # or in any statement scope of a body — a block, a branch of an `if`, a match
 # arm's lets — which the shared scope walk reaches, innermost first, so a
 # function nested in another is lowered before it.
-fun lowerTailLoops(statements: List<Statement>): (statements: List<Statement>, errors: Set<Diagnostic>)
-  let scoped = walkStatementScopes(statements, Set<Diagnostic>(), _lowerScope)
-  let top = _lowerAll(scoped.state, scoped.result)
-  ret (statements = top.statements ?? scoped.result, errors = top.errors)
+fun lowerTailLoops(files: List<SourceFile>): (files: List<SourceFile>, errors: Set<Diagnostic>)
+  # One file's statements, and its errors.
+  fun loweredFile(statements: List<Statement>): (statements: List<Statement>, report: Set<Diagnostic>)
+    let scoped = walkStatementScopes(statements, Set<Diagnostic>(), _lowerScope)
+    let top = _lowerAll(scoped.state, scoped.result)
+    ret (statements = top.statements ?? scoped.result, report = top.errors)
+
+  let lowered = eachFileReporting(files, loweredFile)
+  ret (files = lowered.files,
+      errors = fold(lowered.reports, Set<Diagnostic>(), (errors, found) => union(errors, found)))
 
 # One scope of the walk: its statements lowered, or None when none was [tail].
 fun _lowerScope(errors: Set<Diagnostic>,

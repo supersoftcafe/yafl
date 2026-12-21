@@ -28,14 +28,21 @@ import pyast.rewrite as rw
 import pyast.statement as s
 import pyast.typespec as t
 from pyast.expression.conversion import matching_tuple_variant
+from pyast.source_files import SourceFile, each_file, root_resolver_of_files
 
 
-def erase_field_names(statements: list[s.Statement]) -> list[s.Statement]:
-    resolver = g.ResolverRoot(statements)
-    positioned = [rw.resolved(statement.search_and_replace(resolver, __by_position), statement)
-                  for statement in statements]
-    return [rw.resolved(statement.search_and_replace(resolver, __unnamed), statement)
-            for statement in positioned]
+def erase_field_names(files: list[SourceFile]) -> list[SourceFile]:
+    """The files with every tuple field name erased."""
+    resolver = root_resolver_of_files(files)
+
+    def erased(statements: list[s.Statement]) -> list[s.Statement]:
+        """One file's statements; `resolver`, the program's."""
+        positioned = [rw.resolved(statement.search_and_replace(resolver, __by_position), statement)
+                      for statement in statements]
+        return [rw.resolved(statement.search_and_replace(resolver, __unnamed), statement)
+                for statement in positioned]
+
+    return each_file(files, erased)
 
 
 # ── 1 and 2: names become positions, while the names can still be read ───────

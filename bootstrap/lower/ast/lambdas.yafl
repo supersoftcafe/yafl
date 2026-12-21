@@ -26,6 +26,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Parse::Builders
@@ -34,17 +35,20 @@ import Bootstrap::Resolve::Resolver
 import Bootstrap::StdlibCandidates
 import Bootstrap::Types::Algebra
 
-fun convertLambdasToFunctions(statements: List<Statement>): List<Statement>
-  ret _convertLambdasToFunctions(statements, Set())
+# The files with every lambda a function. Each file starts its own set of taken
+# names: a name is prefixed by the path of the function the lambda sits in, and
+# that function is in one file, so two files never mint the same name.
+fun convertLambdasToFunctions(files: List<SourceFile>): List<SourceFile>
+  let resolver = rootResolverOfFiles(files, None)
+  ret eachFile(files, (statements) => _convertLambdasToFunctions(statements, resolver, Set()))
 
 # The exports so far, in order, and every class name minted so far.
 class [final] _Scan(exports: List<Statement>, taken: Set<String>)
 
 # `taken` spans the nested-lambda recursion, so a later round can never
 # re-mint an earlier round's class name. The exports follow the rewritten
-# statements, converted in their turn.
-fun _convertLambdasToFunctions(statements: List<Statement>, taken: Set<String>): List<Statement>
-  let resolver = rootResolver(statements)
+# statements, converted in their turn against a resolver over the exports.
+fun _convertLambdasToFunctions(statements: List<Statement>, resolver: Resolver, taken: Set<String>): List<Statement>
 
   fun scanned(acc: (statements: List<Statement>, scan: _Scan),
       statement: Statement): (statements: List<Statement>, scan: _Scan)
@@ -54,7 +58,8 @@ fun _convertLambdasToFunctions(statements: List<Statement>, taken: Set<String>):
   let done = fold(statements, (statements = List<Statement>(), scan = _Scan(List(), taken)), scanned)
   if isEmpty(done.scan.exports)
     ret done.statements
-  ret concat(done.statements, _convertLambdasToFunctions(done.scan.exports, done.scan.taken))
+  ret concat(done.statements,
+      _convertLambdasToFunctions(done.scan.exports, rootResolver(done.scan.exports), done.scan.taken))
 
 fun _scanFunctionAndExportLambdas(statement: Statement, resolver: Resolver,
     scan: _Scan): (statement: Statement, scan: _Scan)

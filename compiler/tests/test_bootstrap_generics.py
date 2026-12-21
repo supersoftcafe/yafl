@@ -23,16 +23,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-import compiler as c
-import lowering.drops
-import lowering.instances
-import lowering.hashed
-import lowering.field_names
-import lowering.generics
-import lowering.lambda_globals
-from parsing.tokenizer import tokenize
-from parsing.parser import parse
-from tests.astdump import dump
+from tests.pipeline import python_stage
 
 from tests.testutil import stdlib_files, TimedTestCase as TestCase
 from tests.testutil import _RUN_ENV, _CLANG_BUILD_FLAGS, _STATIC_LINK
@@ -48,8 +39,6 @@ _CORPUS = stdlib_files() \
     + sorted((_REPO / "examples").glob("*.yafl")) \
     + sorted((_REPO / "bootstrap").rglob("*.yafl")) \
     + sorted((Path(__file__).parent / "corpus_converge").glob("*.yafl"))
-
-_CONVERGE = c.__dict__["__converge"]
 
 
 class TestBootstrapGenerics(TestCase):
@@ -72,36 +61,7 @@ class TestBootstrapGenerics(TestCase):
                                 lambda: self._python_generics_uncached(text))
 
     def _python_generics_uncached(self, text: str) -> str:
-        """Mirror the driver order exactly (compiler.py:543-580), then dump —
-        or print sorted(set(errors)) when a generics phase reports any."""
-        result = parse(tokenize(text, "x"))
-        self.assertFalse(result.errors, "python parse errors")
-        statements, _resolver, _passes = _CONVERGE(result.value)
-        statements = lowering.lambda_globals.lower_lambda_globals(statements)
-        statements, dropped = lowering.drops.insert_drops(statements)
-        if dropped:
-            statements, _resolver, _p2 = _CONVERGE(statements)
-        # Lower first-class `instance` statements before monomorphisation, as
-        # compiler.py does — the port's dump modes all run through postmonoRes,
-        # which includes it. Omitting it here made every stdlib file that
-        # declares an `instance` (complex, float, traits, …) diverge.
-        # [hashed] split before instance lowering, as compiler.py does.
-        statements, _herrs, _hchanged = lowering.hashed.lower_hashed(statements)
-        if _herrs:
-            return "".join(f"{e}\n" for e in sorted(set(str(x) for x in _herrs)))
-        if _hchanged:
-            statements, _resolver, _ph = _CONVERGE(statements)
-        statements, lowered = lowering.instances.lower_trait_instances(statements)
-        if lowered:
-            statements, _resolver, _p3b = _CONVERGE(statements)
-        statements, poly_errors = lowering.generics.convert_generic_to_concrete(
-            lowering.field_names.erase_field_names(statements))
-        if poly_errors:
-            return "".join(f"{e}\n" for e in sorted(set(poly_errors)))
-        unresolved = lowering.generics.report_unresolved_generic_calls(statements)
-        if unresolved:
-            return "".join(f"{e}\n" for e in sorted(set(unresolved)))
-        return dump(statements)
+        return python_stage(text, "generics")
 
     def test_monomorphised_ast_matches_python(self):
         for path in _CORPUS:

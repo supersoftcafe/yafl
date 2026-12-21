@@ -7,9 +7,12 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 
-fun fixGlobalStrings(statements: List<Statement>): List<Statement>
+# Across the program, so that one value is one global: each file's literals
+# rewritten, and the globals' own file ahead of the rest.
+fun fixGlobalStrings(files: List<SourceFile>): List<SourceFile>
   fun unchanged(acc: Set<String>, _statement: Statement): Set<String>
     ret acc
 
@@ -20,14 +23,14 @@ fun fixGlobalStrings(statements: List<Statement>): List<Statement>
 
   # Sorted before numbering, so each string's index — and so its global's
   # name — does not depend on set order.
-  let values = sort(foldStatements(statements, unchanged, found, Set<String>()))
+  let values = sort(foldStatements(programStatements(files), unchanged, found, Set<String>()))
   let indices = fold(values, Dict<String, Int>(), (acc, value) => put(acc, value, size(acc)))
 
   fun named(index: Int): String
     ret $"$strings::string@{index}"
 
   fun lineOf(index: Int): LineRef
-    ret syntheticLine("$strings", index + 1, 1)
+    ret syntheticLine(_stringFile, index + 1, 1)
 
   fun created(value: String, index: Int): Statement
     let line = lineOf(index)
@@ -41,7 +44,10 @@ fun fixGlobalStrings(statements: List<Statement>): List<Statement>
       () => None
 
   if isEmpty(values)
-    ret statements
+    ret files
   let globals = fold(values, (globals = List<Statement>(), index = 0),
       (acc, value) => (globals = append(acc.globals, created(value, acc.index)), index = acc.index + 1)).globals
-  ret concat(globals, rewriteStatements(statements, onExpressions(replaced)))
+  ret prepend(SourceFile(_stringFile, globals),
+      eachFile(files, (statements) => rewriteStatements(statements, onExpressions(replaced))))
+
+let _stringFile = "$strings"

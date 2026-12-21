@@ -86,6 +86,7 @@ import pyast.resolver as g
 import pyast.typespec as t
 import pyast.rewrite as rw
 import pyast.hints as hints
+from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
 from dataclasses import dataclass, fields
 
 from parsing.tokenizer import tokenize, LineRef
@@ -477,12 +478,11 @@ _CYCLE_WATCH_FROM = 20
 _TEST_REGISTRY_CHUNK = 16
 
 
-def __check_untyped_params(statements: list[s.Statement]) -> list[Error]:
+def __check_untyped_params(statements: list[s.Statement], resolver: g.Resolver) -> list[Error]:
     """After the compile loop converges, a parameter that still has no type is one
     the BODY's uses never determined: no use pinned it, or more than one answer
     fits. Both are the same diagnostic — the body is the only evidence there is
     (callers never supply parameter types), so the clue names what was found."""
-    resolver = g.ResolverRoot(statements)
     errors: list[Error] = []
     for statement in statements:
         if isinstance(statement, s.FunctionStatement):
@@ -505,7 +505,7 @@ def __collect_diagnostics(statements: list[s.Statement],
     # A non-generic parameter left untyped after convergence is uninferable —
     # surface it (with call-site clues) before the check phase, where it would
     # otherwise show up as a confusing downstream "Failed to resolve" instead.
-    untyped_errors = __check_untyped_params(statements)
+    untyped_errors = __check_untyped_params(statements, resolver)
     if untyped_errors:
         return untyped_errors, []
 
@@ -625,61 +625,100 @@ class ConvergenceError(RuntimeError):
         self.errors = errors
 
 
-def __converge(statements: list[s.Statement], base: g.ResolverRoot | None = None
-               ) -> tuple[list[s.Statement], g.Resolver, int]:
+@dataclasses.dataclass(frozen=True)
+class _FilePass:
+    """What one pass makes of one file: the file, its index for the next
+    pass's resolver, and whether the pass changed it."""
+    file: SourceFile
+    index: g.Statements
+    changed: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class _CycleWatch:
+    """Inference can CYCLE: two parameters each narrow to what the other's
+    previous answer allows, then both widen when those answers disagree, for
+    ever. Brent's detection finds that with ONE retained tree: `snapshot` is
+    the tortoise, and once the hare has travelled `window` passes the tortoise
+    jumps to it and the window doubles, so a cycle of ANY period closes
+    against it. The two consecutive trees then name what flips."""
+    snapshot: list[SourceFile]
+    window: int
+    distance: int
+
+
+def __converge(files: list[SourceFile], base: g.ResolverRoot | None = None) -> tuple[list[SourceFile], int]:
     """Run the compile fixpoint: rewrite every statement until a whole pass
     changes nothing. `base`, when given, is the root of the libraries beneath
-    these statements, converged already (#136): each pass's root sits on it,
-    and only `statements` compile and are compared. Returns the converged
-    statements, the final resolver and the number of passes taken (the
-    bootstrap contract pins the port to the same count — a port that reached
-    the same answer in a different number of passes is doing more or less per
-    pass than this compiler).
+    these files, converged already (#136): each pass's root sits on it, and
+    only `files` compile and are compared. Returns the converged files and the
+    number of passes taken (the bootstrap contract pins the port to the same
+    count — a port that reached the same answer in a different number of
+    passes is doing more or less per pass than this compiler).
 
-    Inference can also CYCLE: two parameters each narrow to what the other's
-    previous answer allows, then both widen when those answers disagree, for
-    ever. Brent's cycle detection catches the repeat with a single snapshot —
-    the tortoise moves to the current tree whenever the hare has travelled the
-    window, and the window doubles — so any period is found, not just the
-    short ones. The two consecutive trees then name what flips."""
-    snapshot, window, distance = statements, 1, 0
-    previous = statements
+    Each file goes through a pass on its own (#253): it compiles against the
+    resolver over the program as the pass began, and indexes what it made; the
+    next pass's resolver is those indexes merged. The program has settled when
+    no file changed."""
+    def file_pass(resolver: g.Resolver, file: SourceFile, index: g.Statements) -> _FilePass:
+        """One file through the pass: each statement's output, then what it
+        created beside itself, is the file's statement order. A file the pass
+        did not change keeps its index."""
+        statements = [output for statement in file.statements for output in __compile(statement, resolver, None)]
+        if statements == file.statements:
+            return _FilePass(dataclasses.replace(file, statements=statements), index, False)
+        return _FilePass(dataclasses.replace(file, statements=statements), g.index_statements(statements), True)
+
+    def repeats(watch: _CycleWatch, next_files: list[SourceFile]) -> bool:
+        """Whether the pass has brought the program back to the watch's
+        snapshot."""
+        return all(file.statements == earlier.statements for file, earlier in zip(next_files, watch.snapshot))
+
+    def next_watch(watch: _CycleWatch, watching: bool, next_files: list[SourceFile]) -> _CycleWatch:
+        """The watch for the next pass, once this one has moved the program to
+        `next_files`."""
+        if not watching:
+            return _CycleWatch(next_files, 1, 0)
+        if watch.distance + 1 == watch.window:
+            return _CycleWatch(next_files, watch.window * 2, 0)
+        return dataclasses.replace(watch, distance=watch.distance + 1)
+
+    indexes = [g.index_statements(file.statements) for file in files]
+    watch = _CycleWatch(files, 1, 0)
+    previous = files
     for passes in range(1, _MAX_COMPILE_ITERATIONS + 1):
-        resolver = g.ResolverRoot(statements, base)
-        new_statements = [x for stmt in statements for x in __compile(stmt, resolver, None)]
-        if new_statements == statements:
-            return new_statements, resolver, passes
-        if passes < _CYCLE_WATCH_FROM:
-            # The watch costs a whole-tree comparison per pass, so it starts
-            # only once settling has plainly failed: the tortoise trails the
-            # newest tree until then, and a program that converges (the port
-            # itself takes 15) never pays for it at all.
-            snapshot, window, distance = new_statements, 1, 0
-        elif new_statements == snapshot:
+        resolver = g.root_resolver_of_indexes(indexes, base)
+        # The watch costs a comparison per file per pass, so it starts only
+        # once settling has plainly failed: the tortoise trails the newest
+        # tree until then, and a program that converges (the port itself
+        # takes 15) never pays for it at all.
+        watching = passes >= _CYCLE_WATCH_FROM
+        outcomes = each_file_with(files, indexes, lambda file, index: file_pass(resolver, file, index))
+        next_files = [outcome.file for outcome in outcomes]
+        if not any(outcome.changed for outcome in outcomes):
+            return next_files, passes
+        if watching and repeats(watch, next_files):
             raise ConvergenceError(__flip_errors(
-                statements, new_statements,
+                program_statements(files), program_statements(next_files),
                 "Compile loop cycles without settling. This is a compiler bug — "
                 "a compile() pass is not idempotent."))
-        elif distance + 1 == window:
-            snapshot, window, distance = new_statements, window * 2, 0
-        else:
-            distance += 1
-        previous, statements = statements, new_statements
+        watch = next_watch(watch, watching, next_files)
+        previous, files, indexes = files, next_files, [outcome.index for outcome in outcomes]
     raise ConvergenceError(__flip_errors(
-        previous, statements,
+        program_statements(previous), program_statements(files),
         f"Compile loop failed to converge after {_MAX_COMPILE_ITERATIONS} iterations. "
         "This is a compiler bug — a compile() pass is not idempotent."))
 
 
-def __converge_layers(layers: list[list[s.Statement]]) -> list[list[s.Statement]]:
+def __converge_layers(layers: list[list[SourceFile]]) -> list[list[SourceFile]]:
     """Converge each layer on the root of the layers beneath it (#136): a
     library is settled before anything above it compiles, and is never
-    compiled again. Returns each layer's converged statements."""
+    compiled again. Returns each layer's converged files."""
     base: g.ResolverRoot | None = None
-    out: list[list[s.Statement]] = []
+    out: list[list[SourceFile]] = []
     for layer in layers:
-        converged, _resolver, _passes = __converge(layer, base)
-        base = g.ResolverRoot(converged, base)
+        converged, _passes = __converge(layer, base)
+        base = root_resolver_of_files(converged, base)
         out.append(converged)
     return out
 
@@ -697,13 +736,13 @@ class _Failed:
 @dataclasses.dataclass(frozen=True)
 class _Analysed:
     """The front end's result on a clean program (#26): the converged
-    statements and the warnings. Every error a program can have is found by
+    files and the warnings. Every error a program can have is found by
     `__analyse`; one found later is a compiler bug."""
-    statements: list[s.Statement]
+    files: list[SourceFile]
     warnings: list[Error]
 
 
-def __analyse(layers: list[list[s.Statement]], owners: "list[library_rules.Owner]",
+def __analyse(layers: list[list[SourceFile]], owners: "list[library_rules.Owner]",
               enabled_warnings: frozenset[str]) -> _Analysed | _Failed:
     """The front end on a program's layers, as data: convergence and the
     checks on the converged tree. The compile carries on from _Analysed;
@@ -719,19 +758,19 @@ def __analyse(layers: list[list[s.Statement]], owners: "list[library_rules.Owner
     return __check_converged(__converge_layers(layers), owners, enabled_warnings)
 
 
-def __check_converged(converged: list[list[s.Statement]], owners: "list[library_rules.Owner]",
+def __check_converged(converged: list[list[SourceFile]], owners: "list[library_rules.Owner]",
                       enabled_warnings: frozenset[str]) -> _Analysed | _Failed:
     """Rule 2 (#136): no orphan instances. On the converged layers, where
     every instance's interface and types have resolved. Then the check
     phase, on all of them at once."""
     orphans = [err for owner, layer in zip(owners, converged)
-               for err in library_rules.orphan_errors(owner, layer)]
+               for err in library_rules.orphan_errors(owner, program_statements(layer))]
     if orphans:
         return _Failed(orphans, [])
-    return __checked_layer([st for layer in converged for st in layer], None, enabled_warnings, True)
+    return __checked_layer([file for layer in converged for file in layer], None, enabled_warnings, True)
 
 
-def __checked_layer(new_statements: list[s.Statement], base: g.ResolverRoot | None,
+def __checked_layer(files: list[SourceFile], base: g.ResolverRoot | None,
                     enabled_warnings: frozenset[str], whole_program: bool) -> _Analysed | _Failed:
     """Global lambdas become functions and the affine drops go in, then the
     checks. `base`: statements beneath these, already through this phase,
@@ -739,40 +778,37 @@ def __checked_layer(new_statements: list[s.Statement], base: g.ResolverRoot | No
     language server checks its libraries once and its program on them). A
     compile has none. `whole_program`: whether the statements are one program
     to build, which has exactly one main (__collect_diagnostics)."""
-    new_statements, resolver = __prepared_layer(new_statements, base)
-    return __checked_program(new_statements, resolver, enabled_warnings, whole_program)
+    return __checked_program(__prepared_layer(files, base), base, enabled_warnings, whole_program)
 
 
-def __prepared_layer(new_statements: list[s.Statement], base: g.ResolverRoot | None
-                     ) -> tuple[list[s.Statement], g.Resolver]:
-    """The statements as the checks take them: global lambdas lowered to
+def __prepared_layer(files: list[SourceFile], base: g.ResolverRoot | None) -> list[SourceFile]:
+    """The files as the checks take them: global lambdas lowered to
     functions and the affine drops in, converged again when the drops changed
-    anything; and the resolver the checks use, which is the one over the
-    statements as they came in unless the drops converged them again. The
-    port's language server keeps a program's statements, so that a later
-    analysis of the files edited since can check them on the rest (#235)."""
-    resolver = g.ResolverRoot(new_statements, base)
-
+    anything. The port's language server keeps a program's files, so that a
+    later analysis of the files edited since can check them on the rest
+    (#235)."""
     # A global `let` holding a lambda is a function by another name — rewrite
     # it to one now that inference is done (every lambda is fully typed), so
     # it compiles as an ordinary function rather than a lazy fun_t global.
-    new_statements = lowering.lambda_globals.lower_lambda_globals(new_statements)
+    files = each_file(files, lowering.lambda_globals.lower_lambda_globals)
 
     # Affine drops: a never-referenced `[linear]` binding whose type has a Drop
     # instance is consumed by an inserted scope-exit `drop(x)` (see
     # lowering/drops.py). Needs converged types to decide, and a re-convergence
     # afterwards so the inserted calls resolve like ordinary code.
-    new_statements, dropped = lowering.drops.insert_drops(new_statements, base)
+    files, dropped = lowering.drops.insert_drops(files, base)
     if dropped:
-        new_statements, resolver, _passes = __converge(new_statements, base)
-    return new_statements, resolver
+        files, _passes = __converge(files, base)
+    return files
 
 
-def __checked_program(new_statements: list[s.Statement], resolver: g.Resolver,
+def __checked_program(files: list[SourceFile], base: g.ResolverRoot | None,
                       enabled_warnings: frozenset[str], whole_program: bool) -> _Analysed | _Failed:
     """The check phase, after the drops re-convergence: diagnostics, then
     linearity on a clean check. Once the diagnostics pass, their warnings
     ride along whatever fails later."""
+    new_statements = program_statements(files)
+    resolver = root_resolver_of_files(files, base)
     failures, warnings = __collect_diagnostics(new_statements, resolver, enabled_warnings, whole_program)
     if failures:
         return _Failed(failures, [])
@@ -783,15 +819,15 @@ def __checked_program(new_statements: list[s.Statement], resolver: g.Resolver,
     linearity_errors = lowering.linearity.check_linearity(new_statements, resolver)
     if linearity_errors:
         return _Failed(linearity_errors, warnings)
-    return _Analysed(new_statements, warnings)
+    return _Analysed(files, warnings)
 
 
-def __iterate_and_compile(layers: list[list[s.Statement]],
+def __iterate_and_compile(layers: list[list[SourceFile]],
                           owners: "list[library_rules.Owner] | None" = None, just_testing = False, optimization_level: int = 0, headers: tuple[str, ...] = ("yafl.h",), profile: bool = False,
                           enabled_warnings: frozenset[str] = warning_flags.resolve_enabled_warnings([]),
                           optimiser: "OptimiserOptions" = None) -> tuple[str, list[Error]] | _Failed:
-    """`layers`: the program's statements, one list per library in
-    dependency order and the program's own last (#136); `owners`, who
+    """`layers`: the program's files, one list per library in dependency
+    order and the program's own last (#136); `owners`, who
     declares each (None: one program and no libraries). Returns (c_code,
     warnings) on success, or _Failed on failure."""
     if owners is None:
@@ -799,46 +835,47 @@ def __iterate_and_compile(layers: list[list[s.Statement]],
     analysed = __analyse(layers, owners, enabled_warnings)
     if isinstance(analysed, _Failed):
         return analysed
-    new_statements, warnings = analysed.statements, analysed.warnings
-    mains = [statement for statement in new_statements if isinstance(statement, s.FunctionStatement) and __is_main_function(statement)]
+    files, warnings = analysed.files, analysed.warnings
+    mains = [statement for statement in program_statements(files)
+             if isinstance(statement, s.FunctionStatement) and __is_main_function(statement)]
 
     # [hashed] functions split into wrapper + $hraw sibling — needs converged
     # types (the parameter's EnumSpec), and must precede monomorphisation so
     # generic callers monomorphise against the WRAPPER.
-    new_statements, hashed_errors, hashed_changed = lowering.hashed.lower_hashed(new_statements)
+    files, hashed_errors, hashed = lowering.hashed.lower_hashed(files)
     if hashed_errors:
         return _Failed(hashed_errors, warnings)
-    if hashed_changed:
-        new_statements, resolver, _passes = __converge(new_statements)
+    if hashed:
+        files, _passes = __converge(files)
 
     # Lower first-class trait instances to witness class + [trait] record —
     # AFTER every user-facing phase (diagnostics/linearity spoke of the
     # instance), BEFORE monomorphisation (which discharges against the
     # record lets). Re-converge so the new statements resolve.
-    new_statements, lowered = lowering.instances.lower_trait_instances(new_statements)
+    files, lowered = lowering.instances.lower_trait_instances(files)
     if lowered:
-        new_statements, resolver, _passes = __converge(new_statements)
+        files, _passes = __converge(files)
 
     # Tuple field names are sugar for the program as written, which ends
     # here: each becomes the position it meant, and from monomorphisation on —
     # where instances are shared by call sites that named their tuples
     # differently — a tuple has no field names to consult.
-    new_statements = lowering.field_names.erase_field_names(new_statements)
+    files = lowering.field_names.erase_field_names(files)
 
     # All ok so let's create some C code
-    new_statements, poly_errors = lowering.generics.convert_generic_to_concrete(new_statements)
+    files, poly_errors = lowering.generics.convert_generic_to_concrete(files)
     if poly_errors:
         return _Failed(poly_errors, warnings)
     # Any surviving reference from non-generic code to a generic template means
     # inference could not ground the call's type arguments: a compile error at
     # the use site, never a codegen crash.
-    generic_call_errors = lowering.generics.report_unresolved_generic_calls(new_statements)
+    generic_call_errors = lowering.generics.report_unresolved_generic_calls(files)
     if generic_call_errors:
         return _Failed(generic_call_errors, warnings)
     # Same guard for TRAIT scope: a constraint that found no single provider
     # is a compile error naming the constraint, never a codegen crash naming
     # one of its methods.
-    trait_errors = lowering.generics.report_undischarged_traits(new_statements)
+    trait_errors = lowering.generics.report_undischarged_traits(files)
     if trait_errors:
         return _Failed(trait_errors, warnings)
     # Monomorphisation re-enters the compile fixpoint: a conversion inside a
@@ -848,13 +885,13 @@ def __iterate_and_compile(layers: list[list[s.Statement]],
     # node-owns-its-conversion step every ground node already ran during the
     # main converge. Sits before tail-loop lowering so a recursive call's boxed
     # arguments carry over to the loop back-edge.
-    new_statements, resolver, _passes = __converge(new_statements)
+    files, _passes = __converge(files)
     # Validates the enum-name resolution the breaker analysis relies on: an
     # ambiguous suffix match is an error rather than first-insertion-wins.
-    new_statements, enum_ref_errors = lowering.complex_enums.mark_complex_enums(new_statements)
+    _statements, enum_ref_errors = lowering.complex_enums.mark_complex_enums(program_statements(files))
     if enum_ref_errors:
         return _Failed(enum_ref_errors, warnings)
-    new_statements = lowering.constants.inline_constants(new_statements)
+    files = lowering.constants.inline_constants(files)
     # `[tail]` self-recursion → loop. Runs before inlining / closure conversion,
     # while every self-call is still a direct, name-resolved call so the
     # recursion is detectable. Nested `[tail]` functions are lowered too; a
@@ -866,42 +903,43 @@ def __iterate_and_compile(layers: list[list[s.Statement]],
     # RecurExpression) coerces its args to the parameter types at the back-edge.
     # Nested helpers that capture only to be called shed the closure: captures
     # become parameters (must precede tail_loop — self-calls are still calls).
-    new_statements = lowering.lambda_lift.lift_captured_calls(new_statements)
     # Hoist nested function declarations BEFORE the tail rewrite: tail_loop
     # wraps the whole body in a LoopExpression, and a declaration carried
     # inside it is invisible to every later body scan (it would reach codegen
     # still LOCAL-scoped). Capturing helpers become lambda-lets that ride
     # into the loop and capture per iteration.
-    new_statements = lowering.hoist_nested.hoist_nested_functions(new_statements)
-    new_statements, tail_errors = lowering.tail_loop.lower_tail_loops(new_statements, resolver)
+    files = each_file(files, lowering.lambda_lift.lift_captured_calls)
+    files = each_file(files, lowering.hoist_nested.hoist_nested_functions)
+    files, tail_errors = lowering.tail_loop.lower_tail_loops(files)
     if tail_errors:
         return _Failed(tail_errors, warnings)
-    new_statements = lowering.ast_inline.inline_ast(new_statements, optimization_level)
-    new_statements = lowering.strings.fix_global_strings(new_statements)
-    new_statements = lowering.integers.fix_global_integers(new_statements)
+    files = lowering.ast_inline.inline_ast(files, optimization_level)
+    files = lowering.strings.fix_global_strings(files)
+    files = lowering.integers.fix_global_integers(files)
     # Each scope's lets in an order that evaluates every let before its
     # readers; a let on a cycle becomes [lazy]. Needs the inliner's blocks and
     # the hoist's let-bound lambdas; precedes the [lazy] lowering, which then
     # lowers a promoted let like any other.
-    new_statements = lowering.let_order.order_lets(new_statements)
+    files = each_file(files, lowering.let_order.order_lets)
     # [lazy] let lowering: wrap RHS in a lambda and rewrite reference sites
     # to LazyExpression.  Must run before lambdas so the synthesised
     # closure goes through normal closure conversion.
-    new_statements = lowering.lower_lazy_lets.lower_lazy_lets(new_statements)
-    new_statements = lowering.lambdas.convert_lambdas_to_functions(new_statements)
-    new_statements = lowering.simple_classes.lower_simple_classes(new_statements)
+    files = lowering.lower_lazy_lets.lower_lazy_lets(files)
+    files = lowering.lambdas.convert_lambdas_to_functions(files)
+    files = lowering.simple_classes.lower_simple_classes(files)
     # Stamp every block/return with its exit identifiers, last — after every
     # pass that can create or copy blocks — so each block instance is unique.
-    new_statements = lowering.block_exits.assign_block_exits(new_statements)
+    files = each_file(files, lowering.block_exits.assign_block_exits)
+    new_statements = program_statements(files)
     union_discriminators = lowering.unions.collect_discriminator_ids(new_statements)
     c_parts = __create_c_code(new_statements, mains[0], just_testing=just_testing, optimization_level=optimization_level, union_discriminators=union_discriminators, headers=headers, profile=profile,
                               optimiser=optimiser or OptimiserOptions())
     return "".join(c_parts), warnings
 
 
-def __tokenize_and_parse(source: list[Input]) -> tuple[list[s.Statement], list[Error]]:
+def __tokenize_and_parse(source: list[Input]) -> tuple[list[SourceFile], list[Error]]:
     errors = []
-    statements = []
+    files = []
 
     # CANONICAL ORDER: parse by file NAME, never in the order the caller
     # happened to enumerate. Statement order is emission order, so the same
@@ -917,10 +955,10 @@ def __tokenize_and_parse(source: list[Input]) -> tuple[list[s.Statement], list[E
 
         if result.errors:
             errors += result.errors
-        if result.value:
-            statements += result.value
+        elif result.value is not None:
+            files.append(SourceFile(input.filename, list(result.value)))
 
-    return statements, errors
+    return files, errors
 
 
 def __print_errors(errors: list[Error]) -> str:
@@ -965,12 +1003,13 @@ def _candidate_namespaces(statements: list[s.Statement]) -> set[str]:
     return candidates
 
 
-def _referenced_namespaces_only(libs: list[list[s.Statement]],
+def _referenced_namespaces_only(layers: list[list[SourceFile]],
                                 user_statements: list[s.Statement],
-                                owned: set[str]) -> list[list[s.Statement]]:
+                                owned: set[str]) -> list[list[SourceFile]]:
     """Each library's statements whose namespace the program reaches, in their
-    original order (statement order is emission order); one list per library,
-    as given, since each converges as a layer of its own (#136).
+    original order (statement order is emission order); one list of files per
+    library, as given, since each converges as a layer of its own (#136). A
+    file keeps its place when nothing in it is reached.
 
     The library worklist loads WHOLE libraries, but most of a library is
     usually unreferenced, and every statement loaded costs every pass of the
@@ -984,48 +1023,57 @@ def _referenced_namespaces_only(libs: list[list[s.Statement]],
     Names the compiler itself introduces (regex globals, lazy machinery, the
     drops' `Drop`, …) are not in the source, so they are not seen here: they
     must live in a namespace every program reaches — today, `System`."""
-    def namespace_of(st: s.Statement) -> str | None:
-        name = getattr(st, "name", "")
-        return max((ns for ns in owned if name.startswith(f"{ns}::")), key=len, default=None)
+    def namespace_of(statement: s.Statement) -> str | None:
+        name = getattr(statement, "name", "")
+        return max((namespace for namespace in owned if name.startswith(f"{namespace}::")), key=len, default=None)
 
-    lib_statements = [st for lib in libs for st in lib]
-    homes = [namespace_of(st) for st in lib_statements]
+    library_statements = [statement for layer in layers for statement in program_statements(layer)]
+    homes = [namespace_of(statement) for statement in library_statements]
     members: dict[str, list[s.Statement]] = {}
-    for st, ns in zip(lib_statements, homes):
-        if ns is not None:
-            members.setdefault(ns, []).append(st)
+    for statement, namespace in zip(library_statements, homes):
+        if namespace is not None:
+            members.setdefault(namespace, []).append(statement)
 
     reached: set[str] = set()
-    frontier = list(user_statements) + [st for st, ns in zip(lib_statements, homes) if ns is None]
+    frontier = list(user_statements) + [statement for statement, namespace in zip(library_statements, homes)
+                                        if namespace is None]
     while frontier:
         new = (_candidate_namespaces(frontier) & members.keys()) - reached
         reached |= new
-        frontier = [st for ns in sorted(new) for st in members[ns]]
-    return [[st for st in lib if (ns := namespace_of(st)) is None or ns in reached] for lib in libs]
+        frontier = [statement for namespace in sorted(new) for statement in members[namespace]]
+    def kept(file: SourceFile) -> SourceFile:
+        return dataclasses.replace(file, statements=[
+            statement for statement in file.statements
+            if (namespace := namespace_of(statement)) is None or namespace in reached])
+
+    return [[kept(file) for file in layer] for layer in layers]
 
 
-def _library_layers(loaded: "list[tuple[libraries.Library, list[s.Statement]]]",
+def _library_layers(loaded: "list[tuple[libraries.Library, list[SourceFile]]]",
                     index: "dict[str, libraries.Library]"
-                    ) -> "list[tuple[libraries.Library, list[s.Statement]]]":
+                    ) -> "list[tuple[libraries.Library, list[SourceFile]]]":
     """The loaded libraries' statements as convergence layers (#136), every
     library after the libraries it references. A library depends on each
     library owning a namespace its statements reference. Among libraries
     free to go next, load order decides, so a load order that already puts
     dependencies first is kept as it is. Libraries that depend on each other
     are an error: neither could converge before the other."""
-    deps = {id(lib): {id(index[ns]) for ns in _candidate_namespaces(stmts) if ns in index} - {id(lib)}
-            for lib, stmts in loaded}
-    ordered: list[tuple[libraries.Library, list[s.Statement]]] = []
+    dependencies = {id(library): {id(index[namespace])
+                                  for namespace in _candidate_namespaces(program_statements(files))
+                                  if namespace in index} - {id(library)}
+                    for library, files in loaded}
+    ordered: list[tuple[libraries.Library, list[SourceFile]]] = []
     placed: set[int] = set()
     remaining = list(loaded)
     while remaining:
-        ready = next((entry for entry in remaining if deps[id(entry[0])] <= placed), None)
+        ready = next((entry for entry in remaining if dependencies[id(entry[0])] <= placed), None)
         if ready is None:
             # Keyed by root: unique per library, and stable from run to run.
-            roots = {id(lib): str(lib.root) for lib, _ in remaining}
-            names = {str(lib.root): lib.manifest.name for lib, _ in remaining}
-            edges = {roots[id(lib)]: [roots[d] for d in deps[id(lib)] if d in roots]
-                     for lib, _ in remaining}
+            roots = {id(library): str(library.root) for library, _ in remaining}
+            names = {str(library.root): library.manifest.name for library, _ in remaining}
+            edges = {roots[id(library)]: [roots[dependency] for dependency in dependencies[id(library)]
+                                          if dependency in roots]
+                     for library, _ in remaining}
             cycle = next(scc for scc in langtools.strongly_connected_components(sorted(names), edges)
                          if len(scc) > 1)
             raise libraries.LibraryError(
@@ -1130,23 +1178,26 @@ def compile_project(source: list[Input], use_stdlib = False, just_testing = Fals
     describing the headers/static libraries the loaded libraries need at link
     time, and any warnings (non-fatal diagnostics — the caller decides how to
     surface them). On error returns ("", None, []) after printing diagnostics."""
-    user_statements, errors = __tokenize_and_parse(source)
+    user_files, errors = __tokenize_and_parse(source)
     if errors:
         return __print_errors(errors), None, []
 
     if test_mode:
-        tests = [st for st in user_statements
-                 if isinstance(st, s.FunctionStatement) and "test" in st.attributes]
+        tests = [statement for statement in program_statements(user_files)
+                 if isinstance(statement, s.FunctionStatement) and "test" in statement.attributes]
         if not tests:
             # A test binary with nothing in it must NOT be built and exit 0 —
             # that is a green run reporting coverage it does not have.
             return __print_errors([Error(LineRef.synthetic("", 0, 0),
                 "--test: no [test] functions found")]), None, []
-        kept = [st for st in user_statements if not __is_source_main(st)]
-        test_stmts, test_errors = __tokenize_and_parse([__test_registry_source(tests)])
+        kept = [dataclasses.replace(file, statements=[statement for statement in file.statements
+                                                      if not __is_source_main(statement)])
+                for file in user_files]
+        registry, test_errors = __tokenize_and_parse([__test_registry_source(tests)])
         if test_errors:
             return __print_errors(test_errors), None, []
-        user_statements = kept + test_stmts
+        user_files = kept + registry
+    user_statements = program_statements(user_files)
 
     index = libraries.namespace_index(_gather_libraries(use_stdlib, lib_paths))
     if use_stdlib and "System" not in index and "System" in _candidate_namespaces(user_statements):
@@ -1161,45 +1212,45 @@ def compile_project(source: list[Input], use_stdlib = False, just_testing = Fals
     # the references of each newly-loaded library. Libraries are loaded as source
     # and join the whole-program set; `trim` later drops anything unused.
     loaded_ids: set[int] = set()
-    # Each library's own statements, in load order: they converge as a layer
-    # of their own (#136).
-    loaded: list[tuple[libraries.Library, list[s.Statement]]] = []
+    # Each library's own files, in load order: they converge as a layer of
+    # their own (#136).
+    loaded: list[tuple[libraries.Library, list[SourceFile]]] = []
     frontier = list(user_statements)
     while frontier:
         next_frontier: list[s.Statement] = []
-        for ns in sorted(_candidate_namespaces(frontier)):
-            lib = index.get(ns)
-            if lib is None or id(lib) in loaded_ids:
+        for namespace in sorted(_candidate_namespaces(frontier)):
+            library = index.get(namespace)
+            if library is None or id(library) in loaded_ids:
                 continue
-            loaded_ids.add(id(lib))
-            stmts, lib_errors = __tokenize_and_parse(
-                [Input(src.content, src.filename) for src in lib.yafl_sources()])
-            if lib_errors:
-                return __print_errors(lib_errors), None, []
-            loaded.append((lib, stmts))
-            next_frontier += stmts
+            loaded_ids.add(id(library))
+            files, library_errors = __tokenize_and_parse(
+                [Input(source.content, source.filename) for source in library.yafl_sources()])
+            if library_errors:
+                return __print_errors(library_errors), None, []
+            loaded.append((library, files))
+            next_frontier += program_statements(files)
         frontier = next_frontier
 
     seen: set[int] = set()
-    loaded_libs = [lib for lib in index.values()
-                   if id(lib) in loaded_ids and not (id(lib) in seen or seen.add(id(lib)))]
-    owned = {ns for lib in loaded_libs for ns in lib.namespaces}
+    loaded_libraries = [library for library in index.values()
+                   if id(library) in loaded_ids and not (id(library) in seen or seen.add(id(library)))]
+    owned = {namespace for library in loaded_libraries for namespace in library.namespaces}
     # Rule 1 (#136): each library declares only into its own namespaces, and
     # the program into none a library lists. Before pruning, so a misplaced
     # statement is reported whether or not anything reaches it.
-    misplaced = [err for lib, stmts in loaded
-                 for err in library_rules.library_namespace_errors(
-                     lib.manifest.name, frozenset(lib.namespaces), stmts)]
+    misplaced = [error for library, files in loaded
+                 for error in library_rules.library_namespace_errors(
+                     library.manifest.name, frozenset(library.namespaces), program_statements(files))]
     misplaced += library_rules.program_namespace_errors(
-        {ns: lib.manifest.name for ns, lib in index.items()}, user_statements)
+        {namespace: library.manifest.name for namespace, library in index.items()}, user_statements)
     if misplaced:
         return __print_errors(misplaced), None, []
-    pruned = _referenced_namespaces_only([stmts for _, stmts in loaded], user_statements, owned)
-    ordered = _library_layers([(lib, stmts) for (lib, _), stmts in zip(loaded, pruned)], index)
-    layers = [stmts for _, stmts in ordered] + [list(user_statements)]
-    owners = ([library_rules.Owner(lib.manifest.name, frozenset(lib.namespaces)) for lib, _ in ordered]
+    pruned = _referenced_namespaces_only([files for _, files in loaded], user_statements, owned)
+    ordered = _library_layers([(library, files) for (library, _), files in zip(loaded, pruned)], index)
+    layers = [files for _, files in ordered] + [user_files]
+    owners = ([library_rules.Owner(library.manifest.name, frozenset(library.namespaces)) for library, _ in ordered]
               + [library_rules.Owner(None, frozenset(index))])
-    link_spec = libraries.link_spec_for(loaded_libs)
+    link_spec = libraries.link_spec_for(loaded_libraries)
 
     # yafl.h is the runtime ABI baseline (the entrypoint references it), so it is
     # always included; loaded libraries append their own headers.
