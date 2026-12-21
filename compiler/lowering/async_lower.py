@@ -28,7 +28,7 @@ from lowering.task_abi import (
     task_subtype_name, make_task_foreign_object, make_task_subtype_object,
     RUNTIME_TASK_SUBTYPES,
 )
-from codegen.application_files import PROGRAM_FILE, ApplicationFile, added_to, each_file, program_application
+from codegen.application_files import ApplicationFile, added_to_program, each_file, program_application
 from codegen.gen import Application
 from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi, Await
 from codegen.ir import Function, Object
@@ -1683,5 +1683,5 @@ def lower_async(files: list[ApplicationFile]) -> list[ApplicationFile]:
     # After conversion, so the return types are final.
     program = program_application(converted)
     subtypes = collect_task_subtypes(program)
-    return added_to(converted, PROGRAM_FILE,
-                    objects=[entity for name, entity in subtypes.items() if name not in program.objects])
+    return added_to_program(converted,
+                            objects=[entity for name, entity in subtypes.items() if name not in program.objects])

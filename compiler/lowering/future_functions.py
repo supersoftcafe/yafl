@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from codegen.application_files import PROGRAM_FILE, ApplicationFile, added_to, each_function
+from codegen.application_files import ApplicationFile, added_to_program, each_function
 from codegen.ir import Function
 from codegen.ops import Call
 from codegen.param import GlobalFunction, NewStruct, StackVariable
@@ -54,4 +54,4 @@ def add_future_entries(files: list[ApplicationFile]) -> list[ApplicationFile]:
     if not any(function.future for file in files for function in file.application.functions.values()):
         return files
     opened = each_function(files, lambda function: _with_entry_yield(function) if function.future else function)
-    return added_to(opened, PROGRAM_FILE, functions=[_yield_function()])
+    return added_to_program(opened, functions=[_yield_function()])

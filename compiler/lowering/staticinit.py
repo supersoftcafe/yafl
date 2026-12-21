@@ -4,7 +4,7 @@ import dataclasses
 
 import lowering.literal_discovery as ld
 import lowering.trim
-from codegen.application_files import (PROGRAM_FILE, ApplicationFile, added_to, each_file_reporting, on_program,
+from codegen.application_files import (ApplicationFile, added_to_program, each_file_reporting, on_program,
                                        program_application)
 from codegen.gen import Application
 from codegen.typedecl import DataPointer
@@ -84,7 +84,7 @@ def promote_static_objects(files: list[ApplicationFile]) -> list[ApplicationFile
         return dataclasses.replace(app, functions=new_functions, globals={**app.globals, **made}), literals
 
     promoted_files, literals = each_file_reporting(files, promoted)
-    return added_to(promoted_files, PROGRAM_FILE, globals=[global_ for read in literals for global_ in read.values()])
+    return added_to_program(promoted_files, globals=[global_ for read in literals for global_ in read.values()])
 
 
 # ── Single-use global inlining ────────────────────────────────────────────────

@@ -27,7 +27,9 @@ import Bootstrap::StdlibCandidates
 let programFile = "$program"
 
 # `name`: the source file the entities came from, as SourceFile names it, or
-# programFile.
+# programFile. A name is for reading only: two files can share one (a
+# library's `test.yafl` and the program's), so files are told apart by their
+# position in the list, and the program's own file is the last.
 class [final] ApplicationFile(name: String, application: Application)
 
 # Every file's entities in one application, file by file: the view a pass that
@@ -68,44 +70,54 @@ fun onProgram(files: List<ApplicationFile>, work: (:Application): Application): 
 
 # The files after a pass that worked on the program view: each entity still in
 # `program` keeps its file, with its new value, and one gone from `program`
-# leaves its file. An entity the pass made goes to the file `homes` names for
-# it: a pass names a home for everything it makes. Each file takes the program
-# view's order, so a pass that puts the program in order (trim sorts it by
-# name) puts every file in that order.
-fun withProgram(files: List<ApplicationFile>, program: Application, homes: Dict<String, String>): List<ApplicationFile>
-  fun placed(fileOf: Dict<String, String>, file: ApplicationFile): Dict<String, String>
-    let own = file.application
+# leaves its file. An entity the pass made goes to the file `homes` places it
+# in (fileOfFunctions, programPosition): a pass places everything it makes.
+# Each file takes the program view's order, so a pass that puts the program in
+# order (trim sorts it by name) puts every file in that order.
+fun withProgram(files: List<ApplicationFile>, program: Application, homes: Dict<String, Int>): List<ApplicationFile>
+  fun placed(fileOf: Dict<String, Int>, one: (position: Int, file: ApplicationFile)): Dict<String, Int>
+    let own = one.file.application
     ret concat(map(appFunctions(own), (function) => function.name), map(appObjects(own), (entity) => entity.name))
         |> (names) => concat(names, map(appGlobals(own), (entity) => entity.name))
-        |> (names) => fold(names, fileOf, (placedSoFar, entityName) => put(placedSoFar, entityName, file.name))
+        |> (names) => fold(names, fileOf, (placedSoFar, entityName) => put(placedSoFar, entityName, one.position))
 
-  let fileOf = fold(files, homes, placed)
-  let functions = _byHome(appFunctions(program), (function: Function) => function.name, fileOf)
-  let objects = _byHome(appObjects(program), (entity: Object) => entity.name, fileOf)
-  let globals = _byHome(appGlobals(program), (entity: Global) => entity.name, fileOf)
-  ret powerMap(files, (file) => with file(application = appOf(get(functions, file.name) ?? List(),
-      get(objects, file.name) ?? List(), get(globals, file.name) ?? List())))
+  let fileOf = fold(_positioned(files), homes, placed)
+  let functions = _byFile(appFunctions(program), (function: Function) => function.name, fileOf)
+  let objects = _byFile(appObjects(program), (entity: Object) => entity.name, fileOf)
+  let globals = _byFile(appGlobals(program), (entity: Global) => entity.name, fileOf)
+  ret powerMap(_positioned(files), (one) => with one.file(application = appOf(get(functions, one.position) ?? List(),
+      get(objects, one.position) ?? List(), get(globals, one.position) ?? List())))
 
-# `entities` split by the file `fileOf` names for each, in their order.
+# `entities` split by the position `fileOf` gives each, in their order.
 # Unreachable for a name with no file: Python raises ValueError.
-fun _byHome<T>(entities: List<T>, nameOf: (:T): String, fileOf: Dict<String, String>): Dict<String, List<T>>
-  fun added(byHome: Dict<String, List<T>>, entity: T): Dict<String, List<T>>
+fun _byFile<T>(entities: List<T>, nameOf: (:T): String, fileOf: Dict<String, Int>): Dict<Int, List<T>>
+  fun added(byFile: Dict<Int, List<T>>, entity: T): Dict<Int, List<T>>
     ret match(get(fileOf, nameOf(entity)))
-      (home: String) => put(byHome, home, append(get(byHome, home) ?? List<T>(), entity))
-      () => byHome
+      (position: Int) => put(byFile, position, append(get(byFile, position) ?? List<T>(), entity))
+      () => byFile
 
-  ret fold(entities, Dict<String, List<T>>(), added)
+  ret fold(entities, Dict<Int, List<T>>(), added)
 
-# Each function's name, mapped to the name of the file that holds it: the home
-# of what a pass makes from that function.
-fun fileOfFunctions(files: List<ApplicationFile>): Dict<String, String>
-  ret fold(files, Dict<String, String>(),
-      (homes, file) => fold(appFunctions(file.application), homes,
-          (fileOfName, function) => put(fileOfName, function.name, file.name)))
+# Each file with its position in the list.
+fun _positioned(files: List<ApplicationFile>): List<(position: Int, file: ApplicationFile)>
+  ret fold(files, (placed = List<(position: Int, file: ApplicationFile)>(), next = 0),
+      (soFar, file) => (placed = append(soFar.placed, (position = soFar.next, file = file)), next = soFar.next + 1))
+      .placed
 
-# The files with entities added to file `name`, after its own: one whose name
-# the file already holds keeps the file's entry.
-fun addedTo(files: List<ApplicationFile>, name: String, functions: List<Function>, objects: List<Object>,
+# Each function's name, mapped to the position of the file that holds it: the
+# home of what a pass makes from that function.
+fun fileOfFunctions(files: List<ApplicationFile>): Dict<String, Int>
+  ret fold(_positioned(files), Dict<String, Int>(),
+      (homes, one) => fold(appFunctions(one.file.application), homes,
+          (fileOfName, function) => put(fileOfName, function.name, one.position)))
+
+# The position of the program's own file, which comes last.
+fun programPosition(files: List<ApplicationFile>): Int
+  ret fold(files, 0, (counted, _file: ApplicationFile) => counted + 1) - 1
+
+# The files with entities added to the program's own file, after its own: one
+# whose name the file already holds keeps the file's entry.
+fun addedToProgram(files: List<ApplicationFile>, functions: List<Function>, objects: List<Object>,
     globals: List<Global>): List<ApplicationFile>
   fun added(application: Application): Application
     ret application
@@ -117,4 +129,6 @@ fun addedTo(files: List<ApplicationFile>, name: String, functions: List<Function
             (withAdded, global) => contains(withAdded.globals, global.name) ? withAdded
                 : appPutGlobal(withAdded, global))
 
-  ret map(files, (file) => file.name == name ? with file(application = added(file.application)) : file)
+  let program = programPosition(files)
+  ret map(_positioned(files),
+      (one) => one.position == program ? with one.file(application = added(one.file.application)) : one.file)

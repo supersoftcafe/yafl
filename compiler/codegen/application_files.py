@@ -31,7 +31,9 @@ PROGRAM_FILE = "$program"
 @dataclasses.dataclass(frozen=True)
 class ApplicationFile:
     """`name`: the source file the entities came from, as SourceFile names it,
-    or PROGRAM_FILE."""
+    or PROGRAM_FILE. A name is for reading only: two files can share one (a
+    library's `test.yafl` and the program's), so files are told apart by
+    their position in the list, and the program's own file is the last."""
     name: str
     application: Application
 
@@ -73,56 +75,59 @@ def on_program(files: list[ApplicationFile], work: Callable[[Application], Appli
 
 
 def with_program(files: list[ApplicationFile], program: Application,
-                 homes: dict[str, str] | None = None) -> list[ApplicationFile]:
+                 homes: dict[str, int] | None = None) -> list[ApplicationFile]:
     """The files after a pass that worked on the program view: each entity
     still in `program` keeps its file, with its new value, and one gone from
     `program` leaves its file. An entity the pass made goes to the file
-    `homes` names for it: a pass names a home for everything it makes. Each
-    file takes the program view's order, so a pass that puts the program in
-    order (trim sorts it by name) puts every file in that order."""
-    origin = {name: file.name for file in files for kind in (file.application.functions,
-                                                             file.application.objects,
-                                                             file.application.globals) for name in kind}
+    `homes` places it in (file_of_functions, program_position): a pass places
+    everything it makes. Each file takes the program view's order, so a pass
+    that puts the program in order (trim sorts it by name) puts every file in
+    that order."""
+    origin = {name: position for position, file in enumerate(files)
+              for kind in (file.application.functions, file.application.objects, file.application.globals)
+              for name in kind}
     file_of = {**(homes or {}), **origin}
     homeless = [name for kind in (program.functions, program.objects, program.globals) for name in kind
                 if name not in file_of]
     if homeless:
-        raise ValueError(f"a pass made {homeless[:3]} without naming their file")
+        raise ValueError(f"a pass made {homeless[:3]} without placing them in a file")
 
-    functions = _by_home(program.functions, file_of)
-    objects = _by_home(program.objects, file_of)
-    globals_ = _by_home(program.globals, file_of)
+    functions = _by_file(program.functions, file_of)
+    objects = _by_file(program.objects, file_of)
+    globals_ = _by_file(program.globals, file_of)
     return [dataclasses.replace(file, application=Application(
-        functions=functions.get(file.name, {}), objects=objects.get(file.name, {}),
-        globals=globals_.get(file.name, {})))
-        for file in files]
+        functions=functions.get(position, {}), objects=objects.get(position, {}),
+        globals=globals_.get(position, {})))
+        for position, file in enumerate(files)]
 
 
-def _by_home(entities: dict, file_of: dict[str, str]) -> dict[str, dict]:
-    """`entities` split by the file `file_of` names for each, in their order."""
-    by_home: dict[str, dict] = {}
+def _by_file(entities: dict, file_of: dict[str, int]) -> dict[int, dict]:
+    """`entities` split by the position `file_of` gives each, in their order."""
+    by_file: dict[int, dict] = {}
     for name, entity in entities.items():
-        by_home.setdefault(file_of[name], {})[name] = entity
-    return by_home
+        by_file.setdefault(file_of[name], {})[name] = entity
+    return by_file
 
 
-def file_of_functions(files: list[ApplicationFile]) -> dict[str, str]:
-    """Each function's name, mapped to the name of the file that holds it: the
-    home of what a pass makes from that function."""
-    return {name: file.name for file in files for name in file.application.functions}
+def file_of_functions(files: list[ApplicationFile]) -> dict[str, int]:
+    """Each function's name, mapped to the position of the file that holds
+    it: the home of what a pass makes from that function."""
+    return {name: position for position, file in enumerate(files) for name in file.application.functions}
 
 
-def added_to(files: list[ApplicationFile], name: str, functions: list[Function] = (),
-             objects: list[Object] = (), globals: list[Global] = ()) -> list[ApplicationFile]:
-    """The files with entities added to file `name`, after its own: one whose
-    name the file already holds keeps the file's entry."""
+def program_position(files: list[ApplicationFile]) -> int:
+    """The position of the program's own file, which comes last."""
+    return len(files) - 1
+
+
+def added_to_program(files: list[ApplicationFile], functions: list[Function] = (),
+                     objects: list[Object] = (), globals: list[Global] = ()) -> list[ApplicationFile]:
+    """The files with entities added to the program's own file, after its
+    own: one whose name the file already holds keeps the file's entry."""
     def joined(own: dict, entities) -> dict:
         return {**own, **{entity.name: entity for entity in entities if entity.name not in own}}
 
-    def added(application: Application) -> Application:
-        return dataclasses.replace(application, functions=joined(application.functions, functions),
-                                   objects=joined(application.objects, objects),
-                                   globals=joined(application.globals, globals))
-
-    return [dataclasses.replace(file, application=added(file.application)) if file.name == name else file
-            for file in files]
+    program = files[-1].application
+    return files[:-1] + [dataclasses.replace(files[-1], application=dataclasses.replace(
+        program, functions=joined(program.functions, functions), objects=joined(program.objects, objects),
+        globals=joined(program.globals, globals)))]

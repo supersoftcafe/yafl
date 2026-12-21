@@ -84,7 +84,7 @@ from __future__ import annotations
 import dataclasses
 import re
 
-from codegen.application_files import (PROGRAM_FILE, ApplicationFile, file_of_functions, program_application,
+from codegen.application_files import (ApplicationFile, file_of_functions, program_application, program_position,
                                        with_program)
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
@@ -949,10 +949,11 @@ class Emitter:
         self.literals.add(name)
         return GlobalVariable(rp.get_type(), name)
 
-    def homes(self, owner_file: str) -> dict[str, str]:
-        """Which file each global this made belongs to: a static to its
-        owner's, and a literal, named by its value, to the program's own."""
-        return {name: PROGRAM_FILE if name in self.literals else owner_file for name in self.globals}
+    def homes(self, owner_file: int, program_file: int) -> dict[str, int]:
+        """The position of the file each global this made belongs to: a
+        static to its owner's, and a literal, named by its value, to the
+        program's own."""
+        return {name: program_file if name in self.literals else owner_file for name in self.globals}
 
     def object(self, o: Obj, in_static: bool) -> RValue:
         n = self.static(o)
@@ -1294,13 +1295,15 @@ def _as_statics(v: object, names: dict[int, str]) -> object:
 
 
 class _Stage1:
-    """Stage 1 over the program view. `file_of` names each function's file,
-    and `homes` collects where each global the run makes belongs."""
-    def __init__(self, app: Application, step_budget: int, file_of: dict[str, str]):
+    """Stage 1 over the program view. `file_of` gives each function's file's
+    position, `program_file` the program's own, and `homes` collects where
+    each global the run makes belongs."""
+    def __init__(self, app: Application, step_budget: int, file_of: dict[str, int], program_file: int):
         self.app = dataclasses.replace(app, functions=dict(app.functions), globals=dict(app.globals))
         self.machine = Machine(self.app, step_budget)
         self.file_of = file_of
-        self.homes: dict[str, str] = {}
+        self.program_file = program_file
+        self.homes: dict[str, int] = {}
 
     def run(self) -> Application:
         self.ran_loops = False
@@ -1559,7 +1562,7 @@ class _Stage1:
             o.fields = {n: _as_statics(x, builder.names) for n, x in fields.items()}
             o.items = None if items is None else [_as_statics(x, builder.names) for x in items]
         self.app.globals.update(builder.globals)
-        self.homes.update(builder.homes(self.file_of[self.folding]))
+        self.homes.update(builder.homes(self.file_of[self.folding], self.program_file))
         for reg_name, o in builder.objects:
             consts.adopt(reg_name, o)
             available.add(reg_name)
@@ -1573,7 +1576,7 @@ def fold_literal_calls(files: list[ApplicationFile], step_budget: int = STEP_LIM
     round may find more. A run of more than `step_budget` operations stops,
     and its call stays. A run may call into any file, so it reads the whole
     program."""
-    stage = _Stage1(program_application(files), step_budget, file_of_functions(files))
+    stage = _Stage1(program_application(files), step_budget, file_of_functions(files), program_position(files))
     return with_program(files, stage.run(), stage.homes), stage.ran_loops
 
 
@@ -1693,7 +1696,7 @@ def settle_globals(files: list[ApplicationFile]) -> list[ApplicationFile]:
                 ops.append(op)
         functions[name] = dataclasses.replace(fn, ops=tuple(ops)) if ops != list(fn.ops) else fn
     return with_program(files, dataclasses.replace(app, functions=functions, globals={**app.globals, **literals}),
-                        {name: PROGRAM_FILE for name in literals})
+                        {name: program_position(files) for name in literals})
 
 
 def _settles(rp: RValue) -> bool:

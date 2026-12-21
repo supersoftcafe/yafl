@@ -176,8 +176,8 @@ def __with_lazy_machinery(files: list[ApplicationFile]) -> list[ApplicationFile]
         suffix = cls_name[len("Lazy$"):]
         ir_type = lowering.lazy_thunks.ir_mangle_to_type(suffix)
         lowering.lazy_thunks.ensure_lazy_machinery(machinery, ir_type)
-    return application_files.added_to(files, application_files.PROGRAM_FILE, list(machinery.functions.values()),
-                                      list(machinery.objects.values()), list(machinery.globals.values()))
+    return application_files.added_to_program(files, list(machinery.functions.values()),
+                                              list(machinery.objects.values()), list(machinery.globals.values()))
 
 
 @dataclasses.dataclass(frozen=True)

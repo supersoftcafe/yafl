@@ -34,7 +34,7 @@ class TestWithProgram(TestCase):
     def test_what_a_pass_made_goes_to_its_home(self):
         files = [_file("a.yafl", "a"), _file(PROGRAM_FILE, "z")]
         program = Application(functions={name: _function(name) for name in ("a", "a$async", "z")})
-        self.assertEqual(_names(with_program(files, program, {"a$async": "a.yafl"})),
+        self.assertEqual(_names(with_program(files, program, {"a$async": 0})),
                          [("a.yafl", ["a", "a$async"]), (PROGRAM_FILE, ["z"])])
 
     def test_what_a_pass_dropped_leaves_its_file(self):
@@ -47,3 +47,11 @@ class TestWithProgram(TestCase):
         program = Application(functions={name: _function(name) for name in ("a", "orphan")})
         with self.assertRaises(ValueError):
             with_program(files, program)
+
+    def test_files_that_share_a_name_stay_apart(self):
+        # A library's unit and the program's file can have the same name (a
+        # `test.yafl` in each): files are told apart by their place, never
+        # their name, or each would take the other's entities too.
+        files = [_file("test.yafl", "library"), _file("test.yafl", "program"), _file(PROGRAM_FILE)]
+        self.assertEqual(_names(on_program(files, lambda application: application)),
+                         [("test.yafl", ["library"]), ("test.yafl", ["program"]), (PROGRAM_FILE, [])])

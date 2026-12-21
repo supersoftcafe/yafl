@@ -18,9 +18,12 @@ _HDR = "namespace Main\nimport System\nimport System::Containers\n"
 
 
 def _body(c_code: str, function: str) -> str:
-    """The C body of the function whose name starts `function`."""
-    start = c_code.index("\n{\n", c_code.index(function + "_", c_code.index("// " + "Main::main")))
-    return c_code[start:c_code.index("\n}\n", start)]
+    """The C body of the function whose name is `function` and its suffix:
+    its hot path, not its `$async` machine. Found by its definition, as the
+    C is laid out file by file."""
+    definition = re.search(rf"\n[^\n]* {function}_[A-Za-z0-9]+\([^\n]*\)\n\{{\n", c_code)
+    assert definition is not None, f"no definition of {function}"
+    return c_code[definition.end():c_code.index("\n}\n", definition.end())]
 
 
 class TestDeferredAwaits(TestCase):

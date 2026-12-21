@@ -37,7 +37,7 @@ import dataclasses
 
 import langtools
 from codegen import references
-from codegen.application_files import PROGRAM_FILE, ApplicationFile, added_to, program_application, with_program
+from codegen.application_files import ApplicationFile, added_to_program, program_application, with_program
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Call, Move, Return
@@ -181,5 +181,4 @@ def make_globals_eager(files: list[ApplicationFile]) -> list[ApplicationFile]:
     )
     functions["__entrypoint__"] = dataclasses.replace(
         entry, ops=(dataclasses.replace(main_call, function=GlobalFunction(START)),) + entry.ops[1:])
-    return added_to(with_program(files, dataclasses.replace(app, functions=functions)), PROGRAM_FILE,
-                    functions=[start])
+    return added_to_program(with_program(files, dataclasses.replace(app, functions=functions)), functions=[start])

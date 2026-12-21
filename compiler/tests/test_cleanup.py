@@ -56,8 +56,8 @@ class TestDebris(unittest.TestCase):
         g = fn("g", NewObject("A", x), Jump("l"), Label("l"), Move(y, x), Return(y),
                locals_=(("x", PTR), ("y", PTR)))
         a = app([obj("A")], [f, g, entry("f", "g")])
-        self.assertEqual(3, len(merge_identical_representations(a).functions))
-        self.assertEqual(2, len(merge_identical_representations(clean_functions(a)).functions))
+        self.assertEqual(3, len(merge_identical_representations(a, False).functions))
+        self.assertEqual(2, len(merge_identical_representations(clean_functions(a), False).functions))
 
 
 

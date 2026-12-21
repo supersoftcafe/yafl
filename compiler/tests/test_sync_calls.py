@@ -20,6 +20,7 @@ from unittest import mock
 
 import compiler as c
 import lowering.async_lower
+from codegen.application_files import ApplicationFile, program_application
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Call, IfTask
@@ -125,13 +126,14 @@ fun main(): {_INT}
 
 @functools.cache
 def _lowered() -> Application:
-    """The Application `lower_async` produced for `_PROGRAM` at -O0."""
+    """The program `lower_async` produced for `_PROGRAM` at -O0, as one
+    application."""
     captured: list[Application] = []
     real = lowering.async_lower.lower_async
 
-    def capture(a: Application) -> Application:
-        result = real(a)
-        captured.append(result)
+    def capture(files: list[ApplicationFile]) -> list[ApplicationFile]:
+        result = real(files)
+        captured.append(program_application(result))
         return result
 
     with mock.patch.object(lowering.async_lower, "lower_async", capture):
