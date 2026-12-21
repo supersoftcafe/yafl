@@ -273,9 +273,8 @@ class Application:
         for name, g in self.globals.items():
             self.__gen_global(name, g)
 
-        # The descriptor table is appended AFTER the emission loops: the lazy
-        # struct_anon numbering is settled by then, and the table itself uses
-        # only named C types so it can never touch the type cache.
+        # The descriptor table is appended after the emission loops, and uses
+        # only named C types, so it never touches the type cache.
         if prof_ids is not None:
             self.__variables.append(self.__gen_prof_table(prof_ids))
 

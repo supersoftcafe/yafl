@@ -64,8 +64,8 @@ enum StaticValue
 
 class [final] StaticField(name: String, value: StaticValue)
 # Python's `type_cache` dict: every anonymous struct shape gets one
-# `struct_anon_N_t` typedef, made the first time the shape is declared and
-# reused wherever it recurs. Python shares one mutable dict; here the cache
+# `struct_anon_<digest>_t` typedef, made the first time the shape is declared
+# and reused wherever it recurs. Python shares one mutable dict; here the cache
 # is a value threaded through every call that can grow it, and each caller
 # must pass the cache it got back to the next call.
 class [final] TypeCache(names: Dict<String, String>, typedefs: List<String>)
@@ -222,13 +222,15 @@ fun declare(irType: CType, cache: TypeCache): (text: String, cache: TypeCache)
   ret _declare(irType, cache, "    ")
 
 fun _declare(irType: CType, cache: TypeCache, fieldIndent: String): (text: String, cache: TypeCache)
-  # A struct shape is declared once, as `struct_anon_N_t`, numbered after
-  # every struct its own fields made.
+  # A struct shape is declared once, as `struct_anon_<digest>_t`, named after
+  # its body rather than numbered in the order the shapes are met: each file's
+  # C is made on its own, and the same shape must get the same name in every
+  # file.
   fun cached(): (text: String, cache: TypeCache)
     ret match(get(cache.names, _cacheKey(irType)))
       (name: String) => (text = name, cache = cache)
       () => _declareStruct(irType, cache, "    ")
-          |> (body) => $"struct_anon_{size(body.cache.names)}_t"
+          |> (body) => $"struct_anon_{digest("typedef " + body.text)}_t"
           |> (name) => (text = name,
               cache = TypeCache(put(body.cache.names, _cacheKey(irType), name),
                   append(body.cache.typedefs, $"typedef {body.text} {name};\n")))

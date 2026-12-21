@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from typing import Callable, Any
 from codegen.tools import mangle_name
+from parsing.tokenizer import digest
 
 # word_size = 8
 max_int = (1 << 31) - 1
@@ -69,8 +70,11 @@ class Type(ABC):
         if self._dont_cache:
             declaration = self._declare_struct(type_cache, "    ")
         elif self not in type_cache:
+            # Named after its body, not numbered in the order the shapes are
+            # met: each file's C is made on its own, and the same shape must
+            # get the same name in every file.
             type_str = "typedef " + self._declare_struct(type_cache, "    ")
-            declaration = f"struct_anon_{len(type_cache)}_t"
+            declaration = f"struct_anon_{digest(type_str)}_t"
             type_cache[self] = declaration, f"{type_str} {declaration};\n"
         else:
             value = type_cache[self]

@@ -1,7 +1,6 @@
 # codegen/gen.py: the C text of a whole application. Functions, vtables and
 # globals are emitted into their sections through ONE type cache, in Python's
-# order: the anonymous struct numbering depends on it. The driver checks the
-# shape of __entrypoint__ before this runs.
+# order. The driver checks the shape of __entrypoint__ before this runs.
 namespace Bootstrap::Codegen::Gen
 
 import System
@@ -56,8 +55,8 @@ fun genApplication(app: Application, headers: List<String>, profile: Bool): (par
       |> (objects) => fold(objects, functions.sections,
           (sections, object) => _genObject(sections, object, lookups.methodIds, lookups.vtableSizes))
       |> (sections) => fold(appGlobals(app), sections, (acc, global) => _genGlobal(acc, global, app))
-  # The descriptor table is appended AFTER the emission loops: the struct
-  # numbering is settled by then, and the table uses only named C types.
+  # The descriptor table is appended after the emission loops, and uses only
+  # named C types, so it never touches the type cache.
   let sections = profile
       ? with emitted(variables = append(emitted.variables, _genProfTable(appFunctions(app), functions.next)))
       : emitted

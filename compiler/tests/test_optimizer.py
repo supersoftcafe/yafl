@@ -224,13 +224,13 @@ fun main(): System::Int
     # budget is per test.
     def _nested_arithmetic_c(self, level: int) -> str:
         """A 1-element tuple is equivalent to its sole value; the inliner must
-        not wrap a scalar argument in `struct_anon_1_t` when substituting it
+        not wrap a scalar argument in a one-field struct when substituting it
         into a __builtin_op__ that expects an object_t* / scalar.
 
         Repro: `(a + b) - (a + b - 1)` at -O2. The outer `-` was inlining its
         scalar args wrapped as a 1-tuple struct, then handing the struct to
         `integer_sub`, which expects the scalar directly — clang refuses with
-        "assigning to 'object_t *' from incompatible type 'struct_anon_1_t'".
+        "assigning to 'object_t *' from incompatible type 'struct_anon_…_t'".
         """
         content = """\
 namespace Test
@@ -248,12 +248,13 @@ fun main(): System::Int
         return result
 
     def _assert_no_one_tuple_wrap(self, level: int) -> None:
-        # The buggy emit was `(struct_anon_1_t){._0 = ...}` wrapping a scalar
-        # argument before passing it to integer_sub. The wrap only arose from
-        # inlining, which runs at -O>=2; at -O1 (no inlining) the genuine
-        # `(a, b)` 2-tuple legitimately appears as a struct.
-        self.assertNotIn("(struct_anon_1_t){._0 =", self._nested_arithmetic_c(level),
-                         f"-O{level}: scalar argument was wrapped in a 1-tuple struct")
+        # The buggy emit was `(struct_anon_…_t){._0 = ...}`, a one-field
+        # struct wrapping a scalar argument before passing it to integer_sub.
+        # The wrap only arose from inlining, which runs at -O>=2; at -O1 (no
+        # inlining) the genuine `(a, b)` 2-tuple legitimately appears as a
+        # struct, with a second field.
+        self.assertNotRegex(self._nested_arithmetic_c(level), r"\(struct_anon_\w+_t\)\{\._0 = [^,{}]*\}",
+                            f"-O{level}: scalar argument was wrapped in a 1-tuple struct")
 
     def test_nested_arithmetic_compiles_at_O1(self):
         self._nested_arithmetic_c(1)
