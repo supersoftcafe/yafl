@@ -81,6 +81,7 @@ def gen(applications: list[Application], headers: tuple[str, ...], profile: bool
     join. This exists for the bootstrap port's benefit — assembling the whole
     text needed one ~83MB contiguous allocation at the end of a compiler-sized
     run — and the reference mirrors the shape per the parity rule."""
+    _check_each_name_in_one_file(applications)
     functions = {name: function for application in applications for name, function in application.functions.items()}
     objects = {name: entity for application in applications for name, entity in application.objects.items()}
     _check_entry_point(functions)
@@ -136,6 +137,23 @@ def gen(applications: list[Application], headers: tuple[str, ...], profile: bool
         parts.append("\n".join(file_bodies))
         parts.append("\n#endif")
     return parts
+
+
+def _check_each_name_in_one_file(applications: list[Application]) -> None:
+    """A name held by two files is a compiler bug: each file would declare
+    it, and the program view keeps only one. Stop here, naming the files,
+    rather than let the C compiler reject a duplicate declaration."""
+    file_of: dict[str, int] = {}
+    errors: list[str] = []
+    for position, application in enumerate(applications):
+        for kind in (application.functions, application.objects, application.globals):
+            for name in kind:
+                # A function and an object of one file may share a name (a
+                # lambda and its closure class).
+                if file_of.setdefault(name, position) != position:
+                    errors.append(f"compiler bug: '{name}' is in files {file_of[name]} and {position}")
+    if errors:
+        raise ValueError("\n".join(errors))
 
 
 def _check_entry_point(functions: dict[str, Function]) -> None:

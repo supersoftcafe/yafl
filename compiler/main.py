@@ -109,7 +109,7 @@ def main():
         sys.exit(1)
     try:
         c_code, link_spec, warnings = c.compile_project(
-            files, use_stdlib=True, just_testing=False,
+            files, use_stdlib=True,
             optimization_level=int(options.optimisation_level),
             lib_paths=options.library_paths,
             profile=options.profile,

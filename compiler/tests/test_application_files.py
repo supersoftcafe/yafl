@@ -42,11 +42,12 @@ class TestWithProgram(TestCase):
         program = Application(functions={"b": _function("b")})
         self.assertEqual(_names(with_program(files, program)), [("a.yafl", ["b"])])
 
-    def test_something_made_without_a_home_is_refused(self):
-        files = [_file("a.yafl", "a")]
-        program = Application(functions={name: _function(name) for name in ("a", "orphan")})
-        with self.assertRaises(ValueError):
-            with_program(files, program)
+    def test_something_made_without_a_home_goes_to_the_program_file(self):
+        # What belongs to no one file (a literal named by its value) is the
+        # program's own: a pass places only what belongs to a file.
+        files = [_file("a.yafl", "a"), _file(PROGRAM_FILE)]
+        program = Application(functions={name: _function(name) for name in ("a", "literal")})
+        self.assertEqual(_names(with_program(files, program)), [("a.yafl", ["a"]), (PROGRAM_FILE, ["literal"])])
 
     def test_files_that_share_a_name_stay_apart(self):
         # A library's unit and the program's file can have the same name (a

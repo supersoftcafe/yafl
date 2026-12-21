@@ -17,7 +17,7 @@ class TestOptimiser(TestCase):
                    "fun main(): System::Int\n"
                    "    ret getPair()\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
         # After static-init optimization, Pair(1,2) should be a C static global, not heap-allocated
         self.assertNotIn("object_create(obj_System", result)
@@ -42,7 +42,7 @@ class TestOptimiser(TestCase):
                    "fun main(): System::Int\n"
                    "    ret defaultConfig.value\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
 
     def test_dead_store_elim_removes_unused_trait_impls(self):
@@ -76,7 +76,7 @@ let [trait] int_trait: _BasicMathInt = _BasicMathInt()
 fun main(): System::Int where BasicMath<System::Int>
     ret 1 + 3
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=2)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=2)
         self.assertNotEqual("", result)
         self.assertNotIn("VTABLE_DECLARE", result)
         self.assertNotIn("integer_sub", result)
@@ -108,7 +108,7 @@ fun main(): System::Int where BasicMath<System::Int>
     let a: System::Int = 10 + 3
     ret a - 2
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
         # Both arithmetic primitives must survive — they are the actual computation
         self.assertIn("integer_add", result)
@@ -140,7 +140,7 @@ let [trait] int_trait: _BasicPlusInt = _BasicPlusInt()
 fun main(): System::Int where BasicPlus<System::Int>
     ret 1 + 3
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
         # Both integer literal globals must survive — their StackVariable assignments are live
         # (read as arguments to integer_add).  Absence of either means a live store was dropped.
@@ -163,7 +163,7 @@ fun main(): Int
 """
         for level in (1, 3):
             with self.subTest(optimization_level=level):
-                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=level)
+                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=level)
                 self.assertIn("ext_side_effect", result,
                               f"Foreign call disappeared at -O{level}")
 
@@ -184,7 +184,7 @@ fun main(): Int
 """
         for level in (1, 3):
             with self.subTest(optimization_level=level):
-                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=level)
+                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=level)
                 self.assertIn("ext_get_value", result,
                               f"Foreign call disappeared at -O{level}")
 

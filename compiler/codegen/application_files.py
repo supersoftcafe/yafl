@@ -79,33 +79,31 @@ def with_program(files: list[ApplicationFile], program: Application,
     """The files after a pass that worked on the program view: each entity
     still in `program` keeps its file, with its new value, and one gone from
     `program` leaves its file. An entity the pass made goes to the file
-    `homes` places it in (file_of_functions, program_position): a pass places
-    everything it makes. Each file takes the program view's order, so a pass
-    that puts the program in order (trim sorts it by name) puts every file in
-    that order."""
+    `homes` places it in (file_of_functions: a function's statics and state
+    machine go to its file), and one it does not place to the program's own:
+    what belongs to no one file, such as a literal named by its value. Each
+    file takes the program view's order, so a pass that puts the program in
+    order (trim sorts it by name) puts every file in that order."""
     origin = {name: position for position, file in enumerate(files)
               for kind in (file.application.functions, file.application.objects, file.application.globals)
               for name in kind}
     file_of = {**(homes or {}), **origin}
-    homeless = [name for kind in (program.functions, program.objects, program.globals) for name in kind
-                if name not in file_of]
-    if homeless:
-        raise ValueError(f"a pass made {homeless[:3]} without placing them in a file")
-
-    functions = _by_file(program.functions, file_of)
-    objects = _by_file(program.objects, file_of)
-    globals_ = _by_file(program.globals, file_of)
+    program_position = len(files) - 1
+    functions = _by_file(program.functions, file_of, program_position)
+    objects = _by_file(program.objects, file_of, program_position)
+    globals_ = _by_file(program.globals, file_of, program_position)
     return [dataclasses.replace(file, application=Application(
         functions=functions.get(position, {}), objects=objects.get(position, {}),
         globals=globals_.get(position, {})))
         for position, file in enumerate(files)]
 
 
-def _by_file(entities: dict, file_of: dict[str, int]) -> dict[int, dict]:
-    """`entities` split by the position `file_of` gives each, in their order."""
+def _by_file(entities: dict, file_of: dict[str, int], program_position: int) -> dict[int, dict]:
+    """`entities` split by the position `file_of` gives each, or else
+    `program_position`, in their order."""
     by_file: dict[int, dict] = {}
     for name, entity in entities.items():
-        by_file.setdefault(file_of[name], {})[name] = entity
+        by_file.setdefault(file_of.get(name, program_position), {})[name] = entity
     return by_file
 
 
@@ -113,11 +111,6 @@ def file_of_functions(files: list[ApplicationFile]) -> dict[str, int]:
     """Each function's name, mapped to the position of the file that holds
     it: the home of what a pass makes from that function."""
     return {name: position for position, file in enumerate(files) for name in file.application.functions}
-
-
-def program_position(files: list[ApplicationFile]) -> int:
-    """The position of the program's own file, which comes last."""
-    return len(files) - 1
 
 
 def added_to_program(files: list[ApplicationFile], functions: list[Function] = (),

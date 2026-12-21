@@ -130,7 +130,7 @@ def _python_emit(optimization_level: int) -> str:
     print(f"compiling {len(sources)} port sources at -O{optimization_level} ...")
     c_code = c.compile([c.Input(p.read_text(), unit_name(p, _BOOT_DIR))
                         for p in sources],
-                       use_stdlib=True, just_testing=False,
+                       use_stdlib=True,
                        optimization_level=optimization_level)
     if not c_code:
         raise SystemExit("bootstrap compilation produced no output (type errors?)")

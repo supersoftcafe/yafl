@@ -4,8 +4,8 @@ import codegen.param as e
 import codegen.typedecl as t
 
 from codegen.application_files import ApplicationFile
-from codegen.gen import Application
-from codegen.ir import Object
+from codegen.gen import Application, gen
+from codegen.ir import Function, Object
 
 import lowering.staticinit
 
@@ -119,3 +119,25 @@ class TestPromoteStaticObjectsCounter(TestCase):
                 f"global name: {exc}"
             )
 
+
+
+class TestGenFiles(TestCase):
+    def test_a_name_in_two_files_is_a_compiler_bug(self):
+        """Each entity lives in one file. Two files holding the same name
+        would each declare it, and the program view would keep only one of
+        them: emission stops and names the files, instead of clang rejecting
+        a duplicate declaration far from its cause."""
+        def function(name: str) -> Function:
+            return Function(name=name, params=t.Struct(fields=(("this", t.DataPointer()),)), result=t.Void(),
+                            stack_vars=t.Struct(fields=()), ops=())
+
+        files = [Application(functions={"f": function("f")}), Application(functions={"f": function("f")})]
+        with self.assertRaisesRegex(ValueError, "'f' is in files 0 and 1"):
+            gen(files, ("yafl.h",), False)
+        # A function and an object of one file may share a name (a lambda and
+        # its closure class): emission goes on, to the missing entry point.
+        one_file = [Application(functions={"f": function("f")}, objects={"f": Object(
+            name="f", extends=(), functions=(), fields=t.ImmediateStruct(fields=(("type", t.DataPointer()),))
+        )})]
+        with self.assertRaisesRegex(ValueError, "__entrypoint__"):
+            gen(one_file, ("yafl.h",), False)

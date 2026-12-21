@@ -172,8 +172,8 @@ def __with_lazy_machinery(files: list[ApplicationFile]) -> list[ApplicationFile]
             if global_.object_name and global_.object_name.startswith("Lazy$"):
                 referenced.add(global_.object_name)
     machinery = Application()
-    for cls_name in referenced:
-        suffix = cls_name[len("Lazy$"):]
+    for class_name in referenced:
+        suffix = class_name[len("Lazy$"):]
         ir_type = lowering.lazy_thunks.ir_mangle_to_type(suffix)
         lowering.lazy_thunks.ensure_lazy_machinery(machinery, ir_type)
     return application_files.added_to_program(files, list(machinery.functions.values()),
@@ -281,18 +281,20 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
         built = application_files.on_program(built, lowering.vtable_trim.trim_unused_vtable_slots)
         if optimization_level >= 2 and not profile:
             inline_always = optimization_level >= 3
-            previous_shape: tuple | None = None
-            for inline_round in range(16):  # bounded; converges as inlined-away functions are trimmed
+
+            def inlined(application: Application, inline_round: int) -> Application:
                 # Resolve indirect fun_t calls to their known targets first —
                 # a direct call is what makes the closure inlinable (the array
                 # fill loop's init call is the motivating case).
-                def inlined(application: Application) -> Application:
-                    found = lowering.globalfuncs.discover_global_function_calls(application)
-                    small = lowering.inlining.inline_small_functions(found, inline_always, inline_round,
-                                                                     optimiser.threshold)
-                    return lowering.trim.removed_unused_stuff(small)
+                found = lowering.globalfuncs.discover_global_function_calls(application)
+                small = lowering.inlining.inline_small_functions(found, inline_always, inline_round,
+                                                                 optimiser.threshold)
+                return lowering.trim.removed_unused_stuff(small)
 
-                built = application_files.on_program(built, inlined)
+            previous_shape: tuple | None = None
+            for inline_round in range(16):  # bounded; converges as inlined-away functions are trimmed
+                built = application_files.on_program(
+                    built, lambda application: inlined(application, inline_round))
                 shape = __shape(built)
                 if shape == previous_shape:
                     break
@@ -861,7 +863,8 @@ def __checked_program(files: list[SourceFile], base: g.ResolverRoot | None,
 
 
 def __iterate_and_compile(layers: list[list[SourceFile]],
-                          owners: "list[library_rules.Owner] | None" = None, just_testing = False, optimization_level: int = 0, headers: tuple[str, ...] = ("yafl.h",), profile: bool = False,
+                          owners: "list[library_rules.Owner] | None" = None, optimization_level: int = 0,
+                          headers: tuple[str, ...] = ("yafl.h",), profile: bool = False,
                           enabled_warnings: frozenset[str] = warning_flags.resolve_enabled_warnings([]),
                           optimiser: "OptimiserOptions" = None) -> tuple[str, list[Error]] | _Failed:
     """`layers`: the program's files, one list per library in dependency
@@ -1204,7 +1207,7 @@ def __is_source_main(statement: s.Statement) -> bool:
             and not statement.parameters.flatten())
 
 
-def compile_project(source: list[Input], use_stdlib = False, just_testing = False,
+def compile_project(source: list[Input], use_stdlib = False,
                     optimization_level: int = 0,
                     lib_paths: list[str] | None = None,
                     profile: bool = False,
@@ -1295,7 +1298,7 @@ def compile_project(source: list[Input], use_stdlib = False, just_testing = Fals
     headers = ("yafl.h",) + tuple(h for h in link_spec.headers if h != "yafl.h")
 
     try:
-        compiled_result = __iterate_and_compile(layers, owners, just_testing=just_testing,
+        compiled_result = __iterate_and_compile(layers, owners,
             optimization_level=optimization_level, headers=headers, profile=profile,
             enabled_warnings=enabled_warnings, optimiser=optimiser)
     except ConvergenceError as unsettled:
@@ -1307,9 +1310,10 @@ def compile_project(source: list[Input], use_stdlib = False, just_testing = Fals
     return c_code, link_spec, warnings
 
 
-def compile(source: list[Input], use_stdlib = False, just_testing = False, optimization_level: int = 0, lib_paths: list[str] | None = None, profile: bool = False,
+def compile(source: list[Input], use_stdlib = False, optimization_level: int = 0, lib_paths: list[str] | None = None,
+           profile: bool = False,
            enabled_warnings: frozenset[str] = warning_flags.resolve_enabled_warnings([])) -> str:
-    c_code, _, warnings = compile_project(source, use_stdlib=use_stdlib, just_testing=just_testing,
+    c_code, _, warnings = compile_project(source, use_stdlib=use_stdlib,
         optimization_level=optimization_level, lib_paths=lib_paths, profile=profile,
         enabled_warnings=enabled_warnings)
     for w in sorted(set(warnings)):

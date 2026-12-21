@@ -27,7 +27,7 @@ fun `*`(left: System::Int, right: System::Int): System::Int
 
 
 def _compile(source: str) -> str:
-    return c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    return c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
 
 
 class TestNestedFunctionsInlined(TestCase):

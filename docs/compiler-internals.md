@@ -360,8 +360,14 @@ literal named by its value, the task subtypes) is in the program's own file,
 `$program`, which comes last. A pass that reads only a file's own entities runs
 per file (`each_file`); one that reads the rest of the program works on the
 program view (`on_program`, or `program_application` and `with_program` for a
-pass that makes entities, which names each one's file: a function's statics
-and state machine go to the function's file).
+pass that makes entities, which places each one: a function's statics and
+state machine go to the function's file, and what the pass places nowhere, a
+literal named by its value, to `$program`). Files are told apart by their
+position, never their name: a library's unit and the program's file can share
+one (`test.yafl`). After a pass over the program view, each file takes the
+view's order, so trim's sort by name reaches every file and both compilers
+emit each file's entities in the same order. Each name is in one file only;
+emission stops on a name held by two, a compiler bug.
 
 | pass | why there |
 |---|---|

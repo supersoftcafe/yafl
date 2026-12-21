@@ -7,14 +7,14 @@ from tests.testutil import compile_and_run_with_c_library
 
 
 def _compile(content: str) -> str:
-    return c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+    return c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
 
 
 def _compile_capturing_errors(content: str) -> tuple[str, str]:
     """Returns (result, captured_stdout)."""
     buf = StringIO()
     with redirect_stdout(buf):
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
     return result, buf.getvalue()
 
 

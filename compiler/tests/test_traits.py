@@ -47,7 +47,7 @@ fun main(): System::Int
             joined = '\n\n'.join(parts[:i + 1])
             result = p.parse(t.tokenize(joined, "file"))
             # print(result)
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -86,7 +86,7 @@ fun testIt(s: System::String): System::String where Math<System::Int> | Plus<Sys
 fun main(): System::Int
     ret 0
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
     def test_overload_resolution_global(self):
@@ -108,7 +108,7 @@ fun foo(s: System::String): System::String
 fun main(): System::Int
     ret foo(1)
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
     def test_overload_resolution_class(self):
@@ -131,7 +131,7 @@ let inst: MyClass = MyClass()
 fun main(): System::Int
     ret inst.foo(1)
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
     def test_overload_resolution_trait(self):
@@ -168,7 +168,7 @@ fun testIt(x: System::Int): System::Int where Fooable<System::Int> | FooStr
 fun main(): System::Int
     ret testIt(1)
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
     def test_trait_result_passed_to_typed_function(self):
@@ -198,7 +198,7 @@ fun testIt(x: System::Int): System::Int where Scale<System::Int>
 fun main(): System::Int
     ret testIt(5)
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
     def test_two_concrete_instantiations(self):
@@ -230,7 +230,7 @@ fun main(): System::Int
     let b = wrap<System::String>("hello")
     ret a
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
     def test_multiple_where_constraints_both_used(self):
@@ -263,7 +263,7 @@ fun compute<TVal>(a: TVal, b: TVal): TVal where Add<TVal> | Mul<TVal>
 fun main(): System::Int
     ret compute<System::Int>(1, 3)
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
     def test_generic_in_default_namespace(self):
@@ -319,7 +319,7 @@ fun main(): Callee::Int
 """
         result = c.compile(
             [c.Input(self._CALLEE_SRC, "callee.yafl"), c.Input(caller, "caller.yafl")],
-            use_stdlib=False, just_testing=False)
+            use_stdlib=False)
         self.assertTrue(isinstance(result, str) and result,
                         f"Expected successful compile, got: {result!r}")
 
@@ -335,7 +335,7 @@ fun main(): Callee::Int
 """
         result = c.compile(
             [c.Input(self._CALLEE_SRC, "callee.yafl"), c.Input(caller, "caller.yafl")],
-            use_stdlib=False, just_testing=False)
+            use_stdlib=False)
         self.assertFalse(isinstance(result, str) and result,
                          f"Expected compile failure on unresolved '+', got: {result!r}")
 

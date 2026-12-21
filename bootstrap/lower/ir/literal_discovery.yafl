@@ -1322,12 +1322,15 @@ class [final] _EmittedItems(emitter: Emitter, items: List<RValue>)
 fun newEmitter(knownStatics: Dict<Int, String>, counter: Int, prefix: String): Emitter
   ret Emitter(Set(), knownStatics, Dict(), counter, List(), prefix, None)
 
-# `homes` with the position of the file each global `emitter` made belongs to:
-# a static to its owner's, and a literal, named by its value, to the program's
-# own.
-fun emitterHomes(emitter: Emitter, ownerFile: Int, programFile: Int, homes: Dict<String, Int>): Dict<String, Int>
-  ret fold(emitter.globals, homes,
-      (placed, global) => put(placed, global.name, contains(emitter.literals, global.name) ? programFile : ownerFile))
+# `homes` with the position of the file each static `emitter` made belongs to:
+# its owner's. A literal, named by its value, belongs to no one file and is left
+# to the program's own (withProgram), as is everything when the owner is in no
+# file.
+fun emitterHomes(emitter: Emitter, ownerFile: Int|None, homes: Dict<String, Int>): Dict<String, Int>
+  ret match(ownerFile)
+    (owner: Int) => filter(emitter.globals, (global) => !contains(emitter.literals, global.name))
+        |> (statics) => fold(statics, homes, (placed, global) => put(placed, global.name, owner))
+    () => homes
 
 fun _structFields(valueType: CType): List<StructMember>|None
   ret match(valueType)
@@ -1574,9 +1577,9 @@ fun [tail] _itemOps(items: List<RValue>, register: RValue, className: String, fi
 
 # One pass over the program view's functions. looped: whether a loop of a
 # function's own code was run, so that another round may find more. fileOf:
-# each function's file's position; programFile: the program's own; homes:
-# where each global the pass made belongs.
-class [final] _Pass(app: Application, state: RunState, looped: Bool, fileOf: Dict<String, Int>, programFile: Int,
+# each function's file's position; homes: where each static the pass made
+# belongs.
+class [final] _Pass(app: Application, state: RunState, looped: Bool, fileOf: Dict<String, Int>,
     homes: Dict<String, Int>)
 class [final] _Candidate(callee: Function, arguments: List<Value>)
 
@@ -1593,7 +1596,7 @@ fun foldLiteralCalls(files: List<ApplicationFile>, budget: Int): (files: List<Ap
   let app = programApplication(files)
   let names = map(appFunctions(app), (function) => function.name)
   let out = fold(names,
-      _Pass(app, with emptyState(budget = budget), false, fileOfFunctions(files), programPosition(files), Dict()),
+      _Pass(app, with emptyState(budget = budget), false, fileOfFunctions(files), Dict()),
       (pass, name) => skipped(name) ? pass : _foldFunction(pass, name))
   ret (files = withProgram(files, out.app, out.homes), looped = out.looped)
 
@@ -1603,7 +1606,7 @@ fun foldLiteralCalls(files: List<ApplicationFile>, budget: Int): (files: List<Ap
 # the function's count of statics and the start of their names. home: the
 # function's file, which its statics belong to.
 class [final] _FoldAcc(pass: _Pass, ops: Array<Operation>, constants: Constants, vars: List<StructMember>,
-    changed: Bool, available: Set<String>, varBase: Int, counter: Int, prefix: String, home: Int)
+    changed: Bool, available: Set<String>, varBase: Int, counter: Int, prefix: String, home: Int|None)
 
 # Each run of Phis of one edge (a block with one predecessor left) as the
 # Moves they are. Phis read their sources together, so a run is turned into
@@ -1648,9 +1651,7 @@ fun _foldFunction(pass: _Pass, name: String): _Pass
   # statics, and its new variables, on from the last round's.
   let base = _nextIndex(map(structFieldsOrEmpty(function.stackVariables), (field) => field.name), _variablePrefix)
   let start = _FoldAcc(with pass(state = known.state), Array<Operation>(), known.constants, List(), false,
-      Set<String>(), base, function.staticsMade, staticNameStart(staticPrefix, name),
-      # Unreachable fallback: every function is in a file.
-      get(pass.fileOf, name) ?? pass.programFile)
+      Set<String>(), base, function.staticsMade, staticNameStart(staticPrefix, name), get(pass.fileOf, name))
   let folded = _foldOps(start, function, _jumpsIn(function.operations), 0, "", List())
   let result = folded.acc
   if !result.changed
@@ -1976,7 +1977,7 @@ fun _committed(acc: _FoldAcc, emitter: Emitter, ops: Array<Operation>, constants
   let builder = _builderOf(emitter)
   ret with acc(pass = with pass(app = fold(emitter.globals, pass.app, appPutGlobal),
       state = _applyShapes(pass.state, builder, emitter.statics),
-      homes = emitterHomes(emitter, acc.home, pass.programFile, pass.homes)), counter = emitter.counter, ops = ops,
+      homes = emitterHomes(emitter, acc.home, pass.homes)), counter = emitter.counter, ops = ops,
       constants = constants, vars = concat(acc.vars, builder.vars), changed = true,
       available = fold(builder.objects, acc.available, (names, object) => add(names, object.register)))
 
@@ -2092,8 +2093,9 @@ fun settleGlobals(files: List<ApplicationFile>): List<ApplicationFile>
   ret fold(out.globals, app, appPutGlobal)
       |> (withGlobals) => fold(appFunctions(withGlobals), withGlobals,
           (acc, function) => _settleIn(acc, function, out.settled))
-      |> (settled) => withProgram(files, settled,
-          fold(out.globals, Dict<String, Int>(), (homes, global) => put(homes, global.name, programPosition(files))))
+      # The literals belong to no one file: withProgram leaves them to the
+      # program's own.
+      |> (settled) => withProgram(files, settled, Dict())
 
 fun _settleOne(app: Application, stub: String): Emitted|None
   ret match(_closureOf(app, stub) ?> (name: String) => appFunction(app, name))

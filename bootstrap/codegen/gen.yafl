@@ -38,6 +38,9 @@ fun genFiles(applications: List<Application>, headers: List<String>,
     let opening = $"\n\n#if !defined(YAFL_UNITS) || {soFar.unit} % YAFL_UNITS == YAFL_UNIT\n"
     ret (parts = append(append(append(soFar.parts, opening), join(bodies, "\n")), "\n#endif"), unit = soFar.unit + 1)
 
+  let duplicates = _namesInTwoFiles(applications)
+  if !isEmpty(duplicates)
+    ret (parts = List(), errors = duplicates)
   let functions = flatMap(applications, appFunctions)
   let program = appOf(functions, flatMap(applications, appObjects), List())
   let entryErrors = _entryPointErrors(program)
@@ -82,6 +85,29 @@ fun genFiles(applications: List<Application>, headers: List<String>,
   ret (parts = fold(filter(map(files, (file) => file.functions), (bodies) => !isEmpty(bodies)),
           (parts = parts.parts, unit = 0), guarded).parts,
       errors = List())
+
+# A name held by two files is a compiler bug: each file would declare it, and
+# the program view keeps only one. The errors name the files, rather than let
+# the C compiler reject a duplicate declaration.
+fun _namesInTwoFiles(applications: List<Application>): List<String>
+  fun names(application: Application): List<String>
+    ret concat(map(appFunctions(application), (function) => function.name),
+        map(appObjects(application), (entity) => entity.name))
+        |> (both) => concat(both, map(appGlobals(application), (entity) => entity.name))
+
+  fun checked(soFar: (fileOf: Dict<String, Int>, errors: List<String>, position: Int),
+      application: Application): (fileOf: Dict<String, Int>, errors: List<String>, position: Int)
+    let found = fold(names(application), (fileOf = soFar.fileOf, errors = soFar.errors),
+        (seen, name) => match(get(seen.fileOf, name))
+          # A function and an object of one file may share a name (a lambda
+          # and its closure class).
+          (first: Int) if first == soFar.position => seen
+          (first: Int) => (fileOf = seen.fileOf,
+              errors = append(seen.errors, $"compiler bug: '{name}' is in files {first} and {soFar.position}"))
+          () => (fileOf = put(seen.fileOf, name, soFar.position), errors = seen.errors))
+    ret (fileOf = found.fileOf, errors = found.errors, position = soFar.position + 1)
+
+  ret fold(applications, (fileOf = Dict<String, Int>(), errors = List<String>(), position = 0), checked).errors
 
 # `items` without their repeats, each where it first comes.
 fun _distinct(items: List<String>): List<String>
@@ -173,10 +199,10 @@ fun _genObject(sections: _Sections, object: Object, methodIds: Dict<String, Int>
   # table grows when the probe runs off its end.
   let vtableSize = get(vtableSizes, object.name) ?? 0
   let placed = fold(object.functions, (rows = Dict<Int, String>(), count = vtableSize),
-      (acc, slot) => _freeSlot(acc.rows, (get(methodIds, slot.virtualName) ?? 0) & vtableSize - 1)
-          |> (index) => (rows = put(acc.rows, index,
+      (table, slot) => _freeSlot(table.rows, (get(methodIds, slot.virtualName) ?? 0) & vtableSize - 1)
+          |> (index) => (rows = put(table.rows, index,
               $"\{ .i = __FUNCTION_ID__{mangleName(slot.virtualName)}, .f = (void*)&{mangleName(slot.globalName)} }"),
-              count = max(acc.count, index + 1)))
+              count = max(table.count, index + 1)))
   # The last entry must be the empty catch-all.
   let count = contains(placed.rows, placed.count - 1) ? placed.count + 1 : placed.count
   let vtable = range(0, count)

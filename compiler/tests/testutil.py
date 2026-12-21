@@ -306,7 +306,7 @@ def assert_clean_compile(source: str, *, use_stdlib: bool = True) -> None:
         assert r.c, f"yafl compilation produced no output\n{r.describe()}"
         c_code = r.c
     else:
-        c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+        c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
         assert c_code, "yafl compilation produced no output"
 
     result = subprocess.run(
@@ -325,7 +325,7 @@ def compile_and_run(source: str, timeout: int = 5) -> tuple[int, str]:
 
     Raises AssertionError if compilation to C fails or clang rejects the output.
     """
-    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
     assert c_code, "yafl compilation produced no output (type errors?)"
 
     with tempfile.NamedTemporaryFile(suffix="", delete=False) as tmp:
@@ -410,7 +410,7 @@ def compile_and_run_with_c_library(source: str, c_library: str, timeout: int = 5
 
     Raises AssertionError if any compilation or link step fails.
     """
-    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
     assert c_code, "yafl compilation produced no output (type errors?)"
 
     with tempfile.TemporaryDirectory() as tmpdir:
