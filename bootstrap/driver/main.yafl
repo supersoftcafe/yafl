@@ -1203,8 +1203,7 @@ fun _cStage(files: List<SourceFile>, optLevel: Int, profile: Bool, headers: List
       |> (lazy) => timed("lower", "lambdas", () => convertLambdasToFunctions(lazy))
       |> (converted) => timed("lower", "simple_classes", () => lowerSimpleClasses(converted))
       |> (simple) => timed("lower", "block_exits", () => eachFile(simple, assignBlockExits))
-      |> programStatements
-  ret match(_cFindMain(final))
+  ret match(_cFindMain(programStatements(final)))
     (mainName: String) => _cEmit(final, mainName, optLevel, profile, headers, inl)
     () => (prepend("No main function found\n", List()), 1)
 
@@ -1233,11 +1232,11 @@ fun _cIsBigintRet(ret2: TypeSpec|None): Bool
     (b: BuiltinSpec) => b.typeName == "bigint"
     () => false
 
-fun _cEmit(statements: List<Statement>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,
+fun _cEmit(files: List<SourceFile>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,
     inl: OptimiserOptions): (outs: List<String>, code: Int)
-  let discriminators = collectDiscriminatorIds(statements)
+  let discriminators = collectDiscriminatorIds(programStatements(files))
   let out = timed("codegen", "create_c_code",
-      () => createCCode(statements, mainName, optLevel, discriminators, headers, profile, inl))
+      () => createCCode(files, mainName, optLevel, discriminators, headers, profile, inl))
   ret isEmpty(out.errors) ? (out.parts, 0) : (prepend($"{join(out.errors, "\n")}\n", List()), 1)
 
 fun _astMode(text: String): (out: String, code: Int)

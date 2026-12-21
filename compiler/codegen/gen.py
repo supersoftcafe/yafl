@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import dataclasses
 from dataclasses import dataclass, field
-from typing import Callable, Any
-from pathlib import Path
 
 from codegen.tools import mangle_name
 
@@ -20,68 +17,266 @@ def _gen_function_ids(global_ids: dict[str, int]) -> str:
     return "enum {" + entries + "\n};\n"
 
 
-# Bytes of function bodies per chunk of the split-compile text (see gen()).
-_UNIT_CHUNK_BYTES = 256 * 1024
+# Generated code is held to -Wall -Wextra -Werror, but two warning families
+# are inherent to the lowering and not defects (verified):
+#  - the async state-machine promotes live values to the heap state object,
+#    leaving the function-scope locals unused; side-effecting calls are
+#    anchored through a discarded result var (unused-*);
+#  - aggregates are zero-initialised with the universal `{0}` idiom
+#    (missing-braces).
+# These are silenced here (recognised by both gcc and clang); genuine
+# emit-quality issues are fixed in codegen, not suppressed.
+_DIAGNOSTICS = "\n".join(f'#pragma GCC diagnostic ignored "{w}"' for w in (
+    "-Wunused-variable", "-Wunused-but-set-variable",
+    "-Wunused-parameter", "-Wunused-const-variable", "-Wmissing-braces"))
 
 
-def _chunks(items: list[str], limit: int) -> list[list[str]]:
-    """Consecutive runs of `items`, each closed once it reaches `limit` bytes of UTF-8."""
-    out: list[list[str]] = []
-    run: list[str] = []
-    size = 0
-    for item in items:
-        run.append(item)
-        size += len(item.encode("utf-8"))
-        if size >= limit:
-            out.append(run)
-            run, size = [], 0
-    if run:
-        out.append(run)
-    return out
-
-
-# Aggregates all application data for code generation
 @dataclass
 class Application:
+    """One file's functions, objects and globals, or the whole program's
+    (codegen/application_files.py)."""
     functions: dict[str, Function] = field(default_factory=dict)
     objects: dict[str, Object] = field(default_factory=dict)
     globals: dict[str, Global] = field(default_factory=dict)
-    union_discriminators: dict[str, int] = field(default_factory=dict)  # as_unique_id_str() → global discriminator ID
-    headers: tuple[str, ...] = ("yafl.h",)  # headers to #include; yafl.h is the runtime baseline, libraries append theirs
-    profile: bool = False                   # --profile: instrument every function and emit the descriptor table
 
-    def __post_init__(self):
+
+@dataclass(frozen=True)
+class _Vtable:
+    """An object's vtable: what it extends, which must come before it, and
+    its C (a pointer-mask window array, then the VTABLE_DECLARE)."""
+    extends: tuple[str, ...]
+    texts: list[str]
+
+
+@dataclass(frozen=True)
+class _FileC:
+    """One file's C, in the categories the merge treats differently. Its
+    struct shapes' declarations (`types`) are shared: a shape is named after
+    its body, so one the files share has the same declaration in each, and is
+    declared once. Its vtables are ordered by `extends` across every file. The
+    rest is appended in file order."""
+    types: list[str]
+    typedefs: list[str]
+    forwards: list[str]
+    vtables: dict[str, _Vtable]
+    variables: list[str]
+    roots: list[str]
+    functions: list[str]
+
+
+def gen(applications: list[Application], headers: tuple[str, ...], profile: bool) -> list[str]:
+    """The C text of the program, its files' applications in file order. Each
+    file's C is made on its own, then merged.
+
+    The text is ONE translation unit that can also be compiled as K (clang
+    -DYAFL_UNITS=K -DYAFL_UNIT=i, once per i): the header sections are shared,
+    the data (vtables, globals, roots, main) belongs to unit 0, and each
+    file's function bodies go whole to one unit, the files dealt round robin.
+    Without the defines every guard is true and the file is the whole program.
+
+    The output is a flat list of modest fragments, never one giant string: the
+    caller streams them to its sink in order. The join shape ("\n" within a
+    section, "\n\n" between sections) is encoded as explicit separator
+    elements so the concatenation of the parts is byte-identical to a single
+    join. This exists for the bootstrap port's benefit — assembling the whole
+    text needed one ~83MB contiguous allocation at the end of a compiler-sized
+    run — and the reference mirrors the shape per the parity rule."""
+    functions = {name: function for application in applications for name, function in application.functions.items()}
+    objects = {name: entity for application in applications for name, entity in application.objects.items()}
+    _check_entry_point(functions)
+
+    vtables = {name: [signature for signature, _ in entity.functions]
+               for name, entity in objects.items() if not entity.is_foreign}
+    global_ids, vtable_sizes = create_perfect_lookups(vtables)
+
+    # --profile: number the non-foreign functions 0..N-1 in emission order,
+    # file by file. Foreign functions have no body to instrument and no
+    # descriptor.
+    profile_ids: dict[str, int] | None = None
+    if profile:
+        profile_ids = {name: i for i, name in enumerate(
+            name for name, function in functions.items() if not function.foreign_symbol)}
+
+    files = [_FileEmitter(objects, global_ids, vtable_sizes, profile_ids).emit(application)
+             for application in applications]
+
+    types = list(dict.fromkeys(declaration for file in files for declaration in file.types))
+    all_vtables = {name: vtable for file in files for name, vtable in file.vtables.items()}
+    variables = ([text for name in _in_extends_order(all_vtables) for text in all_vtables[name].texts]
+                 + [variable for file in files for variable in file.variables])
+    # The descriptor table comes after the files' variables, and uses only
+    # named C types, so it never touches a type cache.
+    if profile_ids is not None:
+        variables.append(_gen_profile_table(functions, profile_ids))
+
+    sections: list[list[str]] = [
+        [f"#include <{header}>" for header in headers],
+        [_DIAGNOSTICS],
+        [_gen_function_ids(global_ids)],
+        types,
+        [typedef for file in files for typedef in file.typedefs],
+        [forward for file in files for forward in file.forwards],
+        ["#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"],
+        variables,
+        [_declare_roots([root for file in files for root in file.roots])],
+        [_declare_main(functions, profile)],
+        ["#endif"],
+    ]
+    parts: list[str] = []
+    for section_index, items in enumerate(sections):
+        if section_index:
+            parts.append("\n\n")
+        for item_index, item in enumerate(items):
+            if item_index:
+                parts.append("\n")
+            parts.append(item)
+    bodies = [file.functions for file in files if file.functions]
+    for unit, file_bodies in enumerate(bodies):
+        parts.append(f"\n\n#if !defined(YAFL_UNITS) || {unit} % YAFL_UNITS == YAFL_UNIT\n")
+        parts.append("\n".join(file_bodies))
+        parts.append("\n#endif")
+    return parts
+
+
+def _check_entry_point(functions: dict[str, Function]) -> None:
+    entry_point_name = "__entrypoint__"
+    if entry_point_name not in functions:
+        raise ValueError(f"A function called '{entry_point_name}' is required")
+    entry_point = functions[entry_point_name]
+    if entry_point.params != Struct( fields = ( ("this", DataPointer()), ("$continuation", FunctionPointer())) ):
+        raise ValueError(f"Function '{entry_point_name}' is required to take a single 'this' parameter only")
+    if entry_point.result != Void():
+        raise ValueError(f"Function '{entry_point_name}' is required to return Void")
+
+
+def _in_extends_order(vtables: dict[str, _Vtable]) -> list[str]:
+    """The vtables' names ordered so that everything a vtable `extends` comes
+    before it, in whichever file. A vtable's `.implements_array` reads the
+    interface objects' `obj_*` const-pointer VALUES inside a static
+    initializer; clang only treats that as a constant expression once the
+    referenced definition has been seen, so a use-before-definition is a
+    compile error ("initializer element is not a compile-time constant").
+    Depth-first over `extends` with file order as the tie-break —
+    deterministic, no hash-order dependence."""
+    emitted: set[str] = set()
+    ordered: list[str] = []
+
+    def visit(name: str) -> None:
+        if name in emitted:
+            return
+        # Pre-mark so extends cycles terminate; this also covers parents
+        # with no vtable here (foreign objects), which are marked and
+        # skipped rather than emitted.
+        emitted.add(name)
+        vtable = vtables.get(name)
+        if vtable is None:
+            return
+        for parent in vtable.extends:
+            visit(parent)
+        ordered.append(name)
+
+    for name in vtables:
+        visit(name)
+    return ordered
+
+
+def _declare_roots(roots: list[str]) -> str:
+    # Cast each `&<path>` to `(object_t**)` so paths into fun_t's
+    # `.o` (typed `void*`) accept the declare signature too — paths
+    # already typed `object_t**` (the common case) are identity-cast.
+    declarations = ";\n    ".join([f"declare((object_t**)&{root})" for root in roots])
+    return (f"static roots_declaration_func_t _previous_declare_roots;\n"
+            f"static void _declare_roots(void(*declare)(object_t**)) {{\n"
+            f"    _previous_declare_roots(declare);\n"
+            f"    {declarations};\n"
+            f"}}\n")
+
+
+def _gen_profile_table(functions: dict[str, Function], profile_ids: dict[str, int]) -> str:
+    """--profile: the id -> (name, file, line) descriptor table handed to
+    yafl_prof_init. Ordered by id (the dict preserves numbering order)."""
+    def c_string(text: str) -> str:
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    rows = ",\n".join(
+        f"    {{ {c_string(name)}, {c_string(functions[name].source_file)}, {functions[name].source_line} }}"
+        for name in profile_ids)
+    return (f"static const yafl_prof_fn_t yafl_prof_fns[{len(profile_ids)}] = {{\n"
+            f"{rows}\n"
+            f"}};\n")
+
+
+def _declare_main(functions: dict[str, Function], profile: bool) -> str:
+    # --profile: init BEFORE thread_start, so the profiler precedes every
+    # worker registration and every instrumented call.
+    profiled = sum(1 for function in functions.values() if not function.foreign_symbol)
+    profile_init = (f"    yafl_prof_init(yafl_prof_fns, {profiled}u);\n"
+                 if profile else "")
+    return ("int main(int argc, char** argv) {\n"
+            "    _yafl_argc = argc;\n"
+            "    _yafl_argv = argv;\n"
+            f"{profile_init}"
+            "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
+            "    thread_start(__entrypoint__);\n"
+            "    return 0;\n"
+            "}\n")
+
+
+class _FileEmitter:
+    """Makes one file's C (_FileC), through a type cache of its own. `objects`
+    is every file's, for a static instance's class; `global_ids` and
+    `vtable_sizes` are the program's vtable hashing, and `profile_ids` its
+    --profile numbering."""
+    def __init__(self, objects: dict[str, Object], global_ids: dict[str, int], vtable_sizes: dict[str, int],
+                 profile_ids: dict[str, int] | None):
+        self.__objects = objects
+        self.__global_ids = global_ids
+        self.__vtable_sizes = vtable_sizes
+        self.__profile_ids = profile_ids
         self.__type_cache: dict[Type, tuple[str, str]] = {}
         self.__typedefs: list[str] = []
         self.__forwards: list[str] = []
-        self.__vtables: list[str] = []
+        self.__vtables: dict[str, _Vtable] = {}
         self.__variables: list[str] = []
         self.__functions: list[str] = []
         self.__gc_roots: list[str] = []
 
+    def emit(self, application: Application) -> _FileC:
+        for name, function in application.functions.items():
+            if function.foreign_symbol:
+                self.__forwards.append(function.to_c_extern(self.__type_cache))
+            else:
+                self.__gen_function(name, function,
+                                    self.__profile_ids[name] if self.__profile_ids is not None else None)
+        for name, entity in application.objects.items():
+            if not entity.is_foreign:
+                self.__gen_object(name, entity)
+        for name, global_ in application.globals.items():
+            self.__gen_global(name, global_)
+        return _FileC([declaration for _name, declaration in self.__type_cache.values()], self.__typedefs,
+                     self.__forwards, self.__vtables, self.__variables, self.__gc_roots, self.__functions)
 
-    def __gen_function(self, name: str, f: Function, prof_id: int | None = None):
+    def __gen_function(self, name: str, function: Function, profile_id: int | None = None):
         # Functions arrive cleaned (lowering/cleanup.py: Phis lowered, the
         # cleanup chain applied). --profile instrumentation goes in here,
         # after it, so nothing can merge, move or delete the enter/leave
         # pairing (CSE would otherwise be entitled to coalesce identical
         # leaves).
-        if prof_id is not None:
-            f = f.instrument_profile(prof_id)
-        self.__forwards.append(f.to_c_prototype(self.__type_cache))
-        self.__functions.append(f.to_c_implement(self.__type_cache))
+        if profile_id is not None:
+            function = function.instrument_profile(profile_id)
+        self.__forwards.append(function.to_c_prototype(self.__type_cache))
+        self.__functions.append(function.to_c_implement(self.__type_cache))
 
-    def __gen_object(
-            self, name: str, o: Object,
-            global_ids: dict[str, int],
-            vtable_sizes: dict[str, int]):
+    def __gen_object(self, name: str, entity: Object):
         type_cache = self.__type_cache
+        global_ids = self.__global_ids
+        vtable_sizes = self.__vtable_sizes
+        texts: list[str] = []
 
         # Build up the hashed vtable
         default_entry = {"i": -1, "f": "(void*)&abort_on_vtable_lookup"}
         vtable_size = vtable_sizes[name]
         vtable_array = [default_entry] * vtable_size
-        for slot_id, target in o.functions:
+        for slot_id, target in entity.functions:
             id = global_ids[slot_id]
             index = id & (vtable_size-1)
             while vtable_array[index]["i"] != -1:
@@ -95,35 +290,36 @@ class Application:
             vtable_array.append(default_entry)
 
         mangled_name = mangle_name(name)
-        implements_array = [f"obj_{mangle_name(e)}" for e in o.extends]
+        implements_array = [f"obj_{mangle_name(e)}" for e in entity.extends]
         implements_str = ", ".join(implements_array)
         vtable_str = ",".join(f"\n        {{ .i = {entry['i']}, .f = {entry['f']} }}" for entry in vtable_array)
 
-        self.__typedefs.append(f"{o.comment_line}typedef {o.fields.declare(type_cache)} ALIGNED {mangled_name}_t;\n")
-        obj_size_str = o.get_object_size(type_cache)
-        arr_el_size_str = o.get_array_el_size(type_cache)
-        arr_len_offset_str = o.get_array_length_offset(type_cache)
-        arr_cap_offset_str = o.get_array_capacity_offset(type_cache)
-        ptr_mask_str = o.get_pointer_mask(type_cache)
-        arr_el_ptr_mask_str = o.get_array_pointer_mask(type_cache)
+        self.__typedefs.append(
+            f"{entity.comment_line}typedef {entity.fields.declare(type_cache)} ALIGNED {mangled_name}_t;\n")
+        obj_size_str = entity.get_object_size(type_cache)
+        arr_el_size_str = entity.get_array_el_size(type_cache)
+        arr_len_offset_str = entity.get_array_length_offset(type_cache)
+        arr_cap_offset_str = entity.get_array_capacity_offset(type_cache)
+        ptr_mask_str = entity.get_pointer_mask(type_cache)
+        arr_el_ptr_mask_str = entity.get_array_pointer_mask(type_cache)
 
         # Objects wider than 64 slots carry the rest of their pointer map in
         # a static window array next to the vtable (window 0 duplicates the
         # inline word; extra all-zero windows from the conservative count are
         # skipped by the walkers).
-        nwindows = o.get_pointer_mask_window_count()
+        nwindows = entity.get_pointer_mask_window_count()
         masks_init = ""
         if nwindows > 1:
             masks_name = f"pmasks_{mangled_name}"
-            windows_str = ",\n    ".join(o.get_pointer_mask_window(w) for w in range(nwindows))
-            self.__variables.append(
-                f"{o.comment_line}static const ptr_mask_t {masks_name}[{nwindows}] = {{\n    {windows_str}\n}};\n")
+            windows_str = ",\n    ".join(entity.get_pointer_mask_window(w) for w in range(nwindows))
+            texts.append(
+                f"{entity.comment_line}static const ptr_mask_t {masks_name}[{nwindows}] = {{\n    {windows_str}\n}};\n")
             masks_init = (f"    .object_pointer_masks = {masks_name},\n"
                           f"    .object_pointer_mask_words = {nwindows},\n")
 
-        self.__forwards.append(f"{o.comment_line}extern vtable_t* const obj_{mangled_name};\n")
-        self.__variables.append(
-            f"{o.comment_line}vtable_t* const obj_{mangle_name(name)} = VTABLE_DECLARE({len(vtable_array)}){{\n" +
+        self.__forwards.append(f"{entity.comment_line}extern vtable_t* const obj_{mangled_name};\n")
+        texts.append(
+            f"{entity.comment_line}vtable_t* const obj_{mangle_name(name)} = VTABLE_DECLARE({len(vtable_array)}){{\n" +
             f"    .object_size = {obj_size_str},\n"
             f"    .array_el_size = {arr_el_size_str},\n"
             f"    .functions_mask = rotate_function_id({vtable_size-1}),\n"
@@ -131,51 +327,22 @@ class Application:
             f"    .array_el_pointer_locations = {arr_el_ptr_mask_str},\n" + masks_init +
             f"    .array_len_offset = {arr_len_offset_str},\n"
             f"    .array_cap_offset = {arr_cap_offset_str},\n"
-            f"    .is_mutable = {1 if o.is_mutable else 0},\n"
-            f"    .discriminator = {o.discriminator},\n"
+            f"    .is_mutable = {1 if entity.is_mutable else 0},\n"
+            f"    .discriminator = {entity.discriminator},\n"
             f"    .name = \"{name}\",\n"
             f"    .implements_array = VTABLE_IMPLEMENTS({len(implements_array)}, {implements_str}),\n"
             f"    .lookup = {{ {vtable_str} }},\n"
             f"}};\n")
+        self.__vtables[name] = _Vtable(entity.extends, texts)
 
-    def __objects_in_extends_order(self) -> list[tuple[str, "Object"]]:
-        """Objects ordered so that everything an object `extends` is emitted
-        before it. A vtable's `.implements_array` reads the interface
-        objects' `obj_*` const-pointer VALUES inside a static initializer;
-        clang only treats that as a constant expression once the referenced
-        definition has been seen, so a use-before-definition is a compile
-        error ("initializer element is not a compile-time constant").
-        Depth-first over `extends` with the original insertion order as the
-        tie-break — deterministic, no hash-order dependence."""
-        emitted: set[str] = set()
-        ordered: list[tuple[str, Object]] = []
-
-        def visit(name: str) -> None:
-            if name in emitted:
-                return
-            # Pre-mark so extends cycles terminate; this also covers parents
-            # not in the registry (foreign/extern vtables), which are marked
-            # and skipped rather than emitted.
-            emitted.add(name)
-            o = self.objects.get(name)
-            if o is None:
-                return
-            for parent in o.extends:
-                visit(parent)
-            ordered.append((name, o))
-
-        for name in self.objects:
-            visit(name)
-        return ordered
-
-    def __gen_global(self, name: str, g: Global):
-        self.__forwards.append(g.to_c_prototype(self.__type_cache))
-        self.__variables.append(g.to_c_implement(self.__type_cache))
-        if not g.object_name and g.lazy_init_function is not None:
+    def __gen_global(self, name: str, global_: Global):
+        self.__forwards.append(global_.to_c_prototype(self.__type_cache))
+        self.__variables.append(global_.to_c_implement(self.__type_cache))
+        if not global_.object_name and global_.lazy_init_function is not None:
             # Old-style lazy global: the value lives directly in the
             # global's slot.  Register the slot itself.
-            self.__gc_roots.extend(g.type.get_pointer_paths(g.to_c_name()))
-        elif g.object_name and g.init is not None:
+            self.__gc_roots.extend(global_.type.get_pointer_paths(global_.to_c_name()))
+        elif global_.object_name and global_.init is not None:
             # Static class-instance global (`[lazy]` global lowers here):
             # the actual storage is `<name>_data`, a static struct whose
             # individual fields hold heap pointers the GC must trace.
@@ -193,144 +360,11 @@ class Application:
             # frozen statics (no lazy hook) broke the runtime — some
             # non-string static does hold a heap pointer; tracked
             # separately before widening this.
-            if g.lazy_init_function is None and name.startswith("$strings::"):
+            if global_.lazy_init_function is None and name.startswith("$strings::"):
                 return
-            cls = self.objects.get(g.object_name)
-            if cls is not None and len(cls.fields.fields) > 1:
-                trailing = Struct(cls.fields.fields[1:])
+            owner = self.__objects.get(global_.object_name)
+            if owner is not None and len(owner.fields.fields) > 1:
+                trailing = Struct(owner.fields.fields[1:])
                 self.__gc_roots.extend(
-                    trailing.get_pointer_paths(f"{g.to_c_name()}_data"))
+                    trailing.get_pointer_paths(f"{global_.to_c_name()}_data"))
 
-    def __declare_roots(self) -> str:
-        # Cast each `&<path>` to `(object_t**)` so paths into fun_t's
-        # `.o` (typed `void*`) accept the declare signature too — paths
-        # already typed `object_t**` (the common case) are identity-cast.
-        declarations = ";\n    ".join([f"declare((object_t**)&{r})" for r in self.__gc_roots])
-        return (f"static roots_declaration_func_t _previous_declare_roots;\n"
-                f"static void _declare_roots(void(*declare)(object_t**)) {{\n"
-                f"    _previous_declare_roots(declare);\n"
-                f"    {declarations};\n"
-                f"}}\n")
-
-    def __gen_prof_table(self, prof_ids: dict[str, int]) -> str:
-        """--profile: the id -> (name, file, line) descriptor table handed to
-        yafl_prof_init. Ordered by id (the dict preserves numbering order)."""
-        def c_str(s: str) -> str:
-            return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
-        rows = ",\n".join(
-            f"    {{ {c_str(name)}, {c_str(f.source_file)}, {f.source_line} }}"
-            for name, f in ((n, self.functions[n]) for n in prof_ids))
-        return (f"static const yafl_prof_fn_t yafl_prof_fns[{len(prof_ids)}] = {{\n"
-                f"{rows}\n"
-                f"}};\n")
-
-    def __declare_main(self) -> str:
-        # --profile: init BEFORE thread_start, so the profiler precedes every
-        # worker registration and every instrumented call.
-        n_prof = sum(1 for f in self.functions.values() if not f.foreign_symbol)
-        prof_init = (f"    yafl_prof_init(yafl_prof_fns, {n_prof}u);\n"
-                     if self.profile else "")
-        return ("int main(int argc, char** argv) {\n"
-                "    _yafl_argc = argc;\n"
-                "    _yafl_argv = argv;\n"
-                f"{prof_init}"
-                "    _previous_declare_roots = add_roots_declaration_func(_declare_roots);\n"
-                "    thread_start(__entrypoint__);\n"
-                "    return 0;\n"
-                "}\n")
-
-    def gen(self, just_testing = False) -> list[str]:
-        entry_point_name = "__entrypoint__"
-        if entry_point_name not in self.functions:
-            raise ValueError(f"A function called '{entry_point_name}' is required")
-        ep = self.functions[entry_point_name]
-        if ep.params != Struct( fields = ( ("this", DataPointer()), ("$continuation", FunctionPointer())) ):
-            raise ValueError(f"Function '{entry_point_name}' is required to take a single 'this' parameter only")
-        if ep.result != Void():
-            raise ValueError(f"Function '{entry_point_name}' is required to return Void")
-
-        vtables = {name: [signature for signature, _ in o.functions]
-                   for name, o in self.objects.items() if not o.is_foreign}
-        global_ids, vtable_sizes = create_perfect_lookups(vtables)
-
-        # --profile: number the non-foreign functions 0..N-1 in emission order
-        # (ASCII-sorted by yafl name — the final trim rebuilt the dict sorted,
-        # so ids are deterministic). Foreign functions have no body to
-        # instrument and no descriptor.
-        prof_ids: dict[str, int] | None = None
-        if self.profile:
-            prof_ids = {name: i for i, name in enumerate(
-                name for name, f in self.functions.items() if not f.foreign_symbol)}
-
-        for name, f in self.functions.items():
-            if f.foreign_symbol:
-                self.__forwards.append(f.to_c_extern(self.__type_cache))
-            else:
-                self.__gen_function(name, f, prof_ids[name] if prof_ids is not None else None)
-        for name, o in self.__objects_in_extends_order():
-            if not o.is_foreign:
-                self.__gen_object(name, o, global_ids, vtable_sizes)
-        for name, g in self.globals.items():
-            self.__gen_global(name, g)
-
-        # The descriptor table is appended after the emission loops, and uses
-        # only named C types, so it never touches the type cache.
-        if prof_ids is not None:
-            self.__variables.append(self.__gen_prof_table(prof_ids))
-
-        # Generated code is held to -Wall -Wextra -Werror, but two warning
-        # families are inherent to the lowering and not defects (verified):
-        #  - the async state-machine promotes live values to the heap state
-        #    object, leaving the function-scope locals unused; side-effecting
-        #    calls are anchored through a discarded result var (unused-*);
-        #  - aggregates are zero-initialised with the universal `{0}` idiom
-        #    (missing-braces).
-        # These are silenced here (recognised by both gcc and clang); genuine
-        # emit-quality issues are fixed in codegen, not suppressed.
-        diagnostics = "\n".join(f'#pragma GCC diagnostic ignored "{w}"' for w in (
-            "-Wunused-variable", "-Wunused-but-set-variable",
-            "-Wunused-parameter", "-Wunused-const-variable", "-Wmissing-braces"))
-
-        # The text is ONE translation unit that can also be compiled as K
-        # (clang -DYAFL_UNITS=K -DYAFL_UNIT=i, once per i): the header section
-        # is shared, the data (vtables, globals, roots, main) belongs to unit
-        # 0, and the function bodies come in fixed-size chunks dealt round
-        # robin across the units. Without the defines every guard is true and
-        # the file is the whole program. Chunk size is a property of the
-        # text, not of K, so the text is the same however it is compiled.
-        #
-        # The output is a flat list of modest fragments, never one giant
-        # string: the caller streams them to its sink in order. The join
-        # shape ("\n" within a section, "\n\n" between sections) is encoded
-        # as explicit separator elements so the concatenation of the parts is
-        # byte-identical to a single join. This exists for the
-        # bootstrap port's benefit — assembling the whole text needed one
-        # ~83MB contiguous allocation at the end of a compiler-sized run —
-        # and the reference mirrors the shape per the parity rule.
-        sections: list[list[str]] = [
-            [f"#include <{h}>" for h in self.headers],
-            [diagnostics],
-            [_gen_function_ids(global_ids)],
-            [declaration for name, declaration in self.__type_cache.values()],
-            list(self.__typedefs),
-            list(self.__forwards),
-            ["#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"],
-            list(self.__vtables),
-            list(self.__variables),
-            [self.__declare_roots()],
-            [self.__declare_main()],
-            ["#endif"],
-        ]
-        parts: list[str] = []
-        for si, items in enumerate(sections):
-            if si:
-                parts.append("\n\n")
-            for ii, item in enumerate(items):
-                if ii:
-                    parts.append("\n")
-                parts.append(item)
-        for ci, chunk in enumerate(_chunks(self.__functions, _UNIT_CHUNK_BYTES)):
-            parts.append(f"\n\n#if !defined(YAFL_UNITS) || {ci} % YAFL_UNITS == YAFL_UNIT\n")
-            parts.append("\n".join(chunk))
-            parts.append("\n#endif")
-        return parts

@@ -111,7 +111,10 @@ ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in th
 7. `inlining.py` / `async_lower.py` / `trim.py` and friends — IR-level, after codegen: inline, task lowering (async by default, sync when provable), dead-code elimination between most passes.
 
 **`codegen/`** — IR and C emission:
-- `gen.py` — `Application` aggregates all functions/objects/globals and emits final C.
+- `gen.py` — `Application` holds a file's (or the program's) functions/objects/globals; `gen` makes each file's C
+  and merges it into the final C.
+- `application_files.py` — the program as its files from codegen on (`ApplicationFile`, `each_file`, `on_program`),
+  and the rule for where a pass puts what it makes.
 - `ir.py` — `Function`, `Object`, `Global` IR nodes.
 - `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
 - `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).

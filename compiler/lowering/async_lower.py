@@ -28,6 +28,7 @@ from lowering.task_abi import (
     task_subtype_name, make_task_foreign_object, make_task_subtype_object,
     RUNTIME_TASK_SUBTYPES,
 )
+from codegen.application_files import PROGRAM_FILE, ApplicationFile, added_to, each_file, program_application
 from codegen.gen import Application
 from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf, IfTask, AssertNotTask, Jump, NewObject, SwitchJump, Abort, Phi, Await
 from codegen.ir import Function, Object
@@ -1665,20 +1666,22 @@ def __without_saved_vars(fn: Function) -> Function:
 # Public entry point
 # ─────────────────────────────────────────────────────────────────────────────
 
-def lower_async(app: Application) -> Application:
-    results = [__convert_function_to_task_convention(fn)
-               for fn in app.functions.values()]
+def lower_async(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    """Each function in the task convention, with its state machine and state
+    object in its own file; and the task subtypes the program's return types
+    need, in the program's own file."""
+    def lowered(app: Application) -> Application:
+        results = [__convert_function_to_task_convention(function) for function in app.functions.values()]
+        functions = reduce(lambda merged, result: merged | result[0], results, {})
+        functions = {name: __without_saved_vars(__zero_init_unwritten_saves(function))
+                     for name, function in functions.items()}
+        made = reduce(lambda merged, result: merged | result[1], results, {})
+        return dataclasses.replace(app, functions=functions, objects=app.objects | {
+            name: entity for name, entity in made.items() if name not in app.objects})
 
-    new_functions = reduce(lambda acc, v: acc | v[0], results, {})
-    new_functions = {n: __without_saved_vars(__zero_init_unwritten_saves(f))
-                     for n, f in new_functions.items()}
-    new_objects   = reduce(lambda acc, v: acc | v[1], results, {}) | app.objects
-
-    # Add task-subtype objects (after conversion so return types are finalised).
-    # The dict union `task_subtypes | tmp_app.objects` lets `tmp_app.objects`
-    # win on key collisions.
-    tmp_app = dataclasses.replace(app, functions=new_functions, objects=new_objects)
-    task_subtypes = collect_task_subtypes(tmp_app)
-
-    return dataclasses.replace(tmp_app,
-                               objects=task_subtypes | tmp_app.objects)
+    converted = each_file(files, lowered)
+    # After conversion, so the return types are final.
+    program = program_application(converted)
+    subtypes = collect_task_subtypes(program)
+    return added_to(converted, PROGRAM_FILE,
+                    objects=[entity for name, entity in subtypes.items() if name not in program.objects])

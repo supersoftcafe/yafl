@@ -11,6 +11,7 @@ import System::Containers
 
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -34,7 +35,8 @@ let _promotedPrefix = "$si$"
 # children first, in op order. Its emitter writes the statics: never a pinned
 # object, never a [pinnable] one unless its class is [shareable] (an array is
 # trimmed to its length first, as compaction would).
-fun _promoteOneFunction(app: Application, function: Function): (function: Function, globals: List<Global>)
+fun _promoteOneFunction(app: Application,
+    function: Function): (function: Function, statics: List<Global>, literals: List<Global>)
   # The statics are named after the function, `$si$<digest>$N`, N its own
   # count (Function.staticsMade), carried from round to round.
   let prefix = staticNameStart(_promotedPrefix, function.name)
@@ -45,7 +47,9 @@ fun _promoteOneFunction(app: Application, function: Function): (function: Functi
     ret match(emit(app, state, newEmitter(acc.known, acc.counter, prefix), value, DataPointerType(false), false))
       (out: Emitted) => _Promotions(fold(keys(out.emitter.statics), acc.known,
           (known, id) => put(known, id, get(out.emitter.statics, id) ?? "")), out.emitter.counter,
-          concat(acc.globals, out.emitter.globals), put(acc.promoted, register, out.param))
+          concat(acc.statics, filter(out.emitter.globals, (global) => !contains(out.emitter.literals, global.name))),
+          concat(acc.literals, filter(out.emitter.globals, (global) => contains(out.emitter.literals, global.name))),
+          put(acc.promoted, register, out.param))
       (:Stop) => acc
 
   # A promoted construction's NewObject becomes a load of its static, and its
@@ -61,28 +65,39 @@ fun _promoteOneFunction(app: Application, function: Function): (function: Functi
 
   let discovered = constantsOf(app, emptyState, function.operations)
   let out = fold(constructions(function.operations, assignedOnce(function.operations)),
-      _Promotions(Dict(), function.staticsMade, List(), Dict()),
+      _Promotions(Dict(), function.staticsMade, List(), List(), Dict()),
       (acc, construction) => match(get(discovered.constants.values, construction.register))
         (value: Value) => promote(acc, discovered.state, construction.register, value)
         () => acc)
   if isEmpty(out.promoted)
-    ret (function, List())
+    ret (function, List(), List())
   let ops = fold(function.operations, Array<Operation>(), (acc, op) => rewritten(acc, op, out.promoted))
-  ret (with function(operations = ops, staticsMade = out.counter), out.globals)
+  ret (with function(operations = ops, staticsMade = out.counter), out.statics, out.literals)
 
-# known: the statics emitted so far, by heap id. promoted: each promoted
-# construction's register and the static it now loads.
-class [final] _Promotions(known: Dict<Int, String>, counter: Int, globals: List<Global>, promoted: Dict<String, RValue>)
+# known: the statics emitted so far, by heap id. statics and literals: the
+# globals emitted so far, the literals named by their values. promoted: each
+# promoted construction's register and the static it now loads.
+class [final] _Promotions(known: Dict<Int, String>, counter: Int, statics: List<Global>, literals: List<Global>,
+    promoted: Dict<String, RValue>)
 
-# Python merge order: globals = {**all_new_globals, **app.globals} — the NEW
-# globals come FIRST in iteration order, then the old (order matters for
-# emission). Functions stay in app order, and the globals each one promoted
-# follow it: both orders are emission order. Each function is promoted on a
-# task of its own, as its statics are named after it (#246).
-fun promoteStaticObjects(app: Application): Application
-  let promoted = powerMap(appFunctions(app), (function) => _promoteOneFunction(app, function))
-  ret appOf(map(promoted, (one) => one.function), appObjects(app),
-      concat(flatMap(promoted, (one) => one.globals), appGlobals(app)))
+# Promote NewObject constructions with all-static fields to static globals:
+# each in its function's file, after the file's own globals, and the literals
+# they read in the program's own file. A static's fields may read any file's
+# globals, so the machine reads the whole program. Each function is promoted
+# on a task of its own, as its statics are named after it (#246).
+fun promoteStaticObjects(files: List<ApplicationFile>): List<ApplicationFile>
+  let program = programApplication(files)
+
+  fun promoted(file: ApplicationFile): (file: ApplicationFile, literals: List<Global>)
+    let own = file.application
+    let done = powerMap(appFunctions(own), (function) => _promoteOneFunction(program, function))
+    let statics = filter(flatMap(done, (one) => one.statics), (global) => !contains(own.globals, global.name))
+    ret (file = with file(application = appOf(map(done, (one) => one.function), appObjects(own),
+            concat(appGlobals(own), statics))),
+        literals = flatMap(done, (one) => one.literals))
+
+  let all = powerMap(files, promoted)
+  ret addedTo(map(all, (one) => one.file), programFile, List(), List(), flatMap(all, (one) => one.literals))
 
 
 # ── single-use global inlining ──────────────────────────────────────────────
@@ -252,11 +267,10 @@ class [final] _Fold(staticName: String, functionName: String, targetName: String
 
 # One iteration of: promote constructions → settle globals whose initialiser
 # is now a constant → inline single-use globals → trim.
-fun convertStaticObjectsPass(app: Application): Application
-  ret promoteStaticObjects(app)
+fun convertStaticObjectsPass(files: List<ApplicationFile>): List<ApplicationFile>
+  ret promoteStaticObjects(files)
       |> (promoted) => settleGlobals(promoted)
-      |> (settled) => inlineSingleUseGlobals(settled)
-      |> (inlined) => removedUnusedStuff(inlined)
+      |> (settled) => onProgram(settled, (application) => removedUnusedStuff(inlineSingleUseGlobals(application)))
 
 
 # ── flat-struct global inits ────────────────────────────────────────────────

@@ -84,6 +84,8 @@ from __future__ import annotations
 import dataclasses
 import re
 
+from codegen.application_files import (PROGRAM_FILE, ApplicationFile, file_of_functions, program_application,
+                                       with_program)
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 from codegen.ops import Call, Jump, JumpIf, Label, Move, NewObject, Operation, Phi, Return
@@ -896,6 +898,7 @@ class Emitter:
         self.known = known
         self.names: dict[int, str] = {}
         self.globals: dict[str, Global] = {}
+        self.literals: set[str] = set()         # the names of those globals that are literals
 
     def value(self, v: object, ty: Type, in_static: bool) -> RValue:
         """`v` as an RValue of type `ty`; in a static initialiser, or in code."""
@@ -943,7 +946,13 @@ class Emitter:
         """A global holding bigint or string literal `rp`, for code to read."""
         name = literal_name(rp)
         self.globals.setdefault(name, Global(name=name, type=rp.get_type(), init=rp))
+        self.literals.add(name)
         return GlobalVariable(rp.get_type(), name)
+
+    def homes(self, owner_file: str) -> dict[str, str]:
+        """Which file each global this made belongs to: a static to its
+        owner's, and a literal, named by its value, to the program's own."""
+        return {name: PROGRAM_FILE if name in self.literals else owner_file for name in self.globals}
 
     def object(self, o: Obj, in_static: bool) -> RValue:
         n = self.static(o)
@@ -1285,9 +1294,13 @@ def _as_statics(v: object, names: dict[int, str]) -> object:
 
 
 class _Stage1:
-    def __init__(self, app: Application, step_budget: int):
+    """Stage 1 over the program view. `file_of` names each function's file,
+    and `homes` collects where each global the run makes belongs."""
+    def __init__(self, app: Application, step_budget: int, file_of: dict[str, str]):
         self.app = dataclasses.replace(app, functions=dict(app.functions), globals=dict(app.globals))
         self.machine = Machine(self.app, step_budget)
+        self.file_of = file_of
+        self.homes: dict[str, str] = {}
 
     def run(self) -> Application:
         self.ran_loops = False
@@ -1297,6 +1310,7 @@ class _Stage1:
         return self.app
 
     def fold_function(self, name: str) -> None:
+        self.folding = name
         fn = self.app.functions[name]
         ops = list(fn.ops)
         consts = Constants(self.machine, ops)
@@ -1545,19 +1559,22 @@ class _Stage1:
             o.fields = {n: _as_statics(x, builder.names) for n, x in fields.items()}
             o.items = None if items is None else [_as_statics(x, builder.names) for x in items]
         self.app.globals.update(builder.globals)
+        self.homes.update(builder.homes(self.file_of[self.folding]))
         for reg_name, o in builder.objects:
             consts.adopt(reg_name, o)
             available.add(reg_name)
 
 
-def fold_literal_calls(app: Application, step_budget: int = STEP_LIMIT) -> tuple[Application, bool]:
+def fold_literal_calls(files: list[ApplicationFile], step_budget: int = STEP_LIMIT
+                       ) -> tuple[list[ApplicationFile], bool]:
     """Stage 1: each call whose arguments are literals is run, and its value
     written back as constructions — a literal for the next call to consume;
     and whether a loop of a function's own code was run, so that another
     round may find more. A run of more than `step_budget` operations stops,
-    and its call stays."""
-    stage = _Stage1(app, step_budget)
-    return stage.run(), stage.ran_loops
+    and its call stays. A run may call into any file, so it reads the whole
+    program."""
+    stage = _Stage1(program_application(files), step_budget, file_of_functions(files))
+    return with_program(files, stage.run(), stage.homes), stage.ran_loops
 
 
 # ── Stage 1: dropping what folding left unread ──────────────────────────────
@@ -1614,12 +1631,14 @@ def lazy_globals(app: Application) -> int:
     return sum(1 for g in app.globals.values() if g.object_name and g.object_name.startswith(_STUB_PREFIX))
 
 
-def settle_globals(app: Application) -> Application:
+def settle_globals(files: list[ApplicationFile]) -> list[ApplicationFile]:
     """Each lazy global whose initialiser just returns a constant is that
     constant: every read of it becomes the constant, and its forcing at
     startup goes, so the global and its initialiser fall away. A constant
     that needs literal globals of its own (a computed string) brings them,
-    named by their values; an object stays for stage 2's statics."""
+    named by their values, into the program's own file; an object stays for
+    stage 2's statics."""
+    app = program_application(files)
     machine = Machine(app)
     settled: dict[str, RValue] = {}
     literals: dict[str, Global] = {}
@@ -1646,7 +1665,7 @@ def settle_globals(app: Application) -> Application:
         settled[name] = rp
         literals.update(emitter.globals)
     if not settled:
-        return app
+        return files
 
     def read_of(p: RValue) -> RValue | None:
         """The constant an eager global's read stands for (eager_globals made
@@ -1673,7 +1692,8 @@ def settle_globals(app: Application) -> Application:
             else:
                 ops.append(op)
         functions[name] = dataclasses.replace(fn, ops=tuple(ops)) if ops != list(fn.ops) else fn
-    return dataclasses.replace(app, functions=functions, globals={**app.globals, **literals})
+    return with_program(files, dataclasses.replace(app, functions=functions, globals={**app.globals, **literals}),
+                        {name: PROGRAM_FILE for name in literals})
 
 
 def _settles(rp: RValue) -> bool:

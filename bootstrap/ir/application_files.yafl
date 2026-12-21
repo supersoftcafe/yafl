@@ -1,0 +1,120 @@
+# bootstrap/ir/application_files.yafl — the program as its files from codegen
+# on (#253), ported from codegen/application_files.py.
+#
+# Codegen turns each source file's statements into that file's functions,
+# objects and globals, and every IR pass takes the program as these files and
+# returns it as files. What a pass makes from a file's entities (a function's
+# state machine, a static it promoted) is that file's too. What belongs to no
+# one file (the entry point, the lazy-value machinery, a literal named by its
+# value) is in the program's own file, `$program`, which comes last.
+#
+# An IR pass takes one of two shapes, as the AST lowerings do
+# (bootstrap/ast/source_files.yafl). One that needs nothing but a file's own
+# entities takes its application, and the driver runs it over the files with
+# eachFile. One that reads anything of the rest of the program (a callee's
+# body, an object's fields) takes the files and returns them: it builds the
+# program view it reads with programApplication, and puts what it made in the
+# file it belongs to.
+namespace Bootstrap::Ir::ApplicationFiles
+
+import System
+import System::Containers
+
+import Bootstrap::Ir::App
+import Bootstrap::Ir::Ir
+import Bootstrap::StdlibCandidates
+
+let programFile = "$program"
+
+# `name`: the source file the entities came from, as SourceFile names it, or
+# programFile.
+class [final] ApplicationFile(name: String, application: Application)
+
+# Every file's entities in one application, file by file: the view a pass that
+# reads the rest of the program looks things up in.
+fun programApplication(files: List<ApplicationFile>): Application
+  fun joined(program: Application, file: ApplicationFile): Application
+    ret program
+        |> (current) => fold(appFunctions(file.application), current, appPutFunction)
+        |> (current) => fold(appObjects(file.application), current, appPutObject)
+        |> (current) => fold(appGlobals(file.application), current, appPutGlobal)
+
+  ret fold(files, emptyApp, joined)
+
+# Each file's application through `work`, which sees that file alone, the
+# files on tasks of their own.
+fun eachFile(files: List<ApplicationFile>, work: (:Application): Application): List<ApplicationFile>
+  ret powerMap(files, (file) => with file(application = work(file.application)))
+
+# eachFile for work that also reports something of each file, such as whether
+# it changed: the files, and the reports in file order.
+fun eachFileReporting<R>(files: List<ApplicationFile>,
+    work: (:Application): (application: Application, report: R)): (files: List<ApplicationFile>, reports: List<R>)
+  let done = powerMap(files, (file: ApplicationFile) => work(file.application)
+      |> (out: (application: Application, report: R)) => (file = with file(application = out.application),
+          report = out.report))
+  ret (files = map(done, (one: (file: ApplicationFile, report: R)) => one.file),
+      reports = map(done, (one: (file: ApplicationFile, report: R)) => one.report))
+
+# Each function of each file through `work`, keeping its name and place.
+fun eachFunction(files: List<ApplicationFile>, work: (:Function): Function): List<ApplicationFile>
+  ret eachFile(files, (application) => appWithFunctions(application, map(appFunctions(application), work)))
+
+# The files through `work`, a pass that reads the rest of the program and
+# makes nothing new: it works on the program view, and each entity it kept
+# goes back to its file.
+fun onProgram(files: List<ApplicationFile>, work: (:Application): Application): List<ApplicationFile>
+  ret withProgram(files, work(programApplication(files)), Dict())
+
+# The files after a pass that worked on the program view: each entity still in
+# `program` keeps its file, with its new value, and one gone from `program`
+# leaves its file. An entity the pass made goes to the file `homes` names for
+# it: a pass names a home for everything it makes. Each file takes the program
+# view's order, so a pass that puts the program in order (trim sorts it by
+# name) puts every file in that order.
+fun withProgram(files: List<ApplicationFile>, program: Application, homes: Dict<String, String>): List<ApplicationFile>
+  fun placed(fileOf: Dict<String, String>, file: ApplicationFile): Dict<String, String>
+    let own = file.application
+    ret concat(map(appFunctions(own), (function) => function.name), map(appObjects(own), (entity) => entity.name))
+        |> (names) => concat(names, map(appGlobals(own), (entity) => entity.name))
+        |> (names) => fold(names, fileOf, (placedSoFar, entityName) => put(placedSoFar, entityName, file.name))
+
+  let fileOf = fold(files, homes, placed)
+  let functions = _byHome(appFunctions(program), (function: Function) => function.name, fileOf)
+  let objects = _byHome(appObjects(program), (entity: Object) => entity.name, fileOf)
+  let globals = _byHome(appGlobals(program), (entity: Global) => entity.name, fileOf)
+  ret powerMap(files, (file) => with file(application = appOf(get(functions, file.name) ?? List(),
+      get(objects, file.name) ?? List(), get(globals, file.name) ?? List())))
+
+# `entities` split by the file `fileOf` names for each, in their order.
+# Unreachable for a name with no file: Python raises ValueError.
+fun _byHome<T>(entities: List<T>, nameOf: (:T): String, fileOf: Dict<String, String>): Dict<String, List<T>>
+  fun added(byHome: Dict<String, List<T>>, entity: T): Dict<String, List<T>>
+    ret match(get(fileOf, nameOf(entity)))
+      (home: String) => put(byHome, home, append(get(byHome, home) ?? List<T>(), entity))
+      () => byHome
+
+  ret fold(entities, Dict<String, List<T>>(), added)
+
+# Each function's name, mapped to the name of the file that holds it: the home
+# of what a pass makes from that function.
+fun fileOfFunctions(files: List<ApplicationFile>): Dict<String, String>
+  ret fold(files, Dict<String, String>(),
+      (homes, file) => fold(appFunctions(file.application), homes,
+          (fileOfName, function) => put(fileOfName, function.name, file.name)))
+
+# The files with entities added to file `name`, after its own: one whose name
+# the file already holds keeps the file's entry.
+fun addedTo(files: List<ApplicationFile>, name: String, functions: List<Function>, objects: List<Object>,
+    globals: List<Global>): List<ApplicationFile>
+  fun added(application: Application): Application
+    ret application
+        |> (current) => fold(functions, current,
+            (withAdded, function) => appHasFunction(withAdded, function.name) ? withAdded
+                : appPutFunction(withAdded, function))
+        |> (current) => fold(objects, current, appPutObjectIfAbsent)
+        |> (current) => fold(globals, current,
+            (withAdded, global) => contains(withAdded.globals, global.name) ? withAdded
+                : appPutGlobal(withAdded, global))
+
+  ret map(files, (file) => file.name == name ? with file(application = added(file.application)) : file)

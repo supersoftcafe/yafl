@@ -4,6 +4,8 @@ import dataclasses
 
 import lowering.literal_discovery as ld
 import lowering.trim
+from codegen.application_files import (PROGRAM_FILE, ApplicationFile, added_to, each_file_reporting, on_program,
+                                       program_application)
 from codegen.gen import Application
 from codegen.typedecl import DataPointer
 from codegen.ir import Function, Global
@@ -14,7 +16,7 @@ from codegen.param import RValue, StackVariable, GlobalVariable, ObjectField, Ne
 _PROMOTED_PREFIX = "$si$"
 
 
-def _promote_one_function(fn: Function, app: Application) -> tuple[Function, list[Global]]:
+def _promote_one_function(fn: Function, app: Application) -> tuple[Function, list[Global], list[Global]]:
     """Stage 2 of literal discovery (lowering/literal_discovery.py): each
     construction whose value is a literal becomes a static global, and the
     construction a load of it.
@@ -24,11 +26,13 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
     other constructions included, so a whole graph goes static, children
     first, in op order. Its emitter writes the statics: never a pinned
     object, never a [pinnable] one unless its class is [shareable] (an array
-    is trimmed to its length first, as compaction would)."""
+    is trimmed to its length first, as compaction would). Answers the
+    function, the statics it made and the literals they read."""
     machine = ld.Machine(app)
     consts = ld.Constants(machine, list(fn.ops))
     known: dict[int, str] = {}
-    new_globals: list[Global] = []
+    statics: list[Global] = []
+    literals: list[Global] = []
     promoted: dict[str, RValue] = {}
     # The statics are named after the function, `$si$<digest>$N`, N its own
     # count (Function.statics_made), carried from round to round.
@@ -43,10 +47,11 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
             counter[0] = start
             continue
         known.update(emitter.names)
-        new_globals.extend(emitter.globals.values())
+        statics.extend(global_ for global_ in emitter.globals.values() if global_.name not in emitter.literals)
+        literals.extend(global_ for global_ in emitter.globals.values() if global_.name in emitter.literals)
         promoted[name] = value
     if not promoted:
-        return fn, []
+        return fn, [], []
     ops = []
     for op in fn.ops:
         if isinstance(op, NewObject) and isinstance(op.register, StackVariable) and op.register.name in promoted:
@@ -56,21 +61,30 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
             continue
         else:
             ops.append(op)
-    return dataclasses.replace(fn, ops=tuple(ops), statics_made=counter[0]), new_globals
+    return dataclasses.replace(fn, ops=tuple(ops), statics_made=counter[0]), statics, literals
 
 
-def promote_static_objects(app: Application) -> Application:
-    """Promote NewObject constructions with all-static fields to static globals."""
-    new_functions: dict[str, Function] = {}
-    all_new_globals: dict[str, Global] = {}
+def promote_static_objects(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    """Promote NewObject constructions with all-static fields to static
+    globals: each in its function's file, and the literals they read in the
+    program's own. A static's fields may read any file's globals, so the
+    machine reads the whole program."""
+    program = program_application(files)
 
-    for name, fn in app.functions.items():
-        new_fn, new_glbs = _promote_one_function(fn, app)
-        new_functions[name] = new_fn
-        for g in new_glbs:
-            all_new_globals[g.name] = g
+    def promoted(app: Application) -> tuple[Application, dict[str, Global]]:
+        new_functions: dict[str, Function] = {}
+        statics: dict[str, Global] = {}
+        literals: dict[str, Global] = {}
+        for name, function in app.functions.items():
+            new_function, made, read = _promote_one_function(function, program)
+            new_functions[name] = new_function
+            statics.update({global_.name: global_ for global_ in made})
+            literals.update({global_.name: global_ for global_ in read})
+        made = {name: global_ for name, global_ in statics.items() if name not in app.globals}
+        return dataclasses.replace(app, functions=new_functions, globals={**app.globals, **made}), literals
 
-    return dataclasses.replace(app, globals={**all_new_globals, **app.globals}, functions=new_functions)
+    promoted_files, literals = each_file_reporting(files, promoted)
+    return added_to(promoted_files, PROGRAM_FILE, globals=[global_ for read in literals for global_ in read.values()])
 
 
 # ── Single-use global inlining ────────────────────────────────────────────────
@@ -237,13 +251,12 @@ def inline_single_use_globals(app: Application) -> Application:
     )
 
 
-def convert_static_objects_pass(app: Application) -> Application:
+def convert_static_objects_pass(files: list[ApplicationFile]) -> list[ApplicationFile]:
     """One iteration of: promote constructions → settle globals whose
     initialiser is now a constant → inline single-use globals → trim."""
-    app = promote_static_objects(app)
-    app = ld.settle_globals(app)
-    app = inline_single_use_globals(app)
-    return lowering.trim.removed_unused_stuff(app)
+    files = promote_static_objects(files)
+    files = ld.settle_globals(files)
+    return on_program(files, lambda app: lowering.trim.removed_unused_stuff(inline_single_use_globals(app)))
 
 
 def _resolved_constants(val: RValue, machine: "ld.Machine", emitter: "ld.Emitter") -> RValue:

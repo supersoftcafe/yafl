@@ -81,7 +81,9 @@ import codegen.param as cg_p
 import codegen.ops as cg_o
 import codegen.typedecl as cg_t
 
-from codegen.gen import Application
+from codegen.gen import Application, gen
+import codegen.application_files as application_files
+from codegen.application_files import ApplicationFile
 import pyast.resolver as g
 import pyast.typespec as t
 import pyast.rewrite as rw
@@ -153,24 +155,29 @@ def __create_entry_point(main: s.FunctionStatement) -> Function:
 
 
 
-def __ensure_lazy_machinery(a: Application) -> None:
-    """Find every Lazy$<irmangle> class referenced in `a` — either by a
+def __with_lazy_machinery(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    """Find every Lazy$<irmangle> class the files reference — either by a
     NewObject op (local `[lazy]`) or by a Global's `object_name`
-    (`[lazy]` global, statically initialised stub instance) — and
-    register the stub class, fetch and [future] runner for the matching IR
-    type, and the runtime's gate functions."""
+    (`[lazy]` global, statically initialised stub instance) — and add the
+    stub class, fetch and [future] runner for the matching IR type, and the
+    runtime's gate functions, to the program's own file: they belong to every
+    file that reads such a value."""
     referenced: set[str] = set()
-    for fn in a.functions.values():
-        for op in fn.ops:
-            if isinstance(op, cg_o.NewObject) and op.name.startswith("Lazy$"):
-                referenced.add(op.name)
-    for gv in a.globals.values():
-        if gv.object_name and gv.object_name.startswith("Lazy$"):
-            referenced.add(gv.object_name)
+    for file in files:
+        for function in file.application.functions.values():
+            for op in function.ops:
+                if isinstance(op, cg_o.NewObject) and op.name.startswith("Lazy$"):
+                    referenced.add(op.name)
+        for global_ in file.application.globals.values():
+            if global_.object_name and global_.object_name.startswith("Lazy$"):
+                referenced.add(global_.object_name)
+    machinery = Application()
     for cls_name in referenced:
         suffix = cls_name[len("Lazy$"):]
         ir_type = lowering.lazy_thunks.ir_mangle_to_type(suffix)
-        lowering.lazy_thunks.ensure_lazy_machinery(a, ir_type)
+        lowering.lazy_thunks.ensure_lazy_machinery(machinery, ir_type)
+    return application_files.added_to(files, application_files.PROGRAM_FILE, list(machinery.functions.values()),
+                                      list(machinery.objects.values()), list(machinery.globals.values()))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -194,10 +201,12 @@ _LITERAL_ROUND_LIMIT = 8
 _STATIC_ROUND_LIMIT = 4
 
 
-def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, just_testing = False, optimization_level: int = 0, union_discriminators: dict[str, int] | None = None, headers: tuple[str, ...] = ("yafl.h",), profile: bool = False,
+def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimization_level: int = 0,
+                    union_discriminators: dict[str, int] | None = None, headers: tuple[str, ...] = ("yafl.h",),
+                    profile: bool = False,
                     optimiser: OptimiserOptions = OptimiserOptions()) -> list[str]:
-    a = Application(headers=headers, profile=profile)
-    resolver = g.ResolverDiscriminators(g.ResolverRoot(statements), union_discriminators or {}, optimization_level=optimization_level)
+    resolver = g.ResolverDiscriminators(root_resolver_of_files(files), union_discriminators or {},
+                                        optimization_level=optimization_level)
 
     def codegen_statement(statement: s.Statement, resolver: g.Resolver) -> Application:
         """One statement's IR: its functions, objects and globals, in an
@@ -230,32 +239,35 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
                 raise ValueError(f"Unexpected type {type(statement)}")
         return part
 
-    # Each statement's IR is built into an application of its own and the parts
-    # merged in statement order, as the port builds them on tasks of their own
-    # (bootstrap/codegen/create_c_code.yafl): each kind then lies in the order
-    # one walk over the statements would give it.
-    for part in [codegen_statement(statement, resolver) for statement in statements]:
-        a.objects.update(part.objects)
-        a.globals.update(part.globals)
-        a.functions.update(part.functions)
+    def codegen_file(file: SourceFile) -> ApplicationFile:
+        """One file's IR. Each statement's is built into an application of its
+        own and the parts merged in statement order, as the port builds them on
+        tasks of their own (bootstrap/codegen/create_c_code.yafl): each kind
+        then lies in the order one walk over the statements would give it."""
+        application = Application()
+        for part in [codegen_statement(statement, resolver) for statement in file.statements]:
+            application.objects.update(part.objects)
+            application.globals.update(part.globals)
+            application.functions.update(part.functions)
+        return ApplicationFile(file.name, application)
 
-    a.functions["__entrypoint__"] = __create_entry_point(main)
-    a.union_discriminators = union_discriminators or {}
+    program = Application(functions={"__entrypoint__": __create_entry_point(main)})
+    built = [codegen_file(file) for file in files] + [ApplicationFile(application_files.PROGRAM_FILE, program)]
 
-    # Register per-IR-type lazy thunk machinery for every Lazy$<irmangle>
-    # class referenced by a NewObject op.  Idempotent and order-independent.
-    __ensure_lazy_machinery(a)
+    # The per-IR-type lazy thunk machinery for every Lazy$<irmangle> class
+    # the program references, in the program's own file.
+    built = __with_lazy_machinery(built)
 
     # `[future]` functions open with the runtime's `future_yield`.
-    a = lowering.future_functions.add_future_entries(a)
+    built = lowering.future_functions.add_future_entries(built)
 
     # SSA + control-flow + Phi validation right after AST lowering, before
     # any IR-level transformations. Catches generator bugs at the source.
-    lowering.ssa_validate.validate(a)
+    __validated(built)
 
-    a = lowering.trim.removed_unused_stuff(a)
-    a = lowering.eager_globals.make_globals_eager(a)
-    a = lowering.globalfuncs.discover_global_function_calls(a)
+    built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
+    built = lowering.eager_globals.make_globals_eager(built)
+    built = application_files.on_program(built, lowering.globalfuncs.discover_global_function_calls)
 
     # Inlining (skipped at -O0/-O1): -O2 inlines small functions only; -O3 also
     # inlines `[inline(always)]` functions regardless of size, recursively (to a
@@ -266,33 +278,38 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
     # sub-threshold/bare-[inline] inlining is structurally load-bearing at all
     # levels, and those functions exist in no binary today at any -O level.)
     if optimization_level > 0:
-        a = lowering.vtable_trim.trim_unused_vtable_slots(a)
+        built = application_files.on_program(built, lowering.vtable_trim.trim_unused_vtable_slots)
         if optimization_level >= 2 and not profile:
             inline_always = optimization_level >= 3
-            prev_shape: tuple | None = None
-            for inl_round in range(16):  # bounded; converges as inlined-away functions are trimmed
+            previous_shape: tuple | None = None
+            for inline_round in range(16):  # bounded; converges as inlined-away functions are trimmed
                 # Resolve indirect fun_t calls to their known targets first —
                 # a direct call is what makes the closure inlinable (the array
                 # fill loop's init call is the motivating case).
-                a = lowering.globalfuncs.discover_global_function_calls(a)
-                a = lowering.trim.removed_unused_stuff(
-                    lowering.inlining.inline_small_functions(a, inline_always, inl_round, optimiser.threshold))
-                shape = tuple((n, len(f.ops)) for n, f in a.functions.items())
-                if shape == prev_shape:
+                def inlined(application: Application) -> Application:
+                    found = lowering.globalfuncs.discover_global_function_calls(application)
+                    small = lowering.inlining.inline_small_functions(found, inline_always, inline_round,
+                                                                     optimiser.threshold)
+                    return lowering.trim.removed_unused_stuff(small)
+
+                built = application_files.on_program(built, inlined)
+                shape = __shape(built)
+                if shape == previous_shape:
                     break
-                prev_shape = shape
+                previous_shape = shape
 
         # Bounds-check elimination: flip ArrayElement.checked off where the
         # canonical counted-loop shape PROVES the index in range — the abort
         # branch is what stops clang's loop vectoriser. After all inlining
         # (the caller supplies the 0 start and the length bound); before
         # async lowering (the state-machine copy inherits the flags).
-        a = lowering.bounds_elim.eliminate_provable_bounds_checks(a)
+        built = application_files.each_file(built, lowering.bounds_elim.eliminate_provable_bounds_checks)
 
         # Dead store elimination: remove StackVariable assignments whose value is never read.
         # After inlining, trait-object `this` variables often become dead; removing them
         # lets trim cascade and eliminate entire vtables and trait implementations.
-        a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))
+        built = application_files.each_file(built, lowering.deadstores.eliminate_dead_stores)
+        built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
 
         # Literal discovery (#159), stage 1: a call whose arguments are
         # literals is run and becomes the constructions of its value — after
@@ -309,25 +326,27 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
         # reads it (#169), so both stages run again while globals settle
         # (bounded).
         for _ in range(_LITERAL_PASS_LIMIT):
-            lazy = lowering.literal_discovery.lazy_globals(a)
+            lazy = lowering.literal_discovery.lazy_globals(application_files.program_application(built))
             if optimiser.literal_discovery:
                 for _ in range(_LITERAL_ROUND_LIMIT):
-                    a, looped = lowering.literal_discovery.fold_literal_calls(a, optimiser.step_budget)
-                    a = lowering.trim.removed_unused_stuff(a)
-                    a, decided = lowering.constant_branches.resolve_constant_branches(a)
+                    built, looped = lowering.literal_discovery.fold_literal_calls(built, optimiser.step_budget)
+                    built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
+                    built, decided = lowering.constant_branches.resolve_constant_branches(built)
                     if not decided and not looped:
                         break
             for _ in range(_STATIC_ROUND_LIMIT):
-                a = lowering.staticinit.convert_static_objects_pass(a)
-            if not optimiser.literal_discovery or lowering.literal_discovery.lazy_globals(a) >= lazy:
+                built = lowering.staticinit.convert_static_objects_pass(built)
+            if (not optimiser.literal_discovery
+                    or lowering.literal_discovery.lazy_globals(application_files.program_application(built)) >= lazy):
                 break
 
         # Dead store elimination again: static-init may expose additional dead stores.
-        a = lowering.trim.removed_unused_stuff(lowering.deadstores.eliminate_dead_stores(a))
+        built = application_files.each_file(built, lowering.deadstores.eliminate_dead_stores)
+        built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
 
     # Resolve GlobalVariable refs in flat-struct global inits to Integer/String constants so that
     # lowered simple-class globals (e.g. Config(13)) become valid C static initialisers.
-    a = lowering.staticinit.resolve_flat_struct_global_inits(a)
+    built = application_files.on_program(built, lowering.staticinit.resolve_flat_struct_global_inits)
 
     # Global lazy initialisation now flows through the per-IR-type
     # lazy-thunk framework: `lower_lazy_lets` auto-promotes every
@@ -337,7 +356,7 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
     # entry guard — the previous `globalinit` pass and `lazy_global_init`
     # runtime helper are gone.
 
-    a = lowering.sync_inference.infer_sync(a)
+    built = application_files.on_program(built, lowering.sync_inference.infer_sync)
 
     # Branch threading + copy propagation collapse the IR shapes that ternary
     # and match lowerings leave behind (Move-into-shared-slot → Jump → Label
@@ -356,52 +375,54 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
     # the state machine snapshots liveness, so every value deleted here is a
     # slot never saved across a suspension.
     if optimization_level >= 1:
-        prev_shape = None
+        previous_shape = None
         for _ in range(16):
-            a = lowering.branch_threading.thread_branches(a)
-            a = lowering.copy_propagation.propagate_copies(a)
-            a = lowering.struct_folding.fold_struct_reads(a)
-            a = lowering.discriminator_folding.resolve_known_discriminators(a)
-            a = lowering.known_tags.resolve_known_tags(a)
-            a = lowering.string_concat.flatten_string_appends(a)
-            a = lowering.deadstores.eliminate_dead_stores(a)
-            shape = tuple((n, len(f.ops)) for n, f in a.functions.items())
-            if shape == prev_shape:
+            built = application_files.each_file(built, lowering.branch_threading.thread_branches)
+            built = application_files.each_file(built, lowering.copy_propagation.propagate_copies)
+            built = application_files.each_file(built, lowering.struct_folding.fold_struct_reads)
+            built = application_files.on_program(built, lowering.discriminator_folding.resolve_known_discriminators)
+            built = application_files.each_file(built, lowering.known_tags.resolve_known_tags)
+            built = application_files.each_file(built, lowering.string_concat.flatten_string_appends)
+            built = application_files.each_file(built, lowering.deadstores.eliminate_dead_stores)
+            shape = __shape(built)
+            if shape == previous_shape:
                 break
-            prev_shape = shape
+            previous_shape = shape
     else:
-        a = lowering.copy_propagation.propagate_copies(lowering.branch_threading.thread_branches(a))
+        built = application_files.each_file(built, lowering.branch_threading.thread_branches)
+        built = application_files.each_file(built, lowering.copy_propagation.propagate_copies)
 
     # Scalar-replace projection-only aggregate locals before async lowering, so a
     # tuple held across a suspension only because one field is needed afterwards
     # no longer roots its other (dead) fields. Runs at every -O level — this is a
     # space-correctness fix (see lowering/sroa.py), not an optimisation.
-    a = lowering.sroa.split_projected_aggregates(a)
+    built = application_files.each_file(built, lowering.sroa.split_projected_aggregates)
 
     # A call that may suspend is awaited where its result is used (see
     # lowering/defer_awaits.py). In SSA: a join is a Phi, and every copy or
     # field read of a pending value names the one value its root was given.
-    a = lowering.defer_awaits.defer_awaits(a)
+    built = application_files.each_file(built, lowering.defer_awaits.defer_awaits)
 
     # Leave SSA here: Phis → edge moves + copy-web coalescing shrinks the
     # local count (each survivor is a state field, boundary traffic and C
     # register pressure). Everything before this line relies on SSA;
     # async lowering and emission do not. Validate the SSA form every stage
     # since AST lowering has relied on, before leaving it.
-    lowering.ssa_validate.validate(a)
-    a = lowering.phi_removal.remove_phis(a)
+    __validated(built)
+    built = application_files.each_file(built, lowering.phi_removal.remove_phis)
     # Non-escaping heap objects dissolve into per-field locals — the
     # allocation, its tracing and its initialising write barriers all
     # disappear. Lives on the non-SSA side (conditional construction paths
     # multi-write the field locals).
     if optimization_level >= 1:
-        a = lowering.stack_promotion.promote_to_stack(a)
-    a = lowering.trim.removed_unused_stuff(lowering.async_lower.lower_async(a))
+        built = application_files.on_program(built, lowering.stack_promotion.promote_to_stack)
+    built = lowering.async_lower.lower_async(built)
+    built = application_files.on_program(built, lowering.trim.removed_unused_stuff)
     # Reads of a [pinnable] object follow relocation first: it is immutable
     # except inside a late pin, so a pointer taken before a relocation would
     # see the pre-write copy. Last, so every ObjectField the pipeline can
     # produce is already in place.
-    a = lowering.pinnable_reads.resolve_pinnable_reads(a)
+    built = application_files.on_program(built, lowering.pinnable_reads.resolve_pinnable_reads)
     # Barrier elision, last of all: a store into an object that no safe point
     # has been able to reach since its own allocation owes neither SATB shading
     # nor a relocation resolve. It runs here because async lowering is what
@@ -411,24 +432,41 @@ def __create_c_code(statements: list[s.Statement], main: s.FunctionStatement, ju
     # which is what keeps [pinnable] objects out of the pass for free. At every
     # -O level, because it is also the authority on construction's own flags:
     # -O0 only clears what it cannot prove.
-    a = lowering.fast_stores.mark_fast_stores(a, add=optimization_level >= 1)
+    built = application_files.each_file(
+        built, lambda application: lowering.fast_stores.mark_fast_stores(application, add=optimization_level >= 1))
     # Positional object field names, then the one per-function cleanup chain
     # (emission no longer runs it), so the merge below finds more equal code.
-    a = lowering.canonicalise.canonicalise(a)
-    a = lowering.cleanup.clean_functions(a)
+    built = application_files.on_program(
+        built, lambda application: lowering.canonicalise.canonicalise(application, profile))
+    built = application_files.each_file(built, lowering.cleanup.clean_functions)
     # Merge entities with identical representation (one instantiation's code
     # under another's names). Last, so every function was optimised alone.
-    a = lowering.representation_dedup.merge_identical_representations(a)
-    lowering.uninit_check.check_application(a)
+    built = application_files.on_program(
+        built, lambda application: lowering.representation_dedup.merge_identical_representations(application, profile))
+    for file in built:
+        lowering.uninit_check.check_application(file.application)
 
     # Final SSA validation, just before C emission. The IR is still SSA at
     # this point: async lowering only writes to heap fields (ObjectField),
     # which don't count towards the single-definition invariant — that only
     # constrains StackVariable writes. Phis were lowered to per-edge Moves by
-    # lowering/cleanup.py above; `a.gen()` only emits.
-    lowering.ssa_validate.validate(a, ssa=False)
+    # lowering/cleanup.py above; `gen` only emits.
+    __validated(built, ssa=False)
 
-    return a.gen(just_testing=just_testing)
+    return gen([file.application for file in built], headers, profile)
+
+
+def __validated(files: list[ApplicationFile], ssa: bool = True) -> None:
+    """Each file's functions checked by ssa_validate, which raises on the
+    first malformed one."""
+    for file in files:
+        lowering.ssa_validate.validate(file.application, ssa=ssa)
+
+
+def __shape(files: list[ApplicationFile]) -> tuple:
+    """What a fixpoint round compares: each function's name and op count, file
+    by file."""
+    return tuple((name, len(function.ops)) for file in files for name, function in file.application.functions.items())
 
 
 def __stmt_scope_resolver(statement: s.Statement, glb: g.Resolver) -> g.Resolver:
@@ -930,9 +968,9 @@ def __iterate_and_compile(layers: list[list[SourceFile]],
     # Stamp every block/return with its exit identifiers, last — after every
     # pass that can create or copy blocks — so each block instance is unique.
     files = each_file(files, lowering.block_exits.assign_block_exits)
-    new_statements = program_statements(files)
-    union_discriminators = lowering.unions.collect_discriminator_ids(new_statements)
-    c_parts = __create_c_code(new_statements, mains[0], just_testing=just_testing, optimization_level=optimization_level, union_discriminators=union_discriminators, headers=headers, profile=profile,
+    union_discriminators = lowering.unions.collect_discriminator_ids(program_statements(files))
+    c_parts = __create_c_code(files, mains[0], optimization_level=optimization_level,
+                              union_discriminators=union_discriminators, headers=headers, profile=profile,
                               optimiser=optimiser or OptimiserOptions())
     return "".join(c_parts), warnings
 

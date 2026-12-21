@@ -37,6 +37,7 @@ import dataclasses
 
 import langtools
 from codegen import references
+from codegen.application_files import PROGRAM_FILE, ApplicationFile, added_to, program_application, with_program
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Call, Move, Return
@@ -127,10 +128,14 @@ def _is_fetch_of(op, eager: set[str]) -> bool:
             and op.function.object.name in eager)
 
 
-def make_globals_eager(app: Application) -> Application:
+def make_globals_eager(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    """Every eager global read as a plain load of its stub's value, and forced
+    in order by `__start__`, which the program's own file holds, before
+    `main`. Which globals are eager depends on every file's reads."""
+    app = program_application(files)
     order = _eager_order(app)
     if not order:
-        return app
+        return files
     eager = set(order)
 
     # Reads of an eager global: a plain load of the stub's value.
@@ -166,7 +171,7 @@ def make_globals_eager(app: Application) -> Application:
     result = StackVariable(main.result, "$result")
     ops.append(Call(GlobalFunction(main.name), NewStruct(()), result))
     ops.append(Return(result))
-    functions[START] = Function(
+    start = Function(
         name=START,
         params=Struct((("this", DataPointer()),)),
         result=main.result,
@@ -176,4 +181,5 @@ def make_globals_eager(app: Application) -> Application:
     )
     functions["__entrypoint__"] = dataclasses.replace(
         entry, ops=(dataclasses.replace(main_call, function=GlobalFunction(START)),) + entry.ops[1:])
-    return dataclasses.replace(app, functions=functions)
+    return added_to(with_program(files, dataclasses.replace(app, functions=functions)), PROGRAM_FILE,
+                    functions=[start])

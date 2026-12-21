@@ -14,6 +14,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -30,8 +31,8 @@ let _yieldFunction = Function(futureYield, StructType(listOf(StructMember("this"
     StructType(List()), Array<Operation>(), futureYield, futureYield, false, false, false, InlineAuto())
 
 # Open every [future] function with the call to future_yield, and declare the
-# runtime function when any does.
-fun addFutureEntries(app: Application): Application
+# runtime function, in the program's own file, when any does.
+fun addFutureEntries(files: List<ApplicationFile>): List<ApplicationFile>
   fun withEntryYield(function: Function): Function
     let call = CallOperation(Dict(), GlobalFunction(futureYield, None, false, futureYield, true, false),
         NewStruct(List()), StackVariable(_none, _register), false, true, None)
@@ -39,8 +40,7 @@ fun addFutureEntries(app: Application): Application
         stackVariables = StructType(concat(structFieldsOrEmpty(function.stackVariables),
             listOf(StructMember(_register, _none)))))
 
-  if !any(appFunctions(app), (function) => function.future)
-    ret app
-  let entered = appWithFunctions(app,
-      powerMap(appFunctions(app), (function) => function.future ? withEntryYield(function) : function))
-  ret appHasFunction(entered, futureYield) ? entered : appPutFunction(entered, _yieldFunction)
+  if !any(files, (file) => any(appFunctions(file.application), (function) => function.future))
+    ret files
+  ret eachFunction(files, (function) => function.future ? withEntryYield(function) : function)
+      |> (entered) => addedTo(entered, programFile, listOf(_yieldFunction), List(), List())

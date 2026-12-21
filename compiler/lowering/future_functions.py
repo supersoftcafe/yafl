@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from codegen.gen import Application
+from codegen.application_files import PROGRAM_FILE, ApplicationFile, added_to, each_function
 from codegen.ir import Function
 from codegen.ops import Call
 from codegen.param import GlobalFunction, NewStruct, StackVariable
@@ -48,12 +48,10 @@ def _with_entry_yield(fn: Function) -> Function:
                                stack_vars=fn.stack_vars + Struct(((_REGISTER, _NONE),)))
 
 
-def add_future_entries(app: Application) -> Application:
+def add_future_entries(files: list[ApplicationFile]) -> list[ApplicationFile]:
     """Open every `[future]` function with the call to `future_yield`, and
-    declare the runtime function when any does."""
-    if not any(fn.future for fn in app.functions.values()):
-        return app
-    functions = {name: _with_entry_yield(fn) if fn.future else fn
-                 for name, fn in app.functions.items()}
-    functions.setdefault(YIELD, _yield_function())
-    return dataclasses.replace(app, functions=functions)
+    declare the runtime function, in the program's own file, when any does."""
+    if not any(function.future for file in files for function in file.application.functions.values()):
+        return files
+    opened = each_function(files, lambda function: _with_entry_yield(function) if function.future else function)
+    return added_to(opened, PROGRAM_FILE, functions=[_yield_function()])

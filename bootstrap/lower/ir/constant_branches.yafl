@@ -21,12 +21,16 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Lower::Ir::LiteralDiscovery
 
-# Each function's branches on constants decided; and whether any was.
-fun resolveConstantBranches(app: Application): (app: Application, decided: Bool)
+# Each function's branches on constants decided; and whether any was. A
+# constant may come from any file, so the machine reads the whole program.
+fun resolveConstantBranches(files: List<ApplicationFile>): (files: List<ApplicationFile>, decided: Bool)
+  let app = programApplication(files)
+
   # One function's branches decided, and whether any was.
   fun resolveFunction(function: Function): (function: Function, decided: Bool)
     if skipped(function.name) || !any(function.operations, (op) => op is JumpIfOperation)
@@ -54,7 +58,13 @@ fun resolveConstantBranches(app: Application): (app: Application, decided: Bool)
         () => None
       () => None
 
-  let out = fold(appFunctions(app), (functions = List<Function>(), decided = false),
-      (acc, function) => resolveFunction(function)
-          |> (one) => (functions = append(acc.functions, one.function), decided = acc.decided || one.decided))
-  ret out.decided ? (appWithFunctions(app, out.functions), true) : (app, false)
+  # One file's functions with their branches decided, and whether any was.
+  fun resolved(own: Application): (application: Application, report: Bool)
+    let out = fold(appFunctions(own), (functions = List<Function>(), decided = false),
+        (soFar, function) => resolveFunction(function)
+            |> (one) => (functions = append(soFar.functions, one.function), decided = soFar.decided || one.decided))
+    ret out.decided ? (application = appWithFunctions(own, out.functions), report = true)
+        : (application = own, report = false)
+
+  let out = eachFileReporting(files, resolved)
+  ret (files = out.files, decided = any(out.reports, (decided) => decided))

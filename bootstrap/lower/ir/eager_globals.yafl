@@ -24,6 +24,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -38,7 +39,11 @@ let _stubPrefix = "Lazy$"
 # global name, so it cannot collide with a stub.
 let _opaqueMark = "<foreign>"
 
-fun makeGlobalsEager(app: Application): Application
+# Every eager global read as a plain load of its stub's value, and forced in
+# order by `__start__`, which the program's own file holds, before main. Which
+# globals are eager depends on every file's reads.
+fun makeGlobalsEager(files: List<ApplicationFile>): List<ApplicationFile>
+  let app = programApplication(files)
   let order = _eagerOrder(app)
   let eager = Set(order)
 
@@ -107,15 +112,14 @@ fun makeGlobalsEager(app: Application): Application
       () => entry
 
   if isEmpty(order)
-    ret app
+    ret files
   let functions = fold(appFunctions(app), app, rewritten)
   let entry = appFunctionNamed(functions, "__entrypoint__")
   let mainName = match(head(entry.operations))
     (:CallOperation(function = main: GlobalFunction)) => main.name
     () => ""
-  ret functions
-      |> (done) => appPutFunction(done, startFunction(mainName))
-      |> (done) => appPutFunction(done, retargeted(entry))
+  ret withProgram(files, appPutFunction(functions, retargeted(entry)), Dict())
+      |> (rewrittenFiles) => addedTo(rewrittenFiles, programFile, listOf(startFunction(mainName)), List(), List())
 
 # A fetch of an eager global: the stub, the fetch function and the register.
 class [final] _Fetch(stub: GlobalVariable, function: String, register: RValue)

@@ -47,7 +47,7 @@ class TestObjectFields(unittest.TestCase):
         x = StackVariable(PTR, "x")
         read = ObjectField(I64, x, "A", "v@abcdef", None)
         f = fn("f", NewObject("A", x), Return(read))
-        out = canonicalise(app([obj("A", ("v@abcdef", I64))], [f]))
+        out = canonicalise(app([obj("A", ("v@abcdef", I64))], [f]), False)
         self.assertEqual((("type", PTR), ("$f1", I64)), out.objects["A"].fields.fields)
         self.assertEqual("$f1", out.functions["f"].ops[1].value.field)
 
@@ -55,7 +55,7 @@ class TestObjectFields(unittest.TestCase):
         x = StackVariable(PTR, "x")
         arr = obj("B", ("len@abcdef", t.Int(32)), ("array", t.Array(PTR, 0)), length_field="len@abcdef")
         elem = ArrayElement(PTR, x, "B", "array", "len@abcdef", Integer(0, 32))
-        out = canonicalise(app([arr], [fn("f", Return(elem))]))
+        out = canonicalise(app([arr], [fn("f", Return(elem))]), False)
         self.assertEqual("$f1", out.objects["B"].length_field)
         self.assertEqual("array", out.objects["B"].fields.fields[-1][0])
         self.assertEqual(("array", "$f1"), (out.functions["f"].ops[0].value.field,
@@ -63,11 +63,11 @@ class TestObjectFields(unittest.TestCase):
 
     def test_foreign_objects_keep_their_names(self):
         task = obj("task", ("state", I64), foreign=True)
-        self.assertEqual(task, canonicalise(app([task])).objects["task"])
+        self.assertEqual(task, canonicalise(app([task]), False).objects["task"])
 
     def test_static_instances_follow_their_object(self):
         g = Global("s", PTR, init=NewStruct((("v@abcdef", Integer(7, 64)),)), object_name="A")
-        out = canonicalise(app([obj("A", ("v@abcdef", I64))], globals_=[g]))
+        out = canonicalise(app([obj("A", ("v@abcdef", I64))], globals_=[g]), False)
         self.assertEqual((("$f1", Integer(7, 64)),), out.globals["s"].init.values)
 
     def test_same_layout_under_different_names_now_merges(self):
@@ -75,8 +75,8 @@ class TestObjectFields(unittest.TestCase):
         fa = fn("fa", NewObject("A", x), Return(ObjectField(I64, x, "A", "v@aaaaaa", None)))
         fb = fn("fb", NewObject("B", x), Return(ObjectField(I64, x, "B", "w@bbbbbb", None)))
         a = app([obj("A", ("v@aaaaaa", I64)), obj("B", ("w@bbbbbb", I64))], [fa, fb, entry("fa", "fb")])
-        self.assertEqual(2, len(merge_identical_representations(a).objects))
-        merged = merge_identical_representations(canonicalise(a))
+        self.assertEqual(2, len(merge_identical_representations(a, False).objects))
+        merged = merge_identical_representations(canonicalise(a, False), False)
         self.assertEqual(["A"], list(merged.objects))
         self.assertEqual(["fa", "__entrypoint__"], list(merged.functions))
 
@@ -85,8 +85,7 @@ class TestProfile(unittest.TestCase):
 
     def test_profile_is_untouched(self):
         a = app([obj("A", ("v@abcdef", I64))])
-        a.profile = True
-        self.assertIs(a, canonicalise(a))
+        self.assertIs(a, canonicalise(a, True))
 
 
 if __name__ == "__main__":

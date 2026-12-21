@@ -18,14 +18,23 @@ from __future__ import annotations
 
 import dataclasses
 
+from codegen.application_files import ApplicationFile, each_file_reporting, program_application
 from codegen.gen import Application
 from codegen.ops import Jump, JumpIf, Operation
 import lowering.literal_discovery as ld
 
 
-def resolve_constant_branches(app: Application) -> tuple[Application, bool]:
-    """Each function's branches on constants decided; and whether any was."""
-    machine = ld.Machine(app)
+def resolve_constant_branches(files: list[ApplicationFile]) -> tuple[list[ApplicationFile], bool]:
+    """Each function's branches on constants decided; and whether any was. A
+    constant may come from any file, so the machine reads the whole program."""
+    machine = ld.Machine(program_application(files))
+    decided_files, changes = each_file_reporting(files, lambda application: _resolved(machine, application))
+    return decided_files, any(changes)
+
+
+def _resolved(machine: ld.Machine, app: Application) -> tuple[Application, bool]:
+    """One file's functions with their branches on constants decided; and
+    whether any was."""
     functions, changed = {}, False
     for name, fn in app.functions.items():
         if ld.skipped(name) or not any(isinstance(op, JumpIf) for op in fn.ops):

@@ -62,9 +62,9 @@ from codegen.ir import Function, Global, Object
 # API
 # ---------------------------------------------------------------------------
 
-def merge_identical_representations(app: Application) -> Application:
-    """See module docstring."""
-    if app.profile:
+def merge_identical_representations(app: Application, profile: bool) -> Application:
+    """See module docstring. Under --profile the program is left as written."""
+    if profile:
         return app
     graph = _Graph(app)
     groups = _refine(graph)

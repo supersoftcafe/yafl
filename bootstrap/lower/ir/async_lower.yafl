@@ -16,6 +16,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Frontend::CompileExpr
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -1381,18 +1382,23 @@ fun _withoutSavedVars(function: Function): Function
 
 # ══ the driver ══════════════════════════════════════════════════════════════
 
-fun lowerAsync(app: Application): Application
+# Each function in the task convention, with its state machine and state
+# object in its own file; and the task subtypes the program's return types
+# need, in the program's own file.
+fun lowerAsync(files: List<ApplicationFile>): List<ApplicationFile>
   # Each function converted on a task of its own, the parts joined in function
   # order: one function's conversion does not read another's.
-  let parts = powerMap(appFunctions(app), _convertFunctionToTaskConvention)
+  fun lowered(app: Application): Application
+    let parts = powerMap(appFunctions(app), _convertFunctionToTaskConvention)
+    let functions = flatMap(parts, (part) => part.functions)
+        |> (converted) => powerMap(converted, (function) => function |> _zeroInitUnwrittenSaves |> _withoutSavedVars)
+    ret fold(flatMap(parts, (part) => part.objects), appOf(functions, appObjects(app), appGlobals(app)),
+        appPutObjectIfAbsent)
 
-  let functions = flatMap(parts, (part) => part.functions)
-      |> (converted) => powerMap(converted, (function) => function |> _zeroInitUnwrittenSaves |> _withoutSavedVars)
-
-  let lowered = fold(flatMap(parts, (part) => part.objects), appOf(functions, appObjects(app), appGlobals(app)),
-      appPutObject)
-
+  let converted = eachFile(files, lowered)
   # The subtypes are collected once the return types are final. Python's
-  # `task_subtypes | objects`: the app's own wins a name collision, as
-  # lazy_thunks pre-registers subtypes under the same names. Never flip it.
-  ret fold(collectTaskSubtypes(lowered), lowered, appPutObjectIfAbsent)
+  # `name not in program.objects`: the program's own wins a name collision,
+  # as lazy_thunks pre-registers subtypes under the same names. Never flip it.
+  let program = programApplication(converted)
+  ret addedTo(converted, programFile, List(),
+      filter(collectTaskSubtypes(program), (subtype) => !appHasObject(program, subtype.name)), List())

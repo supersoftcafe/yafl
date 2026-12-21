@@ -3,45 +3,11 @@ from tests.testutil import TimedTestCase as TestCase
 import codegen.param as e
 import codegen.typedecl as t
 
+from codegen.application_files import ApplicationFile
 from codegen.gen import Application
 from codegen.ir import Object
 
-import lowering.globalfuncs
-import lowering.lower_lazy_lets
-import lowering.inlining
-import lowering.deadstores
-import lowering.async_lower as async_lower
-import lowering.trim
 import lowering.staticinit
-
-
-class TestApplicationDiscriminatorPreservation(TestCase):
-    """Lowering passes that rebuild Application must copy union_discriminators."""
-
-    def _app_with_discriminators(self) -> Application:
-        app = Application()
-        app.union_discriminators = {"SomeType|None": 42}
-        return app
-
-    def test_globalfuncs_preserves_discriminators(self):
-        result = lowering.globalfuncs.discover_global_function_calls(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
-
-    def test_inlining_preserves_discriminators(self):
-        result = lowering.inlining.inline_small_functions(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
-
-    def test_deadstores_preserves_discriminators(self):
-        result = lowering.deadstores.eliminate_dead_stores(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
-
-    def test_lower_lazy_lets_preserves_discriminators(self):
-        result = lowering.lower_lazy_lets.lower_lazy_lets([])  # a pass over files; no files is fine
-        self.assertEqual(result, [])  # sanity: no files in, no files out
-
-    def test_async_lower_preserves_discriminators(self):
-        result = async_lower.lower_async(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
 
 
 class TestApplication(TestCase):
@@ -146,7 +112,7 @@ class TestPromoteStaticObjectsCounter(TestCase):
 
         # Must not raise ValueError
         try:
-            lowering.staticinit.promote_static_objects(app)
+            lowering.staticinit.promote_static_objects([ApplicationFile("file.yafl", app)])
         except ValueError as exc:
             self.fail(
                 f"promote_static_objects raised ValueError on a non-numeric $si$ "

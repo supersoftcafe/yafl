@@ -26,9 +26,9 @@ from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 
 
-def canonicalise(app: Application) -> Application:
-    """See module docstring."""
-    if app.profile:
+def canonicalise(app: Application, profile: bool) -> Application:
+    """See module docstring. Under --profile the program is left as written."""
+    if profile:
         return app
     fields = _FieldRenames(app)
     return dataclasses.replace(
