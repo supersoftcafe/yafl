@@ -77,14 +77,18 @@ fun [foreign("yafl_log_span_end"),   impure, sync] _spanEnd(span: System::Int): 
 #
 #   let a = timed("codegen", "canonicalise", () => canonicaliseApp(x, profile))
 #     |> (y) => timed("codegen", "cleanup", () => cleanupApp(y))
-fun [impure] timed<R>(c: System::String, name: System::String, f: (): R): R
+#
+# Never inlined: the wait for the result belongs to this call, so its caller can
+# go on, and two timed calls can be under way at once.
+fun [impure, inline(never)] timed<R>(c: System::String, name: System::String, f: (): R): R
   let span = _spanOpen(c, name)
   _spanStart(span)
   ret _spanEnded(span, f())
 
 # `result`, once it is ready and its span ended. A call that may suspend is
-# awaited where its result is used, and an argument of a call is a use: hence
-# never inlined, as in place of the call nothing would wait for `result`.
+# awaited where its result is used, and passing it to a call is a use. Never
+# inlined: without the call, `result` has no use before the span ends, so
+# nothing would wait for it.
 fun [impure, inline(never)] _spanEnded<R>(span: System::Int, result: R): R
   _spanEnd(span)
   ret result
