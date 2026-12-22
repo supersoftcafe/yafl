@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 
 import langtools
-from codegen.application_files import ApplicationFile, scan_each_file
+from codegen.application_files import ApplicationFile, entity_files, scan_each_file, scan_each_file_to_set
 from codegen.gen import Application
 from codegen.ops import Call
 from codegen.param import GlobalFunction
@@ -41,12 +41,7 @@ def removed_unused_stuff(files: list[ApplicationFile]) -> list[ApplicationFile]:
     the files met last round to all they reach within the file, and leaves
     the names it meets in other files to those files, for the next round. It
     is over when no name arrives anywhere."""
-    # Each entity's name, with the position of the file that holds it. A
-    # function and an object may share one (a lambda and its closure class),
-    # but only within one file.
-    file_of = {name: position for position, file in enumerate(files)
-               for kind in (file.application.functions, file.application.objects, file.application.globals)
-               for name in kind}
+    file_of = entity_files(files)
     entry_point = References(functions=frozenset([_ENTRY_POINT]))
     walks = [_FileWalk(position, file, References(),
                        entry_point if position == file_of[_ENTRY_POINT] else References(), {})
@@ -132,25 +127,28 @@ def recursive_functions(files: list[ApplicationFile]) -> frozenset[str]:
                      for v in scc if len(scc) > 1 or v in edges[v])
 
 
-def address_taken_functions(app: Application) -> frozenset[str]:
+def address_taken_functions(files: list[ApplicationFile]) -> set[str]:
     """Internal functions whose ADDRESS escapes as a value: every reference
     except the callee slot of a direct call and a vtable slot (the virtual
     call sites enumerate those). Such a function can be called from a site
     the IR cannot enumerate — through a closure, a union slot, the runtime —
     so nothing may be assumed about the arguments it receives. Built on the
     same reference model (codegen/references.py) as the dead-code pass."""
-    taken: set[str] = set()
-    for fn in app.functions.values():
-        for op in fn.ops:
-            if isinstance(op, Call) and isinstance(op.function, GlobalFunction):
-                taken |= rparam_references(op.parameters).functions
-                if op.register:
-                    taken |= rparam_references(op.register).functions
-                if op.function.object:
-                    taken |= rparam_references(op.function.object).functions
-            else:
-                taken |= op_references(op).functions
-    for gl in app.globals.values():
-        if gl.init:
-            taken |= rparam_references(gl.init).functions
-    return frozenset(taken)
+    def taken_in(application: Application) -> set[str]:
+        taken: set[str] = set()
+        for function in application.functions.values():
+            for op in function.ops:
+                if isinstance(op, Call) and isinstance(op.function, GlobalFunction):
+                    taken |= rparam_references(op.parameters).functions
+                    if op.register:
+                        taken |= rparam_references(op.register).functions
+                    if op.function.object:
+                        taken |= rparam_references(op.function.object).functions
+                else:
+                    taken |= op_references(op).functions
+        for global_ in application.globals.values():
+            if global_.init:
+                taken |= rparam_references(global_.init).functions
+        return taken
+
+    return scan_each_file_to_set(files, taken_in)

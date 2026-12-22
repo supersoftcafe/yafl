@@ -164,17 +164,14 @@ def __with_lazy_machinery(files: list[ApplicationFile]) -> list[ApplicationFile]
     stub class, fetch and [future] runner for the matching IR type, and the
     runtime's gate functions, to the program's own file: they belong to every
     file that reads such a value."""
-    referenced: set[str] = set()
-    for file in files:
-        for function in file.application.functions.values():
-            for op in function.ops:
-                if isinstance(op, cg_o.NewObject) and op.name.startswith("Lazy$"):
-                    referenced.add(op.name)
-        for global_ in file.application.globals.values():
-            if global_.object_name and global_.object_name.startswith("Lazy$"):
-                referenced.add(global_.object_name)
+    def referenced_in(application: Application) -> set[str]:
+        allocated = {op.name for function in application.functions.values() for op in function.ops
+                     if isinstance(op, cg_o.NewObject)}
+        instances = {global_.object_name for global_ in application.globals.values() if global_.object_name}
+        return {name for name in allocated | instances if name.startswith("Lazy$")}
+
     machinery = Application()
-    for class_name in referenced:
+    for class_name in sorted(application_files.scan_each_file_to_set(files, referenced_in)):
         suffix = class_name[len("Lazy$"):]
         ir_type = lowering.lazy_thunks.ir_mangle_to_type(suffix)
         lowering.lazy_thunks.ensure_lazy_machinery(machinery, ir_type)
@@ -353,7 +350,7 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
     # entry guard — the previous `globalinit` pass and `lazy_global_init`
     # runtime helper are gone.
 
-    built = application_files.on_program(built, lowering.sync_inference.infer_sync)
+    built = lowering.sync_inference.infer_sync(built)
 
     # Branch threading + copy propagation collapse the IR shapes that ternary
     # and match lowerings leave behind (Move-into-shared-slot → Jump → Label
@@ -437,10 +434,8 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
     built = application_files.each_file(built, lowering.cleanup.clean_functions)
     # Merge entities with identical representation (one instantiation's code
     # under another's names). Last, so every function was optimised alone.
-    built = application_files.on_program(
-        built, lambda application: lowering.representation_dedup.merge_identical_representations(application, profile))
-    for file in built:
-        lowering.uninit_check.check_application(file.application)
+    built = lowering.representation_dedup.merge_identical_representations(built, profile)
+    application_files.scan_each_file(built, lowering.uninit_check.check_application)
 
     # Final SSA validation, just before C emission. The IR is still SSA at
     # this point: async lowering only writes to heap fields (ObjectField),
@@ -455,8 +450,8 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
 def __validated(files: list[ApplicationFile], ssa: bool = True) -> None:
     """Each file's functions checked by ssa_validate, which raises on the
     first malformed one."""
-    for file in files:
-        lowering.ssa_validate.validate(file.application, ssa=ssa)
+    application_files.scan_each_file(
+        files, lambda application: lowering.ssa_validate.validate(application, ssa=ssa))
 
 
 def __shape(files: list[ApplicationFile]) -> tuple:

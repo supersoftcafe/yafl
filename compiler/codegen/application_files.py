@@ -13,9 +13,9 @@ takes its application, and the driver runs it over the files with each_file.
 One that reads anything of the rest of the program (a callee's body, an
 object's fields) or reports something takes the files and returns them: it
 builds what it reads of the program itself, and works file by file, each file
-seeing the others as they stood when the pass, or its round, began. A pass that
-needs the whole program at once (sync inference, representation dedup) takes
-the program view, and the driver runs it with on_program.
+seeing the others as they stood when the pass, or its round, began. A question
+about the whole program at once (which functions are recursive, which entities
+are the same) is asked of what each file found on its own, never of the code.
 """
 from __future__ import annotations
 
@@ -48,6 +48,15 @@ def program_application(files: list[ApplicationFile]) -> Application:
         functions={name: function for file in files for name, function in file.application.functions.items()},
         objects={name: entity for file in files for name, entity in file.application.objects.items()},
         globals={name: entity for file in files for name, entity in file.application.globals.items()})
+
+
+def entity_files(files: list[ApplicationFile]) -> dict[str, int]:
+    """Each entity's name, with the position of the file that holds it. A
+    function and an object may share one (a lambda and its closure class), but
+    only within one file."""
+    return {name: position for position, file in enumerate(files)
+            for kind in (file.application.functions, file.application.objects, file.application.globals)
+            for name in kind}
 
 
 def each_file(files: list[ApplicationFile], work: Callable[[Application], Application]) -> list[ApplicationFile]:
@@ -92,27 +101,6 @@ def each_function(files: list[ApplicationFile], work: Callable[[Function], Funct
     """Each function of each file through `work`, keeping its name and place."""
     return each_file(files, lambda application: dataclasses.replace(
         application, functions={name: work(function) for name, function in application.functions.items()}))
-
-
-def on_program(files: list[ApplicationFile], work: Callable[[Application], Application]) -> list[ApplicationFile]:
-    """The files through `work`, a pass that needs the whole program at once:
-    it works on the program view. Each entity still there after it keeps its
-    file and place, with its new value; one that is gone leaves its file; and
-    one the pass made is the program's own."""
-    before = program_application(files)
-    after = work(before)
-
-    def kept(application: Application) -> Application:
-        return Application(
-            functions={name: after.functions[name] for name in application.functions if name in after.functions},
-            objects={name: after.objects[name] for name in application.objects if name in after.objects},
-            globals={name: after.globals[name] for name in application.globals if name in after.globals})
-
-    return added_to_program(
-        each_file(files, kept),
-        functions=[function for name, function in after.functions.items() if name not in before.functions],
-        objects=[entity for name, entity in after.objects.items() if name not in before.objects],
-        globals=[entity for name, entity in after.globals.items() if name not in before.globals])
 
 
 def added_to_program(files: list[ApplicationFile], functions: list[Function] = (),

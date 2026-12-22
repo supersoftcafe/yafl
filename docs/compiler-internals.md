@@ -362,8 +362,12 @@ file's own entities takes its application (`each_file`); one that also reads
 the rest of the program takes the files, and sees the others as they stood when
 the pass, or its round, began. What it makes from a file's entities is that
 file's: a function's statics and its state machine go where the function is.
-Only a question about the whole program at once is asked of the program view
-(`on_program`): sync inference and representation dedup.
+A question about the whole program at once is asked of what each file found on
+its own, never of the code. Some are answered in rounds, each file passing on
+what it reached in the others: what trim keeps, and which functions may
+suspend. The rest join the files' findings in one step: which entities are
+identical (representation dedup), which functions are recursive, and which
+globals can be initialised at startup, and in what order.
 
 Files are told apart by their position, never their name: a library's unit and
 the program's file can share one (`test.yafl`). Each entity's name is in one
@@ -378,7 +382,7 @@ each file's entities in name order, which is the order they are emitted in.
 | `constant_branches` | between stage 1 rounds: each `JumpIf` whose condition the function's constants decide hardens to `Jump` or goes, and the arm no longer reached is stripped; a `Phi` of one edge is then a constant, so stage 1 runs again, until no branch is decided (eight rounds at most). |
 | `staticinit` (stage 2) | a construction of literals becomes a static global (an array trimmed to its length; never a pinned object or another `[pinnable]` one); a lazy global whose initialiser is a constant is settled. Shares the interpreter's reader and emitter. |
 | `inlining` (+`deadstores`, `staticinit`) | -O2/-O3 only, iterated to a shape fixpoint with trim in between: functions under the size threshold (`--inline-threshold`, default 5 ops), and at -O3 `[inline(always)]` ones at any size. A function on a call-graph cycle (`trim.recursive_functions`) is never inlined. |
-| `sync_inference` | proves which functions can never suspend (they keep the C stack convention). |
+| `sync_inference` | proves which functions can never suspend (they keep the C stack convention). Each file finds what its own functions depend on; then, as in trim, the falls are followed in rounds, a file leaving those it meets in other files to them. |
 | `branch_threading` + `copy_propagation` | collapse ternary/match residue so tail calls become recognisable to async lowering. At -O1+ these iterate to a fixpoint with the three known-value stages below — each unlocks the next, and everything deleted here is a slot the state machine never saves. |
 | `struct_folding` | fold field reads of locally-built structs (case-of-known-field); the bypassed pack falls to deadstores. |
 | `known_tags` | resolve dispatch on statically-known `$tag`s (case-of-known-constructor): `JumpIf` hardens to `Jump` or evaporates. |
@@ -389,6 +393,7 @@ each file's entities in name order, which is the order they are emitted in.
 | `sroa` | **every** -O level: splits projection-only aggregates so an async frame doesn't root dead sibling fields across a suspension. Space-correctness, not optimisation. |
 | `async_lower` | the big one: outlines suspending functions into hot path + `$async` state machine (see `architecture.md`). The machine's body runs on ordinary C locals; state fields are read/written only at park (store the site's live set) and resume (reload it) — heap traffic and GC write barriers scale with suspensions taken, not ops executed, so a fused pipeline loop runs at hot-path speed. The resume joins are deliberately phi-lowered (dispatch loads write the same names the sync edge defines); `ssa_validate` exempts `*$async` from the single-definition check. |
 | `fast_stores` | -O1+, LAST: sets `ObjectField.fresh` on every store it can prove needs no write barrier — the object was allocated in this function and no safe point (`Call`/`NewObject`/`RuntimeInvoke`) and no publication has intervened. A forward must-analysis run as a repeated linear sweep with a label→fact map, not over a built CFG. Must run AFTER `async_lower` (which emits the state object's live-set save, by far the biggest population of such stores) and AFTER `pinnable_reads` (its `object_resolve` wraps are what keep `[pinnable]` objects out of the pass for free). Post-SSA, so a def-chase would be wrong: `$state` names the fresh object on the suspend path and the state PARAMETER on the resume path. **MEASURED 2026-09-20, and the result is not what the barrier count suggests:** on the -O2 port self-compile it removes 14,828 of 25,217 `GC_WRITE_BARRIER` sites (−58.8%), but a controlled A/B of two bootstrap binaries (same compiler, pass stubbed vs on) showed **no CPU win** — 384.9s vs 398.8s mean, against a 22s spread within the baseline arm itself. The barrier is a predictable branch on a usually-false global, so its static count was never the thing worth optimising: **do not quote the −58.8% as a speedup.** The same A/B also read peak RSS 1.64 → 1.88 GiB, but that run used `YAFL_HEAP_SIZE=6G` against a ~1.9 GiB peak, so the cap never bound and the number is INVALID by the standing rule that peak RSS is only valid when the heap cap BINDS. Re-measure at binding caps, or quote the frontier, before believing any RSS claim about this pass. |
+| `representation_dedup` | last, once every function was optimised alone: merges the objects, functions and globals whose representation is identical (one instantiation's code under another's names). Each file describes its own entities and, once the descriptions are compared, redirects its own references. |
 | `uninit_check`, `ssa_validate` | final sanity before emission. |
 
 **C emission** (`codegen/gen.py`, the port's `codegen/gen.yafl`) makes each

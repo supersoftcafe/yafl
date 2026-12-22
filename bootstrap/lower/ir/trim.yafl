@@ -43,23 +43,10 @@ fun removedUnusedStuff(files: List<ApplicationFile>): List<ApplicationFile>
         : noReferences
     ret _FileWalk(position, file, noReferences, arriving, Dict())
 
-  # The names of a file's entities, with its position, added.
-  fun held(fileOf: Dict<String, Int>, walk: _FileWalk): Dict<String, Int>
-    fun placed(known: Dict<String, Int>, name: String): Dict<String, Int>
-      ret put(known, name, walk.position)
-
-    let application = walk.file.application
-    ret fold(application.functionNames, fileOf, placed)
-        |> (withFunctions) => fold(application.objectNames, withFunctions, placed)
-        |> (withObjects) => fold(application.globalNames, withObjects, placed)
-
   let walks = fold(files, (walks = List<_FileWalk>(), position = 0),
       (soFar, file) => (walks = append(soFar.walks, starting(file, soFar.position)),
           position = soFar.position + 1)).walks
-  # Each entity's name, with the position of the file that holds it. A
-  # function and an object may share one (a lambda and its closure class), but
-  # only within one file.
-  let fileOf = fold(walks, Dict<String, Int>(), held)
+  let fileOf = entityFiles(files)
   ret powerMap(_walked(walks, fileOf), _reachedOnly)
 
 fun [tail] _walked(walks: List<_FileWalk>, fileOf: Dict<String, Int>): List<_FileWalk>
@@ -76,13 +63,13 @@ fun _followed(walk: _FileWalk, fileOf: Dict<String, Int>): _FileWalk
   fun metBy(names: References): References
     ret fold(names.globals, noReferences, (met, name) => match(appGlobal(application, name))
           (global: Global) => union(met, globalReferences(global))
-          () => _heldByNoFile<References>(name))
+          () => heldByNoFile<References>(name))
         |> (fromGlobals) => fold(names.objects, fromGlobals, (met, name) => match(appObject(application, name))
           (object: Object) => union(met, objectReferences(object))
-          () => _heldByNoFile<References>(name))
+          () => heldByNoFile<References>(name))
         |> (fromObjects) => fold(names.functions, fromObjects, (met, name) => match(appFunction(application, name))
           (function: Function) => union(met, functionReferences(function))
-          () => _heldByNoFile<References>(name))
+          () => heldByNoFile<References>(name))
 
   # Those of `names` that the file holds.
   fun held(names: References): References
@@ -100,17 +87,11 @@ fun _followed(walk: _FileWalk, fileOf: Dict<String, Int>): _FileWalk
 
   ret follow(walk.arriving, walk.reached, noReferences)
 
-# A reference to a name that no file holds is a broken program: stop here,
-# naming it, rather than leave the C compiler to find it (Python's KeyError).
-fun _heldByNoFile<T>(name: String): T
-  ret abort<T>($"compiler bug: `{name}` is referenced, but no file holds it")
-
 # `names` split by the position of the file that holds each.
 fun _byFile(names: References, fileOf: Dict<String, Int>): Dict<Int, References>
   fun added(byFile: Dict<Int, References>, name: String, one: References): Dict<Int, References>
-    ret match(get(fileOf, name))
-      (position: Int) => put(byFile, position, union(get(byFile, position) ?? noReferences, one))
-      () => _heldByNoFile<Dict<Int, References>>(name)
+    let position = fileHolding(fileOf, name)
+    ret put(byFile, position, union(get(byFile, position) ?? noReferences, one))
 
   ret fold(names.globals, Dict<Int, References>(),
       (byFile, name) => added(byFile, name, References(add(Set<String>(), name), Set(), Set())))
@@ -170,7 +151,7 @@ fun recursiveFunctions(files: List<ApplicationFile>): Set<String>
 # enumerate those). Such a function can be called from a site the IR cannot
 # enumerate — through a closure, a union slot, the runtime — so nothing may
 # be assumed about the arguments it receives.
-fun addressTakenFunctions(app: Application): Set<String>
+fun addressTakenFunctions(files: List<ApplicationFile>): Set<String>
   fun takenByOp(taken: Set<String>, op: Operation): Set<String>
     ret match(op)
       (call: CallOperation(function = global: GlobalFunction)) => union(taken,
@@ -185,5 +166,8 @@ fun addressTakenFunctions(app: Application): Set<String>
       (present: RValue) => union(taken, rparamReferences(present).functions)
       () => taken
 
-  let fromOps = fold(appFunctions(app), Set<String>(), (taken, function) => fold(function.operations, taken, takenByOp))
-  ret fold(appGlobals(app), fromOps, (taken, global) => referenced(taken, global.init))
+  fun takenIn(application: Application): Set<String>
+    ret fold(appFunctions(application), Set<String>(), (taken, function) => fold(function.operations, taken, takenByOp))
+        |> (fromOps) => fold(appGlobals(application), fromOps, (taken, global) => referenced(taken, global.init))
+
+  ret scanEachFileToSet(files, takenIn)

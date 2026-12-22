@@ -44,7 +44,7 @@ let _opaqueMark = "<foreign>"
 # globals are eager depends on every file's reads.
 fun makeGlobalsEager(files: List<ApplicationFile>): List<ApplicationFile>
   let program = programApplication(files)
-  let order = _eagerOrder(program)
+  let order = _eagerOrder(files, program)
   let eager = Set(order)
 
   # A non-tail `lazy_fetch$T(stub)` of an eager global, with its register.
@@ -127,7 +127,7 @@ class [final] _Force(name: String, type: CType, call: Operation)
 # The globals to initialise at startup, each after everything it depends on.
 # SCCs come out callees first, which is dependency order; a global on a cycle
 # (an unprovable one reaches itself) stays lazy.
-fun _eagerOrder(app: Application): List<String>
+fun _eagerOrder(files: List<ApplicationFile>, app: Application): List<String>
   fun eager(component: List<String>, reach: Dict<String, List<String>>): List<String>
     if sizeAtLeast(component, 2)
       ret List()
@@ -135,14 +135,17 @@ fun _eagerOrder(app: Application): List<String>
       (stub: String) if !contains(get(reach, stub) ?? List(), stub) => component
       () => List()
 
-  let stubs = appGlobals(app)
-      |> (globals) => filter(globals, (global) => match(global)
-        (:Global(objectName = name: String)) => startsWith(name, _stubPrefix)
-        () => false)
-      |> (globals) => sort(map(globals, (global) => global.name))
+  fun stubsIn(application: Application): List<String>
+    ret appGlobals(application)
+        |> (globals) => filter(globals, (global) => match(global)
+          (:Global(objectName = name: String)) => startsWith(name, _stubPrefix)
+          () => false)
+        |> (globals) => map(globals, (global) => global.name)
+
+  let stubs = sort(scanEachFileToList(files, stubsIn))
   if isEmpty(stubs)
     ret List()
-  let reach = _reachableStubs(app, stubs)
+  let reach = _reachableStubs(files, app, stubs)
   ret flatMap(stronglyConnectedComponents(sort(keys(reach)), reach), (component) => eager(component, reach))
 
 
@@ -150,13 +153,12 @@ fun _eagerOrder(app: Application): List<String>
 # One graph over functions ("f:"), globals ("g:") and objects ("o:"). A stub's
 # own closure is its dependency's business, so a stub has no out-edges; it
 # marks whatever reaches it. Every component's reach is the union of its
-# members' marks and its successors'.
-
-class [final] _Graph(edges: Dict<String, List<String>>, own: Dict<String, Set<String>>)
+# members' marks and its successors'. Each file finds the edges out of its own
+# entities, on a task of its own.
 
 # For each stub, the stubs its initialiser can reach, itself included if it
-# can reach itself.
-fun _reachableStubs(app: Application, stubs: List<String>): Dict<String, List<String>>
+# can reach itself. `app`: the program the edges lead into.
+fun _reachableStubs(files: List<ApplicationFile>, app: Application, stubs: List<String>): Dict<String, List<String>>
   fun targets(scanned: References): List<String>
     let functions = sort(scanned.functions)
         |> (names) => filter(names, (name) => appHasFunction(app, name))
@@ -171,24 +173,23 @@ fun _reachableStubs(app: Application, stubs: List<String>): Dict<String, List<St
 
   let stubSet = Set(stubs)
 
-  fun addGlobal(built: _Graph, global: Global): _Graph
-    let node = $"g:{global.name}"
-    ret contains(stubSet, global.name)
-        ? _Graph(put(built.edges, node, List()), put(built.own, node, add(Set<String>(), global.name)))
-        : with built(edges = put(built.edges, node, targets(globalReferences(global))))
+  # Every node of a file, and the nodes it leads to. A stub leads nowhere: its
+  # own closure is its dependency's business.
+  fun edgesIn(application: Application): List<(node: String, targets: List<String>)>
+    let functions = map(appFunctions(application),
+        (function) => (node = $"f:{function.name}", targets = targets(functionReferences(function))))
+    let globals = map(appGlobals(application),
+        (global) => (node = $"g:{global.name}",
+            targets = contains(stubSet, global.name) ? List<String>() : targets(globalReferences(global))))
+    let objects = map(appObjects(application),
+        (object) => (node = $"o:{object.name}", targets = targets(objectReferences(object))))
+    ret concat(concat(functions, globals), objects)
 
-  fun addObject(built: _Graph, object: Object): _Graph
-    let node = $"o:{object.name}"
-    let edges = put(built.edges, node, targets(objectReferences(object)))
-    ret object.isForeign ? _Graph(edges, put(built.own, node, add(Set<String>(), _opaqueMark)))
-        : with built(edges = edges)
-
-  let graph = _Graph(Dict(), Dict())
-      |> (empty) => fold(appFunctions(app), empty,
-          (acc, function) => with acc(edges = put(acc.edges, $"f:{function.name}",
-              targets(functionReferences(function)))))
-      |> (functions) => fold(appGlobals(app), functions, addGlobal)
-      |> (globals) => fold(appObjects(app), globals, addObject)
+  let edges = fold(scanEachFileToList(files, edgesIn), Dict<String, List<String>>(),
+      (known, edge) => put(known, edge.node, edge.targets))
+  let foreign = filter(appObjects(app), (object) => object.isForeign)
+  let own = fold(stubs, Dict<String, Set<String>>(), (marks, stub) => put(marks, $"g:{stub}", setOf(stub)))
+      |> (stubMarks) => fold(foreign, stubMarks, (marks, object) => put(marks, $"o:{object.name}", setOf(_opaqueMark)))
 
   fun maskOf(masks: Dict<String, Set<String>>, node: String): Set<String>
     ret get(masks, node) ?? Set<String>()
@@ -197,7 +198,7 @@ fun _reachableStubs(app: Application, stubs: List<String>): Dict<String, List<St
   fun componentMask(masks: Dict<String, Set<String>>, component: List<String>): Dict<String, Set<String>>
     let members = Set(component)
     let mask = fold(component, Set<String>(),
-        (acc, node) => fold(get(graph.edges, node) ?? List(), union(acc, get(graph.own, node) ?? Set<String>()),
+        (acc, node) => fold(get(edges, node) ?? List(), union(acc, get(own, node) ?? Set<String>()),
             (within, successor) => contains(members, successor) ? within : union(within, maskOf(masks, successor))))
     ret fold(component, masks, (done, node) => put(done, node, mask))
 
@@ -211,6 +212,5 @@ fun _reachableStubs(app: Application, stubs: List<String>): Dict<String, List<St
     let mask = fold(roots, Set<String>(), (acc, root) => union(acc, maskOf(masks, $"f:{root}")))
     ret contains(mask, _opaqueMark) ? stubs : filter(stubs, (other) => contains(mask, other))
 
-  let masks = fold(stronglyConnectedComponents(sort(keys(graph.edges)), graph.edges), Dict<String, Set<String>>(),
-      componentMask)
+  let masks = fold(stronglyConnectedComponents(sort(keys(edges)), edges), Dict<String, Set<String>>(), componentMask)
   ret fold(stubs, Dict<String, List<String>>(), (reach, stub) => put(reach, stub, stubReach(stub, masks)))

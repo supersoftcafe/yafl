@@ -15,8 +15,9 @@
 # body, an object's fields) or reports something takes the files and returns
 # them: it builds what it reads of the program itself, and works file by file,
 # each file seeing the others as they stood when the pass, or its round, began.
-# A pass that needs the whole program at once (sync inference, representation
-# dedup) takes the program view, and the driver runs it with onProgram.
+# A question about the whole program at once (which functions are recursive,
+# which entities are the same) is asked of what each file found on its own,
+# never of the code.
 namespace Bootstrap::Ir::ApplicationFiles
 
 import System
@@ -44,6 +45,32 @@ fun programApplication(files: List<ApplicationFile>): Application
         |> (current) => fold(appGlobals(file.application), current, appPutGlobal)
 
   ret fold(files, emptyApp, joined)
+
+# Each entity's name, with the position of the file that holds it. A function
+# and an object may share one (a lambda and its closure class), but only within
+# one file.
+fun entityFiles(files: List<ApplicationFile>): Dict<String, Int>
+  fun held(known: Dict<String, Int>, application: Application, position: Int): Dict<String, Int>
+    fun placed(known: Dict<String, Int>, name: String): Dict<String, Int>
+      ret put(known, name, position)
+
+    ret known
+        |> (current) => fold(application.functionNames, current, placed)
+        |> (current) => fold(application.objectNames, current, placed)
+        |> (current) => fold(application.globalNames, current, placed)
+
+  ret fold(files, (fileOf = Dict<String, Int>(), position = 0),
+      (soFar, file) => (fileOf = held(soFar.fileOf, file.application, soFar.position),
+          position = soFar.position + 1)).fileOf
+
+# The position of the file that holds `name`.
+fun fileHolding(fileOf: Dict<String, Int>, name: String): Int
+  ret get(fileOf, name) ?? heldByNoFile<Int>(name)
+
+# A reference to a name that no file holds is a broken program: stop here,
+# naming it, rather than leave the C compiler to find it (Python's KeyError).
+fun heldByNoFile<T>(name: String): T
+  ret abort<T>($"compiler bug: `{name}` is referenced, but no file holds it")
 
 # Each file's application through `work`, which sees that file alone, the
 # files on tasks of their own.
@@ -83,24 +110,6 @@ fun scanEachFileToSet<R>(files: List<ApplicationFile>, scan: (:Application): Set
 # name and place.
 fun eachFunction(files: List<ApplicationFile>, work: (:Function): Function): List<ApplicationFile>
   ret eachFile(files, (application) => appWithFunctions(application, powerMap(appFunctions(application), work)))
-
-# The files through `work`, a pass that needs the whole program at once: it
-# works on the program view. Each entity still there after it keeps its file
-# and place, with its new value; one that is gone leaves its file; and one the
-# pass made is the program's own.
-fun onProgram(files: List<ApplicationFile>, work: (:Application): Application): List<ApplicationFile>
-  let before = programApplication(files)
-  let after = work(before)
-
-  fun kept(application: Application): Application
-    ret appOf(flatMap(appFunctions(application), (function) => listOfSome(appFunction(after, function.name))),
-        flatMap(appObjects(application), (object) => listOfSome(appObject(after, object.name))),
-        flatMap(appGlobals(application), (global) => listOfSome(appGlobal(after, global.name))))
-
-  ret addedToProgram(eachFile(files, kept),
-      filter(appFunctions(after), (function) => !contains(before.functions, function.name)),
-      filter(appObjects(after), (object) => !contains(before.objects, object.name)),
-      filter(appGlobals(after), (global) => !contains(before.globals, global.name)))
 
 # The files with entities added to the program's own file, the last, after its
 # own: one whose name the file already holds keeps the file's entry.

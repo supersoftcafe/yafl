@@ -116,7 +116,7 @@ ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in th
 - `gen.py` — `Application` holds a file's (or the program's) functions/objects/globals; `gen` makes each file's C
   and merges it into the final C.
 - `application_files.py` — the program as its files from codegen on (`ApplicationFile`, `each_file`, `each_function`,
-  `scan_each_file`, `on_program`): the same two shapes of pass as in `source_files.py`, and what belongs to no one
+  `scan_each_file`, `entity_files`): the same two shapes of pass as in `source_files.py`, and what belongs to no one
   file is in the program's own, the last.
 - `ir.py` — `Function`, `Object`, `Global` IR nodes.
 - `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.

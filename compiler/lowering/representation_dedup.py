@@ -38,8 +38,14 @@ so nothing reachable only through a literal survives to be missed. Every
 string field is classified as a reference, a local, a label or a literal; an
 unclassified one is a compiler bug, reported rather than guessed at.
 
-The first member of each group in `Application` order survives; references
-to the rest are rewritten to it and the rest are deleted. Runs last, after
+THE FILES. Each file describes its own entities, their shapes and what each
+refers to, on its own. Only the partition is the program's, as two files can
+hold the same code: it reads the descriptions, never the code. Then each file
+drops its own merged entities and redirects its own references.
+
+The first member of each group survives, objects before functions before
+globals, each file by file; references to the rest are rewritten to it and the
+rest are deleted. Runs last, after
 every optimisation has seen each function on its own, and not under
 --profile, which must attribute time to the functions the source declares.
 """
@@ -54,6 +60,7 @@ from typing import Any, Callable
 import codegen.ops as o
 import codegen.param as p
 import codegen.typedecl as t
+from codegen.application_files import ApplicationFile, each_file, scan_each_file
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 
@@ -62,13 +69,13 @@ from codegen.ir import Function, Global, Object
 # API
 # ---------------------------------------------------------------------------
 
-def merge_identical_representations(app: Application, profile: bool) -> Application:
+def merge_identical_representations(files: list[ApplicationFile], profile: bool) -> list[ApplicationFile]:
     """See module docstring. Under --profile the program is left as written."""
     if profile:
-        return app
-    graph = _Graph(app)
-    groups = _refine(graph)
-    return _rewrite(app, graph, groups)
+        return files
+    names = _names(files)
+    graph = _graph(names, scan_each_file(files, lambda application: _file_shapes(application, names)))
+    return _rewritten(files, names, graph, _refine(graph))
 
 
 # ---------------------------------------------------------------------------
@@ -135,10 +142,37 @@ def _var_kind(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# The graph: one canonical shape and one reference list per node
+# The program's names, made before the files are described
 # ---------------------------------------------------------------------------
 
 Node = tuple[str, str]   # (kind, name)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Names:
+    """Every entity of the program: `nodes`, objects before functions before
+    globals, each file by file; and `objects`, by name."""
+    nodes: dict[Node, None]
+    objects: dict[str, Object]
+    # A leaf's discriminator id names the leaf, so a dispatch comparison
+    # against it is a reference to that object.
+    leaf_by_id: dict[int, str]
+
+
+def _names(files: list[ApplicationFile]) -> _Names:
+    applications = [file.application for file in files]
+    objects = {name: object_ for application in applications for name, object_ in application.objects.items()}
+    nodes = ([(OBJ, name) for name in objects]
+             + [(FUN, name) for application in applications for name in application.functions]
+             + [(GLB, name) for application in applications for name in application.globals])
+    return _Names(dict.fromkeys(nodes), objects,
+                  {object_.discriminator: name for name, object_ in objects.items() if object_.discriminator})
+
+
+# ---------------------------------------------------------------------------
+# One file described: a canonical shape and a reference list per node
+# ---------------------------------------------------------------------------
+
 class _Ref:
     """Placeholder token where a reference sits in a shape. Its repr cannot
     be mistaken for a literal: a string token's repr is quoted."""
@@ -149,112 +183,100 @@ class _Ref:
 _REF = _Ref()
 
 
-class _Graph:
-    def __init__(self, app: Application):
-        self.nodes: list[Node] = ([(OBJ, n) for n in app.objects]
-                                  + [(FUN, n) for n in app.functions]
-                                  + [(GLB, n) for n in app.globals])
-        self.names = {OBJ: app.objects, FUN: app.functions, GLB: app.globals}
-        # A leaf's discriminator id names the leaf, so a dispatch comparison
-        # against it is a reference to that object.
-        self.leaf_by_id: dict[int, str] = {
-            obj.discriminator: n for n, obj in app.objects.items() if obj.discriminator}
-        self.shape: dict[Node, bytes] = {}
-        self.type_ids: dict[t.Type, int] = {}
-        self.refs: dict[Node, tuple[Node, ...]] = {}
-        self.pinned: set[Node] = {(FUN, "__entrypoint__")}
-        self.stray_discriminator = False
-        # Sets of objects an instance test must tell apart (see `among`).
-        self.separations: list[frozenset[str]] = []
+@dataclasses.dataclass(frozen=True)
+class _FileShapes:
+    """One file's entities, described: each one's `shape`, and the entities it
+    refers to, in order. The rest is what the file asks of the partition:
+    objects to pin, sets of objects an instance test must tell apart (see
+    `among`), and whether it reads a discriminator outside `== id`."""
+    shape: dict[Node, bytes]
+    references: dict[Node, tuple[Node, ...]]
+    pinned: set[Node]
+    separations: list[frozenset[str]]
+    stray_discriminator: bool
 
-        for n, obj in app.objects.items():
-            self.__add((OBJ, n), self.__object(obj))
-        for n, fn in app.functions.items():
-            self.__add((FUN, n), self.__function(fn))
-        for n, gv in app.globals.items():
-            self.__add((GLB, n), self.__global(n, gv))
 
-        if self.stray_discriminator:
-            self.pinned.update((OBJ, n) for n in self.leaf_by_id.values())
-        self.conflicts = self.__conflicts()
+def _file_shapes(application: Application, names: _Names) -> _FileShapes:
+    type_texts: dict[t.Type, str] = {}
 
-    def __conflicts(self) -> dict[Node, set[Node]]:
-        """Which nodes each node must never share a group with: the other
-        leaves of its enum (a dispatch compares their ids), and the other
-        classes of any union an instance test separates it within."""
-        out: dict[Node, set[Node]] = {}
-        def apart(nodes: list[Node]) -> None:
-            for a in nodes:
-                out.setdefault(a, set()).update(b for b in nodes if b != a)
-        by_parent: dict[tuple[str, ...], list[Node]] = {}
-        for n in self.nodes:
-            if self.is_leaf(n):
-                by_parent.setdefault(self.parent(n), []).append(n)
-        for leaves in by_parent.values():
-            apart(leaves)
-        for names in self.separations:
-            apart([(OBJ, x) for x in sorted(names) if x in self.names[OBJ]])
-        return out
+    def described_object(object_: Object) -> _Canon:
+        canon = _Canon(names, type_texts)
+        if object_.is_foreign:
+            canon.pinned.add((OBJ, object_.name))
+        canon.emit(object_.fields)
+        canon.emit(object_.length_field, LIT)
+        canon.emit(object_.capacity_field, LIT)
+        canon.emit((object_.is_foreign, object_.is_mutable, object_.is_pinnable, object_.is_shareable,
+                    object_.discriminator != 0))
+        canon.emit(object_.extends, OBJ)
+        canon.emit(object_.functions, (LIT, FUN))
+        return canon
 
-    def is_leaf(self, node: Node) -> bool:
-        return node[0] == OBJ and self.names[OBJ][node[1]].discriminator != 0
-
-    def parent(self, node: Node) -> tuple[str, ...]:
-        return self.names[OBJ][node[1]].extends
-
-    def __add(self, node: Node, canon: _Canon) -> None:
-        # A shape is held as a 128-bit digest of its tokens' repr: the whole
-        # program's token tuples at once would cost more than the IR itself.
-        # Types enter as ids interned by their own equality (see _Canon.ty),
-        # so the repr of everything else is at least as discriminating as
-        # tuple equality, and a digest can only split what equality joins.
-        self.shape[node] = hashlib.blake2b(
-            repr((node[0], canon.tokens)).encode(), digest_size=16).digest()
-        self.refs[node] = tuple(canon.refs)
-
-    def __object(self, obj: Object) -> _Canon:
-        c = _Canon(self)
-        if obj.is_foreign:
-            self.pinned.add((OBJ, obj.name))
-        c.emit(obj.fields)
-        c.emit(obj.length_field, LIT)
-        c.emit(obj.capacity_field, LIT)
-        c.emit((obj.is_foreign, obj.is_mutable, obj.is_pinnable, obj.is_shareable, obj.discriminator != 0))
-        c.emit(obj.extends, OBJ)
-        c.emit(obj.functions, (LIT, FUN))
-        return c
-
-    def __function(self, fn: Function) -> _Canon:
+    def described_function(function: Function) -> _Canon:
         # Parameters are positional; locals are named by first use, and their
         # declarations compare as a set — declaration order means nothing.
-        c = _Canon(self)
-        c.tokens.append(tuple((c.var(n), c.ty(ty)) for n, ty in fn.params.fields))
-        c.emit(fn.foreign_symbol, LIT)
-        c.emit((fn.result, fn.sync, fn.tail, fn.bypass_async, fn.inline, fn.future))
-        c.emit(fn.ops)
-        for n, _ in fn.stack_vars.fields:
-            c.var(n)
-        c.close_sets()
-        c.tokens.append(tuple(sorted((c.var(n), c.ty(ty)) for n, ty in fn.stack_vars.fields)))
-        return c
+        canon = _Canon(names, type_texts)
+        canon.tokens.append(tuple((canon.var(name), canon.ty(type_)) for name, type_ in function.params.fields))
+        canon.emit(function.foreign_symbol, LIT)
+        canon.emit((function.result, function.sync, function.tail, function.bypass_async, function.inline,
+                    function.future))
+        canon.emit(function.ops)
+        for name, _ in function.stack_vars.fields:
+            canon.var(name)
+        canon.close_sets()
+        canon.tokens.append(tuple(sorted(
+            (canon.var(name), canon.ty(type_)) for name, type_ in function.stack_vars.fields)))
+        return canon
 
-    def __global(self, name: str, gv: Global) -> _Canon:
-        c = _Canon(self)
+    def described_global(global_: Global) -> _Canon:
+        canon = _Canon(names, type_texts)
         # Interned string literals are left out of the GC root set by name.
-        c.emit((gv.type, name.startswith("$strings::")))
-        c.emit(gv.init)
-        c.emit(gv.object_name, OBJ)
-        return c
+        canon.emit((global_.type, global_.name.startswith("$strings::")))
+        canon.emit(global_.init)
+        canon.emit(global_.object_name, OBJ)
+        return canon
+
+    described: dict[Node, _Canon] = {
+        **{(OBJ, name): described_object(object_) for name, object_ in application.objects.items()},
+        **{(FUN, name): described_function(function) for name, function in application.functions.items()},
+        **{(GLB, name): described_global(global_) for name, global_ in application.globals.items()}}
+    # A shape is held as a 128-bit digest of its tokens' repr: the whole
+    # program's token tuples at once would cost more than the IR itself.
+    # Types enter by their own equality (see _type_text), so the repr of
+    # everything else is at least as discriminating as tuple equality, and a
+    # digest can only split what equality joins.
+    return _FileShapes(
+        shape={node: hashlib.blake2b(repr((node[0], canon.tokens)).encode(), digest_size=16).digest()
+               for node, canon in described.items()},
+        references={node: tuple(canon.references) for node, canon in described.items()},
+        pinned=set().union(*(canon.pinned for canon in described.values())),
+        separations=[separation for canon in described.values() for separation in canon.separations],
+        stray_discriminator=any(canon.stray_discriminator for canon in described.values()))
+
+
+def _type_text(value: Any) -> str:
+    """A type as text, by its own equality: a repr would also print the fields
+    equality ignores (FunctionPointer.sync, a refinement)."""
+    if isinstance(value, t.Type):
+        fields = ",".join(_type_text(getattr(value, field)) for field in _fields(type(value), compared=True))
+        return f"{type(value).__name__}({fields})"
+    if isinstance(value, tuple):
+        return f"({','.join(_type_text(item) for item in value)})"
+    return repr(value)
 
 
 class _Canon:
     """Flattens one node into tokens. Each class emits a fixed field sequence
     and each container its length first, so the flat form is unambiguous."""
 
-    def __init__(self, graph: _Graph):
-        self.graph = graph
+    def __init__(self, names: _Names, type_texts: dict[t.Type, str]):
+        self.names = names
+        self.type_texts = type_texts   # the file's types as text, each made once
+        self.pinned: set[Node] = set()
+        self.separations: list[frozenset[str]] = []
+        self.stray_discriminator = False
         self.tokens: list = []
-        self.refs: list[Node] = []
+        self.references: list[Node] = []
         self.vars: dict[str, tuple] = {}
         self.labels: dict[str, int] = {}
         self.sets: list = []
@@ -276,10 +298,10 @@ class _Canon:
                                  for x in self.sets))
 
     def ty(self, x: t.Type) -> tuple:
-        """A type by its own equality: a repr would also print the fields
-        equality ignores (FunctionPointer.sync, a refinement)."""
-        ids = self.graph.type_ids
-        return ("Y", ids.setdefault(x, len(ids)))
+        text = self.type_texts.get(x)
+        if text is None:
+            text = self.type_texts[x] = _type_text(x)
+        return ("Y", text)
 
     def emit(self, x: Any, role: Any = None) -> None:
         if isinstance(x, str):
@@ -307,14 +329,14 @@ class _Canon:
             self.tokens.append(p.IntegerEqualsConstant)
             self.tokens.append(p.VtableDiscriminator)
             self.__dataclass(x.value)
-            leaf = self.graph.leaf_by_id.get(x.const_val)
+            leaf = self.names.leaf_by_id.get(x.const_val)
             if leaf is None:
                 self.tokens.append(x.const_val)
             else:
                 self.__ref(OBJ, leaf)
         elif dataclasses.is_dataclass(x):
             if isinstance(x, p.VtableDiscriminator):
-                self.graph.stray_discriminator = True
+                self.stray_discriminator = True
             self.tokens.append(type(x))
             self.__dataclass(x)
         else:
@@ -324,9 +346,9 @@ class _Canon:
         cls = type(x)
         if cls is p.ObjectVtableEquals and x.class_name is not None:
             if x.among is None:
-                self.graph.pinned.add((OBJ, x.class_name))
+                self.pinned.add((OBJ, x.class_name))
             else:
-                self.graph.separations.append(frozenset((x.class_name, *x.among)))
+                self.separations.append(frozenset((x.class_name, *x.among)))
         for f in _fields(cls, compared=True):
             self.emit(getattr(x, f), _role(x, f))
 
@@ -335,7 +357,7 @@ class _Canon:
             self.tokens.append(self.var(s))
         elif role == LABEL:
             self.tokens.append(("L", self.labels.setdefault(s, len(self.labels))))
-        elif role in (OBJ, FUN, GLB) and s in self.graph.names[role]:
+        elif role in (OBJ, FUN, GLB) and (role, s) in self.names.nodes:
             self.__ref(role, s)
         elif role in (OBJ, FUN, GLB, LIT):
             self.tokens.append(s)
@@ -344,7 +366,7 @@ class _Canon:
 
     def __ref(self, kind: str, name: str) -> None:
         self.tokens.append(_REF)
-        self.refs.append((kind, name))
+        self.references.append((kind, name))
 
 
 _FIELDS: dict[tuple[type, bool], tuple[str, ...]] = {}
@@ -362,6 +384,55 @@ def _fields(cls: type, compared: bool = False) -> tuple[str, ...]:
 
 
 # ---------------------------------------------------------------------------
+# The graph: every file's descriptions, and what must stay apart
+# ---------------------------------------------------------------------------
+
+@dataclasses.dataclass(frozen=True)
+class _Graph:
+    """Every node of the program, its shape and what it refers to; the nodes
+    that merge with nothing; and, for each node that has any, the nodes it
+    must never share a group with."""
+    nodes: list[Node]
+    shape: dict[Node, bytes]
+    references: dict[Node, tuple[Node, ...]]
+    pinned: set[Node]
+    conflicts: dict[Node, set[Node]]
+
+
+def _graph(names: _Names, described: list[_FileShapes]) -> _Graph:
+    pinned: set[Node] = {(FUN, "__entrypoint__")}.union(*(file.pinned for file in described))
+    if any(file.stray_discriminator for file in described):
+        pinned.update((OBJ, name) for name in names.leaf_by_id.values())
+    return _Graph(
+        nodes=list(names.nodes),
+        shape={node: shape for file in described for node, shape in file.shape.items()},
+        references={node: references for file in described for node, references in file.references.items()},
+        pinned=pinned,
+        conflicts=_conflicts(names, [separation for file in described for separation in file.separations]))
+
+
+def _conflicts(names: _Names, separations: list[frozenset[str]]) -> dict[Node, set[Node]]:
+    """Which nodes each node must never share a group with: the other leaves of
+    its enum (a dispatch compares their ids), and the other classes of any
+    union an instance test separates it within."""
+    conflicts: dict[Node, set[Node]] = {}
+
+    def apart(nodes: list[Node]) -> None:
+        for node in nodes:
+            conflicts.setdefault(node, set()).update(other for other in nodes if other != node)
+
+    by_parent: dict[tuple[str, ...], list[Node]] = {}
+    for name, object_ in names.objects.items():
+        if object_.discriminator:
+            by_parent.setdefault(object_.extends, []).append((OBJ, name))
+    for leaves in by_parent.values():
+        apart(leaves)
+    for separation in separations:
+        apart([(OBJ, name) for name in sorted(separation) if name in names.objects])
+    return conflicts
+
+
+# ---------------------------------------------------------------------------
 # Partition refinement
 # ---------------------------------------------------------------------------
 
@@ -372,7 +443,7 @@ def _refine(graph: _Graph) -> dict[Node, int]:
     while True:
         while True:
             refined = _number(graph.nodes, lambda n: (
-                groups[n], tuple(groups[r] for r in graph.refs[n])))
+                groups[n], tuple(groups[r] for r in graph.references[n])))
             if len(set(refined.values())) == len(set(groups.values())):
                 break
             groups = refined
@@ -411,26 +482,32 @@ def _separate_siblings(graph: _Graph, groups: dict[Node, int]) -> dict[Node, int
 # Rewrite: keep the first member of each group, redirect the rest to it
 # ---------------------------------------------------------------------------
 
-def _rewrite(app: Application, graph: _Graph, groups: dict[Node, int]) -> Application:
+def _rewritten(files: list[ApplicationFile], names: _Names, graph: _Graph,
+               groups: dict[Node, int]) -> list[ApplicationFile]:
     survivor: dict[int, Node] = {}
-    for n in graph.nodes:
-        survivor.setdefault(groups[n], n)
+    for node in graph.nodes:
+        survivor.setdefault(groups[node], node)
     renames: dict[str, dict[str, str]] = {OBJ: {}, FUN: {}, GLB: {}}
-    for n in graph.nodes:
-        s = survivor[groups[n]]
-        if s != n:
-            renames[n[0]][n[1]] = s[1]
+    for node in graph.nodes:
+        kept = survivor[groups[node]]
+        if kept != node:
+            renames[node[0]][node[1]] = kept[1]
     if not any(renames.values()):
-        return app
-    ids = {obj.discriminator: app.objects[renames[OBJ][n]].discriminator
-           for n, obj in app.objects.items() if obj.discriminator and n in renames[OBJ]}
-    r = _Renamer(renames, ids)
+        return files
+    ids = {object_.discriminator: names.objects[renames[OBJ][name]].discriminator
+           for name, object_ in names.objects.items() if object_.discriminator and name in renames[OBJ]}
+    renamer = _Renamer(renames, ids)
 
-    return dataclasses.replace(
-        app,
-        objects={n: r.object(x) for n, x in app.objects.items() if n not in renames[OBJ]},
-        functions={n: r.function(x) for n, x in app.functions.items() if n not in renames[FUN]},
-        globals={n: r.global_(x) for n, x in app.globals.items() if n not in renames[GLB]})
+    def redirected(application: Application) -> Application:
+        return Application(
+            objects={name: renamer.object(object_) for name, object_ in application.objects.items()
+                     if name not in renames[OBJ]},
+            functions={name: renamer.function(function) for name, function in application.functions.items()
+                       if name not in renames[FUN]},
+            globals={name: renamer.global_(global_) for name, global_ in application.globals.items()
+                     if name not in renames[GLB]})
+
+    return each_file(files, redirected)
 
 
 class _Renamer:

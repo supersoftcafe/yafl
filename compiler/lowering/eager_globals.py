@@ -37,7 +37,8 @@ import dataclasses
 
 import langtools
 from codegen import references
-from codegen.application_files import ApplicationFile, added_to_program, each_function, program_application
+from codegen.application_files import (ApplicationFile, added_to_program, each_function, program_application,
+                                       scan_each_file, scan_each_file_to_list)
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Call, Move, Operation, Return
@@ -49,40 +50,37 @@ _FETCH_PREFIX = "lazy_fetch$"
 _STUB_PREFIX = "Lazy$"
 
 
-def _lazy_stubs(app: Application) -> list[str]:
-    return sorted(name for name, gl in app.globals.items()
-                  if gl.object_name is not None and gl.object_name.startswith(_STUB_PREFIX))
+def _lazy_stubs(files: list[ApplicationFile]) -> list[str]:
+    return sorted(scan_each_file_to_list(files, lambda application: [
+        name for name, global_ in application.globals.items()
+        if global_.object_name is not None and global_.object_name.startswith(_STUB_PREFIX)]))
 
 
-def _reachable_stubs(app: Application, stubs: list[str]) -> dict[str, frozenset[str]]:
+def _reachable_stubs(files: list[ApplicationFile], app: Application, stubs: list[str]) -> dict[str, frozenset[str]]:
     """For each stub, the stubs its initialiser can reach, itself included if
     it can reach itself. One pass over the condensation of the reference graph,
-    each component's reach a bitmask of stub indices."""
+    each component's reach a bitmask of stub indices. Each file finds the edges
+    out of its own entities; `app` is the program they lead into."""
     stub_bit = {name: 1 << i for i, name in enumerate(stubs)}
     opaque_bit = 1 << len(stubs)   # reaches a foreign object: dependencies unprovable
-    edges: dict[str, list[str]] = {}
-    own: dict[str, int] = {}
 
-    for name, fn in app.functions.items():
-        refs = references.function_references(fn)
-        edges["f:" + name] = (["f:" + n for n in refs.functions if n in app.functions]
-                              + ["g:" + n for n in refs.globals if n in app.globals]
-                              + ["o:" + n for n in refs.objects if n in app.objects])
-    for name, gl in app.globals.items():
-        if name in stub_bit:
-            own["g:" + name] = stub_bit[name]
-            edges["g:" + name] = []   # a stub's closure is a dependency's own business
-        else:
-            refs = references.global_references(gl)
-            edges["g:" + name] = (["f:" + n for n in refs.functions if n in app.functions]
-                                  + ["g:" + n for n in refs.globals if n in app.globals]
-                                  + ["o:" + n for n in refs.objects if n in app.objects])
-    for name, obj in app.objects.items():
-        refs = references.object_references(obj)
-        if obj.is_foreign:
-            own["o:" + name] = opaque_bit
-        edges["o:" + name] = (["f:" + n for n in refs.functions if n in app.functions]
-                              + ["o:" + n for n in refs.objects if n in app.objects])
+    def targets(found: references.References) -> list[str]:
+        return (["f:" + name for name in found.functions if name in app.functions]
+                + ["g:" + name for name in found.globals if name in app.globals]
+                + ["o:" + name for name in found.objects if name in app.objects])
+
+    def edges_in(application: Application) -> dict[str, list[str]]:
+        return {**{"f:" + name: targets(references.function_references(function))
+                   for name, function in application.functions.items()},
+                # A stub's closure is a dependency's own business.
+                **{"g:" + name: [] if name in stub_bit else targets(references.global_references(global_))
+                   for name, global_ in application.globals.items()},
+                **{"o:" + name: targets(references.object_references(object_))
+                   for name, object_ in application.objects.items()}}
+
+    edges = {node: found for file in scan_each_file(files, edges_in) for node, found in file.items()}
+    own = {**{"g:" + name: bit for name, bit in stub_bit.items()},
+           **{"o:" + name: opaque_bit for name, object_ in app.objects.items() if object_.is_foreign}}
 
     mask: dict[str, int] = {}
     for scc in langtools.strongly_connected_components(sorted(edges), edges):
@@ -107,12 +105,12 @@ def _reachable_stubs(app: Application, stubs: list[str]) -> dict[str, frozenset[
     return result
 
 
-def _eager_order(app: Application) -> list[str]:
+def _eager_order(files: list[ApplicationFile], app: Application) -> list[str]:
     """The globals to initialise at startup, each after everything it depends on."""
-    stubs = _lazy_stubs(app)
+    stubs = _lazy_stubs(files)
     if not stubs:
         return []
-    reach = _reachable_stubs(app, stubs)   # an unprovable global reaches itself: a cycle
+    reach = _reachable_stubs(files, app, stubs)   # an unprovable global reaches itself: a cycle
     order: list[str] = []
     for scc in langtools.strongly_connected_components(stubs, reach):
         if len(scc) == 1 and scc[0] not in reach[scc[0]]:
@@ -133,7 +131,7 @@ def make_globals_eager(files: list[ApplicationFile]) -> list[ApplicationFile]:
     in order by `__start__`, which the program's own file holds, before
     `main`. Which globals are eager depends on every file's reads."""
     program = program_application(files)
-    order = _eager_order(program)
+    order = _eager_order(files, program)
     if not order:
         return files
     eager = set(order)
