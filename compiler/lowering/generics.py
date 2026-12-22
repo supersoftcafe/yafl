@@ -9,7 +9,8 @@ import pyast.statement as s
 import pyast.expression as e
 
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
+from pyast.source_files import (SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files,
+                                scan_each_file)
 import pyast.typespec as t
 
 from langtools import checked_cast
@@ -213,6 +214,16 @@ def __find_concrete_instantiations(
     for statement in statements:
         statement.search_and_replace(g.ResolverRoot([]), find_instantiations)
 
+    return data_refs, type_refs
+
+
+def __joined_refs(found: list[tuple[InstanceRefs, InstanceRefs]]) -> tuple[InstanceRefs, InstanceRefs]:
+    """The data and the type references found in each file, joined in file
+    order."""
+    data_refs: InstanceRefs = {}
+    type_refs: InstanceRefs = {}
+    for data, types in found:
+        data_refs, type_refs = __merge_refs(data_refs, data), __merge_refs(type_refs, types)
     return data_refs, type_refs
 
 
@@ -842,28 +853,32 @@ def __convert_generics_iterative(files: list[SourceFile]) -> "tuple[list[SourceF
     seen_mono_refs: InstanceRefs = {}
 
     for _round in range(_MAX_MONO_ROUNDS):
-        # The requests are the program's as the round began; each file then
-        # makes its own specialisations and redirects its own references.
-        statements = program_statements(files)
+        # The requests are the program's as the round began: each file's
+        # found on its own, and joined in file order. Each file then makes its
+        # own specialisations and redirects its own references.
         # Step 1: Find all concrete instantiations
-        data_refs, type_refs = __find_concrete_instantiations(statements)
+        data_refs, type_refs = __joined_refs(scan_each_file(files, __find_concrete_instantiations))
         seen_mono_refs = __merge_refs(seen_mono_refs, __merge_refs(data_refs, type_refs))
 
         # Step 1b: Generic trait instances are selected by constraint discharge,
         # not by an explicit type-param reference. Discharge the constraints seen
         # so far against the generic instances, seeding witness-let refs.
         resolver = root_resolver_of_files(files)
-        for k, v in __collect_concrete_constraints(statements).items():
-            seen_constraints.setdefault(k, v)
-        data_refs = __merge_refs(data_refs, __generic_instance_refs(
-            __generic_instance_providers(statements, resolver), seen_constraints, seen_mono_refs,
-            __concrete_instance_interfaces(statements, resolver)))
+        for constraints in scan_each_file(files, __collect_concrete_constraints):
+            for key, constraint in constraints.items():
+                seen_constraints.setdefault(key, constraint)
+        providers = [provider for found in scan_each_file(
+                         files, lambda statements: __generic_instance_providers(statements, resolver))
+                     for provider in found]
+        interfaces = [interface for found in scan_each_file(
+                          files, lambda statements: __concrete_instance_interfaces(statements, resolver))
+                      for interface in found]
+        data_refs = __merge_refs(data_refs, __generic_instance_refs(providers, seen_constraints, seen_mono_refs,
+                                                                    interfaces))
 
         if not data_refs and not type_refs:
             # No concrete instantiations found - we're done iterating
             break
-
-
 
         # Step 2: Create specialized versions for matching NamedStatements,
         # each file's.
@@ -879,8 +894,9 @@ def __convert_generics_iterative(files: list[SourceFile]) -> "tuple[list[SourceF
         # Fix: collect those refs from `specialized`, but only if their specialized target
         # already exists (created in a prior iteration) to avoid premature creation.
         if specialized:
-            extra_data, extra_type = __find_concrete_instantiations(specialized)
-            existing_names = {stmt.name for stmt in statements}
+            extra_data, extra_type = __joined_refs([__find_concrete_instantiations(specialisations)
+                                                    for specialisations in made])
+            existing_names = {statement.name for statement in program_statements(files)}
             extra_data = {k: (n, tp) for k, (n, tp) in extra_data.items()
                           if __create_unique_name(n, tp) in existing_names}
             extra_type = {k: (n, tp) for k, (n, tp) in extra_type.items()
@@ -999,46 +1015,52 @@ def report_undischarged_traits(files: list[SourceFile]) -> "list":
     so anything legitimately rewritten is already gone and what remains is
     exactly what would have crashed."""
     from parsing.parselib import Error
-    errors: list[Error] = []
     resolver = root_resolver_of_files(files)
     traits = resolver.get_traits()
-    seen: set[str] = set()
 
-    def scan(r: g.Resolver, thing):
-        if not isinstance(thing, e.NamedExpression):
-            return rw.UNCHANGED
-        trait_spec = thing.resolved_trait_scope
-        if trait_spec is None:
-            datas = r.find_data(thing.name)
-            if len(datas) != 1 or datas[0].scope != g.ResolvedScope.TRAIT:
+    def undischarged_in(statements: list[s.Statement]) -> dict[str, Error]:
+        """One file's unsatisfied constraints, each with the error at its first
+        use."""
+        errors: dict[str, Error] = {}
+
+        def scan(scope: g.Resolver, thing):
+            if not isinstance(thing, e.NamedExpression):
                 return rw.UNCHANGED
-            trait_spec = datas[0].trait_scope
-        if not isinstance(trait_spec, t.ClassSpec):
+            trait_spec = thing.resolved_trait_scope
+            if trait_spec is None:
+                found = scope.find_data(thing.name)
+                if len(found) != 1 or found[0].scope != g.ResolvedScope.TRAIT:
+                    return rw.UNCHANGED
+                trait_spec = found[0].trait_scope
+            if not isinstance(trait_spec, t.ClassSpec):
+                return rw.UNCHANGED
+            providers = [provider for provider in traits if __implements_trait(resolver, provider, trait_spec)]
+            if len(providers) == 1:
+                return rw.UNCHANGED
+            shown = __trait_display(trait_spec)
+            method = g.simple_name(g.bare_name(thing.name))
+            errors.setdefault(shown, Error(
+                thing.line_ref,
+                (f"no instance of {shown} (needed by `{method}`)" if not providers
+                 else f"{len(providers)} instances of {shown} are in scope "
+                      f"(needed by `{method}`) — the choice is ambiguous")))
             return rw.UNCHANGED
-        providers = [tr for tr in traits if __implements_trait(resolver, tr, trait_spec)]
-        if len(providers) == 1:
-            return rw.UNCHANGED
-        shown = __trait_display(trait_spec)
-        # One error per unsatisfied CONSTRAINT, not per reference: a single
-        # missing instance otherwise reports once per `==`/`hashOf` call
-        # inside the monomorphised container.
-        if shown in seen:
-            return rw.UNCHANGED
-        seen.add(shown)
-        method = g.simple_name(g.bare_name(thing.name))
-        errors.append(Error(
-            thing.line_ref,
-            (f"no instance of {shown} (needed by `{method}`)" if not providers
-             else f"{len(providers)} instances of {shown} are in scope "
-                  f"(needed by `{method}`) — the choice is ambiguous")))
-        return rw.UNCHANGED
 
-    for statement in program_statements(files):
-        if getattr(statement, "type_params", None):
-            continue  # a surviving generic template: its TRAIT refs are legitimately
-                      # unbound, exactly as report_unresolved_generic_calls assumes
-        statement.search_and_replace(resolver, scan)
-    return errors
+        for statement in statements:
+            if getattr(statement, "type_params", None):
+                continue  # a surviving generic template: its TRAIT refs are legitimately
+                          # unbound, exactly as report_unresolved_generic_calls assumes
+            statement.search_and_replace(resolver, scan)
+        return errors
+
+    # One error per unsatisfied CONSTRAINT, not per reference: a single
+    # missing instance otherwise reports once per `==`/`hashOf` call inside
+    # the monomorphised container.
+    errors: dict[str, Error] = {}
+    for found in scan_each_file(files, undischarged_in):
+        for shown, error in found.items():
+            errors.setdefault(shown, error)
+    return list(errors.values())
 
 
 def __resolve_trait_references(files: list[SourceFile]) -> list[SourceFile]:
@@ -1156,40 +1178,43 @@ def report_unresolved_generic_calls(files: list[SourceFile]) -> "list":
     comes back None."""
     from parsing.parselib import Error
     from pyast.expression.access import NamedExpression
-    errors: list[Error] = []
     resolver = root_resolver_of_files(files)
 
-    def scan(res: g.Resolver, thing):
-        if not isinstance(thing, NamedExpression):
-            return rw.UNCHANGED
-        datas = res.find_data(thing.name)
-        unresolved = False
-        if (len(datas) == 1
-                and isinstance(datas[0].statement, s.FunctionStatement)
-                and (datas[0].statement.type_params or ())):
-            # The template survived pruning: the use is fine only when it
-            # carries a full, ground set of type arguments.
-            tps = thing.type_params or ()
-            unresolved = (len(tps) != len(datas[0].statement.type_params)
-                          or any(t.has_free_placeholders(tp, res) for tp in tps))
-        elif (not datas and '@' in thing.name and thing.type_params
-                and any(t.has_free_placeholders(tp, res) for tp in thing.type_params)):
-            # Dangling reference: the name WAS resolved (it carries the @-hash)
-            # but its generic template has been pruned, and the use still holds
-            # unbound placeholders — inference never grounded this call.
-            unresolved = True
-        if unresolved:
-            name = g.simple_name(g.bare_name(thing.name))
-            errors.append(Error(thing.line_ref,
-                f"cannot infer the type arguments of generic function "
-                f"`{name}` here — write them explicitly: {name}<...>(...)"))
-        return rw.UNCHANGED
+    def unresolved_in(statements: list[s.Statement]) -> list[Error]:
+        errors: list[Error] = []
 
-    for statement in program_statements(files):
-        if getattr(statement, "type_params", None):
-            continue  # a surviving generic template: its body is legitimately generic
-        statement.search_and_replace(resolver, scan)
-    return errors
+        def scan(scope: g.Resolver, thing):
+            if not isinstance(thing, NamedExpression):
+                return rw.UNCHANGED
+            found = scope.find_data(thing.name)
+            arguments = thing.type_params or ()
+            free = any(t.has_free_placeholders(argument, scope) for argument in arguments)
+            unresolved = False
+            if (len(found) == 1
+                    and isinstance(found[0].statement, s.FunctionStatement)
+                    and (found[0].statement.type_params or ())):
+                # The template survived pruning: the use is fine only when it
+                # carries a full, ground set of type arguments.
+                unresolved = len(arguments) != len(found[0].statement.type_params) or free
+            elif not found and '@' in thing.name and arguments and free:
+                # Dangling reference: the name WAS resolved (it carries the @-hash)
+                # but its generic template has been pruned, and the use still holds
+                # unbound placeholders — inference never grounded this call.
+                unresolved = True
+            if unresolved:
+                name = g.simple_name(g.bare_name(thing.name))
+                errors.append(Error(thing.line_ref,
+                    f"cannot infer the type arguments of generic function "
+                    f"`{name}` here — write them explicitly: {name}<...>(...)"))
+            return rw.UNCHANGED
+
+        for statement in statements:
+            if getattr(statement, "type_params", None):
+                continue  # a surviving generic template: its body is legitimately generic
+            statement.search_and_replace(resolver, scan)
+        return errors
+
+    return [error for errors in scan_each_file(files, unresolved_in) for error in errors]
 
 
 def convert_generic_to_concrete(files: list[SourceFile]) -> "tuple[list[SourceFile], list]":

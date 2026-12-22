@@ -26,6 +26,7 @@ import System::Containers
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CheckExpr
 import Bootstrap::Frontend::CheckStmt
@@ -40,10 +41,14 @@ import Bootstrap::Resolve::Scopes
 import Bootstrap::Types::Algebra
 import Bootstrap::Types::CheckTypes
 
-# Every linearity error in the program (empty if clean).
-fun checkLinearity(statements: List<Statement>, resolver: Resolver): Set<Diagnostic>
-  ret fold(statements, Set<Diagnostic>(), (errors, statement) => _visitToplevel(statement, resolver, errors))
-      |> (errors) => _checkInstantiations(statements, resolver, errors)
+# Every linearity error in the program (empty if clean), each file checked on
+# a task of its own against `resolver`, the whole program's.
+fun checkLinearity(files: List<SourceFile>, resolver: Resolver): Set<Diagnostic>
+  fun errorsIn(statements: List<Statement>): Set<Diagnostic>
+    ret fold(statements, noErrs(), (errors, statement) => _visitToplevel(statement, resolver, errors))
+        |> (errors) => _checkInstantiations(statements, resolver, errors)
+
+  ret fold(scanEachFile(files, errorsIn), noErrs(), (errors, found) => union(errors, found))
 
 fun carriesLinearity(spec: TypeSpec|None, resolver: Resolver): Bool
   ret !isEmpty(_leaves(spec, resolver, Set()))

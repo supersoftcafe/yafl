@@ -701,12 +701,11 @@ fun preparedLayer(files: List<SourceFile>, base: RRoot|None): List<SourceFile>|C
 # compilers disagree about which programs are legal.
 fun checkedProgram(files: List<SourceFile>, base: RRoot|None, enabledWarnings: Set<String>,
     wholeProgram: Bool): Analysis
-  let statements = programStatements(files)
   let resolver = rootResolverOfFiles(files, base)
-  let diagnostics = collectDiagnostics(statements, resolver, enabledWarnings, wholeProgram)
+  let diagnostics = collectDiagnostics(files, resolver, enabledWarnings, wholeProgram)
   if !isEmpty(diagnostics.failures)
     ret AnFailed(diagnostics.failures, noErrs(), 1)
-  let linearity = checkLinearity(statements, resolver)
+  let linearity = checkLinearity(files, resolver)
   if !isEmpty(linearity)
     ret AnFailed(linearity, diagnostics.warnings, 1)
   ret AnOk(files, diagnostics.warnings)
@@ -994,16 +993,18 @@ fun _parseLibrary(parsed: List<List<SourceFile>>|LoadErrors, library: Library): 
 class [final] LoadErrors(diagnostics: Set<Diagnostic>)
 
 fun parseUnits(sources: List<LibSource>): List<SourceFile>|LoadErrors
-  fun withUnit(found: (files: List<SourceFile>, errors: Set<Diagnostic>),
-      source: LibSource): (files: List<SourceFile>, errors: Set<Diagnostic>)
-    ret match(parseUnit(source))
+  fun withUnit(found: (files: List<SourceFile>, errors: Set<Diagnostic>), source: LibSource,
+      unit: List<Statement>|Set<Diagnostic>): (files: List<SourceFile>, errors: Set<Diagnostic>)
+    ret match(unit)
       (failures: Set<Diagnostic>) => (files = found.files, errors = union(found.errors, failures))
       (parsed: List<Statement>) => (files = append(found.files, SourceFile(source.fileName, parsed)),
           errors = found.errors)
 
-  ret sortBy(sources, (first, second) => first.fileName < second.fileName)
-      |> (sorted) => fold(sorted, (files = List<SourceFile>(), errors = Set<Diagnostic>()), withUnit)
-      |> (found) => isEmpty(found.errors) ? found.files : LoadErrors(found.errors)
+  let sorted = sortBy(sources, (first, second) => first.fileName < second.fileName)
+  # Each unit is parsed on a task of its own.
+  let found = zipFold(sorted, powerMap(sorted, parseUnit), (files = List<SourceFile>(), errors = Set<Diagnostic>()),
+      withUnit)
+  ret isEmpty(found.errors) ? found.files : LoadErrors(found.errors)
 
 # One unit's statements, or its parse errors, each where it is in the unit.
 fun parseUnit(source: LibSource): List<Statement>|Set<Diagnostic>
@@ -1234,7 +1235,7 @@ fun _cIsBigintRet(ret2: TypeSpec|None): Bool
 
 fun _cEmit(files: List<SourceFile>, mainName: String, optLevel: Int, profile: Bool, headers: List<String>,
     inl: OptimiserOptions): (outs: List<String>, code: Int)
-  let discriminators = collectDiscriminatorIds(programStatements(files))
+  let discriminators = collectDiscriminatorIds(files)
   let out = timed("codegen", "create_c_code",
       () => createCCode(files, mainName, optLevel, discriminators, headers, profile, inl))
   ret isEmpty(out.errors) ? (out.parts, 0) : (prepend($"{join(out.errors, "\n")}\n", List()), 1)

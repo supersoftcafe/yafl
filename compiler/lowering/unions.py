@@ -4,11 +4,13 @@ import pyast.statement as s
 import pyast.typespec as t
 import pyast.resolver as g
 import pyast.rewrite as rw
+from pyast.source_files import SourceFile, program_statements, scan_each_file
 
 
-def collect_discriminator_ids(statements: list[s.Statement]) -> dict[str, int]:
+def collect_discriminator_ids(files: list[SourceFile]) -> dict[str, int]:
     """Walk all compiled statements and assign globally unique integer discriminator IDs
-    to every type that appears as a variant inside a CombinationSpec.
+    to every type that appears as a variant inside a CombinationSpec. Each file finds
+    the variants in its own statements; they are numbered in file order.
 
     Key   = type.as_unique_id_str()  (structural, order-independent for unions)
     Value = globally unique integer, assigned in encounter order
@@ -30,13 +32,23 @@ def collect_discriminator_ids(statements: list[s.Statement]) -> dict[str, int]:
         if uid is not None and uid not in ids:
             ids[uid] = len(ids) + 1
 
-    def visit(_, thing):
-        if isinstance(thing, t.CombinationSpec):
-            for variant in thing.types:
-                assign(variant.as_unique_id_str())
-        return rw.UNCHANGED
+    def variants_in(statements: list[s.Statement]) -> list[str | None]:
+        """The unique id of each type that is a variant of a union in one
+        file, once, in encounter order."""
+        found: dict[str | None, None] = {}
 
-    resolver = g.ResolverRoot(statements)
+        def visit(_, thing):
+            if isinstance(thing, t.CombinationSpec):
+                found.update(dict.fromkeys(variant.as_unique_id_str() for variant in thing.types))
+            return rw.UNCHANGED
+
+        # Nothing is resolved by name, so the walk needs no resolver of the
+        # program.
+        for statement in statements:
+            statement.search_and_replace(g.ResolverRoot([]), visit)
+        return list(found)
+
+    statements = program_statements(files)
     # Enum leaves first, taken from the root enum STATEMENTS in statement
     # order. is_complex DERIVES from the breaker analysis — no stamps, no
     # stale copies to distrust.
@@ -47,7 +59,8 @@ def collect_discriminator_ids(statements: list[s.Statement]) -> dict[str, int]:
                 and stmt._enum_spec is not None and stmt.name in breakers:
             for leaf in stmt._enum_spec.all_leaf_names:
                 assign(f"enumleaf({t.enum_leaf_object_name(stmt.name, leaf)})")
-    for stmt in statements:
-        stmt.search_and_replace(resolver, visit)
+    for variants in scan_each_file(files, variants_in):
+        for uid in variants:
+            assign(uid)
 
     return ids

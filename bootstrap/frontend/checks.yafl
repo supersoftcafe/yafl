@@ -19,6 +19,7 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Frontend::CompileStmt
 import Bootstrap::Nodes::Expression
@@ -31,14 +32,21 @@ import Bootstrap::Types::CheckTypes
 class [final] Diag(failures: Set<Diagnostic>, warnings: Set<Diagnostic>)
 
 # compiler.py's __collect_diagnostics, the main check included: a program with
-# no main (or two) fails here, with every other diagnostic beside it.
-# `wholeProgram`: false for statements that are not one program to build (a
-# library, or an editor's folder that may hold several, #26), which are not
-# counted for a main.
-fun collectDiagnostics(statements: List<Statement>, resolver: Resolver, enabledWarnings: Set<String>,
+# no main (or two) fails here, with every other diagnostic beside it. Each file
+# is checked on a task of its own against `resolver`, the whole program's.
+# `wholeProgram`: false for files that are not one program to build (a library,
+# or an editor's folder that may hold several, #26), which are not counted for
+# a main.
+fun collectDiagnostics(files: List<SourceFile>, resolver: Resolver, enabledWarnings: Set<String>,
     wholeProgram: Bool): Diag
-  fun checked(errors: Set<Diagnostic>, statement: Statement): Set<Diagnostic>
-    ret union(errors, checkStmtKind(statement, scopeResolver(statement, resolver), None))
+  # What `check` reports of every file.
+  fun reported(check: (:List<Statement>): Set<Diagnostic>): Set<Diagnostic>
+    ret fold(scanEachFile(files, check), noErrs(), (errors, found) => union(errors, found))
+
+  fun checked(statements: List<Statement>): Set<Diagnostic>
+    ret fold(statements, noErrs(),
+        (errors, statement) =>
+            union(errors, checkStmtKind(statement, scopeResolver(statement, resolver), None)))
 
   fun isMain(statement: Statement): Bool
     ret match(statement)
@@ -47,30 +55,29 @@ fun collectDiagnostics(statements: List<Statement>, resolver: Resolver, enabledW
       () => false
 
   fun withMainCount(errors: Set<Diagnostic>): Set<Diagnostic>
-    let mains = fold(statements, 0, (count, statement) => isMain(statement) ? count + 1 : count)
+    let mains = fold(programStatements(files), 0, (count, statement) => isMain(statement) ? count + 1 : count)
     if mains == 0
       ret add(errors, Diagnostic(syntheticLine("none", 0, 0), "No main function found"))
     if mains > 1
       ret add(errors, Diagnostic(syntheticLine("none", 0, 0), "Too many main functions defined"))
     ret errors
 
-  let untyped = _untypedParamErrors(statements, resolver)
+  let untyped = reported((statements) => _untypedParamErrors(statements, resolver))
   if !isEmpty(untyped)
     ret Diag(untyped, noErrs())
-  let future = _futureGlobalErrors(statements)
+  let future = reported(_futureGlobalErrors)
   if !isEmpty(future)
     ret Diag(future, noErrs())
   # A disabled warning category (see warnings) never enters the diagnostic
   # stream at all: not on success, not folded into a failure's combined
   # printout either. Python's __collect_diagnostics is the same single choke
   # point.
-  let checks = filter(fold(statements, noErrs(), checked),
-      (err) => !err.isWarning || contains(enabledWarnings, err.category))
+  let checks = filter(reported(checked), (err) => !err.isWarning || contains(enabledWarnings, err.category))
   let diagnostics = wholeProgram ? withMainCount(checks) : checks
   let warnings = filter(diagnostics, (err) => err.isWarning)
   if !all(diagnostics, (err) => err.isWarning)
     ret Diag(diagnostics, warnings) # some real error: fail with all
-  let named = _namedSpecErrors(statements, resolver)
+  let named = reported((statements) => _namedSpecErrors(statements, resolver))
   ret isEmpty(named) ? Diag(noErrs(), warnings) : Diag(named, warnings)
 
 

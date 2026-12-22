@@ -16,6 +16,7 @@ import Bootstrap::Ast::Specs
 import Bootstrap::Ir::Ir
 import Bootstrap::Nodes::Statement::Lets
 import Bootstrap::Resolve::Resolver
+import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
 
@@ -43,17 +44,19 @@ fun lowerLazyLets(files: List<SourceFile>): List<SourceFile>
 
   # The declared type of every deferred let, by name: compile has uniquified
   # local names, so one Dict serves every scope.
-  fun collected(acc: Dict<String, TypeSpec>, statement: Statement): Dict<String, TypeSpec>
+  fun collected(found: Dict<String, TypeSpec>, statement: Statement): Dict<String, TypeSpec>
     ret match(statement)
-      (variable: LetStatement(declaredType = declared: TypeSpec)) if isDeferredInit(variable) => put(acc, variable.name,
-          declared)
-      () => acc
+      (variable: LetStatement(declaredType = declared: TypeSpec)) if isDeferredInit(variable) => put(found,
+          variable.name, declared)
+      () => found
 
-  fun unchanged(acc: Dict<String, TypeSpec>, _expression: Expression): Dict<String, TypeSpec>
-    ret acc
+  fun unchanged(found: Dict<String, TypeSpec>, _expression: Expression): Dict<String, TypeSpec>
+    ret found
 
   let promotedFiles = eachFile(files, (statements) => powerMap(statements, promoted) |> _splitDeferredDestructures)
-  let lazies = foldStatements(programStatements(promotedFiles), collected, unchanged, Dict<String, TypeSpec>())
+  let lazies = scanEachFile(promotedFiles,
+      (statements) => foldStatements(statements, collected, unchanged, Dict<String, TypeSpec>()))
+      |> (inFiles) => fold(inFiles, Dict<String, TypeSpec>(), putAllIfAbsent)
 
   fun reference(expression: Expression): Expression|None
     ret match(expression)

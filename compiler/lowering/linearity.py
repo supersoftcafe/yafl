@@ -31,6 +31,7 @@ import pyast.statement as s
 import pyast.typespec as t
 import pyast.resolver as g
 import pyast.rewrite as rw
+from pyast.source_files import SourceFile, scan_each_file
 
 
 # An obligation is (root binding name, field-path to a linear leaf).
@@ -43,13 +44,17 @@ Obligation = tuple[str, Path]
 _LINEAR_FN: Any = object()
 
 
-def check_linearity(statements: list[s.Statement], resolver: g.Resolver) -> list[Error]:
-    """Entry point — return a list of linearity errors (empty if clean)."""
-    checker = _Checker(resolver)
-    for statement in statements:
-        checker.visit_toplevel(statement)
-    checker.check_instantiations(statements)
-    return checker.errors
+def check_linearity(files: list[SourceFile], resolver: g.Resolver) -> list[Error]:
+    """Entry point — return a list of linearity errors (empty if clean), each
+    file checked on its own against `resolver`, the whole program's."""
+    def errors_in(statements: list[s.Statement]) -> list[Error]:
+        checker = _Checker(resolver)
+        for statement in statements:
+            checker.visit_toplevel(statement)
+        checker.check_instantiations(statements)
+        return checker.errors
+
+    return [error for errors in scan_each_file(files, errors_in) for error in errors]
 
 
 # ─── linearity of types ──────────────────────────────────────────────────

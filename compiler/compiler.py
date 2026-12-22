@@ -88,8 +88,10 @@ import pyast.resolver as g
 import pyast.typespec as t
 import pyast.rewrite as rw
 import pyast.hints as hints
-from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
+from pyast.source_files import (SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files,
+                                scan_each_file)
 from dataclasses import dataclass, fields
+from typing import Callable
 
 from parsing.tokenizer import tokenize, LineRef
 from parsing.parselib import Error
@@ -524,42 +526,49 @@ def __check_untyped_params(statements: list[s.Statement], resolver: g.Resolver) 
     return errors
 
 
-def __collect_diagnostics(statements: list[s.Statement],
+def __collect_diagnostics(files: list[SourceFile],
                           resolver: g.Resolver,
                           enabled_warnings: frozenset[str] = warning_flags.resolve_enabled_warnings([]),
                           whole_program: bool = True) -> tuple[list[Error], list[Error]]:
-    """The post-convergence diagnostic phases, in driver order.
-    `whole_program`: false for statements that are not one program to build
+    """The post-convergence diagnostic phases, in driver order, each file
+    checked on its own against `resolver`, the whole program's.
+    `whole_program`: false for files that are not one program to build
     (the port's language server, #26), which are not counted for a main. Returns
     (failures, warnings): a non-empty `failures` is exactly the list the
     driver fails with (which may include warnings — on failure everything
     prints together); `warnings` carries through on success. Shared by the
     driver and the bootstrap check contract, so the two cannot drift."""
+    def reported(check: Callable[[list[s.Statement]], list[Error]]) -> list[Error]:
+        """What `check` reports of each file, in file order."""
+        return [error for errors in scan_each_file(files, check) for error in errors]
+
     # A non-generic parameter left untyped after convergence is uninferable —
     # surface it (with call-site clues) before the check phase, where it would
     # otherwise show up as a confusing downstream "Failed to resolve" instead.
-    untyped_errors = __check_untyped_params(statements, resolver)
+    untyped_errors = reported(lambda statements: __check_untyped_params(statements, resolver))
     if untyped_errors:
         return untyped_errors, []
 
     # `[future]` is a LOCAL-let feature: a global initialises at startup,
     # before the worker pool is useful, and the global lazy codegen path has
     # no post site — it would silently behave as `[lazy]`. Reject instead.
-    future_global_errors = [
-        Error(stmt.line_ref, "[future] is not supported on a global let — "
-                             "it initialises at startup; use [lazy]")
-        for stmt in statements
-        if isinstance(stmt, s.BindingStatement) and stmt.is_future_init()]
+    future_global_errors = reported(lambda statements: [
+        Error(statement.line_ref, "[future] is not supported on a global let — "
+                                  "it initialises at startup; use [lazy]")
+        for statement in statements
+        if isinstance(statement, s.BindingStatement) and statement.is_future_init()])
     if future_global_errors:
         return future_global_errors, []
 
-    diagnostics = [x for stmt in statements for x in stmt.check(__stmt_scope_resolver(stmt, resolver), None)]
+    diagnostics = reported(lambda statements: [
+        diagnostic for statement in statements
+        for diagnostic in statement.check(__stmt_scope_resolver(statement, resolver), None)])
     # A disabled warning category (see warning_flags.py) never enters the
     # diagnostic stream at all — not on success, not folded into a failure's
     # combined error+warning printout either.
     diagnostics = [x for x in diagnostics if x.severity != "warning" or x.category in enabled_warnings]
-    mains = [stmt for stmt in statements
-             if isinstance(stmt, s.FunctionStatement) and __is_main_function(stmt)]
+    mains = [statement for statement in program_statements(files)
+             if isinstance(statement, s.FunctionStatement) and __is_main_function(statement)]
     if whole_program and not mains:
         diagnostics += [Error(LineRef.synthetic("none", 0, 0), "No main function found")]
     elif whole_program and len(mains) > 1:
@@ -575,16 +584,22 @@ def __collect_diagnostics(statements: list[s.Statement],
     # Catch any NamedSpec that the compile loop failed to resolve, looked up
     # under each statement's own scope, so a type that is there but private
     # to another namespace (#17) says so.
-    named_spec_errors: list[Error] = []
-    def _find_named_specs(scoped, thing):
-        if isinstance(thing, t.NamedSpec):
-            hidden = scoped.find_hidden_type(thing.name)
-            named_spec_errors.append(
-                g.private_error(thing.line_ref, thing.name, g.namespace_of(hidden[0].unique_name)) if hidden
-                else Error(thing.line_ref, f"Failed to resolve type '{thing.name}'"))
-        return thing
-    for stmt in statements:
-        stmt.search_and_replace(__stmt_scope_resolver(stmt, resolver), _find_named_specs)
+    def unresolved_types(statements: list[s.Statement]) -> list[Error]:
+        errors: list[Error] = []
+
+        def _find_named_specs(scoped, thing):
+            if isinstance(thing, t.NamedSpec):
+                hidden = scoped.find_hidden_type(thing.name)
+                errors.append(
+                    g.private_error(thing.line_ref, thing.name, g.namespace_of(hidden[0].unique_name)) if hidden
+                    else Error(thing.line_ref, f"Failed to resolve type '{thing.name}'"))
+            return thing
+
+        for statement in statements:
+            statement.search_and_replace(__stmt_scope_resolver(statement, resolver), _find_named_specs)
+        return errors
+
+    named_spec_errors = reported(unresolved_types)
     if named_spec_errors:
         return named_spec_errors, warnings
     return [], warnings
@@ -840,16 +855,15 @@ def __checked_program(files: list[SourceFile], base: g.ResolverRoot | None,
     """The check phase, after the drops re-convergence: diagnostics, then
     linearity on a clean check. Once the diagnostics pass, their warnings
     ride along whatever fails later."""
-    new_statements = program_statements(files)
     resolver = root_resolver_of_files(files, base)
-    failures, warnings = __collect_diagnostics(new_statements, resolver, enabled_warnings, whole_program)
+    failures, warnings = __collect_diagnostics(files, resolver, enabled_warnings, whole_program)
     if failures:
         return _Failed(failures, [])
 
     # Linear-type check: runs on the converged, type-resolved templates
     # (pre-monomorphisation). Each `<[linear] T>` generic body is checked
     # once here; the instantiation-site kind check lives in generics.py.
-    linearity_errors = lowering.linearity.check_linearity(new_statements, resolver)
+    linearity_errors = lowering.linearity.check_linearity(files, resolver)
     if linearity_errors:
         return _Failed(linearity_errors, warnings)
     return _Analysed(files, warnings)
@@ -964,7 +978,7 @@ def __iterate_and_compile(layers: list[list[SourceFile]],
     # Stamp every block/return with its exit identifiers, last — after every
     # pass that can create or copy blocks — so each block instance is unique.
     files = each_file(files, lowering.block_exits.assign_block_exits)
-    union_discriminators = lowering.unions.collect_discriminator_ids(program_statements(files))
+    union_discriminators = lowering.unions.collect_discriminator_ids(files)
     c_parts = __create_c_code(files, mains[0], optimization_level=optimization_level,
                               union_discriminators=union_discriminators, headers=headers, profile=profile,
                               optimiser=optimiser or OptimiserOptions())

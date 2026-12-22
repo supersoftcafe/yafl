@@ -8,6 +8,7 @@ import System::Containers
 
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::UnionRepr
 import Bootstrap::Lower::Ast::ComplexEnums
@@ -16,8 +17,10 @@ import Bootstrap::Nodes::Statement::Types
 # Ids in encounter order, from 1: 0 is the vtable default, "never dispatched
 # on". The complex enums' leaves come first, keyed `enumleaf(<leaf object
 # name>)`, from the root enum statements in statement order; then each union
-# variant, keyed by its unique id, over the tree walk.
-fun collectDiscriminatorIds(statements: List<Statement>): Dict<String, Int>
+# variant, keyed by its unique id: each file finds those in its own statements,
+# and they are numbered in file order.
+fun collectDiscriminatorIds(files: List<SourceFile>): Dict<String, Int>
+  let statements = programStatements(files)
   let breakers = computeBreakers(statements)
 
   fun assign(ids: Dict<String, Int>, id: String): Dict<String, Int>
@@ -27,13 +30,22 @@ fun collectDiscriminatorIds(statements: List<Statement>): Dict<String, Int>
     ret match(statement)
       (root: EnumStatement) if enumIsRootStmt(root) => match(asEnumVariant(root.enumSpec))
         (spec: EnumSpec) if contains(breakers, spec.rootName) => fold(spec.allLeafNames, ids,
-            (acc, leaf) => assign(acc, $"enumleaf({enumLeafObjectName(root.name, leaf)})"))
+            (named, leaf) => assign(named, $"enumleaf({enumLeafObjectName(root.name, leaf)})"))
         () => ids
       (:Statement) => ids
 
-  fun variants(ids: Dict<String, Int>, spec: TypeSpec): Dict<String, Int>
-    ret match(spec)
-      (combination: CombinationSpec) => fold(combination.types, ids, (acc, variant) => assign(acc, uid(variant)))
-      (:TypeSpec) => ids
+  # The unique id of each type that is a variant of a union in one file, once,
+  # in encounter order.
+  fun variantsIn(fileStatements: List<Statement>): List<String>
+    ret foldAllSpecs(fileStatements, withVariants, (order = List<String>(), seen = Set<String>())).order
 
-  ret fold(statements, Dict<String, Int>(), leaves) |> (ids) => foldAllSpecs(statements, variants, ids)
+  fun withVariants(found: (order: List<String>, seen: Set<String>),
+      spec: TypeSpec): (order: List<String>, seen: Set<String>)
+    ret match(spec)
+      (combination: CombinationSpec) => fold(map(combination.types, uid), found,
+          (known, id) => contains(known.seen, id) ? known
+              : (order = append(known.order, id), seen = add(known.seen, id)))
+      (:TypeSpec) => found
+
+  ret fold(statements, Dict<String, Int>(), leaves)
+      |> (ids) => fold(powerFlatMap(files, (file) => variantsIn(file.statements)), ids, assign)

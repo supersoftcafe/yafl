@@ -12,7 +12,9 @@ One that reads anything of the rest of the program (a resolver, a table of
 every file's declarations) or reports something (errors, whether it changed
 anything) takes the files and returns them, with its report: it builds what it
 reads of the program itself, and runs its per-file work with each_file,
-each_file_reporting or each_file_with.
+each_file_reporting or each_file_with. What it gathers from the whole program
+(every string literal, every instantiation) it finds in each file on its own,
+with scan_each_file, and joins in file order.
 """
 from __future__ import annotations
 
@@ -63,6 +65,12 @@ def each_file_with(files: list[SourceFile], extras: list[X], work: Callable[[Sou
     """Each file with its counterpart in `extras`, one per file in file order,
     through `work`: the results in file order."""
     return [work(file, extra) for file, extra in zip(files, extras, strict=True)]
+
+
+def scan_each_file(files: list[SourceFile], scan: Callable[[list[s.Statement]], R]) -> list[R]:
+    """What `scan` finds in each file's statements, in file order: for work
+    that reads the files and makes nothing, such as a check."""
+    return [scan(file.statements) for file in files]
 
 
 def root_resolver_of_files(files: list[SourceFile], base: g.ResolverRoot | None = None) -> g.ResolverRoot:

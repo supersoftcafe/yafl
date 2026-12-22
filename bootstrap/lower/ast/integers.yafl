@@ -14,17 +14,19 @@ import Bootstrap::Ast::Specs
 # Across the program, so that one value is one global: each file's literals
 # rewritten, and the globals' own file ahead of the rest.
 fun fixGlobalIntegers(files: List<SourceFile>): List<SourceFile>
-  fun unchanged(acc: Set<Int>, _statement: Statement): Set<Int>
-    ret acc
+  fun unchanged(found: Set<Int>, _statement: Statement): Set<Int>
+    ret found
 
-  fun found(acc: Set<Int>, expression: Expression): Set<Int>
+  fun withLiteral(found: Set<Int>, expression: Expression): Set<Int>
     ret match(expression)
-      (literal: IntegerExpression) if literal.precision == 0 => add(acc, literal.value)
-      () => acc
+      (literal: IntegerExpression) if literal.precision == 0 => add(found, literal.value)
+      () => found
 
   # Sorted before numbering: the names are value-derived and never collide,
   # but the $integers line refs (index + 1) must not depend on set order.
-  let values = sort(foldStatements(programStatements(files), unchanged, found, Set<Int>()))
+  let values = scanEachFile(files, (statements) => foldStatements(statements, unchanged, withLiteral, Set<Int>()))
+      |> (inFiles) => fold(inFiles, Set<Int>(), (all, one) => union(all, one))
+      |> (all) => sort(all)
   let indices = fold(values, Dict<Int, Int>(), (acc, value) => put(acc, value, size(acc)))
 
   fun named(value: Int): String

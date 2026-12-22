@@ -47,7 +47,7 @@ import pyast.statement as s
 import pyast.resolver as g
 import pyast.utils as u
 import pyast.typespec as t
-from pyast.source_files import SourceFile, each_file, program_statements, root_resolver_of_files
+from pyast.source_files import SourceFile, each_file, root_resolver_of_files, scan_each_file
 
 
 def _make_empty_lambda_params(line_ref) -> s.DestructureStatement:
@@ -144,26 +144,29 @@ def lower_lazy_lets(files: list[SourceFile]) -> list[SourceFile]:
     resolver = root_resolver_of_files(files)
     files = each_file(files, lambda statements: _split_deferred_destructures(
         _promote_non_trivial_globals(statements, resolver)))
-    statements = program_statements(files)
-
-    # Pass 1 — collect the unique name + declared type of every `[lazy]` let
-    # reachable from `statements`.  After compile() local names are
-    # uniquified (`name@hash`), so the global dictionary suffices.
-    lazy_lets: dict[str, t.TypeSpec] = {}
-
-    def _collect(_resolver: g.Resolver, thing: Any) -> Any:
-        if (isinstance(thing, s.LetStatement)
-                and thing.is_deferred_init()
-                and thing.declared_type is not None):
-            lazy_lets[thing.name] = thing.declared_type
-        return rw.UNCHANGED
 
     # Nothing below is resolved by name, so the walks need no resolver of the
     # program.
     root = g.ResolverRoot([])
-    for statement in statements:
-        statement.search_and_replace(root, _collect)
 
+    # Pass 1 — collect the unique name + declared type of every `[lazy]` let.
+    # After compile() local names are uniquified (`name@hash`), so one
+    # dictionary serves the whole program.
+    def lazy_lets_in(statements: list[s.Statement]) -> dict[str, t.TypeSpec]:
+        found: dict[str, t.TypeSpec] = {}
+
+        def _collect(_resolver: g.Resolver, thing: Any) -> Any:
+            if (isinstance(thing, s.LetStatement)
+                    and thing.is_deferred_init()
+                    and thing.declared_type is not None):
+                found[thing.name] = thing.declared_type
+            return rw.UNCHANGED
+
+        for statement in statements:
+            statement.search_and_replace(root, _collect)
+        return found
+
+    lazy_lets = {name: declared for found in scan_each_file(files, lazy_lets_in) for name, declared in found.items()}
     if not lazy_lets:
         return files
 
