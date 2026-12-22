@@ -513,23 +513,6 @@ def first_pointer_field(t: Type) -> str | None:
     return None
 
 
-def is_task_check(expr: str, t: Type) -> str:
-    """Return a C expression (truthy when result is a task) for the given return type."""
-    if isinstance(t, DataPointer):
-        return f"PTR_IS_TASK({expr})"
-    if isinstance(t, FunctionPointer):
-        return f"PTR_IS_TASK(({expr}).o)"
-    if isinstance(t, Str):
-        return f"PTR_IS_TASK(({expr}).head)"
-    if isinstance(t, TaskWrapper):
-        return f"({expr}).task"
-    if isinstance(t, Struct):
-        fname = first_pointer_field(t)
-        if fname is not None:
-            return f"PTR_IS_TASK(({expr}).{mangle_name(fname)})"
-    raise ValueError(f"Cannot generate is_task_check for type {t}")
-
-
 def _flatten_primitives(t: Type) -> list[Type]:
     """Recursively decompose a type into its primitive slot types."""
     if isinstance(t, Struct):

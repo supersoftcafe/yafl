@@ -34,7 +34,7 @@ from codegen.ops import Operation, Call, Return, ReturnVoid, Move, Label, JumpIf
 from codegen.ir import Function, Object
 from codegen.typedecl import (
     FunctionPointer, Void, Struct, ImmediateStruct, DataPointer, Int, Type, Array,
-    TaskWrapper, first_pointer_field, is_task_check,
+    TaskWrapper,
 )
 from codegen.param import (
     ObjectField, StackVariable, LValue, GlobalVariable, NewStruct, GlobalFunction, Integer,
@@ -365,15 +365,6 @@ def __calculate_saved_vars(fn: Function) -> Function:
             ops = new_ops
 
     return dataclasses.replace(fn, ops=iterate(fn.ops))
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Basic-block splitting (unchanged logic, same output shape)
-# ─────────────────────────────────────────────────────────────────────────────
-
-def __vars_to_state_fields(vars: Iterable[StackVariable], state_name: str) -> dict[StackVariable, LValue]:
-    return {var: ObjectField(var.get_type(), __state_param_var, state_name, var.name, None)
-            for var in vars}
 
 
 # ── Heap-frame layout ─────────────────────────────────────────────────────────
@@ -1217,10 +1208,6 @@ def __create_state_machine_func(fn: Function, state_name: str,
     """
     non_terminal = basic_blocks[:-1]   # blocks that end with a non-tail call
     n = len(non_terminal)
-
-    def field_for(var: StackVariable) -> LValue:
-        return __state_field(var.name, var.get_type(), __state_param_var,
-                             state_name, layout)
 
     # Park stores skip values the machine can only ever have LOADED: a var
     # with no definition anywhere in the body (a loop-invariant — stream

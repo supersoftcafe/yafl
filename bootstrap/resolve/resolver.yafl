@@ -192,9 +192,8 @@ class [final] AmbEntry(amNs: List<String>, amSpec: TypeSpec, amOwn: List<String>
 # root query per namespace. Hashed spellings are never scope-retried, so
 # only @-free keys are viewed.
 # stMembers: per-class member index — class name -> (the class statement,
-# member key -> matching members in declaration order), the port twin of
-# Python ClassStatement.member_index() ("the by-name index is a dict hit",
-# base.py). Keys follow namePrefixes, so nameMatches semantics are a bucket
+# member key -> matching members in declaration order), so a member lookup is a
+# dict hit. Keys follow namePrefixes, so nameMatches semantics are a bucket
 # hit, exactly like the global index.
 class [final] MemberIdx(miClass: ClassStatement, miByKey: Dict<String, List<Statement>>)
 
@@ -240,8 +239,8 @@ fun indexStatements(statements: List<Statement>): Statements
       ret acc # imports and namespaces carry no name
     ret classified(addPrefixes(acc, name, statement), statement)
 
-  # member_index: ctor params (flattened to leaf lets) PLUS body statements, in
-  # declaration order.
+  # A class's members: ctor params (flattened to leaf lets) PLUS body
+  # statements, in declaration order.
   fun memberIndex(acc: Dict<String, MemberIdx>, statement: Statement): Dict<String, MemberIdx>
     ret match(statement)
       (cls: ClassStatement) => fold(concat(flattenParams(cls.parameters), cls.statements),
@@ -405,9 +404,8 @@ enum Resolver
   # in generate_expr.yafl. Carried on the root (rather than as a wrapping layer,
   # as Python does) because generate always starts from a fresh root built for
   # that one codegen run — there is no nested rebinding to support.
-  # rrEnumFields: the per-pass derived-enum-fields table (Python
-  # ResolverRoot.get_enum_fields' memo, precomputed eagerly here like
-  # stAmbient). None on direct RRoot builders, whose readers derive per
+  # rrEnumFields: the per-pass derived-enum-fields table, precomputed like
+  # stAmbient. None on direct RRoot builders, whose readers derive per
   # query exactly as before.
   # rrBoxedLeaves: the per-leaf value-struct-threshold analysis (Python
   # ResolverRoot.is_boxed_leaf's lazy set), keyed boxedLeafKey(root, leaf).

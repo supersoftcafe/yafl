@@ -68,13 +68,6 @@ def _is_interface(member: t.TypeSpec, resolver: g.Resolver) -> bool:
             and found[0].statement.is_interface)
 
 
-def _scalar_name(member: t.TypeSpec) -> str:
-    """The builtin scalar under a (possibly newtype-wrapped) scalar member."""
-    while isinstance(member, t.TupleSpec) and len(member.entries) == 1:
-        member = member.entries[0].type
-    return member.type_name
-
-
 def _pointer_word_kind(member: t.TypeSpec, resolver: g.Resolver) -> tuple | None:
     """The runtime dispatch kind of a union member IF it is representable as a
     single pointer-word (a heap pointer or a tagged immediate), looking through

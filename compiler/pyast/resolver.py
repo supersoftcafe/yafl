@@ -4,7 +4,6 @@ from enum import Enum
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-import codegen.typedecl as cg_t
 import codegen.param as cg_p
 import codegen.ops as cg_o
 
@@ -54,23 +53,6 @@ Sequence.register(Findings)
 # -yet-because-blocked. Everything else is built by `+`-ing bags together.
 EMPTY: Findings = Findings((), True)
 INCOMPLETE: Findings = Findings((), False)
-
-
-class FunctionBuilder:
-    stack_vars: dict[str, cg_t.Type]
-    operations: list[cg_o.Operation]
-
-    def __init__(self):
-        self.stack_vars = dict()
-        self.operations = list()
-
-    def add_op(self, op: cg_o.Operation):
-        self.operations.append(op)
-
-    def add_var(self, vtype: cg_t.Type) -> str:
-        name = f"var_{len(self.stack_vars)}"
-        self.stack_vars[name] = vtype
-        return name
 
 
 @dataclass(frozen=True)
@@ -235,14 +217,6 @@ class Resolver:
     def get_optimization_level(self) -> int:
         return 0
 
-    # An enum statement's derived fields. The base derives directly (identity
-    # vs state: the statement is the current truth); ResolverRoot overrides
-    # with a per-pass memo — the __ambient pattern — because member
-    # resolution asks ~938k times per self-compile and the derivation walks
-    # the whole variant tree each time.
-    def get_enum_fields(self, statement) -> tuple:
-        return statement.derive_all_fields()
-
     # The innermost in-progress [tail] loop's frame (read-only context for a
     # nested RecurExpression), or None outside any loop. Opaque here — only the
     # loop/recur expression nodes interpret it.
@@ -312,9 +286,6 @@ class DelegatingResolver(Resolver):
     def get_ambient_patterns(self, scopes: set[str] | None = None
                              ) -> "tuple[list[tuple[t.ClassSpec, tuple[str, ...]]], bool]":
         return self._parent.get_ambient_patterns(scopes)
-
-    def get_enum_fields(self, statement) -> tuple:
-        return self._parent.get_enum_fields(statement)
 
     def find_type_under(self, bare: str, scopes: tuple) -> "Findings":
         return self._parent.find_type_under(bare, scopes)
@@ -629,10 +600,6 @@ class ResolverRoot(Resolver):
         self.__base = base
         # Lazy per-pass memo for get_ambient_patterns (roots are per-pass).
         self.__ambient = None
-        # Lazy per-pass memo for get_enum_fields, keyed by statement name —
-        # same lifetime, same safety argument: a changed statement set is a
-        # new root, so a stale entry cannot be observed.
-        self.__enum_fields: dict[str, tuple] = {}
         # Lazy breaker analysis (derived is_complex) — computed once per
         # resolver from its own statements, the same lifetime as every other
         # per-pass cache. The port computes it when the root is built: reading
@@ -802,13 +769,6 @@ class ResolverRoot(Resolver):
     def get_trait_instances(self) -> "list[s.TraitInstanceStatement]":
         own = list(self.__statements.instances)
         return own if self.__base is None else self.__base.get_trait_instances() + own
-
-    def get_enum_fields(self, statement) -> tuple:
-        cached = self.__enum_fields.get(statement.name)
-        if cached is None:
-            cached = statement.derive_all_fields()
-            self.__enum_fields[statement.name] = cached
-        return cached
 
     def get_ambient_patterns(self, scopes: set[str] | None = None
                              ) -> "tuple[list[tuple[t.ClassSpec, tuple[str, ...]]], bool]":
