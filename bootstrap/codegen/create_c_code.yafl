@@ -1,5 +1,5 @@
 # compiler.py's C half: __create_c_code, __create_entry_point and
-# __ensure_lazy_machinery. The passes run in Python's order; where Python
+# __with_lazy_machinery. The passes run in Python's order; where Python
 # raises on a failed validation, the port returns the errors.
 namespace Bootstrap::Codegen::CreateCCode
 
@@ -71,15 +71,15 @@ class [final] OptimiserOptions(threshold: Int, literalDiscovery: Bool, stepBudge
 let optimiserDefaults = OptimiserOptions(cutoffComplexity, true, stepLimit)
 # Literal discovery's bounds (#159, #165, #169): at most four passes of both
 # stages while globals settle; within each, at most eight rounds of stage 1
-# while branches are decided or loops run, then four of stage 2.
+# while branches are decided or loops run, then at most four of stage 2 while
+# one promotes or settles anything.
 let _literalPassLimit = 4
 let _literalRoundLimit = 8
 let _staticRoundLimit = 4
 
 # The C text of the program, or the errors a validation found.
-fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: Int,
-    discriminators: Dict<String, Int>, headers: List<String>, profile: Bool,
-    optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
+fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: Int, discriminators: Dict<String, Int>,
+    headers: List<String>, profile: Bool, optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
   # One statement's IR: its functions, objects and globals, in an application
   # of its own.
   fun codegenStatement(statement: Statement, resolver: Resolver): Application
@@ -240,8 +240,8 @@ fun _withLazyMachinery(files: List<ApplicationFile>, sources: List<SourceFile>,
     let machinery = lazyMachinery(valueType)
     ret fold(machinery.objects, withMachinery, appPutObjectIfAbsent)
         |> (withObjects) => fold(machinery.functions, withObjects,
-            (withFunctions, function) => appHasFunction(withFunctions, function.name) ? withFunctions
-                : appPutFunction(withFunctions, function))
+            (withFunctions, function) =>
+                appHasFunction(withFunctions, function.name) ? withFunctions : appPutFunction(withFunctions, function))
 
   # One file's types, each once, in first-seen order.
   fun lazyTypesIn(statements: List<Statement>): List<CType>
@@ -281,8 +281,7 @@ fun _optimiseLevelOne(files: List<ApplicationFile>, optimiser: OptimiserOptions)
 # initialiser is now a constant settles. A settled global is a constant for
 # every initialiser and call that reads it (#169), so both stages run again
 # while globals settle.
-fun [tail] _literalPasses(files: List<ApplicationFile>, optimiser: OptimiserOptions,
-    pass: Int): List<ApplicationFile>
+fun [tail] _literalPasses(files: List<ApplicationFile>, optimiser: OptimiserOptions, pass: Int): List<ApplicationFile>
   let lazy = lazyGlobals(files)
   let called = optimiser.literalDiscovery
       ? timed("o1", $"literal_calls.{pass}", () => _literalRounds(files, optimiser.stepBudget, 0))
@@ -302,11 +301,10 @@ fun [tail] _literalRounds(files: List<ApplicationFile>, budget: Int, round: Int)
       ? _literalRounds(branches.files, budget, round + 1)
       : branches.files
 
+# Stage 2, round by round, until one promotes and settles nothing.
 fun [tail] _staticRounds(files: List<ApplicationFile>, round: Int): List<ApplicationFile>
-  if round >= _staticRoundLimit
-    ret files
-  ret timed("o1", "static_round", () => convertStaticObjectsPass(files))
-      |> (converted) => _staticRounds(converted, round + 1)
+  let converted = timed("o1", "static_round", () => convertStaticObjectsPass(files))
+  ret converted.changed && round + 1 < _staticRoundLimit ? _staticRounds(converted.files, round + 1) : converted.files
 
 # -O1 and up, before async lowering: branch threading, copy propagation and
 # the known-value folds, each unlocking the next, until the shape stops

@@ -14,7 +14,7 @@ from codegen.ir import Function, Global, Object
 from codegen.ops import NewObject, Return
 from codegen.param import ArrayElement, GlobalFunction, Integer, NewStruct, ObjectField, StackVariable
 from lowering.canonicalise import canonicalise
-from tests.test_representation_dedup import merged
+from tests.testutil import with_identical_merged
 
 PTR = t.DataPointer()
 I64 = t.Int(64)
@@ -89,8 +89,8 @@ class TestObjectFields(unittest.TestCase):
         fa = fn("fa", NewObject("A", x), Return(ObjectField(I64, x, "A", "v@aaaaaa", None)))
         fb = fn("fb", NewObject("B", x), Return(ObjectField(I64, x, "B", "w@bbbbbb", None)))
         a = app([obj("A", ("v@aaaaaa", I64)), obj("B", ("w@bbbbbb", I64))], [fa, fb, entry("fa", "fb")])
-        self.assertEqual(2, len(merged(a).objects))
-        out = merged(canonical(a))
+        self.assertEqual(2, len(with_identical_merged(a).objects))
+        out = with_identical_merged(canonical(a))
         self.assertEqual(["A"], list(out.objects))
         self.assertEqual(["fa", "__entrypoint__"], list(out.functions))
 

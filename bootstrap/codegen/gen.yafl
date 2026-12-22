@@ -53,8 +53,8 @@ fun genFiles(applications: List<Application>, headers: List<String>,
   # --profile numbers the non-foreign functions 0..N-1 in emission order,
   # file by file.
   let profileIds = profile
-      ? filter(functions, (function) => function.foreignSymbol is None)
-          |> (profiled) => fold(profiled, Dict<String, Int>(), (ids, function) => put(ids, function.name, size(ids)))
+      ? (filter(functions, (function) => function.foreignSymbol is None)
+          |> (profiled) => fold(profiled, Dict<String, Int>(), (ids, function) => put(ids, function.name, size(ids))))
       : None
   let files = powerMap(applications,
       (application) => _fileC(application, program, lookups.methodIds, lookups.vtableSizes, profileIds))
@@ -83,8 +83,7 @@ fun genFiles(applications: List<Application>, headers: List<String>,
           (soFar, section) => (parts = _joined(section, soFar.first ? soFar.parts : append(soFar.parts, "\n\n")),
               first = false))
   ret (parts = fold(filter(map(files, (file) => file.functions), (bodies) => !isEmpty(bodies)),
-          (parts = parts.parts, unit = 0), guarded).parts,
-      errors = List())
+      (parts = parts.parts, unit = 0), guarded).parts, errors = List())
 
 # A name held by two files is a compiler bug: each file would declare it, and
 # the program view keeps only one. The errors name the files, rather than let
@@ -95,25 +94,24 @@ fun _namesInTwoFiles(applications: List<Application>): List<String>
         map(appObjects(application), (entity) => entity.name))
         |> (both) => concat(both, map(appGlobals(application), (entity) => entity.name))
 
-  fun checked(soFar: (fileOf: Dict<String, Int>, errors: List<String>, position: Int),
-      application: Application): (fileOf: Dict<String, Int>, errors: List<String>, position: Int)
-    let found = fold(names(application), (fileOf = soFar.fileOf, errors = soFar.errors),
+  fun checked(soFar: (fileOf: Dict<String, Int>, errors: List<String>),
+      at: (position: Int, item: Application)): (fileOf: Dict<String, Int>, errors: List<String>)
+    ret fold(names(at.item), soFar,
         (seen, name) => match(get(seen.fileOf, name))
           # A function and an object of one file may share a name (a lambda
           # and its closure class).
-          (first: Int) if first == soFar.position => seen
+          (first: Int) if first == at.position => seen
           (first: Int) => (fileOf = seen.fileOf,
-              errors = append(seen.errors, $"compiler bug: '{name}' is in files {first} and {soFar.position}"))
-          () => (fileOf = put(seen.fileOf, name, soFar.position), errors = seen.errors))
-    ret (fileOf = found.fileOf, errors = found.errors, position = soFar.position + 1)
+              errors = append(seen.errors, $"compiler bug: '{name}' is in files {first} and {at.position}"))
+          () => (fileOf = put(seen.fileOf, name, at.position), errors = seen.errors))
 
-  ret fold(applications, (fileOf = Dict<String, Int>(), errors = List<String>(), position = 0), checked).errors
+  ret fold(enumerate(applications), (fileOf = Dict<String, Int>(), errors = List<String>()), checked).errors
 
 # `items` without their repeats, each where it first comes.
 fun _distinct(items: List<String>): List<String>
   ret fold(items, (kept = List<String>(), seen = Set<String>()),
-      (soFar, item) => contains(soFar.seen, item) ? soFar
-          : (kept = append(soFar.kept, item), seen = add(soFar.seen, item))).kept
+      (soFar, item) =>
+          contains(soFar.seen, item) ? soFar : (kept = append(soFar.kept, item), seen = add(soFar.seen, item))).kept
 
 fun _entryPointErrors(app: Application): List<String>
   let shape = StructType(listOf(StructMember("this", DataPointerType(false)),
@@ -161,12 +159,12 @@ class [final] _FileC(types: List<String>, typedefs: List<String>, forwards: List
 # One file's C, through a type cache of its own. `program` holds every file's
 # objects, for a static instance's class; `methodIds` and `vtableSizes` are the
 # program's vtable hashing, and `profileIds` its --profile numbering.
-fun _fileC(application: Application, program: Application, methodIds: Dict<String, Int>,
-    vtableSizes: Dict<String, Int>, profileIds: Dict<String, Int>|None): _FileC
+fun _fileC(application: Application, program: Application, methodIds: Dict<String, Int>, vtableSizes: Dict<String, Int>,
+    profileIds: Dict<String, Int>|None): _FileC
   let start = _Sections(emptyTypeCache, List(), List(), List(), List(), List(), List())
   let sections = fold(appFunctions(application), start, (emitted, function) => match(function.foreignSymbol)
-        (:String) => _genExtern(emitted, function)
-        () => _genFunction(emitted, function, profileIds ?> (ids: Dict<String, Int>) => get(ids, function.name)))
+    (:String) => _genExtern(emitted, function)
+    () => _genFunction(emitted, function, profileIds ?> (ids: Dict<String, Int>) => get(ids, function.name)))
       |> (functions) => fold(filter(appObjects(application), (object) => !object.isForeign), functions,
           (emitted, object) => _genObject(emitted, object, methodIds, vtableSizes))
       |> (objects) => fold(appGlobals(application), objects, (emitted, global) => _genGlobal(emitted, global, program))

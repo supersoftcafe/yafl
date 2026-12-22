@@ -50,18 +50,16 @@ fun programApplication(files: List<ApplicationFile>): Application
 # and an object may share one (a lambda and its closure class), but only within
 # one file.
 fun entityFiles(files: List<ApplicationFile>): Dict<String, Int>
-  fun held(known: Dict<String, Int>, application: Application, position: Int): Dict<String, Int>
+  fun held(fileOf: Dict<String, Int>, at: (position: Int, item: ApplicationFile)): Dict<String, Int>
     fun placed(known: Dict<String, Int>, name: String): Dict<String, Int>
-      ret put(known, name, position)
+      ret put(known, name, at.position)
 
-    ret known
-        |> (current) => fold(application.functionNames, current, placed)
-        |> (current) => fold(application.objectNames, current, placed)
-        |> (current) => fold(application.globalNames, current, placed)
+    ret fileOf
+        |> (current) => fold(at.item.application.functionNames, current, placed)
+        |> (current) => fold(at.item.application.objectNames, current, placed)
+        |> (current) => fold(at.item.application.globalNames, current, placed)
 
-  ret fold(files, (fileOf = Dict<String, Int>(), position = 0),
-      (soFar, file) => (fileOf = held(soFar.fileOf, file.application, soFar.position),
-          position = soFar.position + 1)).fileOf
+  ret fold(enumerate(files), Dict<String, Int>(), held)
 
 # The position of the file that holds `name`.
 fun fileHolding(fileOf: Dict<String, Int>, name: String): Int
@@ -81,9 +79,10 @@ fun eachFile(files: List<ApplicationFile>, work: (:Application): Application): L
 # it changed: the files, and the reports in file order.
 fun eachFileReporting<R>(files: List<ApplicationFile>,
     work: (:Application): (application: Application, report: R)): (files: List<ApplicationFile>, reports: List<R>)
-  let done = powerMap(files, (file: ApplicationFile) => work(file.application)
-      |> (out: (application: Application, report: R)) => (file = with file(application = out.application),
-          report = out.report))
+  let done = powerMap(files,
+      (file: ApplicationFile) => work(file.application)
+          |> (out: (application: Application, report: R)) => (file = with file(application = out.application),
+              report = out.report))
   ret (files = map(done, (one: (file: ApplicationFile, report: R)) => one.file),
       reports = map(done, (one: (file: ApplicationFile, report: R)) => one.report))
 
@@ -118,11 +117,11 @@ fun addedToProgram(files: List<ApplicationFile>, functions: List<Function>, obje
   fun added(application: Application): Application
     ret application
         |> (current) => fold(functions, current,
-            (withAdded, function) => appHasFunction(withAdded, function.name) ? withAdded
-                : appPutFunction(withAdded, function))
+            (withAdded, function) =>
+                appHasFunction(withAdded, function.name) ? withAdded : appPutFunction(withAdded, function))
         |> (current) => fold(objects, current, appPutObjectIfAbsent)
         |> (current) => fold(globals, current,
-            (withAdded, global) => contains(withAdded.globals, global.name) ? withAdded
-                : appPutGlobal(withAdded, global))
+            (withAdded, global) =>
+                contains(withAdded.globals, global.name) ? withAdded : appPutGlobal(withAdded, global))
 
   ret concat(dropLastOne(files), eachFile(takeLastOne(files), added))

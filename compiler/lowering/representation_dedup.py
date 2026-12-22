@@ -45,9 +45,9 @@ drops its own merged entities and redirects its own references.
 
 The first member of each group survives, objects before functions before
 globals, each file by file; references to the rest are rewritten to it and the
-rest are deleted. Runs last, after
-every optimisation has seen each function on its own, and not under
---profile, which must attribute time to the functions the source declares.
+rest are deleted. Runs last, after every optimisation has seen each function on
+its own, and not under --profile, which must attribute time to the functions
+the source declares.
 """
 from __future__ import annotations
 

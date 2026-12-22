@@ -61,9 +61,11 @@ fun resolvePinnableReads(files: List<ApplicationFile>): List<ApplicationFile>
   fun wrap(pointer: RValue): RValue
     ret RuntimeInvoke("object_resolve", NewStruct(listOf(NamedValue("o", pointer))), DataPointerType(false))
 
-  let pinnable = flatMap(files, (file) => appObjects(file.application))
-      |> (objects) => fold(objects, Set<String>(),
-          (names, object) => object.isPinnable ? add(names, object.name) : names)
+  fun pinnableIn(application: Application): Set<String>
+    ret fold(appObjects(application), Set<String>(),
+        (names, object) => object.isPinnable ? add(names, object.name) : names)
+
+  let pinnable = scanEachFileToSet(files, pinnableIn)
   if isEmpty(pinnable)
     ret files
   ret eachFunction(files,

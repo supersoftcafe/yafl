@@ -79,27 +79,33 @@ class [final] _Promotions(known: Dict<Int, String>, counter: Int, statics: List<
 
 # Promote NewObject constructions with all-static fields to static globals:
 # each in its function's file, after the file's own globals, and the literals
-# they read in the program's own file. A static's fields may read any file's
-# globals, so the machine reads the whole program. Each function is promoted
-# on a task of its own, as its statics are named after it (#246).
-fun promoteStaticObjects(files: List<ApplicationFile>): List<ApplicationFile>
+# they read in the program's own file; and whether there was any. A static's
+# fields may read any file's globals, so the machine reads the whole program.
+# Each function is promoted on a task of its own, as its statics are named
+# after it (#246).
+fun promoteStaticObjects(files: List<ApplicationFile>): (files: List<ApplicationFile>, promoted: Bool)
   let program = programApplication(files)
 
-  fun promoted(file: ApplicationFile): (file: ApplicationFile, literals: List<Global>)
+  fun promoted(file: ApplicationFile): (file: ApplicationFile, literals: List<Global>, promoted: Bool)
     let own = file.application
     let done = powerMap(appFunctions(own), (function) => _promoteOneFunction(program, function))
     let statics = filter(flatMap(done, (one) => one.statics), (global) => !contains(own.globals, global.name))
-    ret (file = with file(application = appOf(map(done, (one) => one.function), appObjects(own),
-            concat(appGlobals(own), statics))),
-        literals = flatMap(done, (one) => one.literals))
+    let application = appOf(map(done, (one) => one.function), appObjects(own), concat(appGlobals(own), statics))
+    ret (file = with file(application = application), literals = flatMap(done, (one) => one.literals),
+        promoted = !isEmpty(statics))
 
   let all = powerMap(files, promoted)
-  ret addedToProgram(map(all, (one) => one.file), List(), List(), flatMap(all, (one) => one.literals))
+  let literals = flatMap(all, (one) => one.literals)
+  ret (files = addedToProgram(map(all, (one) => one.file), List(), List(), literals),
+      promoted = any(all, (one) => one.promoted))
 
 # One iteration of: promote constructions → settle globals whose initialiser
-# is now a constant → trim.
-fun convertStaticObjectsPass(files: List<ApplicationFile>): List<ApplicationFile>
-  ret files |> promoteStaticObjects |> settleGlobals |> removedUnusedStuff
+# is now a constant → trim; and whether it promoted or settled any, so that
+# another may find more.
+fun convertStaticObjectsPass(files: List<ApplicationFile>): (files: List<ApplicationFile>, changed: Bool)
+  let constructions = promoteStaticObjects(files)
+  let globals = settleGlobals(constructions.files)
+  ret (files = removedUnusedStuff(globals.files), changed = constructions.promoted || globals.settled)
 
 
 # ── flat-struct global inits ────────────────────────────────────────────────

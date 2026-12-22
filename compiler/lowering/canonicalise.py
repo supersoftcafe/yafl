@@ -22,7 +22,7 @@ import dataclasses
 
 import codegen.param as p
 import codegen.typedecl as t
-from codegen.application_files import ApplicationFile, each_file
+from codegen.application_files import ApplicationFile, each_file, scan_each_file
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 
@@ -47,12 +47,15 @@ _KEPT_FIELD_NAMES = frozenset({"type", "array"})
 
 class _FieldRenames:
     """Every generated object's field names, each with its position's name:
-    a file reads any file's objects."""
+    each file's found on its own, as a file reads any file's objects."""
     def __init__(self, files: list[ApplicationFile]):
+        def renames_in(application: Application) -> dict[str, dict[str, str]]:
+            return {name: {field: field if field in _KEPT_FIELD_NAMES else f"$f{index}"
+                           for index, (field, _) in enumerate(entity.fields.fields)}
+                    for name, entity in application.objects.items() if not entity.is_foreign}
+
         self.renames: dict[str, dict[str, str]] = {
-            name: {field: field if field in _KEPT_FIELD_NAMES else f"$f{index}"
-                   for index, (field, _) in enumerate(entity.fields.fields)}
-            for file in files for name, entity in file.application.objects.items() if not entity.is_foreign}
+            name: names for found in scan_each_file(files, renames_in) for name, names in found.items()}
 
     def object(self, obj: Object) -> Object:
         r = self.renames.get(obj.name)

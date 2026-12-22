@@ -194,7 +194,8 @@ class OptimiserOptions:
 
 # Literal discovery's bounds (#159, #165, #169): at most four passes of both
 # stages while globals settle; within each, at most eight rounds of stage 1
-# while branches are decided or loops run, then four of stage 2.
+# while branches are decided or loops run, then at most four of stage 2 while
+# one promotes or settles anything.
 _LITERAL_PASS_LIMIT = 4
 _LITERAL_ROUND_LIMIT = 8
 _STATIC_ROUND_LIMIT = 4
@@ -319,7 +320,8 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
         # global, and a global whose initialiser is now a constant settles.
         # A settled global is a constant for every initialiser and call that
         # reads it (#169), so both stages run again while globals settle
-        # (bounded).
+        # (bounded). Its rounds stop when one changes nothing, or at the
+        # limit.
         for _ in range(_LITERAL_PASS_LIMIT):
             lazy = lowering.literal_discovery.lazy_globals(built)
             if optimiser.literal_discovery:
@@ -330,7 +332,9 @@ def __create_c_code(files: list[SourceFile], main: s.FunctionStatement, optimiza
                     if not decided and not again:
                         break
             for _ in range(_STATIC_ROUND_LIMIT):
-                built = lowering.staticinit.convert_static_objects_pass(built)
+                built, changed = lowering.staticinit.convert_static_objects_pass(built)
+                if not changed:
+                    break
             if not optimiser.literal_discovery or lowering.literal_discovery.lazy_globals(built) >= lazy:
                 break
 

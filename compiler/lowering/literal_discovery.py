@@ -1675,14 +1675,15 @@ def _is_lazy(global_: Global) -> bool:
     return global_.object_name is not None and global_.object_name.startswith(_STUB_PREFIX)
 
 
-def settle_globals(files: list[ApplicationFile]) -> list[ApplicationFile]:
+def settle_globals(files: list[ApplicationFile]) -> tuple[list[ApplicationFile], bool]:
     """Each lazy global whose initialiser just returns a constant is that
     constant: every read of it becomes the constant, and its forcing at
-    startup goes, so the global and its initialiser fall away. Each file
-    settles its own globals, against the program, then rewrites its own
-    functions' reads of every file's. A constant that needs literal globals
-    of its own (a computed string) brings them, named by their values, into
-    the program's own file; an object stays for stage 2's statics."""
+    startup goes, so the global and its initialiser fall away; and whether
+    there was any. Each file settles its own globals, against the program,
+    then rewrites its own functions' reads of every file's. A constant that
+    needs literal globals of its own (a computed string) brings them, named by
+    their values, into the program's own file; an object stays for stage 2's
+    statics."""
     program = program_application(files)
 
     def settled_in(application: Application) -> tuple[dict[str, RValue], dict[str, Global]]:
@@ -1701,7 +1702,7 @@ def settle_globals(files: list[ApplicationFile]) -> list[ApplicationFile]:
     found = scan_each_file(files, settled_in)
     settled = {name: constant for constants, _literals in found for name, constant in constants.items()}
     if not settled:
-        return files
+        return files, False
 
     def read_of(source: RValue) -> RValue | None:
         """The constant an eager global's read stands for (eager_globals made
@@ -1728,8 +1729,8 @@ def settle_globals(files: list[ApplicationFile]) -> list[ApplicationFile]:
                 ops.append(op)
         return dataclasses.replace(function, ops=tuple(ops)) if ops != list(function.ops) else function
 
-    return added_to_program(each_function(files, rewritten),
-                            globals=[global_ for _constants, literals in found for global_ in literals.values()])
+    literals = [global_ for _constants, read in found for global_ in read.values()]
+    return added_to_program(each_function(files, rewritten), globals=literals), True
 
 
 def _settled_constant(machine: Machine, global_: Global) -> tuple[RValue, Emitter] | None:

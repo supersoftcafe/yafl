@@ -41,12 +41,13 @@ from __future__ import annotations
 import dataclasses
 
 import codegen.typedecl as t
-from codegen.application_files import ApplicationFile, each_function
+from codegen.application_files import ApplicationFile, each_function, scan_each_file_to_set
 from codegen.param import ArrayElement, NewStruct, ObjectField, RValue, RuntimeInvoke
 
 
 def resolve_pinnable_reads(files: list[ApplicationFile]) -> list[ApplicationFile]:
-    pinnable = {name for file in files for name, entity in file.application.objects.items() if entity.is_pinnable}
+    pinnable = scan_each_file_to_set(files, lambda application: {
+        name for name, entity in application.objects.items() if entity.is_pinnable})
     if not pinnable:
         return files
 

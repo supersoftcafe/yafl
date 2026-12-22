@@ -487,7 +487,7 @@ class [final] _FileFalls(position: Int, dependents: Dict<String, List<_Node>>, p
 fun _fallenNodes(flows: List<_FileFlow>, fileOf: Dict<String, Int>): Array<Set<String>>
   # A file at the start of the walk, with the edges out of its own nodes that
   # every file found, and the falls.
-  fun starting(own: (position: Int, pinned: Set<String>)): _FileFalls
+  fun starting(own: (position: Int, item: _FileFlow)): _FileFalls
     fun withEdges(dependents: Dict<String, List<_Node>>, flow: _FileFlow): Dict<String, List<_Node>>
       ret match(get(flow.edges, own.position))
         (found: Dict<String, List<_Node>>) => fold(keys(found), dependents,
@@ -497,8 +497,9 @@ fun _fallenNodes(flows: List<_FileFlow>, fileOf: Dict<String, Int>): Array<Set<S
 
     let falls = fold(flows, Set<String>(),
         (known, flow) => union(known, get(flow.falls, own.position) ?? Set<String>()))
-    ret _FileFalls(own.position, fold(flows, Dict<String, List<_Node>>(), withEdges), own.pinned, Set<String>(),
-        filter(falls, (node) => !contains(own.pinned, node)), Dict())
+    let pinned = own.item.pinned
+    ret _FileFalls(own.position, fold(flows, Dict<String, List<_Node>>(), withEdges), pinned, Set<String>(),
+        filter(falls, (node) => !contains(pinned, node)), Dict())
 
   fun [tail] walked(walks: List<_FileFalls>): List<_FileFalls>
     if all(walks, (walk) => isEmpty(walk.arriving))
@@ -506,10 +507,8 @@ fun _fallenNodes(flows: List<_FileFlow>, fileOf: Dict<String, Int>): Array<Set<S
     let followed = powerMap(walks, (walk) => _followed(walk, fileOf))
     ret walked(powerMap(followed, (walk) => _withArrivals(walk, followed)))
 
-  let positioned = fold(flows, (files = List<(position: Int, pinned: Set<String>)>(), next = 0),
-      (known, flow) => (files = append(known.files, (position = known.next, pinned = flow.pinned)),
-          next = known.next + 1)).files
-  ret fold(walked(powerMap(positioned, starting)), Array<Set<String>>(), (fallen, walk) => push(fallen, walk.fallen))
+  ret fold(walked(powerMap(enumerate(flows), starting)), Array<Set<String>>(),
+      (fallen, walk) => push(fallen, walk.fallen))
 
 # `walk` once its arriving nodes are followed to all that fall with them within
 # the file.

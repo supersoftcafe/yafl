@@ -381,4 +381,3 @@ class _FileEmitter:
                 trailing = Struct(owner.fields.fields[1:])
                 self.__gc_roots.extend(
                     trailing.get_pointer_paths(f"{global_.to_c_name()}_data"))
-

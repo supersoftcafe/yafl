@@ -1599,8 +1599,7 @@ fun foldLiteralCalls(files: List<ApplicationFile>, budget: Int): (files: List<Ap
   let nothingFolded = _Pass(program, with emptyState(budget = budget), false, List(), Set())
 
   fun folded(application: Application): _Pass
-    ret fold(application.functionNames, nothingFolded,
-        (pass, name) => skipped(name) ? pass : _foldFunction(pass, name))
+    ret fold(application.functionNames, nothingFolded, (pass, name) => skipped(name) ? pass : _foldFunction(pass, name))
 
   fun isLiteral(pass: _Pass, global: Global): Bool
     ret contains(pass.literals, global.name)
@@ -2009,8 +2008,8 @@ fun _committed(acc: _FoldAcc, emitter: Emitter, ops: Array<Operation>, constants
   let builder = _builderOf(emitter)
   ret with acc(pass = with pass(app = fold(emitter.globals, pass.app, appPutGlobal),
       state = _applyShapes(pass.state, builder, emitter.statics), made = concat(pass.made, emitter.globals),
-      literals = union(pass.literals, emitter.literals)), counter = emitter.counter, ops = ops,
-      constants = constants, vars = concat(acc.vars, builder.vars), changed = true,
+      literals = union(pass.literals, emitter.literals)), counter = emitter.counter, ops = ops, constants = constants,
+      vars = concat(acc.vars, builder.vars), changed = true,
       available = fold(builder.objects, acc.available, (names, object) => add(names, object.register)))
 
 # The objects the builder built are literals, each in its register.
@@ -2107,12 +2106,12 @@ fun lazyGlobals(files: List<ApplicationFile>): Int
 
 # Each lazy global whose initialiser just returns a constant is that constant:
 # every read of it becomes the constant, and its forcing at startup goes, so
-# the global and its initialiser fall away. Each file settles its own globals,
-# against the program, then rewrites its own functions' reads of every file's.
-# A constant that needs literal globals of its own (a computed string) brings
-# them, named by their values, into the program's own file; an object stays
-# for stage 2's statics.
-fun settleGlobals(files: List<ApplicationFile>): List<ApplicationFile>
+# the global and its initialiser fall away; and whether there was any. Each
+# file settles its own globals, against the program, then rewrites its own
+# functions' reads of every file's. A constant that needs literal globals of
+# its own (a computed string) brings them, named by their values, into the
+# program's own file; an object stays for stage 2's statics.
+fun settleGlobals(files: List<ApplicationFile>): (files: List<ApplicationFile>, settled: Bool)
   let program = programApplication(files)
 
   # One file's settled globals, each with its constant and the emitter that
@@ -2126,10 +2125,11 @@ fun settleGlobals(files: List<ApplicationFile>): List<ApplicationFile>
 
   let found = scanEachFileToList(files, settledIn)
   if isEmpty(found)
-    ret files
+    ret (files = files, settled = false)
   let settled = fold(found, Dict<String, RValue>(), (constants, one) => put(constants, one.name, one.constant.param))
-  ret eachFunction(files, (function) => _settleIn(function, settled))
-      |> (rewritten) => addedToProgram(rewritten, List(), List(), flatMap(found, (one) => one.constant.emitter.globals))
+  let literals = flatMap(found, (one) => one.constant.emitter.globals)
+  let rewritten = eachFunction(files, (function) => _settleIn(function, settled))
+  ret (files = addedToProgram(rewritten, List(), List(), literals), settled = true)
 
 fun _settleOne(app: Application, stub: String): Emitted|None
   ret match(_closureOf(app, stub) ?> (name: String) => appFunction(app, name))

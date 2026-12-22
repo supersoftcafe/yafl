@@ -64,14 +64,16 @@ def _promote_one_function(fn: Function, app: Application) -> tuple[Function, lis
     return dataclasses.replace(fn, ops=tuple(ops), statics_made=counter[0]), statics, literals
 
 
-def promote_static_objects(files: list[ApplicationFile]) -> list[ApplicationFile]:
+def promote_static_objects(files: list[ApplicationFile]) -> tuple[list[ApplicationFile], bool]:
     """Promote NewObject constructions with all-static fields to static
     globals: each in its function's file, and the literals they read in the
-    program's own. A static's fields may read any file's globals, so the
-    machine reads the whole program."""
+    program's own; and whether there was any. A static's fields may read any
+    file's globals, so the machine reads the whole program."""
     program = program_application(files)
 
-    def promoted(app: Application) -> tuple[Application, dict[str, Global]]:
+    def promoted(app: Application) -> tuple[Application, tuple[dict[str, Global], bool]]:
+        """One file with its constructions promoted, the literals they read,
+        and whether there was any."""
         new_functions: dict[str, Function] = {}
         statics: dict[str, Global] = {}
         literals: dict[str, Global] = {}
@@ -81,16 +83,21 @@ def promote_static_objects(files: list[ApplicationFile]) -> list[ApplicationFile
             statics.update({global_.name: global_ for global_ in made})
             literals.update({global_.name: global_ for global_ in read})
         made = {name: global_ for name, global_ in statics.items() if name not in app.globals}
-        return dataclasses.replace(app, functions=new_functions, globals={**app.globals, **made}), literals
+        return (dataclasses.replace(app, functions=new_functions, globals={**app.globals, **made}),
+                (literals, bool(statics)))
 
-    promoted_files, literals = each_file_reporting(files, promoted)
-    return added_to_program(promoted_files, globals=[global_ for read in literals for global_ in read.values()])
+    promoted_files, reports = each_file_reporting(files, promoted)
+    literals = [global_ for read, _any in reports for global_ in read.values()]
+    return added_to_program(promoted_files, globals=literals), any(found for _read, found in reports)
 
 
-def convert_static_objects_pass(files: list[ApplicationFile]) -> list[ApplicationFile]:
+def convert_static_objects_pass(files: list[ApplicationFile]) -> tuple[list[ApplicationFile], bool]:
     """One iteration of: promote constructions → settle globals whose
-    initialiser is now a constant → trim."""
-    return lowering.trim.removed_unused_stuff(ld.settle_globals(promote_static_objects(files)))
+    initialiser is now a constant → trim; and whether it promoted or settled
+    any, so that another may find more."""
+    files, promoted = promote_static_objects(files)
+    files, settled = ld.settle_globals(files)
+    return lowering.trim.removed_unused_stuff(files), promoted or settled
 
 
 def _resolved_constants(val: RValue, machine: "ld.Machine", emitter: "ld.Emitter") -> RValue:

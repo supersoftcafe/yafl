@@ -7,6 +7,9 @@ import unittest
 from pathlib import Path
 
 import compiler as c
+from codegen.application_files import ApplicationFile
+from codegen.gen import Application
+from lowering.representation_dedup import merge_identical_representations
 
 _STDLIB_ROOT = Path(__file__).parent.parent / "stdlib"
 
@@ -293,6 +296,13 @@ def compile_errors(source: str, filename: str = "test.yafl", **kw) -> str:
     """What the compiler under test prints on stdout for `source` — its
     diagnostics — and nothing if it compiles cleanly."""
     return compile_c_result(source, filename, **kw).stdout
+
+
+def with_identical_merged(application: Application) -> Application:
+    """`application` with its identical entities merged, as a program of one
+    file."""
+    (file,) = merge_identical_representations([ApplicationFile("file.yafl", application)], False)
+    return file.application
 
 
 def assert_clean_compile(source: str, *, use_stdlib: bool = True) -> None:

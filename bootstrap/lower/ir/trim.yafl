@@ -43,11 +43,8 @@ fun removedUnusedStuff(files: List<ApplicationFile>): List<ApplicationFile>
         : noReferences
     ret _FileWalk(position, file, noReferences, arriving, Dict())
 
-  let walks = fold(files, (walks = List<_FileWalk>(), position = 0),
-      (soFar, file) => (walks = append(soFar.walks, starting(file, soFar.position)),
-          position = soFar.position + 1)).walks
-  let fileOf = entityFiles(files)
-  ret powerMap(_walked(walks, fileOf), _reachedOnly)
+  let walks = map(enumerate(files), (one) => starting(one.item, one.position))
+  ret powerMap(_walked(walks, entityFiles(files)), _reachedOnly)
 
 fun [tail] _walked(walks: List<_FileWalk>, fileOf: Dict<String, Int>): List<_FileWalk>
   if all(walks, (walk) => isEmpty(walk.arriving))
@@ -62,8 +59,8 @@ fun _followed(walk: _FileWalk, fileOf: Dict<String, Int>): _FileWalk
 
   fun metBy(names: References): References
     ret fold(names.globals, noReferences, (met, name) => match(appGlobal(application, name))
-          (global: Global) => union(met, globalReferences(global))
-          () => heldByNoFile<References>(name))
+      (global: Global) => union(met, globalReferences(global))
+      () => heldByNoFile<References>(name))
         |> (fromGlobals) => fold(names.objects, fromGlobals, (met, name) => match(appObject(application, name))
           (object: Object) => union(met, objectReferences(object))
           () => heldByNoFile<References>(name))
@@ -104,8 +101,8 @@ fun _byFile(names: References, fileOf: Dict<String, Int>): Dict<Int, References>
 # reached already, arriving for the next.
 fun _withArrivals(walk: _FileWalk, followed: List<_FileWalk>): _FileWalk
   ret fold(followed, noReferences, (met, other) => match(get(other.leaving, walk.position))
-        (names: References) => union(met, names)
-        () => met)
+    (names: References) => union(met, names)
+    () => met)
       |> (met) => with walk(arriving = difference(met, walk.reached))
 
 # The file with only what the walk reached in it, in name order.

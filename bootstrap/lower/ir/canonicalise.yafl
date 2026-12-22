@@ -16,14 +16,16 @@ import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
 
 # Field names every object keeps.
 let _keptFieldNames = add(add(Set<String>(), "type"), "array")
 
 fun canonicalise(files: List<ApplicationFile>, profile: Bool): List<ApplicationFile>
-  # Each generated object's field names, renamed to their positions.
-  fun fieldRenames(objects: List<Object>): Dict<String, Dict<String, String>>
-    ret fold(objects, Dict<String, Dict<String, String>>(), (renames, object) => match(object)
+  # Each generated object's field names in one file, renamed to their
+  # positions.
+  fun renamesIn(application: Application): Dict<String, Dict<String, String>>
+    ret fold(appObjects(application), Dict<String, Dict<String, String>>(), (renames, object) => match(object)
       (:Object(isForeign = *true)) => renames
       () => put(renames, object.name, positional(structFieldsOrEmpty(object.fields))))
 
@@ -80,8 +82,8 @@ fun canonicalise(files: List<ApplicationFile>, profile: Bool): List<ApplicationF
 
   if profile
     ret files
-  # Every file's objects: a file reads any file's.
-  let renames = fieldRenames(flatMap(files, (file) => appObjects(file.application)))
+  # Every file's: a file reads any file's objects.
+  let renames = fold(scanEachFile(files, renamesIn), Dict<String, Dict<String, String>>(), putAllIfAbsent)
   ret eachFile(files,
       (application) => appOf(powerMap(appFunctions(application),
           (function) => functionReplaceParams(function, (param) => access(renames, param))),
