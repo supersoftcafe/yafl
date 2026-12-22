@@ -17,6 +17,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -25,9 +26,11 @@ import Bootstrap::Lower::Ir::Escapes
 import Bootstrap::Lower::Ir::SsaDefs
 import Bootstrap::StdlibCandidates
 
-fun promoteToStack(app: Application): Application
+fun promoteToStack(files: List<ApplicationFile>): List<ApplicationFile>
+  let program = programApplication(files)
+
   fun promoteFunction(function: Function): Function
-    let promoted = _candidates(function, app)
+    let promoted = _candidates(function, program)
 
     # A promoted object's field as its own local, `register$field`, typed
     # as the class declares it.
@@ -70,7 +73,7 @@ fun promoteToStack(app: Application): Application
     ret with function(operations = fold(function.operations, Array<Operation>(), rewriteOp),
         stackVariables = StructType(fold(function.operations, kept, fieldsOf)))
 
-  ret appWithFunctions(app, powerMap(appFunctions(app), promoteFunction))
+  ret eachFunction(files, promoteFunction)
 
 # The class's payload (fields minus the vtable header), or None when the
 # shape isn't promotable. A [pinnable] object is never promoted: the runtime's
@@ -90,7 +93,7 @@ fun _zeroOf(type: CType): RValue
 
 # Register name → payload, for each object made once whose pointer never
 # leaves the function (escapes.yafl decides).
-fun _candidates(function: Function, app: Application): Dict<String, List<StructMember>>
+fun _candidates(function: Function, program: Application): Dict<String, List<StructMember>>
   fun countLocal(counts: Dict<String, Int>, written: RValue): Dict<String, Int>
     ret match(written)
       (local: StackVariable) => bumpCount(counts, local.name)
@@ -99,7 +102,7 @@ fun _candidates(function: Function, app: Application): Dict<String, List<StructM
   fun newObject(news: Dict<String, List<StructMember>>, op: Operation): Dict<String, List<StructMember>>
     ret match(op)
       (allocation: NewObjectOperation(register = register: StackVariable, size = :None)) =>
-          match(_payloadFields(appObject(app, allocation.name)))
+          match(_payloadFields(appObject(program, allocation.name)))
             (payload: List<StructMember>) => put(news, register.name, payload)
             () => news
       () => news

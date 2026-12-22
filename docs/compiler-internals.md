@@ -352,17 +352,37 @@ this is the collected summary. **AST-level**, after the fixpoint and checks:
 | `simple_classes.lower_simple_classes` | after lambdas (closure classes exist by now). The tuple a class becomes has no field names either: each field read takes its position here. |
 | `block_exits.assign_block_exits` | **last** — after every pass that can create or copy blocks, so each block instance gets unique exit tags. |
 
-**IR-level**, after `global_codegen`:
+**IR-level**, after `global_codegen`. The program stays a list of files
+(`codegen/application_files.py`, the port's `ir/application_files.yafl`): each
+source file's statements become that file's functions, objects and globals,
+and what belongs to no one file (the entry point, the lazy-value machinery, a
+literal named by its value, the task subtypes) is in the program's own file,
+`$program`, which comes last. A pass works file by file. One that reads only a
+file's own entities takes its application (`each_file`); one that also reads
+the rest of the program takes the files, and sees the others as they stood when
+the pass, or its round, began. What it makes from a file's entities is that
+file's: a function's statics and its state machine go where the function is.
+A question about the whole program at once is asked of what each file found on
+its own, never of the code. Some are answered in rounds, each file passing on
+what it reached in the others: what trim keeps, and which functions may
+suspend. The rest join the files' findings in one step: which entities are
+identical (representation dedup), which functions are recursive, and which
+globals can be initialised at startup, and in what order.
+
+Files are told apart by their position, never their name: a library's unit and
+the program's file can share one (`test.yafl`). Each entity's name is in one
+file only; emission stops on a name held by two, a compiler bug. `trim` leaves
+each file's entities in name order, which is the order they are emitted in.
 
 | pass | why there |
 |---|---|
 | `ssa_validate` | immediately, to catch generator bugs at the source. |
-| `trim` → `globalfuncs` | dead-code removal runs between most passes; reachability from the entrypoint. |
-| `literal_discovery` (stage 1) | -O1+, after inlining and dead stores, before `staticinit`: a call whose arguments are literals (constants, or objects the function builds from them) is run by a small IR interpreter (10,000 steps, 64 KiB of data), and its value written back as plain constructions — a literal for the next call. A loop in the function's own code (inlining may move one there) whose starting values are constants is run the same way, and replaced by the values it leaves. Anything else stays a call: nothing is run ahead of where the program runs it. |
+| `trim` → `globalfuncs` | dead-code removal runs between most passes; reachability from the entrypoint. The walk goes in rounds: every file follows the names other files reached in it last round to all they reach within it, and leaves the names it meets in other files to those files. The answer is the one a single walk over the program gives, dead cycles across files included. |
+| `literal_discovery` (stage 1) | -O1+, after inlining and dead stores, before `staticinit`: a call whose arguments are literals (constants, or objects the function builds from them) is run by a small IR interpreter (10,000 steps, 64 KiB of data), and its value written back as plain constructions — a literal for the next call. A loop in the function's own code (inlining may move one there) whose starting values are constants is run the same way, and replaced by the values it leaves. Anything else stays a call: nothing is run ahead of where the program runs it. Each file folds its own functions' calls against the program as the round began. Two files may each fill the same static's empty field (two appends onto one list global's last node); the earlier file's folds stand, and the later file's wait for another round. |
 | `constant_branches` | between stage 1 rounds: each `JumpIf` whose condition the function's constants decide hardens to `Jump` or goes, and the arm no longer reached is stripped; a `Phi` of one edge is then a constant, so stage 1 runs again, until no branch is decided (eight rounds at most). |
-| `staticinit` (stage 2) | a construction of literals becomes a static global (an array trimmed to its length; never a pinned object or another `[pinnable]` one); a lazy global whose initialiser is a constant is settled. Shares the interpreter's reader and emitter. |
+| `staticinit` (stage 2) | a construction of literals becomes a static global (an array trimmed to its length; never a pinned object or another `[pinnable]` one); a lazy global whose initialiser is a constant is settled. In rounds, until one promotes and settles nothing (four at most). Shares the interpreter's reader and emitter. |
 | `inlining` (+`deadstores`, `staticinit`) | -O2/-O3 only, iterated to a shape fixpoint with trim in between: functions under the size threshold (`--inline-threshold`, default 5 ops), and at -O3 `[inline(always)]` ones at any size. A function on a call-graph cycle (`trim.recursive_functions`) is never inlined. |
-| `sync_inference` | proves which functions can never suspend (they keep the C stack convention). |
+| `sync_inference` | proves which functions can never suspend (they keep the C stack convention). Each file finds what its own functions depend on; then, as in trim, the falls are followed in rounds, a file leaving those it meets in other files to them. |
 | `branch_threading` + `copy_propagation` | collapse ternary/match residue so tail calls become recognisable to async lowering. At -O1+ these iterate to a fixpoint with the three known-value stages below — each unlocks the next, and everything deleted here is a slot the state machine never saves. |
 | `struct_folding` | fold field reads of locally-built structs (case-of-known-field); the bypassed pack falls to deadstores. |
 | `known_tags` | resolve dispatch on statically-known `$tag`s (case-of-known-constructor): `JumpIf` hardens to `Jump` or evaporates. |
@@ -373,7 +393,21 @@ this is the collected summary. **AST-level**, after the fixpoint and checks:
 | `sroa` | **every** -O level: splits projection-only aggregates so an async frame doesn't root dead sibling fields across a suspension. Space-correctness, not optimisation. |
 | `async_lower` | the big one: outlines suspending functions into hot path + `$async` state machine (see `architecture.md`). The machine's body runs on ordinary C locals; state fields are read/written only at park (store the site's live set) and resume (reload it) — heap traffic and GC write barriers scale with suspensions taken, not ops executed, so a fused pipeline loop runs at hot-path speed. The resume joins are deliberately phi-lowered (dispatch loads write the same names the sync edge defines); `ssa_validate` exempts `*$async` from the single-definition check. |
 | `fast_stores` | -O1+, LAST: sets `ObjectField.fresh` on every store it can prove needs no write barrier — the object was allocated in this function and no safe point (`Call`/`NewObject`/`RuntimeInvoke`) and no publication has intervened. A forward must-analysis run as a repeated linear sweep with a label→fact map, not over a built CFG. Must run AFTER `async_lower` (which emits the state object's live-set save, by far the biggest population of such stores) and AFTER `pinnable_reads` (its `object_resolve` wraps are what keep `[pinnable]` objects out of the pass for free). Post-SSA, so a def-chase would be wrong: `$state` names the fresh object on the suspend path and the state PARAMETER on the resume path. **MEASURED 2026-09-20, and the result is not what the barrier count suggests:** on the -O2 port self-compile it removes 14,828 of 25,217 `GC_WRITE_BARRIER` sites (−58.8%), but a controlled A/B of two bootstrap binaries (same compiler, pass stubbed vs on) showed **no CPU win** — 384.9s vs 398.8s mean, against a 22s spread within the baseline arm itself. The barrier is a predictable branch on a usually-false global, so its static count was never the thing worth optimising: **do not quote the −58.8% as a speedup.** The same A/B also read peak RSS 1.64 → 1.88 GiB, but that run used `YAFL_HEAP_SIZE=6G` against a ~1.9 GiB peak, so the cap never bound and the number is INVALID by the standing rule that peak RSS is only valid when the heap cap BINDS. Re-measure at binding caps, or quote the frontier, before believing any RSS claim about this pass. |
+| `representation_dedup` | last, once every function was optimised alone: merges the objects, functions and globals whose representation is identical (one instantiation's code under another's names). Each file describes its own entities and, once the descriptions are compared, redirects its own references. |
 | `uninit_check`, `ssa_validate` | final sanity before emission. |
+
+**C emission** (`codegen/gen.py`, the port's `codegen/gen.yafl`) makes each
+file's C on its own, through a type cache of its own, in categories, then
+merges them into ONE text, which compiles whole or as K units
+(`-DYAFL_UNITS=K -DYAFL_UNIT=i`, `c_units.py`). The struct declarations are
+merged without repeats: a shape is named after its body
+(`struct_anon_<digest>_t`), so one the files share has the same declaration in
+each. The vtables are ordered by `extends` across every file, since a
+vtable's initialiser reads its parents' `obj_*` values. The typedefs,
+forwards, globals and GC roots are appended in file order; the data belongs to
+unit 0, and each file's function bodies go whole to one unit, the files dealt
+round robin. The vtable hashing and the `--profile` numbering are the
+program's, worked out before any file's C is made.
 
 
 ## 7. Name-mangling glossary

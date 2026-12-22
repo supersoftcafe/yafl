@@ -32,12 +32,13 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
-fun resolvePinnableReads(app: Application): Application
+fun resolvePinnableReads(files: List<ApplicationFile>): List<ApplicationFile>
   # A FRESH store needs no resolve: the object was allocated moments ago on a
   # thread-private page, straight-line before this store, so it cannot have
   # been relocated yet. The only other exemption is a pointer that is ALREADY
@@ -60,11 +61,13 @@ fun resolvePinnableReads(app: Application): Application
   fun wrap(pointer: RValue): RValue
     ret RuntimeInvoke("object_resolve", NewStruct(listOf(NamedValue("o", pointer))), DataPointerType(false))
 
-  let pinnable = fold(appObjects(app), Set<String>(),
-      (names, object) => object.isPinnable ? add(names, object.name) : names)
+  fun pinnableIn(application: Application): Set<String>
+    ret fold(appObjects(application), Set<String>(),
+        (names, object) => object.isPinnable ? add(names, object.name) : names)
+
+  let pinnable = scanEachFileToSet(files, pinnableIn)
   if isEmpty(pinnable)
-    ret app
-  ret appWithFunctions(app,
-      powerMap(appFunctions(app),
-          (function) => with function(operations = map(function.operations,
-              (op) => opReplaceParams(op, (param) => rewrite(param, pinnable))))))
+    ret files
+  ret eachFunction(files,
+      (function) => with function(operations = map(function.operations,
+          (op) => opReplaceParams(op, (param) => rewrite(param, pinnable)))))

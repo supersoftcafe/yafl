@@ -30,7 +30,7 @@ class Test(TestCase):
                    "fun main(): System::Int\n"
                    "    ret 1 + 2 # Resolve correct plus method\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -43,7 +43,7 @@ class Test(TestCase):
                    "    let x: System::Int = 2\n"
                    "    ret x\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -58,7 +58,7 @@ class Test(TestCase):
                    "    let x: System::Pair = System::Pair(1, 2)\n"
                    "    ret x.right\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -78,7 +78,7 @@ class Test(TestCase):
                    "    System::print(\"fred and bill\" + \", bert\")\n"
                    "    ret 0\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -101,7 +101,7 @@ class Test(TestCase):
                    "    let v: System::Int = 20\n"
                    "    ret do10((x: System::Int) => x + v)\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -120,7 +120,7 @@ class Test(TestCase):
                    "    ret v.doit()\n"
                    )
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -152,7 +152,7 @@ class Test(TestCase):
                    "    ret v.doit()\n"
                    )
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -165,7 +165,7 @@ class Test(TestCase):
                    "fun main(): System::Int\n"
                    "    ret 0 > 0 ? 1 : 2\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -189,7 +189,7 @@ class Test(TestCase):
                    "fun main(): System::Int\n"
                    "    ret \"Hello\" |> System::print\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -206,7 +206,7 @@ class Test(TestCase):
                    "fun main(): System::Int\n"
                    "    ret (\"Hello\", \"there\", \"\\n\") |> (a: System::String, b: System::String, c: System::String) => System::print(a + b + c)\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -233,7 +233,7 @@ fun main(): System::Int
     ret System::print(x)
 """
 
-        result = c.compile([c.Input(content, "file.yafl")], just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")])
         self.assertNotEqual("", result)
         print(result)
 
@@ -245,7 +245,7 @@ fun main(): System::Int
                    "fun main(): System::Int\n"
                    "    ret doNothing<System::Int>(1)\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -257,7 +257,7 @@ interface IAdd
 fun main(): System::Int
     ret 0
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -328,7 +328,7 @@ fun main(): Int
     let r: Int32 = double_call(get_int32())
     ret 0
 """
-        c_code = c.compile([c.Input(src, "test.yafl")], use_stdlib=False, just_testing=False)
+        c_code = c.compile([c.Input(src, "test.yafl")], use_stdlib=False)
         self.assertTrue(c_code, "compilation produced no output")
         # A state machine should have been generated (for whichever function
         # remains after AST inlining — double_call may be folded into main),
@@ -379,7 +379,7 @@ fun main(): Int
     let discard: None = effect(3, 7)
     ret 13
 """
-        c_code = c.compile([c.Input(src, "test.yafl")], use_stdlib=False, just_testing=False)
+        c_code = c.compile([c.Input(src, "test.yafl")], use_stdlib=False)
         self.assertTrue(c_code, "compilation produced no output")
         # `sideeffect` is foreign without [sync], so its calls may suspend, and
         # the second reads the first's result: effect awaits between them and
@@ -426,6 +426,6 @@ fun main(): Int
     ret 0
 """
 
-        result = c.compile([c.Input(src, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(src, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)

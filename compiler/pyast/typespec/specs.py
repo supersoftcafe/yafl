@@ -26,16 +26,6 @@ import pyast.rewrite as rw
 from parsing.tokenizer import LineRef
 
 
-def collect_enum_leaves(statement: s.EnumStatement) -> list[s.EnumStatement]:
-    """Return all leaf EnumStatement nodes in declaration order (same order as all_leaf_names)."""
-    if not statement.variants:
-        return [statement] if statement.has_param_list else []  # uninhabited → no leaf
-    result: list[s.EnumStatement] = []
-    for v in statement.variants:
-        result.extend(collect_enum_leaves(v))
-    return result
-
-
 def _collect_leaf_field_sets(
         statement: s.EnumStatement,
         inherited: list,

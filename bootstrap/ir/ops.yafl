@@ -2,8 +2,8 @@
 #
 # The variants are `Operation`-prefixed (LabelOperation, MoveOperation, ...), beside Param's `Rp`
 # and TypeDecl's `Cg`. Python's methods are functions of the same names over
-# Operation (testParams, allParams, fallsThrough, branchTargets, targets), each one
-# match with an arm per variant; Call's own (isSync, maySuspend) take an
+# Operation (allParams, fallsThrough, branchTargets, targets), each one match
+# with an arm per variant; Call's own (isSync, maySuspend) take a
 # CallOperation. Where Param has a function of the same name, the Operation one is
 # `op`-prefixed (opRenameVars, opReplaceParams, opToC, opGetLiveVars): an
 # overload would leave every untyped lambda passed to it uninferred.
@@ -72,24 +72,6 @@ enum Operation(opSavedVars: Dict<String, RValue>)
 
 class [final] SwitchCase(value: Int, label: String)
 class [final] PhiSource(label: String, value: RValue)
-
-
-# ── test_params ──────────────────────────────────────────────────────────────
-
-# Does the predicate hold for any value the op names directly?
-fun testParams(op: Operation, predicate: (:RValue): Bool): Bool
-  ret match(op)
-    (move: MoveOperation) => predicate(move.target) || predicate(move.source)
-    (jumpIf: JumpIfOperation) => predicate(jumpIf.condition)
-    (ifTask: IfTaskOperation) => predicate(ifTask.condition) || predicate(ifTask.taskSource)
-    (check: AssertNotTaskOperation) => predicate(check.condition)
-    (awaited: AwaitOperation) => predicate(awaited.register) || predicate(awaited.source)
-    (switchJump: SwitchJumpOperation) => predicate(switchJump.condition)
-    (call: CallOperation) =>
-        predicate(call.function) || predicate(call.parameters) || any(listOfSome(call.register), predicate)
-    (returned: ReturnOperation) => predicate(returned.value)
-    (:LabelOperation|JumpOperation|NewObjectOperation|ReturnVoidOperation|AbortOperation|ProfileEnterOperation|ProfileLeaveOperation|PhiOperation) =>
-        false
 
 
 # ── rename_vars ──────────────────────────────────────────────────────────────

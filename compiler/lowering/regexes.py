@@ -28,7 +28,7 @@ from typing import Any
 import pyast.statement as s
 import pyast.expression as e
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, program_statements
+from pyast.source_files import SourceFile, each_file, scan_each_file
 import pyast.typespec as t
 import pyast.rewrite as rw
 
@@ -146,16 +146,24 @@ _REGEX_FILE = "$regexes"
 
 
 def __rx_layer(layer: list[SourceFile], library: str | None) -> tuple[list[SourceFile], list[Error]]:
-    # Collect every regex literal (with a line_ref for error reporting).
+    def literals_in(statements: list[s.Statement]) -> dict[str, LineRef]:
+        """One file's regex literals, each with the line it is first on, for
+        error reporting."""
+        found: dict[str, LineRef] = {}
+
+        def collect(resolver: g.Resolver, thing: Any) -> Any:
+            if isinstance(thing, e.RegexExpression):
+                found.setdefault(thing.pattern, thing.line_ref)
+            return rw.UNCHANGED
+
+        for statement in statements:
+            statement.search_and_replace(g.ResolverRoot([]), collect)
+        return found
+
+    # The layer's, the first file that has a pattern giving its line.
     found: dict[str, LineRef] = {}
-
-    def collect(resolver: g.Resolver, thing: Any) -> Any:
-        if isinstance(thing, e.RegexExpression):
-            found.setdefault(thing.pattern, thing.line_ref)
-        return rw.UNCHANGED
-
-    for statement in program_statements(layer):
-        statement.search_and_replace(g.ResolverRoot([]), collect)
+    for literals in scan_each_file(layer, literals_in):
+        found = {**literals, **found}
     if not found:
         return layer, []
 

@@ -21,13 +21,14 @@ from __future__ import annotations
 
 import dataclasses
 import pyast.rewrite as rw
-from collections import Counter, defaultdict
+from collections import Counter
 
 import pyast.statement as s
 import pyast.expression as e
 import pyast.typespec as t
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files
+from pyast.source_files import (SourceFile, each_file, each_file_with, program_statements, root_resolver_of_files,
+                                scan_each_file, scan_each_file_to_list)
 
 from langtools import checked_cast
 from pyast.statement import ImportGroup
@@ -182,50 +183,60 @@ def __lower_nested_field_types(
 def __exclude_standalone_method_refs(
         simple_classes: dict[str, s.ClassStatement],
         simple_tuple_specs: dict[str, t.TupleSpec],
-        statements: list[s.Statement],
+        files: list[SourceFile],
         resolver: g.Resolver,
 ) -> tuple[dict[str, s.ClassStatement], dict[str, t.TupleSpec]]:
     """Remove classes that have any standalone (uncalled) method DotExpression.
 
     Counts all method DotExpression occurrences (all_dot) vs those immediately used
-    as CallExpression.function (called_dot).  If all_dot > called_dot for a class,
-    a method reference escapes as a function pointer and the class cannot be lowered.
+    as CallExpression.function (called_dot), each file's on its own.  If all_dot >
+    called_dot for a class, a method reference escapes as a function pointer and
+    the class cannot be lowered.
     """
-    all_dot: defaultdict[str, int] = defaultdict(int)
-    called_dot: defaultdict[str, int] = defaultdict(int)
+    def dots_in(statements: list[s.Statement]) -> tuple[Counter[str], Counter[str]]:
+        """One file's (all_dot, called_dot) counts, by class."""
+        all_dot: Counter[str] = Counter()
+        called_dot: Counter[str] = Counter()
 
-    def _dot_scan(resolver_: g.Resolver, thing):
-        if isinstance(thing, e.DotExpression):
-            base_type = thing.base.get_type(resolver_)
-            if isinstance(base_type, t.ClassSpec) and base_type.name in simple_classes:
-                cls = simple_classes[base_type.name]
-                method_names = {m.name for m in cls.statements if isinstance(m, s.FunctionStatement)}
-                if thing.name in method_names:
-                    all_dot[base_type.name] += 1
-        elif isinstance(thing, e.CallExpression) and isinstance(thing.function, e.DotExpression):
-            dot = thing.function
-            base_type = dot.base.get_type(resolver_)
-            if isinstance(base_type, t.ClassSpec) and base_type.name in simple_classes:
-                cls = simple_classes[base_type.name]
-                method_names = {m.name for m in cls.statements if isinstance(m, s.FunctionStatement)}
-                if dot.name in method_names:
-                    called_dot[base_type.name] += 1
-        return rw.UNCHANGED
+        def owner_of(dot: e.DotExpression, scope: g.Resolver) -> str | None:
+            """The simple class whose method `dot` names, if it names one."""
+            base_type = dot.base.get_type(scope)
+            if not isinstance(base_type, t.ClassSpec) or base_type.name not in simple_classes:
+                return None
+            is_method = any(isinstance(member, s.FunctionStatement) and member.name == dot.name
+                            for member in simple_classes[base_type.name].statements)
+            return base_type.name if is_method else None
 
-    for statement in statements:
-        statement.search_and_replace(resolver, _dot_scan)
+        def _dot_scan(scope: g.Resolver, thing):
+            if isinstance(thing, e.DotExpression):
+                dot, counts = thing, all_dot
+            elif isinstance(thing, e.CallExpression) and isinstance(thing.function, e.DotExpression):
+                dot, counts = thing.function, called_dot
+            else:
+                return rw.UNCHANGED
+            owner = owner_of(dot, scope)
+            if owner is not None:
+                counts[owner] += 1
+            return rw.UNCHANGED
 
-    kept_classes = {n: c for n, c in simple_classes.items()
-                    if all_dot.get(n, 0) <= called_dot.get(n, 0)}
-    kept_specs = {n: ts for n, ts in simple_tuple_specs.items()
-                  if n in kept_classes}
+        for statement in statements:
+            statement.search_and_replace(resolver, _dot_scan)
+        return all_dot, called_dot
+
+    counts = scan_each_file(files, dots_in)
+    all_dot = sum((found for found, _called in counts), Counter())
+    called_dot = sum((called for _found, called in counts), Counter())
+    kept_classes = {name: declaration for name, declaration in simple_classes.items()
+                    if all_dot[name] <= called_dot[name]}
+    kept_specs = {name: tuple_spec for name, tuple_spec in simple_tuple_specs.items()
+                  if name in kept_classes}
     return kept_classes, kept_specs
 
 
 def __exclude_union_collisions(
         simple_classes: dict[str, s.ClassStatement],
         simple_tuple_specs: dict[str, t.TupleSpec],
-        statements: list[s.Statement],
+        files: list[SourceFile],
         resolver: g.Resolver,
 ) -> tuple[dict[str, s.ClassStatement], dict[str, t.TupleSpec]]:
     """Remove classes whose flattening would collapse a union's nominal variants.
@@ -244,16 +255,19 @@ def __exclude_union_collisions(
     excluded class, which can resolve or expose further collisions — so iterate
     to a fixpoint. Exclusions only grow, so this terminates.
     """
-    unions: list[t.CombinationSpec] = []
+    def unions_in(statements: list[s.Statement]) -> list[t.CombinationSpec]:
+        found: list[t.CombinationSpec] = []
 
-    def _collect(_, thing):
-        if isinstance(thing, t.CombinationSpec):
-            unions.append(thing)
-        return rw.UNCHANGED
+        def _collect(_, thing):
+            if isinstance(thing, t.CombinationSpec):
+                found.append(thing)
+            return rw.UNCHANGED
 
-    for statement in statements:
-        statement.search_and_replace(resolver, _collect)
+        for statement in statements:
+            statement.search_and_replace(resolver, _collect)
+        return found
 
+    unions = scan_each_file_to_list(files, unions_in)
     classes = dict(simple_classes)
     specs = dict(simple_tuple_specs)
     changed = True
@@ -417,10 +431,9 @@ def lower_simple_classes(files: list[SourceFile]) -> list[SourceFile]:
     # defeats the identity short-circuits (caught by the dense-enum-graph
     # scaling canary at 150s CPU). Fixpoint-coupled walkers convert
     # ATOMICALLY when the stored field dies.
-    statements = program_statements(files)
     resolver = root_resolver_of_files(files)
 
-    simple_classes, _ = __find_simple_classes(statements)
+    simple_classes, _ = __find_simple_classes(program_statements(files))
     if not simple_classes:
         return files
 
@@ -428,18 +441,18 @@ def lower_simple_classes(files: list[SourceFile]) -> list[SourceFile]:
     simple_tuple_specs = __lower_nested_field_types(simple_classes, simple_tuple_specs, resolver)
 
     simple_classes, simple_tuple_specs = __exclude_standalone_method_refs(
-        simple_classes, simple_tuple_specs, statements, resolver)
+        simple_classes, simple_tuple_specs, files, resolver)
     if not simple_classes:
         return files
 
     simple_classes, simple_tuple_specs = __exclude_union_collisions(
-        simple_classes, simple_tuple_specs, statements, resolver)
+        simple_classes, simple_tuple_specs, files, resolver)
     if not simple_classes:
         return files
 
     files = each_file(files, lambda file_statements: __fields_by_position(file_statements, simple_classes, resolver))
-    statements = program_statements(files)
-    by_name = {statement.name: statement for statement in statements if isinstance(statement, s.ClassStatement)}
+    by_name = {statement.name: statement for statement in program_statements(files)
+               if isinstance(statement, s.ClassStatement)}
     simple_classes = {name: by_name[name] for name in simple_classes}
 
     tuple_id_to_class: dict[str, str] = {

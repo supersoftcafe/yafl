@@ -183,6 +183,11 @@ fun _findConcreteInstantiations(statements: List<Statement>): _Found
   ret walkStatements(statements, emptyResolver, _Found(Dict(), Dict()),
       Walk<_Found>(expression, unchangedStatement<_Found>, spec)).state
 
+# The references found in each file, joined in file order.
+fun _joinedRefs(found: List<_Found>): _Found
+  ret fold(found, _Found(Dict(), Dict()),
+      (all, one) => _Found(_mergeRefs(all.data, one.data), _mergeRefs(all.types, one.types)))
+
 
 # ══ substitution ════════════════════════════════════════════════════════════
 
@@ -730,34 +735,26 @@ fun _convertGenericsIterative(files: List<SourceFile>): (files: List<SourceFile>
 # _DictBucket<K,V>). `seenConstraints` and `seenMonoRefs` accumulate across
 # rounds, so a generic instance is discharged once its constraint first
 # appears and a mangled name in a constraint can be re-inflated. The requests
-# are the program's as the round began; each file then makes its own
-# specialisations and redirects its own references.
+# are the program's as the round began: each file's found on its own, and
+# joined in file order. Each file then makes its own specialisations and
+# redirects its own references.
 fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set<String>,
     seenConstraints: Dict<String, ClassSpec>,
     seenMonoRefs: Dict<String, _Request>): (files: List<SourceFile>, errors: Set<Diagnostic>)
-  let statements = programStatements(files)
   if round >= _maxMonoRounds
-    ret (files = files, errors = _runawayErrors(statements, seenMonoRefs))
+    ret (files = files, errors = _runawayErrors(programStatements(files), seenMonoRefs))
   # Step 1: every concrete instantiation.
-  let found = _findConcreteInstantiations(statements)
+  let found = _joinedRefs(scanEachFile(files, _findConcreteInstantiations))
   let monoRefs = _mergeRefs(seenMonoRefs, _mergeRefs(found.data, found.types))
   # Step 1b: generic trait instances are selected by constraint discharge,
   # not by an explicit reference: the constraints seen so far seed
   # witness-let requests.
   let resolver = rootResolverOfFiles(files, None)
-  # A first-wins merge, as _mergeRefs.
-  fun mergedConstraints(base: Dict<String, ClassSpec>, extra: Dict<String, ClassSpec>): Dict<String, ClassSpec>
-    fun merged(acc: Dict<String, ClassSpec>, key: String): Dict<String, ClassSpec>
-      ret match(get(extra, key))
-        (constraint: ClassSpec) if !contains(acc, key) => put(acc, key, constraint)
-        () => acc
-
-    ret fold(keys(extra), base, merged)
-
-  let constraints = mergedConstraints(seenConstraints, _collectConcreteConstraints(statements))
+  let constraints = fold(scanEachFile(files, _collectConcreteConstraints), seenConstraints, putAllIfAbsent)
+  let providers = scanEachFileToList(files, (statements) => _genericInstanceProviders(statements, resolver))
+  let interfaces = scanEachFileToList(files, (statements) => _concreteInstanceInterfaces(statements, resolver))
   let requested = with found(data = _mergeRefs(found.data,
-      _genericInstanceRefs(_genericInstanceProviders(statements, resolver), constraints, monoRefs,
-          _concreteInstanceInterfaces(statements, resolver))))
+      _genericInstanceRefs(providers, constraints, monoRefs, interfaces)))
   if isEmpty(requested.data) && isEmpty(requested.types)
     ret (files = eachFile(files, _pruneUnusedGenerics), errors = Set())
   # Step 2: the specialisations, each file's.
@@ -768,7 +765,7 @@ fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set
   # Dict<bigint, bigint>), which no request names: they join the redirect,
   # but only when their specialisation already exists, so nothing is made
   # early.
-  let refs = isEmpty(specialized) ? requested : _withExtraRefs(requested, specialized, statements)
+  let refs = isEmpty(specialized) ? requested : _withExtraRefs(requested, made, programStatements(files))
   fun enumName(names: Set<String>, statement: Statement): Set<String>
     ret match(statement)
       (enumeration: EnumStatement) => add(names, enumeration.name)
@@ -789,11 +786,13 @@ fun [tail] _monoRound(files: List<SourceFile>, round: Int, specializedEnums: Set
     ret (files = eachFile(finalized, _pruneUnusedGenerics), errors = Set())
   ret _monoRound(finalized, round + 1, enums, constraints, monoRefs)
 
-fun _withExtraRefs(requested: _Found, specialized: List<Statement>, statements: List<Statement>): _Found
-  let extra = _findConcreteInstantiations(specialized)
+# `requested` with the references in each file's new specialisations, `made`,
+# whose own specialisation is among `statements` already.
+fun _withExtraRefs(requested: _Found, made: List<List<Statement>>, statements: List<Statement>): _Found
+  let extra = _joinedRefs(powerMap(made, _findConcreteInstantiations))
   let existing = Set(map(statements, stmtName))
 
-  fun made(refs: Dict<String, _Request>): Dict<String, _Request>
+  fun madeAlready(refs: Dict<String, _Request>): Dict<String, _Request>
     fun kept(acc: Dict<String, _Request>, key: String): Dict<String, _Request>
       ret match(get(refs, key))
         (request: _Request) if contains(existing, _createUniqueName(request.name, request.arguments)) => put(acc, key,
@@ -802,7 +801,7 @@ fun _withExtraRefs(requested: _Found, specialized: List<Statement>, statements: 
 
     ret fold(keys(refs), Dict<String, _Request>(), kept)
 
-  ret _Found(_mergeRefs(requested.data, made(extra.data)), _mergeRefs(requested.types, made(extra.types)))
+  ret _Found(_mergeRefs(requested.data, madeAlready(extra.data)), _mergeRefs(requested.types, madeAlready(extra.types)))
 
 # Still minting new instantiations after every allowed round: the
 # instantiation graph is deepening without bound — polymorphic recursion
@@ -895,35 +894,41 @@ fun reportUndischargedTraits(files: List<SourceFile>): Set<Diagnostic>
   let resolver = rootResolverOfFiles(files, None)
   let traits = traitLets(resolver)
 
-  fun reported(acc: _Reported, name: NamedExpression, traitSpec: ClassSpec): _Reported
+  # `found`: each constraint reported, as shown, with the error at its first
+  # use.
+  fun reported(found: Dict<String, Diagnostic>, name: NamedExpression, traitSpec: ClassSpec): Dict<String, Diagnostic>
     let providers = _providers(traits, traitSpec, resolver)
     let shown = _traitDisplay(traitSpec)
-    if !isEmpty(providers) && !sizeAtLeast(providers, 2) || contains(acc.seen, shown)
-      ret acc
+    if !isEmpty(providers) && !sizeAtLeast(providers, 2) || contains(found, shown)
+      ret found
     let method = bareOfUnique(name.name)
     let providerCount = fold(providers, 0, (count, _one) => count + 1)
     let message = isEmpty(providers) ? $"no instance of {shown} (needed by `{method}`)"
         : $"{providerCount} instances of {shown} are in scope (needed by `{method}`) — the choice is ambiguous"
-    ret _Reported(add(acc.seen, shown), add(acc.errors, Diagnostic(name.lineRef, message)))
+    ret put(found, shown, Diagnostic(name.lineRef, message))
 
-  fun expression(state: _Reported, scope: Resolver, node: Expression): (state: _Reported, replacement: Expression|None)
-    fun checked(name: NamedExpression): _Reported
+  fun expression(found: Dict<String, Diagnostic>, scope: Resolver,
+      node: Expression): (state: Dict<String, Diagnostic>, replacement: Expression|None)
+    fun checked(name: NamedExpression): Dict<String, Diagnostic>
       ret match(_traitScope(name, scope))
-        (traitSpec: ClassSpec) => reported(state, name, traitSpec)
-        () => state
+        (traitSpec: ClassSpec) => reported(found, name, traitSpec)
+        () => found
 
     ret match(node)
       (name: NamedExpression) => (state = checked(name), replacement = None)
-      () => (state = state, replacement = None)
+      () => (state = found, replacement = None)
 
-  let walk = Walk<_Reported>(expression, unchangedStatement<_Reported>, unchangedSpec<_Reported>)
+  let walk = Walk<Dict<String, Diagnostic>>(expression, unchangedStatement<Dict<String, Diagnostic>>,
+      unchangedSpec<Dict<String, Diagnostic>>)
+
   # A surviving generic template's TRAIT references are legitimately unbound.
-  ret fold(programStatements(files), _Reported(Set(), Set()),
-      (progress, statement) =>
-          isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, progress, walk).state : progress).errors
+  fun undischargedIn(statements: List<Statement>): Dict<String, Diagnostic>
+    ret filter(statements, (statement) => isEmpty(stmtGens(statement)))
+        |> (concrete) => walkStatements(concrete, resolver, Dict<String, Diagnostic>(), walk).state
 
-# The constraints already reported, and the errors.
-class [final] _Reported(seen: Set<String>, errors: Set<Diagnostic>)
+  ret scanEachFile(files, undischargedIn)
+      |> (inFiles) => fold(inFiles, Dict<String, Diagnostic>(), putAllIfAbsent)
+      |> (found) => fold(values(found), noErrs(), add)
 
 # After monomorphisation, every TRAIT-scope function reference is rewritten as
 # a call on its one concrete provider: `+` inside testIt$generic$Int (`where
@@ -1039,7 +1044,10 @@ fun reportUnresolvedGenericCalls(files: List<SourceFile>): Set<Diagnostic>
       () => (state = errors, replacement = None)
 
   let walk = Walk<Set<Diagnostic>>(expression, unchangedStatement<Set<Diagnostic>>, unchangedSpec<Set<Diagnostic>>)
+
   # A surviving generic template's body is legitimately generic.
-  ret fold(programStatements(files), Set<Diagnostic>(),
-      (errors, statement) =>
-          isEmpty(stmtGens(statement)) ? walkStatement(statement, resolver, errors, walk).state : errors)
+  fun unresolvedIn(statements: List<Statement>): Set<Diagnostic>
+    ret filter(statements, (statement) => isEmpty(stmtGens(statement)))
+        |> (concrete) => walkStatements(concrete, resolver, noErrs(), walk).state
+
+  ret scanEachFileToSet(files, unresolvedIn)

@@ -37,51 +37,50 @@ import dataclasses
 
 import langtools
 from codegen import references
+from codegen.application_files import (ApplicationFile, added_to_program, each_function, program_application,
+                                       scan_each_file, scan_each_file_to_list)
 from codegen.gen import Application
 from codegen.ir import Function
-from codegen.ops import Call, Move, Return
+from codegen.ops import Call, Move, Operation, Return
 from codegen.param import GlobalFunction, GlobalVariable, NewStruct, ObjectField, StackVariable
-from codegen.typedecl import DataPointer, Struct
+from codegen.typedecl import DataPointer, Struct, Type
 
 START = "__start__"
 _FETCH_PREFIX = "lazy_fetch$"
 _STUB_PREFIX = "Lazy$"
 
 
-def _lazy_stubs(app: Application) -> list[str]:
-    return sorted(name for name, gl in app.globals.items()
-                  if gl.object_name is not None and gl.object_name.startswith(_STUB_PREFIX))
+def _lazy_stubs(files: list[ApplicationFile]) -> list[str]:
+    return sorted(scan_each_file_to_list(files, lambda application: [
+        name for name, global_ in application.globals.items()
+        if global_.object_name is not None and global_.object_name.startswith(_STUB_PREFIX)]))
 
 
-def _reachable_stubs(app: Application, stubs: list[str]) -> dict[str, frozenset[str]]:
+def _reachable_stubs(files: list[ApplicationFile], app: Application, stubs: list[str]) -> dict[str, frozenset[str]]:
     """For each stub, the stubs its initialiser can reach, itself included if
     it can reach itself. One pass over the condensation of the reference graph,
-    each component's reach a bitmask of stub indices."""
+    each component's reach a bitmask of stub indices. Each file finds the edges
+    out of its own entities; `app` is the program they lead into."""
     stub_bit = {name: 1 << i for i, name in enumerate(stubs)}
     opaque_bit = 1 << len(stubs)   # reaches a foreign object: dependencies unprovable
-    edges: dict[str, list[str]] = {}
-    own: dict[str, int] = {}
 
-    for name, fn in app.functions.items():
-        refs = references.function_references(fn)
-        edges["f:" + name] = (["f:" + n for n in refs.functions if n in app.functions]
-                              + ["g:" + n for n in refs.globals if n in app.globals]
-                              + ["o:" + n for n in refs.objects if n in app.objects])
-    for name, gl in app.globals.items():
-        if name in stub_bit:
-            own["g:" + name] = stub_bit[name]
-            edges["g:" + name] = []   # a stub's closure is a dependency's own business
-        else:
-            refs = references.global_references(gl)
-            edges["g:" + name] = (["f:" + n for n in refs.functions if n in app.functions]
-                                  + ["g:" + n for n in refs.globals if n in app.globals]
-                                  + ["o:" + n for n in refs.objects if n in app.objects])
-    for name, obj in app.objects.items():
-        refs = references.object_references(obj)
-        if obj.is_foreign:
-            own["o:" + name] = opaque_bit
-        edges["o:" + name] = (["f:" + n for n in refs.functions if n in app.functions]
-                              + ["o:" + n for n in refs.objects if n in app.objects])
+    def targets(found: references.References) -> list[str]:
+        return (["f:" + name for name in found.functions if name in app.functions]
+                + ["g:" + name for name in found.globals if name in app.globals]
+                + ["o:" + name for name in found.objects if name in app.objects])
+
+    def edges_in(application: Application) -> dict[str, list[str]]:
+        return {**{"f:" + name: targets(references.function_references(function))
+                   for name, function in application.functions.items()},
+                # A stub's closure is a dependency's own business.
+                **{"g:" + name: [] if name in stub_bit else targets(references.global_references(global_))
+                   for name, global_ in application.globals.items()},
+                **{"o:" + name: targets(references.object_references(object_))
+                   for name, object_ in application.objects.items()}}
+
+    edges = {node: found for file in scan_each_file(files, edges_in) for node, found in file.items()}
+    own = {**{"g:" + name: bit for name, bit in stub_bit.items()},
+           **{"o:" + name: opaque_bit for name, object_ in app.objects.items() if object_.is_foreign}}
 
     mask: dict[str, int] = {}
     for scc in langtools.strongly_connected_components(sorted(edges), edges):
@@ -106,12 +105,12 @@ def _reachable_stubs(app: Application, stubs: list[str]) -> dict[str, frozenset[
     return result
 
 
-def _eager_order(app: Application) -> list[str]:
+def _eager_order(files: list[ApplicationFile], app: Application) -> list[str]:
     """The globals to initialise at startup, each after everything it depends on."""
-    stubs = _lazy_stubs(app)
+    stubs = _lazy_stubs(files)
     if not stubs:
         return []
-    reach = _reachable_stubs(app, stubs)   # an unprovable global reaches itself: a cycle
+    reach = _reachable_stubs(files, app, stubs)   # an unprovable global reaches itself: a cycle
     order: list[str] = []
     for scc in langtools.strongly_connected_components(stubs, reach):
         if len(scc) == 1 and scc[0] not in reach[scc[0]]:
@@ -127,46 +126,53 @@ def _is_fetch_of(op, eager: set[str]) -> bool:
             and op.function.object.name in eager)
 
 
-def make_globals_eager(app: Application) -> Application:
-    order = _eager_order(app)
+def make_globals_eager(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    """Every eager global read as a plain load of its stub's value, and forced
+    in order by `__start__`, which the program's own file holds, before
+    `main`. Which globals are eager depends on every file's reads."""
+    program = program_application(files)
+    order = _eager_order(files, program)
     if not order:
-        return app
+        return files
     eager = set(order)
 
-    # Reads of an eager global: a plain load of the stub's value.
-    functions: dict[str, Function] = {}
-    for name, fn in app.functions.items():
-        if any(_is_fetch_of(op, eager) for op in fn.ops):
-            ops = tuple(
-                Move(op.register, ObjectField(app.functions[op.function.name].result,
-                                              op.function.object,
-                                              app.globals[op.function.object.name].object_name,
-                                              "value", None))
-                if _is_fetch_of(op, eager) else op
-                for op in fn.ops)
-            fn = dataclasses.replace(fn, ops=ops)
-        functions[name] = fn
+    def loaded(op: Operation) -> Operation:
+        """The read of an eager global: a plain load of the stub's value."""
+        if not _is_fetch_of(op, eager):
+            return op
+        stub = op.function.object
+        return Move(op.register, ObjectField(program.functions[op.function.name].result, stub,
+                                             program.globals[stub.name].object_name, "value", None))
 
-    # `__start__`: force each eager global in order, then `main`.
-    entry = functions["__entrypoint__"]
-    main_call = entry.ops[0]
+    entry_point = program.functions["__entrypoint__"]
+    main_call = entry_point.ops[0]
     assert isinstance(main_call, Call) and isinstance(main_call.function, GlobalFunction)
-    main = functions[main_call.function.name]
 
-    forced: list[tuple[str, object]] = []
-    ops: list = []
-    for i, g in enumerate(order):
-        fetch = GlobalFunction(
-            "lazy_fetch$" + app.globals[g].object_name[len(_STUB_PREFIX):],
-            GlobalVariable(DataPointer(), g))
-        ty = functions[fetch.name].result
-        var = StackVariable(ty, f"$init{i}")
-        forced.append((var.name, ty))
-        ops.append(Call(fetch, NewStruct(()), var, impure=True))
+    def rewritten(function: Function) -> Function:
+        # The entry point calls `__start__` in main's place.
+        if function.name == entry_point.name:
+            return dataclasses.replace(function, ops=(
+                dataclasses.replace(main_call, function=GlobalFunction(START)),) + function.ops[1:])
+        return dataclasses.replace(function, ops=tuple(loaded(op) for op in function.ops))
+
+    start = _start_function(program, order, program.functions[main_call.function.name])
+    return added_to_program(each_function(files, rewritten), functions=[start])
+
+
+def _start_function(program: Application, order: list[str], main: Function) -> Function:
+    """`__start__`: force each eager global in order, then `main`."""
+    forced: list[tuple[str, Type]] = []
+    ops: list[Operation] = []
+    for index, stub in enumerate(order):
+        fetch = GlobalFunction(_FETCH_PREFIX + program.globals[stub].object_name[len(_STUB_PREFIX):],
+                               GlobalVariable(DataPointer(), stub))
+        value = StackVariable(program.functions[fetch.name].result, f"$init{index}")
+        forced.append((value.name, value.type))
+        ops.append(Call(fetch, NewStruct(()), value, impure=True))
     result = StackVariable(main.result, "$result")
     ops.append(Call(GlobalFunction(main.name), NewStruct(()), result))
     ops.append(Return(result))
-    functions[START] = Function(
+    return Function(
         name=START,
         params=Struct((("this", DataPointer()),)),
         result=main.result,
@@ -174,6 +180,3 @@ def make_globals_eager(app: Application) -> Application:
         ops=tuple(ops),
         comment="initialise eager globals, then main",
     )
-    functions["__entrypoint__"] = dataclasses.replace(
-        entry, ops=(dataclasses.replace(main_call, function=GlobalFunction(START)),) + entry.ops[1:])
-    return dataclasses.replace(app, functions=functions)

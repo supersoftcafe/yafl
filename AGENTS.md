@@ -93,10 +93,12 @@ Paths below are under `compiler/`.
 - `typespec/` — The type system: `specs.py` (representations: `BuiltinSpec`, `NamedSpec`, `TupleSpec`, `CombinationSpec`, `CallableSpec`, `ClassSpec`, `GenericPlaceholderSpec`) and `algebra.py` (`merge` — the one directional type merge, docs/type-merge-design.md — `refine`, `pattern_binding`, `substitute_placeholders`, `solve_trait_constraint`).
 - `resolver.py` — Name resolution (`Resolver`, `ResolverRoot`, `AddScopeResolution`, `OperationBundle`).
 - `source_files.py` — The program as its source files (`SourceFile`, `program_statements`, `each_file`,
-  `each_file_reporting`, `each_file_with`, `root_resolver_of_files`): every stage from the parse to the end of AST
-  lowering takes and returns a list of files, and a root resolver is the files' own indexes merged (#253). A lowering
-  that needs only a file's own statements takes them and the driver maps it over the files; one that reads the rest
-  of the program or reports something takes the files and builds what it reads itself.
+  `each_file_reporting`, `each_file_with`, `scan_each_file`, `scan_each_file_to_list`, `scan_each_file_to_set`,
+  `root_resolver_of_files`): every stage from the parse to the end of AST lowering takes and returns a list of files,
+  and a root resolver is the files' own indexes merged (#253). A lowering that needs only a file's own statements takes
+  them and the driver maps it over the files; one that reads the rest of the program or reports something takes the
+  files and builds what it reads itself. What it gathers from the whole program it finds in each file on its own, and
+  joins in file order.
 
 **`lowering/`** — transformation passes; the full ordered list with each pass's
 ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in the order they run:
@@ -111,7 +113,11 @@ ordering constraint lives in `docs/compiler-internals.md` §6. Highlights, in th
 7. `inlining.py` / `async_lower.py` / `trim.py` and friends — IR-level, after codegen: inline, task lowering (async by default, sync when provable), dead-code elimination between most passes.
 
 **`codegen/`** — IR and C emission:
-- `gen.py` — `Application` aggregates all functions/objects/globals and emits final C.
+- `gen.py` — `Application` holds a file's (or the program's) functions/objects/globals; `gen` makes each file's C
+  and merges it into the final C.
+- `application_files.py` — the program as its files from codegen on (`ApplicationFile`, `each_file`, `each_function`,
+  `scan_each_file`, `entity_files`): the same two shapes of pass as in `source_files.py`, and what belongs to no one
+  file is in the program's own, the last.
 - `ir.py` — `Function`, `Object`, `Global` IR nodes.
 - `typedecl.py` — C-level types: `Int`, `Struct`, `DataPointer`, etc.
 - `ops.py` — Operation IR (`Call`, `Return`, `Label`, etc.).

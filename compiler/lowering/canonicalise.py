@@ -22,20 +22,20 @@ import dataclasses
 
 import codegen.param as p
 import codegen.typedecl as t
+from codegen.application_files import ApplicationFile, each_file, scan_each_file
 from codegen.gen import Application
 from codegen.ir import Function, Global, Object
 
 
-def canonicalise(app: Application) -> Application:
-    """See module docstring."""
-    if app.profile:
-        return app
-    fields = _FieldRenames(app)
-    return dataclasses.replace(
-        app,
-        objects={n: fields.object(x) for n, x in app.objects.items()},
-        functions={n: fields.function(x) for n, x in app.functions.items()},
-        globals={n: fields.global_(x) for n, x in app.globals.items()})
+def canonicalise(files: list[ApplicationFile], profile: bool) -> list[ApplicationFile]:
+    """See module docstring. Under --profile the program is left as written."""
+    if profile:
+        return files
+    fields = _FieldRenames(files)
+    return each_file(files, lambda application: Application(
+        functions={name: fields.function(function) for name, function in application.functions.items()},
+        objects={name: fields.object(entity) for name, entity in application.objects.items()},
+        globals={name: fields.global_(global_) for name, global_ in application.globals.items()}))
 
 
 # ---------------------------------------------------------------------------
@@ -46,11 +46,16 @@ _KEPT_FIELD_NAMES = frozenset({"type", "array"})
 
 
 class _FieldRenames:
-    def __init__(self, app: Application):
+    """Every generated object's field names, each with its position's name:
+    each file's found on its own, as a file reads any file's objects."""
+    def __init__(self, files: list[ApplicationFile]):
+        def renames_in(application: Application) -> dict[str, dict[str, str]]:
+            return {name: {field: field if field in _KEPT_FIELD_NAMES else f"$f{index}"
+                           for index, (field, _) in enumerate(entity.fields.fields)}
+                    for name, entity in application.objects.items() if not entity.is_foreign}
+
         self.renames: dict[str, dict[str, str]] = {
-            name: {f: f if f in _KEPT_FIELD_NAMES else f"$f{i}"
-                   for i, (f, _) in enumerate(obj.fields.fields)}
-            for name, obj in app.objects.items() if not obj.is_foreign}
+            name: names for found in scan_each_file(files, renames_in) for name, names in found.items()}
 
     def object(self, obj: Object) -> Object:
         r = self.renames.get(obj.name)

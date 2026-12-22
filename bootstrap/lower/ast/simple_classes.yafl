@@ -39,16 +39,15 @@ class [final] _Simple(classes: Dict<String, ClassStatement>, specs: Dict<String,
 # it. Each file's simple classes become tuples, their methods lifted to the
 # end of that file.
 fun lowerSimpleClasses(files: List<SourceFile>): List<SourceFile>
-  let statements = programStatements(files)
   let resolver = rootResolverOfFiles(files, None)
-  let found = _findSimpleClasses(statements)
+  let found = _findSimpleClasses(programStatements(files))
   if isEmpty(found)
     ret files
   let candidates = _Simple(found, _lowerNestedFieldTypes(found, _buildTupleSpecs(found)))
-  let called = _excludeStandaloneMethodRefs(candidates, statements, resolver)
+  let called = _excludeStandaloneMethodRefs(candidates, files, resolver)
   if isEmpty(called.classes)
     ret files
-  let settled = _excludeUnionCollisions(called, statements)
+  let settled = _excludeUnionCollisions(called, files)
   if isEmpty(settled.classes)
     ret files
   let positionedFiles = eachFile(files,
@@ -276,8 +275,9 @@ fun [tail] _settledFieldTypes(classes: Dict<String, ClassStatement>, original: D
 # A class any of whose methods is referenced other than as a call's callee —
 # a method value escaping as a function pointer — cannot be lowered. A called
 # dot is counted twice, as the call and as its own dot, as Python's walk
-# visits both. Each receiver is typed in its own scope.
-fun _excludeStandaloneMethodRefs(candidates: _Simple, statements: List<Statement>, resolver: Resolver): _Simple
+# visits both. Each receiver is typed in its own scope. Each file counts its
+# own.
+fun _excludeStandaloneMethodRefs(candidates: _Simple, files: List<SourceFile>, resolver: Resolver): _Simple
   let methods = _methodsOf(candidates.classes)
 
   fun ownerOf(dot: DotExpression, scope: Resolver): String|None
@@ -298,10 +298,16 @@ fun _excludeStandaloneMethodRefs(candidates: _Simple, statements: List<Statement
           called = bumped(acc.called, ownerOf(dot, scope)))
       () => acc
 
-  let counts = foldExpressionsInScope(statements, resolver, counted,
-      (total = Dict<String, Int>(), called = Dict<String, Int>()))
-  let escaping = filter(sort(keys(candidates.classes)),
-      (name) => (get(counts.total, name) ?? 0) > (get(counts.called, name) ?? 0))
+  let counts = scanEachFile(files,
+      (statements) => foldExpressionsInScope(statements, resolver, counted,
+          (total = Dict<String, Int>(), called = Dict<String, Int>())))
+
+  # Whether a method of the class is referenced more often than it is called.
+  fun escapes(name: String): Bool
+    ret fold(counts, 0, (difference, one) => difference + (get(one.total, name) ?? 0) - (get(one.called, name) ?? 0))
+        > 0
+
+  let escaping = filter(sort(keys(candidates.classes)), escapes)
   ret _Simple(fold(escaping, candidates.classes, remove), fold(escaping, candidates.specs, remove))
 
 # A simple class flattens to its field tuple — a purely structural spec — so
@@ -312,18 +318,19 @@ fun _excludeStandaloneMethodRefs(candidates: _Simple, statements: List<Statement
 # Exclusion changes the tuples of classes whose fields name the excluded
 # class, which can expose further collisions — so iterate to a fixpoint.
 # Exclusions only grow, so this terminates.
-fun _excludeUnionCollisions(candidates: _Simple, statements: List<Statement>): _Simple
+fun _excludeUnionCollisions(candidates: _Simple, files: List<SourceFile>): _Simple
   fun collected(state: List<CombinationSpec>, _scope: Resolver,
       spec: TypeSpec): (state: List<CombinationSpec>, replacement: TypeSpec|None)
     ret match(spec)
       (combination: CombinationSpec) => (state = append(state, combination), replacement = None)
       () => (state = state, replacement = None)
 
-  let unions = walkStatements(statements, emptyResolver, List<CombinationSpec>(),
-      Walk<List<CombinationSpec>>(unchangedExpression<List<CombinationSpec>>, unchangedStatement<List<CombinationSpec>>,
-          collected)).state
+  fun unionsIn(statements: List<Statement>): List<CombinationSpec>
+    ret walkStatements(statements, emptyResolver, List<CombinationSpec>(),
+        Walk<List<CombinationSpec>>(unchangedExpression<List<CombinationSpec>>,
+            unchangedStatement<List<CombinationSpec>>, collected)).state
 
-  ret _withoutCollisions(unions, candidates)
+  ret _withoutCollisions(scanEachFileToList(files, unionsIn), candidates)
 
 fun [tail] _withoutCollisions(unions: List<CombinationSpec>, simple: _Simple): _Simple
   # A member's class name ("" when it is not a candidate) and unique id

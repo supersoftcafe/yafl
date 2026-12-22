@@ -12,6 +12,7 @@ import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -27,14 +28,14 @@ let cutoffComplexity = 5
 # Inline the eligible call sites in `function`. The inlined-name uniquifier is
 # the fixpoint EPOCH (in `tag`), not the op count: distinct per round by
 # construction, and never a calculated length. Python mirrors this exactly.
-fun _doInlining(function: Function, app: Application, recursive: Set<String>, policy: (:Function): Bool,
+fun _doInlining(function: Function, program: Application, recursive: Set<String>, policy: (:Function): Bool,
     tag: String): Function
   # The call's target, when every structural guard passes and the policy
   # takes it.
   fun candidate(op: Operation): _Candidate|None
     ret match(op)
       (call: CallOperation(function = global: GlobalFunction, parameters = arguments: NewStruct, musttail = *false)) =>
-          match(appFunction(app, global.name))
+          match(appFunction(program, global.name))
             # A [future] body is the unit a worker runs: inlined, its entry yield
             # would hand the rest of the CALLER over instead.
             (target: Function(future = *false)) if inlinable(target) => _Candidate(call, global, arguments, target)
@@ -139,7 +140,8 @@ class [final] _Candidate(call: CallOperation, global: GlobalFunction, arguments:
 
 # ── the pass ─────────────────────────────────────────────────────────────────
 
-fun inlineSmallFunctions(app: Application, inlineAlways: Bool, epoch: Int, cutoff: Int): Application
+fun inlineSmallFunctions(files: List<ApplicationFile>, inlineAlways: Bool, epoch: Int,
+    cutoff: Int): List<ApplicationFile>
   # Inline a small function (under the cutoff) always; inline an
   # `[inline(always)]` target regardless of size only when `inlineAlways` is
   # set (-O3); never inline an `[inline(never)]` target. The recursion and
@@ -150,6 +152,6 @@ fun inlineSmallFunctions(app: Application, inlineAlways: Bool, epoch: Int, cutof
       (:InlineAlways) => inlineAlways || !sizeAtLeast(target.operations, cutoff)
       (:InlineAuto|InlineEarly) => !sizeAtLeast(target.operations, cutoff)
 
-  let recursive = recursiveFunctions(app)
-  ret appWithFunctions(app,
-      powerMap(appFunctions(app), (function) => _doInlining(function, app, recursive, policy, $"s{epoch}")))
+  let recursive = recursiveFunctions(files)
+  let program = programApplication(files)
+  ret eachFunction(files, (function) => _doInlining(function, program, recursive, policy, $"s{epoch}"))

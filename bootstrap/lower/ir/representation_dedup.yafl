@@ -19,33 +19,40 @@
 # members (`among`), and one whose set is open pins its class; complex-enum
 # leaves of one enum stay in distinct groups; a discriminator read outside
 # `== id` blocks every leaf merge; the entry point is pinned. References are
-# exactly trim's (trim has just run). The first member of each group in app
-# order survives.
+# exactly trim's (trim has just run). The first member of each group survives,
+# objects before functions before globals, each file by file.
+#
+# THE FILES. Each file describes its own entities, their shapes and what each
+# refers to, on a task of its own. Only the partition is the program's, as two
+# files can hold the same code: it reads the descriptions, never the code. Then
+# each file drops its own merged entities and redirects its own references.
 namespace Bootstrap::Lower::Ir::RepresentationDedup
 
 import System
 import System::Containers
 
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
 import Bootstrap::Ir::TypeDecl
+import Bootstrap::StdlibCandidates
 
-fun mergeIdenticalRepresentations(app: Application, profile: Bool): Application
+fun mergeIdenticalRepresentations(files: List<ApplicationFile>, profile: Bool): List<ApplicationFile>
   if profile
-    ret app
-  let objects = appObjects(app)
-  let functions = appFunctions(app)
-  let globals = appGlobals(app)
-  let nodes = _nodes(objects, functions, globals)
-  let graph = _graph(nodes, objects, functions, globals)
-  ret _rewrite(app, nodes, objects, functions, globals, _refine(nodes, graph))
+    ret files
+  let nodes = _nodes(files)
+  ret scanEachFile(files, (application) => _fileShapes(application, nodes))
+      |> (described) => _graph(nodes, described)
+      |> (graph) => _refine(nodes, graph)
+      |> (groups) => _rewritten(files, nodes, groups)
 
 
 # ══ the node table ══════════════════════════════════════════════════════════
-# Nodes are numbered objects, then functions, then globals, each in app order;
-# a node's number is its position.
+# Nodes are numbered objects, then functions, then globals, each file by file; a
+# node's number is its position. Made before the files are described: a file
+# refers to any file's entities.
 
 # What a node is, and so what a string naming one refers to.
 enum _Kind
@@ -57,14 +64,15 @@ class [final] _Nodes(objects: Dict<String, Int>, functions: Dict<String, Int>, g
     functionsFrom: Int, globalsFrom: Int, count: Int, leafById: Dict<Int, Int>, names: Array<String>,
     parents: Array<String>, discriminators: Array<Int>)
 
-fun _nodes(objects: List<Object>, functions: List<Function>, globals: List<Global>): _Nodes
+fun _nodes(files: List<ApplicationFile>): _Nodes
   fun indexed(names: List<String>, first: Int): (index: Dict<String, Int>, next: Int)
     ret fold(names, (index = Dict<String, Int>(), next = first),
         (acc, name) => (index = put(acc.index, name, acc.next), next = acc.next + 1))
 
+  let objects = scanEachFileToList(files, appObjects)
   let objectNames = map(objects, (object) => object.name)
-  let functionNames = map(functions, (function) => function.name)
-  let globalNames = map(globals, (variable) => variable.name)
+  let functionNames = scanEachFileToList(files, (application) => application.functionNames)
+  let globalNames = scanEachFileToList(files, (application) => application.globalNames)
   let objectIndex = indexed(objectNames, 0)
   let functionIndex = indexed(functionNames, objectIndex.next)
   let globalIndex = indexed(globalNames, functionIndex.next)
@@ -74,17 +82,14 @@ fun _nodes(objects: List<Object>, functions: List<Function>, globals: List<Globa
           : acc.leaves, index = acc.index + 1)).leaves
   ret _Nodes(objectIndex.index, functionIndex.index, globalIndex.index, objectIndex.next, functionIndex.next,
       globalIndex.next, leafById, _table(objectNames, functionNames, globalNames),
-      _table(map(objects, (object) => $"{_extendsText(object)}]"), map(functions, (function) => ""),
-          map(globals, (variable) => "")),
-      _table(map(objects, (object) => object.discriminator), map(functions, (function) => 0),
-          map(globals, (variable) => 0)))
+      _table(map(objects, (object) => $"{_extendsText(object)}]"), map(functionNames, (function) => ""),
+          map(globalNames, (variable) => "")),
+      _table(map(objects, (object) => object.discriminator), map(functionNames, (function) => 0),
+          map(globalNames, (variable) => 0)))
 
 # One value per node: objects', then functions', then globals'.
 fun _table<T>(objects: List<T>, functions: List<T>, globals: List<T>): Array<T>
   ret fold(concat(concat(objects, functions), globals), Array<T>(), push)
-
-fun _array<T>(values: List<T>): Array<T>
-  ret fold(values, Array<T>(), push)
 
 fun _indices(count: Int): Array<Int>
   ret Array<Int>(count, (index: Int) => index)
@@ -113,13 +118,13 @@ fun _lookup(nodes: _Nodes, kind: _Kind, name: String): Int|None
 class [final] _State(variables: Dict<String, Int>, variableCount: Int, labels: Dict<String, Int>, labelCount: Int,
     references: List<Int>, sets: List<List<RValue>>, setCount: Int, pins: _Pins, stray: Bool)
 
-# What the whole program's instance tests ask of the partition: the objects
-# they pin, and the sets of objects each must keep apart.
+# What a file's instance tests ask of the partition: the objects they pin, and
+# the sets of objects each must keep apart.
 class [final] _Pins(names: List<String>, separations: List<List<String>>)
 class [final] _Encoding(text: String, state: _State)
 
 # A fresh node: its own locals, labels and references; the pins and the
-# stray flag carry across the whole program.
+# stray flag carry across the file.
 fun _start(pins: _Pins, stray: Bool): _Encoding
   ret _Encoding("", _State(Dict(), 0, Dict(), 0, List(), List(), 0, pins, stray))
 
@@ -526,29 +531,48 @@ fun _global(encoding: _Encoding, nodes: _Nodes, variable: Global): _Encoding
       |> (encoded) => _boolean(encoded, startsWith(variable.name, "$strings::"))
       |> (encoded) => _paramOrNone(encoded, nodes, variable.init)
       |> (encoded) => _nameOrNone(encoded, nodes, _ObjectNode(), variable.objectName)
-      |> (encoded) => _nameOrNone(encoded, nodes, _FunctionNode(), variable.lazyInitFunction)
-      |> (encoded) => _nameOrNone(encoded, nodes, _GlobalNode(), variable.lazyInitFlag)
+
+
+# ══ one file described ══════════════════════════════════════════════════════
+
+# A node's shape, and the nodes it refers to, in order. The shape is the digest
+# of its text: every text of the program at once would cost more than the IR
+# itself.
+class [final] _Shape(digest: String, references: List<Int>)
+
+# One file's entities, each kind in the file's order; and what the file asks of
+# the partition: its pins, and whether it reads a discriminator outside `== id`.
+class [final] _FileShapes(objects: List<_Shape>, functions: List<_Shape>, globals: List<_Shape>, pins: _Pins,
+    stray: Bool)
+
+fun _fileShapes(application: Application, nodes: _Nodes): _FileShapes
+  let objects = _described(appObjects(application), _Described(List(), _Pins(List(), List()), false),
+      (encoding: _Encoding, object: Object) => _object(encoding, nodes, object))
+  let functions = _described(appFunctions(application), objects,
+      (encoding: _Encoding, function: Function) => _function(encoding, nodes, function))
+  let globals = _described(appGlobals(application), functions,
+      (encoding: _Encoding, variable: Global) => _global(encoding, nodes, variable))
+  ret _FileShapes(objects.shapes, functions.shapes, globals.shapes, globals.pins, globals.stray)
+
+# The shapes of one kind of a file's entities, in order, and the pins and the
+# stray flag after them.
+class [final] _Described(shapes: List<_Shape>, pins: _Pins, stray: Bool)
+
+fun _described<T>(entities: List<T>, start: _Described, encode: (:_Encoding, :T): _Encoding): _Described
+  ret fold(entities, with start(shapes = List<_Shape>()),
+      (done: _Described, entity: T) => encode(_start(done.pins, done.stray), entity)
+          |> (encoding: _Encoding) => _Described(append(done.shapes,
+              _Shape(md5Base64(encoding.text), encoding.state.references)), encoding.state.pins, encoding.state.stray))
 
 
 # ══ the graph ═══════════════════════════════════════════════════════════════
-# Shapes are interned as they are made: equal text, equal id.
+# Every file's descriptions, by node, and what must stay apart. pinned: the
+# nodes that merge with nothing. conflicts: the nodes each node must never share
+# a group with.
 
-class [final] _Graph(shapes: Array<Int>, references: Array<List<Int>>, pinned: Array<Bool>,
-    conflicts: Dict<Int, Set<Int>>)
+class [final] _Graph(shapes: Array<_Shape>, pinned: Array<Bool>, conflicts: Dict<Int, Set<Int>>)
 
-class [final] _Build(interned: Dict<String, Int>, next: Int, shapes: List<Int>, references: List<List<Int>>,
-    pins: _Pins, stray: Bool)
-
-fun _graph(nodes: _Nodes, objects: List<Object>, functions: List<Function>, globals: List<Global>): _Graph
-  fun added(build: _Build, encoding: _Encoding): _Build
-    let state = encoding.state
-    ret match(get(build.interned, encoding.text))
-      (shape: Int) => with build(shapes = append(build.shapes, shape),
-          references = append(build.references, state.references), pins = state.pins, stray = state.stray)
-      () => with build(interned = put(build.interned, encoding.text, build.next), next = build.next + 1,
-          shapes = append(build.shapes, build.next), references = append(build.references, state.references),
-          pins = state.pins, stray = state.stray)
-
+fun _graph(nodes: _Nodes, described: List<_FileShapes>): _Graph
   # Every node of `group` conflicts with every other.
   fun apart(conflicts: Dict<Int, Set<Int>>, group: List<Int>): Dict<Int, Set<Int>>
     ret fold(group, conflicts,
@@ -575,25 +599,21 @@ fun _graph(nodes: _Nodes, objects: List<Object>, functions: List<Function>, glob
     ret fold(separations, fold(values(leavesByParent(0, Dict())), Dict<Int, Set<Int>>(), apart),
         (acc, names) => apart(acc, objectNodes(names)))
 
-  let built = fold(objects, _Build(Dict(), 0, List(), List(), _Pins(List(), List()), false),
-      (build, object) => added(build, _object(_start(build.pins, build.stray), nodes, object)))
-      |> (build) => fold(functions, build,
-          (acc, function) => added(acc, _function(_start(acc.pins, acc.stray), nodes, function)))
-      |> (build) => fold(globals, build,
-          (acc, variable) => added(acc, _global(_start(acc.pins, acc.stray), nodes, variable)))
-  let pinnedNames = fold(built.pins.names, Set<String>(), (names, name) => add(names, name))
+  let pinnedNames = Set(flatMap(described, (file) => file.pins.names))
+  let stray = any(described, (file) => file.stray)
 
   # Pinned: an instance-test target or foreign object (by name, objects
   # only), the entry point, and — after a stray discriminator read — every
   # leaf.
   fun isPinned(node: Int): Bool
     ret match(_kindOf(nodes, node))
-      (:_ObjectNode) => contains(pinnedNames, nodes.names[node]) || built.stray && _isLeaf(nodes, node)
+      (:_ObjectNode) => contains(pinnedNames, nodes.names[node]) || stray && _isLeaf(nodes, node)
       (:_FunctionNode) => nodes.names[node] == "__entrypoint__"
       () => false
 
-  ret _Graph(_array(built.shapes), _array(built.references), Array<Bool>(nodes.count, isPinned),
-      conflicts(built.pins.separations))
+  let shapes = _table(flatMap(described, (file) => file.objects), flatMap(described, (file) => file.functions),
+      flatMap(described, (file) => file.globals))
+  ret _Graph(shapes, Array<Bool>(nodes.count, isPinned), conflicts(flatMap(described, (file) => file.pins.separations)))
 
 
 # ══ partition refinement ════════════════════════════════════════════════════
@@ -608,12 +628,12 @@ fun _refine(nodes: _Nodes, graph: _Graph): _Groups
       (split: _Groups) => refined(split)
       () => stable
 
-  ret refined(_grouped(nodes.count, (node) => graph.pinned[node] ? $"p{node}" : $"s{graph.shapes[node]}"))
+  ret refined(_grouped(nodes.count, (node) => graph.pinned[node] ? $"pinned {node}" : graph.shapes[node].digest))
 
 # Split groups by the groups of their references until nothing splits.
 fun [tail] _stable(graph: _Graph, groups: _Groups, count: Int): _Groups
   fun referenceKey(node: Int): String
-    ret fold(graph.references[node], "", (acc, reference) => $"{acc}{groups.of[reference]},")
+    ret fold(graph.shapes[node].references, "", (acc, reference) => $"{acc}{groups.of[reference]},")
   let refined = _grouped(count, (node) => $"{groups.of[node]}:{referenceKey(node)}")
   ret refined.count == groups.count ? groups : _stable(graph, refined, count)
 
@@ -664,8 +684,7 @@ fun _separate(graph: _Graph, groups: _Groups, count: Int): _Groups|None
 class [final] _Renames(objects: Dict<String, String>, functions: Dict<String, String>, globals: Dict<String, String>,
     ids: Dict<Int, Int>, changed: Bool)
 
-fun _rewrite(app: Application, nodes: _Nodes, objects: List<Object>, functions: List<Function>, globals: List<Global>,
-    groups: _Groups): Application
+fun _rewritten(files: List<ApplicationFile>, nodes: _Nodes, groups: _Groups): List<ApplicationFile>
   fun renamedOrNone(names: Dict<String, String>, name: String|None): String|None
     ret match(name)
       (found: String) => get(names, found) ?? found
@@ -694,7 +713,7 @@ fun _rewrite(app: Application, nodes: _Nodes, objects: List<Object>, functions: 
 
   let renames = fold(_indices(nodes.count), _Renames(Dict(), Dict(), Dict(), Dict(), false), renamed)
   if !renames.changed
-    ret app
+    ret files
 
   # Applied bottom-up by replaceParams: each node sees its children renamed.
   fun renamedParam(param: RValue): RValue
@@ -729,11 +748,13 @@ fun _rewrite(app: Application, nodes: _Nodes, objects: List<Object>, functions: 
     let init = match(variable.init)
       (value: RValue) => replaceParams(value, renamedParam)
       () => None
-    ret with variable(init = init, objectName = renamedOrNone(renames.objects, variable.objectName),
-        lazyInitFunction = renamedOrNone(renames.functions, variable.lazyInitFunction),
-        lazyInitFlag = renamedOrNone(renames.globals, variable.lazyInitFlag))
+    ret with variable(init = init, objectName = renamedOrNone(renames.objects, variable.objectName))
 
-  ret appOf(map(filter(functions, (function) => !contains(renames.functions, function.name)),
-      (function) => with function(operations = map(function.operations, renamedOp))),
-      map(filter(objects, (object) => !contains(renames.objects, object.name)), renamedObject),
-      map(filter(globals, (variable) => !contains(renames.globals, variable.name)), renamedGlobal))
+  fun redirected(application: Application): Application
+    let functions = filter(appFunctions(application), (function) => !contains(renames.functions, function.name))
+    let objects = filter(appObjects(application), (object) => !contains(renames.objects, object.name))
+    let globals = filter(appGlobals(application), (variable) => !contains(renames.globals, variable.name))
+    ret appOf(map(functions, (function) => with function(operations = map(function.operations, renamedOp))),
+        map(objects, renamedObject), map(globals, renamedGlobal))
+
+  ret eachFile(files, redirected)

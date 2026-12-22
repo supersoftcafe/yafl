@@ -14,7 +14,7 @@ The contract: for every corpus program, the port's COMMAND LINE produces the
 same exit code, diagnostics (stdout), warnings (stderr) and C as the Python
 compiler's, at the module's optimisation level — the whole of compile_project:
 library discovery and namespace pruning, convergence, checks, every lowering,
-and codegen through the final Application.gen assembly (perfect-hash vtables,
+and codegen through the final assembly in gen (perfect-hash vtables,
 extends-ordered emission, GC roots, main).
 
 Both sides are the real compilers over `test_libraries()`. This used to drive

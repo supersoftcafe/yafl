@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import dataclasses
 
+from codegen.application_files import ApplicationFile, each_function, program_application
 from codegen.gen import Application
 from codegen.ir import Function
 from codegen.ops import Operation, Move, NewObject
@@ -79,34 +80,34 @@ def __candidates(fn: Function, app: Application) -> dict[str, tuple[tuple[str, t
             and not any(op_publishes(op, name) for op in fn.ops)}
 
 
-def promote_to_stack(app: Application) -> Application:
-    new_functions = {}
-    for fn_name, fn in app.functions.items():
-        promoted = __candidates(fn, app)
+def promote_to_stack(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    program = program_application(files)
+
+    def promoted_in(function: Function) -> Function:
+        promoted = __candidates(function, program)
         if not promoted:
-            new_functions[fn_name] = fn
-            continue
+            return function
 
-        field_types = {(name, f): ft
-                       for name, payload in promoted.items() for f, ft in payload}
+        field_types = {(name, field): field_type
+                       for name, payload in promoted.items() for field, field_type in payload}
 
-        def field_local(name: str, f: str) -> StackVariable:
-            return StackVariable(field_types[(name, f)], f"{name}${f}")
+        def field_local(name: str, field: str) -> StackVariable:
+            return StackVariable(field_types[(name, field)], f"{name}${field}")
 
-        def rewrite(p: RValue) -> RValue:
-            if (isinstance(p, ObjectField) and isinstance(p.pointer, StackVariable)
-                    and p.pointer.name in promoted and p.index is None):
-                return field_local(p.pointer.name, p.field)
-            return p
+        def rewrite(param: RValue) -> RValue:
+            if (isinstance(param, ObjectField) and isinstance(param.pointer, StackVariable)
+                    and param.pointer.name in promoted and param.index is None):
+                return field_local(param.pointer.name, param.field)
+            return param
 
         new_ops: list[Operation] = []
-        for op in fn.ops:
+        for op in function.ops:
             if (isinstance(op, NewObject) and isinstance(op.register, StackVariable)
                     and op.register.name in promoted):
                 # NewObject zero-fills; the field locals must match so a
                 # partially-initialised read stays defined.
-                for f, ft in promoted[op.register.name]:
-                    new_ops.append(Move(field_local(op.register.name, f), __zero_of(ft)))
+                for field, field_type in promoted[op.register.name]:
+                    new_ops.append(Move(field_local(op.register.name, field), __zero_of(field_type)))
                 continue
             if (isinstance(op, Move) and isinstance(op.target, ObjectField)
                     and isinstance(op.target.pointer, StackVariable)
@@ -117,10 +118,9 @@ def promote_to_stack(app: Application) -> Application:
                 continue
             new_ops.append(op.replace_params(rewrite))
 
-        extra = tuple((f"{name}${f}", ft)
-                      for name, payload in promoted.items() for f, ft in payload)
-        stack_vars = t.Struct(tuple(
-            (n, ft) for n, ft in fn.stack_vars.fields if n not in promoted) + extra)
-        new_functions[fn_name] = dataclasses.replace(
-            fn, ops=tuple(new_ops), stack_vars=stack_vars)
-    return dataclasses.replace(app, functions=new_functions)
+        kept = tuple((name, field_type) for name, field_type in function.stack_vars.fields if name not in promoted)
+        extra = tuple((f"{name}${field}", field_type)
+                      for name, payload in promoted.items() for field, field_type in payload)
+        return dataclasses.replace(function, ops=tuple(new_ops), stack_vars=t.Struct(kept + extra))
+
+    return each_function(files, promoted_in)

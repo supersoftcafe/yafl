@@ -7,6 +7,9 @@ import unittest
 from pathlib import Path
 
 import compiler as c
+from codegen.application_files import ApplicationFile
+from codegen.gen import Application
+from lowering.representation_dedup import merge_identical_representations
 
 _STDLIB_ROOT = Path(__file__).parent.parent / "stdlib"
 
@@ -295,6 +298,13 @@ def compile_errors(source: str, filename: str = "test.yafl", **kw) -> str:
     return compile_c_result(source, filename, **kw).stdout
 
 
+def with_identical_merged(application: Application) -> Application:
+    """`application` with its identical entities merged, as a program of one
+    file."""
+    (file,) = merge_identical_representations([ApplicationFile("file.yafl", application)], False)
+    return file.application
+
+
 def assert_clean_compile(source: str, *, use_stdlib: bool = True) -> None:
     """Assert that the yafl source compiles to C and clang accepts it with zero
     warnings, zero errors, and zero notes.  Fails the test if clang emits
@@ -306,7 +316,7 @@ def assert_clean_compile(source: str, *, use_stdlib: bool = True) -> None:
         assert r.c, f"yafl compilation produced no output\n{r.describe()}"
         c_code = r.c
     else:
-        c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+        c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
         assert c_code, "yafl compilation produced no output"
 
     result = subprocess.run(
@@ -325,7 +335,7 @@ def compile_and_run(source: str, timeout: int = 5) -> tuple[int, str]:
 
     Raises AssertionError if compilation to C fails or clang rejects the output.
     """
-    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
     assert c_code, "yafl compilation produced no output (type errors?)"
 
     with tempfile.NamedTemporaryFile(suffix="", delete=False) as tmp:
@@ -410,7 +420,7 @@ def compile_and_run_with_c_library(source: str, c_library: str, timeout: int = 5
 
     Raises AssertionError if any compilation or link step fails.
     """
-    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    c_code = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
     assert c_code, "yafl compilation produced no output (type errors?)"
 
     with tempfile.TemporaryDirectory() as tmpdir:

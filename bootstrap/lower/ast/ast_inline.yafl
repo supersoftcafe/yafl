@@ -55,7 +55,7 @@ fun inlineAst(files: List<SourceFile>): List<SourceFile>
 fun [tail] _inlineRounds(files: List<SourceFile>, resolver: Resolver, round: Int): List<SourceFile>
   if round >= _maxIterations
     ret files
-  let catalog = _buildCatalog(programStatements(files))
+  let catalog = _buildCatalog(files)
   if isEmpty(catalog)
     ret files
 
@@ -221,17 +221,19 @@ fun _findClassMemberNames(statements: List<Statement>): Set<String>
 
   ret fold(statements, Set<String>(), declared)
 
-# The inlinable functions by name, less any on a call-graph cycle (self
-# recursion included).
-fun _buildCatalog(statements: List<Statement>): Dict<String, FunctionStatement>
-  let classMembers = _findClassMemberNames(statements)
+# The inlinable functions by name, each file's found on its own, less any on
+# a call-graph cycle (self recursion included).
+fun _buildCatalog(files: List<SourceFile>): Dict<String, FunctionStatement>
+  let classMembers = scanEachFileToSet(files, _findClassMemberNames)
 
-  fun candidate(acc: Dict<String, FunctionStatement>, statement: Statement): Dict<String, FunctionStatement>
-    ret match(statement)
-      (function: FunctionStatement) if _isInlinableFunction(function, classMembers) => put(acc, function.name, function)
-      () => acc
+  fun candidatesIn(statements: List<Statement>): List<FunctionStatement>
+    ret flatMap(statements, (statement) => match(statement)
+      (function: FunctionStatement) if _isInlinableFunction(function, classMembers) => listOf(function)
+      () => List())
 
-  let candidates = fold(statements, Dict<String, FunctionStatement>(), candidate)
+  let candidates = scanEachFileToList(files, candidatesIn)
+      |> (functions) => fold(functions, Dict<String, FunctionStatement>(),
+          (byName, function) => put(byName, function.name, function))
   let names = keys(candidates)
 
   fun callees(acc: Dict<String, List<String>>, name: String): Dict<String, List<String>>

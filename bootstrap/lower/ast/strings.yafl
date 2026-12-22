@@ -13,17 +13,19 @@ import Bootstrap::Ast::Specs
 # Across the program, so that one value is one global: each file's literals
 # rewritten, and the globals' own file ahead of the rest.
 fun fixGlobalStrings(files: List<SourceFile>): List<SourceFile>
-  fun unchanged(acc: Set<String>, _statement: Statement): Set<String>
-    ret acc
+  fun unchanged(found: Set<String>, _statement: Statement): Set<String>
+    ret found
 
-  fun found(acc: Set<String>, expression: Expression): Set<String>
+  fun withLiteral(found: Set<String>, expression: Expression): Set<String>
     ret match(expression)
-      (literal: StringExpression) => add(acc, literal.value)
-      () => acc
+      (literal: StringExpression) => add(found, literal.value)
+      () => found
 
   # Sorted before numbering, so each string's index — and so its global's
   # name — does not depend on set order.
-  let values = sort(foldStatements(programStatements(files), unchanged, found, Set<String>()))
+  let values = scanEachFileToSet(files,
+      (statements) => foldStatements(statements, unchanged, withLiteral, Set<String>()))
+      |> (all) => sort(all)
   let indices = fold(values, Dict<String, Int>(), (acc, value) => put(acc, value, size(acc)))
 
   fun named(index: Int): String

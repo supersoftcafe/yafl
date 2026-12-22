@@ -13,7 +13,7 @@ from codegen.ir import Function, Object
 from codegen.ops import Jump, Label, Move, NewObject, Return
 from codegen.param import GlobalFunction, Integer, NewStruct, ObjectField, StackVariable
 from lowering.cleanup import clean_functions
-from lowering.representation_dedup import merge_identical_representations
+from tests.testutil import with_identical_merged
 
 PTR = t.DataPointer()
 THIS = t.Struct((("this", PTR),))
@@ -56,8 +56,8 @@ class TestDebris(unittest.TestCase):
         g = fn("g", NewObject("A", x), Jump("l"), Label("l"), Move(y, x), Return(y),
                locals_=(("x", PTR), ("y", PTR)))
         a = app([obj("A")], [f, g, entry("f", "g")])
-        self.assertEqual(3, len(merge_identical_representations(a).functions))
-        self.assertEqual(2, len(merge_identical_representations(clean_functions(a)).functions))
+        self.assertEqual(3, len(with_identical_merged(a).functions))
+        self.assertEqual(2, len(with_identical_merged(clean_functions(a)).functions))
 
 
 

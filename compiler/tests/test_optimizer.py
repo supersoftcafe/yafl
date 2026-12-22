@@ -17,7 +17,7 @@ class TestOptimiser(TestCase):
                    "fun main(): System::Int\n"
                    "    ret getPair()\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
         # After static-init optimization, Pair(1,2) should be a C static global, not heap-allocated
         self.assertNotIn("object_create(obj_System", result)
@@ -42,7 +42,7 @@ class TestOptimiser(TestCase):
                    "fun main(): System::Int\n"
                    "    ret defaultConfig.value\n")
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
 
     def test_dead_store_elim_removes_unused_trait_impls(self):
@@ -76,7 +76,7 @@ let [trait] int_trait: _BasicMathInt = _BasicMathInt()
 fun main(): System::Int where BasicMath<System::Int>
     ret 1 + 3
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=2)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=2)
         self.assertNotEqual("", result)
         self.assertNotIn("VTABLE_DECLARE", result)
         self.assertNotIn("integer_sub", result)
@@ -108,7 +108,7 @@ fun main(): System::Int where BasicMath<System::Int>
     let a: System::Int = 10 + 3
     ret a - 2
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
         # Both arithmetic primitives must survive — they are the actual computation
         self.assertIn("integer_add", result)
@@ -140,7 +140,7 @@ let [trait] int_trait: _BasicPlusInt = _BasicPlusInt()
 fun main(): System::Int where BasicPlus<System::Int>
     ret 1 + 3
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=1)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=1)
         self.assertNotEqual("", result)
         # Both integer literal globals must survive — their StackVariable assignments are live
         # (read as arguments to integer_add).  Absence of either means a live store was dropped.
@@ -163,7 +163,7 @@ fun main(): Int
 """
         for level in (1, 3):
             with self.subTest(optimization_level=level):
-                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=level)
+                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=level)
                 self.assertIn("ext_side_effect", result,
                               f"Foreign call disappeared at -O{level}")
 
@@ -184,7 +184,7 @@ fun main(): Int
 """
         for level in (1, 3):
             with self.subTest(optimization_level=level):
-                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False, optimization_level=level)
+                result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, optimization_level=level)
                 self.assertIn("ext_get_value", result,
                               f"Foreign call disappeared at -O{level}")
 
@@ -224,13 +224,13 @@ fun main(): System::Int
     # budget is per test.
     def _nested_arithmetic_c(self, level: int) -> str:
         """A 1-element tuple is equivalent to its sole value; the inliner must
-        not wrap a scalar argument in `struct_anon_1_t` when substituting it
+        not wrap a scalar argument in a one-field struct when substituting it
         into a __builtin_op__ that expects an object_t* / scalar.
 
         Repro: `(a + b) - (a + b - 1)` at -O2. The outer `-` was inlining its
         scalar args wrapped as a 1-tuple struct, then handing the struct to
         `integer_sub`, which expects the scalar directly — clang refuses with
-        "assigning to 'object_t *' from incompatible type 'struct_anon_1_t'".
+        "assigning to 'object_t *' from incompatible type 'struct_anon_…_t'".
         """
         content = """\
 namespace Test
@@ -248,12 +248,13 @@ fun main(): System::Int
         return result
 
     def _assert_no_one_tuple_wrap(self, level: int) -> None:
-        # The buggy emit was `(struct_anon_1_t){._0 = ...}` wrapping a scalar
-        # argument before passing it to integer_sub. The wrap only arose from
-        # inlining, which runs at -O>=2; at -O1 (no inlining) the genuine
-        # `(a, b)` 2-tuple legitimately appears as a struct.
-        self.assertNotIn("(struct_anon_1_t){._0 =", self._nested_arithmetic_c(level),
-                         f"-O{level}: scalar argument was wrapped in a 1-tuple struct")
+        # The buggy emit was `(struct_anon_…_t){._0 = ...}`, a one-field
+        # struct wrapping a scalar argument before passing it to integer_sub.
+        # The wrap only arose from inlining, which runs at -O>=2; at -O1 (no
+        # inlining) the genuine `(a, b)` 2-tuple legitimately appears as a
+        # struct, with a second field.
+        self.assertNotRegex(self._nested_arithmetic_c(level), r"\(struct_anon_\w+_t\)\{\._0 = [^,{}]*\}",
+                            f"-O{level}: scalar argument was wrapped in a 1-tuple struct")
 
     def test_nested_arithmetic_compiles_at_O1(self):
         self._nested_arithmetic_c(1)

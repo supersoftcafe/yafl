@@ -3,45 +3,11 @@ from tests.testutil import TimedTestCase as TestCase
 import codegen.param as e
 import codegen.typedecl as t
 
-from codegen.gen import Application
-from codegen.ir import Object
+from codegen.application_files import ApplicationFile
+from codegen.gen import Application, gen
+from codegen.ir import Function, Object
 
-import lowering.globalfuncs
-import lowering.lower_lazy_lets
-import lowering.inlining
-import lowering.deadstores
-import lowering.async_lower as async_lower
-import lowering.trim
 import lowering.staticinit
-
-
-class TestApplicationDiscriminatorPreservation(TestCase):
-    """Lowering passes that rebuild Application must copy union_discriminators."""
-
-    def _app_with_discriminators(self) -> Application:
-        app = Application()
-        app.union_discriminators = {"SomeType|None": 42}
-        return app
-
-    def test_globalfuncs_preserves_discriminators(self):
-        result = lowering.globalfuncs.discover_global_function_calls(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
-
-    def test_inlining_preserves_discriminators(self):
-        result = lowering.inlining.inline_small_functions(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
-
-    def test_deadstores_preserves_discriminators(self):
-        result = lowering.deadstores.eliminate_dead_stores(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
-
-    def test_lower_lazy_lets_preserves_discriminators(self):
-        result = lowering.lower_lazy_lets.lower_lazy_lets([])  # a pass over files; no files is fine
-        self.assertEqual(result, [])  # sanity: no files in, no files out
-
-    def test_async_lower_preserves_discriminators(self):
-        result = async_lower.lower_async(self._app_with_discriminators())
-        self.assertEqual(result.union_discriminators, {"SomeType|None": 42})
 
 
 class TestApplication(TestCase):
@@ -146,10 +112,32 @@ class TestPromoteStaticObjectsCounter(TestCase):
 
         # Must not raise ValueError
         try:
-            lowering.staticinit.promote_static_objects(app)
+            lowering.staticinit.promote_static_objects([ApplicationFile("file.yafl", app)])
         except ValueError as exc:
             self.fail(
                 f"promote_static_objects raised ValueError on a non-numeric $si$ "
                 f"global name: {exc}"
             )
 
+
+
+class TestGenFiles(TestCase):
+    def test_a_name_in_two_files_is_a_compiler_bug(self):
+        """Each entity lives in one file. Two files holding the same name
+        would each declare it, and the program view would keep only one of
+        them: emission stops and names the files, instead of clang rejecting
+        a duplicate declaration far from its cause."""
+        def function(name: str) -> Function:
+            return Function(name=name, params=t.Struct(fields=(("this", t.DataPointer()),)), result=t.Void(),
+                            stack_vars=t.Struct(fields=()), ops=())
+
+        files = [Application(functions={"f": function("f")}), Application(functions={"f": function("f")})]
+        with self.assertRaisesRegex(ValueError, "'f' is in files 0 and 1"):
+            gen(files, ("yafl.h",), False)
+        # A function and an object of one file may share a name (a lambda and
+        # its closure class): emission goes on, to the missing entry point.
+        one_file = [Application(functions={"f": function("f")}, objects={"f": Object(
+            name="f", extends=(), functions=(), fields=t.ImmediateStruct(fields=(("type", t.DataPointer()),))
+        )})]
+        with self.assertRaisesRegex(ValueError, "__entrypoint__"):
+            gen(one_file, ("yafl.h",), False)

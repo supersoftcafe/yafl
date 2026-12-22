@@ -17,7 +17,7 @@ def _compile_capturing_errors(source: str) -> tuple[str, str]:
     Returns (result, stdout_text)."""
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
     return result, buf.getvalue()
 
 def _compile_capturing_warnings(source: str) -> tuple[str, str]:
@@ -25,7 +25,7 @@ def _compile_capturing_warnings(source: str) -> tuple[str, str]:
     Returns (result, stderr_text)."""
     buf = io.StringIO()
     with contextlib.redirect_stderr(buf):
-        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
     return result, buf.getvalue()
 
 
@@ -39,13 +39,13 @@ let None:None = ()
 
 
 def _compile(source: str) -> str:
-    return c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=False)
+    return c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
 
 
 def _compile_errors(source: str) -> list[str]:
     errors = []
     try:
-        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False, just_testing=True)
+        result = c.compile([c.Input(source, "test.yafl")], use_stdlib=False)
     except Exception as ex:
         errors.append(str(ex))
     return errors

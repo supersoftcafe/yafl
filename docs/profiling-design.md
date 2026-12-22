@@ -49,14 +49,14 @@ pprof `inuse_space` profile beside the massif census — see
 ## Division of labour
 
 - **Compiler** (`--profile`, both compilers — port modes `cp`/`c1p`/`c2p`/`c3p`):
-  numbers the non-foreign functions 0..N-1 in emission order (ASCII-sorted,
+  numbers the non-foreign functions 0..N-1 in emission order (file by file,
   deterministic), injects `ProfileEnter`/`ProfileLeave` ops AFTER the emission
-  cleanup chain (`Application.__gen_function` / `genFunction`) — so no
+  cleanup chain (`_FileEmitter.__gen_function` / `_genFunction`) — so no
   optimisation pass ever sees them and CSE cannot coalesce a duplicated
   leave — emits the `yafl_prof_fns[]` descriptor table (name, file, line)
-  after the emission loops (the lazy `struct_anon` numbering is settled;
-  named C types only), and plants `yafl_prof_init(...)` in `main()` before
-  `thread_start`, so the profiler precedes every worker registration.
+  after the files' variables (named C types only), and plants
+  `yafl_prof_init(...)` in `main()` before `thread_start`, so the profiler
+  precedes every worker registration.
 - **Runtime** (`yafllib/prof.c` + fast paths in `yafl.h`, always in
   `libyafl.a`): per-thread state is wired in `gc_declare_thread`; the enter/
   leave fast paths are INLINE in yafl.h (the `object_alloc_fast_raw`

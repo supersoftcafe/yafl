@@ -382,7 +382,7 @@ fun main(): System::Int
 
     def test_off_is_byte_identical_and_clean(self):
         args = ([c.Input(self._STANDALONE, "t.yafl")],)
-        kwargs = dict(use_stdlib=False, just_testing=False)
+        kwargs = dict(use_stdlib=False)
         default = c.compile(*args, **kwargs)
         explicit_off = c.compile(*args, **kwargs, profile=False)
         self.assertEqual(default, explicit_off,

@@ -1,7 +1,7 @@
-# codegen/gen.py: the C text of a whole application. Functions, vtables and
-# globals are emitted into their sections through ONE type cache, in Python's
-# order: the anonymous struct numbering depends on it. The driver checks the
-# shape of __entrypoint__ before this runs.
+# codegen/gen.py: the C text of the program. Each file's functions, vtables and
+# globals are emitted into its sections through a type cache of its own, in
+# Python's order, and the files' sections merged. The driver checks the shape
+# of __entrypoint__ before this runs.
 namespace Bootstrap::Codegen::Gen
 
 import System
@@ -14,9 +14,6 @@ import Bootstrap::Ir::Ir
 import Bootstrap::Ir::TypeDecl
 import Bootstrap::StdlibCandidates
 
-# Bytes of function bodies per chunk of the split-compile text.
-let _unitChunkBytes = 256 * 1024
-
 # Generated code is held to -Wall -Wextra -Werror, but two warning families
 # are inherent to the lowering and not defects: the async state machine
 # promotes live values to the heap, leaving function-scope locals unused, and
@@ -27,52 +24,94 @@ let _diagnostics = concat(listOf("-Wunused-variable", "-Wunused-but-set-variable
     |> (warnings) => map(warnings, (warning) => $"#pragma GCC diagnostic ignored \"{warning}\"")
     |> (lines) => join(lines, "\n")
 
-# The C text as a flat list of modest parts, in order: the caller streams them
-# out; or, when __entrypoint__ is missing or has the wrong shape, the error.
-# The text is ONE translation unit that also compiles as K (clang
-# -DYAFL_UNITS=K -DYAFL_UNIT=i): the header sections are shared, the data
-# belongs to unit 0, and the function bodies come in chunks dealt round robin.
-fun genApplication(app: Application, headers: List<String>, profile: Bool): (parts: List<String>, errors: List<String>)
-  # A chunk of function bodies, in the units that compile it.
-  fun guarded(acc: (parts: List<String>, index: Int), chunk: List<String>): (parts: List<String>, index: Int)
-    let opening = $"\n\n#if !defined(YAFL_UNITS) || {acc.index} % YAFL_UNITS == YAFL_UNIT\n"
-    ret (parts = append(append(append(acc.parts, opening), join(chunk, "\n")), "\n#endif"), index = acc.index + 1)
+# The C text of the program, its files' applications in file order, as a flat
+# list of modest parts, in order: the caller streams them out; or, when
+# __entrypoint__ is missing or has the wrong shape, the error. Each file's C is
+# made on a task of its own, then merged. The text is ONE translation unit
+# that also compiles as K (clang -DYAFL_UNITS=K -DYAFL_UNIT=i): the header
+# sections are shared, the data belongs to unit 0, and each file's function
+# bodies go whole to one unit, the files dealt round robin.
+fun genFiles(applications: List<Application>, headers: List<String>,
+    profile: Bool): (parts: List<String>, errors: List<String>)
+  # A file's function bodies, in the unit that compiles them.
+  fun guarded(soFar: (parts: List<String>, unit: Int), bodies: List<String>): (parts: List<String>, unit: Int)
+    let opening = $"\n\n#if !defined(YAFL_UNITS) || {soFar.unit} % YAFL_UNITS == YAFL_UNIT\n"
+    ret (parts = append(append(append(soFar.parts, opening), join(bodies, "\n")), "\n#endif"), unit = soFar.unit + 1)
 
-  let entryErrors = _entryPointErrors(app)
+  let duplicates = _namesInTwoFiles(applications)
+  if !isEmpty(duplicates)
+    ret (parts = List(), errors = duplicates)
+  let functions = flatMap(applications, appFunctions)
+  let program = appOf(functions, flatMap(applications, appObjects), List())
+  let entryErrors = _entryPointErrors(program)
   if !isEmpty(entryErrors)
     ret (parts = List(), errors = entryErrors)
-  let vtables = appObjects(app)
+  let vtables = appObjects(program)
       |> (objects) => filter(objects, (object) => !object.isForeign)
       |> (objects) => map(objects, (object) => Vtable(object.name, map(object.functions, (slot) => slot.virtualName)))
   let lookups = createPerfectLookups(vtables)
-  # --profile numbers the non-foreign functions 0..N-1 in emission order.
-  let functions = fold(appFunctions(app),
-      (sections = _Sections(emptyTypeCache, List(), List(), List(), List(), List()), next = 0),
-      (acc, function) => match(function.foreignSymbol)
-        (:String) => (sections = _genExtern(acc.sections, function), next = acc.next)
-        () => (sections = _genFunction(acc.sections, function, profile ? acc.next : None), next = acc.next + 1))
-  let emitted = _objectsInExtendsOrder(app)
-      |> (objects) => filter(objects, (object) => !object.isForeign)
-      |> (objects) => fold(objects, functions.sections,
-          (sections, object) => _genObject(sections, object, lookups.methodIds, lookups.vtableSizes))
-      |> (sections) => fold(appGlobals(app), sections, (acc, global) => _genGlobal(acc, global, app))
-  # The descriptor table is appended AFTER the emission loops: the struct
-  # numbering is settled by then, and the table uses only named C types.
-  let sections = profile
-      ? with emitted(variables = append(emitted.variables, _genProfTable(appFunctions(app), functions.next)))
-      : emitted
+  # --profile numbers the non-foreign functions 0..N-1 in emission order,
+  # file by file.
+  let profileIds = profile
+      ? (filter(functions, (function) => function.foreignSymbol is None)
+          |> (profiled) => fold(profiled, Dict<String, Int>(), (ids, function) => put(ids, function.name, size(ids))))
+      : None
+  let files = powerMap(applications,
+      (application) => _fileC(application, program, lookups.methodIds, lookups.vtableSizes, profileIds))
+
+  let allVtables = flatMap(files, (file) => file.vtables)
+  let variables = concat(flatMap(_inExtendsOrder(allVtables), (vtable) => vtable.texts),
+      flatMap(files, (file) => file.variables))
+  # The descriptor table comes after the files' variables, and uses only
+  # named C types, so it never touches a type cache.
+  let withTable = match(profileIds)
+    (ids: Dict<String, Int>) => append(variables, _genProfileTable(functions, size(ids)))
+    () => variables
+  let profiled = match(profileIds)
+    (ids: Dict<String, Int>) => size(ids)
+    () => 0
   # Explicit separator parts: "\n" between the items of a section, "\n\n"
   # between sections, so the parts join to the text.
-  let parts = concat(concat(concat(listOf(map(headers, (header) => $"#include <{header}>"), listOf(_diagnostics),
-      listOf(_genFunctionIds(lookups.methodIds))),
-      listOf(sections.cache.typedefs, sections.typedefs, sections.forwards)),
-      listOf(listOf("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), List<String>(), sections.variables)),
-      listOf(listOf(_declareRoots(sections.gcRoots)), listOf(_declareMain(profile, functions.next)), listOf("#endif")))
+  let header = listOf(map(headers, (header) => $"#include <{header}>"), listOf(_diagnostics),
+      listOf(_genFunctionIds(lookups.methodIds)), _distinct(flatMap(files, (file) => file.types)),
+      flatMap(files, (file) => file.typedefs), flatMap(files, (file) => file.forwards))
+  let unitZero = listOf(listOf("#if !defined(YAFL_UNITS) || YAFL_UNIT == 0"), withTable,
+      listOf(_declareRoots(flatMap(files, (file) => file.roots))), listOf(_declareMain(profile, profiled)),
+      listOf("#endif"))
+  let parts = concat(header, unitZero)
       |> (all) => fold(all, (parts = List<String>(), first = true),
-          (acc, section) => (parts = _joined(section, acc.first ? acc.parts : append(acc.parts, "\n\n")),
+          (soFar, section) => (parts = _joined(section, soFar.first ? soFar.parts : append(soFar.parts, "\n\n")),
               first = false))
-  ret (parts = fold(_chunks(sections.functions, _unitChunkBytes), (parts = parts.parts, index = 0), guarded).parts,
-      errors = List())
+  ret (parts = fold(filter(map(files, (file) => file.functions), (bodies) => !isEmpty(bodies)),
+      (parts = parts.parts, unit = 0), guarded).parts, errors = List())
+
+# A name held by two files is a compiler bug: each file would declare it, and
+# the program view keeps only one. The errors name the files, rather than let
+# the C compiler reject a duplicate declaration.
+fun _namesInTwoFiles(applications: List<Application>): List<String>
+  fun names(application: Application): List<String>
+    ret concat(map(appFunctions(application), (function) => function.name),
+        map(appObjects(application), (entity) => entity.name))
+        |> (both) => concat(both, map(appGlobals(application), (entity) => entity.name))
+
+  fun checked(soFar: (fileOf: Dict<String, Int>, errors: List<String>),
+      at: (position: Int, item: Application)): (fileOf: Dict<String, Int>, errors: List<String>)
+    ret fold(names(at.item), soFar,
+        (seen, name) => match(get(seen.fileOf, name))
+          # A function and an object of one file may share a name (a lambda
+          # and its closure class).
+          (first: Int) if first == at.position => seen
+          (first: Int) => (fileOf = seen.fileOf,
+              errors = append(seen.errors, $"compiler bug: '{name}' is in files {first} and {at.position}"))
+          () => (fileOf = put(seen.fileOf, name, at.position), errors = seen.errors))
+
+  ret fold(enumerate(applications), (fileOf = Dict<String, Int>(), errors = List<String>()), checked).errors
+
+# `items` without their repeats, each where it first comes.
+fun _distinct(items: List<String>): List<String>
+  ret fold(items, (kept = List<String>(), seen = Set<String>()),
+      (soFar, item) =>
+          contains(soFar.seen, item) ? soFar : (kept = append(soFar.kept, item), seen = add(soFar.seen, item))).kept
 
 fun _entryPointErrors(app: Application): List<String>
   let shape = StructType(listOf(StructMember("this", DataPointerType(false)),
@@ -89,14 +128,6 @@ fun _joined(items: List<String>, parts: List<String>): List<String>
   ret fold(items, (parts = parts, first = true),
       (acc, item) => (parts = append(acc.first ? acc.parts : append(acc.parts, "\n"), item), first = false)).parts
 
-# Consecutive runs of `items`, each closed once it reaches `limit` bytes.
-fun _chunks(items: List<String>, limit: Int): List<List<String>>
-  let last = fold(items, (out = List<List<String>>(), run = List<String>(), size = 0),
-      (acc, item) => acc.size + length(item) >= limit
-          ? (out = append(acc.out, append(acc.run, item)), run = List<String>(), size = 0)
-          : (out = acc.out, run = append(acc.run, item), size = acc.size + length(item)))
-  ret last.size == 0 ? last.out : append(last.out, last.run)
-
 fun _genFunctionIds(methodIds: Dict<String, Int>): String
   if isEmpty(methodIds)
     ret ""
@@ -108,10 +139,37 @@ fun _genFunctionIds(methodIds: Dict<String, Int>): String
 
 # ── The sections ─────────────────────────────────────────────────────────────
 
-# Python's per-Application lists, each in output order, and the type cache
+# Python's _FileEmitter lists, each in output order, and the file's type cache
 # threaded through every emission.
-class [final] _Sections(cache: TypeCache, typedefs: List<String>, forwards: List<String>, variables: List<String>,
-    functions: List<String>, gcRoots: List<String>)
+class [final] _Sections(cache: TypeCache, typedefs: List<String>, forwards: List<String>, vtables: List<_Vtable>,
+    variables: List<String>, functions: List<String>, gcRoots: List<String>)
+
+# An object's vtable: what it extends, which must come before it, and its C (a
+# pointer-mask window array, then the VTABLE_DECLARE).
+class [final] _Vtable(name: String, extends: List<String>, texts: List<String>)
+
+# One file's C, in the categories the merge treats differently (Python's
+# _FileC). Its struct shapes' declarations (`types`) are shared: a shape is
+# named after its body, so one the files share has the same declaration in
+# each, and is declared once. Its vtables are ordered by `extends` across
+# every file. The rest is appended in file order.
+class [final] _FileC(types: List<String>, typedefs: List<String>, forwards: List<String>, vtables: List<_Vtable>,
+    variables: List<String>, roots: List<String>, functions: List<String>)
+
+# One file's C, through a type cache of its own. `program` holds every file's
+# objects, for a static instance's class; `methodIds` and `vtableSizes` are the
+# program's vtable hashing, and `profileIds` its --profile numbering.
+fun _fileC(application: Application, program: Application, methodIds: Dict<String, Int>, vtableSizes: Dict<String, Int>,
+    profileIds: Dict<String, Int>|None): _FileC
+  let start = _Sections(emptyTypeCache, List(), List(), List(), List(), List(), List())
+  let sections = fold(appFunctions(application), start, (emitted, function) => match(function.foreignSymbol)
+    (:String) => _genExtern(emitted, function)
+    () => _genFunction(emitted, function, profileIds ?> (ids: Dict<String, Int>) => get(ids, function.name)))
+      |> (functions) => fold(filter(appObjects(application), (object) => !object.isForeign), functions,
+          (emitted, object) => _genObject(emitted, object, methodIds, vtableSizes))
+      |> (objects) => fold(appGlobals(application), objects, (emitted, global) => _genGlobal(emitted, global, program))
+  ret _FileC(sections.cache.typedefs, sections.typedefs, sections.forwards, sections.vtables, sections.variables,
+      sections.gcRoots, sections.functions)
 
 # Functions arrive cleaned (lower/ir/cleanup.yafl). --profile instrumentation
 # goes in here, after it, so nothing can merge, move or delete the enter and
@@ -139,10 +197,10 @@ fun _genObject(sections: _Sections, object: Object, methodIds: Dict<String, Int>
   # table grows when the probe runs off its end.
   let vtableSize = get(vtableSizes, object.name) ?? 0
   let placed = fold(object.functions, (rows = Dict<Int, String>(), count = vtableSize),
-      (acc, slot) => _freeSlot(acc.rows, (get(methodIds, slot.virtualName) ?? 0) & vtableSize - 1)
-          |> (index) => (rows = put(acc.rows, index,
+      (table, slot) => _freeSlot(table.rows, (get(methodIds, slot.virtualName) ?? 0) & vtableSize - 1)
+          |> (index) => (rows = put(table.rows, index,
               $"\{ .i = __FUNCTION_ID__{mangleName(slot.virtualName)}, .f = (void*)&{mangleName(slot.globalName)} }"),
-              count = max(acc.count, index + 1)))
+              count = max(table.count, index + 1)))
   # The last entry must be the empty catch-all.
   let count = contains(placed.rows, placed.count - 1) ? placed.count + 1 : placed.count
   let vtable = range(0, count)
@@ -185,29 +243,30 @@ fun _genObject(sections: _Sections, object: Object, methodIds: Dict<String, Int>
   ret with sections(cache = arrayPointerMask.cache,
       typedefs = append(sections.typedefs, $"{comment}typedef {typedef.text} ALIGNED {mangled}_t;\n"),
       forwards = append(sections.forwards, $"{comment}extern vtable_t* const obj_{mangled};\n"),
-      variables = append(concat(sections.variables, masks.variables), declaration))
+      vtables = append(sections.vtables, _Vtable(object.name, object.extends, append(masks.variables, declaration))))
 
 fun [tail] _freeSlot(rows: Dict<Int, String>, index: Int): Int
   ret contains(rows, index) ? _freeSlot(rows, index + 1) : index
 
-# Objects ordered so that everything an object extends comes before it: a
-# vtable's `.implements_array` reads the parents' `obj_*` values in a static
-# initialiser, which clang accepts only after their definitions. Depth first
-# over `extends`, with insertion order breaking ties.
-fun _objectsInExtendsOrder(app: Application): List<Object>
-  ret fold(appObjects(app), (ordered = List<Object>(), seen = Set<String>()),
-      (acc, object) => _visitObject(acc, object.name, app)).ordered
+# The vtables ordered so that everything a vtable extends comes before it, in
+# whichever file: a vtable's `.implements_array` reads the parents' `obj_*`
+# values in a static initialiser, which clang accepts only after their
+# definitions. Depth first over `extends`, with file order breaking ties.
+fun _inExtendsOrder(vtables: List<_Vtable>): List<_Vtable>
+  let byName = fold(vtables, Dict<String, _Vtable>(), (table, vtable) => put(table, vtable.name, vtable))
+  ret fold(vtables, (ordered = List<_Vtable>(), seen = Set<String>()),
+      (soFar, vtable) => _visitVtable(soFar, vtable.name, byName)).ordered
 
-fun _visitObject(acc: (ordered: List<Object>, seen: Set<String>), name: String,
-    app: Application): (ordered: List<Object>, seen: Set<String>)
-  if contains(acc.seen, name)
-    ret acc
-  # Marked before its parents, so extends cycles end; a parent that is not
-  # in the application (foreign) is marked and skipped.
-  let marked = (ordered = acc.ordered, seen = add(acc.seen, name))
-  ret match(appObject(app, name))
-    (object: Object) => fold(object.extends, marked, (visited, parent) => _visitObject(visited, parent, app))
-        |> (visited) => (ordered = append(visited.ordered, object), seen = visited.seen)
+fun _visitVtable(soFar: (ordered: List<_Vtable>, seen: Set<String>), name: String,
+    byName: Dict<String, _Vtable>): (ordered: List<_Vtable>, seen: Set<String>)
+  if contains(soFar.seen, name)
+    ret soFar
+  # Marked before its parents, so extends cycles end; a parent with no
+  # vtable here (foreign) is marked and skipped.
+  let marked = (ordered = soFar.ordered, seen = add(soFar.seen, name))
+  ret match(get(byName, name))
+    (vtable: _Vtable) => fold(vtable.extends, marked, (visited, parent) => _visitVtable(visited, parent, byName))
+        |> (visited) => (ordered = append(visited.ordered, vtable), seen = visited.seen)
     () => marked
 
 
@@ -229,7 +288,7 @@ fun _globalRoots(global: Global, app: Application): List<String>
     # which alone put thousands of dead roots into every cycle's scan.
     # (Pruning ALL frozen statics broke the runtime: some other static holds
     # a heap pointer.)
-    if global.init is None || global.lazyInitFunction is None && startsWith(global.name, "$strings::")
+    if global.init is None || startsWith(global.name, "$strings::")
       ret List()
     ret match(appObject(app, objectName))
       (owner: Object) => structFieldsOrEmpty(owner.fields)
@@ -239,8 +298,7 @@ fun _globalRoots(global: Global, app: Application): List<String>
 
   ret match(global.objectName)
     (objectName: String) => staticInstance(objectName)
-    # An old-style lazy global: the value lives in the global's slot.
-    () => global.lazyInitFunction is None ? List() : getPointerPaths(global.type, toCName(global))
+    () => List()
 
 
 # ── Roots, main and the profile table ────────────────────────────────────────
@@ -265,7 +323,7 @@ fun _declareMain(profile: Bool, profiled: Int): String
 
 # --profile: the id -> (name, file, line) table handed to yafl_prof_init, in
 # id order.
-fun _genProfTable(functions: List<Function>, profiled: Int): String
+fun _genProfileTable(functions: List<Function>, profiled: Int): String
   fun cString(text: String): String
     let escaped = join(split(text, "\\"), "\\\\") |> (t) => join(split(t, "\""), "\\\"")
     ret $"\"{escaped}\""

@@ -165,7 +165,7 @@ def _body(code: str, fn: str) -> str:
     return code[m.end():code.index("\n}\n", m.end())]
 
 
-def _c(src: str, level: int, args: tuple[str, ...] = ()) -> str:
+def _c(src: str | list[tuple[str, str]], level: int, args: tuple[str, ...] = ()) -> str:
     code = compile_c(src, optimization_level=level, args=args)
     assert code, "compilation failed"
     return code
@@ -380,6 +380,27 @@ fun main(): Int
   ret use(bx.l, z, sizeAtLeast(args(), 2))
 """
 
+# Two files that each append to one static list. `total` reads the lists with
+# an input known only at run time, so they must survive to run time.
+_APPENDS_IN_TWO_FILES = [("a.yafl", """namespace Test
+import System
+import System::Containers
+
+let base: List<Int> = listOf(1, 2, 3)
+
+fun [inline(never)] total(l: List<Int>, picked: Bool): Int => picked ? 1 : fold(l, 0, (sum, x) => sum + x)
+
+fun [inline(never)] here(picked: Bool): Int => total(append(base, 4), picked)
+
+fun main(): Int
+  ret here(sizeAtLeast(args(), 2)) + there(sizeAtLeast(args(), 2)) - 21
+"""), ("b.yafl", """namespace Test
+import System
+import System::Containers
+
+fun [inline(never)] there(picked: Bool): Int => total(append(base, 5), picked)
+""")]
+
 
 def _initialiser(code: str, name: str) -> bool:
     """Whether global `name` still has an initialiser to run at startup."""
@@ -497,6 +518,15 @@ class TestLiteralDiscovery(TestCase):
         self.assertFalse(_initialiser(code, "c"), "c is still built at startup")
         nodes = len(re.findall(r"_data = \{\n    \(object_t\*\)\(\(char\*\)obj_System__Containers___ListNode", code))
         self.assertEqual(40, nodes, "c's nodes are not a's and b's own")
+
+    def test_appends_in_two_files_are_both_static(self):
+        # Each file's append fills the same node of `base`: the second file's
+        # waits a round, and is then folded as a copy.
+        code = _c(_APPENDS_IN_TWO_FILES, 1)
+        for name in ("here", "there"):
+            body = _body(code, "object_t* Test__" + name)
+            self.assertNotIn("System__Containers__append", body, f"the append in {name} survives")
+            self.assertNotIn("object_new(", body, f"the list in {name} is still built at run time")
 
     def test_a_fill_reached_through_a_construction_is_the_static(self):
         code = _c(_FILL_THROUGH_A_CONSTRUCTION, 3)

@@ -105,7 +105,7 @@ def future_runner_name(t: Type)     -> str: return f"future_run${_ir_mangle(t)}"
 
 
 def ir_mangle_to_type(suffix: str) -> Type:
-    """Inverse of `_ir_mangle`; used by `__ensure_lazy_machinery` in
+    """Inverse of `_ir_mangle`; used by `__with_lazy_machinery` in
     compiler.py to decode Lazy$X references back into IR types."""
     if suffix == "ptr": return DataPointer()
     if suffix == "fun": return FunctionPointer()

@@ -18,7 +18,7 @@ def _compile_capturing_errors(content: str) -> tuple[str, str]:
     buf = StringIO()
     with redirect_stdout(buf):
         result = c.compile([c.Input(content, "file.yafl")],
-                           use_stdlib=False, just_testing=False, optimization_level=0)
+                           use_stdlib=False, optimization_level=0)
     return result, buf.getvalue()
 
 
@@ -38,7 +38,7 @@ class TestLazyLets(TestCase):
             "    ret x\n"
         )
         result = c.compile([c.Input(content, "file.yafl")],
-                           use_stdlib=False, just_testing=False, optimization_level=0)
+                           use_stdlib=False, optimization_level=0)
         self.assertNotEqual("", result, "compilation produced no output")
         self.assertIn("Lazy_ptr_t", result)
         self.assertIn("lazy_fetch_ptr", result)
@@ -77,7 +77,7 @@ class TestLazyLets(TestCase):
             "    ret cached\n"
         )
         result = c.compile([c.Input(content, "file.yafl")],
-                           use_stdlib=False, just_testing=False, optimization_level=0)
+                           use_stdlib=False, optimization_level=0)
         self.assertNotEqual("", result)
         self.assertIn("Lazy_ptr_t",     result)
         self.assertIn("lazy_fetch_ptr", result)
@@ -101,10 +101,7 @@ class TestLazyLets(TestCase):
             "    let [lazy] x: System::Int32 = 42i32\n"
             "    ret 0\n"
         )
-        # just_testing=False to exercise the full pipeline including
-        # async_lower; just_testing=True skips finals so a missing-use of
-        # `x` still leaves the machinery referenced.  Touch x in main so
-        # trim doesn't elide everything.
+        # Touch x in main so trim doesn't elide everything.
         content = (
             "namespace System\n"
             "typealias Int  : __builtin_type__<bigint>\n"
@@ -116,7 +113,7 @@ class TestLazyLets(TestCase):
             "    ret 0\n"
         )
         result = c.compile([c.Input(content, "file.yafl")],
-                           use_stdlib=False, just_testing=True, optimization_level=0)
+                           use_stdlib=False, optimization_level=0)
         self.assertNotEqual("", result)
         self.assertIn("Lazy_i32_t",     result)
         self.assertIn("lazy_fetch_i32", result)
@@ -136,7 +133,7 @@ class TestLazyLets(TestCase):
             "    ret 0\n"
         )
         result = c.compile([c.Input(content, "file.yafl")],
-                           use_stdlib=False, just_testing=True, optimization_level=0)
+                           use_stdlib=False, optimization_level=0)
         self.assertNotEqual("", result)
         # Stub + per-shape fetch, which takes the runtime's gate.
         self.assertIn("Lazy_s_",          result)
@@ -157,7 +154,7 @@ class TestLazyLets(TestCase):
             "    ret 0\n"
         )
         result = c.compile([c.Input(content, "file.yafl")],
-                           use_stdlib=False, just_testing=True, optimization_level=0)
+                           use_stdlib=False, optimization_level=0)
         self.assertNotEqual("", result)
         self.assertIn("Lazy_f64_t",     result)
         self.assertIn("lazy_fetch_f64", result)

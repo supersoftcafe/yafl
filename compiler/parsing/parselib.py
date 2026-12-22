@@ -223,10 +223,6 @@ def imm(w: Optional[str] = None) -> Parser[str]:
     return Parser(lambda tokens: Result(w, tokens, tokens[0].line_ref, []))
 
 
-def discard_ident(w: Optional[str | List[str]]) -> Parser[Tuple]:
-    return ident(w) >> to_nothing
-
-
 def discard_sym(w: Optional[str | List[str]]) -> Parser[Tuple]:
     return sym(w) >> to_nothing
 

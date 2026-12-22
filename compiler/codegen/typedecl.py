@@ -6,6 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from typing import Callable, Any
 from codegen.tools import mangle_name
+from parsing.tokenizer import digest
 
 # word_size = 8
 max_int = (1 << 31) - 1
@@ -69,8 +70,11 @@ class Type(ABC):
         if self._dont_cache:
             declaration = self._declare_struct(type_cache, "    ")
         elif self not in type_cache:
+            # Named after its body, not numbered in the order the shapes are
+            # met: each file's C is made on its own, and the same shape must
+            # get the same name in every file.
             type_str = "typedef " + self._declare_struct(type_cache, "    ")
-            declaration = f"struct_anon_{len(type_cache)}_t"
+            declaration = f"struct_anon_{digest(type_str)}_t"
             type_cache[self] = declaration, f"{type_str} {declaration};\n"
         else:
             value = type_cache[self]
@@ -507,23 +511,6 @@ def first_pointer_field(t: Type) -> str | None:
         if isinstance(ft, DataPointer):
             return name
     return None
-
-
-def is_task_check(expr: str, t: Type) -> str:
-    """Return a C expression (truthy when result is a task) for the given return type."""
-    if isinstance(t, DataPointer):
-        return f"PTR_IS_TASK({expr})"
-    if isinstance(t, FunctionPointer):
-        return f"PTR_IS_TASK(({expr}).o)"
-    if isinstance(t, Str):
-        return f"PTR_IS_TASK(({expr}).head)"
-    if isinstance(t, TaskWrapper):
-        return f"({expr}).task"
-    if isinstance(t, Struct):
-        fname = first_pointer_field(t)
-        if fname is not None:
-            return f"PTR_IS_TASK(({expr}).{mangle_name(fname)})"
-    raise ValueError(f"Cannot generate is_task_check for type {t}")
 
 
 def _flatten_primitives(t: Type) -> list[Type]:

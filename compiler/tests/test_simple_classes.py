@@ -57,7 +57,7 @@ fun main(): Int
     let b: Box = Box(7)
     ret b.scale(6)
 """
-        result = c.compile([c.Input(src, "test.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(src, "test.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
 
 

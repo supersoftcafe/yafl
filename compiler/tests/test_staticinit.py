@@ -1,58 +1,60 @@
-"""Static initialisation — `inline_single_use_globals` folds a static object
-into the lazy global that copies it, only when that copy is its one reference.
-
-Built by hand like tests/test_cleanup.py.
-"""
-from __future__ import annotations
-
-import unittest
+"""Static initialisation (lowering/staticinit.py): each round reports whether it
+promoted a construction or settled a global, which is what the driver stops on.
+Python only: how many rounds ran is not something a [test] sees."""
+from tests.testutil import TimedTestCase as TestCase
 
 import codegen.typedecl as t
+from codegen.application_files import ApplicationFile, PROGRAM_FILE
 from codegen.gen import Application
-from codegen.ir import Function, Global
-from codegen.ops import Jump, JumpIf, Label, Move, Operation, Phi, Return
-from codegen.param import GlobalVariable, NewStruct, StackVariable
-from lowering.staticinit import inline_single_use_globals
+from codegen.ir import Function, Global, Object
+from codegen.ops import Move, NewObject, Return
+from codegen.param import GlobalFunction, GlobalVariable, Integer, NewStruct, ObjectField, StackVariable
+from lowering.staticinit import convert_static_objects_pass
 
 PTR = t.DataPointer()
-THIS = t.Struct((("this", PTR),))
+I32 = t.Int(32)
 X = StackVariable(PTR, "x")
-STATIC = GlobalVariable(PTR, "$si$0")
+BOX = Object(name="Box", extends=(), functions=(), fields=t.ImmediateStruct((("type", PTR), ("held", I32))))
+STUB = Object(name="Lazy$int32", extends=(), functions=(),
+              fields=t.ImmediateStruct((("type", PTR), ("value", I32), ("closure", t.FunctionPointer()))))
 
 
-def fn(name: str, *ops: Operation) -> Function:
-    return Function(name=name, params=THIS, result=PTR,
-                    stack_vars=t.Struct((("x", PTR),)), ops=tuple(ops))
+def _function(name: str, *ops, result: t.Type = PTR) -> Function:
+    return Function(name=name, params=t.Struct((("this", PTR),)), result=result,
+                    stack_vars=t.Struct((("x", PTR),)), ops=ops)
 
 
-def app_reading_the_static_from(reader: Function) -> Application:
-    """`$si$0` copied by the lazy init of `target`, and read by `reader`."""
-    copy = fn("init_target", Move(GlobalVariable(PTR, "target"), STATIC), Return(GlobalVariable(PTR, "target")))
-    return Application(
-        functions={copy.name: copy, reader.name: reader},
-        globals={
-            "$si$0": Global("$si$0", PTR, init=NewStruct(()), object_name="obj_Foo"),
-            "target": Global("target", PTR, lazy_init_function="init_target",
-                             lazy_init_flag="target$flag"),
-        })
+def _program(entry_point: Function, *functions: Function, globals_: tuple[Global, ...] = ()) -> list[ApplicationFile]:
+    """The entry point in the program's own file, the rest in another."""
+    return [ApplicationFile("file.yafl", Application(functions={function.name: function for function in functions},
+                                                     objects={BOX.name: BOX, STUB.name: STUB},
+                                                     globals={global_.name: global_ for global_ in globals_})),
+            ApplicationFile(PROGRAM_FILE, Application(functions={entry_point.name: entry_point}))]
 
 
-class TestInlineSingleUseGlobals(unittest.TestCase):
+class TestStaticRounds(TestCase):
+    def _changes(self, files: list[ApplicationFile]) -> list[bool]:
+        """Whether each of three rounds changed anything."""
+        changes = []
+        for _ in range(3):
+            files, changed = convert_static_objects_pass(files)
+            changes.append(changed)
+        return changes
 
-    def test_a_static_read_by_a_phi_is_not_single_use(self):
-        reader = fn("reader",
-                    JumpIf("b", X),
-                    Label("a"), Jump("j"),
-                    Label("b"), Jump("j"),
-                    Label("j"), Phi(X, (("a", STATIC), ("b", X))), Return(X))
-        folded = inline_single_use_globals(app_reading_the_static_from(reader))
-        self.assertIn("$si$0", folded.globals)
+    def test_a_construction_is_promoted_once(self):
+        makes = _function("makes", NewObject("Box", X),
+                          Move(ObjectField(I32, X, "Box", "held", None, fresh=True), Integer(7, 32)), Return(X))
+        self.assertEqual([True, False, False],
+                         self._changes(_program(_function("__entrypoint__", Return(GlobalFunction("makes"))), makes)))
 
-    def test_a_static_read_only_by_its_copy_is_folded(self):
-        folded = inline_single_use_globals(app_reading_the_static_from(fn("reader", Return(X))))
-        self.assertNotIn("$si$0", folded.globals)
-        self.assertEqual(folded.globals["target"].object_name, "obj_Foo")
+    def test_a_global_is_settled_once(self):
+        # A lazy global whose initialiser returns a constant, and its one read.
+        stub = Global("answer", PTR, NewStruct((("closure", GlobalFunction("answer$init")),)), STUB.name)
+        value = StackVariable(I32, "x")
+        read = Move(value, ObjectField(I32, GlobalVariable(PTR, stub.name), STUB.name, "value", None))
+        files = _program(_function("__entrypoint__", read, Return(value), result=I32),
+                         _function("answer$init", Return(Integer(42, 32)), result=I32), globals_=(stub,))
+        self.assertEqual([True, False, False], self._changes(files))
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_nothing_to_do_is_reported_as_no_change(self):
+        self.assertEqual([False] * 3, self._changes(_program(_function("__entrypoint__", Return(X)))))

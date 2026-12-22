@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import dataclasses
 
+from codegen.application_files import ApplicationFile, each_function, scan_each_file_to_list
 from codegen.param import GlobalFunction, VirtualFunction, StackVariable, StructField, NewStruct, RValue
 from codegen.ops import Call, Move
-from codegen.gen import Application
-from codegen.ir import Object, Function
+from codegen.ir import Function
 from langtools import group_by_key
 
 
@@ -77,9 +77,9 @@ def __optimize_function_calls(func: Function, slots: dict[str, list[str]]) -> Fu
 # Convert call sites to Call of GlobalFunction where possible
 # - If the slot only ever has one implementing function
 # - If an indirect fun_t call's value traces to a single known function
-def discover_global_function_calls(app: Application) -> Application:
-    all_slots: list[tuple[str, str]] = [(slot_name, func_name) for obj in app.objects.values() for slot_name, func_name in obj.functions]
-    slot_funcs: dict[str, list[str]] = group_by_key(all_slots, lambda s: s[0], lambda s: [x for _,x in s])
-    new_functions = {name: __optimize_function_calls(func, slot_funcs) for name, func in app.functions.items()}
-
-    return dataclasses.replace(app, functions=new_functions)
+def discover_global_function_calls(files: list[ApplicationFile]) -> list[ApplicationFile]:
+    # Slot name -> implementing function names, across every file's objects.
+    all_slots = scan_each_file_to_list(files, lambda application: [
+        slot for entity in application.objects.values() for slot in entity.functions])
+    slots = group_by_key(all_slots, lambda slot: slot[0], lambda group: [function for _, function in group])
+    return each_function(files, lambda function: __optimize_function_calls(function, slots))

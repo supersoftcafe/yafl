@@ -1,5 +1,5 @@
 # compiler.py's C half: __create_c_code, __create_entry_point and
-# __ensure_lazy_machinery. The passes run in Python's order; where Python
+# __with_lazy_machinery. The passes run in Python's order; where Python
 # raises on a failed validation, the port returns the errors.
 namespace Bootstrap::Codegen::CreateCCode
 
@@ -10,9 +10,11 @@ import System::Log
 import Bootstrap::Ast::ClassTools
 import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
+import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
 import Bootstrap::Codegen::Gen
 import Bootstrap::Ir::App
+import Bootstrap::Ir::ApplicationFiles
 import Bootstrap::Ir::Ir
 import Bootstrap::Ir::Ops
 import Bootstrap::Ir::Param
@@ -69,15 +71,15 @@ class [final] OptimiserOptions(threshold: Int, literalDiscovery: Bool, stepBudge
 let optimiserDefaults = OptimiserOptions(cutoffComplexity, true, stepLimit)
 # Literal discovery's bounds (#159, #165, #169): at most four passes of both
 # stages while globals settle; within each, at most eight rounds of stage 1
-# while branches are decided or loops run, then four of stage 2.
+# while branches are decided or loops run, then at most four of stage 2 while
+# one promotes or settles anything.
 let _literalPassLimit = 4
 let _literalRoundLimit = 8
 let _staticRoundLimit = 4
 
 # The C text of the program, or the errors a validation found.
-fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel: Int,
-    discriminators: Dict<String, Int>, headers: List<String>, profile: Bool,
-    optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
+fun createCCode(files: List<SourceFile>, mainName: String, optimisationLevel: Int, discriminators: Dict<String, Int>,
+    headers: List<String>, profile: Bool, optimiser: OptimiserOptions): (parts: List<String>, errors: List<String>)
   # One statement's IR: its functions, objects and globals, in an application
   # of its own.
   fun codegenStatement(statement: Statement, resolver: Resolver): Application
@@ -93,6 +95,7 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
       # Unreachable: the top level holds declarations only.
       (:Statement) => emptyApp
 
+  let statements = programStatements(files)
   let breakers = computeBreakers(statements)
   # The per-leaf value-struct threshold (the enum-encoding principle), for
   # the codegen root: the only resolver that answers isBoxedLeaf.
@@ -103,7 +106,7 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
       None, boxedLeaves, mergedMembersTable(indexed))
 
   # Each statement's IR is built on a task of its own, into an application of
-  # its own, and the parts merged in statement order: each kind (objects,
+  # its own, and a file's parts merged in statement order: each kind (objects,
   # globals, functions) then lies in the order one walk over the statements
   # would give it, a name met again keeping its first place.
   fun merged(app: Application, part: Application): Application
@@ -112,15 +115,18 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
         |> (current) => fold(appGlobals(part), current, appPutGlobal)
         |> (current) => fold(appFunctions(part), current, appPutFunction)
 
+  # One file's IR.
+  fun codegenFile(file: SourceFile): ApplicationFile
+    ret powerMap(file.statements, (statement) => codegenStatement(statement, resolver))
+        |> (parts) => ApplicationFile(file.name, fold(parts, emptyApp, merged))
+
+  let program = ApplicationFile(programFile, appPutFunction(emptyApp, _createEntryPoint(mainName)))
   # [future] functions open with the runtime's future_yield.
-  let built = timed("codegen", "ir_build",
-      () => powerMap(statements, (statement) => codegenStatement(statement, resolver))
-          |> (parts) => fold(parts, emptyApp, merged))
-      |> (app) => appPutFunction(app, _createEntryPoint(mainName))
-      |> (app) => _ensureLazyMachinery(app, statements, resolver)
-      |> (app) => addFutureEntries(app)
+  let built = timed("codegen", "ir_build", () => append(powerMap(files, codegenFile), program))
+      |> (codegen) => _withLazyMachinery(codegen, files, resolver)
+      |> (codegen) => addFutureEntries(codegen)
   # SSA, control flow and Phis validated right after AST lowering.
-  let afterLowering = timed("codegen", "ssa_validate.1", () => ssaValidate(appFunctions(built), true))
+  let afterLowering = timed("codegen", "ssa_validate.1", () => _validated(built, true))
   if !isEmpty(afterLowering)
     ret (parts = List(), errors = afterLowering)
   let devirtualised = timed("codegen", "trim+devirt",
@@ -131,53 +137,59 @@ fun createCCode(statements: List<Statement>, mainName: String, optimisationLevel
   # the functions the source declares.
   let optimised = optimisationLevel > 0
       ? (trimUnusedVtableSlots(devirtualised)
-          |> (app) => (optimisationLevel >= 2 && !profile
-              ? _inlineRounds(app, 0, None, optimisationLevel >= 3, optimiser.threshold)
-              : app)
-          |> (app) => _optimiseLevelOne(app, optimiser))
+          |> (trimmed) => (optimisationLevel >= 2 && !profile
+              ? _inlineRounds(trimmed, 0, None, optimisationLevel >= 3, optimiser.threshold)
+              : trimmed)
+          |> (inlined) => _optimiseLevelOne(inlined, optimiser))
       : devirtualised
   let folded = timed("codegen", "staticinit", () => resolveFlatStructGlobalInits(optimised))
-      |> (app) => timed("codegen", "sync_inference", () => inferSync(app))
-      |> (app) => timed("codegen", "fold_fixpoint",
-          () => optimisationLevel >= 1 ? _foldRounds(app, 0, None) : propagateCopies(threadBranches(app)))
+      |> (resolved) => timed("codegen", "sync_inference", () => inferSync(resolved))
+      |> (inferred) => timed("codegen", "fold_fixpoint",
+          () => optimisationLevel >= 1 ? _foldRounds(inferred, 0, None)
+              : eachFile(eachFile(inferred, threadBranches), propagateCopies))
       # Space correctness, every -O level (see sroa.yafl).
-      |> (app) => timed("codegen", "sroa", () => splitProjectedAggregates(app))
+      |> (rounds) => timed("codegen", "sroa", () => eachFile(rounds, splitProjectedAggregates))
       # A call that may suspend is awaited where its result is used (see
       # defer_awaits.yafl).
-      |> (app) => timed("codegen", "defer_awaits", () => deferAwaits(app))
+      |> (split) => timed("codegen", "defer_awaits", () => eachFile(split, deferAwaits))
   # Leave SSA here; validate the form every stage since AST lowering relied
   # on first.
-  let beforePhis = ssaValidate(appFunctions(folded), true)
+  let beforePhis = _validated(folded, true)
   if !isEmpty(beforePhis)
     ret (parts = List(), errors = beforePhis)
-  let lowered = timed("codegen", "phi_removal", () => removePhis(folded))
-      |> (app) => (optimisationLevel >= 1 ? promoteToStack(app) : app)
-      |> (app) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(app)))
+  let lowered = timed("codegen", "phi_removal", () => eachFile(folded, removePhis))
+      |> (removed) => (optimisationLevel >= 1 ? promoteToStack(removed) : removed)
+      |> (promoted) => timed("codegen", "async_lower", () => removedUnusedStuff(lowerAsync(promoted)))
       # Reads of a [pinnable] object follow relocation first: it is immutable
       # except inside a late pin, so a pointer taken before a relocation would
       # see the pre-write copy. Last, so every ObjectField the pipeline can
       # produce is already in place.
-      |> (app) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(app))
+      |> (tasks) => timed("codegen", "pinnable_reads", () => resolvePinnableReads(tasks))
       # Barrier elision, last of all: a store into an object that no safe point
       # has been able to reach since its own allocation owes neither SATB
       # shading nor a relocation resolve. Here because async lowering emits the
       # most such stores, and because every ObjectField must already be in
       # its final shape, the pinnable wraps above included.
-      |> (app) => timed("codegen", "fast_stores", () => markFastStores(app, optimisationLevel >= 1))
+      |> (reads) => timed("codegen", "fast_stores",
+          () => eachFile(reads, (application) => markFastStores(application, optimisationLevel >= 1)))
       # Positional object field names, then the one per-function cleanup
       # chain, so the merge below finds more equal code.
-      |> (app) => timed("codegen", "canonicalise", () => canonicalise(app, profile))
-      |> (app) => timed("codegen", "cleanup", () => cleanFunctions(app))
+      |> (stores) => timed("codegen", "canonicalise", () => canonicalise(stores, profile))
+      |> (canonical) => timed("codegen", "cleanup", () => eachFile(canonical, cleanFunctions))
       # Merge entities with identical representation (one instantiation's code
       # under another's names). Last, so every function was optimised alone.
-      |> (app) => timed("codegen", "representation_dedup", () => mergeIdenticalRepresentations(app, profile))
-  let uninitialised = timed("codegen", "uninit_check", () => checkApplication(lowered))
+      |> (cleaned) => timed("codegen", "representation_dedup", () => mergeIdenticalRepresentations(cleaned, profile))
+  let uninitialised = timed("codegen", "uninit_check", () => scanEachFileToList(lowered, checkApplication))
   if !isEmpty(uninitialised)
     ret (parts = List(), errors = uninitialised)
-  let validated = timed("codegen", "ssa_validate.2", () => ssaValidate(appFunctions(lowered), false))
+  let validated = timed("codegen", "ssa_validate.2", () => _validated(lowered, false))
   if !isEmpty(validated)
     ret (parts = List(), errors = validated)
-  ret timed("codegen", "gen_application", () => genApplication(lowered, headers, profile))
+  ret timed("codegen", "gen_files", () => genFiles(map(lowered, (file) => file.application), headers, profile))
+
+# Each file's functions checked by ssaValidate: the errors, file by file.
+fun _validated(files: List<ApplicationFile>, ssa: Bool): List<String>
+  ret scanEachFileToList(files, (application: Application) => ssaValidate(appFunctions(application), ssa))
 
 # The function the runtime starts: it calls main and hands main's result,
 # or main's task when it suspended, to the continuation.
@@ -205,19 +217,22 @@ fun _createEntryPoint(mainName: String): Function
       StructType(listOf(StructMember("result", DataPointerType(false)),
           StructMember("$sv_discard", DataPointerType(false)))), ops, "", None, false, false, true, InlineAuto())
 
-# The stub class, fetch and [future] runner of every type a [lazy] value has.
-# Python finds the Lazy$<mangle> classes the IR references and reverses the
-# names; the port takes the types from the deferred-init lets, where they are
-# known. Each type once, by mangled name, in first-seen order.
-fun _ensureLazyMachinery(app: Application, statements: List<Statement>, resolver: Resolver): Application
-  fun lazyType(acc: (types: List<CType>, seen: Set<String>),
+# The stub class, fetch and [future] runner of every type a [lazy] value has,
+# in the program's own file: they belong to every file that reads such a
+# value. Python finds the Lazy$<mangle> classes the IR references and reverses
+# the names; the port takes the types from the deferred-init lets of the
+# `sources`, where they are known. Each type once, by mangled name, in
+# first-seen order.
+fun _withLazyMachinery(files: List<ApplicationFile>, sources: List<SourceFile>,
+    resolver: Resolver): List<ApplicationFile>
+  fun lazyType(found: (types: List<CType>, seen: Set<String>),
       statement: Statement): (types: List<CType>, seen: Set<String>)
     ret match(statement)
       (binding: LetStatement(declaredType = :TypeSpec)) if isDeferredInit(binding) =>
           specGenerateOpt(binding.declaredType, resolver)
-              |> (valueType) => contains(acc.seen, irMangle(valueType)) ? acc
-                  : (types = append(acc.types, valueType), seen = add(acc.seen, irMangle(valueType)))
-      (:Statement) => acc
+              |> (valueType) => contains(found.seen, irMangle(valueType)) ? found
+                  : (types = append(found.types, valueType), seen = add(found.seen, irMangle(valueType)))
+      (:Statement) => found
 
   fun ensure(withMachinery: Application, valueType: CType): Application
     if appHasObject(withMachinery, stubClassName(valueType))
@@ -225,11 +240,16 @@ fun _ensureLazyMachinery(app: Application, statements: List<Statement>, resolver
     let machinery = lazyMachinery(valueType)
     ret fold(machinery.objects, withMachinery, appPutObjectIfAbsent)
         |> (withObjects) => fold(machinery.functions, withObjects,
-            (acc, function) => appHasFunction(acc, function.name) ? acc : appPutFunction(acc, function))
+            (withFunctions, function) =>
+                appHasFunction(withFunctions, function.name) ? withFunctions : appPutFunction(withFunctions, function))
 
-  ret foldStatements(statements, lazyType, (found, _expression: Expression) => found,
-      (types = List<CType>(), seen = Set<String>())).types
-      |> (types) => fold(types, app, ensure)
+  # One file's types, each once, in first-seen order.
+  fun lazyTypesIn(statements: List<Statement>): List<CType>
+    ret foldStatements(statements, lazyType, (found, _expression: Expression) => found,
+        (types = List<CType>(), seen = Set<String>())).types
+
+  let machinery = fold(scanEachFileToList(sources, lazyTypesIn), emptyApp, ensure)
+  ret addedToProgram(files, appFunctions(machinery), appObjects(machinery), appGlobals(machinery))
 
 
 # ── The optimisation rounds ──────────────────────────────────────────────────
@@ -237,22 +257,22 @@ fun _ensureLazyMachinery(app: Application, statements: List<Statement>, resolver
 # -O2 and up: resolve indirect fun_t calls to their known targets (a direct
 # call is what makes a closure inlinable), inline and trim, until the shape
 # stops changing (16 rounds at most).
-fun [tail] _inlineRounds(app: Application, round: Int, previous: Application|None, inlineAlways: Bool,
-    cutoff: Int): Application
+fun [tail] _inlineRounds(files: List<ApplicationFile>, round: Int, previous: List<ApplicationFile>|None,
+    inlineAlways: Bool, cutoff: Int): List<ApplicationFile>
   if round >= 16
-    ret app
-  let inlined = discoverGlobalFunctionCalls(app)
+    ret files
+  let inlined = discoverGlobalFunctionCalls(files)
       |> (found) => inlineSmallFunctions(found, inlineAlways, round, cutoff)
       |> (small) => removedUnusedStuff(small)
   ret _sameShape(previous, inlined) ? inlined : _inlineRounds(inlined, round + 1, inlined, inlineAlways, cutoff)
 
 # -O1 and up: bounds-check elimination, dead stores, literal discovery and
 # static objects, dead stores again.
-fun _optimiseLevelOne(app: Application, optimiser: OptimiserOptions): Application
-  ret timed("o1", "bounds_elim", () => eliminateProvableBoundsChecks(app))
-      |> (bounded) => timed("o1", "deadstores.1", () => removedUnusedStuff(eliminateDeadStores(bounded)))
+fun _optimiseLevelOne(files: List<ApplicationFile>, optimiser: OptimiserOptions): List<ApplicationFile>
+  ret timed("o1", "bounds_elim", () => eachFile(files, eliminateProvableBoundsChecks))
+      |> (bounded) => timed("o1", "deadstores.1", () => removedUnusedStuff(eachFile(bounded, eliminateDeadStores)))
       |> (stored) => _literalPasses(stored, optimiser, 0)
-      |> (literals) => timed("o1", "deadstores.2", () => removedUnusedStuff(eliminateDeadStores(literals)))
+      |> (literals) => timed("o1", "deadstores.2", () => removedUnusedStuff(eachFile(literals, eliminateDeadStores)))
 
 # Literal discovery (#159), stage 1: a call whose arguments are literals is
 # run and becomes the constructions of its value, after inlining, so the
@@ -261,11 +281,11 @@ fun _optimiseLevelOne(app: Application, optimiser: OptimiserOptions): Applicatio
 # initialiser is now a constant settles. A settled global is a constant for
 # every initialiser and call that reads it (#169), so both stages run again
 # while globals settle.
-fun [tail] _literalPasses(app: Application, optimiser: OptimiserOptions, pass: Int): Application
-  let lazy = lazyGlobals(app)
+fun [tail] _literalPasses(files: List<ApplicationFile>, optimiser: OptimiserOptions, pass: Int): List<ApplicationFile>
+  let lazy = lazyGlobals(files)
   let called = optimiser.literalDiscovery
-      ? timed("o1", $"literal_calls.{pass}", () => _literalRounds(app, optimiser.stepBudget, 0))
-      : app
+      ? timed("o1", $"literal_calls.{pass}", () => _literalRounds(files, optimiser.stepBudget, 0))
+      : files
   let promoted = timed("o1", $"static_rounds.{pass}", () => _staticRounds(called, 0))
   ret optimiser.literalDiscovery && pass + 1 < _literalPassLimit && lazyGlobals(promoted) < lazy
       ? _literalPasses(promoted, optimiser, pass + 1)
@@ -274,39 +294,42 @@ fun [tail] _literalPasses(app: Application, optimiser: OptimiserOptions, pass: I
 # Stage 1, then each branch on a constant it computed decided (#165): that,
 # or a loop it ran leaving its other exits unreached, can make a joined value
 # a constant for another call, so again until neither happens.
-fun [tail] _literalRounds(app: Application, budget: Int, round: Int): Application
-  let called = foldLiteralCalls(app, budget)
-  let branches = resolveConstantBranches(removedUnusedStuff(called.app))
-  ret (branches.decided || called.looped) && round + 1 < _literalRoundLimit
-      ? _literalRounds(branches.app, budget, round + 1)
-      : branches.app
+fun [tail] _literalRounds(files: List<ApplicationFile>, budget: Int, round: Int): List<ApplicationFile>
+  let called = foldLiteralCalls(files, budget)
+  let branches = resolveConstantBranches(removedUnusedStuff(called.files))
+  ret (branches.decided || called.again) && round + 1 < _literalRoundLimit
+      ? _literalRounds(branches.files, budget, round + 1)
+      : branches.files
 
-fun [tail] _staticRounds(app: Application, round: Int): Application
-  if round >= _staticRoundLimit
-    ret app
-  ret timed("o1", "static_round", () => convertStaticObjectsPass(app))
-      |> (converted) => _staticRounds(converted, round + 1)
+# Stage 2, round by round, until one promotes and settles nothing.
+fun [tail] _staticRounds(files: List<ApplicationFile>, round: Int): List<ApplicationFile>
+  let converted = timed("o1", "static_round", () => convertStaticObjectsPass(files))
+  ret converted.changed && round + 1 < _staticRoundLimit ? _staticRounds(converted.files, round + 1) : converted.files
 
 # -O1 and up, before async lowering: branch threading, copy propagation and
 # the known-value folds, each unlocking the next, until the shape stops
 # changing (16 rounds at most). Every value deleted here is a slot the state
 # machine never saves across a suspension.
-fun [tail] _foldRounds(app: Application, round: Int, previous: Application|None): Application
+fun [tail] _foldRounds(files: List<ApplicationFile>, round: Int,
+    previous: List<ApplicationFile>|None): List<ApplicationFile>
   if round >= 16
-    ret app
-  let folded = threadBranches(app)
-      |> (threaded) => propagateCopies(threaded)
-      |> (propagated) => foldStructReads(propagated)
+    ret files
+  let folded = eachFile(files, threadBranches)
+      |> (threaded) => eachFile(threaded, propagateCopies)
+      |> (propagated) => eachFile(propagated, foldStructReads)
       |> (structs) => resolveKnownDiscriminators(structs)
-      |> (discriminators) => resolveKnownTags(discriminators)
-      |> (tags) => flattenStringAppends(tags)
-      |> (strings) => eliminateDeadStores(strings)
+      |> (discriminators) => eachFile(discriminators, resolveKnownTags)
+      |> (tags) => eachFile(tags, flattenStringAppends)
+      |> (strings) => eachFile(strings, eliminateDeadStores)
   ret _sameShape(previous, folded) ? folded : _foldRounds(folded, round + 1, folded)
 
-# Python compares tuples of (name, len(ops)): the same names, each with as
-# many ops.
-fun _sameShape(previous: Application|None, current: Application): Bool
+# Python compares tuples of (name, len(ops)), file by file: the same names,
+# each with as many ops.
+fun _sameShape(previous: List<ApplicationFile>|None, current: List<ApplicationFile>): Bool
+  fun functionsOf(files: List<ApplicationFile>): List<Function>
+    ret flatMap(files, (file) => appFunctions(file.application))
+
   ret match(previous)
-    (app: Application) => eqBy(appFunctions(app), appFunctions(current),
-        (x, y) => x.name == y.name && sameLen(x.operations, y.operations))
+    (files: List<ApplicationFile>) => eqBy(functionsOf(files), functionsOf(current),
+        (earlier, later) => earlier.name == later.name && sameLen(earlier.operations, later.operations))
     () => false

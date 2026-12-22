@@ -59,18 +59,6 @@ class ClassStatement(TypeStatement):
         if not isinstance(self.statements, list):
             raise ValueError()
 
-    def member_index(self) -> "g.Statements":
-        """This class's own members (constructor params + statements) as a
-        by-name-indexed collection, built once per class instance and reused
-        for every member lookup. A rewritten class is a new instance with a
-        fresh index, so there is nothing stale to invalidate."""
-        idx = getattr(self, "_member_index", None)
-        if idx is None:
-            idx = g.Statements(self.parameters.flatten() + self.statements)
-            object.__setattr__(self, "_member_index", idx)
-        return idx
-
-
     def __find_locals(self, resolver: g.Resolver) -> Callable[[str],list[g.Resolved[DataStatement]]]:
         # `this` inside a generic class must carry the class's type
         # placeholders, otherwise its ClassSpec has zero type params and
@@ -168,11 +156,6 @@ class ClassStatement(TypeStatement):
             if isinstance(f.declared_type, t.ArrayFieldSpec):
                 return f
         return None
-
-
-    @property
-    def is_abstract(self) -> bool:
-        return any(1 for x in self._all_slots or [] if not x.provides)
 
 
     # The most fields a class may have and still be flattened to a value struct

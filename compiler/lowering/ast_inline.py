@@ -37,7 +37,8 @@ from typing import Any
 import pyast.expression as e
 import pyast.match as m
 import pyast.resolver as g
-from pyast.source_files import SourceFile, each_file, each_file_reporting, program_statements, root_resolver_of_files
+from pyast.source_files import (SourceFile, each_file, each_file_reporting, root_resolver_of_files,
+                                scan_each_file_to_list, scan_each_file_to_set)
 import pyast.statement as s
 import pyast.typespec as t
 
@@ -234,14 +235,17 @@ def _find_class_member_names(statements: list[s.Statement]) -> set[str]:
     return names
 
 
-def _build_catalog(statements: list[s.Statement], optimization_level: int) -> dict[str, s.FunctionStatement]:
-    """Map of inlinable function name → FunctionStatement. Excludes any
-    function that is part of a call-graph cycle."""
-    class_members = _find_class_member_names(statements)
-    candidates: dict[str, s.FunctionStatement] = {}
-    for statement in statements:
-        if isinstance(statement, s.FunctionStatement) and _is_inlinable_function(statement, class_members, optimization_level):
-            candidates[statement.name] = statement
+def _build_catalog(files: list[SourceFile], optimization_level: int) -> dict[str, s.FunctionStatement]:
+    """Map of inlinable function name → FunctionStatement, each file's found
+    on its own. Excludes any function that is part of a call-graph cycle."""
+    class_members = scan_each_file_to_set(files, _find_class_member_names)
+
+    def candidates_in(statements: list[s.Statement]) -> list[s.FunctionStatement]:
+        return [statement for statement in statements
+                if isinstance(statement, s.FunctionStatement)
+                and _is_inlinable_function(statement, class_members, optimization_level)]
+
+    candidates = {function.name: function for function in scan_each_file_to_list(files, candidates_in)}
 
     # Prune cycles (including self-recursion). Build call graph over
     # candidates and keep only functions whose reachable call set doesn't
@@ -680,7 +684,7 @@ def inline_ast(files: list[SourceFile], optimization_level: int = 0) -> list[Sou
     for _ in range(_MAX_ITERATIONS):
         # The program as the round began: a function inlines what every file
         # held then.
-        catalog = _build_catalog(program_statements(current), optimization_level)
+        catalog = _build_catalog(current, optimization_level)
         if not catalog:
             break
 

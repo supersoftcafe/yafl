@@ -43,8 +43,8 @@ no observable consequence at all".
 The language already relies on exactly this argument twice:
 
 - **`[lazy]` lets** compute once and reuse. That IS memoisation — of a
-  zero-argument function, with a one-entry cache and a `lazy_init_flag` to say
-  whether it has run. `memoize` is the same idea keyed by an argument.
+  zero-argument function, with a one-entry cache and a flag to say whether it has
+  run. `memoize` is the same idea keyed by an argument.
 - **the string hash cache** — a lazily-computed FNV int32 written into an
   otherwise immutable string header on first use.
 
@@ -398,8 +398,7 @@ elements could be individually publishable.)
 This is not a new concept in the language, it is the general case of two that
 already exist:
 
-- a **`[lazy]` let** is a `[once]` field with compute-on-read and a
-  `lazy_init_flag`;
+- a **`[lazy]` let** is a `[once]` field with compute-on-read and a flag;
 - the **string hash cache** is a `[once]` primitive field, published racily.
 
 What the compiler buys us by knowing about `[once]` is the part that is

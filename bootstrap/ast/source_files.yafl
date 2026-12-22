@@ -13,7 +13,10 @@
 # every file's declarations) or reports something (errors, whether it changed
 # anything) takes the files and returns them, with its report: it builds what
 # it reads of the program itself, and runs its per-file work with eachFile,
-# eachFileReporting or eachFileWith.
+# eachFileReporting or eachFileWith. What it gathers from the whole program
+# (every string literal, every instantiation) it finds in each file on its own,
+# with scanEachFile, and joins in file order; scanEachFileToList and
+# scanEachFileToSet do both.
 namespace Bootstrap::Ast::SourceFiles
 
 import System
@@ -52,6 +55,20 @@ fun eachFileReporting<R>(files: List<SourceFile>,
 fun eachFileWith<X, R>(files: List<SourceFile>, extras: List<X>, work: (:SourceFile, :X): R): List<R>
   ret zipMap(files, extras, (file: SourceFile, extra: X) => (file = file, extra = extra))
       |> (pairs) => powerMap(pairs, (pair: (file: SourceFile, extra: X)) => work(pair.file, pair.extra))
+
+# What `scan` finds in each file's statements, the files on tasks of their own,
+# in file order: for work that reads the files and makes nothing, such as a
+# check.
+fun scanEachFile<R>(files: List<SourceFile>, scan: (:List<Statement>): R): List<R>
+  ret powerMap(files, (file: SourceFile) => scan(file.statements))
+
+# scanEachFile for a scan that lists what it finds: one list, file by file.
+fun scanEachFileToList<R>(files: List<SourceFile>, scan: (:List<Statement>): List<R>): List<R>
+  ret powerFlatMap(files, (file: SourceFile) => scan(file.statements))
+
+# scanEachFile for a scan that finds a set: everything found in any file.
+fun scanEachFileToSet<R>(files: List<SourceFile>, scan: (:List<Statement>): Set<R>): Set<R> where BasicEquality<R>
+  ret fold(scanEachFile(files, scan), Set<R>(), (all: Set<R>, found: Set<R>) => union(all, found))
 
 # The root resolver over `files`: each file indexed on a task of its own, and
 # the indexes merged in file order.

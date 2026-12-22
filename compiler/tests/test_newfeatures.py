@@ -19,7 +19,7 @@ fun main(): System::Int
     ret 1 |> (a: System::Int) => a
 """
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -35,7 +35,7 @@ fun main(): System::Int
     ret (1, 2) |> (a: System::Int, b: System::Int) => a+b
 """
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -49,7 +49,7 @@ fun testNone(value:None):Int
 fun main(): Int
   ret testNone(None)
 """
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -71,7 +71,7 @@ fun main(): System::Int
     ret maybe_print("Hello")
 """
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -95,7 +95,7 @@ fun main(): System::Int
     ret unwrap("Hello")
 """
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 
@@ -115,7 +115,7 @@ fun main(): System::Int
         ?> System::print
 """
 
-        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False, just_testing=False)
+        result = c.compile([c.Input(content, "file.yafl")], use_stdlib=False)
         self.assertNotEqual("", result)
         print(result)
 

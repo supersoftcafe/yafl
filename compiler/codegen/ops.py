@@ -12,9 +12,6 @@ from codegen.tools import mangle_name
 class Operation:
     saved_vars: frozenset[StackVariable] = field(default=frozenset(), kw_only=True) # Which locals need to persist across this call
 
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return False
-
     def rename_vars(self, renames: dict[str, str]) -> Operation:
         return self
 
@@ -80,9 +77,6 @@ class Move(Operation):
     def all_params(self) -> list[RValue]:
         return self.target.flatten(is_reader=False) + self.source.flatten()
 
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.target) or predicate(self.source)
-
     def rename_vars(self, renames: dict[str, str]) -> Move:
         return dataclasses.replace(self, target=self.target.rename_vars(renames), source=self.source.rename_vars(renames))
 
@@ -135,9 +129,6 @@ class JumpIf(Operation):
     def all_params(self) -> list[RValue]:
         return self.condition.flatten()
 
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.condition)
-
     def rename_vars(self, renames: dict[str, str]) -> JumpIf:
         return dataclasses.replace(self, condition=self.condition.rename_vars(renames), label=renames.get(self.label, self.label))
 
@@ -181,9 +172,6 @@ class IfTask(Operation):
                 + self.task_source.flatten()
                 + self.task_lhs.flatten(is_reader=False)
                 + self.call_id_lhs.flatten(is_reader=False))
-
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.condition) or predicate(self.task_source)
 
     def rename_vars(self, renames: dict[str, str]) -> IfTask:
         return dataclasses.replace(self,
@@ -236,9 +224,6 @@ class AssertNotTask(Operation):
     def all_params(self) -> list[RValue]:
         return self.condition.flatten()
 
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.condition)
-
     def rename_vars(self, renames: dict[str, str]) -> AssertNotTask:
         return dataclasses.replace(self, condition=self.condition.rename_vars(renames))
 
@@ -280,9 +265,6 @@ class Await(Operation):
     def all_params(self) -> list[RValue]:
         return self.register.flatten(is_reader=False) + self.source.flatten()
 
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.register) or predicate(self.source)
-
     def rename_vars(self, renames: dict[str, str]) -> Await:
         return dataclasses.replace(self, register=self.register.rename_vars(renames),
                                    source=self.source.rename_vars(renames))
@@ -316,9 +298,6 @@ class SwitchJump(Operation):
 
     def all_params(self) -> list[RValue]:
         return self.condition.flatten()
-
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.condition)
 
     def rename_vars(self, renames: dict[str, str]) -> SwitchJump:
         return dataclasses.replace(self,
@@ -421,12 +400,6 @@ class Call(Operation):
 
     def all_params(self) -> list[RValue]:
         return self.function.flatten() + self.parameters.flatten() + (self.register.flatten(is_reader=False) if self.register else [])
-
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.function) or predicate(self.parameters) or (self.register and predicate(self.register))
-
-    def is_direct_call(self) -> bool:
-        return isinstance(self.function, GlobalFunction)
 
     @property
     def is_sync(self) -> bool:
@@ -568,9 +541,6 @@ class Return(Operation):
 
     def all_params(self) -> list[RValue]:
         return self.value.flatten()
-
-    def test_params(self, predicate: Callable[[RValue], bool]) -> bool:
-        return predicate(self.value)
 
     def rename_vars(self, renames: dict[str, str]) -> Return:
         return dataclasses.replace(self, value=self.value.rename_vars(renames))

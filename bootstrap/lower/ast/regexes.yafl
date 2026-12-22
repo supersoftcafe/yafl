@@ -24,6 +24,7 @@ import Bootstrap::Ast::Nodes
 import Bootstrap::Ast::Rewrite
 import Bootstrap::Ast::SourceFiles
 import Bootstrap::Ast::Specs
+import Bootstrap::StdlibCandidates
 import Bootstrap::Types::CheckTypes
 
 # `layers`: the program's layers (#136); `libraries`: the library that
@@ -37,17 +38,20 @@ fun fixGlobalRegexes(layers: List<List<SourceFile>>,
       errors = fold(results, Set<Diagnostic>(), (acc, result) => union(acc, result.errors)))
 
 fun _rxLayer(layer: List<SourceFile>, library: String|None): (layer: List<SourceFile>, errors: Set<Diagnostic>)
-  fun unchanged(acc: Dict<String, LineRef>, _statement: Statement): Dict<String, LineRef>
-    ret acc
+  fun unchanged(found: Dict<String, LineRef>, _statement: Statement): Dict<String, LineRef>
+    ret found
 
   # The first literal of each pattern: its line is where an invalid pattern is
   # reported (Python's found.setdefault).
-  fun collected(acc: Dict<String, LineRef>, expression: Expression): Dict<String, LineRef>
+  fun withLiteral(found: Dict<String, LineRef>, expression: Expression): Dict<String, LineRef>
     ret match(expression)
-      (literal: RegexExpression) if !contains(acc, literal.pattern) => put(acc, literal.pattern, literal.lineRef)
-      () => acc
+      (literal: RegexExpression) if !contains(found, literal.pattern) => put(found, literal.pattern, literal.lineRef)
+      () => found
 
-  let found = foldStatements(programStatements(layer), unchanged, collected, Dict<String, LineRef>())
+  # The layer's, the first file that has a pattern giving its line.
+  let found = scanEachFile(layer,
+      (statements) => foldStatements(statements, unchanged, withLiteral, Dict<String, LineRef>()))
+      |> (inFiles) => fold(inFiles, Dict<String, LineRef>(), putAllIfAbsent)
   # Sorted before numbering, like $strings: discovery order must never reach
   # the generated names.
   let patterns = sort(keys(found))

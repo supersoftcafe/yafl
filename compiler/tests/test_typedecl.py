@@ -75,7 +75,7 @@ class TestStruct(TestCase):
 
     def test_declare(self):
         str = self.target.declare(self.cache)
-        self.assertRegex(str, r'struct_anon_[0-9]+_t')
+        self.assertRegex(str, r'struct_anon_[0-9A-Za-z]+_t')
         name, declaration = self.cache[self.target]
         self.assertRegex(declaration, r'int8_t\s+1chr\s*;')
         self.assertRegex(declaration, r'int32_t\s+2int\s*;')
