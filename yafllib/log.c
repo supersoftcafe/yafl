@@ -47,9 +47,10 @@ typedef struct { int32_t ctx; char name[LOG_CTX_NAME]; int64_t value; } log_coun
 static log_counter_t _counters[LOG_COUNTER_MAX];
 static int32_t       _counter_count = 0;
 
+// A span's slot is free again once it has ended, so LOG_SPAN_MAX is how many
+// can be open at once. One more than that is not kept, and logs nothing.
 typedef struct { int32_t ctx; char name[LOG_CTX_NAME]; struct timespec t0; bool live; } log_span_t;
 static log_span_t _spans[LOG_SPAN_MAX];
-static int32_t    _span_count = 0;
 
 // ── level names ─────────────────────────────────────────────────────────────
 static const char* _level_name(int32_t lvl, char* scratch, size_t n) {
@@ -305,15 +306,15 @@ EXPORT object_t* yafl_log_span_open(object_t* self, str_t ctx_o, str_t name_o) {
 
     pthread_mutex_lock(&_lock);
     int32_t id = _intern_locked(ctx);
-    int32_t slot = -1;
-    if (_span_count < LOG_SPAN_MAX) slot = _span_count++;
-    if (slot >= 0) {
+    int32_t slot = 0;
+    while (slot < LOG_SPAN_MAX && _spans[slot].live) slot++;
+    if (slot < LOG_SPAN_MAX) {
         _spans[slot].ctx = id;
         snprintf(_spans[slot].name, LOG_CTX_NAME, "%s", nm);
         _spans[slot].live = true;
     }
     pthread_mutex_unlock(&_lock);
-    return integer_from_int32_noalloc((int32_t)slot);   // opaque token; NOT a time
+    return integer_from_int32_noalloc(slot);   // opaque token; NOT a time
 }
 
 EXPORT object_t* yafl_log_span_start(object_t* self, object_t* span_o) {

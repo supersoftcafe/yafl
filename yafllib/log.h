@@ -25,7 +25,7 @@ enum {
 // once from thread_start; safe to call again (idempotent).
 void yafl_log_init(const char* argv0);
 
-// Flushes counters and unfinished spans. Called at exit.
+// Flushes counters. Called at exit.
 void yafl_log_shutdown(void);
 
 // True when `level` passes the threshold for `context`. Exposed so the runtime

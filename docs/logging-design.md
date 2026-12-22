@@ -138,11 +138,19 @@ let a = timed("codegen", "canonicalise", () => canonicaliseApp(x, profile))
 ```
 
 Inside, the span is three runtime calls — `_spanOpen` returns an opaque token,
-`_spanStart` starts its clock, `_spanEnd` prints the elapsed. The start and end
-are statements: `let`s may be reordered among themselves but never across a
-statement, so the work bound by `let r = f()` cannot move outside the span.
-Opening is separate from starting because the token comes back through a
-`let`, which on its own would leave the work free to move above it.
+`_spanStart` starts its clock, `_spanEnd` prints the elapsed. The start is a
+statement, which nothing after it is moved ahead of. Opening is separate from
+starting because the token comes back through a `let`, which on its own would
+leave the work free to move above it.
+
+The end needs more than its place in the code. A call that may suspend is
+awaited where its result is used, so a statement after `let r = f()` can run
+while the work is still going. The result is therefore handed to a function
+that ends the span and returns it: an argument has to be ready before a call is
+made. That function is never inlined, as the call is what waits.
+
+The runtime keeps up to 256 open spans; a span's place is free again once it
+has ended.
 
 Counters aggregate in C and dump once at exit, so they are safe in a hot loop —
 the right tool for anything per-op or per-function, where even a suppressed log
