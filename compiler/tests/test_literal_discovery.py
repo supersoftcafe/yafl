@@ -380,24 +380,25 @@ fun main(): Int
   ret use(bx.l, z, sizeAtLeast(args(), 2))
 """
 
-# Two files that each append to one static list. `total` reads them with an
-# input known only at run time, so the lists must survive to run time.
+# Two files that each append to one static list. `total` reads the lists with
+# an input known only at run time, so they must survive to run time.
 _APPENDS_IN_TWO_FILES = [("a.yafl", """namespace Test
 import System
 import System::Containers
 
 let base: List<Int> = listOf(1, 2, 3)
-let here: List<Int> = append(base, 4)
 
 fun [inline(never)] total(l: List<Int>, picked: Bool): Int => picked ? 1 : fold(l, 0, (sum, x) => sum + x)
 
+fun [inline(never)] here(picked: Bool): Int => total(append(base, 4), picked)
+
 fun main(): Int
-  ret total(here, sizeAtLeast(args(), 2)) + total(there, sizeAtLeast(args(), 2)) - 21
+  ret here(sizeAtLeast(args(), 2)) + there(sizeAtLeast(args(), 2)) - 21
 """), ("b.yafl", """namespace Test
 import System
 import System::Containers
 
-let there: List<Int> = append(base, 5)
+fun [inline(never)] there(picked: Bool): Int => total(append(base, 5), picked)
 """)]
 
 
@@ -521,9 +522,11 @@ class TestLiteralDiscovery(TestCase):
     def test_appends_in_two_files_are_both_static(self):
         # Each file's append fills the same node of `base`: the second file's
         # waits a round, and is then folded as a copy.
-        code = _c(_APPENDS_IN_TWO_FILES, 3)
-        for name in ("base", "here", "there"):
-            self.assertFalse(_initialiser(code, name), f"{name} is still built at startup")
+        code = _c(_APPENDS_IN_TWO_FILES, 1)
+        for name in ("here", "there"):
+            body = _body(code, "object_t* Test__" + name)
+            self.assertNotIn("System__Containers__append", body, f"the append in {name} survives")
+            self.assertNotIn("object_new(", body, f"the list in {name} is still built at run time")
 
     def test_a_fill_reached_through_a_construction_is_the_static(self):
         code = _c(_FILL_THROUGH_A_CONSTRUCTION, 3)
